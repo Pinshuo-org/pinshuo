@@ -1,0 +1,11 @@
+# Pinshuo Protocol
+
+拼说的三份契约。它们独立于任何一种语言,实现放在各组件目录里。
+
+| 目录 | 双方 | 状态 |
+| --- | --- | --- |
+| `client/` | 原生前端 ↔ Gateway | 草稿说明 |
+| `engine/` | Gateway ↔ 拼音、语音后端 | 草稿说明 |
+| `ingest/` | Gateway → 以后的 Reducer | 预留 |
+
+传输方式(gRPC、WebSocket 等)尚未选定,选定时另写一份决策记录(见 `docs/decisions/`)。

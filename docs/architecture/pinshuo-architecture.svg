@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" font-family="Noto Sans CJK SC, Noto Sans SC, Inter, sans-serif">
+<title>拼说 Pinshuo:原生前端 + Gateway + 可换后端</title><desc>应用经原生前端(fcitx5、TSF、macOS)连接到 Gateway 容器;Gateway 配置多个拼音和语音后端容器,负责聚合、优选、排序后返回前端,并异步向后续的 Reducer 外发数据,Reducer 再发布给历史消息汇总、AI 学习、数据统计等记录中心。除前端外全部以容器部署。</desc>
+<defs><marker id="h-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1f2937" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#c2410c" stroke-width="1.8" stroke-linejoin="round"/></marker></defs>
+<rect width="1600" height="900" fill="#ffffff"/>
+<text x="60" y="48" font-size="30" font-weight="700" fill="#1f2937" text-anchor="start">拼说 Pinshuo:原生前端 + Gateway + 可换后端</text>
+<text x="60" y="78" font-size="16" font-weight="400" fill="#4b5563" text-anchor="start">虚线蓝 = 本期规划  ·  虚线灰 = 后续再做  ·  橙色 = 可替换的关键契约</text>
+<rect x="650" y="100" width="300" height="38" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="800" y="125" font-size="18" font-weight="500" fill="#1f2937" text-anchor="middle">应用(任意文本框)</text>
+<line x1="800" y1="138" x2="800" y2="160" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<rect x="60" y="160" width="1480" height="115" rx="14" fill="none" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<rect x="90" y="145" width="330" height="30" rx="15" fill="#ffffff" stroke="#6b7280" stroke-width="2.2"/>
+<text x="255.0" y="166" font-size="16" font-weight="700" fill="#1f2937" text-anchor="middle">原生前端 · 用户机器 · 能原生就原生</text>
+<rect x="90" y="190" width="420" height="70" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="300.0" y="219" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">Linux · fcitx5</text>
+<text x="300.0" y="243" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">frontends/fcitx5</text>
+<rect x="590" y="190" width="420" height="70" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="800.0" y="219" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">Windows · TSF</text>
+<text x="800.0" y="243" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">frontends/tsf</text>
+<rect x="1090" y="190" width="420" height="70" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="1300.0" y="219" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">macOS · InputMethodKit</text>
+<text x="1300.0" y="243" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">frontends/macos</text>
+<line x1="800" y1="275" x2="800" y2="345" stroke="#c2410c" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-orange)" marker-start="url(#h-orange)"/>
+<text x="818" y="298" font-size="15" font-weight="700" fill="#c2410c" text-anchor="start" stroke="#ffffff" stroke-width="5" paint-order="stroke">客户端协议 · protocol/client</text>
+<rect x="60" y="310" width="1480" height="560" rx="14" fill="none" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<rect x="90" y="295" width="330" height="30" rx="15" fill="#ffffff" stroke="#6b7280" stroke-width="2.2"/>
+<text x="255.0" y="316" font-size="16" font-weight="700" fill="#1f2937" text-anchor="middle">容器部署 · 本机 / 局域网 / 远端</text>
+<rect x="90" y="345" width="900" height="170" rx="12" fill="#eff6ff" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="540" y="372" font-size="20" font-weight="700" fill="#1f2937" text-anchor="middle">Gateway(容器)  gateway/</text>
+<rect x="110" y="388" width="200" height="66" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="210.0" y="414" font-size="16.5" font-weight="700" fill="#1f2937" text-anchor="middle">聚合</text>
+<text x="210.0" y="438" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">合并多路候选和结果</text>
+<rect x="335" y="388" width="200" height="66" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="435.0" y="414" font-size="16.5" font-weight="700" fill="#1f2937" text-anchor="middle">优选</text>
+<text x="435.0" y="438" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">按质量与延迟挑选</text>
+<rect x="560" y="388" width="200" height="66" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="660.0" y="414" font-size="16.5" font-weight="700" fill="#1f2937" text-anchor="middle">排序</text>
+<text x="660.0" y="438" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">统一排序后交给前端</text>
+<rect x="785" y="388" width="200" height="66" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="885.0" y="414" font-size="16.5" font-weight="700" fill="#1f2937" text-anchor="middle">后端配置与路由</text>
+<text x="885.0" y="438" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">决定接哪些后端</text>
+<rect x="110" y="466" width="860" height="36" rx="8" fill="#ffedd5" fill-opacity="0.6" stroke="#c2410c" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="540" y="490" font-size="15" font-weight="600" fill="#c2410c" text-anchor="middle">外发出口 · 异步、单向 · 下游慢或不在线,也不拖慢候选返回</text>
+<line x1="990" y1="430" x2="1130" y2="430" stroke="#9ca3af" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-gray)"/>
+<text x="1060" y="410" font-size="13.5" font-weight="700" fill="#6b7280" text-anchor="middle" stroke="#ffffff" stroke-width="5" paint-order="stroke">ingest 协议</text>
+<text x="1060" y="456" font-size="13.5" font-weight="500" fill="#6b7280" text-anchor="middle" stroke="#ffffff" stroke-width="5" paint-order="stroke">预留</text>
+<rect x="1130" y="345" width="380" height="170" rx="8" fill="#f3f4f6" fill-opacity="1" stroke="#9ca3af" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="1320.0" y="381" font-size="20" font-weight="700" fill="#6b7280" text-anchor="middle">Reducer(后续)</text>
+<text x="1320.0" y="405" font-size="13.5" font-weight="400" fill="#6b7280" text-anchor="middle">接收 Gateway 外发的数据</text>
+<text x="1320.0" y="424" font-size="13.5" font-weight="400" fill="#6b7280" text-anchor="middle">做后续处理并发布</text>
+<text x="1320.0" y="443" font-size="13.5" font-weight="400" fill="#6b7280" text-anchor="middle">reducer/ 目录等做时再建</text>
+<line x1="1188" y1="515" x2="1188" y2="575" stroke="#9ca3af" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-gray)"/>
+<rect x="1130" y="575" width="116" height="52" rx="8" fill="#f3f4f6" fill-opacity="1" stroke="#9ca3af" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="1188.0" y="607" font-size="15" font-weight="700" fill="#6b7280" text-anchor="middle">历史消息汇总</text>
+<line x1="1320" y1="515" x2="1320" y2="575" stroke="#9ca3af" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-gray)"/>
+<rect x="1262" y="575" width="116" height="52" rx="8" fill="#f3f4f6" fill-opacity="1" stroke="#9ca3af" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="1320.0" y="607" font-size="15" font-weight="700" fill="#6b7280" text-anchor="middle">AI 学习</text>
+<line x1="1452" y1="515" x2="1452" y2="575" stroke="#9ca3af" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-gray)"/>
+<rect x="1394" y="575" width="116" height="52" rx="8" fill="#f3f4f6" fill-opacity="1" stroke="#9ca3af" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="1452.0" y="607" font-size="15" font-weight="700" fill="#6b7280" text-anchor="middle">数据统计</text>
+<text x="1320" y="658" font-size="14.5" font-weight="500" fill="#6b7280" text-anchor="middle">下游记录中心 · 不在本仓库</text>
+<line x1="540" y1="515" x2="540" y2="600" stroke="#c2410c" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-orange)" marker-start="url(#h-orange)"/>
+<text x="558" y="565" font-size="15" font-weight="700" fill="#c2410c" text-anchor="start" stroke="#ffffff" stroke-width="5" paint-order="stroke">引擎协议 · protocol/engine</text>
+<rect x="90" y="600" width="350" height="160" rx="14" fill="none" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<rect x="108" y="585" width="190" height="30" rx="15" fill="#ffffff" stroke="#6b7280" stroke-width="2.2"/>
+<text x="203.0" y="606" font-size="16" font-weight="700" fill="#1f2937" text-anchor="middle">拼音后端 · 容器</text>
+<rect x="460" y="600" width="530" height="160" rx="14" fill="none" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<rect x="478" y="585" width="190" height="30" rx="15" fill="#ffffff" stroke="#6b7280" stroke-width="2.2"/>
+<text x="573.0" y="606" font-size="16" font-weight="700" fill="#1f2937" text-anchor="middle">语音后端 · 容器</text>
+<rect x="105" y="648" width="160" height="88" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="185.0" y="678" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">豆包拼音</text>
+<text x="185.0" y="702" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">wine + 官方引擎</text>
+<rect x="275" y="648" width="160" height="88" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="355.0" y="678" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">Rime</text>
+<text x="355.0" y="702" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">librime</text>
+<rect x="475" y="648" width="160" height="88" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="555.0" y="678" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">豆包语音</text>
+<text x="555.0" y="702" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">同一引擎的语音适配</text>
+<rect x="645" y="648" width="160" height="88" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="725.0" y="678" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">本机识别</text>
+<text x="725.0" y="702" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">SenseVoice · Qwen3</text>
+<rect x="815" y="648" width="160" height="88" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="895.0" y="678" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">云端识别</text>
+<text x="895.0" y="702" font-size="13.5" font-weight="400" fill="#4b5563" text-anchor="middle">讯飞 · Azure</text>
+<text x="540" y="790" font-size="15" font-weight="500" fill="#4b5563" text-anchor="middle">现有引擎按引擎协议封装成容器接入;新增后端 = 一个新容器 + Gateway 配置里登记一行</text>
+<text x="540" y="826" font-size="14.5" font-weight="400" fill="#6b7280" text-anchor="middle">backends/pinyin/&lt;引擎&gt;  ·  backends/voice/&lt;引擎&gt;  ·  各带自己的 Containerfile</text>
+</svg>
