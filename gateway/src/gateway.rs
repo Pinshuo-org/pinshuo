@@ -1,6 +1,7 @@
 //! Gateway 句柄:启动后台任务、查询和订阅状态、取得某能力的后端句柄。
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,11 +24,29 @@ pub struct Gateway {
     config: GatewayConfig,
 }
 
+/// 某能力当前路由到的后端连接:登记序号、监督代数与传输连接计数。
+///
+/// - `generation`:监督任务为该后端建立连接的次数。健康检查或调用发现断开后重连时加一。
+/// - `transport`:该后端每建立一条新的传输连接(TCP 或 Unix socket)加一,由连接器递增(见 `backend::connect`)。
+///   tonic 在两次调用之间透明重连时,监督任务不知情(没有观察到断开),但传输连接计数一定加一。
+///   所以它能发现"后端在健康检查间隔内重启"这件事本身,不依赖健康检查看到不可用,也不依赖契约里的实例标识。
+///
+/// 连接断开、重连或能力不可用时,它与之前取得的 `Link` 不再相同。
+/// 会话用它判断自己的拼音组合是否还属于当前连接(见 `frontend::pinyin::sync_link`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Link {
+    index: usize,
+    generation: u64,
+    transport: u64,
+}
+
 /// 登记表和状态发布。后台任务通过它更新后端状态,外部通过它读取。
 pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
     tx: watch::Sender<Snapshot>,
     configs: Vec<BackendConfig>,
+    /// 每个后端的传输连接计数,下标与登记序号相同。连接器每建立一条新连接加一。
+    transport: Vec<Arc<AtomicU64>>,
 }
 
 impl Inner {
@@ -47,6 +66,15 @@ impl Inner {
 
     pub(crate) fn config(&self, index: usize) -> BackendConfig {
         self.configs[index].clone()
+    }
+
+    /// 某后端的传输连接计数。交给连接器,每建立一条新连接加一。
+    pub(crate) fn transport_counter(&self, index: usize) -> Arc<AtomicU64> {
+        self.transport[index].clone()
+    }
+
+    fn transport_epoch(&self, index: usize) -> u64 {
+        self.transport[index].load(Ordering::SeqCst)
     }
 
     /// 记录一次新连接,代数加一。返回本次连接专用的唤醒信号,交给健康检查循环。
@@ -120,10 +148,14 @@ impl Gateway {
     pub async fn start(config: GatewayConfig) -> Result<Gateway, GatewayError> {
         let slots: Vec<Slot> = config.backend.iter().map(Slot::new).collect();
         let (tx, rx) = watch::channel(route::compute(&slots));
+        let transport = (0..config.backend.len())
+            .map(|_| Arc::new(AtomicU64::new(0)))
+            .collect();
         let inner = Arc::new(Inner {
             slots: Mutex::new(slots),
             tx,
             configs: config.backend.clone(),
+            transport,
         });
 
         let mut gateway = Gateway {
@@ -199,6 +231,26 @@ impl Gateway {
         self.rx.clone()
     }
 
+    /// 某能力当前所在的后端连接。能力不可用、没有路由或没有连接时返回 `None`。
+    ///
+    /// 只读登记表,不发起任何调用。
+    pub(crate) fn link_for(&self, capability: Capability) -> Option<Link> {
+        let slots = self.inner.lock();
+        let status = route::capability_status(capability, &slots);
+        if !status.usable() {
+            return None;
+        }
+        let id = status.route?;
+        let index = slots.iter().position(|slot| slot.id == id)?;
+        let slot = &slots[index];
+        slot.client.as_ref()?;
+        Some(Link {
+            index,
+            generation: slot.generation,
+            transport: self.inner.transport_epoch(index),
+        })
+    }
+
     /// 取得某能力对应后端的客户端句柄。能力不可用(含降级以外的任何不可用)时返回错误。
     pub fn backend_for(&self, capability: Capability) -> Result<BackendHandle, GatewayError> {
         let slots = self.inner.lock();
@@ -220,6 +272,7 @@ impl Gateway {
         Ok(BackendHandle {
             index,
             generation: slots[index].generation,
+            transport: self.inner.transport_epoch(index),
             id,
             client,
             timeout: self.inner.configs[index].request_timeout(),
@@ -241,6 +294,8 @@ pub struct BackendHandle {
     index: usize,
     /// 创建句柄时的连接代数。之后后端重连,这个句柄的失败不再影响新连接。
     generation: u64,
+    /// 创建句柄时的传输连接计数(见 [`Link::transport`])。
+    transport: u64,
     id: String,
     client: EngineServiceClient<Channel>,
     timeout: Duration,
@@ -256,6 +311,15 @@ impl BackendHandle {
     /// 请求超时。
     pub fn request_timeout(&self) -> Duration {
         self.timeout
+    }
+
+    /// 句柄所对应的连接。与 [`Gateway::link_for`] 的结果比较,判断句柄取得之后连接是否已经变化。
+    pub(crate) fn link(&self) -> Link {
+        Link {
+            index: self.index,
+            generation: self.generation,
+            transport: self.transport,
+        }
     }
 
     /// 生成的 gRPC 客户端。拿到的是副本,可以随意使用。

@@ -108,6 +108,10 @@ pub(crate) struct SessionState {
     pub composition: Option<Composition>,
     /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
     pub needs_reset: bool,
+    /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由事件流(`pinyin_composition_lost`)或
+    /// 下一次按键、选词的结果(`composition_lost`)送达,送达后清零,所以只告知一次。翻页不带它;
+    /// 前端主动重置时也清零。
+    pub lost_notice: bool,
     /// 事件流的发送端。能力状态由事件流直接从 Gateway 订阅;语音事件(G3)经这里送入同一条流。
     /// 释放时清空,事件流随之结束。
     pub events: Option<mpsc::Sender<session_event::Event>>,
@@ -122,6 +126,7 @@ impl Session {
                 closed: false,
                 composition: None,
                 needs_reset: false,
+                lost_notice: false,
                 events: None,
             }),
         })

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use pinshuo_proto::engine::{
     HealthReason, HealthState,
 };
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
-use tokio::net::UnixStream;
+use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{oneshot, Notify};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::{Code, Response, Status};
@@ -81,10 +82,11 @@ pub(crate) struct Established {
 /// 后端任务主循环。`ready` 在第一次尝试结束时发出(成功或失败),Gateway 启动时等它。
 pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::Sender<()>) {
     let config = inner.config(index);
+    let transport = inner.transport_counter(index);
     let mut ready = Some(ready);
     let mut backoff = Backoff::new(config.retry_initial(), config.retry_max());
     loop {
-        match establish(&config).await {
+        match establish(&config, &transport).await {
             Ok(established) if established.declaration.compatible() => {
                 backoff.reset();
                 let client = established.client.clone();
@@ -149,9 +151,16 @@ async fn monitor(
 }
 
 /// 建立连接、发现能力、做一次健康检查。每一步都有超时。
-async fn establish(config: &BackendConfig) -> Result<Established, Failure> {
-    let channel =
-        match tokio::time::timeout(config.connect_timeout(), connect(&config.address)).await {
+async fn establish(
+    config: &BackendConfig,
+    transport: &Arc<AtomicU64>,
+) -> Result<Established, Failure> {
+    let channel = match tokio::time::timeout(
+        config.connect_timeout(),
+        connect(&config.address, transport.clone()),
+    )
+    .await
+    {
             Ok(Ok(channel)) => channel,
             Ok(Err(detail)) => {
                 return Err(Failure::new(
@@ -256,7 +265,11 @@ fn reason_of(raw: i32) -> StatusReason {
 }
 
 /// 建立传输连接。错误信息只说明原因,不含后端返回的内容。
-async fn connect(address: &BackendAddress) -> Result<Channel, String> {
+///
+/// 连接器自己建立 TCP 或 Unix socket 连接(而不是交给 tonic 的默认连接器),每成功建立一条新连接,
+/// `transport` 加一。tonic 在连接断开后会再次调用连接器,所以每次透明重连都会被计数。
+/// TCP 连接与 tonic 默认行为一致:关闭 Nagle(`TCP_NODELAY`)。
+async fn connect(address: &BackendAddress, transport: Arc<AtomicU64>) -> Result<Channel, String> {
     match address {
         BackendAddress::Tcp { host, port } => {
             let host = if host.contains(':') {
@@ -264,16 +277,34 @@ async fn connect(address: &BackendAddress) -> Result<Channel, String> {
             } else {
                 host.clone()
             };
-            let endpoint = Endpoint::from_shared(format!("http://{host}:{port}"))
+            let target = format!("{host}:{port}");
+            let endpoint = Endpoint::from_shared(format!("http://{target}"))
                 .map_err(|e| e.to_string())?;
-            endpoint.connect().await.map_err(|e| e.to_string())
+            endpoint
+                .connect_with_connector(service_fn(move |_: Uri| {
+                    let target = target.clone();
+                    let transport = transport.clone();
+                    async move {
+                        let stream = TcpStream::connect(target).await?;
+                        stream.set_nodelay(true)?;
+                        transport.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, std::io::Error>(TokioIo::new(stream))
+                    }
+                }))
+                .await
+                .map_err(|e| e.to_string())
         }
         BackendAddress::Unix(path) => {
             let path = path.clone();
             Endpoint::from_static("http://pinshuo.backend")
                 .connect_with_connector(service_fn(move |_: Uri| {
                     let path = path.clone();
-                    async move { UnixStream::connect(path).await.map(TokioIo::new) }
+                    let transport = transport.clone();
+                    async move {
+                        let stream = UnixStream::connect(path).await?;
+                        transport.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, std::io::Error>(TokioIo::new(stream))
+                    }
                 }))
                 .await
                 .map_err(|e| e.to_string())

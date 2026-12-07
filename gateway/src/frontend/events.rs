@@ -3,6 +3,8 @@
 //! - 开流时先推一次全部能力的状态(拼音、语音各一条);之后只推与上一次推送不同的状态。
 //! - 每个事件带单调递增的 `seq`,同一条流内从 1 开始。
 //! - 会话释放(CloseSession、前端连接断开、服务关闭)时流结束。
+//! - 拼音组合因后端断开、换代或不可用而丢弃时,在能力状态变化之后推送 `pinyin_composition_lost`
+//!   (同一次丢失只推一次,见 `pinyin` 模块)。每次快照变化都会检查,所以不依赖前端的下一次调用。
 //! - 同一会话再次调用 SessionEvents 时,新流替换旧流,旧流随之结束。
 //! - 未知或已关闭的会话:协议的 SessionEvents 没有错误分支(只有 `speech_error` 这一种携带 ClientError
 //!   的事件),所以流里只推一个 `speech_error`(UNKNOWN_SESSION),然后结束。这是 master 接受的约定,
@@ -19,9 +21,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-use crate::Snapshot;
+use crate::{Capability, Gateway, Snapshot};
 
 use super::error::Failure;
+use super::pinyin::{sync_link, take_notice};
 use super::session::{Core, Session};
 
 /// 事件流的输出缓冲。
@@ -43,7 +46,13 @@ pub(crate) async fn attach(core: &Core, session: &Arc<Session>) -> Result<EventS
         st.events = Some(event_tx);
     }
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
-    tokio::spawn(pump(core.gateway.subscribe(), event_rx, out_tx));
+    tokio::spawn(pump(
+        core.gateway.clone(),
+        session.clone(),
+        core.gateway.subscribe(),
+        event_rx,
+        out_tx,
+    ));
     Ok(ReceiverStream::new(out_rx))
 }
 
@@ -59,8 +68,14 @@ pub(crate) fn rejected(failure: Failure) -> EventStream {
     ReceiverStream::new(rx)
 }
 
-/// 把状态变化和会话事件合成一条有序的流。
+/// 把状态变化、组合丢失和会话事件合成一条有序的流。
+///
+/// 每次状态快照变化(以及开流时)都会检查拼音组合是否已经不属于当前连接:若是,丢弃它并推送
+/// `pinyin_composition_lost`。快照的变化可能被 watch 合并,所以这里比较的是组合记下的连接,
+/// 而不是依赖看到了哪一次中间状态。
 async fn pump(
+    gateway: Arc<Gateway>,
+    session: Arc<Session>,
     mut watch: watch::Receiver<Snapshot>,
     mut events: mpsc::Receiver<session_event::Event>,
     out: mpsc::Sender<Result<SessionEvent, Status>>,
@@ -71,6 +86,9 @@ async fn pump(
 
     let snapshot = watch.borrow_and_update().clone();
     if !send_changed_statuses(&snapshot, &mut sent, &mut seq, &out).await {
+        return;
+    }
+    if !send_lost_notice(&gateway, &session, &mut seq, &out).await {
         return;
     }
     loop {
@@ -84,6 +102,9 @@ async fn pump(
                 if !send_changed_statuses(&snapshot, &mut sent, &mut seq, &out).await {
                     return;
                 }
+                if !send_lost_notice(&gateway, &session, &mut seq, &out).await {
+                    return;
+                }
             }
             event = events.recv() => {
                 // 会话释放时发送端被丢弃,流结束。
@@ -95,6 +116,35 @@ async fn pump(
             }
         }
     }
+}
+
+/// 检查拼音组合是否已丢失(与当前连接不一致),若有待告知的丢失则推送 `pinyin_composition_lost`。
+/// 返回 false 表示客户端已经离开。会话已释放时什么也不做。
+async fn send_lost_notice(
+    gateway: &Gateway,
+    session: &Session,
+    seq: &mut u64,
+    out: &mpsc::Sender<Result<SessionEvent, Status>>,
+) -> bool {
+    let notice = {
+        let mut st = session.state.lock().await;
+        if st.closed {
+            return true;
+        }
+        sync_link(&mut st, gateway.link_for(Capability::Pinyin));
+        take_notice(&mut st)
+    };
+    if !notice {
+        return true;
+    }
+    *seq += 1;
+    let event = SessionEvent {
+        seq: *seq,
+        event: Some(session_event::Event::PinyinCompositionLost(
+            Failure::composition_lost().to_proto(),
+        )),
+    };
+    out.send(Ok(event)).await.is_ok()
 }
 
 /// 推送与上一次不同的能力状态。返回 false 表示客户端已经离开。

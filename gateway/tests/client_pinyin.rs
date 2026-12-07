@@ -113,14 +113,18 @@ async fn wait_capability(
 // 配置、后端与前端的启动
 // ---------------------------------------------------------------------------
 
-/// 测试用的 Gateway 配置:快速健康检查,较短的请求超时。
-fn gateway_config(backends: &[(&str, String)], request_timeout_ms: u64) -> GatewayConfig {
+/// 测试用的 Gateway 配置。健康检查间隔由调用方给出(50 ms 用于快速观察,1000 ms 是生产默认)。
+fn gateway_config(
+    backends: &[(&str, String)],
+    request_timeout_ms: u64,
+    health_interval_ms: u64,
+) -> GatewayConfig {
     let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\n");
     for (id, address) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
              request_timeout_ms = {request_timeout_ms}\nconnect_timeout_ms = {request_timeout_ms}\n\
-             health_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n"
+             health_interval_ms = {health_interval_ms}\nretry_initial_ms = 50\nretry_max_ms = 200\n"
         ));
     }
     GatewayConfig::from_toml_str(&text).expect("测试配置应有效")
@@ -137,9 +141,22 @@ async fn start_frontend(backends: &[(&str, String)]) -> Frontend {
 }
 
 async fn start_frontend_timed(backends: &[(&str, String)], request_timeout_ms: u64) -> Frontend {
+    start_frontend_with_health(backends, request_timeout_ms, 50).await
+}
+
+/// 启动前端服务,健康检查间隔由调用方给出。
+async fn start_frontend_with_health(
+    backends: &[(&str, String)],
+    request_timeout_ms: u64,
+    health_interval_ms: u64,
+) -> Frontend {
     let gateway = bounded(
         "Gateway 启动",
-        Gateway::start(gateway_config(backends, request_timeout_ms)),
+        Gateway::start(gateway_config(
+            backends,
+            request_timeout_ms,
+            health_interval_ms,
+        )),
     )
     .await
     .expect("Gateway 应能启动");
@@ -202,6 +219,19 @@ async fn start_fake_listen(listen: FakeListen, config: FakeConfig) -> FakeServer
     start_fake_server(listen, config)
         .await
         .expect("假后端应能启动")
+}
+
+/// 在 Unix socket 路径上启动假后端(路径必须是绝对路径,且不存在)。返回 Gateway 登记用的地址。
+async fn start_fake_unix(path: &Path, capabilities: &[EngineCapability]) -> FakeServer {
+    let config = FakeConfig {
+        capabilities: capabilities.to_vec(),
+        ..FakeConfig::default()
+    };
+    bounded(
+        "启动 Unix 假后端",
+        start_fake_listen(FakeListen::Unix(path.to_path_buf()), config),
+    )
+    .await
 }
 
 async fn start_fake_on(port: u16, capabilities: &[EngineCapability]) -> FakeServer {
@@ -1106,11 +1136,13 @@ async fn backend_restart_mid_composition_drops_it_and_recovers() {
     let unusable = wait_event_status(&mut events, pb::Capability::Pinyin, |s| !s.usable).await;
     assert_eq!(unusable.state, pb::ServiceState::Unavailable as i32);
 
+    // 组合在不可用被观察到时已经丢弃(不等前端的下一次调用),所以翻页看到的是没有候选。
+    // 这里原先断言的是 CAPABILITY_UNAVAILABLE,那是惰性丢弃的行为,已被 G2 修复替换。
     assert_error(
         page(&mut client, &session, PageDirection::Next).await,
-        ClientErrorCode::CapabilityUnavailable,
+        ClientErrorCode::StaleCandidates,
     );
-    // 组合已丢弃:之后的翻页是过期候选,而不是继续使用旧组合。
+    // 之后的翻页同样是过期候选,而不是继续使用旧组合。
     assert_error(
         page(&mut client, &session, PageDirection::Next).await,
         ClientErrorCode::StaleCandidates,
@@ -1128,6 +1160,435 @@ async fn backend_restart_mid_composition_drops_it_and_recovers() {
     close(&mut client, &session).await.expect("关闭会话");
     shutdown_frontend(frontend).await;
     shutdown_fake(restarted).await;
+}
+
+// ---------------------------------------------------------------------------
+// 中断与重连:组合丢弃与告知(G2 修复惰性丢弃)
+// ---------------------------------------------------------------------------
+
+fn port_of(address: &str) -> u16 {
+    address
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+        .expect("假后端端口")
+}
+
+fn is_composition_lost(event: &pb::SessionEvent) -> bool {
+    matches!(
+        event.event,
+        Some(session_event::Event::PinyinCompositionLost(_))
+    )
+}
+
+/// 读事件直到出现满足条件的事件,最多 `WAIT`。
+async fn wait_event(
+    events: &mut EventStream,
+    what: &str,
+    ready: impl Fn(&pb::SessionEvent) -> bool,
+) -> pb::SessionEvent {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < deadline, "{WAIT:?} 内未收到{what}");
+        let event = next_event(events).await;
+        if ready(&event) {
+            return event;
+        }
+    }
+}
+
+/// 后端停止,Gateway 观察到不可用之后,在前端下一次调用之前同端口重启并恢复可用。
+/// 前端在这期间没有任何调用。返回新的假后端。
+async fn restart_unseen_by_frontend(
+    client: &mut Client,
+    fake: FakeServer,
+    port: u16,
+) -> FakeServer {
+    shutdown_fake(fake).await;
+    wait_capability(client, pb::Capability::Pinyin, |s| !s.usable).await;
+    let restarted = start_fake_on(port, &both()).await;
+    wait_capability(client, pb::Capability::Pinyin, |s| s.usable).await;
+    restarted
+}
+
+#[tokio::test]
+async fn backend_down_drops_composition_and_event_stream_tells_the_frontend() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let port = port_of(&address);
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    let mut events = subscribe(&mut client, &session).await;
+    next_event(&mut events).await;
+    next_event(&mut events).await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+
+    // 后端停止:组合在观察到不可用时即被丢弃,并经事件流告知前端,不等前端的下一次调用。
+    shutdown_fake(fake).await;
+    wait_event_status(&mut events, pb::Capability::Pinyin, |s| !s.usable).await;
+    let lost = wait_event(&mut events, "拼音组合丢弃事件", is_composition_lost).await;
+    let Some(session_event::Event::PinyinCompositionLost(error)) = lost.event else {
+        panic!("应为拼音组合丢弃事件");
+    };
+    assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
+
+    // 中断期间:按键不会产生新的(幽灵)组合,翻页是过期候选。
+    assert_error(
+        key(&mut client, &session, letter('a')).await,
+        ClientErrorCode::CapabilityUnavailable,
+    );
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+
+    // 后端恢复:会话从空组合开始;事件已经告知,按键结果不再重复告知。
+    let restarted = start_fake_on(port, &both()).await;
+    wait_event_status(&mut events, pb::Capability::Pinyin, |s| s.usable).await;
+    let fresh = key(&mut client, &session, letter('n'))
+        .await
+        .expect("恢复后组合");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert_eq!(fresh.preedit, "n");
+    assert!(
+        !fresh.composition_lost,
+        "事件已送达,按键结果不应再带组合丢失"
+    );
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+#[tokio::test]
+async fn backend_restart_before_next_call_drops_composition_and_reports_it_once() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let port = port_of(&address);
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    // 前端没有订阅事件流:组合丢失只能从下一次按键结果得知。
+    let session = open(&mut client, "test-frontend").await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+
+    let restarted = restart_unseen_by_frontend(&mut client, fake, port).await;
+
+    // 重连之后的第一次调用:连接已换代,旧组合被丢弃,翻页不在旧组合上继续。
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    // 组合丢失随下一次按键结果告知一次:空格不上屏旧组合,按未处理交还应用。
+    let space = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32);
+    assert!(space.composition_lost, "组合丢失应随下一次按键结果告知");
+    assert_eq!(space.preedit, "");
+    assert!(space.page.is_none());
+    // 只告知一次:之后的结果不再带它,会话可以继续使用。
+    let fresh = key(&mut client, &session, letter('n'))
+        .await
+        .expect("恢复后组合");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert_eq!(fresh.preedit, "n");
+    assert!(!fresh.composition_lost, "组合丢失只告知一次");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+#[tokio::test]
+async fn frontend_reset_consumes_the_lost_notice() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let port = port_of(&address);
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+    let restarted = restart_unseen_by_frontend(&mut client, fake, port).await;
+
+    // 前端主动重置:它已经清空预编辑,之后的结果不应再告知组合丢失。
+    reset(&mut client, &session).await.expect("重置");
+    let space = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32);
+    assert!(!space.composition_lost, "重置之后不应再告知组合丢失");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+// ---------------------------------------------------------------------------
+// 静默重启:后端在两次前端调用之间重启,Gateway 没有观察到断开(G2 第三次修复)
+// ---------------------------------------------------------------------------
+
+/// 后端停止后立即在同一端口重启。中间没有等待 Gateway 观察到断开:重启快于健康检查周期。
+async fn restart_immediately(fake: FakeServer, port: u16) -> FakeServer {
+    shutdown_fake(fake).await;
+    start_fake_on(port, &both()).await
+}
+
+/// 组合 "ni" 之后,后端在两次前端调用之间重启。前端在这期间没有任何调用。
+/// 返回前端、客户端、会话和重启后的假后端。
+async fn compose_then_restart_silently(health_ms: u64) -> (Frontend, Client, String, FakeServer) {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let port = port_of(&address);
+    let frontend = start_frontend_with_health(&[("fake", address)], 300, health_ms).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    let session = open(&mut client, "test-frontend").await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+    let restarted = restart_immediately(fake, port).await;
+    (frontend, client, session, restarted)
+}
+
+/// 静默重启之后的第一次调用是翻页:不在旧组合上继续,组合丢失随下一次按键结果告知。
+async fn silent_restart_then_page(health_ms: u64) {
+    let (frontend, mut client, session, restarted) = compose_then_restart_silently(health_ms).await;
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let space = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert!(space.composition_lost, "组合丢失应告知前端");
+    assert_eq!(space.preedit, "");
+    assert!(space.page.is_none());
+    // 会话可以继续使用,组合丢失只告知一次。
+    let fresh = key(&mut client, &session, letter('n'))
+        .await
+        .expect("恢复后组合");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert_eq!(fresh.preedit, "n");
+    assert!(!fresh.composition_lost, "组合丢失只告知一次");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+/// 静默重启之后的第一次调用是空格:旧组合不上屏,按未处理交还应用,并告知组合丢失。
+async fn silent_restart_then_space(health_ms: u64) {
+    let (frontend, mut client, session, restarted) = compose_then_restart_silently(health_ms).await;
+    let space = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert!(space.composition_lost, "组合丢失应告知前端");
+    assert_eq!(space.preedit, "");
+    assert!(space.page.is_none());
+    // 之后的翻页没有候选,而不是旧组合的候选。
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let fresh = key(&mut client, &session, letter('n'))
+        .await
+        .expect("恢复后组合");
+    assert_eq!(fresh.preedit, "n");
+    assert!(!fresh.composition_lost, "组合丢失只告知一次");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+/// 静默重启之后的第一次调用是字母:旧组合 "ni" 不被续写(预编辑只有新字母),组合丢失随这次结果告知。
+async fn silent_restart_then_letter(health_ms: u64) {
+    let (frontend, mut client, session, restarted) = compose_then_restart_silently(health_ms).await;
+    let fresh = key(&mut client, &session, letter('a'))
+        .await
+        .expect("字母应成功");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert_eq!(fresh.preedit, "a", "旧组合 ni 不得被续写或替换为静默的新组合");
+    assert!(fresh.composition_lost, "组合丢失应随这次按键结果告知");
+    let next = key(&mut client, &session, letter('i'))
+        .await
+        .expect("继续组合");
+    assert_eq!(next.preedit, "ai");
+    assert!(!next.composition_lost, "组合丢失只告知一次");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+#[tokio::test]
+async fn silent_restart_page_drops_composition_at_50ms() {
+    silent_restart_then_page(50).await;
+}
+
+#[tokio::test]
+async fn silent_restart_space_drops_composition_at_50ms() {
+    silent_restart_then_space(50).await;
+}
+
+#[tokio::test]
+async fn silent_restart_letter_drops_composition_at_50ms() {
+    silent_restart_then_letter(50).await;
+}
+
+#[tokio::test]
+async fn silent_restart_page_drops_composition_at_1000ms() {
+    silent_restart_then_page(1000).await;
+}
+
+#[tokio::test]
+async fn silent_restart_space_drops_composition_at_1000ms() {
+    silent_restart_then_space(1000).await;
+}
+
+#[tokio::test]
+async fn silent_restart_letter_drops_composition_at_1000ms() {
+    silent_restart_then_letter(1000).await;
+}
+
+/// Unix socket 上的后端静默重启:同样丢弃组合并告知前端(连接器对 Unix 地址同样计数)。
+#[tokio::test]
+async fn silent_restart_over_unix_socket_drops_composition() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let path = dir.path().join("backend.sock");
+    let fake = start_fake_unix(&path, &both()).await;
+    let frontend = start_frontend(&[("fake", format!("unix:{}", path.display()))]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+    shutdown_fake(fake).await;
+    let restarted = start_fake_unix(&path, &both()).await;
+
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let space = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert!(space.composition_lost, "组合丢失应告知前端");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+/// 订阅事件流的前端不调用也会得知:后端静默重启后,下一次健康检查经当前通道重建连接,
+/// 连接计数变化,事件流推送 `pinyin_composition_lost`。等待有上限。
+#[tokio::test]
+async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let port = port_of(&address);
+    let frontend = start_frontend_with_health(&[("fake", address)], 300, 50).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    let mut events = subscribe(&mut client, &session).await;
+    next_event(&mut events).await;
+    next_event(&mut events).await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+
+    let restarted = restart_immediately(fake, port).await;
+    // 前端不做任何调用,只等事件。
+    let lost = wait_event(&mut events, "拼音组合丢弃事件", is_composition_lost).await;
+    let Some(session_event::Event::PinyinCompositionLost(error)) = lost.event else {
+        panic!("应为拼音组合丢弃事件");
+    };
+    assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
+
+    // 事件已经告知,之后的按键结果不再重复告知,但会话可以继续使用。
+    let fresh = key(&mut client, &session, letter('n'))
+        .await
+        .expect("恢复后组合");
+    assert_eq!(fresh.preedit, "n");
+    assert!(!fresh.composition_lost, "事件已送达,按键结果不应再带组合丢失");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(restarted).await;
+}
+
+// ---------------------------------------------------------------------------
+// 正常使用不误丢弃:连续按键、翻页、跨过多个健康检查周期
+// ---------------------------------------------------------------------------
+
+/// 在 `window` 内不应收到任何事件。窗口有上限;窗口内若有缓存的事件也会被发现。
+async fn assert_no_events(events: &mut EventStream, window: Duration) {
+    match tokio::time::timeout(window, events.stream.message()).await {
+        Err(_) => {}
+        Ok(Ok(Some(event))) => panic!("正常使用时事件流不应有事件,实际 seq={}", event.seq),
+        Ok(Ok(None)) => panic!("正常使用时事件流不应结束"),
+        Ok(Err(status)) => panic!("事件流不应出错:{status}"),
+    }
+}
+
+/// 正常的连续按键和翻页,中间跨过多个健康检查周期:组合始终保持,不告知丢失,事件流保持安静。
+async fn normal_use_keeps_composition(health_ms: u64) {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend_with_health(&[("fake", address)], 300, health_ms).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    let mut events = subscribe(&mut client, &session).await;
+    next_event(&mut events).await;
+    next_event(&mut events).await;
+
+    let first = type_keys(&mut client, &session, &compose("ni")).await;
+    assert_eq!(first.preedit, "ni");
+    assert!(!first.composition_lost);
+    let total = first.page.as_ref().expect("有候选").total;
+
+    // 每一步之间停过一个健康检查周期以上,让健康检查循环也运行过。
+    let rounds = if health_ms >= 1000 { 2 } else { 8 };
+    let pause = Duration::from_millis(health_ms + 30);
+    for round in 0..rounds {
+        tokio::time::sleep(pause).await;
+        let candidates = page(&mut client, &session, PageDirection::Next)
+            .await
+            .unwrap_or_else(|e| panic!("第 {round} 轮翻页应成功:{e:?}"));
+        assert_eq!(candidates.total, total, "翻页不改变组合");
+        let moved = key(&mut client, &session, VK_DOWN)
+            .await
+            .expect("下移应成功");
+        assert_eq!(moved.code, PinyinOutcome::Composing as i32);
+        assert_eq!(moved.preedit, "ni", "组合仍是 ni");
+        assert!(!moved.composition_lost, "正常使用不告知组合丢失");
+    }
+
+    tokio::time::sleep(pause).await;
+    let committed = key(&mut client, &session, VK_SPACE)
+        .await
+        .expect("空格应成功");
+    assert_eq!(committed.code, PinyinOutcome::Committed as i32);
+    assert!(!committed.composition_lost);
+    assert_no_events(&mut events, Duration::from_millis(100)).await;
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
+}
+
+#[tokio::test]
+async fn normal_typing_and_paging_keeps_composition_at_50ms() {
+    normal_use_keeps_composition(50).await;
+}
+
+#[tokio::test]
+async fn normal_typing_and_paging_keeps_composition_at_1000ms() {
+    normal_use_keeps_composition(1000).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1174,8 +1635,14 @@ async fn speech_rpcs_are_unimplemented_until_g3() {
 // SessionEvents
 // ---------------------------------------------------------------------------
 
-async fn subscribe(client: &mut Client, session_id: &str) -> Streaming<pb::SessionEvent> {
-    bounded(
+/// 事件流的读取端。每条事件的序号必须从 1 开始、逐条加一,由 [`next_message`] 检查。
+struct EventStream {
+    stream: Streaming<pb::SessionEvent>,
+    last_seq: u64,
+}
+
+async fn subscribe(client: &mut Client, session_id: &str) -> EventStream {
+    let stream = bounded(
         "SessionEvents",
         client.session_events(SessionEventsRequest {
             session_id: session_id.to_string(),
@@ -1183,22 +1650,35 @@ async fn subscribe(client: &mut Client, session_id: &str) -> Streaming<pb::Sessi
     )
     .await
     .expect("SessionEvents 应开始")
-    .into_inner()
+    .into_inner();
+    EventStream {
+        stream,
+        last_seq: 0,
+    }
 }
 
-async fn next_message(events: &mut Streaming<pb::SessionEvent>) -> Option<pb::SessionEvent> {
-    bounded("读取事件", events.message())
+async fn next_message(events: &mut EventStream) -> Option<pb::SessionEvent> {
+    let message = bounded("读取事件", events.stream.message())
         .await
-        .expect("事件流不应出错")
+        .expect("事件流不应出错");
+    if let Some(event) = &message {
+        assert_eq!(
+            event.seq,
+            events.last_seq + 1,
+            "事件序号必须从 1 开始、逐条连续"
+        );
+        events.last_seq = event.seq;
+    }
+    message
 }
 
-async fn next_event(events: &mut Streaming<pb::SessionEvent>) -> pb::SessionEvent {
+async fn next_event(events: &mut EventStream) -> pb::SessionEvent {
     next_message(events).await.expect("事件流不应提前结束")
 }
 
-/// 读事件直到某能力的状态满足条件,返回该状态。所有事件的序号必须连续。
+/// 读事件直到某能力的状态满足条件,返回该状态。序号连续性由 [`next_message`] 检查。
 async fn wait_event_status(
-    events: &mut Streaming<pb::SessionEvent>,
+    events: &mut EventStream,
     capability: pb::Capability,
     ready: impl Fn(&pb::CapabilityStatus) -> bool,
 ) -> pb::CapabilityStatus {
@@ -1315,7 +1795,7 @@ async fn unix_socket_is_owner_only_and_serves_requests() {
 
     let gateway = bounded(
         "Gateway 启动",
-        Gateway::start(gateway_config(&[("dead", dead_backend())], 300)),
+        Gateway::start(gateway_config(&[("dead", dead_backend())], 300, 50)),
     )
     .await
     .expect("Gateway 应能启动");
@@ -1416,15 +1896,50 @@ fn write_config(dir: &Path, listen: &str) -> PathBuf {
     path
 }
 
-fn spawn_gateway(config: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_pinshuo-gateway"))
-        .arg("--config")
-        .arg(config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("启动 pinshuo-gateway")
+/// 子进程的守卫:离开作用域时,若仍在运行则杀掉,并回收。
+/// 失败路径(panic、断言失败)也不会遗留挂起的 Gateway 进程。
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        // 已发出 SIGKILL,只回收它。回收有上限,不会在这里挂起。
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl std::ops::Deref for ChildGuard {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+fn spawn_gateway(config: &Path) -> ChildGuard {
+    ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_pinshuo-gateway"))
+            .arg("--config")
+            .arg(config)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 pinshuo-gateway"),
+    )
 }
 
 /// 等待子进程退出,最多 `WAIT`。超时则杀掉并失败。
@@ -1503,8 +2018,26 @@ fn binary_exits_two_on_a_non_loopback_listen_address() {
 #[derive(Default)]
 struct PinyinStub {
     key_fail_next: AtomicBool,
+    /// 非空:下一次按键返回这个引擎业务错误码(EngineError,不是 gRPC 传输错误),连接不变。只生效一次。
+    key_error_next: Mutex<Option<i32>>,
+    /// 为真:按键在记录之后阻塞,直到 `key_release` 被通知(或 `WAIT` 超时)。
+    key_gate: AtomicBool,
+    /// 按键进入阻塞时通知测试。
+    key_entered: tokio::sync::Notify,
+    /// 放行被阻塞的按键。
+    key_release: tokio::sync::Notify,
     reset_fail: AtomicBool,
     resets: Mutex<Vec<String>>,
+    /// 为真:reset 返回业务错误 ENGINE_UNAVAILABLE(不是传输错误),会话进入孤儿。
+    reset_refuse: AtomicBool,
+    /// 为真:健康检查返回 UNAVAILABLE,使 Gateway 观察到断开并重连。
+    health_fail: AtomicBool,
+    /// 为真:reset 在记录之后阻塞,直到 `reset_release` 被通知(或 `WAIT` 超时)。
+    reset_gate: AtomicBool,
+    /// reset 进入阻塞时通知测试。
+    reset_entered: tokio::sync::Notify,
+    /// 放行被阻塞的 reset。
+    reset_release: tokio::sync::Notify,
 }
 
 #[tonic::async_trait]
@@ -1525,6 +2058,9 @@ impl EngineService for PinyinStub {
         &self,
         _request: Request<EngGetHealth>,
     ) -> Result<Response<EngGetHealthResponse>, tonic::Status> {
+        if self.health_fail.load(Ordering::SeqCst) {
+            return Err(tonic::Status::unavailable("测试注入:健康检查失败"));
+        }
         Ok(Response::new(EngGetHealthResponse {
             state: EngHealthState::Ready as i32,
             reason: HealthReason::None as i32,
@@ -1536,8 +2072,28 @@ impl EngineService for PinyinStub {
         &self,
         _request: Request<EngKeyRequest>,
     ) -> Result<Response<EngKeyResponse>, tonic::Status> {
+        if self.key_gate.load(Ordering::SeqCst) {
+            self.key_entered.notify_one();
+            if tokio::time::timeout(WAIT, self.key_release.notified())
+                .await
+                .is_err()
+            {
+                return Err(tonic::Status::unavailable("测试注入:按键放行超时"));
+            }
+        }
         if self.key_fail_next.swap(false, Ordering::SeqCst) {
             return Err(tonic::Status::unavailable("测试注入:按键失败"));
+        }
+        let injected = self.key_error_next.lock().expect("桩的错误锁").take();
+        if let Some(code) = injected {
+            return Ok(Response::new(EngKeyResponse {
+                outcome: Some(eng_key_response::Outcome::Error(
+                    pinshuo_proto::engine::EngineError {
+                        code,
+                        message: "测试注入:业务错误".to_string(),
+                    },
+                )),
+            }));
         }
         let result = EngPinyinResult {
             code: PinyinCode::Composing as i32,
@@ -1571,6 +2127,25 @@ impl EngineService for PinyinStub {
             .lock()
             .expect("桩的记录锁")
             .push(request.into_inner().session_id);
+        if self.reset_gate.load(Ordering::SeqCst) {
+            self.reset_entered.notify_one();
+            if tokio::time::timeout(WAIT, self.reset_release.notified())
+                .await
+                .is_err()
+            {
+                return Err(tonic::Status::unavailable("测试注入:放行超时"));
+            }
+        }
+        if self.reset_refuse.load(Ordering::SeqCst) {
+            return Ok(Response::new(EngResetResponse {
+                outcome: Some(eng_reset_response::Outcome::Error(
+                    pinshuo_proto::engine::EngineError {
+                        code: pinshuo_proto::engine::ErrorCode::EngineUnavailable as i32,
+                        message: "测试注入:reset 被拒绝".to_string(),
+                    },
+                )),
+            }));
+        }
         if self.reset_fail.load(Ordering::SeqCst) {
             return Err(tonic::Status::unavailable("测试注入:reset 失败"));
         }
@@ -1701,6 +2276,282 @@ async fn failed_reset_on_release_is_retried_before_the_next_engine_call() {
     assert_eq!(stub.resets.lock().expect("记录").len(), 2);
 
     close(&mut client, &b).await.expect("关闭 B");
+    shutdown_frontend(frontend).await;
+}
+
+/// 孤儿重试期间连接换代:会话的组合属于旧连接,重试等待时连接已经换代,
+/// 之后的调用必须丢弃组合,不能在旧组合上继续(prepare 在取得句柄后再次比较连接)。
+#[tokio::test]
+async fn link_change_during_orphan_retry_drops_composition_before_use() {
+    let stub = Arc::new(PinyinStub::default());
+    let address = serve_stub_shared(stub.clone()).await;
+    let frontend = start_frontend(&[("stub", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    // 会话 C 组合(它的第一次引擎调用会先补做 A 的 reset)。
+    let a = open(&mut client, "frontend-a").await;
+    key(&mut client, &a, letter('n')).await.expect("A 组合");
+    // reset 以业务错误拒绝(不是 gRPC 传输错误),所以不会让后端断开。
+    stub.reset_refuse.store(true, Ordering::SeqCst);
+    close(&mut client, &a).await.expect("关闭 A");
+    stub.reset_refuse.store(false, Ordering::SeqCst);
+    let c = open(&mut client, "frontend-c").await;
+    key(&mut client, &c, letter('n')).await.expect("C 组合");
+
+    // 会话 D 组合后关闭,reset 失败:D 成为孤儿,留给 C 的下一次调用去重试。
+    let d = open(&mut client, "frontend-d").await;
+    key(&mut client, &d, letter('n')).await.expect("D 组合");
+    stub.reset_refuse.store(true, Ordering::SeqCst);
+    close(&mut client, &d).await.expect("关闭 D");
+    stub.reset_refuse.store(false, Ordering::SeqCst);
+
+    // C 的翻页进入孤儿重试,其中的 reset 被阻塞。
+    stub.reset_gate.store(true, Ordering::SeqCst);
+    let mut other = client.clone();
+    let c_for_page = c.clone();
+    let pending =
+        tokio::spawn(async move { page(&mut other, &c_for_page, PageDirection::Next).await });
+    bounded("重试中的 reset 开始", stub.reset_entered.notified()).await;
+
+    // 在阻塞期间断开并重连:连接换代,C 的组合不再属于当前连接。
+    stub.health_fail.store(true, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| !s.usable).await;
+    stub.health_fail.store(false, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    // 放行 reset:翻页在取得新连接的句柄后发现组合已丢失,返回 CAPABILITY_UNAVAILABLE。
+    stub.reset_gate.store(false, Ordering::SeqCst);
+    stub.reset_release.notify_one();
+    let result = bounded("C 的翻页", pending)
+        .await
+        .expect("翻页任务不应 panic");
+    assert_error(result, ClientErrorCode::CapabilityUnavailable);
+
+    // 组合丢失随下一次按键结果告知;空格按未处理交还应用。
+    let space = key(&mut client, &c, VK_SPACE).await.expect("空格应成功");
+    assert_eq!(space.code, PinyinOutcome::Unhandled as i32);
+    assert!(space.composition_lost, "组合丢失应随下一次按键结果告知");
+
+    close(&mut client, &c).await.expect("关闭 C");
+    shutdown_frontend(frontend).await;
+}
+
+/// 桩引擎上的一个会话,组合已开始("n")。返回桩、前端、客户端和会话 id。
+async fn stub_with_composition() -> (Arc<PinyinStub>, Frontend, Client, String) {
+    let stub = Arc::new(PinyinStub::default());
+    let address = serve_stub_shared(stub.clone()).await;
+    let frontend = start_frontend(&[("stub", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    let session = open(&mut client, "test-frontend").await;
+    let first = key(&mut client, &session, letter('n'))
+        .await
+        .expect("组合开始");
+    assert_eq!(first.code, PinyinOutcome::Composing as i32);
+    (stub, frontend, client, session)
+}
+
+/// 桩引擎在组合中途返回业务错误 `engine_code`(连接不变)。
+/// 期望:这次调用返回 `expected`;组合被丢弃(页面查询得到过期候选);引擎会话先被 reset;
+/// 下一次按键结果告知组合丢失;会话可以继续使用。
+async fn engine_business_error_drops_composition(
+    engine_code: pinshuo_proto::engine::ErrorCode,
+    expected: ClientErrorCode,
+) {
+    let (stub, frontend, mut client, session) = stub_with_composition().await;
+    stub.key_error_next
+        .lock()
+        .expect("错误开关")
+        .replace(engine_code as i32);
+    assert_error(key(&mut client, &session, letter('i')).await, expected);
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let fresh = key(&mut client, &session, letter('o'))
+        .await
+        .expect("会话可以继续使用");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert!(fresh.composition_lost, "组合丢失应随下一次按键结果告知");
+    assert_eq!(
+        stub.resets.lock().expect("记录").clone(),
+        vec![session.clone()],
+        "丢弃后引擎会话先被 reset 一次"
+    );
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+}
+
+/// 业务错误 STALE_SNAPSHOT(引擎说组合已结束或快照过期)是可失效的失败:组合必须丢弃。
+/// 这正是变异 M07(失败后不丢弃组合)要被检出的行为。
+#[tokio::test]
+async fn engine_stale_snapshot_business_error_drops_the_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::StaleSnapshot,
+        ClientErrorCode::StaleCandidates,
+    )
+    .await;
+}
+
+/// 可失效:INVALID_CANDIDATE 的按键结果。
+#[tokio::test]
+async fn engine_invalid_candidate_business_error_drops_the_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::InvalidCandidate,
+        ClientErrorCode::InvalidCandidate,
+    )
+    .await;
+}
+
+/// 可失效:ENGINE_UNAVAILABLE 业务错误(引擎自己报告不可用),对前端是能力不可用。
+#[tokio::test]
+async fn engine_unavailable_business_error_drops_the_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::EngineUnavailable,
+        ClientErrorCode::CapabilityUnavailable,
+    )
+    .await;
+}
+
+/// 可失效:SESSION_SPEECH_IN_PROGRESS(同一会话仍有语音)。
+#[tokio::test]
+async fn engine_session_speech_in_progress_business_error_drops_the_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::SessionSpeechInProgress,
+        ClientErrorCode::SpeechInProgress,
+    )
+    .await;
+}
+
+/// 可失效:ENGINE_HELD_BY_SPEECH 落在本会话自己的组合上时,组合也不可信,必须丢弃。
+#[tokio::test]
+async fn engine_held_by_speech_business_error_drops_own_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::EngineHeldBySpeech,
+        ClientErrorCode::EngineBusy,
+    )
+    .await;
+}
+
+/// 可失效:未指定或无法解释的业务错误按内部错误处理,同样丢弃组合。
+#[tokio::test]
+async fn engine_unspecified_business_error_is_internal_and_drops_the_composition() {
+    engine_business_error_drops_composition(
+        pinshuo_proto::engine::ErrorCode::Unspecified,
+        ClientErrorCode::Internal,
+    )
+    .await;
+}
+
+/// 不可失效:INVALID_REQUEST 说明请求参数有问题,不说明组合不可信。组合保留,页面仍可用,
+/// 不 reset,不告知丢失。这里是 `session::fail` 的非失效分支;改坏成失效时这个测试失败。
+#[tokio::test]
+async fn engine_invalid_request_business_error_keeps_the_composition() {
+    let (stub, frontend, mut client, session) = stub_with_composition().await;
+    stub.key_error_next
+        .lock()
+        .expect("错误开关")
+        .replace(pinshuo_proto::engine::ErrorCode::InvalidRequest as i32);
+    assert_error(
+        key(&mut client, &session, letter('i')).await,
+        ClientErrorCode::InvalidRequest,
+    );
+
+    let candidates = page(&mut client, &session, PageDirection::Next)
+        .await
+        .expect("组合仍在,翻页应成功");
+    assert_eq!(texts(&candidates), vec!["你"]);
+    let next = key(&mut client, &session, letter('i'))
+        .await
+        .expect("组合仍可继续");
+    assert_eq!(next.code, PinyinOutcome::Composing as i32);
+    assert!(!next.composition_lost, "参数错误不告知组合丢失");
+    assert!(
+        stub.resets.lock().expect("记录").is_empty(),
+        "参数错误不需要 reset"
+    );
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+}
+
+/// 引擎占用(EngineBusy)只属于发出请求的这个会话:另一个会话的组合不受影响,
+/// 而且被拒绝的会话没有组合,所以它不会收到虚假的组合丢失告知。真实假后端,引擎独占。
+#[tokio::test]
+async fn engine_busy_from_another_session_leaves_this_composition_alone() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let a = open(&mut client, "frontend-a").await;
+    type_keys(&mut client, &a, &compose("ni")).await;
+    let b = open(&mut client, "frontend-b").await;
+    assert_error(
+        key(&mut client, &b, letter('n')).await,
+        ClientErrorCode::EngineBusy,
+    );
+
+    // A 的组合完好:翻页有候选,按键继续组合,没有丢失告知。
+    let candidates = page(&mut client, &a, PageDirection::Next)
+        .await
+        .expect("A 的组合仍在");
+    assert!(candidates.total > 0);
+    let moved = key(&mut client, &a, VK_DOWN).await.expect("A 继续组合");
+    assert_eq!(moved.code, PinyinOutcome::Composing as i32);
+    assert_eq!(moved.preedit, "ni");
+    assert!(!moved.composition_lost, "另一会话被占用不得告知 A 组合丢失");
+
+    // A 关闭后 B 可以组合,而且 B 没有收到虚假的组合丢失告知。
+    close(&mut client, &a).await.expect("关闭 A");
+    let b_first = key(&mut client, &b, letter('n'))
+        .await
+        .expect("B 在引擎空闲后组合");
+    assert_eq!(b_first.code, PinyinOutcome::Composing as i32);
+    assert_eq!(b_first.preedit, "n");
+    assert!(!b_first.composition_lost, "B 没有组合被丢弃,不得告知");
+
+    close(&mut client, &b).await.expect("关闭 B");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
+}
+
+/// 按键在引擎处理期间,拼音变为不可用(健康检查观察到)。回复到达时,组合所在的连接已经不是当前连接:
+/// 回复不记入组合,这次调用返回 CAPABILITY_UNAVAILABLE,组合丢弃并随下一次结果告知。
+/// 改坏成不做回复之后的比较时,这次按键会成功并记入组合,测试失败。
+#[tokio::test]
+async fn key_in_flight_when_backend_turns_unavailable_is_not_recorded() {
+    let (stub, frontend, mut client, session) = stub_with_composition().await;
+    stub.key_gate.store(true, Ordering::SeqCst);
+    let mut other = client.clone();
+    let other_session = session.clone();
+    let pending = tokio::spawn(async move { key(&mut other, &other_session, letter('i')).await });
+    bounded("按键进入引擎", stub.key_entered.notified()).await;
+
+    stub.health_fail.store(true, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| !s.usable).await;
+    stub.key_gate.store(false, Ordering::SeqCst);
+    stub.key_release.notify_one();
+    let result = bounded("进行中的按键", pending)
+        .await
+        .expect("按键任务不应 panic");
+    assert_error(result, ClientErrorCode::CapabilityUnavailable);
+
+    stub.health_fail.store(false, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let fresh = key(&mut client, &session, letter('o'))
+        .await
+        .expect("会话可以继续使用");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert!(fresh.composition_lost, "组合丢失应随下一次按键结果告知");
+
+    close(&mut client, &session).await.expect("关闭会话");
     shutdown_frontend(frontend).await;
 }
 

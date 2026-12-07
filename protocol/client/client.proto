@@ -16,7 +16,8 @@
 // - 状态:CapabilityStatus 按能力分开报告(拼音、语音各一条),取值 AVAILABLE、DEGRADED、UNAVAILABLE。
 //   GetCapabilities 给出当前快照;SessionEvents 开流时先推一次全量,之后只推变化。
 //   后端不可用时,按键和语音请求返回 CAPABILITY_UNAVAILABLE,会话仍然有效,
-//   前端应把按键原样交还给应用,输入不中断。
+//   前端应把按键原样交还给应用,输入不中断。拼音组合随之丢弃:前端收到 pinyin_composition_lost
+//   (或下一次按键结果里的 composition_lost)后清空预编辑。
 // - 业务错误放在响应的 error 分支里(ClientError)。gRPC 状态码只用于传输和协议层面的失败。
 //
 // 演进规则(protobuf)
@@ -207,6 +208,11 @@ message PinyinResult {
   string preedit = 3;     // 预编辑:尚未上屏的拼音字母。部分选词后即为剩余拼音
   uint32 cursor = 4;      // 预编辑中的光标位置,由 Gateway 给出,前端原样使用
   CandidatePage page = 5; // 仍有候选时带上
+  // 组合已丢失:Gateway 在上一次拼音结果之后丢弃了该会话的组合(拼音后端断开、重连或不可用)。
+  // 为真时前端应先清空预编辑,再应用本次结果。只在丢失后的第一个按键或选词结果里出现一次;
+  // 同一次丢失也可能已经经 SessionEvents 的 pinyin_composition_lost 送达,二者只出现其一。
+  // G2 新增(master 授权),字段号 6 为新分配,不复用旧号。
+  bool composition_lost = 6;
 }
 
 message PinyinKeyRequest {
@@ -332,5 +338,8 @@ message SessionEvent {
     SpeechFinal final_result = 5;     // 语音最终结果
     SpeechNoSpeech no_speech = 6;     // 无语音
     ClientError speech_error = 7;     // 语音段内的错误,例如后端在识别中途失败
+    // 拼音组合已丢弃(后端断开、重连或不可用)。前端应清空预编辑。
+    // 与 PinyinResult.composition_lost 同一次丢失只送达一次。G2 新增(master 授权),字段号 8 为新分配。
+    ClientError pinyin_composition_lost = 8;
   }
 }

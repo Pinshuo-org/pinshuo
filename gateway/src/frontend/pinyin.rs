@@ -22,8 +22,21 @@
 //!   也就是说,拼音返回 CAPABILITY_UNAVAILABLE 之后,Gateway 上这个会话的组合一定为空。
 //! - 会话的组合被丢弃后,后端可能仍持有它(例如调用超时但引擎已经处理)。下次使用前先 reset 后端
 //!   (`needs_reset`)。如果 reset 也失败,会话 id 记入 orphans,之后任一拼音调用前重试。
+//! - 组合属于一条后端连接(`Link`:登记序号、监督代数与传输连接计数)。连接断开、换代、传输连接重建、
+//!   或能力不可用时,组合即已丢失:它与当前连接不一致。每次 RPC 进入会话时(`live`)、取得后端句柄后
+//!   (`prepare`)、引擎回复之后(`still_linked`)、以及事件流被唤醒时都会比较(`sync_link`)。
+//! - 后端在两次前端调用之间重启、且快于健康检查周期(或健康检查根本没有观察到)时,Gateway 没有记录断开,
+//!   只有传输连接被 tonic 透明重建。为此 `live` 在组合所在的连接当前可用时先做一次 `GetHealth` 探测:
+//!   探测经过的连接若已重建,传输连接计数已加一,比较即能发现。这样下一次 PinyinPage、PinyinKey(空格)、
+//!   PinyinKey(字母)都不会在旧组合上继续,前端被告知组合已丢失。
+//! - 探测之后、引擎回复之后再各比较一次:回复的连接必须就是组合记录的那一条,否则这次回复不能记入组合。
+//!   探测的代价是每次拼音调用多一次本地 RPC。
+//! - 每次丢弃组合都记下"待告知"(`lost_notice`)。告知有两条路,同一次丢失只送达一次:事件流的
+//!   `pinyin_composition_lost`(立即),或下一次成功的按键、选词结果里的 `composition_lost`。
+//!   前端收到后清空预编辑。
 //! - 引擎返回的错误文字不转发,只用这里的固定说明,避免把内容带进日志或前端。
 
+use crate::gateway::Link;
 use crate::{BackendHandle, CallError, Capability};
 use pinshuo_proto::client::{self as pb, ClientErrorCode, PageDirection, PinyinOutcome};
 use pinshuo_proto::engine::{
@@ -61,6 +74,8 @@ pub(crate) struct Composition {
     pub texts: Vec<String>,
     /// 高亮项在全表里的下标。它所在的页就是当前页;空表时为 0。
     pub highlight: usize,
+    /// 组合产生时所用的后端连接。连接变化后,组合即已丢失(见 `sync_link`)。
+    pub link: Link,
 }
 
 impl Composition {
@@ -148,7 +163,21 @@ pub(crate) async fn key(
     if !(1..=254).contains(&vk) {
         return Err(Failure::invalid_request("按键的虚拟键码超出 1 到 254"));
     }
-    let mut st = live(session).await?;
+    let mut st = live(core, session).await?;
+    let mut result = key_locked(core, session, &mut st, key).await?;
+    // 组合丢失的告知随第一次成功的按键结果送达(只送达一次)。
+    result.composition_lost = take_notice(&mut st);
+    Ok(result)
+}
+
+/// 按键的主体,在会话的状态锁下执行。
+async fn key_locked(
+    core: &Core,
+    session: &Session,
+    mut st: &mut SessionState,
+    key: pb::KeyEvent,
+) -> Result<pb::PinyinResult, Failure> {
+    let vk = key.virtual_key;
     let m = key.modifiers.unwrap_or_default();
     if m.shift || m.control || m.alt || m.meta {
         return Ok(unhandled(&st));
@@ -166,7 +195,7 @@ pub(crate) async fn key(
         VK_SPACE => {
             let prepared = prepare(core, session, &mut st).await?;
             let index = composition(&st)?.highlight;
-            select_on_engine(prepared, session, &mut st, index, SelectKey::Space).await
+            select_on_engine(core, prepared, session, &mut st, index, SelectKey::Space).await
         }
         VK_DIGIT_1..=VK_DIGIT_5 => {
             let prepared = prepare(core, session, &mut st).await?;
@@ -174,7 +203,8 @@ pub(crate) async fn key(
             let index = composition(&st)?.index_in_page(row);
             match index {
                 Some(index) => {
-                    select_on_engine(prepared, session, &mut st, index, SelectKey::Digit).await
+                    select_on_engine(core, prepared, session, &mut st, index, SelectKey::Digit)
+                        .await
                 }
                 // 该页没有这个候选:数字被吞掉,组合不变。
                 None => composing(&st),
@@ -196,7 +226,7 @@ pub(crate) async fn page(
     session: &Session,
     direction: PageDirection,
 ) -> Result<pb::CandidatePage, Failure> {
-    let mut st = live(session).await?;
+    let mut st = live(core, session).await?;
     if direction == PageDirection::Unspecified {
         return Err(Failure::invalid_request("翻页方向未指定"));
     }
@@ -219,8 +249,21 @@ pub(crate) async fn select(
     index_in_page: u32,
     snapshot: u64,
 ) -> Result<pb::PinyinResult, Failure> {
-    let mut st = live(session).await?;
-    let comp = composition(&st)?;
+    let mut st = live(core, session).await?;
+    let mut result = select_locked(core, session, &mut st, index_in_page, snapshot).await?;
+    result.composition_lost = take_notice(&mut st);
+    Ok(result)
+}
+
+/// 选词的主体,在会话的状态锁下执行。
+async fn select_locked(
+    core: &Core,
+    session: &Session,
+    mut st: &mut SessionState,
+    index_in_page: u32,
+    snapshot: u64,
+) -> Result<pb::PinyinResult, Failure> {
+    let comp = composition(st)?;
     if snapshot != 0 && snapshot != comp.snapshot {
         return Err(Failure::stale_candidates());
     }
@@ -231,12 +274,14 @@ pub(crate) async fn select(
         .index_in_page(index_in_page as usize)
         .ok_or_else(Failure::invalid_candidate)?;
     let prepared = prepare(core, session, &mut st).await?;
-    select_on_engine(prepared, session, &mut st, index, SelectKey::Digit).await
+    select_on_engine(core, prepared, session, &mut st, index, SelectKey::Digit).await
 }
 
 /// 重置:清空组合。后端不可用时,Gateway 上的组合照样清空,后端的 reset 留待下次使用前补做。
 pub(crate) async fn reset(core: &Core, session: &Session) -> Result<(), Failure> {
-    let mut st = live(session).await?;
+    let mut st = live(core, session).await?;
+    // 前端主动重置:它已经清空了预编辑,不再需要告知组合丢失。
+    st.lost_notice = false;
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
     }
@@ -301,6 +346,10 @@ async fn prepare(
         Ok(handle) => handle,
         Err(failure) => return Err(fail(st, failure)),
     };
+    // 重试 orphans 时可能等待了后端,连接已经换代:组合不属于新连接,丢弃并告知前端。
+    if sync_link(st, Some(handle.link())) {
+        return Err(Failure::unavailable());
+    }
     if st.needs_reset {
         if let Err(failure) = engine_reset(&handle, &session.id).await {
             return Err(fail(st, failure));
@@ -317,6 +366,7 @@ async fn engine_key(
     vk: u32,
 ) -> Result<pb::PinyinResult, Failure> {
     let handle = prepare(core, session, st).await?;
+    let link = handle.link();
     let mut client = handle.client();
     let request = eng::PinyinKeyRequest {
         session_id: session.id.clone(),
@@ -330,8 +380,11 @@ async fn engine_key(
         Ok(reply) => reply.into_inner(),
         Err(err) => return Err(fail(st, call_failure(err))),
     };
+    if !still_linked(core, link) {
+        return Err(fail(st, Failure::unavailable()));
+    }
     match reply.outcome {
-        Some(pinyin_key_response::Outcome::Result(result)) => apply_engine_result(st, result),
+        Some(pinyin_key_response::Outcome::Result(result)) => apply_engine_result(st, result, link),
         Some(pinyin_key_response::Outcome::Error(error)) => {
             Err(fail(st, engine_failure(error.code)))
         }
@@ -341,6 +394,7 @@ async fn engine_key(
 
 /// 在引擎上选词(空格、数字键或 PinyinSelect),`index` 是全表下标。
 async fn select_on_engine(
+    core: &Core,
     handle: BackendHandle,
     session: &Session,
     st: &mut SessionState,
@@ -348,6 +402,7 @@ async fn select_on_engine(
     select_key: SelectKey,
 ) -> Result<pb::PinyinResult, Failure> {
     let snapshot = composition(st)?.snapshot;
+    let link = handle.link();
     let mut client = handle.client();
     let request = eng::PinyinSelectRequest {
         session_id: session.id.clone(),
@@ -359,8 +414,13 @@ async fn select_on_engine(
         Ok(reply) => reply.into_inner(),
         Err(err) => return Err(fail(st, call_failure(err))),
     };
+    if !still_linked(core, link) {
+        return Err(fail(st, Failure::unavailable()));
+    }
     match reply.outcome {
-        Some(pinyin_select_response::Outcome::Result(result)) => apply_engine_result(st, result),
+        Some(pinyin_select_response::Outcome::Result(result)) => {
+            apply_engine_result(st, result, link)
+        }
         Some(pinyin_select_response::Outcome::Error(error)) => {
             Err(fail(st, engine_failure(error.code)))
         }
@@ -407,6 +467,7 @@ async fn navigate(
 fn apply_engine_result(
     st: &mut SessionState,
     result: eng::PinyinResult,
+    link: Link,
 ) -> Result<pb::PinyinResult, Failure> {
     let code = eng::PinyinCode::try_from(result.code).unwrap_or(eng::PinyinCode::Unspecified);
     let mut commit_text = String::new();
@@ -433,6 +494,7 @@ fn apply_engine_result(
                     cursor: result.cursor,
                     texts: list.texts,
                     highlight: 0,
+                    link,
                 });
             }
         }
@@ -463,6 +525,7 @@ fn result_of(
             preedit: comp.preedit.clone(),
             cursor: comp.cursor,
             page: Some(comp.candidate_page()),
+            composition_lost: false,
         },
         None => pb::PinyinResult {
             code: code as i32,
@@ -470,6 +533,7 @@ fn result_of(
             preedit: String::new(),
             cursor: 0,
             page: None,
+            composition_lost: false,
         },
     }
 }
@@ -529,19 +593,72 @@ fn call_failure(_: CallError) -> Failure {
 /// 失败时的状态处理:会失效的失败丢弃组合,并标记需要 reset。
 fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     if failure.invalidates {
-        st.composition = None;
-        st.needs_reset = true;
+        discard(st);
     }
     failure
 }
 
+/// 丢弃组合。后端可能仍持有它,所以标记需要 reset;确实丢弃了组合时记下待告知前端。
+fn discard(st: &mut SessionState) {
+    if st.composition.take().is_some() {
+        st.lost_notice = true;
+    }
+    st.needs_reset = true;
+}
+
+/// 组合所属的连接不是 `current` 时丢弃组合:连接断开、换代,或能力不可用(`current` 为 `None`)。
+/// 返回是否丢弃了组合。没有组合时什么也不做。
+///
+/// 事件流和每次 RPC 都调用它,所以组合丢失不依赖前端的下一次调用。
+pub(crate) fn sync_link(st: &mut SessionState, current: Option<Link>) -> bool {
+    let moved = matches!(&st.composition, Some(comp) if Some(comp.link) != current);
+    if moved {
+        discard(st);
+    }
+    moved
+}
+
+/// 取得并清零待告知的组合丢失。
+pub(crate) fn take_notice(st: &mut SessionState) -> bool {
+    std::mem::take(&mut st.lost_notice)
+}
+
 /// 取得会话的状态锁。会话已释放时返回 UNKNOWN_SESSION。
-async fn live(session: &Session) -> Result<MutexGuard<'_, SessionState>, Failure> {
-    let st = session.state.lock().await;
+///
+/// 取得之后,若拼音当前可用,先经当前连接做一次探测(见 [`confirm_transport`]),再与当前拼音连接比较,
+/// 组合已经不属于当前连接时丢弃它。
+async fn live<'a>(
+    core: &Core,
+    session: &'a Session,
+) -> Result<MutexGuard<'a, SessionState>, Failure> {
+    let mut st = session.state.lock().await;
     if st.closed {
         return Err(Failure::unknown_session());
     }
+    if core.gateway.link_for(Capability::Pinyin).is_some() {
+        confirm_transport(core).await;
+    }
+    sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
     Ok(st)
+}
+
+/// 经当前拼音连接做一次健康探测(GetHealth),调用有超时上限。结果不用:它的作用是让传输连接在
+/// 读取组合之前完成重建(若后端已在两次调用之间重启,tonic 在这里透明重连并使传输连接计数加一)。
+/// 探测失败时,句柄的 `call` 已经把拼音标为不可用,随后的 `sync_link` 会丢弃组合。
+async fn confirm_transport(core: &Core) {
+    let Ok(handle) = pinyin_handle(core) else {
+        return;
+    };
+    let mut client = handle.client();
+    let _ = handle
+        .call(client.get_health(eng::GetHealthRequest {}))
+        .await;
+}
+
+/// 引擎回复之后:拼音连接仍是调用前取得的那一条。不是时,回复不能确定来自组合所在的连接,
+/// 调用方应按传输失败处理(丢弃组合,不记入结果)。
+fn still_linked(core: &Core, link: Link) -> bool {
+    core.gateway.link_for(Capability::Pinyin) == Some(link)
 }
 
 fn composition(st: &SessionState) -> Result<&Composition, Failure> {

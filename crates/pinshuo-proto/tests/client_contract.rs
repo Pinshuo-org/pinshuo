@@ -130,6 +130,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("CandidatePage", "total", 5, "uint32"),
     ("CandidatePage", "texts", 6, "repeated string"),
 ("CandidatePage", "highlight_in_page", 7, "uint32"),
+("PinyinResult", "composition_lost", 6, "bool"),
     ("PinyinResult", "code", 1, "PinyinOutcome"),
     ("PinyinResult", "commit_text", 2, "string"),
     ("PinyinResult", "preedit", 3, "string"),
@@ -170,6 +171,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SessionEvent", "final_result", 5, "SpeechFinal"),
     ("SessionEvent", "no_speech", 6, "SpeechNoSpeech"),
     ("SessionEvent", "speech_error", 7, "ClientError"),
+    ("SessionEvent", "pinyin_composition_lost", 8, "ClientError"),
 ];
 
 /// (枚举, 值名, 值号)
@@ -632,6 +634,7 @@ impl ClientService for FakeGateway {
                     texts: FAKE_PAGE.iter().map(|s| s.to_string()).collect(),
                     highlight_in_page: 0,
                 }),
+                composition_lost: false,
             })),
         }))
     }
@@ -673,6 +676,7 @@ impl ClientService for FakeGateway {
                 preedit: String::new(),
                 cursor: 0,
                 page: None,
+                composition_lost: false,
             })),
         }))
     }
