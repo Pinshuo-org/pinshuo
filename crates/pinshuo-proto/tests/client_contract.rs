@@ -94,6 +94,7 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechDraft",
     "SpeechFinal",
     "SpeechNoSpeech",
+    "SpeechLevel",
     "SessionEventsRequest",
     "SessionEvent",
 ];
@@ -172,6 +173,8 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SessionEvent", "no_speech", 6, "SpeechNoSpeech"),
     ("SessionEvent", "speech_error", 7, "ClientError"),
     ("SessionEvent", "pinyin_composition_lost", 8, "ClientError"),
+    ("SessionEvent", "speech_level", 9, "SpeechLevel"),
+    ("SpeechLevel", "level", 1, "float"),
 ];
 
 /// (枚举, 值名, 值号)

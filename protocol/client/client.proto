@@ -325,6 +325,12 @@ message SpeechFinal {
 
 message SpeechNoSpeech {} // 无语音:本段结束,没有可上屏的文字
 
+// 录音中的输入电平,大约每 100 毫秒一条,只在数值明显变化时推送。只有后端能提供时才会有;
+// 没有这类事件不是错误,前端不画音量条即可。只是一个数,不含音频内容。
+message SpeechLevel {
+  float level = 1; // 0 到 1,0 为静音
+}
+
 message SessionEventsRequest {
   string session_id = 1;
 }
@@ -341,5 +347,6 @@ message SessionEvent {
     // 拼音组合已丢弃(后端断开、重连或不可用)。前端应清空预编辑。
     // 与 PinyinResult.composition_lost 同一次丢失只送达一次。G2 新增(master 授权),字段号 8 为新分配。
     ClientError pinyin_composition_lost = 8;
+    SpeechLevel speech_level = 9;     // 录音中的输入电平(可选;后端不能提供时没有)
   }
 }

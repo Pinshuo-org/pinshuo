@@ -671,6 +671,8 @@ enum Ev {
     Draft(String),
     Final(String),
     NoSpeech,
+    /// 输入电平,百分数(四舍五入)。
+    Level(u32),
     /// 语音错误:错误码和说明。
     Error(ClientErrorCode, String),
     /// 拼音组合丢失通知。
@@ -697,6 +699,7 @@ fn seen(event: session_event::Event) -> Ev {
             Ev::Error(code(&error), error.message.clone())
         }
         session_event::Event::PinyinCompositionLost(_) => Ev::PinyinLost,
+        session_event::Event::SpeechLevel(level) => Ev::Level((level.level * 100.0).round() as u32),
     }
 }
 
@@ -861,6 +864,7 @@ impl EngineService for VoiceStub {
             capabilities: self.capabilities(),
             engine_exclusive: true,
             engine_id: "stub".to_string(),
+            speech_level: false,
         }))
     }
 
@@ -1056,6 +1060,13 @@ impl EngineService for VoiceStub {
         }))
     }
 
+    async fn speech_level(
+        &self,
+        _request: Request<eng::SpeechLevelRequest>,
+    ) -> Result<Response<eng::SpeechLevelResponse>, Status> {
+        Err(Status::unimplemented("测试桩不提供输入电平"))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<eng::SpeechCancelRequest>,
@@ -1213,6 +1224,49 @@ async fn full_flow_emits_the_ordered_events_and_frees_the_engine() {
         .await
         .expect("段结束后引擎应已释放,另一会话可以按下");
     cancel(&mut rig.client, &b).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 输入电平:后端声明了就在录音期间推给前端(量化后,只推变化),松开之后不再推;
+/// 其余的事件顺序与没有电平时一致。
+#[tokio::test]
+async fn level_events_flow_while_listening_and_stop_at_release() {
+    let mut rig = rig(
+        SpeechConfig {
+            level: true,
+            ..script()
+        },
+        50,
+        10_000,
+    )
+    .await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    // 假后端按调用次数循环 0.2、0.4、0.6、0.8;等到至少看到前三个。
+    let mut levels = Vec::new();
+    while levels.len() < 3 {
+        match next_speech_event(&mut events).await {
+            Ev::Level(percent) => levels.push(percent),
+            Ev::Phase(SpeechPhase::Listening) => {}
+            other => panic!("录音中只应有阶段和电平事件,收到 {other:?}"),
+        }
+    }
+    assert_eq!(levels, vec![20, 40, 60], "电平按后端给出的顺序逐个推送");
+
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    let segment = collect_segment(&mut events).await;
+    // 松开后(进入识别)不再有电平事件;之前已排队的电平允许先到。
+    let recognizing = segment
+        .iter()
+        .position(|ev| *ev == Ev::Phase(SpeechPhase::Recognizing))
+        .expect("应进入识别阶段");
+    assert!(
+        segment[recognizing..].iter().all(|ev| !matches!(ev, Ev::Level(_))),
+        "识别阶段不应再推电平:{segment:?}"
+    );
+    assert!(segment.contains(&Ev::Final(FINAL_TEXT.to_string())), "语音本身不受影响:{segment:?}");
     rig.finish().await;
 }
 

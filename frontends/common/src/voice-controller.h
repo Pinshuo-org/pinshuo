@@ -119,6 +119,7 @@ private:
     bool hintActive_ = false;
     uint64_t hintEpoch_ = 0; // 画短提示时 GatewaySession::panelEpoch() 的值
     std::string draft_;      // 仅在内存中显示,绝不写入日志
+    float level_ = 0;        // 最近一次录音电平(0 到 1),一段语音结束时归零
     uint64_t lastEventSeq_ = 0;
     // 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
     std::string streamSessionId_;

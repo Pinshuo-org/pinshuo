@@ -27,6 +27,7 @@ namespace pinshuo {
 struct VoiceViewContent {
     client::v1::SpeechPhase phase = client::v1::SPEECH_PHASE_LISTENING;
     std::string draft;
+    float level = 0; // 录音中的输入电平 0 到 1;后端不能提供时恒为 0
     ui::v1::VoiceOutcome outcome = ui::v1::VOICE_OUTCOME_UNSPECIFIED; // phase 为 ENDED 时有效
     std::string text;
 };
@@ -44,6 +45,8 @@ public:
     void warmUp();
     // 显示或更新面板。辅助进程没确认显示之前,同时画预编辑。
     void show(const VoiceViewContent &content);
+    // 录音中的输入电平变了:只更新辅助进程的面板(音量条)。预编辑里没有音量条,所以辅助进程没在显示时什么也不做。
+    void setLevel(float level);
     // 面板用完了:辅助进程按 LINGER 或 IMMEDIATE 离场;预编辑是我们画的就清掉。
     void clear(bool immediate = false);
     // 面板不再属于语音(失焦、被拼音接管):收起辅助进程的面板,但不碰预编辑。

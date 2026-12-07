@@ -19,7 +19,7 @@ use pinshuo_proto::engine::{
     PinyinCode, PinyinKeyRequest, PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse,
     PinyinResult, PinyinSelectRequest, PinyinSelectResponse, SpeechAckRequest,
     SpeechAckResponse, SpeechCancelRequest, SpeechCancelResponse, SpeechDraft,
-    SpeechPollRequest, SpeechPollResponse, SpeechPollResult, SpeechPressRequest,
+    SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechPollRequest, SpeechPollResponse, SpeechPollResult, SpeechPressRequest,
     SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
 };
 use pinshuo_proto::{ENGINE_PROTOCOL_VERSION, FILE_DESCRIPTOR_SET};
@@ -52,6 +52,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechPoll", "SpeechPollRequest", "SpeechPollResponse"),
     ("SpeechAck", "SpeechAckRequest", "SpeechAckResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
+    ("SpeechLevel", "SpeechLevelRequest", "SpeechLevelResponse"),
 ];
 
 const FROZEN_MESSAGES: &[&str] = &[
@@ -84,6 +85,9 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechAckResponse",
     "SpeechCancelRequest",
     "SpeechCancelResponse",
+    "SpeechLevelRequest",
+    "SpeechLevelResult",
+    "SpeechLevelResponse",
     "EngineError",
 ];
 
@@ -93,6 +97,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("GetCapabilitiesResponse", "capabilities", 2, "repeated Capability"),
     ("GetCapabilitiesResponse", "engine_exclusive", 3, "bool"),
     ("GetCapabilitiesResponse", "engine_id", 4, "string"),
+    ("GetCapabilitiesResponse", "speech_level", 5, "bool"),
     ("GetHealthResponse", "state", 1, "HealthState"),
     ("GetHealthResponse", "reason", 2, "HealthReason"),
     ("GetHealthResponse", "detail", 3, "string"),
@@ -145,6 +150,10 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechCancelRequest", "session_id", 1, "string"),
     ("SpeechCancelResponse", "result", 1, "Empty"),
     ("SpeechCancelResponse", "error", 2, "EngineError"),
+    ("SpeechLevelRequest", "session_id", 1, "string"),
+    ("SpeechLevelResult", "level", 1, "float"),
+    ("SpeechLevelResponse", "result", 1, "SpeechLevelResult"),
+    ("SpeechLevelResponse", "error", 2, "EngineError"),
     ("EngineError", "code", 1, "ErrorCode"),
     ("EngineError", "message", 2, "string"),
 ];
@@ -424,6 +433,7 @@ impl EngineService for FakeEngine {
             capabilities: vec![Capability::Pinyin as i32, Capability::Speech as i32],
             engine_exclusive: true,
             engine_id: "fake-engine".to_string(),
+            speech_level: true,
         }))
     }
 
@@ -542,6 +552,17 @@ impl EngineService for FakeEngine {
         Err(Status::unimplemented("往返测试不调用 SpeechAck"))
     }
 
+    async fn speech_level(
+        &self,
+        request: Request<SpeechLevelRequest>,
+    ) -> Result<Response<SpeechLevelResponse>, Status> {
+        let req = request.into_inner();
+        self.log.speech.lock().unwrap().push(("level", req.session_id));
+        Ok(Response::new(SpeechLevelResponse {
+            outcome: Some(pinshuo_proto::engine::speech_level_response::Outcome::Result(SpeechLevelResult { level: 0.625 })),
+        }))
+    }
+
     async fn speech_cancel(
         &self,
         _request: Request<SpeechCancelRequest>,
@@ -578,6 +599,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         "一个后端同时声明拼音与语音"
     );
     assert!(caps.engine_exclusive, "拼音与语音共用引擎,必须声明互斥");
+    assert!(caps.speech_level, "能力声明里的 speech_level 无损");
     assert_eq!(caps.engine_id, "fake-engine");
 
     // 一次拼音按键:请求带修饰键和自定义页大小,响应带候选和快照。
@@ -650,6 +672,18 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         matches!(press.outcome, Some(speech_press_response::Outcome::Result(_))),
         "按下成功应返回结果分支"
     );
+    // 录音中取输入电平:数值无损。
+    let level = client
+        .speech_level(SpeechLevelRequest {
+            session_id: "voice-1".to_string(),
+        })
+        .await
+        .expect("SpeechLevel")
+        .into_inner();
+    match level.outcome {
+        Some(pinshuo_proto::engine::speech_level_response::Outcome::Result(r)) => assert_eq!(r.level, 0.625),
+        other => panic!("期望电平,实际 {other:?}"),
+    }
     client
         .speech_release(SpeechReleaseRequest {
             session_id: "voice-1".to_string(),
@@ -673,6 +707,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         log.speech.lock().unwrap().as_slice(),
         [
             ("press", "voice-1".to_string()),
+            ("level", "voice-1".to_string()),
             ("release", "voice-1".to_string()),
             ("poll", "voice-1".to_string()),
         ],

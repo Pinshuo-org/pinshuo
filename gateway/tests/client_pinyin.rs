@@ -2156,6 +2156,7 @@ impl EngineService for PinyinStub {
             capabilities: vec![EngineCapability::Pinyin as i32],
             engine_exclusive: true,
             engine_id: "stub".to_string(),
+            speech_level: false,
         }))
     }
 
@@ -2310,6 +2311,13 @@ impl EngineService for PinyinStub {
         _request: Request<SpeechAckRequest>,
     ) -> Result<Response<SpeechAckResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("桩不实现语音"))
+    }
+
+    async fn speech_level(
+        &self,
+        _request: Request<pinshuo_proto::engine::SpeechLevelRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::SpeechLevelResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("测试桩不提供输入电平"))
     }
 
     async fn speech_cancel(
@@ -2815,6 +2823,13 @@ impl EngineService for SharedStub {
     ) -> Result<Response<SpeechAckResponse>, tonic::Status> {
         self.0.speech_ack(request).await
     }
+    async fn speech_level(
+        &self,
+        _request: Request<pinshuo_proto::engine::SpeechLevelRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::SpeechLevelResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("测试桩不提供输入电平"))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<EngSpeechCancel>,

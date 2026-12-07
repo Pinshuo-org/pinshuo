@@ -215,6 +215,13 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
             renderUi(false, !keyDown_);
         }
         break;
+    case client::v1::SessionEvent::kSpeechLevel:
+        // 只在按住、浮层已画出时更新音量条;没有这类事件(后端不能提供)就一直是 0。
+        if (active_ && keyDown_ && shown_ && !host_.pinyinComposing()) {
+            level_ = event.speech_level().level();
+            view_->setLevel(level_);
+        }
+        break;
     case client::v1::SessionEvent::kFinalResult:
         draft_.clear();
         if (!host_.pinyinComposing()) clearPanel();
@@ -273,6 +280,7 @@ void VoiceController::showPanel(client::v1::SpeechPhase phase, const std::string
     VoiceViewContent content;
     content.phase = phase;
     content.draft = draft_;
+    content.level = phase == client::v1::SPEECH_PHASE_LISTENING ? level_ : 0;
     content.text = text;
     view_->show(content);
 }
@@ -282,6 +290,7 @@ void VoiceController::endLocal() {
     setActive(false);
     shown_ = false;
     draft_.clear();
+    level_ = 0;
     timer_.reset();
 }
 

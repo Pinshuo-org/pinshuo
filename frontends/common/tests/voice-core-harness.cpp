@@ -271,6 +271,11 @@ pb::SessionEvent evFinal(const std::string &text) {
     ev.mutable_final_result()->set_text(text);
     return ev;
 }
+pb::SessionEvent evLevel(float level) {
+    pb::SessionEvent ev;
+    ev.mutable_speech_level()->set_level(level);
+    return ev;
+}
 pb::SessionEvent evNoSpeech() {
     pb::SessionEvent ev;
     ev.mutable_no_speech();
@@ -588,6 +593,51 @@ void uiShown() {
     check(r.host->preedit == "别的输入法的预编辑" && r.host->shown.size() == 1,
           "voice never touched the preedit after SHOWN: another input method's preedit survives the whole segment");
     check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
+}
+
+// 输入电平:Gateway 推来的电平只更新辅助进程面板的音量条;预编辑里没有音量条,所以不碰它。
+// 电平只在按住时有效:松开(识别中)的面板不带电平,下一段从 0 开始。
+void uiLevel() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the panel is shown by the helper");
+    check(ui.helper->scenes()[0].level == 0.0f, "the first scene starts at level 0 (no level event yet)");
+
+    r.gw->pushEvent(evLevel(0.4f));
+    check(r.host->pumpUntil([&] { return !ui.helper->scenes().empty() && ui.helper->scenes().back().level > 0.39f; }),
+          "a level event reaches the helper panel as VoicePanel.level");
+    r.gw->pushEvent(evLevel(0.8f));
+    check(r.host->pumpUntil([&] { return ui.helper->scenes().back().level > 0.79f; }), "the next level updates the bar again");
+    check(r.host->preedit.empty() && r.host->shown.size() == 1, "level updates never touch the preedit while the helper shows the panel");
+    // 草稿到来时重画面板,音量条的值保留。
+    r.gw->pushEvent(evDraft("带音量的草稿"));
+    check(r.host->pumpUntil([&] { return ui.helper->anyContentIn("带音量的草稿"); }), "the draft reaches the helper");
+    check(ui.helper->scenes().back().level > 0.79f, "the redraw keeps the current level");
+
+    check(r.voice->released(), "release is consumed");
+    check(r.host->pumpUntil([&] { return ui.helper->scenes().back().phase == pb::SPEECH_PHASE_RECOGNIZING; }), "recognizing scene sent");
+    check(ui.helper->scenes().back().level == 0.0f, "the recognizing panel carries no level");
+    const size_t before = ui.helper->scenes().size();
+    r.gw->pushEvent(evLevel(0.6f)); // 松开后迟到的电平:忽略
+    r.host->pumpUntil([&] { return false; }, 200);
+    check(ui.helper->scenes().size() == before, "a late level event after release sends no scene");
+}
+
+// 没有辅助进程(纯预编辑):电平事件被忽略,预编辑不变。
+void levelWithoutHelper() {
+    Rig r;
+    pushOpenSession(*r.gw, "lvl-1");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushSpeechCancelOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(r.host->preedit == "正在聆听...", "the indicator is drawn in the preedit");
+    const size_t drawn = r.host->shown.size();
+    r.gw->pushEvent(evLevel(0.7f));
+    r.host->pumpUntil([&] { return false; }, 200);
+    check(r.host->shown.size() == drawn && r.host->preedit == "正在聆听...", "a level event does not redraw the preedit");
 }
 
 // 辅助进程回 FAILED:系统界面(预编辑)继续显示,草稿也画在预编辑里。
@@ -918,7 +968,7 @@ const Scenario kScenarios[] = {
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
     {"shared-session", sharedSession}, {"lease-shared", leaseShared}, {"voice-active-mirror", voiceActiveMirror},
     {"stale-stream", staleStream},     {"hint-invalidated-by-pinyin", hintInvalidatedByPinyin},
-    {"ui-shown", uiShown},             {"ui-failed", uiFailed},   {"ui-timeout", uiTimeout},     {"ui-link-lost", uiLinkLost},
+    {"ui-shown", uiShown}, {"ui-level", uiLevel}, {"level-no-helper", levelWithoutHelper},             {"ui-failed", uiFailed},   {"ui-timeout", uiTimeout},     {"ui-link-lost", uiLinkLost},
     {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
     {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
     {"ui-launch", uiLaunch},

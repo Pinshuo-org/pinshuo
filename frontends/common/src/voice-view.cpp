@@ -49,6 +49,7 @@ void VoiceView::show(const VoiceViewContent &content) {
         ui::v1::VoicePanel *panel = scene.mutable_voice();
         panel->set_phase(content.phase);
         panel->set_draft(content.draft);
+        if (content.phase == client::v1::SPEECH_PHASE_LISTENING) panel->set_level(content.level);
         if (content.phase == client::v1::SPEECH_PHASE_ENDED) panel->set_outcome(content.outcome);
         seq = ui_->show(subscription_, std::move(scene)); // 0:辅助进程此刻不可用
     }
@@ -62,6 +63,12 @@ void VoiceView::show(const VoiceViewContent &content) {
     }
     // 辅助进程没确认显示(或不可用)就画预编辑;确认过的,预编辑保持收起,辅助进程更新自己的面板。
     if (!helperShown_) drawPreedit(content.text);
+}
+
+void VoiceView::setLevel(float level) {
+    if (!current_ || !helperShown_ || current_->phase != client::v1::SPEECH_PHASE_LISTENING) return;
+    current_->level = level;
+    show(*current_); // helperShown_ 为真,所以 show 不会碰预编辑
 }
 
 void VoiceView::clear(bool immediate) {

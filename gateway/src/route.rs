@@ -29,6 +29,8 @@ pub(crate) struct Declaration {
     pub protocol_version: u32,
     pub capabilities: BTreeSet<Capability>,
     pub engine_exclusive: bool,
+    /// 后端声明能在录音中报告输入电平(SpeechLevel)。
+    pub speech_level: bool,
 }
 
 impl Declaration {

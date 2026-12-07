@@ -262,6 +262,23 @@ impl Gateway {
         })
     }
 
+    /// 语音后端是否声明了输入电平(SpeechLevel)。没有语音后端、没有连接或没有声明都是假。只读登记表。
+    pub(crate) fn speech_level_declared(&self) -> bool {
+        let slots = self.inner.lock();
+        let status = route::capability_status(Capability::Speech, &slots);
+        if !status.usable() {
+            return false;
+        }
+        let Some(id) = status.route else {
+            return false;
+        };
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.speech_level)
+    }
+
     /// 取得某能力对应后端的客户端句柄。能力不可用(含降级以外的任何不可用)时返回错误。
     pub fn backend_for(&self, capability: Capability) -> Result<BackendHandle, GatewayError> {
         let slots = self.inner.lock();

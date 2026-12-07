@@ -43,6 +43,8 @@ pub struct SpeechConfig {
     pub no_speech: bool,
     pub pending_polls: u32,
     pub draft_count: u32,
+    /// 声明并提供输入电平(SpeechLevel):录音中依次返回 0.2、0.4、0.6、0.8,再从 0.2 重新开始。
+    pub level: bool,
 }
 
 impl Default for SpeechConfig {
@@ -52,6 +54,7 @@ impl Default for SpeechConfig {
             no_speech: false,
             pending_polls: 1,
             draft_count: 2,
+            level: false,
         }
     }
 }
@@ -64,6 +67,7 @@ impl fmt::Debug for SpeechConfig {
             .field("no_speech", &self.no_speech)
             .field("pending_polls", &self.pending_polls)
             .field("draft_count", &self.draft_count)
+            .field("level", &self.level)
             .finish()
     }
 }

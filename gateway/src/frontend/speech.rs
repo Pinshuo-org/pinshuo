@@ -47,7 +47,7 @@ use tokio::time::Instant;
 
 use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
 use pinshuo_proto::engine::{
-    self as eng, speech_ack_response, speech_cancel_response, speech_poll_response,
+    self as eng, speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
     speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
 };
 
@@ -60,6 +60,12 @@ use super::session::{Core, Session, SessionState};
 
 /// 两次轮询之间的等待。假后端的脚本很短,这个间隔不影响测试的速度。
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// 录音中两次取输入电平之间的等待。音量条不需要更快,也不该给后端添负担。
+pub(crate) const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 电平变化小于这个值就不推送(量化步长),避免音量条的事件流在静音附近抖个不停。
+const LEVEL_STEP: f32 = 0.05;
 
 /// 收尾时等待后端可达的上限。静默重启之后连接需要重建;超过这个时间仍不可达,就记为待取消,
 /// 段照样结束(ENDED 可能先于引擎释放,见模块说明)。
@@ -136,6 +142,10 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<()
             if !emit_phase(&st, SpeechPhase::Listening) {
                 end_segment(core, session, &mut st, gen, None).await;
                 return Err(Failure::speech_needs_event_stream());
+            }
+            // 后端声明了输入电平:录音期间后台取电平推给前端画音量条。取不到不影响语音本身。
+            if core.gateway.speech_level_declared() {
+                tokio::spawn(level_task(core.clone(), session.clone(), gen, link));
             }
             Ok(())
         }
@@ -367,6 +377,57 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         }
         drop(st);
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// 录音期间(段处于 Listening)按 [`LEVEL_INTERVAL`] 向后端取输入电平,明显变化时推送给前端。
+///
+/// 尽力而为:任何失败(后端不可达、拒绝、没有电平)都只让这个任务安静地结束,不影响语音段。
+/// 为此不经 `BackendHandle::call`:它会在超时和传输失败时把整个语音能力标为不可用,而电平只是个装饰。
+/// 只推数值,不含音频;不写日志。
+async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link) {
+    let mut last_sent: Option<f32> = None;
+    loop {
+        {
+            let st = session.state.lock().await;
+            let listening = matches!(
+                &st.speech,
+                Some(seg) if seg.gen == gen && seg.phase == Phase::Listening
+            ) && !st.closed;
+            if !listening {
+                return;
+            }
+        }
+        let Ok(handle) = speech_handle(&core) else {
+            return;
+        };
+        if handle.link() != link {
+            return;
+        }
+        let mut client = handle.client();
+        let request = eng::SpeechLevelRequest {
+            session_id: session.id.clone(),
+        };
+        let reply = tokio::time::timeout(handle.request_timeout(), client.speech_level(request)).await;
+        let level = match reply {
+            Ok(Ok(reply)) => match reply.into_inner().outcome {
+                Some(speech_level_response::Outcome::Result(result)) => result.level.clamp(0.0, 1.0),
+                _ => return,
+            },
+            _ => return,
+        };
+        let step = (level / LEVEL_STEP).round() * LEVEL_STEP;
+        if last_sent.map_or(true, |last| (step - last).abs() >= LEVEL_STEP / 2.0) {
+            let st = session.state.lock().await;
+            if !is_current(&st, gen) {
+                return;
+            }
+            if !send_event(&st, session_event::Event::SpeechLevel(pb::SpeechLevel { level: step.min(1.0) })) {
+                return;
+            }
+            last_sent = Some(step);
+        }
+        tokio::time::sleep(LEVEL_INTERVAL).await;
     }
 }
 

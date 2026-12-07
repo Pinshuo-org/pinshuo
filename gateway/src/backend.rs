@@ -220,6 +220,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         protocol_version: response.protocol_version,
         capabilities,
         engine_exclusive: response.engine_exclusive,
+        speech_level: response.speech_level,
     })
 }
 

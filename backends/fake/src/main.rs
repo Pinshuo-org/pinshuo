@@ -76,6 +76,10 @@ struct Cli {
     #[arg(long)]
     speech_no_speech: bool,
 
+    /// 声明并提供输入电平:录音中依次返回 0.2、0.4、0.6、0.8,再循环
+    #[arg(long)]
+    speech_level: bool,
+
     /// 松开前后先返回 pending 的轮询次数
     #[arg(long, value_name = "N")]
     speech_pending_polls: Option<u32>,
@@ -109,6 +113,7 @@ impl Cli {
             speech.final_text = text.clone();
         }
         speech.no_speech = self.speech_no_speech;
+        speech.level = self.speech_level;
         if let Some(n) = self.speech_pending_polls {
             speech.pending_polls = n;
         }

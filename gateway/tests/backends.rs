@@ -354,6 +354,7 @@ impl EngineService for StubEngine {
             capabilities: self.capabilities.clone(),
             engine_exclusive: true,
             engine_id: "stub".to_string(),
+            speech_level: false,
         }))
     }
 
@@ -423,6 +424,13 @@ impl EngineService for StubEngine {
         _request: Request<SpeechAckRequest>,
     ) -> Result<Response<SpeechAckResponse>, Status> {
         Err(Status::unimplemented("桩只实现拼音按键"))
+    }
+
+    async fn speech_level(
+        &self,
+        _request: Request<pinshuo_proto::engine::SpeechLevelRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::SpeechLevelResponse>, Status> {
+        Err(Status::unimplemented("测试桩不提供输入电平"))
     }
 
     async fn speech_cancel(

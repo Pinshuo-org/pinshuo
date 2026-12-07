@@ -290,6 +290,54 @@ async fn declares_pinyin_and_speech_as_one_exclusive_engine() {
     server.shutdown().await.expect("关闭");
 }
 
+async fn level(client: &mut Client, session: &str) -> Result<f32, EngineError> {
+    let reply = client
+        .speech_level(pinshuo_proto::engine::SpeechLevelRequest {
+            session_id: session.to_string(),
+        })
+        .await
+        .expect("SpeechLevel 传输应正常")
+        .into_inner();
+    match reply.outcome.expect("SpeechLevel 必须带 outcome") {
+        pinshuo_proto::engine::speech_level_response::Outcome::Result(r) => Ok(r.level),
+        pinshuo_proto::engine::speech_level_response::Outcome::Error(e) => Err(e),
+    }
+}
+
+#[tokio::test]
+async fn speech_level_cycles_while_recording_and_ends_at_release() {
+    let mut config = FakeConfig::default();
+    config.speech.level = true;
+    let (server, mut client) = serve_tcp(config).await;
+    let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(caps.speech_level, "声明了输入电平");
+
+    assert_eq!(error_code(&level(&mut client, "s1").await.unwrap_err()), ErrorCode::UnknownSession, "没有会话");
+    press(&mut client, "s1").await.unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        seen.push(level(&mut client, "s1").await.unwrap());
+    }
+    assert_eq!(seen, vec![0.2, 0.4, 0.6, 0.8, 0.2], "按调用次数循环");
+    assert_eq!(error_code(&level(&mut client, "other").await.unwrap_err()), ErrorCode::UnknownSession, "别的会话");
+    release(&mut client, "s1").await.unwrap();
+    assert_eq!(error_code(&level(&mut client, "s1").await.unwrap_err()), ErrorCode::UnknownSession, "松开后没有电平");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn speech_level_without_declaration_is_a_transport_status_and_not_declared() {
+    let (server, mut client) = serve_tcp(FakeConfig::default()).await;
+    let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(!caps.speech_level, "缺省不声明输入电平");
+    let status = client
+        .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "s1".to_string() })
+        .await
+        .expect_err("未声明时应是 gRPC 状态");
+    assert_eq!(status.code(), tonic::Code::Unimplemented);
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn unix_socket_serves_the_same_protocol_and_is_removed_on_shutdown() {
     let path = socket_path("unix");

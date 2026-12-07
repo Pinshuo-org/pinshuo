@@ -7,12 +7,12 @@ use std::time::Duration;
 use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::{
     pinyin_key_response, pinyin_select_response, pinyin_reset_response,
-    speech_ack_response, speech_cancel_response, speech_poll_response,
+    speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
     speech_press_response, speech_release_response, Capability, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, PinyinKeyRequest,
     PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
     PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse, SpeechCancelRequest,
-    SpeechCancelResponse, SpeechPollRequest, SpeechPollResponse, SpeechPressRequest,
+    SpeechCancelResponse, SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechPollRequest, SpeechPollResponse, SpeechPressRequest,
     SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
 };
 use tonic::{Request, Response, Status};
@@ -195,6 +195,25 @@ impl EngineService for Service {
             Err(e) => speech_poll_response::Outcome::Error(e.into()),
         };
         Ok(Response::new(SpeechPollResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_level(
+        &self,
+        request: Request<SpeechLevelRequest>,
+    ) -> Result<Response<SpeechLevelResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        if !self.engine.speech_level_declared() {
+            return Err(Status::unimplemented("后端未声明输入电平"));
+        }
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_level(&req.session_id) {
+            Ok(level) => speech_level_response::Outcome::Result(SpeechLevelResult { level }),
+            Err(e) => speech_level_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechLevelResponse {
             outcome: Some(outcome),
         }))
     }

@@ -66,6 +66,8 @@ enum Phase {
 struct Speech {
     session_id: String,
     phase: Phase,
+    /// 已经回答过的输入电平次数,决定下一个电平值。
+    level_calls: u32,
 }
 
 #[derive(Debug)]
@@ -105,12 +107,17 @@ impl Engine {
         self.config.declares(capability)
     }
 
+    pub fn speech_level_declared(&self) -> bool {
+        self.config.speech.level
+    }
+
     pub fn capabilities(&self) -> GetCapabilitiesResponse {
         GetCapabilitiesResponse {
             protocol_version: ENGINE_PROTOCOL_VERSION,
             capabilities: self.config.capabilities.iter().map(|c| *c as i32).collect(),
             engine_exclusive: true,
             engine_id: self.config.engine_id.clone(),
+            speech_level: self.config.speech.level,
         }
     }
 
@@ -376,6 +383,7 @@ impl Engine {
         st.speech = Some(Speech {
             session_id: session_id.to_string(),
             phase: Phase::Recording,
+            level_calls: 0,
         });
         Ok(())
     }
@@ -395,6 +403,23 @@ impl Engine {
                 "语音会话已松开",
             )),
         }
+    }
+
+    /// 输入电平:只在录音中(已按下、尚未松开)有,按调用次数循环 0.2、0.4、0.6、0.8。
+    pub fn speech_level(&self, session_id: &str) -> Result<f32, Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        let speech = speech_for(&mut st, session_id)?;
+        if !matches!(speech.phase, Phase::Recording) {
+            return Err(Rejection::new(
+                ErrorCode::UnknownSession,
+                "语音会话不存在,或属于别的会话",
+            ));
+        }
+        let level = 0.2 * ((speech.level_calls % 4) + 1) as f32;
+        speech.level_calls += 1;
+        Ok(level)
     }
 
     pub fn speech_poll(&self, session_id: &str) -> Result<SpeechPollResult, Rejection> {

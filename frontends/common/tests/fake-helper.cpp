@@ -51,6 +51,7 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
         seen.hasCard = scene.has_card();
         seen.phase = scene.voice().phase();
         seen.draft = scene.voice().draft();
+        seen.level = scene.voice().level();
         seen.outcome = scene.voice().outcome();
         seen.exit = scene.exit();
         {

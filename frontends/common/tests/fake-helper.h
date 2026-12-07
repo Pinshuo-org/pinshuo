@@ -28,6 +28,7 @@ struct SeenScene {
     bool hasCard = false;
     int phase = 0;
     std::string draft;
+    float level = 0;
     int outcome = 0;
     int exit = 0;
 };

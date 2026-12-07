@@ -46,6 +46,10 @@ service EngineService {
   rpc SpeechPoll(SpeechPollRequest) returns (SpeechPollResponse);
   rpc SpeechAck(SpeechAckRequest) returns (SpeechAckResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
+
+  // 输入电平:录音中的音量,给界面画音量条。只有 GetCapabilitiesResponse.speech_level 为真的后端才需要实现;
+  // 其余后端可以返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  rpc SpeechLevel(SpeechLevelRequest) returns (SpeechLevelResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +69,8 @@ message GetCapabilitiesResponse {
   repeated Capability capabilities = 2; // 后端声明支持的能力
   bool engine_exclusive = 3;            // 为真:拼音与语音共用一个引擎,同一时间只允许一个会话占用
   string engine_id = 4;                 // 引擎标识,用于配置和日志,例如 "doubao"
+  // 为真:后端能在录音中报告输入电平(SpeechLevel)。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
+  bool speech_level = 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +267,22 @@ message SpeechCancelResponse {
   oneof outcome {
     google.protobuf.Empty result = 1;
     EngineError error = 2;
+  }
+}
+
+// 输入电平:录音中(已按下、尚未松开)的当前音量。只是一个数,不含音频内容,不得保存或写入日志。
+message SpeechLevelRequest {
+  string session_id = 1;
+}
+
+message SpeechLevelResult {
+  float level = 1; // 0 到 1,0 为静音。后端自行做感知换算,调用方不再换算。录音以外的时刻不要调用,会返回 UNKNOWN_SESSION
+}
+
+message SpeechLevelResponse {
+  oneof outcome {
+    SpeechLevelResult result = 1;
+    EngineError error = 2; // UNKNOWN_SESSION:没有这个会话或已松开;ENGINE_UNAVAILABLE:电平来源不可用
   }
 }
 
