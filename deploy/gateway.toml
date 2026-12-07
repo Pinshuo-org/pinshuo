@@ -1,0 +1,20 @@
+# 拼说容器编排使用的 Gateway 配置(Unix socket 通路)。
+#
+# Gateway 与豆包后端挂载同一个 /run/pinshuo 目录:
+# - Gateway 在 /run/pinshuo/gateway.sock 提供前端服务(供宿主机 fcitx5 连接)
+# - 豆包后端在 /run/pinshuo/doubao.sock 提供引擎服务
+#
+# 跨主机或仅使用容器网络时,请参考 deploy/gateway.example.toml 改用 tcp: 地址。
+
+[gateway]
+listen = "unix:/run/pinshuo/gateway.sock"
+speech_final_timeout_ms = 10000
+
+[[backend]]
+id = "doubao"
+address = "unix:/run/pinshuo/doubao.sock"
+request_timeout_ms = 500
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000

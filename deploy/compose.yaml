@@ -1,0 +1,48 @@
+# 拼说容器编排(Compose 规格)。
+#
+# 注意:若使用 rootless podman 运行 `podman compose`,需先启用用户态 podman.socket:
+#   systemctl --user enable --now podman.socket
+# 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
+#
+# 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
+#   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
+#   PINSHUO_PREFIX        拼说专用 Wine 前缀目录(必填,不与旧项目共享)
+#   PINSHUO_BRIDGE        bridge.exe 路径(必填)
+#   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire 套接字(默认 /run/user/1000/pulse/native)
+#   PINSHUO_GATEWAY_CONFIG Gateway 配置路径(默认 ./gateway.toml)
+
+services:
+  doubao:
+    image: ${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:saga-test}
+    build:
+      context: ..
+      dockerfile: backends/doubao/Containerfile
+    container_name: pinshuo-doubao
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_PREFIX:?请设置 PINSHUO_PREFIX 为拼说专用 Wine 前缀目录}:/var/lib/pinshuo/prefix
+      - ${PINSHUO_BRIDGE:?请设置 PINSHUO_BRIDGE 为 bridge.exe 路径}:/opt/pinshuo/bridge/bridge.exe:ro
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
+  gateway:
+    image: ${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
+    build:
+      context: ..
+      dockerfile: gateway/Containerfile
+    container_name: pinshuo-gateway
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    depends_on:
+      - doubao
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro

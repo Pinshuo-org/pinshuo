@@ -1,0 +1,40 @@
+# 拼说 Gateway 容器(gateway)。登记后端、发现能力、健康检查与降级,并提供前端 gRPC 服务(ClientService)。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f gateway/Containerfile -t pinshuo-gateway:local .
+#
+# 镜像里只放二进制和默认配置示例(/etc/pinshuo/gateway.toml);实际运行时可挂载自己的配置和 /run/pinshuo 目录。
+# 前端通过挂载进来的 Unix socket(/run/pinshuo/gateway.sock)连接,不对外暴露 TCP 端口。
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
+
+# ---- 构建阶段:官方 Rust 镜像编译二进制 ----
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+# 用缓存挂载保留 cargo 注册表和 target/:源码改动后只重编改动的部分,层缓存失效时也不用从头编。
+# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked -p pinshuo-gateway \
+    && install -D -m 0755 target/release/pinshuo-gateway /out/pinshuo-gateway
+
+# ---- 运行阶段:最小运行时 + 非 root 用户 ----
+FROM ${RUNTIME_IMAGE}
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo \
+    && install -d -m 0755 /etc/pinshuo
+
+COPY --from=build /out/pinshuo-gateway /usr/local/bin/pinshuo-gateway
+COPY deploy/gateway.example.toml /etc/pinshuo/gateway.toml
+
+USER pinshuo
+WORKDIR /home/pinshuo
+
+# pinshuo-gateway 捕获 SIGINT 释放会话并删除 gateway.sock;用 SIGINT 停止可避免下次启动报 socket 已存在。
+STOPSIGNAL SIGINT
+
+ENTRYPOINT ["/usr/local/bin/pinshuo-gateway"]
+CMD ["--config", "/etc/pinshuo/gateway.toml"]
