@@ -11,7 +11,11 @@
 | `src/server.rs` | `UiService` 的 gRPC 服务,不依赖 Qt。校验 Hello 和版本,按 seq 过滤过期的 Scene,每个 Scene 回一条 SceneResult,流关闭时收起界面。界面一侧只通过 `Sink` 接口,测试用假实现。 |
 | `src/view.rs` | 把 Scene 展平成 QML 能直接用的状态(候选用 U+001F 连成一个字符串、高亮越界截断、音量限幅、能力提示文字)。 |
 | `src/bridge.rs` | cxx-qt 的 `UiBridge`:属性即界面状态;`Sink` 的 Qt 实现经 `qt_thread().queue` 把更新排回主线程。 |
-| `qml/main.qml` | 候选卡片(高亮方块移动、累计行、页码)、语音面板(状态、音量条、草稿)、提示条;`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
+| `src/verify.rs` | 校验动画用的草稿与最终文字对比(移植台阶的 `verify_segments()`),`src/settings.rs`:大小、屏幕偏好、提示音开关的文件与环境变量。 |
+| `qml/main.qml` | 台阶风格的候选卡片(数字徽标、空格标签、预编辑字母动画、弹簧高亮方块、累计行与待确认词、翻页脚注)、语音胶囊(圆点光环、7 根条、完成对勾、失败抖动)、提示条;配色、字体、动画速度来自 `ui.theme`。对照清单见 `docs/ui-parity-taijie.md`。`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
+| `src/theme.rs` | 读 `~/.config/kdeglobals`、fcitx5 的 `classicui.conf`,按台阶的算法算出调色板和字体(纯逻辑,按文件时间戳缓存),`Appearance` 的覆盖项优先。 |
+| `src/sound.rs` | 提示音:合成木鱼点击(开始、完成),写缓存 WAV,交给 `pw-play`、`paplay`、`aplay` 之一播放;不阻塞,失败静音。 |
+| `src/locator.rs`、`kwin/pinshuo-caret.js` | Wayland + KWin 定位:把脚本经 D-Bus 装进 KWin(`$XDG_RUNTIME_DIR` 下写出脚本文件),脚本把系统候选窗的位置报给 `org.pinshuo.Ui /caret Locate`。只在 layer-shell 模式下启动;连不上会话总线或没有 KWin 就不启用,Hello 里 `locates_system_popup` 为假。 |
 | `cpp/overlay.{h,cpp}`、`src/overlay.rs` | 覆盖层薄壳:启动时探测合成器是否有 layer-shell(模式 0 普通窗口、1 layer-shell、2 X11),把窗口接到 layer-shell 或 X11,按坐标移动。 |
 | `src/real_tests.rs`、`tests/real-desktop.sh` | 真实 KDE Wayland 会话里的覆盖层验证(每块输出、不同缩放),全部 `#[ignore]`。 |
 | `src/overlay_tests.rs` | 覆盖层与跟随光标的测试:无头 sway(2 块屏)、Xvfb、weston(无 layer-shell)。全部 `#[ignore]`,由 `run-in-container.sh overlay` 运行。 |
@@ -23,7 +27,7 @@
 pinshuo-ui [--listen <socket 路径>]      默认 $XDG_RUNTIME_DIR/pinshuo-ui.sock
 ```
 
-环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录)。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
+环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录);`PINSHUO_VOICE_SOUND`(`off` 全关、`start` 只开始音、`done` 只完成音,其余为全开);`PINSHUO_VOICE_SIZE`(`small` 默认、`medium`、`large`:语音面板的大小);`PINSHUO_VOICE_SCREENS`(语音面板放在哪块屏:逗号分隔,数字是 `--list-screens` 里的序号,其他是输出名,取第一个连着的);`PINSHUO_UI_SNAPSHOT_MS`(快照前等多久,默认 650)。这几项也可以写成 `~/.config/pinshuo/` 里的文件 `voice-size`、`voice-screen`、`voice-sound-start`、`voice-sound-done`(后两个写 `off` 就关),环境变量非空时优先;语音面板每次出现时重读,改了下一次说话就生效。设置**界面**没做,见 `settings.rs` 顶部的表。`pinshuo-ui --list-screens` 列出屏幕(序号、输出名、大小)后退出。提示音在录音开始时响,那一刻麦克风是开着的:开始音不超过 200 毫秒,但它会不会被录进识别结果没有验证过。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
 
 ## 构建和测试
 

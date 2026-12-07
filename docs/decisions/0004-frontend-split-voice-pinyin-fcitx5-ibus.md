@@ -114,7 +114,8 @@ fcitx5 前端现在是一个插件,语音(热键、浮层、上屏)写在拼音�
 
 **候选卡片(2026-12-07)。** 拼音的候选窗也可以画在辅助进程里。`frontends/common/src/card-view.*` 与 `VoiceView` 并列,`PinyinController` 的第三个参数(`UiClient*`,为空即纯系统界面)接上它,fcitx5 和 IBus 共用:
 
-- **什么时候用辅助进程**(都满足才发 Scene):辅助进程已连上,Hello 里 `overlay` 和 `caret_follow` 都为真;前端拿得到**全局坐标**的光标矩形。后一条现在只有 X11 满足(fcitx5 的 `cursorRect`、IBus 的 `set_cursor_location` 在 X11 下是屏幕坐标)。Wayland 下框架给的矩形是相对应用窗口的,前端换算不出全局位置,所以 **Wayland 下不发卡片,系统候选窗照旧**。原因是:系统候选窗是跟着光标的,换成一个固定在回退位置的卡片是退步。语音面板不受这两条限制(它本来就在固定位置)。
+- **什么时候用辅助进程**(都满足才发 Scene):辅助进程已连上,Hello 里 `overlay` 和 `caret_follow` 都为真;前端拿得到**全局坐标**的光标矩形(X11:fcitx5 的 `cursorRect`、IBus 的 `set_cursor_location` 在 X11 下是屏幕坐标),或者辅助进程自己能定位(下一条)。Wayland 下框架给的矩形是相对应用窗口的,前端换算不出全局位置;**除非辅助进程在 Hello 里报告 `locates_system_popup`,否则 Wayland 下不发卡片,系统候选窗照旧**。原因是:系统候选窗是跟着光标的,换成一个固定在回退位置的卡片是退步。
+- **Wayland 定位(2026-12-07,KDE)**:辅助进程启动时经 D-Bus 向 KWin 装一个脚本(`frontends/ui/kwin/pinshuo-caret.js`),脚本盯着带 `inputMethod` 标记的窗口(输入法自己的系统候选窗,KWin 总把它放在光标旁),把它的几何和所在输出报给辅助进程(`org.pinshuo.Ui /caret Locate`)。此时前端发的 `Placement` 是 `caret_known=false`,卡片摆在候选窗的位置;**系统候选窗保持绘制**(KWin 需要它来定位),有卡片时脚本把它设为透明、没有时恢复。辅助进程等不到位置(120 毫秒)就回 `FAILED`(`DISPLAY_FAILURE_CARET_UNKNOWN`),前端继续用系统候选窗。所以 `SHOWN` 在这个模式下**不**收起系统候选窗。验证:前端核心的假辅助进程场景 `card-wayland-locator`;无头 sway 里用假 KWin(私有会话总线)走通整条路。**没验证:真实 KWin 会话**(脚本在 KWin 脚本引擎里的行为只照台阶的做法写,没有运行过)。语音面板不受这两条限制(它本来就在固定位置)。
 - **收起系统界面**:同语音,只在收到当前 Scene 的 `SHOWN` 之后;200 毫秒无结果、`FAILED`、断流、或条件不再满足(光标丢了),立刻改回系统界面。收起的是预编辑和候选窗两样(`PinyinView.systemUi` 为假时,适配层不画,IBus 隐藏预编辑和候选表),所以应用里没有内嵌的拼音。
 - **位置**:每个 Scene 前先发一条 `Placement`(同一把锁内,位置先到);光标动了(fcitx5 的 `CursorRectChanged`、IBus 的 `set_cursor_location`)只发新位置、不重发 Scene,没变的位置不发。
 - **累计行**由前端累计:每次上屏的文字接在后面,两个词之间卡片只剩累计行(退场 `LINGER`)。一轮在这些时候结束并清空累计行:组合结束又没上屏(Esc、退格到空)、非字母键交还应用、失焦或应用重置、停了 1.5 秒。结束时卡片收起。
