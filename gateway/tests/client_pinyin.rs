@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
 use pinshuo_backend_fake::{
-    start as start_fake_server, FakeConfig, FakeServer, Faults, HealthConfig,
+    start as start_fake_server, FakeConfig, FakeError, FakeServer, Faults, HealthConfig,
     HealthState as FakeHealth, ListenAddr as FakeListen,
 };
 use pinshuo_gateway::{
@@ -28,11 +28,11 @@ use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
     self as pb, close_session_response, open_session_response, pinyin_key_response,
     pinyin_page_response, pinyin_reset_response, pinyin_select_response, session_event,
-    speech_cancel_response, speech_press_response, speech_release_response,
-    ClientErrorCode, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent, Modifiers,
-    OpenSessionRequest, PageDirection, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest,
-    PinyinResetRequest, PinyinResult, PinyinSelectRequest, SessionEventsRequest,
-    SpeechCancelRequest, SpeechPressRequest, SpeechReleaseRequest,
+    speech_cancel_response, speech_press_response, speech_release_response, ClientErrorCode,
+    CloseSessionRequest, GetCapabilitiesRequest, KeyEvent, Modifiers, OpenSessionRequest,
+    PageDirection, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest, PinyinResetRequest,
+    PinyinResult, PinyinSelectRequest, SessionEventsRequest, SpeechCancelRequest,
+    SpeechPressRequest, SpeechReleaseRequest,
 };
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::{
@@ -51,6 +51,10 @@ use pinshuo_proto::engine::{
     SpeechReleaseResponse as EngSpeechReleaseResponse,
 };
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+#[allow(dead_code)]
+mod common;
+use common::reserve_port;
+
 use tokio::net::{TcpListener, UnixStream};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -241,14 +245,21 @@ async fn start_fake_on(port: u16, capabilities: &[EngineCapability]) -> FakeServ
         capabilities: capabilities.to_vec(),
         ..FakeConfig::default()
     };
-    bounded(
-        "重新启动假后端",
-        start_fake_listen(
-            FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port))),
-            config,
-        ),
-    )
-    .await
+    // 同端口重启:上一个假后端释放端口到这里重新绑定之间,端口可能尚未回收(AddrInUse)。
+    // 只在 `WAIT` 上限内重试这一种错误;其他错误与超时直接失败。
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port)));
+        match bounded("重新启动假后端", start_fake_server(listen, config.clone())).await {
+            Ok(server) => return server,
+            Err(FakeError::Io(error))
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("假后端应能重新启动:{error:?}"),
+        }
+    }
 }
 
 async fn shutdown_fake(fake: FakeServer) {
@@ -263,7 +274,11 @@ fn both() -> [EngineCapability; 2] {
 
 /// 一个没有人监听的后端地址。Gateway 登记它但不会因此启动失败,能力状态为不可达。
 fn dead_backend() -> String {
-    format!("tcp:127.0.0.1:{}", free_port())
+    // 预留后不释放:端口只绑定、不监听,连接被拒绝;别的测试也拿不到它。测试进程结束时一并释放。
+    let reserved = reserve_port();
+    let address = format!("tcp:127.0.0.1:{}", reserved.port());
+    std::mem::forget(reserved);
+    address
 }
 
 /// 分配一个当前没有人监听的回环端口。
@@ -1350,6 +1365,9 @@ async fn compose_then_restart_silently(health_ms: u64) -> (Frontend, Client, Str
     let session = open(&mut client, "test-frontend").await;
     type_keys(&mut client, &session, &compose("ni")).await;
     let restarted = restart_immediately(fake, port).await;
+    // 后端已经回到线上。若 Gateway 在重启间隙观察到了不可用,等它恢复;没有观察到则立即满足。
+    // 之后的按键结果只由组合丢弃规则决定,不再受重启间隙的瞬时不可用影响。
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
     (frontend, client, session, restarted)
 }
 
@@ -1525,7 +1543,8 @@ async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
     };
     assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
 
-    // 事件已经告知,之后的按键结果不再重复告知,但会话可以继续使用。
+    // 事件已经告知。等拼音能力恢复可用后再按键:之后的按键结果不再重复告知组合丢失。
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
     let fresh = key(&mut client, &session, letter('n'))
         .await
         .expect("恢复后组合");
@@ -1997,6 +2016,29 @@ fn spawn_gateway(config: &Path) -> ChildGuard {
     )
 }
 
+/// 与 `spawn_gateway` 相同,但子进程从一开始就忽略 SIGINT,与后台作业(`cmd &`)继承的处置一致。
+/// Gateway 必须在 socket 出现之后、任何 SIGINT 之前就已接管 Ctrl-C,否则信号会被静默丢弃,进程不退出。
+fn spawn_gateway_inheriting_ignored_sigint(config: &Path) -> ChildGuard {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pinshuo-gateway"));
+    command
+        .arg("--config")
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: pre_exec 只在 fork 之后、exec 之前调用 signal(2),它是异步信号安全的。
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    ChildGuard(command.spawn().expect("启动 pinshuo-gateway"))
+}
+
 /// 等待子进程退出,最多 `WAIT`。超时则杀掉并失败。
 fn wait_exit(child: &mut Child) -> ExitStatus {
     let deadline = Instant::now() + WAIT;
@@ -2017,7 +2059,7 @@ fn binary_exits_zero_on_sigint_and_removes_its_socket() {
     let dir = tempfile::tempdir().expect("临时目录");
     let socket = dir.path().join("gw.sock");
     let config = write_config(dir.path(), &format!("unix:{}", socket.display()));
-    let mut child = spawn_gateway(&config);
+    let mut child = spawn_gateway_inheriting_ignored_sigint(&config);
 
     // 等待 socket 出现,表示前端已经监听。
     let deadline = Instant::now() + WAIT;

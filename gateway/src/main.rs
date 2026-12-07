@@ -37,6 +37,16 @@ async fn main() -> ExitCode {
     };
     let backend_count = config.backend.len();
     let listen = config.gateway.listen.clone();
+    // 先注册 SIGINT:前端 socket 出现即表示可以接受连接,此后的 Ctrl-C 必须被接住并正常退出。
+    // 注册会替换从父进程继承来的"忽略"处置;若在绑定之后才注册,中间到达的信号会被丢弃或直接终止进程。
+    let mut interrupt =
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+            Ok(stream) => stream,
+            Err(err) => {
+                eprintln!("注册 Ctrl-C 处理失败:{err}");
+                return ExitCode::FAILURE;
+            }
+        };
 
     let listener = match FrontendListener::bind(&listen).await {
         Ok(listener) => listener,
@@ -74,7 +84,7 @@ async fn main() -> ExitCode {
     report_changes(None, &current);
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = interrupt.recv() => break,
             changed = updates.changed() => {
                 if changed.is_err() {
                     break;
