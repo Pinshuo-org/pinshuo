@@ -150,11 +150,20 @@ run_ui_interop() {
         rm -rf "$share"
     }
     trap cleanup_interop RETURN
+    # 辅助进程跑在无头 sway 里(有 layer-shell):它因此报告 overlay=true,前端收到 SHOWN 就收起预编辑,这是真实使用时走的那一支。
+    # /usr/bin/sway 带文件能力位,无特权容器里不让执行,复制一份再跑。
     if ! podman run -d --rm --name "$name" --network=none --security-opt label=disable \
             -v pinshuo-ui-target:/work/target:ro -v "$share:/share" \
-            -e QT_QPA_PLATFORM=offscreen -e QT_QUICK_BACKEND=software -e QT_FORCE_STDERR_LOGGING=1 \
+            -e QT_QPA_PLATFORM=wayland -e QT_QUICK_BACKEND=software -e QT_FORCE_STDERR_LOGGING=1 \
             -e PINSHUO_UI_SNAPSHOT_DIR=/share/shots \
-            pinshuo-ui-probe /work/target/debug/pinshuo-ui --listen /share/ui.sock </dev/null >/dev/null; then
+            -e XDG_RUNTIME_DIR=/tmp/xdg -e WLR_BACKENDS=headless -e WLR_LIBINPUT_NO_DEVICES=1 -e WLR_RENDERER=pixman \
+            pinshuo-ui-probe bash -c 'mkdir -p /tmp/xdg; chmod 700 /tmp/xdg
+cp /usr/bin/sway /tmp/sway-nocap
+printf "output * bg #000000 solid_color\noutput HEADLESS-1 resolution 1280x720\n" > /tmp/sway.conf
+/tmp/sway-nocap -c /tmp/sway.conf >/tmp/sway.log 2>&1 &
+for i in $(seq 1 100); do [ -S /tmp/xdg/wayland-1 ] && break; sleep 0.1; done
+export WAYLAND_DISPLAY=wayland-1
+exec /work/target/debug/pinshuo-ui --listen /share/ui.sock' </dev/null >/dev/null; then
         echo "interop: 辅助进程容器没有起来(先运行 frontends/ui/tests/run-in-container.sh build)" >&2
         return 1
     fi
@@ -170,7 +179,7 @@ run_ui_interop() {
     done
     local status=0
     timeout 300 podman run --rm --network=none --security-opt label=disable \
-        -v "$ROOT:/src:ro" -v "$share:/share" -e PINSHUO_TEST_UI_SOCKET=/share/ui.sock -w /src "$IMAGE" bash -c "$(configure_and_build)
+        -v "$ROOT:/src:ro" -v "$share:/share" -e PINSHUO_TEST_UI_SOCKET=/share/ui.sock -e PINSHUO_TEST_UI_OVERLAY=1 -w /src "$IMAGE" bash -c "$(configure_and_build)
 timeout 120 ./common/voice-core-harness ui-real-helper
 " </dev/null || status=$?
     # 快照:辅助进程在最后一个 Scene 之后 450 毫秒截图;草稿那一步后等过了。

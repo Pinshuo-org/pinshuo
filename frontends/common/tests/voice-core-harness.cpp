@@ -810,8 +810,11 @@ void uiRealHelper() {
     const uint64_t sub = client.subscribe(std::move(handlers), [](std::function<void()> fn) { fn(); });
     client.warmUp();
     for (int i = 0; i < 200 && !client.usable(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    // 辅助进程跑在有 layer-shell 的合成器里(PINSHUO_TEST_UI_OVERLAY=1)就必须报告能覆盖;否则(offscreen 等)必须报告不能。
+    const char *overlayEnv = getenv("PINSHUO_TEST_UI_OVERLAY");
+    const bool overlay = overlayEnv && std::string(overlayEnv) == "1";
     check(client.usable(), "the real helper accepts the handshake (version 1, capabilities read)");
-    check(!client.canReplaceSystemUi(), "the helper prototype reports overlay=false, so the system UI is not replaced");
+    check(client.canReplaceSystemUi() == overlay, overlay ? "the helper in a layer-shell compositor reports overlay=true" : "the helper without an overlay reports overlay=false");
 
     struct Step {
         const char *what;
@@ -878,9 +881,20 @@ void uiRealHelper() {
         pushCloseSession(*r.gw);
         check(r.voice->pressed(), "press starts voice with the real helper");
         r.host->fireTimers(pinshuo::kVoiceShowDelay);
-        r.gw->pushEvent(evDraft("真辅助进程的草稿"));
-        check(r.host->pumpUntil([&] { return r.host->preedit == "真辅助进程的草稿"; }), "preview mode: the system preedit stays as it is");
-        r.host->pumpUntil([&] { return false; }, 400);
+        if (overlay) {
+            // 真的 SHOWN 且能覆盖:预编辑收起,草稿只在辅助进程的面板里,不再画进预编辑。
+            check(r.host->pumpUntil([&] { return r.host->preedit.empty(); }), "SHOWN from the real overlay helper withdraws the preedit");
+            r.gw->pushEvent(evDraft("真辅助进程的草稿"));
+            r.host->pumpUntil([&] { return false; }, 500);
+            check(r.host->preedit.empty(), "the draft is not drawn into the preedit while the helper shows the panel");
+            bool drawn = false;
+            for (const auto &text : r.host->shown) if (text.find("真辅助进程的草稿") != std::string::npos) drawn = true;
+            check(!drawn, "the draft never went through the preedit");
+        } else {
+            r.gw->pushEvent(evDraft("真辅助进程的草稿"));
+            check(r.host->pumpUntil([&] { return r.host->preedit == "真辅助进程的草稿"; }), "preview mode: the system preedit stays as it is");
+            r.host->pumpUntil([&] { return false; }, 400);
+        }
         check(!anyWarningContains(*r.host, "not shown by helper") && !anyWarningContains(*r.host, "no scene result"),
               "the real helper answered every scene (no fall-back warning)");
         check(r.voice->released(), "release is consumed");
