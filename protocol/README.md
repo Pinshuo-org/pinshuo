@@ -8,4 +8,4 @@
 | `engine/` | Gateway ↔ 拼音、语音后端 | 草稿说明 |
 | `ingest/` | Gateway → 以后的 Reducer | 预留 |
 
-传输方式(gRPC、WebSocket 等)尚未选定,选定时另写一份决策记录(见 `docs/decisions/`)。
+传输方式提议用 gRPC,契约用 `.proto` 描述,见 [决策 0002](../docs/decisions/0002-grpc-transport.md)。`ingest/` 暂不定。
