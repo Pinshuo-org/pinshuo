@@ -36,7 +36,8 @@ use pinshuo_proto::client::{
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::{
     pinyin_key_response as eng_key_response, pinyin_reset_response as eng_reset_response,
-    CandidateList, Capability as EngineCapability, GetCapabilitiesRequest as EngGetCapabilities,
+    pinyin_select_response as eng_select_response, CandidateList, Capability as EngineCapability,
+    GetCapabilitiesRequest as EngGetCapabilities,
     GetCapabilitiesResponse as EngGetCapabilitiesResponse, GetHealthRequest as EngGetHealth,
     GetHealthResponse as EngGetHealthResponse, HealthReason, HealthState as EngHealthState,
     PinyinCode, PinyinKeyRequest as EngKeyRequest, PinyinKeyResponse as EngKeyResponse,
@@ -1361,7 +1362,11 @@ async fn silent_restart_then_page(health_ms: u64) {
     let space = key(&mut client, &session, VK_SPACE)
         .await
         .expect("空格应成功");
-    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert_eq!(
+        space.code,
+        PinyinOutcome::Unhandled as i32,
+        "旧组合不得上屏"
+    );
     assert!(space.composition_lost, "组合丢失应告知前端");
     assert_eq!(space.preedit, "");
     assert!(space.page.is_none());
@@ -1384,7 +1389,11 @@ async fn silent_restart_then_space(health_ms: u64) {
     let space = key(&mut client, &session, VK_SPACE)
         .await
         .expect("空格应成功");
-    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert_eq!(
+        space.code,
+        PinyinOutcome::Unhandled as i32,
+        "旧组合不得上屏"
+    );
     assert!(space.composition_lost, "组合丢失应告知前端");
     assert_eq!(space.preedit, "");
     assert!(space.page.is_none());
@@ -1411,7 +1420,10 @@ async fn silent_restart_then_letter(health_ms: u64) {
         .await
         .expect("字母应成功");
     assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
-    assert_eq!(fresh.preedit, "a", "旧组合 ni 不得被续写或替换为静默的新组合");
+    assert_eq!(
+        fresh.preedit, "a",
+        "旧组合 ni 不得被续写或替换为静默的新组合"
+    );
     assert!(fresh.composition_lost, "组合丢失应随这次按键结果告知");
     let next = key(&mut client, &session, letter('i'))
         .await
@@ -1476,7 +1488,11 @@ async fn silent_restart_over_unix_socket_drops_composition() {
     let space = key(&mut client, &session, VK_SPACE)
         .await
         .expect("空格应成功");
-    assert_eq!(space.code, PinyinOutcome::Unhandled as i32, "旧组合不得上屏");
+    assert_eq!(
+        space.code,
+        PinyinOutcome::Unhandled as i32,
+        "旧组合不得上屏"
+    );
     assert!(space.composition_lost, "组合丢失应告知前端");
 
     close(&mut client, &session).await.expect("关闭会话");
@@ -1513,7 +1529,10 @@ async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
         .await
         .expect("恢复后组合");
     assert_eq!(fresh.preedit, "n");
-    assert!(!fresh.composition_lost, "事件已送达,按键结果不应再带组合丢失");
+    assert!(
+        !fresh.composition_lost,
+        "事件已送达,按键结果不应再带组合丢失"
+    );
 
     close(&mut client, &session).await.expect("关闭会话");
     shutdown_frontend(frontend).await;
@@ -2026,12 +2045,20 @@ struct PinyinStub {
     key_entered: tokio::sync::Notify,
     /// 放行被阻塞的按键。
     key_release: tokio::sync::Notify,
+    /// 为真:选词在记录之后阻塞,直到 `select_release` 被通知(或 `WAIT` 超时)。
+    select_gate: AtomicBool,
+    /// 选词进入阻塞时通知测试。
+    select_entered: tokio::sync::Notify,
+    /// 放行被阻塞的选词。
+    select_release: tokio::sync::Notify,
     reset_fail: AtomicBool,
     resets: Mutex<Vec<String>>,
     /// 为真:reset 返回业务错误 ENGINE_UNAVAILABLE(不是传输错误),会话进入孤儿。
     reset_refuse: AtomicBool,
     /// 为真:健康检查返回 UNAVAILABLE,使 Gateway 观察到断开并重连。
     health_fail: AtomicBool,
+    /// 为真:健康检查报告 UNAVAILABLE 状态(连接不断,不是传输错误)。
+    health_unavailable: AtomicBool,
     /// 为真:reset 在记录之后阻塞,直到 `reset_release` 被通知(或 `WAIT` 超时)。
     reset_gate: AtomicBool,
     /// reset 进入阻塞时通知测试。
@@ -2060,6 +2087,13 @@ impl EngineService for PinyinStub {
     ) -> Result<Response<EngGetHealthResponse>, tonic::Status> {
         if self.health_fail.load(Ordering::SeqCst) {
             return Err(tonic::Status::unavailable("测试注入:健康检查失败"));
+        }
+        if self.health_unavailable.load(Ordering::SeqCst) {
+            return Ok(Response::new(EngGetHealthResponse {
+                state: EngHealthState::Unavailable as i32,
+                reason: HealthReason::Failed as i32,
+                detail: "测试注入:健康不可用".to_string(),
+            }));
         }
         Ok(Response::new(EngGetHealthResponse {
             state: EngHealthState::Ready as i32,
@@ -2115,7 +2149,25 @@ impl EngineService for PinyinStub {
         &self,
         _request: Request<EngSelectRequest>,
     ) -> Result<Response<EngSelectResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("桩只实现拼音按键和 reset"))
+        if self.select_gate.load(Ordering::SeqCst) {
+            self.select_entered.notify_one();
+            if tokio::time::timeout(WAIT, self.select_release.notified())
+                .await
+                .is_err()
+            {
+                return Err(tonic::Status::unavailable("测试注入:选词放行超时"));
+            }
+        }
+        let result = EngPinyinResult {
+            code: PinyinCode::Committed as i32,
+            commit_text: "你".to_string(),
+            preedit: String::new(),
+            cursor: 0,
+            candidates: None,
+        };
+        Ok(Response::new(EngSelectResponse {
+            outcome: Some(eng_select_response::Outcome::Result(result)),
+        }))
     }
 
     async fn pinyin_reset(
@@ -2518,6 +2570,31 @@ async fn engine_busy_from_another_session_leaves_this_composition_alone() {
     shutdown_fake(fake).await;
 }
 
+/// 后端报告不可用(健康状态 UNAVAILABLE,连接没有断),之后在同一条连接上恢复。引擎在不可用期间可能已经
+/// 丢失组合,所以恢复之后组合必须丢弃并告知,而不是在恢复后的后端上继续。
+/// 改坏成只看连接计数、不记录不可用时,这个测试失败。
+#[tokio::test]
+async fn health_unavailable_then_recovery_on_the_same_connection_drops_composition() {
+    let (stub, frontend, mut client, session) = stub_with_composition().await;
+    stub.health_unavailable.store(true, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| !s.usable).await;
+    stub.health_unavailable.store(false, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    assert_error(
+        page(&mut client, &session, PageDirection::Next).await,
+        ClientErrorCode::StaleCandidates,
+    );
+    let fresh = key(&mut client, &session, letter('o'))
+        .await
+        .expect("会话可以继续使用");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert!(fresh.composition_lost, "组合丢失应随下一次按键结果告知");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+}
+
 /// 按键在引擎处理期间,拼音变为不可用(健康检查观察到)。回复到达时,组合所在的连接已经不是当前连接:
 /// 回复不记入组合,这次调用返回 CAPABILITY_UNAVAILABLE,组合丢弃并随下一次结果告知。
 /// 改坏成不做回复之后的比较时,这次按键会成功并记入组合,测试失败。
@@ -2545,6 +2622,39 @@ async fn key_in_flight_when_backend_turns_unavailable_is_not_recorded() {
         page(&mut client, &session, PageDirection::Next).await,
         ClientErrorCode::StaleCandidates,
     );
+    let fresh = key(&mut client, &session, letter('o'))
+        .await
+        .expect("会话可以继续使用");
+    assert_eq!(fresh.code, PinyinOutcome::Composing as i32);
+    assert!(fresh.composition_lost, "组合丢失应随下一次按键结果告知");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+}
+
+/// 选词在引擎处理期间,拼音变为不可用(健康检查观察到)。回复到达时,组合所在的连接已经不是当前连接:
+/// 选词不记入组合,这次调用返回 CAPABILITY_UNAVAILABLE,组合丢弃并随下一次按键结果告知。
+/// 去掉选词回复之后的比较时,这次选词会成功,测试失败。
+#[tokio::test]
+async fn select_in_flight_when_backend_turns_unavailable_is_not_recorded() {
+    let (stub, frontend, mut client, session) = stub_with_composition().await;
+    stub.select_gate.store(true, Ordering::SeqCst);
+    let mut other = client.clone();
+    let other_session = session.clone();
+    let pending = tokio::spawn(async move { select(&mut other, &other_session, 0, 0).await });
+    bounded("选词进入引擎", stub.select_entered.notified()).await;
+
+    stub.health_fail.store(true, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| !s.usable).await;
+    stub.select_gate.store(false, Ordering::SeqCst);
+    stub.select_release.notify_one();
+    let result = bounded("进行中的选词", pending)
+        .await
+        .expect("选词任务不应 panic");
+    assert_error(result, ClientErrorCode::CapabilityUnavailable);
+
+    stub.health_fail.store(false, Ordering::SeqCst);
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
     let fresh = key(&mut client, &session, letter('o'))
         .await
         .expect("会话可以继续使用");
