@@ -404,6 +404,10 @@ async fn engine_key(
         }),
         candidate_page_size: PAGE_SIZE as u32,
     };
+    // 在 await 之前先记下 needs_reset:若前端在后端回答前取消请求(future 被丢弃),
+    // 后端可能已开始组合;保留 needs_reset=true 才能在下次调用或释放会话时清理引擎。
+    let prev_needs_reset = st.needs_reset;
+    st.needs_reset = true;
     let reply = match handle.call(client.pinyin_key(request)).await {
         Ok(reply) => reply.into_inner(),
         Err(err) => return Err(fail(st, call_failure(err))),
@@ -414,7 +418,7 @@ async fn engine_key(
     match reply.outcome {
         Some(pinyin_key_response::Outcome::Result(result)) => apply_engine_result(st, result, link),
         Some(pinyin_key_response::Outcome::Error(error)) => {
-            Err(fail(st, engine_failure(error.code)))
+            Err(fail_with_prev_reset(st, prev_needs_reset, engine_failure(error.code)))
         }
         None => Err(fail(st, Failure::internal("后端没有返回结果"))),
     }
@@ -438,6 +442,9 @@ async fn select_on_engine(
         index: index as u32,
         select_key: select_key as i32,
     };
+    // 同 engine_key:先记 needs_reset,防止客户端中途取消导致引擎侧残留组合无法释放。
+    let prev_needs_reset = st.needs_reset;
+    st.needs_reset = true;
     let reply = match handle.call(client.pinyin_select(request)).await {
         Ok(reply) => reply.into_inner(),
         Err(err) => return Err(fail(st, call_failure(err))),
@@ -450,7 +457,7 @@ async fn select_on_engine(
             apply_engine_result(st, result, link)
         }
         Some(pinyin_select_response::Outcome::Error(error)) => {
-            Err(fail(st, engine_failure(error.code)))
+            Err(fail_with_prev_reset(st, prev_needs_reset, engine_failure(error.code)))
         }
         None => Err(fail(st, Failure::internal("后端没有返回结果"))),
     }
@@ -532,6 +539,7 @@ fn apply_engine_result(
             return Err(fail(st, Failure::internal("后端返回了未指定的拼音结果")));
         }
     }
+    st.needs_reset = false;
     let outcome = match code {
         eng::PinyinCode::Composing => PinyinOutcome::Composing,
         eng::PinyinCode::Committed => PinyinOutcome::Committed,
@@ -622,6 +630,16 @@ fn call_failure(_: CallError) -> Failure {
 fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     if failure.invalidates {
         discard(st);
+    }
+    failure
+}
+
+/// 在已预先置位 `needs_reset` 的调用中,若业务错误不会使组合失效(例如参数错误),恢复调用前的 `needs_reset`。
+fn fail_with_prev_reset(st: &mut SessionState, prev_needs_reset: bool, failure: Failure) -> Failure {
+    if failure.invalidates {
+        discard(st);
+    } else {
+        st.needs_reset = prev_needs_reset;
     }
     failure
 }
