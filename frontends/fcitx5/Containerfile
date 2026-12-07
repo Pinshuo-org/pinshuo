@@ -1,0 +1,22 @@
+# 构建和测试镜像:原生 fcitx5 前端(frontends/fcitx5)。
+# 宿主只需要 podman,这里装的 fcitx5-devel、gRPC、protobuf 都只在镜像里。
+# 构建:frontends/fcitx5/tests/run-in-container.sh load(脚本会调用 podman build -t pinshuo-fcitx5-test)。
+#
+# protobuf 用 protobuf3 这一套(3.19.x):Fedora 45 的 grpc-devel/grpc-plugins 是 1.48.4,与 protobuf 3 编译链绑定,
+# 和现行 protobuf 33.x 装不到同一个事务里。gRPC 本身不变(决策 0002),这里只是选同一代的 protobuf。
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install \
+        fcitx5 \
+        fcitx5-devel \
+        gcc-c++ \
+        cmake \
+        ninja-build \
+        pkgconf-pkg-config \
+        protobuf3-devel \
+        protobuf3-compiler \
+        grpc-devel \
+        grpc-plugins \
+    && dnf clean all
+
+WORKDIR /src
