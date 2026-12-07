@@ -2,7 +2,7 @@ import QtQuick
 import pinshuo.ui
 
 // 候选卡片、语音面板和状态提示。内容全部来自 UiBridge 的属性(Rust 一侧由界面协议的 Scene 算出)。
-// 原型:窗口固定大小和位置,还没有覆盖层窗口属性、光标跟随和鼠标点选。
+// 窗口:大小跟内容走;覆盖层模式下(ui.overlayMode 非 0)不抢焦点、置顶、点击穿透,并按光标或回退位置摆放。
 Window {
     id: root
 
@@ -17,13 +17,64 @@ Window {
     readonly property color hl: dark ? "#34476b" : "#dbe7ff"
     readonly property int rowHeight: 34
 
+    // 窗口比内容四周各大 12 像素,留给阴影。
+    readonly property int pad: 12
+    // 内容与光标之间的空隙。
+    readonly property int caretGap: 6
+
     visible: cardShown || ui.voiceVisible || ui.noticeVisible
-    width: 480
-    height: 360
-    x: 40
-    y: 40
+    width: stack.width + 2 * pad
+    height: stack.height + 2 * pad
     color: "transparent"
-    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透(鼠标点选还没做,所以窗口不接鼠标)。
+    // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
+    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+           | (ui.overlayMode !== 0 ? Qt.WindowTransparentForInput : 0)
+           | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 ? Qt.Tool : 0))
+
+    // ---- 摆放 ----
+    // 返回窗口左上角的全局逻辑坐标。
+    //   有光标:内容左缘对齐光标左缘,放在光标下方;下方放不下就翻到上方;再夹进所在屏幕。
+    //   没有光标(语音面板、Wayland 拿不到光标):水平居中,垂直按 Appearance 的回退位置(上中、中、下中;默认下中)。
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(v, hi)) }
+    function screenNamed(name) {
+        const screens = Qt.application.screens
+        for (let i = 0; i < screens.length; i++)
+            if (name !== "" && screens[i].name === name) return screens[i]
+        return null
+    }
+    function screenAt(px, py) {
+        const screens = Qt.application.screens
+        for (let i = 0; i < screens.length; i++) {
+            const s = screens[i]
+            if (px >= s.virtualX && px < s.virtualX + s.width && py >= s.virtualY && py < s.virtualY + s.height) return s
+        }
+        return null
+    }
+    function targetPosition() {
+        const screens = Qt.application.screens
+        if (screens.length === 0) return Qt.point(40, 40)
+        const cw = stack.width
+        const ch = stack.height
+        let px, py, s
+        if (ui.caretKnown) {
+            s = screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screens[0]
+            px = ui.caretX
+            py = ui.caretY + ui.caretH + caretGap
+            if (py + ch > s.virtualY + s.height) py = ui.caretY - caretGap - ch
+        } else {
+            s = screenNamed(ui.outputName) || screens[0]
+            const frac = ui.fallbackPosition === 1 ? 0.25 : (ui.fallbackPosition === 2 ? 0.5 : 0.75)
+            px = s.virtualX + (s.width - cw) / 2
+            py = s.virtualY + s.height * frac - ch / 2
+        }
+        px = clamp(px, s.virtualX, s.virtualX + s.width - cw)
+        py = clamp(py, s.virtualY, s.virtualY + s.height - ch)
+        return Qt.point(Math.round(px) - pad, Math.round(py) - pad)
+    }
+    readonly property point target: targetPosition()
+    onTargetChanged: ui.placeWindow(target.x, target.y)
+    onVisibleChanged: if (visible) ui.placeWindow(target.x, target.y)
 
     UiBridge {
         id: ui
@@ -87,8 +138,8 @@ Window {
 
     Column {
         id: stack
-        x: 12
-        y: 12
+        x: root.pad
+        y: root.pad
         spacing: 12
 
         // ---- 候选卡片 ----

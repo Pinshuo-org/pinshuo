@@ -4,6 +4,9 @@
 # 用法:frontends/ui/tests/run-in-container.sh <目标>
 #   build   只构建(cargo build)
 #   test    构建并跑全部测试(单元测试、界面协议会话测试 src/session_tests.rs;Qt 用 offscreen 平台和软件渲染)
+#   overlay 覆盖层端到端测试(src/overlay_tests.rs),三段:无头 sway(两块 1280x720 的输出,有 layer-shell):能力报告、跟随光标、
+#           回退位置、第二块屏幕、不是普通窗口、不改变焦点,用 grim 截图从像素上量位置;Xvfb(X11,无窗口管理器):位置、绕过窗口
+#           管理器、焦点;weston(没有 layer-shell):必须如实报告 overlay=false
 #   shots   跑会话测试并把渲染出的 PNG 复制到 <仓库>/frontends/ui/target-shots/(肉眼检查用,已被忽略)
 #
 # 源码只读挂载;构建产物在命名卷里(pinshuo-ui-target),crates 缓存在另一个卷(pinshuo-ui-cargo)。
@@ -47,6 +50,41 @@ build)
 test)
     build_image
     run_in_container 'set -o pipefail; cargo build 2>&1 | tail -3; timeout 400 cargo test -- --test-threads=1 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -80'
+    ;;
+overlay)
+    build_image
+    run_in_container 'set -o pipefail; cargo build 2>&1 | tail -3
+export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
+export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
+cat > /tmp/sway.conf <<CONF
+output * bg #000000 solid_color
+output HEADLESS-1 resolution 1280x720 position 0 0 scale 1
+output HEADLESS-2 resolution 1280x720 position 1280 0 scale 1
+CONF
+# /usr/bin/sway 带文件能力位,无特权容器里不让执行;复制一份(能力位不会跟着复制)。
+cp /usr/bin/sway /tmp/sway-nocap
+/tmp/sway-nocap -c /tmp/sway.conf >/tmp/sway.log 2>&1 &
+for i in $(seq 1 100); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && ls $XDG_RUNTIME_DIR/sway-ipc.*.sock >/dev/null 2>&1 && break; sleep 0.1; done
+[ -S $XDG_RUNTIME_DIR/wayland-1 ] || { echo "sway 没有起来:"; cat /tmp/sway.log; exit 1; }
+export WAYLAND_DISPLAY=wayland-1 SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1)
+export QT_QPA_PLATFORM=wayland
+timeout 300 cargo test -- --ignored --test-threads=1 overlay_tests::overlay_ 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$|Detected locale|Qt depends on|If this causes|for more information" | tail -60
+wayland_status=${PIPESTATUS[0]}
+echo "== X11 (Xvfb,没有窗口管理器)"
+export QT_QPA_PLATFORM=xcb; unset WAYLAND_DISPLAY
+Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+for i in $(seq 1 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+export DISPLAY=:99
+timeout 200 cargo test -- --ignored --test-threads=1 overlay_tests::x11_ 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$|Detected locale|Qt depends on|If this causes|for more information" | tail -40
+x11_status=${PIPESTATUS[0]}
+echo "== 没有 layer-shell 的合成器(weston)"
+export QT_QPA_PLATFORM=wayland; unset DISPLAY
+weston --backend=headless --width=1280 --height=720 --socket=wayland-2 --idle-time=0 >/tmp/weston.log 2>&1 &
+for i in $(seq 1 50); do [ -S $XDG_RUNTIME_DIR/wayland-2 ] && break; sleep 0.2; done
+export WAYLAND_DISPLAY=wayland-2
+timeout 100 cargo test -- --ignored --test-threads=1 overlay_tests::no_overlay_ 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$|Detected locale|Qt depends on|If this causes|for more information|could not load cursor" | tail -20
+weston_status=${PIPESTATUS[0]}
+[ "$wayland_status" -eq 0 ] && [ "$x11_status" -eq 0 ] && [ "$weston_status" -eq 0 ]'
     ;;
 shots)
     build_image

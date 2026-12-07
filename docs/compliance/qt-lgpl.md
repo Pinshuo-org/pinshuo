@@ -19,7 +19,8 @@
 | Qt Network | 仅悬浮工具栏(`QLocalSocket`) | 同上 | 官方页未列入;候选卡片和语音面板不需要 |
 | Qt DBus | 仅 Linux,KDE 光标定位与设置同步 | 同上 | 属 `qtbase` |
 | Qt Wayland **Client**(`libQt6WaylandClient` 与平台插件) | 仅 Linux Wayland | 同上 | 本机 `qt6-qtwayland` 6.11.2 的 RPM 许可字段;注意它不是 Wayland Compositor |
-| LayerShellQt | 仅 Linux,屏幕边缘覆盖层 | LGPL-3.0-or-later、BSD-3-Clause、MIT、CC0-1.0 | 本机 `layer-shell-qt` 6.8.3 的 RPM 许可字段(KDE 项目,非 Qt 公司) |
+| LayerShellQt | 仅 Linux,屏幕边缘覆盖层 | LGPL-3.0-or-later、BSD-3-Clause、MIT、CC0-1.0 | 本机 `layer-shell-qt` 6.8.3 的 RPM 许可字段(KDE 项目,非 Qt 公司)。辅助进程的覆盖层薄壳(`frontends/ui/cpp/overlay.cpp`)已**动态链接** `LayerShellQtInterface`(容器里实测 6.8.4);许可字段以实际发行版的包为准,发布前重核 |
+| libwayland-client | 仅 Linux,覆盖层薄壳探测合成器是否有 `zwlr_layer_shell_v1`(`wl_registry`) | MIT | 发行版 `libwayland-client` 的许可字段;动态链接 |
 | PySide6、Shiboken6(Qt for Python) | 仅当沿用 Python 实现;决策 0006 选了 Rust,所以**不使用** | LGPL-3.0-only 或 GPL-2.0-only 或 GPL-3.0-only | PyPI 上 PySide6-Essentials 6.12.1 的许可表达式 |
 | cxx-qt、cxx-qt-lib、cxx-qt-build(KDAB,Rust 与 Qt 的桥) | 辅助进程的实现语言选 Rust(决策 0006),Rust 代码经它们接 Qt | MIT OR Apache-2.0 | crates.io 上 cxx-qt 0.10 的许可表达式;与本仓库 Apache-2.0 兼容 |
 | `qmlcachegen`、`qmltyperegistrar`、`moc` 等构建期工具(经 cxx-qt-build 调用) | 只在构建机上运行,产物是编译后的 QML 和元对象代码 | GPL-3.0 加 Qt GPL 例外 1.0(工具);其输出不受工具许可证约束的范围见例外条款 | 本机 `qt6-qtdeclarative-devel` 的 RPM 许可字段;覆盖范围要在合规审阅时确认(第 3 节) |

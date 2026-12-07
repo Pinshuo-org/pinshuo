@@ -7,6 +7,7 @@
 //! Qt 的平台由 Qt 自己的环境变量决定(`QT_QPA_PLATFORM`,测试用 `offscreen`)。
 
 mod bridge;
+mod overlay;
 mod server;
 #[cfg(test)]
 mod session_tests;
@@ -46,7 +47,10 @@ fn main() {
         }
     };
     let snapshot_dir = std::env::var_os("PINSHUO_UI_SNAPSHOT_DIR").map(PathBuf::from);
-    let _ = bridge::CONFIG.set(bridge::Config { listen, snapshot_dir });
+    // 覆盖层模式要在创建 QGuiApplication 之前探测(看环境和合成器)。
+    let overlay = overlay::prepare();
+    eprintln!("pinshuo-ui: 覆盖层模式 {overlay:?}");
+    let _ = bridge::CONFIG.set(bridge::Config { listen, snapshot_dir, overlay });
 
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();

@@ -12,6 +12,7 @@ use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
 use pinshuo_proto::ui::{Appearance, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, Placement, Scene};
 
+use crate::overlay;
 use crate::server::{Reply, Sink, UiServer};
 use crate::view::View;
 
@@ -20,6 +21,8 @@ pub struct Config {
     pub listen: PathBuf,
     /// 设置后,每个 Scene 应用完把界面渲染成 PNG 存到这个目录(测试和肉眼检查用)。
     pub snapshot_dir: Option<PathBuf>,
+    /// 覆盖层模式(由 main 在创建 QGuiApplication 之前探测)。
+    pub overlay: overlay::Mode,
 }
 
 pub static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -55,11 +58,24 @@ pub mod qobject {
         #[qproperty(i32, color_scheme, cxx_name = "colorScheme")]
         #[qproperty(bool, reduce_motion, cxx_name = "reduceMotion")]
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
+        #[qproperty(i32, overlay_mode, cxx_name = "overlayMode")]
+        #[qproperty(bool, caret_known, cxx_name = "caretKnown")]
+        #[qproperty(f32, caret_x, cxx_name = "caretX")]
+        #[qproperty(f32, caret_y, cxx_name = "caretY")]
+        #[qproperty(f32, caret_w, cxx_name = "caretW")]
+        #[qproperty(f32, caret_h, cxx_name = "caretH")]
+        #[qproperty(QString, output_name, cxx_name = "outputName")]
+        #[qproperty(i32, fallback_position, cxx_name = "fallbackPosition")]
         type UiBridge = super::UiBridgeRust;
 
         /// QML 在根对象创建完成后调用一次,启动界面协议的服务。
         #[qinvokable]
         fn start(self: Pin<&mut UiBridge>);
+
+        /// QML 算出窗口应在的位置后调用(全局逻辑坐标)。覆盖层的摆放在平台薄壳里做。
+        #[qinvokable]
+        #[cxx_name = "placeWindow"]
+        fn place_window(self: &UiBridge, x: i32, y: i32);
     }
 
     impl cxx_qt::Threading for UiBridge {}
@@ -88,6 +104,14 @@ pub struct UiBridgeRust {
     color_scheme: i32,
     reduce_motion: bool,
     snapshot_dir: QString,
+    overlay_mode: i32,
+    caret_known: bool,
+    caret_x: f32,
+    caret_y: f32,
+    caret_w: f32,
+    caret_h: f32,
+    output_name: QString,
+    fallback_position: i32,
 }
 
 impl qobject::UiBridge {
@@ -113,14 +137,22 @@ impl qobject::UiBridge {
         self.as_mut().set_scene_seq(seq);
     }
 
+    pub fn place_window(&self, x: i32, y: i32) {
+        overlay::move_to(x, y);
+    }
+
     pub fn start(mut self: Pin<&mut Self>) {
         let config = CONFIG.get().expect("main 必须先写入配置");
+        self.as_mut().set_overlay_mode(config.overlay as i32);
+        // 窗口对象此刻已经存在(QML 根对象的 Component.onCompleted),配置覆盖层属性。
+        overlay::attach();
         if let Some(dir) = &config.snapshot_dir {
             self.as_mut().set_snapshot_dir(QString::from(dir.to_string_lossy().as_ref()));
         }
         let qt = self.qt_thread();
         let listen = config.listen.clone();
-        let spawned = std::thread::Builder::new().name("ui-server".into()).spawn(move || run_server(qt, listen));
+        let overlay_mode = config.overlay;
+        let spawned = std::thread::Builder::new().name("ui-server".into()).spawn(move || run_server(qt, listen, overlay_mode));
         if let Err(e) = spawned {
             eprintln!("pinshuo-ui: 无法启动服务线程: {e}");
             std::process::exit(1);
@@ -159,20 +191,33 @@ impl Sink for QtSink {
     fn apply_appearance(&self, appearance: Appearance) {
         let scheme = ColorScheme::try_from(appearance.color_scheme).unwrap_or(ColorScheme::Unspecified) as i32;
         let reduce = appearance.reduce_motion;
+        let fallback = appearance.fallback_position;
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
             obj.as_mut().set_color_scheme(scheme);
+            obj.as_mut().set_fallback_position(fallback);
             if let Some(reduce) = reduce {
                 obj.as_mut().set_reduce_motion(reduce);
             }
         });
     }
 
-    fn apply_placement(&self, _placement: Placement) {
-        // 原型不做定位:窗口固定在默认位置。光标跟随、屏幕选择由各平台薄壳实现(决策 0006 的待办)。
+    fn apply_placement(&self, placement: Placement) {
+        // 只记下光标和屏幕名;摆在哪里由 QML 按内容大小和屏幕范围算(窗口位置随后经 placeWindow 交给平台薄壳)。
+        let caret = placement.caret.unwrap_or_default();
+        let known = placement.caret_known && placement.caret.is_some();
+        let output = placement.output_name;
+        let _ = self.qt.lock().unwrap().queue(move |mut obj| {
+            obj.as_mut().set_caret_x(caret.x);
+            obj.as_mut().set_caret_y(caret.y);
+            obj.as_mut().set_caret_w(caret.width);
+            obj.as_mut().set_caret_h(caret.height);
+            obj.as_mut().set_output_name(QString::from(output.as_str()));
+            obj.as_mut().set_caret_known(known);
+        });
     }
 }
 
-fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf) {
+fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode: overlay::Mode) {
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -196,8 +241,10 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf) {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&listen, std::fs::Permissions::from_mode(0o600));
         }
-        // 原型还没有覆盖层、光标跟随和鼠标点选,只有动画;前端据此不收起系统自带候选窗。
-        let features = HelperFeatures { overlay: false, caret_follow: false, mouse_pick: false, animation: true };
+        // 覆盖层和光标跟随由平台薄壳决定(cpp/overlay.cpp):拿到 layer-shell 或 X11 才为真,否则前端不会收起系统自带候选窗。
+        // 窗口是点击穿透的,所以鼠标点选还不能用。
+        let can_overlay = overlay_mode.can_overlay();
+        let features = HelperFeatures { overlay: can_overlay, caret_follow: can_overlay, mouse_pick: false, animation: true };
         let server = UiServer::new(Arc::new(QtSink { qt: Mutex::new(qt) }), features, env!("CARGO_PKG_VERSION"));
         let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
         eprintln!("pinshuo-ui: 监听 {}", listen.display());

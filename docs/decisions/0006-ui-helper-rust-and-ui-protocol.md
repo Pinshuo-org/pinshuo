@@ -42,7 +42,7 @@
 ## 待办(不在原型范围内)
 
 - **音量来源**:`VoicePanel.level` 现在没有数据源。`client.proto` 和 `engine.proto` 都没有语音电平事件,要先在引擎契约里加一个电平事件,再经 Gateway 与前端流到辅助进程。
-- **位置与覆盖层**:原型窗口固定在默认位置,`HelperFeatures` 如实报 `overlay=false`、`caret_follow=false`。各平台薄壳要实现:不抢焦点、置顶、点击穿透的窗口属性,按 `Placement.caret` 摆放,屏幕与缩放换算(Linux 用 layer-shell,Windows、macOS 各自的窗口层级)。
+- **位置与覆盖层**:Linux 已做(2026-12-07)。Wayland 走 wlr-layer-shell(`frontends/ui/cpp/overlay.cpp`,经 LayerShellQt:overlay 层、锚定左上加边距、键盘交互为无、不占排他区),X11 走 override-redirect;两者窗口都不接收输入(`WindowTransparentForInput`)。摆放规则在 `qml/main.qml`:光标下方,放不下翻到上方,夹进所在屏幕;没有光标时按 `Appearance.fallback_position` 居中。`HelperFeatures.overlay`、`caret_follow` 按实际模式如实报告:合成器没有 layer-shell(GNOME、weston)或在普通窗口模式下报 `false`,前端因此不收起系统候选窗。验证:无头 sway(两块屏、翻转、夹边、跨屏、不抢键盘焦点)、Xvfb(位置、不抢焦点)、weston(无 layer-shell 时报 false),都在容器里(`frontends/ui/tests/run-in-container.sh overlay`)。**没验证**:真实的 KDE 和 GNOME 会话、多缩放比例、点击穿透的输入行为、首帧时间。**没做**:Windows、macOS 的窗口薄壳。
 - **鼠标点选与翻页**:`CandidatePicked`、`PageRequested`、`CancelRequested` 在契约里,原型没有发出。
 - **前端一侧**:语音面板这一半已做(2026-12-07,见决策 0004 的补充):`frontends/common/src/ui-client.*`、`voice-view.*` 负责拉起(第一次激活时,沿用 0005)、连接、握手、发 Scene、200 毫秒的结果期限和退回预编辑,fcitx5 和 IBus 共用;并且与真的 `pinshuo-ui` 联调过(`frontends/fcitx5/tests/run-in-container.sh ui-interop`)。**没做的两件**:
   - 候选卡片:前端没有发带 `card` 的 Scene,也没有发 `Placement`、`Appearance`。原因不是没写,而是做了也没有用:辅助进程报告 `overlay=false`、`caret_follow=false`,它画的卡片不能取代系统候选窗,硬换会让用户在不能覆盖、不跟随光标的窗口和系统窗口之间二选一,而且无覆盖层的窗口可能抢走输入焦点。等辅助进程在某个桌面上实现覆盖层与跟随光标之后,再按那个桌面接。

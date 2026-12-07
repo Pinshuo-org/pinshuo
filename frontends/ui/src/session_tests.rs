@@ -271,3 +271,7 @@ async fn first_message_must_be_hello() {
     let status = outcome.expect("首条不是 Hello 应当报错");
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
 }
+
+// 覆盖层端到端(需要无头 sway,全部 ignore;见 tests/run-in-container.sh overlay)。
+#[path = "overlay_tests.rs"]
+mod overlay_tests;
