@@ -405,10 +405,27 @@ async fn ack_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
 /// 向后端发出 SpeechCancel。后端没有这个会话(UNKNOWN_SESSION)视为已经取消。
 pub(crate) async fn cancel_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
     let handle = speech_handle(core)?;
-    cancel_with(handle, session_id).await
+    cancel_with(handle, session_id)
+        .await
+        .map_err(CancelError::into_failure)
 }
 
-async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), Failure> {
+/// 取消失败的原因:调用没有到达后端(后端可能正在回来,可以再等),或后端明确拒绝。
+enum CancelError {
+    Unreachable,
+    Refused(Failure),
+}
+
+impl CancelError {
+    fn into_failure(self) -> Failure {
+        match self {
+            CancelError::Unreachable => Failure::speech_unavailable(),
+            CancelError::Refused(failure) => failure,
+        }
+    }
+}
+
+async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), CancelError> {
     let mut client = handle.client();
     let request = eng::SpeechCancelRequest {
         session_id: session_id.to_string(),
@@ -416,7 +433,7 @@ async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), Fail
     let reply = handle
         .call(client.speech_cancel(request))
         .await
-        .map_err(call_failure)?
+        .map_err(|_| CancelError::Unreachable)?
         .into_inner();
     match reply.outcome {
         Some(speech_cancel_response::Outcome::Result(())) => Ok(()),
@@ -425,8 +442,10 @@ async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), Fail
         {
             Ok(())
         }
-        Some(speech_cancel_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
-        None => Err(Failure::internal("后端没有返回结果")),
+        Some(speech_cancel_response::Outcome::Error(error)) => {
+            Err(CancelError::Refused(engine_failure(error.code)))
+        }
+        None => Err(CancelError::Refused(Failure::internal("后端没有返回结果"))),
     }
 }
 
@@ -443,15 +462,27 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
 
 /// 释放会话在引擎上的语音:收尾(`end_segment`)和 CloseSession 共用的后端步骤。
 ///
-/// 先把会话标为待取消,然后等后端可达(最多 [`BACKEND_WAIT`]),再取消。取消成功,或后端明确报告
+/// 先把会话标为待取消,然后在 [`BACKEND_WAIT`] 之内等后端可达并取消。调用没有到达后端(例如连接刚断开,
+/// 网关还拿着旧句柄)时,在同一个上限之内重试;后端明确拒绝时不再重试。取消成功,或后端明确报告
 /// 会话不存在,都清除待取消标记;否则标记保留,下次调用前补做。调用方在推出 ENDED 之前调用它。
 pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut SessionState) {
     st.speech_needs_cancel = true;
-    let Ok(handle) = handle_within(core, BACKEND_WAIT).await else {
-        return;
-    };
-    if cancel_with(handle, session_id).await.is_ok() {
-        st.speech_needs_cancel = false;
+    let deadline = Instant::now() + BACKEND_WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Ok(handle) = handle_within(core, remaining).await else {
+            return;
+        };
+        match cancel_with(handle, session_id).await {
+            Ok(()) => {
+                st.speech_needs_cancel = false;
+                return;
+            }
+            Err(CancelError::Unreachable) if Instant::now() < deadline => {
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+            Err(_) => return,
+        }
     }
 }
 

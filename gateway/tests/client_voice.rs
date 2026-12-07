@@ -1965,3 +1965,35 @@ async fn release_waits_for_a_backend_that_comes_back_within_the_bound() {
     cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
 }
+
+/// 连接已断开但网关还没有察觉(健康检查间隔很长):前端的取消先拿到旧的句柄,调用因传输失败而失败。
+/// 收尾的释放必须在等待上限之内重试,等后端回来后把取消送到引擎;不能只因为第一次失败就放弃。
+#[tokio::test]
+async fn release_retries_a_cancel_that_hit_a_dropped_link() {
+    let state = Arc::new(StubState::default());
+    let mut rig = stub_rig_request(state, 300, 10_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    let addr = rig.addr;
+    let state = rig.state.clone();
+    rig.stop().await;
+    let restart = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        serve_voice(addr, state).await
+    });
+    cancel(&mut rig.client, &a)
+        .await
+        .expect("取消成功(本地段已结束)");
+    let segment = collect_segment(&mut events).await;
+    rig.stub = Some(
+        bounded("重启语音桩", restart)
+            .await
+            .expect("重启任务不应 panic"),
+    );
+    assert_eq!(segment.last(), Some(&Ev::Phase(SpeechPhase::Ended)));
+    assert_eq!(rig.state.count("cancel"), 1, "取消在等待上限内重试,并到达引擎");
+    assert_eq!(rig.state.held(), None, "引擎已释放");
+    rig.finish().await;
+}
