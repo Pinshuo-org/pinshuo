@@ -815,6 +815,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "hyper-util",
+ "libc",
  "pinshuo-proto",
  "png",
  "tempfile",

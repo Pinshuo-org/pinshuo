@@ -13,6 +13,7 @@
 | `src/bridge.rs` | cxx-qt 的 `UiBridge`:属性即界面状态;`Sink` 的 Qt 实现经 `qt_thread().queue` 把更新排回主线程。 |
 | `qml/main.qml` | 候选卡片(高亮方块移动、累计行、页码)、语音面板(状态、音量条、草稿)、提示条;`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
 | `cpp/overlay.{h,cpp}`、`src/overlay.rs` | 覆盖层薄壳:启动时探测合成器是否有 layer-shell(模式 0 普通窗口、1 layer-shell、2 X11),把窗口接到 layer-shell 或 X11,按坐标移动。 |
+| `src/real_tests.rs`、`tests/real-desktop.sh` | 真实 KDE Wayland 会话里的覆盖层验证(每块输出、不同缩放),全部 `#[ignore]`。 |
 | `src/overlay_tests.rs` | 覆盖层与跟随光标的测试:无头 sway(2 块屏)、Xvfb、weston(无 layer-shell)。全部 `#[ignore]`,由 `run-in-container.sh overlay` 运行。 |
 | `src/session_tests.rs` | 启动真实进程(Qt offscreen、软件渲染),经 Unix socket 说协议的端到端测试。 |
 
@@ -33,7 +34,10 @@ frontends/ui/tests/run-in-container.sh build   # 构建
 frontends/ui/tests/run-in-container.sh test    # 全部测试
 frontends/ui/tests/run-in-container.sh shots   # 会话测试,PNG 留在 target-shots/<测试名>/
 frontends/ui/tests/run-in-container.sh overlay # 覆盖层:无头 sway、Xvfb、weston,用截图量窗口位置
+frontends/ui/tests/real-desktop.sh             # 在你正在用的 KDE Wayland 会话里验证覆盖层(见下)
 ```
+
+`real-desktop.sh` 在容器里只构建,测试在宿主上跑,辅助进程用真的 KWin:会在屏幕上短暂弹出卡片和语音面板,约一分钟,不改设置、不点击、不输入。位置不靠截图量(真实桌面的内容在变),而是让 KWin 经一个只读的脚本报告窗口几何(`src/real_tests.rs`)。需要宿主有 Qt 6 运行库、`layer-shell-qt`、`kscreen-doctor`、`busctl`、`dbus-monitor`。
 
 源码只读挂载;构建产物和 crates 缓存在 podman 命名卷里(`pinshuo-ui-target`、`pinshuo-ui-cargo`),不落到宿主仓库。构建要下载 crates,需要网络。`Cargo.lock` 单独以可写方式挂入,所以它会被更新,是要提交的文件。
 

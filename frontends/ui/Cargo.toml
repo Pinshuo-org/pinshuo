@@ -24,6 +24,7 @@ cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
 
 [dev-dependencies]
 png = "0.17"
+libc = "0.2"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

@@ -275,3 +275,7 @@ async fn first_message_must_be_hello() {
 // 覆盖层端到端(需要无头 sway,全部 ignore;见 tests/run-in-container.sh overlay)。
 #[path = "overlay_tests.rs"]
 mod overlay_tests;
+
+// 真实桌面(KDE Wayland)上的覆盖层验证,全部 ignore,手动在真实会话里跑(见 README)。
+#[path = "real_tests.rs"]
+mod real_tests;

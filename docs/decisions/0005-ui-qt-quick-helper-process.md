@@ -31,6 +31,6 @@
 
 - Windows 和 macOS 上,Qt Quick 窗口能否做到透明、不抢焦点、置顶、点击穿透;Windows 管理员窗口、商店应用和锁屏界面上能否显示,显示不出来时退回路径是否生效。
 - Windows 和 macOS 的真实发行包体积、启动时间和内存。
-- Linux 的 GNOME Wayland 上覆盖层是否可用;不可用时的退回规则。GNOME 没有 layer-shell:用同样没有它的 weston 无头合成器验证过,辅助进程探测不到就报 `overlay=false`,前端保留系统候选窗(2026-12-07)。**真实的 GNOME 会话,以及真实的 KDE(KWin)会话,还没试过。**
+- Linux 的 GNOME Wayland 上覆盖层是否可用;不可用时的退回规则。GNOME 没有 layer-shell:用同样没有它的 weston 无头合成器验证过,辅助进程探测不到就报 `overlay=false`,前端保留系统候选窗(2026-12-07)。真实的 KDE(KWin)会话已验证(见 0006);**真实的 GNOME 会话还没试过。**
 - 签名包与"允许用户替换 Qt 库"如何同时满足(清单 2.3,待合规审阅)。
 - 关闭 ICU 的精简 Qt 构建对中文显示和排序的影响。

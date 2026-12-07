@@ -1,0 +1,316 @@
+//! 真实桌面验证:辅助进程跑在用户正在用的 KDE Plasma(KWin,Wayland)会话里,不用容器合成器。
+//! 位置不靠截图像素量(真实桌面的内容在变),而是让 KWin 自己报告窗口几何:加载一个只读的 KWin 脚本,
+//! 脚本经 D-Bus 把窗口列表(只含类名含 pinshuo 的窗口,和当前活动窗口的 id)发回,测试用 dbus-monitor 收。
+//! 屏幕布局取自 kscreen-doctor。
+//!
+//! 全部 `#[ignore]`:要在真实的 KDE Wayland 会话里、用 `--ignored` 跑,会在用户的屏幕上短暂弹出卡片。
+//! 约定:卡片的窗口比内容四周各大 12 像素;卡片内容宽 360。
+//! 可选环境变量 PINSHUO_REAL_SENT_LOG=1:每发出一个 Scene 往 stderr 写一行 `PSQ-SENT seq=<n> t=[HH:MM:SS.微秒]`(UTC 墙钟,微秒),
+//! 配合 WAYLAND_DEBUG=client 的时间戳量"发出 Scene 到表面提交"的时间。
+
+use std::process::{Child, Command, Stdio};
+
+use pinshuo_proto::client::SpeechPhase;
+use pinshuo_proto::ui::{
+    frontend_message, helper_message, Appearance, ColorScheme, ExitStyle, FrontendMessage, PanelPosition, Placement, Rect,
+    Scene, VoicePanel,
+};
+
+use super::*;
+
+#[derive(Debug, Clone)]
+struct Output {
+    name: String,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    scale: f64,
+}
+
+/// kscreen-doctor 里启用的输出,几何是逻辑像素。
+fn outputs() -> Vec<Output> {
+    let out = Command::new("kscreen-doctor").arg("-o").output().expect("无法运行 kscreen-doctor");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // 去掉颜色转义。
+    let mut clean = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for d in chars.by_ref() {
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            clean.push(c);
+        }
+    }
+    let mut result = Vec::new();
+    let mut current: Option<(String, bool, Option<(i64, i64, i64, i64)>, f64)> = None;
+    let mut push = |cur: Option<(String, bool, Option<(i64, i64, i64, i64)>, f64)>, result: &mut Vec<Output>| {
+        if let Some((name, true, Some((x, y, w, h)), scale)) = cur {
+            result.push(Output { name, x, y, w, h, scale });
+        }
+    };
+    for line in clean.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Output:") {
+            push(current.take(), &mut result);
+            let name = rest.split_whitespace().nth(1).unwrap_or("").to_string();
+            current = Some((name, false, None, 1.0));
+        } else if let Some(cur) = current.as_mut() {
+            if t == "enabled" {
+                cur.1 = true;
+            } else if let Some(g) = t.strip_prefix("Geometry:") {
+                let g = g.trim();
+                let (pos, size) = g.split_once(' ').unwrap();
+                let (x, y) = pos.split_once(',').unwrap();
+                let (w, h) = size.split_once('x').unwrap();
+                cur.2 = Some((x.parse().unwrap(), y.parse().unwrap(), w.parse().unwrap(), h.parse().unwrap()));
+            } else if let Some(s) = t.strip_prefix("Scale:") {
+                cur.3 = s.trim().parse().unwrap_or(1.0);
+            }
+        }
+    }
+    push(current.take(), &mut result);
+    assert!(!result.is_empty(), "kscreen-doctor 没有给出启用的输出:\n{clean}");
+    result
+}
+
+#[derive(Debug)]
+struct KWinWindow {
+    class: String,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+#[derive(Debug)]
+struct KWinView {
+    active: String,
+    windows: Vec<KWinWindow>,
+    total: usize,
+}
+
+const SCRIPT: &str = r#"
+function rep(s) { callDBus("org.pinshuo.Probe", "/", "org.pinshuo.Probe", "report", String(s)); }
+const a = workspace.activeWindow;
+rep("PSQ active=" + (a ? a.internalId : "none"));
+let n = 0;
+for (const w of workspace.windowList()) {
+  n++;
+  const c = String(w.resourceClass) + " " + String(w.resourceName) + " " + String(w.windowRole);
+  if (c.indexOf("pinshuo") >= 0)
+    rep("PSQ win class=" + String(w.resourceClass).replace(/ /g, "_") + " geom=" + Math.round(w.frameGeometry.x) + "," + Math.round(w.frameGeometry.y) + "," + Math.round(w.frameGeometry.width) + "," + Math.round(w.frameGeometry.height));
+}
+rep("PSQ count=" + n);
+"#;
+
+/// 让 KWin 报告窗口:活动窗口的 id、类名含 pinshuo 的窗口的几何。只读,不改变任何窗口。
+fn kwin_query(dir: &std::path::Path) -> KWinView {
+    let script = dir.join("probe.js");
+    std::fs::write(&script, SCRIPT).unwrap();
+    let mon_path = dir.join("monitor.txt");
+    let mon_file = std::fs::File::create(&mon_path).unwrap();
+    let mut monitor: Child = Command::new("dbus-monitor")
+        .args(["--session", "interface='org.pinshuo.Probe'"])
+        .stdout(mon_file)
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("无法运行 dbus-monitor");
+    std::thread::sleep(Duration::from_millis(500));
+    let bus = |args: &[&str]| {
+        let out = Command::new("busctl").arg("--user").arg("call").args(args).output().expect("无法运行 busctl");
+        assert!(out.status.success(), "busctl {args:?} 失败: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let name = format!("pinshuo-probe-{}", std::process::id());
+    let id = bus(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss", script.to_str().unwrap(), &name]);
+    let id: i64 = id.trim().trim_start_matches("i ").parse().expect("loadScript 没返回脚本号");
+    bus(&["org.kde.KWin", &format!("/Scripting/Script{id}"), "org.kde.kwin.Script", "run"]);
+    std::thread::sleep(Duration::from_millis(900));
+    bus(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", &name]);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = monitor.kill();
+    let _ = monitor.wait();
+
+    let text = std::fs::read_to_string(&mon_path).unwrap_or_default();
+    let mut view = KWinView { active: String::new(), windows: Vec::new(), total: 0 };
+    for line in text.lines() {
+        let Some(start) = line.find("\"PSQ ") else { continue };
+        let body = line[start + 1..].trim_end_matches('"');
+        if let Some(a) = body.strip_prefix("PSQ active=") {
+            view.active = a.to_string();
+        } else if let Some(c) = body.strip_prefix("PSQ count=") {
+            view.total = c.parse().unwrap();
+        } else if let Some(w) = body.strip_prefix("PSQ win ") {
+            let class = w.split("class=").nth(1).unwrap().split(' ').next().unwrap().to_string();
+            let g: Vec<i64> = w.split("geom=").nth(1).unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+            view.windows.push(KWinWindow { class, x: g[0], y: g[1], w: g[2], h: g[3] });
+        }
+    }
+    assert!(view.total > 0, "KWin 脚本没有回报(dbus-monitor 没收到):\n{text}");
+    view
+}
+
+/// 现在的 UTC 时刻,格式 HH:MM:SS.微秒,与 WAYLAND_DEBUG 日志的时间戳同一种写法。
+fn wall_clock() -> String {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
+    let day = ts.tv_sec as i64 % 86400;
+    format!("{:02}:{:02}:{:02}.{:06}", day / 3600, day % 3600 / 60, day % 60, ts.tv_nsec / 1000)
+}
+
+async fn send_scene(tx: &mpsc::Sender<FrontendMessage>, scene: Scene) {
+    if std::env::var_os("PINSHUO_REAL_SENT_LOG").is_some() {
+        eprintln!("PSQ-SENT seq={} t=[{}]", scene.seq, wall_clock());
+    }
+    tx.send(scene_message(scene)).await.unwrap();
+}
+
+fn placement(x: i64, y: i64, w: i64, h: i64, output: &str) -> FrontendMessage {
+    FrontendMessage {
+        message: Some(frontend_message::Message::Placement(Placement {
+            caret_known: true,
+            caret: Some(Rect { x: x as f32, y: y as f32, width: w as f32, height: h as f32 }),
+            output_name: output.into(),
+        })),
+    }
+}
+
+fn output_only(name: &str) -> FrontendMessage {
+    FrontendMessage { message: Some(frontend_message::Message::Placement(Placement { caret_known: false, caret: None, output_name: name.into() })) }
+}
+
+fn appearance(position: PanelPosition) -> FrontendMessage {
+    FrontendMessage {
+        message: Some(frontend_message::Message::Appearance(Appearance {
+            color_scheme: ColorScheme::Light as i32,
+            fallback_position: position as i32,
+            ..Default::default()
+        })),
+    }
+}
+
+fn voice(seq: u64) -> Scene {
+    Scene { seq, voice: Some(VoicePanel { phase: SpeechPhase::Listening as i32, ..Default::default() }), ..Default::default() }
+}
+
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+}
+
+async fn expect_hello_real(inbound: &mut Streaming<HelperMessage>) {
+    match recv(inbound).await {
+        helper_message::Message::Hello(h) => {
+            let f = h.features.expect("Hello 缺 features");
+            assert!(f.overlay, "在 KWin 里辅助进程必须报告 overlay=true");
+            assert!(f.caret_follow, "在 KWin 里辅助进程必须报告 caret_follow=true");
+            assert!(!f.mouse_pick);
+        }
+        other => panic!("期望 HelperHello,收到 {other:?}"),
+    }
+}
+
+fn only_window(view: &KWinView) -> &KWinWindow {
+    assert_eq!(view.windows.len(), 1, "KWin 里应当恰有一个辅助进程的窗口,实际 {:?}", view.windows);
+    &view.windows[0]
+}
+
+/// 在每块启用的输出上:卡片在光标下方、靠近底缘时翻到上方、靠近右缘时被夹进屏幕、收起后消失、焦点不变。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出卡片)"]
+async fn real_kwin_card_follows_the_caret_on_every_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outs = outputs();
+    eprintln!("outputs: {outs:?}");
+    let before = kwin_query(tmp.path());
+    assert!(before.windows.is_empty(), "测试开始前就有 pinshuo 窗口: {:?}", before.windows);
+
+    let helper = Helper::spawn("real-kwin").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+    tx.send(appearance(PanelPosition::Unspecified)).await.unwrap();
+
+    let mut seq = 0;
+    let mut sample = |seq: &mut u64| {
+        *seq += 1;
+        *seq
+    };
+    for o in &outs {
+        // 1) 下方。窗口原点 = 内容原点 - 12;内容左缘对齐光标左缘,上缘 = 光标底 + 6。
+        let (cx, cy) = (o.x + 400, o.y + 300);
+        tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
+        send_scene(&tx, card_scene(sample(&mut seq))).await;
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        settle().await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{}: below -> {:?} class={} (scale {})", o.name, (w.x, w.y, w.w, w.h), w.class, o.scale);
+        assert_eq!((w.x, w.y), (cx - 12, cy + 20 + 6 - 12), "{}: 卡片没有在光标下方、左缘对齐", o.name);
+        assert_eq!(w.w, 360 + 24, "{}: 窗口宽度", o.name);
+        assert_eq!(view.active, before.active, "{}: 显示卡片改变了活动窗口", o.name);
+
+        // 2) 靠近底缘:翻到光标上方,窗口底 = 光标顶 - 6 + 12。
+        let cy = o.y + o.h - 30;
+        tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
+        send_scene(&tx, card_scene(sample(&mut seq))).await;
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        settle().await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{}: flip -> {:?}", o.name, (w.x, w.y, w.w, w.h));
+        assert_eq!(w.y + w.h, cy - 6 + 12, "{}: 下方放不下,卡片应翻到光标上方", o.name);
+
+        // 3) 靠近右缘:内容右缘夹在输出右缘,窗口右缘 = 输出右缘 + 12。
+        let (cx, cy) = (o.x + o.w - 10, o.y + 300);
+        tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
+        send_scene(&tx, card_scene(sample(&mut seq))).await;
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        settle().await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{}: clamp -> {:?}", o.name, (w.x, w.y, w.w, w.h));
+        assert_eq!(w.x + w.w, o.x + o.w + 12, "{}: 卡片应被夹进输出右缘", o.name);
+    }
+
+    // 收起:窗口消失,焦点还是原来的窗口。
+    send_scene(&tx, Scene { seq: sample(&mut seq), exit: ExitStyle::Immediate as i32, ..Default::default() }).await;
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Hidden as i32);
+    settle().await;
+    let view = kwin_query(tmp.path());
+    assert!(view.windows.is_empty(), "收起后 KWin 里还有辅助进程的窗口: {:?}", view.windows);
+    assert_eq!(view.active, before.active, "收起后活动窗口变了");
+}
+
+/// 语音面板没有光标:指定输出时水平居中于该输出,垂直按回退位置(下中 75%、上中 25%)。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出面板)"]
+async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outs = outputs();
+    let helper = Helper::spawn("real-kwin-voice").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+    let mut seq = 0;
+    for (position, frac) in [(PanelPosition::Unspecified, 0.75), (PanelPosition::UpperMiddle, 0.25), (PanelPosition::Middle, 0.5)] {
+        tx.send(appearance(position)).await.unwrap();
+        for o in &outs {
+            tx.send(output_only(&o.name)).await.unwrap();
+            seq += 1;
+            send_scene(&tx, voice(seq)).await;
+            assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+            settle().await;
+            let view = kwin_query(tmp.path());
+            let w = only_window(&view);
+            let cx = w.x + w.w / 2;
+            let cy = w.y + w.h / 2;
+            eprintln!("{} {:?}: window {:?} centre ({cx},{cy})", o.name, position, (w.x, w.y, w.w, w.h));
+            assert!((cx - (o.x + o.w / 2)).abs() <= 1, "{}: 面板没有水平居中(中心 {cx},输出中心 {})", o.name, o.x + o.w / 2);
+            let expect = o.y as f64 + o.h as f64 * frac;
+            assert!((cy as f64 - expect).abs() <= 2.0, "{}: 垂直位置 {cy},期望约 {expect}", o.name);
+        }
+    }
+}
