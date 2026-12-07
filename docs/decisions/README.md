@@ -10,3 +10,5 @@
 | [0002](0002-grpc-transport.md) | 传输方式:gRPC(提议) |
 | [0003](0003-language-backend-layout-and-source.md) | 语言、后端布局与代码来源 |
 | [0004](0004-frontend-split-voice-pinyin-fcitx5-ibus.md) | 前端拆分:语音与拼音可分开安装,fcitx5 与 IBus 都适配(已接受) |
+| [0005](0005-ui-qt-quick-helper-process.md) | 候选窗与语音面板的界面:Qt Quick 辅助进程 |
+| [0006](0006-ui-helper-rust-and-ui-protocol.md) | 界面辅助进程:用 Rust 实现,契约是 protocol/ui |
