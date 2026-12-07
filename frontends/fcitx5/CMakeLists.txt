@@ -83,4 +83,7 @@ if(PINSHUO_BUILD_TESTS)
 
     add_executable(pinyin-harness tests/pinyin-harness.cpp tests/fake-gateway.cpp)
     target_link_libraries(pinyin-harness PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
+
+    add_executable(voice-harness tests/voice-harness.cpp tests/fake-gateway.cpp)
+    target_link_libraries(voice-harness PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
 endif()

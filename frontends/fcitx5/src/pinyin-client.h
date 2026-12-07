@@ -8,10 +8,18 @@
 // 这一层不依赖 fcitx5。输入逻辑在 pinyin-engine.*。
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <grpcpp/client_context.h>
 
 #include "client.grpc.pb.h"
 #include "gateway-connection.h"
@@ -54,9 +62,41 @@ struct CallResult {
     bool ok() const { return kind == Kind::Ok; }
 };
 
+// 会话事件服务端流(SessionEvents):在后台线程持续读取事件并回调。
+// 销毁或 stop() 时通过 ClientContext::TryCancel() 中断阻塞读并汇合线程。
+class SessionEventStream {
+public:
+    using EventCallback = std::function<void(const client::v1::SessionEvent &)>;
+    using EndCallback = std::function<void(bool ok)>;
+
+    SessionEventStream(GatewayConnection &connection, const std::string &sessionId, EventCallback onEvent, EndCallback onEnd);
+    ~SessionEventStream();
+
+    SessionEventStream(const SessionEventStream &) = delete;
+    SessionEventStream &operator=(const SessionEventStream &) = delete;
+
+    // 等待流完成初始响应头/事件到达,确保 Gateway 已登记事件流后再发 SpeechPress。
+    bool waitReady(std::chrono::milliseconds timeout);
+    void stop();
+
+private:
+    void run(GatewayConnection &connection, std::string sessionId);
+
+    EventCallback onEvent_;
+    EndCallback onEnd_;
+    std::unique_ptr<grpc::ClientContext> context_;
+    std::atomic<bool> stopped_{false};
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool ready_ = false;
+    bool openOk_ = false;
+    std::thread thread_;
+};
+
 class PinyinClient {
 public:
-    PinyinClient(GatewayConnection connection, std::chrono::milliseconds timeout);
+    PinyinClient(GatewayConnection connection, std::chrono::milliseconds timeout,
+                 std::chrono::milliseconds speechTimeout = std::chrono::milliseconds{1500});
 
     // 成功时写入 *sessionId;失败时 *sessionId 不变。
     CallResult openSession(std::string *sessionId);
@@ -66,13 +106,19 @@ public:
     CallResult pinyinSelect(const std::string &sessionId, uint32_t indexInPage, uint64_t snapshot, PinyinReply *reply);
     CallResult pinyinReset(const std::string &sessionId);
 
+    CallResult speechPress(const std::string &sessionId);
+    CallResult speechRelease(const std::string &sessionId);
+    CallResult speechCancel(const std::string &sessionId);
+
     GatewayConnection &connection() { return connection_; }
 
 private:
     std::chrono::system_clock::time_point deadline() const;
+    std::chrono::system_clock::time_point speechDeadline() const;
 
     GatewayConnection connection_;
     std::chrono::milliseconds timeout_;
+    std::chrono::milliseconds speechTimeout_;
 };
 
 } // namespace pinshuo

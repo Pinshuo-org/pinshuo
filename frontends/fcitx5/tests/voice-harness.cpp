@@ -1,0 +1,527 @@
+// 语音输入测试(F2):进程内加载真实构建的插件,测试右 Shift(及 PINSHUO_VOICE_KEY)按住说话、松开识别、
+// SessionEvents 草稿与最终上屏、Esc 取消、无语音、与拼音互斥和日志隐私。
+//
+// 用法:voice-harness <场景> <构建目录>
+#include <fcitx-utils/key.h>
+#include <fcitx-utils/keysym.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/event.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodgroup.h>
+#include <fcitx/inputmethodmanager.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/text.h>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "fake-gateway.h"
+#include "gateway-address.h"
+#include "pinyin-engine.h"
+#include "watchdog.h"
+
+namespace {
+
+constexpr unsigned kScenarioSeconds = 60;
+namespace pb = pinshuo::client::v1;
+using pinshuo::test::Call;
+using pinshuo::test::FakeGateway;
+using pinshuo::test::Scripted;
+
+struct Recorder {
+    std::vector<std::string> commits;
+    std::vector<std::string> forwards;
+};
+
+class FakeField : public fcitx::InputContext {
+public:
+    FakeField(fcitx::InputContextManager &manager, Recorder *recorder) : fcitx::InputContext(manager, "wayland"), recorder_(recorder) {
+        fcitx::CapabilityFlags caps{fcitx::CapabilityFlag::Preedit, fcitx::CapabilityFlag::FormattedPreedit,
+                                    fcitx::CapabilityFlag::ClientUnfocusCommit};
+        setCapabilityFlags(caps);
+    }
+    ~FakeField() override { destroy(); }
+    const char *frontend() const override { return "wayland"; }
+    void commitStringImpl(const std::string &text) override { recorder_->commits.push_back(text); }
+    void deleteSurroundingTextImpl(int, unsigned int) override {}
+    void forwardKeyImpl(const fcitx::ForwardKeyEvent &key) override { recorder_->forwards.push_back(key.key().toString()); }
+    void updatePreeditImpl() override {}
+
+private:
+    Recorder *recorder_;
+};
+
+struct Context {
+    fcitx::Instance *instance = nullptr;
+    FakeGateway *gw = nullptr;
+    std::unique_ptr<FakeField> ic;
+    FakeField *active = nullptr;
+    Recorder rec;
+    bool addonLoaded = false;
+    int failures = 0;
+    std::set<std::string> shownTexts;
+    std::vector<std::thread> waiters;
+
+    ~Context() {
+        for (auto &t : waiters) {
+            if (t.joinable()) t.join();
+        }
+    }
+
+    void check(bool ok, const std::string &what) {
+        std::cout << (ok ? "PASS " : "FAIL ") << what << "\n";
+        if (!ok) ++failures;
+    }
+
+    void finish() {
+        active = nullptr;
+        ic.reset();
+        instance->exit();
+    }
+};
+
+bool sendKey(Context &c, const char *keyName, bool isRelease) {
+    fcitx::Key key(keyName);
+    if (key.sym() == FcitxKey_None) {
+        c.check(false, std::string("known key name: ") + keyName);
+        return false;
+    }
+    fcitx::KeyEvent event(c.active, key, isRelease);
+    c.active->keyEvent(event);
+    const std::string shown = c.active->inputPanel().clientPreedit().toString();
+    if (!shown.empty()) c.shownTexts.insert(shown);
+    return event.filtered();
+}
+
+std::string preedit(Context &c) { return c.active->inputPanel().clientPreedit().toString(); }
+
+// 在事件循环上轮询 pred,直到返回 true 或超时 2 秒后执行 cont(timedOut)。
+void waitOnLoop(Context &c, std::function<bool()> pred, std::function<void(bool)> cont) {
+    c.waiters.emplace_back([&c, pred = std::move(pred), cont = std::move(cont)]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < deadline) {
+            bool done = false;
+            std::atomic<bool> checked{false};
+            c.instance->eventDispatcher().schedule([&]() {
+                done = pred();
+                checked.store(true);
+            });
+            while (!checked.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (done) {
+                c.instance->eventDispatcher().schedule([cont]() { cont(false); });
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        c.instance->eventDispatcher().schedule([cont]() { cont(true); });
+    });
+}
+
+void pushOpenSession(FakeGateway &gw, const std::string &id) {
+    Scripted<pb::OpenSessionResponse> item;
+    item.response.mutable_result()->set_session_id(id);
+    item.response.mutable_result()->set_protocol_version(1);
+    gw.openSession.push(std::move(item));
+}
+
+void pushCloseSession(FakeGateway &gw) {
+    Scripted<pb::CloseSessionResponse> item;
+    item.response.mutable_result();
+    gw.closeSession.push(std::move(item));
+}
+
+void pushSpeechPressOk(FakeGateway &gw) {
+    Scripted<pb::SpeechPressResponse> item;
+    item.response.mutable_result();
+    gw.speechPress.push(std::move(item));
+}
+
+void pushSpeechPressErr(FakeGateway &gw, pb::ClientErrorCode code) {
+    Scripted<pb::SpeechPressResponse> item;
+    item.response.mutable_error()->set_code(code);
+    item.response.mutable_error()->set_message("unavailable");
+    gw.speechPress.push(std::move(item));
+}
+
+void pushSpeechReleaseOk(FakeGateway &gw) {
+    Scripted<pb::SpeechReleaseResponse> item;
+    item.response.mutable_result();
+    gw.speechRelease.push(std::move(item));
+}
+
+void pushSpeechCancelOk(FakeGateway &gw) {
+    Scripted<pb::SpeechCancelResponse> item;
+    item.response.mutable_result();
+    gw.speechCancel.push(std::move(item));
+}
+
+void pushPinyinComposing(FakeGateway &gw, const std::string &preeditText, const std::vector<std::string> &texts) {
+    Scripted<pb::PinyinKeyResponse> item;
+    auto *res = item.response.mutable_result();
+    res->set_code(pb::PINYIN_OUTCOME_COMPOSING);
+    res->set_preedit(preeditText);
+    res->set_cursor(static_cast<uint32_t>(preeditText.size()));
+    auto *page = res->mutable_page();
+    page->set_snapshot(1);
+    page->set_page_index(0);
+    page->set_page_count(1);
+    page->set_page_size(5);
+    page->set_total(static_cast<uint32_t>(texts.size()));
+    for (const auto &t : texts) page->add_texts(t);
+    gw.pinyinKey.push(std::move(item));
+}
+
+pb::SessionEvent evPhase(pb::SpeechPhase phase) {
+    pb::SessionEvent ev;
+    ev.set_speech_phase(phase);
+    return ev;
+}
+
+pb::SessionEvent evDraft(const std::string &text) {
+    pb::SessionEvent ev;
+    ev.mutable_draft()->set_text(text);
+    return ev;
+}
+
+pb::SessionEvent evFinal(const std::string &text) {
+    pb::SessionEvent ev;
+    ev.mutable_final_result()->set_text(text);
+    return ev;
+}
+
+pb::SessionEvent evNoSpeech() {
+    pb::SessionEvent ev;
+    ev.mutable_no_speech();
+    return ev;
+}
+
+// ---------------------------------------------------------------------------
+// 场景
+// ---------------------------------------------------------------------------
+
+void runHoldRelease(Context &c) {
+    pushOpenSession(*c.gw, "voice-s1");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice and filters key");
+    c.check(!preedit(c).empty(), "listening indicator appears in preedit");
+    c.check(sendKey(c, "Shift_R", false), "Shift_R auto-repeat is swallowed while held");
+    c.check(c.gw->count("SpeechPress") == 1, "SpeechPress called once");
+
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release filters key and triggers SpeechRelease");
+    c.check(c.gw->count("SpeechRelease") == 1, "SpeechRelease called once");
+
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
+    c.gw->pushEvent(evDraft("你好草稿"));
+    waitOnLoop(
+        c,
+        [&c]() {
+            const std::string p = preedit(c);
+            if (!p.empty()) c.shownTexts.insert(p);
+            return p == "你好草稿";
+        },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "draft arrived in preedit via SessionEvents");
+            c.shownTexts.insert("你好世界");
+            c.gw->pushEvent(evFinal("你好世界"));
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+            waitOnLoop(
+                c,
+                [&c]() { return !c.rec.commits.empty() && preedit(c).empty(); },
+                [&c](bool timedOut2) {
+                    c.check(!timedOut2, "final result committed and preedit cleared");
+                    c.check(c.rec.commits == std::vector<std::string>{"你好世界"}, "committed text matches SpeechFinal");
+                    c.finish();
+                });
+        });
+}
+
+void runNoSpeech(Context &c) {
+    pushOpenSession(*c.gw, "voice-s2");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+    c.gw->pushEvent(evNoSpeech());
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+
+    waitOnLoop(
+        c,
+        [&c]() { return preedit(c).empty(); },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "no-speech clears preedit on ENDED");
+            c.check(c.rec.commits.empty(), "no-speech commits nothing");
+            c.finish();
+        });
+}
+
+void runCancelEsc(Context &c) {
+    pushOpenSession(*c.gw, "voice-s3");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechCancelOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Escape", false), "Escape cancels voice and filters key");
+    c.check(c.gw->count("SpeechCancel") == 1, "SpeechCancel called once");
+    c.check(preedit(c).empty(), "preedit cleared immediately after Escape cancel");
+    c.finish();
+}
+
+void runDuringComposing(Context &c) {
+    pushOpenSession(*c.gw, "voice-s4");
+    pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"});
+    Scripted<pb::PinyinResetResponse> reset;
+    reset.response.mutable_result();
+    c.gw->pinyinReset.push(std::move(reset));
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "n", false), "letter 'n' starts pinyin composition");
+    c.check(!sendKey(c, "Shift_R", false), "Shift_R during pinyin composition does not start voice");
+    c.check(c.gw->count("SpeechPress") == 0, "SpeechPress is not called while composing");
+    c.check(preedit(c) == "n", "pinyin preedit stays intact");
+    c.finish();
+}
+
+void runPinyinAfterVoice(Context &c) {
+    pushOpenSession(*c.gw, "voice-s5");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"});
+    Scripted<pb::PinyinResetResponse> reset;
+    reset.response.mutable_result();
+    c.gw->pinyinReset.push(std::move(reset));
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+    c.shownTexts.insert("语音文本");
+    c.gw->pushEvent(evFinal("语音文本"));
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+
+    waitOnLoop(
+        c,
+        [&c]() { return !c.rec.commits.empty() && preedit(c).empty(); },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "voice segment finished");
+            c.check(sendKey(c, "n", false), "pinyin works right after voice ENDED");
+            c.check(c.gw->count("OpenSession") == 1, "pinyin reuses the same session opened for voice");
+            c.check(preedit(c) == "n", "pinyin preedit updated");
+            c.finish();
+        });
+}
+
+void runAltHotkey(Context &c) {
+    pushOpenSession(*c.gw, "voice-s6");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(!sendKey(c, "Shift_R", false), "Shift_R is ignored when PINSHUO_VOICE_KEY=Alt_R");
+    c.check(c.gw->count("SpeechPress") == 0, "Shift_R did not trigger SpeechPress");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R triggers voice when configured");
+    c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
+    c.check(c.gw->count("SpeechPress") == 1 && c.gw->count("SpeechRelease") == 1, "Alt_R press/release reached Gateway");
+    c.finish();
+}
+
+void runSpeechError(Context &c) {
+    pushOpenSession(*c.gw, "voice-s7");
+    pushSpeechPressErr(*c.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushCloseSession(*c.gw);
+
+    c.check(!sendKey(c, "Shift_R", false), "Shift_R is not swallowed when SpeechPress returns error");
+    c.check(preedit(c).empty(), "no stuck preedit after SpeechPress error");
+    c.finish();
+}
+
+struct Scenario {
+    const char *name;
+    const char *voiceKeyEnv;
+    void (*run)(Context &);
+};
+
+const Scenario kScenarios[] = {
+    {"hold-release", nullptr, runHoldRelease},
+    {"no-speech", nullptr, runNoSpeech},
+    {"cancel-esc", nullptr, runCancelEsc},
+    {"during-composing", nullptr, runDuringComposing},
+    {"pinyin-after-voice", nullptr, runPinyinAfterVoice},
+    {"alt-hotkey", "Alt_R", runAltHotkey},
+    {"speech-error", nullptr, runSpeechError},
+};
+
+class StderrCapture {
+public:
+    explicit StderrCapture(const std::string &path) {
+        saved_ = dup(STDERR_FILENO);
+        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) {
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+    }
+    ~StderrCapture() {
+        std::fflush(stderr);
+        if (saved_ >= 0) {
+            dup2(saved_, STDERR_FILENO);
+            close(saved_);
+        }
+    }
+
+private:
+    int saved_ = -1;
+};
+
+std::string readFile(const std::string &path) {
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+bool isAsciiAlpha(unsigned char ch) { return std::isalpha(ch) != 0; }
+
+bool containsWord(const std::string &haystack, const std::string &needle) {
+    if (needle.empty()) return false;
+    const bool asciiWord = std::all_of(needle.begin(), needle.end(), [](unsigned char c) { return isAsciiAlpha(c); });
+    size_t pos = 0;
+    while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+        if (!asciiWord) return true;
+        const bool leftOk = pos == 0 || !isAsciiAlpha(static_cast<unsigned char>(haystack[pos - 1]));
+        const size_t end = pos + needle.size();
+        const bool rightOk = end == haystack.size() || !isAsciiAlpha(static_cast<unsigned char>(haystack[end]));
+        if (leftOk && rightOk) return true;
+        pos += 1;
+    }
+    return false;
+}
+
+void setInputMethodGroup(fcitx::Instance &instance) {
+    fcitx::InputMethodGroup group("Default");
+    group.setDefaultLayout("us");
+    group.inputMethodList().emplace_back("pinshuo");
+    group.setDefaultInputMethod("pinshuo");
+    instance.inputMethodManager().setGroup(std::move(group));
+    instance.inputMethodManager().setDefaultInputMethod("pinshuo");
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        std::cerr << "usage: voice-harness <scenario> <build-dir>\n";
+        return 2;
+    }
+    const std::string name = argv[1];
+    const std::string buildDir = argv[2];
+    const Scenario *scenario = nullptr;
+    for (const auto &s : kScenarios) {
+        if (name == s.name) {
+            scenario = &s;
+            break;
+        }
+    }
+    if (!scenario) {
+        std::cerr << "unknown scenario: " << name << "\n";
+        return 2;
+    }
+
+    char tmpl[] = "/tmp/pinshuo-voice.XXXXXX";
+    if (!mkdtemp(tmpl)) {
+        std::perror("mkdtemp");
+        return 2;
+    }
+    const std::filesystem::path scratch = tmpl;
+    const auto home = scratch / "home";
+    const auto data = scratch / "data";
+    const auto config = scratch / "config";
+    const auto cache = scratch / "cache";
+    const auto runtime = scratch / "run";
+    for (const auto &dir : {home, data / "fcitx5" / "addon", data / "fcitx5" / "inputmethod", config, cache, runtime}) {
+        std::filesystem::create_directories(dir);
+    }
+    std::filesystem::permissions(runtime, std::filesystem::perms::owner_all);
+    std::filesystem::copy_file(std::filesystem::path(buildDir) / "pinshuo.conf", data / "fcitx5" / "addon" / "pinshuo.conf");
+    std::filesystem::copy_file(std::filesystem::path(buildDir) / "inputmethod" / "pinshuo.conf",
+                               data / "fcitx5" / "inputmethod" / "pinshuo.conf");
+    setenv("HOME", home.c_str(), 1);
+    setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+    setenv("XDG_DATA_HOME", data.c_str(), 1);
+    setenv("XDG_CACHE_HOME", cache.c_str(), 1);
+    setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
+    if (scenario->voiceKeyEnv) {
+        setenv(pinshuo::kVoiceKeyEnv, scenario->voiceKeyEnv, 1);
+    } else {
+        unsetenv(pinshuo::kVoiceKeyEnv);
+    }
+
+    auto gateway = FakeGateway::StartUnix((scratch / "gateway.sock").string());
+    if (!gateway) {
+        std::cout << "FAIL fake Gateway did not start\n";
+        return 1;
+    }
+    setenv(pinshuo::kGatewayAddrEnv, gateway->target().c_str(), 1);
+
+    const std::string logPath = (scratch / "fcitx.log").string();
+    Context ctx;
+    ctx.gw = gateway.get();
+    {
+        StderrCapture capture(logPath);
+        char program[] = "voice-harness";
+        char daemon[] = "-D";
+        char *args[] = {program, daemon, nullptr};
+        fcitx::Instance instance(2, args);
+        ctx.instance = &instance;
+        instance.addonManager().registerDefaultLoader(nullptr);
+        instance.eventDispatcher().schedule([&]() {
+            setInputMethodGroup(instance);
+            ctx.addonLoaded = instance.addonManager().addon("pinshuo", false) != nullptr;
+            ctx.ic = std::make_unique<FakeField>(instance.inputContextManager(), &ctx.rec);
+            ctx.active = ctx.ic.get();
+            ctx.active->focusIn();
+            scenario->run(ctx);
+        });
+        pinshuo::test::armWatchdog(kScenarioSeconds);
+        instance.exec();
+        pinshuo::test::disarmWatchdog();
+    }
+
+    const std::string log = readFile(logPath);
+    ctx.check(ctx.addonLoaded, "fcitx5 loaded the pinshuo addon");
+    bool leaked = false;
+    for (const std::string &t : ctx.shownTexts) {
+        if (!t.empty() && t != "正在聆听..." && t != "正在识别..." && containsWord(log, t)) {
+            leaked = true;
+        }
+    }
+    ctx.check(!leaked, "the log holds no voice draft or final text");
+    if (ctx.failures > 0) {
+        std::cout << "--- fcitx5 log ---\n" << log << "--- end of log ---\n";
+    }
+    gateway.reset();
+    std::error_code ignored;
+    std::filesystem::remove_all(scratch, ignored);
+    std::cout << (ctx.failures == 0 ? "scenario " + name + ": passed"
+                                   : "scenario " + name + ": " + std::to_string(ctx.failures) + " failure(s)")
+              << "\n";
+    return ctx.failures == 0 ? 0 : 1;
+}

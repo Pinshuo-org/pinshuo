@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -90,6 +91,12 @@ public:
     Script<client::v1::PinyinPageResponse> pinyinPage;
     Script<client::v1::PinyinSelectResponse> pinyinSelect;
     Script<client::v1::PinyinResetResponse> pinyinReset;
+    Script<client::v1::SpeechPressResponse> speechPress;
+    Script<client::v1::SpeechReleaseResponse> speechRelease;
+    Script<client::v1::SpeechCancelResponse> speechCancel;
+
+    void pushEvent(client::v1::SessionEvent event);
+    void closeEvents();
 
     grpc::Status GetCapabilities(grpc::ServerContext *context, const client::v1::GetCapabilitiesRequest *request,
                                  client::v1::GetCapabilitiesResponse *response) override;
@@ -105,6 +112,14 @@ public:
                               client::v1::PinyinSelectResponse *response) override;
     grpc::Status PinyinReset(grpc::ServerContext *context, const client::v1::PinyinResetRequest *request,
                              client::v1::PinyinResetResponse *response) override;
+    grpc::Status SpeechPress(grpc::ServerContext *context, const client::v1::SpeechPressRequest *request,
+                             client::v1::SpeechPressResponse *response) override;
+    grpc::Status SpeechRelease(grpc::ServerContext *context, const client::v1::SpeechReleaseRequest *request,
+                               client::v1::SpeechReleaseResponse *response) override;
+    grpc::Status SpeechCancel(grpc::ServerContext *context, const client::v1::SpeechCancelRequest *request,
+                              client::v1::SpeechCancelResponse *response) override;
+    grpc::Status SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
+                               grpc::ServerWriter<client::v1::SessionEvent> *writer) override;
 
 private:
     FakeGateway() = default;
@@ -118,6 +133,12 @@ private:
     std::atomic<int> capabilityRequests_{0};
     std::mutex mu_;
     std::vector<Call> calls_;
+
+    std::mutex eventsMu_;
+    std::condition_variable eventsCv_;
+    std::deque<client::v1::SessionEvent> eventsQueue_;
+    bool eventsClosed_ = false;
+    uint64_t nextEventSeq_ = 1;
 };
 
 } // namespace test

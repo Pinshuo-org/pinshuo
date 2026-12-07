@@ -8,6 +8,8 @@
 #include <memory>
 #include <string>
 
+#include <fcitx-utils/eventdispatcher.h>
+#include <fcitx-utils/keysym.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 
@@ -20,7 +22,10 @@ class Instance;
 
 namespace pinshuo {
 
-// 每个输入上下文一份:会话 ID、预编辑和当前候选页。输入上下文销毁时在析构里关闭会话(见 ~ContextState)。
+// 语音热键环境变量;未设置或无效时默认使用右 Shift(Shift_R)。
+inline constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
+
+// 每个输入上下文一份:会话 ID、拼音组合和当前语音段。输入上下文销毁时在析构里关闭会话(见 ~ContextState)。
 class ContextState : public fcitx::InputContextProperty {
 public:
     explicit ContextState(std::shared_ptr<PinyinClient> client) : client_(std::move(client)) {}
@@ -32,11 +37,18 @@ public:
     std::string preedit;
     uint32_t cursor = 0;
     CandidatePageView page; // 当前页,由 Gateway 给出
+
+    bool voiceKeyDown = false;
+    bool voiceActive = false;
+    std::string voiceDraft; // 仅在内存中显示,绝不写入日志
+    uint64_t lastEventSeq = 0;
+    std::unique_ptr<SessionEventStream> eventStream;
 };
 
 class PinyinEngine final : public fcitx::InputMethodEngineV2 {
 public:
     PinyinEngine(fcitx::Instance *instance, const GatewayAddress &address);
+    ~PinyinEngine() override;
 
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &event) override;
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
@@ -47,6 +59,15 @@ public:
 
 private:
     bool ensureSession(ContextState &state);
+    bool ensureEventStream(fcitx::InputContext *ic, ContextState &state);
+    void closeEventStream(ContextState &state);
+
+    void handleVoiceKey(fcitx::KeyEvent &event);
+    bool startVoice(fcitx::InputContext *ic, ContextState &state);
+    void handleSessionEvent(fcitx::InputContext *ic, const std::string &sessionId, const client::v1::SessionEvent &event);
+    void handleEventStreamEnded(fcitx::InputContext *ic, const std::string &sessionId, bool ok);
+    void renderVoiceUi(fcitx::InputContext *ic, const ContextState &state, bool listening, bool recognizing);
+
     // 发送一个拼音按键(虚拟键)。空格、Esc、翻页键、退格、标点等都走这里,结果由 Gateway 决定。
     // 返回按键是否被处理(为真时调用方要 filterAndAccept)。
     bool sendKey(fcitx::InputContext *ic, ContextState &state, uint32_t virtualKey);
@@ -61,6 +82,8 @@ private:
     void renderUi(fcitx::InputContext *ic, const ContextState &state);
 
     std::shared_ptr<PinyinClient> client_;
+    fcitx::EventDispatcher dispatcher_;
+    fcitx::KeySym voiceKeySym_ = FcitxKey_Shift_R;
     fcitx::FactoryFor<ContextState> factory_;
 };
 

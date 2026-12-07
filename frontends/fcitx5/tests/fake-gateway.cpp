@@ -16,6 +16,7 @@ constexpr std::chrono::seconds kShutdownGrace{3};
 } // namespace
 
 FakeGateway::~FakeGateway() {
+    closeEvents();
     if (server_) server_->Shutdown(std::chrono::system_clock::now() + kShutdownGrace);
 }
 
@@ -134,6 +135,71 @@ grpc::Status FakeGateway::PinyinReset(grpc::ServerContext *, const client::v1::P
                                       client::v1::PinyinResetResponse *response) {
     record(Call{"PinyinReset", request->session_id()});
     return answer("PinyinReset", pinyinReset, response);
+}
+
+void FakeGateway::pushEvent(client::v1::SessionEvent event) {
+    std::lock_guard<std::mutex> lock(eventsMu_);
+    if (event.seq() == 0) event.set_seq(nextEventSeq_++);
+    eventsQueue_.push_back(std::move(event));
+    eventsCv_.notify_all();
+}
+
+void FakeGateway::closeEvents() {
+    std::lock_guard<std::mutex> lock(eventsMu_);
+    eventsClosed_ = true;
+    eventsCv_.notify_all();
+}
+
+grpc::Status FakeGateway::SpeechPress(grpc::ServerContext *, const client::v1::SpeechPressRequest *request,
+                                      client::v1::SpeechPressResponse *response) {
+    record(Call{"SpeechPress", request->session_id()});
+    return answer("SpeechPress", speechPress, response);
+}
+
+grpc::Status FakeGateway::SpeechRelease(grpc::ServerContext *, const client::v1::SpeechReleaseRequest *request,
+                                        client::v1::SpeechReleaseResponse *response) {
+    record(Call{"SpeechRelease", request->session_id()});
+    return answer("SpeechRelease", speechRelease, response);
+}
+
+grpc::Status FakeGateway::SpeechCancel(grpc::ServerContext *, const client::v1::SpeechCancelRequest *request,
+                                       client::v1::SpeechCancelResponse *response) {
+    record(Call{"SpeechCancel", request->session_id()});
+    return answer("SpeechCancel", speechCancel, response);
+}
+
+grpc::Status FakeGateway::SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
+                                        grpc::ServerWriter<client::v1::SessionEvent> *writer) {
+    record(Call{"SessionEvents", request->session_id()});
+    client::v1::SessionEvent initial;
+    {
+        std::lock_guard<std::mutex> lock(eventsMu_);
+        initial.set_seq(nextEventSeq_++);
+    }
+    initial.mutable_status()->set_capability(client::v1::CAPABILITY_PINYIN);
+    initial.mutable_status()->set_state(client::v1::SERVICE_STATE_AVAILABLE);
+    initial.mutable_status()->set_reason(client::v1::STATUS_REASON_NONE);
+    initial.mutable_status()->set_usable(true);
+    if (!writer->Write(initial)) return grpc::Status::OK;
+
+    while (!context->IsCancelled()) {
+        client::v1::SessionEvent next;
+        bool hasEvent = false;
+        {
+            std::unique_lock<std::mutex> lock(eventsMu_);
+            eventsCv_.wait_for(lock, std::chrono::milliseconds(20),
+                               [this]() { return eventsClosed_ || !eventsQueue_.empty(); });
+            if (!eventsQueue_.empty()) {
+                next = std::move(eventsQueue_.front());
+                eventsQueue_.pop_front();
+                hasEvent = true;
+            } else if (eventsClosed_) {
+                break;
+            }
+        }
+        if (hasEvent && !writer->Write(next)) break;
+    }
+    return grpc::Status::OK;
 }
 
 } // namespace test

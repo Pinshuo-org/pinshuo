@@ -49,13 +49,88 @@ PinyinReply replyOf(const client::v1::PinyinResult &result) {
     return reply;
 }
 
+template <typename Request, typename Response, typename RpcFn>
+CallResult callSpeechRpc(const char *method, std::chrono::system_clock::time_point deadline, const std::string &sessionId,
+                         RpcFn rpc) {
+    grpc::ClientContext context;
+    context.set_deadline(deadline);
+    Request request;
+    request.set_session_id(sessionId);
+    Response response;
+    const grpc::Status status = rpc(&context, request, &response);
+    if (!status.ok()) return transportFailure(method, status);
+    if (response.outcome_case() == Response::kError) {
+        return businessFailure(method, response.error());
+    }
+    return CallResult{};
+}
+
 } // namespace
 
-PinyinClient::PinyinClient(GatewayConnection connection, std::chrono::milliseconds timeout)
-    : connection_(std::move(connection)), timeout_(timeout) {}
+SessionEventStream::SessionEventStream(GatewayConnection &connection, const std::string &sessionId, EventCallback onEvent,
+                                       EndCallback onEnd)
+    : onEvent_(std::move(onEvent)),
+      onEnd_(std::move(onEnd)),
+      context_(std::make_unique<grpc::ClientContext>()),
+      thread_(&SessionEventStream::run, this, std::ref(connection), sessionId) {}
+
+SessionEventStream::~SessionEventStream() { stop(); }
+
+void SessionEventStream::run(GatewayConnection &connection, std::string sessionId) {
+    client::v1::SessionEventsRequest request;
+    request.set_session_id(std::move(sessionId));
+    auto reader = connection.stub().SessionEvents(context_.get(), request);
+
+    client::v1::SessionEvent event;
+    if (reader && reader->Read(&event)) {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            ready_ = true;
+            openOk_ = true;
+        }
+        cv_.notify_all();
+        if (!stopped_.load() && onEvent_) onEvent_(event);
+        while (!stopped_.load() && reader->Read(&event)) {
+            if (!stopped_.load() && onEvent_) onEvent_(event);
+        }
+    }
+
+    const grpc::Status status = reader ? reader->Finish() : grpc::Status(grpc::StatusCode::INTERNAL, "null reader");
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!ready_) {
+            ready_ = true;
+            openOk_ = false;
+        }
+    }
+    cv_.notify_all();
+    if (!stopped_.load() && onEnd_) onEnd_(status.ok());
+}
+
+bool SessionEventStream::waitReady(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mu_);
+    if (!cv_.wait_for(lock, timeout, [this]() { return ready_; })) {
+        return false;
+    }
+    return openOk_;
+}
+
+void SessionEventStream::stop() {
+    stopped_.store(true);
+    if (context_) context_->TryCancel();
+    if (thread_.joinable()) thread_.join();
+}
+
+PinyinClient::PinyinClient(GatewayConnection connection, std::chrono::milliseconds timeout,
+                           std::chrono::milliseconds speechTimeout)
+    : connection_(std::move(connection)), timeout_(timeout), speechTimeout_(speechTimeout) {}
 
 std::chrono::system_clock::time_point PinyinClient::deadline() const {
     return std::chrono::system_clock::now() + timeout_;
+}
+
+std::chrono::system_clock::time_point PinyinClient::speechDeadline() const {
+    return std::chrono::system_clock::now() + speechTimeout_;
 }
 
 CallResult PinyinClient::openSession(std::string *sessionId) {
@@ -150,6 +225,27 @@ CallResult PinyinClient::pinyinReset(const std::string &sessionId) {
         return businessFailure("PinyinReset", response.error());
     }
     return CallResult{};
+}
+
+CallResult PinyinClient::speechPress(const std::string &sessionId) {
+    return callSpeechRpc<client::v1::SpeechPressRequest, client::v1::SpeechPressResponse>(
+        "SpeechPress", speechDeadline(), sessionId,
+        [this](grpc::ClientContext *ctx, const client::v1::SpeechPressRequest &req,
+               client::v1::SpeechPressResponse *resp) { return connection_.stub().SpeechPress(ctx, req, resp); });
+}
+
+CallResult PinyinClient::speechRelease(const std::string &sessionId) {
+    return callSpeechRpc<client::v1::SpeechReleaseRequest, client::v1::SpeechReleaseResponse>(
+        "SpeechRelease", speechDeadline(), sessionId,
+        [this](grpc::ClientContext *ctx, const client::v1::SpeechReleaseRequest &req,
+               client::v1::SpeechReleaseResponse *resp) { return connection_.stub().SpeechRelease(ctx, req, resp); });
+}
+
+CallResult PinyinClient::speechCancel(const std::string &sessionId) {
+    return callSpeechRpc<client::v1::SpeechCancelRequest, client::v1::SpeechCancelResponse>(
+        "SpeechCancel", speechDeadline(), sessionId,
+        [this](grpc::ClientContext *ctx, const client::v1::SpeechCancelRequest &req,
+               client::v1::SpeechCancelResponse *resp) { return connection_.stub().SpeechCancel(ctx, req, resp); });
 }
 
 } // namespace pinshuo
