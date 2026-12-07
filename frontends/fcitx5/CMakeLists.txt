@@ -52,6 +52,8 @@ add_library(pinshuo_core SHARED
     src/gateway-address.cpp
     src/gateway-connection.cpp
     src/pinyin-client.cpp
+    src/gateway-session.cpp
+    src/voice-controller.cpp
     ${CLIENT_GENERATED})
 target_include_directories(pinshuo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PINSHUO_GEN_DIR}")
 target_link_libraries(pinshuo_core PUBLIC gRPC::grpc++ protobuf::libprotobuf)
@@ -86,4 +88,8 @@ if(PINSHUO_BUILD_TESTS)
 
     add_executable(voice-harness tests/voice-harness.cpp tests/fake-gateway.cpp)
     target_link_libraries(voice-harness PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
+
+    # The framework-neutral voice core (decision 0004). It links pinshuo_core only, no fcitx5: that it builds and runs is the point.
+    add_executable(voice-core-harness tests/voice-core-harness.cpp tests/fake-gateway.cpp)
+    target_link_libraries(voice-core-harness PRIVATE pinshuo_core)
 endif()

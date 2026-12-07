@@ -23,8 +23,6 @@ constexpr std::chrono::milliseconds kCallTimeout{700};
 // 语音控制 RPC(SpeechPress/SpeechRelease/SpeechCancel)涉及后端 xdotool/Wine 触发与 GetHealth 探测,
 // 截止时间设为 1500 ms 以覆盖 Gateway 500 ms 的后端请求超时。
 constexpr std::chrono::milliseconds kSpeechCallTimeout{1500};
-// 打开 SessionEvents 流并等待服务端响应头的上限。
-constexpr std::chrono::milliseconds kStreamReadyTimeout{500};
 // 加载时的能力查询(见 F0)。超时只让能力状态未知,插件照常加载。
 constexpr std::chrono::milliseconds kCapabilityTimeout{2000};
 
@@ -117,22 +115,11 @@ fcitx::KeyStates disallowedModifiersForVoice(fcitx::KeySym sym) {
     return disallowed;
 }
 
-// 结束会话:先停止事件流,再在组合未结束时先 PinyinReset,最后 CloseSession(Gateway 会一并释放语音)。
+// 结束会话:先停止语音(事件流、定时器、状态),再在组合未结束时先 PinyinReset,最后 CloseSession(Gateway 会一并释放语音)。
 // 不碰输入上下文,所以析构时也能调用。
 void closeSession(ContextState &state) {
-    state.eventStream.reset();
-    state.lastEventSeq = 0;
-    state.voiceKeyDown = false;
-    state.voiceActive = false;
-    state.voiceDraft.clear();
-    if (state.sessionId.empty()) return;
-    if (state.composing) {
-        const CallResult reset = state.client_->pinyinReset(state.sessionId);
-        if (!reset.ok()) FCITX_WARN() << "pinshuo: " << reset.detail;
-    }
-    const CallResult close = state.client_->closeSession(state.sessionId);
-    if (!close.ok()) FCITX_WARN() << "pinshuo: " << close.detail;
-    state.sessionId.clear();
+    state.voice->shutdown();
+    state.session.close(state.composing);
 }
 
 std::string describeCapabilities(const client::v1::GetCapabilitiesResponse &response) {
@@ -145,6 +132,65 @@ std::string describeCapabilities(const client::v1::GetCapabilitiesResponse &resp
 }
 
 } // namespace
+
+// VoiceController 的 fcitx5 适配:预编辑画到输入上下文,上屏走 commitString,定时器和投递用 fcitx5 的事件循环。
+class EngineVoiceHost final : public VoiceHost {
+public:
+    EngineVoiceHost(PinyinEngine *engine, fcitx::InputContext *ic, ContextState *state) : engine_(engine), ic_(ic), state_(state) {}
+
+    bool pinyinComposing() const override { return state_->composing; }
+
+    void showPreedit(const std::string &text) override {
+        fcitx::InputPanel &panel = ic_->inputPanel();
+        panel.reset();
+        if (!text.empty()) {
+            fcitx::Text shown(text, fcitx::TextFormatFlag::Underline);
+            shown.setCursor(static_cast<int>(text.size()));
+            panel.setClientPreedit(shown);
+            panel.setPreedit(shown);
+        }
+        ic_->updatePreedit();
+        ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    }
+    void clearPreedit() override { engine_->dropComposition(ic_, *state_); }
+    void commit(const std::string &text) override { ic_->commitString(text); }
+    void pinyinCompositionLost() override { engine_->dropComposition(ic_, *state_); }
+
+    std::unique_ptr<VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        auto timer = std::make_unique<Timer>();
+        timer->source = engine_->instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + std::chrono::duration_cast<std::chrono::microseconds>(delay).count(), 0,
+            [fn = std::move(fn)](fcitx::EventSourceTime *, uint64_t) {
+                fn();
+                return false;
+            });
+        return timer;
+    }
+
+    std::function<void(std::function<void()>)> mainThreadPoster() override {
+        // InputContext 的弱引用只能在主线程上取,所以在这里取;返回的函数可以在事件流的后台线程里调用。
+        fcitx::TrackableObjectReference<fcitx::InputContext> icRef = ic_->watch();
+        fcitx::EventDispatcher *dispatcher = &engine_->dispatcher_;
+        return [dispatcher, icRef](std::function<void()> fn) { dispatcher->scheduleWithContext(icRef, std::move(fn)); };
+    }
+
+    void logInfo(const std::string &message) override { FCITX_INFO() << message; }
+    void logWarn(const std::string &message) override { FCITX_WARN() << message; }
+
+private:
+    struct Timer final : VoiceTimer {
+        std::unique_ptr<fcitx::EventSourceTime> source;
+    };
+
+    PinyinEngine *engine_;
+    fcitx::InputContext *ic_;
+    ContextState *state_;
+};
+
+ContextState::ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
+    : session(std::move(client), [](const std::string &message) { FCITX_WARN() << message; }),
+      voiceHost(std::make_unique<EngineVoiceHost>(engine, ic, this)),
+      voice(std::make_unique<VoiceController>(session, *voiceHost)) {}
 
 ContextState::~ContextState() { closeSession(*this); }
 
@@ -160,9 +206,10 @@ private:
 };
 
 PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &address)
-    : client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
+    : instance_(instance),
+      client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
       voiceKeySym_(resolveVoiceKey()),
-      factory_([this](fcitx::InputContext &) { return new ContextState(client_); }) {
+      factory_([this](fcitx::InputContext &ic) { return new ContextState(this, &ic, client_); }) {
     dispatcher_.attach(&instance->eventLoop());
     instance->inputContextManager().registerProperty("pinshuo-pinyin", &factory_);
     FCITX_INFO() << "pinshuo: loaded (voiceKey=" << fcitx::Key::keySymToString(voiceKeySym_, fcitx::KeyStringFormat::Portable)
@@ -203,16 +250,8 @@ void PinyinEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ev
 
     fcitx::InputContext *ic = event.inputContext();
     ContextState &state = *ic->propertyFor(&factory_);
-    if (state.voiceActive) {
-        if (event.key().sym() == FcitxKey_Escape && !state.sessionId.empty()) {
-            const CallResult res = state.client_->speechCancel(state.sessionId);
-            if (!res.ok()) FCITX_WARN() << "pinshuo: " << res.detail;
-            state.voiceKeyDown = false;
-            state.voiceActive = false;
-            state.voiceDraft.clear();
-            dropComposition(ic, state);
-            event.filterAndAccept();
-        }
+    if (state.voice->active()) {
+        if (event.key().sym() == FcitxKey_Escape && state.voice->cancel()) event.filterAndAccept();
         return;
     }
 
@@ -246,15 +285,9 @@ void PinyinEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEve
     // 应用重置了输入框:若在语音中则取消语音;若在拼音组合中则重置组合;会话保留。
     fcitx::InputContext *ic = event.inputContext();
     ContextState &state = *ic->propertyFor(&factory_);
-    if (state.voiceActive && !state.sessionId.empty()) {
-        const CallResult result = state.client_->speechCancel(state.sessionId);
-        if (!result.ok()) FCITX_WARN() << "pinshuo: " << result.detail;
-        state.voiceKeyDown = false;
-        state.voiceActive = false;
-        state.voiceDraft.clear();
-    }
-    if (state.composing && !state.sessionId.empty()) {
-        const CallResult result = state.client_->pinyinReset(state.sessionId);
+    state.voice->resetByApplication();
+    if (state.composing && state.session.isOpen()) {
+        const CallResult result = state.session.client().pinyinReset(state.session.id());
         if (!result.ok()) FCITX_WARN() << "pinshuo: " << result.detail;
     }
     dropComposition(ic, state);
@@ -274,214 +307,20 @@ void PinyinEngine::pickRow(fcitx::InputContext *ic, int row) {
     selectRow(ic, state, static_cast<uint32_t>(row));
 }
 
-bool PinyinEngine::ensureSession(ContextState &state) {
-    if (!state.sessionId.empty()) return true;
-    const CallResult result = state.client_->openSession(&state.sessionId);
-    if (!result.ok()) {
-        FCITX_WARN() << "pinshuo: " << result.detail;
-        return false;
-    }
-    return true;
-}
-
-bool PinyinEngine::ensureEventStream(fcitx::InputContext *ic, ContextState &state) {
-    if (state.eventStream) return true;
-    state.lastEventSeq = 0;
-    const std::string sessionId = state.sessionId;
-    fcitx::TrackableObjectReference<fcitx::InputContext> icRef = ic->watch();
-    auto stream = std::make_unique<SessionEventStream>(
-        state.client_->connection(), sessionId,
-        [this, icRef, sessionId](const client::v1::SessionEvent &event) {
-            dispatcher_.scheduleWithContext(icRef, [this, icRef, sessionId, event]() {
-                if (fcitx::InputContext *target = icRef.get()) {
-                    handleSessionEvent(target, sessionId, event);
-                }
-            });
-        },
-        [this, icRef, sessionId](bool ok) {
-            dispatcher_.scheduleWithContext(icRef, [this, icRef, sessionId, ok]() {
-                if (fcitx::InputContext *target = icRef.get()) {
-                    handleEventStreamEnded(target, sessionId, ok);
-                }
-            });
-        });
-    if (!stream->waitReady(kStreamReadyTimeout)) {
-        FCITX_WARN() << "pinshuo: SessionEvents failed to become ready";
-        stream->stop();
-        return false;
-    }
-    state.eventStream = std::move(stream);
-    return true;
-}
-
-void PinyinEngine::closeEventStream(ContextState &state) {
-    state.eventStream.reset();
-    state.lastEventSeq = 0;
-}
-
 void PinyinEngine::handleVoiceKey(fcitx::KeyEvent &event) {
-    fcitx::InputContext *ic = event.inputContext();
-    ContextState &state = *ic->propertyFor(&factory_);
+    ContextState &state = *event.inputContext()->propertyFor(&factory_);
     if (event.isRelease()) {
-        if (!state.voiceKeyDown) return;
-        state.voiceKeyDown = false;
-        event.filterAndAccept();
-        if (!state.voiceActive || state.sessionId.empty()) return;
-        const CallResult res = state.client_->speechRelease(state.sessionId);
-        if (!res.ok()) {
-            FCITX_WARN() << "pinshuo: " << res.detail;
-            if (res.kind == CallResult::Kind::Business && res.errorCode == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
-                closeEventStream(state);
-                state.sessionId.clear();
-            }
-            state.voiceActive = false;
-            state.voiceDraft.clear();
-            if (!state.composing) dropComposition(ic, state);
-            return;
-        }
-        if (!state.composing) renderVoiceUi(ic, state, false, true);
+        if (state.voice->released()) event.filterAndAccept();
         return;
     }
-
     if (event.rawKey().states().testAny(disallowedModifiersForVoice(voiceKeySym_))) return;
-    if (state.voiceKeyDown) {
-        event.filterAndAccept();
-        return;
-    }
-    if (state.composing) return;
-    if (state.voiceActive) {
-        event.filterAndAccept();
-        return;
-    }
-    if (startVoice(ic, state)) event.filterAndAccept();
-}
-
-bool PinyinEngine::startVoice(fcitx::InputContext *ic, ContextState &state) {
-    if (!ensureSession(state) || !ensureEventStream(ic, state)) return false;
-    CallResult res = state.client_->speechPress(state.sessionId);
-    if (!res.ok() && res.kind == CallResult::Kind::Business &&
-        res.errorCode == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
-        closeEventStream(state);
-        state.sessionId.clear();
-        if (!ensureSession(state) || !ensureEventStream(ic, state)) return false;
-        res = state.client_->speechPress(state.sessionId);
-    }
-    if (!res.ok()) {
-        FCITX_WARN() << "pinshuo: " << res.detail;
-        return false;
-    }
-    state.voiceKeyDown = true;
-    state.voiceActive = true;
-    state.voiceDraft.clear();
-    renderVoiceUi(ic, state, true, false);
-    return true;
-}
-
-void PinyinEngine::handleSessionEvent(fcitx::InputContext *ic, const std::string &sessionId,
-                                      const client::v1::SessionEvent &event) {
-    ContextState &state = *ic->propertyFor(&factory_);
-    if (state.sessionId != sessionId) return;
-    if (event.seq() <= state.lastEventSeq) return;
-    state.lastEventSeq = event.seq();
-
-    switch (event.event_case()) {
-    case client::v1::SessionEvent::kStatus:
-        FCITX_INFO() << "pinshuo: capability " << client::v1::Capability_Name(event.status().capability()) << "="
-                     << client::v1::ServiceState_Name(event.status().state());
-        break;
-    case client::v1::SessionEvent::kSpeechPhase:
-        switch (event.speech_phase()) {
-        case client::v1::SPEECH_PHASE_LISTENING:
-            state.voiceActive = true;
-            if (!state.composing) renderVoiceUi(ic, state, true, false);
-            break;
-        case client::v1::SPEECH_PHASE_RECOGNIZING:
-            state.voiceActive = true;
-            if (!state.composing) renderVoiceUi(ic, state, false, true);
-            break;
-        case client::v1::SPEECH_PHASE_ENDED:
-            state.voiceActive = false;
-            state.voiceKeyDown = false;
-            state.voiceDraft.clear();
-            if (!state.composing) dropComposition(ic, state);
-            break;
-        default:
-            break;
-        }
-        break;
-    case client::v1::SessionEvent::kDraft:
-        if (state.voiceActive && !state.composing) {
-            state.voiceDraft = event.draft().text();
-            renderVoiceUi(ic, state, false, !state.voiceKeyDown);
-        }
-        break;
-    case client::v1::SessionEvent::kFinalResult:
-        state.voiceDraft.clear();
-        if (!state.composing) dropComposition(ic, state);
-        if (!event.final_result().text().empty()) {
-            ic->commitString(event.final_result().text());
-        }
-        break;
-    case client::v1::SessionEvent::kNoSpeech:
-        state.voiceDraft.clear();
-        if (!state.composing) dropComposition(ic, state);
-        break;
-    case client::v1::SessionEvent::kSpeechError:
-        FCITX_WARN() << "pinshuo: speech error code " << static_cast<int>(event.speech_error().code());
-        state.voiceDraft.clear();
-        if (event.speech_error().code() == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
-            closeEventStream(state);
-            state.sessionId.clear();
-        }
-        if (!state.composing) dropComposition(ic, state);
-        break;
-    case client::v1::SessionEvent::kPinyinCompositionLost:
-        FCITX_INFO() << "pinshuo: composition lost on the gateway; preedit cleared";
-        if (state.composing) dropComposition(ic, state);
-        break;
-    default:
-        break;
-    }
-}
-
-void PinyinEngine::handleEventStreamEnded(fcitx::InputContext *ic, const std::string &sessionId, bool ok) {
-    ContextState &state = *ic->propertyFor(&factory_);
-    if (state.sessionId != sessionId) return;
-    if (!ok) FCITX_WARN() << "pinshuo: SessionEvents ended abnormally";
-    closeEventStream(state);
-    if (state.voiceActive) {
-        state.voiceActive = false;
-        state.voiceKeyDown = false;
-        state.voiceDraft.clear();
-        if (!state.composing) dropComposition(ic, state);
-    }
-}
-
-void PinyinEngine::renderVoiceUi(fcitx::InputContext *ic, const ContextState &state, bool listening, bool recognizing) {
-    fcitx::InputPanel &panel = ic->inputPanel();
-    panel.reset();
-    std::string shown = state.voiceDraft;
-    if (shown.empty()) {
-        if (listening) {
-            shown = "正在聆听...";
-        } else if (recognizing) {
-            shown = "正在识别...";
-        }
-    }
-    if (!shown.empty()) {
-        fcitx::Text text(shown, fcitx::TextFormatFlag::Underline);
-        text.setCursor(static_cast<int>(shown.size()));
-        panel.setClientPreedit(text);
-        panel.setPreedit(text);
-    }
-    ic->updatePreedit();
-    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    if (state.voice->pressed()) event.filterAndAccept();
 }
 
 bool PinyinEngine::sendKey(fcitx::InputContext *ic, ContextState &state, uint32_t virtualKey) {
-    if (!ensureSession(state)) return false;
+    if (!state.session.ensureOpen()) return false;
     PinyinReply reply;
-    const CallResult result = state.client_->pinyinKey(state.sessionId, virtualKey, &reply);
+    const CallResult result = state.session.client().pinyinKey(state.session.id(), virtualKey, &reply);
     if (!result.ok()) {
         failed(ic, state, result);
         return false;
@@ -491,7 +330,7 @@ bool PinyinEngine::sendKey(fcitx::InputContext *ic, ContextState &state, uint32_
 
 bool PinyinEngine::selectRow(fcitx::InputContext *ic, ContextState &state, uint32_t row) {
     PinyinReply reply;
-    const CallResult result = state.client_->pinyinSelect(state.sessionId, row, state.page.snapshot, &reply);
+    const CallResult result = state.session.client().pinyinSelect(state.session.id(), row, state.page.snapshot, &reply);
     if (!result.ok()) {
         failed(ic, state, result);
         return false;
@@ -525,12 +364,13 @@ void PinyinEngine::failed(fcitx::InputContext *ic, ContextState &state, const Ca
     FCITX_WARN() << "pinshuo: " << result.detail << "; the key goes to the application";
     if (result.kind == CallResult::Kind::Business && result.errorCode == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
         // Gateway 不再认得这个会话(例如它重启过):下一次按键重新打开。
-        state.sessionId.clear();
+        state.session.forget();
     }
     dropComposition(ic, state);
 }
 
 void PinyinEngine::dropComposition(fcitx::InputContext *ic, ContextState &state) {
+    state.voice->clearHint(); // 面板要重画了:语音的短提示不再有效
     state.composing = false;
     state.preedit.clear();
     state.cursor = 0;

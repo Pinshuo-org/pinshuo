@@ -133,6 +133,15 @@ void waitOnLoop(Context &c, std::function<bool()> pred, std::function<void(bool)
     });
 }
 
+// 在事件循环上等 ms 毫秒,再执行 cont。期间事件循环照常运行(延迟浮层、提示定时器都在它上面)。
+void afterMs(Context &c, int ms, std::function<void()> cont) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    c.waiters.emplace_back([&c, until, cont = std::move(cont)]() {
+        std::this_thread::sleep_until(until);
+        c.instance->eventDispatcher().schedule([cont]() { cont(); });
+    });
+}
+
 void pushOpenSession(FakeGateway &gw, const std::string &id) {
     Scripted<pb::OpenSessionResponse> item;
     item.response.mutable_result()->set_session_id(id);
@@ -211,6 +220,13 @@ pb::SessionEvent evNoSpeech() {
     return ev;
 }
 
+pb::SessionEvent evError(pb::ClientErrorCode code) {
+    pb::SessionEvent ev;
+    ev.mutable_speech_error()->set_code(code);
+    ev.mutable_speech_error()->set_message("speech failed");
+    return ev;
+}
+
 // ---------------------------------------------------------------------------
 // 场景
 // ---------------------------------------------------------------------------
@@ -222,36 +238,60 @@ void runHoldRelease(Context &c) {
     pushCloseSession(*c.gw);
 
     c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice and filters key");
-    c.check(!preedit(c).empty(), "listening indicator appears in preedit");
+    c.check(preedit(c).empty(), "listening indicator is not drawn at the instant of the press (tap must not flash)");
     c.check(sendKey(c, "Shift_R", false), "Shift_R auto-repeat is swallowed while held");
     c.check(c.gw->count("SpeechPress") == 1, "SpeechPress called once");
 
-    c.check(sendKey(c, "Shift_R", true), "Shift_R release filters key and triggers SpeechRelease");
-    c.check(c.gw->count("SpeechRelease") == 1, "SpeechRelease called once");
-
-    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
-    c.gw->pushEvent(evDraft("你好草稿"));
     waitOnLoop(
-        c,
-        [&c]() {
-            const std::string p = preedit(c);
-            if (!p.empty()) c.shownTexts.insert(p);
-            return p == "你好草稿";
-        },
-        [&c](bool timedOut) {
-            c.check(!timedOut, "draft arrived in preedit via SessionEvents");
-            c.shownTexts.insert("你好世界");
-            c.gw->pushEvent(evFinal("你好世界"));
-            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+        c, [&c]() { return !preedit(c).empty(); },
+        [&c](bool shownTimedOut) {
+            c.check(!shownTimedOut, "listening indicator appears once the key is held past the delay");
+            c.check(sendKey(c, "Shift_R", true), "Shift_R release filters key and triggers SpeechRelease");
+            c.check(c.gw->count("SpeechRelease") == 1, "SpeechRelease called once");
+
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
+            c.gw->pushEvent(evDraft("你好草稿"));
             waitOnLoop(
                 c,
-                [&c]() { return !c.rec.commits.empty() && preedit(c).empty(); },
-                [&c](bool timedOut2) {
-                    c.check(!timedOut2, "final result committed and preedit cleared");
-                    c.check(c.rec.commits == std::vector<std::string>{"你好世界"}, "committed text matches SpeechFinal");
-                    c.finish();
+                [&c]() {
+                    const std::string p = preedit(c);
+                    if (!p.empty()) c.shownTexts.insert(p);
+                    return p == "你好草稿";
+                },
+                [&c](bool timedOut) {
+                    c.check(!timedOut, "draft arrived in preedit via SessionEvents");
+                    c.shownTexts.insert("你好世界");
+                    c.gw->pushEvent(evFinal("你好世界"));
+                    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+                    waitOnLoop(
+                        c,
+                        [&c]() { return !c.rec.commits.empty() && preedit(c).empty(); },
+                        [&c](bool timedOut2) {
+                            c.check(!timedOut2, "final result committed and preedit cleared");
+                            c.check(c.rec.commits == std::vector<std::string>{"你好世界"}, "committed text matches SpeechFinal");
+                            c.finish();
+                        });
                 });
         });
+}
+
+// 点按(按下后很快松开):录音请求照发,但界面上一个字都不能闪出来。
+void runTap(Context &c) {
+    pushOpenSession(*c.gw, "voice-tap");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release right away is a tap");
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
+    c.gw->pushEvent(evNoSpeech());
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    afterMs(c, 500, [&c]() {
+        c.check(c.shownTexts.empty() && preedit(c).empty(), "a tap never shows any listening/hint text");
+        c.check(c.rec.commits.empty(), "a tap commits nothing");
+        c.finish();
+    });
 }
 
 void runNoSpeech(Context &c) {
@@ -261,17 +301,25 @@ void runNoSpeech(Context &c) {
     pushCloseSession(*c.gw);
 
     c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
-    c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
-    c.gw->pushEvent(evNoSpeech());
-    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
-
     waitOnLoop(
-        c,
-        [&c]() { return preedit(c).empty(); },
-        [&c](bool timedOut) {
-            c.check(!timedOut, "no-speech clears preedit on ENDED");
-            c.check(c.rec.commits.empty(), "no-speech commits nothing");
-            c.finish();
+        c, [&c]() { return !preedit(c).empty(); },
+        [&c](bool shownTimedOut) {
+            c.check(!shownTimedOut, "listening indicator appears while held");
+            c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+            c.gw->pushEvent(evNoSpeech());
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+            waitOnLoop(
+                c, [&c]() { return preedit(c) == "没听清"; },
+                [&c](bool hintTimedOut) {
+                    c.check(!hintTimedOut, "no-speech after a real hold shows the hint 没听清 (not silence)");
+                    waitOnLoop(
+                        c, [&c]() { return preedit(c).empty(); },
+                        [&c](bool timedOut) {
+                            c.check(!timedOut, "the hint clears itself");
+                            c.check(c.rec.commits.empty(), "no-speech commits nothing");
+                            c.finish();
+                        });
+                });
         });
 }
 
@@ -351,8 +399,60 @@ void runSpeechError(Context &c) {
     pushCloseSession(*c.gw);
 
     c.check(!sendKey(c, "Shift_R", false), "Shift_R is not swallowed when SpeechPress returns error");
-    c.check(preedit(c).empty(), "no stuck preedit after SpeechPress error");
-    c.finish();
+    c.check(preedit(c).empty(), "nothing is shown at the instant of the failed press");
+    c.check(!sendKey(c, "Shift_R", false), "auto-repeat of the failed key is passed through too");
+    c.check(c.gw->count("SpeechPress") == 1, "auto-repeat does not retry SpeechPress");
+    waitOnLoop(
+        c, [&c]() { return preedit(c) == "语音不可用"; },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "holding the key past the delay shows the hint 语音不可用");
+            c.check(!sendKey(c, "Shift_R", true), "release of the failed key is not swallowed");
+            waitOnLoop(
+                c, [&c]() { return preedit(c).empty(); },
+                [&c](bool clearTimedOut) {
+                    c.check(!clearTimedOut, "no stuck preedit after SpeechPress error");
+                    c.finish();
+                });
+        });
+}
+
+// 语音不可用时点按 Shift(比如打大写):不能出任何提示。
+void runSpeechErrorTap(Context &c) {
+    pushOpenSession(*c.gw, "voice-s8");
+    pushSpeechPressErr(*c.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushCloseSession(*c.gw);
+
+    c.check(!sendKey(c, "Shift_R", false), "Shift_R is not swallowed when SpeechPress returns error");
+    c.check(!sendKey(c, "Shift_R", true), "quick release is not swallowed either");
+    afterMs(c, 500, [&c]() {
+        c.check(c.shownTexts.empty() && preedit(c).empty(), "a tap while voice is unavailable shows no hint");
+        c.finish();
+    });
+}
+
+// 按住说话期间引擎报错:提示出来,不是静默。
+void runSpeechErrorEvent(Context &c) {
+    pushOpenSession(*c.gw, "voice-s9");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    waitOnLoop(
+        c, [&c]() { return !preedit(c).empty(); },
+        [&c](bool shownTimedOut) {
+            c.check(!shownTimedOut, "listening indicator appears while held");
+            c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+            c.gw->pushEvent(evError(pb::CLIENT_ERROR_CODE_INTERNAL));
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+            waitOnLoop(
+                c, [&c]() { return preedit(c) == "语音识别失败"; },
+                [&c](bool hintTimedOut) {
+                    c.check(!hintTimedOut, "a speech error shows the hint 语音识别失败 and ENDED does not wipe it");
+                    c.check(c.rec.commits.empty(), "speech error commits nothing");
+                    c.finish();
+                });
+        });
 }
 
 struct Scenario {
@@ -363,12 +463,15 @@ struct Scenario {
 
 const Scenario kScenarios[] = {
     {"hold-release", nullptr, runHoldRelease},
+    {"tap", nullptr, runTap},
     {"no-speech", nullptr, runNoSpeech},
     {"cancel-esc", nullptr, runCancelEsc},
     {"during-composing", nullptr, runDuringComposing},
     {"pinyin-after-voice", nullptr, runPinyinAfterVoice},
     {"alt-hotkey", "Alt_R", runAltHotkey},
     {"speech-error", nullptr, runSpeechError},
+    {"speech-error-tap", nullptr, runSpeechErrorTap},
+    {"speech-error-event", nullptr, runSpeechErrorEvent},
 };
 
 class StderrCapture {

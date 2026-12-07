@@ -5,16 +5,20 @@
 // (fcitx5 5.1.23 的 inputmethodmanager.cpp, loadDynamicEntries)。F0 因此把插件声明成 Module;F1 改成真输入法。
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 
 #include "gateway-address.h"
+#include "gateway-session.h"
 #include "pinyin-client.h"
+#include "voice-controller.h"
 
 namespace fcitx {
 class Instance;
@@ -25,24 +29,25 @@ namespace pinshuo {
 // 语音热键环境变量;未设置或无效时默认使用右 Shift(Shift_R)。
 inline constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
 
-// 每个输入上下文一份:会话 ID、拼音组合和当前语音段。输入上下文销毁时在析构里关闭会话(见 ~ContextState)。
+class EngineVoiceHost;
+class PinyinEngine;
+
+// 每个输入上下文一份:Gateway 会话、拼音组合和语音控制器。输入上下文销毁时在析构里关闭会话(见 ~ContextState)。
+// 语音的状态机在 VoiceController 里(不依赖 fcitx5,决策 0004),这里只留拼音的显示状态。
 class ContextState : public fcitx::InputContextProperty {
 public:
-    explicit ContextState(std::shared_ptr<PinyinClient> client) : client_(std::move(client)) {}
+    ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client);
     ~ContextState() override;
 
-    std::shared_ptr<PinyinClient> client_;
-    std::string sessionId; // 空表示没有打开的会话
+    GatewaySession session;
     bool composing = false; // 有预编辑
     std::string preedit;
     uint32_t cursor = 0;
     CandidatePageView page; // 当前页,由 Gateway 给出
 
-    bool voiceKeyDown = false;
-    bool voiceActive = false;
-    std::string voiceDraft; // 仅在内存中显示,绝不写入日志
-    uint64_t lastEventSeq = 0;
-    std::unique_ptr<SessionEventStream> eventStream;
+    // 声明顺序有意义:成员按相反顺序销毁,控制器先于它用到的适配器和会话销毁。
+    std::unique_ptr<EngineVoiceHost> voiceHost;
+    std::unique_ptr<VoiceController> voice;
 };
 
 class PinyinEngine final : public fcitx::InputMethodEngineV2 {
@@ -58,15 +63,8 @@ public:
     void pickRow(fcitx::InputContext *ic, int row);
 
 private:
-    bool ensureSession(ContextState &state);
-    bool ensureEventStream(fcitx::InputContext *ic, ContextState &state);
-    void closeEventStream(ContextState &state);
-
+    // 语音热键的 fcitx5 一侧:修饰键判断和 filterAndAccept;其余交给 VoiceController。
     void handleVoiceKey(fcitx::KeyEvent &event);
-    bool startVoice(fcitx::InputContext *ic, ContextState &state);
-    void handleSessionEvent(fcitx::InputContext *ic, const std::string &sessionId, const client::v1::SessionEvent &event);
-    void handleEventStreamEnded(fcitx::InputContext *ic, const std::string &sessionId, bool ok);
-    void renderVoiceUi(fcitx::InputContext *ic, const ContextState &state, bool listening, bool recognizing);
 
     // 发送一个拼音按键(虚拟键)。空格、Esc、翻页键、退格、标点等都走这里,结果由 Gateway 决定。
     // 返回按键是否被处理(为真时调用方要 filterAndAccept)。
@@ -81,6 +79,9 @@ private:
     void dropComposition(fcitx::InputContext *ic, ContextState &state);
     void renderUi(fcitx::InputContext *ic, const ContextState &state);
 
+    friend class EngineVoiceHost;
+
+    fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
     fcitx::EventDispatcher dispatcher_;
     fcitx::KeySym voiceKeySym_ = FcitxKey_Shift_R;

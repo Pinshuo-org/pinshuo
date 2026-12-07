@@ -11,8 +11,10 @@ frontends/fcitx5/
   Containerfile         构建和测试镜像 pinshuo-fcitx5-test(fedora:45)
   src/
     pinshuo-addon.cpp   fcitx5 插件入口:读 PINSHUO_GATEWAY_ADDR,创建 PinyinEngine
-    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期
+    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期;含 EngineVoiceHost(语音核心的 fcitx5 适配)
     pinyin-client.*     同步 gRPC 调用(带截止时间),把 proto 转成前端结构;日志只写方法名和错误码
+    gateway-session.*   一个输入上下文在 Gateway 上的会话(打开、遗忘、关闭);拼音和语音共用它(纯 C++,不依赖 fcitx5)
+    voice-controller.*  语音状态机:按下松开取消、SessionEvents、点按不闪、提示;框架相关的事经 VoiceHost 注入(纯 C++,不依赖 fcitx5)
     gateway-address.*   PINSHUO_GATEWAY_ADDR 的解析(纯 C++,不依赖 fcitx5)
     gateway-connection.* 前端到 Gateway 的唯一连接:channel + ClientService stub
     pinshuo.conf.in     fcitx5 addon 配置模板(Category=InputMethod)
@@ -21,6 +23,7 @@ frontends/fcitx5/
     run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice)
     plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试(F0)
     pinyin-harness.cpp  进程内 fcitx5 + 假输入框 + 假 Gateway 的 26 个拼音场景(F1)
+    voice-core-harness.cpp  语音核心的测试:假 VoiceHost(手动定时器、自建"主线程"队列)+ 真 gRPC 假 Gateway,不链接 fcitx5
     fake-gateway.*      测试用假 Gateway(C++ gRPC ClientService,FIFO 脚本应答,记录每次请求)
 ```
 
@@ -32,15 +35,17 @@ frontends/fcitx5/
 bash frontends/fcitx5/tests/run-in-container.sh pinyin
 bash frontends/fcitx5/tests/run-in-container.sh voice
 bash frontends/fcitx5/tests/run-in-container.sh load
+bash frontends/fcitx5/tests/run-in-container.sh core
 ```
 
 | 目标 | 状态 | 说明 |
 | --- | --- | --- |
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
-| `voice` | 已实现(F2) | 7 个场景,覆盖右 Shift 默认热键、草稿与最终上屏、取消、互斥与环境变量热键覆盖 |
+| `voice` | 已实现(F2) | 10 个场景,覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖 |
+| `core` | 已实现(决策 0004) | 语音核心 7 个场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
 
-退出码:`pinyin`、`voice` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
+退出码:`pinyin`、`voice`、`core` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
 
 ## 输入法的行为
 
@@ -98,6 +103,8 @@ bash frontends/fcitx5/tests/run-in-container.sh load
 - 默认热键为右 Shift(`Shift_R`),可通过 `PINSHUO_VOICE_KEY` 覆盖(例如 `Alt_R`),未设置或无效时回退到 `Shift_R`。
 - 按下热键时(且当前不在拼音组合中):若尚未打开 `SessionEvents` 流则先建立流并等待初始就绪,随后调用 `SpeechPress`,预编辑显示`正在聆听...`。
 - 松开热键调用 `SpeechRelease`,通过 `SessionEvents` 接收识别阶段、实时草稿(`SpeechDraft`)、最终上屏(`SpeechFinal`)、无语音(`SpeechNoSpeech`)或语音错误(`SpeechError`)。识别期间按 `Esc` 可调用 `SpeechCancel` 取消。
+- 点按不闪(来自台阶输入法):按下后"正在聆听"延迟 150 ms 才画,这之前松开就是点按,界面上什么都不出现。真的有人说话(收到草稿)时不再等。
+- 失败要让人知道(同样来自台阶输入法):按住说话后无语音显示"没听清"、引擎出错显示"语音识别失败"、语音不可用显示"语音不可用",约 1.5 秒后自行消失;点按(比如打大写)从不出提示。`SpeechPress` 失败后键交还应用,按住期间的自动重复不再重试。
 - 识别草稿与最终结果只在内存和输入上下文中传递,不写任何日志。
 
 ## 线程和超时

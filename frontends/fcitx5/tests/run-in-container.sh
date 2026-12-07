@@ -10,6 +10,7 @@
 #   load     插件在进程内 fcitx5 中加载,读取 PINSHUO_GATEWAY_ADDR,并向假 Gateway 发起一次能力查询
 #   pinyin   拼音输入:每个场景一个进程(进程内 fcitx5 + 假输入框 + 假 Gateway),任一场景失败则退出 1
 #   voice    语音输入(F2):每个场景一个进程,覆盖右 Shift 默认热键、SessionEvents 草稿/上屏、取消与互斥
+#   core     语音核心(不含 fcitx5,决策 0004):假适配层 + 真 gRPC 假 Gateway,每个场景一个进程
 set -euo pipefail
 
 FRONTEND=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +20,9 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
-VOICE_SCENARIOS="hold-release no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error"
+# voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session"
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event"
 
 usage() {
     cat <<'USAGE'
@@ -28,9 +31,10 @@ usage() {
 目标:
   load     插件加载、地址解析和一次能力查询(见 tests/plugin-load-harness.cpp)
   pinyin   拼音输入的 26 个场景(见 tests/pinyin-harness.cpp);每个场景限时 120 秒
-  voice    语音输入的 7 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
+  voice    语音输入的 10 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
+  core     语音核心的 7 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
 
-退出码:load、pinyin、voice 通过返回 0,有失败返回 1(pinyin/voice 会跑完全部场景再返回);
+退出码:load、pinyin、voice、core 通过返回 0,有失败返回 1(pinyin/voice/core 会跑完全部场景再返回);
 用法错误返回 2。
 USAGE
 }
@@ -108,6 +112,25 @@ echo 'voice: all scenarios passed'
 "
 }
 
+run_core() {
+    build_image
+    run_in_container "$(configure_and_build)
+failed=0
+for scenario in $CORE_SCENARIOS; do
+    echo \"== voice-core-harness \$scenario\"
+    if ! timeout 120 ./voice-core-harness \"\$scenario\"; then
+        echo \"core: scenario \$scenario FAILED\" >&2
+        failed=\$((failed + 1))
+    fi
+done
+if [ \"\$failed\" -gt 0 ]; then
+    echo \"core: \$failed scenario(s) failed\" >&2
+    exit 1
+fi
+echo 'core: all scenarios passed'
+"
+}
+
 case ${1:-} in
 load)
     run_load
@@ -117,6 +140,9 @@ pinyin)
     ;;
 voice)
     run_voice
+    ;;
+core)
+    run_core
     ;;
 -h|--help)
     usage
