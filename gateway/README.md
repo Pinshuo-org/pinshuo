@@ -1,7 +1,8 @@
 # Gateway(`pinshuo-gateway`)
 
 拼说的 Gateway。G1 做后端登记、能力发现、健康检查、超时与降级;G2 在其上加前端 gRPC 服务(`ClientService`):
-会话、拼音按键、翻页、选词、重置、能力查询和 SessionEvents 的能力状态推送。语音 RPC 由 G3 替换。
+会话、拼音按键、翻页、选词、重置、能力查询和 SessionEvents 的能力状态推送;G3 加上语音会话(按住、松开、取消)、
+拼音与语音的合并上屏,以及经 SessionEvents 推送的语音事件。
 
 它是库加二进制:`src/lib.rs` 是库 API,`src/main.rs` 是命令行入口。
 
@@ -11,6 +12,7 @@
 cd repos/pinshuo
 cargo test -p pinshuo-gateway --test backends      # G1 门禁:配置、能力发现、路由、健康(含运行中的变化)、超时、断开与恢复、句柄的连接代数
 cargo test -p pinshuo-gateway --test client_pinyin  # G2 门禁:前端 gRPC 服务、拼音会话、隔离、断开释放、reset 与 orphans、传输与监听错误、二进制退出码
+cargo test -p pinshuo-gateway --test client_voice   # G3 门禁:语音会话、合并上屏、引擎占用冲突、降级与不可用、静默重启、超时、取消与确认的调用顺序
 cargo build -p pinshuo-gateway --bins              # 命令行二进制
 ```
 
@@ -29,6 +31,9 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - `[[backend]]`:每个后端一项,`id`(唯一)、`address`(`unix:/绝对路径` 或 `tcp:主机:端口`)、
   以及调节项 `request_timeout_ms`(500)、`connect_timeout_ms`(1000)、`health_interval_ms`(1000)、
   `retry_initial_ms`(200)、`retry_max_ms`(5000)。
+- `[gateway] speech_final_timeout_ms`(10000,G3):松开语音之后等待最终结果的上限。超时后推出 `speech_error`
+  (`CAPABILITY_UNAVAILABLE`,说明"语音识别超时,未得到最终结果"),然后 ENDED,取消先到达引擎。
+  时长校验与其他时长项相同。
 
 规则:必填项缺失、地址格式错、取值越界、后端 id 重复、没有后端、未知字段,都报明确错误。
 调节项缺省时使用上面的默认值。
@@ -100,14 +105,59 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
 - **SessionEvents**:开流时推送两种能力的全量状态,之后只推变化;序号从 1 开始、同一流内连续。
   会话释放时流结束。未知或已关闭的会话:流里只推一个 `speech_error`(`UNKNOWN_SESSION`),然后结束
   (协议没有通用错误分支,这是 master 接受的约定)。
-- **语音**:`SpeechPress`、`SpeechRelease`、`SpeechCancel` 返回 gRPC `UNIMPLEMENTED`,由 G3 替换。
+- **语音(G3)**:`SpeechPress`、`SpeechRelease`、`SpeechCancel` 是一元 RPC,只返回能否接受。草稿、最终结果、
+  无语音、阶段(`LISTENING`、`RECOGNIZING`、`ENDED`)和语音错误都经 SessionEvents 推送,序号与其他事件连续。
+  - **按住**:同一会话已在语音中返回 `SPEECH_IN_PROGRESS`;拼音组合非空返回 `PINYIN_COMPOSING`,组合保留;
+    没有事件流返回 `INVALID_REQUEST`;引擎被占用返回 `ENGINE_BUSY`。失败时双方的状态都不变。
+  - **松开**:没有进行中的语音返回 `NOT_IN_SPEECH`。松开前先经 GetHealth 探测一次,让静默重启的连接先重建。
+    连接已变则返回 `CAPABILITY_UNAVAILABLE`("语音会话已丢失,请重新按下"),段以 ENDED 结束。
+  - **识别**:松开后后台轮询后端。草稿去重后推送。最终结果只推一次,然后经 SpeechAck 确认,再经收尾(见下面)推 ENDED。
+    无语音推出 `no_speech` 然后经收尾推 ENDED(后端已结束会话,收尾的取消答复为会话不存在,按已释放处理)。
+    超时见上面的 `speech_final_timeout_ms`。轮询回复为空(没有结果)时,段以 `INTERNAL` 错误
+    "后端没有返回结果" 结束,同样经收尾。
+  - **取消**:幂等。没有语音时直接成功;进行中的段以 ENDED 结束,引擎释放。
+  - **拼音与语音互斥(合并上屏)**:语音段进行中,拼音按键、翻页、选词返回 `SPEECH_IN_PROGRESS`;重置允许,不结束语音。
+    段结束(ENDED)之后拼音恢复。同一会话内拼音和语音交替进行,组合不会被语音丢弃。
+  - **释放**:CloseSession、前端连接断开时,语音段随之释放(取消到达引擎)。CloseSession 与收尾共用同一个后端步骤。
+  - **前端断开事件流**(连接还在,会话还在):没有接收方的段无法完成,事件流断开时段结束并取消(经收尾);
+    此后要重新打开事件流才能再按下(没有事件流时按下返回 `INVALID_REQUEST`)。
+  - **连接丢失**(后端断开、重启、换代):语音段丢失,推 `speech_error`(`CAPABILITY_UNAVAILABLE`)然后 ENDED。
+    与拼音组合丢失同一套机制:事件流在能力快照变化时检查,不依赖前端的下一次调用。
+- **收尾与 ENDED 的语义(G3 调优 1)**:
+  - 所有结束语音段的路径都经过同一个函数 `speech::end_segment`:正常结束、超时、取消、无语音、连接变化
+    (能力快照或松开时的探测)、轮询回复为空、前端断开事件流,以及 CloseSession 的释放(共用 `release_on_engine`)。
+  - 收尾在推 ENDED 之前对引擎做一次取消,用当前连接取得句柄(经 `backend_for`)。等后端可达的上限是 1 秒
+    (覆盖静默重启时的重连);取消的调用本身受后端的请求超时限制。
+  - 取消成功,或后端明确报告会话不存在(`UNKNOWN_SESSION`),都算已释放。正常结束时确认之后的取消就是后一种情况。
+  - **ENDED 的语义:后端可达时 ENDED 之后引擎已释放。** 客户端收到 ENDED 就可以在另一会话按下。
+  - 取消失败或超时(比如后端真的不可用)时记为待取消,段仍然结束,前端不会卡在语音状态。
+    **后端不可用时 ENDED 可能先于引擎释放,下一次调用前补做取消。** "下一次调用"包括语音的按下、取消、释放,
+    以及拼音的任何调用(拼音经 `live` 补做,不等后端重连)。
+  - 拼音的 RPC 进入 `live` 时对拼音后端发一次 GetHealth 探测(确认传输连接,与 G2 相同)。语音中拼音按键仍会发出
+    这次 GetHealth,但按键、翻页、选词本身不转发给引擎(它们返回 `SPEECH_IN_PROGRESS`)。这一点是 master 接受的,
+    测试 `pinyin_key_during_speech_is_rejected_before_the_engine_is_asked` 检查的是按键没有到达引擎。
+  - **引擎占用冲突**:`ENGINE_HELD_BY_PINYIN` 和 `ENGINE_HELD_BY_SPEECH` 都转为 `ENGINE_BUSY`,冲突的一方的组合和段不变,
+    另一会话的组合和段也不受影响。
+- **G3 的声明选择**(列在这里,master 可以改):
+  - 开始语音要求事件流已打开(结果只经 SessionEvents 送达)。没有流时返回 `INVALID_REQUEST`。
+  - Cancel 在本地段已结束时即成功,即使后端拒绝取消。失败的取消记为待取消,在下一次语音、取消、释放或拼音调用之前补做。
+  - 正常结束也在 ENDED 之前取消一次(确认之后的取消答复为会话不存在,按已释放处理)。这是为了让所有结束路径走同一个收尾;
+    代价是多一次本地的 RPC。G3 初版是正常结束不取消,调优 1 改为现在的做法。
+  - 后端不可用时 ENDED 可能先于引擎释放,下一次调用前补做取消(见"收尾与 ENDED 的语义")。
+  - 松开时探测发现连接已变,RPC 返回 `CAPABILITY_UNAVAILABLE`,ENDED 随后推出,不另推 `speech_error`(RPC 已告知)。
+  - 识别中丢失时,事件流的说明可能是"语音会话已丢失"或"语音能力不可用",取决于识别轮询和能力快照变化谁先发现。
+    错误码都是 `CAPABILITY_UNAVAILABLE`,段都以 ENDED 结束。
+  - 拼音按键、翻页、选词在语音中返回 `SPEECH_IN_PROGRESS`(客户端协议对该码的注释是"拼音请求被拒绝"),不返回 `UNHANDLED`。
+  - 重置在语音中允许。
+  - 语音错误的说明都是固定文字,不含识别文字。后端返回的说明文字不转发,只映射为上面的错误码。
 - **协议的一处扩展**:`CandidatePage.highlight_in_page`(字段 7,高亮项在当前页内的下标)。
   这是 G2 经 master 批准加入的可选字段,契约测试 `FROZEN_FIELDS` 已登记。
 
 ## 隐私
 
 日志和错误信息只包含状态、地址、能力名、错误码和后端标识,不包含识别文字或拼音内容。
-后端返回的 gRPC 消息文字不被记录,只保留状态码。
+后端返回的 gRPC 消息文字不被记录,只保留状态码。语音的识别文字只在内存中传递和推送,不写日志;
+语音错误的说明都是固定文字。
 
 ## 目录
 
@@ -118,7 +168,14 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
 - `src/gateway.rs`:`Gateway` 句柄、登记表、`BackendHandle`。
 - `src/error.rs`:错误类型。
 - `src/frontend/`:前端 gRPC 服务。`transport.rs` 绑定和接受连接,`service.rs` 实现 `ClientService`,
-  `session.rs` 会话表与释放,`pinyin.rs` 拼音组合与翻页,`events.rs` SessionEvents 流,`error.rs` 业务错误。
+  `session.rs` 会话表与释放,`pinyin.rs` 拼音组合与翻页,`speech.rs` 语音段(按住、松开、识别、取消、连接丢失),
+  `events.rs` SessionEvents 流,`error.rs` 业务错误。
 - `src/main.rs`:命令行入口。
 - `tests/backends.rs`:G1 门禁测试。
 - `tests/client_pinyin.rs`:G2 门禁测试,包括两个桩引擎测试(needs_reset、orphans)和三个二进制测试。
+  G3 改动了一条 G2 测试:`speech_rpcs_are_unimplemented_until_g3` 断言语音 RPC 返回 UNIMPLEMENTED,G3 替换为
+  `speech_rpcs_reject_unknown_sessions_with_client_errors`,断言未知会话返回业务错误(`UNKNOWN_SESSION`),空会话标识返回
+  `INVALID_REQUEST`,且两者都不是 gRPC 错误。
+- `tests/client_voice.rs`:G3 门禁测试。假后端的完整流程(事件顺序、引擎释放、无语音)、合并上屏、拼音与语音交替、
+  两会话争用、语音后端缺失和降级、聆听中与识别中的静默重启;语音桩的调用记录(确认在 ENDED 之前、取消幂等、关闭释放、
+  超时后取消先于下一次按下、被拒绝的取消之后补做、松开时连接已变返回丢失)。所有等待都有上限。

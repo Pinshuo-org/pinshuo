@@ -7,17 +7,21 @@
 
 ```
 frontends/fcitx5/
-  CMakeLists.txt        工程:生成 gRPC 代码、两个库、插件、测试 harness、安装规则
+  CMakeLists.txt        工程:生成 gRPC 代码、两个库、插件、两个测试 harness、安装规则
   Containerfile         构建和测试镜像 pinshuo-fcitx5-test(fedora:45)
   src/
-    pinshuo-addon.cpp   fcitx5 插件入口:读配置、连 Gateway、做一次能力查询
+    pinshuo-addon.cpp   fcitx5 插件入口:读 PINSHUO_GATEWAY_ADDR,创建 PinyinEngine
+    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期
+    pinyin-client.*     同步 gRPC 调用(带截止时间),把 proto 转成前端结构;日志只写方法名和错误码
     gateway-address.*   PINSHUO_GATEWAY_ADDR 的解析(纯 C++,不依赖 fcitx5)
     gateway-connection.* 前端到 Gateway 的唯一连接:channel + ClientService stub
-    pinshuo.conf.in     fcitx5 addon 配置模板
+    pinshuo.conf.in     fcitx5 addon 配置模板(Category=InputMethod)
+    pinshuo-im.conf     fcitx5 输入法条目,安装为 inputmethod/pinshuo.conf
   tests/
     run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice)
-    plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试
-    fake-gateway.*      测试用假 Gateway(C++ gRPC ClientService,计数请求)
+    plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试(F0)
+    pinyin-harness.cpp  进程内 fcitx5 + 假输入框 + 假 Gateway 的 26 个拼音场景(F1)
+    fake-gateway.*      测试用假 Gateway(C++ gRPC ClientService,FIFO 脚本应答,记录每次请求)
 ```
 
 构建产物只在容器内 `/work/build` 里,不写入宿主的仓库目录。
@@ -25,46 +29,197 @@ frontends/fcitx5/
 ## 运行
 
 ```
+bash frontends/fcitx5/tests/run-in-container.sh pinyin
 bash frontends/fcitx5/tests/run-in-container.sh load
 ```
 
-目标:
-
 | 目标 | 状态 | 说明 |
 | --- | --- | --- |
-| `load` | 已实现 | 插件加载、地址解析、一次能力查询 |
-| `pinyin` | 未实现(F1) | 退出码 3 |
+| `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
+| `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
 | `voice` | 未实现(F2) | 退出码 3 |
 
-测试进程的退出码原样返回。`load` 依次运行 `parse`、`unix`、`tcp`、`missing`、`invalid` 五个模式,遇到第一个失败就停止。
+退出码:`pinyin` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
 
-## 插件行为
+## 输入法的行为
 
-- 环境变量 `PINSHUO_GATEWAY_ADDR` 是唯一的 Gateway 地址入口,只接受两种写法:
-  - `unix:/绝对路径`(Unix socket)
-  - `127.0.0.1:端口`(回环 TCP)
-- 缺失或写法无效时,插件**拒绝加载**,并在 fcitx5 日志里写 `pinshuo: not loaded: ...`。不回退到默认地址,也不换用别的传输。
-- 加载成功时写 `pinshuo: loaded`,然后发起一次 `GetCapabilities`(超时 2 秒)。
-  - 成功:写出每种能力的状态。
-  - 失败:写 `pinshuo: gateway capabilities unknown`,插件仍然加载。Gateway 暂时不可用不能中断输入;重连和降级留给 F1、F2。
-- 日志只记录配置、状态码和能力名,不记录识别文字或拼音内容。
+插件是真正的输入法(`Category=InputMethod`,输入法名"拼说",图标 `pinshuo`,标签"拼")。
 
-## 结构约定(给 F1、F2 追加用)
+**按键映射**(`pinyin-engine.cpp` 的 `mapKey` 与 `keyEvent`)。它对齐 Gateway 的键路径(`gateway/src/frontend/pinyin.rs` 的 `key_locked`):组合中,Gateway 收到的每个有虚拟键的键都由 Gateway 决定结果。
 
-- `pinshuo_core`(共享库)与 Gateway 通信,不依赖 fcitx5。F1、F2 的输入逻辑放在它之上。
-- `pinshuo`(插件)链接 `pinshuo_core` 和 Fcitx5Core。F1 加输入法时:
-  - 把 `src/pinshuo.conf.in` 的 `Category` 改为 `InputMethod`,并补 `inputmethod/` 配置;
-  - 在 `CMakeLists.txt` 的 `add_library(pinshuo ...)` 里加源文件。
-- 测试:新测试在 `tests/` 里加源文件,在 `CMakeLists.txt` 里加 `add_executable`;在 `run-in-container.sh` 的 `case` 里把 `pinyin` 或 `voice` 换成真正的运行逻辑。假 Gateway 可在 `fake-gateway.*` 里追加其他 rpc 的应答。
+| 按键 | 没有组合时 | 组合中 |
+| --- | --- | --- |
+| 字母 a–z | 开始组合,发 `PinyinKey`(虚拟键为大写字母) | 发 `PinyinKey` |
+| Space | 交还应用 | 发 `PinyinKey`(0x20)。Gateway 选中高亮项,走 `SelectKey::Space`。**不发 `PinyinSelect`** |
+| 数字 1–5 | 交还应用 | 发 `PinyinSelect`(页内下标 + 快照),Gateway 选中该页第 n 个,走 `SelectKey::Digit`;该页没有第 n 个时吞掉,组合不变 |
+| 数字 0、6–9 | 交还应用 | 发 `PinyinKey`(0x30、0x36–0x39);Gateway 回未处理则交还应用 |
+| Up / Down | 交还应用 | 发 `PinyinKey`(0x26、0x28),高亮由 Gateway 移动 |
+| PgUp / PgDn | 交还应用 | 发 `PinyinKey`(0x21、0x22),Gateway 翻页并给出新页。**不调用 `PinyinPage`** |
+| `-` / `=` | 交还应用 | 发 `PinyinKey`(0xBD、0xBB)。Gateway 的键路径不把它们当翻页键;Gateway 回未处理则交还应用 |
+| BackSpace、Tab、Return、KP_Enter、Escape | 交还应用 | 发 `PinyinKey`(0x08、0x09、0x0D、0x1B)。Esc 由 Gateway 清空组合,插件不发 `PinyinReset` |
+| Left、Right、Home、End、Insert、Delete | 交还应用 | 发 `PinyinKey`(0x25、0x27、0x24、0x23、0x2D、0x2E) |
+| 小键盘数字 0–9 | 交还应用 | 发 `PinyinKey`(0x60–0x69) |
+| 标点 `;` `,` `.` `/` `` ` `` `[` `\` `]` `'` | 交还应用 | 发 `PinyinKey`(VK_OEM_*,见 `mapKey`) |
+| F1–F12、Caps Lock、小键盘运算符等无虚拟键的键 | 交还应用 | 交还应用,不发请求(这是声明的范围,不进 Gateway) |
+| Shift / Ctrl / Alt / Super 组合键、抬起事件 | 交还应用,不发请求 | 交还应用,不发请求 |
 
-## 设计决定和原因
+**空格和数字键都能选词,但走的路径不同**(这是有意的,不是笔误):
 
-- **`pinshuo_core` 是共享库,不是静态库。** 生成的 `client.proto` 在加载时注册到 protobuf 的全局描述符池。如果插件和测试进程各自静态链接一份,同一个文件会被注册两次,进程直接中止。
-- **`Category=Module`(F0 阶段)。** 设成 `InputMethod` 时,fcitx5 会走输入法加载流程,而这个骨架还没有输入法,于是在 `loadDynamicEntries` 里段错误。F1 加输入法后再改。
-- **protobuf 用 3.19.x(`protobuf3-*`)。** Fedora 45 的 `grpc-devel`、`grpc-plugins` 是 1.48.4,与 protobuf 3 绑定,和现行 protobuf 33.x 装不进同一个事务。gRPC 本身不变(决策 0002)。
-- **`--network=none` 运行测试。** 测试只走 unix socket 和回环地址,运行时不需要网络。
+- **空格** → `PinyinKey(0x20)`。Gateway 的空格键路径(`SelectKey::Space`)选中高亮项。插件不替它选,也不传下标。
+- **数字 1–5** → `PinyinSelect(页内下标, 快照)`。Gateway 的 select 通道固定用 `SelectKey::Digit`,下标是页内下标(0 到 4)。
+- 两条路径都让 Gateway 选中同一个候选,但对引擎说的键不同:豆包后端在高亮项是第 0 个时,空格发 VK_SPACE,数字发 `'1'`。所以它们不能互相替代,插件必须按上表分开。
+- `client.proto` 里 `PinyinSelectRequest.index_in_page` 的注释写的是"空格选中高亮项,数字 1 到 9 对应 0 到 8"。这与 Gateway 实际行为不符(页大小 5,空格不走这个 RPC);这里以 Gateway 的实际行为为准。协议文件不在前端的修改范围内,注释暂未更正。
+
+其他约定:
+
+- 判断修饰键用 `KeyEvent::rawKey()`。`key()` 是 `normalize()` 之后的键,会去掉字母的 Shift,用它判断会把 Shift+字母当成普通字母。
+- Gateway 回 `UNHANDLED` 时,这个键交还应用,组合不变。
+- 候选窗每次只显示 Gateway 给的**一页**:翻页和高亮都由 Gateway 决定。标签 1–5,每行一个 `PinyinCandidate`;点击一行与按对应数字键相同(都是 `PinyinSelect`)。
+
+**会话生命周期**(`pinyin-engine.cpp`):
+
+- 会话在第一个字母时才打开(`OpenSession`),之后同一个输入上下文复用。
+- 失焦(`deactivate`)、切换输入法:先 `PinyinReset`(若在组合中),再 `CloseSession`,清空组合。下一次输入时重新打开。
+- 应用重置输入框(`reset`):`PinyinReset`,清空组合,会话保留。
+- 输入上下文销毁:`ContextState` 析构时同样先 Reset 再 Close。
+
+**失败处理**:
+
+- 能力不可用(`CAPABILITY_UNAVAILABLE`)、传输失败、超时:按键交还应用,本地组合丢弃,插件不崩溃、不阻塞。下一次按键重试。
+- `UNKNOWN_SESSION`:下一次按键重新打开会话。
+- 其他业务错误(例如 `STALE_CANDIDATES`,选词时候选过期):丢弃组合,按键交还应用。
+- 结果带 `composition_lost` 时,先清空预编辑和候选,再应用这次结果(`UNHANDLED` 时不再有组合可以保留)。
+- 日志只写方法名、错误码和状态,不写拼音或候选文字。`pinyin-harness` 会检查日志里没有候选文字。
+
+**地址**:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`。缺失或写法无效时插件拒绝加载,日志写 `pinshuo: not loaded: ...`,不回退到默认地址。
+
+## 线程和超时
+
+- 所有 gRPC 调用都是**同步**的,每次调用的截止时间是 300 毫秒(`kCallTimeout`)。fcitx5 的主线程在一次按键里最多停这么久。
+- 加载时的 `GetCapabilities` 用 2 秒截止时间。超时只让能力状态未知,插件照常加载。
+- 同步调用简单,不需要线程间的状态同步;代价是 Gateway 慢的时候每个按键都会多停一次超时。Gateway 在本机,正常是毫秒级。
+- 假 Gateway 的脚本延迟上限是 2 秒,所以超时场景的等待也有限。
+
+## 根因:为什么之前是 Module
+
+F0 时插件声明为 `Category=InputMethod` 会段错误(gdb 已确认,见 F0 报告)。根因在 fcitx5 5.1.23 的 `src/lib/fcitx/inputmethodmanager.cpp` 的 `loadDynamicEntries`:
+
+- 对每个非 OnDemand 的 InputMethod 插件,它都执行 `static_cast<InputMethodEngine*>(addonManager_->addon(addonName))`,然后调用虚函数 `listInputMethods()`。
+- 普通的 `AddonInstance` 不是 `InputMethodEngine`,这个转换得到的是错误的虚表,调用虚函数时段错误。
+
+修复:插件类派生自 `fcitx::InputMethodEngineV2`(见 `pinyin-engine.h` 的文件头注释),然后在 `inputmethod/pinshuo.conf` 里登记输入法。`newbe-mono/repos/taijie-ime` 的 `DoubaoEngine` 也是这样做的。
+
+## 测试
+
+`pinyin-harness` 在进程内加载真实构建的插件,假输入框(`FakeField`,声明 Preedit、FormattedPreedit、ClientUnfocusCommit,与真实 Wayland 客户端一致)发送按键,假 Gateway 按脚本应答,断言的是 Gateway 收到的请求和输入框的状态。
+
+26 个场景(`run-in-container.sh pinyin` 逐个运行):
+
+| 场景 | 检查的行为 |
+| --- | --- |
+| `composing` | 字母开始组合;预编辑;每页 5 个候选;标签 1–5;首个候选高亮;字母按虚拟键发送;同一会话 |
+| `highlight` | Up/Down 按 Gateway 的 `highlight_in_page` 移动高亮 |
+| `paging` | PgDn、PgUp 发 `PinyinKey`(0x22、0x21),高亮到新页;`=`、`-` 发 `PinyinKey`(0xBB、0xBD),Gateway 说未处理时交还应用;不发 `PinyinPage` |
+| `space` | 空格发 `PinyinKey`(0x20),不发 `PinyinSelect`;上屏 Gateway 给的高亮项(尼) |
+| `space-paged` | 翻到第二页、高亮第二页第二个候选后空格:仍发 `PinyinKey`(0x20),上屏 妮 |
+| `digit` | 数字 2 发 `PinyinSelect`,页内下标 1,快照为页的快照;该页没有的数字 5 被吞掉,不发请求;数字从不作为 `PinyinKey` 发送 |
+| `partial` | 部分上屏后剩余拼音留在预编辑,候选重新生成;两次空格都发 `PinyinKey`(0x20),不发 `PinyinSelect` |
+| `backspace` | BackSpace 交给 Gateway;组合为空后交还应用 |
+| `escape` | Esc 发 `PinyinKey`(0x1B),由 Gateway 清空组合;不发 `PinyinReset`;没有组合时交还应用、不发请求 |
+| `unhandled` | Gateway 说 `UNHANDLED` 时交还应用、组合不变;没有组合时的无关键、Shift/Control 组合键不发请求;组合中 Tab 发给 Gateway(0x09) |
+| `keys` | 按键路由表:没有组合时表里的键都不发请求;组合中每个表内的键都以表定的虚拟键(0x08 到 0xDE)按顺序发给 Gateway;表外的键(F1、Caps Lock、KP_Add)不发 |
+| `unavailable` | `CAPABILITY_UNAVAILABLE`:键交还应用,组合丢弃;下一次按键重试,会话不重开 |
+| `transport` | `OpenSession` 传输失败:键交还应用;下一次按键重新打开会话 |
+| `gateway-down` | 没有服务端(地址有效):插件保持加载,按键交还应用,每次按键在限定时间内返回 |
+| `timeout` | Gateway 2 秒后才回答:按键在 300 毫秒截止时交还应用,不显示预编辑 |
+| `lost` | `composition_lost`:清空预编辑和候选;之后可继续输入;PgDn 被 Gateway 拒绝(业务错误)时清空组合 |
+| `focus-out` | 失焦:`PinyinReset` 后 `CloseSession`;再次获得焦点时开新会话 |
+| `app-reset` | 应用重置输入框:`PinyinReset`,会话保留 |
+| `destroy` | 输入上下文销毁:`PinyinReset` 后 `CloseSession` |
+| `click` | 点击候选窗的第 2 行上屏,与按数字键 2 相同 |
+| `enter` | 没有组合时 Enter 原样交还、不发请求;组合中 Enter 发 `PinyinKey`(0x0D),结果上屏则上屏,结果未处理则交还、组合不变 |
+| `unknown-session` | `UNKNOWN_SESSION`:按键交还应用,本地组合丢弃;下一次按键重新 `OpenSession`(计数为 2)并正常工作 |
+| `lost-composing` | `COMPOSING` 结果带 `composition_lost`:先清空旧预编辑和候选,最终预编辑和候选等于新结果 |
+| `switch-im` | 切换到另一个输入法:`PinyinReset` 在前、`CloseSession` 在后(按请求序号断言);切回后开新会话 |
+| `log` | 探测序列 `zqxv` 作为预编辑显示,用来确认日志检查不会空转 |
+| `invalid-address` | `PINSHUO_GATEWAY_ADDR=localhost:50051` 时插件拒绝加载,日志写出变量名 |
+
+失焦(`focus-out`)和上下文销毁(`destroy`)也按请求序号断言 `PinyinReset` 先于 `CloseSession`。
+
+日志检查没有长度门槛:每个场景里输入框显示过的**每个候选文字和每个预编辑(任意长度)**都不能作为完整字母串出现在日志里。匹配按词边界(前后都不是 ASCII 字母才算出现),所以 fcitx5 自己日志里偶然的子串不误报:`Loaded addon unicode` 里的 `ni` 不算,`pinshuo: preedit ni` 里的 `ni` 算。harness 还自检词边界匹配本身。`log` 场景的 `zqxv` 只是确认检查有内容可查。`load` 的五个模式见 `plugin-load-harness.cpp` 文件头。
+
+**等待都有上限**:gRPC 调用有 300 毫秒截止时间;假服务端的延迟最多 2 秒(代码里钳制);假服务端关闭最多等 3 秒;每个场景进程由 `timeout 120` 限时。测试代码里没有无界的 `wait`/`join`/`recv`。
+
+**变异检查**:在 `scratchpad` 的拷贝里改一处(每个变异一个拷贝),用各自独立的容器构建目录运行全部场景。`CONTROL`(不改动)必须通过(退出码 0)。38 个变异全部被检出(退出码 1 且有场景失败)。变异定义和运行脚本不放进仓库。
+
+| 变异 | 失败的场景 |
+| --- | --- |
+| M01 空格改为 `PinyinSelect` 第 0 项 | `partial`、`space`、`space-paged` |
+| M02 数字选词下标错一位 | `digit` |
+| M03 PgUp/PgDn 本地吞掉,不发送 | `keys`、`lost`、`paging`、`space-paged` |
+| M04 失焦不关闭会话 | `focus-out`、`switch-im` |
+| M05 关闭前不发 `PinyinReset` | `destroy`、`focus-out`、`switch-im` |
+| M06 `composition_lost` 不清空预编辑 | `lost` |
+| M07 未处理的键被吞掉 | `enter`、`keys`、`lost`、`paging`、`unhandled` |
+| M08 传输失败吞掉键 | `lost`、`timeout`、`unavailable`、`unknown-session` |
+| M09 候选窗每页 4 个 | `backspace`、`click`、`composing`、`digit`、`enter`、`keys`、`log`、`lost`、`lost-composing`、`paging`、`partial`、`space-paged`、`unhandled`、`unknown-session` |
+| M10 地址无效时回落到 `127.0.0.1:50051` | `invalid-address` |
+| M11 日志打印候选文字 | 23 个场景(日志检查) |
+| M12 截止时间改为一小时 | `timeout` |
+| M13 Enter 不发给 Gateway | `enter`、`keys` |
+| M14 `UNKNOWN_SESSION` 不清会话 id | `unknown-session` |
+| M15 失焦/销毁时先关会话后 `PinyinReset` | `destroy`、`focus-out`、`switch-im` |
+| M16 `composition_lost` 在新结果之后才清空 | `lost`、`lost-composing` |
+| M17 任意长度预编辑写入日志 | 23 个场景(日志检查) |
+| N18 无组合的 Enter 仍发 `PinyinKey` | `enter`、`keys` |
+| N19 `UNKNOWN_SESSION` 后不再重开会话 | `focus-out`、`switch-im`、`transport`、`unknown-session` |
+| N20 失焦只发 `CloseSession`,不发 `PinyinReset` | `focus-out`、`switch-im` |
+| N21 切换输入法不关闭会话 | `focus-out`、`switch-im` |
+| N22 日志打印上屏文字 | `click`、`digit`、`partial`、`space`、`space-paged` |
+| N23 `composition_lost` 清预编辑但保留候选 | `lost` |
+| N24 Esc 本地清空、不发 `PinyinKey` 0x1B | `escape`、`keys` |
+| N25 `PinyinSelect` 不带快照 | `digit` |
+| N26 只记录两个字母的预编辑(回归,见下) | 18 个场景(日志检查) |
+| N27 部分上屏后预编辑不更新 | `enter`、`partial`、`space` |
+| H28 假 Gateway 序号固定(测试自身) | `destroy`、`focus-out`、`switch-im` |
+| H29 假 Gateway 序号倒序(测试自身) | `destroy`、`focus-out`、`switch-im` |
+| P30 空格走 `PinyinSelect`(本轮修正的旧路由) | `partial`、`space`、`space-paged` |
+| P31 记录一个字母的预编辑 | 23 个场景(日志检查) |
+| P32 记录三个字母的预编辑 | `log`、`partial` |
+| P33 Esc 发 `PinyinReset`(旧路由) | `escape`、`keys` |
+| P34 单引号不发给 Gateway | `keys` |
+| P35 减号不发给 Gateway | `keys`、`paging` |
+| P36 Tab 不发给 Gateway | `keys`、`unhandled` |
+| P37 小键盘数字不发给 Gateway | `keys` |
+| P38 数字 1 到 5 以 `PinyinKey` 发送 | `digit` |
+
+N26 是回归变异:旧的日志检查只查四个字母以上的预编辑,它会漏掉这个两字母的泄露;现在的检查没有长度门槛,必须检出它。P31 是单字母的泄露,同样必须检出。
+
+## 与 taijie-ime 的差异(声明)
+
+- **没有复制 `candidate-paging.h`。** 0003 的复制清单列了它,但翻页和高亮由 Gateway 决定,前端只显示 Gateway 给的一页。复制它会造成两处各自翻页。
+- **数字选词用 1–5,不是 1–9。** 这是 Gateway 的规则(`gateway/src/frontend/pinyin.rs`,页大小 5)。`client.proto` 里 `PinyinSelectRequest.index_in_page` 的注释写的是 1–9,这里以 Gateway 的实际行为为准。
+- **不订阅 `SessionEvents`。** `composition_lost` 只随 `PinyinResult` 送达,前端据此清空组合。
+- **Enter 发给引擎。** 与台阶和 Gateway 一致,Enter 经 `PinyinKey` 送给 Gateway。
+- **空格不走 `PinyinSelect`(对 Gateway 路由的修正)。** 早先的版本把空格发成 `PinyinSelect`,Gateway 把它当成数字键(`SelectKey::Digit`)。现在空格发 `PinyinKey(0x20)`,与 Gateway 的空格键路径一致。
+- **PgUp/PgDn 与 `-`/`=` 按 Gateway 的键路径处理(对 Gateway 路由的修正)。** 翻页键发 `PinyinKey(0x21/0x22)`,不调用 `PinyinPage`(键路径会带回 `composition_lost`,`PinyinPage` 不会)。`-` 和 `=` 不是翻页键,发 `PinyinKey(0xBD/0xBB)`,交给 Gateway 决定。
+- **Esc 由 Gateway 清空组合(对 Gateway 路由的修正)。** Esc 发 `PinyinKey(0x1B)`,不再发 `PinyinReset`,插件也不在本地清空。
+- **组合中的标点、Tab、编辑键、小键盘数字转发给 Gateway(对 Gateway 路由的修正)。** Gateway 对组合中的其余键是"交给引擎",旧版把它们交还应用,是与 Gateway 不一致的地方。
+- **表外的键不进 Gateway(声明的范围)。** F1–F12、Caps Lock、小键盘运算符没有虚拟键,交还应用,不发请求。
+- **Shift+字母交还应用。** Gateway 把修饰键视为 `UNHANDLED`。所以用 Shift 打出的大写字母不进入拼音组合。
+- **每次按键一次调用,没有退避。** Gateway 不可用时每个按键最多多停 300 毫秒,之后交还应用;不做后台重连。
+- **`voice` 目标仍是 F2 的。** 按键映射里还没有右 Alt 热键。
+
+## 给 F2(语音)的接入点
+
+- `PinyinEngine::keyEvent` 是唯一的按键入口。语音的热键(右 Alt)应在这里分流。拼音组合和语音会话互斥,Gateway 用 `CLIENT_ERROR_CODE_PINYIN_COMPOSING` 和 `SPEECH_IN_PROGRESS` 拒绝对方。
+- `pinyin-client.*` 只有拼音的调用。语音调用按同样的形式(同步、300 毫秒截止时间、错误映射到 `CallResult`)加在同一个类上。
+- `pinyin-harness.cpp` 的 `FakeField`、`press` 可以直接用于语音场景。`fake-gateway.*` 的语音 RPC 目前没有脚本,F2 按需要加。
+- 语音的 `voice` 目标在 `run-in-container.sh` 的 `case` 里替换退出码 3。
 
 ## 容器
 
-镜像 `pinshuo-fcitx5-test` 由 `Containerfile` 构建,`run-in-container.sh` 每次都调用 `podman build`,靠层缓存加速。
-首次构建要下载 Fedora 包。
+镜像 `pinshuo-fcitx5-test` 由 `Containerfile` 构建,`run-in-container.sh` 每次都调用 `podman build`,靠层缓存加速。首次构建要下载 Fedora 包。
+测试在 `--network=none` 下运行:只用 unix socket 和回环地址。
+
+安装布局(容器内 `cmake --install` 到临时前缀检查过):`lib64/fcitx5/libpinshuo.so`、`lib64/fcitx5/libpinshuo_core.so`、`share/fcitx5/addon/pinshuo.conf`、`share/fcitx5/inputmethod/pinshuo.conf`。
