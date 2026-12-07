@@ -1,0 +1,13 @@
+# 改写自 newbe-mono/repos/taijie-ime 提交 c748d01 的 src/fcitx5/doubao.conf.in(原路径同名)。
+# 改动:插件名和库名换成 pinshuo;库路径由 CMake 填入(@PINSHUO_ADDON_LIBRARY@)。
+[Addon]
+Name=Pinshuo
+Name[zh_CN]=拼说
+# F0 只做加载和连接,还没有输入法,所以是 Module。F1 加入输入法时改成 InputMethod 并补 inputmethod 配置。
+Category=Module
+Version=0.1
+Library=@PINSHUO_ADDON_LIBRARY@
+Type=SharedLibrary
+# 随 fcitx5 启动加载,不等第一次使用:加载失败要在启动时就能看到(PINSHUO_GATEWAY_ADDR 缺失或无效)。
+OnDemand=False
+Configurable=False
