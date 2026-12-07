@@ -1,0 +1,28 @@
+[package]
+name = "pinshuo-ui"
+description = "拼说界面辅助进程:Rust + Qt Quick,实现界面协议(protocol/ui)的服务端,绘制候选卡片、语音面板和状态提示。"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# 独立工作区:构建需要 Qt 6 开发包(见 Containerfile),不能放进根 Cargo 工作区,
+# 否则没有 Qt 的机器上 `cargo build --workspace` 会失败。
+[workspace]
+
+[dependencies]
+pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_qml", "qt_gui"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+
+[build-dependencies]
+cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+
+[dev-dependencies]
+hyper-util = { version = "0.1", features = ["tokio"] }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
