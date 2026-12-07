@@ -30,16 +30,17 @@ frontends/fcitx5/
 
 ```
 bash frontends/fcitx5/tests/run-in-container.sh pinyin
+bash frontends/fcitx5/tests/run-in-container.sh voice
 bash frontends/fcitx5/tests/run-in-container.sh load
 ```
 
 | 目标 | 状态 | 说明 |
 | --- | --- | --- |
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
+| `voice` | 已实现(F2) | 7 个场景,覆盖右 Shift 默认热键、草稿与最终上屏、取消、互斥与环境变量热键覆盖 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
-| `voice` | 未实现(F2) | 退出码 3 |
 
-退出码:`pinyin` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
+退出码:`pinyin`、`voice` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
 
 ## 输入法的行为
 
@@ -92,6 +93,12 @@ bash frontends/fcitx5/tests/run-in-container.sh load
 - 日志只写方法名、错误码和状态,不写拼音或候选文字。`pinyin-harness` 会检查日志里没有候选文字。
 
 **地址**:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`。缺失或写法无效时插件拒绝加载,日志写 `pinshuo: not loaded: ...`,不回退到默认地址。
+
+**语音(F2)**:
+- 默认热键为右 Shift(`Shift_R`),可通过 `PINSHUO_VOICE_KEY` 覆盖(例如 `Alt_R`),未设置或无效时回退到 `Shift_R`。
+- 按下热键时(且当前不在拼音组合中):若尚未打开 `SessionEvents` 流则先建立流并等待初始就绪,随后调用 `SpeechPress`,预编辑显示`正在聆听...`。
+- 松开热键调用 `SpeechRelease`,通过 `SessionEvents` 接收识别阶段、实时草稿(`SpeechDraft`)、最终上屏(`SpeechFinal`)、无语音(`SpeechNoSpeech`)或语音错误(`SpeechError`)。识别期间按 `Esc` 可调用 `SpeechCancel` 取消。
+- 识别草稿与最终结果只在内存和输入上下文中传递,不写任何日志。
 
 ## 线程和超时
 

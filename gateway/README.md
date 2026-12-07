@@ -16,6 +16,21 @@ cargo test -p pinshuo-gateway --test client_voice   # G3 门禁:语音会话、�
 cargo build -p pinshuo-gateway --bins              # 命令行二进制
 ```
 
+## 容器
+
+构建上下文是仓库根 `repos/pinshuo`,使用 rootless podman:
+
+```bash
+cd repos/pinshuo
+podman build -f gateway/Containerfile -t pinshuo-gateway:local .
+podman run --rm pinshuo-gateway:local --help
+```
+
+- 与 `backends/doubao/Containerfile` 一样,构建阶段用 `rust:1-bookworm`,运行阶段用 `fedora:45`,以非 root 用户 `pinshuo`(uid 1000)运行。两个基础镜像可用 `--build-arg BUILDER_IMAGE=...`、`--build-arg RUNTIME_IMAGE=...` 覆盖。
+- 镜像内含 `/etc/pinshuo/gateway.toml`(复制自 `deploy/gateway.example.toml`),并默认使用 `--config /etc/pinshuo/gateway.toml`。运行时挂载自己的配置与 `/run/pinshuo` 目录即可覆盖。
+- 容器 `STOPSIGNAL` 为 `SIGINT`,与命令行入口的信号处理一致:正常停止时会先释放会话再删除 `gateway.sock`。
+- 完整编排见 `deploy/`。
+
 测试对象是进程内真的 gRPC 后端:大部分是 `pinshuo-backend-fake` 的库 API(`dev-dependency`),
 协议版本不兼容和慢调用用 `tests/backends.rs` 里的最小桩。所有等待都有上限。
 
