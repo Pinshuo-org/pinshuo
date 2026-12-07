@@ -14,7 +14,7 @@ use crate::backend::{self, is_transport_code, Failure};
 use crate::config::{BackendConfig, GatewayConfig};
 use crate::error::{CallError, GatewayError};
 use crate::route::{self, Declaration, Observed, Slot};
-use crate::status::{Capability, CapabilityStatus, Snapshot, StatusReason};
+use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
 
 /// 运行中的 Gateway。丢弃它会停止全部后台任务。
 pub struct Gateway {
@@ -24,20 +24,22 @@ pub struct Gateway {
     config: GatewayConfig,
 }
 
-/// 某能力当前路由到的后端连接:登记序号、监督代数与传输连接计数。
+/// 某能力当前路由到的后端连接:登记序号、监督代数与后端代数。
 ///
 /// - `generation`:监督任务为该后端建立连接的次数。健康检查或调用发现断开后重连时加一。
-/// - `transport`:该后端每建立一条新的传输连接(TCP 或 Unix socket)加一,由连接器递增(见 `backend::connect`)。
-///   tonic 在两次调用之间透明重连时,监督任务不知情(没有观察到断开),但传输连接计数一定加一。
+/// - `epoch`:该后端的代数。每建立一条新的传输连接(TCP 或 Unix socket)加一,由连接器递增(见 `backend::connect`);
+///   健康检查报告该后端不可用时也加一(见 `Inner::mark_unavailable`)。
+///   tonic 在两次调用之间透明重连时,监督任务不知情(没有观察到断开),但传输连接一定重建、代数一定加一。
 ///   所以它能发现"后端在健康检查间隔内重启"这件事本身,不依赖健康检查看到不可用,也不依赖契约里的实例标识。
+///   后端即使没有重连、只是报告过不可用,代数也会变,组合不会在恢复后的后端上继续。
 ///
-/// 连接断开、重连或能力不可用时,它与之前取得的 `Link` 不再相同。
+/// 连接断开、重连、后端不可用或能力不可用时,它与之前取得的 `Link` 不再相同。
 /// 会话用它判断自己的拼音组合是否还属于当前连接(见 `frontend::pinyin::sync_link`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Link {
     index: usize,
     generation: u64,
-    transport: u64,
+    epoch: u64,
 }
 
 /// 登记表和状态发布。后台任务通过它更新后端状态,外部通过它读取。
@@ -45,8 +47,8 @@ pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
     tx: watch::Sender<Snapshot>,
     configs: Vec<BackendConfig>,
-    /// 每个后端的传输连接计数,下标与登记序号相同。连接器每建立一条新连接加一。
-    transport: Vec<Arc<AtomicU64>>,
+    /// 每个后端的代数,下标与登记序号相同。见 [`Link::epoch`]。
+    epoch: Vec<Arc<AtomicU64>>,
 }
 
 impl Inner {
@@ -68,13 +70,19 @@ impl Inner {
         self.configs[index].clone()
     }
 
-    /// 某后端的传输连接计数。交给连接器,每建立一条新连接加一。
-    pub(crate) fn transport_counter(&self, index: usize) -> Arc<AtomicU64> {
-        self.transport[index].clone()
+    /// 某后端的代数计数。交给连接器,每建立一条新连接加一。
+    pub(crate) fn epoch_counter(&self, index: usize) -> Arc<AtomicU64> {
+        self.epoch[index].clone()
     }
 
-    fn transport_epoch(&self, index: usize) -> u64 {
-        self.transport[index].load(Ordering::SeqCst)
+    fn epoch_now(&self, index: usize) -> u64 {
+        self.epoch[index].load(Ordering::SeqCst)
+    }
+
+    /// 健康检查报告后端不可用时加一。后端在同一条连接上恢复时,组合也已经不属于它。
+    /// 断开、协议不兼容或调用失败都会让监督任务重新建立连接,由连接器加一,这里不重复计。
+    fn mark_unavailable(&self, index: usize) {
+        self.epoch[index].fetch_add(1, Ordering::SeqCst);
     }
 
     /// 记录一次新连接,代数加一。返回本次连接专用的唤醒信号,交给健康检查循环。
@@ -100,6 +108,9 @@ impl Inner {
         self.update(index, |slot| {
             // 只在仍然连着时接受健康结果;断开后的旧结果不覆盖断开原因。
             if slot.client.is_some() {
+                if health.state == ServiceState::Unavailable {
+                    self.mark_unavailable(index);
+                }
                 slot.health = Some(health);
             }
         });
@@ -148,14 +159,14 @@ impl Gateway {
     pub async fn start(config: GatewayConfig) -> Result<Gateway, GatewayError> {
         let slots: Vec<Slot> = config.backend.iter().map(Slot::new).collect();
         let (tx, rx) = watch::channel(route::compute(&slots));
-        let transport = (0..config.backend.len())
+        let epoch = (0..config.backend.len())
             .map(|_| Arc::new(AtomicU64::new(0)))
             .collect();
         let inner = Arc::new(Inner {
             slots: Mutex::new(slots),
             tx,
             configs: config.backend.clone(),
-            transport,
+            epoch,
         });
 
         let mut gateway = Gateway {
@@ -247,7 +258,7 @@ impl Gateway {
         Some(Link {
             index,
             generation: slot.generation,
-            transport: self.inner.transport_epoch(index),
+            epoch: self.inner.epoch_now(index),
         })
     }
 
@@ -272,7 +283,7 @@ impl Gateway {
         Ok(BackendHandle {
             index,
             generation: slots[index].generation,
-            transport: self.inner.transport_epoch(index),
+            epoch: self.inner.epoch_now(index),
             id,
             client,
             timeout: self.inner.configs[index].request_timeout(),
@@ -294,8 +305,8 @@ pub struct BackendHandle {
     index: usize,
     /// 创建句柄时的连接代数。之后后端重连,这个句柄的失败不再影响新连接。
     generation: u64,
-    /// 创建句柄时的传输连接计数(见 [`Link::transport`])。
-    transport: u64,
+    /// 创建句柄时的后端代数(见 [`Link::epoch`])。
+    epoch: u64,
     id: String,
     client: EngineServiceClient<Channel>,
     timeout: Duration,
@@ -318,7 +329,7 @@ impl BackendHandle {
         Link {
             index: self.index,
             generation: self.generation,
-            transport: self.transport,
+            epoch: self.epoch,
         }
     }
 
