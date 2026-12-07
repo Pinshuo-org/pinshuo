@@ -7,27 +7,22 @@
 
 ```
 frontends/fcitx5/
-  CMakeLists.txt        工程:生成 gRPC 代码、共享库 pinshuo_core、两个插件(pinshuo、pinshuo-voice)、测试 harness、安装规则(pinyin 与 voice 两个组件)
+  CMakeLists.txt        工程:两个插件(pinshuo、pinshuo-voice)、测试 harness、安装规则(pinyin 与 voice 两个组件);框架无关的核心用 add_subdirectory(../common) 引入
   Containerfile         构建和测试镜像 pinshuo-fcitx5-test(fedora:45)
   src/
     pinshuo-addon.cpp   拼音插件入口:读 PINSHUO_GATEWAY_ADDR,创建 PinyinEngine
-    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期。不含语音
+    pinyin-engine.*     拼音输入法(InputMethodEngineV2):修饰键过滤、候选窗画法(FcitxPinyinHost)。拼音状态机在 common/ 的 PinyinController。不含语音
     pinshuo-voice-addon.cpp  语音插件入口:读 PINSHUO_GATEWAY_ADDR,创建 VoiceAddon
     voice-addon.*       全局语音插件(普通 Module):PreInputMethod 监听热键、失焦、重置;含 AddonVoiceHost(语音核心的 fcitx5 适配)
-    pinyin-client.*     同步 gRPC 调用(带截止时间),把 proto 转成前端结构;日志只写方法名和错误码
-    gateway-session.*   一个输入上下文在 Gateway 上的会话(打开、遗忘、关闭)、使用权计数(SessionLease)、拼音与语音互相可见的标志,以及按输入上下文共享它的 SessionTable;两个插件共用(纯 C++,不依赖 fcitx5)
-    voice-controller.*  语音状态机:按下松开取消、SessionEvents、点按不闪、提示;框架相关的事经 VoiceHost 注入(纯 C++,不依赖 fcitx5)
-    gateway-address.*   PINSHUO_GATEWAY_ADDR 的解析(纯 C++,不依赖 fcitx5)
-    gateway-connection.* 前端到 Gateway 的唯一连接:channel + ClientService stub
     pinshuo.conf.in     拼音插件的 addon 配置模板(Category=InputMethod)
     pinshuo-voice.conf.in  语音插件的 addon 配置模板(Category=Module,OnDemand=False,没有输入法条目)
     pinshuo-im.conf     fcitx5 输入法条目,安装为 inputmethod/pinshuo.conf
+  (框架无关的核心在 ../common/src:gateway-address、gateway-connection、pinyin-client、gateway-session、voice-controller、pinyin-controller;
+   测试用的假 Gateway 和语音核心的测试在 ../common/tests。fcitx5 和 ibus 两个前端共用它们,见 ../common/CMakeLists.txt)
   tests/
     run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice / core)
     plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试(F0)
     pinyin-harness.cpp  进程内 fcitx5 + 假输入框 + 假 Gateway 的 26 个拼音场景(F1)
-    voice-core-harness.cpp  语音核心的测试:假 VoiceHost(手动定时器、自建"主线程"队列)+ 真 gRPC 假 Gateway,不链接 fcitx5
-    fake-gateway.*      测试用假 Gateway(C++ gRPC ClientService,FIFO 脚本应答,记录每次请求)
 ```
 
 构建产物只在容器内 `/work/build` 里,不写入宿主的仓库目录。
@@ -45,7 +40,7 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 | --- | --- | --- |
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
 | `voice` | 已实现(F2,决策 0004) | 13 个场景,覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖,以及"拼说不是当前输入法"、"只装语音插件"、语音事件流清掉拼音插件的预编辑 |
-| `core` | 已实现(决策 0004) | 语音核心 11 个场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享与使用权计数、进行中标志镜像、会话重开后事件流作废、拼音重画后提示失效);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
+| `core` | 已实现(决策 0004,测试在 `frontends/common/tests`) | 语音核心 11 个场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享与使用权计数、进行中标志镜像、会话重开后事件流作废、拼音重画后提示失效);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
 
 **安装组件**:`cmake --install <构建目录> --component pinyin|voice`。`pinyin` 装拼音插件和输入法条目,`voice` 装语音插件;两者各带一份 `libpinshuo_core.so`(同名同内容,同一目录,装两个组件时是同一个文件),所以只装其中一个也能用。已在容器里核对两个组件各自装出的文件。
@@ -56,7 +51,7 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 
 插件是真正的输入法(`Category=InputMethod`,输入法名"拼说",图标 `pinshuo`,标签"拼")。
 
-**按键映射**(`pinyin-engine.cpp` 的 `mapKey` 与 `keyEvent`)。它对齐 Gateway 的键路径(`gateway/src/frontend/pinyin.rs` 的 `key_locked`):组合中,Gateway 收到的每个有虚拟键的键都由 Gateway 决定结果。
+**按键映射**(`common/src/pinyin-controller.cpp` 的 `mapKeySym` 与 `PinyinController::key`;fcitx5 一侧只做修饰键过滤)。它对齐 Gateway 的键路径(`gateway/src/frontend/pinyin.rs` 的 `key_locked`):组合中,Gateway 收到的每个有虚拟键的键都由 Gateway 决定结果。
 
 | 按键 | 没有组合时 | 组合中 |
 | --- | --- | --- |
@@ -70,7 +65,7 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 | BackSpace、Tab、Return、KP_Enter、Escape | 交还应用 | 发 `PinyinKey`(0x08、0x09、0x0D、0x1B)。Esc 由 Gateway 清空组合,插件不发 `PinyinReset` |
 | Left、Right、Home、End、Insert、Delete | 交还应用 | 发 `PinyinKey`(0x25、0x27、0x24、0x23、0x2D、0x2E) |
 | 小键盘数字 0–9 | 交还应用 | 发 `PinyinKey`(0x60–0x69) |
-| 标点 `;` `,` `.` `/` `` ` `` `[` `\` `]` `'` | 交还应用 | 发 `PinyinKey`(VK_OEM_*,见 `mapKey`) |
+| 标点 `;` `,` `.` `/` `` ` `` `[` `\` `]` `'` | 交还应用 | 发 `PinyinKey`(VK_OEM_*,见 `mapKeySym`) |
 | F1–F12、Caps Lock、小键盘运算符等无虚拟键的键 | 交还应用 | 交还应用,不发请求(这是声明的范围,不进 Gateway) |
 | Shift / Ctrl / Alt / Super 组合键、抬起事件 | 交还应用,不发请求 | 交还应用,不发请求 |
 
@@ -87,7 +82,7 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 - Gateway 回 `UNHANDLED` 时,这个键交还应用,组合不变。
 - 候选窗每次只显示 Gateway 给的**一页**:翻页和高亮都由 Gateway 决定。标签 1–5,每行一个 `PinyinCandidate`;点击一行与按对应数字键相同(都是 `PinyinSelect`)。
 
-**会话生命周期**(`pinyin-engine.cpp`、`gateway-session.*`):
+**会话生命周期**(`pinyin-controller.cpp`、`gateway-session.*`):
 
 - 一个输入上下文只有一个 Gateway 会话,拼音和语音两个插件共用它(`SessionTable`,按输入上下文的地址取同一个 `GatewaySession`)。Gateway 的拼音与语音互斥发生在同一个会话内部,各开一个会话互斥就失效。
 - 每个能力对会话持有一份使用权(`SessionLease`),用到时才取得;最后一个放手的关闭会话(`CloseSession`)。拼音先放手而语音还在用时,会话保留。

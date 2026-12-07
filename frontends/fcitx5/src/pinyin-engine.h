@@ -17,6 +17,7 @@
 #include "gateway-address.h"
 #include "gateway-session.h"
 #include "pinyin-client.h"
+#include "pinyin-controller.h"
 
 namespace fcitx {
 class Instance;
@@ -24,29 +25,20 @@ class Instance;
 
 namespace pinshuo {
 
+class FcitxPinyinHost;
 class PinyinEngine;
 
-// 每个输入上下文一份:Gateway 会话(与语音插件共用)和拼音组合。输入上下文销毁时在析构里放手会话:
-// 组合还在就先 PinyinReset;拼音是最后一个使用者时会话随之关闭(见 SessionLease)。
+// 每个输入上下文一份:Gateway 会话(与语音插件共用)、fcitx5 适配和拼音状态机(框架无关,在 common/ 的 PinyinController)。
+// 输入上下文销毁时控制器的析构放手会话:组合还在就先 PinyinReset;拼音是最后一个使用者时会话随之关闭。
 class ContextState : public fcitx::InputContextProperty {
 public:
-    ContextState(fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client);
+    ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client);
     ~ContextState() override;
 
-    // 声明顺序有意义:lease 先于 sessionHolder 销毁(放手会话),最后才释放会话对象。
+    // 声明顺序有意义:成员按相反顺序销毁,控制器先于它用到的适配器和会话销毁。
     std::shared_ptr<GatewaySession> sessionHolder;
-    GatewaySession &session;
-    SessionLease lease;
-
-    bool composing = false; // 有预编辑;同一个值镜像在 session.pinyinComposing(),语音一侧读它
-    std::string preedit;
-    uint32_t cursor = 0;
-    CandidatePageView page; // 当前页,由 Gateway 给出
-
-    // 本地组合状态和共享标志一起改。
-    void setComposing(bool value);
-    // 放手会话:组合还在先重置,再放手。
-    void releaseSession();
+    std::unique_ptr<FcitxPinyinHost> host;
+    std::unique_ptr<PinyinController> controller;
 };
 
 class PinyinEngine final : public fcitx::InputMethodEngineV2 {
@@ -62,19 +54,6 @@ public:
     void pickRow(fcitx::InputContext *ic, int row);
 
 private:
-    // 发送一个拼音按键(虚拟键)。空格、Esc、翻页键、退格、标点等都走这里,结果由 Gateway 决定。
-    // 返回按键是否被处理(为真时调用方要 filterAndAccept)。
-    bool sendKey(fcitx::InputContext *ic, ContextState &state, uint32_t virtualKey);
-    // 数字键 1 到 5 选词:PinyinSelect,下标是页内下标(SelectKey::Digit)。空格不走这里,见 keyEvent。
-    bool selectRow(fcitx::InputContext *ic, ContextState &state, uint32_t row);
-    // 应用 Gateway 的结果;返回按键是否被处理(UNHANDLED 为假)。
-    bool apply(fcitx::InputContext *ic, ContextState &state, const PinyinReply &reply);
-    // 调用失败:丢弃本地组合并清空显示。返回后调用方把按键交还应用。
-    void failed(fcitx::InputContext *ic, ContextState &state, const CallResult &result);
-    // 只清本地组合和显示,不发请求。
-    void dropComposition(fcitx::InputContext *ic, ContextState &state);
-    void renderUi(fcitx::InputContext *ic, const ContextState &state);
-
     fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
     fcitx::FactoryFor<ContextState> factory_;

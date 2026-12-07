@@ -1,4 +1,4 @@
-// 拼音输入测试(F1):进程内加载真实构建的插件,假输入框发送按键,假 Gateway(tests/fake-gateway.*)按脚本应答。
+// 拼音输入测试(F1):进程内加载真实构建的插件,假输入框发送按键,假 Gateway(frontends/common/tests/fake-gateway.*)按脚本应答。
 // 改写自 newbe-mono/repos/taijie-ime 提交 c748d01 的 tests/plugin-entry-harness.cpp(原路径同名)。
 // 保留:进程内 fcitx5 实例、假输入框记录提交与转发的做法、先注册默认加载器再加载插件。
 // 改动:

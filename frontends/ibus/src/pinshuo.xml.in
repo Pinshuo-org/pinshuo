@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 拼说:拼音加语音。安装到 ibus 的组件目录(/usr/share/ibus/component/)。 -->
+<component>
+  <name>org.pinshuo.IBus.Pinyin</name>
+  <description>Pinshuo pinyin and voice input</description>
+  <exec>@PINSHUO_ENGINE_EXEC@ --engine pinshuo --ibus</exec>
+  <version>0.1</version>
+  <author>pinshuo</author>
+  <license>MIT</license>
+  <homepage></homepage>
+  <textdomain>pinshuo</textdomain>
+  <engines>
+    <engine>
+      <name>pinshuo</name>
+      <language>zh</language>
+      <license>MIT</license>
+      <author>pinshuo</author>
+      <icon></icon>
+      <layout>default</layout>
+      <longname>Pinshuo</longname>
+      <description>Pinyin and voice input</description>
+      <rank>0</rank>
+    </engine>
+  </engines>
+</component>

@@ -18,7 +18,7 @@
   - `protocol/client/`:前端与 Gateway。
   - `protocol/engine/`:Gateway 与拼音、语音后端。这份契约决定后端能不能替换。
   - `protocol/ingest/`:预留。Gateway 向外发数据的契约,这一期只留说明。
-- `frontends/`:原生前端,`fcitx5/`(已有,拼音和语音是两个插件)、`ibus/`(只有最小引擎试验)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。框架无关的核心(会话、语音状态机)现在在 `frontends/fcitx5/src/`,计划搬到 `frontends/common/`;语音与拼音按能力分开打包(决策 0004,已接受)。
+- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。
 - `gateway/`(计划):Gateway 容器。
 - `backends/`(计划):后端容器。`pinyin/<引擎>/`、`voice/<引擎>/`,每个引擎一个目录,各带自己的 `Containerfile`。
 - `deploy/`(计划):编排文件和示例配置,例如 Gateway 要接哪些后端。

@@ -1,22 +1,56 @@
 # IBus 前端
 
-决策 0004:IBus 以引擎为单位,拼音与语音在同一个引擎进程里。**目前只有一个最小引擎试验**,真正的引擎(接 Gateway、拼音、语音)还没有写。
+IBus 引擎进程 `ibus-engine-pinshuo`(C++,链接 gRPC),经 `protocol/client/client.proto` 与 Gateway 通信。决策 0004。
+独立的 CMake 工程;框架无关的核心在 `../common`(会话、语音状态机、拼音状态机),与 fcitx5 前端共用。全部在 podman 容器里构建和测试。
+
+## 两个引擎,两个组件文件
+
+IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个当前引擎,所以拼音和语音在同一个进程里、共用一个会话。
+一个可执行文件提供两个引擎,用 `--engine` 选,各有自己的组件文件,可以分开安装:
+
+| 引擎 | 组件文件 | 行为 |
+| --- | --- | --- |
+| `pinshuo`(拼说) | `pinshuo.xml`(安装组件 `pinyin`) | 拼音加语音 |
+| `pinshuo-voice`(拼说语音) | `pinshuo-voice.xml`(安装组件 `voice`) | 只有语音;其余按键全部放行(返回 FALSE),不影响正常输入 |
+
+安装组件:`common`(引擎程序和 `libpinshuo_core.so`)、`pinyin`、`voice`。后两个的包依赖 `common`。
+`cmake --install <构建目录> --component common|pinyin|voice`;已在容器里核对三个组件各自装出的文件。
+
+## 语音在 IBus 上不是全局的
+
+这是 IBus 的限制,不是实现的缺口(决策 0004 第 5 条,有运行验证):守护进程只把键发给当前输入上下文的当前引擎,引擎不能注册自己的全局热键。
+所以语音只在拼说或拼说语音是当前引擎时可用,换成别的 IBus 输入法,语音就没有入口。需要全局语音的用户用 fcitx5。
+
+另一个观察,有源码依据:`SetEngine`(给单个输入上下文设引擎)在 `use-global-engine` 开启时被守护进程拒绝(`bus/inputcontext.c` 的 `_ic_set_engine`),
+而全局引擎是默认模式,所以测试用 `SetGlobalEngine`。关掉全局引擎的用户走每个上下文各自的引擎,这条路径没有测试。
+
+## 行为
+
+- 热键:默认右 Shift,`PINSHUO_VOICE_KEY` 覆盖(IBus 的键名,如 `Alt_R`);按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个 `VoiceController`)。
+- 拼音:字母开始组合,空格和数字 1 到 5 选词,其余有虚拟键的键交给 Gateway;候选表只放 Gateway 给的一页。带 Shift、Ctrl、Alt、Super 的键交还应用。拼音组合中语音键交还应用。
+- 会话:一个引擎实例一个会话;失焦、停用时拼音先 `PinyinReset` 再放手,语音停掉事件流并放手,最后一个放手的 `CloseSession`。
+- 地址:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`,缺失或无效时引擎不启动。守护进程启动引擎时把自己的环境传给它,所以要在启动 `ibus-daemon` 的环境里设这个变量。
+- 日志只写方法名、错误码和状态,不写识别文字和拼音。
+
+## 测试
+
+```
+bash frontends/ibus/tests/run-in-container.sh
+```
+
+每个场景起一个临时的 `ibus-daemon`(`dbus-run-session` 提供会话总线)和一个假 Gateway,引擎进程由守护进程按组件文件启动;不碰宿主的桌面会话。`tests/ibus-harness.cpp` 扮演应用:创建输入上下文、设全局引擎、发按键,记录引擎发回的上屏、预编辑和候选表信号,断言它们和 Gateway 收到的请求。
+
+8 个场景:`voice-hold-release`、`voice-pass-through`(对其余按键放行、不碰 Gateway,带"引擎确实在线"的对照)、`voice-tap`、`voice-cancel`、`pinyin-compose`、`pinyin-blocks-voice`、`focus-out`(`PinyinReset` 先于 `CloseSession`)、`shared-session`(先语音后拼音只 `OpenSession` 一次)。
+对引擎做了两次变异检查,都被测试发现:语音引擎也创建拼音状态机;失焦不放手会话。
+
+退出码:全部通过 0,有失败 1(跑完全部场景再返回);容器或构建失败返回对应的非零码。
+
+没有验证的:真实应用里连续输入、与 IBus 切换键和面板的交互、Wayland 下的焦点、关闭全局引擎的模式。
 
 ## `experiment/`:按键分发试验
 
-验证决策 0004 里"IBus 上语音不能全局"这个判断,以及直通引擎不会吞掉正常输入。一个什么都不改的引擎 `pinshuo-voice-exp`(收到的键写日志后返回"未处理",F12 上屏"语音"),在容器里的真实 `ibus-daemon` 下,由一个扮演两个应用的客户端检查它收到了什么。不连 Gateway,没有语音。
+最早的运行试验(决策 0004):一个直通引擎,验证"键只发给当前引擎"和"直通不吞键"。真正的引擎测试已经覆盖这些,试验留作记录。
 
 ```
 bash frontends/ibus/experiment/run-in-container.sh
 ```
-
-容器里临时起 `ibus-daemon`(`dbus-run-session` 提供会话总线),引擎按 `pinshuo-exp.xml` 由守护进程启动;不碰宿主的桌面会话。结果见决策 0004 的"实现与验证结果"。
-
-| 文件 | 作用 |
-| --- | --- |
-| `engine.c` | 直通引擎;`--ibus` 时由守护进程按组件文件启动 |
-| `pinshuo-exp.xml` | IBus 组件描述 |
-| `client.c` | 试验客户端:两个输入上下文,切换全局引擎,检查引擎收到的键和上屏 |
-| `Containerfile`、`run-in-container.sh` | 镜像(fedora:45,`ibus`、`ibus-devel`)和运行脚本 |
-
-退出码:全部检查通过返回 0,有失败返回 1。

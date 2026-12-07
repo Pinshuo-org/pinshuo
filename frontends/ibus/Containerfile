@@ -1,0 +1,20 @@
+# 构建和测试镜像:IBus 前端(frontends/ibus)。宿主只需要 podman;ibus-devel、gRPC、protobuf 都只在镜像里。
+# protobuf 用 protobuf3 这一套,原因同 frontends/fcitx5/Containerfile。
+# ibus-daemon 在容器里临时起,不碰宿主的桌面会话。
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install \
+        ibus \
+        ibus-devel \
+        dbus-daemon \
+        gcc-c++ \
+        cmake \
+        ninja-build \
+        pkgconf-pkg-config \
+        protobuf3-devel \
+        protobuf3-compiler \
+        grpc-devel \
+        grpc-plugins \
+    && dnf clean all
+
+WORKDIR /src

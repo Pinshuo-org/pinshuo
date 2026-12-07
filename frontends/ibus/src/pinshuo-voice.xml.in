@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 拼说语音:只有语音,其余按键全部放行。IBus 上语音只在这个引擎是当前引擎时可用(决策 0004)。 -->
+<component>
+  <name>org.pinshuo.IBus.Voice</name>
+  <description>Pinshuo voice input</description>
+  <exec>@PINSHUO_ENGINE_EXEC@ --engine pinshuo-voice --ibus</exec>
+  <version>0.1</version>
+  <author>pinshuo</author>
+  <license>MIT</license>
+  <homepage></homepage>
+  <textdomain>pinshuo</textdomain>
+  <engines>
+    <engine>
+      <name>pinshuo-voice</name>
+      <language>zh</language>
+      <license>MIT</license>
+      <author>pinshuo</author>
+      <icon></icon>
+      <layout>default</layout>
+      <longname>Pinshuo Voice</longname>
+      <description>Voice input only</description>
+      <rank>0</rank>
+    </engine>
+  </engines>
+</component>

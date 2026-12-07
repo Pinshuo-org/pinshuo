@@ -118,7 +118,7 @@ run_core() {
 failed=0
 for scenario in $CORE_SCENARIOS; do
     echo \"== voice-core-harness \$scenario\"
-    if ! timeout 120 ./voice-core-harness \"\$scenario\"; then
+    if ! timeout 120 ./common/voice-core-harness \"\$scenario\"; then
         echo \"core: scenario \$scenario FAILED\" >&2
         failed=\$((failed + 1))
     fi
