@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pinshuo_backend_fake::{
-    start as start_fake, FakeConfig, FakeServer, Faults, HealthConfig, HealthState as FakeHealth,
-    ListenAddr as FakeListen,
+    start as start_fake, FakeConfig, FakeError, FakeServer, Faults, HealthConfig,
+    HealthState as FakeHealth, ListenAddr as FakeListen,
 };
 use pinshuo_gateway::{
     BackendAddress, BackendHandle, CallError, Capability, CapabilityStatus, ConfigError, Gateway,
@@ -195,12 +195,27 @@ fn slow_fake_config(capabilities: &[EngineCapability], delay: Duration) -> FakeC
 }
 
 /// 在回环 TCP 的指定端口启动假后端。
+///
+/// 端口由 `free_port` 分配后立即释放,再在这里重新绑定。释放与重新绑定之间,同一测试进程里
+/// 的其他测试可能拿到同一个端口,此时绑定返回 `AddrInUse`。这种瞬时冲突在 `WAIT` 上限内重试;
+/// 其他错误、超时都直接失败。重试不改变任何断言,只消除"端口刚好被占用"的竞争。
 async fn start_fake_tcp(port: u16, config: FakeConfig) -> FakeServer {
-    start_fake_bounded(
-        FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port))),
-        config,
-    )
-    .await
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port)));
+        let started = tokio::time::timeout(WAIT, start_fake(listen, config.clone()))
+            .await
+            .unwrap_or_else(|_| panic!("{WAIT:?} 内未能启动假后端"));
+        match started {
+            Ok(server) => return server,
+            Err(FakeError::Io(error))
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("启动假后端: {error:?}"),
+        }
+    }
 }
 
 /// 在回环 TCP 的任意端口启动假后端,返回它的地址(给 Gateway 登记用)。
