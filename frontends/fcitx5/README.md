@@ -20,7 +20,7 @@ frontends/fcitx5/
   (框架无关的核心在 ../common/src:gateway-address、gateway-connection、pinyin-client、gateway-session、voice-controller、pinyin-controller;
    测试用的假 Gateway 和语音核心的测试在 ../common/tests。fcitx5 和 ibus 两个前端共用它们,见 ../common/CMakeLists.txt)
   tests/
-    run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice / core)
+    run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice / core / package / ui-interop)
     plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试(F0)
     pinyin-harness.cpp  进程内 fcitx5 + 假输入框 + 假 Gateway 的 26 个拼音场景(F1)
 ```
@@ -35,6 +35,7 @@ bash frontends/fcitx5/tests/run-in-container.sh voice
 bash frontends/fcitx5/tests/run-in-container.sh load
 bash frontends/fcitx5/tests/run-in-container.sh core
 bash frontends/fcitx5/tests/run-in-container.sh package
+bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo-ui 联调(需要 frontends/ui 的镜像能构建)
 ```
 
 | 目标 | 状态 | 说明 |

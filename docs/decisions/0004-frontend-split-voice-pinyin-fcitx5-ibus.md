@@ -107,10 +107,12 @@ fcitx5 前端现在是一个插件,语音(热键、浮层、上屏)写在拼音�
 **验证。** 假界面辅助进程是真 gRPC 服务端(`frontends/common/tests/fake-helper.*`),所以走的是真实的流、Hello 和 `SceneResult`。语音核心从 11 个场景增加到 23 个(新增 12 个:显示后预编辑收起、`FAILED` 留预编辑、200 毫秒无结果后预编辑接手、流断开后接手、无覆盖层不用、预览模式不收系统界面、版本不同不用、辅助进程缺席、取消、短提示、两个上下文的收起归属、拉起辅助进程)。fcitx5 语音增加 `ui-panel`,IBus 增加 `voice-ui-panel`(引擎进程由真实 `ibus-daemon` 拉起,辅助进程在默认 socket 上)。变异检查:去掉覆盖层判断、去掉收起归属判断、去掉 200 毫秒回退、去掉断流回退、把 `FAILED` 当成功、不校验版本、清预编辑不看是不是自己画的,各自都被对应场景发现;其中最后一项最初没有被发现(场景没有别的输入法的预编辑),补了那个检查,并因此找到上面的缺陷。
 
 **没有做、没有验证的:**
-- 辅助进程原型今天报告 `overlay=false`、`caret_follow=false`,所以本机上实际仍走预编辑。独立面板真正替代预编辑,要等辅助进程在对应桌面上实现覆盖层(0006 的待办)。没有对真实 `pinshuo-ui` 进程做过联调,只对假辅助进程;拉起测试用的是假辅助进程的可执行文件。
+- 辅助进程原型今天报告 `overlay=false`、`caret_follow=false`,所以本机上实际仍走预编辑。独立面板真正替代预编辑,要等辅助进程在对应桌面上实现覆盖层(0006 的待办)。拉起测试(`ui-launch`)用的是假辅助进程的可执行文件。真实 `pinshuo-ui` 进程的联调见下一段。
 - `VoicePanel.level`(音量)没有数据源,没有填。
 - 候选卡片(拼音)没有接入,拼音仍用输入法框架自己的候选窗。`Placement` 和 `Appearance` 没有发。
 - IBus 的引擎进程由 `ibus-daemon` 拉起,继承守护进程的环境;拉起辅助进程需要图形会话变量(`WAYLAND_DISPLAY`、`DISPLAY`),守护进程环境里没有时辅助进程起不来,退回预编辑。
+
+**与真辅助进程联调(2026-12-07)。** `frontends/fcitx5/tests/run-in-container.sh ui-interop`:一个容器里跑真的 `pinshuo-ui`(Rust + Qt,offscreen 软件渲染),另一个容器里跑核心测试的 `ui-real-helper` 场景,两边共享一个宿主目录放 socket(Unix socket 是文件系统对象,跨容器可连)和辅助进程渲染的 PNG。结果:握手(版本 1、能力读到)、五个 Scene(聆听、草稿、识别中、结束、收起)的 SceneResult 状态符合契约(带面板为 SHOWN,收起为 HIDDEN,无失败原因)、每个结果在 0 到 10 毫秒内到达(契约上限 200 毫秒;测试里是硬检查)、完整的控制器流程(预览模式)没有退回警告并正常上屏、辅助进程日志里没有口述内容、也没有 panic。渲染出的快照肉眼检查过:识别中的面板显示"识别中…"和草稿。负向检查:socket 指向不存在的路径时场景全部失败(11 项)。要注意的限制:辅助进程是在应用完 Scene 之后就回 SHOWN,不等画面真的画出来(Qt 线程里应用属性即回复),所以耗时量的是协议往返加属性应用,不是首帧上屏时间;它仍报告 `overlay=false`,所以联调用预览模式,不验证"收起预编辑"这一支(那一支由假辅助进程的场景验证)。
 
 **发行打包。** 按安装组件拆成 RPM,每个前端三个包:`pinshuo-fcitx5-{common,pinyin,voice}`、`pinshuo-ibus-{common,pinyin,voice}`。`common` 装核心库(IBus 还有引擎程序),`pinyin` 和 `voice` 各依赖同版本的 `common`,彼此不依赖,所以可以只装语音、只装拼音、或者都装。共享库依赖由 rpmbuild 按 ELF 算出;`voice` 包把 `pinshuo-ui` 列为建议(Suggests)。fcitx5 的组件原来是 `pinyin`、`voice` 两个(各带一份核心库),现在核心库单独成 `common`,因为两个插件必须共用一份(protobuf 描述符池和会话表在进程里只能有一份)。构建:`cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release`,然后在构建目录里 `cpack`(配置在 `frontends/common/cmake/PinshuoPackaging.cmake`)。
 

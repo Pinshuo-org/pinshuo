@@ -40,7 +40,7 @@
 
 ## 命令
 
-- fcitx5 前端:`frontends/fcitx5/tests/run-in-container.sh load|pinyin|voice|core|package`。`core` 是框架无关的语音核心(含界面辅助进程场景),`package` 构建 RPM 并按组件安装检查。
+- fcitx5 前端:`frontends/fcitx5/tests/run-in-container.sh load|pinyin|voice|core|package|ui-interop`。`core` 是框架无关的语音核心(含界面辅助进程场景),`package` 构建 RPM 并按组件安装检查,`ui-interop` 与真的 `pinshuo-ui` 联调。
 - IBus 前端:`frontends/ibus/tests/run-in-container.sh [engine|package]`。
 - 界面辅助进程:`frontends/ui/tests/run-in-container.sh build|test|shots`。`shots` 把渲染出的 PNG 留在 `frontends/ui/target-shots/`(已忽略)供肉眼检查。
 - 其余组件目前没有统一的构建和测试命令。

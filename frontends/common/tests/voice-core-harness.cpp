@@ -775,6 +775,125 @@ void uiLaunch() {
           "the launched helper answers SHOWN and the preedit is withdrawn (the panel is in the helper)");
 }
 
+// 真辅助进程(pinshuo-ui,Rust + Qt,另一个容器里跑):socket 由 PINSHUO_TEST_UI_SOCKET 给出。
+// 这个场景不在 run-in-container.sh core 的清单里:它需要外面先起好辅助进程,由 ui-interop 目标统一编排。
+// 验证两件事:1) C++ 客户端和 Rust 服务端按契约互通(握手、版本、能力、SceneResult 的状态和 seq);
+// 2) 真实渲染下每个 Scene 的 SceneResult 在契约的 200 毫秒内到达。耗时只打印数字,不打印内容。
+void uiRealHelper() {
+    const char *socket = getenv("PINSHUO_TEST_UI_SOCKET");
+    if (!socket || !*socket) {
+        check(false, "PINSHUO_TEST_UI_SOCKET names the running helper's socket");
+        return;
+    }
+    pinshuo::UiConfig config;
+    config.socketPath = socket;
+    config.frontendId = "test";
+    config.preview = true; // 辅助进程原型报告 overlay=false:只有预览模式才会连它
+    pinshuo::UiClient client(config);
+
+    // --- 1. 直接用 UiClient:每个 Scene 的结果和耗时 ---
+    struct Got {
+        uint64_t seq;
+        pinshuo::ui::v1::DisplayState state;
+        pinshuo::ui::v1::DisplayFailure failure;
+        std::chrono::steady_clock::time_point at;
+    };
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<Got> got;
+    pinshuo::UiHandlers handlers;
+    handlers.sceneResult = [&](uint64_t seq, pinshuo::ui::v1::DisplayState state, pinshuo::ui::v1::DisplayFailure failure) {
+        std::lock_guard<std::mutex> lock(mu);
+        got.push_back({seq, state, failure, std::chrono::steady_clock::now()});
+        cv.notify_all();
+    };
+    const uint64_t sub = client.subscribe(std::move(handlers), [](std::function<void()> fn) { fn(); });
+    client.warmUp();
+    for (int i = 0; i < 200 && !client.usable(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    check(client.usable(), "the real helper accepts the handshake (version 1, capabilities read)");
+    check(!client.canReplaceSystemUi(), "the helper prototype reports overlay=false, so the system UI is not replaced");
+
+    struct Step {
+        const char *what;
+        pb::SpeechPhase phase;
+        const char *draft;
+        pinshuo::ui::v1::VoiceOutcome outcome;
+        const char *finalText;
+        bool hide;
+    };
+    const Step steps[] = {
+        {"listening", pb::SPEECH_PHASE_LISTENING, "", pinshuo::ui::v1::VOICE_OUTCOME_UNSPECIFIED, "", false},
+        {"draft", pb::SPEECH_PHASE_LISTENING, "今天天气怎么样", pinshuo::ui::v1::VOICE_OUTCOME_UNSPECIFIED, "", false},
+        {"recognizing", pb::SPEECH_PHASE_RECOGNIZING, "今天天气怎么样", pinshuo::ui::v1::VOICE_OUTCOME_UNSPECIFIED, "", false},
+        {"ended", pb::SPEECH_PHASE_ENDED, "", pinshuo::ui::v1::VOICE_OUTCOME_FINAL, "今天天气怎么样", false},
+        {"hide", pb::SPEECH_PHASE_ENDED, "", pinshuo::ui::v1::VOICE_OUTCOME_UNSPECIFIED, "", true},
+    };
+    std::string timings;
+    for (const Step &step : steps) {
+        const auto sentAt = std::chrono::steady_clock::now();
+        uint64_t seq = 0;
+        if (step.hide) {
+            client.hide(sub, pinshuo::ui::v1::EXIT_STYLE_LINGER);
+            std::lock_guard<std::mutex> lock(mu);
+            seq = got.empty() ? 0 : got.back().seq + 1; // hide 不返回 seq:下一个就是它
+        } else {
+            pinshuo::ui::v1::Scene scene;
+            pinshuo::ui::v1::VoicePanel *panel = scene.mutable_voice();
+            panel->set_phase(step.phase);
+            panel->set_draft(step.draft);
+            panel->set_outcome(step.outcome);
+            panel->set_final_text(step.finalText);
+            seq = client.show(sub, std::move(scene));
+        }
+        check(seq != 0, (std::string("the real helper takes the scene: ") + step.what).c_str());
+        std::unique_lock<std::mutex> lock(mu);
+        const bool arrived = cv.wait_for(lock, std::chrono::seconds{3}, [&] {
+            for (const Got &g : got) if (g.seq == seq) return true;
+            return false;
+        });
+        check(arrived, (std::string("a SceneResult arrives: ") + step.what).c_str());
+        if (!arrived) continue;
+        for (const Got &g : got) {
+            if (g.seq != seq) continue;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(g.at - sentAt).count();
+            timings += std::string(step.what) + "=" + std::to_string(ms) + "ms ";
+            const pinshuo::ui::v1::DisplayState want = step.hide ? pinshuo::ui::v1::DISPLAY_STATE_HIDDEN : pinshuo::ui::v1::DISPLAY_STATE_SHOWN;
+            check(g.state == want, (std::string("the result state is as contracted: ") + step.what).c_str());
+            check(g.failure == pinshuo::ui::v1::DISPLAY_FAILURE_UNSPECIFIED, (std::string("no failure reason: ") + step.what).c_str());
+            check(ms < pinshuo::kSceneResultTimeout.count(), (std::string("the result is inside the 200 ms deadline: ") + step.what).c_str());
+        }
+        lock.unlock();
+        // 让辅助进程的快照定时器(450 毫秒,在最后一个 Scene 之后)有机会截图:草稿那一步多等一会儿。
+        if (std::string(step.what) == "recognizing") std::this_thread::sleep_for(std::chrono::milliseconds{900});
+    }
+    std::cout << "TIMINGS " << timings << "\n";
+    client.unsubscribe(sub);
+
+    // --- 2. 完整流程(控制器、视图、定时器),预览模式:系统界面照旧,但不得有"辅助进程没显示"的退回 ---
+    {
+        Rig r(&client);
+        pushOpenSession(*r.gw, "ui-real");
+        pushSpeechPressOk(*r.gw);
+        pushSpeechReleaseOk(*r.gw);
+        pushCloseSession(*r.gw);
+        check(r.voice->pressed(), "press starts voice with the real helper");
+        r.host->fireTimers(pinshuo::kVoiceShowDelay);
+        r.gw->pushEvent(evDraft("真辅助进程的草稿"));
+        check(r.host->pumpUntil([&] { return r.host->preedit == "真辅助进程的草稿"; }), "preview mode: the system preedit stays as it is");
+        r.host->pumpUntil([&] { return false; }, 400);
+        check(!anyWarningContains(*r.host, "not shown by helper") && !anyWarningContains(*r.host, "no scene result"),
+              "the real helper answered every scene (no fall-back warning)");
+        check(r.voice->released(), "release is consumed");
+        r.gw->pushEvent(evFinal("真辅助进程的最终文字"));
+        r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+        check(r.host->pumpUntil([&] { return !r.host->commits.empty() && !r.voice->active(); }), "the final text is committed");
+        check(r.host->commits == std::vector<std::string>{"真辅助进程的最终文字"}, "the committed text is the final result");
+        r.host->pumpUntil([&] { return false; }, 300);
+        check(!anyWarningContains(*r.host, "not shown by helper") && !anyWarningContains(*r.host, "no scene result"),
+              "no fall-back warning after the end either");
+    }
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -789,6 +908,7 @@ const Scenario kScenarios[] = {
     {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
     {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
     {"ui-launch", uiLaunch},
+    {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop
 };
 
 } // namespace
