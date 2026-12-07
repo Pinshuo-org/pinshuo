@@ -1,0 +1,227 @@
+// 界面协议 v1:输入法前端(fcitx5、IBus、TSF 代理、macOS)与界面辅助进程之间的契约。
+// 辅助进程用 Qt Quick 绘制候选卡片、语音面板和状态提示(决策 0005、0006)。
+//
+// 谁和谁说话
+// - 辅助进程是服务端,前端是客户端。前端拉起辅助进程,经本机地址(Unix socket 或 Windows 命名管道)
+//   连接,只开一条双向流 UiService.Session。流的生命周期就是辅助进程的存活信号。
+// - 辅助进程不连 Gateway。拼音按键、候选、语音事件仍然是前端与 Gateway 的事(client.proto);
+//   前端把当前要显示的内容整理成 Scene 发给辅助进程。候选页和语音阶段直接复用 client.proto 的类型,
+//   不另造一份。
+// - 辅助进程只显示,不处理按键。按键永远先到前端。鼠标点选和取消是辅助进程发回前端的"请求",
+//   前端决定怎么做(转成 client.proto 的 PinyinSelect、PinyinPage、SpeechCancel)。
+//
+// 设计要点
+// - 状态而不是命令:Scene 是"此刻界面应该是什么样"的完整描述。前端每次变化都发整份 Scene,
+//   辅助进程比较后自己决定动画。没有"显示、隐藏、翻页、上屏"这类命令,丢一条消息不会让界面错位。
+//   Scene.seq 单调递增,辅助进程忽略不大于已处理 seq 的 Scene。
+// - 面板缺席就是隐藏:Scene 里没有 card、voice、notice 就表示该面板不显示。离场方式由 Scene.exit 决定。
+// - 位置与外观分开发:Placement 随光标变化高频更新,Appearance 只在用户设置变化时发。
+//   Appearance 只传覆盖项,缺省由辅助进程读系统(配色、强调色、字体、动画速度)。
+// - 辅助进程必须回话:每个 Scene 都要在 200 毫秒内得到一条 SceneResult。前端只有在收到
+//   state = SHOWN 之后,才可以收起系统自带的候选窗;没收到、收到 FAILED、或者流断了,
+//   前端必须立刻显示系统自带的候选窗。这条规则保证辅助进程崩溃或卡住时用户不会没有候选。
+// - 版本:双方的 Hello 里各带 protocol_version。主版本不同,前端关流并退回系统自带候选窗。
+//
+// 演进规则(protobuf)
+// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
+// - 新增字段一律可选,调用方不得依赖某个新字段一定存在;需要区分"没设置"的标量用 optional。
+// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置。
+// - 不兼容的改动新建 v2 包(pinshuo.ui.v2),不在 v1 里改。
+//
+// 坐标约定
+// - 所有坐标是设备无关像素(逻辑像素),原点在虚拟桌面左上角,y 向下。
+//   各平台前端自己换算:Windows 的 GetTextExt 物理像素要除以缩放,macOS 要翻转 y。
+//
+// 隐私约定
+// - 本文件中的 preedit、run_text、texts、draft、final_text 字段属于输入内容,不得写入日志。
+//   日志只记录数量、状态、序号和错误原因。
+
+syntax = "proto3";
+
+package pinshuo.ui.v1;
+
+import "client/client.proto";
+
+service UiService {
+  // 唯一的会话流。前端先发 FrontendHello,辅助进程回 HelperHello;之后前端发 Scene、Placement、
+  // Appearance,辅助进程回 SceneResult 和用户交互。任一方关闭流,会话结束。
+  rpc Session(stream FrontendMessage) returns (stream HelperMessage);
+}
+
+// ---------------------------------------------------------------------------
+// 前端 -> 辅助进程
+// ---------------------------------------------------------------------------
+
+message FrontendMessage {
+  oneof message {
+    FrontendHello hello = 1;       // 流上的第一条消息
+    Scene scene = 2;               // 界面应有的完整状态
+    Placement placement = 3;       // 光标和屏幕位置
+    Appearance appearance = 4;     // 用户的外观设置(覆盖项)
+  }
+}
+
+message FrontendHello {
+  uint32 protocol_version = 1;  // 界面协议版本,v1 为 1
+  string frontend_id = 2;       // 例如 "fcitx5"、"ibus"、"tsf"、"macos",只用于日志和状态展示
+  Platform platform = 3;
+}
+
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_LINUX_X11 = 1;
+  PLATFORM_LINUX_WAYLAND = 2;
+  PLATFORM_WINDOWS = 3;
+  PLATFORM_MACOS = 4;
+}
+
+// 界面的完整状态。缺席的面板就是隐藏。
+message Scene {
+  uint64 seq = 1;  // 单调递增,从 1 开始。辅助进程忽略不大于已处理 seq 的 Scene
+  CandidateCard card = 2;   // 候选卡片
+  VoicePanel voice = 3;     // 语音面板
+  Notice notice = 4;        // 能力状态提示
+  ExitStyle exit = 5;       // 有面板缺席时,它怎么离场
+}
+
+enum ExitStyle {
+  EXIT_STYLE_UNSPECIFIED = 0;  // 与 LINGER 相同
+  EXIT_STYLE_LINGER = 1;       // 停留片刻再淡出;期间收到新的 card 就取消离场(两个词之间不闪烁)
+  EXIT_STYLE_IMMEDIATE = 2;    // 立刻收起,并清空累计行(失焦、切换输入上下文)
+}
+
+// 候选卡片。
+// - preedit 非空或 page 有候选:输入中。
+// - preedit 为空、page 为空、run_text 非空:两个词之间,卡片收成只剩累计行,按 exit 的停留规则决定去留。
+message CandidateCard {
+  string preedit = 1;                       // 预编辑:尚未上屏的拼音字母
+  uint32 cursor = 2;                        // 预编辑中的光标位置
+  pinshuo.client.v1.CandidatePage page = 3; // 当前页候选。复用 client.proto,含高亮、页码、页大小
+  string run_text = 4;                      // 本轮连续输入已上屏的文字(累计行)。由前端累计,辅助进程只显示
+  // 刚被选中并上屏的候选在页内的下标。设置后辅助进程播放"确认"动画;之后的 Scene 不再带它。
+  optional uint32 picked_in_page = 5;
+}
+
+// 语音面板。
+message VoicePanel {
+  pinshuo.client.v1.SpeechPhase phase = 1;  // 录音中、识别中、结束
+  float level = 2;                          // 音量 0 到 1,录音中有效。来源见决策 0006 的"待办"
+  string draft = 3;                         // 草稿:中间结果
+  VoiceOutcome outcome = 4;                 // phase 为 ENDED 时有效
+  string final_text = 5;                    // outcome 为 FINAL 时,已上屏的最终文字
+}
+
+enum VoiceOutcome {
+  VOICE_OUTCOME_UNSPECIFIED = 0;
+  VOICE_OUTCOME_FINAL = 1;      // 有最终文字,已上屏
+  VOICE_OUTCOME_NO_SPEECH = 2;  // 没听到
+  VOICE_OUTCOME_CANCELLED = 3;  // 用户取消
+  VOICE_OUTCOME_FAILED = 4;     // 识别失败
+}
+
+// 能力状态提示:拼音或语音降级、不可用时给用户看的一行。
+message Notice {
+  pinshuo.client.v1.CapabilityStatus status = 1;
+}
+
+message Rect {
+  float x = 1;
+  float y = 2;
+  float width = 3;
+  float height = 4;
+}
+
+// 位置。Wayland 等拿不到光标的环境 caret_known 为假,辅助进程按 Appearance 的回退位置摆放。
+message Placement {
+  bool caret_known = 1;
+  Rect caret = 2;          // 光标矩形,caret_known 为真时有效
+  string output_name = 3;  // 光标所在屏幕的名字;空表示由辅助进程按光标位置判断
+}
+
+enum PanelPosition {
+  PANEL_POSITION_UNSPECIFIED = 0;
+  PANEL_POSITION_UPPER_MIDDLE = 1;
+  PANEL_POSITION_MIDDLE = 2;
+  PANEL_POSITION_LOWER_MIDDLE = 3;
+}
+
+enum ColorScheme {
+  COLOR_SCHEME_UNSPECIFIED = 0;  // 跟随系统
+  COLOR_SCHEME_LIGHT = 1;
+  COLOR_SCHEME_DARK = 2;
+}
+
+// 外观。只传用户明确设置过的项,没设置的由辅助进程读系统。
+message Appearance {
+  ColorScheme color_scheme = 1;
+  optional string font_family = 2;
+  optional uint32 font_pixel_size = 3;
+  optional bool reduce_motion = 4;           // 减弱动效
+  PanelPosition fallback_position = 5;       // 拿不到光标时的位置,也是语音面板的位置
+  optional uint32 accent_rgb = 6;            // 0xRRGGBB;不设置则读系统强调色
+}
+
+// ---------------------------------------------------------------------------
+// 辅助进程 -> 前端
+// ---------------------------------------------------------------------------
+
+message HelperMessage {
+  oneof message {
+    HelperHello hello = 1;             // 流上的第一条回话
+    SceneResult scene_result = 2;      // 每个 Scene 一条
+    CandidatePicked candidate_picked = 3;
+    PageRequested page_requested = 4;
+    CancelRequested cancel_requested = 5;
+  }
+}
+
+message HelperHello {
+  uint32 protocol_version = 1;
+  string helper_version = 2;
+  HelperFeatures features = 3;
+}
+
+// 辅助进程在这个环境里能做什么。前端据此决定要不要依赖它(例如没有覆盖层能力就别收起系统候选窗)。
+message HelperFeatures {
+  bool overlay = 1;          // 能显示不抢焦点、置顶的覆盖层窗口
+  bool caret_follow = 2;     // 能按 Placement.caret 摆放
+  bool mouse_pick = 3;       // 候选能被鼠标点选(窗口不是点击穿透)
+  bool animation = 4;        // 动画可用(减弱动效时仍为真,只是不播)
+}
+
+message SceneResult {
+  uint64 seq = 1;              // 对应哪个 Scene
+  DisplayState state = 2;
+  DisplayFailure failure = 3;  // state 为 FAILED 时说明原因
+}
+
+enum DisplayState {
+  DISPLAY_STATE_UNSPECIFIED = 0;
+  DISPLAY_STATE_SHOWN = 1;   // 辅助进程已显示(或正在显示)该 Scene 里所有出席的面板。前端可以收起系统候选窗
+  DISPLAY_STATE_HIDDEN = 2;  // 该 Scene 没有任何面板,辅助进程已收起
+  DISPLAY_STATE_FAILED = 3;  // 没能显示。前端必须显示系统自带候选窗
+}
+
+enum DisplayFailure {
+  DISPLAY_FAILURE_UNSPECIFIED = 0;
+  DISPLAY_FAILURE_NO_DISPLAY = 1;           // 没有可用的显示(没有图形会话)
+  DISPLAY_FAILURE_NO_OVERLAY_SUPPORT = 2;   // 这个桌面环境不支持覆盖层窗口
+  DISPLAY_FAILURE_RENDER_ERROR = 3;         // 渲染失败
+  DISPLAY_FAILURE_UNSUPPORTED_SCENE = 4;    // Scene 里有辅助进程不认识的内容
+}
+
+// 用户用鼠标点选了候选。index_in_page 与 CandidatePage 的页内下标一致,snapshot 回传该 Scene
+// 里 CandidatePage.snapshot,前端转成 PinyinSelect 时原样带上以校验。
+message CandidatePicked {
+  uint64 scene_seq = 1;
+  uint32 index_in_page = 2;
+  uint64 snapshot = 3;
+}
+
+// 用户用鼠标点了翻页或滚轮。前端转成 PinyinPage。
+message PageRequested {
+  pinshuo.client.v1.PageDirection direction = 1;
+}
+
+// 用户点了语音面板上的取消。前端转成 SpeechCancel。
+message CancelRequested {}
