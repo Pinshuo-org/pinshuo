@@ -17,6 +17,12 @@
 //! - 数字 6 到 9 和 0:taijie 把它们作为普通按键处理;这里直接 UNHANDLED,不发给引擎。
 //! - 候选规则(置顶、隐藏、降频)和统计不在本期范围,不实现。
 //!
+//! 与语音(G3)的合并上屏:同一会话里拼音和语音互斥,顺序交替。
+//! - 语音段进行中(按住到最终结果确认或取消之前),拼音按键、翻页、选词返回 SPEECH_IN_PROGRESS,
+//!   组合不变、不发给引擎。重置允许(语音开始前组合已为空,重置是空操作)。
+//! - 语音开始时组合必须为空(由语音模块检查,返回 PINYIN_COMPOSING,组合不动)。
+//! - 语音段结束之后拼音恢复正常。
+//!
 //! 失败与状态:
 //! - 后端不可用、超时或断开:返回 CAPABILITY_UNAVAILABLE,会话的组合被丢弃。前端应清空预编辑并交还按键。
 //!   也就是说,拼音返回 CAPABILITY_UNAVAILABLE 之后,Gateway 上这个会话的组合一定为空。
@@ -46,7 +52,8 @@ use pinshuo_proto::engine::{
 use tokio::sync::MutexGuard;
 
 use super::error::Failure;
-use super::session::{Core, Session, SessionState};
+use super::session::{Core, Orphan, Session, SessionState};
+use super::speech;
 
 /// 候选页大小。Gateway 的常量,随每次键请求传给引擎,并在 `CandidatePage.page_size` 里回显。
 pub(crate) const PAGE_SIZE: usize = 5;
@@ -164,6 +171,7 @@ pub(crate) async fn key(
         return Err(Failure::invalid_request("按键的虚拟键码超出 1 到 254"));
     }
     let mut st = live(core, session).await?;
+    reject_during_speech(&st)?;
     let mut result = key_locked(core, session, &mut st, key).await?;
     // 组合丢失的告知随第一次成功的按键结果送达(只送达一次)。
     result.composition_lost = take_notice(&mut st);
@@ -227,6 +235,7 @@ pub(crate) async fn page(
     direction: PageDirection,
 ) -> Result<pb::CandidatePage, Failure> {
     let mut st = live(core, session).await?;
+    reject_during_speech(&st)?;
     if direction == PageDirection::Unspecified {
         return Err(Failure::invalid_request("翻页方向未指定"));
     }
@@ -250,6 +259,7 @@ pub(crate) async fn select(
     snapshot: u64,
 ) -> Result<pb::PinyinResult, Failure> {
     let mut st = live(core, session).await?;
+    reject_during_speech(&st)?;
     let mut result = select_locked(core, session, &mut st, index_in_page, snapshot).await?;
     result.composition_lost = take_notice(&mut st);
     Ok(result)
@@ -301,25 +311,43 @@ pub(crate) async fn release_engine(core: &Core, session_id: &str) -> Result<(), 
     engine_reset(&handle, session_id).await
 }
 
-/// 每个调用后端之前执行的重试 orphans。失败的留到下次。
+/// 每个调用后端之前执行的重试 orphans(拼音重置和语音取消)。按记录的顺序做;遇到第一次失败就停,
+/// 其余的(包括失败的这一条)留到下次。
 pub(crate) async fn retry_orphans(core: &Core) {
-    let mut pending = core.take_orphans();
+    let pending = core.take_orphans();
     if pending.is_empty() {
         return;
     }
-    let Ok(handle) = pinyin_handle(core) else {
-        core.requeue_orphans(pending);
-        return;
-    };
-    let mut done = 0;
-    while done < pending.len() {
-        if engine_reset(&handle, &pending[done]).await.is_err() {
-            break;
+    let mut kept: Vec<Orphan> = Vec::new();
+    let mut stopped = false;
+    for mut orphan in pending {
+        if stopped {
+            kept.push(orphan);
+            continue;
         }
-        done += 1;
+        if orphan.pinyin {
+            let reset = match pinyin_handle(core) {
+                Ok(handle) => engine_reset(&handle, &orphan.id).await.is_ok(),
+                Err(_) => false,
+            };
+            if reset {
+                orphan.pinyin = false;
+            } else {
+                stopped = true;
+            }
+        }
+        if !stopped && orphan.speech {
+            if speech::cancel_on_engine(core, &orphan.id).await.is_ok() {
+                orphan.speech = false;
+            } else {
+                stopped = true;
+            }
+        }
+        if orphan.pinyin || orphan.speech {
+            kept.push(orphan);
+        }
     }
-    pending.drain(..done);
-    core.requeue_orphans(pending);
+    core.requeue_orphans(kept);
 }
 
 // ---------------------------------------------------------------------------
@@ -627,7 +655,7 @@ pub(crate) fn take_notice(st: &mut SessionState) -> bool {
 ///
 /// 取得之后,若拼音当前可用,先经当前连接做一次探测(见 [`confirm_transport`]),再与当前拼音连接比较,
 /// 组合已经不属于当前连接时丢弃它。
-async fn live<'a>(
+pub(crate) async fn live<'a>(
     core: &Core,
     session: &'a Session,
 ) -> Result<MutexGuard<'a, SessionState>, Failure> {
@@ -639,6 +667,8 @@ async fn live<'a>(
         confirm_transport(core).await;
     }
     sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
+    // 拼音调用前补做待取消的语音会话(收尾或释放时取消失败留下的),不等待后端重连。
+    speech::settle(core, &mut st, &session.id).await;
     Ok(st)
 }
 
@@ -659,6 +689,14 @@ async fn confirm_transport(core: &Core) {
 /// 调用方应按传输失败处理(丢弃组合,不记入结果)。
 fn still_linked(core: &Core, link: Link) -> bool {
     core.gateway.link_for(Capability::Pinyin) == Some(link)
+}
+
+/// 语音段进行中时拼音按键、翻页和选词被拒绝:返回 SPEECH_IN_PROGRESS,组合和引擎都不动。
+fn reject_during_speech(st: &SessionState) -> Result<(), Failure> {
+    if st.speech.is_some() {
+        return Err(Failure::speech_in_progress());
+    }
+    Ok(())
 }
 
 fn composition(st: &SessionState) -> Result<&Composition, Failure> {

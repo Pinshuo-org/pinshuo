@@ -24,6 +24,8 @@ pub const DEFAULT_HEALTH_INTERVAL_MS: u64 = 1000;
 pub const DEFAULT_RETRY_INITIAL_MS: u64 = 200;
 /// 重连等待上限的默认值(毫秒)。
 pub const DEFAULT_RETRY_MAX_MS: u64 = 5000;
+/// 松开语音后等待最终结果的上限的默认值(毫秒)。超过即结束本段语音并告知前端(G3)。
+pub const DEFAULT_SPEECH_FINAL_TIMEOUT_MS: u64 = 10_000;
 
 /// 任一时长配置项的上限(毫秒):一小时。
 pub const MAX_DURATION_MS: u64 = 3_600_000;
@@ -47,6 +49,16 @@ pub struct GatewaySection {
     /// 前端监听地址。G1 只登记和校验,不监听;G2 起使用。
     #[serde(deserialize_with = "de_listen_address")]
     pub listen: ListenAddress,
+    /// 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误(G3 起使用)。
+    #[serde(default = "default_speech_final_timeout_ms")]
+    pub speech_final_timeout_ms: u64,
+}
+
+impl GatewaySection {
+    /// 松开后等待最终结果的上限。
+    pub fn speech_final_timeout(&self) -> Duration {
+        Duration::from_millis(self.speech_final_timeout_ms)
+    }
 }
 
 /// 一个 `[[backend]]` 登记项。
@@ -105,6 +117,10 @@ fn default_retry_initial_ms() -> u64 {
 
 fn default_retry_max_ms() -> u64 {
     DEFAULT_RETRY_MAX_MS
+}
+
+fn default_speech_final_timeout_ms() -> u64 {
+    DEFAULT_SPEECH_FINAL_TIMEOUT_MS
 }
 
 impl BackendConfig {
@@ -263,6 +279,11 @@ impl GatewayConfig {
         if self.backend.is_empty() {
             return Err(ConfigError::NoBackends);
         }
+        check_duration(
+            "gateway",
+            "speech_final_timeout_ms",
+            self.gateway.speech_final_timeout_ms,
+        )?;
         let mut seen = HashSet::new();
         for (index, backend) in self.backend.iter().enumerate() {
             let label = format!("backend[{index}]");

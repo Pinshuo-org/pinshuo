@@ -3,8 +3,7 @@
 //! 约定:
 //! - 业务错误放在响应的 error 分支里(`ClientError`),gRPC 状态不用于业务错误。
 //!   未知或已关闭的会话、缺失字段、能力不可用,都是 `ClientError`,不是 gRPC 传输错误。
-//! - 语音 RPC(SpeechPress、SpeechRelease、SpeechCancel)返回 gRPC UNIMPLEMENTED。
-//!   G3 会替换这三个方法,并改 `tests/client_pinyin.rs` 里对应的断言。
+//! - 语音 RPC(SpeechPress、SpeechRelease、SpeechCancel)是 G3 的实现(见 `speech.rs`),业务错误同样放在 error 分支。
 //! - 连接编号由传输层放进请求扩展(`ConnId`),打开会话时记下它。
 
 use std::sync::Arc;
@@ -12,7 +11,8 @@ use std::sync::Arc;
 use pinshuo_proto::client::{
     self as pb, client_service_server::ClientService, close_session_response,
     open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
-    pinyin_select_response, PageDirection,
+    pinyin_select_response, speech_cancel_response, speech_press_response,
+    speech_release_response, PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
 use tonic::{Request, Response, Status};
@@ -21,6 +21,7 @@ use super::error::Failure;
 use super::events::{self, EventStream};
 use super::pinyin;
 use super::session::{self, ConnId, Core, Session};
+use super::speech;
 
 pub(crate) struct ClientServiceImpl {
     core: Arc<Core>,
@@ -202,30 +203,58 @@ impl ClientService for ClientServiceImpl {
         }))
     }
 
-    // -----------------------------------------------------------------------
-    // 语音:G2 不实现。G3 会替换下面三个方法,并把 tests/client_pinyin.rs 里
-    // "语音 RPC 返回 UNIMPLEMENTED" 的断言改成真实行为。
-    // -----------------------------------------------------------------------
-
     async fn speech_press(
         &self,
-        _request: Request<pb::SpeechPressRequest>,
+        request: Request<pb::SpeechPressRequest>,
     ) -> Result<Response<pb::SpeechPressResponse>, Status> {
-        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => speech::press(&self.core, &session).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => speech_press_response::Outcome::Result(()),
+            Err(failure) => speech_press_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::SpeechPressResponse {
+            outcome: Some(outcome),
+        }))
     }
 
     async fn speech_release(
         &self,
-        _request: Request<pb::SpeechReleaseRequest>,
+        request: Request<pb::SpeechReleaseRequest>,
     ) -> Result<Response<pb::SpeechReleaseResponse>, Status> {
-        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => speech::release(&self.core, &session).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => speech_release_response::Outcome::Result(()),
+            Err(failure) => speech_release_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::SpeechReleaseResponse {
+            outcome: Some(outcome),
+        }))
     }
 
     async fn speech_cancel(
         &self,
-        _request: Request<pb::SpeechCancelRequest>,
+        request: Request<pb::SpeechCancelRequest>,
     ) -> Result<Response<pb::SpeechCancelResponse>, Status> {
-        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => speech::cancel(&self.core, &session).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => speech_cancel_response::Outcome::Result(()),
+            Err(failure) => speech_cancel_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::SpeechCancelResponse {
+            outcome: Some(outcome),
+        }))
     }
 
     async fn session_events(

@@ -1,8 +1,7 @@
 //! 前端 gRPC 服务(`pinshuo.client.v1.ClientService`):原生前端与 Gateway 之间的入口。
 //!
-//! 本期(G2)实现:会话的打开、关闭与隔离,拼音按键、翻页、选词、重置,能力查询,
-//! 以及 SessionEvents 的能力状态推送。语音 RPC(SpeechPress、SpeechRelease、SpeechCancel)
-//! 返回 gRPC UNIMPLEMENTED,由 G3 替换;事件流为语音事件预留了位置(见 `session.rs` 的 `events`)。
+//! 实现:会话的打开、关闭与隔离,拼音按键、翻页、选词、重置,能力查询,SessionEvents 的能力状态推送
+//! (G2),以及语音按住说话、草稿、最终结果、取消,与拼音的合并上屏(G3,见 `speech.rs`)。
 //!
 //! 入口:
 //! - [`FrontendListener::bind`]:按配置的监听地址绑定(回环 TCP 或 Unix socket)。
@@ -18,6 +17,7 @@ mod events;
 mod pinyin;
 mod service;
 mod session;
+mod speech;
 mod transport;
 
 pub use error::FrontendError;

@@ -28,6 +28,7 @@ use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
     self as pb, close_session_response, open_session_response, pinyin_key_response,
     pinyin_page_response, pinyin_reset_response, pinyin_select_response, session_event,
+    speech_cancel_response, speech_press_response, speech_release_response,
     ClientErrorCode, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent, Modifiers,
     OpenSessionRequest, PageDirection, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest,
     PinyinResetRequest, PinyinResult, PinyinSelectRequest, SessionEventsRequest,
@@ -56,7 +57,7 @@ use tonic::transport::Server;
 use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
 use tonic::Response;
-use tonic::{Code, Streaming};
+use tonic::Streaming;
 use tower::service_fn;
 
 /// 每个等待的上限。
@@ -1614,8 +1615,10 @@ async fn normal_typing_and_paging_keeps_composition_at_1000ms() {
 // 语音 RPC:G2 不实现
 // ---------------------------------------------------------------------------
 
+/// G3 起语音 RPC 已实现(完整测试见 `client_voice.rs`)。G2 的 UNIMPLEMENTED 桩已经替换:
+/// 这里改为检查真实行为——未知会话和空会话标识返回业务错误(ClientError),不是 gRPC 状态。
 #[tokio::test]
-async fn speech_rpcs_are_unimplemented_until_g3() {
+async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
     let frontend = start_frontend(&[("dead", dead_backend())]).await;
     let mut client = connect(frontend.addr).await;
 
@@ -1626,8 +1629,14 @@ async fn speech_rpcs_are_unimplemented_until_g3() {
         }),
     )
     .await
-    .expect_err("语音 RPC 应返回 gRPC 错误");
-    assert_eq!(press.code(), Code::Unimplemented);
+    .expect("语音 RPC 不再返回 gRPC 错误")
+    .into_inner();
+    match press.outcome.expect("应有 outcome") {
+        speech_press_response::Outcome::Error(error) => {
+            assert_eq!(code(&error), ClientErrorCode::UnknownSession)
+        }
+        speech_press_response::Outcome::Result(()) => panic!("未知会话不应开始语音"),
+    }
     let release = bounded(
         "SpeechRelease",
         client.speech_release(SpeechReleaseRequest {
@@ -1635,8 +1644,14 @@ async fn speech_rpcs_are_unimplemented_until_g3() {
         }),
     )
     .await
-    .expect_err("语音 RPC 应返回 gRPC 错误");
-    assert_eq!(release.code(), Code::Unimplemented);
+    .expect("语音 RPC 不再返回 gRPC 错误")
+    .into_inner();
+    match release.outcome.expect("应有 outcome") {
+        speech_release_response::Outcome::Error(error) => {
+            assert_eq!(code(&error), ClientErrorCode::UnknownSession)
+        }
+        speech_release_response::Outcome::Result(()) => panic!("未知会话不应松开语音"),
+    }
     let cancel = bounded(
         "SpeechCancel",
         client.speech_cancel(SpeechCancelRequest {
@@ -1644,8 +1659,29 @@ async fn speech_rpcs_are_unimplemented_until_g3() {
         }),
     )
     .await
-    .expect_err("语音 RPC 应返回 gRPC 错误");
-    assert_eq!(cancel.code(), Code::Unimplemented);
+    .expect("语音 RPC 不再返回 gRPC 错误")
+    .into_inner();
+    match cancel.outcome.expect("应有 outcome") {
+        speech_cancel_response::Outcome::Error(error) => {
+            assert_eq!(code(&error), ClientErrorCode::UnknownSession)
+        }
+        speech_cancel_response::Outcome::Result(()) => panic!("未知会话的取消不应成功"),
+    }
+    let empty = bounded(
+        "SpeechPress 空会话",
+        client.speech_press(SpeechPressRequest {
+            session_id: String::new(),
+        }),
+    )
+    .await
+    .expect("语音 RPC 不再返回 gRPC 错误")
+    .into_inner();
+    match empty.outcome.expect("应有 outcome") {
+        speech_press_response::Outcome::Error(error) => {
+            assert_eq!(code(&error), ClientErrorCode::InvalidRequest)
+        }
+        speech_press_response::Outcome::Result(()) => panic!("空会话标识不应开始语音"),
+    }
 
     shutdown_frontend(frontend).await;
 }

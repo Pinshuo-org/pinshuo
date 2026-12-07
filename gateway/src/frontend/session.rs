@@ -5,8 +5,10 @@
 //! - 每个会话有自己的拼音组合和事件流,互相隔离。
 //! - 释放的唯一入口是 [`release`]。CloseSession、前端连接断开(经 [`connection_closed`])、服务关闭
 //!   都走它:先把会话移出会话表(之后无法再查到),再在后端 reset 它的拼音组合。
-//! - reset 失败(后端不可用或超时)时,会话 id 记入 `orphans`;之后任一拼音调用前先重试,
-//!   保证后端不会一直持有已经关闭的会话的组合(否则会挡住其他会话,返回 ENGINE_BUSY)。
+//! - reset 或语音取消失败(后端不可用或超时)时,会话 id 记入 `orphans`(标明是拼音、语音或两者);
+//!   之后任一拼音或语音调用前先重试,保证后端不会一直持有已经关闭的会话的组合或语音
+//!   (否则会挡住其他会话,返回 ENGINE_BUSY)。
+//! - 语音(G3):释放时若有进行中的语音段,或有待补做的后端取消,一并取消后端的语音会话。
 //!
 //! 连接与会话:会话记下打开它的前端连接。连接断开即释放它的全部会话(前端断开时释放后端占用)。
 
@@ -22,6 +24,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use super::error::Failure;
 use super::pinyin::{self, Composition};
+use super::speech::{self, Segment};
 
 /// 一个前端连接的编号。由传输层在接受连接时分配,从 1 开始。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,7 +34,7 @@ pub(crate) struct ConnId(pub u64);
 pub(crate) struct Core {
     pub gateway: Arc<Gateway>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
-    orphans: Mutex<Vec<String>>,
+    orphans: Mutex<Vec<Orphan>>,
     next_connection: AtomicU64,
 }
 
@@ -78,17 +81,26 @@ impl Core {
         ids.iter().filter_map(|id| sessions.remove(id)).collect()
     }
 
-    pub fn push_orphan(&self, id: String) {
-        locked(&self.orphans).push(id);
+    pub fn push_orphan(&self, orphan: Orphan) {
+        locked(&self.orphans).push(orphan);
     }
 
-    pub fn take_orphans(&self) -> Vec<String> {
+    pub fn take_orphans(&self) -> Vec<Orphan> {
         std::mem::take(&mut *locked(&self.orphans))
     }
 
-    pub fn requeue_orphans(&self, ids: Vec<String>) {
-        locked(&self.orphans).extend(ids);
+    pub fn requeue_orphans(&self, orphans: Vec<Orphan>) {
+        locked(&self.orphans).extend(orphans);
     }
+}
+
+/// 后端上可能仍残留的会话:释放时拼音重置或语音取消失败。`pinyin` 为真:还要重置拼音组合;
+/// `speech` 为真:还要取消语音会话。两者都做完才移出。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Orphan {
+    pub id: String,
+    pub pinyin: bool,
+    pub speech: bool,
 }
 
 /// 一个前端会话。
@@ -112,9 +124,16 @@ pub(crate) struct SessionState {
     /// 下一次按键、选词的结果(`composition_lost`)送达,送达后清零,所以只告知一次。翻页不带它;
     /// 前端主动重置时也清零。
     pub lost_notice: bool,
-    /// 事件流的发送端。能力状态由事件流直接从 Gateway 订阅;语音事件(G3)经这里送入同一条流。
-    /// 释放时清空,事件流随之结束。
-    pub events: Option<mpsc::Sender<session_event::Event>>,
+    /// 事件流的发送端。能力状态由事件流直接从 Gateway 订阅;语音事件经这里送入同一条流。
+    /// 无界:发送不等待,语音在持有状态锁时也能送出事件。释放或替换流时清空或替换,旧流随之结束。
+    pub events: Option<mpsc::UnboundedSender<session_event::Event>>,
+    /// 进行中的语音段(按住到结束)。None 表示没有语音。见 `speech` 模块。
+    pub speech: Option<Segment>,
+    /// 语音段的计数,每开始一段加一。识别任务据此判断自己是否已过期。
+    pub speech_gen: u64,
+    /// 为真:后端可能仍持有本会话的语音(调用失败、超时、段丢失或最终结果未确认)。
+    /// 下次语音、取消、释放或拼音调用前先取消后端的语音会话。
+    pub speech_needs_cancel: bool,
 }
 
 impl Session {
@@ -128,6 +147,9 @@ impl Session {
                 needs_reset: false,
                 lost_notice: false,
                 events: None,
+                speech: None,
+                speech_gen: 0,
+                speech_needs_cancel: false,
             }),
         })
     }
@@ -142,10 +164,11 @@ pub(crate) fn new_session_id() -> Result<String, Failure> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 释放一个会话:结束事件流,并在后端 reset 它的拼音组合。调用方应已把它移出会话表。
+/// 释放一个会话:结束事件流,结束进行中的语音段,并在后端重置拼音组合、取消语音会话。
+/// 调用方应已把它移出会话表。
 ///
 /// 持有会话的状态锁,所以正在进行的请求会先完成(它们的后端调用都有超时,等待有上限)。
-/// reset 失败时记入 orphans,之后重试。
+/// 后端调用失败时记入 orphans,之后重试。语音识别任务看到 `closed` 后自行退出。
 pub(crate) async fn release(core: &Core, session: &Session) {
     let mut st = session.state.lock().await;
     if st.closed {
@@ -153,10 +176,23 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     }
     st.closed = true;
     st.events = None;
-    let held = st.composition.take().is_some() || st.needs_reset;
+    let pinyin_held = st.composition.take().is_some() || st.needs_reset;
     st.needs_reset = false;
-    if held && pinyin::release_engine(core, &session.id).await.is_err() {
-        core.push_orphan(session.id.clone());
+    let speech_held = st.speech.take().is_some() || st.speech_needs_cancel;
+    let pinyin_failed = pinyin_held && pinyin::release_engine(core, &session.id).await.is_err();
+    // 与收尾(`speech::end_segment`)共用同一个后端步骤;标记仍在,说明取消失败,记入 orphans。
+    let speech_failed = if speech_held {
+        speech::release_on_engine(core, &session.id, &mut st).await;
+        std::mem::take(&mut st.speech_needs_cancel)
+    } else {
+        false
+    };
+    if pinyin_failed || speech_failed {
+        core.push_orphan(Orphan {
+            id: session.id.clone(),
+            pinyin: pinyin_failed,
+            speech: speech_failed,
+        });
     }
 }
 

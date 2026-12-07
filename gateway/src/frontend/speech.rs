@@ -1,0 +1,564 @@
+//! 语音会话(G3):按住说话、草稿、最终结果、无语音、取消,以及与拼音的互斥(合并上屏)。
+//!
+//! 与 `protocol/client/client.proto` 的约定:
+//! - SpeechPress 开始录音(阶段 LISTENING),SpeechRelease 松开并开始识别(RECOGNIZING),SpeechCancel 随时丢弃。
+//!   三者都是一元 RPC,只返回能否接受;草稿、最终结果、无语音、阶段变化和语音错误都经 SessionEvents 推送。
+//! - 同一会话同一时间只有一段语音。开始前拼音组合必须为空,否则返回 PINYIN_COMPOSING,组合保留。
+//! - 语音段进行中,拼音按键、翻页和选词返回 SPEECH_IN_PROGRESS(见 `pinyin::reject_during_speech`)。
+//!   段结束(推出 ENDED)之后拼音恢复。
+//! - 最终结果每段只推一次。
+//! - ENDED 的语义:后端可达时,推出 ENDED 之后引擎已释放(见下面的收尾)。
+//!
+//! 收尾(G3 调优 1):所有结束语音段的路径都经过同一个函数 [`end_segment`]:正常结束、超时、取消、
+//! 无语音、连接变化(能力快照或松开时的探测)、轮询回复为空、前端事件流断开。它先经
+//! [`release_on_engine`] 在引擎上取消本会话的语音(取消成功,或后端明确报告会话不存在,都算已释放),
+//! 然后才推出 speech_error(如有)和 ENDED。CloseSession 的释放(`session::release`)也经同一个
+//! `release_on_engine`。
+//! - 取消失败或超时(后端不可用)时,记为待取消(`speech_needs_cancel`),段照样结束。
+//!   这时 ENDED 可能先于引擎释放;下一次语音、取消、释放或拼音调用前补做。
+//! - 等待后端可达的上限是 [`BACKEND_WAIT`],用来覆盖静默重启时的重连。取消的调用本身受后端的请求超时限制。
+//!
+//! 与 G2 拼音的对应(同一套机制):
+//! - 连接:段开始时记下后端连接(`Link`)。之后每次识别唤醒、每次回复之后、以及能力快照变化
+//!   (事件流的 pump 调用 [`sync_link`])都比较连接。不一致即段丢失,告知 speech_error 并结束。
+//! - 静默重启:松开前经 GetHealth 探测一次(与拼音相同),让已经断开的传输连接先重建,然后比较连接。
+//! - 后端可能仍持有会话(调用超时、传输失败、段丢失、最终结果未确认)时,置 `speech_needs_cancel`,
+//!   下次语音、取消、释放或拼音调用前补做 SpeechCancel;失败的记入 orphans(释放时)。
+//!
+//! 语音段的生命周期(`Segment`):
+//! - `Listening`:SpeechPress 已接受,等待松开。
+//! - `Recognizing`:SpeechRelease 已接受,由识别任务轮询后端(SpeechPoll)直到最终结果、无语音、
+//!   错误或超时(`speech_final_timeout_ms`)。最终结果经 SpeechAck 确认后同样进入收尾。
+//! - 结束(`end_segment`):段被清空,后端收尾,然后推出 speech_error(如有)和 ENDED。之后段的任何后台工作
+//!   都会发现自己过期并退出。
+//!
+//! 设计决定(本期的选择,在 README 里列出):
+//! - 开始语音要求事件流已打开:结果只经 SessionEvents 送达。没有流时返回 INVALID_REQUEST。
+//! - 取消的语义:只要本地段已结束,Cancel 就成功。后端取消失败时记为待做(`speech_needs_cancel`),不让 Cancel 失败。
+//!   这样 Cancel 在任何状态下都幂等,并且不会因后端不可用而报错。
+//! - 事件通道无界(见 `session.rs`),事件从持锁的代码直接送入;不存在阻塞发送。
+//! - 语音段的识别超时从松开时开始计算,超时即 speech_error(CAPABILITY_UNAVAILABLE),然后 ENDED。
+//!
+//! 隐私:识别文字只在内存里传递和推送,不写日志。所有错误说明都是固定文字,不含识别文字。
+
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
+use pinshuo_proto::engine::{
+    self as eng, speech_ack_response, speech_cancel_response, speech_poll_response,
+    speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
+};
+
+use crate::gateway::Link;
+use crate::{BackendHandle, Capability, CallError};
+
+use super::error::Failure;
+use super::pinyin;
+use super::session::{Core, Session, SessionState};
+
+/// 两次轮询之间的等待。假后端的脚本很短,这个间隔不影响测试的速度。
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// 收尾时等待后端可达的上限。静默重启之后连接需要重建;超过这个时间仍不可达,就记为待取消,
+/// 段照样结束(ENDED 可能先于引擎释放,见模块说明)。
+pub(crate) const BACKEND_WAIT: Duration = Duration::from_secs(1);
+
+/// 进行中的语音段。
+#[derive(Debug)]
+pub(crate) struct Segment {
+    /// 段的编号(见 `SessionState::speech_gen`)。
+    pub gen: u64,
+    pub phase: Phase,
+    /// 段所在的后端连接。连接变化即段丢失。
+    pub link: Link,
+    /// 最近一次推送的草稿,只用于去重。
+    pub last_draft: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// 录音中(SpeechPress 已接受)。
+    Listening,
+    /// 识别中(SpeechRelease 已接受)。
+    Recognizing,
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口:每个 RPC 一个函数
+// ---------------------------------------------------------------------------
+
+/// 开始语音(SpeechPress)。
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    // `live` 在返回前补做待取消的语音会话。
+    let mut st = pinyin::live(core, session).await?;
+    if st.speech.is_some() {
+        return Err(Failure::speech_in_progress());
+    }
+    if !has_open_stream(&st) {
+        return Err(Failure::speech_needs_event_stream());
+    }
+    if st.composition.is_some() {
+        // 组合不丢弃:前端自行选词或重置。
+        return Err(Failure::pinyin_composing());
+    }
+    pinyin::retry_orphans(core).await;
+
+    let handle = speech_handle(core)?;
+    let link = handle.link();
+    let mut client = handle.client();
+    let request = eng::SpeechPressRequest {
+        session_id: session.id.clone(),
+    };
+    let reply = match handle.call(client.speech_press(request)).await {
+        Ok(reply) => reply.into_inner(),
+        Err(_) => {
+            // 调用可能已在后端生效,记为待取消。
+            st.speech_needs_cancel = true;
+            return Err(Failure::speech_unavailable());
+        }
+    };
+    if !still_linked(core, link) {
+        st.speech_needs_cancel = true;
+        return Err(Failure::speech_unavailable());
+    }
+    match reply.outcome {
+        Some(speech_press_response::Outcome::Result(())) => {
+            st.speech_gen += 1;
+            let gen = st.speech_gen;
+            st.speech = Some(Segment {
+                gen,
+                phase: Phase::Listening,
+                link,
+                last_draft: None,
+            });
+            if !emit_phase(&st, SpeechPhase::Listening) {
+                end_segment(core, session, &mut st, gen, None).await;
+                return Err(Failure::speech_needs_event_stream());
+            }
+            Ok(())
+        }
+        Some(speech_press_response::Outcome::Error(error)) => {
+            if error.code == ErrorCode::SessionSpeechInProgress as i32 {
+                // 后端仍持有本会话的语音,而 Gateway 没有这一段:记为待取消,下次先清掉。
+                st.speech_needs_cancel = true;
+            }
+            Err(engine_failure(error.code))
+        }
+        None => {
+            st.speech_needs_cancel = true;
+            Err(Failure::internal("后端没有返回结果"))
+        }
+    }
+}
+
+/// 松开语音(SpeechRelease):开始识别,并在后台轮询后端直到结束。
+pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    // `live` 在返回前补做待取消的语音会话。
+    let mut st = pinyin::live(core, session).await?;
+    let (gen, expected) = match &st.speech {
+        Some(seg) if seg.phase == Phase::Listening => (seg.gen, seg.link),
+        _ => return Err(Failure::not_in_speech()),
+    };
+
+    // 先经当前连接探测一次,让静默重启的传输连接在比较之前重建(见 G2 的拼音探测)。
+    probe(core).await;
+    // 探测失败时句柄已把语音标为不可用,连接也已变化:这是段丢失,不是后端不可用。
+    if core.gateway.link_for(Capability::Speech) != Some(expected) {
+        end_segment(core, session, &mut st, gen, None).await;
+        return Err(Failure::speech_lost());
+    }
+    let handle = match speech_handle(core) {
+        Ok(handle) => handle,
+        Err(failure) => {
+            end_segment(core, session, &mut st, gen, None).await;
+            return Err(failure);
+        }
+    };
+    if handle.link() != expected {
+        end_segment(core, session, &mut st, gen, None).await;
+        return Err(Failure::speech_lost());
+    }
+    let link = handle.link();
+    let mut client = handle.client();
+    let request = eng::SpeechReleaseRequest {
+        session_id: session.id.clone(),
+    };
+    let reply = match handle.call(client.speech_release(request)).await {
+        Ok(reply) => reply.into_inner(),
+        Err(_) => {
+            end_segment(core, session, &mut st, gen, None).await;
+            return Err(Failure::speech_unavailable());
+        }
+    };
+    if !still_linked(core, link) {
+        end_segment(core, session, &mut st, gen, None).await;
+        return Err(Failure::speech_lost());
+    }
+    match reply.outcome {
+        Some(speech_release_response::Outcome::Result(())) => {
+            if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
+                seg.phase = Phase::Recognizing;
+            }
+            if !emit_phase(&st, SpeechPhase::Recognizing) {
+                end_segment(core, session, &mut st, gen, None).await;
+                return Err(Failure::speech_needs_event_stream());
+            }
+            tokio::spawn(recognize(core.clone(), session.clone(), gen, link));
+            Ok(())
+        }
+        Some(speech_release_response::Outcome::Error(error)) => {
+            // 收尾仍然取消:引擎若还持有会话,取消会释放它;若已不持有,答复是会话不存在,同样算已释放。
+            end_segment(core, session, &mut st, gen, None).await;
+            Err(engine_failure(error.code))
+        }
+        None => {
+            end_segment(core, session, &mut st, gen, None).await;
+            Err(Failure::internal("后端没有返回结果"))
+        }
+    }
+}
+
+/// 取消语音(SpeechCancel)。幂等:没有进行中的语音且没有待取消的后端会话时直接成功。
+pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    // `live` 在返回前补做待取消的语音会话。
+    let mut st = pinyin::live(core, session).await?;
+    if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
+        end_segment(core, session, &mut st, gen, None).await;
+    }
+    Ok(())
+}
+
+/// 事件流的 pump 在能力快照变化时调用(开流时和每次变化时)。语音段的连接与当前语音连接不一致,
+/// 即段丢失:经收尾结束段,推出 speech_error 和 ENDED(经事件通道,由 pump 加序号)。
+/// 返回是否结束了一段。
+pub(crate) async fn sync_link(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    current: Option<Link>,
+) -> bool {
+    let Some(seg) = st.speech.as_ref() else {
+        return false;
+    };
+    if Some(seg.link) == current {
+        return false;
+    }
+    let gen = seg.gen;
+    end_segment(core, session, st, gen, Some(Failure::speech_lost())).await;
+    true
+}
+
+/// 前端的事件流断开(而不是会话被释放)时由 pump 调用。没有接收方的段无法完成,所以结束它并取消后端的会话。
+/// 若会话已经换上新的事件流,或已释放,什么也不做。
+pub(crate) async fn stream_closed(core: &Core, session: &Session) {
+    let mut st = session.state.lock().await;
+    if st.closed || has_open_stream(&st) {
+        return;
+    }
+    if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
+        end_segment(core, session, &mut st, gen, None).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 识别任务
+// ---------------------------------------------------------------------------
+
+/// 松开后在后台轮询后端,直到段结束。不持有会话的状态锁去等待后端。
+async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link) {
+    let limit = core.gateway.config().gateway.speech_final_timeout();
+    let deadline = Instant::now() + limit;
+    loop {
+        if !is_active(&session, gen).await {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let mut st = session.state.lock().await;
+            end_segment(&core, &session, &mut st, gen, Some(Failure::speech_timeout())).await;
+            return;
+        }
+        let handle = match speech_handle(&core) {
+            Ok(handle) => handle,
+            Err(failure) => {
+                let mut st = session.state.lock().await;
+                end_segment(&core, &session, &mut st, gen, Some(failure)).await;
+                return;
+            }
+        };
+        if handle.link() != link {
+            let mut st = session.state.lock().await;
+            end_segment(&core, &session, &mut st, gen, Some(Failure::speech_lost())).await;
+            return;
+        }
+
+        let mut client = handle.client();
+        let request = eng::SpeechPollRequest {
+            session_id: session.id.clone(),
+        };
+        let reply = handle.call(client.speech_poll(request)).await;
+
+        let mut st = session.state.lock().await;
+        if !is_current(&st, gen) {
+            return;
+        }
+        let reply = match reply {
+            Ok(reply) => reply.into_inner(),
+            Err(_) => {
+                end_segment(&core, &session, &mut st, gen, Some(Failure::speech_unavailable())).await;
+                return;
+            }
+        };
+        // 回复必须来自段所在的连接;否则不能确定它属于这一段。
+        if !still_linked(&core, link) {
+            end_segment(&core, &session, &mut st, gen, Some(Failure::speech_lost())).await;
+            return;
+        }
+        let result = match reply.outcome {
+            Some(speech_poll_response::Outcome::Result(result)) => result,
+            Some(speech_poll_response::Outcome::Error(error)) => {
+                end_segment(&core, &session, &mut st, gen, Some(engine_failure(error.code))).await;
+                return;
+            }
+            None => {
+                end_segment(&core, &session, &mut st, gen, Some(Failure::internal("后端没有返回结果"))).await;
+                return;
+            }
+        };
+        match result.state {
+            Some(speech_poll_result::State::Pending(_)) => {}
+            Some(speech_poll_result::State::Draft(draft)) => {
+                let fresh = match st.speech.as_mut().filter(|seg| seg.gen == gen) {
+                    Some(seg) if seg.last_draft.as_deref() != Some(draft.text.as_str()) => {
+                        seg.last_draft = Some(draft.text.clone());
+                        true
+                    }
+                    _ => false,
+                };
+                if fresh && !send_event(&st, session_event::Event::Draft(pb::SpeechDraft { text: draft.text })) {
+                    end_segment(&core, &session, &mut st, gen, None).await;
+                    return;
+                }
+            }
+            Some(speech_poll_result::State::FinalResult(fin)) => {
+                if !send_event(
+                    &st,
+                    session_event::Event::FinalResult(pb::SpeechFinal { text: fin.text }),
+                ) {
+                    end_segment(&core, &session, &mut st, gen, None).await;
+                    return;
+                }
+                drop(st);
+                // 最终结果已送出:确认后端,然后经收尾结束段。
+                ack(&core, &session, gen).await;
+                return;
+            }
+            Some(speech_poll_result::State::NoSpeech(_)) => {
+                // 先推 no_speech,再经收尾结束段(收尾会取消;后端已结束会话时答复为会话不存在,同样算已释放)。
+                send_event(&st, session_event::Event::NoSpeech(pb::SpeechNoSpeech {}));
+                end_segment(&core, &session, &mut st, gen, None).await;
+                return;
+            }
+            None => {
+                end_segment(&core, &session, &mut st, gen, Some(Failure::internal("后端没有返回结果"))).await;
+                return;
+            }
+        }
+        drop(st);
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// 最终结果送出之后:确认后端,然后经收尾结束段。确认失败时段照样结束(最终结果已经送达),
+/// 收尾的取消会再处理后端;取消也失败则记为待取消。
+async fn ack(core: &Core, session: &Session, gen: u64) {
+    let _ = ack_on_engine(core, &session.id).await;
+    let mut st = session.state.lock().await;
+    end_segment(core, session, &mut st, gen, None).await;
+}
+
+async fn ack_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
+    let handle = speech_handle(core)?;
+    let mut client = handle.client();
+    let request = eng::SpeechAckRequest {
+        session_id: session_id.to_string(),
+    };
+    let reply = handle
+        .call(client.speech_ack(request))
+        .await
+        .map_err(call_failure)?
+        .into_inner();
+    match reply.outcome {
+        Some(speech_ack_response::Outcome::Result(())) => Ok(()),
+        // 后端已经没有这个会话:引擎已释放,等同于确认成功。
+        Some(speech_ack_response::Outcome::Error(error))
+            if error.code == ErrorCode::UnknownSession as i32 =>
+        {
+            Ok(())
+        }
+        Some(speech_ack_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
+        None => Err(Failure::internal("后端没有返回结果")),
+    }
+}
+
+/// 向后端发出 SpeechCancel。后端没有这个会话(UNKNOWN_SESSION)视为已经取消。
+pub(crate) async fn cancel_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
+    let handle = speech_handle(core)?;
+    cancel_with(handle, session_id).await
+}
+
+async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), Failure> {
+    let mut client = handle.client();
+    let request = eng::SpeechCancelRequest {
+        session_id: session_id.to_string(),
+    };
+    let reply = handle
+        .call(client.speech_cancel(request))
+        .await
+        .map_err(call_failure)?
+        .into_inner();
+    match reply.outcome {
+        Some(speech_cancel_response::Outcome::Result(())) => Ok(()),
+        Some(speech_cancel_response::Outcome::Error(error))
+            if error.code == ErrorCode::UnknownSession as i32 =>
+        {
+            Ok(())
+        }
+        Some(speech_cancel_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
+        None => Err(Failure::internal("后端没有返回结果")),
+    }
+}
+
+/// 补做待取消的后端会话(不等待后端重连)。成功则清除待取消标记;失败则保留,下次再做。
+/// 语音、取消、释放和拼音调用在使用会话之前都调用它(拼音经 `pinyin::live`)。
+pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str) {
+    if !st.speech_needs_cancel {
+        return;
+    }
+    if cancel_on_engine(core, session_id).await.is_ok() {
+        st.speech_needs_cancel = false;
+    }
+}
+
+/// 释放会话在引擎上的语音:收尾(`end_segment`)和 CloseSession 共用的后端步骤。
+///
+/// 先把会话标为待取消,然后等后端可达(最多 [`BACKEND_WAIT`]),再取消。取消成功,或后端明确报告
+/// 会话不存在,都清除待取消标记;否则标记保留,下次调用前补做。调用方在推出 ENDED 之前调用它。
+pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut SessionState) {
+    st.speech_needs_cancel = true;
+    let Ok(handle) = handle_within(core, BACKEND_WAIT).await else {
+        return;
+    };
+    if cancel_with(handle, session_id).await.is_ok() {
+        st.speech_needs_cancel = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 辅助
+// ---------------------------------------------------------------------------
+
+/// 结束当前段。这是所有结束语音段路径的唯一入口:
+/// 1. 清空段(之后段的后台工作发现自己过期并退出);
+/// 2. 经 [`release_on_engine`] 在引擎上取消本会话的语音;
+/// 3. 推出 speech_error(给出 `failure` 时)和 ENDED。
+///
+/// 因此,后端可达时,客户端收到 ENDED 时引擎已经释放。段已经不是 `gen` 时什么也不做。
+async fn end_segment(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    gen: u64,
+    failure: Option<Failure>,
+) {
+    if !is_current(st, gen) {
+        return;
+    }
+    st.speech = None;
+    release_on_engine(core, &session.id, st).await;
+    end(st, failure);
+}
+
+/// 推出 speech_error(如有)和 ENDED。只能在 [`end_segment`] 的后端收尾之后调用。
+fn end(st: &mut SessionState, failure: Option<Failure>) {
+    if let Some(failure) = failure {
+        send_event(st, session_event::Event::SpeechError(failure.to_proto()));
+    }
+    emit_phase(st, SpeechPhase::Ended);
+}
+
+fn is_current(st: &SessionState, gen: u64) -> bool {
+    !st.closed && matches!(&st.speech, Some(seg) if seg.gen == gen)
+}
+
+async fn is_active(session: &Session, gen: u64) -> bool {
+    let st = session.state.lock().await;
+    is_current(&st, gen)
+}
+
+fn has_open_stream(st: &SessionState) -> bool {
+    matches!(&st.events, Some(tx) if !tx.is_closed())
+}
+
+fn send_event(st: &SessionState, event: session_event::Event) -> bool {
+    match &st.events {
+        Some(tx) => tx.send(event).is_ok(),
+        None => false,
+    }
+}
+
+fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
+    send_event(st, session_event::Event::SpeechPhase(phase as i32))
+}
+
+fn speech_handle(core: &Core) -> Result<BackendHandle, Failure> {
+    core.gateway
+        .backend_for(Capability::Speech)
+        .map_err(|_| Failure::speech_unavailable())
+}
+
+/// 等待语音后端可达,最多 `limit`。不可达时返回最近一次的失败。
+async fn handle_within(core: &Core, limit: Duration) -> Result<BackendHandle, Failure> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match speech_handle(core) {
+            Ok(handle) => return Ok(handle),
+            Err(failure) if Instant::now() >= deadline => return Err(failure),
+            Err(_) => tokio::time::sleep(POLL_INTERVAL).await,
+        }
+    }
+}
+
+fn still_linked(core: &Core, link: Link) -> bool {
+    core.gateway.link_for(Capability::Speech) == Some(link)
+}
+
+/// 经语音后端做一次健康探测。结果不用;它的作用是让传输连接在比较连接之前完成重建。
+async fn probe(core: &Core) {
+    let Ok(handle) = speech_handle(core) else {
+        return;
+    };
+    let mut client = handle.client();
+    let _ = handle
+        .call(client.get_health(eng::GetHealthRequest {}))
+        .await;
+}
+
+fn call_failure(_: CallError) -> Failure {
+    Failure::speech_unavailable()
+}
+
+/// 引擎的业务错误 → 客户端错误。引擎的说明文字不转发。
+fn engine_failure(code: i32) -> Failure {
+    match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
+        ErrorCode::EngineUnavailable => Failure::speech_unavailable(),
+        ErrorCode::EngineHeldByPinyin | ErrorCode::EngineHeldBySpeech => Failure::engine_busy(),
+        ErrorCode::SessionSpeechInProgress => Failure::speech_in_progress(),
+        ErrorCode::UnknownSession => Failure::speech_lost(),
+        ErrorCode::InvalidRequest | ErrorCode::InvalidKey => {
+            Failure::invalid_request("后端拒绝了请求参数")
+        }
+        _ => Failure::internal("后端返回了无法解释的语音结果"),
+    }
+}

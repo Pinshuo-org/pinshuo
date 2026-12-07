@@ -10,8 +10,11 @@
 //!   的事件),所以流里只推一个 `speech_error`(UNKNOWN_SESSION),然后结束。这是 master 接受的约定,
 //!   协议暂无通用错误分支;这里不用 gRPC 状态表示它。
 //!
-//! G3 扩展位置:会话的事件通道(`SessionState.events`)传来的 `session_event::Event` 原样加上 seq 推出。
-//! 语音阶段、草稿、最终结果、无语音和语音错误由 G3 经这条通道送入,不需要改这里的状态推送。
+//! 语音(G3):语音阶段、草稿、最终结果、无语音和语音错误经会话的事件通道(`SessionState.events`)送入,
+//! 由这里原样加上 seq 推出。语音段的连接丢失同样由这里检查:每次能力快照变化时调用
+//! [`speech::sync_link`],段丢失时它经收尾结束段,把 speech_error 和 ENDED 送入通道,随后按序推出。
+//! 客户端断开事件流(不是释放会话)时,[`speech::stream_closed`] 结束进行中的段并取消后端会话
+//! (没有接收方的段无法完成)。拼音组合丢失的通知(`pinyin_composition_lost`)仍由这里直接推出,与 G2 相同。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,22 +24,21 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-use crate::{Capability, Gateway, Snapshot};
+use crate::{Capability, Snapshot};
 
 use super::error::Failure;
 use super::pinyin::{sync_link, take_notice};
 use super::session::{Core, Session};
+use super::speech;
 
 /// 事件流的输出缓冲。
 const OUT_QUEUE: usize = 32;
-/// 会话的事件通道缓冲(G3 的语音事件用)。
-pub(crate) const EVENT_QUEUE: usize = 64;
 
 pub(crate) type EventStream = ReceiverStream<Result<SessionEvent, Status>>;
 
 /// 为会话开一条事件流。调用方已确认会话存在且未释放。
-pub(crate) async fn attach(core: &Core, session: &Arc<Session>) -> Result<EventStream, Failure> {
-    let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
+pub(crate) async fn attach(core: &Arc<Core>, session: &Arc<Session>) -> Result<EventStream, Failure> {
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
     {
         let mut st = session.state.lock().await;
         if st.closed {
@@ -47,7 +49,7 @@ pub(crate) async fn attach(core: &Core, session: &Arc<Session>) -> Result<EventS
     }
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
     tokio::spawn(pump(
-        core.gateway.clone(),
+        core.clone(),
         session.clone(),
         core.gateway.subscribe(),
         event_rx,
@@ -73,55 +75,75 @@ pub(crate) fn rejected(failure: Failure) -> EventStream {
 /// 每次状态快照变化(以及开流时)都会检查拼音组合是否已经不属于当前连接:若是,丢弃它并推送
 /// `pinyin_composition_lost`。快照的变化可能被 watch 合并,所以这里比较的是组合记下的连接,
 /// 而不是依赖看到了哪一次中间状态。
+///
+/// 客户端离开(它的接收端已丢弃)时,语音段随之结束(见 [`speech::stream_closed`])。
+/// 会话释放或事件流被新流替换时不做这件事:前者已经释放了语音,后者的新流接管段。
 async fn pump(
-    gateway: Arc<Gateway>,
+    core: Arc<Core>,
     session: Arc<Session>,
-    mut watch: watch::Receiver<Snapshot>,
-    mut events: mpsc::Receiver<session_event::Event>,
+    watch: watch::Receiver<Snapshot>,
+    events: mpsc::UnboundedReceiver<session_event::Event>,
     out: mpsc::Sender<Result<SessionEvent, Status>>,
 ) {
+    let client_left = run(&core, &session, watch, events, &out).await;
+    if client_left {
+        speech::stream_closed(&core, &session).await;
+    }
+}
+
+/// 流的主循环。返回 true 表示客户端已经离开。`events` 在返回时丢弃,之后会话的 `events` 不再是开着的。
+async fn run(
+    core: &Core,
+    session: &Session,
+    mut watch: watch::Receiver<Snapshot>,
+    mut events: mpsc::UnboundedReceiver<session_event::Event>,
+    out: &mpsc::Sender<Result<SessionEvent, Status>>,
+) -> bool {
     let mut seq: u64 = 0;
     // 上一次推送的每种能力的状态。初始为空,所以开流时全部能力都会推送一次。
     let mut sent: BTreeMap<i32, CapabilityStatus> = BTreeMap::new();
 
     let snapshot = watch.borrow_and_update().clone();
-    if !send_changed_statuses(&snapshot, &mut sent, &mut seq, &out).await {
-        return;
+    if !send_changed_statuses(&snapshot, &mut sent, &mut seq, out).await {
+        return true;
     }
-    if !send_lost_notice(&gateway, &session, &mut seq, &out).await {
-        return;
+    if !send_lost_notice(core, session, &mut seq, out).await {
+        return true;
     }
     loop {
         tokio::select! {
             changed = watch.changed() => {
                 // 发送端已丢弃:Gateway 已经不存在,流结束。
                 if changed.is_err() {
-                    return;
+                    return false;
                 }
                 let snapshot = watch.borrow_and_update().clone();
-                if !send_changed_statuses(&snapshot, &mut sent, &mut seq, &out).await {
-                    return;
+                if !send_changed_statuses(&snapshot, &mut sent, &mut seq, out).await {
+                    return true;
                 }
-                if !send_lost_notice(&gateway, &session, &mut seq, &out).await {
-                    return;
+                if !send_lost_notice(core, session, &mut seq, out).await {
+                    return true;
                 }
             }
             event = events.recv() => {
-                // 会话释放时发送端被丢弃,流结束。
-                let Some(event) = event else { return };
+                // 会话释放时发送端被丢弃,或被新流替换:流结束,不是客户端离开。
+                let Some(event) = event else { return false };
                 seq += 1;
                 if out.send(Ok(SessionEvent { seq, event: Some(event) })).await.is_err() {
-                    return;
+                    return true;
                 }
             }
+            // 客户端断开了这条流(接收端已丢弃)。
+            _ = out.closed() => return true,
         }
     }
 }
 
-/// 检查拼音组合是否已丢失(与当前连接不一致),若有待告知的丢失则推送 `pinyin_composition_lost`。
+/// 检查拼音组合和语音段是否已丢失(与当前连接不一致)。语音段丢失经收尾结束,其 speech_error 和 ENDED
+/// 经事件通道送出(由 pump 的事件分支加序号);拼音组合的待告知丢失则直接推送 `pinyin_composition_lost`。
 /// 返回 false 表示客户端已经离开。会话已释放时什么也不做。
 async fn send_lost_notice(
-    gateway: &Gateway,
+    core: &Core,
     session: &Session,
     seq: &mut u64,
     out: &mpsc::Sender<Result<SessionEvent, Status>>,
@@ -131,7 +153,8 @@ async fn send_lost_notice(
         if st.closed {
             return true;
         }
-        sync_link(&mut st, gateway.link_for(Capability::Pinyin));
+        sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
+        speech::sync_link(core, session, &mut st, core.gateway.link_for(Capability::Speech)).await;
         take_notice(&mut st)
     };
     if !notice {

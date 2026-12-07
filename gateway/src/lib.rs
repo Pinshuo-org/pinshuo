@@ -24,7 +24,7 @@ mod status;
 pub use config::{
     BackendAddress, BackendConfig, ConfigError, GatewayConfig, GatewaySection, ListenAddress,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS,
-    DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS,
+    DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS, DEFAULT_SPEECH_FINAL_TIMEOUT_MS,
 };
 pub use error::{CallError, GatewayError};
 pub use frontend::{FrontendError, FrontendListener, FrontendServer};
