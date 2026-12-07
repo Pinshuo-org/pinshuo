@@ -6,11 +6,14 @@
 //! 断言都写了具体取值,任何偏离都会失败。
 
 use std::future::Future;
-use std::net::{SocketAddr, TcpListener as StdListener};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod common;
+use common::reserve_port;
 
 use pinshuo_backend_fake::{
     start as start_fake, FakeConfig, FakeError, FakeServer, Faults, HealthConfig,
@@ -96,12 +99,6 @@ async fn start_gateway_timed(backends: &[(&str, String)], timing: Timing) -> Gat
         .await
         .unwrap_or_else(|_| panic!("{WAIT:?} 内 Gateway 未完成启动"))
         .expect("Gateway 应能启动")
-}
-
-/// 分配一个当前没有人监听的回环端口。
-fn free_port() -> u16 {
-    let listener = StdListener::bind("127.0.0.1:0").expect("分配端口");
-    listener.local_addr().expect("端口地址").port()
 }
 
 fn tcp_addr(port: u16) -> String {
@@ -196,9 +193,9 @@ fn slow_fake_config(capabilities: &[EngineCapability], delay: Duration) -> FakeC
 
 /// 在回环 TCP 的指定端口启动假后端。
 ///
-/// 端口由 `free_port` 分配后立即释放,再在这里重新绑定。释放与重新绑定之间,同一测试进程里
-/// 的其他测试可能拿到同一个端口,此时绑定返回 `AddrInUse`。这种瞬时冲突在 `WAIT` 上限内重试;
-/// 其他错误、超时都直接失败。重试不改变任何断言,只消除"端口刚好被占用"的竞争。
+/// 只用于同端口重启:上一个假后端释放端口后,在这里重新绑定同一端口。释放与重新绑定之间,同一测试进程里
+/// 的其他连接或服务可能恰好占用该端口,此时绑定返回 `AddrInUse`。这种瞬时冲突在 `WAIT` 上限内重试,
+/// 只重试这一种错误;其他错误、超时都直接失败。首次启动不走这里:端口由系统分配(见 `start_fake_any_port`)。
 async fn start_fake_tcp(port: u16, config: FakeConfig) -> FakeServer {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -216,6 +213,19 @@ async fn start_fake_tcp(port: u16, config: FakeConfig) -> FakeServer {
             Err(error) => panic!("启动假后端: {error:?}"),
         }
     }
+}
+
+/// 在回环 TCP 的任意端口启动假后端,返回服务和它的端口。端口由系统分配,不先取后绑。
+async fn start_fake_any_port(config: FakeConfig) -> (FakeServer, u16) {
+    let server = start_fake_bounded(
+        FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))),
+        config,
+    )
+    .await;
+    let FakeListen::Tcp(addr) = server.addr().clone() else {
+        panic!("回环 TCP 监听应返回 tcp 地址");
+    };
+    (server, addr.port())
 }
 
 /// 在回环 TCP 的任意端口启动假后端,返回它的地址(给 Gateway 登记用)。
@@ -456,11 +466,39 @@ impl RunningStub {
     }
 }
 
-/// 在回环 TCP 的指定端口启动桩。端口必须是空闲的。
-async fn serve_stub_on(port: u16, stub: StubEngine) -> RunningStub {
-    let listener = TcpListener::bind(("127.0.0.1", port))
+/// 在回环 TCP 的任意端口启动桩,返回运行句柄和端口。监听器直接交给服务,端口不会被释放再绑定。
+async fn serve_stub_any(stub: StubEngine) -> (RunningStub, u16) {
+    let listener = tokio::time::timeout(WAIT, TcpListener::bind("127.0.0.1:0"))
         .await
+        .unwrap_or_else(|_| panic!("{WAIT:?} 内未能绑定桩端口"))
         .expect("绑定桩端口");
+    let port = listener.local_addr().expect("桩端口地址").port();
+    (spawn_stub(listener, stub), port)
+}
+
+/// 在回环 TCP 的指定端口启动桩(同端口重启)。上一个桩释放端口到这里重新绑定之间,同一进程的其他连接
+/// 可能恰好占用该端口(AddrInUse):只在 `WAIT` 上限内重试这一种错误;其他错误与超时直接失败。
+async fn serve_stub_on(port: u16, stub: StubEngine) -> RunningStub {
+    let deadline = Instant::now() + WAIT;
+    let listener = loop {
+        let bound = tokio::time::timeout(WAIT, TcpListener::bind(("127.0.0.1", port)))
+            .await
+            .unwrap_or_else(|_| panic!("{WAIT:?} 内未能绑定桩端口"));
+        match bound {
+            Ok(listener) => break listener,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("绑定桩端口:{error}"),
+        }
+    };
+    spawn_stub(listener, stub)
+}
+
+/// 把已绑定的监听器交给桩服务,返回运行句柄。
+fn spawn_stub(listener: TcpListener, stub: StubEngine) -> RunningStub {
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let incoming = TcpListenerStream::new(listener);
@@ -872,12 +910,8 @@ async fn startup_with_a_slow_backend_times_out_and_still_starts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slow_backend_after_restart_times_out_mid_session() {
-    let port = free_port();
-    let fast = start_fake_tcp(
-        port,
-        fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready),
-    )
-    .await;
+    let (fast, port) =
+        start_fake_any_port(fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)).await;
     let gateway = start_gateway(&[("doubao", tcp_addr(port))]).await;
     wait_for(&gateway, "首次可用", |s| {
         status_of(s, Capability::Pinyin).state == ServiceState::Available
@@ -1003,14 +1037,10 @@ async fn failure_after_n_calls_marks_unavailable_and_stays_up() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_marks_unavailable_and_recovers_when_backend_returns() {
-    let port = free_port();
-    let first = start_fake_tcp(
-        port,
-        fake_config(
-            &[EngineCapability::Pinyin, EngineCapability::Speech],
-            FakeHealth::Ready,
-        ),
-    )
+    let (first, port) = start_fake_any_port(fake_config(
+        &[EngineCapability::Pinyin, EngineCapability::Speech],
+        FakeHealth::Ready,
+    ))
     .await;
     let gateway = start_gateway(&[("doubao", tcp_addr(port))]).await;
     wait_for(&gateway, "首次可用", |s| {
@@ -1071,8 +1101,9 @@ async fn disconnect_marks_unavailable_and_recovers_when_backend_returns() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backend_absent_at_startup_still_starts_and_recovers() {
-    let port = free_port();
-    // 启动时没有任何人监听该端口。
+    // 启动时没有任何人监听该端口:端口只预留(绑定、不监听),连接被拒绝。
+    let reserved = reserve_port();
+    let port = reserved.port();
     let gateway = start_gateway(&[("late", tcp_addr(port))]).await;
 
     let snapshot = gateway.snapshot();
@@ -1085,6 +1116,7 @@ async fn backend_absent_at_startup_still_starts_and_recovers() {
     assert!(!snapshot.backend("late").expect("有 late").connected);
 
     // 后端上线后自动恢复。
+    let port = reserved.release();
     let fake = start_fake_tcp(
         port,
         fake_config(
@@ -1107,8 +1139,9 @@ async fn backend_absent_at_startup_still_starts_and_recovers() {
 async fn conflict_appearing_at_runtime_blocks_both_backends() {
     let (_alpha, alpha) =
         start_fake_any(fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)).await;
-    let beta_port = free_port();
-    // 启动时 beta 不在线,所以没有冲突,alpha 正常路由。
+    // 启动时 beta 不在线(端口只预留、不监听),所以没有冲突,alpha 正常路由。
+    let beta_reserved = reserve_port();
+    let beta_port = beta_reserved.port();
     let gateway = start_gateway(&[("alpha", alpha), ("beta", tcp_addr(beta_port))]).await;
     assert_eq!(
         status_of(&gateway.snapshot(), Capability::Pinyin)
@@ -1118,6 +1151,7 @@ async fn conflict_appearing_at_runtime_blocks_both_backends() {
     );
 
     // beta 上线后也声明拼音:两者都不路由,不静默选一个。
+    let beta_port = beta_reserved.release();
     let beta = start_fake_tcp(
         beta_port,
         fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready),
@@ -1235,12 +1269,8 @@ async fn runtime_health_changes_move_the_capability_state_with_reasons() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transport_error_on_a_call_marks_unreachable_at_once() {
-    let port = free_port();
-    let fake = start_fake_tcp(
-        port,
-        fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready),
-    )
-    .await;
+    let (fake, port) =
+        start_fake_any_port(fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)).await;
     // 周期检查间隔放到 60 秒:状态变化只能来自句柄调用本身,不是周期检查先发现的。
     let gateway = start_gateway_timed(
         &[("doubao", tcp_addr(port))],
@@ -1278,14 +1308,10 @@ async fn transport_error_on_a_call_marks_unreachable_at_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stale_handle_failure_does_not_touch_the_reconnected_backend() {
-    let port = free_port();
-    let first = start_fake_tcp(
-        port,
-        fake_config(
-            &[EngineCapability::Pinyin, EngineCapability::Speech],
-            FakeHealth::Ready,
-        ),
-    )
+    let (first, port) = start_fake_any_port(fake_config(
+        &[EngineCapability::Pinyin, EngineCapability::Speech],
+        FakeHealth::Ready,
+    ))
     .await;
     // 重连等待设为 1 秒:在旧句柄制造失败之后,如果错误地标记了新连接,状态会保持不可用,被断言捕获。
     let gateway = start_gateway_timed(
@@ -1381,9 +1407,8 @@ async fn failure_reported_during_an_inflight_health_check_leaves_no_wake_behind(
     //
     // 时序不靠睡眠:进行中的健康检查停在测试控制的闸门前,由测试放行。请求超时设为 5 秒,
     // 远大于测试中间各步的耗时,所以闸门不会因为超时而提前结束。
-    let port = free_port();
     let control = StubControl::ready();
-    let first = serve_stub_on(port, stub_with(control.clone())).await;
+    let (first, port) = serve_stub_any(stub_with(control.clone())).await;
     let gateway = start_gateway_timed(
         &[("stub", tcp_addr(port))],
         Timing {
@@ -1449,9 +1474,8 @@ async fn failure_reported_during_an_inflight_health_check_leaves_no_wake_behind(
 async fn stale_failure_during_an_outage_does_not_disturb_the_next_connection() {
     // 断开期间,旧句柄再报一次失败。这次失败不应在下一次连接上留下唤醒信号,
     // 否则新连接的健康检查会立刻退出、再重连一次。
-    let port = free_port();
     let first_control = StubControl::ready();
-    let first = serve_stub_on(port, stub_with(first_control)).await;
+    let (first, port) = serve_stub_any(stub_with(first_control)).await;
     let gateway = start_gateway_timed(
         &[("stub", tcp_addr(port))],
         Timing {
@@ -1508,12 +1532,8 @@ async fn stale_failure_during_an_outage_does_not_disturb_the_next_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnected_handle_timeout_keeps_the_unreachable_reason() {
     // 断开之后,旧句柄的调用超时:超时不能把断开的原因从"不可达"改写成"超时"。
-    let port = free_port();
-    let fake = start_fake_tcp(
-        port,
-        fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready),
-    )
-    .await;
+    let (fake, port) =
+        start_fake_any_port(fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)).await;
     // 重连等待设为 1 秒:断开期间不会很快重连,状态停在断开时记录的原因上。
     let gateway = start_gateway_timed(
         &[("doubao", tcp_addr(port))],
