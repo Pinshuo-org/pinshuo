@@ -1,0 +1,125 @@
+//! 假后端的配置:能力、健康、语音脚本和故障注入。库 API 与命令行共用这一份结构体。
+
+use std::fmt;
+use std::time::Duration;
+
+use pinshuo_proto::engine::Capability;
+
+use crate::error::FakeError;
+
+/// 健康状态。原因由状态推出:就绪为 NONE,降级为 SLOW_RESPONSE,不可用为 FAILED。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthState {
+    Ready,
+    Degraded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthConfig {
+    pub state: HealthState,
+    /// 给人看的简短说明,不含识别文字。
+    pub detail: String,
+}
+
+impl Default for HealthConfig {
+    fn default() -> Self {
+        Self {
+            state: HealthState::Ready,
+            detail: String::new(),
+        }
+    }
+}
+
+/// 语音脚本:按住说话、松开后依次返回的内容。
+///
+/// 一次会话的轮询顺序:松开前和松开后的前 `pending_polls` 次返回 pending;
+/// 之后返回 `draft_count` 次草稿(逐步变长的前缀);再之后返回 final。
+/// `no_speech` 为真时,pending 之后直接返回 no_speech,不出草稿和最终结果。
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpeechConfig {
+    /// 松开后最终返回的文字。固定不变,且不写入日志。
+    pub final_text: String,
+    pub no_speech: bool,
+    pub pending_polls: u32,
+    pub draft_count: u32,
+}
+
+impl Default for SpeechConfig {
+    fn default() -> Self {
+        Self {
+            final_text: "你好".to_string(),
+            no_speech: false,
+            pending_polls: 1,
+            draft_count: 2,
+        }
+    }
+}
+
+impl fmt::Debug for SpeechConfig {
+    // 调试输出不带文字内容,只给字数,避免识别文字进入日志。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpeechConfig")
+            .field("final_text_chars", &self.final_text.chars().count())
+            .field("no_speech", &self.no_speech)
+            .field("pending_polls", &self.pending_polls)
+            .field("draft_count", &self.draft_count)
+            .finish()
+    }
+}
+
+/// 故障注入。计数针对所有 RPC,从 1 开始。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// 每个 RPC 在处理前固定等待的时长。
+    pub delay: Duration,
+    /// 第 N 次调用(含)之后的每次调用返回 gRPC UNAVAILABLE。前 N 次正常。
+    pub fail_after_calls: Option<u64>,
+    /// 引擎不可用:会话类 RPC 返回 ENGINE_UNAVAILABLE 业务错误,健康状态也报告不可用。
+    pub engine_unavailable: bool,
+    /// 服务启动后经过这段时间就断开:关闭监听和全部连接。
+    pub disconnect_after: Option<Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeConfig {
+    /// 引擎标识,用于配置和日志,例如 "fake"。
+    pub engine_id: String,
+    /// 声明的能力。至少一项;未声明的能力调用返回 gRPC UNIMPLEMENTED。
+    pub capabilities: Vec<Capability>,
+    pub health: HealthConfig,
+    pub speech: SpeechConfig,
+    pub faults: Faults,
+}
+
+impl Default for FakeConfig {
+    fn default() -> Self {
+        Self {
+            engine_id: "fake".to_string(),
+            capabilities: vec![Capability::Pinyin, Capability::Speech],
+            health: HealthConfig::default(),
+            speech: SpeechConfig::default(),
+            faults: Faults::default(),
+        }
+    }
+}
+
+impl FakeConfig {
+    /// 检查取值。无效取值直接报错,不静默改成默认值。
+    pub fn validate(&self) -> Result<(), FakeError> {
+        if self.engine_id.trim().is_empty() {
+            return Err(FakeError::Config("engine_id 不能为空".to_string()));
+        }
+        if self.capabilities.is_empty() {
+            return Err(FakeError::Config("至少要声明一项能力".to_string()));
+        }
+        if self.speech.final_text.is_empty() {
+            return Err(FakeError::Config("语音最终文字不能为空".to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn declares(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability)
+    }
+}

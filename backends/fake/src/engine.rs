@@ -1,0 +1,549 @@
+//! 假引擎的状态机:拼音组合与语音会话。同步、确定,不做任何 I/O。
+//!
+//! 引擎互斥(engine_exclusive 为真):同一时间只有一个拼音组合或一个语音会话占用引擎。
+//! 占用冲突返回协议里的业务错误码,不排队、不等待。
+
+use std::sync::{Mutex, MutexGuard};
+
+use pinshuo_proto::engine::speech_poll_result::State as SpeechState;
+use pinshuo_proto::engine::{
+    CandidateList, Capability, EngineError, ErrorCode, GetCapabilitiesResponse,
+    GetHealthResponse, HealthReason, HealthState as PbHealthState, KeyEvent, PinyinCode,
+    PinyinResult, SelectKey, SpeechDraft, SpeechFinal, SpeechNoSpeech, SpeechPending,
+    SpeechPollResult,
+};
+use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+
+use crate::config::{FakeConfig, HealthState};
+use crate::lexicon::{candidates_for, Candidate};
+
+/// 候选页大小的默认值(协议:0 表示默认 5)。
+pub const DEFAULT_PAGE_SIZE: u32 = 5;
+
+/// 一次业务拒绝:错误码加固定的说明文字。说明文字不含识别文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rejection {
+    pub code: ErrorCode,
+    pub message: &'static str,
+}
+
+impl Rejection {
+    const fn new(code: ErrorCode, message: &'static str) -> Self {
+        Self { code, message }
+    }
+}
+
+impl From<Rejection> for EngineError {
+    fn from(r: Rejection) -> Self {
+        EngineError {
+            code: r.code as i32,
+            message: r.message.to_string(),
+        }
+    }
+}
+
+/// 拼音组合。同一时间最多一个。
+#[derive(Debug)]
+struct Composition {
+    session_id: String,
+    buffer: String,
+    snapshot: u64,
+    candidates: Vec<Candidate>,
+    page_size: u32,
+}
+
+#[derive(Debug)]
+enum Phase {
+    /// 按住录音中。
+    Recording,
+    /// 已松开,等待识别。polls 是松开后已返回的轮询次数。
+    Awaiting { polls: u32 },
+    /// 最终结果已返回,等待 ack。
+    Final,
+}
+
+#[derive(Debug)]
+struct Speech {
+    session_id: String,
+    phase: Phase,
+}
+
+#[derive(Debug)]
+struct State {
+    /// 下一个快照号。从 1 开始,0 不是有效快照。
+    next_snapshot: u64,
+    pinyin: Option<Composition>,
+    speech: Option<Speech>,
+}
+
+/// 语音轮询的一步结果。在持锁期间算好,之后再修改状态。
+enum SpeechStep {
+    Pending,
+    Draft(String),
+    Final,
+    NoSpeech,
+}
+
+pub struct Engine {
+    config: FakeConfig,
+    state: Mutex<State>,
+}
+
+impl Engine {
+    pub fn new(config: FakeConfig) -> Self {
+        Self {
+            config,
+            state: Mutex::new(State {
+                next_snapshot: 1,
+                pinyin: None,
+                speech: None,
+            }),
+        }
+    }
+
+    pub fn declares(&self, capability: Capability) -> bool {
+        self.config.declares(capability)
+    }
+
+    pub fn capabilities(&self) -> GetCapabilitiesResponse {
+        GetCapabilitiesResponse {
+            protocol_version: ENGINE_PROTOCOL_VERSION,
+            capabilities: self.config.capabilities.iter().map(|c| *c as i32).collect(),
+            engine_exclusive: true,
+            engine_id: self.config.engine_id.clone(),
+        }
+    }
+
+    pub fn health(&self) -> GetHealthResponse {
+        // 引擎不可用时健康状态也报告不可用,两处保持一致。
+        if self.config.faults.engine_unavailable {
+            return GetHealthResponse {
+                state: PbHealthState::Unavailable as i32,
+                reason: HealthReason::Failed as i32,
+                detail: "注入的故障:引擎不可用".to_string(),
+            };
+        }
+        let (state, reason) = match self.config.health.state {
+            HealthState::Ready => (PbHealthState::Ready, HealthReason::None),
+            HealthState::Degraded => (PbHealthState::Degraded, HealthReason::SlowResponse),
+            HealthState::Unavailable => (PbHealthState::Unavailable, HealthReason::Failed),
+        };
+        GetHealthResponse {
+            state: state as i32,
+            reason: reason as i32,
+            detail: self.config.health.detail.clone(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // 持锁期间不会 panic,中毒时仍取出状态,避免一次 panic 拖垮整个假引擎。
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn available(&self) -> Result<(), Rejection> {
+        if self.config.faults.engine_unavailable {
+            return Err(Rejection::new(
+                ErrorCode::EngineUnavailable,
+                "引擎不可用(注入的故障)",
+            ));
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // 拼音
+    // -----------------------------------------------------------------------
+
+    /// 按键。字母追加到组合;退格删除最后一个字母;Esc 清空组合。
+    /// 空格、数字键和翻页键交还前端,由 PinyinSelect 或 Gateway 处理(见 README)。
+    pub fn pinyin_key(
+        &self,
+        session_id: &str,
+        key: Option<&KeyEvent>,
+        page_size: u32,
+    ) -> Result<PinyinResult, Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let key = key.ok_or(Rejection::new(ErrorCode::InvalidRequest, "缺少按键"))?;
+        if !(1..=254).contains(&key.virtual_key) {
+            return Err(Rejection::new(
+                ErrorCode::InvalidKey,
+                "virtual_key 不在 1 到 254",
+            ));
+        }
+        let page_size = match page_size {
+            0 => DEFAULT_PAGE_SIZE,
+            1..=9 => page_size,
+            _ => {
+                return Err(Rejection::new(
+                    ErrorCode::InvalidRequest,
+                    "候选页大小须在 0 到 9 之间",
+                ))
+            }
+        };
+
+        let mut st = self.lock();
+        if let Some(speech) = &st.speech {
+            return Err(if speech.session_id == session_id {
+                Rejection::new(
+                    ErrorCode::SessionSpeechInProgress,
+                    "同一会话的语音尚未结束,拼音请求被拒绝",
+                )
+            } else {
+                Rejection::new(ErrorCode::EngineHeldBySpeech, "引擎正被语音会话占用")
+            });
+        }
+        if let Some(comp) = &st.pinyin {
+            if comp.session_id != session_id {
+                return Err(Rejection::new(
+                    ErrorCode::EngineHeldByPinyin,
+                    "引擎正被另一个拼音会话占用",
+                ));
+            }
+        }
+
+        let modifiers = key.modifiers.unwrap_or_default();
+        if modifiers.control || modifiers.alt || modifiers.meta {
+            return Ok(unhandled());
+        }
+
+        let State {
+            next_snapshot,
+            pinyin,
+            ..
+        } = &mut *st;
+        match key.virtual_key {
+            // 字母 A 到 Z:追加小写字母。
+            0x41..=0x5A => {
+                let letter = (key.virtual_key as u8 + 0x20) as char;
+                let comp = pinyin.get_or_insert_with(|| Composition {
+                    session_id: session_id.to_string(),
+                    buffer: String::new(),
+                    snapshot: 0,
+                    candidates: Vec::new(),
+                    page_size,
+                });
+                comp.page_size = page_size;
+                comp.buffer.push(letter);
+                refresh(next_snapshot, comp);
+                Ok(composing(comp))
+            }
+            // 退格:删除最后一个字母;删空后组合结束,不提交文本。
+            0x08 => {
+                let Some(comp) = pinyin.as_mut() else {
+                    return Ok(unhandled());
+                };
+                comp.buffer.pop();
+                if comp.buffer.is_empty() {
+                    pinyin.take();
+                    return Ok(cancelled());
+                }
+                refresh(next_snapshot, comp);
+                Ok(composing(comp))
+            }
+            // Esc:清空组合,不提交文本。
+            0x1B => match pinyin.take() {
+                None => Ok(unhandled()),
+                Some(_) => Ok(cancelled()),
+            },
+            // 其余按键(空格、数字 1 到 9、PgUp、PgDn 等)交还前端。
+            _ => Ok(unhandled()),
+        }
+    }
+
+    /// 选词。index 是快照 texts 里的下标(从 0 开始),与页无关。
+    pub fn pinyin_select(
+        &self,
+        session_id: &str,
+        snapshot: u64,
+        index: u32,
+        select_key: i32,
+    ) -> Result<PinyinResult, Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        if select_key != SelectKey::Space as i32 && select_key != SelectKey::Digit as i32 {
+            return Err(Rejection::new(
+                ErrorCode::InvalidRequest,
+                "select_key 未设置或取值无效",
+            ));
+        }
+
+        let mut st = self.lock();
+        let State {
+            next_snapshot,
+            pinyin,
+            ..
+        } = &mut *st;
+        let comp = match pinyin.as_ref() {
+            Some(c) if c.session_id == session_id => c,
+            _ => {
+                return Err(Rejection::new(
+                    ErrorCode::StaleSnapshot,
+                    "快照不属于该会话,或组合已结束",
+                ))
+            }
+        };
+        if comp.snapshot != snapshot {
+            return Err(Rejection::new(
+                ErrorCode::StaleSnapshot,
+                "快照已被替换",
+            ));
+        }
+        let candidate = *comp
+            .candidates
+            .get(index as usize)
+            .ok_or(Rejection::new(
+                ErrorCode::InvalidCandidate,
+                "index 超出候选范围",
+            ))?;
+
+        // 上屏 candidate.consumed 字节,剩余拼音留在预编辑。
+        let comp = pinyin.take().expect("上面已确认组合存在");
+        let remaining = comp.buffer[candidate.consumed..].to_string();
+        if remaining.is_empty() {
+            return Ok(PinyinResult {
+                code: PinyinCode::Committed as i32,
+                commit_text: candidate.text.to_string(),
+                preedit: String::new(),
+                cursor: 0,
+                candidates: None,
+            });
+        }
+        let mut rest = Composition {
+            session_id: comp.session_id,
+            buffer: remaining,
+            snapshot: 0,
+            candidates: Vec::new(),
+            page_size: comp.page_size,
+        };
+        refresh(next_snapshot, &mut rest);
+        let result = PinyinResult {
+            code: PinyinCode::Committed as i32,
+            commit_text: candidate.text.to_string(),
+            preedit: rest.buffer.clone(),
+            cursor: rest.buffer.len() as u32,
+            candidates: Some(candidate_list(&rest)),
+        };
+        *pinyin = Some(rest);
+        Ok(result)
+    }
+
+    /// 重置:清空该会话的组合,候选快照随之失效。其他会话的组合不受影响。
+    pub fn pinyin_reset(&self, session_id: &str) -> Result<(), Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        if matches!(&st.pinyin, Some(c) if c.session_id == session_id) {
+            st.pinyin = None;
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // 语音
+    // -----------------------------------------------------------------------
+
+    pub fn speech_press(&self, session_id: &str) -> Result<(), Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        match &st.speech {
+            Some(s) if s.session_id == session_id => {
+                return Err(Rejection::new(
+                    ErrorCode::InvalidRequest,
+                    "语音会话已在进行中",
+                ))
+            }
+            Some(_) => {
+                return Err(Rejection::new(
+                    ErrorCode::EngineHeldBySpeech,
+                    "引擎正被另一个语音会话占用",
+                ))
+            }
+            None => {}
+        }
+        match &st.pinyin {
+            Some(c) if c.session_id != session_id => {
+                return Err(Rejection::new(
+                    ErrorCode::EngineHeldByPinyin,
+                    "引擎正被拼音会话占用",
+                ))
+            }
+            // 同一会话的拼音组合被清空,然后开始录音。
+            Some(_) => st.pinyin = None,
+            None => {}
+        }
+        st.speech = Some(Speech {
+            session_id: session_id.to_string(),
+            phase: Phase::Recording,
+        });
+        Ok(())
+    }
+
+    pub fn speech_release(&self, session_id: &str) -> Result<(), Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        let speech = speech_for(&mut st, session_id)?;
+        match speech.phase {
+            Phase::Recording => {
+                speech.phase = Phase::Awaiting { polls: 0 };
+                Ok(())
+            }
+            _ => Err(Rejection::new(
+                ErrorCode::InvalidRequest,
+                "语音会话已松开",
+            )),
+        }
+    }
+
+    pub fn speech_poll(&self, session_id: &str) -> Result<SpeechPollResult, Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let cfg = &self.config.speech;
+        let mut st = self.lock();
+        let speech = speech_for(&mut st, session_id)?;
+
+        let step = match &mut speech.phase {
+            Phase::Recording => SpeechStep::Pending,
+            Phase::Final => SpeechStep::Final,
+            Phase::Awaiting { polls } => {
+                let seen = *polls;
+                if seen < cfg.pending_polls {
+                    *polls += 1;
+                    SpeechStep::Pending
+                } else if cfg.no_speech {
+                    SpeechStep::NoSpeech
+                } else {
+                    let draft_index = seen - cfg.pending_polls;
+                    if draft_index < cfg.draft_count {
+                        *polls += 1;
+                        SpeechStep::Draft(draft_prefix(
+                            &cfg.final_text,
+                            draft_index + 1,
+                            cfg.draft_count + 1,
+                        ))
+                    } else {
+                        SpeechStep::Final
+                    }
+                }
+            }
+        };
+
+        match step {
+            SpeechStep::Pending => Ok(speech_result(SpeechState::Pending(SpeechPending {}))),
+            SpeechStep::Draft(text) => {
+                Ok(speech_result(SpeechState::Draft(SpeechDraft { text })))
+            }
+            SpeechStep::Final => {
+                speech.phase = Phase::Final;
+                Ok(speech_result(SpeechState::FinalResult(SpeechFinal {
+                    text: cfg.final_text.clone(),
+                })))
+            }
+            SpeechStep::NoSpeech => {
+                // 无语音:会话在这次轮询后结束。
+                st.speech = None;
+                Ok(speech_result(SpeechState::NoSpeech(SpeechNoSpeech {})))
+            }
+        }
+    }
+
+    pub fn speech_ack(&self, session_id: &str) -> Result<(), Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        let speech = speech_for(&mut st, session_id)?;
+        match speech.phase {
+            Phase::Final => {
+                st.speech = None;
+                Ok(())
+            }
+            _ => Err(Rejection::new(
+                ErrorCode::FinalNotReady,
+                "尚无最终结果,或还未松键",
+            )),
+        }
+    }
+
+    pub fn speech_cancel(&self, session_id: &str) -> Result<(), Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let mut st = self.lock();
+        speech_for(&mut st, session_id)?;
+        st.speech = None;
+        Ok(())
+    }
+}
+
+fn require_session(session_id: &str) -> Result<(), Rejection> {
+    if session_id.is_empty() {
+        return Err(Rejection::new(
+            ErrorCode::InvalidRequest,
+            "session_id 不能为空",
+        ));
+    }
+    Ok(())
+}
+
+/// 取出属于该会话的语音会话;不存在或属于别的会话时返回 UNKNOWN_SESSION。
+fn speech_for<'a>(st: &'a mut State, session_id: &str) -> Result<&'a mut Speech, Rejection> {
+    match st.speech.as_mut() {
+        Some(s) if s.session_id == session_id => Ok(s),
+        _ => Err(Rejection::new(
+            ErrorCode::UnknownSession,
+            "语音会话不存在,或属于别的会话",
+        )),
+    }
+}
+
+/// 第 `k` 个草稿:最终文字的前 `n * k / total` 个字(至少 1 个字)。
+fn draft_prefix(final_text: &str, k: u32, total: u32) -> String {
+    let chars: Vec<char> = final_text.chars().collect();
+    let n = chars.len();
+    let len = (n * k as usize / total as usize).clamp(1, n);
+    chars[..len].iter().collect()
+}
+
+fn speech_result(state: SpeechState) -> SpeechPollResult {
+    SpeechPollResult { state: Some(state) }
+}
+
+/// 重新生成候选并分配新快照号。快照号全局递增,旧快照随之失效。
+fn refresh(next_snapshot: &mut u64, comp: &mut Composition) {
+    comp.candidates = candidates_for(&comp.buffer);
+    comp.snapshot = *next_snapshot;
+    *next_snapshot += 1;
+}
+
+fn candidate_list(comp: &Composition) -> CandidateList {
+    CandidateList {
+        snapshot: comp.snapshot,
+        texts: comp.candidates.iter().map(|c| c.text.to_string()).collect(),
+        page_size: comp.page_size,
+    }
+}
+
+fn composing(comp: &Composition) -> PinyinResult {
+    PinyinResult {
+        code: PinyinCode::Composing as i32,
+        commit_text: String::new(),
+        preedit: comp.buffer.clone(),
+        cursor: comp.buffer.len() as u32,
+        candidates: Some(candidate_list(comp)),
+    }
+}
+
+fn cancelled() -> PinyinResult {
+    PinyinResult {
+        code: PinyinCode::Cancelled as i32,
+        ..Default::default()
+    }
+}
+
+fn unhandled() -> PinyinResult {
+    PinyinResult {
+        code: PinyinCode::Unhandled as i32,
+        ..Default::default()
+    }
+}

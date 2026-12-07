@@ -1,0 +1,233 @@
+//! gRPC 服务层:把 `Engine` 接到 `EngineService` 上,并在每个 RPC 前执行故障注入。
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pinshuo_proto::engine::engine_service_server::EngineService;
+use pinshuo_proto::engine::{
+    pinyin_key_response, pinyin_select_response, pinyin_reset_response,
+    speech_ack_response, speech_cancel_response, speech_poll_response,
+    speech_press_response, speech_release_response, Capability, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, PinyinKeyRequest,
+    PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
+    PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse, SpeechCancelRequest,
+    SpeechCancelResponse, SpeechPollRequest, SpeechPollResponse, SpeechPressRequest,
+    SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
+};
+use tonic::{Request, Response, Status};
+
+use crate::config::Faults;
+use crate::engine::Engine;
+
+/// 故障注入的执行点。每个 RPC 进入时调用一次:计数、等待固定延迟、判断是否按 N 次失败。
+pub struct Gate {
+    calls: AtomicU64,
+    delay: Duration,
+    fail_after_calls: Option<u64>,
+}
+
+impl Gate {
+    pub fn new(faults: &Faults) -> Self {
+        Self {
+            calls: AtomicU64::new(0),
+            delay: faults.delay,
+            fail_after_calls: faults.fail_after_calls,
+        }
+    }
+
+    /// 返回这次调用的序号(从 1 开始),供测试和日志核对。
+    pub async fn enter(&self) -> Result<u64, Status> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        if let Some(limit) = self.fail_after_calls {
+            if n > limit {
+                return Err(Status::unavailable(format!(
+                    "注入的故障:第 {n} 次调用超过配置的 {limit} 次后失败"
+                )));
+            }
+        }
+        Ok(n)
+    }
+}
+
+pub struct Service {
+    engine: Arc<Engine>,
+    gate: Gate,
+}
+
+impl Service {
+    pub fn new(engine: Arc<Engine>, faults: &Faults) -> Self {
+        Self {
+            engine,
+            gate: Gate::new(faults),
+        }
+    }
+
+    /// 未声明的能力返回 gRPC UNIMPLEMENTED(协议层面的失败,不是业务错误)。
+    fn require(&self, capability: Capability) -> Result<(), Status> {
+        if self.engine.declares(capability) {
+            Ok(())
+        } else {
+            Err(Status::unimplemented("后端未声明该能力"))
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl EngineService for Service {
+    async fn get_capabilities(
+        &self,
+        _request: Request<GetCapabilitiesRequest>,
+    ) -> Result<Response<GetCapabilitiesResponse>, Status> {
+        self.gate.enter().await?;
+        Ok(Response::new(self.engine.capabilities()))
+    }
+
+    async fn get_health(
+        &self,
+        _request: Request<GetHealthRequest>,
+    ) -> Result<Response<GetHealthResponse>, Status> {
+        self.gate.enter().await?;
+        Ok(Response::new(self.engine.health()))
+    }
+
+    async fn pinyin_key(
+        &self,
+        request: Request<PinyinKeyRequest>,
+    ) -> Result<Response<PinyinKeyResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Pinyin)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.pinyin_key(
+            &req.session_id,
+            req.key.as_ref(),
+            req.candidate_page_size,
+        ) {
+            Ok(result) => pinyin_key_response::Outcome::Result(result),
+            Err(e) => pinyin_key_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(PinyinKeyResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_select(
+        &self,
+        request: Request<PinyinSelectRequest>,
+    ) -> Result<Response<PinyinSelectResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Pinyin)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.pinyin_select(
+            &req.session_id,
+            req.snapshot,
+            req.index,
+            req.select_key,
+        ) {
+            Ok(result) => pinyin_select_response::Outcome::Result(result),
+            Err(e) => pinyin_select_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(PinyinSelectResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_reset(
+        &self,
+        request: Request<PinyinResetRequest>,
+    ) -> Result<Response<PinyinResetResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Pinyin)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.pinyin_reset(&req.session_id) {
+            Ok(()) => pinyin_reset_response::Outcome::Result(()),
+            Err(e) => pinyin_reset_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(PinyinResetResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_press(
+        &self,
+        request: Request<SpeechPressRequest>,
+    ) -> Result<Response<SpeechPressResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_press(&req.session_id) {
+            Ok(()) => speech_press_response::Outcome::Result(()),
+            Err(e) => speech_press_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechPressResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_release(
+        &self,
+        request: Request<SpeechReleaseRequest>,
+    ) -> Result<Response<SpeechReleaseResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_release(&req.session_id) {
+            Ok(()) => speech_release_response::Outcome::Result(()),
+            Err(e) => speech_release_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechReleaseResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_poll(
+        &self,
+        request: Request<SpeechPollRequest>,
+    ) -> Result<Response<SpeechPollResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_poll(&req.session_id) {
+            Ok(result) => speech_poll_response::Outcome::Result(result),
+            Err(e) => speech_poll_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechPollResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_ack(
+        &self,
+        request: Request<SpeechAckRequest>,
+    ) -> Result<Response<SpeechAckResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_ack(&req.session_id) {
+            Ok(()) => speech_ack_response::Outcome::Result(()),
+            Err(e) => speech_ack_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechAckResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_cancel(
+        &self,
+        request: Request<SpeechCancelRequest>,
+    ) -> Result<Response<SpeechCancelResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Speech)?;
+        let req = request.into_inner();
+        let outcome = match self.engine.speech_cancel(&req.session_id) {
+            Ok(()) => speech_cancel_response::Outcome::Result(()),
+            Err(e) => speech_cancel_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(SpeechCancelResponse {
+            outcome: Some(outcome),
+        }))
+    }
+}
