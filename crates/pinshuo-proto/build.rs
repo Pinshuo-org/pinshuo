@@ -11,6 +11,7 @@ const PROTO_ROOT: &str = "../../protocol";
 const PROTO_FILES: &[&str] = &[
     "../../protocol/engine/engine.proto",
     "../../protocol/client/client.proto",
+    "../../protocol/ui/ui.proto",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

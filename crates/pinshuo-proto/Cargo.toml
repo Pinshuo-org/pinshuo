@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-proto"
-description = "拼说协议的生成代码:引擎协议(engine)和客户端协议(client)。"
+description = "拼说协议的生成代码:引擎协议(engine)、客户端协议(client)和界面协议(ui)。"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
