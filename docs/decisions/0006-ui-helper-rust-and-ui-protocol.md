@@ -44,6 +44,8 @@
 - **音量来源**:`VoicePanel.level` 现在没有数据源。`client.proto` 和 `engine.proto` 都没有语音电平事件,要先在引擎契约里加一个电平事件,再经 Gateway 与前端流到辅助进程。
 - **位置与覆盖层**:原型窗口固定在默认位置,`HelperFeatures` 如实报 `overlay=false`、`caret_follow=false`。各平台薄壳要实现:不抢焦点、置顶、点击穿透的窗口属性,按 `Placement.caret` 摆放,屏幕与缩放换算(Linux 用 layer-shell,Windows、macOS 各自的窗口层级)。
 - **鼠标点选与翻页**:`CandidatePicked`、`PageRequested`、`CancelRequested` 在契约里,原型没有发出。
-- **前端一侧**:fcitx5 插件还没有拉起辅助进程、连接、发 Scene 的代码;拉起时机沿用 0005 的"第一次激活时才拉起"。
+- **前端一侧**:语音面板这一半已做(2026-12-07,见决策 0004 的补充):`frontends/common/src/ui-client.*`、`voice-view.*` 负责拉起(第一次激活时,沿用 0005)、连接、握手、发 Scene、200 毫秒的结果期限和退回预编辑,fcitx5 和 IBus 共用;并且与真的 `pinshuo-ui` 联调过(`frontends/fcitx5/tests/run-in-container.sh ui-interop`)。**没做的两件**:
+  - 候选卡片:前端没有发带 `card` 的 Scene,也没有发 `Placement`、`Appearance`。原因不是没写,而是做了也没有用:辅助进程报告 `overlay=false`、`caret_follow=false`,它画的卡片不能取代系统候选窗,硬换会让用户在不能覆盖、不跟随光标的窗口和系统窗口之间二选一,而且无覆盖层的窗口可能抢走输入焦点。等辅助进程在某个桌面上实现覆盖层与跟随光标之后,再按那个桌面接。
+  - 音量:见上面的"音量来源"。前端一侧没有可以填 `level` 的数据:引擎契约没有电平事件,豆包桥接的协议里也没有电平字段(`grep` 过 `backends/doubao`),所以现在发给辅助进程的 `level` 恒为 0。要做,先要引擎一侧能给出电平(豆包引擎是否暴露它,需要先查),再改引擎契约、Gateway 和客户端契约。
 - **Windows 与 macOS**:命名管道传输、TSF 代理侧的客户端、Qt 发行包体积和启动时间,都没有验证。
 - **依赖许可证扫描**:对 `frontends/ui/Cargo.lock` 跑一次许可证检查,结果写进 `docs/compliance/`。
