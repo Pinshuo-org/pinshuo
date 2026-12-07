@@ -49,6 +49,9 @@ public:
     void setLevel(float level);
     // 面板用完了:辅助进程按 LINGER 或 IMMEDIATE 离场;预编辑是我们画的就清掉。
     void clear(bool immediate = false);
+    // 识别完成,最终文字已上屏:先把"草稿 + 最终文字"作为 ENDED/FINAL 面板交给辅助进程(它拿两者做校验动画),再按 LINGER 收起。
+    // 辅助进程没在显示时等同 clear()。文字只放进 Scene,不写日志。
+    void finish(const std::string &draft, const std::string &finalText);
     // 面板不再属于语音(失焦、被拼音接管):收起辅助进程的面板,但不碰预编辑。
     void dismiss();
 

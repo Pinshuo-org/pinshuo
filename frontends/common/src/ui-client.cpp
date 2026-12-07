@@ -190,6 +190,11 @@ bool UiClient::canFollowCaret() const {
     return usable_ && canReplace_ && canFollow_;
 }
 
+bool UiClient::locatesSystemPopup() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return usable_ && canReplace_ && locatesPopup_;
+}
+
 uint64_t UiClient::subscribe(UiHandlers handlers, UiPoster poster) {
     std::lock_guard<std::mutex> lock(mu_);
     const uint64_t id = nextSubscription_++;
@@ -272,6 +277,7 @@ void UiClient::run() {
         usable_ = false;
         canReplace_ = false;
         canFollow_ = false;
+        locatesPopup_ = false;
         link_.reset();
         owner_ = 0;
         retryAt_ = std::chrono::steady_clock::now() + kRetryDelay;
@@ -368,6 +374,7 @@ std::string UiClient::runConnection() {
                 usable_ = true;
                 canReplace_ = overlay;
                 canFollow_ = hello.features().caret_follow();
+                locatesPopup_ = hello.features().locates_system_popup();
             }
             link->acceptHello();
         } else if (message.has_scene_result()) {
@@ -412,6 +419,7 @@ std::string UiClient::runConnection() {
         usable_ = false;
         canReplace_ = false;
         canFollow_ = false;
+        locatesPopup_ = false;
     }
     link->cancel();
     link->close();

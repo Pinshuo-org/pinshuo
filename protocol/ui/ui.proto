@@ -187,6 +187,13 @@ message HelperFeatures {
   bool caret_follow = 2;     // 能按 Placement.caret 摆放
   bool mouse_pick = 3;       // 候选能被鼠标点选(窗口不是点击穿透)
   bool animation = 4;        // 动画可用(减弱动效时仍为真,只是不播)
+  // 辅助进程自己能找到系统候选窗(输入法框架弹出的那一个)在屏幕上的位置,并把卡片摆在那里;
+  // 之后由它(而不是前端)让系统候选窗不可见。用于 Wayland:前端拿不到全局光标坐标,但合成器知道系统候选窗在哪
+  // (KDE 上辅助进程经 KWin 脚本拿到)。
+  // 为真时前端在 Wayland 下也发候选卡片,Placement 的 caret_known 为假;**前端必须继续照常画系统预编辑和候选窗**
+  // (合成器要看到它才能定位),不得因为 SHOWN 而收起;辅助进程在定位成功后自己把系统候选窗变透明,
+  // 辅助进程消失或停止回话时系统候选窗自动恢复可见。找不到位置时回 FAILED(DISPLAY_FAILURE_CARET_UNKNOWN)。
+  bool locates_system_popup = 5;
 }
 
 message SceneResult {
@@ -208,6 +215,7 @@ enum DisplayFailure {
   DISPLAY_FAILURE_NO_OVERLAY_SUPPORT = 2;   // 这个桌面环境不支持覆盖层窗口
   DISPLAY_FAILURE_RENDER_ERROR = 3;         // 渲染失败
   DISPLAY_FAILURE_UNSUPPORTED_SCENE = 4;    // Scene 里有辅助进程不认识的内容
+  DISPLAY_FAILURE_CARET_UNKNOWN = 5;        // 没有光标位置,也没能找到系统候选窗的位置(locates_system_popup 模式)
 }
 
 // 用户用鼠标点选了候选。index_in_page 与 CandidatePage 的页内下标一致,snapshot 回传该 Scene

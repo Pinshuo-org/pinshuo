@@ -5,6 +5,7 @@
 
 use core::pin::Pin;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, Threading};
@@ -12,15 +13,23 @@ use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
 use pinshuo_proto::ui::{Appearance, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, Placement, Scene};
 
+use crate::locator::{self, Located};
 use crate::overlay;
+use crate::settings;
+use crate::sound;
+use crate::theme;
 use crate::server::{Reply, Sink, UiServer};
 use crate::view::View;
 
 /// 进程级配置,由 main 在启动 Qt 之前写入。
 pub struct Config {
     pub listen: PathBuf,
+    /// `--list-screens`:只列屏幕就退出,不起服务。
+    pub list_screens: bool,
     /// 设置后,每个 Scene 应用完把界面渲染成 PNG 存到这个目录(测试和肉眼检查用)。
     pub snapshot_dir: Option<PathBuf>,
+    /// 截图前等多久(毫秒);默认 650,等动画基本落定。
+    pub snapshot_delay_ms: i32,
     /// 覆盖层模式(由 main 在创建 QGuiApplication 之前探测)。
     pub overlay: overlay::Mode,
 }
@@ -51,13 +60,16 @@ pub mod qobject {
         #[qproperty(QString, voice_draft, cxx_name = "voiceDraft")]
         #[qproperty(i32, voice_outcome, cxx_name = "voiceOutcome")]
         #[qproperty(QString, voice_final, cxx_name = "voiceFinal")]
+        #[qproperty(QString, voice_verify, cxx_name = "voiceVerify")]
         #[qproperty(bool, notice_visible, cxx_name = "noticeVisible")]
         #[qproperty(QString, notice_text, cxx_name = "noticeText")]
         #[qproperty(bool, exit_immediate, cxx_name = "exitImmediate")]
         #[qproperty(i32, scene_seq, cxx_name = "sceneSeq")]
-        #[qproperty(i32, color_scheme, cxx_name = "colorScheme")]
-        #[qproperty(bool, reduce_motion, cxx_name = "reduceMotion")]
+        #[qproperty(i32, voice_size, cxx_name = "voiceSize")]
+        #[qproperty(QString, voice_screens, cxx_name = "voiceScreens")]
+        #[qproperty(bool, list_screens, cxx_name = "listScreens")]
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
+        #[qproperty(i32, snapshot_delay, cxx_name = "snapshotDelay")]
         #[qproperty(i32, overlay_mode, cxx_name = "overlayMode")]
         #[qproperty(bool, caret_known, cxx_name = "caretKnown")]
         #[qproperty(f32, caret_x, cxx_name = "caretX")]
@@ -66,11 +78,28 @@ pub mod qobject {
         #[qproperty(f32, caret_h, cxx_name = "caretH")]
         #[qproperty(QString, output_name, cxx_name = "outputName")]
         #[qproperty(i32, fallback_position, cxx_name = "fallbackPosition")]
+        #[qproperty(bool, popup_known, cxx_name = "popupKnown")]
+        #[qproperty(f32, popup_x, cxx_name = "popupX")]
+        #[qproperty(f32, popup_y, cxx_name = "popupY")]
+        #[qproperty(f32, popup_w, cxx_name = "popupW")]
+        #[qproperty(f32, popup_h, cxx_name = "popupH")]
+        #[qproperty(QString, popup_output, cxx_name = "popupOutput")]
+        #[qproperty(QString, theme)]
         type UiBridge = super::UiBridgeRust;
 
         /// QML 在根对象创建完成后调用一次,启动界面协议的服务。
         #[qinvokable]
         fn start(self: Pin<&mut UiBridge>);
+
+        /// 语音面板的屏幕偏好(`voiceScreens`)选中哪块屏:`names` 是 Qt 的屏幕名用 U+001F 连起来,返回下标,没有对得上的是 -1。
+        #[qinvokable]
+        #[cxx_name = "chooseScreen"]
+        fn choose_screen(self: &UiBridge, names: &QString) -> i32;
+
+        /// `--list-screens`:QML 为每块屏幕调用一次,打印一行到标准输出。
+        #[qinvokable]
+        #[cxx_name = "printScreen"]
+        fn print_screen(self: &UiBridge, number: i32, name: &QString, width: i32, height: i32, primary: bool);
 
         /// QML 算出窗口应在的位置后调用(全局逻辑坐标)。覆盖层的摆放在平台薄壳里做。
         #[qinvokable]
@@ -97,13 +126,16 @@ pub struct UiBridgeRust {
     voice_draft: QString,
     voice_outcome: i32,
     voice_final: QString,
+    voice_verify: QString,
     notice_visible: bool,
     notice_text: QString,
     exit_immediate: bool,
     scene_seq: i32,
-    color_scheme: i32,
-    reduce_motion: bool,
+    voice_size: i32,
+    voice_screens: QString,
+    list_screens: bool,
     snapshot_dir: QString,
+    snapshot_delay: i32,
     overlay_mode: i32,
     caret_known: bool,
     caret_x: f32,
@@ -112,11 +144,22 @@ pub struct UiBridgeRust {
     caret_h: f32,
     output_name: QString,
     fallback_position: i32,
+    popup_known: bool,
+    popup_x: f32,
+    popup_y: f32,
+    popup_w: f32,
+    popup_h: f32,
+    popup_output: QString,
+    theme: QString,
 }
 
 impl qobject::UiBridge {
     /// 把扁平状态写进属性。顺序:先内容,再可见性,最后序号(序号变化触发快照)。
     fn apply_view(mut self: Pin<&mut Self>, v: &View, seq: i32) {
+        self.as_mut().refresh_theme();
+        if v.voice_visible && !*self.voice_visible() {
+            self.as_mut().refresh_settings(); // 语音面板刚出现:读最新的大小和屏幕偏好
+        }
         self.as_mut().set_preedit(QString::from(v.preedit.as_str()));
         self.as_mut().set_candidates(QString::from(v.candidates.as_str()));
         self.as_mut().set_highlight(v.highlight);
@@ -129,6 +172,7 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_draft(QString::from(v.voice_draft.as_str()));
         self.as_mut().set_voice_outcome(v.voice_outcome);
         self.as_mut().set_voice_final(QString::from(v.voice_final.as_str()));
+        self.as_mut().set_voice_verify(QString::from(v.voice_verify.as_str()));
         self.as_mut().set_notice_text(QString::from(v.notice_text.as_str()));
         self.as_mut().set_exit_immediate(v.exit_immediate);
         self.as_mut().set_card_visible(v.card_visible);
@@ -137,15 +181,61 @@ impl qobject::UiBridge {
         self.as_mut().set_scene_seq(seq);
     }
 
+    /// 外观(配色、字体、动画速度)有变化时更新属性。文件按时间戳缓存,没变化就不重读。
+    fn refresh_theme(mut self: Pin<&mut Self>) {
+        if let Some(json) = theme::with_loader(|l| l.refresh()) {
+            self.as_mut().set_theme(QString::from(json.as_str()));
+        }
+    }
+
+    /// 系统候选窗的位置(来自 KWin 脚本,见 locator.rs)。卡片按它摆放,取代光标。
+    fn apply_popup(mut self: Pin<&mut Self>, l: &Located) {
+        self.as_mut().set_popup_x(l.x as f32);
+        self.as_mut().set_popup_y(l.y as f32);
+        self.as_mut().set_popup_w(l.w as f32);
+        self.as_mut().set_popup_h(l.h as f32);
+        self.as_mut().set_popup_output(QString::from(l.out.as_ref().map(|o| o.name.as_str()).unwrap_or("")));
+        self.as_mut().set_popup_known(true);
+    }
+
     pub fn place_window(&self, x: i32, y: i32) {
         overlay::move_to(x, y);
     }
 
+    pub fn choose_screen(&self, names: &QString) -> i32 {
+        let names: Vec<String> = names.to_string().split(crate::view::CANDIDATE_SEPARATOR).map(str::to_owned).collect();
+        let tokens = settings::parse_preference(&self.voice_screens().to_string());
+        settings::choose_screen(&tokens, &names).map_or(-1, |i| i as i32)
+    }
+
+    pub fn print_screen(&self, number: i32, name: &QString, width: i32, height: i32, primary: bool) {
+        println!("{}", settings::format_screen_row(number.max(0) as usize, &name.to_string(), width, height, primary));
+    }
+
+    /// 重读语音面板的设置(大小、屏幕偏好)。语音面板每次出现时调用,所以改了设置下一次说话就生效。
+    fn refresh_settings(mut self: Pin<&mut Self>) {
+        let dir = settings::config_dir();
+        let size = settings::voice_size(std::env::var("PINSHUO_VOICE_SIZE").ok().as_deref(), dir.as_deref());
+        let screens = settings::voice_screens(std::env::var("PINSHUO_VOICE_SCREENS").ok().as_deref(), dir.as_deref());
+        if *self.voice_size() != size {
+            self.as_mut().set_voice_size(size);
+        }
+        if self.voice_screens().to_string() != screens {
+            self.as_mut().set_voice_screens(QString::from(screens.as_str()));
+        }
+    }
+
     pub fn start(mut self: Pin<&mut Self>) {
         let config = CONFIG.get().expect("main 必须先写入配置");
+        if config.list_screens {
+            self.as_mut().set_list_screens(true);
+            return; // QML 列完屏幕就退出;不起服务,不动窗口
+        }
         self.as_mut().set_overlay_mode(config.overlay as i32);
+        self.as_mut().refresh_settings();
         // 窗口对象此刻已经存在(QML 根对象的 Component.onCompleted),配置覆盖层属性。
         overlay::attach();
+        self.as_mut().set_snapshot_delay(config.snapshot_delay_ms);
         if let Some(dir) = &config.snapshot_dir {
             self.as_mut().set_snapshot_dir(QString::from(dir.to_string_lossy().as_ref()));
         }
@@ -163,41 +253,112 @@ impl qobject::UiBridge {
 /// 界面一侧:把调用排回 Qt 主线程。
 struct QtSink {
     qt: Mutex<CxxQtThread<qobject::UiBridge>>,
+    /// Wayland + KWin:卡片摆在系统候选窗的位置(没有时前端必须给光标,否则不发卡片)。
+    locator: Option<Arc<locator::State>>,
+    runtime: tokio::runtime::Handle,
+    /// 最近一条 Placement 是否带了光标。有光标就用光标摆放,不等系统候选窗。
+    caret_known: AtomicBool,
+    /// 语音面板上一个状态 (phase, outcome),用来判断该不该响提示音。
+    voice_state: Mutex<Option<(i32, i32)>>,
+    sound: sound::Player,
 }
+
+/// 等系统候选窗位置的时间。比前端等 Scene 结果的 200 毫秒短,留出回话的时间。
+const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(120);
 
 impl Sink for QtSink {
     fn apply_scene(&self, scene: Scene, reply: Reply) {
-        let view = View::from_scene(&scene);
+        let mut view = View::from_scene(&scene);
+        // 回话按前端发来的内容算(收起就是 HIDDEN),界面自己补的"完成"不影响它。
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
         let seq = (scene.seq & 0x7fff_ffff) as i32;
+        // 提示音:录音开始、最终文字上屏各一声。播放从不阻塞,也不影响回话。
+        {
+            let mut prev = self.voice_state.lock().unwrap();
+            // 前端在最终文字上屏时先发带草稿和最终文字的 ENDED/FINAL(界面做校验动画),再按 LINGER 收起。
+            // 没发 ENDED/FINAL 就收起(聆听或识别中被 LINGER 收起,例如旧版前端):界面补上"完成",
+            // 好播完成动画和提示音,并自己停留一会儿再收起。
+            if view.voice_finished_by_hide(*prev) {
+                view.mark_voice_done();
+            }
+            let next = view.voice_visible.then_some((view.voice_phase, view.voice_outcome));
+            if let Some(kind) = sound::cue(*prev, next) {
+                self.sound.play(kind);
+            }
+            *prev = next;
+        }
         // 队列失败时闭包不会运行,所以 reply 放在共享槽里,谁先取到谁调用。
-        let slot = Arc::new(Mutex::new(Some(reply)));
-        let queued = self.qt.lock().unwrap().queue({
+        let slot: Arc<Mutex<Option<Reply>>> = Arc::new(Mutex::new(Some(reply)));
+        let qt = self.qt.lock().unwrap().clone();
+        let fail = {
             let slot = slot.clone();
-            move |obj| {
-                obj.apply_view(&view, seq);
+            move |why: DisplayFailure| {
                 if let Some(reply) = slot.lock().unwrap().take() {
-                    reply(shown, DisplayFailure::Unspecified);
+                    reply(DisplayState::Failed, why);
                 }
             }
-        });
-        if queued.is_err() {
-            if let Some(reply) = slot.lock().unwrap().take() {
-                reply(DisplayState::Failed, DisplayFailure::RenderError);
+        };
+        let apply = {
+            let slot = slot.clone();
+            let fail = fail.clone();
+            move |located: Option<Located>| {
+                let queued = qt.queue(move |mut obj| {
+                    if let Some(l) = &located {
+                        obj.as_mut().apply_popup(l);
+                    }
+                    obj.apply_view(&view, seq);
+                    if let Some(reply) = slot.lock().unwrap().take() {
+                        reply(shown, DisplayFailure::Unspecified);
+                    }
+                });
+                if queued.is_err() {
+                    fail(DisplayFailure::RenderError);
+                }
             }
-        }
+        };
+
+        // 卡片靠系统候选窗的位置显示(Wayland + KWin,前端没给光标)时,先等到位置再显示:
+        // 卡片不会先出现在错的地方;等不到就失败,前端继续用系统候选窗(它从没被收起,也没被隐藏)。
+        let state = match &self.locator {
+            Some(state) if shown == DisplayState::Shown && scene.card.is_some() && !self.caret_known.load(Ordering::SeqCst) => state.clone(),
+            Some(state) => {
+                state.set_wanted(false); // 没有靠系统候选窗位置显示的卡片:脚本让系统候选窗恢复可见
+                apply(None);
+                return;
+            }
+            None => {
+                apply(None);
+                return;
+            }
+        };
+        let wanted = state.clone();
+        state.locate(&self.runtime, LOCATE_TIMEOUT, move |located| match located {
+            Some(l) => {
+                wanted.set_wanted(true);
+                apply(Some(l));
+            }
+            None => {
+                wanted.set_wanted(false);
+                fail(DisplayFailure::CaretUnknown);
+            }
+        });
     }
 
     fn apply_appearance(&self, appearance: Appearance) {
         let scheme = ColorScheme::try_from(appearance.color_scheme).unwrap_or(ColorScheme::Unspecified) as i32;
-        let reduce = appearance.reduce_motion;
         let fallback = appearance.fallback_position;
+        theme::with_loader(|l| {
+            l.set_overrides(theme::Overrides {
+                scheme,
+                font_family: appearance.font_family.clone().filter(|f| !f.is_empty()),
+                font_pixel_size: appearance.font_pixel_size,
+                reduce_motion: appearance.reduce_motion,
+                accent_rgb: appearance.accent_rgb,
+            })
+        });
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
-            obj.as_mut().set_color_scheme(scheme);
             obj.as_mut().set_fallback_position(fallback);
-            if let Some(reduce) = reduce {
-                obj.as_mut().set_reduce_motion(reduce);
-            }
+            obj.as_mut().refresh_theme();
         });
     }
 
@@ -205,6 +366,7 @@ impl Sink for QtSink {
         // 只记下光标和屏幕名;摆在哪里由 QML 按内容大小和屏幕范围算(窗口位置随后经 placeWindow 交给平台薄壳)。
         let caret = placement.caret.unwrap_or_default();
         let known = placement.caret_known && placement.caret.is_some();
+        self.caret_known.store(known, Ordering::SeqCst);
         let output = placement.output_name;
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
             obj.as_mut().set_caret_x(caret.x);
@@ -244,11 +406,52 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         // 覆盖层和光标跟随由平台薄壳决定(cpp/overlay.cpp):拿到 layer-shell 或 X11 才为真,否则前端不会收起系统自带候选窗。
         // 窗口是点击穿透的,所以鼠标点选还不能用。
         let can_overlay = overlay_mode.can_overlay();
-        let features = HelperFeatures { overlay: can_overlay, caret_follow: can_overlay, mouse_pick: false, animation: true };
-        let server = UiServer::new(Arc::new(QtSink { qt: Mutex::new(qt) }), features, env!("CARGO_PKG_VERSION"));
+        // Wayland 上前端没有全局光标坐标:在 KDE(KWin)里,让 KWin 脚本报告系统候选窗的位置,卡片摆在那里(locator.rs)。
+        // 只有 layer-shell 模式才试;失败(不是 KDE、没有 KWin、没有会话总线)就不声明这个能力,前端照旧用系统候选窗。
+        let mut locator_conn = None;
+        let locator_state = if overlay_mode == overlay::Mode::LayerShell {
+            let state = locator::State::new();
+            let qt_for_moves = qt.clone();
+            state.on_moved(move |l| {
+                let _ = qt_for_moves.queue(move |mut obj| obj.as_mut().apply_popup(&l));
+            });
+            match locator::start(state.clone()).await {
+                Ok(conn) => {
+                    eprintln!("pinshuo-ui: KWin 脚本已装载,卡片按系统候选窗的位置摆放");
+                    locator_conn = Some(conn);
+                    Some(state)
+                }
+                Err(e) => {
+                    eprintln!("pinshuo-ui: 不用 KWin 脚本定位: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let features = HelperFeatures {
+            overlay: can_overlay,
+            caret_follow: can_overlay,
+            mouse_pick: false,
+            animation: true,
+            locates_system_popup: locator_state.is_some(),
+        };
+        let sink = QtSink {
+            qt: Mutex::new(qt),
+            locator: locator_state,
+            runtime: tokio::runtime::Handle::current(),
+            caret_known: AtomicBool::new(false),
+            voice_state: Mutex::new(None),
+            sound: sound::Player::from_env(),
+        };
+        let server = UiServer::new(Arc::new(sink), features, env!("CARGO_PKG_VERSION"));
         let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
         eprintln!("pinshuo-ui: 监听 {}", listen.display());
-        if let Err(e) = tonic::transport::Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(incoming).await {
+        let served = tonic::transport::Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(incoming).await;
+        if let Some(conn) = &locator_conn {
+            locator::stop(conn).await;
+        }
+        if let Err(e) = served {
             eprintln!("pinshuo-ui: 服务退出: {e}");
             std::process::exit(1);
         }

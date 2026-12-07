@@ -74,6 +74,8 @@ public:
     // 辅助进程还能按光标矩形摆放(HelperFeatures.caret_follow)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
     // 换成不跟随的窗口是退步。语音面板不要求(它本来就在固定位置)。
     bool canFollowCaret() const;
+    // 辅助进程能自己找到系统候选窗的位置并把卡片摆在那里(Wayland + KWin)。为真时前端在 Wayland 下也发候选卡片,但系统界面照常画。
+    bool locatesSystemPopup() const;
     // 前端所在的平台(来自环境)。光标矩形是不是全局坐标取决于它:X11 是,Wayland 不是。
     ui::v1::Platform platform() const { return config_.platform; }
 
@@ -111,6 +113,7 @@ private:
     bool usable_ = false;
     bool canReplace_ = false;
     bool canFollow_ = false;
+    bool locatesPopup_ = false;
     std::chrono::steady_clock::time_point retryAt_{};
     std::thread worker_;
     std::map<uint64_t, Subscriber> subscribers_;

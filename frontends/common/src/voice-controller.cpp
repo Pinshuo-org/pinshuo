@@ -223,8 +223,14 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
         }
         break;
     case client::v1::SessionEvent::kFinalResult:
-        draft_.clear();
-        if (!host_.pinyinComposing()) clearPanel();
+        {
+            const std::string lastDraft = draft_;
+            draft_.clear();
+            if (!host_.pinyinComposing()) {
+                hintActive_ = false;
+                view_->finish(lastDraft, event.final_result().text());
+            }
+        }
         if (!event.final_result().text().empty()) host_.commit(event.final_result().text());
         break;
     case client::v1::SessionEvent::kNoSpeech:

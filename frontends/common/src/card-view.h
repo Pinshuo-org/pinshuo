@@ -7,8 +7,10 @@
 // 什么时候用辅助进程(都满足才发 Scene):
 //   1. 辅助进程已连上,并且报告 overlay 和 caret_follow 都为真。卡片取代的系统候选窗是跟着光标的;
 //      换成一个不能盖在别的窗口上、或不跟光标的窗口,是退步,不是升级。
-//   2. 前端能给出全局坐标的光标矩形:现在只有 X11(fcitx5 和 IBus 在 X11 下给的是根窗口坐标)。
-//      Wayland 下输入法框架给的矩形是相对应用窗口的,换算不出全局位置,所以 Wayland 下不发,系统候选窗照旧。
+//   2. 前端能给出全局坐标的光标矩形:X11(fcitx5 和 IBus 在 X11 下给的是根窗口坐标)。
+//      Wayland 下输入法框架给的矩形是相对应用窗口的,换算不出全局位置;但如果辅助进程报告 locates_system_popup
+//      (KDE:它经 KWin 脚本知道系统候选窗在哪),就照发,不带光标,并且**系统界面照常画、不收起**(合成器要看到它才能定位,
+//      辅助进程定位成功后自己让它透明)。否则 Wayland 下不发,系统候选窗照旧。
 //   语音面板不受这两条限制:它本来就在固定位置,没有"系统候选窗"可比。
 // 规则(契约的"辅助进程必须回话"):
 //   - 系统界面只在收到当前 Scene 的 SceneResult=SHOWN 之后才收起(helperShowing() 为真)。
@@ -72,6 +74,7 @@ private:
 
     void ensureSubscribed();
     bool eligible() const;
+    bool locatorMode() const; // Wayland:卡片按系统候选窗的位置摆放,系统界面照常画
     void send(bool notify);
     void retire(bool notify);
     void setShown(bool shown, bool notify);

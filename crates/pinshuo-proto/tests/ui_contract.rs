@@ -78,7 +78,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("HelperHello", &[("protocol_version", 1, "uint32"), ("helper_version", 2, "string"), ("features", 3, "HelperFeatures")]),
     (
         "HelperFeatures",
-        &[("overlay", 1, "bool"), ("caret_follow", 2, "bool"), ("mouse_pick", 3, "bool"), ("animation", 4, "bool")],
+        &[("overlay", 1, "bool"), ("caret_follow", 2, "bool"), ("mouse_pick", 3, "bool"), ("animation", 4, "bool"), ("locates_system_popup", 5, "bool")],
     ),
     ("SceneResult", &[("seq", 1, "uint64"), ("state", 2, "DisplayState"), ("failure", 3, "DisplayFailure")]),
     ("CandidatePicked", &[("scene_seq", 1, "uint64"), ("index_in_page", 2, "uint32"), ("snapshot", 3, "uint64")]),
@@ -113,6 +113,7 @@ const FROZEN_ENUMS: &[(&str, &[(&str, i32)])] = &[
             ("DISPLAY_FAILURE_NO_OVERLAY_SUPPORT", 2),
             ("DISPLAY_FAILURE_RENDER_ERROR", 3),
             ("DISPLAY_FAILURE_UNSUPPORTED_SCENE", 4),
+            ("DISPLAY_FAILURE_CARET_UNKNOWN", 5),
         ],
     ),
 ];
@@ -245,7 +246,7 @@ impl UiService for FakeHelper {
                         let hello = HelperHello {
                             protocol_version: UI_PROTOCOL_VERSION,
                             helper_version: "test".into(),
-                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true }),
+                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true }),
                         };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::Hello(hello)) })).await;
                     }

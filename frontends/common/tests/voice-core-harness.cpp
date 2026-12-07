@@ -595,6 +595,15 @@ void uiShown() {
               return !all.empty() && !all.back().hasVoice && !all.back().hasCard;
           }),
           "a scene without any panel (hide) follows the final result");
+    {
+        // 结束前,辅助进程先拿到"草稿 + 最终文字"(它用两者做校验动画),再收到收起。
+        const auto all = ui.helper->scenes();
+        check(all.size() >= 2 && all[all.size() - 2].hasVoice && all[all.size() - 2].phase == pb::SPEECH_PHASE_ENDED &&
+                  all[all.size() - 2].outcome == pinshuo::ui::v1::VOICE_OUTCOME_FINAL && all[all.size() - 2].draft == "你好草稿" &&
+                  all[all.size() - 2].finalText == "你好世界",
+              "the helper gets an ENDED/FINAL panel with the last draft and the final text before the hide");
+        check(all.back().exit == pinshuo::ui::v1::EXIT_STYLE_LINGER, "the hide after a final result lingers");
+    }
     check(r.host->preedit == "别的输入法的预编辑" && r.host->shown.size() == 1,
           "voice never touched the preedit after SHOWN: another input method's preedit survives the whole segment");
     check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
@@ -1156,6 +1165,27 @@ void cardWayland() {
     check(r.phost->systemUiDrawn(), "the system candidates are drawn");
 }
 
+// Wayland + 辅助进程能自己定位系统候选窗(KWin):发卡片,不带光标;系统候选窗照常画(合成器要看到它),SHOWN 也不收起。
+void cardWaylandLocator() {
+    UiRig ui(true, false, "", pinshuo::ui::v1::PLATFORM_LINUX_WAYLAND);
+    ui.helper->locatesPopup = true;
+    PRig r(ui.client.get());
+    check(startCard(r, ui, false), "keys are consumed");
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 1; }), "the card is sent on Wayland when the helper locates the system popup");
+    check(ui.client->locatesSystemPopup(), "the client knows the helper locates the popup");
+    const auto first = ui.helper->scenes()[0];
+    check(first.hasCard && first.cardPreedit == "ni" && first.cardTexts.size() == 3, "the card carries the preedit and the candidates");
+    const auto where = ui.helper->placements();
+    check(where.size() == 1 && !where[0].known, "the placement says no caret is known (the framework's rectangle is window-relative)");
+    r.host->pumpUntil([&] { return false; }, 300); // SHOWN 已经到了
+    check(!r.phost->withdrawn() && r.phost->systemUiDrawn(), "SHOWN does not withdraw the system candidates: the compositor needs them to locate the card");
+    r.phost->caret = pinshuo::CaretRect{300, 400, 2, 20};
+    r.pinyin->caretMoved();
+    r.host->pumpUntil([&] { return false; }, 200);
+    check(ui.helper->placements().size() == 1, "caret movements are not forwarded on Wayland");
+    check(!anyPinyinWarning(*r.host, "ni"), "no input content appears in the log");
+}
+
 // 拿不到光标:不发;光标一旦有了,caretMoved 就把卡片发出去并收起系统窗。
 void cardNoCaret() {
     UiRig ui;
@@ -1288,7 +1318,7 @@ const Scenario kScenarios[] = {
     {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
     {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
     {"ui-launch", uiLaunch},
-    {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-no-caret", cardNoCaret},
+    {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-wayland-locator", cardWaylandLocator}, {"card-no-caret", cardNoCaret},
     {"card-caret-moves", cardCaretMoves}, {"card-failed", cardFailed},   {"card-timeout", cardTimeout}, {"card-link-lost", cardLinkLost},
     {"card-run-ends", cardRunEnds},    {"card-no-helper", cardNoHelper},
     {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop

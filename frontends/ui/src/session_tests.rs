@@ -42,6 +42,11 @@ impl Drop for Helper {
 
 impl Helper {
     async fn spawn(name: &str) -> Helper {
+        Helper::spawn_with_env(name, &[]).await
+    }
+
+    /// 带额外环境变量地启动(例如指向私有会话总线的 DBUS_SESSION_BUS_ADDRESS)。
+    async fn spawn_with_env(name: &str, envs: &[(&str, &str)]) -> Helper {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("ui.sock");
         // 每个测试一个子目录,并先清空:留着上次的 PNG 会让"已渲染"的检查不等本次渲染就通过。
@@ -55,6 +60,8 @@ impl Helper {
             .arg("--listen")
             .arg(&socket)
             .env("PINSHUO_UI_SNAPSHOT_DIR", &shots)
+            .env("PINSHUO_VOICE_SOUND", "off") // 测试里不出声
+            .envs(envs.iter().copied())
             .stdin(Stdio::null())
             .spawn()
             .expect("无法启动 pinshuo-ui");
@@ -227,6 +234,80 @@ async fn voice_panel_is_shown() {
     tx.send(scene_message(ended)).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     wait_for_png(&helper.shots, 2).await;
+}
+
+/// 校验动画:草稿"我想用写完输入"被校正成"我想用豆包输入"。在动画的几个时刻各截一张图(肉眼看 `shots` 的输出),
+/// 并检查这几张图确实不同(扫光、划掉、换字、结果各是一个画面)。
+#[tokio::test]
+async fn voice_verification_runs_through_its_stages() {
+    // 变更时长 1100 毫秒:0 到 308 扫光,到 682 划掉,之后换成新字;1700 毫秒时已落到"已校正 1 处"。
+    for (size, draft, fin) in [("small", "我想用写完输入", "我想用豆包输入"), ("medium", "我想用写完输入,今天天气不错", "我想用豆包输入,今天天气不错")] {
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        for (stage, delay) in [("sweep", "150"), ("struck", "520"), ("swapped", "950"), ("verdict", "1700")] {
+            let name = format!("voice_verification_{size}_{stage}");
+            let helper = Helper::spawn_with_env(&name, &[("PINSHUO_UI_SNAPSHOT_MS", delay), ("PINSHUO_VOICE_SIZE", size)]).await;
+            let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+            expect_hello(&mut inbound).await;
+            let listening = Scene {
+                seq: 1,
+                voice: Some(VoicePanel { phase: SpeechPhase::Recognizing as i32, draft: draft.into(), ..Default::default() }),
+                ..Default::default()
+            };
+            tx.send(scene_message(listening)).await.unwrap();
+            assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+            tokio::time::sleep(Duration::from_millis(400)).await; // 入场落定
+            let ended = Scene {
+                seq: 2,
+                voice: Some(VoicePanel {
+                    phase: SpeechPhase::Ended as i32,
+                    outcome: VoiceOutcome::Final as i32,
+                    draft: draft.into(),
+                    final_text: fin.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            tx.send(scene_message(ended)).await.unwrap();
+            assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+            let png = wait_for_png(&helper.shots, 2).await;
+            frames.push(std::fs::read(png).unwrap());
+        }
+        for pair in frames.windows(2) {
+            assert_ne!(pair[0], pair[1], "{size}:相邻两个阶段的画面不该一样");
+        }
+    }
+}
+
+/// `--list-screens`:每块屏幕一行(序号、输出名、大小,第一块是主屏),然后退出;不监听、不弹窗。
+#[test]
+fn list_screens_prints_one_line_per_screen_and_exits() {
+    let mut child = Command::new(app_binary())
+        .arg("--list-screens")
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env_remove("XDG_RUNTIME_DIR") // 列屏幕不需要运行时目录
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("无法启动 pinshuo-ui");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("--list-screens 20 秒内没有退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "--list-screens 应当成功退出:{status}");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut text).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines.is_empty(), "至少列出一块屏幕");
+    assert!(lines[0].trim_start().starts_with("1  ") && lines[0].ends_with("(primary)"), "第一行是主屏:{:?}", lines[0]);
+    assert!(lines.iter().all(|l| l.contains('x')), "每行带大小:{lines:?}");
 }
 
 #[tokio::test]

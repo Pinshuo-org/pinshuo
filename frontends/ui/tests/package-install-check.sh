@@ -46,7 +46,7 @@ kill "$HELPER" 2>/dev/null; wait "$HELPER" 2>/dev/null
 
 # Wayland 平台插件装上了:没有合成器,所以连接会失败,但失败信息必须是"连不上显示服务器",不是"找不到平台插件"。
 rm -f "$XDG_RUNTIME_DIR/pinshuo-ui.sock"
-env QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=none-here timeout 10 /usr/bin/pinshuo-ui >/work/wayland.log 2>&1
+env QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=none-here timeout 10 /usr/bin/pinshuo-ui >/work/wayland.log 2>&1
 # 装了:Qt 说"找到了但没法初始化"(没有合成器);没装:Qt 说"找不到"。
 ! grep -q "Could not find the Qt platform plugin" /work/wayland.log; check $? "the Qt Wayland platform plugin is installed (Qt finds it)"
 grep -q "Failed to create wl_display" /work/wayland.log; check $? "and it got as far as looking for a compositor"

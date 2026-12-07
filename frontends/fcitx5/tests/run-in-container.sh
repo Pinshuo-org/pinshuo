@@ -22,7 +22,7 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
 VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel"
 
@@ -182,8 +182,8 @@ exec /work/target/debug/pinshuo-ui --listen /share/ui.sock' </dev/null >/dev/nul
         -v "$ROOT:/src:ro" -v "$share:/share" -e PINSHUO_TEST_UI_SOCKET=/share/ui.sock -e PINSHUO_TEST_UI_OVERLAY=1 -w /src "$IMAGE" bash -c "$(configure_and_build)
 timeout 120 ./common/voice-core-harness ui-real-helper
 " </dev/null || status=$?
-    # 快照:辅助进程在最后一个 Scene 之后 450 毫秒截图;草稿那一步后等过了。
-    sleep 1
+    # 快照:辅助进程在最后一个 Scene 之后 1 秒截图(等动画落定);草稿那一步后等过了,最后一个再等一会儿。
+    sleep 3
     local shots
     shots=$(find "$share/shots" -name 'scene-*.png' | wc -l)
     echo "interop: 辅助进程渲染了 $shots 张快照"

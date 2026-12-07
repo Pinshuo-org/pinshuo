@@ -34,13 +34,25 @@ void CardView::warmUp() {
     ui_->warmUp();
 }
 
+bool CardView::locatorMode() const { return ui_ && ui_->platform() == ui::v1::PLATFORM_LINUX_WAYLAND; }
+
 bool CardView::eligible() const {
-    // 光标矩形只有 X11 下是全局坐标。Wayland 下框架给的是相对应用窗口的,不能当全局位置用。
-    return ui_ && subscription_ && caret_ && ui_->platform() == ui::v1::PLATFORM_LINUX_X11 && ui_->canFollowCaret();
+    if (!ui_ || !subscription_) return false;
+    // X11:光标矩形是全局坐标,直接交给辅助进程。
+    if (ui_->platform() == ui::v1::PLATFORM_LINUX_X11) return caret_ && ui_->canFollowCaret();
+    // Wayland:框架给的矩形是相对应用窗口的,不能当全局位置用。但辅助进程若能自己找到系统候选窗的位置(KWin),就可以发;
+    // 此时不看光标。其他情况不发,系统候选窗照旧。
+    if (locatorMode()) return ui_->canReplaceSystemUi() && ui_->locatesSystemPopup();
+    return false;
 }
 
 ui::v1::Placement CardView::placement() const {
     ui::v1::Placement where;
+    // Wayland:光标矩形是相对应用窗口的,不发。辅助进程按系统候选窗的位置摆放。
+    if (locatorMode()) {
+        where.set_caret_known(false);
+        return where;
+    }
     where.set_caret_known(caret_.has_value());
     if (caret_) {
         ui::v1::Rect *rect = where.mutable_caret();
@@ -136,7 +148,8 @@ void CardView::caretMoved(const std::optional<CaretRect> &caret) {
                       (!caret || (caret->x == lastSentCaret_->x && caret->y == lastSentCaret_->y && caret->width == lastSentCaret_->width &&
                                   caret->height == lastSentCaret_->height));
     caret_ = caret;
-    if (!content_ || same) return;
+    // Wayland:位置由辅助进程盯着系统候选窗,光标变化与它无关。
+    if (!content_ || same || locatorMode()) return;
     if (eligible() && outstanding_) {
         lastSentCaret_ = caret_;
         ui_->place(subscription_, placement());
@@ -163,6 +176,9 @@ void CardView::onSceneResult(uint64_t seq, ui::v1::DisplayState state, ui::v1::D
     resultTimer_.reset();
     if (state == ui::v1::DISPLAY_STATE_SHOWN) {
         if (!ui_->canReplaceSystemUi()) return; // 预览模式等:它显示它的,系统界面照旧
+        // Wayland:系统候选窗是辅助进程定位的依据,必须继续画。辅助进程自己在定位成功后让它透明,
+        // 它不见了或停止回话,系统候选窗自动恢复(契约 locates_system_popup)。所以这里不收起系统界面。
+        if (locatorMode()) return;
         setShown(true, true);
         return;
     }

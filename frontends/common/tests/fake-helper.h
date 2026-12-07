@@ -30,6 +30,7 @@ struct SeenScene {
     std::string draft;
     float level = 0;
     int outcome = 0;
+    std::string finalText;
     int exit = 0;
     // 候选卡片(hasCard 时有效)。
     std::string cardPreedit;
@@ -56,6 +57,7 @@ public:
     std::atomic<uint32_t> version{1};
     std::atomic<bool> overlay{true};
     std::atomic<bool> caretFollow{true};
+    std::atomic<bool> locatesPopup{false}; // Hello 里的 locates_system_popup(Wayland + KWin)
     std::atomic<HelperReply> reply{HelperReply::Shown};
 
     // 给当前流推一个 CancelRequested。返回是否有流可推。

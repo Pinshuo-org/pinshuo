@@ -25,6 +25,8 @@ pub struct View {
     pub voice_draft: String,
     pub voice_outcome: i32,
     pub voice_final: String,
+    /// 校验动画要的对比结果(JSON,见 `verify::segments_json`);没有草稿可比或不是"完成"为空。
+    pub voice_verify: String,
 
     pub notice_visible: bool,
     pub notice_text: String,
@@ -67,6 +69,12 @@ impl View {
             v.voice_draft = voice.draft.clone();
             v.voice_outcome = voice.outcome;
             v.voice_final = voice.final_text.clone();
+            // 完成并且前端给了草稿和最终文字:界面要做校验动画(草稿与最终文字对比)。
+            const ENDED: i32 = 3;
+            const FINAL: i32 = 1;
+            if voice.phase == ENDED && voice.outcome == FINAL && !voice.draft.trim().is_empty() && !voice.final_text.trim().is_empty() {
+                v.voice_verify = crate::verify::segments_json(&crate::verify::verify_segments(voice.draft.trim(), voice.final_text.trim()));
+            }
         }
 
         if let Some(notice) = &scene.notice {
@@ -78,6 +86,30 @@ impl View {
             }
         }
         v
+    }
+}
+
+impl View {
+    /// 前端收起一个还在聆听或识别的语音面板、而且是按 LINGER 收起的:最终文字已经上屏。
+    /// (前端对没听清和出错发的是带结果的 ENDED 面板;取消、失焦、被拼音接管走 IMMEDIATE。
+    /// 所以聆听或识别之后的 LINGER 收起只会出现在"识别完成,文字已提交"时。)
+    /// `previous` 是上一个 Scene 里语音面板的 (阶段, 结果),没有语音面板为 None。
+    pub fn voice_finished_by_hide(&self, previous: Option<(i32, i32)>) -> bool {
+        const LISTENING: i32 = 1;
+        const RECOGNIZING: i32 = 2;
+        !self.voice_visible && !self.exit_immediate && matches!(previous, Some((p, _)) if p == LISTENING || p == RECOGNIZING)
+    }
+
+    /// 把语音面板改成"完成"(ENDED/FINAL)。界面自己在动画结束后收起它。
+    /// 不放最终文字:前端没有在 Scene 里给它,界面也不需要。
+    pub fn mark_voice_done(&mut self) {
+        self.voice_visible = true;
+        self.voice_phase = 3;
+        self.voice_outcome = 1;
+        self.voice_level = 0.0;
+        self.voice_draft.clear();
+        self.voice_final.clear();
+        self.voice_verify.clear();
     }
 }
 
@@ -209,5 +241,46 @@ mod tests {
         let v = View::from_scene(&Scene { exit: ExitStyle::Immediate as i32, ..Scene::default() });
         assert!(v.exit_immediate);
         assert!(!View::from_scene(&Scene::default()).exit_immediate);
+    }
+
+    #[test]
+    fn lingering_hide_after_listening_or_recognizing_means_done() {
+        let linger = View::from_scene(&Scene { exit: ExitStyle::Linger as i32, ..Scene::default() });
+        let immediate = View::from_scene(&Scene { exit: ExitStyle::Immediate as i32, ..Scene::default() });
+        assert!(linger.voice_finished_by_hide(Some((1, 0))));
+        assert!(linger.voice_finished_by_hide(Some((2, 0))));
+        // 已经结束的面板(提示)、没有语音面板、IMMEDIATE(取消、失焦)都不算完成。
+        assert!(!linger.voice_finished_by_hide(Some((3, 2))));
+        assert!(!linger.voice_finished_by_hide(None));
+        assert!(!immediate.voice_finished_by_hide(Some((2, 0))));
+        // 还有语音面板的 Scene 不是收起。
+        let still = View { voice_visible: true, ..View::default() };
+        assert!(!still.voice_finished_by_hide(Some((1, 0))));
+    }
+
+    #[test]
+    fn a_final_panel_with_draft_and_final_text_carries_the_verification() {
+        let ended = |draft: &str, fin: &str, outcome: VoiceOutcome| {
+            View::from_scene(&Scene {
+                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into() }),
+                ..Scene::default()
+            })
+        };
+        let v = ended("我想用写完输入", "我想用豆包输入", VoiceOutcome::Final);
+        assert_eq!(v.voice_verify, r#"[["eq","我想用","我想用"],["chg","写完","豆包"],["eq","输入","输入"]]"#);
+        // 没有草稿(从没出过中间结果)、没有最终文字、不是 FINAL:不做校验动画。
+        assert!(ended("", "你好", VoiceOutcome::Final).voice_verify.is_empty());
+        assert!(ended("你好", "", VoiceOutcome::Final).voice_verify.is_empty());
+        assert!(ended("你好", "你好吗", VoiceOutcome::NoSpeech).voice_verify.is_empty());
+    }
+
+    #[test]
+    fn marking_done_shows_an_ended_final_panel_without_text() {
+        let mut v = View { voice_draft: "秘密".into(), voice_final: "秘密".into(), voice_level: 0.7, ..View::default() };
+        v.mark_voice_done();
+        assert!(v.voice_visible && !v.is_empty());
+        assert_eq!((v.voice_phase, v.voice_outcome), (3, 1));
+        assert!(v.voice_draft.is_empty() && v.voice_final.is_empty() && v.voice_verify.is_empty());
+        assert_eq!(v.voice_level, 0.0);
     }
 }

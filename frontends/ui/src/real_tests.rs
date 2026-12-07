@@ -188,9 +188,29 @@ fn appearance(position: PanelPosition) -> FrontendMessage {
     FrontendMessage {
         message: Some(frontend_message::Message::Appearance(Appearance {
             color_scheme: ColorScheme::Light as i32,
+            font_pixel_size: Some(20), // 固定字号,卡片高度才确定(240)
             fallback_position: position as i32,
             ..Default::default()
         })),
+    }
+}
+
+/// KWin 里这个脚本是否已加载(经 busctl 问 org.kde.kwin.Scripting.isScriptLoaded)。
+fn kwin_script_loaded(name: &str) -> bool {
+    let out = std::process::Command::new("busctl")
+        .args(["--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "isScriptLoaded", "s", name])
+        .output()
+        .expect("无法运行 busctl");
+    String::from_utf8_lossy(&out.stdout).trim() == "b true"
+}
+
+/// 测试结束时卸载脚本:辅助进程被直接杀掉(Helper 的 Drop)时来不及自己卸载,不能把脚本留在用户的 KWin 里。
+struct UnloadScript;
+impl Drop for UnloadScript {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("busctl")
+            .args(["--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", "pinshuo-caret"])
+            .output();
     }
 }
 
@@ -208,6 +228,7 @@ async fn expect_hello_real(inbound: &mut Streaming<HelperMessage>) {
             let f = h.features.expect("Hello 缺 features");
             assert!(f.overlay, "在 KWin 里辅助进程必须报告 overlay=true");
             assert!(f.caret_follow, "在 KWin 里辅助进程必须报告 caret_follow=true");
+            assert!(f.locates_system_popup, "在 KWin 里脚本装得上,辅助进程必须报告 locates_system_popup=true");
             assert!(!f.mouse_pick);
         }
         other => panic!("期望 HelperHello,收到 {other:?}"),
@@ -229,9 +250,11 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
     let before = kwin_query(tmp.path());
     assert!(before.windows.is_empty(), "测试开始前就有 pinshuo 窗口: {:?}", before.windows);
 
+    let _unload = UnloadScript;
     let helper = Helper::spawn("real-kwin").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_real(&mut inbound).await;
+    assert!(kwin_script_loaded("pinshuo-caret"), "辅助进程应该已经把定位脚本装进了 KWin");
     tx.send(appearance(PanelPosition::Unspecified)).await.unwrap();
 
     let mut seq = 0;
@@ -240,7 +263,7 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         *seq
     };
     for o in &outs {
-        // 1) 下方。窗口原点 = 内容原点 - 12;内容左缘对齐光标左缘,上缘 = 光标底 + 6。
+        // 1) 下方。窗口原点 = 卡片原点 - 14(阴影边);卡片左缘在光标左缘左 6 像素,上缘 = 光标底 + 6。窗口大小固定为卡片最大的样子。
         let (cx, cy) = (o.x + 400, o.y + 300);
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -249,11 +272,11 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: below -> {:?} class={} (scale {})", o.name, (w.x, w.y, w.w, w.h), w.class, o.scale);
-        assert_eq!((w.x, w.y), (cx - 12, cy + 20 + 6 - 12), "{}: 卡片没有在光标下方、左缘对齐", o.name);
-        assert_eq!(w.w, 360 + 24, "{}: 窗口宽度", o.name);
+        assert_eq!((w.x, w.y), (cx - 6 - 14, cy + 20 + 6 - 14), "{}: 卡片没有在光标下方、左缘在光标左 6 像素", o.name);
+        assert_eq!(w.w, 560 + 28, "{}: 窗口宽度(固定)", o.name);
         assert_eq!(view.active, before.active, "{}: 显示卡片改变了活动窗口", o.name);
 
-        // 2) 靠近底缘:翻到光标上方,窗口底 = 光标顶 - 6 + 12。
+        // 2) 靠近底缘:翻到光标上方,卡片底 = 光标顶 - 6,卡片高 240,所以窗口顶 = 光标顶 - 6 - 240 - 14。
         let cy = o.y + o.h - 30;
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -262,9 +285,9 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: flip -> {:?}", o.name, (w.x, w.y, w.w, w.h));
-        assert_eq!(w.y + w.h, cy - 6 + 12, "{}: 下方放不下,卡片应翻到光标上方", o.name);
+        assert_eq!(w.y, cy - 6 - 240 - 14, "{}: 下方放不下,卡片应翻到光标上方", o.name);
 
-        // 3) 靠近右缘:内容右缘夹在输出右缘,窗口右缘 = 输出右缘 + 12。
+        // 3) 靠近右缘:卡片右缘夹在输出右缘内 8 像素。卡片宽度随内容(240 到 560),窗口宽度固定,所以只能查范围。
         let (cx, cy) = (o.x + o.w - 10, o.y + 300);
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -273,7 +296,13 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: clamp -> {:?}", o.name, (w.x, w.y, w.w, w.h));
-        assert_eq!(w.x + w.w, o.x + o.w + 12, "{}: 卡片应被夹进输出右缘", o.name);
+        let card_left = w.x + 14;
+        assert!(
+            card_left >= o.x + o.w - 8 - 560 && card_left <= o.x + o.w - 8 - 240,
+            "{}: 卡片应被夹进输出右缘内 8 像素(卡片左缘 {card_left},输出右缘 {})",
+            o.name,
+            o.x + o.w
+        );
     }
 
     // 收起:窗口消失,焦点还是原来的窗口。
@@ -285,17 +314,19 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
     assert_eq!(view.active, before.active, "收起后活动窗口变了");
 }
 
-/// 语音面板没有光标:指定输出时水平居中于该输出,垂直按回退位置(下中 75%、上中 25%)。
+/// 语音面板没有光标:指定输出时水平居中于该输出,垂直按回退位置:上中(默认,胶囊上沿在 12% 屏高处,不小于 36)、中、下中(下沿离屏幕下沿 36)。
+/// 窗口比胶囊四周各大 24 像素,小档位胶囊高 52,窗口高 100、宽 608。
 #[tokio::test]
 #[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出面板)"]
 async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
     let tmp = tempfile::tempdir().unwrap();
     let outs = outputs();
+    let _unload = UnloadScript;
     let helper = Helper::spawn("real-kwin-voice").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_real(&mut inbound).await;
     let mut seq = 0;
-    for (position, frac) in [(PanelPosition::Unspecified, 0.75), (PanelPosition::UpperMiddle, 0.25), (PanelPosition::Middle, 0.5)] {
+    for position in [PanelPosition::Unspecified, PanelPosition::UpperMiddle, PanelPosition::Middle, PanelPosition::LowerMiddle] {
         tx.send(appearance(position)).await.unwrap();
         for o in &outs {
             tx.send(output_only(&o.name)).await.unwrap();
@@ -306,11 +337,16 @@ async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
             let view = kwin_query(tmp.path());
             let w = only_window(&view);
             let cx = w.x + w.w / 2;
-            let cy = w.y + w.h / 2;
-            eprintln!("{} {:?}: window {:?} centre ({cx},{cy})", o.name, position, (w.x, w.y, w.w, w.h));
+            eprintln!("{} {:?}: window {:?}", o.name, position, (w.x, w.y, w.w, w.h));
             assert!((cx - (o.x + o.w / 2)).abs() <= 1, "{}: 面板没有水平居中(中心 {cx},输出中心 {})", o.name, o.x + o.w / 2);
-            let expect = o.y as f64 + o.h as f64 * frac;
-            assert!((cy as f64 - expect).abs() <= 2.0, "{}: 垂直位置 {cy},期望约 {expect}", o.name);
+            let capsule_top = (w.y + 24) as f64;
+            let capsule_bottom = capsule_top + 52.0;
+            let (got, expect, what) = match position {
+                PanelPosition::Middle => ((capsule_top + capsule_bottom) / 2.0, o.y as f64 + o.h as f64 / 2.0, "中:胶囊中心"),
+                PanelPosition::LowerMiddle => (capsule_bottom, o.y as f64 + o.h as f64 - 36.0, "下中:胶囊下沿"),
+                _ => (capsule_top, o.y as f64 + (o.h as f64 * 0.12).max(36.0), "上中:胶囊上沿"),
+            };
+            assert!((got - expect).abs() <= 2.0, "{}: {what} {got},期望约 {expect}", o.name);
         }
     }
 }

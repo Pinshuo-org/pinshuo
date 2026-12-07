@@ -83,6 +83,19 @@ void VoiceView::clear(bool immediate) {
     if (wipe) host_.clearPreedit();
 }
 
+void VoiceView::finish(const std::string &draft, const std::string &finalText) {
+    if (ui_ && subscription_ && helperShown_ && !finalText.empty()) {
+        ui::v1::Scene scene;
+        ui::v1::VoicePanel *panel = scene.mutable_voice();
+        panel->set_phase(client::v1::SPEECH_PHASE_ENDED);
+        panel->set_draft(draft);
+        panel->set_outcome(ui::v1::VOICE_OUTCOME_FINAL);
+        panel->set_final_text(finalText);
+        ui_->show(subscription_, std::move(scene)); // 结果不用等:紧接着的 clear() 把它当作旧 Scene
+    }
+    clear(false);
+}
+
 void VoiceView::dismiss() {
     current_.reset();
     resultTimer_.reset();

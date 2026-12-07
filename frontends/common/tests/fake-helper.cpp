@@ -38,6 +38,7 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
     hello.mutable_hello()->set_helper_version("fake");
     hello.mutable_hello()->mutable_features()->set_overlay(overlay.load());
     hello.mutable_hello()->mutable_features()->set_caret_follow(caretFollow.load());
+    hello.mutable_hello()->mutable_features()->set_locates_system_popup(locatesPopup.load());
     {
         std::lock_guard<std::mutex> lock(mu_);
         stream->Write(hello);
@@ -66,6 +67,7 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
         seen.draft = scene.voice().draft();
         seen.level = scene.voice().level();
         seen.outcome = scene.voice().outcome();
+        seen.finalText = scene.voice().final_text();
         seen.exit = scene.exit();
         seen.cardPreedit = scene.card().preedit();
         seen.cardRun = scene.card().run_text();
