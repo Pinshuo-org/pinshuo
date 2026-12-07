@@ -10,8 +10,14 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include <fcitx-utils/event.h>
+#include <fcitx-utils/eventdispatcher.h>
+#include <fcitx/event.h>
 #include <fcitx/inputcontextproperty.h>
+#include <fcitx/instance.h>
 #include <fcitx/inputmethodengine.h>
 
 #include "gateway-address.h"
@@ -53,10 +59,21 @@ public:
     // 鼠标点中候选窗的第 row 行(页内下标)时上屏,与按数字键相同。由候选项的 select 调用。
     void pickRow(fcitx::InputContext *ic, int row);
 
+    fcitx::Instance *instance() const { return instance_; }
+    // 候选卡片视图的定时器和回到主线程用它(与语音插件各用各的)。
+    fcitx::EventDispatcher &dispatcher() { return dispatcher_; }
+
 private:
+    // Instance::watchEvent 返回的注册句柄类型(不手写它的模板参数,以免随 fcitx5 版本变动)。
+    using Watcher = decltype(std::declval<fcitx::Instance &>().watchEvent(
+        fcitx::EventType{}, fcitx::EventWatcherPhase{}, std::function<void(fcitx::Event &)>{}));
+
     fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
+    fcitx::EventDispatcher dispatcher_;
     fcitx::FactoryFor<ContextState> factory_;
+    // 事件监听:销毁即注销。声明在最后,最先销毁。
+    std::vector<Watcher> watchers_;
 };
 
 } // namespace pinshuo

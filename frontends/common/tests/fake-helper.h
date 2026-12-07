@@ -31,6 +31,18 @@ struct SeenScene {
     float level = 0;
     int outcome = 0;
     int exit = 0;
+    // 候选卡片(hasCard 时有效)。
+    std::string cardPreedit;
+    std::string cardRun;
+    std::vector<std::string> cardTexts;
+    uint32_t cardHighlight = 0;
+};
+
+// 收到的 Placement,以及它之前已经收到几个 Scene(用来检查"先位置后 Scene")。
+struct SeenPlacement {
+    bool known = false;
+    float x = 0, y = 0, width = 0, height = 0;
+    int scenesBefore = 0;
 };
 
 class FakeHelper final : public ui::v1::UiService::Service {
@@ -43,6 +55,7 @@ public:
     // 以下设置影响之后的新连接(version、overlay)或之后的 Scene(reply)。
     std::atomic<uint32_t> version{1};
     std::atomic<bool> overlay{true};
+    std::atomic<bool> caretFollow{true};
     std::atomic<HelperReply> reply{HelperReply::Shown};
 
     // 给当前流推一个 CancelRequested。返回是否有流可推。
@@ -53,6 +66,7 @@ public:
     int streams() const { return streams_.load(); }
     std::vector<SeenScene> scenes() const;
     int sceneCount() const;
+    std::vector<SeenPlacement> placements() const;
     int helloCount() const { return hellos_.load(); }
     std::string lastFrontendId() const;
     bool anyContentIn(const std::string &needle) const; // 记录里是否出现过 needle(隐私检查用)
@@ -66,6 +80,7 @@ private:
     std::unique_ptr<grpc::Server> server_;
     mutable std::mutex mu_;
     std::vector<SeenScene> scenes_;
+    std::vector<SeenPlacement> placements_;
     std::string frontendId_;
     grpc::ServerContext *context_ = nullptr;
     grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream_ = nullptr;

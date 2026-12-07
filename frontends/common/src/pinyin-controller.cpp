@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "card-view.h"
+
 namespace pinshuo {
 namespace {
 
@@ -92,7 +94,8 @@ uint32_t mapKeySym(uint32_t s) {
     }
 }
 
-PinyinController::PinyinController(GatewaySession &session, PinyinHost &host) : session_(session), host_(host), lease_(session) {
+PinyinController::PinyinController(GatewaySession &session, PinyinHost &host, UiClient *ui) : session_(session), host_(host), lease_(session) {
+    if (ui) card_ = std::make_unique<CardView>(host_, ui, [this] { redraw(); });
     // Gateway 经语音事件流告知组合丢失(事件流由语音一侧读):清空本地组合、候选窗和面板。
     session_.setCompositionLostHandler([this] { dropComposition(); });
 }
@@ -113,7 +116,14 @@ bool PinyinController::key(uint32_t keysym) {
     const uint32_t virtualKey = mapKeySym(keysym);
     if (virtualKey == 0) return false;
 
-    if (!view_.composing) return isLetter(virtualKey) && sendKey(virtualKey);
+    if (!view_.composing) {
+        if (!isLetter(virtualKey)) {
+            if (card_) card_->endRun(); // 一轮连续输入以一个交还应用的键结束:累计行清空
+            return false;
+        }
+        if (card_) card_->warmUp(); // 第一次组合:让辅助进程开始连接,不阻塞
+        return sendKey(virtualKey);
+    }
     if (virtualKey == kVkSpace) return sendKey(kVkSpace); // 空格不走 PinyinSelect,走 Gateway 的 SelectKey::Space 路径
     if (virtualKey >= kFirstSelectDigit && virtualKey <= kLastSelectDigit) {
         const uint32_t row = virtualKey - kFirstSelectDigit;
@@ -180,12 +190,16 @@ bool PinyinController::apply(const PinyinReply &reply) {
         dropComposition();
     }
     if (reply.outcome == client::v1::PINYIN_OUTCOME_UNHANDLED) return false; // 组合不变,按键交还应用
-    if (reply.outcome == client::v1::PINYIN_OUTCOME_COMMITTED && !reply.commitText.empty()) host_.commit(reply.commitText);
+    std::string committed;
+    if (reply.outcome == client::v1::PINYIN_OUTCOME_COMMITTED && !reply.commitText.empty()) {
+        host_.commit(reply.commitText);
+        committed = reply.commitText;
+    }
     setComposing(!reply.preedit.empty());
     view_.preedit = reply.preedit;
     view_.cursor = reply.cursor;
     view_.page = (view_.composing && reply.hasPage) ? reply.page : CandidatePageView{};
-    render();
+    render(committed);
     return true;
 }
 
@@ -210,9 +224,19 @@ void PinyinController::setComposing(bool value) {
     session_.setPinyinComposing(value);
 }
 
-void PinyinController::render() {
+void PinyinController::render(const std::string &committed) {
     session_.bumpPanelEpoch(); // 面板要重画了:语音的短提示不再有效
+    if (card_) card_->show(view_, committed, host_.caretRect());
+    redraw();
+}
+
+void PinyinController::redraw() {
+    view_.systemUi = !(card_ && card_->helperShowing());
     host_.render(view_);
+}
+
+void PinyinController::caretMoved() {
+    if (card_ && view_.composing) card_->caretMoved(host_.caretRect());
 }
 
 } // namespace pinshuo

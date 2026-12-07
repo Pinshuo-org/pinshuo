@@ -12,11 +12,12 @@ fcitx5 和 IBus 两个前端共用的代码(决策 0004)。不引用任何输入
 | `src/voice-controller.*` | 语音状态机;框架相关的事经 `VoiceHost` 注入 |
 | `src/pinyin-controller.*` | 拼音按键分流和组合状态;框架相关的事经 `PinyinHost` 注入;`mapKeySym` 是键符号到虚拟键码的映射 |
 | `src/ui-client.*` | 界面辅助进程(`pinshuo-ui`)的客户端:找到或拉起、开 `UiService.Session` 流、握手、发 `Scene`、交回 `SceneResult` 和取消请求(契约 `protocol/ui/ui.proto`) |
+| `src/card-view.*`、`src/pinyin-view.h`、`src/ui-host.h` | 候选卡片画在哪(与 `voice-view` 并列):辅助进程能覆盖、能跟随光标、前端有全局光标坐标(今天只有 X11)才发卡片,`SHOWN` 之后才收起系统候选窗;累计行、位置、一轮输入的结束规则见决策 0004。`UiHost` 是语音和拼音适配层共用的定时器、回主线程、日志 |
 | `src/voice-view.*` | 语音面板画在哪:辅助进程确认 `SHOWN`(且能覆盖)才收起预编辑;200 毫秒无结果、`FAILED`、断流立刻回到预编辑 |
 | `cmake/PinshuoPackaging.cmake` | RPM 打包:每个前端按组件拆成 `common`、`pinyin`、`voice` 三个包 |
 | `tests/fake-gateway.*` | 假 Gateway:真 gRPC 服务,FIFO 脚本应答,记录每次请求 |
 | `tests/fake-helper.*`、`tests/fake-helper-main.cpp` | 假界面辅助进程:真 gRPC 的 `UiService` 服务端,Hello 版本和 overlay 能力、对 Scene 的回应(SHOWN、FAILED、不回)可调,可主动推取消、断流;可执行文件版本用来测"前端拉起辅助进程" |
-| `tests/voice-core-harness.cpp` | 语音核心的 23 个场景(11 个语音状态机、12 个界面辅助进程),不链接任何输入法框架 |
+| `tests/voice-core-harness.cpp` | 语音核心和候选卡片的 35 个场景(11 个语音状态机、14 个界面辅助进程里的语音面板、10 个候选卡片),不链接任何输入法框架 |
 
 ## 界面辅助进程
 

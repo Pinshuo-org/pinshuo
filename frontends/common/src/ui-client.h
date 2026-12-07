@@ -71,13 +71,21 @@ public:
     bool usable() const;
     // 辅助进程能覆盖显示,前端因此可以收起系统自带的界面。
     bool canReplaceSystemUi() const;
+    // 辅助进程还能按光标矩形摆放(HelperFeatures.caret_follow)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
+    // 换成不跟随的窗口是退步。语音面板不要求(它本来就在固定位置)。
+    bool canFollowCaret() const;
+    // 前端所在的平台(来自环境)。光标矩形是不是全局坐标取决于它:X11 是,Wayland 不是。
+    ui::v1::Platform platform() const { return config_.platform; }
 
     // 订阅。返回的号用于 show、hide、unsubscribe。
     uint64_t subscribe(UiHandlers handlers, UiPoster poster);
     void unsubscribe(uint64_t subscription);
 
     // 发一个带面板的 Scene(seq 由这里分配)。返回 seq;返回 0 表示不可用,调用者此刻就要画系统自带的界面。
-    uint64_t show(uint64_t subscription, ui::v1::Scene scene);
+    // placement 不为空时,先于 Scene 发出(同一把锁内,中间不会插进别人的消息),面板出现时位置已经对了。
+    uint64_t show(uint64_t subscription, ui::v1::Scene scene, const ui::v1::Placement *placement = nullptr);
+    // 光标动了:只更新位置。只有当前拥有面板的订阅者才有效。
+    void place(uint64_t subscription, const ui::v1::Placement &placement);
     // 收起面板。只有当前拥有面板的订阅者才有效,别人的收起请求被忽略(免得误收另一个输入上下文的面板)。
     void hide(uint64_t subscription, ui::v1::ExitStyle exit);
 
@@ -102,6 +110,7 @@ private:
     bool connecting_ = false;
     bool usable_ = false;
     bool canReplace_ = false;
+    bool canFollow_ = false;
     std::chrono::steady_clock::time_point retryAt_{};
     std::thread worker_;
     std::map<uint64_t, Subscriber> subscribers_;

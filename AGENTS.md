@@ -20,7 +20,7 @@
   - `protocol/engine/`:Gateway 与拼音、语音后端。这份契约决定后端能不能替换。
   - `protocol/ui/`:输入法前端与界面辅助进程(候选卡片、语音面板)。决策 0005、0006。
   - `protocol/ingest/`:预留。Gateway 向外发数据的契约,这一期只留说明。
-- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`),辅助进程不可用或不能覆盖时画在预编辑里。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
+- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板和拼音候选卡片优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`、`card-view.*`),辅助进程不可用或不能覆盖时画在预编辑和系统候选窗里;候选卡片还要求能跟随光标且前端有全局光标坐标(今天只有 X11)。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
 - `frontends/ui/`:界面辅助进程(候选卡片、语音面板),Rust + cxx-qt + Qt Quick,不属根 Cargo 工作区(决策 0005、0006)。在容器里构建和测试,宿主只要 podman。
 - `gateway/`(计划):Gateway 容器。
 - `backends/`(计划):后端容器。`pinyin/<引擎>/`、`voice/<引擎>/`,每个引擎一个目录,各带自己的 `Containerfile`。

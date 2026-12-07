@@ -13,6 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <new>
 #include <mutex>
 #include <string>
@@ -27,11 +28,13 @@
 #include <cerrno>
 #include <fstream>
 
+#include "card-view.h"
 #include "fake-gateway.h"
 #include "fake-helper.h"
 #include "gateway-address.h"
 #include "gateway-session.h"
 #include "pinyin-client.h"
+#include "pinyin-controller.h"
 #include "ui-client.h"
 #include "voice-controller.h"
 #include "watchdog.h"
@@ -189,7 +192,8 @@ struct UiRig {
     std::unique_ptr<pinshuo::UiClient> client;
 
     // startHelper 为假时只配好客户端(socket 上没人),用来测辅助进程缺席。
-    explicit UiRig(bool startHelper = true, bool preview = false, const std::string &helperPath = "") {
+    explicit UiRig(bool startHelper = true, bool preview = false, const std::string &helperPath = "",
+                   pinshuo::ui::v1::Platform platform = pinshuo::ui::v1::PLATFORM_LINUX_X11) {
         char tmpl[] = "/tmp/pinshuo-ui-XXXXXX";
         if (!mkdtemp(tmpl)) {
             std::cout << "FAIL could not create a temp dir\n";
@@ -208,6 +212,7 @@ struct UiRig {
         config.socketPath = socket;
         config.helperPath = helperPath; // 空:不拉起,只连已有的
         config.frontendId = "test";
+        config.platform = platform;
         config.preview = preview;
         client = std::make_unique<pinshuo::UiClient>(config);
     }
@@ -920,6 +925,44 @@ void uiRealHelper() {
         if (std::string(step.what) == "recognizing") std::this_thread::sleep_for(std::chrono::milliseconds{900});
     }
     std::cout << "TIMINGS " << timings << "\n";
+
+    // 候选卡片带位置:真辅助进程要按契约收下 Placement 和带 card 的 Scene,并在期限内回 SHOWN。
+    {
+        const auto sentAt = std::chrono::steady_clock::now();
+        pinshuo::ui::v1::Placement where;
+        where.set_caret_known(true);
+        where.mutable_caret()->set_x(120);
+        where.mutable_caret()->set_y(80);
+        where.mutable_caret()->set_width(2);
+        where.mutable_caret()->set_height(20);
+        pinshuo::ui::v1::Scene scene;
+        pinshuo::ui::v1::CandidateCard *card = scene.mutable_card();
+        card->set_preedit("jintian");
+        card->set_cursor(7);
+        card->set_run_text("今天");
+        pb::CandidatePage *page = card->mutable_page();
+        page->set_page_size(5);
+        page->set_page_count(1);
+        page->set_total(3);
+        for (const char *text : {"今天", "金田", "近天"}) page->add_texts(text);
+        const uint64_t seq = client.show(sub, std::move(scene), &where);
+        check(seq != 0, "the real helper takes a card scene with a placement");
+        std::unique_lock<std::mutex> lock(mu);
+        const bool arrived = cv.wait_for(lock, std::chrono::seconds{3}, [&] {
+            for (const Got &g : got) if (g.seq == seq) return true;
+            return false;
+        });
+        check(arrived, "a SceneResult arrives for the card");
+        for (const Got &g : got) {
+            if (g.seq != seq) continue;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(g.at - sentAt).count();
+            std::cout << "TIMINGS card=" << ms << "ms\n";
+            check(g.state == pinshuo::ui::v1::DISPLAY_STATE_SHOWN, "the card is SHOWN");
+            check(ms < pinshuo::kSceneResultTimeout.count(), "the card result is inside the 200 ms deadline");
+        }
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds{600}); // 快照定时器有机会截图
+    }
     client.unsubscribe(sub);
 
     // --- 2. 完整流程(控制器、视图、定时器),预览模式:系统界面照旧,但不得有"辅助进程没显示"的退回 ---
@@ -958,6 +1001,279 @@ void uiRealHelper() {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// 候选卡片(拼音一侧,CardView):条件、累计行、位置、退回系统界面
+// ---------------------------------------------------------------------------
+
+// 假的拼音适配层:记下每次 render 的内容;定时器、回到主线程、日志借 FakeHost 的。
+class FakePinyinHost final : public pinshuo::PinyinHost {
+public:
+    explicit FakePinyinHost(FakeHost &base) : base_(base) {}
+
+    std::vector<pinshuo::PinyinView> renders;
+    std::vector<std::string> commits;
+    std::optional<pinshuo::CaretRect> caret = pinshuo::CaretRect{100, 200, 2, 20};
+
+    void render(const pinshuo::PinyinView &view) override { renders.push_back(view); }
+    void commit(const std::string &text) override { commits.push_back(text); }
+    std::optional<pinshuo::CaretRect> caretRect() const override { return caret; }
+    std::unique_ptr<pinshuo::UiTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        return base_.startTimer(delay, std::move(fn));
+    }
+    std::function<void(std::function<void()>)> mainThreadPoster() override { return base_.mainThreadPoster(); }
+    void logInfo(const std::string &) override {}
+    void logWarn(const std::string &message) override { base_.logWarn(message); }
+
+    bool systemUiDrawn() const { return !renders.empty() && renders.back().composing && renders.back().systemUi; }
+    bool withdrawn() const { return !renders.empty() && renders.back().composing && !renders.back().systemUi; }
+
+private:
+    FakeHost &base_;
+};
+
+struct PRig : Rig {
+    std::unique_ptr<FakePinyinHost> phost;
+    std::unique_ptr<pinshuo::PinyinController> pinyin;
+
+    explicit PRig(pinshuo::UiClient *ui) : Rig(ui) {
+        phost = std::make_unique<FakePinyinHost>(*host);
+        pinyin = std::make_unique<pinshuo::PinyinController>(*session, *phost, ui);
+    }
+};
+
+constexpr uint32_t kKeyEscape = 0xff1b;
+
+void pushKeyComposing(FakeGateway &gw, const std::string &preedit, const std::vector<std::string> &texts) {
+    Scripted<pb::PinyinKeyResponse> item;
+    auto *result = item.response.mutable_result();
+    result->set_code(pb::PINYIN_OUTCOME_COMPOSING);
+    result->set_preedit(preedit);
+    result->set_cursor(static_cast<uint32_t>(preedit.size()));
+    if (!texts.empty()) {
+        auto *page = result->mutable_page();
+        page->set_snapshot(1);
+        page->set_page_count(1);
+        page->set_page_size(5);
+        page->set_total(static_cast<uint32_t>(texts.size()));
+        for (const auto &t : texts) page->add_texts(t);
+    }
+    gw.pinyinKey.push(std::move(item));
+}
+void pushKeyCancelled(FakeGateway &gw) {
+    Scripted<pb::PinyinKeyResponse> item;
+    item.response.mutable_result()->set_code(pb::PINYIN_OUTCOME_CANCELLED);
+    gw.pinyinKey.push(std::move(item));
+}
+void pushSelectCommitted(FakeGateway &gw, const std::string &text) {
+    Scripted<pb::PinyinSelectResponse> item;
+    auto *result = item.response.mutable_result();
+    result->set_code(pb::PINYIN_OUTCOME_COMMITTED);
+    result->set_commit_text(text);
+    gw.pinyinSelect.push(std::move(item));
+}
+
+bool anyPinyinWarning(const FakeHost &host, const std::string &text) { return anyWarningContains(host, text); }
+
+// 先让辅助进程连上(确定性:否则第一个键和连接谁先到不一定),再按一个键,Gateway 回预编辑 "ni" 和三个候选。
+// expectShown 为真时返回前已处理 SHOWN。
+bool startCard(PRig &r, UiRig &ui, bool expectShown = true) {
+    pushOpenSession(*r.gw, "card-1");
+    pushCloseSession(*r.gw);
+    ui.client->warmUp();
+    if (!r.host->pumpUntil([&] { return ui.client->usable(); })) return false;
+    pushKeyComposing(*r.gw, "ni", {"你", "尼", "泥"});
+    if (!r.pinyin->key('n')) return false;
+    if (!expectShown) return true;
+    return r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 1 && r.phost->withdrawn(); });
+}
+
+// 条件都满足:卡片在辅助进程里,位置先于 Scene 到达,系统候选窗在 SHOWN 之后收起;累计行跨词累计。
+void cardShown() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(startCard(r, ui), "the helper connects, gets the card and the system candidates are withdrawn after SHOWN");
+    check(ui.helper->sceneCount() == 1, "one key produced one scene");
+    const auto first = ui.helper->scenes()[0];
+    check(first.hasCard && !first.hasVoice, "the scene carries a card and no voice panel");
+    check(first.cardPreedit == "ni" && first.cardTexts.size() == 3 && first.cardTexts[0] == "你" && first.cardRun.empty(),
+          "the card has the preedit and the candidate page, and no run text yet");
+    const auto where = ui.helper->placements();
+    check(where.size() == 1 && where[0].known && where[0].x == 100 && where[0].y == 200 && where[0].width == 2 && where[0].height == 20,
+          "the caret rectangle is sent as the placement");
+    check(where.size() == 1 && where[0].scenesBefore == 0, "the placement arrives before the scene");
+
+    pushSelectCommitted(*r.gw, "你");
+    check(r.pinyin->key('1'), "a digit picks the first candidate");
+    check(r.phost->commits == std::vector<std::string>{"你"}, "the picked word is committed");
+    check(waitScenes(r, ui, 2), "the between-words scene reaches the helper");
+    const auto between = ui.helper->scenes()[1];
+    check(between.hasCard && between.cardPreedit.empty() && between.cardTexts.empty() && between.cardRun == "你" &&
+              between.exit == pinshuo::ui::v1::EXIT_STYLE_LINGER,
+          "between two words the card is only the run text, and it lingers");
+    check(!r.phost->renders.back().composing, "nothing is composing between the words");
+
+    pushKeyComposing(*r.gw, "h", {"好", "和"});
+    check(r.pinyin->key('h'), "the next word starts");
+    check(r.phost->withdrawn(), "inside a run the system candidates stay withdrawn at once (no flash between words)");
+    check(waitScenes(r, ui, 3) && ui.helper->scenes()[2].cardRun == "你" && ui.helper->scenes()[2].cardPreedit == "h",
+          "the next card carries the run text so far");
+    pushSelectCommitted(*r.gw, "好");
+    check(r.pinyin->key('1'), "the second word is picked");
+    check(waitScenes(r, ui, 4) && ui.helper->scenes()[3].cardRun == "你好", "the run text accumulates the committed words");
+
+    // 空闲:累计行在辅助进程里淡出的同时,前端也结束这一轮。
+    check(r.host->fireTimers(pinshuo::kRunIdle) >= 1, "the idle timer is armed after a commit");
+    check(waitScenes(r, ui, 5) && !ui.helper->scenes()[4].hasCard && ui.helper->scenes()[4].exit == pinshuo::ui::v1::EXIT_STYLE_LINGER,
+          "when the run goes idle the card is dismissed with the linger exit");
+    pushKeyComposing(*r.gw, "n", {"你"});
+    check(r.pinyin->key('n'), "a new word starts after the idle time");
+    check(waitScenes(r, ui, 6) && ui.helper->scenes()[5].cardRun.empty(), "a new run starts with an empty run text");
+
+    check(!anyPinyinWarning(*r.host, "你") && !anyPinyinWarning(*r.host, "ni"), "no input content appears in the log");
+}
+
+// 辅助进程不能跟随光标:不发卡片,系统候选窗照旧。
+void cardNoFollow() {
+    UiRig ui;
+    ui.helper->caretFollow = false;
+    PRig r(ui.client.get());
+    check(startCard(r, ui, false), "keys are consumed");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(ui.client->usable() && ui.client->canReplaceSystemUi() && !ui.client->canFollowCaret(), "the helper can overlay but cannot follow the caret");
+    check(ui.helper->sceneCount() == 0 && ui.helper->placements().empty(), "no card and no placement is sent");
+    check(r.phost->systemUiDrawn(), "the system candidates are drawn");
+}
+
+// Wayland:框架给的光标矩形不是全局坐标,不发卡片。
+void cardWayland() {
+    UiRig ui(true, false, "", pinshuo::ui::v1::PLATFORM_LINUX_WAYLAND);
+    PRig r(ui.client.get());
+    check(startCard(r, ui, false), "keys are consumed");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(ui.client->canFollowCaret(), "the helper itself could follow a caret");
+    check(ui.helper->sceneCount() == 0 && ui.helper->placements().empty(), "but on Wayland no card and no placement is sent");
+    check(r.phost->systemUiDrawn(), "the system candidates are drawn");
+}
+
+// 拿不到光标:不发;光标一旦有了,caretMoved 就把卡片发出去并收起系统窗。
+void cardNoCaret() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    r.phost->caret.reset();
+    check(startCard(r, ui, false), "keys are consumed");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(ui.helper->sceneCount() == 0, "without a caret no card is sent");
+    check(r.phost->systemUiDrawn(), "the system candidates are drawn");
+    r.phost->caret = pinshuo::CaretRect{10, 20, 1, 16};
+    r.pinyin->caretMoved();
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 1 && r.phost->withdrawn(); }),
+          "when the caret becomes known the card is sent and the system candidates are withdrawn");
+}
+
+// 光标动了:只发新位置,不重发 Scene。
+void cardCaretMoves() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(startCard(r, ui), "the card is shown");
+    r.phost->caret = pinshuo::CaretRect{300, 400, 2, 20};
+    r.pinyin->caretMoved();
+    check(r.host->pumpUntil([&] { return ui.helper->placements().size() >= 2; }), "the new caret reaches the helper");
+    const auto where = ui.helper->placements();
+    check(where.back().x == 300 && where.back().y == 400 && where.back().scenesBefore == 1, "it is a placement on its own, after the one scene");
+    check(ui.helper->sceneCount() == 1, "no new scene is sent for a caret move");
+    r.pinyin->caretMoved(); // 位置没变:什么也不发
+    r.host->pumpUntil([&] { return false; }, 150);
+    check(ui.helper->placements().size() == 2, "an unchanged caret sends nothing");
+    // 光标丢了:系统候选窗接手,卡片收起。
+    r.phost->caret.reset();
+    r.pinyin->caretMoved();
+    check(r.phost->systemUiDrawn(), "a lost caret gives the system candidates back at once");
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 2; }) && !ui.helper->scenes().back().hasCard, "and the card is dismissed");
+}
+
+// 辅助进程回 FAILED:系统候选窗不收起(或收回),日志只有原因。
+void cardFailed() {
+    UiRig ui;
+    ui.helper->reply = HelperReply::Failed;
+    PRig r(ui.client.get());
+    check(startCard(r, ui, false), "keys are consumed");
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 1; }), "the card is sent");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(r.phost->systemUiDrawn(), "FAILED leaves the system candidates drawn");
+    check(anyPinyinWarning(*r.host, "not shown by helper"), "the fall-back is logged");
+    check(!anyPinyinWarning(*r.host, "ni") && !anyPinyinWarning(*r.host, "你"), "the log has no input content");
+}
+
+// 辅助进程不回话:先显示过的,200 毫秒后系统候选窗回来。
+void cardTimeout() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(startCard(r, ui), "the card is shown");
+    ui.helper->reply = HelperReply::Silent;
+    pushKeyComposing(*r.gw, "nih", {"你好"});
+    check(r.pinyin->key('h'), "another key");
+    check(r.phost->withdrawn(), "while the answer is pending the system candidates stay withdrawn");
+    check(waitScenes(r, ui, 2), "the next card reaches the helper");
+    r.host->fireTimers(pinshuo::kSceneResultTimeout);
+    check(r.phost->systemUiDrawn(), "without an answer in 200 ms the system candidates come back");
+    check(anyPinyinWarning(*r.host, "no scene result in time"), "the timeout is logged");
+}
+
+// 流断了:系统候选窗回来。
+void cardLinkLost() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(startCard(r, ui), "the card is shown");
+    ui.helper->dropStream();
+    check(r.host->pumpUntil([&] { return r.phost->systemUiDrawn(); }), "when the helper goes away the system candidates come back");
+    check(!ui.client->usable(), "the client is no longer usable");
+}
+
+// 一轮的结束:失焦、Esc、非字母键。
+void cardRunEnds() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(startCard(r, ui), "the card is shown");
+    pushSelectCommitted(*r.gw, "你");
+    check(r.pinyin->key('1') && waitScenes(r, ui, 2) && ui.helper->scenes()[1].cardRun == "你", "a word is picked and the run starts");
+
+    // 非字母键(空格)交还应用,一轮结束。
+    check(!r.pinyin->key(' '), "a space with no composition goes back to the application");
+    check(waitScenes(r, ui, 3) && !ui.helper->scenes()[2].hasCard && ui.helper->scenes()[2].exit == pinshuo::ui::v1::EXIT_STYLE_IMMEDIATE,
+          "it ends the run: the card is dismissed at once");
+    pushKeyComposing(*r.gw, "h", {"好"});
+    check(r.pinyin->key('h') && waitScenes(r, ui, 4) && ui.helper->scenes()[3].cardRun.empty(), "the next run starts with an empty run text");
+
+    // Esc:组合取消,没有上屏,一轮结束。
+    pushKeyCancelled(*r.gw);
+    check(r.pinyin->key(kKeyEscape), "Esc cancels the composition");
+    check(waitScenes(r, ui, 5) && !ui.helper->scenes()[4].hasCard && ui.helper->scenes()[4].exit == pinshuo::ui::v1::EXIT_STYLE_IMMEDIATE,
+          "cancelling dismisses the card at once");
+
+    // 失焦:release 放手会话,卡片收起。
+    pushKeyComposing(*r.gw, "n", {"你"});
+    check(r.pinyin->key('n') && waitScenes(r, ui, 6), "a new word shows a card");
+    Scripted<pb::PinyinResetResponse> reset;
+    reset.response.mutable_result();
+    r.gw->pinyinReset.push(std::move(reset));
+    r.pinyin->release();
+    check(waitScenes(r, ui, 7) && !ui.helper->scenes()[6].hasCard && ui.helper->scenes()[6].exit == pinshuo::ui::v1::EXIT_STYLE_IMMEDIATE,
+          "losing focus dismisses the card at once");
+}
+
+// 辅助进程不在:就是没有这一层。
+void cardNoHelper() {
+    UiRig ui(false);
+    PRig r(ui.client.get());
+    pushOpenSession(*r.gw, "card-n");
+    pushCloseSession(*r.gw);
+    pushKeyComposing(*r.gw, "ni", {"你", "尼"});
+    check(r.pinyin->key('n'), "a key is consumed with no helper running");
+    check(r.phost->systemUiDrawn() && r.phost->renders.back().page.texts.size() == 2, "the system candidates are drawn as before");
+    check(!ui.client->usable(), "the client is not usable");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -972,6 +1288,9 @@ const Scenario kScenarios[] = {
     {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
     {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
     {"ui-launch", uiLaunch},
+    {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-no-caret", cardNoCaret},
+    {"card-caret-moves", cardCaretMoves}, {"card-failed", cardFailed},   {"card-timeout", cardTimeout}, {"card-link-lost", cardLinkLost},
+    {"card-run-ends", cardRunEnds},    {"card-no-helper", cardNoHelper},
     {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop
 };
 

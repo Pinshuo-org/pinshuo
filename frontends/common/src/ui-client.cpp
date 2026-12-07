@@ -185,6 +185,11 @@ bool UiClient::canReplaceSystemUi() const {
     return usable_ && canReplace_;
 }
 
+bool UiClient::canFollowCaret() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return usable_ && canReplace_ && canFollow_;
+}
+
 uint64_t UiClient::subscribe(UiHandlers handlers, UiPoster poster) {
     std::lock_guard<std::mutex> lock(mu_);
     const uint64_t id = nextSubscription_++;
@@ -201,9 +206,14 @@ void UiClient::unsubscribe(uint64_t subscription) {
     }
 }
 
-uint64_t UiClient::show(uint64_t subscription, ui::v1::Scene scene) {
+uint64_t UiClient::show(uint64_t subscription, ui::v1::Scene scene, const ui::v1::Placement *placement) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!usable_ || !link_ || !subscribers_.count(subscription)) return 0;
+    if (placement) {
+        ui::v1::FrontendMessage where;
+        *where.mutable_placement() = *placement;
+        link_->push(std::move(where));
+    }
     scene.set_seq(++seq_);
     owner_ = subscription;
     seqOwner_[seq_] = subscription;
@@ -212,6 +222,14 @@ uint64_t UiClient::show(uint64_t subscription, ui::v1::Scene scene) {
     *message.mutable_scene() = std::move(scene);
     link_->push(std::move(message));
     return seq_;
+}
+
+void UiClient::place(uint64_t subscription, const ui::v1::Placement &placement) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!usable_ || !link_ || owner_ != subscription) return;
+    ui::v1::FrontendMessage message;
+    *message.mutable_placement() = placement;
+    link_->push(std::move(message));
 }
 
 void UiClient::hide(uint64_t subscription, ui::v1::ExitStyle exit) {
@@ -253,6 +271,7 @@ void UiClient::run() {
         connecting_ = false;
         usable_ = false;
         canReplace_ = false;
+        canFollow_ = false;
         link_.reset();
         owner_ = 0;
         retryAt_ = std::chrono::steady_clock::now() + kRetryDelay;
@@ -348,6 +367,7 @@ std::string UiClient::runConnection() {
                 link_ = link;
                 usable_ = true;
                 canReplace_ = overlay;
+                canFollow_ = hello.features().caret_follow();
             }
             link->acceptHello();
         } else if (message.has_scene_result()) {
@@ -383,13 +403,15 @@ std::string UiClient::runConnection() {
             }
             if (handler && poster) poster([handler = std::move(handler)] { handler(); });
         }
-        // CandidatePicked 和 PageRequested:语音视图用不到,忽略。
+        // CandidatePicked 和 PageRequested:鼠标点选要求辅助进程的窗口接收鼠标,它现在是点击穿透的(mouse_pick 为假),
+        // 前端也还没有订阅这两个回调。收到就忽略。
     }
 
     {
         std::lock_guard<std::mutex> lock(mu_);
         usable_ = false;
         canReplace_ = false;
+        canFollow_ = false;
     }
     link->cancel();
     link->close();

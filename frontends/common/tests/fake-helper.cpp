@@ -37,12 +37,25 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
     hello.mutable_hello()->set_protocol_version(version.load());
     hello.mutable_hello()->set_helper_version("fake");
     hello.mutable_hello()->mutable_features()->set_overlay(overlay.load());
+    hello.mutable_hello()->mutable_features()->set_caret_follow(caretFollow.load());
     {
         std::lock_guard<std::mutex> lock(mu_);
         stream->Write(hello);
     }
     // 版本不同时不主动关流:一个不管版本的辅助进程,前端必须自己关。
     while (stream->Read(&message)) {
+        if (message.has_placement()) {
+            SeenPlacement where;
+            where.known = message.placement().caret_known();
+            where.x = message.placement().caret().x();
+            where.y = message.placement().caret().y();
+            where.width = message.placement().caret().width();
+            where.height = message.placement().caret().height();
+            std::lock_guard<std::mutex> lock(mu_);
+            where.scenesBefore = static_cast<int>(scenes_.size());
+            placements_.push_back(where);
+            continue;
+        }
         if (!message.has_scene()) continue;
         const auto &scene = message.scene();
         SeenScene seen;
@@ -54,12 +67,16 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
         seen.level = scene.voice().level();
         seen.outcome = scene.voice().outcome();
         seen.exit = scene.exit();
+        seen.cardPreedit = scene.card().preedit();
+        seen.cardRun = scene.card().run_text();
+        for (const auto &text : scene.card().page().texts()) seen.cardTexts.push_back(text);
+        seen.cardHighlight = scene.card().page().highlight_in_page();
         {
             std::lock_guard<std::mutex> lock(mu_);
             scenes_.push_back(seen);
         }
         const HelperReply mode = reply.load();
-        if (mode == HelperReply::Silent && seen.hasVoice) continue;
+        if (mode == HelperReply::Silent && (seen.hasVoice || seen.hasCard)) continue;
         ui::v1::HelperMessage result;
         result.mutable_scene_result()->set_seq(scene.seq());
         if (!seen.hasVoice && !seen.hasCard) {
@@ -97,6 +114,11 @@ std::vector<SeenScene> FakeHelper::scenes() const {
     return scenes_;
 }
 
+std::vector<SeenPlacement> FakeHelper::placements() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return placements_;
+}
+
 int FakeHelper::sceneCount() const {
     std::lock_guard<std::mutex> lock(mu_);
     return static_cast<int>(scenes_.size());
@@ -110,7 +132,10 @@ std::string FakeHelper::lastFrontendId() const {
 bool FakeHelper::anyContentIn(const std::string &needle) const {
     std::lock_guard<std::mutex> lock(mu_);
     for (const auto &s : scenes_) {
-        if (s.draft.find(needle) != std::string::npos) return true;
+        if (s.draft.find(needle) != std::string::npos || s.cardPreedit.find(needle) != std::string::npos ||
+            s.cardRun.find(needle) != std::string::npos) {
+            return true;
+        }
     }
     return false;
 }

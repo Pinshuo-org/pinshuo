@@ -2,17 +2,22 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
+#include <fcitx-utils/misc.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/text.h>
+
+#include "ui-client.h"
 
 namespace pinshuo {
 namespace {
@@ -55,7 +60,8 @@ public:
     void render(const PinyinView &view) override {
         fcitx::InputPanel &panel = ic_->inputPanel();
         panel.reset();
-        if (view.composing) {
+        // systemUi 为假:界面辅助进程的候选卡片在画预编辑和候选,这里什么都不放(应用里也没有内嵌预编辑)。
+        if (view.composing && view.systemUi) {
             fcitx::Text preedit(view.preedit, fcitx::TextFormatFlag::Underline);
             if (view.cursor <= view.preedit.size()) preedit.setCursor(static_cast<int>(view.cursor));
             panel.setClientPreedit(preedit);
@@ -82,7 +88,41 @@ public:
     void logInfo(const std::string &message) override { FCITX_INFO() << message; }
     void logWarn(const std::string &message) override { FCITX_WARN() << message; }
 
+    // fcitx5 的光标矩形是整数像素,没设置过时四个边全是 0。X11 下是根窗口坐标;是不是全局坐标由 CardView 按平台判断。
+    std::optional<CaretRect> caretRect() const override {
+        const fcitx::Rect &rect = ic_->cursorRect();
+        if (rect.left() == 0 && rect.top() == 0 && rect.right() == 0 && rect.bottom() == 0) return std::nullopt;
+        CaretRect caret;
+        caret.x = static_cast<float>(rect.left());
+        caret.y = static_cast<float>(rect.top());
+        caret.width = static_cast<float>(rect.width());
+        caret.height = static_cast<float>(rect.height());
+        return caret;
+    }
+
+    std::unique_ptr<UiTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        auto timer = std::make_unique<Timer>();
+        timer->source = engine_->instance()->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + std::chrono::duration_cast<std::chrono::microseconds>(delay).count(), 0,
+            [fn = std::move(fn)](fcitx::EventSourceTime *, uint64_t) {
+                fn();
+                return false;
+            });
+        return timer;
+    }
+
+    std::function<void(std::function<void()>)> mainThreadPoster() override {
+        // InputContext 的弱引用只能在主线程上取,所以在这里取;返回的函数可以在 UiClient 的后台线程里调用。
+        fcitx::TrackableObjectReference<fcitx::InputContext> icRef = ic_->watch();
+        fcitx::EventDispatcher *dispatcher = &engine_->dispatcher();
+        return [dispatcher, icRef](std::function<void()> fn) { dispatcher->scheduleWithContext(icRef, std::move(fn)); };
+    }
+
 private:
+    struct Timer final : UiTimer {
+        std::unique_ptr<fcitx::EventSourceTime> source;
+    };
+
     static constexpr int kSelectKeys = 5; // 数字键 1 到 5
 
     PinyinEngine *engine_;
@@ -92,7 +132,7 @@ private:
 ContextState::ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
     : sessionHolder(SessionTable::instance().acquire(ic, client, [](const std::string &message) { FCITX_WARN() << message; })),
       host(std::make_unique<FcitxPinyinHost>(engine, ic)),
-      controller(std::make_unique<PinyinController>(*sessionHolder, *host)) {}
+      controller(std::make_unique<PinyinController>(*sessionHolder, *host, UiClient::shared("fcitx5"))) {}
 
 ContextState::~ContextState() = default;
 
@@ -100,7 +140,14 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
     : instance_(instance),
       client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
       factory_([this](fcitx::InputContext &ic) { return new ContextState(this, &ic, client_); }) {
+    dispatcher_.attach(&instance->eventLoop());
     instance->inputContextManager().registerProperty("pinshuo-pinyin", &factory_);
+    // 光标动了:候选卡片跟着走。组合中才有卡片,不在组合中控制器什么也不做。
+    watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextCursorRectChanged, fcitx::EventWatcherPhase::Default,
+                                             [this](fcitx::Event &event) {
+                                                 auto &ev = static_cast<fcitx::InputContextEvent &>(event);
+                                                 ev.inputContext()->propertyFor(&factory_)->controller->caretMoved();
+                                             }));
     FCITX_INFO() << "pinshuo: loaded";
     client::v1::GetCapabilitiesResponse response;
     std::string error;
@@ -112,7 +159,10 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
     FCITX_INFO() << "pinshuo: gateway capabilities " << describeCapabilities(response);
 }
 
-PinyinEngine::~PinyinEngine() = default;
+PinyinEngine::~PinyinEngine() {
+    watchers_.clear();
+    dispatcher_.detach();
+}
 
 // 按键的去向(分流在 PinyinController::key,语音热键不在这里:pinshuo-voice 插件在输入法之前拦截它):
 // 这里只做 fcitx5 一侧的事:抬起不处理;带 Shift、Ctrl、Alt、Super 的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求)。

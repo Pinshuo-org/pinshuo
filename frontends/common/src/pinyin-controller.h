@@ -12,8 +12,12 @@
 #include <memory>
 #include <string>
 
+#include <optional>
+
 #include "gateway-session.h"
 #include "pinyin-client.h"
+#include "pinyin-view.h"
+#include "ui-host.h"
 
 namespace pinshuo {
 
@@ -21,27 +25,24 @@ namespace pinshuo {
 // 返回 0 表示没有对应的虚拟键:该键不发给 Gateway,交还应用。映射表与 Gateway 键路径对齐,见 README 的按键表。
 uint32_t mapKeySym(uint32_t keysym);
 
-// 画给用户看的拼音状态。composing 为假时,适配层清空预编辑和候选窗。
-struct PinyinView {
-    bool composing = false;
-    std::string preedit;
-    uint32_t cursor = 0; // 字节偏移,在 preedit 范围内
-    CandidatePageView page; // 当前页,由 Gateway 给出;翻页和高亮都由 Gateway 决定
-};
+class CardView;
+class UiClient;
 
-class PinyinHost {
+// 框架适配层。定时器、回到主线程和日志来自 UiHost,与语音的适配层共用。
+class PinyinHost : public UiHost {
 public:
-    virtual ~PinyinHost() = default;
-    // 状态变了,重画。
+    // 状态变了,重画。composing 为假时,适配层清空预编辑和候选窗;systemUi 为假时,composing 为真也不画
+    // (界面辅助进程的候选卡片在画,见 card-view.h)。
     virtual void render(const PinyinView &view) = 0;
     virtual void commit(const std::string &text) = 0;
-    virtual void logInfo(const std::string &message) = 0;
-    virtual void logWarn(const std::string &message) = 0;
+    // 光标矩形,全局逻辑像素;框架没给或不可信时返回空。是不是全局坐标由 CardView 按平台判断,适配层原样给。
+    virtual std::optional<CaretRect> caretRect() const { return std::nullopt; }
 };
 
 class PinyinController {
 public:
-    PinyinController(GatewaySession &session, PinyinHost &host);
+    // ui 不为空时,候选卡片在条件满足时画在界面辅助进程里(CardView);其余情况画在系统自带的预编辑和候选窗里,与 ui 为空一样。
+    PinyinController(GatewaySession &session, PinyinHost &host, UiClient *ui = nullptr);
     ~PinyinController(); // 放手会话(组合还在先 PinyinReset)
 
     PinyinController(const PinyinController &) = delete;
@@ -57,6 +58,8 @@ public:
     void release();
     // 只清本地组合并重画,不发请求。
     void dropComposition();
+    // 框架报告光标动了(适配层调用)。组合中且卡片在显示时,把新位置交给辅助进程。
+    void caretMoved();
 
     const PinyinView &view() const { return view_; }
     bool composing() const { return view_.composing; }
@@ -67,13 +70,17 @@ private:
     bool apply(const PinyinReply &reply);
     void failed(const CallResult &result);
     void setComposing(bool value);
-    void render();
+    // committed:这次结果上屏的文字(没有就空),交给候选卡片接到累计行。
+    void render(const std::string &committed = std::string());
+    // 只按当前状态重画系统界面(辅助进程的显示状态变了)。
+    void redraw();
     void releaseSession();
 
     GatewaySession &session_;
     PinyinHost &host_;
     SessionLease lease_;
     PinyinView view_;
+    std::unique_ptr<CardView> card_; // ui 为空时没有
 };
 
 } // namespace pinshuo

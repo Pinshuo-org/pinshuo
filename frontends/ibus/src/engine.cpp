@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "gateway-address.h"
@@ -89,7 +90,7 @@ struct GlibTimerState {
     bool done = false;
 };
 
-class GlibTimer final : public pinshuo::VoiceTimer {
+class GlibTimer final : public pinshuo::UiTimer {
 public:
     explicit GlibTimer(std::shared_ptr<GlibTimerState> state) : state_(std::move(state)) {}
     ~GlibTimer() override {
@@ -110,6 +111,37 @@ struct PostClosure {
     std::function<void()> fn;
 };
 
+// 语音和拼音的适配器共用:一次性定时器、回到主线程。
+std::unique_ptr<pinshuo::UiTimer> glibStartTimer(std::chrono::milliseconds delay, std::function<void()> fn) {
+    auto state = std::make_shared<GlibTimerState>();
+    auto *closure = new TimerClosure{std::move(fn), state};
+    state->id = g_timeout_add_full(
+        G_PRIORITY_DEFAULT, static_cast<guint>(delay.count()),
+        [](gpointer data) -> gboolean {
+            auto *c = static_cast<TimerClosure *>(data);
+            c->state->done = true;
+            c->fn();
+            return G_SOURCE_REMOVE;
+        },
+        closure, [](gpointer data) { delete static_cast<TimerClosure *>(data); });
+    return std::make_unique<GlibTimer>(std::move(state));
+}
+
+// 可从事件流的后台线程调用:g_idle_add 是线程安全的。引擎实例销毁后到达的任务,靠 alive 丢弃。
+std::function<void(std::function<void()>)> glibPoster(std::weak_ptr<bool> alive) {
+    return [alive](std::function<void()> fn) {
+        auto *c = new PostClosure{alive, std::move(fn)};
+        g_idle_add_full(
+            G_PRIORITY_DEFAULT,
+            [](gpointer data) -> gboolean {
+                auto *p = static_cast<PostClosure *>(data);
+                if (p->hostAlive.lock()) p->fn();
+                return G_SOURCE_REMOVE;
+            },
+            c, [](gpointer data) { delete static_cast<PostClosure *>(data); });
+    };
+}
+
 class IbusVoiceHost final : public pinshuo::VoiceHost {
 public:
     IbusVoiceHost(IBusEngine *engine, GatewaySession *session) : engine_(engine), session_(session) {}
@@ -124,36 +156,11 @@ public:
     void commit(const std::string &text) override { ibus_engine_commit_text(engine_, ibus_text_new_from_string(text.c_str())); }
     void pinyinCompositionLost() override { session_->notifyCompositionLost(); }
 
-    std::unique_ptr<pinshuo::VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
-        auto state = std::make_shared<GlibTimerState>();
-        auto *closure = new TimerClosure{std::move(fn), state};
-        state->id = g_timeout_add_full(
-            G_PRIORITY_DEFAULT, static_cast<guint>(delay.count()),
-            [](gpointer data) -> gboolean {
-                auto *c = static_cast<TimerClosure *>(data);
-                c->state->done = true;
-                c->fn();
-                return G_SOURCE_REMOVE;
-            },
-            closure, [](gpointer data) { delete static_cast<TimerClosure *>(data); });
-        return std::make_unique<GlibTimer>(std::move(state));
+    std::unique_ptr<pinshuo::UiTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        return glibStartTimer(delay, std::move(fn));
     }
 
-    std::function<void(std::function<void()>)> mainThreadPoster() override {
-        // 可从事件流的后台线程调用:g_idle_add 是线程安全的。引擎实例销毁后到达的任务,靠 alive_ 丢弃。
-        std::weak_ptr<bool> alive = alive_;
-        return [alive](std::function<void()> fn) {
-            auto *c = new PostClosure{alive, std::move(fn)};
-            g_idle_add_full(
-                G_PRIORITY_DEFAULT,
-                [](gpointer data) -> gboolean {
-                    auto *p = static_cast<PostClosure *>(data);
-                    if (p->hostAlive.lock()) p->fn();
-                    return G_SOURCE_REMOVE;
-                },
-                c, [](gpointer data) { delete static_cast<PostClosure *>(data); });
-        };
-    }
+    std::function<void(std::function<void()>)> mainThreadPoster() override { return glibPoster(alive_); }
 
     void logInfo(const std::string &message) override { g_message("%s", message.c_str()); }
     void logWarn(const std::string &message) override { g_warning("%s", message.c_str()); }
@@ -169,7 +176,8 @@ public:
     explicit IbusPinyinHost(IBusEngine *engine) : engine_(engine) {}
 
     void render(const pinshuo::PinyinView &view) override {
-        if (!view.composing) {
+        // systemUi 为假:界面辅助进程的候选卡片在画预编辑和候选,这里全部收起。
+        if (!view.composing || !view.systemUi) {
             ibus_engine_hide_preedit_text(engine_);
             ibus_engine_hide_lookup_table(engine_);
             return;
@@ -187,11 +195,35 @@ public:
         ibus_engine_update_lookup_table(engine_, table, TRUE);
     }
     void commit(const std::string &text) override { ibus_engine_commit_text(engine_, ibus_text_new_from_string(text.c_str())); }
+
+    // IBus 的 set_cursor_location 给的矩形。没收到过(或四个值全是 0)就是未知。X11 下是屏幕坐标;
+    // 是不是全局坐标由 CardView 按平台判断。
+    std::optional<pinshuo::CaretRect> caretRect() const override { return caret_; }
+    void setCaret(int x, int y, int width, int height) {
+        if (x == 0 && y == 0 && width == 0 && height == 0) {
+            caret_.reset();
+            return;
+        }
+        pinshuo::CaretRect rect;
+        rect.x = static_cast<float>(x);
+        rect.y = static_cast<float>(y);
+        rect.width = static_cast<float>(width);
+        rect.height = static_cast<float>(height);
+        caret_ = rect;
+    }
+
+    std::unique_ptr<pinshuo::UiTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        return glibStartTimer(delay, std::move(fn));
+    }
+    std::function<void(std::function<void()>)> mainThreadPoster() override { return glibPoster(alive_); }
+
     void logInfo(const std::string &message) override { g_message("%s", message.c_str()); }
     void logWarn(const std::string &message) override { g_warning("%s", message.c_str()); }
 
 private:
     IBusEngine *engine_;
+    std::optional<pinshuo::CaretRect> caret_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 // 一个引擎实例的状态,第一次回调时创建。声明顺序有意义:成员按相反顺序销毁,控制器先于它们用到的适配器和会话。
@@ -208,7 +240,7 @@ struct EngineState {
         voice = std::make_unique<VoiceController>(*session, *voiceHost, UiClient::shared("ibus"));
         if (g.withPinyin) {
             pinyinHost = std::make_unique<IbusPinyinHost>(engine);
-            pinyin = std::make_unique<PinyinController>(*session, *pinyinHost);
+            pinyin = std::make_unique<PinyinController>(*session, *pinyinHost, UiClient::shared("ibus"));
         }
     }
     ~EngineState() {
@@ -282,6 +314,14 @@ static void engine_candidate_clicked(IBusEngine *engine, guint index, guint butt
     if (s.pinyin) s.pinyin->pickRow(static_cast<int>(index));
 }
 
+// 应用报告光标位置:拼音的候选卡片跟着走。语音面板在固定位置,不用它。
+static void engine_set_cursor_location(IBusEngine *engine, gint x, gint y, gint w, gint h) {
+    EngineState &s = stateOf(engine);
+    if (!s.pinyin) return;
+    s.pinyinHost->setCaret(x, y, w, h);
+    s.pinyin->caretMoved();
+}
+
 static void engine_finalize(GObject *object) {
     PinshuoEngine *self = PINSHUO_ENGINE(object);
     delete self->state;
@@ -297,6 +337,7 @@ static void pinshuo_engine_class_init(PinshuoEngineClass *klass) {
     ec->disable = engine_disable;
     ec->reset = engine_reset;
     ec->candidate_clicked = engine_candidate_clicked;
+    ec->set_cursor_location = engine_set_cursor_location;
 }
 static void pinshuo_engine_init(PinshuoEngine *self) { self->state = nullptr; }
 

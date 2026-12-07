@@ -18,6 +18,7 @@
 
 #include "gateway-session.h"
 #include "pinyin-client.h"
+#include "ui-host.h"
 
 namespace pinshuo {
 
@@ -31,17 +32,12 @@ inline constexpr std::chrono::milliseconds kHintDuration{1500};
 // 打开 SessionEvents 流并等待服务端响应头的上限。
 inline constexpr std::chrono::milliseconds kStreamReadyTimeout{500};
 
-// 定时器句柄:销毁即取消。
-class VoiceTimer {
-public:
-    virtual ~VoiceTimer() = default;
-};
+using VoiceTimer = UiTimer;
 
 // 框架适配层。所有方法都在主线程上被调用(mainThreadPoster 返回的函数除外,它可以从任意线程调用)。
-class VoiceHost {
+// 定时器、回到主线程和日志来自 UiHost,与拼音的适配层共用。
+class VoiceHost : public UiHost {
 public:
-    virtual ~VoiceHost() = default;
-
     // 当前输入上下文里拼音是否有组合。有组合时语音键交还应用(Gateway 也会拒绝:PINYIN_COMPOSING)。
     virtual bool pinyinComposing() const = 0;
     // 在预编辑位置显示一行带下划线的文字,光标在末尾。空文字等于清空。
@@ -52,14 +48,6 @@ public:
     virtual void commit(const std::string &text) = 0;
     // Gateway 丢弃了拼音组合:适配层清空自己的组合和候选窗。
     virtual void pinyinCompositionLost() = 0;
-    // 一次性定时器:delay 之后在主线程上调用 fn。返回的句柄销毁时取消。
-    virtual std::unique_ptr<VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) = 0;
-    // 返回一个"把 fn 交到主线程执行"的函数。本方法在主线程上调用;返回的函数可从任意线程调用(事件流的后台线程用它),
-    // 输入上下文已经销毁时可以丢弃 fn。框架里只能在主线程上取的东西(例如 fcitx5 的 InputContext 弱引用)在这里取。
-    virtual std::function<void(std::function<void()>)> mainThreadPoster() = 0;
-    // 日志:只含方法名、状态码、错误码,不含识别文字。
-    virtual void logInfo(const std::string &message) = 0;
-    virtual void logWarn(const std::string &message) = 0;
 };
 
 class VoiceController {
