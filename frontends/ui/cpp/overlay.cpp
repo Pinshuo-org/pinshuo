@@ -68,6 +68,22 @@ extern "C" void pinshuo_overlay_attach() {
     layer->setScope(QStringLiteral("pinshuo-ui"));
 }
 
+// 明确指定输出:不指定时合成器按"当前活动的输出"放,边距就对不上屏幕了。
+// layer-shell-qt 6.4 起有 setWantsToBeOnActiveScreen 和 setScreen;更早的版本(例如 Debian 13 的 6.3.4)没有,输出跟着 QWindow 的
+// 屏幕走(ScreenFromQWindow),上面已经用 QWindow::setScreen 设过了。按库实际有的接口在编译期选:
+//   0 号重载:新接口;1 号:旧接口里有 setScreenConfiguration 就显式选 ScreenFromQWindow;2 号:什么都不用做。
+template <class W>
+auto layerSelectScreen(W *w, QScreen *screen, int) -> decltype(w->setWantsToBeOnActiveScreen(false), w->setScreen(screen), void()) {
+    w->setWantsToBeOnActiveScreen(false);
+    w->setScreen(screen);
+}
+template <class W>
+auto layerSelectScreen(W *w, QScreen *, long) -> decltype(w->setScreenConfiguration(W::ScreenFromQWindow), void()) {
+    w->setScreenConfiguration(W::ScreenFromQWindow);
+}
+template <class W>
+void layerSelectScreen(W *, QScreen *, ...) {}
+
 extern "C" void pinshuo_overlay_move(std::int32_t x, std::int32_t y) {
     if (!g_window) return;
     if (g_mode != 1) {
@@ -86,9 +102,7 @@ extern "C" void pinshuo_overlay_move(std::int32_t x, std::int32_t y) {
         if (wasVisible) g_window->show();
     }
     auto *layer = LayerShellQt::Window::get(g_window);
-    // 明确指定输出:不指定时合成器按"当前活动的输出"放,边距就对不上屏幕了。
-    layer->setWantsToBeOnActiveScreen(false);
-    layer->setScreen(target);
+    layerSelectScreen(layer, target, 0);
     const QRect geometry = target->geometry();
     layer->setMargins(QMargins(x - geometry.x(), y - geometry.y(), 0, 0));
 }

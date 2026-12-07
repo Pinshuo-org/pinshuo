@@ -52,6 +52,7 @@ done
 ! rpm -qp --requires "$VOICE" | grep "pinshuo-ibus-pinyin" >/dev/null; check $? "voice does not require pinyin"
 ! rpm -qp --requires "$PINYIN" | grep "pinshuo-ibus-voice" >/dev/null; check $? "pinyin does not require voice"
 rpm -qp --suggests "$VOICE" | grep "^pinshuo-ui$" >/dev/null; check $? "voice suggests the pinshuo-ui helper"
+rpm -qp --suggests "$PINYIN" | grep "^pinshuo-ui$" >/dev/null; check $? "pinyin suggests the pinshuo-ui helper (the candidate card)"
 rpm -qp --requires "$COMMON" | grep "libibus" >/dev/null; check $? "common requires libibus (computed from the ELF, not hand-written)"
 rpm -i --nosignature --test "$VOICE" 2>/dev/null; rc=$?; check $([ $rc -ne 0 ]; echo $?) "voice alone without common is refused by rpm"
 

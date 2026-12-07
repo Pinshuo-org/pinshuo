@@ -7,6 +7,9 @@
 #   overlay 覆盖层端到端测试(src/overlay_tests.rs),三段:无头 sway(两块 1280x720 的输出,有 layer-shell):能力报告、跟随光标、
 #           回退位置、第二块屏幕、不是普通窗口、不改变焦点,用 grim 截图从像素上量位置;Xvfb(X11,无窗口管理器):位置、绕过窗口
 #           管理器、焦点;weston(没有 layer-shell):必须如实报告 overlay=false
+#   package     构建 RPM(Fedora 容器),检查里面装了什么、依赖什么、Qt 链接得对不对(动态、没有仅 GPL 的模块),装、卸、什么都不留;
+#               再在一个干净的 Fedora 容器里按包声明的依赖装上它,真的启动辅助进程
+#   package-deb 同上,DEB(Debian 13 容器和一个干净的 Debian 13 容器);另有一个负对照:拿掉 qml6-module-qtquick 后辅助进程必须起不来
 #   shots   跑会话测试并把渲染出的 PNG 复制到 <仓库>/frontends/ui/target-shots/(肉眼检查用,已被忽略)
 #
 # 源码只读挂载;构建产物在命名卷里(pinshuo-ui-target),crates 缓存在另一个卷(pinshuo-ui-cargo)。
@@ -20,7 +23,7 @@ ROOT=$(cd "$UI/../.." && pwd)
 IMAGE=pinshuo-ui-probe
 
 usage() {
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 build_image() {
@@ -92,6 +95,31 @@ shots)
     mkdir -p "$SHOTS_DIR"
     export SHOTS_DIR
     run_in_container 'export PINSHUO_UI_TEST_SHOTS=/shots; cargo build 2>&1 | tail -3; timeout 400 cargo test session_tests -- --test-threads=1 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -60'
+    ;;
+package|package-deb)
+    # 两段:构建容器里构建并检查,产物放到宿主的临时目录;干净容器里装它并启动。要联网(cargo 下载 crates,干净容器装依赖)。
+    kind=rpm; clean_image=registry.fedoraproject.org/fedora:45
+    if [ "$1" = package-deb ]; then
+        kind=deb; clean_image=docker.io/library/debian:stable-slim
+        echo "[image] podman build pinshuo-ui-deb"
+        timeout 1200 podman build -t pinshuo-ui-deb -f "$UI/Containerfile.debian" "$UI" </dev/null
+        BUILD_IMAGE=pinshuo-ui-deb
+    else
+        build_image
+        BUILD_IMAGE=$IMAGE
+    fi
+    touch "$UI/Cargo.lock" "$UI/.qmlls.ini"
+    OUT=$(mktemp -d)
+    trap 'rm -rf "$OUT"' EXIT
+    chmod 777 "$OUT"
+    timeout 2400 podman run --rm --security-opt label=disable \
+        -v "$ROOT:/src:ro" -v "$UI/Cargo.lock:/src/frontends/ui/Cargo.lock" -v "$OUT:/out" \
+        -v "pinshuo-ui-target-$kind:/work/target" -v pinshuo-ui-cargo:/work/cargo \
+        -e CARGO_HOME=/work/cargo -w /src/frontends/ui "$BUILD_IMAGE" bash /src/frontends/ui/tests/package-check.sh "$kind" </dev/null
+    echo "== clean system ($clean_image)"
+    timeout 1200 podman run --rm --security-opt label=disable \
+        -v "$ROOT:/src:ro" -v "$OUT:/out:ro" "$clean_image" \
+        bash -c "mkdir -p /work && bash /src/frontends/ui/tests/package-install-check.sh $kind" </dev/null
     ;;
 -h|--help)
     usage

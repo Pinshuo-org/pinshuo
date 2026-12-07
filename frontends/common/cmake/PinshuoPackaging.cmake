@@ -5,7 +5,8 @@
 # pinyin 和 voice 各自依赖同版本的 common,所以可以只装其中一个,也可以两个都装。
 # 共享库依赖(grpc、protobuf、fcitx5 或 ibus 的库)由 rpmbuild(RPM)或 dpkg-shlibdeps(DEB)按 ELF 自动算出,这里不手写;
 # 只有包与包之间的依赖(pinyin、voice 依赖同版本的 common)和建议(voice 建议 pinshuo-ui)是写明的。
-# 辅助进程 pinshuo-ui(界面)是另一个组件,不在这里打包;voice 包只把它列为建议(Suggests)。
+# 辅助进程 pinshuo-ui(界面:语音面板、候选卡片)是另一个包,由 frontends/ui 打包,两个前端共用同一个;
+# 这里的 voice 和 pinyin 包只把它列为建议(Suggests),不是依赖:它要带进 Qt,而没有它输入照常。
 #
 # 用法(在各前端的 CMakeLists.txt 末尾,所有 install() 之后):
 #   include(../common/cmake/PinshuoPackaging.cmake)
@@ -56,9 +57,10 @@ function(pinshuo_packaging)
             endif()
         endforeach()
     endforeach()
-    # 界面辅助进程是可选的:有它时语音面板独立显示,没有就画在预编辑里。
-    set(CPACK_RPM_voice_PACKAGE_SUGGESTS "pinshuo-ui")
-    set(CPACK_RPM_VOICE_PACKAGE_SUGGESTS "pinshuo-ui")
+    # 界面辅助进程是可选的:有它时语音面板和候选卡片独立显示,没有就画在预编辑和系统候选窗里。
+    foreach(comp voice VOICE pinyin PINYIN)
+        set(CPACK_RPM_${comp}_PACKAGE_SUGGESTS "pinshuo-ui")
+    endforeach()
 
     # --- DEB ---
     # 发行者在配置时给 PINSHUO_PACKAGE_MAINTAINER;不给就不设,cpack -G DEB 会因缺 Maintainer 而失败(这是想要的)。
@@ -82,8 +84,9 @@ function(pinshuo_packaging)
             endif()
         endforeach()
     endforeach()
-    set(CPACK_DEBIAN_VOICE_PACKAGE_SUGGESTS "pinshuo-ui")
-    set(CPACK_DEBIAN_voice_PACKAGE_SUGGESTS "pinshuo-ui")
+    foreach(comp voice VOICE pinyin PINYIN)
+        set(CPACK_DEBIAN_${comp}_PACKAGE_SUGGESTS "pinshuo-ui")
+    endforeach()
 
     # 把变量交给 CPack(函数里 set 的变量在 include(CPack) 前对它可见即可,但 include 必须在同一作用域)。
     include(CPack)

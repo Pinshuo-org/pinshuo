@@ -34,8 +34,20 @@ frontends/ui/tests/run-in-container.sh build   # 构建
 frontends/ui/tests/run-in-container.sh test    # 全部测试
 frontends/ui/tests/run-in-container.sh shots   # 会话测试,PNG 留在 target-shots/<测试名>/
 frontends/ui/tests/run-in-container.sh overlay # 覆盖层:无头 sway、Xvfb、weston,用截图量窗口位置
+frontends/ui/tests/run-in-container.sh package     # RPM(Fedora 容器)+ 干净容器里装上并启动
+frontends/ui/tests/run-in-container.sh package-deb # DEB(Debian 13 容器)+ 干净容器里装上并启动
 frontends/ui/tests/real-desktop.sh             # 在你正在用的 KDE Wayland 会话里验证覆盖层(见下)
 ```
+
+## 发行包
+
+单个包 `pinshuo-ui`(`CMakeLists.txt`,CPack 生成 RPM 和 DEB;CMake 只是包一层 `cargo build --release --locked`)。包里是 `/usr/bin/pinshuo-ui` 和 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`(在 `packaging/`)。Qt 动态链接,依赖发行版自己的 Qt 6:RPM 需要 `qt6-qtwayland`、`layer-shell-qt`,DEB 需要 `qml6-module-qtquick`、`qt6-wayland`、`layer-shell-qt`,其余共享库依赖由 rpmbuild、`dpkg-shlibdeps` 按 ELF 算出。DEB 的 Maintainer 是必填字段,仓库里不替发行者写:配置时给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
+
+`package` 和 `package-deb` 分两段:第一段在构建容器里检查包里装了什么、依赖什么、`ldd` 里有没有仅 GPL 的 Qt 库(名单见 `docs/compliance/qt-lgpl.md`)、安装卸载后什么都不留;第二段在一个**干净**的容器里只按包声明的依赖安装,启动辅助进程(offscreen),确认 socket 建立、日志里没有 QML 或平台插件错误。DEB 还有一个负对照:去掉 `qml6-module-qtquick` 后辅助进程必须起不来,证明这条依赖是必要的。
+
+Debian 13 自带的 rustc 是 1.85,比 cxx、tonic 需要的 1.88 低,所以 Debian 的构建镜像(`Containerfile.debian`)以官方 `rust:1-trixie` 为底,再装 Qt 6 开发包。Debian 13 的 layer-shell-qt 是 6.3.4,没有 `setWantsToBeOnActiveScreen` 和 `setScreen`(6.4 起才有);`cpp/overlay.cpp` 按编译期可用的接口选,6.3 下指定屏幕的能力较弱。
+
+**没验证的:** 覆盖层在 layer-shell-qt 6.3.4 上的实际行为(Debian 上只编译、打包、起进程,没有跑 `overlay` 那组桌面测试);包没有签名;Ubuntu 等其他发行版;装好后在真实桌面上用;`Cargo.lock` 里 Rust 依赖的许可证没有扫描(`THIRD-PARTY-NOTICES.md` 里如实写了不完整)。
 
 `real-desktop.sh` 在容器里只构建,测试在宿主上跑,辅助进程用真的 KWin:会在屏幕上短暂弹出卡片和语音面板,约一分钟,不改设置、不点击、不输入。位置不靠截图量(真实桌面的内容在变),而是让 KWin 经一个只读的脚本报告窗口几何(`src/real_tests.rs`)。需要宿主有 Qt 6 运行库、`layer-shell-qt`、`kscreen-doctor`、`busctl`、`dbus-monitor`。
 

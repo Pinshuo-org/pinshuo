@@ -56,6 +56,7 @@ done
 ! field "$VOICE" Depends | grep "$P-pinyin" >/dev/null; check $? "voice does not depend on pinyin"
 ! field "$PINYIN" Depends | grep "$P-voice" >/dev/null; check $? "pinyin does not depend on voice"
 field "$VOICE" Suggests | grep "^pinshuo-ui$" >/dev/null; check $? "voice suggests the pinshuo-ui helper"
+field "$PINYIN" Suggests | grep "^pinshuo-ui$" >/dev/null; check $? "pinyin suggests the pinshuo-ui helper (the candidate card)"
 field "$COMMON" Maintainer | grep "test@invalid" >/dev/null; check $? "the maintainer comes from the build, not from the repository"
 
 if [ "$FRONTEND" = fcitx5 ]; then

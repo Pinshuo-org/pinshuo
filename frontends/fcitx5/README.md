@@ -48,7 +48,7 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 
 **安装组件**:`cmake --install <构建目录> --component common|pinyin|voice`。`common` 装 `libpinshuo_core.so`(两个插件必须共用这一份:protobuf 描述符池和会话表在进程里只能有一份),`pinyin` 装拼音插件和输入法条目,`voice` 装语音插件。要用哪个就装 `common` 加哪个。已在容器里核对三个组件各自装出的文件。
 
-**发行包**(RPM):`pinshuo-fcitx5-common`、`pinshuo-fcitx5-pinyin`、`pinshuo-fcitx5-voice`。`pinyin` 和 `voice` 各依赖同版本的 `common`,彼此不依赖,所以可以只装语音、只装拼音或都装;`voice` 建议(Suggests)`pinshuo-ui`。
+**发行包**(RPM):`pinshuo-fcitx5-common`、`pinshuo-fcitx5-pinyin`、`pinshuo-fcitx5-voice`。`pinyin` 和 `voice` 各依赖同版本的 `common`,彼此不依赖,所以可以只装语音、只装拼音或都装;`voice` 和 `pinyin` 建议(Suggests)`pinshuo-ui`(界面辅助进程,另一个包,见 `frontends/ui/README.md`;两个前端共用它)。
 构建:`cmake -S frontends/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。DEB:`cpack -G DEB`,配置时要给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`;检查见 `frontends/common/tests/package-deb.sh fcitx5`(Debian 13 容器)。
 
 **界面辅助进程**:语音插件在辅助进程能覆盖显示时把语音面板画在它里面,否则画在预编辑里;环境变量见 `../common/README.md`。

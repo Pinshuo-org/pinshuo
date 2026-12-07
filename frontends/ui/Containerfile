@@ -1,5 +1,5 @@
 FROM registry.fedoraproject.org/fedora:45
-RUN dnf -y install gcc-c++ cmake ninja-build pkgconf-pkg-config cargo rust \
+RUN dnf -y install gcc-c++ cmake ninja-build rpm-build pkgconf-pkg-config cargo rust \
         qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel qt6-qtwayland-devel \
         mesa-libGL-devel libxkbcommon-devel layer-shell-qt-devel google-noto-sans-cjk-vf-fonts \
         sway grim wayland-utils xorg-x11-server-Xvfb xdotool xwininfo weston \

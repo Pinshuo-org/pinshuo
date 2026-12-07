@@ -44,14 +44,14 @@ Qt Canvas Painter、CoAP、Graphs、GRPC、HTTP Server、Lottie Animation、MQTT
 
 ### 2.1 链接方式与进程边界
 
-- [ ] Qt 以动态库形式分发,不静态链接。Qt 官方明确提示静态链接可能改变"使用库的作品"的认定。
-- [ ] 辅助进程是独立的可执行文件,与输入法插件通过 gRPC 通信;输入法插件不链接 Qt。
-- [ ] 打包脚本只取白名单文件;发布前用脚本列出包内所有 `libQt6*`,与第 1 节的仅 GPL 名单比对,命中即失败。
+- [x] Qt 以动态库形式分发,不静态链接。Qt 官方明确提示静态链接可能改变"使用库的作品"的认定。证据:`frontends/ui/tests/package-check.sh` 对包内可执行文件跑 `ldd`,`libQt6Core.so` 必须是共享库依赖(RPM、DEB 各跑一遍)。
+- [x] 辅助进程是独立的可执行文件,与输入法插件通过 gRPC 通信;输入法插件不链接 Qt。证据:`pinshuo-ui` 是单独的包,前端包只 Suggests 它;前端包的检查脚本核对文件清单和依赖,前端包不依赖 Qt。
+- [x] 打包脚本只取白名单文件;发布前用脚本列出包内所有 `libQt6*`,与第 1 节的仅 GPL 名单比对,命中即失败。证据:`package-check.sh` 按库名把 `ldd` 里的 `libQt6*` 与仅 GPL 名单(Qt 6.12 页面,写在脚本里,名单变了要同步)比对。Linux 包不带 Qt 库,Qt 来自发行版。
 
 ### 2.2 声明与许可文本
 
 - [ ] 随包带 LGPL-3.0 全文和它所引用的 GPL-3.0 全文。
-- [ ] 软件的"关于"页或随包的 `THIRD-PARTY-NOTICES` 明确写出:使用 Qt,按 LGPL v3 许可,附 Qt 的版本号与版权声明。
+- [~] 软件的"关于"页或随包的 `THIRD-PARTY-NOTICES` 明确写出:使用 Qt,按 LGPL v3 许可,附 Qt 的版本号与版权声明。已随包带 `THIRD-PARTY-NOTICES.md`(`frontends/ui/packaging/`),写了 Qt 与 LayerShellQt;**Rust 依赖的许可证还没有扫描,文件里如实写了不完整**,所以本项未完成。
 - [ ] 随包带 Qt 内置第三方代码的声明(FreeType、HarfBuzz、libpng、PCRE2、ICU 等)。Qt 6.8 起提供 SPDX 格式的 SBOM,可以直接引用。
 - [ ] LayerShellQt(BSD、MIT、CC0、LGPL-3.0-or-later)、PySide6 与 Shiboken6、Python 运行时(PSF 许可)各自的声明一并带上;若用到 `jieba`(MIT,仅台阶语音面板的纠错)也要写。
 - [ ] 仓库的 `NOTICE` 在第一次随包分发 Qt 时同步更新。
@@ -66,7 +66,7 @@ Qt Canvas Painter、CoAP、Graphs、GRPC、HTTP Server、Lottie Animation、MQTT
 ### 2.4 分发渠道
 
 - [ ] Microsoft Store、Mac App Store 等渠道的条款可能与 LGPL 冲突(Qt 官方页有同样提示)。上架前逐个确认;确认前只用自有站点或包管理器分发。
-- [ ] Linux 发行版包直接依赖系统的 Qt 6 时,Qt 由发行版负责分发,拼说只需声明依赖并保留上述声明。
+- [x] Linux 发行版包直接依赖系统的 Qt 6 时,Qt 由发行版负责分发,拼说只需声明依赖并保留上述声明。`pinshuo-ui` 的 RPM、DEB 就是这样:不带 Qt 库,只声明依赖(见 `frontends/ui/README.md`)。声明与许可文本的缺口见 2.2。
 
 ### 2.5 变更触发复审
 
@@ -83,4 +83,5 @@ Qt Canvas Painter、CoAP、Graphs、GRPC、HTTP Server、Lottie Animation、MQTT
 - **没有逐个读取每个模块源码文件头**,也没有核对 PySide6 wheel 内部各 `.so` 的实际来源;以上是按官方页面和包元数据得出的结论。
 - Windows 与 macOS 的 Qt 官方安装包里各模块的许可证,没有逐项核对;预期与 Linux 相同,发布前要确认。
 - Rust 辅助进程(`frontends/ui/`)在 Fedora 45 的 Qt 6.11.2 上构建并运行,动态链接 `libQt6Core`、`Gui`、`Qml`(cxx-qt 的链接参数列表里是这三个,加上 Qt 自己的依赖);构建期的 QML 预编译(`qmlcachegen`)由 cxx-qt-build 调用。工具输出是否落在 Qt GPL 例外 1.0 的覆盖内,和上面其他项一样没有逐字核对。
+- 发行包(2026-12-07):RPM 在 Fedora 45(Qt 6.11)、DEB 在 Debian 13 上构建,并在干净容器里启动过。**没验证**:Debian 13 的 Qt 与 layer-shell-qt 6.3.4 的许可字段(没有核对发行版包的许可元数据);包签名;2.3 的替换演练;Ubuntu 等其他发行版。
 - 没有用 `cargo deny` 或同类工具扫描 `frontends/ui/Cargo.lock` 里全部 Rust 依赖的许可证,发布前要做。

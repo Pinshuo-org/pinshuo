@@ -44,6 +44,7 @@ done
 ! rpm -qp --requires "$VOICE" | grep "pinshuo-fcitx5-pinyin" >/dev/null; check $? "voice does not require pinyin"
 ! rpm -qp --requires "$PINYIN" | grep "pinshuo-fcitx5-voice" >/dev/null; check $? "pinyin does not require voice"
 rpm -qp --suggests "$VOICE" | grep "^pinshuo-ui$" >/dev/null; check $? "voice suggests the pinshuo-ui helper"
+rpm -qp --suggests "$PINYIN" | grep "^pinshuo-ui$" >/dev/null; check $? "pinyin suggests the pinshuo-ui helper (the candidate card)"
 rpm -qp --requires "$COMMON" | grep "libgrpc++" >/dev/null; check $? "common requires gRPC (computed from the ELF, not hand-written)"
 
 # 装好的文件能用:rpm 自己检查依赖(没有 --nodeps),所以单装 voice 而不装 common 要被拒。
