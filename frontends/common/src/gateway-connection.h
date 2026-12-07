@@ -8,7 +8,7 @@
 
 #include <grpcpp/channel.h>
 
-#include "client.grpc.pb.h"
+#include "client/client.grpc.pb.h"
 #include "gateway-address.h"
 
 namespace pinshuo {

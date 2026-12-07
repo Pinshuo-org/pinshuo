@@ -11,6 +11,7 @@
 #   pinyin   拼音输入:每个场景一个进程(进程内 fcitx5 + 假输入框 + 假 Gateway),任一场景失败则退出 1
 #   voice    语音输入(F2):每个场景一个进程,覆盖右 Shift 默认热键、SessionEvents 草稿/上屏、取消与互斥
 #   core     语音核心(不含 fcitx5,决策 0004):假适配层 + 真 gRPC 假 Gateway,每个场景一个进程
+#   package  构建三个 RPM(common、pinyin、voice),检查内容和依赖,按只装语音、只装拼音、都装安装并用测试程序加载装好的文件
 set -euo pipefail
 
 FRONTEND=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,9 +21,9 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
-VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only"
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel"
 
 usage() {
     cat <<'USAGE'
@@ -31,8 +32,9 @@ usage() {
 目标:
   load     插件加载、地址解析和一次能力查询(见 tests/plugin-load-harness.cpp)
   pinyin   拼音输入的 26 个场景(见 tests/pinyin-harness.cpp);每个场景限时 120 秒
-  voice    语音输入的 13 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
-  core     语音核心的 11 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
+  voice    语音输入的 14 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
+  package  构建 RPM 并检查和安装(见 tests/package-check.sh);只构建不跑测试场景
+  core     语音核心的 23 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
 
 退出码:load、pinyin、voice、core 通过返回 0,有失败返回 1(pinyin/voice/core 会跑完全部场景再返回);
 用法错误返回 2。
@@ -131,7 +133,16 @@ echo 'core: all scenarios passed'
 "
 }
 
+run_package() {
+    build_image
+    # 构建在 /work/pkg(Release,装到 /usr),RPM 就在那里;检查脚本在 /src(只读挂载)里。
+    run_in_container "/src/frontends/fcitx5/tests/package-check.sh"
+}
+
 case ${1:-} in
+package)
+    run_package
+    ;;
 load)
     run_load
     ;;

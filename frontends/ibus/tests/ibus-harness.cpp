@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "fake-gateway.h"
+#include "fake-helper.h"
 #include "watchdog.h"
 
 namespace {
@@ -323,14 +324,60 @@ void sharedSession(App &a) {
     check(seen.preedit == "n", "the pinyin preedit is drawn");
 }
 
+// 独立语音视图(决策 0005、0006):辅助进程在时,语音面板画在它里面,预编辑不被占用。
+// 引擎进程由守护进程拉起,辅助进程的 socket 在默认位置($XDG_RUNTIME_DIR/pinshuo-ui.sock)。
+pinshuo::test::FakeHelper *g_helper = nullptr;
+
+void voiceUiPanel(App &a) {
+    pushOpenSession(*a.gw, "ib-ui");
+    pushSpeechOk(*a.gw); // 预热的点按
+    pushSpeechOk(*a.gw); // 真正的一段
+    pushCloseSession(*a.gw);
+    setEngine(a, "pinshuo-voice");
+
+    // 点按一次让引擎进程去连辅助进程(每次按下都会预热连接);点按不画任何东西。
+    check(a.press(IBUS_KEY_Shift_R), "a warm-up tap: press is consumed");
+    check(a.release(IBUS_KEY_Shift_R), "a warm-up tap: release is consumed");
+    check(pumpUntil([] { return g_helper->helloCount() >= 1; }, 6000), "the engine process connected to the helper");
+    a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
+    pb::SessionEvent none;
+    none.mutable_no_speech();
+    a.gw->pushEvent(none);
+    a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED)); // 点按的这一段到此结束,下一次按下才是新的一段
+    pump(500);
+    check(seen.shownPreedits.empty(), "the warm-up tap drew nothing");
+
+    check(a.press(IBUS_KEY_Shift_R), "Shift_R press starts voice");
+    check(pumpUntil([] { return g_helper->sceneCount() >= 1 && seen.preedit.empty() && !seen.shownPreedits.empty(); }),
+          "the helper got the listening scene and the preedit was withdrawn after SHOWN");
+    check(a.release(IBUS_KEY_Shift_R), "Shift_R release is consumed");
+    a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
+    a.gw->pushEvent(evDraft("你好草稿"));
+    check(pumpUntil([] { return g_helper->anyContentIn("你好草稿"); }), "the draft reaches the helper");
+    check(seen.preedit.empty(), "the draft is not drawn as preedit");
+    a.gw->pushEvent(evFinal("你好世界"));
+    a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(pumpUntil([] {
+              const auto all = g_helper->scenes();
+              return !seen.commits.empty() && !all.empty() && !all.back().hasVoice;
+          }),
+          "the final result is committed and the panel is hidden");
+    check(seen.commits == std::vector<std::string>{"你好世界"}, "the committed text is the final result");
+    bool draftInPreedit = false;
+    for (const auto &p : seen.shownPreedits) draftInPreedit = draftInPreedit || p == "你好草稿";
+    check(!draftInPreedit, "the draft was never drawn as preedit");
+}
+
 struct Scenario {
     const char *name;
     void (*run)(App &);
+    bool helper = false; // 起一个假界面辅助进程
 };
 const Scenario kScenarios[] = {
     {"voice-hold-release", voiceHoldRelease}, {"voice-pass-through", voicePassThrough}, {"voice-tap", voiceTap},
     {"voice-cancel", voiceCancel},            {"pinyin-compose", pinyinCompose},        {"pinyin-blocks-voice", pinyinBlocksVoice},
     {"focus-out", focusOut},                  {"shared-session", sharedSession},
+    {"voice-ui-panel", voiceUiPanel, true},
 };
 
 } // namespace
@@ -353,6 +400,20 @@ int main(int argc, char **argv) {
     if (!app.gw) {
         std::cout << "FAIL fake Gateway did not start\n";
         return 1;
+    }
+    std::unique_ptr<pinshuo::test::FakeHelper> helper;
+    if (scenario->helper) {
+        const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+        if (!runtime) {
+            std::cout << "FAIL XDG_RUNTIME_DIR is not set\n";
+            return 1;
+        }
+        helper = pinshuo::test::FakeHelper::Start(std::string(runtime) + "/pinshuo-ui.sock");
+        if (!helper) {
+            std::cout << "FAIL fake helper did not start\n";
+            return 1;
+        }
+        g_helper = helper.get();
     }
     ibus_init();
     app.bus = ibus_bus_new();

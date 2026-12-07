@@ -1,0 +1,118 @@
+#include "fake-helper.h"
+
+#include <chrono>
+
+#include <grpcpp/grpcpp.h>
+
+namespace pinshuo {
+namespace test {
+
+FakeHelper::~FakeHelper() {
+    if (server_) server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
+}
+
+std::unique_ptr<FakeHelper> FakeHelper::Start(const std::string &socketPath) {
+    std::unique_ptr<FakeHelper> helper(new FakeHelper());
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("unix:" + socketPath, grpc::InsecureServerCredentials());
+    builder.RegisterService(helper.get());
+    helper->server_ = builder.BuildAndStart();
+    if (!helper->server_) return nullptr;
+    return helper;
+}
+
+grpc::Status FakeHelper::Session(grpc::ServerContext *context,
+                                 grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream) {
+    ui::v1::FrontendMessage message;
+    if (!stream->Read(&message) || !message.has_hello()) return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "hello first");
+    ++streams_;
+    ++hellos_;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        frontendId_ = message.hello().frontend_id();
+        context_ = context;
+        stream_ = stream;
+    }
+    ui::v1::HelperMessage hello;
+    hello.mutable_hello()->set_protocol_version(version.load());
+    hello.mutable_hello()->set_helper_version("fake");
+    hello.mutable_hello()->mutable_features()->set_overlay(overlay.load());
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        stream->Write(hello);
+    }
+    // 版本不同时不主动关流:一个不管版本的辅助进程,前端必须自己关。
+    while (stream->Read(&message)) {
+        if (!message.has_scene()) continue;
+        const auto &scene = message.scene();
+        SeenScene seen;
+        seen.seq = scene.seq();
+        seen.hasVoice = scene.has_voice();
+        seen.hasCard = scene.has_card();
+        seen.phase = scene.voice().phase();
+        seen.draft = scene.voice().draft();
+        seen.outcome = scene.voice().outcome();
+        seen.exit = scene.exit();
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            scenes_.push_back(seen);
+        }
+        const HelperReply mode = reply.load();
+        if (mode == HelperReply::Silent && seen.hasVoice) continue;
+        ui::v1::HelperMessage result;
+        result.mutable_scene_result()->set_seq(scene.seq());
+        if (!seen.hasVoice && !seen.hasCard) {
+            result.mutable_scene_result()->set_state(ui::v1::DISPLAY_STATE_HIDDEN);
+        } else if (mode == HelperReply::Failed) {
+            result.mutable_scene_result()->set_state(ui::v1::DISPLAY_STATE_FAILED);
+            result.mutable_scene_result()->set_failure(ui::v1::DISPLAY_FAILURE_NO_OVERLAY_SUPPORT);
+        } else {
+            result.mutable_scene_result()->set_state(ui::v1::DISPLAY_STATE_SHOWN);
+        }
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!stream->Write(result)) break;
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    context_ = nullptr;
+    stream_ = nullptr;
+    return grpc::Status::OK;
+}
+
+bool FakeHelper::pushCancel() {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!stream_) return false;
+    ui::v1::HelperMessage message;
+    message.mutable_cancel_requested();
+    return stream_->Write(message);
+}
+
+void FakeHelper::dropStream() {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (context_) context_->TryCancel();
+}
+
+std::vector<SeenScene> FakeHelper::scenes() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return scenes_;
+}
+
+int FakeHelper::sceneCount() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return static_cast<int>(scenes_.size());
+}
+
+std::string FakeHelper::lastFrontendId() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return frontendId_;
+}
+
+bool FakeHelper::anyContentIn(const std::string &needle) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto &s : scenes_) {
+        if (s.draft.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+} // namespace test
+} // namespace pinshuo

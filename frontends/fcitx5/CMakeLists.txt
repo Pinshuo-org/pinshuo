@@ -1,7 +1,7 @@
 # 原生 fcitx5 前端(插件)。独立的 CMake 工程,不进 Cargo 工作区。
 # 在容器里构建和测试:tests/run-in-container.sh load(见 README.md)。
 cmake_minimum_required(VERSION 3.18)
-project(pinshuo_fcitx5 LANGUAGES C CXX)
+project(pinshuo_fcitx5 VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,15 +50,21 @@ configure_file(src/pinshuo-voice.conf.in "${CMAKE_CURRENT_BINARY_DIR}/pinshuo-vo
 set(PINSHUO_VOICE_ADDON_LIBRARY "libpinshuo-voice")
 configure_file(src/pinshuo-voice.conf.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.conf" @ONLY)
 
-# Two install components, so the two can be packaged and installed separately. pinshuo_core goes with both: a package of either
-# alone must still work.
-install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT pinyin)
-install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT voice)
+# Three install components, so the pinyin and the voice addon can be packaged and installed separately (see PinshuoPackaging.cmake).
+# common holds libpinshuo_core.so, which both addons need and share: it must exist once per process (protobuf descriptor pool,
+# the shared session table), so it is its own component and both packages depend on it. Install common plus whichever you want.
+install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT common)
 install(TARGETS pinshuo LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT pinyin)
 install(TARGETS pinshuo_voice LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT voice)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT voice)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT pinyin)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod" COMPONENT pinyin)
+
+include(../common/cmake/PinshuoPackaging.cmake)
+# The addon and conf directories belong to the fcitx5 packages; ours only put files into them.
+pinshuo_rpm_packaging(FRONTEND fcitx5 FRAMEWORK fcitx5
+    EXCLUDE_DIRS "${CMAKE_INSTALL_FULL_LIBDIR}/fcitx5" "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5"
+                 "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5/addon" "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5/inputmethod")
 
 if(PINSHUO_BUILD_TESTS)
     add_executable(plugin-load-harness tests/plugin-load-harness.cpp)

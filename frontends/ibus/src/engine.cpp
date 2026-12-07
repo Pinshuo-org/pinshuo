@@ -22,12 +22,14 @@
 #include "gateway-connection.h"
 #include "pinyin-client.h"
 #include "pinyin-controller.h"
+#include "ui-client.h"
 #include "voice-controller.h"
 
 namespace {
 
 using pinshuo::GatewaySession;
 using pinshuo::PinyinController;
+using pinshuo::UiClient;
 using pinshuo::VoiceController;
 
 constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
@@ -203,7 +205,7 @@ struct EngineState {
     EngineState(IBusEngine *engine, const void *key) {
         session = pinshuo::SessionTable::instance().acquire(key, g.client, [](const std::string &m) { g_warning("%s", m.c_str()); });
         voiceHost = std::make_unique<IbusVoiceHost>(engine, session.get());
-        voice = std::make_unique<VoiceController>(*session, *voiceHost);
+        voice = std::make_unique<VoiceController>(*session, *voiceHost, UiClient::shared("ibus"));
         if (g.withPinyin) {
             pinyinHost = std::make_unique<IbusPinyinHost>(engine);
             pinyin = std::make_unique<PinyinController>(*session, *pinyinHost);

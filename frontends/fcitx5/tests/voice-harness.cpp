@@ -32,7 +32,9 @@
 #include <vector>
 
 #include "fake-gateway.h"
+#include "fake-helper.h"
 #include "gateway-address.h"
+#include "ui-client.h"
 #include "voice-addon.h"
 #include "watchdog.h"
 
@@ -42,6 +44,7 @@ constexpr unsigned kScenarioSeconds = 60;
 namespace pb = pinshuo::client::v1;
 using pinshuo::test::Call;
 using pinshuo::test::FakeGateway;
+using pinshuo::test::FakeHelper;
 using pinshuo::test::Scripted;
 
 struct Recorder {
@@ -70,6 +73,7 @@ private:
 struct Context {
     fcitx::Instance *instance = nullptr;
     FakeGateway *gw = nullptr;
+    FakeHelper *helper = nullptr; // 只有带 helper 的场景有
     std::unique_ptr<FakeField> ic;
     FakeField *active = nullptr;
     Recorder rec;
@@ -489,6 +493,58 @@ void runSpeechErrorEvent(Context &c) {
         });
 }
 
+// 独立语音视图(决策 0005、0006):辅助进程在时,语音面板画在它里面,不占应用的预编辑,别的输入法的预编辑不被盖掉。
+void runUiPanel(Context &c) {
+    pushOpenSession(*c.gw, "voice-ui");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+    // 先让辅助进程连上:连接在后台做,按下后 150 毫秒就画面板,不预热的话第一帧可能赶不上。
+    pinshuo::UiClient::shared("fcitx5")->warmUp();
+    waitOnLoop(
+        c, [&c]() { return pinshuo::UiClient::shared("fcitx5")->usable(); },
+        [&c](bool notReady) {
+            c.check(!notReady, "the helper connects");
+            c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+            waitOnLoop(
+                c, [&c]() { return c.helper->sceneCount() >= 1 && preedit(c).empty(); },
+                [&c](bool timedOut) {
+                    c.check(!timedOut, "the helper got the listening scene and the preedit was withdrawn after SHOWN");
+                    // 此刻预编辑归应用和别的输入法。
+                    c.active->inputPanel().setClientPreedit(fcitx::Text("别的输入法的预编辑"));
+                    c.check(sendKey(c, "Shift_R", true), "Shift_R release is consumed");
+                    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
+                    c.gw->pushEvent(evDraft("你好草稿"));
+                    waitOnLoop(
+                        c,
+                        [&c]() {
+                            const std::string p = preedit(c);
+                            if (!p.empty()) c.shownTexts.insert(p);
+                            return c.helper->anyContentIn("你好草稿");
+                        },
+                        [&c](bool timedOut2) {
+                            c.check(!timedOut2, "the draft reaches the helper");
+                            c.check(preedit(c) == "别的输入法的预编辑", "the draft does not overwrite another input method's preedit");
+                            c.gw->pushEvent(evFinal("你好世界"));
+                            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+                            waitOnLoop(
+                                c,
+                                [&c]() {
+                                    const auto all = c.helper->scenes();
+                                    return !c.rec.commits.empty() && !all.empty() && !all.back().hasVoice;
+                                },
+                                [&c](bool timedOut3) {
+                                    c.check(!timedOut3, "the final text is committed and the panel is hidden");
+                                    c.check(c.rec.commits == std::vector<std::string>{"你好世界"}, "committed text matches SpeechFinal");
+                                    c.check(preedit(c) == "别的输入法的预编辑", "the other input method's preedit survives the whole segment");
+                                    c.check(c.shownTexts.count("你好草稿") == 0, "the draft was never drawn into the preedit");
+                                    c.finish();
+                                });
+                        });
+                });
+        });
+}
+
 // 安装形态:语音插件总是装;拼音插件可以不装(voice-only),拼说也可以装了但不是当前输入法(ime-inactive)。
 struct Scenario {
     const char *name;
@@ -496,6 +552,7 @@ struct Scenario {
     void (*run)(Context &);
     bool pinyinInstalled = true;
     bool pinshuoCurrent = true;
+    bool helper = false; // 起一个假界面辅助进程
 };
 
 const Scenario kScenarios[] = {
@@ -513,6 +570,7 @@ const Scenario kScenarios[] = {
     {"composition-lost-event", nullptr, runCompositionLostEvent},
     {"ime-inactive", nullptr, runHoldRelease, true, false},
     {"voice-only", nullptr, runHoldRelease, false, false},
+    {"ui-panel", nullptr, runUiPanel, true, true, true},
 };
 
 class StderrCapture {
@@ -634,9 +692,20 @@ int main(int argc, char **argv) {
     }
     setenv(pinshuo::kGatewayAddrEnv, gateway->target().c_str(), 1);
 
+    // 辅助进程的 socket 在默认位置($XDG_RUNTIME_DIR/pinshuo-ui.sock):插件按默认配置找得到它。
+    std::unique_ptr<FakeHelper> helper;
+    if (scenario->helper) {
+        helper = FakeHelper::Start((runtime / "pinshuo-ui.sock").string());
+        if (!helper) {
+            std::cout << "FAIL fake helper did not start\n";
+            return 1;
+        }
+    }
+
     const std::string logPath = (scratch / "fcitx.log").string();
     Context ctx;
     ctx.gw = gateway.get();
+    ctx.helper = helper.get();
     {
         StderrCapture capture(logPath);
         char program[] = "voice-harness";
@@ -672,6 +741,7 @@ int main(int argc, char **argv) {
     if (ctx.failures > 0) {
         std::cout << "--- fcitx5 log ---\n" << log << "--- end of log ---\n";
     }
+    helper.reset();
     gateway.reset();
     std::error_code ignored;
     std::filesystem::remove_all(scratch, ignored);

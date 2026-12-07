@@ -19,7 +19,7 @@
 
 #include <grpcpp/server.h>
 
-#include "client.grpc.pb.h"
+#include "client/client.grpc.pb.h"
 
 namespace pinshuo {
 namespace test {

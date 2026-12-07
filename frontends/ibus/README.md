@@ -16,6 +16,10 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 安装组件:`common`(引擎程序和 `libpinshuo_core.so`)、`pinyin`、`voice`。后两个的包依赖 `common`。
 `cmake --install <构建目录> --component common|pinyin|voice`;已在容器里核对三个组件各自装出的文件。
 
+**发行包**(RPM):`pinshuo-ibus-common`、`pinshuo-ibus-pinyin`、`pinshuo-ibus-voice`,依赖关系同上;`voice` 建议(Suggests)`pinshuo-ui`。
+构建:`cmake -S frontends/ibus -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。只做了 RPM,没有 DEB。
+`bash frontends/ibus/tests/run-in-container.sh package` 构建、检查,并按"只装语音、加装拼音、卸掉拼音、只装拼音"安装:每一步起真实 `ibus-daemon`,让它按装好的组件文件拉起装好的引擎进程,跑场景。
+
 ## 语音在 IBus 上不是全局的
 
 这是 IBus 的限制,不是实现的缺口(决策 0004 第 5 条,有运行验证):守护进程只把键发给当前输入上下文的当前引擎,引擎不能注册自己的全局热键。
@@ -30,6 +34,7 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 - 拼音:字母开始组合,空格和数字 1 到 5 选词,其余有虚拟键的键交给 Gateway;候选表只放 Gateway 给的一页。带 Shift、Ctrl、Alt、Super 的键交还应用。拼音组合中语音键交还应用。
 - 会话:一个引擎实例一个会话;失焦、停用时拼音先 `PinyinReset` 再放手,语音停掉事件流并放手,最后一个放手的 `CloseSession`。
 - 地址:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`,缺失或无效时引擎不启动。守护进程启动引擎时把自己的环境传给它,所以要在启动 `ibus-daemon` 的环境里设这个变量。
+- 界面辅助进程:语音面板在辅助进程能覆盖显示时画在它里面,否则画在预编辑里(环境变量见 `../common/README.md`)。引擎进程由 `ibus-daemon` 拉起,继承守护进程的环境,拉起辅助进程需要守护进程环境里有图形会话变量(`WAYLAND_DISPLAY`、`DISPLAY`),没有时退回预编辑。
 - 日志只写方法名、错误码和状态,不写识别文字和拼音。
 
 ## 测试
@@ -40,7 +45,7 @@ bash frontends/ibus/tests/run-in-container.sh
 
 每个场景起一个临时的 `ibus-daemon`(`dbus-run-session` 提供会话总线)和一个假 Gateway,引擎进程由守护进程按组件文件启动;不碰宿主的桌面会话。`tests/ibus-harness.cpp` 扮演应用:创建输入上下文、设全局引擎、发按键,记录引擎发回的上屏、预编辑和候选表信号,断言它们和 Gateway 收到的请求。
 
-8 个场景:`voice-hold-release`、`voice-pass-through`(对其余按键放行、不碰 Gateway,带"引擎确实在线"的对照)、`voice-tap`、`voice-cancel`、`pinyin-compose`、`pinyin-blocks-voice`、`focus-out`(`PinyinReset` 先于 `CloseSession`)、`shared-session`(先语音后拼音只 `OpenSession` 一次)。
+9 个场景:`voice-hold-release`、`voice-pass-through`(对其余按键放行、不碰 Gateway,带"引擎确实在线"的对照)、`voice-tap`、`voice-cancel`、`pinyin-compose`、`pinyin-blocks-voice`、`focus-out`(`PinyinReset` 先于 `CloseSession`)、`shared-session`(先语音后拼音只 `OpenSession` 一次)、`voice-ui-panel`(假辅助进程在默认 socket 上,语音面板不占预编辑)。
 对引擎做了两次变异检查,都被测试发现:语音引擎也创建拼音状态机;失焦不放手会话。
 
 退出码:全部通过 0,有失败 1(跑完全部场景再返回);容器或构建失败返回对应的非零码。

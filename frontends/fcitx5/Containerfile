@@ -10,6 +10,7 @@ RUN dnf -y install \
         fcitx5 \
         fcitx5-devel \
         gcc-c++ \
+        rpm-build \
         cmake \
         ninja-build \
         pkgconf-pkg-config \

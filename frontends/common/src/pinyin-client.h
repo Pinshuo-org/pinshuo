@@ -21,7 +21,7 @@
 
 #include <grpcpp/client_context.h>
 
-#include "client.grpc.pb.h"
+#include "client/client.grpc.pb.h"
 #include "gateway-connection.h"
 
 namespace pinshuo {

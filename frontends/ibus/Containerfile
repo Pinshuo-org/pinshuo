@@ -8,6 +8,7 @@ RUN dnf -y install \
         ibus-devel \
         dbus-daemon \
         gcc-c++ \
+        rpm-build \
         cmake \
         ninja-build \
         pkgconf-pkg-config \

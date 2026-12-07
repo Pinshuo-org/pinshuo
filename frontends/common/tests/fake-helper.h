@@ -1,0 +1,76 @@
+// 测试用假界面辅助进程:一个 C++ gRPC UiService 服务端,监听 Unix socket,行为可调。
+// 它和真辅助进程(frontends/ui)说同一份契约 protocol/ui/ui.proto,所以前端走的是真实的流、Hello 和 SceneResult。
+//
+// 可调:Hello 里的协议版本和 overlay 能力;对每个带面板的 Scene 回 SHOWN、回 FAILED、或不回(用来测 200 毫秒规则);
+// 主动推 CancelRequested;从服务端关流。记录收到的 Hello 和 Scene(只记测试要看的字段)。
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <grpcpp/server.h>
+
+#include "ui/ui.grpc.pb.h"
+
+namespace pinshuo {
+namespace test {
+
+enum class HelperReply { Shown, Failed, Silent };
+
+struct SeenScene {
+    uint64_t seq = 0;
+    bool hasVoice = false;
+    bool hasCard = false;
+    int phase = 0;
+    std::string draft;
+    int outcome = 0;
+    int exit = 0;
+};
+
+class FakeHelper final : public ui::v1::UiService::Service {
+public:
+    ~FakeHelper() override;
+
+    // 监听 socketPath(绝对路径)。失败返回 nullptr。
+    static std::unique_ptr<FakeHelper> Start(const std::string &socketPath);
+
+    // 以下设置影响之后的新连接(version、overlay)或之后的 Scene(reply)。
+    std::atomic<uint32_t> version{1};
+    std::atomic<bool> overlay{true};
+    std::atomic<HelperReply> reply{HelperReply::Shown};
+
+    // 给当前流推一个 CancelRequested。返回是否有流可推。
+    bool pushCancel();
+    // 服务端关掉当前流(模拟辅助进程崩溃或退出)。
+    void dropStream();
+
+    int streams() const { return streams_.load(); }
+    std::vector<SeenScene> scenes() const;
+    int sceneCount() const;
+    int helloCount() const { return hellos_.load(); }
+    std::string lastFrontendId() const;
+    bool anyContentIn(const std::string &needle) const; // 记录里是否出现过 needle(隐私检查用)
+
+    grpc::Status Session(grpc::ServerContext *context,
+                         grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream) override;
+
+private:
+    FakeHelper() = default;
+
+    std::unique_ptr<grpc::Server> server_;
+    mutable std::mutex mu_;
+    std::vector<SeenScene> scenes_;
+    std::string frontendId_;
+    grpc::ServerContext *context_ = nullptr;
+    grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream_ = nullptr;
+    std::atomic<int> streams_{0};
+    std::atomic<int> hellos_{0};
+};
+
+} // namespace test
+} // namespace pinshuo

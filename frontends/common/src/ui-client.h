@@ -1,0 +1,115 @@
+// 界面辅助进程(pinshuo-ui)的客户端,框架无关(决策 0004、0005、0006;契约 protocol/ui/ui.proto)。
+//
+// 它管:找到或拉起辅助进程、经本机 Unix socket 开一条 UiService.Session 流、握手(Hello 与版本)、把 Scene 发过去、
+// 把 SceneResult 和取消请求交回订阅者。它不决定画什么,也不决定要不要收起系统自带的界面:那是用户(VoiceView)的事。
+//
+// 安全规则(契约):
+//   - 只有 Hello 里 overlay 为真,canReplaceSystemUi() 才为真。辅助进程不能覆盖时,前端不得因它而收起系统自带的界面。
+//     默认连这样的辅助进程都不用(无覆盖层的窗口可能抢走输入焦点);PINSHUO_UI_PREVIEW=1 允许发 Scene 给它看效果,但系统界面照旧。
+//   - 连不上、握手失败、版本不同、流断开:usable() 变假,订阅者收到 linkLost,必须立刻改用系统自带的界面。
+//   - 每个 Scene 的 SceneResult 的 200 毫秒期限由订阅者用自己的定时器盯(kSceneResultTimeout),这里不替它判断。
+//
+// 线程:所有公开方法线程安全。网络在后台线程上做,订阅者的回调经订阅时给的 poster 交回订阅者自己的线程。
+// 隐私:Scene 里的草稿、最终文字不写日志;本类不写任何日志,只把原因(固定字符串)交给订阅者。
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <string>
+#include <thread>
+
+#include "ui/ui.grpc.pb.h"
+
+namespace pinshuo {
+
+// 每个 Scene 必须在这个时间内得到 SceneResult(契约),否则前端改用系统界面。
+inline constexpr std::chrono::milliseconds kSceneResultTimeout{200};
+
+struct UiConfig {
+    std::string socketPath;  // 辅助进程监听的 Unix socket
+    std::string helperPath;  // 辅助进程的可执行文件(含 '/' 按路径用,否则在 PATH 里找);空表示不拉起,只连已有的
+    std::string frontendId;  // FrontendHello.frontend_id,例如 "fcitx5"、"ibus"
+    ui::v1::Platform platform = ui::v1::PLATFORM_UNSPECIFIED;
+    bool preview = false;    // 辅助进程不能覆盖时仍发 Scene(开发用);系统界面照旧显示
+};
+
+// 从环境变量取配置。返回 false 表示界面辅助进程被关掉了(PINSHUO_UI=off)或没有地方放 socket。
+//   PINSHUO_UI           off、0、false 关闭
+//   PINSHUO_UI_SOCKET    socket 路径,默认 $XDG_RUNTIME_DIR/pinshuo-ui.sock
+//   PINSHUO_UI_BIN       辅助进程,默认 pinshuo-ui;设为空表示不拉起
+//   PINSHUO_UI_PREVIEW   1 开启预览
+bool uiConfigFromEnvironment(const std::string &frontendId, UiConfig *config);
+
+// 把函数交到订阅者线程执行(例如框架的主线程)。可从任意线程调用。
+using UiPoster = std::function<void(std::function<void()>)>;
+
+struct UiHandlers {
+    std::function<void(uint64_t seq, ui::v1::DisplayState, ui::v1::DisplayFailure)> sceneResult;
+    std::function<void()> cancelRequested;                  // 用户点了语音面板上的取消
+    std::function<void(const std::string &reason)> linkLost; // 辅助进程变得不可用;reason 是固定字符串,不含输入内容
+};
+
+class UiClient {
+public:
+    explicit UiClient(UiConfig config);
+    ~UiClient();
+
+    UiClient(const UiClient &) = delete;
+    UiClient &operator=(const UiClient &) = delete;
+
+    // 进程内共用的实例,按环境变量配置。界面被关掉时返回 nullptr。frontendId 以第一次调用的为准。
+    static UiClient *shared(const std::string &frontendId);
+
+    // 在后台开始连接(必要时拉起辅助进程)。重复调用无害;失败后短时间内不重试。第一次激活时调用,不阻塞。
+    void warmUp();
+    // 已连上、版本一致、能力够用。
+    bool usable() const;
+    // 辅助进程能覆盖显示,前端因此可以收起系统自带的界面。
+    bool canReplaceSystemUi() const;
+
+    // 订阅。返回的号用于 show、hide、unsubscribe。
+    uint64_t subscribe(UiHandlers handlers, UiPoster poster);
+    void unsubscribe(uint64_t subscription);
+
+    // 发一个带面板的 Scene(seq 由这里分配)。返回 seq;返回 0 表示不可用,调用者此刻就要画系统自带的界面。
+    uint64_t show(uint64_t subscription, ui::v1::Scene scene);
+    // 收起面板。只有当前拥有面板的订阅者才有效,别人的收起请求被忽略(免得误收另一个输入上下文的面板)。
+    void hide(uint64_t subscription, ui::v1::ExitStyle exit);
+
+private:
+    struct Link;
+    struct Subscriber {
+        UiHandlers handlers;
+        UiPoster poster;
+    };
+
+    void run();
+    // 连一次并一直读到流结束。返回结束的原因(固定字符串)。
+    std::string runConnection();
+    bool connectChannel(std::shared_ptr<grpc::Channel> channel);
+    void postLinkLost(const std::string &reason);
+
+    const UiConfig config_;
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    bool want_ = false;
+    bool connecting_ = false;
+    bool usable_ = false;
+    bool canReplace_ = false;
+    std::chrono::steady_clock::time_point retryAt_{};
+    std::thread worker_;
+    std::map<uint64_t, Subscriber> subscribers_;
+    uint64_t nextSubscription_ = 1;
+    uint64_t owner_ = 0;   // 当前拥有面板的订阅者
+    uint64_t seq_ = 0;     // 当前连接上已发的最大 seq(每条流从 1 开始)
+    std::map<uint64_t, uint64_t> seqOwner_; // seq -> 订阅者,用来把 SceneResult 交给发它的人
+    std::shared_ptr<Link> link_;            // 当前已握手的连接
+};
+
+} // namespace pinshuo

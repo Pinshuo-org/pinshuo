@@ -18,7 +18,7 @@
   - `protocol/client/`:前端与 Gateway。
   - `protocol/engine/`:Gateway 与拼音、语音后端。这份契约决定后端能不能替换。
   - `protocol/ingest/`:预留。Gateway 向外发数据的契约,这一期只留说明。
-- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。
+- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`),辅助进程不可用或不能覆盖时画在预编辑里。发行包是按组件拆的 RPM(`common`、`pinyin`、`voice`)。
 - `gateway/`(计划):Gateway 容器。
 - `backends/`(计划):后端容器。`pinyin/<引擎>/`、`voice/<引擎>/`,每个引擎一个目录,各带自己的 `Containerfile`。
 - `deploy/`(计划):编排文件和示例配置,例如 Gateway 要接哪些后端。
@@ -37,4 +37,6 @@
 
 ## 命令
 
-目前没有构建和测试命令。
+- fcitx5 前端:`frontends/fcitx5/tests/run-in-container.sh load|pinyin|voice|core|package`。`core` 是框架无关的语音核心(含界面辅助进程场景),`package` 构建 RPM 并按组件安装检查。
+- IBus 前端:`frontends/ibus/tests/run-in-container.sh [engine|package]`。
+- 其余组件目前没有统一的构建和测试命令。

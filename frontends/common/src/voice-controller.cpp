@@ -2,9 +2,25 @@
 
 #include <utility>
 
-namespace pinshuo {
+#include "voice-view.h"
 
-VoiceController::VoiceController(GatewaySession &session, VoiceHost &host) : session_(session), host_(host), lease_(session) {}
+namespace pinshuo {
+namespace {
+
+const std::string kHintUnavailable = "语音不可用";
+const std::string kHintFailed = "语音识别失败";
+const std::string kHintNoSpeech = "没听清";
+
+} // namespace
+
+VoiceController::VoiceController(GatewaySession &session, VoiceHost &host, UiClient *ui)
+    : session_(session),
+      host_(host),
+      view_(std::make_unique<VoiceView>(host, ui, [this] {
+          // 面板上的取消(鼠标):和按 Esc 一样取消语音。只在语音进行中有意义。
+          if (active_) cancel();
+      })),
+      lease_(session) {}
 
 VoiceController::~VoiceController() { shutdown(); }
 
@@ -17,7 +33,7 @@ bool VoiceController::pressed() {
     // SpeechPress 没成功,键交还应用。按住超过 kVoiceShowDelay 才提示,点按(打大写)不打扰。
     failDown_ = true;
     scheduleTimer([this] {
-        if (failDown_ && !host_.pinyinComposing()) showHint("语音不可用");
+        if (failDown_ && !host_.pinyinComposing()) showHint(kHintUnavailable);
     });
     return false;
 }
@@ -42,7 +58,7 @@ bool VoiceController::released() {
         }
         const bool shown = shown_;
         endLocal();
-        endWithoutResultShown(shown, "语音不可用");
+        endWithoutResultShown(shown, kHintUnavailable);
         return true;
     }
     // 点按(浮层还没画出):不画"正在识别",等 Gateway 回无语音。
@@ -55,7 +71,7 @@ bool VoiceController::cancel() {
     const CallResult res = session_.client().speechCancel(session_.id());
     if (!res.ok()) host_.logWarn("pinshuo: " + res.detail);
     endLocal();
-    clearPanel();
+    clearPanel(true);
     return true;
 }
 
@@ -76,6 +92,7 @@ void VoiceController::shutdown() {
     timer_.reset();
     hintTimer_.reset();
     draft_.clear();
+    view_->dismiss(); // 辅助进程的面板收起;预编辑不碰(应用自己会处理)
     lease_.reset(); // 最后一个使用者放手时,会话在这里关闭
 }
 
@@ -85,16 +102,21 @@ void VoiceController::setActive(bool active) {
 }
 
 bool VoiceController::hintShown() {
-    if (hintActive_ && hintEpoch_ != session_.panelEpoch()) hintActive_ = false; // 拼音重画过面板,提示已经不在了
+    if (hintActive_ && hintEpoch_ != session_.panelEpoch()) {
+        // 拼音重画过面板,提示已经不在了:预编辑归拼音,辅助进程里的提示面板要收起。
+        hintActive_ = false;
+        view_->dismiss();
+    }
     return hintActive_;
 }
 
-void VoiceController::clearPanel() {
+void VoiceController::clearPanel(bool immediate) {
     hintActive_ = false;
-    host_.clearPreedit();
+    view_->clear(immediate);
 }
 
 bool VoiceController::start() {
+    view_->warmUp(); // 第一次激活时拉起辅助进程;后台连接,不等它
     lease_.acquire(); // 先占用再打开:之后即使拼音一侧放手,会话也不会在语音脚下关闭
     if (!session_.ensureOpen() || !ensureEventStream()) return false;
     CallResult res = session_.client().speechPress(session_.id());
@@ -200,7 +222,7 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
         break;
     case client::v1::SessionEvent::kNoSpeech:
         draft_.clear();
-        endWithoutResultShown(shown_, "没听清");
+        endWithoutResultShown(shown_, kHintNoSpeech);
         break;
     case client::v1::SessionEvent::kSpeechError:
         host_.logWarn("pinshuo: speech error code " + std::to_string(static_cast<int>(event.speech_error().code())));
@@ -212,7 +234,7 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
         if (!host_.pinyinComposing()) {
             // 出错总是要让人知道(点按时 Gateway 报无语音而不是错误,所以不会打扰打大写)。
             const bool unavailable = event.speech_error().code() == client::v1::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE;
-            showHint(unavailable ? "语音不可用" : "语音识别失败");
+            showHint(unavailable ? kHintUnavailable : kHintFailed);
         }
         break;
     case client::v1::SessionEvent::kPinyinCompositionLost:
@@ -231,7 +253,7 @@ void VoiceController::handleStreamEnded(const std::string &sessionId, bool ok) {
     if (active_) {
         const bool shown = shown_;
         endLocal();
-        endWithoutResultShown(shown, "语音不可用");
+        endWithoutResultShown(shown, kHintUnavailable);
     }
 }
 
@@ -244,7 +266,15 @@ void VoiceController::renderUi(bool listening, bool recognizing) {
             shown = "正在识别...";
         }
     }
-    host_.showPreedit(shown);
+    showPanel(recognizing ? client::v1::SPEECH_PHASE_RECOGNIZING : client::v1::SPEECH_PHASE_LISTENING, shown);
+}
+
+void VoiceController::showPanel(client::v1::SpeechPhase phase, const std::string &text) {
+    VoiceViewContent content;
+    content.phase = phase;
+    content.draft = draft_;
+    content.text = text;
+    view_->show(content);
 }
 
 void VoiceController::endLocal() {
@@ -257,7 +287,11 @@ void VoiceController::endLocal() {
 
 void VoiceController::showHint(const std::string &text) {
     draft_.clear();
-    host_.showPreedit(text);
+    VoiceViewContent content;
+    content.phase = client::v1::SPEECH_PHASE_ENDED;
+    content.outcome = text == kHintNoSpeech ? ui::v1::VOICE_OUTCOME_NO_SPEECH : ui::v1::VOICE_OUTCOME_FAILED;
+    content.text = text;
+    view_->show(content);
     hintActive_ = true;
     hintEpoch_ = session_.panelEpoch();
     hintTimer_ = host_.startTimer(kHintDuration, [this] {
@@ -265,7 +299,11 @@ void VoiceController::showHint(const std::string &text) {
         // 期间用户已经开始拼音或新的语音时,面板归它们所有,这里只清标记。
         const bool ownsPanel = !host_.pinyinComposing() && !active_;
         hintActive_ = false;
-        if (ownsPanel) host_.clearPreedit();
+        if (ownsPanel) {
+            view_->clear();
+        } else if (!active_) {
+            view_->dismiss(); // 拼音接管了:只收辅助进程里的提示
+        }
     });
 }
 

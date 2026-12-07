@@ -14,6 +14,8 @@
 #include <fcitx/instance.h>
 #include <fcitx/text.h>
 
+#include "ui-client.h"
+
 namespace pinshuo {
 namespace {
 
@@ -101,7 +103,7 @@ private:
 VoiceContext::VoiceContext(VoiceAddon *addon, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
     : sessionHolder(SessionTable::instance().acquire(ic, client, [](const std::string &message) { FCITX_WARN() << message; })),
       host(std::make_unique<AddonVoiceHost>(addon, ic, sessionHolder.get())),
-      voice(std::make_unique<VoiceController>(*sessionHolder, *host)) {}
+      voice(std::make_unique<VoiceController>(*sessionHolder, *host, UiClient::shared("fcitx5"))) {}
 
 VoiceContext::~VoiceContext() { voice->shutdown(); }
 

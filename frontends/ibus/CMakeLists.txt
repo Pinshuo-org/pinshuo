@@ -1,7 +1,7 @@
 # 原生 IBus 前端(引擎进程)。独立的 CMake 工程,不进 Cargo 工作区。框架无关的核心在 ../common(决策 0004)。
 # 在容器里构建和测试:tests/run-in-container.sh(见 README.md)。
 cmake_minimum_required(VERSION 3.18)
-project(pinshuo_ibus LANGUAGES C CXX)
+project(pinshuo_ibus VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,6 +39,11 @@ install(TARGETS ibus-engine-pinshuo RUNTIME DESTINATION "${CMAKE_INSTALL_LIBEXEC
 install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/pinshuo" COMPONENT common)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT pinyin)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT voice)
+
+include(../common/cmake/PinshuoPackaging.cmake)
+# The component directory belongs to the ibus packages; lib64/pinshuo is ours and is owned by the common package.
+pinshuo_rpm_packaging(FRONTEND ibus FRAMEWORK IBus
+    EXCLUDE_DIRS "${CMAKE_INSTALL_FULL_DATADIR}/ibus" "${CMAKE_INSTALL_FULL_DATADIR}/ibus/component")
 
 if(PINSHUO_BUILD_TESTS)
     add_executable(ibus-harness tests/ibus-harness.cpp)

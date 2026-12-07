@@ -19,10 +19,20 @@
 #include <thread>
 #include <vector>
 
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <fstream>
+
 #include "fake-gateway.h"
+#include "fake-helper.h"
 #include "gateway-address.h"
 #include "gateway-session.h"
 #include "pinyin-client.h"
+#include "ui-client.h"
 #include "voice-controller.h"
 #include "watchdog.h"
 
@@ -30,6 +40,8 @@ namespace {
 
 namespace pb = pinshuo::client::v1;
 using pinshuo::test::FakeGateway;
+using pinshuo::test::FakeHelper;
+using pinshuo::test::HelperReply;
 using pinshuo::test::Scripted;
 
 constexpr unsigned kScenarioSeconds = 60;
@@ -151,7 +163,7 @@ struct Rig {
     std::unique_ptr<pinshuo::GatewaySession> session;
     std::unique_ptr<pinshuo::VoiceController> voice;
 
-    Rig() {
+    explicit Rig(pinshuo::UiClient *ui = nullptr) {
         gw = FakeGateway::StartLoopback();
         if (!gw) {
             std::cout << "FAIL fake Gateway did not start\n";
@@ -164,7 +176,51 @@ struct Rig {
         host = std::make_unique<FakeHost>();
         FakeHost *h = host.get();
         session = std::make_unique<pinshuo::GatewaySession>(client, [h](const std::string &m) { h->logWarn(m); });
-        voice = std::make_unique<pinshuo::VoiceController>(*session, *host);
+        voice = std::make_unique<pinshuo::VoiceController>(*session, *host, ui);
+    }
+};
+
+
+// 假界面辅助进程加连着它的 UiClient。临时目录放 socket。要比用它的 Rig 活得久(先声明)。
+struct UiRig {
+    std::string dir;
+    std::string socket;
+    std::unique_ptr<FakeHelper> helper;
+    std::unique_ptr<pinshuo::UiClient> client;
+
+    // startHelper 为假时只配好客户端(socket 上没人),用来测辅助进程缺席。
+    explicit UiRig(bool startHelper = true, bool preview = false, const std::string &helperPath = "") {
+        char tmpl[] = "/tmp/pinshuo-ui-XXXXXX";
+        if (!mkdtemp(tmpl)) {
+            std::cout << "FAIL could not create a temp dir\n";
+            std::exit(1);
+        }
+        dir = tmpl;
+        socket = dir + "/ui.sock";
+        if (startHelper) {
+            helper = FakeHelper::Start(socket);
+            if (!helper) {
+                std::cout << "FAIL fake helper did not start\n";
+                std::exit(1);
+            }
+        }
+        pinshuo::UiConfig config;
+        config.socketPath = socket;
+        config.helperPath = helperPath; // 空:不拉起,只连已有的
+        config.frontendId = "test";
+        config.preview = preview;
+        client = std::make_unique<pinshuo::UiClient>(config);
+    }
+    ~UiRig() {
+        client.reset();
+        // 拉起的辅助进程(ui-launch)留着一个 pid 文件:收拾掉。
+        std::ifstream pidFile(socket + ".pid");
+        long pid = 0;
+        if (pidFile >> pid && pid > 1) kill(static_cast<pid_t>(pid), SIGTERM);
+        unlink((socket + ".pid").c_str());
+        helper.reset();
+        unlink(socket.c_str());
+        rmdir(dir.c_str());
     }
 };
 
@@ -480,6 +536,245 @@ void hintInvalidatedByPinyin() {
     check(r.host->preedit == "ni", "the stale hint timer does not clear what pinyin drew");
 }
 
+
+// ---------------------------------------------------------------------------
+// 界面辅助进程(独立语音视图,决策 0005、0006)
+// ---------------------------------------------------------------------------
+
+bool waitScenes(Rig &r, UiRig &ui, int n) {
+    return r.host->pumpUntil([&] { return ui.helper->sceneCount() >= n; });
+}
+
+// 按下并等辅助进程连上、画出"正在聆听"、收到 SHOWN。返回时预编辑已收起。
+bool startShown(Rig &r, UiRig &ui) {
+    pushOpenSession(*r.gw, "ui-1");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushSpeechCancelOk(*r.gw);
+    pushCloseSession(*r.gw);
+    if (!r.voice->pressed()) return false;
+    if (!r.host->pumpUntil([&] { return ui.client->usable(); })) return false;
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    return r.host->pumpUntil([&] { return r.host->preedit.empty() && ui.helper->sceneCount() >= 1; });
+}
+
+// 辅助进程确认显示后,语音面板只在辅助进程里:草稿、最终结果都不再占预编辑。
+void uiShown() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the helper connects, gets the listening scene and the preedit is withdrawn after SHOWN");
+    check(ui.helper->lastFrontendId() == "test", "the frontend id reaches the helper in FrontendHello");
+    check(r.host->shown.size() == 1 && r.host->shown[0] == "正在聆听...", "the preedit showed the indicator only until SHOWN arrived");
+    auto scenes = ui.helper->scenes();
+    check(scenes[0].hasVoice && scenes[0].phase == pb::SPEECH_PHASE_LISTENING && scenes[0].seq == 1, "scene 1 is the listening voice panel");
+
+    check(r.voice->released(), "release is consumed");
+    check(r.host->preedit.empty(), "the recognizing indicator does not touch the preedit while the helper shows the panel");
+    check(waitScenes(r, ui, 2) && ui.helper->scenes()[1].phase == pb::SPEECH_PHASE_RECOGNIZING, "scene 2 is the recognizing panel");
+
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
+    r.gw->pushEvent(evDraft("你好草稿"));
+    check(r.host->pumpUntil([&] { return ui.helper->anyContentIn("你好草稿"); }), "the draft goes to the helper");
+    check(r.host->preedit.empty(), "the draft is not drawn into the preedit");
+    r.host->preedit = "别的输入法的预编辑"; // 辅助进程在显示时,预编辑归应用和别的输入法
+    r.gw->pushEvent(evFinal("你好世界"));
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.host->commits.empty() && !r.voice->active(); }), "the final text is committed");
+    check(r.host->pumpUntil([&] {
+              const auto all = ui.helper->scenes();
+              return !all.empty() && !all.back().hasVoice && !all.back().hasCard;
+          }),
+          "a scene without any panel (hide) follows the final result");
+    check(r.host->preedit == "别的输入法的预编辑" && r.host->shown.size() == 1,
+          "voice never touched the preedit after SHOWN: another input method's preedit survives the whole segment");
+    check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
+}
+
+// 辅助进程回 FAILED:系统界面(预编辑)继续显示,草稿也画在预编辑里。
+void uiFailed() {
+    UiRig ui;
+    ui.helper->reply = HelperReply::Failed;
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-f");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushSpeechCancelOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice");
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "the helper connects");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(waitScenes(r, ui, 1), "the scene reaches the helper");
+    r.host->pumpUntil([&] { return false; }, 300); // 让 FAILED 回来
+    check(r.host->preedit == "正在聆听...", "after FAILED the indicator stays in the preedit");
+    r.gw->pushEvent(evDraft("失败时的草稿"));
+    check(r.host->pumpUntil([&] { return r.host->preedit == "失败时的草稿"; }), "after FAILED the draft is drawn in the preedit");
+}
+
+// 已经显示后,新 Scene 在 200 毫秒内没有结果:预编辑立刻接手,画当前内容。
+void uiTimeout() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the panel is shown by the helper");
+    ui.helper->reply = HelperReply::Silent;
+    r.gw->pushEvent(evDraft("没人回话的草稿"));
+    check(r.host->pumpUntil([&] { return ui.helper->anyContentIn("没人回话的草稿"); }), "the draft scene reaches the silent helper");
+    check(r.host->preedit.empty(), "inside the 200 ms the helper's panel is trusted: the preedit stays empty");
+    check(r.host->pendingTimers() >= 1, "a result timer is pending");
+    r.host->fireTimers(pinshuo::kSceneResultTimeout);
+    check(r.host->preedit == "没人回话的草稿", "after the timeout the preedit takes over with the current draft");
+}
+
+// 辅助进程崩溃(流断开):预编辑立刻接手。
+void uiLinkLost() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the panel is shown by the helper");
+    r.gw->pushEvent(evDraft("崩溃前的草稿"));
+    check(r.host->pumpUntil([&] { return ui.helper->anyContentIn("崩溃前的草稿"); }), "the draft reaches the helper");
+    ui.helper->dropStream();
+    check(r.host->pumpUntil([&] { return r.host->preedit == "崩溃前的草稿"; }), "when the stream drops the preedit takes over at once");
+    check(!ui.client->usable(), "the client is no longer usable");
+}
+
+// 辅助进程没有覆盖层能力:不依赖它。预编辑照常画,一个 Scene 也不发。
+void uiNoOverlay() {
+    UiRig ui;
+    ui.helper->overlay = false;
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-n");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice");
+    check(r.host->pumpUntil([&] { return ui.helper->helloCount() >= 1; }), "the client connects and says hello");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(!ui.client->usable(), "a helper that cannot overlay is not used");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(r.host->preedit == "正在聆听...", "the preedit shows the panel as before");
+    check(ui.helper->sceneCount() == 0, "no scene is sent to a helper that cannot overlay");
+}
+
+// 预览模式:辅助进程不能覆盖也发 Scene(开发用),但系统界面照旧,SHOWN 也不收预编辑。
+void uiPreview() {
+    UiRig ui(true, true);
+    ui.helper->overlay = false;
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-p");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice");
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "preview mode uses a helper that cannot overlay");
+    check(!ui.client->canReplaceSystemUi(), "but it may not replace the system UI");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(waitScenes(r, ui, 1), "the scene is sent");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(r.host->preedit == "正在聆听...", "SHOWN from a helper that cannot overlay does not withdraw the preedit");
+}
+
+// 版本不同:关流,退回预编辑。
+void uiVersionMismatch() {
+    UiRig ui;
+    ui.helper->version = 2;
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-v");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice");
+    check(r.host->pumpUntil([&] { return ui.helper->helloCount() >= 1; }), "the client says hello");
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(!ui.client->usable(), "a helper with another protocol version is not used");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(r.host->preedit == "正在聆听..." && ui.helper->sceneCount() == 0, "the preedit shows the panel and no scene is sent");
+}
+
+// 辅助进程不在:就是没有这一层。
+void uiAbsent() {
+    UiRig ui(false);
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-a");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice with no helper running");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(r.host->preedit == "正在聆听...", "the preedit shows the panel");
+    check(r.voice->released(), "release is consumed");
+    check(r.host->preedit == "正在识别...", "the recognizing indicator is in the preedit");
+    check(!ui.client->usable(), "the client is not usable");
+}
+
+// 面板上的取消(鼠标)等同按 Esc:发 SpeechCancel,语音结束。
+void uiCancel() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the panel is shown by the helper");
+    check(ui.helper->pushCancel(), "the helper sends CancelRequested");
+    check(r.host->pumpUntil([&] { return r.gw->count("SpeechCancel") == 1; }), "SpeechCancel reaches the gateway");
+    check(!r.voice->active(), "voice is no longer active");
+    check(waitScenes(r, ui, 2) && !ui.helper->scenes().back().hasVoice, "the panel is hidden");
+}
+
+// 短提示("没听清")是 ENDED 面板,outcome=NO_SPEECH;到时收起。
+void uiHint() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    check(startShown(r, ui), "the panel is shown by the helper");
+    r.voice->released();
+    r.gw->pushEvent(evNoSpeech());
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.voice->active() && ui.helper->sceneCount() >= 3; }), "the hint scene is sent");
+    const auto last = ui.helper->scenes().back();
+    check(last.hasVoice && last.phase == pb::SPEECH_PHASE_ENDED && last.outcome == pinshuo::ui::v1::VOICE_OUTCOME_NO_SPEECH,
+          "the hint is an ENDED panel with outcome NO_SPEECH");
+    check(r.host->preedit.empty(), "the hint is not drawn in the preedit while the helper shows it");
+    r.host->fireTimers(pinshuo::kHintDuration);
+    check(waitScenes(r, ui, 4) && !ui.helper->scenes().back().hasVoice, "the hint panel is hidden when the hint time is over");
+}
+
+// 两个输入上下文共用一个辅助进程:先失焦那个的收起不能收掉后到那个的面板。
+void uiOwnerHide() {
+    UiRig ui;
+    Rig a(ui.client.get());
+    Rig b(ui.client.get());
+    check(startShown(a, ui), "context A shows its panel");
+    pushOpenSession(*b.gw, "ui-b");
+    pushSpeechPressOk(*b.gw);
+    pushCloseSession(*b.gw);
+    check(b.voice->pressed(), "context B starts voice");
+    b.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(b.host->pumpUntil([&] { return ui.helper->sceneCount() >= 2; }), "context B's panel reaches the helper");
+    const int before = ui.helper->sceneCount();
+    a.voice->shutdown(); // A 失焦
+    a.host->pumpUntil([&] { return false; }, 300);
+    check(ui.helper->sceneCount() == before, "A losing focus sends no hide while B owns the panel");
+    check(ui.helper->scenes().back().hasVoice, "B's panel is still the last scene");
+}
+
+// 前端拉起辅助进程:socket 上没人时,按 helperPath 拉起(脱离本进程,不留僵尸),连上后照常使用。
+void uiLaunch() {
+    char self[4096];
+    const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    std::string dir = n > 0 ? std::string(self, static_cast<size_t>(n)) : std::string();
+    dir = dir.substr(0, dir.rfind('/'));
+    UiRig ui(false, false, dir + "/fake-helper-server");
+    check(!ui.client->usable(), "nothing listens before the first use");
+    Rig r(ui.client.get());
+    pushOpenSession(*r.gw, "ui-l");
+    pushSpeechPressOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts voice and returns at once, without waiting for the helper to start");
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }, 8000), "the client launched the helper and connected to it");
+    // 辅助进程脱离了本进程:它不是我们的子进程,也没有留下僵尸。
+    errno = 0;
+    check(waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD, "the launched helper is not a child of this process (no zombie)");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    check(r.host->shown.size() == 1, "the indicator is drawn into the preedit first");
+    check(r.host->pumpUntil([&] { return r.host->preedit.empty(); }, 3000),
+          "the launched helper answers SHOWN and the preedit is withdrawn (the panel is in the helper)");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -490,6 +785,10 @@ const Scenario kScenarios[] = {
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
     {"shared-session", sharedSession}, {"lease-shared", leaseShared}, {"voice-active-mirror", voiceActiveMirror},
     {"stale-stream", staleStream},     {"hint-invalidated-by-pinyin", hintInvalidatedByPinyin},
+    {"ui-shown", uiShown},             {"ui-failed", uiFailed},   {"ui-timeout", uiTimeout},     {"ui-link-lost", uiLinkLost},
+    {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
+    {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
+    {"ui-launch", uiLaunch},
 };
 
 } // namespace
