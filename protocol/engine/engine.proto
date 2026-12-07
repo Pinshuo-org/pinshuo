@@ -1,0 +1,288 @@
+// 引擎协议 v1:Gateway 与拼音、语音后端之间的契约(决策 0002 传输 gRPC,决策 0003 布局)。
+//
+// 设计要点
+// - 能力以声明为准:后端用 GetCapabilities 说明自己支持哪些能力(PINYIN、SPEECH)。
+//   Gateway 只按声明路由,不按目录名或容器名推断能力。
+// - 一个后端可以同时声明 PINYIN 与 SPEECH(豆包后端就是这样)。engine_exclusive 为真时,
+//   两者共用同一个引擎,同一时间只允许一个会话占用引擎。占用冲突返回 ENGINE_HELD_BY_* 错误码,
+//   不排队、不静默等待。
+// - 业务错误(占用冲突、快照过期、引擎不可用等)放在响应的 error 分支里返回。
+//   gRPC 状态码只用于传输和协议层面的失败。
+// - 会话由调用方(Gateway)分配的不透明 session_id 标识。后端按 session_id 判断归属:
+//   拼音候选快照和语音会话都只对发起它的 session_id 有效。
+// - 语音 v1 采用轮询:SpeechPoll 读取草稿和最终结果。以后若要流式回传,新增一个
+//   server-streaming rpc,不改动已有消息。
+//
+// 演进规则(protobuf)
+// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
+// - 新增字段一律可选(proto3 的默认语义),调用方不得依赖某个新字段一定存在。
+// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置;后端不得返回它。
+//
+// 隐私约定
+// - 识别文字和拼音输入内容不得写入日志。日志只记录数量、状态码、错误码和会话标识。
+//   本文件中的 text、commit_text、preedit、texts 字段都属于这类内容。
+
+syntax = "proto3";
+
+package pinshuo.engine.v1;
+
+import "google/protobuf/empty.proto";
+
+service EngineService {
+  // 能力声明:后端说明自己支持的能力、引擎协议版本和引擎是否互斥。
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+
+  // 健康检查与状态:就绪、降级或不可用,并给出原因。
+  rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
+
+  // 拼音会话:按键、选词、重置。第一次按键即开始组合。
+  rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
+  rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
+  rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
+
+  // 语音会话:按下开始录音,松开后等待识别,轮询草稿和最终结果,确认或取消。
+  rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
+  rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
+  rpc SpeechPoll(SpeechPollRequest) returns (SpeechPollResponse);
+  rpc SpeechAck(SpeechAckRequest) returns (SpeechAckResponse);
+  rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
+}
+
+// ---------------------------------------------------------------------------
+// 能力声明
+// ---------------------------------------------------------------------------
+
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  CAPABILITY_PINYIN = 1; // 拼音输入
+  CAPABILITY_SPEECH = 2; // 语音输入(按住说话)
+}
+
+message GetCapabilitiesRequest {}
+
+message GetCapabilitiesResponse {
+  uint32 protocol_version = 1;          // 引擎协议版本,v1 为 1
+  repeated Capability capabilities = 2; // 后端声明支持的能力
+  bool engine_exclusive = 3;            // 为真:拼音与语音共用一个引擎,同一时间只允许一个会话占用
+  string engine_id = 4;                 // 引擎标识,用于配置和日志,例如 "doubao"
+}
+
+// ---------------------------------------------------------------------------
+// 健康检查与状态
+// ---------------------------------------------------------------------------
+
+enum HealthState {
+  HEALTH_STATE_UNSPECIFIED = 0;
+  HEALTH_STATE_READY = 1;       // 就绪:可以接收会话
+  HEALTH_STATE_DEGRADED = 2;    // 降级:仍可用,但响应变慢或部分功能受限,见 reason
+  HEALTH_STATE_UNAVAILABLE = 3; // 不可用:暂不接收会话,见 reason
+}
+
+enum HealthReason {
+  HEALTH_REASON_UNSPECIFIED = 0;
+  HEALTH_REASON_NONE = 1;               // 就绪时使用
+  HEALTH_REASON_STARTING = 2;           // 引擎启动中
+  HEALTH_REASON_RESTARTING = 3;         // 引擎重启中
+  HEALTH_REASON_FAILED = 4;             // 引擎失败,需要修复或重启服务
+  HEALTH_REASON_DEPENDENCY_MISSING = 5; // 缺少依赖(运行时或安装文件),detail 说明缺什么
+  HEALTH_REASON_SLOW_RESPONSE = 6;      // 响应变慢
+  HEALTH_REASON_OTHER = 7;              // 其他原因,见 detail
+}
+
+message GetHealthRequest {}
+
+message GetHealthResponse {
+  HealthState state = 1;
+  HealthReason reason = 2;
+  string detail = 3; // 给人看的简短说明,不含识别文字
+}
+
+// ---------------------------------------------------------------------------
+// 拼音会话
+// ---------------------------------------------------------------------------
+
+enum PinyinCode {
+  PINYIN_CODE_UNSPECIFIED = 0;
+  PINYIN_CODE_UNHANDLED = 1; // 未处理:按键应原样交还前端
+  PINYIN_CODE_COMPOSING = 2; // 组词中:预编辑和候选已更新
+  PINYIN_CODE_CANCELLED = 3; // 取消:组合已清空,不提交文本
+  PINYIN_CODE_COMMITTED = 4; // 已提交:commit_text 是要上屏的文本
+}
+
+enum SelectKey {
+  SELECT_KEY_UNSPECIFIED = 0;
+  SELECT_KEY_SPACE = 1; // 空格:选中首选
+  SELECT_KEY_DIGIT = 2; // 数字键:选中当前页内的候选
+}
+
+message Modifiers {
+  bool shift = 1;
+  bool control = 2;
+  bool alt = 3;
+  bool meta = 4; // Windows 键 / Meta
+}
+
+message KeyEvent {
+  // Windows 虚拟键码,取值 1 到 254。字母 A 到 Z 为 0x41 到 0x5A,空格 0x20,数字 0x30 到 0x39。
+  uint32 virtual_key = 1;
+  Modifiers modifiers = 2;
+}
+
+message CandidateList {
+  uint64 snapshot = 1;        // 快照号。选词时回传;只对发起它的 session_id 有效
+  repeated string texts = 2;  // 引擎表中的全部候选。PinyinSelectRequest.index 是这里的下标,从 0 开始
+  uint32 page_size = 3;       // 生效的页大小,默认 5。前端按它分页显示
+}
+
+message PinyinResult {
+  PinyinCode code = 1;
+  string commit_text = 2;       // 仅 COMMITTED 时有效:要上屏的文本
+  string preedit = 3;           // 预编辑:尚未提交的拼音字母。部分选词后即为剩余拼音
+  uint32 cursor = 4;            // 预编辑中的光标位置,由引擎给出,前端原样使用
+  CandidateList candidates = 5; // 有候选或仍有预编辑时带上
+}
+
+message PinyinKeyRequest {
+  string session_id = 1;
+  KeyEvent key = 2;
+  // 候选页大小。0 表示默认 5;可配置,允许 1 到 9(数字键只能选页内的 1 到 9)。
+  uint32 candidate_page_size = 3;
+}
+
+message PinyinKeyResponse {
+  oneof outcome {
+    PinyinResult result = 1;
+    EngineError error = 2;
+  }
+}
+
+message PinyinSelectRequest {
+  string session_id = 1;
+  uint64 snapshot = 2; // 候选快照号,来自最近一次 PinyinResult.candidates
+  uint32 index = 3;    // 快照 texts 中的下标,从 0 开始。超出范围返回 INVALID_CANDIDATE
+  SelectKey select_key = 4;
+}
+
+message PinyinSelectResponse {
+  oneof outcome {
+    PinyinResult result = 1;
+    EngineError error = 2;
+  }
+}
+
+message PinyinResetRequest {
+  string session_id = 1; // 清空预编辑、释放组合,并让该会话的候选快照失效
+}
+
+message PinyinResetResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 语音会话
+//
+// 约定:同一时间只有一个语音会话。松开后引擎开始识别。会话在 ack 之后结束,
+// 或在 SpeechPoll 返回 no_speech 之后结束。取消随时可以发起。
+// ---------------------------------------------------------------------------
+
+message SpeechPressRequest {
+  string session_id = 1; // 开始按住录音;同一 session_id 的拼音组合会被清空
+}
+
+message SpeechPressResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+message SpeechReleaseRequest {
+  string session_id = 1; // 松开录音键,开始等待识别结果
+}
+
+message SpeechReleaseResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+message SpeechPollRequest {
+  string session_id = 1;
+}
+
+message SpeechPending {} // 待定:还没有文字
+
+message SpeechDraft {
+  string text = 1; // 草稿:中间结果,之后可能改变
+}
+
+message SpeechFinal {
+  string text = 1; // 最终:可以确认。可能重复返回,调用方按 session_id 去重
+}
+
+message SpeechNoSpeech {} // 无语音:会话结束,不需要 ack
+
+message SpeechPollResult {
+  oneof state {
+    SpeechPending pending = 1;
+    SpeechDraft draft = 2;
+    SpeechFinal final_result = 3;
+    SpeechNoSpeech no_speech = 4;
+  }
+}
+
+message SpeechPollResponse {
+  oneof outcome {
+    SpeechPollResult result = 1;
+    EngineError error = 2;
+  }
+}
+
+message SpeechAckRequest {
+  string session_id = 1; // 松键并读到 final 后调用,确认结果并释放引擎
+}
+
+message SpeechAckResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+message SpeechCancelRequest {
+  string session_id = 1; // 松开录音键,丢弃草稿和结果,释放引擎。不重启引擎
+}
+
+message SpeechCancelResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 业务错误
+// ---------------------------------------------------------------------------
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_REQUEST = 1;             // 字段缺失、取值越界或 session_id 为空
+  ERROR_CODE_INVALID_KEY = 2;                 // virtual_key 不在 1 到 254
+  ERROR_CODE_INVALID_CANDIDATE = 3;           // index 超出快照的候选范围
+  ERROR_CODE_STALE_SNAPSHOT = 4;              // 快照不属于该会话、已被替换,或组合已结束
+  ERROR_CODE_UNKNOWN_SESSION = 5;             // 语音会话不存在,或属于别的会话
+  ERROR_CODE_FINAL_NOT_READY = 6;             // 还不能确认:未松键或尚无 final
+  ERROR_CODE_ENGINE_UNAVAILABLE = 7;          // 引擎未就绪、重启中或已失败;组合结束,不合成上屏文本
+  ERROR_CODE_ENGINE_HELD_BY_PINYIN = 8;       // 引擎正被另一个拼音会话占用
+  ERROR_CODE_ENGINE_HELD_BY_SPEECH = 9;       // 引擎正被另一个语音会话占用
+  ERROR_CODE_SESSION_SPEECH_IN_PROGRESS = 10; // 同一 session_id 仍有语音会话,拼音请求被拒绝
+}
+
+message EngineError {
+  ErrorCode code = 1;
+  string message = 2; // 给人看的简短说明,不含识别文字
+}

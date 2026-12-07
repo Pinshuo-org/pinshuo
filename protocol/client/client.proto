@@ -1,0 +1,336 @@
+// 客户端协议 v1:原生前端(fcitx5、TSF 代理、macOS)与 Gateway 之间的契约。
+// 传输见决策 0002(gRPC),分层与目录见决策 0003。
+//
+// 设计要点
+// - 会话:前端用 OpenSession 打开一个输入会话,用 CloseSession 关闭。会话 ID 由 Gateway 分配,
+//   前端只原样回传,不解释其内容。拼音和语音共用这一个会话。
+// - 拼音:PinyinKey 按键,PinyinPage 翻页,PinyinSelect 选词,PinyinReset 清空。
+//   候选每页的大小由 Gateway 决定,在 CandidatePage.page_size 里回显;前端按它分页显示,不假定固定值。
+//   选词用页内下标 index_in_page(从 0 开始)。候选状态由 Gateway 保存,前端不接触引擎快照。
+// - 语音:SpeechPress 按住,SpeechRelease 松开,SpeechCancel 取消。三者都是一元 RPC,只返回能否接受。
+//   草稿、最终结果、无语音、阶段变化和能力状态变化,全部经 SessionEvents 这一条服务端流推给前端。
+//   流内每个事件带单调递增的 seq,前端据此排序和去重。
+// - 合并上屏:同一时间只有一段组合。语音开始前拼音组合必须为空,否则返回 PINYIN_COMPOSING,
+//   前端应先选词或重置。拼音的上屏文字在 PinyinResult.commit_text 里;语音的最终文字经事件流
+//   SpeechFinal 送达。两条路径都回到同一个会话,前端只需要一个上屏出口。
+// - 状态:CapabilityStatus 按能力分开报告(拼音、语音各一条),取值 AVAILABLE、DEGRADED、UNAVAILABLE。
+//   GetCapabilities 给出当前快照;SessionEvents 开流时先推一次全量,之后只推变化。
+//   后端不可用时,按键和语音请求返回 CAPABILITY_UNAVAILABLE,会话仍然有效,
+//   前端应把按键原样交还给应用,输入不中断。
+// - 业务错误放在响应的 error 分支里(ClientError)。gRPC 状态码只用于传输和协议层面的失败。
+//
+// 演进规则(protobuf)
+// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
+// - 新增字段一律可选(proto3 的默认语义),调用方不得依赖某个新字段一定存在。
+// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置;Gateway 不得返回它。
+// - 不兼容的改动新建 v2 包(pinshuo.client.v2),不在 v1 里改。protocol_version 与包名的主版本对应。
+//
+// 隐私约定
+// - 识别文字和拼音输入内容不得写入日志。日志只记录数量、状态码、错误码、能力名和会话标识。
+//   本文件中的 text、commit_text、preedit、texts 字段都属于这类内容。detail 说明不得包含识别文字。
+
+syntax = "proto3";
+
+package pinshuo.client.v1;
+
+import "google/protobuf/empty.proto";
+
+service ClientService {
+  // 会话:打开一个输入会话并返回会话 ID 和协议版本;关闭会话,释放它占用的组合和语音状态。
+  rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+
+  // 能力与状态:当前每种能力的可用性快照。
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+
+  // 拼音:按键、翻页、选词、重置。第一次按键即开始组合。
+  rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
+  rpc PinyinPage(PinyinPageRequest) returns (PinyinPageResponse);
+  rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
+  rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
+
+  // 语音:按住开始录音,松开开始识别,取消丢弃草稿。结果经 SessionEvents 推送。
+  rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
+  rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
+  rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
+
+  // 事件流(服务端流):语音阶段、草稿、最终结果、无语音、语音错误,以及能力状态。
+  // 开流时先推一次全部能力的状态。会话关闭时流结束。
+  rpc SessionEvents(SessionEventsRequest) returns (stream SessionEvent);
+}
+
+// ---------------------------------------------------------------------------
+// 通用
+// ---------------------------------------------------------------------------
+
+enum ClientErrorCode {
+  CLIENT_ERROR_CODE_UNSPECIFIED = 0;
+  CLIENT_ERROR_CODE_INVALID_REQUEST = 1;        // 字段缺失、取值越界或 session_id 为空
+  CLIENT_ERROR_CODE_UNKNOWN_SESSION = 2;        // 会话不存在或已关闭
+  CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE = 3; // 所需能力不可用(后端降级或不可用)。前端应把按键交还应用
+  CLIENT_ERROR_CODE_PINYIN_COMPOSING = 4;       // 拼音组合未空,不能开始语音。先选词或重置
+  CLIENT_ERROR_CODE_SPEECH_IN_PROGRESS = 5;     // 同一会话的语音仍在进行,拼音请求被拒绝或重复按下
+  CLIENT_ERROR_CODE_ENGINE_BUSY = 6;            // 后端引擎正被另一个会话占用
+  CLIENT_ERROR_CODE_NOT_IN_SPEECH = 7;          // 没有进行中的语音,不能松开或确认
+  CLIENT_ERROR_CODE_STALE_CANDIDATES = 8;       // 候选快照已过期(组合已变化)
+  CLIENT_ERROR_CODE_INVALID_CANDIDATE = 9;      // index_in_page 超出当前页
+  CLIENT_ERROR_CODE_INTERNAL = 10;              // Gateway 内部错误,message 给出简短说明
+}
+
+message ClientError {
+  ClientErrorCode code = 1;
+  string message = 2; // 给人看的简短说明,不含识别文字和拼音内容
+}
+
+// ---------------------------------------------------------------------------
+// 能力与状态
+// ---------------------------------------------------------------------------
+
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  CAPABILITY_PINYIN = 1; // 拼音输入
+  CAPABILITY_SPEECH = 2; // 语音输入(按住说话)
+}
+
+enum ServiceState {
+  SERVICE_STATE_UNSPECIFIED = 0;
+  SERVICE_STATE_AVAILABLE = 1;   // 可用
+  SERVICE_STATE_DEGRADED = 2;    // 降级:仍可用,但变慢或部分受限,见 reason
+  SERVICE_STATE_UNAVAILABLE = 3; // 不可用:暂时不接收该能力的请求,见 reason
+}
+
+enum StatusReason {
+  STATUS_REASON_UNSPECIFIED = 0;
+  STATUS_REASON_NONE = 1;               // 可用时使用
+  STATUS_REASON_STARTING = 2;           // 后端启动中
+  STATUS_REASON_RESTARTING = 3;         // 后端重启中
+  STATUS_REASON_FAILED = 4;             // 后端失败,需要修复或重启服务
+  STATUS_REASON_DEPENDENCY_MISSING = 5; // 缺少依赖,detail 说明缺什么
+  STATUS_REASON_SLOW_RESPONSE = 6;      // 响应变慢
+  STATUS_REASON_UNREACHABLE = 7;        // Gateway 连不上后端
+  STATUS_REASON_NOT_CONFIGURED = 8;     // Gateway 没有登记该能力的后端
+  STATUS_REASON_OTHER = 9;              // 其他原因,见 detail
+}
+
+message CapabilityStatus {
+  Capability capability = 1;
+  ServiceState state = 2;
+  StatusReason reason = 3;
+  string detail = 4; // 给人看的简短说明,不含识别文字
+  bool usable = 5;   // 为真:前端可以发送该能力的请求(AVAILABLE 或 DEGRADED)。由 state 推出,便于前端直接判断
+}
+
+message GetCapabilitiesRequest {}
+
+message GetCapabilitiesResponse {
+  uint32 protocol_version = 1;                 // 客户端协议版本,v1 为 1
+  repeated CapabilityStatus capabilities = 2;  // 每种能力一条
+}
+
+// ---------------------------------------------------------------------------
+// 会话
+// ---------------------------------------------------------------------------
+
+message OpenSessionRequest {
+  string frontend_id = 1; // 前端标识,例如 "fcitx5",只用于日志和状态展示
+}
+
+message OpenSessionResult {
+  string session_id = 1;      // Gateway 分配的不透明会话 ID
+  uint32 protocol_version = 2; // 客户端协议版本,前端据此判断兼容性
+}
+
+message OpenSessionResponse {
+  oneof outcome {
+    OpenSessionResult result = 1;
+    ClientError error = 2;
+  }
+}
+
+message CloseSessionRequest {
+  string session_id = 1;
+}
+
+message CloseSessionResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 拼音
+// ---------------------------------------------------------------------------
+
+enum PinyinOutcome {
+  PINYIN_OUTCOME_UNSPECIFIED = 0;
+  PINYIN_OUTCOME_UNHANDLED = 1; // 未处理:按键应原样交还应用
+  PINYIN_OUTCOME_COMPOSING = 2; // 组词中:预编辑和候选已更新
+  PINYIN_OUTCOME_CANCELLED = 3; // 取消:组合已清空,不上屏
+  PINYIN_OUTCOME_COMMITTED = 4; // 已上屏:commit_text 是要上屏的文字
+}
+
+enum PageDirection {
+  PAGE_DIRECTION_UNSPECIFIED = 0;
+  PAGE_DIRECTION_PREVIOUS = 1; // 上一页(PgUp)
+  PAGE_DIRECTION_NEXT = 2;     // 下一页(PgDn)
+}
+
+message Modifiers {
+  bool shift = 1;
+  bool control = 2;
+  bool alt = 3;
+  bool meta = 4; // Windows 键 / Meta
+}
+
+message KeyEvent {
+  // Windows 虚拟键码,取值 1 到 254。字母 A 到 Z 为 0x41 到 0x5A,空格 0x20,数字 0x30 到 0x39。
+  uint32 virtual_key = 1;
+  Modifiers modifiers = 2;
+}
+
+message CandidatePage {
+  uint64 snapshot = 1;       // 候选快照号。组合变化时更新;选词时可回传以校验
+  uint32 page_index = 2;     // 当前页,从 0 开始
+  uint32 page_count = 3;     // 总页数
+  uint32 page_size = 4;      // 每页候选数,由 Gateway 决定并回显(默认 5)
+  uint32 total = 5;          // 候选总数
+  repeated string texts = 6; // 当前页的候选文字,长度不超过 page_size
+  // 高亮项在当前页内的下标,从 0 开始。前端据此画出高亮;空格上屏的就是它。页为空时为 0。
+  // G2 新增(master 授权),字段号 7 为新分配,不复用旧号。
+  uint32 highlight_in_page = 7;
+}
+
+message PinyinResult {
+  PinyinOutcome code = 1;
+  string commit_text = 2; // 仅 COMMITTED 时有效:要上屏的文字
+  string preedit = 3;     // 预编辑:尚未上屏的拼音字母。部分选词后即为剩余拼音
+  uint32 cursor = 4;      // 预编辑中的光标位置,由 Gateway 给出,前端原样使用
+  CandidatePage page = 5; // 仍有候选时带上
+}
+
+message PinyinKeyRequest {
+  string session_id = 1;
+  KeyEvent key = 2;
+}
+
+message PinyinKeyResponse {
+  oneof outcome {
+    PinyinResult result = 1;
+    ClientError error = 2;
+  }
+}
+
+message PinyinPageRequest {
+  string session_id = 1;
+  PageDirection direction = 2;
+}
+
+message PinyinPageResponse {
+  oneof outcome {
+    CandidatePage page = 1;
+    ClientError error = 2;
+  }
+}
+
+message PinyinSelectRequest {
+  string session_id = 1;
+  uint32 index_in_page = 2; // 当前页内的下标,从 0 开始。空格选中高亮项,数字 1 到 9 对应 0 到 8
+  uint64 snapshot = 3;      // 可选。非 0 时必须与当前快照一致,否则返回 STALE_CANDIDATES;0 表示不校验
+}
+
+message PinyinSelectResponse {
+  oneof outcome {
+    PinyinResult result = 1;
+    ClientError error = 2;
+  }
+}
+
+message PinyinResetRequest {
+  string session_id = 1; // 清空预编辑和候选,让当前快照失效
+}
+
+message PinyinResetResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 语音
+//
+// 约定:同一会话同一时间只有一段语音。SpeechPress 开始录音,SpeechRelease 松开并开始识别。
+// 识别中的草稿、最终结果和无语音都经 SessionEvents 推送。前端收到 SpeechFinal 后上屏,
+// Gateway 自行确认引擎结果并释放引擎。SpeechCancel 随时可以发起,丢弃草稿并释放引擎。
+// ---------------------------------------------------------------------------
+
+message SpeechPressRequest {
+  string session_id = 1; // 按住说话键。若拼音组合非空,返回 PINYIN_COMPOSING
+}
+
+message SpeechPressResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+message SpeechReleaseRequest {
+  string session_id = 1; // 松开说话键,开始识别
+}
+
+message SpeechReleaseResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+message SpeechCancelRequest {
+  string session_id = 1; // 丢弃草稿和结果,释放引擎
+}
+
+message SpeechCancelResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 事件流
+// ---------------------------------------------------------------------------
+
+enum SpeechPhase {
+  SPEECH_PHASE_UNSPECIFIED = 0;
+  SPEECH_PHASE_LISTENING = 1;   // 录音中(SpeechPress 已接受)
+  SPEECH_PHASE_RECOGNIZING = 2; // 识别中(SpeechRelease 已接受)
+  SPEECH_PHASE_ENDED = 3;       // 本段语音结束:已确认、已取消或无语音
+}
+
+message SpeechDraft {
+  string text = 1; // 草稿:中间结果,之后可能改变
+}
+
+message SpeechFinal {
+  string text = 1; // 最终:前端应上屏。Gateway 保证同一段语音只推送一次
+}
+
+message SpeechNoSpeech {} // 无语音:本段结束,没有可上屏的文字
+
+message SessionEventsRequest {
+  string session_id = 1;
+}
+
+message SessionEvent {
+  uint64 seq = 1; // 同一流内单调递增,从 1 开始
+  oneof event {
+    CapabilityStatus status = 2;      // 能力状态:开流时全量推送,之后只推变化
+    SpeechPhase speech_phase = 3;     // 语音阶段变化
+    SpeechDraft draft = 4;            // 语音草稿
+    SpeechFinal final_result = 5;     // 语音最终结果
+    SpeechNoSpeech no_speech = 6;     // 无语音
+    ClientError speech_error = 7;     // 语音段内的错误,例如后端在识别中途失败
+  }
+}
