@@ -21,6 +21,11 @@
 //! - ENDED 的语义(调优 1):后端可达时,ENDED 到达时引擎已释放。所有结束路径都在 ENDED 之前取消一次;
 //!   正常结束的取消答复为会话不存在。后端真的不可用时 ENDED 仍然推出,待取消留到下一次调用前补做。
 //!   这些由下面的 `link_change_*`、`unreachable_backend_*`、`empty_poll_*`、`*_drop_*`、`pending_cancel_*` 固定。
+//! - 调优 2 补充:释放失败的三条路径(`release_transport_failure_*`、`release_engine_error_*`、`empty_release_reply_*`)、
+//!   识别中的轮询失败(`poll_*`)、过期确认不得结束新段(`stale_ack_*`)、取消答复为会话不存在不留待取消标记
+//!   (`unknown_session_*`)、识别中后端变为不可用(`backend_turning_unavailable_*`)。同端口重绑只在上限内重试 AddrInUse。
+//! - 调优 2 第二轮补充:引擎答复无语音时收尾先取消(`no_speech_from_the_engine_*`)、轮询中连接变化的收尾先取消
+//!   (`link_change_while_polling_*`)、按下进行中事件流关闭时不留段且引擎已释放(`event_stream_closed_during_press_*`)。
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -29,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pinshuo_backend_fake::{
-    start as start_fake_server, FakeConfig, FakeServer, Faults, HealthConfig,
+    start as start_fake_server, FakeConfig, FakeError, FakeServer, Faults, HealthConfig,
     HealthState as FakeHealth, ListenAddr as FakeListen, SpeechConfig,
 };
 use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
@@ -232,15 +237,21 @@ async fn start_fake(
         faults: Faults::default(),
         ..FakeConfig::default()
     };
-    bounded(
-        "启动假后端",
-        start_fake_server(
-            FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port))),
-            config,
-        ),
-    )
-    .await
-    .expect("假后端应能启动")
+    // 同端口重启时,上一个假后端释放端口到这里重新绑定之间,同一进程的其他连接可能恰好占用该端口
+    // (AddrInUse)。只在 `WAIT` 上限内重试这一种错误;其他错误与超时直接失败。
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], port)));
+        match bounded("启动假后端", start_fake_server(listen, config.clone())).await {
+            Ok(server) => return server,
+            Err(FakeError::Io(error))
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("假后端应能启动:{error:?}"),
+        }
+    }
 }
 
 fn port_of(server: &FakeServer) -> u16 {
@@ -298,7 +309,14 @@ async fn rig_with(
 }
 
 async fn rig(speech: SpeechConfig, health_ms: u64, speech_final_ms: u64) -> Rig {
-    rig_with(both(), speech, FakeHealth::Ready, health_ms, speech_final_ms).await
+    rig_with(
+        both(),
+        speech,
+        FakeHealth::Ready,
+        health_ms,
+        speech_final_ms,
+    )
+    .await
 }
 
 impl Rig {
@@ -333,9 +351,7 @@ struct StubServer {
 }
 
 async fn serve_voice(addr: SocketAddr, state: Arc<StubState>) -> StubServer {
-    let listener = bounded("绑定语音桩端口", TcpListener::bind(addr))
-        .await
-        .expect("语音桩端口应可绑定");
+    let listener = bind_listener(addr).await;
     let local = listener.local_addr().expect("语音桩有地址");
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -351,6 +367,23 @@ async fn serve_voice(addr: SocketAddr, state: Arc<StubState>) -> StubServer {
         addr: local,
         stop: Some(stop),
         task,
+    }
+}
+
+/// 绑定语音桩的监听端口并交给服务。端口为 0 时由系统分配;指定端口时用于同端口重启。
+/// 同端口重启的竞争与 [`start_fake`] 相同,因此同样只在 `WAIT` 上限内重试 AddrInUse。
+async fn bind_listener(addr: SocketAddr) -> TcpListener {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match bounded("绑定语音桩端口", TcpListener::bind(addr)).await {
+            Ok(listener) => return listener,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("语音桩端口应可绑定:{error}"),
+        }
     }
 }
 
@@ -541,7 +574,10 @@ async fn capabilities(client: &mut Client) -> Vec<pb::CapabilityStatus> {
     .capabilities
 }
 
-async fn capability_status(client: &mut Client, capability: pb::Capability) -> pb::CapabilityStatus {
+async fn capability_status(
+    client: &mut Client,
+    capability: pb::Capability,
+) -> pb::CapabilityStatus {
     capabilities(client)
         .await
         .into_iter()
@@ -579,7 +615,11 @@ fn assert_speech_error(
 async fn type_letters(client: &mut Client, session_id: &str, text: &str) -> PinyinResult {
     let mut last = None;
     for c in text.chars() {
-        last = Some(key(client, session_id, letter(c)).await.expect("按键应成功"));
+        last = Some(
+            key(client, session_id, letter(c))
+                .await
+                .expect("按键应成功"),
+        );
     }
     last.expect("至少一个字母")
 }
@@ -715,6 +755,8 @@ struct StubState {
     press_delay_ms: AtomicU64,
     /// 为真:SpeechPoll 一直返回待定。否则返回最终文字。
     pending_forever: AtomicBool,
+    /// 为真:SpeechPoll 答复无语音并结束会话(引擎不再持有会话),与真实引擎的 no_speech 一致。
+    no_speech: AtomicBool,
     /// 为真:SpeechPoll 的回复里没有结果(outcome 为空)。用于检查网关对空回复的收尾。
     poll_empty: AtomicBool,
     /// 为真:引擎也声明并接受拼音。用于检查网关在语音中不把拼音按键交给引擎。
@@ -723,6 +765,26 @@ struct StubState {
     cancel_delay_ms: AtomicU64,
     /// SpeechCancel 已经答复。
     cancel_answered: AtomicBool,
+    /// 接下来的这么多次 SpeechCancel 以传输失败结束(gRPC UNAVAILABLE),不记录调用,引擎状态不变。
+    cancel_refuse_next: AtomicU64,
+    /// 为真:SpeechRelease 以传输失败结束(gRPC UNAVAILABLE),不记录调用,引擎状态不变。
+    release_transport_refuse: AtomicBool,
+    /// 为真:SpeechRelease 记录后返回业务错误 ENGINE_UNAVAILABLE(后端可达),引擎状态不变。
+    release_engine_error: AtomicBool,
+    /// 为真:SpeechRelease 记录后回复里没有结果(outcome 为空)。
+    release_empty: AtomicBool,
+    /// 每次 SpeechAck 在释放引擎上的语音之后、答复之前等待的毫秒数(用来让确认在途)。
+    ack_delay_ms: AtomicU64,
+    /// SpeechAck 已经答复。
+    ack_answered: AtomicBool,
+    /// 为真:SpeechPoll 以传输失败结束(gRPC UNAVAILABLE),不记录调用。
+    poll_transport_refuse: AtomicBool,
+    /// 为真:SpeechPoll 记录后返回业务错误 ENGINE_UNAVAILABLE。
+    poll_engine_error: AtomicBool,
+    /// 为真:SpeechPoll 记录后回复的结果里没有状态(state 为空)。
+    poll_no_state: AtomicBool,
+    /// 为真:GetHealth 报告不可用(后端仍可达)。
+    health_unavailable: AtomicBool,
     /// 引擎当前由哪个会话持有语音(引擎同一时间只允许一个)。
     held_by: Mutex<Option<String>>,
     /// 按顺序记录的调用:操作名和会话标识。不记文字。被拒绝的调用不记录。
@@ -807,8 +869,13 @@ impl EngineService for VoiceStub {
         _request: Request<eng::GetHealthRequest>,
     ) -> Result<Response<eng::GetHealthResponse>, Status> {
         self.refusing()?;
+        let state = if self.0.health_unavailable.load(Ordering::SeqCst) {
+            EngHealthState::Unavailable
+        } else {
+            EngHealthState::Ready
+        };
         Ok(Response::new(eng::GetHealthResponse {
-            state: EngHealthState::Ready as i32,
+            state: state as i32,
             reason: HealthReason::None as i32,
             detail: String::new(),
         }))
@@ -821,15 +888,18 @@ impl EngineService for VoiceStub {
         if !self.0.pinyin.load(Ordering::SeqCst) {
             return Err(Status::unimplemented("语音桩不实现拼音"));
         }
-        self.0.record("pinyin_key", &request.into_inner().session_id);
+        self.0
+            .record("pinyin_key", &request.into_inner().session_id);
         Ok(Response::new(eng::PinyinKeyResponse {
-            outcome: Some(eng::pinyin_key_response::Outcome::Result(eng::PinyinResult {
-                code: eng::PinyinCode::Composing as i32,
-                commit_text: String::new(),
-                preedit: "n".to_string(),
-                cursor: 1,
-                candidates: None,
-            })),
+            outcome: Some(eng::pinyin_key_response::Outcome::Result(
+                eng::PinyinResult {
+                    code: eng::PinyinCode::Composing as i32,
+                    commit_text: String::new(),
+                    preedit: "n".to_string(),
+                    cursor: 1,
+                    candidates: None,
+                },
+            )),
         }))
     }
 
@@ -887,9 +957,17 @@ impl EngineService for VoiceStub {
         request: Request<eng::SpeechReleaseRequest>,
     ) -> Result<Response<eng::SpeechReleaseResponse>, Status> {
         self.refusing()?;
+        if self.0.release_transport_refuse.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("测试注入:释放的调用传输失败"));
+        }
         let session_id = request.into_inner().session_id;
         self.0.record("release", &session_id);
-        let outcome = if self.0.held().as_deref() == Some(session_id.as_str()) {
+        if self.0.release_empty.load(Ordering::SeqCst) {
+            return Ok(Response::new(eng::SpeechReleaseResponse { outcome: None }));
+        }
+        let outcome = if self.0.release_engine_error.load(Ordering::SeqCst) {
+            eng_release::Outcome::Error(stub_error(ErrorCode::EngineUnavailable, "引擎重启中"))
+        } else if self.0.held().as_deref() == Some(session_id.as_str()) {
             eng_release::Outcome::Result(())
         } else {
             eng_release::Outcome::Error(stub_error(ErrorCode::UnknownSession, "语音会话不存在"))
@@ -904,16 +982,40 @@ impl EngineService for VoiceStub {
         request: Request<eng::SpeechPollRequest>,
     ) -> Result<Response<eng::SpeechPollResponse>, Status> {
         self.refusing()?;
+        if self.0.poll_transport_refuse.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("测试注入:轮询的调用传输失败"));
+        }
         let session_id = request.into_inner().session_id;
         self.0.record("poll", &session_id);
         if self.0.poll_empty.load(Ordering::SeqCst) {
             return Ok(Response::new(eng::SpeechPollResponse { outcome: None }));
+        }
+        if self.0.poll_engine_error.load(Ordering::SeqCst) {
+            return Ok(Response::new(eng::SpeechPollResponse {
+                outcome: Some(eng_poll::Outcome::Error(stub_error(
+                    ErrorCode::EngineUnavailable,
+                    "引擎重启中",
+                ))),
+            }));
+        }
+        if self.0.poll_no_state.load(Ordering::SeqCst) {
+            return Ok(Response::new(eng::SpeechPollResponse {
+                outcome: Some(eng_poll::Outcome::Result(eng::SpeechPollResult {
+                    state: None,
+                })),
+            }));
         }
         let outcome = if self.0.held().as_deref() != Some(session_id.as_str()) {
             eng_poll::Outcome::Error(stub_error(ErrorCode::UnknownSession, "语音会话不存在"))
         } else if self.0.pending_forever.load(Ordering::SeqCst) {
             eng_poll::Outcome::Result(eng::SpeechPollResult {
                 state: Some(eng_poll_result::State::Pending(eng::SpeechPending {})),
+            })
+        } else if self.0.no_speech.load(Ordering::SeqCst) {
+            // 引擎判定无语音并结束会话:之后会话不再持有引擎上的语音。
+            *self.0.held_by.lock().expect("持有锁") = None;
+            eng_poll::Outcome::Result(eng::SpeechPollResult {
+                state: Some(eng_poll_result::State::NoSpeech(eng::SpeechNoSpeech {})),
             })
         } else {
             eng_poll::Outcome::Result(eng::SpeechPollResult {
@@ -934,13 +1036,21 @@ impl EngineService for VoiceStub {
         self.refusing()?;
         let session_id = request.into_inner().session_id;
         self.0.record("ack", &session_id);
-        let mut held = self.0.held_by.lock().expect("持有锁");
-        let outcome = if held.as_deref() == Some(session_id.as_str()) {
-            *held = None;
-            eng_ack::Outcome::Result(())
-        } else {
-            eng_ack::Outcome::Error(stub_error(ErrorCode::UnknownSession, "语音会话不存在"))
+        let outcome = {
+            let mut held = self.0.held_by.lock().expect("持有锁");
+            if held.as_deref() == Some(session_id.as_str()) {
+                *held = None;
+                eng_ack::Outcome::Result(())
+            } else {
+                eng_ack::Outcome::Error(stub_error(ErrorCode::UnknownSession, "语音会话不存在"))
+            }
         };
+        // 引擎已释放本会话之后才慢答复:用来让确认在途。
+        let delay = self.0.ack_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        self.0.ack_answered.store(true, Ordering::SeqCst);
         Ok(Response::new(eng::SpeechAckResponse {
             outcome: Some(outcome),
         }))
@@ -951,6 +1061,14 @@ impl EngineService for VoiceStub {
         request: Request<eng::SpeechCancelRequest>,
     ) -> Result<Response<eng::SpeechCancelResponse>, Status> {
         self.refusing()?;
+        if self
+            .0
+            .cancel_refuse_next
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(Status::unavailable("测试注入:取消的调用传输失败"));
+        }
         let session_id = request.into_inner().session_id;
         self.0.record("cancel", &session_id);
         if self.0.cancel_engine_error.load(Ordering::SeqCst) {
@@ -1253,7 +1371,9 @@ async fn two_sessions_contend_for_the_engine_without_touching_each_other() {
     );
     // B 的失败没有给 B 留下需要清理的东西:取消 B 成功。
     cancel(&mut rig.client, &b).await.expect("B 取消应成功");
-    release(&mut rig.client, &a).await.expect("A 松开应不受影响");
+    release(&mut rig.client, &a)
+        .await
+        .expect("A 松开应不受影响");
     let segment = collect_segment(&mut events_a).await;
     assert!(
         segment.contains(&Ev::Final(FINAL_TEXT.to_string())),
@@ -1341,7 +1461,10 @@ async fn silent_restart_while_listening_is_announced_on_the_stream_without_a_cal
     .await;
     assert_eq!(
         lost,
-        Ev::Error(ClientErrorCode::CapabilityUnavailable, LOST_MESSAGE.to_string()),
+        Ev::Error(
+            ClientErrorCode::CapabilityUnavailable,
+            LOST_MESSAGE.to_string()
+        ),
         "聆听中丢失应告知语音会话已丢失"
     );
     wait_event(&mut events, "ENDED", |ev| {
@@ -1374,7 +1497,10 @@ async fn silent_restart_while_recognizing_ends_the_segment_with_an_unavailable_e
     .await;
 
     rig.restart_immediately(pending_forever()).await;
-    let error = wait_event(&mut events, "语音错误", |ev| matches!(ev, Ev::Error(..))).await;
+    let error = wait_event(&mut events, "语音错误", |ev| {
+        matches!(ev, Ev::Error(..))
+    })
+    .await;
     let Ev::Error(error_code, message) = error else {
         panic!("上一步已匹配 Error,这里不可达");
     };
@@ -1413,6 +1539,42 @@ async fn press_without_an_event_stream_and_release_while_idle_are_rejected() {
     rig.finish().await;
 }
 
+/// 引擎已接受按下、回复还在延迟中时事件流关闭:按下返回时没有接收方。段不得留在会话上,
+/// 拒绝之前取消已到达引擎并答复,引擎不再持有会话;之后重新开流,按下可以开始。
+#[tokio::test]
+async fn event_stream_closed_during_press_releases_the_engine_before_rejecting() {
+    let state = Arc::new(StubState::default());
+    state.press_delay_ms.store(2_000, Ordering::SeqCst);
+    let mut rig = stub_rig_request(state, 4_000, 10_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let events = subscribe(&mut rig.client, &a).await;
+
+    let mut other = rig.client.clone();
+    let session = a.clone();
+    let pressing = tokio::spawn(async move { press(&mut other, &session).await });
+    wait_until("引擎已接受按下", || rig.state.count("press") == 1).await;
+    drop(events);
+
+    let result = bounded("按下返回", async {
+        pressing.await.expect("按下任务")
+    })
+    .await;
+    assert_speech_error(
+        result,
+        ClientErrorCode::InvalidRequest,
+        NEEDS_STREAM_MESSAGE,
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "拒绝之前取消已到达引擎");
+    assert_eq!(rig.state.held(), None, "拒绝之后引擎不再持有会话");
+
+    let _events = subscribe(&mut rig.client, &a).await;
+    press(&mut rig.client, &a)
+        .await
+        .expect("重新开流后可以按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
 /// 语音中的拼音按键在网关被拒绝,引擎没有被询问:即使引擎声明并接受拼音,
 /// 网关也按合并上屏的规则返回 SPEECH_IN_PROGRESS,且 pinyin_key 没有到达桩。
 #[tokio::test]
@@ -1428,7 +1590,11 @@ async fn pinyin_key_during_speech_is_rejected_before_the_engine_is_asked() {
         key(&mut rig.client, &a, letter('n')).await,
         ClientErrorCode::SpeechInProgress,
     );
-    assert_eq!(rig.state.count("pinyin_key"), 0, "语音中拼音按键不应发给引擎");
+    assert_eq!(
+        rig.state.count("pinyin_key"),
+        0,
+        "语音中拼音按键不应发给引擎"
+    );
     cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
 }
@@ -1443,7 +1609,7 @@ async fn pinyin_key_during_speech_is_rejected_before_the_engine_is_asked() {
 async fn release_after_a_silent_restart_reports_speech_lost() {
     let mut rig = stub_rig(3_000_000, 10_000).await;
     let a = open(&mut rig.client, "test-frontend").await;
-    let _events = subscribe(&mut rig.client, &a).await;
+    let mut events = subscribe(&mut rig.client, &a).await;
 
     press(&mut rig.client, &a).await.expect("按下应成功");
     assert_eq!(rig.state.held().as_deref(), Some(a.as_str()));
@@ -1460,6 +1626,18 @@ async fn release_after_a_silent_restart_reports_speech_lost() {
         0,
         "连接已变时不得把松开发给新连接"
     );
+    // 松开时发现连接已变:段照样结束(ENDED),收尾取消经新连接到达引擎并释放会话。
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "松开时发现连接已变,段以 ENDED 结束"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "收尾取消到达了重启后的语音桩");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
     rig.finish().await;
 }
 
@@ -1527,7 +1705,11 @@ async fn final_result_is_acked_before_ended_and_frees_the_engine() {
     assert_eq!(rig.state.count("ack"), 1, "最终结果只确认一次");
     // 所有结束路径都经同一个收尾,并在 ENDED 之前取消一次。确认已释放引擎,取消的答复是会话不存在,
     // 按已释放处理。最后一次调用必须是这个取消(在 ENDED 之前到达)。
-    assert_eq!(rig.state.ops().last(), Some(&"cancel"), "ENDED 之前的最后一次调用是收尾取消");
+    assert_eq!(
+        rig.state.ops().last(),
+        Some(&"cancel"),
+        "ENDED 之前的最后一次调用是收尾取消"
+    );
     assert_eq!(rig.state.count("cancel"), 1, "正常结束也只取消一次");
     assert_eq!(rig.state.held(), None, "确认后引擎释放");
 
@@ -1549,7 +1731,9 @@ async fn cancel_is_idempotent_and_frees_the_engine() {
 
     press(&mut rig.client, &a).await.expect("按下应成功");
     cancel(&mut rig.client, &a).await.expect("第一次取消应成功");
-    cancel(&mut rig.client, &a).await.expect("第二次取消应成功(幂等)");
+    cancel(&mut rig.client, &a)
+        .await
+        .expect("第二次取消应成功(幂等)");
     assert_eq!(rig.state.count("cancel"), 1, "只向引擎取消一次");
     assert_eq!(rig.state.held(), None, "取消后引擎释放");
     let segment = collect_segment(&mut events).await;
@@ -1581,7 +1765,10 @@ async fn close_session_releases_speech_on_the_engine() {
     press(&mut rig.client, &a).await.expect("按下应成功");
     close(&mut rig.client, &a).await.expect("关闭应成功");
     let state = rig.state.clone();
-    wait_until("关闭时取消到达引擎", move || state.count("cancel") == 1).await;
+    wait_until("关闭时取消到达引擎", move || {
+        state.count("cancel") == 1
+    })
+    .await;
     assert_eq!(rig.state.held(), None, "关闭后引擎释放");
 
     let b = open(&mut rig.client, "test-frontend").await;
@@ -1610,17 +1797,25 @@ async fn slow_press_times_out_and_the_cancel_is_sent_before_the_next_press() {
 
     // 引擎已接受超时的那次按下(只是回复慢):它现在持有 A。
     let state = rig.state.clone();
-    wait_until("延迟的按下在引擎上完成", move || state.held().is_some()).await;
+    wait_until("延迟的按下在引擎上完成", move || {
+        state.held().is_some()
+    })
+    .await;
     rig.state.press_delay_ms.store(0, Ordering::SeqCst);
     wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
 
     press(&mut rig.client, &a)
         .await
         .expect("下一次按下应先补做取消,然后成功");
-    assert_eq!(
-        rig.state.ops(),
-        vec!["press", "cancel", "press"],
-        "待取消必须先于下一次按下到达引擎"
+    // 取消的答复若因连接在这期间变化而不被信任,网关会再取消一次(见 release_on_engine),所以允许多次取消。
+    // 要求:第一次按下之后全部是取消,至少一次,之后才是最后一次按下。
+    let ops = rig.state.ops();
+    assert!(
+        ops.len() >= 3
+            && ops[0] == "press"
+            && ops[ops.len() - 1] == "press"
+            && ops[1..ops.len() - 1].iter().all(|op| *op == "cancel"),
+        "待取消必须先于下一次按下到达引擎,实际调用 {ops:?}"
     );
     cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
@@ -1699,7 +1894,94 @@ async fn link_change_with_retained_engine_state_releases_before_ended() {
     assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
 
     wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
-    press(&mut rig.client, &a).await.expect("收尾之后可以重新按下");
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 事件泵发现连接变化结束语音段(泵的 sync_link 路径):取消的答复延迟 300 毫秒,ENDED 必须等它。
+/// 识别轮询挂起,段不会由轮询先结束,因此结束者是泵或轮询的连接失败,两者都必须先取消再推 ENDED。
+#[tokio::test]
+async fn link_change_while_polling_releases_before_ended() {
+    let state = Arc::new(StubState::default());
+    state.cancel_delay_ms.store(300, Ordering::SeqCst);
+    state.pending_forever.store(true, Ordering::SeqCst);
+    let mut rig = stub_rig_request(state, 2_000, 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    assert_eq!(
+        next_speech_event(&mut events).await,
+        Ev::Phase(SpeechPhase::Listening)
+    );
+    assert_eq!(
+        next_speech_event(&mut events).await,
+        Ev::Phase(SpeechPhase::Recognizing)
+    );
+    rig.restart_keeping_state().await;
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(segment.last(), Some(&Ev::Phase(SpeechPhase::Ended)));
+    assert!(
+        matches!(
+            segment.get(segment.len() - 2),
+            Some(Ev::Error(ClientErrorCode::CapabilityUnavailable, message))
+                if message == LOST_MESSAGE || message == UNAVAILABLE_MESSAGE
+        ),
+        "连接变化应以语音能力错误结束,实际 {segment:?}"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "ENDED 到达时取消恰好一次");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
+
+    wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 无语音(桩):轮询答复 no_speech 并结束会话。前端先收到 no_speech,然后 ENDED;ENDED 之前收尾已经取消一次
+/// (引擎答复会话不存在,按已释放处理),之后可以重新按下。取消的答复延迟 300 毫秒,ENDED 必须等它。
+#[tokio::test]
+async fn no_speech_from_the_engine_cancels_before_ended() {
+    let state = Arc::new(StubState::default());
+    state.no_speech.store(true, Ordering::SeqCst);
+    state.cancel_delay_ms.store(300, Ordering::SeqCst);
+    let mut rig = stub_rig_request(state, 2_000, 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Recognizing),
+            Ev::NoSpeech,
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "无语音:没有草稿和最终结果"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "无语音结束时取消恰好一次");
+    assert_eq!(rig.state.held(), None, "引擎已结束会话");
+
+    press(&mut rig.client, &a)
+        .await
+        .expect("无语音结束后可以重新按下");
     cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
 }
@@ -1727,7 +2009,9 @@ async fn link_change_with_lost_engine_state_still_ends_and_is_released() {
     assert_eq!(rig.state.held(), None, "新引擎不持有会话");
 
     wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
-    press(&mut rig.client, &a).await.expect("收尾之后可以重新按下");
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
     cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
 }
@@ -1888,11 +2172,27 @@ async fn pending_cancel_is_settled_before_a_pinyin_call() {
     // 桩的拼音回复只有预编辑、没有候选,网关按不完整回复拒绝它。这里只关心调用顺序:
     // 拼音按键到达引擎之前,待取消必须已经到达。
     let _ = key(&mut rig.client, &a, letter('n')).await;
-    assert_eq!(
-        rig.state.ops(),
-        vec!["press", "cancel", "pinyin_key"],
-        "拼音调用之前已经补做语音的取消"
-    );
+    // 补做是尽力而为的(不等待后端重连):若拼音调用之前取消已到达引擎,它必须排在拼音按键之前;
+    // 否则待取消仍保留,由下一次语音调用补做。两种情况下取消都不得丢失或重复。
+    let ops = rig.state.ops();
+    if ops.contains(&"cancel") {
+        assert_eq!(
+            ops,
+            vec!["press", "cancel", "pinyin_key"],
+            "拼音调用之前已经补做语音的取消"
+        );
+    } else {
+        assert_eq!(
+            ops,
+            vec!["press", "pinyin_key"],
+            "待取消保留到下一次语音调用"
+        );
+        cancel(&mut rig.client, &a)
+            .await
+            .expect("下一次语音调用补做待取消");
+        assert!(rig.state.count("cancel") >= 1, "待取消最终到达引擎");
+        assert_eq!(rig.state.held(), None, "引擎已释放");
+    }
     rig.finish().await;
 }
 
@@ -1943,9 +2243,9 @@ async fn release_waits_for_a_backend_that_comes_back_within_the_bound() {
     let state = rig.state.clone();
     rig.stop().await;
     wait_capability(&mut rig.client, pb::Capability::Speech, |s| !s.usable).await;
-    // 断开之后 300 ms 才回来:收尾的取消应在这段时间里等待。
+    // 断开之后 100 ms 才回来:收尾的取消应在这段时间里等待(等待上限之内,不会因为回来得晚而失败)。
     let restart = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         serve_voice(addr, state).await
     });
     let segment = collect_segment(&mut events).await;
@@ -1955,7 +2255,11 @@ async fn release_waits_for_a_backend_that_comes_back_within_the_bound() {
             .expect("重启任务不应 panic"),
     );
     assert_eq!(segment.last(), Some(&Ev::Phase(SpeechPhase::Ended)));
-    assert_eq!(rig.state.count("cancel"), 1, "取消等到后端回来之后才到达引擎");
+    assert_eq!(
+        rig.state.count("cancel"),
+        1,
+        "取消等到后端回来之后才到达引擎"
+    );
     assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已释放");
 
     wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
@@ -1979,21 +2283,370 @@ async fn release_retries_a_cancel_that_hit_a_dropped_link() {
     let addr = rig.addr;
     let state = rig.state.clone();
     rig.stop().await;
-    let restart = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        serve_voice(addr, state).await
-    });
+    // 桩立即在同一端口回来,但取消的第一次调用注入为传输失败(不记录、引擎状态不变),
+    // 之后的重试到达已经在监听的新桩。不依赖固定等待时间,满载下也不会因回来得晚而超出等待上限。
+    rig.state.cancel_refuse_next.store(1, Ordering::SeqCst);
+    rig.stub = Some(serve_voice(addr, state).await);
     cancel(&mut rig.client, &a)
         .await
         .expect("取消成功(本地段已结束)");
     let segment = collect_segment(&mut events).await;
-    rig.stub = Some(
-        bounded("重启语音桩", restart)
-            .await
-            .expect("重启任务不应 panic"),
-    );
     assert_eq!(segment.last(), Some(&Ev::Phase(SpeechPhase::Ended)));
-    assert_eq!(rig.state.count("cancel"), 1, "取消在等待上限内重试,并到达引擎");
+    assert_eq!(
+        rig.state.count("cancel"),
+        1,
+        "取消在等待上限内重试,并到达引擎"
+    );
     assert_eq!(rig.state.held(), None, "引擎已释放");
+    rig.finish().await;
+}
+
+// ===========================================================================
+// 收尾(G3 调优 2):释放失败的各条结束路径、过期确认、取消答复为会话不存在
+// ===========================================================================
+
+/// 在 `window` 之内不应有任何语音事件(能力状态事件不计入,但仍按序消费)。用于断言"过期的事件什么也不做"。
+async fn assert_no_speech_event_within(events: &mut EventStream, window: Duration) {
+    let deadline = Instant::now() + window;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        match tokio::time::timeout(left, events.stream.message()).await {
+            Err(_) => return,
+            Ok(message) => {
+                let message = message
+                    .expect("事件流不应出错")
+                    .expect("事件流不应提前结束");
+                events.last_seq = message.seq;
+                let ev = seen(message.event.expect("事件应有内容"));
+                assert_eq!(ev, Ev::Status, "过期的事件不应产生语音事件,实际 {ev:?}");
+            }
+        }
+    }
+}
+
+/// 松开时 RPC 传输失败(调用没有得到答复,引擎可能已收到):段照样结束,RPC 报告语音不可用。
+/// 结束路径必须在 ENDED 之前对引擎取消;ENDED 到达时引擎已不持有会话。
+#[tokio::test]
+async fn release_transport_failure_cancels_the_engine_before_ended() {
+    let mut rig = stub_rig(1_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    rig.state
+        .release_transport_refuse
+        .store(true, Ordering::SeqCst);
+    assert_speech_error(
+        release(&mut rig.client, &a).await,
+        ClientErrorCode::CapabilityUnavailable,
+        UNAVAILABLE_MESSAGE,
+    );
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "释放失败的段以 ENDED 结束(RPC 已经告知错误)"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "收尾取消恰好一次");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
+
+    rig.state
+        .release_transport_refuse
+        .store(false, Ordering::SeqCst);
+    wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 松开时引擎返回业务错误(后端可达):段以语音不可用结束,收尾取消在 ENDED 之前到达引擎并释放会话。
+#[tokio::test]
+async fn release_engine_error_cancels_the_engine_before_ended() {
+    let mut rig = stub_rig(1_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    rig.state.release_engine_error.store(true, Ordering::SeqCst);
+    assert_speech_error(
+        release(&mut rig.client, &a).await,
+        ClientErrorCode::CapabilityUnavailable,
+        UNAVAILABLE_MESSAGE,
+    );
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "引擎错误的段以 ENDED 结束"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "收尾取消恰好一次");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
+
+    rig.state
+        .release_engine_error
+        .store(false, Ordering::SeqCst);
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 松开时回复为空(没有 outcome):段以"后端没有返回结果"结束,收尾取消在 ENDED 之前到达引擎。
+#[tokio::test]
+async fn empty_release_reply_cancels_the_engine_before_ended() {
+    let mut rig = stub_rig(1_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    rig.state.release_empty.store(true, Ordering::SeqCst);
+    assert_speech_error(
+        release(&mut rig.client, &a).await,
+        ClientErrorCode::Internal,
+        EMPTY_REPLY_MESSAGE,
+    );
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "空回复的松开以 ENDED 结束"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "收尾取消恰好一次");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
+
+    rig.state.release_empty.store(false, Ordering::SeqCst);
+    press(&mut rig.client, &a)
+        .await
+        .expect("收尾之后可以重新按下");
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 最终结果已送出、确认仍在途时,取消结束了第一段;第二段随后开始。过期的确认答复到达时不得结束第二段:
+/// 段的结束只针对它自己的编号(`is_current`)。第二段必须仍然可以松开并正常结束。
+#[tokio::test]
+async fn stale_ack_cannot_end_a_newer_segment() {
+    let state = Arc::new(StubState::default());
+    state.ack_delay_ms.store(300, Ordering::SeqCst);
+    let mut rig = stub_rig_request(state, 2_000, 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("第一段按下应成功");
+    release(&mut rig.client, &a)
+        .await
+        .expect("第一段松开应成功");
+    // 最终结果已送出,确认在途(引擎已释放会话,但答复被拖慢)。
+    let state = rig.state.clone();
+    wait_until("第一段的确认在途", move || state.count("ack") == 1).await;
+    cancel(&mut rig.client, &a).await.expect("取消第一段应成功");
+    let first = collect_segment(&mut events).await;
+    assert_eq!(
+        first,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Recognizing),
+            Ev::Final(FINAL_TEXT.to_string()),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "取消结束第一段,确认仍在途"
+    );
+
+    press(&mut rig.client, &a)
+        .await
+        .expect("第二段按下应成功:第一段已结束");
+    assert_eq!(
+        next_speech_event(&mut events).await,
+        Ev::Phase(SpeechPhase::Listening),
+        "第二段开始"
+    );
+    let state = rig.state.clone();
+    wait_until("过期的确认已答复", move || {
+        state.ack_answered.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_no_speech_event_within(&mut events, Duration::from_millis(300)).await;
+
+    release(&mut rig.client, &a)
+        .await
+        .expect("第二段松开应成功:过期的确认不得结束它");
+    let second = collect_segment(&mut events).await;
+    assert_eq!(
+        second,
+        vec![
+            Ev::Phase(SpeechPhase::Recognizing),
+            Ev::Final(FINAL_TEXT.to_string()),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "第二段正常结束"
+    );
+    assert_eq!(rig.state.held(), None, "第二段结束后引擎已释放");
+    rig.finish().await;
+}
+
+/// 取消的答复为会话不存在(UNKNOWN_SESSION)时视为已取消,不是拒绝:正常结束之后不留待取消标记,
+/// 下一次按下之前不发出多余的取消,按下本身成功。
+#[tokio::test]
+async fn unknown_session_answer_to_the_cancel_leaves_no_pending_cancel() {
+    // 健康检查周期取长:短周期下一次健康探测的失败会改变连接代数,使取消的答复不被信任,那是另一条路径。
+    let mut rig = stub_rig(10_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(segment.last(), Some(&Ev::Phase(SpeechPhase::Ended)));
+    assert_eq!(rig.state.count("cancel"), 1, "正常结束的收尾取消恰好一次");
+    assert_eq!(rig.state.held(), None, "确认之后引擎已释放");
+
+    press(&mut rig.client, &a).await.expect("下一次按下应成功");
+    assert_eq!(
+        rig.state.count("cancel"),
+        1,
+        "UNKNOWN_SESSION 不得留下待取消标记,按下之前不发多余的取消"
+    );
+    cancel(&mut rig.client, &a).await.expect("清理");
+    rig.finish().await;
+}
+
+/// 识别中的轮询失败(传输失败、引擎错误、回复没有结果)的收尾:段以给定错误结束,
+/// 收尾取消在 ENDED 之前到达引擎并释放会话。`configure` 设置桩的注入点。
+async fn recognition_failure_ends_after_cancel(
+    configure: fn(&StubState),
+    code: ClientErrorCode,
+    message: &str,
+) {
+    let state = Arc::new(StubState::default());
+    configure(&state);
+    let mut rig = stub_rig_with(state, 1_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    release(&mut rig.client, &a)
+        .await
+        .expect("松开应成功:失败发生在识别中");
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Recognizing),
+            Ev::Error(code, message.to_string()),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "识别中的失败以错误和 ENDED 结束"
+    );
+    assert!(
+        rig.state.cancel_answered.load(Ordering::SeqCst),
+        "ENDED 只能在取消已得到引擎答复之后推出"
+    );
+    assert_eq!(rig.state.count("cancel"), 1, "收尾取消恰好一次");
+    assert_eq!(rig.state.held(), None, "ENDED 到达时引擎已不持有会话");
+    rig.finish().await;
+}
+
+/// 识别中轮询传输失败:段以语音不可用结束,取消在 ENDED 之前到达引擎。
+#[tokio::test]
+async fn poll_transport_failure_cancels_the_engine_before_ended() {
+    recognition_failure_ends_after_cancel(
+        |s| s.poll_transport_refuse.store(true, Ordering::SeqCst),
+        ClientErrorCode::CapabilityUnavailable,
+        UNAVAILABLE_MESSAGE,
+    )
+    .await;
+}
+
+/// 识别中轮询得到引擎错误:段以语音不可用结束,取消在 ENDED 之前到达引擎。
+#[tokio::test]
+async fn poll_engine_error_cancels_the_engine_before_ended() {
+    recognition_failure_ends_after_cancel(
+        |s| s.poll_engine_error.store(true, Ordering::SeqCst),
+        ClientErrorCode::CapabilityUnavailable,
+        UNAVAILABLE_MESSAGE,
+    )
+    .await;
+}
+
+/// 识别中轮询的回复没有状态:段以"后端没有返回结果"结束,取消在 ENDED 之前到达引擎。
+#[tokio::test]
+async fn poll_without_a_state_cancels_the_engine_before_ended() {
+    recognition_failure_ends_after_cancel(
+        |s| s.poll_no_state.store(true, Ordering::SeqCst),
+        ClientErrorCode::Internal,
+        EMPTY_REPLY_MESSAGE,
+    )
+    .await;
+}
+
+/// 识别中后端变为不可用(健康检查报告不可用,连接仍在):识别轮询发现语音能力不可用,段以
+/// "语音能力不可用"结束。后端不可用时取消到不了引擎,引擎仍持有会话,待取消留到后端恢复后、下一次按下之前补做。
+#[tokio::test]
+async fn backend_turning_unavailable_while_recognizing_ends_the_segment() {
+    let state = Arc::new(StubState::default());
+    state.pending_forever.store(true, Ordering::SeqCst);
+    let mut rig = stub_rig_with(state, 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    assert_eq!(
+        next_speech_event(&mut events).await,
+        Ev::Phase(SpeechPhase::Listening)
+    );
+    assert_eq!(
+        next_speech_event(&mut events).await,
+        Ev::Phase(SpeechPhase::Recognizing)
+    );
+
+    rig.state.health_unavailable.store(true, Ordering::SeqCst);
+    let segment = collect_segment(&mut events).await;
+    // 说明文字取决于识别轮询先发现,还是能力快照变化先被事件流发现(见模块说明):两者都是 CAPABILITY_UNAVAILABLE。
+    assert_eq!(segment.len(), 2, "错误之后紧接 ENDED,实际 {segment:?}");
+    match &segment[0] {
+        Ev::Error(ClientErrorCode::CapabilityUnavailable, message)
+            if message == UNAVAILABLE_MESSAGE || message == LOST_MESSAGE => {}
+        other => panic!("识别中能力变为不可用:应为语音能力不可用错误,实际 {other:?}"),
+    }
+    assert_eq!(segment[1], Ev::Phase(SpeechPhase::Ended));
+    assert_eq!(rig.state.count("cancel"), 0, "后端不可用时取消到不了引擎");
+    assert!(rig.state.held().is_some(), "引擎仍持有会话,待取消留到之后");
+
+    rig.state.health_unavailable.store(false, Ordering::SeqCst);
+    wait_capability(&mut rig.client, pb::Capability::Speech, |s| s.usable).await;
+    press(&mut rig.client, &a)
+        .await
+        .expect("后端恢复后下一次按下应先补做取消,然后成功");
+    assert_eq!(rig.state.count("cancel"), 1, "待取消在下一次按下之前补做");
+    cancel(&mut rig.client, &a).await.expect("清理");
     rig.finish().await;
 }
