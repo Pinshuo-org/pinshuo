@@ -1,0 +1,12 @@
+# 全局语音插件(决策 0004)。普通 Module,不是输入法:没有 inputmethod/ 条目,不出现在输入法列表里。
+# 它在输入法之前拦截语音热键,所以拼说不是当前输入法时语音也能用。可以与拼音插件(pinshuo)一起装,也可以单独装。
+[Addon]
+Name=Pinshuo Voice
+Name[zh_CN]=拼说语音
+Category=Module
+Version=0.1
+Library=@PINSHUO_VOICE_ADDON_LIBRARY@
+Type=SharedLibrary
+# 随 fcitx5 启动加载:热键拦截要一直在;加载失败(PINSHUO_GATEWAY_ADDR 缺失或无效)要在启动时就能看到。
+OnDemand=False
+Configurable=False

@@ -7,20 +7,23 @@
 
 ```
 frontends/fcitx5/
-  CMakeLists.txt        工程:生成 gRPC 代码、两个库、插件、两个测试 harness、安装规则
+  CMakeLists.txt        工程:生成 gRPC 代码、共享库 pinshuo_core、两个插件(pinshuo、pinshuo-voice)、测试 harness、安装规则(pinyin 与 voice 两个组件)
   Containerfile         构建和测试镜像 pinshuo-fcitx5-test(fedora:45)
   src/
-    pinshuo-addon.cpp   fcitx5 插件入口:读 PINSHUO_GATEWAY_ADDR,创建 PinyinEngine
-    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期;含 EngineVoiceHost(语音核心的 fcitx5 适配)
+    pinshuo-addon.cpp   拼音插件入口:读 PINSHUO_GATEWAY_ADDR,创建 PinyinEngine
+    pinyin-engine.*     拼音输入法(InputMethodEngineV2):按键、预编辑、候选窗、会话生命周期。不含语音
+    pinshuo-voice-addon.cpp  语音插件入口:读 PINSHUO_GATEWAY_ADDR,创建 VoiceAddon
+    voice-addon.*       全局语音插件(普通 Module):PreInputMethod 监听热键、失焦、重置;含 AddonVoiceHost(语音核心的 fcitx5 适配)
     pinyin-client.*     同步 gRPC 调用(带截止时间),把 proto 转成前端结构;日志只写方法名和错误码
-    gateway-session.*   一个输入上下文在 Gateway 上的会话(打开、遗忘、关闭);拼音和语音共用它(纯 C++,不依赖 fcitx5)
+    gateway-session.*   一个输入上下文在 Gateway 上的会话(打开、遗忘、关闭)、使用权计数(SessionLease)、拼音与语音互相可见的标志,以及按输入上下文共享它的 SessionTable;两个插件共用(纯 C++,不依赖 fcitx5)
     voice-controller.*  语音状态机:按下松开取消、SessionEvents、点按不闪、提示;框架相关的事经 VoiceHost 注入(纯 C++,不依赖 fcitx5)
     gateway-address.*   PINSHUO_GATEWAY_ADDR 的解析(纯 C++,不依赖 fcitx5)
     gateway-connection.* 前端到 Gateway 的唯一连接:channel + ClientService stub
-    pinshuo.conf.in     fcitx5 addon 配置模板(Category=InputMethod)
+    pinshuo.conf.in     拼音插件的 addon 配置模板(Category=InputMethod)
+    pinshuo-voice.conf.in  语音插件的 addon 配置模板(Category=Module,OnDemand=False,没有输入法条目)
     pinshuo-im.conf     fcitx5 输入法条目,安装为 inputmethod/pinshuo.conf
   tests/
-    run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice)
+    run-in-container.sh 容器里运行一个测试目标(load / pinyin / voice / core)
     plugin-load-harness.cpp  进程内 fcitx5 加载真实插件的测试(F0)
     pinyin-harness.cpp  进程内 fcitx5 + 假输入框 + 假 Gateway 的 26 个拼音场景(F1)
     voice-core-harness.cpp  语音核心的测试:假 VoiceHost(手动定时器、自建"主线程"队列)+ 真 gRPC 假 Gateway,不链接 fcitx5
@@ -41,9 +44,11 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 | 目标 | 状态 | 说明 |
 | --- | --- | --- |
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
-| `voice` | 已实现(F2) | 10 个场景,覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖 |
-| `core` | 已实现(决策 0004) | 语音核心 7 个场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
+| `voice` | 已实现(F2,决策 0004) | 13 个场景,覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖,以及"拼说不是当前输入法"、"只装语音插件"、语音事件流清掉拼音插件的预编辑 |
+| `core` | 已实现(决策 0004) | 语音核心 11 个场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享与使用权计数、进行中标志镜像、会话重开后事件流作废、拼音重画后提示失效);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
+
+**安装组件**:`cmake --install <构建目录> --component pinyin|voice`。`pinyin` 装拼音插件和输入法条目,`voice` 装语音插件;两者各带一份 `libpinshuo_core.so`(同名同内容,同一目录,装两个组件时是同一个文件),所以只装其中一个也能用。已在容器里核对两个组件各自装出的文件。
 
 退出码:`pinyin`、`voice`、`core` 和 `load` 通过返回 0,失败返回 1;容器或构建失败返回对应的非零码;用法错误返回 2。
 
@@ -82,12 +87,14 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 - Gateway 回 `UNHANDLED` 时,这个键交还应用,组合不变。
 - 候选窗每次只显示 Gateway 给的**一页**:翻页和高亮都由 Gateway 决定。标签 1–5,每行一个 `PinyinCandidate`;点击一行与按对应数字键相同(都是 `PinyinSelect`)。
 
-**会话生命周期**(`pinyin-engine.cpp`):
+**会话生命周期**(`pinyin-engine.cpp`、`gateway-session.*`):
 
-- 会话在第一个字母时才打开(`OpenSession`),之后同一个输入上下文复用。
-- 失焦(`deactivate`)、切换输入法:先 `PinyinReset`(若在组合中),再 `CloseSession`,清空组合。下一次输入时重新打开。
-- 应用重置输入框(`reset`):`PinyinReset`,清空组合,会话保留。
-- 输入上下文销毁:`ContextState` 析构时同样先 Reset 再 Close。
+- 一个输入上下文只有一个 Gateway 会话,拼音和语音两个插件共用它(`SessionTable`,按输入上下文的地址取同一个 `GatewaySession`)。Gateway 的拼音与语音互斥发生在同一个会话内部,各开一个会话互斥就失效。
+- 每个能力对会话持有一份使用权(`SessionLease`),用到时才取得;最后一个放手的关闭会话(`CloseSession`)。拼音先放手而语音还在用时,会话保留。
+- 会话在第一个字母(或第一次按语音键)时才打开(`OpenSession`),之后同一个输入上下文复用。
+- 失焦(`deactivate`)、切换输入法:拼音先 `PinyinReset`(若在组合中)再放手,清空组合。语音在失焦事件里停掉事件流、放手。下一次输入时重新打开。
+- 应用重置输入框(`reset`):拼音 `PinyinReset`,清空组合;语音在进行中就 `SpeechCancel`。会话保留。
+- 输入上下文销毁:两个插件的属性析构时各自放手,拼音在组合中先 Reset。
 
 **失败处理**:
 
@@ -99,7 +106,10 @@ bash frontends/fcitx5/tests/run-in-container.sh core
 
 **地址**:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`。缺失或写法无效时插件拒绝加载,日志写 `pinshuo: not loaded: ...`,不回退到默认地址。
 
-**语音(F2)**:
+**语音(F2,`pinshuo-voice` 插件,决策 0004)**:
+- 语音是独立插件,在输入法**之前**(`PreInputMethod`)拦截热键,所以拼说不是当前输入法、甚至没装拼音插件时语音照样可用;拼音插件也可以不装语音单独用。两个插件各自读 `PINSHUO_GATEWAY_ADDR`,缺失或无效时各自拒绝加载。
+- 与拼音的交互经共享会话:拼音有组合时语音键交还应用;语音进行中拼音键不处理(Esc 由语音插件取消);Gateway 经事件流通知拼音组合丢失时,拼音插件清掉自己的预编辑。拼音重画过面板后,语音之前画的短提示就不再有效。
+- 已知限制:语音草稿画在预编辑里,另一个输入法正在显示自己的预编辑时会被覆盖;别的输入法的组合状态语音插件看不到,在它们组合中按语音键,草稿和上屏会与它们的预编辑混在一起。
 - 默认热键为右 Shift(`Shift_R`),可通过 `PINSHUO_VOICE_KEY` 覆盖(例如 `Alt_R`),未设置或无效时回退到 `Shift_R`。
 - 按下热键时(且当前不在拼音组合中):若尚未打开 `SessionEvents` 流则先建立流并等待初始就绪,随后调用 `SpeechPress`,预编辑显示`正在聆听...`。
 - 松开热键调用 `SpeechRelease`,通过 `SessionEvents` 接收识别阶段、实时草稿(`SpeechDraft`)、最终上屏(`SpeechFinal`)、无语音(`SpeechNoSpeech`)或语音错误(`SpeechError`)。识别期间按 `Esc` 可调用 `SpeechCancel` 取消。

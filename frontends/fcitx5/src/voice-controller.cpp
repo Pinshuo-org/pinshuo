@@ -4,7 +4,7 @@
 
 namespace pinshuo {
 
-VoiceController::VoiceController(GatewaySession &session, VoiceHost &host) : session_(session), host_(host) {}
+VoiceController::VoiceController(GatewaySession &session, VoiceHost &host) : session_(session), host_(host), lease_(session) {}
 
 VoiceController::~VoiceController() { shutdown(); }
 
@@ -55,7 +55,7 @@ bool VoiceController::cancel() {
     const CallResult res = session_.client().speechCancel(session_.id());
     if (!res.ok()) host_.logWarn("pinshuo: " + res.detail);
     endLocal();
-    host_.clearPreedit();
+    clearPanel();
     return true;
 }
 
@@ -67,24 +67,35 @@ void VoiceController::resetByApplication() {
 }
 
 void VoiceController::shutdown() {
-    stream_.reset();
-    lastEventSeq_ = 0;
+    closeEventStream();
     keyDown_ = false;
-    active_ = false;
+    setActive(false);
     shown_ = false;
     failDown_ = false;
     hintActive_ = false;
     timer_.reset();
     hintTimer_.reset();
     draft_.clear();
+    lease_.reset(); // 最后一个使用者放手时,会话在这里关闭
 }
 
-void VoiceController::clearHint() {
+void VoiceController::setActive(bool active) {
+    active_ = active;
+    session_.setVoiceActive(active);
+}
+
+bool VoiceController::hintShown() {
+    if (hintActive_ && hintEpoch_ != session_.panelEpoch()) hintActive_ = false; // 拼音重画过面板,提示已经不在了
+    return hintActive_;
+}
+
+void VoiceController::clearPanel() {
     hintActive_ = false;
-    hintTimer_.reset();
+    host_.clearPreedit();
 }
 
 bool VoiceController::start() {
+    lease_.acquire(); // 先占用再打开:之后即使拼音一侧放手,会话也不会在语音脚下关闭
     if (!session_.ensureOpen() || !ensureEventStream()) return false;
     CallResult res = session_.client().speechPress(session_.id());
     if (!res.ok() && res.kind == CallResult::Kind::Business && res.errorCode == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
@@ -98,7 +109,7 @@ bool VoiceController::start() {
         return false;
     }
     keyDown_ = true;
-    active_ = true;
+    setActive(true);
     shown_ = false;
     draft_.clear();
     // 录音马上开始(SpeechPress 已发出),但浮层延迟 kVoiceShowDelay:期间松开就是点按,不闪。
@@ -111,8 +122,8 @@ bool VoiceController::start() {
 }
 
 bool VoiceController::ensureEventStream() {
-    if (stream_) return true;
-    lastEventSeq_ = 0;
+    if (stream_ && streamSessionId_ == session_.id()) return true;
+    closeEventStream(); // 会话已经换过:旧流订阅的是不存在的会话,作废
     const std::string sessionId = session_.id();
     std::weak_ptr<bool> alive = alive_;
     const auto post = host_.mainThreadPoster();
@@ -134,11 +145,13 @@ bool VoiceController::ensureEventStream() {
         return false;
     }
     stream_ = std::move(stream);
+    streamSessionId_ = sessionId;
     return true;
 }
 
 void VoiceController::closeEventStream() {
     stream_.reset();
+    streamSessionId_.clear();
     lastEventSeq_ = 0;
 }
 
@@ -155,18 +168,18 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
     case client::v1::SessionEvent::kSpeechPhase:
         switch (event.speech_phase()) {
         case client::v1::SPEECH_PHASE_LISTENING:
-            active_ = true;
+            setActive(true);
             // 浮层是否画由延迟定时器决定:点按时这个事件不能让它闪出来。
             if (!host_.pinyinComposing() && shown_) renderUi(true, false);
             break;
         case client::v1::SPEECH_PHASE_RECOGNIZING:
-            active_ = true;
+            setActive(true);
             if (!host_.pinyinComposing() && shown_) renderUi(false, true);
             break;
         case client::v1::SPEECH_PHASE_ENDED:
             endLocal();
             // 刚给出的短提示("没听清"等)留着,由 hintTimer_ 清除。
-            if (!host_.pinyinComposing() && !hintActive_) host_.clearPreedit();
+            if (!host_.pinyinComposing() && !hintShown()) clearPanel();
             break;
         default:
             break;
@@ -182,7 +195,7 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
         break;
     case client::v1::SessionEvent::kFinalResult:
         draft_.clear();
-        if (!host_.pinyinComposing()) host_.clearPreedit();
+        if (!host_.pinyinComposing()) clearPanel();
         if (!event.final_result().text().empty()) host_.commit(event.final_result().text());
         break;
     case client::v1::SessionEvent::kNoSpeech:
@@ -236,7 +249,7 @@ void VoiceController::renderUi(bool listening, bool recognizing) {
 
 void VoiceController::endLocal() {
     keyDown_ = false;
-    active_ = false;
+    setActive(false);
     shown_ = false;
     draft_.clear();
     timer_.reset();
@@ -246,8 +259,9 @@ void VoiceController::showHint(const std::string &text) {
     draft_.clear();
     host_.showPreedit(text);
     hintActive_ = true;
+    hintEpoch_ = session_.panelEpoch();
     hintTimer_ = host_.startTimer(kHintDuration, [this] {
-        if (!hintActive_) return;
+        if (!hintShown()) return;
         // 期间用户已经开始拼音或新的语音时,面板归它们所有,这里只清标记。
         const bool ownsPanel = !host_.pinyinComposing() && !active_;
         hintActive_ = false;
@@ -260,7 +274,7 @@ void VoiceController::endWithoutResultShown(bool shown, const std::string &hint)
     if (shown) {
         showHint(hint);
     } else {
-        host_.clearPreedit();
+        clearPanel();
     }
 }
 

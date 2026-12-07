@@ -370,6 +370,116 @@ void sharedSession() {
     check(r.gw->count("CloseSession") == 1 && r.gw->count("PinyinReset") == 0, "closing without a composition sends no PinyinReset");
 }
 
+
+// 会话的使用权:拼音和语音各占一份,最后一个放手的才关闭会话,先放手的不能把另一个脚下的会话关掉。
+void leaseShared() {
+    {
+        Rig r;
+        pushOpenSession(*r.gw, "core-lease-1");
+        pushSpeechPressOk(*r.gw);
+        pushCloseSession(*r.gw);
+        pinshuo::SessionLease pinyin(*r.session);
+        pinyin.acquire();
+        pinyin.acquire(); // 幂等
+        check(r.session->users() == 1, "acquiring twice counts once");
+        check(r.voice->pressed(), "press starts voice");
+        check(r.session->users() == 2, "pinyin and voice both hold the session");
+        r.voice->shutdown();
+        check(r.session->isOpen() && r.gw->count("CloseSession") == 0, "voice letting go keeps the session while pinyin still holds it");
+        pinyin.reset();
+        check(!r.session->isOpen() && r.gw->count("CloseSession") == 1, "the last user to let go closes the session");
+    }
+    {
+        Rig r;
+        pushOpenSession(*r.gw, "core-lease-2");
+        pushSpeechPressOk(*r.gw);
+        pushCloseSession(*r.gw);
+        pinshuo::SessionLease pinyin(*r.session);
+        pinyin.acquire();
+        check(r.voice->pressed(), "press starts voice (second order)");
+        pinyin.reset();
+        check(r.session->isOpen() && r.gw->count("CloseSession") == 0, "pinyin letting go keeps the session while voice still holds it");
+        r.voice->shutdown();
+        check(!r.session->isOpen() && r.gw->count("CloseSession") == 1, "voice, the last user, closes the session");
+    }
+}
+
+// 语音进行中的标志镜像在会话上,拼音一侧读它。
+void voiceActiveMirror() {
+    Rig r;
+    pushOpenSession(*r.gw, "core-mirror");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushSpeechPressOk(*r.gw);
+    pushSpeechCancelOk(*r.gw);
+    pushCloseSession(*r.gw);
+
+    check(!r.session->voiceActive(), "idle before the first press");
+    check(r.voice->pressed(), "press starts voice");
+    check(r.session->voiceActive(), "the session shows voice as active");
+    r.voice->released();
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.voice->active(); }), "the segment ends");
+    check(!r.session->voiceActive(), "the session shows voice as idle after the segment ends");
+    check(r.voice->pressed(), "a second press starts voice again");
+    check(r.session->voiceActive(), "active again");
+    check(r.voice->cancel() && !r.session->voiceActive(), "cancel clears the flag");
+}
+
+// 会话在别处被遗忘并重开(例如拼音一侧遇到 UNKNOWN_SESSION):语音的旧事件流订阅的是不存在的会话,必须作废重开。
+void staleStream() {
+    Rig r;
+    pushOpenSession(*r.gw, "core-A");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushOpenSession(*r.gw, "core-B");
+    pushSpeechPressOk(*r.gw);
+    pushCloseSession(*r.gw);
+
+    check(r.voice->pressed(), "first press on session A");
+    r.voice->released();
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.voice->active(); }), "the first segment ends");
+    check(r.gw->count("SessionEvents") == 1, "one event stream so far");
+
+    r.session->forget(); // 别处遗忘了会话
+    check(r.voice->pressed(), "press after the session was forgotten opens session B");
+    check(r.session->id() == "core-B", "the session is now B");
+    check(r.gw->count("SessionEvents") == 2, "the stale stream was replaced by a new one");
+    const auto calls = r.gw->calls();
+    std::string lastStream;
+    for (const auto &c : calls) {
+        if (c.method == "SessionEvents") lastStream = c.sessionId;
+    }
+    check(lastStream == "core-B", "the new stream subscribes to session B");
+    // 假 Gateway 的所有事件流共用一个队列:等旧流的服务端处理函数发现取消并退出(它每 20 ms 看一次),再推事件,
+    // 否则旧流可能抢走它(这是假 Gateway 的特性,真 Gateway 的事件按会话分开)。
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    r.gw->pushEvent(evFinal("乙会话的结果"));
+    check(r.host->pumpUntil([&] { return !r.host->commits.empty(); }), "an event for session B reaches the controller");
+}
+
+// 拼音重画过面板后,语音之前画的短提示不再有效:到时不能把拼音刚画的东西清掉。
+void hintInvalidatedByPinyin() {
+    Rig r;
+    pushOpenSession(*r.gw, "core-hint");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechReleaseOk(*r.gw);
+    pushCloseSession(*r.gw);
+
+    check(r.voice->pressed(), "press starts voice");
+    r.host->fireTimers(pinshuo::kVoiceShowDelay);
+    r.voice->released();
+    r.gw->pushEvent(evNoSpeech());
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return r.host->preedit == "没听清" && !r.voice->active(); }), "the hint is shown after a held press with no speech");
+
+    r.session->bumpPanelEpoch(); // 拼音重画了面板
+    r.host->preedit = "ni";      // 拼音画的组合
+    r.host->fireTimers(pinshuo::kHintDuration);
+    check(r.host->preedit == "ni", "the stale hint timer does not clear what pinyin drew");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -378,7 +488,8 @@ struct Scenario {
 const Scenario kScenarios[] = {
     {"hold-release", holdRelease}, {"tap", tap},           {"composing-blocks", composingBlocks},
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
-    {"shared-session", sharedSession},
+    {"shared-session", sharedSession}, {"lease-shared", leaseShared}, {"voice-active-mirror", voiceActiveMirror},
+    {"stale-stream", staleStream},     {"hint-invalidated-by-pinyin", hintInvalidatedByPinyin},
 };
 
 } // namespace

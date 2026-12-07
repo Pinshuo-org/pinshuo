@@ -1,0 +1,159 @@
+#include "voice-addon.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <fcitx-utils/key.h>
+#include <fcitx-utils/log.h>
+#include <fcitx-utils/misc.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/text.h>
+
+namespace pinshuo {
+namespace {
+
+// 与 pinyin-engine.cpp 同值:SpeechPress/Release/Cancel 涉及后端触发,截止时间覆盖 Gateway 的后端超时。
+constexpr std::chrono::milliseconds kCallTimeout{700};
+constexpr std::chrono::milliseconds kSpeechCallTimeout{1500};
+
+fcitx::KeySym resolveVoiceKey() {
+    const char *raw = std::getenv(kVoiceKeyEnv);
+    if (!raw || raw[0] == '\0') return FcitxKey_Shift_R;
+    const fcitx::KeySym sym = fcitx::Key::keySymFromString(raw);
+    if (sym == FcitxKey_None) {
+        FCITX_WARN() << "pinshuo-voice: invalid " << kVoiceKeyEnv << "; using Shift_R";
+        return FcitxKey_Shift_R;
+    }
+    return sym;
+}
+
+fcitx::KeyStates disallowedModifiersForVoice(fcitx::KeySym sym) {
+    fcitx::KeyStates disallowed;
+    if (sym != FcitxKey_Shift_L && sym != FcitxKey_Shift_R) disallowed |= fcitx::KeyState::Shift;
+    if (sym != FcitxKey_Control_L && sym != FcitxKey_Control_R) disallowed |= fcitx::KeyState::Ctrl;
+    if (sym != FcitxKey_Alt_L && sym != FcitxKey_Alt_R) disallowed |= fcitx::KeyState::Alt;
+    if (sym != FcitxKey_Super_L && sym != FcitxKey_Super_R) disallowed |= fcitx::KeyState::Super;
+    return disallowed;
+}
+
+} // namespace
+
+// VoiceController 的 fcitx5 适配:预编辑画到输入上下文,上屏走 commitString,定时器和投递用 fcitx5 的事件循环。
+// "拼音有没有组合"和"组合丢失"经共用的会话和拼音插件交流,本插件不碰拼音的显示状态。
+class AddonVoiceHost final : public VoiceHost {
+public:
+    AddonVoiceHost(VoiceAddon *addon, fcitx::InputContext *ic, GatewaySession *session) : addon_(addon), ic_(ic), session_(session) {}
+
+    bool pinyinComposing() const override { return session_->pinyinComposing(); }
+
+    void showPreedit(const std::string &text) override {
+        fcitx::InputPanel &panel = ic_->inputPanel();
+        panel.reset();
+        if (!text.empty()) {
+            fcitx::Text shown(text, fcitx::TextFormatFlag::Underline);
+            shown.setCursor(static_cast<int>(text.size()));
+            panel.setClientPreedit(shown);
+            panel.setPreedit(shown);
+        }
+        ic_->updatePreedit();
+        ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    }
+    void clearPreedit() override { showPreedit(std::string()); }
+    void commit(const std::string &text) override { ic_->commitString(text); }
+    void pinyinCompositionLost() override { session_->notifyCompositionLost(); }
+
+    std::unique_ptr<VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
+        auto timer = std::make_unique<Timer>();
+        timer->source = addon_->instance()->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + std::chrono::duration_cast<std::chrono::microseconds>(delay).count(), 0,
+            [fn = std::move(fn)](fcitx::EventSourceTime *, uint64_t) {
+                fn();
+                return false;
+            });
+        return timer;
+    }
+
+    std::function<void(std::function<void()>)> mainThreadPoster() override {
+        // InputContext 的弱引用只能在主线程上取,所以在这里取;返回的函数可以在事件流的后台线程里调用。
+        fcitx::TrackableObjectReference<fcitx::InputContext> icRef = ic_->watch();
+        fcitx::EventDispatcher *dispatcher = &addon_->dispatcher();
+        return [dispatcher, icRef](std::function<void()> fn) { dispatcher->scheduleWithContext(icRef, std::move(fn)); };
+    }
+
+    void logInfo(const std::string &message) override { FCITX_INFO() << message; }
+    void logWarn(const std::string &message) override { FCITX_WARN() << message; }
+
+private:
+    struct Timer final : VoiceTimer {
+        std::unique_ptr<fcitx::EventSourceTime> source;
+    };
+
+    VoiceAddon *addon_;
+    fcitx::InputContext *ic_;
+    GatewaySession *session_;
+};
+
+VoiceContext::VoiceContext(VoiceAddon *addon, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
+    : sessionHolder(SessionTable::instance().acquire(ic, client, [](const std::string &message) { FCITX_WARN() << message; })),
+      host(std::make_unique<AddonVoiceHost>(addon, ic, sessionHolder.get())),
+      voice(std::make_unique<VoiceController>(*sessionHolder, *host)) {}
+
+VoiceContext::~VoiceContext() { voice->shutdown(); }
+
+VoiceAddon::VoiceAddon(fcitx::Instance *instance, const GatewayAddress &address)
+    : instance_(instance),
+      client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
+      voiceKeySym_(resolveVoiceKey()),
+      factory_([this](fcitx::InputContext &ic) { return new VoiceContext(this, &ic, client_); }) {
+    dispatcher_.attach(&instance->eventLoop());
+    instance->inputContextManager().registerProperty("pinshuo-voice", &factory_);
+
+    // 输入法之前:不管当前输入法是不是拼说(甚至没有输入法),语音热键都先到这里。
+    watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
+                                             [this](fcitx::Event &event) { onKey(static_cast<fcitx::KeyEvent &>(event)); }));
+    // 失焦:停掉事件流和定时器,放手会话。下一次按热键时重新打开。
+    watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextFocusOut, fcitx::EventWatcherPhase::PreInputMethod,
+                                             [this](fcitx::Event &event) {
+                                                 auto &ev = static_cast<fcitx::InputContextEvent &>(event);
+                                                 ev.inputContext()->propertyFor(&factory_)->voice->shutdown();
+                                             }));
+    // 应用重置了输入框:语音进行中就取消。
+    watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextReset, fcitx::EventWatcherPhase::PreInputMethod,
+                                             [this](fcitx::Event &event) {
+                                                 auto &ev = static_cast<fcitx::InputContextEvent &>(event);
+                                                 ev.inputContext()->propertyFor(&factory_)->voice->resetByApplication();
+                                             }));
+    FCITX_INFO() << "pinshuo-voice: loaded (voiceKey=" << fcitx::Key::keySymToString(voiceKeySym_, fcitx::KeyStringFormat::Portable)
+                 << ")";
+}
+
+VoiceAddon::~VoiceAddon() {
+    watchers_.clear();
+    dispatcher_.detach();
+}
+
+// 按键的去向:
+//   - 语音热键(默认右 Shift):按下调 SpeechPress,松开调 SpeechRelease,结果经 SessionEvents 上屏。
+//   - 语音进行中按 Esc:取消语音。
+//   - 其余键不管。
+void VoiceAddon::onKey(fcitx::KeyEvent &event) {
+    fcitx::InputContext *ic = event.inputContext();
+    VoiceController &voice = *ic->propertyFor(&factory_)->voice;
+    if (event.rawKey().sym() == voiceKeySym_) {
+        if (event.isRelease()) {
+            if (voice.released()) event.filterAndAccept();
+            return;
+        }
+        if (event.rawKey().states().testAny(disallowedModifiersForVoice(voiceKeySym_))) return;
+        if (voice.pressed()) event.filterAndAccept();
+        return;
+    }
+    if (!event.isRelease() && voice.active() && event.key().sym() == FcitxKey_Escape && voice.cancel()) event.filterAndAccept();
+}
+
+} // namespace pinshuo

@@ -33,7 +33,7 @@
 
 #include "fake-gateway.h"
 #include "gateway-address.h"
-#include "pinyin-engine.h"
+#include "voice-addon.h"
 #include "watchdog.h"
 
 namespace {
@@ -220,6 +220,11 @@ pb::SessionEvent evNoSpeech() {
     return ev;
 }
 
+pb::SessionEvent evCompositionLost() {
+    pb::SessionEvent ev;
+    ev.mutable_pinyin_composition_lost()->set_code(pb::CLIENT_ERROR_CODE_PINYIN_COMPOSING);
+    return ev;
+}
 pb::SessionEvent evError(pb::ClientErrorCode code) {
     pb::SessionEvent ev;
     ev.mutable_speech_error()->set_code(code);
@@ -351,6 +356,35 @@ void runDuringComposing(Context &c) {
     c.finish();
 }
 
+// Gateway 经语音插件读的事件流告知拼音组合丢失:拼音插件(另一个插件)的预编辑要被清掉。
+void runCompositionLostEvent(Context &c) {
+    pushOpenSession(*c.gw, "voice-s6");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"});
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice and opens the event stream");
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release");
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    // 没有可观察的"语音段已结束"信号(ENDED 经事件流异步到达):等一小段时间,足够它被处理。
+    const auto settled = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    waitOnLoop(
+        c, [settled]() { return std::chrono::steady_clock::now() >= settled; },
+        [&c](bool) {
+            // 语音段结束后拼音开始组合。
+            c.check(sendKey(c, "n", false), "pinyin composes after voice (shared session)");
+            c.check(preedit(c) == "n", "pinyin preedit is drawn");
+            c.gw->pushEvent(evCompositionLost());
+            waitOnLoop(
+                c, [&c]() { return preedit(c).empty(); },
+                [&c](bool timedOut) {
+                    c.check(!timedOut, "the composition-lost event from the voice plugin's stream clears the pinyin plugin's preedit");
+                    c.finish();
+                });
+        });
+}
+
 void runPinyinAfterVoice(Context &c) {
     pushOpenSession(*c.gw, "voice-s5");
     pushSpeechPressOk(*c.gw);
@@ -455,10 +489,13 @@ void runSpeechErrorEvent(Context &c) {
         });
 }
 
+// 安装形态:语音插件总是装;拼音插件可以不装(voice-only),拼说也可以装了但不是当前输入法(ime-inactive)。
 struct Scenario {
     const char *name;
     const char *voiceKeyEnv;
     void (*run)(Context &);
+    bool pinyinInstalled = true;
+    bool pinshuoCurrent = true;
 };
 
 const Scenario kScenarios[] = {
@@ -472,6 +509,10 @@ const Scenario kScenarios[] = {
     {"speech-error", nullptr, runSpeechError},
     {"speech-error-tap", nullptr, runSpeechErrorTap},
     {"speech-error-event", nullptr, runSpeechErrorEvent},
+    // 语音是全局的(决策 0004):拼说不是当前输入法、甚至没装拼音插件,热键照样工作。
+    {"composition-lost-event", nullptr, runCompositionLostEvent},
+    {"ime-inactive", nullptr, runHoldRelease, true, false},
+    {"voice-only", nullptr, runHoldRelease, false, false},
 };
 
 class StderrCapture {
@@ -518,13 +559,19 @@ bool containsWord(const std::string &haystack, const std::string &needle) {
     return false;
 }
 
-void setInputMethodGroup(fcitx::Instance &instance) {
+void setInputMethodGroup(fcitx::Instance &instance, bool pinshuoCurrent) {
     fcitx::InputMethodGroup group("Default");
     group.setDefaultLayout("us");
-    group.inputMethodList().emplace_back("pinshuo");
-    group.setDefaultInputMethod("pinshuo");
+    if (pinshuoCurrent) {
+        group.inputMethodList().emplace_back("pinshuo");
+        group.setDefaultInputMethod("pinshuo");
+    } else {
+        // 只有一个普通键盘布局:当前输入法不是拼说(pinshuo 输入法条目没进组)。
+        group.inputMethodList().emplace_back("keyboard-us");
+        group.setDefaultInputMethod("keyboard-us");
+    }
     instance.inputMethodManager().setGroup(std::move(group));
-    instance.inputMethodManager().setDefaultInputMethod("pinshuo");
+    instance.inputMethodManager().setDefaultInputMethod(pinshuoCurrent ? "pinshuo" : "keyboard-us");
 }
 
 } // namespace
@@ -563,9 +610,12 @@ int main(int argc, char **argv) {
         std::filesystem::create_directories(dir);
     }
     std::filesystem::permissions(runtime, std::filesystem::perms::owner_all);
-    std::filesystem::copy_file(std::filesystem::path(buildDir) / "pinshuo.conf", data / "fcitx5" / "addon" / "pinshuo.conf");
-    std::filesystem::copy_file(std::filesystem::path(buildDir) / "inputmethod" / "pinshuo.conf",
-                               data / "fcitx5" / "inputmethod" / "pinshuo.conf");
+    std::filesystem::copy_file(std::filesystem::path(buildDir) / "pinshuo-voice.conf", data / "fcitx5" / "addon" / "pinshuo-voice.conf");
+    if (scenario->pinyinInstalled) {
+        std::filesystem::copy_file(std::filesystem::path(buildDir) / "pinshuo.conf", data / "fcitx5" / "addon" / "pinshuo.conf");
+        std::filesystem::copy_file(std::filesystem::path(buildDir) / "inputmethod" / "pinshuo.conf",
+                                   data / "fcitx5" / "inputmethod" / "pinshuo.conf");
+    }
     setenv("HOME", home.c_str(), 1);
     setenv("XDG_CONFIG_HOME", config.c_str(), 1);
     setenv("XDG_DATA_HOME", data.c_str(), 1);
@@ -596,8 +646,10 @@ int main(int argc, char **argv) {
         ctx.instance = &instance;
         instance.addonManager().registerDefaultLoader(nullptr);
         instance.eventDispatcher().schedule([&]() {
-            setInputMethodGroup(instance);
-            ctx.addonLoaded = instance.addonManager().addon("pinshuo", false) != nullptr;
+            setInputMethodGroup(instance, scenario->pinshuoCurrent);
+            const bool voiceLoaded = instance.addonManager().addon("pinshuo-voice", false) != nullptr;
+            const bool pinyinLoaded = instance.addonManager().addon("pinshuo", false) != nullptr;
+            ctx.addonLoaded = voiceLoaded && pinyinLoaded == scenario->pinyinInstalled;
             ctx.ic = std::make_unique<FakeField>(instance.inputContextManager(), &ctx.rec);
             ctx.active = ctx.ic.get();
             ctx.active->focusIn();
@@ -609,7 +661,7 @@ int main(int argc, char **argv) {
     }
 
     const std::string log = readFile(logPath);
-    ctx.check(ctx.addonLoaded, "fcitx5 loaded the pinshuo addon");
+    ctx.check(ctx.addonLoaded, "fcitx5 loaded the pinshuo-voice addon (and the pinshuo addon only when installed)");
     bool leaked = false;
     for (const std::string &t : ctx.shownTexts) {
         if (!t.empty() && t != "正在聆听..." && t != "正在识别..." && containsWord(log, t)) {

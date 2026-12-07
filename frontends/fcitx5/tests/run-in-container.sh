@@ -19,10 +19,10 @@ IMAGE=pinshuo-fcitx5-test
 
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
-# voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session"
-VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin"
+# voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only"
 
 usage() {
     cat <<'USAGE'
@@ -31,8 +31,8 @@ usage() {
 目标:
   load     插件加载、地址解析和一次能力查询(见 tests/plugin-load-harness.cpp)
   pinyin   拼音输入的 26 个场景(见 tests/pinyin-harness.cpp);每个场景限时 120 秒
-  voice    语音输入的 10 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
-  core     语音核心的 7 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
+  voice    语音输入的 13 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
+  core     语音核心的 11 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
 
 退出码:load、pinyin、voice、core 通过返回 0,有失败返回 1(pinyin/voice/core 会跑完全部场景再返回);
 用法错误返回 2。

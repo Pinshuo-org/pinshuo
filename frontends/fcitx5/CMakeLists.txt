@@ -61,7 +61,13 @@ target_link_libraries(pinshuo_core PUBLIC gRPC::grpc++ protobuf::libprotobuf)
 # The addon itself: the shared library fcitx5 loads. It finds libpinshuo_core.so next to it once installed.
 add_library(pinshuo SHARED src/pinshuo-addon.cpp src/pinyin-engine.cpp)
 target_link_libraries(pinshuo PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
-set_target_properties(pinshuo pinshuo_core PROPERTIES INSTALL_RPATH "$ORIGIN")
+
+# The global voice addon (decision 0004): a plain Module, not an input method, so it works whichever input method is current.
+# Installed beside the pinyin addon or alone. Both link the one libpinshuo_core.so, which holds the session table they share.
+add_library(pinshuo_voice SHARED src/pinshuo-voice-addon.cpp src/voice-addon.cpp)
+target_link_libraries(pinshuo_voice PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
+set_target_properties(pinshuo_voice PROPERTIES OUTPUT_NAME pinshuo-voice)
+set_target_properties(pinshuo pinshuo_voice pinshuo_core PROPERTIES INSTALL_RPATH "$ORIGIN")
 
 # The addon conf. The build-tree copy names the library by absolute path (the tests load it from there); the installed copy
 # names it as fcitx5 finds it in its own library directory.
@@ -75,9 +81,20 @@ configure_file(src/pinshuo.conf.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.
 configure_file(src/pinshuo-im.conf "${CMAKE_CURRENT_BINARY_DIR}/inputmethod/pinshuo.conf" COPYONLY)
 configure_file(src/pinshuo-im.conf "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" COPYONLY)
 
-install(TARGETS pinshuo pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
+set(PINSHUO_VOICE_ADDON_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/libpinshuo-voice")
+configure_file(src/pinshuo-voice.conf.in "${CMAKE_CURRENT_BINARY_DIR}/pinshuo-voice.conf" @ONLY)
+set(PINSHUO_VOICE_ADDON_LIBRARY "libpinshuo-voice")
+configure_file(src/pinshuo-voice.conf.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.conf" @ONLY)
+
+# Two install components, so the two can be packaged and installed separately. pinshuo_core goes with both: a package of either
+# alone must still work.
+install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT pinyin)
+install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT voice)
+install(TARGETS pinshuo LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT pinyin)
+install(TARGETS pinshuo_voice LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5" COMPONENT voice)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT voice)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT pinyin)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod" COMPONENT pinyin)
 
 if(PINSHUO_BUILD_TESTS)
     add_executable(plugin-load-harness tests/plugin-load-harness.cpp tests/fake-gateway.cpp)

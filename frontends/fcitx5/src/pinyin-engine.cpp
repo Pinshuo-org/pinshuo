@@ -95,33 +95,6 @@ uint32_t mapKey(fcitx::KeySym sym) {
 
 bool isLetter(uint32_t virtualKey) { return virtualKey >= 'A' && virtualKey <= 'Z'; }
 
-fcitx::KeySym resolveVoiceKey() {
-    const char *raw = std::getenv(kVoiceKeyEnv);
-    if (!raw || raw[0] == '\0') return FcitxKey_Shift_R;
-    const fcitx::KeySym sym = fcitx::Key::keySymFromString(raw);
-    if (sym == FcitxKey_None) {
-        FCITX_WARN() << "pinshuo: invalid " << kVoiceKeyEnv << "; using Shift_R";
-        return FcitxKey_Shift_R;
-    }
-    return sym;
-}
-
-fcitx::KeyStates disallowedModifiersForVoice(fcitx::KeySym sym) {
-    fcitx::KeyStates disallowed;
-    if (sym != FcitxKey_Shift_L && sym != FcitxKey_Shift_R) disallowed |= fcitx::KeyState::Shift;
-    if (sym != FcitxKey_Control_L && sym != FcitxKey_Control_R) disallowed |= fcitx::KeyState::Ctrl;
-    if (sym != FcitxKey_Alt_L && sym != FcitxKey_Alt_R) disallowed |= fcitx::KeyState::Alt;
-    if (sym != FcitxKey_Super_L && sym != FcitxKey_Super_R) disallowed |= fcitx::KeyState::Super;
-    return disallowed;
-}
-
-// 结束会话:先停止语音(事件流、定时器、状态),再在组合未结束时先 PinyinReset,最后 CloseSession(Gateway 会一并释放语音)。
-// 不碰输入上下文,所以析构时也能调用。
-void closeSession(ContextState &state) {
-    state.voice->shutdown();
-    state.session.close(state.composing);
-}
-
 std::string describeCapabilities(const client::v1::GetCapabilitiesResponse &response) {
     std::string text;
     for (const auto &status : response.capabilities()) {
@@ -133,66 +106,41 @@ std::string describeCapabilities(const client::v1::GetCapabilitiesResponse &resp
 
 } // namespace
 
-// VoiceController 的 fcitx5 适配:预编辑画到输入上下文,上屏走 commitString,定时器和投递用 fcitx5 的事件循环。
-class EngineVoiceHost final : public VoiceHost {
-public:
-    EngineVoiceHost(PinyinEngine *engine, fcitx::InputContext *ic, ContextState *state) : engine_(engine), ic_(ic), state_(state) {}
+ContextState::ContextState(fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
+    : sessionHolder(SessionTable::instance().acquire(ic, client, [](const std::string &message) { FCITX_WARN() << message; })),
+      session(*sessionHolder),
+      lease(session) {
+    // Gateway 通过语音事件流告知组合丢失(事件流由语音插件读):清空本地组合、候选窗和面板。
+    session.setCompositionLostHandler([this, ic] {
+        setComposing(false);
+        preedit.clear();
+        cursor = 0;
+        page = CandidatePageView{};
+        session.bumpPanelEpoch();
+        ic->inputPanel().reset();
+        ic->updatePreedit();
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    });
+}
 
-    bool pinyinComposing() const override { return state_->composing; }
+ContextState::~ContextState() {
+    session.setCompositionLostHandler(nullptr);
+    releaseSession();
+}
 
-    void showPreedit(const std::string &text) override {
-        fcitx::InputPanel &panel = ic_->inputPanel();
-        panel.reset();
-        if (!text.empty()) {
-            fcitx::Text shown(text, fcitx::TextFormatFlag::Underline);
-            shown.setCursor(static_cast<int>(text.size()));
-            panel.setClientPreedit(shown);
-            panel.setPreedit(shown);
-        }
-        ic_->updatePreedit();
-        ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+void ContextState::setComposing(bool value) {
+    composing = value;
+    session.setPinyinComposing(value);
+}
+
+void ContextState::releaseSession() {
+    if (composing && session.isOpen()) {
+        const CallResult reset = session.client().pinyinReset(session.id());
+        if (!reset.ok()) FCITX_WARN() << "pinshuo: " << reset.detail;
     }
-    void clearPreedit() override { engine_->dropComposition(ic_, *state_); }
-    void commit(const std::string &text) override { ic_->commitString(text); }
-    void pinyinCompositionLost() override { engine_->dropComposition(ic_, *state_); }
-
-    std::unique_ptr<VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
-        auto timer = std::make_unique<Timer>();
-        timer->source = engine_->instance_->eventLoop().addTimeEvent(
-            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + std::chrono::duration_cast<std::chrono::microseconds>(delay).count(), 0,
-            [fn = std::move(fn)](fcitx::EventSourceTime *, uint64_t) {
-                fn();
-                return false;
-            });
-        return timer;
-    }
-
-    std::function<void(std::function<void()>)> mainThreadPoster() override {
-        // InputContext 的弱引用只能在主线程上取,所以在这里取;返回的函数可以在事件流的后台线程里调用。
-        fcitx::TrackableObjectReference<fcitx::InputContext> icRef = ic_->watch();
-        fcitx::EventDispatcher *dispatcher = &engine_->dispatcher_;
-        return [dispatcher, icRef](std::function<void()> fn) { dispatcher->scheduleWithContext(icRef, std::move(fn)); };
-    }
-
-    void logInfo(const std::string &message) override { FCITX_INFO() << message; }
-    void logWarn(const std::string &message) override { FCITX_WARN() << message; }
-
-private:
-    struct Timer final : VoiceTimer {
-        std::unique_ptr<fcitx::EventSourceTime> source;
-    };
-
-    PinyinEngine *engine_;
-    fcitx::InputContext *ic_;
-    ContextState *state_;
-};
-
-ContextState::ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client)
-    : session(std::move(client), [](const std::string &message) { FCITX_WARN() << message; }),
-      voiceHost(std::make_unique<EngineVoiceHost>(engine, ic, this)),
-      voice(std::make_unique<VoiceController>(session, *voiceHost)) {}
-
-ContextState::~ContextState() { closeSession(*this); }
+    session.setPinyinComposing(false);
+    lease.reset();
+}
 
 // 候选窗的一行。点击时与按数字键相同:上屏该行。
 class PinyinCandidate : public fcitx::CandidateWord {
@@ -208,12 +156,9 @@ private:
 PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &address)
     : instance_(instance),
       client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
-      voiceKeySym_(resolveVoiceKey()),
-      factory_([this](fcitx::InputContext &ic) { return new ContextState(this, &ic, client_); }) {
-    dispatcher_.attach(&instance->eventLoop());
+      factory_([this](fcitx::InputContext &ic) { return new ContextState(&ic, client_); }) {
     instance->inputContextManager().registerProperty("pinshuo-pinyin", &factory_);
-    FCITX_INFO() << "pinshuo: loaded (voiceKey=" << fcitx::Key::keySymToString(voiceKeySym_, fcitx::KeyStringFormat::Portable)
-                 << ")";
+    FCITX_INFO() << "pinshuo: loaded";
     client::v1::GetCapabilitiesResponse response;
     std::string error;
     if (!client_->connection().getCapabilities(kCapabilityTimeout, &response, &error)) {
@@ -224,10 +169,10 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
     FCITX_INFO() << "pinshuo: gateway capabilities " << describeCapabilities(response);
 }
 
-PinyinEngine::~PinyinEngine() { dispatcher_.detach(); }
+PinyinEngine::~PinyinEngine() = default;
 
 // 按键的去向。它与 Gateway 键路径的分工见 README 的按键表;要点:
-//   - 语音热键(默认右 Shift):按下调 SpeechPress,松开调 SpeechRelease,结果经 SessionEvents 上屏。
+//   - 语音热键不在这里:pinshuo-voice 插件在输入法之前拦截它(全局,不要求拼说是当前输入法)。
 //   - 没有组合:只有字母开始组合(PinyinKey),其余键交还应用且不发请求。Gateway 对这些键的回答也是未处理。
 //   - 组合中,空格:PinyinKey(0x20)。Gateway 选中高亮项(SelectKey::Space)。插件不替它选。
 //   - 组合中,数字 1 到 5:PinyinSelect(页内下标, 快照)。Gateway 选中该页第 n 个(SelectKey::Digit)。
@@ -235,11 +180,6 @@ PinyinEngine::~PinyinEngine() { dispatcher_.detach(); }
 //   - 组合中,其余有虚拟键的键(字母、0 和 6 到 9、方向键、翻页键、退格、回车、Esc、标点……):PinyinKey。
 //     结果由 Gateway 决定;UNHANDLED 时交还应用。
 void PinyinEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) {
-    if (event.rawKey().sym() == voiceKeySym_) {
-        handleVoiceKey(event);
-        return;
-    }
-
     // 抬起不处理;带 Shift、Ctrl、Alt、Super 的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求)。
     // 必须看 rawKey():KeyEvent::key() 是 normalize() 后的键,会把字母的 Shift 去掉。
     if (event.isRelease()) return;
@@ -250,10 +190,7 @@ void PinyinEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ev
 
     fcitx::InputContext *ic = event.inputContext();
     ContextState &state = *ic->propertyFor(&factory_);
-    if (state.voice->active()) {
-        if (event.key().sym() == FcitxKey_Escape && state.voice->cancel()) event.filterAndAccept();
-        return;
-    }
+    if (state.session.voiceActive()) return; // 语音段进行中:拼音键不处理(Gateway 也会拒绝);Esc 由语音插件取消
 
     const uint32_t virtualKey = mapKey(event.key().sym());
     if (virtualKey == 0) return;
@@ -282,10 +219,9 @@ void PinyinEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ev
 }
 
 void PinyinEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
-    // 应用重置了输入框:若在语音中则取消语音;若在拼音组合中则重置组合;会话保留。
+    // 应用重置了输入框:若在拼音组合中则重置组合;会话保留。语音的取消由语音插件处理。
     fcitx::InputContext *ic = event.inputContext();
     ContextState &state = *ic->propertyFor(&factory_);
-    state.voice->resetByApplication();
     if (state.composing && state.session.isOpen()) {
         const CallResult result = state.session.client().pinyinReset(state.session.id());
         if (!result.ok()) FCITX_WARN() << "pinshuo: " << result.detail;
@@ -294,10 +230,10 @@ void PinyinEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEve
 }
 
 void PinyinEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
-    // 失焦、切换输入法:重置组合并关闭会话。下一次输入时重新打开。
+    // 失焦、切换输入法:重置组合并放手会话(语音仍占用时会话保留)。下一次输入时重新打开。
     fcitx::InputContext *ic = event.inputContext();
     ContextState &state = *ic->propertyFor(&factory_);
-    closeSession(state);
+    state.releaseSession();
     dropComposition(ic, state);
 }
 
@@ -307,17 +243,8 @@ void PinyinEngine::pickRow(fcitx::InputContext *ic, int row) {
     selectRow(ic, state, static_cast<uint32_t>(row));
 }
 
-void PinyinEngine::handleVoiceKey(fcitx::KeyEvent &event) {
-    ContextState &state = *event.inputContext()->propertyFor(&factory_);
-    if (event.isRelease()) {
-        if (state.voice->released()) event.filterAndAccept();
-        return;
-    }
-    if (event.rawKey().states().testAny(disallowedModifiersForVoice(voiceKeySym_))) return;
-    if (state.voice->pressed()) event.filterAndAccept();
-}
-
 bool PinyinEngine::sendKey(fcitx::InputContext *ic, ContextState &state, uint32_t virtualKey) {
+    state.lease.acquire(); // 先占用再打开
     if (!state.session.ensureOpen()) return false;
     PinyinReply reply;
     const CallResult result = state.session.client().pinyinKey(state.session.id(), virtualKey, &reply);
@@ -352,7 +279,7 @@ bool PinyinEngine::apply(fcitx::InputContext *ic, ContextState &state, const Pin
     if (reply.outcome == client::v1::PINYIN_OUTCOME_COMMITTED && !reply.commitText.empty()) {
         ic->commitString(reply.commitText);
     }
-    state.composing = !reply.preedit.empty();
+    state.setComposing(!reply.preedit.empty());
     state.preedit = reply.preedit;
     state.cursor = reply.cursor;
     state.page = (state.composing && reply.hasPage) ? reply.page : CandidatePageView{};
@@ -370,8 +297,7 @@ void PinyinEngine::failed(fcitx::InputContext *ic, ContextState &state, const Ca
 }
 
 void PinyinEngine::dropComposition(fcitx::InputContext *ic, ContextState &state) {
-    state.voice->clearHint(); // 面板要重画了:语音的短提示不再有效
-    state.composing = false;
+    state.setComposing(false);
     state.preedit.clear();
     state.cursor = 0;
     state.page = CandidatePageView{};
@@ -379,6 +305,7 @@ void PinyinEngine::dropComposition(fcitx::InputContext *ic, ContextState &state)
 }
 
 void PinyinEngine::renderUi(fcitx::InputContext *ic, const ContextState &state) {
+    state.session.bumpPanelEpoch(); // 面板要重画了:语音的短提示不再有效
     fcitx::InputPanel &panel = ic->inputPanel();
     panel.reset();
     if (state.composing) {

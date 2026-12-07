@@ -3,7 +3,8 @@
 // 它管:按下、松开、取消;SessionEvents 流的开关和事件处理;点按不闪(按下后延迟 kVoiceShowDelay 才画浮层);
 // 草稿、最终结果、"没听清"、"语音不可用"等短提示。
 // 它不管:热键从哪里来、预编辑怎么画、文字怎么上屏、定时器和线程怎么调度。这些由框架适配层经 VoiceHost 提供:
-//   fcitx5 的适配在 pinyin-engine.cpp(EngineVoiceHost),IBus 以后另写一份。
+//   fcitx5 的适配在 voice-addon.cpp(AddonVoiceHost),IBus 以后另写一份。
+// 它对会话持有一份使用权(SessionLease):语音第一次用到会话时取得,shutdown 时放手。
 //
 // 线程:除 SessionEvents 的后台读线程外,所有方法都在框架的主线程上调用。后台线程只经 VoiceHost::mainThreadPoster 返回的函数把事件交回主线程。
 #pragma once
@@ -73,18 +74,21 @@ public:
     bool cancel();
     // 应用重置了输入框:若在语音中则取消语音。
     void resetByApplication();
-    // 会话要关闭了:停掉事件流和定时器,清掉所有语音状态,不发请求。之后调用 GatewaySession::close。
+    // 失焦或销毁:停掉事件流和定时器,清掉所有语音状态,放手会话(最后一个使用者放手时会话关闭)。不画任何界面。
     void shutdown();
-    // 拼音要重画面板了:语音的短提示不再有效,清掉提示标记和定时器。
-    void clearHint();
 
-    // 语音段进行中(按住、等待识别或等待结果)。
+    // 语音段进行中(按住、等待识别或等待结果)。同一个值镜像在 GatewaySession::voiceActive(),拼音一侧读它。
     bool active() const { return active_; }
 
 private:
     bool start();
     bool ensureEventStream();
     void closeEventStream();
+    void setActive(bool active);
+    // 短提示是否仍然有效:拼音重画过面板(面板版本变了)就失效。
+    bool hintShown();
+    // 清掉语音画出的预编辑,同时让短提示失效。
+    void clearPanel();
     void handleEvent(const std::string &sessionId, const client::v1::SessionEvent &event);
     void handleStreamEnded(const std::string &sessionId, bool ok);
     void renderUi(bool listening, bool recognizing);
@@ -106,8 +110,12 @@ private:
     bool failDown_ = false;
     // 短提示正在显示。显示期间 ENDED 不清面板,由 hintTimer_ 到时清除。
     bool hintActive_ = false;
-    std::string draft_; // 仅在内存中显示,绝不写入日志
+    uint64_t hintEpoch_ = 0; // 画短提示时 GatewaySession::panelEpoch() 的值
+    std::string draft_;      // 仅在内存中显示,绝不写入日志
     uint64_t lastEventSeq_ = 0;
+    // 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
+    std::string streamSessionId_;
+    SessionLease lease_;
     std::unique_ptr<VoiceTimer> timer_;     // 延迟画浮层 / 延迟画"语音不可用"
     std::unique_ptr<VoiceTimer> hintTimer_; // 短提示到时清除
     std::unique_ptr<SessionEventStream> stream_;

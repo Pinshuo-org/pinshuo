@@ -1,4 +1,6 @@
 // 拼音输入法:fcitx5 的 InputMethodEngineV2,按键经 PinyinClient 交给 Gateway,把预编辑、候选窗和上屏文字画到输入上下文里。
+// 语音不在这里:它是独立的全局插件 pinshuo-voice(voice-addon.*,决策 0004)。两个插件按输入上下文共用一个
+// GatewaySession(SessionTable),经它互相知道"拼音有组合"和"语音进行中"。拼音插件单独安装时没有语音,反之亦然。
 //
 // 为什么是 InputMethodEngineV2(而不是普通 AddonInstance):fcitx5 对 Category=InputMethod 的插件会
 // static_cast 到 InputMethodEngine 再调用 listInputMethods()。普通 AddonInstance 上这是错误类型的虚调用,段错误
@@ -9,16 +11,12 @@
 #include <memory>
 #include <string>
 
-#include <fcitx-utils/event.h>
-#include <fcitx-utils/eventdispatcher.h>
-#include <fcitx-utils/keysym.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 
 #include "gateway-address.h"
 #include "gateway-session.h"
 #include "pinyin-client.h"
-#include "voice-controller.h"
 
 namespace fcitx {
 class Instance;
@@ -26,28 +24,29 @@ class Instance;
 
 namespace pinshuo {
 
-// 语音热键环境变量;未设置或无效时默认使用右 Shift(Shift_R)。
-inline constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
-
-class EngineVoiceHost;
 class PinyinEngine;
 
-// 每个输入上下文一份:Gateway 会话、拼音组合和语音控制器。输入上下文销毁时在析构里关闭会话(见 ~ContextState)。
-// 语音的状态机在 VoiceController 里(不依赖 fcitx5,决策 0004),这里只留拼音的显示状态。
+// 每个输入上下文一份:Gateway 会话(与语音插件共用)和拼音组合。输入上下文销毁时在析构里放手会话:
+// 组合还在就先 PinyinReset;拼音是最后一个使用者时会话随之关闭(见 SessionLease)。
 class ContextState : public fcitx::InputContextProperty {
 public:
-    ContextState(PinyinEngine *engine, fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client);
+    ContextState(fcitx::InputContext *ic, std::shared_ptr<PinyinClient> client);
     ~ContextState() override;
 
-    GatewaySession session;
-    bool composing = false; // 有预编辑
+    // 声明顺序有意义:lease 先于 sessionHolder 销毁(放手会话),最后才释放会话对象。
+    std::shared_ptr<GatewaySession> sessionHolder;
+    GatewaySession &session;
+    SessionLease lease;
+
+    bool composing = false; // 有预编辑;同一个值镜像在 session.pinyinComposing(),语音一侧读它
     std::string preedit;
     uint32_t cursor = 0;
     CandidatePageView page; // 当前页,由 Gateway 给出
 
-    // 声明顺序有意义:成员按相反顺序销毁,控制器先于它用到的适配器和会话销毁。
-    std::unique_ptr<EngineVoiceHost> voiceHost;
-    std::unique_ptr<VoiceController> voice;
+    // 本地组合状态和共享标志一起改。
+    void setComposing(bool value);
+    // 放手会话:组合还在先重置,再放手。
+    void releaseSession();
 };
 
 class PinyinEngine final : public fcitx::InputMethodEngineV2 {
@@ -63,9 +62,6 @@ public:
     void pickRow(fcitx::InputContext *ic, int row);
 
 private:
-    // 语音热键的 fcitx5 一侧:修饰键判断和 filterAndAccept;其余交给 VoiceController。
-    void handleVoiceKey(fcitx::KeyEvent &event);
-
     // 发送一个拼音按键(虚拟键)。空格、Esc、翻页键、退格、标点等都走这里,结果由 Gateway 决定。
     // 返回按键是否被处理(为真时调用方要 filterAndAccept)。
     bool sendKey(fcitx::InputContext *ic, ContextState &state, uint32_t virtualKey);
@@ -79,12 +75,8 @@ private:
     void dropComposition(fcitx::InputContext *ic, ContextState &state);
     void renderUi(fcitx::InputContext *ic, const ContextState &state);
 
-    friend class EngineVoiceHost;
-
     fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
-    fcitx::EventDispatcher dispatcher_;
-    fcitx::KeySym voiceKeySym_ = FcitxKey_Shift_R;
     fcitx::FactoryFor<ContextState> factory_;
 };
 
