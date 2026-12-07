@@ -8,6 +8,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# CMAKE_INSTALL_LIBDIR and CMAKE_INSTALL_DATADIR come from here. Without it they are empty, and the install destinations below
+# become absolute paths (/fcitx5/...), which would install into the filesystem root.
+include(GNUInstallDirs)
+
 option(PINSHUO_BUILD_TESTS "Build the test harnesses" ON)
 
 # 契约在仓库根的 protocol/。前端只读它,生成 C++ 代码。
@@ -47,26 +51,36 @@ add_custom_command(
 add_library(pinshuo_core SHARED
     src/gateway-address.cpp
     src/gateway-connection.cpp
+    src/pinyin-client.cpp
     ${CLIENT_GENERATED})
 target_include_directories(pinshuo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PINSHUO_GEN_DIR}")
 target_link_libraries(pinshuo_core PUBLIC gRPC::grpc++ protobuf::libprotobuf)
 
 # The addon itself: the shared library fcitx5 loads. It finds libpinshuo_core.so next to it once installed.
-add_library(pinshuo SHARED src/pinshuo-addon.cpp)
+add_library(pinshuo SHARED src/pinshuo-addon.cpp src/pinyin-engine.cpp)
 target_link_libraries(pinshuo PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
 set_target_properties(pinshuo pinshuo_core PROPERTIES INSTALL_RPATH "$ORIGIN")
 
 # The addon conf. The build-tree copy names the library by absolute path (the tests load it from there); the installed copy
 # names it as fcitx5 finds it in its own library directory.
+# Category=InputMethod in pinshuo.conf makes fcitx5 treat the addon as an input method: it calls listInputMethods() on the
+# addon, so the addon class must derive from InputMethodEngine(V2) (see src/pinyin-engine.h). The entry in
+# inputmethod/pinshuo.conf names the input method itself; without it the addon is listed as an addon, not an input method.
 set(PINSHUO_ADDON_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/libpinshuo")
 configure_file(src/pinshuo.conf.in "${CMAKE_CURRENT_BINARY_DIR}/pinshuo.conf" @ONLY)
 set(PINSHUO_ADDON_LIBRARY "libpinshuo")
 configure_file(src/pinshuo.conf.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" @ONLY)
+configure_file(src/pinshuo-im.conf "${CMAKE_CURRENT_BINARY_DIR}/inputmethod/pinshuo.conf" COPYONLY)
+configure_file(src/pinshuo-im.conf "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" COPYONLY)
 
 install(TARGETS pinshuo pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
 
 if(PINSHUO_BUILD_TESTS)
     add_executable(plugin-load-harness tests/plugin-load-harness.cpp tests/fake-gateway.cpp)
     target_link_libraries(plugin-load-harness PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
+
+    add_executable(pinyin-harness tests/pinyin-harness.cpp tests/fake-gateway.cpp)
+    target_link_libraries(pinyin-harness PRIVATE pinshuo_core PkgConfig::FCITX5CORE)
 endif()

@@ -17,6 +17,8 @@
 # unix socket 路径已存在或父目录不存在时,启动失败(退出码 1),不会换地址。
 # unix socket 文件权限为 0600,只有本用户可以连接。
 listen = "unix:/run/pinshuo/gateway.sock"
+# 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误,拼音照常可用。默认 10000。
+speech_final_timeout_ms = 10000
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。
