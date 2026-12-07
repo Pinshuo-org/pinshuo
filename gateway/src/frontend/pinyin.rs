@@ -1,0 +1,557 @@
+//! 拼音会话:Gateway 保存的组合状态、候选分页与高亮,以及与拼音后端的调用和结果映射。
+//!
+//! 与 `protocol/client/client.proto` 的约定:
+//! - 候选每页 [`PAGE_SIZE`](5)个,由 Gateway 决定,在 `CandidatePage.page_size` 里回显。引擎返回全表,分页在这里做。
+//! - 候选状态(快照、全表、高亮)由 Gateway 保存,前端不接触引擎快照。选词用页内下标 `index_in_page`,
+//!   Gateway 换算成全表下标后交给引擎的 `PinyinSelect`(连同快照)。
+//! - 高亮:Gateway 记录全表下标。上下移动不循环;越过页末就翻到下一页(与 taijie 的 `CandidatePaging` 一致)。
+//!   翻页(PgUp、PgDn 或 `PinyinPage`)把高亮移到新页的第一项。空格上屏高亮项。
+//! - 数字 1 到 5 上屏当前页的第几项。该页没有对应候选时,数字被吞掉:组合不变,返回 COMPOSING
+//!   (taijie 的行为)。数字 0、6 到 9 在组合中返回 UNHANDLED,交还应用(见下面的差别)。
+//! - 空格、数字键、PgUp、PgDn、上、下只在组合中由 Gateway 处理,不发给引擎(与 doubao 后端的 D2 行为一致:
+//!   引擎不接收空格、数字 1 到 9 和翻页键)。没有组合时它们返回 UNHANDLED,也不调用后端。
+//! - Shift、Ctrl、Alt、Meta 任一按下:返回 UNHANDLED,组合不变(taijie 的行为:由应用处理)。
+//! - 字母在没有组合时开始组合,转发给引擎。退格、Esc 和其他键在组合中转发给引擎;没有组合时返回 UNHANDLED。
+//!
+//! 与 taijie 的差别(均在此声明,并有测试):
+//! - 数字 6 到 9 和 0:taijie 把它们作为普通按键处理;这里直接 UNHANDLED,不发给引擎。
+//! - 候选规则(置顶、隐藏、降频)和统计不在本期范围,不实现。
+//!
+//! 失败与状态:
+//! - 后端不可用、超时或断开:返回 CAPABILITY_UNAVAILABLE,会话的组合被丢弃。前端应清空预编辑并交还按键。
+//!   也就是说,拼音返回 CAPABILITY_UNAVAILABLE 之后,Gateway 上这个会话的组合一定为空。
+//! - 会话的组合被丢弃后,后端可能仍持有它(例如调用超时但引擎已经处理)。下次使用前先 reset 后端
+//!   (`needs_reset`)。如果 reset 也失败,会话 id 记入 orphans,之后任一拼音调用前重试。
+//! - 引擎返回的错误文字不转发,只用这里的固定说明,避免把内容带进日志或前端。
+
+use crate::{BackendHandle, CallError, Capability};
+use pinshuo_proto::client::{self as pb, ClientErrorCode, PageDirection, PinyinOutcome};
+use pinshuo_proto::engine::{
+    self as eng, pinyin_key_response, pinyin_reset_response, pinyin_select_response, ErrorCode,
+    SelectKey,
+};
+use tokio::sync::MutexGuard;
+
+use super::error::Failure;
+use super::session::{Core, Session, SessionState};
+
+/// 候选页大小。Gateway 的常量,随每次键请求传给引擎,并在 `CandidatePage.page_size` 里回显。
+pub(crate) const PAGE_SIZE: usize = 5;
+
+const VK_SPACE: u32 = 0x20;
+const VK_PRIOR: u32 = 0x21; // PgUp
+const VK_NEXT: u32 = 0x22; // PgDn
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+const VK_DIGIT_1: u32 = 0x31;
+const VK_DIGIT_5: u32 = 0x35;
+const VK_LETTER_A: u32 = 0x41;
+const VK_LETTER_Z: u32 = 0x5A;
+
+/// 拼音组合:Gateway 视角下的一段组合。与引擎的组合一一对应(由 `needs_reset` 管理偏差)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Composition {
+    /// 引擎的候选快照号。选词时回传。
+    pub snapshot: u64,
+    /// 预编辑:尚未上屏的拼音字母。
+    pub preedit: String,
+    /// 预编辑里的光标位置,由引擎给出,原样回给前端。
+    pub cursor: u32,
+    /// 全表候选。
+    pub texts: Vec<String>,
+    /// 高亮项在全表里的下标。它所在的页就是当前页;空表时为 0。
+    pub highlight: usize,
+}
+
+impl Composition {
+    fn page_count(&self) -> usize {
+        self.texts.len().div_ceil(PAGE_SIZE)
+    }
+
+    fn page_index(&self) -> usize {
+        self.highlight / PAGE_SIZE
+    }
+
+    /// 全表下标 = 当前页起点 + 页内下标。页内下标超出当前页的候选时返回 None。
+    fn index_in_page(&self, row: usize) -> Option<usize> {
+        let index = self.page_index() * PAGE_SIZE + row;
+        (index < self.texts.len()).then_some(index)
+    }
+
+    /// 上移高亮,不循环。越过页首就翻到上一页。返回状态是否改变。
+    fn move_up(&mut self) -> bool {
+        if self.highlight == 0 {
+            return false;
+        }
+        self.highlight -= 1;
+        true
+    }
+
+    /// 下移高亮,不循环。越过页末就翻到下一页。返回状态是否改变。
+    fn move_down(&mut self) -> bool {
+        if self.highlight + 1 >= self.texts.len() {
+            return false;
+        }
+        self.highlight += 1;
+        true
+    }
+
+    /// 上一页:高亮到上一页的第一项。已经是第一页时不变。
+    fn page_up(&mut self) -> bool {
+        let page = self.page_index();
+        if page == 0 {
+            return false;
+        }
+        self.highlight = (page - 1) * PAGE_SIZE;
+        true
+    }
+
+    /// 下一页:高亮到下一页的第一项。已经是最后一页时不变。
+    fn page_down(&mut self) -> bool {
+        let page = self.page_index();
+        if page + 1 >= self.page_count() {
+            return false;
+        }
+        self.highlight = (page + 1) * PAGE_SIZE;
+        true
+    }
+
+    /// 当前页的候选页,给 `CandidatePage` 用。
+    fn candidate_page(&self) -> pb::CandidatePage {
+        let start = (self.page_index() * PAGE_SIZE).min(self.texts.len());
+        let end = (start + PAGE_SIZE).min(self.texts.len());
+        pb::CandidatePage {
+            snapshot: self.snapshot,
+            page_index: self.page_index() as u32,
+            page_count: self.page_count() as u32,
+            page_size: PAGE_SIZE as u32,
+            total: self.texts.len() as u32,
+            texts: self.texts[start..end].to_vec(),
+            highlight_in_page: (self.highlight % PAGE_SIZE) as u32,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口:每个 RPC 一个函数。会话的状态锁在函数里取得并持有到返回。
+// ---------------------------------------------------------------------------
+
+/// 拼音按键。
+pub(crate) async fn key(
+    core: &Core,
+    session: &Session,
+    key: Option<pb::KeyEvent>,
+) -> Result<pb::PinyinResult, Failure> {
+    // 缺失按键是请求错误;先于状态检查,不占用会话的状态锁。
+    let key = key.ok_or_else(|| Failure::invalid_request("缺少按键"))?;
+    let vk = key.virtual_key;
+    if !(1..=254).contains(&vk) {
+        return Err(Failure::invalid_request("按键的虚拟键码超出 1 到 254"));
+    }
+    let mut st = live(session).await?;
+    let m = key.modifiers.unwrap_or_default();
+    if m.shift || m.control || m.alt || m.meta {
+        return Ok(unhandled(&st));
+    }
+
+    if st.composition.is_none() {
+        // 没有组合:只有字母开始组合,交给引擎;其他键不需要后端。
+        if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
+            return engine_key(core, session, &mut st, vk).await;
+        }
+        return Ok(unhandled(&st));
+    }
+
+    match vk {
+        VK_SPACE => {
+            let prepared = prepare(core, session, &mut st).await?;
+            let index = composition(&st)?.highlight;
+            select_on_engine(prepared, session, &mut st, index, SelectKey::Space).await
+        }
+        VK_DIGIT_1..=VK_DIGIT_5 => {
+            let prepared = prepare(core, session, &mut st).await?;
+            let row = (vk - VK_DIGIT_1) as usize;
+            let index = composition(&st)?.index_in_page(row);
+            match index {
+                Some(index) => {
+                    select_on_engine(prepared, session, &mut st, index, SelectKey::Digit).await
+                }
+                // 该页没有这个候选:数字被吞掉,组合不变。
+                None => composing(&st),
+            }
+        }
+        // 数字 0 和 6 到 9 不发给引擎,交还应用。
+        0x30 | 0x36..=0x39 => Ok(unhandled(&st)),
+        VK_UP => navigate(core, session, &mut st, Composition::move_up).await,
+        VK_DOWN => navigate(core, session, &mut st, Composition::move_down).await,
+        VK_PRIOR => navigate(core, session, &mut st, Composition::page_up).await,
+        VK_NEXT => navigate(core, session, &mut st, Composition::page_down).await,
+        _ => engine_key(core, session, &mut st, vk).await,
+    }
+}
+
+/// 翻页。没有组合时返回 STALE_CANDIDATES。
+pub(crate) async fn page(
+    core: &Core,
+    session: &Session,
+    direction: PageDirection,
+) -> Result<pb::CandidatePage, Failure> {
+    let mut st = live(session).await?;
+    if direction == PageDirection::Unspecified {
+        return Err(Failure::invalid_request("翻页方向未指定"));
+    }
+    if st.composition.is_none() {
+        return Err(Failure::stale_candidates());
+    }
+    prepare(core, session, &mut st).await?;
+    let comp = composition_mut(&mut st)?;
+    match direction {
+        PageDirection::Previous => comp.page_up(),
+        _ => comp.page_down(),
+    };
+    Ok(comp.candidate_page())
+}
+
+/// 选词:按页内下标。快照非零时必须与当前快照一致。
+pub(crate) async fn select(
+    core: &Core,
+    session: &Session,
+    index_in_page: u32,
+    snapshot: u64,
+) -> Result<pb::PinyinResult, Failure> {
+    let mut st = live(session).await?;
+    let comp = composition(&st)?;
+    if snapshot != 0 && snapshot != comp.snapshot {
+        return Err(Failure::stale_candidates());
+    }
+    if index_in_page as usize >= PAGE_SIZE {
+        return Err(Failure::invalid_candidate());
+    }
+    let index = comp
+        .index_in_page(index_in_page as usize)
+        .ok_or_else(Failure::invalid_candidate)?;
+    let prepared = prepare(core, session, &mut st).await?;
+    select_on_engine(prepared, session, &mut st, index, SelectKey::Digit).await
+}
+
+/// 重置:清空组合。后端不可用时,Gateway 上的组合照样清空,后端的 reset 留待下次使用前补做。
+pub(crate) async fn reset(core: &Core, session: &Session) -> Result<(), Failure> {
+    let mut st = live(session).await?;
+    if st.composition.is_none() && !st.needs_reset {
+        return Ok(());
+    }
+    st.composition = None;
+    st.needs_reset = true;
+    if let Ok(handle) = pinyin_handle(core) {
+        if engine_reset(&handle, &session.id).await.is_ok() {
+            st.needs_reset = false;
+        }
+    }
+    Ok(())
+}
+
+/// 释放会话时在后端 reset 它的组合。失败由调用方记入 orphans。
+pub(crate) async fn release_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
+    let handle = pinyin_handle(core)?;
+    engine_reset(&handle, session_id).await
+}
+
+/// 每个调用后端之前执行的重试 orphans。失败的留到下次。
+pub(crate) async fn retry_orphans(core: &Core) {
+    let mut pending = core.take_orphans();
+    if pending.is_empty() {
+        return;
+    }
+    let Ok(handle) = pinyin_handle(core) else {
+        core.requeue_orphans(pending);
+        return;
+    };
+    let mut done = 0;
+    while done < pending.len() {
+        if engine_reset(&handle, &pending[done]).await.is_err() {
+            break;
+        }
+        done += 1;
+    }
+    pending.drain(..done);
+    core.requeue_orphans(pending);
+}
+
+// ---------------------------------------------------------------------------
+// 后端调用
+// ---------------------------------------------------------------------------
+
+/// 取得拼音后端的句柄。每次调用都重新取,不跨状态变化缓存。
+fn pinyin_handle(core: &Core) -> Result<BackendHandle, Failure> {
+    core.gateway
+        .backend_for(Capability::Pinyin)
+        .map_err(|_| Failure::unavailable())
+}
+
+/// 调用前的准备:先重试 orphans,确认拼音可用,会话需要时先 reset 自己的组合。
+///
+/// 任何一步失败,组合都被丢弃(之后的按键由前端交还应用)。
+async fn prepare(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+) -> Result<BackendHandle, Failure> {
+    retry_orphans(core).await;
+    let handle = match pinyin_handle(core) {
+        Ok(handle) => handle,
+        Err(failure) => return Err(fail(st, failure)),
+    };
+    if st.needs_reset {
+        if let Err(failure) = engine_reset(&handle, &session.id).await {
+            return Err(fail(st, failure));
+        }
+        st.needs_reset = false;
+    }
+    Ok(handle)
+}
+
+async fn engine_key(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    vk: u32,
+) -> Result<pb::PinyinResult, Failure> {
+    let handle = prepare(core, session, st).await?;
+    let mut client = handle.client();
+    let request = eng::PinyinKeyRequest {
+        session_id: session.id.clone(),
+        key: Some(eng::KeyEvent {
+            virtual_key: vk,
+            modifiers: None,
+        }),
+        candidate_page_size: PAGE_SIZE as u32,
+    };
+    let reply = match handle.call(client.pinyin_key(request)).await {
+        Ok(reply) => reply.into_inner(),
+        Err(err) => return Err(fail(st, call_failure(err))),
+    };
+    match reply.outcome {
+        Some(pinyin_key_response::Outcome::Result(result)) => apply_engine_result(st, result),
+        Some(pinyin_key_response::Outcome::Error(error)) => {
+            Err(fail(st, engine_failure(error.code)))
+        }
+        None => Err(fail(st, Failure::internal("后端没有返回结果"))),
+    }
+}
+
+/// 在引擎上选词(空格、数字键或 PinyinSelect),`index` 是全表下标。
+async fn select_on_engine(
+    handle: BackendHandle,
+    session: &Session,
+    st: &mut SessionState,
+    index: usize,
+    select_key: SelectKey,
+) -> Result<pb::PinyinResult, Failure> {
+    let snapshot = composition(st)?.snapshot;
+    let mut client = handle.client();
+    let request = eng::PinyinSelectRequest {
+        session_id: session.id.clone(),
+        snapshot,
+        index: index as u32,
+        select_key: select_key as i32,
+    };
+    let reply = match handle.call(client.pinyin_select(request)).await {
+        Ok(reply) => reply.into_inner(),
+        Err(err) => return Err(fail(st, call_failure(err))),
+    };
+    match reply.outcome {
+        Some(pinyin_select_response::Outcome::Result(result)) => apply_engine_result(st, result),
+        Some(pinyin_select_response::Outcome::Error(error)) => {
+            Err(fail(st, engine_failure(error.code)))
+        }
+        None => Err(fail(st, Failure::internal("后端没有返回结果"))),
+    }
+}
+
+/// 向引擎发出 PinyinReset。
+async fn engine_reset(handle: &BackendHandle, session_id: &str) -> Result<(), Failure> {
+    let mut client = handle.client();
+    let request = eng::PinyinResetRequest {
+        session_id: session_id.to_string(),
+    };
+    let reply = handle
+        .call(client.pinyin_reset(request))
+        .await
+        .map_err(call_failure)?
+        .into_inner();
+    match reply.outcome {
+        Some(pinyin_reset_response::Outcome::Result(_)) => Ok(()),
+        Some(pinyin_reset_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
+        None => Err(Failure::internal("后端没有返回结果")),
+    }
+}
+
+/// 只在组合里移动高亮或翻页,不调用引擎。仍然检查后端可用,保证"组合存在时拼音可用"的约定。
+async fn navigate(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    step: fn(&mut Composition) -> bool,
+) -> Result<pb::PinyinResult, Failure> {
+    prepare(core, session, st).await?;
+    let comp = composition_mut(st)?;
+    step(comp);
+    composing(st)
+}
+
+// ---------------------------------------------------------------------------
+// 引擎结果到客户端结果
+// ---------------------------------------------------------------------------
+
+/// 把引擎的结果写进会话状态,并返回给前端的结果。
+fn apply_engine_result(
+    st: &mut SessionState,
+    result: eng::PinyinResult,
+) -> Result<pb::PinyinResult, Failure> {
+    let code = eng::PinyinCode::try_from(result.code).unwrap_or(eng::PinyinCode::Unspecified);
+    let mut commit_text = String::new();
+    match code {
+        eng::PinyinCode::Composing | eng::PinyinCode::Committed => {
+            if code == eng::PinyinCode::Committed {
+                commit_text = result.commit_text.clone();
+            }
+            if result.preedit.is_empty() {
+                st.composition = None;
+            } else {
+                let Some(list) = result.candidates else {
+                    return Err(fail(st, Failure::internal("后端有预编辑却没有候选")));
+                };
+                if list.page_size as usize != PAGE_SIZE {
+                    return Err(fail(
+                        st,
+                        Failure::internal("后端的候选页大小与 Gateway 不一致"),
+                    ));
+                }
+                st.composition = Some(Composition {
+                    snapshot: list.snapshot,
+                    preedit: result.preedit,
+                    cursor: result.cursor,
+                    texts: list.texts,
+                    highlight: 0,
+                });
+            }
+        }
+        eng::PinyinCode::Cancelled => st.composition = None,
+        eng::PinyinCode::Unhandled => {}
+        eng::PinyinCode::Unspecified => {
+            return Err(fail(st, Failure::internal("后端返回了未指定的拼音结果")));
+        }
+    }
+    let outcome = match code {
+        eng::PinyinCode::Composing => PinyinOutcome::Composing,
+        eng::PinyinCode::Committed => PinyinOutcome::Committed,
+        eng::PinyinCode::Cancelled => PinyinOutcome::Cancelled,
+        _ => PinyinOutcome::Unhandled,
+    };
+    Ok(result_of(outcome, commit_text, st.composition.as_ref()))
+}
+
+fn result_of(
+    code: PinyinOutcome,
+    commit_text: String,
+    comp: Option<&Composition>,
+) -> pb::PinyinResult {
+    match comp {
+        Some(comp) => pb::PinyinResult {
+            code: code as i32,
+            commit_text,
+            preedit: comp.preedit.clone(),
+            cursor: comp.cursor,
+            page: Some(comp.candidate_page()),
+        },
+        None => pb::PinyinResult {
+            code: code as i32,
+            commit_text,
+            preedit: String::new(),
+            cursor: 0,
+            page: None,
+        },
+    }
+}
+
+fn unhandled(st: &SessionState) -> pb::PinyinResult {
+    result_of(
+        PinyinOutcome::Unhandled,
+        String::new(),
+        st.composition.as_ref(),
+    )
+}
+
+fn composing(st: &SessionState) -> Result<pb::PinyinResult, Failure> {
+    Ok(result_of(
+        PinyinOutcome::Composing,
+        String::new(),
+        Some(composition(st)?),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 错误映射与会话状态
+// ---------------------------------------------------------------------------
+
+/// 引擎的业务错误 → 客户端错误。引擎的说明文字不转发。
+fn engine_failure(code: i32) -> Failure {
+    match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
+        ErrorCode::InvalidRequest | ErrorCode::InvalidKey => {
+            Failure::invalid_request("后端拒绝了请求参数")
+        }
+        ErrorCode::EngineUnavailable => Failure::unavailable(),
+        ErrorCode::EngineHeldByPinyin | ErrorCode::EngineHeldBySpeech => {
+            Failure::new(ClientErrorCode::EngineBusy, "引擎正被另一个会话占用", true)
+        }
+        ErrorCode::SessionSpeechInProgress => Failure::new(
+            ClientErrorCode::SpeechInProgress,
+            "同一会话的语音尚未结束",
+            true,
+        ),
+        ErrorCode::InvalidCandidate => Failure::new(
+            ClientErrorCode::InvalidCandidate,
+            "候选下标与后端不一致",
+            true,
+        ),
+        ErrorCode::StaleSnapshot => {
+            Failure::new(ClientErrorCode::StaleCandidates, "候选快照已过期", true)
+        }
+        _ => Failure::internal("后端返回了无法解释的结果"),
+    }
+}
+
+/// 传输层失败(超时、断开、连接中断,或后端返回 gRPC 错误)→ 能力不可用。
+fn call_failure(_: CallError) -> Failure {
+    Failure::unavailable()
+}
+
+/// 失败时的状态处理:会失效的失败丢弃组合,并标记需要 reset。
+fn fail(st: &mut SessionState, failure: Failure) -> Failure {
+    if failure.invalidates {
+        st.composition = None;
+        st.needs_reset = true;
+    }
+    failure
+}
+
+/// 取得会话的状态锁。会话已释放时返回 UNKNOWN_SESSION。
+async fn live(session: &Session) -> Result<MutexGuard<'_, SessionState>, Failure> {
+    let st = session.state.lock().await;
+    if st.closed {
+        return Err(Failure::unknown_session());
+    }
+    Ok(st)
+}
+
+fn composition(st: &SessionState) -> Result<&Composition, Failure> {
+    st.composition
+        .as_ref()
+        .ok_or_else(Failure::stale_candidates)
+}
+
+fn composition_mut(st: &mut SessionState) -> Result<&mut Composition, Failure> {
+    st.composition
+        .as_mut()
+        .ok_or_else(Failure::stale_candidates)
+}

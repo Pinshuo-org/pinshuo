@@ -1,0 +1,245 @@
+//! `ClientService` 的 gRPC 实现:每个 RPC 映射到会话(session.rs)、拼音(pinyin.rs)或事件流(events.rs)。
+//!
+//! 约定:
+//! - 业务错误放在响应的 error 分支里(`ClientError`),gRPC 状态不用于业务错误。
+//!   未知或已关闭的会话、缺失字段、能力不可用,都是 `ClientError`,不是 gRPC 传输错误。
+//! - 语音 RPC(SpeechPress、SpeechRelease、SpeechCancel)返回 gRPC UNIMPLEMENTED。
+//!   G3 会替换这三个方法,并改 `tests/client_pinyin.rs` 里对应的断言。
+//! - 连接编号由传输层放进请求扩展(`ConnId`),打开会话时记下它。
+
+use std::sync::Arc;
+
+use pinshuo_proto::client::{
+    self as pb, client_service_server::ClientService, close_session_response,
+    open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
+    pinyin_select_response, PageDirection,
+};
+use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
+use tonic::{Request, Response, Status};
+
+use super::error::Failure;
+use super::events::{self, EventStream};
+use super::pinyin;
+use super::session::{self, ConnId, Core, Session};
+
+pub(crate) struct ClientServiceImpl {
+    core: Arc<Core>,
+}
+
+impl ClientServiceImpl {
+    pub fn new(core: Arc<Core>) -> Self {
+        Self { core }
+    }
+
+    /// 按会话 id 查找会话。空 id 是请求错误,找不到是 UNKNOWN_SESSION。
+    fn session(&self, session_id: &str) -> Result<Arc<Session>, Failure> {
+        if session_id.is_empty() {
+            return Err(Failure::invalid_request("会话标识为空"));
+        }
+        self.core
+            .get(session_id)
+            .ok_or_else(Failure::unknown_session)
+    }
+
+    /// 打开会话。前端标识只做校验(非空、不超过 64 字节),不保存:它不影响任何后续行为。
+    fn open(&self, frontend_id: &str, conn: ConnId) -> Result<String, Failure> {
+        if frontend_id.is_empty() || frontend_id.len() > 64 {
+            return Err(Failure::invalid_request("前端标识为空或超过 64 字节"));
+        }
+        let id = session::new_session_id()?;
+        self.core.insert(Session::new(id.clone(), conn));
+        Ok(id)
+    }
+
+    /// 关闭会话:先从会话表移出(之后任何查找都找不到),再释放它的后端占用。
+    async fn close(&self, session_id: &str) -> Result<(), Failure> {
+        let session = self.session(session_id)?;
+        let removed = self
+            .core
+            .remove(&session.id)
+            .ok_or_else(Failure::unknown_session)?;
+        session::release(&self.core, &removed).await;
+        Ok(())
+    }
+}
+
+/// 从请求扩展里取出连接编号。传输层总是放入它;缺失时返回内部错误,不猜测。
+fn connection_of<T>(request: &Request<T>) -> Result<ConnId, Failure> {
+    request
+        .extensions()
+        .get::<ConnId>()
+        .copied()
+        .ok_or_else(|| Failure::internal("连接信息缺失,会话未打开"))
+}
+
+#[tonic::async_trait]
+impl ClientService for ClientServiceImpl {
+    type SessionEventsStream = EventStream;
+
+    async fn open_session(
+        &self,
+        request: Request<pb::OpenSessionRequest>,
+    ) -> Result<Response<pb::OpenSessionResponse>, Status> {
+        let outcome = match connection_of(&request) {
+            Ok(conn) => match self.open(&request.into_inner().frontend_id, conn) {
+                Ok(session_id) => open_session_response::Outcome::Result(pb::OpenSessionResult {
+                    session_id,
+                    protocol_version: CLIENT_PROTOCOL_VERSION,
+                }),
+                Err(failure) => open_session_response::Outcome::Error(failure.to_proto()),
+            },
+            Err(failure) => open_session_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::OpenSessionResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn close_session(
+        &self,
+        request: Request<pb::CloseSessionRequest>,
+    ) -> Result<Response<pb::CloseSessionResponse>, Status> {
+        let outcome = match self.close(&request.into_inner().session_id).await {
+            Ok(()) => close_session_response::Outcome::Result(()),
+            Err(failure) => close_session_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::CloseSessionResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn get_capabilities(
+        &self,
+        _request: Request<pb::GetCapabilitiesRequest>,
+    ) -> Result<Response<pb::GetCapabilitiesResponse>, Status> {
+        let capabilities = self
+            .core
+            .gateway
+            .snapshot()
+            .capabilities
+            .iter()
+            .map(|status| status.to_client_proto())
+            .collect();
+        Ok(Response::new(pb::GetCapabilitiesResponse {
+            protocol_version: CLIENT_PROTOCOL_VERSION,
+            capabilities,
+        }))
+    }
+
+    async fn pinyin_key(
+        &self,
+        request: Request<pb::PinyinKeyRequest>,
+    ) -> Result<Response<pb::PinyinKeyResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => pinyin::key(&self.core, &session, req.key).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(result) => pinyin_key_response::Outcome::Result(result),
+            Err(failure) => pinyin_key_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinKeyResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_page(
+        &self,
+        request: Request<pb::PinyinPageRequest>,
+    ) -> Result<Response<pb::PinyinPageResponse>, Status> {
+        let req = request.into_inner();
+        let direction =
+            PageDirection::try_from(req.direction).unwrap_or(PageDirection::Unspecified);
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => pinyin::page(&self.core, &session, direction).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(page) => pinyin_page_response::Outcome::Page(page),
+            Err(failure) => pinyin_page_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinPageResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_select(
+        &self,
+        request: Request<pb::PinyinSelectRequest>,
+    ) -> Result<Response<pb::PinyinSelectResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => {
+                pinyin::select(&self.core, &session, req.index_in_page, req.snapshot).await
+            }
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(result) => pinyin_select_response::Outcome::Result(result),
+            Err(failure) => pinyin_select_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinSelectResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_reset(
+        &self,
+        request: Request<pb::PinyinResetRequest>,
+    ) -> Result<Response<pb::PinyinResetResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => pinyin::reset(&self.core, &session).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pinyin_reset_response::Outcome::Result(()),
+            Err(failure) => pinyin_reset_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinResetResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    // -----------------------------------------------------------------------
+    // 语音:G2 不实现。G3 会替换下面三个方法,并把 tests/client_pinyin.rs 里
+    // "语音 RPC 返回 UNIMPLEMENTED" 的断言改成真实行为。
+    // -----------------------------------------------------------------------
+
+    async fn speech_press(
+        &self,
+        _request: Request<pb::SpeechPressRequest>,
+    ) -> Result<Response<pb::SpeechPressResponse>, Status> {
+        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+    }
+
+    async fn speech_release(
+        &self,
+        _request: Request<pb::SpeechReleaseRequest>,
+    ) -> Result<Response<pb::SpeechReleaseResponse>, Status> {
+        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+    }
+
+    async fn speech_cancel(
+        &self,
+        _request: Request<pb::SpeechCancelRequest>,
+    ) -> Result<Response<pb::SpeechCancelResponse>, Status> {
+        Err(Status::unimplemented("语音尚未实现,由 G3 替换"))
+    }
+
+    async fn session_events(
+        &self,
+        request: Request<pb::SessionEventsRequest>,
+    ) -> Result<Response<Self::SessionEventsStream>, Status> {
+        let req = request.into_inner();
+        let stream = match self.session(&req.session_id) {
+            Ok(session) => match events::attach(&self.core, &session).await {
+                Ok(stream) => stream,
+                Err(failure) => events::rejected(failure),
+            },
+            Err(failure) => events::rejected(failure),
+        };
+        Ok(Response::new(stream))
+    }
+}

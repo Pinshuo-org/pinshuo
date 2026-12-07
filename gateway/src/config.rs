@@ -1,0 +1,320 @@
+//! Gateway 配置:TOML 解析、字段校验和默认值。
+//!
+//! 规则:
+//! - 必填项(`gateway.listen`、每个后端的 `id` 和 `address`)缺失,报错。
+//! - 调节项(超时、间隔、重试)缺省时使用这里定义的默认值,并在 `deploy/gateway.example.toml` 里全部列出。
+//! - 取值无效(地址格式、范围、重复 id、没有后端)一律报明确错误,不静默改用默认值或其他传输。
+//! - 未知字段报错,防止拼错字段名后被忽略。
+
+use std::collections::HashSet;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// 单次请求超时的默认值(毫秒)。
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 500;
+/// 建立连接超时的默认值(毫秒)。
+pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 1000;
+/// 健康检查间隔的默认值(毫秒)。
+pub const DEFAULT_HEALTH_INTERVAL_MS: u64 = 1000;
+/// 重连首次等待的默认值(毫秒),之后每次翻倍。
+pub const DEFAULT_RETRY_INITIAL_MS: u64 = 200;
+/// 重连等待上限的默认值(毫秒)。
+pub const DEFAULT_RETRY_MAX_MS: u64 = 5000;
+
+/// 任一时长配置项的上限(毫秒):一小时。
+pub const MAX_DURATION_MS: u64 = 3_600_000;
+
+/// 后端标识的最大长度。
+const MAX_ID_LEN: usize = 32;
+
+/// Gateway 的完整配置。对应 TOML 的 `[gateway]` 表和若干 `[[backend]]` 表。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayConfig {
+    pub gateway: GatewaySection,
+    #[serde(default)]
+    pub backend: Vec<BackendConfig>,
+}
+
+/// `[gateway]` 表。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewaySection {
+    /// 前端监听地址。G1 只登记和校验,不监听;G2 起使用。
+    #[serde(deserialize_with = "de_listen_address")]
+    pub listen: ListenAddress,
+}
+
+/// 一个 `[[backend]]` 登记项。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendConfig {
+    /// 后端标识,在配置内唯一。
+    pub id: String,
+    /// 后端地址:`unix:/绝对路径` 或 `tcp:主机:端口`。
+    #[serde(deserialize_with = "de_backend_address")]
+    pub address: BackendAddress,
+    #[serde(default = "default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(default = "default_connect_timeout_ms")]
+    pub connect_timeout_ms: u64,
+    #[serde(default = "default_health_interval_ms")]
+    pub health_interval_ms: u64,
+    #[serde(default = "default_retry_initial_ms")]
+    pub retry_initial_ms: u64,
+    #[serde(default = "default_retry_max_ms")]
+    pub retry_max_ms: u64,
+}
+
+/// 地址字段的反序列化:先取字符串,再用同一套解析规则校验。错误信息原样进入配置错误。
+fn de_listen_address<'de, D>(deserializer: D) -> Result<ListenAddress, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    ListenAddress::try_from(text).map_err(serde::de::Error::custom)
+}
+
+fn de_backend_address<'de, D>(deserializer: D) -> Result<BackendAddress, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    BackendAddress::try_from(text).map_err(serde::de::Error::custom)
+}
+
+fn default_request_timeout_ms() -> u64 {
+    DEFAULT_REQUEST_TIMEOUT_MS
+}
+
+fn default_connect_timeout_ms() -> u64 {
+    DEFAULT_CONNECT_TIMEOUT_MS
+}
+
+fn default_health_interval_ms() -> u64 {
+    DEFAULT_HEALTH_INTERVAL_MS
+}
+
+fn default_retry_initial_ms() -> u64 {
+    DEFAULT_RETRY_INITIAL_MS
+}
+
+fn default_retry_max_ms() -> u64 {
+    DEFAULT_RETRY_MAX_MS
+}
+
+impl BackendConfig {
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_millis(self.request_timeout_ms)
+    }
+
+    pub fn connect_timeout(&self) -> Duration {
+        Duration::from_millis(self.connect_timeout_ms)
+    }
+
+    pub fn health_interval(&self) -> Duration {
+        Duration::from_millis(self.health_interval_ms)
+    }
+
+    pub fn retry_initial(&self) -> Duration {
+        Duration::from_millis(self.retry_initial_ms)
+    }
+
+    pub fn retry_max(&self) -> Duration {
+        Duration::from_millis(self.retry_max_ms)
+    }
+}
+
+/// 前端监听地址。只接受 `unix:/绝对路径` 和 `tcp:127.0.0.1:端口`(回环地址,端口不为 0)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListenAddress {
+    Unix(PathBuf),
+    Tcp(SocketAddr),
+}
+
+/// 后端地址。`unix:/绝对路径`,或 `tcp:主机:端口`。主机可以是容器服务名,不限于回环地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendAddress {
+    Unix(PathBuf),
+    Tcp { host: String, port: u16 },
+}
+
+impl TryFrom<String> for ListenAddress {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if let Some(path) = text.strip_prefix("unix:") {
+            return Ok(ListenAddress::Unix(absolute_unix_path(path, &text)?));
+        }
+        if let Some(sock) = text.strip_prefix("tcp:") {
+            let addr: SocketAddr = sock.parse().map_err(|_| {
+                format!("监听地址无效,tcp 需要写成 tcp:127.0.0.1:端口,收到: {text}")
+            })?;
+            if !addr.ip().is_loopback() {
+                return Err(format!("监听地址只允许回环地址,收到 {}: {text}", addr.ip()));
+            }
+            if addr.port() == 0 {
+                return Err(format!("监听端口不能为 0: {text}"));
+            }
+            return Ok(ListenAddress::Tcp(addr));
+        }
+        Err(format!(
+            "监听地址无效,只接受 unix:/绝对路径 或 tcp:127.0.0.1:端口,收到: {text}"
+        ))
+    }
+}
+
+impl TryFrom<String> for BackendAddress {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if let Some(path) = text.strip_prefix("unix:") {
+            return Ok(BackendAddress::Unix(absolute_unix_path(path, &text)?));
+        }
+        if let Some(sock) = text.strip_prefix("tcp:") {
+            let invalid = || {
+                format!("后端地址无效,tcp 需要写成 tcp:主机:端口(IPv6 写成 tcp:[地址]:端口),收到: {text}")
+            };
+            let (host, port) = sock.rsplit_once(':').ok_or_else(invalid)?;
+            let host = match host.strip_prefix('[') {
+                Some(inner) => inner.strip_suffix(']').ok_or_else(invalid)?,
+                None => host,
+            };
+            if host.is_empty() {
+                return Err(invalid());
+            }
+            let port: u16 = port.parse().map_err(|_| invalid())?;
+            if port == 0 {
+                return Err(format!("后端端口不能为 0: {text}"));
+            }
+            return Ok(BackendAddress::Tcp {
+                host: host.to_string(),
+                port,
+            });
+        }
+        Err(format!(
+            "后端地址无效,只接受 unix:/绝对路径 或 tcp:主机:端口,收到: {text}"
+        ))
+    }
+}
+
+fn absolute_unix_path(path: &str, text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("unix 地址必须是绝对路径(unix:/路径): {text}"))
+    }
+}
+
+impl fmt::Display for BackendAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BackendAddress::Unix(path) => write!(f, "unix:{}", path.display()),
+            BackendAddress::Tcp { host, port } if host.contains(':') => {
+                write!(f, "tcp:[{host}]:{port}")
+            }
+            BackendAddress::Tcp { host, port } => write!(f, "tcp:{host}:{port}"),
+        }
+    }
+}
+
+/// 配置错误。信息只说明原因和配置项,不含识别文字或拼音内容。
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("读取配置文件失败 {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("配置文件解析失败: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("配置项 {field} 无效:{message}")]
+    Invalid { field: String, message: String },
+    #[error("后端 id 重复: {0}")]
+    DuplicateBackend(String),
+    #[error("至少要登记一个后端(需要 [[backend]] 表)")]
+    NoBackends,
+}
+
+impl GatewayConfig {
+    /// 读取并校验配置文件。
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_toml_str(&text)
+    }
+
+    /// 解析并校验 TOML 文本。
+    pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
+        let config: GatewayConfig = toml::from_str(text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.backend.is_empty() {
+            return Err(ConfigError::NoBackends);
+        }
+        let mut seen = HashSet::new();
+        for (index, backend) in self.backend.iter().enumerate() {
+            let label = format!("backend[{index}]");
+            if !valid_id(&backend.id) {
+                return Err(invalid(
+                    format!("{label}.id"),
+                    format!(
+                        "后端标识必须是 1 到 {MAX_ID_LEN} 个字母、数字、短横线或下划线,收到 {:?}",
+                        backend.id
+                    ),
+                ));
+            }
+            if !seen.insert(backend.id.as_str()) {
+                return Err(ConfigError::DuplicateBackend(backend.id.clone()));
+            }
+            check_duration(&label, "request_timeout_ms", backend.request_timeout_ms)?;
+            check_duration(&label, "connect_timeout_ms", backend.connect_timeout_ms)?;
+            check_duration(&label, "health_interval_ms", backend.health_interval_ms)?;
+            check_duration(&label, "retry_initial_ms", backend.retry_initial_ms)?;
+            check_duration(&label, "retry_max_ms", backend.retry_max_ms)?;
+            if backend.retry_initial_ms > backend.retry_max_ms {
+                return Err(invalid(
+                    format!("{label}.retry_initial_ms"),
+                    format!(
+                        "不能大于 retry_max_ms({} > {})",
+                        backend.retry_initial_ms, backend.retry_max_ms
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalid(field: String, message: String) -> ConfigError {
+    ConfigError::Invalid { field, message }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn check_duration(label: &str, name: &str, value: u64) -> Result<(), ConfigError> {
+    if value == 0 || value > MAX_DURATION_MS {
+        return Err(invalid(
+            format!("{label}.{name}"),
+            format!("必须在 1 到 {MAX_DURATION_MS} 毫秒之间,收到 {value}"),
+        ));
+    }
+    Ok(())
+}
