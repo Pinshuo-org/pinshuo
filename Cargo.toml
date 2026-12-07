@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+# 成员用目录通配:每个匹配的目录都必须有 Cargo.toml。
+# Cargo 对零匹配的通配会直接报错,所以 backends/*、tools/* 在对应目录第一次出现时再加入
+# (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
+members = ["crates/*", "backends/doubao", "backends/fake", "gateway"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# 版本集中在这里;Cargo.lock 随仓库提交。
+prost = "0.14"
+prost-types = "0.14"
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+clap = { version = "4", features = ["derive"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = "0.5"
+libc = "0.2"
+thiserror = "2"
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

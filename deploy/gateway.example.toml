@@ -1,0 +1,43 @@
+# 拼说 Gateway 配置示例。
+#
+# 使用:复制为自己的配置文件,然后运行 pinshuo-gateway --config <路径>
+#
+# 规则:
+# - 必填项缺失(gateway.listen、每个后端的 id 和 address)、取值无效、后端 id 重复、没有后端,
+#   Gateway 都会报明确错误并退出,不会静默改用默认值。
+# - 调节项(超时、间隔、重试)写在下面,这里列出的就是代码里的默认值。删掉某一行则使用默认值。
+# - 未知的字段名会报错,防止拼错后被忽略。
+# - 时长单位都是毫秒,取值范围 1 到 3600000。
+
+[gateway]
+# 前端监听地址。只接受两种写法:
+#   unix:/绝对路径         本机 Unix socket(Linux、macOS 推荐;路径不能已存在)
+#   tcp:127.0.0.1:端口     回环 TCP,只允许回环地址,端口不能为 0
+# Gateway 在这个地址提供前端 gRPC 服务(pinshuo.client.v1.ClientService)。地址被占用、
+# unix socket 路径已存在或父目录不存在时,启动失败(退出码 1),不会换地址。
+# unix socket 文件权限为 0600,只有本用户可以连接。
+listen = "unix:/run/pinshuo/gateway.sock"
+
+# 每个 [[backend]] 登记一个后端容器。
+# 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。
+# 每种能力只能由一个后端提供:两个后端声明同一能力时,启动报冲突错误。
+[[backend]]
+# 后端标识:1 到 32 个字母、数字、短横线或下划线,在配置内唯一。
+id = "doubao"
+# 后端地址,两种写法:
+#   unix:/绝对路径         后端与 Gateway 同机时使用
+#   tcp:主机:端口          容器之间用服务名,例如 tcp:pinshuo-backend-doubao:50051;IPv6 写成 tcp:[地址]:端口
+# 豆包后端一个容器同时声明拼音和语音,所以这里只登记它一次。
+# 注意:若把假后端(backends/fake)也登记进来,两者都声明拼音和语音,启动会报冲突。测试时请只保留一个。
+address = "tcp:pinshuo-backend-doubao:50051"
+# 单次请求超时(毫秒)。包括能力发现、健康检查和会话请求。超时即视为失败,不无限等待。默认 500。
+request_timeout_ms = 500
+# 建立连接的超时(毫秒)。默认 1000。
+connect_timeout_ms = 1000
+# 健康检查间隔(毫秒)。默认 1000。
+health_interval_ms = 1000
+# 后端不可用或断开后,重连的首次等待(毫秒),之后每次翻倍。默认 200。
+# 后端在启动时缺席也一样:Gateway 照常启动,该后端的能力显示为不可用,后端上线后自动恢复。
+retry_initial_ms = 200
+# 重连等待的上限(毫秒),必须不小于 retry_initial_ms。默认 5000。
+retry_max_ms = 5000

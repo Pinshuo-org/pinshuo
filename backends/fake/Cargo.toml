@@ -1,0 +1,26 @@
+[package]
+name = "pinshuo-backend-fake"
+description = "拼说假后端:确定性的拼音和语音引擎,可注入延迟与失败,供自动测试使用。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_backend_fake"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-backend-fake"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+clap.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+
+[dev-dependencies]
+hyper-util.workspace = true
+tower = { workspace = true, features = ["util"] }

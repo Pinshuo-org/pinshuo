@@ -1,0 +1,34 @@
+[package]
+name = "pinshuo-gateway"
+description = "拼说 Gateway:登记后端、发现能力、健康检查与降级,并提供前端 gRPC 服务(拼音会话)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-gateway"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../crates/pinshuo-proto" }
+clap.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal", "sync"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+toml.workspace = true
+tower = { workspace = true, features = ["util"] }
+
+[dev-dependencies]
+# 测试用的假后端只作开发依赖,运行时的 Gateway 不依赖它。
+pinshuo-backend-fake = { path = "../backends/fake" }
+libc.workspace = true
+tempfile.workspace = true
+tokio-stream.workspace = true

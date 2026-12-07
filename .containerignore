@@ -1,0 +1,23 @@
+# 构建上下文排除项(podman build 优先读取本文件,其次 .dockerignore)。
+# 构建产物、版本库、运行数据和用户个人文件不进上下文,避免把 target/ 或 Wine 前缀送进构建。
+
+# 版本库与 Saga/monospec 记录
+.git
+.hagicode
+
+# Cargo 构建产物(构建在容器里做,宿主机的 target/ 不能进上下文)
+target
+**/target
+
+# 构建输出
+build
+**/build
+
+# 运行数据(前缀、socket、日志、词库等不属于仓库)
+runtime
+**/*.sock
+**/*.log
+**/.DS_Store
+
+# 构建不需要的前端原生代码(fcitx5 插件在 podman 测试容器里单独构建)
+frontends
