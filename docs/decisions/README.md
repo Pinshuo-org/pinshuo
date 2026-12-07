@@ -9,4 +9,4 @@
 | [0001](0001-native-frontend-gateway-containers.md) | 原生前端、Gateway 与容器后端 |
 | [0002](0002-grpc-transport.md) | 传输方式:gRPC(提议) |
 | [0003](0003-language-backend-layout-and-source.md) | 语言、后端布局与代码来源 |
-| [0004](0004-frontend-split-voice-pinyin-fcitx5-ibus.md) | 前端拆分:语音与拼音可分开安装,fcitx5 与 IBus 都适配(提议) |
+| [0004](0004-frontend-split-voice-pinyin-fcitx5-ibus.md) | 前端拆分:语音与拼音可分开安装,fcitx5 与 IBus 都适配(已接受) |

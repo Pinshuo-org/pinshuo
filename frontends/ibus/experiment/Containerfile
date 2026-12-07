@@ -1,0 +1,7 @@
+# IBus 最小引擎试验的容器:ibus 守护进程、开发头文件、一个临时的会话总线。只在这里跑,不进用户的桌面会话。
+FROM fedora:45
+RUN dnf -y install --setopt=install_weak_deps=False \
+        gcc make pkgconf-pkg-config ibus ibus-devel dbus-daemon glib2-devel \
+    && dnf clean all
+RUN mkdir -p /work
+WORKDIR /work
