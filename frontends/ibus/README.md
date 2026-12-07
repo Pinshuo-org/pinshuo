@@ -17,7 +17,7 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 `cmake --install <构建目录> --component common|pinyin|voice`;已在容器里核对三个组件各自装出的文件。
 
 **发行包**(RPM):`pinshuo-ibus-common`、`pinshuo-ibus-pinyin`、`pinshuo-ibus-voice`,依赖关系同上;`voice` 建议(Suggests)`pinshuo-ui`。
-构建:`cmake -S frontends/ibus -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。只做了 RPM,没有 DEB。
+构建:`cmake -S frontends/ibus -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。DEB:`cpack -G DEB`,配置时要给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`;检查见 `frontends/common/tests/package-deb.sh ibus`(Debian 13 容器)。
 `bash frontends/ibus/tests/run-in-container.sh package` 构建、检查,并按"只装语音、加装拼音、卸掉拼音、只装拼音"安装:每一步起真实 `ibus-daemon`,让它按装好的组件文件拉起装好的引擎进程,跑场景。
 
 ## 语音在 IBus 上不是全局的

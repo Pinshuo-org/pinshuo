@@ -43,13 +43,13 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
 | `voice` | 已实现(F2,决策 0004) | 14 个场景(含 `ui-panel`:辅助进程在时语音面板不占预编辑),覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖,以及"拼说不是当前输入法"、"只装语音插件"、语音事件流清掉拼音插件的预编辑 |
 | `core` | 已实现(决策 0004,测试在 `frontends/common/tests`) | 语音核心 23 个场景,含 12 个界面辅助进程场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享与使用权计数、进行中标志镜像、会话重开后事件流作废、拼音重画后提示失效;辅助进程显示后预编辑收起、`FAILED`、200 毫秒无结果、断流、无覆盖层、预览、版本不同、缺席、取消、短提示、收起归属、拉起);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
-| `package` | 已实现(决策 0004) | 构建三个 RPM 并检查:每个包的文件列表、依赖(`pinyin`、`voice` 各依赖同版本 `common`,彼此不依赖)、只装语音/加装拼音/卸掉拼音/只装拼音每一步用装好的文件跑测试程序、`rpm -V`、卸载无残留 |
+| `package` | 已实现(决策 0004) | 构建三个 RPM 并检查(DEB 见 `frontends/common/tests/package-deb.sh`):每个包的文件列表、依赖(`pinyin`、`voice` 各依赖同版本 `common`,彼此不依赖)、只装语音/加装拼音/卸掉拼音/只装拼音每一步用装好的文件跑测试程序、`rpm -V`、卸载无残留 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
 
 **安装组件**:`cmake --install <构建目录> --component common|pinyin|voice`。`common` 装 `libpinshuo_core.so`(两个插件必须共用这一份:protobuf 描述符池和会话表在进程里只能有一份),`pinyin` 装拼音插件和输入法条目,`voice` 装语音插件。要用哪个就装 `common` 加哪个。已在容器里核对三个组件各自装出的文件。
 
 **发行包**(RPM):`pinshuo-fcitx5-common`、`pinshuo-fcitx5-pinyin`、`pinshuo-fcitx5-voice`。`pinyin` 和 `voice` 各依赖同版本的 `common`,彼此不依赖,所以可以只装语音、只装拼音或都装;`voice` 建议(Suggests)`pinshuo-ui`。
-构建:`cmake -S frontends/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。只做了 RPM,没有 DEB。
+构建:`cmake -S frontends/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack)`。包没有签名,发行前要签。DEB:`cpack -G DEB`,配置时要给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`;检查见 `frontends/common/tests/package-deb.sh fcitx5`(Debian 13 容器)。
 
 **界面辅助进程**:语音插件在辅助进程能覆盖显示时把语音面板画在它里面,否则画在预编辑里;环境变量见 `../common/README.md`。
 

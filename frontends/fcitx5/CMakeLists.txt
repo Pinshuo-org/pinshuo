@@ -62,7 +62,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DES
 
 include(../common/cmake/PinshuoPackaging.cmake)
 # The addon and conf directories belong to the fcitx5 packages; ours only put files into them.
-pinshuo_rpm_packaging(FRONTEND fcitx5 FRAMEWORK fcitx5
+pinshuo_packaging(FRONTEND fcitx5 FRAMEWORK fcitx5 CORE_LIBSUBDIR fcitx5
     EXCLUDE_DIRS "${CMAKE_INSTALL_FULL_LIBDIR}/fcitx5" "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5"
                  "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5/addon" "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5/inputmethod")
 

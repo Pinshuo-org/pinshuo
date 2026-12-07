@@ -41,8 +41,8 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" DESTINATION "${C
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT voice)
 
 include(../common/cmake/PinshuoPackaging.cmake)
-# The component directory belongs to the ibus packages; lib64/pinshuo is ours and is owned by the common package.
-pinshuo_rpm_packaging(FRONTEND ibus FRAMEWORK IBus
+# The component directory belongs to the ibus packages; the pinshuo directory under the library directory is ours and is owned by the common package.
+pinshuo_packaging(FRONTEND ibus FRAMEWORK IBus CORE_LIBSUBDIR pinshuo
     EXCLUDE_DIRS "${CMAKE_INSTALL_FULL_DATADIR}/ibus" "${CMAKE_INSTALL_FULL_DATADIR}/ibus/component")
 
 if(PINSHUO_BUILD_TESTS)

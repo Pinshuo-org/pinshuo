@@ -1,0 +1,30 @@
+# 构建和测试镜像:Debian 13 上的 DEB 打包检查(fcitx5 和 IBus 两个前端共用)。
+# 要在 Debian 系环境里才能用 dpkg-shlibdeps 算出共享库依赖,所以 DEB 单独用这个镜像,与 Fedora 的 RPM 镜像分开。
+# 构建:frontends/common/tests/package-deb.sh <fcitx5|ibus>(脚本会调用 podman build -t pinshuo-deb-test)。
+FROM docker.io/library/debian:stable-slim
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        g++ \
+        cmake \
+        ninja-build \
+        pkgconf \
+        dpkg-dev \
+        file \
+        ca-certificates \
+        libgrpc++-dev \
+        libprotobuf-dev \
+        protobuf-compiler \
+        protobuf-compiler-grpc \
+        fcitx5 \
+        libfcitx5core-dev \
+        libfcitx5utils-dev \
+        fcitx5-modules-dev \
+        ibus \
+        libibus-1.0-dev \
+        libglib2.0-dev \
+        dbus \
+        dbus-daemon \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
