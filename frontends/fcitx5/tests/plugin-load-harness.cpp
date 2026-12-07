@@ -8,7 +8,7 @@
 //   tcp       同上,地址是 127.0.0.1:<端口>
 //   missing   PINSHUO_GATEWAY_ADDR 未设置:插件必须拒绝加载,错误必须写入日志,假 Gateway 不得收到任何请求
 //   invalid   PINSHUO_GATEWAY_ADDR=localhost:50051(不是可接受的写法):同 missing
-// 构建目录里要有 pinshuo.conf(CMake 生成,库路径为绝对路径)。退出码 0 表示该模式全部断言通过,1 表示有断言失败。
+// 构建目录里要有 pinshuo.conf(CMake 生成,库路径为绝对路径)和 inputmethod/pinshuo.conf。退出码 0 表示该模式全部断言通过,1 表示有断言失败。
 #include <fcitx/addonmanager.h>
 #include <fcitx/instance.h>
 
@@ -26,6 +26,7 @@
 
 #include "fake-gateway.h"
 #include "gateway-address.h"
+#include "watchdog.h"
 
 namespace {
 
@@ -122,10 +123,14 @@ int runLoad(const std::string &mode, const std::string &buildDir) {
     const auto config = scratch / "config";
     const auto cache = scratch / "cache";
     const auto runtime = scratch / "run";
-    for (const auto &dir : {home, data / "fcitx5" / "addon", config, cache, runtime}) std::filesystem::create_directories(dir);
+    for (const auto &dir : {home, data / "fcitx5" / "addon", data / "fcitx5" / "inputmethod", config, cache, runtime}) {
+        std::filesystem::create_directories(dir);
+    }
     std::filesystem::permissions(runtime, std::filesystem::perms::owner_all);
     // 只让 fcitx5 看到本次测试的插件配置,不读用户自己的 fcitx5 设置。
     std::filesystem::copy_file(std::filesystem::path(buildDir) / "pinshuo.conf", data / "fcitx5" / "addon" / "pinshuo.conf");
+    // 输入法条目(inputmethod/pinshuo.conf):fcitx5 据此把插件列为输入法。没有它,插件只是个普通附加组件。
+    std::filesystem::copy_file(std::filesystem::path(buildDir) / "inputmethod" / "pinshuo.conf", data / "fcitx5" / "inputmethod" / "pinshuo.conf");
     setenv("HOME", home.c_str(), 1);
     setenv("XDG_CONFIG_HOME", config.c_str(), 1);
     setenv("XDG_DATA_HOME", data.c_str(), 1);
@@ -161,7 +166,9 @@ int runLoad(const std::string &mode, const std::string &buildDir) {
             addonLoaded = instance.addonManager().addon("pinshuo", false) != nullptr;
             instance.exit();
         });
+        pinshuo::test::armWatchdog(60); // 事件循环有上限,卡住时报 FAIL 并退出
         instance.exec();
+        pinshuo::test::disarmWatchdog();
     }
     const std::string log = readFile(logPath);
     const int requests = gateway->capabilityRequests();

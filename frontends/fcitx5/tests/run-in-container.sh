@@ -8,7 +8,7 @@
 #
 # 用法:frontends/fcitx5/tests/run-in-container.sh <目标>
 #   load     插件在进程内 fcitx5 中加载,读取 PINSHUO_GATEWAY_ADDR,并向假 Gateway 发起一次能力查询
-#   pinyin   拼音输入(F1 提供,本项未实现,退出码 3)
+#   pinyin   拼音输入:每个场景一个进程(进程内 fcitx5 + 假输入框 + 假 Gateway),任一场景失败则退出 1
 #   voice    语音输入(F2 提供,本项未实现,退出码 3)
 set -euo pipefail
 
@@ -16,16 +16,20 @@ FRONTEND=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$FRONTEND/../.." && pwd)
 IMAGE=pinshuo-fcitx5-test
 
+# pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
+PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
+
 usage() {
     cat <<'USAGE'
 用法: frontends/fcitx5/tests/run-in-container.sh <目标>
 
 目标:
   load     插件加载、地址解析和一次能力查询(见 tests/plugin-load-harness.cpp)
-  pinyin   拼音输入:未实现,由 F1 添加
+  pinyin   拼音输入的 26 个场景(见 tests/pinyin-harness.cpp);每个场景限时 120 秒
   voice    语音输入:未实现,由 F2 添加
 
-退出码:测试进程的退出码原样返回;未实现的目标返回 3;用法错误返回 2。
+退出码:load、pinyin 通过返回 0,有失败返回 1(pinyin 会跑完全部场景再返回);
+未实现的目标返回 3;用法错误返回 2。
 USAGE
 }
 
@@ -41,28 +45,57 @@ run_in_container() {
         -v "$ROOT:/src:ro" -w /src "$IMAGE" bash -c "$1" </dev/null
 }
 
-run_load() {
-    build_image
-    # 每个模式单独一个进程(每个进程一个 fcitx5 实例)。遇到第一个失败就停止,并把它的退出码原样返回。
-    run_in_container '
+configure_and_build() {
+    # 构建在容器内的 /work/build 进行,不碰宿主的 build/ 或 target/。
+    cat <<'BUILD'
 set -euo pipefail
 cmake -S /src/frontends/fcitx5 -B /work/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build /work/build --parallel
 cd /work/build
+BUILD
+}
+
+run_load() {
+    build_image
+    # 每个模式单独一个进程(每个进程一个 fcitx5 实例)。遇到第一个失败就停止,并把它的退出码原样返回。
+    run_in_container "$(configure_and_build)
 for mode in parse unix tcp missing invalid; do
-    echo "== plugin-load-harness $mode"
-    timeout 120 ./plugin-load-harness "$mode" /work/build
+    echo \"== plugin-load-harness \$mode\"
+    timeout 120 ./plugin-load-harness \"\$mode\" /work/build
 done
-echo "load: all modes passed"
-'
+echo 'load: all modes passed'
+"
+}
+
+run_pinyin() {
+    build_image
+    # 每个场景单独一个进程。失败不立刻停止:跑完全部场景,汇总失败,最后返回 1。
+    run_in_container "$(configure_and_build)
+failed=0
+for scenario in $PINYIN_SCENARIOS; do
+    echo \"== pinyin-harness \$scenario\"
+    if ! timeout 120 ./pinyin-harness \"\$scenario\" /work/build; then
+        echo \"pinyin: scenario \$scenario FAILED\" >&2
+        failed=\$((failed + 1))
+    fi
+done
+if [ \"\$failed\" -gt 0 ]; then
+    echo \"pinyin: \$failed scenario(s) failed\" >&2
+    exit 1
+fi
+echo 'pinyin: all scenarios passed'
+"
 }
 
 case ${1:-} in
 load)
     run_load
     ;;
-pinyin|voice)
-    echo "fcitx5 target '$1' is not implemented yet: F1 (pinyin) and F2 (voice) add it to this script" >&2
+pinyin)
+    run_pinyin
+    ;;
+voice)
+    echo "fcitx5 target '$1' is not implemented yet: F2 (voice) adds it to this script" >&2
     exit 3
     ;;
 -h|--help)

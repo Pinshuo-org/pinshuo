@@ -1,13 +1,22 @@
 #include "fake-gateway.h"
 
+#include <algorithm>
+#include <thread>
+
 #include <grpcpp/server_builder.h>
 #include <grpcpp/security/server_credentials.h>
 
 namespace pinshuo {
 namespace test {
+namespace {
+
+// 关闭服务器时等待在途调用的上限。测试的延迟最多 2 秒,所以 3 秒足够,又不会挂死。
+constexpr std::chrono::seconds kShutdownGrace{3};
+
+} // namespace
 
 FakeGateway::~FakeGateway() {
-    if (server_) server_->Shutdown();
+    if (server_) server_->Shutdown(std::chrono::system_clock::now() + kShutdownGrace);
 }
 
 std::unique_ptr<FakeGateway> FakeGateway::StartUnix(const std::string &socketPath) {
@@ -33,6 +42,39 @@ std::unique_ptr<FakeGateway> FakeGateway::StartLoopback() {
     return gateway;
 }
 
+std::vector<Call> FakeGateway::calls() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return calls_;
+}
+
+int FakeGateway::count(const std::string &method) {
+    std::lock_guard<std::mutex> lock(mu_);
+    int n = 0;
+    for (const Call &call : calls_) n += call.method == method ? 1 : 0;
+    return n;
+}
+
+void FakeGateway::record(Call call) {
+    std::lock_guard<std::mutex> lock(mu_);
+    call.seq = calls_.size() + 1;
+    calls_.push_back(std::move(call));
+}
+
+template <typename Resp>
+grpc::Status FakeGateway::answer(const std::string &method, Script<Resp> &script, Resp *response) {
+    Scripted<Resp> item;
+    if (!script.pop(&item)) {
+        return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "no scripted answer for " + method);
+    }
+    // 延迟有上限:假服务端不能让测试等待无限久(见 fake-gateway.h)。
+    constexpr std::chrono::milliseconds kMaxDelay{2000};
+    const std::chrono::milliseconds delay = std::min(item.delay, kMaxDelay);
+    if (delay.count() > 0) std::this_thread::sleep_for(delay);
+    if (!item.status.ok()) return item.status;
+    *response = std::move(item.response);
+    return grpc::Status::OK;
+}
+
 grpc::Status FakeGateway::GetCapabilities(grpc::ServerContext *, const client::v1::GetCapabilitiesRequest *,
                                           client::v1::GetCapabilitiesResponse *response) {
     capabilityRequests_++;
@@ -51,6 +93,47 @@ grpc::Status FakeGateway::GetCapabilities(grpc::ServerContext *, const client::v
     speech->set_detail("fake gateway");
     speech->set_usable(true);
     return grpc::Status::OK;
+}
+
+grpc::Status FakeGateway::OpenSession(grpc::ServerContext *, const client::v1::OpenSessionRequest *,
+                                      client::v1::OpenSessionResponse *response) {
+    record(Call{"OpenSession"});
+    return answer("OpenSession", openSession, response);
+}
+
+grpc::Status FakeGateway::CloseSession(grpc::ServerContext *, const client::v1::CloseSessionRequest *request,
+                                       client::v1::CloseSessionResponse *response) {
+    record(Call{"CloseSession", request->session_id()});
+    return answer("CloseSession", closeSession, response);
+}
+
+grpc::Status FakeGateway::PinyinKey(grpc::ServerContext *, const client::v1::PinyinKeyRequest *request,
+                                    client::v1::PinyinKeyResponse *response) {
+    record(Call{"PinyinKey", request->session_id(), request->key().virtual_key()});
+    return answer("PinyinKey", pinyinKey, response);
+}
+
+grpc::Status FakeGateway::PinyinPage(grpc::ServerContext *, const client::v1::PinyinPageRequest *request,
+                                     client::v1::PinyinPageResponse *response) {
+    Call call{"PinyinPage", request->session_id()};
+    call.previous = request->direction() == client::v1::PAGE_DIRECTION_PREVIOUS;
+    record(call);
+    return answer("PinyinPage", pinyinPage, response);
+}
+
+grpc::Status FakeGateway::PinyinSelect(grpc::ServerContext *, const client::v1::PinyinSelectRequest *request,
+                                       client::v1::PinyinSelectResponse *response) {
+    Call call{"PinyinSelect", request->session_id()};
+    call.indexInPage = request->index_in_page();
+    call.snapshot = request->snapshot();
+    record(call);
+    return answer("PinyinSelect", pinyinSelect, response);
+}
+
+grpc::Status FakeGateway::PinyinReset(grpc::ServerContext *, const client::v1::PinyinResetRequest *request,
+                                      client::v1::PinyinResetResponse *response) {
+    record(Call{"PinyinReset", request->session_id()});
+    return answer("PinyinReset", pinyinReset, response);
 }
 
 } // namespace test
