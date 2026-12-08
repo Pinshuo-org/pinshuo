@@ -1,0 +1,102 @@
+# 万象后端(backends/wanxiang)
+
+拼说的万象拼音后端。用 `librime` 驱动万象拼音方案(`rime_wanxiang`),只声明拼音能力(`CAPABILITY_PINYIN`),不声明独占(`engine_exclusive=false`):多个会话可以同时组合。语音与 `SetVocabulary` RPC 一律返回 `UNIMPLEMENTED`。
+
+- 对外:按 `protocol/engine/engine.proto` 提供 gRPC 服务 `pinshuo.engine.v1.EngineService`。
+- 对内:通过 `csrc/pw_rime.c` 薄垫片调用 `librime` C API(`rime_get_api()`);协议层(`src/engine.rs`)把部分选词转换成"当场上屏 + 清空重放剩余拼音",并将预编辑里的音节空格换成撇号(`'`),与 Gateway 多拼音重放约定一致(决策 0010)。
+
+## 自动测试覆盖什么,没有覆盖什么
+
+**已覆盖**(宿主机与 Fedora 45 工具链容器):
+
+- 宿主机无 `librime-devel` 时的编译与降级:`build.rs` 找不到 `rime_api.h` 时跳过 C 垫片并以占位构建,启动后健康状态报告 `DependencyMissing`。
+- 协议层单元测试(`src/engine.rs`、`src/keymap.rs`)与 gRPC 契约测试(`tests/contract.rs`,使用确定性替身 `MockIme`):能力声明、健康状态转换、按键映射、全表候选、快照递增与失效、部分选词当场上屏、回车上屏原始拼音、Esc/退格取消、多会话独立、空闲会话淘汰(上限 32)、业务错误码、语音/词表 `UNIMPLEMENTED`。
+- 真实 `librime` 集成测试(`tests/real_rime.rs`、`tests/real_rime_cap.rs`,在 Fedora 45 容器里使用最小方案 `tests/data/mini.schema.yaml`):部署、打字、全表与 `max_candidates` 上限、部分选词拆出上屏与剩余拼音重放、退格、回车、Esc、会话独立与重置。
+- 容器构建与编排入口:`Containerfile` 构建 `pinshuo-backend-wanxiang:local`,`deploy/pinshuo.sh` 的启动与缺失数据跳过检查。
+
+**没有覆盖**(依赖用户自备的真实万象数据):
+
+- 真实万象方案的 Lua 插件、`wanxiang-lts-zh-hans.gram` 语法模型与个人 `.custom.yaml` 补丁在容器内的首次部署耗时、选词排序与延迟,需要用真实万象数据运行手工冒烟脚本 `tests/smoke-real-wanxiang.sh`。
+- 与 Gateway、`backends/doubao` 在真实容器编排下组成 `pinyin_engines` 的端到端多引擎聚合输入。
+
+## 构建与测试
+
+在仓库根 `repos/pinshuo` 运行:
+
+```bash
+# 宿主机(不需要 librime-devel,跑单元测试与 MockIme gRPC 契约测试)
+cargo test -p pinshuo-backend-wanxiang --locked
+
+# Fedora 45 工具链容器(含真实 librime 集成测试)
+backends/wanxiang/tests/run-in-container.sh test
+backends/wanxiang/tests/run-in-container.sh build
+
+# 直接构建运行时镜像(或通过编排脚本:bash deploy/pinshuo.sh build wanxiang)
+podman build -f backends/wanxiang/Containerfile -t pinshuo-backend-wanxiang:local .
+podman run --rm pinshuo-backend-wanxiang:local --help
+```
+
+- 基础镜像使用 `registry.fedoraproject.org/fedora:45`(内置 `librime`、`librime-lua`、`librime-octagram`)。可用 `--build-arg BASE_IMAGE=...` 覆盖。
+- 镜像以非 root 用户 `pinshuo`(uid 1000)运行,只包含二进制和 `librime` 运行时库,不包含万象方案数据或词库。
+
+## 准备万象数据
+
+万象方案数据、语法模型和用户词库在运行时以**可写**方式挂载到容器的 `/var/lib/pinshuo/wanxiang`。**请准备一份专用拷贝,不要直接指向正在使用的桌面 `~/.local/share/fcitx5/rime`**,以免两者同时读写 `*.userdb` 或 `build/` 造成锁冲突或词库互相污染。
+
+数据目录(默认 `~/.local/share/pinshuo/wanxiang`,可用环境变量 `PINSHUO_WANXIANG_DIR` 覆盖)里需要有:
+
+- `wanxiang.schema.yaml` 及方案依赖的字典/配置文件
+- `lua/` 目录(万象 Lua 插件)
+- `wanxiang-lts-zh-hans.gram`(octagram 语法模型,如有使用)
+- 你自己的 `*.custom.yaml` 补丁(如有)
+
+建议从现有可用的万象目录复制一份并清理旧部署与用户词库(首次启动容器时会自动重新部署):
+
+```bash
+mkdir -p ~/.local/share/pinshuo/wanxiang
+cp -a ~/.local/share/fcitx5/rime/* ~/.local/share/pinshuo/wanxiang/
+rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/build
+```
+
+## 运行与参数
+
+容器默认入口为 `pinshuo-backend-wanxiang`,主要命令行参数如下:
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--listen` | `unix:/run/pinshuo/wanxiang.sock` | `unix:/绝对路径` 或 `tcp:127.0.0.1:端口`(只允许回环地址) |
+| `--engine-id` | `wanxiang` | 写在能力声明里的引擎标识 |
+| `--user-data-dir` | `/var/lib/pinshuo/wanxiang` | 读写的用户数据目录:方案文件、部署产物 `build/` 与用户词库都在这里 |
+| `--shared-data-dir` | 同 `--user-data-dir` | 可选只读共享数据目录 |
+| `--schema` | `wanxiang` | 要加载的 Rime 方案标识 |
+| `--max-candidates` | `100` | 每次按键最多返回的候选数(`1..=1000`) |
+| `--rime-log-level` | `2` | librime 日志级别(`0` 信息、`1` 警告、`2` 错误、`3` 致命),只输出到 stderr,不写磁盘日志文件 |
+| `--full-check` | 假 | 部署时强制完整检查并重编全部方案 |
+
+退出码:`0` 正常结束;`1` 启动或运行失败;`2` 参数或取值无效(未启动)。
+
+## 接入 Gateway 与编排
+
+1. 构建镜像并准备上文的 `PINSHUO_WANXIANG_DIR`:
+   ```bash
+   bash deploy/pinshuo.sh build wanxiang
+   ```
+2. 在 `deploy/gateway.toml` 中同时启用两处(只登记后端而不写 `pinyin_engines` 会与豆包的拼音能力冲突):
+   - 在 `[gateway]` 下设置 `pinyin_engines = ["doubao", "wanxiang"]`(若只用万象则写 `["wanxiang"]`)。
+   - 取消文件末尾 `[[backend]] id = "wanxiang"` 一节的注释。
+3. 启动编排(`deploy/pinshuo.sh up` 检测到 `$PINSHUO_WANXIANG_DIR/wanxiang.schema.yaml` 存在时会自动拉起 `pinshuo-wanxiang`;使用 `deploy/compose.yaml` 时加上 `--profile wanxiang`)。
+
+## 手工冒烟脚本
+
+用真实万象数据在独立临时容器里跑完整 gRPC 打字冒烟测试(默认忽略,不进自动门禁):
+
+```bash
+backends/wanxiang/tests/smoke-real-wanxiang.sh /path/to/wanxiang-data-copy
+```
+
+脚本会构建运行时与工具链镜像,挂载 `<万象数据目录>` 启动临时容器,等待方案部署就绪后执行 `cargo test -p pinshuo-backend-wanxiang --locked --test smoke_live -- --ignored --nocapture`,验证中文打字、整句上屏、部分选词当场上屏、预编辑格式、回车上屏原始拼音和单次按键延迟(< 500 ms)。
+
+## 隐私
+
+- 后端代码与 C 垫片不将拼音、预编辑、候选或上屏文字写入日志,只打印启动状态、数量与文件路径。
+- librime 最小日志级别默认为 `2`(仅错误),且日志目录传空串,不向用户目录落日志文件。

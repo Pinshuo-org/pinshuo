@@ -20,10 +20,10 @@
   - `protocol/engine/`:Gateway 与拼音、语音后端。这份契约决定后端能不能替换。
   - `protocol/ui/`:输入法前端与界面辅助进程(候选卡片、语音面板)。决策 0005、0006。
   - `protocol/ingest/`:预留。Gateway 向外发数据的契约,这一期只留说明。
-- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板和拼音候选卡片优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`、`card-view.*`),辅助进程不可用或不能覆盖时画在预编辑和系统候选窗里;候选卡片还要求能定位:X11 上前端有全局光标坐标;KDE Wayland 上由辅助进程装的 KWin 脚本报告系统候选窗的位置(Hello 的 `locates_system_popup`),卡片摆在它那里,系统候选窗保持绘制但被脚本设为透明;其他 Wayland 合成器仍然不画卡片。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
+- `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(Windows:薄 TSF DLL 加代理进程,第一版只含拼音,决策 0015)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板和拼音候选卡片优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`、`card-view.*`),辅助进程不可用或不能覆盖时画在预编辑和系统候选窗里;候选卡片还要求能定位:X11 上前端有全局光标坐标;KDE Wayland 上由辅助进程装的 KWin 脚本报告系统候选窗的位置(Hello 的 `locates_system_popup`),卡片摆在它那里,系统候选窗保持绘制但被脚本设为透明;其他 Wayland 合成器仍然不画卡片。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
 - `frontends/ui/`:界面辅助进程(候选卡片、语音面板、悬浮工具栏、设置面板),Rust + cxx-qt + Qt Quick,不属根 Cargo 工作区(决策 0005、0006)。工具栏和设置面板移植自台阶输入法的 `taijie-toolbar`、`taijie-settings`,协议里是 `Toolbar`、`OpenSettings`(`protocol/ui/README.md`),对照见 `docs/ui-parity-taijie.md`。在容器里构建和测试,宿主只要 podman。
-- `gateway/`:Gateway 容器(Rust、tonic):后端登记、能力发现、健康检查、路由,前端 gRPC 服务,拼音与语音合并上屏,多引擎语音(`src/frontend/speech_multi.rs`、`speech_merge.rs`,决策 0007)。外发出口还没实现。
-- `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,Wine 豆包引擎)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `local`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
+- `gateway/`:Gateway 容器(Rust、tonic):后端登记、能力发现、健康检查、路由,前端 gRPC 服务,拼音与语音合并上屏,多引擎语音(`src/frontend/speech_multi.rs`、`speech_merge.rs`,决策 0007),多拼音后端的候选聚合(`src/frontend/pinyin_multi.rs`、`pinyin_merge.rs`,决策 0009;每页候选带来源、各路状态和优选缘由给前端画出来,决策 0014),词表与语音修正(`src/vocabulary.rs`,最终文字本地替换并向声明了 `supports_vocabulary` 的后端下发,决策 0008;日志不得出现词表和识别文字)。外发出口还没实现。
+- `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,Wine 豆包引擎)、`wanxiang/`(拼音,librime 加万象方案,不互斥,数据运行时挂载,决策 0010)、`sogou/`(拼音,Ubuntu 20.04 旧镜像里的 fcitx4 加搜狗 Linux 版,候选靠 LD_PRELOAD 绘制垫片读出,运行时镜像由用户用自己的安装包构建,决策 0012)、`xunfei/`(拼音加语音,同一个容器里一套官方 Linux 讯飞输入法:`xunfei_service.py` 仲裁、`container_bridge.py` 带起 fcitx4,拼音候选从 kimpanel 读出,`engine_exclusive` 为真;容器要联网;后端 id 就是语音原来的 `xunfei`,容器和 Containerfile 在 `asr/services/xunfei/`,决策 0013)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `sensevoice`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
 - `crates/pinshuo-proto/`:由 `protocol/` 生成的 Rust 代码。
 - `deploy/`:编排脚本 `pinshuo.sh`、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`)。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
@@ -45,9 +45,13 @@
 - fcitx5 前端:`frontends/fcitx5/tests/run-in-container.sh load|pinyin|voice|core|package|ui-interop`。`core` 是框架无关的语音核心(含界面辅助进程场景),`package` 构建 RPM 并按组件安装检查,`ui-interop` 与真的 `pinshuo-ui` 联调。
 - 本机安装和重启 fcitx5 插件(KDE Wayland):`frontends/fcitx5/scripts/pinshuo-fcitx5.sh install|restart|status|rollback`;界面辅助进程用 `install-ui|restart-ui|rollback-ui`。不要手动 `fcitx5 -d`、`fcitx5 -r`,也不要只装 RPM:本机生效的是 `~/.local/share/pinshuo/fcitx5/` 里的库和 `~/.local/share/pinshuo/ui/pinshuo-ui`;杀掉 fcitx5 还会让 KWin 丢掉 `fcitx5-wayland-launcher`,Wayland 应用里就打不出字。脚本把这些都处理了。
 - IBus 前端:`frontends/ibus/tests/run-in-container.sh [engine|package]`。
+- Windows 前端(只在 Windows 上构建,工具链是 Visual Studio 的 MSVC 加 vcpkg 的 gRPC):`frontends/tsf/scripts/build.ps1 [-DllOnly] -Vcpkg <路径>` 构建;`build\Release\pipe-harness.exe` 是不需要桌面的管道级测试;`scripts/register.ps1` 注册 DLL(管理员),`scripts/desktop-test.ps1` 在交互式桌面会话里端到端测试。细节见 `frontends/tsf/README.md`。
 - DEB 打包检查(Debian 13 容器,两个前端共用):`frontends/common/tests/package-deb.sh fcitx5|ibus`。
 - 界面辅助进程:`frontends/ui/tests/run-in-container.sh build|test|shots|overlay|package|package-deb`。`overlay` 在无头 sway、Xvfb、weston 里测覆盖层和光标跟随;`package`、`package-deb` 构建 RPM、DEB,并在干净容器里装上、启动。`frontends/ui/tests/real-desktop.sh` 在真实的 KDE Wayland 会话里验证(会在屏幕上弹出卡片,只在用户同意时跑)。`shots` 把渲染出的 PNG 留在 `frontends/ui/target-shots/`(已忽略)供肉眼检查。
 - Gateway:`cargo test -p pinshuo-gateway --test backends|client_pinyin|client_voice|client_multi_speech`。
 - 语音适配后端:`cargo test -p pinshuo-backend-asr`。
+- 万象拼音后端:宿主机跑 `cargo test -p pinshuo-backend-wanxiang --locked`(模拟输入法);容器内跑真 librime 集成测试 `backends/wanxiang/tests/run-in-container.sh test|build`;真实万象数据手工冒烟 `backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录>`。
+- 搜狗拼音后端:宿主机跑 `cargo test -p pinshuo-backend-sogou --locked`(假桥接);真实搜狗冒烟 `bash backends/sogou/tests/smoke-real-sogou.sh`(先按 `backends/sogou/README.md` 构建两个镜像)。
+- 讯飞后端(拼音加语音):宿主机跑 `cargo test -p pinshuo-backend-xunfei --locked`(假桥接和假服务 socket);真实讯飞冒烟 `bash backends/xunfei/tests/smoke-real-xunfei.sh`(先 `deploy/pinshuo.sh build asr-xunfei`,基础镜像是用户自己构建的讯飞运行时镜像,见 `backends/xunfei/README.md`)。
 - 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。
 - 其余组件目前没有统一的构建和测试命令。

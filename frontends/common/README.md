@@ -26,7 +26,7 @@ Gateway 配置了两个以上语音引擎时,前端收到 `SpeechLanes`(各通�
 - 选择卡:辅助进程画(`VoicePanel.choice`);没有辅助进程时预编辑里一行,高亮项用方括号,如 `[1 豆包:你好]  2 讯飞:你号  (1 处不同)`。选择卡打开时语音控制器接管键盘:数字 1 到 9(含小键盘)确认该项;Down、Right、Tab 下移,Up、Left、Shift+Tab 上移(本地立即变,同时发 `SpeechChoose` MOVE,Gateway 回推确认并停止倒计时);Enter 确认高亮项;Esc 走 `SpeechCancel`。修饰键放行,其余键吞掉。确认之后直到 `SpeechFinal` 到达之前,键都只吞掉。
 - 过期的选择(`choice_id` 比见过的小,或已确认、段已结束之后的回推)忽略;`SpeechChoose` 返回 `UNKNOWN_SESSION` 时选择和段都结束。
 - 辅助进程的鼠标点选只认画着选择卡的那个 Scene(`scene_seq`)。
-- 引擎偏好(`speech-engines.cpp`):每次按住语音键时读取,随 `SpeechPress` 发给 Gateway。来源是环境变量 `PINSHUO_SPEECH_ENGINES`(解析出 id 时优先),否则文件 `$XDG_CONFIG_HOME/pinshuo/speech-engines`(默认 `~/.config/pinshuo/speech-engines`);内容是引擎 id,用 `,`、`+` 或空白分隔,如 `doubao,local`。没有偏好时不带任何引擎,Gateway 用全部配置的引擎。设置改了,下一次按下生效。
+- 引擎偏好(`speech-engines.cpp`):每次按住语音键时读取,随 `SpeechPress` 发给 Gateway。来源是环境变量 `PINSHUO_SPEECH_ENGINES`(解析出 id 时优先),否则文件 `$XDG_CONFIG_HOME/pinshuo/speech-engines`(默认 `~/.config/pinshuo/speech-engines`);内容是引擎 id,用 `,`、`+` 或空白分隔,如 `doubao,sensevoice`。没有偏好时不带任何引擎,Gateway 用全部配置的引擎。设置改了,下一次按下生效。
 
 ## 界面辅助进程
 

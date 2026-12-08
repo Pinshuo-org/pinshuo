@@ -52,6 +52,11 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - `[gateway] speech_engines`(空,决策 0007):多引擎语音。列出要同时识别的语音后端 id,顺序即优先级;
   两个以上时按住说话会同时按下这些引擎,一致就合并上屏,不一致出选择卡;一个是只用它;不写按能力声明自动选。
   id 必须是已登记的后端且不重复;列出的后端不要求有拼音。
+- `[gateway] pinyin_engines`(空,决策 0009):多拼音后端。列出要同时使用的拼音后端 id,顺序即优先级;
+  两个以上时每次按键同时问这些后端,候选按名次融合(RRF),第一项由第一个后端锚定;一个是只用它;
+  不写按能力声明自动选。id 必须是已登记的后端且不重复。
+- `[gateway] pinyin_lane_wait_ms`(150):多拼音后端里次要后端的等待时间(毫秒),必须在 1 到上限之间。
+  超时的那一路退出本段组合,下一段组合开始前重置并重新加入;第一个后端不受它限制。
 - `[gateway] speech_choice_wait_ms`(不写):选择卡的倒计时。不写时 3 秒加 1.4·log2(不同字数),最多 10 秒;
   写 0 不倒计时;其余值为固定毫秒数。
 - `[gateway] speech_straggler_wait_ms`(4000):多引擎语音里,第一个引擎给出最终结果后,再等其余引擎的时间。
@@ -63,6 +68,14 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
   不写:`$XDG_DATA_HOME/pinshuo/speech-history.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭。
   文件缺失、行损坏、别的版本的行一律跳过;写失败只在日志里记一句,不影响语音。结果以 `EngineRecord` 放进每份
   `SpeechLanes` 和 `SpeechChoice`(每个配置的引擎一项;一次记录都没有时为空)。
+
+- `[gateway] vocabulary_dir`(不写,决策 0008):词表目录,里面 `voice-terms/*.txt`(每行 `正确写法 | 误识别写法`)和
+  `hotwords/*.txt`(每行 `词 拼音`)。不写:`$XDG_DATA_HOME/pinshuo/vocabulary`(没有就用 `$HOME/.local/share/pinshuo/vocabulary`),
+  它不存在而台阶输入法的 `…/taijie-ime/vocabulary` 存在时读台阶的;写 `"off"` 关闭。文件改了下一段语音就生效。
+  Gateway 用它做两件事:识别结果的本地替换(见 `voice_correction`),和把词表整表下发给声明了 `supports_vocabulary` 的后端
+  (`SetVocabulary`;连接上先发一次,之后内容变了再发,发失败 10 秒后再试)。日志只记数量,不记词表内容。
+- `[gateway] voice_correction`(true):识别结果出来后,按词表把误识别写法替换成正确写法,并让含术语的结果在选择卡上靠前。
+  只作用在最终文字上,草稿不动;只在本地,不向引擎提交;自动选用的规则不变。设为 `false` 只关这一项,词表仍会下发给后端。
 
 规则:必填项缺失、地址格式错、取值越界、后端 id 重复、没有后端、未知字段,都报明确错误。
 调节项缺省时使用上面的默认值。
@@ -152,6 +165,14 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
     此后要重新打开事件流才能再按下(没有事件流时按下返回 `INVALID_REQUEST`)。
   - **连接丢失**(后端断开、重启、换代):语音段丢失,推 `speech_error`(`CAPABILITY_UNAVAILABLE`)然后 ENDED。
     与拼音组合丢失同一套机制:事件流在能力快照变化时检查,不依赖前端的下一次调用。
+- **多拼音后端(`pinyin_engines` 两个以上)**:`frontend/pinyin_multi.rs` 和 `frontend/pinyin_merge.rs`,单后端路径不受影响。
+  - 字母、退格、Esc 并发发给组合里的每一路;空格、数字、翻页、上下键只在 Gateway 里处理,规则与单后端相同。
+  - 融合是加权 RRF 加首位锚定(规则写在 `pinyin_merge.rs` 的文件头和决策 0009);前端看到的快照号由 Gateway 分配。
+  - 选词在来源后端上执行,没有这个候选的后端重置并重放剩余拼音;某一路断开、超时或不一致时退出,其余继续,
+    一路也不剩才丢弃组合(`CAPABILITY_UNAVAILABLE`)。
+  - 各后端的预编辑写法可以不同(带撇号或不带):比对只看字母,`consumed_lens` 换算成字母数,重放只发字母;
+    展示给前端的预编辑是锚定后端自己的写法。
+  - 事件流不检查多拼音后端的连接,组合丢失在下一次调用时发现。
 - **多引擎语音(`speech_engines` 两个以上)**:`frontend/speech_multi.rs`,单引擎路径不受影响。
   - 按住对每个引擎同时发 SpeechPress,失败的那一路标为 `FAILED`,其余照常(全部失败才返回错误);
     松开同时发 SpeechRelease;每路各有一个轮询任务,录音期间读草稿,松开后读最终结果。

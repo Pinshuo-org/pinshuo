@@ -71,7 +71,7 @@
 <rect x="1172" y="276" width="247.5543999999999" height="28" rx="14" fill="#ffffff" stroke="#9ca3af" stroke-width="1.8"/>
 <text x="1295.7772" y="295" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">语音适配后端 backends/asr × 5</text>
 <rect x="1165" y="322" width="150" height="54" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2"/>
-<text x="1240.0" y="344.0" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">asr-local</text>
+<text x="1240.0" y="344.0" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">asr-sensevoice</text>
 <text x="1240.0" y="366.5" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">SenseVoice · CPU</text>
 <path d="M1315 349 H1355" fill="none" stroke="#6b7280" stroke-width="1.8" marker-end="url(#h-gray)"/>
 <rect x="1355" y="322" width="170" height="54" rx="8" fill="#ffffff" stroke="#9ca3af" stroke-width="1.8"/>

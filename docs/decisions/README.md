@@ -13,3 +13,11 @@
 | [0005](0005-ui-qt-quick-helper-process.md) | 候选窗与语音面板的界面:Qt Quick 辅助进程 |
 | [0006](0006-ui-helper-rust-and-ui-protocol.md) | 界面辅助进程:用 Rust 实现,契约是 protocol/ui |
 | [0007](0007-multi-engine-speech.md) | 多引擎语音:同时识别,一致就合并,不一致让用户选 |
+| [0008](0008-vocabulary-and-voice-correction.md) | 词表:热词和语音修正与引擎无关,Gateway 本地替换,再下发给能用的后端 |
+| [0009](0009-multi-pinyin-provider-aggregation.md) | 多拼音后端:同时询问,按名次融合,首位锚定 |
+| [0010](0010-wanxiang-pinyin-provider.md) | 万象拼音后端:librime 驱动万象方案,容器运行 |
+| [0011](0011-system-tray-status.md) | 系统托盘显示 Gateway 和后端状态 |
+| [0012](0012-sogou-pinyin-provider.md) | 搜狗拼音后端:旧镜像里的 fcitx4 加搜狗 Linux 版,容器运行 |
+| [0013](0013-xunfei-pinyin-and-voice-one-container.md) | 讯飞后端:拼音和语音合在一个容器里,从 kimpanel 读候选 |
+| [0014](0014-multi-pinyin-visible-participation.md) | 多拼音后端的前端呈现:谁给出了候选、谁在参与、优选为什么是它 |
+| [0015](0015-windows-tsf-thin-dll-and-proxy.md) | Windows 前端:薄 TSF DLL 加代理进程 |

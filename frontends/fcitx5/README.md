@@ -113,7 +113,7 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 - 语音是独立插件,在输入法**之前**(`PreInputMethod`)拦截热键,所以拼说不是当前输入法、甚至没装拼音插件时语音照样可用;拼音插件也可以不装语音单独用。两个插件各自读 `PINSHUO_GATEWAY_ADDR`,缺失或无效时各自拒绝加载。
 - 与拼音的交互经共享会话:拼音有组合时语音键交还应用;语音进行中拼音键不处理(Esc 由语音插件取消);Gateway 经事件流通知拼音组合丢失时,拼音插件清掉自己的预编辑。拼音重画过面板后,语音之前画的短提示就不再有效。
 - 已知限制:语音草稿画在预编辑里,另一个输入法正在显示自己的预编辑时会被覆盖;别的输入法的组合状态语音插件看不到,在它们组合中按语音键,草稿和上屏会与它们的预编辑混在一起。
-- 默认热键为右 Alt(`Alt_R`)。可用环境变量 `PINSHUO_VOICE_KEY`(例如 `Shift_R`)或设置面板"快捷键"页写的配置文件 `~/.config/pinshuo/voice-key` 更换,环境变量非空时优先;未设置或键名无效时回退到 `Alt_R`。插件加载时读一次,改了以后切换一下输入法或重启 fcitx5 才生效(读取逻辑在 `frontends/common/src/voice-key.cpp`,与 IBus 共用)。
+- 默认热键为右 Alt(`Alt_R`)。可用环境变量 `PINSHUO_VOICE_KEY`(例如 `Shift_R`)或设置面板"快捷键"页写的配置文件 `~/.config/pinshuo/voice-key` 更换,环境变量非空时优先;未设置或键名无效时回退到 `Alt_R`。插件加载时读一次,之后每次按键最多隔一秒再看一眼,所以在设置面板里改了键,下一次按键就生效,不用重启(只有环境变量要重启 fcitx5 才变;读取逻辑在 `frontends/common/src/voice-key.cpp`,与 IBus 共用)。
 - 按下热键时(且当前不在拼音组合中):若尚未打开 `SessionEvents` 流则先建立流并等待初始就绪,随后调用 `SpeechPress`,预编辑显示`正在聆听...`。
 - 松开热键调用 `SpeechRelease`,通过 `SessionEvents` 接收识别阶段、实时草稿(`SpeechDraft`)、最终上屏(`SpeechFinal`)、无语音(`SpeechNoSpeech`)或语音错误(`SpeechError`)。识别期间按 `Esc` 可调用 `SpeechCancel` 取消。
 - 点按不闪(来自台阶输入法):按下后"正在聆听"延迟 150 ms 才画,这之前松开就是点按,界面上什么都不出现。真的有人说话(收到草稿)时不再等。

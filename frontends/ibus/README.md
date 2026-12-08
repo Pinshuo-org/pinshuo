@@ -32,7 +32,7 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 
 ## 行为
 
-- 热键:默认右 Alt,`PINSHUO_VOICE_KEY` 或配置文件 `~/.config/pinshuo/voice-key`(设置面板"快捷键"页写它)覆盖,环境变量优先(IBus 的键名,如 `Shift_R`),引擎启动时读一次;按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个 `VoiceController`)。
+- 热键:默认右 Alt,`PINSHUO_VOICE_KEY` 或配置文件 `~/.config/pinshuo/voice-key`(设置面板"快捷键"页写它)覆盖,环境变量优先(IBus 的键名,如 `Shift_R`),引擎启动时读一次,之后每次按键最多隔一秒再看一眼,所以设置面板里改了键不用重启(环境变量要重启引擎才变);按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个 `VoiceController`)。
 - 拼音:字母开始组合,空格和数字 1 到 5 选词,其余有虚拟键的键交给 Gateway;候选表只放 Gateway 给的一页。带 Shift、Ctrl、Alt、Super 的键交还应用。拼音组合中语音键交还应用。
 - 会话:一个引擎实例一个会话;失焦、停用时拼音先 `PinyinReset` 再放手,语音停掉事件流并放手,最后一个放手的 `CloseSession`。
 - 地址:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`,缺失或无效时引擎不启动。守护进程启动引擎时把自己的环境传给它,所以要在启动 `ibus-daemon` 的环境里设这个变量。
