@@ -125,7 +125,7 @@ fn gateway_config(
     request_timeout_ms: u64,
     health_interval_ms: u64,
 ) -> GatewayConfig {
-    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\n");
+    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\n");
     for (id, address) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
@@ -2152,8 +2152,8 @@ impl EngineService for PinyinStub {
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
-    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, Status> {
-        Err(Status::unimplemented("后端没有声明词表能力"))
+    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("后端没有声明词表能力"))
     }
 
     async fn get_capabilities(
@@ -2782,8 +2782,8 @@ impl EngineService for SharedStub {
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
-    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, Status> {
-        Err(Status::unimplemented("后端没有声明词表能力"))
+    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("后端没有声明词表能力"))
     }
 
     async fn get_capabilities(

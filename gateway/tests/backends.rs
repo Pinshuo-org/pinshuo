@@ -69,7 +69,7 @@ const FAST: Timing = Timing {
 // ---------------------------------------------------------------------------
 
 fn config_text(backends: &[(&str, String)], timing: Timing) -> String {
-    let mut text = String::from("[gateway]\nlisten = \"unix:/run/pinshuo-test/gateway.sock\"\n");
+    let mut text = String::from("[gateway]\nlisten = \"unix:/run/pinshuo-test/gateway.sock\"\nvocabulary_dir = \"off\"\n");
     for (id, address) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\

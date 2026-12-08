@@ -407,9 +407,11 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 }
             }
             Some(speech_poll_result::State::FinalResult(fin)) => {
+                // 词表替换只作用在最终文字上;草稿保持引擎原样,界面据此显示"已校正"。
+                let text = core.gateway.correct_speech(&fin.text).text;
                 if !send_event(
                     &st,
-                    session_event::Event::FinalResult(pb::SpeechFinal { text: fin.text }),
+                    session_event::Event::FinalResult(pb::SpeechFinal { text }),
                 ) {
                     end_segment(&core, &session, &mut st, gen, None).await;
                     return;

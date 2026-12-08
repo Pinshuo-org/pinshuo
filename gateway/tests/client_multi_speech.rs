@@ -94,10 +94,24 @@ async fn rig_history(
     straggler_ms: u64,
     history: &str,
 ) -> Rig {
+    // 词表同样默认关闭:不读运行测试的人的家目录里的词表。
+    rig_full(engines, choice_wait_ms, straggler_ms, history, "off", true).await
+}
+
+/// 同 [`rig_history`],另外指定词表目录(`vocabulary_dir`)和是否本地替换(`voice_correction`)。
+async fn rig_full(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    choice_wait_ms: u64,
+    straggler_ms: u64,
+    history: &str,
+    vocabulary: &str,
+    correction: bool,
+) -> Rig {
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
          speech_choice_wait_ms = {choice_wait_ms}\nspeech_straggler_wait_ms = {straggler_ms}\n\
-         speech_history = {history:?}\nspeech_engines = [{}]\n",
+         speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\n\
+         speech_engines = [{}]\n",
         engines
             .iter()
             .map(|(id, ..)| format!("\"{id}\""))
@@ -1134,4 +1148,151 @@ async fn damaged_lines_and_lines_older_than_ninety_days_are_ignored() {
     speak(&mut rig.client, &session).await;
     assert_eq!(events.lanes_record().await, rec(&[("a", 1, 1), ("b", 1, 0)]));
     rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 词表:本地替换和排序(决策 0008)
+// ---------------------------------------------------------------------------
+
+/// 建一个词表目录:`terms` 写进 `voice-terms/test.txt`,`hotwords` 写进 `hotwords/test.txt`。
+fn vocabulary_dir(tag: &str, terms: &str, hotwords: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "pinshuo-vocab-test-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(dir.join("voice-terms")).unwrap();
+    std::fs::create_dir_all(dir.join("hotwords")).unwrap();
+    std::fs::write(dir.join("voice-terms/test.txt"), terms).unwrap();
+    std::fs::write(dir.join("hotwords/test.txt"), hotwords).unwrap();
+    dir
+}
+
+async fn vocabulary_rig(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    dir: &std::path::Path,
+    correction: bool,
+) -> Rig {
+    rig_full(engines, 300, 4000, "off", dir.to_str().unwrap(), correction).await
+}
+
+#[tokio::test]
+async fn vocabulary_replacement_makes_differing_results_agree() {
+    let dir = vocabulary_dir("agree", "HagiCode | Hegic Code\n", "");
+    let mut rig = vocabulary_rig(
+        vec![
+            ("a", speech("我在用 Hegic Code 写代码"), FakeHealth::Ready),
+            ("b", speech("我在用 HagiCode 写代码"), FakeHealth::Ready),
+        ],
+        &dir,
+        true,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "我在用 HagiCode 写代码");
+    events.ended().await;
+    assert!(!events.saw_choice(), "替换之后相同,不应出现选择卡");
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn without_the_vocabulary_the_same_results_still_open_a_choice() {
+    // 对照:词表关闭时,同样的两路文字不同,要出选择卡。
+    let mut rig = rig(
+        vec![
+            ("a", speech("我在用 Hegic Code 写代码"), FakeHealth::Ready),
+            ("b", speech("我在用 HagiCode 写代码"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2);
+    assert_eq!(choice.items[0].text, "我在用 Hegic Code 写代码", "没有词表:保持引擎顺序");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn voice_correction_off_leaves_texts_alone() {
+    let dir = vocabulary_dir("off", "HagiCode | Hegic Code\n", "");
+    let mut rig = vocabulary_rig(
+        vec![
+            ("a", speech("我在用 Hegic Code 写代码"), FakeHealth::Ready),
+            ("b", speech("我在用 HagiCode 写代码"), FakeHealth::Ready),
+        ],
+        &dir,
+        false,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items[0].text, "我在用 Hegic Code 写代码");
+    assert_eq!(choice.items[1].text, "我在用 HagiCode 写代码");
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_result_holding_a_term_is_listed_first_but_not_auto_picked() {
+    let dir = vocabulary_dir("order", "HagiCode | Hegic Code\n", "");
+    let mut rig = vocabulary_rig(
+        vec![
+            ("a", speech("我用别的工具写代码"), FakeHealth::Ready),
+            ("b", speech("我用 HagiCode 写代码"), FakeHealth::Ready),
+        ],
+        &dir,
+        true,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2);
+    assert_eq!(choice.items[0].text, "我用 HagiCode 写代码", "含术语的靠前");
+    assert_eq!(choice.items[0].engine_ids, vec!["b"]);
+    assert_eq!(
+        choice.auto_index, 1,
+        "倒计时自动选用的规则不变:第一个配置的引擎(a)所在的项"
+    );
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_single_engine_final_is_corrected_but_its_drafts_are_not() {
+    let dir = vocabulary_dir("single", "HagiCode | Hegic Code\n", "");
+    let mut rig = vocabulary_rig(
+        vec![("only", speech("我在用 Hegic Code 写代码"), FakeHealth::Ready)],
+        &dir,
+        true,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "我在用 HagiCode 写代码");
+    events.ended().await;
+    for event in &events.seen {
+        if let session_event::Event::Draft(draft) = event {
+            assert!(
+                !draft.text.contains("HagiCode"),
+                "草稿保持引擎原样,界面据此显示已校正:{}",
+                draft.text.chars().count()
+            );
+        }
+    }
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
 }

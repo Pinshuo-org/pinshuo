@@ -66,6 +66,8 @@ pub(crate) struct Lane {
     pub link: Option<Link>,
     pub state: LaneState,
     pub text: String,
+    /// 词表分(最终文字里的术语数乘加分),只在最终结果之后有值。排序用,见 `speech_merge::group_scored`。
+    pub score: u32,
 }
 
 impl Lane {
@@ -75,6 +77,7 @@ impl Lane {
             link: None,
             state: LaneState::Failed,
             text: String::new(),
+            score: 0,
         }
     }
 
@@ -162,6 +165,7 @@ pub(crate) async fn press(
                     link: Some(link),
                     state: LaneState::Listening,
                     text: String::new(),
+                    score: 0,
                 });
             }
             LanePress::Failed {
@@ -449,7 +453,10 @@ async fn lane_task(
                     lane.text = fin.text
                 }
                 Some(speech_poll_result::State::FinalResult(fin)) => {
-                    lane.text = fin.text;
+                    // 最终文字按词表替换并算分;草稿(上面两个分支)保持引擎原样。
+                    let corrected = core.gateway.correct_speech(&fin.text);
+                    lane.text = corrected.text;
+                    lane.score = corrected.score;
                     lane.state = LaneState::Ready;
                     ready = true;
                 }
@@ -609,11 +616,11 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         }
         // 自动选用的优先级是本段的通道顺序(配置顺序里选出的那些)。
         let order: Vec<String> = multi.lanes.iter().map(|lane| lane.id.clone()).collect();
-        let results: Vec<(String, String)> = multi
+        let results: Vec<(String, String, u32)> = multi
             .lanes
             .iter()
             .filter(|lane| lane.state == LaneState::Ready && !lane.text.trim().is_empty())
-            .map(|lane| (lane.id.clone(), lane.text.clone()))
+            .map(|lane| (lane.id.clone(), lane.text.clone(), lane.score))
             .collect();
         // 有通道给出了结果但归一后没有文字(只有标点),也按没听到处理,不当作失败。
         let heard_nothing = multi
@@ -622,7 +629,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             .any(|lane| matches!(lane.state, LaneState::NoSpeech | LaneState::Ready));
         (order, results, heard_nothing)
     };
-    let items = speech_merge::group(&results);
+    let items = speech_merge::group_scored(&results);
     match items.len() {
         0 => {
             if any_no_speech {

@@ -134,7 +134,7 @@ fn gateway_config(
     speech_final_ms: u64,
 ) -> GatewayConfig {
     let mut text = format!(
-        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = {speech_final_ms}\n"
+        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nspeech_final_timeout_ms = {speech_final_ms}\n"
     );
     for (id, address) in backends {
         text.push_str(&format!(

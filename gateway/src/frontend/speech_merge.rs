@@ -3,7 +3,8 @@
 //! 规则(决策 0007,对应 taijie-ime 的多路语音):
 //! - 比较前先归一:去掉空白和标点,字母转小写,"他/她/它"算同一个字。归一后相同的结果算同一种,合并成一项,
 //!   上屏的是排在前面的那个引擎自己的写法。
-//! - 各项按"说出这种文字的引擎数"从多到少排序,同数保持引擎顺序,只调整顺序。
+//! - 各项按"说出这种文字的引擎数"从多到少排序;引擎数相同时,词表分高的在前(含术语的文字靠前,引擎自己说对
+//!   术语比被词表改对的分更高,决策 0008);分数也相同就保持引擎顺序。只调整顺序,不改变自动选用的规则。
 //! - 自动选用的是配置里最靠前、且有结果的那个引擎所在的项。
 //! - 差异按归一后的字符做最长公共子序列,不在公共子序列里的连续一段算一处。
 //! - 倒计时按差异字数在 3 到 10 秒之间浮动:1 个字 3 秒,每翻一倍加 1.4 秒,封顶 10 秒。
@@ -18,6 +19,8 @@ pub(crate) struct Item {
     pub engine_ids: Vec<String>,
     /// 排在最前的那个引擎自己的写法。
     pub text: String,
+    /// 这一项的词表分(成员里最高的),没有词表时为 0。
+    pub score: u32,
 }
 
 /// 参与比较的文字太长时不做逐字比较(O(n·m)),直接按"全不同"算。
@@ -47,28 +50,47 @@ pub(crate) fn normalize(text: &str) -> String {
 }
 
 /// 把各引擎的结果(引擎 id、文字,已按引擎顺序)分组合并,并排序。归一后为空(没有文字、只有标点)的结果不参与。
+#[cfg(test)]
 pub(crate) fn group(results: &[(String, String)]) -> Vec<Item> {
+    let scored: Vec<(String, String, u32)> = results
+        .iter()
+        .map(|(engine, text)| (engine.clone(), text.clone(), 0))
+        .collect();
+    group_scored(&scored)
+}
+
+/// 同 [`group`],每个结果带一个词表分(见 `vocabulary::Corrected::score`),用来在引擎数相同时排序。
+pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
     let mut keys: Vec<String> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
-    for (engine, text) in results {
+    for (engine, text, score) in results {
         // 只有标点或空白的结果(噪声常见)等于没听到,不参与。
         let key = normalize(text);
         if key.is_empty() {
             continue;
         }
         match keys.iter().position(|k| *k == key) {
-            Some(i) => items[i].engine_ids.push(engine.clone()),
+            Some(i) => {
+                items[i].engine_ids.push(engine.clone());
+                items[i].score = items[i].score.max(*score);
+            }
             None => {
                 keys.push(key);
                 items.push(Item {
                     engine_ids: vec![engine.clone()],
                     text: text.clone(),
+                    score: *score,
                 });
             }
         }
     }
-    // 稳定排序:同数时保持引擎顺序。
-    items.sort_by(|a, b| b.engine_ids.len().cmp(&a.engine_ids.len()));
+    // 稳定排序:引擎数多的在前;同数时词表分高的在前;再同就保持引擎顺序。
+    items.sort_by(|a, b| {
+        b.engine_ids
+            .len()
+            .cmp(&a.engine_ids.len())
+            .then(b.score.cmp(&a.score))
+    });
     items
 }
 
@@ -157,6 +179,28 @@ mod tests {
     #[test]
     fn chinese_and_arabic_digits_are_the_same() {
         assert_eq!(super::normalize("下午三点。"), super::normalize("下午3点"));
+    }
+
+    #[test]
+    fn equal_votes_are_ordered_by_vocabulary_score_then_engine_order() {
+        let results = vec![
+            ("a".to_string(), "甲".to_string(), 0),
+            ("b".to_string(), "乙".to_string(), 100),
+            ("c".to_string(), "丙".to_string(), 300),
+            ("d".to_string(), "丁".to_string(), 300),
+        ];
+        let items = super::group_scored(&results);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, vec!["丙", "丁", "乙", "甲"], "同分保持引擎顺序");
+        // 引擎数仍然优先:两个引擎说同一种,分再低也在前。
+        let results = vec![
+            ("a".to_string(), "甲".to_string(), 0),
+            ("b".to_string(), "甲".to_string(), 0),
+            ("c".to_string(), "乙".to_string(), 300),
+        ];
+        let items = super::group_scored(&results);
+        assert_eq!(items[0].text, "甲");
+        assert_eq!(items[0].engine_ids, vec!["a", "b"]);
     }
 
     #[test]
