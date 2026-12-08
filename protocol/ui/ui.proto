@@ -115,6 +115,9 @@ message VoicePanel {
   repeated VoiceLane lanes = 6;
   // 设置后画选择卡(取代通道视图):各通道结果不一致,等用户选择。
   VoiceChoice choice = 7;
+  // 选中率条(台阶的"选中率 近 90 天"):每个引擎一项,见 client.proto 的 EngineRecord。空则不画这一条。
+  // 通道视图和选择卡都带它;单引擎时为空。
+  repeated pinshuo.client.v1.EngineRecord record = 8;
 }
 
 message VoiceLane {
@@ -196,7 +199,7 @@ message Toolbar {
 
 // 请求打开设置面板(输入法状态区的"设置…")。面板已开则带到前面。页面不认识时打开第一页。
 message OpenSettings {
-  string page = 1;          // 页面 id:voice、toolbar、shortcuts、general;空表示上次的或第一页
+  string page = 1;          // 页面 id:voice、pinyin、toolbar、shortcuts、general;空表示上次的或第一页
 }
 
 // ---------------------------------------------------------------------------

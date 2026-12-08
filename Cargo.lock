@@ -624,6 +624,7 @@ dependencies = [
  "pinshuo-backend-fake",
  "pinshuo-proto",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

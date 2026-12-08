@@ -70,6 +70,11 @@ pub struct GatewaySection {
     /// 缺省 4000;设为 0 则一直等到所有引擎都有结果或总超时。
     #[serde(default = "default_speech_straggler_wait_ms")]
     pub speech_straggler_wait_ms: u64,
+    /// 多引擎选择记录(界面的"选中率"条)的文件。不写:`$XDG_DATA_HOME/pinshuo/speech-history.jsonl`
+    /// (没有就用 `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭,不读不写。
+    /// 文件里只有次数和类别,没有识别出的文字;只统计最近 90 天。
+    #[serde(default)]
+    pub speech_history: Option<String>,
 }
 
 impl GatewaySection {

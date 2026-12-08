@@ -56,7 +56,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     (
         "VoicePanel",
-        &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string")],
+        &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string"), ("record", 8, "repeated EngineRecord")],
     ),
     ("Notice", &[("status", 1, "CapabilityStatus")]),
     ("Rect", &[("x", 1, "float"), ("y", 2, "float"), ("width", 3, "float"), ("height", 4, "float")]),
@@ -323,6 +323,7 @@ async fn scene_roundtrip_over_loopback() {
         final_text: String::new(),
         lanes: Vec::new(),
         choice: None,
+        record: Vec::new(),
     };
     let scene = Scene { seq: 1, card: Some(card), voice: Some(voice), notice: None, exit: ExitStyle::Linger as i32 };
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Scene(scene)) }).await.unwrap();

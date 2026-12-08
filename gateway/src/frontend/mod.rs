@@ -18,6 +18,7 @@ mod pinyin;
 mod service;
 mod session;
 mod speech;
+mod speech_history;
 mod speech_merge;
 mod speech_multi;
 mod transport;

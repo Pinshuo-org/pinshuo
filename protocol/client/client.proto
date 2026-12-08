@@ -366,9 +366,18 @@ message SpeechLane {
   string text = 3;      // 草稿或最终文字,LISTENING/RECOGNIZING 时可能为空
 }
 
+// 近 90 天里,某个引擎的文字在选择卡上被人选中的情况(界面的"选中率"条)。
+// 只算人工选择:数字键、回车、点击;倒计时自动选用不算。只含次数,不含任何识别出的文字。
+message EngineRecord {
+  string engine_id = 1;
+  uint32 picks = 2; // 这个引擎有最终文字、并出现在被人回答过的选择卡上的次数(分母)。0 表示还没有记录,界面写"无记录",不写 0%
+  uint32 won = 3;   // 其中被选中的次数(它的文字与最终上屏的文字相同)
+}
+
 // 全部通道的全量快照,按配置里的引擎顺序排列。
 message SpeechLanes {
   repeated SpeechLane lanes = 1;
+  repeated EngineRecord record = 2; // 每个配置的引擎一项,按引擎顺序;没有历史记录时为空
 }
 
 // 选择卡的一项:一种文字,以及说出这种文字的所有引擎(合并)。
@@ -386,6 +395,7 @@ message SpeechChoice {
   uint32 countdown_ms = 5;
   uint32 countdown_total_ms = 6;
   uint32 differences = 7;              // 各项之间不同的处数(连续不同的一段算一处),供界面显示"N 处不同"
+  repeated EngineRecord record = 8;    // 同 SpeechLanes.record
 }
 
 enum ChooseAction {

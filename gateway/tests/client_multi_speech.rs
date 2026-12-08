@@ -83,10 +83,21 @@ async fn rig_with(
     choice_wait_ms: u64,
     straggler_ms: u64,
 ) -> Rig {
+    // 其余测试不碰选择记录:关掉,免得往运行测试的人的家目录里写。
+    rig_history(engines, choice_wait_ms, straggler_ms, "off").await
+}
+
+/// 同 [`rig_with`],另外指定选择记录文件(`speech_history`),"off" 为关闭。
+async fn rig_history(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    choice_wait_ms: u64,
+    straggler_ms: u64,
+    history: &str,
+) -> Rig {
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
          speech_choice_wait_ms = {choice_wait_ms}\nspeech_straggler_wait_ms = {straggler_ms}\n\
-         speech_engines = [{}]\n",
+         speech_history = {history:?}\nspeech_engines = [{}]\n",
         engines
             .iter()
             .map(|(id, ..)| format!("\"{id}\""))
@@ -300,6 +311,15 @@ impl Events {
     async fn choice(&mut self) -> pb::SpeechChoice {
         self.until("SpeechChoice", |event| match event {
             session_event::Event::SpeechChoice(choice) => Some(choice.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// 下一份 SpeechLanes 的 record(不管通道什么状态)。
+    async fn lanes_record(&mut self) -> Vec<(String, u32, u32)> {
+        self.until("SpeechLanes", |event| match event {
+            session_event::Event::SpeechLanes(lanes) => Some(record_of(&lanes.record)),
             _ => None,
         })
         .await
@@ -940,3 +960,178 @@ async fn automatic_pick_uses_the_first_selected_engine_in_configured_order() {
     rig.finish().await;
 }
 
+
+// ---------------------------------------------------------------------------
+// 选中率记录(界面的"选中率 近 90 天"条)
+// ---------------------------------------------------------------------------
+
+fn record_of(record: &[pb::EngineRecord]) -> Vec<(String, u32, u32)> {
+    record
+        .iter()
+        .map(|r| (r.engine_id.clone(), r.picks, r.won))
+        .collect()
+}
+
+fn rec(list: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
+    list.iter()
+        .map(|(id, picks, won)| (id.to_string(), *picks, *won))
+        .collect()
+}
+
+/// 等记录文件里有 `lines` 行(写文件在后台线程里,不挡语音流程)。
+async fn wait_for_lines(path: &std::path::Path, lines: usize) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if text.lines().count() >= lines {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "{WAIT:?} 内记录文件没有 {lines} 行:{text:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_human_confirm_is_counted_and_shown_on_the_next_lanes_and_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+
+    // 第一次:还没有历史,通道和选择卡都不带记录。人选了 b。
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.lanes_record().await, rec(&[]));
+    let choice = events.choice().await;
+    assert!(choice.record.is_empty());
+    choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect("确认应成功");
+    assert_eq!(events.final_text().await, "今天天汽很号");
+    events.ended().await;
+    let written = wait_for_lines(&path, 1).await;
+    assert!(
+        !written.contains("天气") && !written.contains("天汽"),
+        "记录里不能有识别出的文字:{written}"
+    );
+
+    // 第二次:每个配置的引擎一项,按配置顺序;b 被选中过一次,a 出现过一次没被选中。
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.lanes_record().await, rec(&[("a", 1, 0), ("b", 1, 1)]));
+    let choice = events.choice().await;
+    assert_eq!(record_of(&choice.record), rec(&[("a", 1, 0), ("b", 1, 1)]));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn the_countdown_auto_select_is_not_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("会议在三点开始"), FakeHealth::Ready),
+            ("b", speech("会议在山点开始"), FakeHealth::Ready),
+        ],
+        200,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let _ = events.choice().await;
+    assert_eq!(events.final_text().await, "会议在三点开始");
+    events.ended().await;
+    // 后台写入有足够的时间落盘:自动选用不该留下任何记录。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !path.exists() || std::fs::read_to_string(&path).unwrap().trim().is_empty(),
+        "自动选用不算人的选择"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_merged_item_counts_every_engine_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天气很好"), FakeHealth::Ready),
+            ("c", speech("今天天汽很号"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2, "a 和 b 合并成一项");
+    assert_eq!(choice.items[0].engine_ids, vec!["a".to_string(), "b".to_string()]);
+    choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect("确认应成功");
+    events.final_text().await;
+    events.ended().await;
+    wait_for_lines(&path, 1).await;
+
+    speak(&mut rig.client, &session).await;
+    assert_eq!(
+        events.lanes_record().await,
+        rec(&[("a", 1, 1), ("b", 1, 1), ("c", 1, 0)])
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn damaged_lines_and_lines_older_than_ninety_days_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let row = |t: u64, who: &str, agree: bool| {
+        format!(
+            "{{\"v\":1,\"t\":{t},\"card\":true,\"how\":\"pick\",\"end\":\"commit\",\"engines\":[{{\"who\":\"{who}\",\"card\":true,\"out\":\"final\",\"agree\":{agree}}}]}}"
+        )
+    };
+    let text = [
+        "this is not json but says pick".to_string(),
+        row(now - 91 * 86_400, "a", true), // 窗口之外
+        row(now - 3600, "a", true),
+        "{\"v\":1,\"t\":".to_string(), // 写到一半
+        row(now - 7200, "b", false),
+    ]
+    .join("\n");
+    std::fs::write(&path, text + "\n").unwrap();
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("乙"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.lanes_record().await, rec(&[("a", 1, 1), ("b", 1, 0)]));
+    rig.finish().await;
+}

@@ -55,6 +55,8 @@ pub(crate) struct Multi {
     last_lanes: Option<Vec<(String, i32, String)>>,
     /// 已经为落后的通道设了限时(第一个最终结果出现时设一次)。
     straggler_armed: bool,
+    /// 近 90 天每个配置的引擎被人选中的情况,按下时读一次,随本段的 SpeechLanes、SpeechChoice 推给界面。
+    record: Vec<pb::EngineRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +183,15 @@ pub(crate) async fn press(
         return Err(last_failure);
     };
 
+    // 选中率记录:读一小个文件,放到阻塞线程上读,失败就当没有。
+    let record = {
+        let core = core.clone();
+        let configured = engines(&core);
+        tokio::task::spawn_blocking(move || core.history.record(&configured))
+            .await
+            .unwrap_or_default()
+    };
+
     st.speech_gen += 1;
     let gen = st.speech_gen;
     let running: Vec<(usize, String, Link)> = lanes
@@ -198,6 +209,7 @@ pub(crate) async fn press(
             choice: None,
             last_lanes: None,
             straggler_armed: false,
+            record,
         }),
     });
     if !emit_phase(st, SpeechPhase::Listening) {
@@ -735,6 +747,15 @@ pub(crate) async fn choose(
         }
         ChooseAction::Confirm => {
             let text = choice.items[index].text.clone();
+            // 人确认了一项:记下这张卡上每个引擎有没有被选中(只记次数,不记文字)。写文件放到阻塞线程,不等它。
+            let answered: Vec<(String, bool)> = choice
+                .items
+                .iter()
+                .enumerate()
+                .flat_map(|(i, item)| item.engine_ids.iter().map(move |id| (id.clone(), i == index)))
+                .collect();
+            let history = core.history.clone();
+            std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&answered)));
             send_event(
                 &st,
                 session_event::Event::FinalResult(pb::SpeechFinal { text }),
@@ -776,9 +797,10 @@ fn emit_lanes(st: &mut SessionState) -> bool {
         })
         .collect();
     multi.last_lanes = Some(snapshot);
+    let record = multi.record.clone();
     send_event(
         st,
-        session_event::Event::SpeechLanes(pb::SpeechLanes { lanes }),
+        session_event::Event::SpeechLanes(pb::SpeechLanes { lanes, record }),
     )
 }
 
@@ -819,6 +841,12 @@ fn emit_choice(st: &SessionState) -> bool {
             0
         },
         differences: choice.differences,
+        record: st
+            .speech
+            .as_ref()
+            .and_then(|seg| seg.multi.as_ref())
+            .map(|multi| multi.record.clone())
+            .unwrap_or_default(),
     };
     send_event(st, session_event::Event::SpeechChoice(event))
 }

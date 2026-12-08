@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use super::error::Failure;
 use super::pinyin::{self, Composition};
 use super::speech::{self, Segment};
+use super::speech_history::SpeechHistory;
 
 /// 一个前端连接的编号。由传输层在接受连接时分配,从 1 开始。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,11 +37,15 @@ pub(crate) struct Core {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     orphans: Mutex<Vec<Orphan>>,
     next_connection: AtomicU64,
+    /// 多引擎选择卡的人工选择记录(选中率条)。
+    pub history: SpeechHistory,
 }
 
 impl Core {
     pub fn new(gateway: Arc<Gateway>) -> Arc<Self> {
+        let history = SpeechHistory::from_setting(gateway.config().gateway.speech_history.as_deref());
         Arc::new(Self {
+            history,
             gateway,
             sessions: Mutex::new(HashMap::new()),
             orphans: Mutex::new(Vec::new()),
