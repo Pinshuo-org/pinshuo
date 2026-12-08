@@ -12,7 +12,8 @@
 //! | `voice-sound-style`、`voice-sound-volume` | — | 音色名(默认 `woodblock`)、音量 `low`/`medium`/`high`(默认 `medium`);认不出的内容按默认 |
 //! | `toolbar` | — | `off` 关悬浮工具栏;没有文件或别的内容是开(见 `toolbar.rs`) |
 //! | `candidate-ui` | — | 拼音候选窗样式:`custom`(默认)用拼说自己的候选卡片,`system` 只用输入法框架自带的候选窗。认不出的内容按默认。前端每次发卡片前重读 |
-//! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,local`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
+//! | `candidate-theme`、`candidate-scheme` | — | 候选卡片的配色:主题 `system`(默认,配色跟系统)或五套之一(`dai`、`indigo`、`amber`、`rouge`、`moss`,每套有深浅两个版本);明暗 `auto`(默认,跟系统)、`light`、`dark`。认不出的内容按默认。卡片每次出现时重读(`theme.rs`) |
+//! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,sensevoice`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
 //!
 //! 语音面板每次出现时重读,改了下一次说话就生效。纯逻辑,不依赖 Qt。
 
@@ -55,7 +56,7 @@ fn read_text(base: Option<&Path>, name: &str) -> String {
 
 /// "按住说话"的键:环境变量。
 pub const VOICE_KEY_ENV: &str = "PINSHUO_VOICE_KEY";
-/// "按住说话"的键:配置文件,内容是 X11 键名。前端(`frontends/common/src/voice-key.cpp`)读同一个文件,加载时读一次。
+/// "按住说话"的键:配置文件,内容是 X11 键名。前端(`frontends/common/src/voice-key.cpp`)读同一个文件:启动时读一次,之后每次按键最多隔一秒再读,所以改了不用重启。
 pub const VOICE_KEY_FILE: &str = "voice-key";
 /// 前端没有设置时用的键。
 pub const DEFAULT_VOICE_KEY: &str = "Alt_R";
@@ -159,11 +160,14 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
 }
 
 /// 语音识别引擎的开关(设置面板的"识别引擎"组)认的六个 id,按这个固定顺序写进文件。
-pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "local", "azure", "qwen", "funasr"];
+pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
 /// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/common/src/candidate-ui.cpp`)。
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
+/// 候选卡片的主题(`system` 或 `theme::CARD_THEMES` 里的 id)和明暗(`auto`、`light`、`dark`)。辅助进程自己读(`theme.rs`),前端不管。
+pub const CARD_THEME_FILE: &str = "candidate-theme";
+pub const CARD_SCHEME_FILE: &str = "candidate-scheme";
 
 /// 逗号、加号或空白分隔的引擎 id,按出现的顺序,去掉重复和空项。id 只允许 ASCII 字母、数字、`_`、`-`,其余的项丢掉。
 /// 不认识的 id 也保留(用户在 Gateway 里配的后端),由调用方决定怎么用。
@@ -171,6 +175,8 @@ pub fn parse_speech_engines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for token in text.split(|c: char| c == ',' || c == '+' || c.is_whitespace()) {
         let valid = !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        // 旧名字 `local` 是现在的 `sensevoice`:已经写在用户文件或环境变量里的偏好照样认。
+        let token = if token == "local" { "sensevoice" } else { token };
         if valid && !out.iter().any(|t| t == token) {
             out.push(token.to_owned());
         }
@@ -341,16 +347,17 @@ mod tests {
 
     #[test]
     fn speech_engine_names_split_on_comma_plus_and_blanks_and_drop_junk() {
-        assert_eq!(parse_speech_engines("doubao+local, xunfei\tazure\n"), names(&["doubao", "local", "xunfei", "azure"]));
+        assert_eq!(parse_speech_engines("doubao+sensevoice, xunfei\tazure\n"), names(&["doubao", "sensevoice", "xunfei", "azure"]));
         assert_eq!(parse_speech_engines("doubao,doubao,, + ,"), names(&["doubao"]), "重复和空项去掉");
+        assert_eq!(parse_speech_engines("local,doubao,sensevoice"), names(&["sensevoice", "doubao"]), "旧名字 local 读作 sensevoice,和新名字去重");
         assert_eq!(parse_speech_engines("ok_1,my-backend,bad/path,../x,中文"), names(&["ok_1", "my-backend"]), "不合规的 id 丢掉");
         assert!(parse_speech_engines(" \n ,+ ").is_empty());
     }
 
     #[test]
     fn speech_engine_file_is_none_when_missing_or_empty() {
-        let d = dir_with(&[("speech-engines", "local,doubao\n")]);
-        assert_eq!(speech_engines_file(Some(d.path())), Some(names(&["local", "doubao"])), "文件里的顺序照读,写的时候才排");
+        let d = dir_with(&[("speech-engines", "sensevoice,doubao\n")]);
+        assert_eq!(speech_engines_file(Some(d.path())), Some(names(&["sensevoice", "doubao"])), "文件里的顺序照读,写的时候才排");
         let empty = dir_with(&[("speech-engines", " , \n")]);
         assert_eq!(speech_engines_file(Some(empty.path())), None);
         assert_eq!(speech_engines_file(Some(tempfile::tempdir().unwrap().path())), None);
@@ -359,8 +366,8 @@ mod tests {
 
     #[test]
     fn speech_engines_are_written_known_ids_first_in_fixed_order_then_unknown_ids_as_given() {
-        assert_eq!(format_speech_engines(&names(&["funasr", "ghost", "doubao", "local", "other"])), "doubao,local,funasr,ghost,other");
+        assert_eq!(format_speech_engines(&names(&["funasr", "ghost", "doubao", "sensevoice", "other"])), "doubao,sensevoice,funasr,ghost,other");
         assert_eq!(format_speech_engines(&names(&["ghost"])), "ghost");
-        assert_eq!(format_speech_engines(&names(&SPEECH_ENGINE_IDS)), "doubao,xunfei,local,azure,qwen,funasr");
+        assert_eq!(format_speech_engines(&names(&SPEECH_ENGINE_IDS)), "doubao,xunfei,sensevoice,azure,qwen,funasr");
     }
 }

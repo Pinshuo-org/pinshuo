@@ -18,6 +18,8 @@ std::vector<std::string> parseSpeechEngines(const std::string &text) {
     std::string current;
     auto flush = [&]() {
         if (current.empty()) return;
+        // 旧名字 "local" 是现在的 "sensevoice":已经写在用户文件或环境变量里的偏好照样认。
+        if (current == "local") current = "sensevoice";
         bool seen = false;
         for (const auto &id : ids) {
             if (id == current) {

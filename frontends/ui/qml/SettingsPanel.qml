@@ -32,6 +32,46 @@ Window {
 
     SettingsBridge { id: panel }
 
+    // A miniature candidate card in one theme variant: sw holds the real colours the card is drawn with (theme.rs), so what
+    // the sample shows is what the card will look like. The highlighted row has the accent badge, the second row the quiet one.
+    component MiniCard: Rectangle {
+        id: mc
+        property var sw: ({})
+        width: 62
+        height: 54
+        radius: 8
+        color: mc.sw.surface
+        border.width: 1
+        border.color: Qt.alpha(mc.sw.mute, 0.4)
+        Column {
+            x: 5
+            y: 5
+            spacing: 3
+            Rectangle {
+                width: mc.width - 10
+                height: 20
+                radius: 5
+                color: mc.sw.hl
+                Rectangle {
+                    x: 3
+                    y: 3
+                    width: 14
+                    height: 14
+                    radius: 4
+                    color: mc.sw.accent
+                    Text { anchors.centerIn: parent; text: "1"; color: mc.sw.onAccent; font.pixelSize: 10; font.weight: Font.Bold }
+                }
+                Text { x: 22; anchors.verticalCenter: parent.verticalCenter; text: "拼说"; color: mc.sw.hlText; font.pixelSize: 11 }
+            }
+            Item {
+                width: mc.width - 10
+                height: 20
+                Text { x: 6; anchors.verticalCenter: parent.verticalCenter; text: "2"; color: mc.sw.mute; font.pixelSize: 10 }
+                Text { x: 22; anchors.verticalCenter: parent.verticalCenter; text: "品说"; color: mc.sw.text; font.pixelSize: 11 }
+            }
+        }
+    }
+
     // The bridge hands over JSON text; this unpacks it so the rest reads backend.pages, backend.values, ... as in Taijie's panel.
     QtObject {
         id: backend
@@ -420,6 +460,7 @@ Window {
                                                 sourceComponent: rowBox.modelData.control === "choice" ? choiceRow
                                                                  : rowBox.modelData.control === "switch" ? switchRow
                                                                  : rowBox.modelData.control === "screens" ? screensRow
+                                                                 : rowBox.modelData.control === "themes" ? themeRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -705,6 +746,118 @@ Window {
                         text: "示意"
                         color: win.mute
                         font.pixelSize: 12
+                    }
+                }
+            }
+        }
+    }
+
+    // The candidate card's theme: one tile per theme, each showing its dark and light variant side by side (they come as a pair).
+    // "跟随系统" has one variant, the system's own colours. The selected tile has a full border and a filled name; arrow keys move.
+    Component {
+        id: themeRow
+        Item {
+            id: th
+            readonly property var entry: parent.entryData
+            readonly property var items: th.entry.swatches || []
+            readonly property int idx: {
+                for (var i = 0; i < th.items.length; i++)
+                    if (th.items[i].value === backend.values[th.entry.key]) return i;
+                return 0;
+            }
+            implicitHeight: body.implicitHeight + 32
+
+            Column {
+                id: body
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 14
+
+                Column {
+                    width: body.width
+                    spacing: 3
+                    Text { width: body.width; text: th.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: body.width; text: th.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                Item {
+                    id: grid
+                    width: body.width
+                    height: flow.height
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: th.entry.label
+                    function step(d) {
+                        var n = th.idx + d;
+                        if (n >= 0 && n < th.items.length) backend.setValue(th.entry.key, th.items[n].value);
+                    }
+                    Keys.onLeftPressed: grid.step(-1)
+                    Keys.onRightPressed: grid.step(1)
+
+                    Flow {
+                        id: flow
+                        width: grid.width
+                        spacing: 10
+                        Repeater {
+                            model: th.items
+                            delegate: Rectangle {
+                                id: tile
+                                required property var modelData
+                                required property int index
+                                readonly property bool chosen: th.idx === tile.index
+                                width: 146
+                                height: 100
+                                radius: 12
+                                color: tileHit.containsMouse && !tile.chosen ? win.hover : win.paper
+                                border.width: tile.chosen ? 2 : 1
+                                border.color: tile.chosen ? win.ink : win.line
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: tile.modelData.label + (tile.modelData.single ? ",深浅随系统" : ",深色和浅色成对")
+                                Accessible.checked: tile.chosen
+
+                                Row {
+                                    x: (tile.width - width) / 2
+                                    y: 10
+                                    spacing: 6
+                                    MiniCard { sw: tile.modelData.dark; width: tile.modelData.single ? 130 : 62; visible: true }
+                                    MiniCard { sw: tile.modelData.light; visible: !tile.modelData.single }
+                                }
+                                Rectangle {
+                                    x: (tile.width - width) / 2
+                                    y: 70
+                                    width: Math.max(nameText.implicitWidth + 20, 56)
+                                    height: 22
+                                    radius: 11
+                                    color: tile.chosen ? win.ink : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 140 } }
+                                    Text {
+                                        id: nameText
+                                        anchors.centerIn: parent
+                                        text: tile.modelData.label
+                                        color: tile.chosen ? win.paper : win.ink
+                                        font.pixelSize: 13
+                                        font.weight: tile.chosen ? Font.Medium : Font.Normal
+                                    }
+                                }
+                                MouseArea {
+                                    id: tileHit
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: { grid.forceActiveFocus(); backend.setValue(th.entry.key, tile.modelData.value) }
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -4
+                                    radius: 16
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: win.ink
+                                    visible: grid.activeFocus && tile.chosen
+                                }
+                            }
+                        }
                     }
                 }
             }

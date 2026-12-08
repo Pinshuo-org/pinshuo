@@ -11,8 +11,9 @@
 //! | --- | --- | --- |
 //! | `voice` 语音输入 | 面板大小、识别引擎(六个开关,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
 //! | `pinyin` 拼音输入 | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
+//! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
-//! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端加载时读,改了要切换一下输入法或重启才生效);环境变量优先;其余不存 |
+//! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端每次按键最多隔一秒再读一次,改了不用重启);环境变量优先;其余不存 |
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
 //!
 //! 识别引擎开关(`speech-engines` 文件或 `PINSHUO_SPEECH_ENGINES`)是拼说的写法:没有偏好时 Gateway 用它配置的全部引擎,
@@ -47,6 +48,7 @@ use serde_json::{json, Value};
 use crate::engines;
 use crate::settings;
 use crate::sound;
+use crate::theme;
 use crate::toolbar;
 
 #[cxx_qt::bridge]
@@ -121,6 +123,8 @@ pub enum Control {
     Screens,
     Info,
     Shortcut,
+    /// 候选卡片的主题:一排样张(每套主题深浅各一张),点一张就选它。值是 `theme::CARD_THEMES` 的 id 或 `system`。
+    Themes,
 }
 
 impl Control {
@@ -131,6 +135,7 @@ impl Control {
             Control::Screens => "screens",
             Control::Info => "info",
             Control::Shortcut => "shortcut",
+            Control::Themes => "themes",
         }
     }
 }
@@ -184,7 +189,7 @@ fn entry(key: &str, label: &str, control: Control, env: &'static str, desc: &str
 const ENGINE_SWITCHES: [(&str, &str, &str, &str); 6] = [
     ("doubao", "豆包识别", "豆包 doubao", "语音识别用豆包。"),
     ("xunfei", "讯飞识别", "讯飞 xunfei", "语音识别用讯飞。"),
-    ("local", "本地识别", "本地 离线 local sensevoice cpu", "语音识别用本机 CPU 运行的 SenseVoice。"),
+    ("sensevoice", "SenseVoice 识别", "本地 离线 local sensevoice cpu", "语音识别用本机 CPU 运行的 SenseVoice。"),
     ("azure", "Azure 识别", "azure 微软 云端 流式 microsoft", "语音识别用 Azure Speech 的流式识别。"),
     ("qwen", "Qwen3 识别", "qwen qwen3 千问 通义 本地 离线", "语音识别用 Qwen3-ASR。"),
     ("funasr", "Fun-ASR 识别", "funasr fun-asr 阿里 通义 本地 离线 cpu", "语音识别用阿里的 Fun-ASR-Nano,本机 CPU 运行。"),
@@ -195,6 +200,8 @@ const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("l
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
 /// 候选窗样式:第一项是默认值。值与 `frontends/common/src/candidate-ui.h` 认的一致。
 const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
+/// 候选卡片配色的明暗:第一项是默认值。
+const CARD_SCHEME_CHOICES: [(&str, &str); 3] = [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")];
 const VOLUME_LABELS: [(&str, &str); 3] = [("low", "低"), ("medium", "中"), ("high", "高")];
 
 /// "按住说话"键能选的键:(X11 键名,显示的名字)。键名就是写进 `voice-key` 文件、前端(fcitx5 的 `keySymFromString`、
@@ -218,7 +225,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Alt", "按住说话", "按住开始录音,松开后识别并上屏;很快点一下不算说话。默认是右 Alt,可以在下面换成别的键;换了以后切换一下输入法或重启输入法才生效。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择,键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
+            ("voice_key", "右 Alt", "按住说话", "按住开始录音,松开后识别并上屏;很快点一下不算说话。默认是右 Alt,可以在下面换成别的键;换了以后下一次按键就生效,不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择(它要重启输入法才变),键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
             ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下,放弃这一次,什么也不输入。"),
         ],
     ),
@@ -258,6 +265,11 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
         ],
     ),
 ];
+
+/// 主题选择能选的值:`system` 在前,后面是五套主题的 id。
+fn theme_ids() -> Vec<&'static str> {
+    std::iter::once(theme::THEME_SYSTEM).chain(theme::CARD_THEMES.iter().map(|t| t.id)).collect()
+}
 
 /// 全部页面。顺序就是左边页面列表的顺序。
 pub fn pages() -> Vec<Page> {
@@ -337,6 +349,25 @@ pub fn pages() -> Vec<Page> {
     );
     candidate_ui.choices = choices(&CANDIDATE_UI_CHOICES);
 
+    let mut card_theme = entry(
+        "candidate_theme",
+        "配色主题",
+        Control::Themes,
+        "",
+        "五套主题,每套都有深色和浅色两个版本,成对出现:换明暗不换主题。默认跟随系统配色。只对拼说自己的候选卡片有效。下一次按键生效。",
+        "拼音 候选 候选窗 候选卡片 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 深色 浅色 theme color palette skin dark light",
+    );
+    card_theme.choices = std::iter::once((theme::THEME_SYSTEM.to_owned(), "跟随系统".to_owned())).chain(theme::CARD_THEMES.iter().map(|t| (t.id.to_owned(), t.name.to_owned()))).collect();
+    let mut card_scheme = entry(
+        "candidate_scheme",
+        "明暗",
+        Control::Choice,
+        "",
+        "选了深色或浅色就固定用它,不管系统;跟随系统时,系统是深色用深色版,是浅色用浅色版。下一次按键生效。",
+        "拼音 候选 候选窗 候选卡片 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 dark light auto scheme mode",
+    );
+    card_scheme.choices = choices(&CARD_SCHEME_CHOICES);
+
     let toolbar_switch = entry(
         "toolbar",
         "显示悬浮工具栏",
@@ -392,8 +423,8 @@ pub fn pages() -> Vec<Page> {
         Page {
             id: "pinyin",
             title: "拼音输入",
-            summary: "打拼音时候选窗怎么显示。".into(),
-            groups: vec![group("候选窗", vec![candidate_ui])],
+            summary: "打拼音时候选窗怎么显示、用什么配色。".into(),
+            groups: vec![group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
         Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换,其余的只供查看。".into(), groups: shortcut_groups },
@@ -419,6 +450,7 @@ pub fn pages_json() -> Value {
                         "entries": g.entries.iter().map(|e| json!({
                             "key": e.key, "label": e.label, "control": e.control.name(), "env": e.env, "desc": e.desc,
                             "keywords": e.keywords, "preview": e.preview, "color": e.color,
+                            "swatches": if e.control == Control::Themes { crate::theme::with_loader(|l| l.swatches()) } else { Value::Null },
                             "choices": e.choices.iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>(),
                         })).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
@@ -629,6 +661,8 @@ impl Model {
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
+            "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(), theme::THEME_SYSTEM), false),
+            "candidate_scheme" => (settings::choice_word(base, settings::CARD_SCHEME_FILE, &CARD_SCHEME_CHOICES.map(|(n, _)| n), CARD_SCHEME_CHOICES[0].0), false),
             "toolbar" => ((if toolbar::load_enabled(base) { "on" } else { "off" }).to_owned(), false),
             key if key.starts_with("engine_") => {
                 let (list, from_env) = self.engine_preference();
@@ -804,7 +838,7 @@ impl Model {
     pub fn set_value(&mut self, key: &str, value: &str) -> Vec<Effect> {
         let Some(entry) = self.entries.iter().find(|e| e.key == key) else { return Vec::new() };
         let valid = match entry.control {
-            Control::Choice => entry.choices.iter().any(|(v, _)| v == value),
+            Control::Choice | Control::Themes => entry.choices.iter().any(|(v, _)| v == value),
             Control::Switch => value == "on" || value == "off",
             // 快捷键行只有带选项的(按住说话)才能改。
             Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
@@ -832,10 +866,12 @@ impl Model {
                 self.write_file("voice-sound-volume", &format!("{value}\n"))
             }
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
+            "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
+            "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
             "sc_voice_key" => {
                 let result = self.write_file(settings::VOICE_KEY_FILE, &format!("{value}\n"));
                 if result.is_ok() {
-                    // 前端在加载时读一次这个键,所以要说清什么时候生效。
+                    // 前端每次按键最多隔一秒再读这个键,所以要说清什么时候生效。
                     voice_key_notice = true;
                 }
                 result
@@ -849,7 +885,7 @@ impl Model {
         match saved {
             Err(e) => self.fail(key, e),
             Ok(()) => {
-                self.notice = if voice_key_notice { "已保存,切换一下输入法或重启输入法后生效".into() } else { "已保存".into() };
+                self.notice = if voice_key_notice { "已保存,下一次按键就生效".into() } else { "已保存".into() };
                 self.failed = false;
                 if !self.overrides.contains_key(key) {
                     // 环境变量覆盖着的项,生效的值还是环境变量的。
@@ -1126,6 +1162,7 @@ mod tests {
             assert!(!e.label.is_empty() && !e.desc.is_empty() && !e.keywords.is_empty(), "{}", e.key);
             match e.control {
                 Control::Choice => assert!(e.choices.len() >= 2, "{}:分段选择至少两项", e.key),
+                Control::Themes => assert_eq!(e.choices.len(), 6, "{}:跟随系统加五套主题", e.key),
                 // 快捷键行只有"按住说话"带选项(换键用)。
                 Control::Shortcut if e.key == "sc_voice_key" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
@@ -1187,7 +1224,7 @@ mod tests {
     fn defaults_when_nothing_is_set() {
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
-        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("candidate_ui", "custom")] {
+        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("candidate_ui", "custom"), ("candidate_theme", "system"), ("candidate_scheme", "auto")] {
             assert_eq!(m.value(key), Some(want), "{key}");
             assert!(!m.is_overridden(key), "{key}");
         }
@@ -1293,6 +1330,42 @@ mod tests {
     }
 
     #[test]
+    fn candidate_theme_and_scheme_write_the_files_the_card_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.set_value("candidate_theme", "rouge"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "candidate-theme").as_deref(), Some("rouge\n"));
+        assert_eq!(m.value("candidate_theme"), Some("rouge"));
+        assert_eq!(m.set_value("candidate_scheme", "dark"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "candidate-scheme").as_deref(), Some("dark\n"));
+        for id in theme::CARD_THEMES.iter().map(|t| t.id).chain([theme::THEME_SYSTEM]) {
+            assert_eq!(m.set_value("candidate_theme", id), vec![Effect::Applied], "{id}");
+        }
+        assert!(m.set_value("candidate_theme", "neon").is_empty(), "不认识的主题什么也不写");
+        assert!(m.set_value("candidate_scheme", "sepia").is_empty());
+        assert_eq!(file(dir.path(), "candidate-theme").as_deref(), Some("system\n"));
+        assert_eq!(file(dir.path(), "candidate-scheme").as_deref(), Some("dark\n"));
+        std::fs::write(dir.path().join("candidate-theme"), "garbage\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("system"), "认不出按跟随系统");
+        std::fs::write(dir.path().join("candidate-theme"), "moss\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("moss"));
+    }
+
+    #[test]
+    fn theme_entry_carries_swatches_for_every_theme_in_the_json() {
+        let v = pages_json();
+        let group = &v[1]["groups"][1];
+        assert_eq!(group["title"], "候选卡片配色");
+        let e = &group["entries"][0];
+        assert_eq!((e["key"].as_str(), e["control"].as_str()), (Some("candidate_theme"), Some("themes")));
+        let sw = e["swatches"].as_array().unwrap();
+        assert_eq!(sw.len(), 6);
+        assert_eq!(sw.iter().map(|x| x["value"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "dai", "indigo", "amber", "rouge", "moss"]);
+        assert!(v[1]["groups"][0]["entries"][0]["swatches"].is_null(), "别的项没有样张");
+        assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn candidate_ui_defaults_to_custom_and_writes_the_file_the_frontend_reads() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
@@ -1319,7 +1392,7 @@ mod tests {
         assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "前端读的文件");
         assert_eq!(m.value("sc_voice_key"), Some("Pause"));
-        assert_eq!(m.notice(), "已保存,切换一下输入法或重启输入法后生效", "前端加载时才读键,要说清楚");
+        assert_eq!(m.notice(), "已保存,下一次按键就生效", "前端隔一秒再读键,要说清楚");
         assert!(!m.failed());
         assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("Pause"), "重新打开面板还是它");
         // 每个可选的键都能存,而且都是前端认得的写法(无空白)。
@@ -1598,9 +1671,9 @@ mod tests {
     #[test]
     fn the_file_decides_which_switches_are_on_and_unknown_ids_get_no_switch() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("speech-engines"), "doubao+local, ghost\n").unwrap();
+        std::fs::write(dir.path().join("speech-engines"), "doubao+sensevoice, ghost\n").unwrap();
         let m = model_in(dir.path(), &[]);
-        assert_eq!(engines_on(&m), ["doubao", "local"]);
+        assert_eq!(engines_on(&m), ["doubao", "sensevoice"]);
         assert_eq!(m.value("engine_ghost"), None, "未知的 id 没有开关");
         assert!(!m.is_overridden("engine_doubao"));
     }
@@ -1610,11 +1683,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
         assert_eq!(m.set_value("engine_xunfei", "off"), vec![Effect::Applied]);
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,local,azure,qwen,funasr\n"));
-        assert_eq!(engines_on(&m), ["doubao", "local", "azure", "qwen", "funasr"]);
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,sensevoice,azure,qwen,funasr\n"));
+        assert_eq!(engines_on(&m), ["doubao", "sensevoice", "azure", "qwen", "funasr"]);
         assert_eq!((m.notice(), m.failed()), ("已保存", false));
         assert_eq!(m.set_value("engine_xunfei", "on"), vec![Effect::Applied]);
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,local,azure,qwen,funasr\n"), "全部打开也写下来,和没有偏好等价");
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,sensevoice,azure,qwen,funasr\n"), "全部打开也写下来,和没有偏好等价");
         assert_eq!(engines_on(&model_in(dir.path(), &[])), settings::SPEECH_ENGINE_IDS, "读回来一样");
     }
 
@@ -1641,10 +1714,10 @@ mod tests {
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"), "文件不变");
         assert_eq!(engines_on(&m), ["doubao"], "开关还是开着");
         // 先打开别的,就能关它;拒绝之后的成功改动清掉红色状态
-        assert_eq!(m.set_value("engine_local", "on"), vec![Effect::Applied]);
+        assert_eq!(m.set_value("engine_sensevoice", "on"), vec![Effect::Applied]);
         assert!(!m.failed());
         assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied]);
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("local\n"));
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("sensevoice\n"));
     }
 
     #[test]
@@ -1663,11 +1736,11 @@ mod tests {
     #[test]
     fn unknown_engine_ids_survive_every_toggle_and_go_after_the_known_ones() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("speech-engines"), "ghost,local,other\n").unwrap();
+        std::fs::write(dir.path().join("speech-engines"), "ghost,sensevoice,other\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
         m.set_value("engine_doubao", "on");
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,local,ghost,other\n"));
-        m.set_value("engine_local", "off");
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,sensevoice,ghost,other\n"));
+        m.set_value("engine_sensevoice", "off");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,ghost,other\n"));
         m.set_value("engine_xunfei", "on");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,ghost,other\n"));
@@ -1688,17 +1761,17 @@ mod tests {
     fn the_environment_decides_the_engines_and_the_switches_say_so() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao\n").unwrap();
-        let mut m = model_in(dir.path(), &[("PINSHUO_SPEECH_ENGINES", " local+azure ")]);
-        assert_eq!(engines_on(&m), ["local", "azure"], "文件被环境变量盖住");
+        let mut m = model_in(dir.path(), &[("PINSHUO_SPEECH_ENGINES", " sensevoice+azure ")]);
+        assert_eq!(engines_on(&m), ["sensevoice", "azure"], "文件被环境变量盖住");
         for id in settings::SPEECH_ENGINE_IDS {
             assert!(m.is_overridden(&format!("engine_{id}")), "{id} 显示来自环境变量");
         }
-        assert_eq!(m.value("overrides"), Some("PINSHUO_SPEECH_ENGINES=local+azure"), "同一个变量只列一行");
+        assert_eq!(m.value("overrides"), Some("PINSHUO_SPEECH_ENGINES=sensevoice+azure"), "同一个变量只列一行");
         assert!(m.set_value("engine_qwen", "on").is_empty(), "环境变量设着时不写");
         assert!(m.failed());
         assert!(m.notice().contains("PINSHUO_SPEECH_ENGINES"), "{}", m.notice());
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"));
-        assert_eq!(engines_on(&m), ["local", "azure"]);
+        assert_eq!(engines_on(&m), ["sensevoice", "azure"]);
     }
 
     #[test]
@@ -1723,7 +1796,7 @@ mod tests {
         let base = dir.path().join("pinshuo");
         let mut m = Model::new(Some(base.clone()), Env::new(), true);
         m.set_value("engine_funasr", "off");
-        assert_eq!(std::fs::read_to_string(base.join("speech-engines")).unwrap(), "doubao,xunfei,local,azure,qwen\n");
+        assert_eq!(std::fs::read_to_string(base.join("speech-engines")).unwrap(), "doubao,xunfei,sensevoice,azure,qwen\n");
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "没有留下临时文件");
     }
 
@@ -1871,12 +1944,12 @@ mod snapshot_tests {
         assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "提示音"]);
         assert_eq!(
             rows(&first),
-            ["size", "engine_doubao", "engine_xunfei", "engine_local", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "sound_start", "sound_done", "sound_style", "sound_volume"]
+            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "sound_start", "sound_done", "sound_style", "sound_volume"]
         );
         let v = &first["values"];
         assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "文件和环境变量读出来的值");
         assert_eq!((v["sound_start"].as_str(), v["sound_done"].as_str()), (Some("on"), Some("off")));
-        let engines_on: Vec<&str> = ["doubao", "xunfei", "local", "azure", "qwen", "funasr"].into_iter().filter(|id| v[format!("engine_{id}")] == "on").collect();
+        let engines_on: Vec<&str> = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"].into_iter().filter(|id| v[format!("engine_{id}")] == "on").collect();
         assert_eq!(engines_on, ["doubao", "azure"], "speech-engines 文件:豆包和 Azure 开着,ghost 没有开关");
         assert!(first["overrides"].get("engine_doubao").is_none(), "文件设的,不是环境变量");
         assert!(first["overrides"].get("size").is_some() && first["overrides"].get("position").is_none(), "只有环境变量设了的才是覆盖");

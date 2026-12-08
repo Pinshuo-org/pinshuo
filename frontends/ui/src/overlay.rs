@@ -11,10 +11,14 @@ extern "C" {
     fn pinshuo_panel_place(name: *const c_char, screen: *const c_char, left: i32, top: i32);
     fn pinshuo_panel_show(name: *const c_char, visible: bool);
     fn pinshuo_panel_request_update(name: *const c_char);
+    fn pinshuo_popup_attach(name: *const c_char);
+    fn pinshuo_popup_place(name: *const c_char, ax: i32, ay: i32, aw: i32, ah: i32);
 }
 
 /// 悬浮工具栏的窗口(QML 里的 `objectName`)。
 pub const TOOLBAR: &str = "pinshuoToolbar";
+/// 托盘状态面板的窗口(QML 里的 `objectName`)。
+pub const STATUS_PANEL: &str = "pinshuoStatusPanel";
 /// 拖过另一块屏幕时,工具栏在那里的幽灵窗口。
 pub const GHOST: &str = "pinshuoToolbarGhost";
 
@@ -99,4 +103,19 @@ pub fn panel_request_update(name: &str) {
     let name = cstr(name);
     // SAFETY: 在 Qt 主线程上。
     unsafe { pinshuo_panel_request_update(name.as_ptr()) }
+}
+
+/// 配置托盘状态面板窗口:layer-shell 下是 Top 层、键盘交互 OnDemand;其他模式什么也不做。窗口在 QML 里已创建、还没显示。在 Qt 主线程上调用。
+pub fn popup_attach(name: &str) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上;name 在调用期间有效。
+    unsafe { pinshuo_popup_attach(name.as_ptr()) }
+}
+
+/// 显示前摆放托盘状态面板。`anchor` 是托盘图标的全局逻辑坐标 (x, y, 宽, 高);托盘没有报告位置(宽或高不大于 0)时贴右下角。
+/// 只能在 Qt 主线程上调用。
+pub fn popup_place(name: &str, anchor: (i32, i32, i32, i32)) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上;name 在调用期间有效。
+    unsafe { pinshuo_popup_place(name.as_ptr(), anchor.0, anchor.1, anchor.2, anchor.3) }
 }

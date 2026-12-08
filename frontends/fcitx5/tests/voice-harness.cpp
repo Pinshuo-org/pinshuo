@@ -478,6 +478,38 @@ void runShiftHotkey(Context &c) {
     c.finish();
 }
 
+// 长期运行的插件:设置面板写了新的 voice-key,不重启,隔一秒后的下一次按键就换成新键。
+void runLiveHotkeyChange(Context &c) {
+    pushOpenSession(*c.gw, "voice-s8");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "Alt_R", false), "the default Alt_R triggers voice before any change");
+    c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
+    // 第一次按键的这一轮语音先走完(点按,没有说话),再改文件。
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
+    c.gw->pushEvent(evNoSpeech());
+    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    afterMs(c, 300, [&c]() {
+        const std::string file = std::string(std::getenv("XDG_CONFIG_HOME")) + "/pinshuo/voice-key";
+        std::filesystem::create_directories(std::filesystem::path(file).parent_path());
+        std::ofstream(file) << "Shift_R\n";
+        afterMs(c, 1200, [&c]() {
+            c.check(!sendKey(c, "Alt_R", false), "Alt_R is ignored after the file changed, without a restart");
+            c.check(sendKey(c, "Shift_R", false), "Shift_R triggers voice after the file changed");
+            c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+            c.check(c.gw->count("SpeechPress") == 2 && c.gw->count("SpeechRelease") == 2, "both presses reached Gateway");
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
+            c.gw->pushEvent(evNoSpeech());
+            c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+            afterMs(c, 300, [&c]() { c.finish(); });
+        });
+    });
+}
+
 // 键名无效时回到右 Alt。
 void runDefaultHotkey(Context &c) {
     pushOpenSession(*c.gw, "voice-s7");
@@ -841,6 +873,7 @@ const Scenario kScenarios[] = {
     // 设置面板写的 voice-key 文件改了热键;环境变量优先;文件里的名字无效就回到右 Alt。
     {"file-hotkey", nullptr, runShiftHotkey, true, true, false, "Shift_R\n"},
     {"env-over-file-hotkey", "Shift_R", runShiftHotkey, true, true, false, "Pause\n"},
+    {"live-hotkey-change", nullptr, runLiveHotkeyChange},
     {"bad-file-hotkey", nullptr, runDefaultHotkey, true, true, false, "NoSuchKey\n"},
     {"speech-error", nullptr, runSpeechError},
     {"speech-error-tap", nullptr, runSpeechErrorTap},

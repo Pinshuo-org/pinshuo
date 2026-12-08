@@ -1,7 +1,7 @@
 // 每次按住语音键时,前端希望 Gateway 使用的语音引擎(多引擎时的"引擎切换",见 docs/decisions/0007)。
 // 来源:环境变量 PINSHUO_SPEECH_ENGINES(非空时优先),否则配置目录里的 speech-engines 文件
 // (`$XDG_CONFIG_HOME/pinshuo/speech-engines`,没有 XDG_CONFIG_HOME 时用 `~/.config/pinshuo/speech-engines`)。
-// 内容是引擎 id(即 gateway.toml 里后端的 id),用 "," "+" 或空白分隔,例如 "doubao,local"。
+// 内容是引擎 id(即 gateway.toml 里后端的 id),用 "," "+" 或空白分隔,例如 "doubao,sensevoice"。
 // 每次按下都重新读取,设置改了下一次按下就生效。没有偏好时返回空表,Gateway 使用全部配置的引擎。
 #pragma once
 

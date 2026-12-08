@@ -6,10 +6,13 @@ const NEUTRAL: &str = "#9aa0a8";
 const TABLE: &[(&str, &str, &str)] = &[
     ("doubao", "豆包", "#6b9aff"),
     ("xunfei", "讯飞", "#ff78b0"),
-    ("local", "本地", "#a8dc58"),
+    ("sensevoice", "SenseVoice", "#a8dc58"),
     ("azure", "Azure", "#3ecbff"),
     ("qwen", "Qwen3", "#c482ff"),
     ("funasr", "Fun-ASR", "#ffb347"),
+    // 拼音后端(决策 0009、0010、0012;讯飞拼音和语音是同一个后端 xunfei,见上):语音和拼音不会同屏,颜色只要在各自的卡片里分得开。
+    ("sogou", "搜狗", "#ff8a5c"),
+    ("wanxiang", "万象", "#4fd1a5"),
 ];
 
 /// (显示名, 颜色 `#rrggbb`)。
@@ -28,6 +31,9 @@ mod tests {
     fn known_engines_have_their_names_and_colors() {
         assert_eq!(describe("doubao"), ("豆包", "#6b9aff"));
         assert_eq!(describe("funasr"), ("Fun-ASR", "#ffb347"));
+        assert_eq!(describe("sogou"), ("搜狗", "#ff8a5c"));
+        assert_eq!(describe("wanxiang"), ("万象", "#4fd1a5"));
+        assert_eq!(describe("xunfei").0, "讯飞");
     }
 
     #[test]

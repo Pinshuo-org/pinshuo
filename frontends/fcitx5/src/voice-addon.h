@@ -26,6 +26,7 @@
 #include "gateway-session.h"
 #include "pinyin-client.h"
 #include "voice-controller.h"
+#include "voice-key.h"
 
 namespace pinshuo {
 
@@ -62,7 +63,9 @@ private:
     fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
     fcitx::EventDispatcher dispatcher_;
+    VoiceKeyWatcher voiceKeyWatcher_; // 在 voiceKeySym_ 之前:初始化它时要用
     fcitx::KeySym voiceKeySym_ = FcitxKey_Alt_R;
+    bool voiceKeyHeld_ = false; // 热键正按着(按下被处理、还没松开)
     fcitx::FactoryFor<VoiceContext> factory_;
     // 状态区的"语音设置…":打开设置面板的语音页。语音插件不是输入法,所以放在输入法组之后,输入上下文获得焦点时加上。
     fcitx::SimpleAction settingsAction_;

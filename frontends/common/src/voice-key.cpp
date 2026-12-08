@@ -29,4 +29,15 @@ std::string readVoiceKeyName(bool *fromEnv) {
     return parseVoiceKeyName(text);
 }
 
+bool VoiceKeyWatcher::changed(std::string *name, Clock::time_point now) {
+    if (!first_ && now - checked_ < kInterval) return false;
+    const std::string current = readVoiceKeyName();
+    checked_ = now;
+    if (!first_ && current == last_) return false;
+    first_ = false;
+    last_ = current;
+    if (name != nullptr) *name = current;
+    return true;
+}
+
 } // namespace pinshuo

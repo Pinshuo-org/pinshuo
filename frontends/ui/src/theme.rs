@@ -6,6 +6,10 @@
 //! - 字体和字号来自 fcitx5 的 `classicui.conf`,这样卡片和输入法其他部分一致。
 //! - 动画速度跟 KDE 的 `AnimationDurationFactor`(系统设置里的动画速度);0 表示减弱动效。
 //! `Appearance`(界面协议)里用户明确设置过的项覆盖系统值:配色方案、字体、字号、减弱动效、强调色。
+//!
+//! 候选卡片主题:设置面板里选的 `candidate-theme`(`system` 或五套主题之一)和 `candidate-scheme`(`auto`、`light`、`dark`)。
+//! 五套主题成对存在:每一套都有深色和浅色两个版本,换明暗不换主题,换主题不换明暗。选了具体主题时,配色(含强调色)由主题定,
+//! 不再读系统配色和 `Appearance` 的强调色;`system`(默认)保持原来的行为:配色跟系统。明暗的优先级:设置里选的 > `Appearance` > 系统。
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,6 +24,59 @@ const BLACK: Rgb = (0.0, 0.0, 0.0);
 /// Breeze 的两套配色(窗口底色、文字色、强调色),读不到系统配色或用户指定了浅色/深色时用。
 const BREEZE_DARK: (Rgb, Rgb, Rgb) = ((32.0, 35.0, 38.0), (252.0, 252.0, 252.0), (61.0, 174.0, 233.0));
 const BREEZE_LIGHT: (Rgb, Rgb, Rgb) = ((239.0, 240.0, 241.0), (35.0, 38.0, 39.0), (61.0, 174.0, 233.0));
+
+const fn rgb(v: u32) -> Rgb {
+    (((v >> 16) & 0xff) as f64, ((v >> 8) & 0xff) as f64, (v & 0xff) as f64)
+}
+
+/// 一个主题的一种明暗:表面色、文字色、强调色。其余的角色(次要文字、高亮行、徽标……)由 `build` 按对比度规则推出。
+#[derive(Debug, PartialEq)]
+pub struct Variant {
+    pub surface: Rgb,
+    pub text: Rgb,
+    pub accent: Rgb,
+}
+
+/// 候选卡片的一套主题:深色和浅色成对。
+#[derive(Debug, PartialEq)]
+pub struct CardTheme {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub dark: Variant,
+    pub light: Variant,
+}
+
+const fn variant(surface: u32, text: u32, accent: u32) -> Variant {
+    Variant { surface: rgb(surface), text: rgb(text), accent: rgb(accent) }
+}
+
+/// 设置里"跟随系统配色"的值:不用主题,配色读系统。
+pub const THEME_SYSTEM: &str = "system";
+
+/// 五套主题。色相错开(青、靛、琥珀、胭脂、苔),深色是各自色相的深底,浅色是同色相的浅底,不是互相反相;
+/// 强调色在深色里提亮、在浅色里压深,保证强调色上的字和强调色对表面都够对比度(测试里逐套核对)。
+pub const CARD_THEMES: [CardTheme; 5] = [
+    CardTheme { id: "dai", name: "黛青", dark: variant(0x1b2628, 0xe4efee, 0x43bfb0), light: variant(0xf0f6f5, 0x1a2b2d, 0x0e7d73) },
+    CardTheme { id: "indigo", name: "靛蓝", dark: variant(0x202336, 0xe7e9f7, 0x8794ff), light: variant(0xf1f2fb, 0x1e2243, 0x4150d6) },
+    CardTheme { id: "amber", name: "琥珀", dark: variant(0x2a2319, 0xf4ead9, 0xeeaa45), light: variant(0xfaf3e6, 0x3b2c12, 0xa35c00) },
+    CardTheme { id: "rouge", name: "胭脂", dark: variant(0x2c1f25, 0xf6e7ec, 0xf27a9a), light: variant(0xfbeff2, 0x3d1c27, 0xc22d5a) },
+    CardTheme { id: "moss", name: "苔绿", dark: variant(0x212819, 0xe9f1e2, 0x98d36e), light: variant(0xf2f6ea, 0x232d1c, 0x4b7a1c) },
+];
+
+/// 按 id 找主题;`system` 和不认识的都是 None(用系统配色)。
+pub fn card_theme(id: &str) -> Option<&'static CardTheme> {
+    CARD_THEMES.iter().find(|t| t.id == id)
+}
+
+/// 设置里"明暗"的值:`auto` 是 0,`light` 是 1,`dark` 是 2(与 `Appearance.color_scheme` 同一套编号);认不出是 None。
+pub fn scheme_index(name: &str) -> Option<i32> {
+    match name {
+        "auto" => Some(0),
+        "light" => Some(1),
+        "dark" => Some(2),
+        _ => None,
+    }
+}
 
 fn lin(v: f64) -> f64 {
     let v = v / 255.0;
@@ -98,21 +155,47 @@ pub struct Overrides {
     pub font_pixel_size: Option<u32>,
     pub reduce_motion: Option<bool>,
     pub accent_rgb: Option<u32>,
+    /// 设置里选的候选卡片主题;None 是跟随系统配色。
+    pub card_theme: Option<&'static CardTheme>,
+    /// 设置里选的明暗:1 浅色,2 深色,0 不指定(用 `scheme`,再是系统)。
+    pub card_scheme: i32,
 }
 
 pub fn compute(system: &System, o: &Overrides) -> Theme {
-    let (bg, fg, mut accent) = match o.scheme {
-        1 => BREEZE_LIGHT,
-        2 => BREEZE_DARK,
-        _ => system.colors.unwrap_or(BREEZE_DARK),
+    // 明暗:设置里选的 > Appearance 的 > 系统。
+    let scheme = if o.card_scheme != 0 { o.card_scheme } else { o.scheme };
+    let (surface, fg, accent) = match o.card_theme {
+        Some(t) => {
+            let dark = match scheme {
+                1 => false,
+                2 => true,
+                _ => lum(system.colors.map_or(BREEZE_DARK.0, |c| c.0)) < 0.4,
+            };
+            let v = if dark { &t.dark } else { &t.light };
+            (v.surface, v.text, v.accent)
+        }
+        None => {
+            let (bg, fg, mut accent) = match scheme {
+                1 => BREEZE_LIGHT,
+                2 => BREEZE_DARK,
+                _ => system.colors.unwrap_or(BREEZE_DARK),
+            };
+            if let Some(rgb) = o.accent_rgb {
+                accent = (((rgb >> 16) & 0xff) as f64, ((rgb >> 8) & 0xff) as f64, (rgb & 0xff) as f64);
+            }
+            let surface = if lum(bg) < 0.4 { mix(bg, WHITE, 0.06) } else { mix(bg, WHITE, 0.72) };
+            (surface, fg, accent)
+        }
     };
-    if let Some(rgb) = o.accent_rgb {
-        accent = (((rgb >> 16) & 0xff) as f64, ((rgb >> 8) & 0xff) as f64, (rgb & 0xff) as f64);
-    }
-    let dark = lum(bg) < 0.4;
-    let surface = if dark { mix(bg, WHITE, 0.06) } else { mix(bg, WHITE, 0.72) };
-    let text = ensure(fg, surface, 7.0);
-    let mute = ensure(mix(text, surface, 0.45), surface, 4.5);
+    build(system, o, surface, fg, accent)
+}
+
+/// 由表面色、文字色、强调色推出全部角色,对比度保证:文字 ≥ 7,次要文字、待确认文字 ≥ 4.5,新上屏文字 ≥ 3,高亮行文字 ≥ 7。
+fn build(system: &System, o: &Overrides, surface: Rgb, fg: Rgb, accent: Rgb) -> Theme {
+    let dark = lum(surface) < 0.4;
+    // 目标值比标准略高一点:颜色取整成十六进制后对比度会掉零点几,正好踩线的会落到标准之下。
+    let text = ensure(fg, surface, 7.1);
+    let mute = ensure(mix(text, surface, 0.45), surface, 4.6);
     let on_accent = if contrast(WHITE, accent) >= contrast(BLACK, accent) { WHITE } else { (16.0, 18.0, 20.0) };
     let hl = mix(surface, accent, if dark { 0.24 } else { 0.17 });
     let cap_bg = mix(hl, text, 0.12);
@@ -131,15 +214,33 @@ pub fn compute(system: &System, o: &Overrides) -> Theme {
         accent: hex(accent),
         on_accent: hex(on_accent),
         hl: hex(hl),
-        hl_text: hex(ensure(text, hl, 7.0)),
+        hl_text: hex(ensure(text, hl, 7.1)),
         cap_bg: hex(cap_bg),
-        cap_text: hex(ensure(mix(text, cap_bg, 0.3), cap_bg, 4.5)),
-        fresh: hex(ensure(accent, surface, 3.0)),
-        pending: hex(ensure(accent, surface, 4.5)),
+        cap_text: hex(ensure(mix(text, cap_bg, 0.3), cap_bg, 4.6)),
+        fresh: hex(ensure(accent, surface, 3.1)),
+        pending: hex(ensure(accent, surface, 4.6)),
         family,
         font_px,
         factor,
     }
+}
+
+/// 设置面板的主题选择要画的样张:每套主题的深浅两个版本,颜色就是运行时用的(同一个 `compute`),所以所见即所得。
+/// 第一项是"跟随系统配色"(`system`),只有一个版本,颜色取系统当前的。
+pub fn card_theme_swatches(system: &System) -> serde_json::Value {
+    let swatch = |t: &Theme| json!({"surface": t.surface, "text": t.text, "mute": t.mute, "accent": t.accent, "onAccent": t.on_accent, "hl": t.hl, "hlText": t.hl_text});
+    let pair = |theme: Option<&'static CardTheme>| {
+        let at = |scheme| swatch(&compute(system, &Overrides { card_theme: theme, card_scheme: scheme, ..Overrides::default() }));
+        (at(2), at(1))
+    };
+    let mut out = Vec::new();
+    for t in &CARD_THEMES {
+        let (dark, light) = pair(Some(t));
+        out.push(json!({"value": t.id, "label": t.name, "dark": dark, "light": light}));
+    }
+    let system_now = swatch(&compute(system, &Overrides::default()));
+    out.insert(0, json!({"value": THEME_SYSTEM, "label": "跟随系统", "dark": system_now, "light": system_now, "single": true}));
+    serde_json::Value::Array(out)
 }
 
 impl Theme {
@@ -244,6 +345,8 @@ pub struct Loader {
     system: System,
     overrides: Overrides,
     last: Option<String>,
+    /// 拼说的配置目录(`candidate-theme`、`candidate-scheme` 在这里);没有就不读,用系统配色。
+    config: Option<PathBuf>,
 }
 
 impl Loader {
@@ -255,6 +358,7 @@ impl Loader {
             system: System::default(),
             overrides: Overrides::default(),
             last: None,
+            config: crate::settings::config_dir(),
         }
     }
 
@@ -262,8 +366,9 @@ impl Loader {
         self.overrides = o;
     }
 
-    /// 外观有变化时返回新的 JSON,没变化返回 None。
-    pub fn refresh(&mut self) -> Option<String> {
+    /// 现在的外观(JSON)。系统文件按时间戳缓存,没变就不重读;设置里的两个小文件每次都读(几个字节),改了下一次就生效。
+    /// 调用方各自拿它和自己上一次的结果比:候选卡片和工具栏共用一个加载器,谁先来都不会把变化"吃掉"。
+    pub fn current(&mut self) -> String {
         if let Some(text) = self.kde.changed() {
             let (colors, factor) = text.as_deref().map(parse_kdeglobals).unwrap_or((None, None));
             self.system.colors = colors;
@@ -272,12 +377,26 @@ impl Loader {
         if let Some(text) = self.classicui.changed() {
             self.system.font = text.as_deref().and_then(parse_classicui_font);
         }
-        let json = compute(&self.system, &self.overrides).to_json();
+        let mut o = self.overrides.clone();
+        o.card_theme = crate::settings::read_word(self.config.as_deref(), crate::settings::CARD_THEME_FILE).and_then(|w| card_theme(&w));
+        o.card_scheme = crate::settings::read_word(self.config.as_deref(), crate::settings::CARD_SCHEME_FILE).and_then(|w| scheme_index(&w)).unwrap_or(0);
+        compute(&self.system, &o).to_json()
+    }
+
+    /// 外观有变化时返回新的 JSON,没变化返回 None。
+    pub fn refresh(&mut self) -> Option<String> {
+        let json = self.current();
         if self.last.as_deref() == Some(json.as_str()) {
             return None;
         }
         self.last = Some(json.clone());
         Some(json)
+    }
+
+    /// 设置面板的主题样张(见 `card_theme_swatches`),颜色按现在的系统配色算。
+    pub fn swatches(&mut self) -> serde_json::Value {
+        self.current(); // 先把系统配色读进来
+        card_theme_swatches(&self.system)
     }
 }
 
@@ -339,7 +458,7 @@ mod tests {
     #[test]
     fn user_settings_override_the_system() {
         let system = System { colors: parse_kdeglobals(KDEGLOBALS).0, font: Some(("Sans".into(), 15.0)), factor: Some(1.0) };
-        let t = compute(&system, &Overrides { scheme: 2, font_family: Some("Serif".into()), font_pixel_size: Some(24), accent_rgb: Some(0xff8800), reduce_motion: Some(true) });
+        let t = compute(&system, &Overrides { scheme: 2, font_family: Some("Serif".into()), font_pixel_size: Some(24), accent_rgb: Some(0xff8800), reduce_motion: Some(true), ..Overrides::default() });
         assert!(t.dark, "用户指定深色,不管系统");
         assert_eq!((t.family.as_str(), t.font_px, t.accent.as_str(), t.factor), ("Serif", 24.0, "#ff8800", 0.0));
         let t = compute(&system, &Overrides::default());
@@ -359,7 +478,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kdeglobals");
         std::fs::write(&path, KDEGLOBALS).unwrap();
-        let mut loader = Loader { kde: Source::new(path.clone()), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None };
+        let mut loader = Loader { kde: Source::new(path.clone()), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None };
         let first = loader.refresh().expect("第一次总有结果");
         assert!(loader.refresh().is_none(), "文件没变就不重发");
         std::fs::write(&path, KDEGLOBALS.replace("146,110,214", "10,200,30")).unwrap();
@@ -367,6 +486,103 @@ mod tests {
         assert_ne!(first, second);
         loader.set_overrides(Overrides { scheme: 1, ..Overrides::default() });
         assert!(loader.refresh().is_some(), "覆盖项变了");
+    }
+
+    #[test]
+    fn five_paired_themes_keep_every_role_readable_in_both_variants() {
+        assert_eq!(CARD_THEMES.len(), 5);
+        let ids: Vec<&str> = CARD_THEMES.iter().map(|t| t.id).collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 5, "id 不重复");
+        for t in &CARD_THEMES {
+            for (scheme, dark) in [(2, true), (1, false)] {
+                let c = compute(&System::default(), &Overrides { card_theme: Some(t), card_scheme: scheme, ..Overrides::default() });
+                assert_eq!(c.dark, dark, "{} 的明暗版本对得上", t.id);
+                let (surface, accent, hl) = (parse_hex(&c.surface), parse_hex(&c.accent), parse_hex(&c.hl));
+                let what = format!("{} {}", t.id, if dark { "深色" } else { "浅色" });
+                assert!(contrast(parse_hex(&c.text), surface) >= 7.0, "{what} 文字");
+                assert!(contrast(parse_hex(&c.mute), surface) >= 4.5, "{what} 次要文字");
+                assert!(contrast(parse_hex(&c.pending), surface) >= 4.5, "{what} 待确认文字");
+                assert!(contrast(parse_hex(&c.fresh), surface) >= 3.0, "{what} 新上屏文字");
+                assert!(contrast(parse_hex(&c.hl_text), hl) >= 7.0, "{what} 高亮行文字");
+                assert!(contrast(parse_hex(&c.on_accent), accent) >= 4.5, "{what} 强调色上的字(序号徽标)");
+                assert!(contrast(accent, surface) >= 4.5, "{what} 强调色对表面(高亮条、预编辑)");
+                assert!(contrast(parse_hex(&c.cap_text), parse_hex(&c.cap_bg)) >= 4.5, "{what} 空格标签");
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_pair_differs_only_by_variant_and_themes_differ_from_each_other() {
+        let at = |t, scheme| compute(&System::default(), &Overrides { card_theme: Some(t), card_scheme: scheme, ..Overrides::default() });
+        for t in &CARD_THEMES {
+            assert_ne!(at(t, 2).surface, at(t, 1).surface, "{} 深浅两版不同", t.id);
+        }
+        for scheme in [1, 2] {
+            let accents: std::collections::HashSet<String> = CARD_THEMES.iter().map(|t| at(t, scheme).accent).collect();
+            let surfaces: std::collections::HashSet<String> = CARD_THEMES.iter().map(|t| at(t, scheme).surface).collect();
+            assert_eq!((accents.len(), surfaces.len()), (5, 5), "五套主题的强调色和表面色互不相同");
+        }
+    }
+
+    #[test]
+    fn theme_scheme_precedence_is_settings_then_appearance_then_system() {
+        let t = card_theme("indigo");
+        let light_system = System { colors: parse_kdeglobals(KDEGLOBALS).0, ..System::default() };
+        let run = |system: &System, scheme, card_scheme| compute(system, &Overrides { scheme, card_scheme, card_theme: t, ..Overrides::default() }).dark;
+        assert!(!run(&light_system, 0, 0), "什么都没选:跟随系统(浅色)");
+        assert!(run(&System::default(), 0, 0), "读不到系统配色:深色");
+        assert!(run(&light_system, 2, 0), "Appearance 指定深色");
+        assert!(!run(&light_system, 2, 1), "设置里选浅色盖过 Appearance");
+        assert!(run(&light_system, 1, 2), "设置里选深色盖过 Appearance");
+    }
+
+    #[test]
+    fn a_chosen_theme_owns_the_accent_but_system_theme_still_follows_appearance() {
+        let o = Overrides { accent_rgb: Some(0xff8800), card_theme: card_theme("moss"), card_scheme: 2, ..Overrides::default() };
+        assert_eq!(compute(&System::default(), &o).accent, hex(CARD_THEMES[4].dark.accent), "选了主题,Appearance 的强调色不再覆盖");
+        let o = Overrides { accent_rgb: Some(0xff8800), ..Overrides::default() };
+        assert_eq!(compute(&System::default(), &o).accent, "#ff8800", "跟随系统时 Appearance 的强调色照旧生效");
+        let forced = Overrides { card_scheme: 1, ..Overrides::default() };
+        assert!(!compute(&System::default(), &forced).dark, "跟随系统配色时也能单独选浅色");
+    }
+
+    #[test]
+    fn theme_and_scheme_names_are_parsed_strictly() {
+        assert!(card_theme("system").is_none() && card_theme("nope").is_none() && card_theme("").is_none());
+        assert_eq!(card_theme("rouge").map(|t| t.name), Some("胭脂"));
+        assert_eq!((scheme_index("auto"), scheme_index("light"), scheme_index("dark"), scheme_index("Dark")), (Some(0), Some(1), Some(2), None));
+    }
+
+    #[test]
+    fn loader_reads_theme_and_scheme_from_the_settings_folder_and_both_consumers_see_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: Some(dir.path().to_path_buf()) };
+        let base = loader.current();
+        std::fs::write(dir.path().join("candidate-theme"), "amber\n").unwrap();
+        std::fs::write(dir.path().join("candidate-scheme"), "light\n").unwrap();
+        let after = loader.current();
+        assert_ne!(base, after);
+        let v: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!((v["dark"].as_bool(), v["accent"].as_str()), (Some(false), Some(hex(CARD_THEMES[2].light.accent).as_str())));
+        assert_eq!(loader.current(), after, "current 不吃掉变化:卡片和工具栏各自比较自己的上一次");
+        std::fs::write(dir.path().join("candidate-theme"), "garbage\n").unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&loader.current()).unwrap()["dark"], false, "认不出的主题按跟随系统,明暗仍按设置");
+    }
+
+    #[test]
+    fn swatches_cover_system_plus_five_pairs_with_the_runtime_colors() {
+        let v = card_theme_swatches(&System::default());
+        let list = v.as_array().unwrap();
+        assert_eq!(list.len(), 6);
+        assert_eq!((list[0]["value"].as_str(), list[0]["single"].as_bool()), (Some("system"), Some(true)));
+        for (item, t) in list[1..].iter().zip(&CARD_THEMES) {
+            assert_eq!(item["value"], t.id);
+            assert_eq!(item["dark"]["accent"], hex(t.dark.accent));
+            assert_eq!(item["light"]["accent"], hex(t.light.accent));
+            for key in ["surface", "text", "mute", "accent", "onAccent", "hl", "hlText"] {
+                assert!(item["dark"].get(key).is_some() && item["light"].get(key).is_some(), "缺 {key}");
+            }
+        }
     }
 
     fn parse_hex(s: &str) -> Rgb {
