@@ -241,6 +241,23 @@ CallResult PinyinClient::speechRelease(const std::string &sessionId) {
                client::v1::SpeechReleaseResponse *resp) { return connection_.stub().SpeechRelease(ctx, req, resp); });
 }
 
+CallResult PinyinClient::speechChoose(const std::string &sessionId, uint64_t choiceId, client::v1::ChooseAction action, uint32_t index) {
+    grpc::ClientContext context;
+    context.set_deadline(speechDeadline());
+    client::v1::SpeechChooseRequest request;
+    request.set_session_id(sessionId);
+    request.set_choice_id(choiceId);
+    request.set_action(action);
+    request.set_index(index);
+    client::v1::SpeechChooseResponse response;
+    const grpc::Status status = connection_.stub().SpeechChoose(&context, request, &response);
+    if (!status.ok()) return transportFailure("SpeechChoose", status);
+    if (response.outcome_case() == client::v1::SpeechChooseResponse::kError) {
+        return businessFailure("SpeechChoose", response.error());
+    }
+    return CallResult{};
+}
+
 CallResult PinyinClient::speechCancel(const std::string &sessionId) {
     return callSpeechRpc<client::v1::SpeechCancelRequest, client::v1::SpeechCancelResponse>(
         "SpeechCancel", speechDeadline(), sessionId,

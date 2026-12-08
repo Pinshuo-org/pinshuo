@@ -144,7 +144,7 @@ async fn expect_hello_overlay(inbound: &mut Streaming<HelperMessage>) {
             let f = h.features.expect("Hello 缺 features");
             assert!(f.overlay, "在 layer-shell 合成器里辅助进程必须报告 overlay=true");
             assert!(f.caret_follow, "在 layer-shell 合成器里辅助进程必须报告 caret_follow=true");
-            assert!(!f.mouse_pick, "窗口是点击穿透的,不能报告 mouse_pick");
+            assert!(f.mouse_pick, "选择卡可以用鼠标点选,mouse_pick 为真(候选卡仍然是点击穿透的)");
         }
         other => panic!("期望 HelperHello,收到 {other:?}"),
     }

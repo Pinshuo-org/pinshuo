@@ -109,6 +109,8 @@ public:
     CallResult speechPress(const std::string &sessionId);
     CallResult speechRelease(const std::string &sessionId);
     CallResult speechCancel(const std::string &sessionId);
+    // 多引擎选择卡:MOVE 移动高亮到 index(停止倒计时),CONFIRM 确认 index。choiceId 必须是 SpeechChoice 给的那个。
+    CallResult speechChoose(const std::string &sessionId, uint64_t choiceId, client::v1::ChooseAction action, uint32_t index);
 
     GatewayConnection &connection() { return connection_; }
 

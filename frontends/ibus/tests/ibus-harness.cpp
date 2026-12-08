@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fake-gateway.h"
@@ -167,6 +168,45 @@ pb::SessionEvent evFinal(const std::string &text) {
     pb::SessionEvent ev;
     ev.mutable_final_result()->set_text(text);
     return ev;
+}
+void pushChooseOk(FakeGateway &gw) {
+    Scripted<pb::SpeechChooseResponse> item;
+    item.response.mutable_result();
+    gw.speechChoose.push(std::move(item));
+}
+// 多引擎的测试数据(与 voice-core-harness 的同名函数相同)。
+pb::SessionEvent evLanes(const std::vector<std::pair<std::string, std::string>> &lanes) {
+    pb::SessionEvent ev;
+    for (const auto &lane : lanes) {
+        pb::SpeechLane *out = ev.mutable_speech_lanes()->add_lanes();
+        out->set_engine_id(lane.first);
+        out->set_state(pb::LANE_STATE_RECOGNIZING);
+        out->set_text(lane.second);
+    }
+    return ev;
+}
+pb::SessionEvent evChoice(uint64_t id, const std::vector<std::pair<std::string, std::string>> &items, uint32_t highlight) {
+    pb::SessionEvent ev;
+    pb::SpeechChoice *choice = ev.mutable_speech_choice();
+    choice->set_choice_id(id);
+    for (const auto &item : items) {
+        pb::SpeechChoiceItem *out = choice->add_items();
+        out->add_engine_ids(item.first);
+        out->set_text(item.second);
+    }
+    choice->set_highlight(highlight);
+    choice->set_countdown_ms(3000);
+    choice->set_countdown_total_ms(3000);
+    return ev;
+}
+std::vector<std::pair<std::string, std::string>> twoItems() { return {{"doubao", "你好"}, {"xunfei", "你号"}}; }
+// 选择卡的 SpeechChoose 调用(按顺序),取 (action, index)。
+std::vector<std::pair<int, uint32_t>> chooseCalls(FakeGateway &gw) {
+    std::vector<std::pair<int, uint32_t>> out;
+    for (const auto &call : gw.calls()) {
+        if (call.method == "SpeechChoose") out.emplace_back(call.action, call.index);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +408,86 @@ void voiceUiPanel(App &a) {
     check(!draftInPreedit, "the draft was never drawn as preedit");
 }
 
+// 选择卡打开时:引擎先接住键(不交给拼音):Down、Shift+Tab 移动,修饰键放行,字母吞掉(拼音不组合),
+// 数字 2 确认第 2 项,之后的键吞掉;SpeechFinal 上屏。
+void voiceChoiceKeys(App &a) {
+    pushOpenSession(*a.gw, "ib-choice");
+    Scripted<pb::SpeechPressResponse> press;
+    press.response.mutable_result();
+    a.gw->speechPress.push(std::move(press));
+    for (int i = 0; i < 3; ++i) pushChooseOk(*a.gw); // MOVE 两次、CONFIRM 一次
+    pushCloseSession(*a.gw);
+    setEngine(a, "pinshuo");
+
+    check(a.press(IBUS_KEY_Shift_R), "Shift_R press starts voice in the pinshuo engine");
+    a.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
+    a.gw->pushEvent(evChoice(7, twoItems(), 0));
+    check(pumpUntil([] { return seen.preedit == "[1 豆包:你好]  2 讯飞:你号"; }), "the choice is drawn in the preedit");
+    check(a.press(IBUS_KEY_Down), "Down is consumed while choosing");
+    check(seen.preedit == "1 豆包:你好  [2 讯飞:你号]", "Down moves the highlight at once");
+    check(a.press(IBUS_KEY_Tab, IBUS_SHIFT_MASK), "Shift+Tab is consumed while choosing");
+    check(seen.preedit == "[1 豆包:你好]  2 讯飞:你号", "Shift+Tab moves the highlight back");
+    check(!a.press(IBUS_KEY_Shift_L), "a bare modifier passes to the application");
+    check(a.press(IBUS_KEY_a), "a letter is swallowed while choosing");
+    check(a.gw->count("PinyinKey") == 0, "the letter never reaches the pinyin side");
+    check(a.press(IBUS_KEY_2), "digit 2 is consumed");
+    check(a.release(IBUS_KEY_2), "its release is swallowed");
+    check(a.press(IBUS_KEY_Return), "Return after the confirm is swallowed");
+    const auto calls = chooseCalls(*a.gw);
+    check(calls == std::vector<std::pair<int, uint32_t>>{{pb::CHOOSE_ACTION_MOVE, 1}, {pb::CHOOSE_ACTION_MOVE, 0}, {pb::CHOOSE_ACTION_CONFIRM, 1}},
+          "MOVE 1, MOVE 0, then CONFIRM index 1 (digit 2); nothing more");
+    a.gw->pushEvent(evFinal("你号"));
+    a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(pumpUntil([] { return !seen.commits.empty() && seen.preedit.empty(); }), "SpeechFinal commits and clears the preedit");
+    check(seen.commits == std::vector<std::string>{"你号"}, "the committed text is the chosen one");
+}
+
+// 选择卡打开时按 Esc:SpeechCancel,不上屏。
+void voiceChoiceEsc(App &a) {
+    pushOpenSession(*a.gw, "ib-choice-esc");
+    Scripted<pb::SpeechPressResponse> press;
+    press.response.mutable_result();
+    a.gw->speechPress.push(std::move(press));
+    Scripted<pb::SpeechCancelResponse> cancel;
+    cancel.response.mutable_result();
+    a.gw->speechCancel.push(std::move(cancel));
+    pushCloseSession(*a.gw);
+    setEngine(a, "pinshuo-voice");
+
+    check(a.press(IBUS_KEY_Shift_R), "press starts voice");
+    a.gw->pushEvent(evChoice(3, twoItems(), 0));
+    check(pumpUntil([] { return seen.preedit == "[1 豆包:你好]  2 讯飞:你号"; }), "the choice is drawn in the preedit");
+    check(a.press(IBUS_KEY_Escape), "Esc is consumed while choosing");
+    check(a.gw->count("SpeechCancel") == 1, "Esc sends SpeechCancel once");
+    check(chooseCalls(*a.gw).empty(), "Esc sends no SpeechChoose");
+    check(seen.preedit.empty() && seen.commits.empty(), "the preedit is cleared and nothing is committed");
+}
+
+// 界面辅助进程画选择卡;它报告点了第 2 项 -> CONFIRM index 1。
+void voiceChoiceUi(App &a) {
+    pushOpenSession(*a.gw, "ib-choice-ui");
+    Scripted<pb::SpeechPressResponse> press;
+    press.response.mutable_result();
+    a.gw->speechPress.push(std::move(press));
+    pushChooseOk(*a.gw);
+    pushCloseSession(*a.gw);
+    setEngine(a, "pinshuo-voice");
+
+    check(a.press(IBUS_KEY_Shift_R), "press starts voice");
+    a.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
+    a.gw->pushEvent(evChoice(9, twoItems(), 0));
+    check(pumpUntil([] {
+              const auto all = g_helper->scenes();
+              return !all.empty() && all.back().hasChoice;
+          }),
+          "the helper gets the choice scene");
+    const auto all = g_helper->scenes();
+    check(seen.preedit.empty(), "the preedit stays empty while the helper shows the choice");
+    check(g_helper->pushChoicePicked(all.back().seq, 1), "the helper reports a click on item 2");
+    check(pumpUntil([&] { return a.gw->count("SpeechChoose") == 1; }), "the click sends SpeechChoose");
+    check(chooseCalls(*a.gw) == std::vector<std::pair<int, uint32_t>>{{pb::CHOOSE_ACTION_CONFIRM, 1}}, "the click is CONFIRM index 1");
+}
+
 struct Scenario {
     const char *name;
     void (*run)(App &);
@@ -378,6 +498,8 @@ const Scenario kScenarios[] = {
     {"voice-cancel", voiceCancel},            {"pinyin-compose", pinyinCompose},        {"pinyin-blocks-voice", pinyinBlocksVoice},
     {"focus-out", focusOut},                  {"shared-session", sharedSession},
     {"voice-ui-panel", voiceUiPanel, true},
+    {"voice-choice-keys", voiceChoiceKeys},   {"voice-choice-esc", voiceChoiceEsc},
+    {"voice-choice-ui", voiceChoiceUi, true},
 };
 
 } // namespace

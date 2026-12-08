@@ -11,13 +11,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
-use pinshuo_proto::client::{CandidatePage, SpeechPhase};
+use pinshuo_proto::client::{CandidatePage, LaneState, SpeechChoiceItem, SpeechPhase};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
     frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
-    Platform, Scene, SceneResult, VoiceOutcome, VoicePanel,
+    Platform, Scene, SceneResult, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
+use serde_json::{json, Value};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -164,9 +165,9 @@ async fn expect_hello(inbound: &mut Streaming<HelperMessage>) {
         helper_message::Message::Hello(h) => {
             assert_eq!(h.protocol_version, UI_PROTOCOL_VERSION);
             let f = h.features.expect("Hello 缺 features");
-            // 原型不做覆盖层、光标跟随和鼠标点选,只有动画;它必须如实报告,前端才不会收起系统候选窗。
+            // 无头测试里没有覆盖层和光标跟随;选择卡可以点选(mouse_pick),候选卡还不能。它必须如实报告,前端才不会收起系统候选窗。
             assert!(f.animation);
-            assert!(!f.overlay && !f.caret_follow && !f.mouse_pick);
+            assert!(!f.overlay && !f.caret_follow && f.mouse_pick);
         }
         other => panic!("期望 HelperHello,收到 {other:?}"),
     }
@@ -360,3 +361,198 @@ mod overlay_tests;
 // 真实桌面(KDE Wayland)上的覆盖层验证,全部 ignore,手动在真实会话里跑(见 README)。
 #[path = "real_tests.rs"]
 mod real_tests;
+
+/// 界面拿到的状态(截图目录里的 scene-<seq>.json,由 bridge 在应用 Scene 时写下)。
+async fn wait_for_state(dir: &Path, seq: u64) -> Value {
+    let path = dir.join(format!("scene-{seq}.json"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(v) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "没有写出 {}", path.display());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn lane(engine: &str, state: LaneState, text: &str) -> VoiceLane {
+    VoiceLane { engine_id: engine.into(), state: state as i32, text: text.into(), level: 0.0 }
+}
+
+fn choice_item(engines: &[&str], text: &str) -> SpeechChoiceItem {
+    SpeechChoiceItem { engine_ids: engines.iter().map(|e| e.to_string()).collect(), text: text.into() }
+}
+
+fn voice_scene(seq: u64, phase: SpeechPhase, lanes: Vec<VoiceLane>, choice: Option<VoiceChoice>) -> Scene {
+    Scene { seq, voice: Some(VoicePanel { phase: phase as i32, lanes, choice, ..Default::default() }), ..Default::default() }
+}
+
+/// 发一个 Scene,等它被应用(SHOWN)、PNG 渲染出来,返回界面状态。
+async fn show(helper: &Helper, tx: &mpsc::Sender<FrontendMessage>, inbound: &mut Streaming<HelperMessage>, scene: Scene) -> Value {
+    let seq = scene.seq;
+    tx.send(scene_message(scene)).await.unwrap();
+    let r = next_result(inbound).await;
+    assert_eq!((r.seq, r.state), (seq, DisplayState::Shown as i32));
+    wait_for_png(&helper.shots, seq).await;
+    wait_for_state(&helper.shots, seq).await
+}
+
+/// 两条通道同时在听,各有草稿;两边差一个字在句中间(句末的字还在说,不标)。
+#[tokio::test]
+async fn two_lanes_show_each_engines_draft() {
+    let helper = Helper::spawn("two_lanes_show_each_engines_draft").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let scene = voice_scene(
+        1,
+        SpeechPhase::Listening,
+        vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("local", LaneState::Listening, "我想用报输入")],
+        None,
+    );
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert_eq!(state["voice"], true);
+    assert_eq!(state["lanes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(state["lanes"][0]["name"], "豆包");
+    assert_eq!(state["lanes"][0]["state"], "listen");
+    assert_eq!(state["lanes"][0]["marks"], json!([["我想用", "s"], ["包", "d"], ["输入", "s"]]));
+    assert!(state["choice"].is_null(), "没有选择卡");
+}
+
+/// 一条通道已就绪,一条失败(不可用),其余照常。
+#[tokio::test]
+async fn one_lane_ready_and_one_failed() {
+    let helper = Helper::spawn("one_lane_ready_and_one_failed").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let scene = voice_scene(
+        1,
+        SpeechPhase::Recognizing,
+        vec![lane("doubao", LaneState::Ready, "今天天气很好"), lane("xunfei", LaneState::Failed, "")],
+        None,
+    );
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert_eq!(state["lanes"][0]["state"], "ready");
+    assert_eq!(state["lanes"][1]["state"], "failed");
+    assert_eq!(state["lanes"][1]["marks"], json!([]));
+}
+
+/// 三条通道结果不一致:选择卡,第二项高亮,没有倒计时。
+#[tokio::test]
+async fn three_lane_choice_with_second_highlighted() {
+    let helper = Helper::spawn("three_lane_choice_with_second_highlighted").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], "天上午九点半要参加产品评审会议"),
+            choice_item(&["xunfei"], "天上午神点半要参加产品评审会议"),
+            choice_item(&["local"], "天上午九点半要参加产品评审会议,请"),
+        ],
+        highlight: 1,
+        auto_index: 0,
+        differences: 1,
+        ..Default::default()
+    };
+    let lanes = vec![lane("doubao", LaneState::Ready, "x"), lane("xunfei", LaneState::Ready, "y"), lane("local", LaneState::Ready, "z")];
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, lanes, Some(choice))).await;
+    let c = &state["choice"];
+    assert_eq!(c["rows"].as_array().map(Vec::len), Some(3));
+    assert_eq!(c["highlight"], 1);
+    assert_eq!(c["aligned"], true);
+    assert_eq!(c["differences"], 1);
+    assert_eq!((c["cd"].as_u64(), c["cdTotal"].as_u64()), (Some(0), Some(0)));
+    assert!(state["lanes"].is_null(), "选择卡取代通道视图");
+    assert_eq!(c["rows"][1]["name"], "讯飞");
+    // 每行的格子列数相同,改动格子在同一列。
+    let cols = c["rows"][0]["full"].as_array().unwrap().len();
+    assert!(c["rows"].as_array().unwrap().iter().all(|r| r["full"].as_array().unwrap().len() == cols));
+    assert_eq!(c["rows"][1]["full"][1], json!(["d", "神"]));
+}
+
+/// 倒计时过半:剩余毫秒数在 Scene 里,界面按自己的时钟走(截图时已经过去 60 毫秒)。
+#[tokio::test]
+async fn choice_countdown_at_about_half() {
+    let helper = Helper::spawn_with_env("choice_countdown_at_about_half", &[("PINSHUO_UI_SNAPSHOT_MS", "60")]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![choice_item(&["doubao"], "今天天汽很好"), choice_item(&["xunfei"], "今天天气很好")],
+        highlight: 0,
+        countdown_ms: 3000,
+        countdown_total_ms: 6000,
+        auto_index: 0,
+        differences: 1,
+    };
+    let scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert_eq!((state["choice"]["cd"].as_u64(), state["choice"]["cdTotal"].as_u64()), (Some(3000), Some(6000)));
+    assert_eq!(state["choice"]["auto"], "豆包");
+}
+
+/// 两个引擎说出同一句:合并成一项,名字连起来;另一项单独一行。
+#[tokio::test]
+async fn merged_choice_lists_both_engines_on_one_item() {
+    let helper = Helper::spawn("merged_choice_lists_both_engines_on_one_item").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![choice_item(&["doubao", "local"], "我想用豆包输入法"), choice_item(&["xunfei"], "我想用豆包输入发")],
+        highlight: 0,
+        auto_index: 0,
+        differences: 1,
+        countdown_ms: 4000,
+        countdown_total_ms: 6000,
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    assert_eq!(state["choice"]["rows"][0]["name"], "豆包 + 本地");
+    assert_eq!(state["choice"]["rows"][0]["ids"], json!(["doubao", "local"]));
+    assert_eq!(state["choice"]["rows"][1]["name"], "讯飞");
+    assert_eq!(state["choice"]["auto"], "豆包 + 本地");
+}
+
+/// 选完之后,最终文字单独一条 ENDED/FINAL:选择卡收起,界面回到普通的语音胶囊。
+#[tokio::test]
+async fn choice_gives_way_to_the_final_text() {
+    let helper = Helper::spawn("choice_gives_way_to_the_final_text").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![choice_item(&["doubao"], "我想用豆包"), choice_item(&["xunfei"], "我想用讯飞")],
+        highlight: 0,
+        auto_index: 0,
+        differences: 1,
+        ..Default::default()
+    };
+    show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+
+    let ended = Scene {
+        seq: 2,
+        voice: Some(VoicePanel {
+            phase: SpeechPhase::Ended as i32,
+            outcome: VoiceOutcome::Final as i32,
+            final_text: "我想用豆包".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let state = show(&helper, &tx, &mut inbound, ended).await;
+    assert!(state["choice"].is_null() && state["lanes"].is_null());
+    assert_eq!(state["outcome"], VoiceOutcome::Final as i32);
+}
+
+/// 单引擎(没有通道,没有选择卡)的语音面板不带任何多引擎状态。
+#[tokio::test]
+async fn single_engine_panel_has_no_multi_engine_state() {
+    let helper = Helper::spawn("single_engine_panel_has_no_multi_engine_state").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Listening, vec![lane("doubao", LaneState::Listening, "你")], None)).await;
+    assert!(state["lanes"].is_null() && state["choice"].is_null());
+}
+

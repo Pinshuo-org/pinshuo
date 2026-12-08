@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{Appearance, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, Placement, Scene};
+use pinshuo_proto::ui::{helper_message, Appearance, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, Placement, Scene};
 
 use crate::locator::{self, Located};
 use crate::overlay;
 use crate::settings;
 use crate::sound;
 use crate::theme;
-use crate::server::{Reply, Sink, UiServer};
+use crate::server::{Outbox, Reply, Sink, UiServer};
 use crate::view::View;
 
 /// 进程级配置,由 main 在启动 Qt 之前写入。
@@ -35,6 +35,12 @@ pub struct Config {
 }
 
 pub static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// 界面协议的发送出口(鼠标点选的选择卡经它回到前端)。由 `run_server` 在开始监听前设置。
+pub static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
+
+/// 当前选择卡所在 Scene 的完整序号(协议里是 u64;界面属性里的序号只有 31 位)。
+static CHOICE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -61,6 +67,8 @@ pub mod qobject {
         #[qproperty(i32, voice_outcome, cxx_name = "voiceOutcome")]
         #[qproperty(QString, voice_final, cxx_name = "voiceFinal")]
         #[qproperty(QString, voice_verify, cxx_name = "voiceVerify")]
+        #[qproperty(QString, voice_lanes, cxx_name = "voiceLanes")]
+        #[qproperty(QString, voice_choice, cxx_name = "voiceChoice")]
         #[qproperty(bool, notice_visible, cxx_name = "noticeVisible")]
         #[qproperty(QString, notice_text, cxx_name = "noticeText")]
         #[qproperty(bool, exit_immediate, cxx_name = "exitImmediate")]
@@ -90,6 +98,11 @@ pub mod qobject {
         /// QML 在根对象创建完成后调用一次,启动界面协议的服务。
         #[qinvokable]
         fn start(self: Pin<&mut UiBridge>);
+
+        /// 选择卡里鼠标点了第 `index` 项:经界面协议回到前端(ChoicePicked),前端转成确认。
+        #[qinvokable]
+        #[cxx_name = "choicePick"]
+        fn choice_pick(self: &UiBridge, index: i32);
 
         /// 语音面板的屏幕偏好(`voiceScreens`)选中哪块屏:`names` 是 Qt 的屏幕名用 U+001F 连起来,返回下标,没有对得上的是 -1。
         #[qinvokable]
@@ -127,6 +140,8 @@ pub struct UiBridgeRust {
     voice_outcome: i32,
     voice_final: QString,
     voice_verify: QString,
+    voice_lanes: QString,
+    voice_choice: QString,
     notice_visible: bool,
     notice_text: QString,
     exit_immediate: bool,
@@ -173,6 +188,8 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_outcome(v.voice_outcome);
         self.as_mut().set_voice_final(QString::from(v.voice_final.as_str()));
         self.as_mut().set_voice_verify(QString::from(v.voice_verify.as_str()));
+        self.as_mut().set_voice_lanes(QString::from(v.lanes.as_str()));
+        self.as_mut().set_voice_choice(QString::from(v.choice.as_str()));
         self.as_mut().set_notice_text(QString::from(v.notice_text.as_str()));
         self.as_mut().set_exit_immediate(v.exit_immediate);
         self.as_mut().set_card_visible(v.card_visible);
@@ -200,6 +217,15 @@ impl qobject::UiBridge {
 
     pub fn place_window(&self, x: i32, y: i32) {
         overlay::move_to(x, y);
+    }
+
+    pub fn choice_pick(&self, index: i32) {
+        let Ok(index) = u32::try_from(index) else { return };
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: CHOICE_SEQ.load(Ordering::SeqCst), index })),
+            });
+        }
     }
 
     pub fn choose_screen(&self, names: &QString) -> i32 {
@@ -272,6 +298,9 @@ impl Sink for QtSink {
         // 回话按前端发来的内容算(收起就是 HIDDEN),界面自己补的"完成"不影响它。
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
         let seq = (scene.seq & 0x7fff_ffff) as i32;
+        if scene.voice.as_ref().is_some_and(|v| v.choice.is_some()) {
+            CHOICE_SEQ.store(scene.seq, Ordering::SeqCst);
+        }
         // 提示音:录音开始、最终文字上屏各一声。播放从不阻塞,也不影响回话。
         {
             let mut prev = self.voice_state.lock().unwrap();
@@ -286,6 +315,10 @@ impl Sink for QtSink {
                 self.sound.play(kind);
             }
             *prev = next;
+        }
+        // 测试用:截图目录里同时写下界面拿到的状态(JSON),测试检查的是这份,不是猜 PNG。
+        if let Some(dir) = CONFIG.get().and_then(|c| c.snapshot_dir.as_ref()) {
+            let _ = std::fs::write(dir.join(format!("scene-{seq}.json")), view.state_json().to_string());
         }
         // 队列失败时闭包不会运行,所以 reply 放在共享槽里,谁先取到谁调用。
         let slot: Arc<Mutex<Option<Reply>>> = Arc::new(Mutex::new(Some(reply)));
@@ -432,7 +465,8 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         let features = HelperFeatures {
             overlay: can_overlay,
             caret_follow: can_overlay,
-            mouse_pick: false,
+            // 选择卡可以用鼠标点选(窗口只在选择卡出现时接收鼠标);候选卡还不能点。
+            mouse_pick: true,
             animation: true,
             locates_system_popup: locator_state.is_some(),
         };
@@ -445,6 +479,7 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
             sound: sound::Player::from_env(),
         };
         let server = UiServer::new(Arc::new(sink), features, env!("CARGO_PKG_VERSION"));
+        let _ = OUTBOX.set(server.outbox());
         let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
         eprintln!("pinshuo-ui: 监听 {}", listen.display());
         let served = tonic::transport::Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(incoming).await;

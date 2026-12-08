@@ -68,6 +68,29 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
         seen.level = scene.voice().level();
         seen.outcome = scene.voice().outcome();
         seen.finalText = scene.voice().final_text();
+        for (const auto &lane : scene.voice().lanes()) {
+            SeenLane out;
+            out.engineId = lane.engine_id();
+            out.state = lane.state();
+            out.text = lane.text();
+            out.level = lane.level();
+            seen.lanes.push_back(out);
+        }
+        seen.hasChoice = scene.voice().has_choice();
+        if (seen.hasChoice) {
+            const auto &choice = scene.voice().choice();
+            for (const auto &item : choice.items()) {
+                std::string engines;
+                for (const auto &id : item.engine_ids()) engines += (engines.empty() ? "" : "+") + id;
+                seen.choice.engineIds.push_back(engines);
+                seen.choice.texts.push_back(item.text());
+            }
+            seen.choice.highlight = choice.highlight();
+            seen.choice.countdownMs = choice.countdown_ms();
+            seen.choice.countdownTotalMs = choice.countdown_total_ms();
+            seen.choice.autoIndex = choice.auto_index();
+            seen.choice.differences = choice.differences();
+        }
         seen.exit = scene.exit();
         seen.cardPreedit = scene.card().preedit();
         seen.cardRun = scene.card().run_text();
@@ -103,6 +126,15 @@ bool FakeHelper::pushCancel() {
     if (!stream_) return false;
     ui::v1::HelperMessage message;
     message.mutable_cancel_requested();
+    return stream_->Write(message);
+}
+
+bool FakeHelper::pushChoicePicked(uint64_t sceneSeq, uint32_t index) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!stream_) return false;
+    ui::v1::HelperMessage message;
+    message.mutable_choice_picked()->set_scene_seq(sceneSeq);
+    message.mutable_choice_picked()->set_index(index);
     return stream_->Write(message);
 }
 

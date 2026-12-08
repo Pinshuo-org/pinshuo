@@ -16,6 +16,17 @@
 
 #include "ui-client.h"
 
+// 选择卡的键映射在 common 里用 X11 keysym 字面值写的(choiceKeyFromKeysym),这里核对 fcitx5 的值与之相同。
+static_assert(FcitxKey_Tab == 0xff09 && FcitxKey_ISO_Left_Tab == 0xfe20 && FcitxKey_Return == 0xff0d && FcitxKey_KP_Enter == 0xff8d,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(FcitxKey_Escape == 0xff1b && FcitxKey_Left == 0xff51 && FcitxKey_Up == 0xff52 && FcitxKey_Right == 0xff53 &&
+                  FcitxKey_Down == 0xff54,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(FcitxKey_KP_1 == 0xffb1 && FcitxKey_KP_9 == 0xffb9 && FcitxKey_1 == 0x31 && FcitxKey_9 == 0x39,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(FcitxKey_Shift_L == 0xffe1 && FcitxKey_Hyper_R == 0xffee && FcitxKey_ISO_Level3_Shift == 0xfe03,
+              "keysym values used by choiceKeyFromKeysym");
+
 namespace pinshuo {
 namespace {
 
@@ -142,10 +153,22 @@ VoiceAddon::~VoiceAddon() {
 // 按键的去向:
 //   - 语音热键(默认右 Shift):按下调 SpeechPress,松开调 SpeechRelease,结果经 SessionEvents 上屏。
 //   - 语音进行中按 Esc:取消语音。
+//   - 多引擎选择卡打开时:数字、方向、Tab、Enter、Esc 归语音(见 VoiceController::handleChoiceKey),其余非修饰键吞掉。
 //   - 其余键不管。
 void VoiceAddon::onKey(fcitx::KeyEvent &event) {
     fcitx::InputContext *ic = event.inputContext();
     VoiceController &voice = *ic->propertyFor(&factory_)->voice;
+    if (voice.choiceActive()) {
+        // 多引擎选择卡打开时键盘归语音(不论当前是哪个输入法):单独的修饰键交还应用;其余键,按下时处理,
+        // 抬起时都吞掉,不让应用看到。
+        const fcitx::Key raw = event.rawKey();
+        const ChoiceKey key = choiceKeyFromKeysym(static_cast<uint32_t>(raw.sym()), raw.states().test(fcitx::KeyState::Shift),
+                                                  raw.states().testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super}));
+        if (key.kind == ChoiceKey::Kind::Modifier) return;
+        if (!event.isRelease()) voice.handleChoiceKey(key);
+        event.filterAndAccept();
+        return;
+    }
     if (event.rawKey().sym() == voiceKeySym_) {
         if (event.isRelease()) {
             if (voice.released()) event.filterAndAccept();

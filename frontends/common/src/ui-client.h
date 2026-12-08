@@ -51,6 +51,8 @@ using UiPoster = std::function<void(std::function<void()>)>;
 struct UiHandlers {
     std::function<void(uint64_t seq, ui::v1::DisplayState, ui::v1::DisplayFailure)> sceneResult;
     std::function<void()> cancelRequested;                  // 用户点了语音面板上的取消
+    // 用户用鼠标点了选择卡的第 index 项。scene_seq 是画着选择卡的那个 Scene 的 seq。
+    std::function<void(uint64_t sceneSeq, uint32_t index)> choicePicked;
     std::function<void(const std::string &reason)> linkLost; // 辅助进程变得不可用;reason 是固定字符串,不含输入内容
 };
 

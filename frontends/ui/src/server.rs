@@ -6,7 +6,7 @@
 //!   但仍然回一条带该 seq 和当前显示状态的结果,前端的 200 毫秒规则不会落空。
 
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pinshuo_proto::ui::ui_service_server::UiService;
 use pinshuo_proto::ui::{
@@ -30,15 +30,46 @@ pub trait Sink: Send + Sync + 'static {
     fn apply_placement(&self, placement: Placement);
 }
 
+/// 辅助进程发给前端的事件(鼠标点选等)的出口。界面线程经它发送,不等待也不阻塞;
+/// 只有会话流存活时才有效,流结束后发送返回 false。
+#[derive(Default)]
+pub struct Outbox {
+    tx: Mutex<Option<mpsc::Sender<Result<HelperMessage, Status>>>>,
+}
+
+impl Outbox {
+    /// 发送一条;会话不在或通道满时丢弃并返回 false(界面的点击不值得阻塞渲染)。
+    pub fn send(&self, message: HelperMessage) -> bool {
+        match self.tx.lock().unwrap().as_ref() {
+            Some(tx) => tx.try_send(Ok(message)).is_ok(),
+            None => false,
+        }
+    }
+
+    fn attach(&self, tx: mpsc::Sender<Result<HelperMessage, Status>>) {
+        *self.tx.lock().unwrap() = Some(tx);
+    }
+
+    fn detach(&self) {
+        *self.tx.lock().unwrap() = None;
+    }
+}
+
 pub struct UiServer<S: Sink> {
     sink: Arc<S>,
     features: HelperFeatures,
     version: String,
+    outbox: Arc<Outbox>,
 }
 
 impl<S: Sink> UiServer<S> {
     pub fn new(sink: Arc<S>, features: HelperFeatures, version: impl Into<String>) -> Self {
-        Self { sink, features, version: version.into() }
+        Self { sink, features, version: version.into(), outbox: Arc::new(Outbox::default()) }
+    }
+
+    /// 发送出口,由界面一侧保存(界面的鼠标事件经它回到前端)。
+    pub fn outbox(&self) -> Arc<Outbox> {
+        self.outbox.clone()
     }
 
     fn hello(&self) -> HelperMessage {
@@ -69,6 +100,7 @@ impl<S: Sink> UiService for UiServer<S> {
         // 立刻返回响应流,Hello 的校验放进后台任务:客户端常常是先拿到响应再发第一条消息,
         // 在这里等 Hello 会让双方互相等待。
         let sink = self.sink.clone();
+        let outbox = self.outbox.clone();
         let hello_message = self.hello();
         tokio::spawn(async move {
             // 第一条必须是 Hello,否则以 failed_precondition 结束流。
@@ -87,6 +119,7 @@ impl<S: Sink> UiService for UiServer<S> {
                 // 版本不同:回了自己的版本就结束流(tx 随任务结束被丢弃),由前端退回系统自带候选窗。
                 return;
             }
+            outbox.attach(tx.clone());
             let mut last_seq: u64 = 0;
             // 当前显示状态,供过期的 Scene 回话用。
             let state = Arc::new(AtomicI32::new(DisplayState::Hidden as i32));
@@ -117,6 +150,7 @@ impl<S: Sink> UiService for UiServer<S> {
                     Some(frontend_message::Message::Hello(_)) | None => {}
                 }
             }
+            outbox.detach();
             // 前端关流或断开:收起界面,避免留下孤立的卡片。
             let hide = Scene { exit: pinshuo_proto::ui::ExitStyle::Immediate as i32, ..Scene::default() };
             sink.apply_scene(hide, Box::new(|_, _| {}));
@@ -157,13 +191,19 @@ mod tests {
     }
 
     async fn start(sink: Arc<FakeSink>) -> UiServiceClient<tonic::transport::Channel> {
+        start_with_outbox(sink).await.0
+    }
+
+    /// 同 `start`,另外返回界面一侧的发送出口(模拟界面的鼠标点选)。
+    async fn start_with_outbox(sink: Arc<FakeSink>) -> (UiServiceClient<tonic::transport::Channel>, Arc<Outbox>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = UiServer::new(sink, HelperFeatures { animation: true, ..Default::default() }, "test");
+        let outbox = server.outbox();
         tokio::spawn(async move {
             Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(TcpListenerStream::new(listener)).await.unwrap();
         });
-        UiServiceClient::connect(format!("http://{addr}")).await.unwrap()
+        (UiServiceClient::connect(format!("http://{addr}")).await.unwrap(), outbox)
     }
 
     fn hello(version: u32) -> FrontendMessage {
@@ -290,5 +330,38 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(*sink.appearances.lock().unwrap(), 1);
+    }
+
+    /// 界面的选择卡被点了一项:只有会话流存活时才送到前端;流结束后发送失败。
+    #[tokio::test]
+    async fn a_choice_pick_reaches_the_open_session_only() {
+        let sink = Arc::new(FakeSink::default());
+        let (mut client, outbox) = start_with_outbox(sink).await;
+        let pick = |seq: u64, index: u32| HelperMessage {
+            message: Some(helper_message::Message::ChoicePicked(pinshuo_proto::ui::ChoicePicked { scene_seq: seq, index })),
+        };
+        assert!(!outbox.send(pick(1, 0)), "没有会话时不能发");
+
+        let (tx, rx) = mpsc::channel(8);
+        let mut inbound = client.session(ReceiverStream::new(rx)).await.unwrap().into_inner();
+        tx.send(hello(UI_PROTOCOL_VERSION)).await.unwrap();
+        inbound.next().await.unwrap().unwrap();
+
+        assert!(outbox.send(pick(7, 2)));
+        match inbound.next().await.unwrap().unwrap().message {
+            Some(helper_message::Message::ChoicePicked(p)) => assert_eq!((p.scene_seq, p.index), (7, 2)),
+            other => panic!("应是 ChoicePicked,实际 {other:?}"),
+        }
+
+        // 前端关流后,会话结束、出口摘掉;之后的点击发不出去。
+        drop(tx);
+        drop(inbound);
+        for _ in 0..100 {
+            if !outbox.send(pick(8, 0)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("会话结束后出口仍然可用");
     }
 }

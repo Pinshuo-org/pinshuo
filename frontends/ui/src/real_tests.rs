@@ -229,7 +229,7 @@ async fn expect_hello_real(inbound: &mut Streaming<HelperMessage>) {
             assert!(f.overlay, "在 KWin 里辅助进程必须报告 overlay=true");
             assert!(f.caret_follow, "在 KWin 里辅助进程必须报告 caret_follow=true");
             assert!(f.locates_system_popup, "在 KWin 里脚本装得上,辅助进程必须报告 locates_system_popup=true");
-            assert!(!f.mouse_pick);
+            assert!(f.mouse_pick);
         }
         other => panic!("期望 HelperHello,收到 {other:?}"),
     }

@@ -16,7 +16,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "ui-client.h"
 #include "voice-controller.h"
@@ -30,12 +32,17 @@ struct VoiceViewContent {
     float level = 0; // 录音中的输入电平 0 到 1;后端不能提供时恒为 0
     ui::v1::VoiceOutcome outcome = ui::v1::VOICE_OUTCOME_UNSPECIFIED; // phase 为 ENDED 时有效
     std::string text;
+    // 多引擎(决策 0007):通道至少两条时才有 lanes;choice 有值时画选择卡。都为空时就是单引擎面板。
+    std::vector<client::v1::SpeechLane> lanes;
+    std::optional<client::v1::SpeechChoice> choice;
 };
 
 class VoiceView {
 public:
     // ui 为空表示不用辅助进程(纯预编辑)。cancelRequested:用户点了面板上的取消。
-    VoiceView(VoiceHost &host, UiClient *ui, std::function<void()> cancelRequested);
+    // choicePicked:用户用鼠标点了选择卡的第 index 项(只在辅助进程画着这张选择卡时才会发生)。
+    VoiceView(VoiceHost &host, UiClient *ui, std::function<void()> cancelRequested,
+              std::function<void(uint32_t index)> choicePicked = nullptr);
     ~VoiceView();
 
     VoiceView(const VoiceView &) = delete;
@@ -62,6 +69,7 @@ private:
     void ensureSubscribed();
     void drawPreedit(const std::string &text);
     void onSceneResult(uint64_t seq, ui::v1::DisplayState state, ui::v1::DisplayFailure failure);
+    void onChoicePicked(uint64_t sceneSeq, uint32_t index);
     void onResultTimeout();
     void onLinkLost(const std::string &reason);
     void fallBack();
@@ -69,7 +77,10 @@ private:
     VoiceHost &host_;
     UiClient *ui_;
     std::function<void()> cancelRequested_;
+    std::function<void(uint32_t)> choicePicked_;
     uint64_t subscription_ = 0;
+    // 画着选择卡的 Scene 的 seq。鼠标点击只认这些 Scene 上的选择(旧的或别的选择的点击忽略)。
+    std::set<uint64_t> choiceScenes_;
 
     std::optional<VoiceViewContent> current_; // 此刻应显示的面板;空表示没有
     uint64_t latestSeq_ = 0;                  // 最近发出且还在等结果(或刚得到结果)的 Scene

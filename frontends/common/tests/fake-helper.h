@@ -2,7 +2,7 @@
 // 它和真辅助进程(frontends/ui)说同一份契约 protocol/ui/ui.proto,所以前端走的是真实的流、Hello 和 SceneResult。
 //
 // 可调:Hello 里的协议版本和 overlay 能力;对每个带面板的 Scene 回 SHOWN、回 FAILED、或不回(用来测 200 毫秒规则);
-// 主动推 CancelRequested;从服务端关流。记录收到的 Hello 和 Scene(只记测试要看的字段)。
+// 主动推 CancelRequested 和 ChoicePicked;从服务端关流。记录收到的 Hello 和 Scene(只记测试要看的字段)。
 #pragma once
 
 #include <atomic>
@@ -22,10 +22,32 @@ namespace test {
 
 enum class HelperReply { Shown, Failed, Silent };
 
+// 多引擎通道(VoicePanel.lanes)的一项。
+struct SeenLane {
+    std::string engineId;
+    int state = 0;
+    std::string text;
+    float level = 0;
+};
+
+// 多引擎选择卡(VoicePanel.choice)。
+struct SeenChoice {
+    std::vector<std::string> engineIds; // 每项的引擎,用 + 连接
+    std::vector<std::string> texts;
+    uint32_t highlight = 0;
+    uint32_t countdownMs = 0;
+    uint32_t countdownTotalMs = 0;
+    uint32_t autoIndex = 0;
+    uint32_t differences = 0;
+};
+
 struct SeenScene {
     uint64_t seq = 0;
     bool hasVoice = false;
     bool hasCard = false;
+    std::vector<SeenLane> lanes;
+    bool hasChoice = false;
+    SeenChoice choice;
     int phase = 0;
     std::string draft;
     float level = 0;
@@ -62,6 +84,8 @@ public:
 
     // 给当前流推一个 CancelRequested。返回是否有流可推。
     bool pushCancel();
+    // 给当前流推一个 ChoicePicked(模拟鼠标点了选择卡的第 index 项)。sceneSeq 是 Scene 的 seq。返回是否有流可推。
+    bool pushChoicePicked(uint64_t sceneSeq, uint32_t index);
     // 服务端关掉当前流(模拟辅助进程崩溃或退出)。
     void dropStream();
 

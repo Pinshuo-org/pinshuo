@@ -168,6 +168,16 @@ grpc::Status FakeGateway::SpeechCancel(grpc::ServerContext *, const client::v1::
     return answer("SpeechCancel", speechCancel, response);
 }
 
+grpc::Status FakeGateway::SpeechChoose(grpc::ServerContext *, const client::v1::SpeechChooseRequest *request,
+                                       client::v1::SpeechChooseResponse *response) {
+    Call call{"SpeechChoose", request->session_id()};
+    call.choiceId = request->choice_id();
+    call.action = static_cast<int>(request->action());
+    call.index = request->index();
+    record(call);
+    return answer("SpeechChoose", speechChoose, response);
+}
+
 grpc::Status FakeGateway::SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
                                         grpc::ServerWriter<client::v1::SessionEvent> *writer) {
     record(Call{"SessionEvents", request->session_id()});

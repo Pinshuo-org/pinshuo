@@ -6,7 +6,9 @@ import pinshuo.ui
 // 视觉和动效取自台阶输入法(taijie-candidates、taijie-voice-hud),对照清单见 docs/ui-parity-taijie.md:
 //   - 配色、字体、动画速度跟随系统(ui.theme,Rust 一侧 theme.rs 从 kdeglobals 和 fcitx5 的 classicui.conf 算出);
 //   - 候选卡片:弹簧入场、行逐个错开出现、数字徽标和"空格"标签、预编辑字母逐个升入、累计行里待确认的词加下划线、高亮方块弹簧移动;
-//   - 语音:深色胶囊(圆点、两圈光环、7 根条随音量跳动)、入场弹簧、完成时绿色对勾和扩散环、没听清时抖动。
+//   - 语音:深色胶囊(圆点、两圈光环、7 根条随音量跳动)、入场弹簧、完成时绿色对勾和扩散环、没听清时抖动;
+//   - 多引擎(决策 0007):每个引擎一条通道,结果不一致时是选择卡(编号、差异标注、折叠、倒计时细条、按键提示),
+//     视觉取自台阶 taijie-voice-hud 的 DUAL_* 通道和挑选窗。只有一个引擎时不出现,胶囊照旧。
 // 窗口:覆盖层模式下(ui.overlayMode 非 0)不抢焦点、置顶、点击穿透,并按光标、系统候选窗(Wayland)或回退位置摆放。
 // 窗口大小只随"哪块面板在显示"变,不随动画变:动画只在窗口里面发生,免得每一帧都让合成器改一次窗口大小。
 Window {
@@ -342,17 +344,18 @@ Window {
     readonly property bool noticeShown: ui.noticeVisible
     // 窗口晚一拍再映射:显示的那一刻窗口大小和位置的绑定还没全部更新,按旧大小映射的 layer-shell 表面会被截成一条。
     property bool mapped: false
-    readonly property bool wantVisible: cardShown || voiceShown || noticeShown
+    readonly property bool wantVisible: cardShown || voiceShown || noticeShown || multiShown
     onWantVisibleChanged: Qt.callLater(function () { root.mapped = root.wantVisible })
     visible: mapped
-    width: voiceShown ? voiceBoxW + 2 * vpad : (cardShown ? cardMaxW : 360) + 2 * shadowPad
-    height: voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
-                       : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
+    width: multiShown ? multiW + 2 * vpad : voiceShown ? voiceBoxW + 2 * vpad : (cardShown ? cardMaxW : 360) + 2 * shadowPad
+    height: multiShown ? multiBoxH + 2 * vpad + (noticeShown ? 72 : 0)
+          : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
+          : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
-    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透(鼠标点选还没做,所以窗口不接鼠标)。
+    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现时例外:窗口接收鼠标,可以点选一项。
     // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ui.overlayMode !== 0 ? Qt.WindowTransparentForInput : 0)
+           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) ? Qt.WindowTransparentForInput : 0)
            | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 ? Qt.Tool : 0))
 
     // ---- 摆放 ----
@@ -467,6 +470,7 @@ Window {
         target: ui
         function onSceneSeqChanged() {
             if (ui.voiceVisible) root.applyVoice(); else root.voiceGone()
+            if (root.multiWanted) root.applyMulti(); else root.leaveMulti()
             if (ui.cardVisible) root.applyCard(); else root.cardGone()
             if (ui.snapshotDir !== "" && root.wantVisible)
                 snapshotTimer.restart()
@@ -760,7 +764,7 @@ Window {
     // ================= 语音胶囊 =================
     Rectangle {
         id: capsule
-        visible: root.voiceShown
+        visible: root.voiceShown && !root.multiShown
         width: root.capW
         height: root.capH
         radius: Math.min(height / 2, root.big ? 28 : 26)
@@ -950,7 +954,7 @@ Window {
     Shadow {
         anchors.fill: undefined
         x: capsule.x; y: capsule.y; width: capsule.width; height: capsule.height
-        visible: root.voiceShown
+        visible: root.voiceShown && !root.multiShown
         radiusOf: capsule.radius
         alphaEach: 0.07
         opacity: capsule.opacity
@@ -958,11 +962,385 @@ Window {
         transformOrigin: capsule.transformOrigin
     }
 
+    // ================= 多引擎:每个引擎一条通道,或结果不一致时的选择卡 =================
+    // 数据来自 ui.voiceLanes(通道,JSON 数组)和 ui.voiceChoice(选择卡,JSON 对象),由 Rust 一侧从 Scene 算出(view.rs)。
+    // 单引擎时两者都是空的:这一段不出现,胶囊照旧。选择卡取代通道视图。
+    readonly property string warnHex: "#ffc266"        // 有改动的字(琥珀)
+    readonly property string goodHex: "#6ee0a0"        // 已就绪、高亮的项
+    function parseList(s) { if (s === "") return []; try { return JSON.parse(s) } catch (e) { return [] } }
+    readonly property var laneList: parseList(ui.voiceLanes)
+    readonly property var choiceData: {
+        if (ui.voiceChoice === "") return null
+        try { return JSON.parse(ui.voiceChoice) } catch (e) { return null }
+    }
+    readonly property bool choiceOn: choiceData !== null
+    readonly property bool laneOn: !choiceOn && laneList.length >= 2
+    readonly property bool multiWanted: ui.voiceVisible && (choiceOn || laneOn)
+    property bool multiShown: false             // 面板还在屏幕上(含离场动画)
+    property real mAppear: 0                    // 入场弹簧 / 离场淡出
+    property var fullRows: ({})                 // 选择卡:哪些行显示全文
+    property real cdLeft: 0                     // 倒计时剩余毫秒(界面自己的时钟)
+    property real cdAt: 0                       // 收到这个选择 Scene 的本地时刻(Date.now)
+    readonly property bool counting: multiShown && choiceOn && choiceData.cdTotal > 0
+    readonly property real multiW: Math.min(640, Math.max(Screen.width, 480) - 64)
+    readonly property real mPad: 20
+    readonly property real mHeadH: 44
+    readonly property real mBodyW: multiW - 2 * mPad
+    readonly property real multiBoxH: mPad + mHeadH + mBody.implicitHeight + (choiceOn ? 14 + 28 : 0) + mPad
+    readonly property int readyLanes: laneOn ? countState("ready") : 0
+    readonly property string multiTitle: choiceOn ? "选择更合适的结果" : (countState("listen") > 0 ? "聆听中" : "识别中")
+    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + " 秒后自动选用 " + choiceData.auto : ""
+
+    function countState(s) { var n = 0; for (var i = 0; i < laneList.length; ++i) if (laneList[i].state === s) ++n; return n }
+    function laneStateText(s) {
+        return s === "listen" ? "聆听" : s === "recognizing" ? "识别" : s === "ready" ? "就绪"
+             : s === "no_speech" ? "没听清" : s === "failed" ? "不可用" : ""
+    }
+    function mixInk(c, f) { return Qt.rgba(ink.r + (c.r - ink.r) * f, ink.g + (c.g - ink.g) * f, ink.b + (c.b - ink.b) * f, 1) }
+    function marksHtml(segs) {
+        var out = ""
+        for (var i = 0; i < segs.length; ++i) {
+            var sg = segs[i]
+            out += sg[1] === "d" ? '<font color="' + warnHex + '"><u>' + esc(sg[0]) + '</u></font>' : esc(sg[0])
+        }
+        return out
+    }
+    function toggleFull(i) { var f = Object.assign({}, fullRows); f[i] = !(f[i] === true); fullRows = f }
+    function syncChoiceClock() {
+        if (choiceOn && choiceData.cdTotal > 0) { cdLeft = choiceData.cd; cdAt = Date.now() }
+        else cdLeft = 0
+    }
+    Timer {
+        id: cdTick
+        interval: 50; repeat: true
+        running: root.counting
+        onTriggered: root.cdLeft = Math.max(0, root.choiceData.cd - (Date.now() - root.cdAt))
+    }
+    SpringAnimation { id: mEnter; target: root; property: "mAppear"; to: 1; spring: 3.4; damping: 0.26; epsilon: 0.002; modulus: 0 }
+    NumberAnimation { id: mExit; target: root; property: "mAppear"; to: 0; duration: root.dur(220); easing.type: Easing.InCubic; onStopped: if (root.mAppear <= 0.001) root.closeMulti() }
+    // 有通道或选择卡的 Scene 到了:面板入场(已在屏上就不重播),并按这个 Scene 更新倒计时。
+    function applyMulti() {
+        mExit.stop()
+        if (!multiShown) { multiShown = true; mAppear = 0 }
+        if (calm) mAppear = 1
+        else if (mAppear < 0.999 && !mEnter.running) mEnter.restart()
+        syncChoiceClock()
+    }
+    // 没有通道也没有选择卡了:取消、没听到、或已经选定。取消和完成立刻收起(完成后语音胶囊接着显示结果)。
+    function leaveMulti() {
+        if (!multiShown) return
+        if (ui.exitImmediate || ui.voicePhase === 3) { closeMulti(); return }
+        if (mExit.running) return
+        mEnter.stop(); mExit.restart()
+    }
+    function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; fullRows = ({}); cdLeft = 0 }
+
+    Shadow {
+        anchors.fill: undefined
+        x: multi.x; y: multi.y; width: multi.width; height: multi.height
+        visible: root.multiShown
+        radiusOf: 22
+        alphaEach: 0.07
+        opacity: multi.opacity
+        scale: multi.scale
+        transformOrigin: multi.transformOrigin
+    }
+    Rectangle {
+        id: multi
+        visible: root.multiShown
+        x: root.vpad
+        y: root.vpad + (1 - Math.min(root.mAppear, 1)) * 14
+        width: root.multiW
+        height: root.multiBoxH
+        radius: 22
+        color: root.ink
+        opacity: Math.min(1, root.mAppear * 1.8)
+        scale: 0.95 + 0.05 * Math.min(root.mAppear, 1.04)
+        transformOrigin: Item.Top
+        Accessible.role: Accessible.StaticText
+        Accessible.name: root.multiTitle
+
+        // 标题行:圆点、状态(选择卡时是"选择更合适的结果")、倒计时文字;右边是处数,或已就绪的通道数
+        Item {
+            id: mHead
+            x: root.mPad; y: root.mPad
+            width: root.mBodyW; height: root.mHeadH
+            Rectangle {
+                id: mOrb
+                x: 0; y: (parent.height - 10) / 2
+                width: 10; height: 10; radius: 5
+                color: root.choiceOn || root.readyLanes > 0 ? root.paper : root.live
+                opacity: root.choiceOn ? 1 : 0.6 + 0.4 * Math.abs(Math.sin(root.t * 3.2))
+            }
+            Text {
+                id: mTitle
+                x: 22; y: (parent.height - height) / 2
+                text: root.multiTitle
+                color: root.paper
+                font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium
+            }
+            Text {
+                id: mCount
+                x: mTitle.x + mTitle.width + 12; y: (parent.height - height) / 2
+                visible: root.counting
+                text: root.countdownText
+                color: root.warnHex
+                font.family: root.pal.family; font.pixelSize: 13
+            }
+            Text {
+                id: mRight
+                anchors.right: parent.right
+                y: (parent.height - height) / 2
+                text: root.choiceOn ? (root.choiceData.differences > 0 ? root.choiceData.differences + " 处不同" : "")
+                                    : root.readyLanes + "/" + root.laneList.length + " 已就绪" + (root.readyLanes > 0 ? " · 点击选用" : "")
+                color: root.choiceOn ? root.warnHex : root.vmute
+                font.family: root.pal.family; font.pixelSize: 13
+            }
+            Rectangle {   // 倒计时细条,随剩余时间缩短
+                visible: root.counting
+                x: 0; y: parent.height - 2
+                height: 2
+                width: parent.width * (root.choiceOn ? root.clamp(root.cdLeft / Math.max(1, root.choiceData.cdTotal), 0, 1) : 0)
+                color: root.warnHex
+            }
+        }
+
+        // 通道(每个引擎一条)或选择卡的各行
+        Column {
+            id: mBody
+            x: root.mPad; y: root.mPad + root.mHeadH
+            width: root.mBodyW
+            spacing: 8
+            Repeater {
+                model: root.laneOn ? root.laneList : []
+                delegate: Rectangle {
+                    id: lane
+                    required property var modelData
+                    required property int index
+                    readonly property color hue: Qt.color(modelData.color)
+                    readonly property bool failed: modelData.state === "failed"
+                    readonly property bool ready: modelData.state === "ready"
+                    width: mBody.width
+                    height: Math.max(72, laneTxt.implicitHeight + 24)
+                    radius: 16
+                    color: root.mixInk(hue, 0.13)
+                    border.width: 1
+                    border.color: Qt.alpha(hue, ready ? 0.85 : 0.5)
+                    opacity: failed ? 0.55 : 1
+
+                    Text {   // 引擎名,用它的颜色
+                        x: 16; y: 12
+                        text: lane.modelData.name
+                        color: lane.hue
+                        font.family: root.pal.family; font.pixelSize: 14; font.weight: Font.Medium
+                    }
+                    Item {   // 状态:聆听是跳动的条,识别是三个点,就绪、没听清、不可用是一个符号加字
+                        id: st
+                        x: 16; y: 36
+                        width: 130; height: 18
+                        Repeater {
+                            model: 4
+                            Rectangle {
+                                required property int index
+                                visible: lane.modelData.state === "listen"
+                                x: index * 4
+                                width: 2; radius: 1
+                                color: lane.hue
+                                height: 4 + 9 * Math.abs(Math.sin(root.t * 4 + index * 0.9))
+                                y: (st.height - height) / 2
+                            }
+                        }
+                        Repeater {
+                            model: 3
+                            Rectangle {
+                                required property int index
+                                visible: lane.modelData.state === "recognizing"
+                                x: index * 5; y: (st.height - height) / 2
+                                width: 3; height: 3; radius: 1.5
+                                color: lane.hue
+                                opacity: 0.3 + 0.7 * Math.abs(Math.sin(root.t * 3 + index * 1.1))
+                            }
+                        }
+                        Text {
+                            visible: lane.ready || lane.failed || lane.modelData.state === "no_speech"
+                            x: 0; y: (st.height - height) / 2
+                            text: lane.ready ? "✓" : (lane.failed ? "×" : "–")
+                            color: lane.ready ? root.goodHex : root.vmute
+                            font.family: root.pal.family; font.pixelSize: 13
+                        }
+                        Text {
+                            x: 22; y: (st.height - height) / 2
+                            text: root.laneStateText(lane.modelData.state)
+                            color: lane.ready ? root.goodHex : root.vmute
+                            font.family: root.pal.family; font.pixelSize: 12
+                        }
+                    }
+                    Text {   // 三个引擎以上:每条通道说它与其他通道有几处不同
+                        visible: root.laneList.length >= 3 && lane.modelData.diffs !== null && lane.modelData.diffs > 0
+                        x: 16; y: 56
+                        text: lane.modelData.diffs + " 处不同"
+                        color: root.warnHex
+                        font.family: root.pal.family; font.pixelSize: 11
+                    }
+                    Text {   // 草稿或最终文字;与其他通道读得不同的字加琥珀色下划线
+                        id: laneTxt
+                        x: 16 + 136; y: 14
+                        width: lane.width - (16 + 136) - 16
+                        text: root.marksHtml(lane.modelData.marks)
+                        textFormat: Text.StyledText
+                        wrapMode: Text.WrapAnywhere
+                        font.family: root.pal.family
+                        font.pixelSize: 17
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: 26
+                        color: lane.failed ? root.vmute : root.paper
+                    }
+                }
+            }
+            Repeater {
+                model: root.choiceOn ? root.choiceData.rows : []
+                delegate: Rectangle {
+                    id: crow
+                    required property var modelData
+                    required property int index
+                    readonly property bool hl: index === root.choiceData.highlight
+                    readonly property bool showFull: root.fullRows[index] === true
+                    readonly property color hue: Qt.color(modelData.color)
+                    width: mBody.width
+                    height: Math.max(64, flow.height + 22)
+                    radius: 16
+                    color: root.mixInk(hue, hl ? 0.2 : 0.12)
+                    border.width: hl ? 2 : 1
+                    border.color: hl ? root.goodHex : Qt.alpha(hue, 0.5)
+
+                    // 整行可点:点击即确认这一项(前端转成 SpeechChoose 确认)。先于全文按钮,所以按钮在上面。
+                    MouseArea { anchors.fill: parent; onClicked: ui.choicePick(crow.index) }
+
+                    Rectangle {   // 编号:高亮的项是实心的就绪绿
+                        x: 14; y: 12
+                        width: 22; height: 22; radius: 7
+                        color: crow.hl ? root.goodHex : Qt.alpha(crow.hue, 0.25)
+                        Text {
+                            anchors.centerIn: parent
+                            text: crow.index + 1
+                            color: crow.hl ? root.ink : root.paper
+                            font.family: root.pal.family; font.pixelSize: 13; font.weight: Font.Medium
+                        }
+                    }
+                    Text {   // 引擎名(合并的项连起来)
+                        x: 14 + 22 + 8; y: 14
+                        width: 110
+                        elide: Text.ElideRight
+                        text: crow.modelData.name
+                        color: crow.hue
+                        font.family: root.pal.family; font.pixelSize: 13; font.weight: Font.Medium
+                    }
+                    Text {   // 这一项与其他项有几处不同
+                        x: 14; y: 40
+                        visible: crow.modelData.diffs > 0
+                        text: crow.modelData.diffs + " 处不同"
+                        color: root.warnHex
+                        font.family: root.pal.family; font.pixelSize: 12
+                    }
+                    Flow {   // 文字:改动的字加琥珀色框和下划线,其余只保留改动两边的几个字("…" 代替其余)
+                        id: flow
+                        x: 150; y: 11
+                        width: crow.width - 150 - 80
+                        Repeater {
+                            model: crow.showFull ? crow.modelData.full : crow.modelData.fold
+                            delegate: Item {
+                                id: cellItem
+                                required property var modelData
+                                required property int index
+                                readonly property bool isDiff: modelData[0] === "d"
+                                readonly property real slot: isDiff ? (root.choiceData.cols[index] || 0) * 17 : 0
+                                width: Math.max(slot, lbl.implicitWidth + (isDiff ? 10 : 0))
+                                height: 28
+                                Rectangle {   // 改动的字的框(只在改动格子上)
+                                    visible: cellItem.isDiff
+                                    anchors.fill: parent
+                                    anchors.topMargin: 2; anchors.bottomMargin: 2
+                                    radius: 6
+                                    color: Qt.alpha(root.warnHex, 0.14)
+                                    border.width: 1
+                                    border.color: Qt.alpha(root.warnHex, 0.6)
+                                }
+                                Text {
+                                    id: lbl
+                                    anchors.centerIn: parent
+                                    text: cellItem.modelData[1]
+                                    color: cellItem.isDiff ? root.warnHex : (crow.hl ? root.paper : Qt.alpha(root.paper, 0.6))
+                                    font.underline: cellItem.isDiff
+                                    font.family: root.pal.family; font.pixelSize: 17
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {   // 全文 / 差异聚焦
+                        x: crow.width - width - 14
+                        y: (crow.height - height) / 2
+                        width: pillT.implicitWidth + 16; height: 20; radius: 6
+                        color: Qt.rgba(0, 0, 0, 0.25)
+                        Text {
+                            id: pillT
+                            anchors.centerIn: parent
+                            text: crow.showFull ? "差异聚焦" : "全文"
+                            color: root.paper
+                            font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+                        }
+                        MouseArea { anchors.fill: parent; onClicked: root.toggleFull(crow.index) }
+                    }
+                }
+            }
+        }
+
+        // 选择卡的按键提示(按键由前端处理,这里只是告诉人怎么按)
+        component KeyChip: Rectangle {
+            property string label: ""
+            width: keyT.implicitWidth + 12; height: 18; radius: 5
+            color: "#2b3038"
+            Text {
+                id: keyT
+                anchors.centerIn: parent
+                text: parent.label
+                color: root.vmute
+                font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+            }
+        }
+        Item {
+            id: mFoot
+            visible: root.choiceOn
+            x: root.mPad; y: mBody.y + mBody.height + 14
+            width: root.mBodyW; height: 28
+            Row {
+                spacing: 5
+                anchors.verticalCenter: parent.verticalCenter
+                Repeater {
+                    model: root.choiceOn ? root.choiceData.rows.length : 0
+                    delegate: KeyChip { required property int index; label: String(index + 1) }
+                }
+                Text { text: "选择"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; rightPadding: 10; anchors.verticalCenter: parent.verticalCenter }
+                KeyChip { label: "↑↓" }
+                Text { text: "切换"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; rightPadding: 10; anchors.verticalCenter: parent.verticalCenter }
+                KeyChip { label: "Enter" }
+                Text { text: "确认"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; anchors.verticalCenter: parent.verticalCenter }
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 5
+                anchors.verticalCenter: parent.verticalCenter
+                Text { text: "都不使用"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                KeyChip { label: "Esc" }
+            }
+        }
+    }
+
     // ================= 能力状态提示 =================
     Rectangle {
         visible: root.noticeShown
-        x: root.voiceShown ? (root.width - width) / 2 : root.shadowPad
-        y: root.voiceShown ? root.voiceBoxH + 2 * root.vpad : root.shadowPad + (root.cardShown ? root.panelH + 12 : 0)
+        x: root.voiceShown || root.multiShown ? (root.width - width) / 2 : root.shadowPad
+        y: root.multiShown ? root.multiBoxH + 2 * root.vpad
+         : root.voiceShown ? root.voiceBoxH + 2 * root.vpad : root.shadowPad + (root.cardShown ? root.panelH + 12 : 0)
         width: 360
         height: noticeText.implicitHeight + 20
         radius: 10

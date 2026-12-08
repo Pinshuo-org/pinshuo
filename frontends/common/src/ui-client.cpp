@@ -409,9 +409,23 @@ std::string UiClient::runConnection() {
                 }
             }
             if (handler && poster) poster([handler = std::move(handler)] { handler(); });
+        } else if (message.has_choice_picked()) {
+            const uint64_t sceneSeq = message.choice_picked().scene_seq();
+            const uint32_t index = message.choice_picked().index();
+            std::function<void(uint64_t, uint32_t)> handler;
+            UiPoster poster;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                const auto sub = subscribers_.find(owner_);
+                if (sub != subscribers_.end()) {
+                    handler = sub->second.handlers.choicePicked;
+                    poster = sub->second.poster;
+                }
+            }
+            if (handler && poster) poster([handler = std::move(handler), sceneSeq, index] { handler(sceneSeq, index); });
         }
-        // CandidatePicked 和 PageRequested:鼠标点选要求辅助进程的窗口接收鼠标,它现在是点击穿透的(mouse_pick 为假),
-        // 前端也还没有订阅这两个回调。收到就忽略。
+        // CandidatePicked 和 PageRequested:鼠标点选候选要求辅助进程的窗口接收鼠标,候选卡现在仍是点击穿透的(mouse_pick 只覆盖选择卡),
+        // 前端也还没有订阅这个回调。收到就忽略。
     }
 
     {

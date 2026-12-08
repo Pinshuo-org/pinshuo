@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "gateway-session.h"
 #include "pinyin-client.h"
@@ -50,6 +52,24 @@ public:
     virtual void pinyinCompositionLost() = 0;
 };
 
+// 选择卡打开时用户按下的键,与框架无关。键值用 X11 keysym(fcitx5 和 IBus 的键值都是它,见 choiceKeyFromKeysym)。
+struct ChoiceKey {
+    enum class Kind {
+        Other,    // 其余键:打开的选择卡吞掉,不做事
+        Modifier, // 单独的修饰键(Shift、Ctrl、Alt、Super 等):不吞,交还应用
+        Digit,    // 数字 1 到 9(含小键盘),digit 为 1 到 9
+        Next,     // Down、Right、Tab:高亮下一项
+        Previous, // Up、Left、Shift+Tab:高亮上一项
+        Confirm,  // Enter、KP_Enter:确认高亮项
+        Cancel,   // Esc:取消语音(SpeechCancel)
+    };
+    Kind kind = Kind::Other;
+    int digit = 0;
+};
+
+// 把一个按键(keysym、是否按着 Shift、是否按着 Ctrl/Alt/Super)翻译成 ChoiceKey。带 Ctrl/Alt/Super 的数字和方向键按 Other 处理。
+ChoiceKey choiceKeyFromKeysym(uint32_t keysym, bool shift, bool chord);
+
 class VoiceController {
 public:
     // ui 不为空时,语音面板优先画在界面辅助进程里(VoiceView);辅助进程不可用时画在预编辑里,与 ui 为空一样。
@@ -65,6 +85,14 @@ public:
     bool released();
     // 识别期间用户按了取消键(Esc)。有会话时发 SpeechCancel 并清掉语音界面,返回 true;没有会话返回 false。
     bool cancel();
+    // 多引擎选择卡是否打开。打开时键盘归语音:见 handleChoiceKey。
+    bool choiceActive() const { return choice_.has_value(); }
+    // 选择卡打开时的一次按键。返回是否消费(吞掉)这个键;Modifier 返回假(交还应用),其余返回真。
+    // 数字选中该项并确认;Next/Previous 移动高亮(本地立即变,同时发 SpeechChoose MOVE);Confirm 确认高亮项;
+    // Cancel 走 cancel()(SpeechCancel,不上屏)。确认之后直到 SpeechFinal 到达之前,其余键都只吞掉。
+    bool handleChoiceKey(const ChoiceKey &key);
+    // 鼠标点了选择卡的第 index 项(0 起)。等同于按下对应数字键。界面的 ChoicePicked 经它进来。
+    void pickChoice(uint32_t index);
     // 应用重置了输入框:若在语音中则取消语音。
     void resetByApplication();
     // 失焦或销毁:停掉事件流和定时器,清掉所有语音状态,放手会话(最后一个使用者放手时会话关闭)。不画任何界面。
@@ -85,6 +113,16 @@ private:
     void handleEvent(const std::string &sessionId, const client::v1::SessionEvent &event);
     void handleStreamEnded(const std::string &sessionId, bool ok);
     void renderUi(bool listening, bool recognizing);
+    // 多引擎:至少两条通道时才是多引擎视图(单引擎的 SpeechLanes 不改变任何显示)。
+    bool multiLanes() const { return lanes_.size() >= 2; }
+    void handleLanes(const client::v1::SpeechLanes &lanes);
+    void handleChoice(const client::v1::SpeechChoice &choice);
+    // 选择:移动高亮、确认一项。失败时的处理见 sendChoose。
+    void moveHighlight(uint32_t index);
+    void confirmChoice(uint32_t index);
+    // 发 SpeechChoose。选择已不存在(UNKNOWN_SESSION)时清掉选择和语音,返回假。
+    bool sendChoose(client::v1::ChooseAction action, uint32_t index);
+    void clearChoice();
     void endLocal();
     void showHint(const std::string &text);
     void showPanel(client::v1::SpeechPhase phase, const std::string &text);
@@ -108,6 +146,11 @@ private:
     uint64_t hintEpoch_ = 0; // 画短提示时 GatewaySession::panelEpoch() 的值
     std::string draft_;      // 仅在内存中显示,绝不写入日志
     float level_ = 0;        // 最近一次录音电平(0 到 1),一段语音结束时归零
+    // 多引擎(决策 0007,协议 client.proto 的 SpeechLanes / SpeechChoice)。单引擎时两者都为空。
+    std::vector<client::v1::SpeechLane> lanes_;
+    std::optional<client::v1::SpeechChoice> choice_; // 打开的选择卡(高亮、倒计时随 Gateway 的回推更新)
+    uint64_t lastChoiceId_ = 0;   // 本会话见过的最大 choice_id;更小的是旧选择,忽略
+    bool choicePending_ = false;  // 已发 CONFIRM,等 Gateway 推 SpeechFinal;这段时间键只吞掉
     uint64_t lastEventSeq_ = 0;
     // 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
     std::string streamSessionId_;

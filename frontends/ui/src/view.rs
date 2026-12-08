@@ -1,7 +1,11 @@
 //! 把界面协议的 `Scene` 变成界面要显示的扁平状态。纯逻辑,不依赖 Qt,可以单独测试。
 
-use pinshuo_proto::client::{Capability, CapabilityStatus, ServiceState, StatusReason};
-use pinshuo_proto::ui::{ExitStyle, Scene};
+use pinshuo_proto::client::{Capability, CapabilityStatus, LaneState, ServiceState, StatusReason};
+use pinshuo_proto::ui::{ExitStyle, Scene, VoiceChoice, VoiceLane};
+use serde_json::{json, Value};
+
+use crate::diff;
+use crate::engines;
 
 /// 候选之间的分隔符(ASCII 单元分隔符)。QML 里用 `split("\u001f")` 拆开。
 pub const CANDIDATE_SEPARATOR: char = '\u{1f}';
@@ -27,6 +31,10 @@ pub struct View {
     pub voice_final: String,
     /// 校验动画要的对比结果(JSON,见 `verify::segments_json`);没有草稿可比或不是"完成"为空。
     pub voice_verify: String,
+    /// 多引擎:每条通道一项(JSON,见 `lanes_json`);没有通道视图为空。
+    pub lanes: String,
+    /// 多引擎:选择卡(JSON,见 `choice_json`);没有选择卡为空。
+    pub choice: String,
 
     pub notice_visible: bool,
     pub notice_text: String,
@@ -75,6 +83,12 @@ impl View {
             if voice.phase == ENDED && voice.outcome == FINAL && !voice.draft.trim().is_empty() && !voice.final_text.trim().is_empty() {
                 v.voice_verify = crate::verify::segments_json(&crate::verify::verify_segments(voice.draft.trim(), voice.final_text.trim()));
             }
+            // 多引擎:选择卡取代通道视图;通道只有一条时不是多引擎,画原来的面板。
+            if let Some(choice) = &voice.choice {
+                v.choice = choice_json(choice);
+            } else if voice.lanes.len() >= 2 {
+                v.lanes = lanes_json(&voice.lanes);
+            }
         }
 
         if let Some(notice) = &scene.notice {
@@ -110,7 +124,92 @@ impl View {
         self.voice_draft.clear();
         self.voice_final.clear();
         self.voice_verify.clear();
+        self.lanes.clear();
+        self.choice.clear();
     }
+
+    /// 界面此刻的状态(JSON)。截图目录里每个 Scene 写一份,测试用它检查界面拿到的数据。
+    /// 文字内容属于输入,只给测试目录用,不进日志。
+    pub fn state_json(&self) -> Value {
+        json!({
+            "card": self.card_visible,
+            "voice": self.voice_visible,
+            "phase": self.voice_phase,
+            "outcome": self.voice_outcome,
+            "lanes": serde_json::from_str::<Value>(&self.lanes).unwrap_or(Value::Null),
+            "choice": serde_json::from_str::<Value>(&self.choice).unwrap_or(Value::Null),
+        })
+    }
+}
+
+fn lane_state_name(state: i32) -> &'static str {
+    match LaneState::try_from(state).unwrap_or(LaneState::Unspecified) {
+        LaneState::Listening => "listen",
+        LaneState::Recognizing => "recognizing",
+        LaneState::Ready => "ready",
+        LaneState::NoSpeech => "no_speech",
+        LaneState::Failed => "failed",
+        LaneState::Unspecified => "",
+    }
+}
+
+/// 通道视图(JSON 数组,每条通道一项):`id`、`name`、`color`、`state`、`marks`([文字, "s"|"d"] 段落,"d" 为有改动)、
+/// `diffs`(与其他通道的改动数,None 为共有的字太少)。
+/// 有通道还在识别时按"还在说"处理:末尾的改动不标。
+pub fn lanes_json(lanes: &[VoiceLane]) -> String {
+    let live = lanes.iter().any(|l| matches!(LaneState::try_from(l.state), Ok(LaneState::Listening | LaneState::Recognizing)));
+    let texts: Vec<&str> = lanes.iter().map(|l| l.text.as_str()).collect();
+    let marks = diff::lane_marks(&texts, live);
+    let items: Vec<Value> = lanes
+        .iter()
+        .zip(marks)
+        .map(|(lane, m)| {
+            let (name, color) = engines::describe(&lane.engine_id);
+            let segs: Vec<Value> = m.segs.iter().map(|(t, d)| json!([t, if *d { "d" } else { "s" }])).collect();
+            json!({"id": lane.engine_id, "name": name, "color": color, "state": lane_state_name(lane.state), "marks": segs, "diffs": m.diffs})
+        })
+        .collect();
+    Value::Array(items).to_string()
+}
+
+/// 选择卡(JSON):`rows`(每项:`name` 为引擎名连起来、`color`、`ids`、`diffs`、`fold` 和 `full` 格子)、
+/// `cols`(各列列宽,字数)、`aligned`、`highlight`、`auto`(倒计时到点选用的那一项的名字)、
+/// `cd`/`cdTotal`(倒计时毫秒,0 为没有)、`differences`(总处数,来自 Gateway)。格子是 [kind, text],kind 为 "d" 或 "s"。
+pub fn choice_json(choice: &VoiceChoice) -> String {
+    let texts: Vec<&str> = choice.items.iter().map(|i| i.text.as_str()).collect();
+    let layout = diff::choice_layout(&texts);
+    let n = choice.items.len();
+    let cell = |c: &diff::Cell| json!([if c.diff { "d" } else { "s" }, c.text]);
+    let item_name = |ids: &[String]| -> String { ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>().join(" + ") };
+    let rows: Vec<Value> = choice
+        .items
+        .iter()
+        .zip(layout.rows.iter())
+        .map(|(item, row)| {
+            let color = item.engine_ids.first().map(|id| engines::describe(id).1).unwrap_or("#9aa0a8");
+            json!({
+                "name": item_name(&item.engine_ids),
+                "color": color,
+                "ids": item.engine_ids,
+                "diffs": row.diffs,
+                "fold": row.fold.iter().map(cell).collect::<Vec<_>>(),
+                "full": row.full.iter().map(cell).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let highlight = if n == 0 { 0 } else { (choice.highlight as usize).min(n - 1) };
+    let auto = choice.items.get(choice.auto_index as usize).map(|i| item_name(&i.engine_ids)).unwrap_or_default();
+    json!({
+        "rows": rows,
+        "cols": layout.cols,
+        "aligned": layout.aligned,
+        "highlight": highlight,
+        "auto": auto,
+        "cd": choice.countdown_ms,
+        "cdTotal": choice.countdown_total_ms,
+        "differences": choice.differences,
+    })
+    .to_string()
 }
 
 /// 能力状态提示的文字。可用时没有提示。文字里不放任何输入内容。
@@ -210,6 +309,8 @@ mod tests {
             draft: String::new(),
             outcome: VoiceOutcome::Unspecified as i32,
             final_text: String::new(),
+            lanes: Vec::new(),
+            choice: None,
         };
         let level = |l: f32| View::from_scene(&Scene { voice: Some(panel(l)), ..Scene::default() }).voice_level;
         assert_eq!(level(2.5), 1.0);
@@ -262,7 +363,7 @@ mod tests {
     fn a_final_panel_with_draft_and_final_text_carries_the_verification() {
         let ended = |draft: &str, fin: &str, outcome: VoiceOutcome| {
             View::from_scene(&Scene {
-                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into() }),
+                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into(), lanes: Vec::new(), choice: None }),
                 ..Scene::default()
             })
         };
@@ -282,5 +383,121 @@ mod tests {
         assert_eq!((v.voice_phase, v.voice_outcome), (3, 1));
         assert!(v.voice_draft.is_empty() && v.voice_final.is_empty() && v.voice_verify.is_empty());
         assert_eq!(v.voice_level, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+    use pinshuo_proto::client::{SpeechChoiceItem, SpeechPhase};
+    use pinshuo_proto::ui::VoicePanel;
+
+    fn lane(id: &str, state: LaneState, text: &str) -> VoiceLane {
+        VoiceLane { engine_id: id.into(), state: state as i32, text: text.into(), level: 0.0 }
+    }
+
+    fn item(ids: &[&str], text: &str) -> SpeechChoiceItem {
+        SpeechChoiceItem { engine_ids: ids.iter().map(|s| s.to_string()).collect(), text: text.into() }
+    }
+
+    fn voice_with(lanes: Vec<VoiceLane>, choice: Option<VoiceChoice>) -> Scene {
+        Scene {
+            seq: 1,
+            voice: Some(VoicePanel { phase: SpeechPhase::Recognizing as i32, lanes, choice, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_lane_is_not_a_multi_engine_view() {
+        let v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Listening, "你好")], None));
+        assert!(v.voice_visible && v.lanes.is_empty() && v.choice.is_empty());
+    }
+
+    #[test]
+    fn two_lanes_listening_carry_names_colours_and_marks() {
+        let v = View::from_scene(&voice_with(
+            vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("local", LaneState::Listening, "我想用报输入")],
+            None,
+        ));
+        let lanes: Value = serde_json::from_str(&v.lanes).unwrap();
+        let lanes = lanes.as_array().unwrap();
+        assert_eq!(lanes.len(), 2);
+        assert_eq!((lanes[0]["name"].as_str(), lanes[0]["color"].as_str(), lanes[0]["state"].as_str()), (Some("豆包"), Some("#6b9aff"), Some("listen")));
+        assert_eq!(lanes[1]["name"], "本地");
+        assert_eq!(lanes[0]["marks"], json!([["我想用", "s"], ["包", "d"], ["输入", "s"]]));
+        assert_eq!(lanes[0]["diffs"], 1);
+        assert!(v.choice.is_empty());
+    }
+
+    #[test]
+    fn choice_replaces_the_lanes_and_carries_countdown_and_merged_names() {
+        let choice = VoiceChoice {
+            items: vec![item(&["doubao", "local"], "今天天气很好"), item(&["xunfei"], "今天天汽很好")],
+            highlight: 1,
+            countdown_ms: 1500,
+            countdown_total_ms: 3000,
+            auto_index: 0,
+            differences: 1,
+        };
+        let scene = Scene {
+            seq: 4,
+            voice: Some(VoicePanel {
+                phase: SpeechPhase::Recognizing as i32,
+                lanes: vec![lane("doubao", LaneState::Ready, "今天天气很好"), lane("xunfei", LaneState::Ready, "今天天汽很好")],
+                choice: Some(choice),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let v = View::from_scene(&scene);
+        assert!(v.lanes.is_empty(), "选择卡取代通道视图");
+        let c: Value = serde_json::from_str(&v.choice).unwrap();
+        assert_eq!(c["highlight"], 1);
+        assert_eq!(c["auto"], "豆包 + 本地");
+        assert_eq!((c["cd"].as_u64(), c["cdTotal"].as_u64()), (Some(1500), Some(3000)));
+        assert_eq!(c["differences"], 1);
+        assert_eq!(c["rows"][0]["name"], "豆包 + 本地");
+        assert_eq!(c["rows"][0]["color"], "#6b9aff");
+        assert_eq!(c["rows"][1]["fold"], c["rows"][1]["full"]);
+        assert_eq!(c["aligned"], true);
+        assert_eq!(c["cols"], json!([0, 1, 0]));
+    }
+
+    #[test]
+    fn highlight_past_the_end_is_clamped_and_empty_choice_is_harmless() {
+        let choice = VoiceChoice { items: vec![item(&["doubao"], "你好"), item(&["xunfei"], "拟好")], highlight: 9, ..Default::default() };
+        let c: Value = serde_json::from_str(&choice_json(&choice)).unwrap();
+        assert_eq!(c["highlight"], 1);
+        assert_eq!(c["cd"], 0);
+        let empty: Value = serde_json::from_str(&choice_json(&VoiceChoice::default())).unwrap();
+        assert_eq!(empty["rows"], json!([]));
+        assert_eq!(empty["highlight"], 0);
+    }
+
+    #[test]
+    fn finishing_clears_the_multi_engine_state() {
+        let mut v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Ready, "a"), lane("local", LaneState::Ready, "b")], None));
+        assert!(!v.lanes.is_empty());
+        v.mark_voice_done();
+        assert!(v.lanes.is_empty() && v.choice.is_empty());
+    }
+
+    #[test]
+    fn unknown_engine_and_unknown_state_are_shown_as_they_are() {
+        let json = lanes_json(&[lane("mystery", LaneState::Unspecified, "你好"), lane("local", LaneState::Failed, "")]);
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((v[0]["name"].as_str(), v[0]["color"].as_str(), v[0]["state"].as_str()), (Some("mystery"), Some("#9aa0a8"), Some("")));
+        assert_eq!(v[1]["state"], "failed");
+        assert_eq!(v[1]["marks"], json!([]));
+    }
+
+    #[test]
+    fn state_json_reports_what_the_bridge_will_show() {
+        let v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Listening, "我"), lane("local", LaneState::Listening, "你")], None));
+        let s = v.state_json();
+        assert_eq!((s["voice"].clone(), s["card"].clone()), (json!(true), json!(false)));
+        assert_eq!(s["lanes"].as_array().map(Vec::len), Some(2));
+        assert!(s["choice"].is_null());
     }
 }

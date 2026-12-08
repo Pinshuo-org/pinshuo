@@ -8,6 +8,8 @@
 //! Qt 的平台由 Qt 自己的环境变量决定(`QT_QPA_PLATFORM`,测试用 `offscreen`)。
 
 mod bridge;
+mod diff;
+mod engines;
 mod locator;
 mod overlay;
 mod server;

@@ -4,8 +4,8 @@
 
 namespace pinshuo {
 
-VoiceView::VoiceView(VoiceHost &host, UiClient *ui, std::function<void()> cancelRequested)
-    : host_(host), ui_(ui), cancelRequested_(std::move(cancelRequested)) {}
+VoiceView::VoiceView(VoiceHost &host, UiClient *ui, std::function<void()> cancelRequested, std::function<void(uint32_t)> choicePicked)
+    : host_(host), ui_(ui), cancelRequested_(std::move(cancelRequested)), choicePicked_(std::move(choicePicked)) {}
 
 VoiceView::~VoiceView() {
     if (ui_ && subscription_) {
@@ -23,6 +23,9 @@ void VoiceView::ensureSubscribed() {
     };
     handlers.cancelRequested = [this, alive] {
         if (alive.lock() && cancelRequested_) cancelRequested_();
+    };
+    handlers.choicePicked = [this, alive](uint64_t sceneSeq, uint32_t index) {
+        if (alive.lock()) onChoicePicked(sceneSeq, index);
     };
     handlers.linkLost = [this, alive](const std::string &reason) {
         if (alive.lock()) onLinkLost(reason);
@@ -51,7 +54,29 @@ void VoiceView::show(const VoiceViewContent &content) {
         panel->set_draft(content.draft);
         if (content.phase == client::v1::SPEECH_PHASE_LISTENING) panel->set_level(content.level);
         if (content.phase == client::v1::SPEECH_PHASE_ENDED) panel->set_outcome(content.outcome);
+        for (const client::v1::SpeechLane &lane : content.lanes) {
+            ui::v1::VoiceLane *out = panel->add_lanes();
+            out->set_engine_id(lane.engine_id());
+            out->set_state(lane.state());
+            out->set_text(lane.text());
+            if (lane.state() == client::v1::LANE_STATE_LISTENING) out->set_level(content.level);
+        }
+        if (content.choice) {
+            const client::v1::SpeechChoice &choice = *content.choice;
+            ui::v1::VoiceChoice *out = panel->mutable_choice();
+            for (const client::v1::SpeechChoiceItem &item : choice.items()) *out->add_items() = item;
+            out->set_highlight(choice.highlight());
+            out->set_countdown_ms(choice.countdown_ms());
+            out->set_countdown_total_ms(choice.countdown_total_ms());
+            out->set_auto_index(choice.auto_index());
+            out->set_differences(choice.differences());
+        }
         seq = ui_->show(subscription_, std::move(scene)); // 0:辅助进程此刻不可用
+    }
+    if (!content.choice) {
+        choiceScenes_.clear(); // 选择卡已经收起或被替换:之前 Scene 上的点击不再有效
+    } else if (seq != 0) {
+        choiceScenes_.insert(seq);
     }
     if (seq != 0) {
         latestSeq_ = seq;
@@ -73,6 +98,7 @@ void VoiceView::setLevel(float level) {
 
 void VoiceView::clear(bool immediate) {
     current_.reset();
+    choiceScenes_.clear();
     resultTimer_.reset();
     latestSeq_ = 0;
     if (ui_ && subscription_) ui_->hide(subscription_, immediate ? ui::v1::EXIT_STYLE_IMMEDIATE : ui::v1::EXIT_STYLE_LINGER);
@@ -98,6 +124,7 @@ void VoiceView::finish(const std::string &draft, const std::string &finalText) {
 
 void VoiceView::dismiss() {
     current_.reset();
+    choiceScenes_.clear();
     resultTimer_.reset();
     latestSeq_ = 0;
     if (ui_ && subscription_) ui_->hide(subscription_, ui::v1::EXIT_STYLE_IMMEDIATE);
@@ -126,6 +153,11 @@ void VoiceView::onSceneResult(uint64_t seq, ui::v1::DisplayState state, ui::v1::
     // HIDDEN(带面板的 Scene 却被收起)和 FAILED:辅助进程没有显示它,系统界面接手。
     host_.logWarn("pinshuo: voice view not shown by helper (failure " + std::to_string(static_cast<int>(failure)) + "); using preedit");
     fallBack();
+}
+
+void VoiceView::onChoicePicked(uint64_t sceneSeq, uint32_t index) {
+    if (!choicePicked_ || sceneSeq == 0 || choiceScenes_.count(sceneSeq) == 0) return;
+    choicePicked_(index);
 }
 
 void VoiceView::onResultTimeout() {

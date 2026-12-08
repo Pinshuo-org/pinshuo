@@ -67,6 +67,19 @@ guint disallowedModifiersForVoice(guint key) {
 }
 
 constexpr guint kPinyinBlockingMask = IBUS_SHIFT_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+// 选择卡里带这些修饰键的数字和方向键按 Other 处理(见 choiceKeyFromKeysym)。
+constexpr guint kChordMask = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+
+// 选择卡的键映射在 common 里用 X11 keysym 字面值写的;IBus 的 IBUS_KEY_* 与之同值,这里核对。
+static_assert(IBUS_KEY_Tab == 0xff09 && IBUS_KEY_ISO_Left_Tab == 0xfe20 && IBUS_KEY_Return == 0xff0d && IBUS_KEY_KP_Enter == 0xff8d,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(IBUS_KEY_Escape == 0xff1b && IBUS_KEY_Left == 0xff51 && IBUS_KEY_Up == 0xff52 && IBUS_KEY_Right == 0xff53 &&
+                  IBUS_KEY_Down == 0xff54,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(IBUS_KEY_KP_1 == 0xffb1 && IBUS_KEY_KP_9 == 0xffb9 && IBUS_KEY_1 == 0x31 && IBUS_KEY_9 == 0x39,
+              "keysym values used by choiceKeyFromKeysym");
+static_assert(IBUS_KEY_Shift_L == 0xffe1 && IBUS_KEY_Hyper_R == 0xffee && IBUS_KEY_ISO_Level3_Shift == 0xfe03,
+              "keysym values used by choiceKeyFromKeysym");
 
 IBusText *underlined(const std::string &text) {
     IBusText *t = ibus_text_new_from_string(text.c_str());
@@ -281,6 +294,13 @@ static gboolean engine_process_key_event(IBusEngine *engine, guint keyval, guint
     (void)keycode;
     EngineState &s = stateOf(engine);
     const bool release = (state & IBUS_RELEASE_MASK) != 0;
+    if (s.voice->choiceActive()) {
+        // 多引擎选择卡打开时键盘归语音:单独的修饰键交还应用;其余键按下时处理,抬起时都吞掉。
+        const pinshuo::ChoiceKey key = pinshuo::choiceKeyFromKeysym(keyval, (state & IBUS_SHIFT_MASK) != 0, (state & kChordMask) != 0);
+        if (key.kind == pinshuo::ChoiceKey::Kind::Modifier) return FALSE;
+        if (!release) s.voice->handleChoiceKey(key);
+        return TRUE;
+    }
     if (keyval == g.voiceKey) {
         if (release) return s.voice->released();
         if (state & disallowedModifiersForVoice(g.voiceKey)) return FALSE;

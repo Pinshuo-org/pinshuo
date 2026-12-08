@@ -1,6 +1,7 @@
 // 测试用假 Gateway:一个 C++ gRPC ClientService 服务端,可脚本化每个 rpc 的应答。
 //
-// 脚本是 FIFO 队列:每次调用取队列头的一项作为应答,并记录请求(方法名、会话、虚拟键、页内下标、快照、翻页方向)。
+// 脚本是 FIFO 队列:每次调用取队列头的一项作为应答,并记录请求(方法名、会话、虚拟键、页内下标、快照、翻页方向、
+// 选择卡的 choice_id、动作和下标)。
 // 队列为空时该 rpc 返回 UNIMPLEMENTED,于是测试里多余的调用会失败,而不是静默通过。
 // GetCapabilities 没有队列:固定应答(拼音 AVAILABLE、语音 DEGRADED),插件加载测试据此确认前端真的解码了回答。
 //
@@ -64,6 +65,9 @@ struct Call {
     uint32_t indexInPage = 0;
     uint64_t snapshot = 0;
     bool previous = false;
+    uint64_t choiceId = 0; // SpeechChoose
+    int action = 0;        // SpeechChoose:client::v1::ChooseAction
+    uint32_t index = 0;    // SpeechChoose 的 index
     uint64_t seq = 0; // 到达序号,从 1 起,跨所有方法;由 record() 填写,用于断言先后顺序
 };
 
@@ -94,6 +98,7 @@ public:
     Script<client::v1::SpeechPressResponse> speechPress;
     Script<client::v1::SpeechReleaseResponse> speechRelease;
     Script<client::v1::SpeechCancelResponse> speechCancel;
+    Script<client::v1::SpeechChooseResponse> speechChoose;
 
     void pushEvent(client::v1::SessionEvent event);
     void closeEvents();
@@ -118,6 +123,8 @@ public:
                                client::v1::SpeechReleaseResponse *response) override;
     grpc::Status SpeechCancel(grpc::ServerContext *context, const client::v1::SpeechCancelRequest *request,
                               client::v1::SpeechCancelResponse *response) override;
+    grpc::Status SpeechChoose(grpc::ServerContext *context, const client::v1::SpeechChooseRequest *request,
+                              client::v1::SpeechChooseResponse *response) override;
     grpc::Status SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
                                grpc::ServerWriter<client::v1::SessionEvent> *writer) override;
 

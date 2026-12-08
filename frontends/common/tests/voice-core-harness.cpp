@@ -45,6 +45,7 @@ namespace pb = pinshuo::client::v1;
 using pinshuo::test::FakeGateway;
 using pinshuo::test::FakeHelper;
 using pinshuo::test::HelperReply;
+using pinshuo::test::Call;
 using pinshuo::test::Scripted;
 
 constexpr unsigned kScenarioSeconds = 60;
@@ -285,6 +286,82 @@ pb::SessionEvent evNoSpeech() {
     pb::SessionEvent ev;
     ev.mutable_no_speech();
     return ev;
+}
+void pushChooseOk(FakeGateway &gw) {
+    Scripted<pb::SpeechChooseResponse> item;
+    item.response.mutable_result();
+    gw.speechChoose.push(std::move(item));
+}
+void pushChooseErr(FakeGateway &gw, pb::ClientErrorCode code) {
+    Scripted<pb::SpeechChooseResponse> item;
+    item.response.mutable_error()->set_code(code);
+    item.response.mutable_error()->set_message("no such choice");
+    gw.speechChoose.push(std::move(item));
+}
+
+// 多引擎的测试数据。
+struct LaneSpec {
+    std::string engine;
+    pb::LaneState state;
+    std::string text;
+};
+struct ItemSpec {
+    std::vector<std::string> engines;
+    std::string text;
+};
+pb::SessionEvent evLanes(const std::vector<LaneSpec> &lanes) {
+    pb::SessionEvent ev;
+    for (const LaneSpec &lane : lanes) {
+        pb::SpeechLane *out = ev.mutable_speech_lanes()->add_lanes();
+        out->set_engine_id(lane.engine);
+        out->set_state(lane.state);
+        out->set_text(lane.text);
+    }
+    return ev;
+}
+pb::SessionEvent evChoice(uint64_t id, const std::vector<ItemSpec> &items, uint32_t highlight, uint32_t countdownMs,
+                          uint32_t differences = 0) {
+    pb::SessionEvent ev;
+    pb::SpeechChoice *choice = ev.mutable_speech_choice();
+    choice->set_choice_id(id);
+    for (const ItemSpec &item : items) {
+        pb::SpeechChoiceItem *out = choice->add_items();
+        for (const std::string &engine : item.engines) out->add_engine_ids(engine);
+        out->set_text(item.text);
+    }
+    choice->set_highlight(highlight);
+    choice->set_auto_index(0);
+    choice->set_countdown_ms(countdownMs);
+    choice->set_countdown_total_ms(3000);
+    choice->set_differences(differences);
+    return ev;
+}
+std::vector<ItemSpec> twoItems() {
+    return {ItemSpec{{"doubao"}, "你好"}, ItemSpec{{"xunfei"}, "你号"}};
+}
+pinshuo::ChoiceKey keyOf(pinshuo::ChoiceKey::Kind kind, int digit = 0) {
+    pinshuo::ChoiceKey key;
+    key.kind = kind;
+    key.digit = digit;
+    return key;
+}
+std::vector<Call> callsNamed(FakeGateway &gw, const std::string &method) {
+    std::vector<Call> out;
+    for (const Call &call : gw.calls()) {
+        if (call.method == method) out.push_back(call);
+    }
+    return out;
+}
+// 按下语音键并确认开了会话、事件流;之后 Gateway 推的多引擎事件由测试自己放。
+void beginSegment(Rig &r) {
+    pushOpenSession(*r.gw, "choice-1");
+    pushSpeechPressOk(*r.gw);
+    check(r.voice->pressed(), "press starts a segment for the choice tests");
+}
+// 推一个选择并等它打开。
+void startChoice(Rig &r, uint64_t id, const std::vector<ItemSpec> &items, uint32_t highlight, uint32_t differences = 0) {
+    r.gw->pushEvent(evChoice(id, items, highlight, 3000, differences));
+    r.host->pumpUntil([&] { return r.voice->choiceActive(); });
 }
 
 bool anyWarningContains(const FakeHost &host, const std::string &text) {
@@ -1309,6 +1386,275 @@ struct Scenario {
     void (*run)();
 };
 
+// ---------------------------------------------------------------------------
+// 多引擎(决策 0007):通道、选择卡、键盘归语音、鼠标点选、过期的选择。
+// ---------------------------------------------------------------------------
+
+// 键值翻译:X11 keysym 到 ChoiceKey。
+void choiceKeysyms() {
+    auto kindOf = [](uint32_t sym, bool shift = false, bool chord = false) { return pinshuo::choiceKeyFromKeysym(sym, shift, chord); };
+    using K = pinshuo::ChoiceKey::Kind;
+    check(kindOf(0x31).kind == K::Digit && kindOf(0x31).digit == 1, "keysym 1 is digit 1");
+    check(kindOf(0x39).kind == K::Digit && kindOf(0x39).digit == 9, "keysym 9 is digit 9");
+    check(kindOf(0xffb3).kind == K::Digit && kindOf(0xffb3).digit == 3, "keypad 3 is digit 3");
+    check(kindOf(0xff54).kind == K::Next && kindOf(0xff53).kind == K::Next, "Down and Right move to the next item");
+    check(kindOf(0xff52).kind == K::Previous && kindOf(0xff51).kind == K::Previous, "Up and Left move to the previous item");
+    check(kindOf(0xff09).kind == K::Next && kindOf(0xff09, true).kind == K::Previous, "Tab next, Shift+Tab previous");
+    check(kindOf(0xfe20).kind == K::Previous, "ISO_Left_Tab is previous");
+    check(kindOf(0xff0d).kind == K::Confirm && kindOf(0xff8d).kind == K::Confirm, "Return and KP_Enter confirm");
+    check(kindOf(0xff1b).kind == K::Cancel, "Escape cancels");
+    check(kindOf(0xffe1).kind == K::Modifier && kindOf(0xffe4).kind == K::Modifier && kindOf(0xffeb).kind == K::Modifier,
+          "Shift_L, Control_R and Super_L are modifiers");
+    check(kindOf(0x61).kind == K::Other && kindOf(0x30).kind == K::Other, "a letter and 0 are other keys");
+    check(kindOf(0x32, false, true).kind == K::Other, "Ctrl/Alt/Super with a digit is other, not a pick");
+}
+
+// 多引擎、没有助手:通道和选择卡画在预编辑里,格式固定。
+void choiceFallbackPreedit() {
+    Rig r;
+    beginSegment(r);
+    r.gw->pushEvent(evLanes({LaneSpec{"doubao", pb::LANE_STATE_RECOGNIZING, "你好"},
+                             LaneSpec{"xunfei", pb::LANE_STATE_RECOGNIZING, ""}}));
+    check(r.host->pumpUntil([&] { return r.host->preedit == "豆包:你好  讯飞:…"; }),
+          "two lanes are drawn in the preedit as one line per engine, a silent lane shows an ellipsis");
+    startChoice(r, 5, twoItems(), 0, 1);
+    check(r.host->preedit == "[1 豆包:你好]  2 讯飞:你号  (1 处不同)",
+          "the choice is drawn in the preedit with the highlighted item in brackets and the difference count");
+    check(r.voice->choiceActive(), "the choice is open");
+    check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
+}
+
+// 数字键选中并确认;确认之后到 SpeechFinal 之前的键只吞掉;SpeechFinal 上屏并结束面板。
+void choiceDigit() {
+    Rig r;
+    beginSegment(r);
+    pushChooseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    startChoice(r, 7, twoItems(), 0);
+    check(!r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Modifier)), "a bare modifier is not consumed");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Other)), "an unrelated letter is swallowed");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 9)) && callsNamed(*r.gw, "SpeechChoose").empty(),
+          "a digit beyond the items is swallowed without a call");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 2)), "digit 2 is consumed");
+    check(r.host->pumpUntil([&] { return callsNamed(*r.gw, "SpeechChoose").size() == 1; }), "one SpeechChoose is sent");
+    const auto calls = callsNamed(*r.gw, "SpeechChoose");
+    check(calls[0].choiceId == 7 && calls[0].action == pb::CHOOSE_ACTION_CONFIRM && calls[0].index == 1,
+          "digit 2 confirms index 1 of choice 7");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)) && callsNamed(*r.gw, "SpeechChoose").size() == 1,
+          "after the confirm, further keys are swallowed without a second call");
+    r.gw->pushEvent(evFinal("你号"));
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.host->commits.empty() && !r.voice->active(); }),
+          "SpeechFinal commits the chosen text and ENDED ends the segment");
+    check(r.host->commits == std::vector<std::string>{"你号"}, "the committed text is the chosen one");
+    check(!r.voice->choiceActive() && r.host->preedit.empty(), "the choice is closed and the preedit is cleared");
+    check(!r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)), "with no choice open the keys go back to the application");
+}
+
+// 下、Tab、上 移动高亮(本地立即变),每次都发 MOVE;Enter 确认高亮项。
+void choiceMoveConfirm() {
+    Rig r;
+    beginSegment(r);
+    pushChooseOk(*r.gw);
+    pushChooseOk(*r.gw);
+    pushChooseOk(*r.gw);
+    pushChooseOk(*r.gw);
+    startChoice(r, 7, twoItems(), 0);
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Next)), "Down is consumed");
+    check(r.host->preedit == "1 豆包:你好  [2 讯飞:你号]", "the highlight moves at once, before the Gateway answers");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Next)), "Tab is consumed");
+    check(r.host->preedit == "[1 豆包:你好]  2 讯飞:你号", "the highlight wraps to the first item");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Previous)), "Shift+Tab is consumed");
+    check(r.host->preedit == "1 豆包:你好  [2 讯飞:你号]", "the highlight wraps back to the last item");
+    const auto moves = callsNamed(*r.gw, "SpeechChoose");
+    check(moves.size() == 3 && moves[0].action == pb::CHOOSE_ACTION_MOVE && moves[0].index == 1 && moves[1].index == 0 &&
+              moves[2].index == 1 && moves[2].choiceId == 7,
+          "each move sends MOVE for the new index with choice 7");
+    // Gateway 的回推确认高亮(倒计时已停止):这次不改变画面。
+    r.gw->pushEvent(evChoice(7, twoItems(), 1, 0));
+    check(r.host->pumpUntil([&] { return r.voice->choiceActive(); }) && r.host->preedit == "1 豆包:你好  [2 讯飞:你号]",
+          "the Gateway's echo keeps the highlight");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Confirm)), "Enter is consumed");
+    const auto all = callsNamed(*r.gw, "SpeechChoose");
+    check(all.size() == 4 && all[3].action == pb::CHOOSE_ACTION_CONFIRM && all[3].index == 1 && all[3].choiceId == 7,
+          "Enter confirms the highlighted item (index 1) of choice 7, after the moves");
+    check(all[3].seq > all[2].seq, "CONFIRM is sent after the last MOVE");
+}
+
+// Esc 取消:SpeechCancel,不上屏;会话随 shutdown 关闭。
+void choiceEscCancel() {
+    Rig r;
+    beginSegment(r);
+    pushSpeechCancelOk(*r.gw);
+    pushCloseSession(*r.gw);
+    startChoice(r, 7, twoItems(), 0);
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Cancel)), "Esc is consumed");
+    check(r.gw->count("SpeechCancel") == 1, "Esc sends SpeechCancel once");
+    check(r.host->commits.empty(), "nothing is committed after Esc");
+    check(!r.voice->choiceActive() && !r.voice->active() && r.host->preedit.empty(), "Esc clears the choice and the panel");
+    check(callsNamed(*r.gw, "SpeechChoose").empty(), "Esc sends no SpeechChoose");
+    r.voice->shutdown();
+    check(r.gw->count("CloseSession") == 1, "the session closes cleanly at shutdown");
+}
+
+// 选择卡打开时键盘归语音:非修饰键吞掉、修饰键放行,都不发 RPC。
+void choiceSwallowsKeys() {
+    Rig r;
+    beginSegment(r);
+    startChoice(r, 7, twoItems(), 0);
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Other)), "other keys are swallowed while choosing");
+    check(!r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Modifier)), "modifiers are handed back to the application");
+    check(r.gw->count("SpeechChoose") == 0 && r.gw->count("PinyinKey") == 0, "neither key sends an RPC");
+    check(r.voice->choiceActive(), "the choice stays open");
+}
+
+// 过期的选择:编号更小的、已确认之后的、段结束之后的回推都忽略。
+void choiceStale() {
+    Rig r;
+    beginSegment(r);
+    pushChooseOk(*r.gw);
+    startChoice(r, 5, twoItems(), 0);
+    r.gw->pushEvent(evChoice(4, {ItemSpec{{"doubao"}, "旧"}, ItemSpec{{"xunfei"}, "旧二"}}, 1, 3000));
+    r.gw->pushEvent(evChoice(5, twoItems(), 1, 0)); // 标记:之前那条已处理
+    check(r.host->pumpUntil([&] { return r.host->preedit == "1 豆包:你好  [2 讯飞:你号]"; }),
+          "an older choice is ignored and the current one is kept");
+    check(r.host->preedit.find("旧") == std::string::npos, "the older choice never reaches the preedit");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)), "digit 1 confirms");
+    check(r.host->pumpUntil([&] { return callsNamed(*r.gw, "SpeechChoose").size() == 1; }), "one CONFIRM is sent");
+    // 已确认、等 SpeechFinal 的时候,同一个选择的回推不能再打开它。
+    r.gw->pushEvent(evChoice(5, twoItems(), 0, 3000));
+    check(r.host->pumpUntil([&] { return callsNamed(*r.gw, "SpeechChoose").size() == 1 && r.voice->choiceActive(); }),
+          "a repeat of the confirmed choice is ignored");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 2)) && callsNamed(*r.gw, "SpeechChoose").size() == 1,
+          "a key after the confirm is still swallowed without a call");
+    r.gw->pushEvent(evFinal("你号"));
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    r.host->pumpUntil([&] { return !r.voice->active(); });
+    // 段结束之后迟到的选择:忽略。用一个语音错误做标记(它在段外会显示提示)。
+    r.gw->pushEvent(evChoice(6, twoItems(), 0, 3000));
+    pb::SessionEvent marker;
+    marker.mutable_speech_error()->set_code(pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    r.gw->pushEvent(marker);
+    check(r.host->pumpUntil([&] { return r.host->preedit == "语音不可用"; }), "the marker error is handled after the late choice");
+    check(!r.voice->choiceActive(), "a choice that arrives after the segment ended is ignored");
+    check(r.host->commits == std::vector<std::string>{"你号"}, "only the one final result is committed");
+}
+
+// 确认时 Gateway 说没有这次选择(UNKNOWN_SESSION):面板收起,段结束,不留选择。
+void choiceSessionGone() {
+    Rig r;
+    beginSegment(r);
+    pushChooseErr(*r.gw, pb::CLIENT_ERROR_CODE_UNKNOWN_SESSION);
+    startChoice(r, 7, twoItems(), 0);
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)), "digit 1 is consumed even when the Gateway refuses");
+    check(r.gw->count("SpeechChoose") == 1, "one CONFIRM was attempted");
+    check(!r.voice->choiceActive() && !r.voice->active(), "the choice and the segment end cleanly");
+    check(r.host->preedit.empty() && r.host->commits.empty(), "the panel is cleared and nothing is committed");
+    check(!r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)), "after that the keys belong to the application");
+}
+
+// 语音键还按着时选择出现:抬起不再送到语音(键盘归选择卡),之后的新一段要能正常开始。
+void choiceWhileHeld() {
+    Rig r;
+    pushOpenSession(*r.gw, "choice-held");
+    pushSpeechPressOk(*r.gw);
+    pushSpeechPressOk(*r.gw);
+    pushChooseOk(*r.gw);
+    pushCloseSession(*r.gw);
+    check(r.voice->pressed(), "press starts a segment");
+    startChoice(r, 7, twoItems(), 0);
+    check(!r.voice->released() && r.gw->count("SpeechRelease") == 0,
+          "the release of the held key after the choice opened is not a SpeechRelease");
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Digit, 1)), "digit 1 confirms the choice");
+    r.gw->pushEvent(evFinal("你好世界"));
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.host->commits.empty() && !r.voice->active(); }), "the segment ends");
+    check(r.voice->pressed() && r.gw->count("SpeechPress") == 2, "the next press starts a new segment (not taken for auto-repeat)");
+}
+
+// 通道快照:单独的一条不算多引擎(不画通道)。
+void choiceLanesOneEngine() {
+    Rig r;
+    beginSegment(r);
+    r.gw->pushEvent(evLanes({LaneSpec{"doubao", pb::LANE_STATE_RECOGNIZING, "你好"}}));
+    r.gw->pushEvent(evDraft("草稿"));
+    check(r.host->pumpUntil([&] { return r.host->preedit == "草稿"; }),
+          "a single lane does not replace the single-engine preedit");
+}
+
+// 界面辅助进程:通道进 Scene.voice.lanes;选择卡进 Scene.voice.choice;移动高亮后倒计时为 0。
+void choiceUiScene() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    beginSegment(r);
+    pushChooseOk(*r.gw);
+    r.gw->pushEvent(evLanes({LaneSpec{"doubao", pb::LANE_STATE_RECOGNIZING, "你好"},
+                             LaneSpec{"xunfei", pb::LANE_STATE_RECOGNIZING, "你号"}}));
+    check(r.host->pumpUntil([&] {
+              const auto all = ui.helper->scenes();
+              return !all.empty() && all.back().lanes.size() == 2;
+          }),
+          "the lanes reach Scene.voice.lanes");
+    {
+        const auto last = ui.helper->scenes().back();
+        check(last.lanes[0].engineId == "doubao" && last.lanes[0].text == "你好" && last.lanes[0].state == pb::LANE_STATE_RECOGNIZING,
+              "lane 1 carries engine, state and text");
+        check(last.lanes[1].engineId == "xunfei" && last.lanes[1].text == "你号", "lane 2 carries engine and text");
+    }
+    startChoice(r, 7, twoItems(), 0, 1);
+    check(r.host->pumpUntil([&] {
+              const auto all = ui.helper->scenes();
+              return !all.empty() && all.back().hasChoice;
+          }),
+          "the choice reaches Scene.voice.choice");
+    {
+        const auto last = ui.helper->scenes().back();
+        check(last.lanes.empty(), "the choice replaces the lanes view");
+        check(last.choice.engineIds == std::vector<std::string>{"doubao", "xunfei"} && last.choice.texts == std::vector<std::string>{"你好", "你号"},
+              "the choice items carry their engines and texts");
+        check(last.choice.highlight == 0 && last.choice.countdownMs == 3000 && last.choice.countdownTotalMs == 3000 &&
+                  last.choice.differences == 1,
+              "highlight, countdown and differences are carried");
+        check(last.phase == pb::SPEECH_PHASE_RECOGNIZING, "the panel stays in the recognizing phase while choosing");
+    }
+    check(r.voice->handleChoiceKey(keyOf(pinshuo::ChoiceKey::Kind::Next)), "Down moves the highlight");
+    check(r.host->pumpUntil([&] {
+              const auto all = ui.helper->scenes();
+              return !all.empty() && all.back().hasChoice && all.back().choice.highlight == 1 && all.back().choice.countdownMs == 0;
+          }),
+          "after MOVE the scene shows the highlight on item 2 and no countdown");
+    check(r.host->preedit.empty(), "the preedit stays empty while the helper shows the choice");
+    check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
+}
+
+// 鼠标:辅助进程报告点了选择卡的第 2 项 -> CONFIRM。过期的 scene_seq 忽略。
+void choiceMouse() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    beginSegment(r);
+    pushChooseOk(*r.gw);
+    pushChooseOk(*r.gw);
+    startChoice(r, 7, twoItems(), 0);
+    uint64_t choiceSeq = 0;
+    check(r.host->pumpUntil([&] {
+              for (const auto &s : ui.helper->scenes()) {
+                  if (s.hasChoice) choiceSeq = s.seq;
+              }
+              return choiceSeq != 0;
+          }),
+          "the helper gets the choice scene");
+    check(ui.helper->pushChoicePicked(choiceSeq + 100, 0), "a click for a scene that never carried a choice is sent");
+    check(ui.helper->pushChoicePicked(choiceSeq, 1), "a click on the choice scene is sent");
+    check(r.host->pumpUntil([&] { return callsNamed(*r.gw, "SpeechChoose").size() == 1; }), "the click sends one SpeechChoose");
+    const auto calls = callsNamed(*r.gw, "SpeechChoose");
+    check(calls[0].choiceId == 7 && calls[0].action == pb::CHOOSE_ACTION_CONFIRM && calls[0].index == 1,
+          "the click confirms index 1 of choice 7 (the click for an unknown scene was ignored)");
+    r.gw->pushEvent(evFinal("你号"));
+    r.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
+    check(r.host->pumpUntil([&] { return !r.host->commits.empty() && !r.voice->active(); }), "the final result ends the segment");
+    check(r.host->commits == std::vector<std::string>{"你号"}, "the clicked text is committed");
+}
+
 const Scenario kScenarios[] = {
     {"hold-release", holdRelease}, {"tap", tap},           {"composing-blocks", composingBlocks},
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
@@ -1321,6 +1667,10 @@ const Scenario kScenarios[] = {
     {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-wayland-locator", cardWaylandLocator}, {"card-no-caret", cardNoCaret},
     {"card-caret-moves", cardCaretMoves}, {"card-failed", cardFailed},   {"card-timeout", cardTimeout}, {"card-link-lost", cardLinkLost},
     {"card-run-ends", cardRunEnds},    {"card-no-helper", cardNoHelper},
+    {"choice-keysyms", choiceKeysyms}, {"choice-fallback", choiceFallbackPreedit}, {"choice-digit", choiceDigit},
+    {"choice-move-confirm", choiceMoveConfirm}, {"choice-esc", choiceEscCancel}, {"choice-swallow", choiceSwallowsKeys},
+    {"choice-stale", choiceStale}, {"choice-session-gone", choiceSessionGone}, {"lanes-one-engine", choiceLanesOneEngine},
+    {"choice-ui-scene", choiceUiScene}, {"choice-mouse", choiceMouse}, {"choice-while-held", choiceWhileHeld},
     {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop
 };
 
