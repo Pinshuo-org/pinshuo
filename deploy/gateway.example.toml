@@ -28,6 +28,8 @@ speech_final_timeout_ms = 10000
 # speech_engines = ["doubao", "local", "funasr", "azure"]
 # 选择卡的倒计时(毫秒)。不写:3 秒起,按不同字数加长,最多 10 秒(与台阶输入法一致)。写 0 则不倒计时,等用户确认。
 # speech_choice_wait_ms = 5000
+# 多引擎语音:第一个引擎出最终结果后,再等其余引擎的毫秒数(默认 4000);到点还没出结果的那一路记为失败。写 0 则一直等到总超时。
+# speech_straggler_wait_ms = 4000
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。

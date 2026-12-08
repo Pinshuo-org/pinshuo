@@ -12,7 +12,7 @@ speech_final_timeout_ms = 10000
 # 多引擎语音:这几个后端同时识别,结果一致就合并上屏,不一致就出选择卡(决策 0007)。顺序即优先级:
 # 倒计时到点自动选第一个。后端 id 必须在下面的 [[backend]] 里。只写一个就只用那一个引擎;不写则按后端声明自动选。
 # 引擎的识别服务没有运行时,对应后端不可用,那一路显示失败,其余照常。
-speech_engines = ["doubao", "local", "funasr", "azure"]
+speech_engines = ["doubao", "xunfei", "qwen", "funasr", "local", "azure"]
 
 [[backend]]
 id = "doubao"
@@ -48,6 +48,26 @@ retry_max_ms = 5000
 [[backend]]
 id = "azure"
 address = "unix:/run/pinshuo/azure.sock"
+request_timeout_ms = 500
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
+
+# 语音适配后端:把宿主机上 taijie-ime 一族的 xunfei 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+[[backend]]
+id = "xunfei"
+address = "unix:/run/pinshuo/xunfei.sock"
+request_timeout_ms = 500
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
+
+# 语音适配后端:把宿主机上 taijie-ime 一族的 qwen 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+[[backend]]
+id = "qwen"
+address = "unix:/run/pinshuo/qwen.sock"
 request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000

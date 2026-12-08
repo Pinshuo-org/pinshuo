@@ -112,6 +112,58 @@ services:
       - ${XDG_RUNTIME_DIR:-/run/user/1000}/azure-speech-service:/run/asr
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
+  asr-xunfei:
+    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    build:
+      context: ..
+      dockerfile: backends/asr/Containerfile
+    container_name: pinshuo-asr-xunfei
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/xunfei.sock
+      - --engine-id
+      - xunfei
+      - --socket
+      - /run/asr/api.sock
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/xunfei-speech-service:/run/asr
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
+  asr-qwen:
+    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    build:
+      context: ..
+      dockerfile: backends/asr/Containerfile
+    container_name: pinshuo-asr-qwen
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/qwen.sock
+      - --engine-id
+      - qwen
+      - --socket
+      - /run/asr/api.sock
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/qwen-asr-service:/run/asr
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
   gateway:
     image: ${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
     build:
@@ -127,6 +179,8 @@ services:
       - asr-local
       - asr-funasr
       - asr-azure
+      - asr-xunfei
+      - asr-qwen
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro
