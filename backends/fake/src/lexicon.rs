@@ -6,11 +6,15 @@
 //!   部分上屏后,剩余拼音留在预编辑里,重新生成候选。
 
 /// 一个候选:文字,以及上屏后从组合开头消耗的字节数(拼音都是 ASCII,字节即字符)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    pub text: &'static str,
+    pub text: String,
     pub consumed: usize,
 }
+
+/// 测试用的自定义词条:(拼音, 候选文字列表)。同一拼音时,它替换内置词表里的词条,
+/// 用来让几台假后端对同一串拼音给出不同的候选(多拼音后端聚合的测试,决策 0009)。
+pub type Extra = (String, Vec<String>);
 
 /// (拼音, 候选文字)。"shi" 有 14 个候选,用于测试每页 5 个的翻页。
 const ENTRIES: &[(&str, &[&str])] = &[
@@ -31,6 +35,23 @@ const ENTRIES: &[(&str, &[&str])] = &[
     ("bucuo", &["不错", "布错"]),
 ];
 
+/// 把一段拼音按音节切开(给 `apostrophe_preedit` 用):从左到右,每次取内置词表里最长的、不超过 4 个字母的词条;
+/// 一个都匹配不上时,剩下的整体算一段(输入到一半的音节不会被拆成单个字母)。
+pub fn syllables(buffer: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < buffer.len() {
+        let rest = &buffer[at..];
+        let len = (1..=rest.len().min(4))
+            .rev()
+            .find(|&n| rest.is_char_boundary(n) && lookup(&rest[..n]).is_some())
+            .unwrap_or(rest.len());
+        out.push(&rest[..len]);
+        at += len;
+    }
+    out
+}
+
 /// 精确查找一段拼音的词条。
 pub fn lookup(key: &str) -> Option<&'static [&'static str]> {
     ENTRIES
@@ -39,14 +60,27 @@ pub fn lookup(key: &str) -> Option<&'static [&'static str]> {
         .map(|(_, texts)| *texts)
 }
 
+/// 先查自定义词条,再查内置词表。
+fn lookup_with(key: &str, extra: &[Extra]) -> Option<Vec<String>> {
+    if let Some((_, texts)) = extra.iter().find(|(k, _)| k == key) {
+        return Some(texts.clone());
+    }
+    lookup(key).map(|texts| texts.iter().map(|t| t.to_string()).collect())
+}
+
 /// 由当前组合生成候选列表(按上面的规则)。组合为空时没有候选。
 pub fn candidates_for(buffer: &str) -> Vec<Candidate> {
+    candidates_with(buffer, &[])
+}
+
+/// 同 [`candidates_for`],另外带自定义词条(见 [`Extra`])。
+pub fn candidates_with(buffer: &str, extra: &[Extra]) -> Vec<Candidate> {
     let mut out = Vec::new();
     if buffer.is_empty() {
         return out;
     }
-    if let Some(texts) = lookup(buffer) {
-        out.extend(texts.iter().map(|&text| Candidate {
+    if let Some(texts) = lookup_with(buffer, extra) {
+        out.extend(texts.into_iter().map(|text| Candidate {
             text,
             consumed: buffer.len(),
         }));
@@ -56,8 +90,8 @@ pub fn candidates_for(buffer: &str) -> Vec<Candidate> {
         if !buffer.is_char_boundary(end) {
             continue;
         }
-        if let Some(texts) = lookup(&buffer[..end]) {
-            out.extend(texts.iter().map(|&text| Candidate {
+        if let Some(texts) = lookup_with(&buffer[..end], extra) {
+            out.extend(texts.into_iter().map(|text| Candidate {
                 text,
                 consumed: end,
             }));

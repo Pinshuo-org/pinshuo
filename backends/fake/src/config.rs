@@ -96,6 +96,12 @@ pub struct FakeConfig {
     pub faults: Faults,
     /// 声明接受词表(SetVocabulary)。为假时 SetVocabulary 返回 gRPC UNIMPLEMENTED。
     pub supports_vocabulary: bool,
+    /// 自定义拼音词条(拼音, 候选文字),替换内置词表里同一拼音的词条。缺省为空。
+    /// 测试用:让几台假后端对同一串拼音给出不同候选(决策 0009)。
+    pub pinyin_lexicon: Vec<(String, Vec<String>)>,
+    /// 预编辑用撇号分音节(`ni'hao`),像真实的豆包引擎那样;`consumed_lens` 也按带撇号的预编辑计数。
+    /// 缺省为假:预编辑就是输入的字母。测试用:让几台假后端的预编辑写法不同(决策 0009)。
+    pub apostrophe_preedit: bool,
 }
 
 impl Default for FakeConfig {
@@ -107,6 +113,8 @@ impl Default for FakeConfig {
             speech: SpeechConfig::default(),
             faults: Faults::default(),
             supports_vocabulary: false,
+            pinyin_lexicon: Vec::new(),
+            apostrophe_preedit: false,
         }
     }
 }

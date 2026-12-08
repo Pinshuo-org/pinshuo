@@ -224,10 +224,9 @@ impl EngineService for Service {
         request: Request<SetVocabularyRequest>,
     ) -> Result<Response<SetVocabularyResponse>, Status> {
         self.gate.enter().await?;
-        if !self.engine.vocabulary_declared() {
+        let Some(accepted) = self.engine.set_vocabulary(request.into_inner().phrases) else {
             return Err(Status::unimplemented("后端未声明词表能力"));
-        }
-        let accepted = self.engine.set_vocabulary(request.into_inner().phrases);
+        };
         Ok(Response::new(SetVocabularyResponse {
             outcome: Some(set_vocabulary_response::Outcome::Result(
                 SetVocabularyResult { accepted },

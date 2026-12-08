@@ -1,0 +1,17 @@
+---
+name: mini
+version: "0.1"
+sort: by_weight
+use_preset_vocabulary: false
+...
+你	ni	100
+尼	ni	50
+泥	ni	40
+拟	ni	30
+好	hao	100
+号	hao	50
+你好	ni hao	200
+拟好	ni hao	20
+吗	ma	100
+马	ma	60
+码	ma	50

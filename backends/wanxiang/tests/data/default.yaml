@@ -1,0 +1,5 @@
+config_version: "0.1"
+schema_list:
+  - schema: mini
+menu:
+  page_size: 5

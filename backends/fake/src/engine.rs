@@ -15,7 +15,7 @@ use pinshuo_proto::engine::{
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
 
 use crate::config::{FakeConfig, HealthState};
-use crate::lexicon::{candidates_for, Candidate};
+use crate::lexicon::{candidates_with, syllables, Candidate, Extra};
 
 /// 候选页大小的默认值(协议:0 表示默认 5)。
 pub const DEFAULT_PAGE_SIZE: u32 = 5;
@@ -47,6 +47,8 @@ impl From<Rejection> for EngineError {
 struct Composition {
     session_id: String,
     buffer: String,
+    /// 预编辑用撇号分音节显示。
+    apostrophes: bool,
     snapshot: u64,
     candidates: Vec<Candidate>,
     page_size: u32,
@@ -127,19 +129,19 @@ impl Engine {
         }
     }
 
-    pub fn vocabulary_declared(&self) -> bool {
-        self.config.supports_vocabulary
-    }
-
-    /// 整表替换词表,返回采用的条数(假后端全部采用)。
-    pub fn set_vocabulary(&self, phrases: Vec<String>) -> u32 {
+    /// 整表替换词表,返回采用的条数(假后端全部采用)。没有声明词表能力时不保存,返回 `None`;
+    /// 调用次数照样计数,所以测试能发现"没有声明却被调用"。
+    pub fn set_vocabulary(&self, phrases: Vec<String>) -> Option<u32> {
         let mut state = self.lock();
-        state.vocabulary = phrases;
         state.vocabulary_calls += 1;
-        state.vocabulary.len() as u32
+        if !self.config.supports_vocabulary {
+            return None;
+        }
+        state.vocabulary = phrases;
+        Some(state.vocabulary.len() as u32)
     }
 
-    /// 最近一次收到的词表,和收到词表的次数(测试用)。
+    /// 最近一次收到的词表,和 SetVocabulary 被调用的次数(包括被拒绝的,测试用)。
     pub fn vocabulary(&self) -> (Vec<String>, u32) {
         let state = self.lock();
         (state.vocabulary.clone(), state.vocabulary_calls)
@@ -250,13 +252,14 @@ impl Engine {
                 let comp = pinyin.get_or_insert_with(|| Composition {
                     session_id: session_id.to_string(),
                     buffer: String::new(),
+                    apostrophes: self.config.apostrophe_preedit,
                     snapshot: 0,
                     candidates: Vec::new(),
                     page_size,
                 });
                 comp.page_size = page_size;
                 comp.buffer.push(letter);
-                refresh(next_snapshot, comp);
+                refresh(next_snapshot, comp, &self.config.pinyin_lexicon);
                 Ok(composing(comp))
             }
             // 退格:删除最后一个字母;删空后组合结束,不提交文本。
@@ -269,7 +272,7 @@ impl Engine {
                     pinyin.take();
                     return Ok(cancelled());
                 }
-                refresh(next_snapshot, comp);
+                refresh(next_snapshot, comp, &self.config.pinyin_lexicon);
                 Ok(composing(comp))
             }
             // Esc:清空组合,不提交文本。
@@ -320,9 +323,10 @@ impl Engine {
                 "快照已被替换",
             ));
         }
-        let candidate = *comp
+        let candidate = comp
             .candidates
             .get(index as usize)
+            .cloned()
             .ok_or(Rejection::new(
                 ErrorCode::InvalidCandidate,
                 "index 超出候选范围",
@@ -334,7 +338,7 @@ impl Engine {
         if remaining.is_empty() {
             return Ok(PinyinResult {
                 code: PinyinCode::Committed as i32,
-                commit_text: candidate.text.to_string(),
+                commit_text: candidate.text.clone(),
                 preedit: String::new(),
                 cursor: 0,
                 candidates: None,
@@ -343,16 +347,17 @@ impl Engine {
         let mut rest = Composition {
             session_id: comp.session_id,
             buffer: remaining,
+            apostrophes: comp.apostrophes,
             snapshot: 0,
             candidates: Vec::new(),
             page_size: comp.page_size,
         };
-        refresh(next_snapshot, &mut rest);
+        refresh(next_snapshot, &mut rest, &self.config.pinyin_lexicon);
         let result = PinyinResult {
             code: PinyinCode::Committed as i32,
-            commit_text: candidate.text.to_string(),
-            preedit: rest.buffer.clone(),
-            cursor: rest.buffer.len() as u32,
+            commit_text: candidate.text.clone(),
+            preedit: display(&rest),
+            cursor: display(&rest).len() as u32,
             candidates: Some(candidate_list(&rest)),
         };
         *pinyin = Some(rest);
@@ -559,17 +564,52 @@ fn speech_result(state: SpeechState) -> SpeechPollResult {
 }
 
 /// 重新生成候选并分配新快照号。快照号全局递增,旧快照随之失效。
-fn refresh(next_snapshot: &mut u64, comp: &mut Composition) {
-    comp.candidates = candidates_for(&comp.buffer);
+fn refresh(next_snapshot: &mut u64, comp: &mut Composition, extra: &[Extra]) {
+    comp.candidates = candidates_with(&comp.buffer, extra);
     comp.snapshot = *next_snapshot;
     *next_snapshot += 1;
+}
+
+/// 预编辑的显示:输入的字母,或(`apostrophe_preedit`)用撇号分音节的写法。
+fn display(comp: &Composition) -> String {
+    if comp.apostrophes {
+        syllables(&comp.buffer).join("'")
+    } else {
+        comp.buffer.clone()
+    }
+}
+
+/// 消耗了 `letters` 个字母时,在显示的预编辑里从开头数过去的字节数。
+/// 带撇号时算到被消耗的最后一个音节之后的撇号为止(整段时没有撇号可算);音节被切在中间时算到那个字母。
+fn display_len(comp: &Composition, letters: usize) -> usize {
+    if !comp.apostrophes {
+        return letters;
+    }
+    let shown = display(comp);
+    let mut seen = 0;
+    for (at, c) in shown.char_indices() {
+        if c != '\'' {
+            seen += 1;
+        }
+        if seen == letters {
+            let end = at + c.len_utf8();
+            return if shown[end..].starts_with('\'') { end + 1 } else { end };
+        }
+    }
+    shown.len()
 }
 
 fn candidate_list(comp: &Composition) -> CandidateList {
     CandidateList {
         snapshot: comp.snapshot,
-        texts: comp.candidates.iter().map(|c| c.text.to_string()).collect(),
+        texts: comp.candidates.iter().map(|c| c.text.clone()).collect(),
         page_size: comp.page_size,
+        // 假后端总是给出消耗长度:词条整段匹配时是整段预编辑,前缀匹配时是前缀长度。
+        consumed_lens: comp
+            .candidates
+            .iter()
+            .map(|c| display_len(comp, c.consumed) as u32)
+            .collect(),
     }
 }
 
@@ -577,8 +617,8 @@ fn composing(comp: &Composition) -> PinyinResult {
     PinyinResult {
         code: PinyinCode::Composing as i32,
         commit_text: String::new(),
-        preedit: comp.buffer.clone(),
-        cursor: comp.buffer.len() as u32,
+        preedit: display(comp),
+        cursor: display(comp).len() as u32,
         candidates: Some(candidate_list(comp)),
     }
 }

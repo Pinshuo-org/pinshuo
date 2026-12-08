@@ -121,7 +121,7 @@ impl FakeServer {
         &self.addr
     }
 
-    /// 最近一次收到的词表和收到词表的次数(测试用)。
+    /// 最近一次收到的词表和 SetVocabulary 被调用的次数(包括被拒绝的,测试用)。
     pub fn vocabulary(&self) -> (Vec<String>, u32) {
         self.engine.vocabulary()
     }

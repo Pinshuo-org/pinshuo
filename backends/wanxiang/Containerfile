@@ -1,0 +1,42 @@
+# 拼说万象后端容器(backends/wanxiang)。librime 驱动万象拼音方案,只声明拼音能力。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f backends/wanxiang/Containerfile -t pinshuo-backend-wanxiang:local .
+#
+# 镜像里只有二进制和运行 librime 需要的包(librime、Lua 插件、octagram 语法模型插件)。
+# 万象方案数据(词库、Lua 脚本、语法模型 .gram)不进镜像,运行时挂载;用户词库和部署产物放在可写的卷里。
+# 基础镜像用 Fedora 45:它自带 librime 1.16、librime-lua、librime-octagram,和万象 LTS 需要的一致。
+
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
+
+# ---- 工具链阶段:Rust 和 librime 开发包。测试脚本(tests/run-in-container.sh)也用这一阶段 ----
+FROM ${BASE_IMAGE} AS toolchain
+# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。gcc 编译 C 垫片。
+RUN dnf -y --setopt=retries=10 install rust cargo gcc librime-devel librime librime-lua librime-octagram \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+# ---- 构建阶段 ----
+FROM toolchain AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked -p pinshuo-backend-wanxiang \
+    && install -D -m 0755 target/release/pinshuo-backend-wanxiang /out/pinshuo-backend-wanxiang
+
+# ---- 运行阶段:二进制加 librime 及其插件,非 root 运行 ----
+FROM ${BASE_IMAGE}
+RUN dnf -y --setopt=retries=10 install librime librime-lua librime-octagram \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0755 /var/lib/pinshuo/wanxiang
+
+COPY --from=build /out/pinshuo-backend-wanxiang /usr/local/bin/pinshuo-backend-wanxiang
+
+USER pinshuo
+ENTRYPOINT ["/usr/local/bin/pinshuo-backend-wanxiang"]
+CMD ["--listen", "unix:/run/pinshuo/wanxiang.sock", "--engine-id", "wanxiang", "--user-data-dir", "/var/lib/pinshuo/wanxiang"]

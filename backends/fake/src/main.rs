@@ -140,6 +140,8 @@ impl Cli {
             },
             speech,
             supports_vocabulary: self.vocabulary,
+            pinyin_lexicon: Vec::new(),
+            apostrophe_preedit: false,
             faults: Faults {
                 delay: Duration::from_millis(self.delay_ms),
                 fail_after_calls: self.fail_after_calls,
