@@ -31,12 +31,14 @@ check $([ "$(ls -1 pinshuo-ui*."$KIND" | wc -l)" -eq 1 ]; echo $?) "exactly one 
 EXPECTED="/usr/bin/pinshuo-ui
 /usr/share/doc/pinshuo-ui/LICENSE
 /usr/share/doc/pinshuo-ui/NOTICE
-/usr/share/doc/pinshuo-ui/THIRD-PARTY-NOTICES.md"
+/usr/share/doc/pinshuo-ui/THIRD-PARTY-NOTICES.md
+/usr/share/applications/pinshuo-ui.desktop
+/usr/share/icons/hicolor/scalable/apps/pinshuo-ui.svg"
 # RPM 的清单里还有它拥有的目录(/usr/share/doc/pinshuo-ui):它是这个包独有的,算进期望;DEB 的清单已经去掉了目录。
 [ "$KIND" = rpm ] && EXPECTED="$EXPECTED
 /usr/share/doc/pinshuo-ui"
 actual=$(files_of "$PKG")
-if [ "$actual" = "$(printf '%s\n' "$EXPECTED" | sort)" ]; then check 0 "the package holds the executable, the license, the notice and the third-party notices, nothing else"
+if [ "$actual" = "$(printf '%s\n' "$EXPECTED" | sort)" ]; then check 0 "the package holds the executable, the license, the notices, the desktop entry and the icon, nothing else"
 else echo "--- expected"; echo "$EXPECTED"; echo "--- actual"; echo "$actual"; check 1 "the package file list"; fi
 
 # --- 依赖 ---
@@ -101,6 +103,11 @@ deb) dpkg -i --force-depends "$PKG" >/work/install.log 2>&1 ;;
 esac
 check $? "the package installs"
 check $([ -x /usr/bin/pinshuo-ui ]; echo $?) "the installed executable is where the package says"
+# 桌面条目的 Icon 要指向包里装的那个图标,Exec 要指向装好的程序;文件格式合法(有 desktop-file-validate 时才查)。
+ENTRY=/usr/share/applications/pinshuo-ui.desktop
+grep -qx "Icon=pinshuo-ui" "$ENTRY" && [ -f /usr/share/icons/hicolor/scalable/apps/pinshuo-ui.svg ]; check $? "the desktop entry names the icon the package installs"
+grep -qx "Exec=pinshuo-ui" "$ENTRY"; check $? "the desktop entry starts the installed executable"
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$ENTRY"; check $? "the desktop entry is valid"; fi
 case $KIND in
 rpm) rpm -e pinshuo-ui >/work/remove.log 2>&1 ;;
 deb) dpkg -r pinshuo-ui >/work/remove.log 2>&1 ;;

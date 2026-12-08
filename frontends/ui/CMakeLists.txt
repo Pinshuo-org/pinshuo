@@ -41,6 +41,11 @@ install(PROGRAMS "${PINSHUO_CARGO_TARGET_DIR}/release/pinshuo-ui" DESTINATION "$
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
               "${CMAKE_CURRENT_SOURCE_DIR}/packaging/THIRD-PARTY-NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+# 图标和桌面条目:设置窗口在任务栏和标题栏里用。Qt 在 Wayland 上把 app id 设成程序名 pinshuo-ui,桌面按它找 pinshuo-ui.desktop。
+# 图标用和输入法前端同一份设计,但装成 pinshuo-ui.svg:前端的包拥有 pinshuo.svg,两个包不能拥有同一个路径(DEB 会拒绝)。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../common/icons/pinshuo.svg"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME "pinshuo-ui.svg")
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pinshuo-ui.desktop" DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 
 set(release "1")
 set(summary "Pinshuo UI helper: candidate card and voice panel")
@@ -61,6 +66,10 @@ set(CPACK_RPM_PACKAGE_SUMMARY "${summary}")
 set(CPACK_RPM_PACKAGE_DESCRIPTION "${description}")
 # ELF 看不出来的运行时依赖:Qt 的 Wayland 平台插件(qt6-qtwayland)和 layer-shell 的平台插件(layer-shell-qt,
 # 它的接口库已经由 ELF 依赖带进来,插件在同一个包里)。QML 模块在 qt6-qtdeclarative,同样被 ELF 依赖带进来。
+# 图标主题和桌面条目的目录归 hicolor-icon-theme、桌面环境所有,这个包只往里放文件;文档目录是它自己的。
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+    "${CMAKE_INSTALL_FULL_DATADIR}/applications" "${CMAKE_INSTALL_FULL_DATADIR}/icons" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor"
+    "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps")
 set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtwayland, layer-shell-qt")
 
 # --- DEB ---

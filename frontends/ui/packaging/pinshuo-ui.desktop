@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pinshuo UI
+Name[zh_CN]=拼说界面
+Comment=Candidate card, voice panel and settings of the Pinshuo input method
+Comment[zh_CN]=拼说输入法的候选卡片、语音面板和设置
+Exec=pinshuo-ui
+Icon=pinshuo-ui
+# 辅助进程由输入法前端按需拉起,不是用户在菜单里启动的程序。这个文件只让桌面按窗口的 app id(pinshuo-ui)认出它,给设置窗口配上图标。
+NoDisplay=true
+Terminal=false

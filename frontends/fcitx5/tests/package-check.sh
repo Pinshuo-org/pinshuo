@@ -31,7 +31,9 @@ check $([ "$(ls -1 *.rpm | wc -l)" -eq 3 ]; echo $?) "exactly three packages: co
 
 LIB=/usr/lib64/fcitx5
 DATA=/usr/share/fcitx5
-same_list "$COMMON" "$LIB/libpinshuo_core.so"; check $? "common holds only the core library"
+ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
+same_list "$COMMON" "$LIB/libpinshuo_core.so
+$ICON"; check $? "common holds the core library and the icon the input method names"
 same_list "$PINYIN" "$LIB/libpinshuo.so
 $DATA/addon/pinshuo.conf
 $DATA/inputmethod/pinshuo.conf"; check $? "pinyin holds the pinyin addon and its two conf files, nothing of voice"

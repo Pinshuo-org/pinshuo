@@ -40,9 +40,11 @@ check $([ "$(ls -1 *.rpm | wc -l)" -eq 3 ]; echo $?) "exactly three packages: co
 LIBEXEC=/usr/libexec
 CORE=/usr/lib64/pinshuo
 COMP=/usr/share/ibus/component
+ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
 same_list "$COMMON" "$LIBEXEC/ibus-engine-pinshuo
 $CORE
-$CORE/libpinshuo_core.so"; check $? "common holds the engine binary and the core library (and owns only its own directory)"
+$CORE/libpinshuo_core.so
+$ICON"; check $? "common holds the engine binary, the core library and the icon (and owns only its own directory)"
 same_list "$PINYIN" "$COMP/pinshuo.xml"; check $? "pinyin holds only its component file"
 same_list "$VOICE" "$COMP/pinshuo-voice.xml"; check $? "voice holds only its component file"
 
@@ -59,6 +61,10 @@ rpm -i --nosignature --test "$VOICE" 2>/dev/null; rc=$?; check $([ $rc -ne 0 ]; 
 # 装好的组件文件里的 <exec> 必须指向装好的引擎。
 check_exec() {
     grep "<exec>$LIBEXEC/ibus-engine-pinshuo --engine $2 --ibus</exec>" "$COMP/$1" >/dev/null
+}
+# <icon> 要写成装好的图标文件的路径,而且那个文件真的在。
+check_icon() {
+    [ "$(sed -n 's#.*<icon>\(.*\)</icon>.*#\1#p' "$COMP/$1")" = "$ICON" ] && [ -f "$ICON" ]
 }
 
 # 用装好的文件跑一个场景:起 ibus-daemon,它读 /usr/share/ibus/component 里的组件,按 <exec> 拉起 /usr/libexec 里的引擎。
@@ -90,6 +96,7 @@ echo "=== install common + voice only"
 rpm -i --nosignature "$COMMON" "$VOICE"
 [ -f $COMP/pinshuo-voice.xml ] && [ ! -e $COMP/pinshuo.xml ]; check $? "only the voice component is on the system"
 check_exec pinshuo-voice.xml pinshuo-voice; check $? "the installed voice component points at the installed engine"
+check_icon pinshuo-voice.xml; check $? "the installed voice component names an icon file that exists"
 no_missing_libs $LIBEXEC/ibus-engine-pinshuo $CORE/libpinshuo_core.so; check $? "installed engine and core resolve all their libraries"
 ldd $LIBEXEC/ibus-engine-pinshuo | grep "libpinshuo_core.so => $LIBEXEC/../lib64/pinshuo/libpinshuo_core.so" >/dev/null; check $? "the engine finds the installed core"
 [ "$(list_engines)" = "pinshuo-voice " ]; check $? "ibus lists only the voice engine"
@@ -100,6 +107,7 @@ rpm -V pinshuo-ibus-common pinshuo-ibus-voice; check $? "rpm -V: installed files
 echo "=== add pinyin"
 rpm -i --nosignature "$PINYIN"
 check_exec pinshuo.xml pinshuo; check $? "the installed pinyin component points at the installed engine"
+check_icon pinshuo.xml; check $? "the installed pinyin component names an icon file that exists"
 [ "$(list_engines)" = "pinshuo pinshuo-voice " ]; check $? "ibus lists both engines"
 run_scenario pinyin-compose pinshuo; check $? "the installed pinyin engine composes (pinyin-compose)"
 run_scenario shared-session pinshuo; check $? "voice and pinyin share one session in the installed engine (shared-session)"

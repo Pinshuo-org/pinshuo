@@ -62,7 +62,9 @@ field "$COMMON" Maintainer | grep "test@invalid" >/dev/null; check $? "the maint
 if [ "$FRONTEND" = fcitx5 ]; then
     LIB=$LIBDIR/fcitx5
     DATA=/usr/share/fcitx5
-    same_list "$COMMON" "$LIB/libpinshuo_core.so"; check $? "common holds only the core library"
+    ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
+    same_list "$COMMON" "$LIB/libpinshuo_core.so
+$ICON"; check $? "common holds the core library and the icon"
     same_list "$PINYIN" "$LIB/libpinshuo.so
 $DATA/addon/pinshuo.conf
 $DATA/inputmethod/pinshuo.conf"; check $? "pinyin holds the pinyin addon and its two conf files, nothing of voice"
@@ -75,8 +77,10 @@ else
     LIBEXEC=/usr/libexec
     CORE=$LIBDIR/pinshuo
     COMP=/usr/share/ibus/component
+    ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
     same_list "$COMMON" "$LIBEXEC/ibus-engine-pinshuo
-$CORE/libpinshuo_core.so"; check $? "common holds the engine binary and the core library"
+$CORE/libpinshuo_core.so
+$ICON"; check $? "common holds the engine binary, the core library and the icon"
     same_list "$PINYIN" "$COMP/pinshuo.xml"; check $? "pinyin holds only its component file"
     same_list "$VOICE" "$COMP/pinshuo-voice.xml"; check $? "voice holds only its component file"
     field "$COMMON" Depends | grep "libibus" >/dev/null; check $? "common depends on libibus (computed from the ELF by dpkg-shlibdeps)"

@@ -36,7 +36,10 @@ function(pinshuo_packaging)
     # 包不拥有别的包的目录(/usr/lib64、框架自己的插件目录等):否则卸载时会试图删它们,也可能和那些包冲突。
     # EXCLUDE_DIRS 是各前端装进的、属于框架包的目录;自己独有的目录(例如 ibus 的 lib64/pinshuo)不排除,由 common 包拥有。
     set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
-        "${CMAKE_INSTALL_FULL_LIBDIR}" "${CMAKE_INSTALL_FULL_LIBEXECDIR}" "${CMAKE_INSTALL_FULL_DATADIR}" ${P_EXCLUDE_DIRS})
+        "${CMAKE_INSTALL_FULL_LIBDIR}" "${CMAKE_INSTALL_FULL_LIBEXECDIR}" "${CMAKE_INSTALL_FULL_DATADIR}" ${P_EXCLUDE_DIRS}
+        # 图标主题的目录归 hicolor-icon-theme 所有,我们的包只往里放一个文件。
+        "${CMAKE_INSTALL_FULL_DATADIR}/icons" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor"
+        "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps")
 
     set(summary_common "Pinshuo ${P_FRAMEWORK} frontend: shared core library")
     set(summary_pinyin "Pinshuo pinyin input method for ${P_FRAMEWORK}")

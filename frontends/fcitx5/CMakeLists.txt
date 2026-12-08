@@ -59,6 +59,9 @@ install(TARGETS pinshuo_voice LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT voice)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" COMPONENT pinyin)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/inputmethod/pinshuo.conf" DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod" COMPONENT pinyin)
+# The icon the input method entry names (Icon=pinshuo). Both addons use it and the voice package works alone, so it goes in common,
+# which both depend on; a second copy in pinyin and voice would make the two packages own the same file.
+install(FILES ../common/icons/pinshuo.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" COMPONENT common)
 
 include(../common/cmake/PinshuoPackaging.cmake)
 # The addon and conf directories belong to the fcitx5 packages; ours only put files into them.

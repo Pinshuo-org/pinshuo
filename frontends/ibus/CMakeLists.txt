@@ -28,15 +28,20 @@ set_target_properties(ibus-engine-pinshuo PROPERTIES INSTALL_RPATH "$ORIGIN/../$
 # The build-tree copies name the binary by absolute path (the tests start the daemon from them); the installed copies name the
 # installed path.
 set(PINSHUO_ENGINE_EXEC "${CMAKE_CURRENT_BINARY_DIR}/ibus-engine-pinshuo")
+# <icon> takes a file path. The build-tree copies point at the source icon, the installed copies at the installed one.
+set(PINSHUO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../common/icons/pinshuo.svg")
 configure_file(src/pinshuo.xml.in "${CMAKE_CURRENT_BINARY_DIR}/component/pinshuo.xml" @ONLY)
 configure_file(src/pinshuo-voice.xml.in "${CMAKE_CURRENT_BINARY_DIR}/component/pinshuo-voice.xml" @ONLY)
 set(PINSHUO_ENGINE_EXEC "${CMAKE_INSTALL_FULL_LIBEXECDIR}/ibus-engine-pinshuo")
+set(PINSHUO_ICON "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps/pinshuo.svg")
 configure_file(src/pinshuo.xml.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" @ONLY)
 configure_file(src/pinshuo-voice.xml.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" @ONLY)
 
 # Components: common (engine binary and core library), pinyin, voice. A package of pinyin or voice depends on common.
 install(TARGETS ibus-engine-pinshuo RUNTIME DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}" COMPONENT common)
 install(TARGETS pinshuo_core LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/pinshuo" COMPONENT common)
+# The icon both component files name. In common, like the engine binary, so either engine package finds it.
+install(FILES ../common/icons/pinshuo.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" COMPONENT common)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT pinyin)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT voice)
 

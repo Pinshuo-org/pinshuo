@@ -15,7 +15,7 @@
       <language>zh</language>
       <license>MIT</license>
       <author>pinshuo</author>
-      <icon></icon>
+      <icon>@PINSHUO_ICON@</icon>
       <layout>default</layout>
       <longname>Pinshuo Voice</longname>
       <description>Voice input only</description>
