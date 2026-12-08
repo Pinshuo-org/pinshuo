@@ -61,6 +61,7 @@ void VoiceView::show(const VoiceViewContent &content) {
             out->set_text(lane.text());
             if (lane.state() == client::v1::LANE_STATE_LISTENING) out->set_level(content.level);
         }
+        for (const client::v1::EngineRecord &record : content.record) *panel->add_record() = record;
         if (content.choice) {
             const client::v1::SpeechChoice &choice = *content.choice;
             ui::v1::VoiceChoice *out = panel->mutable_choice();

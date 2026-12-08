@@ -351,6 +351,71 @@ async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
     }
 }
 
+/// 多引擎面板在真实 KWin 里:通道视图、选择卡、四引擎合并卡各弹出一次,每次都只有一个 pinshuo 窗口,窗口里有内容(宽高都大于 0),
+/// 并用 spectacle 截下整块屏幕(只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 multi-shots)里供肉眼核对。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出多引擎面板)"]
+async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shots = std::path::PathBuf::from(std::env::var("PINSHUO_REAL_SHOTS").unwrap_or_else(|_| "multi-shots".into()));
+    std::fs::create_dir_all(&shots).unwrap();
+    let _unload = UnloadScript;
+    let helper = Helper::spawn("real-kwin-multi").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+
+    let a = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周包补上,再看看明天的会议安排有没有冲突。";
+    let b = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周报补上,再看看明天的会议安排有没有冲突。";
+    let mut lanes = voice_scene(
+        1,
+        SpeechPhase::Listening,
+        vec![lane("doubao", LaneState::Listening, a), lane("xunfei", LaneState::Listening, b)],
+        None,
+    );
+    lanes.voice.as_mut().unwrap().record = vec![record("doubao", 884, 584), record("xunfei", 0, 0)];
+    let mut choice = voice_scene(
+        2,
+        SpeechPhase::Recognizing,
+        vec![],
+        Some(VoiceChoice { items: vec![choice_item(&["doubao"], a), choice_item(&["xunfei"], b)], highlight: 0, auto_index: 0, differences: 2, ..Default::default() }),
+    );
+    choice.voice.as_mut().unwrap().record = vec![record("doubao", 884, 584), record("xunfei", 0, 0)];
+    let mut merged = voice_scene(
+        3,
+        SpeechPhase::Recognizing,
+        vec![],
+        Some(VoiceChoice {
+            items: vec![
+                choice_item(&["doubao", "local"], "明天上午九点半要参加产品评审会议"),
+                choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议"),
+                choice_item(&["azure"], "明天上午九点半要参加产品平审会议"),
+            ],
+            highlight: 0,
+            auto_index: 0,
+            differences: 2,
+            countdown_ms: 4200,
+            countdown_total_ms: 6000,
+        }),
+    );
+    merged.voice.as_mut().unwrap().record =
+        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("local", 120, 31), record("azure", 0, 0)];
+
+    for (name, scene) in [("lanes", lanes), ("choice", choice), ("merged", merged)] {
+        let seq = scene.seq;
+        tx.send(scene_message(scene)).await.unwrap();
+        let r = next_result(&mut inbound).await;
+        assert_eq!((r.seq, r.state), (seq, DisplayState::Shown as i32), "{name}");
+        settle().await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
+        assert!(w.w > 300 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        let png = shots.join(format!("real-{name}.png"));
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+    }
+}
+
 /// 悬浮工具栏和设置窗口:工具栏出现在某块输出的右下(距右 48、距底 140),只有它一个 pinshuo 窗口,活动窗口不变;
 /// OpenSettings 之后多出一个设置窗口(780x620);撤回工具栏后只剩设置窗口。用的是临时的配置目录和位置文件,不碰用户的设置。
 /// 拖动没有测:不往用户的桌面注入指针事件。

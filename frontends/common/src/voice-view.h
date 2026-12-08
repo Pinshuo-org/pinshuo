@@ -35,6 +35,8 @@ struct VoiceViewContent {
     // 多引擎(决策 0007):通道至少两条时才有 lanes;choice 有值时画选择卡。都为空时就是单引擎面板。
     std::vector<client::v1::SpeechLane> lanes;
     std::optional<client::v1::SpeechChoice> choice;
+    // 选中率条:每个引擎近 90 天被人选中的次数(通道视图和选择卡都带);空则界面不画这一条。
+    std::vector<client::v1::EngineRecord> record;
 };
 
 class VoiceView {

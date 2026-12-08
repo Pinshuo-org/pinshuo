@@ -140,7 +140,7 @@ private:
 
     bool keyDown_ = false;
     bool active_ = false;
-    // 浮层是否已经画出。按下后延迟 kVoiceShowDelay 才画:这之前松开是点按(右 Shift 平时就是打大写用的)。
+    // 浮层是否已经画出。按下后延迟 kVoiceShowDelay 才画:这之前松开是点按(右 Alt 平时是菜单和组合键的修饰键)。
     // Gateway 推来的阶段事件也受它控制。出现草稿(真的有人说话)时也置位。
     bool shown_ = false;
     // 按下语音键但 SpeechPress 失败(键已交还应用):按住期间不再因自动重复反复重试;松开时清除。
@@ -152,6 +152,9 @@ private:
     float level_ = 0;        // 最近一次录音电平(0 到 1),一段语音结束时归零
     // 多引擎(决策 0007,协议 client.proto 的 SpeechLanes / SpeechChoice)。单引擎时两者都为空。
     std::vector<client::v1::SpeechLane> lanes_;
+    // 选中率条的数据(SpeechLanes.record / SpeechChoice.record 里最近一次带来的),随通道和选择卡一起交给面板。
+    // 选择卡自己没带时沿用通道快照带来的。只有次数,没有文字。
+    std::vector<client::v1::EngineRecord> record_;
     std::optional<client::v1::SpeechChoice> choice_; // 打开的选择卡(高亮、倒计时随 Gateway 的回推更新)
     uint64_t lastChoiceId_ = 0;   // 本会话见过的最大 choice_id;更小的是旧选择,忽略
     bool choicePending_ = false;  // 已发 CONFIRM,等 Gateway 推 SpeechFinal;这段时间键只吞掉

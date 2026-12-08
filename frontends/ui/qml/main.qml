@@ -497,15 +497,17 @@ Window {
     component Shadow: Item {
         property real radiusOf: 16
         property real alphaEach: 0.05
+        property int layers: 5          // 层数和每层外扩的像素:语音面板用更多更薄的层,边缘落得更柔
+        property real step: 2
         anchors.fill: parent
         z: -1
         Repeater {
-            model: 5
+            model: parent.layers
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: -(index + 1) * 2
-                anchors.topMargin: -(index + 1) * 2 + 3
-                radius: parent.radiusOf + (index + 1) * 2
+                anchors.margins: -(index + 1) * parent.step
+                anchors.topMargin: -(index + 1) * parent.step + 3
+                radius: parent.radiusOf + (index + 1) * parent.step
                 color: "black"
                 opacity: parent.alphaEach
             }
@@ -959,56 +961,176 @@ Window {
         x: capsule.x; y: capsule.y; width: capsule.width; height: capsule.height
         visible: root.voiceShown && !root.multiShown
         radiusOf: capsule.radius
-        alphaEach: 0.07
+        layers: 10; step: 2
+        alphaEach: 0.035
         opacity: capsule.opacity
         scale: capsule.scale
         transformOrigin: capsule.transformOrigin
     }
 
     // ================= 多引擎:每个引擎一条通道,或结果不一致时的选择卡 =================
-    // 数据来自 ui.voiceLanes(通道,JSON 数组)和 ui.voiceChoice(选择卡,JSON 对象),由 Rust 一侧从 Scene 算出(view.rs)。
-    // 单引擎时两者都是空的:这一段不出现,胶囊照旧。选择卡取代通道视图。
-    readonly property string warnHex: "#ffc266"        // 有改动的字(琥珀)
-    readonly property string goodHex: "#6ee0a0"        // 已就绪、高亮的项
+    // 版式、尺寸、配色、动效照台阶 taijie-voice-hud 的双引擎卡片(HUD 的 dualCol、RECORD_STRIP、CHOICE_QML)移植。
+    // 数据来自 ui.voiceLanes(通道,JSON 数组)、ui.voiceChoice(选择卡,JSON 对象)、ui.voiceRecord(选中率条,JSON 数组),
+    // 由 Rust 一侧从 Scene 算出(view.rs)。单引擎时三者都是空的:这一段不出现,胶囊照旧。选择卡取代通道视图。
     function parseList(s) { if (s === "") return []; try { return JSON.parse(s) } catch (e) { return [] } }
     readonly property var laneList: parseList(ui.voiceLanes)
+    readonly property var recordList: parseList(ui.voiceRecord)
     readonly property var choiceData: {
         if (ui.voiceChoice === "") return null
         try { return JSON.parse(ui.voiceChoice) } catch (e) { return null }
     }
     readonly property bool choiceOn: choiceData !== null
+    readonly property var litIds: (choiceOn && choiceData.rows.length > 0) ? choiceData.rows[clampHl(choiceData.highlight)].ids : []
     readonly property bool laneOn: !choiceOn && laneList.length >= 2
     readonly property bool multiWanted: ui.voiceVisible && (choiceOn || laneOn)
     property bool multiShown: false             // 面板还在屏幕上(含离场动画)
     property real mAppear: 0                    // 入场弹簧 / 离场淡出
-    property var fullRows: ({})                 // 选择卡:哪些行显示全文
+    property real mEnergy: 0                    // 通道的文字一动就踢到 1,再衰减:驱动标题行的条形
+    property real emph: 1                       // 选择卡上改动的字亮到几成(卡片出来后才亮起)
+    property bool focusDiffs: true              // 选择卡:先看改动周围(折叠),还是全文
+    property var rowOverrides: ({})             // 每一行自己的覆盖
     property real cdLeft: 0                     // 倒计时剩余毫秒(界面自己的时钟)
     property real cdAt: 0                       // 收到这个选择 Scene 的本地时刻(Date.now)
     readonly property bool counting: multiShown && choiceOn && choiceData.cdTotal > 0
-    readonly property real multiW: Math.min(640, Math.max(Screen.width, 480) - 64)
-    readonly property real mPad: 20
-    readonly property real mHeadH: 44
-    readonly property real mBodyW: multiW - 2 * mPad
-    readonly property real multiBoxH: mPad + mHeadH + mBody.implicitHeight + (choiceOn ? 14 + 28 : 0) + mPad
+
+    // ---- 尺寸(随档位,台阶的数) ----
+    readonly property real laneTxtPx: [16, 22, 28][sizeIdx]
+    readonly property real laneNamePx: [13, 15, 17][sizeIdx]
+    readonly property real laneBadgePx: [12, 13, 14][sizeIdx]
+    readonly property real laneLeftW: choiceHasMerged ? [96, 112, 128][sizeIdx] : [72, 84, 96][sizeIdx]
+    readonly property real laneLeftH: [38, 44, 50][sizeIdx]
+    readonly property real recordH: [44, 47, 50][sizeIdx]
+    readonly property real recordBlockH: recordList.length > 0 ? recordH + laneGap : 0
+    readonly property real laneGap: 8
+    readonly property real laneLineH: Math.round(laneTxtPx * 1.4)
+    readonly property int laneMaxLines: laneList.length >= 4 ? 2 : [2, 3, 3][sizeIdx]
+    readonly property real baseCardW: Math.min([580, 700, 820][sizeIdx], Math.max(Screen.width, 480) - 64)
+    readonly property real maxCardW: Math.max(baseCardW, Math.min(Math.round(Screen.width * 0.7), 1800))
+    readonly property bool choiceHasMerged: {
+        if (!choiceOn) return false
+        for (var i = 0; i < choiceData.rows.length; ++i) if (choiceData.rows[i].ids.length > 1) return true
+        return false
+    }
+    // 选择卡按对齐的差异列取宽:每处改动和它周围留下的字并排放,宽度从档位的宽度长到 maxCardW。放不下的行改成换行的全文。
+    property bool hasFolded: false              // 有行折叠了没改动的部分
+    property bool isLong: false                 // 文字太长,没有对齐的列
+    property var slotInfo: ({ w: [], off: [], total: 0, diff: [] })
+    readonly property bool aligned: choiceOn && choiceData.aligned && slotInfo.w.length > 0
+    readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
+    readonly property real alignedTextW: Math.max(80, multiW - 2 * cardPad - 24 - laneLeftW - 12 - (hasFolded ? 48 : 0))
+    readonly property bool alignedFits: aligned && slotInfo.total <= Math.max(alignedTextW, maxCardW - alignedChromeW)
+    readonly property real multiW: choiceOn
+        ? (alignedFits ? Math.min(maxCardW, Math.max(baseCardW, Math.ceil(alignedChromeW + slotInfo.total))) : (isLong ? maxCardW : baseCardW))
+        : baseCardW
+    readonly property real maxBodyH: Math.max(220, Math.min(Screen.height - 2 * vpad - 24, Math.round(Screen.height * 0.78)) - headH - 48 - recordBlockH)
+    readonly property real perRowMaxH: choiceOn ? Math.max(56, Math.floor((maxBodyH - (choiceData.rows.length - 1) * laneGap) / choiceData.rows.length)) : 56
+    readonly property real multiBoxH: choiceOn
+        ? headH + recordBlockH + choiceCol.implicitHeight + 8 + 40 + 8
+        : headH + recordBlockH + liveCol.implicitHeight + 18
     readonly property int readyLanes: laneOn ? countState("ready") : 0
-    readonly property string multiTitle: choiceOn ? "选择更合适的结果" : (countState("listen") > 0 ? "聆听中" : "识别中")
-    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + " 秒后自动选用 " + choiceData.auto : ""
+    readonly property string laneStatusText: countState("listen") > 0 ? "聆听中" : "识别中"
+    readonly property string diffLabel: {
+        if (!choiceOn) return ""
+        var which = choiceData.rows.length <= 2 ? "两路" : "各路"
+        if (!choiceData.aligned) return which + "差异较大"
+        return choiceData.differences > 0 ? choiceData.differences + " 处不同" : which + "一致"
+    }
+    readonly property string keyLabel: { var a = []; for (var i = 1; i <= (choiceOn ? Math.max(choiceData.rows.length, 1) : 1); ++i) a.push(i); return a.join(" ") }
+    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + " 秒后自动选用" + choiceData.auto : ""
 
     function countState(s) { var n = 0; for (var i = 0; i < laneList.length; ++i) if (laneList[i].state === s) ++n; return n }
-    function laneStateText(s) {
+    function laneBadge(s) {
         return s === "listen" ? "聆听" : s === "recognizing" ? "识别" : s === "ready" ? "就绪"
-             : s === "no_speech" ? "没听清" : s === "failed" ? "不可用" : ""
+             : s === "no_speech" ? "没听清" : s === "failed" ? "不可用" : s
     }
-    function mixInk(c, f) { return Qt.rgba(ink.r + (c.r - ink.r) * f, ink.g + (c.g - ink.g) * f, ink.b + (c.b - ink.b) * f, 1) }
-    function marksHtml(segs) {
+    // 琥珀留给"这几路读得不同",所以还在工作的通道用纸色
+    function laneBadgeColor(s) { return s === "ready" ? good : s === "listen" ? live : (s === "failed" || s === "no_speech") ? vmute : paper }
+    function laneHint(s) { return s === "no_speech" ? "没听清" : s === "failed" ? "这一路暂不可用" : "…" }
+    function surfaceTint(c, a) { return Qt.rgba(ink.r + (c.r - ink.r) * a, ink.g + (c.g - ink.g) * a, ink.b + (c.b - ink.b) * a, 1) }
+    // 向纸色退后一步,让眼睛落在改动上(台阶的 dimmed)
+    function dimmed(f) { return Qt.rgba(paper.r + (ink.r - paper.r) * 0.4 * f, paper.g + (ink.g - paper.g) * 0.4 * f, paper.b + (ink.b - paper.b) * 0.4 * f, 1) }
+    function cellsText(cells) { var o = ""; for (var i = 0; i < cells.length; ++i) o += cells[i][1]; return o }
+    function cellsHaveDiff(cells) { for (var i = 0; i < cells.length; ++i) if (cells[i][0] === "d") return true; return false }
+    // 一段文字的标注:marks 是 [[文字, "s"|"d"], ...];改动的字琥珀色加下划线。dim 为 0 到 1:没改动的字退后几成。
+    function marksToHtml(marks, e, dim, forceDim) {
         var out = ""
-        for (var i = 0; i < segs.length; ++i) {
-            var sg = segs[i]
-            out += sg[1] === "d" ? '<font color="' + warnHex + '"><u>' + esc(sg[0]) + '</u></font>' : esc(sg[0])
+        var back = dim > 0 && (forceDim || cellsHaveDiff(marks))
+        for (var i = 0; i < marks.length; ++i) {
+            var m = marks[i]
+            if (m[0] === "d") out += '<span style="color:' + tint(warn, e) + ';text-decoration:underline;font-weight:600">' + (m[1].length ? esc(m[1]) : "&#8194;") + '</span>'
+            else if (back) out += '<span style="color:' + dimmed(dim) + '">' + esc(m[1]) + '</span>'
+            else out += esc(m[1])
         }
         return out
     }
-    function toggleFull(i) { var f = Object.assign({}, fullRows); f[i] = !(f[i] === true); fullRows = f }
+    // 通道的标注是 [文字, "s"|"d"],选择卡的格子是 ["s"|"d", 文字]:统一成后者
+    function laneMarks(segs) { var o = []; for (var i = 0; i < segs.length; ++i) o.push([segs[i][1], segs[i][0]]); return o }
+    // 合并的项把几个引擎的颜色按列铺开:每个引擎占一列,列与列之间平滑过渡(台阶的 columnPos 和 columnColor)
+    function columnPos(n0, idx) {
+        var n = Math.min(n0, 5)
+        if (n <= 1) return idx === 0 ? 0 : 1
+        var col = Math.floor(idx / 2)
+        if (col >= n) return 1
+        var w = 1.0 / n
+        var inset = w * 0.30
+        if ((idx % 2) === 1) return col === n - 1 ? 1.0 : (col + 1) * w - inset
+        return col === 0 ? 0.0 : col * w + inset
+    }
+    function columnColor(colors, idx, alpha) {
+        var n = Math.min(colors.length, 5)
+        var col = Math.min(Math.floor(idx / 2), Math.max(0, n - 1))
+        return surfaceTint(Qt.color(colors[col] || "#9aa0a8"), alpha)
+    }
+    function namesHtml(names, colors) {
+        var parts = []
+        for (var i = 0; i < names.length; ++i)
+            parts.push('<span style="color:' + (colors[i] || "#9aa0a8") + '">' + esc(names[i]) + '</span>')
+        return parts.join('<span style="color:' + vmute + '"> + </span>')
+    }
+    function isRowFull(i) { var ov = rowOverrides[i]; return ov === undefined ? !focusDiffs : !!ov }
+    function toggleRowFull(i) { var f = Object.assign({}, rowOverrides); f[i] = !isRowFull(i); rowOverrides = f }
+    function resetFull() { focusDiffs = true; rowOverrides = ({}) }
+    TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
+    // 每一列的宽度(取各行里最宽的)、列的起点、总宽;哪些列是改动列
+    function recomputeSlots() {
+        var d = choiceData
+        var folded = false, longest = 0
+        if (d !== null) {
+            for (var r = 0; r < d.rows.length; ++r) {
+                if (cellsText(d.rows[r].fold) !== cellsText(d.rows[r].full)) folded = true
+                longest = Math.max(longest, cellsText(d.rows[r].full).length)
+            }
+        }
+        hasFolded = folded
+        isLong = longest > 48
+        if (d === null || !d.aligned || d.rows.length === 0) { slotInfo = { w: [], off: [], total: 0, diff: [] }; return }
+        var nCols = d.rows[0].fold.length
+        var widths = [], diffs = []
+        for (var c = 0; c < nCols; ++c) {
+            var isDiff = false
+            for (var q = 0; q < d.rows.length; ++q) if (d.rows[q].fold[c] && d.rows[q].fold[c][0] === "d") isDiff = true
+            var maxW = 0
+            for (var rr = 0; rr < d.rows.length; ++rr) {
+                var cell = d.rows[rr].fold[c]
+                if (!cell) continue
+                var txt = cell[1].length ? cell[1] : (isDiff ? " " : "")
+                slotTm.font.weight = isDiff ? Font.DemiBold : Font.Normal
+                slotTm.text = txt
+                var w = Math.ceil(slotTm.advanceWidth) + (isDiff ? 18 : 0)
+                if (isDiff && w < 24) w = 24
+                if (w > maxW) maxW = w
+            }
+            widths.push(maxW); diffs.push(isDiff)
+        }
+        var offsets = [], cur = 0
+        for (var j = 0; j < widths.length; ++j) { offsets.push(cur); cur += widths[j] + (j + 1 < widths.length ? 4 : 0) }
+        slotInfo = { w: widths, off: offsets, total: cur, diff: diffs }
+    }
+    onChoiceDataChanged: recomputeSlots()
+    onSizeIdxChanged: recomputeSlots()
+    onLaneListChanged: if (laneOn) kickMulti()
+    function kickMulti() { mEnergyAnim.stop(); mEnergy = 1; mEnergyAnim.restart() }
+
     function syncChoiceClock() {
         if (choiceOn && choiceData.cdTotal > 0) { cdLeft = choiceData.cd; cdAt = Date.now() }
         else cdLeft = 0
@@ -1021,6 +1143,20 @@ Window {
     }
     SpringAnimation { id: mEnter; target: root; property: "mAppear"; to: 1; spring: 3.4; damping: 0.26; epsilon: 0.002; modulus: 0 }
     NumberAnimation { id: mExit; target: root; property: "mAppear"; to: 0; duration: root.dur(220); easing.type: Easing.InCubic; onStopped: if (root.mAppear <= 0.001) root.closeMulti() }
+    NumberAnimation { id: mEnergyAnim; target: root; property: "mEnergy"; to: 0; duration: root.dur(900); easing.type: Easing.OutCubic }
+    // 选择卡出来时,字先在原处,改动过 140 毫秒后才亮起
+    SequentialAnimation {
+        id: emphAnim
+        PauseAnimation { duration: 140 }
+        NumberAnimation { target: root; property: "emph"; from: 0; to: 1; duration: 380; easing.type: Easing.OutCubic }
+    }
+    onChoiceOnChanged: {
+        if (choiceOn) {
+            resetFull()
+            emphAnim.stop(); emph = calm ? 1 : 0
+            if (!calm) emphAnim.restart()
+        } else { emphAnim.stop(); emph = 1 }
+    }
     // 有通道或选择卡的 Scene 到了:面板入场(已在屏上就不重播),并按这个 Scene 更新倒计时。
     function applyMulti() {
         mExit.stop()
@@ -1036,14 +1172,162 @@ Window {
         if (mExit.running) return
         mEnter.stop(); mExit.restart()
     }
-    function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; fullRows = ({}); cdLeft = 0 }
+    function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; resetFull(); cdLeft = 0 }
+
+    // 沿着通道边框跑的一段光:只在边上,不进表面,中间的字保持安静的底色(台阶的 EdgeLight)
+    component EdgeLight: Canvas {
+        id: el
+        property color hue: "white"
+        property real pos: 2
+        property real halfW: 0.28
+        property real peak: 0
+        property real radius: 12
+        property real lineW: 2
+        visible: peak > 0.004 && pos > -halfW && pos < 1 + halfW
+        onPosChanged: requestPaint()
+        onPeakChanged: requestPaint()
+        onHalfWChanged: requestPaint()
+        onHueChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        function c01(v) { return Math.max(0, Math.min(1, v)) }
+        function at(x) { return Qt.rgba(hue.r, hue.g, hue.b, peak * Math.max(0, 1 - Math.abs(x - pos) / halfW)) }
+        onPaint: {
+            var c = getContext("2d")
+            c.reset()
+            c.clearRect(0, 0, width, height)
+            if (width <= 2 || height <= 2 || !visible) return
+            var g = c.createLinearGradient(0, 0, width, 0)
+            var xs = [0, c01(pos - halfW), c01(pos), c01(pos + halfW), 1]
+            for (var i = 0; i < xs.length; ++i) g.addColorStop(xs[i], at(xs[i]))
+            c.strokeStyle = g
+            c.lineWidth = lineW
+            var o = lineW / 2
+            c.beginPath()
+            c.roundedRect(o, o, width - lineW, height - lineW, radius - o, radius - o)
+            c.stroke()
+        }
+    }
+
+    // 选中率条:标题行和通道之间,每个引擎一格,近 90 天它的文字被你选中的比例(数字和各自的 0 到 100% 的条)和次数。
+    // 没有记录的引擎写"无记录",不写 0%。选择卡上,高亮那一行的引擎读得最亮、带选中的绿色,别的退后,
+    // 卡上没有文字的引擎变暗:移动高亮就看得出是谁的记录。
+    component RecordStrip: Item {
+        id: strip
+        property var lit: null            // 选择卡:高亮那一行的引擎 id 列表;通道视图为 null
+        property bool fillAnim: true      // 条从 0 长到位(只在通道视图)
+        readonly property var cells: root.recordList
+        readonly property int n: cells.length
+        readonly property real capW: 52
+        readonly property real cellGap: 8
+        readonly property real cellsX: capW + 10
+        readonly property real cellW: n > 0 ? Math.floor((width - cellsX - (n - 1) * cellGap) / n) : 0
+        height: root.recordH
+        visible: n > 0
+        objectName: "recordStrip"
+        Accessible.role: Accessible.StaticText
+        Accessible.name: "近 90 天被你选中的比例"
+
+        Column {
+            x: 2
+            width: strip.capW
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 1
+            Text { text: "选中率"; color: root.paper; font.family: root.pal.family; font.pixelSize: root.laneBadgePx; font.weight: Font.Medium }
+            Text { text: "近 90 天"; color: root.vmute; font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 2) }
+        }
+        Repeater {
+            model: strip.cells
+            delegate: Rectangle {
+                id: cell
+                objectName: "recordCell"
+                required property int index
+                required property var modelData
+                readonly property color hue: Qt.color(modelData.color)
+                readonly property bool has: modelData.pct !== undefined
+                readonly property bool onCard: {
+                    if (strip.lit === null || !root.choiceOn) return true
+                    for (var i = 0; i < root.choiceData.rows.length; ++i)
+                        if (root.choiceData.rows[i].ids.indexOf(modelData.id) >= 0) return true
+                    return false
+                }
+                readonly property bool isLit: strip.lit === null || strip.lit.indexOf(modelData.id) >= 0
+                readonly property bool marked: strip.lit !== null && isLit && onCard
+                readonly property real inner: width - 16
+                x: strip.cellsX + index * (strip.cellW + strip.cellGap)
+                width: strip.cellW
+                height: strip.height
+                radius: 10
+                color: Qt.rgba(hue.r, hue.g, hue.b, marked ? 0.14 : 0.08)
+                border.width: 1
+                border.color: marked ? Qt.rgba(root.good.r, root.good.g, root.good.b, 0.6) : Qt.rgba(hue.r, hue.g, hue.b, 0.2)
+                opacity: !onCard ? 0.5 : (isLit ? 1 : 0.8)
+                Behavior on opacity { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+                Behavior on color { enabled: root.multiShown && !root.calm; ColorAnimation { duration: root.dur(160) } }
+                Behavior on border.color { enabled: root.multiShown && !root.calm; ColorAnimation { duration: root.dur(160) } }
+                property real shown: strip.fillAnim && !root.calm ? 0 : 1
+                Component.onCompleted: shown = 1
+                Behavior on shown { enabled: strip.fillAnim && !root.calm; NumberAnimation { duration: root.dur(420); easing.type: Easing.OutCubic } }
+
+                Text {
+                    id: cellName
+                    x: 8
+                    anchors.top: parent.top
+                    anchors.topMargin: 5
+                    text: modelData.name
+                    color: cell.hue
+                    font.family: root.pal.family; font.pixelSize: root.laneBadgePx; font.weight: Font.Medium
+                }
+                Text {   // 被选中的次数:名字旁边放得下才显示
+                    id: cellCount
+                    objectName: "recordCount"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: cellName.verticalCenter
+                    visible: cell.has && cellName.implicitWidth + 8 + implicitWidth <= cell.inner
+                    text: cell.has ? modelData.won + "次" : ""
+                    color: root.vmute
+                    font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 2)
+                }
+                Text {
+                    id: cellPct
+                    objectName: "recordPct"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 5
+                    text: cell.has ? modelData.pct + "%" : "无记录"
+                    color: cell.has ? root.paper : root.vmute
+                    font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 1)
+                    font.weight: cell.has ? Font.Bold : Font.Normal
+                }
+                Rectangle {
+                    x: 8
+                    anchors.verticalCenter: cellPct.verticalCenter
+                    width: Math.max(12, cell.inner - cellPct.implicitWidth - 8)
+                    height: 3
+                    radius: 1.5
+                    color: Qt.rgba(1, 1, 1, 0.12)
+                    Rectangle {
+                        objectName: "recordFill"
+                        visible: cell.has && modelData.pct > 0
+                        width: Math.max(3, parent.width * Math.min(100, modelData.pct) / 100 * cell.shown)
+                        height: parent.height
+                        radius: parent.radius
+                        color: Qt.rgba(cell.hue.r, cell.hue.g, cell.hue.b, 0.95)
+                    }
+                }
+            }
+        }
+    }
 
     Shadow {
         anchors.fill: undefined
         x: multi.x; y: multi.y; width: multi.width; height: multi.height
         visible: root.multiShown
-        radiusOf: 22
-        alphaEach: 0.07
+        radiusOf: multi.radius
+        layers: 10; step: 2
+        alphaEach: 0.035
         opacity: multi.opacity
         scale: multi.scale
         transformOrigin: multi.transformOrigin
@@ -1051,292 +1335,775 @@ Window {
     Rectangle {
         id: multi
         visible: root.multiShown
-        x: root.vpad
-        y: root.vpad + (1 - Math.min(root.mAppear, 1)) * 14
+        x: (root.width - width) / 2
+        y: root.voicePlace === 3 ? root.vpad + (1 - Math.min(root.mAppear, 1)) * 18
+                                 : root.vpad - (root.voicePlace === 2 ? 0 : (1 - Math.min(root.mAppear, 1)) * 18)
         width: root.multiW
         height: root.multiBoxH
-        radius: 22
+        radius: Math.min(height / 2, root.sizeIdx > 0 ? 28 : 26)
         color: root.ink
         opacity: Math.min(1, root.mAppear * 1.8)
-        scale: 0.95 + 0.05 * Math.min(root.mAppear, 1.04)
-        transformOrigin: Item.Top
+        scale: 0.7 + 0.3 * Math.min(root.mAppear, 1.04)
+        transformOrigin: root.voicePlace === 2 ? Item.Center : (root.voicePlace === 3 ? Item.Bottom : Item.Top)
         Accessible.role: Accessible.StaticText
-        Accessible.name: root.multiTitle
+        Accessible.name: root.choiceOn ? "选择更合适的语音结果," + root.diffLabel : "语音输入:" + root.laneStatusText
 
-        // 标题行:圆点、状态(选择卡时是"选择更合适的结果")、倒计时文字;右边是处数,或已就绪的通道数
+        // ---------- 标题行:通道视图 ----------
+        // 录音圆点:两圈光环向外扩散;识别时变淡呼吸
         Item {
-            id: mHead
-            x: root.mPad; y: root.mPad
-            width: root.mBodyW; height: root.mHeadH
+            id: mOrb
+            visible: !root.choiceOn
+            x: 20; width: 20; height: 20
+            y: (root.headH - height) / 2
+            Repeater {
+                model: 2
+                Rectangle {
+                    id: mRing
+                    required property int index
+                    anchors.centerIn: parent
+                    width: 10; height: 10; radius: 5
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: root.live
+                    opacity: 0
+                    SequentialAnimation {
+                        running: root.laneOn && root.countState("listen") > 0 && root.multiShown && !root.calm
+                        loops: Animation.Infinite
+                        PauseAnimation { duration: mRing.index * 900 }
+                        ParallelAnimation {
+                            NumberAnimation { target: mRing; property: "scale"; from: 1; to: 2.5; duration: 1800; easing.type: Easing.OutCubic }
+                            NumberAnimation { target: mRing; property: "opacity"; from: 0.6; to: 0; duration: 1800; easing.type: Easing.OutQuad }
+                        }
+                        onStopped: mRing.opacity = 0
+                    }
+                }
+            }
             Rectangle {
-                id: mOrb
-                x: 0; y: (parent.height - 10) / 2
+                anchors.centerIn: parent
                 width: 10; height: 10; radius: 5
-                color: root.choiceOn || root.readyLanes > 0 ? root.paper : root.live
-                opacity: root.choiceOn ? 1 : 0.6 + 0.4 * Math.abs(Math.sin(root.t * 3.2))
+                readonly property bool rec: root.countState("listen") > 0
+                color: rec ? root.live : root.paper
+                opacity: rec ? 1 : 0.55 + 0.25 * Math.sin(root.t * 3.2)
+                scale: rec ? 1 + 0.12 * Math.max(root.mEnergy, ui.voiceLevel) : 1
+                Behavior on color { ColorAnimation { duration: root.dur(200) } }
+                Behavior on scale { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutBack } }
+            }
+        }
+        // 条形:聆听时随文字更新和音量跳动,识别时一束光从左到右扫过
+        Item {
+            id: mBars
+            visible: !root.choiceOn
+            x: 20 + 20 + 12
+            width: root.barsW
+            height: root.headH
+            clip: true
+            Repeater {
+                model: root.barCount
+                Rectangle {
+                    id: mBar
+                    required property int index
+                    readonly property bool rec: root.countState("listen") > 0
+                    readonly property real env: 1 - 0.38 * Math.abs(index - 3) / 3
+                    readonly property real e: Math.max(0.3, root.mEnergy, ui.voiceLevel)
+                    readonly property real listenH: 5 + 17 * env * e * (0.5 + 0.5 * Math.sin(root.t * (3.0 + index * 0.37) + index * 0.9))
+                    readonly property real pos: (root.t * 5.5) % (root.barCount + 3) - 1.5
+                    readonly property real sweepH: 5 + 15 * Math.exp(-Math.pow(index - pos, 2) / 1.1)
+                    x: index * 7
+                    width: 3; radius: 1.5
+                    height: root.calm ? 5 + 9 * env : (rec ? listenH : sweepH)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.paper
+                    opacity: rec ? 0.95 : 0.7
+                }
+            }
+        }
+        Text {
+            visible: !root.choiceOn
+            x: 20 + 20 + 12 + root.barsW + 14
+            y: (root.headH - height) / 2
+            text: root.laneStatusText
+            color: root.vmute
+            font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium; font.letterSpacing: 0.6
+        }
+        Text {   // 有的通道已就绪、别的还在工作:进度
+            visible: root.laneOn && root.readyLanes > 0 && root.readyLanes < root.laneList.length
+            x: multi.width - 24 - width
+            y: (root.headH - height) / 2
+            text: root.readyLanes + "/" + root.laneList.length + " 已就绪"
+            color: root.vmute
+            font.family: root.pal.family; font.pixelSize: 12
+        }
+
+        // ---------- 标题行:选择卡 ----------
+        Rectangle {   // 圆点还在聆听的位置,现在在等一个回答
+            visible: root.choiceOn
+            x: 20 + 5; y: (root.headH - height) / 2
+            width: 10; height: 10; radius: 5
+            color: root.paper
+            opacity: 0.8
+        }
+        Text {
+            id: hdrTitle
+            visible: root.choiceOn
+            x: 20 + 20 + 12
+            y: (root.headH - height) / 2
+            text: "选择更合适的结果"
+            color: root.paper
+            font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium; font.letterSpacing: 0.6
+        }
+        Text {
+            objectName: "choiceAutoLabel"
+            visible: root.counting && root.cdLeft > 0
+            x: hdrTitle.x + hdrTitle.width + 14
+            y: (root.headH - height) / 2
+            text: root.countdownText
+            color: root.warn
+            font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Medium
+        }
+        Rectangle {   // 剩余时间:标题行下面一条细条,向右缩短
+            objectName: "choiceAutoBar"
+            x: root.cardPad
+            y: root.headH - 3
+            height: 2; radius: 1
+            visible: root.counting && root.cdLeft > 0
+            width: root.counting ? (multi.width - 2 * root.cardPad) * root.clamp(root.cdLeft / Math.max(1, root.choiceData.cdTotal), 0, 1) : 0
+            color: root.warn
+            opacity: 0.85
+        }
+        Row {
+            visible: root.choiceOn
+            anchors.right: parent.right
+            anchors.rightMargin: root.cardPad
+            y: (root.headH - height) / 2
+            spacing: 10
+            Rectangle {   // 行里显示哪种文字:两态开关,两个态都写出来,当前的亮着
+                objectName: "choiceFocusToggle"
+                visible: root.hasFolded
+                width: segFocus.implicitWidth + segFull.implicitWidth + 2 * 14 + 6
+                height: 24
+                radius: 8
+                color: Qt.rgba(1, 1, 1, focusToggleMa.containsMouse ? 0.09 : 0.05)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.1)
+                anchors.verticalCenter: parent.verticalCenter
+                Behavior on color { ColorAnimation { duration: root.dur(120) } }
+                Accessible.role: Accessible.Button
+                Accessible.name: root.focusDiffs ? "当前为差异聚焦,点击展开完整全文" : "当前为完整全文,点击切换差异聚焦"
+                Rectangle {   // 亮着的那一半
+                    x: 3 + (root.focusDiffs ? 0 : segFocus.implicitWidth + 14)
+                    y: 3
+                    width: (root.focusDiffs ? segFocus.implicitWidth : segFull.implicitWidth) + 14
+                    height: parent.height - 6
+                    radius: 6
+                    color: root.focusDiffs ? Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.2) : Qt.rgba(1, 1, 1, 0.16)
+                    Behavior on x { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(150); easing.type: Easing.OutCubic } }
+                    Behavior on width { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(150); easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: root.dur(150) } }
+                }
+                Text {
+                    id: segFocus
+                    x: 3 + 7
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "差异聚焦"
+                    color: root.focusDiffs ? root.warn : root.vmute
+                    font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+                }
+                Text {
+                    id: segFull
+                    x: 3 + segFocus.implicitWidth + 14 + 7
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "完整全文"
+                    color: root.focusDiffs ? root.vmute : root.paper
+                    font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: focusToggleMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { root.focusDiffs = !root.focusDiffs; root.rowOverrides = ({}) }
+                }
             }
             Text {
-                id: mTitle
-                x: 22; y: (parent.height - height) / 2
-                text: root.multiTitle
-                color: root.paper
-                font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium
-            }
-            Text {
-                id: mCount
-                x: mTitle.x + mTitle.width + 12; y: (parent.height - height) / 2
-                visible: root.counting
-                text: root.countdownText
-                color: root.warnHex
-                font.family: root.pal.family; font.pixelSize: 13
-            }
-            Text {
-                id: mRight
-                anchors.right: parent.right
-                y: (parent.height - height) / 2
-                text: root.choiceOn ? (root.choiceData.differences > 0 ? root.choiceData.differences + " 处不同" : "")
-                                    : root.readyLanes + "/" + root.laneList.length + " 已就绪" + (root.readyLanes > 0 ? " · 点击选用" : "")
-                color: root.choiceOn ? root.warnHex : root.vmute
-                font.family: root.pal.family; font.pixelSize: 13
-            }
-            Rectangle {   // 倒计时细条,随剩余时间缩短
-                visible: root.counting
-                x: 0; y: parent.height - 2
-                height: 2
-                width: parent.width * (root.choiceOn ? root.clamp(root.cdLeft / Math.max(1, root.choiceData.cdTotal), 0, 1) : 0)
-                color: root.warnHex
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.diffLabel
+                color: root.choiceOn && root.choiceData.aligned && root.choiceData.differences > 0 ? root.warn : root.vmute
+                font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Medium
             }
         }
 
-        // 通道(每个引擎一条)或选择卡的各行
+        // ---------- 选中率条(通道视图和选择卡各有一条,位置相同) ----------
+        RecordStrip {
+            id: mRecord
+            x: root.cardPad
+            y: root.headH
+            width: multi.width - 2 * root.cardPad
+            lit: root.choiceOn ? root.litIds : null
+            fillAnim: !root.choiceOn
+        }
+
+        // ---------- 通道视图:每个引擎一条横向的行 ----------
         Column {
-            id: mBody
-            x: root.mPad; y: root.mPad + root.mHeadH
-            width: root.mBodyW
-            spacing: 8
+            id: liveCol
+            visible: root.laneOn
+            x: root.cardPad
+            y: root.headH + root.recordBlockH
+            width: multi.width - 2 * root.cardPad
+            spacing: root.laneGap
             Repeater {
+                id: liveRep
+                objectName: "dualLaneRep"
                 model: root.laneOn ? root.laneList : []
                 delegate: Rectangle {
                     id: lane
-                    required property var modelData
                     required property int index
-                    readonly property color hue: Qt.color(modelData.color)
-                    readonly property bool failed: modelData.state === "failed"
-                    readonly property bool ready: modelData.state === "ready"
-                    width: mBody.width
-                    height: Math.max(72, laneTxt.implicitHeight + 24)
-                    radius: 16
-                    color: root.mixInk(hue, 0.13)
+                    required property var modelData
+                    readonly property string st: modelData.state
+                    readonly property var marks: root.laneMarks(modelData.marks)
+                    readonly property color laneColor: Qt.color(modelData.color)
+                    readonly property bool ready: st === "ready"
+                    readonly property bool dormant: st === "failed" || st === "no_speech"
+                    readonly property string plain: root.cellsText(marks)
+                    readonly property real textW: width - 2 * 12 - root.laneLeftW - 12
+                    // 富文本的高度比行数乘行高多一点点(几个像素):按行数算,免得总比视口高一截、顶上白白多一道渐隐
+                    readonly property real textH: Math.max(1, Math.min(root.laneMaxLines, Math.round(ltxt.contentHeight / root.laneLineH))) * root.laneLineH
+                    readonly property real tintAlpha: ready ? 0.17 : (dormant ? 0.045 : 0.13)
+                    readonly property color surfaceTone: root.surfaceTint(laneColor, tintAlpha)
+                    // 颜色只在边框上活着:引擎在听时一段光沿着边跑(识别时更快),每来一个字胀一下,就绪时跑一遍然后歇着。
+                    property real en: 0               // 这条通道的文字一动就踢到 1,再衰减
+                    property real phase: index * 0.6
+                    property real settle: 1
+                    readonly property real sweep: ready ? (settle < 1 ? -0.45 + 1.9 * settle : 3) : (phase % 1.9) - 0.45
+                    onPlainChanged: { enAnim.stop(); en = 1; enAnim.restart() }
+                    NumberAnimation { id: enAnim; target: lane; property: "en"; to: 0; duration: root.dur(900); easing.type: Easing.OutCubic }
+                    FrameAnimation {
+                        running: root.multiShown && !root.calm && !lane.ready && !lane.dormant
+                        onTriggered: lane.phase += frameTime * (lane.st === "recognizing" ? 0.95 : 0.42)
+                    }
+                    onReadyChanged: if (ready && !root.calm) settleAnim.restart()
+                    NumberAnimation { id: settleAnim; target: lane; property: "settle"; from: 0; to: 1; duration: root.dur(820); easing.type: Easing.OutCubic }
+                    width: liveCol.width
+                    height: Math.max(root.laneLeftH, textH) + 24
+                    radius: 12
+                    color: surfaceTone
                     border.width: 1
-                    border.color: Qt.alpha(hue, ready ? 0.85 : 0.5)
-                    opacity: failed ? 0.55 : 1
+                    border.color: ready ? Qt.rgba(root.good.r, root.good.g, root.good.b, 0.55)
+                                        : (dormant ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(laneColor.r, laneColor.g, laneColor.b, Math.min(0.5, 0.26 + 0.2 * en)))
+                    Behavior on color { ColorAnimation { duration: root.dur(220) } }
+                    Behavior on border.color { ColorAnimation { duration: root.dur(120) } }
+                    Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(200); easing.type: Easing.OutCubic } }
+                    EdgeLight {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        hue: Qt.lighter(lane.laneColor, 1.25)
+                        pos: lane.sweep
+                        halfW: 0.24 + 0.16 * lane.en
+                        peak: root.calm || lane.dormant ? 0 : (lane.st === "listen" ? 0.7 + 0.3 * lane.en : (lane.st === "recognizing" ? 0.9 : (lane.settle < 1 ? 0.9 : 0)))
+                    }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData.name + root.laneBadge(st) + (plain.length ? ":" + plain : "")
 
-                    Text {   // 引擎名,用它的颜色
-                        x: 16; y: 12
-                        text: lane.modelData.name
-                        color: lane.hue
-                        font.family: root.pal.family; font.pixelSize: 14; font.weight: Font.Medium
-                    }
-                    Item {   // 状态:聆听是跳动的条,识别是三个点,就绪、没听清、不可用是一个符号加字
-                        id: st
-                        x: 16; y: 36
-                        width: 130; height: 18
-                        Repeater {
-                            model: 4
+                    Column {
+                        x: 12
+                        width: root.laneLeftW
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Row {
+                            spacing: 6
                             Rectangle {
-                                required property int index
-                                visible: lane.modelData.state === "listen"
-                                x: index * 4
-                                width: 2; radius: 1
-                                color: lane.hue
-                                height: 4 + 9 * Math.abs(Math.sin(root.t * 4 + index * 0.9))
-                                y: (st.height - height) / 2
+                                width: 8; height: 8; radius: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: lane.laneColor
+                                opacity: lane.dormant ? 0.45 : 1.0
+                            }
+                            Text {
+                                text: lane.modelData.name
+                                color: lane.dormant ? root.vmute : lane.laneColor
+                                font.family: root.pal.family; font.pixelSize: root.laneNamePx; font.weight: Font.Medium
                             }
                         }
-                        Repeater {
-                            model: 3
-                            Rectangle {
-                                required property int index
-                                visible: lane.modelData.state === "recognizing"
-                                x: index * 5; y: (st.height - height) / 2
-                                width: 3; height: 3; radius: 1.5
-                                color: lane.hue
-                                opacity: 0.3 + 0.7 * Math.abs(Math.sin(root.t * 3 + index * 1.1))
+                        Row {
+                            spacing: 6
+                            Item {
+                                width: 20; height: 14
+                                Repeater {
+                                    model: 5
+                                    Rectangle {
+                                        required property int index
+                                        readonly property real env: 1 - 0.3 * Math.abs(index - 2) / 2
+                                        visible: lane.st === "listen"
+                                        x: index * 4; width: 2; radius: 1
+                                        height: root.calm ? 4 + 5 * env : 3 + 10 * env * Math.max(0.25, lane.en) * (0.5 + 0.5 * Math.sin(root.t * (3 + index * 0.4) + index))
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: lane.laneColor
+                                    }
+                                }
+                                Repeater {
+                                    model: 3
+                                    Rectangle {
+                                        required property int index
+                                        visible: lane.st === "recognizing"
+                                        x: index * 7; width: 4; height: 4; radius: 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: root.paper
+                                        opacity: root.calm ? 0.7 : 0.25 + 0.75 * Math.max(0, Math.sin(root.t * 4.5 - index * 0.9))
+                                    }
+                                }
+                                Canvas {   // 就绪:描边画出的对勾
+                                    visible: lane.st === "ready"
+                                    width: 14; height: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    property real progress: lane.ready ? 1 : 0
+                                    Behavior on progress { NumberAnimation { duration: root.dur(280); easing.type: Easing.OutCubic } }
+                                    onProgressChanged: requestPaint()
+                                    onPaint: {
+                                        var c = getContext("2d"); c.reset(); c.clearRect(0, 0, 14, 14)
+                                        if (progress <= 0) return
+                                        c.strokeStyle = root.good; c.lineWidth = 2; c.lineCap = "round"; c.lineJoin = "round"
+                                        var p = [[2, 7.5], [5.5, 11], [12, 3.5]]
+                                        var len1 = 4.95, len2 = 9.2, d = (len1 + len2) * progress
+                                        c.beginPath(); c.moveTo(p[0][0], p[0][1])
+                                        if (d <= len1) { var f = d / len1; c.lineTo(p[0][0] + (p[1][0] - p[0][0]) * f, p[0][1] + (p[1][1] - p[0][1]) * f) }
+                                        else { c.lineTo(p[1][0], p[1][1]); var g = (d - len1) / len2; c.lineTo(p[1][0] + (p[2][0] - p[1][0]) * g, p[1][1] + (p[2][1] - p[1][1]) * g) }
+                                        c.stroke()
+                                    }
+                                }
+                                Rectangle {
+                                    visible: lane.dormant
+                                    width: 10; height: 2; radius: 1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.vmute
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.laneBadge(lane.st)
+                                color: lane.st === "listen" ? lane.laneColor : root.laneBadgeColor(lane.st)
+                                font.family: root.pal.family; font.pixelSize: root.laneBadgePx; font.weight: Font.Medium
                             }
                         }
-                        Text {
-                            visible: lane.ready || lane.failed || lane.modelData.state === "no_speech"
-                            x: 0; y: (st.height - height) / 2
-                            text: lane.ready ? "✓" : (lane.failed ? "×" : "–")
-                            color: lane.ready ? root.goodHex : root.vmute
-                            font.family: root.pal.family; font.pixelSize: 13
-                        }
-                        Text {
-                            x: 22; y: (st.height - height) / 2
-                            text: root.laneStateText(lane.modelData.state)
-                            color: lane.ready ? root.goodHex : root.vmute
-                            font.family: root.pal.family; font.pixelSize: 12
-                        }
                     }
-                    Text {   // 三个引擎以上:每条通道说它与其他通道有几处不同
-                        visible: root.laneList.length >= 3 && lane.modelData.diffs !== null && lane.modelData.diffs > 0
-                        x: 16; y: 56
-                        text: lane.modelData.diffs + " 处不同"
-                        color: root.warnHex
-                        font.family: root.pal.family; font.pixelSize: 11
-                    }
-                    Text {   // 草稿或最终文字;与其他通道读得不同的字加琥珀色下划线
-                        id: laneTxt
-                        x: 16 + 136; y: 14
-                        width: lane.width - (16 + 136) - 16
-                        text: root.marksHtml(lane.modelData.marks)
-                        textFormat: Text.StyledText
-                        wrapMode: Text.WrapAnywhere
-                        font.family: root.pal.family
-                        font.pixelSize: 17
-                        lineHeightMode: Text.FixedHeight
-                        lineHeight: 26
-                        color: lane.failed ? root.vmute : root.paper
+
+                    // 通道的文字:最新的几行留在视野里,更早的行滚出去时顶上有一道柔和的渐隐
+                    Item {
+                        id: lvp
+                        x: 12 + root.laneLeftW + 12
+                        width: lane.textW
+                        height: parent.height - 24
+                        y: 12
+                        clip: true
+                        Text {
+                            id: ltxt
+                            width: parent.width
+                            y: height <= lvp.height + 6 ? (lvp.height - height) / 2 : lvp.height - height
+                            text: lane.plain.length ? root.marksToHtml(lane.marks, 0.8, 0, false) : '<span style="color:' + root.vmute + '">' + root.esc(root.laneHint(lane.st)) + '</span>'
+                            textFormat: Text.RichText
+                            wrapMode: Text.Wrap
+                            color: root.paper
+                            font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: root.laneLineH
+                            Behavior on y { enabled: !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: Math.min(lvp.height * 0.45, root.laneLineH * 0.85)
+                            visible: ltxt.height > lvp.height + 6
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: lane.surfaceTone }
+                                GradientStop { position: 1; color: Qt.rgba(lane.surfaceTone.r, lane.surfaceTone.g, lane.surfaceTone.b, 0) }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        // ---------- 选择卡:每个文字一行 ----------
+        Column {
+            id: choiceCol
+            visible: root.choiceOn
+            x: root.cardPad
+            y: root.headH + root.recordBlockH
+            width: multi.width - 2 * root.cardPad
+            spacing: root.laneGap
             Repeater {
+                id: choiceRep
+                objectName: "choiceLaneRep"
                 model: root.choiceOn ? root.choiceData.rows : []
+                onItemAdded: sel.retarget()
+                onItemRemoved: sel.retarget()
                 delegate: Rectangle {
                     id: crow
-                    required property var modelData
                     required property int index
-                    readonly property bool hl: index === root.choiceData.highlight
-                    readonly property bool showFull: root.fullRows[index] === true
-                    readonly property color hue: Qt.color(modelData.color)
-                    width: mBody.width
-                    height: Math.max(64, flow.height + 22)
-                    radius: 16
-                    color: root.mixInk(hue, hl ? 0.2 : 0.12)
-                    border.width: hl ? 2 : 1
-                    border.color: hl ? root.goodHex : Qt.alpha(hue, 0.5)
+                    required property var modelData
+                    readonly property bool selected: root.choiceOn && root.clampHl(root.choiceData.highlight) === index
+                    readonly property bool showFull: root.isRowFull(index)
+                    readonly property bool useAligned: root.alignedFits && !showFull
+                    readonly property var plainCells: modelData.full
+                    readonly property string plain: root.cellsText(modelData.full)
+                    readonly property bool hasFoldedText: root.cellsText(modelData.fold) !== plain
+                    readonly property var whos: modelData.ids
+                    readonly property bool isMerged: whos.length > 1
+                    readonly property color firstColor: Qt.color(modelData.colors[0] || "#9aa0a8")
+                    readonly property color lastColor: Qt.color(modelData.colors[modelData.colors.length - 1] || "#9aa0a8")
+                    property real lift: selected ? 1 : 0       // 将要选用的那一行读得最亮
+                    Behavior on lift { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+                    readonly property string diffBadge: root.choiceData.rows.length < 3 ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
+                    readonly property real tintAlpha: ma.containsMouse ? 0.18 : (selected ? 0.17 : 0.13)
+                    readonly property color surfaceTone: root.surfaceTint(firstColor, tintAlpha)
+                    readonly property color rightSurfaceTone: root.surfaceTint(lastColor, tintAlpha)
+                    readonly property real textW: width - 2 * 12 - root.laneLeftW - 12 - (root.hasFolded ? 48 : 0)
+                    readonly property real maxTextH: Math.max(root.laneLineH * 2, root.perRowMaxH - 24)
+                    readonly property real vpH: useAligned ? (root.laneLineH + 10) : Math.min(Math.max(ctxt.contentHeight, root.laneLineH), maxTextH)
+                    readonly property real rowH: Math.max(root.laneLeftH, leftCol.implicitHeight, vpH) + 24
+                    readonly property bool overflowing: !useAligned && ctxt.contentHeight > cflick.height + 1
+                    width: choiceCol.width
+                    height: rowH
+                    radius: 12
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: root.columnPos(crow.whos.length, 0); color: root.columnColor(crow.modelData.colors, 0, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 1); color: root.columnColor(crow.modelData.colors, 1, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 2); color: root.columnColor(crow.modelData.colors, 2, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 3); color: root.columnColor(crow.modelData.colors, 3, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 4); color: root.columnColor(crow.modelData.colors, 4, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 5); color: root.columnColor(crow.modelData.colors, 5, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 6); color: root.columnColor(crow.modelData.colors, 6, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 7); color: root.columnColor(crow.modelData.colors, 7, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 8); color: root.columnColor(crow.modelData.colors, 8, crow.tintAlpha) }
+                        GradientStop { position: root.columnPos(crow.whos.length, 9); color: root.columnColor(crow.modelData.colors, 9, crow.tintAlpha) }
+                    }
+                    border.width: isMerged ? 0 : 1
+                    border.color: Qt.rgba(firstColor.r, firstColor.g, firstColor.b, ma.containsMouse ? 0.62 : 0.36)
+                    Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.name + (selected ? ",已选中" : "") + ":" + plain
 
-                    // 整行可点:点击即确认这一项(前端转成 SpeechChoose 确认)。先于全文按钮,所以按钮在上面。
-                    MouseArea { anchors.fill: parent; onClicked: ui.choicePick(crow.index) }
-
-                    Rectangle {   // 编号:高亮的项是实心的就绪绿
-                        x: 14; y: 12
-                        width: 22; height: 22; radius: 7
-                        color: crow.hl ? root.goodHex : Qt.alpha(crow.hue, 0.25)
-                        Text {
-                            anchors.centerIn: parent
-                            text: crow.index + 1
-                            color: crow.hl ? root.ink : root.paper
-                            font.family: root.pal.family; font.pixelSize: 13; font.weight: Font.Medium
+                    // 合并的项:从左到右的渐变边框
+                    Canvas {
+                        visible: crow.isMerged
+                        anchors.fill: parent
+                        property real borderAlpha: ma.containsMouse ? 0.62 : 0.38
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onBorderAlphaChanged: requestPaint()
+                        onVisibleChanged: requestPaint()
+                        onPaint: {
+                            var c = getContext("2d")
+                            c.reset()
+                            c.clearRect(0, 0, width, height)
+                            if (width <= 2 || height <= 2) return
+                            var g = c.createLinearGradient(0, 0, width, 0)
+                            var cols = crow.modelData.colors
+                            for (var i = 0; i < Math.min(cols.length, 5) * 2; ++i) {
+                                var col = Qt.color(cols[Math.min(Math.floor(i / 2), cols.length - 1)])
+                                g.addColorStop(root.columnPos(cols.length, i), Qt.rgba(col.r, col.g, col.b, borderAlpha))
+                            }
+                            c.strokeStyle = g
+                            c.lineWidth = 1
+                            var r = 11.5
+                            var x = 0.5, y = 0.5, w = width - 1, h = height - 1
+                            c.beginPath()
+                            c.moveTo(x + r, y)
+                            c.lineTo(x + w - r, y)
+                            c.arcTo(x + w, y, x + w, y + r, r)
+                            c.lineTo(x + w, y + h - r)
+                            c.arcTo(x + w, y + h, x + w - r, y + h, r)
+                            c.lineTo(x + r, y + h)
+                            c.arcTo(x, y + h, x, y + h - r, r)
+                            c.lineTo(x, y + r)
+                            c.arcTo(x, y, x + r, y, r)
+                            c.closePath()
+                            c.stroke()
                         }
                     }
-                    Text {   // 引擎名(合并的项连起来)
-                        x: 14 + 22 + 8; y: 14
-                        width: 110
-                        elide: Text.ElideRight
-                        text: crow.modelData.name
-                        color: crow.hue
-                        font.family: root.pal.family; font.pixelSize: 13; font.weight: Font.Medium
+
+                    // 每个改动列后面一道竖轨:同一处改动在各个引擎之间竖着读下来
+                    Repeater {
+                        model: crow.useAligned ? root.slotInfo.w.length : 0
+                        delegate: Rectangle {
+                            required property int index
+                            visible: root.slotInfo.diff[index] === true
+                            x: 12 + root.laneLeftW + 12 + root.slotInfo.off[index]
+                            y: crow.index > 0 ? -root.laneGap : 0
+                            width: root.slotInfo.w[index]
+                            height: crow.height + (crow.index > 0 ? root.laneGap : 0)
+                            radius: 8
+                            color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.03 * root.emph)
+                            border.width: 1
+                            border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.10 * root.emph)
+                        }
                     }
-                    Text {   // 这一项与其他项有几处不同
-                        x: 14; y: 40
-                        visible: crow.modelData.diffs > 0
-                        text: crow.modelData.diffs + " 处不同"
-                        color: root.warnHex
-                        font.family: root.pal.family; font.pixelSize: 12
+
+                    // 左边一列:引擎名(合并的用各自的颜色连起来)、编号、处数或字数
+                    Column {
+                        id: leftCol
+                        x: 12
+                        width: root.laneLeftW
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Text {
+                            width: parent.width
+                            text: root.namesHtml(crow.modelData.names, crow.modelData.colors)
+                            textFormat: Text.RichText
+                            color: root.paper
+                            font.family: root.pal.family; font.pixelSize: root.laneNamePx; font.weight: Font.Medium
+                            wrapMode: Text.Wrap
+                        }
+                        Row {
+                            spacing: 6
+                            Rectangle {
+                                width: 20; height: 16; radius: 5
+                                color: crow.selected ? root.good : Qt.rgba(1, 1, 1, 0.12)
+                                Behavior on color { ColorAnimation { duration: root.dur(140) } }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: String(crow.index + 1)
+                                    color: crow.selected ? root.ink : root.paper
+                                    font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Bold
+                                }
+                            }
+                            Text {
+                                visible: crow.diffBadge.length > 0 || crow.plain.length >= 40
+                                text: crow.diffBadge.length > 0 ? crow.diffBadge : crow.plain.length + "字"
+                                color: crow.diffBadge.length > 0 ? root.warn : root.vmute
+                                font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 1)
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
                     }
-                    Flow {   // 文字:改动的字加琥珀色框和下划线,其余只保留改动两边的几个字("…" 代替其余)
-                        id: flow
-                        x: 150; y: 11
-                        width: crow.width - 150 - 80
+
+                    // 对齐的差异列(这一行没有展开成全文时)
+                    Item {
+                        visible: crow.useAligned
+                        x: 12 + root.laneLeftW + 12
+                        y: 12
+                        width: crow.textW
+                        height: parent.height - 24
+                        clip: true
                         Repeater {
-                            model: crow.showFull ? crow.modelData.full : crow.modelData.fold
+                            model: crow.useAligned ? crow.modelData.fold : []
                             delegate: Item {
-                                id: cellItem
-                                required property var modelData
                                 required property int index
+                                required property var modelData
                                 readonly property bool isDiff: modelData[0] === "d"
-                                readonly property real slot: isDiff ? (root.choiceData.cols[index] || 0) * 17 : 0
-                                width: Math.max(slot, lbl.implicitWidth + (isDiff ? 10 : 0))
-                                height: 28
-                                Rectangle {   // 改动的字的框(只在改动格子上)
-                                    visible: cellItem.isDiff
-                                    anchors.fill: parent
-                                    anchors.topMargin: 2; anchors.bottomMargin: 2
+                                readonly property bool isPureGap: isDiff && modelData[1].length === 0
+                                readonly property bool isFoldMark: !isDiff && modelData[1] === "…"
+                                x: index < root.slotInfo.off.length ? root.slotInfo.off[index] : 0
+                                width: index < root.slotInfo.w.length ? root.slotInfo.w[index] : 0
+                                height: parent.height
+                                Rectangle {
+                                    visible: isDiff
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width
+                                    height: root.laneLineH + 6
                                     radius: 6
-                                    color: Qt.alpha(root.warnHex, 0.14)
+                                    color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.08 + 0.08 * crow.lift) * root.emph)
                                     border.width: 1
-                                    border.color: Qt.alpha(root.warnHex, 0.6)
+                                    border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.24 + 0.30 * crow.lift) * root.emph)
+                                }
+                                Rectangle {
+                                    visible: isPureGap
+                                    anchors.centerIn: parent
+                                    width: Math.min(14, Math.max(8, parent.width - 8))
+                                    height: 2
+                                    radius: 1
+                                    color: root.tint(root.warn, root.emph)
                                 }
                                 Text {
-                                    id: lbl
-                                    anchors.centerIn: parent
-                                    text: cellItem.modelData[1]
-                                    color: cellItem.isDiff ? root.warnHex : (crow.hl ? root.paper : Qt.alpha(root.paper, 0.6))
-                                    font.underline: cellItem.isDiff
-                                    font.family: root.pal.family; font.pixelSize: 17
+                                    visible: !isPureGap
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width
+                                    horizontalAlignment: (isDiff || isFoldMark) ? Text.AlignHCenter : Text.AlignLeft
+                                    text: root.marksToHtml([modelData], root.emph, root.emph * (1 - 0.75 * crow.lift), true)
+                                    textFormat: Text.RichText
+                                    color: root.paper
+                                    font.family: root.pal.family
+                                    font.pixelSize: isFoldMark ? Math.max(11, Math.round(root.laneTxtPx * 0.85)) : root.laneTxtPx
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: root.laneLineH
                                 }
                             }
                         }
                     }
-                    Rectangle {   // 全文 / 差异聚焦
-                        x: crow.width - width - 14
-                        y: (crow.height - height) / 2
-                        width: pillT.implicitWidth + 16; height: 20; radius: 6
-                        color: Qt.rgba(0, 0, 0, 0.25)
-                        Text {
-                            id: pillT
-                            anchors.centerIn: parent
-                            text: crow.showFull ? "差异聚焦" : "全文"
-                            color: root.paper
-                            font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+
+                    // 全文(这一行展开了、或放不下对齐的列):可滚动,放不下时上下有渐隐和细滚动条
+                    Item {
+                        visible: !crow.useAligned
+                        x: 12 + root.laneLeftW + 12
+                        y: 12
+                        width: crow.textW
+                        height: parent.height - 24
+                        Flickable {
+                            id: cflick
+                            anchors.fill: parent
+                            contentWidth: width
+                            contentHeight: ctxt.contentHeight
+                            clip: true
+                            interactive: false
+                            boundsBehavior: Flickable.StopAtBounds
+                            onContentHeightChanged: {
+                                var maxY = Math.max(0, contentHeight - height)
+                                if (contentY > maxY) contentY = maxY
+                            }
+                            Text {
+                                id: ctxt
+                                width: cflick.width - 6
+                                y: height < cflick.height ? (cflick.height - height) / 2 : 0
+                                text: root.marksToHtml(crow.plainCells, root.emph, root.emph * (1 - 0.75 * crow.lift), false)
+                                textFormat: Text.RichText
+                                wrapMode: Text.Wrap
+                                color: root.paper
+                                font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: root.laneLineH
+                                onTextChanged: cflick.contentY = 0
+                            }
                         }
-                        MouseArea { anchors.fill: parent; onClicked: root.toggleFull(crow.index) }
+                        Rectangle {
+                            anchors.top: parent.top
+                            width: parent.width; height: Math.min(18, parent.height * 0.25)
+                            visible: crow.overflowing && cflick.contentY > 2
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: crow.isMerged ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.88) : crow.surfaceTone }
+                                GradientStop { position: 1; color: crow.isMerged ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0) : Qt.rgba(crow.surfaceTone.r, crow.surfaceTone.g, crow.surfaceTone.b, 0) }
+                            }
+                        }
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width; height: Math.min(20, parent.height * 0.25)
+                            visible: crow.overflowing && (cflick.contentY + cflick.height < cflick.contentHeight - 2)
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: crow.isMerged ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0) : Qt.rgba(crow.surfaceTone.r, crow.surfaceTone.g, crow.surfaceTone.b, 0) }
+                                GradientStop { position: 1; color: crow.isMerged ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.88) : crow.surfaceTone }
+                            }
+                        }
+                        Rectangle {
+                            visible: crow.overflowing
+                            anchors.right: parent.right
+                            width: 3; radius: 1.5
+                            color: Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.35)
+                            y: cflick.height * (cflick.contentY / Math.max(1, cflick.contentHeight))
+                            height: Math.max(14, cflick.height * (cflick.height / Math.max(1, cflick.contentHeight)))
+                        }
+                    }
+
+                    // 整行可点:点击即确认这一项(前端转成 SpeechChoose 确认)
+                    MouseArea {
+                        id: ma
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ui.choicePick(crow.index)
+                        onWheel: function (wheel) {
+                            if (!crow.overflowing) { wheel.accepted = false; return }
+                            var maxY = Math.max(0, cflick.contentHeight - cflick.height)
+                            cflick.contentY = Math.max(0, Math.min(maxY, cflick.contentY - wheel.angleDelta.y * 0.6))
+                            wheel.accepted = true
+                        }
+                    }
+
+                    // 这一行有折叠的部分时:一个小药丸"全文 / 聚焦"
+                    Rectangle {
+                        visible: crow.hasFoldedText
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: 10
+                        width: cellToggleLbl.implicitWidth + 12
+                        height: 18
+                        radius: 6
+                        color: cellToggleMa.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        Behavior on color { ColorAnimation { duration: root.dur(120) } }
+                        Text {
+                            id: cellToggleLbl
+                            anchors.centerIn: parent
+                            text: crow.showFull ? "聚焦" : "全文"
+                            color: crow.showFull ? root.warn : root.vmute
+                            font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 1); font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: cellToggleMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleRowFull(crow.index)
+                        }
                     }
                 }
             }
         }
 
-        // 选择卡的按键提示(按键由前端处理,这里只是告诉人怎么按)
-        component KeyChip: Rectangle {
-            property string label: ""
-            width: keyT.implicitWidth + 12; height: 18; radius: 5
-            color: "#2b3038"
-            Text {
-                id: keyT
-                anchors.centerIn: parent
-                text: parent.label
-                color: root.vmute
-                font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
-            }
-        }
+        // 页脚:按键提示(按键由前端处理,这里只是告诉人怎么按)和"都不使用 Esc"
         Item {
             id: mFoot
             visible: root.choiceOn
-            x: root.mPad; y: mBody.y + mBody.height + 14
-            width: root.mBodyW; height: 28
+            x: root.cardPad
+            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + 8
+            width: multi.width - 2 * root.cardPad
+            height: 40
             Row {
-                spacing: 5
                 anchors.verticalCenter: parent.verticalCenter
+                spacing: 16
                 Repeater {
-                    model: root.choiceOn ? root.choiceData.rows.length : 0
-                    delegate: KeyChip { required property int index; label: String(index + 1) }
+                    model: root.choiceOn ? [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ] : []
+                    delegate: Row {
+                        required property var modelData
+                        spacing: 6
+                        Rectangle {
+                            width: keyLbl.implicitWidth + 12; height: 18; radius: 5
+                            color: Qt.rgba(1, 1, 1, 0.1)
+                            anchors.verticalCenter: parent.verticalCenter
+                            Text { id: keyLbl; anchors.centerIn: parent; text: modelData.k; color: root.paper; font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium }
+                        }
+                        Text { text: modelData.t; color: root.vmute; font.family: root.pal.family; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                    }
                 }
-                Text { text: "选择"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; rightPadding: 10; anchors.verticalCenter: parent.verticalCenter }
-                KeyChip { label: "↑↓" }
-                Text { text: "切换"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; rightPadding: 10; anchors.verticalCenter: parent.verticalCenter }
-                KeyChip { label: "Enter" }
-                Text { text: "确认"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; leftPadding: 2; anchors.verticalCenter: parent.verticalCenter }
             }
-            Row {
+            Rectangle {
                 anchors.right: parent.right
-                spacing: 5
                 anchors.verticalCenter: parent.verticalCenter
-                Text { text: "都不使用"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
-                KeyChip { label: "Esc" }
+                width: cancelRow.implicitWidth + 20
+                height: 28
+                radius: 8
+                color: Qt.rgba(1, 1, 1, 0.05)
+                Row {
+                    id: cancelRow
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Text { text: "都不使用"; color: root.paper; font.family: root.pal.family; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                    Rectangle {
+                        width: escLbl.implicitWidth + 10; height: 16; radius: 4
+                        color: Qt.rgba(1, 1, 1, 0.1)
+                        anchors.verticalCenter: parent.verticalCenter
+                        Text { id: escLbl; anchors.centerIn: parent; text: "Esc"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 10; font.weight: Font.Medium }
+                    }
+                }
             }
         }
+
+        // 一个选择框滑过各行:高亮换行时平滑地移过去
+        Rectangle {
+            id: sel
+            property var target: null
+            function retarget() { target = (root.choiceOn && choiceRep.count > 0) ? choiceRep.itemAt(root.clampHl(root.choiceData.highlight)) : null }
+            visible: target !== null
+            x: target ? choiceCol.x + target.x : 0
+            y: target ? choiceCol.y + target.y : 0
+            width: target ? target.width : 0
+            height: target ? target.height : 0
+            radius: 12
+            color: Qt.rgba(root.good.r, root.good.g, root.good.b, 0.07)
+            border.width: 1.5
+            border.color: root.good
+            Behavior on x { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(170); easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(170); easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(170); easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(170); easing.type: Easing.OutCubic } }
+        }
+        Connections { target: root; function onChoiceDataChanged() { Qt.callLater(sel.retarget) } }
     }
+    function clampHl(h) { var n = choiceOn ? choiceData.rows.length : 0; return Math.max(0, Math.min(isNaN(h) ? 0 : h, n - 1)) }
 
     // ================= 能力状态提示 =================
     Rectangle {

@@ -298,6 +298,7 @@ void VoiceController::closeEventStream() {
 void VoiceController::clearChoice() {
     choice_.reset();
     lanes_.clear();
+    record_.clear();
     choicePending_ = false;
 }
 
@@ -430,8 +431,10 @@ void VoiceController::showPanel(client::v1::SpeechPhase phase, const std::string
     // 选择卡取代通道视图:打开时只给选择卡。
     if (choice_) {
         content.choice = choice_;
+        content.record = record_;
     } else if (multiLanes()) {
         content.lanes = lanes_;
+        content.record = record_;
     }
     view_->show(content);
 }
@@ -450,6 +453,7 @@ void VoiceController::handleLanes(const client::v1::SpeechLanes &lanes) {
     // 选择卡打开时通道已经定了,之后的通道快照不再改变画面;不在语音中的快照(迟到)也忽略。
     if (!active_ || choice_) return;
     lanes_.assign(lanes.lanes().begin(), lanes.lanes().end());
+    record_.assign(lanes.record().begin(), lanes.record().end());
     if (host_.pinyinComposing()) return;
     shown_ = true; // 真的有人在说话(通道有文字或状态变化),不再等延迟
     timer_.reset();
@@ -463,6 +467,7 @@ void VoiceController::handleChoice(const client::v1::SpeechChoice &choice) {
     if (choice.choice_id() == lastChoiceId_ && (!choice_ || choicePending_)) return;
     lastChoiceId_ = choice.choice_id();
     choice_ = choice;
+    if (choice.record_size() > 0) record_.assign(choice.record().begin(), choice.record().end()); // 没带就沿用通道快照的
     choicePending_ = false;
     // 选择可能在语音键还按着的时候出现(Gateway 在通道全部结束后推来)。之后键盘归选择卡,语音键的抬起不再送到
     // pressed/released,所以这里先放下"按住"标记:否则下一次按下会被当成自动重复。

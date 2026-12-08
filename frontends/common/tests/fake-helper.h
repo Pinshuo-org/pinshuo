@@ -41,11 +41,19 @@ struct SeenChoice {
     uint32_t differences = 0;
 };
 
+// 选中率条的一项(VoicePanel.record)。
+struct SeenRecord {
+    std::string engineId;
+    uint32_t picks = 0;
+    uint32_t won = 0;
+};
+
 struct SeenScene {
     uint64_t seq = 0;
     bool hasVoice = false;
     bool hasCard = false;
     std::vector<SeenLane> lanes;
+    std::vector<SeenRecord> record;
     bool hasChoice = false;
     SeenChoice choice;
     int phase = 0;

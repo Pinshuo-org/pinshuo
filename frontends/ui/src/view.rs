@@ -35,6 +35,8 @@ pub struct View {
     pub lanes: String,
     /// 多引擎:选择卡(JSON,见 `choice_json`);没有选择卡为空。
     pub choice: String,
+    /// 多引擎:选中率条(JSON 数组,见 `record_json`);没有历史记录为空。
+    pub record: String,
 
     pub notice_visible: bool,
     pub notice_text: String,
@@ -89,6 +91,9 @@ impl View {
             } else if voice.lanes.len() >= 2 {
                 v.lanes = lanes_json(&voice.lanes);
             }
+            if !v.choice.is_empty() || !v.lanes.is_empty() {
+                v.record = record_json(&voice.record);
+            }
         }
 
         if let Some(notice) = &scene.notice {
@@ -126,6 +131,7 @@ impl View {
         self.voice_verify.clear();
         self.lanes.clear();
         self.choice.clear();
+        self.record.clear();
     }
 
     /// 界面此刻的状态(JSON)。截图目录里每个 Scene 写一份,测试用它检查界面拿到的数据。
@@ -138,6 +144,7 @@ impl View {
             "outcome": self.voice_outcome,
             "lanes": serde_json::from_str::<Value>(&self.lanes).unwrap_or(Value::Null),
             "choice": serde_json::from_str::<Value>(&self.choice).unwrap_or(Value::Null),
+            "record": serde_json::from_str::<Value>(&self.record).unwrap_or(Value::Null),
         })
     }
 }
@@ -172,6 +179,28 @@ pub fn lanes_json(lanes: &[VoiceLane]) -> String {
     Value::Array(items).to_string()
 }
 
+/// 选中率条(JSON 数组,每个引擎一项):`id`、`name`、`color`、`picks`(分母)、`won`、`pct`(整数百分比;`picks` 为 0 时没有这个键,
+/// 界面写"无记录",不写 0%)。没有一项有记录(Gateway 没给或全是 0)时返回空数组,界面就不画这一条,和台阶没有历史时一样。
+pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
+    if record.iter().all(|r| r.picks == 0) {
+        return "[]".to_string();
+    }
+    let items: Vec<Value> = record
+        .iter()
+        .take(6)
+        .map(|r| {
+            let (name, color) = engines::describe(&r.engine_id);
+            let mut o = json!({"id": r.engine_id, "name": name, "color": color, "picks": r.picks, "won": r.won});
+            if r.picks > 0 {
+                let pct = ((r.won.min(r.picks) as f64 / r.picks as f64) * 100.0).round() as u32;
+                o["pct"] = json!(pct);
+            }
+            o
+        })
+        .collect();
+    Value::Array(items).to_string()
+}
+
 /// 选择卡(JSON):`rows`(每项:`name` 为引擎名连起来、`color`、`ids`、`diffs`、`fold` 和 `full` 格子)、
 /// `cols`(各列列宽,字数)、`aligned`、`highlight`、`auto`(倒计时到点选用的那一项的名字)、
 /// `cd`/`cdTotal`(倒计时毫秒,0 为没有)、`differences`(总处数,来自 Gateway)。格子是 [kind, text],kind 为 "d" 或 "s"。
@@ -191,6 +220,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
                 "name": item_name(&item.engine_ids),
                 "color": color,
                 "ids": item.engine_ids,
+                "names": item.engine_ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>(),
+                "colors": item.engine_ids.iter().map(|id| engines::describe(id).1).collect::<Vec<_>>(),
                 "diffs": row.diffs,
                 "fold": row.fold.iter().map(cell).collect::<Vec<_>>(),
                 "full": row.full.iter().map(cell).collect::<Vec<_>>(),
@@ -311,6 +342,7 @@ mod tests {
             final_text: String::new(),
             lanes: Vec::new(),
             choice: None,
+            record: Vec::new(),
         };
         let level = |l: f32| View::from_scene(&Scene { voice: Some(panel(l)), ..Scene::default() }).voice_level;
         assert_eq!(level(2.5), 1.0);
@@ -363,7 +395,7 @@ mod tests {
     fn a_final_panel_with_draft_and_final_text_carries_the_verification() {
         let ended = |draft: &str, fin: &str, outcome: VoiceOutcome| {
             View::from_scene(&Scene {
-                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into(), lanes: Vec::new(), choice: None }),
+                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into(), lanes: Vec::new(), choice: None, record: Vec::new() }),
                 ..Scene::default()
             })
         };
@@ -499,5 +531,21 @@ mod multi_tests {
         assert_eq!((s["voice"].clone(), s["card"].clone()), (json!(true), json!(false)));
         assert_eq!(s["lanes"].as_array().map(Vec::len), Some(2));
         assert!(s["choice"].is_null());
+    }
+
+    #[test]
+    fn record_strip_has_the_share_and_never_a_zero_for_no_record() {
+        use pinshuo_proto::client::EngineRecord;
+        let r = |id: &str, picks: u32, won: u32| EngineRecord { engine_id: id.into(), picks, won };
+        let v: Value = serde_json::from_str(&record_json(&[r("doubao", 884, 584), r("xunfei", 0, 0)])).unwrap();
+        assert_eq!(v[0]["pct"], json!(66));
+        assert_eq!(v[0]["name"], json!("豆包"));
+        assert!(v[1].get("pct").is_none());
+        // 一个引擎都没有记录时整条不画。
+        assert_eq!(record_json(&[r("doubao", 0, 0), r("xunfei", 0, 0)]), "[]");
+        assert_eq!(record_json(&[]), "[]");
+        // won 比 picks 大的坏数据不会超过 100%。
+        let v: Value = serde_json::from_str(&record_json(&[r("local", 4, 9)])).unwrap();
+        assert_eq!(v[0]["pct"], json!(100));
     }
 }

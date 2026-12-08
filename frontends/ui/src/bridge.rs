@@ -69,6 +69,7 @@ pub mod qobject {
         #[qproperty(QString, voice_verify, cxx_name = "voiceVerify")]
         #[qproperty(QString, voice_lanes, cxx_name = "voiceLanes")]
         #[qproperty(QString, voice_choice, cxx_name = "voiceChoice")]
+        #[qproperty(QString, voice_record, cxx_name = "voiceRecord")]
         #[qproperty(bool, notice_visible, cxx_name = "noticeVisible")]
         #[qproperty(QString, notice_text, cxx_name = "noticeText")]
         #[qproperty(bool, exit_immediate, cxx_name = "exitImmediate")]
@@ -143,6 +144,7 @@ pub struct UiBridgeRust {
     voice_verify: QString,
     voice_lanes: QString,
     voice_choice: QString,
+    voice_record: QString,
     notice_visible: bool,
     notice_text: QString,
     exit_immediate: bool,
@@ -192,6 +194,7 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_verify(QString::from(v.voice_verify.as_str()));
         self.as_mut().set_voice_lanes(QString::from(v.lanes.as_str()));
         self.as_mut().set_voice_choice(QString::from(v.choice.as_str()));
+        self.as_mut().set_voice_record(QString::from(v.record.as_str()));
         self.as_mut().set_notice_text(QString::from(v.notice_text.as_str()));
         self.as_mut().set_exit_immediate(v.exit_immediate);
         self.as_mut().set_card_visible(v.card_visible);

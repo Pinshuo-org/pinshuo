@@ -92,6 +92,13 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
             out.level = lane.level();
             seen.lanes.push_back(out);
         }
+        for (const auto &record : scene.voice().record()) {
+            SeenRecord out;
+            out.engineId = record.engine_id();
+            out.picks = record.picks();
+            out.won = record.won();
+            seen.record.push_back(out);
+        }
         seen.hasChoice = scene.voice().has_choice();
         if (seen.hasChoice) {
             const auto &choice = scene.voice().choice();

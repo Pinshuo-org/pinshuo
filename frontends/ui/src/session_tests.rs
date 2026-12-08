@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
-use pinshuo_proto::client::{CandidatePage, LaneState, SpeechChoiceItem, SpeechPhase};
+use pinshuo_proto::client::{CandidatePage, EngineRecord, LaneState, SpeechChoiceItem, SpeechPhase};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
     frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
@@ -556,3 +556,115 @@ async fn single_engine_panel_has_no_multi_engine_state() {
     assert!(state["lanes"].is_null() && state["choice"].is_null());
 }
 
+
+fn record(engine: &str, picks: u32, won: u32) -> EngineRecord {
+    EngineRecord { engine_id: engine.into(), picks, won }
+}
+
+/// 台阶 `dual-small-3-sentence` 的同一幕:两条通道在听、一条草稿里有两处不同,带选中率条
+/// (豆包 884 次里选中 584 次 = 66%,讯飞还没有记录)。
+#[tokio::test]
+async fn lanes_with_the_record_strip_like_taijie() {
+    let helper = Helper::spawn("lanes_with_the_record_strip_like_taijie").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let mut scene = voice_scene(
+        1,
+        SpeechPhase::Listening,
+        vec![
+            lane("doubao", LaneState::Listening, "今天天汽很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周包补上,再看看明天的会"),
+            lane("xunfei", LaneState::Listening, "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周报补上"),
+        ],
+        None,
+    );
+    scene.voice.as_mut().unwrap().record = vec![record("doubao", 884, 584), record("xunfei", 0, 0)];
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    let rec = state["record"].as_array().expect("有选中率条");
+    assert_eq!(rec.len(), 2);
+    assert_eq!((rec[0]["id"].clone(), rec[0]["pct"].clone(), rec[0]["won"].clone()), (json!("doubao"), json!(66), json!(584)));
+    assert!(rec[1].get("pct").is_none(), "没有记录不写 0%:{}", rec[1]);
+}
+
+/// 台阶 `dual-small-6b-choose` 的同一幕:两路都读出了长句,各有两处不同,选择卡带选中率条。
+#[tokio::test]
+async fn choice_with_the_record_strip_like_taijie() {
+    let helper = Helper::spawn("choice_with_the_record_strip_like_taijie").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let a = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周包补上,再看看明天的会议安排有没有冲突。晚上想去超市买点菜,做一锅番茄牛南,顺便给朋友打个电话约周末爬山。";
+    let b = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周报补上,再看看明天的会议安排有没有冲突。晚上想去超市买点菜,做一锅番茄牛腩,顺便给朋友打个电话约周末爬山。";
+    let choice = VoiceChoice {
+        items: vec![choice_item(&["doubao"], a), choice_item(&["xunfei"], b)],
+        highlight: 0,
+        auto_index: 0,
+        differences: 2,
+        ..Default::default()
+    };
+    let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
+    scene.voice.as_mut().unwrap().record = vec![record("doubao", 884, 584), record("xunfei", 0, 0)];
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert_eq!(state["record"].as_array().map(Vec::len), Some(2));
+    assert_eq!(state["choice"]["aligned"], true);
+}
+
+/// 四个引擎、其中两个说了同一句(合并的一项,渐变边框),都带选中率条;台阶 `dual-merged-choose` 的情形。
+#[tokio::test]
+async fn merged_choice_with_four_engines_and_the_record_strip() {
+    let helper = Helper::spawn("merged_choice_with_four_engines_and_the_record_strip").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao", "local"], "明天上午九点半要参加产品评审会议"),
+            choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议"),
+            choice_item(&["azure"], "明天上午九点半要参加产品平审会议"),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 2,
+        countdown_ms: 4200,
+        countdown_total_ms: 6000,
+    };
+    let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
+    scene.voice.as_mut().unwrap().record =
+        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("local", 120, 31), record("azure", 0, 0)];
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert_eq!(state["record"].as_array().map(Vec::len), Some(4));
+    assert_eq!(state["choice"]["rows"][0]["names"], json!(["豆包", "本地"]));
+    assert_eq!(state["choice"]["rows"][0]["colors"], json!(["#6b9aff", "#a8dc58"]));
+}
+
+/// 大档位:通道、选择卡的字号、名字列、选中率条都随档位变大(台阶 `dual-large-*`)。
+#[tokio::test]
+async fn lanes_and_choice_follow_the_large_size() {
+    let helper = Helper::spawn_with_env("lanes_and_choice_follow_the_large_size", &[("PINSHUO_VOICE_SIZE", "large")]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let mut scene = voice_scene(
+        1,
+        SpeechPhase::Recognizing,
+        vec![
+            lane("doubao", LaneState::Ready, "明天上午九点半要参加产品评审会议"),
+            lane("xunfei", LaneState::Recognizing, "明天上午神点半"),
+            lane("azure", LaneState::Failed, ""),
+        ],
+        None,
+    );
+    scene.voice.as_mut().unwrap().record = vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("azure", 0, 0)];
+    show(&helper, &tx, &mut inbound, scene).await;
+
+    let choice = VoiceChoice {
+        items: vec![choice_item(&["doubao"], "明天上午九点半要参加产品评审会议"), choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议")],
+        highlight: 1,
+        auto_index: 0,
+        differences: 1,
+        ..Default::default()
+    };
+    let mut scene = voice_scene(2, SpeechPhase::Recognizing, vec![], Some(choice));
+    scene.voice.as_mut().unwrap().record = vec![record("doubao", 120, 72), record("xunfei", 40, 9)];
+    show(&helper, &tx, &mut inbound, scene).await;
+}
