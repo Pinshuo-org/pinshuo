@@ -486,8 +486,18 @@ Window {
             readonly property bool overridden: backend.overrides[ch.entry.key] !== undefined
             // false when the value is not one of the choices: no segment is selected then
             readonly property bool matched: ch.entry.choices.some(function (c) { return c.value === backend.values[ch.entry.key]; })
-            // With more than four choices the control does not fit beside the text: it goes under it, in narrower cells.
-            readonly property bool wide: ch.entry.choices.length > 4
+            // The cells are as wide as the longest label needs (never narrower than 64), so a long label is never cut off.
+            FontMetrics { id: fm; font.pixelSize: 14 }
+            readonly property int labelMax: {
+                var m = 0, cs = ch.entry.choices;
+                for (var i = 0; i < cs.length; i++)
+                    m = Math.max(m, Math.ceil(fm.advanceWidth(cs[i].label)));
+                return m;
+            }
+            readonly property int natural: Math.max(64, ch.labelMax + 28)
+            // With more than four choices, or when the control would take more than half the row, it does not fit beside the
+            // text: it goes under it.
+            readonly property bool wide: ch.entry.choices.length > 4 || ch.entry.choices.length * ch.natural + 8 > (parent.width - 36) * 0.5
             // the previews have three states; every choice row builds them (hidden ones too), so the index is kept in range
             readonly property int pidx: Math.min(ch.idx, 2)
             implicitHeight: body.implicitHeight + 32
@@ -513,7 +523,10 @@ Window {
                     }
                     Item {
                         id: seg
-                        readonly property int cell: ch.wide ? Math.max(40, Math.min(52, Math.floor((body.width - 8) / ch.entry.choices.length))) : 64
+                        // under the text: as wide as the labels need but never wider than the row; beside it: the natural width
+                        readonly property int cell: ch.entry.choices.length > 4
+                            ? Math.max(Math.max(40, Math.min(52, Math.floor((body.width - 8) / ch.entry.choices.length))), ch.labelMax + 16)
+                            : Math.min(ch.natural, Math.floor((body.width - 8) / ch.entry.choices.length))
                         x: ch.wide ? 0 : top.width - seg.width
                         y: ch.wide ? tb.height + 12 : 0
                         width: ch.entry.choices.length * seg.cell + 8
@@ -551,6 +564,9 @@ Window {
                                     height: 28
                                     Text {
                                         anchors.centerIn: parent
+                                        width: Math.min(implicitWidth, parent.width - 4)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
                                         text: cell.modelData.label
                                         color: ch.matched && ch.idx === cell.index ? win.paper : win.ink
                                         font.pixelSize: 14

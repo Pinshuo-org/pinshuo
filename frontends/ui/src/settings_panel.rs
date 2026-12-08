@@ -12,7 +12,7 @@
 //! | `voice` 语音输入 | 面板大小、识别引擎(六个开关,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
 //! | `pinyin` 拼音输入 | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
-//! | `shortcuts` 快捷键 | 只读:右 Alt 按住说话、Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键 | 不存 |
+//! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端加载时读,改了要切换一下输入法或重启才生效);环境变量优先;其余不存 |
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
 //!
 //! 识别引擎开关(`speech-engines` 文件或 `PINSHUO_SPEECH_ENGINES`)是拼说的写法:没有偏好时 Gateway 用它配置的全部引擎,
@@ -1851,7 +1851,7 @@ mod snapshot_tests {
         assert!(bad.is_empty(), "设置面板的 QML 有警告或错误:\n{}", bad.join("\n"));
 
         // 每一步都有 PNG 和状态。
-        let steps = ["settings", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-search", "settings-empty", "settings-edited"];
+        let steps = ["settings", "settings-pinyin", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-search", "settings-empty", "settings-edited"];
         for name in steps {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
