@@ -30,6 +30,10 @@ speech_final_timeout_ms = 10000
 # speech_choice_wait_ms = 5000
 # 多引擎语音:第一个引擎出最终结果后,再等其余引擎的毫秒数(默认 4000);到点还没出结果的那一路记为失败。写 0 则一直等到总超时。
 # speech_straggler_wait_ms = 4000
+# 多引擎选择记录:界面"选中率 近 90 天"条的数据文件。每次人在选择卡上确认一项,就记下卡上每个引擎有没有被选中
+# (倒计时自动选用不算);文件里只有次数和类别,没有识别出的文字。不写:$XDG_DATA_HOME/pinshuo/speech-history.jsonl
+# (没有就用 $HOME/.local/share/pinshuo/...);写 "off" 则不读不写,界面也不画这一条。容器里要保留历史,请把这个路径放在挂载的卷上。
+# speech_history = "/var/lib/pinshuo/speech-history.jsonl"
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。

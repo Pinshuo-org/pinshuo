@@ -29,6 +29,8 @@ GATEWAY_CONFIG=${PINSHUO_GATEWAY_CONFIG:-$DEPLOY_DIR/gateway.toml}
 PREFIX_DIR=${PINSHUO_PREFIX:-$DEFAULT_DATA_DIR/pinshuo/prefix}
 BRIDGE_EXE=${PINSHUO_BRIDGE:-$DEFAULT_DATA_DIR/pinshuo/bridge.exe}
 PULSE_SOCKET=${PINSHUO_PULSE_SOCKET:-$DEFAULT_RUNTIME_DIR/pulse/native}
+# 多引擎选择记录("选中率"条的数据)放在宿主机的这个目录,容器重建后历史还在(gateway.toml 里 speech_history 指向容器内的挂载点)。
+HISTORY_DIR=${PINSHUO_HISTORY_DIR:-$DEFAULT_DATA_DIR/pinshuo/history}
 # 已容器化引擎的模型目录(只读挂进容器的 /models;模型不进镜像)。可用 PINSHUO_<引擎大写>_MODEL_DIR 覆盖。
 LOCAL_MODEL_DIR=${PINSHUO_LOCAL_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
@@ -61,6 +63,7 @@ usage() {
   PINSHUO_PREFIX          拼说专用 Wine 前缀目录(默认 $XDG_DATA_HOME/pinshuo/prefix)
   PINSHUO_BRIDGE          bridge.exe 路径(默认 $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
+  PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
   PINSHUO_ASR_<引擎>_IMAGE  语音引擎(LOCAL、FUNASR、QWEN、AZURE、XUNFEI)的镜像,含识别服务和适配后端(默认 pinshuo-backend-asr-<引擎>:local)
@@ -358,10 +361,12 @@ cmd_up() {
     done < <(asr_engines)
   fi
 
+  mkdir -p -m 0700 "$HISTORY_DIR"
   podman run -d --name "$GATEWAY_CONTAINER" \
     --stop-signal SIGINT \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     -v "$RUN_DIR:/run/pinshuo" \
+    -v "$HISTORY_DIR:/var/lib/pinshuo/history" \
     -v "$GATEWAY_CONFIG:/etc/pinshuo/gateway.toml:ro" \
     "$GATEWAY_IMAGE" >/dev/null
 

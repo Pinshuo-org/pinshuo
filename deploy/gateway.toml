@@ -13,6 +13,8 @@ speech_final_timeout_ms = 10000
 # 倒计时到点自动选第一个。后端 id 必须在下面的 [[backend]] 里。只写一个就只用那一个引擎;不写则按后端声明自动选。
 # 引擎的识别服务没有运行时,对应后端不可用,那一路显示失败,其余照常。
 speech_engines = ["doubao", "xunfei", "qwen", "funasr", "local", "azure"]
+# 多引擎选择记录("选中率 近 90 天"条的数据),放在宿主机挂载进来的目录里,容器重建后还在。只有次数,没有识别出的文字。
+speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
 
 [[backend]]
 id = "doubao"

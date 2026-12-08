@@ -18,6 +18,7 @@
 #   PINSHUO_QWEN_MODEL_DIR   qwen 引擎的 Qwen3-ASR 模型目录(默认 ~/.local/share/qwen-asr-service/models/qwen3-asr-0.6b)
 #   PINSHUO_AZURE_CONFIG_DIR azure 引擎的密钥目录,里面要有 credentials.env(默认 ~/.config/azure-speech-service)
 #   PINSHUO_VOCABULARY_DIR   azure 引擎的词表目录,短语提示用(默认 ~/.local/share/taijie-ime/vocabulary)
+#   PINSHUO_HISTORY_DIR   多引擎选择记录目录(默认 ~/.local/share/pinshuo/history;要先建好)
 
 services:
   doubao:
@@ -199,4 +200,5 @@ services:
       - asr-qwen
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_HISTORY_DIR:-${HOME}/.local/share/pinshuo/history}:/var/lib/pinshuo/history
       - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro
