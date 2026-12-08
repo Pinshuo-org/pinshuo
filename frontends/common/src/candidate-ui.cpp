@@ -1,22 +1,12 @@
 #include "candidate-ui.h"
 
+#include "config-files.h"
+
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 
 namespace pinshuo {
-namespace {
-
-// 配置目录:$XDG_CONFIG_HOME/pinshuo,没有就 $HOME/.config/pinshuo。两者都没有返回空串。
-std::string configDirectory() {
-    const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg != nullptr && *xdg != '\0') return std::string(xdg) + "/pinshuo";
-    const char *home = std::getenv("HOME");
-    if (home == nullptr || *home == '\0') return std::string();
-    return std::string(home) + "/.config/pinshuo";
-}
-
-} // namespace
 
 bool candidateUiIsSystem(const std::string &fileText) {
     std::istringstream words(fileText);
