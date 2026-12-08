@@ -48,6 +48,11 @@ struct Cli {
     #[arg(long, value_name = "N", default_value_t = 100)]
     max_candidates: usize,
 
+    /// 读深最多读几页(一页 5 个)。大于 0 时按键只返回第 1 页,更深的候选由 Gateway 在停顿后经 PinyinCandidates 读。
+    /// 默认 0(关):librime 在进程内,取全表几乎不花时间,让 Gateway 第一次融合就看到全表,多路优选的第 1 页更准
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    depth_pages: u32,
+
     /// librime 的日志级别:0 信息、1 警告、2 错误、3 致命。默认只留错误,免得内容进日志
     #[arg(long, value_name = "N", default_value_t = 2)]
     rime_log_level: i32,
@@ -67,6 +72,9 @@ impl Cli {
         }
         if !(1..=1000).contains(&self.max_candidates) {
             return Err("max_candidates 须在 1 到 1000 之间".to_string());
+        }
+        if self.depth_pages > 20 {
+            return Err("depth_pages 须在 0 到 20 之间".to_string());
         }
         if !(0..=3).contains(&self.rime_log_level) {
             return Err("rime_log_level 须在 0 到 3 之间".to_string());
@@ -136,6 +144,7 @@ async fn main() -> ExitCode {
 
     let engine = Arc::new(Engine::new(EngineConfig {
         engine_id: cli.engine_id.clone(),
+        candidate_depth_pages: cli.depth_pages,
     }));
     let mut server = match start(cli.listen.clone(), engine.clone()).await {
         Ok(server) => server,

@@ -54,6 +54,9 @@ impl From<Rejection> for EngineError {
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
+    /// 读深最多读几页(决策 0018);0 表示不声明读深能力,按键返回全部候选。
+    /// 大于 0 时按键和选词只返回第一页,更深的候选经 `pinyin_candidates` 读(进程内的 librime,读深只是多取几项)。
+    pub candidate_depth_pages: u32,
     /// 引擎标识,写在能力声明里,例如 `wanxiang`。
     pub engine_id: String,
 }
@@ -61,6 +64,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            candidate_depth_pages: 0,
             engine_id: "wanxiang".to_string(),
         }
     }
@@ -85,6 +89,11 @@ struct Sess {
     /// 那份快照里的候选个数。
     candidates: usize,
     composing: bool,
+    /// 最近一次返回给调用方的预编辑(原样)、候选和页大小:读深时核对「同一张表、只在后面追加」。
+    /// `candidates` 仍是引擎里的全表个数,选词的下标按全表算。
+    preedit: String,
+    sent: Vec<String>,
+    page_size: u32,
 }
 
 struct State {
@@ -135,7 +144,7 @@ impl Engine {
             engine_id: self.config.engine_id.clone(),
             speech_level: false,
             supports_vocabulary: false,
-            supports_candidate_depth: false,
+            supports_candidate_depth: self.config.candidate_depth_pages > 0,
         }
     }
 
@@ -279,6 +288,52 @@ impl Engine {
         Ok(self.outcome(sess, true, true, commit, context, DEFAULT_PAGE_SIZE))
     }
 
+    pub fn supports_candidate_depth(&self) -> bool {
+        self.config.candidate_depth_pages > 0
+    }
+
+    /// 读深(决策 0018):只读。快照必须是该会话当前的;librime 的候选表没有变(预编辑一致、此前返回的是它的前缀),
+    /// 才返回前 `pages` 页(不超过 `candidate_depth_pages`),否则当作组合已变化,返回 STALE_SNAPSHOT。
+    pub fn pinyin_candidates(
+        &self,
+        session_id: &str,
+        snapshot: u64,
+        pages: u32,
+    ) -> Result<CandidateList, Rejection> {
+        let ime = self.ready()?;
+        require_session(session_id)?;
+        let stale = Rejection::new(
+            ErrorCode::StaleSnapshot,
+            "快照不属于该会话、已被替换,或组合已结束",
+        );
+        let mut st = lock(&self.state);
+        let Some(sess) = st
+            .sessions
+            .get_mut(session_id)
+            .filter(|s| s.composing && s.snapshot != 0 && s.snapshot == snapshot)
+        else {
+            return Err(stale);
+        };
+        let Some(ctx) = ime.context(sess.ime_id).filter(|c| c.composing) else {
+            return Err(stale);
+        };
+        if ctx.preedit != sess.preedit || !ctx.candidates.starts_with(&sess.sent) {
+            return Err(stale);
+        }
+        let cap = self.config.candidate_depth_pages.max(1);
+        let pages = if pages == 0 { cap } else { pages.min(cap) };
+        // 不比已经返回的更少:前面的部分必须与此前完全一致。
+        let take = (pages as usize * sess.page_size as usize).max(sess.sent.len());
+        let texts: Vec<String> = ctx.candidates.into_iter().take(take).collect();
+        sess.sent = texts.clone();
+        Ok(CandidateList {
+            snapshot,
+            texts,
+            page_size: sess.page_size,
+            consumed_lens: Vec::new(),
+        })
+    }
+
     /// 重置:清空该会话的组合,候选快照随之失效。其他会话不受影响。
     pub fn pinyin_reset(&self, session_id: &str) -> Result<(), Rejection> {
         require_session(session_id)?;
@@ -329,6 +384,9 @@ impl Engine {
                 snapshot: 0,
                 candidates: 0,
                 composing: false,
+                preedit: String::new(),
+                sent: Vec::new(),
+                page_size: DEFAULT_PAGE_SIZE,
             },
         );
         Ok(ime_id)
@@ -390,6 +448,15 @@ impl Engine {
         let snapshot = self.next_snapshot.fetch_add(1, Ordering::SeqCst);
         sess.snapshot = snapshot;
         sess.candidates = ctx.candidates.len();
+        // 开了读深:只带第一页,更深的由 `pinyin_candidates` 读。没开:带全表。
+        let texts: Vec<String> = if self.config.candidate_depth_pages > 0 {
+            ctx.candidates.iter().take(page_size as usize).cloned().collect()
+        } else {
+            ctx.candidates
+        };
+        sess.preedit = ctx.preedit.clone();
+        sess.sent = texts.clone();
+        sess.page_size = page_size;
         PinyinResult {
             code: PinyinCode::Composing as i32,
             commit_text: String::new(),
@@ -398,7 +465,7 @@ impl Engine {
             cursor: ctx.cursor,
             candidates: Some(CandidateList {
                 snapshot,
-                texts: ctx.candidates,
+                texts,
                 page_size,
                 // 留空 = 每个候选都消耗整段预编辑(协议约定)。部分选词时万象自己把剩余拼音重放,
                 // 不需要 Gateway 帮它对齐。
@@ -507,6 +574,9 @@ mod tests {
             snapshot: 0,
             candidates: 0,
             composing: false,
+            preedit: String::new(),
+            sent: Vec::new(),
+            page_size: DEFAULT_PAGE_SIZE,
         };
         let result = engine.composing_result(&mut sess, ctx("ni hao ma", 0), 5);
         assert_eq!(result.preedit, "ni'hao'ma");

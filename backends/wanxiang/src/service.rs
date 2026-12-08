@@ -155,9 +155,23 @@ impl EngineService for Service {
 
     async fn pinyin_candidates(
         &self,
-        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+        request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
     ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
-        Err(Status::unimplemented("后端未声明读深能力"))
+        if !self.engine.supports_candidate_depth() {
+            return Err(Status::unimplemented("后端未声明读深能力"));
+        }
+        let req = request.into_inner();
+        let engine = self.engine.clone();
+        let result =
+            blocking(move || engine.pinyin_candidates(&req.session_id, req.snapshot, req.pages))
+                .await?;
+        let outcome = match result {
+            Ok(list) => pinshuo_proto::engine::pinyin_candidates_response::Outcome::Candidates(list),
+            Err(e) => pinshuo_proto::engine::pinyin_candidates_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(pinshuo_proto::engine::PinyinCandidatesResponse {
+            outcome: Some(outcome),
+        }))
     }
 
     async fn set_vocabulary(

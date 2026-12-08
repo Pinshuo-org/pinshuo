@@ -11,9 +11,9 @@ use pinshuo_backend_wanxiang::mock::MockIme;
 use pinshuo_backend_wanxiang::{start, ListenAddr, WanxiangServer};
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{
-    pinyin_key_response, pinyin_reset_response, pinyin_select_response, Capability, EngineError,
+    pinyin_candidates_response, pinyin_key_response, pinyin_reset_response, pinyin_select_response, Capability, EngineError,
     ErrorCode, GetCapabilitiesRequest, GetHealthRequest, HealthReason, HealthState, KeyEvent,
-    Modifiers, PinyinCode, PinyinKeyRequest, PinyinResetRequest, PinyinResult,
+    Modifiers, PinyinCandidatesRequest, PinyinCode, PinyinKeyRequest, PinyinResetRequest, PinyinResult,
     PinyinSelectRequest, SelectKey, SetVocabularyRequest, SpeechPressRequest,
 };
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
@@ -42,9 +42,23 @@ async fn ready() -> Harness {
     h
 }
 
+/// 启动一个已就绪、声明了读深(最多 `depth_pages` 页)的后端。
+async fn ready_with_depth(depth_pages: u32) -> Harness {
+    let h = booting_with_depth(depth_pages).await;
+    h.engine.attach(h.ime.clone());
+    h
+}
+
 /// 启动一个还在启动中的后端(输入法没挂上)。
 async fn booting() -> Harness {
-    let engine = Arc::new(Engine::new(EngineConfig::default()));
+    booting_with_depth(0).await
+}
+
+async fn booting_with_depth(depth_pages: u32) -> Harness {
+    let engine = Arc::new(Engine::new(EngineConfig {
+        candidate_depth_pages: depth_pages,
+        ..EngineConfig::default()
+    }));
     let ime = Arc::new(MockIme::new());
     let listen = ListenAddr::Tcp("127.0.0.1:0".parse().expect("回环地址"));
     let server = start(listen, engine.clone()).await.expect("启动万象后端");
@@ -575,4 +589,81 @@ async fn speech_and_vocabulary_are_unimplemented() {
         .await
         .unwrap_err();
     assert_eq!(vocab.code(), Code::Unimplemented);
+}
+
+// ---------------------------------------------------------------------------
+// 读深(决策 0018)
+// ---------------------------------------------------------------------------
+
+async fn read_deeper(client: &mut Client, session: &str, snapshot: u64, pages: u32) -> Result<pinshuo_proto::engine::CandidateList, EngineError> {
+    let response = client
+        .pinyin_candidates(PinyinCandidatesRequest { session_id: session.to_string(), snapshot, pages })
+        .await
+        .unwrap()
+        .into_inner();
+    match response.outcome.unwrap() {
+        pinyin_candidates_response::Outcome::Candidates(list) => Ok(list),
+        pinyin_candidates_response::Outcome::Error(e) => Err(e),
+    }
+}
+
+#[tokio::test]
+async fn depth_is_not_declared_by_default_and_the_rpc_is_unimplemented() {
+    let mut h = ready().await;
+    let caps = h.client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(!caps.supports_candidate_depth);
+    let status = h.client.pinyin_candidates(PinyinCandidatesRequest { session_id: "s1".into(), snapshot: 1, pages: 2 }).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unimplemented);
+}
+
+#[tokio::test]
+async fn with_depth_keys_carry_only_the_first_page_and_depth_reads_the_rest() {
+    let mut h = ready_with_depth(5).await;
+    let caps = h.client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(caps.supports_candidate_depth);
+
+    let result = type_text(&mut h.client, "s1", "nihao").await;
+    assert_eq!(texts(&result), vec!["你好", "拟好", "你", "尼", "泥"], "按键只带第一页");
+    let list = result.candidates.unwrap();
+
+    let deep = read_deeper(&mut h.client, "s1", list.snapshot, 2).await.unwrap();
+    assert_eq!(deep.snapshot, list.snapshot, "读深不换快照");
+    assert_eq!(deep.texts, ["你好", "拟好", "你", "尼", "泥", "呢", "拟", "逆", "倪"]);
+    assert_eq!(deep.page_size, 5);
+
+    // 只读 1 页:不比按键返回的更少。
+    let one = read_deeper(&mut h.client, "s1", list.snapshot, 1).await.unwrap();
+    assert_eq!(one.texts.len(), 9, "已经读到的不会缩回去");
+}
+
+#[tokio::test]
+async fn depth_pages_are_capped_by_the_declared_limit() {
+    let mut h = ready_with_depth(1).await;
+    let result = type_text(&mut h.client, "s1", "nihao").await;
+    let list = result.candidates.unwrap();
+    let deep = read_deeper(&mut h.client, "s1", list.snapshot, 9).await.unwrap();
+    assert_eq!(deep.texts.len(), 5, "上限 1 页");
+}
+
+#[tokio::test]
+async fn candidates_beyond_the_first_page_can_be_selected_by_their_table_index() {
+    let mut h = ready_with_depth(5).await;
+    let result = type_text(&mut h.client, "s1", "nihao").await;
+    let list = result.candidates.unwrap();
+    read_deeper(&mut h.client, "s1", list.snapshot, 2).await.unwrap();
+    let picked = select(&mut h.client, "s1", list.snapshot, 5, SelectKey::Digit).await.unwrap();
+    assert_eq!(code_of(&picked), PinyinCode::Committed);
+    assert_eq!(picked.commit_text, "呢");
+}
+
+#[tokio::test]
+async fn depth_with_a_stale_snapshot_is_rejected_and_changes_nothing() {
+    let mut h = ready_with_depth(5).await;
+    let first = press(&mut h.client, "s1", letter('n')).await.unwrap();
+    let old = first.candidates.unwrap().snapshot;
+    let second = press(&mut h.client, "s1", letter('i')).await.unwrap();
+    let err = read_deeper(&mut h.client, "s1", old, 2).await.unwrap_err();
+    assert_eq!(error_code(&err), ErrorCode::StaleSnapshot);
+    let err = read_deeper(&mut h.client, "other", second.candidates.unwrap().snapshot, 2).await.unwrap_err();
+    assert_eq!(error_code(&err), ErrorCode::StaleSnapshot);
 }
