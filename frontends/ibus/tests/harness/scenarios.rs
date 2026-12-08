@@ -1,4 +1,4 @@
-//! 场景。与旧 C++ harness(`ibus-harness.cpp`)一一对应,断言的内容和字符串不变。
+//! 场景。由旧 C++ harness(`ibus-harness.cpp`,已随 C++ 引擎删除)一一移植,断言的内容和字符串不变;另加 `pinyin-during-voice-stream`。
 
 use std::sync::atomic::Ordering;
 

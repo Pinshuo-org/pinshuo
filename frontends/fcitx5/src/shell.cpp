@@ -67,6 +67,7 @@ const PinshuoHost Shell::hostOps = {
     posterPost,
     [](void *p) { delete static_cast<Poster *>(p); },
     [](int level, const char *msg) { if (level == 0) FCITX_INFO() << msg; else if (level == 1) FCITX_WARN() << msg; else FCITX_ERROR() << msg; },
+    [](const char *name) { return uint32_t(fcitx::Key::keySymFromString(name)); }, // 语音热键的名字(配置里的 X11 键名)转键值
 };
 
 } // namespace pinshuo

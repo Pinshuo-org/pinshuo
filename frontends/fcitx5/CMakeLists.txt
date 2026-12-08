@@ -108,7 +108,7 @@ pinshuo_packaging(FRONTEND fcitx5 FRAMEWORK fcitx5 CORE_LIBSUBDIR fcitx5
 
 if(PINSHUO_BUILD_TESTS)
     # Shell integration harnesses: in-process fcitx5 + a fake input field + the fake Gateway process (Rust executable).
-    set(PINSHUO_HARNESSES load-harness pinyin-harness)
+    set(PINSHUO_HARNESSES load-harness pinyin-harness voice-shell-harness)
     # shell-harness compiles the shell's own source (src/shell.cpp) into the test executable and drives its callbacks directly.
     if(PINSHUO_TEST_HOOKS)
         list(APPEND PINSHUO_HARNESSES shell-harness)

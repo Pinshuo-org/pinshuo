@@ -38,6 +38,7 @@
 #   PINSHUO_RUN_DIR         Gateway 套接字目录,默认 $XDG_RUNTIME_DIR/pinshuo
 #   PINSHUO_GATEWAY_ADDR    Gateway 地址,默认 unix:$PINSHUO_RUN_DIR/gateway.sock
 #   PINSHUO_FCITX5_IMAGE    构建镜像,默认 pinshuo-fcitx5-test
+#   PINSHUO_FCITX5_CARGO_VOLUME  cargo 下载缓存的命名卷,默认 pinshuo-fcitx5-cargo(构建 Rust 核心要联网下载 crate,缓存后可离线)
 #   PINSHUO_UI_DIR          辅助进程目录,默认 $XDG_DATA_HOME/pinshuo/ui(二进制 pinshuo-ui 放这里)
 #   PINSHUO_UI_IMAGE        辅助进程构建镜像,默认 pinshuo-ui-probe
 #   PINSHUO_UI_TARGET_VOLUME  cargo 目标目录的命名卷,默认 pinshuo-ui-target-rpm(与 frontends/ui/tests/run-in-container.sh package 共用 release 缓存)
@@ -70,7 +71,9 @@ UI_IMAGE=${PINSHUO_UI_IMAGE:-pinshuo-ui-probe}
 UI_TARGET_VOLUME=${PINSHUO_UI_TARGET_VOLUME:-pinshuo-ui-target-rpm}
 UI_KEEP_BACKUPS=3
 
-LIBS=(libpinshuo_core.so libpinshuo.so libpinshuo-voice.so)
+# libpinshuo_fcitx5_core.so 是 Rust 核心(决策 0020),两个插件共用;旧的 libpinshuo_core.so(C++ 核心)不再使用,留在目录里无害。
+LIBS=(libpinshuo_fcitx5_core.so libpinshuo.so libpinshuo-voice.so)
+CARGO_VOLUME=${PINSHUO_FCITX5_CARGO_VOLUME:-pinshuo-fcitx5-cargo}
 KEEP_BACKUPS=5
 
 say() { printf '%s\n' "$*"; }
@@ -241,10 +244,10 @@ build_libs() { # build_libs <输出目录>:容器里构建,DESTDIR 安装到 <�
     step "构建镜像 $IMAGE(有缓存时很快)"
     timeout 900 podman build -q -t "$IMAGE" -f "$FRONTEND/Containerfile" "$FRONTEND" </dev/null >/dev/null
     step "在容器里构建插件(Release)"
-    timeout 900 podman run --rm --network=none --security-opt label=disable \
-        -v "$ROOT:/src:ro" -v "$out:/out" -w /src "$IMAGE" bash -c '
+    timeout 1800 podman run --rm --security-opt label=disable \
+        -v "$ROOT:/src:ro" -v "$out:/out" -v "$CARGO_VOLUME:/cargo" -e CARGO_HOME=/cargo -w /src "$IMAGE" bash -c '
 set -euo pipefail
-cmake -S /src/frontends/fcitx5 -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr >/dev/null
+cmake -S /src/frontends/fcitx5 -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DPINSHUO_BUILD_TESTS=OFF >/dev/null
 cmake --build /work/pkg --parallel >/dev/null
 DESTDIR=/out/stage cmake --install /work/pkg >/dev/null
 ' </dev/null
@@ -275,7 +278,7 @@ libs_resolve() { # 依赖都能解析返回 0;缺的库放进 MISSING 数组
     [ ${#MISSING[@]} -eq 0 ]
 }
 
-fix_missing_libs() { # 缺的 gRPC / protobuf 库从系统里补(装了 grpc、protobuf3 包的话)
+fix_missing_libs() { # 缺的库从系统里补(Rust 核心不再依赖 gRPC、protobuf;这一步现在通常什么也不做)
     local m
     libs_resolve && return 0
     for m in $(printf '%s\n' "${MISSING[@]}" | sort -u); do
@@ -355,7 +358,7 @@ cmd_install() {
     if ! fix_missing_libs; then
         warn "依赖库缺失:$(printf '%s ' "${MISSING[@]}"),回滚"
         restore_from "$bak"
-        die "安装失败,已回滚。可能要先 sudo dnf install grpc grpc-cpp protobuf3"
+        die "安装失败,已回滚。上面列出了缺的库(Rust 核心已把 gRPC 静态链进去,通常只会缺 libstdc++、libfcitx5 这类系统库)"
     fi
     write_confs "$stage"
     prune_backups

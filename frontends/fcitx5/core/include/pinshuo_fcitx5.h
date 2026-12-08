@@ -63,6 +63,8 @@ typedef struct PinshuoHost {
     void (*poster_free)(void *poster);
     /* level:0 信息,1 警告,2 错误。内容只有方法名、状态码、错误码,没有拼音、候选和识别文字。 */
     void (*log)(int level, const char *msg);
+    /* X11 键名("Alt_R"、"Pause")转键值;不认识返回 0。语音热键的名字来自配置,键值表是 fcitx5 自己的,核心不抄一份。 */
+    uint32_t (*keysym_from_name)(const char *name);
 } PinshuoHost;
 
 /* ---- 核心 ---------------------------------------------------------------------------------------------------- */
@@ -113,7 +115,8 @@ void pinshuo_pinyin_open_settings(PinshuoPinyin *pinyin);
 
 /* ---- 语音 ---------------------------------------------------------------------------------------------------- */
 
-/* 语音在输入法之前拦截热键,所以按键给的是"归一化键"和"原始键"两个符号。 */
+/* 语音在输入法之前拦截热键,所以按键给的是"归一化键"和"原始键"两个符号。热键是哪个键、哪些修饰键让它失效、
+ * 选择卡打开时键盘归谁、Esc 取消,都由核心判断。 */
 PinshuoVoice *pinshuo_voice_new(PinshuoPlugin *plugin, uintptr_t ic_key, void *ic_user);
 void pinshuo_voice_free(PinshuoVoice *voice);
 /* 返回 1:键归语音(壳 filterAndAccept);0:不管。 */
@@ -124,7 +127,7 @@ void pinshuo_voice_focus_out(PinshuoVoice *voice);
 void pinshuo_voice_reset(PinshuoVoice *voice);
 /* 状态区的"语音设置…"。 */
 void pinshuo_voice_open_settings(PinshuoVoice *voice);
-/* 语音是否已接上(0:核心里的语音状态机还没有移植,pinshuo_voice_key 一律返回 0)。 */
+/* 语音是否已接上(1:核心里的语音状态机已接到这些入口)。 */
 int pinshuo_voice_wired(void);
 
 /* ---- 任务 ---------------------------------------------------------------------------------------------------- */

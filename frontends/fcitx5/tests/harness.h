@@ -171,6 +171,12 @@ struct Ctx {
         ic->keyEvent(event);
         return event.filtered();
     }
+    // 任意的键(键符号加修饰键),语音热键用。
+    bool keyRaw(fcitx::Key k, bool release = false) {
+        fcitx::KeyEvent event(ic.get(), k, release);
+        ic->keyEvent(event);
+        return event.filtered();
+    }
     std::string pre() { return ic->inputPanel().clientPreedit().toString(); }
     std::vector<std::string> cands() {
         std::vector<std::string> out;

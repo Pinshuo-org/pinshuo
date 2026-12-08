@@ -53,12 +53,14 @@ pub struct PinshuoHost {
     pub render: unsafe extern "C" fn(ic: *mut c_void, view: *const PinshuoView),
     pub commit: unsafe extern "C" fn(ic: *mut c_void, text: *const c_char),
     pub caret_rect: unsafe extern "C" fn(ic: *mut c_void, out: *mut PinshuoRect) -> c_int,
-    pub start_timer: unsafe extern "C" fn(ic: *mut c_void, delay_us: u64, task: *mut PinshuoTask) -> *mut c_void,
+    pub start_timer:
+        unsafe extern "C" fn(ic: *mut c_void, delay_us: u64, task: *mut PinshuoTask) -> *mut c_void,
     pub cancel_timer: unsafe extern "C" fn(timer: *mut c_void),
     pub poster_new: unsafe extern "C" fn(ic: *mut c_void) -> *mut c_void,
     pub poster_post: unsafe extern "C" fn(poster: *mut c_void, task: *mut PinshuoTask),
     pub poster_free: unsafe extern "C" fn(poster: *mut c_void),
     pub log: unsafe extern "C" fn(level: c_int, msg: *const c_char),
+    pub keysym_from_name: unsafe extern "C" fn(name: *const c_char) -> u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,7 +109,11 @@ impl Gate {
             if now >= deadline {
                 return false;
             }
-            state = self.changed.wait_timeout(state, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            state = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         true
     }
@@ -138,7 +144,10 @@ pub struct PluginShared {
 
 impl PluginShared {
     pub fn new(ops: PinshuoHost) -> Arc<Self> {
-        Arc::new(Self { ops, gate: Gate::default() })
+        Arc::new(Self {
+            ops,
+            gate: Gate::default(),
+        })
     }
 
     /// 写壳的日志。插件已关闭时退到 stderr。
@@ -150,6 +159,18 @@ impl PluginShared {
         } else {
             crate::stderr_line(&format!("pinshuo: {message}"));
         }
+    }
+}
+
+impl PluginShared {
+    /// 键名转键值,经壳(fcitx5 的键名表)。插件已关闭或不认识返回 0。
+    pub fn keysym_from_name(&self, name: &str) -> u32 {
+        let text = c_string(name);
+        let Some(_guard) = self.gate.enter() else {
+            return 0;
+        };
+        // SAFETY: 字符串在调用期间有效。
+        unsafe { (self.ops.keysym_from_name)(text.as_ptr()) }
     }
 }
 
@@ -175,7 +196,9 @@ unsafe impl Sync for PosterHandle {}
 impl PosterHandle {
     fn post(&self, f: Box<dyn FnOnce() + Send>) {
         // 插件关闭后丢弃任务;关闭时 close() 会等这里的调用返回。
-        let Some(_guard) = self.plugin.gate.enter() else { return };
+        let Some(_guard) = self.plugin.gate.enter() else {
+            return;
+        };
         let task = PinshuoTask::new(f);
         // SAFETY: raw 来自 poster_new;task 的所有权交给壳。
         unsafe { (self.plugin.ops.poster_post)(self.raw, task) };
@@ -207,7 +230,11 @@ pub struct ShellHost {
 
 impl ShellHost {
     pub fn new(plugin: Arc<PluginShared>, ic: *mut c_void) -> Rc<Self> {
-        Rc::new(Self { plugin, ic, poster: OnceCell::new() })
+        Rc::new(Self {
+            plugin,
+            ic,
+            poster: OnceCell::new(),
+        })
     }
 
     /// 语音的预编辑(没有候选):`text` 为空表示清空。
@@ -226,14 +253,18 @@ impl ShellHost {
     }
 
     fn call_render(&self, view: &PinshuoView) {
-        let Some(_guard) = self.plugin.gate.enter() else { return };
+        let Some(_guard) = self.plugin.gate.enter() else {
+            return;
+        };
         // SAFETY: view 指向的字符串在调用期间有效。
         unsafe { (self.plugin.ops.render)(self.ic, view) };
     }
 
     pub fn commit_text(&self, text: &str) {
         let text = c_string(text);
-        let Some(_guard) = self.plugin.gate.enter() else { return };
+        let Some(_guard) = self.plugin.gate.enter() else {
+            return;
+        };
         // SAFETY: 字符串在调用期间有效。
         unsafe { (self.plugin.ops.commit)(self.ic, text.as_ptr()) };
     }
@@ -241,7 +272,9 @@ impl ShellHost {
 
 impl UiHost for ShellHost {
     fn start_timer(&self, delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
-        let Some(_guard) = self.plugin.gate.enter() else { return TimerHandle::inert() };
+        let Some(_guard) = self.plugin.gate.enter() else {
+            return TimerHandle::inert();
+        };
         let task = PinshuoTask::new(f);
         // 至少 1 微秒:0 会让壳把精度参数之外的东西也当成"立刻"。
         let micros = u64::try_from(delay.as_micros()).unwrap_or(u64::MAX).max(1);
@@ -267,7 +300,10 @@ impl UiHost for ShellHost {
                     Some(_guard) => unsafe { (self.plugin.ops.poster_new)(self.ic) },
                     None => std::ptr::null_mut(),
                 };
-                let handle = Arc::new(PosterHandle { plugin: self.plugin.clone(), raw });
+                let handle = Arc::new(PosterHandle {
+                    plugin: self.plugin.clone(),
+                    raw,
+                });
                 Arc::new(move |f: Box<dyn FnOnce() + Send>| {
                     if !handle.raw.is_null() {
                         handle.post(f);
@@ -297,8 +333,13 @@ impl PinyinHost for ShellHost {
         let texts: Vec<CString> = view.page.texts.iter().map(|t| c_string(t)).collect();
         let pointers: Vec<*const c_char> = texts.iter().map(|t| t.as_ptr()).collect();
         let count = pointers.len();
-        let cursor = if (view.cursor as usize) <= view.preedit.len() { view.cursor as c_int } else { -1 };
-        let highlight = (view.page.highlight_in_page as usize).min(count.saturating_sub(1)) as c_int;
+        let cursor = if (view.cursor as usize) <= view.preedit.len() {
+            view.cursor as c_int
+        } else {
+            -1
+        };
+        let highlight =
+            (view.page.highlight_in_page as usize).min(count.saturating_sub(1)) as c_int;
         let c_view = PinshuoView {
             show: 1,
             preedit: preedit.as_ptr(),
@@ -320,7 +361,12 @@ impl PinyinHost for ShellHost {
         let mut rect = PinshuoRect::default();
         // SAFETY: rect 在调用期间有效。
         let ok = unsafe { (self.plugin.ops.caret_rect)(self.ic, &mut rect) };
-        (ok != 0).then_some(CaretRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+        (ok != 0).then_some(CaretRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        })
     }
 }
 
@@ -356,7 +402,10 @@ mod tests {
         entered_rx.recv().unwrap();
         assert!(gate.close());
         // close 返回时,进行中的调用必须已经完成。
-        assert!(finished.load(Ordering::SeqCst), "close() returned while a call was still running");
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "close() returned while a call was still running"
+        );
         worker.join().unwrap();
     }
 }

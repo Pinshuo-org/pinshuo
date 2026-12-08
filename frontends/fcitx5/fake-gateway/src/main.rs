@@ -65,7 +65,10 @@ struct Svc(Arc<Fake>);
 type R<T> = Result<Response<T>, Status>;
 
 fn error(code: pb::ClientErrorCode) -> pb::ClientError {
-    pb::ClientError { code: code as i32, message: String::new() }
+    pb::ClientError {
+        code: code as i32,
+        message: String::new(),
+    }
 }
 
 impl Fake {
@@ -85,7 +88,10 @@ impl Fake {
             page_size: PAGE_SIZE as u32,
             total: CANDIDATES.len() as u32,
             highlight_in_page: (highlight % PAGE_SIZE) as u32,
-            texts: CANDIDATES[start..end].iter().map(|t| t.to_string()).collect(),
+            texts: CANDIDATES[start..end]
+                .iter()
+                .map(|t| t.to_string())
+                .collect(),
             ..Default::default()
         }
     }
@@ -96,7 +102,8 @@ impl Fake {
             commit_text: commit.to_string(),
             preedit: session.buffer.clone(),
             cursor: session.buffer.len() as u32,
-            page: (!session.buffer.is_empty()).then(|| Self::page(session.highlight, session.snapshot)),
+            page: (!session.buffer.is_empty())
+                .then(|| Self::page(session.highlight, session.snapshot)),
             composition_lost: false,
         }
     }
@@ -104,20 +111,28 @@ impl Fake {
     fn push_session_event(&self, id: &str, event: pb::session_event::Event) {
         if let Some(s) = lock(&self.sessions).get_mut(id) {
             s.session_seq += 1;
-            let _ = s.session_events.0.send(pb::SessionEvent { seq: s.session_seq, event: Some(event) });
+            let _ = s.session_events.0.send(pb::SessionEvent {
+                seq: s.session_seq,
+                event: Some(event),
+            });
         }
     }
 }
 
 macro_rules! unknown_session {
     ($outcome:path, $response:ident) => {
-        return Ok(Response::new(pb::$response { outcome: Some($outcome(error(pb::ClientErrorCode::UnknownSession))) }))
+        return Ok(Response::new(pb::$response {
+            outcome: Some($outcome(error(pb::ClientErrorCode::UnknownSession))),
+        }))
     };
 }
 
 #[tonic::async_trait]
 impl ClientService for Svc {
-    async fn open_session(&self, request: Request<pb::OpenSessionRequest>) -> R<pb::OpenSessionResponse> {
+    async fn open_session(
+        &self,
+        request: Request<pb::OpenSessionRequest>,
+    ) -> R<pb::OpenSessionResponse> {
         let id = format!("s{}", self.0.next.fetch_add(1, Ordering::SeqCst));
         let (stx, srx) = mpsc::unbounded_channel();
         let (ptx, prx) = mpsc::unbounded_channel();
@@ -134,20 +149,36 @@ impl ClientService for Svc {
                 pinyin_seq: 0,
             },
         );
-        self.0.rec(format!("OpenSession {id} frontend={}", request.into_inner().frontend_id));
+        self.0.rec(format!(
+            "OpenSession {id} frontend={}",
+            request.into_inner().frontend_id
+        ));
         Ok(Response::new(pb::OpenSessionResponse {
-            outcome: Some(pb::open_session_response::Outcome::Result(pb::OpenSessionResult { session_id: id, protocol_version: 1 })),
+            outcome: Some(pb::open_session_response::Outcome::Result(
+                pb::OpenSessionResult {
+                    session_id: id,
+                    protocol_version: 1,
+                },
+            )),
         }))
     }
 
-    async fn close_session(&self, request: Request<pb::CloseSessionRequest>) -> R<pb::CloseSessionResponse> {
+    async fn close_session(
+        &self,
+        request: Request<pb::CloseSessionRequest>,
+    ) -> R<pb::CloseSessionResponse> {
         let id = request.into_inner().session_id;
         lock(&self.0.sessions).remove(&id);
         self.0.rec(format!("CloseSession {id}"));
-        Ok(Response::new(pb::CloseSessionResponse { outcome: Some(pb::close_session_response::Outcome::Result(())) }))
+        Ok(Response::new(pb::CloseSessionResponse {
+            outcome: Some(pb::close_session_response::Outcome::Result(())),
+        }))
     }
 
-    async fn get_capabilities(&self, _: Request<pb::GetCapabilitiesRequest>) -> R<pb::GetCapabilitiesResponse> {
+    async fn get_capabilities(
+        &self,
+        _: Request<pb::GetCapabilitiesRequest>,
+    ) -> R<pb::GetCapabilitiesResponse> {
         self.0.rec("GetCapabilities".to_string());
         let status = |capability: pb::Capability, state: pb::ServiceState| pb::CapabilityStatus {
             capability: capability as i32,
@@ -174,16 +205,21 @@ impl ClientService for Svc {
         use pb::PinyinOutcome as P;
         let req = request.into_inner();
         let vk = req.key.map(|k| k.virtual_key).unwrap_or(0);
-        self.0.rec(format!("PinyinKey {} vk={vk:#x}", req.session_id));
+        self.0
+            .rec(format!("PinyinKey {} vk={vk:#x}", req.session_id));
         if vk == 'Q' as u32 {
             // 慢响应:比前端的 700 ms 截止时间晚。
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
         let (result, lost) = {
             let mut sessions = lock(&self.0.sessions);
-            let Some(s) = sessions.get_mut(&req.session_id) else { unknown_session!(O::Error, PinyinKeyResponse) };
+            let Some(s) = sessions.get_mut(&req.session_id) else {
+                unknown_session!(O::Error, PinyinKeyResponse)
+            };
             if s.speech {
-                return Ok(Response::new(pb::PinyinKeyResponse { outcome: Some(O::Error(error(pb::ClientErrorCode::SpeechInProgress))) }));
+                return Ok(Response::new(pb::PinyinKeyResponse {
+                    outcome: Some(O::Error(error(pb::ClientErrorCode::SpeechInProgress))),
+                }));
             }
             let composing = !s.buffer.is_empty();
             let result = match vk {
@@ -223,7 +259,11 @@ impl ClientService for Svc {
                     s.buffer.pop();
                     s.highlight = 0;
                     s.snapshot += 1;
-                    Some(if s.buffer.is_empty() { (P::Cancelled, String::new()) } else { (P::Composing, String::new()) })
+                    Some(if s.buffer.is_empty() {
+                        (P::Cancelled, String::new())
+                    } else {
+                        (P::Composing, String::new())
+                    })
                 }
                 VK_ESCAPE if composing => {
                     s.buffer.clear();
@@ -251,111 +291,204 @@ impl ClientService for Svc {
                     s.pinyin_seq += 1;
                     let _ = s.pinyin_events.0.send(pb::PinyinEvent {
                         seq: s.pinyin_seq,
-                        event: Some(pb::pinyin_event::Event::CompositionLost(error(pb::ClientErrorCode::Unspecified))),
+                        event: Some(pb::pinyin_event::Event::CompositionLost(error(
+                            pb::ClientErrorCode::Unspecified,
+                        ))),
                     });
                     drop(sessions);
                     me.rec(format!("EventPush {id} composition_lost"));
                 }
             });
         }
-        Ok(Response::new(pb::PinyinKeyResponse { outcome: Some(O::Result(result)) }))
+        Ok(Response::new(pb::PinyinKeyResponse {
+            outcome: Some(O::Result(result)),
+        }))
     }
 
     async fn pinyin_page(&self, _: Request<pb::PinyinPageRequest>) -> R<pb::PinyinPageResponse> {
         Err(Status::unimplemented("PinyinPage"))
     }
 
-    async fn pinyin_select(&self, request: Request<pb::PinyinSelectRequest>) -> R<pb::PinyinSelectResponse> {
+    async fn pinyin_select(
+        &self,
+        request: Request<pb::PinyinSelectRequest>,
+    ) -> R<pb::PinyinSelectResponse> {
         use pb::pinyin_select_response::Outcome as O;
         let req = request.into_inner();
-        self.0.rec(format!("PinyinSelect {} idx={} snap={}", req.session_id, req.index_in_page, req.snapshot));
+        self.0.rec(format!(
+            "PinyinSelect {} idx={} snap={}",
+            req.session_id, req.index_in_page, req.snapshot
+        ));
         let mut sessions = lock(&self.0.sessions);
-        let Some(s) = sessions.get_mut(&req.session_id) else { unknown_session!(O::Error, PinyinSelectResponse) };
+        let Some(s) = sessions.get_mut(&req.session_id) else {
+            unknown_session!(O::Error, PinyinSelectResponse)
+        };
         let start = s.highlight / PAGE_SIZE * PAGE_SIZE;
-        let text = CANDIDATES.get(start + req.index_in_page as usize).copied().unwrap_or("");
+        let text = CANDIDATES
+            .get(start + req.index_in_page as usize)
+            .copied()
+            .unwrap_or("");
         s.buffer.clear();
         s.highlight = 0;
-        Ok(Response::new(pb::PinyinSelectResponse { outcome: Some(O::Result(Fake::result(pb::PinyinOutcome::Committed, text, s))) }))
+        Ok(Response::new(pb::PinyinSelectResponse {
+            outcome: Some(O::Result(Fake::result(
+                pb::PinyinOutcome::Committed,
+                text,
+                s,
+            ))),
+        }))
     }
 
-    async fn pinyin_reset(&self, request: Request<pb::PinyinResetRequest>) -> R<pb::PinyinResetResponse> {
+    async fn pinyin_reset(
+        &self,
+        request: Request<pb::PinyinResetRequest>,
+    ) -> R<pb::PinyinResetResponse> {
         let id = request.into_inner().session_id;
         self.0.rec(format!("PinyinReset {id}"));
         if let Some(s) = lock(&self.0.sessions).get_mut(&id) {
             s.buffer.clear();
             s.highlight = 0;
         }
-        Ok(Response::new(pb::PinyinResetResponse { outcome: Some(pb::pinyin_reset_response::Outcome::Result(())) }))
+        Ok(Response::new(pb::PinyinResetResponse {
+            outcome: Some(pb::pinyin_reset_response::Outcome::Result(())),
+        }))
     }
 
-    async fn speech_press(&self, request: Request<pb::SpeechPressRequest>) -> R<pb::SpeechPressResponse> {
+    async fn speech_press(
+        &self,
+        request: Request<pb::SpeechPressRequest>,
+    ) -> R<pb::SpeechPressResponse> {
         use pb::speech_press_response::Outcome as O;
         let id = request.into_inner().session_id;
         self.0.rec(format!("SpeechPress {id}"));
         {
             let mut sessions = lock(&self.0.sessions);
-            let Some(s) = sessions.get_mut(&id) else { unknown_session!(O::Error, SpeechPressResponse) };
+            let Some(s) = sessions.get_mut(&id) else {
+                unknown_session!(O::Error, SpeechPressResponse)
+            };
             if !s.buffer.is_empty() {
-                return Ok(Response::new(pb::SpeechPressResponse { outcome: Some(O::Error(error(pb::ClientErrorCode::PinyinComposing))) }));
+                return Ok(Response::new(pb::SpeechPressResponse {
+                    outcome: Some(O::Error(error(pb::ClientErrorCode::PinyinComposing))),
+                }));
             }
             s.speech = true;
         }
-        self.0.push_session_event(&id, pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Listening as i32));
+        self.0.push_session_event(
+            &id,
+            pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Listening as i32),
+        );
         let me = self.0.clone();
         let draft_id = id.clone();
         tokio::spawn(async move {
             // 草稿在按下之后 200 ms 到:晚于前端 150 ms 的"点按不闪"定时器。
             tokio::time::sleep(Duration::from_millis(200)).await;
-            me.push_session_event(&draft_id, pb::session_event::Event::Draft(pb::SpeechDraft { text: "你".into() }));
+            me.push_session_event(
+                &draft_id,
+                pb::session_event::Event::Draft(pb::SpeechDraft { text: "你".into() }),
+            );
         });
-        Ok(Response::new(pb::SpeechPressResponse { outcome: Some(O::Result(())) }))
+        Ok(Response::new(pb::SpeechPressResponse {
+            outcome: Some(O::Result(())),
+        }))
     }
 
-    async fn speech_release(&self, request: Request<pb::SpeechReleaseRequest>) -> R<pb::SpeechReleaseResponse> {
+    async fn speech_release(
+        &self,
+        request: Request<pb::SpeechReleaseRequest>,
+    ) -> R<pb::SpeechReleaseResponse> {
         use pb::speech_release_response::Outcome as O;
         let id = request.into_inner().session_id;
         self.0.rec(format!("SpeechRelease {id}"));
         if let Some(s) = lock(&self.0.sessions).get_mut(&id) {
             s.speech = false;
         }
-        self.0.push_session_event(&id, pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Recognizing as i32));
-        self.0.push_session_event(&id, pb::session_event::Event::FinalResult(pb::SpeechFinal { text: "你好".into(), ..Default::default() }));
-        Ok(Response::new(pb::SpeechReleaseResponse { outcome: Some(O::Result(())) }))
+        self.0.push_session_event(
+            &id,
+            pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Recognizing as i32),
+        );
+        self.0.push_session_event(
+            &id,
+            pb::session_event::Event::FinalResult(pb::SpeechFinal {
+                text: "你好".into(),
+            }),
+        );
+        // 语音段到此结束(真的 Gateway 在最终结果之后推 ENDED):之后拼音才能继续用这个会话。
+        self.0.push_session_event(
+            &id,
+            pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Ended as i32),
+        );
+        Ok(Response::new(pb::SpeechReleaseResponse {
+            outcome: Some(O::Result(())),
+        }))
     }
 
-    async fn speech_cancel(&self, request: Request<pb::SpeechCancelRequest>) -> R<pb::SpeechCancelResponse> {
+    async fn speech_cancel(
+        &self,
+        request: Request<pb::SpeechCancelRequest>,
+    ) -> R<pb::SpeechCancelResponse> {
         let id = request.into_inner().session_id;
         self.0.rec(format!("SpeechCancel {id}"));
         if let Some(s) = lock(&self.0.sessions).get_mut(&id) {
             s.speech = false;
         }
-        Ok(Response::new(pb::SpeechCancelResponse { outcome: Some(pb::speech_cancel_response::Outcome::Result(())) }))
+        Ok(Response::new(pb::SpeechCancelResponse {
+            outcome: Some(pb::speech_cancel_response::Outcome::Result(())),
+        }))
     }
 
-    async fn speech_choose(&self, _: Request<pb::SpeechChooseRequest>) -> R<pb::SpeechChooseResponse> {
+    async fn speech_choose(
+        &self,
+        _: Request<pb::SpeechChooseRequest>,
+    ) -> R<pb::SpeechChooseResponse> {
         Err(Status::unimplemented("SpeechChoose"))
     }
 
     type SessionEventsStream = ReceiverStream<Result<pb::SessionEvent, Status>>;
-    async fn session_events(&self, request: Request<pb::SessionEventsRequest>) -> R<Self::SessionEventsStream> {
+    async fn session_events(
+        &self,
+        request: Request<pb::SessionEventsRequest>,
+    ) -> R<Self::SessionEventsStream> {
         let id = request.into_inner().session_id;
         self.0.rec(format!("SessionEvents {id}"));
-        let receiver = lock(&self.0.sessions).get_mut(&id).and_then(|s| s.session_events.1.take());
-        let Some(receiver) = receiver else { return Err(Status::not_found("no such session")) };
+        let receiver = lock(&self.0.sessions)
+            .get_mut(&id)
+            .and_then(|s| s.session_events.1.take());
+        let Some(receiver) = receiver else {
+            return Err(Status::not_found("no such session"));
+        };
+        // 真的 Gateway 开流时先全量推送能力状态;前端把第一条事件当作"流已就绪"(500 ms 内没有就放弃)。
+        self.0.push_session_event(
+            &id,
+            pb::session_event::Event::Status(pb::CapabilityStatus {
+                capability: pb::Capability::Speech as i32,
+                state: pb::ServiceState::Available as i32,
+                usable: true,
+                ..Default::default()
+            }),
+        );
         Ok(forward(receiver))
     }
 
     type PinyinEventsStream = ReceiverStream<Result<pb::PinyinEvent, Status>>;
-    async fn pinyin_events(&self, request: Request<pb::PinyinEventsRequest>) -> R<Self::PinyinEventsStream> {
+    async fn pinyin_events(
+        &self,
+        request: Request<pb::PinyinEventsRequest>,
+    ) -> R<Self::PinyinEventsStream> {
         let id = request.into_inner().session_id;
         self.0.rec(format!("PinyinEvents {id}"));
-        let receiver = lock(&self.0.sessions).get_mut(&id).and_then(|s| s.pinyin_events.1.take());
-        let Some(receiver) = receiver else { return Err(Status::not_found("no such session")) };
+        let receiver = lock(&self.0.sessions)
+            .get_mut(&id)
+            .and_then(|s| s.pinyin_events.1.take());
+        let Some(receiver) = receiver else {
+            return Err(Status::not_found("no such session"));
+        };
         Ok(forward(receiver))
     }
 }
 
-fn forward<T: Send + 'static>(mut receiver: mpsc::UnboundedReceiver<T>) -> Response<ReceiverStream<Result<T, Status>>> {
+fn forward<T: Send + 'static>(
+    mut receiver: mpsc::UnboundedReceiver<T>,
+) -> Response<ReceiverStream<Result<T, Status>>> {
     let (tx, out) = mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -368,7 +501,9 @@ fn forward<T: Send + 'static>(mut receiver: mpsc::UnboundedReceiver<T>) -> Respo
 }
 
 fn usage() -> ! {
-    eprintln!("usage: pinshuo-fcitx5-fake-gateway --listen unix:/abs/path|127.0.0.1:port --log <file>");
+    eprintln!(
+        "usage: pinshuo-fcitx5-fake-gateway --listen unix:/abs/path|127.0.0.1:port --log <file>"
+    );
     std::process::exit(2)
 }
 
@@ -385,9 +520,15 @@ async fn main() {
         }
         i += 2;
     }
-    let (Some(listen), Some(log_path)) = (listen, log_path) else { usage() };
+    let (Some(listen), Some(log_path)) = (listen, log_path) else {
+        usage()
+    };
     let log = std::fs::File::create(&log_path).expect("cannot create the log file");
-    let fake = Arc::new(Fake { next: AtomicU64::new(1), sessions: Mutex::new(HashMap::new()), log: Mutex::new(log) });
+    let fake = Arc::new(Fake {
+        next: AtomicU64::new(1),
+        sessions: Mutex::new(HashMap::new()),
+        log: Mutex::new(log),
+    });
     let service = ClientServiceServer::new(Svc(fake));
     let server = tonic::transport::Server::builder().add_service(service);
     if let Some(path) = listen.strip_prefix("unix:") {
@@ -395,12 +536,20 @@ async fn main() {
         let listener = tokio::net::UnixListener::bind(path).expect("cannot bind the unix socket");
         println!("ready");
         let _ = std::io::stdout().flush();
-        server.serve_with_incoming(UnixListenerStream::new(listener)).await.expect("server failed");
+        server
+            .serve_with_incoming(UnixListenerStream::new(listener))
+            .await
+            .expect("server failed");
     } else if listen.starts_with("127.0.0.1:") {
-        let listener = tokio::net::TcpListener::bind(&listen).await.expect("cannot bind the tcp port");
+        let listener = tokio::net::TcpListener::bind(&listen)
+            .await
+            .expect("cannot bind the tcp port");
         println!("ready");
         let _ = std::io::stdout().flush();
-        server.serve_with_incoming(TcpListenerStream::new(listener)).await.expect("server failed");
+        server
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server failed");
     } else {
         usage();
     }

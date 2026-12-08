@@ -1,5 +1,5 @@
 # RPM 和 DEB 打包:按安装组件拆成三个包(决策 0004)。
-# 这是 frontends/common/cmake/PinshuoPackaging.cmake 的副本(fcitx5 不再依赖 frontends/common 这个 C++ 目录,决策 0020);
+# 原来是 frontends/common/cmake/PinshuoPackaging.cmake 的副本;现在 fcitx5 自己拥有这份(不再依赖 frontends/common 这个 C++ 目录,决策 0020);
 # 与原件的差别只有说明文字:核心库现在是 Rust cdylib(libpinshuo_fcitx5_core.so),不再链接 gRPC 和 protobuf。
 #   pinshuo-<frontend>-common   框架无关的核心库(fcitx5 是 libpinshuo_fcitx5_core.so)
 #   pinshuo-<frontend>-pinyin   拼音输入法

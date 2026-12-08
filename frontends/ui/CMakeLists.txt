@@ -42,8 +42,8 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE" "${CMAKE_CURRENT_SOURC
               "${CMAKE_CURRENT_SOURCE_DIR}/packaging/THIRD-PARTY-NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 # 图标和桌面条目:设置窗口在任务栏和标题栏里用。Qt 在 Wayland 上把 app id 设成程序名 pinshuo-ui,桌面按它找 pinshuo-ui.desktop。
-# 图标用和输入法前端同一份设计,但装成 pinshuo-ui.svg:前端的包拥有 pinshuo.svg,两个包不能拥有同一个路径(DEB 会拒绝)。
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../common/icons/pinshuo.svg"
+# 图标和输入法前端是同一份设计(各自一份拷贝),但装成 pinshuo-ui.svg:前端的包拥有 pinshuo.svg,两个包不能拥有同一个路径(DEB 会拒绝)。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/pinshuo.svg"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME "pinshuo-ui.svg")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pinshuo-ui.desktop" DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 

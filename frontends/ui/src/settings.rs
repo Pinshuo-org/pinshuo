@@ -56,7 +56,7 @@ fn read_text(base: Option<&Path>, name: &str) -> String {
 
 /// "按住说话"的键:环境变量。
 pub const VOICE_KEY_ENV: &str = "PINSHUO_VOICE_KEY";
-/// "按住说话"的键:配置文件,内容是 X11 键名。前端(`frontends/common/src/voice-key.cpp`)读同一个文件:启动时读一次,之后每次按键最多隔一秒再读,所以改了不用重启。
+/// "按住说话"的键:配置文件,内容是 X11 键名。前端(`frontends/core/src/voice_key.rs`)读同一个文件:启动时读一次,之后每次按键最多隔一秒再读,所以改了不用重启。
 pub const VOICE_KEY_FILE: &str = "voice-key";
 /// 前端没有设置时用的键。
 pub const DEFAULT_VOICE_KEY: &str = "Alt_R";
@@ -163,7 +163,7 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
 pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
-/// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/common/src/candidate-ui.cpp`)。
+/// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/core/src/candidate_ui.rs`)。
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 /// 候选卡片的主题(`system` 或 `theme::CARD_THEMES` 里的 id)和明暗(`auto`、`light`、`dark`)。辅助进程自己读(`theme.rs`),前端不管。
 pub const CARD_THEME_FILE: &str = "candidate-theme";

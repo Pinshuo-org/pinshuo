@@ -198,7 +198,7 @@ const ENGINE_GROUP_NOTE: &str = "没设置时用 Gateway 配置里列出的全�
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
-/// 候选窗样式:第一项是默认值。值与 `frontends/common/src/candidate-ui.h` 认的一致。
+/// 候选窗样式:第一项是默认值。值与 `frontends/core/src/candidate_ui.rs` 认的一致。
 const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
 /// 候选卡片配色的明暗:第一项是默认值。
 const CARD_SCHEME_CHOICES: [(&str, &str); 3] = [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")];
@@ -219,7 +219,7 @@ const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
 ];
 
 /// 快捷键页:(组名, [(键 id, 键帽文字, 名称, 说明)])。键帽文字里 `+` 连接组合键,` / ` 分隔可以互换的几个键。
-/// 内容取自 `frontends/common`、`fcitx5`、`ibus` 的实际按键处理(`voice-controller.cpp`、`pinyin-controller.cpp`)。
+/// 内容取自 `frontends/core` 的实际按键处理(`voice.rs`、`pinyin.rs`)。
 type ShortcutRow = (&'static str, &'static str, &'static str, &'static str);
 const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (

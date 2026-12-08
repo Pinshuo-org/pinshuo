@@ -1,0 +1,29 @@
+# DEB 打包检查的镜像:Debian 13 上构建 fcitx5 的 Rust 核心和 C++ 壳、出 DEB、装进系统跑真实的 fcitx5 加载场景。
+# 要在 Debian 系环境里才能用 dpkg-shlibdeps 算出共享库依赖,所以 DEB 单独用这个镜像,与 Fedora 的 RPM 镜像(Containerfile)分开。
+# 不再有 gRPC、protobuf、IBus;要的是 Rust 工具链、C++ 编译器(只编壳)、cmake 和 fcitx5 的开发包。
+# Rust 用 rustup 装:tonic 要 rustc 1.88 以上,Debian 13 自带的 rustc 太旧。
+# 构建:frontends/fcitx5/tests/package-deb.sh(脚本会调用 podman build)。
+FROM docker.io/library/debian:stable-slim
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        g++ \
+        libc6-dev \
+        cmake \
+        ninja-build \
+        pkgconf \
+        dpkg-dev \
+        file \
+        curl \
+        ca-certificates \
+        fcitx5 \
+        libfcitx5core-dev \
+        libfcitx5utils-dev \
+        fcitx5-modules-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+    && rm -rf /opt/cargo/registry
+
+WORKDIR /src

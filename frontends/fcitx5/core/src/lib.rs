@@ -87,7 +87,10 @@ struct CoreState {
     address: Option<GatewayAddress>,
 }
 
-static CORE: Mutex<CoreState> = Mutex::new(CoreState { refs: 0, address: None });
+static CORE: Mutex<CoreState> = Mutex::new(CoreState {
+    refs: 0,
+    address: None,
+});
 
 fn core_state() -> MutexGuard<'static, CoreState> {
     CORE.lock().unwrap_or_else(|e| e.into_inner())
@@ -108,7 +111,8 @@ fn shared_client() -> Result<Rc<Client>, String> {
             }
         }
         let client = Rc::new(
-            Client::new(Connection::new(&address)?, CALL_TIMEOUT, FRONTEND_ID).with_speech_timeout(SPEECH_CALL_TIMEOUT),
+            Client::new(Connection::new(&address)?, CALL_TIMEOUT, FRONTEND_ID)
+                .with_speech_timeout(SPEECH_CALL_TIMEOUT),
         );
         *slot = Some((address.target.clone(), client.clone()));
         Ok(client)
@@ -134,7 +138,10 @@ fn write_c_buffer(out: *mut c_char, out_len: usize, text: &str) {
 /// # Safety
 /// `err` 为 NULL 或指向 `err_len` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_core_acquire(err: *mut c_char, err_len: usize) -> *const PinshuoCore {
+pub unsafe extern "C" fn pinshuo_core_acquire(
+    err: *mut c_char,
+    err_len: usize,
+) -> *const PinshuoCore {
     guarded("pinshuo_core_acquire", std::ptr::null(), || {
         let mut state = core_state();
         if state.refs == 0 {
@@ -182,8 +189,12 @@ fn describe_capabilities(response: &pinshuo_proto::client::GetCapabilitiesRespon
         if !text.is_empty() {
             text.push(' ');
         }
-        let capability = Capability::try_from(status.capability).map(|c| c.as_str_name()).unwrap_or("CAPABILITY_UNKNOWN");
-        let state = ServiceState::try_from(status.state).map(|s| s.as_str_name()).unwrap_or("SERVICE_STATE_UNKNOWN");
+        let capability = Capability::try_from(status.capability)
+            .map(|c| c.as_str_name())
+            .unwrap_or("CAPABILITY_UNKNOWN");
+        let state = ServiceState::try_from(status.state)
+            .map(|s| s.as_str_name())
+            .unwrap_or("SERVICE_STATE_UNKNOWN");
         text.push_str(&format!("{capability}={state}"));
     }
     text
@@ -192,12 +203,18 @@ fn describe_capabilities(response: &pinshuo_proto::client::GetCapabilitiesRespon
 /// # Safety
 /// `out` 为 NULL 或指向 `out_len` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_core_capabilities(_core: *const PinshuoCore, out: *mut c_char, out_len: usize) -> c_int {
+pub unsafe extern "C" fn pinshuo_core_capabilities(
+    _core: *const PinshuoCore,
+    out: *mut c_char,
+    out_len: usize,
+) -> c_int {
     guarded("pinshuo_core_capabilities", 0, || {
         let address = core_state().address.clone();
         let result = match address {
             None => Err("core is not acquired".to_string()),
-            Some(address) => Connection::new(&address).and_then(|c| c.get_capabilities(CAPABILITY_TIMEOUT)),
+            Some(address) => {
+                Connection::new(&address).and_then(|c| c.get_capabilities(CAPABILITY_TIMEOUT))
+            }
         };
         match result {
             Ok(response) => {
@@ -214,13 +231,19 @@ pub unsafe extern "C" fn pinshuo_core_capabilities(_core: *const PinshuoCore, ou
 
 #[no_mangle]
 pub extern "C" fn pinshuo_core_ui_enabled(_core: *const PinshuoCore) -> c_int {
-    guarded("pinshuo_core_ui_enabled", 0, || UiClient::shared(FRONTEND_ID).is_some() as c_int)
+    guarded("pinshuo_core_ui_enabled", 0, || {
+        UiClient::shared(FRONTEND_ID).is_some() as c_int
+    })
 }
 
 /// # Safety
 /// `out` 为 NULL 或指向 `out_len` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_core_voice_key_name(_core: *const PinshuoCore, out: *mut c_char, out_len: usize) {
+pub unsafe extern "C" fn pinshuo_core_voice_key_name(
+    _core: *const PinshuoCore,
+    out: *mut c_char,
+    out_len: usize,
+) {
     guarded("pinshuo_core_voice_key_name", (), || {
         let (name, _from_env) = read_voice_key_name();
         write_c_buffer(out, out_len, if name.is_empty() { "Alt_R" } else { &name });
@@ -239,14 +262,19 @@ pub struct PinshuoPlugin {
 /// # Safety
 /// `host` 指向一个完整填好的回调表。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_plugin_new(_core: *const PinshuoCore, host: *const PinshuoHost) -> *mut PinshuoPlugin {
+pub unsafe extern "C" fn pinshuo_plugin_new(
+    _core: *const PinshuoCore,
+    host: *const PinshuoHost,
+) -> *mut PinshuoPlugin {
     guarded("pinshuo_plugin_new", std::ptr::null_mut(), || {
         if host.is_null() {
             return std::ptr::null_mut();
         }
         // SAFETY: 调用方保证 host 有效;回调表按值复制。
         let ops = unsafe { *host };
-        Box::into_raw(Box::new(PinshuoPlugin { shared: PluginShared::new(ops) }))
+        Box::into_raw(Box::new(PinshuoPlugin {
+            shared: PluginShared::new(ops),
+        }))
     })
 }
 
@@ -256,7 +284,9 @@ pub unsafe extern "C" fn pinshuo_plugin_new(_core: *const PinshuoCore, host: *co
 pub unsafe extern "C" fn pinshuo_plugin_close(plugin: *mut PinshuoPlugin) {
     guarded("pinshuo_plugin_close", (), || {
         // SAFETY: 调用方保证指针有效。
-        let Some(plugin) = (unsafe { plugin.as_ref() }) else { return };
+        let Some(plugin) = (unsafe { plugin.as_ref() }) else {
+            return;
+        };
         if !plugin.shared.gate.close() {
             stderr_line("pinshuo: plugin close timed out waiting for a main-thread post");
         }
@@ -282,12 +312,23 @@ pub unsafe extern "C" fn pinshuo_plugin_free(plugin: *mut PinshuoPlugin) {
 /// # Safety
 /// `plugin` 有效。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_pinyin_new(plugin: *mut PinshuoPlugin, ic_key: usize, ic_user: *mut c_void) -> *mut pinyin::Pinyin {
+pub unsafe extern "C" fn pinshuo_pinyin_new(
+    plugin: *mut PinshuoPlugin,
+    ic_key: usize,
+    ic_user: *mut c_void,
+) -> *mut pinyin::Pinyin {
     guarded("pinshuo_pinyin_new", std::ptr::null_mut(), || {
         // SAFETY: 调用方保证 plugin 有效。
-        let Some(plugin) = (unsafe { plugin.as_ref() }) else { return std::ptr::null_mut() };
+        let Some(plugin) = (unsafe { plugin.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
         match shared_client() {
-            Ok(client) => Box::into_raw(Box::new(pinyin::Pinyin::new(plugin.shared.clone(), &client, ic_key, ic_user))),
+            Ok(client) => Box::into_raw(Box::new(pinyin::Pinyin::new(
+                plugin.shared.clone(),
+                &client,
+                ic_key,
+                ic_user,
+            ))),
             Err(message) => {
                 plugin.shared.log(2, &format!("pinshuo: {message}"));
                 std::ptr::null_mut()
@@ -323,8 +364,18 @@ macro_rules! with_pinyin {
 /// # Safety
 /// `pinyin` 有效。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_pinyin_key(pinyin: *mut pinyin::Pinyin, sym: u32, raw_states: u32, is_release: c_int) -> c_int {
-    with_pinyin!("pinshuo_pinyin_key", 0, pinyin, pinyin.key(sym, raw_states, is_release != 0) as c_int)
+pub unsafe extern "C" fn pinshuo_pinyin_key(
+    pinyin: *mut pinyin::Pinyin,
+    sym: u32,
+    raw_states: u32,
+    is_release: c_int,
+) -> c_int {
+    with_pinyin!(
+        "pinshuo_pinyin_key",
+        0,
+        pinyin,
+        pinyin.key(sym, raw_states, is_release != 0) as c_int
+    )
 }
 
 /// # Safety
@@ -345,21 +396,36 @@ pub unsafe extern "C" fn pinshuo_pinyin_reset(pinyin: *mut pinyin::Pinyin) {
 /// `pinyin` 有效。
 #[no_mangle]
 pub unsafe extern "C" fn pinshuo_pinyin_set_active(pinyin: *mut pinyin::Pinyin, active: c_int) {
-    with_pinyin!("pinshuo_pinyin_set_active", (), pinyin, pinyin.set_active(active != 0))
+    with_pinyin!(
+        "pinshuo_pinyin_set_active",
+        (),
+        pinyin,
+        pinyin.set_active(active != 0)
+    )
 }
 
 /// # Safety
 /// `pinyin` 有效。
 #[no_mangle]
 pub unsafe extern "C" fn pinshuo_pinyin_caret_moved(pinyin: *mut pinyin::Pinyin) {
-    with_pinyin!("pinshuo_pinyin_caret_moved", (), pinyin, pinyin.caret_moved())
+    with_pinyin!(
+        "pinshuo_pinyin_caret_moved",
+        (),
+        pinyin,
+        pinyin.caret_moved()
+    )
 }
 
 /// # Safety
 /// `pinyin` 有效。
 #[no_mangle]
 pub unsafe extern "C" fn pinshuo_pinyin_open_settings(pinyin: *mut pinyin::Pinyin) {
-    with_pinyin!("pinshuo_pinyin_open_settings", (), pinyin, pinyin.open_settings())
+    with_pinyin!(
+        "pinshuo_pinyin_open_settings",
+        (),
+        pinyin,
+        pinyin.open_settings()
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -369,12 +435,23 @@ pub unsafe extern "C" fn pinshuo_pinyin_open_settings(pinyin: *mut pinyin::Pinyi
 /// # Safety
 /// `plugin` 有效。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_voice_new(plugin: *mut PinshuoPlugin, ic_key: usize, ic_user: *mut c_void) -> *mut voice::Voice {
+pub unsafe extern "C" fn pinshuo_voice_new(
+    plugin: *mut PinshuoPlugin,
+    ic_key: usize,
+    ic_user: *mut c_void,
+) -> *mut voice::Voice {
     guarded("pinshuo_voice_new", std::ptr::null_mut(), || {
         // SAFETY: 调用方保证 plugin 有效。
-        let Some(plugin) = (unsafe { plugin.as_ref() }) else { return std::ptr::null_mut() };
+        let Some(plugin) = (unsafe { plugin.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
         match shared_client() {
-            Ok(client) => Box::into_raw(Box::new(voice::Voice::new(plugin.shared.clone(), &client, ic_key, ic_user))),
+            Ok(client) => Box::into_raw(Box::new(voice::Voice::new(
+                plugin.shared.clone(),
+                &client,
+                ic_key,
+                ic_user,
+            ))),
             Err(message) => {
                 plugin.shared.log(2, &format!("pinshuo-voice: {message}"));
                 std::ptr::null_mut()
@@ -398,7 +475,13 @@ pub unsafe extern "C" fn pinshuo_voice_free(voice: *mut voice::Voice) {
 /// # Safety
 /// `voice` 有效。
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_voice_key(voice: *mut voice::Voice, sym: u32, raw_sym: u32, raw_states: u32, is_release: c_int) -> c_int {
+pub unsafe extern "C" fn pinshuo_voice_key(
+    voice: *mut voice::Voice,
+    sym: u32,
+    raw_sym: u32,
+    raw_states: u32,
+    is_release: c_int,
+) -> c_int {
     guarded("pinshuo_voice_key", 0, || {
         // SAFETY: 调用方保证指针有效。
         match unsafe { voice.as_ref() } {
@@ -488,7 +571,11 @@ pub unsafe extern "C" fn pinshuo_task_free(task: *mut PinshuoTask) {
 /// 两个函数指针在任务存活期间有效。
 #[cfg(feature = "test-hooks")]
 #[no_mangle]
-pub unsafe extern "C" fn pinshuo_test_task_new(run: extern "C" fn(*mut c_void), dropped: extern "C" fn(*mut c_void), arg: *mut c_void) -> *mut PinshuoTask {
+pub unsafe extern "C" fn pinshuo_test_task_new(
+    run: extern "C" fn(*mut c_void),
+    dropped: extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+) -> *mut PinshuoTask {
     struct Guard(extern "C" fn(*mut c_void), *mut c_void);
     impl Drop for Guard {
         fn drop(&mut self) {

@@ -32,7 +32,6 @@ public:
         char key[64] = {};
         pinshuo_core_voice_key_name(core, key, sizeof key);
         FCITX_INFO() << "pinshuo-voice: loaded (voiceKey=" << key << ")";
-        if (!pinshuo_voice_wired()) FCITX_WARN() << "pinshuo-voice: the voice state machine is not wired in the core yet; the hotkey does nothing";
     }
     ~VoiceAddon() override { shell_.instance->userInterfaceManager().unregisterAction(&settings_); }
 private:

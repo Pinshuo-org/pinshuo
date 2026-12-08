@@ -27,7 +27,12 @@ pub struct Pinyin {
 }
 
 impl Pinyin {
-    pub fn new(plugin: Arc<PluginShared>, client: &Rc<Client>, ic_key: usize, ic_user: *mut std::ffi::c_void) -> Self {
+    pub fn new(
+        plugin: Arc<PluginShared>,
+        client: &Rc<Client>,
+        ic_key: usize,
+        ic_user: *mut std::ffi::c_void,
+    ) -> Self {
         let host = ShellHost::new(plugin, ic_user);
         let warn_host = host.clone();
         let warn: WarnFn = Rc::new(move |message: &str| warn_host.log_warn(message));
@@ -39,7 +44,10 @@ impl Pinyin {
             }),
             None => PinyinController::new(session, host.clone()),
         };
-        Self { controller, _host: host }
+        Self {
+            controller,
+            _host: host,
+        }
     }
 
     /// 抬起事件和带 Shift、Ctrl、Alt、Super 的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求);
