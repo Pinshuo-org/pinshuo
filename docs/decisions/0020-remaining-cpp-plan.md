@@ -58,3 +58,10 @@
 ## 进度
 
 - 2026-12-08:建立 `frontends/core` 骨架(`host.rs`、`types.rs`),并行移植:基础层和拼音(`address`、`connection`、`client`、`session`、`pinyin`、`config_files`、`speech_engines`、`voice_key`),以及界面客户端、候选卡片和状态监视(`ui_client`、`card_view`、`candidate_ui`、`status_watcher`)。语音(`voice`、`voice_view`)、IBus 引擎、fcitx5 壳还没开始。
+- 2026-12-08(完成):
+  - `frontends/core`(Rust)完成:基础层、拼音、界面客户端、候选卡片、状态监视、语音,约 245 个测试(`cargo test -p pinshuo-frontend-core`),假 Gateway 和假界面辅助进程是 Rust 的 tonic 服务端。
+  - IBus:纯 Rust(`frontends/ibus`,glib-rs 子类化 `IBusEngine`,手写 libibus FFI,启动时 `verify_layout()` 核对类大小,偏移用 C 的 `offsetof` 量过并有单元测试);容器里真实 `ibus-daemon` 下 17 个场景(118 项断言)通过;RPM 和 DEB 打包检查通过。旧的 `engine.cpp`、`experiment/`、C++ harness 已删除。
+  - fcitx5:Rust cdylib(`frontends/fcitx5/core`,手写 C ABI 头文件)加 242 行 C++ 壳(`frontends/fcitx5/src`);容器里真 fcitx5 下 load、pinyin、voice、shell 场景通过,RPM 打包检查通过。壳里把定时器精度改成 1 µs(原来传 0 会让 80 ms 的定时器拖到 200 ms,上面"验证里没覆盖的"最后一条已修复)。
+  - `frontends/common`(C++ 核心、测试、CMake、Containerfile.debian)和 0016 记的 Windows 移植死代码已删除;`frontends/ui` 的图标改用自己的拷贝。
+  - 现在仓库里的 C++ 只剩:fcitx5 壳(242 行)和 `frontends/ui/cpp/overlay.cpp`(layer-shell-qt 的 C++ 类)。
+  - 没覆盖或有差异:fcitx5 壳的 DEB 只验证过能构建(见 fcitx5 README);旧 voice-harness 里的 `ime-inactive` 场景没有移植;`CardView` 没有实现 `CardSink`,fcitx5 和 IBus 各自包了一层适配类型;Windows 代理的拼音状态机还没并入 core;真实桌面(Wayland、X11)里的输入没有在 Rust 版上重测。

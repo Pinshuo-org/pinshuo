@@ -74,6 +74,7 @@ rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/
 | `--shared-data-dir` | 同 `--user-data-dir` | 可选只读共享数据目录 |
 | `--schema` | `wanxiang` | 要加载的 Rime 方案标识 |
 | `--max-candidates` | `100` | 每次按键最多返回的候选数(`1..=1000`) |
+| `--depth-pages` | `0` | 读深最多读几页(`0..=20`,一页 5 个)。大于 0 时按键只返回第 1 页,更深的候选由 Gateway 在停顿后经 `PinyinCandidates` 读;默认关:librime 在进程内,取全表几乎不花时间,让 Gateway 第一次融合就看到全表,多路优选的第 1 页更准 |
 | `--rime-log-level` | `2` | librime 日志级别(`0` 信息、`1` 警告、`2` 错误、`3` 致命),只输出到 stderr,不写磁盘日志文件 |
 | `--full-check` | 假 | 部署时强制完整检查并重编全部方案 |
 

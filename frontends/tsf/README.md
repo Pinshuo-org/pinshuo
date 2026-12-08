@@ -73,7 +73,7 @@ Windows(交叉编译出 exe,在真实 Windows 上跑):
 | --- | --- | --- |
 | DLL(x86_64) | 188 KB | 325 KB(i686 265 KB,ARM64 308 KB) |
 | 代理(x86_64) | 14.7 MB(静态链接 gRPC) | 1.5 MB(i686 1.2 MB,ARM64 1.4 MB) |
-| 源码(含内嵌测试) | 约 2800 行(含 CMake 和脚本;另有 `frontends/common` 里拼音用到的约 1066 行,fcitx5 和 IBus 仍在用) | 约 4160 行(`ipc`、`dll`、`proxy`、`desktop-test` 的 `src`),另有 `tests/` 下约 1570 行 |
+| 源码(含内嵌测试) | 约 2800 行(含 CMake 和脚本;另有 `frontends/common` 里拼音用到的约 1066 行;该目录已在决策 0020 里被 Rust 的 `frontends/core` 取代并删除) | 约 4160 行(`ipc`、`dll`、`proxy`、`desktop-test` 的 `src`),另有 `tests/` 下约 1570 行 |
 
 口径不完全一样:Rust 的行数包含了内嵌的单元测试,也包含了 C++ 版没有的 Windows 管道安全测试;C++ 的 `common` 是和 fcitx5、IBus 共用的。DLL 比 C++ 大,因为带了标准库的一部分;代理小很多,因为不用静态链接 vcpkg 构建的 gRPC。
 

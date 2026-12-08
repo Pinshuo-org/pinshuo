@@ -35,8 +35,8 @@
 
 ## 后果
 
-- Windows 上的拼音逻辑现在有两份:Windows 的 Rust 代理一份,`frontends/common` 里 fcitx5 和 IBus 共用的 C++ 一份。它们行为要保持一致,直到 `common` 也迁移。已有的做法是代理测试从 C++ 的管道场景逐条移植(35 条断言,另加一条"先 Reset 再 CloseSession"的顺序断言)。
+- Windows 上的拼音逻辑现在有两份:Windows 的 Rust 代理一份,`frontends/core`(Rust,fcitx5 和 IBus 共用,取代已删除的 C++ `frontends/common`,决策 0020)一份。它们行为要保持一致;把代理并入 core 是可选的后续,没做。(原文:C++ 的 `frontends/common` 一份,直到 `common` 也迁移。)已有的做法是代理测试从 C++ 的管道场景逐条移植(35 条断言,另加一条"先 Reset 再 CloseSession"的顺序断言)。
 - 0003 里"前端是 C++"对 Windows 不再成立;其余平台仍按它。
 - Rust 版相对 C++ 版的已知差异:只接受 `127.0.0.1:端口` 形式的 Gateway 地址;`frontend_id` 是 `tsf`;语音、界面卡片、定时器、`Caret` 没移植(C++ 版的 Windows 前端本来也没有语音)。
-- `frontends/common` 里当初为在 Windows 上编译 C++ 代理加的移植代码(`config-files.cpp`、`ui-client.cpp` 和 `CMakeLists.txt` 里的 Windows 分支)现在没有使用者了,是死代码。这次没有删,等决定 `common` 的去向时一并处理。
+- `frontends/common` 里当初为在 Windows 上编译 C++ 代理加的移植代码(`config-files.cpp`、`ui-client.cpp` 和 `CMakeLists.txt` 里的 Windows 分支)现在没有使用者了,是死代码。**已随 `frontends/common` 一起删除(2026-12-08,决策 0020)。**
 - 验证记录和没有验证的部分在 `frontends/tsf/README.md`。
