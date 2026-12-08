@@ -1,5 +1,6 @@
 #include "overlay.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -185,4 +186,70 @@ extern "C" void pinshuo_panel_show(const char *name, bool visible) {
 extern "C" void pinshuo_panel_request_update(const char *name) {
     QWindow *window = findWindow(name);
     if (window && window->isVisible()) window->requestUpdate();
+}
+
+// ---- 弹出面板(托盘状态面板) ----
+
+namespace {
+// 没有锚点时让面板出现在用户正在用的输出上:layer-shell-qt 6.4 起有 setWantsToBeOnActiveScreen,更早的版本没有就算了。
+template <class W>
+auto layerActiveScreen(W *w, int) -> decltype(w->setWantsToBeOnActiveScreen(true), void()) {
+    w->setWantsToBeOnActiveScreen(true);
+}
+template <class W>
+void layerActiveScreen(W *, long) {}
+
+constexpr int kPopupGap = 8;      // 面板与图标、屏幕边的间距
+constexpr int kCornerMargin = 12; // 没有锚点时与输出右下角的间距
+} // namespace
+
+extern "C" void pinshuo_popup_attach(const char *name) {
+    QWindow *window = findWindow(name);
+    if (!window || g_mode != 1) return;
+    auto *layer = LayerShellQt::Window::get(window);
+    layer->setLayer(LayerShellQt::Window::LayerTop);
+    // OnDemand:用户点面板时才拿键盘焦点(Esc、点别处收起都靠它),不会在显示时抢走正在打字的应用的焦点。
+    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
+    layer->setScope(QStringLiteral("pinshuo-status"));
+}
+
+extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int32_t ay, std::int32_t aw, std::int32_t ah) {
+    QWindow *window = findWindow(name);
+    if (!window || g_mode == 0) return; // 普通窗口:位置交给窗口系统(Wayland 上本来也不能指定)
+    const int w = window->width(), h = window->height();
+    const bool anchored = aw > 0 && ah > 0;
+    LayerShellQt::Window *layer = g_mode == 1 ? LayerShellQt::Window::get(window) : nullptr;
+
+    if (!anchored) {
+        if (g_mode == 1) {
+            // 贴输出右下角:排他区 0 表示避开 KDE 面板等的排他区,边距从可用区边缘算起,面板不会盖在任务栏上。
+            layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorRight));
+            layer->setExclusiveZone(0);
+            layer->setMargins(QMargins(0, 0, kCornerMargin, kCornerMargin));
+            layerActiveScreen(layer, 0);
+        } else if (QScreen *primary = QGuiApplication::primaryScreen()) {
+            const QRect area = primary->availableGeometry();
+            window->setPosition(area.right() - w - kCornerMargin + 1, area.bottom() - h - kCornerMargin + 1);
+        }
+        return;
+    }
+
+    const QPoint center(ax + aw / 2, ay + ah / 2);
+    QScreen *target = QGuiApplication::screenAt(center);
+    if (!target) target = QGuiApplication::primaryScreen();
+    if (!target) return;
+    const QRect screen = target->geometry();
+    int x = center.x() - w / 2;
+    int y = center.y() > screen.center().y() ? ay - h - kPopupGap : ay + ah + kPopupGap; // 图标在下半屏:面板在上方
+    x = std::max(screen.left() + kPopupGap, std::min(x, screen.right() - w - kPopupGap + 1));
+    y = std::max(screen.top() + kPopupGap, std::min(y, screen.bottom() - h - kPopupGap + 1));
+    if (g_mode == 2) {
+        window->setPosition(x, y);
+        return;
+    }
+    if (window->screen() != target) window->setScreen(target); // 面板这时没显示:输出在表面创建时确定
+    layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
+    layer->setExclusiveZone(-1);
+    layerSelectScreen(layer, target, 0);
+    layer->setMargins(QMargins(x - screen.x(), y - screen.y(), 0, 0));
 }

@@ -78,8 +78,8 @@ set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${summary}\n ${description}")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-# Debian 把每个 QML 模块拆成独立的包,ELF 依赖看不到它们:main.qml 用 QtQuick。
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml6-module-qtquick, qt6-wayland, layer-shell-qt")
+# Debian 把 QML 模块拆成独立的包,ELF 依赖看不到 QtQuick 和托盘用的 Qt.labs.platform。
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml6-module-qtquick, qml6-module-qt-labs-platform, qt6-wayland, layer-shell-qt")
 # 发行者在配置时给 PINSHUO_PACKAGE_MAINTAINER;不给就不设,cpack -G DEB 会因缺 Maintainer 而失败(这是想要的)。
 if(PINSHUO_PACKAGE_MAINTAINER)
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${PINSHUO_PACKAGE_MAINTAINER}")

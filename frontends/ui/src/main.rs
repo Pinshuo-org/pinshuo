@@ -11,6 +11,7 @@ mod bridge;
 mod diff;
 mod engines;
 mod locator;
+mod overview;
 mod overlay;
 mod server;
 mod settings;
@@ -20,14 +21,30 @@ mod sound;
 mod session_tests;
 mod theme;
 mod toolbar;
+mod tray;
+#[cfg(test)]
+mod tray_tests;
 #[cfg(test)]
 mod toolbar_tests;
 mod verify;
 mod view;
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
+use cxx_qt_lib::{QByteArray, QQmlApplicationEngine, QUrl, QVector};
+
+#[cxx::bridge]
+mod ffi {
+    unsafe extern "C++" {
+        include!("pinshuo-ui/application.h");
+        include!("cxx-qt-lib/core/qvector/qvector_QByteArray.h");
+        type QVector_QByteArray = cxx_qt_lib::QVector<cxx_qt_lib::QByteArray>;
+        type QGuiApplication = cxx_qt_lib::QGuiApplication;
+
+        fn new_application(args: &QVector_QByteArray) -> UniquePtr<QGuiApplication>;
+    }
+}
 
 fn parse_listen() -> Result<(PathBuf, bool), String> {
     let mut args = std::env::args().skip(1);
@@ -70,12 +87,16 @@ fn main() {
     };
     let snapshot_dir = std::env::var_os("PINSHUO_UI_SNAPSHOT_DIR").map(PathBuf::from);
     let snapshot_delay_ms = std::env::var("PINSHUO_UI_SNAPSHOT_MS").ok().and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| (0..=10_000).contains(v)).unwrap_or(650);
-    // 覆盖层模式要在创建 QGuiApplication 之前探测(看环境和合成器)。
+    // 覆盖层模式要在创建 Qt 应用之前探测(看环境和合成器)。
     let overlay = overlay::prepare();
     eprintln!("pinshuo-ui: 覆盖层模式 {overlay:?}");
     let _ = bridge::CONFIG.set(bridge::Config { listen, list_screens, snapshot_dir, snapshot_delay_ms, overlay });
 
-    let mut app = QGuiApplication::new();
+    let mut args = QVector::<QByteArray>::default();
+    for arg in std::env::args_os() {
+        args.append(QByteArray::from(arg.as_bytes()));
+    }
+    let mut app = ffi::new_application(&args);
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/main.qml"));
@@ -85,6 +106,10 @@ fn main() {
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/Toolbar.qml"));
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/ToolbarGhost.qml"));
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/SettingsPanel.qml"));
+            // 托盘图标不是窗口,没有可见的窗口时它也让进程留着。关掉托盘(PINSHUO_UI_TRAY=off)就不加载。
+            if tray::enabled() {
+                engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/Tray.qml"));
+            }
         }
     }
     if let Some(app) = app.as_mut() {

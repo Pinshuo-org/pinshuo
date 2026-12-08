@@ -5,13 +5,13 @@
 //! - 每个 Scene 都得到一条 SceneResult。不大于已处理 seq 的 Scene 不再应用,
 //!   但仍然回一条带该 seq 和当前显示状态的结果,前端的 200 毫秒规则不会落空。
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pinshuo_proto::ui::ui_service_server::UiService;
 use pinshuo_proto::ui::{
     frontend_message, helper_message, Appearance, DisplayFailure, DisplayState, FrontendMessage, HelperFeatures,
-    HelperHello, HelperMessage, OpenSettings, Placement, Scene, SceneResult, Toolbar,
+    HelperHello, HelperMessage, OpenSettings, Placement, Scene, SceneResult, ServiceOverview, Toolbar,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 use tokio::sync::mpsc;
@@ -21,6 +21,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 /// 应用 Scene 后调用一次,告知显示结果。
 pub type Reply = Box<dyn FnOnce(DisplayState, DisplayFailure) + Send>;
+static NEXT_FRONTEND_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// 界面一侧。实现者负责把调用转到界面线程。
 pub trait Sink: Send + Sync + 'static {
@@ -32,6 +33,12 @@ pub trait Sink: Send + Sync + 'static {
     fn apply_toolbar(&self, _toolbar: Toolbar) {}
     /// 请求打开设置面板。
     fn open_settings(&self, _request: OpenSettings) {}
+    /// 托盘的服务状态(前端经 Gateway 的 WatchStatus 取得)。不回话。
+    fn apply_overview(&self, _session: u64, _overview: ServiceOverview) {}
+    /// 前端的会话开始(Hello 通过之后):托盘此刻还没有状态可显示。
+    fn frontend_connected(&self, _session: u64) {}
+    /// 前端的会话结束:移除该会话的托盘状态。
+    fn frontend_gone(&self, _session: u64) {}
 }
 
 /// 辅助进程发给前端的事件(鼠标点选等)的出口。界面线程经它发送,不等待也不阻塞;
@@ -124,6 +131,8 @@ impl<S: Sink> UiService for UiServer<S> {
                 return;
             }
             outbox.attach(tx.clone());
+            let session = NEXT_FRONTEND_SESSION.fetch_add(1, Ordering::Relaxed);
+            sink.frontend_connected(session);
             let mut last_seq: u64 = 0;
             // 当前显示状态,供过期的 Scene 回话用。
             let state = Arc::new(AtomicI32::new(DisplayState::Hidden as i32));
@@ -152,6 +161,7 @@ impl<S: Sink> UiService for UiServer<S> {
                     Some(frontend_message::Message::Placement(p)) => sink.apply_placement(p),
                     Some(frontend_message::Message::Toolbar(t)) => sink.apply_toolbar(t),
                     Some(frontend_message::Message::OpenSettings(o)) => sink.open_settings(o),
+                    Some(frontend_message::Message::Overview(o)) => sink.apply_overview(session, o),
                     // 重复的 Hello 或空消息:忽略。
                     Some(frontend_message::Message::Hello(_)) | None => {}
                 }
@@ -161,6 +171,7 @@ impl<S: Sink> UiService for UiServer<S> {
             let hide = Scene { exit: pinshuo_proto::ui::ExitStyle::Immediate as i32, ..Scene::default() };
             sink.apply_scene(hide, Box::new(|_, _| {}));
             sink.apply_toolbar(Toolbar::default());
+            sink.frontend_gone(session);
         });
         Ok(Response::new(ReceiverStream::new(rx)))
     }

@@ -6,7 +6,8 @@
 #   test    构建并跑全部测试(单元测试、界面协议会话测试 src/session_tests.rs;Qt 用 offscreen 平台和软件渲染)
 #   overlay 覆盖层端到端测试(src/overlay_tests.rs),三段:无头 sway(两块 1280x720 的输出,有 layer-shell):能力报告、跟随光标、
 #           回退位置、第二块屏幕、不是普通窗口、不改变焦点,用 grim 截图从像素上量位置;Xvfb(X11,无窗口管理器):位置、绕过窗口
-#           管理器、焦点;weston(没有 layer-shell):必须如实报告 overlay=false
+#           管理器、焦点;weston(没有 layer-shell):必须如实报告 overlay=false。再各在 weston(面板是回退的普通窗口)和 sway
+#           (layer-shell,真的指针点 ✕ 和"打开设置…")里,经隔离的 D-Bus 会话验证托盘:图标、原生菜单、点图标开关状态面板、面板实时状态
 #   package     构建 RPM(Fedora 容器),检查里面装了什么、依赖什么、Qt 链接得对不对(动态、没有仅 GPL 的模块),装、卸、什么都不留;
 #               再在一个干净的 Fedora 容器里按包声明的依赖装上它,真的启动辅助进程
 #   package-deb 同上,DEB(Debian 13 容器和一个干净的 Debian 13 容器);另有一个负对照:拿掉 qml6-module-qtquick 后辅助进程必须起不来
@@ -48,15 +49,15 @@ run_in_container() {
 case ${1:-} in
 build)
     build_image
-    run_in_container 'cargo build 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@" | tail -40'
+    run_in_container 'set -o pipefail; cargo build 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@" | tail -40'
     ;;
 test)
     build_image
-    run_in_container 'set -o pipefail; cargo build 2>&1 | tail -3; timeout 400 cargo test -- --test-threads=1 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -80'
+    run_in_container 'set -eo pipefail; cargo build 2>&1 | tail -3; timeout 400 cargo test -- --test-threads=1 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -80'
     ;;
 overlay)
     build_image
-    run_in_container 'set -o pipefail; cargo build 2>&1 | tail -3
+    run_in_container 'set -o pipefail; cargo build 2>&1 | tail -3 || exit $?
 export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
 cat > /tmp/sway.conf <<CONF
@@ -93,7 +94,14 @@ for i in $(seq 1 50); do [ -S $XDG_RUNTIME_DIR/wayland-2 ] && break; sleep 0.2; 
 export WAYLAND_DISPLAY=wayland-2
 timeout 100 cargo test -- --ignored --test-threads=1 overlay_tests::no_overlay_ 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$|Detected locale|Qt depends on|If this causes|for more information|could not load cursor" | tail -20
 weston_status=${PIPESTATUS[0]}
-[ "$wayland_status" -eq 0 ] && [ "$x11_status" -eq 0 ] && [ "$weston_status" -eq 0 ]'
+echo "== Wayland 托盘:图标、菜单、状态面板(weston 里没有覆盖层,面板是回退的普通窗口;独立 D-Bus 会话)"
+timeout 90 dbus-run-session -- cargo test --locked tray_tests::wayland_tray_ -- --ignored --test-threads=1 --skip real_pointer --nocapture 2>&1 | tail -45
+tray_status=${PIPESTATUS[0]}
+echo "== sway 托盘:状态面板在 layer-shell 里的位置、关闭和设置入口(真的指针)"
+export WAYLAND_DISPLAY=wayland-1
+timeout 90 dbus-run-session -- cargo test --locked tray_tests::wayland_tray_ -- --ignored --test-threads=1 --nocapture 2>&1 | tail -45
+tray_sway_status=${PIPESTATUS[0]}
+[ "$wayland_status" -eq 0 ] && [ "$x11_status" -eq 0 ] && [ "$weston_status" -eq 0 ] && [ "$tray_status" -eq 0 ] && [ "$tray_sway_status" -eq 0 ]'
     ;;
 shots)
     build_image

@@ -39,7 +39,14 @@ add_custom_command(
     COMMENT "protoc: client.proto and ui.proto -> C++ messages and gRPC stubs"
     VERBATIM)
 
-add_library(pinshuo_core SHARED
+# Windows:静态库。上面的"进程内只能一份"在 Windows 前端里由结构保证(只有代理进程 pinshuo-proxy.exe 链接它,TSF 的 DLL 不链接),
+# 而共享库在 MSVC 下要给每个类加导出标记。fcitx5 和 IBus 保持共享库。
+if(WIN32)
+    set(PINSHUO_CORE_LIBRARY_TYPE STATIC)
+else()
+    set(PINSHUO_CORE_LIBRARY_TYPE SHARED)
+endif()
+add_library(pinshuo_core ${PINSHUO_CORE_LIBRARY_TYPE}
     src/gateway-address.cpp
     src/gateway-connection.cpp
     src/pinyin-client.cpp
@@ -47,6 +54,7 @@ add_library(pinshuo_core SHARED
     src/voice-controller.cpp
     src/pinyin-controller.cpp
     src/ui-client.cpp
+    src/status-watcher.cpp
     src/voice-view.cpp
     src/card-view.cpp
     src/speech-engines.cpp
@@ -56,7 +64,9 @@ add_library(pinshuo_core SHARED
     ${PROTO_GENERATED})
 target_include_directories(pinshuo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PINSHUO_GEN_DIR}")
 target_link_libraries(pinshuo_core PUBLIC gRPC::grpc++ protobuf::libprotobuf)
-set_target_properties(pinshuo_core PROPERTIES INSTALL_RPATH "$ORIGIN")
+if(NOT WIN32)
+    set_target_properties(pinshuo_core PROPERTIES INSTALL_RPATH "$ORIGIN")
+endif()
 
 if(PINSHUO_BUILD_TESTS)
     # 假 Gateway(真 gRPC 服务,脚本应答)、假界面辅助进程(真 gRPC 服务,行为可调)和看门狗,fcitx5 和 ibus 的测试共用。
@@ -67,6 +77,9 @@ if(PINSHUO_BUILD_TESTS)
     # 框架无关的语音核心。只链接 pinshuo_core,不含任何输入法框架:它能构建和运行就是要点。
     add_executable(voice-core-harness tests/voice-core-harness.cpp)
     target_link_libraries(voice-core-harness PRIVATE pinshuo_test_support)
+    # Gateway 状态监视和托盘状态转发(StatusWatcher、UiClient::setServiceOverview)。
+    add_executable(status-watch-harness tests/status-watch-harness.cpp)
+    target_link_libraries(status-watch-harness PRIVATE pinshuo_test_support)
     # 假辅助进程的可执行文件:测"前端拉起辅助进程"(ui-launch 场景)。
     add_executable(fake-helper-server tests/fake-helper-main.cpp)
     target_link_libraries(fake-helper-server PRIVATE pinshuo_test_support)

@@ -16,6 +16,7 @@
 #include <fcitx/text.h>
 #include <fcitx/userinterfacemanager.h>
 
+#include "status-watcher.h"
 #include "ui-client.h"
 #include "voice-key.h"
 
@@ -37,17 +38,22 @@ namespace {
 constexpr std::chrono::milliseconds kCallTimeout{700};
 constexpr std::chrono::milliseconds kSpeechCallTimeout{1500};
 
-// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。加载时读一次。
-fcitx::KeySym resolveVoiceKey() {
-    bool fromEnv = false;
-    const std::string name = readVoiceKeyName(&fromEnv);
+// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。
+// 加载时读一次,之后按键时由 VoiceKeyWatcher 隔一秒再看,所以设置面板里改了键不用重启。
+fcitx::KeySym resolveVoiceKey(const std::string &name) {
     if (name.empty()) return FcitxKey_Alt_R;
     const fcitx::KeySym sym = fcitx::Key::keySymFromString(name);
     if (sym == FcitxKey_None) {
-        FCITX_WARN() << "pinshuo-voice: invalid voice key '" << name << "' from " << (fromEnv ? kVoiceKeyEnv : kVoiceKeyFile) << "; using Alt_R";
+        FCITX_WARN() << "pinshuo-voice: invalid voice key '" << name << "' (" << kVoiceKeyEnv << " or the " << kVoiceKeyFile << " file); using Alt_R";
         return FcitxKey_Alt_R;
     }
     return sym;
+}
+
+fcitx::KeySym resolveInitialVoiceKey(VoiceKeyWatcher &watcher) {
+    std::string name;
+    watcher.changed(&name);
+    return resolveVoiceKey(name);
 }
 
 fcitx::KeyStates disallowedModifiersForVoice(fcitx::KeySym sym) {
@@ -126,7 +132,7 @@ VoiceContext::~VoiceContext() { voice->shutdown(); }
 VoiceAddon::VoiceAddon(fcitx::Instance *instance, const GatewayAddress &address)
     : instance_(instance),
       client_(std::make_shared<PinyinClient>(GatewayConnection(address), kCallTimeout, kSpeechCallTimeout)),
-      voiceKeySym_(resolveVoiceKey()),
+      voiceKeySym_(resolveInitialVoiceKey(voiceKeyWatcher_)),
       factory_([this](fcitx::InputContext &ic) { return new VoiceContext(this, &ic, client_); }) {
     dispatcher_.attach(&instance->eventLoop());
     instance->inputContextManager().registerProperty("pinshuo-voice", &factory_);
@@ -162,6 +168,7 @@ VoiceAddon::VoiceAddon(fcitx::Instance *instance, const GatewayAddress &address)
                                              }));
     FCITX_INFO() << "pinshuo-voice: loaded (voiceKey=" << fcitx::Key::keySymToString(voiceKeySym_, fcitx::KeyStringFormat::Portable)
                  << ")";
+    StatusWatcher::startShared("fcitx5");
 }
 
 VoiceAddon::~VoiceAddon() {
@@ -178,6 +185,16 @@ VoiceAddon::~VoiceAddon() {
 void VoiceAddon::onKey(fcitx::KeyEvent &event) {
     fcitx::InputContext *ic = event.inputContext();
     VoiceController &voice = *ic->propertyFor(&factory_)->voice;
+    // 设置面板里改了键:隔一秒看一次,改了就换。热键正按着时不换,免得松开的键对不上(识别还在进行不算按着)。
+    if (voiceKeyHeld_ && !voice.active()) voiceKeyHeld_ = false; // 按着却没有语音在进行:松开事件丢了
+    std::string newKeyName;
+    if (!voiceKeyHeld_ && voiceKeyWatcher_.changed(&newKeyName)) {
+        const fcitx::KeySym next = resolveVoiceKey(newKeyName);
+        if (next != voiceKeySym_) {
+            voiceKeySym_ = next;
+            FCITX_INFO() << "pinshuo-voice: voiceKey=" << fcitx::Key::keySymToString(voiceKeySym_, fcitx::KeyStringFormat::Portable);
+        }
+    }
     if (voice.choiceActive()) {
         // 多引擎选择卡打开时键盘归语音(不论当前是哪个输入法):单独的修饰键交还应用;其余键,按下时处理,
         // 抬起时都吞掉,不让应用看到。
@@ -191,10 +208,12 @@ void VoiceAddon::onKey(fcitx::KeyEvent &event) {
     }
     if (event.rawKey().sym() == voiceKeySym_) {
         if (event.isRelease()) {
+            voiceKeyHeld_ = false;
             if (voice.released()) event.filterAndAccept();
             return;
         }
         if (event.rawKey().states().testAny(disallowedModifiersForVoice(voiceKeySym_))) return;
+        voiceKeyHeld_ = true;
         if (voice.pressed()) event.filterAndAccept();
         return;
     }

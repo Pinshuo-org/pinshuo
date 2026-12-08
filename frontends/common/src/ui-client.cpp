@@ -1,10 +1,12 @@
 #include "ui-client.h"
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <cstdlib>
 #include <deque>
@@ -33,6 +35,10 @@ bool isOff(const char *value) {
     return v == "off" || v == "0" || v == "false";
 }
 
+#ifdef _WIN32
+// Windows:界面辅助进程还没有移植(决策 0015),不拉起。uiConfigFromEnvironment 在 Windows 上也不给配置,这里只为链接。
+bool spawnHelper(const std::string &, const std::string &) { return false; }
+#else
 // 在 PATH 里找可执行文件。含 '/' 的按路径本身。找不到返回空。
 std::string resolveExecutable(const std::string &name) {
     if (name.empty()) return {};
@@ -84,10 +90,17 @@ bool spawnHelper(const std::string &path, const std::string &socketPath) {
     waitpid(pid, &status, 0);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+#endif
 
 } // namespace
 
 bool uiConfigFromEnvironment(const std::string &frontendId, UiConfig *config) {
+#ifdef _WIN32
+    // Windows 上没有 Unix 套接字约定,辅助进程也还没有移植:语音面板和候选卡片走系统界面。
+    (void)frontendId;
+    (void)config;
+    return false;
+#endif
     if (isOff(std::getenv("PINSHUO_UI"))) return false;
     UiConfig c;
     if (const char *socket = std::getenv("PINSHUO_UI_SOCKET"); socket && *socket) {
@@ -187,6 +200,26 @@ bool UiClient::supportsToolbar() const {
 bool UiClient::supportsSettingsPanel() const {
     std::lock_guard<std::mutex> lock(mu_);
     return usable_ && helperSettings_;
+}
+
+bool UiClient::supportsTray() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return usable_ && helperTray_;
+}
+
+void UiClient::pushOverviewLocked() {
+    if (!usable_ || !link_ || !helperTray_ || !haveOverview_) return;
+    ui::v1::FrontendMessage message;
+    *message.mutable_overview() = overview_;
+    link_->push(std::move(message));
+}
+
+void UiClient::setServiceOverview(const ui::v1::ServiceOverview &overview) {
+    std::lock_guard<std::mutex> lock(mu_);
+    overview_ = overview;
+    haveOverview_ = true;
+    pushOverviewLocked();
+    warmUpLocked();
 }
 
 void UiClient::pushToolbarLocked(bool force) {
@@ -320,7 +353,9 @@ void UiClient::postLinkLost(const std::string &reason) {
 void UiClient::run() {
     std::unique_lock<std::mutex> lock(mu_);
     while (!stop_) {
-        cv_.wait(lock, [this] { return stop_ || want_; });
+        cv_.wait(lock, [this] { return stop_ || want_ || haveOverview_; });
+        // 托盘在没有输入事件、Gateway 状态不变时也要恢复连接。
+        if (haveOverview_) cv_.wait_until(lock, retryAt_, [this] { return stop_; });
         if (stop_) break;
         want_ = false;
         if (std::chrono::steady_clock::now() < retryAt_) continue;
@@ -335,6 +370,7 @@ void UiClient::run() {
         locatesPopup_ = false;
         helperToolbar_ = false;
         helperSettings_ = false;
+        helperTray_ = false;
         toolbarSent_ = false;
         settingsPending_ = false; // 这次连接没把它送出去(失败、断了):丢掉,免得很久以后突然弹出
         link_.reset();
@@ -436,8 +472,10 @@ std::string UiClient::runConnection() {
                 locatesPopup_ = hello.features().locates_system_popup();
                 helperToolbar_ = hello.features().toolbar();
                 helperSettings_ = hello.features().settings_panel();
+                helperTray_ = hello.features().tray();
                 // 重连后补发当前的工具栏状态;等着的"打开设置"此刻发出(消息进队列,握手确认后由写线程发)。
                 pushToolbarLocked(true);
+                pushOverviewLocked(); // 托盘:重连后补发最近一次状态
                 if (settingsPending_) {
                     settingsPending_ = false;
                     if (helperSettings_) {
@@ -507,6 +545,7 @@ std::string UiClient::runConnection() {
         locatesPopup_ = false;
         helperToolbar_ = false;
         helperSettings_ = false;
+        helperTray_ = false;
         toolbarSent_ = false;
     }
     link->cancel();

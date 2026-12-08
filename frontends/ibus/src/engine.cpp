@@ -23,6 +23,7 @@
 #include "gateway-connection.h"
 #include "pinyin-client.h"
 #include "pinyin-controller.h"
+#include "status-watcher.h"
 #include "ui-client.h"
 #include "voice-controller.h"
 #include "voice-key.h"
@@ -43,16 +44,17 @@ struct Globals {
     std::shared_ptr<pinshuo::PinyinClient> client;
     bool withPinyin = true; // 引擎 pinshuo 为真,pinshuo-voice 为假
     guint voiceKey = IBUS_KEY_Alt_R;
+    pinshuo::VoiceKeyWatcher voiceKeyWatcher;
+    bool voiceKeyHeld = false; // 热键正按着(按下被处理、还没松开)
 } g;
 
-// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。启动时读一次。
-guint resolveVoiceKey() {
-    bool fromEnv = false;
-    const std::string name = pinshuo::readVoiceKeyName(&fromEnv);
+// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。
+// 启动时读一次,之后按键时由 VoiceKeyWatcher 隔一秒再看,所以设置面板里改了键不用重启引擎。
+guint resolveVoiceKey(const std::string &name) {
     if (name.empty()) return IBUS_KEY_Alt_R;
     const guint key = ibus_keyval_from_name(name.c_str());
     if (key == IBUS_KEY_VoidSymbol) {
-        g_warning("pinshuo: invalid voice key '%s' from %s; using Alt_R", name.c_str(), fromEnv ? pinshuo::kVoiceKeyEnv : pinshuo::kVoiceKeyFile);
+        g_warning("pinshuo: invalid voice key '%s' (%s or the %s file); using Alt_R", name.c_str(), pinshuo::kVoiceKeyEnv, pinshuo::kVoiceKeyFile);
         return IBUS_KEY_Alt_R;
     }
     return key;
@@ -296,6 +298,10 @@ static gboolean engine_process_key_event(IBusEngine *engine, guint keyval, guint
     (void)keycode;
     EngineState &s = stateOf(engine);
     const bool release = (state & IBUS_RELEASE_MASK) != 0;
+    // 设置面板里改了键:隔一秒看一次,改了就换。热键正按着时不换,免得松开的键对不上(识别还在进行不算按着)。
+    if (g.voiceKeyHeld && !s.voice->active()) g.voiceKeyHeld = false; // 按着却没有语音在进行:松开事件丢了
+    std::string newKeyName;
+    if (!g.voiceKeyHeld && g.voiceKeyWatcher.changed(&newKeyName)) g.voiceKey = resolveVoiceKey(newKeyName);
     if (s.voice->choiceActive()) {
         // 多引擎选择卡打开时键盘归语音:单独的修饰键交还应用;其余键按下时处理,抬起时都吞掉。
         const pinshuo::ChoiceKey key = pinshuo::choiceKeyFromKeysym(keyval, (state & IBUS_SHIFT_MASK) != 0, (state & kChordMask) != 0);
@@ -304,8 +310,12 @@ static gboolean engine_process_key_event(IBusEngine *engine, guint keyval, guint
         return TRUE;
     }
     if (keyval == g.voiceKey) {
-        if (release) return s.voice->released();
+        if (release) {
+            g.voiceKeyHeld = false;
+            return s.voice->released();
+        }
         if (state & disallowedModifiersForVoice(g.voiceKey)) return FALSE;
+        g.voiceKeyHeld = true;
         return s.voice->pressed();
     }
     if (release) return FALSE;
@@ -435,7 +445,11 @@ int main(int argc, char **argv) {
         return 2;
     }
     g.withPinyin = engineName == "pinshuo";
-    g.voiceKey = resolveVoiceKey();
+    {
+        std::string name;
+        g.voiceKeyWatcher.changed(&name);
+        g.voiceKey = resolveVoiceKey(name);
+    }
 
     // 没有 Gateway 地址的前端要明确报错,不用默认地址凑合运行(与 fcitx5 插件一致)。
     pinshuo::GatewayAddress address;
@@ -450,6 +464,8 @@ int main(int argc, char **argv) {
         // 能力未知不是启动失败:输入照常进行,按键时再经 Gateway 判断。
         g_warning("pinshuo: gateway capabilities unknown: %s", error.c_str());
     }
+    // 常驻读 Gateway 状态,转给界面辅助进程的托盘。Gateway 此刻连不上也没关系:监视会报"连不上"并重连。
+    pinshuo::StatusWatcher::startShared("ibus");
 
     ibus_init();
     IBusBus *bus = ibus_bus_new();

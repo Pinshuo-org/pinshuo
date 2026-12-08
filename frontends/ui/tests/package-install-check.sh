@@ -36,11 +36,12 @@ start_helper() { # start_helper <日志> [环境变量...]
     HELPER=$!
     for _ in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/pinshuo-ui.sock" ] && break; sleep 0.1; done
 }
-start_helper /work/run.log
+start_helper /work/run.log PINSHUO_UI_SNAPSHOT_DIR=/work PINSHUO_UI_SNAPSHOT_MS=0
 sleep 1
 kill -0 "$HELPER" 2>/dev/null; check $? "the helper starts and keeps running"
 check $([ -S "$XDG_RUNTIME_DIR/pinshuo-ui.sock" ]; echo $?) "it listens on the UI socket"
-! grep -qi "module .* is not installed\|qml.*error\|Failed to load\|Cannot load\|could not find" /work/run.log; check $? "the log has no QML or plugin loading error"
+! grep -qi "module .* is not installed\|qml.*error\|Failed to load\|Cannot load\|could not find\|Qt Labs Platform requires Qt Widgets" /work/run.log; check $? "the log has no QML or plugin loading error"
+test -s /work/tray-state.json; check $? "the installed helper renders the tray state"
 grep -q "覆盖层模式" /work/run.log; check $? "it reports the overlay mode it chose"
 kill "$HELPER" 2>/dev/null; wait "$HELPER" 2>/dev/null
 

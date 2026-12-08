@@ -77,6 +77,8 @@ public:
     // 辅助进程能显示悬浮工具栏、设置面板(HelperFeatures.toolbar、settings_panel)。老的辅助进程不报告,前端就不发 Toolbar、OpenSettings。
     bool supportsToolbar() const;
     bool supportsSettingsPanel() const;
+    // 辅助进程能在系统托盘里显示服务状态(HelperFeatures.tray)。
+    bool supportsTray() const;
     // 辅助进程还能按光标矩形摆放(HelperFeatures.caret_follow)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
     // 换成不跟随的窗口是退步。语音面板不要求(它本来就在固定位置)。
     bool canFollowCaret() const;
@@ -97,6 +99,11 @@ public:
     // 这次连接失败或辅助进程不支持就丢弃(不会在很久以后突然弹出)。
     void openSettings(const std::string &page = std::string());
 
+    // 托盘的服务状态(Gateway 是否在线、各能力和各后端)。只记最近一次;已连上且辅助进程支持托盘就立即发,
+    // 之后每次连上辅助进程都补发。不回话、不受 200 毫秒规则约束。辅助进程不支持(没报告 tray)就不发。
+    // 从收到第一条状态起主动连接辅助进程,断开后会重试,即使状态没有变化。
+    void setServiceOverview(const ui::v1::ServiceOverview &overview);
+
     // 发一个带面板的 Scene(seq 由这里分配)。返回 seq;返回 0 表示不可用,调用者此刻就要画系统自带的界面。
     // placement 不为空时,先于 Scene 发出(同一把锁内,中间不会插进别人的消息),面板出现时位置已经对了。
     uint64_t show(uint64_t subscription, ui::v1::Scene scene, const ui::v1::Placement *placement = nullptr);
@@ -116,6 +123,8 @@ private:
     void warmUpLocked();
     // 整体工具栏状态变了或刚连上:把当前状态发给辅助进程(要持有 mu_)。force 为真时即使与上次发的相同也发(新连接)。
     void pushToolbarLocked(bool force);
+    // 把最近一次的托盘状态发给辅助进程(要持有 mu_)。没有状态或辅助进程不支持就什么也不做。
+    void pushOverviewLocked();
     // 连一次并一直读到流结束。返回结束的原因(固定字符串)。
     std::string runConnection();
     bool connectChannel(std::shared_ptr<grpc::Channel> channel);
@@ -133,6 +142,9 @@ private:
     bool locatesPopup_ = false;
     bool helperToolbar_ = false;
     bool helperSettings_ = false;
+    bool helperTray_ = false;
+    bool haveOverview_ = false;
+    ui::v1::ServiceOverview overview_;  // 最近一次的托盘状态
     std::set<uint64_t> toolbarActive_;  // 报告"拼说是当前输入法"的订阅者
     bool toolbarSent_ = false;          // 当前连接上最后发出的整体状态
     bool settingsPending_ = false;      // 连上后要发 OpenSettings

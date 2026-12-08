@@ -19,6 +19,7 @@
 #include <fcitx/userinterfacemanager.h>
 #include <fcitx/text.h>
 
+#include "status-watcher.h"
 #include "ui-client.h"
 
 namespace pinshuo {
@@ -157,6 +158,8 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
                                                  ev.inputContext()->propertyFor(&factory_)->controller->caretMoved();
                                              }));
     FCITX_INFO() << "pinshuo: loaded";
+    // 常驻读 Gateway 状态,转给界面辅助进程的托盘。Gateway 此刻连不上也没关系:监视会报"连不上"并重连。
+    StatusWatcher::startShared("fcitx5");
     client::v1::GetCapabilitiesResponse response;
     std::string error;
     if (!client_->connection().getCapabilities(kCapabilityTimeout, &response, &error)) {

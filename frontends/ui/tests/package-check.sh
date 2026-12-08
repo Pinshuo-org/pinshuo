@@ -65,6 +65,7 @@ deb)
     echo "$reqs" | grep -qx "qt6-wayland" ; check $? "qt6-wayland (the Wayland platform plugin) is a dependency"
     echo "$reqs" | grep -qx "layer-shell-qt" ; check $? "layer-shell-qt (the overlay platform plugin) is a dependency"
     echo "$reqs" | grep -qx "qml6-module-qtquick" ; check $? "qml6-module-qtquick (the QML module main.qml imports) is a dependency"
+    echo "$reqs" | grep -qx "qml6-module-qt-labs-platform" ; check $? "qml6-module-qt-labs-platform (the tray module) is a dependency"
     ;;
 esac
 ! echo "$reqs" | grep -qi "fcitx\|ibus\|pinshuo" ; check $? "the helper depends on no input method framework and no other pinshuo package"
