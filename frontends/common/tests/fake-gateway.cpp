@@ -214,5 +214,54 @@ grpc::Status FakeGateway::SessionEvents(grpc::ServerContext *context, const clie
     return grpc::Status::OK;
 }
 
+void FakeGateway::pushStatus(client::v1::StatusOverview status) {
+    {
+        std::lock_guard<std::mutex> lock(statusMu_);
+        latestStatus_ = std::move(status);
+        haveStatus_ = true;
+        ++statusVersion_;
+    }
+    statusCv_.notify_all();
+}
+
+void FakeGateway::closeStatus() {
+    {
+        std::lock_guard<std::mutex> lock(statusMu_);
+        ++statusCloseEpoch_;
+    }
+    statusCv_.notify_all();
+}
+
+grpc::Status FakeGateway::WatchStatus(grpc::ServerContext *context, const client::v1::WatchStatusRequest *,
+                                      grpc::ServerWriter<client::v1::StatusOverview> *writer) {
+    record(Call{"WatchStatus", ""});
+    if (watchUnimplemented.load()) return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "fake: old gateway");
+    ++watchStreams_;
+    uint64_t seen = 0;
+    uint64_t epoch;
+    {
+        std::lock_guard<std::mutex> lock(statusMu_);
+        epoch = statusCloseEpoch_;
+    }
+    while (!context->IsCancelled()) {
+        client::v1::StatusOverview next;
+        bool send = false;
+        {
+            std::unique_lock<std::mutex> lock(statusMu_);
+            statusCv_.wait_for(lock, std::chrono::milliseconds(20),
+                               [&] { return statusCloseEpoch_ != epoch || (haveStatus_ && statusVersion_ != seen); });
+            if (statusCloseEpoch_ != epoch) break;
+            if (haveStatus_ && statusVersion_ != seen) {
+                next = latestStatus_;
+                seen = statusVersion_;
+                send = true;
+            }
+        }
+        if (send && !writer->Write(next)) break;
+    }
+    --watchStreams_;
+    return grpc::Status::OK;
+}
+
 } // namespace test
 } // namespace pinshuo

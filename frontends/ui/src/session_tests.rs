@@ -11,7 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
-use pinshuo_proto::client::{CandidatePage, EngineRecord, LaneState, SpeechChoiceItem, SpeechPhase};
+use pinshuo_proto::client::{
+    CandidatePage, CandidateSources, EngineRecord, LaneState, PinyinLane, PinyinLaneState, PreferredReason, SpeechChoiceItem, SpeechPhase,
+};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
     frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
@@ -135,6 +137,7 @@ fn card_scene(seq: u64) -> Scene {
                 total: 8,
                 texts: vec!["你好".into(), "你号".into(), "拟好".into()],
                 highlight_in_page: 1,
+                ..Default::default()
             }),
             run_text: "今天".into(),
             picked_in_page: None,
@@ -356,7 +359,7 @@ async fn first_message_must_be_hello() {
 
 // 覆盖层端到端(需要无头 sway,全部 ignore;见 tests/run-in-container.sh overlay)。
 #[path = "overlay_tests.rs"]
-mod overlay_tests;
+pub(crate) mod overlay_tests;
 
 // 真实桌面(KDE Wayland)上的覆盖层验证,全部 ignore,手动在真实会话里跑(见 README)。
 #[path = "real_tests.rs"]
@@ -407,7 +410,7 @@ async fn two_lanes_show_each_engines_draft() {
     let scene = voice_scene(
         1,
         SpeechPhase::Listening,
-        vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("local", LaneState::Listening, "我想用报输入")],
+        vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("sensevoice", LaneState::Listening, "我想用报输入")],
         None,
     );
     let state = show(&helper, &tx, &mut inbound, scene).await;
@@ -449,14 +452,14 @@ async fn three_lane_choice_with_second_highlighted() {
         items: vec![
             choice_item(&["doubao"], "天上午九点半要参加产品评审会议"),
             choice_item(&["xunfei"], "天上午神点半要参加产品评审会议"),
-            choice_item(&["local"], "天上午九点半要参加产品评审会议,请"),
+            choice_item(&["sensevoice"], "天上午九点半要参加产品评审会议,请"),
         ],
         highlight: 1,
         auto_index: 0,
         differences: 1,
         ..Default::default()
     };
-    let lanes = vec![lane("doubao", LaneState::Ready, "x"), lane("xunfei", LaneState::Ready, "y"), lane("local", LaneState::Ready, "z")];
+    let lanes = vec![lane("doubao", LaneState::Ready, "x"), lane("xunfei", LaneState::Ready, "y"), lane("sensevoice", LaneState::Ready, "z")];
     let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, lanes, Some(choice))).await;
     let c = &state["choice"];
     assert_eq!(c["rows"].as_array().map(Vec::len), Some(3));
@@ -501,7 +504,7 @@ async fn merged_choice_lists_both_engines_on_one_item() {
     expect_hello(&mut inbound).await;
 
     let choice = VoiceChoice {
-        items: vec![choice_item(&["doubao", "local"], "我想用豆包输入法"), choice_item(&["xunfei"], "我想用豆包输入发")],
+        items: vec![choice_item(&["doubao", "sensevoice"], "我想用豆包输入法"), choice_item(&["xunfei"], "我想用豆包输入发")],
         highlight: 0,
         auto_index: 0,
         differences: 1,
@@ -509,10 +512,10 @@ async fn merged_choice_lists_both_engines_on_one_item() {
         countdown_total_ms: 6000,
     };
     let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
-    assert_eq!(state["choice"]["rows"][0]["name"], "豆包 + 本地");
-    assert_eq!(state["choice"]["rows"][0]["ids"], json!(["doubao", "local"]));
+    assert_eq!(state["choice"]["rows"][0]["name"], "豆包 + SenseVoice");
+    assert_eq!(state["choice"]["rows"][0]["ids"], json!(["doubao", "sensevoice"]));
     assert_eq!(state["choice"]["rows"][1]["name"], "讯飞");
-    assert_eq!(state["choice"]["auto"], "豆包 + 本地");
+    assert_eq!(state["choice"]["auto"], "豆包 + SenseVoice");
 }
 
 /// 选完之后,最终文字单独一条 ENDED/FINAL:选择卡收起,界面回到普通的语音胶囊。
@@ -618,7 +621,7 @@ async fn merged_choice_with_four_engines_and_the_record_strip() {
 
     let choice = VoiceChoice {
         items: vec![
-            choice_item(&["doubao", "local"], "明天上午九点半要参加产品评审会议"),
+            choice_item(&["doubao", "sensevoice"], "明天上午九点半要参加产品评审会议"),
             choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议"),
             choice_item(&["azure"], "明天上午九点半要参加产品平审会议"),
         ],
@@ -630,10 +633,10 @@ async fn merged_choice_with_four_engines_and_the_record_strip() {
     };
     let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
     scene.voice.as_mut().unwrap().record =
-        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("local", 120, 31), record("azure", 0, 0)];
+        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31), record("azure", 0, 0)];
     let state = show(&helper, &tx, &mut inbound, scene).await;
     assert_eq!(state["record"].as_array().map(Vec::len), Some(4));
-    assert_eq!(state["choice"]["rows"][0]["names"], json!(["豆包", "本地"]));
+    assert_eq!(state["choice"]["rows"][0]["names"], json!(["豆包", "SenseVoice"]));
     assert_eq!(state["choice"]["rows"][0]["colors"], json!(["#6b9aff", "#a8dc58"]));
 }
 
@@ -667,4 +670,152 @@ async fn lanes_and_choice_follow_the_large_size() {
     let mut scene = voice_scene(2, SpeechPhase::Recognizing, vec![], Some(choice));
     scene.voice.as_mut().unwrap().record = vec![record("doubao", 120, 72), record("xunfei", 40, 9)];
     show(&helper, &tx, &mut inbound, scene).await;
+}
+
+// ---------------------------------------------------------------------------
+// 多拼音后端(决策 0009、0014):候选来源、引擎条、优选缘由
+// ---------------------------------------------------------------------------
+
+fn sources(ids: &[&[&str]]) -> Vec<CandidateSources> {
+    ids.iter().map(|one| CandidateSources { engine_ids: one.iter().map(|s| s.to_string()).collect() }).collect()
+}
+
+fn pinyin_lane(id: &str, on: bool) -> PinyinLane {
+    PinyinLane { engine_id: id.into(), state: if on { PinyinLaneState::Active } else { PinyinLaneState::Dropped } as i32 }
+}
+
+/// 一张带来源信息的候选卡片。`rows` 是 (候选文字, 给出它的引擎)。
+fn multi_card(seq: u64, highlight: u32, rows: &[(&str, &[&str])], lanes: Vec<PinyinLane>, preferred: PreferredReason) -> Scene {
+    Scene {
+        seq,
+        card: Some(CandidateCard {
+            preedit: "ni'hao".into(),
+            cursor: 6,
+            page: Some(CandidatePage {
+                snapshot: seq,
+                page_index: 0,
+                page_count: 1,
+                page_size: 5,
+                total: rows.len() as u32,
+                texts: rows.iter().map(|(t, _)| t.to_string()).collect(),
+                highlight_in_page: highlight,
+                sources: sources(&rows.iter().map(|(_, ids)| *ids).collect::<Vec<_>>()),
+                lanes,
+                preferred: preferred as i32,
+            }),
+            run_text: String::new(),
+            picked_in_page: None,
+        }),
+        ..Default::default()
+    }
+}
+
+/// 三路都在:你好三家一致(优选 · 多数一致),拟好只有豆包,你号只有搜狗;高亮第二项时给出它的引擎亮起。
+#[tokio::test]
+async fn three_pinyin_lanes_show_who_gave_each_candidate() {
+    let helper = Helper::spawn("three_pinyin_lanes_show_who_gave_each_candidate").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = || vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true), pinyin_lane("wanxiang", true)];
+    let rows: &[(&str, &[&str])] = &[
+        ("你好", &["doubao", "sogou", "wanxiang"]),
+        ("拟好", &["doubao"]),
+        ("你号", &["sogou", "wanxiang"]),
+        ("尼豪", &["wanxiang"]),
+    ];
+    let state = show(&helper, &tx, &mut inbound, multi_card(1, 0, rows, lanes(), PreferredReason::Consensus)).await;
+    assert_eq!(state["preferred"], 2);
+    assert_eq!(state["pinyin_lanes"].as_array().map(Vec::len), Some(3));
+    assert_eq!(state["pinyin_lanes"][0]["name"], "豆包");
+    assert_eq!(state["pinyin_lanes"][1]["name"], "搜狗");
+    assert_eq!(state["pinyin_lanes"][2]["name"], "万象");
+    assert_eq!(state["pinyin_lanes"][2]["on"], true);
+    assert_eq!(state["sources"][0]["ids"], json!(["doubao", "sogou", "wanxiang"]));
+    assert_eq!(state["sources"][1]["ids"], json!(["doubao"]));
+
+    // 光标下移到第二项:同一份来源,只有高亮变了;优选标签仍在第一项。
+    show(&helper, &tx, &mut inbound, multi_card(2, 1, rows, lanes(), PreferredReason::Consensus)).await;
+}
+
+/// 一路中途退出:引擎条里标"退出",候选不再有它;只剩一路时没有优选标签。
+#[tokio::test]
+async fn a_pinyin_lane_that_dropped_out_is_marked() {
+    let helper = Helper::spawn("a_pinyin_lane_that_dropped_out_is_marked").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let both = vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true)];
+    let rows: &[(&str, &[&str])] = &[("你好", &["doubao", "sogou"]), ("拟好", &["doubao"]), ("你号", &["sogou"])];
+    show(&helper, &tx, &mut inbound, multi_card(1, 0, rows, both, PreferredReason::Anchor)).await;
+
+    let one = vec![pinyin_lane("doubao", true), pinyin_lane("sogou", false)];
+    let rows: &[(&str, &[&str])] = &[("你好", &["doubao"]), ("拟好", &["doubao"])];
+    let state = show(&helper, &tx, &mut inbound, multi_card(2, 0, rows, one, PreferredReason::Unspecified)).await;
+    assert_eq!(state["pinyin_lanes"][1]["on"], false);
+    assert_eq!(state["preferred"], 0);
+}
+
+/// 单后端的页没有来源信息:界面状态里也没有,卡片画原来的样子。来源数与候选数对不上时宁可不画。
+#[tokio::test]
+async fn single_backend_and_mismatched_sources_draw_nothing_extra() {
+    let helper = Helper::spawn("single_backend_and_mismatched_sources_draw_nothing_extra").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let state = show(&helper, &tx, &mut inbound, card_scene(1)).await;
+    assert!(state["pinyin_lanes"].is_null() || state["pinyin_lanes"].as_array().is_some_and(Vec::is_empty));
+    assert!(state["sources"].is_null() || state["sources"].as_array().is_some_and(Vec::is_empty));
+    assert_eq!(state["preferred"], 0);
+
+    // 两路,但来源只有一项(候选有两项):没有圆点,引擎条照常。
+    let mut scene = multi_card(2, 0, &[("你好", &["doubao"]), ("拟好", &["doubao"])], vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true)], PreferredReason::Anchor);
+    scene.card.as_mut().unwrap().page.as_mut().unwrap().sources.pop();
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    assert!(state["sources"].is_null() || state["sources"].as_array().is_some_and(Vec::is_empty));
+    assert_eq!(state["pinyin_lanes"].as_array().map(Vec::len), Some(2));
+}
+
+/// 浅色卡片、四路引擎、两页:圆点的颜色压暗后仍看得清;长候选不挤掉圆点;优选标签只在第一页。
+#[tokio::test]
+async fn four_pinyin_lanes_on_a_light_card_over_two_pages() {
+    let cfg = tempfile::tempdir().unwrap();
+    let dir = cfg.path().join("pinshuo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("candidate-scheme"), "light\n").unwrap();
+    std::fs::write(dir.join("candidate-theme"), "indigo\n").unwrap();
+    let helper = Helper::spawn_with_env("four_pinyin_lanes_on_a_light_card_over_two_pages", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true), pinyin_lane("wanxiang", true), pinyin_lane("xunfei", false)];
+    let rows: &[(&str, &[&str])] = &[
+        ("明天上午九点半要参加产品评审会议", &["doubao", "sogou", "wanxiang"]),
+        ("明天上午九点半", &["doubao", "wanxiang"]),
+        ("明天上午", &["sogou"]),
+        ("明天", &["doubao", "sogou", "wanxiang"]),
+        ("名", &["wanxiang"]),
+    ];
+    let mut first = multi_card(1, 0, rows, lanes.clone(), PreferredReason::Anchor);
+    {
+        let page = first.card.as_mut().unwrap().page.as_mut().unwrap();
+        page.page_count = 2;
+        page.total = 9;
+    }
+    let state = show(&helper, &tx, &mut inbound, first).await;
+    assert_eq!(state["pinyin_lanes"].as_array().map(Vec::len), Some(4));
+    assert_eq!(state["pinyin_lanes"][3]["name"], "讯飞");
+    assert_eq!(state["pinyin_lanes"][3]["on"], false);
+
+    // 第二页:优选标签消失(它只说第一项),引擎条和圆点还在。
+    let mut second = multi_card(2, 0, &[("名天", &["sogou"]), ("鸣天", &["doubao", "sogou"])], lanes, PreferredReason::Anchor);
+    {
+        let page = second.card.as_mut().unwrap().page.as_mut().unwrap();
+        page.page_index = 1;
+        page.page_count = 2;
+        page.total = 9;
+    }
+    let state = show(&helper, &tx, &mut inbound, second).await;
+    assert_eq!(state["preferred"], 0);
+    assert_eq!(state["sources"].as_array().map(Vec::len), Some(2));
 }

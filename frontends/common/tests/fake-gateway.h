@@ -104,6 +104,14 @@ public:
     void pushEvent(client::v1::SessionEvent event);
     void closeEvents();
 
+    // 状态监视(WatchStatus):每条流先收到最近一次推送的状态(没有就等),之后每次 pushStatus 都收到最新的一条
+    // (快速连推时可能合并,和真的 Gateway 一样只保证最终状态)。closeStatus 关掉当前所有流(模拟 Gateway 退出),
+    // 之后的新流照常工作。watchUnimplemented 为真时 WatchStatus 返回 UNIMPLEMENTED(模拟老的 Gateway)。
+    void pushStatus(client::v1::StatusOverview status);
+    void closeStatus();
+    int watchStreams() const { return watchStreams_.load(); }
+    std::atomic<bool> watchUnimplemented{false};
+
     grpc::Status GetCapabilities(grpc::ServerContext *context, const client::v1::GetCapabilitiesRequest *request,
                                  client::v1::GetCapabilitiesResponse *response) override;
     grpc::Status OpenSession(grpc::ServerContext *context, const client::v1::OpenSessionRequest *request,
@@ -128,6 +136,8 @@ public:
                               client::v1::SpeechChooseResponse *response) override;
     grpc::Status SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
                                grpc::ServerWriter<client::v1::SessionEvent> *writer) override;
+    grpc::Status WatchStatus(grpc::ServerContext *context, const client::v1::WatchStatusRequest *request,
+                             grpc::ServerWriter<client::v1::StatusOverview> *writer) override;
 
 private:
     FakeGateway() = default;
@@ -147,6 +157,14 @@ private:
     std::deque<client::v1::SessionEvent> eventsQueue_;
     bool eventsClosed_ = false;
     uint64_t nextEventSeq_ = 1;
+
+    std::mutex statusMu_;
+    std::condition_variable statusCv_;
+    bool haveStatus_ = false;
+    client::v1::StatusOverview latestStatus_;
+    uint64_t statusVersion_ = 0;
+    uint64_t statusCloseEpoch_ = 0;
+    std::atomic<int> watchStreams_{0};
 };
 
 } // namespace test

@@ -22,6 +22,12 @@ pub struct View {
     pub run_text: String,
     /// 刚上屏的候选在页内的下标;没有为 -1。
     pub picked: i32,
+    /// 多拼音后端:与 `candidates` 对齐,每个候选一项(JSON,见 `pinyin_sources_json`);单后端或没有来源信息为空。
+    pub cand_sources: String,
+    /// 多拼音后端:每个配置的后端一项(JSON,见 `pinyin_lanes_json`);单后端为空。
+    pub pinyin_lanes: String,
+    /// 多拼音后端:第一项(优选)的缘由,0 没有,1 锚定引擎的第一项,2 多数一致。
+    pub pinyin_preferred: i32,
 
     pub voice_visible: bool,
     pub voice_phase: i32,
@@ -65,6 +71,12 @@ impl View {
                 v.highlight = page.highlight_in_page.min(last) as i32;
                 v.page_index = page.page_index as i32;
                 v.page_count = page.page_count as i32;
+                // 至少两路(含已退出的)才是多后端;只有一条通道时不画。
+                if page.lanes.len() >= 2 {
+                    v.pinyin_lanes = pinyin_lanes_json(&page.lanes);
+                    v.cand_sources = pinyin_sources_json(&page.sources, page.texts.len());
+                    v.pinyin_preferred = if page.page_index == 0 { page.preferred.clamp(0, 2) } else { 0 };
+                }
             }
             if let Some(picked) = card.picked_in_page {
                 v.picked = picked as i32;
@@ -139,6 +151,9 @@ impl View {
     pub fn state_json(&self) -> Value {
         json!({
             "card": self.card_visible,
+            "sources": serde_json::from_str::<Value>(&self.cand_sources).unwrap_or(Value::Null),
+            "pinyin_lanes": serde_json::from_str::<Value>(&self.pinyin_lanes).unwrap_or(Value::Null),
+            "preferred": self.pinyin_preferred,
             "voice": self.voice_visible,
             "phase": self.voice_phase,
             "outcome": self.voice_outcome,
@@ -158,6 +173,32 @@ fn lane_state_name(state: i32) -> &'static str {
         LaneState::Failed => "failed",
         LaneState::Unspecified => "",
     }
+}
+
+/// 多拼音后端的各路(JSON 数组,按配置顺序):`id`、`name`、`color`、`on`(这一段组合里是否仍在参与)。
+/// 界面的"引擎条"和候选行右侧的圆点矩阵都按这个顺序排列,所以同一个引擎在每一行的同一列。
+pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String {
+    use pinshuo_proto::client::PinyinLaneState;
+    let items: Vec<Value> = lanes
+        .iter()
+        .take(6)
+        .map(|lane| {
+            let (name, color) = engines::describe(&lane.engine_id);
+            let on = PinyinLaneState::try_from(lane.state) == Ok(PinyinLaneState::Active);
+            json!({"id": lane.engine_id, "name": name, "color": color, "on": on})
+        })
+        .collect();
+    Value::Array(items).to_string()
+}
+
+/// 当前页每个候选的来源(JSON 数组,与候选一一对应):`ids`(给出它的引擎标识)。
+/// 数量与候选数不符时视为没有来源信息,返回空串:界面宁可不画,也不把圆点标在错的候选上。
+pub fn pinyin_sources_json(sources: &[pinshuo_proto::client::CandidateSources], texts: usize) -> String {
+    if sources.len() != texts {
+        return String::new();
+    }
+    let items: Vec<Value> = sources.iter().map(|s| json!({"ids": s.engine_ids})).collect();
+    Value::Array(items).to_string()
 }
 
 /// 通道视图(JSON 数组,每条通道一项):`id`、`name`、`color`、`state`、`marks`([文字, "s"|"d"] 段落,"d" 为有改动)、
@@ -284,6 +325,7 @@ mod tests {
                 total: 8,
                 texts: texts.iter().map(|s| s.to_string()).collect(),
                 highlight_in_page: highlight,
+                ..Default::default()
             }),
             run_text: "今天".into(),
             picked_in_page: None,
@@ -416,6 +458,67 @@ mod tests {
         assert!(v.voice_draft.is_empty() && v.voice_final.is_empty() && v.voice_verify.is_empty());
         assert_eq!(v.voice_level, 0.0);
     }
+
+    #[test]
+    fn multi_pinyin_page_carries_lanes_sources_and_the_reason() {
+        use pinshuo_proto::client::{CandidateSources, PinyinLane, PinyinLaneState, PreferredReason};
+        let mut c = card(&["你好", "拟好"], 0);
+        let page = c.page.as_mut().unwrap();
+        page.sources = vec![
+            CandidateSources { engine_ids: vec!["doubao".into(), "sogou".into()] },
+            CandidateSources { engine_ids: vec!["doubao".into()] },
+        ];
+        page.lanes = vec![
+            PinyinLane { engine_id: "doubao".into(), state: PinyinLaneState::Active as i32 },
+            PinyinLane { engine_id: "sogou".into(), state: PinyinLaneState::Dropped as i32 },
+        ];
+        page.preferred = PreferredReason::Consensus as i32;
+        let v = View::from_scene(&Scene { card: Some(c), ..Default::default() });
+        assert_eq!(v.pinyin_preferred, 2);
+        let lanes: Value = serde_json::from_str(&v.pinyin_lanes).unwrap();
+        assert_eq!(lanes[0]["name"], "豆包");
+        assert_eq!(lanes[0]["on"], true);
+        assert_eq!(lanes[1]["name"], "搜狗");
+        assert_eq!(lanes[1]["on"], false);
+        let src: Value = serde_json::from_str(&v.cand_sources).unwrap();
+        assert_eq!(src[0]["ids"], json!(["doubao", "sogou"]));
+        assert_eq!(src[1]["ids"], json!(["doubao"]));
+    }
+
+    #[test]
+    fn single_lane_or_no_lanes_is_not_multi_pinyin() {
+        use pinshuo_proto::client::{PinyinLane, PinyinLaneState, PreferredReason};
+        let mut c = card(&["你好"], 0);
+        let page = c.page.as_mut().unwrap();
+        page.lanes = vec![PinyinLane { engine_id: "doubao".into(), state: PinyinLaneState::Active as i32 }];
+        page.preferred = PreferredReason::Anchor as i32;
+        let v = View::from_scene(&Scene { card: Some(c), ..Default::default() });
+        assert!(v.pinyin_lanes.is_empty() && v.cand_sources.is_empty());
+        assert_eq!(v.pinyin_preferred, 0, "单路没有优选可言");
+        assert!(View::from_scene(&Scene { card: Some(card(&["你好"], 0)), ..Default::default() }).pinyin_lanes.is_empty());
+    }
+
+    #[test]
+    fn sources_that_do_not_match_the_candidates_are_dropped() {
+        use pinshuo_proto::client::CandidateSources;
+        let one = [CandidateSources { engine_ids: vec!["doubao".into()] }];
+        assert_eq!(pinyin_sources_json(&one, 2), "");
+        assert_ne!(pinyin_sources_json(&one, 1), "");
+    }
+
+    #[test]
+    fn the_preferred_reason_only_shows_on_the_first_page() {
+        use pinshuo_proto::client::{PinyinLane, PinyinLaneState, PreferredReason};
+        let mut c = card(&["你好"], 0);
+        let page = c.page.as_mut().unwrap();
+        page.page_index = 1;
+        page.lanes = vec![
+            PinyinLane { engine_id: "doubao".into(), state: PinyinLaneState::Active as i32 },
+            PinyinLane { engine_id: "sogou".into(), state: PinyinLaneState::Active as i32 },
+        ];
+        page.preferred = PreferredReason::Anchor as i32;
+        assert_eq!(View::from_scene(&Scene { card: Some(c), ..Default::default() }).pinyin_preferred, 0);
+    }
 }
 
 #[cfg(test)]
@@ -449,14 +552,14 @@ mod multi_tests {
     #[test]
     fn two_lanes_listening_carry_names_colours_and_marks() {
         let v = View::from_scene(&voice_with(
-            vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("local", LaneState::Listening, "我想用报输入")],
+            vec![lane("doubao", LaneState::Listening, "我想用包输入"), lane("sensevoice", LaneState::Listening, "我想用报输入")],
             None,
         ));
         let lanes: Value = serde_json::from_str(&v.lanes).unwrap();
         let lanes = lanes.as_array().unwrap();
         assert_eq!(lanes.len(), 2);
         assert_eq!((lanes[0]["name"].as_str(), lanes[0]["color"].as_str(), lanes[0]["state"].as_str()), (Some("豆包"), Some("#6b9aff"), Some("listen")));
-        assert_eq!(lanes[1]["name"], "本地");
+        assert_eq!(lanes[1]["name"], "SenseVoice");
         assert_eq!(lanes[0]["marks"], json!([["我想用", "s"], ["包", "d"], ["输入", "s"]]));
         assert_eq!(lanes[0]["diffs"], 1);
         assert!(v.choice.is_empty());
@@ -465,7 +568,7 @@ mod multi_tests {
     #[test]
     fn choice_replaces_the_lanes_and_carries_countdown_and_merged_names() {
         let choice = VoiceChoice {
-            items: vec![item(&["doubao", "local"], "今天天气很好"), item(&["xunfei"], "今天天汽很好")],
+            items: vec![item(&["doubao", "sensevoice"], "今天天气很好"), item(&["xunfei"], "今天天汽很好")],
             highlight: 1,
             countdown_ms: 1500,
             countdown_total_ms: 3000,
@@ -486,10 +589,10 @@ mod multi_tests {
         assert!(v.lanes.is_empty(), "选择卡取代通道视图");
         let c: Value = serde_json::from_str(&v.choice).unwrap();
         assert_eq!(c["highlight"], 1);
-        assert_eq!(c["auto"], "豆包 + 本地");
+        assert_eq!(c["auto"], "豆包 + SenseVoice");
         assert_eq!((c["cd"].as_u64(), c["cdTotal"].as_u64()), (Some(1500), Some(3000)));
         assert_eq!(c["differences"], 1);
-        assert_eq!(c["rows"][0]["name"], "豆包 + 本地");
+        assert_eq!(c["rows"][0]["name"], "豆包 + SenseVoice");
         assert_eq!(c["rows"][0]["color"], "#6b9aff");
         assert_eq!(c["rows"][1]["fold"], c["rows"][1]["full"]);
         assert_eq!(c["aligned"], true);
@@ -509,7 +612,7 @@ mod multi_tests {
 
     #[test]
     fn finishing_clears_the_multi_engine_state() {
-        let mut v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Ready, "a"), lane("local", LaneState::Ready, "b")], None));
+        let mut v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Ready, "a"), lane("sensevoice", LaneState::Ready, "b")], None));
         assert!(!v.lanes.is_empty());
         v.mark_voice_done();
         assert!(v.lanes.is_empty() && v.choice.is_empty());
@@ -517,7 +620,7 @@ mod multi_tests {
 
     #[test]
     fn unknown_engine_and_unknown_state_are_shown_as_they_are() {
-        let json = lanes_json(&[lane("mystery", LaneState::Unspecified, "你好"), lane("local", LaneState::Failed, "")]);
+        let json = lanes_json(&[lane("mystery", LaneState::Unspecified, "你好"), lane("sensevoice", LaneState::Failed, "")]);
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!((v[0]["name"].as_str(), v[0]["color"].as_str(), v[0]["state"].as_str()), (Some("mystery"), Some("#9aa0a8"), Some("")));
         assert_eq!(v[1]["state"], "failed");
@@ -526,7 +629,7 @@ mod multi_tests {
 
     #[test]
     fn state_json_reports_what_the_bridge_will_show() {
-        let v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Listening, "我"), lane("local", LaneState::Listening, "你")], None));
+        let v = View::from_scene(&voice_with(vec![lane("doubao", LaneState::Listening, "我"), lane("sensevoice", LaneState::Listening, "你")], None));
         let s = v.state_json();
         assert_eq!((s["voice"].clone(), s["card"].clone()), (json!(true), json!(false)));
         assert_eq!(s["lanes"].as_array().map(Vec::len), Some(2));
@@ -545,7 +648,7 @@ mod multi_tests {
         assert_eq!(record_json(&[r("doubao", 0, 0), r("xunfei", 0, 0)]), "[]");
         assert_eq!(record_json(&[]), "[]");
         // won 比 picks 大的坏数据不会超过 100%。
-        let v: Value = serde_json::from_str(&record_json(&[r("local", 4, 9)])).unwrap();
+        let v: Value = serde_json::from_str(&record_json(&[r("sensevoice", 4, 9)])).unwrap();
         assert_eq!(v[0]["pct"], json!(100));
     }
 }

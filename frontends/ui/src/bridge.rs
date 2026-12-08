@@ -60,6 +60,9 @@ pub mod qobject {
         #[qproperty(i32, page_count, cxx_name = "pageCount")]
         #[qproperty(QString, run_text, cxx_name = "runText")]
         #[qproperty(i32, picked)]
+        #[qproperty(QString, cand_sources, cxx_name = "candSources")]
+        #[qproperty(QString, pinyin_lanes, cxx_name = "pinyinLanes")]
+        #[qproperty(i32, pinyin_preferred, cxx_name = "pinyinPreferred")]
         #[qproperty(bool, voice_visible, cxx_name = "voiceVisible")]
         #[qproperty(i32, voice_phase, cxx_name = "voicePhase")]
         #[qproperty(f32, voice_level, cxx_name = "voiceLevel")]
@@ -135,6 +138,9 @@ pub struct UiBridgeRust {
     page_count: i32,
     run_text: QString,
     picked: i32,
+    cand_sources: QString,
+    pinyin_lanes: QString,
+    pinyin_preferred: i32,
     voice_visible: bool,
     voice_phase: i32,
     voice_level: f32,
@@ -186,6 +192,9 @@ impl qobject::UiBridge {
         self.as_mut().set_page_count(v.page_count);
         self.as_mut().set_run_text(QString::from(v.run_text.as_str()));
         self.as_mut().set_picked(v.picked);
+        self.as_mut().set_cand_sources(QString::from(v.cand_sources.as_str()));
+        self.as_mut().set_pinyin_lanes(QString::from(v.pinyin_lanes.as_str()));
+        self.as_mut().set_pinyin_preferred(v.pinyin_preferred);
         self.as_mut().set_voice_phase(v.voice_phase);
         self.as_mut().set_voice_level(v.voice_level);
         self.as_mut().set_voice_draft(QString::from(v.voice_draft.as_str()));
@@ -205,7 +214,9 @@ impl qobject::UiBridge {
 
     /// 外观(配色、字体、动画速度)有变化时更新属性。文件按时间戳缓存,没变化就不重读。
     fn refresh_theme(mut self: Pin<&mut Self>) {
-        if let Some(json) = theme::with_loader(|l| l.refresh()) {
+        // 和工具栏共用一个加载器,所以和自己上一次的结果比,而不是问加载器"变了没有"(它一次只告诉第一个来问的)。
+        let json = theme::with_loader(|l| l.current());
+        if String::from(self.theme()) != json {
             self.as_mut().set_theme(QString::from(json.as_str()));
         }
     }
@@ -396,6 +407,7 @@ impl Sink for QtSink {
                 font_pixel_size: appearance.font_pixel_size,
                 reduce_motion: appearance.reduce_motion,
                 accent_rgb: appearance.accent_rgb,
+                ..Default::default()
             })
         });
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
@@ -410,6 +422,18 @@ impl Sink for QtSink {
 
     fn open_settings(&self, request: pinshuo_proto::ui::OpenSettings) {
         crate::settings_panel::request_open(request.page);
+    }
+
+    fn apply_overview(&self, session: u64, overview: pinshuo_proto::ui::ServiceOverview) {
+        crate::tray::apply(session, overview);
+    }
+
+    fn frontend_connected(&self, session: u64) {
+        crate::tray::frontend_connected(session);
+    }
+
+    fn frontend_gone(&self, session: u64) {
+        crate::tray::frontend_gone(session);
     }
 
     fn apply_placement(&self, placement: Placement) {
@@ -488,6 +512,8 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
             locates_system_popup: locator_state.is_some(),
             toolbar: true,
             settings_panel: true,
+            // 托盘开着就声明。桌面没有系统托盘时 Qt 什么也不画,但前端照发状态也无害。
+            tray: crate::tray::enabled(),
         };
         let sink = QtSink {
             qt: Mutex::new(qt),

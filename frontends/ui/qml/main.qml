@@ -7,6 +7,8 @@ import pinshuo.ui
 //   - 配色、字体、动画速度跟随系统(ui.theme,Rust 一侧 theme.rs 从 kdeglobals 和 fcitx5 的 classicui.conf 算出);
 //   - 候选卡片:弹簧入场、行逐个错开出现、数字徽标和"空格"标签、预编辑字母逐个升入、累计行里待确认的词加下划线、高亮方块弹簧移动;
 //   - 语音:深色胶囊(圆点、两圈光环、7 根条随音量跳动)、入场弹簧、完成时绿色对勾和扩散环、没听清时抖动;
+//   - 多拼音后端(决策 0009、0014):候选行右侧的圆点矩阵(每个引擎固定一列:实心给出、空心没给出、短横已退出)、第一项的"优选"标签
+//     (主引擎的第一项,或多数一致)、底部的引擎条(高亮哪一行,给出它的引擎就亮;引擎中途退出时芯片抖一下)。单后端时不出现;
 //   - 多引擎(决策 0007):每个引擎一条通道,结果不一致时是选择卡(编号、差异标注、折叠、倒计时细条、按键提示),
 //     视觉取自台阶 taijie-voice-hud 的 DUAL_* 通道和挑选窗。只有一个引擎时不出现,胶囊照旧。
 // 窗口:覆盖层模式下(ui.overlayMode 非 0)不抢焦点、置顶、点击穿透,并按光标、系统候选窗(Wayland)或回退位置摆放。
@@ -64,19 +66,121 @@ Window {
     property var widths: [0, 0, 0, 0, 0]
     property real maxRowW: 0
 
+    // ---- 多拼音后端(决策 0009、0014):谁给出了哪个候选、谁在参与、首项为什么是它 ----
+    // 只有 Gateway 带了至少两路时才有;单后端时这些全是空,卡片和以前一样。
+    // 每路固定一列:候选行右侧的圆点矩阵和底部的引擎条用同一个顺序,所以同一个引擎在每一行都在同一列。
+    property var cSrc: []                       // 与 cands 对齐,每项 { ids: [...] }
+    property var pLanes: []                     // 每路一项 { id, name, color, on }
+    property string lanesRaw: ""                // 上一次解析的原文:没变就不重建,免得每个键都重放动画
+    property string srcRaw: ""
+    property int pPref: 0                       // 0 没有,1 主引擎的第一项,2 多数一致
+    property int dropSeq: 0                     // 有引擎中途退出时加一;引擎条据此抖一下
+    property var dropIds: []
+    property int joinSeq: 0
+    property var joinIds: []
+    readonly property bool multiPinyin: pLanes.length >= 2
+    // 来源数与候选数对不上时 cSrc 是空的:引擎条照常画,但行里不画圆点(空心圆会被读成"没给出",那是在说谎)。
+    readonly property bool hasSrc: multiPinyin && cSrc.length > 0
+    readonly property real footGap: multiPinyin ? 6 : 0   // 引擎条和最后一行之间多留一点
+    readonly property int activeLanes: { var n = 0; for (var i = 0; i < pLanes.length; ++i) if (pLanes[i].on) n++; return n }
+    readonly property real dotD: Math.round(fs * 0.42)
+    readonly property real slotW: dotD + 8
+    readonly property real matrixW: hasSrc ? pLanes.length * slotW + 12 : 0
+    readonly property real spaceCapW: spaceMeasure.implicitWidth + 14
+    readonly property real prefW: prefMeasure.implicitWidth + 16
+    readonly property string prefLabel: pPref === 2 ? "优选 · 多数一致" : (pPref === 1 ? "优选 · 主引擎" : "")
+    // 浅色卡片上,引擎的亮色(取自深色语音面板)太淡:压暗一点才有足够的对比。
+    function dotTone(c) { return pal.dark ? Qt.color(c) : Qt.darker(Qt.color(c), 1.45) }
+    function supports(i, id) {
+        const e = i >= 0 && i < cSrc.length ? cSrc[i] : null
+        return e !== null && e.ids.indexOf(id) >= 0
+    }
+    // 给读屏软件和快照:谁参与、谁退出。
+    readonly property string laneSummary: {
+        if (!multiPinyin) return ""
+        var on = [], off = []
+        for (var i = 0; i < pLanes.length; ++i) (pLanes[i].on ? on : off).push(pLanes[i].name)
+        return "多路并行:" + on.join("、") + "参与" + (off.length ? ";" + off.join("、") + "已退出" : "")
+    }
+    function noteLanes() {
+        const raw = ui.pinyinLanes
+        const srcNow = ui.candSources
+        if (raw === lanesRaw && srcNow === srcRaw) return
+        var next = []
+        if (raw !== "") { try { next = JSON.parse(raw) } catch (e) { next = [] } }
+        // 退出和重新加入:只在已经有一份旧的名单(同一段连续输入里)时才算,第一次出现不算。
+        if (pLanes.length > 0 && next.length > 0) {
+            var was = {}, drop = [], join = []
+            for (var i = 0; i < pLanes.length; ++i) was[pLanes[i].id] = pLanes[i].on
+            for (var j = 0; j < next.length; ++j) {
+                const prev = was[next[j].id]
+                if (prev === true && !next[j].on) drop.push(next[j].id)
+                else if (prev === false && next[j].on) join.push(next[j].id)
+            }
+            if (drop.length > 0) { dropIds = drop; dropSeq++ }
+            if (join.length > 0) { joinIds = join; joinSeq++ }
+        }
+        if (raw !== lanesRaw) { lanesRaw = raw; pLanes = next }
+        if (srcNow !== srcRaw) {
+            srcRaw = srcNow
+            var src = []
+            if (srcNow !== "") { try { src = JSON.parse(srcNow) } catch (e) { src = [] } }
+            cSrc = src
+        }
+    }
+    function clearLanes() { lanesRaw = ""; srcRaw = ""; pLanes = []; cSrc = []; pPref = 0 }
+
+    // ---- 版式的保持:快速打字时候选数、页数、宽度每个键都在变,卡片的外形不跟着跳 ----
+    // 取"最近约一秒内的最大需求":要变大立即到位,要变小等一等(窗口翻一页才放下),
+    // 所以一串快键里高度和宽度恒定,停手之后才慢慢收。词与词之间只剩累计行时同样晚一拍才收起。
+    readonly property int relaxMs: 900          // 保持窗口:要变小的需求至少存活这么久
+    readonly property int stripHoldMs: 700      // 词间只剩累计行:卡片晚这么久才收起
+    readonly property int enterDelayMs: calm ? 0 : 80     // 第一个键到卡片开始入场之间的停留,把一串连击合成一次出场
+    property int holdRows: 0
+    property real holdFoot: 0
+    property real holdW: 0
+    property int peakRows: 0
+    property real peakFoot: 0
+    property real peakW: 0
+    property bool layStrip: false               // strip 持续够久之后才为真:只管几何,内容仍按 strip 立即收起
+    readonly property real footRaw: (pageTotal > 1 || multiPinyin) && !strip ? footH + footGap : 0
+    function noteLayout() {
+        holdRows = Math.max(holdRows, cands.length); peakRows = Math.max(peakRows, cands.length)
+        holdFoot = Math.max(holdFoot, footRaw); peakFoot = Math.max(peakFoot, footRaw)
+        holdW = Math.max(holdW, rawPanelW); peakW = Math.max(peakW, rawPanelW)
+    }
+    function resetLayout() {
+        holdRows = 0; holdFoot = 0; holdW = 0; peakRows = 0; peakFoot = 0; peakW = 0
+        layStrip = false; stripHold.stop()
+    }
+    onStripChanged: { if (strip) stripHold.restart(); else { stripHold.stop(); layStrip = false } }
+    onRawPanelWChanged: noteLayout()
+    Timer { id: stripHold; interval: root.stripHoldMs; onTriggered: root.layStrip = true }
+    Timer {
+        interval: root.relaxMs; repeat: true; running: root.cardShown
+        onTriggered: {
+            if (root.strip && !root.layStrip) return        // 词间的停留里不放松,免得先缩一截再收起
+            root.holdRows = root.peakRows; root.holdFoot = root.peakFoot; root.holdW = root.peakW
+            root.peakRows = root.cands.length; root.peakFoot = root.footRaw; root.peakW = root.rawPanelW
+        }
+    }
+
     readonly property int hlRow: Math.min(Math.max(0, hlIdx), Math.max(0, cands.length - 1))
-    readonly property real rowsH: cands.length > 0 ? cands.length * rowH + (cands.length - 1) * rowGap : 0
+    readonly property int layRows: Math.min(maxRows, Math.max(cands.length, holdRows))
+    readonly property real rowsH: layRows > 0 ? layRows * rowH + (layRows - 1) * rowGap : 0
     // 待确认的词:高亮候选,空格会把它接到累计行后面。累计行里有字之后才显示(第一个词有自己的行)。
     readonly property string pendingText: (acc.length > 0 && !strip && pickIdx < 0 && cands.length > 0) ? cands[hlRow] : ""
     readonly property real accVpH: acc.length > 0 ? accLineH * Math.min(Math.max(accText.lineCount, 1), accMaxLines) : 0
-    property real accBlock: acc.length > 0 ? accVpH + (strip ? 0 : accGap) : 0
-    Behavior on accBlock { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(190); easing.type: Easing.OutExpo } }
-    readonly property real preBlock: strip ? 0 : preH + (cands.length > 0 ? gap + rowsH : 0)
+    property real accBlock: acc.length > 0 ? accVpH + (layStrip ? 0 : accGap) : 0
+    Behavior on accBlock { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(240); easing.type: Easing.OutCubic } }
+    readonly property real preBlock: layStrip ? 0 : preH + (layRows > 0 ? gap + rowsH : 0)
     readonly property real footTop: pad + accBlock + preBlock
     readonly property real preW: preRow.width + 30
     readonly property real accW: acc.length > 0 ? accMeasure.implicitWidth + 24 : 0
-    readonly property real panelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW) + pad * 2))
-    readonly property real panelH: footTop + pad + (pageTotal > 1 && !strip ? footH : 0)
+    readonly property real footW: multiPinyin && !strip ? chipsRow.width + 24 + (pageTotal > 1 ? pageLabel.width + 12 : 0) : 0
+    readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
+    readonly property real panelW: Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
+    readonly property real panelH: footTop + pad + (layStrip ? 0 : Math.max(footRaw, holdFoot))
 
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     readonly property string accHtml: {
@@ -91,6 +195,15 @@ Window {
         var a = widths.slice(); a[i] = w; widths = a
         maxRowW = Math.max.apply(null, a)
     }
+
+    // 卡片宽度:变宽时立即到位。动画中的卡片比目标窄,候选行的省略号会短暂出现再消失,看上去就是闪;
+    // 另外弹簧会冲过头再回来,每次按键都抖一下。变窄时用不过冲的缓出,文字本来就比卡片短,不会被截。
+    onPanelWChanged: {
+        widthAnim.stop()
+        if (cardShown && !calm && !entering && panelW < panel.width) { widthAnim.to = panelW; widthAnim.restart() }
+        else panel.width = panelW
+    }
+    NumberAnimation { id: widthAnim; target: panel; property: "width"; duration: root.dur(260); easing.type: Easing.OutCubic }
 
     ListModel { id: preModel }
     function syncPreedit(s) {
@@ -113,14 +226,17 @@ Window {
     // 一个带卡片的 Scene:取消离场,换内容;第一次出现时播入场。
     function applyCard() {
         lingerTimer.stop(); exitAnim.stop(); pickIdx = -1; lift = 0
-        if (!cardShown) {
-            preModel.clear(); cands = []
-            entering = true; enterEnd.restart()
+        const opening = !cardShown
+        if (opening) {
+            preModel.clear(); cands = []; resetLayout(); clearLanes()
+            entering = true; enterEnd.interval = 520 + enterDelayMs; enterEnd.restart()
             appear = 0; cardShown = true
         }
         syncPreedit(ui.preedit)
         cands = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
         hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
+        pPref = ui.pinyinPreferred
+        noteLanes()
         strip = ui.preedit === "" && cands.length === 0 && ui.runText !== ""
         if (ui.picked >= 0) pickIdx = ui.picked
         // 累计行变长且以旧的开头:新增的一段是刚上屏的,染强调色再落回去。
@@ -132,8 +248,10 @@ Window {
             lastCommit = ""; freshAnim.stop(); fresh = 0
         }
         acc = next
+        noteLayout()
         if (calm) { enterAnim.stop(); appear = 1 }
-        else if (appear < 0.999) enterAnim.restart()   // 已经落定:打字不重播入场
+        else if (opening) enterDelay.restart()          // 第一个键:停一拍再入场,一串连击只出一次场
+        else if (appear < 0.999 && !enterDelay.running) enterAnim.restart()   // 已经落定:打字不重播入场;离场到一半被打断:立刻回来
     }
     // 一个没有卡片的 Scene:按离场方式离开。
     function cardGone() {
@@ -142,26 +260,29 @@ Window {
         if (exitAnim.running) return
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
-        if (acc.length > 0) { cands = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); strip = true; lingerTimer.interval = 1500 }
-        else lingerTimer.interval = 360
+        if (acc.length > 0) { cands = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); strip = true; lingerTimer.interval = 1500 }
+        else lingerTimer.interval = 480      // 取消或单字上屏:多停一拍,下一个键来得及接住
         lingerTimer.restart()
     }
     function exitNow(confirmed) {
         if (!cardShown) return
-        enterAnim.stop()
+        enterDelay.stop(); enterAnim.stop()
         exitLift.to = confirmed ? -10 : 6
-        exitAnim.duration = dur(confirmed ? 220 : 160)
+        exitAnim.duration = dur(confirmed ? 260 : 200)
         exitAnim.restart()
     }
     function closeNow() {
-        lingerTimer.stop(); enterAnim.stop(); exitAnim.stop()
+        lingerTimer.stop(); enterDelay.stop(); enterAnim.stop(); exitAnim.stop(); widthAnim.stop()
+        resetLayout()
         acc = ""; lastCommit = ""; strip = false; freshAnim.stop(); fresh = 0
-        cands = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear()
+        cands = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
         cardShown = false
+        panel.width = panelW
     }
 
     Timer { id: enterEnd; interval: 520; onTriggered: root.entering = false }
     Timer { id: lingerTimer; onTriggered: root.exitNow(root.leaveConfirmed) }
+    Timer { id: enterDelay; interval: root.enterDelayMs; onTriggered: if (root.cardShown && root.appear < 0.999) enterAnim.restart() }
     NumberAnimation { id: freshAnim; target: root; property: "fresh"; from: 1; to: 0; duration: root.dur(900); easing.type: Easing.OutCubic }
     SpringAnimation { id: enterAnim; target: root; property: "appear"; to: 1; spring: 3.2; damping: 0.3; epsilon: 0.002; modulus: 0 }
     ParallelAnimation {
@@ -402,14 +523,25 @@ Window {
             else y = s.virtualY + Math.max(36, s.height * 0.12) - vpad
             return Qt.point(Math.round(x), Math.round(y))
         }
+        const p = cardPlan()
+        return Qt.point(Math.round(p.x) - shadowPad, Math.round(p.y) - shadowPad)
+    }
+    // 候选卡片的摆放:返回卡片(不含阴影边)左上角的全局坐标,以及卡片是不是在光标上方。
+    // 窗口是按整张卡片的最大高度开的,所以摆放只看 cardMaxH,不看当前有几行:
+    //   - 上下翻转的判断不随候选数、预编辑长短抖动(否则贴近屏幕下沿时每次按键都可能在光标上下跳一次);
+    //   - 卡片在光标上方时,卡片贴着窗口下沿(panel.y 里按动画中的高度算),窗口本身不动,只有卡片在窗口里长高或缩短。
+    function cardPlan() {
+        const screens = Qt.application.screens
+        if (screens.length === 0) return { x: 40, y: 40, above: false }
+        const edge = 8
         const cw = panelW
-        const ch = panelH
-        let px, py, s
+        const ch = cardMaxH
+        let px, py, s, above = false
         if (ui.caretKnown) {
             s = screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screens[0]
             px = ui.caretX
             py = ui.caretY + ui.caretH + 6
-            if (py + ch > s.virtualY + s.height - edge) py = ui.caretY - 6 - ch
+            if (py + ch > s.virtualY + s.height - edge) { py = ui.caretY - 6 - ch; above = true }
         } else if (ui.popupKnown) {
             // KWin 把系统候选窗放在光标下方;下方放不下时放在上方。卡片比候选窗高(累计行、页脚),
             // 所以先试 KWin 选的那一侧,放不下再试另一侧(光标高度没有报告,按 24 估计),最后夹进屏幕。
@@ -417,13 +549,13 @@ Window {
             const popupBottom = ui.popupY + ui.popupH
             const flipped = popupBottom > s.virtualY + s.height - 56
             const estCaretH = 24
-            const below = flipped ? popupBottom + estCaretH + 6 : ui.popupY + 6
-            const above = flipped ? popupBottom - ch - 6 : ui.popupY - estCaretH - ch - 6
+            const belowY = flipped ? popupBottom + estCaretH + 6 : ui.popupY + 6
+            const aboveY = flipped ? popupBottom - ch - 6 : ui.popupY - estCaretH - ch - 6
             const fits = function (y) { return y >= s.virtualY + edge && y + ch <= s.virtualY + s.height - edge }
-            const first = flipped ? above : below
-            const second = flipped ? below : above
+            above = flipped
+            if (!fits(above ? aboveY : belowY) && fits(above ? belowY : aboveY)) above = !above
             px = ui.popupX
-            py = fits(first) ? first : (fits(second) ? second : first)
+            py = above ? aboveY : belowY
         } else {
             s = screenNamed(ui.outputName) || screens[0]
             px = s.virtualX + (s.width - cw) / 2
@@ -433,8 +565,9 @@ Window {
         if (ui.caretKnown || ui.popupKnown) px -= 6
         px = clamp(px, s.virtualX + edge, s.virtualX + s.width - cw - edge)
         py = clamp(py, s.virtualY + edge, s.virtualY + s.height - ch - edge)
-        return Qt.point(Math.round(px) - shadowPad, Math.round(py) - shadowPad)
+        return { x: px, y: py, above: above }
     }
+    readonly property bool placeAbove: cardShown && !voiceShown && cardPlan().above
     readonly property point target: targetPosition()
     // 光标移动时窗口滑行(入场时不滑,减弱动效时不滑);语音胶囊不滑。
     // 用赋值而不是绑定:绑定一旦被动画或赋值打断就不再跟随,所以每次 target 变了都显式写入。
@@ -519,8 +652,8 @@ Window {
         id: panel
         visible: root.cardShown && !root.voiceShown
         x: root.shadowPad
-        y: root.shadowPad + (1 - root.appear) * 14 + root.lift
-        width: root.panelW
+        y: root.shadowPad + (root.placeAbove ? root.cardMaxH - height : 0) + (1 - root.appear) * 14 + root.lift
+        width: root.panelW          // 初始绑定;之后由 onPanelWChanged 接管(变宽立即到位,变窄才缓动)
         height: root.panelH
         radius: 16
         color: root.pal.surface
@@ -530,10 +663,9 @@ Window {
         transformOrigin: Item.Top
         Accessible.role: Accessible.List
         Accessible.name: "拼说候选"
-        Accessible.description: root.acc
+        Accessible.description: root.acc + (root.laneSummary !== "" ? " " + root.laneSummary : "")
 
-        Behavior on width { enabled: root.cardShown && !root.calm && !root.entering; SpringAnimation { spring: 4.4; damping: 0.4; epsilon: 0.4 } }
-        Behavior on height { enabled: root.cardShown && !root.calm && !root.entering; NumberAnimation { duration: root.dur(190); easing.type: Easing.OutExpo } }
+        Behavior on height { enabled: root.cardShown && !root.calm && !root.entering; NumberAnimation { duration: root.dur(260); easing.type: Easing.OutCubic } }
 
         Shadow { radiusOf: 16; alphaEach: root.pal.dark ? 0.1 : 0.05 }
 
@@ -567,6 +699,23 @@ Window {
             text: root.acc + root.pendingText
             font.family: root.pal.family
             font.pixelSize: Math.round(root.fs)
+        }
+        Text {   // 量"空格"标签和"优选"标签的宽度:多后端时每行都给它们留位置,圆点的列才对得齐
+            id: spaceMeasure
+            visible: false
+            text: "空格"
+            font.family: root.pal.family
+            font.pixelSize: Math.round(root.fs * 0.55)
+            font.weight: Font.Medium
+            font.letterSpacing: 0.6
+        }
+        Text {
+            id: prefMeasure
+            visible: false
+            text: root.prefLabel
+            font.family: root.pal.family
+            font.pixelSize: Math.round(root.fs * 0.52)
+            font.weight: Font.Medium
         }
         Rectangle {   // 这条线上方读累计行,下方是正在输入的
             x: root.pad + 12
@@ -654,7 +803,13 @@ Window {
                 readonly property string label: active ? root.cands[index] : ""
                 readonly property bool hl: index === root.hlRow
                 readonly property bool picked: root.pickIdx === index
-                readonly property real want: 12 + 24 + 10 + txt.implicitWidth + 14 + (hl ? 12 + spaceCap.width : 0)
+                // 多后端:右侧依次是"优选"标签(只有第一页的第一项)、圆点矩阵、"空格"标签的位置(每行都留,矩阵的列才对齐)
+                readonly property bool multi: root.hasSrc
+                readonly property bool showPref: multi && index === 0 && root.pPref !== 0
+                readonly property real capReserve: multi ? 12 + root.spaceCapW : (hl ? 12 + spaceCap.width : 0)
+                readonly property real matrixX: width - capReserve - root.matrixW - (multi ? 4 : 0)
+                readonly property bool unanimous: multi && root.activeLanes >= 2 && root.cSrc.length > index && root.cSrc[index].ids.length >= root.activeLanes
+                readonly property real want: 12 + 24 + 10 + txt.implicitWidth + 14 + capReserve + (multi ? root.matrixW + 4 + 6 : 0) + (showPref ? root.prefW + 8 : 0)
                 property real enter: 1
 
                 x: root.pad
@@ -667,30 +822,28 @@ Window {
 
                 onWantChanged: root.setWidth(index, active ? want : 0)
                 onActiveChanged: root.setWidth(index, active ? want : 0)
-                // 只有原本是空的行(新一轮,或列表变长)播错开的入场;只是候选变了的行原地换,短暂淡入,
-                // 所以快速打字时整个列表不会闪。
-                property bool soft: false
+                // 只有原本是空的行(新一轮,或列表变长)播错开的入场;只是候选变了的行原地换,不淡出也不位移:
+                // 每次按键整张列表的文字都会换,任何淡入淡出叠在一起就是一次闪。
                 property bool hadLabel: false
                 onLabelChanged: {
                     var had = hadLabel
                     hadLabel = label !== ""
                     if (label === "") return
                     if (root.calm) { enter = 1; return }
-                    enterRow.stop(); settleRow.stop()
-                    if (had) { soft = true; enter = 0.78; settleRow.restart() }
-                    else { soft = false; enter = 0; enterRow.restart() }
+                    enterRow.stop()
+                    if (had) enter = 1
+                    else { enter = 0; enterRow.restart() }
                 }
                 SequentialAnimation {
                     id: enterRow
-                    PauseAnimation { duration: root.entering ? 50 + row.index * 36 : row.index * 14 }
+                    PauseAnimation { duration: root.entering ? root.enterDelayMs + 50 + row.index * 36 : row.index * 14 }
                     NumberAnimation { target: row; property: "enter"; to: 1; duration: root.entering ? 420 : 170; easing.type: Easing.OutExpo }
                 }
-                NumberAnimation { id: settleRow; target: row; property: "enter"; to: 1; duration: 110; easing.type: Easing.OutCubic }
 
                 Item {
                     anchors.fill: parent
                     opacity: row.enter
-                    transform: Translate { y: row.soft ? 0 : (1 - row.enter) * (root.entering ? 12 : 5) }
+                    transform: Translate { y: (1 - row.enter) * (root.entering ? 12 : 5) }
                     scale: row.picked ? 1.025 : 1
                     Behavior on scale { NumberAnimation { duration: root.dur(190); easing.type: Easing.OutBack } }
 
@@ -717,7 +870,7 @@ Window {
                     Text {
                         id: txt
                         x: 12 + 24 + 10
-                        width: Math.max(0, parent.width - x - 14 - (row.hl ? 12 + spaceCap.width : 0))
+                        width: Math.max(0, (row.multi ? row.matrixX - 6 - (row.showPref ? root.prefW + 8 : 0) : parent.width - 14 - row.capReserve) - x)
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.label
                         elide: Text.ElideRight
@@ -727,6 +880,65 @@ Window {
                         font.weight: row.hl ? Font.Medium : Font.Normal
                         color: row.picked ? root.pal.onAccent : (row.hl ? root.pal.hlText : root.pal.text)
                         Behavior on color { ColorAnimation { duration: root.dur(100) } }
+                    }
+                    Rectangle {   // 优选:第一项为什么是它。主引擎的第一项是中性标签;多数引擎一致推翻了主引擎的第一项时用强调色
+                        id: prefChip
+                        visible: row.showPref
+                        x: txt.x + Math.min(txt.implicitWidth, txt.width) + 8
+                        width: root.prefW; height: 20; radius: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        readonly property bool consensus: root.pPref === 2
+                        color: row.picked ? Qt.alpha(root.pal.onAccent, 0.22)
+                             : consensus ? Qt.alpha(root.pal.accent, row.hl ? 0.38 : 0.2)
+                             : Qt.alpha(row.hl ? root.pal.hlText : root.pal.mute, row.hl ? 0.16 : 0.16)
+                        Behavior on color { ColorAnimation { duration: root.dur(160) } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.prefLabel
+                            font.family: root.pal.family
+                            font.pixelSize: Math.round(root.fs * 0.52)
+                            font.weight: Font.Medium
+                            color: row.picked ? root.pal.onAccent
+                                 : prefChip.consensus ? (row.hl ? root.pal.hlText : root.pal.accent)
+                                 : (row.hl ? root.pal.hlText : root.pal.mute)
+                        }
+                    }
+                    Item {   // 圆点矩阵:每个配置的引擎一列。实心 = 它给出了这个候选;空心 = 它参与了但没有给出;短横 = 这一段里已退出
+                        id: matrix
+                        visible: row.multi
+                        x: row.matrixX
+                        width: root.matrixW; height: parent.height
+                        Rectangle {   // 所有参与的引擎都给出了这个候选:一圈淡淡的强调色托底
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width; height: root.dotD + 10; radius: height / 2
+                            color: Qt.alpha(row.picked ? root.pal.onAccent : root.pal.accent, row.picked ? 0.22 : (row.hl ? 0.34 : 0.16))
+                            opacity: row.unanimous ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+                        }
+                        Repeater {
+                            model: root.pLanes.length
+                            delegate: Item {
+                                id: slot
+                                required property int index
+                                readonly property var lane: index < root.pLanes.length ? root.pLanes[index] : ({ id: "", name: "", color: "#9aa0a8", on: false })
+                                readonly property bool has: root.supports(row.index, lane.id)
+                                x: 6 + index * root.slotW
+                                width: root.slotW; height: matrix.height
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: slot.lane.on ? root.dotD : 7
+                                    height: slot.lane.on ? root.dotD : 2
+                                    radius: height / 2
+                                    color: !slot.lane.on ? Qt.alpha(row.hl ? root.pal.hlText : root.pal.mute, 0.5)
+                                         : slot.has ? root.dotTone(slot.lane.color) : "transparent"
+                                    border.width: slot.lane.on && !slot.has ? 1.5 : 0
+                                    border.color: Qt.alpha(row.hl ? root.pal.hlText : root.pal.mute, 0.72)
+                                    scale: slot.has && row.hl ? 1.18 : 1
+                                    Behavior on scale { NumberAnimation { duration: root.dur(180); easing.type: Easing.OutBack } }
+                                    Behavior on color { ColorAnimation { duration: root.dur(120) } }
+                                }
+                            }
+                        }
                     }
                     Rectangle {   // 空格会确认高亮的候选:在那一行上说明
                         id: spaceCap
@@ -751,11 +963,74 @@ Window {
             }
         }
 
+        // 引擎条(多后端):每路一个芯片,顺序和圆点矩阵的列一致。高亮的候选由谁给出,谁的芯片就亮;
+        // 参与了但没给出它的变暗;这一段里已退出的画成虚线、标"退出"。引擎中途退出时,它的芯片抖一下。
+        Row {
+            id: chipsRow
+            x: root.pad + 12
+            y: root.footTop + root.footGap + (root.footH - 20) / 2
+            height: 20
+            spacing: 6
+            visible: root.multiPinyin && !root.strip
+            Repeater {
+                model: root.pLanes.length
+                delegate: Item {
+                    id: chip
+                    required property int index
+                    readonly property var lane: index < root.pLanes.length ? root.pLanes[index] : ({ id: "", name: "", color: "#9aa0a8", on: false })
+                    readonly property bool lit: lane.on && root.supports(root.hlRow, lane.id)
+                    readonly property color tone: root.dotTone(lane.color)
+                    property real shake: 0          // 退出时 1 降到 0
+                    property real pop: 1            // 重新加入时从 1.25 落回 1
+                    width: label.implicitWidth + 12 + root.dotD + 8 + 6
+                    height: 20
+                    transform: Translate { x: Math.sin(chip.shake * 26) * 4 * chip.shake }
+                    scale: chip.pop
+                    Connections {
+                        target: root
+                        function onDropSeqChanged() { if (root.dropIds.indexOf(chip.lane.id) >= 0 && !root.calm) shakeAnim.restart() }
+                        function onJoinSeqChanged() { if (root.joinIds.indexOf(chip.lane.id) >= 0 && !root.calm) popAnim.restart() }
+                    }
+                    NumberAnimation { id: shakeAnim; target: chip; property: "shake"; from: 1; to: 0; duration: 460; easing.type: Easing.OutCubic }
+                    NumberAnimation { id: popAnim; target: chip; property: "pop"; from: 1.25; to: 1; duration: 360; easing.type: Easing.OutBack }
+                    Rectangle {   // 亮的芯片带一层这个引擎颜色的托底;退出的是虚线框
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: Qt.alpha(chip.tone, chip.lit ? 0.2 : 0)
+                        border.width: 1
+                        border.color: chip.lane.on ? Qt.alpha(chip.tone, chip.lit ? 0.7 : 0.28) : Qt.alpha(root.pal.mute, 0.5)
+                        Behavior on color { ColorAnimation { duration: root.dur(140) } }
+                        Behavior on border.color { ColorAnimation { duration: root.dur(140) } }
+                    }
+                    Rectangle {
+                        x: 8; width: root.dotD; height: root.dotD; radius: height / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: chip.lane.on ? chip.tone : "transparent"
+                        border.width: chip.lane.on ? 0 : 1.5
+                        border.color: Qt.alpha(root.pal.mute, 0.7)
+                        opacity: !chip.lane.on || chip.lit ? 1 : 0.55     // 只淡化圆点;文字保持对比度
+                        Behavior on opacity { NumberAnimation { duration: root.dur(140); easing.type: Easing.OutCubic } }
+                    }
+                    Text {
+                        id: label
+                        x: 8 + root.dotD + 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: chip.lane.name + (chip.lane.on ? "" : " 退出")
+                        font.family: root.pal.family
+                        font.pixelSize: Math.round(root.fs * 0.55)
+                        font.weight: chip.lit ? Font.Medium : Font.Normal
+                        color: chip.lit ? root.pal.text : root.pal.mute
+                        Behavior on color { ColorAnimation { duration: root.dur(140) } }
+                    }
+                }
+            }
+        }
         // 页码,只有多页时显示
         Text {
+            id: pageLabel
             visible: root.pageTotal > 1 && !root.strip
             x: panel.width - root.pad - 12 - width
-            y: root.footTop
+            y: root.footTop + root.footGap
             height: root.footH
             verticalAlignment: Text.AlignVCenter
             text: root.pageNo + " / " + root.pageTotal
@@ -2110,7 +2385,7 @@ Window {
         visible: root.noticeShown
         x: root.voiceShown || root.multiShown ? (root.width - width) / 2 : root.shadowPad
         y: root.multiShown ? root.multiBoxH + 2 * root.vpad
-         : root.voiceShown ? root.voiceBoxH + 2 * root.vpad : root.shadowPad + (root.cardShown ? root.panelH + 12 : 0)
+         : root.voiceShown ? root.voiceBoxH + 2 * root.vpad : root.shadowPad + (root.cardShown ? (root.placeAbove ? root.cardMaxH : root.panelH) + 12 : 0)
         width: 360
         height: noticeText.implicitHeight + 20
         radius: 10

@@ -41,6 +41,7 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
     hello.mutable_hello()->mutable_features()->set_locates_system_popup(locatesPopup.load());
     hello.mutable_hello()->mutable_features()->set_toolbar(toolbar.load());
     hello.mutable_hello()->mutable_features()->set_settings_panel(settingsPanel.load());
+    hello.mutable_hello()->mutable_features()->set_tray(tray.load());
     {
         std::lock_guard<std::mutex> lock(mu_);
         stream->Write(hello);
@@ -66,6 +67,16 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
             seenToolbar.busyLabel = message.toolbar().busy_label();
             std::lock_guard<std::mutex> lock(mu_);
             toolbars_.push_back(seenToolbar);
+            continue;
+        }
+        if (message.has_overview()) {
+            SeenOverview seen;
+            seen.gateway = static_cast<int>(message.overview().gateway());
+            seen.capabilities = message.overview().capabilities_size();
+            for (const auto &backend : message.overview().backends()) seen.backendIds.push_back(backend.backend_id());
+            seen.detail = message.overview().detail();
+            std::lock_guard<std::mutex> lock(mu_);
+            overviews_.push_back(std::move(seen));
             continue;
         }
         if (message.has_open_settings()) {
@@ -119,6 +130,14 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
         seen.cardRun = scene.card().run_text();
         for (const auto &text : scene.card().page().texts()) seen.cardTexts.push_back(text);
         seen.cardHighlight = scene.card().page().highlight_in_page();
+        for (const auto &one : scene.card().page().sources()) {
+            std::string joined;
+            for (const auto &id : one.engine_ids()) joined += (joined.empty() ? "" : ",") + id;
+            seen.cardSources.push_back(joined);
+        }
+        for (const auto &lane : scene.card().page().lanes())
+            seen.cardLanes.push_back(lane.engine_id() + (lane.state() == pinshuo::client::v1::PINYIN_LANE_STATE_ACTIVE ? "" : "!"));
+        seen.cardPreferred = scene.card().page().preferred();
         {
             std::lock_guard<std::mutex> lock(mu_);
             scenes_.push_back(seen);
@@ -179,6 +198,11 @@ std::vector<SeenPlacement> FakeHelper::placements() const {
 std::vector<SeenToolbar> FakeHelper::toolbars() const {
     std::lock_guard<std::mutex> lock(mu_);
     return toolbars_;
+}
+
+std::vector<SeenOverview> FakeHelper::overviews() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return overviews_;
 }
 
 std::vector<std::string> FakeHelper::openedSettings() const {

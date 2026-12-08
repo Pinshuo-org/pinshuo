@@ -1267,6 +1267,54 @@ void cardShown() {
     check(!anyPinyinWarning(*r.host, "你") && !anyPinyinWarning(*r.host, "ni"), "no input content appears in the log");
 }
 
+// 多拼音后端的来源信息(决策 0014)经前端原样进卡片 Scene;单后端的结果里没有这些字段,Scene 也没有。
+void cardCarriesPinyinSources() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    pushOpenSession(*r.gw, "card-src");
+    pushCloseSession(*r.gw);
+    ui.client->warmUp();
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "the helper connects");
+    {
+        Scripted<pb::PinyinKeyResponse> item;
+        auto *result = item.response.mutable_result();
+        result->set_code(pb::PINYIN_OUTCOME_COMPOSING);
+        result->set_preedit("ni");
+        result->set_cursor(2);
+        auto *page = result->mutable_page();
+        page->set_snapshot(1);
+        page->set_page_count(1);
+        page->set_page_size(5);
+        page->set_total(2);
+        page->add_texts("你");
+        page->add_texts("霓虹");
+        page->add_sources()->add_engine_ids("a");
+        page->mutable_sources(0)->add_engine_ids("b");
+        page->add_sources()->add_engine_ids("b");
+        auto *la = page->add_lanes();
+        la->set_engine_id("a");
+        la->set_state(pb::PINYIN_LANE_STATE_ACTIVE);
+        auto *lb = page->add_lanes();
+        lb->set_engine_id("b");
+        lb->set_state(pb::PINYIN_LANE_STATE_DROPPED);
+        page->set_preferred(pb::PREFERRED_REASON_CONSENSUS);
+        r.gw->pinyinKey.push(std::move(item));
+    }
+    check(r.pinyin->key('n'), "the first key is handled");
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 1; }), "the scene reaches the helper");
+    const auto scene = ui.helper->scenes()[0];
+    check(scene.cardSources == std::vector<std::string>{"a,b", "b"}, "each candidate carries the engines that gave it");
+    check(scene.cardLanes == std::vector<std::string>{"a", "b!"}, "the lanes carry who took part and who dropped out");
+    check(scene.cardPreferred == pb::PREFERRED_REASON_CONSENSUS, "the reason for the first candidate is passed on");
+
+    // 没有来源信息的页:Scene 里也没有。
+    pushKeyComposing(*r.gw, "nih", {"你", "尼"});
+    check(r.pinyin->key('h'), "the second key is handled");
+    check(r.host->pumpUntil([&] { return ui.helper->sceneCount() >= 2; }), "the second scene reaches the helper");
+    const auto plain = ui.helper->scenes()[1];
+    check(plain.cardSources.empty() && plain.cardLanes.empty() && plain.cardPreferred == 0, "a single-backend page adds nothing to the scene");
+}
+
 // 辅助进程不能跟随光标:不发卡片,系统候选窗照旧。
 void cardNoFollow() {
     UiRig ui;
@@ -1948,7 +1996,7 @@ void pressAndRelease(Rig &r) {
 void speechEnginesFile() {
     Rig r;
     const std::string dir = useConfigHome();
-    writePreference(dir, "doubao,local\n");
+    writePreference(dir, "doubao,sensevoice\n");
     pushOpenSession(*r.gw, "core-engines-file");
     pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
     pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
@@ -1956,7 +2004,7 @@ void speechEnginesFile() {
     pushCloseSession(*r.gw);
 
     pressAndRelease(r);
-    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"doubao", "local"}), "the press carries the engines from the file");
+    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"doubao", "sensevoice"}), "the press carries the engines from the file");
     writePreference(dir, "xunfei + azure");
     pressAndRelease(r);
     check(enginesOfPress(*r.gw, 1) == std::vector<std::string>({"xunfei", "azure"}), "the next press re-reads the file");
@@ -1977,9 +2025,9 @@ void speechEnginesEnv() {
     pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
     pushCloseSession(*r.gw);
 
-    setenv("PINSHUO_SPEECH_ENGINES", "local, azure", 1);
+    setenv("PINSHUO_SPEECH_ENGINES", "sensevoice, azure", 1);
     pressAndRelease(r);
-    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"local", "azure"}), "the environment variable overrides the file");
+    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"sensevoice", "azure"}), "the environment variable overrides the file");
     setenv("PINSHUO_SPEECH_ENGINES", " , ", 1);
     pressAndRelease(r);
     check(enginesOfPress(*r.gw, 1) == std::vector<std::string>({"doubao"}), "an environment variable with no ids falls back to the file");
@@ -1989,9 +2037,11 @@ void speechEnginesEnv() {
 
 // 解析:逗号、加号、空白分隔,去两端空白,丢空项,按首次出现去重;不认识的 id 原样保留。
 void speechEnginesParse() {
-    check(pinshuo::parseSpeechEngines("doubao, local+doubao\txunfei\n,, +") ==
-              std::vector<std::string>({"doubao", "local", "xunfei"}),
+    check(pinshuo::parseSpeechEngines("doubao, sensevoice+doubao\txunfei\n,, +") ==
+              std::vector<std::string>({"doubao", "sensevoice", "xunfei"}),
           "ids are split, trimmed and de-duplicated in order");
+    check(pinshuo::parseSpeechEngines("local, doubao+sensevoice") == std::vector<std::string>({"sensevoice", "doubao"}),
+          "the old name local reads as sensevoice and de-duplicates with the new name");
     check(pinshuo::parseSpeechEngines("  ").empty(), "blank text has no ids");
     check(pinshuo::parseSpeechEngines("my-custom_backend") == std::vector<std::string>({"my-custom_backend"}),
           "an unknown id is kept as written");
@@ -2014,6 +2064,19 @@ void voiceKeyName() {
     check(pinshuo::readVoiceKeyName(&fromEnv) == "Pause" && !fromEnv, "a blank environment variable falls back to the file");
     unsetenv("PINSHUO_VOICE_KEY");
     std::remove((dir + "/voice-key").c_str());
+    // 长期运行时的变化:隔一个间隔才重读,名字变了才报告。
+    {
+        pinshuo::VoiceKeyWatcher w;
+        std::string name = "x";
+        const auto t0 = pinshuo::VoiceKeyWatcher::Clock::now();
+        check(w.changed(&name, t0) && name.empty(), "the first call reports the starting name");
+        std::ofstream(dir + "/voice-key", std::ios::trunc) << "Pause\n";
+        check(!w.changed(&name, t0 + std::chrono::milliseconds(200)), "no re-read inside the interval");
+        check(w.changed(&name, t0 + std::chrono::milliseconds(1100)) && name == "Pause", "a change shows up after the interval");
+        check(!w.changed(&name, t0 + std::chrono::milliseconds(2300)), "an unchanged name is not reported again");
+        std::remove((dir + "/voice-key").c_str());
+        check(w.changed(&name, t0 + std::chrono::milliseconds(3500)) && name.empty(), "removing the file is a change back to the default");
+    }
     check(pinshuo::parseVoiceKeyName("\t Alt_R \n").compare("Alt_R") == 0, "the name is trimmed");
     check(pinshuo::parseVoiceKeyName(" \n").empty(), "blank text has no name");
 }
@@ -2063,7 +2126,7 @@ const Scenario kScenarios[] = {
     {"ui-no-overlay", uiNoOverlay},    {"ui-preview", uiPreview}, {"ui-version-mismatch", uiVersionMismatch},
     {"ui-absent", uiAbsent},           {"ui-cancel", uiCancel},   {"ui-hint", uiHint},           {"ui-owner-hide", uiOwnerHide},
     {"ui-launch", uiLaunch},
-    {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-wayland-locator", cardWaylandLocator}, {"card-no-caret", cardNoCaret},
+    {"card-shown", cardShown}, {"card-pinyin-sources", cardCarriesPinyinSources},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-wayland-locator", cardWaylandLocator}, {"card-no-caret", cardNoCaret},
     {"card-caret-moves", cardCaretMoves}, {"card-failed", cardFailed},   {"card-timeout", cardTimeout}, {"card-link-lost", cardLinkLost},
     {"card-run-ends", cardRunEnds},    {"card-no-helper", cardNoHelper},
     {"toolbar-active", toolbarActive}, {"toolbar-activate-connects", toolbarActivateConnects}, {"toolbar-two-contexts", toolbarTwoContexts},

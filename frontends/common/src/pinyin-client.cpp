@@ -32,6 +32,11 @@ CandidatePageView pageView(const client::v1::CandidatePage &page) {
     view.total = page.total();
     view.highlightInPage = page.highlight_in_page();
     view.texts.assign(page.texts().begin(), page.texts().end());
+    if (page.sources_size() == page.texts_size()) {
+        for (const client::v1::CandidateSources &one : page.sources()) view.sources.emplace_back(one.engine_ids().begin(), one.engine_ids().end());
+    }
+    for (const client::v1::PinyinLane &lane : page.lanes()) view.lanes.push_back({lane.engine_id(), lane.state() == client::v1::PINYIN_LANE_STATE_ACTIVE});
+    view.preferred = page.preferred();
     return view;
 }
 

@@ -128,6 +128,19 @@ void CardView::send(bool notify) {
         page->set_total(content_->page.total);
         page->set_highlight_in_page(content_->page.highlightInPage);
         for (const std::string &text : content_->page.texts) page->add_texts(text);
+        // 多拼音后端的来源信息原样转给辅助进程(只有引擎标识,不含拼音和候选文字)。
+        if (content_->page.sources.size() == content_->page.texts.size()) {
+            for (const std::vector<std::string> &ids : content_->page.sources) {
+                client::v1::CandidateSources *one = page->add_sources();
+                for (const std::string &id : ids) one->add_engine_ids(id);
+            }
+        }
+        for (const CandidatePageView::Lane &lane : content_->page.lanes) {
+            client::v1::PinyinLane *out = page->add_lanes();
+            out->set_engine_id(lane.engineId);
+            out->set_state(lane.active ? client::v1::PINYIN_LANE_STATE_ACTIVE : client::v1::PINYIN_LANE_STATE_DROPPED);
+        }
+        page->set_preferred(content_->page.preferred);
     }
     if (content_->betweenWords) scene.set_exit(ui::v1::EXIT_STYLE_LINGER);
     const ui::v1::Placement where = placement();

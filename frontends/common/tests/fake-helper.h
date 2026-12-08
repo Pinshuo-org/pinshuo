@@ -66,6 +66,9 @@ struct SeenScene {
     std::string cardPreedit;
     std::string cardRun;
     std::vector<std::string> cardTexts;
+    std::vector<std::string> cardSources; // 每个候选的来源引擎,逗号连接
+    std::vector<std::string> cardLanes;   // 每个拼音后端:"id" 在参与,"id!" 已退出
+    int cardPreferred = 0;
     uint32_t cardHighlight = 0;
 };
 
@@ -74,6 +77,14 @@ struct SeenPlacement {
     bool known = false;
     float x = 0, y = 0, width = 0, height = 0;
     int scenesBefore = 0;
+};
+
+// 收到的 ServiceOverview(托盘状态):gateway 的取值(ui::v1::GatewayLink),以及能力、后端的数量和后端标识。
+struct SeenOverview {
+    int gateway = 0;
+    int capabilities = 0;
+    std::vector<std::string> backendIds;
+    std::string detail;
 };
 
 // 收到的 Toolbar。
@@ -97,6 +108,7 @@ public:
     std::atomic<bool> locatesPopup{false}; // Hello 里的 locates_system_popup(Wayland + KWin)
     std::atomic<bool> toolbar{true};       // Hello 里的 toolbar(能显示悬浮工具栏)
     std::atomic<bool> settingsPanel{true}; // Hello 里的 settings_panel
+    std::atomic<bool> tray{true};          // Hello 里的 tray(能在托盘显示服务状态)
     std::atomic<HelperReply> reply{HelperReply::Shown};
 
     // 给当前流推一个 CancelRequested。返回是否有流可推。
@@ -112,6 +124,7 @@ public:
     std::vector<SeenPlacement> placements() const;
     std::vector<SeenToolbar> toolbars() const;
     std::vector<std::string> openedSettings() const; // 收到的 OpenSettings,每条是它的 page
+    std::vector<SeenOverview> overviews() const;      // 收到的 ServiceOverview
     int helloCount() const { return hellos_.load(); }
     std::string lastFrontendId() const;
     bool anyContentIn(const std::string &needle) const; // 记录里是否出现过 needle(隐私检查用)
@@ -128,6 +141,7 @@ private:
     std::vector<SeenPlacement> placements_;
     std::vector<SeenToolbar> toolbars_;
     std::vector<std::string> openedSettings_;
+    std::vector<SeenOverview> overviews_;
     std::string frontendId_;
     grpc::ServerContext *context_ = nullptr;
     grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream_ = nullptr;

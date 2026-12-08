@@ -35,6 +35,14 @@ struct CandidatePageView {
     uint32_t total = 0;
     std::vector<std::string> texts;
     uint32_t highlightInPage = 0;
+    // 多拼音后端(决策 0014)的来源信息;单后端时为空。sources 与 texts 等长才有效,长度不符当作没有。
+    std::vector<std::vector<std::string>> sources;
+    struct Lane {
+        std::string engineId;
+        bool active = false; // 这一段组合里仍在参与
+    };
+    std::vector<Lane> lanes;
+    client::v1::PreferredReason preferred = client::v1::PREFERRED_REASON_UNSPECIFIED;
 };
 
 // PinyinResult 的前端副本。

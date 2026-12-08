@@ -276,7 +276,7 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         assert_eq!(w.w, 560 + 28, "{}: 窗口宽度(固定)", o.name);
         assert_eq!(view.active, before.active, "{}: 显示卡片改变了活动窗口", o.name);
 
-        // 2) 靠近底缘:翻到光标上方,卡片底 = 光标顶 - 6,卡片高 240,所以窗口顶 = 光标顶 - 6 - 240 - 14。
+        // 2) 靠近底缘:翻到光标上方,卡片底 = 光标顶 - 6。窗口按卡片最大高度(354)摆,卡片贴着窗口下沿,所以窗口顶 = 光标顶 - 6 - 354 - 14。
         let cy = o.y + o.h - 30;
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -285,7 +285,7 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: flip -> {:?}", o.name, (w.x, w.y, w.w, w.h));
-        assert_eq!(w.y, cy - 6 - 240 - 14, "{}: 下方放不下,卡片应翻到光标上方", o.name);
+        assert_eq!(w.y, cy - 6 - 354 - 14, "{}: 下方放不下,卡片应翻到光标上方", o.name);
 
         // 3) 靠近右缘:卡片右缘夹在输出右缘内 8 像素。卡片宽度随内容(240 到 560),窗口宽度固定,所以只能查范围。
         let (cx, cy) = (o.x + o.w - 10, o.y + 300);
@@ -386,7 +386,7 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
         vec![],
         Some(VoiceChoice {
             items: vec![
-                choice_item(&["doubao", "local"], "明天上午九点半要参加产品评审会议"),
+                choice_item(&["doubao", "sensevoice"], "明天上午九点半要参加产品评审会议"),
                 choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议"),
                 choice_item(&["azure"], "明天上午九点半要参加产品平审会议"),
             ],
@@ -398,7 +398,7 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
         }),
     );
     merged.voice.as_mut().unwrap().record =
-        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("local", 120, 31), record("azure", 0, 0)];
+        vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31), record("azure", 0, 0)];
 
     for (name, scene) in [("lanes", lanes), ("choice", choice), ("merged", merged)] {
         let seq = scene.seq;
@@ -410,6 +410,57 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
         let w = only_window(&view);
         eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
         assert!(w.w > 300 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        let png = shots.join(format!("real-{name}.png"));
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+    }
+}
+
+/// 多拼音后端的候选卡片在真实 KWin 里(决策 0014):三路都在、高亮第二项、一路退出,各弹出一次,每次都只有一个 pinshuo 窗口,
+/// 并用 spectacle 截下整块屏幕(只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 pinyin-shots)里供肉眼核对。
+/// 光标放在第一块输出的 (400, 300) 处:卡片摆在它下方。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出拼音候选卡片)"]
+async fn real_kwin_multi_pinyin_card_shows_and_can_be_captured() {
+    use pinshuo_proto::client::PreferredReason;
+    let tmp = tempfile::tempdir().unwrap();
+    let shots = std::path::PathBuf::from(std::env::var("PINSHUO_REAL_SHOTS").unwrap_or_else(|_| "pinyin-shots".into()));
+    std::fs::create_dir_all(&shots).unwrap();
+    let _unload = UnloadScript;
+    let helper = Helper::spawn("real-kwin-pinyin").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+    tx.send(appearance(PanelPosition::Unspecified)).await.unwrap();
+    let outs = outputs();
+    let o = &outs[0];
+    tx.send(placement(o.x + 400, o.y + 300, 2, 20, &o.name)).await.unwrap();
+
+    let three = || vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true), pinyin_lane("wanxiang", true)];
+    let rows: &[(&str, &[&str])] = &[
+        ("你好", &["doubao", "sogou", "wanxiang"]),
+        ("拟好", &["doubao"]),
+        ("你号", &["sogou", "wanxiang"]),
+        ("尼豪", &["wanxiang"]),
+    ];
+    let dropped = vec![pinyin_lane("doubao", true), pinyin_lane("sogou", false), pinyin_lane("wanxiang", true)];
+    let after: &[(&str, &[&str])] = &[("你好", &["doubao", "wanxiang"]), ("拟好", &["doubao"]), ("你号", &["wanxiang"])];
+    let scenes = [
+        ("all-lanes", multi_card(1, 0, rows, three(), PreferredReason::Consensus)),
+        ("second-highlighted", multi_card(2, 1, rows, three(), PreferredReason::Consensus)),
+        ("lane-dropped", multi_card(3, 0, after, dropped, PreferredReason::Anchor)),
+    ];
+    for (name, scene) in scenes {
+        let seq = scene.seq;
+        tx.send(scene_message(scene)).await.unwrap();
+        let r = next_result(&mut inbound).await;
+        assert_eq!((r.seq, r.state), (seq, DisplayState::Shown as i32), "{name}");
+        settle().await;
+        // 退出那一幕的抖动有 460 毫秒:再等一会儿,截到的是落定后的样子。
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
+        assert!(w.w > 200 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
         let png = shots.join(format!("real-{name}.png"));
         let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
         assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");

@@ -19,14 +19,14 @@ use pinshuo_proto::ui::{
 use super::*;
 
 /// 截图:整个桌面(两块输出)。
-struct Shot {
+pub(crate) struct Shot {
     width: usize,
     pixels: Vec<u8>, // RGBA
     height: usize,
 }
 
 impl Shot {
-    fn take() -> Shot {
+    pub(crate) fn take() -> Shot {
         let out = Command::new("grim").arg("-").output().expect("无法运行 grim");
         assert!(out.status.success(), "grim 失败: {}", String::from_utf8_lossy(&out.stderr));
         let mut decoder = png::Decoder::new(std::io::Cursor::new(out.stdout));
@@ -44,7 +44,7 @@ impl Shot {
     }
 
     /// 非黑像素(任一通道大于 0x10)的包围盒 (x0, y0, x1, y1),x1、y1 为最后一个这样的像素的坐标(含)。
-    fn bright_box(&self) -> Option<(usize, usize, usize, usize)> {
+    pub(crate) fn bright_box(&self) -> Option<(usize, usize, usize, usize)> {
         let mut found: Option<(usize, usize, usize, usize)> = None;
         for y in 0..self.height {
             for x in 0..self.width {
@@ -61,7 +61,7 @@ impl Shot {
     }
 }
 
-fn sway_json(what: &str) -> String {
+pub(crate) fn sway_json(what: &str) -> String {
     let out = Command::new("swaymsg").args(["-t", what, "-r"]).output().expect("无法运行 swaymsg");
     assert!(out.status.success(), "swaymsg {what} 失败");
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -71,6 +71,9 @@ fn sway_json(what: &str) -> String {
 const FONT_PX: u32 = 20;
 /// card_scene 在 20 像素字号下的卡片高度:8 + 累计行 38 + 预编辑 30 + 间隔 6 + 3 行(3×40+2×2) + 页脚 26 + 8。
 const CARD_H: i64 = 240;
+/// 窗口里留给卡片的最大高度(cardMaxH):16 + 累计行 2×30 + 间隔 8 + 预编辑 30 + 间隔 6 + 5 行(5×40+4×2) + 页脚 26。
+/// 摆放和上下翻转都按它算,不随当前有几行变;卡片在光标上方时贴着窗口下沿。
+const CARD_MAX_H: i64 = 354;
 /// 卡片宽度的范围(240 到 560)。
 const CARD_W: std::ops::RangeInclusive<usize> = 240..=560;
 /// 窗口比卡片四周各大这么多(阴影),X11 里窗口原点 = 卡片原点 - 它。
@@ -166,6 +169,80 @@ async fn overlay_card_goes_below_the_caret_and_disappears_when_hidden() {
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Hidden as i32);
     settle().await;
     assert!(Shot::take().bright_box().is_none(), "收起后屏幕上还有亮像素");
+}
+
+fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_text: &str) -> Scene {
+    let texts = (1..=count).map(|i| format!("候选{i}")).collect();
+    Scene {
+        seq,
+        card: Some(CandidateCard {
+            preedit: preedit.into(),
+            cursor: preedit.len() as u32,
+            page: Some(CandidatePage {
+                snapshot: seq,
+                page_index: 0,
+                page_count,
+                page_size: 5,
+                total: (count as u32) * page_count,
+                texts,
+                highlight_in_page: 0,
+                ..Default::default()
+            }),
+            run_text: run_text.into(),
+            picked_in_page: None,
+        }),
+        ..Default::default()
+    }
+}
+
+/// 快速连续打字时候选卡片保持最近窗口内的最大高度,停手后再收起;词间只剩累计行时晚 0.7 秒才收起。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
+    let helper = Helper::spawn("overlay-hold").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_overlay(&mut inbound).await;
+    tx.send(appearance_message(PanelPosition::Unspecified)).await.unwrap();
+    tx.send(placement_message(400.0, 300.0, 2.0, 20.0)).await.unwrap();
+
+    // 连发 5 → 3 → 5 → 2 个候选(间隔 50ms):最后一个 Scene 只有 2 个候选且无页脚,
+    // 但还在 900ms 保持窗口内,卡片应维持 5 行 + 页脚的高度(324)。
+    for (seq, pre, count, pages) in [(1, "n", 5, 2), (2, "ni", 3, 1), (3, "nih", 5, 2), (4, "niha", 2, 1)] {
+        tx.send(scene_message(typed_card_scene(seq, pre, count, pages, "今天"))).await.unwrap();
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(450)).await; // 距首键 ~600ms:入场已落定,仍在首个 900ms 窗口内
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    near(y1 + 1 - y0, 324, "快速连击中卡片应保持 5 行 + 页脚高度");
+
+    // 停手 2.1 秒(两个 900ms 窗口 + 260ms 动画):卡片应收到 2 行高度(172)。
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("停手后卡片仍在屏幕上");
+    near(y1 + 1 - y0, 172, "停手后卡片应收起至 2 行高度");
+
+    // 词与词之间只剩累计行:250ms 时(< 700ms)高度不变,再等 900ms 后才缩成只剩累计行(46)。
+    tx.send(scene_message(Scene {
+        seq: 5,
+        card: Some(CandidateCard {
+            preedit: String::new(),
+            cursor: 0,
+            page: None,
+            run_text: "今天你好".into(),
+            picked_in_page: None,
+        }),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("词间停留时卡片仍在");
+    near(y1 + 1 - y0, 172, "词间 0.7 秒内卡片几何应保持不变");
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("词间收起后累计行仍在");
+    near(y1 + 1 - y0, 46, "词间 0.7 秒后卡片应缩为只剩累计行");
 }
 
 #[tokio::test]
@@ -368,12 +445,12 @@ async fn overlay_toolbar_goes_where_the_position_file_says() {
 
 /// 常驻的虚拟指针(tests/vptr,经 wlr-virtual-pointer):无头 sway 没有输入设备,要它让座位有指针能力。
 /// 命令:`abs <x> <y>`(全局布局坐标,布局 2560x720)、`down`、`up`。
-struct VirtualPointer {
+pub(crate) struct VirtualPointer {
     child: Child,
 }
 
 impl VirtualPointer {
-    fn start() -> VirtualPointer {
+    pub(crate) fn start() -> VirtualPointer {
         use std::io::BufRead;
         let program = std::env::var("PINSHUO_TEST_VPTR").expect("没有 PINSHUO_TEST_VPTR:请用 run-in-container.sh overlay 跑");
         let mut child = Command::new(program).args(["2560", "720"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("无法启动虚拟指针");
@@ -394,7 +471,7 @@ impl VirtualPointer {
         self.send(&format!("abs {x} {y}"));
     }
 
-    async fn click(&mut self, x: usize, y: usize) {
+    pub(crate) async fn click(&mut self, x: usize, y: usize) {
         self.move_to(x, y);
         tokio::time::sleep(Duration::from_millis(150)).await; // 让客户端先收到 enter
         self.send("down");
@@ -410,9 +487,9 @@ impl Drop for VirtualPointer {
     }
 }
 
-const SETTINGS_TITLE: &str = "拼说设置";
+pub(crate) const SETTINGS_TITLE: &str = "拼说设置";
 
-async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+pub(crate) async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     for _ in 0..40 {
         if ok() {
             return;
@@ -666,7 +743,7 @@ async fn x11_card_flips_and_is_clamped() {
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 690.0, 2.0, 20.0)), None, card_scene(1)).await;
     let window = x11_window_of(&helper).await;
     let (_x, y, _w, _h) = x11_geometry(&window);
-    assert_eq!(y + SHADOW + CARD_H, 684, "下方放不下:卡片底缘在光标顶(690)上方 6 像素");
+    assert_eq!(y + SHADOW + CARD_MAX_H, 684, "下方放不下:窗口里卡片贴着下沿,底缘在光标顶(690)上方 6 像素");
 
     tx.send(placement_message(1270.0, 300.0, 2.0, 20.0)).await.unwrap();
     tx.send(scene_message(card_scene(2))).await.unwrap();
