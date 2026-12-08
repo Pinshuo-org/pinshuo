@@ -16,6 +16,16 @@
 空表示没有偏好,Gateway 用全部配置的引擎。只在多引擎配置时生效:取配置与偏好的交集,保持配置顺序;交集为空时忽略偏好。
 单引擎配置忽略它。偏好的来源和写法见 `docs/decisions/0007-multi-engine-speech.md` 的补充一节。
 
+## 多拼音后端的来源信息(`CandidatePage.sources`、`lanes`、`preferred`)
+
+配置了两个以上拼音后端(`pinyin_engines`,决策 0009)时,每页候选带上来源,给界面画"谁给出了哪个候选、谁在参与、优选为什么是它"(决策 0014)。
+都是新增的可选字段;单后端时全部为空,页与以前相同。
+
+- `sources`(字段 8):与 `texts` 等长,每项 `engine_ids` 是给出该候选的引擎 id,按引擎优先级排列。长度不符一律当作没有。
+- `lanes`(字段 9):每个配置的拼音后端一项,按配置顺序。`ACTIVE` 是这一段组合里在参与,`DROPPED` 是退出了(太慢、结果不一致、断开、不可用,下一段组合开始前重试)。已退出的也在列表里。
+- `preferred`(字段 10):第一项的缘由。`ANCHOR` 是锚定引擎自己的第一项,`CONSENSUS` 是多数引擎一致推翻了它;只剩一路是 `UNSPECIFIED`。只在第一页有意义。
+- 只含引擎 id,不含拼音和候选以外的内容;日志里不要打印候选文字。
+
 ## 选中率记录(`EngineRecord`)
 
 多引擎配置下,`SpeechLanes.record`(字段 2)和 `SpeechChoice.record`(字段 8)带近 90 天每个引擎的文字在选择卡上被人选中的情况,
@@ -26,6 +36,17 @@
   `picks` 为 0 表示还没有记录,界面写"无记录",不写 0%。一次记录都没有时 `record` 整个为空。
 - 只有次数,没有识别出的文字。数据由 Gateway 记在 `gateway.speech_history` 指定的文件里(见 `gateway/README.md`),前端不记、不改。
 - 一段语音开始时读一次,这一段的 `SpeechLanes` 和 `SpeechChoice` 都带同一份;下一段才反映这一段的选择。
+
+## 后端状态与状态监视(`BackendStatus`、`WatchStatus`)
+
+能力状态(`CapabilityStatus`)只说"拼音、语音能不能用",不说哪个后端在跑。托盘等状态展示需要后者:
+
+- `BackendStatus`:Gateway 登记表里每个后端一条(`backend_id`、`engine_id`、`capabilities`、`connected`、`state`、`reason`、`detail`)。
+  只用于展示,前端不据此路由。`GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
+- `WatchStatus`:服务端流,**不需要会话**。开流先推一次完整的 `StatusOverview`(全部能力加全部后端),之后每次有变化再推一次完整的,不推增量。
+  `SessionEvents` 只在有输入会话时才开,空闲时看不到状态;`WatchStatus` 让前端常驻一条流就够。
+- Gateway 是否在线由流本身说明:连不上或流断开就是不在线,前端自己重连。Gateway 不会"报告自己不在线"。
+- 日志只记数量和状态,`detail` 不含识别文字和拼音内容。
 
 ## 待定
 

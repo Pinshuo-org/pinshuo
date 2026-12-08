@@ -60,6 +60,7 @@ message FrontendMessage {
     Appearance appearance = 4;     // 用户的外观设置(覆盖项)
     Toolbar toolbar = 5;           // 悬浮工具栏的状态(输入法是否处于活动)
     OpenSettings open_settings = 6; // 打开设置面板
+    ServiceOverview overview = 7;  // 托盘显示的状态:Gateway 是否在线、各能力和各后端
   }
 }
 
@@ -202,6 +203,24 @@ message OpenSettings {
   string page = 1;          // 页面 id:voice、pinyin、toolbar、shortcuts、general;空表示上次的或第一页
 }
 
+// 托盘显示的服务状态。辅助进程不连 Gateway,所以由前端经 Gateway 的 WatchStatus 流取得,整理后发来。
+// 与 Toolbar 一样不受 SceneResult 约束,辅助进程不回话;前端每次连上辅助进程后重发当前状态。
+// 每次发全量。辅助进程在前端流断开时自己把托盘标成"前端未连接",所以前端不必在退出前补发。
+message ServiceOverview {
+  GatewayLink gateway = 1;
+  // gateway 为 CONNECTED 时有效;其余情况下按"未知"处理,不显示旧数据。
+  repeated pinshuo.client.v1.CapabilityStatus capabilities = 2;
+  repeated pinshuo.client.v1.BackendStatus backends = 3;
+  string detail = 4;  // gateway 不是 CONNECTED 时的简短原因(固定短语,不含输入内容)
+}
+
+// 前端与 Gateway 的连接。
+enum GatewayLink {
+  GATEWAY_LINK_UNSPECIFIED = 0;  // 前端还没试过(等同未知)
+  GATEWAY_LINK_CONNECTED = 1;    // WatchStatus 流在读,数据新鲜
+  GATEWAY_LINK_UNREACHABLE = 2;  // 连不上或流中断,前端在重连
+}
+
 // ---------------------------------------------------------------------------
 // 辅助进程 -> 前端
 // ---------------------------------------------------------------------------
@@ -238,6 +257,7 @@ message HelperFeatures {
   bool locates_system_popup = 5;
   bool toolbar = 6;          // 能显示悬浮工具栏(处理 Toolbar)
   bool settings_panel = 7;   // 能显示设置面板(处理 OpenSettings)
+  bool tray = 8;             // 能在系统托盘里显示服务状态(处理 ServiceOverview)。被用户关掉(PINSHUO_UI_TRAY=off)时为假;桌面没有托盘时辅助进程不画图标,这里仍为真
 }
 
 message SceneResult {

@@ -504,6 +504,7 @@ impl EngineService for FakeEngine {
                     snapshot: 7,
                     texts: vec!["你".to_string(), "尼".to_string()],
                     page_size,
+                    consumed_lens: Vec::new(),
                 }),
             })),
         }))

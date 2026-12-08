@@ -145,6 +145,13 @@ message CandidateList {
   uint64 snapshot = 1;        // 快照号。选词时回传;只对发起它的 session_id 有效
   repeated string texts = 2;  // 引擎表中的全部候选。PinyinSelectRequest.index 是这里的下标,从 0 开始
   uint32 page_size = 3;       // 生效的页大小,默认 5。前端按它分页显示
+  // 可选(决策 0009)。与 texts 一一对应:选中该候选时从当前 PinyinResult.preedit 开头消耗的字符数
+  // (预编辑是 ASCII 时就是字节数;预编辑里用撇号分音节时,算到被消耗的最后一个音节之后的撇号为止)。
+  // 空列表表示每个候选都消耗整段预编辑(原有行为)。某一项为 0 同样表示整段。
+  // 长度不为 0 时必须等于 texts 的长度,否则 Gateway 按"没有提供"处理。
+  // 多个拼音后端并存时,Gateway 靠它判断两个相同文字的候选是否真的等价(消耗长度相同),
+  // 并在部分选词之后让没有选中的后端对齐到剩余拼音。
+  repeated uint32 consumed_lens = 4;
 }
 
 message PinyinResult {

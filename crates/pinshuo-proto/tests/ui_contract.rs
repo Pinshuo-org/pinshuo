@@ -263,7 +263,7 @@ impl UiService for FakeHelper {
                         let hello = HelperHello {
                             protocol_version: UI_PROTOCOL_VERSION,
                             helper_version: "test".into(),
-                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true }),
+                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true, tray: true }),
                         };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::Hello(hello)) })).await;
                     }
@@ -273,6 +273,10 @@ impl UiService for FakeHelper {
                         let result = SceneResult { seq: scene.seq, state: state as i32, failure: 0 };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::SceneResult(result)) })).await;
                         if let Some(page) = scene.card.and_then(|c| c.page) {
+                            // 来源信息经界面协议无损到达(决策 0014)。
+                            assert_eq!(page.sources.len(), 2);
+                            assert_eq!(page.sources[0].engine_ids, ["doubao", "sogou"]);
+                            assert_eq!(page.preferred, pinshuo_proto::client::PreferredReason::Anchor as i32);
                             let picked = CandidatePicked { scene_seq: scene.seq, index_in_page: 1, snapshot: page.snapshot };
                             let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::CandidatePicked(picked)) })).await;
                         }
@@ -313,6 +317,12 @@ async fn scene_roundtrip_over_loopback() {
         total: 8,
         texts: vec!["你好".into(), "拟好".into()],
         highlight_in_page: 1,
+        sources: vec![
+            pinshuo_proto::client::CandidateSources { engine_ids: vec!["doubao".into(), "sogou".into()] },
+            pinshuo_proto::client::CandidateSources { engine_ids: vec!["sogou".into()] },
+        ],
+        lanes: vec![pinshuo_proto::client::PinyinLane { engine_id: "doubao".into(), state: pinshuo_proto::client::PinyinLaneState::Active as i32 }],
+        preferred: pinshuo_proto::client::PreferredReason::Anchor as i32,
     };
     let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0) };
     let voice = VoicePanel {
@@ -357,9 +367,35 @@ fn optional_fields_distinguish_unset_from_default() {
     assert_eq!(decoded, toolbar);
     let open = FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: "voice".into() })) };
     assert_eq!(FrontendMessage::decode(open.encode_to_vec().as_slice()).unwrap(), open);
-    let caps = HelperFeatures { toolbar: true, settings_panel: true, ..Default::default() };
+    let caps = HelperFeatures { toolbar: true, settings_panel: true, tray: true, ..Default::default() };
     let decoded = HelperFeatures::decode(caps.encode_to_vec().as_slice()).unwrap();
-    assert!(decoded.toolbar && decoded.settings_panel && !decoded.overlay);
+    assert!(decoded.toolbar && decoded.settings_panel && decoded.tray && !decoded.overlay);
+
+    // 托盘状态:Gateway 连接、能力和后端无损往返;没设置 gateway 就是 UNSPECIFIED(前端还没试过)。
+    use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, ServiceState};
+    use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
+    let overview = FrontendMessage {
+        message: Some(frontend_message::Message::Overview(ServiceOverview {
+            gateway: GatewayLink::Connected as i32,
+            capabilities: vec![CapabilityStatus {
+                capability: Capability::Speech as i32,
+                state: ServiceState::Degraded as i32,
+                usable: true,
+                ..Default::default()
+            }],
+            backends: vec![BackendStatus {
+                backend_id: "doubao".into(),
+                engine_id: "doubao".into(),
+                capabilities: vec![Capability::Pinyin as i32, Capability::Speech as i32],
+                connected: true,
+                state: ServiceState::Available as i32,
+                ..Default::default()
+            }],
+            detail: String::new(),
+        })),
+    };
+    assert_eq!(FrontendMessage::decode(overview.encode_to_vec().as_slice()).unwrap(), overview);
+    assert_eq!(ServiceOverview::default().gateway, GatewayLink::Unspecified as i32);
 
     let decoded = Appearance::decode(a.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.reduce_motion, Some(false));

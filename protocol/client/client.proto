@@ -43,6 +43,9 @@ service ClientService {
 
   // 能力与状态:当前每种能力的可用性快照。
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  // 状态监视(服务端流,不需要会话):开流时推一次全部能力和全部后端的状态,之后每次有变化推一次完整的状态。
+  // 给托盘和状态展示用:输入空闲、没有会话时也能知道各后端是否在跑。流断开就说明 Gateway 连不上,由前端自己重连。
+  rpc WatchStatus(WatchStatusRequest) returns (stream StatusOverview);
 
   // 拼音:按键、翻页、选词、重置。第一次按键即开始组合。
   rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
@@ -123,11 +126,32 @@ message CapabilityStatus {
   bool usable = 5;   // 为真:前端可以发送该能力的请求(AVAILABLE 或 DEGRADED)。由 state 推出,便于前端直接判断
 }
 
+// 一个后端(引擎)在 Gateway 登记表里的当前情况。只用于展示,前端不据此路由。
+message BackendStatus {
+  string backend_id = 1;                // Gateway 配置里的后端标识,例如 "doubao"、"funasr"
+  string engine_id = 2;                 // 后端自报的引擎标识;还没连上过时为空
+  repeated Capability capabilities = 3; // 后端声明的能力(最近一次成功发现的结果,断开后仍保留)
+  bool connected = 4;                   // 传输已连上并完成能力发现
+  ServiceState state = 5;               // 后端自己的状态;没连上时是 UNAVAILABLE
+  StatusReason reason = 6;
+  string detail = 7;                    // 给人看的简短说明,不含识别文字和拼音内容
+}
+
 message GetCapabilitiesRequest {}
 
 message GetCapabilitiesResponse {
   uint32 protocol_version = 1;                 // 客户端协议版本,v1 为 1
   repeated CapabilityStatus capabilities = 2;  // 每种能力一条
+  repeated BackendStatus backends = 3;         // 每个登记的后端一条(新增,旧的 Gateway 不带)
+}
+
+message WatchStatusRequest {}
+
+// Gateway 此刻的完整状态。每次变化推全量,不推增量:丢一条不会让展示错位。
+message StatusOverview {
+  uint32 protocol_version = 1;
+  repeated CapabilityStatus capabilities = 2;
+  repeated BackendStatus backends = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,6 +226,36 @@ message CandidatePage {
   // 高亮项在当前页内的下标,从 0 开始。前端据此画出高亮;空格上屏的就是它。页为空时为 0。
   // G2 新增(master 授权),字段号 7 为新分配,不复用旧号。
   uint32 highlight_in_page = 7;
+
+  // 多拼音后端(决策 0009、0014)的来源信息。只配置了两个以上拼音后端时才有;单后端时全部为空,界面画原来的样子。
+  // 与 texts 等长,逐项对应:给出该候选的引擎(按引擎优先级排列)。长度不符一律当作没有。
+  repeated CandidateSources sources = 8;
+  // 每个配置的拼音后端一项,按配置顺序(优先级)。让界面画出"谁在参与、谁中途退出了"。
+  repeated PinyinLane lanes = 9;
+  // 全部候选里第一项(优选)为什么是它。只在第一页(page_index 为 0)、且至少两路参与时有意义。
+  PreferredReason preferred = 10;
+}
+
+// 给出某个候选的引擎。
+message CandidateSources {
+  repeated string engine_ids = 1;
+}
+
+enum PinyinLaneState {
+  PINYIN_LANE_STATE_UNSPECIFIED = 0;
+  PINYIN_LANE_STATE_ACTIVE = 1;  // 这一段组合里在参与,候选里有它的结果
+  PINYIN_LANE_STATE_DROPPED = 2; // 这一段组合里退出了(太慢、结果不一致、断开、不可用);下一段组合开始前会重试
+}
+
+message PinyinLane {
+  string engine_id = 1;
+  PinyinLaneState state = 2;
+}
+
+enum PreferredReason {
+  PREFERRED_REASON_UNSPECIFIED = 0; // 没有信息(单后端,或只剩一路)
+  PREFERRED_REASON_ANCHOR = 1;      // 首项是锚定引擎(优先级最高、还在组合里的那个)自己的第一项
+  PREFERRED_REASON_CONSENSUS = 2;   // 另一个候选在严格多于一半的引擎里排第一,取代了锚定引擎的第一项
 }
 
 message PinyinResult {

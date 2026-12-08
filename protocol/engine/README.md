@@ -9,6 +9,10 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 - 超时与降级:后端慢或失败时,Gateway 如何得知并绕开。
 - 健康检查:`GetHealth`,后端容器是否可用。
 - 输入电平:`SpeechLevel`,录音中的音量,只有声明了 `speech_level` 的后端才需要实现。
+- 候选的消耗长度:`CandidateList.consumed_lens`(可选),每个候选选中后消耗的拼音字母数,空表示整段预编辑。
+  多个拼音后端并存时,Gateway 靠它判断相同文字的候选是否等价(决策 0009)。
+- 词表:`SetVocabulary`,Gateway 整表下发热词和术语的正确写法(`phrases`,空表清空),后端用它偏向识别。只有声明了
+  `supports_vocabulary` 的后端才需要实现。错误写法的替换在 Gateway 本地做,不经过这份契约(决策 0008)。
 
 ## 约束
 
@@ -20,5 +24,6 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 ## 已有的封装
 
 - `backends/doubao`:豆包。一个后端同时声明拼音和语音,引擎互斥。
-- `backends/asr`:台阶一族的识别服务(`local`、`funasr`、`azure`、`xunfei`、`qwen`),只声明语音,不声明独占,可以同时识别(决策 0007)。
+- `backends/asr`:台阶一族的识别服务(`sensevoice`、`funasr`、`azure`、`xunfei`、`qwen`),只声明语音,不声明独占,可以同时识别(决策 0007)。
+- `backends/wanxiang`:万象。只声明拼音,不声明独占(librime + 万象方案,决策 0010),可用 `pinyin_engines` 与豆包并存(决策 0009)。
 - `backends/fake`:测试用,可注入延迟与失败。

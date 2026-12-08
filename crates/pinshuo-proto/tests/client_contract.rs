@@ -23,7 +23,7 @@ use pinshuo_proto::client::{
     PinyinSelectRequest, PinyinSelectResponse, ServiceState, SessionEvent, SessionEventsRequest,
     SpeechCancelRequest, SpeechCancelResponse, SpeechDraft, SpeechFinal, SpeechPhase,
     SpeechPressRequest, SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
-    StatusReason,
+    StatusReason, StatusOverview, WatchStatusRequest, BackendStatus,
 };
 use pinshuo_proto::{CLIENT_PROTOCOL_VERSION, FILE_DESCRIPTOR_SET};
 use prost::Message;
@@ -76,6 +76,8 @@ const FROZEN_MESSAGES: &[&str] = &[
     "Modifiers",
     "KeyEvent",
     "CandidatePage",
+    "CandidateSources",
+    "PinyinLane",
     "PinyinResult",
     "PinyinKeyRequest",
     "PinyinKeyResponse",
@@ -131,6 +133,12 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("CandidatePage", "total", 5, "uint32"),
     ("CandidatePage", "texts", 6, "repeated string"),
 ("CandidatePage", "highlight_in_page", 7, "uint32"),
+    ("CandidatePage", "sources", 8, "repeated CandidateSources"),
+    ("CandidatePage", "lanes", 9, "repeated PinyinLane"),
+    ("CandidatePage", "preferred", 10, "PreferredReason"),
+    ("CandidateSources", "engine_ids", 1, "repeated string"),
+    ("PinyinLane", "engine_id", 1, "string"),
+    ("PinyinLane", "state", 2, "PinyinLaneState"),
 ("PinyinResult", "composition_lost", 6, "bool"),
     ("PinyinResult", "code", 1, "PinyinOutcome"),
     ("PinyinResult", "commit_text", 2, "string"),
@@ -216,6 +224,12 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("PageDirection", "PAGE_DIRECTION_UNSPECIFIED", 0),
     ("PageDirection", "PAGE_DIRECTION_PREVIOUS", 1),
     ("PageDirection", "PAGE_DIRECTION_NEXT", 2),
+    ("PinyinLaneState", "PINYIN_LANE_STATE_UNSPECIFIED", 0),
+    ("PinyinLaneState", "PINYIN_LANE_STATE_ACTIVE", 1),
+    ("PinyinLaneState", "PINYIN_LANE_STATE_DROPPED", 2),
+    ("PreferredReason", "PREFERRED_REASON_UNSPECIFIED", 0),
+    ("PreferredReason", "PREFERRED_REASON_ANCHOR", 1),
+    ("PreferredReason", "PREFERRED_REASON_CONSENSUS", 2),
     ("SpeechPhase", "SPEECH_PHASE_UNSPECIFIED", 0),
     ("SpeechPhase", "SPEECH_PHASE_LISTENING", 1),
     ("SpeechPhase", "SPEECH_PHASE_RECOGNIZING", 2),
@@ -539,9 +553,22 @@ fn status_of(capability: Capability, state: ServiceState, reason: StatusReason, 
     }
 }
 
+fn fake_backend() -> BackendStatus {
+    BackendStatus {
+        backend_id: "doubao".to_string(),
+        engine_id: "doubao".to_string(),
+        capabilities: vec![Capability::Pinyin as i32, Capability::Speech as i32],
+        connected: true,
+        state: ServiceState::Available as i32,
+        reason: StatusReason::None as i32,
+        detail: String::new(),
+    }
+}
+
 #[tonic::async_trait]
 impl ClientService for FakeGateway {
     type SessionEventsStream = ReceiverStream<Result<SessionEvent, Status>>;
+    type WatchStatusStream = ReceiverStream<Result<StatusOverview, Status>>;
 
     async fn open_session(
         &self,
@@ -591,7 +618,24 @@ impl ClientService for FakeGateway {
                     "响应变慢",
                 ),
             ],
+            backends: vec![fake_backend()],
         }))
+    }
+
+    async fn watch_status(
+        &self,
+        _request: Request<WatchStatusRequest>,
+    ) -> Result<Response<Self::WatchStatusStream>, Status> {
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(Ok(StatusOverview {
+            protocol_version: CLIENT_PROTOCOL_VERSION,
+            capabilities: vec![status_of(Capability::Pinyin, ServiceState::Available, StatusReason::None, "")],
+            backends: vec![fake_backend()],
+        }))
+        .await
+        .map_err(|_| Status::internal("通道已关闭"))?;
+        // 发送端随后丢弃:流在一条状态之后结束。
+        Ok(Response::new(ReceiverStream::new(rx)))
     }
 
     async fn pinyin_key(
@@ -637,6 +681,15 @@ impl ClientService for FakeGateway {
                     total: 7,
                     texts: FAKE_PAGE.iter().map(|s| s.to_string()).collect(),
                     highlight_in_page: 0,
+                    sources: FAKE_PAGE
+                        .iter()
+                        .map(|_| pinshuo_proto::client::CandidateSources { engine_ids: vec!["a".into(), "b".into()] })
+                        .collect(),
+                    lanes: vec![
+                        pinshuo_proto::client::PinyinLane { engine_id: "a".into(), state: pinshuo_proto::client::PinyinLaneState::Active as i32 },
+                        pinshuo_proto::client::PinyinLane { engine_id: "b".into(), state: pinshuo_proto::client::PinyinLaneState::Dropped as i32 },
+                    ],
+                    preferred: pinshuo_proto::client::PreferredReason::Consensus as i32,
                 }),
                 composition_lost: false,
             })),
@@ -820,6 +873,16 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     assert_eq!(caps.capabilities[0].state, ServiceState::Available as i32);
     assert_eq!(caps.capabilities[1].capability, Capability::Speech as i32);
     assert_eq!(caps.capabilities[1].state, ServiceState::Degraded as i32);
+    // 后端状态(新增字段):每个登记的后端一条,声明的能力无损。
+    assert_eq!(caps.backends, vec![fake_backend()]);
+
+    // 状态监视不需要会话:流里是完整的能力和后端状态,之后流结束(服务端关掉了通道)。
+    let mut watch = client.watch_status(WatchStatusRequest {}).await.expect("WatchStatus").into_inner();
+    let overview = watch.message().await.expect("读状态").expect("至少一条状态");
+    assert_eq!(overview.protocol_version, CLIENT_PROTOCOL_VERSION);
+    assert_eq!(overview.capabilities.len(), 1);
+    assert_eq!(overview.backends, vec![fake_backend()]);
+    assert!(watch.message().await.expect("流正常结束").is_none());
 
     // 订阅事件流:开流时先收到能力状态的全量推送。之后的语音事件都经它到达。
     let mut events = client
@@ -867,6 +930,11 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         FAKE_PAGE.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         "候选文字原样到达"
     );
+    assert_eq!(page.sources.len(), page.texts.len(), "来源信息与候选一一对应");
+    assert_eq!(page.sources[0].engine_ids, ["a", "b"]);
+    assert_eq!(page.lanes.len(), 2);
+    assert_eq!(page.lanes[1].state, pinshuo_proto::client::PinyinLaneState::Dropped as i32);
+    assert_eq!(page.preferred, pinshuo_proto::client::PreferredReason::Consensus as i32);
     assert_eq!(
         log.pinyin_keys.lock().unwrap().as_slice(),
         std::slice::from_ref(&sent),

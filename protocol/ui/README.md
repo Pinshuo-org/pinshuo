@@ -25,7 +25,8 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 | | `Appearance` | 用户的外观设置,只传覆盖项,其余由辅助进程读系统 |
 | | `Toolbar` | 悬浮工具栏的状态:输入法是否处于活动(`active`)、角标、忙碌文字。不受 `Scene` 的 `seq` 和 `SceneResult` 约束 |
 | | `OpenSettings` | 请求打开设置面板,可带页面 id(`voice`、`toolbar`、`shortcuts`、`general`) |
-| 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`) |
+| | `ServiceOverview` | 托盘显示的服务状态:前端与 Gateway 的连接(`gateway`)、各能力、各后端。全量,不受 `Scene` 约束 |
+| 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`、`tray`) |
 | | `SceneResult` | 每个 `Scene` 一条:`SHOWN`、`HIDDEN` 或 `FAILED`(含原因) |
 | | `CandidatePicked`、`PageRequested`、`CancelRequested` | 鼠标交互。前端转成 `client.proto` 的 `PinyinSelect`、`PinyinPage`、`SpeechCancel` |
 
@@ -45,6 +46,11 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
    - 多个输入上下文同时订阅时,只要有一个处于活动就算活动。fcitx5 在每次焦点切换时都会先停用再启用,所以辅助进程应当对 `active=false` 做短暂的去抖,避免工具栏在换焦点时闪一下,也避免用户点设置窗口时工具栏消失;IBus 用启用/停用,没有这个问题。
    - `OpenSettings` 是一次性请求:连着时立即发;没连着时前端先拉起辅助进程,连上后补发;连不上或辅助进程不支持就丢弃,不会过一会儿再冒出一个设置窗口。
    - 没有覆盖层(`overlay=false`)的辅助进程会被前端拒绝连接,所以这种辅助进程下没有工具栏也没有设置入口。
+8. **托盘状态(`ServiceOverview`,v1 内可选的新增)。** 辅助进程不连 Gateway,托盘里的"Gateway 是否在线、各后端是否在跑"由前端从 Gateway 的 `WatchStatus` 流(`client.proto`)取得后整理发来。
+   - 前端只在 Hello 里读到 `tray` 为真时才发;每次连上辅助进程后重发当前状态。没有 `Scene` 的 `seq`,不回话,没有 200 毫秒规则。
+   - `gateway` 是三态:`CONNECTED`(流在读,`capabilities` 和 `backends` 新鲜)、`UNREACHABLE`(连不上或流中断,前端在重连;此时 `capabilities` 和 `backends` 必须当作未知,不显示旧数据)、`UNSPECIFIED`(前端还没试过)。
+   - 前端流断开(前端退出或崩溃)时,辅助进程自己把托盘标成"前端未连接"(此时它也不知道 Gateway 的情况)。所以"Gateway 不在线"和"前端不在线"是两种不同的显示。
+   - `tray` 为真只表示辅助进程实现了它;桌面没有系统托盘时辅助进程什么也不画,输入不受影响。
 
 ## 选中率条(`VoicePanel.record`)
 
