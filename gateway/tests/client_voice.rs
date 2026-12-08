@@ -857,6 +857,13 @@ impl VoiceStub {
 
 #[tonic::async_trait]
 impl EngineService for VoiceStub {
+    async fn set_vocabulary(
+        &self,
+        _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, Status> {
+        Err(Status::unimplemented("后端没有声明词表能力"))
+    }
+
     async fn get_capabilities(
         &self,
         _request: Request<eng::GetCapabilitiesRequest>,
@@ -868,6 +875,7 @@ impl EngineService for VoiceStub {
             engine_exclusive: true,
             engine_id: "stub".to_string(),
             speech_level: false,
+            supports_vocabulary: false,
         }))
     }
 

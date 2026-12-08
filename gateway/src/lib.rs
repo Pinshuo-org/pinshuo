@@ -20,6 +20,7 @@ mod frontend;
 mod gateway;
 mod route;
 mod status;
+mod vocabulary;
 
 pub use config::{
     BackendAddress, BackendConfig, ConfigError, GatewayConfig, GatewaySection, ListenAddress,

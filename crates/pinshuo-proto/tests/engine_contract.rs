@@ -53,6 +53,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechAck", "SpeechAckRequest", "SpeechAckResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
     ("SpeechLevel", "SpeechLevelRequest", "SpeechLevelResponse"),
+    ("SetVocabulary", "SetVocabularyRequest", "SetVocabularyResponse"),
 ];
 
 const FROZEN_MESSAGES: &[&str] = &[
@@ -88,6 +89,9 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechLevelRequest",
     "SpeechLevelResult",
     "SpeechLevelResponse",
+    "SetVocabularyRequest",
+    "SetVocabularyResult",
+    "SetVocabularyResponse",
     "EngineError",
 ];
 
@@ -98,6 +102,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("GetCapabilitiesResponse", "engine_exclusive", 3, "bool"),
     ("GetCapabilitiesResponse", "engine_id", 4, "string"),
     ("GetCapabilitiesResponse", "speech_level", 5, "bool"),
+    ("GetCapabilitiesResponse", "supports_vocabulary", 6, "bool"),
     ("GetHealthResponse", "state", 1, "HealthState"),
     ("GetHealthResponse", "reason", 2, "HealthReason"),
     ("GetHealthResponse", "detail", 3, "string"),
@@ -154,6 +159,10 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechLevelResult", "level", 1, "float"),
     ("SpeechLevelResponse", "result", 1, "SpeechLevelResult"),
     ("SpeechLevelResponse", "error", 2, "EngineError"),
+    ("SetVocabularyRequest", "phrases", 1, "repeated string"),
+    ("SetVocabularyResult", "accepted", 1, "uint32"),
+    ("SetVocabularyResponse", "result", 1, "SetVocabularyResult"),
+    ("SetVocabularyResponse", "error", 2, "EngineError"),
     ("EngineError", "code", 1, "ErrorCode"),
     ("EngineError", "message", 2, "string"),
 ];
@@ -424,6 +433,13 @@ fn engine_error(code: ErrorCode, message: &str) -> EngineError {
 
 #[tonic::async_trait]
 impl EngineService for FakeEngine {
+    async fn set_vocabulary(
+        &self,
+        _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, Status> {
+        Err(Status::unimplemented("后端没有声明词表能力"))
+    }
+
     async fn get_capabilities(
         &self,
         _request: Request<GetCapabilitiesRequest>,
@@ -434,6 +450,7 @@ impl EngineService for FakeEngine {
             engine_exclusive: true,
             engine_id: "fake-engine".to_string(),
             speech_level: true,
+            supports_vocabulary: true,
         }))
     }
 

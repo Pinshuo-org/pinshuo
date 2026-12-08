@@ -7,13 +7,13 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{
-    GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse,
-    HealthReason, HealthState,
+    set_vocabulary_response, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
+    GetHealthResponse, HealthReason, HealthState, SetVocabularyRequest,
 };
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
 use tokio::net::{TcpStream, UnixStream};
@@ -90,6 +90,7 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
             Ok(established) if established.declaration.compatible() => {
                 backoff.reset();
                 let client = established.client.clone();
+                let supports_vocabulary = established.declaration.supports_vocabulary;
                 let wake = inner.set_connected(
                     index,
                     established.client,
@@ -98,7 +99,7 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
                 );
                 signal(&mut ready);
                 // 健康检查循环:返回时已经记录了断开的原因。
-                monitor(&inner, index, &config, client, &wake).await;
+                monitor(&inner, index, &config, client, &wake, supports_vocabulary).await;
             }
             Ok(established) => {
                 // 协议版本不兼容:记录声明和原因,不路由,稍后再试(后端可能被升级)。
@@ -131,10 +132,14 @@ async fn monitor(
     config: &BackendConfig,
     mut client: EngineServiceClient<Channel>,
     wake: &Notify,
+    supports_vocabulary: bool,
 ) {
     let interval = config.health_interval();
     let limit = config.request_timeout();
+    let mut vocabulary = VocabularyPush::new(supports_vocabulary);
     loop {
+        // 新连接上先下发一次;之后词表文件变了,下一轮检查时再发。失败不影响连接,稍后重试。
+        vocabulary.sync(inner, &config.id, &mut client, limit).await;
         tokio::select! {
             // 调用方已经在请求中发现断开,并记录了原因;这里直接退出去重连。
             _ = wake.notified() => return,
@@ -146,6 +151,71 @@ async fn monitor(
                 inner.set_down(index, failure);
                 return;
             }
+        }
+    }
+}
+
+/// 下发失败后,同一份词表再试的最短间隔。
+const VOCABULARY_RETRY: Duration = Duration::from_secs(10);
+
+/// 一条连接上的词表下发状态。连接重建就重新开始(新连接上的后端没有收到过词表)。
+struct VocabularyPush {
+    supported: bool,
+    /// 已经下发成功的词表代号。
+    pushed: Option<u64>,
+    tried: Option<Instant>,
+}
+
+impl VocabularyPush {
+    fn new(supported: bool) -> Self {
+        Self {
+            supported,
+            pushed: None,
+            tried: None,
+        }
+    }
+
+    /// 词表有变化(或这条连接上还没发过)就整表下发。后端没有声明词表能力时什么也不做。
+    /// 日志只记数量和状态,不记词表内容。
+    async fn sync(
+        &mut self,
+        inner: &Inner,
+        id: &str,
+        client: &mut EngineServiceClient<Channel>,
+        limit: Duration,
+    ) {
+        if !self.supported {
+            return;
+        }
+        let (vocabulary, generation) = inner.vocabulary.current();
+        if self.pushed == Some(generation) {
+            return;
+        }
+        let phrases = vocabulary.phrases();
+        // 新连接上的后端本来就没有词表:空表不用发。以后变成空表才需要发,让它清掉旧的。
+        if phrases.is_empty() && self.pushed.is_none() {
+            self.pushed = Some(generation);
+            return;
+        }
+        if self.tried.is_some_and(|at| at.elapsed() < VOCABULARY_RETRY) {
+            return;
+        }
+        self.tried = Some(Instant::now());
+        let count = phrases.len();
+        let reply = bounded(limit, client.set_vocabulary(SetVocabularyRequest { phrases })).await;
+        match reply.map(|reply| reply.outcome) {
+            Ok(Some(set_vocabulary_response::Outcome::Result(result))) => {
+                self.pushed = Some(generation);
+                eprintln!(
+                    "后端 {id} 词表已下发:{count} 条,后端采用 {} 条",
+                    result.accepted
+                );
+            }
+            Ok(Some(set_vocabulary_response::Outcome::Error(error))) => {
+                eprintln!("后端 {id} 拒绝了词表(错误码 {})", error.code);
+            }
+            Ok(None) => eprintln!("后端 {id} 词表下发没有返回结果"),
+            Err(failure) => eprintln!("后端 {id} 词表下发失败:{}", failure.detail),
         }
     }
 }
@@ -221,6 +291,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         capabilities,
         engine_exclusive: response.engine_exclusive,
         speech_level: response.speech_level,
+        supports_vocabulary: response.supports_vocabulary,
     })
 }
 

@@ -15,6 +15,7 @@ use crate::config::{BackendConfig, GatewayConfig};
 use crate::error::{CallError, GatewayError};
 use crate::route::{self, Declaration, Observed, Slot};
 use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
+use crate::vocabulary::{Corrected, VocabularySource};
 
 /// 运行中的 Gateway。丢弃它会停止全部后台任务。
 pub struct Gateway {
@@ -51,6 +52,8 @@ pub(crate) struct Inner {
     speech_engines: Vec<String>,
     /// 每个后端的代数,下标与登记序号相同。见 [`Link::epoch`]。
     epoch: Vec<Arc<AtomicU64>>,
+    /// 词表(热词和语音术语)。后端任务把它下发给声明了词表能力的后端;语音段用它做本地替换。
+    pub(crate) vocabulary: VocabularySource,
 }
 
 impl Inner {
@@ -171,6 +174,7 @@ impl Gateway {
             configs: config.backend.clone(),
             speech_engines: config.gateway.speech_engines.clone(),
             epoch,
+            vocabulary: VocabularySource::from_setting(config.gateway.vocabulary_dir.as_deref()),
         });
 
         let mut gateway = Gateway {
@@ -299,6 +303,22 @@ impl Gateway {
             generation: slot.generation,
             epoch: self.inner.epoch_now(index),
         })
+    }
+
+    /// 对一路最终识别结果做词表替换并算分。词表关闭、`voice_correction = false` 或词表里没有可用规则时,
+    /// 文字原样返回、分数为 0。只在内存里处理,不写日志。
+    pub(crate) fn correct_speech(&self, raw: &str) -> Corrected {
+        if self.config.gateway.voice_correction {
+            let (vocabulary, _) = self.inner.vocabulary.current();
+            if !vocabulary.is_empty() {
+                return vocabulary.correct(raw);
+            }
+        }
+        Corrected {
+            text: raw.to_string(),
+            replaced: 0,
+            score: 0,
+        }
     }
 
     /// 某个后端是否声明了输入电平(SpeechLevel)。

@@ -75,6 +75,15 @@ pub struct GatewaySection {
     /// 文件里只有次数和类别,没有识别出的文字;只统计最近 90 天。
     #[serde(default)]
     pub speech_history: Option<String>,
+    /// 词表目录(决策 0008):里面的 `voice-terms/*.txt`(`正确写法 | 误识别写法`)和 `hotwords/*.txt`(`词 拼音`)。
+    /// 不写:`$XDG_DATA_HOME/pinshuo/vocabulary`,它不存在而台阶输入法的 `…/taijie-ime/vocabulary` 存在时读台阶的;
+    /// 写 `"off"` 关闭词表(不替换、不下发)。文件改了下一段语音就生效,不用重启。
+    #[serde(default)]
+    pub vocabulary_dir: Option<String>,
+    /// 识别结果出来后,按词表把误识别写法替换成正确写法,并让含术语的结果在选择卡上靠前。
+    /// 替换只在本地,不向引擎提交。设为 false 只关闭这一项,词表仍会下发给声明了词表能力的后端。
+    #[serde(default = "default_voice_correction")]
+    pub voice_correction: bool,
 }
 
 impl GatewaySection {
@@ -155,6 +164,10 @@ fn default_retry_max_ms() -> u64 {
 
 fn default_speech_straggler_wait_ms() -> u64 {
     DEFAULT_SPEECH_STRAGGLER_WAIT_MS
+}
+
+fn default_voice_correction() -> bool {
+    true
 }
 
 fn default_speech_final_timeout_ms() -> u64 {

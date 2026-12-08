@@ -33,6 +33,8 @@ pub(crate) struct Declaration {
     pub engine_exclusive: bool,
     /// 后端声明能在录音中报告输入电平(SpeechLevel)。
     pub speech_level: bool,
+    /// 后端声明接受词表(SetVocabulary)。
+    pub supports_vocabulary: bool,
 }
 
 impl Declaration {
