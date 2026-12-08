@@ -80,6 +80,8 @@ def languages():
 
 
 PHRASE_LIMIT = 500       # Azure 建议的短语表规模上限
+MAX_REQUEST_BYTES = 256 * 1024  # 一行请求的上限;Gateway 下发的整张词表(最多 1000 条)在这个范围内
+MAX_PUSHED_PHRASES = 1000
 
 
 def vocabulary_dir():
@@ -419,14 +421,35 @@ class Service:
         self.audio_seconds = 0.0
         self.key = self.region = None
         self.phrase_source = PhraseSource()
+        self.pushed_phrases = None  # Gateway 下发的词表;None 表示还没收到过,用词表目录里的文件
 
     def _phrases(self):
         if not phrases_enabled():
             return []
         try:
+            pushed = self.pushed_phrases
+            if pushed is not None:  # 收到过 Gateway 的词表,以它为准(空表也算:Gateway 说"没有")
+                return pushed[:phrase_limit()]
             return self.phrase_source.phrases()
         except Exception:  # 词表问题不能挡住听写
             return []
+
+    def set_vocabulary(self, params):
+        """Gateway 下发整张词表(方法 vocabulary.set,params.phrases)。下一次识别起生效,不影响正在进行的那一段。"""
+        phrases = params.get("phrases") if isinstance(params, dict) else None
+        if not isinstance(phrases, list) or not all(isinstance(item, str) for item in phrases):
+            raise SpeechError("invalid_vocabulary")
+        seen, cleaned = set(), []
+        for item in phrases:
+            item = item.strip()
+            if item and item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+            if len(cleaned) >= MAX_PUSHED_PHRASES:
+                break
+        with self.lock:
+            self.pushed_phrases = cleaned
+        return {"accepted": len(cleaned[:phrase_limit()]) if phrases_enabled() else 0}
 
     def _default_recognition(self, on_draft):
         return AzureRecognition(self.key, self.region, languages(), on_draft, self._phrases())
@@ -459,7 +482,7 @@ class Service:
                 "api": API,
                 "state": self.state,
                 "activity": activity,
-                "features": ["speech", "usage_stats"],
+                "features": ["speech", "usage_stats", "vocabulary"],
                 "backend": "azure",
                 "detail": self.detail,
             }
@@ -508,6 +531,8 @@ class Service:
             return self.status()
         if method == "stats":
             return self.stats()
+        if method == "vocabulary.set":
+            return self.set_vocabulary(request.get("params"))
         with self.lock:
             if method == "speech.press":
                 if self.state != "ready":
@@ -604,7 +629,7 @@ def make_handler(service):
             owner = id(self)
             try:
                 for raw in self.rfile:
-                    if len(raw) >= 4096:
+                    if len(raw) >= MAX_REQUEST_BYTES:
                         self.wfile.write(json_line({"ok": False, "error": "invalid_request"}))
                         continue
                     try:

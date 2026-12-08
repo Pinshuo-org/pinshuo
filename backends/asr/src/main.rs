@@ -1,7 +1,7 @@
 //! 拼说语音适配后端的命令行入口。
 //!
 //! ```text
-//! pinshuo-backend-asr --listen unix:/run/pinshuo/local.sock --engine-id local \
+//! pinshuo-backend-asr --listen unix:/run/pinshuo/sensevoice.sock --engine-id sensevoice \
 //!   --socket /run/asr/api.sock --level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"
 //! ```
 //!
@@ -32,7 +32,7 @@ struct Cli {
     #[arg(long, value_name = "ADDR")]
     listen: ListenAddr,
 
-    /// 引擎标识,写在能力声明里(例如 local、azure、xunfei、qwen、funasr)
+    /// 引擎标识,写在能力声明里(例如 sensevoice、azure、xunfei、qwen、funasr)
     #[arg(long, value_name = "ID")]
     engine_id: String,
 

@@ -186,7 +186,7 @@ class Session:
 
 
 class Service:
-    def __init__(self, engine=None, recorder_factory=None, draft_interval=DRAFT_INTERVAL_S, backend="local"):
+    def __init__(self, engine=None, recorder_factory=None, draft_interval=DRAFT_INTERVAL_S, backend="sensevoice"):
         self.engine = engine or SenseVoiceEngine()
         self.backend = backend                # status 里报告的后端名；qwen_asr_service 复用本类时改成 "qwen"
         self.recorder_factory = recorder_factory or ParecRecorder

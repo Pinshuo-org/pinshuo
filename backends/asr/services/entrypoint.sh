@@ -1,19 +1,20 @@
 #!/bin/bash
 # 容器入口:先起识别服务,再起适配后端;任何一个退出,整个容器就退出,由编排重启。
-# 引擎由镜像里的 ASR_ENGINE 决定(local、funasr、qwen、azure、xunfei)。
+# 引擎由镜像里的 ASR_ENGINE 决定(sensevoice、funasr、qwen、azure、xunfei)。
 # 识别服务的 socket 在容器私有目录 /tmp/asr,不挂到宿主机:适配后端和识别服务总是一起重启,
 # 不会再出现"识别服务重启后适配容器挂着旧 socket 目录"的问题。
 # 适配后端的参数(--listen、--engine-id、--level-command 等)原样来自 `podman run` 的命令行,
 # 本脚本只补上 --socket。
 set -eu
 
+ADAPTER_ARGS=()
 ASR_DIR=/tmp/asr
 SOCKET="$ASR_DIR/api.sock"
 mkdir -p -m 0700 "$ASR_DIR"
 
 # 每个引擎的脚本、socket 和模型目录用的环境变量名,以及默认值(取自台阶输入法的 systemd 单元)。
 case "${ASR_ENGINE:?镜像没有设置 ASR_ENGINE}" in
-  local)
+  sensevoice)
     SCRIPT=local_asr_service.py
     export LOCAL_ASR_SOCKET="$SOCKET" LOCAL_ASR_MODEL_DIR=/models
     ;;
@@ -34,6 +35,8 @@ case "${ASR_ENGINE:?镜像没有设置 ASR_ENGINE}" in
     # 密钥(credentials.env)和词表由编排只读挂进来,不进镜像:密钥目录挂在 $XDG_CONFIG_HOME/azure-speech-service,
     # 词表(短语提示)目录挂在 /vocabulary,没有挂载时就没有短语表。
     export XDG_CONFIG_HOME=/config TAIJIE_VOCABULARY_DIR=/vocabulary
+    # Gateway 下发的词表(热词和术语)交给它做短语提示;适配后端据此声明 supports_vocabulary。
+    ADAPTER_ARGS=(--vocabulary)
     ;;
   xunfei)
     SCRIPT=xunfei_service.py
@@ -58,7 +61,7 @@ while [ ! -S "$SOCKET" ]; do
   sleep 0.1
 done
 
-/usr/local/bin/pinshuo-backend-asr --socket "$SOCKET" "$@" &
+/usr/local/bin/pinshuo-backend-asr --socket "$SOCKET" ${ADAPTER_ARGS[@]+"${ADAPTER_ARGS[@]}"} "$@" &
 ADAPTER_PID=$!
 
 STOPPING=0

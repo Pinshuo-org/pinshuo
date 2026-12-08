@@ -119,6 +119,7 @@ fn broken(_why: Broken) -> Rejection {
 /// 服务拒绝的原因映射到协议错误码。
 fn refusal(reason: &str) -> Rejection {
     match reason {
+        "pinyin_busy" => Rejection::new(ErrorCode::EngineHeldByPinyin, "引擎正被拼音会话占用"),
         "speech_busy" => {
             Rejection::new(ErrorCode::EngineHeldBySpeech, "识别服务正被另一段语音占用")
         }

@@ -8,9 +8,10 @@ use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::speech_poll_result::State;
 use pinshuo_proto::engine::{
     speech_ack_response, speech_cancel_response, speech_poll_response, speech_press_response,
-    speech_release_response, Capability, ErrorCode, GetCapabilitiesRequest, GetHealthRequest,
-    HealthReason, HealthState, SpeechAckRequest, SpeechCancelRequest, SpeechPollRequest,
-    SpeechPressRequest, SpeechReleaseRequest,
+    set_vocabulary_response, speech_release_response, Capability, ErrorCode,
+    GetCapabilitiesRequest, GetHealthRequest, HealthReason, HealthState, SetVocabularyRequest,
+    SpeechAckRequest, SpeechCancelRequest, SpeechPollRequest, SpeechPressRequest,
+    SpeechReleaseRequest,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -32,6 +33,10 @@ struct FakeState {
     connections: u32,
     cancels: u32,
     dropped: u32,
+    /// 收到的每一张词表(vocabulary.set 的 params.phrases)。
+    vocabulary: Vec<Vec<String>>,
+    /// 服务拒绝词表。
+    vocabulary_refuse: bool,
 }
 
 impl Fake {
@@ -47,6 +52,8 @@ impl Fake {
                 connections: 0,
                 cancels: 0,
                 dropped: 0,
+                vocabulary: Vec::new(),
+                vocabulary_refuse: false,
             })),
         };
         let listener = UnixListener::bind(dir.join("api.sock")).unwrap();
@@ -108,6 +115,24 @@ impl Fake {
                         } else {
                             s.holder = None;
                             "{\"ok\":true,\"result\":{}}".to_string()
+                        }
+                    }
+                    "vocabulary.set" => {
+                        let phrases: Vec<String> = value["params"]["phrases"]
+                            .as_array()
+                            .map(|list| {
+                                list.iter()
+                                    .map(|p| p.as_str().unwrap().to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if s.vocabulary_refuse {
+                            "{\"ok\":false,\"error\":\"invalid_vocabulary\"}".to_string()
+                        } else {
+                            // 服务最多采用两条,好让测试看出"采用的条数"来自服务的回答。
+                            let accepted = phrases.len().min(2);
+                            s.vocabulary.push(phrases);
+                            format!("{{\"ok\":true,\"result\":{{\"accepted\":{accepted}}}}}")
                         }
                     }
                     "speech.cancel" => {
@@ -440,4 +465,95 @@ async fn press_while_the_service_is_down_is_unavailable() {
         session_id: "s".into(),
     }));
     assert_eq!(err_code!(resp, X), ErrorCode::EngineUnavailable as i32);
+}
+
+fn vocabulary_service(dir: &Path) -> Service {
+    let mut config = Config::new("fake", dir.join("api.sock"));
+    config.vocabulary = true;
+    Service::new(config).unwrap()
+}
+
+async fn set_vocabulary(svc: &Service, phrases: &[&str]) -> Result<u32, i32> {
+    match svc
+        .set_vocabulary(Request::new(SetVocabularyRequest {
+            phrases: phrases.iter().map(|p| p.to_string()).collect(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .unwrap()
+    {
+        set_vocabulary_response::Outcome::Result(result) => Ok(result.accepted),
+        set_vocabulary_response::Outcome::Error(e) => Err(e.code),
+    }
+}
+
+#[tokio::test]
+async fn declares_vocabulary_only_when_configured_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = service(dir.path())
+        .get_capabilities(Request::new(GetCapabilitiesRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!plain.supports_vocabulary);
+    let with = vocabulary_service(dir.path())
+        .get_capabilities(Request::new(GetCapabilitiesRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(with.supports_vocabulary);
+}
+
+#[tokio::test]
+async fn the_vocabulary_is_forwarded_and_the_accepted_count_comes_from_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    let svc = vocabulary_service(dir.path());
+    assert_eq!(set_vocabulary(&svc, &["HagiCode", "热词", "第三个"]).await, Ok(2));
+    assert_eq!(
+        fake.state.lock().unwrap().vocabulary,
+        vec![vec!["HagiCode".to_string(), "热词".to_string(), "第三个".to_string()]]
+    );
+    // 空表也照样转发:让服务忘掉之前的词表。
+    assert_eq!(set_vocabulary(&svc, &[]).await, Ok(0));
+    assert_eq!(fake.state.lock().unwrap().vocabulary.len(), 2);
+}
+
+#[tokio::test]
+async fn a_backend_not_configured_for_vocabulary_refuses_without_calling_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    let svc = service(dir.path());
+    let status = svc
+        .set_vocabulary(Request::new(SetVocabularyRequest {
+            phrases: vec!["x".to_string()],
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unimplemented);
+    assert!(fake.state.lock().unwrap().vocabulary.is_empty());
+}
+
+#[tokio::test]
+async fn a_service_that_refuses_the_vocabulary_is_an_invalid_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    fake.state.lock().unwrap().vocabulary_refuse = true;
+    let svc = vocabulary_service(dir.path());
+    assert_eq!(
+        set_vocabulary(&svc, &["x"]).await,
+        Err(ErrorCode::InvalidRequest as i32)
+    );
+}
+
+#[tokio::test]
+async fn the_vocabulary_while_the_service_is_down_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = vocabulary_service(dir.path());
+    assert_eq!(
+        set_vocabulary(&svc, &["x"]).await,
+        Err(ErrorCode::EngineUnavailable as i32)
+    );
 }

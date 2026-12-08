@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// 引擎标识,写在能力声明里,例如 "local"、"azure"。
+    /// 引擎标识,写在能力声明里,例如 "sensevoice"、"azure"。
     pub engine_id: String,
     /// 识别服务的 Unix socket(绝对路径)。
     pub socket: PathBuf,

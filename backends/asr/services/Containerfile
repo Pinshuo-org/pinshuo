@@ -1,7 +1,7 @@
-# 拼说语音后端:识别服务和适配后端在同一个容器里。一份 Containerfile,用 ENGINE 选引擎(local、funasr、qwen、azure)。
+# 拼说语音后端:识别服务和适配后端在同一个容器里。一份 Containerfile,用 ENGINE 选引擎(sensevoice、funasr、qwen、azure)。
 #
 # 构建(上下文是仓库根 repos/pinshuo,rootless podman):
-#   podman build -f backends/asr/services/Containerfile --build-arg ENGINE=local -t pinshuo-backend-asr-local:local .
+#   podman build -f backends/asr/services/Containerfile --build-arg ENGINE=sensevoice -t pinshuo-backend-asr-sensevoice:local .
 #
 # 镜像里有:适配后端二进制、共用的识别服务基类(common/local_asr_service.py)、该引擎的识别服务脚本和
 # Python 虚拟环境(依赖见 <引擎>/requirements.txt)、读麦克风用的 parec。
