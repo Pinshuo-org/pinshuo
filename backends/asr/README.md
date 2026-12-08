@@ -14,6 +14,11 @@
 
 豆包不走这里,仍用 `backends/doubao`(它要管 Wine 引擎和语音键)。
 
+## 重启识别服务后
+
+识别服务是 systemd 用户服务,用 `RuntimeDirectory=` 管 socket 目录:服务重启会把目录删掉重建,适配后端容器挂载的还是旧目录,那一路会一直不可用。重启了某个识别服务,要接着重启对应的适配容器(`podman restart pinshuo-asr-<引擎>` 或 `bash deploy/pinshuo.sh up`)。
+实测:系统默认麦克风切换之后,讯飞服务一直听不到新的麦克风(没有结果也没有无语音),重启讯飞服务(再重启它的适配容器)后恢复。
+
 ## 运行
 
 ```bash

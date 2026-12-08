@@ -23,7 +23,9 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 | | `Scene` | 界面此刻应有的完整状态:候选卡片、语音面板、状态提示。面板缺席就是隐藏 |
 | | `Placement` | 光标矩形和屏幕。随光标高频更新 |
 | | `Appearance` | 用户的外观设置,只传覆盖项,其余由辅助进程读系统 |
-| 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`) |
+| | `Toolbar` | 悬浮工具栏的状态:输入法是否处于活动(`active`)、角标、忙碌文字。不受 `Scene` 的 `seq` 和 `SceneResult` 约束 |
+| | `OpenSettings` | 请求打开设置面板,可带页面 id(`voice`、`toolbar`、`shortcuts`、`general`) |
+| 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`) |
 | | `SceneResult` | 每个 `Scene` 一条:`SHOWN`、`HIDDEN` 或 `FAILED`(含原因) |
 | | `CandidatePicked`、`PageRequested`、`CancelRequested` | 鼠标交互。前端转成 `client.proto` 的 `PinyinSelect`、`PinyinPage`、`SpeechCancel` |
 
@@ -36,6 +38,13 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 5. **隐私。** `preedit`、`run_text`、`texts`、`draft`、`final_text` 是输入内容,不得写入日志。
 
 6. **自己定位的辅助进程(`locates_system_popup`)。** Wayland 上前端拿不到全局光标坐标时,辅助进程可以自己找到系统候选窗的位置(KDE:KWin 脚本)。此时前端的 `Placement` 是 `caret_known=false`,**`SHOWN` 不是收起系统候选窗的理由**(定位要靠它),前端继续画系统界面;辅助进程在没有位置时回 `FAILED` 并带 `DISPLAY_FAILURE_CARET_UNKNOWN`。没有报告这个能力的辅助进程,Wayland 上不会收到卡片。
+7. **悬浮工具栏与设置入口(`Toolbar`、`OpenSettings`,v1 内可选的新增)。** 它们不是 `Scene`:没有 `seq`,辅助进程不回 `SceneResult`,也没有 200 毫秒规则,没有它们输入照常。
+   - 前端只在 Hello 里读到 `toolbar` / `settings_panel` 为真时才发对应消息;辅助进程不报告就不发。
+   - `Toolbar.active` 表示"拼说是当前输入法"。前端每次连上辅助进程后都要重发当前状态(此刻没有处于活动的输入法就不发);断流后不假设辅助进程还记得。
+   - 是否真的显示还看用户设置(设置面板里的"显示悬浮工具栏",工具栏上的关闭钮写同一项),这个设置属于辅助进程,前端不读也不改。
+   - 多个输入上下文同时订阅时,只要有一个处于活动就算活动。fcitx5 在每次焦点切换时都会先停用再启用,所以辅助进程应当对 `active=false` 做短暂的去抖,避免工具栏在换焦点时闪一下,也避免用户点设置窗口时工具栏消失;IBus 用启用/停用,没有这个问题。
+   - `OpenSettings` 是一次性请求:连着时立即发;没连着时前端先拉起辅助进程,连上后补发;连不上或辅助进程不支持就丢弃,不会过一会儿再冒出一个设置窗口。
+   - 没有覆盖层(`overlay=false`)的辅助进程会被前端拒绝连接,所以这种辅助进程下没有工具栏也没有设置入口。
 
 ## 已知缺口
 

@@ -13,10 +13,12 @@
 | `src/diff.rs` | 多引擎选择卡用的字级差异:标点不算差异,LCS 对齐,按台阶的锚点和区域算法;列对齐、前后 3 字折叠。纯逻辑,有单元测试。 |
 | `src/engines.rs` | 引擎 id 到台阶的名字和颜色(六个引擎),未知 id 用中性灰。 |
 | `src/bridge.rs` | cxx-qt 的 `UiBridge`:属性即界面状态;`Sink` 的 Qt 实现经 `qt_thread().queue` 把更新排回主线程。 |
-| `src/verify.rs` | 校验动画用的草稿与最终文字对比(移植台阶的 `verify_segments()`),`src/settings.rs`:大小、屏幕偏好、提示音开关的文件与环境变量。 |
+| `src/verify.rs` | 校验动画用的草稿与最终文字对比(移植台阶的 `verify_segments()`),`src/settings.rs`:大小、位置、屏幕偏好、提示音开关的文件与环境变量(纯逻辑)。 |
 | `qml/main.qml` | 台阶风格的候选卡片(数字徽标、空格标签、预编辑字母动画、弹簧高亮方块、累计行与待确认词、翻页脚注)、语音胶囊(圆点光环、7 根条、完成对勾、失败抖动)、多引擎通道和选择卡(差异、折叠、倒计时、按键提示)、提示条;配色、字体、动画速度来自 `ui.theme`。对照清单见 `docs/ui-parity-taijie.md`。`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
+| `src/toolbar.rs`、`qml/Toolbar.qml`、`qml/ToolbarPill.qml`、`qml/ToolbarGhost.qml` | 悬浮工具栏(移植自台阶的 `taijie-toolbar`):输入法活动时(前端发 `Toolbar{active}`)屏幕上常驻的深色胶囊,有抓手、“拼”标、名字、忙碌文字(蓝点脉动)、齿轮(打开设置面板)、关闭钮(把 `~/.config/pinshuo/toolbar` 写成 `off`)和角标。可拖动,位置在松手时写进 `toolbar-pos`(`<屏幕> <左> <上>`,`PINSHUO_TOOLBAR_POS` 可换路径),没存过时距右 48、距底 140 像素。layer-shell 下窗口只盖住胶囊(Top 层、锚左上、边距即位置、无键盘焦点),跨屏拖动靠一个点击穿透的“幽灵”窗口;X11 是绕过窗口管理器的置顶窗口;没有覆盖层能力时是普通工具窗口(系统移动,位置不存)。输入法停用后等 0.8 秒才收起(fcitx5 切焦点是先停用再启用,不等会闪);用户在设置里关掉则立即收起。位置、屏幕、状态机在 `toolbar.rs` 里不依赖 Qt,有单元测试(移植自台阶的 `toolbar.test.py`);`PINSHUO_UI_SNAPSHOT_DIR` 设置后写 `toolbar.png` 和 `toolbar-state.json`。 |
+| `src/settings_panel.rs`、`qml/SettingsPanel.qml` | 设置面板(移植自台阶的 `taijie-settings`):独立窗口,左边页面列表和搜索,右边分组的卡片和各种行(分段选择、开关、屏幕图、只读文字、键帽)。页面和设置项见 `settings_panel.rs` 顶部的表:语音输入(面板大小、识别引擎六个开关、位置、屏幕、提示音开关、音色、音量)、悬浮工具栏(显示开关)、快捷键(只读)、通用(配置文件夹、正在生效的环境变量覆盖)。注册表和读写逻辑(`Model`)不依赖 Qt,有单元测试;QML 只靠 `QtQuick`(不用 Layouts、Controls,免得多一条包依赖)。改动立即写文件,环境变量覆盖着的项会注明。`OpenSettings`(前端状态区的“设置…”)和工具栏的齿轮打开它;关闭只是收起。 |
 | `src/theme.rs` | 读 `~/.config/kdeglobals`、fcitx5 的 `classicui.conf`,按台阶的算法算出调色板和字体(纯逻辑,按文件时间戳缓存),`Appearance` 的覆盖项优先。 |
-| `src/sound.rs` | 提示音:合成木鱼点击(开始、完成),写缓存 WAV,交给 `pw-play`、`paplay`、`aplay` 之一播放;不阻塞,失败静音。 |
+| `src/sound.rs` | 提示音:九种音色(木鱼、正弦、水滴、钟琴、气泡、马林巴、轻点、玻璃、五度,各有开始音和完成音)和三档音量,音色音量每次播放前从文件重读;`Preview` 供设置面板试听,写缓存 WAV,交给 `pw-play`、`paplay`、`aplay` 之一播放;不阻塞,失败静音。 |
 | `src/locator.rs`、`kwin/pinshuo-caret.js` | Wayland + KWin 定位:把脚本经 D-Bus 装进 KWin(`$XDG_RUNTIME_DIR` 下写出脚本文件),脚本把系统候选窗的位置报给 `org.pinshuo.Ui /caret Locate`。只在 layer-shell 模式下启动;连不上会话总线或没有 KWin 就不启用,Hello 里 `locates_system_popup` 为假。 |
 | `cpp/overlay.{h,cpp}`、`src/overlay.rs` | 覆盖层薄壳:启动时探测合成器是否有 layer-shell(模式 0 普通窗口、1 layer-shell、2 X11),把窗口接到 layer-shell 或 X11,按坐标移动。 |
 | `src/real_tests.rs`、`tests/real-desktop.sh` | 真实 KDE Wayland 会话里的覆盖层验证(每块输出、不同缩放),全部 `#[ignore]`。 |
@@ -29,7 +31,9 @@
 pinshuo-ui [--listen <socket 路径>]      默认 $XDG_RUNTIME_DIR/pinshuo-ui.sock
 ```
 
-环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录);`PINSHUO_VOICE_SOUND`(`off` 全关、`start` 只开始音、`done` 只完成音,其余为全开);`PINSHUO_VOICE_SIZE`(`small` 默认、`medium`、`large`:语音面板的大小);`PINSHUO_VOICE_SCREENS`(语音面板放在哪块屏:逗号分隔,数字是 `--list-screens` 里的序号,其他是输出名,取第一个连着的);`PINSHUO_UI_SNAPSHOT_MS`(快照前等多久,默认 650)。这几项也可以写成 `~/.config/pinshuo/` 里的文件 `voice-size`、`voice-screen`、`voice-sound-start`、`voice-sound-done`(后两个写 `off` 就关),环境变量非空时优先;语音面板每次出现时重读,改了下一次说话就生效。设置**界面**没做,见 `settings.rs` 顶部的表。`pinshuo-ui --list-screens` 列出屏幕(序号、输出名、大小)后退出。提示音在录音开始时响,那一刻麦克风是开着的:开始音不超过 200 毫秒,但它会不会被录进识别结果没有验证过。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
+设置面板的快照模式:`--settings-snapshot <目录>`(或 `PINSHUO_UI_SETTINGS_SNAPSHOT`)让设置窗口自己显示,依次渲染每一页、搜索、一次改动,PNG 和状态 JSON 写进目录,最后写 `done`;读写 `<目录>/config/` 而不碰真实配置,不试听;`--sample-screens`(或 `PINSHUO_UI_SAMPLE_SCREENS`)用三块虚构的屏幕。**没有 `--listen` 时辅助进程会占用真实的套接字,快照要和 `--listen <临时路径>` 一起用。**`run-in-container.sh shots` 跑它,图在 `target-shots/settings/`。
+
+环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录);`PINSHUO_VOICE_SOUND`(`off` 全关、`start` 只开始音、`done` 只完成音,其余为全开);`PINSHUO_VOICE_SIZE`(`small` 默认、`medium`、`large`:语音面板的大小);`PINSHUO_VOICE_SCREENS`(语音面板放在哪块屏:逗号分隔,数字是 `--list-screens` 里的序号,其他是输出名,取第一个连着的);`PINSHUO_UI_SNAPSHOT_MS`(快照前等多久,默认 650)。这几项也可以写成 `~/.config/pinshuo/` 里的文件 `voice-size`、`voice-screen`、`voice-sound-start`、`voice-sound-done`(后两个写 `off` 就关),环境变量非空时优先;语音面板每次出现时重读,改了下一次说话就生效。这些设置现在有设置面板(上表 `settings_panel.rs`);`PINSHUO_VOICE_POSITION`(`upper-middle` 默认、`middle`、`lower-middle`)和文件 `voice-position` 选语音面板的位置,另有 `voice-sound-style`、`voice-sound-volume`(提示音音色、音量,没有环境变量)和 `toolbar`,全表见 `settings.rs` 顶部。`PINSHUO_VOICE_KEY` 在前端读(默认右 Shift),设置面板的快捷键页只显示它。`PINSHUO_SPEECH_ENGINES`(识别引擎偏好,逗号、加号或空白分隔的 id)盖过文件 `speech-engines`,设置面板的"识别引擎"组显示它,此时开关不写文件。`pinshuo-ui --list-screens` 列出屏幕(序号、输出名、大小)后退出。提示音在录音开始时响,那一刻麦克风是开着的:开始音不超过 200 毫秒,但它会不会被录进识别结果没有验证过。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
 
 ## 构建和测试
 
@@ -38,7 +42,7 @@ pinshuo-ui [--listen <socket 路径>]      默认 $XDG_RUNTIME_DIR/pinshuo-ui.so
 ```
 frontends/ui/tests/run-in-container.sh build   # 构建
 frontends/ui/tests/run-in-container.sh test    # 全部测试
-frontends/ui/tests/run-in-container.sh shots   # 会话测试,PNG 留在 target-shots/<测试名>/
+frontends/ui/tests/run-in-container.sh shots   # 会话测试和设置面板快照,PNG 留在 target-shots/<测试名>/ 和 target-shots/settings/
 frontends/ui/tests/run-in-container.sh overlay # 覆盖层:无头 sway、Xvfb、weston,用截图量窗口位置
 frontends/ui/tests/run-in-container.sh package     # RPM(Fedora 容器)+ 干净容器里装上并启动
 frontends/ui/tests/run-in-container.sh package-deb # DEB(Debian 13 容器)+ 干净容器里装上并启动

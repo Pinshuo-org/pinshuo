@@ -54,6 +54,9 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
   id 必须是已登记的后端且不重复;列出的后端不要求有拼音。
 - `[gateway] speech_choice_wait_ms`(不写):选择卡的倒计时。不写时 3 秒加 1.4·log2(不同字数),最多 10 秒;
   写 0 不倒计时;其余值为固定毫秒数。
+- `[gateway] speech_straggler_wait_ms`(4000):多引擎语音里,第一个引擎给出最终结果后,再等其余引擎的时间。
+  到点还没出结果的那一路记为失败,其余照常汇总,免得一个卡住的引擎把选择卡拖到 `speech_final_timeout_ms`;
+  写 0 则一直等到所有引擎都有结果或总超时。
 
 规则:必填项缺失、地址格式错、取值越界、后端 id 重复、没有后端、未知字段,都报明确错误。
 调节项缺省时使用上面的默认值。
@@ -154,7 +157,10 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
     倒计时到点没有操作,Gateway 自动选 `auto_index`(优先级最高的引擎的那一项)。Esc 用 `SpeechCancel`。
   - 收尾对每一路各取消一次;取消失败的那一路记入待取消清单,下次调用前补做。
   - 能力状态:列出的引擎全部可用为 `AVAILABLE`,部分可用为 `DEGRADED`,都不可用为 `UNAVAILABLE`。
-  - 测试:`cargo test -p pinshuo-gateway --test client_multi_speech`(合并、选择、MOVE、倒计时、失败的一路、取消)。
+  - 每次按下的引擎偏好(`SpeechPressRequest.speech_engines`):取配置与偏好的交集,保持配置顺序;本段只用这些引擎。
+    交集为空时忽略偏好、用全部配置的引擎(stderr 记一行警告);单引擎配置忽略偏好。规则见决策 0007 的补充一节。
+  - 测试:`cargo test -p pinshuo-gateway --test client_multi_speech`(合并、选择、MOVE、倒计时、失败的一路、取消,
+    以及偏好收窄、单个引擎、交集为空回退、无偏好、自动选用)。
 - **收尾与 ENDED 的语义(G3 调优 1)**:
   - 所有结束语音段的路径都经过同一个函数 `speech::end_segment`:正常结束、超时、取消、无语音、连接变化
     (能力快照或松开时的探测)、轮询回复为空、前端断开事件流,以及 CloseSession 的释放(共用 `release_on_engine`)。

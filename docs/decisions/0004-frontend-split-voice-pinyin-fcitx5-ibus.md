@@ -140,3 +140,12 @@ fcitx5 前端现在是一个插件,语音(热键、浮层、上屏)写在拼音�
 验证:Fedora 45 的 RPM 和 Debian 13 的 DEB 都通过两段检查(文件清单、依赖、Qt 动态链接且没有仅 GPL 的 Qt 库、安装卸载无残留;干净容器里按声明的依赖装上,辅助进程能起来、建 socket、没有 QML 或平台插件错误)。DEB 的负对照证明 `qml6-module-qtquick` 依赖是必要的。前端包"pinyin 建议 pinshuo-ui"的检查也已加上,fcitx5、IBus 的 RPM 检查和两个 DEB 检查都重新通过。
 
 没做、没验证的:覆盖层在 Debian 的 layer-shell-qt 6.3.4 上的行为(只编译和打包,没跑桌面测试);签名;Ubuntu 等其他发行版;装好后真实桌面里的使用;Rust 依赖的许可证扫描。
+
+## 悬浮工具栏与设置入口
+
+两个前端各加一个入口,界面本身在辅助进程里(协议见 `protocol/ui/README.md` 第 7 条)。
+
+- **公共层。** `UiClient` 新增 `supportsToolbar()`、`supportsSettingsPanel()`、`setToolbarActive(订阅, active)` 和 `openSettings(page)`。工具栏的活动状态跟着订阅走:任何一个订阅处于活动就是整体活动,订阅被取消就撤销它的那份;每次连上后重发。`openSettings` 连着时直接发,没连着时拉起辅助进程并在连上后补发,连不上或不支持就丢弃。拼音(`CardView`)和语音(`VoiceView`)两条路径都经由控制器的 `setEngineActive` 和 `openSettings` 使用它。
+- **fcitx5。** 拼音引擎的 `activate` / `deactivate` 驱动工具栏;状态区(输入法组)里有"设置…"动作,点击打开设置面板。纯语音插件不是输入法引擎,它的"语音设置…"放在输入法之后的组里(`AfterInputMethod`),点击打开 `voice` 页,并且只在能创建 `UiClient` 时才出现。
+- **IBus。** 引擎启用和获得焦点时工具栏为活动,停用时撤销;引擎属性里有"设置…",点击后拼音引擎打开默认页,纯语音引擎打开 `voice` 页。
+- **限制。** 没有覆盖层的辅助进程不会被连接,所以也没有这两个入口。真实桌面(KDE、GNOME)里的显示和点击没有验证;容器里的测试用假辅助进程检查了发出的消息(fcitx5 的 `core`、`voice`,IBus 的 `engine`)。

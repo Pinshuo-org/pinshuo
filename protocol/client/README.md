@@ -10,6 +10,12 @@
 - 多路结果:Gateway 聚合后只给前端一份排好序的结果;结果有明显差异时,附带备选供用户选择。
 - 状态:Gateway 或某个后端不可用时,前端能知道并降级,输入不中断。
 
+## 语音引擎偏好
+
+`SpeechPressRequest.speech_engines`(字段 2,新增、可选)是这次按下想用的语音引擎 id(即 `gateway.toml` 里 `speech_engines` 的 id)。
+空表示没有偏好,Gateway 用全部配置的引擎。只在多引擎配置时生效:取配置与偏好的交集,保持配置顺序;交集为空时忽略偏好。
+单引擎配置忽略它。偏好的来源和写法见 `docs/decisions/0007-multi-engine-speech.md` 的补充一节。
+
 ## 待定
 
 - 传输方式提议用 gRPC(见决策 0002),`.proto` 待写。
