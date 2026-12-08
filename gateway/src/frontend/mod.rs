@@ -18,6 +18,8 @@ mod pinyin;
 mod service;
 mod session;
 mod speech;
+mod speech_merge;
+mod speech_multi;
 mod transport;
 
 pub use error::FrontendError;

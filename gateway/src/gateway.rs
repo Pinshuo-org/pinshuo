@@ -47,6 +47,8 @@ pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
     tx: watch::Sender<Snapshot>,
     configs: Vec<BackendConfig>,
+    /// 配置的语音引擎(见 `GatewaySection::speech_engines`),状态计算只在它们里面选语音后端。
+    speech_engines: Vec<String>,
     /// 每个后端的代数,下标与登记序号相同。见 [`Link::epoch`]。
     epoch: Vec<Arc<AtomicU64>>,
 }
@@ -62,7 +64,7 @@ impl Inner {
     fn update(&self, index: usize, change: impl FnOnce(&mut Slot)) {
         let mut slots = self.lock();
         change(&mut slots[index]);
-        let snapshot = route::compute(&slots);
+        let snapshot = route::compute(&slots, &self.speech_engines);
         self.tx.send_replace(snapshot);
     }
 
@@ -147,7 +149,8 @@ impl Inner {
         slot.health = None;
         slot.down = failure;
         slot.wake.notify_one();
-        self.tx.send_replace(route::compute(&slots));
+        self.tx
+            .send_replace(route::compute(&slots, &self.speech_engines));
     }
 }
 
@@ -158,7 +161,7 @@ impl Gateway {
     /// 两个后端声明了同一能力时返回 [`GatewayError::Conflict`]。
     pub async fn start(config: GatewayConfig) -> Result<Gateway, GatewayError> {
         let slots: Vec<Slot> = config.backend.iter().map(Slot::new).collect();
-        let (tx, rx) = watch::channel(route::compute(&slots));
+        let (tx, rx) = watch::channel(route::compute(&slots, &config.gateway.speech_engines));
         let epoch = (0..config.backend.len())
             .map(|_| Arc::new(AtomicU64::new(0)))
             .collect();
@@ -166,6 +169,7 @@ impl Gateway {
             slots: Mutex::new(slots),
             tx,
             configs: config.backend.clone(),
+            speech_engines: config.gateway.speech_engines.clone(),
             epoch,
         });
 
@@ -196,6 +200,10 @@ impl Gateway {
     fn check_startup_conflicts(&self) -> Result<(), GatewayError> {
         let slots = self.inner.lock();
         for capability in Capability::ALL {
+            // 配置了 speech_engines 时,语音由配置指定,不按声明数量判冲突。
+            if capability == Capability::Speech && !self.inner.speech_engines.is_empty() {
+                continue;
+            }
             let ids: Vec<&str> = slots
                 .iter()
                 .filter(|slot| slot.declares_usable(capability))
@@ -247,7 +255,7 @@ impl Gateway {
     /// 只读登记表,不发起任何调用。
     pub(crate) fn link_for(&self, capability: Capability) -> Option<Link> {
         let slots = self.inner.lock();
-        let status = route::capability_status(capability, &slots);
+        let status = route::capability_status(capability, &slots, &self.inner.speech_engines);
         if !status.usable() {
             return None;
         }
@@ -265,7 +273,8 @@ impl Gateway {
     /// 语音后端是否声明了输入电平(SpeechLevel)。没有语音后端、没有连接或没有声明都是假。只读登记表。
     pub(crate) fn speech_level_declared(&self) -> bool {
         let slots = self.inner.lock();
-        let status = route::capability_status(Capability::Speech, &slots);
+        let status =
+            route::capability_status(Capability::Speech, &slots, &self.inner.speech_engines);
         if !status.usable() {
             return false;
         }
@@ -279,10 +288,72 @@ impl Gateway {
             .is_some_and(|declaration| declaration.speech_level)
     }
 
+    /// 多引擎语音里某个引擎当前的连接。没有这个后端、没有连接或它没有声明语音时返回 `None`。只读登记表。
+    pub(crate) fn link_of(&self, id: &str) -> Option<Link> {
+        let slots = self.inner.lock();
+        let index = slots.iter().position(|slot| slot.id == id)?;
+        let slot = &slots[index];
+        slot.client.as_ref()?;
+        slot.declares_usable(Capability::Speech).then(|| Link {
+            index,
+            generation: slot.generation,
+            epoch: self.inner.epoch_now(index),
+        })
+    }
+
+    /// 某个后端是否声明了输入电平(SpeechLevel)。
+    pub(crate) fn speech_level_declared_by(&self, id: &str) -> bool {
+        let slots = self.inner.lock();
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .filter(|slot| slot.client.is_some())
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.speech_level)
+    }
+
+    /// 取得指定后端的语音句柄(多引擎语音按 id 取每个引擎)。后端没有连接、没有声明语音或健康检查报告不可用时返回错误。
+    pub(crate) fn speech_backend(&self, id: &str) -> Result<BackendHandle, GatewayError> {
+        let slots = self.inner.lock();
+        let unavailable = |reason: StatusReason, detail: String| GatewayError::Unavailable {
+            capability: Capability::Speech,
+            reason,
+            detail,
+        };
+        let index = slots.iter().position(|slot| slot.id == id).ok_or_else(|| {
+            unavailable(StatusReason::NotConfigured, format!("没有登记后端 {id}"))
+        })?;
+        let slot = &slots[index];
+        let client = match (&slot.client, slot.declares_usable(Capability::Speech)) {
+            (Some(client), true) => client.clone(),
+            (None, _) => return Err(unavailable(slot.down.reason, slot.down.detail.clone())),
+            (Some(_), false) => {
+                return Err(unavailable(
+                    StatusReason::NotConfigured,
+                    format!("后端 {id} 没有声明语音能力"),
+                ))
+            }
+        };
+        if let Some(observed) = &slot.health {
+            if observed.state == ServiceState::Unavailable {
+                return Err(unavailable(observed.reason, observed.detail.clone()));
+            }
+        }
+        Ok(BackendHandle {
+            index,
+            generation: slot.generation,
+            epoch: self.inner.epoch_now(index),
+            id: id.to_string(),
+            client,
+            timeout: self.inner.configs[index].request_timeout(),
+            inner: self.inner.clone(),
+        })
+    }
+
     /// 取得某能力对应后端的客户端句柄。能力不可用(含降级以外的任何不可用)时返回错误。
     pub fn backend_for(&self, capability: Capability) -> Result<BackendHandle, GatewayError> {
         let slots = self.inner.lock();
-        let status = route::capability_status(capability, &slots);
+        let status = route::capability_status(capability, &slots, &self.inner.speech_engines);
         let unavailable = || GatewayError::Unavailable {
             capability,
             reason: status.reason,

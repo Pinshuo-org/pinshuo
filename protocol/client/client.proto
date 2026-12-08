@@ -54,6 +54,8 @@ service ClientService {
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
   rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
+  // 多引擎语音:结果不一致时 Gateway 推出 SpeechChoice,前端用它移动高亮(停止倒计时)或确认一项。
+  rpc SpeechChoose(SpeechChooseRequest) returns (SpeechChooseResponse);
 
   // 事件流(服务端流):语音阶段、草稿、最终结果、无语音、语音错误,以及能力状态。
   // 开流时先推一次全部能力的状态。会话关闭时流结束。
@@ -331,6 +333,77 @@ message SpeechLevel {
   float level = 1; // 0 到 1,0 为静音
 }
 
+// ---------------------------------------------------------------------------
+// 多引擎语音
+//
+// Gateway 配置了两个以上语音引擎(gateway.toml 的 speech_engines)时,一段语音同时交给每个引擎识别,
+// 引擎各占一条"通道"(lane)。只配一个引擎时没有这些事件,行为与以前完全一样。
+// - SpeechLanes:各通道此刻的状态和文字(草稿或最终),每次有变化推一份全量。
+// - 全部通道结束后:没有文字 -> 无语音或错误;只有一种文字(标点、空白、大小写、同音字不同不算不同,
+//   见决策 0007)-> 直接 SpeechFinal(合并);有两种以上 -> SpeechChoice,等用户选择。
+// - SpeechChoice 之后:前端用 SpeechChoose 移动高亮(MOVE,Gateway 停止倒计时并回推 SpeechChoice)、
+//   确认一项(CONFIRM,Gateway 推 SpeechFinal)。没有操作且倒计时到点,Gateway 自动选用 auto_index 那一项
+//   并推 SpeechFinal(自动选择与人的选择无法从事件区分,记录学习数据的前端不得把它当作人的判断)。
+//   Esc 仍用 SpeechCancel:丢弃,不上屏。
+// ---------------------------------------------------------------------------
+
+enum LaneState {
+  LANE_STATE_UNSPECIFIED = 0;
+  LANE_STATE_LISTENING = 1;   // 录音中(可能已有草稿)
+  LANE_STATE_RECOGNIZING = 2; // 已松开,等待最终结果(可能已有草稿)
+  LANE_STATE_READY = 3;       // 已有最终文字
+  LANE_STATE_NO_SPEECH = 4;   // 这一路没有听到
+  LANE_STATE_FAILED = 5;      // 这一路失败或不可用,其余通道照常
+}
+
+message SpeechLane {
+  string engine_id = 1; // 引擎标识,同 gateway.toml 里的后端 id
+  LaneState state = 2;
+  string text = 3;      // 草稿或最终文字,LISTENING/RECOGNIZING 时可能为空
+}
+
+// 全部通道的全量快照,按配置里的引擎顺序排列。
+message SpeechLanes {
+  repeated SpeechLane lanes = 1;
+}
+
+// 选择卡的一项:一种文字,以及说出这种文字的所有引擎(合并)。
+message SpeechChoiceItem {
+  repeated string engine_ids = 1;
+  string text = 2;
+}
+
+message SpeechChoice {
+  uint64 choice_id = 1;                // 每次出现选择递增;SpeechChooseRequest 回传以校验
+  repeated SpeechChoiceItem items = 2; // 按评分排序,第 0 项是首选
+  uint32 highlight = 3;                // 当前高亮的项
+  uint32 auto_index = 4;               // 倒计时到点自动选用的项
+  // 倒计时:剩余毫秒数(推送这一刻的值)和总长。0 表示没有倒计时(已被用户停止,或配置关闭)。
+  uint32 countdown_ms = 5;
+  uint32 countdown_total_ms = 6;
+  uint32 differences = 7;              // 各项之间不同的处数(连续不同的一段算一处),供界面显示"N 处不同"
+}
+
+enum ChooseAction {
+  CHOOSE_ACTION_UNSPECIFIED = 0;
+  CHOOSE_ACTION_MOVE = 1;    // 移动高亮到 index,停止倒计时
+  CHOOSE_ACTION_CONFIRM = 2; // 确认 index
+}
+
+message SpeechChooseRequest {
+  string session_id = 1;
+  uint64 choice_id = 2;
+  ChooseAction action = 3;
+  uint32 index = 4;
+}
+
+message SpeechChooseResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2; // UNKNOWN_SESSION:没有这次选择(已结束或 choice_id 过期);INVALID_REQUEST:index 越界
+  }
+}
+
 message SessionEventsRequest {
   string session_id = 1;
 }
@@ -348,5 +421,7 @@ message SessionEvent {
     // 与 PinyinResult.composition_lost 同一次丢失只送达一次。G2 新增(master 授权),字段号 8 为新分配。
     ClientError pinyin_composition_lost = 8;
     SpeechLevel speech_level = 9;     // 录音中的输入电平(可选;后端不能提供时没有)
+    SpeechLanes speech_lanes = 10;    // 多引擎:各通道的全量状态(只在配置了多个语音引擎时出现)
+    SpeechChoice speech_choice = 11;  // 多引擎:结果不一致,等用户选择;highlight/倒计时变化时再推一次
   }
 }

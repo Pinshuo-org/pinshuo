@@ -12,6 +12,10 @@ GATEWAY_IMAGE=${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
 DOUBAO_IMAGE=${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:saga-test}
 GATEWAY_CONTAINER=${PINSHUO_GATEWAY_CONTAINER:-pinshuo-gateway}
 DOUBAO_CONTAINER=${PINSHUO_DOUBAO_CONTAINER:-pinshuo-doubao}
+ASR_IMAGE=${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+# 语音适配后端的引擎:引擎标识 = 宿主机上识别服务的 socket 目录名(在 $XDG_RUNTIME_DIR 下,socket 固定为 api.sock)。
+# 容器名为 pinshuo-asr-<引擎标识>,Gateway 配置里的后端 id 与引擎标识相同。
+ASR_ENGINES_DEFAULT="local funasr azure xunfei qwen"
 
 UID_NUM=$(id -u)
 DEFAULT_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID_NUM}
@@ -31,11 +35,11 @@ usage() {
 用法: bash deploy/pinshuo.sh <命令> [参数]
 
 命令:
-  build [all|gateway|doubao]   构建镜像(默认 all)
-  up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动豆包后端)
+  build [all|gateway|doubao|asr]   构建镜像(默认 all)
+  up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
-  logs <gateway|doubao>        查看容器日志
+  logs <gateway|doubao|引擎标识>  查看容器日志
 
 常用环境变量:
   PINSHUO_RUN_DIR         共享 socket 目录(默认 $XDG_RUNTIME_DIR/pinshuo)
@@ -45,6 +49,9 @@ usage() {
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
+  PINSHUO_ASR_IMAGE       语音适配后端镜像(默认 pinshuo-backend-asr:local)
+  PINSHUO_ASR_ENGINES     要启动的语音适配后端,空格分隔(local funasr azure xunfei qwen);none 为不启动;
+                          未设置时启动宿主机识别服务 socket 存在的那些
 USAGE
 }
 
@@ -97,6 +104,72 @@ check_sock_len() {
   fi
 }
 
+asr_service_dir() {
+  case "$1" in
+    local) printf 'local-asr-service' ;;
+    funasr) printf 'funasr-asr-service' ;;
+    azure) printf 'azure-speech-service' ;;
+    xunfei) printf 'xunfei-speech-service' ;;
+    qwen) printf 'qwen-asr-service' ;;
+    *) return 1 ;;
+  esac
+}
+
+# 要启动的语音适配后端。PINSHUO_ASR_ENGINES 给出(空格分隔,none 表示不启动);
+# 未设置时取默认清单里宿主机识别服务 socket 存在的那些。
+asr_engines() {
+  local list=${PINSHUO_ASR_ENGINES-}
+  local id dir
+  if [ -n "$list" ]; then
+    [ "$list" = "none" ] && return 0
+    printf '%s\n' $list
+    return 0
+  fi
+  for id in $ASR_ENGINES_DEFAULT; do
+    dir=$(asr_service_dir "$id")
+    if [ -S "$DEFAULT_RUNTIME_DIR/$dir/api.sock" ]; then
+      printf '%s\n' "$id"
+    fi
+  done
+}
+
+asr_container() {
+  printf 'pinshuo-asr-%s' "$1"
+}
+
+start_asr_engine() {
+  local id=$1
+  local dir
+  dir=$(asr_service_dir "$id") || die_usage "未知语音引擎: $id(可选 ${ASR_ENGINES_DEFAULT// /|})"
+  local host_dir="$DEFAULT_RUNTIME_DIR/$dir"
+  local sock="$RUN_DIR/$id.sock"
+  local name
+  name=$(asr_container "$id")
+  [ -S "$host_dir/api.sock" ] || die_usage "找不到 $id 识别服务的 socket: $host_dir/api.sock(先启动它的 systemd 用户服务)"
+  podman image exists "$ASR_IMAGE" || die_usage "镜像不存在: $ASR_IMAGE(先运行 bash deploy/pinshuo.sh build asr)"
+  check_sock_len "$sock"
+  if container_running "$name"; then
+    die_usage "容器已在运行: $name(如需重启请先运行 bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$name"
+  if [ -e "$sock" ] || [ -L "$sock" ]; then
+    die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
+  fi
+  local mounts=(-v "$RUN_DIR:/run/pinshuo" -v "$host_dir:/run/asr")
+  local envs=()
+  local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id" --socket /run/asr/api.sock)
+  if [ -S "$PULSE_SOCKET" ]; then
+    mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native")
+    envs+=(-e PULSE_SERVER=unix:/tmp/pulse-native)
+    cmd+=(--level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40")
+  fi
+  podman run -d --name "$name" \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    "${mounts[@]}" "${envs[@]}" \
+    "$ASR_IMAGE" "${cmd[@]}" >/dev/null
+}
+
 cmd_build() {
   require_podman
   local target=${1:-all}
@@ -104,6 +177,7 @@ cmd_build() {
     all)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
+      podman build -f "$ROOT/backends/asr/Containerfile" -t "$ASR_IMAGE" "$ROOT"
       ;;
     gateway)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
@@ -111,8 +185,11 @@ cmd_build() {
     doubao)
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
       ;;
+    asr)
+      podman build -f "$ROOT/backends/asr/Containerfile" -t "$ASR_IMAGE" "$ROOT"
+      ;;
     *)
-      die_usage "未知构建目标: $target(可选 all|gateway|doubao)"
+      die_usage "未知构建目标: $target(可选 all|gateway|doubao|asr)"
       ;;
   esac
 }
@@ -174,6 +251,12 @@ cmd_up() {
       -v "$PULSE_SOCKET:/tmp/pulse-native" \
       -e PULSE_SERVER=unix:/tmp/pulse-native \
       "$DOUBAO_IMAGE" >/dev/null
+
+    local engine
+    while IFS= read -r engine; do
+      [ -n "$engine" ] || continue
+      start_asr_engine "$engine"
+    done < <(asr_engines)
   fi
 
   podman run -d --name "$GATEWAY_CONTAINER" \
@@ -201,7 +284,11 @@ cmd_down() {
   require_podman
   stop_and_remove_container "$GATEWAY_CONTAINER"
   stop_and_remove_container "$DOUBAO_CONTAINER"
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock"; do
+  local id
+  for id in $ASR_ENGINES_DEFAULT; do
+    stop_and_remove_container "$(asr_container "$id")"
+  done
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR"/{local,funasr,azure,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -211,10 +298,10 @@ cmd_down() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER})$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock doubao.sock; do
+  for sock in gateway.sock doubao.sock local.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -234,8 +321,11 @@ cmd_logs() {
       printf '提示:豆包容器原始日志可能包含 bridge.exe 的 stderr,请勿直接外传。\n' >&2
       podman logs "$DOUBAO_CONTAINER"
       ;;
+    local|funasr|azure|xunfei|qwen)
+      podman logs "$(asr_container "$target")"
+      ;;
     *)
-      die_usage "请指定 logs 目标: gateway 或 doubao"
+      die_usage "请指定 logs 目标: gateway、doubao 或语音引擎(local funasr azure xunfei qwen)"
       ;;
   esac
 }

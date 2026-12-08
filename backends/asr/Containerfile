@@ -1,0 +1,37 @@
+# 拼说语音适配后端容器(backends/asr)。一个容器适配一个识别服务(讯飞、本地 SenseVoice、Azure、Qwen3、Fun-ASR 等)。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f backends/asr/Containerfile -t pinshuo-backend-asr:local .
+#
+# 镜像里只有一个二进制和读输入电平用的 parec。识别服务本身在宿主机上运行(taijie-ime 一族的 systemd 用户服务),
+# 它的 Unix socket 所在目录在运行时挂进容器,识别服务和它的密钥、模型都不进镜像。
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
+
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked -p pinshuo-backend-asr \
+    && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr
+
+FROM ${RUNTIME_IMAGE}
+
+# pulseaudio-utils 提供 parec:输入电平读者用它读麦克风,只算音量,不保存音频。
+RUN dnf -y install pulseaudio-utils \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+
+COPY --from=build /out/pinshuo-backend-asr /usr/local/bin/pinshuo-backend-asr
+
+USER pinshuo
+WORKDIR /home/pinshuo
+
+# --engine-id、--listen、--socket 由编排给出(每个引擎一个容器)。
+ENTRYPOINT ["/usr/local/bin/pinshuo-backend-asr"]
+CMD ["--help"]

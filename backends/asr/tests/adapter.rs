@@ -1,0 +1,443 @@
+//! 适配后端对一个假的识别服务(同样的 JSON 行接口)的行为。不需要真实识别引擎和麦克风。
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use pinshuo_backend_asr::{Config, Service};
+use pinshuo_proto::engine::engine_service_server::EngineService;
+use pinshuo_proto::engine::speech_poll_result::State;
+use pinshuo_proto::engine::{
+    speech_ack_response, speech_cancel_response, speech_poll_response, speech_press_response,
+    speech_release_response, Capability, ErrorCode, GetCapabilitiesRequest, GetHealthRequest,
+    HealthReason, HealthState, SpeechAckRequest, SpeechCancelRequest, SpeechPollRequest,
+    SpeechPressRequest, SpeechReleaseRequest,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tonic::Request;
+
+/// 假服务的脚本:每次 `speech.poll` 依次取下一条;取完后一直返回最后一条。
+#[derive(Clone)]
+struct Fake {
+    state: Arc<Mutex<FakeState>>,
+}
+
+struct FakeState {
+    status: String,
+    polls: Vec<String>,
+    next: usize,
+    release_reply: String,
+    busy: bool,
+    holder: Option<u32>,
+    connections: u32,
+    cancels: u32,
+    dropped: u32,
+}
+
+impl Fake {
+    fn start(dir: &Path, status: &str, polls: &[&str]) -> Fake {
+        let fake = Fake {
+            state: Arc::new(Mutex::new(FakeState {
+                status: status.to_string(),
+                polls: polls.iter().map(|s| s.to_string()).collect(),
+                next: 0,
+                release_reply: "{\"ok\":true,\"result\":{}}".to_string(),
+                busy: false,
+                holder: None,
+                connections: 0,
+                cancels: 0,
+                dropped: 0,
+            })),
+        };
+        let listener = UnixListener::bind(dir.join("api.sock")).unwrap();
+        let shared = fake.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let id = {
+                    let mut s = shared.state.lock().unwrap();
+                    s.connections += 1;
+                    s.connections
+                };
+                tokio::spawn(shared.clone().serve(stream, id));
+            }
+        });
+        fake
+    }
+
+    async fn serve(self, stream: tokio::net::UnixStream, id: u32) {
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let method = value["method"].as_str().unwrap().to_string();
+            let reply = {
+                let mut s = self.state.lock().unwrap();
+                match method.as_str() {
+                    "status" => format!(
+                        "{{\"ok\":true,\"result\":{{\"api\":1,\"state\":\"{}\",\"backend\":\"fake\"}}}}",
+                        s.status
+                    ),
+                    "speech.press" => {
+                        if s.holder.is_some() || s.busy {
+                            "{\"ok\":false,\"error\":\"speech_busy\"}".to_string()
+                        } else {
+                            s.holder = Some(id);
+                            s.next = 0;
+                            "{\"ok\":true,\"result\":{\"session\":7}}".to_string()
+                        }
+                    }
+                    "speech.release" => s.release_reply.clone(),
+                    "speech.poll" => {
+                        let i = s.next.min(s.polls.len() - 1);
+                        s.next += 1;
+                        let p = s.polls[i].clone();
+                        if p.starts_with("ERR:") {
+                            s.holder = None;
+                            format!("{{\"ok\":false,\"error\":\"{}\"}}", &p[4..])
+                        } else {
+                            if p.contains("no_speech") {
+                                s.holder = None;
+                            }
+                            format!("{{\"ok\":true,\"result\":{p}}}")
+                        }
+                    }
+                    "speech.ack" => {
+                        if s.next == 0 {
+                            "{\"ok\":false,\"error\":\"final_not_ready\"}".to_string()
+                        } else {
+                            s.holder = None;
+                            "{\"ok\":true,\"result\":{}}".to_string()
+                        }
+                    }
+                    "speech.cancel" => {
+                        s.cancels += 1;
+                        s.holder = None;
+                        "{\"ok\":true,\"result\":{}}".to_string()
+                    }
+                    _ => "{\"ok\":false,\"error\":\"unknown_method\"}".to_string(),
+                }
+            };
+            write
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        // 连接断开:持有者随之放弃(与真实服务的 drop_owner 一致)。
+        let mut s = self.state.lock().unwrap();
+        if s.holder == Some(id) {
+            s.holder = None;
+            s.dropped += 1;
+        }
+    }
+}
+
+fn service(dir: &Path) -> Service {
+    Service::new(Config::new("fake", dir.join("api.sock"))).unwrap()
+}
+
+macro_rules! call {
+    ($svc:expr, $method:ident, $req:expr, $outcome:path) => {
+        match $svc
+            .$method(Request::new($req))
+            .await
+            .unwrap()
+            .into_inner()
+            .outcome
+            .unwrap()
+        {
+            $outcome(v) => Ok(v),
+            _ => Err(()),
+        }
+    };
+}
+
+macro_rules! err_code {
+    ($resp:expr, $variant:ident) => {{
+        match $resp.await.unwrap().into_inner().outcome.unwrap() {
+            speech_press_response::Outcome::Error(e) => e.code,
+            _ => panic!("expected error"),
+        }
+    }};
+}
+
+async fn press(svc: &Service, id: &str) -> Result<(), ()> {
+    call!(
+        svc,
+        speech_press,
+        SpeechPressRequest {
+            session_id: id.into()
+        },
+        speech_press_response::Outcome::Result
+    )
+}
+async fn release(svc: &Service, id: &str) -> Result<(), ()> {
+    call!(
+        svc,
+        speech_release,
+        SpeechReleaseRequest {
+            session_id: id.into()
+        },
+        speech_release_response::Outcome::Result
+    )
+}
+async fn poll(svc: &Service, id: &str) -> Result<Option<State>, i32> {
+    match svc
+        .speech_poll(Request::new(SpeechPollRequest {
+            session_id: id.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .unwrap()
+    {
+        speech_poll_response::Outcome::Result(r) => Ok(r.state),
+        speech_poll_response::Outcome::Error(e) => Err(e.code),
+    }
+}
+async fn ack(svc: &Service, id: &str) -> Result<(), i32> {
+    match svc
+        .speech_ack(Request::new(SpeechAckRequest {
+            session_id: id.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .unwrap()
+    {
+        speech_ack_response::Outcome::Result(()) => Ok(()),
+        speech_ack_response::Outcome::Error(e) => Err(e.code),
+    }
+}
+
+#[tokio::test]
+async fn declares_speech_only_with_its_engine_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    let caps = svc
+        .get_capabilities(Request::new(GetCapabilitiesRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(caps.capabilities, vec![Capability::Speech as i32]);
+    assert_eq!(caps.engine_id, "fake");
+    assert!(!caps.engine_exclusive);
+    assert!(!caps.speech_level);
+}
+
+#[tokio::test]
+async fn a_full_session_goes_pending_draft_final_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(
+        dir.path(),
+        "ready",
+        &[
+            "{\"kind\":\"pending\"}",
+            "{\"kind\":\"draft\",\"text\":\"你好\"}",
+            "{\"kind\":\"final\",\"text\":\"你好世界\"}",
+        ],
+    );
+    let svc = service(dir.path());
+    press(&svc, "s1").await.unwrap();
+    release(&svc, "s1").await.unwrap();
+    assert!(matches!(
+        poll(&svc, "s1").await.unwrap(),
+        Some(State::Pending(_))
+    ));
+    match poll(&svc, "s1").await.unwrap() {
+        Some(State::Draft(d)) => assert_eq!(d.text, "你好"),
+        other => panic!("{other:?}"),
+    }
+    match poll(&svc, "s1").await.unwrap() {
+        Some(State::FinalResult(f)) => assert_eq!(f.text, "你好世界"),
+        other => panic!("{other:?}"),
+    }
+    ack(&svc, "s1").await.unwrap();
+    // 会话结束:同一个会话号再轮询是未知会话。
+    assert_eq!(
+        poll(&svc, "s1").await.unwrap_err(),
+        ErrorCode::UnknownSession as i32
+    );
+}
+
+#[tokio::test]
+async fn another_session_is_held_out_until_the_first_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    let svc = service(dir.path());
+    press(&svc, "a").await.unwrap();
+    let held = svc.speech_press(Request::new(SpeechPressRequest {
+        session_id: "b".into(),
+    }));
+    assert_eq!(err_code!(held, X), ErrorCode::EngineHeldBySpeech as i32);
+    let cancel = svc
+        .speech_cancel(Request::new(SpeechCancelRequest {
+            session_id: "a".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .unwrap();
+    assert!(matches!(
+        cancel,
+        speech_cancel_response::Outcome::Result(())
+    ));
+    press(&svc, "b").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tap_reported_at_release_ends_as_no_speech_on_the_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    fake.state.lock().unwrap().release_reply =
+        "{\"ok\":true,\"result\":{\"kind\":\"no_speech\"}}".to_string();
+    let svc = service(dir.path());
+    press(&svc, "s").await.unwrap();
+    release(&svc, "s").await.unwrap();
+    assert!(matches!(
+        poll(&svc, "s").await.unwrap(),
+        Some(State::NoSpeech(_))
+    ));
+    assert_eq!(
+        poll(&svc, "s").await.unwrap_err(),
+        ErrorCode::UnknownSession as i32
+    );
+}
+
+#[tokio::test]
+async fn no_speech_from_the_service_ends_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"no_speech\"}"]);
+    let svc = service(dir.path());
+    press(&svc, "s").await.unwrap();
+    release(&svc, "s").await.unwrap();
+    assert!(matches!(
+        poll(&svc, "s").await.unwrap(),
+        Some(State::NoSpeech(_))
+    ));
+    press(&svc, "t").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_recognition_is_unavailable_and_frees_the_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(dir.path(), "ready", &["ERR:recognition_failed"]);
+    let svc = service(dir.path());
+    press(&svc, "s").await.unwrap();
+    release(&svc, "s").await.unwrap();
+    assert_eq!(
+        poll(&svc, "s").await.unwrap_err(),
+        ErrorCode::EngineUnavailable as i32
+    );
+    press(&svc, "t").await.unwrap();
+}
+
+#[tokio::test]
+async fn ack_before_the_final_keeps_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(
+        dir.path(),
+        "ready",
+        &["{\"kind\":\"final\",\"text\":\"好\"}"],
+    );
+    let svc = service(dir.path());
+    press(&svc, "s").await.unwrap();
+    release(&svc, "s").await.unwrap();
+    assert_eq!(
+        ack(&svc, "s").await.unwrap_err(),
+        ErrorCode::FinalNotReady as i32
+    );
+    assert!(matches!(
+        poll(&svc, "s").await.unwrap(),
+        Some(State::FinalResult(_))
+    ));
+    ack(&svc, "s").await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_tells_the_service_and_unknown_sessions_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);
+    let svc = service(dir.path());
+    let missing = svc
+        .speech_cancel(Request::new(SpeechCancelRequest {
+            session_id: "x".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .unwrap();
+    assert!(
+        matches!(missing, speech_cancel_response::Outcome::Error(e) if e.code == ErrorCode::UnknownSession as i32)
+    );
+    press(&svc, "s").await.unwrap();
+    let _ = svc
+        .speech_cancel(Request::new(SpeechCancelRequest {
+            session_id: "s".into(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(fake.state.lock().unwrap().cancels, 1);
+}
+
+#[tokio::test]
+async fn health_follows_the_service_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    // 没有服务在监听。
+    let h = svc
+        .get_health(Request::new(GetHealthRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(h.state, HealthState::Unavailable as i32);
+    assert_eq!(h.reason, HealthReason::DependencyMissing as i32);
+
+    let fake = Fake::start(dir.path(), "starting", &["{\"kind\":\"pending\"}"]);
+    let h = svc
+        .get_health(Request::new(GetHealthRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (h.state, h.reason),
+        (
+            HealthState::Unavailable as i32,
+            HealthReason::Starting as i32
+        )
+    );
+    fake.state.lock().unwrap().status = "ready".into();
+    let h = svc
+        .get_health(Request::new(GetHealthRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (h.state, h.reason),
+        (HealthState::Ready as i32, HealthReason::None as i32)
+    );
+    fake.state.lock().unwrap().status = "stopped".into();
+    let h = svc
+        .get_health(Request::new(GetHealthRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (h.state, h.reason),
+        (HealthState::Unavailable as i32, HealthReason::Failed as i32)
+    );
+}
+
+#[tokio::test]
+async fn press_while_the_service_is_down_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    let resp = svc.speech_press(Request::new(SpeechPressRequest {
+        session_id: "s".into(),
+    }));
+    assert_eq!(err_code!(resp, X), ErrorCode::EngineUnavailable as i32);
+}

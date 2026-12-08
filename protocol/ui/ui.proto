@@ -109,6 +109,27 @@ message VoicePanel {
   string draft = 3;                         // 草稿:中间结果
   VoiceOutcome outcome = 4;                 // phase 为 ENDED 时有效
   string final_text = 5;                    // outcome 为 FINAL 时,已上屏的最终文字
+  // 多引擎语音(决策 0007):lanes 至少两条时,界面画成"每个引擎一条通道";单引擎时为空,画原来的面板。
+  repeated VoiceLane lanes = 6;
+  // 设置后画选择卡(取代通道视图):各通道结果不一致,等用户选择。
+  VoiceChoice choice = 7;
+}
+
+message VoiceLane {
+  string engine_id = 1;                   // 引擎标识;界面按它取显示名和颜色,不认识的原样显示
+  pinshuo.client.v1.LaneState state = 2;
+  string text = 3;                        // 草稿或最终文字
+  float level = 4;                        // 录音电平 0 到 1,可选
+}
+
+message VoiceChoice {
+  repeated pinshuo.client.v1.SpeechChoiceItem items = 1; // 同 client.proto,界面自己算差异标注
+  uint32 highlight = 2;
+  // 倒计时剩余毫秒(Scene 发出这一刻)和总长;0 表示没有倒计时。界面自己按本地时钟走完剩下的部分。
+  uint32 countdown_ms = 3;
+  uint32 countdown_total_ms = 4;
+  uint32 auto_index = 5;
+  uint32 differences = 6;
 }
 
 enum VoiceOutcome {
@@ -172,6 +193,7 @@ message HelperMessage {
     CandidatePicked candidate_picked = 3;
     PageRequested page_requested = 4;
     CancelRequested cancel_requested = 5;
+    ChoicePicked choice_picked = 6;    // 鼠标点了选择卡的一项
   }
 }
 
@@ -185,7 +207,7 @@ message HelperHello {
 message HelperFeatures {
   bool overlay = 1;          // 能显示不抢焦点、置顶的覆盖层窗口
   bool caret_follow = 2;     // 能按 Placement.caret 摆放
-  bool mouse_pick = 3;       // 候选能被鼠标点选(窗口不是点击穿透)
+  bool mouse_pick = 3;       // 选择卡能被鼠标点选:选择卡弹出期间窗口接收鼠标,点选经 ChoicePicked 送回。候选卡仍是点击穿透,不能点
   bool animation = 4;        // 动画可用(减弱动效时仍为真,只是不播)
   // 辅助进程自己能找到系统候选窗(输入法框架弹出的那一个)在屏幕上的位置,并把卡片摆在那里;
   // 之后由它(而不是前端)让系统候选窗不可见。用于 Wayland:前端拿不到全局光标坐标,但合成器知道系统候选窗在哪
@@ -233,3 +255,9 @@ message PageRequested {
 
 // 用户点了语音面板上的取消。前端转成 SpeechCancel。
 message CancelRequested {}
+
+// 用户用鼠标点了选择卡里的一项(点击即确认)。前端转成 SpeechChoose(CONFIRM)。
+message ChoicePicked {
+  uint64 scene_seq = 1;
+  uint32 index = 2;
+}

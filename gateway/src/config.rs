@@ -52,12 +52,28 @@ pub struct GatewaySection {
     /// 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误(G3 起使用)。
     #[serde(default = "default_speech_final_timeout_ms")]
     pub speech_final_timeout_ms: u64,
+    /// 同时使用的语音引擎(后端 id,按优先级排列)。缺省为空:语音由唯一声明了语音能力的后端提供,
+    /// 两个后端都声明就报冲突(原有行为)。
+    /// - 一项:只用这一个后端的语音,不看别的后端的语音声明(用来在几个语音后端里选一个)。
+    /// - 两项以上:多引擎语音。一段语音同时交给每个引擎识别,结果相同就合并上屏,不同就让用户选择
+    ///   (决策 0007)。第一项是自动选择的首选。
+    #[serde(default)]
+    pub speech_engines: Vec<String>,
+    /// 多引擎结果不一致时,选择卡的倒计时(毫秒)。缺省时按差异多少在 3 到 10 秒之间浮动
+    /// (1 个字 3 秒,按对数增长,32 个字以上 10 秒);设为 0 则没有倒计时,一直等用户选择。
+    #[serde(default)]
+    pub speech_choice_wait_ms: Option<u64>,
 }
 
 impl GatewaySection {
     /// 松开后等待最终结果的上限。
     pub fn speech_final_timeout(&self) -> Duration {
         Duration::from_millis(self.speech_final_timeout_ms)
+    }
+
+    /// 配置了两个以上语音引擎:多引擎语音。
+    pub fn multi_speech(&self) -> bool {
+        self.speech_engines.len() >= 2
     }
 }
 
@@ -284,6 +300,14 @@ impl GatewayConfig {
             "speech_final_timeout_ms",
             self.gateway.speech_final_timeout_ms,
         )?;
+        if let Some(wait) = self.gateway.speech_choice_wait_ms {
+            if wait > MAX_DURATION_MS {
+                return Err(invalid(
+                    "gateway.speech_choice_wait_ms".to_string(),
+                    format!("必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {wait}"),
+                ));
+            }
+        }
         let mut seen = HashSet::new();
         for (index, backend) in self.backend.iter().enumerate() {
             let label = format!("backend[{index}]");
@@ -311,6 +335,21 @@ impl GatewayConfig {
                         "不能大于 retry_max_ms({} > {})",
                         backend.retry_initial_ms, backend.retry_max_ms
                     ),
+                ));
+            }
+        }
+        let mut engines = HashSet::new();
+        for id in &self.gateway.speech_engines {
+            if !self.backend.iter().any(|backend| &backend.id == id) {
+                return Err(invalid(
+                    "gateway.speech_engines".to_string(),
+                    format!("引用了没有登记的后端 {id:?}"),
+                ));
+            }
+            if !engines.insert(id.as_str()) {
+                return Err(invalid(
+                    "gateway.speech_engines".to_string(),
+                    format!("后端 {id:?} 重复出现"),
                 ));
             }
         }

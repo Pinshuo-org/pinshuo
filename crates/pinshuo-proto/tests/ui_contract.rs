@@ -304,6 +304,8 @@ async fn scene_roundtrip_over_loopback() {
         draft: "草稿".into(),
         outcome: VoiceOutcome::Unspecified as i32,
         final_text: String::new(),
+        lanes: Vec::new(),
+        choice: None,
     };
     let scene = Scene { seq: 1, card: Some(card), voice: Some(voice), notice: None, exit: ExitStyle::Linger as i32 };
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Scene(scene)) }).await.unwrap();

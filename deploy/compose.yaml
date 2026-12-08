@@ -4,6 +4,9 @@
 #   systemctl --user enable --now podman.socket
 # 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
 #
+# 语音适配后端 asr-*:每个识别服务一个容器,把宿主机上 taijie-ime 一族的识别服务(systemd 用户服务,socket 在
+# $XDG_RUNTIME_DIR/<服务名>/api.sock)接进来;对应服务没有运行时,该后端不可用,Gateway 里那一路显示失败,其余照常。
+#
 # 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
 #   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
 #   PINSHUO_PREFIX        拼说专用 Wine 前缀目录(必填,不与旧项目共享)
@@ -31,6 +34,84 @@ services:
       - ${PINSHUO_BRIDGE:?请设置 PINSHUO_BRIDGE 为 bridge.exe 路径}:/opt/pinshuo/bridge/bridge.exe:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
+  asr-local:
+    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    build:
+      context: ..
+      dockerfile: backends/asr/Containerfile
+    container_name: pinshuo-asr-local
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/local.sock
+      - --engine-id
+      - local
+      - --socket
+      - /run/asr/api.sock
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/local-asr-service:/run/asr
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
+  asr-funasr:
+    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    build:
+      context: ..
+      dockerfile: backends/asr/Containerfile
+    container_name: pinshuo-asr-funasr
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/funasr.sock
+      - --engine-id
+      - funasr
+      - --socket
+      - /run/asr/api.sock
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/funasr-asr-service:/run/asr
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
+  asr-azure:
+    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    build:
+      context: ..
+      dockerfile: backends/asr/Containerfile
+    container_name: pinshuo-asr-azure
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/azure.sock
+      - --engine-id
+      - azure
+      - --socket
+      - /run/asr/api.sock
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/azure-speech-service:/run/asr
+      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
+
   gateway:
     image: ${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
     build:
@@ -43,6 +124,9 @@ services:
       - label=disable
     depends_on:
       - doubao
+      - asr-local
+      - asr-funasr
+      - asr-azure
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro

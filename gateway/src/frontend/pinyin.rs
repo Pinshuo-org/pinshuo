@@ -337,7 +337,12 @@ pub(crate) async fn retry_orphans(core: &Core) {
             }
         }
         if !stopped && orphan.speech {
-            if speech::cancel_on_engine(core, &orphan.id).await.is_ok() {
+            let done = if orphan.lanes.is_empty() {
+                speech::cancel_on_engine(core, &orphan.id).await.is_ok()
+            } else {
+                super::speech_multi::cancel_orphan(core, &mut orphan).await
+            };
+            if done {
                 orphan.speech = false;
             } else {
                 stopped = true;
@@ -417,9 +422,11 @@ async fn engine_key(
     }
     match reply.outcome {
         Some(pinyin_key_response::Outcome::Result(result)) => apply_engine_result(st, result, link),
-        Some(pinyin_key_response::Outcome::Error(error)) => {
-            Err(fail_with_prev_reset(st, prev_needs_reset, engine_failure(error.code)))
-        }
+        Some(pinyin_key_response::Outcome::Error(error)) => Err(fail_with_prev_reset(
+            st,
+            prev_needs_reset,
+            engine_failure(error.code),
+        )),
         None => Err(fail(st, Failure::internal("后端没有返回结果"))),
     }
 }
@@ -456,9 +463,11 @@ async fn select_on_engine(
         Some(pinyin_select_response::Outcome::Result(result)) => {
             apply_engine_result(st, result, link)
         }
-        Some(pinyin_select_response::Outcome::Error(error)) => {
-            Err(fail_with_prev_reset(st, prev_needs_reset, engine_failure(error.code)))
-        }
+        Some(pinyin_select_response::Outcome::Error(error)) => Err(fail_with_prev_reset(
+            st,
+            prev_needs_reset,
+            engine_failure(error.code),
+        )),
         None => Err(fail(st, Failure::internal("后端没有返回结果"))),
     }
 }
@@ -635,7 +644,11 @@ fn fail(st: &mut SessionState, failure: Failure) -> Failure {
 }
 
 /// 在已预先置位 `needs_reset` 的调用中,若业务错误不会使组合失效(例如参数错误),恢复调用前的 `needs_reset`。
-fn fail_with_prev_reset(st: &mut SessionState, prev_needs_reset: bool, failure: Failure) -> Failure {
+fn fail_with_prev_reset(
+    st: &mut SessionState,
+    prev_needs_reset: bool,
+    failure: Failure,
+) -> Failure {
     if failure.invalidates {
         discard(st);
     } else {

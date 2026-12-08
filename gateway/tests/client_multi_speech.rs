@@ -1,0 +1,764 @@
+//! 多引擎语音(同时识别、合并或选择)的测试:`cargo test -p pinshuo-gateway --test client_multi_speech`。
+//!
+//! 真的 Gateway 前端加几台假后端(每台说不同的最终文字),客户端经回环 TCP 走完整的 gRPC 路径。
+//! 覆盖:相同结果合并直接上屏、不同结果出选择卡、MOVE 停倒计时、CONFIRM 确认、倒计时自动选首选、
+//! 一路失败不影响其余、取消、越界和过期的选择请求、能力状态聚合。所有等待都有上限。
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use pinshuo_backend_fake::{
+    start as start_fake_server, FakeConfig, FakeServer, Faults, HealthConfig,
+    HealthState as FakeHealth, ListenAddr as FakeListen, SpeechConfig,
+};
+use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
+use pinshuo_proto::client::client_service_client::ClientServiceClient;
+use pinshuo_proto::client::{
+    self as pb, open_session_response, session_event, speech_choose_response,
+    speech_press_response, speech_release_response, ChooseAction, ClientErrorCode,
+    GetCapabilitiesRequest, LaneState, OpenSessionRequest, SessionEventsRequest,
+    SpeechCancelRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
+    SpeechReleaseRequest,
+};
+use pinshuo_proto::engine::Capability as EngineCapability;
+use tonic::transport::{Channel, Endpoint};
+use tonic::Streaming;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+type Client = ClientServiceClient<Channel>;
+
+async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("{WAIT:?} 内未完成:{what}"))
+}
+
+fn speech(text: &str) -> SpeechConfig {
+    SpeechConfig {
+        final_text: text.to_string(),
+        ..SpeechConfig::default()
+    }
+}
+
+async fn start_fake(speech: SpeechConfig, health: FakeHealth) -> FakeServer {
+    let config = FakeConfig {
+        capabilities: vec![EngineCapability::Speech],
+        speech,
+        health: HealthConfig {
+            state: health,
+            detail: "测试注入".to_string(),
+        },
+        faults: Faults::default(),
+        ..FakeConfig::default()
+    };
+    let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)));
+    bounded("启动假后端", start_fake_server(listen, config))
+        .await
+        .expect("假后端应能启动")
+}
+
+fn port_of(server: &FakeServer) -> u16 {
+    let FakeListen::Tcp(addr) = server.addr().clone() else {
+        panic!("回环 TCP 监听应返回 tcp 地址");
+    };
+    addr.port()
+}
+
+struct Rig {
+    server: FrontendServer,
+    client: Client,
+    fakes: Vec<FakeServer>,
+}
+
+/// `engines`:(id, 脚本, 健康状态),按优先级顺序。`choice_wait_ms` 缩短选择倒计时。
+async fn rig(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64) -> Rig {
+    let mut text = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
+         speech_choice_wait_ms = {choice_wait_ms}\nspeech_engines = [{}]\n",
+        engines
+            .iter()
+            .map(|(id, ..)| format!("\"{id}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut fakes = Vec::new();
+    for (id, script, health) in engines {
+        let fake = start_fake(script, health).await;
+        text.push_str(&format!(
+            "\n[[backend]]\nid = \"{id}\"\naddress = \"tcp:127.0.0.1:{}\"\n\
+             request_timeout_ms = 500\nconnect_timeout_ms = 500\n\
+             health_interval_ms = 100\nretry_initial_ms = 50\nretry_max_ms = 200\n",
+            port_of(&fake)
+        ));
+        fakes.push(fake);
+    }
+    let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+    let gateway = bounded("Gateway 启动", Gateway::start(config))
+        .await
+        .expect("Gateway 应能启动");
+    let listener = bounded(
+        "绑定前端回环端口",
+        FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
+    )
+    .await
+    .expect("前端应能绑定");
+    let addr = listener.local_addr().expect("TCP 监听有地址");
+    let server = listener.serve(std::sync::Arc::new(gateway));
+    let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("端点地址有效");
+    let channel = bounded("连接前端", endpoint.connect())
+        .await
+        .expect("前端应可连接");
+    let mut client = ClientServiceClient::new(channel);
+    // 等语音能力可用。
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let status = speech_status(&mut client).await;
+        if status.usable {
+            break;
+        }
+        assert!(Instant::now() < deadline, "语音能力迟迟不可用:{status:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Rig {
+        server,
+        client,
+        fakes,
+    }
+}
+
+impl Rig {
+    async fn finish(self) {
+        for fake in self.fakes {
+            bounded("关闭假后端", fake.shutdown())
+                .await
+                .expect("假后端应能关闭");
+        }
+        bounded("关闭前端服务", self.server.shutdown())
+            .await
+            .expect("前端服务应能关闭");
+    }
+}
+
+async fn speech_status(client: &mut Client) -> pb::CapabilityStatus {
+    let response = bounded(
+        "GetCapabilities",
+        client.get_capabilities(GetCapabilitiesRequest {}),
+    )
+    .await
+    .expect("GetCapabilities 应成功")
+    .into_inner();
+    response
+        .capabilities
+        .into_iter()
+        .find(|status| status.capability == pb::Capability::Speech as i32)
+        .expect("应有语音能力")
+}
+
+async fn open(client: &mut Client) -> String {
+    let response = bounded(
+        "OpenSession",
+        client.open_session(OpenSessionRequest {
+            frontend_id: "multi-test".to_string(),
+        }),
+    )
+    .await
+    .expect("OpenSession 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        open_session_response::Outcome::Result(result) => result.session_id,
+        open_session_response::Outcome::Error(error) => panic!("打开会话失败:{error:?}"),
+    }
+}
+
+async fn press(client: &mut Client, session: &str) -> Result<(), pb::ClientError> {
+    let response = bounded(
+        "SpeechPress",
+        client.speech_press(SpeechPressRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        speech_press_response::Outcome::Result(()) => Ok(()),
+        speech_press_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+async fn release(client: &mut Client, session: &str) -> Result<(), pb::ClientError> {
+    let response = bounded(
+        "SpeechRelease",
+        client.speech_release(SpeechReleaseRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        speech_release_response::Outcome::Result(()) => Ok(()),
+        speech_release_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+async fn choose(
+    client: &mut Client,
+    session: &str,
+    choice_id: u64,
+    action: ChooseAction,
+    index: u32,
+) -> Result<(), pb::ClientError> {
+    let response = bounded(
+        "SpeechChoose",
+        client.speech_choose(SpeechChooseRequest {
+            session_id: session.to_string(),
+            choice_id,
+            action: action as i32,
+            index,
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        speech_choose_response::Outcome::Result(()) => Ok(()),
+        speech_choose_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+struct Events {
+    stream: Streaming<pb::SessionEvent>,
+    last_seq: u64,
+    seen: Vec<session_event::Event>,
+}
+
+async fn subscribe(client: &mut Client, session: &str) -> Events {
+    let stream = bounded(
+        "SessionEvents",
+        client.session_events(SessionEventsRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("SessionEvents 应开始")
+    .into_inner();
+    Events {
+        stream,
+        last_seq: 0,
+        seen: Vec::new(),
+    }
+}
+
+impl Events {
+    async fn next(&mut self) -> session_event::Event {
+        let message = bounded("读取事件", self.stream.message())
+            .await
+            .expect("事件流不应出错")
+            .expect("事件流不应提前结束");
+        assert_eq!(message.seq, self.last_seq + 1, "事件序号必须逐条连续");
+        self.last_seq = message.seq;
+        let event = message.event.expect("事件应有内容");
+        self.seen.push(event.clone());
+        event
+    }
+
+    /// 读到满足条件的事件为止并返回它;沿途事件记在 `seen` 里。
+    async fn until<T>(
+        &mut self,
+        what: &str,
+        pick: impl Fn(&session_event::Event) -> Option<T>,
+    ) -> T {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            assert!(Instant::now() < deadline, "{WAIT:?} 内没有等到:{what}");
+            let event = self.next().await;
+            if let Some(value) = pick(&event) {
+                return value;
+            }
+        }
+    }
+
+    async fn choice(&mut self) -> pb::SpeechChoice {
+        self.until("SpeechChoice", |event| match event {
+            session_event::Event::SpeechChoice(choice) => Some(choice.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn final_text(&mut self) -> String {
+        self.until("FinalResult", |event| match event {
+            session_event::Event::FinalResult(fin) => Some(fin.text.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn ended(&mut self) {
+        self.until("ENDED", |event| match event {
+            session_event::Event::SpeechPhase(phase) if *phase == SpeechPhase::Ended as i32 => {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    fn saw_choice(&self) -> bool {
+        self.seen
+            .iter()
+            .any(|event| matches!(event, session_event::Event::SpeechChoice(_)))
+    }
+
+    fn saw_final(&self) -> bool {
+        self.seen
+            .iter()
+            .any(|event| matches!(event, session_event::Event::FinalResult(_)))
+    }
+}
+
+/// 按住、说话、松开,事件流已打开。
+async fn speak(client: &mut Client, session: &str) {
+    press(client, session).await.expect("按下应成功");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    release(client, session).await.expect("松开应成功");
+}
+
+#[tokio::test]
+async fn identical_results_are_merged_without_a_choice() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("你好,世界。"), FakeHealth::Ready),
+            ("b", speech("你好世界"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    // 标点不同不算不同:合并后直接上屏首选引擎的文字。
+    assert_eq!(events.final_text().await, "你好,世界。");
+    events.ended().await;
+    assert!(!events.saw_choice(), "相同结果不应出现选择卡");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lanes_are_reported_for_every_engine_in_configured_order() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("甲"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let lanes = events
+        .until("两路都有最终文字的 SpeechLanes", |event| match event {
+            session_event::Event::SpeechLanes(lanes)
+                if lanes.lanes.len() == 2
+                    && lanes
+                        .lanes
+                        .iter()
+                        .all(|lane| lane.state == LaneState::Ready as i32) =>
+            {
+                Some(lanes.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(lanes.lanes[0].engine_id, "a");
+    assert_eq!(lanes.lanes[1].engine_id, "b");
+    assert_eq!(lanes.lanes[0].text, "甲");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn different_results_open_a_choice_and_confirm_picks_the_chosen_one() {
+    // 配置 0:不倒计时,等用户确认。
+    let mut rig = rig(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2);
+    assert_eq!(choice.items[0].text, "今天天气很好");
+    assert_eq!(choice.items[0].engine_ids, vec!["a".to_string()]);
+    assert_eq!(choice.items[1].text, "今天天汽很号");
+    assert_eq!(choice.highlight, 0);
+    assert_eq!(choice.auto_index, 0);
+    assert!(choice.differences >= 1, "应报告有不同之处");
+    assert_eq!(choice.countdown_total_ms, 0, "配置 0 时没有倒计时");
+
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        1,
+    )
+    .await
+    .expect("确认应成功");
+    assert_eq!(events.final_text().await, "今天天汽很号");
+    events.ended().await;
+    // 选择已结束:再确认应被拒绝。
+    let error = choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        0,
+    )
+    .await
+    .expect_err("选择已结束");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn move_highlight_is_echoed_and_out_of_range_is_rejected() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("我想吃苹果"), FakeHealth::Ready),
+            ("b", speech("我想吃平果"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Move,
+        1,
+    )
+    .await
+    .expect("移动应成功");
+    let moved = events.choice().await;
+    assert_eq!(moved.choice_id, choice.choice_id);
+    assert_eq!(moved.highlight, 1);
+
+    let error = choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Move,
+        9,
+    )
+    .await
+    .expect_err("越界应被拒绝");
+    assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32);
+    let error = choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id + 7,
+        ChooseAction::Confirm,
+        0,
+    )
+    .await
+    .expect_err("过期的 choice_id 应被拒绝");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        1,
+    )
+    .await
+    .expect("确认应成功");
+    assert_eq!(events.final_text().await, "我想吃平果");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn countdown_without_input_selects_the_first_engine() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("会议在三点开始"), FakeHealth::Ready),
+            ("b", speech("会议在山点开始"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.countdown_total_ms, 300);
+    assert!(choice.countdown_ms > 0 && choice.countdown_ms <= 300);
+    // 不操作,到点自动选用首选引擎(a)的文字。
+    assert_eq!(events.final_text().await, "会议在三点开始");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn moving_the_highlight_stops_the_countdown() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("会议在三点开始"), FakeHealth::Ready),
+            ("b", speech("会议在山点开始"), FakeHealth::Ready),
+        ],
+        400,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Move,
+        1,
+    )
+    .await
+    .expect("移动应成功");
+    let moved = events.choice().await;
+    assert_eq!(moved.countdown_ms, 0, "移动高亮后倒计时应停止");
+    // 倒计时原定 400 ms:等过了它,仍不应有结果。
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!events.saw_final(), "倒计时停止后不得自动选择");
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        1,
+    )
+    .await
+    .expect("确认应成功");
+    assert_eq!(events.final_text().await, "会议在山点开始");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn one_failed_lane_does_not_stop_the_others() {
+    // b 不可用:只有 a 的结果,直接上屏,不出选择卡。
+    let mut rig = rig(
+        vec![
+            ("a", speech("只有一路"), FakeHealth::Ready),
+            ("b", speech("不会出现"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    // 停掉 b 的假后端,等 Gateway 发现它不可用(语音降级)。
+    let b = rig.fakes.pop().expect("有两台假后端");
+    bounded("关闭 b", b.shutdown()).await.expect("应能关闭");
+    let deadline = Instant::now() + WAIT;
+    while speech_status(&mut rig.client).await.state != pb::ServiceState::Degraded as i32 {
+        assert!(Instant::now() < deadline, "语音能力应降级");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "只有一路");
+    events.ended().await;
+    assert!(!events.saw_choice());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_lane_with_no_speech_leaves_the_other_result() {
+    let mut rig = rig(
+        vec![
+            (
+                "a",
+                SpeechConfig {
+                    no_speech: true,
+                    ..speech("无")
+                },
+                FakeHealth::Ready,
+            ),
+            ("b", speech("另一路听到了"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "另一路听到了");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn all_lanes_without_speech_end_as_no_speech() {
+    let silent = || SpeechConfig {
+        no_speech: true,
+        ..speech("无")
+    };
+    let mut rig = rig(
+        vec![
+            ("a", silent(), FakeHealth::Ready),
+            ("b", silent(), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events
+        .until("NoSpeech", |event| match event {
+            session_event::Event::NoSpeech(_) => Some(()),
+            _ => None,
+        })
+        .await;
+    events.ended().await;
+    assert!(!events.saw_final());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn cancel_discards_the_choice_and_frees_every_engine() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("北京欢迎你"), FakeHealth::Ready),
+            ("b", speech("背景欢迎你"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let _ = events.choice().await;
+    let response = bounded(
+        "SpeechCancel",
+        rig.client.speech_cancel(SpeechCancelRequest {
+            session_id: session.clone(),
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    assert!(matches!(
+        response.outcome,
+        Some(pb::speech_cancel_response::Outcome::Result(()))
+    ));
+    events.ended().await;
+    assert!(!events.saw_final(), "取消后不得上屏");
+
+    // 两台引擎都已释放:马上能再来一段。
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        0,
+    )
+    .await
+    .expect("确认应成功");
+    assert_eq!(events.final_text().await, "北京欢迎你");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn capability_is_available_when_every_configured_engine_is_ready() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("x"), FakeHealth::Ready),
+            ("b", speech("x"), FakeHealth::Ready),
+            ("c", speech("x"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let status = speech_status(&mut rig.client).await;
+    assert_eq!(status.state, pb::ServiceState::Available as i32);
+    assert!(status.usable);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn three_engines_group_by_text_and_merge_the_equal_ones() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("打开设置页面"), FakeHealth::Ready),
+            ("b", speech("打开设置页面。"), FakeHealth::Ready),
+            ("c", speech("打开设置也面"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2, "a 与 b 只差标点,应合并为一项");
+    let merged = choice
+        .items
+        .iter()
+        .find(|item| item.engine_ids.len() == 2)
+        .expect("应有一项由两个引擎共同给出");
+    assert!(merged.engine_ids.contains(&"a".to_string()));
+    assert!(merged.engine_ids.contains(&"b".to_string()));
+    choose(
+        &mut rig.client,
+        &session,
+        choice.choice_id,
+        ChooseAction::Confirm,
+        0,
+    )
+    .await
+    .expect("确认应成功");
+    events.final_text().await;
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn punctuation_only_results_count_as_no_speech() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("。"), FakeHealth::Ready),
+            ("b", speech(" ,"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events
+        .until("NoSpeech", |event| match event {
+            session_event::Event::NoSpeech(_) => Some(()),
+            _ => None,
+        })
+        .await;
+    events.ended().await;
+    assert!(!events.saw_final() && !events.saw_choice());
+    rig.finish().await;
+}

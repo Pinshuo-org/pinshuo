@@ -5,6 +5,8 @@
 //! - 某能力恰好有一个后端声明它,且协议版本兼容:路由到它。状态取该后端的健康;
 //!   传输未连上时为不可用,原因是断开的原因。
 //! - 两个以上后端声明了同一能力:两者都不路由,状态为不可用(声明冲突)。不静默选一个。
+//! - 配置了 `speech_engines` 时,语音只看列表里的后端:一项就路由到它;两项以上是多引擎语音,
+//!   没有单一路由(`route` 为空),状态按各引擎汇总:都可用为可用,部分可用为降级,都不可用为不可用。
 //! - 没有后端声明它:若有协议版本不兼容的后端声明了它,原因是协议不兼容;若还有后端未确认能力,
 //!   原因取那个后端的连接情况;否则为未登记。
 
@@ -99,26 +101,42 @@ impl Slot {
 }
 
 /// 计算全部状态。
-pub(crate) fn compute(slots: &[Slot]) -> Snapshot {
+pub(crate) fn compute(slots: &[Slot], speech_engines: &[String]) -> Snapshot {
     Snapshot {
         capabilities: Capability::ALL
             .into_iter()
-            .map(|capability| capability_status(capability, slots))
+            .map(|capability| capability_status(capability, slots, speech_engines))
             .collect(),
         backends: slots.iter().map(backend_status).collect(),
     }
 }
 
 /// 计算某一种能力的状态和路由。
-pub(crate) fn capability_status(capability: Capability, slots: &[Slot]) -> CapabilityStatus {
-    let declarers: Vec<&Slot> = slots
+pub(crate) fn capability_status(
+    capability: Capability,
+    slots: &[Slot],
+    speech_engines: &[String],
+) -> CapabilityStatus {
+    // 语音只看 speech_engines 里的后端(列表为空时看全部)。
+    let in_scope = |slot: &&Slot| {
+        capability != Capability::Speech
+            || speech_engines.is_empty()
+            || speech_engines.contains(&slot.id)
+    };
+    let scoped: Vec<&Slot> = slots.iter().filter(in_scope).collect();
+    let declarers: Vec<&Slot> = scoped
         .iter()
+        .copied()
         .filter(|slot| slot.declares_usable(capability))
         .collect();
 
+    if capability == Capability::Speech && speech_engines.len() >= 2 && !declarers.is_empty() {
+        return multi_speech_status(&declarers, speech_engines.len());
+    }
+
     let (state, reason, detail, route) = match declarers.as_slice() {
         [] => {
-            if let Some(slot) = slots
+            if let Some(slot) = scoped
                 .iter()
                 .find(|slot| slot.incompatible_declares(capability))
             {
@@ -128,7 +146,7 @@ pub(crate) fn capability_status(capability: Capability, slots: &[Slot]) -> Capab
                     slot.down.detail.clone(),
                     None,
                 )
-            } else if let Some(slot) = slots.iter().find(|slot| slot.declaration.is_none()) {
+            } else if let Some(slot) = scoped.iter().find(|slot| slot.declaration.is_none()) {
                 (
                     ServiceState::Unavailable,
                     slot.down.reason,
@@ -176,6 +194,68 @@ pub(crate) fn capability_status(capability: Capability, slots: &[Slot]) -> Capab
         reason,
         detail,
         route,
+    }
+}
+
+/// 多引擎语音的汇总状态:没有单一路由。`configured` 是 speech_engines 的项数。
+fn multi_speech_status(declarers: &[&Slot], configured: usize) -> CapabilityStatus {
+    let health = |slot: &Slot| {
+        if slot.client.is_none() {
+            (
+                ServiceState::Unavailable,
+                slot.down.reason,
+                slot.down.detail.clone(),
+            )
+        } else {
+            observed_or_starting(&slot.health)
+        }
+    };
+    let healths: Vec<_> = declarers
+        .iter()
+        .map(|slot| (slot.id.as_str(), health(slot)))
+        .collect();
+    let usable = healths
+        .iter()
+        .filter(|(_, (state, _, _))| *state != ServiceState::Unavailable)
+        .count();
+    let all_available = usable == configured
+        && healths
+            .iter()
+            .all(|(_, (state, _, _))| *state == ServiceState::Available);
+    let (state, reason, detail) = if usable == 0 {
+        let (_, (_, reason, detail)) = &healths[0];
+        (ServiceState::Unavailable, *reason, detail.clone())
+    } else if all_available {
+        (ServiceState::Available, StatusReason::None, String::new())
+    } else {
+        let down: Vec<&str> = healths
+            .iter()
+            .filter(|(_, (state, _, _))| *state != ServiceState::Available)
+            .map(|(id, _)| *id)
+            .collect();
+        let missing = configured - declarers.len();
+        (
+            ServiceState::Degraded,
+            StatusReason::Other,
+            format!(
+                "多引擎语音:{}/{} 路可用(不可用或降级:{}{})",
+                usable,
+                configured,
+                down.join("、"),
+                if missing > 0 {
+                    format!(";另有 {missing} 路尚未确认能力")
+                } else {
+                    String::new()
+                }
+            ),
+        )
+    };
+    CapabilityStatus {
+        capability: Capability::Speech,
+        state,
+        reason,
+        detail,
+        route: None,
     }
 }
 

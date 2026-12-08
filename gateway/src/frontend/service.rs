@@ -11,8 +11,8 @@ use std::sync::Arc;
 use pinshuo_proto::client::{
     self as pb, client_service_server::ClientService, close_session_response,
     open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
-    pinyin_select_response, speech_cancel_response, speech_press_response,
-    speech_release_response, PageDirection,
+    pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
+    PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
 use tonic::{Request, Response, Status};
@@ -235,6 +235,24 @@ impl ClientService for ClientServiceImpl {
             Err(failure) => speech_release_response::Outcome::Error(failure.to_proto()),
         };
         Ok(Response::new(pb::SpeechReleaseResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn speech_choose(
+        &self,
+        request: Request<pb::SpeechChooseRequest>,
+    ) -> Result<Response<pb::SpeechChooseResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => speech::choose(&self.core, &session, &req).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pb::speech_choose_response::Outcome::Result(()),
+            Err(failure) => pb::speech_choose_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::SpeechChooseResponse {
             outcome: Some(outcome),
         }))
     }

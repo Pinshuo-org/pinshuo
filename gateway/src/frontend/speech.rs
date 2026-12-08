@@ -47,12 +47,13 @@ use tokio::time::Instant;
 
 use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
 use pinshuo_proto::engine::{
-    self as eng, speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
-    speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
+    self as eng, speech_ack_response, speech_cancel_response, speech_level_response,
+    speech_poll_response, speech_poll_result, speech_press_response, speech_release_response,
+    ErrorCode,
 };
 
 use crate::gateway::Link;
-use crate::{BackendHandle, Capability, CallError};
+use crate::{BackendHandle, CallError, Capability};
 
 use super::error::Failure;
 use super::pinyin;
@@ -81,6 +82,8 @@ pub(crate) struct Segment {
     pub link: Link,
     /// 最近一次推送的草稿,只用于去重。
     pub last_draft: Option<String>,
+    /// 多引擎语音(决策 0007)的通道和选择状态。None 表示单引擎段。多引擎段的 `link` 是第一个通道的连接,只作占位。
+    pub multi: Option<super::speech_multi::Multi>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub(crate) enum Phase {
     Listening,
     /// 识别中(SpeechRelease 已接受)。
     Recognizing,
+    /// 多引擎语音:各通道结果不一致,等用户选择(SpeechChoose)或倒计时自动选用。
+    Choosing,
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +116,9 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<()
     }
     pinyin::retry_orphans(core).await;
 
+    if super::speech_multi::enabled(core) {
+        return super::speech_multi::press(core, session, &mut st).await;
+    }
     let handle = speech_handle(core)?;
     let link = handle.link();
     let mut client = handle.client();
@@ -138,6 +146,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<()
                 phase: Phase::Listening,
                 link,
                 last_draft: None,
+                multi: None,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
                 end_segment(core, session, &mut st, gen, None).await;
@@ -167,10 +176,13 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<()
 pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
     // `live` 在返回前补做待取消的语音会话。
     let mut st = pinyin::live(core, session).await?;
-    let (gen, expected) = match &st.speech {
-        Some(seg) if seg.phase == Phase::Listening => (seg.gen, seg.link),
+    let (gen, expected, multi) = match &st.speech {
+        Some(seg) if seg.phase == Phase::Listening => (seg.gen, seg.link, seg.multi.is_some()),
         _ => return Err(Failure::not_in_speech()),
     };
+    if multi {
+        return super::speech_multi::release(core, session, &mut st, gen).await;
+    }
 
     // 先经当前连接探测一次,让静默重启的传输连接在比较之前重建(见 G2 的拼音探测)。
     probe(core).await;
@@ -230,6 +242,15 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     }
 }
 
+/// 多引擎语音的选择(SpeechChoose)。没有多引擎段或没有选择时返回 UNKNOWN_SESSION。
+pub(crate) async fn choose(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+    request: &pb::SpeechChooseRequest,
+) -> Result<(), Failure> {
+    super::speech_multi::choose(core, session, request).await
+}
+
 /// 取消语音(SpeechCancel)。幂等:没有进行中的语音且没有待取消的后端会话时直接成功。
 pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
     // `live` 在返回前补做待取消的语音会话。
@@ -252,7 +273,8 @@ pub(crate) async fn sync_link(
     let Some(seg) = st.speech.as_ref() else {
         return false;
     };
-    if Some(seg.link) == current {
+    // 多引擎段的每个通道自己盯着自己的连接(见 `speech_multi::lane_task`)。
+    if seg.multi.is_some() || Some(seg.link) == current {
         return false;
     }
     let gen = seg.gen;
@@ -286,7 +308,14 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         }
         if Instant::now() >= deadline {
             let mut st = session.state.lock().await;
-            end_segment(&core, &session, &mut st, gen, Some(Failure::speech_timeout())).await;
+            end_segment(
+                &core,
+                &session,
+                &mut st,
+                gen,
+                Some(Failure::speech_timeout()),
+            )
+            .await;
             return;
         }
         let handle = match speech_handle(&core) {
@@ -316,7 +345,14 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         let reply = match reply {
             Ok(reply) => reply.into_inner(),
             Err(_) => {
-                end_segment(&core, &session, &mut st, gen, Some(Failure::speech_unavailable())).await;
+                end_segment(
+                    &core,
+                    &session,
+                    &mut st,
+                    gen,
+                    Some(Failure::speech_unavailable()),
+                )
+                .await;
                 return;
             }
         };
@@ -328,11 +364,25 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         let result = match reply.outcome {
             Some(speech_poll_response::Outcome::Result(result)) => result,
             Some(speech_poll_response::Outcome::Error(error)) => {
-                end_segment(&core, &session, &mut st, gen, Some(engine_failure(error.code))).await;
+                end_segment(
+                    &core,
+                    &session,
+                    &mut st,
+                    gen,
+                    Some(engine_failure(error.code)),
+                )
+                .await;
                 return;
             }
             None => {
-                end_segment(&core, &session, &mut st, gen, Some(Failure::internal("后端没有返回结果"))).await;
+                end_segment(
+                    &core,
+                    &session,
+                    &mut st,
+                    gen,
+                    Some(Failure::internal("后端没有返回结果")),
+                )
+                .await;
                 return;
             }
         };
@@ -346,7 +396,12 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     }
                     _ => false,
                 };
-                if fresh && !send_event(&st, session_event::Event::Draft(pb::SpeechDraft { text: draft.text })) {
+                if fresh
+                    && !send_event(
+                        &st,
+                        session_event::Event::Draft(pb::SpeechDraft { text: draft.text }),
+                    )
+                {
                     end_segment(&core, &session, &mut st, gen, None).await;
                     return;
                 }
@@ -371,7 +426,14 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 return;
             }
             None => {
-                end_segment(&core, &session, &mut st, gen, Some(Failure::internal("后端没有返回结果"))).await;
+                end_segment(
+                    &core,
+                    &session,
+                    &mut st,
+                    gen,
+                    Some(Failure::internal("后端没有返回结果")),
+                )
+                .await;
                 return;
             }
         }
@@ -408,10 +470,13 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
         let request = eng::SpeechLevelRequest {
             session_id: session.id.clone(),
         };
-        let reply = tokio::time::timeout(handle.request_timeout(), client.speech_level(request)).await;
+        let reply =
+            tokio::time::timeout(handle.request_timeout(), client.speech_level(request)).await;
         let level = match reply {
             Ok(Ok(reply)) => match reply.into_inner().outcome {
-                Some(speech_level_response::Outcome::Result(result)) => result.level.clamp(0.0, 1.0),
+                Some(speech_level_response::Outcome::Result(result)) => {
+                    result.level.clamp(0.0, 1.0)
+                }
                 _ => return,
             },
             _ => return,
@@ -422,7 +487,12 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
             if !is_current(&st, gen) {
                 return;
             }
-            if !send_event(&st, session_event::Event::SpeechLevel(pb::SpeechLevel { level: step.min(1.0) })) {
+            if !send_event(
+                &st,
+                session_event::Event::SpeechLevel(pb::SpeechLevel {
+                    level: step.min(1.0),
+                }),
+            ) {
                 return;
             }
             last_sent = Some(step);
@@ -472,7 +542,7 @@ pub(crate) async fn cancel_on_engine(core: &Core, session_id: &str) -> Result<()
 }
 
 /// 取消失败的原因:调用没有到达后端(后端可能正在回来,可以再等),或后端明确拒绝。
-enum CancelError {
+pub(crate) enum CancelError {
     Unreachable,
     Refused(Failure),
 }
@@ -486,7 +556,10 @@ impl CancelError {
     }
 }
 
-async fn cancel_with(handle: BackendHandle, session_id: &str) -> Result<(), CancelError> {
+pub(crate) async fn cancel_with(
+    handle: BackendHandle,
+    session_id: &str,
+) -> Result<(), CancelError> {
     let mut client = handle.client();
     let request = eng::SpeechCancelRequest {
         session_id: session_id.to_string(),
@@ -516,6 +589,15 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
     if !st.speech_needs_cancel {
         return;
     }
+    if super::speech_multi::enabled(core) {
+        // 多引擎的段进行中,各通道的引擎本来就持有会话(lane_cancel 是段结束时要取消的清单),
+        // 不是待补做的取消:现在取消会把正在录音的会话取消掉。
+        if st.speech.is_some() {
+            return;
+        }
+        super::speech_multi::release_lanes(core, session_id, st, Duration::ZERO).await;
+        return;
+    }
     if cancel_on_engine(core, session_id).await.is_ok() {
         st.speech_needs_cancel = false;
     }
@@ -527,6 +609,10 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
 /// 网关还拿着旧句柄)时,在同一个上限之内重试;后端明确拒绝时不再重试。取消成功,或后端明确报告
 /// 会话不存在,都清除待取消标记;否则标记保留,下次调用前补做。调用方在推出 ENDED 之前调用它。
 pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut SessionState) {
+    if super::speech_multi::enabled(core) {
+        super::speech_multi::release_lanes(core, session_id, st, BACKEND_WAIT).await;
+        return;
+    }
     st.speech_needs_cancel = true;
     let deadline = Instant::now() + BACKEND_WAIT;
     loop {
@@ -557,7 +643,7 @@ pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut Se
 /// 3. 推出 speech_error(给出 `failure` 时)和 ENDED。
 ///
 /// 因此,后端可达时,客户端收到 ENDED 时引擎已经释放。段已经不是 `gen` 时什么也不做。
-async fn end_segment(
+pub(crate) async fn end_segment(
     core: &Core,
     session: &Session,
     st: &mut SessionState,
@@ -580,7 +666,7 @@ fn end(st: &mut SessionState, failure: Option<Failure>) {
     emit_phase(st, SpeechPhase::Ended);
 }
 
-fn is_current(st: &SessionState, gen: u64) -> bool {
+pub(crate) fn is_current(st: &SessionState, gen: u64) -> bool {
     !st.closed && matches!(&st.speech, Some(seg) if seg.gen == gen)
 }
 
@@ -589,18 +675,18 @@ async fn is_active(session: &Session, gen: u64) -> bool {
     is_current(&st, gen)
 }
 
-fn has_open_stream(st: &SessionState) -> bool {
+pub(crate) fn has_open_stream(st: &SessionState) -> bool {
     matches!(&st.events, Some(tx) if !tx.is_closed())
 }
 
-fn send_event(st: &SessionState, event: session_event::Event) -> bool {
+pub(crate) fn send_event(st: &SessionState, event: session_event::Event) -> bool {
     match &st.events {
         Some(tx) => tx.send(event).is_ok(),
         None => false,
     }
 }
 
-fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
+pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
     send_event(st, session_event::Event::SpeechPhase(phase as i32))
 }
 
@@ -642,7 +728,7 @@ fn call_failure(_: CallError) -> Failure {
 }
 
 /// 引擎的业务错误 → 客户端错误。引擎的说明文字不转发。
-fn engine_failure(code: i32) -> Failure {
+pub(crate) fn engine_failure(code: i32) -> Failure {
     match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
         ErrorCode::EngineUnavailable => Failure::speech_unavailable(),
         ErrorCode::EngineHeldByPinyin | ErrorCode::EngineHeldBySpeech => Failure::engine_busy(),

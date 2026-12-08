@@ -726,6 +726,17 @@ impl ClientService for FakeGateway {
         }))
     }
 
+    async fn speech_choose(
+        &self,
+        request: Request<pinshuo_proto::client::SpeechChooseRequest>,
+    ) -> Result<Response<pinshuo_proto::client::SpeechChooseResponse>, Status> {
+        let req = request.into_inner();
+        self.record(format!("choose:{}", req.session_id));
+        Ok(Response::new(pinshuo_proto::client::SpeechChooseResponse {
+            outcome: Some(pinshuo_proto::client::speech_choose_response::Outcome::Result(Default::default())),
+        }))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<SpeechCancelRequest>,

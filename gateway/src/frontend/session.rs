@@ -12,7 +12,7 @@
 //!
 //! 连接与会话:会话记下打开它的前端连接。连接断开即释放它的全部会话(前端断开时释放后端占用)。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,6 +101,8 @@ pub(crate) struct Orphan {
     pub id: String,
     pub pinyin: bool,
     pub speech: bool,
+    /// 多引擎语音:还没取消成功的引擎。`speech` 为真且它非空时按引擎取消,为空时按单引擎取消。
+    pub lanes: Vec<String>,
 }
 
 /// 一个前端会话。
@@ -134,6 +136,11 @@ pub(crate) struct SessionState {
     /// 为真:后端可能仍持有本会话的语音(调用失败、超时、段丢失或最终结果未确认)。
     /// 下次语音、取消、释放或拼音调用前先取消后端的语音会话。
     pub speech_needs_cancel: bool,
+    /// 多引擎语音:可能仍持有本会话语音的引擎(后端 id)。收尾和补做取消按它逐个取消;
+    /// 非空时 `speech_needs_cancel` 为真。单引擎语音不用它。
+    pub lane_cancel: BTreeSet<String>,
+    /// 多引擎语音选择的计数,每出现一次选择加一。
+    pub choice_seq: u64,
 }
 
 impl Session {
@@ -150,6 +157,8 @@ impl Session {
                 speech: None,
                 speech_gen: 0,
                 speech_needs_cancel: false,
+                lane_cancel: BTreeSet::new(),
+                choice_seq: 0,
             }),
         })
     }
@@ -192,6 +201,11 @@ pub(crate) async fn release(core: &Core, session: &Session) {
             id: session.id.clone(),
             pinyin: pinyin_failed,
             speech: speech_failed,
+            lanes: if speech_failed {
+                super::speech_multi::take_pending(&mut st)
+            } else {
+                Vec::new()
+            },
         });
     }
 }

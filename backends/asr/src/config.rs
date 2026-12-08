@@ -1,0 +1,56 @@
+//! 后端配置。无效取值直接报错,不静默改用默认值。
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// 引擎标识,写在能力声明里,例如 "local"、"azure"。
+    pub engine_id: String,
+    /// 识别服务的 Unix socket(绝对路径)。
+    pub socket: PathBuf,
+    /// 输入电平读者的命令(程序加参数,标准输出是 s16le 单声道原始音频)。`None` 时能力声明里 `speech_level` 为假。
+    pub level_command: Option<Vec<OsString>>,
+    /// 与服务之间一次请求和应答的上限。
+    pub io_timeout: Duration,
+    /// 一段语音在没有任何后续调用时的最长保留时间。超过后,新的按下可以顶替它(Gateway 异常退出时不会永久占住引擎)。
+    pub stale_after: Duration,
+}
+
+impl Config {
+    pub fn new(engine_id: impl Into<String>, socket: impl Into<PathBuf>) -> Self {
+        Self {
+            engine_id: engine_id.into(),
+            socket: socket.into(),
+            level_command: None,
+            io_timeout: Duration::from_secs(5),
+            stale_after: Duration::from_secs(120),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let id = self.engine_id.trim();
+        if id.is_empty()
+            || id.len() > 32
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!(
+                "engine_id 只能是 1 到 32 个字母、数字、-、_,收到: {}",
+                self.engine_id
+            ));
+        }
+        if !self.socket.is_absolute() {
+            return Err("识别服务的 socket 必须是绝对路径".to_string());
+        }
+        if self.io_timeout.is_zero() {
+            return Err("io_timeout 必须大于 0".to_string());
+        }
+        if self.stale_after.is_zero() {
+            return Err("stale_after 必须大于 0".to_string());
+        }
+        Ok(())
+    }
+}

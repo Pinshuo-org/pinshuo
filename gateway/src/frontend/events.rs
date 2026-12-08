@@ -37,7 +37,10 @@ const OUT_QUEUE: usize = 32;
 pub(crate) type EventStream = ReceiverStream<Result<SessionEvent, Status>>;
 
 /// 为会话开一条事件流。调用方已确认会话存在且未释放。
-pub(crate) async fn attach(core: &Arc<Core>, session: &Arc<Session>) -> Result<EventStream, Failure> {
+pub(crate) async fn attach(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+) -> Result<EventStream, Failure> {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     {
         let mut st = session.state.lock().await;
@@ -154,7 +157,13 @@ async fn send_lost_notice(
             return true;
         }
         sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
-        speech::sync_link(core, session, &mut st, core.gateway.link_for(Capability::Speech)).await;
+        speech::sync_link(
+            core,
+            session,
+            &mut st,
+            core.gateway.link_for(Capability::Speech),
+        )
+        .await;
         take_notice(&mut st)
     };
     if !notice {

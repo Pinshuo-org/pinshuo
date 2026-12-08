@@ -700,6 +700,8 @@ fn seen(event: session_event::Event) -> Ev {
         }
         session_event::Event::PinyinCompositionLost(_) => Ev::PinyinLost,
         session_event::Event::SpeechLevel(level) => Ev::Level((level.level * 100.0).round() as u32),
+        // 多引擎事件只在配置了 speech_engines 时出现;单引擎测试里不会有。
+        session_event::Event::SpeechLanes(_) | session_event::Event::SpeechChoice(_) => Ev::Status,
     }
 }
 
@@ -1263,10 +1265,15 @@ async fn level_events_flow_while_listening_and_stop_at_release() {
         .position(|ev| *ev == Ev::Phase(SpeechPhase::Recognizing))
         .expect("应进入识别阶段");
     assert!(
-        segment[recognizing..].iter().all(|ev| !matches!(ev, Ev::Level(_))),
+        segment[recognizing..]
+            .iter()
+            .all(|ev| !matches!(ev, Ev::Level(_))),
         "识别阶段不应再推电平:{segment:?}"
     );
-    assert!(segment.contains(&Ev::Final(FINAL_TEXT.to_string())), "语音本身不受影响:{segment:?}");
+    assert!(
+        segment.contains(&Ev::Final(FINAL_TEXT.to_string())),
+        "语音本身不受影响:{segment:?}"
+    );
     rig.finish().await;
 }
 
