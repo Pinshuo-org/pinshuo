@@ -35,6 +35,12 @@ speech_final_timeout_ms = 10000
 # 多拼音后端:次要后端在一次按键里最多等多少毫秒(默认 150);超时的那一路退出本段组合,下一段组合重新加入。
 # 第一个后端不受这个限制,等到它自己的请求超时。
 # pinyin_lane_wait_ms = 150
+# 多拼音后端的读深(决策 0018):只对声明了 supports_candidate_depth 的后端有效(目前只有测试用的假后端)。
+# 按键停顿 pinyin_settle_delay_ms 毫秒后,向它们要最多 pinyin_depth_pages 页候选,先答的先整合进第 2 页起的候选;
+# 第 1 页不变。一个后端读深超过 pinyin_depth_wait_ms 毫秒没回答,它保持原来较浅的候选。pinyin_depth_pages 小于 2 为关闭。
+# pinyin_depth_pages = 5
+# pinyin_settle_delay_ms = 200
+# pinyin_depth_wait_ms = 800
 # 选择卡的倒计时(毫秒)。不写:3 秒起,按不同字数加长,最多 10 秒(与台阶输入法一致)。写 0 则不倒计时,等用户确认。
 # speech_choice_wait_ms = 5000
 # 多引擎语音:第一个引擎出最终结果后,再等其余引擎的毫秒数(默认 4000);到点还没出结果的那一路记为失败。写 0 则一直等到总超时。
