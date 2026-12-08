@@ -8,6 +8,7 @@
 //! 本文件分两层:`State` 是不依赖 D-Bus 和 Qt 的纯逻辑(最近一次位置、有没有卡片在等、等不到时超时),
 //! `start` 是 D-Bus 一侧(占服务名、导出方法、给 KWin 装载脚本)。契约见 `protocol/ui/ui.proto` 的 `locates_system_popup`。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -49,6 +50,7 @@ impl Located {
 
 type Waiter = Box<dyn FnOnce(Option<Located>) + Send>;
 type Listener = Box<dyn Fn(Located) + Send + Sync>;
+type Rescan = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
@@ -64,6 +66,7 @@ struct Inner {
 pub struct State {
     inner: Mutex<Inner>,
     listener: OnceLock<Listener>,
+    rescan: OnceLock<Rescan>,
 }
 
 impl State {
@@ -74,6 +77,12 @@ impl State {
     /// 位置变了(窗口动了)时调用的回调,只设一次。
     pub fn on_moved(&self, f: impl Fn(Located) + Send + Sync + 'static) {
         let _ = self.listener.set(Box::new(f));
+    }
+
+    /// 让脚本重新报告所有候选窗的回调,只设一次。脚本只在窗口几何变化时报告;卡片用已知位置立刻显示时,
+    /// 候选窗可能已经报告过(当时没有卡片,回了 false),之后几何不再变,它就一直可见。此时要叫脚本再报告一次。
+    pub fn on_rescan(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.rescan.set(Box::new(f));
     }
 
     /// 此刻是否有卡片靠系统候选窗的位置显示。
@@ -92,8 +101,15 @@ impl State {
         let (superseded, ticket) = {
             let mut inner = self.inner.lock().unwrap();
             if let Some(l) = inner.last.clone() {
+                // 卡片从没靠这个位置显示过(wanted 为假):脚本上一次的回答是 false,候选窗还可见。显示卡片之后叫脚本再报告。
+                let needs_rescan = !inner.wanted;
                 drop(inner);
                 f(Some(l));
+                if needs_rescan {
+                    if let Some(rescan) = self.rescan.get() {
+                        rescan();
+                    }
+                }
                 return;
             }
             inner.ticket += 1;
@@ -168,7 +184,7 @@ pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
         .map_err(|e| format!("没有会话总线: {e}"))?
         .name(BUS_NAME)
         .map_err(|e| format!("无法占用 {BUS_NAME}: {e}"))?
-        .serve_at("/caret", Endpoint { state })
+        .serve_at("/caret", Endpoint { state: state.clone() })
         .map_err(|e| format!("无法导出 /caret: {e}"))?
         .build()
         .await
@@ -186,7 +202,36 @@ pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
         return Err("KWin 装载脚本失败".into());
     }
     kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin 无法运行脚本: {e}"))?;
+    install_rescan(&state, &conn, script);
     Ok(conn)
+}
+
+/// 重新装载脚本:它启动时会对每个已有的窗口报告一次,此时 `wanted` 已经是真,候选窗随即被隐藏。
+/// 同一时刻只重装一次(重装期间又来的请求并进去)。
+fn install_rescan(state: &Arc<State>, conn: &zbus::Connection, script: std::path::PathBuf) {
+    let busy = Arc::new(AtomicBool::new(false));
+    let conn = conn.clone();
+    let runtime = tokio::runtime::Handle::current();
+    state.on_rescan(move || {
+        if busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (conn, busy, script) = (conn.clone(), busy.clone(), script.clone());
+        runtime.spawn(async move {
+            let _ = reload(&conn, &script).await;
+            busy.store(false, Ordering::SeqCst);
+        });
+    });
+}
+
+async fn reload(conn: &zbus::Connection, script: &std::path::Path) -> Result<(), zbus::Error> {
+    let kwin = zbus::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting").await?;
+    let _: bool = kwin.call("unloadScript", &(SCRIPT_NAME,)).await.unwrap_or(false);
+    let id: i32 = kwin.call("loadScript", &(script.to_string_lossy().as_ref(), SCRIPT_NAME)).await?;
+    if id >= 0 {
+        kwin.call_noreply("start", &()).await?;
+    }
+    Ok(())
 }
 
 /// 退出前让 KWin 卸载脚本(之后新的系统候选窗不再被隐藏)。
@@ -206,7 +251,7 @@ fn write_script() -> Result<std::path::PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     fn located(x: f64) -> Located {
         Located { x, y: 100.0, w: 200.0, h: 150.0, out: None }
@@ -284,6 +329,39 @@ mod tests {
         assert_eq!(got.lock().unwrap().clone(), Some(None), "超时后以 None 结束,Scene 回 FAILED");
         // 迟到的报告不会再触发已经结束的请求。
         assert!(!state.report(located(1.0)));
+    }
+
+    #[tokio::test]
+    async fn a_card_shown_from_a_known_position_asks_the_script_to_report_again() {
+        let state = State::new();
+        let rescans = Arc::new(AtomicUsize::new(0));
+        let r = rescans.clone();
+        state.on_rescan(move || {
+            r.fetch_add(1, Ordering::SeqCst);
+        });
+        state.report(located(7.0)); // 候选窗报告过位置,当时没有卡片:脚本得到的回答是 false
+        let rt = tokio::runtime::Handle::current();
+        let wanted = state.clone();
+        state.locate(&rt, Duration::from_secs(5), move |l| {
+            assert!(l.is_some());
+            wanted.set_wanted(true);
+        });
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "位置是缓存的,脚本不会自己再报告,必须叫它报告");
+        state.locate(&rt, Duration::from_secs(5), |_| {});
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "卡片已经靠这个位置显示着:脚本的每次报告都会回 true,不用再叫");
+    }
+
+    #[tokio::test]
+    async fn a_card_that_waited_for_the_report_needs_no_rescan() {
+        let state = State::new();
+        let rescans = Arc::new(AtomicUsize::new(0));
+        let r = rescans.clone();
+        state.on_rescan(move || {
+            r.fetch_add(1, Ordering::SeqCst);
+        });
+        state.locate(&tokio::runtime::Handle::current(), Duration::from_secs(5), |_| {});
+        assert!(state.report(located(1.0)), "这次报告本身就回 true");
+        assert_eq!(rescans.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
