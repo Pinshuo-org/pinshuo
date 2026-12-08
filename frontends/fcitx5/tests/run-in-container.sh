@@ -22,9 +22,11 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper toolbar-active toolbar-activate-connects toolbar-two-contexts toolbar-resent toolbar-unsupported toolbar-no-helper settings-open settings-offline settings-dropped choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-record choice-mouse choice-while-held speech-engines-file speech-engines-env speech-engines-parse voice-key-name card-system-setting"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-pinyin-sources card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper toolbar-active toolbar-activate-connects toolbar-two-contexts toolbar-resent toolbar-unsupported toolbar-no-helper settings-open settings-offline settings-dropped choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-record choice-mouse choice-while-held speech-engines-file speech-engines-env speech-engines-parse voice-key-name card-system-setting"
+# status-watch-harness 的场景名,与 common/tests/status-watch-harness.cpp 的 kScenarios 一致。
+STATUS_SCENARIOS="forwards-status gateway-down gateway-restarts old-gateway stops-promptly reaches-the-helper helper-without-tray end-to-end"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
-VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice shift-hotkey file-hotkey env-over-file-hotkey bad-file-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui toolbar toolbar-ime-inactive toolbar-unsupported"
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice shift-hotkey file-hotkey env-over-file-hotkey live-hotkey-change bad-file-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui toolbar toolbar-ime-inactive toolbar-unsupported"
 
 usage() {
     cat <<'USAGE'
@@ -124,6 +126,13 @@ for scenario in $CORE_SCENARIOS; do
     echo \"== voice-core-harness \$scenario\"
     if ! timeout 120 ./common/voice-core-harness \"\$scenario\"; then
         echo \"core: scenario \$scenario FAILED\" >&2
+        failed=\$((failed + 1))
+    fi
+done
+for scenario in $STATUS_SCENARIOS; do
+    echo \"== status-watch-harness \$scenario\"
+    if ! timeout 120 ./common/status-watch-harness \"\$scenario\"; then
+        echo \"core: status scenario \$scenario FAILED\" >&2
         failed=\$((failed + 1))
     fi
 done
