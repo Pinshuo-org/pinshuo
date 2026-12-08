@@ -220,11 +220,11 @@ void voiceHoldRelease(App &a) {
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
 
-    check(a.press(IBUS_KEY_Shift_R), "Shift_R press is consumed and starts voice");
+    check(a.press(IBUS_KEY_Alt_R), "Alt_R press is consumed and starts voice");
     check(a.gw->count("SpeechPress") == 1, "SpeechPress is called once");
     check(seen.preedit.empty(), "nothing is drawn at the instant of the press (a tap must not flash)");
     check(pumpUntil([] { return seen.preedit == "正在聆听..."; }), "the listening indicator appears once the key is held past the delay");
-    check(a.release(IBUS_KEY_Shift_R), "Shift_R release is consumed and sends SpeechRelease");
+    check(a.release(IBUS_KEY_Alt_R), "Alt_R release is consumed and sends SpeechRelease");
     check(a.gw->count("SpeechRelease") == 1, "SpeechRelease is called once");
 
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
@@ -243,8 +243,8 @@ void voicePassThrough(App &a) {
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
     // 对照:引擎确实在线。没有这条,引擎没起来时"所有键都放行"也会通过。
-    check(a.press(IBUS_KEY_Shift_R), "control: the engine is running and consumes the voice key");
-    check(a.release(IBUS_KEY_Shift_R), "control: and its release");
+    check(a.press(IBUS_KEY_Alt_R), "control: the engine is running and consumes the voice key");
+    check(a.release(IBUS_KEY_Alt_R), "control: and its release");
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
     check(a.gw->count("SpeechPress") == 1, "control: SpeechPress was sent");
     pump(300);
@@ -253,7 +253,7 @@ void voicePassThrough(App &a) {
     check(!a.press(IBUS_KEY_space), "space is not consumed");
     check(!a.press(IBUS_KEY_Return), "Return is not consumed");
     check(!a.release(IBUS_KEY_a), "a key release is not consumed");
-    check(!a.press(IBUS_KEY_Shift_R, IBUS_CONTROL_MASK), "the voice key with Ctrl held is not consumed");
+    check(!a.press(IBUS_KEY_Alt_R, IBUS_CONTROL_MASK), "the voice key with Ctrl held is not consumed");
     check(a.gw->count("PinyinKey") == 0 && a.gw->count("PinyinSelect") == 0, "no pinyin request reaches the Gateway");
     check(seen.commits.empty() && seen.preedit.empty(), "nothing is committed or drawn");
 }
@@ -264,8 +264,8 @@ void voiceTap(App &a) {
     pushSpeechOk(*a.gw);
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
-    check(a.press(IBUS_KEY_Shift_R), "press is consumed");
-    check(a.release(IBUS_KEY_Shift_R), "a quick release is consumed");
+    check(a.press(IBUS_KEY_Alt_R), "press is consumed");
+    check(a.release(IBUS_KEY_Alt_R), "a quick release is consumed");
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
     pb::SessionEvent none;
     none.mutable_no_speech();
@@ -287,7 +287,7 @@ void voiceCancel(App &a) {
     a.gw->speechCancel.push(std::move(cancel));
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
-    check(a.press(IBUS_KEY_Shift_R), "press starts voice");
+    check(a.press(IBUS_KEY_Alt_R), "press starts voice");
     check(pumpUntil([] { return seen.preedit == "正在聆听..."; }), "the listening indicator appears");
     check(a.press(IBUS_KEY_Escape), "Esc is consumed while voice is active");
     check(a.gw->count("SpeechCancel") == 1, "SpeechCancel is called once");
@@ -322,7 +322,7 @@ void pinyinBlocksVoice(App &a) {
     check(!a.press(IBUS_KEY_n, IBUS_CONTROL_MASK), "Ctrl+n goes to the application");
     check(a.gw->count("PinyinKey") == 0, "Ctrl+n sends nothing");
     check(a.press(IBUS_KEY_n), "letter n starts a composition");
-    check(!a.press(IBUS_KEY_Shift_R), "the voice key during a composition goes to the application");
+    check(!a.press(IBUS_KEY_Alt_R), "the voice key during a composition goes to the application");
     check(a.gw->count("SpeechPress") == 0, "SpeechPress is not called while composing");
     check(seen.preedit == "n", "the pinyin preedit stays intact");
 }
@@ -354,8 +354,8 @@ void sharedSession(App &a) {
     pushComposing(*a.gw, "n", {"那", "哪", "呢", "拿", "内"});
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo");
-    check(a.press(IBUS_KEY_Shift_R), "voice starts");
-    check(a.release(IBUS_KEY_Shift_R), "voice key released");
+    check(a.press(IBUS_KEY_Alt_R), "voice starts");
+    check(a.release(IBUS_KEY_Alt_R), "voice key released");
     a.gw->pushEvent(evFinal("语音文本"));
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
     check(pumpUntil([] { return !seen.commits.empty() && seen.preedit.empty(); }), "the voice result is committed");
@@ -376,8 +376,8 @@ void voiceUiPanel(App &a) {
     setEngine(a, "pinshuo-voice");
 
     // 点按一次让引擎进程去连辅助进程(每次按下都会预热连接);点按不画任何东西。
-    check(a.press(IBUS_KEY_Shift_R), "a warm-up tap: press is consumed");
-    check(a.release(IBUS_KEY_Shift_R), "a warm-up tap: release is consumed");
+    check(a.press(IBUS_KEY_Alt_R), "a warm-up tap: press is consumed");
+    check(a.release(IBUS_KEY_Alt_R), "a warm-up tap: release is consumed");
     check(pumpUntil([] { return g_helper->helloCount() >= 1; }, 6000), "the engine process connected to the helper");
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
     pb::SessionEvent none;
@@ -387,10 +387,10 @@ void voiceUiPanel(App &a) {
     pump(500);
     check(seen.shownPreedits.empty(), "the warm-up tap drew nothing");
 
-    check(a.press(IBUS_KEY_Shift_R), "Shift_R press starts voice");
+    check(a.press(IBUS_KEY_Alt_R), "Alt_R press starts voice");
     check(pumpUntil([] { return g_helper->sceneCount() >= 1 && seen.preedit.empty() && !seen.shownPreedits.empty(); }),
           "the helper got the listening scene and the preedit was withdrawn after SHOWN");
-    check(a.release(IBUS_KEY_Shift_R), "Shift_R release is consumed");
+    check(a.release(IBUS_KEY_Alt_R), "Alt_R release is consumed");
     a.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
     a.gw->pushEvent(evDraft("你好草稿"));
     check(pumpUntil([] { return g_helper->anyContentIn("你好草稿"); }), "the draft reaches the helper");
@@ -419,7 +419,7 @@ void voiceChoiceKeys(App &a) {
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo");
 
-    check(a.press(IBUS_KEY_Shift_R), "Shift_R press starts voice in the pinshuo engine");
+    check(a.press(IBUS_KEY_Alt_R), "Alt_R press starts voice in the pinshuo engine");
     a.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
     a.gw->pushEvent(evChoice(7, twoItems(), 0));
     check(pumpUntil([] { return seen.preedit == "[1 豆包:你好]  2 讯飞:你号"; }), "the choice is drawn in the preedit");
@@ -454,7 +454,7 @@ void voiceChoiceEsc(App &a) {
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
 
-    check(a.press(IBUS_KEY_Shift_R), "press starts voice");
+    check(a.press(IBUS_KEY_Alt_R), "press starts voice");
     a.gw->pushEvent(evChoice(3, twoItems(), 0));
     check(pumpUntil([] { return seen.preedit == "[1 豆包:你好]  2 讯飞:你号"; }), "the choice is drawn in the preedit");
     check(a.press(IBUS_KEY_Escape), "Esc is consumed while choosing");
@@ -473,7 +473,7 @@ void voiceChoiceUi(App &a) {
     pushCloseSession(*a.gw);
     setEngine(a, "pinshuo-voice");
 
-    check(a.press(IBUS_KEY_Shift_R), "press starts voice");
+    check(a.press(IBUS_KEY_Alt_R), "press starts voice");
     a.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
     a.gw->pushEvent(evChoice(9, twoItems(), 0));
     check(pumpUntil([] {

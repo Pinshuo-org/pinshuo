@@ -29,9 +29,6 @@
 
 namespace pinshuo {
 
-// 语音热键环境变量;未设置或无效时默认使用右 Shift(Shift_R)。
-inline constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
-
 class VoiceAddon;
 class AddonVoiceHost;
 
@@ -65,7 +62,7 @@ private:
     fcitx::Instance *instance_;
     std::shared_ptr<PinyinClient> client_;
     fcitx::EventDispatcher dispatcher_;
-    fcitx::KeySym voiceKeySym_ = FcitxKey_Shift_R;
+    fcitx::KeySym voiceKeySym_ = FcitxKey_Alt_R;
     fcitx::FactoryFor<VoiceContext> factory_;
     // 状态区的"语音设置…":打开设置面板的语音页。语音插件不是输入法,所以放在输入法组之后,输入上下文获得焦点时加上。
     fcitx::SimpleAction settingsAction_;

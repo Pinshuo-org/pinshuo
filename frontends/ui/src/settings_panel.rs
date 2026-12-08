@@ -10,8 +10,9 @@
 //! | 页面 | 设置项 | 存在哪里 |
 //! | --- | --- | --- |
 //! | `voice` 语音输入 | 面板大小、识别引擎(六个开关,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
+//! | `pinyin` 拼音输入 | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
-//! | `shortcuts` 快捷键 | 只读:右 Shift 按住说话、Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键 | 不存 |
+//! | `shortcuts` 快捷键 | 只读:右 Alt 按住说话、Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键 | 不存 |
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
 //!
 //! 识别引擎开关(`speech-engines` 文件或 `PINSHUO_SPEECH_ENGINES`)是拼说的写法:没有偏好时 Gateway 用它配置的全部引擎,
@@ -192,7 +193,23 @@ const ENGINE_GROUP_NOTE: &str = "没设置时用 Gateway 配置里列出的全�
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
+/// 候选窗样式:第一项是默认值。值与 `frontends/common/src/candidate-ui.h` 认的一致。
+const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
 const VOLUME_LABELS: [(&str, &str); 3] = [("low", "低"), ("medium", "中"), ("high", "高")];
+
+/// "按住说话"键能选的键:(X11 键名,显示的名字)。键名就是写进 `voice-key` 文件、前端(fcitx5 的 `keySymFromString`、
+/// IBus 的 `ibus_keyval_from_name`)认的名字;第一项是默认值。都是平时不单独用的键,不会和打字冲突;
+/// 文件里手写别的有效键名也行,面板里显示原样的名字、不选中任何一项。
+const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
+    ("Alt_R", "右 Alt"),
+    ("Control_R", "右 Ctrl"),
+    ("Shift_R", "右 Shift"),
+    ("Super_R", "右 Super"),
+    ("Menu", "菜单键"),
+    ("Scroll_Lock", "ScrollLock"),
+    ("Pause", "Pause"),
+    ("F13", "F13"),
+];
 
 /// 快捷键页:(组名, [(键 id, 键帽文字, 名称, 说明)])。键帽文字里 `+` 连接组合键,` / ` 分隔可以互换的几个键。
 /// 内容取自 `frontends/common`、`fcitx5`、`ibus` 的实际按键处理(`voice-controller.cpp`、`pinyin-controller.cpp`)。
@@ -201,7 +218,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Shift", "按住说话", "按住开始录音,松开后识别并上屏;很快点一下不算说话。默认是右 Shift,可用环境变量 PINSHUO_VOICE_KEY 换成别的键,写得不对就回到右 Shift。拼音组合中这个键不起作用。"),
+            ("voice_key", "右 Alt", "按住说话", "按住开始录音,松开后识别并上屏;很快点一下不算说话。默认是右 Alt,可以在下面换成别的键;换了以后切换一下输入法或重启输入法才生效。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择,键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
             ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下,放弃这一次,什么也不输入。"),
         ],
     ),
@@ -310,6 +327,16 @@ pub fn pages() -> Vec<Page> {
     );
     sound_volume.choices = choices(&VOLUME_LABELS);
 
+    let mut candidate_ui = entry(
+        "candidate_ui",
+        "候选窗样式",
+        Control::Choice,
+        "",
+        "默认用拼说自己的候选卡片,它出现时系统自带的候选窗不再显示;选“系统自带”则只用输入法框架自带的预编辑和候选窗。下一次按键生效。",
+        "拼音 候选 候选窗 候选卡片 样式 自定义 系统 自带 原生 默认 candidate window card custom system native default",
+    );
+    candidate_ui.choices = choices(&CANDIDATE_UI_CHOICES);
+
     let toolbar_switch = entry(
         "toolbar",
         "显示悬浮工具栏",
@@ -325,7 +352,12 @@ pub fn pages() -> Vec<Page> {
             .iter()
             .map(|(key, keys, label, desc)| {
                 let env = if *key == "voice_key" { "PINSHUO_VOICE_KEY" } else { "" };
-                entry(&format!("sc_{key}"), label, Control::Shortcut, env, desc, &format!("快捷键 按键 {keys} shortcut key"))
+                let mut e = entry(&format!("sc_{key}"), label, Control::Shortcut, env, desc, &format!("快捷键 按键 {keys} shortcut key"));
+                if *key == "voice_key" {
+                    e.choices = choices(&VOICE_KEY_CHOICES);
+                    e.keywords.push_str(" 更换 修改 热键 语音 说话 hotkey voice change rebind");
+                }
+                e
             })
             .collect();
         shortcut_groups.push(group(title, entries));
@@ -349,7 +381,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             id: "voice",
             title: "语音输入",
-            summary: "按住右 Shift 说话时,屏幕上的语音面板怎么显示、提示音怎么响。".into(),
+            summary: "按住说话键(默认右 Alt)说话时,屏幕上的语音面板怎么显示、提示音怎么响。".into(),
             groups: vec![
                 group("外观", vec![voice_size]),
                 engines_group,
@@ -357,8 +389,14 @@ pub fn pages() -> Vec<Page> {
                 group("提示音", vec![sound_start, sound_done, sound_style, sound_volume]),
             ],
         },
+        Page {
+            id: "pinyin",
+            title: "拼音输入",
+            summary: "打拼音时候选窗怎么显示。".into(),
+            groups: vec![group("候选窗", vec![candidate_ui])],
+        },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。这里只供查看,不能修改。".into(), groups: shortcut_groups },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换,其余的只供查看。".into(), groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",
@@ -517,21 +555,6 @@ fn display_path(path: &Path) -> String {
     }
 }
 
-/// 常见键名的中文叫法;不认识的原样显示。
-fn key_label(raw: &str) -> String {
-    match raw.trim() {
-        "Shift_R" => "右 Shift".into(),
-        "Shift_L" => "左 Shift".into(),
-        "Alt_R" => "右 Alt".into(),
-        "Alt_L" => "左 Alt".into(),
-        "Control_R" => "右 Ctrl".into(),
-        "Control_L" => "左 Ctrl".into(),
-        "Super_R" => "右 Super".into(),
-        "Super_L" => "左 Super".into(),
-        other => other.to_owned(),
-    }
-}
-
 pub struct Model {
     base: Option<PathBuf>,
     env: Env,
@@ -605,6 +628,7 @@ impl Model {
             }
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
+            "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
             "toolbar" => ((if toolbar::load_enabled(base) { "on" } else { "off" }).to_owned(), false),
             key if key.starts_with("engine_") => {
                 let (list, from_env) = self.engine_preference();
@@ -612,10 +636,7 @@ impl Model {
                 let on = list.map_or(true, |list| list.iter().any(|x| x == id));
                 ((if on { "on" } else { "off" }).to_owned(), from_env)
             }
-            "sc_voice_key" => match self.env_var("PINSHUO_VOICE_KEY").filter(|v| !v.trim().is_empty()) {
-                Some(raw) => (key_label(raw), true),
-                None => ("右 Shift".to_owned(), false),
-            },
+            "sc_voice_key" => settings::voice_key(self.env_var(settings::VOICE_KEY_ENV), base),
             "config_dir" => (base.map(display_path).unwrap_or_else(|| "(没有配置文件夹)".into()), false),
             "overrides" => (self.overrides_text(), false),
             key if key.starts_with("sc_") => {
@@ -785,6 +806,8 @@ impl Model {
         let valid = match entry.control {
             Control::Choice => entry.choices.iter().any(|(v, _)| v == value),
             Control::Switch => value == "on" || value == "off",
+            // 快捷键行只有带选项的(按住说话)才能改。
+            Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
             _ => false,
         };
         if !valid {
@@ -794,6 +817,7 @@ impl Model {
             return self.set_engine(id, value == "on");
         }
         let mut effects = Vec::new();
+        let mut voice_key_notice = false;
         let saved = match key {
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
@@ -807,6 +831,15 @@ impl Model {
                 effects.push(Effect::Preview);
                 self.write_file("voice-sound-volume", &format!("{value}\n"))
             }
+            "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
+            "sc_voice_key" => {
+                let result = self.write_file(settings::VOICE_KEY_FILE, &format!("{value}\n"));
+                if result.is_ok() {
+                    // 前端在加载时读一次这个键,所以要说清什么时候生效。
+                    voice_key_notice = true;
+                }
+                result
+            }
             "toolbar" => {
                 effects.push(Effect::Toolbar(value == "on"));
                 toolbar::save_enabled(self.base.as_deref(), value == "on").map_err(|e| e.to_string())
@@ -816,7 +849,7 @@ impl Model {
         match saved {
             Err(e) => self.fail(key, e),
             Ok(()) => {
-                self.notice = "已保存".into();
+                self.notice = if voice_key_notice { "已保存,切换一下输入法或重启输入法后生效".into() } else { "已保存".into() };
                 self.failed = false;
                 if !self.overrides.contains_key(key) {
                     // 环境变量覆盖着的项,生效的值还是环境变量的。
@@ -1080,9 +1113,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_the_four_pages_unique_keys_and_valid_controls() {
+    fn registry_has_the_five_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
         let entries = all_entries();
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
@@ -1132,7 +1165,7 @@ mod tests {
     fn json_shape_for_qml() {
         let v = pages_json();
         let pages = v.as_array().unwrap();
-        assert_eq!(pages.len(), 4);
+        assert_eq!(pages.len(), 5);
         let voice = &pages[0];
         assert_eq!(voice["id"], "voice");
         let groups = voice["groups"].as_array().unwrap();
@@ -1152,12 +1185,12 @@ mod tests {
     fn defaults_when_nothing_is_set() {
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
-        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on")] {
+        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("candidate_ui", "custom")] {
             assert_eq!(m.value(key), Some(want), "{key}");
             assert!(!m.is_overridden(key), "{key}");
         }
         assert_eq!(m.value("overrides"), Some("没有"));
-        assert_eq!(m.value("sc_voice_key"), Some("右 Shift"));
+        assert_eq!(m.value("sc_voice_key"), Some("Alt_R"));
         assert!(!m.failed());
         assert_eq!(m.notice(), "");
     }
@@ -1197,17 +1230,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("voice-size"), "small\n").unwrap();
         std::fs::write(dir.path().join("voice-position"), "middle\n").unwrap();
-        let m = model_in(dir.path(), &[("PINSHUO_VOICE_SIZE", "large"), ("PINSHUO_VOICE_POSITION", "lower-middle"), ("PINSHUO_VOICE_SCREENS", "DP-1"), ("PINSHUO_VOICE_SOUND", "done"), ("PINSHUO_VOICE_KEY", "Alt_R")]);
+        let m = model_in(dir.path(), &[("PINSHUO_VOICE_SIZE", "large"), ("PINSHUO_VOICE_POSITION", "lower-middle"), ("PINSHUO_VOICE_SCREENS", "DP-1"), ("PINSHUO_VOICE_SOUND", "done"), ("PINSHUO_VOICE_KEY", "Shift_R")]);
         assert_eq!((m.value("size"), m.value("position"), m.value("screens")), (Some("large"), Some("lower-middle"), Some("DP-1")));
         assert_eq!((m.value("sound_start"), m.value("sound_done")), (Some("off"), Some("on")), "PINSHUO_VOICE_SOUND=done 只留完成音");
-        assert_eq!(m.value("sc_voice_key"), Some("右 Alt"));
+        assert_eq!(m.value("sc_voice_key"), Some("Shift_R"));
         for key in ["size", "position", "screens", "sound_start", "sound_done", "sc_voice_key"] {
             assert!(m.is_overridden(key), "{key}");
         }
         assert!(!m.is_overridden("sound_style"));
         let listed: Vec<&str> = m.value("overrides").unwrap().lines().collect();
         assert_eq!(listed.len(), 5, "PINSHUO_VOICE_SOUND 只列一次:{listed:?}");
-        for line in ["PINSHUO_VOICE_SIZE=large", "PINSHUO_VOICE_POSITION=lower-middle", "PINSHUO_VOICE_SCREENS=DP-1", "PINSHUO_VOICE_SOUND=done", "PINSHUO_VOICE_KEY=Alt_R"] {
+        for line in ["PINSHUO_VOICE_SIZE=large", "PINSHUO_VOICE_POSITION=lower-middle", "PINSHUO_VOICE_SCREENS=DP-1", "PINSHUO_VOICE_SOUND=done", "PINSHUO_VOICE_KEY=Shift_R"] {
             assert!(listed.contains(&line), "{line} 不在 {listed:?}");
         }
     }
@@ -1258,6 +1291,59 @@ mod tests {
     }
 
     #[test]
+    fn candidate_ui_defaults_to_custom_and_writes_the_file_the_frontend_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("candidate_ui"), Some("custom"), "没有文件:拼说自己的候选卡片");
+        assert_eq!(m.set_value("candidate_ui", "system"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("system\n"));
+        assert_eq!(m.value("candidate_ui"), Some("system"));
+        assert_eq!(m.set_value("candidate_ui", "custom"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("custom\n"));
+        assert!(m.set_value("candidate_ui", "native").is_empty(), "不认识的值什么也不写");
+        assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("custom\n"));
+        // 文件里是认不出的内容:按默认。
+        std::fs::write(dir.path().join("candidate-ui"), "garbage\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_ui"), Some("custom"));
+        std::fs::write(dir.path().join("candidate-ui"), "system\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_ui"), Some("system"));
+    }
+
+    #[test]
+    fn voice_key_is_chosen_from_the_list_and_written_where_the_frontends_read_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("sc_voice_key"), Some("Alt_R"));
+        assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "前端读的文件");
+        assert_eq!(m.value("sc_voice_key"), Some("Pause"));
+        assert_eq!(m.notice(), "已保存,切换一下输入法或重启输入法后生效", "前端加载时才读键,要说清楚");
+        assert!(!m.failed());
+        assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("Pause"), "重新打开面板还是它");
+        // 每个可选的键都能存,而且都是前端认得的写法(无空白)。
+        for (name, label) in VOICE_KEY_CHOICES {
+            assert!(!name.contains(char::is_whitespace) && !label.is_empty());
+            assert_eq!(m.set_value("sc_voice_key", name), vec![Effect::Applied], "{name}");
+            assert_eq!(file(dir.path(), "voice-key"), Some(format!("{name}\n")));
+        }
+        // 文件里手写的别的键:原样显示,选了一项就换掉。
+        std::fs::write(dir.path().join("voice-key"), "F14\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("F14"));
+        // 其余快捷键只读。
+        assert!(m.set_value("sc_voice_cancel", "Esc").is_empty());
+    }
+
+    #[test]
+    fn voice_key_environment_variable_wins_over_the_chosen_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[("PINSHUO_VOICE_KEY", "Shift_R")]);
+        assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "文件照写");
+        assert_eq!(m.value("sc_voice_key"), Some("Shift_R"), "生效的还是环境变量");
+        assert!(m.is_overridden("sc_voice_key"));
+    }
+
+    #[test]
     fn toolbar_switch_writes_the_file_the_toolbar_reads_and_asks_to_tell_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
@@ -1283,7 +1369,9 @@ mod tests {
             ("nope", "on"),
             ("config_dir", "/tmp"),   // 只读
             ("overrides", "x"),       // 只读
-            ("sc_voice_key", "Esc"),  // 只读
+            ("sc_voice_key", "Esc"),  // 不在可选的键里
+            ("sc_voice_key", "../x"),
+            ("sc_voice_cancel", "Esc"),   // 别的快捷键只读
             ("screens", "DP-1"),      // 屏幕走自己的接口
         ] {
             assert_eq!(m.set_value(key, value), Vec::<Effect>::new(), "{key}={value}");
@@ -1436,6 +1524,9 @@ mod tests {
         assert_eq!(m.value("sc_choice_digit"), Some("1–9"));
         assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "拼音选词是 1 到 5(页大小 5)");
         assert_eq!(m.value("sc_settings_search"), Some("Ctrl+F / /"));
+        // 只有"按住说话"能换键:别的行没有选项。
+        let with_choices: Vec<&str> = page.groups.iter().flat_map(|g| &g.entries).filter(|e| !e.choices.is_empty()).map(|e| e.key.as_str()).collect();
+        assert_eq!(with_choices, ["sc_voice_key"]);
     }
 
     #[test]
@@ -1449,13 +1540,6 @@ mod tests {
         let other = Model::new(Some(PathBuf::from("/etc/pinshuo")), Env::new(), true);
         assert_eq!(other.value("config_dir"), Some("/etc/pinshuo"));
         assert_eq!(Model::new(None, Env::new(), true).value("config_dir"), Some("(没有配置文件夹)"));
-    }
-
-    #[test]
-    fn key_labels() {
-        assert_eq!(key_label("Shift_R"), "右 Shift");
-        assert_eq!(key_label(" Alt_L "), "左 Alt");
-        assert_eq!(key_label("F13"), "F13");
     }
 
     #[test]

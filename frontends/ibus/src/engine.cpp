@@ -25,6 +25,7 @@
 #include "pinyin-controller.h"
 #include "ui-client.h"
 #include "voice-controller.h"
+#include "voice-key.h"
 
 namespace {
 
@@ -33,7 +34,6 @@ using pinshuo::PinyinController;
 using pinshuo::UiClient;
 using pinshuo::VoiceController;
 
-constexpr const char *kVoiceKeyEnv = "PINSHUO_VOICE_KEY";
 // 与 fcitx5 插件同值:截止时间覆盖 Gateway 的后端超时。
 constexpr std::chrono::milliseconds kCallTimeout{700};
 constexpr std::chrono::milliseconds kSpeechCallTimeout{1500};
@@ -42,16 +42,18 @@ constexpr std::chrono::milliseconds kCapabilityTimeout{2000};
 struct Globals {
     std::shared_ptr<pinshuo::PinyinClient> client;
     bool withPinyin = true; // 引擎 pinshuo 为真,pinshuo-voice 为假
-    guint voiceKey = IBUS_KEY_Shift_R;
+    guint voiceKey = IBUS_KEY_Alt_R;
 } g;
 
+// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。启动时读一次。
 guint resolveVoiceKey() {
-    const char *raw = std::getenv(kVoiceKeyEnv);
-    if (!raw || raw[0] == '\0') return IBUS_KEY_Shift_R;
-    const guint key = ibus_keyval_from_name(raw);
+    bool fromEnv = false;
+    const std::string name = pinshuo::readVoiceKeyName(&fromEnv);
+    if (name.empty()) return IBUS_KEY_Alt_R;
+    const guint key = ibus_keyval_from_name(name.c_str());
     if (key == IBUS_KEY_VoidSymbol) {
-        g_warning("pinshuo: invalid %s; using Shift_R", kVoiceKeyEnv);
-        return IBUS_KEY_Shift_R;
+        g_warning("pinshuo: invalid voice key '%s' from %s; using Alt_R", name.c_str(), fromEnv ? pinshuo::kVoiceKeyEnv : pinshuo::kVoiceKeyFile);
+        return IBUS_KEY_Alt_R;
     }
     return key;
 }
@@ -287,7 +289,7 @@ static EngineState &stateOf(IBusEngine *engine) {
 }
 
 // 按键的去向:
-//   - 语音热键(默认右 Shift):按下 SpeechPress,松开 SpeechRelease,结果经 SessionEvents 上屏。
+//   - 语音热键(默认右 Alt):按下 SpeechPress,松开 SpeechRelease,结果经 SessionEvents 上屏。
 //   - 语音进行中按 Esc:取消。
 //   - 其余:pinshuo 引擎交给拼音(PinyinController 分流);pinshuo-voice 引擎一律放行(返回 FALSE)。
 static gboolean engine_process_key_event(IBusEngine *engine, guint keyval, guint keycode, guint state) {

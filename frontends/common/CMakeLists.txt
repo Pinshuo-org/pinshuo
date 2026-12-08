@@ -50,6 +50,9 @@ add_library(pinshuo_core SHARED
     src/voice-view.cpp
     src/card-view.cpp
     src/speech-engines.cpp
+    src/config-files.cpp
+    src/voice-key.cpp
+    src/candidate-ui.cpp
     ${PROTO_GENERATED})
 target_include_directories(pinshuo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PINSHUO_GEN_DIR}")
 target_link_libraries(pinshuo_core PUBLIC gRPC::grpc++ protobuf::libprotobuf)

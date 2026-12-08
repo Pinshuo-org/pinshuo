@@ -17,6 +17,7 @@
 #include <fcitx/userinterfacemanager.h>
 
 #include "ui-client.h"
+#include "voice-key.h"
 
 // 选择卡的键映射在 common 里用 X11 keysym 字面值写的(choiceKeyFromKeysym),这里核对 fcitx5 的值与之相同。
 static_assert(FcitxKey_Tab == 0xff09 && FcitxKey_ISO_Left_Tab == 0xfe20 && FcitxKey_Return == 0xff0d && FcitxKey_KP_Enter == 0xff8d,
@@ -36,13 +37,15 @@ namespace {
 constexpr std::chrono::milliseconds kCallTimeout{700};
 constexpr std::chrono::milliseconds kSpeechCallTimeout{1500};
 
+// 热键:环境变量 PINSHUO_VOICE_KEY,否则配置文件 voice-key(见 voice-key.h);没有或无效时用右 Alt(Alt_R)。加载时读一次。
 fcitx::KeySym resolveVoiceKey() {
-    const char *raw = std::getenv(kVoiceKeyEnv);
-    if (!raw || raw[0] == '\0') return FcitxKey_Shift_R;
-    const fcitx::KeySym sym = fcitx::Key::keySymFromString(raw);
+    bool fromEnv = false;
+    const std::string name = readVoiceKeyName(&fromEnv);
+    if (name.empty()) return FcitxKey_Alt_R;
+    const fcitx::KeySym sym = fcitx::Key::keySymFromString(name);
     if (sym == FcitxKey_None) {
-        FCITX_WARN() << "pinshuo-voice: invalid " << kVoiceKeyEnv << "; using Shift_R";
-        return FcitxKey_Shift_R;
+        FCITX_WARN() << "pinshuo-voice: invalid voice key '" << name << "' from " << (fromEnv ? kVoiceKeyEnv : kVoiceKeyFile) << "; using Alt_R";
+        return FcitxKey_Alt_R;
     }
     return sym;
 }
@@ -168,7 +171,7 @@ VoiceAddon::~VoiceAddon() {
 }
 
 // 按键的去向:
-//   - 语音热键(默认右 Shift):按下调 SpeechPress,松开调 SpeechRelease,结果经 SessionEvents 上屏。
+//   - 语音热键(默认右 Alt):按下调 SpeechPress,松开调 SpeechRelease,结果经 SessionEvents 上屏。
 //   - 语音进行中按 Esc:取消语音。
 //   - 多引擎选择卡打开时:数字、方向、Tab、Enter、Esc 归语音(见 VoiceController::handleChoiceKey),其余非修饰键吞掉。
 //   - 其余键不管。

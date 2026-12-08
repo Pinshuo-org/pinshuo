@@ -37,7 +37,9 @@
 #include "gateway-session.h"
 #include "pinyin-client.h"
 #include "pinyin-controller.h"
+#include "candidate-ui.h"
 #include "speech-engines.h"
+#include "voice-key.h"
 #include "ui-client.h"
 #include "voice-controller.h"
 #include "watchdog.h"
@@ -312,8 +314,22 @@ struct ItemSpec {
     std::vector<std::string> engines;
     std::string text;
 };
-pb::SessionEvent evLanes(const std::vector<LaneSpec> &lanes) {
+struct RecordSpec {
+    std::string engine;
+    uint32_t picks;
+    uint32_t won;
+};
+void addRecord(google::protobuf::RepeatedPtrField<pb::EngineRecord> *out, const std::vector<RecordSpec> &record) {
+    for (const RecordSpec &r : record) {
+        pb::EngineRecord *item = out->Add();
+        item->set_engine_id(r.engine);
+        item->set_picks(r.picks);
+        item->set_won(r.won);
+    }
+}
+pb::SessionEvent evLanes(const std::vector<LaneSpec> &lanes, const std::vector<RecordSpec> &record = {}) {
     pb::SessionEvent ev;
+    addRecord(ev.mutable_speech_lanes()->mutable_record(), record);
     for (const LaneSpec &lane : lanes) {
         pb::SpeechLane *out = ev.mutable_speech_lanes()->add_lanes();
         out->set_engine_id(lane.engine);
@@ -323,9 +339,10 @@ pb::SessionEvent evLanes(const std::vector<LaneSpec> &lanes) {
     return ev;
 }
 pb::SessionEvent evChoice(uint64_t id, const std::vector<ItemSpec> &items, uint32_t highlight, uint32_t countdownMs,
-                          uint32_t differences = 0) {
+                          uint32_t differences = 0, const std::vector<RecordSpec> &record = {}) {
     pb::SessionEvent ev;
     pb::SpeechChoice *choice = ev.mutable_speech_choice();
+    addRecord(choice->mutable_record(), record);
     choice->set_choice_id(id);
     for (const ItemSpec &item : items) {
         pb::SpeechChoiceItem *out = choice->add_items();
@@ -1820,6 +1837,44 @@ void choiceUiScene() {
     check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
 }
 
+// 选中率条的数据:SpeechLanes.record 进通道 Scene 的 voice.record;选择卡没带 record 时沿用通道带来的,带了就用新的;
+// 没有历史时(空)Scene 里也是空的。
+void choiceRecord() {
+    UiRig ui;
+    Rig r(ui.client.get());
+    beginSegment(r);
+    auto recordOf = [&](const char *engine) {
+        const auto all = ui.helper->scenes();
+        std::pair<uint32_t, uint32_t> out{999, 999};
+        if (all.empty()) return out;
+        for (const auto &rec : all.back().record) {
+            if (rec.engineId == engine) out = {rec.picks, rec.won};
+        }
+        return out;
+    };
+    // 没有历史:通道 Scene 不带 record。
+    r.gw->pushEvent(evLanes({LaneSpec{"doubao", pb::LANE_STATE_LISTENING, "你"}, LaneSpec{"xunfei", pb::LANE_STATE_LISTENING, "你"}}));
+    check(r.host->pumpUntil([&] { return !ui.helper->scenes().empty() && ui.helper->scenes().back().lanes.size() == 2; }),
+          "the lanes scene is shown");
+    check(ui.helper->scenes().back().record.empty(), "no history: the lanes scene carries no record");
+    // 有历史:每个引擎一项,顺序与通道快照带来的一致。
+    r.gw->pushEvent(evLanes({LaneSpec{"doubao", pb::LANE_STATE_RECOGNIZING, "你好"}, LaneSpec{"xunfei", pb::LANE_STATE_RECOGNIZING, "你号"}},
+                            {RecordSpec{"doubao", 5, 3}, RecordSpec{"xunfei", 5, 2}}));
+    check(r.host->pumpUntil([&] { return ui.helper->scenes().back().record.size() == 2; }), "the lanes record reaches Scene.voice.record");
+    check(recordOf("doubao") == std::make_pair(5u, 3u) && recordOf("xunfei") == std::make_pair(5u, 2u), "picks and won are carried per engine");
+    check(ui.helper->scenes().back().record[0].engineId == "doubao", "the record keeps the engines' order");
+    // 选择卡没带 record:沿用通道的(选择卡出现时界面还要画这一条)。
+    r.gw->pushEvent(evChoice(7, twoItems(), 0, 3000, 1));
+    check(r.host->pumpUntil([&] { return ui.helper->scenes().back().hasChoice; }), "the choice scene is shown");
+    check(recordOf("doubao") == std::make_pair(5u, 3u), "a choice without a record keeps the last known one");
+    // 选择卡带了新的 record:用新的(Gateway 回推时的更新)。
+    r.gw->pushEvent(evChoice(7, twoItems(), 1, 0, 1, {RecordSpec{"doubao", 6, 3}, RecordSpec{"xunfei", 6, 3}}));
+    check(r.host->pumpUntil([&] { return ui.helper->scenes().back().hasChoice && ui.helper->scenes().back().choice.highlight == 1; }),
+          "the echo scene is shown");
+    check(recordOf("xunfei") == std::make_pair(6u, 3u), "a record on the choice replaces the older one");
+    check(!anyWarningContains(*r.host, "你好"), "no recognized text in warnings");
+}
+
 // 鼠标:辅助进程报告点了选择卡的第 2 项 -> CONFIRM。过期的 scene_seq 忽略。
 void choiceMouse() {
     UiRig ui;
@@ -1942,6 +1997,63 @@ void speechEnginesParse() {
           "an unknown id is kept as written");
 }
 
+// "按住说话"的键名:环境变量非空时只看它(哪怕无效,由前端回退),否则读配置文件 voice-key 的第一个词,都没有是空串。
+void voiceKeyName() {
+    const std::string dir = useConfigHome();
+    unsetenv("PINSHUO_VOICE_KEY");
+    bool fromEnv = true;
+    check(pinshuo::readVoiceKeyName(&fromEnv).empty() && !fromEnv, "without env or file there is no key name");
+    {
+        std::ofstream out(dir + "/voice-key", std::ios::trunc);
+        out << "  Pause  extra\n";
+    }
+    check(pinshuo::readVoiceKeyName(&fromEnv) == "Pause" && !fromEnv, "the file gives the first word");
+    setenv("PINSHUO_VOICE_KEY", "Shift_R", 1);
+    check(pinshuo::readVoiceKeyName(&fromEnv) == "Shift_R" && fromEnv, "the environment variable overrides the file");
+    setenv("PINSHUO_VOICE_KEY", "   ", 1);
+    check(pinshuo::readVoiceKeyName(&fromEnv) == "Pause" && !fromEnv, "a blank environment variable falls back to the file");
+    unsetenv("PINSHUO_VOICE_KEY");
+    std::remove((dir + "/voice-key").c_str());
+    check(pinshuo::parseVoiceKeyName("\t Alt_R \n").compare("Alt_R") == 0, "the name is trimmed");
+    check(pinshuo::parseVoiceKeyName(" \n").empty(), "blank text has no name");
+}
+
+// 设置"候选窗样式"(配置文件 candidate-ui):system 时不发卡片,系统候选窗照常画;默认(没有文件)和 custom 用卡片。
+void cardSystemSetting() {
+    const std::string dir = useConfigHome();
+    {
+        std::ofstream out(dir + "/candidate-ui", std::ios::trunc);
+        out << "system\n";
+    }
+    {
+        UiRig ui;
+        PRig r(ui.client.get());
+        check(startCard(r, ui, false), "keys are consumed");
+        r.host->pumpUntil([&] { return false; }, 300);
+        check(ui.client->usable() && ui.client->canFollowCaret(), "the helper could show a card");
+        check(ui.helper->sceneCount() == 0 && ui.helper->placements().empty(), "but with the system setting no card and no placement is sent");
+        check(r.phost->systemUiDrawn(), "the system candidates are drawn");
+    }
+    {
+        std::ofstream out(dir + "/candidate-ui", std::ios::trunc);
+        out << "custom\n";
+    }
+    {
+        UiRig ui;
+        PRig r(ui.client.get());
+        check(startCard(r, ui), "the custom setting shows the card and withdraws the system candidates");
+    }
+    std::remove((dir + "/candidate-ui").c_str());
+    {
+        UiRig ui;
+        PRig r(ui.client.get());
+        check(startCard(r, ui), "with no setting file the card is the default");
+    }
+    check(pinshuo::candidateUiIsSystem("system\n") && pinshuo::candidateUiIsSystem("  system extra") && !pinshuo::candidateUiIsSystem("") &&
+              !pinshuo::candidateUiIsSystem("System") && !pinshuo::candidateUiIsSystem("custom") && !pinshuo::candidateUiIsSystem("garbage"),
+          "only the word system selects the system candidates; anything else is the default");
+}
+
 const Scenario kScenarios[] = {
     {"hold-release", holdRelease}, {"tap", tap},           {"composing-blocks", composingBlocks},
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
@@ -1960,8 +2072,9 @@ const Scenario kScenarios[] = {
     {"choice-keysyms", choiceKeysyms}, {"choice-fallback", choiceFallbackPreedit}, {"choice-digit", choiceDigit},
     {"choice-move-confirm", choiceMoveConfirm}, {"choice-esc", choiceEscCancel}, {"choice-swallow", choiceSwallowsKeys},
     {"choice-stale", choiceStale}, {"choice-session-gone", choiceSessionGone}, {"lanes-one-engine", choiceLanesOneEngine},
-    {"choice-ui-scene", choiceUiScene}, {"choice-mouse", choiceMouse}, {"choice-while-held", choiceWhileHeld},
+    {"choice-ui-scene", choiceUiScene}, {"choice-record", choiceRecord}, {"choice-mouse", choiceMouse}, {"choice-while-held", choiceWhileHeld},
     {"speech-engines-file", speechEnginesFile}, {"speech-engines-env", speechEnginesEnv}, {"speech-engines-parse", speechEnginesParse},
+    {"voice-key-name", voiceKeyName}, {"card-system-setting", cardSystemSetting},
     {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop
 };
 

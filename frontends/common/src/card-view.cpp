@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "candidate-ui.h"
+
 namespace pinshuo {
 
 CardView::CardView(UiHost &host, UiClient *ui, std::function<void()> systemUiChanged)
@@ -51,6 +53,8 @@ bool CardView::locatorMode() const { return ui_ && ui_->platform() == ui::v1::PL
 
 bool CardView::eligible() const {
     if (!ui_ || !subscription_) return false;
+    // 设置里选了"系统自带":不发卡片,系统预编辑和候选窗照常画(每次重读,改了下一次按键就生效)。
+    if (!customCandidatesEnabled()) return false;
     // X11:光标矩形是全局坐标,直接交给辅助进程。
     if (ui_->platform() == ui::v1::PLATFORM_LINUX_X11) return caret_ && ui_->canFollowCaret();
     // Wayland:框架给的矩形是相对应用窗口的,不能当全局位置用。但辅助进程若能自己找到系统候选窗的位置(KWin),就可以发;

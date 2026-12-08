@@ -9,7 +9,7 @@
 # 用法:frontends/fcitx5/tests/run-in-container.sh <目标>
 #   load     插件在进程内 fcitx5 中加载,读取 PINSHUO_GATEWAY_ADDR,并向假 Gateway 发起一次能力查询
 #   pinyin   拼音输入:每个场景一个进程(进程内 fcitx5 + 假输入框 + 假 Gateway),任一场景失败则退出 1
-#   voice    语音输入(F2):每个场景一个进程,覆盖右 Shift 默认热键、SessionEvents 草稿/上屏、取消与互斥
+#   voice    语音输入(F2):每个场景一个进程,覆盖右 Alt 默认热键、SessionEvents 草稿/上屏、取消与互斥
 #   core     语音核心(不含 fcitx5,决策 0004):假适配层 + 真 gRPC 假 Gateway,每个场景一个进程
 #   ui-interop  和真的界面辅助进程(pinshuo-ui,另一个容器)联调:共享一个目录放 socket 和快照,跑 ui-real-helper 场景
 #   package  构建三个 RPM(common、pinyin、voice),检查内容和依赖,按只装语音、只装拼音、都装安装并用测试程序加载装好的文件
@@ -22,9 +22,9 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper toolbar-active toolbar-activate-connects toolbar-two-contexts toolbar-resent toolbar-unsupported toolbar-no-helper settings-open settings-offline settings-dropped choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-mouse choice-while-held speech-engines-file speech-engines-env speech-engines-parse"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper toolbar-active toolbar-activate-connects toolbar-two-contexts toolbar-resent toolbar-unsupported toolbar-no-helper settings-open settings-offline settings-dropped choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-record choice-mouse choice-while-held speech-engines-file speech-engines-env speech-engines-parse voice-key-name card-system-setting"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
-VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui toolbar toolbar-ime-inactive toolbar-unsupported"
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice shift-hotkey file-hotkey env-over-file-hotkey bad-file-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui toolbar toolbar-ime-inactive toolbar-unsupported"
 
 usage() {
     cat <<'USAGE'
@@ -36,7 +36,7 @@ usage() {
   voice    语音输入的 21 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
   ui-interop  和真辅助进程联调(见 tests/voice-core-harness.cpp 的 ui-real-helper);需要先能构建 frontends/ui 的镜像
   package  构建 RPM 并检查和安装(见 tests/package-check.sh);只构建不跑测试场景
-  core     语音核心、候选卡片、悬浮工具栏、设置入口和多引擎选择卡和引擎偏好的 60 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
+  core     语音核心、候选卡片、悬浮工具栏、设置入口和多引擎选择卡和引擎偏好的 61 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
 
 退出码:load、pinyin、voice、core 通过返回 0,有失败返回 1(pinyin/voice/core 会跑完全部场景再返回);
 用法错误返回 2。

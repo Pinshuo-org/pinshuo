@@ -11,6 +11,7 @@
 //! | `voice-sound-start`、`voice-sound-done` | `PINSHUO_VOICE_SOUND`(`off`、`start`、`done`) | `off` 关;没有文件或别的内容是开 |
 //! | `voice-sound-style`、`voice-sound-volume` | — | 音色名(默认 `woodblock`)、音量 `low`/`medium`/`high`(默认 `medium`);认不出的内容按默认 |
 //! | `toolbar` | — | `off` 关悬浮工具栏;没有文件或别的内容是开(见 `toolbar.rs`) |
+//! | `candidate-ui` | — | 拼音候选窗样式:`custom`(默认)用拼说自己的候选卡片,`system` 只用输入法框架自带的候选窗。认不出的内容按默认。前端每次发卡片前重读 |
 //! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,local`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
 //!
 //! 语音面板每次出现时重读,改了下一次说话就生效。纯逻辑,不依赖 Qt。
@@ -50,6 +51,22 @@ pub fn write_text_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 /// 整个文件的文字,去掉两端空白;没有或读不了是空串。
 fn read_text(base: Option<&Path>, name: &str) -> String {
     base.and_then(|b| std::fs::read_to_string(b.join(name)).ok()).map(|t| t.trim().to_owned()).unwrap_or_default()
+}
+
+/// "按住说话"的键:环境变量。
+pub const VOICE_KEY_ENV: &str = "PINSHUO_VOICE_KEY";
+/// "按住说话"的键:配置文件,内容是 X11 键名。前端(`frontends/common/src/voice-key.cpp`)读同一个文件,加载时读一次。
+pub const VOICE_KEY_FILE: &str = "voice-key";
+/// 前端没有设置时用的键。
+pub const DEFAULT_VOICE_KEY: &str = "Alt_R";
+
+/// 现在生效的"按住说话"键名和它是不是来自环境变量:环境变量非空就用它(第一个词),否则文件的第一个词,都没有是默认的右 Alt。
+/// 不检查键名对不对:有效与否由前端判断,无效时它会回到右 Alt。
+pub fn voice_key(env: Option<&str>, base: Option<&Path>) -> (String, bool) {
+    if let Some(word) = env.and_then(|v| v.split_whitespace().next()) {
+        return (word.to_owned(), true);
+    }
+    (read_word(base, VOICE_KEY_FILE).unwrap_or_else(|| DEFAULT_VOICE_KEY.to_owned()), false)
 }
 
 /// 大小名对应的档位:0 小、1 中、2 大;认不出是 None。
@@ -145,6 +162,8 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
 pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "local", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
+/// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/common/src/candidate-ui.cpp`)。
+pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 
 /// 逗号、加号或空白分隔的引擎 id,按出现的顺序,去掉重复和空项。id 只允许 ASCII 字母、数字、`_`、`-`,其余的项丢掉。
 /// 不认识的 id 也保留(用户在 Gateway 里配的后端),由调用方决定怎么用。
@@ -186,6 +205,17 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn voice_key_is_env_then_file_then_right_alt() {
+        let d = dir_with(&[("voice-key", "  Pause extra\n")]);
+        assert_eq!(voice_key(None, Some(d.path())), ("Pause".to_owned(), false), "文件的第一个词");
+        assert_eq!(voice_key(Some("Shift_R"), Some(d.path())), ("Shift_R".to_owned(), true), "环境变量优先");
+        assert_eq!(voice_key(Some("  "), Some(d.path())), ("Pause".to_owned(), false), "空白的环境变量当没有");
+        let empty = dir_with(&[("voice-key", "\n")]);
+        assert_eq!(voice_key(None, Some(empty.path())), ("Alt_R".to_owned(), false), "空文件用默认");
+        assert_eq!(voice_key(None, None), ("Alt_R".to_owned(), false), "没有配置目录用默认");
     }
 
     #[test]

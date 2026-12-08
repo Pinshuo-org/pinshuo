@@ -1,4 +1,4 @@
-// 语音输入测试(F2):进程内加载真实构建的插件,测试右 Shift(及 PINSHUO_VOICE_KEY)按住说话、松开识别、
+// 语音输入测试(F2):进程内加载真实构建的插件,测试右 Alt(及 PINSHUO_VOICE_KEY)按住说话、松开识别、
 // SessionEvents 草稿与最终上屏、Esc 取消、无语音、与拼音互斥和日志隐私。
 //
 // 多引擎(决策 0007):通道、选择卡、选择时键盘归语音(不论当前是哪个输入法)、Esc 取消、鼠标点选。
@@ -40,6 +40,7 @@
 #include "gateway-address.h"
 #include "ui-client.h"
 #include "voice-addon.h"
+#include "voice-key.h"
 #include "watchdog.h"
 
 namespace {
@@ -292,16 +293,16 @@ void runHoldRelease(Context &c) {
     pushSpeechReleaseOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice and filters key");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice and filters key");
     c.check(preedit(c).empty(), "listening indicator is not drawn at the instant of the press (tap must not flash)");
-    c.check(sendKey(c, "Shift_R", false), "Shift_R auto-repeat is swallowed while held");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R auto-repeat is swallowed while held");
     c.check(c.gw->count("SpeechPress") == 1, "SpeechPress called once");
 
     waitOnLoop(
         c, [&c]() { return !preedit(c).empty(); },
         [&c](bool shownTimedOut) {
             c.check(!shownTimedOut, "listening indicator appears once the key is held past the delay");
-            c.check(sendKey(c, "Shift_R", true), "Shift_R release filters key and triggers SpeechRelease");
+            c.check(sendKey(c, "Alt_R", true), "Alt_R release filters key and triggers SpeechRelease");
             c.check(c.gw->count("SpeechRelease") == 1, "SpeechRelease called once");
 
             c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
@@ -337,8 +338,8 @@ void runTap(Context &c) {
     pushSpeechReleaseOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
-    c.check(sendKey(c, "Shift_R", true), "Shift_R release right away is a tap");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
+    c.check(sendKey(c, "Alt_R", true), "Alt_R release right away is a tap");
     c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_LISTENING));
     c.gw->pushEvent(evNoSpeech());
     c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
@@ -355,12 +356,12 @@ void runNoSpeech(Context &c) {
     pushSpeechReleaseOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
     waitOnLoop(
         c, [&c]() { return !preedit(c).empty(); },
         [&c](bool shownTimedOut) {
             c.check(!shownTimedOut, "listening indicator appears while held");
-            c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+            c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
             c.gw->pushEvent(evNoSpeech());
             c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
             waitOnLoop(
@@ -384,7 +385,7 @@ void runCancelEsc(Context &c) {
     pushSpeechCancelOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
     c.check(sendKey(c, "Escape", false), "Escape cancels voice and filters key");
     c.check(c.gw->count("SpeechCancel") == 1, "SpeechCancel called once");
     c.check(preedit(c).empty(), "preedit cleared immediately after Escape cancel");
@@ -400,7 +401,7 @@ void runDuringComposing(Context &c) {
     pushCloseSession(*c.gw);
 
     c.check(sendKey(c, "n", false), "letter 'n' starts pinyin composition");
-    c.check(!sendKey(c, "Shift_R", false), "Shift_R during pinyin composition does not start voice");
+    c.check(!sendKey(c, "Alt_R", false), "Alt_R during pinyin composition does not start voice");
     c.check(c.gw->count("SpeechPress") == 0, "SpeechPress is not called while composing");
     c.check(preedit(c) == "n", "pinyin preedit stays intact");
     c.finish();
@@ -414,8 +415,8 @@ void runCompositionLostEvent(Context &c) {
     pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"});
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice and opens the event stream");
-    c.check(sendKey(c, "Shift_R", true), "Shift_R release");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice and opens the event stream");
+    c.check(sendKey(c, "Alt_R", true), "Alt_R release");
     c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
     // 没有可观察的"语音段已结束"信号(ENDED 经事件流异步到达):等一小段时间,足够它被处理。
     const auto settled = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
@@ -445,8 +446,8 @@ void runPinyinAfterVoice(Context &c) {
     c.gw->pinyinReset.push(std::move(reset));
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
-    c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
+    c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
     c.shownTexts.insert("语音文本");
     c.gw->pushEvent(evFinal("语音文本"));
     c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
@@ -463,15 +464,29 @@ void runPinyinAfterVoice(Context &c) {
         });
 }
 
-void runAltHotkey(Context &c) {
+void runShiftHotkey(Context &c) {
     pushOpenSession(*c.gw, "voice-s6");
     pushSpeechPressOk(*c.gw);
     pushSpeechReleaseOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(!sendKey(c, "Shift_R", false), "Shift_R is ignored when PINSHUO_VOICE_KEY=Alt_R");
-    c.check(c.gw->count("SpeechPress") == 0, "Shift_R did not trigger SpeechPress");
-    c.check(sendKey(c, "Alt_R", false), "Alt_R triggers voice when configured");
+    c.check(!sendKey(c, "Alt_R", false), "Alt_R is ignored when PINSHUO_VOICE_KEY=Shift_R");
+    c.check(c.gw->count("SpeechPress") == 0, "Alt_R did not trigger SpeechPress");
+    c.check(sendKey(c, "Shift_R", false), "Shift_R triggers voice when configured");
+    c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+    c.check(c.gw->count("SpeechPress") == 1 && c.gw->count("SpeechRelease") == 1, "Shift_R press/release reached Gateway");
+    c.finish();
+}
+
+// 键名无效时回到右 Alt。
+void runDefaultHotkey(Context &c) {
+    pushOpenSession(*c.gw, "voice-s7");
+    pushSpeechPressOk(*c.gw);
+    pushSpeechReleaseOk(*c.gw);
+    pushCloseSession(*c.gw);
+
+    c.check(!sendKey(c, "Shift_R", false), "Shift_R is ignored when the configured key name is invalid");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R triggers voice when the configured key name is invalid");
     c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
     c.check(c.gw->count("SpeechPress") == 1 && c.gw->count("SpeechRelease") == 1, "Alt_R press/release reached Gateway");
     c.finish();
@@ -482,15 +497,15 @@ void runSpeechError(Context &c) {
     pushSpeechPressErr(*c.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
     pushCloseSession(*c.gw);
 
-    c.check(!sendKey(c, "Shift_R", false), "Shift_R is not swallowed when SpeechPress returns error");
+    c.check(!sendKey(c, "Alt_R", false), "Alt_R is not swallowed when SpeechPress returns error");
     c.check(preedit(c).empty(), "nothing is shown at the instant of the failed press");
-    c.check(!sendKey(c, "Shift_R", false), "auto-repeat of the failed key is passed through too");
+    c.check(!sendKey(c, "Alt_R", false), "auto-repeat of the failed key is passed through too");
     c.check(c.gw->count("SpeechPress") == 1, "auto-repeat does not retry SpeechPress");
     waitOnLoop(
         c, [&c]() { return preedit(c) == "语音不可用"; },
         [&c](bool timedOut) {
             c.check(!timedOut, "holding the key past the delay shows the hint 语音不可用");
-            c.check(!sendKey(c, "Shift_R", true), "release of the failed key is not swallowed");
+            c.check(!sendKey(c, "Alt_R", true), "release of the failed key is not swallowed");
             waitOnLoop(
                 c, [&c]() { return preedit(c).empty(); },
                 [&c](bool clearTimedOut) {
@@ -506,8 +521,8 @@ void runSpeechErrorTap(Context &c) {
     pushSpeechPressErr(*c.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
     pushCloseSession(*c.gw);
 
-    c.check(!sendKey(c, "Shift_R", false), "Shift_R is not swallowed when SpeechPress returns error");
-    c.check(!sendKey(c, "Shift_R", true), "quick release is not swallowed either");
+    c.check(!sendKey(c, "Alt_R", false), "Alt_R is not swallowed when SpeechPress returns error");
+    c.check(!sendKey(c, "Alt_R", true), "quick release is not swallowed either");
     afterMs(c, 500, [&c]() {
         c.check(c.shownTexts.empty() && preedit(c).empty(), "a tap while voice is unavailable shows no hint");
         c.finish();
@@ -521,12 +536,12 @@ void runSpeechErrorEvent(Context &c) {
     pushSpeechReleaseOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
     waitOnLoop(
         c, [&c]() { return !preedit(c).empty(); },
         [&c](bool shownTimedOut) {
             c.check(!shownTimedOut, "listening indicator appears while held");
-            c.check(sendKey(c, "Shift_R", true), "Shift_R release triggers SpeechRelease");
+            c.check(sendKey(c, "Alt_R", true), "Alt_R release triggers SpeechRelease");
             c.gw->pushEvent(evError(pb::CLIENT_ERROR_CODE_INTERNAL));
             c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
             waitOnLoop(
@@ -551,14 +566,14 @@ void runUiPanel(Context &c) {
         c, [&c]() { return pinshuo::UiClient::shared("fcitx5")->usable(); },
         [&c](bool notReady) {
             c.check(!notReady, "the helper connects");
-            c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+            c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
             waitOnLoop(
                 c, [&c]() { return c.helper->sceneCount() >= 1 && preedit(c).empty(); },
                 [&c](bool timedOut) {
                     c.check(!timedOut, "the helper got the listening scene and the preedit was withdrawn after SHOWN");
                     // 此刻预编辑归应用和别的输入法。
                     c.active->inputPanel().setClientPreedit(fcitx::Text("别的输入法的预编辑"));
-                    c.check(sendKey(c, "Shift_R", true), "Shift_R release is consumed");
+                    c.check(sendKey(c, "Alt_R", true), "Alt_R release is consumed");
                     c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_RECOGNIZING));
                     c.gw->pushEvent(evDraft("你好草稿"));
                     waitOnLoop(
@@ -600,7 +615,7 @@ void runChoiceKeys(Context &c) {
     pushChooseOk(*c.gw);                             // CONFIRM
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
     c.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
     c.gw->pushEvent(evChoice(7, twoItems(), 0));
     waitOnLoop(
@@ -644,7 +659,7 @@ void runChoiceEsc(Context &c) {
     pushSpeechCancelOk(*c.gw);
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
     c.gw->pushEvent(evChoice(3, twoItems(), 0));
     waitOnLoop(
         c, [&c]() { return preedit(c) == "[1 豆包:你好]  2 讯飞:你号"; },
@@ -669,7 +684,7 @@ void runChoiceUi(Context &c) {
         c, [&c]() { return pinshuo::UiClient::shared("fcitx5")->usable(); },
         [&c](bool notReady) {
             c.check(!notReady, "the helper connects");
-            c.check(sendKey(c, "Shift_R", false), "Shift_R press starts voice");
+            c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice");
             c.gw->pushEvent(evLanes({{"doubao", "你好"}, {"xunfei", "你号"}}));
             c.gw->pushEvent(evChoice(9, twoItems(), 0));
             waitOnLoop(
@@ -812,6 +827,7 @@ struct Scenario {
     bool pinyinInstalled = true;
     bool pinshuoCurrent = true;
     bool helper = false; // 起一个假界面辅助进程
+    const char *voiceKeyFile = nullptr; // 写进配置目录 voice-key 的内容(设置面板"快捷键"页写的文件)
 };
 
 const Scenario kScenarios[] = {
@@ -821,7 +837,11 @@ const Scenario kScenarios[] = {
     {"cancel-esc", nullptr, runCancelEsc},
     {"during-composing", nullptr, runDuringComposing},
     {"pinyin-after-voice", nullptr, runPinyinAfterVoice},
-    {"alt-hotkey", "Alt_R", runAltHotkey},
+    {"shift-hotkey", "Shift_R", runShiftHotkey},
+    // 设置面板写的 voice-key 文件改了热键;环境变量优先;文件里的名字无效就回到右 Alt。
+    {"file-hotkey", nullptr, runShiftHotkey, true, true, false, "Shift_R\n"},
+    {"env-over-file-hotkey", "Shift_R", runShiftHotkey, true, true, false, "Pause\n"},
+    {"bad-file-hotkey", nullptr, runDefaultHotkey, true, true, false, "NoSuchKey\n"},
     {"speech-error", nullptr, runSpeechError},
     {"speech-error-tap", nullptr, runSpeechErrorTap},
     {"speech-error-event", nullptr, runSpeechErrorEvent},
@@ -945,6 +965,10 @@ int main(int argc, char **argv) {
     setenv("XDG_DATA_HOME", data.c_str(), 1);
     setenv("XDG_CACHE_HOME", cache.c_str(), 1);
     setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
+    if (scenario->voiceKeyFile) {
+        std::filesystem::create_directories(config / "pinshuo");
+        std::ofstream(config / "pinshuo" / pinshuo::kVoiceKeyFile) << scenario->voiceKeyFile;
+    }
     if (scenario->voiceKeyEnv) {
         setenv(pinshuo::kVoiceKeyEnv, scenario->voiceKeyEnv, 1);
     } else {
