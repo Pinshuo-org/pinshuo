@@ -1202,12 +1202,12 @@ async fn unix_socket_backend_is_discovered() {
     )
     .await;
 
-    let gateway = start_gateway(&[("local", format!("unix:{}", socket.display()))]).await;
+    let gateway = start_gateway(&[("sensevoice", format!("unix:{}", socket.display()))]).await;
     let snapshot = gateway.snapshot();
     for capability in [Capability::Pinyin, Capability::Speech] {
         let status = status_of(&snapshot, capability);
         assert_eq!(status.state, ServiceState::Available, "{capability}");
-        assert_eq!(status.route.as_deref(), Some("local"), "{capability}");
+        assert_eq!(status.route.as_deref(), Some("sensevoice"), "{capability}");
     }
     shutdown_fake(server, "unix socket 假后端").await;
 }

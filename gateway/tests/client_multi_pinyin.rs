@@ -1,0 +1,892 @@
+//! 多拼音后端(候选聚合,决策 0009)的测试:`cargo test -p pinshuo-gateway --test client_multi_pinyin`。
+//!
+//! 真的 Gateway 前端加几台假后端,每台用自定义词条(`FakeConfig::pinyin_lexicon`)对同一串拼音给出不同的候选,
+//! 客户端经回环 TCP 走完整的 gRPC 路径。覆盖:候选融合与去重、空格和数字键上屏、部分选词后各路对齐、
+//! PinyinSelect 的快照、次要后端太慢退出、后端中途断开、全部断开、释放会话时各路 reset、
+//! 单项 `pinyin_engines`、能力状态聚合、配置校验。所有等待都有上限。
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use pinshuo_backend_fake::{
+    start as start_fake_server, FakeConfig, FakeServer, Faults, HealthConfig,
+    HealthState as FakeHealth, ListenAddr as FakeListen,
+};
+use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
+use pinshuo_proto::client::client_service_client::ClientServiceClient;
+use pinshuo_proto::client::{
+    self as pb, close_session_response, open_session_response, pinyin_key_response,
+    pinyin_select_response, ClientErrorCode, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent,
+    OpenSessionRequest, PinyinKeyRequest, PinyinOutcome, PinyinResult, PinyinSelectRequest,
+};
+use pinshuo_proto::engine::Capability as EngineCapability;
+use tonic::transport::{Channel, Endpoint};
+
+const WAIT: Duration = Duration::from_secs(10);
+const VK_SPACE: u32 = 0x20;
+const VK_ESC: u32 = 0x1B;
+
+type Client = ClientServiceClient<Channel>;
+
+async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("{WAIT:?} 内未完成:{what}"))
+}
+
+fn letter(c: char) -> u32 {
+    c.to_ascii_uppercase() as u32
+}
+
+fn digit(n: u32) -> u32 {
+    0x30 + n
+}
+
+/// 一台假后端的设置。
+struct Fake {
+    id: &'static str,
+    /// 自定义拼音词条,替换内置词表里同一拼音的词条。
+    lexicon: Vec<(&'static str, Vec<&'static str>)>,
+    health: FakeHealth,
+    faults: Faults,
+    /// 预编辑按音节用撇号分开(像豆包引擎那样),并按这个写法报告每个候选的消耗长度。
+    apostrophes: bool,
+}
+
+fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
+    Fake {
+        id,
+        lexicon,
+        health: FakeHealth::Ready,
+        faults: Faults::default(),
+        apostrophes: false,
+    }
+}
+
+/// 预编辑带撇号的假后端。
+fn fake_apostrophes(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
+    Fake {
+        apostrophes: true,
+        ..fake(id, lexicon)
+    }
+}
+
+struct Rig {
+    server: FrontendServer,
+    client: Client,
+    fakes: Vec<FakeServer>,
+}
+
+async fn start_fake(spec: &Fake) -> FakeServer {
+    let config = FakeConfig {
+        capabilities: vec![EngineCapability::Pinyin],
+        health: HealthConfig {
+            state: spec.health,
+            detail: "测试注入".to_string(),
+        },
+        faults: spec.faults.clone(),
+        apostrophe_preedit: spec.apostrophes,
+        pinyin_lexicon: spec
+            .lexicon
+            .iter()
+            .map(|(key, texts)| {
+                (
+                    key.to_string(),
+                    texts.iter().map(|t| t.to_string()).collect(),
+                )
+            })
+            .collect(),
+        ..FakeConfig::default()
+    };
+    let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)));
+    bounded("启动假后端", start_fake_server(listen, config))
+        .await
+        .expect("假后端应能启动")
+}
+
+fn port_of(server: &FakeServer) -> u16 {
+    let FakeListen::Tcp(addr) = server.addr().clone() else {
+        panic!("回环 TCP 监听应返回 tcp 地址");
+    };
+    addr.port()
+}
+
+/// 配置文本:`engines` 里的后端按顺序列进 `pinyin_engines`(`listed` 为 false 时不列,用来测单项和缺省)。
+fn config_text(ports: &[(&str, u16)], pinyin_engines: &[&str], lane_wait_ms: u64) -> String {
+    let mut text = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\npinyin_lane_wait_ms = {lane_wait_ms}\n\
+         pinyin_engines = [{}]\n",
+        pinyin_engines
+            .iter()
+            .map(|id| format!("\"{id}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (id, port) in ports {
+        text.push_str(&format!(
+            "\n[[backend]]\nid = \"{id}\"\naddress = \"tcp:127.0.0.1:{port}\"\n\
+             request_timeout_ms = 1000\nconnect_timeout_ms = 500\n\
+             health_interval_ms = 100\nretry_initial_ms = 50\nretry_max_ms = 200\n"
+        ));
+    }
+    text
+}
+
+/// 启动:`specs` 的顺序就是 `pinyin_engines` 的顺序(优先级)。
+async fn rig(specs: Vec<Fake>) -> Rig {
+    rig_with(specs, 150, true).await
+}
+
+async fn rig_with(specs: Vec<Fake>, lane_wait_ms: u64, wait_usable: bool) -> Rig {
+    let mut fakes = Vec::new();
+    for spec in &specs {
+        fakes.push(start_fake(spec).await);
+    }
+    let ports: Vec<(&str, u16)> = specs
+        .iter()
+        .zip(&fakes)
+        .map(|(spec, fake)| (spec.id, port_of(fake)))
+        .collect();
+    let listed: Vec<&str> = specs.iter().map(|spec| spec.id).collect();
+    start(&ports, &listed, lane_wait_ms, fakes, wait_usable).await
+}
+
+async fn start(
+    ports: &[(&str, u16)],
+    listed: &[&str],
+    lane_wait_ms: u64,
+    fakes: Vec<FakeServer>,
+    wait_usable: bool,
+) -> Rig {
+    let text = config_text(ports, listed, lane_wait_ms);
+    let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+    let gateway = bounded("Gateway 启动", Gateway::start(config))
+        .await
+        .expect("Gateway 应能启动");
+    let listener = bounded(
+        "绑定前端回环端口",
+        FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
+    )
+    .await
+    .expect("前端应能绑定");
+    let addr = listener.local_addr().expect("TCP 监听有地址");
+    let server = listener.serve(std::sync::Arc::new(gateway));
+    let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("端点地址有效");
+    let channel = bounded("连接前端", endpoint.connect())
+        .await
+        .expect("前端应可连接");
+    let mut client = ClientServiceClient::new(channel);
+    if wait_usable {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let status = pinyin_status(&mut client).await;
+            if status.usable {
+                break;
+            }
+            assert!(Instant::now() < deadline, "拼音能力迟迟不可用:{status:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    Rig {
+        server,
+        client,
+        fakes,
+    }
+}
+
+impl Rig {
+    async fn finish(self) {
+        for fake in self.fakes {
+            // 已经断开的假后端关闭时可能报错,忽略。
+            let _ = bounded("关闭假后端", fake.shutdown()).await;
+        }
+        bounded("关闭前端服务", self.server.shutdown())
+            .await
+            .expect("前端服务应能关闭");
+    }
+}
+
+async fn pinyin_status(client: &mut Client) -> pb::CapabilityStatus {
+    let response = bounded(
+        "GetCapabilities",
+        client.get_capabilities(GetCapabilitiesRequest {}),
+    )
+    .await
+    .expect("GetCapabilities 应成功")
+    .into_inner();
+    response
+        .capabilities
+        .into_iter()
+        .find(|status| status.capability == pb::Capability::Pinyin as i32)
+        .expect("应有拼音能力")
+}
+
+async fn wait_pinyin_state(client: &mut Client, state: pb::ServiceState) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let status = pinyin_status(client).await;
+        if status.state == state as i32 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "拼音能力没有变成 {state:?}:{status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn open(client: &mut Client) -> String {
+    let response = bounded(
+        "OpenSession",
+        client.open_session(OpenSessionRequest {
+            frontend_id: "multi-pinyin-test".to_string(),
+        }),
+    )
+    .await
+    .expect("OpenSession 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        open_session_response::Outcome::Result(result) => result.session_id,
+        open_session_response::Outcome::Error(error) => panic!("打开会话失败:{error:?}"),
+    }
+}
+
+async fn close(client: &mut Client, session: &str) {
+    let response = bounded(
+        "CloseSession",
+        client.close_session(CloseSessionRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("CloseSession 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        close_session_response::Outcome::Result(()) => {}
+        close_session_response::Outcome::Error(error) => panic!("关闭会话失败:{error:?}"),
+    }
+}
+
+async fn key(client: &mut Client, session: &str, vk: u32) -> Result<PinyinResult, pb::ClientError> {
+    let response = bounded(
+        "PinyinKey",
+        client.pinyin_key(PinyinKeyRequest {
+            session_id: session.to_string(),
+            key: Some(KeyEvent {
+                virtual_key: vk,
+                modifiers: None,
+            }),
+        }),
+    )
+    .await
+    .expect("PinyinKey 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        pinyin_key_response::Outcome::Result(result) => Ok(result),
+        pinyin_key_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+async fn select(
+    client: &mut Client,
+    session: &str,
+    index_in_page: u32,
+    snapshot: u64,
+) -> Result<PinyinResult, pb::ClientError> {
+    let response = bounded(
+        "PinyinSelect",
+        client.pinyin_select(PinyinSelectRequest {
+            session_id: session.to_string(),
+            index_in_page,
+            snapshot,
+        }),
+    )
+    .await
+    .expect("PinyinSelect 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        pinyin_select_response::Outcome::Result(result) => Ok(result),
+        pinyin_select_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+/// 依次按下一串字母,返回最后一次的结果。
+async fn type_letters(client: &mut Client, session: &str, letters: &str) -> PinyinResult {
+    let mut last = None;
+    for c in letters.chars() {
+        last = Some(
+            key(client, session, letter(c))
+                .await
+                .unwrap_or_else(|e| panic!("按键 {c} 失败:{e:?}")),
+        );
+    }
+    last.expect("至少一个字母")
+}
+
+fn page_texts(result: &PinyinResult) -> Vec<&str> {
+    result
+        .page
+        .as_ref()
+        .expect("应有候选页")
+        .texts
+        .iter()
+        .map(String::as_str)
+        .collect()
+}
+
+/// 当前页每个候选的来源引擎(逗号连接),方便断言。
+fn page_sources(result: &PinyinResult) -> Vec<String> {
+    result
+        .page
+        .as_ref()
+        .expect("应有候选页")
+        .sources
+        .iter()
+        .map(|s| s.engine_ids.join(","))
+        .collect()
+}
+
+/// 每个配置的后端在这一段组合里的状态:(id, 是否仍参与)。
+fn page_lanes(result: &PinyinResult) -> Vec<(String, bool)> {
+    result
+        .page
+        .as_ref()
+        .expect("应有候选页")
+        .lanes
+        .iter()
+        .map(|l| (l.engine_id.clone(), l.state == pb::PinyinLaneState::Active as i32))
+        .collect()
+}
+
+fn preferred(result: &PinyinResult) -> i32 {
+    result.page.as_ref().expect("应有候选页").preferred
+}
+
+fn total(result: &PinyinResult) -> u32 {
+    result.page.as_ref().expect("应有候选页").total
+}
+
+// ---------------------------------------------------------------------------
+// 融合
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn candidates_from_two_backends_are_merged_and_deduplicated() {
+    // a 用内置词表("ni" 有 14 个候选);b 对 "ni" 只给三个,其中 霓虹 是 a 没有的。
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(result.code, PinyinOutcome::Composing as i32);
+    assert_eq!(result.preedit, "ni");
+    // 14 个加上 霓虹 = 15 个,重复的 你、尼 只算一个。首位是锚定后端 a 的第一项。
+    assert_eq!(total(&result), 15);
+    assert_eq!(page_texts(&result), ["你", "尼", "泥", "霓虹", "呢"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn space_commits_the_anchored_first_candidate_and_ends_the_composition() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("nihao", vec!["你好", "你号"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    // nihao:a 给 你好、尼豪;b 给 你好、你号。两台都有的 你好 排第一;接着是两台都有的 ni 前缀候选(你、尼),
+    // 它们比只有一台给出的 尼豪、你号 分数高。总数 = 3 个整段候选 + 14 个前缀候选。
+    assert_eq!(&page_texts(&result)[..3], ["你好", "你", "尼"]);
+    assert_eq!(total(&result), 17);
+    let committed = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    assert_eq!(committed.code, PinyinOutcome::Committed as i32);
+    assert_eq!(committed.commit_text, "你好");
+    assert_eq!(committed.preedit, "");
+    assert!(committed.page.is_none());
+    // 两台后端都已清空:下一段组合从头开始,b 仍然参与(霓虹 来自 b 的自定义词条)。
+    let again = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(again.preedit, "ni");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn digit_selects_the_merged_candidate_on_the_current_page() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &session, "ni").await;
+    // 融合后第 4 项是 霓虹(只有 b 有)。它在 b 上选词,a 重置。
+    let committed = key(&mut rig.client, &session, digit(4))
+        .await
+        .expect("数字 4");
+    assert_eq!(committed.code, PinyinOutcome::Committed as i32);
+    assert_eq!(committed.commit_text, "霓虹");
+    assert_eq!(committed.preedit, "");
+    // 之后可以立刻开始新的组合(a、b 都没有残留)。
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(total(&result), 15);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn partial_select_on_a_shared_candidate_keeps_both_backends_in_step() {
+    // 两台后端对 hao 的候选不同,用来看出选词之后 b 仍在组合里。
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["泥"]), ("hao", vec!["皓", "好"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    // 融合:你好、尼豪(两台都有),泥(ni 的前缀候选,两台都有)排在 你 前面。
+    assert_eq!(page_texts(&result), ["你好", "尼豪", "泥", "你", "尼"]);
+    // 选 泥(第 3 项):a、b 都有它,各自选词。剩余拼音 hao。
+    let committed = key(&mut rig.client, &session, digit(3))
+        .await
+        .expect("数字 3");
+    assert_eq!(committed.commit_text, "泥");
+    assert_eq!(committed.preedit, "hao");
+    // 剩余拼音上两台后端都在:好 是两边的前列,皓 是 b 的第一项,排在 a 的靠后候选之前。
+    assert_eq!(&page_texts(&committed)[..2], ["好", "皓"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn partial_select_replays_the_remaining_pinyin_on_a_backend_without_the_candidate() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["泥"]), ("hao", vec!["皓", "好"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &session, "nihao").await;
+    // 选 你(第 4 项,消耗 2 个字母):只有 a 有它。b 没有这个候选,要重置并重放 "hao"。
+    let committed = key(&mut rig.client, &session, digit(4))
+        .await
+        .expect("数字 4");
+    assert_eq!(committed.commit_text, "你");
+    assert_eq!(committed.preedit, "hao");
+    assert_eq!(&page_texts(&committed)[..2], ["好", "皓"]);
+    // 重放之后 b 的预编辑也是 hao:继续上屏,整句结束。
+    let done = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    assert_eq!(done.commit_text, "好");
+    assert_eq!(done.preedit, "");
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 预编辑写法不同(有的带撇号,有的不带)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn backends_with_different_preedit_styles_fuse_by_letters() {
+    // a 的预编辑是 ni'hao,b 的是 nihao:按字母比,两台都留在组合里,且同一候选合并成一项。
+    let mut rig = rig(vec![
+        fake_apostrophes("a", vec![]),
+        fake("b", vec![("nihao", vec!["你好", "你号"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    assert_eq!(result.code, PinyinOutcome::Composing as i32);
+    // 展示的是锚定后端 a 自己的写法。
+    assert_eq!(result.preedit, "ni'hao");
+    // 与不带撇号时完全一样的融合结果:没有后端因为写法不同被踢出,你、尼 也没有被拆成两份。
+    assert_eq!(&page_texts(&result)[..3], ["你好", "你", "尼"]);
+    assert_eq!(total(&result), 17);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn partial_select_replays_letters_when_the_anchor_uses_apostrophes() {
+    let mut rig = rig(vec![
+        fake_apostrophes("a", vec![]),
+        fake("b", vec![("ni", vec!["泥"]), ("hao", vec!["皓", "好"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &session, "nihao").await;
+    // 你 只有 a 有。b 要重置并重放剩余的字母 hao(不能把撇号发给它)。
+    let committed = key(&mut rig.client, &session, digit(4))
+        .await
+        .expect("数字 4");
+    assert_eq!(committed.commit_text, "你");
+    assert_eq!(committed.preedit, "hao");
+    assert_eq!(&page_texts(&committed)[..2], ["好", "皓"]);
+    // b 重放之后和 a 对齐,仍在组合里:b 的 皓 排进了融合结果。
+    assert!(page_texts(&committed).contains(&"皓"));
+    let done = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    assert_eq!(done.commit_text, "好");
+    assert_eq!(done.preedit, "");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn partial_select_replays_letters_on_a_backend_that_uses_apostrophes() {
+    // 锚定的 a 不带撇号;b 带撇号,且没有 你。选 你 之后 b 要重放 hao,它自己再把预编辑写成 hao。
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake_apostrophes("b", vec![("ni", vec!["泥"]), ("hao", vec!["皓", "好"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    assert_eq!(result.preedit, "nihao");
+    let committed = key(&mut rig.client, &session, digit(4))
+        .await
+        .expect("数字 4");
+    assert_eq!(committed.commit_text, "你");
+    assert_eq!(committed.preedit, "hao");
+    assert!(page_texts(&committed).contains(&"皓"));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn partial_select_across_styles_keeps_a_shared_candidate_in_step() {
+    // 泥 两台都有,但消耗长度的写法不同(a 报 3,含撇号;b 报 2)。选 泥 之后两台都停在 hao 上。
+    let mut rig = rig(vec![
+        fake_apostrophes("a", vec![("ni", vec!["泥"])]),
+        fake("b", vec![("ni", vec!["泥"]), ("hao", vec!["皓", "好"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    let at = page_texts(&result)
+        .iter()
+        .position(|t| *t == "泥")
+        .expect("融合结果里有 泥");
+    let committed = key(&mut rig.client, &session, digit(at as u32 + 1))
+        .await
+        .expect("选 泥");
+    assert_eq!(committed.commit_text, "泥");
+    assert_eq!(committed.preedit, "hao");
+    assert!(page_texts(&committed).contains(&"皓"));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn select_rpc_uses_the_gateway_snapshot_and_rejects_a_stale_one() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let first = type_letters(&mut rig.client, &session, "n").await;
+    let n_snapshot = first.page.as_ref().expect("候选页").snapshot;
+    // 继续输入:候选换了一批,快照号变了。
+    let second = type_letters(&mut rig.client, &session, "i").await;
+    let snapshot = second.page.as_ref().expect("候选页").snapshot;
+    assert_ne!(snapshot, n_snapshot, "每次重新融合快照号都要变");
+    // 旧快照上的选词被拒绝。
+    let stale = select(&mut rig.client, &session, 0, n_snapshot)
+        .await
+        .expect_err("旧快照应被拒绝");
+    assert_eq!(stale.code, ClientErrorCode::StaleCandidates as i32);
+    // 当前快照:选第 2 项 尼。
+    let committed = select(&mut rig.client, &session, 1, snapshot)
+        .await
+        .expect("当前快照应成功");
+    assert_eq!(committed.commit_text, "尼");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn escape_clears_the_composition_on_every_backend() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &session, "ni").await;
+    let cancelled = key(&mut rig.client, &session, VK_ESC).await.expect("Esc");
+    assert_eq!(cancelled.code, PinyinOutcome::Cancelled as i32);
+    assert_eq!(cancelled.preedit, "");
+    // 重新开始:两路都在(总数 15 说明 b 也参与)。
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(total(&result), 15);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 失败与隔离
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_slow_secondary_backend_drops_out_without_slowing_the_key() {
+    // b 每个 RPC 固定慢 400 毫秒,超过 pinyin_lane_wait_ms(100)。a 正常。
+    let mut slow = fake("b", vec![("ni", vec!["霓虹"])]);
+    slow.faults.delay = Duration::from_millis(400);
+    let mut rig = rig_with(vec![fake("a", vec![]), slow], 100, true).await;
+    let session = open(&mut rig.client).await;
+    let started = Instant::now();
+    let result = key(&mut rig.client, &session, letter('n'))
+        .await
+        .expect("n");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "次要后端不应拖慢按键:{elapsed:?}"
+    );
+    assert_eq!(result.preedit, "n");
+    let result = key(&mut rig.client, &session, letter('i'))
+        .await
+        .expect("i");
+    // b 退出了:候选只有 a 的 14 个,没有 b 的 霓虹。
+    assert_eq!(total(&result), 14);
+    assert!(!page_texts(&result).contains(&"霓虹"));
+    // a 的组合照常上屏。
+    let committed = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    assert_eq!(committed.commit_text, "你");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_backend_that_disconnects_mid_composition_leaves_the_rest_working() {
+    // b 在启动后约 800 毫秒断开。
+    let mut dying = fake("b", vec![("ni", vec!["霓虹"])]);
+    dying.faults.disconnect_after = Some(Duration::from_millis(800));
+    let mut rig = rig(vec![fake("a", vec![]), dying]).await;
+    let session = open(&mut rig.client).await;
+    let first = key(&mut rig.client, &session, letter('n'))
+        .await
+        .expect("n");
+    assert_eq!(first.preedit, "n");
+    wait_pinyin_state(&mut rig.client, pb::ServiceState::Degraded).await;
+    let result = key(&mut rig.client, &session, letter('i'))
+        .await
+        .expect("i");
+    assert_eq!(result.preedit, "ni");
+    assert_eq!(total(&result), 14, "b 已断开,只剩 a 的候选");
+    let committed = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    assert_eq!(committed.commit_text, "你");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn when_every_backend_is_gone_the_key_fails_and_the_composition_is_lost() {
+    let mut a = fake("a", vec![]);
+    a.faults.disconnect_after = Some(Duration::from_millis(800));
+    let mut b = fake("b", vec![("ni", vec!["霓虹"])]);
+    b.faults.disconnect_after = Some(Duration::from_millis(800));
+    let mut rig = rig(vec![a, b]).await;
+    let session = open(&mut rig.client).await;
+    key(&mut rig.client, &session, letter('n'))
+        .await
+        .expect("n");
+    wait_pinyin_state(&mut rig.client, pb::ServiceState::Unavailable).await;
+    let error = key(&mut rig.client, &session, letter('i'))
+        .await
+        .expect_err("全部后端不可用");
+    assert_eq!(error.code, ClientErrorCode::CapabilityUnavailable as i32);
+    // 空格不再有组合可上屏。
+    let after = key(&mut rig.client, &session, VK_SPACE).await;
+    assert!(
+        after
+            .map(|r| r.code == PinyinOutcome::Unhandled as i32)
+            .unwrap_or(true),
+        "组合已丢弃,空格不能上屏"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn closing_a_session_resets_every_backend_so_another_session_can_use_them() {
+    // 假后端同一时间只让一个会话占用拼音。第一个会话在两台上都有组合;关闭后第二个会话两台都能用。
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let first = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &first, "ni").await;
+    close(&mut rig.client, &first).await;
+    let second = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &second, "ni").await;
+    assert_eq!(total(&result), 15, "两台后端都应已释放");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_session_cannot_start_while_the_first_holds_the_backends() {
+    // 作为上一个测试的对照:不关闭第一个会话时,第二个会话拿不到任何一台后端。
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["霓虹"])]),
+    ])
+    .await;
+    let first = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &first, "n").await;
+    let second = open(&mut rig.client).await;
+    let error = key(&mut rig.client, &second, letter('n'))
+        .await
+        .expect_err("后端被第一个会话占用");
+    assert_eq!(error.code, ClientErrorCode::CapabilityUnavailable as i32);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 配置与状态
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_single_entry_in_pinyin_engines_picks_that_backend_only() {
+    // 两台都声明了拼音,但只有 b 列在 pinyin_engines 里:走原来的单后端路径,只看 b。
+    let specs = vec![fake("a", vec![]), fake("b", vec![("ni", vec!["霓虹"])])];
+    let mut fakes = Vec::new();
+    for spec in &specs {
+        fakes.push(start_fake(spec).await);
+    }
+    let ports: Vec<(&str, u16)> = specs
+        .iter()
+        .zip(&fakes)
+        .map(|(spec, fake)| (spec.id, port_of(fake)))
+        .collect();
+    let mut rig = start(&ports, &["b"], 150, fakes, true).await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(page_texts(&result), ["霓虹"]);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 来源信息(决策 0014):候选由谁给出、谁在参与、首项为什么是它
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn each_candidate_reports_which_backends_gave_it() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    // 你、尼 两台都给;泥 只有 a;霓虹 只有 b。
+    assert_eq!(page_texts(&result), ["你", "尼", "泥", "霓虹", "呢"]);
+    assert_eq!(page_sources(&result), ["a,b", "a,b", "a", "b", "a"]);
+    assert_eq!(
+        page_lanes(&result),
+        [("a".to_string(), true), ("b".to_string(), true)]
+    );
+    // 首项是锚定后端 a 自己的第一项。
+    assert_eq!(preferred(&result), pb::PreferredReason::Anchor as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_majority_first_choice_is_reported_as_consensus() {
+    // a 的第一项是 尼,b 和 c 的第一项都是 你:严格多于一半,取代锚定后端的第一项。
+    let mut rig = rig(vec![
+        fake("a", vec![("ni", vec!["尼", "你"])]),
+        fake("b", vec![("ni", vec!["你", "尼"])]),
+        fake("c", vec![("ni", vec!["你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(page_texts(&result)[0], "你");
+    assert_eq!(page_sources(&result)[0], "a,b,c");
+    assert_eq!(preferred(&result), pb::PreferredReason::Consensus as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_backend_that_dropped_out_is_marked_and_stops_giving_sources() {
+    let mut slow = fake("b", vec![("ni", vec!["霓虹"])]);
+    slow.faults.delay = Duration::from_millis(400);
+    let mut rig = rig_with(vec![fake("a", vec![]), slow], 100, true).await;
+    let session = open(&mut rig.client).await;
+    key(&mut rig.client, &session, letter('n')).await.expect("n");
+    let result = key(&mut rig.client, &session, letter('i')).await.expect("i");
+    // b 退出了:它仍在 lanes 里,但标为退出;候选的来源只剩 a;只剩一路时没有"优选"缘由。
+    assert_eq!(
+        page_lanes(&result),
+        [("a".to_string(), true), ("b".to_string(), false)]
+    );
+    assert!(page_sources(&result).iter().all(|s| s == "a"));
+    assert_eq!(preferred(&result), pb::PreferredReason::Unspecified as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_single_backend_path_sends_no_source_information() {
+    let specs = vec![fake("a", vec![]), fake("b", vec![("ni", vec!["霓虹"])])];
+    let mut fakes = Vec::new();
+    for spec in &specs {
+        fakes.push(start_fake(spec).await);
+    }
+    let ports: Vec<(&str, u16)> = specs
+        .iter()
+        .zip(&fakes)
+        .map(|(spec, fake)| (spec.id, port_of(fake)))
+        .collect();
+    let mut rig = start(&ports, &["b"], 150, fakes, true).await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert!(page_sources(&result).is_empty());
+    assert!(page_lanes(&result).is_empty());
+    assert_eq!(preferred(&result), pb::PreferredReason::Unspecified as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn capability_status_aggregates_the_configured_backends() {
+    let mut degraded = fake("b", vec![]);
+    degraded.health = FakeHealth::Degraded;
+    let mut rig = rig(vec![fake("a", vec![]), degraded]).await;
+    wait_pinyin_state(&mut rig.client, pb::ServiceState::Degraded).await;
+    let status = pinyin_status(&mut rig.client).await;
+    assert!(status.usable);
+    assert!(
+        status.detail.contains("多拼音后端") && status.detail.contains("2/2"),
+        "状态说明应汇总各路:{}",
+        status.detail
+    );
+    rig.finish().await;
+}
+
+#[test]
+fn config_rejects_unknown_and_duplicate_pinyin_engines() {
+    let backends = "\n[[backend]]\nid = \"a\"\naddress = \"tcp:127.0.0.1:1\"\n";
+    let unknown = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:1\"\npinyin_engines = [\"a\", \"zzz\"]\n{backends}"
+    );
+    let error = GatewayConfig::from_toml_str(&unknown).expect_err("未登记的后端应被拒绝");
+    assert!(
+        error.to_string().contains("gateway.pinyin_engines"),
+        "{error}"
+    );
+    let duplicate = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:1\"\npinyin_engines = [\"a\", \"a\"]\n{backends}"
+    );
+    let error = GatewayConfig::from_toml_str(&duplicate).expect_err("重复应被拒绝");
+    assert!(error.to_string().contains("重复"), "{error}");
+    let zero_wait =
+        format!("[gateway]\nlisten = \"tcp:127.0.0.1:1\"\npinyin_lane_wait_ms = 0\n{backends}");
+    assert!(GatewayConfig::from_toml_str(&zero_wait).is_err());
+    let fine =
+        format!("[gateway]\nlisten = \"tcp:127.0.0.1:1\"\npinyin_engines = [\"a\"]\n{backends}");
+    let config = GatewayConfig::from_toml_str(&fine).expect("一项是有效配置");
+    assert!(!config.gateway.multi_pinyin());
+    assert_eq!(config.gateway.pinyin_lane_wait_ms, 150);
+}

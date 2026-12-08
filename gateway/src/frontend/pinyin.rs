@@ -58,15 +58,15 @@ use super::speech;
 /// 候选页大小。Gateway 的常量,随每次键请求传给引擎,并在 `CandidatePage.page_size` 里回显。
 pub(crate) const PAGE_SIZE: usize = 5;
 
-const VK_SPACE: u32 = 0x20;
-const VK_PRIOR: u32 = 0x21; // PgUp
-const VK_NEXT: u32 = 0x22; // PgDn
-const VK_UP: u32 = 0x26;
-const VK_DOWN: u32 = 0x28;
-const VK_DIGIT_1: u32 = 0x31;
-const VK_DIGIT_5: u32 = 0x35;
-const VK_LETTER_A: u32 = 0x41;
-const VK_LETTER_Z: u32 = 0x5A;
+pub(super) const VK_SPACE: u32 = 0x20;
+pub(super) const VK_PRIOR: u32 = 0x21; // PgUp
+pub(super) const VK_NEXT: u32 = 0x22; // PgDn
+pub(super) const VK_UP: u32 = 0x26;
+pub(super) const VK_DOWN: u32 = 0x28;
+pub(super) const VK_DIGIT_1: u32 = 0x31;
+pub(super) const VK_DIGIT_5: u32 = 0x35;
+pub(super) const VK_LETTER_A: u32 = 0x41;
+pub(super) const VK_LETTER_Z: u32 = 0x5A;
 
 /// 拼音组合:Gateway 视角下的一段组合。与引擎的组合一一对应(由 `needs_reset` 管理偏差)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,26 +82,40 @@ pub(crate) struct Composition {
     /// 高亮项在全表里的下标。它所在的页就是当前页;空表时为 0。
     pub highlight: usize,
     /// 组合产生时所用的后端连接。连接变化后,组合即已丢失(见 `sync_link`)。
-    pub link: Link,
+    /// 多拼音后端(决策 0009)的组合由多个连接合成,没有单一连接:为 `None`,由 `pinyin_multi` 自己按各路连接检查。
+    pub link: Option<Link>,
+    /// 多拼音后端(决策 0014)的来源信息,只在 `pinyin_multi` 融合时设置;单后端为 `None`。
+    pub note: Option<MultiNote>,
+}
+
+/// 融合结果的来源信息,随候选页发给前端,让界面画出"谁给出了哪个候选、谁在参与"。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MultiNote {
+    /// 与全表 `texts` 一一对应:给出该候选的引擎 id,按引擎优先级排列。
+    pub sources: Vec<Vec<String>>,
+    /// 每个配置的拼音后端一项,按配置顺序;`true` 为这一段组合里仍在参与。
+    pub lanes: Vec<(String, bool)>,
+    /// 第一项(优选)的缘由。
+    pub preferred: pb::PreferredReason,
 }
 
 impl Composition {
-    fn page_count(&self) -> usize {
+    pub(super) fn page_count(&self) -> usize {
         self.texts.len().div_ceil(PAGE_SIZE)
     }
 
-    fn page_index(&self) -> usize {
+    pub(super) fn page_index(&self) -> usize {
         self.highlight / PAGE_SIZE
     }
 
     /// 全表下标 = 当前页起点 + 页内下标。页内下标超出当前页的候选时返回 None。
-    fn index_in_page(&self, row: usize) -> Option<usize> {
+    pub(super) fn index_in_page(&self, row: usize) -> Option<usize> {
         let index = self.page_index() * PAGE_SIZE + row;
         (index < self.texts.len()).then_some(index)
     }
 
     /// 上移高亮,不循环。越过页首就翻到上一页。返回状态是否改变。
-    fn move_up(&mut self) -> bool {
+    pub(super) fn move_up(&mut self) -> bool {
         if self.highlight == 0 {
             return false;
         }
@@ -110,7 +124,7 @@ impl Composition {
     }
 
     /// 下移高亮,不循环。越过页末就翻到下一页。返回状态是否改变。
-    fn move_down(&mut self) -> bool {
+    pub(super) fn move_down(&mut self) -> bool {
         if self.highlight + 1 >= self.texts.len() {
             return false;
         }
@@ -119,7 +133,7 @@ impl Composition {
     }
 
     /// 上一页:高亮到上一页的第一项。已经是第一页时不变。
-    fn page_up(&mut self) -> bool {
+    pub(super) fn page_up(&mut self) -> bool {
         let page = self.page_index();
         if page == 0 {
             return false;
@@ -129,7 +143,7 @@ impl Composition {
     }
 
     /// 下一页:高亮到下一页的第一项。已经是最后一页时不变。
-    fn page_down(&mut self) -> bool {
+    pub(super) fn page_down(&mut self) -> bool {
         let page = self.page_index();
         if page + 1 >= self.page_count() {
             return false;
@@ -138,8 +152,37 @@ impl Composition {
         true
     }
 
+    /// 当前页每个候选的来源。没有来源信息(单后端),或与候选数对不上时为空。
+    fn page_sources(&self, start: usize, end: usize) -> Vec<pb::CandidateSources> {
+        match &self.note {
+            Some(note) if note.sources.len() == self.texts.len() => note.sources[start..end]
+                .iter()
+                .map(|ids| pb::CandidateSources {
+                    engine_ids: ids.clone(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn page_lanes(&self) -> Vec<pb::PinyinLane> {
+        self.note.as_ref().map_or_else(Vec::new, |note| {
+            note.lanes
+                .iter()
+                .map(|(id, active)| pb::PinyinLane {
+                    engine_id: id.clone(),
+                    state: if *active {
+                        pb::PinyinLaneState::Active
+                    } else {
+                        pb::PinyinLaneState::Dropped
+                    } as i32,
+                })
+                .collect()
+        })
+    }
+
     /// 当前页的候选页,给 `CandidatePage` 用。
-    fn candidate_page(&self) -> pb::CandidatePage {
+    pub(super) fn candidate_page(&self) -> pb::CandidatePage {
         let start = (self.page_index() * PAGE_SIZE).min(self.texts.len());
         let end = (start + PAGE_SIZE).min(self.texts.len());
         pb::CandidatePage {
@@ -150,6 +193,9 @@ impl Composition {
             total: self.texts.len() as u32,
             texts: self.texts[start..end].to_vec(),
             highlight_in_page: (self.highlight % PAGE_SIZE) as u32,
+            sources: self.page_sources(start, end),
+            lanes: self.page_lanes(),
+            preferred: self.note.as_ref().map_or(0, |n| n.preferred as i32),
         }
     }
 }
@@ -172,7 +218,11 @@ pub(crate) async fn key(
     }
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
-    let mut result = key_locked(core, session, &mut st, key).await?;
+    let mut result = if super::pinyin_multi::enabled(core) {
+        super::pinyin_multi::key_locked(core, session, &mut st, key).await?
+    } else {
+        key_locked(core, session, &mut st, key).await?
+    };
     // 组合丢失的告知随第一次成功的按键结果送达(只送达一次)。
     result.composition_lost = take_notice(&mut st);
     Ok(result)
@@ -242,7 +292,11 @@ pub(crate) async fn page(
     if st.composition.is_none() {
         return Err(Failure::stale_candidates());
     }
-    prepare(core, session, &mut st).await?;
+    if super::pinyin_multi::enabled(core) {
+        super::pinyin_multi::prepare(core, session, &mut st).await?;
+    } else {
+        prepare(core, session, &mut st).await?;
+    }
     let comp = composition_mut(&mut st)?;
     match direction {
         PageDirection::Previous => comp.page_up(),
@@ -260,7 +314,11 @@ pub(crate) async fn select(
 ) -> Result<pb::PinyinResult, Failure> {
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
-    let mut result = select_locked(core, session, &mut st, index_in_page, snapshot).await?;
+    let mut result = if super::pinyin_multi::enabled(core) {
+        super::pinyin_multi::select_locked(core, session, &mut st, index_in_page, snapshot).await?
+    } else {
+        select_locked(core, session, &mut st, index_in_page, snapshot).await?
+    };
     result.composition_lost = take_notice(&mut st);
     Ok(result)
 }
@@ -295,6 +353,10 @@ pub(crate) async fn reset(core: &Core, session: &Session) -> Result<(), Failure>
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
     }
+    if super::pinyin_multi::enabled(core) {
+        super::pinyin_multi::reset_locked(core, session, &mut st).await;
+        return Ok(());
+    }
     st.composition = None;
     st.needs_reset = true;
     if let Ok(handle) = pinyin_handle(core) {
@@ -325,7 +387,11 @@ pub(crate) async fn retry_orphans(core: &Core) {
             kept.push(orphan);
             continue;
         }
-        if orphan.pinyin {
+        if orphan.pinyin && super::pinyin_multi::enabled(core) {
+            // 多拼音后端:按后端逐个补做 reset。没成功的留在记录里,但不挡住其余记录
+            // (一个一直离线的后端不应该让别的会话的清理一直排队)。
+            super::pinyin_multi::retry_orphan(core, &mut orphan).await;
+        } else if orphan.pinyin {
             let reset = match pinyin_handle(core) {
                 Ok(handle) => engine_reset(&handle, &orphan.id).await.is_ok(),
                 Err(_) => false,
@@ -538,7 +604,8 @@ fn apply_engine_result(
                     cursor: result.cursor,
                     texts: list.texts,
                     highlight: 0,
-                    link,
+                    link: Some(link),
+                    note: None,
                 });
             }
         }
@@ -558,7 +625,7 @@ fn apply_engine_result(
     Ok(result_of(outcome, commit_text, st.composition.as_ref()))
 }
 
-fn result_of(
+pub(super) fn result_of(
     code: PinyinOutcome,
     commit_text: String,
     comp: Option<&Composition>,
@@ -583,7 +650,7 @@ fn result_of(
     }
 }
 
-fn unhandled(st: &SessionState) -> pb::PinyinResult {
+pub(super) fn unhandled(st: &SessionState) -> pb::PinyinResult {
     result_of(
         PinyinOutcome::Unhandled,
         String::new(),
@@ -591,7 +658,7 @@ fn unhandled(st: &SessionState) -> pb::PinyinResult {
     )
 }
 
-fn composing(st: &SessionState) -> Result<pb::PinyinResult, Failure> {
+pub(super) fn composing(st: &SessionState) -> Result<pb::PinyinResult, Failure> {
     Ok(result_of(
         PinyinOutcome::Composing,
         String::new(),
@@ -658,10 +725,11 @@ fn fail_with_prev_reset(
 }
 
 /// 丢弃组合。后端可能仍持有它,所以标记需要 reset;确实丢弃了组合时记下待告知前端。
-fn discard(st: &mut SessionState) {
+pub(super) fn discard(st: &mut SessionState) {
     if st.composition.take().is_some() {
         st.lost_notice = true;
     }
+    st.multi = None;
     st.needs_reset = true;
 }
 
@@ -670,7 +738,10 @@ fn discard(st: &mut SessionState) {
 ///
 /// 事件流和每次 RPC 都调用它,所以组合丢失不依赖前端的下一次调用。
 pub(crate) fn sync_link(st: &mut SessionState, current: Option<Link>) -> bool {
-    let moved = matches!(&st.composition, Some(comp) if Some(comp.link) != current);
+    let moved = matches!(
+        &st.composition,
+        Some(comp) if comp.link.is_some_and(|link| Some(link) != current)
+    );
     if moved {
         discard(st);
     }
@@ -723,20 +794,20 @@ fn still_linked(core: &Core, link: Link) -> bool {
 }
 
 /// 语音段进行中时拼音按键、翻页和选词被拒绝:返回 SPEECH_IN_PROGRESS,组合和引擎都不动。
-fn reject_during_speech(st: &SessionState) -> Result<(), Failure> {
+pub(super) fn reject_during_speech(st: &SessionState) -> Result<(), Failure> {
     if st.speech.is_some() {
         return Err(Failure::speech_in_progress());
     }
     Ok(())
 }
 
-fn composition(st: &SessionState) -> Result<&Composition, Failure> {
+pub(super) fn composition(st: &SessionState) -> Result<&Composition, Failure> {
     st.composition
         .as_ref()
         .ok_or_else(Failure::stale_candidates)
 }
 
-fn composition_mut(st: &mut SessionState) -> Result<&mut Composition, Failure> {
+pub(super) fn composition_mut(st: &mut SessionState) -> Result<&mut Composition, Failure> {
     st.composition
         .as_mut()
         .ok_or_else(Failure::stale_candidates)

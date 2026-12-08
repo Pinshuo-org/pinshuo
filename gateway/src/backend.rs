@@ -206,6 +206,8 @@ impl VocabularyPush {
         match reply.map(|reply| reply.outcome) {
             Ok(Some(set_vocabulary_response::Outcome::Result(result))) => {
                 self.pushed = Some(generation);
+                // 成功了:下一次词表变化立刻再发。重试间隔只管失败之后。
+                self.tried = None;
                 eprintln!(
                     "后端 {id} 词表已下发:{count} 条,后端采用 {} 条",
                     result.accepted

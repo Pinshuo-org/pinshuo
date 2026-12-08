@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use super::error::Failure;
 use super::pinyin::{self, Composition};
+use super::pinyin_multi::{self, Multi};
 use super::speech::{self, Segment};
 use super::speech_history::SpeechHistory;
 
@@ -39,6 +40,8 @@ pub(crate) struct Core {
     next_connection: AtomicU64,
     /// 多引擎选择卡的人工选择记录(选中率条)。
     pub history: SpeechHistory,
+    /// 服务关闭时置为 true,让常驻的状态监视流(WatchStatus)结束。
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 impl Core {
@@ -50,7 +53,18 @@ impl Core {
             sessions: Mutex::new(HashMap::new()),
             orphans: Mutex::new(Vec::new()),
             next_connection: AtomicU64::new(1),
+            closing: tokio::sync::watch::channel(false).0,
         })
+    }
+
+    /// 订阅"服务正在关闭"。
+    pub fn closing(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
+    /// 服务开始关闭:状态监视流随之结束。
+    pub fn begin_close(&self) {
+        self.closing.send_replace(true);
     }
 
     pub fn next_connection(&self) -> ConnId {
@@ -105,6 +119,9 @@ impl Core {
 pub(crate) struct Orphan {
     pub id: String,
     pub pinyin: bool,
+    /// 多拼音后端(决策 0009):还没有重置成功的拼音后端。`pinyin` 为真且它非空时按后端重置;
+    /// 为空时按单后端重置。
+    pub pinyin_lanes: Vec<String>,
     pub speech: bool,
     /// 多引擎语音:还没取消成功的引擎。`speech` 为真且它非空时按引擎取消,为空时按单引擎取消。
     pub lanes: Vec<String>,
@@ -125,6 +142,13 @@ pub(crate) struct SessionState {
     pub closed: bool,
     /// 拼音组合。None 表示没有组合。
     pub composition: Option<Composition>,
+    /// 多拼音后端(决策 0009):组合在各后端上的状态和合并结果。只在配置了两个以上拼音后端时使用;
+    /// 有它时 `composition` 是合并后的候选视图(`link` 为空)。
+    pub multi: Option<Multi>,
+    /// 多拼音后端:可能仍持有本会话组合的后端(调用失败、超时或被丢出组合的),下次组合开始前先重置。
+    pub lane_dirty: BTreeSet<String>,
+    /// 多拼音后端:合并候选的快照号,每次重新合并加一。Gateway 自己分配,从 1 开始。
+    pub multi_snapshot: u64,
     /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
     pub needs_reset: bool,
     /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由事件流(`pinyin_composition_lost`)或
@@ -156,6 +180,9 @@ impl Session {
             state: AsyncMutex::new(SessionState {
                 closed: false,
                 composition: None,
+                multi: None,
+                lane_dirty: BTreeSet::new(),
+                multi_snapshot: 0,
                 needs_reset: false,
                 lost_notice: false,
                 events: None,
@@ -191,9 +218,19 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     st.closed = true;
     st.events = None;
     let pinyin_held = st.composition.take().is_some() || st.needs_reset;
+    let held_lanes = pinyin_multi::held_lanes(&st);
+    st.multi = None;
+    st.lane_dirty.clear();
     st.needs_reset = false;
     let speech_held = st.speech.take().is_some() || st.speech_needs_cancel;
-    let pinyin_failed = pinyin_held && pinyin::release_engine(core, &session.id).await.is_err();
+    let (pinyin_failed, pinyin_lanes) = if !pinyin_held {
+        (false, Vec::new())
+    } else if pinyin_multi::enabled(core) {
+        let failed = pinyin_multi::release_lanes(core, &session.id, &held_lanes).await;
+        (!failed.is_empty(), failed)
+    } else {
+        (pinyin::release_engine(core, &session.id).await.is_err(), Vec::new())
+    };
     // 与收尾(`speech::end_segment`)共用同一个后端步骤;标记仍在,说明取消失败,记入 orphans。
     let speech_failed = if speech_held {
         speech::release_on_engine(core, &session.id, &mut st).await;
@@ -205,6 +242,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
         core.push_orphan(Orphan {
             id: session.id.clone(),
             pinyin: pinyin_failed,
+            pinyin_lanes,
             speech: speech_failed,
             lanes: if speech_failed {
                 super::speech_multi::take_pending(&mut st)

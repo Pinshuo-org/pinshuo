@@ -187,6 +187,7 @@ impl FrontendServer {
 
     /// 关闭服务:释放全部会话,停止接受连接,等待在途请求(有宽限期),删除 socket 文件。
     pub async fn shutdown(mut self) -> Result<(), FrontendError> {
+        self.core.begin_close();
         for session in self.core.take_all() {
             session::release(&self.core, &session).await;
         }
@@ -221,6 +222,7 @@ impl FrontendServer {
 impl Drop for FrontendServer {
     /// 没有调用 shutdown 就丢弃时:停止服务并删除 socket 文件。会话由连接断开路径释放。
     fn drop(&mut self) {
+        self.core.begin_close();
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }

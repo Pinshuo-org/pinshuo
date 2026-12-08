@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use pinshuo_proto::client::{session_event, CapabilityStatus, SessionEvent};
+use pinshuo_proto::client::{session_event, CapabilityStatus, SessionEvent, StatusOverview};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
@@ -35,6 +35,37 @@ use super::speech;
 const OUT_QUEUE: usize = 32;
 
 pub(crate) type EventStream = ReceiverStream<Result<SessionEvent, Status>>;
+pub(crate) type StatusStream = ReceiverStream<Result<StatusOverview, Status>>;
+
+/// 状态监视流(WatchStatus):不需要会话。开流先推一次完整状态,之后每次与上一次推送不同时再推一次完整状态。
+/// 客户端离开(接收端已丢弃)或 Gateway 已不存在时结束。快照的变化可能被 watch 合并,所以只保证最终状态一致。
+pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
+    let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
+    let mut watch = core.gateway.subscribe();
+    let mut closing = core.closing();
+    tokio::spawn(async move {
+        let mut sent: Option<StatusOverview> = None;
+        loop {
+            let overview = watch.borrow_and_update().to_overview();
+            if sent.as_ref() != Some(&overview) {
+                sent = Some(overview.clone());
+                if out_tx.send(Ok(overview)).await.is_err() {
+                    return;
+                }
+            }
+            tokio::select! {
+                changed = watch.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                _ = closing.wait_for(|closing| *closing) => return,
+                _ = out_tx.closed() => return,
+            }
+        }
+    });
+    ReceiverStream::new(out_rx)
+}
 
 /// 为会话开一条事件流。调用方已确认会话存在且未释放。
 pub(crate) async fn attach(

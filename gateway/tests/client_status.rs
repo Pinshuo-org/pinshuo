@@ -1,0 +1,196 @@
+//! 后端状态和状态监视(`GetCapabilities.backends`、`WatchStatus`)的测试:`cargo test -p pinshuo-gateway --test client_status`。
+//!
+//! 后端是进程内真的 gRPC 假后端(pinshuo-backend-fake),前端是真的 Gateway 前端服务,客户端走回环 TCP。
+//! `WatchStatus` 不需要会话:所有用例都没有打开会话。所有等待都有上限(`WAIT`),超时即失败。
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pinshuo_backend_fake::{start as start_fake_server, FakeConfig, FakeServer, ListenAddr as FakeListen};
+use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
+use pinshuo_proto::client::client_service_client::ClientServiceClient;
+use pinshuo_proto::client::{self as pb, GetCapabilitiesRequest, WatchStatusRequest};
+use pinshuo_proto::engine::Capability as EngineCapability;
+use tonic::transport::{Channel, Endpoint};
+use tonic::Streaming;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+type Client = ClientServiceClient<Channel>;
+
+async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("{WAIT:?} 内未完成:{what}"))
+}
+
+async fn start_fake(engine_id: &str, capabilities: &[EngineCapability]) -> (FakeServer, String) {
+    let config = FakeConfig {
+        engine_id: engine_id.to_string(),
+        capabilities: capabilities.to_vec(),
+        ..FakeConfig::default()
+    };
+    let server = bounded(
+        "启动假后端",
+        start_fake_server(FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))), config),
+    )
+    .await
+    .expect("假后端应能启动");
+    let FakeListen::Tcp(addr) = server.addr().clone() else {
+        panic!("回环 TCP 监听应返回 tcp 地址");
+    };
+    (server, format!("tcp:127.0.0.1:{}", addr.port()))
+}
+
+struct Frontend {
+    server: FrontendServer,
+    addr: SocketAddr,
+}
+
+async fn start_frontend(backends: &[(&str, String)]) -> Frontend {
+    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\n");
+    for (id, address) in backends {
+        text.push_str(&format!(
+            "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
+             request_timeout_ms = 300\nconnect_timeout_ms = 300\n\
+             health_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n"
+        ));
+    }
+    let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+    let gateway = bounded("Gateway 启动", Gateway::start(config)).await.expect("Gateway 应能启动");
+    let listener = FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))))
+        .await
+        .expect("前端应能绑定回环端口");
+    let addr = listener.local_addr().expect("TCP 监听有地址");
+    Frontend { server: listener.serve(Arc::new(gateway)), addr }
+}
+
+async fn connect(addr: SocketAddr) -> Client {
+    let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("端点地址有效");
+    let channel = bounded("连接前端", endpoint.connect()).await.expect("前端应可连接");
+    ClientServiceClient::new(channel)
+}
+
+fn backend<'a>(backends: &'a [pb::BackendStatus], id: &str) -> &'a pb::BackendStatus {
+    backends
+        .iter()
+        .find(|b| b.backend_id == id)
+        .unwrap_or_else(|| panic!("状态里没有后端 {id}:{backends:?}"))
+}
+
+async fn next_overview(stream: &mut Streaming<pb::StatusOverview>) -> pb::StatusOverview {
+    bounded("等 StatusOverview", stream.message())
+        .await
+        .expect("流不应出错")
+        .expect("流不应已经结束")
+}
+
+/// 读到满足条件的状态为止(中间的状态被合并或经过过渡态都不影响结论),最多 `WAIT`。
+async fn overview_until(
+    stream: &mut Streaming<pb::StatusOverview>,
+    ready: impl Fn(&pb::StatusOverview) -> bool,
+) -> pb::StatusOverview {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let overview = next_overview(stream).await;
+        if ready(&overview) {
+            return overview;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{WAIT:?} 内状态未满足条件;最后状态 {overview:?}");
+    }
+}
+
+#[tokio::test]
+async fn get_capabilities_lists_every_registered_backend() {
+    let (pinyin, pinyin_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let (speech, speech_addr) = start_fake("fake-speech", &[EngineCapability::Speech]).await;
+    let frontend = start_frontend(&[("alpha", pinyin_addr), ("beta", speech_addr)]).await;
+    let mut client = connect(frontend.addr).await;
+
+    let response = bounded("GetCapabilities", client.get_capabilities(GetCapabilitiesRequest {}))
+        .await
+        .expect("GetCapabilities 应成功")
+        .into_inner();
+    assert_eq!(response.capabilities.len(), 2);
+    assert_eq!(response.backends.len(), 2);
+    let alpha = backend(&response.backends, "alpha");
+    assert!(alpha.connected);
+    assert_eq!(alpha.engine_id, "fake-pinyin");
+    assert_eq!(alpha.capabilities, vec![pb::Capability::Pinyin as i32]);
+    assert_eq!(alpha.state, pb::ServiceState::Available as i32);
+    let beta = backend(&response.backends, "beta");
+    assert!(beta.connected);
+    assert_eq!(beta.capabilities, vec![pb::Capability::Speech as i32]);
+
+    bounded("关闭前端", frontend.server.shutdown()).await.expect("前端应能关闭");
+    bounded("关闭假后端", pinyin.shutdown()).await.expect("假后端应能关闭");
+    bounded("关闭假后端", speech.shutdown()).await.expect("假后端应能关闭");
+}
+
+#[tokio::test]
+async fn watch_status_needs_no_session_and_follows_a_backend_going_down() {
+    let (pinyin, pinyin_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let (speech, speech_addr) = start_fake("fake-speech", &[EngineCapability::Speech]).await;
+    let frontend = start_frontend(&[("alpha", pinyin_addr), ("beta", speech_addr)]).await;
+    let mut client = connect(frontend.addr).await;
+
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {}))
+        .await
+        .expect("WatchStatus 不需要会话")
+        .into_inner();
+    // 开流先推一次完整状态:两种能力、两个后端,全部可用。
+    let first = overview_until(&mut stream, |o| o.backends.iter().all(|b| b.connected) && o.backends.len() == 2).await;
+    assert_eq!(first.protocol_version, pinshuo_proto::CLIENT_PROTOCOL_VERSION);
+    assert_eq!(first.capabilities.len(), 2);
+    assert!(first.capabilities.iter().all(|c| c.usable));
+
+    // 语音后端停掉:语音能力不可用,beta 显示未连接,alpha 不受影响。
+    bounded("关闭假后端", speech.shutdown()).await.expect("假后端应能关闭");
+    let down = overview_until(&mut stream, |o| o.backends.iter().any(|b| b.backend_id == "beta" && !b.connected)).await;
+    let beta = backend(&down.backends, "beta");
+    assert_eq!(beta.state, pb::ServiceState::Unavailable as i32);
+    assert!(backend(&down.backends, "alpha").connected);
+    let speech_status = down
+        .capabilities
+        .iter()
+        .find(|c| c.capability == pb::Capability::Speech as i32)
+        .expect("状态里有语音能力");
+    assert!(!speech_status.usable, "语音后端停掉后语音能力应不可用:{speech_status:?}");
+    let pinyin_status = down
+        .capabilities
+        .iter()
+        .find(|c| c.capability == pb::Capability::Pinyin as i32)
+        .expect("状态里有拼音能力");
+    assert!(pinyin_status.usable);
+
+    bounded("关闭前端", frontend.server.shutdown()).await.expect("前端应能关闭");
+    bounded("关闭假后端", pinyin.shutdown()).await.expect("假后端应能关闭");
+}
+
+/// Gateway 不在线时流本身就是信号:前端服务关掉后,已开的流必须结束或报错,不能一直挂着。
+#[tokio::test]
+async fn watch_status_ends_when_the_gateway_goes_away() {
+    let (fake, addr) = start_fake("fake", &[EngineCapability::Pinyin, EngineCapability::Speech]).await;
+    let frontend = start_frontend(&[("only", addr)]).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {}))
+        .await
+        .expect("WatchStatus 应成功")
+        .into_inner();
+    next_overview(&mut stream).await;
+
+    bounded("关闭前端", frontend.server.shutdown()).await.expect("前端应能关闭");
+    let ended = bounded("流应结束", async {
+        loop {
+            match stream.message().await {
+                Ok(Some(_)) => continue, // 关闭前已排队的状态
+                Ok(None) | Err(_) => return,
+            }
+        }
+    })
+    .await;
+    let _ = ended;
+    bounded("关闭假后端", fake.shutdown()).await.expect("假后端应能关闭");
+}

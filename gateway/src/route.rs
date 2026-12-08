@@ -7,6 +7,8 @@
 //! - 两个以上后端声明了同一能力:两者都不路由,状态为不可用(声明冲突)。不静默选一个。
 //! - 配置了 `speech_engines` 时,语音只看列表里的后端:一项就路由到它;两项以上是多引擎语音,
 //!   没有单一路由(`route` 为空),状态按各引擎汇总:都可用为可用,部分可用为降级,都不可用为不可用。
+//! - 拼音同理(`pinyin_engines`,决策 0009):一项就路由到它;两项以上是多拼音后端,没有单一路由,
+//!   状态按各后端汇总(规则与多引擎语音相同)。
 //! - 没有后端声明它:若有协议版本不兼容的后端声明了它,原因是协议不兼容;若还有后端未确认能力,
 //!   原因取那个后端的连接情况;否则为未登记。
 
@@ -23,6 +25,23 @@ use crate::config::BackendConfig;
 use crate::status::{
     BackendStatus, Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason,
 };
+
+/// 配置指定的引擎范围:语音和拼音各自只看列表里的后端(列表为空时看全部声明了它的后端)。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub speech: Vec<String>,
+    pub pinyin: Vec<String>,
+}
+
+impl Scope {
+    /// 某种能力的配置列表。
+    pub fn list(&self, capability: Capability) -> &[String] {
+        match capability {
+            Capability::Speech => &self.speech,
+            Capability::Pinyin => &self.pinyin,
+        }
+    }
+}
 
 /// 后端在能力发现时声明的内容。
 #[derive(Debug, Clone)]
@@ -103,11 +122,11 @@ impl Slot {
 }
 
 /// 计算全部状态。
-pub(crate) fn compute(slots: &[Slot], speech_engines: &[String]) -> Snapshot {
+pub(crate) fn compute(slots: &[Slot], scope: &Scope) -> Snapshot {
     Snapshot {
         capabilities: Capability::ALL
             .into_iter()
-            .map(|capability| capability_status(capability, slots, speech_engines))
+            .map(|capability| capability_status(capability, slots, scope))
             .collect(),
         backends: slots.iter().map(backend_status).collect(),
     }
@@ -117,14 +136,11 @@ pub(crate) fn compute(slots: &[Slot], speech_engines: &[String]) -> Snapshot {
 pub(crate) fn capability_status(
     capability: Capability,
     slots: &[Slot],
-    speech_engines: &[String],
+    scope: &Scope,
 ) -> CapabilityStatus {
-    // 语音只看 speech_engines 里的后端(列表为空时看全部)。
-    let in_scope = |slot: &&Slot| {
-        capability != Capability::Speech
-            || speech_engines.is_empty()
-            || speech_engines.contains(&slot.id)
-    };
+    // 语音只看 speech_engines、拼音只看 pinyin_engines 里的后端(列表为空时看全部)。
+    let configured_list = scope.list(capability);
+    let in_scope = |slot: &&Slot| configured_list.is_empty() || configured_list.contains(&slot.id);
     let scoped: Vec<&Slot> = slots.iter().filter(in_scope).collect();
     let declarers: Vec<&Slot> = scoped
         .iter()
@@ -132,8 +148,8 @@ pub(crate) fn capability_status(
         .filter(|slot| slot.declares_usable(capability))
         .collect();
 
-    if capability == Capability::Speech && speech_engines.len() >= 2 && !declarers.is_empty() {
-        return multi_speech_status(&declarers, speech_engines.len());
+    if configured_list.len() >= 2 && !declarers.is_empty() {
+        return multi_status(capability, &declarers, configured_list.len());
     }
 
     let (state, reason, detail, route) = match declarers.as_slice() {
@@ -199,8 +215,12 @@ pub(crate) fn capability_status(
     }
 }
 
-/// 多引擎语音的汇总状态:没有单一路由。`configured` 是 speech_engines 的项数。
-fn multi_speech_status(declarers: &[&Slot], configured: usize) -> CapabilityStatus {
+/// 多引擎(语音或拼音)的汇总状态:没有单一路由。`configured` 是配置列表的项数。
+fn multi_status(capability: Capability, declarers: &[&Slot], configured: usize) -> CapabilityStatus {
+    let what = match capability {
+        Capability::Speech => "多引擎语音",
+        Capability::Pinyin => "多拼音后端",
+    };
     let health = |slot: &Slot| {
         if slot.client.is_none() {
             (
@@ -240,7 +260,7 @@ fn multi_speech_status(declarers: &[&Slot], configured: usize) -> CapabilityStat
             ServiceState::Degraded,
             StatusReason::Other,
             format!(
-                "多引擎语音:{}/{} 路可用(不可用或降级:{}{})",
+                "{what}:{}/{} 路可用(不可用或降级:{}{})",
                 usable,
                 configured,
                 down.join("、"),
@@ -253,7 +273,7 @@ fn multi_speech_status(declarers: &[&Slot], configured: usize) -> CapabilityStat
         )
     };
     CapabilityStatus {
-        capability: Capability::Speech,
+        capability,
         state,
         reason,
         detail,

@@ -2227,6 +2227,7 @@ impl EngineService for PinyinStub {
                 snapshot: 1,
                 texts: vec!["你".to_string()],
                 page_size: 5,
+                consumed_lens: Vec::new(),
             }),
         };
         Ok(Response::new(EngKeyResponse {

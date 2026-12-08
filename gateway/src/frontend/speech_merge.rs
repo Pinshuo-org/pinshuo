@@ -237,11 +237,11 @@ mod tests {
     fn identical_results_merge_into_one_item_with_the_first_engines_wording() {
         let items = group(&r(&[
             ("doubao", "好的,收到。"),
-            ("local", "好的 收到"),
+            ("sensevoice", "好的 收到"),
             ("azure", "好的收到"),
         ]));
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].engine_ids, ["doubao", "local", "azure"]);
+        assert_eq!(items[0].engine_ids, ["doubao", "sensevoice", "azure"]);
         assert_eq!(items[0].text, "好的,收到。");
     }
 
@@ -250,36 +250,36 @@ mod tests {
         let items = group(&r(&[
             ("doubao", "天汽很好"),
             ("xunfei", "天气很好"),
-            ("local", "天气很好"),
+            ("sensevoice", "天气很好"),
         ]));
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "天气很好");
-        assert_eq!(items[0].engine_ids, ["xunfei", "local"]);
+        assert_eq!(items[0].engine_ids, ["xunfei", "sensevoice"]);
         let items = group(&r(&[("doubao", "甲"), ("xunfei", "乙")]));
         assert_eq!(items[0].text, "甲");
     }
 
     #[test]
     fn empty_results_are_ignored() {
-        let items = group(&r(&[("doubao", "  "), ("local", "你好")]));
+        let items = group(&r(&[("doubao", "  "), ("sensevoice", "你好")]));
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].engine_ids, ["local"]);
+        assert_eq!(items[0].engine_ids, ["sensevoice"]);
     }
 
     #[test]
     fn auto_pick_follows_the_configured_engine_order() {
-        let order: Vec<String> = ["doubao", "xunfei", "local"]
+        let order: Vec<String> = ["doubao", "xunfei", "sensevoice"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let items = group(&r(&[
             ("xunfei", "天气很好"),
-            ("local", "天气很好"),
+            ("sensevoice", "天气很好"),
             ("doubao", "天汽很好"),
         ]));
         // 多数在第 0 项,但首选引擎 doubao 在第 1 项:自动选用 doubao 所在的项。
         assert_eq!(auto_index(&items, &order), 1);
-        let only = group(&r(&[("local", "你好"), ("xunfei", "您好")]));
+        let only = group(&r(&[("sensevoice", "你好"), ("xunfei", "您好")]));
         assert_eq!(
             auto_index(&only, &order),
             1,

@@ -186,6 +186,25 @@ pub struct BackendStatus {
     pub detail: String,
 }
 
+impl BackendStatus {
+    /// 转成客户端协议的 `BackendStatus` 消息(只用于展示)。
+    pub fn to_client_proto(&self) -> pb::BackendStatus {
+        pb::BackendStatus {
+            backend_id: self.id.clone(),
+            engine_id: self.engine_id.clone().unwrap_or_default(),
+            capabilities: self
+                .capabilities
+                .iter()
+                .map(|capability| capability.to_client() as i32)
+                .collect(),
+            connected: self.connected,
+            state: self.state.to_client() as i32,
+            reason: self.reason.to_client() as i32,
+            detail: self.detail.clone(),
+        }
+    }
+}
+
 /// 某一时刻的全部状态:每种能力一条、每个后端一条。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -194,6 +213,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// 转成客户端协议的 `StatusOverview`:全部能力和全部后端,供 WatchStatus 推送。
+    pub fn to_overview(&self) -> pb::StatusOverview {
+        pb::StatusOverview {
+            protocol_version: pinshuo_proto::CLIENT_PROTOCOL_VERSION,
+            capabilities: self.capabilities.iter().map(CapabilityStatus::to_client_proto).collect(),
+            backends: self.backends.iter().map(BackendStatus::to_client_proto).collect(),
+        }
+    }
+
     /// 某种能力的状态。快照总是包含全部能力,所以只在没有该能力时返回 `None`。
     pub fn capability(&self, capability: Capability) -> Option<&CapabilityStatus> {
         self.capabilities

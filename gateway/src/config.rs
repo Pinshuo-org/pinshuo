@@ -61,6 +61,15 @@ pub struct GatewaySection {
     ///   (决策 0007)。第一项是自动选择的首选。
     #[serde(default)]
     pub speech_engines: Vec<String>,
+    /// 同时使用的拼音后端(后端 id,按优先级排列;决策 0009)。缺省为空:拼音由唯一声明了拼音能力的后端提供。
+    /// - 一项:只用这一个后端的拼音(用来在几个拼音后端里选一个)。
+    /// - 两项以上:多拼音后端。每次按键同时交给每个后端,候选按名次融合(RRF),第一项由第一个有候选的后端锚定。
+    #[serde(default)]
+    pub pinyin_engines: Vec<String>,
+    /// 多拼音后端:一次按键里,等次要后端的时间(毫秒)。第一个后端(锚定)等到它自己的请求超时;
+    /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
+    #[serde(default = "default_pinyin_lane_wait_ms")]
+    pub pinyin_lane_wait_ms: u64,
     /// 多引擎结果不一致时,选择卡的倒计时(毫秒)。缺省时按差异多少在 3 到 10 秒之间浮动
     /// (1 个字 3 秒,按对数增长,32 个字以上 10 秒);设为 0 则没有倒计时,一直等用户选择。
     #[serde(default)]
@@ -101,6 +110,16 @@ impl GatewaySection {
     /// 配置了两个以上语音引擎:多引擎语音。
     pub fn multi_speech(&self) -> bool {
         self.speech_engines.len() >= 2
+    }
+
+    /// 配置了两个以上拼音后端:多拼音后端(决策 0009)。
+    pub fn multi_pinyin(&self) -> bool {
+        self.pinyin_engines.len() >= 2
+    }
+
+    /// 多拼音后端里次要后端的等待时间。
+    pub fn pinyin_lane_wait(&self) -> Duration {
+        Duration::from_millis(self.pinyin_lane_wait_ms)
     }
 }
 
@@ -164,6 +183,10 @@ fn default_retry_max_ms() -> u64 {
 
 fn default_speech_straggler_wait_ms() -> u64 {
     DEFAULT_SPEECH_STRAGGLER_WAIT_MS
+}
+
+fn default_pinyin_lane_wait_ms() -> u64 {
+    150
 }
 
 fn default_voice_correction() -> bool {
@@ -382,21 +405,27 @@ impl GatewayConfig {
                 ));
             }
         }
-        let mut engines = HashSet::new();
-        for id in &self.gateway.speech_engines {
-            if !self.backend.iter().any(|backend| &backend.id == id) {
-                return Err(invalid(
-                    "gateway.speech_engines".to_string(),
-                    format!("引用了没有登记的后端 {id:?}"),
-                ));
-            }
-            if !engines.insert(id.as_str()) {
-                return Err(invalid(
-                    "gateway.speech_engines".to_string(),
-                    format!("后端 {id:?} 重复出现"),
-                ));
+        for (field, list) in [
+            ("gateway.speech_engines", &self.gateway.speech_engines),
+            ("gateway.pinyin_engines", &self.gateway.pinyin_engines),
+        ] {
+            let mut engines = HashSet::new();
+            for id in list {
+                if !self.backend.iter().any(|backend| &backend.id == id) {
+                    return Err(invalid(
+                        field.to_string(),
+                        format!("引用了没有登记的后端 {id:?}"),
+                    ));
+                }
+                if !engines.insert(id.as_str()) {
+                    return Err(invalid(
+                        field.to_string(),
+                        format!("后端 {id:?} 重复出现"),
+                    ));
+                }
             }
         }
+        check_duration("gateway", "pinyin_lane_wait_ms", self.gateway.pinyin_lane_wait_ms)?;
         Ok(())
     }
 }

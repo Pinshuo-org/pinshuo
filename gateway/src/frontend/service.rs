@@ -76,6 +76,7 @@ fn connection_of<T>(request: &Request<T>) -> Result<ConnId, Failure> {
 #[tonic::async_trait]
 impl ClientService for ClientServiceImpl {
     type SessionEventsStream = EventStream;
+    type WatchStatusStream = events::StatusStream;
 
     async fn open_session(
         &self,
@@ -113,18 +114,29 @@ impl ClientService for ClientServiceImpl {
         &self,
         _request: Request<pb::GetCapabilitiesRequest>,
     ) -> Result<Response<pb::GetCapabilitiesResponse>, Status> {
-        let capabilities = self
-            .core
-            .gateway
-            .snapshot()
+        let snapshot = self.core.gateway.snapshot();
+        let capabilities = snapshot
             .capabilities
             .iter()
             .map(|status| status.to_client_proto())
             .collect();
+        let backends = snapshot
+            .backends
+            .iter()
+            .map(|backend| backend.to_client_proto())
+            .collect();
         Ok(Response::new(pb::GetCapabilitiesResponse {
             protocol_version: CLIENT_PROTOCOL_VERSION,
             capabilities,
+            backends,
         }))
+    }
+
+    async fn watch_status(
+        &self,
+        _request: Request<pb::WatchStatusRequest>,
+    ) -> Result<Response<Self::WatchStatusStream>, Status> {
+        Ok(Response::new(events::watch_status(&self.core)))
     }
 
     async fn pinyin_key(

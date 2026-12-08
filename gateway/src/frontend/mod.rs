@@ -15,6 +15,8 @@
 mod error;
 mod events;
 mod pinyin;
+mod pinyin_merge;
+mod pinyin_multi;
 mod service;
 mod session;
 mod speech;

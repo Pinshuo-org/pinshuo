@@ -1,0 +1,838 @@
+//! 多拼音后端(决策 0009):一次按键同时交给每个拼音后端,候选按名次融合后给前端。
+//!
+//! 单后端的路径(`pinyin.rs`)不变;配置了两个以上 `gateway.pinyin_engines` 时,`pinyin.rs` 的入口转到这里。
+//!
+//! 状态:
+//! - 每个后端在自己那里持有这个会话的组合(预编辑、候选快照)。Gateway 记下每一路的连接、快照和全表候选
+//!   (`Lane`),以及融合后的候选(`Multi::merged`)。前端看到的是融合后的候选;`Composition` 是它的视图
+//!   (`link` 为空,快照号由 Gateway 分配)。
+//! - 融合在 `pinyin_merge.rs`(RRF 加首位锚定)。锚定后端是还在组合里的、配置里排得最前的那个。
+//!
+//! 按键:
+//! - 字母、退格、Esc 等转发给引擎的键,并发发给组合里的每一路。锚定后端等到它自己的请求超时;
+//!   其余后端超过 `pinyin_lane_wait_ms` 还没回答,这一路就退出本段组合(它的状态已不可信,记为"待重置"),
+//!   下一段组合开始前重置并重新加入。结果码或预编辑与锚定后端不一致的,同样退出。
+//! - 空格、数字、翻页、上下键只在 Gateway 里处理,规则与单后端完全相同。
+//!
+//! 选词(空格、数字键、PinyinSelect):
+//! - 在融合候选的来源后端上选词(优先级最高的先),也在其他给出同一个候选(同样的字、同样的消耗长度)的后端上选词,
+//!   让它们各自的引擎也学到这次选择。
+//! - 没有这个候选的后端,以及选词结果与来源后端不一致的后端,重置后把剩余拼音逐个字母重放进去,
+//!   这样部分选词之后各路的预编辑仍然一致。重放失败或超时的后端退出本段组合。
+//!
+//! 失败:
+//! - 只有一路出问题(断开、超时、不一致):这一路退出,组合在其余后端上继续,候选按剩余后端重新融合,
+//!   快照号加一(前端旧快照上的选词返回 STALE_CANDIDATES)。
+//! - 一路也不剩:与单后端一样,丢弃组合,返回 CAPABILITY_UNAVAILABLE,并告知前端组合已丢失。
+//! - 后端在两次按键之间重启:每次调用先对组合里的每一路做一次 `GetHealth` 探测,再比较连接,
+//!   所以不依赖健康检查的周期。事件流不检查多拼音的连接,组合丢失在下一次调用时发现。
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use pinshuo_proto::client::{self as pb, PinyinOutcome};
+use pinshuo_proto::engine::{
+    self as eng, pinyin_key_response, pinyin_reset_response, pinyin_select_response, SelectKey,
+};
+
+use crate::gateway::Link;
+
+use super::error::Failure;
+use super::pinyin::{
+    self, composing, composition, composition_mut, result_of, unhandled, Composition, PAGE_SIZE,
+    VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
+};
+use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged};
+use super::pinyin::MultiNote;
+use super::session::{Core, Orphan, Session, SessionState};
+
+/// 组合里的一路:一个拼音后端和它这一段组合的状态。
+#[derive(Debug, Clone)]
+pub(crate) struct Lane {
+    /// 在 `pinyin_engines` 里的下标,也是优先级。
+    pub index: usize,
+    pub id: String,
+    /// 这一路的组合所属的连接。连接变化后这一路退出。
+    pub link: Link,
+    /// 这一路引擎的候选快照号。选词时回传给它。
+    pub snapshot: u64,
+    /// 这一路引擎的全表候选和每个候选消耗的拼音字母数。
+    pub texts: Vec<String>,
+    pub consumed: Vec<u32>,
+}
+
+/// 多拼音后端的组合状态。
+#[derive(Debug, Clone)]
+pub(crate) struct Multi {
+    /// 配置里的全部拼音后端(`pinyin_engines`),按优先级;不在 `lanes` 里的就是这一段组合已退出的。
+    pub all_ids: Vec<String>,
+    pub lanes: Vec<Lane>,
+    /// 融合后的候选,与 `Composition::texts` 一一对应。
+    pub merged: Vec<Merged>,
+}
+
+/// 配置了两个以上拼音后端。
+pub(super) fn enabled(core: &Core) -> bool {
+    core.gateway.config().gateway.multi_pinyin()
+}
+
+fn ids(core: &Core) -> &[String] {
+    &core.gateway.config().gateway.pinyin_engines
+}
+
+/// 释放会话时需要重置的后端:组合里的和待重置的。
+pub(super) fn held_lanes(st: &SessionState) -> Vec<String> {
+    let mut held: BTreeSet<String> = st.lane_dirty.clone();
+    if let Some(multi) = &st.multi {
+        held.extend(multi.lanes.iter().map(|lane| lane.id.clone()));
+    }
+    held.into_iter().collect()
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口(由 pinyin.rs 在多后端时转来)
+// ---------------------------------------------------------------------------
+
+/// 按键的主体,在会话的状态锁下执行。规则与 `pinyin::key_locked` 相同,区别在发给引擎的那几步。
+pub(super) async fn key_locked(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    key: pb::KeyEvent,
+) -> Result<pb::PinyinResult, Failure> {
+    let vk = key.virtual_key;
+    let m = key.modifiers.unwrap_or_default();
+    if m.shift || m.control || m.alt || m.meta {
+        return Ok(unhandled(st));
+    }
+
+    if st.composition.is_none() {
+        if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
+            return engine_key(core, session, st, vk).await;
+        }
+        return Ok(unhandled(st));
+    }
+
+    match vk {
+        VK_SPACE => {
+            prepare(core, session, st).await?;
+            let index = composition(st)?.highlight;
+            select_on_lanes(core, session, st, index, SelectKey::Space).await
+        }
+        VK_DIGIT_1..=VK_DIGIT_5 => {
+            prepare(core, session, st).await?;
+            let row = (vk - VK_DIGIT_1) as usize;
+            match composition(st)?.index_in_page(row) {
+                Some(index) => select_on_lanes(core, session, st, index, SelectKey::Digit).await,
+                None => composing(st),
+            }
+        }
+        0x30 | 0x36..=0x39 => Ok(unhandled(st)),
+        VK_UP => navigate(core, session, st, Composition::move_up).await,
+        VK_DOWN => navigate(core, session, st, Composition::move_down).await,
+        VK_PRIOR => navigate(core, session, st, Composition::page_up).await,
+        VK_NEXT => navigate(core, session, st, Composition::page_down).await,
+        _ => engine_key(core, session, st, vk).await,
+    }
+}
+
+/// 选词的主体:按页内下标,快照非零时必须与当前合并快照一致。
+pub(super) async fn select_locked(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    index_in_page: u32,
+    snapshot: u64,
+) -> Result<pb::PinyinResult, Failure> {
+    if snapshot != 0 && snapshot != composition(st)?.snapshot {
+        return Err(Failure::stale_candidates());
+    }
+    if index_in_page as usize >= PAGE_SIZE {
+        return Err(Failure::invalid_candidate());
+    }
+    composition(st)?
+        .index_in_page(index_in_page as usize)
+        .ok_or_else(Failure::invalid_candidate)?;
+    // 准备时可能有一路退出,候选随之重新融合、快照号加一:再校验一次。
+    prepare(core, session, st).await?;
+    let comp = composition(st)?;
+    if snapshot != 0 && snapshot != comp.snapshot {
+        return Err(Failure::stale_candidates());
+    }
+    let index = comp
+        .index_in_page(index_in_page as usize)
+        .ok_or_else(Failure::invalid_candidate)?;
+    select_on_lanes(core, session, st, index, SelectKey::Digit).await
+}
+
+/// 重置:清空组合,并在组合里的和待重置的每一路后端上 reset。失败的留在待重置里,下次组合开始前重试。
+pub(super) async fn reset_locked(core: &Core, session: &Session, st: &mut SessionState) {
+    let mut held = held_lanes(st);
+    held.retain(|id| ids(core).contains(id));
+    st.composition = None;
+    st.multi = None;
+    st.lane_dirty.extend(held.iter().cloned());
+    let results = join_all(held.iter().map(|id| call_reset(core, id, &session.id))).await;
+    for (id, ok) in held.iter().zip(results) {
+        if ok {
+            st.lane_dirty.remove(id);
+        }
+    }
+    sync_needs_reset(st);
+}
+
+/// 释放会话时重置这些后端(`lanes` 为空时重置全部配置的拼音后端)。返回没有成功的后端 id。
+pub(super) async fn release_lanes(core: &Core, session_id: &str, lanes: &[String]) -> Vec<String> {
+    let targets: Vec<String> = if lanes.is_empty() {
+        ids(core).to_vec()
+    } else {
+        lanes.to_vec()
+    };
+    let results = join_all(targets.iter().map(|id| call_reset(core, id, session_id))).await;
+    targets
+        .into_iter()
+        .zip(results)
+        .filter_map(|(id, ok)| (!ok).then_some(id))
+        .collect()
+}
+
+/// 补做一条记录里还没成功的拼音 reset。成功的后端从记录里移除;全部成功时 `pinyin` 清零。
+pub(super) async fn retry_orphan(core: &Core, orphan: &mut Orphan) {
+    let pending = release_lanes(core, &orphan.id, &orphan.pinyin_lanes).await;
+    orphan.pinyin_lanes = pending;
+    orphan.pinyin = !orphan.pinyin_lanes.is_empty();
+}
+
+/// 每次调用前的准备:补做 orphans;组合在时,对每一路探测并检查连接,不再属于当前连接的退出。
+pub(super) async fn prepare(
+    core: &Core,
+    _session: &Session,
+    st: &mut SessionState,
+) -> Result<(), Failure> {
+    pinyin::retry_orphans(core).await;
+    if st.multi.is_none() {
+        return Ok(());
+    }
+    // 探测:让传输连接在比较之前完成重建(后端在两次调用之间重启时,tonic 在这里透明重连,代数加一)。
+    let wait = core.gateway.config().gateway.pinyin_lane_wait();
+    let lane_ids: Vec<String> = st
+        .multi
+        .iter()
+        .flat_map(|multi| multi.lanes.iter().map(|lane| lane.id.clone()))
+        .collect();
+    join_all(
+        lane_ids
+            .iter()
+            .map(|id| within(Some(wait), probe(core, id))),
+    )
+    .await;
+    sync_lanes(core, st)
+}
+
+// ---------------------------------------------------------------------------
+// 按键与选词
+// ---------------------------------------------------------------------------
+
+/// 只在组合里移动高亮或翻页,不调用引擎。
+async fn navigate(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    step: fn(&mut Composition) -> bool,
+) -> Result<pb::PinyinResult, Failure> {
+    prepare(core, session, st).await?;
+    step(composition_mut(st)?);
+    composing(st)
+}
+
+/// 把一个要转发给引擎的键并发发给组合里的每一路,再融合。
+async fn engine_key(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    vk: u32,
+) -> Result<pb::PinyinResult, Failure> {
+    prepare(core, session, st).await?;
+    let ids = ids(core);
+    let wait = core.gateway.config().gateway.pinyin_lane_wait();
+
+    let participants: Vec<usize> = match &st.multi {
+        Some(multi) => multi.lanes.iter().map(|lane| lane.index).collect(),
+        None => {
+            // 新的一段组合:先把待重置的后端重置掉,重置成功的加入。
+            clean_dirty(core, session, st, wait).await;
+            (0..ids.len())
+                .filter(|&i| {
+                    !st.lane_dirty.contains(&ids[i])
+                        && core.gateway.pinyin_link_of(&ids[i]).is_some()
+                })
+                .collect()
+        }
+    };
+    if participants.is_empty() {
+        return Err(fail(st, Failure::unavailable()));
+    }
+    // 先把参与的后端记为待重置,成功处理之后再清掉:前端在后端回答前取消请求(future 被丢弃)时,
+    // 后端可能已经开始组合,留着标记才能在下次清理它(与单后端的 needs_reset 同理)。
+    for &i in &participants {
+        st.lane_dirty.insert(ids[i].clone());
+    }
+    sync_needs_reset(st);
+
+    let anchor = participants[0];
+    let replies = join_all(participants.iter().map(|&i| {
+        let id = &ids[i];
+        async move {
+            let limit = (i != anchor).then_some(wait);
+            (i, within(limit, call_key(core, id, &session.id, vk)).await)
+        }
+    }))
+    .await;
+    apply_key_replies(st, ids, replies)
+}
+
+/// 各路的按键结果 → 会话状态和前端结果。
+fn apply_key_replies(
+    st: &mut SessionState,
+    ids: &[String],
+    replies: Vec<(usize, Option<(Link, eng::PinyinResult)>)>,
+) -> Result<pb::PinyinResult, Failure> {
+    let Some(first) = replies.iter().position(|(_, reply)| reply.is_some()) else {
+        return Err(fail(st, Failure::unavailable()));
+    };
+    let (anchor_code, anchor_preedit) = {
+        let (_, Some((_, result))) = &replies[first] else {
+            unreachable!("上面已确认这一路有结果")
+        };
+        (result.code, result.preedit.clone())
+    };
+    let code = eng::PinyinCode::try_from(anchor_code).unwrap_or(eng::PinyinCode::Unspecified);
+    if code == eng::PinyinCode::Unspecified {
+        return Err(fail(st, Failure::internal("后端返回了未指定的拼音结果")));
+    }
+
+    // 与锚定后端结果码和拼音字母都一致的才算数;其余的保持"待重置",退出这段组合。
+    // 只比字母:各后端的预编辑写法可以不同(有的用撇号分音节,有的不用)。
+    let anchor_letters = letters(&anchor_preedit);
+    let mut good: Vec<(usize, Link, eng::PinyinResult)> = Vec::new();
+    for (i, reply) in replies {
+        if let Some((link, result)) = reply {
+            if result.code == anchor_code && letters(&result.preedit) == anchor_letters {
+                st.lane_dirty.remove(&ids[i]);
+                good.push((i, link, result));
+            }
+        }
+    }
+    let commit_text = if code == eng::PinyinCode::Committed {
+        good[0].2.commit_text.clone()
+    } else {
+        String::new()
+    };
+
+    match code {
+        eng::PinyinCode::Composing | eng::PinyinCode::Committed => {
+            if anchor_preedit.is_empty() {
+                clear_composition(st);
+            } else {
+                install(st, ids, good)?;
+            }
+        }
+        eng::PinyinCode::Cancelled => clear_composition(st),
+        // 引擎没有处理这个键:组合不变。(只有按键路径会到这里。)
+        eng::PinyinCode::Unhandled | eng::PinyinCode::Unspecified => {}
+    }
+    sync_needs_reset(st);
+    let outcome = match code {
+        eng::PinyinCode::Composing => PinyinOutcome::Composing,
+        eng::PinyinCode::Committed => PinyinOutcome::Committed,
+        eng::PinyinCode::Cancelled => PinyinOutcome::Cancelled,
+        _ => PinyinOutcome::Unhandled,
+    };
+    Ok(result_of(outcome, commit_text, st.composition.as_ref()))
+}
+
+/// 在融合候选的来源后端上选词,并让其余各路的预编辑对齐到选词之后的剩余拼音。`index` 是融合候选的全表下标。
+async fn select_on_lanes(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    index: usize,
+    select_key: SelectKey,
+) -> Result<pb::PinyinResult, Failure> {
+    let ids = ids(core);
+    let wait = core.gateway.config().gateway.pinyin_lane_wait();
+    let (merged, lanes) = {
+        let multi = st.multi.as_ref().ok_or_else(Failure::stale_candidates)?;
+        let merged = multi
+            .merged
+            .get(index)
+            .cloned()
+            .ok_or_else(Failure::invalid_candidate)?;
+        (merged, multi.lanes.clone())
+    };
+    let origin = merged.primary().lane;
+
+    // 先把组合里的各路记为待重置(同按键)。
+    for lane in &lanes {
+        st.lane_dirty.insert(lane.id.clone());
+    }
+    sync_needs_reset(st);
+
+    // 第一步:在给出这个候选的每一路上选词(来源后端必须等,其余的限时)。
+    let selected = join_all(merged.sources.iter().filter_map(|source| {
+        let lane = lanes.iter().find(|lane| lane.index == source.lane)?;
+        let limit = (source.lane != origin).then_some(wait);
+        let index_in_lane = source.index as u32;
+        Some(async move {
+            let reply = within(
+                limit,
+                call_select(
+                    core,
+                    &lane.id,
+                    &session.id,
+                    lane.snapshot,
+                    index_in_lane,
+                    select_key,
+                ),
+            )
+            .await;
+            (lane.index, reply)
+        })
+    }))
+    .await;
+
+    let origin_result = selected
+        .iter()
+        .find(|(i, _)| *i == origin)
+        .and_then(|(_, reply)| reply.as_ref())
+        .map(|(_, result)| result.clone());
+    let Some(origin_result) = origin_result else {
+        return Err(fail(st, Failure::unavailable()));
+    };
+    if origin_result.code != eng::PinyinCode::Committed as i32 {
+        return Err(fail(st, Failure::internal("后端选词没有上屏")));
+    }
+    let commit_text = origin_result.commit_text.clone();
+    let remaining = origin_result.preedit.clone();
+    let remaining_letters = letters(&remaining);
+
+    // 与来源后端结果一致的(同样上屏、同样的剩余拼音)已经对齐;其余的要重放。
+    let mut good: Vec<(usize, Link, eng::PinyinResult)> = Vec::new();
+    let mut realign: Vec<usize> = Vec::new();
+    for lane in &lanes {
+        let aligned = selected
+            .iter()
+            .find(|(i, _)| *i == lane.index)
+            .and_then(|(_, reply)| {
+                reply.as_ref().filter(|(_, result)| {
+                    result.code == eng::PinyinCode::Committed as i32
+                        && result.commit_text == commit_text
+                        && letters(&result.preedit) == remaining_letters
+                })
+            });
+        match aligned {
+            Some((link, result)) => good.push((lane.index, *link, result.clone())),
+            None => realign.push(lane.index),
+        }
+    }
+    let realigned = join_all(realign.iter().map(|&i| {
+        let id = &ids[i];
+        let remaining = &remaining;
+        async move {
+            let limit = (i != origin).then_some(wait);
+            (
+                i,
+                within(limit, call_realign(core, id, &session.id, remaining)).await,
+            )
+        }
+    }))
+    .await;
+    for (i, outcome) in realigned {
+        match outcome {
+            Some(Aligned::Composing(link, result))
+                if letters(&result.preedit) == remaining_letters =>
+            {
+                good.push((i, link, result));
+            }
+            // 剩余拼音为空:重置成功就算对齐,没有候选要融合。
+            Some(Aligned::Clean) if remaining_letters.is_empty() => {
+                st.lane_dirty.remove(&ids[i]);
+            }
+            _ => {}
+        }
+    }
+    good.sort_by_key(|(i, _, _)| *i);
+    for (i, _, _) in &good {
+        st.lane_dirty.remove(&ids[*i]);
+    }
+
+    if remaining_letters.is_empty() {
+        clear_composition(st);
+    } else if good.is_empty() {
+        return Err(fail(st, Failure::unavailable()));
+    } else {
+        install(st, ids, good)?;
+    }
+    sync_needs_reset(st);
+    Ok(result_of(
+        PinyinOutcome::Committed,
+        commit_text,
+        st.composition.as_ref(),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 组合状态
+// ---------------------------------------------------------------------------
+
+/// 用各路的结果建立(或替换)组合。每路必须带候选且页大小一致,否则这一路退出;一路也不剩是内部错误。
+/// 预编辑和光标取自第一路(锚定后端)。
+fn install(
+    st: &mut SessionState,
+    ids: &[String],
+    good: Vec<(usize, Link, eng::PinyinResult)>,
+) -> Result<(), Failure> {
+    let mut preedit = None;
+    let mut lanes = Vec::new();
+    for (i, link, result) in good {
+        let Some(list) = result.candidates else {
+            st.lane_dirty.insert(ids[i].clone());
+            continue;
+        };
+        if list.page_size as usize != PAGE_SIZE {
+            st.lane_dirty.insert(ids[i].clone());
+            continue;
+        }
+        // 引擎的消耗长度按它自己的预编辑计(含撇号);换算成字母数,各后端才可比。
+        let plen = result.preedit.len() as u32;
+        let consumed: Vec<u32> = normalize_consumed(&list.consumed_lens, list.texts.len(), plen)
+            .into_iter()
+            .map(|n| letters_before(&result.preedit, n))
+            .collect();
+        preedit.get_or_insert((result.preedit.clone(), result.cursor));
+        lanes.push(Lane {
+            index: i,
+            id: ids[i].clone(),
+            link,
+            snapshot: list.snapshot,
+            texts: list.texts,
+            consumed,
+        });
+    }
+    let Some((preedit, cursor)) = preedit else {
+        return Err(fail(st, Failure::internal("后端有预编辑却没有候选")));
+    };
+    st.multi = Some(Multi {
+        all_ids: ids.to_vec(),
+        lanes,
+        merged: Vec::new(),
+    });
+    rebuild(st, preedit, cursor);
+    Ok(())
+}
+
+/// 按组合里现有各路的候选重新融合,换新快照号、高亮回到第一项。
+fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
+    let Some(multi) = st.multi.as_mut() else {
+        return;
+    };
+    let lists: Vec<LaneList> = multi
+        .lanes
+        .iter()
+        .map(|lane| LaneList {
+            lane: lane.index,
+            weight: 1.0,
+            texts: lane.texts.clone(),
+            consumed: lane.consumed.clone(),
+        })
+        .collect();
+    multi.merged = merge(&lists);
+    let note = note_of(multi);
+    let texts: Vec<String> = multi.merged.iter().map(|m| m.text.clone()).collect();
+    st.multi_snapshot += 1;
+    st.composition = Some(Composition {
+        snapshot: st.multi_snapshot,
+        preedit,
+        cursor,
+        texts,
+        highlight: 0,
+        link: None,
+        note: Some(note),
+    });
+}
+
+/// 融合结果的来源信息:每个候选由哪些引擎给出、各路是否还在参与、首项为什么是它。
+fn note_of(multi: &Multi) -> MultiNote {
+    let name = |lane: usize| {
+        multi
+            .all_ids
+            .get(lane)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let sources = multi
+        .merged
+        .iter()
+        .map(|m| m.sources.iter().map(|s| name(s.lane)).collect())
+        .collect();
+    let lanes = multi
+        .all_ids
+        .iter()
+        .map(|id| (id.clone(), multi.lanes.iter().any(|l| &l.id == id)))
+        .collect();
+    MultiNote {
+        sources,
+        lanes,
+        preferred: preferred_reason(multi),
+    }
+}
+
+/// 首项的缘由。只剩一路时没有"优选"可言:未指定。
+/// 首项是锚定引擎(组合里优先级最高的一路)自己的第一项就是 ANCHOR,否则是多数一致(CONSENSUS)。
+fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
+    let (Some(first), Some(anchor)) = (multi.merged.first(), multi.lanes.iter().min_by_key(|l| l.index)) else {
+        return pb::PreferredReason::Unspecified;
+    };
+    if multi.lanes.len() < 2 {
+        return pb::PreferredReason::Unspecified;
+    }
+    let anchors_own = anchor.texts.first().is_some_and(|t| *t == first.text)
+        && anchor.consumed.first() == Some(&first.consumed);
+    if anchors_own {
+        pb::PreferredReason::Anchor
+    } else {
+        pb::PreferredReason::Consensus
+    }
+}
+
+/// 检查组合里每一路:连接不是当初那一条、或被标为待重置的,退出。有路退出时重新融合;一路也不剩时丢弃组合。
+fn sync_lanes(core: &Core, st: &mut SessionState) -> Result<(), Failure> {
+    let Some(multi) = st.multi.as_mut() else {
+        return Ok(());
+    };
+    let mut removed = Vec::new();
+    multi.lanes.retain(|lane| {
+        let ok = core.gateway.pinyin_link_of(&lane.id) == Some(lane.link)
+            && !st.lane_dirty.contains(&lane.id);
+        if !ok {
+            removed.push(lane.id.clone());
+        }
+        ok
+    });
+    if removed.is_empty() {
+        return Ok(());
+    }
+    st.lane_dirty.extend(removed);
+    sync_needs_reset(st);
+    if st
+        .multi
+        .as_ref()
+        .is_some_and(|multi| multi.lanes.is_empty())
+    {
+        return Err(fail(st, Failure::unavailable()));
+    }
+    let (preedit, cursor) = match &st.composition {
+        Some(comp) => (comp.preedit.clone(), comp.cursor),
+        None => return Ok(()),
+    };
+    rebuild(st, preedit, cursor);
+    Ok(())
+}
+
+/// 组合结束(上屏完、取消、清空):没有组合,也没有各路状态。
+fn clear_composition(st: &mut SessionState) {
+    st.composition = None;
+    st.multi = None;
+}
+
+/// 失败时的状态处理:会失效的失败丢弃组合,把组合里的各路记为待重置。
+fn fail(st: &mut SessionState, failure: Failure) -> Failure {
+    if failure.invalidates {
+        if let Some(multi) = st.multi.take() {
+            st.lane_dirty
+                .extend(multi.lanes.into_iter().map(|lane| lane.id));
+        }
+        pinyin::discard(st);
+    }
+    failure
+}
+
+/// `needs_reset` 在多后端时的含义:还有后端可能持有本会话的组合。
+fn sync_needs_reset(st: &mut SessionState) {
+    st.needs_reset = !st.lane_dirty.is_empty();
+}
+
+/// 新一段组合开始前,把待重置的后端重置掉。成功的从待重置里移除;不可用的留着。
+async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait: Duration) {
+    let dirty: Vec<String> = st
+        .lane_dirty
+        .iter()
+        .filter(|id| ids(core).contains(id))
+        .cloned()
+        .collect();
+    let results = join_all(dirty.iter().map(|id| {
+        within(Some(wait), async {
+            call_reset(core, id, &session.id).await.then_some(())
+        })
+    }))
+    .await;
+    for (id, ok) in dirty.iter().zip(results) {
+        if ok.is_some() {
+            st.lane_dirty.remove(id);
+        }
+    }
+    sync_needs_reset(st);
+}
+
+// ---------------------------------------------------------------------------
+// 对单个后端的调用。失败(含超时、连接变化、业务错误)一律返回 `None` / `false`,由调用方记为待重置。
+// ---------------------------------------------------------------------------
+
+/// 带时限地等一个调用。`limit` 为 `None` 时只受调用自己的请求超时约束。
+async fn within<T>(limit: Option<Duration>, call: impl Future<Output = Option<T>>) -> Option<T> {
+    match limit {
+        None => call.await,
+        Some(limit) => tokio::time::timeout(limit, call).await.ok().flatten(),
+    }
+}
+
+async fn call_key(
+    core: &Core,
+    id: &str,
+    session_id: &str,
+    vk: u32,
+) -> Option<(Link, eng::PinyinResult)> {
+    let handle = core.gateway.pinyin_backend(id).ok()?;
+    let link = handle.link();
+    let mut client = handle.client();
+    let request = eng::PinyinKeyRequest {
+        session_id: session_id.to_string(),
+        key: Some(eng::KeyEvent {
+            virtual_key: vk,
+            modifiers: None,
+        }),
+        candidate_page_size: PAGE_SIZE as u32,
+    };
+    let reply = handle
+        .call(client.pinyin_key(request))
+        .await
+        .ok()?
+        .into_inner();
+    if core.gateway.pinyin_link_of(id) != Some(link) {
+        return None;
+    }
+    match reply.outcome {
+        Some(pinyin_key_response::Outcome::Result(result)) => Some((link, result)),
+        _ => None,
+    }
+}
+
+async fn call_select(
+    core: &Core,
+    id: &str,
+    session_id: &str,
+    snapshot: u64,
+    index: u32,
+    select_key: SelectKey,
+) -> Option<(Link, eng::PinyinResult)> {
+    let handle = core.gateway.pinyin_backend(id).ok()?;
+    let link = handle.link();
+    let mut client = handle.client();
+    let request = eng::PinyinSelectRequest {
+        session_id: session_id.to_string(),
+        snapshot,
+        index,
+        select_key: select_key as i32,
+    };
+    let reply = handle
+        .call(client.pinyin_select(request))
+        .await
+        .ok()?
+        .into_inner();
+    if core.gateway.pinyin_link_of(id) != Some(link) {
+        return None;
+    }
+    match reply.outcome {
+        Some(pinyin_select_response::Outcome::Result(result)) => Some((link, result)),
+        _ => None,
+    }
+}
+
+async fn call_reset(core: &Core, id: &str, session_id: &str) -> bool {
+    let Ok(handle) = core.gateway.pinyin_backend(id) else {
+        return false;
+    };
+    let mut client = handle.client();
+    let request = eng::PinyinResetRequest {
+        session_id: session_id.to_string(),
+    };
+    match handle.call(client.pinyin_reset(request)).await {
+        Ok(reply) => matches!(
+            reply.into_inner().outcome,
+            Some(pinyin_reset_response::Outcome::Result(_))
+        ),
+        Err(_) => false,
+    }
+}
+
+/// 探测一路的连接(GetHealth)。结果不用,作用见 [`prepare`]。
+async fn probe(core: &Core, id: &str) -> Option<()> {
+    let handle = core.gateway.pinyin_backend(id).ok()?;
+    let mut client = handle.client();
+    handle
+        .call(client.get_health(eng::GetHealthRequest {}))
+        .await
+        .ok()?;
+    Some(())
+}
+
+/// 重放的结果。
+enum Aligned {
+    /// 已重置,没有组合(剩余拼音为空)。
+    Clean,
+    /// 已重置并重放了剩余拼音。
+    Composing(Link, eng::PinyinResult),
+}
+
+/// 预编辑里的拼音字母(小写)。撇号是引擎自己加的音节分隔,不算字母;各后端的分隔写法不同,比较时都去掉。
+fn letters(preedit: &str) -> String {
+    preedit
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 预编辑开头 `len` 个字节里的拼音字母数。
+fn letters_before(preedit: &str, len: u32) -> u32 {
+    preedit
+        .char_indices()
+        .take_while(|(at, _)| (*at as u32) < len)
+        .filter(|(_, c)| c.is_ascii_alphabetic())
+        .count() as u32
+}
+
+/// 让一路对齐到剩余拼音:重置,再把剩余拼音的字母逐个发进去(撇号是分隔,不发,引擎自己重新分音节)。
+/// 拼音里有字母和撇号以外的字符(例如已选的汉字)时不能重放,返回 `None`。
+async fn call_realign(core: &Core, id: &str, session_id: &str, remaining: &str) -> Option<Aligned> {
+    if !remaining
+        .bytes()
+        .all(|b| b.is_ascii_alphabetic() || b == b'\'')
+    {
+        return None;
+    }
+    let remaining = letters(remaining);
+    if !call_reset(core, id, session_id).await {
+        return None;
+    }
+    let mut last = None;
+    for letter in remaining.bytes() {
+        last = Some(call_key(core, id, session_id, letter.to_ascii_uppercase() as u32).await?);
+    }
+    Some(match last {
+        None => Aligned::Clean,
+        Some((link, result)) => Aligned::Composing(link, result),
+    })
+}
