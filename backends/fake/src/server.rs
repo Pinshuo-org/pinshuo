@@ -109,6 +109,7 @@ impl fmt::Display for ListenAddr {
 
 /// 正在运行的假后端。丢弃它会关闭服务;需要确认关闭完成时调用 [`FakeServer::shutdown`]。
 pub struct FakeServer {
+    engine: Arc<Engine>,
     addr: ListenAddr,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), tonic::transport::Error>>>,
@@ -118,6 +119,11 @@ impl FakeServer {
     /// 实际监听的地址(端口 0 时已分配为真实端口)。
     pub fn addr(&self) -> &ListenAddr {
         &self.addr
+    }
+
+    /// 最近一次收到的词表和收到词表的次数(测试用)。
+    pub fn vocabulary(&self) -> (Vec<String>, u32) {
+        self.engine.vocabulary()
     }
 
     /// 等待服务结束,例如故障注入的断开时间到了。服务正常运行时会一直等待。
@@ -152,7 +158,7 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
 
     let engine = Arc::new(Engine::new(config.clone()));
     let router = Server::builder().add_service(EngineServiceServer::new(Service::new(
-        engine,
+        engine.clone(),
         &config.faults,
     )));
     let disconnect_after = config.faults.disconnect_after;
@@ -184,6 +190,7 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
         }
     };
     Ok(FakeServer {
+        engine,
         addr,
         stop: Some(stop_tx),
         task: Some(task),

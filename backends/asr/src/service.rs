@@ -16,14 +16,15 @@ use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::speech_poll_result::State as PollState;
 use pinshuo_proto::engine::{
     speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
-    speech_press_response, speech_release_response, Capability, EngineError, ErrorCode,
+    set_vocabulary_response, speech_press_response, speech_release_response, Capability, EngineError, ErrorCode,
     GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse,
     HealthReason, HealthState, PinyinKeyRequest, PinyinKeyResponse, PinyinResetRequest,
     PinyinResetResponse, PinyinSelectRequest, PinyinSelectResponse, SpeechAckRequest,
     SpeechAckResponse, SpeechCancelRequest, SpeechCancelResponse, SpeechDraft, SpeechFinal,
     SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechNoSpeech, SpeechPending,
     SpeechPollRequest, SpeechPollResponse, SpeechPollResult, SpeechPressRequest,
-    SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
+    SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse, SetVocabularyRequest,
+    SetVocabularyResponse, SetVocabularyResult,
 };
 use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
 use serde_json::Value;
@@ -140,6 +141,30 @@ impl Inner {
                 Ok(active)
             }
             _ => Err(Rejection::unknown_session()),
+        }
+    }
+
+    /// 把词表整表交给识别服务(与语音会话无关,另开一条连接)。服务回 `accepted`(采用的条数);
+    /// 服务没有这个方法或拒绝时,不转发它给的细节,只返回固定说明。
+    async fn set_vocabulary(&self, phrases: Vec<String>) -> Result<u32, Rejection> {
+        let sent = phrases.len() as u32;
+        let mut conn = Conn::open(&self.config.socket, self.config.io_timeout)
+            .await
+            .map_err(broken)?;
+        let params = serde_json::json!({ "phrases": phrases });
+        match conn
+            .call_with("vocabulary.set", None, Some(params))
+            .await
+            .map_err(broken)?
+        {
+            Reply::Ok(result) => Ok(result
+                .get("accepted")
+                .and_then(Value::as_u64)
+                .map_or(sent, |n| n.min(u64::from(u32::MAX)) as u32)),
+            Reply::Refused(_) => Err(Rejection::new(
+                ErrorCode::InvalidRequest,
+                "识别服务没有采用这份词表",
+            )),
         }
     }
 
@@ -371,6 +396,27 @@ impl EngineService for Service {
             engine_exclusive: false,
             engine_id: self.inner.config.engine_id.clone(),
             speech_level: self.inner.config.level_command.is_some(),
+            supports_vocabulary: self.inner.config.vocabulary,
+        }))
+    }
+
+    async fn set_vocabulary(
+        &self,
+        request: Request<SetVocabularyRequest>,
+    ) -> Result<Response<SetVocabularyResponse>, Status> {
+        if !self.inner.config.vocabulary {
+            return Err(Status::unimplemented("后端没有声明词表能力"));
+        }
+        let phrases = request.into_inner().phrases;
+        let outcome = match self
+            .detached(move |i| async move { i.set_vocabulary(phrases).await })
+            .await
+        {
+            Ok(accepted) => set_vocabulary_response::Outcome::Result(SetVocabularyResult { accepted }),
+            Err(r) => set_vocabulary_response::Outcome::Error(r.into()),
+        };
+        Ok(Response::new(SetVocabularyResponse {
+            outcome: Some(outcome),
         }))
     }
 

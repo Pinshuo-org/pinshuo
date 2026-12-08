@@ -12,6 +12,8 @@ pub struct Config {
     pub socket: PathBuf,
     /// 输入电平读者的命令(程序加参数,标准输出是 s16le 单声道原始音频)。`None` 时能力声明里 `speech_level` 为假。
     pub level_command: Option<Vec<OsString>>,
+    /// 识别服务接受词表(方法 `vocabulary.set`)。为真时能力声明里 `supports_vocabulary` 为真。
+    pub vocabulary: bool,
     /// 与服务之间一次请求和应答的上限。
     pub io_timeout: Duration,
     /// 一段语音在没有任何后续调用时的最长保留时间。超过后,新的按下可以顶替它(Gateway 异常退出时不会永久占住引擎)。
@@ -24,6 +26,7 @@ impl Config {
             engine_id: engine_id.into(),
             socket: socket.into(),
             level_command: None,
+            vocabulary: false,
             io_timeout: Duration::from_secs(5),
             stale_after: Duration::from_secs(120),
         }

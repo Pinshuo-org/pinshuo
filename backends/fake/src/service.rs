@@ -8,12 +8,13 @@ use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::{
     pinyin_key_response, pinyin_select_response, pinyin_reset_response,
     speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
-    speech_press_response, speech_release_response, Capability, GetCapabilitiesRequest,
+    speech_press_response, speech_release_response, set_vocabulary_response, Capability, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, PinyinKeyRequest,
     PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
     PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse, SpeechCancelRequest,
     SpeechCancelResponse, SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechPollRequest, SpeechPollResponse, SpeechPressRequest,
-    SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
+    SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse, SetVocabularyRequest,
+    SetVocabularyResponse, SetVocabularyResult,
 };
 use tonic::{Request, Response, Status};
 
@@ -215,6 +216,22 @@ impl EngineService for Service {
         };
         Ok(Response::new(SpeechLevelResponse {
             outcome: Some(outcome),
+        }))
+    }
+
+    async fn set_vocabulary(
+        &self,
+        request: Request<SetVocabularyRequest>,
+    ) -> Result<Response<SetVocabularyResponse>, Status> {
+        self.gate.enter().await?;
+        if !self.engine.vocabulary_declared() {
+            return Err(Status::unimplemented("后端未声明词表能力"));
+        }
+        let accepted = self.engine.set_vocabulary(request.into_inner().phrases);
+        Ok(Response::new(SetVocabularyResponse {
+            outcome: Some(set_vocabulary_response::Outcome::Result(
+                SetVocabularyResult { accepted },
+            )),
         }))
     }
 

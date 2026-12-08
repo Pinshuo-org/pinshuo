@@ -44,6 +44,10 @@ struct Cli {
     #[arg(long, value_name = "COMMAND")]
     level_command: Option<String>,
 
+    /// 识别服务接受词表:Gateway 下发的热词和术语交给它(方法 vocabulary.set)。设置后能力声明里 supports_vocabulary 为真
+    #[arg(long)]
+    vocabulary: bool,
+
     /// 与识别服务之间一次请求和应答的上限(毫秒)
     #[arg(long, value_name = "MS", default_value_t = 5000)]
     io_timeout_ms: u64,
@@ -66,6 +70,7 @@ async fn main() -> ExitCode {
     }
     let mut config = Config::new(cli.engine_id.clone(), cli.socket.clone());
     config.io_timeout = Duration::from_millis(cli.io_timeout_ms);
+    config.vocabulary = cli.vocabulary;
     if let Some(text) = &cli.level_command {
         let command: Vec<OsString> = text.split_whitespace().map(OsString::from).collect();
         if command.is_empty() {

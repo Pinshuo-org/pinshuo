@@ -94,6 +94,8 @@ pub struct FakeConfig {
     pub health: HealthConfig,
     pub speech: SpeechConfig,
     pub faults: Faults,
+    /// 声明接受词表(SetVocabulary)。为假时 SetVocabulary 返回 gRPC UNIMPLEMENTED。
+    pub supports_vocabulary: bool,
 }
 
 impl Default for FakeConfig {
@@ -104,6 +106,7 @@ impl Default for FakeConfig {
             health: HealthConfig::default(),
             speech: SpeechConfig::default(),
             faults: Faults::default(),
+            supports_vocabulary: false,
         }
     }
 }

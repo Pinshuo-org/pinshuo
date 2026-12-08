@@ -76,6 +76,9 @@ struct State {
     next_snapshot: u64,
     pinyin: Option<Composition>,
     speech: Option<Speech>,
+    /// 最近一次收到的词表,和收到的次数。
+    vocabulary: Vec<String>,
+    vocabulary_calls: u32,
 }
 
 /// 语音轮询的一步结果。在持锁期间算好,之后再修改状态。
@@ -99,6 +102,8 @@ impl Engine {
                 next_snapshot: 1,
                 pinyin: None,
                 speech: None,
+                vocabulary: Vec::new(),
+                vocabulary_calls: 0,
             }),
         }
     }
@@ -118,7 +123,26 @@ impl Engine {
             engine_exclusive: true,
             engine_id: self.config.engine_id.clone(),
             speech_level: self.config.speech.level,
+            supports_vocabulary: self.config.supports_vocabulary,
         }
+    }
+
+    pub fn vocabulary_declared(&self) -> bool {
+        self.config.supports_vocabulary
+    }
+
+    /// 整表替换词表,返回采用的条数(假后端全部采用)。
+    pub fn set_vocabulary(&self, phrases: Vec<String>) -> u32 {
+        let mut state = self.lock();
+        state.vocabulary = phrases;
+        state.vocabulary_calls += 1;
+        state.vocabulary.len() as u32
+    }
+
+    /// 最近一次收到的词表,和收到词表的次数(测试用)。
+    pub fn vocabulary(&self) -> (Vec<String>, u32) {
+        let state = self.lock();
+        (state.vocabulary.clone(), state.vocabulary_calls)
     }
 
     pub fn health(&self) -> GetHealthResponse {

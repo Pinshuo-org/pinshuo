@@ -80,6 +80,10 @@ struct Cli {
     #[arg(long)]
     speech_level: bool,
 
+    /// 声明接受词表(SetVocabulary),收到的词表只记在内存里
+    #[arg(long)]
+    vocabulary: bool,
+
     /// 松开前后先返回 pending 的轮询次数
     #[arg(long, value_name = "N")]
     speech_pending_polls: Option<u32>,
@@ -135,6 +139,7 @@ impl Cli {
                 detail: self.health_detail.clone(),
             },
             speech,
+            supports_vocabulary: self.vocabulary,
             faults: Faults {
                 delay: Duration::from_millis(self.delay_ms),
                 fail_after_calls: self.fail_after_calls,

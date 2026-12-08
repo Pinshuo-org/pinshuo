@@ -45,9 +45,22 @@ impl Conn {
 
     /// 发一条请求并读一行应答。
     pub async fn call(&mut self, method: &str, session: Option<u64>) -> Result<Reply, Broken> {
+        self.call_with(method, session, None).await
+    }
+
+    /// 同 [`Conn::call`],另外带一个 `params` 字段(例如词表)。
+    pub async fn call_with(
+        &mut self,
+        method: &str,
+        session: Option<u64>,
+        params: Option<Value>,
+    ) -> Result<Reply, Broken> {
         let mut request = json!({ "method": method });
         if let Some(session) = session {
             request["session"] = json!(session);
+        }
+        if let Some(params) = params {
+            request["params"] = params;
         }
         let mut line = request.to_string();
         line.push('\n');
