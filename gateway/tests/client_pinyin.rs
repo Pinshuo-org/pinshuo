@@ -1538,7 +1538,7 @@ async fn silent_restart_over_unix_socket_drops_composition() {
 }
 
 /// 订阅事件流的前端不调用也会得知:后端静默重启后,下一次健康检查经当前通道重建连接,
-/// 连接计数变化,事件流推送 `pinyin_composition_lost`。等待有上限。
+/// 连接计数变化,拼音事件流推送 `composition_lost`。等待有上限。
 #[tokio::test]
 async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
     let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
