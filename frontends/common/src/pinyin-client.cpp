@@ -23,23 +23,6 @@ CallResult businessFailure(const char *method, const ClientError &error) {
     return result;
 }
 
-CandidatePageView pageView(const client::v1::CandidatePage &page) {
-    CandidatePageView view;
-    view.snapshot = page.snapshot();
-    view.pageIndex = page.page_index();
-    view.pageCount = page.page_count();
-    view.pageSize = page.page_size();
-    view.total = page.total();
-    view.highlightInPage = page.highlight_in_page();
-    view.texts.assign(page.texts().begin(), page.texts().end());
-    if (page.sources_size() == page.texts_size()) {
-        for (const client::v1::CandidateSources &one : page.sources()) view.sources.emplace_back(one.engine_ids().begin(), one.engine_ids().end());
-    }
-    for (const client::v1::PinyinLane &lane : page.lanes()) view.lanes.push_back({lane.engine_id(), lane.state() == client::v1::PINYIN_LANE_STATE_ACTIVE});
-    view.preferred = page.preferred();
-    return view;
-}
-
 PinyinReply replyOf(const client::v1::PinyinResult &result) {
     PinyinReply reply;
     reply.outcome = result.code();
@@ -49,7 +32,7 @@ PinyinReply replyOf(const client::v1::PinyinResult &result) {
     reply.compositionLost = result.composition_lost();
     if (result.has_page()) {
         reply.hasPage = true;
-        reply.page = pageView(result.page());
+        reply.page = candidatePageView(result.page());
     }
     return reply;
 }
@@ -71,6 +54,23 @@ CallResult callSpeechRpc(const char *method, std::chrono::system_clock::time_poi
 }
 
 } // namespace
+
+CandidatePageView candidatePageView(const client::v1::CandidatePage &page) {
+    CandidatePageView view;
+    view.snapshot = page.snapshot();
+    view.pageIndex = page.page_index();
+    view.pageCount = page.page_count();
+    view.pageSize = page.page_size();
+    view.total = page.total();
+    view.highlightInPage = page.highlight_in_page();
+    view.texts.assign(page.texts().begin(), page.texts().end());
+    if (page.sources_size() == page.texts_size()) {
+        for (const client::v1::CandidateSources &one : page.sources()) view.sources.emplace_back(one.engine_ids().begin(), one.engine_ids().end());
+    }
+    for (const client::v1::PinyinLane &lane : page.lanes()) view.lanes.push_back({lane.engine_id(), lane.state() == client::v1::PINYIN_LANE_STATE_ACTIVE});
+    view.preferred = page.preferred();
+    return view;
+}
 
 SessionEventStream::SessionEventStream(GatewayConnection &connection, const std::string &sessionId, EventCallback onEvent,
                                        EndCallback onEnd)
@@ -121,6 +121,34 @@ bool SessionEventStream::waitReady(std::chrono::milliseconds timeout) {
 }
 
 void SessionEventStream::stop() {
+    stopped_.store(true);
+    if (context_) context_->TryCancel();
+    if (thread_.joinable()) thread_.join();
+}
+
+PinyinEventStream::PinyinEventStream(GatewayConnection &connection, const std::string &sessionId, EventCallback onEvent,
+                                     EndCallback onEnd)
+    : onEvent_(std::move(onEvent)),
+      onEnd_(std::move(onEnd)),
+      context_(std::make_unique<grpc::ClientContext>()),
+      thread_(&PinyinEventStream::run, this, std::ref(connection), sessionId) {}
+
+PinyinEventStream::~PinyinEventStream() { stop(); }
+
+void PinyinEventStream::run(GatewayConnection &connection, std::string sessionId) {
+    client::v1::PinyinEventsRequest request;
+    request.set_session_id(std::move(sessionId));
+    auto reader = connection.stub().PinyinEvents(context_.get(), request);
+
+    client::v1::PinyinEvent event;
+    while (reader && !stopped_.load() && reader->Read(&event)) {
+        if (!stopped_.load() && onEvent_) onEvent_(event);
+    }
+    const grpc::Status status = reader ? reader->Finish() : grpc::Status(grpc::StatusCode::INTERNAL, "null reader");
+    if (!stopped_.load() && onEnd_) onEnd_(status.ok());
+}
+
+void PinyinEventStream::stop() {
     stopped_.store(true);
     if (context_) context_->TryCancel();
     if (thread_.joinable()) thread_.join();

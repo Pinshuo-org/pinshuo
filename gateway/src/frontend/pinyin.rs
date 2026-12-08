@@ -38,9 +38,11 @@
 //! - 探测之后、引擎回复之后再各比较一次:回复的连接必须就是组合记录的那一条,否则这次回复不能记入组合。
 //!   探测的代价是每次拼音调用多一次本地 RPC。
 //! - 每次丢弃组合都记下"待告知"(`lost_notice`)。告知有两条路,同一次丢失只送达一次:事件流的
-//!   `pinyin_composition_lost`(立即),或下一次成功的按键、选词结果里的 `composition_lost`。
+//!   PinyinEvents 的 `composition_lost`(立即),或下一次成功的按键、选词结果里的 `composition_lost`。
 //!   前端收到后清空预编辑。
 //! - 引擎返回的错误文字不转发,只用这里的固定说明,避免把内容带进日志或前端。
+
+use std::sync::Arc;
 
 use crate::gateway::Link;
 use crate::{BackendHandle, CallError, Capability};
@@ -86,6 +88,9 @@ pub(crate) struct Composition {
     pub link: Option<Link>,
     /// 多拼音后端(决策 0014)的来源信息,只在 `pinyin_multi` 融合时设置;单后端为 `None`。
     pub note: Option<MultiNote>,
+    /// 多拼音后端的读深整合(决策 0018):同一段候选的更早的快照号。读深整合只改第 1 页之后的候选,
+    /// 所以用这些快照号选第 1 页的候选仍然有效。单后端和没有读深整合时为空。
+    pub earlier: Vec<u64>,
 }
 
 /// 融合结果的来源信息,随候选页发给前端,让界面画出"谁给出了哪个候选、谁在参与"。
@@ -206,8 +211,8 @@ impl Composition {
 
 /// 拼音按键。
 pub(crate) async fn key(
-    core: &Core,
-    session: &Session,
+    core: &Arc<Core>,
+    session: &Arc<Session>,
     key: Option<pb::KeyEvent>,
 ) -> Result<pb::PinyinResult, Failure> {
     // 缺失按键是请求错误;先于状态检查,不占用会话的状态锁。
@@ -219,7 +224,9 @@ pub(crate) async fn key(
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
     let mut result = if super::pinyin_multi::enabled(core) {
-        super::pinyin_multi::key_locked(core, session, &mut st, key).await?
+        let result = super::pinyin_multi::key_locked(core, session, &mut st, key).await?;
+        super::pinyin_multi::schedule_deepen(core, session, &mut st);
+        result
     } else {
         key_locked(core, session, &mut st, key).await?
     };
@@ -307,15 +314,18 @@ pub(crate) async fn page(
 
 /// 选词:按页内下标。快照非零时必须与当前快照一致。
 pub(crate) async fn select(
-    core: &Core,
-    session: &Session,
+    core: &Arc<Core>,
+    session: &Arc<Session>,
     index_in_page: u32,
     snapshot: u64,
 ) -> Result<pb::PinyinResult, Failure> {
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
     let mut result = if super::pinyin_multi::enabled(core) {
-        super::pinyin_multi::select_locked(core, session, &mut st, index_in_page, snapshot).await?
+        let result =
+            super::pinyin_multi::select_locked(core, session, &mut st, index_in_page, snapshot).await?;
+        super::pinyin_multi::schedule_deepen(core, session, &mut st);
+        result
     } else {
         select_locked(core, session, &mut st, index_in_page, snapshot).await?
     };
@@ -606,6 +616,7 @@ fn apply_engine_result(
                     highlight: 0,
                     link: Some(link),
                     note: None,
+                    earlier: Vec::new(),
                 });
             }
         }

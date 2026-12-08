@@ -344,6 +344,13 @@ fn stub_with(control: StubControl) -> StubEngine {
 
 #[tonic::async_trait]
 impl EngineService for StubEngine {
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
+        Err(Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
@@ -363,6 +370,7 @@ impl EngineService for StubEngine {
             engine_id: "stub".to_string(),
             speech_level: false,
             supports_vocabulary: false,
+            supports_candidate_depth: false,
         }))
     }
 

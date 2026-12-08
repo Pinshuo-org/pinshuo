@@ -294,6 +294,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         engine_exclusive: response.engine_exclusive,
         speech_level: response.speech_level,
         supports_vocabulary: response.supports_vocabulary,
+        supports_candidate_depth: response.supports_candidate_depth,
     })
 }
 

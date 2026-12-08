@@ -398,7 +398,15 @@ impl EngineService for Service {
             engine_id: self.inner.config.engine_id.clone(),
             speech_level: self.inner.config.level_command.is_some(),
             supports_vocabulary: self.inner.config.vocabulary,
+            supports_candidate_depth: false,
         }))
+    }
+
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
+        Err(Status::unimplemented("后端未声明读深能力"))
     }
 
     async fn set_vocabulary(

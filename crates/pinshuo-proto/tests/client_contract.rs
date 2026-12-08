@@ -18,7 +18,7 @@ use pinshuo_proto::client::{
     session_event, speech_press_response, speech_release_response, Capability, CandidatePage,
     CapabilityStatus, ClientError, ClientErrorCode, CloseSessionRequest, CloseSessionResponse,
     GetCapabilitiesRequest, GetCapabilitiesResponse, KeyEvent, Modifiers, OpenSessionRequest,
-    OpenSessionResponse, OpenSessionResult, PinyinKeyRequest, PinyinKeyResponse, PinyinOutcome,
+    OpenSessionResponse, OpenSessionResult, PinyinEvent, PinyinEventsRequest, PinyinKeyRequest, PinyinKeyResponse, PinyinOutcome,
     PinyinPageRequest, PinyinPageResponse, PinyinResetRequest, PinyinResetResponse, PinyinResult,
     PinyinSelectRequest, PinyinSelectResponse, ServiceState, SessionEvent, SessionEventsRequest,
     SpeechCancelRequest, SpeechCancelResponse, SpeechDraft, SpeechFinal, SpeechPhase,
@@ -181,7 +181,6 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SessionEvent", "final_result", 5, "SpeechFinal"),
     ("SessionEvent", "no_speech", 6, "SpeechNoSpeech"),
     ("SessionEvent", "speech_error", 7, "ClientError"),
-    ("SessionEvent", "pinyin_composition_lost", 8, "ClientError"),
     ("SessionEvent", "speech_level", 9, "SpeechLevel"),
     ("SpeechLevel", "level", 1, "float"),
 ];
@@ -568,6 +567,7 @@ fn fake_backend() -> BackendStatus {
 #[tonic::async_trait]
 impl ClientService for FakeGateway {
     type SessionEventsStream = ReceiverStream<Result<SessionEvent, Status>>;
+    type PinyinEventsStream = ReceiverStream<Result<PinyinEvent, Status>>;
     type WatchStatusStream = ReceiverStream<Result<StatusOverview, Status>>;
 
     async fn open_session(
@@ -802,6 +802,13 @@ impl ClientService for FakeGateway {
                 Default::default(),
             )),
         }))
+    }
+
+    async fn pinyin_events(
+        &self,
+        _request: Request<PinyinEventsRequest>,
+    ) -> Result<Response<Self::PinyinEventsStream>, Status> {
+        Err(Status::unimplemented("PinyinEvents"))
     }
 
     async fn session_events(

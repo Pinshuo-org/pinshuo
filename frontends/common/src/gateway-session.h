@@ -49,13 +49,6 @@ public:
     // 语音段进行中。语音一侧写,拼音一侧读:语音中拼音键不处理(Gateway 也会拒绝:SPEECH_IN_PROGRESS)。
     bool voiceActive() const { return voiceActive_; }
     void setVoiceActive(bool active) { voiceActive_ = active; }
-    // Gateway 通过语音事件流告知拼音组合丢失了:语音一侧调用 notifyCompositionLost,拼音一侧注册的处理函数
-    // 清空自己的组合和候选窗。拼音插件没加载(没人注册)时什么也不发生。处理函数要在拼音一侧销毁前清除。
-    void setCompositionLostHandler(std::function<void()> handler) { compositionLostHandler_ = std::move(handler); }
-    void notifyCompositionLost() {
-        if (compositionLostHandler_) compositionLostHandler_();
-    }
-
     // 输入面板的"版本":拼音每次重画面板都加一。语音记下自己画短提示时的版本,版本变了说明面板已被拼音重画,
     // 提示不再有效(两个插件之间没有别的通道)。
     uint64_t panelEpoch() const { return panelEpoch_; }
@@ -69,7 +62,6 @@ private:
     bool pinyinComposing_ = false;
     bool voiceActive_ = false;
     uint64_t panelEpoch_ = 0;
-    std::function<void()> compositionLostHandler_;
 };
 
 // 一个使用者对会话的占用。acquire() 幂等;reset() 或析构时放手,最后一个放手的关闭会话。

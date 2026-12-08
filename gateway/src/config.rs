@@ -70,6 +70,16 @@ pub struct GatewaySection {
     /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
     #[serde(default = "default_pinyin_lane_wait_ms")]
     pub pinyin_lane_wait_ms: u64,
+    /// 多拼音后端的读深(决策 0018):按键停顿后,向声明了读深能力的后端要的候选页数,在后台逐路整合进候选的第 2 页起。
+    /// 小于 2 为关闭读深。缺省 5。融合结果只保留前 3 页,读得更深只是让更多引擎一致的候选有机会升上来。
+    #[serde(default = "default_pinyin_depth_pages")]
+    pub pinyin_depth_pages: u32,
+    /// 多拼音后端的读深:最后一个按键之后停顿多久(毫秒)才开始读深。读深会占用引擎,所以要等用户停下来。缺省 200。
+    #[serde(default = "default_pinyin_settle_delay_ms")]
+    pub pinyin_settle_delay_ms: u64,
+    /// 多拼音后端的读深:等一个后端读深的最长时间(毫秒)。到点没回答的那一路保持原来的(较浅的)候选。缺省 800。
+    #[serde(default = "default_pinyin_depth_wait_ms")]
+    pub pinyin_depth_wait_ms: u64,
     /// 多引擎结果不一致时,选择卡的倒计时(毫秒)。缺省时按差异多少在 3 到 10 秒之间浮动
     /// (1 个字 3 秒,按对数增长,32 个字以上 10 秒);设为 0 则没有倒计时,一直等用户选择。
     #[serde(default)]
@@ -120,6 +130,16 @@ impl GatewaySection {
     /// 多拼音后端里次要后端的等待时间。
     pub fn pinyin_lane_wait(&self) -> Duration {
         Duration::from_millis(self.pinyin_lane_wait_ms)
+    }
+
+    /// 读深前的停顿。
+    pub fn pinyin_settle_delay(&self) -> Duration {
+        Duration::from_millis(self.pinyin_settle_delay_ms)
+    }
+
+    /// 等一个后端读深的最长时间。
+    pub fn pinyin_depth_wait(&self) -> Duration {
+        Duration::from_millis(self.pinyin_depth_wait_ms)
     }
 }
 
@@ -187,6 +207,18 @@ fn default_speech_straggler_wait_ms() -> u64 {
 
 fn default_pinyin_lane_wait_ms() -> u64 {
     150
+}
+
+fn default_pinyin_depth_pages() -> u32 {
+    5
+}
+
+fn default_pinyin_settle_delay_ms() -> u64 {
+    200
+}
+
+fn default_pinyin_depth_wait_ms() -> u64 {
+    800
 }
 
 fn default_voice_correction() -> bool {
@@ -426,6 +458,14 @@ impl GatewayConfig {
             }
         }
         check_duration("gateway", "pinyin_lane_wait_ms", self.gateway.pinyin_lane_wait_ms)?;
+        check_duration("gateway", "pinyin_settle_delay_ms", self.gateway.pinyin_settle_delay_ms)?;
+        check_duration("gateway", "pinyin_depth_wait_ms", self.gateway.pinyin_depth_wait_ms)?;
+        if self.gateway.pinyin_depth_pages > 20 {
+            return Err(invalid(
+                "gateway.pinyin_depth_pages".to_string(),
+                format!("必须在 0 到 20 之间,收到 {}", self.gateway.pinyin_depth_pages),
+            ));
+        }
         Ok(())
     }
 }

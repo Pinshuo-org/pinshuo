@@ -30,8 +30,8 @@ use pinshuo_proto::client::{
     pinyin_page_response, pinyin_reset_response, pinyin_select_response, session_event,
     speech_cancel_response, speech_press_response, speech_release_response, ClientErrorCode,
     CloseSessionRequest, GetCapabilitiesRequest, KeyEvent, Modifiers, OpenSessionRequest,
-    PageDirection, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest, PinyinResetRequest,
-    PinyinResult, PinyinSelectRequest, SessionEventsRequest, SpeechCancelRequest,
+    PageDirection, PinyinEventsRequest, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest,
+    PinyinResetRequest, PinyinResult, PinyinSelectRequest, SessionEventsRequest, SpeechCancelRequest,
     SpeechPressRequest, SpeechReleaseRequest,
 };
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
@@ -1191,25 +1191,45 @@ fn port_of(address: &str) -> u16 {
         .expect("假后端端口")
 }
 
-fn is_composition_lost(event: &pb::SessionEvent) -> bool {
-    matches!(
-        event.event,
-        Some(session_event::Event::PinyinCompositionLost(_))
-    )
+/// 拼音事件流(PinyinEvents)的读取端,与语音的 SessionEvents 分开。每条事件的序号必须从 1 开始、逐条加一。
+struct PinyinStream {
+    stream: Streaming<pb::PinyinEvent>,
+    last_seq: u64,
 }
 
-/// 读事件直到出现满足条件的事件,最多 `WAIT`。
-async fn wait_event(
-    events: &mut EventStream,
-    what: &str,
-    ready: impl Fn(&pb::SessionEvent) -> bool,
-) -> pb::SessionEvent {
+async fn subscribe_pinyin(client: &mut Client, session_id: &str) -> PinyinStream {
+    let stream = bounded(
+        "PinyinEvents",
+        client.pinyin_events(PinyinEventsRequest {
+            session_id: session_id.to_string(),
+        }),
+    )
+    .await
+    .expect("PinyinEvents 应开始")
+    .into_inner();
+    PinyinStream {
+        stream,
+        last_seq: 0,
+    }
+}
+
+async fn next_pinyin_event(events: &mut PinyinStream) -> pb::PinyinEvent {
+    let event = bounded("读取拼音事件", events.stream.message())
+        .await
+        .expect("拼音事件流不应出错")
+        .expect("拼音事件流不应提前结束");
+    assert_eq!(event.seq, events.last_seq + 1, "事件序号必须从 1 开始、逐条连续");
+    events.last_seq = event.seq;
+    event
+}
+
+/// 等拼音组合丢弃事件,返回它带的错误。其间收到的其他拼音事件(候选更新)跳过。最多 `WAIT`。
+async fn wait_composition_lost(events: &mut PinyinStream) -> pb::ClientError {
     let deadline = Instant::now() + WAIT;
     loop {
-        assert!(Instant::now() < deadline, "{WAIT:?} 内未收到{what}");
-        let event = next_event(events).await;
-        if ready(&event) {
-            return event;
+        assert!(Instant::now() < deadline, "{WAIT:?} 内未收到拼音组合丢弃事件");
+        if let Some(pb::pinyin_event::Event::CompositionLost(error)) = next_pinyin_event(events).await.event {
+            return error;
         }
     }
 }
@@ -1240,15 +1260,13 @@ async fn backend_down_drops_composition_and_event_stream_tells_the_frontend() {
     let mut events = subscribe(&mut client, &session).await;
     next_event(&mut events).await;
     next_event(&mut events).await;
+    let mut pinyin = subscribe_pinyin(&mut client, &session).await;
     type_keys(&mut client, &session, &compose("ni")).await;
 
-    // 后端停止:组合在观察到不可用时即被丢弃,并经事件流告知前端,不等前端的下一次调用。
+    // 后端停止:组合在观察到不可用时即被丢弃,并经拼音事件流告知前端,不等前端的下一次调用。
     shutdown_fake(fake).await;
     wait_event_status(&mut events, pb::Capability::Pinyin, |s| !s.usable).await;
-    let lost = wait_event(&mut events, "拼音组合丢弃事件", is_composition_lost).await;
-    let Some(session_event::Event::PinyinCompositionLost(error)) = lost.event else {
-        panic!("应为拼音组合丢弃事件");
-    };
+    let error = wait_composition_lost(&mut pinyin).await;
     assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
 
     // 中断期间:按键不会产生新的(幽灵)组合,翻页是过期候选。
@@ -1530,17 +1548,12 @@ async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
     wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
 
     let session = open(&mut client, "test-frontend").await;
-    let mut events = subscribe(&mut client, &session).await;
-    next_event(&mut events).await;
-    next_event(&mut events).await;
+    let mut pinyin = subscribe_pinyin(&mut client, &session).await;
     type_keys(&mut client, &session, &compose("ni")).await;
 
     let restarted = restart_immediately(fake, port).await;
     // 前端不做任何调用,只等事件。
-    let lost = wait_event(&mut events, "拼音组合丢弃事件", is_composition_lost).await;
-    let Some(session_event::Event::PinyinCompositionLost(error)) = lost.event else {
-        panic!("应为拼音组合丢弃事件");
-    };
+    let error = wait_composition_lost(&mut pinyin).await;
     assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
 
     // 事件已经告知。等拼音能力恢复可用后再按键:之后的按键结果不再重复告知组合丢失。
@@ -1557,6 +1570,57 @@ async fn silent_restart_is_announced_on_the_event_stream_without_a_call() {
     close(&mut client, &session).await.expect("关闭会话");
     shutdown_frontend(frontend).await;
     shutdown_fake(restarted).await;
+}
+
+/// 拼音事件流与语音的 SessionEvents 分开:只开拼音事件流,不开语音流,组合丢弃照样送达。
+#[tokio::test]
+async fn pinyin_event_stream_alone_carries_composition_lost() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+
+    let session = open(&mut client, "test-frontend").await;
+    let mut pinyin = subscribe_pinyin(&mut client, &session).await;
+    type_keys(&mut client, &session, &compose("ni")).await;
+
+    shutdown_fake(fake).await;
+    let event = next_pinyin_event(&mut pinyin).await;
+    assert_eq!(event.seq, 1);
+    let Some(pb::pinyin_event::Event::CompositionLost(error)) = event.event else {
+        panic!("应为组合丢弃:{event:?}");
+    };
+    assert_eq!(code(&error), ClientErrorCode::CapabilityUnavailable);
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+}
+
+#[tokio::test]
+async fn pinyin_event_stream_for_an_unknown_session_reports_it_and_ends() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded(
+        "PinyinEvents",
+        client.pinyin_events(PinyinEventsRequest {
+            session_id: "no-such-session".to_string(),
+        }),
+    )
+    .await
+    .expect("流应开始")
+    .into_inner();
+    let event = bounded("读取", stream.message())
+        .await
+        .expect("不应出错")
+        .expect("应有一条错误事件");
+    let Some(pb::pinyin_event::Event::Error(error)) = event.event else {
+        panic!("应为 error:{event:?}");
+    };
+    assert_eq!(code(&error), ClientErrorCode::UnknownSession);
+    assert!(bounded("读取", stream.message()).await.expect("不应出错").is_none());
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -2149,6 +2213,13 @@ struct PinyinStub {
 
 #[tonic::async_trait]
 impl EngineService for PinyinStub {
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
@@ -2167,6 +2238,7 @@ impl EngineService for PinyinStub {
             engine_id: "stub".to_string(),
             speech_level: false,
             supports_vocabulary: false,
+            supports_candidate_depth: false,
         }))
     }
 
@@ -2780,6 +2852,13 @@ struct SharedStub(Arc<PinyinStub>);
 
 #[tonic::async_trait]
 impl EngineService for SharedStub {
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,

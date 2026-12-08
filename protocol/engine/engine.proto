@@ -39,6 +39,9 @@ service EngineService {
   rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
+  // 读深(决策 0018):只读,取当前候选快照更深的几页。只有 GetCapabilitiesResponse.supports_candidate_depth 为真的
+  // 后端才需要实现;其余后端可以返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  rpc PinyinCandidates(PinyinCandidatesRequest) returns (PinyinCandidatesResponse);
 
   // 语音会话:按下开始录音,松开后等待识别,轮询草稿和最终结果,确认或取消。
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
@@ -78,6 +81,8 @@ message GetCapabilitiesResponse {
   bool speech_level = 5;
   // 为真:后端接受 SetVocabulary。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
   bool supports_vocabulary = 6;
+  // 为真:后端接受 PinyinCandidates(读深)。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
+  bool supports_candidate_depth = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +202,27 @@ message PinyinResetRequest {
 message PinyinResetResponse {
   oneof outcome {
     google.protobuf.Empty result = 1;
+    EngineError error = 2;
+  }
+}
+
+// 读深(决策 0018)。多拼音后端时,按键只读第一页就返回,Gateway 在按键停顿之后再用它向每个引擎要更深的候选,
+// 逐页异步整合。约定:
+// - 只读:不改变预编辑、光标、高亮或当前页,不使当前快照失效,不产生上屏。
+// - snapshot 必须是该会话当前的候选快照,否则返回 STALE_SNAPSHOT(组合已变化或已结束)。
+// - 返回的 `CandidateList.snapshot` 与请求的 snapshot 相同;`texts` 是同一张候选表,前面的部分与此前返回的完全一致
+//   (只在后面追加),`consumed_lens` 与 `texts` 等长或为空,规则同 PinyinKey。
+// - pages 是希望读到的页数(页大小同按键时的 candidate_page_size);后端可以读得更少,但不能多。0 表示后端默认。
+// - 不应拖慢按键:收到按键时可以放弃读深,返回 STALE_SNAPSHOT。
+message PinyinCandidatesRequest {
+  string session_id = 1;
+  uint64 snapshot = 2;
+  uint32 pages = 3;
+}
+
+message PinyinCandidatesResponse {
+  oneof outcome {
+    CandidateList candidates = 1;
     EngineError error = 2;
   }
 }

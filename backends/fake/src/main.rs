@@ -142,6 +142,7 @@ impl Cli {
             supports_vocabulary: self.vocabulary,
             pinyin_lexicon: Vec::new(),
             apostrophe_preedit: false,
+            candidate_depth_pages: 0,
             faults: Faults {
                 delay: Duration::from_millis(self.delay_ms),
                 fail_after_calls: self.fail_after_calls,

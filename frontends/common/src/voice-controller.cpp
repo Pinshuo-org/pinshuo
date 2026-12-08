@@ -384,10 +384,6 @@ void VoiceController::handleEvent(const std::string &sessionId, const client::v1
     case client::v1::SessionEvent::kSpeechChoice:
         handleChoice(event.speech_choice());
         break;
-    case client::v1::SessionEvent::kPinyinCompositionLost:
-        host_.logInfo("pinshuo: composition lost on the gateway; preedit cleared");
-        if (host_.pinyinComposing()) host_.pinyinCompositionLost();
-        break;
     default:
         break;
     }

@@ -103,6 +103,9 @@ public:
 
     void pushEvent(client::v1::SessionEvent event);
     void closeEvents();
+    // 拼音事件流(PinyinEvents):与 SessionEvents 分开的另一条队列。开流时不推初始事件(与真的 Gateway 一样)。
+    void pushPinyinEvent(client::v1::PinyinEvent event);
+    void closePinyinEvents();
 
     // 状态监视(WatchStatus):每条流先收到最近一次推送的状态(没有就等),之后每次 pushStatus 都收到最新的一条
     // (快速连推时可能合并,和真的 Gateway 一样只保证最终状态)。closeStatus 关掉当前所有流(模拟 Gateway 退出),
@@ -136,6 +139,8 @@ public:
                               client::v1::SpeechChooseResponse *response) override;
     grpc::Status SessionEvents(grpc::ServerContext *context, const client::v1::SessionEventsRequest *request,
                                grpc::ServerWriter<client::v1::SessionEvent> *writer) override;
+    grpc::Status PinyinEvents(grpc::ServerContext *context, const client::v1::PinyinEventsRequest *request,
+                              grpc::ServerWriter<client::v1::PinyinEvent> *writer) override;
     grpc::Status WatchStatus(grpc::ServerContext *context, const client::v1::WatchStatusRequest *request,
                              grpc::ServerWriter<client::v1::StatusOverview> *writer) override;
 
@@ -157,6 +162,12 @@ private:
     std::deque<client::v1::SessionEvent> eventsQueue_;
     bool eventsClosed_ = false;
     uint64_t nextEventSeq_ = 1;
+
+    std::mutex pinyinEventsMu_;
+    std::condition_variable pinyinEventsCv_;
+    std::deque<client::v1::PinyinEvent> pinyinEventsQueue_;
+    bool pinyinEventsClosed_ = false;
+    uint64_t nextPinyinEventSeq_ = 1;
 
     std::mutex statusMu_;
     std::condition_variable statusCv_;

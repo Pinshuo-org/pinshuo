@@ -45,6 +45,9 @@ struct CandidatePageView {
     client::v1::PreferredReason preferred = client::v1::PREFERRED_REASON_UNSPECIFIED;
 };
 
+// 把协议里的 CandidatePage 转成前端副本(拼音结果和 PinyinEvents 的更新共用)。
+CandidatePageView candidatePageView(const client::v1::CandidatePage &page);
+
 // PinyinResult 的前端副本。
 struct PinyinReply {
     client::v1::PinyinOutcome outcome = client::v1::PINYIN_OUTCOME_UNHANDLED;
@@ -98,6 +101,34 @@ private:
     std::condition_variable cv_;
     bool ready_ = false;
     bool openOk_ = false;
+    std::thread thread_;
+};
+
+// 拼音事件服务端流(PinyinEvents):与语音的 SessionEvents 分开,只推拼音自己的事件(候选在后台整合后的更新、
+// 组合丢弃)。在后台线程持续读取并回调;销毁或 stop() 时 TryCancel 中断阻塞读并汇合线程。
+// Gateway 开流时不推初始事件,所以没有 waitReady:流登记得晚一点也不丢事件(组合丢弃在登记前发生时,
+// 会留到下一次按键或选词的结果里告知)。Gateway 不认识这个 RPC(老版本)时流直接结束,onEnd(false),
+// 此时组合丢弃仍走语音的 SessionEvents。
+class PinyinEventStream {
+public:
+    using EventCallback = std::function<void(const client::v1::PinyinEvent &)>;
+    using EndCallback = std::function<void(bool ok)>;
+
+    PinyinEventStream(GatewayConnection &connection, const std::string &sessionId, EventCallback onEvent, EndCallback onEnd);
+    ~PinyinEventStream();
+
+    PinyinEventStream(const PinyinEventStream &) = delete;
+    PinyinEventStream &operator=(const PinyinEventStream &) = delete;
+
+    void stop();
+
+private:
+    void run(GatewayConnection &connection, std::string sessionId);
+
+    EventCallback onEvent_;
+    EndCallback onEnd_;
+    std::unique_ptr<grpc::ClientContext> context_;
+    std::atomic<bool> stopped_{false};
     std::thread thread_;
 };
 

@@ -72,6 +72,11 @@ private:
     bool sendKey(uint32_t virtualKey);
     bool selectRow(uint32_t row);
     bool apply(const PinyinReply &reply);
+    // 拼音事件流(PinyinEvents,与语音的 SessionEvents 分开):会话打开后开一条,同一会话只开一次;
+    // 事件在后台线程到达,经主线程投递后在 handlePinyinEvent 里处理。
+    void ensureEvents();
+    void closeEvents();
+    void handlePinyinEvent(const std::string &sessionId, const client::v1::PinyinEvent &event);
     void failed(const CallResult &result);
     void setComposing(bool value);
     // committed:这次结果上屏的文字(没有就空),交给候选卡片接到累计行。
@@ -85,6 +90,10 @@ private:
     SessionLease lease_;
     PinyinView view_;
     std::unique_ptr<CardView> card_; // ui 为空时没有
+    std::unique_ptr<PinyinEventStream> events_;
+    std::string eventsSession_;                       // events_ 订阅的会话;换了会话就重开
+    uint64_t lastEventSeq_ = 0;                       // 已处理的最大事件序号,防止重复或乱序
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true); // 投递到主线程的回调据此判断控制器是否还在
 };
 
 } // namespace pinshuo

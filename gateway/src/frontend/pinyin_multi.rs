@@ -29,12 +29,15 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use pinshuo_proto::client::{self as pb, PinyinOutcome};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use pinshuo_proto::client::{self as pb, pinyin_event, PinyinOutcome};
 use pinshuo_proto::engine::{
-    self as eng, pinyin_key_response, pinyin_reset_response, pinyin_select_response, SelectKey,
+    self as eng, pinyin_candidates_response, pinyin_key_response, pinyin_reset_response,
+    pinyin_select_response, SelectKey,
 };
 
 use crate::gateway::Link;
@@ -47,6 +50,9 @@ use super::pinyin::{
 use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged};
 use super::pinyin::MultiNote;
 use super::session::{Core, Orphan, Session, SessionState};
+
+/// 融合结果保留几页(决策 0018)。各引擎读到的更深的候选融合之后,只保留前几页。
+const MERGED_PAGES: usize = 3;
 
 /// 组合里的一路:一个拼音后端和它这一段组合的状态。
 #[derive(Debug, Clone)]
@@ -61,6 +67,8 @@ pub(crate) struct Lane {
     /// 这一路引擎的全表候选和每个候选消耗的拼音字母数。
     pub texts: Vec<String>,
     pub consumed: Vec<u32>,
+    /// 这一路引擎自己的预编辑(写法可能带撇号)。读深拿到的 `consumed_lens` 按它换算成字母数。
+    pub preedit: String,
 }
 
 /// 多拼音后端的组合状态。
@@ -107,6 +115,8 @@ pub(super) async fn key_locked(
     if m.shift || m.control || m.alt || m.meta {
         return Ok(unhandled(st));
     }
+    // 新的按键:正在后台读深的任务作废(它读的是上一个按键的候选)。
+    cancel_deepen(st);
 
     if st.composition.is_none() {
         if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
@@ -146,7 +156,8 @@ pub(super) async fn select_locked(
     index_in_page: u32,
     snapshot: u64,
 ) -> Result<pb::PinyinResult, Failure> {
-    if snapshot != 0 && snapshot != composition(st)?.snapshot {
+    cancel_deepen(st);
+    if !snapshot_accepted(composition(st)?, snapshot) {
         return Err(Failure::stale_candidates());
     }
     if index_in_page as usize >= PAGE_SIZE {
@@ -158,7 +169,7 @@ pub(super) async fn select_locked(
     // 准备时可能有一路退出,候选随之重新融合、快照号加一:再校验一次。
     prepare(core, session, st).await?;
     let comp = composition(st)?;
-    if snapshot != 0 && snapshot != comp.snapshot {
+    if !snapshot_accepted(comp, snapshot) {
         return Err(Failure::stale_candidates());
     }
     let index = comp
@@ -169,6 +180,7 @@ pub(super) async fn select_locked(
 
 /// 重置:清空组合,并在组合里的和待重置的每一路后端上 reset。失败的留在待重置里,下次组合开始前重试。
 pub(super) async fn reset_locked(core: &Core, session: &Session, st: &mut SessionState) {
+    cancel_deepen(st);
     let mut held = held_lanes(st);
     held.retain(|id| ids(core).contains(id));
     st.composition = None;
@@ -519,6 +531,7 @@ fn install(
             snapshot: list.snapshot,
             texts: list.texts,
             consumed,
+            preedit: result.preedit.clone(),
         });
     }
     let Some((preedit, cursor)) = preedit else {
@@ -538,17 +551,7 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
     let Some(multi) = st.multi.as_mut() else {
         return;
     };
-    let lists: Vec<LaneList> = multi
-        .lanes
-        .iter()
-        .map(|lane| LaneList {
-            lane: lane.index,
-            weight: 1.0,
-            texts: lane.texts.clone(),
-            consumed: lane.consumed.clone(),
-        })
-        .collect();
-    multi.merged = merge(&lists);
+    multi.merged = fuse(multi, &preedit);
     let note = note_of(multi);
     let texts: Vec<String> = multi.merged.iter().map(|m| m.text.clone()).collect();
     st.multi_snapshot += 1;
@@ -560,7 +563,24 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
         highlight: 0,
         link: None,
         note: Some(note),
+        earlier: Vec::new(),
     });
+}
+
+/// 把组合里各路现有的候选融合起来,只保留前 `MERGED_PAGES` 页。`preedit` 取字母数作为整段的长度。
+fn fuse(multi: &Multi, preedit: &str) -> Vec<Merged> {
+    let lists: Vec<LaneList> = multi
+        .lanes
+        .iter()
+        .map(|lane| LaneList {
+            lane: lane.index,
+            weight: 1.0,
+            texts: lane.texts.clone(),
+            consumed: lane.consumed.clone(),
+        })
+        .collect();
+    let total = preedit.chars().filter(|c| c.is_ascii_alphabetic()).count() as u32;
+    merge(&lists, total, MERGED_PAGES * PAGE_SIZE)
 }
 
 /// 融合结果的来源信息:每个候选由哪些引擎给出、各路是否还在参与、首项为什么是它。
@@ -590,7 +610,8 @@ fn note_of(multi: &Multi) -> MultiNote {
 }
 
 /// 首项的缘由。只剩一路时没有"优选"可言:未指定。
-/// 首项是锚定引擎(组合里优先级最高的一路)自己的第一项就是 ANCHOR,否则是多数一致(CONSENSUS)。
+/// 首项是锚定引擎(组合里优先级最高的一路)自己的第一项就是 ANCHOR;否则给出它的引擎严格过半是多数一致(CONSENSUS);
+/// 再否则是覆盖度优先取代了锚定引擎的第一项,不标。
 fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
     let (Some(first), Some(anchor)) = (multi.merged.first(), multi.lanes.iter().min_by_key(|l| l.index)) else {
         return pb::PreferredReason::Unspecified;
@@ -602,8 +623,12 @@ fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
         && anchor.consumed.first() == Some(&first.consumed);
     if anchors_own {
         pb::PreferredReason::Anchor
-    } else {
+    } else if first.sources.len() * 2 > multi.lanes.len() {
         pb::PreferredReason::Consensus
+    } else {
+        // 覆盖度优先(决策 0018):锚定引擎的第一项只吃了前几个字,第一项是别的引擎给出的整句。
+        // 协议里还没有对应的缘由,不标。
+        pb::PreferredReason::Unspecified
     }
 }
 
@@ -835,4 +860,196 @@ async fn call_realign(core: &Core, id: &str, session_id: &str, remaining: &str) 
         None => Aligned::Clean,
         Some((link, result)) => Aligned::Composing(link, result),
     })
+}
+
+// ---------------------------------------------------------------------------
+// 读深:按键停顿后在后台逐路整合(决策 0018)
+// ---------------------------------------------------------------------------
+
+/// 选词用的快照号是否有效:等于当前的;或是同一段候选更早的快照,且当前在第 1 页(读深整合不改第 1 页)。0 不校验。
+fn snapshot_accepted(comp: &Composition, snapshot: u64) -> bool {
+    snapshot == 0
+        || snapshot == comp.snapshot
+        || (comp.page_index() == 0 && comp.earlier.contains(&snapshot))
+}
+
+/// 中止正在后台读深的任务(如果有)。
+pub(super) fn cancel_deepen(st: &mut SessionState) {
+    if let Some(task) = st.deepen.take() {
+        task.abort();
+    }
+}
+
+/// 按键或选词成功之后调用:有组合,且组合里有后端声明了读深,就在后台安排一次读深。按键、选词、重置或释放会中止它。
+pub(super) fn schedule_deepen(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState) {
+    cancel_deepen(st);
+    if core.gateway.config().gateway.pinyin_depth_pages < 2 {
+        return;
+    }
+    let (Some(comp), Some(multi)) = (&st.composition, &st.multi) else {
+        return;
+    };
+    if !multi
+        .lanes
+        .iter()
+        .any(|lane| core.gateway.pinyin_depth_declared_by(&lane.id))
+    {
+        return;
+    }
+    let task = tokio::spawn(deepen(core.clone(), session.clone(), comp.snapshot));
+    st.deepen = Some(task.abort_handle());
+}
+
+/// 等用户停下来,再向每个声明了读深的后端要更深的候选。先答的先整合(最快的最优先),不等其余的。
+/// 读深失败、超时或过期的那一路保持原来较浅的候选,不退出组合。
+async fn deepen(core: Arc<Core>, session: Arc<Session>, snapshot: u64) {
+    let gateway = &core.gateway.config().gateway;
+    tokio::time::sleep(gateway.pinyin_settle_delay()).await;
+    let pages = gateway.pinyin_depth_pages;
+    let wait = gateway.pinyin_depth_wait();
+
+    let targets: Vec<(usize, String, Link, u64)> = {
+        let st = session.state.lock().await;
+        if st.closed {
+            return;
+        }
+        let (Some(comp), Some(multi)) = (&st.composition, &st.multi) else {
+            return;
+        };
+        if comp.snapshot != snapshot {
+            return;
+        }
+        multi
+            .lanes
+            .iter()
+            .filter(|lane| core.gateway.pinyin_depth_declared_by(&lane.id))
+            .map(|lane| (lane.index, lane.id.clone(), lane.link, lane.snapshot))
+            .collect()
+    };
+
+    let core_ref: &Core = &core;
+    let session_id = session.id.as_str();
+    let mut calls: FuturesUnordered<_> = targets
+        .into_iter()
+        .map(|(index, id, link, lane_snapshot)| async move {
+            let reply = within(
+                Some(wait),
+                call_candidates(core_ref, &id, session_id, lane_snapshot, pages),
+            )
+            .await;
+            (index, link, reply)
+        })
+        .collect();
+    while let Some((index, link, reply)) = calls.next().await {
+        let Some((reply_link, list)) = reply else {
+            continue;
+        };
+        if reply_link != link {
+            continue;
+        }
+        let mut st = session.state.lock().await;
+        if st.closed {
+            return;
+        }
+        integrate_deeper(&mut st, snapshot, index, list);
+    }
+}
+
+/// 把一路读深的结果并入融合候选:第 1 页保持不变(用户可能已经看到、正要选),第 2 页起按新的融合顺序重排。
+/// 快照号加一,更早的快照记入 `earlier`,第 1 页上的选词仍然有效。
+/// 用户已经翻页(高亮不在第 1 页)、组合已变化或这一路的候选表已不是原来的前缀时,什么也不做。
+fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: eng::CandidateList) {
+    let Some(comp) = st.composition.as_ref() else {
+        return;
+    };
+    if (comp.snapshot != guard && !comp.earlier.contains(&guard)) || comp.highlight >= PAGE_SIZE {
+        return;
+    }
+    let preedit = comp.preedit.clone();
+    let Some(multi) = st.multi.as_mut() else {
+        return;
+    };
+    let Some(lane) = multi.lanes.iter_mut().find(|lane| lane.index == lane_index) else {
+        return;
+    };
+    // 同一张表、更深:前面的候选必须与此前的完全一致,只在后面追加。
+    let shallow = lane.texts.len();
+    if list.snapshot != lane.snapshot
+        || list.texts.len() <= shallow
+        || list.texts[..shallow] != lane.texts[..]
+    {
+        return;
+    }
+    let plen = lane.preedit.len() as u32;
+    lane.consumed = normalize_consumed(&list.consumed_lens, list.texts.len(), plen)
+        .into_iter()
+        .map(|n| letters_before(&lane.preedit, n))
+        .collect();
+    lane.texts = list.texts;
+
+    let fresh = fuse(multi, &preedit);
+    let old = std::mem::take(&mut multi.merged);
+    let same = |a: &Merged, b: &Merged| a.text == b.text && a.consumed == b.consumed;
+    // 第 1 页:原来的顺序,来源换成新融合里的(可能多了深页里的引擎)。
+    let mut merged: Vec<Merged> = old
+        .iter()
+        .take(PAGE_SIZE)
+        .map(|o| fresh.iter().find(|f| same(f, o)).cloned().unwrap_or_else(|| o.clone()))
+        .collect();
+    for f in fresh {
+        if !merged.iter().any(|m| same(m, &f)) {
+            merged.push(f);
+        }
+    }
+    merged.truncate(MERGED_PAGES * PAGE_SIZE);
+    multi.merged = merged;
+
+    let note = note_of(multi);
+    let texts: Vec<String> = multi.merged.iter().map(|m| m.text.clone()).collect();
+    st.multi_snapshot += 1;
+    let snapshot = st.multi_snapshot;
+    if let Some(comp) = st.composition.as_mut() {
+        let previous = comp.snapshot;
+        comp.earlier.push(previous);
+        comp.snapshot = snapshot;
+        comp.texts = texts;
+        comp.note = Some(note);
+    }
+    // 前端开着拼音事件流时,把更新后的当前页推给它(第 1 页内容不变,变的是页数、总数和快照号)。
+    if let (Some(tx), Some(comp)) = (&st.pinyin_events, &st.composition) {
+        let _ = tx.send(pinyin_event::Event::CandidatesUpdated(
+            pb::PinyinCandidatesUpdated {
+                page: Some(comp.candidate_page()),
+            },
+        ));
+    }
+}
+
+async fn call_candidates(
+    core: &Core,
+    id: &str,
+    session_id: &str,
+    snapshot: u64,
+    pages: u32,
+) -> Option<(Link, eng::CandidateList)> {
+    let handle = core.gateway.pinyin_backend(id).ok()?;
+    let link = handle.link();
+    let mut client = handle.client();
+    let request = eng::PinyinCandidatesRequest {
+        session_id: session_id.to_string(),
+        snapshot,
+        pages,
+    };
+    let reply = handle
+        .call(client.pinyin_candidates(request))
+        .await
+        .ok()?
+        .into_inner();
+    if core.gateway.pinyin_link_of(id) != Some(link) {
+        return None;
+    }
+    match reply.outcome {
+        Some(pinyin_candidates_response::Outcome::Candidates(list)) => Some((link, list)),
+        _ => None,
+    }
 }

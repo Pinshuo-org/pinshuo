@@ -18,7 +18,7 @@ use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
 use tonic::{Request, Response, Status};
 
 use super::error::Failure;
-use super::events::{self, EventStream};
+use super::events::{self, EventStream, PinyinEventStream};
 use super::pinyin;
 use super::session::{self, ConnId, Core, Session};
 use super::speech;
@@ -76,6 +76,7 @@ fn connection_of<T>(request: &Request<T>) -> Result<ConnId, Failure> {
 #[tonic::async_trait]
 impl ClientService for ClientServiceImpl {
     type SessionEventsStream = EventStream;
+    type PinyinEventsStream = PinyinEventStream;
     type WatchStatusStream = events::StatusStream;
 
     async fn open_session(
@@ -298,6 +299,21 @@ impl ClientService for ClientServiceImpl {
                 Err(failure) => events::rejected(failure),
             },
             Err(failure) => events::rejected(failure),
+        };
+        Ok(Response::new(stream))
+    }
+
+    async fn pinyin_events(
+        &self,
+        request: Request<pb::PinyinEventsRequest>,
+    ) -> Result<Response<Self::PinyinEventsStream>, Status> {
+        let req = request.into_inner();
+        let stream = match self.session(&req.session_id) {
+            Ok(session) => match events::attach_pinyin(&self.core, &session).await {
+                Ok(stream) => stream,
+                Err(failure) => events::rejected_pinyin(failure),
+            },
+            Err(failure) => events::rejected_pinyin(failure),
         };
         Ok(Response::new(stream))
     }

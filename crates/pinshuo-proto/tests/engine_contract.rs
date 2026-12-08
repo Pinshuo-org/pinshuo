@@ -433,6 +433,13 @@ fn engine_error(code: ErrorCode, message: &str) -> EngineError {
 
 #[tonic::async_trait]
 impl EngineService for FakeEngine {
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
+        Err(Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
@@ -451,6 +458,7 @@ impl EngineService for FakeEngine {
             engine_id: "fake-engine".to_string(),
             speech_level: true,
             supports_vocabulary: true,
+            supports_candidate_depth: false,
         }))
     }
 

@@ -69,7 +69,6 @@ public:
     std::string preedit;                 // 当前预编辑,空表示没有
     std::vector<std::string> shown;      // 历史上显示过的所有非空文字
     std::vector<std::string> commits;    // 上屏的文字
-    int compositionLostCalls = 0;
     std::vector<std::string> warnings;   // 日志里的警告,检查不含识别文字
 
     bool pinyinComposing() const override { return composing; }
@@ -79,7 +78,6 @@ public:
     }
     void clearPreedit() override { preedit.clear(); }
     void commit(const std::string &text) override { commits.push_back(text); }
-    void pinyinCompositionLost() override { ++compositionLostCalls; composing = false; }
 
     std::unique_ptr<pinshuo::VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
         auto timer = std::make_unique<Timer>();

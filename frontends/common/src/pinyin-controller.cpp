@@ -96,13 +96,65 @@ uint32_t mapKeySym(uint32_t s) {
 
 PinyinController::PinyinController(GatewaySession &session, PinyinHost &host, UiClient *ui) : session_(session), host_(host), lease_(session) {
     if (ui) card_ = std::make_unique<CardView>(host_, ui, [this] { redraw(); });
-    // Gateway 经语音事件流告知组合丢失(事件流由语音一侧读):清空本地组合、候选窗和面板。
-    session_.setCompositionLostHandler([this] { dropComposition(); });
 }
 
 PinyinController::~PinyinController() {
-    session_.setCompositionLostHandler(nullptr);
     releaseSession();
+}
+
+void PinyinController::ensureEvents() {
+    if (events_ && eventsSession_ == session_.id()) return;
+    closeEvents(); // 会话换过:旧流订阅的是不存在的会话
+    const std::string sessionId = session_.id();
+    std::weak_ptr<bool> alive = alive_;
+    const auto post = host_.mainThreadPoster();
+    events_ = std::make_unique<PinyinEventStream>(
+        session_.client().connection(), sessionId,
+        [this, alive, post, sessionId](const client::v1::PinyinEvent &event) {
+            post([this, alive, sessionId, event] {
+                if (alive.lock()) handlePinyinEvent(sessionId, event);
+            });
+        },
+        [this, alive, post, sessionId](bool ok) {
+            if (ok) return;
+            post([this, alive, sessionId] {
+                if (alive.lock()) host_.logWarn("pinshuo: PinyinEvents ended; composition loss is reported by the next key");
+            });
+        });
+    eventsSession_ = sessionId;
+}
+
+void PinyinController::closeEvents() {
+    events_.reset();
+    eventsSession_.clear();
+    lastEventSeq_ = 0;
+}
+
+void PinyinController::handlePinyinEvent(const std::string &sessionId, const client::v1::PinyinEvent &event) {
+    if (session_.id() != sessionId || eventsSession_ != sessionId) return;
+    if (event.seq() <= lastEventSeq_) return;
+    lastEventSeq_ = event.seq();
+    switch (event.event_case()) {
+    case client::v1::PinyinEvent::kCompositionLost:
+        // Gateway 丢弃了组合(后端断开、重连或不可用):清空预编辑和候选。
+        host_.logInfo("pinshuo: composition lost on the gateway; preedit cleared");
+        if (view_.composing) dropComposition();
+        break;
+    case client::v1::PinyinEvent::kCandidatesUpdated: {
+        // 候选在后台整合后更新:只在组合中、且比正显示的更新(快照号只增不减)时替换当前页。
+        // 预编辑不变;第 1 页的内容也不变,变的是页数、总数和快照号(选词回传新快照)。
+        if (!view_.composing || !event.candidates_updated().has_page()) break;
+        CandidatePageView page = candidatePageView(event.candidates_updated().page());
+        if (page.snapshot <= view_.page.snapshot) break;
+        view_.page = std::move(page);
+        render();
+        break;
+    }
+    case client::v1::PinyinEvent::kError:
+        host_.logWarn("pinshuo: PinyinEvents refused with ClientError code " + std::to_string(static_cast<int>(event.error().code())));
+        break;
+    case client::v1::PinyinEvent::EVENT_NOT_SET: break;
+    }
 }
 
 // 按键的去向。与 Gateway 键路径的分工见 README 的按键表;要点:
@@ -164,6 +216,7 @@ void PinyinController::releaseSession() {
         const CallResult reset = session_.client().pinyinReset(session_.id());
         if (!reset.ok()) host_.logWarn("pinshuo: " + reset.detail);
     }
+    closeEvents();
     session_.setPinyinComposing(false);
     lease_.reset();
 }
@@ -171,6 +224,7 @@ void PinyinController::releaseSession() {
 bool PinyinController::sendKey(uint32_t virtualKey) {
     lease_.acquire(); // 先占用再打开
     if (!session_.ensureOpen()) return false;
+    ensureEvents();
     PinyinReply reply;
     const CallResult result = session_.client().pinyinKey(session_.id(), virtualKey, &reply);
     if (!result.ok()) {

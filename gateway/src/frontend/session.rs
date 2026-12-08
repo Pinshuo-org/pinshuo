@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::Gateway;
-use pinshuo_proto::client::session_event;
+use pinshuo_proto::client::{pinyin_event, session_event};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use super::error::Failure;
@@ -149,15 +149,20 @@ pub(crate) struct SessionState {
     pub lane_dirty: BTreeSet<String>,
     /// 多拼音后端:合并候选的快照号,每次重新合并加一。Gateway 自己分配,从 1 开始。
     pub multi_snapshot: u64,
+    /// 多拼音后端(决策 0018):按键停顿后在后台读深并整合的任务。新按键、选词、重置或释放时中止它。
+    pub deepen: Option<tokio::task::AbortHandle>,
     /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
     pub needs_reset: bool,
-    /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由事件流(`pinyin_composition_lost`)或
+    /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由拼音事件流(`PinyinEvents.composition_lost`)或
     /// 下一次按键、选词的结果(`composition_lost`)送达,送达后清零,所以只告知一次。翻页不带它;
     /// 前端主动重置时也清零。
     pub lost_notice: bool,
     /// 事件流的发送端。能力状态由事件流直接从 Gateway 订阅;语音事件经这里送入同一条流。
     /// 无界:发送不等待,语音在持有状态锁时也能送出事件。释放或替换流时清空或替换,旧流随之结束。
     pub events: Option<mpsc::UnboundedSender<session_event::Event>>,
+    /// 拼音事件流的发送端(与语音的 `events` 分开)。开着它时,组合丢弃只经它送达,候选整合后的更新也经它推出。
+    /// 前端没开它(或流已断开)时为 None 或已关闭,组合丢弃随下一次按键/选词的结果送达。
+    pub pinyin_events: Option<mpsc::UnboundedSender<pinyin_event::Event>>,
     /// 进行中的语音段(按住到结束)。None 表示没有语音。见 `speech` 模块。
     pub speech: Option<Segment>,
     /// 语音段的计数,每开始一段加一。识别任务据此判断自己是否已过期。
@@ -183,9 +188,11 @@ impl Session {
                 multi: None,
                 lane_dirty: BTreeSet::new(),
                 multi_snapshot: 0,
+                deepen: None,
                 needs_reset: false,
                 lost_notice: false,
                 events: None,
+                pinyin_events: None,
                 speech: None,
                 speech_gen: 0,
                 speech_needs_cancel: false,
@@ -217,6 +224,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     }
     st.closed = true;
     st.events = None;
+    st.pinyin_events = None;
     let pinyin_held = st.composition.take().is_some() || st.needs_reset;
     let held_lanes = pinyin_multi::held_lanes(&st);
     st.multi = None;

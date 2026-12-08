@@ -676,8 +676,6 @@ enum Ev {
     Level(u32),
     /// 语音错误:错误码和说明。
     Error(ClientErrorCode, String),
-    /// 拼音组合丢失通知。
-    PinyinLost,
     Status,
 }
 
@@ -699,7 +697,6 @@ fn seen(event: session_event::Event) -> Ev {
             );
             Ev::Error(code(&error), error.message.clone())
         }
-        session_event::Event::PinyinCompositionLost(_) => Ev::PinyinLost,
         session_event::Event::SpeechLevel(level) => Ev::Level((level.level * 100.0).round() as u32),
         // 多引擎事件只在配置了 speech_engines 时出现;单引擎测试里不会有。
         session_event::Event::SpeechLanes(_) | session_event::Event::SpeechChoice(_) => Ev::Status,
@@ -857,6 +854,13 @@ impl VoiceStub {
 
 #[tonic::async_trait]
 impl EngineService for VoiceStub {
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
+        Err(Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
@@ -876,6 +880,7 @@ impl EngineService for VoiceStub {
             engine_id: "stub".to_string(),
             speech_level: false,
             supports_vocabulary: false,
+            supports_candidate_depth: false,
         }))
     }
 

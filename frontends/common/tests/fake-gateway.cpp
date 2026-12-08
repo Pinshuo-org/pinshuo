@@ -214,6 +214,42 @@ grpc::Status FakeGateway::SessionEvents(grpc::ServerContext *context, const clie
     return grpc::Status::OK;
 }
 
+void FakeGateway::pushPinyinEvent(client::v1::PinyinEvent event) {
+    std::lock_guard<std::mutex> lock(pinyinEventsMu_);
+    if (event.seq() == 0) event.set_seq(nextPinyinEventSeq_++);
+    pinyinEventsQueue_.push_back(std::move(event));
+    pinyinEventsCv_.notify_all();
+}
+
+void FakeGateway::closePinyinEvents() {
+    std::lock_guard<std::mutex> lock(pinyinEventsMu_);
+    pinyinEventsClosed_ = true;
+    pinyinEventsCv_.notify_all();
+}
+
+grpc::Status FakeGateway::PinyinEvents(grpc::ServerContext *context, const client::v1::PinyinEventsRequest *request,
+                                       grpc::ServerWriter<client::v1::PinyinEvent> *writer) {
+    record(Call{"PinyinEvents", request->session_id()});
+    while (!context->IsCancelled()) {
+        client::v1::PinyinEvent next;
+        bool hasEvent = false;
+        {
+            std::unique_lock<std::mutex> lock(pinyinEventsMu_);
+            pinyinEventsCv_.wait_for(lock, std::chrono::milliseconds(20),
+                                     [this]() { return pinyinEventsClosed_ || !pinyinEventsQueue_.empty(); });
+            if (!pinyinEventsQueue_.empty()) {
+                next = std::move(pinyinEventsQueue_.front());
+                pinyinEventsQueue_.pop_front();
+                hasEvent = true;
+            } else if (pinyinEventsClosed_) {
+                break;
+            }
+        }
+        if (hasEvent && !writer->Write(next)) break;
+    }
+    return grpc::Status::OK;
+}
+
 void FakeGateway::pushStatus(client::v1::StatusOverview status) {
     {
         std::lock_guard<std::mutex> lock(statusMu_);

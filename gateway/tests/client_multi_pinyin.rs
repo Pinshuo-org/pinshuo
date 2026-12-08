@@ -18,7 +18,8 @@ use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
     self as pb, close_session_response, open_session_response, pinyin_key_response,
     pinyin_select_response, ClientErrorCode, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent,
-    OpenSessionRequest, PinyinKeyRequest, PinyinOutcome, PinyinResult, PinyinSelectRequest,
+    OpenSessionRequest, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest, PinyinResult,
+    PinyinSelectRequest,
 };
 use pinshuo_proto::engine::Capability as EngineCapability;
 use tonic::transport::{Channel, Endpoint};
@@ -52,6 +53,8 @@ struct Fake {
     faults: Faults,
     /// 预编辑按音节用撇号分开(像豆包引擎那样),并按这个写法报告每个候选的消耗长度。
     apostrophes: bool,
+    /// 声明读深(决策 0018),值是读深能给的页数上限;0 为不声明。声明后按键只带第一页候选。
+    depth: u32,
 }
 
 fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
@@ -61,6 +64,15 @@ fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fa
         health: FakeHealth::Ready,
         faults: Faults::default(),
         apostrophes: false,
+        depth: 0,
+    }
+}
+
+/// 声明了读深的假后端。
+fn fake_deep(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
+    Fake {
+        depth: 5,
+        ..fake(id, lexicon)
     }
 }
 
@@ -87,6 +99,7 @@ async fn start_fake(spec: &Fake) -> FakeServer {
         },
         faults: spec.faults.clone(),
         apostrophe_preedit: spec.apostrophes,
+        candidate_depth_pages: spec.depth,
         pinyin_lexicon: spec
             .lexicon
             .iter()
@@ -116,7 +129,7 @@ fn port_of(server: &FakeServer) -> u16 {
 fn config_text(ports: &[(&str, u16)], pinyin_engines: &[&str], lane_wait_ms: u64) -> String {
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\npinyin_lane_wait_ms = {lane_wait_ms}\n\
-         pinyin_engines = [{}]\n",
+         pinyin_settle_delay_ms = 30\npinyin_engines = [{}]\n",
         pinyin_engines
             .iter()
             .map(|id| format!("\"{id}\""))
@@ -399,10 +412,11 @@ async fn space_commits_the_anchored_first_candidate_and_ends_the_composition() {
     .await;
     let session = open(&mut rig.client).await;
     let result = type_letters(&mut rig.client, &session, "nihao").await;
-    // nihao:a 给 你好、尼豪;b 给 你好、你号。两台都有的 你好 排第一;接着是两台都有的 ni 前缀候选(你、尼),
-    // 它们比只有一台给出的 尼豪、你号 分数高。总数 = 3 个整段候选 + 14 个前缀候选。
-    assert_eq!(&page_texts(&result)[..3], ["你好", "你", "尼"]);
-    assert_eq!(total(&result), 17);
+    // nihao:a 给 你好、尼豪;b 给 你好、你号。覆盖度优先(决策 0018):三个整段候选排在所有前缀候选(你、尼 ……)之前,
+    // 两台都有的 你好 排第一;只有一台给出的 尼豪、你号 虽然不是多数,也在两台都有的 你、尼 之前。
+    // 融合前共 3 个整段候选 + 14 个前缀候选 = 17 个,只保留前 3 页(15 个)。
+    assert_eq!(&page_texts(&result)[..3], ["你好", "尼豪", "你号"]);
+    assert_eq!(total(&result), 15);
     let committed = key(&mut rig.client, &session, VK_SPACE)
         .await
         .expect("空格");
@@ -503,9 +517,10 @@ async fn backends_with_different_preedit_styles_fuse_by_letters() {
     assert_eq!(result.code, PinyinOutcome::Composing as i32);
     // 展示的是锚定后端 a 自己的写法。
     assert_eq!(result.preedit, "ni'hao");
-    // 与不带撇号时完全一样的融合结果:没有后端因为写法不同被踢出,你、尼 也没有被拆成两份。
-    assert_eq!(&page_texts(&result)[..3], ["你好", "你", "尼"]);
-    assert_eq!(total(&result), 17);
+    // 与不带撇号时完全一样的融合结果:没有后端因为写法不同被踢出,你好 没有被拆成两份,
+    // 整段候选排在前缀候选之前,总数截到前 3 页。
+    assert_eq!(&page_texts(&result)[..3], ["你好", "尼豪", "你号"]);
+    assert_eq!(total(&result), 15);
     rig.finish().await;
 }
 
@@ -889,4 +904,135 @@ fn config_rejects_unknown_and_duplicate_pinyin_engines() {
     let config = GatewayConfig::from_toml_str(&fine).expect("一项是有效配置");
     assert!(!config.gateway.multi_pinyin());
     assert_eq!(config.gateway.pinyin_lane_wait_ms, 150);
+}
+
+// ---------------------------------------------------------------------------
+// 读深:按键停顿后在后台整合更深的候选(决策 0018)
+// ---------------------------------------------------------------------------
+
+async fn page(client: &mut Client, session: &str, direction: pb::PageDirection) -> pb::CandidatePage {
+    let response = bounded(
+        "PinyinPage",
+        client.pinyin_page(PinyinPageRequest {
+            session_id: session.to_string(),
+            direction: direction as i32,
+        }),
+    )
+    .await
+    .expect("PinyinPage 传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        pb::pinyin_page_response::Outcome::Page(page) => page,
+        pb::pinyin_page_response::Outcome::Error(error) => panic!("翻页失败:{error:?}"),
+    }
+}
+
+/// 两台声明了读深的假后端:共识 在两台里都排在第 6、7 名,按键只带第一页时看不到它。
+fn deep_pair() -> Vec<Fake> {
+    vec![
+        fake_deep(
+            "a",
+            vec![("nihao", vec!["你好", "甲一", "甲二", "甲三", "甲四", "共识", "甲六"])],
+        ),
+        fake_deep(
+            "b",
+            vec![("nihao", vec!["你好", "乙一", "乙二", "乙三", "乙四", "乙五", "共识"])],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn deeper_candidates_are_integrated_after_the_first_page_which_stays_put() {
+    let mut rig = rig(deep_pair()).await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    // 按键只带第一页:每路 5 个,融合后 9 个;共识 还没出现。
+    let first_page: Vec<String> = page_texts(&result).iter().map(|t| t.to_string()).collect();
+    assert_eq!(first_page, ["你好", "甲一", "乙一", "甲二", "乙二"]);
+    assert_eq!(total(&result), 9);
+
+    // 停顿之后,后台读深并整合:共识 两路都有,是多数一致,排在第 2 页最前面。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let second = page(&mut rig.client, &session, pb::PageDirection::Next).await;
+    assert_eq!(second.texts.first().map(String::as_str), Some("共识"), "{second:?}");
+    assert!(second.total > 9, "读深之后候选变多了:{second:?}");
+    // 第 1 页一个字也没变。
+    let back = page(&mut rig.client, &session, pb::PageDirection::Previous).await;
+    assert_eq!(back.texts, first_page);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn selecting_on_the_first_page_with_the_old_snapshot_still_works_after_integration() {
+    let mut rig = rig(deep_pair()).await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    let old = result.page.as_ref().expect("候选页").snapshot;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 后台整合换过快照号了;前端手里的是旧的,第 1 页上的选词仍然有效。
+    let committed = select(&mut rig.client, &session, 1, old)
+        .await
+        .expect("旧快照在第 1 页上应有效");
+    assert_eq!(committed.commit_text, "甲一");
+    // 不是这一段候选的快照仍然过期。
+    type_letters(&mut rig.client, &session, "nihao").await;
+    let stale = select(&mut rig.client, &session, 0, old).await;
+    assert_eq!(stale.err().map(|e| e.code), Some(ClientErrorCode::StaleCandidates as i32));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_new_key_cancels_the_pending_deep_read() {
+    let mut rig = rig(deep_pair()).await;
+    let session = open(&mut rig.client).await;
+    type_letters(&mut rig.client, &session, "nihao").await;
+    // 读深还在等停顿时又来一个键(nihaox 没有词条):按新的候选,旧的读深作废,不会把旧结果并进来。
+    let result = key(&mut rig.client, &session, letter('x')).await.expect("按键");
+    let before = page_texts(&result).iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let page_one = page(&mut rig.client, &session, pb::PageDirection::Previous).await;
+    assert_eq!(page_one.texts, before);
+    assert!(!page_one.texts.iter().any(|t| t == "共识"));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn pinyin_events_stream_pushes_the_integrated_page_without_a_voice_stream() {
+    let mut rig = rig(deep_pair()).await;
+    let session = open(&mut rig.client).await;
+    // 只开拼音事件流,不开语音的 SessionEvents:拼音和语音的推送是分开的。
+    let mut events = rig
+        .client
+        .pinyin_events(pb::PinyinEventsRequest {
+            session_id: session.clone(),
+        })
+        .await
+        .expect("PinyinEvents 应开始")
+        .into_inner();
+    let result = type_letters(&mut rig.client, &session, "nihao").await;
+    let old = result.page.as_ref().expect("候选页").snapshot;
+    assert_eq!(total(&result), 9);
+
+    // 停顿之后后台整合,更新经拼音事件流推出:当前页(第 1 页)不变,总数变大,快照号更新。
+    let event = tokio::time::timeout(WAIT, events.message())
+        .await
+        .expect("应在限时内收到整合更新")
+        .expect("事件流不应出错")
+        .expect("事件流不应提前结束");
+    assert_eq!(event.seq, 1);
+    let Some(pb::pinyin_event::Event::CandidatesUpdated(update)) = event.event else {
+        panic!("应为候选更新:{event:?}");
+    };
+    let page = update.page.expect("更新带当前页");
+    assert_eq!(page.page_index, 0);
+    assert_eq!(page.texts, ["你好", "甲一", "乙一", "甲二", "乙二"]);
+    assert!(page.total > 9, "整合后候选变多:{page:?}");
+    assert_ne!(page.snapshot, old);
+
+    // 事件里的新快照可直接用于选词。
+    let committed = select(&mut rig.client, &session, 1, page.snapshot)
+        .await
+        .expect("新快照上选词");
+    assert_eq!(committed.commit_text, "甲一");
+    rig.finish().await;
 }

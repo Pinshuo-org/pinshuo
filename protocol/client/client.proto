@@ -16,8 +16,10 @@
 // - 状态:CapabilityStatus 按能力分开报告(拼音、语音各一条),取值 AVAILABLE、DEGRADED、UNAVAILABLE。
 //   GetCapabilities 给出当前快照;SessionEvents 开流时先推一次全量,之后只推变化。
 //   后端不可用时,按键和语音请求返回 CAPABILITY_UNAVAILABLE,会话仍然有效,
-//   前端应把按键原样交还给应用,输入不中断。拼音组合随之丢弃:前端收到 pinyin_composition_lost
+//   前端应把按键原样交还给应用,输入不中断。拼音组合随之丢弃:前端经 PinyinEvents 收到 composition_lost
 //   (或下一次按键结果里的 composition_lost)后清空预编辑。
+// - 事件流有两条,互不相干:SessionEvents 只管语音和能力状态;PinyinEvents 只管拼音(候选在后台整合后的更新、
+//   组合丢弃)。只用拼音的前端只开 PinyinEvents,只用语音的前端只开 SessionEvents。
 // - 业务错误放在响应的 error 分支里(ClientError)。gRPC 状态码只用于传输和协议层面的失败。
 //
 // 演进规则(protobuf)
@@ -63,6 +65,12 @@ service ClientService {
   // 事件流(服务端流):语音阶段、草稿、最终结果、无语音、语音错误,以及能力状态。
   // 开流时先推一次全部能力的状态。会话关闭时流结束。
   rpc SessionEvents(SessionEventsRequest) returns (stream SessionEvent);
+
+  // 拼音事件流(服务端流):拼音自己的推送,与语音的 SessionEvents 分开。语音和拼音不必共用一条流,
+  // 只用拼音的前端(fcitx5、ibus、TSF 代理)只开这一条。推送两种:候选在后台整合后更新(PinyinCandidatesUpdated),
+  // 以及组合丢弃(composition_lost)。同一会话再次调用时,新流替换旧流,旧流随之结束。会话关闭时流结束。
+  // 组合丢弃只经这条流(或下一次按键、选词结果里的 composition_lost)送达,只送达一次;SessionEvents 不推拼音事件。
+  rpc PinyinEvents(PinyinEventsRequest) returns (stream PinyinEvent);
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +274,7 @@ message PinyinResult {
   CandidatePage page = 5; // 仍有候选时带上
   // 组合已丢失:Gateway 在上一次拼音结果之后丢弃了该会话的组合(拼音后端断开、重连或不可用)。
   // 为真时前端应先清空预编辑,再应用本次结果。只在丢失后的第一个按键或选词结果里出现一次;
-  // 同一次丢失也可能已经经 SessionEvents 的 pinyin_composition_lost 送达,二者只出现其一。
+  // 同一次丢失也可能已经经 PinyinEvents 推送,二者只出现其一。
   // G2 新增(master 授权),字段号 6 为新分配,不复用旧号。
   bool composition_lost = 6;
 }
@@ -476,8 +484,34 @@ message SessionEventsRequest {
   string session_id = 1;
 }
 
+message PinyinEventsRequest {
+  string session_id = 1;
+}
+
+// 候选在后台整合后更新(多拼音后端读深,决策 0018)。携带前端当前所在页的完整页面和新的快照号:
+// 前端用它替换正在显示的候选页(page_count、total 可能变大),此后的选词回传新快照。
+// 第 1 页的内容不变(用户可能已经看到、正要选),所以前端画着第 1 页时只是页数和总数变了。
+message PinyinCandidatesUpdated {
+  CandidatePage page = 1;
+}
+
+message PinyinEvent {
+  uint64 seq = 1; // 同一流内单调递增,从 1 开始
+  oneof event {
+    // 拼音组合已丢弃(后端断开、重连或不可用)。前端应清空预编辑。与 PinyinResult.composition_lost
+    // 同一次丢失只送达一次。
+    ClientError composition_lost = 2;
+    PinyinCandidatesUpdated candidates_updated = 3;
+    // 会话错误:未知或已关闭的会话(UNKNOWN_SESSION),推送这一条之后流结束。
+    ClientError error = 4;
+  }
+}
+
 message SessionEvent {
   uint64 seq = 1; // 同一流内单调递增,从 1 开始
+  // 8 曾是 pinyin_composition_lost,已移到 PinyinEvents.composition_lost;号和名字保留,不复用。
+  reserved 8;
+  reserved "pinyin_composition_lost";
   oneof event {
     CapabilityStatus status = 2;      // 能力状态:开流时全量推送,之后只推变化
     SpeechPhase speech_phase = 3;     // 语音阶段变化
@@ -485,9 +519,6 @@ message SessionEvent {
     SpeechFinal final_result = 5;     // 语音最终结果
     SpeechNoSpeech no_speech = 6;     // 无语音
     ClientError speech_error = 7;     // 语音段内的错误,例如后端在识别中途失败
-    // 拼音组合已丢弃(后端断开、重连或不可用)。前端应清空预编辑。
-    // 与 PinyinResult.composition_lost 同一次丢失只送达一次。G2 新增(master 授权),字段号 8 为新分配。
-    ClientError pinyin_composition_lost = 8;
     SpeechLevel speech_level = 9;     // 录音中的输入电平(可选;后端不能提供时没有)
     SpeechLanes speech_lanes = 10;    // 多引擎:各通道的全量状态(只在配置了多个语音引擎时出现)
     SpeechChoice speech_choice = 11;  // 多引擎:结果不一致,等用户选择;highlight/倒计时变化时再推一次

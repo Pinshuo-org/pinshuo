@@ -342,6 +342,17 @@ impl Gateway {
             .is_some_and(|declaration| declaration.speech_level)
     }
 
+    /// 某个后端是否声明了读深(PinyinCandidates,决策 0018)。
+    pub(crate) fn pinyin_depth_declared_by(&self, id: &str) -> bool {
+        let slots = self.inner.lock();
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .filter(|slot| slot.client.is_some())
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.supports_candidate_depth)
+    }
+
     /// 取得指定后端的语音句柄(多引擎语音按 id 取每个引擎)。后端没有连接、没有声明语音或健康检查报告不可用时返回错误。
     pub(crate) fn speech_backend(&self, id: &str) -> Result<BackendHandle, GatewayError> {
         self.backend_by_id(id, Capability::Speech)

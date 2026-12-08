@@ -102,6 +102,9 @@ pub struct FakeConfig {
     /// 预编辑用撇号分音节(`ni'hao`),像真实的豆包引擎那样;`consumed_lens` 也按带撇号的预编辑计数。
     /// 缺省为假:预编辑就是输入的字母。测试用:让几台假后端的预编辑写法不同(决策 0009)。
     pub apostrophe_preedit: bool,
+    /// 声明接受读深(PinyinCandidates,决策 0018),值是读深时返回的候选页数上限;0 为不声明。
+    /// 声明后:按键只返回第一页候选,读深才返回后面的页。测试用。
+    pub candidate_depth_pages: u32,
 }
 
 impl Default for FakeConfig {
@@ -115,6 +118,7 @@ impl Default for FakeConfig {
             supports_vocabulary: false,
             pinyin_lexicon: Vec::new(),
             apostrophe_preedit: false,
+            candidate_depth_pages: 0,
         }
     }
 }

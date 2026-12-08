@@ -10,7 +10,7 @@ use pinshuo_proto::engine::{
     speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
     speech_press_response, speech_release_response, set_vocabulary_response, Capability, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, PinyinKeyRequest,
-    PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
+    PinyinKeyResponse, PinyinCandidatesRequest, PinyinCandidatesResponse, pinyin_candidates_response, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
     PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse, SpeechCancelRequest,
     SpeechCancelResponse, SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechPollRequest, SpeechPollResponse, SpeechPressRequest,
     SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse, SetVocabularyRequest,
@@ -215,6 +215,28 @@ impl EngineService for Service {
             Err(e) => speech_level_response::Outcome::Error(e.into()),
         };
         Ok(Response::new(SpeechLevelResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_candidates(
+        &self,
+        request: Request<PinyinCandidatesRequest>,
+    ) -> Result<Response<PinyinCandidatesResponse>, Status> {
+        self.gate.enter().await?;
+        self.require(Capability::Pinyin)?;
+        if !self.engine.supports_candidate_depth() {
+            return Err(Status::unimplemented("后端未声明读深能力"));
+        }
+        let req = request.into_inner();
+        let outcome = match self
+            .engine
+            .pinyin_candidates(&req.session_id, req.snapshot, req.pages)
+        {
+            Ok(list) => pinyin_candidates_response::Outcome::Candidates(list),
+            Err(e) => pinyin_candidates_response::Outcome::Error(e.into()),
+        };
+        Ok(Response::new(PinyinCandidatesResponse {
             outcome: Some(outcome),
         }))
     }

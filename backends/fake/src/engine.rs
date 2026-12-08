@@ -52,6 +52,8 @@ struct Composition {
     snapshot: u64,
     candidates: Vec<Candidate>,
     page_size: u32,
+    /// 声明了读深(决策 0018):按键和选词结果只带第一页候选,更深的页要用 PinyinCandidates 读。
+    first_page_only: bool,
 }
 
 #[derive(Debug)]
@@ -126,6 +128,7 @@ impl Engine {
             engine_id: self.config.engine_id.clone(),
             speech_level: self.config.speech.level,
             supports_vocabulary: self.config.supports_vocabulary,
+            supports_candidate_depth: self.config.candidate_depth_pages > 0,
         }
     }
 
@@ -256,6 +259,7 @@ impl Engine {
                     snapshot: 0,
                     candidates: Vec::new(),
                     page_size,
+                    first_page_only: self.config.candidate_depth_pages > 0,
                 });
                 comp.page_size = page_size;
                 comp.buffer.push(letter);
@@ -351,6 +355,7 @@ impl Engine {
             snapshot: 0,
             candidates: Vec::new(),
             page_size: comp.page_size,
+            first_page_only: comp.first_page_only,
         };
         refresh(next_snapshot, &mut rest, &self.config.pinyin_lexicon);
         let result = PinyinResult {
@@ -362,6 +367,34 @@ impl Engine {
         };
         *pinyin = Some(rest);
         Ok(result)
+    }
+
+    pub fn supports_candidate_depth(&self) -> bool {
+        self.config.candidate_depth_pages > 0
+    }
+
+    /// 读深(决策 0018):只读。快照必须是当前的;返回前 `pages` 页(不超过声明的上限)。
+    pub fn pinyin_candidates(
+        &self,
+        session_id: &str,
+        snapshot: u64,
+        pages: u32,
+    ) -> Result<CandidateList, Rejection> {
+        self.available()?;
+        require_session(session_id)?;
+        let st = self.lock();
+        let comp = match st.pinyin.as_ref() {
+            Some(c) if c.session_id == session_id && c.snapshot == snapshot => c,
+            _ => {
+                return Err(Rejection::new(
+                    ErrorCode::StaleSnapshot,
+                    "快照不属于该会话、已被替换,或组合已结束",
+                ))
+            }
+        };
+        let cap = self.config.candidate_depth_pages;
+        let pages = if pages == 0 { cap } else { pages.min(cap) };
+        Ok(candidate_list_of(comp, pages as usize * comp.page_size as usize))
     }
 
     /// 重置:清空该会话的组合,候选快照随之失效。其他会话的组合不受影响。
@@ -600,14 +633,25 @@ fn display_len(comp: &Composition, letters: usize) -> usize {
 }
 
 fn candidate_list(comp: &Composition) -> CandidateList {
+    let limit = if comp.first_page_only {
+        comp.page_size as usize
+    } else {
+        usize::MAX
+    };
+    candidate_list_of(comp, limit)
+}
+
+/// 前 `limit` 个候选。
+fn candidate_list_of(comp: &Composition, limit: usize) -> CandidateList {
     CandidateList {
         snapshot: comp.snapshot,
-        texts: comp.candidates.iter().map(|c| c.text.clone()).collect(),
+        texts: comp.candidates.iter().take(limit).map(|c| c.text.clone()).collect(),
         page_size: comp.page_size,
         // 假后端总是给出消耗长度:词条整段匹配时是整段预编辑,前缀匹配时是前缀长度。
         consumed_lens: comp
             .candidates
             .iter()
+            .take(limit)
             .map(|c| display_len(comp, c.consumed) as u32)
             .collect(),
     }

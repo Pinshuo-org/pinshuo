@@ -48,8 +48,6 @@ public:
     virtual void clearPreedit() = 0;
     // 把识别结果上屏到当前输入框。
     virtual void commit(const std::string &text) = 0;
-    // Gateway 丢弃了拼音组合:适配层清空自己的组合和候选窗。
-    virtual void pinyinCompositionLost() = 0;
 };
 
 // 选择卡打开时用户按下的键,与框架无关。键值用 X11 keysym(fcitx5 和 IBus 的键值都是它,见 choiceKeyFromKeysym)。

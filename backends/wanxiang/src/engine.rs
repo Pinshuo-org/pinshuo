@@ -135,6 +135,7 @@ impl Engine {
             engine_id: self.config.engine_id.clone(),
             speech_level: false,
             supports_vocabulary: false,
+            supports_candidate_depth: false,
         }
     }
 

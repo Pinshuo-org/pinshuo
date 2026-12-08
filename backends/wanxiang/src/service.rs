@@ -153,6 +153,13 @@ impl EngineService for Service {
         Err(not_speech())
     }
 
+    async fn pinyin_candidates(
+        &self,
+        _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
+    ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
+        Err(Status::unimplemented("后端未声明读深能力"))
+    }
+
     async fn set_vocabulary(
         &self,
         _request: Request<SetVocabularyRequest>,

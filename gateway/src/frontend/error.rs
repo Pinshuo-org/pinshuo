@@ -69,7 +69,7 @@ impl Failure {
         )
     }
 
-    /// 组合已丢弃(后端断开、换代或不可用)。用于 `pinyin_composition_lost` 事件,告知前端清空预编辑。
+    /// 组合已丢弃(后端断开、换代或不可用)。用于 PinyinEvents 的 `composition_lost` 事件,告知前端清空预编辑。
     pub const fn composition_lost() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
