@@ -326,6 +326,41 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(state["panel"]["visible"], true);
 }
 
+/// 链路图:后端挂在它服务的能力下面。服务两种能力的后端在两处各画一次,但在状态里只算一行;
+/// 不挂在任何能力下的后端(还没连上过、不知道能力)放进"其他后端",照样有一行。
+#[tokio::test]
+async fn the_status_panel_hangs_backends_under_their_capabilities() {
+    let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
+    let (tx, _inbound, tray) = helper.open().await;
+    assert!(tray);
+    let mut doubao = backend("doubao", true, ServiceState::Available, StatusReason::None);
+    doubao.capabilities = vec![Capability::Pinyin as i32, Capability::Speech as i32];
+    let funasr = backend("funasr", false, ServiceState::Unavailable, StatusReason::Unreachable);
+    let mut mystery = backend("mystery", false, ServiceState::Unavailable, StatusReason::NotConfigured);
+    mystery.capabilities.clear();
+    tx.send(overview_message(ServiceOverview {
+        gateway: GatewayLink::Connected as i32,
+        capabilities: vec![
+            capability(Capability::Pinyin, ServiceState::Available, StatusReason::None, ""),
+            capability(Capability::Speech, ServiceState::Degraded, StatusReason::SlowResponse, "响应变慢"),
+        ],
+        backends: vec![doubao, funasr, mystery],
+        detail: String::new(),
+    }))
+    .await
+    .unwrap();
+    let state = wait_state(&helper.shots, "链路图", |v| v["panel"]["level"] == "warn" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 7)).await;
+    assert_eq!(panel_rows(&state), row_texts(&state), "每个状态只算一行,顺序和托盘一致:{state}");
+    let dots = panel_dots(&state);
+    let at = |text: &str| panel_rows(&state).iter().position(|r| r.starts_with(text)).unwrap_or_else(|| panic!("缺「{text}」:{state}"));
+    assert_eq!(dots[at("豆包")], GREEN);
+    assert_eq!(dots[at("Fun-ASR")], RED);
+    assert_eq!(dots[at("mystery")], RED, "不认识的后端也在面板里:{state}");
+    assert_eq!(dots[at("语音")], YELLOW);
+    assert_eq!(state["panel"]["headerDot"], YELLOW);
+    keep_shot(&helper.shots, "tray-panel-chain.png");
+}
+
 /// 没有托盘开关时,面板不会自己出现:右键点图标才开。
 #[tokio::test]
 async fn the_status_panel_stays_closed_until_the_icon_is_right_clicked() {

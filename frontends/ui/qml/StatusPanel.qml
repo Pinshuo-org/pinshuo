@@ -70,6 +70,8 @@ Window {
     StatusPanelView {
         id: view
         focus: true
+        shown: win.visible
+        motion: TrayBridge.snapshotDir === ""     // 快照模式(测试)下没有持续动画,截图才稳定
         Keys.onEscapePressed: win.closePanel("escape")
         onSettingsRequested: {
             win.closePanel("settings")
