@@ -1051,14 +1051,23 @@ Window {
         }
     }
 
-    // A listed shortcut: its key caps, the function it triggers and when it applies. Read only: no MouseArea, no TextEdit and no
-    // focus, so a click on the row or a key pressed on the page changes nothing.
+    // A listed shortcut: its key caps, the function it triggers and when it applies. Read only, except the row that has choices
+    // (the push-to-talk key): it gets a row of key chips to pick the key from, written to the file the frontends read. The other rows
+    // have no MouseArea, no TextEdit and no focus, so a click on them or a key pressed on the page changes nothing.
     Component {
         id: shortcutRow
         Item {
             id: sk
             readonly property var entry: parent.entryData
-            readonly property var caps: win.keyCaps(backend.values[sk.entry.key])
+            readonly property bool editable: sk.entry.choices.length > 0
+            readonly property var picked: {
+                var cs = sk.entry.choices;
+                for (var i = 0; i < cs.length; i++)
+                    if (cs[i].value === backend.values[sk.entry.key]) return cs[i];
+                return null;
+            }
+            // for the editable row the value is the key name; show its label, or the name as written when it is not in the list
+            readonly property var caps: win.keyCaps(sk.editable ? (sk.picked ? sk.picked.label : backend.values[sk.entry.key]) : backend.values[sk.entry.key])
             readonly property bool overridden: backend.overrides[sk.entry.key] !== undefined
             implicitHeight: skBody.height + 28
             Item {
@@ -1121,6 +1130,62 @@ Window {
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
                     }
+                    Flow {
+                        id: keyChoices
+                        visible: sk.editable
+                        width: skText.width
+                        spacing: 6
+                        topPadding: 6
+                        Repeater {
+                            model: sk.editable ? sk.entry.choices : []
+                            delegate: Rectangle {
+                                id: chip
+                                required property var modelData
+                                readonly property bool on: sk.picked !== null && sk.picked.value === chip.modelData.value
+                                height: 28
+                                width: chipText.implicitWidth + 22
+                                radius: 7
+                                color: chip.on ? win.ink : win.paper
+                                border.width: 1
+                                border.color: chip.on ? win.ink : win.line
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: chip.modelData.label
+                                Accessible.checked: chip.on
+                                Keys.onSpacePressed: backend.setValue(sk.entry.key, chip.modelData.value)
+                                Keys.onReturnPressed: backend.setValue(sk.entry.key, chip.modelData.value)
+                                Text {
+                                    id: chipText
+                                    anchors.centerIn: parent
+                                    text: chip.modelData.label
+                                    color: chip.on ? win.paper : win.ink
+                                    font.pixelSize: 13
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.setValue(sk.entry.key, chip.modelData.value)
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -3
+                                    radius: 10
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: win.ink
+                                    visible: chip.activeFocus
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: sk.editable && sk.picked === null && !sk.overridden
+                        width: skText.width
+                        text: "文件里的键是 " + backend.values[sk.entry.key] + ",不在上面的选项中,目前按它生效;选一项即可换掉。"
+                        color: win.mute
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
         }
@@ -1140,7 +1205,7 @@ Window {
             out.push({ name: "settings-voice-position", page: "voice", query: "", scroll: 0.42 });
             out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
             out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2250 });
-            out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 1800 });
+            out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
             out.push({ name: "settings-search", page: "", query: "屏幕", scroll: 0 });
             out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),

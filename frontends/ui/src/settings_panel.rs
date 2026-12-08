@@ -1126,6 +1126,8 @@ mod tests {
             assert!(!e.label.is_empty() && !e.desc.is_empty() && !e.keywords.is_empty(), "{}", e.key);
             match e.control {
                 Control::Choice => assert!(e.choices.len() >= 2, "{}:分段选择至少两项", e.key),
+                // 快捷键行只有"按住说话"带选项(换键用)。
+                Control::Shortcut if e.key == "sc_voice_key" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
             }
             assert!(matches!(e.preview, "" | "voice-size" | "voice-position"));
