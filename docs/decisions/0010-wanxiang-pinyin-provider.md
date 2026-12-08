@@ -14,7 +14,7 @@
 
 ## 决定
 
-1. **新建后端 `backends/wanxiang`(Rust + 薄 C 垫片调 `librime`)。**
+1. **新建后端 `backends/wanxiang`(Rust + 薄 C 垫片调 `librime`)。**(C 垫片已被决策 0017 取代:下面关于 `cc`、`csrc/pw_rime.c` 和"不手写布局"的几条不再成立,其余照旧。)
    - `build.rs` 查找 `rime_api.h`(环境变量 `PINSHUO_RIME_INCLUDE`、`/usr/include`、`/usr/local/include`):找到时用 `cc` 编译 `csrc/pw_rime.c` 并链接 `librime`,打开 `cfg(pinshuo_rime)`;找不到时以"无引擎"占位方式通过编译,启动后健康状态报 `DependencyMissing`。这样宿主没有安装 `librime-devel` 时,根 Cargo 工作区的构建和测试不会被卡住。
    - 不使用 `bindgen`,只用 `csrc/pw_rime.c` 包一层薄 C 函数调用 `rime_get_api()`,结构体布局直接由系统 `rime_api.h` 保证。librime 的会话接口不保证并发安全,Rust 侧用一把互斥锁串行访问,并在 gRPC 层用 `tokio::task::spawn_blocking` 隔离同步阻塞调用。
    - 协议层(`src/engine.rs`)只依赖 `Ime` trait,测试替身 `MockIme` 与真实 `RimeIme` 共用同一套会话状态、快照和结果码转换。

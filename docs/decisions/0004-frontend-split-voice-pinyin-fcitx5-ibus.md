@@ -63,7 +63,7 @@ fcitx5 前端现在是一个插件,语音(热键、浮层、上屏)写在拼音�
 
 测试(`frontends/fcitx5/tests/run-in-container.sh`):
 
-- `voice` 加了 `ime-inactive`(拼说装了但不是当前输入法,当前只有普通键盘布局)、`voice-only`(没装拼音插件)、`composition-lost-event`(语音插件读到的事件流把拼音插件的预编辑清掉)。已有的 `pinyin-after-voice` 同时检查两个插件共用同一个会话。
+- `voice` 加了 `ime-inactive`(拼说装了但不是当前输入法,当前只有普通键盘布局)、`voice-only`(没装拼音插件)。组合丢失不再经语音事件流中转(见 0018),对应的 `composition-lost-event` 场景已删除,由 `pinyin-events-lost` 取代。已有的 `pinyin-after-voice` 同时检查两个插件共用同一个会话。
 - `core` 加了 `lease-shared`(两种放手顺序)、`voice-active-mirror`、`stale-stream`(会话在别处被遗忘重开后,旧事件流作废重开)、`hint-invalidated-by-pinyin`。
 - 对新逻辑各做了一次变异检查,都被测试发现:去掉流与会话的对应检查、放手时无条件关闭会话、提示不随面板版本失效、不镜像语音进行中标志、不注册组合丢失的处理函数。
 

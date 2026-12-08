@@ -3,13 +3,13 @@
 拼说的万象拼音后端。用 `librime` 驱动万象拼音方案(`rime_wanxiang`),只声明拼音能力(`CAPABILITY_PINYIN`),不声明独占(`engine_exclusive=false`):多个会话可以同时组合。语音与 `SetVocabulary` RPC 一律返回 `UNIMPLEMENTED`。
 
 - 对外:按 `protocol/engine/engine.proto` 提供 gRPC 服务 `pinshuo.engine.v1.EngineService`。
-- 对内:通过 `csrc/pw_rime.c` 薄垫片调用 `librime` C API(`rime_get_api()`);协议层(`src/engine.rs`)把部分选词转换成"当场上屏 + 清空重放剩余拼音",并将预编辑里的音节空格换成撇号(`'`),与 Gateway 多拼音重放约定一致(决策 0010)。
+- 对内:直接用 Rust 调 `librime` 的 C API(`rime_get_api()` 返回的函数表,`src/rime.rs`),没有 C 代码(决策 0017);协议层(`src/engine.rs`)把部分选词转换成"当场上屏 + 清空重放剩余拼音",并将预编辑里的音节空格换成撇号(`'`),与 Gateway 多拼音重放约定一致(决策 0010)。
 
 ## 自动测试覆盖什么,没有覆盖什么
 
 **已覆盖**(宿主机与 Fedora 45 工具链容器):
 
-- 宿主机无 `librime-devel` 时的编译与降级:`build.rs` 找不到 `rime_api.h` 时跳过 C 垫片并以占位构建,启动后健康状态报告 `DependencyMissing`。
+- 宿主机无 `librime-devel` 时的编译与降级:`build.rs` 找不到 `rime_api.h` 时不链接 librime、以占位构建,启动后健康状态报告 `DependencyMissing`。
 - 协议层单元测试(`src/engine.rs`、`src/keymap.rs`)与 gRPC 契约测试(`tests/contract.rs`,使用确定性替身 `MockIme`):能力声明、健康状态转换、按键映射、全表候选、快照递增与失效、部分选词当场上屏、回车上屏原始拼音、Esc/退格取消、多会话独立、空闲会话淘汰(上限 32)、业务错误码、语音/词表 `UNIMPLEMENTED`。
 - 真实 `librime` 集成测试(`tests/real_rime.rs`、`tests/real_rime_cap.rs`,在 Fedora 45 容器里使用最小方案 `tests/data/mini.schema.yaml`):部署、打字、全表与 `max_candidates` 上限、部分选词拆出上屏与剩余拼音重放、退格、回车、Esc、会话独立与重置。
 - 容器构建与编排入口:`Containerfile` 构建 `pinshuo-backend-wanxiang:local`,`deploy/pinshuo.sh` 的启动与缺失数据跳过检查。
@@ -38,6 +38,10 @@ podman run --rm pinshuo-backend-wanxiang:local --help
 
 - 基础镜像使用 `registry.fedoraproject.org/fedora:45`(内置 `librime`、`librime-lua`、`librime-octagram`)。可用 `--build-arg BASE_IMAGE=...` 覆盖。
 - 镜像以非 root 用户 `pinshuo`(uid 1000)运行,只包含二进制和 `librime` 运行时库,不包含万象方案数据或词库。
+
+### 升级 librime 之后:重新量一次布局
+
+`src/rime.rs` 里 librime 的 C 结构体和 `RimeApi` 函数表是手写的(决策 0017)。换了 librime 版本或基础镜像之后,用 C 的 `offsetof`、`sizeof` 在新的 `rime_api.h` 上量一遍,和 `rime::real::layout` 测试里的数比对。在工具链容器里(`run-in-container.sh shell`)写一个临时的 C 文件(不要提交),`#include <rime_api.h>` 和 `<stddef.h>`,对 `RimeTraits`、`RimeCommit`、`RimeContext`、`RimeCandidateListIterator` 打印 `sizeof`,对测试里列出的字段打印 `offsetof(类型, 字段)`,`gcc` 编译运行即可。数不一致就改 Rust 的声明和测试,再跑 `run-in-container.sh test`。
 
 ## 准备万象数据
 
@@ -98,5 +102,5 @@ backends/wanxiang/tests/smoke-real-wanxiang.sh /path/to/wanxiang-data-copy
 
 ## 隐私
 
-- 后端代码与 C 垫片不将拼音、预编辑、候选或上屏文字写入日志,只打印启动状态、数量与文件路径。
+- 后端代码不将拼音、预编辑、候选或上屏文字写入日志,只打印启动状态、数量与文件路径。
 - librime 最小日志级别默认为 `2`(仅错误),且日志目录传空串,不向用户目录落日志文件。

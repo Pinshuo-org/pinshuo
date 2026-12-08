@@ -16,10 +16,10 @@
 
 1. **运行时镜像用 Ubuntu 20.04,由用户用自己的安装包构建。**
    - `backends/sogou/runtime/Containerfile` 基于 `ubuntu:20.04`,装 fcitx4、PyQt5、xdotool、Xvfb、dbus,再装搜狗 `.deb`。`build-runtime.sh` 把安装包只读挂进构建容器,产出 `localhost/pinshuo-sogou-runtime:4.2.1.145`。
-   - 后端镜像 `backends/sogou/Containerfile` 以它为基础(`--build-arg SOGOU_RUNTIME_IMAGE`)。Rust 二进制在 `rust:1-bullseye` 里编译,保证 glibc 不高于 20.04;绘制垫片在运行时镜像里编译,用和搜狗相同的 Qt5 头文件。
+   - 后端镜像 `backends/sogou/Containerfile` 以它为基础(`--build-arg SOGOU_RUNTIME_IMAGE`)。Rust 二进制在 `rust:1-bullseye` 里编译,保证 glibc 不高于 20.04;绘制垫片(现为 Rust 的 cdylib,见决策 0019)原先在运行时镜像里编译,用和搜狗相同的 Qt5 头文件。
 
 2. **从绘制调用里读候选。**
-   - `shim/qtext.cpp` 以 LD_PRELOAD 钩住 `QPainter::drawText(QRect,int,QString,QRect*)`,把每帧绘制的文字追加进容器内的日志。一帧里第一项是预编辑,带 `N.` 前缀的是候选。
+   - `shim/src/lib.rs`(原为 C++ 的 `qtext.cpp`,决策 0019 改成 Rust)以 LD_PRELOAD 钩住 `QPainter::drawText(QRect,int,QString,QRect*)`,把每帧绘制的文字追加进容器内的日志。一帧里第一项是预编辑,带 `N.` 前缀的是候选。
    - `bridge/container_bridge.py` 在容器里带起 Xvfb、dbus、fcitx4、搜狗服务和一个 PyQt5 输入框,用 `xdotool` 发键,按窗口名 `SogouKeyboardUIWnd` 加高度(不低于 45 像素)认出候选窗。每次按键读前 N 页候选(默认 2 页、10 个),再翻回第一页。就绪前先打一个字母、按 Esc 预热。
    - Rust 进程和桥接之间用标准输入输出的行协议(`KEYS`、`RESET`、`STATE`、`QUIT`),协议层与 `backends/wanxiang` 相同结构,`Channel` trait 让契约测试可以换成脚本化的假桥接。
 

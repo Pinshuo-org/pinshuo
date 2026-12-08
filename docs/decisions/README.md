@@ -21,3 +21,8 @@
 | [0013](0013-xunfei-pinyin-and-voice-one-container.md) | 讯飞后端:拼音和语音合在一个容器里,从 kimpanel 读候选 |
 | [0014](0014-multi-pinyin-visible-participation.md) | 多拼音后端的前端呈现:谁给出了候选、谁在参与、优选为什么是它 |
 | [0015](0015-windows-tsf-thin-dll-and-proxy.md) | Windows 前端:薄 TSF DLL 加代理进程 |
+| [0016](0016-windows-frontend-in-rust.md) | Windows 前端改用 Rust,淘汰其 C++ 实现 |
+| [0017](0017-wanxiang-ffi-in-rust.md) | 万象后端去掉 C 垫片,Rust 直接调 librime 的函数表 |
+| [0018](0018-multi-pinyin-coverage-first-and-progressive-pages.md) | 多拼音后端的排序:覆盖度优先、多数一致,逐页异步整合 |
+| [0019](0019-sogou-shim-in-rust.md) | 搜狗拦截库改用 Rust,淘汰其 C++ 实现 |
+| [0020](0020-remaining-cpp-plan.md) | 剩余的 C++:fcitx5 保留薄壳,其余改成 Rust |
