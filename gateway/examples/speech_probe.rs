@@ -17,7 +17,7 @@ use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
     open_session_response, pinyin_key_response, pinyin_select_response, session_event,
     ChooseAction, KeyEvent, OpenSessionRequest, PinyinKeyRequest, PinyinSelectRequest,
-    SessionEventsRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
+    pinyin_event, PinyinEventsRequest, SessionEventsRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
     SpeechReleaseRequest,
 };
 use tokio::net::UnixStream;
@@ -233,7 +233,28 @@ async fn pinyin(
     session_id: &str,
     letters: &str,
 ) -> Result<(), String> {
+    // 拼音事件流(与语音的 SessionEvents 分开):候选在后台读深整合后,更新从这里推来。
+    let mut events = client
+        .pinyin_events(PinyinEventsRequest {
+            session_id: session_id.to_string(),
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .into_inner();
+    let start = std::time::Instant::now();
+    let describe = |page: &pinshuo_proto::client::CandidatePage| {
+        let lanes: Vec<String> = page.lanes.iter().map(|l| format!("{}:{:?}", l.engine_id, l.state())).collect();
+        format!(
+            "快照 {} 共 {} 项 {} 页  第 1 页 [{}]  路 [{}]",
+            page.snapshot,
+            page.total,
+            page.page_count,
+            page.texts.join(" "),
+            lanes.join(" ")
+        )
+    };
     for letter in letters.chars() {
+        let sent = std::time::Instant::now();
         let response = client
             .pinyin_key(PinyinKeyRequest {
                 session_id: session_id.to_string(),
@@ -247,14 +268,27 @@ async fn pinyin(
             .into_inner();
         match response.outcome {
             Some(pinyin_key_response::Outcome::Result(result)) => {
-                let texts = result
-                    .page
-                    .as_ref()
-                    .map(|p| p.texts.join(" "))
-                    .unwrap_or_default();
-                println!("按 {letter}  预编辑 {:?}  候选 [{texts}]", result.preedit);
+                let detail = result.page.as_ref().map(|p| describe(p)).unwrap_or_default();
+                println!("按 {letter} ({:>4}ms)  预编辑 {:?}  {detail}", sent.elapsed().as_millis(), result.preedit);
             }
             other => return Err(format!("PinyinKey:{other:?}")),
+        }
+    }
+    // 停下来:等后台读深。最后一次按键之后的更新才是读深的结果。
+    let wait = tokio::time::Instant::now() + Duration::from_millis(3000);
+    loop {
+        match tokio::time::timeout_at(wait, events.message()).await {
+            Err(_) => break,
+            Ok(Err(e)) => return Err(e.to_string()),
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some(event))) => match event.event {
+                Some(pinyin_event::Event::CandidatesUpdated(update)) => {
+                    let detail = update.page.as_ref().map(|p| describe(p)).unwrap_or_default();
+                    println!("{:>6}ms 事件 候选更新  {detail}", start.elapsed().as_millis());
+                }
+                Some(pinyin_event::Event::CompositionLost(_)) => println!("事件 组合丢失"),
+                other => println!("事件 {other:?}"),
+            },
         }
     }
     let response = client
