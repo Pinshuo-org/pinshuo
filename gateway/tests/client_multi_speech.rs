@@ -74,9 +74,19 @@ struct Rig {
 
 /// `engines`:(id, 脚本, 健康状态),按优先级顺序。`choice_wait_ms` 缩短选择倒计时。
 async fn rig(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64) -> Rig {
+    rig_with(engines, choice_wait_ms, 4000).await
+}
+
+/// 同 [`rig`],另外指定落后引擎的等待时间(`speech_straggler_wait_ms`)。
+async fn rig_with(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    choice_wait_ms: u64,
+    straggler_ms: u64,
+) -> Rig {
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
-         speech_choice_wait_ms = {choice_wait_ms}\nspeech_engines = [{}]\n",
+         speech_choice_wait_ms = {choice_wait_ms}\nspeech_straggler_wait_ms = {straggler_ms}\n\
+         speech_engines = [{}]\n",
         engines
             .iter()
             .map(|(id, ..)| format!("\"{id}\""))
@@ -172,11 +182,17 @@ async fn open(client: &mut Client) -> String {
     }
 }
 
-async fn press(client: &mut Client, session: &str) -> Result<(), pb::ClientError> {
+/// 按下时带上引擎偏好(`speech_engines`);空切片表示没有偏好。
+async fn press_preferring(
+    client: &mut Client,
+    session: &str,
+    engines: &[&str],
+) -> Result<(), pb::ClientError> {
     let response = bounded(
         "SpeechPress",
         client.speech_press(SpeechPressRequest {
             session_id: session.to_string(),
+            speech_engines: engines.iter().map(|id| id.to_string()).collect(),
         }),
     )
     .await
@@ -322,9 +338,34 @@ impl Events {
 
 /// 按住、说话、松开,事件流已打开。
 async fn speak(client: &mut Client, session: &str) {
-    press(client, session).await.expect("按下应成功");
+    speak_preferring(client, session, &[]).await;
+}
+
+/// 同 [`speak`],按下时带上引擎偏好。
+async fn speak_preferring(client: &mut Client, session: &str, engines: &[&str]) {
+    press_preferring(client, session, engines)
+        .await
+        .expect("按下应成功");
     tokio::time::sleep(Duration::from_millis(150)).await;
     release(client, session).await.expect("松开应成功");
+}
+
+/// 等到每一路都有最终文字的 SpeechLanes,返回引擎标识(按出现顺序)。
+async fn ready_lane_ids(events: &mut Events) -> Vec<String> {
+    events
+        .until("全部通道都有最终文字的 SpeechLanes", |event| match event {
+            session_event::Event::SpeechLanes(lanes)
+                if !lanes.lanes.is_empty()
+                    && lanes
+                        .lanes
+                        .iter()
+                        .all(|lane| lane.state == LaneState::Ready as i32) =>
+            {
+                Some(lanes.lanes.iter().map(|lane| lane.engine_id.clone()).collect())
+            }
+            _ => None,
+        })
+        .await
 }
 
 #[tokio::test]
@@ -762,3 +803,140 @@ async fn punctuation_only_results_count_as_no_speech() {
     assert!(!events.saw_final() && !events.saw_choice());
     rig.finish().await;
 }
+
+#[tokio::test]
+async fn a_hung_engine_does_not_hold_back_the_others_for_the_whole_timeout() {
+    // b 松开后一直不出结果:第一个最终结果之后只再等 300 毫秒,而不是等到 3 秒的总超时。
+    let hung = SpeechConfig {
+        pending_polls: u32::MAX,
+        ..speech("永远不会出现")
+    };
+    let mut rig = rig_with(
+        vec![
+            ("a", speech("先到的结果"), FakeHealth::Ready),
+            ("b", hung, FakeHealth::Ready),
+        ],
+        300,
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    let started = Instant::now();
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "先到的结果");
+    assert!(
+        started.elapsed() < Duration::from_millis(2000),
+        "卡住的引擎不应把结果拖到总超时,实际 {:?}",
+        started.elapsed()
+    );
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn preference_narrows_the_engines_and_keeps_configured_order() {
+    // 配置顺序 a、b、c;偏好 c、a(顺序不影响结果)。只用 a 和 c,按配置顺序排列。
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("乙"), FakeHealth::Ready),
+            ("c", speech("甲"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak_preferring(&mut rig.client, &session, &["c", "a"]).await;
+    assert_eq!(ready_lane_ids(&mut events).await, vec!["a", "c"]);
+    // a 和 c 结果相同,合并直接上屏;b 没有参与,它的"乙"不出现。
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+    assert!(!events.saw_choice(), "被选中的两路结果相同,不应出现选择卡");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn preference_of_one_engine_finishes_without_a_choice() {
+    // 两台引擎配置,偏好只选 b。只有一路参与,结果直接上屏,没有选择卡,段正常结束。
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("乙"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak_preferring(&mut rig.client, &session, &["b"]).await;
+    assert_eq!(ready_lane_ids(&mut events).await, vec!["b"]);
+    assert_eq!(events.final_text().await, "乙");
+    events.ended().await;
+    assert!(!events.saw_choice(), "只有一路时不应出现选择卡");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn preference_with_no_configured_match_falls_back_to_every_engine() {
+    // 偏好里的 zzz 不在配置里,交集为空:忽略偏好,两路都用。
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("甲"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak_preferring(&mut rig.client, &session, &["zzz"]).await;
+    assert_eq!(ready_lane_ids(&mut events).await, vec!["a", "b"]);
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn no_preference_uses_every_configured_engine() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("甲"), FakeHealth::Ready),
+            ("c", speech("甲"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(ready_lane_ids(&mut events).await, vec!["a", "b", "c"]);
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_pick_uses_the_first_selected_engine_in_configured_order() {
+    // 偏好 c、b(不含 a)。两种结果不同,倒计时到点自动选用的应是选中的引擎里优先级最高的 b,不是未选中的 a。
+    let mut rig = rig(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("乙"), FakeHealth::Ready),
+            ("c", speech("丙"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak_preferring(&mut rig.client, &session, &["c", "b"]).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2, "b 与 c 结果不同,应出现两项");
+    assert_eq!(events.final_text().await, "乙");
+    events.ended().await;
+    rig.finish().await;
+}
+

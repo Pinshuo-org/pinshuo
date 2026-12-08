@@ -209,7 +209,7 @@ impl ClientService for ClientServiceImpl {
     ) -> Result<Response<pb::SpeechPressResponse>, Status> {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
-            Ok(session) => speech::press(&self.core, &session).await,
+            Ok(session) => speech::press(&self.core, &session, &req.speech_engines).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {

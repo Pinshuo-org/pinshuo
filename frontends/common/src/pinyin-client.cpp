@@ -227,11 +227,19 @@ CallResult PinyinClient::pinyinReset(const std::string &sessionId) {
     return CallResult{};
 }
 
-CallResult PinyinClient::speechPress(const std::string &sessionId) {
-    return callSpeechRpc<client::v1::SpeechPressRequest, client::v1::SpeechPressResponse>(
-        "SpeechPress", speechDeadline(), sessionId,
-        [this](grpc::ClientContext *ctx, const client::v1::SpeechPressRequest &req,
-               client::v1::SpeechPressResponse *resp) { return connection_.stub().SpeechPress(ctx, req, resp); });
+CallResult PinyinClient::speechPress(const std::string &sessionId, const std::vector<std::string> &engines) {
+    grpc::ClientContext context;
+    context.set_deadline(speechDeadline());
+    client::v1::SpeechPressRequest request;
+    request.set_session_id(sessionId);
+    for (const auto &engine : engines) request.add_speech_engines(engine);
+    client::v1::SpeechPressResponse response;
+    const grpc::Status status = connection_.stub().SpeechPress(&context, request, &response);
+    if (!status.ok()) return transportFailure("SpeechPress", status);
+    if (response.outcome_case() == client::v1::SpeechPressResponse::kError) {
+        return businessFailure("SpeechPress", response.error());
+    }
+    return CallResult{};
 }
 
 CallResult PinyinClient::speechRelease(const std::string &sessionId) {

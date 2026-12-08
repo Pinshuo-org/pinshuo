@@ -26,6 +26,8 @@ pub const DEFAULT_RETRY_INITIAL_MS: u64 = 200;
 pub const DEFAULT_RETRY_MAX_MS: u64 = 5000;
 /// 松开语音后等待最终结果的上限的默认值(毫秒)。超过即结束本段语音并告知前端(G3)。
 pub const DEFAULT_SPEECH_FINAL_TIMEOUT_MS: u64 = 10_000;
+/// 多引擎语音:第一个最终结果之后再等其余引擎的默认时间。
+pub const DEFAULT_SPEECH_STRAGGLER_WAIT_MS: u64 = 4_000;
 
 /// 任一时长配置项的上限(毫秒):一小时。
 pub const MAX_DURATION_MS: u64 = 3_600_000;
@@ -63,12 +65,23 @@ pub struct GatewaySection {
     /// (1 个字 3 秒,按对数增长,32 个字以上 10 秒);设为 0 则没有倒计时,一直等用户选择。
     #[serde(default)]
     pub speech_choice_wait_ms: Option<u64>,
+    /// 多引擎语音:已经有一个引擎给出最终结果后,再等其余还没出结果的引擎的时间(毫秒)。到点还没出结果的
+    /// 那一路记为失败,其余照常汇总,免得一个卡住的引擎把选择卡拖到 `speech_final_timeout_ms`。
+    /// 缺省 4000;设为 0 则一直等到所有引擎都有结果或总超时。
+    #[serde(default = "default_speech_straggler_wait_ms")]
+    pub speech_straggler_wait_ms: u64,
 }
 
 impl GatewaySection {
     /// 松开后等待最终结果的上限。
     pub fn speech_final_timeout(&self) -> Duration {
         Duration::from_millis(self.speech_final_timeout_ms)
+    }
+
+    /// 有引擎出结果后等其余引擎的时间。None:不单独设限,等到总超时。
+    pub fn speech_straggler_wait(&self) -> Option<Duration> {
+        (self.speech_straggler_wait_ms > 0)
+            .then(|| Duration::from_millis(self.speech_straggler_wait_ms))
     }
 
     /// 配置了两个以上语音引擎:多引擎语音。
@@ -133,6 +146,10 @@ fn default_retry_initial_ms() -> u64 {
 
 fn default_retry_max_ms() -> u64 {
     DEFAULT_RETRY_MAX_MS
+}
+
+fn default_speech_straggler_wait_ms() -> u64 {
+    DEFAULT_SPEECH_STRAGGLER_WAIT_MS
 }
 
 fn default_speech_final_timeout_ms() -> u64 {
@@ -307,6 +324,15 @@ impl GatewayConfig {
                     format!("必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {wait}"),
                 ));
             }
+        }
+        if self.gateway.speech_straggler_wait_ms > MAX_DURATION_MS {
+            return Err(invalid(
+                "gateway.speech_straggler_wait_ms".to_string(),
+                format!(
+                    "必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {}",
+                    self.gateway.speech_straggler_wait_ms
+                ),
+            ));
         }
         let mut seen = HashSet::new();
         for (index, backend) in self.backend.iter().enumerate() {

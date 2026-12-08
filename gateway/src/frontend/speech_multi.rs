@@ -53,6 +53,8 @@ pub(crate) struct Multi {
     pub choice: Option<Choice>,
     /// 上一次推送的通道快照,用于去重。
     last_lanes: Option<Vec<(String, i32, String)>>,
+    /// 已经为落后的通道设了限时(第一个最终结果出现时设一次)。
+    straggler_armed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -103,17 +105,45 @@ fn engines(core: &Core) -> Vec<String> {
     core.gateway.config().gateway.speech_engines.clone()
 }
 
+/// 按前端这次按下的偏好选出要用的引擎:配置里与偏好取交集,保持配置顺序(即优先级)。
+/// 偏好为空时用全部配置的引擎,不算回退。偏好非空但交集为空时忽略偏好,用全部配置的引擎,返回 `fell_back = true`。
+/// 偏好里的未知 id 不报错,只是不参与交集。
+pub(crate) fn select(configured: &[String], prefer: &[String]) -> (Vec<String>, bool) {
+    if prefer.is_empty() {
+        return (configured.to_vec(), false);
+    }
+    let chosen: Vec<String> = configured
+        .iter()
+        .filter(|id| prefer.contains(id))
+        .cloned()
+        .collect();
+    if chosen.is_empty() {
+        (configured.to_vec(), true)
+    } else {
+        (chosen, false)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 按下、松开
 // ---------------------------------------------------------------------------
 
 /// 开始一段多引擎语音。调用方(`speech::press`)已经检查过会话、事件流、拼音组合。
+/// `prefer` 是前端这次按下的引擎偏好,见 [`select`]。本段的通道只包括选出的引擎,之后的释放、轮询、
+/// 取消、选择和排序都只看这些通道。
 pub(crate) async fn press(
     core: &Arc<Core>,
     session: &Arc<Session>,
     st: &mut SessionState,
+    prefer: &[String],
 ) -> Result<(), Failure> {
-    let ids = engines(core);
+    let (ids, fell_back) = select(&engines(core), prefer);
+    if fell_back {
+        eprintln!(
+            "多引擎语音:偏好的引擎都不在配置里,忽略偏好,使用全部 {} 个引擎",
+            ids.len()
+        );
+    }
     let session_id = session.id.clone();
     let attempts = join_all(ids.iter().map(|id| press_lane(core, id, &session_id))).await;
 
@@ -167,6 +197,7 @@ pub(crate) async fn press(
             lanes,
             choice: None,
             last_lanes: None,
+            straggler_armed: false,
         }),
     });
     if !emit_phase(st, SpeechPhase::Listening) {
@@ -446,12 +477,43 @@ async fn lane_task(
                 st.lane_cancel.remove(&id);
                 st.speech_needs_cancel = !st.lane_cancel.is_empty();
             }
+            if state == Some(LaneState::Ready) {
+                arm_straggler(&core, &session, &mut st, gen);
+            }
             try_finish(&core, &session, &mut st, gen).await;
             return;
         }
         drop(st);
         tokio::time::sleep(interval).await;
     }
+}
+
+/// 第一个最终结果出现后,给还没出结果的通道一个限时(`speech_straggler_wait_ms`),到点记为失败再汇总,
+/// 免得一个卡住的引擎把选择卡拖到总超时。只设一次;全部有终态或没配置时什么也不做。
+fn arm_straggler(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, gen: u64) {
+    let Some(wait) = core.gateway.config().gateway.speech_straggler_wait() else {
+        return;
+    };
+    let Some(seg) = st
+        .speech
+        .as_mut()
+        .filter(|seg| seg.phase == Phase::Recognizing)
+    else {
+        return;
+    };
+    let Some(multi) = seg.multi.as_mut() else {
+        return;
+    };
+    if multi.straggler_armed || multi.lanes.iter().all(Lane::terminal) {
+        return;
+    }
+    multi.straggler_armed = true;
+    tokio::spawn(timeout_task(
+        core.clone(),
+        session.clone(),
+        gen,
+        Instant::now() + wait,
+    ));
 }
 
 async fn fail_lane(core: &Arc<Core>, session: &Arc<Session>, gen: u64, index: usize) {
@@ -519,9 +581,8 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
     if !is_current(st, gen) {
         return;
     }
-    let order = engines(core);
     let wait_config = core.gateway.config().gateway.speech_choice_wait_ms;
-    let (results, any_no_speech) = {
+    let (order, results, any_no_speech) = {
         let Some(seg) = st.speech.as_ref() else {
             return;
         };
@@ -534,6 +595,8 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         if !multi.lanes.iter().all(Lane::terminal) {
             return;
         }
+        // 自动选用的优先级是本段的通道顺序(配置顺序里选出的那些)。
+        let order: Vec<String> = multi.lanes.iter().map(|lane| lane.id.clone()).collect();
         let results: Vec<(String, String)> = multi
             .lanes
             .iter()
@@ -545,7 +608,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             .lanes
             .iter()
             .any(|lane| matches!(lane.state, LaneState::NoSpeech | LaneState::Ready));
-        (results, heard_nothing)
+        (order, results, heard_nothing)
     };
     let items = speech_merge::group(&results);
     match items.len() {

@@ -1645,6 +1645,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
         "SpeechPress",
         client.speech_press(SpeechPressRequest {
             session_id: "x".into(),
+            speech_engines: Vec::new(),
         }),
     )
     .await
@@ -1690,6 +1691,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
         "SpeechPress 空会话",
         client.speech_press(SpeechPressRequest {
             session_id: String::new(),
+            speech_engines: Vec::new(),
         }),
     )
     .await

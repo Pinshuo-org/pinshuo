@@ -100,8 +100,8 @@ pub(crate) enum Phase {
 // 对外入口:每个 RPC 一个函数
 // ---------------------------------------------------------------------------
 
-/// 开始语音(SpeechPress)。
-pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+/// 开始语音(SpeechPress)。`prefer` 是前端这次按下想用的引擎(空表示没有偏好);只在多引擎时生效,见 `speech_multi::press`。
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String]) -> Result<(), Failure> {
     // `live` 在返回前补做待取消的语音会话。
     let mut st = pinyin::live(core, session).await?;
     if st.speech.is_some() {
@@ -117,7 +117,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>) -> Result<()
     pinyin::retry_orphans(core).await;
 
     if super::speech_multi::enabled(core) {
-        return super::speech_multi::press(core, session, &mut st).await;
+        return super::speech_multi::press(core, session, &mut st, prefer).await;
     }
     let handle = speech_handle(core)?;
     let link = handle.link();

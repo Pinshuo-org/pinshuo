@@ -15,9 +15,10 @@ use clap::Parser;
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
-    open_session_response, pinyin_key_response, pinyin_select_response, session_event, ChooseAction,
-    KeyEvent, OpenSessionRequest, PinyinKeyRequest, PinyinSelectRequest, SessionEventsRequest,
-    SpeechChooseRequest, SpeechPhase, SpeechPressRequest, SpeechReleaseRequest,
+    open_session_response, pinyin_key_response, pinyin_select_response, session_event,
+    ChooseAction, KeyEvent, OpenSessionRequest, PinyinKeyRequest, PinyinSelectRequest,
+    SessionEventsRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
+    SpeechReleaseRequest,
 };
 use tokio::net::UnixStream;
 use tonic::transport::{Endpoint, Uri};
@@ -73,7 +74,9 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
     let mut client = ClientServiceClient::new(channel);
 
     let opened = client
-        .open_session(OpenSessionRequest { frontend_id: "speech-probe".into() })
+        .open_session(OpenSessionRequest {
+            frontend_id: "speech-probe".into(),
+        })
         .await
         .map_err(|e| e.to_string())?
         .into_inner();
@@ -85,7 +88,9 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
         return pinyin(&mut client, &session_id, letters).await;
     }
     let mut events = client
-        .session_events(SessionEventsRequest { session_id: session_id.clone() })
+        .session_events(SessionEventsRequest {
+            session_id: session_id.clone(),
+        })
         .await
         .map_err(|e| e.to_string())?
         .into_inner();
@@ -94,7 +99,10 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
     let stamp = move || format!("{:>6}ms", start.elapsed().as_millis());
 
     client
-        .speech_press(SpeechPressRequest { session_id: session_id.clone() })
+        .speech_press(SpeechPressRequest {
+            session_id: session_id.clone(),
+            speech_engines: Vec::new(),
+        })
         .await
         .map_err(|e| e.to_string())?;
     println!("{} 按下", stamp());
@@ -108,17 +116,25 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
     loop {
         if !released && tokio::time::Instant::now() >= release_at {
             client
-                .speech_release(SpeechReleaseRequest { session_id: session_id.clone() })
+                .speech_release(SpeechReleaseRequest {
+                    session_id: session_id.clone(),
+                })
                 .await
                 .map_err(|e| e.to_string())?;
             println!("{} 松开", stamp());
             released = true;
         }
-        let wait = if released { deadline } else { release_at.min(deadline) };
+        let wait = if released {
+            deadline
+        } else {
+            release_at.min(deadline)
+        };
         let message = match tokio::time::timeout_at(wait, events.message()).await {
             Err(_) if tokio::time::Instant::now() >= deadline => return Err("等待超时".into()),
             Err(_) => continue,
-            Ok(message) => message.map_err(|e| e.to_string())?.ok_or("事件流提前结束")?,
+            Ok(message) => message
+                .map_err(|e| e.to_string())?
+                .ok_or("事件流提前结束")?,
         };
         match message.event {
             Some(session_event::Event::SpeechPhase(phase)) => {
@@ -132,7 +148,14 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                 let line = lanes
                     .lanes
                     .iter()
-                    .map(|l| format!("{}[{:?}]“{}”", l.engine_id, pinshuo_proto::client::LaneState::try_from(l.state).unwrap_or_default(), l.text))
+                    .map(|l| {
+                        format!(
+                            "{}[{:?}]“{}”",
+                            l.engine_id,
+                            pinshuo_proto::client::LaneState::try_from(l.state).unwrap_or_default(),
+                            l.text
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("  ");
                 if line != last_lanes {
@@ -180,14 +203,24 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                     println!("{} 确认 {index}", stamp());
                 }
             }
-            Some(session_event::Event::Draft(draft)) => println!("{} 草稿 “{}”", stamp(), draft.text),
-            Some(session_event::Event::FinalResult(fin)) => println!("{} 最终 “{}”", stamp(), fin.text),
+            Some(session_event::Event::Draft(draft)) => {
+                println!("{} 草稿 “{}”", stamp(), draft.text)
+            }
+            Some(session_event::Event::FinalResult(fin)) => {
+                println!("{} 最终 “{}”", stamp(), fin.text)
+            }
             Some(session_event::Event::NoSpeech(_)) => println!("{} 无语音", stamp()),
             Some(session_event::Event::SpeechError(error)) => {
                 println!("{} 错误 {:?} {}", stamp(), error.code(), error.message)
             }
             Some(session_event::Event::Status(status)) => {
-                println!("{} 能力 {:?} usable={} {}", stamp(), status.capability(), status.usable, status.detail)
+                println!(
+                    "{} 能力 {:?} usable={} {}",
+                    stamp(),
+                    status.capability(),
+                    status.usable,
+                    status.detail
+                )
             }
             _ => {}
         }
@@ -204,14 +237,21 @@ async fn pinyin(
         let response = client
             .pinyin_key(PinyinKeyRequest {
                 session_id: session_id.to_string(),
-                key: Some(KeyEvent { virtual_key: letter.to_ascii_uppercase() as u32, modifiers: None }),
+                key: Some(KeyEvent {
+                    virtual_key: letter.to_ascii_uppercase() as u32,
+                    modifiers: None,
+                }),
             })
             .await
             .map_err(|e| e.to_string())?
             .into_inner();
         match response.outcome {
             Some(pinyin_key_response::Outcome::Result(result)) => {
-                let texts = result.page.as_ref().map(|p| p.texts.join(" ")).unwrap_or_default();
+                let texts = result
+                    .page
+                    .as_ref()
+                    .map(|p| p.texts.join(" "))
+                    .unwrap_or_default();
                 println!("按 {letter}  预编辑 {:?}  候选 [{texts}]", result.preedit);
             }
             other => return Err(format!("PinyinKey:{other:?}")),
@@ -228,7 +268,12 @@ async fn pinyin(
         .into_inner();
     match response.outcome {
         Some(pinyin_select_response::Outcome::Result(result)) => {
-            println!("选第 1 个 -> {:?} 上屏 {:?} 余下预编辑 {:?}", result.code(), result.commit_text, result.preedit);
+            println!(
+                "选第 1 个 -> {:?} 上屏 {:?} 余下预编辑 {:?}",
+                result.code(),
+                result.commit_text,
+                result.preedit
+            );
             Ok(())
         }
         other => Err(format!("PinyinSelect:{other:?}")),

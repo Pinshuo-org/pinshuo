@@ -106,7 +106,8 @@ public:
     CallResult pinyinSelect(const std::string &sessionId, uint32_t indexInPage, uint64_t snapshot, PinyinReply *reply);
     CallResult pinyinReset(const std::string &sessionId);
 
-    CallResult speechPress(const std::string &sessionId);
+    // engines 是这次按下的引擎偏好(见 speech-engines.h),空表示没有偏好。
+    CallResult speechPress(const std::string &sessionId, const std::vector<std::string> &engines = {});
     CallResult speechRelease(const std::string &sessionId);
     CallResult speechCancel(const std::string &sessionId);
     // 多引擎选择卡:MOVE 移动高亮到 index(停止倒计时),CONFIRM 确认 index。choiceId 必须是 SpeechChoice 给的那个。

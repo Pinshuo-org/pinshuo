@@ -154,6 +154,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinResetResponse", "result", 1, "Empty"),
     ("PinyinResetResponse", "error", 2, "ClientError"),
     ("SpeechPressRequest", "session_id", 1, "string"),
+    ("SpeechPressRequest", "speech_engines", 2, "repeated string"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "ClientError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -915,6 +916,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     let press = client
         .speech_press(SpeechPressRequest {
             session_id: session.session_id.clone(),
+            speech_engines: Vec::new(),
         })
         .await
         .expect("SpeechPress")
