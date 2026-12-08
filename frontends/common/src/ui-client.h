@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <condition_variable>
 #include <string>
 #include <thread>
@@ -73,6 +74,9 @@ public:
     bool usable() const;
     // 辅助进程能覆盖显示,前端因此可以收起系统自带的界面。
     bool canReplaceSystemUi() const;
+    // 辅助进程能显示悬浮工具栏、设置面板(HelperFeatures.toolbar、settings_panel)。老的辅助进程不报告,前端就不发 Toolbar、OpenSettings。
+    bool supportsToolbar() const;
+    bool supportsSettingsPanel() const;
     // 辅助进程还能按光标矩形摆放(HelperFeatures.caret_follow)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
     // 换成不跟随的窗口是退步。语音面板不要求(它本来就在固定位置)。
     bool canFollowCaret() const;
@@ -84,6 +88,14 @@ public:
     // 订阅。返回的号用于 show、hide、unsubscribe。
     uint64_t subscribe(UiHandlers handlers, UiPoster poster);
     void unsubscribe(uint64_t subscription);
+
+    // 悬浮工具栏:当前输入法是拼说(输入上下文里它被激活)。每个订阅者各记各的状态,任一订阅者为活动则整体活动;
+    // 订阅者取消订阅时它的状态撤销。整体状态变化时发一条 Toolbar(不带 seq,不回话,不受 200 毫秒规则约束:没有工具栏输入照常),
+    // 辅助进程重新连上时补发当前状态。是否真的显示取决于辅助进程里的用户设置。辅助进程不支持(没报告 toolbar)就不发。
+    void setToolbarActive(uint64_t subscription, bool active);
+    // 请求打开设置面板(page 是页面 id,空表示上次的或第一页)。已连上就直接发;没连上就先拉起(warmUp),连上后发,
+    // 这次连接失败或辅助进程不支持就丢弃(不会在很久以后突然弹出)。
+    void openSettings(const std::string &page = std::string());
 
     // 发一个带面板的 Scene(seq 由这里分配)。返回 seq;返回 0 表示不可用,调用者此刻就要画系统自带的界面。
     // placement 不为空时,先于 Scene 发出(同一把锁内,中间不会插进别人的消息),面板出现时位置已经对了。
@@ -101,6 +113,9 @@ private:
     };
 
     void run();
+    void warmUpLocked();
+    // 整体工具栏状态变了或刚连上:把当前状态发给辅助进程(要持有 mu_)。force 为真时即使与上次发的相同也发(新连接)。
+    void pushToolbarLocked(bool force);
     // 连一次并一直读到流结束。返回结束的原因(固定字符串)。
     std::string runConnection();
     bool connectChannel(std::shared_ptr<grpc::Channel> channel);
@@ -116,6 +131,12 @@ private:
     bool canReplace_ = false;
     bool canFollow_ = false;
     bool locatesPopup_ = false;
+    bool helperToolbar_ = false;
+    bool helperSettings_ = false;
+    std::set<uint64_t> toolbarActive_;  // 报告"拼说是当前输入法"的订阅者
+    bool toolbarSent_ = false;          // 当前连接上最后发出的整体状态
+    bool settingsPending_ = false;      // 连上后要发 OpenSettings
+    std::string settingsPage_;
     std::chrono::steady_clock::time_point retryAt_{};
     std::thread worker_;
     std::map<uint64_t, Subscriber> subscribers_;

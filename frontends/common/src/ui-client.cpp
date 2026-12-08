@@ -167,12 +167,66 @@ UiClient *UiClient::shared(const std::string &frontendId) {
     return instance.get();
 }
 
-void UiClient::warmUp() {
-    std::lock_guard<std::mutex> lock(mu_);
+void UiClient::warmUpLocked() {
     if (stop_ || usable_ || connecting_) return;
     want_ = true;
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     cv_.notify_all();
+}
+
+void UiClient::warmUp() {
+    std::lock_guard<std::mutex> lock(mu_);
+    warmUpLocked();
+}
+
+bool UiClient::supportsToolbar() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return usable_ && helperToolbar_;
+}
+
+bool UiClient::supportsSettingsPanel() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return usable_ && helperSettings_;
+}
+
+void UiClient::pushToolbarLocked(bool force) {
+    if (!usable_ || !link_ || !helperToolbar_) return;
+    const bool active = !toolbarActive_.empty();
+    if (!force && active == toolbarSent_) return;
+    // 新连接上什么都没有活动时不必发:辅助进程的工具栏默认就是收起的。
+    if (force && !active) {
+        toolbarSent_ = false;
+        return;
+    }
+    toolbarSent_ = active;
+    ui::v1::FrontendMessage message;
+    message.mutable_toolbar()->set_active(active);
+    link_->push(std::move(message));
+}
+
+void UiClient::setToolbarActive(uint64_t subscription, bool active) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!subscribers_.count(subscription)) return;
+    if (active) {
+        toolbarActive_.insert(subscription);
+    } else {
+        toolbarActive_.erase(subscription);
+    }
+    pushToolbarLocked(false);
+}
+
+void UiClient::openSettings(const std::string &page) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (usable_ && link_) {
+        if (!helperSettings_) return;
+        ui::v1::FrontendMessage message;
+        message.mutable_open_settings()->set_page(page);
+        link_->push(std::move(message));
+        return;
+    }
+    settingsPending_ = true;
+    settingsPage_ = page;
+    warmUpLocked();
 }
 
 bool UiClient::usable() const {
@@ -206,6 +260,7 @@ void UiClient::unsubscribe(uint64_t subscription) {
     std::lock_guard<std::mutex> lock(mu_);
     subscribers_.erase(subscription);
     if (owner_ == subscription) owner_ = 0;
+    if (toolbarActive_.erase(subscription)) pushToolbarLocked(false);
     for (auto it = seqOwner_.begin(); it != seqOwner_.end();) {
         it = it->second == subscription ? seqOwner_.erase(it) : std::next(it);
     }
@@ -278,6 +333,10 @@ void UiClient::run() {
         canReplace_ = false;
         canFollow_ = false;
         locatesPopup_ = false;
+        helperToolbar_ = false;
+        helperSettings_ = false;
+        toolbarSent_ = false;
+        settingsPending_ = false; // 这次连接没把它送出去(失败、断了):丢掉,免得很久以后突然弹出
         link_.reset();
         owner_ = 0;
         retryAt_ = std::chrono::steady_clock::now() + kRetryDelay;
@@ -375,6 +434,18 @@ std::string UiClient::runConnection() {
                 canReplace_ = overlay;
                 canFollow_ = hello.features().caret_follow();
                 locatesPopup_ = hello.features().locates_system_popup();
+                helperToolbar_ = hello.features().toolbar();
+                helperSettings_ = hello.features().settings_panel();
+                // 重连后补发当前的工具栏状态;等着的"打开设置"此刻发出(消息进队列,握手确认后由写线程发)。
+                pushToolbarLocked(true);
+                if (settingsPending_) {
+                    settingsPending_ = false;
+                    if (helperSettings_) {
+                        ui::v1::FrontendMessage open;
+                        open.mutable_open_settings()->set_page(settingsPage_);
+                        link_->push(std::move(open));
+                    }
+                }
             }
             link->acceptHello();
         } else if (message.has_scene_result()) {
@@ -434,6 +505,9 @@ std::string UiClient::runConnection() {
         canReplace_ = false;
         canFollow_ = false;
         locatesPopup_ = false;
+        helperToolbar_ = false;
+        helperSettings_ = false;
+        toolbarSent_ = false;
     }
     link->cancel();
     link->close();

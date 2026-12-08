@@ -16,6 +16,7 @@
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/keysym.h>
+#include <fcitx/action.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontextproperty.h>
@@ -66,6 +67,8 @@ private:
     fcitx::EventDispatcher dispatcher_;
     fcitx::KeySym voiceKeySym_ = FcitxKey_Shift_R;
     fcitx::FactoryFor<VoiceContext> factory_;
+    // 状态区的"语音设置…":打开设置面板的语音页。语音插件不是输入法,所以放在输入法组之后,输入上下文获得焦点时加上。
+    fcitx::SimpleAction settingsAction_;
     // 事件监听:销毁即注销。声明在最后,最先销毁。
     std::vector<Watcher> watchers_;
 };

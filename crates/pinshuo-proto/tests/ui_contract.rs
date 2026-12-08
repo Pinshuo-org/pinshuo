@@ -36,7 +36,14 @@ const SERVICE: &str = "UiService";
 const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     (
         "FrontendMessage",
-        &[("hello", 1, "FrontendHello"), ("scene", 2, "Scene"), ("placement", 3, "Placement"), ("appearance", 4, "Appearance")],
+        &[
+            ("hello", 1, "FrontendHello"),
+            ("scene", 2, "Scene"),
+            ("placement", 3, "Placement"),
+            ("appearance", 4, "Appearance"),
+            ("toolbar", 5, "Toolbar"),
+            ("open_settings", 6, "OpenSettings"),
+        ],
     ),
     ("FrontendHello", &[("protocol_version", 1, "uint32"), ("frontend_id", 2, "string"), ("platform", 3, "Platform")]),
     (
@@ -53,6 +60,8 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     ("Notice", &[("status", 1, "CapabilityStatus")]),
     ("Rect", &[("x", 1, "float"), ("y", 2, "float"), ("width", 3, "float"), ("height", 4, "float")]),
+    ("Toolbar", &[("active", 1, "bool"), ("badge", 2, "string"), ("busy_label", 3, "string")]),
+    ("OpenSettings", &[("page", 1, "string")]),
     ("Placement", &[("caret_known", 1, "bool"), ("caret", 2, "Rect"), ("output_name", 3, "string")]),
     (
         "Appearance",
@@ -78,7 +87,15 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("HelperHello", &[("protocol_version", 1, "uint32"), ("helper_version", 2, "string"), ("features", 3, "HelperFeatures")]),
     (
         "HelperFeatures",
-        &[("overlay", 1, "bool"), ("caret_follow", 2, "bool"), ("mouse_pick", 3, "bool"), ("animation", 4, "bool"), ("locates_system_popup", 5, "bool")],
+        &[
+            ("overlay", 1, "bool"),
+            ("caret_follow", 2, "bool"),
+            ("mouse_pick", 3, "bool"),
+            ("animation", 4, "bool"),
+            ("locates_system_popup", 5, "bool"),
+            ("toolbar", 6, "bool"),
+            ("settings_panel", 7, "bool"),
+        ],
     ),
     ("SceneResult", &[("seq", 1, "uint64"), ("state", 2, "DisplayState"), ("failure", 3, "DisplayFailure")]),
     ("CandidatePicked", &[("scene_seq", 1, "uint64"), ("index_in_page", 2, "uint32"), ("snapshot", 3, "uint64")]),
@@ -246,7 +263,7 @@ impl UiService for FakeHelper {
                         let hello = HelperHello {
                             protocol_version: UI_PROTOCOL_VERSION,
                             helper_version: "test".into(),
-                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true }),
+                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true }),
                         };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::Hello(hello)) })).await;
                     }
@@ -331,6 +348,18 @@ async fn scene_roundtrip_over_loopback() {
 fn optional_fields_distinguish_unset_from_default() {
     // proto3 optional:没设置和设置为 0 要能分开(Appearance 只传覆盖项)。
     let a = Appearance { reduce_motion: Some(false), accent_rgb: None, ..Default::default() };
+    // 工具栏和设置入口:不是 Scene,字段无损;旧版本(不认识 5、6 号)读到时当未知字段略过,不出错。
+    let toolbar = FrontendMessage {
+        message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, badge: "EN".into(), busy_label: "识别中".into() })),
+    };
+    let decoded = FrontendMessage::decode(toolbar.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded, toolbar);
+    let open = FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: "voice".into() })) };
+    assert_eq!(FrontendMessage::decode(open.encode_to_vec().as_slice()).unwrap(), open);
+    let caps = HelperFeatures { toolbar: true, settings_panel: true, ..Default::default() };
+    let decoded = HelperFeatures::decode(caps.encode_to_vec().as_slice()).unwrap();
+    assert!(decoded.toolbar && decoded.settings_panel && !decoded.overlay);
+
     let decoded = Appearance::decode(a.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.reduce_motion, Some(false));
     assert_eq!(decoded.accent_rgb, None);

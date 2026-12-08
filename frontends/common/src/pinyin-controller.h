@@ -58,6 +58,10 @@ public:
     void release();
     // 只清本地组合并重画,不发请求。
     void dropComposition();
+    // 拼说成为/不再是当前输入法:悬浮工具栏随之显示或收起(没有界面辅助进程时什么也不做)。
+    void setEngineActive(bool active);
+    // 输入法状态区的"设置…":请求界面辅助进程打开设置面板。
+    void openSettings(const std::string &page = std::string());
     // 框架报告光标动了(适配层调用)。组合中且卡片在显示时,把新位置交给辅助进程。
     void caretMoved();
 

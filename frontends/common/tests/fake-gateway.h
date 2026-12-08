@@ -68,6 +68,7 @@ struct Call {
     uint64_t choiceId = 0; // SpeechChoose
     int action = 0;        // SpeechChoose:client::v1::ChooseAction
     uint32_t index = 0;    // SpeechChoose 的 index
+    std::vector<std::string> speechEngines; // SpeechPress 带来的引擎偏好(空表示没有)
     uint64_t seq = 0; // 到达序号,从 1 起,跨所有方法;由 record() 填写,用于断言先后顺序
 };
 

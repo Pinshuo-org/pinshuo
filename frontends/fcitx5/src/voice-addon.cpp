@@ -12,7 +12,9 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/text.h>
+#include <fcitx/userinterfacemanager.h>
 
 #include "ui-client.h"
 
@@ -125,6 +127,20 @@ VoiceAddon::VoiceAddon(fcitx::Instance *instance, const GatewayAddress &address)
       factory_([this](fcitx::InputContext &ic) { return new VoiceContext(this, &ic, client_); }) {
     dispatcher_.attach(&instance->eventLoop());
     instance->inputContextManager().registerProperty("pinshuo-voice", &factory_);
+    // "语音设置…":没有界面辅助进程(PINSHUO_UI=off 或没有地方放 socket)时没有设置面板,也就不加这一项。
+    if (UiClient *ui = UiClient::shared("fcitx5")) {
+        settingsAction_.setShortText("语音设置…");
+        settingsAction_.setLongText("拼说语音设置");
+        settingsAction_.setIcon("configure");
+        settingsAction_.connect<fcitx::SimpleAction::Activated>([ui](fcitx::InputContext *) { ui->openSettings("voice"); });
+        instance->userInterfaceManager().registerAction("pinshuo-voice-settings", &settingsAction_);
+        // 状态区在失焦时被 fcitx5 清空:每次获得焦点再加回来(输入法组之后,不占拼音引擎的组)。
+        watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextFocusIn, fcitx::EventWatcherPhase::Default,
+                                                 [this](fcitx::Event &event) {
+                                                     auto &ev = static_cast<fcitx::InputContextEvent &>(event);
+                                                     ev.inputContext()->statusArea().addAction(fcitx::StatusGroup::AfterInputMethod, &settingsAction_);
+                                                 }));
+    }
 
     // 输入法之前:不管当前输入法是不是拼说(甚至没有输入法),语音热键都先到这里。
     watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
@@ -147,6 +163,7 @@ VoiceAddon::VoiceAddon(fcitx::Instance *instance, const GatewayAddress &address)
 
 VoiceAddon::~VoiceAddon() {
     watchers_.clear();
+    instance_->userInterfaceManager().unregisterAction(&settingsAction_);
     dispatcher_.detach();
 }
 

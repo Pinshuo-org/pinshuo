@@ -13,6 +13,7 @@
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/text.h>
 
 #include <fcntl.h>
@@ -698,6 +699,111 @@ void runChoiceUi(Context &c) {
         });
 }
 
+
+// 悬浮工具栏和设置入口(拼说是当前输入法):激活时辅助进程收到 Toolbar active=true,失焦时 false,再聚焦又 true;
+// 状态区有拼音的"设置…"(输入法组)和语音的"语音设置…"(输入法组之后),点击各发一条 OpenSettings。
+void runToolbar(Context &c) {
+    waitOnLoop(
+        c,
+        [&c]() {
+            const auto all = c.helper->toolbars();
+            return !all.empty() && all.back().active;
+        },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "activating pinshuo makes the helper get Toolbar active=true (the first activation warms the helper up)");
+            c.check(c.helper->toolbars().size() == 1, "exactly one Toolbar message so far");
+            fcitx::Action *settings = nullptr;
+            fcitx::Action *voiceSettings = nullptr;
+            for (fcitx::Action *a : c.active->statusArea().actions(fcitx::StatusGroup::InputMethod)) {
+                if (a->shortText(c.active) == "设置…") settings = a;
+            }
+            for (fcitx::Action *a : c.active->statusArea().actions(fcitx::StatusGroup::AfterInputMethod)) {
+                if (a->shortText(c.active) == "语音设置…") voiceSettings = a;
+            }
+            c.check(settings != nullptr, "the status area has the pinyin engine's settings item in the input method group");
+            c.check(voiceSettings != nullptr, "the status area has the voice addon's settings item after the input method group");
+            if (settings) settings->activate(c.active);
+            if (voiceSettings) voiceSettings->activate(c.active);
+            waitOnLoop(
+                c, [&c]() { return c.helper->openedSettings().size() >= 2; },
+                [&c](bool timedOut2) {
+                    c.check(!timedOut2, "both items send OpenSettings");
+                    const auto pages = c.helper->openedSettings();
+                    c.check(pages.size() == 2 && pages[0].empty() && pages[1] == "voice",
+                            "the engine item opens the panel as it was, the voice item opens the voice page");
+                    c.ic->focusOut();
+                    waitOnLoop(
+                        c,
+                        [&c]() {
+                            const auto all = c.helper->toolbars();
+                            return all.size() >= 2 && !all.back().active;
+                        },
+                        [&c](bool timedOut3) {
+                            c.check(!timedOut3, "losing focus (the engine is deactivated) sends Toolbar active=false");
+                            c.ic->focusIn();
+                            waitOnLoop(
+                                c,
+                                [&c]() {
+                                    const auto all = c.helper->toolbars();
+                                    return all.size() >= 3 && all.back().active;
+                                },
+                                [&c](bool timedOut4) {
+                                    c.check(!timedOut4, "focusing again sends Toolbar active=true");
+                                    c.check(c.helper->sceneCount() == 0, "none of this is a Scene");
+                                    c.finish();
+                                });
+                        });
+                });
+        });
+}
+
+// 拼说装了但不是当前输入法:工具栏不活动(不发 active=true);语音的"语音设置…"仍在状态区,点击照常发 OpenSettings。
+void runToolbarImeInactive(Context &c) {
+    pinshuo::UiClient::shared("fcitx5")->warmUp();
+    waitOnLoop(
+        c, [&c]() { return pinshuo::UiClient::shared("fcitx5")->usable(); },
+        [&c](bool notReady) {
+            c.check(!notReady, "the helper connects");
+            c.check(c.helper->toolbars().empty(), "no Toolbar message while pinshuo is not the current input method");
+            fcitx::Action *voiceSettings = nullptr;
+            for (fcitx::Action *a : c.active->statusArea().actions(fcitx::StatusGroup::AfterInputMethod)) {
+                if (a->shortText(c.active) == "语音设置…") voiceSettings = a;
+            }
+            c.check(voiceSettings != nullptr, "the voice addon's settings item is still in the status area");
+            if (voiceSettings) voiceSettings->activate(c.active);
+            waitOnLoop(
+                c, [&c]() { return !c.helper->openedSettings().empty(); },
+                [&c](bool timedOut) {
+                    c.check(!timedOut && c.helper->openedSettings()[0] == "voice", "it opens the voice page");
+                    c.check(c.helper->toolbars().empty(), "still no Toolbar message");
+                    c.finish();
+                });
+        });
+}
+
+// 辅助进程不报告 toolbar:激活了也不发。
+void runToolbarUnsupported(Context &c) {
+    // 辅助进程的能力在 main() 里、第一次激活之前就关掉了(激活会立刻开始连接)。
+    pinshuo::UiClient::shared("fcitx5")->warmUp();
+    waitOnLoop(
+        c, [&c]() { return pinshuo::UiClient::shared("fcitx5")->usable(); },
+        [&c](bool notReady) {
+            c.check(!notReady, "the helper connects");
+            c.ic->focusOut();
+            c.ic->focusIn();
+            for (fcitx::Action *a : c.active->statusArea().allActions()) {
+                if (a->shortText(c.active) == "设置…") a->activate(c.active);
+            }
+            waitOnLoop(
+                c, []() { return false; },
+                [&c](bool) {
+                    c.check(c.helper->toolbars().empty(), "no Toolbar message to a helper without a toolbar");
+                    c.check(c.helper->openedSettings().empty(), "no OpenSettings to a helper without a settings panel");
+                    c.finish();
+                });
+        });
+}
+
 // 安装形态:语音插件总是装;拼音插件可以不装(voice-only),拼说也可以装了但不是当前输入法(ime-inactive)。
 struct Scenario {
     const char *name;
@@ -728,6 +834,9 @@ const Scenario kScenarios[] = {
     {"choice-ime-inactive", nullptr, runChoiceKeys, true, false},
     {"choice-esc", nullptr, runChoiceEsc},
     {"choice-ui", nullptr, runChoiceUi, true, true, true},
+    {"toolbar", nullptr, runToolbar, true, true, true},
+    {"toolbar-ime-inactive", nullptr, runToolbarImeInactive, true, false, true},
+    {"toolbar-unsupported", nullptr, runToolbarUnsupported, true, true, true},
 };
 
 class StderrCapture {
@@ -856,6 +965,10 @@ int main(int argc, char **argv) {
         if (!helper) {
             std::cout << "FAIL fake helper did not start\n";
             return 1;
+        }
+        if (name == "toolbar-unsupported") {
+            helper->toolbar = false;
+            helper->settingsPanel = false;
         }
     }
 

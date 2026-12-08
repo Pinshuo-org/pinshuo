@@ -313,6 +313,156 @@ async fn overlay_is_a_layer_surface_and_does_not_touch_focus() {
     assert_eq!(sway_json("get_seats"), before, "显示卡片改变了座位的焦点状态");
 }
 
+fn toolbar_message(active: bool) -> FrontendMessage {
+    FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active, ..Default::default() })) }
+}
+
+/// 悬浮工具栏:没存过位置时在某块屏幕的右下(距右 48、距底 140),胶囊高 52;它是 layer-shell 表面,不进窗口树;撤回后消失。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_toolbar_sits_bottom_right_and_is_a_layer_surface() {
+    let cfg = tempfile::tempdir().unwrap();
+    let helper = Helper::spawn_with_env("overlay-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", "")]).await;
+    let before = sway_json("get_seats");
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_overlay(&mut inbound).await;
+    tx.send(toolbar_message(true)).await.unwrap();
+    // 工具栏不是场景,没有 SceneResult;等它出现(淡入、合成器出帧)。
+    settle().await;
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
+    let right = x1 + 1;
+    let bottom = y1 + 1;
+    // 两块 1280 宽的屏幕:不假设哪块,只要右缘在其中一块的右缘左 48 像素。
+    let screen_right = if right <= 1280 { 1280 } else { 2560 };
+    near(right, screen_right - 48, "胶囊右缘离屏幕右缘 48 像素");
+    near(bottom, 720 - 140, "胶囊下沿离屏幕下沿 140 像素");
+    near(y1 + 1 - y0, 52, "胶囊高度");
+    assert!(x1 + 1 - x0 > 150, "胶囊宽度 {} 太窄,不像带名字的胶囊", x1 + 1 - x0);
+
+    assert!(!sway_json("get_tree").contains("pinshuo"), "工具栏出现在窗口树里:它不是覆盖层");
+    assert_eq!(sway_json("get_seats"), before, "显示工具栏改变了座位的焦点状态");
+
+    // 撤回:胶囊稍后消失(有一小段宽限防闪烁)。
+    tx.send(toolbar_message(false)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    settle().await;
+    assert!(Shot::take().bright_box().is_none(), "撤回后屏幕上还有工具栏");
+}
+
+/// 位置文件:`<屏幕> <左> <上>`,工具栏落在那块屏幕的那个位置。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_toolbar_goes_where_the_position_file_says() {
+    let cfg = tempfile::tempdir().unwrap();
+    let pos = cfg.path().join("pos");
+    std::fs::write(&pos, "HEADLESS-2 100 200\n").unwrap();
+    let helper = Helper::spawn_with_env("overlay-toolbar-pos", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", pos.to_str().unwrap())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_overlay(&mut inbound).await;
+    tx.send(toolbar_message(true)).await.unwrap();
+    settle().await;
+    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
+    near(x0, 1280 + 100, "第二块屏幕上,左缘 100");
+    near(y0, 200, "上沿 200");
+}
+
+/// 常驻的虚拟指针(tests/vptr,经 wlr-virtual-pointer):无头 sway 没有输入设备,要它让座位有指针能力。
+/// 命令:`abs <x> <y>`(全局布局坐标,布局 2560x720)、`down`、`up`。
+struct VirtualPointer {
+    child: Child,
+}
+
+impl VirtualPointer {
+    fn start() -> VirtualPointer {
+        use std::io::BufRead;
+        let program = std::env::var("PINSHUO_TEST_VPTR").expect("没有 PINSHUO_TEST_VPTR:请用 run-in-container.sh overlay 跑");
+        let mut child = Command::new(program).args(["2560", "720"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("无法启动虚拟指针");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready", "虚拟指针没有就绪");
+        VirtualPointer { child }
+    }
+
+    fn send(&mut self, cmd: &str) {
+        use std::io::Write;
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{cmd}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn move_to(&mut self, x: usize, y: usize) {
+        self.send(&format!("abs {x} {y}"));
+    }
+
+    async fn click(&mut self, x: usize, y: usize) {
+        self.move_to(x, y);
+        tokio::time::sleep(Duration::from_millis(150)).await; // 让客户端先收到 enter
+        self.send("down");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        self.send("up");
+    }
+}
+
+impl Drop for VirtualPointer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const SETTINGS_TITLE: &str = "拼说设置";
+
+async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..40 {
+        if ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("等了 10 秒仍然没有:{what}");
+}
+
+/// 前端发 OpenSettings:设置窗口真的出现在合成器的窗口树里,标题是“拼说设置”;再发一次(窗口已开)不会多开一个。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_open_settings_shows_the_settings_window() {
+    let cfg = tempfile::tempdir().unwrap();
+    let helper = Helper::spawn_with_env("overlay-settings", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_overlay(&mut inbound).await;
+    assert!(!sway_json("get_tree").contains(SETTINGS_TITLE), "还没请求就有设置窗口");
+    let open = |page: &str| FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: page.into() })) };
+    tx.send(open("toolbar")).await.unwrap();
+    wait_until("设置窗口出现在窗口树里", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
+    tx.send(open("voice")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(sway_json("get_tree").matches(SETTINGS_TITLE).count(), 1, "再次请求时设置窗口被多开了");
+}
+
+/// 真的指针:点齿轮打开设置窗口;点关闭钮收起工具栏并把开关写成 off。拖动不在这里测:sway 在按住期间用按下时的表面位置
+/// 算指针的表面坐标(表面移动了坐标也不跟着变),跟 KWin、X11 不同,所以拖动用 X11 里的 xdotool 测(`x11_toolbar_*`)。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_toolbar_buttons_work_with_a_real_pointer() {
+    let cfg = tempfile::tempdir().unwrap();
+    let helper = Helper::spawn_with_env("overlay-toolbar-click", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", "")]).await;
+    let mut pointer = VirtualPointer::start();
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_overlay(&mut inbound).await;
+    tx.send(toolbar_message(true)).await.unwrap();
+    settle().await;
+    let (_x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
+
+    // 点齿轮(胶囊右缘内 59 像素):打开设置窗口。
+    let (right, cy) = (x1 + 1, (y0 + y1 + 1) / 2);
+    pointer.click(right - 59, cy).await;
+    wait_until("点齿轮后设置窗口出现", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
+
+    // 点关闭钮(右缘内 23 像素):开关写成 off,工具栏收起。
+    pointer.click(right - 23, cy).await;
+    wait_until("点关闭钮后开关写成 off", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
+}
+
 // ---------------------------------------------------------------------------
 // Wayland + KWin:辅助进程装一个 KWin 脚本,脚本把系统候选窗的位置报给它,卡片摆在那里。
 // 这里用一个私有的会话总线和一个假的 KWin(只有 org.kde.kwin.Scripting 的三个方法),由测试扮演脚本:
@@ -525,6 +675,49 @@ async fn x11_card_flips_and_is_clamped() {
     let (x, _y, w, _h) = x11_geometry(&window);
     // 卡片宽度随内容,窗口宽度固定:卡片右缘 = 屏幕右缘 - 8,而卡片左缘 = 窗口左缘 + 14。
     assert!(x + SHADOW >= 1280 - 8 - 560 && x + SHADOW <= 1280 - 8 - 240, "卡片没有夹进屏幕:窗口 x={x} w={w}");
+}
+
+/// X11:工具栏是绕过窗口管理器的置顶窗口,按全局坐标摆;用 xdotool 真的按下、移动、松开:胶囊跟着走,松手后位置文件记下新位置;
+/// 点齿轮出设置窗口,点关闭钮把开关写成 off。
+#[tokio::test]
+#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
+    let cfg = tempfile::tempdir().unwrap();
+    let pos = cfg.path().join("pos");
+    let helper = Helper::spawn_with_env("x11-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", pos.to_str().unwrap())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    match recv(&mut inbound).await {
+        helper_message::Message::Hello(h) => assert!(h.features.expect("Hello 缺 features").toolbar),
+        other => panic!("期望 HelperHello,收到 {other:?}"),
+    }
+    tx.send(toolbar_message(true)).await.unwrap();
+    let window = x11_window_of(&helper).await;
+    settle().await;
+    let (x, y, w, h) = x11_geometry(&window);
+    assert_eq!((x, y, h), (1280 - w - 48, 720 - 52 - 140, 52), "X11 默认位置:距右 48、距底 140,胶囊高 52");
+    let info = tool("xwininfo", &["-id", &window, "-all"]);
+    assert!(info.contains("Override Redirect State: yes"), "工具栏没有绕过窗口管理器:\n{info}");
+
+    // 拖动:按在左边的抓手上,向左上移 200x100。
+    let (gx, gy) = (x + 18, y + 26);
+    tool("xdotool", &["mousemove", &gx.to_string(), &gy.to_string(), "mousedown", "1"]);
+    for step in 1..=10 {
+        tool("xdotool", &["mousemove", &(gx - 20 * step).to_string(), &(gy - 10 * step).to_string()]);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    tool("xdotool", &["mouseup", "1"]);
+    settle().await;
+    let (nx, ny, _w, _h) = x11_geometry(&window);
+    assert_eq!((nx, ny), (x - 200, y - 100), "拖动后窗口应移动了 (-200, -100)");
+    let saved = std::fs::read_to_string(&pos).expect("松手后没有写位置文件");
+    assert_eq!(saved.split_whitespace().skip(1).collect::<Vec<_>>(), [&(nx).to_string(), &(ny).to_string()], "位置文件 {saved:?}");
+
+    // 点齿轮和关闭钮。
+    let cy = ny + 26;
+    tool("xdotool", &["mousemove", &(nx + w - 59).to_string(), &cy.to_string(), "click", "1"]);
+    wait_until("点齿轮后设置窗口出现", || !tool("xdotool", &["search", "--onlyvisible", "--name", SETTINGS_TITLE]).trim().is_empty()).await;
+    tool("xdotool", &["mousemove", &(nx + w - 23).to_string(), &cy.to_string(), "click", "1"]);
+    wait_until("点关闭钮后开关写成 off", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
 }
 
 // ---------------------------------------------------------------------------

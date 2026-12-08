@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use pinshuo_proto::ui::ui_service_server::UiService;
 use pinshuo_proto::ui::{
     frontend_message, helper_message, Appearance, DisplayFailure, DisplayState, FrontendMessage, HelperFeatures,
-    HelperHello, HelperMessage, Placement, Scene, SceneResult,
+    HelperHello, HelperMessage, OpenSettings, Placement, Scene, SceneResult, Toolbar,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 use tokio::sync::mpsc;
@@ -28,6 +28,10 @@ pub trait Sink: Send + Sync + 'static {
     fn apply_scene(&self, scene: Scene, reply: Reply);
     fn apply_appearance(&self, appearance: Appearance);
     fn apply_placement(&self, placement: Placement);
+    /// 悬浮工具栏的状态。流结束时用默认值(不活动)调用一次,工具栏随前端一起收起。不回话。
+    fn apply_toolbar(&self, _toolbar: Toolbar) {}
+    /// 请求打开设置面板。
+    fn open_settings(&self, _request: OpenSettings) {}
 }
 
 /// 辅助进程发给前端的事件(鼠标点选等)的出口。界面线程经它发送,不等待也不阻塞;
@@ -146,6 +150,8 @@ impl<S: Sink> UiService for UiServer<S> {
                     }
                     Some(frontend_message::Message::Appearance(a)) => sink.apply_appearance(a),
                     Some(frontend_message::Message::Placement(p)) => sink.apply_placement(p),
+                    Some(frontend_message::Message::Toolbar(t)) => sink.apply_toolbar(t),
+                    Some(frontend_message::Message::OpenSettings(o)) => sink.open_settings(o),
                     // 重复的 Hello 或空消息:忽略。
                     Some(frontend_message::Message::Hello(_)) | None => {}
                 }
@@ -154,6 +160,7 @@ impl<S: Sink> UiService for UiServer<S> {
             // 前端关流或断开:收起界面,避免留下孤立的卡片。
             let hide = Scene { exit: pinshuo_proto::ui::ExitStyle::Immediate as i32, ..Scene::default() };
             sink.apply_scene(hide, Box::new(|_, _| {}));
+            sink.apply_toolbar(Toolbar::default());
         });
         Ok(Response::new(ReceiverStream::new(rx)))
     }

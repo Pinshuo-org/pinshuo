@@ -39,6 +39,8 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
     hello.mutable_hello()->mutable_features()->set_overlay(overlay.load());
     hello.mutable_hello()->mutable_features()->set_caret_follow(caretFollow.load());
     hello.mutable_hello()->mutable_features()->set_locates_system_popup(locatesPopup.load());
+    hello.mutable_hello()->mutable_features()->set_toolbar(toolbar.load());
+    hello.mutable_hello()->mutable_features()->set_settings_panel(settingsPanel.load());
     {
         std::lock_guard<std::mutex> lock(mu_);
         stream->Write(hello);
@@ -55,6 +57,20 @@ grpc::Status FakeHelper::Session(grpc::ServerContext *context,
             std::lock_guard<std::mutex> lock(mu_);
             where.scenesBefore = static_cast<int>(scenes_.size());
             placements_.push_back(where);
+            continue;
+        }
+        if (message.has_toolbar()) {
+            SeenToolbar seenToolbar;
+            seenToolbar.active = message.toolbar().active();
+            seenToolbar.badge = message.toolbar().badge();
+            seenToolbar.busyLabel = message.toolbar().busy_label();
+            std::lock_guard<std::mutex> lock(mu_);
+            toolbars_.push_back(seenToolbar);
+            continue;
+        }
+        if (message.has_open_settings()) {
+            std::lock_guard<std::mutex> lock(mu_);
+            openedSettings_.push_back(message.open_settings().page());
             continue;
         }
         if (!message.has_scene()) continue;
@@ -151,6 +167,16 @@ std::vector<SeenScene> FakeHelper::scenes() const {
 std::vector<SeenPlacement> FakeHelper::placements() const {
     std::lock_guard<std::mutex> lock(mu_);
     return placements_;
+}
+
+std::vector<SeenToolbar> FakeHelper::toolbars() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return toolbars_;
+}
+
+std::vector<std::string> FakeHelper::openedSettings() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return openedSettings_;
 }
 
 int FakeHelper::sceneCount() const {

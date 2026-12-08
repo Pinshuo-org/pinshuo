@@ -138,6 +138,14 @@ void PinyinController::pickRow(int row) {
     selectRow(static_cast<uint32_t>(row));
 }
 
+void PinyinController::setEngineActive(bool active) {
+    if (card_) card_->setToolbarActive(active);
+}
+
+void PinyinController::openSettings(const std::string &page) {
+    if (card_) card_->openSettings(page);
+}
+
 void PinyinController::resetByApplication() {
     if (view_.composing && session_.isOpen()) {
         const CallResult result = session_.client().pinyinReset(session_.id());

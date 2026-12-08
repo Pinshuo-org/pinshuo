@@ -28,6 +28,8 @@
 #include <cerrno>
 #include <fstream>
 
+#include <sys/stat.h>
+
 #include "card-view.h"
 #include "fake-gateway.h"
 #include "fake-helper.h"
@@ -35,6 +37,7 @@
 #include "gateway-session.h"
 #include "pinyin-client.h"
 #include "pinyin-controller.h"
+#include "speech-engines.h"
 #include "ui-client.h"
 #include "voice-controller.h"
 #include "watchdog.h"
@@ -1049,7 +1052,35 @@ void uiRealHelper() {
         lock.unlock();
         std::this_thread::sleep_for(std::chrono::milliseconds{600}); // 快照定时器有机会截图
     }
-    client.unsubscribe(sub);
+
+    // 悬浮工具栏和设置入口:真辅助进程报告这两项能力;Toolbar{active} 和 OpenSettings 不是 Scene,不回 SceneResult,
+    // 发出去之后流还活着(之后的 Scene 照常得到结果)。工具栏的渲染由脚本在共享目录里查 toolbar.png。
+    {
+        check(client.supportsToolbar(), "the real helper reports the toolbar capability");
+        check(client.supportsSettingsPanel(), "the real helper reports the settings panel capability");
+        client.setToolbarActive(sub, true);
+        client.openSettings("voice");
+        std::this_thread::sleep_for(std::chrono::milliseconds{1500}); // 淡入、截图
+        pinshuo::ui::v1::Scene scene;
+        pinshuo::ui::v1::CandidateCard *card = scene.mutable_card();
+        card->set_preedit("a");
+        card->set_cursor(1);
+        pb::CandidatePage *page = card->mutable_page();
+        page->set_page_size(5);
+        page->set_page_count(1);
+        page->set_total(1);
+        page->add_texts("啊");
+        const uint64_t seq = client.show(sub, std::move(scene));
+        check(seq != 0, "the stream is alive after Toolbar and OpenSettings");
+        std::unique_lock<std::mutex> lock(mu);
+        const bool arrived = cv.wait_for(lock, std::chrono::seconds{3}, [&] {
+            for (const Got &g : got) if (g.seq == seq) return true;
+            return false;
+        });
+        check(arrived, "a SceneResult still arrives after Toolbar and OpenSettings");
+        lock.unlock();
+    }
+    client.unsubscribe(sub); // 取消订阅同时撤回这个订阅的工具栏
 
     // --- 2. 完整流程(控制器、视图、定时器),预览模式:系统界面照旧,但不得有"辅助进程没显示"的退回 ---
     {
@@ -1381,6 +1412,168 @@ void cardNoHelper() {
     check(!ui.client->usable(), "the client is not usable");
 }
 
+
+// ---------------------------------------------------------------------------
+// 悬浮工具栏和设置入口:Toolbar、OpenSettings(不受 SceneResult 规则约束)
+// ---------------------------------------------------------------------------
+
+bool lastToolbar(UiRig &ui, bool active) {
+    const auto all = ui.helper->toolbars();
+    return !all.empty() && all.back().active == active;
+}
+
+// 拼说成为当前输入法:辅助进程收到 active=true;不再是:收到 false。工具栏消息不带 seq,也不影响 Scene 的序号。
+void toolbarActive() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    ui.client->warmUp();
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "the helper connects");
+    check(ui.client->supportsToolbar() && ui.client->supportsSettingsPanel(), "the client knows the helper has a toolbar and a settings panel");
+    check(ui.helper->toolbars().empty(), "nothing is sent while no input method is active");
+    r.pinyin->setEngineActive(true);
+    check(r.host->pumpUntil([&] { return lastToolbar(ui, true); }), "activating the engine sends Toolbar active=true");
+    r.pinyin->setEngineActive(true);
+    r.host->pumpUntil([&] { return false; }, 150);
+    check(ui.helper->toolbars().size() == 1, "an unchanged state is not sent again");
+    r.pinyin->setEngineActive(false);
+    check(r.host->pumpUntil([&] { return lastToolbar(ui, false); }), "deactivating the engine sends Toolbar active=false");
+    check(ui.helper->toolbars().size() == 2 && ui.helper->sceneCount() == 0, "two Toolbar messages and no Scene were sent");
+    check(ui.helper->toolbars()[0].badge.empty() && ui.helper->toolbars()[0].busyLabel.empty(), "the toolbar has no badge and no busy label");
+}
+
+// 激活本身会让辅助进程开始连接(第一次激活时不阻塞),连上后收到当前状态。
+void toolbarActivateConnects() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    check(!ui.client->usable(), "the client has not connected yet");
+    r.pinyin->setEngineActive(true);
+    check(r.host->pumpUntil([&] { return lastToolbar(ui, true); }), "activating warms the client up and the state arrives once it is connected");
+    check(ui.helper->toolbars().size() == 1, "the state is sent once");
+}
+
+// 每个订阅者各记各的:任一个活动则活动;订阅者销毁(输入上下文销毁)时它的状态撤销。
+void toolbarTwoContexts() {
+    UiRig ui;
+    PRig a(ui.client.get());
+    auto b = std::make_unique<PRig>(ui.client.get());
+    a.pinyin->setEngineActive(true);
+    check(a.host->pumpUntil([&] { return lastToolbar(ui, true); }), "the first context becomes active");
+    b->pinyin->setEngineActive(true);
+    b->pinyin->setEngineActive(false);
+    a.host->pumpUntil([&] { return false; }, 200);
+    check(ui.helper->toolbars().size() == 1, "another context coming and going does not change the overall state");
+    b->pinyin->setEngineActive(true);
+    a.pinyin->setEngineActive(false);
+    a.host->pumpUntil([&] { return false; }, 200);
+    check(ui.helper->toolbars().size() == 1, "the overall state stays active while any context is active");
+    b.reset(); // 输入上下文销毁
+    check(a.host->pumpUntil([&] { return lastToolbar(ui, false); }), "when the last active context is destroyed the toolbar goes inactive");
+}
+
+// 辅助进程重新连上:补发当前状态(重连有 3 秒的重试间隔)。
+void toolbarResentAfterReconnect() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    r.pinyin->setEngineActive(true);
+    check(r.host->pumpUntil([&] { return lastToolbar(ui, true); }), "the toolbar is active");
+    ui.helper->dropStream();
+    check(r.host->pumpUntil([&] { return !ui.client->usable(); }), "the link is lost");
+    r.host->pumpUntil([&] { return false; }, 3300); // kRetryDelay
+    ui.client->warmUp();
+    check(r.host->pumpUntil([&] { return ui.helper->helloCount() >= 2; }, 5000), "the client connects again");
+    check(r.host->pumpUntil([&] { return ui.helper->toolbars().size() >= 2 && ui.helper->toolbars().back().active; }),
+          "the current state (active) is sent again on the new connection");
+    // 重连时什么都没有活动:不必发(辅助进程的工具栏默认收起)。
+    r.pinyin->setEngineActive(false);
+    check(r.host->pumpUntil([&] { return lastToolbar(ui, false); }), "the toolbar goes inactive");
+    const size_t before = ui.helper->toolbars().size();
+    ui.helper->dropStream();
+    check(r.host->pumpUntil([&] { return !ui.client->usable(); }), "the link is lost again");
+    r.host->pumpUntil([&] { return false; }, 3300);
+    ui.client->warmUp();
+    check(r.host->pumpUntil([&] { return ui.helper->helloCount() >= 3; }, 5000), "the client connects a third time");
+    r.host->pumpUntil([&] { return false; }, 200);
+    check(ui.helper->toolbars().size() == before, "an inactive state is not sent on a new connection");
+}
+
+// 辅助进程没报告 toolbar:不发。设置入口同理。
+void toolbarUnsupported() {
+    UiRig ui;
+    ui.helper->toolbar = false;
+    ui.helper->settingsPanel = false;
+    PRig r(ui.client.get());
+    r.pinyin->setEngineActive(true);
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "the helper connects");
+    check(!ui.client->supportsToolbar() && !ui.client->supportsSettingsPanel(), "the client knows the helper cannot do either");
+    r.pinyin->setEngineActive(false);
+    r.pinyin->setEngineActive(true);
+    r.pinyin->openSettings();
+    r.host->pumpUntil([&] { return false; }, 300);
+    check(ui.helper->toolbars().empty(), "no Toolbar is sent to a helper without a toolbar");
+    check(ui.helper->openedSettings().empty(), "no OpenSettings is sent to a helper without a settings panel");
+}
+
+// 辅助进程不在(没装、PINSHUO_UI=off 对应的 ui 为空):什么也不发,也不出错。
+void toolbarNoHelper() {
+    UiRig ui(false);
+    PRig r(ui.client.get());
+    r.pinyin->setEngineActive(true);
+    r.pinyin->setEngineActive(false);
+    r.pinyin->openSettings();
+    PRig none(nullptr); // 没有 UiClient
+    none.pinyin->setEngineActive(true);
+    none.pinyin->openSettings();
+    check(!ui.client->usable(), "the client is not usable");
+    check(true, "activating, deactivating and opening settings without a helper do nothing");
+}
+
+// "设置…":已连上就直接发;页面 id 原样带过去。
+void settingsOpen() {
+    UiRig ui;
+    PRig r(ui.client.get());
+    ui.client->warmUp();
+    check(r.host->pumpUntil([&] { return ui.client->usable(); }), "the helper connects");
+    r.pinyin->openSettings();
+    check(r.host->pumpUntil([&] { return ui.helper->openedSettings().size() == 1; }), "the status-area item sends OpenSettings");
+    check(ui.helper->openedSettings()[0].empty(), "without a page the helper picks (the last one or the first)");
+    Rig v(ui.client.get());
+    v.voice->openSettings("voice");
+    check(v.host->pumpUntil([&] { return ui.helper->openedSettings().size() == 2; }), "the voice item sends OpenSettings too");
+    check(ui.helper->openedSettings()[1] == "voice", "and asks for the voice page");
+    check(ui.helper->sceneCount() == 0, "opening the settings is not a Scene");
+}
+
+// 还没连上就点"设置…":先拉起(连接),连上后发出,不丢。
+void settingsOpenWhileOffline() {
+    UiRig ui;
+    check(!ui.client->usable(), "the client has not connected");
+    ui.client->openSettings("toolbar");
+    check(ui.helper != nullptr && [&] {
+        for (int i = 0; i < 300; ++i) {
+            if (!ui.helper->openedSettings().empty()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }(), "OpenSettings is delivered once the connection is up");
+    check(ui.helper->openedSettings().size() == 1 && ui.helper->openedSettings()[0] == "toolbar", "exactly once, with the page");
+}
+
+// 连不上:这次的请求丢掉,不会等到很久以后辅助进程起来时突然弹出。
+void settingsDroppedWhenUnreachable() {
+    UiRig ui(false);
+    ui.client->openSettings("voice");
+    std::this_thread::sleep_for(std::chrono::milliseconds(800)); // 探测连接失败
+    check(!ui.client->usable(), "the helper is unreachable");
+    ui.helper = FakeHelper::Start(ui.socket);
+    check(ui.helper != nullptr, "the helper starts later");
+    std::this_thread::sleep_for(std::chrono::milliseconds(3500)); // 过了重试间隔
+    ui.client->warmUp();
+    for (int i = 0; i < 300 && ui.helper->helloCount() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    check(ui.helper->helloCount() == 1, "the client connects to the late helper");
+    check(ui.helper->openedSettings().empty(), "the old request was dropped, nothing pops up");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -1655,6 +1848,100 @@ void choiceMouse() {
     check(r.host->commits == std::vector<std::string>{"你号"}, "the clicked text is committed");
 }
 
+// 引擎偏好(决策 0007 的引擎切换):每次按下重读,来源是环境变量 PINSHUO_SPEECH_ENGINES 或配置文件。
+// 每个场景一个进程,自己建一个临时配置目录,XDG_CONFIG_HOME 指向它。
+std::string gConfigHome;
+
+// 建一个临时 XDG_CONFIG_HOME,清掉环境变量,返回 pinshuo 目录。
+std::string useConfigHome() {
+    char tmpl[] = "/tmp/pinshuo-engines-XXXXXX";
+    if (mkdtemp(tmpl) == nullptr) {
+        std::cout << "FAIL cannot create a temporary config directory\n";
+        std::exit(1);
+    }
+    gConfigHome = tmpl;
+    setenv("XDG_CONFIG_HOME", gConfigHome.c_str(), 1);
+    unsetenv("PINSHUO_SPEECH_ENGINES");
+    const std::string dir = gConfigHome + "/pinshuo";
+    mkdir(dir.c_str(), 0700);
+    return dir;
+}
+
+void writePreference(const std::string &dir, const std::string &text) {
+    std::ofstream out(dir + "/speech-engines", std::ios::trunc);
+    out << text;
+}
+
+void removePreference(const std::string &dir) {
+    std::remove((dir + "/speech-engines").c_str());
+}
+
+// 第 index 次 SpeechPress 带来的引擎偏好。
+std::vector<std::string> enginesOfPress(FakeGateway &gw, size_t index) {
+    const auto presses = callsNamed(gw, "SpeechPress");
+    if (index >= presses.size()) return {"<missing press>"};
+    return presses[index].speechEngines;
+}
+
+// 按下失败也会送出 SpeechPress,所以用失败的按下来观察每次带的偏好;松开后再按才是新的一次按下。
+void pressAndRelease(Rig &r) {
+    r.voice->pressed();
+    r.voice->released();
+}
+
+// 文件:每次按下重读,改了下一次就生效;没有文件时不带偏好。
+void speechEnginesFile() {
+    Rig r;
+    const std::string dir = useConfigHome();
+    writePreference(dir, "doubao,local\n");
+    pushOpenSession(*r.gw, "core-engines-file");
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushCloseSession(*r.gw);
+
+    pressAndRelease(r);
+    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"doubao", "local"}), "the press carries the engines from the file");
+    writePreference(dir, "xunfei + azure");
+    pressAndRelease(r);
+    check(enginesOfPress(*r.gw, 1) == std::vector<std::string>({"xunfei", "azure"}), "the next press re-reads the file");
+    removePreference(dir);
+    pressAndRelease(r);
+    check(enginesOfPress(*r.gw, 2).empty(), "without a file the press carries no preference");
+    removePreference(dir);
+}
+
+// 环境变量非空时优先于文件;环境变量只有分隔符时当作没有,回到文件。
+void speechEnginesEnv() {
+    Rig r;
+    const std::string dir = useConfigHome();
+    writePreference(dir, "doubao");
+    pushOpenSession(*r.gw, "core-engines-env");
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushSpeechPressErr(*r.gw, pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+    pushCloseSession(*r.gw);
+
+    setenv("PINSHUO_SPEECH_ENGINES", "local, azure", 1);
+    pressAndRelease(r);
+    check(enginesOfPress(*r.gw, 0) == std::vector<std::string>({"local", "azure"}), "the environment variable overrides the file");
+    setenv("PINSHUO_SPEECH_ENGINES", " , ", 1);
+    pressAndRelease(r);
+    check(enginesOfPress(*r.gw, 1) == std::vector<std::string>({"doubao"}), "an environment variable with no ids falls back to the file");
+    unsetenv("PINSHUO_SPEECH_ENGINES");
+    removePreference(dir);
+}
+
+// 解析:逗号、加号、空白分隔,去两端空白,丢空项,按首次出现去重;不认识的 id 原样保留。
+void speechEnginesParse() {
+    check(pinshuo::parseSpeechEngines("doubao, local+doubao\txunfei\n,, +") ==
+              std::vector<std::string>({"doubao", "local", "xunfei"}),
+          "ids are split, trimmed and de-duplicated in order");
+    check(pinshuo::parseSpeechEngines("  ").empty(), "blank text has no ids");
+    check(pinshuo::parseSpeechEngines("my-custom_backend") == std::vector<std::string>({"my-custom_backend"}),
+          "an unknown id is kept as written");
+}
+
 const Scenario kScenarios[] = {
     {"hold-release", holdRelease}, {"tap", tap},           {"composing-blocks", composingBlocks},
     {"press-fails", pressFails},   {"cancel-esc", cancelEsc}, {"destroyed-before-event", destroyedBeforeEvent},
@@ -1667,10 +1954,14 @@ const Scenario kScenarios[] = {
     {"card-shown", cardShown},         {"card-no-follow", cardNoFollow}, {"card-wayland", cardWayland}, {"card-wayland-locator", cardWaylandLocator}, {"card-no-caret", cardNoCaret},
     {"card-caret-moves", cardCaretMoves}, {"card-failed", cardFailed},   {"card-timeout", cardTimeout}, {"card-link-lost", cardLinkLost},
     {"card-run-ends", cardRunEnds},    {"card-no-helper", cardNoHelper},
+    {"toolbar-active", toolbarActive}, {"toolbar-activate-connects", toolbarActivateConnects}, {"toolbar-two-contexts", toolbarTwoContexts},
+    {"toolbar-resent", toolbarResentAfterReconnect}, {"toolbar-unsupported", toolbarUnsupported}, {"toolbar-no-helper", toolbarNoHelper},
+    {"settings-open", settingsOpen}, {"settings-offline", settingsOpenWhileOffline}, {"settings-dropped", settingsDroppedWhenUnreachable},
     {"choice-keysyms", choiceKeysyms}, {"choice-fallback", choiceFallbackPreedit}, {"choice-digit", choiceDigit},
     {"choice-move-confirm", choiceMoveConfirm}, {"choice-esc", choiceEscCancel}, {"choice-swallow", choiceSwallowsKeys},
     {"choice-stale", choiceStale}, {"choice-session-gone", choiceSessionGone}, {"lanes-one-engine", choiceLanesOneEngine},
     {"choice-ui-scene", choiceUiScene}, {"choice-mouse", choiceMouse}, {"choice-while-held", choiceWhileHeld},
+    {"speech-engines-file", speechEnginesFile}, {"speech-engines-env", speechEnginesEnv}, {"speech-engines-parse", speechEnginesParse},
     {"ui-real-helper", uiRealHelper}, // 需要外部辅助进程,不在 core 清单里;见 ui-interop
 };
 

@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "speech-engines.h"
 #include "voice-view.h"
 
 namespace pinshuo {
@@ -187,6 +188,14 @@ void VoiceController::resetByApplication() {
     endLocal();
 }
 
+void VoiceController::setEngineActive(bool active) {
+    if (view_) view_->setToolbarActive(active);
+}
+
+void VoiceController::openSettings(const std::string &page) {
+    if (view_) view_->openSettings(page);
+}
+
 void VoiceController::shutdown() {
     closeEventStream();
     keyDown_ = false;
@@ -225,12 +234,14 @@ bool VoiceController::start() {
     view_->warmUp(); // 第一次激活时拉起辅助进程;后台连接,不等它
     lease_.acquire(); // 先占用再打开:之后即使拼音一侧放手,会话也不会在语音脚下关闭
     if (!session_.ensureOpen() || !ensureEventStream()) return false;
-    CallResult res = session_.client().speechPress(session_.id());
+    // 引擎偏好每次按下都重读,设置改了下一次按下就生效。
+    const std::vector<std::string> engines = readSpeechEnginePreference();
+    CallResult res = session_.client().speechPress(session_.id(), engines);
     if (!res.ok() && res.kind == CallResult::Kind::Business && res.errorCode == client::v1::CLIENT_ERROR_CODE_UNKNOWN_SESSION) {
         closeEventStream();
         session_.forget();
         if (!session_.ensureOpen() || !ensureEventStream()) return false;
-        res = session_.client().speechPress(session_.id());
+        res = session_.client().speechPress(session_.id(), engines);
     }
     if (!res.ok()) {
         host_.logWarn("pinshuo: " + res.detail);

@@ -1,0 +1,1195 @@
+import QtQuick
+import pinshuo.ui
+
+// 设置面板:左边页面列表和搜索,右边当前页的若干组,每组一张卡片、每行一项设置。改动立即生效、立即写文件。
+// 移植自台阶的 taijie-settings 的 QML(调色、版式、各种行的做法都沿用),差别只有这几处:
+//   - 数据来自 SettingsBridge(src/settings_panel.rs),以 JSON 属性交过来,下面的 `backend` 把它们解开,其余代码照台阶的写法读 backend.*。
+//   - 不用 QtQuick.Layouts:布局用 Column / Row / Flow 和显式宽度。Layouts 是单独的 QML 模块(Debian 上是另一个包),用了就得多一条
+//     包依赖;这里只靠 QtQuick。台阶的 English Practice 表单和统计页拼说没有对应功能,没有搬。
+//   - 快照模式(--settings-snapshot):窗口自己显示、依次渲染各页和一次改动,PNG 和状态写进快照目录。
+Window {
+    id: win
+    width: 780
+    height: 620
+    minimumWidth: 640
+    minimumHeight: 440
+    visible: false
+    color: win.paper
+    title: "拼说设置"
+
+    // palette: the toolbar's ink and warm paper; side is the second neutral layer, card the raised surface
+    readonly property color paper: "#f2f0ea"
+    readonly property color side: "#e8e5db"
+    readonly property color well: "#e3e0d5"
+    readonly property color card: "#fffdf8"
+    readonly property color ink: "#17191d"
+    readonly property color mute: "#625f58"
+    readonly property color line: "#d9d5c9"
+    readonly property color hover: "#dedbd0"
+    readonly property color good: "#6ee0a0"
+    readonly property color bad: "#b3382c"
+    readonly property color live: "#ff6a55"
+
+    SettingsBridge { id: panel }
+
+    // The bridge hands over JSON text; this unpacks it so the rest reads backend.pages, backend.values, ... as in Taijie's panel.
+    QtObject {
+        id: backend
+        function parse(text, fallback) {
+            try { return JSON.parse(text) } catch (e) { return fallback }
+        }
+        readonly property var pages: backend.parse(panel.pagesJson, [])
+        readonly property var values: backend.parse(panel.valuesJson, {})
+        readonly property var overrides: backend.parse(panel.overridesJson, {})
+        readonly property var screens: backend.parse(panel.screensJson, [])
+        readonly property var screenOrder: backend.parse(panel.screenOrderJson, [])
+        readonly property string notice: panel.notice
+        readonly property bool failed: panel.failed
+        function setValue(key, value) { panel.setValue(key, value) }
+        function toggleScreen(number) { panel.toggleScreen(number) }
+        function removeScreenToken(index) { panel.removeScreenToken(index) }
+        function clearScreens() { panel.clearScreens() }
+    }
+
+    property string pageId: backend.pages.length > 0 ? backend.pages[0].id : ""
+    property string query: ""
+    property bool flash: false         // 已保存 is showing
+    readonly property bool searching: win.query.trim() !== ""
+    readonly property var shown: win.computeShown(win.pageId, win.query)
+    readonly property var current: win.pageById(win.pageId)
+
+    function screenList() {
+        var screens = Qt.application.screens, out = [];
+        for (var i = 0; i < screens.length; i++)
+            out.push({ name: screens[i].name, x: screens[i].virtualX, y: screens[i].virtualY, width: screens[i].width, height: screens[i].height });
+        return JSON.stringify(out);
+    }
+    function reload() { panel.reload(win.screenList()); }
+    function openPage(id) {
+        var pages = backend.pages;
+        if (id === "") return;
+        for (var i = 0; i < pages.length; i++)
+            if (pages[i].id === id) { win.pageId = id; return; }
+        if (pages.length > 0) win.pageId = pages[0].id;   // an unknown page opens the first
+    }
+    function reveal() { search.text = ""; win.show(); win.raise(); win.requestActivate(); }
+
+    function pageById(id) {
+        var pages = backend.pages;
+        for (var i = 0; i < pages.length; i++)
+            if (pages[i].id === id) return pages[i];
+        return { title: "", summary: "", groups: [] };
+    }
+
+    // The groups on show: the current page's, or with a search every group that has a matching entry (named after its page).
+    function computeShown(pid, q) {
+        var pages = backend.pages, out = [], needle = q.trim().toLowerCase();
+        for (var i = 0; i < pages.length; i++) {
+            var p = pages[i];
+            if (needle === "" && p.id !== pid) continue;
+            for (var j = 0; j < p.groups.length; j++) {
+                var g = p.groups[j], hits = [];
+                for (var k = 0; k < g.entries.length; k++) {
+                    var e = g.entries[k];
+                    if (needle === "" || (e.label + " " + e.desc + " " + e.keywords + " " + p.title + " " + g.title).toLowerCase().indexOf(needle) >= 0)
+                        hits.push(e);
+                }
+                if (hits.length > 0)
+                    out.push({ title: needle === "" ? g.title : p.title + " · " + g.title, note: needle === "" ? g.note : "", entries: hits });
+            }
+        }
+        return out;
+    }
+
+    // The key caps of a key text: "+" joins the keys of a chord, " / " separates alternatives (drawn as a plain slash).
+    function keyCaps(text) {
+        var out = [], alts = String(text || "").split(" / ");
+        for (var i = 0; i < alts.length; i++) {
+            if (i > 0) out.push({ sep: true, text: "/" });
+            var keys = alts[i].split("+");
+            for (var k = 0; k < keys.length; k++) {
+                if (k > 0) out.push({ sep: true, text: "+" });
+                out.push({ sep: false, text: keys[k] });
+            }
+        }
+        return out;
+    }
+
+    onPageIdChanged: { flick.contentY = 0; enter.restart(); }
+    onSearchingChanged: { flick.contentY = 0; enter.restart(); }
+    // Closing only hides: the helper stays up for the next request (and for the voice panel and the toolbar).
+    onClosing: function (close) { close.accepted = false; win.hide(); }
+
+    Connections {
+        target: panel
+        function onOpenCountChanged() { win.reload(); win.openPage(panel.page); win.reveal(); }
+        function onAppliedCountChanged() { win.flash = true; flashTimer.restart(); }
+    }
+    Timer { id: flashTimer; interval: 1700; onTriggered: win.flash = false }
+
+    Component.onCompleted: {
+        panel.start();
+        win.reload();
+        if (panel.snapshotDir !== "") {
+            win.show();
+            snapshot.begin();
+        }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        onActivated: { if (win.query !== "") search.text = ""; else win.close(); }
+    }
+    Shortcut { sequence: "Ctrl+F"; onActivated: search.forceActiveFocus() }
+    Shortcut { sequence: "/"; enabled: !search.activeFocus; onActivated: search.forceActiveFocus() }
+
+    // ---- sidebar: title, search, one entry per page ----
+    Rectangle {
+        id: sidebar
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 188
+        color: win.side
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: win.line }
+
+        Text {
+            id: sideTitle
+            x: 20
+            y: 18
+            text: "设置"
+            color: win.ink
+            font.pixelSize: 18
+            font.weight: Font.DemiBold
+        }
+
+        Rectangle {
+            id: searchBox
+            x: 14
+            y: sideTitle.y + sideTitle.height + 14
+            width: sidebar.width - 28
+            height: 34
+            radius: 8
+            color: win.card
+            border.width: 1
+            border.color: search.activeFocus ? win.ink : win.line
+            // Plain TextInput, not QtQuick.Controls: Controls pulls in the KDE Kirigami style and is another QML module to ship.
+            TextInput {
+                id: search
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 30
+                verticalAlignment: TextInput.AlignVCenter
+                color: win.ink
+                font.pixelSize: 14
+                clip: true
+                selectByMouse: true
+                selectionColor: win.ink
+                selectedTextColor: win.paper
+                onTextChanged: win.query = search.text
+                Accessible.role: Accessible.EditableText
+                Accessible.name: "搜索设置"
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: search.text === ""
+                    text: "搜索设置"
+                    color: win.mute
+                    font: search.font
+                }
+            }
+            Item {   // clear button: two crossed bars
+                visible: search.text !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.rightMargin: 6
+                width: 22
+                height: 22
+                Accessible.role: Accessible.Button
+                Accessible.name: "清除搜索"
+                Rectangle { anchors.centerIn: parent; width: 10; height: 1.5; rotation: 45; color: win.mute }
+                Rectangle { anchors.centerIn: parent; width: 10; height: 1.5; rotation: -45; color: win.mute }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: search.text = "" }
+            }
+        }
+
+        Column {
+            id: nav
+            x: 14
+            y: searchBox.y + searchBox.height + 14
+            width: sidebar.width - 28
+            spacing: 2
+            Repeater {
+                id: navRepeater
+                model: backend.pages
+                delegate: Rectangle {
+                    id: navItem
+                    required property var modelData
+                    required property int index
+                    readonly property bool selected: !win.searching && win.pageId === navItem.modelData.id
+                    width: nav.width
+                    height: 36
+                    radius: 8
+                    color: navItem.selected ? win.ink : (navArea.containsMouse ? win.hover : "transparent")
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: navItem.modelData.title
+                    Accessible.selected: navItem.selected
+
+                    function choose() { search.text = ""; win.pageId = navItem.modelData.id; }
+                    function go(step) {
+                        var next = navRepeater.itemAt(navItem.index + step);
+                        if (next) { next.choose(); next.forceActiveFocus(); }
+                    }
+
+                    Text {
+                        x: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: navItem.modelData.title
+                        color: navItem.selected ? win.paper : win.ink
+                        font.pixelSize: 14
+                        font.weight: navItem.selected ? Font.DemiBold : Font.Normal
+                    }
+                    MouseArea {
+                        id: navArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: navItem.choose()
+                    }
+                    Keys.onReturnPressed: navItem.choose()
+                    Keys.onEnterPressed: navItem.choose()
+                    Keys.onSpacePressed: navItem.choose()
+                    Keys.onDownPressed: navItem.go(1)
+                    Keys.onUpPressed: navItem.go(-1)
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 11
+                        color: "transparent"
+                        border.width: 2
+                        border.color: win.ink
+                        visible: navItem.activeFocus
+                    }
+                }
+            }
+        }
+
+        Text {
+            x: 20
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 18
+            width: sidebar.width - 40
+            text: "改动立即生效,无需保存"
+            color: win.mute
+            font.pixelSize: 12
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // ---- content: a page header, then its groups of rows ----
+    Item {
+        id: pane
+        anchors.left: sidebar.right
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+
+        // the page's own paper: a snapshot of the content item does not include the window colour
+        Rectangle { anchors.fill: parent; color: win.paper }
+
+        Flickable {
+            id: flick
+            objectName: "pageFlick"   // the snapshot scrolls it
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: 32 + col.implicitHeight + 56
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+
+            Item {
+                id: pageBox
+                property real shift: 0
+                x: Math.max(32, (flick.width - 620) / 2)
+                y: 32 + pageBox.shift
+                width: Math.min(620, flick.width - 64)
+                height: col.implicitHeight
+
+                ParallelAnimation {
+                    id: enter
+                    NumberAnimation { target: pageBox; property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: pageBox; property: "shift"; from: 10; to: 0; duration: 220; easing.type: Easing.OutCubic }
+                }
+
+                Column {
+                    id: col
+                    width: parent.width
+                    spacing: 22
+
+                    Column {
+                        id: head
+                        width: col.width
+                        spacing: 4
+                        Text {
+                            width: head.width
+                            text: win.searching ? "搜索结果" : win.current.title
+                            color: win.ink
+                            font.pixelSize: 22
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            visible: text !== ""
+                            width: head.width
+                            text: win.searching ? "“" + win.query.trim() + "”" : win.current.summary
+                            color: win.mute
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // nothing matched the search
+                    Column {
+                        visible: win.searching && win.shown.length === 0
+                        width: col.width
+                        spacing: 4
+                        Text { text: "没有找到相关的设置"; color: win.ink; font.pixelSize: 15 }
+                        Text {
+                            width: parent.width
+                            text: "换个词试试,例如 屏幕、大小、工具栏,或 screen、size、toolbar。"
+                            color: win.mute
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // one block per group: its title, then a card of rows split by hairlines
+                    Repeater {
+                        model: win.shown
+                        delegate: Column {
+                            id: group
+                            required property var modelData
+                            width: col.width
+                            spacing: 8
+
+                            Text {
+                                visible: group.modelData.title !== ""
+                                text: group.modelData.title
+                                color: win.mute
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            // a group may explain itself under its title (the speech engine switches do)
+                            Text {
+                                visible: !!group.modelData.note
+                                width: group.width
+                                text: group.modelData.note || ""
+                                color: win.mute
+                                font.pixelSize: 13
+                                wrapMode: Text.Wrap
+                            }
+                            Rectangle {
+                                width: group.width
+                                height: rows.implicitHeight
+                                radius: 12
+                                color: win.card
+                                border.width: 1
+                                border.color: win.line
+                                Column {
+                                    id: rows
+                                    width: parent.width
+                                    spacing: 0
+                                    Repeater {
+                                        model: group.modelData.entries
+                                        delegate: Column {
+                                            id: rowBox
+                                            required property var modelData
+                                            required property int index
+                                            width: rows.width
+                                            spacing: 0
+                                            Rectangle {
+                                                visible: rowBox.index > 0
+                                                x: 18
+                                                width: rowBox.width - 36
+                                                height: 1
+                                                color: win.line
+                                            }
+                                            Loader {
+                                                property var entryData: rowBox.modelData
+                                                width: rowBox.width
+                                                height: item ? item.implicitHeight : 0
+                                                sourceComponent: rowBox.modelData.control === "choice" ? choiceRow
+                                                                 : rowBox.modelData.control === "switch" ? switchRow
+                                                                 : rowBox.modelData.control === "screens" ? screensRow
+                                                                 : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {   // scroll position, only when the page is taller than the window
+            visible: flick.contentHeight > flick.height + 1
+            anchors.right: parent.right
+            anchors.rightMargin: 3
+            y: flick.visibleArea.yPosition * flick.height
+            width: 4
+            height: Math.max(24, flick.visibleArea.heightRatio * flick.height)
+            radius: 2
+            color: win.line
+        }
+
+        // 已保存 for a moment after a change; a failed save stays until the next one works
+        Rectangle {
+            id: status
+            readonly property bool failed: backend.failed
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 18
+            height: 34
+            width: statusRow.width + 28
+            radius: 17
+            color: win.ink
+            opacity: (win.flash || status.failed) ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: status.failed ? backend.notice : "已保存"
+            Row {
+                id: statusRow
+                anchors.centerIn: parent
+                spacing: 8
+                Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: status.failed ? win.live : win.good }
+                Text { text: status.failed ? backend.notice : "已保存"; color: win.paper; font.pixelSize: 13 }
+            }
+        }
+    }
+
+    // ---- rows. A row's entry comes from its Loader (parent.entryData), so nothing reads it before it exists. ----
+
+    // A few named values as a sliding segmented control; an entry may ask for a live preview under it.
+    Component {
+        id: choiceRow
+        Item {
+            id: ch
+            readonly property var entry: parent.entryData
+            readonly property int idx: {
+                var cs = ch.entry.choices;
+                for (var i = 0; i < cs.length; i++)
+                    if (cs[i].value === backend.values[ch.entry.key]) return i;
+                return 0;
+            }
+            readonly property bool overridden: backend.overrides[ch.entry.key] !== undefined
+            // false when the value is not one of the choices: no segment is selected then
+            readonly property bool matched: ch.entry.choices.some(function (c) { return c.value === backend.values[ch.entry.key]; })
+            // With more than four choices the control does not fit beside the text: it goes under it, in narrower cells.
+            readonly property bool wide: ch.entry.choices.length > 4
+            // the previews have three states; every choice row builds them (hidden ones too), so the index is kept in range
+            readonly property int pidx: Math.min(ch.idx, 2)
+            implicitHeight: body.implicitHeight + 32
+
+            Column {
+                id: body
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 14
+
+                Item {
+                    id: top
+                    width: body.width
+                    height: ch.wide ? tb.height + 12 + seg.height : Math.max(tb.height, seg.height)
+
+                    Column {
+                        id: tb
+                        width: ch.wide ? top.width : top.width - seg.width - 16
+                        spacing: 3
+                        Text { width: tb.width; text: ch.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text { width: tb.width; text: ch.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    }
+                    Item {
+                        id: seg
+                        readonly property int cell: ch.wide ? Math.max(40, Math.min(52, Math.floor((body.width - 8) / ch.entry.choices.length))) : 64
+                        x: ch.wide ? 0 : top.width - seg.width
+                        y: ch.wide ? tb.height + 12 : 0
+                        width: ch.entry.choices.length * seg.cell + 8
+                        height: 36
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: ch.entry.label
+                        function step(d) {
+                            var n = ch.idx + d, cs = ch.entry.choices;
+                            if (n >= 0 && n < cs.length) backend.setValue(ch.entry.key, cs[n].value);
+                        }
+                        Keys.onLeftPressed: seg.step(-1)
+                        Keys.onRightPressed: seg.step(1)
+                        Rectangle { anchors.fill: parent; radius: 10; color: win.paper; border.width: 1; border.color: win.line }
+                        Rectangle {
+                            x: 4 + ch.idx * seg.cell
+                            y: 4
+                            width: seg.cell
+                            height: 28
+                            radius: 7
+                            color: win.ink
+                            visible: ch.matched
+                            Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        }
+                        Row {
+                            x: 4
+                            y: 4
+                            Repeater {
+                                model: ch.entry.choices
+                                delegate: Item {
+                                    id: cell
+                                    required property var modelData
+                                    required property int index
+                                    width: seg.cell
+                                    height: 28
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: cell.modelData.label
+                                        color: ch.matched && ch.idx === cell.index ? win.paper : win.ink
+                                        font.pixelSize: 14
+                                        Behavior on color { ColorAnimation { duration: 140 } }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.setValue(ch.entry.key, cell.modelData.value)
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: -3
+                            radius: 13
+                            color: "transparent"
+                            border.width: 2
+                            border.color: win.ink
+                            visible: seg.activeFocus
+                        }
+                    }
+                }
+
+                Text {
+                    visible: ch.overridden
+                    width: body.width
+                    text: "来自环境变量 " + ch.entry.env + ",当前生效: " + backend.overrides[ch.entry.key]
+                    color: win.mute
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    visible: !ch.matched
+                    width: body.width
+                    text: "文件里的值是 " + backend.values[ch.entry.key] + ",不在上面的选项中,目前按这个值生效;选择一项即可改用选项。"
+                    color: win.mute
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+
+                // preview "voice-size": the panel at the chosen size, morphing as the choice changes
+                Rectangle {
+                    id: stage
+                    visible: ch.entry.preview === "voice-size"
+                    readonly property var dims: [{ w: 230, h: 34 }, { w: 300, h: 104 }, { w: 340, h: 132 }]
+                    readonly property string sample: "今天下午三点开会,记得把设置面板的设计稿发给我,另外帮我订一张明天去上海的高铁票,最好是早上九点以前到,再提醒我带上身份证和笔记本电脑的充电器,晚上回来之前别忘了取快递。"
+                    width: body.width
+                    height: 172
+                    radius: 8
+                    color: win.well
+                    clip: true
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "语音面板预览"
+
+                    Rectangle {
+                        id: pill
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 18
+                        width: stage.dims[ch.pidx].w
+                        height: stage.dims[ch.pidx].h
+                        radius: ch.pidx === 0 ? pill.height / 2 : 14
+                        color: win.ink
+                        Behavior on width { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        Behavior on radius { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+
+                        Rectangle { x: 14; y: 13; width: 8; height: 8; radius: 4; color: win.live }
+                        Text { x: 28; y: 9; text: "识别中"; color: "#a9a79f"; font.pixelSize: 12 }
+                        Text {
+                            x: ch.pidx === 0 ? 82 : 14
+                            y: ch.pidx === 0 ? 8 : 38
+                            width: pill.width - x - 14
+                            text: stage.sample
+                            color: win.paper
+                            font.pixelSize: 13
+                            lineHeight: 1.2
+                            wrapMode: Text.Wrap
+                            maximumLineCount: [1, 3, 6][ch.pidx]
+                            elide: ch.pidx === 0 ? Text.ElideLeft : Text.ElideRight
+                            Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                            Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        }
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 10
+                        text: "示意"
+                        color: win.mute
+                        font.pixelSize: 12
+                    }
+                }
+
+                // preview "voice-position": a miniature screen; the pill moves to its upper third, middle or lower third with the choice
+                Rectangle {
+                    id: posStage
+                    visible: ch.entry.preview === "voice-position"
+                    width: body.width
+                    height: 172
+                    radius: 8
+                    color: win.well
+                    clip: true
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "语音面板位置预览"
+
+                    Rectangle {
+                        id: miniScreen
+                        anchors.centerIn: parent
+                        width: 180
+                        height: 110
+                        radius: 6
+                        color: win.card
+                        border.width: 1
+                        border.color: win.line
+
+                        Rectangle {
+                            id: miniPill
+                            width: 64
+                            height: 14
+                            radius: 7
+                            color: win.ink
+                            x: (miniScreen.width - width) / 2
+                            // the pill's centre sits at the middle of the upper third, of the screen, and of the lower third
+                            y: [miniScreen.height / 6, miniScreen.height / 2, miniScreen.height * 5 / 6][ch.pidx] - height / 2
+                            Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                        }
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 10
+                        text: "示意"
+                        color: win.mute
+                        font.pixelSize: 12
+                    }
+                }
+            }
+        }
+    }
+
+    // An on/off switch; the whole row is the target.
+    Component {
+        id: switchRow
+        Item {
+            id: tg
+            readonly property var entry: parent.entryData
+            readonly property bool on: backend.values[tg.entry.key] === "on"
+            readonly property bool overridden: backend.overrides[tg.entry.key] !== undefined
+            implicitHeight: trow.height + 32
+            function flip() { backend.setValue(tg.entry.key, tg.on ? "off" : "on"); }
+
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tg.flip() }
+            Item {
+                id: trow
+                x: 18
+                y: 16
+                width: parent.width - 36
+                height: Math.max(tcol.height, 26)
+                Column {
+                    id: tcol
+                    width: trow.width - 60
+                    spacing: 3
+                    Row {
+                        spacing: 8
+                        Rectangle {
+                            visible: !!tg.entry.color
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 9; height: 9; radius: 4.5
+                            color: tg.entry.color || "transparent"
+                            border.width: 1
+                            border.color: Qt.rgba(0, 0, 0, 0.16)
+                        }
+                        Text { text: tg.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    }
+                    Text { width: tcol.width; text: tg.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    Text {
+                        visible: tg.overridden
+                        width: tcol.width
+                        text: "来自环境变量 " + tg.entry.env + ",当前生效: " + (tg.on ? "开" : "关")
+                        color: win.mute
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
+                }
+                Item {
+                    id: track
+                    x: trow.width - width
+                    width: 44
+                    height: 26
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: tg.entry.label
+                    Accessible.checked: tg.on
+                    Keys.onSpacePressed: tg.flip()
+                    Keys.onReturnPressed: tg.flip()
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 13
+                        color: tg.on ? win.ink : "transparent"
+                        border.width: 1.5
+                        border.color: tg.on ? win.ink : "#7a776e"
+                        Behavior on color { ColorAnimation { duration: 140 } }
+                    }
+                    Rectangle {
+                        id: knob
+                        y: tg.on ? 3 : 6
+                        x: tg.on ? 21 : 6
+                        width: tg.on ? 20 : 14
+                        height: width
+                        radius: width / 2
+                        color: tg.on ? win.card : "#7a776e"
+                        Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        Behavior on y { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 16
+                        color: "transparent"
+                        border.width: 2
+                        border.color: win.ink
+                        visible: track.activeFocus
+                    }
+                }
+            }
+        }
+    }
+
+    // The screen order: a map of the connected screens laid out as they are; click a screen to add it to the order or take it out.
+    Component {
+        id: screensRow
+        Item {
+            id: sc
+            readonly property var entry: parent.entryData
+            readonly property bool locked: backend.overrides[sc.entry.key] !== undefined
+            implicitHeight: sbody.implicitHeight + 32
+
+            Column {
+                id: sbody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 14
+
+                Column {
+                    width: sbody.width
+                    spacing: 3
+                    Text { width: sbody.width; text: sc.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: sbody.width; text: sc.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                Text {
+                    visible: sc.locked
+                    width: sbody.width
+                    text: "来自环境变量 " + sc.entry.env + ",当前生效: " + backend.overrides[sc.entry.key] + "。取消这个环境变量后,才能在这里修改。"
+                    color: win.mute
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+
+                Rectangle {
+                    id: map
+                    readonly property var box: {
+                        var r = backend.screens;
+                        if (r.length === 0) return { x: 0, y: 0, w: 1, h: 1 };
+                        var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+                        for (var i = 0; i < r.length; i++) {
+                            x0 = Math.min(x0, r[i].x); y0 = Math.min(y0, r[i].y);
+                            x1 = Math.max(x1, r[i].x + r[i].width); y1 = Math.max(y1, r[i].y + r[i].height);
+                        }
+                        return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+                    }
+                    readonly property real k: Math.min((map.width - 48) / map.box.w, (map.height - 48) / map.box.h, 0.2)
+                    width: sbody.width
+                    height: 176
+                    radius: 8
+                    color: win.well
+                    clip: true
+                    opacity: sc.locked ? 0.55 : 1
+
+                    Text {
+                        visible: backend.screens.length === 0
+                        anchors.centerIn: parent
+                        text: "没有检测到屏幕"
+                        color: win.mute
+                        font.pixelSize: 13
+                    }
+
+                    Repeater {
+                        model: backend.screens
+                        delegate: Rectangle {
+                            id: tile
+                            required property var modelData
+                            readonly property bool picked: tile.modelData.rank > 0
+                            x: (map.width - map.box.w * map.k) / 2 + (tile.modelData.x - map.box.x) * map.k + 1.5
+                            y: (map.height - map.box.h * map.k) / 2 + (tile.modelData.y - map.box.y) * map.k + 1.5
+                            width: tile.modelData.width * map.k - 3
+                            height: tile.modelData.height * map.k - 3
+                            radius: 6
+                            color: tile.picked ? win.ink : win.card
+                            border.width: 1
+                            border.color: tile.picked ? win.ink : (tileArea.containsMouse ? win.ink : win.line)
+                            clip: true
+                            activeFocusOnTab: !sc.locked
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.name: "屏幕 " + tile.modelData.name + "," + tile.modelData.width + "×" + tile.modelData.height
+                                             + (tile.picked ? ",第 " + tile.modelData.rank + " 优先" : ",未选择")
+                            Accessible.checked: tile.picked
+                            Keys.onSpacePressed: backend.toggleScreen(tile.modelData.number)
+                            Keys.onReturnPressed: backend.toggleScreen(tile.modelData.number)
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: 2
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: tile.modelData.name
+                                    color: tile.picked ? win.paper : win.ink
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: tile.modelData.width + "×" + tile.modelData.height
+                                    color: tile.picked ? "#a9a79f" : win.mute
+                                    font.pixelSize: 12
+                                }
+                                Text {
+                                    visible: tile.modelData.primary
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: "主屏"
+                                    color: tile.picked ? "#a9a79f" : win.mute
+                                    font.pixelSize: 12
+                                }
+                            }
+                            Rectangle {   // the screen's place in the order
+                                visible: tile.picked
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.margins: 6
+                                width: 22
+                                height: 22
+                                radius: 11
+                                color: win.paper
+                                Text { anchors.centerIn: parent; text: tile.modelData.rank; color: win.ink; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            }
+                            MouseArea {
+                                id: tileArea
+                                anchors.fill: parent
+                                enabled: !sc.locked
+                                hoverEnabled: true
+                                cursorShape: sc.locked ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                onClicked: backend.toggleScreen(tile.modelData.number)
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: -3
+                                radius: 9
+                                color: "transparent"
+                                border.width: 2
+                                border.color: win.ink
+                                visible: tile.activeFocus
+                            }
+                        }
+                    }
+                }
+
+                // the order as chips, each with a way out; entries that name no connected screen stay visible so they can be removed
+                Flow {
+                    width: sbody.width
+                    spacing: 8
+                    Text {
+                        height: 28
+                        verticalAlignment: Text.AlignVCenter
+                        text: backend.screenOrder.length > 0 ? "优先顺序" : "未设置,由系统决定"
+                        color: win.mute
+                        font.pixelSize: 13
+                    }
+                    Repeater {
+                        model: backend.screenOrder
+                        delegate: Rectangle {
+                            id: chip
+                            required property var modelData
+                            width: chipRow.width + 20
+                            height: 28
+                            radius: 14
+                            color: win.paper
+                            border.width: 1
+                            border.color: win.line
+                            opacity: chip.modelData.connected ? 1 : 0.8
+                            Row {
+                                id: chipRow
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Text { text: chip.modelData.index + 1; color: win.mute; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text {
+                                    text: chip.modelData.label + (chip.modelData.connected ? "" : " (未连接)")
+                                    color: win.ink
+                                    font.pixelSize: 13
+                                }
+                                Item {
+                                    width: 16
+                                    height: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: !sc.locked
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: "移出 " + chip.modelData.label
+                                    Rectangle { anchors.centerIn: parent; width: 9; height: 1.5; rotation: 45; color: win.mute }
+                                    Rectangle { anchors.centerIn: parent; width: 9; height: 1.5; rotation: -45; color: win.mute }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -4
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.removeScreenToken(chip.modelData.index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Item {
+                        visible: backend.screenOrder.length > 0 && !sc.locked
+                        width: resetText.width
+                        height: 28
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "恢复默认"
+                        Text {
+                            id: resetText
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "恢复默认"
+                            color: win.ink
+                            font.pixelSize: 13
+                            font.underline: resetArea.containsMouse
+                        }
+                        MouseArea {
+                            id: resetArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.clearScreens()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Read-only text under its label; the value can be selected and copied.
+    Component {
+        id: infoRow
+        Item {
+            id: inf
+            readonly property var entry: parent.entryData
+            implicitHeight: ibody.implicitHeight + 32
+            Column {
+                id: ibody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+                Column {
+                    width: ibody.width
+                    spacing: 3
+                    Text { width: ibody.width; text: inf.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: ibody.width; text: inf.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+                Rectangle {
+                    width: ibody.width
+                    height: value.implicitHeight + 20
+                    radius: 8
+                    color: win.paper
+                    border.width: 1
+                    border.color: win.line
+                    TextEdit {
+                        id: value
+                        x: 12
+                        y: 10
+                        width: parent.width - 24
+                        readOnly: true
+                        selectByMouse: true
+                        selectionColor: win.ink
+                        selectedTextColor: win.paper
+                        text: backend.values[inf.entry.key]
+                        color: win.ink
+                        font.pixelSize: 13
+                        wrapMode: TextEdit.WrapAnywhere
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: inf.entry.label
+                    }
+                }
+            }
+        }
+    }
+
+    // A listed shortcut: its key caps, the function it triggers and when it applies. Read only: no MouseArea, no TextEdit and no
+    // focus, so a click on the row or a key pressed on the page changes nothing.
+    Component {
+        id: shortcutRow
+        Item {
+            id: sk
+            readonly property var entry: parent.entryData
+            readonly property var caps: win.keyCaps(backend.values[sk.entry.key])
+            readonly property bool overridden: backend.overrides[sk.entry.key] !== undefined
+            implicitHeight: skBody.height + 28
+            Item {
+                id: skBody
+                x: 18
+                y: 14
+                width: parent.width - 36
+                height: Math.max(capFlow.height, skText.height)
+                Flow {
+                    id: capFlow
+                    width: 180
+                    spacing: 5
+                    Repeater {
+                        model: sk.caps
+                        delegate: Item {
+                            required property var modelData
+                            width: modelData.sep ? sepText.implicitWidth : capBox.width
+                            height: 26
+                            Text {
+                                id: sepText
+                                visible: modelData.sep
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.text
+                                color: win.mute
+                                font.pixelSize: 13
+                            }
+                            Rectangle {
+                                id: capBox
+                                visible: !modelData.sep
+                                height: 26
+                                width: capText.implicitWidth + 16
+                                radius: 6
+                                color: win.card
+                                border.width: 1
+                                border.color: win.line
+                                Text {
+                                    id: capText
+                                    anchors.centerIn: parent
+                                    text: modelData.text
+                                    color: win.ink
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    id: skText
+                    x: 198
+                    width: skBody.width - 198
+                    spacing: 3
+                    Text { width: skText.width; text: sk.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: skText.width; text: sk.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    Text {
+                        visible: sk.overridden
+                        width: skText.width
+                        text: "来自环境变量 " + sk.entry.env + ",当前生效: " + backend.values[sk.entry.key]
+                        color: win.mute
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- snapshot mode (--settings-snapshot <dir>): render every page, a search, an empty search and one edit; write PNG + state ----
+    QtObject {
+        id: snapshot
+        property var steps: []
+        property int index: -1
+
+        function plan() {
+            var out = [], pages = backend.pages;
+            // fraction: how far the page is scrolled (0 top, 1 bottom); height: a taller window to see the whole page at once
+            for (var i = 0; i < pages.length; i++)
+                out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, query: "", scroll: 0 });
+            out.push({ name: "settings-voice-position", page: "voice", query: "", scroll: 0.42 });
+            out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
+            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2250 });
+            out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 1800 });
+            out.push({ name: "settings-search", page: "", query: "屏幕", scroll: 0 });
+            out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
+            // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),
+            // and one more speech engine switched on
+            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2250,
+                       act: function () { panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on"); } });
+            return out;
+        }
+
+        function begin() { snapshot.steps = snapshot.plan(); snapshot.index = -1; startTimer.start(); }
+
+        function next() {
+            snapshot.index++;
+            if (snapshot.index >= snapshot.steps.length) { panel.writeSnapshotFile("done", "ok\n"); return; }
+            var st = snapshot.steps[snapshot.index];
+            win.height = st.height || 620;
+            if (st.act) st.act();
+            search.text = st.query;
+            if (st.page !== "") win.pageId = st.page;
+            settleTimer.restart();
+        }
+
+        function grab() {
+            var st = snapshot.steps[snapshot.index];
+            var state = {
+                name: st.name, page: win.pageId, query: win.query, searching: win.searching,
+                groups: win.shown.map(function (g) { return { title: g.title, rows: g.entries.map(function (e) { return e.key; }) }; }),
+                contentHeight: flick.contentHeight, viewHeight: flick.height, contentY: flick.contentY,
+                width: win.width, height: win.height,
+                values: backend.values, overrides: backend.overrides, screens: backend.screens, screenOrder: backend.screenOrder,
+                notice: panel.notice, failed: panel.failed, applied: panel.appliedCount
+            };
+            win.contentItem.grabToImage(function (r) {
+                r.saveToFile(panel.snapshotDir + "/" + st.name + ".png");
+                panel.writeSnapshotFile(st.name + ".json", JSON.stringify(state));
+                snapshot.next();
+            });
+        }
+    }
+    // the window needs a moment to be exposed before the first frame; each page needs its enter animation to finish
+    Timer { id: startTimer; interval: 600; onTriggered: snapshot.next() }
+    Timer {
+        id: settleTimer
+        interval: 450
+        onTriggered: {
+            var st = snapshot.steps[snapshot.index];
+            flick.contentY = Math.max(0, flick.contentHeight - flick.height) * st.scroll;
+            grabTimer.restart();
+        }
+    }
+    Timer { id: grabTimer; interval: 250; onTriggered: snapshot.grab() }
+}

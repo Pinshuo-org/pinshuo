@@ -74,6 +74,7 @@ pub mod qobject {
         #[qproperty(bool, exit_immediate, cxx_name = "exitImmediate")]
         #[qproperty(i32, scene_seq, cxx_name = "sceneSeq")]
         #[qproperty(i32, voice_size, cxx_name = "voiceSize")]
+        #[qproperty(i32, voice_position, cxx_name = "voicePosition")]
         #[qproperty(QString, voice_screens, cxx_name = "voiceScreens")]
         #[qproperty(bool, list_screens, cxx_name = "listScreens")]
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
@@ -147,6 +148,7 @@ pub struct UiBridgeRust {
     exit_immediate: bool,
     scene_seq: i32,
     voice_size: i32,
+    voice_position: i32,
     voice_screens: QString,
     list_screens: bool,
     snapshot_dir: QString,
@@ -238,13 +240,17 @@ impl qobject::UiBridge {
         println!("{}", settings::format_screen_row(number.max(0) as usize, &name.to_string(), width, height, primary));
     }
 
-    /// 重读语音面板的设置(大小、屏幕偏好)。语音面板每次出现时调用,所以改了设置下一次说话就生效。
+    /// 重读语音面板的设置(大小、位置、屏幕偏好)。语音面板每次出现时调用,所以改了设置下一次说话就生效。
     fn refresh_settings(mut self: Pin<&mut Self>) {
         let dir = settings::config_dir();
         let size = settings::voice_size(std::env::var("PINSHUO_VOICE_SIZE").ok().as_deref(), dir.as_deref());
         let screens = settings::voice_screens(std::env::var("PINSHUO_VOICE_SCREENS").ok().as_deref(), dir.as_deref());
+        let position = settings::voice_position(std::env::var("PINSHUO_VOICE_POSITION").ok().as_deref(), dir.as_deref());
         if *self.voice_size() != size {
             self.as_mut().set_voice_size(size);
+        }
+        if *self.voice_position() != position {
+            self.as_mut().set_voice_position(position);
         }
         if self.voice_screens().to_string() != screens {
             self.as_mut().set_voice_screens(QString::from(screens.as_str()));
@@ -395,6 +401,14 @@ impl Sink for QtSink {
         });
     }
 
+    fn apply_toolbar(&self, toolbar: pinshuo_proto::ui::Toolbar) {
+        crate::toolbar::apply(toolbar);
+    }
+
+    fn open_settings(&self, request: pinshuo_proto::ui::OpenSettings) {
+        crate::settings_panel::request_open(request.page);
+    }
+
     fn apply_placement(&self, placement: Placement) {
         // 只记下光标和屏幕名;摆在哪里由 QML 按内容大小和屏幕范围算(窗口位置随后经 placeWindow 交给平台薄壳)。
         let caret = placement.caret.unwrap_or_default();
@@ -469,6 +483,8 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
             mouse_pick: true,
             animation: true,
             locates_system_popup: locator_state.is_some(),
+            toolbar: true,
+            settings_panel: true,
         };
         let sink = QtSink {
             qt: Mutex::new(qt),

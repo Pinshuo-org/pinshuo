@@ -14,10 +14,14 @@ mod locator;
 mod overlay;
 mod server;
 mod settings;
+mod settings_panel;
 mod sound;
 #[cfg(test)]
 mod session_tests;
 mod theme;
+mod toolbar;
+#[cfg(test)]
+mod toolbar_tests;
 mod verify;
 mod view;
 
@@ -47,6 +51,11 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
     if list_screens {
         return Ok((PathBuf::new(), true)); // 列屏幕不监听,不要求运行时目录
     }
+    // 设置面板的快照模式只是渲染图片,不能顺手占用真的辅助进程 socket:要求显式给一个临时 socket。
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if settings_panel::snapshot_dir_from(&args, std::env::var("PINSHUO_UI_SETTINGS_SNAPSHOT").ok().as_deref()).is_some() {
+        return Err("设置快照模式必须同时给 --listen <临时 socket>,否则会占用真实的辅助进程 socket".into());
+    }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 --listen,也没有 XDG_RUNTIME_DIR")?;
     Ok((PathBuf::from(runtime).join("pinshuo-ui.sock"), false))
 }
@@ -68,8 +77,15 @@ fn main() {
 
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
-    if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/main.qml"));
+    if let Some(mut engine) = engine.as_mut() {
+        engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/main.qml"));
+        // 悬浮工具栏和设置面板是各自独立的窗口(各有一个桥对象),与候选卡片、语音面板的覆盖层窗口互不影响。
+        // --list-screens 只列屏幕就退出,不需要它们。
+        if !list_screens {
+            engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/Toolbar.qml"));
+            engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/ToolbarGhost.qml"));
+            engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/SettingsPanel.qml"));
+        }
     }
     if let Some(app) = app.as_mut() {
         app.exec();

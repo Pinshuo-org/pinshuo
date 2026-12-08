@@ -22,9 +22,9 @@ IMAGE=pinshuo-fcitx5-test
 # pinyin-harness 的场景名,与 tests/pinyin-harness.cpp 的 kScenarios 一致。
 PINYIN_SCENARIOS="composing highlight paging space space-paged digit partial backspace escape unhandled keys unavailable transport gateway-down timeout lost focus-out app-reset destroy click enter unknown-session lost-composing switch-im log invalid-address"
 # voice-core-harness 的场景名,与 tests/voice-core-harness.cpp 的 kScenarios 一致。
-CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-mouse choice-while-held"
+CORE_SCENARIOS="hold-release tap composing-blocks press-fails cancel-esc destroyed-before-event shared-session lease-shared voice-active-mirror stale-stream hint-invalidated-by-pinyin ui-shown ui-level level-no-helper ui-failed ui-timeout ui-link-lost ui-no-overlay ui-preview ui-version-mismatch ui-absent ui-cancel ui-hint ui-owner-hide ui-launch card-shown card-no-follow card-wayland card-wayland-locator card-no-caret card-caret-moves card-failed card-timeout card-link-lost card-run-ends card-no-helper toolbar-active toolbar-activate-connects toolbar-two-contexts toolbar-resent toolbar-unsupported toolbar-no-helper settings-open settings-offline settings-dropped choice-keysyms choice-fallback choice-digit choice-move-confirm choice-esc choice-swallow choice-stale choice-session-gone lanes-one-engine choice-ui-scene choice-mouse choice-while-held speech-engines-file speech-engines-env speech-engines-parse"
 # voice-harness 的场景名,与 tests/voice-harness.cpp 的 kScenarios 一致。
-VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui"
+VOICE_SCENARIOS="hold-release tap no-speech cancel-esc during-composing pinyin-after-voice alt-hotkey speech-error speech-error-tap speech-error-event composition-lost-event ime-inactive voice-only ui-panel choice-keys choice-ime-inactive choice-esc choice-ui toolbar toolbar-ime-inactive toolbar-unsupported"
 
 usage() {
     cat <<'USAGE'
@@ -33,10 +33,10 @@ usage() {
 目标:
   load     插件加载、地址解析和一次能力查询(见 tests/plugin-load-harness.cpp)
   pinyin   拼音输入的 26 个场景(见 tests/pinyin-harness.cpp);每个场景限时 120 秒
-  voice    语音输入的 18 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
+  voice    语音输入的 21 个场景(见 tests/voice-harness.cpp);每个场景限时 120 秒
   ui-interop  和真辅助进程联调(见 tests/voice-core-harness.cpp 的 ui-real-helper);需要先能构建 frontends/ui 的镜像
   package  构建 RPM 并检查和安装(见 tests/package-check.sh);只构建不跑测试场景
-  core     语音核心、候选卡片和多引擎选择卡的 48 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
+  core     语音核心、候选卡片、悬浮工具栏、设置入口和多引擎选择卡和引擎偏好的 60 个场景(见 tests/voice-core-harness.cpp,不含 fcitx5);每个场景限时 120 秒
 
 退出码:load、pinyin、voice、core 通过返回 0,有失败返回 1(pinyin/voice/core 会跑完全部场景再返回);
 用法错误返回 2。
@@ -189,6 +189,16 @@ timeout 120 ./common/voice-core-harness ui-real-helper
     echo "interop: 辅助进程渲染了 $shots 张快照"
     if [ "$shots" -lt 1 ]; then
         echo "interop: FAIL 辅助进程一张快照也没有渲染" >&2
+        status=1
+    fi
+    # 悬浮工具栏:前端发了 Toolbar{active},辅助进程应该把它渲染出来(toolbar.png;之后退订撤回了,状态文件里已经是 active=false)。
+    if [ ! -s "$share/shots/toolbar.png" ]; then
+        echo "interop: FAIL 辅助进程没有渲染悬浮工具栏(toolbar.png)" >&2
+        status=1
+    fi
+    # 设置窗口:前端的 openSettings("voice") 经真的协议到了辅助进程,它在 sway 的窗口树里开了“拼说设置”。
+    if ! podman exec "$name" bash -c 'export XDG_RUNTIME_DIR=/tmp/xdg; export SWAYSOCK=$(ls /tmp/xdg/sway-ipc.*.sock | head -n 1); swaymsg -t get_tree' 2>/dev/null | grep -q '拼说设置'; then
+        echo "interop: FAIL OpenSettings 之后辅助进程没有开出设置窗口(拼说设置)" >&2
         status=1
     fi
     # 隐私:辅助进程的日志里不得出现口述内容。

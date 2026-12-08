@@ -31,7 +31,7 @@ cd "$OUT"
 export CARGO_TARGET_DIR="$OUT" PINSHUO_REAL_SENT_LOG=1 WAYLAND_DEBUG=client
 unset QT_QPA_PLATFORM
 status=0
-./tests-bin --ignored --test-threads=1 --nocapture real_tests:: >"$OUT/real.log" 2>"$OUT/wayland.log" || status=$?
+./tests-bin --ignored --test-threads=1 --nocapture ${PINSHUO_REAL_FILTER:-real_tests::} >"$OUT/real.log" 2>"$OUT/wayland.log" || status=$?
 echo "测试退出码 $status;摘要:"
 grep -E "^test |^outputs:|: (below|flip|clamp) ->|window \(|test result" "$OUT/real.log" || true
 exit $status

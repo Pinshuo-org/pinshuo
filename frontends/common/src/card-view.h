@@ -52,6 +52,11 @@ public:
 
     // 第一次组合时调用:让辅助进程开始连接。不阻塞。
     void warmUp();
+    // 拼说成为/不再是当前输入法(输入上下文里被激活/停用)。经辅助进程的悬浮工具栏显示出来(UiClient::setToolbarActive),
+    // 激活时顺便让辅助进程开始连接。不受卡片的 SceneResult 规则约束。视图销毁时状态自动撤销。
+    void setToolbarActive(bool active);
+    // 请求打开设置面板(输入法状态区的"设置…")。
+    void openSettings(const std::string &page = std::string());
     // 拼音状态变了。committed 是这次结果上屏的文字(没有就空),接到累计行后面。caret 是此刻的光标矩形(拿不到就空)。
     void show(const PinyinView &view, const std::string &committed, const std::optional<CaretRect> &caret);
     // 光标动了(窗口移动、应用重新报告)。没有卡片在显示时只记下来。

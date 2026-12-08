@@ -15,6 +15,8 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
+#include <fcitx/userinterfacemanager.h>
 #include <fcitx/text.h>
 
 #include "ui-client.h"
@@ -142,6 +144,12 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
       factory_([this](fcitx::InputContext &ic) { return new ContextState(this, &ic, client_); }) {
     dispatcher_.attach(&instance->eventLoop());
     instance->inputContextManager().registerProperty("pinshuo-pinyin", &factory_);
+    settingsAction_.setShortText("设置…");
+    settingsAction_.setLongText("拼说设置");
+    settingsAction_.setIcon("configure");
+    settingsAction_.connect<fcitx::SimpleAction::Activated>(
+        [this](fcitx::InputContext *ic) { ic->propertyFor(&factory_)->controller->openSettings(); });
+    instance->userInterfaceManager().registerAction("pinshuo-settings", &settingsAction_);
     // 光标动了:候选卡片跟着走。组合中才有卡片,不在组合中控制器什么也不做。
     watchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextCursorRectChanged, fcitx::EventWatcherPhase::Default,
                                              [this](fcitx::Event &event) {
@@ -160,6 +168,7 @@ PinyinEngine::PinyinEngine(fcitx::Instance *instance, const GatewayAddress &addr
 }
 
 PinyinEngine::~PinyinEngine() {
+    instance_->userInterfaceManager().unregisterAction(&settingsAction_);
     watchers_.clear();
     dispatcher_.detach();
 }
@@ -177,6 +186,13 @@ void PinyinEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ev
     if (state.controller->key(static_cast<uint32_t>(event.key().sym()))) event.filterAndAccept();
 }
 
+// 拼说成为这个输入上下文的当前输入法:悬浮工具栏显示(经界面辅助进程,没有辅助进程时什么也不做),状态区出现"设置…"。
+void PinyinEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+    fcitx::InputContext *ic = event.inputContext();
+    ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, &settingsAction_);
+    ic->propertyFor(&factory_)->controller->setEngineActive(true);
+}
+
 // 应用重置了输入框:拼音组合重置,会话保留。语音的取消由语音插件处理。
 void PinyinEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     event.inputContext()->propertyFor(&factory_)->controller->resetByApplication();
@@ -184,7 +200,9 @@ void PinyinEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEve
 
 // 失焦、切换输入法:重置组合并放手会话(语音仍占用时会话保留)。下一次输入时重新打开。
 void PinyinEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
-    event.inputContext()->propertyFor(&factory_)->controller->release();
+    ContextState &state = *event.inputContext()->propertyFor(&factory_);
+    state.controller->release();
+    state.controller->setEngineActive(false);
 }
 
 void PinyinEngine::pickRow(fcitx::InputContext *ic, int row) { ic->propertyFor(&factory_)->controller->pickRow(row); }

@@ -95,6 +95,10 @@ public:
     void pickChoice(uint32_t index);
     // 应用重置了输入框:若在语音中则取消语音。
     void resetByApplication();
+    // 所在的输入法成为/不再是当前输入法(只有语音的引擎用;有拼音时由 PinyinController 管):悬浮工具栏随之显示或收起。无辅助进程时什么也不做。
+    void setEngineActive(bool active);
+    // 请求界面辅助进程打开设置面板。
+    void openSettings(const std::string &page = std::string());
     // 失焦或销毁:停掉事件流和定时器,清掉所有语音状态,放手会话(最后一个使用者放手时会话关闭)。不画任何界面。
     void shutdown();
 

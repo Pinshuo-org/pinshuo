@@ -58,6 +58,8 @@ message FrontendMessage {
     Scene scene = 2;               // 界面应有的完整状态
     Placement placement = 3;       // 光标和屏幕位置
     Appearance appearance = 4;     // 用户的外观设置(覆盖项)
+    Toolbar toolbar = 5;           // 悬浮工具栏的状态(输入法是否处于活动)
+    OpenSettings open_settings = 6; // 打开设置面板
   }
 }
 
@@ -182,6 +184,21 @@ message Appearance {
   optional uint32 accent_rgb = 6;            // 0xRRGGBB;不设置则读系统强调色
 }
 
+// 悬浮工具栏:输入法处于活动时留在屏幕上的小胶囊(抓手、标志、名称、设置齿轮、关闭钮),可拖动,位置由辅助进程记住。
+// 与 Scene 不同,它不受 SceneResult 约束:没有它输入照常,所以没有 200 毫秒规则,辅助进程也不回话。
+// 是否真的显示还要看用户的设置(设置面板里的"显示悬浮工具栏",关闭钮也写同一项),这个设置属于辅助进程,前端不管。
+// 前端每次连上辅助进程后都要重发当前状态。
+message Toolbar {
+  bool active = 1;          // 台阶式的"当前输入法是拼说":为真时工具栏可以显示,为假时收起
+  string badge = 2;         // 胶囊右上角的小标记(如 "EN"),至多 4 个字符,空表示没有
+  string busy_label = 3;    // 非空时名称位置改成"闪动的蓝点 + 这段文字"(如 "正在识别"),宽度不变;空表示显示名称
+}
+
+// 请求打开设置面板(输入法状态区的"设置…")。面板已开则带到前面。页面不认识时打开第一页。
+message OpenSettings {
+  string page = 1;          // 页面 id:voice、toolbar、shortcuts、general;空表示上次的或第一页
+}
+
 // ---------------------------------------------------------------------------
 // 辅助进程 -> 前端
 // ---------------------------------------------------------------------------
@@ -216,6 +233,8 @@ message HelperFeatures {
   // (合成器要看到它才能定位),不得因为 SHOWN 而收起;辅助进程在定位成功后自己把系统候选窗变透明,
   // 辅助进程消失或停止回话时系统候选窗自动恢复可见。找不到位置时回 FAILED(DISPLAY_FAILURE_CARET_UNKNOWN)。
   bool locates_system_popup = 5;
+  bool toolbar = 6;          // 能显示悬浮工具栏(处理 Toolbar)
+  bool settings_panel = 7;   // 能显示设置面板(处理 OpenSettings)
 }
 
 message SceneResult {

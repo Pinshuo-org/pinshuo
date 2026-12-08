@@ -152,7 +152,9 @@ void FakeGateway::closeEvents() {
 
 grpc::Status FakeGateway::SpeechPress(grpc::ServerContext *, const client::v1::SpeechPressRequest *request,
                                       client::v1::SpeechPressResponse *response) {
-    record(Call{"SpeechPress", request->session_id()});
+    Call call{"SpeechPress", request->session_id()};
+    call.speechEngines.assign(request->speech_engines().begin(), request->speech_engines().end());
+    record(std::move(call));
     return answer("SpeechPress", speechPress, response);
 }
 

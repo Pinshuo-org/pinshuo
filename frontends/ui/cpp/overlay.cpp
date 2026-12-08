@@ -55,10 +55,24 @@ extern "C" std::int32_t pinshuo_overlay_prepare() {
     return g_mode;
 }
 
+namespace {
+QWindow *findWindow(const char *name) {
+    const QString wanted = QString::fromUtf8(name);
+    for (QWindow *w : QGuiApplication::allWindows()) {
+        if (w->objectName() == wanted) return w;
+    }
+    return nullptr;
+}
+} // namespace
+
 extern "C" void pinshuo_overlay_attach() {
-    const auto windows = QGuiApplication::allWindows();
-    if (windows.isEmpty()) return;
-    g_window = windows.first();
+    // 候选卡片和语音面板的窗口在 QML 里叫 pinshuoOverlay;没有名字(旧的 QML)就取第一个。
+    g_window = findWindow("pinshuoOverlay");
+    if (!g_window) {
+        const auto windows = QGuiApplication::allWindows();
+        if (windows.isEmpty()) return;
+        g_window = windows.first();
+    }
     if (g_mode != 1) return;
     auto *layer = LayerShellQt::Window::get(g_window);
     layer->setLayer(LayerShellQt::Window::LayerOverlay);
@@ -105,4 +119,70 @@ extern "C" void pinshuo_overlay_move(std::int32_t x, std::int32_t y) {
     layerSelectScreen(layer, target, 0);
     const QRect geometry = target->geometry();
     layer->setMargins(QMargins(x - geometry.x(), y - geometry.y(), 0, 0));
+}
+
+// ---- 面板窗口(悬浮工具栏和幽灵) ----
+
+// 老版本的 layer-shell-qt 没有 setActivateOnShow:有就关掉(显示时不要求激活),没有就算了(没有键盘交互本来也拿不到焦点)。
+template <class W>
+auto layerNoActivate(W *w, int) -> decltype(w->setActivateOnShow(false), void()) {
+    w->setActivateOnShow(false);
+}
+template <class W>
+void layerNoActivate(W *, long) {}
+
+extern "C" void pinshuo_panel_attach(const char *name) {
+    QWindow *window = findWindow(name);
+    if (!window || g_mode != 1) return;
+    auto *layer = LayerShellQt::Window::get(window);
+    layer->setLayer(LayerShellQt::Window::LayerTop);
+    layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
+    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+    // -1:不占排他区,也不让别的表面(KDE 的面板)的排他区把它推开。0 是“避开别人的排他区”,边距就从面板边缘起算,
+    // 位置和夹取用的整块输出对不上(真实 KDE 桌面上测出来:顶部面板把工具栏整体推下 70 像素)。
+    layer->setExclusiveZone(-1);
+    layer->setScope(QStringLiteral("pinshuo-toolbar"));
+    layerNoActivate(layer, 0);
+}
+
+extern "C" void pinshuo_panel_place(const char *name, const char *screenName, std::int32_t left, std::int32_t top) {
+    QWindow *window = findWindow(name);
+    if (!window || g_mode == 0) return;
+    QScreen *target = nullptr;
+    const QString wanted = QString::fromUtf8(screenName);
+    for (QScreen *s : QGuiApplication::screens()) {
+        if (s->name() == wanted) target = s;
+    }
+    if (!target) target = QGuiApplication::primaryScreen();
+    if (!target) return;
+    const QRect geometry = target->geometry();
+    if (g_mode == 2) {
+        window->setPosition(geometry.x() + left, geometry.y() + top);
+        return;
+    }
+    if (window->screen() != target) {
+        // 输出在表面创建时确定:显示着的先收起,换了屏幕再显示;边距在显示前设好。
+        const bool wasVisible = window->isVisible();
+        if (wasVisible) window->hide();
+        window->setScreen(target);
+        auto *layer = LayerShellQt::Window::get(window);
+        layerSelectScreen(layer, target, 0);
+        layer->setMargins(QMargins(left, top, 0, 0));
+        if (wasVisible) window->show();
+        return;
+    }
+    auto *layer = LayerShellQt::Window::get(window);
+    layerSelectScreen(layer, target, 0);
+    layer->setMargins(QMargins(left, top, 0, 0));
+}
+
+extern "C" void pinshuo_panel_show(const char *name, bool visible) {
+    QWindow *window = findWindow(name);
+    if (!window) return;
+    window->setVisible(visible);
+}
+
+extern "C" void pinshuo_panel_request_update(const char *name) {
+    QWindow *window = findWindow(name);
+    if (window && window->isVisible()) window->requestUpdate();
 }

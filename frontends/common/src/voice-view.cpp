@@ -122,6 +122,19 @@ void VoiceView::finish(const std::string &draft, const std::string &finalText) {
     clear(false);
 }
 
+void VoiceView::setToolbarActive(bool active) {
+    if (!ui_) return;
+    if (active) {
+        ensureSubscribed();
+        ui_->warmUp();
+    }
+    if (subscription_) ui_->setToolbarActive(subscription_, active);
+}
+
+void VoiceView::openSettings(const std::string &page) {
+    if (ui_) ui_->openSettings(page);
+}
+
 void VoiceView::dismiss() {
     current_.reset();
     choiceScenes_.clear();

@@ -34,6 +34,19 @@ void CardView::warmUp() {
     ui_->warmUp();
 }
 
+void CardView::setToolbarActive(bool active) {
+    if (!ui_) return;
+    if (active) {
+        ensureSubscribed();
+        ui_->warmUp();
+    }
+    if (subscription_) ui_->setToolbarActive(subscription_, active);
+}
+
+void CardView::openSettings(const std::string &page) {
+    if (ui_) ui_->openSettings(page);
+}
+
 bool CardView::locatorMode() const { return ui_ && ui_->platform() == ui::v1::PLATFORM_LINUX_WAYLAND; }
 
 bool CardView::eligible() const {

@@ -1,10 +1,22 @@
 //! 覆盖层窗口的平台薄壳(C++ 一侧见 cpp/overlay.cpp,决策 0005 第 4 点)。
 
+use std::ffi::CString;
+use std::os::raw::c_char;
+
 extern "C" {
     fn pinshuo_overlay_prepare() -> i32;
     fn pinshuo_overlay_attach();
     fn pinshuo_overlay_move(x: i32, y: i32);
+    fn pinshuo_panel_attach(name: *const c_char);
+    fn pinshuo_panel_place(name: *const c_char, screen: *const c_char, left: i32, top: i32);
+    fn pinshuo_panel_show(name: *const c_char, visible: bool);
+    fn pinshuo_panel_request_update(name: *const c_char);
 }
+
+/// 悬浮工具栏的窗口(QML 里的 `objectName`)。
+pub const TOOLBAR: &str = "pinshuoToolbar";
+/// 拖过另一块屏幕时,工具栏在那里的幽灵窗口。
+pub const GHOST: &str = "pinshuoToolbarGhost";
 
 /// 覆盖层模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,4 +60,43 @@ pub fn attach() {
 pub fn move_to(x: i32, y: i32) {
     // SAFETY: 调用方保证在 Qt 主线程上;C++ 一侧对窗口还没有时直接返回。
     unsafe { pinshuo_overlay_move(x, y) }
+}
+
+fn cstr(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// 配置一个按名字找到的面板窗口(工具栏、幽灵):layer-shell 模式下是 Top 层、锚在左上、没有排他区、没有键盘焦点,
+/// 位置是边距;X11 下绕过窗口管理器、按全局坐标摆。窗口在 QML 里已经创建、还没显示。在 Qt 主线程上调用。
+pub fn panel_attach(name: &str) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上;name 在调用期间有效。
+    unsafe { pinshuo_panel_attach(name.as_ptr()) }
+}
+
+/// 把面板摆到名为 `screen` 的屏幕上的 (left, top)(相对该屏幕左上角)。屏幕名对不上就用主屏。只能在 Qt 主线程上调用。
+pub fn panel_place(name: &str, screen: &str, left: i32, top: i32) {
+    let (name, screen) = (cstr(name), cstr(screen));
+    // SAFETY: 在 Qt 主线程上;两个字符串在调用期间有效。
+    unsafe { pinshuo_panel_place(name.as_ptr(), screen.as_ptr(), left, top) }
+}
+
+/// 直接显示面板窗口(幽灵用;真的工具栏由 QML 的绑定显示)。
+pub fn panel_show(name: &str) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上。
+    unsafe { pinshuo_panel_show(name.as_ptr(), true) }
+}
+
+pub fn panel_hide(name: &str) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上。
+    unsafe { pinshuo_panel_show(name.as_ptr(), false) }
+}
+
+/// 请求一帧,好让新的边距在下一次提交里到达合成器。
+pub fn panel_request_update(name: &str) {
+    let name = cstr(name);
+    // SAFETY: 在 Qt 主线程上。
+    unsafe { pinshuo_panel_request_update(name.as_ptr()) }
 }

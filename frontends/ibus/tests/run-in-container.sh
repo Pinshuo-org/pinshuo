@@ -11,7 +11,7 @@ ROOT=$(cd "$FRONTEND/../.." && pwd)
 IMAGE=pinshuo-ibus-test
 
 # ibus-harness 的场景名,与 tests/ibus-harness.cpp 的 kScenarios 一致。
-SCENARIOS="voice-hold-release voice-pass-through voice-tap voice-cancel pinyin-compose pinyin-blocks-voice focus-out shared-session voice-ui-panel voice-choice-keys voice-choice-esc voice-choice-ui"
+SCENARIOS="voice-hold-release voice-pass-through voice-tap voice-cancel pinyin-compose pinyin-blocks-voice focus-out shared-session voice-ui-panel voice-choice-keys voice-choice-esc voice-choice-ui toolbar-engine toolbar-voice-engine toolbar-disable toolbar-unsupported"
 
 echo "[image] podman build $IMAGE"
 timeout 900 podman build -t "$IMAGE" -f "$FRONTEND/Containerfile" "$FRONTEND" </dev/null

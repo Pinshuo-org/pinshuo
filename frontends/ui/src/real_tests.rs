@@ -350,3 +350,46 @@ async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
         }
     }
 }
+
+/// 悬浮工具栏和设置窗口:工具栏出现在某块输出的右下(距右 48、距底 140),只有它一个 pinshuo 窗口,活动窗口不变;
+/// OpenSettings 之后多出一个设置窗口(780x620);撤回工具栏后只剩设置窗口。用的是临时的配置目录和位置文件,不碰用户的设置。
+/// 拖动没有测:不往用户的桌面注入指针事件。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话(会在屏幕上短暂弹出工具栏和设置窗口)"]
+async fn real_kwin_toolbar_appears_bottom_right_and_settings_window_opens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outs = outputs();
+    eprintln!("outputs: {outs:?}");
+    let _unload = UnloadScript;
+    let cfg = tempfile::tempdir().unwrap();
+    let pos = cfg.path().join("toolbar-pos");
+    let helper = Helper::spawn_with_env("real-kwin-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", pos.to_str().unwrap())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+    // 辅助进程起来之后才查(KWin 脚本探针在没有辅助进程的时候有时收不到回报):此时还没有可见的窗口。
+    let before = kwin_query(tmp.path());
+    assert!(before.windows.is_empty(), "显示工具栏之前就有 pinshuo 窗口: {:?}", before.windows);
+    tx.send(FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, ..Default::default() })) }).await.unwrap();
+    settle().await;
+    let view = kwin_query(tmp.path());
+    let t = only_window(&view);
+    eprintln!("toolbar window {:?}", (t.x, t.y, t.w, t.h));
+    let on = outs.iter().find(|o| (t.x + t.w - (o.x + o.w) + 48).abs() <= 2 && (t.y + t.h - (o.y + o.h) + 140).abs() <= 2);
+    assert!(on.is_some(), "工具栏窗口 {:?} 不在任何输出的右下(距右 48、距底 140);输出 {outs:?}", (t.x, t.y, t.w, t.h));
+    assert_eq!(t.h, 52, "胶囊高度");
+    assert_eq!(view.active, before.active, "显示工具栏改变了活动窗口");
+
+    tx.send(FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: "toolbar".into() })) }).await.unwrap();
+    settle().await;
+    let view = kwin_query(tmp.path());
+    assert_eq!(view.windows.len(), 2, "OpenSettings 之后应有工具栏和设置两个窗口: {:?}", view.windows);
+    let settings = view.windows.iter().find(|w| w.w >= 600 && w.h >= 400).expect("没有设置窗口");
+    eprintln!("settings window {:?}", (settings.x, settings.y, settings.w, settings.h));
+    assert!(view.windows.iter().any(|w| w.h == 52), "工具栏窗口不见了");
+
+    tx.send(FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: false, ..Default::default() })) }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await; // 0.8 秒宽限加淡出
+    let view = kwin_query(tmp.path());
+    assert_eq!(view.windows.len(), 1, "撤回工具栏后应只剩设置窗口: {:?}", view.windows);
+    assert!(view.windows[0].w >= 600, "剩下的应是设置窗口: {:?}", view.windows);
+}

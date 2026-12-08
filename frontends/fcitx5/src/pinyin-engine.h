@@ -15,6 +15,7 @@
 
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/eventdispatcher.h>
+#include <fcitx/action.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/instance.h>
@@ -53,6 +54,7 @@ public:
     ~PinyinEngine() override;
 
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &event) override;
+    void activate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
 
@@ -72,6 +74,8 @@ private:
     std::shared_ptr<PinyinClient> client_;
     fcitx::EventDispatcher dispatcher_;
     fcitx::FactoryFor<ContextState> factory_;
+    // 状态区的"设置…":点击让界面辅助进程打开设置面板。fcitx5 在失焦时自己清空状态区,每次 activate 再加回来。
+    fcitx::SimpleAction settingsAction_;
     // 事件监听:销毁即注销。声明在最后,最先销毁。
     std::vector<Watcher> watchers_;
 };

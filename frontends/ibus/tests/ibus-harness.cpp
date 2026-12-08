@@ -488,6 +488,46 @@ void voiceChoiceUi(App &a) {
     check(chooseCalls(*a.gw) == std::vector<std::pair<int, uint32_t>>{{pb::CHOOSE_ACTION_CONFIRM, 1}}, "the click is CONFIRM index 1");
 }
 
+
+// 悬浮工具栏与设置入口(决策 0004):引擎启用时告诉辅助进程 Toolbar active=true;
+// 引擎属性里的"设置…"被点击时发 OpenSettings(拼音引擎无 page,纯语音引擎是 "voice");引擎停用时 active=false。
+bool lastToolbarActive() {
+    const auto all = g_helper->toolbars();
+    return !all.empty() && all.back().active;
+}
+void toolbarEngine(App &a) {
+    setEngine(a, "pinshuo");
+    check(pumpUntil([] { return lastToolbarActive(); }, 6000), "enabling the pinyin engine shows the toolbar (active=true)");
+    check(g_helper->openedSettings().empty(), "no settings window is opened by itself");
+    ibus_input_context_property_activate(a.ic, "pinshuo-settings", PROP_STATE_UNCHECKED);
+    check(pumpUntil([] { return g_helper->openedSettings().size() == 1; }), "activating the settings property sends OpenSettings");
+    const auto opened = g_helper->openedSettings();
+    check(opened.size() == 1 && opened[0].empty(), "the pinyin engine opens the settings window at its default page");
+}
+void toolbarVoiceEngine(App &a) {
+    setEngine(a, "pinshuo-voice");
+    check(pumpUntil([] { return lastToolbarActive(); }, 6000), "enabling the voice engine shows the toolbar (active=true)");
+    ibus_input_context_property_activate(a.ic, "pinshuo-settings", PROP_STATE_UNCHECKED);
+    check(pumpUntil([] { return g_helper->openedSettings().size() == 1; }), "activating the settings property sends OpenSettings");
+    const auto opened = g_helper->openedSettings();
+    check(opened.size() == 1 && opened[0] == "voice", "the voice engine opens the voice page");
+}
+void toolbarDisable(App &a) {
+    setEngine(a, "pinshuo");
+    check(pumpUntil([] { return lastToolbarActive(); }, 6000), "enabling the pinyin engine shows the toolbar");
+    setEngine(a, "xkb:us::eng");
+    check(pumpUntil([] { return !g_helper->toolbars().empty() && !lastToolbarActive(); }, 6000),
+          "switching to another engine hides the toolbar (active=false)");
+}
+void toolbarUnsupported(App &a) {
+    setEngine(a, "pinshuo");
+    check(pumpUntil([] { return g_helper->helloCount() >= 1; }, 6000), "the engine connected to the helper");
+    ibus_input_context_property_activate(a.ic, "pinshuo-settings", PROP_STATE_UNCHECKED);
+    pump(800);
+    check(g_helper->toolbars().empty(), "a helper without the toolbar feature gets no Toolbar");
+    check(g_helper->openedSettings().empty(), "a helper without the settings feature gets no OpenSettings");
+}
+
 struct Scenario {
     const char *name;
     void (*run)(App &);
@@ -500,6 +540,8 @@ const Scenario kScenarios[] = {
     {"voice-ui-panel", voiceUiPanel, true},
     {"voice-choice-keys", voiceChoiceKeys},   {"voice-choice-esc", voiceChoiceEsc},
     {"voice-choice-ui", voiceChoiceUi, true},
+    {"toolbar-engine", toolbarEngine, true},  {"toolbar-voice-engine", toolbarVoiceEngine, true},
+    {"toolbar-disable", toolbarDisable, true}, {"toolbar-unsupported", toolbarUnsupported, true},
 };
 
 } // namespace
@@ -536,6 +578,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         g_helper = helper.get();
+        if (std::string(argv[1]) == "toolbar-unsupported") { // 在引擎连上来之前就声明没有这两项能力
+            helper->toolbar = false;
+            helper->settingsPanel = false;
+        }
     }
     ibus_init();
     app.bus = ibus_bus_new();

@@ -313,6 +313,46 @@ static gboolean engine_process_key_event(IBusEngine *engine, guint keyval, guint
     return s.pinyin->key(keyval);
 }
 
+// 悬浮工具栏的活动状态:引擎成为(不再是)当前输入法。有拼音的引擎走拼音控制器,只有语音的引擎走语音控制器;没有界面辅助进程时什么也不做。
+// 用 enable/disable 而不是 focus_in/out:工具栏表示"当前输入法是拼说",在窗口之间切焦点(包括点到设置面板)时它应该留着。
+static void setToolbarActive(EngineState &s, bool active) {
+    if (s.pinyin) {
+        s.pinyin->setEngineActive(active);
+    } else {
+        s.voice->setEngineActive(active);
+    }
+}
+
+// 引擎属性里的"设置…"按钮(IBus 面板里引擎名旁边的菜单)。点击触发 property_activate。
+static void registerSettingsProperty(IBusEngine *engine) {
+    IBusPropList *list = ibus_prop_list_new();
+    IBusText *label = ibus_text_new_from_string("设置…");
+    IBusText *tooltip = ibus_text_new_from_string("拼说设置");
+    IBusProperty *prop = ibus_property_new("pinshuo-settings", PROP_TYPE_NORMAL, label, "preferences-system", tooltip, TRUE, TRUE,
+                                           PROP_STATE_UNCHECKED, nullptr);
+    ibus_prop_list_append(list, prop);
+    ibus_engine_register_properties(engine, list);
+}
+
+static void engine_enable(IBusEngine *engine) {
+    setToolbarActive(stateOf(engine), true);
+    registerSettingsProperty(engine);
+}
+static void engine_focus_in(IBusEngine *engine) {
+    setToolbarActive(stateOf(engine), true);
+    registerSettingsProperty(engine);
+}
+static void engine_property_activate(IBusEngine *engine, const gchar *name, guint) {
+    if (!name || std::strcmp(name, "pinshuo-settings") != 0) return;
+    EngineState &s = stateOf(engine);
+    // 只有语音的引擎打开语音页;有拼音的引擎打开第一页(上次的页)。
+    if (s.pinyin) {
+        s.pinyin->openSettings();
+    } else {
+        s.voice->openSettings("voice");
+    }
+}
+
 // 失焦或停用:拼音重置组合并放手,语音停掉事件流并放手。下一次输入时重新打开会话。
 static void releaseAll(IBusEngine *engine) {
     EngineState &s = stateOf(engine);
@@ -320,7 +360,10 @@ static void releaseAll(IBusEngine *engine) {
     s.voice->shutdown();
 }
 static void engine_focus_out(IBusEngine *engine) { releaseAll(engine); }
-static void engine_disable(IBusEngine *engine) { releaseAll(engine); }
+static void engine_disable(IBusEngine *engine) {
+    releaseAll(engine);
+    setToolbarActive(stateOf(engine), false);
+}
 static void engine_reset(IBusEngine *engine) {
     EngineState &s = stateOf(engine);
     s.voice->resetByApplication();
@@ -355,6 +398,9 @@ static void pinshuo_engine_class_init(PinshuoEngineClass *klass) {
     ec->process_key_event = engine_process_key_event;
     ec->focus_out = engine_focus_out;
     ec->disable = engine_disable;
+    ec->enable = engine_enable;
+    ec->focus_in = engine_focus_in;
+    ec->property_activate = engine_property_activate;
     ec->reset = engine_reset;
     ec->candidate_clicked = engine_candidate_clicked;
     ec->set_cursor_location = engine_set_cursor_location;

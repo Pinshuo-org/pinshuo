@@ -13,6 +13,7 @@ import pinshuo.ui
 // 窗口大小只随"哪块面板在显示"变,不随动画变:动画只在窗口里面发生,免得每一帧都让合成器改一次窗口大小。
 Window {
     id: root
+    objectName: "pinshuoOverlay"
 
     // ---- 外观 ----
     readonly property var defaultPal: ({
@@ -189,6 +190,8 @@ Window {
     property real shake: 0
     property real checkProgress: 0
     readonly property int sizeIdx: Math.max(0, Math.min(2, ui.voiceSize))
+    // 语音面板的位置:设置里选的(1 上中、2 居中、3 下中,0 是没选);没选就用前端 Appearance 的回退位置。
+    readonly property int voicePlace: ui.voicePosition !== 0 ? ui.voicePosition : ui.fallbackPosition
     readonly property bool big: sizeIdx > 0
     readonly property real txtPx: [15, 22, 30][sizeIdx]
     readonly property int maxLines: [1, 3, 6][sizeIdx]
@@ -394,8 +397,8 @@ Window {
             const s = (voiceShown ? preferredScreen() : null) || screenNamed(ui.outputName) || screenNamed(ui.popupOutput) || screens[0]
             const x = s.virtualX + (s.width - width) / 2
             let y
-            if (ui.fallbackPosition === 2) y = s.virtualY + (s.height - height) / 2
-            else if (ui.fallbackPosition === 3) y = s.virtualY + s.height - 36 + vpad - height
+            if (root.voicePlace === 2) y = s.virtualY + (s.height - height) / 2
+            else if (root.voicePlace === 3) y = s.virtualY + s.height - 36 + vpad - height
             else y = s.virtualY + Math.max(36, s.height * 0.12) - vpad
             return Qt.point(Math.round(x), Math.round(y))
         }
@@ -771,12 +774,12 @@ Window {
         color: root.ink
         // 上中:窗口里贴着上沿(阴影边之下),向下生长;中:居中;下中:贴着下沿,向上生长。
         x: (root.width - width) / 2 + Math.sin(root.shake * 28) * 7 * root.shake
-        y: ui.fallbackPosition === 2 ? (root.voiceBoxH + 2 * root.vpad - height) / 2
-         : ui.fallbackPosition === 3 ? root.voiceBoxH + root.vpad - height + (1 - Math.min(root.vAppear, 1)) * 18
+        y: root.voicePlace === 2 ? (root.voiceBoxH + 2 * root.vpad - height) / 2
+         : root.voicePlace === 3 ? root.voiceBoxH + root.vpad - height + (1 - Math.min(root.vAppear, 1)) * 18
          : root.vpad - (1 - Math.min(root.vAppear, 1)) * 18
         opacity: Math.min(1, root.vAppear * 1.8)
         scale: 0.7 + 0.3 * root.vAppear
-        transformOrigin: ui.fallbackPosition === 2 ? Item.Center : (ui.fallbackPosition === 3 ? Item.Bottom : Item.Top)
+        transformOrigin: root.voicePlace === 2 ? Item.Center : (root.voicePlace === 3 ? Item.Bottom : Item.Top)
         clip: true
         Accessible.role: Accessible.StaticText
         Accessible.name: "语音输入:" + root.stateLabel

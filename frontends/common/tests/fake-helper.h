@@ -68,6 +68,13 @@ struct SeenPlacement {
     int scenesBefore = 0;
 };
 
+// 收到的 Toolbar。
+struct SeenToolbar {
+    bool active = false;
+    std::string badge;
+    std::string busyLabel;
+};
+
 class FakeHelper final : public ui::v1::UiService::Service {
 public:
     ~FakeHelper() override;
@@ -80,6 +87,8 @@ public:
     std::atomic<bool> overlay{true};
     std::atomic<bool> caretFollow{true};
     std::atomic<bool> locatesPopup{false}; // Hello 里的 locates_system_popup(Wayland + KWin)
+    std::atomic<bool> toolbar{true};       // Hello 里的 toolbar(能显示悬浮工具栏)
+    std::atomic<bool> settingsPanel{true}; // Hello 里的 settings_panel
     std::atomic<HelperReply> reply{HelperReply::Shown};
 
     // 给当前流推一个 CancelRequested。返回是否有流可推。
@@ -93,6 +102,8 @@ public:
     std::vector<SeenScene> scenes() const;
     int sceneCount() const;
     std::vector<SeenPlacement> placements() const;
+    std::vector<SeenToolbar> toolbars() const;
+    std::vector<std::string> openedSettings() const; // 收到的 OpenSettings,每条是它的 page
     int helloCount() const { return hellos_.load(); }
     std::string lastFrontendId() const;
     bool anyContentIn(const std::string &needle) const; // 记录里是否出现过 needle(隐私检查用)
@@ -107,6 +118,8 @@ private:
     mutable std::mutex mu_;
     std::vector<SeenScene> scenes_;
     std::vector<SeenPlacement> placements_;
+    std::vector<SeenToolbar> toolbars_;
+    std::vector<std::string> openedSettings_;
     std::string frontendId_;
     grpc::ServerContext *context_ = nullptr;
     grpc::ServerReaderWriter<ui::v1::HelperMessage, ui::v1::FrontendMessage> *stream_ = nullptr;

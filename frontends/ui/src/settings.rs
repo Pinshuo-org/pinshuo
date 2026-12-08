@@ -1,12 +1,17 @@
-//! 用户设置:语音面板的大小、放在哪块屏、两个提示音的开关。
-//! 台阶把它们存成配置目录里的单词文件、由设置界面写(`taijie-settings`);这里同样存成文件,不做设置界面:
+//! 用户设置:语音面板的大小、位置、放在哪块屏、提示音(开关、音色、音量)。
+//! 台阶把它们存成配置目录里的单词文件、由设置面板写(`taijie-settings`);这里同样存成文件,设置面板是
+//! `settings_panel.rs` 和 `qml/SettingsPanel.qml`,它读写的就是下表这些文件:
 //! 文件在 `$XDG_CONFIG_HOME/pinshuo/`(默认 `~/.config/pinshuo/`),环境变量非空时优先于文件。
 //!
 //! | 文件(`~/.config/pinshuo/`) | 环境变量 | 内容 |
 //! | --- | --- | --- |
 //! | `voice-size` | `PINSHUO_VOICE_SIZE` | `small`(默认)、`medium`、`large` |
+//! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle`(默认,距顶 12% 屏高)、`middle`、`lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | 屏幕偏好:逗号分隔,数字是第几块屏(从 1 起,看 `--list-screens`),其他是输出名;取第一个连着的 |
 //! | `voice-sound-start`、`voice-sound-done` | `PINSHUO_VOICE_SOUND`(`off`、`start`、`done`) | `off` 关;没有文件或别的内容是开 |
+//! | `voice-sound-style`、`voice-sound-volume` | — | 音色名(默认 `woodblock`)、音量 `low`/`medium`/`high`(默认 `medium`);认不出的内容按默认 |
+//! | `toolbar` | — | `off` 关悬浮工具栏;没有文件或别的内容是开(见 `toolbar.rs`) |
+//! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,local`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
 //!
 //! 语音面板每次出现时重读,改了下一次说话就生效。纯逻辑,不依赖 Qt。
 
@@ -27,6 +32,21 @@ pub fn read_word(base: Option<&Path>, name: &str) -> Option<String> {
     text.split_whitespace().next().map(str::to_owned)
 }
 
+/// 写一个设置文件:先写临时文件再改名,崩溃时不会留下写了一半的文件。目录不存在就建(0700)。
+pub fn write_text_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 /// 整个文件的文字,去掉两端空白;没有或读不了是空串。
 fn read_text(base: Option<&Path>, name: &str) -> String {
     base.and_then(|b| std::fs::read_to_string(b.join(name)).ok()).map(|t| t.trim().to_owned()).unwrap_or_default()
@@ -45,6 +65,21 @@ pub fn size_index(name: &str) -> Option<i32> {
 /// 语音面板的大小档位:环境变量(是个大小才算)、再是文件、再是小。
 pub fn voice_size(env: Option<&str>, base: Option<&Path>) -> i32 {
     env.and_then(size_index).or_else(|| read_word(base, "voice-size").and_then(|w| size_index(&w))).unwrap_or(0)
+}
+
+/// 位置名对应的值:1 上中、2 居中、3 下中(与 `Appearance.fallback_position` 同一套编号);认不出是 None。只认完整的名字(两端空白忽略)。
+pub fn position_index(name: &str) -> Option<i32> {
+    match name.trim() {
+        "upper-middle" => Some(1),
+        "middle" => Some(2),
+        "lower-middle" => Some(3),
+        _ => None,
+    }
+}
+
+/// 语音面板的位置:环境变量(是个位置才算)、再是文件(整个文件的文字),都没有是 0(调用方回到 `Appearance` 的回退位置,默认上中)。
+pub fn voice_position(env: Option<&str>, base: Option<&Path>) -> i32 {
+    env.and_then(position_index).or_else(|| position_index(&read_text(base, "voice-position"))).unwrap_or(0)
 }
 
 /// 屏幕偏好的原文:环境变量非空就用它,否则是 `voice-screen` 文件的内容,都没有是空串。
@@ -96,6 +131,45 @@ pub fn sound_setting(env: Option<&str>, base: Option<&Path>) -> Option<String> {
         (false, true) => Some("start".into()),
         (false, false) => None,
     }
+}
+
+/// 文件的第一个词在 `choices` 里就用它,否则是默认值(没有文件、读不了、认不出都是默认值)。
+pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &str) -> String {
+    match read_word(base, name) {
+        Some(w) if choices.contains(&w.as_str()) => w,
+        _ => default.to_owned(),
+    }
+}
+
+/// 语音识别引擎的开关(设置面板的"识别引擎"组)认的六个 id,按这个固定顺序写进文件。
+pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "local", "azure", "qwen", "funasr"];
+pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
+pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
+
+/// 逗号、加号或空白分隔的引擎 id,按出现的顺序,去掉重复和空项。id 只允许 ASCII 字母、数字、`_`、`-`,其余的项丢掉。
+/// 不认识的 id 也保留(用户在 Gateway 里配的后端),由调用方决定怎么用。
+pub fn parse_speech_engines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| c == ',' || c == '+' || c.is_whitespace()) {
+        let valid = !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if valid && !out.iter().any(|t| t == token) {
+            out.push(token.to_owned());
+        }
+    }
+    out
+}
+
+/// 文件 `speech-engines` 里的引擎列表;没有文件、读不了或列表为空都是 None(没有偏好,Gateway 用它配置的全部引擎)。
+pub fn speech_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
+    let list = parse_speech_engines(&read_text(base, SPEECH_ENGINES_FILE));
+    (!list.is_empty()).then_some(list)
+}
+
+/// 写进文件的文字(不含换行):认识的 id 按 `SPEECH_ENGINE_IDS` 的顺序在前,不认识的保留在后面、按原来的顺序。
+pub fn format_speech_engines(list: &[String]) -> String {
+    let known = SPEECH_ENGINE_IDS.iter().copied().filter(|id| list.iter().any(|x| x.as_str() == *id)).map(str::to_owned);
+    let unknown = list.iter().filter(|x| !SPEECH_ENGINE_IDS.contains(&x.as_str())).cloned();
+    known.chain(unknown).collect::<Vec<_>>().join(",")
 }
 
 #[cfg(test)]
@@ -194,5 +268,69 @@ mod tests {
         let on = dir_with(&[("voice-sound-start", "on"), ("voice-sound-done", "garbage")]);
         assert_eq!(sound_setting(None, Some(on.path())), None, "只有 off 是关");
         assert_eq!(sound_setting(Some("off"), Some(on.path())).as_deref(), Some("off"), "环境变量优先");
+    }
+
+    #[test]
+    fn position_names_and_defaults() {
+        assert_eq!(position_index(" middle "), Some(2));
+        assert_eq!(position_index("lower-middle"), Some(3));
+        assert_eq!(position_index("upper_middle"), None);
+        assert_eq!(voice_position(None, None), 0, "没设置是 0:由调用方用默认位置");
+    }
+
+    #[test]
+    fn position_environment_wins_over_the_file_but_only_when_it_is_a_position() {
+        let d = dir_with(&[("voice-position", "lower-middle\n")]);
+        assert_eq!(voice_position(None, Some(d.path())), 3);
+        assert_eq!(voice_position(Some("middle"), Some(d.path())), 2);
+        assert_eq!(voice_position(Some("top"), Some(d.path())), 3, "不是位置的环境变量不挡文件");
+        let bad = dir_with(&[("voice-position", "somewhere")]);
+        assert_eq!(voice_position(None, Some(bad.path())), 0);
+    }
+
+    #[test]
+    fn choice_words_fall_back_to_the_default() {
+        let d = dir_with(&[("voice-sound-style", "bell extra\n"), ("voice-sound-volume", "LOUD")]);
+        assert_eq!(choice_word(Some(d.path()), "voice-sound-style", &["woodblock", "bell"], "woodblock"), "bell");
+        assert_eq!(choice_word(Some(d.path()), "voice-sound-volume", &["low", "medium", "high"], "medium"), "medium");
+        assert_eq!(choice_word(Some(d.path()), "missing", &["a"], "a"), "a");
+        assert_eq!(choice_word(None, "voice-sound-style", &["bell"], "bell"), "bell");
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file_and_creates_the_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("nested").join("voice-size");
+        write_text_atomic(&path, "large").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "large");
+        write_text_atomic(&path, "small").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "small");
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(leftovers.len(), 1, "没有留下临时文件: {leftovers:?}");
+    }
+
+    #[test]
+    fn speech_engine_names_split_on_comma_plus_and_blanks_and_drop_junk() {
+        assert_eq!(parse_speech_engines("doubao+local, xunfei\tazure\n"), names(&["doubao", "local", "xunfei", "azure"]));
+        assert_eq!(parse_speech_engines("doubao,doubao,, + ,"), names(&["doubao"]), "重复和空项去掉");
+        assert_eq!(parse_speech_engines("ok_1,my-backend,bad/path,../x,中文"), names(&["ok_1", "my-backend"]), "不合规的 id 丢掉");
+        assert!(parse_speech_engines(" \n ,+ ").is_empty());
+    }
+
+    #[test]
+    fn speech_engine_file_is_none_when_missing_or_empty() {
+        let d = dir_with(&[("speech-engines", "local,doubao\n")]);
+        assert_eq!(speech_engines_file(Some(d.path())), Some(names(&["local", "doubao"])), "文件里的顺序照读,写的时候才排");
+        let empty = dir_with(&[("speech-engines", " , \n")]);
+        assert_eq!(speech_engines_file(Some(empty.path())), None);
+        assert_eq!(speech_engines_file(Some(tempfile::tempdir().unwrap().path())), None);
+        assert_eq!(speech_engines_file(None), None);
+    }
+
+    #[test]
+    fn speech_engines_are_written_known_ids_first_in_fixed_order_then_unknown_ids_as_given() {
+        assert_eq!(format_speech_engines(&names(&["funasr", "ghost", "doubao", "local", "other"])), "doubao,local,funasr,ghost,other");
+        assert_eq!(format_speech_engines(&names(&["ghost"])), "ghost");
+        assert_eq!(format_speech_engines(&names(&SPEECH_ENGINE_IDS)), "doubao,xunfei,local,azure,qwen,funasr");
     }
 }

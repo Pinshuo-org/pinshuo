@@ -10,9 +10,9 @@
 #   package     构建 RPM(Fedora 容器),检查里面装了什么、依赖什么、Qt 链接得对不对(动态、没有仅 GPL 的模块),装、卸、什么都不留;
 #               再在一个干净的 Fedora 容器里按包声明的依赖装上它,真的启动辅助进程
 #   package-deb 同上,DEB(Debian 13 容器和一个干净的 Debian 13 容器);另有一个负对照:拿掉 qml6-module-qtquick 后辅助进程必须起不来
-#   shots   跑会话测试并把渲染出的 PNG 复制到 <仓库>/frontends/ui/target-shots/(肉眼检查用,已被忽略)
+#   shots   跑会话测试和设置面板的快照测试(settings_panel::snapshot_tests,输出在 target-shots/settings/),并把渲染出的 PNG 复制到 <仓库>/frontends/ui/target-shots/(肉眼检查用,已被忽略)
 #
-# 源码只读挂载;构建产物在命名卷里(pinshuo-ui-target),crates 缓存在另一个卷(pinshuo-ui-cargo)。
+# 源码只读挂载;构建产物在命名卷里(pinshuo-ui-target,环境变量 PINSHUO_UI_TARGET_VOLUME 可换一个,并行工作时各用各的),crates 缓存在另一个卷(pinshuo-ui-cargo)。
 # cxx-qt-build 会往源码目录写 .qmlls.ini(给编辑器的 QML 语言服务用),只读挂载下写不了:
 # 在宿主上先建一个空的(已被 .gitignore 忽略),它发现文件已存在就跳过。
 # 构建要下载 crates,所以需要网络;运行测试本身不需要(测试只用 unix socket)。
@@ -38,7 +38,7 @@ run_in_container() {
     if [ -n "${SHOTS_DIR:-}" ]; then extra=(-v "$SHOTS_DIR:/shots"); fi
     timeout 1800 podman run --rm --security-opt label=disable \
         -v "$ROOT:/src:ro" -v "$UI/Cargo.lock:/src/frontends/ui/Cargo.lock" \
-        -v pinshuo-ui-target:/work/target -v pinshuo-ui-cargo:/work/cargo \
+        -v "${PINSHUO_UI_TARGET_VOLUME:-pinshuo-ui-target}:/work/target" -v pinshuo-ui-cargo:/work/cargo \
         "${extra[@]}" \
         -e CARGO_TARGET_DIR=/work/target -e CARGO_HOME=/work/cargo \
         -e QT_QPA_PLATFORM=offscreen -e QT_QUICK_BACKEND=software -e QT_FORCE_STDERR_LOGGING=1 \
@@ -71,6 +71,12 @@ for i in $(seq 1 100); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && ls $XDG_RUNTIME_D
 [ -S $XDG_RUNTIME_DIR/wayland-1 ] || { echo "sway 没有起来:"; cat /tmp/sway.log; exit 1; }
 export WAYLAND_DISPLAY=wayland-1 SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1)
 export QT_QPA_PLATFORM=wayland
+# 无头 sway 没有输入设备:编一个常驻的虚拟指针(tests/vptr),测试用它真的点击、拖动。
+mkdir -p /tmp/vptr; cp tests/vptr/* /tmp/vptr/; (cd /tmp/vptr
+wayland-scanner client-header wlr-virtual-pointer-unstable-v1.xml wlr-virtual-pointer-unstable-v1-client-protocol.h
+wayland-scanner private-code wlr-virtual-pointer-unstable-v1.xml wlr-virtual-pointer-unstable-v1-protocol.c
+gcc -O1 -o vptr vptr.c wlr-virtual-pointer-unstable-v1-protocol.c $(pkg-config --cflags --libs wayland-client)) || { echo "虚拟指针没编出来"; exit 1; }
+export PINSHUO_TEST_VPTR=/tmp/vptr/vptr
 timeout 300 cargo test -- --ignored --test-threads=1 overlay_tests::overlay_ 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$|Detected locale|Qt depends on|If this causes|for more information" | tail -60
 wayland_status=${PIPESTATUS[0]}
 echo "== X11 (Xvfb,没有窗口管理器)"
@@ -94,7 +100,7 @@ shots)
     SHOTS_DIR="$UI/target-shots"
     mkdir -p "$SHOTS_DIR"
     export SHOTS_DIR
-    run_in_container 'export PINSHUO_UI_TEST_SHOTS=/shots; cargo build 2>&1 | tail -3; timeout 400 cargo test session_tests -- --test-threads=1 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -60'
+    run_in_container 'export PINSHUO_UI_TEST_SHOTS=/shots; cargo build 2>&1 | tail -3; timeout 600 cargo test -- --test-threads=1 session_tests toolbar_tests settings_panel::snapshot_tests 2>&1 | grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@|^\s+(\||[0-9]+ \|)|^\s*$" | tail -60'
     ;;
 package|package-deb)
     # 两段:构建容器里构建并检查,产物放到宿主的临时目录;干净容器里装它并启动。要联网(cargo 下载 crates,干净容器装依赖)。
