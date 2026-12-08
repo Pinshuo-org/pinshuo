@@ -227,7 +227,7 @@ N26 是回归变异:旧的日志检查只查四个字母以上的预编辑,它�
 
 - **没有复制 `candidate-paging.h`。** 0003 的复制清单列了它,但翻页和高亮由 Gateway 决定,前端只显示 Gateway 给的一页。复制它会造成两处各自翻页。
 - **数字选词用 1–5,不是 1–9。** 这是 Gateway 的规则(`gateway/src/frontend/pinyin.rs`,页大小 5)。`client.proto` 里 `PinyinSelectRequest.index_in_page` 的注释写的是 1–9,这里以 Gateway 的实际行为为准。
-- **不订阅 `SessionEvents`。** `composition_lost` 只随 `PinyinResult` 送达,前端据此清空组合。
+- **订阅 `PinyinEvents`,不订阅 `SessionEvents`。** 拼音和语音各用一条流。`composition_lost` 经 `PinyinEvents` 到达,也可能随下一次按键或选词的 `PinyinResult` 送达,前端据此清空组合;候选在后台整合后更新也走 `PinyinEvents`。
 - **Enter 发给引擎。** 与台阶和 Gateway 一致,Enter 经 `PinyinKey` 送给 Gateway。
 - **空格不走 `PinyinSelect`(对 Gateway 路由的修正)。** 早先的版本把空格发成 `PinyinSelect`,Gateway 把它当成数字键(`SelectKey::Digit`)。现在空格发 `PinyinKey(0x20)`,与 Gateway 的空格键路径一致。
 - **PgUp/PgDn 与 `-`/`=` 按 Gateway 的键路径处理(对 Gateway 路由的修正)。** 翻页键发 `PinyinKey(0x21/0x22)`,不调用 `PinyinPage`(键路径会带回 `composition_lost`,`PinyinPage` 不会)。`-` 和 `=` 不是翻页键,发 `PinyinKey(0xBD/0xBB)`,交给 Gateway 决定。

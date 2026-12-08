@@ -1,0 +1,24 @@
+[package]
+name = "pinshuo-fcitx5-core"
+description = "拼说的 fcitx5 前端核心:Rust cdylib(libpinshuo_fcitx5_core.so),经手写的 C ABI(include/pinshuo_fcitx5.h)给最薄的 C++ 壳(../src)调用。基于 pinshuo-frontend-core。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_fcitx5_core"
+path = "src/lib.rs"
+# cdylib:给 C++ 壳加载。不要把这个包的 panic 策略改成 abort:每个 C ABI 入口都用 catch_unwind 兜住 panic,
+# 而 catch_unwind 只在 unwind 策略下有效(Cargo 在工作区里只认根的 [profile],根没有设置时就是 unwind)。
+crate-type = ["cdylib"]
+
+[dependencies]
+pinshuo-frontend-core = { path = "../../core" }
+pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+libc.workspace = true
+
+[features]
+# 只给壳的测试用:多导出一个造任务的函数(pinshuo_test_task_new),让 C++ 测试能直接验证壳的定时器和投递器。
+# 发行的库不带它(tests 的 package 目标检查这一点)。
+test-hooks = []

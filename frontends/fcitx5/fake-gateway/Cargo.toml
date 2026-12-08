@@ -1,0 +1,17 @@
+[package]
+name = "pinshuo-fcitx5-fake-gateway"
+description = "fcitx5 壳集成测试用的假 Gateway(独立可执行文件,真 tonic 服务端,一个有状态的小模型)。核心自己的测试用 frontends/core/tests/common/fake_gateway.rs(库代码,进程内)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pinshuo-fcitx5-fake-gateway"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+tonic.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-stream.workspace = true

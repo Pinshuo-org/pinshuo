@@ -1,0 +1,3 @@
+# 静态链接 C 运行库:DLL 会被加载进每个应用,不能依赖用户机器上装没装 VC++ 运行库。
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

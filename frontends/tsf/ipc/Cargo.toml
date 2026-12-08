@@ -1,0 +1,9 @@
+[package]
+name = "pinshuo-tsf-ipc"
+description = "TSF 的 DLL 与代理进程之间的线协议,与 frontends/tsf/src/ipc.h 字节一致。不依赖 Windows,在任何平台上可单测。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

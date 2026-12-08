@@ -1,100 +1,98 @@
-# Windows 前端(TSF)
+# Windows 前端(Rust)
 
-Windows 上的拼说输入法前端,决策 0015。第一版只含拼音;语音、界面辅助进程、32 位 DLL 见决策的"后续"。
+拼音输入法在 Windows 上的前端:一个薄 TSF DLL 加一个代理进程。架构见决策 [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md),实现语言改为 Rust 见 [0016](../../docs/decisions/0016-windows-frontend-in-rust.md)。这里没有 C++;原来的 C++ 实现(约 2800 行加 CMake 和 vcpkg 构建)已删除,留在 git 历史里。
 
-```
-应用(任意)                      pinshuo-proxy.exe(每个用户一个)
-┌────────────────────┐  命名管道  ┌─────────────────────────────────┐   gRPC     ┌─────────┐
-│ pinshuo-tsf.dll    │ ─────────▶ │ ProxyServer → Connection        │ ─────────▶ │ Gateway │
-│ TIP:按键、组合、   │ ◀───────── │   PinyinController(common)    │  127.0.0.1 └─────────┘
-│ 上屏、候选窗(GDI)│            │   GatewaySession(common)      │
-└────────────────────┘            └─────────────────────────────────┘
-```
+第一版只含拼音。语音、界面辅助进程不在这里。
 
-DLL 会被加载进每个用 TSF 的应用,所以它只依赖 Windows SDK(`ole32`、`advapi32`、`user32`、`gdi32`),静态链接运行库,不含 gRPC、protobuf 和线程。输入逻辑全在代理进程里,复用 `frontends/common/` 的 `PinyinController` 和 `GatewaySession`。
+## 布局
 
-## 文件
+独立的 Cargo 工作区(和 `frontends/ui` 一样不属根工作区:这些 crate 只在 Windows 上有意义,根工作区的 `cargo build --workspace` 要在 Linux 上通过)。
 
-| 文件 | 作用 |
-| --- | --- |
-| `src/ipc.h` | DLL 与代理之间的线协议(帧、消息、编码与解码)。不依赖 Windows,`tests/ipc-test.cpp` 在任何平台上测它 |
-| `src/pipe-io.h` | 命名管道的重叠 I/O(读和写各用自己的事件,互不阻塞)、用户 SID、管道名 |
-| `src/dll/dllmain.cpp` | COM 类工厂和 `DllRegisterServer`(COM 类、输入法语言配置、TSF 类别) |
-| `src/dll/text-service.*` | TIP:`ITfTextInputProcessorEx`、`ITfKeyEventSink`、`ITfThreadMgrEventSink`、`ITfCompositionSink`。按键翻 keysym、在一个编辑会话里应用代理给的效果 |
-| `src/dll/candidate-window.*` | GDI 候选窗:不抢焦点、置顶、点击选词、不超出显示器 |
-| `src/dll/proxy-client.*` | DLL 一侧的代理客户端:连管道、拉起 `pinshuo-proxy.exe`、同步请求与应答、失败后冷却 |
-| `src/proxy/proxy-server.*` | 管道服务端和 `Connection`(实现 `PinyinHost`,把效果收集后随应答发出) |
-| `src/proxy/main-loop.h` | 代理的主循环:所有控制器调用在一个线程上,管道读线程和定时器把工作投递进来 |
-| `src/proxy/proxy-main.cpp` | `pinshuo-proxy.exe`:单实例、读 Gateway 地址、跑主循环 |
-| `tests/ipc-test.cpp` | 协议编码和解码 |
-| `tests/pipe-harness.cpp` | 管道级测试:真代理 + 真的 DLL 一侧客户端 + 假 Gateway,不需要桌面和注册 |
-| `tests/fake-gateway-main.cpp`、`tests/desktop-test.cpp` | 桌面测试:独立的假 Gateway;带编辑框的窗口,只对本进程激活拼说,用 `SendInput` 敲键并读回文字 |
-| `scripts/build.ps1`、`register.ps1`、`desktop-test.ps1` | 构建、注册与卸载(管理员)、桌面测试 |
+| 目录 | 产物 | 内容 |
+| --- | --- | --- |
+| `ipc/` | 库 | DLL 与代理之间的线协议。帧是 u32 小端长度加载荷,载荷是 u8 类型加字段;字节与旧 C++ `ipc.h` 一致,由 C++ 编译出的黄金字节测过 |
+| `proxy/` | `pinshuo-proxy.exe` | 拼音状态机、Gateway 客户端(tonic)、命名管道服务端。逻辑与传输分开:逻辑在 Linux 上用 TCP 回环测,Windows 上才用命名管道 |
+| `dll/` | `pinshuo_tsf.dll` | TSF 文本服务:按键、编辑会话、组合、GDI 候选窗、代理客户端、注册。只依赖系统库,不带 gRPC |
+| `desktop-test/` | `desktop-test.exe`、`fake-gateway.exe` | 端到端测试:假 Gateway 加一个真实窗口里的真 TSF |
+| `scripts/` | | `build.sh`(Linux 上交叉构建)、`register.ps1`(注册和卸载)、`desktop-test.ps1`(端到端测试) |
+
+DLL 只依赖系统库、静态链接 C 运行库、不开线程。panic 不能穿出 COM 边界和窗口过程:每个入口都包了 `catch_unwind`,所以 release profile 必须保持 `panic = "unwind"`(在工作区根的 `Cargo.toml`)。
 
 ## 构建
 
-工具链:Visual Studio 2022 或更新(带"使用 C++ 的桌面开发"和 CMake 工具),代理还需要 vcpkg 的 gRPC。
+在 Linux 上交叉编译,需要 `cargo-xwin` 和 Windows 目标(`rustup target add x86_64-pc-windows-msvc` 等),不需要 Windows、Visual Studio、vcpkg。
 
-```powershell
-# 只构建 DLL 和 desktop-test(不需要 vcpkg):
-.\scripts\build.ps1 -DllOnly
-
-# 全部:先装 gRPC(只构建 Release 的 triplet 比标准的快一倍,见下),再构建
-vcpkg install grpc:x64-windows-static-md-rel --overlay-triplets=<triplets 目录> --host-triplet=x64-windows-static-md-rel
-.\scripts\build.ps1 -Vcpkg C:\vcpkg -OverlayTriplets <triplets 目录>
+```bash
+cd frontends/tsf
+cargo test --workspace            # Linux 上的逻辑和管道级测试
+scripts/build.sh                  # x86_64,产物在 dist/x86_64/
+scripts/build.sh i686 aarch64     # 其他架构
 ```
 
-`x64-windows-static-md-rel.cmake`(放在 triplets 目录里):
-
-```cmake
-set(VCPKG_TARGET_ARCHITECTURE x64)
-set(VCPKG_CRT_LINKAGE dynamic)
-set(VCPKG_LIBRARY_LINKAGE static)
-set(VCPKG_BUILD_TYPE release)
-```
-
-产物在 `build\Release\`:`pinshuo-tsf.dll`、`pinshuo-proxy.exe`、`pipe-harness.exe`、`fake-gateway.exe`、`desktop-test.exe`、`ipc-test.exe`。
-
-`pinshuo-proxy.exe` 要放在 `pinshuo-tsf.dll` 同一目录:DLL 从自己所在目录拉起它。
-
-## 配置
-
-- `PINSHUO_GATEWAY_ADDR`:代理连 Gateway 的地址,只接受 `127.0.0.1:端口`(和 `unix:/…`,但 Windows 上用不上)。没有环境变量时读 `%APPDATA%\pinshuo\gateway-addr` 的第一行。都没有时代理明确报错退出,不用默认地址。
-- `%APPDATA%\pinshuo\`:其余设置文件(`candidate-ui`、`speech-engines`、`voice-key`)与 Linux 上的 `~/.config/pinshuo/` 同名。目前只有 `gateway-addr` 在 Windows 上有作用。
-- `PINSHUO_TSF_PIPE`:覆盖管道名,**只给测试用**(一个测试一个管道,不碰用户自己的代理)。
-
-## 安装与使用
-
-```powershell
-# 管理员
-.\scripts\register.ps1 -Dir .\build\Release              # 注册:COM 类(HKLM)、输入法语言配置、TSF 类别
-.\scripts\register.ps1 -Dir .\build\Release -Unregister  # 卸载
-```
-
-注册是就地的:COM 类指向 `-Dir` 里的 DLL,所以之后不能移动或删除那个目录(正式安装包不做这件事)。注册之后在"设置 > 时间和语言 > 语言和区域 > 中文(简体,中国) > 语言选项 > 键盘"里添加"拼说"。
+32 位和 ARM64 要多下 SDK 库,脚本里已经设了 `XWIN_ARCH`。`dist/` 已被忽略。
 
 ## 测试
 
-```powershell
-.\build\Release\ipc-test.exe        # 协议,不需要任何东西
-.\build\Release\pipe-harness.exe    # 管道级:代理 + DLL 客户端 + 假 Gateway,不需要桌面和注册;带场景名只跑一个
-# 桌面级(要管理员注册过 DLL,并在交互式桌面会话里运行;窗口会出现几秒并自动敲键,期间不要碰键盘):
-.\scripts\desktop-test.ps1 -Dir .\build\Release -Out C:\temp\pinshuo-desktop
-```
+Linux(`cargo test --workspace`):
 
-桌面测试在真实的 TSF 里验证:组合(预编辑)进了应用的编辑框、候选窗可见、数字键上屏、没有组合时空格交还应用。它只对测试进程激活拼说(`TF_IPPMF_FORPROCESS`),不改用户的默认输入法。
+| 范围 | 测试数 |
+| --- | --- |
+| `ipc`:黄金字节、垃圾输入、帧长度限制、非法 UTF-8 | 5 |
+| `dll` 的纯函数:虚拟键到 keysym、UTF-8 到 UTF-16 偏移 | 8 |
+| `proxy`:3 单元、14 行为(协议错误、效果顺序、`UNKNOWN_SESSION`、`composition_lost`、清理、超时,以及 5 个拼音事件流推送:候选更新、组合丢弃、组合结束后忽略、老 Gateway、断开时放手订阅)、3 二进制、7 个管道场景 | 27 |
+| `desktop-test`:假 Gateway 的应答脚本、能力、写地址文件 | 4 |
 
-## 行为和已知限制
+7 个管道场景逐条移植自旧 C++ 的 `pipe-harness`(`compose`、`modifiers-and-release`、`focus-out`、`pick-row`、`disconnect-cleans-up`、`two-connections`、`gateway-failure`,35 条断言,另加一条"先 Reset 再 CloseSession"的顺序断言)。
 
-- 键:字母开始组合;组合中空格、1 到 5 选词、其余有虚拟键的键交给 Gateway 决定;带 Shift、Ctrl、Alt、Super 的键交还应用;抬起事件按下时吃了的键也吃掉。与 fcitx5、IBus 一致。
-- 代理不在、连不上、超时:键交还应用,用户照常输入英文;连接失败后五秒内不再尝试,不会每个按键都等。失焦和重置只在已连着代理时才发,没用过拼说的应用不会为它拉起代理。
-- 标点按美式键盘的位置翻译,别的键盘布局上标点会不对;字母和数字不受影响。
-- 组合文字没有下划线(没实现 `ITfDisplayAttributeProvider`)。
-- DLL 只有 x64:32 位应用里加载不到。
-- 代理里所有连接共用一个线程,Gateway 慢时所有应用的输入一起慢(IBus 引擎进程也是这样)。
-- 候选窗用 GDI 画,不跟随应用移动光标后的位置(下一次按键才更新),没有深色模式。
-- 没有语音。语音需要代理主动推送,协议现在没有(`ipc.h` 顶部写明)。
+Windows(交叉编译出 exe,在真实 Windows 上跑):
+
+- **代理的管道测试**,`proxy/tests/winpipe.rs`(`cfg(windows)`),13 个。管道名唯一,不碰真实管道。用 `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p pinshuo-tsf-proxy` 编出测试 exe。覆盖:Hello 往返与完整按键往返;同名第二个监听器被拒(`FILE_FLAG_FIRST_PIPE_INSTANCE`);名字被别的管道先占时监听被拒;DACL 只有当前用户和 AppContainer,没有 Everyone、匿名、已验证用户或 Users;低完整性标签;经 `\\主机名\pipe\…` 的回环访问被拒;坏帧、版本不对、方向不对、半截帧只断那一条连接;断开后先 Reset 再 CloseSession 且监听器继续工作;两条并发连接互不串扰;用与 DLL 相同的 `SECURITY_IDENTIFICATION` 打开仍能通信;停服后管道名释放;单实例互斥量(这一个默认 `#[ignore]`,因为互斥量名写死在源码里,会占真实的互斥量,要加 `--include-ignored` 才跑)。
+- **端到端桌面测试**,`scripts/desktop-test.ps1`:真 TSF、真 DLL、DLL 自己拉起的真代理、假 Gateway。9 条断言:窗口在前台、`ActivateProfile` 成功、组合期间缓冲区为空(预编辑是 TSF 组合)、候选窗可见、数字 1 上屏"你好"、候选窗收起、无组合时空格交还应用、测试撤销自己的启用。它只对测试进程激活拼说(`TF_IPPMF_FORPROCESS`),不改用户的默认输入法。必须在交互式桌面会话里跑,窗口会在桌面上出现几秒钟并敲键,期间不要碰键盘。带 45 秒看门狗:超时就截屏、记下最后一步并以 99 退出,不会把窗口永远留在桌面上。
+
+注册是就地的:COM 类指向 `-Dir` 里的 `pinshuo_tsf.dll`,所以产物目录之后不能移动或删除。`register.ps1` 要管理员,卸载(`-Unregister`)除了 `HKLM` 的 COM 类和 `CTF\TIP`,也清当前用户下的 `HKCU\Software\Microsoft\CTF\TIP\{CLSID}`。注册不等于启用(`bEnabledByDefault` 为 `FALSE`):传 `TRUE` 时系统会把 DLL 装进该语言下所有正在运行的应用,这些应用不退出就一直占着 DLL 文件。用户在"设置 > 时间和语言 > 语言和区域 > 中文 > 键盘"里自己添加。
 
 ## 验证记录
 
-(见下一节,实测后填写。)
+2026-12-08,在 win01(一台 Windows 桌面)上。
+
+| 项 | 结果 |
+| --- | --- |
+| 管道测试 `winpipe-tests.exe`(13 个,含被忽略的互斥量那个) | 全部通过。输出里管道的 DACL 是 `D:(A;;FA;;;<当前用户 SID>)(A;;0x12019f;;;AC)`,标签是 `S:AI(ML;;NW;;;LW)`。回环访问那条打印了"confirmed":对照用的管道能连,经 UNC 路径访问代理管道得到 Win32 错误 5 |
+| 端到端桌面测试,全 Rust(Rust DLL、Rust 代理、Rust 假 Gateway、Rust `desktop-test`) | 9/9 通过 |
+| 换着用:Rust DLL 配 C++ 代理 | 9/9 通过 |
+| 换着用:C++ DLL 配 Rust 代理 | 9/9 通过 |
+| 每次测完 | 卸载后 `HKLM` 的 CLSID 与 `CTF\TIP`、`HKCU` 的 `CTF\TIP` 都不存在,没有残留的测试进程 |
+
+后两行是替换前用 C++ 版做的互换验证,证明线协议兼容;C++ 版现在已经删除,这两行不能再复现。断言能失败:只有一个什么都不做的最小 Rust DLL 时,同一个桌面测试报 4 项失败。管道测试的作者做了几处故意破坏(把 AppContainer 项换成 Everyone、降低用户权限、Hello 版本不符时不关连接、未知消息类型时不关连接),每处都让对应测试失败(在 Wine 里做的)。
+
+交叉编译:x86_64、i686、ARM64 的 DLL、代理和测试程序都能编译链接。
+
+## 大小和代码量
+
+| | 旧 C++ | Rust |
+| --- | --- | --- |
+| DLL(x86_64) | 188 KB | 325 KB(i686 265 KB,ARM64 308 KB) |
+| 代理(x86_64) | 14.7 MB(静态链接 gRPC) | 1.5 MB(i686 1.2 MB,ARM64 1.4 MB) |
+| 源码(含内嵌测试) | 约 2800 行(含 CMake 和脚本;另有 `frontends/common` 里拼音用到的约 1066 行,fcitx5 和 IBus 仍在用) | 约 4160 行(`ipc`、`dll`、`proxy`、`desktop-test` 的 `src`),另有 `tests/` 下约 1570 行 |
+
+口径不完全一样:Rust 的行数包含了内嵌的单元测试,也包含了 C++ 版没有的 Windows 管道安全测试;C++ 的 `common` 是和 fcitx5、IBus 共用的。DLL 比 C++ 大,因为带了标准库的一部分;代理小很多,因为不用静态链接 vcpkg 构建的 gRPC。
+
+## 遇到的 Rust 特有的问题
+
+- `#[implement]` 要求对象 `Send + Sync`,而单元线程(STA)的 COM 对象自然用 `Rc`/`RefCell`。用了一个 `Sta<T>` 包装(`dll/src/service.rs`),它成立的前提是注册表里 `ThreadingModel=Apartment`、对象不被封送到别的线程。这是 DLL 里唯一手写的 `unsafe impl Send/Sync`。
+- `[profile.release]` 写在非根 crate 里会被 cargo 忽略(只给警告),必须放在工作区根。
+- `windows` crate 0.101:`BOOL` 在 `windows::core`,部分方法要开 feature 才有;32 位上 `SetWindowLongPtrW` 的参数是 `i32` 而不是 `isize`(用 `as _`)。
+- 代理里:`tokio::time::timeout` 必须在运行时内创建;edition 2021 的闭包只捕获用到的字段,会绕过包装类型上的 `unsafe impl Send`;`HANDLE` 不是 `Send`。
+- 32 位和 ARM64 要设 `XWIN_ARCH=x86,x86_64,aarch64`,否则缺 SDK 库,链接失败。
+
+## 没有验证的
+
+- 点击候选窗选词(`pick_row` 的窗口消息路径):旧 C++ 版的桌面测试也没覆盖,没有测。
+- i686 和 ARM64 只验证了能编译链接,没在对应架构上加载运行。
+- 只在一个测试窗口里测了组合。没有在 Notepad、浏览器、Electron、商店应用(AppContainer)等真实应用里逐个验证;DLL 的 DACL 里有 AppContainer 项,但没有从真正的 AppContainer 进程连过。
+- 管道的 DACL 是读出来核对的,没有用另一个用户或另一个完整性级别的进程实际尝试过被拒绝。
+- 没有用真实 Gateway 联调,只用了假 Gateway;延迟没有量(决策 0002 的"延迟"一项仍未结)。
+- 只测了美式键盘上的标点翻译。
+- 没有压力和长时间运行测试,没有查内存泄漏;也没测杀掉代理进程后 DLL 的恢复。DLL 里 `Core` 和组合 sink 之间有一个引用环,在 `Deactivate` 里解开,宿主不调 `Deactivate` 就退出时只会泄漏到进程结束。
+- 没有语音、界面辅助进程、组合文字的下划线、非美式键盘、安装包和签名。
+- 与旧 C++ 版的已知差异:只接受 `127.0.0.1:端口` 形式的 Gateway 地址(拒绝 `unix:`);`frontend_id` 是 `tsf`(旧代理发 `fcitx5`);`Caret` 和定时器没有移植;截断的 Focus 消息不再算失焦。

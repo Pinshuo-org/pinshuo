@@ -3,7 +3,7 @@ resolver = "2"
 # 成员用目录通配:每个匹配的目录都必须有 Cargo.toml。
 # Cargo 对零匹配的通配会直接报错,所以 backends/*、tools/* 在对应目录第一次出现时再加入
 # (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
-members = ["crates/*", "backends/asr", "backends/doubao", "backends/fake", "backends/sogou", "backends/wanxiang", "backends/xunfei", "gateway"]
+members = ["crates/*", "backends/asr", "backends/doubao", "backends/fake", "backends/sogou", "backends/sogou/shim", "frontends/core", "frontends/ibus", "backends/wanxiang", "backends/xunfei", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,456 @@
+//! 场景。与旧 C++ harness(`ibus-harness.cpp`)一一对应,断言的内容和字符串不变。
+
+use std::sync::atomic::Ordering;
+
+use pinshuo_ibus::ffi::{IBUS_CONTROL_MASK, IBUS_KEY_ALT_R, IBUS_KEY_ESCAPE, IBUS_KEY_SHIFT_L, IBUS_SHIFT_MASK};
+use pinshuo_proto::client as pb;
+
+use crate::script::*;
+use crate::{check, Ctx};
+
+const KEY_A: u32 = 0x61;
+const KEY_N: u32 = 0x6e;
+const KEY_1: u32 = 0x31;
+const KEY_2: u32 = 0x32;
+const KEY_SPACE: u32 = 0x20;
+const KEY_RETURN: u32 = 0xff0d;
+const KEY_TAB: u32 = 0xff09;
+const KEY_DOWN: u32 = 0xff54;
+
+pub struct Scenario {
+    pub name: &'static str,
+    pub run: fn(&Ctx),
+    /// 起一个假界面辅助进程。
+    pub helper: bool,
+}
+
+const fn s(name: &'static str, run: fn(&Ctx)) -> Scenario {
+    Scenario { name, run, helper: false }
+}
+const fn with_helper(name: &'static str, run: fn(&Ctx)) -> Scenario {
+    Scenario { name, run, helper: true }
+}
+
+pub const ALL: &[Scenario] = &[
+    s("voice-hold-release", voice_hold_release),
+    s("voice-pass-through", voice_pass_through),
+    s("voice-tap", voice_tap),
+    s("voice-cancel", voice_cancel),
+    s("pinyin-compose", pinyin_compose),
+    s("pinyin-blocks-voice", pinyin_blocks_voice),
+    s("focus-out", focus_out),
+    s("shared-session", shared_session),
+    s("pinyin-during-voice-stream", pinyin_during_voice_stream),
+    with_helper("voice-ui-panel", voice_ui_panel),
+    s("voice-choice-keys", voice_choice_keys),
+    s("voice-choice-esc", voice_choice_esc),
+    with_helper("voice-choice-ui", voice_choice_ui),
+    with_helper("toolbar-engine", toolbar_engine),
+    with_helper("toolbar-voice-engine", toolbar_voice_engine),
+    with_helper("toolbar-disable", toolbar_disable),
+    with_helper("toolbar-unsupported", toolbar_unsupported),
+];
+
+fn preedit(c: &Ctx) -> String {
+    c.app.seen.borrow().preedit.clone()
+}
+fn commits(c: &Ctx) -> Vec<String> {
+    c.app.seen.borrow().commits.clone()
+}
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+fn wait_preedit(c: &Ctx, text: &str) -> bool {
+    c.app.pump_until(|| c.app.seen.borrow().preedit == text, 4000)
+}
+fn wait_committed_and_cleared(c: &Ctx) -> bool {
+    c.app.pump_until(
+        || {
+            let seen = c.app.seen.borrow();
+            !seen.commits.is_empty() && seen.preedit.is_empty()
+        },
+        4000,
+    )
+}
+
+// 语音引擎:按住、松开、草稿、最终上屏。
+fn voice_hold_release(c: &Ctx) {
+    open_session(&c.gw, "ib-1");
+    speech_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "Alt_R press is consumed and starts voice");
+    check(c.gw.count("SpeechPress") == 1, "SpeechPress is called once");
+    check(preedit(c).is_empty(), "nothing is drawn at the instant of the press (a tap must not flash)");
+    check(wait_preedit(c, "正在聆听..."), "the listening indicator appears once the key is held past the delay");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "Alt_R release is consumed and sends SpeechRelease");
+    check(c.gw.count("SpeechRelease") == 1, "SpeechRelease is called once");
+
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Recognizing));
+    c.gw.push_event(ev_draft("你好草稿"));
+    check(wait_preedit(c, "你好草稿"), "the draft arrives as preedit");
+    c.gw.push_event(ev_final("你好世界"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(wait_committed_and_cleared(c), "the final result is committed and the preedit cleared");
+    check(commits(c) == strings(&["你好世界"]), "the committed text is the final result");
+}
+
+// 语音引擎对其余按键一律放行,也不碰 Gateway:不影响正常输入。
+fn voice_pass_through(c: &Ctx) {
+    open_session(&c.gw, "ib-pass");
+    speech_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+    // 对照:引擎确实在线。没有这条,引擎没起来时"所有键都放行"也会通过。
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "control: the engine is running and consumes the voice key");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "control: and its release");
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(c.gw.count("SpeechPress") == 1, "control: SpeechPress was sent");
+    c.app.pump(300);
+    check(!c.app.press(KEY_A, 0), "letter a is not consumed");
+    check(!c.app.press(KEY_N, 0), "letter n is not consumed");
+    check(!c.app.press(KEY_SPACE, 0), "space is not consumed");
+    check(!c.app.press(KEY_RETURN, 0), "Return is not consumed");
+    check(!c.app.release(KEY_A, 0), "a key release is not consumed");
+    check(!c.app.press(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK), "the voice key with Ctrl held is not consumed");
+    check(c.gw.count("PinyinKey") == 0 && c.gw.count("PinyinSelect") == 0, "no pinyin request reaches the Gateway");
+    check(commits(c).is_empty() && preedit(c).is_empty(), "nothing is committed or drawn");
+}
+
+// 点按:录音请求照发,但一个字都不能闪出来。
+fn voice_tap(c: &Ctx) {
+    open_session(&c.gw, "ib-tap");
+    speech_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "press is consumed");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "a quick release is consumed");
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Listening));
+    c.gw.push_event(ev_no_speech());
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    c.app.pump(600);
+    check(c.app.seen.borrow().shown_preedits.is_empty(), "a tap never shows any text, not even a hint");
+    check(commits(c).is_empty(), "a tap commits nothing");
+}
+
+// Esc 取消。
+fn voice_cancel(c: &Ctx) {
+    open_session(&c.gw, "ib-cancel");
+    speech_press_ok(&c.gw);
+    speech_cancel_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "press starts voice");
+    check(wait_preedit(c, "正在聆听..."), "the listening indicator appears");
+    check(c.app.press(IBUS_KEY_ESCAPE, 0), "Esc is consumed while voice is active");
+    check(c.gw.count("SpeechCancel") == 1, "SpeechCancel is called once");
+    check(preedit(c).is_empty(), "the indicator is cleared");
+}
+
+// 拼说引擎:字母开始组合,候选表只放 Gateway 给的一页,数字键选词上屏。
+fn pinyin_compose(c: &Ctx) {
+    open_session(&c.gw, "ib-py");
+    composing(&c.gw, "n", &["那", "哪", "呢", "拿", "内"]);
+    select_committed(&c.gw, "哪");
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+    check(c.app.press(KEY_N, 0), "letter n starts a composition and is consumed");
+    check(preedit(c) == "n", "the preedit shows n");
+    check(c.app.seen.borrow().lookup == strings(&["那", "哪", "呢", "拿", "内"]), "the lookup table shows the Gateway's page");
+    check(c.app.press(KEY_2, 0), "digit 2 selects the second candidate");
+    check(c.gw.count("PinyinSelect") == 1, "PinyinSelect is called once");
+    check(commits(c) == strings(&["哪"]), "the selected candidate is committed");
+    check(preedit(c).is_empty() && c.app.seen.borrow().lookup.is_empty(), "the preedit and the lookup table are cleared");
+    check(!c.app.press(KEY_SPACE, 0), "with no composition, space goes to the application");
+    check(!c.app.press(KEY_1, 0), "with no composition, a digit goes to the application");
+}
+
+// 拼说引擎:带 Ctrl 的字母交还应用;拼音组合中按语音键交还应用,不发 SpeechPress。
+fn pinyin_blocks_voice(c: &Ctx) {
+    open_session(&c.gw, "ib-excl");
+    composing(&c.gw, "n", &["那", "哪", "呢", "拿", "内"]);
+    reset_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+    check(!c.app.press(KEY_N, IBUS_CONTROL_MASK), "Ctrl+n goes to the application");
+    check(c.gw.count("PinyinKey") == 0, "Ctrl+n sends nothing");
+    check(c.app.press(KEY_N, 0), "letter n starts a composition");
+    check(!c.app.press(IBUS_KEY_ALT_R, 0), "the voice key during a composition goes to the application");
+    check(c.gw.count("SpeechPress") == 0, "SpeechPress is not called while composing");
+    check(preedit(c) == "n", "the pinyin preedit stays intact");
+}
+
+// 失焦:拼音组合先 PinyinReset,再 CloseSession(按请求到达的先后)。
+fn focus_out(c: &Ctx) {
+    open_session(&c.gw, "ib-focus");
+    composing(&c.gw, "n", &["那", "哪", "呢", "拿", "内"]);
+    reset_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+    check(c.app.press(KEY_N, 0), "letter n starts a composition");
+    c.app.focus_out();
+    check(c.app.pump_until(|| c.gw.count("CloseSession") == 1, 4000), "focus out closes the session");
+    let (mut reset_seq, mut close_seq) = (0, 0);
+    for call in c.gw.calls() {
+        if call.method == "PinyinReset" {
+            reset_seq = call.seq;
+        }
+        if call.method == "CloseSession" {
+            close_seq = call.seq;
+        }
+    }
+    check(reset_seq != 0 && reset_seq < close_seq, "PinyinReset comes before CloseSession");
+    check(preedit(c).is_empty() && c.app.seen.borrow().lookup.is_empty(), "the composition is cleared");
+}
+
+// 拼音和语音共用一个会话:先语音再拼音,只 OpenSession 一次。语音的 SessionEvents 流此时仍开着,拼音的同步 PinyinKey 照常在期限内返回。
+fn shared_session(c: &Ctx) {
+    open_session(&c.gw, "ib-shared");
+    speech_ok(&c.gw);
+    composing(&c.gw, "n", &["那", "哪", "呢", "拿", "内"]);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "voice starts");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "voice key released");
+    c.gw.push_event(ev_final("语音文本"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(wait_committed_and_cleared(c), "the voice result is committed");
+    check(c.app.press(KEY_N, 0), "pinyin works right after voice");
+    check(c.gw.count("OpenSession") == 1, "pinyin reuses the session opened for voice");
+    check(preedit(c) == "n", "the pinyin preedit is drawn");
+}
+
+// 同步的 PinyinKey(主线程上阻塞,有超时)与长连接的 SessionEvents 流共存:先做一次语音,让会话和事件流都在;
+// 然后让 Gateway 慢答一次 PinyinKey(300 ms,小于 700 ms 的超时),同时后台线程不停往事件流里推事件。
+// 要确认:调用没有死锁、没有超时(只调一次、预编辑画出来)、慢答期间推的事件没有丢也没有搅乱拼音的显示,之后流照常工作。
+fn pinyin_during_voice_stream(c: &Ctx) {
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    open_session(&c.gw, "ib-coexist");
+    speech_ok(&c.gw);
+    c.gw.pinyin_key.push(
+        crate::fake_gateway::Scripted::ok(pb::PinyinKeyResponse {
+            outcome: Some(pb::pinyin_key_response::Outcome::Result(pb::PinyinResult {
+                code: pb::PinyinOutcome::Composing as i32,
+                preedit: "n".to_string(),
+                cursor: 1,
+                page: Some(pb::CandidatePage { snapshot: 1, page_count: 1, page_size: 5, total: 2, texts: strings(&["那", "哪"]), ..Default::default() }),
+                ..Default::default()
+            })),
+        })
+        .delayed(Duration::from_millis(300)),
+    );
+    composing(&c.gw, "n", &["那", "哪"]);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+
+    // 先走一次完整的语音,事件流从此是开着的。
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "voice starts");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "voice key released");
+    c.gw.push_event(ev_final("先说一句"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(wait_committed_and_cleared(c), "the voice result is committed (the event stream is up)");
+
+    // 后台线程在 PinyinKey 阻塞主线程的那段时间里不停地推事件;事件由流的线程收到,再交给主线程,所以要等 PinyinKey 返回才会被处理。
+    let stop = AtomicBool::new(false);
+    let pushed = std::sync::atomic::AtomicUsize::new(0);
+    let started = Instant::now();
+    let gw = &c.gw; // 只借假 Gateway 给线程:Ctx 里的 GLib 对象不能跨线程
+    let (stop_ref, pushed_ref) = (&stop, &pushed);
+    let handled = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while !stop_ref.load(Ordering::SeqCst) {
+                gw.push_event(ev_lanes(&[("doubao", "无关的草稿")]));
+                pushed_ref.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let handled = c.app.press(KEY_N, 0);
+        stop.store(true, Ordering::SeqCst);
+        handled
+    });
+    let elapsed = started.elapsed();
+    check(handled, "letter n is consumed while the event stream is busy");
+    check(c.gw.count("PinyinKey") == 1, "PinyinKey was called exactly once (no timeout, no retry)");
+    check(elapsed >= Duration::from_millis(280) && elapsed < Duration::from_millis(1500), "the slow PinyinKey took its 300 ms and the key returned (no deadlock)");
+    check(pushed.load(Ordering::SeqCst) >= 15, "events kept flowing from the Gateway while the main thread was blocked");
+    check(c.app.pump_until(|| preedit(c) == "n", 2000), "the pinyin preedit is drawn after the event burst is processed");
+    c.app.pump(300);
+    check(preedit(c) == "n", "the leftover voice events did not overwrite the pinyin preedit");
+    check(c.app.seen.borrow().commits == strings(&["先说一句"]), "no stray commit came from the leftover events");
+    // 流还活着:之后的拼音键照常答复。
+    check(c.app.press(KEY_N, 0), "pinyin still works afterwards");
+    check(c.gw.count("PinyinKey") == 2, "the second PinyinKey went through");
+    check(c.gw.count("OpenSession") == 1, "the same session served voice and both pinyin keys");
+}
+
+// 独立语音视图(决策 0005、0006):辅助进程在时,语音面板画在它里面,预编辑不被占用。
+// 引擎进程由守护进程拉起,辅助进程的 socket 在默认位置($XDG_RUNTIME_DIR/pinshuo-ui.sock)。
+fn voice_ui_panel(c: &Ctx) {
+    let helper = c.helper();
+    open_session(&c.gw, "ib-ui");
+    speech_press_ok(&c.gw); // 预热的点按
+    speech_release_ok(&c.gw);
+    speech_ok(&c.gw); // 真正的一段
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+
+    // 点按一次让引擎进程去连辅助进程(每次按下都会预热连接);点按不画任何东西。
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "a warm-up tap: press is consumed");
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "a warm-up tap: release is consumed");
+    check(c.app.pump_until(|| helper.hello_count() >= 1, 6000), "the engine process connected to the helper");
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Listening));
+    c.gw.push_event(ev_no_speech());
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended)); // 点按的这一段到此结束,下一次按下才是新的一段
+    c.app.pump(500);
+    check(c.app.seen.borrow().shown_preedits.is_empty(), "the warm-up tap drew nothing");
+
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "Alt_R press starts voice");
+    check(
+        c.app.pump_until(|| helper.scene_count() >= 1 && c.app.seen.borrow().preedit.is_empty() && !c.app.seen.borrow().shown_preedits.is_empty(), 4000),
+        "the helper got the listening scene and the preedit was withdrawn after SHOWN",
+    );
+    check(c.app.release(IBUS_KEY_ALT_R, 0), "Alt_R release is consumed");
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Recognizing));
+    c.gw.push_event(ev_draft("你好草稿"));
+    check(c.app.pump_until(|| helper.any_content_in("你好草稿"), 4000), "the draft reaches the helper");
+    check(preedit(c).is_empty(), "the draft is not drawn as preedit");
+    c.gw.push_event(ev_final("你好世界"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(
+        c.app.pump_until(
+            || {
+                let all = helper.scenes();
+                !commits(c).is_empty() && all.last().is_some_and(|scene| !scene.has_voice)
+            },
+            4000,
+        ),
+        "the final result is committed and the panel is hidden",
+    );
+    check(commits(c) == strings(&["你好世界"]), "the committed text is the final result");
+    check(!c.app.seen.borrow().shown_preedits.iter().any(|p| p == "你好草稿"), "the draft was never drawn as preedit");
+}
+
+// 选择卡打开时:引擎先接住键(不交给拼音):Down、Shift+Tab 移动,修饰键放行,字母吞掉(拼音不组合),
+// 数字 2 确认第 2 项,之后的键吞掉;SpeechFinal 上屏。
+fn voice_choice_keys(c: &Ctx) {
+    open_session(&c.gw, "ib-choice");
+    speech_press_ok(&c.gw);
+    for _ in 0..3 {
+        choose_ok(&c.gw); // MOVE 两次、CONFIRM 一次
+    }
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo");
+
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "Alt_R press starts voice in the pinshuo engine");
+    c.gw.push_event(ev_lanes(&two_items()));
+    c.gw.push_event(ev_choice(7, &two_items(), 0));
+    check(wait_preedit(c, "[1 豆包:你好]  2 讯飞:你号"), "the choice is drawn in the preedit");
+    check(c.app.press(KEY_DOWN, 0), "Down is consumed while choosing");
+    check(preedit(c) == "1 豆包:你好  [2 讯飞:你号]", "Down moves the highlight at once");
+    check(c.app.press(KEY_TAB, IBUS_SHIFT_MASK), "Shift+Tab is consumed while choosing");
+    check(preedit(c) == "[1 豆包:你好]  2 讯飞:你号", "Shift+Tab moves the highlight back");
+    check(!c.app.press(IBUS_KEY_SHIFT_L, 0), "a bare modifier passes to the application");
+    check(c.app.press(KEY_A, 0), "a letter is swallowed while choosing");
+    check(c.gw.count("PinyinKey") == 0, "the letter never reaches the pinyin side");
+    check(c.app.press(KEY_2, 0), "digit 2 is consumed");
+    check(c.app.release(KEY_2, 0), "its release is swallowed");
+    check(c.app.press(KEY_RETURN, 0), "Return after the confirm is swallowed");
+    check(
+        choose_calls(&c.gw)
+            == vec![(pb::ChooseAction::Move as i32, 1), (pb::ChooseAction::Move as i32, 0), (pb::ChooseAction::Confirm as i32, 1)],
+        "MOVE 1, MOVE 0, then CONFIRM index 1 (digit 2); nothing more",
+    );
+    c.gw.push_event(ev_final("你号"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    check(wait_committed_and_cleared(c), "SpeechFinal commits and clears the preedit");
+    check(commits(c) == strings(&["你号"]), "the committed text is the chosen one");
+}
+
+// 选择卡打开时按 Esc:SpeechCancel,不上屏。
+fn voice_choice_esc(c: &Ctx) {
+    open_session(&c.gw, "ib-choice-esc");
+    speech_press_ok(&c.gw);
+    speech_cancel_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "press starts voice");
+    c.gw.push_event(ev_choice(3, &two_items(), 0));
+    check(wait_preedit(c, "[1 豆包:你好]  2 讯飞:你号"), "the choice is drawn in the preedit");
+    check(c.app.press(IBUS_KEY_ESCAPE, 0), "Esc is consumed while choosing");
+    check(c.gw.count("SpeechCancel") == 1, "Esc sends SpeechCancel once");
+    check(choose_calls(&c.gw).is_empty(), "Esc sends no SpeechChoose");
+    check(preedit(c).is_empty() && commits(c).is_empty(), "the preedit is cleared and nothing is committed");
+}
+
+// 界面辅助进程画选择卡;它报告点了第 2 项 -> CONFIRM index 1。
+fn voice_choice_ui(c: &Ctx) {
+    let helper = c.helper();
+    open_session(&c.gw, "ib-choice-ui");
+    speech_press_ok(&c.gw);
+    choose_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+
+    check(c.app.press(IBUS_KEY_ALT_R, 0), "press starts voice");
+    c.gw.push_event(ev_lanes(&two_items()));
+    c.gw.push_event(ev_choice(9, &two_items(), 0));
+    check(c.app.pump_until(|| helper.scenes().last().is_some_and(|scene| scene.has_choice), 4000), "the helper gets the choice scene");
+    let seq = helper.scenes().last().map(|scene| scene.seq).unwrap_or(0);
+    check(preedit(c).is_empty(), "the preedit stays empty while the helper shows the choice");
+    check(helper.push_choice_picked(seq, 1), "the helper reports a click on item 2");
+    check(c.app.pump_until(|| c.gw.count("SpeechChoose") == 1, 4000), "the click sends SpeechChoose");
+    check(choose_calls(&c.gw) == vec![(pb::ChooseAction::Confirm as i32, 1)], "the click is CONFIRM index 1");
+}
+
+// 悬浮工具栏与设置入口(决策 0004):引擎启用时告诉辅助进程 Toolbar active=true;
+// 引擎属性里的"设置…"被点击时发 OpenSettings(拼音引擎无 page,纯语音引擎是 "voice");引擎停用时 active=false。
+fn last_toolbar_active(c: &Ctx) -> bool {
+    c.helper().toolbars().last().is_some_and(|t| t.active)
+}
+
+fn toolbar_engine(c: &Ctx) {
+    let helper = c.helper();
+    c.app.set_engine("pinshuo");
+    check(c.app.pump_until(|| last_toolbar_active(c), 6000), "enabling the pinyin engine shows the toolbar (active=true)");
+    check(helper.opened_settings().is_empty(), "no settings window is opened by itself");
+    c.app.property_activate("pinshuo-settings");
+    check(c.app.pump_until(|| helper.opened_settings().len() == 1, 4000), "activating the settings property sends OpenSettings");
+    let opened = helper.opened_settings();
+    check(opened.len() == 1 && opened[0].is_empty(), "the pinyin engine opens the settings window at its default page");
+}
+
+fn toolbar_voice_engine(c: &Ctx) {
+    let helper = c.helper();
+    c.app.set_engine("pinshuo-voice");
+    check(c.app.pump_until(|| last_toolbar_active(c), 6000), "enabling the voice engine shows the toolbar (active=true)");
+    c.app.property_activate("pinshuo-settings");
+    check(c.app.pump_until(|| helper.opened_settings().len() == 1, 4000), "activating the settings property sends OpenSettings");
+    let opened = helper.opened_settings();
+    check(opened.len() == 1 && opened[0] == "voice", "the voice engine opens the voice page");
+}
+
+fn toolbar_disable(c: &Ctx) {
+    let helper = c.helper();
+    c.app.set_engine("pinshuo");
+    check(c.app.pump_until(|| last_toolbar_active(c), 6000), "enabling the pinyin engine shows the toolbar");
+    c.app.set_engine("xkb:us::eng");
+    check(
+        c.app.pump_until(|| !helper.toolbars().is_empty() && !last_toolbar_active(c), 6000),
+        "switching to another engine hides the toolbar (active=false)",
+    );
+}
+
+fn toolbar_unsupported(c: &Ctx) {
+    let helper = c.helper();
+    assert!(!helper.toolbar.load(Ordering::SeqCst) && !helper.settings_panel.load(Ordering::SeqCst));
+    c.app.set_engine("pinshuo");
+    check(c.app.pump_until(|| helper.hello_count() >= 1, 6000), "the engine connected to the helper");
+    c.app.property_activate("pinshuo-settings");
+    c.app.pump(800);
+    check(helper.toolbars().is_empty(), "a helper without the toolbar feature gets no Toolbar");
+    check(helper.opened_settings().is_empty(), "a helper without the settings feature gets no OpenSettings");
+}

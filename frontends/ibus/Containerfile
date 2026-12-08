@@ -1,21 +1,22 @@
-# 构建和测试镜像:IBus 前端(frontends/ibus)。宿主只需要 podman;ibus-devel、gRPC、protobuf 都只在镜像里。
-# protobuf 用 protobuf3 这一套,原因同 frontends/fcitx5/Containerfile。
+# 构建和测试镜像:IBus 前端(frontends/ibus)。宿主只需要 podman;Rust 工具链、ibus-devel 都只在镜像里。
+# 前端是纯 Rust(决策 0020),没有 C/C++ 要编;gcc 只当链接器用。CMake 和 ninja 只是安装和打包的驱动(CMakeLists.txt)。
+# protoc 由 protoc-bin-vendored 提供,不需要系统的 protobuf 和 gRPC。
 # ibus-daemon 在容器里临时起,不碰宿主的桌面会话。
 FROM registry.fedoraproject.org/fedora:45
 
-RUN dnf -y install \
+RUN dnf -y --setopt=retries=10 install --setopt=install_weak_deps=False \
         ibus \
         ibus-devel \
+        glib2-devel \
         dbus-daemon \
-        gcc-c++ \
+        rust \
+        cargo \
+        gcc \
+        pkgconf-pkg-config \
         rpm-build \
         cmake \
         ninja-build \
-        pkgconf-pkg-config \
-        protobuf3-devel \
-        protobuf3-compiler \
-        grpc-devel \
-        grpc-plugins \
-    && dnf clean all
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
 
 WORKDIR /src

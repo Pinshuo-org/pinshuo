@@ -1,0 +1,40 @@
+[package]
+name = "pinshuo-tsf-proxy"
+description = "pinshuo-tsf 的 Rust 代理进程:管道服务端加拼音状态机,经 gRPC 连 Gateway(决策 0015 的代理一侧)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_tsf_proxy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-proxy"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-tsf-ipc = { path = "../ipc" }
+pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+# 版本与根工作区的 [workspace.dependencies] 一致;不启用 TLS,只连 127.0.0.1 明文。
+tonic = "0.14"
+prost = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-stream = { version = "0.1", features = ["net"] }

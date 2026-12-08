@@ -1,7 +1,8 @@
 #!/bin/bash
 # 在容器里运行:构建 IBus 的 RPM,检查每个包装了什么、依赖什么,再按"只装语音""只装拼音""都装"装进系统,
 # 起真实的 ibus-daemon,让它按装好的组件文件拉起装好的引擎进程(不是构建目录里的),跑场景,最后卸载并确认什么都没留下。
-# 由 run-in-container.sh package 调用。源码在 /src(只读),构建在 /work/pkg。
+# 由 run-in-container.sh package 调用。源码在 /src(只读),cmake 的构建目录在 /work/pkg,cargo 的产物在 $CARGO_TARGET_DIR(缓存卷)。
+# 容器没有网络:crate 来自 CARGO_HOME 里 engine 模式已下载的缓存(CARGO_NET_OFFLINE=true)。
 # 测试包没有签名,所以安装时用 --nosignature;发行的包要签名(见 README 的"发行打包")。
 # 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
 set -uo pipefail
@@ -27,8 +28,13 @@ no_missing_libs() {
     return $bad
 }
 
+mkdir -p /work
+export CARGO_NET_OFFLINE=true
+# 场景用的 harness(cargo 示例程序)。它不装进包里,只用来当"应用"驱动装好的引擎。
+cargo build --locked --example ibus-harness --manifest-path /src/frontends/ibus/Cargo.toml >/work/harness-build.log 2>&1 || { cat /work/harness-build.log; echo "FAIL build harness"; exit 1; }
+HARNESS=$CARGO_TARGET_DIR/debug/examples/ibus-harness
 cmake -S /src/frontends/ibus -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr >/dev/null || exit 1
-cmake --build /work/pkg --parallel >/dev/null || exit 1
+cmake --build /work/pkg --parallel >/work/build.log 2>&1 || { tail -30 /work/build.log; echo "FAIL cmake --build (cargo release)"; exit 1; }
 (cd /work/pkg && cpack -G RPM >/work/cpack.log 2>&1) || { cat /work/cpack.log; echo "FAIL cpack"; exit 1; }
 cd /work/pkg
 V=0.1.0-1
@@ -38,13 +44,10 @@ VOICE=$(ls pinshuo-ibus-voice-$V.*.rpm)
 check $([ "$(ls -1 *.rpm | wc -l)" -eq 3 ]; echo $?) "exactly three packages: common, pinyin, voice"
 
 LIBEXEC=/usr/libexec
-CORE=/usr/lib64/pinshuo
 COMP=/usr/share/ibus/component
 ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
 same_list "$COMMON" "$LIBEXEC/ibus-engine-pinshuo
-$CORE
-$CORE/libpinshuo_core.so
-$ICON"; check $? "common holds the engine binary, the core library and the icon (and owns only its own directory)"
+$ICON"; check $? "common holds the engine binary and the icon (the core is linked into the engine, no separate library)"
 same_list "$PINYIN" "$COMP/pinshuo.xml"; check $? "pinyin holds only its component file"
 same_list "$VOICE" "$COMP/pinshuo-voice.xml"; check $? "voice holds only its component file"
 
@@ -56,6 +59,7 @@ done
 rpm -qp --suggests "$VOICE" | grep "^pinshuo-ui$" >/dev/null; check $? "voice suggests the pinshuo-ui helper"
 rpm -qp --suggests "$PINYIN" | grep "^pinshuo-ui$" >/dev/null; check $? "pinyin suggests the pinshuo-ui helper (the candidate card)"
 rpm -qp --requires "$COMMON" | grep "libibus" >/dev/null; check $? "common requires libibus (computed from the ELF, not hand-written)"
+! rpm -qp --requires "$COMMON" | grep -E "libgrpc|libprotobuf|libpinshuo_core|libstdc\+\+" >/dev/null; check $? "common does not require grpc, protobuf, a core library or libstdc++ (pure Rust)"
 rpm -i --nosignature --test "$VOICE" 2>/dev/null; rc=$?; check $([ $rc -ne 0 ]; echo $?) "voice alone without common is refused by rpm"
 
 # 装好的组件文件里的 <exec> 必须指向装好的引擎。
@@ -74,7 +78,7 @@ run_scenario() { # run_scenario <场景> <守护进程要认出的引擎名>
     timeout 120 dbus-run-session -- bash -c "
         ibus-daemon --replace --panel disable --xim=false >/work/daemon-$1.log 2>&1 &
         for i in \$(seq 1 100); do ibus list-engine 2>/dev/null | grep -q $2 && break; sleep 0.1; done
-        /work/pkg/ibus-harness $1 /work/gw.sock
+        $HARNESS $1 /work/gw.sock
     "
 }
 list_engines() {
@@ -97,8 +101,8 @@ rpm -i --nosignature "$COMMON" "$VOICE"
 [ -f $COMP/pinshuo-voice.xml ] && [ ! -e $COMP/pinshuo.xml ]; check $? "only the voice component is on the system"
 check_exec pinshuo-voice.xml pinshuo-voice; check $? "the installed voice component points at the installed engine"
 check_icon pinshuo-voice.xml; check $? "the installed voice component names an icon file that exists"
-no_missing_libs $LIBEXEC/ibus-engine-pinshuo $CORE/libpinshuo_core.so; check $? "installed engine and core resolve all their libraries"
-ldd $LIBEXEC/ibus-engine-pinshuo | grep "libpinshuo_core.so => $LIBEXEC/../lib64/pinshuo/libpinshuo_core.so" >/dev/null; check $? "the engine finds the installed core"
+no_missing_libs $LIBEXEC/ibus-engine-pinshuo; check $? "the installed engine resolves all its libraries"
+! ldd $LIBEXEC/ibus-engine-pinshuo | grep -E "libgrpc|libprotobuf|libstdc\+\+|pinshuo_core" >/dev/null; check $? "the installed engine links no C++ runtime, grpc or core library"
 [ "$(list_engines)" = "pinshuo-voice " ]; check $? "ibus lists only the voice engine"
 run_scenario voice-hold-release pinshuo-voice; check $? "the installed voice engine dictates and commits (voice-hold-release)"
 run_scenario voice-ui-panel pinshuo-voice; check $? "the installed voice engine uses the helper's panel (voice-ui-panel)"
@@ -119,7 +123,7 @@ rpm -e pinshuo-ibus-pinyin
 [ "$(list_engines)" = "pinshuo-voice " ]; check $? "ibus lists only the voice engine again"
 run_scenario voice-hold-release pinshuo-voice; check $? "voice still works after pinyin is removed"
 rpm -e pinshuo-ibus-voice pinshuo-ibus-common
-[ -z "$(rpm -qa 'pinshuo*')" ] && ! ls $LIBEXEC/ibus-engine-pinshuo $CORE $COMP/pinshuo* 2>/dev/null; check $? "nothing of pinshuo is left on the system"
+[ -z "$(rpm -qa 'pinshuo*')" ] && ! ls $LIBEXEC/ibus-engine-pinshuo $COMP/pinshuo* 2>/dev/null; check $? "nothing of pinshuo is left on the system"
 
 echo "=== install pinyin only (common + pinyin)"
 rpm -i --nosignature "$COMMON" "$PINYIN"

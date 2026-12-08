@@ -1,0 +1,101 @@
+//! 热键和修饰键的判断。纯函数,不碰 libibus 的状态。
+
+use std::ffi::CString;
+
+use crate::ffi::*;
+
+/// 带这些修饰键的键不交给拼音(交还应用)。
+pub const PINYIN_BLOCKING_MASK: u32 = IBUS_SHIFT_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+/// 选择卡里带这些修饰键的数字和方向键按 Other 处理。
+pub const CHORD_MASK: u32 = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+
+/// 语音热键本身以外的修饰键按住时,热键不触发(与 fcitx5 一侧一致)。
+pub fn disallowed_modifiers_for_voice(key: u32) -> u32 {
+    let mut mask = 0;
+    if key != IBUS_KEY_SHIFT_L && key != IBUS_KEY_SHIFT_R {
+        mask |= IBUS_SHIFT_MASK;
+    }
+    if key != IBUS_KEY_CONTROL_L && key != IBUS_KEY_CONTROL_R {
+        mask |= IBUS_CONTROL_MASK;
+    }
+    if key != IBUS_KEY_ALT_L && key != IBUS_KEY_ALT_R {
+        mask |= IBUS_MOD1_MASK;
+    }
+    if key != IBUS_KEY_SUPER_L && key != IBUS_KEY_SUPER_R {
+        mask |= IBUS_SUPER_MASK;
+    }
+    mask
+}
+
+/// 键名 → IBus keyval。名字为空用默认的右 Alt;名字不认识时也用右 Alt,并通过 `warn` 说一声。
+/// `lookup` 是名字到 keyval 的函数(真实的是 `ibus_keyval_from_name`,测试里可以换)。
+pub fn resolve_voice_key(name: &str, lookup: impl Fn(&str) -> u32, warn: impl Fn(&str)) -> u32 {
+    if name.is_empty() {
+        return IBUS_KEY_ALT_R;
+    }
+    let key = lookup(name);
+    if key == IBUS_KEY_VOID_SYMBOL {
+        warn(&format!(
+            "pinshuo: invalid voice key '{name}' ({} or the {} file); using Alt_R",
+            pinshuo_frontend_core::voice_key::VOICE_KEY_ENV,
+            pinshuo_frontend_core::voice_key::VOICE_KEY_FILE
+        ));
+        return IBUS_KEY_ALT_R;
+    }
+    key
+}
+
+/// `ibus_keyval_from_name`。名字里有 NUL 的不可能是键名。
+pub fn keyval_from_name(name: &str) -> u32 {
+    match CString::new(name) {
+        // SAFETY: 参数是有效的 C 字符串。
+        Ok(c) => unsafe { ibus_keyval_from_name(c.as_ptr()) },
+        Err(_) => IBUS_KEY_VOID_SYMBOL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn the_voice_key_itself_is_not_a_blocking_modifier() {
+        let all = IBUS_SHIFT_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+        assert_eq!(disallowed_modifiers_for_voice(IBUS_KEY_ALT_R), all & !IBUS_MOD1_MASK);
+        assert_eq!(disallowed_modifiers_for_voice(IBUS_KEY_ALT_L), all & !IBUS_MOD1_MASK);
+        assert_eq!(disallowed_modifiers_for_voice(IBUS_KEY_SHIFT_R), all & !IBUS_SHIFT_MASK);
+        assert_eq!(disallowed_modifiers_for_voice(IBUS_KEY_CONTROL_L), all & !IBUS_CONTROL_MASK);
+        assert_eq!(disallowed_modifiers_for_voice(IBUS_KEY_SUPER_R), all & !IBUS_SUPER_MASK);
+        assert_eq!(disallowed_modifiers_for_voice(0xff13 /* Pause */), all);
+    }
+
+    #[test]
+    fn an_empty_name_is_the_default_without_a_warning() {
+        let warned = RefCell::new(Vec::new());
+        let key = resolve_voice_key("", |_| panic!("no lookup for an empty name"), |m| warned.borrow_mut().push(m.to_string()));
+        assert_eq!(key, IBUS_KEY_ALT_R);
+        assert!(warned.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_known_name_is_used() {
+        let key = resolve_voice_key("Shift_R", |n| if n == "Shift_R" { IBUS_KEY_SHIFT_R } else { IBUS_KEY_VOID_SYMBOL }, |_| panic!("no warning"));
+        assert_eq!(key, IBUS_KEY_SHIFT_R);
+    }
+
+    #[test]
+    fn an_unknown_name_falls_back_to_alt_r_and_says_so() {
+        let warned = RefCell::new(Vec::new());
+        let key = resolve_voice_key("NoSuch", |_| IBUS_KEY_VOID_SYMBOL, |m| warned.borrow_mut().push(m.to_string()));
+        assert_eq!(key, IBUS_KEY_ALT_R);
+        assert_eq!(warned.borrow().len(), 1);
+        assert!(warned.borrow()[0].contains("NoSuch") && warned.borrow()[0].contains("PINSHUO_VOICE_KEY"));
+    }
+
+    #[test]
+    fn real_libibus_names() {
+        assert_eq!(keyval_from_name("Alt_R"), IBUS_KEY_ALT_R);
+        assert_eq!(keyval_from_name("nul\0name"), IBUS_KEY_VOID_SYMBOL);
+    }
+}

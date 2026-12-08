@@ -171,7 +171,6 @@ public:
     }
     void clearPreedit() override { showPreedit(std::string()); }
     void commit(const std::string &text) override { ibus_engine_commit_text(engine_, ibus_text_new_from_string(text.c_str())); }
-    void pinyinCompositionLost() override { session_->notifyCompositionLost(); }
 
     std::unique_ptr<pinshuo::UiTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
         return glibStartTimer(delay, std::move(fn));

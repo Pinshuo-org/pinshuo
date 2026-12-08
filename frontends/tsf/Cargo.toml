@@ -1,0 +1,19 @@
+# Windows 前端的 Rust 实现(实验,评估能否用 Rust 完整实现;结论见 README.md)。
+# 独立工作区:代理和 DLL 只在 Windows 上有意义,不能放进根 Cargo 工作区(那里 `cargo build --workspace` 要在 Linux 上通过)。
+# ipc crate 与 C++ 版 frontends/tsf/src/ipc.h 线协议字节一致,所以 C++ 和 Rust 的 DLL、代理可以互换着用。
+[workspace]
+resolver = "2"
+members = ["ipc", "proxy", "dll", "desktop-test"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[profile.release]
+# panic=abort 会让宿主应用一起崩;保持 unwind,在每个 COM 入口 catch_unwind。
+panic = "unwind"
+opt-level = "s"
+lto = true
+strip = true

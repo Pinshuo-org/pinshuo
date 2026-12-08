@@ -89,7 +89,6 @@ public:
     }
     void clearPreedit() override { showPreedit(std::string()); }
     void commit(const std::string &text) override { ic_->commitString(text); }
-    void pinyinCompositionLost() override { session_->notifyCompositionLost(); }
 
     std::unique_ptr<VoiceTimer> startTimer(std::chrono::milliseconds delay, std::function<void()> fn) override {
         auto timer = std::make_unique<Timer>();

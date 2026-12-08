@@ -235,11 +235,6 @@ pb::SessionEvent evNoSpeech() {
     return ev;
 }
 
-pb::SessionEvent evCompositionLost() {
-    pb::SessionEvent ev;
-    ev.mutable_pinyin_composition_lost()->set_code(pb::CLIENT_ERROR_CODE_PINYIN_COMPOSING);
-    return ev;
-}
 // 多引擎的测试数据(与 voice-core-harness 的同名函数相同)。
 pb::SessionEvent evLanes(const std::vector<std::pair<std::string, std::string>> &lanes) {
     pb::SessionEvent ev;
@@ -407,30 +402,80 @@ void runDuringComposing(Context &c) {
     c.finish();
 }
 
-// Gateway 经语音插件读的事件流告知拼音组合丢失:拼音插件(另一个插件)的预编辑要被清掉。
-void runCompositionLostEvent(Context &c) {
-    pushOpenSession(*c.gw, "voice-s6");
-    pushSpeechPressOk(*c.gw);
-    pushSpeechReleaseOk(*c.gw);
+std::string lastCandidate(Context &c) {
+    auto list = c.active->inputPanel().candidateList();
+    if (!list || list->size() == 0) return std::string();
+    return list->candidate(list->size() - 1).text().toString();
+}
+
+// 拼音事件流(PinyinEvents)与语音的 SessionEvents 分开:拼音插件自己开一条,不依赖语音插件有没有开流。
+// 候选在 Gateway 后台整合后推来更新:快照更新的替换当前页(预编辑不变);不比当前新的忽略。
+void runPinyinEventsCandidates(Context &c) {
+    pushOpenSession(*c.gw, "pe-s1");
+    pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"}); // 快照 1,共 5 个
+    pushCloseSession(*c.gw);
+
+    c.check(sendKey(c, "n", false), "n starts a pinyin composition");
+    c.check(c.gw->count("SessionEvents") == 0, "the pinyin plugin does not open the voice SessionEvents stream");
+    waitOnLoop(
+        c, [&c]() { return c.gw->count("PinyinEvents") == 1; },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "the pinyin plugin opens its own PinyinEvents stream for the session");
+            const auto calls = c.gw->calls();
+            for (const auto &call : calls) {
+                if (call.method == "PinyinEvents") c.check(call.sessionId == "pe-s1", "PinyinEvents is opened for the pinyin session");
+            }
+            pb::PinyinEvent update;
+            auto *page = update.mutable_candidates_updated()->mutable_page();
+            page->set_snapshot(2);
+            page->set_page_index(0);
+            page->set_page_count(3);
+            page->set_page_size(5);
+            page->set_total(15);
+            for (const char *t : {"那", "哪", "呢", "拿", "纳"}) page->add_texts(t);
+            c.gw->pushPinyinEvent(update);
+            // 事件在后台线程到达,经主线程投递后才画出来:这一页的最后一项换成了"纳"。
+            waitOnLoop(
+                c, [&c]() { return lastCandidate(c) == "纳"; },
+                [&c](bool timedOut) {
+                    c.check(!timedOut, "a candidates_updated event refreshes the shown page");
+                    c.check(preedit(c) == "n", "the preedit is unchanged by the update");
+                    // 不比当前新的快照:忽略,不回退。
+                    pb::PinyinEvent stale;
+                    auto *old = stale.mutable_candidates_updated()->mutable_page();
+                    old->set_snapshot(1);
+                    old->set_page_size(5);
+                    old->set_page_count(1);
+                    old->set_total(5);
+                    for (const char *t : {"那", "哪", "呢", "拿", "旧"}) old->add_texts(t);
+                    c.gw->pushPinyinEvent(stale);
+                    afterMs(c, 300, [&c]() {
+                        c.check(lastCandidate(c) == "纳", "an update with an older snapshot is ignored");
+                        c.finish();
+                    });
+                });
+        });
+}
+
+// Gateway 在拼音事件流里告知组合丢弃:预编辑被清掉。只开了拼音插件的流,语音没有参与。
+void runPinyinEventsLost(Context &c) {
+    pushOpenSession(*c.gw, "pe-s2");
     pushPinyinComposing(*c.gw, "n", {"那", "哪", "呢", "拿", "内"});
     pushCloseSession(*c.gw);
 
-    c.check(sendKey(c, "Alt_R", false), "Alt_R press starts voice and opens the event stream");
-    c.check(sendKey(c, "Alt_R", true), "Alt_R release");
-    c.gw->pushEvent(evPhase(pb::SPEECH_PHASE_ENDED));
-    // 没有可观察的"语音段已结束"信号(ENDED 经事件流异步到达):等一小段时间,足够它被处理。
-    const auto settled = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    c.check(sendKey(c, "n", false), "n starts a pinyin composition");
     waitOnLoop(
-        c, [settled]() { return std::chrono::steady_clock::now() >= settled; },
-        [&c](bool) {
-            // 语音段结束后拼音开始组合。
-            c.check(sendKey(c, "n", false), "pinyin composes after voice (shared session)");
-            c.check(preedit(c) == "n", "pinyin preedit is drawn");
-            c.gw->pushEvent(evCompositionLost());
+        c, [&c]() { return c.gw->count("PinyinEvents") == 1; },
+        [&c](bool timedOut) {
+            c.check(!timedOut, "the PinyinEvents stream is open");
+            pb::PinyinEvent lost;
+            lost.mutable_composition_lost()->set_code(pb::CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE);
+            c.gw->pushPinyinEvent(lost);
             waitOnLoop(
                 c, [&c]() { return preedit(c).empty(); },
-                [&c](bool timedOut) {
-                    c.check(!timedOut, "the composition-lost event from the voice plugin's stream clears the pinyin plugin's preedit");
+                [&c](bool timedOut2) {
+                    c.check(!timedOut2, "composition_lost on the PinyinEvents stream clears the preedit");
+                    c.check(c.gw->count("SessionEvents") == 0, "no voice stream was needed");
                     c.finish();
                 });
         });
@@ -879,7 +924,8 @@ const Scenario kScenarios[] = {
     {"speech-error-tap", nullptr, runSpeechErrorTap},
     {"speech-error-event", nullptr, runSpeechErrorEvent},
     // 语音是全局的(决策 0004):拼说不是当前输入法、甚至没装拼音插件,热键照样工作。
-    {"composition-lost-event", nullptr, runCompositionLostEvent},
+    {"pinyin-events-candidates", nullptr, runPinyinEventsCandidates},
+    {"pinyin-events-lost", nullptr, runPinyinEventsLost},
     {"ime-inactive", nullptr, runHoldRelease, true, false},
     {"voice-only", nullptr, runHoldRelease, false, false},
     {"ui-panel", nullptr, runUiPanel, true, true, true},

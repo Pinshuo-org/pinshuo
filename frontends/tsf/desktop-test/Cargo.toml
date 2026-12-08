@@ -1,0 +1,43 @@
+[package]
+name = "pinshuo-tsf-desktop-test"
+description = "Windows 前端的端到端测试程序:假 Gateway(任何平台)和桌面测试(仅 Windows,真 TSF)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_tsf_desktop_test"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fake-gateway"
+path = "src/bin/fake-gateway.rs"
+
+[[bin]]
+name = "desktop-test"
+path = "src/bin/desktop-test.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+# 版本与根工作区一致;不启用 TLS,只在 127.0.0.1 上明文。
+tonic = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_TextServices",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.101"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }

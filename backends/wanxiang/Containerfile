@@ -11,7 +11,7 @@ ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
 # ---- 工具链阶段:Rust 和 librime 开发包。测试脚本(tests/run-in-container.sh)也用这一阶段 ----
 FROM ${BASE_IMAGE} AS toolchain
-# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。gcc 编译 C 垫片。
+# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。gcc 只当链接器用(没有 C 代码)。
 RUN dnf -y --setopt=retries=10 install rust cargo gcc librime-devel librime librime-lua librime-octagram \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
