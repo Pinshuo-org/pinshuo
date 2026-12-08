@@ -49,6 +49,11 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - `[gateway] speech_final_timeout_ms`(10000,G3):松开语音之后等待最终结果的上限。超时后推出 `speech_error`
   (`CAPABILITY_UNAVAILABLE`,说明"语音识别超时,未得到最终结果"),然后 ENDED,取消先到达引擎。
   时长校验与其他时长项相同。
+- `[gateway] speech_engines`(空,决策 0007):多引擎语音。列出要同时识别的语音后端 id,顺序即优先级;
+  两个以上时按住说话会同时按下这些引擎,一致就合并上屏,不一致出选择卡;一个是只用它;不写按能力声明自动选。
+  id 必须是已登记的后端且不重复;列出的后端不要求有拼音。
+- `[gateway] speech_choice_wait_ms`(不写):选择卡的倒计时。不写时 3 秒加 1.4·log2(不同字数),最多 10 秒;
+  写 0 不倒计时;其余值为固定毫秒数。
 
 规则:必填项缺失、地址格式错、取值越界、后端 id 重复、没有后端、未知字段,都报明确错误。
 调节项缺省时使用上面的默认值。
@@ -138,6 +143,18 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
     此后要重新打开事件流才能再按下(没有事件流时按下返回 `INVALID_REQUEST`)。
   - **连接丢失**(后端断开、重启、换代):语音段丢失,推 `speech_error`(`CAPABILITY_UNAVAILABLE`)然后 ENDED。
     与拼音组合丢失同一套机制:事件流在能力快照变化时检查,不依赖前端的下一次调用。
+- **多引擎语音(`speech_engines` 两个以上)**:`frontend/speech_multi.rs`,单引擎路径不受影响。
+  - 按住对每个引擎同时发 SpeechPress,失败的那一路标为 `FAILED`,其余照常(全部失败才返回错误);
+    松开同时发 SpeechRelease;每路各有一个轮询任务,录音期间读草稿,松开后读最终结果。
+  - `SessionEvents` 多出 `speech_lanes`(各路状态与文字的全量快照,有变化才推)和 `speech_choice`。
+  - 全部通道结束后:没有文字推 `no_speech`(或全部失败时推语音错误);归并后只有一种文字,直接推 `final_result`
+    (合并规则见 `frontend/speech_merge.rs` 和决策 0007);两种以上推 `speech_choice`(含高亮、倒计时、不同处数量)。
+  - `SpeechChoose` RPC:`MOVE` 移动高亮并停止倒计时(Gateway 回推 `speech_choice`),`CONFIRM` 确认一项并推 `final_result`;
+    `index` 越界返回 `INVALID_REQUEST`;没有这次选择或 `choice_id` 过期返回 `UNKNOWN_SESSION`。
+    倒计时到点没有操作,Gateway 自动选 `auto_index`(优先级最高的引擎的那一项)。Esc 用 `SpeechCancel`。
+  - 收尾对每一路各取消一次;取消失败的那一路记入待取消清单,下次调用前补做。
+  - 能力状态:列出的引擎全部可用为 `AVAILABLE`,部分可用为 `DEGRADED`,都不可用为 `UNAVAILABLE`。
+  - 测试:`cargo test -p pinshuo-gateway --test client_multi_speech`(合并、选择、MOVE、倒计时、失败的一路、取消)。
 - **收尾与 ENDED 的语义(G3 调优 1)**:
   - 所有结束语音段的路径都经过同一个函数 `speech::end_segment`:正常结束、超时、取消、无语音、连接变化
     (能力快照或松开时的探测)、轮询回复为空、前端断开事件流,以及 CloseSession 的释放(共用 `release_on_engine`)。

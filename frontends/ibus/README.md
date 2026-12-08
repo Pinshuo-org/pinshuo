@@ -45,7 +45,8 @@ bash frontends/ibus/tests/run-in-container.sh
 
 每个场景起一个临时的 `ibus-daemon`(`dbus-run-session` 提供会话总线)和一个假 Gateway,引擎进程由守护进程按组件文件启动;不碰宿主的桌面会话。`tests/ibus-harness.cpp` 扮演应用:创建输入上下文、设全局引擎、发按键,记录引擎发回的上屏、预编辑和候选表信号,断言它们和 Gateway 收到的请求。
 
-9 个场景:`voice-hold-release`、`voice-pass-through`(对其余按键放行、不碰 Gateway,带"引擎确实在线"的对照)、`voice-tap`、`voice-cancel`、`pinyin-compose`、`pinyin-blocks-voice`、`focus-out`(`PinyinReset` 先于 `CloseSession`)、`shared-session`(先语音后拼音只 `OpenSession` 一次)、`voice-ui-panel`(假辅助进程在默认 socket 上,语音面板不占预编辑)。
+12 个场景:`voice-hold-release`、`voice-pass-through`(对其余按键放行、不碰 Gateway,带"引擎确实在线"的对照)、`voice-tap`、`voice-cancel`、`pinyin-compose`、`pinyin-blocks-voice`、`focus-out`(`PinyinReset` 先于 `CloseSession`)、`shared-session`(先语音后拼音只 `OpenSession` 一次)、`voice-ui-panel`(假辅助进程在默认 socket 上,语音面板不占预编辑)、多引擎选择卡的 `voice-choice-keys`(拼说引擎里,选择卡打开时数字、方向、Tab、Enter 归语音、字母不进拼音、修饰键放行)、`voice-choice-esc`(Esc 取消)、`voice-choice-ui`(假辅助进程报告鼠标点第 2 项,发出 CONFIRM)。
+多引擎的键由 `engine_process_key_event` 先接住:选择卡打开时键盘归语音,修饰键交还应用,其余键按下时处理、抬起时吞掉。键值映射 `choiceKeyFromKeysym` 在 common 里,这里用 `static_assert` 核对 `IBUS_KEY_*` 与之同值。IBus 的选择卡没有候选表,鼠标点选只在辅助进程画着选择卡时有效(预编辑里没有可点的东西)。
 对引擎做了两次变异检查,都被测试发现:语音引擎也创建拼音状态机;失焦不放手会话。
 
 退出码:全部通过 0,有失败 1(跑完全部场景再返回);容器或构建失败返回对应的非零码。

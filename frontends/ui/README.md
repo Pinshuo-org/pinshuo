@@ -2,17 +2,19 @@
 
 用 Qt Quick 绘制候选卡片、语音面板和能力状态提示的独立进程。输入法前端(fcitx5、IBus、TSF 代理、macOS)拉起它,经本机 socket 说 `protocol/ui/` 的界面协议。它只显示,不处理按键,也不连 Gateway。决策见 `docs/decisions/0005`、`0006`。
 
-当前是**原型**:协议、渲染和安全规则可用;Linux 上有覆盖层(不抢焦点、置顶、点击穿透)和光标跟随。没有鼠标点选。音量条的数据由前端按 `VoicePanel.level` 送来(来源见 0006)。Hello 里它按实际模式报告 `overlay`、`caret_follow`:Wayland 且合成器有 wlr-layer-shell(KDE、sway 等)或 X11 时为真;GNOME、weston 等没有 layer-shell 的合成器,或拿不到覆盖层时为假,前端据此保留系统自带候选窗。Windows、macOS 的窗口薄壳没做。
+当前是**原型**:协议、渲染和安全规则可用;Linux 上有覆盖层(不抢焦点、置顶、点击穿透)和光标跟随。候选卡没有鼠标点选;语音的多引擎选择卡可以点一项(见"多引擎")。音量条的数据由前端按 `VoicePanel.level` 送来(来源见 0006)。Hello 里它按实际模式报告 `overlay`、`caret_follow`,并用 `mouse_pick` 报告能否接收鼠标点选(现在为真):Wayland 且合成器有 wlr-layer-shell(KDE、sway 等)或 X11 时为真;GNOME、weston 等没有 layer-shell 的合成器,或拿不到覆盖层时为假,前端据此保留系统自带候选窗。Windows、macOS 的窗口薄壳没做。
 
 ## 构成
 
 | 文件 | 作用 |
 | --- | --- |
 | `src/server.rs` | `UiService` 的 gRPC 服务,不依赖 Qt。校验 Hello 和版本,按 seq 过滤过期的 Scene,每个 Scene 回一条 SceneResult,流关闭时收起界面。界面一侧只通过 `Sink` 接口,测试用假实现。 |
-| `src/view.rs` | 把 Scene 展平成 QML 能直接用的状态(候选用 U+001F 连成一个字符串、高亮越界截断、音量限幅、能力提示文字)。 |
+| `src/view.rs` | 把 Scene 展平成 QML 能直接用的状态(候选用 U+001F 连成一个字符串、高亮越界截断、音量限幅、能力提示文字;多引擎的通道和选择卡 JSON)。 |
+| `src/diff.rs` | 多引擎选择卡用的字级差异:标点不算差异,LCS 对齐,按台阶的锚点和区域算法;列对齐、前后 3 字折叠。纯逻辑,有单元测试。 |
+| `src/engines.rs` | 引擎 id 到台阶的名字和颜色(六个引擎),未知 id 用中性灰。 |
 | `src/bridge.rs` | cxx-qt 的 `UiBridge`:属性即界面状态;`Sink` 的 Qt 实现经 `qt_thread().queue` 把更新排回主线程。 |
 | `src/verify.rs` | 校验动画用的草稿与最终文字对比(移植台阶的 `verify_segments()`),`src/settings.rs`:大小、屏幕偏好、提示音开关的文件与环境变量。 |
-| `qml/main.qml` | 台阶风格的候选卡片(数字徽标、空格标签、预编辑字母动画、弹簧高亮方块、累计行与待确认词、翻页脚注)、语音胶囊(圆点光环、7 根条、完成对勾、失败抖动)、提示条;配色、字体、动画速度来自 `ui.theme`。对照清单见 `docs/ui-parity-taijie.md`。`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
+| `qml/main.qml` | 台阶风格的候选卡片(数字徽标、空格标签、预编辑字母动画、弹簧高亮方块、累计行与待确认词、翻页脚注)、语音胶囊(圆点光环、7 根条、完成对勾、失败抖动)、多引擎通道和选择卡(差异、折叠、倒计时、按键提示)、提示条;配色、字体、动画速度来自 `ui.theme`。对照清单见 `docs/ui-parity-taijie.md`。`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
 | `src/theme.rs` | 读 `~/.config/kdeglobals`、fcitx5 的 `classicui.conf`,按台阶的算法算出调色板和字体(纯逻辑,按文件时间戳缓存),`Appearance` 的覆盖项优先。 |
 | `src/sound.rs` | 提示音:合成木鱼点击(开始、完成),写缓存 WAV,交给 `pw-play`、`paplay`、`aplay` 之一播放;不阻塞,失败静音。 |
 | `src/locator.rs`、`kwin/pinshuo-caret.js` | Wayland + KWin 定位:把脚本经 D-Bus 装进 KWin(`$XDG_RUNTIME_DIR` 下写出脚本文件),脚本把系统候选窗的位置报给 `org.pinshuo.Ui /caret Locate`。只在 layer-shell 模式下启动;连不上会话总线或没有 KWin 就不启用,Hello 里 `locates_system_popup` 为假。 |
@@ -56,6 +58,16 @@ Debian 13 自带的 rustc 是 1.85,比 cxx、tonic 需要的 1.88 低,所以 Deb
 `real-desktop.sh` 在容器里只构建,测试在宿主上跑,辅助进程用真的 KWin:会在屏幕上短暂弹出卡片和语音面板,约一分钟,不改设置、不点击、不输入。位置不靠截图量(真实桌面的内容在变),而是让 KWin 经一个只读的脚本报告窗口几何(`src/real_tests.rs`)。需要宿主有 Qt 6 运行库、`layer-shell-qt`、`kscreen-doctor`、`busctl`、`dbus-monitor`。
 
 源码只读挂载;构建产物和 crates 缓存在 podman 命名卷里(`pinshuo-ui-target`、`pinshuo-ui-cargo`),不落到宿主仓库。构建要下载 crates,需要网络。`Cargo.lock` 单独以可写方式挂入,所以它会被更新,是要提交的文件。
+
+## 多引擎
+
+`VoicePanel` 带两条以上 `lanes` 时每个引擎一条通道;带 `choice` 时出现选择卡(取代通道)。两者都由 `view.rs` 转成 JSON 交给 QML(`ui.voiceLanes`、`ui.voiceChoice`),单引擎时都是空的,界面与原来一致。
+
+选择卡上点一项,QML 调 `ui.choicePick(index)`,桥把它发成 `ChoicePicked{scene_seq, index}`,经 `server.rs` 的 `Outbox` 写进当前打开的会话流(只有这个会话收得到)。倒计时用界面自己的时钟,按收到 Scene 的时刻往下数。
+
+`shots` 会渲染七个多引擎场景:`two_lanes_show_each_engines_draft`(两条通道,聆听)、`one_lane_ready_and_one_failed`、`three_lane_choice_with_second_highlighted`(三项选择卡,高亮第 2 项)、`choice_countdown_at_about_half`、`merged_choice_lists_both_engines_on_one_item`、`choice_gives_way_to_the_final_text`、`single_engine_panel_has_no_multi_engine_state`。PNG 在 `target-shots/<测试名>/`。
+
+没有验证的:真实鼠标点击选择卡;前端 `common/src/ui-client.*` 还不处理 `ChoicePicked`,也没有 `SpeechChoose` 的发送路径;协议 `ui.proto` 里 `mouse_pick` 的注释还写"候选可点",需要收窄;覆盖层模式下选择卡出现时切换输入穿透,没在 layer-shell 上实测。
 
 ## 已知事项
 

@@ -66,7 +66,7 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 | V10 | 取消 | 没有单独的取消状态,`HIDE` 直接离场 | "已取消" 文字 | 要做 ④(取消即直接离场,不显示文字);待用户确认 | 会话测试:`outcome=CANCELLED` 的 Scene 之后胶囊在 ≤ 300 毫秒内收起,期间无"已取消"字样 |
 | V11 | 校验动画(草稿与最终文字对比) | 完成时拿草稿与最终文字做字词级对比:一束光扫过草稿、被改的字用琥珀色加删除线、替换为绿色新字并落回文字色,标题变"已校正 N 处"/"已校验"。语音 306-321、472-488,`verify_segments()` 1326。来源是同一个引擎的草稿与最终结果,**不是**第二个引擎 | 没有。协议里 `VoicePanel` 同时有 `draft` 和 `final_text`,但结束时草稿不一定保留 | 待定:先不做;要做就需要前端在结束 Scene 里保留最后一版草稿(契约不变,前端改) | 若做:对比函数的单元测试(台阶 `voice-baseline.test.py`、`stats-voice-verify.test.py` 的用例可搬);渲染 PNG 对应台阶 `medium-6a…6e` |
 | V12 | 位置 | 默认"上中":距顶 12% 屏高(≥ 36 像素),向下生长;可选"中"、"下中"(距底 36)。语音 1052-1180 | 默认在屏幕高度 75% 处居中("下中"偏上),`Appearance.fallback_position` 未发。`main.qml` 65-70 | 要做 ④(默认改为上中);配置项本期不做 | `frontends/ui/tests/run-in-container.sh overlay`:无头 sway 里量胶囊顶边 ≈ 屏高 12%(容差 2 像素),并新增一例"下中" |
-| V13 | 多引擎并排、挑选窗、记录条、边缘光 | `DUAL_*` 命令、`EdgeLight`(只用在多引擎行内,语音 151、816)、挑选窗 | 无 | 本期不做 | 无 |
+| V13 | 多引擎并排、挑选窗、记录条、边缘光 | `DUAL_*` 命令、`EdgeLight`(只用在多引擎行内,语音 151、816)、挑选窗 | 多引擎部分已做(见七);记录条、选中率、边缘光、挑选窗的尺寸档位没做 | 多引擎:已做;其余本期不做 | 会话测试(见七),PNG 对照台阶 `dual-small-3-sentence`、`dual3-4-choose`、`dual-small-4-one-ready`、`dual3-3-one-ready-one-failed` |
 | V14 | 屏幕选择设置 | `voice-screen`、`--list-screens`。语音 1183-1236 | 窗口放在光标所在输出或第一块屏 | 本期不做(设置界面不在本期) | 无 |
 | V15 | 无障碍 | 状态栏角色,名称"语音输入:…" 。语音 1024-1029 | 没有 | 待定:低优先 | 若做:QML 里检查 `Accessible.name` |
 
@@ -105,7 +105,7 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 - 台阶的离屏截图是在固定窗口里按固定位置渲染的,不含定位逻辑(P1–P4 无从对比,只能读代码)。
 - 本清单的"拼说现状"来自读 `main.qml`、`card-view.cpp`、决策 0004/0006 和两张渲染图;没有逐项在运行中的拼说上操作过。
 - 验收方法里标"新增"的测试现在都不存在;标现有命令的(`shots`、`overlay`、`real-desktop.sh`、`ui-interop`)能运行,但目前覆盖不到本表要检查的细节。
-- 台阶本身没有的行为(鼠标点选、V11 之外的校验、设置界面)没有列入"要做"。
+- 台阶本身没有的行为(候选卡的鼠标点选、V11 之外的校验、设置界面)没有列入"要做"。语音选择卡的鼠标点选是拼说自己的功能(台阶没有),只在选择卡上做。
 
 ## 六、建议的做法顺序
 
@@ -123,7 +123,7 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 | C1 配色、C2 字体、C13 减弱动效 | 已实现:`src/theme.rs` 读 `kdeglobals` 和 `classicui.conf`,按台阶的算法出调色板(对比度保证 7/4.5/3),`AnimationDurationFactor`、`Appearance` 的覆盖项都进去 | `theme.rs` 的单元测试(调色板、对比度、解析、缓存、覆盖);已看图 | 真实 KDE 会话里切换主题后下一轮输入是否变色(只测了文件变化触发重读,没有在真桌面上换主题) |
 | C3–C11 候选卡片的外形与动效 | 已实现:`qml/main.qml` 重写,尺寸随字号,数字徽标和"空格"标签,预编辑字母升入加光标闪烁,弹簧高亮方块,五个常驻行错开入场,累计行(强调色落回、待确认词下划线、2 行滚动),词间只剩累计行,停留 280/360/1500/600 毫秒,离场上浮或下沉,宽度弹簧和高度 `OutExpo`,页脚 | 已看图(静态);overlay 测试量到了位置、大小范围、翻转、夹屏 | 清单里"新增"的状态探针**一个都没写**:动画的时间曲线(过冲、停留时长、字母颜色过渡)没有被测试检查过,只是照台阶的参数写的 |
 | C12 阴影 | 沿用叠几层半透明圆角矩形(没用 `MultiEffect`);待定项未决 | 已看图 | GPU 路径、真实桌面上的观感 |
-| C14 鼠标点选 | 不做:台阶的候选窗本身也是点击穿透、不处理鼠标,所以"同等效果"就是不处理;窗口点击穿透,Hello 报告 `mouse_pick=false`。要加是新功能,不是对齐 | — | — |
+| C14 鼠标点选 | 候选卡不做:台阶的候选窗本身也是点击穿透、不处理鼠标,所以"同等效果"就是不处理,候选卡窗口保持点击穿透。语音选择卡的一项可以点(见 V13) | 会话测试 `session_tests` 的 `expect_hello` 断言 `mouse_pick`;协议级测试 `a_choice_pick_reaches_the_open_session_only` | 真实鼠标点击没有测过 |
 | V1、V3、V5–V10、V12 语音胶囊 | 已实现:深色胶囊、圆点加两圈光环、7 根条(真实 `level` 加识别文字更新的能量加时间相位,识别时扫光)、聆听中/识别中/已输入/没听清/识别失败、入场弹簧与退场、完成对勾加绿环、失败抖动、取消直接离场、默认上中(12% 屏高,不小于 36) | 已看图(聆听、已输入);overlay 测试量了默认上中、中、下中、指定输出 | 对勾、环、抖动的**动画过程**没有检查;没听清和失败的画面没有看图;条形随音量变化没有测试 |
 | V2 大小档位 | 已实现(无界面):`small`(默认)、`medium`、`large`,来自环境变量 `PINSHUO_VOICE_SIZE` 或文件 `~/.config/pinshuo/voice-size`(环境变量是个大小时优先);每次语音面板出现时重读,改了下一次说话就生效。medium、large 把草稿展开成多行卡片 | `settings.rs` 单元测试(解析、环境变量与文件的先后);medium 的校验各阶段画面已看图 | large 的画面没有看图;设置**界面**没做(见下"设置界面") |
 | 完成信号 | 前端在最终文字上屏时先发一个 `ENDED/FINAL` 面板(带最后一版草稿和最终文字,`VoiceView::finish`),再按 LINGER 收起。契约没有改(`VoicePanel.draft`、`final_text` 本来就有)。辅助进程仍保留旧推断(聆听或识别之后的 LINGER 收起 = 完成,`View::voice_finished_by_hide`),给没发 `ENDED/FINAL` 的前端用 | 前端核心测试 `ui-shown` 断言收起前有一个 ENDED/FINAL 带草稿和最终文字、收起是 LINGER;辅助进程的单元测试(推断规则、校验 JSON);会话测试看到"已校正"画面 | 取消、失焦、被拼音接管走 IMMEDIATE,不会误判。真 fcitx5 加真辅助进程联调(`ui-interop`)这一轮没有重跑 |
@@ -140,6 +140,27 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 | P8 没有光标时的回退 | 卡片:屏幕高度 75% 处居中(与前一版相同);语音:见 V12 | overlay 测试 | — |
 
 真实桌面测试还抓到两个容器里测不出来的位置问题,已修:窗口在两块屏幕之间移动时,x 和 y 分两次写入会出现"新 x、旧 y"的中间位置,layer-shell 先换输出把真正的位置盖掉(现在合并成一次 `placeWindow`,换屏幕时不滑行);sway 测试里补了一例"同一个窗口换屏再换回"。
+
+### 多引擎(V13)
+
+本轮新加,按台阶 `taijie-voice-hud` 的 `DUAL_*` 通道和挑选窗做。协议没有改,用的是 `VoicePanel` 里已有的 `lanes`(两个及以上)和 `choice`:
+
+- **通道**:每个引擎一条,左侧是引擎名(用台阶的名字和颜色,`src/engines.rs`,未知 id 用中性灰)和状态(聆听是跳动的条、识别是三个点、就绪是绿色对勾、没听清、不可用),右侧是草稿或最终文字;与其他通道读得不同的字加琥珀色下划线。三个以上引擎时每条通道说它有几处不同。
+- **选择卡**:`choice` 有值时取代通道视图。相同的文字按引擎合并成一项(标题写"豆包+本地");每项编号、引擎名、差异数;差异在字级上算(`src/diff.rs`:标点不算差异,LCS 对齐,按台阶的锚点和区域算法),差异格子在列上对齐,前后各保留 3 个字,其余用"…"折叠,"全文"切换;倒计时用界面自己的时钟从收到的 `cd` 往下数,细条随之缩短;底部按键提示和"都不使用 Esc"。高亮项由 `highlight` 给出(越界截断)。
+- **点选**:点一项发 `ChoicePicked{scene_seq, index}`,经 `Outbox` 进入当前会话的流;只有当前打开的会话收得到,过期的 `scene_seq` 由前端判断。选择卡出现时窗口接收鼠标(覆盖层模式下本来是点击穿透),消失后恢复。
+- **单引擎不变**:只有一个引擎或没有多引擎数据时,胶囊、窗口大小、位置都照旧。
+
+验证:`src/diff.rs`、`src/view.rs`(`multi_tests`)、`src/engines.rs` 的单元测试;会话测试 `two_lanes_show_each_engines_draft`、`one_lane_ready_and_one_failed`、`three_lane_choice_with_second_highlighted`、`choice_countdown_at_about_half`、`merged_choice_lists_both_engines_on_one_item`、`choice_gives_way_to_the_final_text`、`single_engine_panel_has_no_multi_engine_state`,渲染的 PNG 在 `frontends/ui/target-shots/` 下同名目录。
+
+没做或没验证的:
+- 真实鼠标点击选择卡没有测过;点选的路径只在协议层(`a_choice_pick_reaches_the_open_session_only`)。
+- 前端 `common/src/ui-client.*` 还不处理 `ChoicePicked`,也没有 `SpeechChoose` 的发送路径,所以在真实输入法里点选目前不会生效。
+- 协议 `ui.proto` 里 `mouse_pick` 的注释写的是"候选可点",现在语音选择卡可点、候选卡不可点,注释需要收窄(归协议负责人)。
+- 窗口在覆盖层模式下运行时切换输入穿透(选择卡出现时取消穿透),在 layer-shell 上没有实测。
+- 窗口高度随内容变化,没有对屏幕边缘做专门测试。
+- CJK 字符的列宽是近似值,与台阶的字体度量会有偏差。
+- 选择卡的"都不使用"只是显示,按键由前端处理。
+- 视觉对照:两边都是离屏渲染、字体不同,只做了肉眼对比。`shots` 里倒计时那张是在动画进行中截的(60 毫秒),背景偏灰,不代表定稿的颜色。
 
 另外三处与清单无关、这一轮顺带改的:`snapshotTimer` 从 450 改成 650 毫秒(动画变长了);overlay 测试改成按"非黑像素"量卡片(卡片默认是深色);窗口的映射晚一个事件循环(`mapped`),否则 layer-shell 的表面会按旧大小映射、被截成一条。
 
