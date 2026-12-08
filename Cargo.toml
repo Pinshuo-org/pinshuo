@@ -5,6 +5,11 @@ resolver = "2"
 # (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
 members = ["crates/*", "backends/asr", "backends/doubao", "backends/fake", "backends/sogou", "backends/sogou/shim", "frontends/core", "frontends/ibus", "backends/wanxiang", "backends/xunfei", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
+# frontends/ibus 链接 glib/libibus 的开发库(pkg-config),宿主机不一定有;
+# 它在容器里构建和测试(frontends/ibus/tests/run-in-container.sh)。
+# 所以裸 `cargo build/test` 不含它,`-p pinshuo-ibus` 才含。
+default-members = ["crates/*", "backends/asr", "backends/doubao", "backends/fake", "backends/sogou", "backends/sogou/shim", "frontends/core", "backends/wanxiang", "backends/xunfei", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

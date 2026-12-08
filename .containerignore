@@ -19,5 +19,13 @@ runtime
 **/*.log
 **/.DS_Store
 
-# 构建不需要的前端原生代码(fcitx5 插件在 podman 测试容器里单独构建)
-frontends
+# 前端原生代码不进上下文(fcitx5 插件、ibus 引擎在各自的 podman 测试容器里构建)。
+# 但根 Cargo.toml 的工作区成员里有 frontends 下的 Rust crate,cargo 加载工作区时要读到它们的清单和源码,
+# 所以这几个目录要放行,否则 Gateway 和各后端镜像的 `cargo build` 在加载工作区时就失败。
+frontends/*
+!frontends/core
+!frontends/ibus
+!frontends/fcitx5
+frontends/fcitx5/*
+!frontends/fcitx5/core
+!frontends/fcitx5/fake-gateway
