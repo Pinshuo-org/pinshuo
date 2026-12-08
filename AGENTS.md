@@ -23,7 +23,7 @@
 - `frontends/`:原生前端,`common/`(框架无关的核心)、`fcitx5/`(拼音和语音是两个插件)、`ibus/`(一个引擎程序、两个引擎)、`tsf/`(计划)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板和拼音候选卡片优先画在界面辅助进程里(`common/src/ui-client.*`、`voice-view.*`、`card-view.*`),辅助进程不可用或不能覆盖时画在预编辑和系统候选窗里;候选卡片还要求能定位:X11 上前端有全局光标坐标;KDE Wayland 上由辅助进程装的 KWin 脚本报告系统候选窗的位置(Hello 的 `locates_system_popup`),卡片摆在它那里,系统候选窗保持绘制但被脚本设为透明;其他 Wayland 合成器仍然不画卡片。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
 - `frontends/ui/`:界面辅助进程(候选卡片、语音面板、悬浮工具栏、设置面板),Rust + cxx-qt + Qt Quick,不属根 Cargo 工作区(决策 0005、0006)。工具栏和设置面板移植自台阶输入法的 `taijie-toolbar`、`taijie-settings`,协议里是 `Toolbar`、`OpenSettings`(`protocol/ui/README.md`),对照见 `docs/ui-parity-taijie.md`。在容器里构建和测试,宿主只要 podman。
 - `gateway/`(计划):Gateway 容器。
-- `backends/`(计划):后端容器。`pinyin/<引擎>/`、`voice/<引擎>/`,每个引擎一个目录,各带自己的 `Containerfile`。
+- `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,Wine 豆包引擎)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `local`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
 - `deploy/`(计划):编排文件和示例配置,例如 Gateway 要接哪些后端。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 

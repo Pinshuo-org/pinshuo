@@ -24,7 +24,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音适配后端:把宿主机上 taijie-ime 一族的 local 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+# 语音引擎 local:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
 [[backend]]
 id = "local"
 address = "unix:/run/pinshuo/local.sock"
@@ -34,7 +34,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音适配后端:把宿主机上 taijie-ime 一族的 funasr 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+# 语音引擎 funasr:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
 [[backend]]
 id = "funasr"
 address = "unix:/run/pinshuo/funasr.sock"
@@ -44,7 +44,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音适配后端:把宿主机上 taijie-ime 一族的 azure 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+# 语音引擎 azure:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
 [[backend]]
 id = "azure"
 address = "unix:/run/pinshuo/azure.sock"
@@ -54,7 +54,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音适配后端:把宿主机上 taijie-ime 一族的 xunfei 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+# 语音引擎 xunfei:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
 [[backend]]
 id = "xunfei"
 address = "unix:/run/pinshuo/xunfei.sock"
@@ -64,7 +64,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音适配后端:把宿主机上 taijie-ime 一族的 qwen 识别服务接入(deploy/pinshuo.sh up 按 socket 是否存在启动)。
+# 语音引擎 qwen:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
 [[backend]]
 id = "qwen"
 address = "unix:/run/pinshuo/qwen.sock"

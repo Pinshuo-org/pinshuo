@@ -12,9 +12,12 @@ GATEWAY_IMAGE=${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
 DOUBAO_IMAGE=${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:saga-test}
 GATEWAY_CONTAINER=${PINSHUO_GATEWAY_CONTAINER:-pinshuo-gateway}
 DOUBAO_CONTAINER=${PINSHUO_DOUBAO_CONTAINER:-pinshuo-doubao}
-ASR_IMAGE=${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
-# 语音适配后端的引擎:引擎标识 = 宿主机上识别服务的 socket 目录名(在 $XDG_RUNTIME_DIR 下,socket 固定为 api.sock)。
+# 语音引擎:local funasr qwen azure xunfei。每个引擎一个容器,识别服务和适配后端在同一个容器里
+# (backends/asr/services/,xunfei 用自己的 Containerfile,其余用 ENGINE 构建参数选引擎),宿主机上不需要任何识别服务。
+# 每个引擎一个镜像 pinshuo-backend-asr-<引擎>:local,可用 PINSHUO_ASR_<引擎大写>_IMAGE 覆盖。
 # 容器名为 pinshuo-asr-<引擎标识>,Gateway 配置里的后端 id 与引擎标识相同。
+ASR_ENGINES="local funasr qwen azure xunfei"
+# 默认启动的顺序(Gateway 的优先级来自 gateway.toml 的 speech_engines,与此无关)。
 ASR_ENGINES_DEFAULT="local funasr azure xunfei qwen"
 
 UID_NUM=$(id -u)
@@ -26,6 +29,17 @@ GATEWAY_CONFIG=${PINSHUO_GATEWAY_CONFIG:-$DEPLOY_DIR/gateway.toml}
 PREFIX_DIR=${PINSHUO_PREFIX:-$DEFAULT_DATA_DIR/pinshuo/prefix}
 BRIDGE_EXE=${PINSHUO_BRIDGE:-$DEFAULT_DATA_DIR/pinshuo/bridge.exe}
 PULSE_SOCKET=${PINSHUO_PULSE_SOCKET:-$DEFAULT_RUNTIME_DIR/pulse/native}
+# 已容器化引擎的模型目录(只读挂进容器的 /models;模型不进镜像)。可用 PINSHUO_<引擎大写>_MODEL_DIR 覆盖。
+LOCAL_MODEL_DIR=${PINSHUO_LOCAL_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
+FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
+QWEN_MODEL_DIR=${PINSHUO_QWEN_MODEL_DIR:-$DEFAULT_DATA_DIR/qwen-asr-service/models/qwen3-asr-0.6b}
+# azure 没有模型,要的是密钥和词表:密钥目录里要有 credentials.env(只读挂到容器的 $XDG_CONFIG_HOME/azure-speech-service,
+# 密钥不进镜像);词表目录(短语提示,有 voice-terms/、hotwords/)可选,不存在就不挂,识别照常只是没有短语表。
+AZURE_CONFIG_DIR=${PINSHUO_AZURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/azure-speech-service}
+VOCABULARY_DIR=${PINSHUO_VOCABULARY_DIR:-$DEFAULT_DATA_DIR/taijie-ime/vocabulary}
+# xunfei 的基础镜像:已构建好的讯飞运行时镜像(Ubuntu 20.04 + fcitx4 + 官方讯飞输入法),由台阶输入法的
+# doubao-input-service/xunfei-install.sh 用用户自己的讯飞安装包构建;安装包是专有软件,不在本仓库里。
+XUNFEI_RUNTIME_IMAGE=${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
 
 ENGINE_REL="drive_c/Doubao/versions/v1.1.1.12/ImeService.exe"
 SOCK_PATH_MAX=107
@@ -35,7 +49,7 @@ usage() {
 用法: bash deploy/pinshuo.sh <命令> [参数]
 
 命令:
-  build [all|gateway|doubao|asr]   构建镜像(默认 all)
+  build [all|gateway|doubao|asr|asr-<引擎>]   构建镜像(默认 all;asr 构建全部语音镜像,asr-local、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
   up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
@@ -49,9 +63,13 @@ usage() {
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
-  PINSHUO_ASR_IMAGE       语音适配后端镜像(默认 pinshuo-backend-asr:local)
-  PINSHUO_ASR_ENGINES     要启动的语音适配后端,空格分隔(local funasr azure xunfei qwen);none 为不启动;
-                          未设置时启动宿主机识别服务 socket 存在的那些
+  PINSHUO_ASR_<引擎>_IMAGE  语音引擎(LOCAL、FUNASR、QWEN、AZURE、XUNFEI)的镜像,含识别服务和适配后端(默认 pinshuo-backend-asr-<引擎>:local)
+  PINSHUO_<引擎>_MODEL_DIR  LOCAL、FUNASR、QWEN 的模型目录(默认 $XDG_DATA_HOME/<服务名>/models/<模型名>,见 backends/asr/services/README.md)
+  PINSHUO_XUNFEI_RUNTIME_IMAGE  xunfei 的基础镜像,即已构建的讯飞运行时(默认 localhost/taijie-xunfei-runtime:2.0.51)
+  PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
+  PINSHUO_VOCABULARY_DIR  azure 的词表目录,可选(默认 $XDG_DATA_HOME/taijie-ime/vocabulary)
+  PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(local funasr azure xunfei qwen);none 为不启动;
+                          未设置时启动模型(azure 是密钥、xunfei 是镜像)齐全的那些
 USAGE
 }
 
@@ -104,33 +122,73 @@ check_sock_len() {
   fi
 }
 
-asr_service_dir() {
-  case "$1" in
-    local) printf 'local-asr-service' ;;
-    funasr) printf 'funasr-asr-service' ;;
-    azure) printf 'azure-speech-service' ;;
-    xunfei) printf 'xunfei-speech-service' ;;
-    qwen) printf 'qwen-asr-service' ;;
-    *) return 1 ;;
-  esac
-}
-
 # 要启动的语音适配后端。PINSHUO_ASR_ENGINES 给出(空格分隔,none 表示不启动);
-# 未设置时取默认清单里宿主机识别服务 socket 存在的那些。
+# 未设置时取默认清单里需要的东西都在的那些(模型文件、密钥或镜像,见 asr_model_present)。
 asr_engines() {
   local list=${PINSHUO_ASR_ENGINES-}
-  local id dir
+  local id
   if [ -n "$list" ]; then
     [ "$list" = "none" ] && return 0
     printf '%s\n' $list
     return 0
   fi
   for id in $ASR_ENGINES_DEFAULT; do
-    dir=$(asr_service_dir "$id")
-    if [ -S "$DEFAULT_RUNTIME_DIR/$dir/api.sock" ]; then
+    if asr_model_present "$id"; then
       printf '%s\n' "$id"
     fi
   done
+}
+
+# 是不是已知的语音引擎。
+asr_known() {
+  case " $ASR_ENGINES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+# 引擎的模型目录、判断模型在不在的文件、镜像名(azure 没有模型,要密钥和词表;xunfei 要构建好的镜像)。
+asr_model_dir() {
+  case "$1" in
+    local) printf '%s' "$LOCAL_MODEL_DIR" ;;
+    funasr) printf '%s' "$FUNASR_MODEL_DIR" ;;
+    qwen) printf '%s' "$QWEN_MODEL_DIR" ;;
+    azure) printf '%s' "$AZURE_CONFIG_DIR" ;;
+    xunfei) printf '' ;;
+  esac
+}
+
+asr_model_marker() {
+  case "$1" in
+    local) printf 'model.int8.onnx' ;;
+    funasr) printf 'llm.int8.onnx' ;;
+    qwen) printf 'onnx_inference.py' ;;
+  esac
+}
+
+asr_engine_image() {
+  local var
+  var="PINSHUO_ASR_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_IMAGE"
+  printf '%s' "${!var:-pinshuo-backend-asr-$1:local}"
+}
+
+# 引擎需要的东西在不在:azure 看密钥文件,其余看模型文件。
+asr_model_present() {
+  if [ "$1" = "azure" ]; then
+    [ -f "$AZURE_CONFIG_DIR/credentials.env" ]
+  elif [ "$1" = "xunfei" ]; then
+    # 讯飞没有模型文件,要的是构建好的镜像(它的基础镜像要先在本机,见 build asr-xunfei)。
+    podman image exists "$(asr_engine_image xunfei)"
+  else
+    [ -f "$(asr_model_dir "$1")/$(asr_model_marker "$1")" ]
+  fi
+}
+
+asr_missing_message() {
+  if [ "$1" = "xunfei" ]; then
+    printf '镜像不存在: %s(先运行 bash deploy/pinshuo.sh build asr-xunfei;它的基础镜像 %s 要先在本机,见 backends/asr/README.md)' "$(asr_engine_image xunfei)" "$XUNFEI_RUNTIME_IMAGE"
+  elif [ "$1" = "azure" ]; then
+    printf '找不到 azure 的密钥: %s/credentials.env(可用 PINSHUO_AZURE_CONFIG_DIR 指定,里面要有 AZURE_SPEECH_KEY 和 AZURE_SPEECH_REGION)' "$AZURE_CONFIG_DIR"
+  else
+    printf '找不到 %s 的模型: %s/%s(可用 PINSHUO_%s_MODEL_DIR 指定)' "$1" "$(asr_model_dir "$1")" "$(asr_model_marker "$1")" "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  fi
 }
 
 asr_container() {
@@ -139,14 +197,13 @@ asr_container() {
 
 start_asr_engine() {
   local id=$1
-  local dir
-  dir=$(asr_service_dir "$id") || die_usage "未知语音引擎: $id(可选 ${ASR_ENGINES_DEFAULT// /|})"
-  local host_dir="$DEFAULT_RUNTIME_DIR/$dir"
+  asr_known "$id" || die_usage "未知语音引擎: $id(可选 ${ASR_ENGINES// /|})"
   local sock="$RUN_DIR/$id.sock"
-  local name
+  local name image
   name=$(asr_container "$id")
-  [ -S "$host_dir/api.sock" ] || die_usage "找不到 $id 识别服务的 socket: $host_dir/api.sock(先启动它的 systemd 用户服务)"
-  podman image exists "$ASR_IMAGE" || die_usage "镜像不存在: $ASR_IMAGE(先运行 bash deploy/pinshuo.sh build asr)"
+  image=$(asr_engine_image "$id")
+  asr_model_present "$id" || die_usage "$(asr_missing_message "$id")"
+  podman image exists "$image" || die_usage "镜像不存在: $image(先运行 bash deploy/pinshuo.sh build asr-$id)"
   check_sock_len "$sock"
   if container_running "$name"; then
     die_usage "容器已在运行: $name(如需重启请先运行 bash deploy/pinshuo.sh down)"
@@ -155,19 +212,58 @@ start_asr_engine() {
   if [ -e "$sock" ] || [ -L "$sock" ]; then
     die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
   fi
-  local mounts=(-v "$RUN_DIR:/run/pinshuo" -v "$host_dir:/run/asr")
+  local mounts=(-v "$RUN_DIR:/run/pinshuo")
   local envs=()
-  local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id" --socket /run/asr/api.sock)
+  # 识别服务在容器里,它的 socket 在容器私有目录,由镜像的入口脚本补上 --socket;这里只给适配后端的参数。
+  local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
+  # 讯飞的运行时(Xvfb、dbus、fcitx4、iflyime)原本就在容器里以 root 运行,不要用 keep-id;
+  # rootless podman 里容器的 root 就是宿主机的当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
+  local userns=(--userns=keep-id:uid=1000,gid=1000)
+  if [ "$id" = "xunfei" ]; then
+    userns=()
+  fi
+  # 只挂模型或密钥(只读);讯飞什么都不挂。
+  if [ "$id" = "azure" ]; then
+    mounts+=(-v "$AZURE_CONFIG_DIR:/config/azure-speech-service:ro")
+    if [ -d "$VOCABULARY_DIR" ]; then
+      mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
+    fi
+  elif [ "$id" != "xunfei" ]; then
+    mounts+=(-v "$(asr_model_dir "$id"):/models:ro")
+  fi
   if [ -S "$PULSE_SOCKET" ]; then
     mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native")
     envs+=(-e PULSE_SERVER=unix:/tmp/pulse-native)
     cmd+=(--level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40")
   fi
-  podman run -d --name "$name" \
+  podman run -d --name "$name" --init \
     --stop-signal SIGINT \
-    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    "${userns[@]}" --security-opt label=disable \
     "${mounts[@]}" "${envs[@]}" \
-    "$ASR_IMAGE" "${cmd[@]}" >/dev/null
+    "$image" "${cmd[@]}" >/dev/null
+}
+
+# 构建一个引擎的镜像(识别服务加适配后端)。
+build_asr_engine() {
+  if [ "$1" = "xunfei" ]; then
+    podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(用台阶输入法的 doubao-input-service/xunfei-install.sh 和你的讯飞安装包构建,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
+    podman build -f "$ROOT/backends/asr/services/xunfei/Containerfile" \
+      --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ROOT"
+    return
+  fi
+  podman build -f "$ROOT/backends/asr/services/Containerfile" --build-arg "ENGINE=$1" -t "$(asr_engine_image "$1")" "$ROOT"
+}
+
+build_asr_engines() {
+  local id
+  for id in $ASR_ENGINES; do
+    # 没有讯飞基础镜像的机器不构建讯飞,不拖垮其他引擎(单独 build asr-xunfei 才会报错)。
+    if [ "$id" = "xunfei" ] && ! podman image exists "$XUNFEI_RUNTIME_IMAGE"; then
+      printf '跳过 xunfei:缺少基础镜像 %s\n' "$XUNFEI_RUNTIME_IMAGE" >&2
+      continue
+    fi
+    build_asr_engine "$id"
+  done
 }
 
 cmd_build() {
@@ -177,7 +273,7 @@ cmd_build() {
     all)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
-      podman build -f "$ROOT/backends/asr/Containerfile" -t "$ASR_IMAGE" "$ROOT"
+      build_asr_engines
       ;;
     gateway)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
@@ -186,10 +282,13 @@ cmd_build() {
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
       ;;
     asr)
-      podman build -f "$ROOT/backends/asr/Containerfile" -t "$ASR_IMAGE" "$ROOT"
+      build_asr_engines
+      ;;
+    asr-local|asr-funasr|asr-qwen|asr-azure|asr-xunfei)
+      build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "未知构建目标: $target(可选 all|gateway|doubao|asr)"
+      die_usage "未知构建目标: $target(可选 all|gateway|doubao|asr|asr-local|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
       ;;
   esac
 }

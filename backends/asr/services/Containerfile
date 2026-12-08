@@ -1,0 +1,50 @@
+# 拼说语音后端:识别服务和适配后端在同一个容器里。一份 Containerfile,用 ENGINE 选引擎(local、funasr、qwen、azure)。
+#
+# 构建(上下文是仓库根 repos/pinshuo,rootless podman):
+#   podman build -f backends/asr/services/Containerfile --build-arg ENGINE=local -t pinshuo-backend-asr-local:local .
+#
+# 镜像里有:适配后端二进制、共用的识别服务基类(common/local_asr_service.py)、该引擎的识别服务脚本和
+# Python 虚拟环境(依赖见 <引擎>/requirements.txt)、读麦克风用的 parec。
+# 镜像里没有:模型和密钥。模型运行时只读挂到 /models,azure 的密钥目录和词表目录也是运行时只读挂载(见 backends/asr/services/README.md)。
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG RUNTIME_IMAGE=docker.io/library/python:3.12-slim-bookworm
+
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked -p pinshuo-backend-asr \
+    && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr
+
+FROM ${RUNTIME_IMAGE}
+ARG ENGINE
+
+# pulseaudio-utils 提供 parec:识别服务用它录麦克风,适配后端用它算输入电平(只算音量,不保存音频)。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pulseaudio-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backends/asr/services/${ENGINE}/requirements.txt /tmp/requirements.txt
+RUN python -m venv /opt/asr/venv \
+    && /opt/asr/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+
+COPY --from=build /out/pinshuo-backend-asr /usr/local/bin/pinshuo-backend-asr
+# 共用基类在前,引擎自己的脚本在后(同名时引擎的优先)。脚本放同一个目录:引擎脚本靠同目录 import 基类。
+COPY backends/asr/services/common/ /opt/asr/
+COPY backends/asr/services/${ENGINE}/ /opt/asr/
+COPY backends/asr/services/entrypoint.sh /usr/local/bin/pinshuo-asr-entrypoint
+
+ENV ASR_ENGINE=${ENGINE}
+
+USER pinshuo
+WORKDIR /home/pinshuo
+
+# --engine-id、--listen、--level-command 由编排给出;--socket 由入口脚本补上。
+ENTRYPOINT ["/usr/local/bin/pinshuo-asr-entrypoint"]
+CMD ["--help"]

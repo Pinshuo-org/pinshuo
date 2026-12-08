@@ -4,8 +4,8 @@
 #   systemctl --user enable --now podman.socket
 # 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
 #
-# 语音适配后端 asr-*:每个识别服务一个容器,把宿主机上 taijie-ime 一族的识别服务(systemd 用户服务,socket 在
-# $XDG_RUNTIME_DIR/<服务名>/api.sock)接进来;对应服务没有运行时,该后端不可用,Gateway 里那一路显示失败,其余照常。
+# 语音引擎 asr-*:每个引擎一个容器,识别服务和适配后端在同一个容器里,宿主机上不需要任何识别服务;
+# 模型或密钥缺失时该容器起不来或不可用,Gateway 里那一路显示失败,其余照常。
 #
 # 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
 #   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
@@ -13,6 +13,11 @@
 #   PINSHUO_BRIDGE        bridge.exe 路径(必填)
 #   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire 套接字(默认 /run/user/1000/pulse/native)
 #   PINSHUO_GATEWAY_CONFIG Gateway 配置路径(默认 ./gateway.toml)
+#   PINSHUO_LOCAL_MODEL_DIR  local 引擎的 SenseVoice 模型目录(默认 ~/.local/share/local-asr-service/models/sense-voice)
+#   PINSHUO_FUNASR_MODEL_DIR funasr 引擎的 Fun-ASR-Nano 模型目录(默认 ~/.local/share/funasr-asr-service/models/funasr-nano-int8)
+#   PINSHUO_QWEN_MODEL_DIR   qwen 引擎的 Qwen3-ASR 模型目录(默认 ~/.local/share/qwen-asr-service/models/qwen3-asr-0.6b)
+#   PINSHUO_AZURE_CONFIG_DIR azure 引擎的密钥目录,里面要有 credentials.env(默认 ~/.config/azure-speech-service)
+#   PINSHUO_VOCABULARY_DIR   azure 引擎的词表目录,短语提示用(默认 ~/.local/share/taijie-ime/vocabulary)
 
 services:
   doubao:
@@ -34,12 +39,17 @@ services:
       - ${PINSHUO_BRIDGE:?请设置 PINSHUO_BRIDGE 为 bridge.exe 路径}:/opt/pinshuo/bridge/bridge.exe:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
+  # local、funasr、qwen、azure、xunfei 都已容器化:识别服务和适配后端在同一个容器里(backends/asr/services/Containerfile,
+  # ENGINE 选引擎),不依赖宿主机上对应的 systemd 用户服务。模型只读挂进来,不进镜像。
   asr-local:
-    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    image: ${PINSHUO_ASR_LOCAL_IMAGE:-pinshuo-backend-asr-local:local}
     build:
       context: ..
-      dockerfile: backends/asr/Containerfile
+      dockerfile: backends/asr/services/Containerfile
+      args:
+        ENGINE: local
     container_name: pinshuo-asr-local
+    init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:
@@ -51,21 +61,22 @@ services:
       - unix:/run/pinshuo/local.sock
       - --engine-id
       - local
-      - --socket
-      - /run/asr/api.sock
       - --level-command
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/local-asr-service:/run/asr
+      - ${PINSHUO_LOCAL_MODEL_DIR:-${HOME}/.local/share/local-asr-service/models/sense-voice}:/models:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
   asr-funasr:
-    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    image: ${PINSHUO_ASR_FUNASR_IMAGE:-pinshuo-backend-asr-funasr:local}
     build:
       context: ..
-      dockerfile: backends/asr/Containerfile
+      dockerfile: backends/asr/services/Containerfile
+      args:
+        ENGINE: funasr
     container_name: pinshuo-asr-funasr
+    init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:
@@ -77,21 +88,22 @@ services:
       - unix:/run/pinshuo/funasr.sock
       - --engine-id
       - funasr
-      - --socket
-      - /run/asr/api.sock
       - --level-command
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/funasr-asr-service:/run/asr
+      - ${PINSHUO_FUNASR_MODEL_DIR:-${HOME}/.local/share/funasr-asr-service/models/funasr-nano-int8}:/models:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
   asr-azure:
-    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    image: ${PINSHUO_ASR_AZURE_IMAGE:-pinshuo-backend-asr-azure:local}
     build:
       context: ..
-      dockerfile: backends/asr/Containerfile
+      dockerfile: backends/asr/services/Containerfile
+      args:
+        ENGINE: azure
     container_name: pinshuo-asr-azure
+    init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:
@@ -103,23 +115,29 @@ services:
       - unix:/run/pinshuo/azure.sock
       - --engine-id
       - azure
-      - --socket
-      - /run/asr/api.sock
       - --level-command
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/azure-speech-service:/run/asr
+      # 密钥目录(里面要有 credentials.env)和词表目录(可选,不存在时 compose 会建一个空目录)只读挂进来,不进镜像。
+      - ${PINSHUO_AZURE_CONFIG_DIR:-${HOME}/.config/azure-speech-service}:/config/azure-speech-service:ro
+      - ${PINSHUO_VOCABULARY_DIR:-${HOME}/.local/share/taijie-ime/vocabulary}:/vocabulary:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
+  # xunfei 同样已容器化,但基础镜像不同:基于已构建好的讯飞运行时镜像(Ubuntu 20.04 + fcitx4 + 官方讯飞输入法,
+  # 由台阶输入法的 doubao-input-service/xunfei-install.sh 和你的讯飞安装包构建,不在本仓库里),
+  # 适配后端和讯飞桥接在同一个容器里,不嵌套 podman。运行时要以容器里的 root 运行,所以没有 userns_mode keep-id;
+  # rootless podman 里容器的 root 就是宿主机的当前用户。
   asr-xunfei:
-    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    image: ${PINSHUO_ASR_XUNFEI_IMAGE:-pinshuo-backend-asr-xunfei:local}
     build:
       context: ..
-      dockerfile: backends/asr/Containerfile
+      dockerfile: backends/asr/services/xunfei/Containerfile
+      args:
+        XUNFEI_RUNTIME_IMAGE: ${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
     container_name: pinshuo-asr-xunfei
+    init: true
     stop_signal: SIGINT
-    userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:
       - label=disable
     environment:
@@ -129,21 +147,21 @@ services:
       - unix:/run/pinshuo/xunfei.sock
       - --engine-id
       - xunfei
-      - --socket
-      - /run/asr/api.sock
       - --level-command
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/xunfei-speech-service:/run/asr
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
   asr-qwen:
-    image: ${PINSHUO_ASR_IMAGE:-pinshuo-backend-asr:local}
+    image: ${PINSHUO_ASR_QWEN_IMAGE:-pinshuo-backend-asr-qwen:local}
     build:
       context: ..
-      dockerfile: backends/asr/Containerfile
+      dockerfile: backends/asr/services/Containerfile
+      args:
+        ENGINE: qwen
     container_name: pinshuo-asr-qwen
+    init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:
@@ -155,13 +173,11 @@ services:
       - unix:/run/pinshuo/qwen.sock
       - --engine-id
       - qwen
-      - --socket
-      - /run/asr/api.sock
       - --level-command
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/qwen-asr-service:/run/asr
+      - ${PINSHUO_QWEN_MODEL_DIR:-${HOME}/.local/share/qwen-asr-service/models/qwen3-asr-0.6b}:/models:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
   gateway:
