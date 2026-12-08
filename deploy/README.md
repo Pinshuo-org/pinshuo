@@ -18,6 +18,7 @@
    不使用容器端口映射暴露 `127.0.0.1`,因为 rootless 容器端口映射无法把宿主机流量送进容器回环地址。
 2. **Gateway → 豆包后端**:两个容器共同挂载 `$PINSHUO_RUN_DIR` 到 `/run/pinshuo`,Gateway 通过 `unix:/run/pinshuo/doubao.sock` 连接后端,避免容器端口暴露。
 3. **前缀隔离**:编排默认指向拼说专用目录 `$XDG_DATA_HOME/pinshuo/prefix`,不与旧服务或 `taijie-ime` 共用前缀。
+- **选择记录**:Gateway 把多引擎选择记录("选中率 近 90 天"条的数据,只有次数,没有识别文字)写到容器内 `/var/lib/pinshuo/history/speech-history.jsonl`,宿主机目录由 `PINSHUO_HISTORY_DIR` 指定(默认 `$XDG_DATA_HOME/pinshuo/history`)。`pinshuo.sh up` 会创建并挂载它;`compose.yaml` 使用同一个变量,但目录要先建好。不挂载的话,容器重建后历史会丢。
 
 ## 用法(`pinshuo.sh`)
 

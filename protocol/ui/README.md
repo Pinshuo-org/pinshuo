@@ -46,6 +46,12 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
    - `OpenSettings` 是一次性请求:连着时立即发;没连着时前端先拉起辅助进程,连上后补发;连不上或辅助进程不支持就丢弃,不会过一会儿再冒出一个设置窗口。
    - 没有覆盖层(`overlay=false`)的辅助进程会被前端拒绝连接,所以这种辅助进程下没有工具栏也没有设置入口。
 
+## 选中率条(`VoicePanel.record`)
+
+`VoicePanel.record`(字段 8,可选)是近 90 天每个引擎被人选中的次数,类型就是 `client.proto` 的 `EngineRecord`(`engine_id`、`picks`、`won`)。
+前端把最近一次 `SpeechLanes.record` / `SpeechChoice.record` 原样放进通道视图和选择卡的 Scene(选择卡没带就沿用通道带来的);
+为空(没有历史、单引擎、Gateway 关了记录)就不画这一条。`picks` 为 0 的引擎显示"无记录",不显示 0%。只有次数,没有文字。
+
 ## 已知缺口
 
 - 音量(`VoicePanel.level`):来自 `client.proto` 的 `SessionEvent.speech_level`,后者来自引擎的 `SpeechLevel`。后端不声明 `speech_level` 时没有这类事件,`level` 恒为 0,面板的音量条停在最低。见决策 0006。

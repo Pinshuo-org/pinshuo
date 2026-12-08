@@ -14,6 +14,8 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 | `pinshuo-voice`(拼说语音) | `pinshuo-voice.xml`(安装组件 `voice`) | 只有语音;其余按键全部放行(返回 FALSE),不影响正常输入 |
 
 安装组件:`common`(引擎程序和 `libpinshuo_core.so`)、`pinyin`、`voice`。后两个的包依赖 `common`。
+两个组件文件的 `<icon>` 写装好的图标的绝对路径(`share/icons/hicolor/scalable/apps/pinshuo.svg`,源文件 `common/icons/pinshuo.svg`,属 `common` 组件)。
+
 `cmake --install <构建目录> --component common|pinyin|voice`;已在容器里核对三个组件各自装出的文件。
 
 **发行包**(RPM):`pinshuo-ibus-common`、`pinshuo-ibus-pinyin`、`pinshuo-ibus-voice`,依赖关系同上;`voice` 和 `pinyin` 建议(Suggests)`pinshuo-ui`(界面辅助进程,另一个包,见 `frontends/ui/README.md`;两个前端共用它)。
@@ -30,7 +32,7 @@ IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个�
 
 ## 行为
 
-- 热键:默认右 Shift,`PINSHUO_VOICE_KEY` 覆盖(IBus 的键名,如 `Alt_R`);按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个 `VoiceController`)。
+- 热键:默认右 Alt,`PINSHUO_VOICE_KEY` 覆盖(IBus 的键名,如 `Shift_R`);按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个 `VoiceController`)。
 - 拼音:字母开始组合,空格和数字 1 到 5 选词,其余有虚拟键的键交给 Gateway;候选表只放 Gateway 给的一页。带 Shift、Ctrl、Alt、Super 的键交还应用。拼音组合中语音键交还应用。
 - 会话:一个引擎实例一个会话;失焦、停用时拼音先 `PinyinReset` 再放手,语音停掉事件流并放手,最后一个放手的 `CloseSession`。
 - 地址:`PINSHUO_GATEWAY_ADDR` 只接受 `unix:/绝对路径` 和 `127.0.0.1:端口`,缺失或无效时引擎不启动。守护进程启动引擎时把自己的环境传给它,所以要在启动 `ibus-daemon` 的环境里设这个变量。

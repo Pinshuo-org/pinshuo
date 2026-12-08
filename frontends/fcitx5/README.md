@@ -41,7 +41,7 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 | 目标 | 状态 | 说明 |
 | --- | --- | --- |
 | `pinyin` | 已实现(F1) | 26 个场景,每个场景一个进程,限时 120 秒;任一失败则退出 1,但会跑完全部场景 |
-| `voice` | 已实现(F2,决策 0004) | 18 个场景(含 `ui-panel`:辅助进程在时语音面板不占预编辑),覆盖右 Shift 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖,以及"拼说不是当前输入法"、"只装语音插件"、语音事件流清掉拼音插件的预编辑;多引擎选择卡的键(`choice-keys`、拼音没在用的 `choice-ime-inactive`、`choice-esc`、鼠标 `choice-ui`) |
+| `voice` | 已实现(F2,决策 0004) | 18 个场景(含 `ui-panel`:辅助进程在时语音面板不占预编辑),覆盖右 Alt 默认热键、点按不闪、草稿与最终上屏、无语音与出错提示、取消、互斥与环境变量热键覆盖,以及"拼说不是当前输入法"、"只装语音插件"、语音事件流清掉拼音插件的预编辑;多引擎选择卡的键(`choice-keys`、拼音没在用的 `choice-ime-inactive`、`choice-esc`、鼠标 `choice-ui`) |
 | `core` | 已实现(决策 0004,测试在 `frontends/common/tests`) | 语音核心 48 个场景(含 12 个多引擎场景:键值翻译、预编辑里的通道和选择卡、数字确认、MOVE 再 CONFIRM、Esc、其余键吞掉、过期的选择、会话被收回、鼠标点选、语音键按着时选择出现),含 12 个界面辅助进程场景(按住松开、点按、拼音组合中不处理、按键失败提示、Esc 取消、销毁后迟到的事件、会话共享与使用权计数、进行中标志镜像、会话重开后事件流作废、拼音重画后提示失效;辅助进程显示后预编辑收起、`FAILED`、200 毫秒无结果、断流、无覆盖层、预览、版本不同、缺席、取消、短提示、收起归属、拉起);可执行文件只链接 `pinshuo_core`,不含 fcitx5 |
 | `package` | 已实现(决策 0004) | 构建三个 RPM 并检查(DEB 见 `frontends/common/tests/package-deb.sh`):每个包的文件列表、依赖(`pinyin`、`voice` 各依赖同版本 `common`,彼此不依赖)、只装语音/加装拼音/卸掉拼音/只装拼音每一步用装好的文件跑测试程序、`rpm -V`、卸载无残留 |
 | `load` | 已实现(F0) | 插件加载、地址解析、一次能力查询;五个模式,遇到第一个失败就停止 |
@@ -57,7 +57,7 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 
 ## 输入法的行为
 
-插件是真正的输入法(`Category=InputMethod`,输入法名"拼说",图标 `pinshuo`,标签"拼")。
+插件是真正的输入法(`Category=InputMethod`,输入法名"拼说",图标 `pinshuo`,标签"拼")。图标文件是 `common/icons/pinshuo.svg`,装到 `share/icons/hicolor/scalable/apps/pinshuo.svg`,属 `common` 组件(两个插件共用,单装语音也在)。
 
 **按键映射**(`common/src/pinyin-controller.cpp` 的 `mapKeySym` 与 `PinyinController::key`;fcitx5 一侧只做修饰键过滤)。它对齐 Gateway 的键路径(`gateway/src/frontend/pinyin.rs` 的 `key_locked`):组合中,Gateway 收到的每个有虚拟键的键都由 Gateway 决定结果。
 
@@ -113,7 +113,7 @@ bash frontends/fcitx5/tests/run-in-container.sh ui-interop   # 与真的 pinshuo
 - 语音是独立插件,在输入法**之前**(`PreInputMethod`)拦截热键,所以拼说不是当前输入法、甚至没装拼音插件时语音照样可用;拼音插件也可以不装语音单独用。两个插件各自读 `PINSHUO_GATEWAY_ADDR`,缺失或无效时各自拒绝加载。
 - 与拼音的交互经共享会话:拼音有组合时语音键交还应用;语音进行中拼音键不处理(Esc 由语音插件取消);Gateway 经事件流通知拼音组合丢失时,拼音插件清掉自己的预编辑。拼音重画过面板后,语音之前画的短提示就不再有效。
 - 已知限制:语音草稿画在预编辑里,另一个输入法正在显示自己的预编辑时会被覆盖;别的输入法的组合状态语音插件看不到,在它们组合中按语音键,草稿和上屏会与它们的预编辑混在一起。
-- 默认热键为右 Shift(`Shift_R`),可通过 `PINSHUO_VOICE_KEY` 覆盖(例如 `Alt_R`),未设置或无效时回退到 `Shift_R`。
+- 默认热键为右 Alt(`Alt_R`),可通过 `PINSHUO_VOICE_KEY` 覆盖(例如 `Shift_R`),未设置或无效时回退到 `Alt_R`。
 - 按下热键时(且当前不在拼音组合中):若尚未打开 `SessionEvents` 流则先建立流并等待初始就绪,随后调用 `SpeechPress`,预编辑显示`正在聆听...`。
 - 松开热键调用 `SpeechRelease`,通过 `SessionEvents` 接收识别阶段、实时草稿(`SpeechDraft`)、最终上屏(`SpeechFinal`)、无语音(`SpeechNoSpeech`)或语音错误(`SpeechError`)。识别期间按 `Esc` 可调用 `SpeechCancel` 取消。
 - 点按不闪(来自台阶输入法):按下后"正在聆听"延迟 150 ms 才画,这之前松开就是点按,界面上什么都不出现。真的有人说话(收到草稿)时不再等。
@@ -251,3 +251,24 @@ N26 是回归变异:旧的日志检查只查四个字母以上的预编辑,它�
 测试在 `--network=none` 下运行:只用 unix socket 和回环地址。
 
 安装布局(容器内 `cmake --install` 到临时前缀检查过):`lib64/fcitx5/libpinshuo.so`、`lib64/fcitx5/libpinshuo_core.so`、`share/fcitx5/addon/pinshuo.conf`、`share/fcitx5/inputmethod/pinshuo.conf`。
+
+## 本机安装和重启(KDE Wayland)
+
+`scripts/pinshuo-fcitx5.sh` 把本机的安装和重启做成可重复的步骤:
+
+| 子命令 | 作用 |
+| --- | --- |
+| `install [--force] [--no-restart]` | 在 Fedora 容器里构建三个库,备份到 `bak-YYYYmmdd-HHMMSS/`(保留最近 5 个),先写 `.new` 再改名替换,检查依赖(缺的 gRPC、protobuf 库从 `/usr/lib64` 补,补不上就回滚),补写 addon 配置,最后重启。库没有变化时什么都不做 |
+| `restart` | 检查 Gateway 套接字,把 `PINSHUO_GATEWAY_ADDR` 写进 systemd 用户环境,`fcitx5-remote -e` 退出后由 DBus 激活重新启动,让 KWin 重新拉起 `fcitx5-wayland-launcher`,再检查两个插件和语音键;拼说从 `profile` 里丢了就还原 |
+| `install-ui [--force] [--no-restart]` | 在容器里构建界面辅助进程 `pinshuo-ui`(沿用 `frontends/ui` 的镜像和 cargo 缓存),备份到 `~/.local/share/pinshuo/ui/pinshuo-ui.bak-YYYYmmdd-HHMMSS`(保留最近 3 个),替换 `~/.local/share/pinshuo/ui/pinshuo-ui`,把 `PINSHUO_UI_BIN` 写进 systemd 用户环境,重启辅助进程并确认套接字由这个二进制持有。构建结果每次字节不同,所以几乎总会替换并重启 |
+| `restart-ui` | 只重启界面辅助进程。fcitx5 的客户端按需连接,下次有语音或候选事件时自动重连 |
+| `rollback-ui [文件]` | 换回上一次 `install-ui` 前的二进制,然后重启辅助进程 |
+| `status` | 只读:库的哈希、进程、环境、启动器、语音键、辅助进程的二进制和进程是否一致 |
+| `rollback [目录]` | 换回上一次 `install` 前的库,然后重启 |
+
+踩过的坑,脚本都已处理:
+
+- 本机生效的是 `~/.local/share/pinshuo/fcitx5/`(`addon/*.conf` 里 `Library=` 是绝对路径),只装 RPM 不会让新代码生效。
+- 手动 `fcitx5 -d`、`fcitx5 -r` 起的进程没有 `PINSHUO_GATEWAY_ADDR`,拼说插件加载失败,fcitx5 还会把拼说从 `profile` 里删掉。
+- 杀掉 fcitx5 会让 `fcitx5-wayland-launcher` 退出,KWin 不会自己再拉起它。要改 `kwinrc` 的 `InputMethod` 并带通知(`kwriteconfig6 --notify`),否则 Wayland 应用里打不出字。
+- 界面辅助进程由 fcitx5 按需拉起(`pinshuo-ui --listen $XDG_RUNTIME_DIR/pinshuo-ui.sock`),命令默认走 `PATH`,会找到 `/usr/bin` 里的 RPM 版。套接字被旧进程占着时,装了新二进制也不会生效。`install-ui` 用 `PINSHUO_UI_BIN` 指向本机二进制,并在重启后检查持有套接字的进程确实是它。

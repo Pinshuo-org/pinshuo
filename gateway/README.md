@@ -57,6 +57,12 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - `[gateway] speech_straggler_wait_ms`(4000):多引擎语音里,第一个引擎给出最终结果后,再等其余引擎的时间。
   到点还没出结果的那一路记为失败,其余照常汇总,免得一个卡住的引擎把选择卡拖到 `speech_final_timeout_ms`;
   写 0 则一直等到所有引擎都有结果或总超时。
+- `[gateway] speech_history`(不写):多引擎选择记录文件,界面"选中率 近 90 天"条的数据来源。人在选择卡上确认一项
+  (数字键、回车、点击;倒计时自动选用不算)就追加一行,记下卡上每个有最终文字的引擎有没有被选中;**只有次数和类别,
+  没有识别出的文字**。读取时只数最近 90 天,文件超过 256 KiB 时追加会顺带整理掉窗口外和读不懂的行。
+  不写:`$XDG_DATA_HOME/pinshuo/speech-history.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭。
+  文件缺失、行损坏、别的版本的行一律跳过;写失败只在日志里记一句,不影响语音。结果以 `EngineRecord` 放进每份
+  `SpeechLanes` 和 `SpeechChoice`(每个配置的引擎一项;一次记录都没有时为空)。
 
 规则:必填项缺失、地址格式错、取值越界、后端 id 重复、没有后端、未知字段,都报明确错误。
 调节项缺省时使用上面的默认值。

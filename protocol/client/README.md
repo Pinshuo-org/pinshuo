@@ -16,6 +16,17 @@
 空表示没有偏好,Gateway 用全部配置的引擎。只在多引擎配置时生效:取配置与偏好的交集,保持配置顺序;交集为空时忽略偏好。
 单引擎配置忽略它。偏好的来源和写法见 `docs/decisions/0007-multi-engine-speech.md` 的补充一节。
 
+## 选中率记录(`EngineRecord`)
+
+多引擎配置下,`SpeechLanes.record`(字段 2)和 `SpeechChoice.record`(字段 8)带近 90 天每个引擎的文字在选择卡上被人选中的情况,
+给界面画"选中率"条:每个配置的引擎一项(`engine_id`、`picks`、`won`),顺序与配置里的 `speech_engines` 相同。
+
+- 只算人工选择:停在选择卡上、用 `SpeechChoose` 的 `CONFIRM` 确认并上屏。倒计时自动选用不算,取消不算。
+- `picks` 是这个引擎有最终文字、并出现在被人回答过的选择卡上的次数;`won` 是其中它的文字被选中(合并的一项里每个引擎都算)的次数。
+  `picks` 为 0 表示还没有记录,界面写"无记录",不写 0%。一次记录都没有时 `record` 整个为空。
+- 只有次数,没有识别出的文字。数据由 Gateway 记在 `gateway.speech_history` 指定的文件里(见 `gateway/README.md`),前端不记、不改。
+- 一段语音开始时读一次,这一段的 `SpeechLanes` 和 `SpeechChoice` 都带同一份;下一段才反映这一段的选择。
+
 ## 待定
 
 - 传输方式提议用 gRPC(见决策 0002),`.proto` 待写。

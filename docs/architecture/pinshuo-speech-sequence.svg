@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1351" width="1480" height="1351" role="img" font-family="Noto Sans CJK SC, Noto Sans SC, Inter, sans-serif">
+<title>拼说 Pinshuo:一次多引擎语音输入的时序</title><desc>用户按住语音键,前端向 Gateway 发 SpeechPress,Gateway 并发交给每个语音引擎,各引擎自己读麦克风。录音中 Gateway 经 SessionEvents 推送状态、电平和各路草稿,前端交给界面辅助进程画语音面板。松开后 Gateway 向各引擎发 SpeechRelease 并轮询结果,每路出结果就确认该引擎,第一路之后其余最多再等 4 秒。Gateway 归一后比较:只有一种文字就推 SpeechFinal 直接上屏;有两种以上就推选择卡,用户用数字键或方向键选择,倒计时到点则自动选优先级最高的一路。</desc>
+<defs><marker id="h-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1f2937" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#c2410c" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-sub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#4b5563" stroke-width="1.8" stroke-linejoin="round"/></marker></defs>
+<rect width="1480" height="1351" fill="#ffffff"/>
+<text x="60" y="48" font-size="30" font-weight="700" fill="#1f2937" text-anchor="start">拼说 Pinshuo:一次多引擎语音输入</text>
+<text x="60" y="78" font-size="16" font-weight="400" fill="#4b5563" text-anchor="start">多引擎路径(gateway.toml 的 speech_engines 配了两个以上)。只配一个引擎时走原路径,没有选择卡。</text>
+<text x="60" y="100" font-size="14" font-weight="400" fill="#6b7280" text-anchor="start">蓝色 = 用户操作    ·    黑色实线 = 调用    ·    虚线 = 推送或返回</text>
+<rect x="52" y="118" width="196" height="58" rx="8" fill="#e9f2fe" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="150" y="142" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">用户与应用</text>
+<text x="150" y="162" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">按键、说话、看到文字</text>
+<rect x="352" y="118" width="196" height="58" rx="8" fill="#e9f2fe" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="450" y="142" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">界面辅助进程</text>
+<text x="450" y="162" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">pinshuo-ui</text>
+<rect x="652" y="118" width="196" height="58" rx="8" fill="#e9f2fe" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="750" y="142" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">输入法前端</text>
+<text x="750" y="162" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">fcitx5 / IBus</text>
+<rect x="952" y="118" width="196" height="58" rx="8" fill="#e9f2fe" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="1050" y="142" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">Gateway</text>
+<text x="1050" y="162" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">容器</text>
+<rect x="1240" y="126" width="196" height="58" rx="8" fill="#ffffff" stroke="#9ca3af" stroke-width="1.8"/>
+<rect x="1232" y="118" width="196" height="58" rx="8" fill="#e9f2fe" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="1330" y="142" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">语音引擎 × N</text>
+<text x="1330" y="162" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">豆包后端 · asr-* 适配后端</text>
+<line x1="150" y1="176" x2="150" y2="1255" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 6"/><line x1="450" y1="176" x2="450" y2="1255" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 6"/><line x1="750" y1="176" x2="750" y2="1255" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 6"/><line x1="1050" y1="176" x2="1050" y2="1255" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 6"/><line x1="1330" y1="176" x2="1330" y2="1255" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 6"/>
+<text x="24" y="219" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">① 按下</text>
+<path d="M150 215 H750" fill="none" stroke="#1d4ed8" stroke-width="2" marker-end="url(#h-blue)"/>
+<text x="450.0" y="207" font-size="14" font-weight="600" fill="#1d4ed8" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">按住语音键(默认右 Alt)</text>
+<path d="M750 257 H1050" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="900.0" y="249" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechPress</text>
+<text x="900.0" y="274" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">带本次引擎偏好</text>
+<path d="M1050 311 H1330" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="1190.0" y="303" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechPress × N 并发</text>
+<text x="1190.0" y="328" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">各引擎自己读麦克风</text>
+<line x1="24" y1="351" x2="1456" y2="351" stroke="#e5e7eb" stroke-width="1.4"/>
+<text x="24" y="369" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">② 录音中</text>
+<path d="M1050 365 H750" fill="none" stroke="#1f2937" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#h-ink)"/>
+<text x="900.0" y="357" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SessionEvents:LISTENING</text>
+<text x="900.0" y="382" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">speech_level · speech_lanes 各路草稿</text>
+<path d="M750 419 H450" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="600.0" y="411" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">Scene:语音面板</text>
+<text x="600.0" y="436" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">各路草稿 · 输入电平</text>
+<line x1="24" y1="459" x2="1456" y2="459" stroke="#e5e7eb" stroke-width="1.4"/>
+<text x="24" y="477" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">③ 松开与识别</text>
+<path d="M150 473 H750" fill="none" stroke="#1d4ed8" stroke-width="2" marker-end="url(#h-blue)"/>
+<text x="450.0" y="465" font-size="14" font-weight="600" fill="#1d4ed8" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">松开语音键</text>
+<path d="M750 515 H1050" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="900.0" y="507" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechRelease</text>
+<path d="M1050 557 H1330" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="1190.0" y="549" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechRelease × N</text>
+<text x="1190.0" y="574" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">之后轮询 SpeechPoll</text>
+<path d="M1330 611 H1050" fill="none" stroke="#1f2937" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#h-ink)"/>
+<text x="1190.0" y="603" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">各路最终文字</text>
+<text x="1190.0" y="628" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">出结果的那路立即 SpeechAck</text>
+<line x1="24" y1="651" x2="1456" y2="651" stroke="#e5e7eb" stroke-width="1.4"/>
+<text x="24" y="679" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">④ 合并</text>
+<rect x="845" y="659" width="410" height="50" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+<text x="1050" y="680" font-size="13" font-weight="400" fill="#1f2937" text-anchor="middle">第一路出结果后,其余再等最多 4 秒</text>
+<text x="1050" y="699" font-size="13" font-weight="400" fill="#1f2937" text-anchor="middle">没出结果的那路记为失败,其余照常汇总</text>
+<rect x="845" y="721" width="410" height="32" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+<text x="1050" y="742" font-size="13" font-weight="400" fill="#1f2937" text-anchor="middle">归一后比较:去标点、大小写、他她它、数字、同音字</text>
+<line x1="24" y1="767" x2="1456" y2="767" stroke="#e5e7eb" stroke-width="1.4"/>
+<text x="24" y="803" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">⑤ 出结果</text>
+<text x="170" y="795" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">[归一后只有一种文字]</text>
+<path d="M1050 827 H750" fill="none" stroke="#1f2937" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#h-ink)"/>
+<text x="900.0" y="819" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechFinal</text>
+<text x="900.0" y="844" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">取优先级最高那路的原文</text>
+<path d="M750 881 H150" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="450.0" y="873" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">文字上屏</text>
+<line x1="100" y1="915" x2="1440" y2="915" stroke="#6b7280" stroke-width="1.4" stroke-dasharray="8 6"/>
+<text x="170" y="939" font-size="13" font-weight="700" fill="#6b7280" text-anchor="start">[有两种以上不同文字]</text>
+<path d="M1050 969 H750" fill="none" stroke="#1f2937" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#h-ink)"/>
+<text x="900.0" y="961" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">speech_choice</text>
+<text x="900.0" y="986" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">各项文字 · 来源引擎 · 倒计时</text>
+<path d="M750 1023 H450" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="600.0" y="1015" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">Scene:选择卡</text>
+<text x="600.0" y="1040" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">不同处高亮</text>
+<path d="M150 1077 H750" fill="none" stroke="#1d4ed8" stroke-width="2" marker-end="url(#h-blue)"/>
+<text x="450.0" y="1069" font-size="14" font-weight="600" fill="#1d4ed8" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">数字键 / 方向键</text>
+<path d="M750 1119 H1050" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="900.0" y="1111" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechChoose</text>
+<text x="900.0" y="1136" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">MOVE 停倒计时 · CONFIRM 确认</text>
+<path d="M1050 1173 H750" fill="none" stroke="#1f2937" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#h-ink)"/>
+<text x="900.0" y="1165" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">SpeechFinal</text>
+<text x="900.0" y="1190" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">到点没选:自动选优先级最高那路</text>
+<path d="M750 1227 H150" fill="none" stroke="#1f2937" stroke-width="2" marker-end="url(#h-ink)"/>
+<text x="450.0" y="1219" font-size="14" font-weight="600" fill="#1f2937" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">文字上屏</text>
+<rect x="100" y="777" width="1340" height="478" rx="6" fill="none" stroke="#6b7280" stroke-width="1.6"/>
+<rect x="100" y="777" width="46" height="24" rx="4" fill="#ffffff" stroke="#6b7280" stroke-width="1.6"/>
+<text x="123" y="794" font-size="13" font-weight="700" fill="#1f2937" text-anchor="middle">alt</text>
+<text x="60" y="1291" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">Esc:SpeechCancel。Gateway 在每个仍持有会话的引擎上取消,不上屏任何文字。</text>
+<text x="60" y="1315" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">识别文字只在内存里传递和推送,不写日志。</text>
+</svg>

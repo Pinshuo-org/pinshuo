@@ -66,7 +66,7 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 | V10 | 取消 | 没有单独的取消状态,`HIDE` 直接离场 | "已取消" 文字 | 要做 ④(取消即直接离场,不显示文字);待用户确认 | 会话测试:`outcome=CANCELLED` 的 Scene 之后胶囊在 ≤ 300 毫秒内收起,期间无"已取消"字样 |
 | V11 | 校验动画(草稿与最终文字对比) | 完成时拿草稿与最终文字做字词级对比:一束光扫过草稿、被改的字用琥珀色加删除线、替换为绿色新字并落回文字色,标题变"已校正 N 处"/"已校验"。语音 306-321、472-488,`verify_segments()` 1326。来源是同一个引擎的草稿与最终结果,**不是**第二个引擎 | 没有。协议里 `VoicePanel` 同时有 `draft` 和 `final_text`,但结束时草稿不一定保留 | 待定:先不做;要做就需要前端在结束 Scene 里保留最后一版草稿(契约不变,前端改) | 若做:对比函数的单元测试(台阶 `voice-baseline.test.py`、`stats-voice-verify.test.py` 的用例可搬);渲染 PNG 对应台阶 `medium-6a…6e` |
 | V12 | 位置 | 默认"上中":距顶 12% 屏高(≥ 36 像素),向下生长;可选"中"、"下中"(距底 36)。语音 1052-1180 | 默认在屏幕高度 75% 处居中("下中"偏上),`Appearance.fallback_position` 未发。`main.qml` 65-70 | 要做 ④(默认改为上中);配置项本期不做 | `frontends/ui/tests/run-in-container.sh overlay`:无头 sway 里量胶囊顶边 ≈ 屏高 12%(容差 2 像素),并新增一例"下中" |
-| V13 | 多引擎并排、挑选窗、记录条、边缘光 | `DUAL_*` 命令、`EdgeLight`(只用在多引擎行内,语音 151、816)、挑选窗 | 多引擎部分已做(见七);记录条、选中率、边缘光、挑选窗的尺寸档位没做 | 多引擎:已做;其余本期不做 | 会话测试(见七),PNG 对照台阶 `dual-small-3-sentence`、`dual3-4-choose`、`dual-small-4-one-ready`、`dual3-3-one-ready-one-failed` |
+| V13 | 多引擎并排、挑选窗、记录条、边缘光 | `DUAL_*` 命令、`EdgeLight`(只用在多引擎行内,语音 151、816)、挑选窗 | 多引擎部分已做(见七);记录条、选中率、边缘光、挑选窗的尺寸档位没做 | 多引擎:已做;记录条(选中率)2026-12-07 已做,边缘光已做;挑选窗的尺寸档位已做 | 会话测试(见七),PNG 对照台阶 `dual-small-3-sentence`、`dual3-4-choose`、`dual-small-4-one-ready`、`dual3-3-one-ready-one-failed` |
 | V14 | 屏幕选择设置 | `voice-screen`、`--list-screens`。语音 1183-1236 | 窗口放在光标所在输出或第一块屏 | 后来在设置面板里做了屏幕地图和优先级芯片(见"设置界面") | 无 |
 | V15 | 无障碍 | 状态栏角色,名称"语音输入:…" 。语音 1024-1029 | 没有 | 待定:低优先 | 若做:QML 里检查 `Accessible.name` |
 
@@ -144,7 +144,9 @@ frontends/ui/tests/run-in-container.sh shots              # 在 frontends/ui/tar
 
 ### 多引擎(V13)
 
-本轮新加,按台阶 `taijie-voice-hud` 的 `DUAL_*` 通道和挑选窗做。协议没有改,用的是 `VoicePanel` 里已有的 `lanes`(两个及以上)和 `choice`:
+**2026-12-07 晚,按"样式整个对齐台阶"重做了版式**(细节见 `frontends/ui/README.md` 的"多引擎"一节):标题行、选中率条(新,协议加了 `VoicePanel.record`)、通道行的外形和边缘光、选择卡的头部(差异聚焦开关、倒计时条)、行的渐变底色和渐变边框、编号徽标、差异列的竖轨、选择框滑动、页脚,都按台阶 `dual-small-3-sentence`、`dual-small-6b-choose`、`dual-large-6b-choose`、`dual-merged-choose` 的图并排核对过(拼说的对照场景在 `target-shots/` 的 `*_like_taijie`、`lanes_and_choice_follow_the_large_size`)。下面是第一版的记录,其中"协议没有改"一句已不成立。没做的:台阶的"带"(band)分段;通道里点一路提前选用;GPU 阴影。
+
+第一版:按台阶 `taijie-voice-hud` 的 `DUAL_*` 通道和挑选窗做。协议没有改,用的是 `VoicePanel` 里已有的 `lanes`(两个及以上)和 `choice`:
 
 - **通道**:每个引擎一条,左侧是引擎名(用台阶的名字和颜色,`src/engines.rs`,未知 id 用中性灰)和状态(聆听是跳动的条、识别是三个点、就绪是绿色对勾、没听清、不可用),右侧是草稿或最终文字;与其他通道读得不同的字加琥珀色下划线。三个以上引擎时每条通道说它有几处不同。
 - **选择卡**:`choice` 有值时取代通道视图。相同的文字按引擎合并成一项(标题写"豆包+本地");每项编号、引擎名、差异数;差异在字级上算(`src/diff.rs`:标点不算差异,LCS 对齐,按台阶的锚点和区域算法),差异格子在列上对齐,前后各保留 3 个字,其余用"…"折叠,"全文"切换;倒计时用界面自己的时钟从收到的 `cd` 往下数,细条随之缩短;底部按键提示和"都不使用 Esc"。高亮项由 `highlight` 给出(越界截断)。

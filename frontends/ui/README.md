@@ -16,7 +16,7 @@
 | `src/verify.rs` | 校验动画用的草稿与最终文字对比(移植台阶的 `verify_segments()`),`src/settings.rs`:大小、位置、屏幕偏好、提示音开关的文件与环境变量(纯逻辑)。 |
 | `qml/main.qml` | 台阶风格的候选卡片(数字徽标、空格标签、预编辑字母动画、弹簧高亮方块、累计行与待确认词、翻页脚注)、语音胶囊(圆点光环、7 根条、完成对勾、失败抖动)、多引擎通道和选择卡(差异、折叠、倒计时、按键提示)、提示条;配色、字体、动画速度来自 `ui.theme`。对照清单见 `docs/ui-parity-taijie.md`。`PINSHUO_UI_SNAPSHOT_DIR` 设置后每个 Scene 渲染成 `scene-<seq>.png`。 |
 | `src/toolbar.rs`、`qml/Toolbar.qml`、`qml/ToolbarPill.qml`、`qml/ToolbarGhost.qml` | 悬浮工具栏(移植自台阶的 `taijie-toolbar`):输入法活动时(前端发 `Toolbar{active}`)屏幕上常驻的深色胶囊,有抓手、“拼”标、名字、忙碌文字(蓝点脉动)、齿轮(打开设置面板)、关闭钮(把 `~/.config/pinshuo/toolbar` 写成 `off`)和角标。可拖动,位置在松手时写进 `toolbar-pos`(`<屏幕> <左> <上>`,`PINSHUO_TOOLBAR_POS` 可换路径),没存过时距右 48、距底 140 像素。layer-shell 下窗口只盖住胶囊(Top 层、锚左上、边距即位置、无键盘焦点),跨屏拖动靠一个点击穿透的“幽灵”窗口;X11 是绕过窗口管理器的置顶窗口;没有覆盖层能力时是普通工具窗口(系统移动,位置不存)。输入法停用后等 0.8 秒才收起(fcitx5 切焦点是先停用再启用,不等会闪);用户在设置里关掉则立即收起。位置、屏幕、状态机在 `toolbar.rs` 里不依赖 Qt,有单元测试(移植自台阶的 `toolbar.test.py`);`PINSHUO_UI_SNAPSHOT_DIR` 设置后写 `toolbar.png` 和 `toolbar-state.json`。 |
-| `src/settings_panel.rs`、`qml/SettingsPanel.qml` | 设置面板(移植自台阶的 `taijie-settings`):独立窗口,左边页面列表和搜索,右边分组的卡片和各种行(分段选择、开关、屏幕图、只读文字、键帽)。页面和设置项见 `settings_panel.rs` 顶部的表:语音输入(面板大小、识别引擎六个开关、位置、屏幕、提示音开关、音色、音量)、悬浮工具栏(显示开关)、快捷键(只读)、通用(配置文件夹、正在生效的环境变量覆盖)。注册表和读写逻辑(`Model`)不依赖 Qt,有单元测试;QML 只靠 `QtQuick`(不用 Layouts、Controls,免得多一条包依赖)。改动立即写文件,环境变量覆盖着的项会注明。`OpenSettings`(前端状态区的“设置…”)和工具栏的齿轮打开它;关闭只是收起。 |
+| `src/settings_panel.rs`、`qml/SettingsPanel.qml` | 设置面板(移植自台阶的 `taijie-settings`):独立窗口,左边页面列表和搜索,右边分组的卡片和各种行(分段选择、开关、屏幕图、只读文字、键帽)。页面和设置项见 `settings_panel.rs` 顶部的表:语音输入(面板大小、识别引擎六个开关、位置、屏幕、提示音开关、音色、音量)、拼音输入(候选窗样式:拼说自己的候选卡片(默认)或系统自带)、悬浮工具栏(显示开关)、快捷键(只读)、通用(配置文件夹、正在生效的环境变量覆盖)。注册表和读写逻辑(`Model`)不依赖 Qt,有单元测试;QML 只靠 `QtQuick`(不用 Layouts、Controls,免得多一条包依赖)。改动立即写文件,环境变量覆盖着的项会注明。`OpenSettings`(前端状态区的“设置…”)和工具栏的齿轮打开它;关闭只是收起。 |
 | `src/theme.rs` | 读 `~/.config/kdeglobals`、fcitx5 的 `classicui.conf`,按台阶的算法算出调色板和字体(纯逻辑,按文件时间戳缓存),`Appearance` 的覆盖项优先。 |
 | `src/sound.rs` | 提示音:九种音色(木鱼、正弦、水滴、钟琴、气泡、马林巴、轻点、玻璃、五度,各有开始音和完成音)和三档音量,音色音量每次播放前从文件重读;`Preview` 供设置面板试听,写缓存 WAV,交给 `pw-play`、`paplay`、`aplay` 之一播放;不阻塞,失败静音。 |
 | `src/locator.rs`、`kwin/pinshuo-caret.js` | Wayland + KWin 定位:把脚本经 D-Bus 装进 KWin(`$XDG_RUNTIME_DIR` 下写出脚本文件),脚本把系统候选窗的位置报给 `org.pinshuo.Ui /caret Locate`。只在 layer-shell 模式下启动;连不上会话总线或没有 KWin 就不启用,Hello 里 `locates_system_popup` 为假。 |
@@ -33,7 +33,7 @@ pinshuo-ui [--listen <socket 路径>]      默认 $XDG_RUNTIME_DIR/pinshuo-ui.so
 
 设置面板的快照模式:`--settings-snapshot <目录>`(或 `PINSHUO_UI_SETTINGS_SNAPSHOT`)让设置窗口自己显示,依次渲染每一页、搜索、一次改动,PNG 和状态 JSON 写进目录,最后写 `done`;读写 `<目录>/config/` 而不碰真实配置,不试听;`--sample-screens`(或 `PINSHUO_UI_SAMPLE_SCREENS`)用三块虚构的屏幕。**没有 `--listen` 时辅助进程会占用真实的套接字,快照要和 `--listen <临时路径>` 一起用。**`run-in-container.sh shots` 跑它,图在 `target-shots/settings/`。
 
-环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录);`PINSHUO_VOICE_SOUND`(`off` 全关、`start` 只开始音、`done` 只完成音,其余为全开);`PINSHUO_VOICE_SIZE`(`small` 默认、`medium`、`large`:语音面板的大小);`PINSHUO_VOICE_SCREENS`(语音面板放在哪块屏:逗号分隔,数字是 `--list-screens` 里的序号,其他是输出名,取第一个连着的);`PINSHUO_UI_SNAPSHOT_MS`(快照前等多久,默认 650)。这几项也可以写成 `~/.config/pinshuo/` 里的文件 `voice-size`、`voice-screen`、`voice-sound-start`、`voice-sound-done`(后两个写 `off` 就关),环境变量非空时优先;语音面板每次出现时重读,改了下一次说话就生效。这些设置现在有设置面板(上表 `settings_panel.rs`);`PINSHUO_VOICE_POSITION`(`upper-middle` 默认、`middle`、`lower-middle`)和文件 `voice-position` 选语音面板的位置,另有 `voice-sound-style`、`voice-sound-volume`(提示音音色、音量,没有环境变量)和 `toolbar`,全表见 `settings.rs` 顶部。`PINSHUO_VOICE_KEY` 在前端读(默认右 Shift),设置面板的快捷键页只显示它。`PINSHUO_SPEECH_ENGINES`(识别引擎偏好,逗号、加号或空白分隔的 id)盖过文件 `speech-engines`,设置面板的"识别引擎"组显示它,此时开关不写文件。`pinshuo-ui --list-screens` 列出屏幕(序号、输出名、大小)后退出。提示音在录音开始时响,那一刻麦克风是开着的:开始音不超过 200 毫秒,但它会不会被录进识别结果没有验证过。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
+环境变量:`PINSHUO_UI_SNAPSHOT_DIR`(渲染快照目录);`PINSHUO_VOICE_SOUND`(`off` 全关、`start` 只开始音、`done` 只完成音,其余为全开);`PINSHUO_VOICE_SIZE`(`small` 默认、`medium`、`large`:语音面板的大小);`PINSHUO_VOICE_SCREENS`(语音面板放在哪块屏:逗号分隔,数字是 `--list-screens` 里的序号,其他是输出名,取第一个连着的);`PINSHUO_UI_SNAPSHOT_MS`(快照前等多久,默认 650)。这几项也可以写成 `~/.config/pinshuo/` 里的文件 `voice-size`、`voice-screen`、`voice-sound-start`、`voice-sound-done`(后两个写 `off` 就关),环境变量非空时优先;语音面板每次出现时重读,改了下一次说话就生效。这些设置现在有设置面板(上表 `settings_panel.rs`);`PINSHUO_VOICE_POSITION`(`upper-middle` 默认、`middle`、`lower-middle`)和文件 `voice-position` 选语音面板的位置,另有 `voice-sound-style`、`voice-sound-volume`(提示音音色、音量,没有环境变量)和 `toolbar`,全表见 `settings.rs` 顶部。`candidate-ui`(`custom` 默认、`system`)选拼音候选窗用谁画,由前端读(`frontends/common/src/candidate-ui.cpp`),`system` 时前端不发候选卡片,只用输入法框架自带的候选窗。"按住说话"的键在前端读(`frontends/common/src/voice-key.cpp`,fcitx5 和 IBus 共用):环境变量 `PINSHUO_VOICE_KEY` 非空时只看它,否则读文件 `voice-key`(X11 键名,默认右 Alt,即 `Alt_R`);键名无效就回到右 Alt。前端在加载时读一次,所以改了以后要切换一下输入法或重启输入法才生效。设置面板的快捷键页能从一组键(右 Alt、右 Ctrl、右 Shift、右 Super、菜单键、ScrollLock、Pause、F13)里选,写的就是 `voice-key`;环境变量盖着时只显示它。`PINSHUO_SPEECH_ENGINES`(识别引擎偏好,逗号、加号或空白分隔的 id)盖过文件 `speech-engines`,设置面板的"识别引擎"组显示它,此时开关不写文件。`pinshuo-ui --list-screens` 列出屏幕(序号、输出名、大小)后退出。提示音在录音开始时响,那一刻麦克风是开着的:开始音不超过 200 毫秒,但它会不会被录进识别结果没有验证过。Qt 的平台、渲染后端用 Qt 自己的变量(`QT_QPA_PLATFORM`、`QT_QUICK_BACKEND`)。socket 权限 0600。
 
 ## 构建和测试
 
@@ -51,7 +51,7 @@ frontends/ui/tests/real-desktop.sh             # 在你正在用的 KDE Wayland 
 
 ## 发行包
 
-单个包 `pinshuo-ui`(`CMakeLists.txt`,CPack 生成 RPM 和 DEB;CMake 只是包一层 `cargo build --release --locked`)。包里是 `/usr/bin/pinshuo-ui` 和 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`(在 `packaging/`)。Qt 动态链接,依赖发行版自己的 Qt 6:RPM 需要 `qt6-qtwayland`、`layer-shell-qt`,DEB 需要 `qml6-module-qtquick`、`qt6-wayland`、`layer-shell-qt`,其余共享库依赖由 rpmbuild、`dpkg-shlibdeps` 按 ELF 算出。DEB 的 Maintainer 是必填字段,仓库里不替发行者写:配置时给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
+单个包 `pinshuo-ui`(`CMakeLists.txt`,CPack 生成 RPM 和 DEB;CMake 只是包一层 `cargo build --release --locked`)。包里是 `/usr/bin/pinshuo-ui`、`LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`(在 `packaging/`),以及图标 `share/icons/hicolor/scalable/apps/pinshuo-ui.svg` 和桌面条目 `share/applications/pinshuo-ui.desktop`(`NoDisplay=true`,不进菜单)。设置窗口在 Wayland 上的 app id 是程序名 `pinshuo-ui`,桌面靠这个桌面条目给它配图标;图标和输入法前端是同一份设计,但文件名不同,因为前端的包已拥有 `pinshuo.svg`,两个包不能拥有同一个路径。Qt 动态链接,依赖发行版自己的 Qt 6:RPM 需要 `qt6-qtwayland`、`layer-shell-qt`,DEB 需要 `qml6-module-qtquick`、`qt6-wayland`、`layer-shell-qt`,其余共享库依赖由 rpmbuild、`dpkg-shlibdeps` 按 ELF 算出。DEB 的 Maintainer 是必填字段,仓库里不替发行者写:配置时给 `-DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
 
 `package` 和 `package-deb` 分两段:第一段在构建容器里检查包里装了什么、依赖什么、`ldd` 里有没有仅 GPL 的 Qt 库(名单见 `docs/compliance/qt-lgpl.md`)、安装卸载后什么都不留;第二段在一个**干净**的容器里只按包声明的依赖安装,启动辅助进程(offscreen),确认 socket 建立、日志里没有 QML 或平台插件错误。DEB 还有一个负对照:去掉 `qml6-module-qtquick` 后辅助进程必须起不来,证明这条依赖是必要的。
 
@@ -61,6 +61,8 @@ Debian 13 自带的 rustc 是 1.85,比 cxx、tonic 需要的 1.88 低,所以 Deb
 
 `real-desktop.sh` 在容器里只构建,测试在宿主上跑,辅助进程用真的 KWin:会在屏幕上短暂弹出卡片和语音面板,约一分钟,不改设置、不点击、不输入。位置不靠截图量(真实桌面的内容在变),而是让 KWin 经一个只读的脚本报告窗口几何(`src/real_tests.rs`)。需要宿主有 Qt 6 运行库、`layer-shell-qt`、`kscreen-doctor`、`busctl`、`dbus-monitor`。
 
+多引擎面板另有 `real_kwin_multi_engine_panel_shows_and_can_be_captured`(`PINSHUO_REAL_FILTER=real_kwin_multi_engine`):通道视图、选择卡、四引擎合并卡各弹出一次,断言只有一个窗口,并用 `spectacle` 整屏截图到 `PINSHUO_REAL_SHOTS`(默认当前目录的 `multi-shots`)供肉眼核对;截图是整个桌面,含你屏幕上的其他内容,不要外传。
+
 源码只读挂载;构建产物和 crates 缓存在 podman 命名卷里(`pinshuo-ui-target`、`pinshuo-ui-cargo`),不落到宿主仓库。构建要下载 crates,需要网络。`Cargo.lock` 单独以可写方式挂入,所以它会被更新,是要提交的文件。
 
 ## 多引擎
@@ -69,7 +71,13 @@ Debian 13 自带的 rustc 是 1.85,比 cxx、tonic 需要的 1.88 低,所以 Deb
 
 选择卡上点一项,QML 调 `ui.choicePick(index)`,桥把它发成 `ChoicePicked{scene_seq, index}`,经 `server.rs` 的 `Outbox` 写进当前打开的会话流(只有这个会话收得到)。倒计时用界面自己的时钟,按收到 Scene 的时刻往下数。
 
-`shots` 会渲染七个多引擎场景:`two_lanes_show_each_engines_draft`(两条通道,聆听)、`one_lane_ready_and_one_failed`、`three_lane_choice_with_second_highlighted`(三项选择卡,高亮第 2 项)、`choice_countdown_at_about_half`、`merged_choice_lists_both_engines_on_one_item`、`choice_gives_way_to_the_final_text`、`single_engine_panel_has_no_multi_engine_state`。PNG 在 `target-shots/<测试名>/`。
+多引擎面板的版式、尺寸、配色和动效是按台阶 `taijie-voice-hud` 的双引擎卡片逐项移植的(2026-12-07 重做,对着台阶 `--snapshot` 的图并排核对过):
+- **通道视图**:标题行是圆点(两圈光环)、7 根条和"聆听中/识别中",右边是"n/N 已就绪";每个引擎一条横行,左列是色点加名字、5 根跳动的条(聆听)或三个点(识别)或绘出的对勾(就绪)加状态字,右边是文字(最多 2 到 3 行,更早的行向上滚出并渐隐);行的边框上有一段沿边跑的光(`EdgeLight`,聆听慢、识别快、就绪时跑一遍后歇着),每来一个字胀一下;高度随档位(small/medium/large)变。
+- **选中率条**(标题行和通道之间):每个引擎一格,近 90 天它的文字被你选中的比例(数字加各自的 0 到 100% 的条)和次数;没有记录写"无记录",不写 0%。数据来自 `VoicePanel.record`(`ui.voiceRecord`,Gateway 记录、前端透传);都没有记录时整条不画。选择卡上高亮那一行的引擎读得最亮、带绿框,卡上没有文字的引擎变暗。
+- **选择卡**:标题行有"选择更合适的结果"、倒计时文字和细条、"差异聚焦 | 完整全文"两态开关、"N 处不同";每行左列是引擎名(合并的项用各自的颜色连起来并铺成渐变底色和渐变边框)、编号徽标、"N 处不同"或字数;右边是按对齐的差异列排的文字,改动格子有琥珀色框,同一处改动在各行之间有一道竖轨,没改动的字退后;一行折叠了没改动的部分时有"全文/聚焦"小药丸;一个绿框的选择框在行间滑动;页脚是按键提示和"都不使用 Esc"。卡片宽度随对齐列的总宽从档位宽度长到屏幕的 70%(上限 1800 像素);放不下对齐列的行改成换行的全文。
+- **和台阶不同的地方**:台阶在放不下时把列折成"带"(band)分段并可滚动,这里放不下就退回全文(可滚);通道里点一路提前选用没有做(拼说的前端没有这条路径);"都不使用"只是显示,按键由前端处理;阴影是叠几层半透明圆角矩形(软件渲染也能画),不是 `MultiEffect`。
+
+`shots` 会渲染十一个多引擎场景:`two_lanes_show_each_engines_draft`(两条通道,聆听)、`one_lane_ready_and_one_failed`、`three_lane_choice_with_second_highlighted`(三项选择卡,高亮第 2 项)、`choice_countdown_at_about_half`、`merged_choice_lists_both_engines_on_one_item`、`choice_gives_way_to_the_final_text`、`single_engine_panel_has_no_multi_engine_state`,以及台阶同一幕的对照:`lanes_with_the_record_strip_like_taijie`、`choice_with_the_record_strip_like_taijie`、`merged_choice_with_four_engines_and_the_record_strip`、`lanes_and_choice_follow_the_large_size`。PNG 在 `target-shots/<测试名>/`。
 
 没有验证的:真实鼠标点击选择卡;前端 `common/src/ui-client.*` 还不处理 `ChoicePicked`,也没有 `SpeechChoose` 的发送路径;协议 `ui.proto` 里 `mouse_pick` 的注释还写"候选可点",需要收窄;覆盖层模式下选择卡出现时切换输入穿透,没在 layer-shell 上实测。
 
