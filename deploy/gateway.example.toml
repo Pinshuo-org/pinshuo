@@ -25,7 +25,16 @@ speech_final_timeout_ms = 10000
 #   - 写 1 个:只用这一个后端提供语音。
 #   - 不写:按后端的能力声明自动选(每种能力只能有一个后端)。
 # 列出的后端不要求声明拼音;语音适配后端(backends/asr)只有语音能力,可以和豆包后端并存。
-# speech_engines = ["doubao", "local", "funasr", "azure"]
+# speech_engines = ["doubao", "sensevoice", "funasr", "azure"]
+# 多拼音后端(可选,决策 0009)。列出要同时使用的拼音后端 id,顺序即优先级:
+#   - 写 2 个以上:每次按键同时问这些后端,候选按名次融合(RRF),第一项由第一个后端锚定;
+#     多数后端一致排第一的候选可以取代它。某一路慢、断开或和别的后端对不上,只是这一路退出,其余照常。
+#   - 写 1 个:只用这一个后端提供拼音。
+#   - 不写:按后端的能力声明自动选(每种能力只能有一个后端)。
+# pinyin_engines = ["doubao", "sogou"]
+# 多拼音后端:次要后端在一次按键里最多等多少毫秒(默认 150);超时的那一路退出本段组合,下一段组合重新加入。
+# 第一个后端不受这个限制,等到它自己的请求超时。
+# pinyin_lane_wait_ms = 150
 # 选择卡的倒计时(毫秒)。不写:3 秒起,按不同字数加长,最多 10 秒(与台阶输入法一致)。写 0 则不倒计时,等用户确认。
 # speech_choice_wait_ms = 5000
 # 多引擎语音:第一个引擎出最终结果后,再等其余引擎的毫秒数(默认 4000);到点还没出结果的那一路记为失败。写 0 则一直等到总超时。
@@ -34,6 +43,14 @@ speech_final_timeout_ms = 10000
 # (倒计时自动选用不算);文件里只有次数和类别,没有识别出的文字。不写:$XDG_DATA_HOME/pinshuo/speech-history.jsonl
 # (没有就用 $HOME/.local/share/pinshuo/...);写 "off" 则不读不写,界面也不画这一条。容器里要保留历史,请把这个路径放在挂载的卷上。
 # speech_history = "/var/lib/pinshuo/speech-history.jsonl"
+# 词表(决策 0008):目录里放 voice-terms/*.txt(每行 `正确写法 | 误识别写法 [| 另一种误识别]`)和 hotwords/*.txt(每行 `词 拼音`),
+# `#` 开头是注释。Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地,不向引擎提交),并把词表整表下发给声明了
+# 词表能力的后端(目前是 azure)。文件改了,下一段语音就生效,不用重启。
+# 不写:$XDG_DATA_HOME/pinshuo/vocabulary(没有就用 $HOME/.local/share/pinshuo/vocabulary);它不存在而台阶输入法的
+# .../taijie-ime/vocabulary 存在时读台阶的。写 "off" 关闭词表(不替换、不下发)。容器里要把词表目录挂进来,再把路径写在这里。
+# vocabulary_dir = "/vocabulary"
+# 识别结果出来后是否按词表本地替换,并让含术语的结果在选择卡上靠前(默认 true)。设为 false 只关这一项,词表仍会下发给后端。
+# voice_correction = true
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。
@@ -58,3 +75,52 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 # 重连等待的上限(毫秒),必须不小于 retry_initial_ms。默认 5000。
 retry_max_ms = 5000
+
+# 万象拼音后端(决策 0010,可选):librime 加万象方案,和豆包并存时作为第二个拼音提供者。
+# 启用要同时做两件事:登记后端,并在 [gateway] 里写 pinyin_engines(顺序即优先级,第一个锚定首选);
+# 只登记不写 pinyin_engines,两个后端都声明拼音,启动会报冲突。
+# 前提:宿主机上有万象数据目录(deploy/pinshuo.sh 默认 ~/.local/share/pinshuo/wanxiang,里面有 wanxiang.schema.yaml),
+# 并且已 `bash deploy/pinshuo.sh build wanxiang`。首次启动要部署方案,十几秒,期间这一路显示启动中,不影响其他后端。
+# 万象的候选更新很快(几毫秒到十几毫秒),request_timeout_ms 留 1000 毫秒给首次建会话和偶发的重新部署。
+# [gateway] 里加:  pinyin_engines = ["doubao", "wanxiang"]
+# [[backend]]
+# id = "wanxiang"
+# address = "unix:/run/pinshuo/wanxiang.sock"
+# request_timeout_ms = 1000
+# connect_timeout_ms = 1000
+# health_interval_ms = 1000
+# retry_initial_ms = 200
+# retry_max_ms = 5000
+
+# 搜狗拼音后端(决策 0012,可选):容器里的 fcitx4 加搜狗拼音 Linux 版 4.2.x,只声明拼音。
+# 启用同样要登记后端并写 pinyin_engines;前提是已按 backends/sogou/README.md 用你的搜狗安装包构建运行时镜像和后端镜像,
+# 并以 `podman compose --profile sogou up -d sogou` 起容器。启动要几秒(Xvfb、fcitx、搜狗服务),期间这一路显示启动中。
+# 每个按键要等搜狗重绘候选窗:只读一页约 50 毫秒,默认读两页约 130 毫秒;部分选词要重放剩余拼音,实测最慢约 350 毫秒,所以超时给 2000。
+# 作为次要后端时,130 毫秒接近 pinyin_lane_wait_ms 的默认 150;这一路若常退出本段组合,调大等待,或给后端加 --pages 1。
+# [gateway] 里加:  pinyin_engines = ["doubao", "sogou"]
+# [[backend]]
+# id = "sogou"
+# address = "unix:/run/pinshuo/sogou.sock"
+# request_timeout_ms = 2000
+# connect_timeout_ms = 1000
+# health_interval_ms = 1000
+# retry_initial_ms = 200
+# retry_max_ms = 5000
+
+# 讯飞(决策 0013):一个容器、一个后端、一套官方 Linux 讯飞输入法,同时提供语音和拼音。
+# 登记一次就够:同一个后端 id 既可以写进 speech_engines,也可以写进 pinyin_engines。
+# [gateway] 里加:  pinyin_engines = ["doubao", "xunfei"]  (语音要用的话 speech_engines 里也写 "xunfei")
+# 前提是已按 backends/xunfei/README.md 备好讯飞运行时镜像并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
+# 启动要几秒(Xvfb、fcitx、讯飞服务、预热),期间拼音这一路显示启动中。拼音和语音共用一套输入法,同一时间只有一边在用:
+# 拼音正在组合时按下语音键,语音返回"引擎被拼音占用";语音录音时敲拼音,按键当作没有处理。
+# 候选从 kimpanel 读,不用等窗口重绘:只读一页约 25 毫秒,默认读两页约 70 毫秒;部分选词要重放剩余拼音,实测最慢约 170 毫秒,
+# 所以 request_timeout_ms 给 2000。
+# [[backend]]
+# id = "xunfei"
+# address = "unix:/run/pinshuo/xunfei.sock"
+# request_timeout_ms = 2000
+# connect_timeout_ms = 1000
+# health_interval_ms = 1000
+# retry_initial_ms = 200
+# retry_max_ms = 5000
+# 作为次要拼音后端时,70 毫秒在 pinyin_lane_wait_ms 的默认 150 之内;部分选词重放可能超出,那一路只是退出本段组合。

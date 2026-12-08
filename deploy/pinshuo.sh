@@ -12,13 +12,16 @@ GATEWAY_IMAGE=${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
 DOUBAO_IMAGE=${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:saga-test}
 GATEWAY_CONTAINER=${PINSHUO_GATEWAY_CONTAINER:-pinshuo-gateway}
 DOUBAO_CONTAINER=${PINSHUO_DOUBAO_CONTAINER:-pinshuo-doubao}
-# 语音引擎:local funasr qwen azure xunfei。每个引擎一个容器,识别服务和适配后端在同一个容器里
+# 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,在 gateway.toml 里用 pinyin_engines 启用。
+WANXIANG_IMAGE=${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
+WANXIANG_CONTAINER=${PINSHUO_WANXIANG_CONTAINER:-pinshuo-wanxiang}
+# 语音引擎:sensevoice funasr qwen azure xunfei。每个引擎一个容器,识别服务和适配后端在同一个容器里
 # (backends/asr/services/,xunfei 用自己的 Containerfile,其余用 ENGINE 构建参数选引擎),宿主机上不需要任何识别服务。
 # 每个引擎一个镜像 pinshuo-backend-asr-<引擎>:local,可用 PINSHUO_ASR_<引擎大写>_IMAGE 覆盖。
 # 容器名为 pinshuo-asr-<引擎标识>,Gateway 配置里的后端 id 与引擎标识相同。
-ASR_ENGINES="local funasr qwen azure xunfei"
+ASR_ENGINES="sensevoice funasr qwen azure xunfei"
 # 默认启动的顺序(Gateway 的优先级来自 gateway.toml 的 speech_engines,与此无关)。
-ASR_ENGINES_DEFAULT="local funasr azure xunfei qwen"
+ASR_ENGINES_DEFAULT="sensevoice funasr azure xunfei qwen"
 
 UID_NUM=$(id -u)
 DEFAULT_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID_NUM}
@@ -32,13 +35,25 @@ PULSE_SOCKET=${PINSHUO_PULSE_SOCKET:-$DEFAULT_RUNTIME_DIR/pulse/native}
 # 多引擎选择记录("选中率"条的数据)放在宿主机的这个目录,容器重建后历史还在(gateway.toml 里 speech_history 指向容器内的挂载点)。
 HISTORY_DIR=${PINSHUO_HISTORY_DIR:-$DEFAULT_DATA_DIR/pinshuo/history}
 # 已容器化引擎的模型目录(只读挂进容器的 /models;模型不进镜像)。可用 PINSHUO_<引擎大写>_MODEL_DIR 覆盖。
-LOCAL_MODEL_DIR=${PINSHUO_LOCAL_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
+SENSEVOICE_MODEL_DIR=${PINSHUO_SENSEVOICE_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
 QWEN_MODEL_DIR=${PINSHUO_QWEN_MODEL_DIR:-$DEFAULT_DATA_DIR/qwen-asr-service/models/qwen3-asr-0.6b}
 # azure 没有模型,要的是密钥和词表:密钥目录里要有 credentials.env(只读挂到容器的 $XDG_CONFIG_HOME/azure-speech-service,
 # 密钥不进镜像);词表目录(短语提示,有 voice-terms/、hotwords/)可选,不存在就不挂,识别照常只是没有短语表。
 AZURE_CONFIG_DIR=${PINSHUO_AZURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/azure-speech-service}
-VOCABULARY_DIR=${PINSHUO_VOCABULARY_DIR:-$DEFAULT_DATA_DIR/taijie-ime/vocabulary}
+# 词表目录(热词 hotwords/、语音术语 voice-terms/,决策 0008):Gateway 用它做本地替换并下发给声明了词表能力的后端,
+# azure 在没收到 Gateway 的词表之前也读它。默认用拼说自己的目录;它还不存在而台阶输入法的词表目录存在时,共用台阶的。
+if [ -n "${PINSHUO_VOCABULARY_DIR:-}" ]; then
+  VOCABULARY_DIR=$PINSHUO_VOCABULARY_DIR
+elif [ ! -d "$DEFAULT_DATA_DIR/pinshuo/vocabulary" ] && [ -d "$DEFAULT_DATA_DIR/taijie-ime/vocabulary" ]; then
+  VOCABULARY_DIR=$DEFAULT_DATA_DIR/taijie-ime/vocabulary
+else
+  VOCABULARY_DIR=$DEFAULT_DATA_DIR/pinshuo/vocabulary
+fi
+# 万象数据目录:一份万象方案的专用拷贝(wanxiang.schema.yaml、lua/、wanxiang-lts-zh-hans.gram、*.custom.yaml),
+# 可写挂到容器的 /var/lib/pinshuo/wanxiang:部署产物 build/ 和用户词库(librime 会学习你的选词)写在里面。
+# 不要指向正在用的 Rime 目录。里面没有 wanxiang.schema.yaml 时不启动万象容器。
+WANXIANG_DIR=${PINSHUO_WANXIANG_DIR:-$DEFAULT_DATA_DIR/pinshuo/wanxiang}
 # xunfei 的基础镜像:已构建好的讯飞运行时镜像(Ubuntu 20.04 + fcitx4 + 官方讯飞输入法),由台阶输入法的
 # doubao-input-service/xunfei-install.sh 用用户自己的讯飞安装包构建;安装包是专有软件,不在本仓库里。
 XUNFEI_RUNTIME_IMAGE=${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
@@ -51,11 +66,11 @@ usage() {
 用法: bash deploy/pinshuo.sh <命令> [参数]
 
 命令:
-  build [all|gateway|doubao|asr|asr-<引擎>]   构建镜像(默认 all;asr 构建全部语音镜像,asr-local、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
+  build [all|gateway|doubao|wanxiang|asr|asr-<引擎>]   构建镜像(默认 all;asr 构建全部语音镜像,asr-sensevoice、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
   up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
-  logs <gateway|doubao|引擎标识>  查看容器日志
+  logs <gateway|doubao|wanxiang|引擎标识>  查看容器日志
 
 常用环境变量:
   PINSHUO_RUN_DIR         共享 socket 目录(默认 $XDG_RUNTIME_DIR/pinshuo)
@@ -66,12 +81,16 @@ usage() {
   PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
-  PINSHUO_ASR_<引擎>_IMAGE  语音引擎(LOCAL、FUNASR、QWEN、AZURE、XUNFEI)的镜像,含识别服务和适配后端(默认 pinshuo-backend-asr-<引擎>:local)
+  PINSHUO_WANXIANG_IMAGE  万象拼音后端镜像(默认 pinshuo-backend-wanxiang:local)
+  PINSHUO_WANXIANG_DIR    万象数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/wanxiang);里面有 wanxiang.schema.yaml 才启动万象。
+                          启动后还要在 gateway.toml 里登记并用 pinyin_engines 启用,见 backends/wanxiang/README.md
+  PINSHUO_ASR_<引擎>_IMAGE  语音引擎(SENSEVOICE、FUNASR、QWEN、AZURE、XUNFEI)的镜像,含识别服务和适配后端(默认 pinshuo-backend-asr-<引擎>:local)
   PINSHUO_<引擎>_MODEL_DIR  LOCAL、FUNASR、QWEN 的模型目录(默认 $XDG_DATA_HOME/<服务名>/models/<模型名>,见 backends/asr/services/README.md)
   PINSHUO_XUNFEI_RUNTIME_IMAGE  xunfei 的基础镜像,即已构建的讯飞运行时(默认 localhost/taijie-xunfei-runtime:2.0.51)
   PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
-  PINSHUO_VOCABULARY_DIR  azure 的词表目录,可选(默认 $XDG_DATA_HOME/taijie-ime/vocabulary)
-  PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(local funasr azure xunfei qwen);none 为不启动;
+  PINSHUO_VOCABULARY_DIR  词表目录,可选(默认 $XDG_DATA_HOME/pinshuo/vocabulary;它不存在而台阶的
+                          $XDG_DATA_HOME/taijie-ime/vocabulary 存在时用台阶的)。Gateway 和 azure 只读挂载
+  PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(sensevoice funasr azure xunfei qwen);none 为不启动;
                           未设置时启动模型(azure 是密钥、xunfei 是镜像)齐全的那些
 USAGE
 }
@@ -150,7 +169,7 @@ asr_known() {
 # 引擎的模型目录、判断模型在不在的文件、镜像名(azure 没有模型,要密钥和词表;xunfei 要构建好的镜像)。
 asr_model_dir() {
   case "$1" in
-    local) printf '%s' "$LOCAL_MODEL_DIR" ;;
+    sensevoice) printf '%s' "$SENSEVOICE_MODEL_DIR" ;;
     funasr) printf '%s' "$FUNASR_MODEL_DIR" ;;
     qwen) printf '%s' "$QWEN_MODEL_DIR" ;;
     azure) printf '%s' "$AZURE_CONFIG_DIR" ;;
@@ -160,7 +179,7 @@ asr_model_dir() {
 
 asr_model_marker() {
   case "$1" in
-    local) printf 'model.int8.onnx' ;;
+    sensevoice) printf 'model.int8.onnx' ;;
     funasr) printf 'llm.int8.onnx' ;;
     qwen) printf 'onnx_inference.py' ;;
   esac
@@ -246,6 +265,34 @@ start_asr_engine() {
     "$image" "${cmd[@]}" >/dev/null
 }
 
+# 万象:数据目录里有方案文件才启动。镜像不在或数据不全都不算错误(它是可选的拼音提供者),只提示一句。
+start_wanxiang() {
+  local sock="$RUN_DIR/wanxiang.sock"
+  if [ ! -f "$WANXIANG_DIR/wanxiang.schema.yaml" ]; then
+    printf '跳过万象:%s 里没有 wanxiang.schema.yaml(可用 PINSHUO_WANXIANG_DIR 指定,准备方法见 backends/wanxiang/README.md)\n' "$WANXIANG_DIR" >&2
+    return 0
+  fi
+  if ! podman image exists "$WANXIANG_IMAGE"; then
+    printf '跳过万象:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build wanxiang)\n' "$WANXIANG_IMAGE" >&2
+    return 0
+  fi
+  check_sock_len "$sock"
+  if container_running "$WANXIANG_CONTAINER"; then
+    die_usage "容器已在运行: $WANXIANG_CONTAINER(如需重启请先运行 bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$WANXIANG_CONTAINER"
+  if [ -e "$sock" ] || [ -L "$sock" ]; then
+    die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
+  fi
+  # 首次启动要部署方案,十几秒;期间 Gateway 里这一路显示"启动中",部署完自动可用。
+  podman run -d --name "$WANXIANG_CONTAINER" --init \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$WANXIANG_DIR:/var/lib/pinshuo/wanxiang" \
+    "$WANXIANG_IMAGE" >/dev/null
+}
+
 # 构建一个引擎的镜像(识别服务加适配后端)。
 build_asr_engine() {
   if [ "$1" = "xunfei" ]; then
@@ -276,6 +323,7 @@ cmd_build() {
     all)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
+      podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
       build_asr_engines
       ;;
     gateway)
@@ -284,14 +332,17 @@ cmd_build() {
     doubao)
       podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
       ;;
+    wanxiang)
+      podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
+      ;;
     asr)
       build_asr_engines
       ;;
-    asr-local|asr-funasr|asr-qwen|asr-azure|asr-xunfei)
+    asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "未知构建目标: $target(可选 all|gateway|doubao|asr|asr-local|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
+      die_usage "未知构建目标: $target(可选 all|gateway|doubao|wanxiang|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
       ;;
   esac
 }
@@ -359,14 +410,22 @@ cmd_up() {
       [ -n "$engine" ] || continue
       start_asr_engine "$engine"
     done < <(asr_engines)
+
+    start_wanxiang
   fi
 
   mkdir -p -m 0700 "$HISTORY_DIR"
+  # 词表目录只读挂到 /vocabulary(gateway.toml 里 vocabulary_dir 指向它);目录不存在就不挂,Gateway 当作空词表。
+  local gateway_mounts=()
+  if [ -d "$VOCABULARY_DIR" ]; then
+    gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
+  fi
   podman run -d --name "$GATEWAY_CONTAINER" \
     --stop-signal SIGINT \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     -v "$RUN_DIR:/run/pinshuo" \
     -v "$HISTORY_DIR:/var/lib/pinshuo/history" \
+    "${gateway_mounts[@]}" \
     -v "$GATEWAY_CONFIG:/etc/pinshuo/gateway.toml:ro" \
     "$GATEWAY_IMAGE" >/dev/null
 
@@ -388,11 +447,12 @@ cmd_down() {
   require_podman
   stop_and_remove_container "$GATEWAY_CONTAINER"
   stop_and_remove_container "$DOUBAO_CONTAINER"
+  stop_and_remove_container "$WANXIANG_CONTAINER"
   local id
   for id in $ASR_ENGINES_DEFAULT; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR"/{local,funasr,azure,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -402,10 +462,10 @@ cmd_down() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|pinshuo-asr-.*)$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock doubao.sock local.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock doubao.sock wanxiang.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -425,11 +485,14 @@ cmd_logs() {
       printf '提示:豆包容器原始日志可能包含 bridge.exe 的 stderr,请勿直接外传。\n' >&2
       podman logs "$DOUBAO_CONTAINER"
       ;;
-    local|funasr|azure|xunfei|qwen)
+    wanxiang)
+      podman logs "$WANXIANG_CONTAINER"
+      ;;
+    sensevoice|funasr|azure|xunfei|qwen)
       podman logs "$(asr_container "$target")"
       ;;
     *)
-      die_usage "请指定 logs 目标: gateway、doubao 或语音引擎(local funasr azure xunfei qwen)"
+      die_usage "请指定 logs 目标: gateway、doubao、wanxiang 或语音引擎(sensevoice funasr azure xunfei qwen)"
       ;;
   esac
 }
