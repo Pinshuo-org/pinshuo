@@ -71,6 +71,7 @@ pub struct IBusEngine {
 #[repr(C)]
 pub struct IBusEngineClass {
     pub parent: IBusServiceClass,
+    pub bogus: usize, // BREAKAGE-3a
     pub process_key_event: Option<unsafe extern "C" fn(*mut IBusEngine, c_uint, c_uint, c_uint) -> gboolean>,
     pub focus_in: Option<unsafe extern "C" fn(*mut IBusEngine)>,
     pub focus_out: Option<unsafe extern "C" fn(*mut IBusEngine)>,

@@ -34,7 +34,7 @@ pub fn glib_start_timer(delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
 /// (闭包只带控制器的编号,到了主线程再查表,查不到就算了)。
 pub fn glib_main_poster() -> MainPoster {
     Arc::new(|f: Box<dyn FnOnce() + Send>| {
-        f(); // BREAKAGE-2: 不回主线程,在 gRPC 工作线程上直接执行
+        glib::idle_add_once(f);
     })
 }
 
