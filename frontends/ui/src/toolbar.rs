@@ -516,7 +516,8 @@ impl qobject::ToolbarBridge {
     }
 
     fn refresh_theme(mut self: Pin<&mut Self>) {
-        if let Some(json) = theme::with_loader(|l| l.refresh()) {
+        let json = theme::with_loader(|l| l.current());
+        if String::from(self.theme()) != json {
             self.as_mut().set_theme(QString::from(json.as_str()));
         }
     }
