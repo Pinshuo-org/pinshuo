@@ -2,7 +2,7 @@
 //!
 //! 用法:`pinshuo-ui [--listen <套接字路径>] [--list-screens]`
 //! - `--list-screens`:列出 Qt 看到的屏幕(序号、输出名、大小),然后退出。序号和输出名可以写进屏幕偏好(见 `settings.rs`)。
-//! - 默认监听 `$XDG_RUNTIME_DIR/pinshuo-ui.sock`。
+//! - 默认监听 `$XDG_RUNTIME_DIR/pinshuo-ui.sock`(Windows:命名管道 `\\.\pipe\pinshuo-ui-<用户名>`)。
 //! - 环境变量 `PINSHUO_UI_SNAPSHOT_DIR`:设置后,每个 Scene 应用完把界面渲染成 PNG 存进去;`PINSHUO_UI_SNAPSHOT_MS` 是截图前等多久(默认 650)。
 //!
 //! Qt 的平台由 Qt 自己的环境变量决定(`QT_QPA_PLATFORM`,测试用 `offscreen`)。
@@ -22,13 +22,14 @@ mod session_tests;
 mod theme;
 mod toolbar;
 mod tray;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tray_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod toolbar_tests;
 mod verify;
 mod view;
 
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -73,8 +74,22 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
     if settings_panel::snapshot_dir_from(&args, std::env::var("PINSHUO_UI_SETTINGS_SNAPSHOT").ok().as_deref()).is_some() {
         return Err("设置快照模式必须同时给 --listen <临时 socket>,否则会占用真实的辅助进程 socket".into());
     }
+    default_listen().map(|path| (path, false))
+}
+
+#[cfg(unix)]
+fn default_listen() -> Result<PathBuf, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 --listen,也没有 XDG_RUNTIME_DIR")?;
-    Ok((PathBuf::from(runtime).join("pinshuo-ui.sock"), false))
+    Ok(PathBuf::from(runtime).join("pinshuo-ui.sock"))
+}
+
+/// Windows 上默认监听命名管道 `\\.\pipe\pinshuo-ui-<用户名>`。命名规则与前端一侧一致
+/// (`frontends/core/src/ui_client.rs` 的 `windows_default_pipe_name`):两边都不带版本号,改一边要改另一边。
+#[cfg(windows)]
+fn default_listen() -> Result<PathBuf, String> {
+    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).ok_or("没有 --listen,也没有 USERNAME")?;
+    let clean: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
+    Ok(PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-{clean}")))
 }
 
 fn main() {
@@ -94,7 +109,10 @@ fn main() {
 
     let mut args = QVector::<QByteArray>::default();
     for arg in std::env::args_os() {
+        #[cfg(unix)]
         args.append(QByteArray::from(arg.as_bytes()));
+        #[cfg(not(unix))]
+        args.append(QByteArray::from(arg.to_string_lossy().as_bytes()));
     }
     let mut app = ffi::new_application(&args);
     let mut engine = QQmlApplicationEngine::new();

@@ -405,6 +405,14 @@ impl ProxyClient {
         self.request(&ToProxy::PickRow(row))
     }
 
+    /// 光标矩形(屏幕物理像素),给代理摆候选卡片用。通知:不等回复,没连着就不发(不为它拉起代理)。
+    pub fn caret(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let Some(io) = self.io.as_ref() else { return };
+        if !io.write(&ToProxy::Caret { x, y, w, h }.encode(), 200) {
+            self.close();
+        }
+    }
+
     pub fn close(&mut self) {
         if let Some(io) = self.io.take() {
             let _ = io.write(&ToProxy::Bye.encode(), 200);

@@ -12,13 +12,8 @@ use pinshuo_proto::client as cpb;
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use tonic::transport::{Channel, Endpoint};
 
-/// 候选页:只带前端用得到的字段。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CandidatePageView {
-    pub snapshot: u64,
-    pub texts: Vec<String>,
-    pub highlight_in_page: u32,
-}
+/// 候选页:与前端核心共用同一个类型,候选卡片要页码、来源、通道这些字段。
+pub use pinshuo_frontend_core::types::CandidatePageView;
 
 /// `PinyinResult` 的副本。
 #[derive(Clone, Debug)]
@@ -58,7 +53,7 @@ impl CallError {
 }
 
 /// PinyinEvents 流推来的事件(与语音的 SessionEvents 分开)。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PinyinPush {
     /// Gateway 丢弃了组合(后端断开、重连或不可用)。
     CompositionLost,
@@ -99,7 +94,7 @@ fn no_outcome(method: &str) -> CallError {
 }
 
 fn page_of(p: cpb::CandidatePage) -> CandidatePageView {
-    CandidatePageView { snapshot: p.snapshot, texts: p.texts, highlight_in_page: p.highlight_in_page }
+    pinshuo_frontend_core::client::candidate_page_view(&p)
 }
 
 fn push_of(event: cpb::PinyinEvent) -> Option<PinyinPush> {

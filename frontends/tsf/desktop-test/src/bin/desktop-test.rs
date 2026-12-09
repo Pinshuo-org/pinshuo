@@ -219,6 +219,45 @@ mod imp {
         unsafe { FindWindowW(w!("PinshuoCandidateWindow"), None).map(|h| IsWindowVisible(h).as_bool()).unwrap_or(false) }
     }
 
+    /// 界面辅助进程(pinshuo-ui.exe)的可见顶层窗口矩形(屏幕物理像素)。候选卡片是其中带点击穿透样式的那个。
+    fn helper_windows() -> Vec<(RECT, u32)> {
+        use windows::core::BOOL;
+        use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let found = &mut *(lparam.0 as *mut Vec<(RECT, u32)>);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return BOOL(1) };
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(process);
+            if ok && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase().ends_with("pinshuo-ui.exe") {
+                let mut rc = RECT::default();
+                if GetWindowRect(hwnd, &mut rc).is_ok() {
+                    found.push((rc, GetWindowLongW(hwnd, GWL_EXSTYLE) as u32));
+                }
+            }
+            BOOL(1)
+        }
+        let mut found: Vec<(RECT, u32)> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
+        }
+        found
+    }
+
+    /// 候选卡片:点击穿透(WS_EX_TRANSPARENT)、置顶、不激活的那个窗口。
+    fn card_window() -> Option<RECT> {
+        const WS_EX_TRANSPARENT: u32 = 0x20;
+        const WS_EX_TOPMOST: u32 = 0x8;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        helper_windows().into_iter().find(|(_, ex)| ex & (WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE) == (WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE)).map(|(rc, _)| rc)
+    }
+
     pub fn run() -> i32 {
         let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
         if args.is_empty() {
@@ -231,10 +270,17 @@ mod imp {
             let _ = TRACE_PATH.set(format!("{shot}.trace.txt"));
         }
         step("start");
-        start_watchdog(shot.clone(), 45);
+        start_watchdog(shot.clone(), 60);
         // 代理由 DLL 在第一次按键时拉起,继承本进程的环境:指向假 Gateway,并用独立的管道名,不碰用户自己的代理。
         std::env::set_var("PINSHUO_GATEWAY_ADDR", &gateway);
         std::env::set_var("PINSHUO_TSF_PIPE", format!("\\\\.\\pipe\\pinshuo-tsf-desktop-test-{}", unsafe { GetCurrentProcessId() }));
+        // 卡片模式:候选卡片、托盘由真的辅助进程画(PINSHUO_UI_BIN 指向它),用独立的管道名;否则关掉辅助进程,只测系统自带的候选窗。
+        let card_mode = std::env::var_os("PINSHUO_DESKTOP_CARD").is_some();
+        if card_mode && std::env::var_os("PINSHUO_UI_SOCKET").is_none() {
+            std::env::set_var("PINSHUO_UI_SOCKET", format!("\\\\.\\pipe\\pinshuo-ui-desktop-test-{}", unsafe { GetCurrentProcessId() }));
+        } else if !card_mode {
+            std::env::set_var("PINSHUO_UI", "off");
+        }
 
         step("CoInitializeEx");
         if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
@@ -319,7 +365,43 @@ mod imp {
             // 所以这里验证的是"预编辑走的是 TSF 组合,没有被直接塞进文本";预编辑的可见内容由截图佐证,不在这里自动断言。
             let t = edit_text();
             check(t.is_empty(), &format!("while composing, the edit buffer is still empty (the preedit is a TSF composition), got {}", units(&t)));
-            check(candidate_window_visible(), "the candidate window is visible while composing");
+            if card_mode {
+                // 第一个按键时系统候选窗先出现一瞬,辅助进程确认显示后让位:等它落定。
+                // 辅助进程可能是这次按键才拉起的(Qt 冷启动加握手),最多等 12 秒。
+                let mut card = None;
+                for _ in 0..24 {
+                    pump(500);
+                    card = card_window();
+                    if card.is_some() {
+                        break;
+                    }
+                }
+                pump(1000);
+                let card = card.and_then(|_| card_window());
+                check(card.is_some(), "the helper's candidate card is showing (topmost, click-through, no-activate)");
+                check(!candidate_window_visible(), "the GDI candidate window gives way to the card");
+                // 悬浮工具栏:输入法获得焦点时辅助进程把它显示出来(置顶、不激活、不点击穿透)。
+                const WS_EX_TRANSPARENT: u32 = 0x20;
+                const WS_EX_TOPMOST: u32 = 0x8;
+                for (rc, ex) in helper_windows() {
+                    out(&format!("INFO helper window {},{},{},{} ex={ex:#x}", rc.left, rc.top, rc.right, rc.bottom));
+                }
+                let toolbar = helper_windows().into_iter().find(|(_, ex)| ex & WS_EX_TRANSPARENT == 0 && ex & WS_EX_TOPMOST != 0);
+                check(toolbar.is_some(), "the helper's floating toolbar is showing (topmost, clickable)");
+                if let Some((rc, _)) = toolbar {
+                    out(&format!("INFO toolbar {},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+                }
+                if let Some(rc) = card {
+                    let mut edit_rc = RECT::default();
+                    let _ = GetWindowRect(edit(), &mut edit_rc);
+                    out(&format!("INFO card {},{},{},{} edit {},{},{},{}", rc.left, rc.top, rc.right, rc.bottom, edit_rc.left, edit_rc.top, edit_rc.right, edit_rc.bottom));
+                    // 卡片摆在光标(编辑框里,靠左)附近:顶边在编辑框上沿之下不远,左边与编辑框左边相差不大。
+                    let near = rc.top >= edit_rc.top && rc.top <= edit_rc.bottom + 200 && (rc.left - edit_rc.left).abs() <= 500;
+                    check(near, "the card is placed next to the caret in the edit box");
+                }
+            } else {
+                check(candidate_window_visible(), "the candidate window is visible while composing");
+            }
             if !shot.is_empty() {
                 save_screenshot(&shot);
             }
@@ -330,6 +412,10 @@ mod imp {
             let t = edit_text();
             check(t == utf16("你好"), &format!("digit 1 commits \"你好\" into the edit box, got {}", units(&t)));
             check(!candidate_window_visible(), "the candidate window is hidden after the commit");
+            if card_mode {
+                pump(3500); // 累计行停留(LINGER)之后收起
+                check(card_window().is_none(), "the card is gone after the run ends");
+            }
 
             // 没有组合时空格交还应用:编辑框里多一个空格。
             step("typing space");

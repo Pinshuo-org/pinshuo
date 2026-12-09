@@ -175,12 +175,18 @@ pub struct RenderState {
     pub cursor: u32,
     pub highlight: u32,
     pub candidates: Vec<String>,
+    /// 界面辅助进程的候选卡片在画这些内容:DLL 不画自己的候选窗,应用里的预编辑文字也留空(卡片替它画)。
+    /// 编码时只有为真才多写一个字节,为假时帧与不带这个字段的旧版本逐字节相同;旧帧解码出来是假。
+    pub card: bool,
 }
 
 pub fn encode_render(s: &RenderState) -> Vec<u8> {
     let mut w = Writer::new(Msg::Render).u8(s.composing as u8).str(&s.preedit).u32(s.cursor).u32(s.highlight).u32(s.candidates.len() as u32);
     for c in &s.candidates {
         w = w.str(c);
+    }
+    if s.card {
+        w = w.u8(1);
     }
     w.frame()
 }
@@ -198,10 +204,11 @@ pub fn decode_render(r: &mut Reader) -> Option<RenderState> {
     for _ in 0..n {
         candidates.push(r.str());
     }
+    let card = if r.at_end() { false } else { r.u8() != 0 };
     if !r.ok() {
         return None;
     }
-    Some(RenderState { composing, preedit, cursor, highlight, candidates })
+    Some(RenderState { composing, preedit, cursor, highlight, candidates, card })
 }
 
 /// DLL → 代理。
@@ -340,7 +347,7 @@ mod tests {
 
     #[test]
     fn from_proxy_matches_cpp_bytes() {
-        let render = RenderState { composing: true, preedit: "ni hao".into(), cursor: 6, highlight: 1, candidates: vec!["你好".into(), "你".into(), "尼".into()] };
+        let render = RenderState { composing: true, preedit: "ni hao".into(), cursor: 6, highlight: 1, candidates: vec!["你好".into(), "你".into(), "尼".into()], card: false };
         let cases: Vec<(FromProxy, &str)> = vec![
             (FromProxy::HelloAck { version: 1, gateway_ok: true }, HELLO_ACK),
             (FromProxy::Render(render), RENDER),

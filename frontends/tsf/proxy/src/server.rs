@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -19,6 +19,8 @@ use crate::controller::{default_symbol_source, SymbolSource};
 use crate::gateway::{Gateway, PinyinPush};
 use crate::log;
 use crate::transport::{FrameWriter, Listener};
+use crate::ui::LoopHost;
+use pinshuo_frontend_core::ui_client::UiClient;
 
 pub enum Job {
     New(u64, Box<dyn FrameWriter>),
@@ -26,6 +28,12 @@ pub enum Job {
     Closed(u64),
     /// 拼音事件流推来的事件:连接号、事件所属的会话、事件。
     Push(u64, String, PinyinPush),
+    /// 界面辅助进程的回调(经 `UiHost::main_thread_poster` 投递):在主循环线程上执行。
+    Call(Box<dyn FnOnce() + Send>),
+    /// 候选卡片的显示状态变了(确认显示、超时、失败):这个连接要按新状态重画系统界面。
+    Redraw(u64),
+    /// 辅助进程启动等待的定时到了:`(连接, 已看过的次数)`。
+    HelperPoll(u64, u32),
     Quit,
 }
 
@@ -37,13 +45,29 @@ pub struct Server {
     looper: Option<JoinHandle<()>>,
 }
 
-fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbols: SymbolSource) {
+fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) {
     let mut conns: HashMap<u64, Connection> = HashMap::new();
-    while let Ok(job) = rx.recv() {
+    let host = LoopHost::new(tx.clone());
+    loop {
+        host.run_due();
+        let job = match host.next_timeout() {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            },
+        };
         match job {
             Job::New(id, writer) => {
                 let mut conn = Connection::new(id, writer, gateway.clone(), tx.clone());
                 conn.set_symbol_source(symbols.clone());
+                if let Some(ui) = &ui {
+                    conn.set_ui(host.clone(), ui.clone());
+                }
                 conns.insert(id, conn);
             }
             Job::Frame(id, payload) => {
@@ -57,6 +81,23 @@ fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbo
             Job::Push(id, session, push) => {
                 if let Some(c) = conns.get_mut(&id) {
                     c.handle_push(&session, push);
+                    if c.is_closed() {
+                        conns.remove(&id);
+                    }
+                }
+            }
+            Job::Call(f) => f(),
+            Job::Redraw(id) => {
+                if let Some(c) = conns.get_mut(&id) {
+                    c.redraw();
+                    if c.is_closed() {
+                        conns.remove(&id);
+                    }
+                }
+            }
+            Job::HelperPoll(id, tries) => {
+                if let Some(c) = conns.get_mut(&id) {
+                    c.helper_poll(tries);
                     if c.is_closed() {
                         conns.remove(&id);
                     }
@@ -93,13 +134,18 @@ impl Server {
     }
 
     /// 同 `start`,符号模式(全角/半角、中英文标点)的来源由调用方给(测试用)。
-    pub fn start_with_symbols(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource) -> Server {
+    pub fn start_with_symbols(listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource) -> Server {
+        Self::start_full(listener, gateway, symbols, None)
+    }
+
+    /// 带界面辅助进程:候选卡片、悬浮工具栏经 `ui` 显示。`None` 时一切照旧(系统自带的候选窗)。
+    pub fn start_full(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) -> Server {
         let (tx, rx) = channel::<Job>();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop_accept = listener.stopper();
 
         let loop_tx = tx.clone();
-        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway, symbols)).expect("spawn main loop");
+        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway, symbols, ui)).expect("spawn main loop");
 
         let acc_tx = tx.clone();
         let acc_stopping = stopping.clone();

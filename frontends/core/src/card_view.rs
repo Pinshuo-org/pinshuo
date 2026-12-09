@@ -258,8 +258,8 @@ impl Shared {
         if !custom_candidates_enabled() {
             return false;
         }
-        // X11:光标矩形是全局坐标,直接交给辅助进程。
-        if ui.platform() == Platform::LinuxX11 {
+        // X11、Windows:光标矩形是全局坐标(Windows 是屏幕物理像素,辅助进程换算成逻辑像素),直接交给辅助进程。
+        if matches!(ui.platform(), Platform::LinuxX11 | Platform::Windows) {
             return state.caret.is_some() && ui.can_follow_caret();
         }
         // Wayland:框架给的矩形是相对应用窗口的,不能当全局位置用。但辅助进程若能自己找到系统候选窗的位置(KWin),就可以发;

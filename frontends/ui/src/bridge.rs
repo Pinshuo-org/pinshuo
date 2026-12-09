@@ -484,13 +484,102 @@ impl Sink for QtSink {
         self.caret_known.store(known, Ordering::SeqCst);
         let output = placement.output_name;
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
-            obj.as_mut().set_caret_x(caret.x);
-            obj.as_mut().set_caret_y(caret.y);
-            obj.as_mut().set_caret_w(caret.width);
-            obj.as_mut().set_caret_h(caret.height);
+            // Windows 前端给的是屏幕物理像素,这里(Qt 线程)换成 Qt 的逻辑坐标;其他平台原样。
+            let (x, y, w, h) = if known { crate::overlay::native_to_logical((caret.x, caret.y, caret.width, caret.height)) } else { (caret.x, caret.y, caret.width, caret.height) };
+            obj.as_mut().set_caret_x(x);
+            obj.as_mut().set_caret_y(y);
+            obj.as_mut().set_caret_w(w);
+            obj.as_mut().set_caret_h(h);
             obj.as_mut().set_output_name(QString::from(output.as_str()));
             obj.as_mut().set_caret_known(known);
         });
+    }
+}
+
+/// Unix:绑定 socket(上一次异常退出留下的文件先清掉),只有当前用户能连。
+#[cfg(unix)]
+fn bind_incoming(listen: &std::path::Path) -> std::io::Result<tokio_stream::wrappers::UnixListenerStream> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_file(listen);
+    let listener = tokio::net::UnixListener::bind(listen)?;
+    let _ = std::fs::set_permissions(listen, std::fs::Permissions::from_mode(0o600));
+    Ok(tokio_stream::wrappers::UnixListenerStream::new(listener))
+}
+
+/// Windows:命名管道。同一个管道名同一时刻只允许一个辅助进程(`first_pipe_instance`):第二个起来就报错退出,
+/// 不像 Unix 上那样接管 socket 文件。拒绝远程客户端;访问控制用默认的安全描述符(创建者、SYSTEM、管理员),只有当前用户的进程能写。
+#[cfg(windows)]
+fn bind_incoming(listen: &std::path::Path) -> std::io::Result<tokio_stream::wrappers::ReceiverStream<std::io::Result<pipe::PipeConn>>> {
+    pipe::bind(listen.as_os_str().to_owned())
+}
+
+#[cfg(windows)]
+mod pipe {
+    use std::ffi::OsString;
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use tokio_stream::wrappers::ReceiverStream;
+
+    /// tonic 要的连接类型:命名管道的一个已连上的实例。
+    pub struct PipeConn(NamedPipeServer);
+
+    impl AsyncRead for PipeConn {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for PipeConn {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    impl tonic::transport::server::Connected for PipeConn {
+        type ConnectInfo = ();
+        fn connect_info(&self) -> Self::ConnectInfo {}
+    }
+
+    fn create(name: &OsString, first: bool) -> io::Result<NamedPipeServer> {
+        ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).create(name)
+    }
+
+    /// 创建第一个管道实例(已有同名管道就失败),并在后台接连接:每接上一个就立刻再创建下一个实例等下一位客户端。
+    pub fn bind(name: OsString) -> io::Result<ReceiverStream<io::Result<PipeConn>>> {
+        let mut server = create(&name, true)?;
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = server.connect().await {
+                    if tx.send(Err(e)).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let next = match create(&name, false) {
+                    Ok(next) => next,
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                };
+                let connected = std::mem::replace(&mut server, next);
+                if tx.send(Ok(PipeConn(connected))).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(ReceiverStream::new(rx))
     }
 }
 
@@ -503,21 +592,13 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         }
     };
     runtime.block_on(async move {
-        // 上一次异常退出留下的套接字文件,先清掉。
-        let _ = std::fs::remove_file(&listen);
-        let listener = match tokio::net::UnixListener::bind(&listen) {
-            Ok(l) => l,
+        let incoming = match bind_incoming(&listen) {
+            Ok(incoming) => incoming,
             Err(e) => {
                 eprintln!("pinshuo-ui: 无法监听 {}: {e}", listen.display());
                 std::process::exit(1);
             }
         };
-        // 只有当前用户能连。
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&listen, std::fs::Permissions::from_mode(0o600));
-        }
         // 覆盖层和光标跟随由平台薄壳决定(cpp/overlay.cpp):拿到 layer-shell 或 X11 才为真,否则前端不会收起系统自带候选窗。
         // 窗口是点击穿透的,所以鼠标点选还不能用。
         let can_overlay = overlay_mode.can_overlay();
@@ -567,7 +648,6 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         };
         let server = UiServer::new(Arc::new(sink), features, env!("CARGO_PKG_VERSION"));
         let _ = OUTBOX.set(server.outbox());
-        let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
         eprintln!("pinshuo-ui: 监听 {}", listen.display());
         let served = tonic::transport::Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(incoming).await;
         if let Some(conn) = &locator_conn {

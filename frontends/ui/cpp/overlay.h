@@ -4,6 +4,7 @@
 //   0  普通窗口。拿不到覆盖层能力(没有 layer-shell 的 Wayland 合成器、offscreen 等),辅助进程如实报告 overlay=false。
 //   1  Wayland + wlr-layer-shell(KDE、sway、wlroots 系):overlay 层,键盘交互 none,锚在左上,用边距摆放。
 //   2  X11:绕过窗口管理器的置顶窗口,直接设位置。
+//   3  Windows:Qt 的工具窗口 + 置顶 + 不接受焦点(扩展样式 TOOLWINDOW、TOPMOST、NOACTIVATE),直接设位置。
 #pragma once
 
 #include <cstdint>
@@ -17,6 +18,9 @@ std::int32_t pinshuo_overlay_prepare();
 void pinshuo_overlay_attach();
 // 把窗口左上角摆到全局逻辑坐标 (x, y)(与 QScreen::geometry 同一坐标系)。
 void pinshuo_overlay_move(std::int32_t x, std::int32_t y);
+
+// 鼠标指针的全局逻辑坐标(QCursor::pos)。
+void pinshuo_cursor_pos(std::int32_t *x, std::int32_t *y);
 
 // 面板窗口(悬浮工具栏和它的幽灵):按 QML 里的 objectName 找窗口。
 // layer-shell 模式:Top 层、锚左上、排他区 0、无键盘焦点;位置是相对所在屏幕左上角的边距。X11 模式:按全局坐标摆。其他模式什么也不做。

@@ -220,8 +220,15 @@ impl qobject::TrayBridge {
     }
 
     pub fn place_panel(&self, x: i32, y: i32, width: i32, height: i32) {
-        let anchor = panel_anchor((x, y, width, height), || {
-            crate::locator::cursor_now(CURSOR_WAIT).map(|c| (c.x.round() as i32, c.y.round() as i32))
+        // Windows 上托盘报告的位置不可靠(图标在溢出菜单里时是那个箭头的位置,在真实桌面上测出来),
+        // 而右键的那一刻指针就在图标上:总是用指针位置。其他平台托盘报告了位置就用它。
+        let reported = if cfg!(windows) { (0, 0, 0, 0) } else { (x, y, width, height) };
+        let anchor = panel_anchor(reported, || {
+            if cfg!(windows) {
+                Some(crate::overlay::cursor_pos())
+            } else {
+                crate::locator::cursor_now(CURSOR_WAIT).map(|c| (c.x.round() as i32, c.y.round() as i32))
+            }
         });
         crate::overlay::popup_place(crate::overlay::STATUS_PANEL, anchor);
     }
@@ -371,8 +378,11 @@ mod tests {
             assert_eq!(decode(&bytes).0, ICON_SIZE);
         }
         assert!(std::fs::read_dir(&target).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "不留临时文件");
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o700);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! 界面辅助进程(pinshuo-ui)的客户端,框架无关(决策 0004、0005、0006;契约 `protocol/ui/ui.proto`)。对应 C++ 的 `ui-client.*`。
 //!
-//! 它管:找到或拉起辅助进程、经本机 Unix socket 开一条 `UiService.Session` 流、握手(Hello 与版本)、把 Scene 发过去、
+//! 它管:找到或拉起辅助进程、经本机 Unix socket(Windows 上是命名管道)开一条 `UiService.Session` 流、握手(Hello 与版本)、把 Scene 发过去、
 //! 把 SceneResult 和取消请求交回订阅者。它不决定画什么,也不决定要不要收起系统自带的界面:那是订阅者(`CardView`、`VoiceView`)的事。
 //!
 //! 安全规则(契约):
@@ -40,6 +40,7 @@ use pinshuo_proto::ui::{
     ServiceOverview, Toolbar,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
@@ -80,9 +81,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Debug, Clone)]
 pub struct UiConfig {
-    /// 辅助进程监听的 Unix socket。
+    /// 辅助进程监听的地址:Unix socket 路径;Windows 上是命名管道名(`\\.\pipe\...`)。
     pub socket_path: String,
-    /// 辅助进程的可执行文件(含 `/` 按路径用,否则在 PATH 里找);空表示不拉起,只连已有的。
+    /// 辅助进程的可执行文件(含路径分隔符按路径用,否则在 PATH 里找;Windows 上先找本进程所在目录);空表示不拉起,只连已有的。
     pub helper_path: String,
     /// `FrontendHello.frontend_id`,例如 "fcitx5"、"ibus"。
     pub frontend_id: String,
@@ -119,10 +120,14 @@ pub fn ui_config_from_environment(frontend_id: &str) -> Option<UiConfig> {
 
 /// [`ui_config_from_environment`] 的纯函数形式:变量从 `get` 取,测试用。
 pub fn ui_config_from_vars(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<UiConfig> {
-    if !cfg!(unix) {
-        // Windows 上没有 Unix 套接字约定,辅助进程也还没有移植:语音面板和候选卡片走系统界面。
-        return None;
+    if cfg!(windows) {
+        windows_ui_config(frontend_id, get)
+    } else {
+        unix_ui_config(frontend_id, get)
     }
+}
+
+fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<UiConfig> {
     if is_off(get("PINSHUO_UI").as_deref()) {
         return None;
     }
@@ -144,6 +149,32 @@ pub fn ui_config_from_vars(frontend_id: &str, get: &dyn Fn(&str) -> Option<Strin
         helper_path,
         frontend_id: frontend_id.to_string(),
         platform,
+        preview: get("PINSHUO_UI_PREVIEW").as_deref() == Some("1"),
+    })
+}
+
+/// Windows 上的默认命名管道名:`\\.\pipe\pinshuo-ui-<用户名>`。管道名是整台机器共享的,
+/// 多个用户同时登录(快速用户切换、远程桌面)时不能撞名;用户名里不能进管道名的字符换成下划线。
+pub fn windows_default_pipe_name(user: &str) -> String {
+    let clean: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
+    format!(r"\\.\pipe\pinshuo-ui-{}", if clean.is_empty() { "user" } else { &clean })
+}
+
+fn windows_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<UiConfig> {
+    if is_off(get("PINSHUO_UI").as_deref()) {
+        return None;
+    }
+    let socket_path = match get("PINSHUO_UI_SOCKET").filter(|s| !s.is_empty()) {
+        Some(pipe) => pipe,
+        // 没有用户名就没有不会撞名的默认管道名:与 Unix 上"没地方放 socket"一样,没有这一层。
+        None => windows_default_pipe_name(&get("USERNAME").filter(|s| !s.is_empty())?),
+    };
+    Some(UiConfig {
+        socket_path,
+        // 默认找本进程所在目录里的 pinshuo-ui.exe(安装包把它放在代理旁边),再找 PATH。
+        helper_path: get("PINSHUO_UI_BIN").unwrap_or_else(|| "pinshuo-ui.exe".to_string()),
+        frontend_id: frontend_id.to_string(),
+        platform: Platform::Windows,
         preview: get("PINSHUO_UI_PREVIEW").as_deref() == Some("1"),
     })
 }
@@ -284,24 +315,64 @@ mod spawn {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod spawn {
-    pub fn spawn_helper(_path: &str, _socket_path: &str) -> bool {
-        false
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`:不继承输入法宿主的控制台,宿主退出后辅助进程照常活着。
+    const CREATION_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+
+    fn is_file(path: &Path) -> bool {
+        std::fs::metadata(path).map(|meta| meta.is_file()).unwrap_or(false)
+    }
+
+    /// 找可执行文件。带路径分隔符的按路径本身;否则先找本进程所在目录,再找 PATH。找不到返回 `None`。
+    pub fn resolve_executable(name: &str) -> Option<PathBuf> {
+        if name.is_empty() {
+            return None;
+        }
+        if name.contains('\\') || name.contains('/') {
+            let path = PathBuf::from(name);
+            return is_file(&path).then_some(path);
+        }
+        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name)));
+        let on_path = std::env::var_os("PATH").into_iter().flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).map(|dir| dir.join(name));
+        beside.into_iter().chain(on_path).filter(|candidate| candidate.parent().is_some_and(|dir| !dir.as_os_str().is_empty())).find(|candidate| is_file(candidate))
+    }
+
+    /// 拉起辅助进程并让它脱离本进程。标准输入输出接空。返回是否成功拉起;不等辅助进程开始监听。
+    pub fn spawn_helper(path: &str, pipe_name: &str) -> bool {
+        let Some(exe) = resolve_executable(path) else { return false };
+        Command::new(exe)
+            .arg("--listen")
+            .arg(pipe_name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATION_FLAGS)
+            .spawn()
+            .is_ok()
     }
 }
 
 // ---------------------------------------------------------------------------
-// 连接 Unix socket
+// 连接:Unix socket(Linux、macOS)或命名管道(Windows)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-struct UnixConnector {
+struct LocalConnector {
     path: Arc<String>,
 }
 
-impl tower::Service<Uri> for UnixConnector {
-    type Response = TokioIo<UnixStream>;
+#[cfg(unix)]
+type LocalStream = UnixStream;
+#[cfg(windows)]
+type LocalStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+impl tower::Service<Uri> for LocalConnector {
+    type Response = TokioIo<LocalStream>;
     type Error = io::Error;
     type Future = Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send>>;
 
@@ -311,12 +382,32 @@ impl tower::Service<Uri> for UnixConnector {
 
     fn call(&mut self, _: Uri) -> Self::Future {
         let path = self.path.clone();
-        Box::pin(async move { UnixStream::connect(path.as_str()).await.map(TokioIo::new) })
+        Box::pin(async move { open_local(path.as_str()).await.map(TokioIo::new) })
+    }
+}
+
+#[cfg(unix)]
+async fn open_local(path: &str) -> io::Result<LocalStream> {
+    UnixStream::connect(path).await
+}
+
+/// `ERROR_PIPE_BUSY`:管道存在,但服务端此刻没有空闲的实例(正在接别的连接)。稍等再试,不是"没有辅助进程"。
+#[cfg(windows)]
+const ERROR_PIPE_BUSY: i32 = 231;
+
+#[cfg(windows)]
+async fn open_local(path: &str) -> io::Result<LocalStream> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    loop {
+        match ClientOptions::new().open(path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => tokio::time::sleep(Duration::from_millis(10)).await,
+            other => return other,
+        }
     }
 }
 
 async fn connect_channel(socket_path: &str) -> Option<Channel> {
-    let connector = UnixConnector { path: Arc::new(socket_path.to_string()) };
+    let connector = LocalConnector { path: Arc::new(socket_path.to_string()) };
     let endpoint = Endpoint::from_static("http://pinshuo-ui.local");
     tokio::time::timeout(PROBE_TIMEOUT, endpoint.connect_with_connector(connector)).await.ok()?.ok()
 }
@@ -948,6 +1039,7 @@ mod tests {
         move |name| map.get(name).cloned()
     }
 
+    #[cfg(unix)]
     #[test]
     fn config_defaults_to_runtime_dir_socket_and_helper_name() {
         let get = vars(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("DISPLAY", ":0")]);
@@ -959,6 +1051,7 @@ mod tests {
         assert!(!config.preview);
     }
 
+    #[cfg(unix)]
     #[test]
     fn config_is_none_when_off_or_nowhere_to_put_the_socket() {
         for off in ["off", "0", "false"] {
@@ -971,6 +1064,7 @@ mod tests {
         assert!(ui_config_from_vars("x", &vars(&[("PINSHUO_UI", "on"), ("XDG_RUNTIME_DIR", "/r")])).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn config_reads_overrides_platform_and_preview() {
         let get = vars(&[
@@ -989,6 +1083,7 @@ mod tests {
         assert!(!ui_config_from_vars("x", &preview_other).unwrap().preview, "只有 1 开启预览");
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_executable_handles_paths_and_path_search() {
         assert!(spawn::resolve_executable("").is_none());
@@ -998,5 +1093,27 @@ mod tests {
         assert!(spawn::resolve_executable("definitely-not-a-real-binary-xyz").is_none());
         // 目录不是可执行文件。
         assert!(spawn::resolve_executable("/usr/bin").is_none());
+    }
+
+    // Windows 的配置是纯函数,在 Linux 上也能测。
+    #[test]
+    fn windows_config_uses_a_per_user_pipe_and_the_windows_platform() {
+        let config = windows_ui_config("tsf", &vars(&[("USERNAME", "Ada Lovelace")])).unwrap();
+        assert_eq!(config.socket_path, r"\\.\pipe\pinshuo-ui-Ada_Lovelace");
+        assert_eq!(config.helper_path, "pinshuo-ui.exe");
+        assert_eq!(config.platform, Platform::Windows);
+        assert_eq!(config.frontend_id, "tsf");
+        assert!(!config.preview);
+    }
+
+    #[test]
+    fn windows_config_overrides_off_and_missing_user() {
+        let get = vars(&[("PINSHUO_UI_SOCKET", r"\\.\pipe\test"), ("PINSHUO_UI_BIN", ""), ("PINSHUO_UI_PREVIEW", "1")]);
+        let config = windows_ui_config("tsf", &get).unwrap();
+        assert_eq!((config.socket_path.as_str(), config.helper_path.as_str(), config.preview), (r"\\.\pipe\test", "", true));
+        assert!(windows_ui_config("tsf", &vars(&[("PINSHUO_UI", "off"), ("USERNAME", "a")])).is_none());
+        assert!(windows_ui_config("tsf", &vars(&[])).is_none(), "没有用户名就没有不撞名的默认管道");
+        assert_eq!(windows_default_pipe_name(""), r"\\.\pipe\pinshuo-ui-user");
+        assert_eq!(windows_default_pipe_name(r"a\b"), r"\\.\pipe\pinshuo-ui-a_b", "反斜杠不能进管道名");
     }
 }

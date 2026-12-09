@@ -1604,6 +1604,7 @@ mod tests {
         assert_eq!(with_choices, ["sc_voice_key"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn config_dir_is_shown_with_home_as_tilde() {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -1822,9 +1823,18 @@ mod snapshot_tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    /// 辅助进程的监听地址:Unix 上是临时目录里的 socket 文件;Windows 上是带进程号的命名管道名。
+    fn listen_address(dir: &Path) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-settings-test-{}", std::process::id()))
+        } else {
+            dir.join("ui.sock")
+        }
+    }
+
     fn app_binary() -> PathBuf {
         let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
-        let path = target.join("debug").join("pinshuo-ui");
+        let path = target.join("debug").join(if cfg!(windows) { "pinshuo-ui.exe" } else { "pinshuo-ui" });
         assert!(path.exists(), "找不到 {};请先 cargo build", path.display());
         path
     }
@@ -1891,11 +1901,12 @@ mod snapshot_tests {
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
             .arg("--listen")
-            .arg(tmp.path().join("ui.sock"))
+            .arg(listen_address(tmp.path()))
             .arg("--settings-snapshot")
             .arg(&out)
             .arg("--sample-screens")
             .env("XDG_CONFIG_HOME", &xdg)
+            .env("APPDATA", &xdg)
             .env("PINSHUO_VOICE_SIZE", "medium") // 一个环境变量覆盖:"来自环境变量"的提示
             .env_remove("PINSHUO_VOICE_SOUND")
             .env_remove("PINSHUO_VOICE_POSITION")
@@ -1984,7 +1995,7 @@ mod snapshot_tests {
         let general = state(&out, "settings-general");
         assert_eq!(rows(&general), ["config_dir", "overrides"]);
         assert_eq!(general["values"]["overrides"], "PINSHUO_VOICE_SIZE=medium");
-        assert!(general["values"]["config_dir"].as_str().unwrap().ends_with("/config"), "快照模式用快照目录里的 config:{}", general["values"]["config_dir"]);
+        assert!(general["values"]["config_dir"].as_str().unwrap().replace('\\', "/").ends_with("/config"), "快照模式用快照目录里的 config:{}", general["values"]["config_dir"]);
 
         // 搜索:"屏幕" 命中屏幕和位置等,组名带页名;没有结果的搜索显示空状态。
         let search = state(&out, "settings-search");

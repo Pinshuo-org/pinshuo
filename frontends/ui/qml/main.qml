@@ -498,7 +498,7 @@ Window {
     // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
            | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !root.segMode ? Qt.WindowTransparentForInput : 0)
-           | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 ? Qt.Tool : 0))
+           | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode === 3 ? Qt.Tool : 0))
 
     // ---- 摆放 ----
     // 返回窗口左上角的全局逻辑坐标。

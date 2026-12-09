@@ -13,5 +13,6 @@ pub mod gateway;
 pub mod log;
 pub mod server;
 pub mod transport;
+pub mod ui;
 #[cfg(windows)]
 pub mod winpipe;

@@ -7,6 +7,8 @@ extern "C" {
     fn pinshuo_overlay_prepare() -> i32;
     fn pinshuo_overlay_attach();
     fn pinshuo_overlay_move(x: i32, y: i32);
+    fn pinshuo_cursor_pos(x: *mut i32, y: *mut i32);
+    fn pinshuo_native_to_logical(x: f32, y: f32, w: f32, h: f32, out: *mut f32);
     fn pinshuo_panel_attach(name: *const c_char);
     fn pinshuo_panel_place(name: *const c_char, screen: *const c_char, left: i32, top: i32);
     fn pinshuo_panel_show(name: *const c_char, visible: bool);
@@ -31,6 +33,8 @@ pub enum Mode {
     LayerShell = 1,
     /// X11:绕过窗口管理器的置顶窗口。
     X11 = 2,
+    /// Windows:工具窗口、置顶、不接受焦点,按全局坐标摆放。
+    Windows = 3,
 }
 
 impl Mode {
@@ -38,6 +42,7 @@ impl Mode {
         match raw {
             1 => Mode::LayerShell,
             2 => Mode::X11,
+            3 => Mode::Windows,
             _ => Mode::None,
         }
     }
@@ -52,6 +57,14 @@ impl Mode {
 pub fn prepare() -> Mode {
     // SAFETY: 只读环境变量并连一次 Wayland 全局对象清单,不碰 Qt 对象。
     Mode::from_raw(unsafe { pinshuo_overlay_prepare() })
+}
+
+/// 鼠标指针的全局逻辑坐标。只能在 Qt 主线程上调用(QCursor)。
+pub fn cursor_pos() -> (i32, i32) {
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: 两个指针指向本函数的局部变量;QCursor::pos 在 Qt 主线程上调用。
+    unsafe { pinshuo_cursor_pos(&mut x, &mut y) };
+    (x, y)
 }
 
 /// 在 QML 引擎加载完之后、在 Qt 主线程上调用一次。
@@ -118,4 +131,13 @@ pub fn popup_place(name: &str, anchor: (i32, i32, i32, i32)) {
     let name = cstr(name);
     // SAFETY: 在 Qt 主线程上;name 在调用期间有效。
     unsafe { pinshuo_popup_place(name.as_ptr(), anchor.0, anchor.1, anchor.2, anchor.3) }
+}
+
+/// 前端给的屏幕物理像素矩形 (x, y, 宽, 高) → Qt 的逻辑坐标。只有 Windows 上换算(那里的前端给物理像素),
+/// 其他平台原样返回。只能在 Qt 主线程上调用。
+pub fn native_to_logical(rect: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    let mut out = [rect.0, rect.1, rect.2, rect.3];
+    // SAFETY: 在 Qt 主线程上;out 有 4 个元素。
+    unsafe { pinshuo_native_to_logical(rect.0, rect.1, rect.2, rect.3, out.as_mut_ptr()) };
+    (out[0], out[1], out[2], out[3])
 }

@@ -129,6 +129,8 @@ struct Core {
     polling: Cell<bool>,
     /// 按下时吃了的键,抬起也吃掉,免得应用只看到半截按键。
     eaten_keys: RefCell<HashSet<usize>>,
+    /// 最近一次发给代理的光标矩形(屏幕物理像素:左、上、宽、高),没变就不重发。
+    last_caret: Cell<Option<(i32, i32, i32, i32)>>,
 }
 
 impl Core {
@@ -148,6 +150,7 @@ impl Core {
             push_timer: Cell::new(0),
             polling: Cell::new(false),
             eaten_keys: RefCell::new(HashSet::new()),
+            last_caret: Cell::new(None),
         })
     }
 
@@ -180,7 +183,7 @@ impl Core {
     /// 定时器到点:取代理主动推来的帧(候选在后台整合后的更新、组合丢弃),异步应用到当前组合所在的输入框。
     /// 没有组合了就把定时器停掉。代理正被占用(同一线程上有请求在进行)时这一次跳过。
     fn poll_proxy(self: &Rc<Self>) {
-        if self.composition.borrow().is_none() {
+        if self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
             self.stop_poll();
             return;
         }
@@ -235,6 +238,8 @@ impl Core {
         *self.window.borrow_mut() = Some(Rc::new(window));
         if let Ok(doc) = unsafe { thread_mgr.GetFocus() } {
             *self.focus_doc.borrow_mut() = Some(doc);
+            // 激活时输入框已经有焦点(切换输入法):和焦点移进来一样,拼说成为当前输入法,悬浮工具栏显示。
+            let _ = self.proxy.borrow_mut().focus(true);
         }
     }
 
@@ -282,6 +287,11 @@ impl Core {
             self.cancel_composition();
             self.release_focus();
             *self.focus_doc.borrow_mut() = focus.cloned();
+            self.last_caret.set(None);
+            // 焦点进到一个输入框:拼说成为当前输入法,悬浮工具栏显示(失焦时 release_focus 通知收起)。
+            if focus.is_some() {
+                let _ = self.proxy.borrow_mut().focus(true);
+            }
         }
     }
 
@@ -317,7 +327,8 @@ impl Core {
         if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
         }
-        let composing = self.composition.borrow().is_some();
+        // 虚拟组合(候选卡片在画,应用里没有 TSF 组合)也算在组合中
+        let composing = self.composition.borrow().is_some() || self.composition_ctx.borrow().is_some();
         if !composing && !(b'a' as u32..=b'z' as u32).contains(&keysym) && !is_symbol_keysym(keysym) {
             return false;
         }
@@ -392,7 +403,25 @@ impl Core {
             if self.composition.borrow().is_some() {
                 let _ = self.end_composition(ec, true);
             }
+            // 虚拟组合(下面的卡片模式)没有 TSF 组合,只留了上下文和轮询
+            *self.composition_ctx.borrow_mut() = None;
+            self.stop_poll();
             self.hide_window();
+            return Ok(());
+        }
+        if state.card {
+            // 界面辅助进程的候选卡片在画:应用里不放任何组合文字(Win32 的编辑框还会立刻结束空组合,
+            // 把代理那边的组合也重置掉)。组合只存在于代理:这里只记着输入框,继续轮询代理的推送,
+            // 上屏时没有组合就在插入点插入。卡片回退到系统界面时(card 变假)再从插入点起一个真的组合。
+            if self.composition.borrow().is_some() {
+                let _ = self.end_composition(ec, true);
+            }
+            *self.composition_ctx.borrow_mut() = Some(context.clone());
+            self.start_poll();
+            if let Some(window) = self.window() {
+                window.hide();
+            }
+            unsafe { self.report_selection_caret(ec, context) };
             return Ok(());
         }
         let preedit = widen(&state.preedit);
@@ -420,11 +449,21 @@ impl Core {
                 set_caret(ec, context, &caret);
             }
 
-            // 候选窗放在组合文字的下沿。取不到位置(应用不支持)就不显示,拼音仍然在预编辑里。
+            // 组合文字的屏幕位置。取不到(应用不支持)就没有候选窗,拼音仍然在预编辑里。
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            let mut clipped = BOOL(0);
+            let located = context.GetActiveView().and_then(|view| {
+                let r = view.GetTextExt(ec, &range, &mut rc, &mut clipped);
+                if r.is_err() {
+                    return r; // 空范围有的应用报不出位置:下面退到选区
+                }
+                self.report_caret(&view, &rc);
+                Ok(())
+            });
+            if located.is_err() {
+                self.report_selection_caret(ec, context);
+            }
             if let Some(window) = self.window() {
-                let mut rc = windows::Win32::Foundation::RECT::default();
-                let mut clipped = BOOL(0);
-                let located = context.GetActiveView().and_then(|view| view.GetTextExt(ec, &range, &mut rc, &mut clipped));
                 if located.is_ok() {
                     window.show(&state.candidates, state.highlight, rc.left, rc.bottom + 2);
                 } else {
@@ -433,6 +472,42 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    /// 把光标矩形(屏幕坐标)转成物理像素发给代理,候选卡片按它摆放。没变就不发。
+    /// 应用不是 DPI 感知的时候,TSF 给的是虚拟化后的坐标,要先转回物理像素。
+    unsafe fn report_caret(&self, view: &ITfContextView, rc: &RECT) {
+        let hwnd = view.GetWnd().ok();
+        let mut top_left = POINT { x: rc.left, y: rc.top };
+        let mut bottom_right = POINT { x: rc.right, y: rc.bottom };
+        if let Some(h) = hwnd {
+            let _ = windows::Win32::UI::HiDpi::LogicalToPhysicalPointForPerMonitorDPI(Some(h), &mut top_left);
+            let _ = windows::Win32::UI::HiDpi::LogicalToPhysicalPointForPerMonitorDPI(Some(h), &mut bottom_right);
+        }
+        let sent = (top_left.x, top_left.y, (bottom_right.x - top_left.x).max(1), (bottom_right.y - top_left.y).max(1));
+        if self.last_caret.get() == Some(sent) {
+            return;
+        }
+        self.last_caret.set(Some(sent));
+        if let Ok(mut proxy) = self.proxy.try_borrow_mut() {
+            proxy.caret(sent.0, sent.1, sent.2, sent.3);
+        }
+    }
+
+    /// 组合范围报不出位置时,用选区(插入点)的位置。
+    unsafe fn report_selection_caret(&self, ec: u32, context: &ITfContext) {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        if context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched).is_err() || fetched == 0 {
+            return;
+        }
+        let Some(range) = sel[0].range.take() else { return };
+        let Ok(view) = context.GetActiveView() else { return };
+        let mut rc = RECT::default();
+        let mut clipped = BOOL(0);
+        if view.GetTextExt(ec, &range, &mut rc, &mut clipped).is_ok() {
+            self.report_caret(&view, &rc);
+        }
     }
 
     fn end_composition(&self, ec: u32, remove_text: bool) -> Result<()> {

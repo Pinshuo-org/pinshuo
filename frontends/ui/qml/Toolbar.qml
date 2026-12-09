@@ -16,7 +16,7 @@ Window {
     color: "transparent"
     title: "拼说 工具栏"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ToolbarBridge.mode === 2 ? Qt.X11BypassWindowManagerHint : (ToolbarBridge.mode === 0 ? Qt.Tool : 0))
+           | (ToolbarBridge.mode === 2 ? Qt.X11BypassWindowManagerHint : (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0))
 
     // 该不该显示;窗口本身只在显示或淡出时可见。
     // 输入法停用后等一会儿再收起(去抖):fcitx5 每次切换焦点都是先停用再启用,不等的话工具栏会闪一下,

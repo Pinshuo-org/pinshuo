@@ -17,6 +17,9 @@ QtObject {
         return TrayBridge.iconDirectory === "" ? "" : TrayBridge.iconDirectory + "/" + level + ".png"
     }
 
+    property real lastContextAt: -1000
+    readonly property int contextDebounceMs: Qt.platform.os === "windows" ? 400 : 0
+
     property StatusPanel panel: StatusPanel {
         rows: root.rows
         level: TrayBridge.level
@@ -33,7 +36,13 @@ QtObject {
         onActivated: function (reason) {
             // 右键(Context)打开或关闭状态面板;左键(Trigger)和其他点击不做任何事。
             // 托盘没有原生菜单:Plasma 对没有菜单的图标会在右键时调用 ContextMenu,Qt 把它报告成 Context。
-            if (reason === SystemTrayIcon.Context) root.panel.toggle(tray.geometry)
+            // Windows 一次右键会送两次 Context(鼠标抬起和上下文菜单消息,在真实桌面上测出来),
+            // 第二次会把刚打开的面板又关掉。同一次点击里的重复不算。
+            const now = Date.now()
+            if (reason === SystemTrayIcon.Context && now - root.lastContextAt >= root.contextDebounceMs) {
+                root.lastContextAt = now
+                root.panel.toggle(tray.geometry)
+            }
         }
     }
 

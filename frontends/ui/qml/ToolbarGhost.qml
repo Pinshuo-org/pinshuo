@@ -12,7 +12,7 @@ Window {
     color: "transparent"
     title: "拼说 工具栏(幽灵)"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
-           | (ToolbarBridge.mode === 0 ? Qt.Tool : 0)
+           | (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0)
 
     // 同 Toolbar.qml:翻转 tick 让场景变脏,新的边距才会提交
     Rectangle {

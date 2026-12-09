@@ -23,6 +23,18 @@ use std::path::{Path, PathBuf};
 
 /// 配置目录:`$XDG_CONFIG_HOME/pinshuo`,没有就 `~/.config/pinshuo`。
 pub fn config_dir() -> Option<PathBuf> {
+    // Windows:`%APPDATA%\pinshuo`,与 TSF 代理读符号设置的位置一致。
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var_os("APPDATA").filter(|d| !d.is_empty())?;
+        return Some(PathBuf::from(appdata).join("pinshuo"));
+    }
+    #[cfg(not(windows))]
+    config_dir_xdg()
+}
+
+#[cfg(not(windows))]
+fn config_dir_xdg() -> Option<PathBuf> {
     let home = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),

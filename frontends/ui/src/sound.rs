@@ -264,6 +264,17 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 fn cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?;
+        return Some(PathBuf::from(local).join("pinshuo").join("sounds"));
+    }
+    #[cfg(not(windows))]
+    cache_dir_xdg()
+}
+
+#[cfg(not(windows))]
+fn cache_dir_xdg() -> Option<PathBuf> {
     let base = match std::env::var_os("XDG_CACHE_HOME") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
@@ -502,6 +513,7 @@ mod tests {
     }
 
     /// 一个假播放器:把收到的参数追加进日志文件。
+    #[cfg(unix)]
     fn fake_player(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let log = dir.join("calls.log");
@@ -511,10 +523,12 @@ mod tests {
         (exe, log)
     }
 
+    #[cfg(unix)]
     fn calls(log: &Path) -> usize {
         std::fs::read_to_string(log).map(|t| t.lines().count()).unwrap_or(0)
     }
 
+    #[cfg(unix)]
     fn wait_for(f: impl Fn() -> bool) -> bool {
         for _ in 0..100 {
             if f() {
@@ -525,6 +539,7 @@ mod tests {
         false
     }
 
+    #[cfg(unix)]
     #[test]
     fn play_runs_the_player_with_the_cached_wav_and_does_not_synthesise_twice() {
         let dir = tempfile::tempdir().unwrap();
@@ -545,6 +560,7 @@ mod tests {
         assert!(wait_for(|| calls(&log) == 3 && wav_file(&cache, Kind::Done, DEFAULT_STYLE, VOLUME).unwrap().exists()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn play_reads_style_and_volume_from_the_config_files_each_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -568,6 +584,7 @@ mod tests {
         assert!(std::fs::read_to_string(&log).unwrap().contains("-v15.wav"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn preview_plays_start_then_done_ignores_the_switch_and_a_new_preview_interrupts() {
         let dir = tempfile::tempdir().unwrap();
@@ -594,6 +611,7 @@ mod tests {
         assert!(text.contains("done-drop-"), "新的试听完整放完:{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn switch_off_and_missing_player_are_silent_and_do_not_fail() {
         let dir = tempfile::tempdir().unwrap();
@@ -610,6 +628,7 @@ mod tests {
         Player::with(None, blocker.join("sub"), |_| Some(PathBuf::from("/bin/true"))).play(Kind::Start);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_slow_player_does_not_block_the_caller() {
         let dir = tempfile::tempdir().unwrap();

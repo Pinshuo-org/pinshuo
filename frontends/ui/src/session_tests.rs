@@ -1,4 +1,4 @@
-//! 端到端:拉起真正的辅助进程(Qt offscreen + 软件渲染),经 Unix socket 说界面协议。
+//! 端到端:拉起真正的辅助进程(Qt offscreen + 软件渲染),经 Unix socket(Windows 上是命名管道)说界面协议。
 //! 覆盖:Hello 握手、Scene 得到 SceneResult、渲染出 PNG、旧序号、版本不一致、首条消息不是 Hello、流关闭后收起。
 //!
 //! 需要 Qt 运行库,所以在容器里跑(tests/run-in-container.sh)。
@@ -21,6 +21,7 @@ use pinshuo_proto::ui::{
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 use serde_json::{json, Value};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -51,7 +52,11 @@ impl Helper {
     /// 带额外环境变量地启动(例如指向私有会话总线的 DBUS_SESSION_BUS_ADDRESS)。
     async fn spawn_with_env(name: &str, envs: &[(&str, &str)]) -> Helper {
         let dir = tempfile::tempdir().unwrap();
+        // Windows 上辅助进程监听命名管道,管道名整台机器共享:带上进程号和测试名,并行的测试互不相撞。
+        #[cfg(unix)]
         let socket = dir.path().join("ui.sock");
+        #[cfg(windows)]
+        let socket = PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-test-{}-{}", std::process::id(), name));
         // 每个测试一个子目录,并先清空:留着上次的 PNG 会让"已渲染"的检查不等本次渲染就通过。
         let shots = match std::env::var_os("PINSHUO_UI_TEST_SHOTS") {
             Some(d) => PathBuf::from(d).join(name),
@@ -70,11 +75,23 @@ impl Helper {
             .expect("无法启动 pinshuo-ui");
         let helper = Helper { child, socket, shots, _dir: dir };
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !helper.socket.exists() {
+        while !helper.listening().await {
             assert!(Instant::now() < deadline, "辅助进程 20 秒内没有开始监听");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         helper
+    }
+
+    /// 辅助进程开始监听了吗。Unix 上看 socket 文件;Windows 上命名管道没有文件可看,试着连一下(连上就放开,服务端会接着等下一位)。
+    async fn listening(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.socket.exists()
+        }
+        #[cfg(windows)]
+        {
+            tokio::net::windows::named_pipe::ClientOptions::new().open(&self.socket).is_ok()
+        }
     }
 
     async fn channel(&self) -> Channel {
@@ -83,7 +100,7 @@ impl Helper {
             .unwrap()
             .connect_with_connector(service_fn(move |_: Uri| {
                 let path = path.clone();
-                async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
+                async move { Ok::<_, std::io::Error>(TokioIo::new(connect_local(&path).await?)) }
             }))
             .await
             .expect("连不上辅助进程")
@@ -99,12 +116,28 @@ impl Helper {
     }
 }
 
+#[cfg(unix)]
+async fn connect_local(path: &Path) -> std::io::Result<UnixStream> {
+    UnixStream::connect(path).await
+}
+
+#[cfg(windows)]
+async fn connect_local(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    loop {
+        match ClientOptions::new().open(path) {
+            Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(Duration::from_millis(10)).await, // ERROR_PIPE_BUSY
+            other => return other,
+        }
+    }
+}
+
 /// 被测的辅助进程可执行文件:target/debug/pinshuo-ui。
 /// 单元测试的可执行文件被 cxx-qt-build 放在 target/debug/build/ 深处,不能靠它的位置推算;
 /// 目标目录取 CARGO_TARGET_DIR(容器脚本设置了),否则取本 crate 的 target/。
 fn app_binary() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
-    let path = target.join("debug").join("pinshuo-ui");
+    let path = target.join("debug").join(if cfg!(windows) { "pinshuo-ui.exe" } else { "pinshuo-ui" });
     assert!(path.exists(), "找不到 {};请先 cargo build", path.display());
     path
 }
@@ -169,9 +202,11 @@ async fn expect_hello(inbound: &mut Streaming<HelperMessage>) {
         helper_message::Message::Hello(h) => {
             assert_eq!(h.protocol_version, UI_PROTOCOL_VERSION);
             let f = h.features.expect("Hello 缺 features");
-            // 无头测试里没有覆盖层和光标跟随;选择卡可以点选(mouse_pick),候选卡还不能。它必须如实报告,前端才不会收起系统候选窗。
+            // Linux 无头测试里没有覆盖层和光标跟随;选择卡可以点选(mouse_pick),候选卡还不能。它必须如实报告,前端才不会收起系统候选窗。
+            // Windows 的覆盖层靠 Qt 的窗口标志(置顶、不接受焦点、点击穿透),不依赖合成器,offscreen 下也如实报告为真。
             assert!(f.animation);
-            assert!(!f.overlay && !f.caret_follow && f.mouse_pick);
+            assert_eq!((f.overlay, f.caret_follow), (cfg!(windows), cfg!(windows)));
+            assert!(f.mouse_pick);
         }
         other => panic!("期望 HelperHello,收到 {other:?}"),
     }
@@ -360,10 +395,17 @@ async fn first_message_must_be_hello() {
 
 // 覆盖层端到端(需要无头 sway,全部 ignore;见 tests/run-in-container.sh overlay)。
 #[path = "overlay_tests.rs"]
+#[cfg(unix)]
 pub(crate) mod overlay_tests;
+
+// Windows 真实桌面上的验证(全部 ignore,见 tests/desktop-windows.ps1)。
+#[cfg(windows)]
+#[path = "desktop_tests.rs"]
+mod desktop_tests;
 
 // 真实桌面(KDE Wayland)上的覆盖层验证,全部 ignore,手动在真实会话里跑(见 README)。
 #[path = "real_tests.rs"]
+#[cfg(unix)]
 mod real_tests;
 
 /// 界面拿到的状态(截图目录里的 scene-<seq>.json,由 bridge 在应用 Scene 时写下)。
@@ -786,7 +828,7 @@ async fn four_pinyin_lanes_on_a_light_card_over_two_pages() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("candidate-scheme"), "light\n").unwrap();
     std::fs::write(dir.join("candidate-theme"), "indigo\n").unwrap();
-    let helper = Helper::spawn_with_env("four_pinyin_lanes_on_a_light_card_over_two_pages", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap())]).await;
+    let helper = Helper::spawn_with_env("four_pinyin_lanes_on_a_light_card_over_two_pages", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("APPDATA", cfg.path().to_str().unwrap())]).await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello(&mut inbound).await;
 

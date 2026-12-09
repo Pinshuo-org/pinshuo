@@ -235,6 +235,10 @@ impl<H: PinyinHost> PinyinController<H> {
         self.events_session = session;
     }
 
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
     pub fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }

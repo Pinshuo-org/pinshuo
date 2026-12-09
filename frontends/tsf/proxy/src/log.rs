@@ -3,6 +3,13 @@
 pub fn line(level: &str, message: &str) {
     let text = format!("pinshuo-proxy: {level}: {message}\n");
     eprint!("{text}");
+    // 代理由 DLL 在后台拉起,没有控制台:设了 PINSHUO_PROXY_LOG 就把日志追加到这个文件(排查用)。
+    if let Some(path) = std::env::var_os("PINSHUO_PROXY_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
     #[cfg(windows)]
     {
         use windows::core::PCSTR;

@@ -62,11 +62,15 @@ fn main() -> ExitCode {
         // 能力未知不是启动失败:输入照常进行,按键时再经 Gateway 判断。
         eprintln!("pinshuo-proxy: gateway capabilities unknown: {e}");
     }
-    run(gateway, pipe_name)
+    run(gateway, pipe_name, address.target)
 }
 
 #[cfg(windows)]
-fn run(gateway: TonicGateway, pipe_name: String) -> ExitCode {
+fn run(gateway: TonicGateway, pipe_name: String, gateway_target: String) -> ExitCode {
+    use pinshuo_frontend_core::address::GatewayAddress;
+    use pinshuo_frontend_core::status_watcher::{StatusWatcher, DEFAULT_POLL_INTERVAL, DEFAULT_RETRY_DELAY};
+    use pinshuo_frontend_core::ui_client::UiClient;
+    use pinshuo_tsf_proxy::controller::default_symbol_source;
     use pinshuo_tsf_proxy::server::Server;
     use pinshuo_tsf_proxy::winpipe::{install_ctrl_handler, PipeListener};
 
@@ -77,7 +81,19 @@ fn run(gateway: TonicGateway, pipe_name: String) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut server = Server::start(listener, std::sync::Arc::new(gateway));
+    // 界面辅助进程(pinshuo-ui):候选卡片、悬浮工具栏、托盘。PINSHUO_UI=off 或找不到时是 None,一切回到系统自带的候选窗。
+    let ui = UiClient::shared("tsf");
+    pinshuo_tsf_proxy::log::info(if ui.is_some() { "ui helper client: enabled" } else { "ui helper client: disabled (PINSHUO_UI=off or no user name)" });
+    // 代理一起来就开始连(必要时拉起)辅助进程:Qt 冷启动要几秒,等到第一个按键才拉起,第一次组合就只能用系统候选窗。
+    if let Some(ui) = &ui {
+        ui.warm_up();
+    }
+    // 托盘要的服务状态:常驻读 Gateway 的 WatchStatus,交给辅助进程。随进程存活,PINSHUO_UI_TRAY=off 时不起。
+    let _watcher = ui.as_ref().filter(|_| !matches!(std::env::var("PINSHUO_UI_TRAY").ok().as_deref(), Some("off" | "0" | "false" | "no"))).and_then(|ui| {
+        let ui = ui.clone();
+        StatusWatcher::new(&GatewayAddress { target: gateway_target }, move |overview| ui.set_service_overview(&overview), DEFAULT_RETRY_DELAY, DEFAULT_POLL_INTERVAL).ok()
+    });
+    let mut server = Server::start_full(listener, std::sync::Arc::new(gateway), default_symbol_source(), ui);
     install_ctrl_handler(server.quit_handle());
     eprintln!("pinshuo-proxy: listening");
     server.wait();
@@ -86,7 +102,7 @@ fn run(gateway: TonicGateway, pipe_name: String) -> ExitCode {
 }
 
 #[cfg(not(windows))]
-fn run(_gateway: TonicGateway, _pipe_name: String) -> ExitCode {
+fn run(_gateway: TonicGateway, _pipe_name: String, _gateway_target: String) -> ExitCode {
     eprintln!("pinshuo-proxy: the named-pipe server only exists on Windows; the logic is tested through the library on this platform");
     ExitCode::from(2)
 }
