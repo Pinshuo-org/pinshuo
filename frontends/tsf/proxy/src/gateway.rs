@@ -106,6 +106,7 @@ fn push_of(event: cpb::PinyinEvent) -> Option<PinyinPush> {
     match event.event? {
         cpb::pinyin_event::Event::CompositionLost(_) => Some(PinyinPush::CompositionLost),
         cpb::pinyin_event::Event::CandidatesUpdated(u) => u.page.map(|p| PinyinPush::CandidatesUpdated(page_of(p))),
+        cpb::pinyin_event::Event::SegmentResolved(_) => None, // 流式分段输入的结果:TSF 代理不用它
         cpb::pinyin_event::Event::Error(_) => None, // 未知会话:流随后结束,没有可推的状态
     }
 }

@@ -11,6 +11,7 @@
 //! | `address`、`connection`、`client` | `gateway-address.*`、`gateway-connection.*`、`pinyin-client.*` |
 //! | `session` | `gateway-session.*` |
 //! | `pinyin` | `pinyin-controller.*`、`pinyin-view.h` |
+//! | `segments`、`segment_input` | (新,决策 0021)分段流式组合的纯状态机,和它的键盘路径、画面转换;原型 |
 //! | `config_files`、`speech_engines`、`voice_key` | `config-files.*`、`speech-engines.*`、`voice-key.*` |
 //! | `ui_client`、`card_view`、`candidate_ui` | `ui-client.*`、`card-view.*`、`candidate-ui.*` |
 //! | `status_watcher` | `status-watcher.*` |
@@ -24,6 +25,9 @@ pub mod config_files;
 pub mod connection;
 pub mod host;
 pub mod pinyin;
+pub mod segment_input;
+pub mod segment_resolver;
+pub mod segments;
 pub mod session;
 pub mod speech_engines;
 pub mod status_watcher;

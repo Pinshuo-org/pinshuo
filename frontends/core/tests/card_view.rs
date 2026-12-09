@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, OnceLock};
 
 use pinshuo_frontend_core::card_view::{CardView, RUN_IDLE};
-use pinshuo_frontend_core::types::{CandidatePageView, CaretRect, Lane, PinyinView};
+use pinshuo_frontend_core::types::{CandidatePageView, CardPick, CaretRect, Lane, PinyinView, SegmentChip};
 use pinshuo_frontend_core::ui_client::{UiClient, SCENE_RESULT_TIMEOUT};
 use pinshuo_proto::client::PreferredReason;
 use pinshuo_proto::ui::{ExitStyle, Platform};
@@ -51,7 +51,7 @@ fn page(texts: &[&str]) -> CandidatePageView {
 
 /// 组合中:预编辑 + 候选。
 fn composing(preedit: &str, texts: &[&str]) -> PinyinView {
-    PinyinView { composing: true, preedit: preedit.into(), cursor: preedit.len() as u32, page: page(texts), system_ui: true }
+    PinyinView { composing: true, preedit: preedit.into(), cursor: preedit.len() as u32, page: page(texts), system_ui: true, segments: vec![] }
 }
 
 /// 没有在组合(两个词之间,或这一轮结束)。
@@ -556,4 +556,77 @@ fn settings_open() {
     assert!(b.pump_until(|| rig.helper().opened_settings().len() == 2), "another view's item sends OpenSettings too");
     assert_eq!(rig.helper().opened_settings()[1], "voice", "and asks for the voice page");
     assert_eq!(rig.helper().scene_count(), 0, "opening the settings is not a Scene");
+}
+
+// ---------------------------------------------------------------------------
+// 流式分段输入:分段条和鼠标点选
+// ---------------------------------------------------------------------------
+
+fn chip(text: &str, resolved: bool, focused: bool) -> SegmentChip {
+    SegmentChip { text: text.into(), resolved, focused }
+}
+
+/// 带分段条的组合:第一段已解析,第二段(光标所在)还在等。
+fn streaming_view(texts: &[&str]) -> PinyinView {
+    PinyinView { segments: vec![chip("你", true, false), chip("hao", false, true)], ..composing("你 hao", texts) }
+}
+
+fn picks_of(ctx: &Ctx) -> Rc<std::cell::RefCell<Vec<CardPick>>> {
+    let picks = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = picks.clone();
+    ctx.card.set_picker(move |pick| sink.borrow_mut().push(pick));
+    picks
+}
+
+#[test]
+fn the_segment_strip_reaches_the_helper_and_a_plain_card_has_none() {
+    let rig = UiRig::new();
+    let ctx = Ctx::new(Some(rig.client()));
+    assert!(start_card(&ctx, &rig, true));
+    assert!(rig.helper().scenes()[0].card_segments.is_empty(), "同步组合的卡片没有分段条");
+
+    ctx.card.show(&streaming_view(&["好", "号"]), "", Some(CARET));
+    assert!(scenes_at_least(&ctx, &rig, 2));
+    let scene = rig.helper().scenes()[1].clone();
+    assert_eq!(scene.card_segments, vec!["你".to_string(), "hao?*".to_string()], "未解析的段带 ? 标记,光标所在的段带 * 标记");
+    assert!(rig.client().supports_segment_pick());
+    assert!(ctx.log_is_clean());
+}
+
+#[test]
+fn a_click_on_the_latest_card_reaches_the_picker_and_stale_ones_do_not() {
+    let rig = UiRig::new();
+    let ctx = Ctx::new(Some(rig.client()));
+    let picks = picks_of(&ctx);
+    assert!(start_card(&ctx, &rig, true));
+    ctx.card.show(&streaming_view(&["好", "号"]), "", Some(CARET));
+    assert!(scenes_at_least(&ctx, &rig, 2));
+    let latest = rig.helper().scenes().len() as u64; // 每个 Scene 一个 seq,从 1 起
+
+    assert!(rig.helper().push_segment_picked(latest, 0));
+    assert!(rig.helper().push_candidate_picked(latest, 1, 1));
+    assert!(ctx.pump_until(|| picks.borrow().len() == 2));
+    assert_eq!(*picks.borrow(), vec![CardPick::Segment(0), CardPick::Row(1)]);
+
+    // 点的是上一张卡片(seq 过期),或候选的快照不是此刻这一页的:丢掉,免得点到的和看到的不一样。
+    assert!(rig.helper().push_segment_picked(latest - 1, 0));
+    assert!(rig.helper().push_candidate_picked(latest, 0, 99));
+    assert!(rig.helper().push_segment_picked(0, 0));
+    ctx.pump_for(150);
+    assert_eq!(picks.borrow().len(), 2, "过期的点选不会送到");
+}
+
+#[test]
+fn clicks_without_a_picker_or_without_a_card_are_ignored() {
+    let rig = UiRig::new();
+    let ctx = Ctx::new(Some(rig.client()));
+    assert!(start_card(&ctx, &rig, true));
+    assert!(rig.helper().push_segment_picked(1, 0), "没有注册点选的去处:什么也不发生");
+    ctx.pump_for(100);
+
+    let picks = picks_of(&ctx);
+    ctx.card.end_run(true);
+    assert!(rig.helper().push_segment_picked(1, 0));
+    ctx.pump_for(100);
+    assert!(picks.borrow().is_empty(), "卡片已收起,点选无效");
 }

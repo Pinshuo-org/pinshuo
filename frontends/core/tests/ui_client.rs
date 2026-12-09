@@ -26,6 +26,8 @@ enum Event {
     SceneResult(u64, DisplayState, DisplayFailure),
     Cancel,
     Choice(u64, u32),
+    Segment(u64, u32),
+    Candidate(u64, u32, u64),
     LinkLost(String),
 }
 
@@ -40,10 +42,13 @@ impl Sub {
         use pinshuo_frontend_core::host::UiHost;
         let events = Rc::new(RefCell::new(Vec::new()));
         let (a, b, c, d) = (events.clone(), events.clone(), events.clone(), events.clone());
+        let (e, f) = (events.clone(), events.clone());
         let handlers = UiHandlers {
             scene_result: Some(Box::new(move |seq, state, failure| a.borrow_mut().push(Event::SceneResult(seq, state, failure)))),
             cancel_requested: Some(Box::new(move || b.borrow_mut().push(Event::Cancel))),
             choice_picked: Some(Box::new(move |seq, index| c.borrow_mut().push(Event::Choice(seq, index)))),
+            segment_picked: Some(Box::new(move |seq, index| e.borrow_mut().push(Event::Segment(seq, index)))),
+            candidate_picked: Some(Box::new(move |seq, index, snapshot| f.borrow_mut().push(Event::Candidate(seq, index, snapshot)))),
             link_lost: Some(Box::new(move |reason| d.borrow_mut().push(Event::LinkLost(reason.to_string())))),
         };
         Sub { id: client.subscribe(handlers, host.main_thread_poster()), events }
@@ -227,6 +232,33 @@ fn cancel_and_choice_go_to_the_subscriber_that_owns_the_panel() {
     host.pump_for(ms(100));
     assert!(!a.events().contains(&Event::Cancel), "the previous owner gets no cancel");
     assert!(!a.events().iter().any(|e| matches!(e, Event::Choice(..))), "and no choice");
+}
+
+#[test]
+fn segment_and_candidate_picks_go_to_the_owner_and_the_feature_is_reported() {
+    let rig = UiRig::new();
+    let host = TestHost::new();
+    connect(&rig, &host);
+    assert!(rig.client().supports_segment_pick());
+    let a = Sub::new(rig.client(), &host);
+    let b = Sub::new(rig.client(), &host);
+    rig.client().show(a.id, card_scene("a"), None);
+    rig.client().show(b.id, card_scene("b"), None); // b 拿到面板
+    assert!(host.pump_until(|| a.events().len() == 1 && b.events().len() == 1, WAIT));
+    assert!(rig.helper().push_segment_picked(2, 3));
+    assert!(rig.helper().push_candidate_picked(2, 1, 77));
+    assert!(host.pump_until(|| b.events().contains(&Event::Segment(2, 3)) && b.events().contains(&Event::Candidate(2, 1, 77)), WAIT));
+    host.pump_for(ms(100));
+    assert!(!a.events().iter().any(|e| matches!(e, Event::Segment(..) | Event::Candidate(..))), "the previous owner gets neither");
+}
+
+#[test]
+fn an_old_helper_without_the_segment_pick_feature_is_reported_as_such() {
+    let rig = UiRig::new();
+    rig.helper().segment_pick.store(false, SeqCst);
+    let host = TestHost::new();
+    connect(&rig, &host);
+    assert!(!rig.client().supports_segment_pick());
 }
 
 #[test]

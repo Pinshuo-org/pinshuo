@@ -154,6 +154,7 @@ pub fn ui_config_from_vars(frontend_id: &str, get: &dyn Fn(&str) -> Option<Strin
 
 type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
 type ChoiceHandler = Box<dyn Fn(u64, u32)>;
+type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
 
 /// 订阅者的回调。都在订阅者线程上(经 poster)执行,不要求 `Send`。
@@ -165,6 +166,10 @@ pub struct UiHandlers {
     pub cancel_requested: Option<Box<dyn Fn()>>,
     /// `(scene_seq, index)`:用户用鼠标点了选择卡的第 index 项。`scene_seq` 是画着选择卡的那个 Scene 的 seq。只交给当前拥有面板的订阅者。
     pub choice_picked: Option<ChoiceHandler>,
+    /// `(scene_seq, index)`:用户用鼠标点了候选卡分段条的第 index 段。只交给当前拥有面板的订阅者。
+    pub segment_picked: Option<ChoiceHandler>,
+    /// `(scene_seq, index_in_page, snapshot)`:用户用鼠标点了候选卡的一个候选。只交给当前拥有面板的订阅者。
+    pub candidate_picked: Option<CandidateHandler>,
     /// 辅助进程变得不可用;参数是固定字符串,不含输入内容。每次连接结束(包括没连上)都会收到。
     pub link_lost: Option<LinkLostHandler>,
 }
@@ -349,6 +354,7 @@ struct State {
     helper_toolbar: bool,
     helper_settings: bool,
     helper_tray: bool,
+    helper_segment_pick: bool,
     have_overview: bool,
     overview: ServiceOverview,
     /// 报告"拼说是当前输入法"的订阅者。
@@ -440,6 +446,13 @@ impl UiClient {
     pub fn supports_tray(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_tray
+    }
+
+    /// 辅助进程能让带分段条的候选卡被鼠标点选(`HelperFeatures.segment_pick`)。老的辅助进程不报告:
+    /// 流式分段输入照常用键盘,卡片上的分段条只是看不到点选。
+    pub fn supports_segment_pick(&self) -> bool {
+        let state = lock(&self.inner.state);
+        state.usable && state.helper_segment_pick
     }
 
     /// 辅助进程还能按光标矩形摆放(`HelperFeatures.caret_follow`)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
@@ -671,6 +684,7 @@ impl Inner {
                 state.helper_toolbar = false;
                 state.helper_settings = false;
                 state.helper_tray = false;
+                state.helper_segment_pick = false;
                 state.toolbar_sent = false;
                 state.settings_pending = false; // 这次连接没把它送出去(失败、断了):丢掉,免得很久以后突然弹出
                 state.link = None;
@@ -767,6 +781,7 @@ impl Inner {
                         state.helper_toolbar = features.toolbar;
                         state.helper_settings = features.settings_panel;
                         state.helper_tray = features.tray;
+                        state.helper_segment_pick = features.segment_pick;
                         // 重连后补发当前的工具栏状态;等着的"打开设置"此刻发出(消息进队列,握手确认后由写任务发)。
                         self.push_toolbar_locked(&mut state, true);
                         self.push_overview_locked(&state); // 托盘:重连后补发最近一次状态
@@ -826,8 +841,31 @@ impl Inner {
                         }));
                     }
                 }
-                // CandidatePicked 和 PageRequested:鼠标点选候选要求辅助进程的窗口接收鼠标,候选卡现在仍是点击穿透的
-                // (mouse_pick 只覆盖选择卡),前端也还没有订阅这个回调。收到就忽略。
+                Some(HelperBody::SegmentPicked(picked)) => {
+                    if let Some((subscription, poster)) = self.owner_target() {
+                        let (scene_seq, index) = (picked.scene_seq, picked.index);
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(segment_picked) = &h.segment_picked {
+                                    segment_picked(scene_seq, index);
+                                }
+                            })
+                        }));
+                    }
+                }
+                Some(HelperBody::CandidatePicked(picked)) => {
+                    if let Some((subscription, poster)) = self.owner_target() {
+                        let (scene_seq, index, snapshot) = (picked.scene_seq, picked.index_in_page, picked.snapshot);
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(candidate_picked) = &h.candidate_picked {
+                                    candidate_picked(scene_seq, index, snapshot);
+                                }
+                            })
+                        }));
+                    }
+                }
+                // PageRequested:翻页还没有前端回调,收到就忽略。
                 _ => {}
             }
         }
@@ -841,6 +879,7 @@ impl Inner {
             state.helper_toolbar = false;
             state.helper_settings = false;
             state.helper_tray = false;
+            state.helper_segment_pick = false;
             state.toolbar_sent = false;
         }
         // inbound、out_tx 随函数返回而销毁:请求流结束、响应流被取消,辅助进程那一侧看到流结束。

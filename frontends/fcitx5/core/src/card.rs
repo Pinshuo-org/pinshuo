@@ -4,7 +4,7 @@
 
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::pinyin::CardSink;
-use pinshuo_frontend_core::types::{CaretRect, PinyinView};
+use pinshuo_frontend_core::types::{CardPick, CaretRect, PinyinView};
 
 pub struct Card(pub CardView);
 
@@ -29,5 +29,8 @@ impl CardSink for Card {
     }
     fn open_settings(&self, page: &str) {
         self.0.open_settings(page);
+    }
+    fn set_picker(&self, picker: Box<dyn Fn(CardPick)>) {
+        self.0.set_picker(picker);
     }
 }

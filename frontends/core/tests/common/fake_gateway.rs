@@ -102,6 +102,11 @@ pub struct Call {
     pub index: u32,
     pub frontend_id: String,
     pub speech_engines: Vec<String>,
+    /// `PinyinResolve`、`PinyinResolveCancel`:段号、修订号、字母、被顶掉的旧修订号。
+    pub segment_id: u64,
+    pub revision: u64,
+    pub letters: String,
+    pub supersedes: u64,
     /// 到达序号,从 1 起,跨所有方法;用于断言先后顺序。
     pub seq: u64,
 }
@@ -176,6 +181,9 @@ pub struct State {
     pub pinyin_page: Script<pb::PinyinPageResponse>,
     pub pinyin_select: Script<pb::PinyinSelectResponse>,
     pub pinyin_reset: Script<pb::PinyinResetResponse>,
+    /// `PinyinResolve` 的应答脚本:队列为空时默认答"已收到"(分段输入每个字母一次请求,逐个脚本化太啰嗦);
+    /// 要模拟失败就先往里放。`PinyinResolveCancel` 一律答成功。
+    pub pinyin_resolve: Script<pb::PinyinResolveResponse>,
     pub speech_press: Script<pb::SpeechPressResponse>,
     pub speech_release: Script<pb::SpeechReleaseResponse>,
     pub speech_cancel: Script<pb::SpeechCancelResponse>,
@@ -413,6 +421,45 @@ impl ClientService for Service {
             ..Default::default()
         });
         self.0.answer("PinyinReset", &self.0.pinyin_reset).await
+    }
+
+    async fn pinyin_resolve(
+        &self,
+        request: Request<pb::PinyinResolveRequest>,
+    ) -> Result<Response<pb::PinyinResolveResponse>, Status> {
+        let req = request.into_inner();
+        self.0.record(Call {
+            method: "PinyinResolve".into(),
+            session_id: req.session_id,
+            segment_id: req.segment_id,
+            revision: req.revision,
+            letters: req.letters,
+            supersedes: req.supersedes,
+            ..Default::default()
+        });
+        if self.0.pinyin_resolve.len() == 0 {
+            return Ok(Response::new(pb::PinyinResolveResponse {
+                outcome: Some(pb::pinyin_resolve_response::Outcome::Accepted(())),
+            }));
+        }
+        self.0.answer("PinyinResolve", &self.0.pinyin_resolve).await
+    }
+
+    async fn pinyin_resolve_cancel(
+        &self,
+        request: Request<pb::PinyinResolveCancelRequest>,
+    ) -> Result<Response<pb::PinyinResolveCancelResponse>, Status> {
+        let req = request.into_inner();
+        self.0.record(Call {
+            method: "PinyinResolveCancel".into(),
+            session_id: req.session_id,
+            segment_id: req.segment_id,
+            revision: req.revision,
+            ..Default::default()
+        });
+        Ok(Response::new(pb::PinyinResolveCancelResponse {
+            outcome: Some(pb::pinyin_resolve_cancel_response::Outcome::Result(())),
+        }))
     }
 
     async fn speech_press(

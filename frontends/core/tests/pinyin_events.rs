@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::fake_gateway::FakeGateway;
 use common::host::*;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, RedrawFn};
-use pinshuo_frontend_core::types::{CaretRect, PinyinView};
+use pinshuo_frontend_core::types::{CardPick, CaretRect, PinyinView};
 use pinshuo_proto::client as pb;
 use pinshuo_proto::client::ClientErrorCode as Code;
 use pinshuo_proto::client::PinyinOutcome as Out;
@@ -246,6 +246,7 @@ struct CardLog {
     showing: Cell<bool>,
     shows: RefCell<Vec<(PinyinView, String, Option<CaretRect>)>>,
     carets: RefCell<Vec<Option<CaretRect>>>,
+    picker: RefCell<Option<Box<dyn Fn(CardPick)>>>,
 }
 
 struct MockCard(Rc<CardLog>);
@@ -279,6 +280,9 @@ impl CardSink for MockCard {
     }
     fn open_settings(&self, page: &str) {
         self.0.calls.borrow_mut().push(format!("settings({page})"));
+    }
+    fn set_picker(&self, picker: Box<dyn Fn(CardPick)>) {
+        *self.0.picker.borrow_mut() = Some(picker);
     }
 }
 
@@ -483,4 +487,44 @@ fn toolbar_and_settings_go_to_the_card_and_are_ignored_without_one() {
     plain.ctl.set_engine_active(true);
     plain.ctl.open_settings("keys");
     assert_eq!(plain.gw.calls().len(), 0);
+}
+
+// 流式分段输入 + 候选卡:卡片拿到分段条,鼠标点选经卡片注册的去处回到输入。
+#[test]
+fn streaming_card_gets_the_segment_strip_and_mouse_picks_move_the_cursor() {
+    let c = card_ctx();
+    c.gw.open_session.push(open_ok("s-1"));
+    assert!(c.ctl.set_streaming(true));
+    for ch in ["n", "i", "space", "h", "a", "o"] {
+        assert!(c.ctl.key(keysym(ch)));
+    }
+    let shows = c.log.shows.borrow().clone();
+    let (view, _, _) = shows.last().unwrap();
+    let chips: Vec<(String, bool, bool)> = view.segments.iter().map(|s| (s.text.clone(), s.resolved, s.focused)).collect();
+    assert_eq!(chips, [("ni".into(), false, false), ("hao".into(), false, true)], "没有应答:两段都还是字母,光标在第二段");
+
+    // 点第一段:光标移过去,下一次渲染里它高亮。
+    let picker = c.log.picker.borrow();
+    let pick = picker.as_ref().expect("控制器注册了点选的去处");
+    pick(CardPick::Segment(0));
+    drop(picker);
+    let shows = c.log.shows.borrow().clone();
+    let (view, _, _) = shows.last().unwrap();
+    assert_eq!(view.segments.iter().position(|s| s.focused), Some(0));
+    assert_eq!(c.gw.count("PinyinKey"), 0, "点选在本地完成,不走同步按键");
+
+    // 越界的点选什么也不改。
+    let before = c.log.shows.borrow().len();
+    (c.log.picker.borrow().as_ref().unwrap())(CardPick::Segment(9));
+    assert_eq!(c.log.shows.borrow().len(), before);
+}
+
+#[test]
+fn mouse_picks_without_streaming_are_ignored() {
+    let c = card_ctx();
+    c.type_n();
+    let before = c.log.shows.borrow().len();
+    (c.log.picker.borrow().as_ref().expect("注册了"))(CardPick::Segment(0));
+    (c.log.picker.borrow().as_ref().unwrap())(CardPick::Row(0));
+    assert_eq!(c.log.shows.borrow().len(), before, "同步组合没有分段条,点选无效");
 }

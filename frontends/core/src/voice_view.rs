@@ -248,6 +248,7 @@ impl Shared {
                     shared.on_link_lost(reason);
                 }
             })),
+            ..Default::default()
         };
         let subscription = ui.subscribe(handlers, self.host.main_thread_poster());
         self.state.borrow_mut().subscription = subscription;

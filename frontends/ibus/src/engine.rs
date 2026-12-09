@@ -18,7 +18,7 @@ use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
-use pinshuo_frontend_core::types::{CaretRect, PinyinView};
+use pinshuo_frontend_core::types::{CardPick, CaretRect, PinyinView};
 use pinshuo_frontend_core::ui_client::UiClient;
 use pinshuo_frontend_core::voice::{choice_key_from_keysym, ChoiceKeyKind, VoiceController, VoiceHost};
 use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
@@ -119,6 +119,9 @@ impl CardSink for IbusCard {
     }
     fn open_settings(&self, page: &str) {
         self.0.open_settings(page);
+    }
+    fn set_picker(&self, picker: Box<dyn Fn(CardPick)>) {
+        self.0.set_picker(picker);
     }
 }
 

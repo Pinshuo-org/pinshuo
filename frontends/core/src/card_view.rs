@@ -35,11 +35,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinshuo_proto::client::{CandidatePage, CandidateSources, PinyinLane, PinyinLaneState};
-use pinshuo_proto::ui::{CandidateCard, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
+use pinshuo_proto::ui::{CandidateCard, CardSegment, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
 
 use crate::candidate_ui::custom_candidates_enabled;
 use crate::host::{TimerHandle, UiHost};
-use crate::types::{CandidatePageView, CaretRect, PinyinView};
+use crate::types::{CandidatePageView, CardPick, CaretRect, PinyinView, SegmentChip};
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 
 /// 两个词之间,累计行在辅助进程里停留的时间(与辅助进程的 LINGER 相同),也是一轮输入的空闲上限。
@@ -50,6 +50,7 @@ struct Content {
     preedit: String,
     cursor: u32,
     page: CandidatePageView,
+    segments: Vec<SegmentChip>,
     between_words: bool,
 }
 
@@ -76,6 +77,8 @@ struct Shared {
     ui: Option<Arc<UiClient>>,
     system_ui_changed: Box<dyn Fn()>,
     state: RefCell<State>,
+    /// 鼠标点选的去处(控制器在流式分段输入时注册);没有就忽略点选。
+    picker: RefCell<Option<Rc<dyn Fn(CardPick)>>>,
 }
 
 /// 候选卡片视图。每个输入上下文一个。
@@ -88,7 +91,7 @@ impl CardView {
     /// (SHOWN、超时、失败、断流),控制器要重画系统界面。
     pub fn new(host: Rc<dyn UiHost>, ui: Option<Arc<UiClient>>, system_ui_changed: impl Fn() + 'static) -> CardView {
         CardView {
-            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()) }),
+            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()), picker: RefCell::new(None) }),
         }
     }
 
@@ -137,11 +140,12 @@ impl CardView {
             return;
         }
         shared.ensure_subscribed();
-        let mut content = Content { preedit: String::new(), cursor: 0, page: CandidatePageView::default(), between_words };
+        let mut content = Content { preedit: String::new(), cursor: 0, page: CandidatePageView::default(), segments: Vec::new(), between_words };
         let old_idle = if view.composing {
             content.preedit = view.preedit.clone();
             content.cursor = view.cursor;
             content.page = view.page.clone();
+            content.segments = view.segments.clone();
             shared.state.borrow_mut().idle_timer.take() // 又开始了新的词,这一轮没有空闲
         } else {
             let weak = Rc::downgrade(shared);
@@ -158,6 +162,11 @@ impl CardView {
         drop(old_idle);
         shared.state.borrow_mut().content = Some(content);
         shared.send(false);
+    }
+
+    /// 注册鼠标点选的去处(分段条的段、候选页的行)。
+    pub fn set_picker(&self, picker: impl Fn(CardPick) + 'static) {
+        *self.shared.picker.borrow_mut() = Some(Rc::new(picker));
     }
 
     /// 光标动了(窗口移动、应用重新报告)。没有卡片在显示时只记下来。
@@ -208,6 +217,22 @@ impl Shared {
             // 卡片没有取消按钮:cancel_requested、choice_picked 留空。
             cancel_requested: None,
             choice_picked: None,
+            segment_picked: Some(Box::new({
+                let weak = Rc::downgrade(self);
+                move |seq, index| {
+                    if let Some(shared) = weak.upgrade() {
+                        shared.on_pick(seq, CardPick::Segment(index as usize), None);
+                    }
+                }
+            })),
+            candidate_picked: Some(Box::new({
+                let weak = Rc::downgrade(self);
+                move |seq, index, snapshot| {
+                    if let Some(shared) = weak.upgrade() {
+                        shared.on_pick(seq, CardPick::Row(index as usize), Some(snapshot));
+                    }
+                }
+            })),
             link_lost: Some(Box::new(move |reason| {
                 if let Some(shared) = on_lost.upgrade() {
                     shared.on_link_lost(reason);
@@ -296,6 +321,11 @@ impl Shared {
             out.preferred = page.preferred as i32;
             card.page = Some(out);
         }
+        card.segments = content
+            .segments
+            .iter()
+            .map(|s| CardSegment { text: s.text.clone(), resolved: s.resolved, focused: s.focused })
+            .collect();
         let mut scene = Scene { card: Some(card), ..Default::default() };
         if content.between_words {
             scene.exit = ExitStyle::Linger as i32;
@@ -452,6 +482,25 @@ impl Shared {
             failure as i32
         ));
         self.fall_back();
+    }
+
+    /// 辅助进程报告用户点了卡片。只认最新那一张卡片上的点选:`scene_seq` 不是最新的(用户点的时候内容已经变了),
+    /// 或者候选的快照与此刻的页不符,都丢掉,免得点到的和看到的不是一回事。
+    fn on_pick(&self, scene_seq: u64, pick: CardPick, snapshot: Option<u64>) {
+        {
+            let state = self.state.borrow();
+            let Some(content) = state.content.as_ref() else { return };
+            if scene_seq == 0 || scene_seq != state.latest_seq {
+                return;
+            }
+            if snapshot.is_some_and(|s| s != content.page.snapshot) {
+                return;
+            }
+        }
+        let picker = self.picker.borrow().clone();
+        if let Some(picker) = picker {
+            picker(pick);
+        }
     }
 
     fn on_result_timeout(&self) {

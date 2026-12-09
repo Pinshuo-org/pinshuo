@@ -23,6 +23,7 @@ fn composing() -> PinyinView {
         cursor: 2,
         page: CandidatePageView { snapshot: 1, page_count: 1, page_size: 5, total: 2, texts: vec!["你".into(), "尼".into()], ..Default::default() },
         system_ui: true,
+        segments: vec![],
     }
 }
 

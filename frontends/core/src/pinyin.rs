@@ -16,9 +16,14 @@ use pinshuo_proto::client::pinyin_event::Event as PinyinEventKind;
 use pinshuo_proto::client::{ClientErrorCode, PinyinEvent, PinyinOutcome};
 
 use crate::client::{candidate_page_view, PinyinEventStream};
-use crate::host::UiHost;
+use std::time::Duration;
+
+use crate::host::{MainPoster, TimerHandle, UiHost};
+use crate::segment_input::SegmentedInput;
+use crate::segment_resolver::GatewayResolver;
+use crate::segments::{CommitPolicy, Resolution};
 use crate::session::{GatewaySession, SessionLease};
-use crate::types::{CallKind, CallResult, CandidatePageView, CaretRect, PinyinReply, PinyinView};
+use crate::types::{CallKind, CallResult, CandidatePageView, CardPick, CaretRect, PinyinReply, PinyinView};
 
 // Windows 虚拟键码。
 const VK_BACKSPACE: u32 = 0x08;
@@ -138,6 +143,9 @@ pub trait CardSink {
     fn set_toolbar_active(&self, active: bool);
     /// 请求界面辅助进程打开设置面板;`page` 为空打开默认页。
     fn open_settings(&self, page: &str);
+    /// 注册鼠标点选的去处:用户点了卡片上的分段条或候选行(流式分段输入)。卡片已校验过点的是最新那一张。
+    /// 默认什么也不做(没有鼠标点选的卡片)。
+    fn set_picker(&self, _picker: Box<dyn Fn(CardPick)>) {}
 }
 
 /// 卡片要求控制器按当前状态重画系统界面(`helper_showing` 因为异步原因变了:确认显示、超时、失败、断流)。
@@ -175,6 +183,48 @@ struct Inner {
     events_session: RefCell<String>,
     /// 已处理的最大事件序号,防止重复或乱序。
     last_event_seq: Cell<u64>,
+    /// 流式分段输入(决策 0021)。`Some` 时按键、鼠标点选都交给它,不走 `PinyinKey`;默认没有。
+    streaming: RefCell<Option<Rc<SegmentedInput>>>,
+    /// 流式模式下这一轮渲染之前上屏的文字,交给候选卡片接到累计行。
+    stream_commit: RefCell<String>,
+}
+
+/// 流式分段输入看到的适配层:渲染和上屏回到控制器,由它统一处理候选卡片和系统界面(`system_ui`)。
+struct StreamHost {
+    inner: Weak<Inner>,
+    host: Rc<dyn PinyinHost>,
+}
+
+impl UiHost for StreamHost {
+    fn start_timer(&self, delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
+        self.host.start_timer(delay, f)
+    }
+    fn main_thread_poster(&self) -> MainPoster {
+        self.host.main_thread_poster()
+    }
+    fn log_info(&self, message: &str) {
+        self.host.log_info(message)
+    }
+    fn log_warn(&self, message: &str) {
+        self.host.log_warn(message)
+    }
+}
+
+impl PinyinHost for StreamHost {
+    fn render(&self, view: &PinyinView) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.stream_rendered(view);
+        }
+    }
+    fn commit(&self, text: &str) {
+        self.host.commit(text);
+        if let Some(inner) = self.inner.upgrade() {
+            inner.stream_commit.borrow_mut().push_str(text);
+        }
+    }
+    fn caret_rect(&self) -> Option<CaretRect> {
+        self.host.caret_rect()
+    }
 }
 
 pub struct PinyinController {
@@ -222,9 +272,23 @@ impl PinyinController {
                 events: RefCell::new(None),
                 events_session: RefCell::new(String::new()),
                 last_event_seq: Cell::new(0),
+                streaming: RefCell::new(None),
+                stream_commit: RefCell::new(String::new()),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
+        if let Some(card) = &inner.card {
+            // 卡片上的鼠标点选回到流式分段输入;没开流式时卡片没有分段条(点击穿透),不会有点选,有也忽略。
+            let weak = Rc::downgrade(&inner);
+            card.set_picker(Box::new(move |pick| {
+                let Some(inner) = weak.upgrade() else { return };
+                let Some(input) = inner.streaming_input() else { return };
+                match pick {
+                    CardPick::Segment(index) => input.pick_segment(index),
+                    CardPick::Row(row) => input.pick_row(row),
+                }
+            }));
+        }
         Self { inner }
     }
 
@@ -243,6 +307,57 @@ impl PinyinController {
     /// 鼠标点中候选窗的第 `row` 行(页内下标),与按数字键相同。
     pub fn pick_row(&self, row: i32) {
         self.inner.pick_row(row);
+    }
+
+    /// 流式分段输入(决策 0021)的开关,默认关。只在没有组合时切换:正在组合中调用会被忽略,返回 `false`。
+    /// 开了之后字母、空格、光标键都先在本地回显,解析请求在后台发给 Gateway(`PinyinResolve`),结果经事件流回来;
+    /// 按键不等任何往返。关掉就回到一次按键一次同步往返的老路径。
+    pub fn set_streaming(&self, on: bool) -> bool {
+        if self.composing() {
+            return false;
+        }
+        let mut streaming = self.inner.streaming.borrow_mut();
+        if on == streaming.is_some() {
+            return true;
+        }
+        *streaming = if on {
+            let host = Rc::new(StreamHost {
+                inner: Rc::downgrade(&self.inner),
+                host: self.inner.host.clone(),
+            });
+            let resolver = Rc::new(GatewayResolver::new(self.inner.session.clone()));
+            Some(Rc::new(SegmentedInput::new(host, resolver)))
+        } else {
+            None
+        };
+        true
+    }
+
+    /// 流式分段输入此刻是否开着。
+    pub fn streaming(&self) -> bool {
+        self.inner.streaming.borrow().is_some()
+    }
+
+    /// 流式分段输入的上屏策略(见 [`CommitPolicy`]);没开流式时什么也不做。
+    pub fn set_commit_policy(&self, policy: CommitPolicy) {
+        if let Some(input) = self.inner.streaming.borrow().as_ref() {
+            input.set_commit_policy(policy);
+        }
+    }
+
+    /// 流式分段输入下带 Ctrl 的键:只认 Ctrl+←、Ctrl+→(按段跳转),其余返回 `false` 交还应用。没开流式时恒为 `false`。
+    /// 适配层现在会过滤带 Ctrl 的键;要用按段跳转,适配层在流式模式组合中把 Ctrl+←、Ctrl+→ 交给这个方法。
+    pub fn key_with_ctrl(&self, keysym: u32) -> bool {
+        let input = self.inner.streaming.borrow().clone();
+        input.is_some_and(|input| input.key(keysym, true))
+    }
+
+    /// 鼠标点中第 `index` 段(流式分段输入):聚焦它,候选页换成它的。没开流式时什么也不做。
+    pub fn pick_segment(&self, index: i32) {
+        let input = self.inner.streaming.borrow().clone();
+        if let (Some(input), Ok(index)) = (input, usize::try_from(index)) {
+            input.pick_segment(index);
+        }
     }
 
     /// 应用重置了输入框:组合中就 `PinyinReset` 并清空;会话保留。
@@ -307,9 +422,57 @@ impl Drop for PinyinController {
 }
 
 impl Inner {
+    fn streaming_input(&self) -> Option<Rc<SegmentedInput>> {
+        self.streaming.borrow().clone()
+    }
+
+    /// 流式分段输入的按键:开始组合时才打开会话和事件流(之后的键不再有任何往返),其余全在本地。
+    fn streaming_key(&self, input: &SegmentedInput, keysym: u32) -> bool {
+        if !input.composing() {
+            if !matches!(keysym, 0x41..=0x5a | 0x61..=0x7a) {
+                if let Some(card) = &self.card {
+                    card.end_run();
+                }
+                return false;
+            }
+            if let Some(card) = &self.card {
+                card.warm_up();
+            }
+            self.lease.acquire();
+            if !self.session.ensure_open() {
+                return false;
+            }
+            self.ensure_events();
+        }
+        let consumed = input.key(keysym, false);
+        if !consumed && !input.composing() {
+            if let Some(card) = &self.card {
+                card.end_run(); // 标点把组合上屏后交还应用:这一轮连续输入结束
+            }
+        }
+        consumed
+    }
+
+    /// 流式模式的画面更新:状态抄进控制器的视图,再走和同步路径一样的卡片和系统界面。
+    fn stream_rendered(&self, view: &PinyinView) {
+        self.set_composing(view.composing);
+        {
+            let mut mine = self.view.borrow_mut();
+            mine.preedit = view.preedit.clone();
+            mine.cursor = view.cursor;
+            mine.page = view.page.clone();
+            mine.segments = view.segments.clone();
+        }
+        let committed = std::mem::take(&mut *self.stream_commit.borrow_mut());
+        self.render(&committed);
+    }
+
     fn key(&self, keysym: u32) -> bool {
         if self.session.voice_active() {
             return false;
+        }
+        if let Some(input) = self.streaming_input() {
+            return self.streaming_key(&input, keysym);
         }
         let virtual_key = map_key_sym(keysym);
         if virtual_key == 0 {
@@ -342,6 +505,12 @@ impl Inner {
     }
 
     fn pick_row(&self, row: i32) {
+        if let Some(input) = self.streaming_input() {
+            if let Ok(row) = usize::try_from(row) {
+                input.pick_row(row);
+            }
+            return;
+        }
         let rows = {
             let view = self.view.borrow();
             if !view.composing {
@@ -356,6 +525,10 @@ impl Inner {
     }
 
     fn reset_by_application(&self) {
+        if let Some(input) = self.streaming_input() {
+            input.reset(); // 取消还没回来的解析请求;Gateway 一侧没有组合要重置
+            return;
+        }
         if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
                 self.host.log_warn(&format!("pinshuo: {}", failure.detail));
@@ -365,7 +538,9 @@ impl Inner {
     }
 
     fn release_session(&self) {
-        if self.view.borrow().composing && self.session.is_open() {
+        if let Some(input) = self.streaming_input() {
+            input.reset();
+        } else if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
                 self.host.log_warn(&format!("pinshuo: {}", failure.detail));
             }
@@ -457,12 +632,18 @@ impl Inner {
     }
 
     fn drop_composition(&self) {
+        if let Some(input) = self.streaming_input() {
+            if input.composing() {
+                input.reset(); // 经 StreamHost 重画;下面的清理是幂等的
+            }
+        }
         self.set_composing(false);
         {
             let mut view = self.view.borrow_mut();
             view.preedit.clear();
             view.cursor = 0;
             view.page = CandidatePageView::default();
+            view.segments.clear();
         }
         self.render("");
     }
@@ -580,6 +761,19 @@ impl Inner {
                     view.page = page;
                 }
                 self.render("");
+            }
+            Some(PinyinEventKind::SegmentResolved(resolved)) => {
+                // 一段的解析结果(流式分段输入):交给状态机,它按修订号和快照号丢弃过期的。
+                if let Some(input) = self.streaming_input() {
+                    input.resolved(
+                        resolved.segment_id,
+                        resolved.revision,
+                        Resolution {
+                            snapshot: resolved.snapshot,
+                            texts: resolved.texts.clone(),
+                        },
+                    );
+                }
             }
             Some(PinyinEventKind::Error(error)) => {
                 self.host.log_warn(&format!(

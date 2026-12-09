@@ -22,8 +22,8 @@ use pinshuo_proto::ui::frontend_message::Message as FrontendBody;
 use pinshuo_proto::ui::helper_message::Message as HelperBody;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
-    CancelRequested, ChoicePicked, DisplayFailure, DisplayState, FrontendMessage, HelperFeatures, HelperHello, HelperMessage,
-    SceneResult,
+    CancelRequested, CandidatePicked, ChoicePicked, DisplayFailure, DisplayState, FrontendMessage, HelperFeatures, HelperHello,
+    HelperMessage, SceneResult, SegmentPicked,
 };
 use tokio::net::UnixListener;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -97,6 +97,8 @@ pub struct SeenScene {
     pub card_lanes: Vec<String>,
     pub card_preferred: i32,
     pub card_highlight: u32,
+    /// 分段条(流式分段输入):每段 "文字" + 状态后缀:"?" 还在等结果,"*" 光标所在的段。
+    pub card_segments: Vec<String>,
 }
 
 /// 收到的 Placement,以及它之前已经收到几个 Scene(用来检查"先位置后 Scene")。
@@ -158,6 +160,8 @@ pub struct State {
     pub settings_panel: AtomicBool,
     /// Hello 里的 `tray`(能在托盘显示服务状态)。
     pub tray: AtomicBool,
+    /// Hello 里的 `segment_pick`(带分段条的候选卡能被鼠标点选)。
+    pub segment_pick: AtomicBool,
     /// 为真时收到 Hello 不回 HelperHello(模拟卡住的辅助进程;前端等 1 秒后放弃)。
     pub no_hello: AtomicBool,
     reply: AtomicU8,
@@ -178,6 +182,7 @@ impl State {
             toolbar: AtomicBool::new(true),
             settings_panel: AtomicBool::new(true),
             tray: AtomicBool::new(true),
+            segment_pick: AtomicBool::new(true),
             no_hello: AtomicBool::new(false),
             reply: AtomicU8::new(0),
             record: Mutex::new(Record::default()),
@@ -209,6 +214,16 @@ impl State {
     /// 给当前流推一个 `ChoicePicked`(模拟鼠标点了选择卡的第 `index` 项)。`scene_seq` 是 Scene 的 seq。返回是否有流可推。
     pub fn push_choice_picked(&self, scene_seq: u64, index: u32) -> bool {
         self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index }))
+    }
+
+    /// 给当前流推一个 `SegmentPicked`(模拟鼠标点了分段条的第 `index` 段)。返回是否有流可推。
+    pub fn push_segment_picked(&self, scene_seq: u64, index: u32) -> bool {
+        self.push(HelperBody::SegmentPicked(SegmentPicked { scene_seq, index }))
+    }
+
+    /// 给当前流推一个 `CandidatePicked`(模拟鼠标点了候选页的一行)。返回是否有流可推。
+    pub fn push_candidate_picked(&self, scene_seq: u64, index_in_page: u32, snapshot: u64) -> bool {
+        self.push(HelperBody::CandidatePicked(CandidatePicked { scene_seq, index_in_page, snapshot }))
     }
 
     /// 给当前流推一个 `SceneResult`(`HelperReply::Silent` 时用来补一个迟到的回话)。返回是否有流可推。
@@ -318,6 +333,11 @@ fn seen_scene(scene: &pinshuo_proto::ui::Scene) -> SeenScene {
     if let Some(card) = &scene.card {
         seen.card_preedit = card.preedit.clone();
         seen.card_run = card.run_text.clone();
+        seen.card_segments = card
+            .segments
+            .iter()
+            .map(|s| format!("{}{}{}", s.text, if s.resolved { "" } else { "?" }, if s.focused { "*" } else { "" }))
+            .collect();
         if let Some(page) = &card.page {
             seen.card_texts = page.texts.clone();
             seen.card_highlight = page.highlight_in_page;
@@ -372,6 +392,7 @@ impl UiService for Service {
                         toolbar: state.toolbar.load(Ordering::SeqCst),
                         settings_panel: state.settings_panel.load(Ordering::SeqCst),
                         tray: state.tray.load(Ordering::SeqCst),
+                        segment_pick: state.segment_pick.load(Ordering::SeqCst),
                         ..Default::default()
                     }),
                 })),
