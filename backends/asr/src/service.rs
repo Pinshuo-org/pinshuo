@@ -97,6 +97,15 @@ impl Service {
         })
     }
 
+    /// 正占着识别服务的语音会话(按下之后、确认或取消之前)的 `session_id`。已被遗弃的(超过 `stale_after`
+    /// 没有后续调用)不算。拼音和语音共用一个引擎的后端用它给拼音请求返回占用冲突。
+    pub async fn speech_holder(&self) -> Option<String> {
+        let slot = self.inner.active.lock().await;
+        slot.as_ref()
+            .filter(|active| active.touched.elapsed() < self.inner.config.stale_after)
+            .map(|active| active.session_id.clone())
+    }
+
     /// 在独立任务里跑完一个操作。
     async fn detached<T, F, Fut>(&self, op: F) -> Result<T, Rejection>
     where
