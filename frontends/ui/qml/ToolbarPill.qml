@@ -20,16 +20,22 @@ Item {
     width: bar.width
     height: bar.height
 
-    // 配色:语音胶囊的墨色,配暖纸色的字
-    readonly property color ink: "#17191d"
-    readonly property color paper: "#f2f0ea"
-    readonly property color mute: "#a9a79f"
-    readonly property color hover: "#2c3038"
-
+    // 配色:跟候选卡片(主输入框)用同一份主题(ToolbarBridge.theme,和卡片共用一个加载器):
+    // 设置里选的候选卡片主题和明暗、没选时是系统配色。胶囊的底是卡片的底色,字是卡片的文字色。
+    // 还没读到主题时(JSON 为空)用原来的墨色和纸色。
     readonly property var pal: {
         if (ToolbarBridge.theme === "") return ({ factor: 1 })
         try { return JSON.parse(ToolbarBridge.theme) } catch (e) { return ({ factor: 1 }) }
     }
+    readonly property bool themed: pal.surface !== undefined
+    readonly property color ink: themed ? pal.surface : "#17191d"       // 胶囊底色
+    readonly property color paper: themed ? pal.text : "#f2f0ea"        // 主要文字
+    readonly property color mute: themed ? pal.mute : "#a9a79f"         // 次要文字、抓手、图标
+    readonly property color hover: themed ? pal.hl : "#2c3038"          // 悬停和亮起的底色(卡片的高亮行色)
+    readonly property color accent: themed ? pal.accent : "#f2f0ea"     // 标志的底色
+    readonly property color onAccent: themed ? pal.onAccent : "#17191d" // 标志上的字
+    readonly property color busyDot: themed ? pal.fresh : "#4a7bd9"     // 忙碌的点
+    readonly property color busyText: themed ? pal.pending : "#8fb0f2"  // 忙碌的文字
     readonly property real k: pal.factor === undefined ? 1 : pal.factor
     readonly property bool calm: k <= 0
     function dur(ms) { return calm ? 1 : Math.max(1, Math.round(ms * k)) }
@@ -78,6 +84,9 @@ Item {
         height: 52
         radius: height / 2
         color: pill.ink
+        // 细边:胶囊的底色和下面的窗口接近时(浅色主题落在浅色窗口上)仍能看出边缘;和卡片的边同色
+        border.width: 1
+        border.color: Qt.alpha(pill.mute, 0.28)
         opacity: pill.appear * (pill.away ? 0 : 1)
         scale: 0.94 + 0.06 * pill.appear
 
@@ -133,12 +142,12 @@ Item {
             // 标志
             Rectangle {
                 width: 26; height: 26; radius: 8
-                color: pill.paper
+                color: pill.accent
                 anchors.verticalCenter: parent.verticalCenter
                 Text {
                     anchors.centerIn: parent
                     text: "拼"
-                    color: pill.ink
+                    color: pill.onAccent
                     font.pixelSize: 16
                     font.bold: true
                 }
@@ -175,7 +184,7 @@ Item {
                         id: busyDot
                         width: 7; height: 7; radius: 3.5
                         anchors.verticalCenter: parent.verticalCenter
-                        color: "#4a7bd9"
+                        color: pill.busyDot
                         SequentialAnimation on opacity {
                             running: pill.busy && !pill.calm
                             loops: Animation.Infinite
@@ -188,10 +197,65 @@ Item {
                         width: nameSlot.width - busyDot.width - parent.spacing
                         elide: Text.ElideRight
                         text: ToolbarBridge.busyLabel
-                        color: "#8fb0f2"
+                        color: pill.busyText
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
+                }
+            }
+
+            // 全角/半角:点一下切换,写进设置文件,前端下一个符号键起生效。全角时字亮起并有底色。
+            // 在 dragArea 之上(Row 里、声明得更晚),所以按它不会开始拖动;不拿焦点。
+            Rectangle {
+                id: widthBtn
+                objectName: "widthBtn"
+                width: 26; height: 26; radius: 13
+                anchors.verticalCenter: parent.verticalCenter
+                color: ToolbarBridge.fullWidth ? pill.hover : (widthArea.containsMouse ? pill.hover : "transparent")
+                Text {
+                    anchors.centerIn: parent
+                    text: ToolbarBridge.fullWidth ? "全" : "半"
+                    color: ToolbarBridge.fullWidth ? pill.paper : pill.mute
+                    font.pixelSize: 14
+                    font.weight: ToolbarBridge.fullWidth ? Font.DemiBold : Font.Normal
+                }
+                MouseArea {
+                    id: widthArea
+                    objectName: "widthArea"
+                    anchors.fill: parent
+                    enabled: !pill.ghost
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ToolbarBridge.fullWidth ? "全角符号(点击切换为半角)" : "半角符号(点击切换为全角)"
+                    onClicked: ToolbarBridge.toggleWidth()
+                }
+            }
+
+            // 中文/英文标点:中文标点时显示"，。"并亮起,英文标点时显示",."。
+            Rectangle {
+                id: punctBtn
+                objectName: "punctBtn"
+                width: 26; height: 26; radius: 13
+                anchors.verticalCenter: parent.verticalCenter
+                color: ToolbarBridge.chinesePunct ? pill.hover : (punctArea.containsMouse ? pill.hover : "transparent")
+                Text {
+                    anchors.centerIn: parent
+                    text: ToolbarBridge.chinesePunct ? "，。" : ",."
+                    color: ToolbarBridge.chinesePunct ? pill.paper : pill.mute
+                    font.pixelSize: 11
+                    font.weight: ToolbarBridge.chinesePunct ? Font.DemiBold : Font.Normal
+                }
+                MouseArea {
+                    id: punctArea
+                    objectName: "punctArea"
+                    anchors.fill: parent
+                    enabled: !pill.ghost
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ToolbarBridge.chinesePunct ? "中文标点(点击切换为英文标点)" : "英文标点(点击切换为中文标点)"
+                    onClicked: ToolbarBridge.togglePunct()
                 }
             }
 

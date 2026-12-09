@@ -165,7 +165,7 @@ fn a_slow_gateway_times_out_instead_of_hanging_the_loop() {
     let gateway = pinshuo_tsf_proxy::gateway::TonicGateway::connect(&format!("127.0.0.1:{gw_port}"), std::time::Duration::from_millis(300)).unwrap();
     let transport = pinshuo_tsf_proxy::transport::tcp::TcpTransport::bind_loopback().unwrap();
     let addr = transport.local_addr();
-    let mut server = pinshuo_tsf_proxy::server::Server::start(transport, std::sync::Arc::new(gateway));
+    let mut server = pinshuo_tsf_proxy::server::Server::start_with_symbols(transport, std::sync::Arc::new(gateway), std::sync::Arc::new(pinshuo_symbols::SymbolMode::default));
     let mut dll = DllClient::connect(addr);
     let t = std::time::Instant::now();
     let r = dll.key(KEY_N, 0, false, false).unwrap();

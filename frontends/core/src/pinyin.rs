@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pinshuo_proto::client::pinyin_event::Event as PinyinEventKind;
 use pinshuo_proto::client::{ClientErrorCode, PinyinEvent, PinyinOutcome};
+use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode};
 
 use crate::client::{candidate_page_view, PinyinEventStream};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use crate::segment_input::SegmentedInput;
 use crate::segment_resolver::GatewayResolver;
 use crate::segments::{CommitPolicy, Resolution};
 use crate::session::{GatewaySession, SessionLease};
+use crate::symbol_settings::current_symbol_mode;
 use crate::types::{CallKind, CallResult, CandidatePageView, CardPick, CaretRect, PinyinReply, PinyinView};
 
 // Windows 虚拟键码。
@@ -68,6 +70,13 @@ const LAST_SELECT_DIGIT: u32 = b'5' as u32;
 
 fn is_letter(virtual_key: u32) -> bool {
     (b'A' as u32..=b'Z' as u32).contains(&virtual_key)
+}
+
+/// 只带 Shift 的键也要交给控制器的那一类:可打印的 ASCII 符号(`!`、`?`、`(`、`_` 都要 Shift)。
+/// 适配层原来把所有带 Shift 的键交还应用;符号要放行,因为全角/半角、中文标点的转换要看到它们。
+/// 控制器不转换(默认设置、组合中)时对它们的回答与原来一样:不处理,键交还应用。字母加 Shift 仍由适配层交还。
+pub fn is_symbol_key(keysym: u32) -> bool {
+    is_symbol_keysym(keysym)
 }
 
 /// 键符号(X11 keysym,fcitx5 和 IBus 用同一套数值)→ Windows 虚拟键码(`client.proto` 的 `KeyEvent.virtual_key` 约定)。
@@ -187,7 +196,16 @@ struct Inner {
     streaming: RefCell<Option<Rc<SegmentedInput>>>,
     /// 流式模式下这一轮渲染之前上屏的文字,交给候选卡片接到累计行。
     stream_commit: RefCell<String>,
+    /// 符号模式(全角/半角、中英文标点)从哪里来:默认每次读配置目录里的两个设置文件,测试可以换。
+    symbols: RefCell<SymbolSource>,
+    /// 中文引号的开合。
+    quotes: QuoteState,
+    /// 输入上下文(决策 0022):适配层在聚焦和周围文字变化时更新,一次组合的第一个按键带上它。
+    input_context: RefCell<Option<pinshuo_proto::client::InputContext>>,
 }
+
+/// 取此刻的符号模式。
+pub type SymbolSource = Rc<dyn Fn() -> SymbolMode>;
 
 /// 流式分段输入看到的适配层:渲染和上屏回到控制器,由它统一处理候选卡片和系统界面(`system_ui`)。
 struct StreamHost {
@@ -274,6 +292,9 @@ impl PinyinController {
                 last_event_seq: Cell::new(0),
                 streaming: RefCell::new(None),
                 stream_commit: RefCell::new(String::new()),
+                symbols: RefCell::new(Rc::new(current_symbol_mode)),
+                quotes: QuoteState::new(),
+                input_context: RefCell::new(None),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -292,7 +313,11 @@ impl PinyinController {
         Self { inner }
     }
 
-    /// 一个按下的键(适配层已排除抬起和带 Shift/Ctrl/Alt/Super 的键)。返回是否消费;为假时键交还应用。
+    /// 一个按下的键(适配层已排除抬起、带 Ctrl/Alt/Super 的键,以及带 Shift 但不是符号的键,见 [`is_symbol_key`])。
+    /// 返回是否消费;为假时键交还应用。
+    ///
+    /// 符号转换:没有组合时,符号键按全角/半角、中文/英文标点的设置转换,由控制器上屏并消费;设置是默认(半角、英文标点)
+    /// 或这个符号没有对应时不转换,键交还应用。组合中的标点仍交给 Gateway 和后端。
     ///
     /// 按键的去向。与 Gateway 键路径的分工见 README 的按键表;要点:
     /// - 语音进行中:拼音键不处理(Gateway 也会拒绝),Esc 由语音一侧取消。
@@ -358,6 +383,16 @@ impl PinyinController {
         if let (Some(input), Ok(index)) = (input, usize::try_from(index)) {
             input.pick_segment(index);
         }
+    }
+
+    /// 换掉符号模式的来源(默认读配置目录里的 `symbol-width` 和 `punctuation`)。测试和不用文件的适配层用。
+    pub fn set_symbol_source(&self, source: SymbolSource) {
+        *self.inner.symbols.borrow_mut() = source;
+    }
+
+    /// 更新输入上下文(决策 0022)。`None` 清空。只影响之后开始的组合;适配层应先用 `input_context::enabled` 判断要不要采集。
+    pub fn set_input_context(&self, context: Option<pinshuo_proto::client::InputContext>) {
+        *self.inner.input_context.borrow_mut() = context;
     }
 
     /// 应用重置了输入框:组合中就 `PinyinReset` 并清空;会话保留。
@@ -446,11 +481,41 @@ impl Inner {
         }
         let consumed = input.key(keysym, false);
         if !consumed && !input.composing() {
+            // 标点把组合上屏后交还应用:这一轮连续输入结束。符号按设置转换成全角或中文标点时,由我们上屏它。
+            if let Some(text) = self.convert_symbol(keysym) {
+                self.commit_symbol(&text);
+                return true;
+            }
             if let Some(card) = &self.card {
-                card.end_run(); // 标点把组合上屏后交还应用:这一轮连续输入结束
+                card.end_run();
             }
         }
         consumed
+    }
+
+    /// 这个键现在有没有组合。
+    fn is_composing(&self) -> bool {
+        match self.streaming_input() {
+            Some(input) => input.composing(),
+            None => self.view.borrow().composing,
+        }
+    }
+
+    /// 符号键按当前设置要上屏的文字;不转换(不是符号、设置是半角英文标点、没有对应)就是 `None`。
+    fn convert_symbol(&self, keysym: u32) -> Option<String> {
+        if !is_symbol_keysym(keysym) {
+            return None; // 字母、数字、功能键不碰设置文件
+        }
+        let source = self.symbols.borrow().clone();
+        source().convert(keysym, &self.quotes)
+    }
+
+    /// 上屏转换后的符号。它交还了应用的键一样,结束这一轮连续输入。
+    fn commit_symbol(&self, text: &str) {
+        if let Some(card) = &self.card {
+            card.end_run();
+        }
+        self.host.commit(text);
     }
 
     /// 流式模式的画面更新:状态抄进控制器的视图,再走和同步路径一样的卡片和系统界面。
@@ -470,6 +535,13 @@ impl Inner {
     fn key(&self, keysym: u32) -> bool {
         if self.session.voice_active() {
             return false;
+        }
+        // 没有组合时的符号键:按全角/半角、中英文标点的设置转换,由我们上屏。组合中的标点归后端(它们决定上屏什么)。
+        if !self.is_composing() {
+            if let Some(text) = self.convert_symbol(keysym) {
+                self.commit_symbol(&text);
+                return true;
+            }
         }
         if let Some(input) = self.streaming_input() {
             return self.streaming_key(&input, keysym);
@@ -556,10 +628,19 @@ impl Inner {
             return false;
         }
         self.ensure_events();
+        // 输入上下文只随一次组合的第一个按键发出(决策 0022);组合中的按键不带。
+        let context = if self.view.borrow().composing {
+            None
+        } else {
+            self.input_context.borrow().clone()
+        };
+        if let Some(context) = &context {
+            self.host.log_info(&crate::input_context::summary(context));
+        }
         match self
             .session
             .client()
-            .pinyin_key(&self.session.id(), virtual_key)
+            .pinyin_key_with_context(&self.session.id(), virtual_key, context)
         {
             Ok(reply) => self.apply(reply),
             Err(failure) => {

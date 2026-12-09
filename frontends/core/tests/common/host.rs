@@ -331,6 +331,8 @@ impl Ctx {
         // key 用 host 的地址:每个 Ctx 一个输入上下文。
         let session = SessionTable::acquire(Rc::as_ptr(&host) as usize, &client, &warn_to(&host));
         let ctl = PinyinController::new(session.clone(), host.clone());
+        // 不读本机的 symbol-width 和 punctuation 设置:既有场景测的是不转换符号的行为。
+        ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
         Self {
             gw,
             host,

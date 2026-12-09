@@ -15,6 +15,7 @@ use std::time::Duration;
 use pinshuo_tsf_ipc::read_frame;
 
 use crate::conn::Connection;
+use crate::controller::{default_symbol_source, SymbolSource};
 use crate::gateway::{Gateway, PinyinPush};
 use crate::log;
 use crate::transport::{FrameWriter, Listener};
@@ -36,12 +37,14 @@ pub struct Server {
     looper: Option<JoinHandle<()>>,
 }
 
-fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>) {
+fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbols: SymbolSource) {
     let mut conns: HashMap<u64, Connection> = HashMap::new();
     while let Ok(job) = rx.recv() {
         match job {
             Job::New(id, writer) => {
-                conns.insert(id, Connection::new(id, writer, gateway.clone(), tx.clone()));
+                let mut conn = Connection::new(id, writer, gateway.clone(), tx.clone());
+                conn.set_symbol_source(symbols.clone());
+                conns.insert(id, conn);
             }
             Job::Frame(id, payload) => {
                 if let Some(c) = conns.get_mut(&id) {
@@ -85,13 +88,18 @@ fn spawn_reader(id: u64, mut reader: Box<dyn Read + Send>, tx: Sender<Job>) {
 }
 
 impl Server {
-    pub fn start(mut listener: impl Listener, gateway: Arc<dyn Gateway>) -> Server {
+    pub fn start(listener: impl Listener, gateway: Arc<dyn Gateway>) -> Server {
+        Self::start_with_symbols(listener, gateway, default_symbol_source())
+    }
+
+    /// 同 `start`,符号模式(全角/半角、中英文标点)的来源由调用方给(测试用)。
+    pub fn start_with_symbols(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource) -> Server {
         let (tx, rx) = channel::<Job>();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop_accept = listener.stopper();
 
         let loop_tx = tx.clone();
-        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway)).expect("spawn main loop");
+        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway, symbols)).expect("spawn main loop");
 
         let acc_tx = tx.clone();
         let acc_stopping = stopping.clone();

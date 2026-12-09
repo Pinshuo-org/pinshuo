@@ -11,6 +11,9 @@
 
 use std::sync::Arc;
 
+use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
+
+use crate::addr::config_directory;
 use crate::gateway::{CallError, CandidatePageView, Gateway, PinyinPush, PinyinReply, PushSink, Subscription};
 
 // Windows 虚拟键码。
@@ -101,6 +104,23 @@ pub fn map_key_sym(s: u32) -> u32 {
     }
 }
 
+/// 符号模式(全角/半角、中英文标点)从哪里来。默认每次读配置目录里的 `symbol-width` 和 `punctuation`
+/// (与界面辅助进程的悬浮工具栏写的是同一对文件;Windows 上没有悬浮工具栏,用户直接改文件)。
+pub type SymbolSource = Arc<dyn Fn() -> SymbolMode + Send + Sync>;
+
+/// 读配置目录里的两个设置文件;读不了、没有都是默认(半角、英文标点,即不转换)。
+pub fn symbol_mode_from_config() -> SymbolMode {
+    let get = |name: &str| std::env::var(name).ok();
+    let Some(dir) = config_directory(&get) else { return SymbolMode::default() };
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let read = |name: &str| std::fs::read(format!("{dir}{sep}{name}")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    SymbolMode::from_files(read(SYMBOL_WIDTH_FILE).as_deref(), read(PUNCTUATION_FILE).as_deref())
+}
+
+pub fn default_symbol_source() -> SymbolSource {
+    Arc::new(symbol_mode_from_config)
+}
+
 /// 当前要画的状态。
 #[derive(Clone, Debug, Default)]
 pub struct PinyinView {
@@ -132,6 +152,8 @@ pub struct PinyinController<H: PinyinHost> {
     notifier: Option<PushNotifier>,
     events: Option<Box<dyn Subscription>>,
     events_session: String, // events 订阅的会话;会话换了就重订
+    symbols: SymbolSource,
+    quotes: QuoteState,
 }
 
 impl<H: PinyinHost> PinyinController<H> {
@@ -145,7 +167,27 @@ impl<H: PinyinHost> PinyinController<H> {
             notifier: None,
             events: None,
             events_session: String::new(),
+            symbols: default_symbol_source(),
+            quotes: QuoteState::new(),
         }
+    }
+
+    /// 换掉符号模式的来源(测试用,或不读文件的宿主)。
+    pub fn set_symbol_source(&mut self, source: SymbolSource) {
+        self.symbols = source;
+    }
+
+    /// 符号键按当前设置要上屏的文字;不转换(不是符号、默认设置、没有对应)是 `None`。会推进引号的开合。
+    fn convert_symbol(&mut self, keysym: u32) -> Option<String> {
+        if !is_symbol_keysym(keysym) {
+            return None;
+        }
+        (self.symbols)().convert(keysym, &self.quotes)
+    }
+
+    /// 没有组合时,这个符号键会不会被转换(探测用:不推进引号的开合,不上屏)。
+    pub fn would_convert_symbol(&self, keysym: u32) -> bool {
+        is_symbol_keysym(keysym) && (self.symbols)().convert(keysym, &QuoteState::new()).is_some()
     }
 
     /// 带拼音事件流的构造:会话打开后订阅 PinyinEvents,事件经 `notifier` 回到主循环。
@@ -209,13 +251,20 @@ impl<H: PinyinHost> PinyinController<H> {
         !self.session_id.is_empty()
     }
 
-    /// 一个按下的键(连接一层已排除抬起和带 Shift/Ctrl/Alt/Super 的键)。返回是否消费;为假时键交还应用。
+    /// 一个按下的键(连接一层已排除抬起、带 Ctrl/Alt/Super 的键和带 Shift 的非符号键)。返回是否消费;为假时键交还应用。
     ///
-    /// - 没有组合:只有字母开始组合(PinyinKey),其余键交还应用且不发请求。
+    /// - 没有组合:字母开始组合(PinyinKey);符号键按全角/半角、中英文标点的设置转换并上屏(默认设置不转换);其余键交还应用且不发请求。
     /// - 组合中,空格:PinyinKey(0x20),由 Gateway 选中高亮项。
     /// - 组合中,数字 1 到 5:PinyinSelect(页内下标, 快照)。该页没有第 n 个时数字被吞掉,组合不变。
     /// - 组合中,其余有虚拟键的键:PinyinKey。结果由 Gateway 决定;UNHANDLED 时交还应用。
     pub fn key(&mut self, keysym: u32) -> bool {
+        // 没有组合时的符号键:按全角/半角、中英文标点的设置转换,由我们上屏。组合中的标点归后端。
+        if !self.view.composing {
+            if let Some(text) = self.convert_symbol(keysym) {
+                self.host.commit(&text);
+                return true;
+            }
+        }
         let vk = map_key_sym(keysym);
         if vk == 0 {
             return false;

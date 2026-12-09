@@ -312,6 +312,7 @@ fn card_ctx() -> CardCtx {
         *s.borrow_mut() = Some(redraw);
         Box::new(MockCard(l))
     });
+    ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
     let redraw = slot.borrow().clone().unwrap();
     CardCtx {
         gw,

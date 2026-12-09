@@ -4,8 +4,13 @@ use std::ffi::CString;
 
 use crate::ffi::*;
 
-/// 带这些修饰键的键不交给拼音(交还应用)。
-pub const PINYIN_BLOCKING_MASK: u32 = IBUS_SHIFT_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
+
+/// 这个键(按下)不交给拼音控制器,交还应用:带 Ctrl、Alt、Super,或带 Shift 但不是符号。
+/// 只带 Shift 的符号(`!`、`?`、`(`)要交给控制器:全角/半角、中文标点的转换要看到它们。
+pub fn blocks_pinyin(keyval: u32, state: u32) -> bool {
+    state & CHORD_MASK != 0 || (state & IBUS_SHIFT_MASK != 0 && !pinshuo_frontend_core::pinyin::is_symbol_key(keyval))
+}
+
 /// 选择卡里带这些修饰键的数字和方向键按 Other 处理。
 pub const CHORD_MASK: u32 = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
 
@@ -58,6 +63,30 @@ pub fn keyval_from_name(name: &str) -> u32 {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn shift_alone_lets_symbols_through_to_the_controller() {
+        // Shift+1 = '!'、Shift+/ = '?'、Shift+9 = '(':符号,放行
+        for sym in [0x21u32, 0x3f, 0x28, 0x5f, 0x7e] {
+            assert!(!blocks_pinyin(sym, IBUS_SHIFT_MASK), "{sym:#x}");
+        }
+        // Shift+n = 'N'、Shift+Tab、Shift+方向键:不是符号,交还应用(与原来一致)
+        for sym in [0x4eu32, 0x6e, 0xff09, 0xff51, 0xff0d, 0x31] {
+            assert!(blocks_pinyin(sym, IBUS_SHIFT_MASK), "{sym:#x}");
+        }
+        // 没有修饰键:都交给控制器
+        for sym in [0x21u32, 0x6e, 0xff0d] {
+            assert!(!blocks_pinyin(sym, 0), "{sym:#x}");
+        }
+    }
+
+    #[test]
+    fn ctrl_alt_and_super_always_block_even_symbols() {
+        for mask in [IBUS_CONTROL_MASK, IBUS_MOD1_MASK, IBUS_SUPER_MASK, IBUS_SHIFT_MASK | IBUS_CONTROL_MASK] {
+            assert!(blocks_pinyin(0x21, mask), "{mask:#x}");
+            assert!(blocks_pinyin(0x2c, mask), "{mask:#x}");
+        }
+    }
 
     #[test]
     fn the_voice_key_itself_is_not_a_blocking_modifier() {

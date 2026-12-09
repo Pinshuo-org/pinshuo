@@ -291,11 +291,16 @@ pub struct Env {
 
 impl Env {
     pub fn new() -> Env {
+        Env::with_symbols(Arc::new(pinshuo_symbols::SymbolMode::default))
+    }
+
+    /// 同 `new`,符号模式(全角/半角、中英文标点)由测试给,不读本机的设置文件。
+    pub fn with_symbols(symbols: pinshuo_tsf_proxy::controller::SymbolSource) -> Env {
         let gw = FakeGateway::start();
         let gateway = TonicGateway::connect(&gw.target(), Duration::from_millis(700)).expect("connect gateway");
         let transport = TcpTransport::bind_loopback().expect("bind proxy");
         let proxy_addr = transport.local_addr();
-        let server = Server::start(transport, Arc::new(gateway));
+        let server = Server::start_with_symbols(transport, Arc::new(gateway), symbols);
         Env { gw, server: Some(server), proxy_addr }
     }
 

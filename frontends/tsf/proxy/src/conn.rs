@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use pinshuo_tsf_ipc::{encode_render, FromProxy, Msg, Reader, RenderState, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, PROTOCOL_VERSION};
 
-use crate::controller::{map_key_sym, PinyinController, PinyinHost, PinyinView, PushNotifier};
+use pinshuo_symbols::is_symbol_keysym;
+use crate::controller::{default_symbol_source, map_key_sym, PinyinController, PinyinHost, PinyinView, PushNotifier, SymbolSource};
 use crate::gateway::{Gateway, PinyinPush};
 use crate::log;
 use crate::server::Job;
@@ -71,13 +72,19 @@ pub struct Connection {
     writer: Box<dyn FrameWriter>,
     gateway: Arc<dyn Gateway>,
     pinyin: Option<PinyinController<EffectBuffer>>,
+    symbols: SymbolSource,
     closed: bool,
 }
 
 impl Connection {
     /// `jobs` 是主循环的投递口:拼音事件流在后台线程收到事件后,经它把事件交回主循环(`handle_push`)。
     pub fn new(id: u64, writer: Box<dyn FrameWriter>, gateway: Arc<dyn Gateway>, jobs: Sender<Job>) -> Self {
-        Connection { id, jobs, writer, gateway, pinyin: None, closed: false }
+        Connection { id, jobs, writer, gateway, pinyin: None, symbols: default_symbol_source(), closed: false }
+    }
+
+    /// 换掉符号模式的来源(默认读配置目录里的设置文件)。要在连接收到 Hello 之前调用。
+    pub fn set_symbol_source(&mut self, source: SymbolSource) {
+        self.symbols = source;
     }
 
     /// 主循环收到拼音事件流推来的事件:交给控制器,把由此产生的画面(预编辑和候选)主动发给 DLL。
@@ -181,11 +188,18 @@ impl Connection {
             let notifier: PushNotifier = Arc::new(move |session, push| {
                 let _ = jobs.send(Job::Push(id, session, push));
             });
-            self.pinyin = Some(PinyinController::with_events(self.gateway.clone(), EffectBuffer::default(), notifier));
+            let mut controller = PinyinController::with_events(self.gateway.clone(), EffectBuffer::default(), notifier);
+            controller.set_symbol_source(self.symbols.clone());
+            self.pinyin = Some(controller);
         }
     }
 
     fn would_eat(&self, keysym: u32) -> bool {
+        let composing = self.pinyin.as_ref().is_some_and(|p| p.composing());
+        // 没有组合时,符号键按设置会被转换(没有虚拟键也行:`!`、`?` 要 Shift)。
+        if !composing && self.pinyin.as_ref().is_some_and(|p| p.would_convert_symbol(keysym)) {
+            return true;
+        }
         let vk = map_key_sym(keysym);
         if vk == 0 {
             return false;
@@ -200,8 +214,8 @@ impl Connection {
         if release {
             return false;
         }
-        // 带 Shift、Ctrl、Alt、Super 的键交还应用(与 fcitx5、IBus 一致)。
-        if mods & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 {
+        // 带 Ctrl、Alt、Super 的键交还应用;带 Shift 的键也交还,除非是符号(`!`、`?`、`(`:全角/半角、中文标点的转换要看到它们)。
+        if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
         }
         if probe {

@@ -5,6 +5,9 @@
 //! - `apply(toolbar)`:前端的 `Toolbar` 消息(输入法是否活动、右上角标记、忙碌文字)。可从任意线程调用。
 //! - `set_enabled(on)`:设置面板改了"显示悬浮工具栏"。可从任意线程调用。
 //! - `load_enabled(base)`、`save_enabled(base, on)`:设置项 `toolbar` 的文件(`~/.config/pinshuo/toolbar`,`on`/`off`,没有文件是开)。
+//! - `load_symbol_mode(base)`、`save_symbol_width`、`save_punct_style`:胶囊上两个切换钮(全角/半角、中文/英文标点)对应的设置文件
+//!   `symbol-width`、`punctuation`。前端(`frontends/core/src/symbol_settings.rs`)在每次转换符号前读同一对文件,所以点一下,下一个键就生效。
+//!   转换规则在 `crates/pinshuo-symbols`。
 //!
 //! 是否显示 = 前端说输入法活动 且 用户设置为开。关闭钮把设置写成 `off`(设置面板里能再打开)。
 //!
@@ -22,6 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::Toolbar;
+use pinshuo_symbols::{PunctStyle, SymbolMode, SymbolWidth, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
 use serde::Deserialize;
 
 use crate::overlay;
@@ -158,6 +162,22 @@ pub fn load_enabled(base: Option<&Path>) -> bool {
 pub fn save_enabled(base: Option<&Path>, on: bool) -> std::io::Result<()> {
     let Some(base) = base else { return Err(std::io::Error::other("没有配置目录")) };
     settings::write_text_atomic(&base.join("toolbar"), if on { "on\n" } else { "off\n" })
+}
+
+/// 两个符号开关此刻的设置;没有文件、认不出的内容都是默认(半角、英文标点)。
+pub fn load_symbol_mode(base: Option<&Path>) -> SymbolMode {
+    let read = |name: &str| base.and_then(|b| std::fs::read_to_string(b.join(name)).ok());
+    SymbolMode::from_files(read(SYMBOL_WIDTH_FILE).as_deref(), read(PUNCTUATION_FILE).as_deref())
+}
+
+pub fn save_symbol_width(base: Option<&Path>, width: SymbolWidth) -> std::io::Result<()> {
+    let Some(base) = base else { return Err(std::io::Error::other("没有配置目录")) };
+    settings::write_text_atomic(&base.join(SYMBOL_WIDTH_FILE), &format!("{}\n", width.word()))
+}
+
+pub fn save_punct_style(base: Option<&Path>, style: PunctStyle) -> std::io::Result<()> {
+    let Some(base) = base else { return Err(std::io::Error::other("没有配置目录")) };
+    settings::write_text_atomic(&base.join(PUNCTUATION_FILE), &format!("{}\n", style.word()))
 }
 
 /// 状态机对外部世界的要求,按发生的顺序。由 `ToolbarBridge` 在主线程上执行。
@@ -367,6 +387,8 @@ pub mod qobject {
         #[qml_singleton]
         #[qproperty(bool, active)]
         #[qproperty(bool, enabled)]
+        #[qproperty(bool, full_width, cxx_name = "fullWidth")]
+        #[qproperty(bool, chinese_punct, cxx_name = "chinesePunct")]
         #[qproperty(QString, badge)]
         #[qproperty(QString, busy_label, cxx_name = "busyLabel")]
         #[qproperty(QString, theme)]
@@ -410,6 +432,16 @@ pub mod qobject {
         #[cxx_name = "reportClosed"]
         fn report_closed(self: Pin<&mut ToolbarBridge>);
 
+        /// 全角/半角按钮:切换并写进设置文件,前端下一个符号键起生效。
+        #[qinvokable]
+        #[cxx_name = "toggleWidth"]
+        fn toggle_width(self: Pin<&mut ToolbarBridge>);
+
+        /// 中文/英文标点按钮。
+        #[qinvokable]
+        #[cxx_name = "togglePunct"]
+        fn toggle_punct(self: Pin<&mut ToolbarBridge>);
+
         /// 齿轮:打开设置面板。工具栏留在原处。
         #[qinvokable]
         #[cxx_name = "reportSettings"]
@@ -422,6 +454,8 @@ pub mod qobject {
 pub struct ToolbarBridgeRust {
     active: bool,
     enabled: bool,
+    full_width: bool,
+    chinese_punct: bool,
     badge: QString,
     busy_label: QString,
     theme: QString,
@@ -442,6 +476,8 @@ impl Default for ToolbarBridgeRust {
         Self {
             active: false,
             enabled: true,
+            full_width: false,
+            chinese_punct: false,
             badge: QString::default(),
             busy_label: QString::default(),
             theme: QString::default(),
@@ -490,6 +526,7 @@ impl qobject::ToolbarBridge {
         self.as_mut().set_mode(mode as i32);
         self.as_mut().set_layered(layered);
         self.as_mut().set_enabled(load_enabled(base.as_deref()));
+        self.as_mut().refresh_symbol_mode();
         if let Some(config) = crate::bridge::CONFIG.get() {
             self.as_mut().set_snapshot_delay(config.snapshot_delay_ms);
             if let Some(dir) = &config.snapshot_dir {
@@ -512,7 +549,38 @@ impl qobject::ToolbarBridge {
         self.as_mut().set_badge(QString::from(clean_badge(&toolbar.badge).as_str()));
         self.as_mut().set_busy_label(QString::from(toolbar.busy_label.as_str()));
         self.as_mut().refresh_theme();
+        self.as_mut().refresh_symbol_mode(); // 设置文件可能被别处改过(设置面板、手工):每次前端重发状态时对一次
         self.as_mut().set_active(toolbar.active);
+    }
+
+    /// 两个符号开关按设置文件重新读一遍,变了才写属性。
+    fn refresh_symbol_mode(mut self: Pin<&mut Self>) {
+        let mode = load_symbol_mode(settings::config_dir().as_deref());
+        let (full, chinese) = (mode.width == SymbolWidth::Full, mode.punct == PunctStyle::Chinese);
+        if *self.full_width() != full {
+            self.as_mut().set_full_width(full);
+        }
+        if *self.chinese_punct() != chinese {
+            self.as_mut().set_chinese_punct(chinese);
+        }
+    }
+
+    pub fn toggle_width(mut self: Pin<&mut Self>) {
+        let base = settings::config_dir();
+        let next = load_symbol_mode(base.as_deref()).width.toggled();
+        match save_symbol_width(base.as_deref(), next) {
+            Ok(()) => self.as_mut().set_full_width(next == SymbolWidth::Full),
+            Err(e) => eprintln!("pinshuo-ui: 没能写下全角/半角的设置: {e}"),
+        }
+    }
+
+    pub fn toggle_punct(mut self: Pin<&mut Self>) {
+        let base = settings::config_dir();
+        let next = load_symbol_mode(base.as_deref()).punct.toggled();
+        match save_punct_style(base.as_deref(), next) {
+            Ok(()) => self.as_mut().set_chinese_punct(next == PunctStyle::Chinese),
+            Err(e) => eprintln!("pinshuo-ui: 没能写下中文/英文标点的设置: {e}"),
+        }
     }
 
     fn refresh_theme(mut self: Pin<&mut Self>) {
@@ -1011,6 +1079,28 @@ mod tests {
         std::fs::write(d.path().join("toolbar"), "garbage").unwrap();
         assert!(load_enabled(Some(d.path())), "只有 off 是关");
         assert!(save_enabled(None, true).is_err());
+    }
+
+    #[test]
+    fn the_symbol_switches_default_to_half_width_english_punctuation() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(load_symbol_mode(Some(d.path())), SymbolMode::default());
+        assert_eq!(load_symbol_mode(None), SymbolMode::default());
+    }
+
+    #[test]
+    fn the_symbol_switches_round_trip_through_their_files() {
+        let d = tempfile::tempdir().unwrap();
+        save_symbol_width(Some(d.path()), SymbolWidth::Full).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("symbol-width")).unwrap(), "full\n");
+        assert_eq!(load_symbol_mode(Some(d.path())), SymbolMode { width: SymbolWidth::Full, punct: PunctStyle::English });
+        save_punct_style(Some(d.path()), PunctStyle::Chinese).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("punctuation")).unwrap(), "chinese\n");
+        assert_eq!(load_symbol_mode(Some(d.path())), SymbolMode { width: SymbolWidth::Full, punct: PunctStyle::Chinese });
+        save_symbol_width(Some(d.path()), SymbolWidth::Half).unwrap();
+        assert_eq!(load_symbol_mode(Some(d.path())), SymbolMode { width: SymbolWidth::Half, punct: PunctStyle::Chinese }, "两个开关互不影响");
+        assert!(save_symbol_width(None, SymbolWidth::Full).is_err());
+        assert!(save_punct_style(None, PunctStyle::Chinese).is_err());
     }
 
     #[test]

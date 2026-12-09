@@ -16,7 +16,8 @@ use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use crate::client::{Effect, ProxyClient};
-use crate::keys::{is_modifier_keysym, keysym_from_key};
+use crate::keys::{is_modifier_keysym, keysym_from_key_with_shift};
+use pinshuo_symbols::is_symbol_keysym;
 use crate::text::{utf16_offset, widen};
 use crate::window::CandidateWindow;
 
@@ -305,18 +306,19 @@ impl Core {
     }
 
     fn process_key(self: &Rc<Self>, context: &ITfContext, wp: usize, lp: isize, probe: bool) -> bool {
-        let keysym = keysym_from_key(wp as u32, lp);
+        let mods = current_mods();
+        let keysym = keysym_from_key_with_shift(wp as u32, lp, mods & MOD_SHIFT != 0);
         if keysym == 0 || is_modifier_keysym(keysym) {
             return false; // 不认识的键和单独的修饰键(语音键接入后另议)
         }
-        // 这些键代理也会交还应用(见 Connection::onKey),在这里就挡掉,省一次管道往返:
-        // 带 Shift、Ctrl、Alt、Super 的键;没有组合时除字母以外的键(只有字母开始组合)。
-        let mods = current_mods();
-        if mods & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 {
+        // 这些键代理也会交还应用(见 Connection::on_key),在这里就挡掉,省一次管道往返:
+        // 带 Ctrl、Alt、Super 的键;带 Shift 的非符号键(Shift+符号要让代理看到,全角/半角、中文标点要转换它);
+        // 没有组合时除字母和符号以外的键(字母开始组合,符号可能被转换)。
+        if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
         }
         let composing = self.composition.borrow().is_some();
-        if !composing && !(b'a' as u32..=b'z' as u32).contains(&keysym) {
+        if !composing && !(b'a' as u32..=b'z' as u32).contains(&keysym) && !is_symbol_keysym(keysym) {
             return false;
         }
         *self.last_context.borrow_mut() = Some(context.clone());

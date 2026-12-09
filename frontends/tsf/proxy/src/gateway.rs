@@ -203,7 +203,7 @@ impl Gateway for TonicGateway {
 
     fn pinyin_key(&self, session_id: &str, virtual_key: u32) -> Result<PinyinReply, CallError> {
         let mut c = self.client.clone();
-        let req = cpb::PinyinKeyRequest { session_id: session_id.into(), key: Some(cpb::KeyEvent { virtual_key, ..Default::default() }) };
+        let req = cpb::PinyinKeyRequest { session_id: session_id.into(), key: Some(cpb::KeyEvent { virtual_key, ..Default::default() }), ..Default::default() };
         let resp = self.call("PinyinKey", self.timeout, c.pinyin_key(req))?;
         match resp.outcome {
             Some(cpb::pinyin_key_response::Outcome::Result(r)) => Ok(reply_of(r)),

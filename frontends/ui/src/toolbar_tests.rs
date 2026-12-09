@@ -20,6 +20,8 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Streaming;
 use tower::service_fn;
 
+use crate::theme;
+
 struct Helper {
     child: Child,
     socket: PathBuf,
@@ -135,8 +137,20 @@ async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Valu
     }
 }
 
-/// toolbar.png 里墨色(#17191d)的像素数、以及不透明像素数。
-fn ink_pixels(path: &Path) -> (usize, usize) {
+/// 主题 JSON 里 `#rrggbb` 形式的颜色。
+fn parse_hex(hex: &str) -> [u8; 3] {
+    let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap();
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+/// 候选卡片在这份设置下的底色:工具栏跟它用同一套计算(`theme::compute`),没有系统配色文件时系统配色是 Breeze 深色。
+fn card_surface(theme: Option<&str>, scheme: i32) -> [u8; 3] {
+    let overrides = theme::Overrides { card_theme: theme.and_then(theme::card_theme), card_scheme: scheme, ..theme::Overrides::default() };
+    parse_hex(&theme::compute(&theme::System::default(), &overrides).surface)
+}
+
+/// toolbar.png 里指定颜色的像素数、以及不透明像素数。
+fn ink_pixels(path: &Path, ink_color: [u8; 3]) -> (usize, usize) {
     let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
     let mut reader = decoder.read_info().unwrap();
     let mut buf = vec![0; reader.output_buffer_size()];
@@ -148,7 +162,7 @@ fn ink_pixels(path: &Path) -> (usize, usize) {
         let alpha = if channels == 4 { px[3] } else { 255 };
         if alpha > 200 {
             opaque += 1;
-            if px[0].abs_diff(0x17) < 6 && px[1].abs_diff(0x19) < 6 && px[2].abs_diff(0x1d) < 6 {
+            if px[0].abs_diff(ink_color[0]) < 6 && px[1].abs_diff(ink_color[1]) < 6 && px[2].abs_diff(ink_color[2]) < 6 {
                 ink += 1;
             }
         }
@@ -179,14 +193,33 @@ async fn toolbar_is_shown_rendered_and_hidden_with_the_input_method() {
     assert!(state["width"].as_i64().unwrap() > 150, "胶囊宽度含抓手、标志、名称、齿轮和关闭钮:{state}");
     assert_eq!(state["enabled"], true, "没有设置文件时默认显示");
     let png = wait_for_png(&helper.shots).await;
-    let (ink, opaque) = ink_pixels(&png);
-    assert!(ink > 2000, "墨色胶囊应当占满大部分画面,墨色像素 {ink}");
-    assert!(opaque > ink, "标志是纸色的");
+    let (ink, opaque) = ink_pixels(&png, card_surface(None, 0));
+    assert!(ink > 2000, "胶囊应当画成卡片的底色并占满大部分画面,底色像素 {ink}");
+    assert!(opaque > ink, "标志和文字不是底色");
 
     // 输入法不再活动:去抖之后收起
     tx.send(toolbar_message(false, "", "")).await.unwrap();
     let state = wait_state(&helper.shots, "收起", |v| v["shown"] == false && v["visible"] == false).await;
     assert_eq!(state["hides"], 1);
+}
+
+/// 工具栏的主题跟候选卡片(主输入框)一致:设置里选的卡片主题和明暗,工具栏也用。
+#[tokio::test]
+async fn the_toolbar_follows_the_card_theme_and_scheme() {
+    for (theme, scheme_word, scheme) in [("amber", "light", 1), ("amber", "dark", 2), ("indigo", "light", 1), ("rouge", "dark", 2)] {
+        let name = format!("the_toolbar_follows_the_card_theme_{theme}_{scheme_word}");
+        let helper = Helper::spawn(&name, &[("candidate-theme", &format!("{theme}\n")), ("candidate-scheme", &format!("{scheme_word}\n"))]).await;
+        let (tx, _inbound) = helper.open().await;
+        tx.send(toolbar_message(true, "", "")).await.unwrap();
+        wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
+        let png = wait_for_png(&helper.shots).await;
+        let want = card_surface(Some(theme), scheme);
+        let (ink, _) = ink_pixels(&png, want);
+        assert!(ink > 2000, "{theme}/{scheme_word}:胶囊应当是卡片的底色 {want:?},底色像素 {ink}");
+        let default_surface = card_surface(None, 0);
+        assert_ne!(want, default_surface, "{theme}/{scheme_word} 的底色必须和默认的不同,否则这个测试什么也证明不了");
+        assert!(ink_pixels(&png, default_surface).0 < 2000, "{theme}/{scheme_word}:不该还是默认的底色");
+    }
 }
 
 #[tokio::test]

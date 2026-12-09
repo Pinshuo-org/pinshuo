@@ -458,6 +458,7 @@ fn gateway_down_returns_within_bounded_time() {
     let session =
         pinshuo_frontend_core::session::SessionTable::acquire(1, &client, &warn_to(&host));
     let ctl = pinshuo_frontend_core::pinyin::PinyinController::new(session, host.clone());
+    ctl.set_symbol_source(std::rc::Rc::new(pinshuo_symbols::SymbolMode::default));
     for i in 0..2 {
         let start = Instant::now();
         let consumed = ctl.key(keysym("n"));

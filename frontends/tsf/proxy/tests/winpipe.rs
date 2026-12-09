@@ -290,7 +290,7 @@ impl WinEnv {
             Ok(l) => l,
             Err(e) => panic!("PipeListener::create({name}) failed: {e}"),
         };
-        let server = Server::start(listener, Arc::new(gateway));
+        let server = Server::start_with_symbols(listener, Arc::new(gateway), Arc::new(pinshuo_symbols::SymbolMode::default));
         WinEnv { gw, server: Some(server), name, _watchdog: watchdog }
     }
 
@@ -636,7 +636,7 @@ fn stopping_the_server_releases_the_pipe_name() {
     let gw = FakeGateway::start();
     let gateway = TonicGateway::connect(&gw.target(), Duration::from_millis(700)).expect("connect gateway");
     let name = unique_pipe_name();
-    let mut server = Server::start(PipeListener::create(&name).expect("create"), Arc::new(gateway));
+    let mut server = Server::start_with_symbols(PipeListener::create(&name).expect("create"), Arc::new(gateway), Arc::new(pinshuo_symbols::SymbolMode::default));
     {
         let c = Client::connect(&name);
         check(c.key(KEY_N, true).is_some_and(|r| r.eaten), "the server answers before stop");

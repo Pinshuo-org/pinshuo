@@ -18,7 +18,7 @@
 //! | Ctrl+← Ctrl+→ | 按段跳转(适配层要把带 Ctrl 的方向键交给这里,见 [`SegmentedInput::key`]) |
 //! | Home、End | 到首尾 |
 //! | ↑ ↓、PageUp PageDown | 光标所在段的候选高亮和翻页 |
-//! | 标点 | 先把整个组合上屏,再把这个键交还应用(返回 `false`) |
+//! | 标点和符号 | 先把整个组合上屏,再把这个键交还应用(返回 `false`);控制器随后按全角/半角、中英文标点设置转换(`pinyin.rs`) |
 //!
 //! 线程:全部在框架的主线程上调用,与 `PinyinController` 相同。
 
@@ -245,12 +245,9 @@ impl SegmentedInput {
     }
 }
 
-/// 美式键盘的标点(不带 Shift 的位置)。
+/// 可打印的 ASCII 符号(含要 Shift 的 `!`、`?`、`(`):组合中按下它,先把整个组合上屏。
 fn is_punctuation(keysym: u32) -> bool {
-    matches!(
-        keysym,
-        0x3b | 0x3d | 0x2c | 0x2d | 0x2e | 0x2f | 0x60 | 0x5b | 0x5c | 0x5d | 0x27
-    )
+    pinshuo_symbols::is_symbol_keysym(keysym)
 }
 
 /// 分段画面 → 现有的 `PinyinView`:适配层和候选卡片不用改就能画出来(预编辑里光标所在的段显示拼音,

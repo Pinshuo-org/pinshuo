@@ -26,7 +26,7 @@ use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
 use crate::engine_base::{IBusEngine, IBusEngineImpl};
 use crate::ffi;
 use crate::host::{log_warn, IbusHost, IbusVoiceHost};
-use crate::keys::{disallowed_modifiers_for_voice, keyval_from_name, resolve_voice_key, CHORD_MASK, PINYIN_BLOCKING_MASK};
+use crate::keys::{blocks_pinyin, disallowed_modifiers_for_voice, keyval_from_name, resolve_voice_key, CHORD_MASK};
 
 // 与 fcitx5 插件同值:截止时间覆盖 Gateway 的后端超时。
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(700);
@@ -249,8 +249,8 @@ mod imp {
                 return keyval == ffi::IBUS_KEY_ESCAPE && s.voice.cancel();
             }
             let Some(pinyin) = &s.pinyin else { return false };
-            if state & PINYIN_BLOCKING_MASK != 0 {
-                return false; // 带 Shift、Ctrl、Alt、Super 的键交还应用
+            if blocks_pinyin(keyval, state) {
+                return false; // 带 Ctrl、Alt、Super 的键,和带 Shift 的非符号键,交还应用
             }
             pinyin.key(keyval)
         }

@@ -791,8 +791,19 @@ async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
     let saved = std::fs::read_to_string(&pos).expect("松手后没有写位置文件");
     assert_eq!(saved.split_whitespace().skip(1).collect::<Vec<_>>(), [&(nx).to_string(), &(ny).to_string()], "位置文件 {saved:?}");
 
-    // 点齿轮和关闭钮。
+    // 点全角/半角和中文/英文标点两个钮:各写自己的设置文件,再点一次切回来(前端在下一个符号键前读它们)。
     let cy = ny + 26;
+    let read_setting = |name: &str| std::fs::read_to_string(cfg.path().join("pinshuo").join(name)).map(|t| t.trim().to_owned()).unwrap_or_default();
+    tool("xdotool", &["mousemove", &(nx + w - 131).to_string(), &cy.to_string(), "click", "1"]);
+    wait_until("点全/半钮后 symbol-width 写成 full", || read_setting("symbol-width") == "full").await;
+    assert_eq!(read_setting("punctuation"), "", "全/半钮不动标点设置");
+    tool("xdotool", &["mousemove", &(nx + w - 95).to_string(), &cy.to_string(), "click", "1"]);
+    wait_until("点标点钮后 punctuation 写成 chinese", || read_setting("punctuation") == "chinese").await;
+    assert_eq!(read_setting("symbol-width"), "full", "标点钮不动宽度设置");
+    tool("xdotool", &["mousemove", &(nx + w - 131).to_string(), &cy.to_string(), "click", "1"]);
+    wait_until("再点全/半钮后写回 half", || read_setting("symbol-width") == "half").await;
+
+    // 点齿轮和关闭钮。
     tool("xdotool", &["mousemove", &(nx + w - 59).to_string(), &cy.to_string(), "click", "1"]);
     wait_until("点齿轮后设置窗口出现", || !tool("xdotool", &["search", "--onlyvisible", "--name", SETTINGS_TITLE]).trim().is_empty()).await;
     tool("xdotool", &["mousemove", &(nx + w - 23).to_string(), &cy.to_string(), "click", "1"]);

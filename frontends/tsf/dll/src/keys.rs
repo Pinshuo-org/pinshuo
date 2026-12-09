@@ -89,6 +89,47 @@ pub fn keysym_from_key(vk: u32, lparam: isize) -> u32 {
     }
 }
 
+/// 按住 Shift 时,这个虚拟键在美式键盘上打出的符号(`Shift+1` → `!`);不是符号键返回 0。
+/// 字母不在这里:Shift+字母仍是字母,拼说不处理。
+pub fn shifted_symbol_keysym(vk: u32) -> u32 {
+    let c = match vk {
+        0x31 => '!',
+        0x32 => '@',
+        0x33 => '#',
+        0x34 => '$',
+        0x35 => '%',
+        0x36 => '^',
+        0x37 => '&',
+        0x38 => '*',
+        0x39 => '(',
+        0x30 => ')',
+        VK_OEM_1 => ':',
+        VK_OEM_PLUS => '+',
+        VK_OEM_COMMA => '<',
+        VK_OEM_MINUS => '_',
+        VK_OEM_PERIOD => '>',
+        VK_OEM_2 => '?',
+        VK_OEM_3 => '~',
+        VK_OEM_4 => '{',
+        VK_OEM_5 => '|',
+        VK_OEM_6 => '}',
+        VK_OEM_7 => '"',
+        _ => return 0,
+    };
+    c as u32
+}
+
+/// 同 `keysym_from_key`,但按住 Shift 时符号键给出 Shift 之后的符号(全角/半角、中文标点要看到 `!`、`?`、`(`)。
+pub fn keysym_from_key_with_shift(vk: u32, lparam: isize, shift: bool) -> u32 {
+    if shift {
+        let sym = shifted_symbol_keysym(vk);
+        if sym != 0 {
+            return sym;
+        }
+    }
+    keysym_from_key(vk, lparam)
+}
+
 pub fn is_modifier_keysym(keysym: u32) -> bool {
     (KEYSYM_MODIFIER_FIRST..=KEYSYM_MODIFIER_LAST).contains(&keysym)
 }
@@ -96,6 +137,20 @@ pub fn is_modifier_keysym(keysym: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_symbols_follow_the_us_layout() {
+        assert_eq!(keysym_from_key_with_shift(0x31, 0, true), b'!' as u32);
+        assert_eq!(keysym_from_key_with_shift(0x39, 0, true), b'(' as u32);
+        assert_eq!(keysym_from_key_with_shift(VK_OEM_2, 0, true), b'?' as u32);
+        assert_eq!(keysym_from_key_with_shift(VK_OEM_7, 0, true), b'"' as u32);
+        assert_eq!(keysym_from_key_with_shift(VK_OEM_MINUS, 0, true), b'_' as u32);
+        // 不按 Shift 不变;Shift+字母仍是字母(调用方会因为带 Shift 的非符号键而交还应用)
+        assert_eq!(keysym_from_key_with_shift(0x31, 0, false), b'1' as u32);
+        assert_eq!(keysym_from_key_with_shift(VK_OEM_COMMA, 0, false), b',' as u32);
+        assert_eq!(keysym_from_key_with_shift(b'A' as u32, 0, true), b'a' as u32);
+        assert_eq!(keysym_from_key_with_shift(VK_RETURN, 0, true), 0xff0d);
+    }
 
     #[test]
     fn letters_are_lowercase_keysyms() {

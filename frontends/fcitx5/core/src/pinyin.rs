@@ -6,7 +6,9 @@ use std::sync::Arc;
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::UiHost;
-use pinshuo_frontend_core::pinyin::PinyinController;
+use pinshuo_frontend_core::input_context;
+use pinshuo_proto::client as pb;
+use pinshuo_frontend_core::pinyin::{is_symbol_key, PinyinController};
 use pinshuo_frontend_core::session::{SessionTable, WarnFn};
 use pinshuo_frontend_core::ui_client::UiClient;
 
@@ -19,6 +21,13 @@ pub const MOD_SHIFT: u32 = 0x01;
 pub const MOD_CTRL: u32 = 0x04;
 pub const MOD_ALT: u32 = 0x08;
 pub const MOD_SUPER: u32 = 0x40;
+
+/// 这个键事件不交给拼音控制器(直接交还应用)。
+pub fn blocks_pinyin(sym: u32, raw_states: u32, is_release: bool) -> bool {
+    is_release
+        || raw_states & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0
+        || (raw_states & MOD_SHIFT != 0 && !is_symbol_key(sym))
+}
 
 pub struct Pinyin {
     // 字段顺序即销毁顺序:控制器先于它用到的适配器销毁。
@@ -50,10 +59,10 @@ impl Pinyin {
         }
     }
 
-    /// 抬起事件和带 Shift、Ctrl、Alt、Super 的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求);
-    /// 其余交给控制器按键分流。
+    /// 抬起事件、带 Ctrl、Alt、Super 的键、带 Shift 但不是符号的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求);
+    /// 其余交给控制器按键分流。只带 Shift 的符号(`!`、`?`、`(`)也交给控制器:全角/半角、中文标点的转换要看到它们。
     pub fn key(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
-        if is_release || raw_states & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 {
+        if blocks_pinyin(sym, raw_states, is_release) {
             return false;
         }
         self.controller.key(sym)
@@ -74,11 +83,47 @@ impl Pinyin {
         self.controller.set_engine_active(active);
     }
 
+    /// 输入上下文(决策 0022):聚焦和周围文字变化时由壳调用。`kind` 是 `InputFieldKind` 的取值;
+    /// `surrounding` 为 `None` 表示应用没有提供周围文字。没有开启采集(`PINSHUO_CONTEXT`)时什么也不做。
+    pub fn set_context(&self, app_id: &str, kind: i32, surrounding: Option<&str>, cursor_chars: usize) {
+        if !input_context::enabled() {
+            return;
+        }
+        let kind = pb::InputFieldKind::try_from(kind).unwrap_or(pb::InputFieldKind::Unspecified);
+        self.controller
+            .set_input_context(input_context::build(app_id, kind, surrounding, cursor_chars));
+    }
+
     pub fn caret_moved(&self) {
         self.controller.caret_moved();
     }
 
     pub fn open_settings(&self) {
         self.controller.open_settings("");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_alone_lets_symbols_through_but_not_letters_or_function_keys() {
+        for sym in [0x21u32, 0x3f, 0x28, 0x5f, 0x7e] {
+            assert!(!blocks_pinyin(sym, MOD_SHIFT, false), "{sym:#x}");
+        }
+        for sym in [0x4eu32, 0x6e, 0x31, 0xff09, 0xff51, 0xff0d] {
+            assert!(blocks_pinyin(sym, MOD_SHIFT, false), "{sym:#x}");
+        }
+    }
+
+    #[test]
+    fn ctrl_alt_super_and_releases_always_block() {
+        for mask in [MOD_CTRL, MOD_ALT, MOD_SUPER, MOD_SHIFT | MOD_CTRL] {
+            assert!(blocks_pinyin(0x21, mask, false), "{mask:#x}");
+        }
+        assert!(blocks_pinyin(0x2c, 0, true), "抬起交还应用");
+        assert!(!blocks_pinyin(0x2c, 0, false));
+        assert!(!blocks_pinyin(0x6e, 0, false), "没有修饰键的字母交给控制器");
     }
 }

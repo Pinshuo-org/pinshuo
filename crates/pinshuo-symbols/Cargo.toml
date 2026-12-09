@@ -1,0 +1,11 @@
+[package]
+name = "pinshuo-symbols"
+description = "拼说的符号转换:全角/半角、中文/英文标点。纯逻辑,不依赖任何输入法框架;前端核心、Windows 代理和界面辅助进程共用。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_symbols"
+path = "src/lib.rs"
