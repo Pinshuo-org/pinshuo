@@ -5,6 +5,7 @@
 # - 豆包后端在 /run/pinshuo/doubao.sock 提供引擎服务
 #
 # 跨主机或仅使用容器网络时,请参考 deploy/gateway.example.toml 改用 tcp: 地址。
+# 每个后端的 hosting = "container" 是声明,给托盘显示用:这份编排里的后端都是容器。位置(本地)由 unix 地址推出,不用写。
 
 [gateway]
 listen = "unix:/run/pinshuo/gateway.sock"
@@ -24,6 +25,7 @@ vocabulary_dir = "/vocabulary"
 [[backend]]
 id = "doubao"
 address = "unix:/run/pinshuo/doubao.sock"
+hosting = "container"
 # 豆包后端的健康检查和每次请求都排在同一把引擎锁后面,多引擎录音时轮询更密,500 毫秒会偶尔超时、把它标成不可用。
 request_timeout_ms = 2000
 connect_timeout_ms = 1000
@@ -35,6 +37,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "sogou"
 address = "unix:/run/pinshuo/sogou.sock"
+hosting = "container"
 request_timeout_ms = 2000
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -45,6 +48,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "sensevoice"
 address = "unix:/run/pinshuo/sensevoice.sock"
+hosting = "container"
 request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -55,6 +59,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "funasr"
 address = "unix:/run/pinshuo/funasr.sock"
+hosting = "container"
 request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -65,6 +70,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "azure"
 address = "unix:/run/pinshuo/azure.sock"
+hosting = "container"
 request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -76,6 +82,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "xunfei"
 address = "unix:/run/pinshuo/xunfei.sock"
+hosting = "container"
 request_timeout_ms = 2000
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -86,6 +93,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "qwen"
 address = "unix:/run/pinshuo/qwen.sock"
+hosting = "container"
 request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000
@@ -101,6 +109,7 @@ retry_max_ms = 5000
 [[backend]]
 id = "wanxiang"
 address = "unix:/run/pinshuo/wanxiang.sock"
+hosting = "container"
 request_timeout_ms = 1000
 connect_timeout_ms = 1000
 health_interval_ms = 1000

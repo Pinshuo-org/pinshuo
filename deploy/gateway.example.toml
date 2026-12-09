@@ -35,6 +35,12 @@ speech_final_timeout_ms = 10000
 # 多拼音后端:次要后端在一次按键里最多等多少毫秒(默认 150);超时的那一路退出本段组合,下一段组合重新加入。
 # 第一个后端不受这个限制,等到它自己的请求超时。
 # pinyin_lane_wait_ms = 150
+# 慢路淘汰(决策 0021 第 10 条):次要后端连续这么多次没有赶上 pinyin_lane_wait_ms(默认 3),就被淘汰出队,
+# 之后的组合不再问它,也不再为它重置;冷却 pinyin_evict_cooldown_ms 毫秒(默认 5000)后放一个试探请求,
+# 试探没赶上冷却翻倍,最长 pinyin_evict_cooldown_max_ms(默认 60000)。第一个后端和唯一的后端不会被淘汰。
+# pinyin_evict_after_misses = 3
+# pinyin_evict_cooldown_ms = 5000
+# pinyin_evict_cooldown_max_ms = 60000
 # 多拼音后端的读深(决策 0018):只对声明了 supports_candidate_depth 的后端有效(目前只有测试用的假后端)。
 # 按键停顿 pinyin_settle_delay_ms 毫秒后,向它们要最多 pinyin_depth_pages 页候选,先答的先整合进第 2 页起的候选;
 # 第 1 页不变。一个后端读深超过 pinyin_depth_wait_ms 毫秒没回答,它保持原来较浅的候选。pinyin_depth_pages 小于 2 为关闭。
@@ -70,6 +76,13 @@ id = "doubao"
 # 豆包后端一个容器同时声明拼音和语音,所以这里只登记它一次。
 # 注意:若把假后端(backends/fake)也登记进来,两者都声明拼音和语音,启动会报冲突。测试时请只保留一个。
 address = "tcp:pinshuo-backend-doubao:50051"
+# 托管方式和位置(可选,只用于托盘显示,不影响路由;Gateway 不探测,写错了托盘就显示错的):
+#   hosting = "container" 或 "process"   后端以容器还是宿主机进程运行。不写就显示"未知"。
+#   location = "local" 或 "remote"       后端在运行 Gateway 的这台机器上还是别的机器上;同机的容器算 local。
+#     不写时:unix: 地址和回环 tcp:(127.0.0.1、::1、localhost)推为 local;容器服务名、局域网地址、域名不猜,显示"未知"。
+#     unix: 和回环地址不能写 remote,配置会报错。
+hosting = "container"
+# location = "local"
 # 单次请求超时(毫秒)。包括能力发现、健康检查和会话请求。超时即视为失败,不无限等待。默认 500。
 request_timeout_ms = 500
 # 建立连接的超时(毫秒)。默认 1000。
