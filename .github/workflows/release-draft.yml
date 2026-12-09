@@ -1,0 +1,45 @@
+# 用 HagiCode-org/hagi-release-drafter 按 Conventional Commits 起草下一个稳定版 vX.Y.Z 的 GitHub Release 草稿。
+# 只创建或更新草稿,不发布;发布草稿是在 GitHub 页面上的手动一步。
+# 手动发布草稿会创建 vX.Y.Z 标签,随后 frontends、containers 两个工作流由 v* 标签触发,
+# frontends 把安装包挂到这个已发布的 Release 上(见 frontends.yml 的 release 任务)。
+# 每天定时发布最新草稿见 release-publish-scheduled.yml,它会显式派发这两个工作流。
+# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+name: release-draft
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 可选。用这个稳定版 X.Y.Z 代替由提交推导出的版本
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: draft
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # 版本号和说明由完整历史和标签算出,浅克隆会直接报错。
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Draft release
+        uses: HagiCode-org/hagi-release-drafter@v0.6.1
+        with:
+          version: ${{ inputs.version }}
+          title-template: "v{version}"

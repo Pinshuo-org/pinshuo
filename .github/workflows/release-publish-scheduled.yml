@@ -1,0 +1,51 @@
+# 每天太平洋时间 00:00(America/Los_Angeles,含夏令时)把最新的 Release 草稿发布。
+# 草稿由 release-draft.yml 起草;本工作流只把最新的一份改成已发布。
+# 这里用默认的 GITHUB_TOKEN,用它发布 Release、创建标签不会触发其他工作流的 v* 标签推送触发器,
+# 但 workflow_dispatch 不受此限,所以本工作流显式派发 frontends 和 containers,以新标签为 ref
+# (需要 actions: write)。不需要个人访问令牌。
+# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+name: release-publish-scheduled
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+      timezone: America/Los_Angeles
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish-scheduled
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Publish the newest draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 按创建时间取最新的草稿;未打标签的草稿也有可用的 API id。
+          id="$(gh api "repos/${GH_REPO}/releases?per_page=100" \
+            --jq '[.[] | select(.draft)] | sort_by(.created_at) | reverse | .[0].id // empty')"
+          if [ -z "$id" ]; then
+            echo "No draft release to publish."
+            exit 0
+          fi
+          tag="$(gh api -X PATCH "repos/${GH_REPO}/releases/${id}" -F draft=false --jq .tag_name)"
+          echo "Published release: $tag"
+          # 用 GITHUB_TOKEN 创建的标签不触发 v* 标签推送,所以显式派发。
+          # frontends 的 release 任务按 refs/tags/v* 判断,以标签为 ref 派发时会把安装包挂到这个 Release 上;
+          # containers 以标签为 ref 派发时会打版本号标签。
+          gh workflow run frontends.yml --ref "$tag"
+          gh workflow run containers.yml --ref "$tag"
+          echo "Dispatched frontends.yml and containers.yml for $tag"
