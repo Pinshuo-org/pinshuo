@@ -108,6 +108,8 @@ pub struct Options {
     pub timeout: Duration,
     /// 语音:松开后等待 final 或 no_speech 的上限。
     pub speech_timeout: Duration,
+    /// 语音:按下之后到松开之前按住多久。真实引擎连上麦克风要一百多毫秒,按得太短会录不到任何音频。
+    pub speech_hold: Duration,
     /// 声明里必须有的注解或标签(先查注解,再查标签)。
     pub require: Vec<Expectation>,
     /// 内容检查:输入这串拼音,候选里应该有这段文字。空表用内置的一项(nihao → 你好)。
@@ -122,6 +124,7 @@ impl Default for Options {
             profile: Profile::Auto,
             timeout: Duration::from_secs(3),
             speech_timeout: Duration::from_secs(10),
+            speech_hold: Duration::from_millis(400),
             require: Vec::new(),
             expect_candidates: Vec::new(),
             show_text: false,

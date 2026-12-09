@@ -146,7 +146,7 @@ impl Probe {
                 return None;
             }
             Ok(Err(status)) => {
-                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities 有应答", format!("gRPC {:?}", status.code()));
+                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities 有应答", crate::reply::describe_status(&status));
                 return None;
             }
             Ok(Ok(r)) => r.into_inner(),
@@ -486,7 +486,7 @@ impl Probe {
                     texts = Some((snapshot, shallow));
                 }
             }
-            let found = texts.as_ref().is_some_and(|(_, t)| t.iter().any(|c| *c == expected));
+            let found = texts.as_ref().is_some_and(|(_, t)| t.contains(&expected));
             let shown = if self.options.show_text { format!("{pinyin} → {expected}") } else { format!("{} 个字母 → {} 字", pinyin.len(), expected.chars().count()) };
             self.expect("P14", Requirement::Should, "内容:候选里有预期的词", found, format!("候选里没有预期的词({shown})"));
         }
@@ -529,7 +529,8 @@ impl Probe {
         let r = call(limit, c.speech_ack(SpeechAckRequest { session_id: a.clone() })).await;
         self.expect("S4", Requirement::Should, "未松键就 SpeechAck 返回 FINAL_NOT_READY", r.is_business(ErrorCode::FinalNotReady), r.describe());
 
-        // S5:松开并轮询到结束。
+        // S5:按住一会儿(给真实引擎连上麦克风的时间),再松开并轮询到结束。
+        tokio::time::sleep(self.options.speech_hold).await;
         let mut c = self.client.clone();
         let r = call(limit, c.speech_release(SpeechReleaseRequest { session_id: a.clone() })).await;
         if !matches!(r, Reply::Ok(())) {
@@ -641,9 +642,19 @@ impl Probe {
         self.cancel_speech(&a).await;
 
         // 拼音占着引擎时,另一个会话的语音。
-        let started = self.key(&a, VK_A + ('n' as u32 - 'a' as u32), 0).await;
-        if started.ok_ref().is_none() {
-            self.skip("X1", Requirement::Must, "互斥:拼音占用时别的会话按下语音", &format!("拼音没有进入组词:{}", started.describe()));
+        // 有的引擎在刚用完语音之后的一小段时间里不收拼音键(返回 UNHANDLED),最多等 3 秒再试。
+        let mut started = self.key(&a, VK_A + ('n' as u32 - 'a' as u32), 0).await;
+        for _ in 0..6 {
+            if started.ok_ref().is_some_and(|r| r.code == PinyinCode::Composing as i32) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            started = self.key(&a, VK_A + ('n' as u32 - 'a' as u32), 0).await;
+        }
+        let composing = started.ok_ref().map(|r| PinyinCode::try_from(r.code).unwrap_or(PinyinCode::Unspecified));
+        if composing != Some(PinyinCode::Composing) {
+            let why = composing.map_or_else(|| started.describe(), |c| format!("返回 {}", c.as_str_name()));
+            self.skip("X1", Requirement::Must, "互斥:拼音占用时别的会话按下语音", &format!("拼音没有进入组词:{why}"));
         } else {
             let mut c = self.client.clone();
             let r = call(limit, c.speech_press(SpeechPressRequest { session_id: b.clone() })).await;

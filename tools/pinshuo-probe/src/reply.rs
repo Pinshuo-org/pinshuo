@@ -82,6 +82,16 @@ impl Split for PinyinCandidatesResponse {
     }
 }
 
+/// 传输层失败的一句话:状态码加截短的状态消息(例如解码失败)。消息不含内容数据,给排查用。
+pub fn describe_status(status: &Status) -> String {
+    let message: String = status.message().chars().take(120).collect();
+    if message.is_empty() {
+        format!("gRPC {:?}", status.code())
+    } else {
+        format!("gRPC {:?}:{}", status.code(), message)
+    }
+}
+
 /// 等待一次调用,最多 `limit`。
 pub async fn call<R: Split>(
     limit: Duration,
@@ -90,7 +100,7 @@ pub async fn call<R: Split>(
     match tokio::time::timeout(limit, call).await {
         Err(_) => Reply::Failed(format!("超过 {} 毫秒没有应答", limit.as_millis())),
         Ok(Err(status)) if status.code() == Code::Unimplemented => Reply::Unimplemented,
-        Ok(Err(status)) => Reply::Failed(format!("gRPC {:?}", status.code())),
+        Ok(Err(status)) => Reply::Failed(describe_status(&status)),
         Ok(Ok(response)) => match response.into_inner().split() {
             None => Reply::Failed("响应里没有结果也没有错误".to_string()),
             Some(Ok(value)) => Reply::Ok(value),

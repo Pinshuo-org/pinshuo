@@ -67,6 +67,10 @@ struct Cli {
     #[arg(long, value_name = "MS", default_value_t = 10000)]
     speech_timeout_ms: u64,
 
+    /// 语音:按下后按住多久再松开,毫秒(真实引擎连麦克风要一百多毫秒,太短会录不到音频)
+    #[arg(long, value_name = "MS", default_value_t = 400)]
+    speech_hold_ms: u64,
+
     /// 在输出里带上候选、上屏文字的明文(默认只给数量,识别和输入内容不进日志)
     #[arg(long)]
     show_text: bool,
@@ -94,6 +98,7 @@ async fn main() -> ExitCode {
         },
         timeout: Duration::from_millis(cli.timeout_ms),
         speech_timeout: Duration::from_millis(cli.speech_timeout_ms),
+        speech_hold: Duration::from_millis(cli.speech_hold_ms),
         require: cli.require,
         expect_candidates: cli.expect_candidates,
         show_text: cli.show_text,

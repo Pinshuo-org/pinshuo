@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # 拼说容器编排脚本(rootless podman,不依赖 podman.socket 或 docker-compose)。
-# 用法: bash deploy/pinshuo.sh <build|up|down|status|logs> [选项]
+# 用法: bash deploy/pinshuo.sh <build|up|down|status|logs|probe> [选项]
 
 set -euo pipefail
 
@@ -76,6 +76,9 @@ usage() {
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
   logs <gateway|doubao|wanxiang|引擎标识>  查看容器日志
+  probe [后端 id ...] [-- 校验程序选项]  用 tools/pinshuo-probe 校验 Gateway 配置里登记的后端(不给 id 就全部;socket 不存在的跳过)。
+                               按后端类型带上期望的特性(例如 xunfei 要求 exclusive)。语音检查会按下并松开录音键,
+                               请在没人使用输入法时跑;识别服务不会因此被改配置。退出码:0 全部通过,1 有失败,2 参数无效
 
 常用环境变量:
   PINSHUO_RUN_DIR         共享 socket 目录(默认 $XDG_RUNTIME_DIR/pinshuo)
@@ -95,6 +98,7 @@ usage() {
   PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
   PINSHUO_VOCABULARY_DIR  词表目录,可选(默认 $XDG_DATA_HOME/pinshuo/vocabulary;它不存在而台阶的
                           $XDG_DATA_HOME/taijie-ime/vocabulary 存在时用台阶的)。Gateway 和 azure 只读挂载
+  PINSHUO_PROBE_BIN       校验程序的路径(默认用 target/release 或 target/debug 里已构建的,都没有就 cargo run)
   PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(sensevoice funasr azure xunfei qwen);none 为不启动;
                           未设置时启动模型(azure 是密钥、xunfei 是镜像)齐全的那些
 USAGE
@@ -516,6 +520,98 @@ cmd_logs() {
   esac
 }
 
+# 从 Gateway 配置里读出登记的后端:每行 "<id> <地址>"。只认 [[backend]] 下的 id 和 address。
+backend_entries() {
+  awk '
+    function flush() { if (id != "" && address != "") print id, address; id = ""; address = "" }
+    /^[[:space:]]*\[\[backend\]\]/ { flush(); inside = 1; next }
+    /^[[:space:]]*\[/ { flush(); inside = 0; next }
+    inside && $1 == "id" { v = $3; gsub(/"/, "", v); id = v }
+    inside && $1 == "address" { v = $3; gsub(/"/, "", v); address = v }
+    END { flush() }
+  ' "$GATEWAY_CONFIG"
+}
+
+# 一个后端应该具备的特性(校验程序的 --require 参数)。按后端 id 判断,只写那些由后端类型决定的特性;
+# 不认识的 id 不加期望,只按它自己的声明检查。
+probe_requires() {
+  local f=feature.pinshuo.dev
+  case "$1" in
+    doubao|xunfei) printf '%s\n' --require "$f/pinyin=1" --require "$f/speech=1" --require "$f/exclusive=1" ;;
+    wanxiang|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
+    sensevoice|funasr|qwen) printf '%s\n' --require "$f/speech=1" ;;
+    azure) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
+  esac
+}
+
+probe_command() {
+  if [ -n "${PINSHUO_PROBE_BIN:-}" ]; then
+    printf '%s\n' "$PINSHUO_PROBE_BIN"
+  elif [ -x "$ROOT/target/release/pinshuo-probe" ]; then
+    printf '%s\n' "$ROOT/target/release/pinshuo-probe"
+  elif [ -x "$ROOT/target/debug/pinshuo-probe" ]; then
+    printf '%s\n' "$ROOT/target/debug/pinshuo-probe"
+  else
+    command -v cargo >/dev/null 2>&1 || die_usage "找不到 pinshuo-probe,也没有 cargo:先 cargo build -p pinshuo-probe,或设置 PINSHUO_PROBE_BIN"
+    (cd "$ROOT" && cargo build -q -p pinshuo-probe) >&2
+    printf '%s\n' "$ROOT/target/debug/pinshuo-probe"
+  fi
+}
+
+cmd_probe() {
+  local wanted=() extra=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; extra=("$@"); break ;;
+      -*) die_usage "probe 的选项要写在 -- 后面:$1" ;;
+      *) wanted+=("$1"); shift ;;
+    esac
+  done
+  [ -f "$GATEWAY_CONFIG" ] || die_usage "找不到 Gateway 配置: $GATEWAY_CONFIG"
+
+  local entries id address
+  entries=$(backend_entries)
+  [ -n "$entries" ] || die_usage "$GATEWAY_CONFIG 里没有登记任何后端"
+  for id in "${wanted[@]}"; do
+    printf '%s\n' "$entries" | awk -v id="$id" '$1 == id { found = 1 } END { exit !found }' \
+      || die_usage "$GATEWAY_CONFIG 里没有后端 $id"
+  done
+
+  local probe
+  probe=$(probe_command)
+  local passed=0 failed=0 skipped=0
+  while read -r id address; do
+    if [ ${#wanted[@]} -gt 0 ]; then
+      printf '%s\n' "${wanted[@]}" | grep -qx -- "$id" || continue
+    fi
+    # 配置里的路径是容器内的 /run/pinshuo;宿主机上是 RUN_DIR。
+    case "$address" in
+      unix:/run/pinshuo/*) address="unix:$RUN_DIR/${address#unix:/run/pinshuo/}" ;;
+    esac
+    case "$address" in
+      unix:*)
+        if [ ! -S "${address#unix:}" ]; then
+          printf '== %s: 跳过(socket 不存在: %s)\n' "$id" "${address#unix:}"
+          skipped=$((skipped + 1))
+          continue
+        fi
+        ;;
+    esac
+    printf '== %s (%s)\n' "$id" "$address"
+    local requires=()
+    mapfile -t requires < <(probe_requires "$id")
+    if "$probe" "$address" "${requires[@]}" "${extra[@]}"; then
+      passed=$((passed + 1))
+    else
+      failed=$((failed + 1))
+    fi
+    printf '\n'
+  done <<<"$entries"
+
+  printf '校验结果:通过 %d,失败 %d,跳过 %d\n' "$passed" "$failed" "$skipped"
+  [ "$failed" -eq 0 ]
+}
+
 case "${1:-}" in
   build)
     shift
@@ -536,6 +632,10 @@ case "${1:-}" in
   logs)
     shift
     cmd_logs "$@"
+    ;;
+  probe)
+    shift
+    cmd_probe "$@"
     ;;
   -h|--help|"")
     usage
