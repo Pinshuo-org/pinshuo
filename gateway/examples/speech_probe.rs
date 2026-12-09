@@ -262,6 +262,7 @@ async fn pinyin(
                     virtual_key: letter.to_ascii_uppercase() as u32,
                     modifiers: None,
                 }),
+                ..Default::default()
             })
             .await
             .map_err(|e| e.to_string())?

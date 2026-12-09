@@ -21,7 +21,7 @@ use pinshuo_proto::client::{
     SpeechCancelRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
     SpeechReleaseRequest,
 };
-use pinshuo_proto::engine::Capability as EngineCapability;
+use pinshuo_proto::Capability as EngineCapability;
 use tonic::transport::{Channel, Endpoint};
 use tonic::Streaming;
 

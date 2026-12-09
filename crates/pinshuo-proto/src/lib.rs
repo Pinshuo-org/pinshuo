@@ -2,8 +2,17 @@
 //!
 //! 只做生成和导出,不含业务逻辑。协议正文在 `protocol/` 下的 `.proto` 文件里。
 
-/// 引擎协议版本。后端在 `GetCapabilities` 里报告它,Gateway 据此判断兼容性。
-pub const ENGINE_PROTOCOL_VERSION: u32 = 1;
+/// 引擎协议的主版本。后端在 `GetCapabilities` 的 `protocol.major` 里报告它,Gateway 只路由给主版本相同的后端。
+pub const ENGINE_PROTOCOL_MAJOR: u32 = 1;
+
+/// 引擎协议的次版本。增加特性或可选字段时加一,只用于记录,不参与兼容判断。
+pub const ENGINE_PROTOCOL_MINOR: u32 = 0;
+
+mod declaration;
+pub use declaration::{
+    feature, label, Capability, Issue, Level, MAX_NAME_CHARS, MAX_PREFIX_CHARS, MAX_TOTAL_BYTES,
+    MAX_VALUE_BYTES, RESERVED_DOMAIN,
+};
 
 /// 客户端协议版本(前端与 Gateway)。Gateway 在 `OpenSession` 和 `GetCapabilities` 里回报它。
 pub const CLIENT_PROTOCOL_VERSION: u32 = 1;

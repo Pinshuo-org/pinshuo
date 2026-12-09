@@ -12,7 +12,7 @@ use pinshuo_backend_fake::{start as start_fake_server, FakeConfig, FakeServer, L
 use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{self as pb, GetCapabilitiesRequest, WatchStatusRequest};
-use pinshuo_proto::engine::Capability as EngineCapability;
+use pinshuo_proto::Capability as EngineCapability;
 use tonic::transport::{Channel, Endpoint};
 use tonic::Streaming;
 

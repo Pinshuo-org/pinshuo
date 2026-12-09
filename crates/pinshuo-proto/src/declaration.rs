@@ -1,0 +1,423 @@
+//! 引擎声明(`GetCapabilitiesResponse`)的读、写和检查。手写,不是生成代码。
+//!
+//! 声明的格式照搬 Kubernetes 的标签和注解,规范见 `protocol/engine/features.md`。
+//! 后端用 [`GetCapabilitiesResponse::new`] 加 `with_*` 写声明;Gateway 用 `feature_enabled` 读;
+//! 校验程序 `pinshuo-probe` 用 [`GetCapabilitiesResponse::validate`] 检查。
+
+use crate::engine::{GetCapabilitiesResponse, ProtocolVersion};
+use crate::{ENGINE_PROTOCOL_MAJOR, ENGINE_PROTOCOL_MINOR};
+
+/// 特性的键(都在注解里)。值是修订号,写成十进制正整数。
+pub mod feature {
+    /// 拼音输入。
+    pub const PINYIN: &str = "feature.pinshuo.dev/pinyin";
+    /// 语音输入(按住说话)。
+    pub const SPEECH: &str = "feature.pinshuo.dev/speech";
+    /// 拼音与语音共用一个引擎,同一时间只允许一个会话占用。要求同时声明拼音和语音。
+    pub const EXCLUSIVE: &str = "feature.pinshuo.dev/exclusive";
+    /// 录音中报告输入电平(SpeechLevel)。要求声明语音。
+    pub const SPEECH_LEVEL: &str = "feature.pinshuo.dev/speech-level";
+    /// 接受词表(SetVocabulary)。要求声明语音。
+    pub const VOCABULARY: &str = "feature.pinshuo.dev/vocabulary";
+    /// 接受读深(PinyinCandidates,决策 0018)。要求声明拼音。
+    pub const CANDIDATE_DEPTH: &str = "feature.pinshuo.dev/candidate-depth";
+
+    /// 项目登记的全部特性,和各自当前的修订号。登记在 `protocol/engine/features.md`。
+    pub const KNOWN: &[(&str, u32)] = &[
+        (PINYIN, 1),
+        (SPEECH, 1),
+        (EXCLUSIVE, 1),
+        (SPEECH_LEVEL, 1),
+        (VOCABULARY, 1),
+        (CANDIDATE_DEPTH, 1),
+    ];
+
+    /// 一个已登记特性当前的修订号。
+    pub fn revision_of(key: &str) -> Option<u32> {
+        KNOWN.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    }
+}
+
+/// 标签的键。
+pub mod label {
+    /// 后端的种类:`ime`(输入法后端)、`asr`(语音识别适配)、`fake`(测试用)。
+    pub const KIND: &str = "pinshuo.dev/kind";
+
+    /// 已登记的标签。
+    pub const KNOWN: &[&str] = &[KIND];
+}
+
+/// 后端的两项核心能力。拼音与语音是特性,这里只是读写它们时的便利类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Capability {
+    Pinyin,
+    Speech,
+}
+
+impl Capability {
+    pub const ALL: [Capability; 2] = [Capability::Pinyin, Capability::Speech];
+
+    pub fn feature_key(self) -> &'static str {
+        match self {
+            Capability::Pinyin => feature::PINYIN,
+            Capability::Speech => feature::SPEECH,
+        }
+    }
+}
+
+/// 保留的域名:`pinshuo.dev` 及其子域名。
+pub const RESERVED_DOMAIN: &str = "pinshuo.dev";
+/// 值的最大字节数。
+pub const MAX_VALUE_BYTES: usize = 256;
+/// 键里名字部分的最大字符数。
+pub const MAX_NAME_CHARS: usize = 63;
+/// 键里前缀部分的最大字符数。
+pub const MAX_PREFIX_CHARS: usize = 253;
+/// 标签表和注解表的键和值合计的最大字节数。
+pub const MAX_TOTAL_BYTES: usize = 16 * 1024;
+
+/// 校验发现的问题的等级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// 建议改,不影响使用(例如缺少 `engine_version`、未登记的 `pinshuo.dev` 键)。
+    Warn,
+    /// 违反规范,后端不合格。
+    Error,
+}
+
+/// 一条校验问题。`key` 是相关的标签或注解键(没有则为空)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub level: Level,
+    pub key: Option<String>,
+    pub message: String,
+}
+
+impl Issue {
+    fn error(key: Option<&str>, message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Error,
+            key: key.map(str::to_string),
+            message: message.into(),
+        }
+    }
+
+    fn warn(key: Option<&str>, message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Warn,
+            key: key.map(str::to_string),
+            message: message.into(),
+        }
+    }
+}
+
+impl GetCapabilitiesResponse {
+    /// 当前协议版本、没有任何特性的声明。
+    pub fn new(engine_id: impl Into<String>) -> Self {
+        Self {
+            protocol: Some(ProtocolVersion {
+                major: ENGINE_PROTOCOL_MAJOR,
+                minor: ENGINE_PROTOCOL_MINOR,
+            }),
+            engine_id: engine_id.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_engine_version(mut self, version: impl Into<String>) -> Self {
+        self.engine_version = version.into();
+        self
+    }
+
+    pub fn with_label(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.labels.insert(key.to_string(), value.into());
+        self
+    }
+
+    pub fn with_annotation(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.annotations.insert(key.to_string(), value.into());
+        self
+    }
+
+    /// 声明一项特性,修订号取登记表里的当前值。未登记的键按修订号 1 写。
+    pub fn with_feature(self, key: &str) -> Self {
+        let revision = feature::revision_of(key).unwrap_or(1);
+        self.with_annotation(key, revision.to_string())
+    }
+
+    /// 条件为真时才声明。
+    pub fn with_feature_if(self, condition: bool, key: &str) -> Self {
+        if condition {
+            self.with_feature(key)
+        } else {
+            self
+        }
+    }
+
+    /// 声明拼音或语音。
+    pub fn with_capability(self, capability: Capability) -> Self {
+        self.with_feature(capability.feature_key())
+    }
+
+    /// 协议的主版本;没有带版本的声明按 0(不兼容)处理。
+    pub fn protocol_major(&self) -> u32 {
+        self.protocol.as_ref().map_or(0, |p| p.major)
+    }
+
+    pub fn protocol_minor(&self) -> u32 {
+        self.protocol.as_ref().map_or(0, |p| p.minor)
+    }
+
+    /// 注解里这项特性的修订号。没有、不是正整数或为 0 都是 `None`。
+    pub fn feature_revision(&self, key: &str) -> Option<u32> {
+        let revision: u32 = self.annotations.get(key)?.parse().ok()?;
+        (revision > 0).then_some(revision)
+    }
+
+    /// 这项特性已声明,且修订号是本实现认识的那一个。Gateway 用它决定要不要用这项特性。
+    pub fn feature_enabled(&self, key: &str) -> bool {
+        match (self.feature_revision(key), feature::revision_of(key)) {
+            (Some(declared), Some(known)) => declared == known,
+            _ => false,
+        }
+    }
+
+    /// 声明的核心能力(拼音、语音),只含修订号认识的。
+    pub fn capabilities(&self) -> Vec<Capability> {
+        Capability::ALL
+            .into_iter()
+            .filter(|c| self.feature_enabled(c.feature_key()))
+            .collect()
+    }
+
+    /// 按规范检查声明。没有问题时返回空表。
+    pub fn validate(&self) -> Vec<Issue> {
+        let mut issues = Vec::new();
+
+        match &self.protocol {
+            None => issues.push(Issue::error(None, "缺少 protocol(协议版本)")),
+            Some(p) if p.major == 0 => {
+                issues.push(Issue::error(None, "protocol.major 不能为 0"));
+            }
+            Some(_) => {}
+        }
+        if self.engine_id.trim().is_empty() {
+            issues.push(Issue::error(None, "engine_id 不能为空"));
+        }
+        if self.engine_version.is_empty() {
+            issues.push(Issue::warn(None, "没有填 engine_version"));
+        }
+
+        let total: usize = self
+            .labels
+            .iter()
+            .chain(self.annotations.iter())
+            .map(|(k, v)| k.len() + v.len())
+            .sum();
+        if total > MAX_TOTAL_BYTES {
+            issues.push(Issue::error(
+                None,
+                format!("标签和注解合计 {total} 字节,超过上限 {MAX_TOTAL_BYTES}"),
+            ));
+        }
+
+        for key in self.labels.keys() {
+            check_key(key, &mut issues);
+            if reserved(key) && !label::KNOWN.contains(&key.as_str()) {
+                issues.push(Issue::warn(Some(key), "pinshuo.dev 下没有登记这个标签,可能拼错了"));
+            }
+        }
+        for (key, value) in &self.labels {
+            if value.len() > MAX_VALUE_BYTES {
+                issues.push(Issue::error(Some(key), format!("值超过 {MAX_VALUE_BYTES} 字节")));
+            }
+        }
+        for (key, value) in &self.annotations {
+            check_key(key, &mut issues);
+            if value.len() > MAX_VALUE_BYTES {
+                issues.push(Issue::error(Some(key), format!("值超过 {MAX_VALUE_BYTES} 字节")));
+            }
+            if let Some(name) = key.strip_prefix("feature.pinshuo.dev/") {
+                let _ = name;
+                match feature::revision_of(key) {
+                    None => issues.push(Issue::warn(
+                        Some(key),
+                        "feature.pinshuo.dev 下没有登记这个特性,可能拼错了",
+                    )),
+                    Some(known) => match value.parse::<u32>() {
+                        Ok(0) | Err(_) => issues.push(Issue::error(
+                            Some(key),
+                            format!("特性的值必须是正整数修订号,收到 {value:?}"),
+                        )),
+                        Ok(declared) if declared != known => issues.push(Issue::warn(
+                            Some(key),
+                            format!("声明的修订号 {declared} 不是 Gateway 认识的 {known},会被忽略"),
+                        )),
+                        Ok(_) => {}
+                    },
+                }
+            } else if key.starts_with("param.pinshuo.dev/") {
+                // 参数的键由各特性在 features.md 里登记,这里只检查键的写法。
+            } else if reserved(key) {
+                issues.push(Issue::warn(
+                    Some(key),
+                    "pinshuo.dev 的注解应在 feature. 或 param. 子域名下",
+                ));
+            }
+        }
+
+        let has = |key: &str| self.feature_enabled(key);
+        if !has(feature::PINYIN) && !has(feature::SPEECH) {
+            issues.push(Issue::error(None, "至少要声明拼音或语音其中一项"));
+        }
+        let requires = [
+            (feature::EXCLUSIVE, feature::PINYIN),
+            (feature::EXCLUSIVE, feature::SPEECH),
+            (feature::SPEECH_LEVEL, feature::SPEECH),
+            (feature::VOCABULARY, feature::SPEECH),
+            (feature::CANDIDATE_DEPTH, feature::PINYIN),
+        ];
+        for (feature_key, needed) in requires {
+            if has(feature_key) && !has(needed) {
+                issues.push(Issue::error(
+                    Some(feature_key),
+                    format!("声明了它就必须同时声明 {needed}"),
+                ));
+            }
+        }
+        issues
+    }
+}
+
+fn reserved(key: &str) -> bool {
+    match key.split_once('/') {
+        Some((prefix, _)) => prefix == RESERVED_DOMAIN || prefix.ends_with(".pinshuo.dev"),
+        None => false,
+    }
+}
+
+fn check_key(key: &str, issues: &mut Vec<Issue>) {
+    let Some((prefix, name)) = key.split_once('/') else {
+        issues.push(Issue::error(Some(key), "键必须带域名前缀(前缀/名字)"));
+        return;
+    };
+    if name.contains('/') {
+        issues.push(Issue::error(Some(key), "键里只能有一个 /"));
+        return;
+    }
+    if prefix.is_empty() || prefix.len() > MAX_PREFIX_CHARS || !is_dns_name(prefix) {
+        issues.push(Issue::error(Some(key), "前缀必须是小写域名"));
+    }
+    if name.is_empty()
+        || name.len() > MAX_NAME_CHARS
+        || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+        || !name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        || !name.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        issues.push(Issue::error(
+            Some(key),
+            "名字由小写字母、数字、- 和 . 组成,首尾是字母或数字,最长 63 个字符",
+        ));
+    }
+}
+
+fn is_dns_name(prefix: &str) -> bool {
+    prefix.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= MAX_NAME_CHARS
+            && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn errors(r: &GetCapabilitiesResponse) -> Vec<Issue> {
+        r.validate().into_iter().filter(|i| i.level == Level::Error).collect()
+    }
+
+    fn good() -> GetCapabilitiesResponse {
+        GetCapabilitiesResponse::new("demo")
+            .with_engine_version("1.0")
+            .with_label(label::KIND, "ime")
+            .with_capability(Capability::Pinyin)
+    }
+
+    #[test]
+    fn a_minimal_declaration_is_valid() {
+        assert_eq!(good().validate(), vec![]);
+        assert_eq!(good().capabilities(), vec![Capability::Pinyin]);
+        assert_eq!(good().protocol_major(), ENGINE_PROTOCOL_MAJOR);
+    }
+
+    #[test]
+    fn unknown_keys_and_vendor_keys_are_not_errors() {
+        let r = good()
+            .with_annotation("vendor.example.com/anything", "x")
+            .with_label("example.com/team", "a");
+        assert_eq!(r.validate(), vec![]);
+    }
+
+    #[test]
+    fn keys_without_a_prefix_are_errors() {
+        let r = good().with_annotation("plain", "1");
+        assert_eq!(errors(&r).len(), 1);
+    }
+
+    #[test]
+    fn bad_key_syntax_is_reported() {
+        for key in ["Example.com/x", "example.com/X", "example.com/-x", "a/b/c", "/x", "example.com/"] {
+            assert_eq!(errors(&good().with_annotation(key, "1")).len(), 1, "{key}");
+        }
+    }
+
+    #[test]
+    fn feature_values_must_be_positive_integers() {
+        for value in ["", "0", "-1", "yes", "1.0"] {
+            let r = good().with_annotation(feature::VOCABULARY, value).with_feature(feature::SPEECH);
+            assert!(!errors(&r).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_revision_is_ignored_by_readers() {
+        let r = good().with_annotation(feature::CANDIDATE_DEPTH, "2");
+        assert!(!r.feature_enabled(feature::CANDIDATE_DEPTH));
+        assert_eq!(r.feature_revision(feature::CANDIDATE_DEPTH), Some(2));
+        assert_eq!(errors(&r), vec![]);
+    }
+
+    #[test]
+    fn a_typo_under_the_reserved_domain_is_a_warning() {
+        let r = good().with_annotation("feature.pinshuo.dev/vocabluary", "1");
+        let issues = r.validate();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].level, Level::Warn);
+    }
+
+    #[test]
+    fn dependent_features_need_their_capability() {
+        let r = good().with_feature(feature::SPEECH_LEVEL);
+        assert_eq!(errors(&r).len(), 1);
+        let r = good().with_feature(feature::EXCLUSIVE);
+        assert_eq!(errors(&r).len(), 1);
+        let r = good().with_capability(Capability::Speech).with_feature(feature::EXCLUSIVE);
+        assert_eq!(errors(&r), vec![]);
+    }
+
+    #[test]
+    fn a_declaration_needs_a_capability_and_an_id() {
+        let r = GetCapabilitiesResponse::new("");
+        assert_eq!(errors(&r).len(), 2);
+    }
+
+    #[test]
+    fn a_declaration_without_protocol_is_incompatible() {
+        let r = GetCapabilitiesResponse { engine_id: "x".into(), ..Default::default() };
+        assert_eq!(r.protocol_major(), 0);
+        assert!(!errors(&r).is_empty());
+    }
+}

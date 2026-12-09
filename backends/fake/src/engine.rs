@@ -1,18 +1,18 @@
 //! 假引擎的状态机:拼音组合与语音会话。同步、确定,不做任何 I/O。
 //!
-//! 引擎互斥(engine_exclusive 为真):同一时间只有一个拼音组合或一个语音会话占用引擎。
+//! 引擎互斥(声明 exclusive 特性):同一时间只有一个拼音组合或一个语音会话占用引擎。
 //! 占用冲突返回协议里的业务错误码,不排队、不等待。
 
 use std::sync::{Mutex, MutexGuard};
 
 use pinshuo_proto::engine::speech_poll_result::State as SpeechState;
 use pinshuo_proto::engine::{
-    CandidateList, Capability, EngineError, ErrorCode, GetCapabilitiesResponse,
+    CandidateList, EngineError, ErrorCode, GetCapabilitiesResponse,
     GetHealthResponse, HealthReason, HealthState as PbHealthState, KeyEvent, PinyinCode,
     PinyinResult, SelectKey, SpeechDraft, SpeechFinal, SpeechNoSpeech, SpeechPending,
     SpeechPollResult,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, label, Capability};
 
 use crate::config::{FakeConfig, HealthState};
 use crate::lexicon::{candidates_with, syllables, Candidate, Extra};
@@ -121,15 +121,19 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> GetCapabilitiesResponse {
-        GetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: self.config.capabilities.iter().map(|c| *c as i32).collect(),
-            engine_exclusive: true,
-            engine_id: self.config.engine_id.clone(),
-            speech_level: self.config.speech.level,
-            supports_vocabulary: self.config.supports_vocabulary,
-            supports_candidate_depth: self.config.candidate_depth_pages > 0,
+        let mut declaration = GetCapabilitiesResponse::new(self.config.engine_id.clone())
+            .with_engine_version(env!("CARGO_PKG_VERSION"))
+            .with_label(label::KIND, "fake");
+        for capability in &self.config.capabilities {
+            declaration = declaration.with_capability(*capability);
         }
+        // 拼音与语音同时声明时共用一个引擎;只声明一项时互斥没有意义,不声明。
+        let both = Capability::ALL.iter().all(|c| self.config.declares(*c));
+        declaration
+            .with_feature_if(both, feature::EXCLUSIVE)
+            .with_feature_if(self.config.speech.level, feature::SPEECH_LEVEL)
+            .with_feature_if(self.config.supports_vocabulary, feature::VOCABULARY)
+            .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
     }
 
     /// 整表替换词表,返回采用的条数(假后端全部采用)。没有声明词表能力时不保存,返回 `None`;

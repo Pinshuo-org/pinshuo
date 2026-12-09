@@ -1,9 +1,12 @@
-// 引擎协议 v1:Gateway 与拼音、语音后端之间的契约(决策 0002 传输 gRPC,决策 0003 布局)。
+// 引擎协议 v1:Gateway 与拼音、语音后端之间的契约(决策 0002 传输 gRPC,决策 0003 布局,决策 0022 声明格式)。
 //
 // 设计要点
-// - 能力以声明为准:后端用 GetCapabilities 说明自己支持哪些能力(PINYIN、SPEECH)。
-//   Gateway 只按声明路由,不按目录名或容器名推断能力。
-// - 一个后端可以同时声明 PINYIN 与 SPEECH(豆包后端就是这样)。engine_exclusive 为真时,
+// - 能力以声明为准:后端用 GetCapabilities 说明自己的协议版本、标签和注解。拼音、语音、互斥、读深、词表、
+//   输入电平这些能力都是注解里的特性(feature.pinshuo.dev/<名字>,值是特性的修订号),不再是 GetCapabilitiesResponse 的字段。
+//   Gateway 只按声明路由,不按目录名或容器名推断能力。键、值的写法和全部已登记的特性见 protocol/engine/features.md。
+// - 版本分两层:ProtocolVersion.major 变就是不兼容,Gateway 只接受自己的 major;minor 只在增加了新的特性或可选字段时加一,
+//   只做记录。具体能用什么,看注解里的特性,不看 minor。
+// - 一个后端可以同时声明拼音与语音(豆包后端就是这样)。声明了 exclusive 特性时,
 //   两者共用同一个引擎,同一时间只允许一个会话占用引擎。占用冲突返回 ENGINE_HELD_BY_* 错误码,
 //   不排队、不静默等待。
 // - 业务错误(占用冲突、快照过期、引擎不可用等)放在响应的 error 分支里返回。
@@ -16,6 +19,8 @@
 // 演进规则(protobuf)
 // - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
 // - 新增字段一律可选(proto3 的默认语义),调用方不得依赖某个新字段一定存在。
+// - 新的能力优先做成注解里的特性,不新增 GetCapabilitiesResponse 字段;未知的键一律忽略,不报错。
+// - 带特性的可选 rpc:声明了特性,后端必须实现;没声明,后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
 // - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置;后端不得返回它。
 //
 // 隐私约定
@@ -29,7 +34,7 @@ package pinshuo.engine.v1;
 import "google/protobuf/empty.proto";
 
 service EngineService {
-  // 能力声明:后端说明自己支持的能力、引擎协议版本和引擎是否互斥。
+  // 能力声明:后端说明自己的引擎协议版本、标识、标签和注解(特性在注解里)。
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
 
   // 健康检查与状态:就绪、降级或不可用,并给出原因。
@@ -39,8 +44,8 @@ service EngineService {
   rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
-  // 读深(决策 0018):只读,取当前候选快照更深的几页。只有 GetCapabilitiesResponse.supports_candidate_depth 为真的
-  // 后端才需要实现;其余后端可以返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  // 读深(决策 0018):只读,取当前候选快照更深的几页。只有声明了特性 feature.pinshuo.dev/candidate-depth 的
+  // 后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
   rpc PinyinCandidates(PinyinCandidatesRequest) returns (PinyinCandidatesResponse);
 
   // 语音会话:按下开始录音,松开后等待识别,轮询草稿和最终结果,确认或取消。
@@ -50,12 +55,12 @@ service EngineService {
   rpc SpeechAck(SpeechAckRequest) returns (SpeechAckResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
 
-  // 输入电平:录音中的音量,给界面画音量条。只有 GetCapabilitiesResponse.speech_level 为真的后端才需要实现;
-  // 其余后端可以返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  // 输入电平:录音中的音量,给界面画音量条。只有声明了特性 feature.pinshuo.dev/speech-level 的后端才需要实现;
+  // 其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
   rpc SpeechLevel(SpeechLevelRequest) returns (SpeechLevelResponse);
 
   // 词表:Gateway 把用户的热词和语音术语(正确写法)整表下发,后端用它偏向识别(短语提示、热词、上下文)。
-  // 只有 GetCapabilitiesResponse.supports_vocabulary 为真的后端才需要实现;其余后端可以返回 gRPC UNIMPLEMENTED,
+  // 只有声明了特性 feature.pinshuo.dev/vocabulary 的后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,
   // Gateway 不会调用。错误写法的替换在 Gateway 本地做,不经过这个调用。
   rpc SetVocabulary(SetVocabularyRequest) returns (SetVocabularyResponse);
 }
@@ -64,25 +69,30 @@ service EngineService {
 // 能力声明
 // ---------------------------------------------------------------------------
 
-enum Capability {
-  CAPABILITY_UNSPECIFIED = 0;
-  CAPABILITY_PINYIN = 1; // 拼音输入
-  CAPABILITY_SPEECH = 2; // 语音输入(按住说话)
+// 协议版本。major 不同就是不兼容的协议:Gateway 不路由给 major 不同的后端。
+// minor 在增加特性或可选字段时加一,只用于记录和排查,不参与兼容判断。
+message ProtocolVersion {
+  uint32 major = 1; // v1 为 1
+  uint32 minor = 2; // 当前为 0
 }
 
 message GetCapabilitiesRequest {}
 
+// 声明的写法照搬 Kubernetes 的标签(labels)和注解(annotations):
+// - 键是 `[前缀/]名字`。前缀是小写域名;名字由小写字母、数字、`-`、`.` 组成,首尾是字母或数字,最长 63 个字符。
+//   键必须带前缀;没有前缀的键无效。`pinshuo.dev` 和 `*.pinshuo.dev` 归项目保留,后端自己的扩展用自己的域名做前缀。
+// - 值是字符串,最长 256 字节。两张表合计不超过 16 KiB。
+// - 标签(labels):身份和分类,短而稳定,用来选择和分组,例如 pinshuo.dev/kind。
+// - 注解(annotations):特性和参数,例如 feature.pinshuo.dev/candidate-depth: "1"。
+//   特性的值是修订号(正整数)。修订号不同就是不兼容的用法,Gateway 只使用自己认识的修订号;
+//   不认识的修订号和不认识的键都忽略,当作没有声明。
+// 声明在后端一次进程生命里保持不变;要改变就重启后端,Gateway 重连后重新读取。
 message GetCapabilitiesResponse {
-  uint32 protocol_version = 1;          // 引擎协议版本,v1 为 1
-  repeated Capability capabilities = 2; // 后端声明支持的能力
-  bool engine_exclusive = 3;            // 为真:拼音与语音共用一个引擎,同一时间只允许一个会话占用
-  string engine_id = 4;                 // 引擎标识,用于配置和日志,例如 "doubao"
-  // 为真:后端能在录音中报告输入电平(SpeechLevel)。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
-  bool speech_level = 5;
-  // 为真:后端接受 SetVocabulary。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
-  bool supports_vocabulary = 6;
-  // 为真:后端接受 PinyinCandidates(读深)。Gateway 只在为真时才调用;缺省为假,旧后端不受影响。
-  bool supports_candidate_depth = 7;
+  ProtocolVersion protocol = 1;
+  string engine_id = 2;             // 引擎标识,用于配置和日志,例如 "doubao"
+  string engine_version = 3;        // 后端自己的版本(自由格式),只用于显示和排查
+  map<string, string> labels = 4;
+  map<string, string> annotations = 5;
 }
 
 // ---------------------------------------------------------------------------

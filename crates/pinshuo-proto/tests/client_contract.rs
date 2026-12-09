@@ -955,6 +955,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
                 meta: true,
             }),
         }),
+        ..Default::default()
     };
     let reply = client
         .pinyin_key(sent.clone())
@@ -1018,6 +1019,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
                 virtual_key: 0x41,
                 modifiers: None,
             }),
+            ..Default::default()
         })
         .await
         .expect("PinyinKey 后端不可用")

@@ -53,9 +53,9 @@ use pinshuo_proto::engine::{
     self as eng, speech_ack_response as eng_ack, speech_cancel_response as eng_cancel,
     speech_poll_response as eng_poll, speech_poll_result as eng_poll_result,
     speech_press_response as eng_press, speech_release_response as eng_release,
-    Capability as EngineCapability, ErrorCode, HealthReason, HealthState as EngHealthState,
+    ErrorCode, HealthReason, HealthState as EngHealthState,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::Capability as EngineCapability;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -445,6 +445,7 @@ async fn key(
                 virtual_key,
                 modifiers: None,
             }),
+            ..Default::default()
         }),
     )
     .await
@@ -836,10 +837,10 @@ fn stub_error(code: ErrorCode, message: &str) -> eng::EngineError {
 }
 
 impl VoiceStub {
-    fn capabilities(&self) -> Vec<i32> {
-        let mut caps = vec![EngineCapability::Speech as i32];
+    fn capabilities(&self) -> Vec<EngineCapability> {
+        let mut caps = vec![EngineCapability::Speech];
         if self.0.pinyin.load(Ordering::SeqCst) {
-            caps.push(EngineCapability::Pinyin as i32);
+            caps.push(EngineCapability::Pinyin);
         }
         caps
     }
@@ -873,15 +874,12 @@ impl EngineService for VoiceStub {
         _request: Request<eng::GetCapabilitiesRequest>,
     ) -> Result<Response<eng::GetCapabilitiesResponse>, Status> {
         self.refusing()?;
-        Ok(Response::new(eng::GetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: self.capabilities(),
-            engine_exclusive: true,
-            engine_id: "stub".to_string(),
-            speech_level: false,
-            supports_vocabulary: false,
-            supports_candidate_depth: false,
-        }))
+        let mut declaration = eng::GetCapabilitiesResponse::new("stub")
+            .with_feature(pinshuo_proto::feature::EXCLUSIVE);
+        for capability in self.capabilities() {
+            declaration = declaration.with_capability(capability);
+        }
+        Ok(Response::new(declaration))
     }
 
     async fn get_health(

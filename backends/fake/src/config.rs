@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use pinshuo_proto::engine::Capability;
+use pinshuo_proto::Capability;
 
 use crate::error::FakeError;
 

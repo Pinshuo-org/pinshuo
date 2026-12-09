@@ -17,13 +17,13 @@ use pinshuo_proto::engine::speech_poll_result::State as SpeechState;
 use pinshuo_proto::engine::{
     pinyin_key_response, pinyin_reset_response, pinyin_select_response, speech_ack_response,
     speech_cancel_response, speech_poll_response, speech_press_response,
-    speech_release_response, Capability, EngineError, ErrorCode, GetCapabilitiesRequest,
+    speech_release_response, EngineError, ErrorCode, GetCapabilitiesRequest,
     GetHealthRequest, HealthReason, HealthState as PbHealthState, KeyEvent, PinyinCode,
     PinyinKeyRequest, PinyinResetRequest, PinyinResult, PinyinSelectRequest, SelectKey,
     SpeechAckRequest, SpeechCancelRequest, SpeechPollRequest, SpeechPollResult,
     SpeechPressRequest, SpeechReleaseRequest,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, label, Capability, Level, ENGINE_PROTOCOL_MAJOR};
 use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Code;
@@ -269,6 +269,12 @@ fn speech_state(r: &SpeechPollResult) -> &SpeechState {
 // 能力与传输
 // ---------------------------------------------------------------------------
 
+/// 声明必须通过规范检查:没有 Error 级问题。
+fn assert_no_declaration_errors(caps: &pinshuo_proto::engine::GetCapabilitiesResponse) {
+    let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
+    assert!(errors.is_empty(), "声明不合规:{errors:?}");
+}
+
 #[tokio::test]
 async fn declares_pinyin_and_speech_as_one_exclusive_engine() {
     let (server, mut client) = serve_tcp(FakeConfig::default()).await;
@@ -279,14 +285,16 @@ async fn declares_pinyin_and_speech_as_one_exclusive_engine() {
         .expect("GetCapabilities")
         .into_inner();
 
-    assert_eq!(caps.protocol_version, ENGINE_PROTOCOL_VERSION);
+    assert_eq!(caps.protocol_major(), ENGINE_PROTOCOL_MAJOR);
     assert_eq!(
-        caps.capabilities,
-        vec![Capability::Pinyin as i32, Capability::Speech as i32],
+        caps.capabilities(),
+        vec![Capability::Pinyin, Capability::Speech],
         "默认同时声明拼音和语音"
     );
-    assert!(caps.engine_exclusive, "拼音与语音共用引擎,必须声明互斥");
+    assert!(caps.feature_enabled(feature::EXCLUSIVE), "拼音与语音共用引擎,必须声明互斥");
     assert_eq!(caps.engine_id, "fake");
+    assert_eq!(caps.labels.get(label::KIND).map(String::as_str), Some("fake"));
+    assert_no_declaration_errors(&caps);
     server.shutdown().await.expect("关闭");
 }
 
@@ -310,7 +318,8 @@ async fn speech_level_cycles_while_recording_and_ends_at_release() {
     config.speech.level = true;
     let (server, mut client) = serve_tcp(config).await;
     let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
-    assert!(caps.speech_level, "声明了输入电平");
+    assert!(caps.feature_enabled(feature::SPEECH_LEVEL), "声明了输入电平");
+    assert_no_declaration_errors(&caps);
 
     assert_eq!(error_code(&level(&mut client, "s1").await.unwrap_err()), ErrorCode::UnknownSession, "没有会话");
     press(&mut client, "s1").await.unwrap();
@@ -326,10 +335,27 @@ async fn speech_level_cycles_while_recording_and_ends_at_release() {
 }
 
 #[tokio::test]
+async fn vocabulary_and_candidate_depth_are_declared_only_when_configured() {
+    let (server, mut client) = serve_tcp(FakeConfig::default()).await;
+    let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(!caps.feature_enabled(feature::VOCABULARY));
+    assert!(!caps.feature_enabled(feature::CANDIDATE_DEPTH));
+    server.shutdown().await;
+
+    let config = FakeConfig { supports_vocabulary: true, candidate_depth_pages: 3, ..FakeConfig::default() };
+    let (server, mut client) = serve_tcp(config).await;
+    let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
+    assert!(caps.feature_enabled(feature::VOCABULARY));
+    assert!(caps.feature_enabled(feature::CANDIDATE_DEPTH));
+    assert_no_declaration_errors(&caps);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn speech_level_without_declaration_is_a_transport_status_and_not_declared() {
     let (server, mut client) = serve_tcp(FakeConfig::default()).await;
     let caps = client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
-    assert!(!caps.speech_level, "缺省不声明输入电平");
+    assert!(!caps.feature_enabled(feature::SPEECH_LEVEL), "缺省不声明输入电平");
     let status = client
         .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "s1".to_string() })
         .await
@@ -375,7 +401,9 @@ async fn speech_rpc_without_declared_capability_is_a_transport_status() {
         .await
         .expect("GetCapabilities")
         .into_inner();
-    assert_eq!(caps.capabilities, vec![Capability::Pinyin as i32], "只声明拼音");
+    assert_eq!(caps.capabilities(), vec![Capability::Pinyin], "只声明拼音");
+    assert!(!caps.feature_enabled(feature::EXCLUSIVE), "只有一项能力时不声明互斥");
+    assert_no_declaration_errors(&caps);
 
     // 未声明的能力是协议层面的失败:gRPC UNIMPLEMENTED,不是业务错误码。
     let status = client
@@ -1125,10 +1153,11 @@ async fn cli_serves_with_delay_injected_from_the_command_line() {
     let _ = child.wait();
 
     assert_eq!(
-        caps.capabilities,
-        vec![Capability::Speech as i32],
+        caps.capabilities(),
+        vec![Capability::Speech],
         "命令行 --capability speech 只声明语音"
     );
+    assert_no_declaration_errors(&caps);
     assert!(
         elapsed >= Duration::from_millis(80),
         "命令行注入的 80 毫秒延迟应生效,实际 {elapsed:?}"

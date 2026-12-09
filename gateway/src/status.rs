@@ -7,7 +7,6 @@
 use std::fmt;
 
 use pinshuo_proto::client as pb;
-use pinshuo_proto::engine;
 
 /// 能力。与引擎协议和客户端协议的能力一一对应。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -22,12 +21,11 @@ impl Capability {
     /// 全部能力,固定顺序。
     pub const ALL: [Capability; 2] = [Capability::Pinyin, Capability::Speech];
 
-    /// 把引擎协议里的能力取值转成能力。未知或未指定的取值返回 `None`。
-    pub(crate) fn from_engine(value: i32) -> Option<Self> {
-        match engine::Capability::try_from(value).ok()? {
-            engine::Capability::Pinyin => Some(Capability::Pinyin),
-            engine::Capability::Speech => Some(Capability::Speech),
-            engine::Capability::Unspecified => None,
+    /// 把引擎声明里的核心能力转成 Gateway 的能力。
+    pub(crate) fn from_declared(value: pinshuo_proto::Capability) -> Self {
+        match value {
+            pinshuo_proto::Capability::Pinyin => Capability::Pinyin,
+            pinshuo_proto::Capability::Speech => Capability::Speech,
         }
     }
 

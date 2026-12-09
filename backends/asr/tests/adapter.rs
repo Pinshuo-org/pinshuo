@@ -8,11 +8,12 @@ use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::speech_poll_result::State;
 use pinshuo_proto::engine::{
     speech_ack_response, speech_cancel_response, speech_poll_response, speech_press_response,
-    set_vocabulary_response, speech_release_response, Capability, ErrorCode,
+    set_vocabulary_response, speech_release_response, ErrorCode,
     GetCapabilitiesRequest, GetHealthRequest, HealthReason, HealthState, SetVocabularyRequest,
     SpeechAckRequest, SpeechCancelRequest, SpeechPollRequest, SpeechPressRequest,
     SpeechReleaseRequest,
 };
+use pinshuo_proto::{feature, label, Capability, Level};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tonic::Request;
@@ -246,10 +247,13 @@ async fn declares_speech_only_with_its_engine_id() {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(caps.capabilities, vec![Capability::Speech as i32]);
+    assert_eq!(caps.capabilities(), vec![Capability::Speech]);
     assert_eq!(caps.engine_id, "fake");
-    assert!(!caps.engine_exclusive);
-    assert!(!caps.speech_level);
+    assert_eq!(caps.labels.get(label::KIND).map(String::as_str), Some("asr"));
+    assert!(!caps.feature_enabled(feature::EXCLUSIVE));
+    assert!(!caps.feature_enabled(feature::SPEECH_LEVEL));
+    let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
+    assert!(errors.is_empty(), "声明不合规:{errors:?}");
 }
 
 #[tokio::test]
@@ -497,13 +501,15 @@ async fn declares_vocabulary_only_when_configured_to() {
         .await
         .unwrap()
         .into_inner();
-    assert!(!plain.supports_vocabulary);
+    assert!(!plain.feature_enabled(feature::VOCABULARY));
     let with = vocabulary_service(dir.path())
         .get_capabilities(Request::new(GetCapabilitiesRequest {}))
         .await
         .unwrap()
         .into_inner();
-    assert!(with.supports_vocabulary);
+    assert!(with.feature_enabled(feature::VOCABULARY));
+    let errors: Vec<_> = with.validate().into_iter().filter(|i| i.level == Level::Error).collect();
+    assert!(errors.is_empty(), "声明不合规:{errors:?}");
 }
 
 #[tokio::test]

@@ -28,14 +28,13 @@ use pinshuo_gateway::{
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::pinyin_key_response;
 use pinshuo_proto::engine::{
-    Capability as EngineCapability, GetCapabilitiesRequest, GetCapabilitiesResponse,
-    GetHealthRequest, GetHealthResponse, HealthReason, HealthState, KeyEvent, PinyinCode,
+    GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, HealthReason, HealthState, KeyEvent, PinyinCode,
     PinyinKeyRequest, PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse,
     PinyinSelectRequest, PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse,
     SpeechCancelRequest, SpeechCancelResponse, SpeechPollRequest, SpeechPollResponse,
     SpeechPressRequest, SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{Capability as EngineCapability, ENGINE_PROTOCOL_MAJOR};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinHandle;
@@ -326,8 +325,11 @@ fn health_response(state: HealthState, reason: HealthReason, detail: &str) -> Ge
 
 /// 只实现能力发现、健康检查和拼音按键。其余 RPC 返回 UNIMPLEMENTED。
 struct StubEngine {
+    /// 声明里的协议主版本。
     protocol_version: u32,
-    capabilities: Vec<i32>,
+    capabilities: Vec<EngineCapability>,
+    /// 额外写进声明的注解(键,值):测试不认识的特性、修订号和厂商扩展。
+    extra_annotations: Vec<(&'static str, &'static str)>,
     pinyin_delay: Duration,
     control: StubControl,
 }
@@ -335,8 +337,9 @@ struct StubEngine {
 /// 声明拼音、协议版本正确、就绪的桩。
 fn stub_with(control: StubControl) -> StubEngine {
     StubEngine {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
-        capabilities: vec![EngineCapability::Pinyin as i32],
+        protocol_version: ENGINE_PROTOCOL_MAJOR,
+        capabilities: vec![EngineCapability::Pinyin],
+        extra_annotations: Vec::new(),
         pinyin_delay: Duration::ZERO,
         control,
     }
@@ -363,15 +366,16 @@ impl EngineService for StubEngine {
         _request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
         self.control.capability_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Response::new(GetCapabilitiesResponse {
-            protocol_version: self.protocol_version,
-            capabilities: self.capabilities.clone(),
-            engine_exclusive: true,
-            engine_id: "stub".to_string(),
-            speech_level: false,
-            supports_vocabulary: false,
-            supports_candidate_depth: false,
-        }))
+        let mut declaration = GetCapabilitiesResponse::new("stub")
+            .with_feature(pinshuo_proto::feature::EXCLUSIVE);
+        declaration.protocol.as_mut().expect("new() 带协议版本").major = self.protocol_version;
+        for capability in &self.capabilities {
+            declaration = declaration.with_capability(*capability);
+        }
+        for (key, value) in &self.extra_annotations {
+            declaration = declaration.with_annotation(key, *value);
+        }
+        Ok(Response::new(declaration))
     }
 
     async fn get_health(
@@ -780,7 +784,7 @@ async fn one_backend_declaring_two_capabilities_routes_both() {
     let backend = snapshot.backend("doubao").expect("登记表里应有 doubao");
     assert!(backend.connected);
     assert_eq!(backend.engine_id.as_deref(), Some("fake"));
-    assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_VERSION));
+    assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_MAJOR));
     assert_eq!(
         backend.capabilities,
         vec![Capability::Pinyin, Capability::Speech]
@@ -868,8 +872,9 @@ async fn startup_rejects_two_backends_declaring_the_same_capability() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backend_declaring_a_newer_protocol_is_unavailable_with_reason() {
     let address = serve_stub(StubEngine {
-        protocol_version: ENGINE_PROTOCOL_VERSION + 1,
-        capabilities: vec![EngineCapability::Pinyin as i32],
+        protocol_version: ENGINE_PROTOCOL_MAJOR + 1,
+        capabilities: vec![EngineCapability::Pinyin],
+        extra_annotations: Vec::new(),
         pinyin_delay: Duration::ZERO,
         control: StubControl::ready(),
     })
@@ -882,19 +887,45 @@ async fn backend_declaring_a_newer_protocol_is_unavailable_with_reason() {
     assert_eq!(pinyin.state, ServiceState::Unavailable);
     assert_eq!(pinyin.reason, StatusReason::ProtocolMismatch);
     assert!(
-        pinyin.detail.contains("版本 2"),
-        "原因应写出后端的协议版本:{}",
+        pinyin.detail.contains("主版本 2"),
+        "原因应写出后端的协议主版本:{}",
         pinyin.detail
     );
     assert_eq!(pinyin.route, None);
 
     let backend = snapshot.backend("future").expect("登记表里应有 future");
     assert!(!backend.connected);
-    assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_VERSION + 1));
+    assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_MAJOR + 1));
     assert!(matches!(
         gateway.backend_for(Capability::Pinyin),
         Err(GatewayError::Unavailable { .. })
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_features_revisions_and_vendor_annotations_are_ignored() {
+    let address = serve_stub(StubEngine {
+        extra_annotations: vec![
+            // 项目保留域名下没登记的特性、认识的特性但修订号不认识、厂商自己的扩展、没有前缀的键。
+            ("feature.pinshuo.dev/telepathy", "1"),
+            ("feature.pinshuo.dev/candidate-depth", "99"),
+            ("vendor.example.com/tuning", "fast"),
+            ("no-prefix", "x"),
+        ],
+        ..stub_with(StubControl::ready())
+    })
+    .await;
+    let gateway = start_gateway(&[("lenient", address)]).await;
+
+    let snapshot = gateway.snapshot();
+    let pinyin = status_of(&snapshot, Capability::Pinyin);
+    assert_eq!(pinyin.state, ServiceState::Available, "{}", pinyin.detail);
+    assert!(gateway.backend_for(Capability::Pinyin).is_ok());
+
+    let backend = snapshot.backend("lenient").expect("登记表里应有 lenient");
+    assert!(backend.connected);
+    assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_MAJOR));
+    assert_eq!(backend.capabilities, vec![Capability::Pinyin]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,8 +1046,9 @@ async fn slow_backend_after_restart_times_out_mid_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timed_out_call_marks_the_capability_unavailable() {
     let address = serve_stub(StubEngine {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
-        capabilities: vec![EngineCapability::Pinyin as i32],
+        protocol_version: ENGINE_PROTOCOL_MAJOR,
+        capabilities: vec![EngineCapability::Pinyin],
+        extra_annotations: Vec::new(),
         pinyin_delay: Duration::from_secs(2),
         control: StubControl::ready(),
     })

@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::ENGINE_PROTOCOL_MAJOR;
 use tokio::sync::Notify;
 use tonic::transport::Channel;
 
@@ -61,7 +61,7 @@ pub(crate) struct Declaration {
 
 impl Declaration {
     pub fn compatible(&self) -> bool {
-        self.protocol_version == ENGINE_PROTOCOL_VERSION
+        self.protocol_version == ENGINE_PROTOCOL_MAJOR
     }
 
     pub fn declares(&self, capability: Capability) -> bool {

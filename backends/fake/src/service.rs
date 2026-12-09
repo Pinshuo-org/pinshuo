@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use pinshuo_proto::Capability;
 use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::{
     pinyin_key_response, pinyin_select_response, pinyin_reset_response,
     speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
-    speech_press_response, speech_release_response, set_vocabulary_response, Capability, GetCapabilitiesRequest,
+    speech_press_response, speech_release_response, set_vocabulary_response, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, PinyinKeyRequest,
     PinyinKeyResponse, PinyinCandidatesRequest, PinyinCandidatesResponse, pinyin_candidates_response, PinyinResetRequest, PinyinResetResponse, PinyinSelectRequest,
     PinyinSelectResponse, SpeechAckRequest, SpeechAckResponse, SpeechCancelRequest,

@@ -40,11 +40,11 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     socket: PathBuf,
 
-    /// 输入电平读者的命令(程序加参数,标准输出须是 s16le 单声道原始音频)。设置后能力声明里 speech_level 为真
+    /// 输入电平读者的命令(程序加参数,标准输出须是 s16le 单声道原始音频)。设置后能力声明里有 feature.pinshuo.dev/speech-level
     #[arg(long, value_name = "COMMAND")]
     level_command: Option<String>,
 
-    /// 识别服务接受词表:Gateway 下发的热词和术语交给它(方法 vocabulary.set)。设置后能力声明里 supports_vocabulary 为真
+    /// 识别服务接受词表:Gateway 下发的热词和术语交给它(方法 vocabulary.set)。设置后能力声明里有 feature.pinshuo.dev/vocabulary
     #[arg(long)]
     vocabulary: bool,
 

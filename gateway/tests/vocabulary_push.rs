@@ -11,7 +11,7 @@ use pinshuo_backend_fake::{
     start as start_fake_server, FakeConfig, FakeServer, ListenAddr as FakeListen,
 };
 use pinshuo_gateway::{Capability, Gateway, GatewayConfig, ServiceState};
-use pinshuo_proto::engine::Capability as EngineCapability;
+use pinshuo_proto::Capability as EngineCapability;
 
 const WAIT: Duration = Duration::from_secs(10);
 

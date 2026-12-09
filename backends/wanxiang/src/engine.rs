@@ -1,7 +1,7 @@
 //! 协议层的会话状态:`session_id` 到输入法会话的映射、候选快照,以及把输入法的状态翻译成协议里的结果码。
 //!
 //! 与其他后端的差别(都在这里声明,并有测试):
-//! - 不互斥(`engine_exclusive` 为假):输入法会话彼此独立,多个 `session_id` 可以同时组合。
+//! - 不互斥(不声明 exclusive 特性):输入法会话彼此独立,多个 `session_id` 可以同时组合。
 //! - 部分选词按协议当场上屏。librime 自己把已选的候选留在组合里(预编辑变成"已选文字加剩余拼音",退格可以撤销),
 //!   这里把已选的文字取出来作为 `commit_text`,把剩余拼音重放进一个干净的组合,所以 `PinyinSelect` 返回
 //!   COMMITTED 加剩余的预编辑和新候选,与协议、与其他后端一致(多拼音后端的 Gateway 也依赖这一点,见决策 0009)。
@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pinshuo_proto::engine::{
-    CandidateList, Capability, EngineError, ErrorCode, GetCapabilitiesResponse, GetHealthResponse,
+    CandidateList, EngineError, ErrorCode, GetCapabilitiesResponse, GetHealthResponse,
     HealthReason, HealthState, KeyEvent, PinyinCode, PinyinResult, SelectKey,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, label, Capability};
 
 use crate::ime::{Ime, ImeContext};
 use crate::keymap;
@@ -137,15 +137,11 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> GetCapabilitiesResponse {
-        GetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: vec![Capability::Pinyin as i32],
-            engine_exclusive: false,
-            engine_id: self.config.engine_id.clone(),
-            speech_level: false,
-            supports_vocabulary: false,
-            supports_candidate_depth: self.config.candidate_depth_pages > 0,
-        }
+        GetCapabilitiesResponse::new(self.config.engine_id.clone())
+            .with_engine_version(env!("CARGO_PKG_VERSION"))
+            .with_label(label::KIND, "ime")
+            .with_capability(Capability::Pinyin)
+            .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
     }
 
     pub fn health(&self) -> GetHealthResponse {

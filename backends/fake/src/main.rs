@@ -10,7 +10,7 @@ use clap::{Parser, ValueEnum};
 use pinshuo_backend_fake::{
     start, FakeConfig, Faults, HealthConfig, HealthState, ListenAddr, SpeechConfig,
 };
-use pinshuo_proto::engine::Capability;
+use pinshuo_proto::Capability;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CapabilityArg {
@@ -162,7 +162,6 @@ fn capability_names(config: &FakeConfig) -> String {
         .map(|c| match c {
             Capability::Pinyin => "pinyin",
             Capability::Speech => "speech",
-            Capability::Unspecified => "unspecified",
         })
         .collect::<Vec<_>>()
         .join(",")

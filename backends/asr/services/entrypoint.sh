@@ -35,7 +35,7 @@ case "${ASR_ENGINE:?镜像没有设置 ASR_ENGINE}" in
     # 密钥(credentials.env)和词表由编排只读挂进来,不进镜像:密钥目录挂在 $XDG_CONFIG_HOME/azure-speech-service,
     # 词表(短语提示)目录挂在 /vocabulary,没有挂载时就没有短语表。
     export XDG_CONFIG_HOME=/config TAIJIE_VOCABULARY_DIR=/vocabulary
-    # Gateway 下发的词表(热词和术语)交给它做短语提示;适配后端据此声明 supports_vocabulary。
+    # Gateway 下发的词表(热词和术语)交给它做短语提示;适配后端据此声明 feature.pinshuo.dev/vocabulary。
     ADAPTER_ARGS=(--vocabulary)
     ;;
   xunfei)

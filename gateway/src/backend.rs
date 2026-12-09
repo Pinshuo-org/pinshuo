@@ -3,7 +3,6 @@
 //! 每一步都有超时:连接、GetCapabilities、GetHealth 超时即视为失败,不无限等待。
 //! 失败后按退避时间重连,直到后端恢复;恢复后重新发现能力并回到可用。
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use pinshuo_proto::engine::{
     set_vocabulary_response, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
     GetHealthResponse, HealthReason, HealthState, SetVocabularyRequest,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, ENGINE_PROTOCOL_MAJOR};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{oneshot, Notify};
 use tonic::transport::{Channel, Endpoint, Uri};
@@ -104,10 +103,10 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
             Ok(established) => {
                 // 协议版本不兼容:记录声明和原因,不路由,稍后再试(后端可能被升级)。
                 let detail = format!(
-                    "后端 {} 使用引擎协议版本 {},Gateway 只支持版本 {}",
+                    "后端 {} 使用引擎协议主版本 {},Gateway 只支持主版本 {}",
                     established.declaration.engine_id,
                     established.declaration.protocol_version,
-                    ENGINE_PROTOCOL_VERSION
+                    ENGINE_PROTOCOL_MAJOR
                 );
                 inner.set_incompatible(index, established.declaration, detail);
             }
@@ -276,25 +275,22 @@ async fn bounded<T>(
     }
 }
 
+/// 从声明读出 Gateway 用得到的部分。宽松:不认识的键、不认识的修订号都忽略,
+/// 只有协议主版本不同才会在之后被判为不兼容(见 `Declaration::compatible`)。
 fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Failure> {
-    let mut capabilities = BTreeSet::new();
-    for raw in response.capabilities {
-        let capability = Capability::from_engine(raw).ok_or_else(|| {
-            Failure::new(
-                StatusReason::Other,
-                format!("后端声明了无效的能力取值 {raw}"),
-            )
-        })?;
-        capabilities.insert(capability);
-    }
+    let capabilities = response
+        .capabilities()
+        .into_iter()
+        .map(Capability::from_declared)
+        .collect();
     Ok(Declaration {
-        engine_id: response.engine_id,
-        protocol_version: response.protocol_version,
+        protocol_version: response.protocol_major(),
         capabilities,
-        engine_exclusive: response.engine_exclusive,
-        speech_level: response.speech_level,
-        supports_vocabulary: response.supports_vocabulary,
-        supports_candidate_depth: response.supports_candidate_depth,
+        engine_exclusive: response.feature_enabled(feature::EXCLUSIVE),
+        speech_level: response.feature_enabled(feature::SPEECH_LEVEL),
+        supports_vocabulary: response.feature_enabled(feature::VOCABULARY),
+        supports_candidate_depth: response.feature_enabled(feature::CANDIDATE_DEPTH),
+        engine_id: response.engine_id,
     })
 }
 

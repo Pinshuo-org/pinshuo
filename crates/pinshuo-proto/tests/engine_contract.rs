@@ -14,7 +14,7 @@ use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::{
     pinyin_key_response, speech_poll_response, speech_poll_result, speech_press_response,
-    CandidateList, Capability, EngineError, ErrorCode, GetCapabilitiesRequest,
+    CandidateList, EngineError, ErrorCode, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse, KeyEvent, Modifiers,
     PinyinCode, PinyinKeyRequest, PinyinKeyResponse, PinyinResetRequest, PinyinResetResponse,
     PinyinResult, PinyinSelectRequest, PinyinSelectResponse, SpeechAckRequest,
@@ -22,7 +22,7 @@ use pinshuo_proto::engine::{
     SpeechLevelRequest, SpeechLevelResponse, SpeechLevelResult, SpeechPollRequest, SpeechPollResponse, SpeechPollResult, SpeechPressRequest,
     SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
 };
-use pinshuo_proto::{ENGINE_PROTOCOL_VERSION, FILE_DESCRIPTOR_SET};
+use pinshuo_proto::{feature, label, Capability, ENGINE_PROTOCOL_MAJOR, ENGINE_PROTOCOL_MINOR, FILE_DESCRIPTOR_SET};
 use prost::Message;
 use prost_types::{
     field_descriptor_proto, DescriptorProto, EnumDescriptorProto, FieldDescriptorProto,
@@ -58,6 +58,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
 
 const FROZEN_MESSAGES: &[&str] = &[
     "GetCapabilitiesRequest",
+    "ProtocolVersion",
     "GetCapabilitiesResponse",
     "GetHealthRequest",
     "GetHealthResponse",
@@ -97,12 +98,13 @@ const FROZEN_MESSAGES: &[&str] = &[
 
 /// (消息, 字段名, 字段号, 类型)。类型为标量名、消息或枚举名;repeated 前缀 "repeated "。
 const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
-    ("GetCapabilitiesResponse", "protocol_version", 1, "uint32"),
-    ("GetCapabilitiesResponse", "capabilities", 2, "repeated Capability"),
-    ("GetCapabilitiesResponse", "engine_exclusive", 3, "bool"),
-    ("GetCapabilitiesResponse", "engine_id", 4, "string"),
-    ("GetCapabilitiesResponse", "speech_level", 5, "bool"),
-    ("GetCapabilitiesResponse", "supports_vocabulary", 6, "bool"),
+    ("ProtocolVersion", "major", 1, "uint32"),
+    ("ProtocolVersion", "minor", 2, "uint32"),
+    ("GetCapabilitiesResponse", "protocol", 1, "ProtocolVersion"),
+    ("GetCapabilitiesResponse", "engine_id", 2, "string"),
+    ("GetCapabilitiesResponse", "engine_version", 3, "string"),
+    ("GetCapabilitiesResponse", "labels", 4, "repeated LabelsEntry"),
+    ("GetCapabilitiesResponse", "annotations", 5, "repeated AnnotationsEntry"),
     ("GetHealthResponse", "state", 1, "HealthState"),
     ("GetHealthResponse", "reason", 2, "HealthReason"),
     ("GetHealthResponse", "detail", 3, "string"),
@@ -169,9 +171,6 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
 
 /// (枚举, 值名, 值号)
 const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
-    ("Capability", "CAPABILITY_UNSPECIFIED", 0),
-    ("Capability", "CAPABILITY_PINYIN", 1),
-    ("Capability", "CAPABILITY_SPEECH", 2),
     ("HealthState", "HEALTH_STATE_UNSPECIFIED", 0),
     ("HealthState", "HEALTH_STATE_READY", 1),
     ("HealthState", "HEALTH_STATE_DEGRADED", 2),
@@ -394,19 +393,19 @@ fn no_field_number_is_duplicated_within_a_message() {
 }
 
 #[test]
-fn capability_enum_declares_pinyin_and_speech() {
+fn capabilities_are_features_not_an_enum() {
     let file = engine_file();
-    let capability = enums_by_name(&file)
-        .get("Capability")
-        .copied()
-        .expect("枚举 Capability 存在");
-    let names: HashSet<&str> = capability
-        .value
-        .iter()
-        .filter_map(|v| v.name.as_deref())
-        .collect();
-    assert!(names.contains("CAPABILITY_PINYIN"), "能力枚举必须包含 PINYIN");
-    assert!(names.contains("CAPABILITY_SPEECH"), "能力枚举必须包含 SPEECH");
+    assert!(
+        !enums_by_name(&file).contains_key("Capability"),
+        "拼音和语音是注解里的特性,不再有能力枚举"
+    );
+    let response = messages_by_name(&file)["GetCapabilitiesResponse"].clone();
+    let names: HashSet<&str> = response.field.iter().filter_map(|f| f.name.as_deref()).collect();
+    assert_eq!(
+        names,
+        HashSet::from(["protocol", "engine_id", "engine_version", "labels", "annotations"]),
+        "新能力放进注解,不新增 GetCapabilitiesResponse 字段"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -451,15 +450,17 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        Ok(Response::new(GetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: vec![Capability::Pinyin as i32, Capability::Speech as i32],
-            engine_exclusive: true,
-            engine_id: "fake-engine".to_string(),
-            speech_level: true,
-            supports_vocabulary: true,
-            supports_candidate_depth: false,
-        }))
+        Ok(Response::new(
+            GetCapabilitiesResponse::new("fake-engine")
+                .with_engine_version("1.2.3")
+                .with_label(label::KIND, "fake")
+                .with_capability(Capability::Pinyin)
+                .with_capability(Capability::Speech)
+                .with_feature(feature::EXCLUSIVE)
+                .with_feature(feature::SPEECH_LEVEL)
+                .with_feature(feature::VOCABULARY)
+                .with_annotation("vendor.example.com/note", "kept"),
+        ))
     }
 
     async fn get_health(
@@ -618,14 +619,20 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .await
         .expect("GetCapabilities")
         .into_inner();
-    assert_eq!(caps.protocol_version, ENGINE_PROTOCOL_VERSION);
+    let protocol = caps.protocol.expect("声明带协议版本");
+    assert_eq!((protocol.major, protocol.minor), (ENGINE_PROTOCOL_MAJOR, ENGINE_PROTOCOL_MINOR));
     assert_eq!(
-        caps.capabilities,
-        vec![Capability::Pinyin as i32, Capability::Speech as i32],
+        caps.capabilities(),
+        vec![Capability::Pinyin, Capability::Speech],
         "一个后端同时声明拼音与语音"
     );
-    assert!(caps.engine_exclusive, "拼音与语音共用引擎,必须声明互斥");
-    assert!(caps.speech_level, "能力声明里的 speech_level 无损");
+    assert!(caps.feature_enabled(feature::EXCLUSIVE), "拼音与语音共用引擎,必须声明互斥");
+    assert!(caps.feature_enabled(feature::SPEECH_LEVEL), "特性声明无损");
+    assert!(!caps.feature_enabled(feature::CANDIDATE_DEPTH), "没声明的特性读出来是没有");
+    assert_eq!(caps.annotations["vendor.example.com/note"], "kept", "自定义注解无损");
+    assert_eq!(caps.labels[label::KIND], "fake");
+    assert_eq!(caps.engine_version, "1.2.3");
+    assert_eq!(caps.validate(), vec![], "声明符合规范");
     assert_eq!(caps.engine_id, "fake-engine");
 
     // 一次拼音按键:请求带修饰键和自定义页大小,响应带候选和快照。

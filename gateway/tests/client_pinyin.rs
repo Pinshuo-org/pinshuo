@@ -37,7 +37,7 @@ use pinshuo_proto::client::{
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::{
     pinyin_key_response as eng_key_response, pinyin_reset_response as eng_reset_response,
-    pinyin_select_response as eng_select_response, CandidateList, Capability as EngineCapability,
+    pinyin_select_response as eng_select_response, CandidateList,
     GetCapabilitiesRequest as EngGetCapabilities,
     GetCapabilitiesResponse as EngGetCapabilitiesResponse, GetHealthRequest as EngGetHealth,
     GetHealthResponse as EngGetHealthResponse, HealthReason, HealthState as EngHealthState,
@@ -50,7 +50,7 @@ use pinshuo_proto::engine::{
     SpeechPressResponse as EngSpeechPressResponse, SpeechReleaseRequest as EngSpeechRelease,
     SpeechReleaseResponse as EngSpeechReleaseResponse,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::Capability as EngineCapability;
 #[allow(dead_code)]
 mod common;
 use common::reserve_port;
@@ -371,6 +371,7 @@ async fn key_event(
         client.pinyin_key(PinyinKeyRequest {
             session_id: session_id.to_string(),
             key,
+            ..Default::default()
         }),
     )
     .await
@@ -2231,15 +2232,11 @@ impl EngineService for PinyinStub {
         &self,
         _request: Request<EngGetCapabilities>,
     ) -> Result<Response<EngGetCapabilitiesResponse>, tonic::Status> {
-        Ok(Response::new(EngGetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: vec![EngineCapability::Pinyin as i32],
-            engine_exclusive: true,
-            engine_id: "stub".to_string(),
-            speech_level: false,
-            supports_vocabulary: false,
-            supports_candidate_depth: false,
-        }))
+        Ok(Response::new(
+            EngGetCapabilitiesResponse::new("stub")
+                .with_capability(EngineCapability::Pinyin)
+                .with_feature(pinshuo_proto::feature::EXCLUSIVE),
+        ))
     }
 
     async fn get_health(

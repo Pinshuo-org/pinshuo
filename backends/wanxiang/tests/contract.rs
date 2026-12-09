@@ -11,12 +11,12 @@ use pinshuo_backend_wanxiang::mock::MockIme;
 use pinshuo_backend_wanxiang::{start, ListenAddr, WanxiangServer};
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{
-    pinyin_candidates_response, pinyin_key_response, pinyin_reset_response, pinyin_select_response, Capability, EngineError,
+    pinyin_candidates_response, pinyin_key_response, pinyin_reset_response, pinyin_select_response, EngineError,
     ErrorCode, GetCapabilitiesRequest, GetHealthRequest, HealthReason, HealthState, KeyEvent,
     Modifiers, PinyinCandidatesRequest, PinyinCode, PinyinKeyRequest, PinyinResetRequest, PinyinResult,
     PinyinSelectRequest, SelectKey, SetVocabularyRequest, SpeechPressRequest,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, label, Capability, Level, ENGINE_PROTOCOL_MAJOR};
 use tonic::transport::Channel;
 use tonic::Code;
 
@@ -189,12 +189,15 @@ async fn declares_only_pinyin_and_is_not_exclusive() {
         .await
         .expect("GetCapabilities")
         .into_inner();
-    assert_eq!(caps.protocol_version, ENGINE_PROTOCOL_VERSION);
-    assert_eq!(caps.capabilities, vec![Capability::Pinyin as i32]);
-    assert!(!caps.engine_exclusive, "输入法会话彼此独立,不互斥");
+    assert_eq!(caps.protocol_major(), ENGINE_PROTOCOL_MAJOR);
+    assert_eq!(caps.capabilities(), vec![Capability::Pinyin]);
+    assert!(!caps.feature_enabled(feature::EXCLUSIVE), "输入法会话彼此独立,不互斥");
     assert_eq!(caps.engine_id, "wanxiang");
-    assert!(!caps.speech_level);
-    assert!(!caps.supports_vocabulary);
+    assert_eq!(caps.labels.get(label::KIND).map(String::as_str), Some("ime"));
+    assert!(!caps.feature_enabled(feature::SPEECH_LEVEL));
+    assert!(!caps.feature_enabled(feature::VOCABULARY));
+    let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
+    assert!(errors.is_empty(), "声明不合规:{errors:?}");
 }
 
 #[tokio::test]
@@ -611,7 +614,7 @@ async fn read_deeper(client: &mut Client, session: &str, snapshot: u64, pages: u
 async fn depth_is_not_declared_by_default_and_the_rpc_is_unimplemented() {
     let mut h = ready().await;
     let caps = h.client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
-    assert!(!caps.supports_candidate_depth);
+    assert!(!caps.feature_enabled(feature::CANDIDATE_DEPTH));
     let status = h.client.pinyin_candidates(PinyinCandidatesRequest { session_id: "s1".into(), snapshot: 1, pages: 2 }).await.unwrap_err();
     assert_eq!(status.code(), Code::Unimplemented);
 }
@@ -620,7 +623,9 @@ async fn depth_is_not_declared_by_default_and_the_rpc_is_unimplemented() {
 async fn with_depth_keys_carry_only_the_first_page_and_depth_reads_the_rest() {
     let mut h = ready_with_depth(5).await;
     let caps = h.client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
-    assert!(caps.supports_candidate_depth);
+    assert!(caps.feature_enabled(feature::CANDIDATE_DEPTH));
+    let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
+    assert!(errors.is_empty(), "声明不合规:{errors:?}");
 
     let result = type_text(&mut h.client, "s1", "nihao").await;
     assert_eq!(texts(&result), vec!["你好", "拟好", "你", "尼", "泥"], "按键只带第一页");

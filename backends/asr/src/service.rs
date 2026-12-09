@@ -16,7 +16,7 @@ use pinshuo_proto::engine::engine_service_server::EngineService;
 use pinshuo_proto::engine::speech_poll_result::State as PollState;
 use pinshuo_proto::engine::{
     speech_ack_response, speech_cancel_response, speech_level_response, speech_poll_response,
-    set_vocabulary_response, speech_press_response, speech_release_response, Capability, EngineError, ErrorCode,
+    set_vocabulary_response, speech_press_response, speech_release_response, EngineError, ErrorCode,
     GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest, GetHealthResponse,
     HealthReason, HealthState, PinyinKeyRequest, PinyinKeyResponse, PinyinResetRequest,
     PinyinResetResponse, PinyinSelectRequest, PinyinSelectResponse, SpeechAckRequest,
@@ -26,7 +26,7 @@ use pinshuo_proto::engine::{
     SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse, SetVocabularyRequest,
     SetVocabularyResponse, SetVocabularyResult,
 };
-use pinshuo_proto::ENGINE_PROTOCOL_VERSION;
+use pinshuo_proto::{feature, label, Capability};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
@@ -391,15 +391,14 @@ impl EngineService for Service {
         &self,
         _request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        Ok(Response::new(GetCapabilitiesResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            capabilities: vec![Capability::Speech as i32],
-            engine_exclusive: false,
-            engine_id: self.inner.config.engine_id.clone(),
-            speech_level: self.inner.config.level_command.is_some(),
-            supports_vocabulary: self.inner.config.vocabulary,
-            supports_candidate_depth: false,
-        }))
+        Ok(Response::new(
+            GetCapabilitiesResponse::new(self.inner.config.engine_id.clone())
+                .with_engine_version(env!("CARGO_PKG_VERSION"))
+                .with_label(label::KIND, "asr")
+                .with_capability(Capability::Speech)
+                .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
+                .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY),
+        ))
     }
 
     async fn pinyin_candidates(

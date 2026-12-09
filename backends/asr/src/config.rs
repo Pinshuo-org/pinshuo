@@ -10,9 +10,9 @@ pub struct Config {
     pub engine_id: String,
     /// 识别服务的 Unix socket(绝对路径)。
     pub socket: PathBuf,
-    /// 输入电平读者的命令(程序加参数,标准输出是 s16le 单声道原始音频)。`None` 时能力声明里 `speech_level` 为假。
+    /// 输入电平读者的命令(程序加参数,标准输出是 s16le 单声道原始音频)。`None` 时能力声明里没有 `feature.pinshuo.dev/speech-level`。
     pub level_command: Option<Vec<OsString>>,
-    /// 识别服务接受词表(方法 `vocabulary.set`)。为真时能力声明里 `supports_vocabulary` 为真。
+    /// 识别服务接受词表(方法 `vocabulary.set`)。为真时能力声明里有 `feature.pinshuo.dev/vocabulary`。
     pub vocabulary: bool,
     /// 与服务之间一次请求和应答的上限。
     pub io_timeout: Duration,
