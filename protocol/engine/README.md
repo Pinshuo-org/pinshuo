@@ -4,16 +4,18 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 
 ## 要解决的事
 
-- 能力声明:一个后端是拼音还是语音,是否独占引擎(`engine_exclusive`),能否报告输入电平(`speech_level`)。
+- 能力声明(决策 0023):`GetCapabilities` 返回协议版本(`major` 不同即不兼容,`minor` 只记录)、`engine_id`、`engine_version`,以及仿 Kubernetes 的
+  `labels` 和 `annotations`。拼音、语音、是否独占引擎、输入电平、词表、读深都是注解里的特性(`feature.pinshuo.dev/<名字>`,值是修订号)。
+  未知的键一律忽略,新增能力只需登记一个键。写法和全部已登记的特性见 [`features.md`](features.md)。
 - 会话与事件:拼音 `PinyinKey`、`PinyinSelect`、`PinyinReset`;语音 `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel`。
 - 超时与降级:后端慢或失败时,Gateway 如何得知并绕开。
 - 健康检查:`GetHealth`,后端容器是否可用。
-- 输入电平:`SpeechLevel`,录音中的音量,只有声明了 `speech_level` 的后端才需要实现。
+- 输入电平:`SpeechLevel`,录音中的音量,只有声明了特性 `speech-level` 的后端才需要实现。
 - 候选的消耗长度:`CandidateList.consumed_lens`(可选),每个候选选中后消耗的拼音字母数,空表示整段预编辑。
   多个拼音后端并存时,Gateway 靠它判断相同文字的候选是否等价(决策 0009)。
-- 词表:`SetVocabulary`,Gateway 整表下发热词和术语的正确写法(`phrases`,空表清空),后端用它偏向识别。只有声明了
-  `supports_vocabulary` 的后端才需要实现。错误写法的替换在 Gateway 本地做,不经过这份契约(决策 0008)。
-- 读深:`PinyinCandidates`(可选),只读,取当前候选快照更深的几页;只有声明了 `supports_candidate_depth` 的后端才需要实现。
+- 词表:`SetVocabulary`,Gateway 整表下发热词和术语的正确写法(`phrases`,空表清空),后端用它偏向识别。只有声明了特性
+  `vocabulary` 的后端才需要实现。错误写法的替换在 Gateway 本地做,不经过这份契约(决策 0008)。
+- 读深:`PinyinCandidates`(可选),只读,取当前候选快照更深的几页;只有声明了特性 `candidate-depth` 的后端才需要实现。
   声明后,后端的按键结果只需要带第一页候选,更深的页由 Gateway 在按键停顿后用它逐路要来整合(决策 0018)。
   契约:不改变组合状态、不使快照失效;返回的候选表前面部分与此前返回的完全一致,只在后面追加。
 
@@ -21,7 +23,7 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 
 - 后端不知道别的后端,也不知道前端。它只和 Gateway 说话。
 - 新增后端 = 一个新容器 + 在 Gateway 配置里登记,不改 Gateway 代码。
-- 能力以后端的声明为准,Gateway 不按名字推断。
+- 能力以后端的声明为准,Gateway 不按名字推断。声明是否合格,用 [`tools/pinshuo-probe`](../../tools/pinshuo-probe/README.md) 校验。
 - 音频不经过这份契约:引擎自己读麦克风,Gateway 只发按下、松开,收文字和电平。
 
 ## 已有的封装

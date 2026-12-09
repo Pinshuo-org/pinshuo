@@ -72,7 +72,7 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - `[gateway] vocabulary_dir`(不写,决策 0008):词表目录,里面 `voice-terms/*.txt`(每行 `正确写法 | 误识别写法`)和
   `hotwords/*.txt`(每行 `词 拼音`)。不写:`$XDG_DATA_HOME/pinshuo/vocabulary`(没有就用 `$HOME/.local/share/pinshuo/vocabulary`),
   它不存在而台阶输入法的 `…/taijie-ime/vocabulary` 存在时读台阶的;写 `"off"` 关闭。文件改了下一段语音就生效。
-  Gateway 用它做两件事:识别结果的本地替换(见 `voice_correction`),和把词表整表下发给声明了 `supports_vocabulary` 的后端
+  Gateway 用它做两件事:识别结果的本地替换(见 `voice_correction`),和把词表整表下发给声明了特性 `feature.pinshuo.dev/vocabulary` 的后端
   (`SetVocabulary`;连接上先发一次,之后内容变了再发,发失败 10 秒后再试)。日志只记数量,不记词表内容。
 - `[gateway] voice_correction`(true):识别结果出来后,按词表把误识别写法替换成正确写法,并让含术语的结果在选择卡上靠前。
   只作用在最终文字上,草稿不动;只在本地,不向引擎提交;自动选用的规则不变。设为 `false` 只关这一项,词表仍会下发给后端。
@@ -91,7 +91,7 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - 启动后某后端才上线并声明了已被占用的能力:两个后端都不路由该能力,状态为冲突(原因 `Conflict`)。
 - 协议版本与 Gateway 不兼容(`ENGINE_PROTOCOL_VERSION` 为 1):该后端标为不可用,原因 `ProtocolMismatch`,说明里写出它的版本。
   Gateway 照常启动,之后按退避时间重试发现。
-- 后端的声明(`engine_id`、`protocol_version`、`capabilities`、`engine_exclusive`)保存在登记表里,断开后仍保留,供 G2、G3 使用。
+- 后端的声明(`engine_id`、协议主版本、`feature.pinshuo.dev/*` 特性;不认识的键和修订号忽略)保存在登记表里,断开后仍保留,供 G2、G3 使用。
 
 ## 健康与降级
 

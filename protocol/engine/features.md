@@ -1,0 +1,93 @@
+# 引擎声明:版本、标签、注解与特性
+
+后端用 `GetCapabilities` 声明自己是什么、能做什么。声明的写法照搬 Kubernetes 的标签(labels)和注解(annotations),
+新能力加一个键就行,不用改 `engine.proto`,不用同时升级 Gateway 和所有后端。决策见 [0023](../../docs/decisions/0023-engine-declaration-annotations.md)。
+
+## 声明的结构
+
+`GetCapabilitiesResponse`:
+
+| 字段 | 含义 |
+| --- | --- |
+| `protocol` | `ProtocolVersion{major, minor}`,后端实现的协议版本 |
+| `engine_id` | 引擎标识,用于配置和日志(必填) |
+| `engine_version` | 后端自己的版本,自由格式,只用于显示和排查(建议填) |
+| `labels` | 身份和分类,短而稳定,例如 `pinshuo.dev/kind: ime` |
+| `annotations` | 特性和参数,例如 `feature.pinshuo.dev/candidate-depth: "1"` |
+
+声明在后端一次进程生命里保持不变;要改变就重启后端,Gateway 重连后重新读取。
+
+## 版本
+
+- `protocol.major`:不兼容的变化(改字段号、改语义、删 rpc)才加。Gateway 只路由给 `major` 与自己相同的后端,
+  不同则记为不兼容,不路由,稍后重试(后端可能被升级)。
+- `protocol.minor`:增加特性或可选字段时加一。只做记录和排查,**不参与兼容判断**。
+- 具体能用什么,看注解里的特性,不看 `minor`。`minor` 回答"这个后端是按哪一版文档写的",特性回答"它现在能做什么"。
+
+当前:`major = 1`,`minor = 0`。
+
+## 键的写法
+
+`[前缀/]名字`,和 Kubernetes 一样,但**键必须带前缀**,没有前缀的键无效。
+
+- 前缀:小写域名(`[a-z0-9-]` 的标签用 `.` 连接,每段不超过 63 字符),总长不超过 253。
+- 名字:小写字母、数字、`-`、`.`,首尾是字母或数字,最长 63。
+- 值:字符串,最长 256 字节。标签和注解两张表的键值合计不超过 16 KiB。
+- `pinshuo.dev` 和 `*.pinshuo.dev` 归项目保留。后端自己的扩展用自己的域名做前缀(例如 `vendor.example.com/note`)。
+
+保留前缀的分工:
+
+| 前缀 | 放在 | 含义 |
+| --- | --- | --- |
+| `pinshuo.dev/` | 标签 | 身份和分类 |
+| `feature.pinshuo.dev/` | 注解 | 特性。值是**修订号**(正整数,十进制) |
+| `param.pinshuo.dev/` | 注解 | 特性的参数,值的写法由对应特性规定 |
+
+## 读声明的规则(Gateway 和任何读声明的程序)
+
+1. **未知的键一律忽略**,不报错,不拒绝后端。这是向前兼容的根本:旧 Gateway 能连新后端。
+2. 特性只有在**修订号是自己认识的那一个**时才使用。修订号不同,当作没有声明。
+3. 缺少 `protocol` 按 `major = 0` 处理,即不兼容。
+4. 不得从 `engine_id`、容器名、目录名推断能力。
+
+## 写声明的规则(后端)
+
+1. 只声明真正实现的特性。声明了就必须实现对应的 rpc,不能返回 `UNIMPLEMENTED`。
+2. 没声明的可选特性,对应 rpc 返回 gRPC `UNIMPLEMENTED`(Gateway 不会调用)。
+3. 特性的依赖必须满足(见下表“要求”一列)。
+4. 填写 `engine_id`、`engine_version`;标签里至少有 `pinshuo.dev/kind`。
+5. 在 Rust 里用 `pinshuo_proto` 的构建器写,不要手拼键:
+   `GetCapabilitiesResponse::new(id).with_engine_version(..).with_label(label::KIND, "ime").with_capability(Capability::Pinyin).with_feature(feature::CANDIDATE_DEPTH)`。
+
+## 已登记的特性
+
+修订号都是 `1`。键全名是 `feature.pinshuo.dev/<名字>`。
+
+| 名字 | 含义 | 要求 | 门控的 rpc |
+| --- | --- | --- | --- |
+| `pinyin` | 拼音输入 | | `PinyinKey`、`PinyinSelect`、`PinyinReset` |
+| `speech` | 语音输入(按住说话) | | `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel` |
+| `exclusive` | 拼音与语音共用一个引擎,同一时间只有一个会话占用;冲突返回 `ENGINE_HELD_BY_*` | `pinyin` 和 `speech` | |
+| `speech-level` | 录音中报告输入电平 | `speech` | `SpeechLevel` |
+| `vocabulary` | 接受 Gateway 下发的词表(决策 0008) | `speech` | `SetVocabulary` |
+| `candidate-depth` | 接受读深(决策 0018) | `pinyin` | `PinyinCandidates` |
+
+至少要声明 `pinyin` 或 `speech` 其中一项。
+
+## 已登记的标签
+
+| 键 | 取值 | 含义 |
+| --- | --- | --- |
+| `pinshuo.dev/kind` | `ime`、`asr`、`fake` | 输入法后端、语音识别适配后端、测试用 |
+
+## 怎么加一个新特性
+
+1. 在这里登记名字、含义、要求、门控的 rpc。需要新 rpc 或新消息时,先改 `engine.proto`(只增不改),并把 `protocol.minor` 加一。
+2. 在 `crates/pinshuo-proto/src/declaration.rs` 的 `feature` 模块加常量,进 `KNOWN` 表,必要时在 `validate` 里加依赖规则。
+3. 声明了它的后端实现 rpc;Gateway 用 `feature_enabled` 决定是否调用;`pinshuo-probe` 在 `tools/pinshuo-probe/src/checks.rs` 加行为检查。
+4. 特性的用法发生不兼容变化时,**不要改旧修订号的含义**:加一个新修订号。Gateway 认识新修订号之前会忽略它,旧后端照常工作。
+
+## 校验
+
+`tools/pinshuo-probe` 按这份文档校验一个后端,见它的 [README](../../tools/pinshuo-probe/README.md)。
+`GetCapabilitiesResponse::validate()`(`pinshuo-proto`)检查声明本身:键值写法、修订号、特性依赖、保留域名下的拼写。

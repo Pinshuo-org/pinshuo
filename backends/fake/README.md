@@ -69,7 +69,7 @@ pinshuo-backend-fake --listen tcp:127.0.0.1:50051 --capability speech --delay-ms
 
 ## 能力与互斥
 
-- 能力声明含所选的能力,`engine_exclusive` 恒为真,`protocol_version` 为 1。
+- 能力声明含所选的能力(`feature.pinshuo.dev/pinyin`、`feature.pinshuo.dev/speech`);两项都声明时再声明 `feature.pinshuo.dev/exclusive`;`--speech-level`、`--vocabulary`、读深分别对应 `speech-level`、`vocabulary`、`candidate-depth`;标签 `pinshuo.dev/kind` 为 `fake`;`protocol.major` 为 1。
 - 拼音和语音共用一个引擎:同一时间只有一个拼音组合或一个语音会话。
   冲突返回协议里的业务错误码(`ENGINE_HELD_BY_PINYIN`、`ENGINE_HELD_BY_SPEECH`、
   `SESSION_SPEECH_IN_PROGRESS`),不是 gRPC 传输错误。

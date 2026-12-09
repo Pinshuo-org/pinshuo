@@ -15,7 +15,7 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 
 ## 这个后端在仓库里的位置(以仓库里已提交的代码为准)
 
-- 后端 id 是 `xunfei`,一个后端同时声明拼音和语音,两者共用同一个输入法,`engine_exclusive` 为真。
+- 后端 id 是 `xunfei`,一个后端同时声明拼音和语音,两者共用同一个输入法,声明 `feature.pinshuo.dev/exclusive`。
 - deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/xunfei.sock`,`request_timeout_ms = 2000`,并写在 `pinyin_engines` 和 `speech_engines` 里。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
 - 本机目录是 backends/xunfei/(Rust 包)和 backends/asr/services/xunfei/(容器,Containerfile 在 backends/asr/services/xunfei/Containerfile),在 deploy/compose.override.yaml 里作为 `asr-xunfei` 服务起;deploy/pinshuo.sh 把它当作语音引擎 `xunfei`,`build asr-xunfei` 和 `up` 靠那个 Containerfile 是否存在判断有没有源码。这两个目录都被 .gitignore 忽略。
 
@@ -33,7 +33,7 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 进程与健康
 - 命令行至少有 `--listen <unix:/绝对路径 | tcp:127.0.0.1:端口>` 和 `--engine-id <id>`。取值无效直接报错并以退出码 2 退出,不静默改用默认值;启动或运行失败退出码 1;收到 Ctrl-C 或 SIGINT 正常退出(0),并删除自己的 socket 文件。unix 路径必须是绝对路径,父目录存在,路径本身不存在,不覆盖已有文件。
 - 先起 gRPC 服务,`GetHealth` 报启动中(`HEALTH_REASON_STARTING`);再在后台检查依赖、启动输入法。缺依赖或启动失败时服务保持运行,`GetHealth` 报不可用或依赖缺失并在 `detail` 里说明缺什么;不要直接退出。后端缺席时 Gateway 照常启动,这一路显示不可用,后端起来后自动恢复。
-- `GetCapabilities` 只声明它真能做的(`protocol_version` 为 1)。拼音和语音共用同一个引擎时 `engine_exclusive` 为真:同一时间只有一个拼音组合或语音会话,冲突返回业务错误码(`ENGINE_HELD_BY_PINYIN`、`ENGINE_HELD_BY_SPEECH`、`SESSION_SPEECH_IN_PROGRESS`),不排队,也不用 gRPC 传输错误代替。
+- `GetCapabilities` 只声明它真能做的(协议主版本 `protocol.major` 为 1;能力是注解里的特性,例如 `feature.pinshuo.dev/pinyin`、`feature.pinshuo.dev/speech`,值是修订号 `"1"`)。拼音和语音共用同一个引擎时声明 `feature.pinshuo.dev/exclusive`:同一时间只有一个拼音组合或语音会话,冲突返回业务错误码(`ENGINE_HELD_BY_PINYIN`、`ENGINE_HELD_BY_SPEECH`、`SESSION_SPEECH_IN_PROGRESS`),不排队,也不用 gRPC 传输错误代替。
 - 业务错误放在响应的 `error` 分支里;gRPC 状态码只用于传输和协议层面的失败。没声明的可选能力被调用时返回 `UNIMPLEMENTED`。
 
 拼音(如果声明)
@@ -41,12 +41,12 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 - 候选是全表(`CandidateList.texts`),`page_size` 默认 5;`PinyinSelect` 的 `index` 是全表下标;快照只对发起它的 `session_id` 有效,过期返回 `STALE_SNAPSHOT`。部分上屏返回 `COMMITTED`,带 `commit_text` 和剩余的 `preedit`,候选按剩余拼音重新生成。
 - 尽量给出 `consumed_lens`:多个拼音后端并存时,Gateway 靠它判断相同文字的候选是否等价,部分选词后让其余后端对齐到剩余拼音(0009)。预编辑里允许有撇号,Gateway 比较时只看字母;预编辑里有字母和撇号以外的字符时,这一路无法重放而被踢出该段组合。
 - `PinyinReset` 必须彻底:清空组合,让旧快照失效。Gateway 会"先重置、再把这一段的字母逐个重放"来对齐各后端或重算某一段(0009、0021),所以重放后的预编辑和候选必须与全新输入完全一致。后端多是单实例引擎:不同 `session_id` 的组合不能串,重置要让出引擎。
-- 速度是硬指标:次要拼音后端的按键超过 `pinyin_lane_wait_ms`(默认 150 毫秒)没回答就退出该段组合;逐段解析的次要后端限时默认 600 毫秒;连续 3 次没赶上会被淘汰数秒再试探(0021)。所以第一页候选要尽快给出。读更深的页:声明 `supports_candidate_depth` 并实现 `PinyinCandidates`(只读、不改变组合、返回的候选前面部分与此前一致,只在后面追加);做不到就别声明,也不要靠拖慢按键换候选数。
+- 速度是硬指标:次要拼音后端的按键超过 `pinyin_lane_wait_ms`(默认 150 毫秒)没回答就退出该段组合;逐段解析的次要后端限时默认 600 毫秒;连续 3 次没赶上会被淘汰数秒再试探(0021)。所以第一页候选要尽快给出。读更深的页:声明 `feature.pinshuo.dev/candidate-depth` 并实现 `PinyinCandidates`(只读、不改变组合、返回的候选前面部分与此前一致,只在后面追加);做不到就别声明,也不要靠拖慢按键换候选数。
 
 语音(如果声明)
 - 音频不经过 Pinshuo:引擎自己读麦克风,Gateway 只发 `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel`,收文字(和可选的电平)。同一时间只有一个语音会话。
 - `SpeechPoll` 返回 `pending`、`draft`(中间结果,可变)、`final_result`(可确认,可以重复返回)或 `no_speech`(会话结束,不需要 ack)。`SpeechAck` 在没有 final 时返回 `FINAL_NOT_READY`;`SpeechCancel` 随时可以,丢弃草稿和结果、释放引擎,不重启引擎。不属于该会话的请求返回 `UNKNOWN_SESSION`。
-- 可选:`speech_level`(录音中的输入电平,0 到 1,只是一个数,不保存音频)和 `supports_vocabulary`(`SetVocabulary` 整表下发,只当作"这些词要认对"的提示,不是替换规则)。没声明的 Gateway 不会调用。
+- 可选:`feature.pinshuo.dev/speech-level`(录音中的输入电平,0 到 1,只是一个数,不保存音频)和 `feature.pinshuo.dev/vocabulary`(`SetVocabulary` 整表下发,只当作"这些词要认对"的提示,不是替换规则)。没声明的 Gateway 不会调用。
 - 松开后等最终结果的上限由 Gateway 的 `speech_final_timeout_ms`(默认 10000)决定,超过就结束这段语音,拼音照常可用。
 
 隐私
@@ -93,7 +93,7 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 
 ## Where this backend sits in the repository (as committed code says)
 
-- The backend id is `xunfei`. One backend declares both pinyin and voice; both share the same IME, so `engine_exclusive` is true.
+- The backend id is `xunfei`. One backend declares both pinyin and voice; both share the same IME, so it declares `feature.pinshuo.dev/exclusive`.
 - deploy/gateway.toml already registers it: address `unix:/run/pinshuo/xunfei.sock`, `request_timeout_ms = 2000`, and it is listed in both `pinyin_engines` and `speech_engines`. So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
 - The local directories are backends/xunfei/ (a Rust package) and backends/asr/services/xunfei/ (the container; its Containerfile is backends/asr/services/xunfei/Containerfile), started as the `asr-xunfei` service from deploy/compose.override.yaml. deploy/pinshuo.sh treats it as the voice engine `xunfei`, and `build asr-xunfei` and `up` decide whether source exists by whether that Containerfile exists. Both directories are ignored by .gitignore.
 
@@ -111,7 +111,7 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 Process and health
 - The command line has at least `--listen <unix:/absolute/path | tcp:127.0.0.1:port>` and `--engine-id <id>`. An invalid value is an error with exit code 2, never a silent default; a start-up or runtime failure exits with 1; Ctrl-C or SIGINT ends normally (0) and removes the backend's own socket file. A unix path must be absolute, its parent must exist, the path itself must not exist, and nothing existing is overwritten.
 - Start the gRPC server first, with `GetHealth` reporting starting (`HEALTH_REASON_STARTING`); then check dependencies and start the IME in the background. If a dependency is missing or start-up fails, keep the server running and let `GetHealth` report unavailable or dependency-missing, with what is missing in `detail`; do not exit. When a backend is absent the Gateway still starts and shows that lane as unavailable, and recovers when the backend comes up.
-- `GetCapabilities` declares only what the backend can really do (`protocol_version` is 1). When pinyin and voice share one engine, `engine_exclusive` is true: only one pinyin composition or voice session at a time, and a conflict returns a business error code (`ENGINE_HELD_BY_PINYIN`, `ENGINE_HELD_BY_SPEECH`, `SESSION_SPEECH_IN_PROGRESS`), without queueing and without a gRPC transport error instead.
+- `GetCapabilities` declares only what the backend can really do (`protocol.major` is 1; capabilities are features in the annotations, for example `feature.pinshuo.dev/pinyin` and `feature.pinshuo.dev/speech`, with the revision `"1"` as value). When pinyin and voice share one engine, declare `feature.pinshuo.dev/exclusive`: only one pinyin composition or voice session at a time, and a conflict returns a business error code (`ENGINE_HELD_BY_PINYIN`, `ENGINE_HELD_BY_SPEECH`, `SESSION_SPEECH_IN_PROGRESS`), without queueing and without a gRPC transport error instead.
 - Business errors go in the response's `error` branch; gRPC status codes are for transport and protocol failures only. An optional capability that was not declared returns `UNIMPLEMENTED` when called.
 
 Pinyin (if declared)
@@ -119,12 +119,12 @@ Pinyin (if declared)
 - Candidates are the full list (`CandidateList.texts`) and `page_size` defaults to 5. `PinyinSelect.index` is an index into the full list. A snapshot is valid only for the `session_id` that got it, and an expired one returns `STALE_SNAPSHOT`. A partial commit returns `COMMITTED` with `commit_text` and the remaining `preedit`, and the candidates are regenerated for the remaining pinyin.
 - Provide `consumed_lens` where you can. With several pinyin backends the Gateway uses it to decide whether candidates with the same text are equivalent and to align the other backends to the remaining pinyin after a partial selection (0009). Apostrophes in the preedit are fine, since the Gateway compares letters only; any other non-letter character makes replay impossible and the lane drops out of that composition.
 - `PinyinReset` must be thorough: clear the composition and invalidate old snapshots. The Gateway "resets, then replays the letters of a segment one by one" to align backends or to recompute one segment (0009, 0021), so after a replay the preedit and candidates must be identical to fresh input. Backends are usually single-instance engines: compositions of different `session_id`s must not mix, and a reset must release the engine.
-- Speed is a hard requirement. A secondary pinyin backend that does not answer a key within `pinyin_lane_wait_ms` (default 150 ms) drops out of that composition; for segment resolution the default limit for secondary backends is 600 ms; three misses in a row get a lane evicted for a few seconds before it is probed again (0021). So deliver the first page of candidates as fast as you can. For deeper pages, declare `supports_candidate_depth` and implement `PinyinCandidates` (read-only, no change to the composition, the earlier part of the returned list identical to what was returned before, only appended to). If you cannot, do not declare it, and do not slow down keys to get more candidates.
+- Speed is a hard requirement. A secondary pinyin backend that does not answer a key within `pinyin_lane_wait_ms` (default 150 ms) drops out of that composition; for segment resolution the default limit for secondary backends is 600 ms; three misses in a row get a lane evicted for a few seconds before it is probed again (0021). So deliver the first page of candidates as fast as you can. For deeper pages, declare `feature.pinshuo.dev/candidate-depth` and implement `PinyinCandidates` (read-only, no change to the composition, the earlier part of the returned list identical to what was returned before, only appended to). If you cannot, do not declare it, and do not slow down keys to get more candidates.
 
 Voice (if declared)
 - Audio does not pass through Pinshuo: the engine reads the microphone itself, and the Gateway only sends `SpeechPress`, `SpeechRelease`, `SpeechPoll`, `SpeechAck` and `SpeechCancel` and receives text (and optionally a level). Only one voice session at a time.
 - `SpeechPoll` returns `pending`, `draft` (an intermediate result that may change), `final_result` (can be confirmed, and may be returned repeatedly) or `no_speech` (the session ends, no ack needed). `SpeechAck` returns `FINAL_NOT_READY` when there is no final yet; `SpeechCancel` is allowed at any time, drops the draft and result and releases the engine without restarting it. A request that does not belong to the session returns `UNKNOWN_SESSION`.
-- Optional: `speech_level` (the input level while recording, 0 to 1, just a number, no audio kept) and `supports_vocabulary` (`SetVocabulary` sends the whole list; treat it only as a hint that these words must be recognized correctly, not as replacement rules). The Gateway never calls what is not declared.
+- Optional: `feature.pinshuo.dev/speech-level` (the input level while recording, 0 to 1, just a number, no audio kept) and `feature.pinshuo.dev/vocabulary` (`SetVocabulary` sends the whole list; treat it only as a hint that these words must be recognized correctly, not as replacement rules). The Gateway never calls what is not declared.
 - The wait for the final result after release is bounded by the Gateway's `speech_final_timeout_ms` (default 10000); after that this utterance ends and pinyin keeps working.
 
 Privacy

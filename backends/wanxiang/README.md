@@ -1,6 +1,6 @@
 # 万象后端(backends/wanxiang)
 
-拼说的万象拼音后端。用 `librime` 驱动万象拼音方案(`rime_wanxiang`),只声明拼音能力(`CAPABILITY_PINYIN`),不声明独占(`engine_exclusive=false`):多个会话可以同时组合。语音与 `SetVocabulary` RPC 一律返回 `UNIMPLEMENTED`。
+拼说的万象拼音后端。用 `librime` 驱动万象拼音方案(`rime_wanxiang`),只声明拼音能力(`feature.pinshuo.dev/pinyin`),不声明独占(没有 `feature.pinshuo.dev/exclusive`):多个会话可以同时组合。语音与 `SetVocabulary` RPC 一律返回 `UNIMPLEMENTED`。
 
 - 对外:按 `protocol/engine/engine.proto` 提供 gRPC 服务 `pinshuo.engine.v1.EngineService`。
 - 对内:直接用 Rust 调 `librime` 的 C API(`rime_get_api()` 返回的函数表,`src/rime.rs`),没有 C 代码(决策 0017);协议层(`src/engine.rs`)把部分选词转换成"当场上屏 + 清空重放剩余拼音",并将预编辑里的音节空格换成撇号(`'`),与 Gateway 多拼音重放约定一致(决策 0010)。

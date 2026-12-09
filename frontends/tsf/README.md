@@ -92,7 +92,7 @@ Windows(交叉编译出 exe,在真实 Windows 上跑):
 - 只在一个测试窗口里测了组合。没有在 Notepad、浏览器、Electron、商店应用(AppContainer)等真实应用里逐个验证;DLL 的 DACL 里有 AppContainer 项,但没有从真正的 AppContainer 进程连过。
 - 管道的 DACL 是读出来核对的,没有用另一个用户或另一个完整性级别的进程实际尝试过被拒绝。
 - 没有用真实 Gateway 联调,只用了假 Gateway;延迟没有量(决策 0002 的"延迟"一项仍未结)。
-- 只测了美式键盘上的标点翻译。
+- 只测了美式键盘上的标点翻译。全角/半角和中文标点(`crates/pinshuo-symbols`)也按美式布局翻译 Shift 符号(`dll/src/keys.rs` 的 `shifted_symbol_keysym`);Windows 上没有悬浮工具栏,要切换就直接改 `symbol-width`(`half`/`full`)和 `punctuation`(`english`/`chinese`)两个配置文件,代理每次按符号键读。设置打开后,没有组合时每个符号键都多一次管道往返。这条路径只有代理一侧的 Linux 测试(`proxy/tests/symbols.rs`)和 Windows 目标的编译检查,没有在真实应用里试过。
 - 没有压力和长时间运行测试,没有查内存泄漏;也没测杀掉代理进程后 DLL 的恢复。DLL 里 `Core` 和组合 sink 之间有一个引用环,在 `Deactivate` 里解开,宿主不调 `Deactivate` 就退出时只会泄漏到进程结束。
 - 没有语音、界面辅助进程、组合文字的下划线、非美式键盘、安装包和签名。
 - 与旧 C++ 版的已知差异:只接受 `127.0.0.1:端口` 形式的 Gateway 地址(拒绝 `unix:`);`frontend_id` 是 `tsf`(旧代理发 `fcitx5`);`Caret` 和定时器没有移植;截断的 Focus 消息不再算失焦。

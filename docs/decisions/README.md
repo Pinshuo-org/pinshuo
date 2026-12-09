@@ -27,3 +27,5 @@
 | [0019](0019-sogou-shim-in-rust.md) | 搜狗后端的本机适配层改用 Rust,淘汰其 C++ 实现 |
 | [0020](0020-remaining-cpp-plan.md) | 剩余的 C++:fcitx5 保留薄壳,其余改成 Rust |
 | [0021](0021-segmented-streaming-composition.md) | 分段流式输入:按键不等应答,待定段可随机回到任意位置修改(提议) |
+| [0022](0022-input-context-rerank.md) | 输入上下文:前端报告程序和光标前的文字,Gateway 本地给候选重排 |
+| [0023](0023-engine-declaration-annotations.md) | 引擎声明改成版本加标签和注解,并新增后端校验程序 |

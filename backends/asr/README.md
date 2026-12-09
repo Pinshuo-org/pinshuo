@@ -1,6 +1,6 @@
 # 语音适配后端(backends/asr)
 
-把台阶输入法(taijie-ime)一族的识别服务按拼说的引擎协议(`protocol/engine`)暴露出来。一个进程接一个识别服务,只声明语音能力,`engine_exclusive=false`。
+把台阶输入法(taijie-ime)一族的识别服务按拼说的引擎协议(`protocol/engine`)暴露出来。一个进程接一个识别服务,只声明语音能力(特性 `feature.pinshuo.dev/speech`),不声明 `feature.pinshuo.dev/exclusive`。
 
 五个识别服务(`sensevoice`、`funasr`、`qwen`、`azure`、`xunfei`)都已容器化:一个容器里同时跑识别服务和适配后端(见下文"容器化的引擎"),不依赖宿主机上的 systemd 用户服务。适配后端二进制本身仍支持 `--socket` 接一个自己运行的识别服务(协议是 JSON 行),但仓库不再提供只含适配后端的镜像;要这样用,自己编译或在别的镜像里带上二进制。
 
@@ -55,7 +55,7 @@ pinshuo-backend-asr --listen unix:/run/pinshuo/sensevoice.sock --engine-id sense
   --level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"
 ```
 
-`--level-command` 可选;设置后能力声明里 `speech_level` 为真,Gateway 会推输入电平(只算音量,不保存音频)。
+`--level-command` 可选;设置后能力声明里有 `feature.pinshuo.dev/speech-level` 特性,Gateway 会推输入电平(只算音量,不保存音频)。
 容器和编排见 `services/` 与 `deploy/pinshuo.sh`(`bash deploy/pinshuo.sh build asr`,`up` 会为每个模型齐全的引擎起一个容器)。容器里的入口脚本会替你补上 `--socket`。
 
 ## 行为
