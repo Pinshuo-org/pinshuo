@@ -8,7 +8,7 @@
 //!
 //! 隐私:状态里只有能力、后端标识和 Gateway 给的简短说明,没有识别文字或拼音内容。
 
-use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
 use serde::Serialize;
 
@@ -77,6 +77,10 @@ pub struct Row {
     pub color: String,
     /// 后端声明的能力标识,面板据此把它挂在对应能力下面。
     pub caps: Vec<&'static str>,
+    /// 后端的托管方式:"容器"、"进程"、"未知"(Gateway 没声明或太旧)。其他行为空。
+    pub hosting: &'static str,
+    /// 后端的位置:"本地"、"远程"、"未知"。其他行为空。
+    pub location: &'static str,
 }
 
 /// 托盘要显示的全部内容。
@@ -124,6 +128,29 @@ fn reason_text(reason: i32) -> &'static str {
         Ok(StatusReason::Other) => "其他原因",
         _ => "",
     }
+}
+
+fn hosting_name(value: i32) -> &'static str {
+    match HostingMode::try_from(value) {
+        Ok(HostingMode::Container) => "容器",
+        Ok(HostingMode::Process) => "进程",
+        _ => "未知",
+    }
+}
+
+fn location_name(value: i32) -> &'static str {
+    match HostLocation::try_from(value) {
+        Ok(HostLocation::Local) => "本地",
+        Ok(HostLocation::Remote) => "远程",
+        _ => "未知",
+    }
+}
+
+/// 整行文字末尾的一段:"容器 · 本地";没声明的写成"托管方式未知"、"位置未知",不留含糊的"未知 · 未知"。
+fn place_text(hosting: &str, location: &str) -> String {
+    let hosting = if hosting == "未知" { "托管方式未知" } else { hosting };
+    let location = if location == "未知" { "位置未知" } else { location };
+    format!("{hosting} · {location}")
 }
 
 fn clip(text: &str) -> String {
@@ -199,12 +226,14 @@ fn backend_row(backend: &BackendStatus) -> Row {
         }
     };
     let keys = backend.capabilities.iter().map(|c| capability_key(*c)).filter(|k| *k != "unknown").collect();
-    Row { key: id.to_string(), color: color.to_string(), caps: keys, ..node(Kind::Backend, level, name, state, detail, text) }
+    let (hosting, location) = (hosting_name(backend.hosting), location_name(backend.location));
+    let text = format!("{text} · {}", place_text(hosting, location));
+    Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, ..node(Kind::Backend, level, name, state, detail, text) }
 }
 
 /// 一行状态的公共部分;能力和后端再补上自己的标识、颜色。
 fn node(kind: Kind, level: Level, name: &str, state: &str, detail: String, text: String) -> Row {
-    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new() }
+    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "" }
 }
 
 /// 把辅助进程眼里的状态整理成托盘内容。
@@ -305,6 +334,8 @@ mod tests {
             state: state as i32,
             reason: reason as i32,
             detail: detail.into(),
+            hosting: HostingMode::Container as i32,
+            location: HostLocation::Local as i32,
         }
     }
 
@@ -348,8 +379,8 @@ mod tests {
                 "Gateway:在线",
                 "拼音:可用",
                 "语音:可用",
-                "豆包:运行中(用于拼音、语音)",
-                "Fun-ASR:运行中(用于语音)",
+                "豆包:运行中(用于拼音、语音) · 容器 · 本地",
+                "Fun-ASR:运行中(用于语音) · 容器 · 本地",
             ]
         );
     }
@@ -380,7 +411,7 @@ mod tests {
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Warn, "语音仍有别的后端可用,整体只是警告");
         assert_eq!(model.tooltip, "拼说:1/2 个后端在运行");
-        assert!(texts(&model).contains(&"Fun-ASR:未运行(连不上:拒绝连接)"), "{:?}", texts(&model));
+        assert!(texts(&model).contains(&"Fun-ASR:未运行(连不上:拒绝连接) · 容器 · 本地"), "{:?}", texts(&model));
         assert!(texts(&model).contains(&"语音:可用"));
     }
 
@@ -448,7 +479,28 @@ mod tests {
         assert_eq!(doubao["caps"], serde_json::json!(["pinyin", "speech"]), "一个后端可以挂在不止一种能力下面");
         let funasr = &rows[5];
         assert_eq!((funasr["state"].as_str(), funasr["level"].as_str(), funasr["detail"].as_str()), (Some("未运行"), Some("down"), Some("连不上:拒绝连接")));
-        assert_eq!(funasr["text"], "Fun-ASR:未运行(连不上:拒绝连接)", "整行文字不变,托盘提示和测试照读");
+        assert_eq!(funasr["text"], "Fun-ASR:未运行(连不上:拒绝连接) · 容器 · 本地", "整行文字末尾带托管方式和位置,托盘提示和测试照读");
+        assert_eq!((doubao["hosting"].as_str(), doubao["location"].as_str()), (Some("容器"), Some("本地")), "面板的胶囊读这两个字段");
+        assert_eq!((rows[2]["hosting"].as_str(), rows[2]["location"].as_str()), (Some(""), Some("")), "只有后端行带托管方式和位置");
+    }
+
+    #[test]
+    fn backend_rows_say_how_they_are_hosted_and_where() {
+        let mut overview = healthy();
+        overview.backends[0].hosting = HostingMode::Process as i32;
+        overview.backends[0].location = HostLocation::Remote as i32;
+        // 没声明(或 Gateway 太旧、不带这两个字段):写"未知",不当成容器或本地。
+        overview.backends[1].hosting = HostingMode::Unspecified as i32;
+        overview.backends[1].location = HostLocation::Unspecified as i32;
+        let model = build(&Presence::Frontend(overview));
+        let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
+        let rows = json["rows"].as_array().unwrap();
+        assert_eq!((rows[4]["hosting"].as_str(), rows[4]["location"].as_str()), (Some("进程"), Some("远程")));
+        assert_eq!(rows[4]["text"], "豆包:运行中(用于拼音、语音) · 进程 · 远程");
+        assert_eq!((rows[5]["hosting"].as_str(), rows[5]["location"].as_str()), (Some("未知"), Some("未知")));
+        assert_eq!(rows[5]["text"], "Fun-ASR:运行中(用于语音) · 托管方式未知 · 位置未知");
+        // 状态不受影响:托管方式和位置只是标注。
+        assert_eq!(model.level, Level::Ok);
     }
 
     #[test]

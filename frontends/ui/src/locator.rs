@@ -18,6 +18,9 @@ use serde::Deserialize;
 const SCRIPT: &str = include_str!("../kwin/pinshuo-caret.js");
 const BUS_NAME: &str = "org.pinshuo.Ui";
 const SCRIPT_NAME: &str = "pinshuo-caret";
+/// 一次性脚本:报告此刻的鼠标位置(托盘面板用,见 `State::cursor`)。
+const CURSOR_SCRIPT: &str = include_str!("../kwin/pinshuo-cursor.js");
+const CURSOR_SCRIPT_NAME: &str = "pinshuo-cursor";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Output {
@@ -48,6 +51,21 @@ impl Located {
     }
 }
 
+/// 鼠标指针的全局逻辑坐标。
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct CursorAt {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl CursorAt {
+    /// 解析 `pinshuo-cursor.js` 报告的 JSON。不是有限数一律当作没有报告。
+    pub fn parse(json: &str) -> Option<CursorAt> {
+        let c: CursorAt = serde_json::from_str(json).ok()?;
+        (c.x.is_finite() && c.y.is_finite()).then_some(c)
+    }
+}
+
 type Waiter = Box<dyn FnOnce(Option<Located>) + Send>;
 type Listener = Box<dyn Fn(Located) + Send + Sync>;
 type Rescan = Box<dyn Fn() + Send + Sync>;
@@ -67,6 +85,10 @@ pub struct State {
     inner: Mutex<Inner>,
     listener: OnceLock<Listener>,
     rescan: OnceLock<Rescan>,
+    /// 叫 KWin 跑一次鼠标位置脚本的回调,只设一次。
+    cursor_probe: OnceLock<Rescan>,
+    /// 此刻有人在等鼠标位置:脚本的报告送给它。
+    cursor_wait: Mutex<Option<std::sync::mpsc::Sender<CursorAt>>>,
 }
 
 impl State {
@@ -83,6 +105,31 @@ impl State {
     /// 候选窗可能已经报告过(当时没有卡片,回了 false),之后几何不再变,它就一直可见。此时要叫脚本再报告一次。
     pub fn on_rescan(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.rescan.set(Box::new(f));
+    }
+
+    /// 设置"叫 KWin 报告一次鼠标位置"的回调,只设一次。
+    pub fn on_cursor_probe(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.cursor_probe.set(Box::new(f));
+    }
+
+    /// 问 KWin 此刻的鼠标位置,最多等 `timeout`。会阻塞调用线程,所以只在不是 D-Bus 线程的地方调用(托盘面板显示前,在 Qt 主线程上)。
+    /// 没有 KWin 脚本能力或超时返回 `None`。
+    pub fn cursor(&self, timeout: Duration) -> Option<CursorAt> {
+        let probe = self.cursor_probe.get()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.cursor_wait.lock().unwrap() = Some(tx);
+        probe();
+        let got = rx.recv_timeout(timeout).ok();
+        *self.cursor_wait.lock().unwrap() = None;
+        got
+    }
+
+    /// 脚本报告了鼠标位置。没人在等(超时之后才到)就丢掉。
+    pub fn report_cursor(&self, cursor: CursorAt) -> bool {
+        match self.cursor_wait.lock().unwrap().take() {
+            Some(tx) => tx.send(cursor).is_ok(),
+            None => false,
+        }
     }
 
     /// 此刻是否有卡片靠系统候选窗的位置显示。
@@ -174,12 +221,18 @@ impl Endpoint {
             None => false,
         }
     }
+
+    /// 脚本报告了鼠标位置(一个 JSON 字符串)。返回是否有人在等。
+    async fn cursor(&self, json: String) -> bool {
+        CursorAt::parse(&json).is_some_and(|c| self.state.report_cursor(c))
+    }
 }
 
 /// 在会话总线上占服务名、导出 `Locate`,并让 KWin 装载脚本。成功时返回连接(丢掉它就断开),失败返回原因
 /// (不是 KDE、没有 KWin、没有会话总线等),调用方此时不声明 `locates_system_popup`。
 pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
-    let script = write_script()?;
+    let script = write_script("pinshuo-ui-caret.js", SCRIPT)?;
+    let cursor_script = write_script("pinshuo-ui-cursor.js", CURSOR_SCRIPT)?;
     let conn = zbus::connection::Builder::session()
         .map_err(|e| format!("没有会话总线: {e}"))?
         .name(BUS_NAME)
@@ -203,7 +256,34 @@ pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
     }
     kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin 无法运行脚本: {e}"))?;
     install_rescan(&state, &conn, script);
+    install_cursor_probe(&state, &conn, cursor_script);
+    let _ = GLOBAL.set(state);
     Ok(conn)
+}
+
+/// 本进程的位置状态,托盘面板(在 Qt 主线程上)用它问鼠标位置。只有装载 KWin 脚本成功时才有。
+static GLOBAL: OnceLock<Arc<State>> = OnceLock::new();
+
+/// 问 KWin 此刻的鼠标位置(托盘图标被点的那一刻,指针就在图标上)。没有 KWin 脚本或超时返回 `None`。会阻塞,不要在 D-Bus 线程上调用。
+pub fn cursor_now(timeout: Duration) -> Option<CursorAt> {
+    GLOBAL.get()?.cursor(timeout)
+}
+
+/// 每次要鼠标位置时重装一次一次性脚本(它一启动就报告一次)。同一时刻只装一次。
+fn install_cursor_probe(state: &Arc<State>, conn: &zbus::Connection, script: std::path::PathBuf) {
+    let busy = Arc::new(AtomicBool::new(false));
+    let conn = conn.clone();
+    let runtime = tokio::runtime::Handle::current();
+    state.on_cursor_probe(move || {
+        if busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (conn, busy, script) = (conn.clone(), busy.clone(), script.clone());
+        runtime.spawn(async move {
+            let _ = reload(&conn, &script, CURSOR_SCRIPT_NAME).await;
+            busy.store(false, Ordering::SeqCst);
+        });
+    });
 }
 
 /// 重新装载脚本:它启动时会对每个已有的窗口报告一次,此时 `wanted` 已经是真,候选窗随即被隐藏。
@@ -218,16 +298,16 @@ fn install_rescan(state: &Arc<State>, conn: &zbus::Connection, script: std::path
         }
         let (conn, busy, script) = (conn.clone(), busy.clone(), script.clone());
         runtime.spawn(async move {
-            let _ = reload(&conn, &script).await;
+            let _ = reload(&conn, &script, SCRIPT_NAME).await;
             busy.store(false, Ordering::SeqCst);
         });
     });
 }
 
-async fn reload(conn: &zbus::Connection, script: &std::path::Path) -> Result<(), zbus::Error> {
+async fn reload(conn: &zbus::Connection, script: &std::path::Path, name: &str) -> Result<(), zbus::Error> {
     let kwin = zbus::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting").await?;
-    let _: bool = kwin.call("unloadScript", &(SCRIPT_NAME,)).await.unwrap_or(false);
-    let id: i32 = kwin.call("loadScript", &(script.to_string_lossy().as_ref(), SCRIPT_NAME)).await?;
+    let _: bool = kwin.call("unloadScript", &(name,)).await.unwrap_or(false);
+    let id: i32 = kwin.call("loadScript", &(script.to_string_lossy().as_ref(), name)).await?;
     if id >= 0 {
         kwin.call_noreply("start", &()).await?;
     }
@@ -238,13 +318,14 @@ async fn reload(conn: &zbus::Connection, script: &std::path::Path) -> Result<(),
 pub async fn stop(conn: &zbus::Connection) {
     if let Ok(kwin) = zbus::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting").await {
         let _: Result<bool, _> = kwin.call("unloadScript", &(SCRIPT_NAME,)).await;
+        let _: Result<bool, _> = kwin.call("unloadScript", &(CURSOR_SCRIPT_NAME,)).await;
     }
 }
 
-fn write_script() -> Result<std::path::PathBuf, String> {
+fn write_script(file: &str, source: &str) -> Result<std::path::PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 XDG_RUNTIME_DIR")?;
-    let path = std::path::PathBuf::from(dir).join("pinshuo-ui-caret.js");
-    std::fs::write(&path, SCRIPT).map_err(|e| format!("无法写 {}: {e}", path.display()))?;
+    let path = std::path::PathBuf::from(dir).join(file);
+    std::fs::write(&path, source).map_err(|e| format!("无法写 {}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -377,5 +458,42 @@ mod tests {
         assert_eq!(second.lock().unwrap().clone().unwrap().unwrap().x, 4.0);
         // 第一个请求的定时器到点时不能碰第二个请求(它已经完成了)。
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[test]
+    fn cursor_parse_accepts_a_position_and_rejects_junk() {
+        assert_eq!(CursorAt::parse(r#"{"x":1920.5,"y":1060}"#), Some(CursorAt { x: 1920.5, y: 1060.0 }));
+        for bad in ["", "not json", "{}", r#"{"x":"a","y":2}"#, r#"{"x":1}"#] {
+            assert!(CursorAt::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cursor_is_unavailable_without_a_script_probe() {
+        let state = State::new();
+        assert_eq!(state.cursor(Duration::from_millis(20)), None);
+        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "没人在等");
+    }
+
+    #[test]
+    fn cursor_returns_what_the_script_reports() {
+        let state = State::new();
+        let reporter = state.clone();
+        // 扮演 KWin 脚本:被叫到后在另一个线程里报告位置。
+        state.on_cursor_probe(move || {
+            let reporter = reporter.clone();
+            std::thread::spawn(move || {
+                assert!(reporter.report_cursor(CursorAt { x: 1900.0, y: 1050.0 }));
+            });
+        });
+        assert_eq!(state.cursor(Duration::from_secs(2)), Some(CursorAt { x: 1900.0, y: 1050.0 }));
+    }
+
+    #[test]
+    fn cursor_gives_up_when_the_script_never_reports_and_ignores_a_late_report() {
+        let state = State::new();
+        state.on_cursor_probe(|| {});
+        assert_eq!(state.cursor(Duration::from_millis(30)), None);
+        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "超时后才到的报告被丢掉");
     }
 }

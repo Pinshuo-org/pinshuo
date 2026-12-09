@@ -16,7 +16,7 @@ use pinshuo_proto::client::{
 };
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
+    frontend_message, helper_message, CandidateCard, CardSegment, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
     Platform, Scene, SceneResult, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -141,6 +141,7 @@ fn card_scene(seq: u64) -> Scene {
             }),
             run_text: "今天".into(),
             picked_in_page: None,
+            segments: vec![],
         }),
         ..Default::default()
     }
@@ -705,6 +706,7 @@ fn multi_card(seq: u64, highlight: u32, rows: &[(&str, &[&str])], lanes: Vec<Pin
             }),
             run_text: String::new(),
             picked_in_page: None,
+            segments: vec![],
         }),
         ..Default::default()
     }
@@ -819,3 +821,78 @@ async fn four_pinyin_lanes_on_a_light_card_over_two_pages() {
     assert_eq!(state["preferred"], 0);
     assert_eq!(state["sources"].as_array().map(Vec::len), Some(2));
 }
+
+// ---------------------------------------------------------------------------
+// 流式分段输入的分段条(决策 0021)
+// ---------------------------------------------------------------------------
+
+fn seg(text: &str, resolved: bool, focused: bool) -> CardSegment {
+    CardSegment { text: text.into(), resolved, focused }
+}
+
+/// 一张带分段条的候选卡片:光标所在的段的候选页。
+fn segment_card(seq: u64, segments: Vec<CardSegment>, texts: &[&str]) -> Scene {
+    Scene {
+        seq,
+        card: Some(CandidateCard {
+            preedit: "ni hao".into(),
+            cursor: 6,
+            page: Some(CandidatePage {
+                snapshot: 40 + seq,
+                page_index: 0,
+                page_count: 1,
+                page_size: 5,
+                total: texts.len() as u32,
+                texts: texts.iter().map(|t| t.to_string()).collect(),
+                highlight_in_page: 0,
+                ..Default::default()
+            }),
+            run_text: String::new(),
+            picked_in_page: None,
+            segments,
+        }),
+        ..Default::default()
+    }
+}
+
+/// 有结果的段显示选中的文字,没有结果的显示拼音;光标所在的段高亮;界面拿到的段与前端发的一致、顺序不变。
+#[tokio::test]
+async fn the_segment_strip_reaches_the_card_in_order() {
+    let helper = Helper::spawn("the_segment_strip_reaches_the_card_in_order").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let segments = vec![seg("你", true, false), seg("hao", false, true), seg("ma", false, false)];
+    let state = show(&helper, &tx, &mut inbound, segment_card(1, segments, &["好", "号", "浩"])).await;
+    assert_eq!(
+        state["segments"],
+        json!([
+            {"text": "你", "resolved": true, "focused": false},
+            {"text": "hao", "resolved": false, "focused": true},
+            {"text": "ma", "resolved": false, "focused": false},
+        ])
+    );
+
+    // 光标移到第一段、第二段有了结果:同一条分段条,高亮换了位置。
+    let segments = vec![seg("你", true, true), seg("好", true, false), seg("ma", false, false)];
+    let state = show(&helper, &tx, &mut inbound, segment_card(2, segments, &["你", "尼", "泥"])).await;
+    assert_eq!(state["segments"][0]["focused"], true);
+    assert_eq!(state["segments"][1]["text"], "好");
+
+    // 同步组合的卡片没有分段条。
+    let state = show(&helper, &tx, &mut inbound, card_scene(3)).await;
+    assert_eq!(state["segments"], Value::Null);
+}
+
+/// 段多到放不下:不崩溃,仍然渲染出来(横向滚动由界面处理)。
+#[tokio::test]
+async fn a_very_long_segment_strip_still_renders() {
+    let helper = Helper::spawn("a_very_long_segment_strip_still_renders").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+    let mut segments: Vec<CardSegment> = (0..40).map(|i| seg(&format!("字{i}"), true, false)).collect();
+    segments[39].focused = true;
+    let state = show(&helper, &tx, &mut inbound, segment_card(1, segments, &["好"])).await;
+    assert_eq!(state["segments"].as_array().map(Vec::len), Some(40));
+}
+

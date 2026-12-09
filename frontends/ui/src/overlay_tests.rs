@@ -190,6 +190,7 @@ fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_
             }),
             run_text: run_text.into(),
             picked_in_page: None,
+            segments: vec![],
         }),
         ..Default::default()
     }
@@ -230,6 +231,7 @@ async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
             page: None,
             run_text: "今天你好".into(),
             picked_in_page: None,
+            segments: vec![],
         }),
         ..Default::default()
     }))
@@ -819,3 +821,63 @@ async fn no_overlay_without_layer_shell_and_it_says_so() {
     tx.send(scene_message(card_scene(1))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
 }
+
+// ---------------------------------------------------------------------------
+// 流式分段输入:候选卡带分段条时窗口接收鼠标(X11,真的指针),不带时仍然点击穿透;两种情况都不改变键盘焦点。
+// ---------------------------------------------------------------------------
+
+fn segment_scene(seq: u64) -> Scene {
+    let mut scene = typed_card_scene(seq, "ni hao", 3, 1, "");
+    if let Some(card) = scene.card.as_mut() {
+        card.segments = vec![
+            pinshuo_proto::ui::CardSegment { text: "你".into(), resolved: true, focused: false },
+            pinshuo_proto::ui::CardSegment { text: "hao".into(), resolved: false, focused: true },
+        ];
+    }
+    scene
+}
+
+/// 等一条助手消息,最多 `ms` 毫秒;没有就返回 None。
+async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Option<helper_message::Message> {
+    match tokio::time::timeout(Duration::from_millis(ms), inbound.message()).await {
+        Ok(Ok(Some(m))) => m.message,
+        _ => None,
+    }
+}
+
+#[tokio::test]
+#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
+    let focus_before = tool("xdotool", &["getwindowfocus"]);
+    let helper = Helper::spawn("x11-segment-click").await;
+    let (_tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
+    settle().await;
+    // 卡片原点 (394, 326);分段条在卡片内 (20, 8),高 30(字号 20),第一块从分段条左缘开始,块高 24、上下各留 3。
+    let (cx, cy) = (394_i64, 326_i64);
+    tool("xdotool", &["mousemove", &(cx + 20 + 12).to_string(), &(cy + 8 + 15).to_string(), "click", "1"]);
+    match message_within(&mut inbound, 3000).await {
+        Some(helper_message::Message::SegmentPicked(p)) => assert_eq!((p.scene_seq, p.index), (1, 0), "点第一块 = 第 0 段"),
+        other => panic!("点分段条应得到 SegmentPicked,实际 {other:?}"),
+    }
+
+    // 点第二个候选行:行在分段条下面 gap 6,每行 40 高、间隔 2;页内下标 1,快照是这一页的。
+    let row1_y = cy + 8 + 30 + 6 + (40 + 2) + 20;
+    tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
+    match message_within(&mut inbound, 3000).await {
+        Some(helper_message::Message::CandidatePicked(p)) => assert_eq!((p.scene_seq, p.index_in_page, p.snapshot), (1, 1, 1)),
+        other => panic!("点候选行应得到 CandidatePicked,实际 {other:?}"),
+    }
+    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "点选改变了输入焦点");
+}
+
+#[tokio::test]
+#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+async fn x11_a_plain_card_stays_click_through() {
+    let helper = Helper::spawn("x11-plain-click-through").await;
+    let (_tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), typed_card_scene(1, "ni", 3, 1, "")).await;
+    settle().await;
+    let (cx, cy) = (394_i64, 326_i64);
+    tool("xdotool", &["mousemove", &(cx + 100).to_string(), &(cy + 8 + 30 + 6 + 20).to_string(), "click", "1"]);
+    assert!(message_within(&mut inbound, 800).await.is_none(), "同步组合的卡片点击穿透,不应收到任何点选");
+}
+

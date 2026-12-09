@@ -28,6 +28,8 @@ pub struct View {
     pub pinyin_lanes: String,
     /// 多拼音后端:第一项(优选)的缘由,0 没有,1 锚定引擎的第一项,2 多数一致。
     pub pinyin_preferred: i32,
+    /// 流式分段输入的分段条(JSON 数组,见 `segments_json`);没有分段(同步组合)为空。非空时卡片接收鼠标。
+    pub segments: String,
 
     pub voice_visible: bool,
     pub voice_phase: i32,
@@ -81,6 +83,7 @@ impl View {
             if let Some(picked) = card.picked_in_page {
                 v.picked = picked as i32;
             }
+            v.segments = segments_json(&card.segments);
         }
 
         if let Some(voice) = &scene.voice {
@@ -154,6 +157,7 @@ impl View {
             "sources": serde_json::from_str::<Value>(&self.cand_sources).unwrap_or(Value::Null),
             "pinyin_lanes": serde_json::from_str::<Value>(&self.pinyin_lanes).unwrap_or(Value::Null),
             "preferred": self.pinyin_preferred,
+            "segments": serde_json::from_str::<Value>(&self.segments).unwrap_or(Value::Null),
             "voice": self.voice_visible,
             "phase": self.voice_phase,
             "outcome": self.voice_outcome,
@@ -186,6 +190,25 @@ pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String 
             let (name, color) = engines::describe(&lane.engine_id);
             let on = PinyinLaneState::try_from(lane.state) == Ok(PinyinLaneState::Active);
             json!({"id": lane.engine_id, "name": name, "color": color, "on": on})
+        })
+        .collect();
+    Value::Array(items).to_string()
+}
+
+/// 分段条(JSON 数组,按输入顺序):`text`、`resolved`(已有解析结果)、`focused`(光标所在的段)。
+/// 没有分段返回空串(界面据此不画分段条,卡片也保持点击穿透)。不截断:点击回传的是数组下标,
+/// 必须与协议里的 `segments` 下标一致;太长由界面横向滚动。至多一段高亮:协议里出现多个 focused 时只认第一个,界面不能因为坏值画出两个光标。
+pub fn segments_json(segments: &[pinshuo_proto::ui::CardSegment]) -> String {
+    if segments.is_empty() {
+        return String::new();
+    }
+    let mut seen_focus = false;
+    let items: Vec<Value> = segments
+        .iter()
+        .map(|s| {
+            let focused = s.focused && !seen_focus;
+            seen_focus |= focused;
+            json!({"text": s.text, "resolved": s.resolved, "focused": focused})
         })
         .collect();
     Value::Array(items).to_string()
@@ -329,7 +352,46 @@ mod tests {
             }),
             run_text: "今天".into(),
             picked_in_page: None,
+            segments: vec![],
         }
+    }
+
+    fn seg(text: &str, resolved: bool, focused: bool) -> pinshuo_proto::ui::CardSegment {
+        pinshuo_proto::ui::CardSegment { text: text.into(), resolved, focused }
+    }
+
+    #[test]
+    fn a_card_without_segments_has_no_strip() {
+        let scene = Scene { card: Some(card(&["你好"], 0)), ..Default::default() };
+        assert_eq!(View::from_scene(&scene).segments, "");
+    }
+
+    #[test]
+    fn segments_keep_order_text_state_and_the_protocol_indexes() {
+        let mut c = card(&["好", "号"], 0);
+        c.segments = vec![seg("你", true, false), seg("hao", false, true), seg("ma", false, false)];
+        let v = View::from_scene(&Scene { card: Some(c), ..Default::default() });
+        let parsed: Value = serde_json::from_str(&v.segments).unwrap();
+        assert_eq!(
+            parsed,
+            json!([
+                {"text": "你", "resolved": true, "focused": false},
+                {"text": "hao", "resolved": false, "focused": true},
+                {"text": "ma", "resolved": false, "focused": false},
+            ])
+        );
+        assert_eq!(v.state_json()["segments"], parsed);
+    }
+
+    #[test]
+    fn only_the_first_focused_segment_counts_and_long_strips_are_not_truncated() {
+        let mut segments = vec![seg("a", false, true), seg("b", false, true)];
+        segments.extend((0..60).map(|i| seg(&format!("s{i}"), true, false)));
+        let parsed: Value = serde_json::from_str(&segments_json(&segments)).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 62, "下标要与协议一致,不截断");
+        assert_eq!(arr.iter().filter(|s| s["focused"] == true).count(), 1);
+        assert_eq!(arr[0]["focused"], true);
     }
 
     #[test]

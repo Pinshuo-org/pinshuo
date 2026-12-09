@@ -5,7 +5,7 @@ import QtQuick
 // 正常时有光点沿线缓慢流过,不可用时连线断成虚线,未知时是灰色的点线。后端用引擎自己的颜色做小胶囊,挂在它服务的能力下面。
 // 只依赖 QtQuick,不碰窗口和平台:宿主(今天是 StatusPanel.qml 的 Window,Windows、macOS 以后各自的宿主)给它 `rows`、`level`、
 // `summary`,听它的 `settingsRequested`、`closeRequested`。数据格式见 src/overview.rs:rows 是
-// [{ text, level, kind, name, state, detail, key, color, caps }],level 是 ok、warn、down、unknown 之一,
+// [{ text, level, kind, name, state, detail, key, color, caps, hosting, location }](hosting、location 只有后端行有:容器或进程、本地或远程,没声明是"未知"),level 是 ok、warn、down、unknown 之一,
 // kind 是 frontend、gateway、capability、backend,顺序固定为前端、Gateway、能力、后端。
 //
 // 状态用文字加色两种方式表示(绿:正常,黄:降级或有后端没运行,红:不可用或连不上,灰:未知),颜色与托盘图标一致,
@@ -51,7 +51,7 @@ Rectangle {
             var r = list[i]
             var item = {
                 idx: i, kind: r.kind || "backend", key: r.key || "", name: r.name || r.text, state: r.state || "",
-                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], chips: []
+                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", chips: []
             }
             if (item.kind === "backend") backends.push(item)
             else {
@@ -72,12 +72,12 @@ Rectangle {
                 else if (rest[w].level === "warn" && worst !== "down") worst = "warn"
                 else if (rest[w].level === "unknown" && worst === "ok") worst = "unknown"
             }
-            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], chips: rest })
+            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", chips: rest })
         }
         return out
     }
     readonly property var stations: buildStations(rows)
-    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], chips: [] })
+    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", chips: [] })
 
     // 标题下面那句:哪里不对。全部正常时说一句正常。
     readonly property string subline: {
@@ -480,6 +480,14 @@ Rectangle {
                                                 text: chip.info.name
                                                 color: view.ink
                                                 font.pixelSize: 12
+                                            }
+                                            // 托管方式和位置:"容器 · 本地"。Gateway 没声明就写"未知",不猜。
+                                            Text {
+                                                visible: chip.info.hosting !== ""
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: chip.info.hosting + " · " + chip.info.location
+                                                color: view.mute
+                                                font.pixelSize: 10
                                             }
                                             Text {
                                                 visible: !chip.healthy

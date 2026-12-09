@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, Placement, Scene};
+use pinshuo_proto::ui::{helper_message, Appearance, CandidatePicked, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, Placement, Scene, SegmentPicked};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -39,8 +39,10 @@ pub static CONFIG: OnceLock<Config> = OnceLock::new();
 /// 界面协议的发送出口(鼠标点选的选择卡经它回到前端)。由 `run_server` 在开始监听前设置。
 pub static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
 
-/// 当前选择卡所在 Scene 的完整序号(协议里是 u64;界面属性里的序号只有 31 位)。
-static CHOICE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 当前可点选的面板(语音选择卡、带分段条的候选卡)所在 Scene 的完整序号(协议里是 u64;界面属性里的序号只有 31 位)。
+static PICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 带分段条的候选卡当前页的快照号,点候选时原样回给前端校验。
+static CARD_SNAPSHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -63,6 +65,7 @@ pub mod qobject {
         #[qproperty(QString, cand_sources, cxx_name = "candSources")]
         #[qproperty(QString, pinyin_lanes, cxx_name = "pinyinLanes")]
         #[qproperty(i32, pinyin_preferred, cxx_name = "pinyinPreferred")]
+        #[qproperty(QString, segments)]
         #[qproperty(bool, voice_visible, cxx_name = "voiceVisible")]
         #[qproperty(i32, voice_phase, cxx_name = "voicePhase")]
         #[qproperty(f32, voice_level, cxx_name = "voiceLevel")]
@@ -109,6 +112,16 @@ pub mod qobject {
         #[cxx_name = "choicePick"]
         fn choice_pick(self: &UiBridge, index: i32);
 
+        /// 候选卡分段条里鼠标点了第 `index` 段(SegmentPicked):前端把光标移到那一段。
+        #[qinvokable]
+        #[cxx_name = "segmentPick"]
+        fn segment_pick(self: &UiBridge, index: i32);
+
+        /// 候选卡里鼠标点了页内第 `index` 个候选(CandidatePicked):前端按它选词。
+        #[qinvokable]
+        #[cxx_name = "candidatePick"]
+        fn candidate_pick(self: &UiBridge, index: i32);
+
         /// 语音面板的屏幕偏好(`voiceScreens`)选中哪块屏:`names` 是 Qt 的屏幕名用 U+001F 连起来,返回下标,没有对得上的是 -1。
         #[qinvokable]
         #[cxx_name = "chooseScreen"]
@@ -141,6 +154,7 @@ pub struct UiBridgeRust {
     cand_sources: QString,
     pinyin_lanes: QString,
     pinyin_preferred: i32,
+    segments: QString,
     voice_visible: bool,
     voice_phase: i32,
     voice_level: f32,
@@ -195,6 +209,7 @@ impl qobject::UiBridge {
         self.as_mut().set_cand_sources(QString::from(v.cand_sources.as_str()));
         self.as_mut().set_pinyin_lanes(QString::from(v.pinyin_lanes.as_str()));
         self.as_mut().set_pinyin_preferred(v.pinyin_preferred);
+        self.as_mut().set_segments(QString::from(v.segments.as_str()));
         self.as_mut().set_voice_phase(v.voice_phase);
         self.as_mut().set_voice_level(v.voice_level);
         self.as_mut().set_voice_draft(QString::from(v.voice_draft.as_str()));
@@ -239,7 +254,29 @@ impl qobject::UiBridge {
         let Ok(index) = u32::try_from(index) else { return };
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
-                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: CHOICE_SEQ.load(Ordering::SeqCst), index })),
+                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
+            });
+        }
+    }
+
+    pub fn segment_pick(&self, index: i32) {
+        let Ok(index) = u32::try_from(index) else { return };
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::SegmentPicked(SegmentPicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
+            });
+        }
+    }
+
+    pub fn candidate_pick(&self, index: i32) {
+        let Ok(index_in_page) = u32::try_from(index) else { return };
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::CandidatePicked(CandidatePicked {
+                    scene_seq: PICK_SEQ.load(Ordering::SeqCst),
+                    index_in_page,
+                    snapshot: CARD_SNAPSHOT.load(Ordering::SeqCst),
+                })),
             });
         }
     }
@@ -319,7 +356,11 @@ impl Sink for QtSink {
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
         let seq = (scene.seq & 0x7fff_ffff) as i32;
         if scene.voice.as_ref().is_some_and(|v| v.choice.is_some()) {
-            CHOICE_SEQ.store(scene.seq, Ordering::SeqCst);
+            PICK_SEQ.store(scene.seq, Ordering::SeqCst);
+        }
+        if let Some(card) = scene.card.as_ref().filter(|c| !c.segments.is_empty()) {
+            PICK_SEQ.store(scene.seq, Ordering::SeqCst);
+            CARD_SNAPSHOT.store(card.page.as_ref().map_or(0, |p| p.snapshot), Ordering::SeqCst);
         }
         // 提示音:录音开始、最终文字上屏各一声。播放从不阻塞,也不影响回话。
         {
@@ -506,8 +547,9 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         let features = HelperFeatures {
             overlay: can_overlay,
             caret_follow: can_overlay,
-            // 选择卡可以用鼠标点选(窗口只在选择卡出现时接收鼠标);候选卡还不能点。
+            // 选择卡可以用鼠标点选(窗口只在选择卡出现时接收鼠标);候选卡只在带分段条时能点(segment_pick)。
             mouse_pick: true,
+            segment_pick: true,
             animation: true,
             locates_system_popup: locator_state.is_some(),
             toolbar: true,

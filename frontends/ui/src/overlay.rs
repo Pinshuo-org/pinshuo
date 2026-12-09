@@ -112,7 +112,7 @@ pub fn popup_attach(name: &str) {
     unsafe { pinshuo_popup_attach(name.as_ptr()) }
 }
 
-/// 显示前摆放托盘状态面板。`anchor` 是托盘图标的全局逻辑坐标 (x, y, 宽, 高);托盘没有报告位置(宽或高不大于 0)时贴右下角。
+/// 显示前摆放托盘状态面板。`anchor` 是托盘图标的全局逻辑坐标 (x, y, 宽, 高);托盘没有报告位置(宽或高不大于 0)时贴右下角(`tray.rs` 会先用鼠标位置造出锚点,所以这是 KWin 也问不到时的兜底)。
 /// 只能在 Qt 主线程上调用。
 pub fn popup_place(name: &str, anchor: (i32, i32, i32, i32)) {
     let name = cstr(name);

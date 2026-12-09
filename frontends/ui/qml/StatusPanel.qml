@@ -8,8 +8,9 @@ import pinshuo.ui
 // (点了别处)、点"打开设置…"。layer-shell 下面板是 OnDemand 的键盘交互:不抢正在打字的应用的焦点,用户点它之后才拿到焦点。
 // 点托盘图标本身会让面板先失去焦点而收起、随后才收到托盘的点击,所以"刚因失焦收起"的一小段时间里的点击算作那次关闭,不再重开。
 //
-// 位置:托盘图标位置已知时摆在图标旁;不知道时(StatusNotifier 在 Wayland 上不报告)layer-shell 贴输出右下角、避开桌面面板,
-// X11 贴可用区右下角,没有覆盖层能力的合成器交给窗口系统。无论怎样都能打开。
+// 位置:托盘图标位置已知时摆在图标旁;不知道时(StatusNotifier 在 Wayland 上不报告)KDE 下用 KWin 脚本取右键那一刻的鼠标位置,
+// 摆在指针旁(TrayBridge.placePanel);取不到时 layer-shell 贴输出右下角、避开桌面面板,X11 贴可用区右下角,
+// 没有覆盖层能力的合成器交给窗口系统。无论怎样都能打开。
 Window {
     id: win
     objectName: "pinshuoStatusPanel"

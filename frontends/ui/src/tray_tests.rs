@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::os::unix::fs::PermissionsExt;
 
 use hyper_util::rt::TokioIo;
-use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{frontend_message, helper_message, FrontendHello, FrontendMessage, GatewayLink, HelperMessage, Platform, ServiceOverview};
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -145,6 +145,8 @@ fn backend(id: &str, connected: bool, state: ServiceState, reason: StatusReason)
         state: state as i32,
         reason: reason as i32,
         detail: String::new(),
+        hosting: HostingMode::Container as i32,
+        location: HostLocation::Local as i32,
     }
 }
 
@@ -190,8 +192,8 @@ async fn the_tray_follows_the_frontend_and_the_gateway() {
     let rows = row_texts(&state);
     assert!(rows.contains(&"Gateway:在线".to_string()), "{rows:?}");
     assert!(rows.contains(&"拼音:可用".to_string()), "{rows:?}");
-    assert!(rows.contains(&"豆包:运行中(用于语音)".to_string()), "{rows:?}");
-    assert!(rows.contains(&"Fun-ASR:运行中(用于语音)".to_string()), "{rows:?}");
+    assert!(rows.contains(&"豆包:运行中(用于语音) · 容器 · 本地".to_string()), "{rows:?}");
+    assert!(rows.contains(&"Fun-ASR:运行中(用于语音) · 容器 · 本地".to_string()), "{rows:?}");
 
     // 一个后端掉了:黄色,逐个列出。
     let mut partly = healthy();
@@ -199,7 +201,7 @@ async fn the_tray_follows_the_frontend_and_the_gateway() {
     tx.send(overview_message(partly)).await.unwrap();
     let state = wait_state(&helper.shots, "有后端没运行", |v| v["level"] == "warn").await;
     assert_eq!(state["tooltip"], "拼说:1/2 个后端在运行");
-    assert!(row_texts(&state).contains(&"Fun-ASR:未运行(连不上)".to_string()), "{state}");
+    assert!(row_texts(&state).contains(&"Fun-ASR:未运行(连不上) · 容器 · 本地".to_string()), "{state}");
 
     // Gateway 连不上:红色,旧的能力和后端不再显示。
     tx.send(overview_message(ServiceOverview { gateway: GatewayLink::Unreachable as i32, detail: "连不上 Gateway".into(), ..healthy() })).await.unwrap();
@@ -274,7 +276,7 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     tx.send(overview_message(healthy())).await.unwrap();
     let state = wait_state(&helper.shots, "面板全绿", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
     let rows = panel_rows(&state);
-    for wanted in ["前端:已连接", "Gateway:在线", "拼音:可用", "语音:可用", "豆包:运行中(用于语音)", "Fun-ASR:运行中(用于语音)"] {
+    for wanted in ["前端:已连接", "Gateway:在线", "拼音:可用", "语音:可用", "豆包:运行中(用于语音) · 容器 · 本地", "Fun-ASR:运行中(用于语音) · 容器 · 本地"] {
         assert!(rows.contains(&wanted.to_string()), "面板缺「{wanted}」:{rows:?}");
     }
     assert_eq!(rows, row_texts(&state));
@@ -291,7 +293,7 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     let state = wait_state(&helper.shots, "面板变黄", |v| v["panel"]["level"] == "warn").await;
     let rows = panel_rows(&state);
     keep_shot(&helper.shots, "tray-panel-warn.png");
-    let funasr = rows.iter().position(|r| r == "Fun-ASR:未运行(连不上)").unwrap_or_else(|| panic!("{rows:?}"));
+    let funasr = rows.iter().position(|r| r == "Fun-ASR:未运行(连不上) · 容器 · 本地").unwrap_or_else(|| panic!("{rows:?}"));
     assert_eq!(panel_dots(&state)[funasr], RED, "{state}");
     assert_eq!(panel_dots(&state).iter().filter(|c| *c == GREEN).count(), 5, "其余五行仍是绿色:{state}");
     assert_eq!(state["panel"]["opens"], 1, "状态更新不能重开面板");
@@ -504,7 +506,7 @@ async fn wayland_tray_right_click_toggles_the_status_panel() {
     assert_eq!(state["settingsRequests"], 0);
 }
 
-/// sway(layer-shell)里用真的指针:面板贴在所在输出的右下角(托盘不报告图标位置);点 ✕ 关闭;点"打开设置…"打开设置窗口并收起面板。
+/// sway(layer-shell)里用真的指针:没有 KWin 时面板贴在所在输出的右下角(托盘不报告图标位置,取不到指针位置时的兜底);点 ✕ 关闭;点"打开设置…"打开设置窗口并收起面板。
 #[tokio::test]
 #[ignore = "需要无头 sway 和独立的 D-Bus 会话"]
 async fn wayland_tray_panel_buttons_work_with_a_real_pointer() {

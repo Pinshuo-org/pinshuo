@@ -66,6 +66,22 @@ Window {
     property var widths: [0, 0, 0, 0, 0]
     property real maxRowW: 0
 
+    // ---- 流式分段输入的分段条(决策 0021) ----
+    // 每段 { text, resolved, focused }。非空时预编辑那一行换成一排段,点一段把光标移过去,点候选行选它;窗口因此接收鼠标。
+    property var cardSegs: []
+    property string segsRaw: ""                 // 上一次解析的原文:没变就不重建
+    // 鼠标模式:卡片出现时带着分段条就为真,直到卡片收起才复位。不跟着 segs 走,免得词间停留时窗口标志在显示中翻转(会闪)。
+    property bool segMode: false
+    function noteSegs() {
+        const raw = ui.segments
+        if (raw === segsRaw) return
+        segsRaw = raw
+        var next = []
+        if (raw !== "") { try { next = JSON.parse(raw) } catch (e) { next = [] } }
+        cardSegs = next
+        if (next.length > 0) segMode = true
+    }
+
     // ---- 多拼音后端(决策 0009、0014):谁给出了哪个候选、谁在参与、首项为什么是它 ----
     // 只有 Gateway 带了至少两路时才有;单后端时这些全是空,卡片和以前一样。
     // 每路固定一列:候选行右侧的圆点矩阵和底部的引擎条用同一个顺序,所以同一个引擎在每一行都在同一列。
@@ -175,7 +191,7 @@ Window {
     Behavior on accBlock { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(240); easing.type: Easing.OutCubic } }
     readonly property real preBlock: layStrip ? 0 : preH + (layRows > 0 ? gap + rowsH : 0)
     readonly property real footTop: pad + accBlock + preBlock
-    readonly property real preW: preRow.width + 30
+    readonly property real preW: (cardSegs.length > 0 ? segRow.width : preRow.width) + 30
     readonly property real accW: acc.length > 0 ? accMeasure.implicitWidth + 24 : 0
     readonly property real footW: multiPinyin && !strip ? chipsRow.width + 24 + (pageTotal > 1 ? pageLabel.width + 12 : 0) : 0
     readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
@@ -237,6 +253,7 @@ Window {
         hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
         pPref = ui.pinyinPreferred
         noteLanes()
+        noteSegs()
         strip = ui.preedit === "" && cands.length === 0 && ui.runText !== ""
         if (ui.picked >= 0) pickIdx = ui.picked
         // 累计行变长且以旧的开头:新增的一段是刚上屏的,染强调色再落回去。
@@ -260,7 +277,7 @@ Window {
         if (exitAnim.running) return
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
-        if (acc.length > 0) { cands = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); strip = true; lingerTimer.interval = 1500 }
+        if (acc.length > 0) { cands = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
         else lingerTimer.interval = 480      // 取消或单字上屏:多停一拍,下一个键来得及接住
         lingerTimer.restart()
     }
@@ -276,6 +293,7 @@ Window {
         resetLayout()
         acc = ""; lastCommit = ""; strip = false; freshAnim.stop(); fresh = 0
         cands = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
+        cardSegs = []; segsRaw = ""; segMode = false
         cardShown = false
         panel.width = panelW
     }
@@ -476,10 +494,10 @@ Window {
           : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
-    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现时例外:窗口接收鼠标,可以点选一项。
+    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现、候选卡带分段条时例外:窗口接收鼠标,可以点选。
     // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) ? Qt.WindowTransparentForInput : 0)
+           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !root.segMode ? Qt.WindowTransparentForInput : 0)
            | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 ? Qt.Tool : 0))
 
     // ---- 摆放 ----
@@ -731,7 +749,7 @@ Window {
             x: root.pad + 12
             y: root.pad + root.accBlock
             height: root.preH
-            visible: !root.strip
+            visible: !root.strip && root.cardSegs.length === 0
             Row {
                 id: preRow
                 height: parent.height
@@ -774,6 +792,73 @@ Window {
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.15; duration: 700; easing.type: Easing.InOutSine }
                     NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                }
+            }
+        }
+
+        // 分段条:每一段一个小块,光标所在的高亮。已有结果的段显示选中的文字,还在等结果的显示拼音(淡一点、斜体)。
+        // 点一块把光标移到那一段,候选行换成它的。放不下时横向滚动,光标所在的段始终可见。
+        Item {
+            id: segStrip
+            x: root.pad + 12
+            y: root.pad + root.accBlock
+            height: root.preH
+            width: Math.max(0, panel.width - (root.pad + 12) * 2)
+            visible: !root.strip && root.cardSegs.length > 0
+            clip: true
+            function reveal() {
+                var fl = 0, fr = 0
+                for (var i = 0; i < segRep.count; ++i) {
+                    const it = segRep.itemAt(i)
+                    if (it && it.isFocus) { fl = it.x; fr = it.x + it.width }
+                }
+                var off = -segRow.x
+                if (fr - off > width) off = fr - width
+                if (fl - off < 0) off = fl
+                segRow.x = -Math.max(0, Math.min(off, Math.max(0, segRow.width - width)))
+            }
+            onWidthChanged: Qt.callLater(reveal)
+            Connections { target: root; function onCardSegsChanged() { Qt.callLater(segStrip.reveal) } }
+            Row {
+                id: segRow
+                height: parent.height
+                spacing: 4
+                Repeater {
+                    id: segRep
+                    model: root.cardSegs
+                    delegate: Rectangle {
+                        id: chip
+                        required property var modelData
+                        required property int index
+                        readonly property bool isFocus: modelData.focused === true
+                        readonly property bool ready: modelData.resolved === true
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: parent.height - 6
+                        width: chipText.implicitWidth + 18
+                        radius: 8
+                        color: isFocus ? Qt.alpha(root.pal.accent, 0.26)
+                             : (chipMouse.containsMouse ? Qt.alpha(root.pal.mute, 0.26) : Qt.alpha(root.pal.mute, 0.12))
+                        border.width: isFocus ? 1.5 : 0
+                        border.color: root.pal.accent
+                        Behavior on color { ColorAnimation { duration: root.dur(100) } }
+                        Text {
+                            id: chipText
+                            anchors.centerIn: parent
+                            text: chip.modelData.text
+                            font.family: root.pal.family
+                            font.pixelSize: Math.round(root.fs * 0.8)
+                            font.italic: !chip.ready
+                            font.letterSpacing: chip.ready ? 0 : 0.4
+                            color: chip.ready ? root.pal.text : root.pal.mute
+                        }
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: ui.segmentPick(chip.index)
+                        }
+                    }
                 }
             }
         }
@@ -846,6 +931,13 @@ Window {
                     transform: Translate { y: (1 - row.enter) * (root.entering ? 12 : 5) }
                     scale: row.picked ? 1.025 : 1
                     Behavior on scale { NumberAnimation { duration: root.dur(190); easing.type: Easing.OutBack } }
+
+                    MouseArea {   // 流式分段输入:点一行选它(同步组合的卡片点击穿透,收不到)
+                        anchors.fill: parent
+                        enabled: root.segMode && row.active
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ui.candidatePick(row.index)
+                    }
 
                     Rectangle {   // 选中的行变实心
                         anchors.fill: parent

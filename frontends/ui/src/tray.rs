@@ -13,7 +13,8 @@
 //!
 //! 右键点图标打开或关闭拼说自己画的状态面板(`qml/StatusPanel.qml`,内容在可跨平台复用的 `qml/StatusPanelView.qml`);
 //! 左键没有效果,托盘没有原生菜单(Plasma 对没有菜单的图标在右键时调用 ContextMenu)。窗口的摆放见 `overlay.rs`:
-//! layer-shell 下贴输出右下角(托盘在 Wayland 上不报告图标位置),X11 贴可用区右下角,其他环境交给窗口系统,总能打开。
+//! 托盘在 Wayland 上不报告图标位置:KDE 下用 KWin 脚本取右键那一刻的鼠标位置,面板摆在它旁边(图标在下半屏就在上方);
+//! 取不到(不是 KDE、没有 KWin)时 layer-shell 下贴输出右下角,X11 贴可用区右下角,其他环境交给窗口系统,总能打开。
 //!
 //! 图标是运行时画的纯色圆(绿、黄、红、灰四种),写在运行目录里交给 Qt:不需要图标主题,也不需要 SVG 插件。
 
@@ -131,6 +132,23 @@ fn panel_on_start_from(value: Option<&str>) -> bool {
     matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("open"))
 }
 
+/// 等 KWin 报告鼠标位置的上限。超时就贴右下角,面板照样打开。
+const CURSOR_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// 用鼠标位置当图标位置时,假想的图标边长(面板离它再留一段间距)。
+const CURSOR_ANCHOR: i32 = 40;
+
+/// 面板的锚点(托盘图标的全局矩形)。托盘报告了位置就用它;没报告(Wayland 上 StatusNotifier 不报告)时,
+/// 用户刚点过图标,指针就在图标上:问 `cursor`,有位置就以它为中心造一个小矩形当锚点。都没有,返回空矩形(贴右下角)。
+fn panel_anchor(reported: (i32, i32, i32, i32), cursor: impl FnOnce() -> Option<(i32, i32)>) -> (i32, i32, i32, i32) {
+    if reported.2 > 0 && reported.3 > 0 {
+        return reported;
+    }
+    match cursor() {
+        Some((cx, cy)) => (cx - CURSOR_ANCHOR / 2, cy - CURSOR_ANCHOR / 2, CURSOR_ANCHOR, CURSOR_ANCHOR),
+        None => reported,
+    }
+}
+
 pub fn frontend_connected(session: u64) {
     update_frontends(|frontends| { frontends.insert(session, None); });
 }
@@ -202,7 +220,10 @@ impl qobject::TrayBridge {
     }
 
     pub fn place_panel(&self, x: i32, y: i32, width: i32, height: i32) {
-        crate::overlay::popup_place(crate::overlay::STATUS_PANEL, (x, y, width, height));
+        let anchor = panel_anchor((x, y, width, height), || {
+            crate::locator::cursor_now(CURSOR_WAIT).map(|c| (c.x.round() as i32, c.y.round() as i32))
+        });
+        crate::overlay::popup_place(crate::overlay::STATUS_PANEL, anchor);
     }
 
     pub fn write_state(&self, json: &QString) {
@@ -352,6 +373,16 @@ mod tests {
         assert!(std::fs::read_dir(&target).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "不留临时文件");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn the_panel_goes_next_to_the_icon_when_the_tray_reports_it_and_next_to_the_pointer_when_it_does_not() {
+        // 托盘报了位置:照用,不去问指针。
+        assert_eq!(panel_anchor((100, 1040, 24, 24), || panic!("不该问指针")), (100, 1040, 24, 24));
+        // 没报(宽高为 0):用指针位置造一个以它为中心的锚点。
+        assert_eq!(panel_anchor((0, 0, 0, 0), || Some((1900, 1060))), (1880, 1040, CURSOR_ANCHOR, CURSOR_ANCHOR));
+        // 指针也问不到:原样返回空矩形,落到贴右下角的老行为。
+        assert_eq!(panel_anchor((0, 0, 0, 0), || None), (0, 0, 0, 0));
     }
 
     #[test]
