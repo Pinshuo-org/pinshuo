@@ -18,6 +18,8 @@ path = "src/main.rs"
 pinshuo-tsf-ipc = { path = "../ipc" }
 pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
 pinshuo-symbols = { path = "../../../crates/pinshuo-symbols" }
+# 界面辅助进程客户端和候选卡片视图与 Linux 前端共用(决策 0020)。
+pinshuo-frontend-core = { path = "../../core" }
 # 版本与根工作区的 [workspace.dependencies] 一致;不启用 TLS,只连 127.0.0.1 明文。
 tonic = "0.14"
 prost = "0.14"

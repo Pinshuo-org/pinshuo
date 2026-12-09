@@ -1,6 +1,7 @@
 # 构建各平台的前端安装包:
 #   Linux    fcitx5、IBus、界面辅助进程,各出 RPM(Fedora 容器)和 DEB(Debian 13 容器)
-#   Windows  TSF 前端(DLL + 代理进程),在 Linux 上用 cargo-xwin 交叉编译 x86_64(只发布 x86_64)
+#   Windows  TSF 前端(DLL + 代理进程),在 Linux 上用 cargo-xwin 交叉编译 x86_64(只发布 x86_64);
+#            界面辅助进程(pinshuo-ui.exe,Rust + Qt Quick)只能在 Windows 上建,windows-ui 一步用 windeployqt 收好 Qt 库,并进同一个 zip
 #   macOS    前端还没有实现(frontends/macos 是计划),有了再加进来
 #
 # 主分支推送和拉取请求只构建、把包存成工作流产物(保留 14 天);推 v* 标签时把所有包挂到同名的 GitHub Release 上
@@ -71,9 +72,56 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # 界面辅助进程(候选卡片、悬浮工具栏、托盘)要 Qt 和 MSVC,不能在 Linux 上交叉编译:单独在 Windows 机器上建,
+  # windeployqt 把 Qt 库收进一个目录(frontends/ui/scripts/package-windows.ps1),交给下面的 windows 一步并进发行包。
+  windows-ui:
+    if: github.server_url == 'https://github.com'
+    name: windows-ui-${{ matrix.arch }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Qt 6.10 的 msvc2022_64 套件,动态链接(LGPL,见 docs/compliance/qt-lgpl.md);只装用到的模块。
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.10.3
+          arch: win64_msvc2022_64
+          modules: ""
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/ui
+          key: ${{ matrix.arch }}
+
+      - name: Build and collect Qt (scripts/package-windows.ps1)
+        shell: pwsh
+        working-directory: frontends/ui
+        run: |
+          # 加载 MSVC 环境(cxx-qt 编 C++ 要 cl.exe)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
+          .\scripts\package-windows.ps1 -Qt $env:QT_ROOT_DIR -Out "$env:RUNNER_TEMP\pinshuo-ui"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-ui-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pinshuo-ui
+          if-no-files-found: error
+          retention-days: 14
+
   windows:
     if: github.server_url == 'https://github.com'
     name: windows-${{ matrix.arch }}
+    needs: [windows-ui]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -109,12 +157,19 @@ jobs:
       - name: Build (scripts/build.sh)
         run: scripts/build.sh ${{ matrix.arch }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ui-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pinshuo-ui
+
       - name: Package
         run: |
-          # 发行包:DLL、代理进程、注册脚本。端到端测试程序(desktop-test.exe、fake-gateway.exe)和 desktop-test.ps1 不放进去。
+          # 发行包:DLL、代理进程、界面辅助进程(pinshuo-ui.exe 和它的 Qt 库,放在代理旁边)、注册脚本。
+          # 端到端测试程序(desktop-test.exe、fake-gateway.exe)和 desktop-test.ps1 不放进去。
           name=pinshuo-windows-${{ matrix.arch }}
           mkdir -p "stage/$name"
           cp "dist/${{ matrix.arch }}/pinshuo_tsf.dll" "dist/${{ matrix.arch }}/pinshuo-proxy.exe" scripts/register.ps1 "stage/$name/"
+          cp -r "${{ runner.temp }}/pinshuo-ui/." "stage/$name/"
           cp ../../LICENSE ../../NOTICE "stage/$name/"
           (cd stage && zip -r "../$name.zip" "$name")
           ls -l "$name.zip"

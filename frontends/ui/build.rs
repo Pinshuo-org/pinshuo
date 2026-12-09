@@ -12,9 +12,11 @@ fn main() {
         .build();
     // GNU ld 的 --as-needed 要求 Widgets 在调用 QApplication 的 C++ 归档之后。
     println!("cargo:rustc-link-lib=Qt6Widgets");
-    // layer-shell-qt(LGPL-3.0-or-later,动态链接,见 docs/compliance/qt-lgpl.md)和 wayland-client(MIT)。
-    println!("cargo:rustc-link-lib=LayerShellQtInterface");
-    println!("cargo:rustc-link-lib=wayland-client");
+    // layer-shell-qt(LGPL-3.0-or-later,动态链接,见 docs/compliance/qt-lgpl.md)和 wayland-client(MIT):只有 Linux 有。
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-lib=LayerShellQtInterface");
+        println!("cargo:rustc-link-lib=wayland-client");
+    }
     println!("cargo:rerun-if-changed=cpp/overlay.cpp");
     println!("cargo:rerun-if-changed=cpp/overlay.h");
     println!("cargo:rerun-if-changed=cpp/application.h");
