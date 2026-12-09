@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+pinshuo-symbols = { path = "../../crates/pinshuo-symbols" }
 tonic.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "process", "io-util", "fs"] }
 tokio-stream.workspace = true

@@ -1,0 +1,48 @@
+# 拼说容器编排:Windows(Docker Desktop)。只有 Gateway 和万象拼音后端,对应 Windows 前端第一版(只含拼音)。
+#
+# 为什么不用 deploy/compose.yaml:那份依赖 Unix socket、keep-id 用户命名空间和 PulseAudio,Windows 上都没有。
+# Gateway 只允许监听回环地址,而容器里的回环地址发布不到宿主机,所以:
+#   - wanxiang 和 relay 都用 network_mode: service:gateway,和 Gateway 共用一个网络命名空间;
+#   - relay 把容器内 0.0.0.0:50152 转到 127.0.0.1:50151,gateway 服务把它发布成宿主机的 127.0.0.1:50151。
+# Windows 前端的代理读 %APPDATA%\pinshuo\gateway-addr 第一行(或环境变量 PINSHUO_GATEWAY_ADDR),写 127.0.0.1:50151。
+#
+# 环境变量:
+#   PINSHUO_WIN_WANXIANG_DIR  万象数据目录(可写,要有 wanxiang.schema.yaml),默认 ./wanxiang
+#   PINSHUO_WIN_TAG           镜像标签,默认 win-dev
+#
+# 用法(在本目录):docker compose up -d | docker compose ps | docker compose logs gateway | docker compose down
+
+name: pinshuo
+
+services:
+  gateway:
+    image: pinshuo-gateway:${PINSHUO_WIN_TAG:-win-dev}
+    container_name: pinshuo-gateway
+    stop_signal: SIGINT
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:50151:50152"
+    volumes:
+      - ./gateway.toml:/etc/pinshuo/gateway.toml:ro
+
+  relay:
+    image: pinshuo-tcp-relay:${PINSHUO_WIN_TAG:-win-dev}
+    container_name: pinshuo-relay
+    restart: unless-stopped
+    network_mode: "service:gateway"
+    command: ["TCP-LISTEN:50152,fork,reuseaddr", "TCP:127.0.0.1:50151"]
+    depends_on:
+      - gateway
+
+  wanxiang:
+    image: pinshuo-backend-wanxiang:${PINSHUO_WIN_TAG:-win-dev}
+    container_name: pinshuo-wanxiang
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    network_mode: "service:gateway"
+    command: ["--listen", "tcp:127.0.0.1:50161", "--engine-id", "wanxiang", "--user-data-dir", "/var/lib/pinshuo/wanxiang"]
+    volumes:
+      - ${PINSHUO_WIN_WANXIANG_DIR:-./wanxiang}:/var/lib/pinshuo/wanxiang
+    depends_on:
+      - gateway

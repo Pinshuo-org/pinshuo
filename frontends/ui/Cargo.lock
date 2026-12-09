@@ -950,6 +950,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-symbols"
+version = "0.1.0"
+
+[[package]]
 name = "pinshuo-ui"
 version = "0.1.0"
 dependencies = [
@@ -960,6 +964,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "pinshuo-proto",
+ "pinshuo-symbols",
  "png",
  "serde",
  "serde_json",

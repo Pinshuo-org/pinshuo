@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 pinshuo-tsf-ipc = { path = "../ipc" }
 pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+pinshuo-symbols = { path = "../../../crates/pinshuo-symbols" }
 # 版本与根工作区的 [workspace.dependencies] 一致;不启用 TLS,只连 127.0.0.1 明文。
 tonic = "0.14"
 prost = "0.14"

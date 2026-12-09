@@ -63,6 +63,12 @@ speech_final_timeout_ms = 10000
 # vocabulary_dir = "/vocabulary"
 # 识别结果出来后是否按词表本地替换,并让含术语的结果在选择卡上靠前(默认 true)。设为 false 只关这一项,词表仍会下发给后端。
 # voice_correction = true
+# 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里把"刚在这里
+# 出现过"的候选排前一点。只在本地重排,不转发给任何后端;密码类输入框的上下文整个丢弃。默认 true;设为 false 则收到也丢弃。
+# context_rerank = true
+# 应用档案目录:里面的 `<程序标识>.txt` 每行一个词(`#` 开头是注释),这个程序里命中的候选排前。
+# 不写:$XDG_DATA_HOME/pinshuo/context/apps;写 "off" 不读应用档案(光标前文字的信号仍然有效)。
+# context_dir = "/context/apps"
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。

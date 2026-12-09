@@ -3,7 +3,7 @@ resolver = "2"
 # 成员用目录通配:每个匹配的目录都必须有 Cargo.toml。
 # Cargo 对零匹配的通配会直接报错,所以 backends/*、tools/* 在对应目录第一次出现时再加入
 # (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
-members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
+members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe"]
 
 # 商业授权输入法(搜狗、讯飞、豆包)的后端只在本机,不在版本库里(.gitignore 忽略,见 AGENTS.md)。
 # 本机上它们挂在 backends/Cargo.toml(同样被忽略)这个独立工作区下,不是本工作区的成员,所以根的 Cargo.lock 不受影响。
@@ -11,7 +11,7 @@ members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "front
 # frontends/ibus 链接 glib/libibus 的开发库(pkg-config),宿主机不一定有;
 # 它在容器里构建和测试(frontends/ibus/tests/run-in-container.sh)。
 # 所以裸 `cargo build/test` 不含它,`-p pinshuo-ibus` 才含。
-default-members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
+default-members = ["crates/*", "tools/pinshuo-probe", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
 [workspace.package]
 version = "0.1.0"
@@ -37,3 +37,4 @@ thiserror = "2"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+serde_json = "1"

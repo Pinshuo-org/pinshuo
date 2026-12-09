@@ -478,6 +478,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-symbols"
+version = "0.1.0"
+
+[[package]]
 name = "pinshuo-tsf-desktop-test"
 version = "0.1.0"
 dependencies = [
@@ -493,6 +497,7 @@ dependencies = [
 name = "pinshuo-tsf-dll"
 version = "0.1.0"
 dependencies = [
+ "pinshuo-symbols",
  "pinshuo-tsf-ipc",
  "windows",
  "windows-core",
@@ -507,6 +512,7 @@ name = "pinshuo-tsf-proxy"
 version = "0.1.0"
 dependencies = [
  "pinshuo-proto",
+ "pinshuo-symbols",
  "pinshuo-tsf-ipc",
  "prost",
  "tokio",

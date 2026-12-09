@@ -1,0 +1,20 @@
+# 拼说 Gateway 配置:Windows(Docker Desktop)上的拼音通路。配合 deploy/windows/compose.yaml 使用。
+#
+# Windows 前端(frontends/tsf)只接受 127.0.0.1:端口,所以 Gateway 监听回环 TCP;
+# 万象后端和 Gateway 共用一个网络命名空间(compose 里 network_mode: service:gateway),也走回环 TCP。
+# 只有拼音:Windows 前端第一版不含语音,商业输入法后端也不上这台机器。
+
+[gateway]
+listen = "tcp:127.0.0.1:50151"
+pinyin_engines = ["wanxiang"]
+speech_history = "off"
+
+[[backend]]
+id = "wanxiang"
+address = "tcp:127.0.0.1:50161"
+hosting = "container"
+request_timeout_ms = 1000
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
