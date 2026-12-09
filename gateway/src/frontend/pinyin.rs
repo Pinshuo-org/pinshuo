@@ -214,6 +214,7 @@ pub(crate) async fn key(
     core: &Arc<Core>,
     session: &Arc<Session>,
     key: Option<pb::KeyEvent>,
+    context: Option<pb::InputContext>,
 ) -> Result<pb::PinyinResult, Failure> {
     // 缺失按键是请求错误;先于状态检查,不占用会话的状态锁。
     let key = key.ok_or_else(|| Failure::invalid_request("缺少按键"))?;
@@ -223,6 +224,10 @@ pub(crate) async fn key(
     }
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
+    // 输入上下文跟着一次组合:没有组合时的这个按键是第一个按键,换成它带来的上下文(没带就清空);组合中的按键不改它。
+    if st.composition.is_none() {
+        st.context = bind_context(core, context);
+    }
     let mut result = if super::pinyin_multi::enabled(core) {
         let result = super::pinyin_multi::key_locked(core, session, &mut st, key).await?;
         super::pinyin_multi::schedule_deepen(core, session, &mut st);
@@ -766,6 +771,17 @@ pub(crate) fn take_notice(st: &mut SessionState) -> bool {
 
 /// 取得会话的状态锁。会话已释放时返回 UNKNOWN_SESSION。
 ///
+/// 把前端带来的输入上下文清理成这一次组合用的上下文(决策 0022)。关闭(`context_rerank = false`)、没带、为空或来自敏感输入框
+/// 时没有上下文。这里不写日志:上下文的内容属于隐私,数量也没有排查价值。
+fn bind_context(core: &Core, raw: Option<pb::InputContext>) -> Option<super::context::Context> {
+    let section = &core.gateway.config().gateway;
+    if !section.context_rerank {
+        return None;
+    }
+    let profiles = super::context::profile_dir(section.context_dir.as_deref());
+    super::context::Context::from_proto(raw?, profiles.as_deref())
+}
+
 /// 取得之后,若拼音当前可用,先经当前连接做一次探测(见 [`confirm_transport`]),再与当前拼音连接比较,
 /// 组合已经不属于当前连接时丢弃它。
 pub(crate) async fn live<'a>(

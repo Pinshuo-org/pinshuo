@@ -404,6 +404,43 @@ pub unsafe extern "C" fn pinshuo_pinyin_set_active(pinyin: *mut pinyin::Pinyin, 
     )
 }
 
+/// 是否采集输入上下文(环境变量 `PINSHUO_CONTEXT`,默认关闭)。壳在关闭时不必读周围文字。
+#[no_mangle]
+pub extern "C" fn pinshuo_context_enabled() -> c_int {
+    guarded("pinshuo_context_enabled", 0, || {
+        pinshuo_frontend_core::input_context::enabled() as c_int
+    })
+}
+
+/// 输入上下文(决策 0022):程序标识、输入框类型(`InputFieldKind` 的取值)、周围文字和光标前的字符数。
+/// `app_id`、`text` 可以为空指针,表示拿不到。内容只用于重排候选,不进日志。
+///
+/// # Safety
+/// `pinyin` 有效;`app_id`、`text` 为空指针或指向以 NUL 结尾的字符串,调用期间有效。
+#[no_mangle]
+pub unsafe extern "C" fn pinshuo_pinyin_set_context(
+    pinyin: *mut pinyin::Pinyin,
+    app_id: *const c_char,
+    field_kind: c_int,
+    text: *const c_char,
+    cursor_chars: u32,
+) {
+    // SAFETY: 调用方保证非空指针指向以 NUL 结尾的字符串。无效 UTF-8 按"拿不到"处理。
+    let read = |ptr: *const c_char| {
+        (!ptr.is_null())
+            .then(|| unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().ok())
+            .flatten()
+    };
+    let app_id = read(app_id).unwrap_or("");
+    let text = read(text);
+    with_pinyin!(
+        "pinshuo_pinyin_set_context",
+        (),
+        pinyin,
+        pinyin.set_context(app_id, field_kind, text, cursor_chars as usize)
+    )
+}
+
 /// # Safety
 /// `pinyin` 有效。
 #[no_mangle]

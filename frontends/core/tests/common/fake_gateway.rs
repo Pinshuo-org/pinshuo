@@ -109,6 +109,8 @@ pub struct Call {
     pub supersedes: u64,
     /// 到达序号,从 1 起,跨所有方法;用于断言先后顺序。
     pub seq: u64,
+    /// `PinyinKey`:请求里带的输入上下文(决策 0022)。
+    pub context: Option<pb::InputContext>,
 }
 
 struct EventQueue<E> {
@@ -377,6 +379,7 @@ impl ClientService for Service {
             method: "PinyinKey".into(),
             session_id: request.session_id,
             virtual_key: request.key.map(|k| k.virtual_key).unwrap_or(0),
+            context: request.context,
             ..Default::default()
         });
         self.0.answer("PinyinKey", &self.0.pinyin_key).await

@@ -205,8 +205,14 @@ impl ClientService for Svc {
         use pb::PinyinOutcome as P;
         let req = request.into_inner();
         let vk = req.key.map(|k| k.virtual_key).unwrap_or(0);
+        // 输入上下文(决策 0022):只记有没有程序标识和光标前的字数,不记内容。没有上下文时日志与以前相同。
+        let ctx = req
+            .context
+            .as_ref()
+            .map(|c| format!(" ctx=app:{},before:{}", !c.app_id.is_empty(), c.before_cursor.chars().count()))
+            .unwrap_or_default();
         self.0
-            .rec(format!("PinyinKey {} vk={vk:#x}", req.session_id));
+            .rec(format!("PinyinKey {} vk={vk:#x}{ctx}", req.session_id));
         if vk == 'Q' as u32 {
             // 慢响应:比前端的 700 ms 截止时间晚。
             tokio::time::sleep(Duration::from_millis(1200)).await;

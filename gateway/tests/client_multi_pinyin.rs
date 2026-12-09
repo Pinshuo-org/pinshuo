@@ -21,7 +21,7 @@ use pinshuo_proto::client::{
     OpenSessionRequest, PinyinKeyRequest, PinyinOutcome, PinyinPageRequest, PinyinResult,
     PinyinSelectRequest,
 };
-use pinshuo_proto::engine::Capability as EngineCapability;
+use pinshuo_proto::Capability as EngineCapability;
 use tonic::transport::{Channel, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -304,6 +304,15 @@ async fn close(client: &mut Client, session: &str) {
 }
 
 async fn key(client: &mut Client, session: &str, vk: u32) -> Result<PinyinResult, pb::ClientError> {
+    key_with_context(client, session, vk, None).await
+}
+
+async fn key_with_context(
+    client: &mut Client,
+    session: &str,
+    vk: u32,
+    context: Option<pb::InputContext>,
+) -> Result<PinyinResult, pb::ClientError> {
     let response = bounded(
         "PinyinKey",
         client.pinyin_key(PinyinKeyRequest {
@@ -312,6 +321,7 @@ async fn key(client: &mut Client, session: &str, vk: u32) -> Result<PinyinResult
                 virtual_key: vk,
                 modifiers: None,
             }),
+            context,
         }),
     )
     .await
@@ -1340,5 +1350,116 @@ async fn sessions_resolving_at_once_share_the_backends_in_turn_and_leave_them_fr
     // 全部做完之后后端是空的:同步路径的组合能正常开始。
     let result = type_letters(&mut rig.client, &first, "ni").await;
     assert_eq!(result.preedit, "ni");
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 输入上下文重排(决策 0022)
+// ---------------------------------------------------------------------------
+
+/// 两台后端对 "ni" 给同样的三个词:融合后的顺序就是它们自己的顺序,便于看出上下文有没有动它。
+fn context_rig() -> Vec<Fake> {
+    let lexicon = vec![("ni", vec!["尼姑", "你们", "泥巴"])];
+    vec![fake("a", lexicon.clone()), fake("b", lexicon)]
+}
+
+fn input_context(app: &str, kind: pb::InputFieldKind, before: &str) -> pb::InputContext {
+    pb::InputContext {
+        app_id: app.to_string(),
+        field_kind: kind as i32,
+        before_cursor: before.to_string(),
+    }
+}
+
+/// 第一个按键带上下文,其余按键不带,返回最后一次的结果。
+async fn type_with_context(
+    client: &mut Client,
+    session: &str,
+    letters: &str,
+    context: Option<pb::InputContext>,
+) -> PinyinResult {
+    let mut context = context;
+    let mut last = None;
+    for c in letters.chars() {
+        last = Some(
+            key_with_context(client, session, letter(c), context.take())
+                .await
+                .unwrap_or_else(|e| panic!("按键 {c} 失败:{e:?}")),
+        );
+    }
+    last.expect("至少一个字母")
+}
+
+#[tokio::test]
+async fn without_context_the_order_is_unchanged() {
+    let mut rig = rig(context_rig()).await;
+    let session = open(&mut rig.client).await;
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(page_texts(&result), ["尼姑", "你们", "泥巴"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn text_before_the_cursor_promotes_a_candidate_seen_nearby() {
+    let mut rig = rig(context_rig()).await;
+    let session = open(&mut rig.client).await;
+    let ctx = input_context("org.kde.kate", pb::InputFieldKind::Normal, "我们和你们一起去");
+    let result = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&result), ["你们", "尼姑", "泥巴"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn context_is_bound_to_one_composition_only() {
+    let mut rig = rig(context_rig()).await;
+    let session = open(&mut rig.client).await;
+    let ctx = input_context("org.kde.kate", pb::InputFieldKind::Normal, "我们和你们一起去");
+    let first = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&first), ["你们", "尼姑", "泥巴"]);
+    key(&mut rig.client, &session, VK_ESC).await.expect("Esc 清空组合");
+    // 下一次组合没带上下文:不能沿用上一次的。
+    let second = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(page_texts(&second), ["尼姑", "你们", "泥巴"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn sensitive_field_context_is_ignored() {
+    let mut rig = rig(context_rig()).await;
+    let session = open(&mut rig.client).await;
+    let ctx = input_context("firefox", pb::InputFieldKind::Sensitive, "我们和你们一起去");
+    let result = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&result), ["尼姑", "你们", "泥巴"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn context_rerank_can_be_switched_off() {
+    let mut rig = rig_extra(context_rig(), 150, true, "context_rerank = false").await;
+    let session = open(&mut rig.client).await;
+    let ctx = input_context("org.kde.kate", pb::InputFieldKind::Normal, "我们和你们一起去");
+    let result = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&result), ["尼姑", "你们", "泥巴"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn app_profile_promotes_its_phrases_and_a_hostile_app_id_reads_nothing() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    std::fs::write(dir.path().join("konsole.txt"), "# 终端常用\n泥巴\n").expect("写应用档案");
+    std::fs::write(dir.path().join("secret.txt"), "你们\n").expect("写另一份档案");
+    let extra = format!("context_dir = \"{}\"", dir.path().display());
+    let mut rig = rig_extra(context_rig(), 150, true, &extra).await;
+    let session = open(&mut rig.client).await;
+
+    let ctx = input_context("konsole", pb::InputFieldKind::Terminal, "");
+    let result = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&result), ["泥巴", "尼姑", "你们"]);
+    key(&mut rig.client, &session, VK_ESC).await.expect("Esc 清空组合");
+
+    // 路径穿越的程序标识不读任何档案;没有别的信号,顺序不变。
+    let ctx = input_context("../secret", pb::InputFieldKind::Terminal, "");
+    let result = type_with_context(&mut rig.client, &session, "ni", Some(ctx)).await;
+    assert_eq!(page_texts(&result), ["尼姑", "你们", "泥巴"]);
     rig.finish().await;
 }

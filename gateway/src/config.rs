@@ -118,6 +118,14 @@ pub struct GatewaySection {
     /// 替换只在本地,不向引擎提交。设为 false 只关闭这一项,词表仍会下发给声明了词表能力的后端。
     #[serde(default = "default_voice_correction")]
     pub voice_correction: bool,
+    /// 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里
+    /// 把"刚在这里出现过"的候选排前一点。只在本地重排,不转发给任何后端。默认 true;设为 false 则收到也丢弃。
+    #[serde(default = "default_voice_correction")]
+    pub context_rerank: bool,
+    /// 应用档案目录(决策 0022):里面的 `<程序标识>.txt` 每行一个词,这个程序里命中的候选排前。
+    /// 不写:`$XDG_DATA_HOME/pinshuo/context/apps`;写 `"off"` 不读应用档案(光标前文字的信号仍然有效)。
+    #[serde(default)]
+    pub context_dir: Option<String>,
 }
 
 impl GatewaySection {

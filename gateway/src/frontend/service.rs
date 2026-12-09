@@ -147,7 +147,7 @@ impl ClientService for ClientServiceImpl {
     ) -> Result<Response<pb::PinyinKeyResponse>, Status> {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
-            Ok(session) => pinyin::key(&self.core, &session, req.key).await,
+            Ok(session) => pinyin::key(&self.core, &session, req.key, req.context).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {

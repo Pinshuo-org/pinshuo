@@ -108,6 +108,12 @@ void pinshuo_pinyin_pick(PinshuoPinyin *pinyin, int row);
 void pinshuo_pinyin_reset(PinshuoPinyin *pinyin);
 /* 拼说成为(active=1)或不再是(active=0)当前输入法。不再是时先重置组合并放手会话。 */
 void pinshuo_pinyin_set_active(PinshuoPinyin *pinyin, int active);
+/* 是否采集输入上下文(环境变量 PINSHUO_CONTEXT,默认 0)。为 0 时壳不必读周围文字。 */
+int pinshuo_context_enabled(void);
+/* 输入上下文(决策 0022):聚焦和周围文字变化时调用。app_id、text 可为 NULL(拿不到);field_kind 是 InputFieldKind 的取值
+ * (0 未知、1 普通、2 网址、3 邮箱、4 数字、5 终端、6 敏感,敏感时核心什么也不带);cursor_chars 是 text 里光标前的字符数。
+ * 内容只随一次组合的第一个按键发给本机 Gateway 用来重排候选,不进日志。 */
+void pinshuo_pinyin_set_context(PinshuoPinyin *pinyin, const char *app_id, int field_kind, const char *text, uint32_t cursor_chars);
 /* 光标矩形变了。 */
 void pinshuo_pinyin_caret_moved(PinshuoPinyin *pinyin);
 /* "设置…":让界面辅助进程打开设置面板。 */

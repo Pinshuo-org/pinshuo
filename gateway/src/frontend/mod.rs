@@ -12,6 +12,7 @@
 //! 设计要点和与 `protocol/client/client.proto` 的对应,见各子模块的文件头注释。
 //! 日志与错误信息只含状态、错误码和会话标识,不含识别文字或拼音内容。
 
+mod context;
 mod error;
 mod events;
 mod lane_health;

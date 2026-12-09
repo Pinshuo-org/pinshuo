@@ -109,6 +109,44 @@ std::vector<Step> focusOut() {
     }}};
 }
 
+// ---- 输入上下文(决策 0022) ----
+// 输入框(Field)的程序名是 "wayland"。周围文字 "拼说测试文字" 光标在第 4 个字符后:光标前 4 个字。
+void giveSurroundingText(Ctx &c) {
+    c.ic->setCapabilityFlags(c.ic->capabilityFlags() | fcitx::CapabilityFlag::SurroundingText);
+    c.ic->surroundingText().setText("拼说测试文字", 4, 4);
+    c.ic->updateSurroundingText();
+}
+
+std::vector<Step> context() {
+    return {{0, [](Ctx &c) {
+        giveSurroundingText(c);
+        c.type({"n", "i"});
+        const std::string g = c.gwlog();
+        check(has(g, "PinyinKey s1 vk=0x4e ctx=app:true,before:4"), "the first key of the composition carries the context: the app and the 4 characters before the caret");
+        check(!has(g, "PinyinKey s1 vk=0x49 ctx="), "the second key of the same composition carries none");
+        check(c.key("1") && c.rec.commits == std::vector<std::string>{"你"}, "typing is not affected: digit 1 commits the first candidate");
+    }}};
+}
+
+std::vector<Step> contextOff() {
+    return {{0, [](Ctx &c) {
+        giveSurroundingText(c);
+        c.type({"n", "i"});
+        check(count(c.gwlog(), "PinyinKey") == 2 && !has(c.gwlog(), "ctx="), "collection is off by default: no key carries a context");
+    }}};
+}
+
+std::vector<Step> contextSensitive() {
+    return {{0, [](Ctx &c) {
+        c.ic->setCapabilityFlags(c.ic->capabilityFlags() | fcitx::CapabilityFlag::Password);
+        giveSurroundingText(c);
+        c.type({"n", "i"});
+        // fcitx5 自己在密码框里默认不把键交给输入法,所以这里一个 PinyinKey 都不会到;不论哪种情况,都不能有上下文离开前端。
+        // 核心里"敏感输入框什么也不带"的分支由 input_context 和 Gateway 的测试单独覆盖。
+        check(!has(c.gwlog(), "ctx="), "a password field sends no context, not even the app");
+    }}};
+}
+
 std::vector<Step> appReset() {
     return {{0, [](Ctx &c) {
         c.type({"n", "i"});
@@ -211,6 +249,8 @@ const std::vector<Scenario> kScenarios = {
     {"settings-action", settingsAction, Mode::Fake}, {"lost-async", lostAsync, Mode::Fake},
     {"gateway-down", gatewayDown, Mode::NoServer}, {"timeout", timeout, Mode::Fake},
     {"log", log, Mode::Fake},
+    {"context", context, Mode::Fake},             {"context-off", contextOff, Mode::Fake},
+    {"context-sensitive", contextSensitive, Mode::Fake},
 };
 
 } // namespace
@@ -228,6 +268,10 @@ int main(int argc, char **argv) {
         return 2;
     }
     const bool installed = argc > 3 && std::string(argv[3]) == "--installed";
+    // 输入上下文默认关闭;只有这两个场景打开它(必须在 fcitx5 加载插件之前设置)。
+    const std::string scenarioName = argv[1];
+    if (scenarioName == "context" || scenarioName == "context-sensitive") setenv("PINSHUO_CONTEXT", "1", 1);
+    else unsetenv("PINSHUO_CONTEXT");
     Sandbox box(argv[2], installed);
     std::unique_ptr<Gateway> gateway;
     if (scenario->mode == Mode::Fake) {
@@ -262,6 +306,8 @@ int main(int argc, char **argv) {
     // 自检:匹配器找得到完整的词,忽略藏在别的词里的子串,否则上面两条要么空转要么误报。
     check(containsWord("pinshuo: preedit ni", "ni") && containsWord("x:n", "n") && !containsWord("Loaded addon unicode", "ni") && !containsWord("ning", "n"),
           "the log word matcher finds a whole word and ignores it inside another word");
+    // 日志隐私:周围文字不得出现在 fcitx5 日志里。
+    check(!has(fcitxLog, "拼说测试文字") && !has(fcitxLog, "测试"), "the log holds no surrounding text");
     if (std::string(scenario->name) == "log") check(ctx.rec.shownPreedits.count("xvkw") > 0, "the probe sequence xvkw really was shown, so the log check is not idle");
     if (failures > 0) std::cout << "--- fcitx5 log ---\n" << fcitxLog << "--- gateway log ---\n" << (gateway ? gateway->log() : "") << "--- end ---\n";
     std::cout << "scenario " << scenario->name << (failures == 0 ? ": passed" : ": " + std::to_string(failures) + " failure(s)") << "\n";

@@ -31,6 +31,8 @@
 // 隐私约定
 // - 识别文字和拼音输入内容不得写入日志。日志只记录数量、状态码、错误码、能力名和会话标识。
 //   本文件中的 text、commit_text、preedit、texts 字段都属于这类内容。detail 说明不得包含识别文字。
+// - 输入上下文(决策 0022)同样属于这类内容:InputContext 里的 app_id 和 before_cursor 不得写入日志,
+//   只记"有没有、多长"。密码类输入框不得发送它,Gateway 收到也丢弃。
 
 syntax = "proto3";
 
@@ -303,6 +305,29 @@ message PinyinResult {
 message PinyinKeyRequest {
   string session_id = 1;
   KeyEvent key = 2;
+  // 输入上下文(决策 0022),可选。前端只在一次组合的第一个按键里带它;没有或为空时 Gateway 的行为与以前完全一样。
+  InputContext context = 3;
+}
+
+// 输入框所在的程序和位置,给候选重排用(决策 0022)。全部字段可选;前端拿不到的就留空。
+// 它只影响候选的顺序,不改变候选集合,也不会被转发给任何后端。
+message InputContext {
+  // 程序标识:Wayland 的 app_id、X11 的 WM_CLASS、Windows 的进程名。不透明字符串,Gateway 只拿它查应用档案。
+  string app_id = 1;
+  InputFieldKind field_kind = 2;
+  // 光标前的文字,前端已截断到最近的一段(Gateway 还会再截一次,上限见决策 0022)。
+  string before_cursor = 3;
+}
+
+enum InputFieldKind {
+  INPUT_FIELD_KIND_UNSPECIFIED = 0; // 未知:按普通输入框处理
+  INPUT_FIELD_KIND_NORMAL = 1;
+  INPUT_FIELD_KIND_URL = 2;
+  INPUT_FIELD_KIND_EMAIL = 3;
+  INPUT_FIELD_KIND_NUMBER = 4;
+  INPUT_FIELD_KIND_TERMINAL = 5;
+  // 密码或其他敏感输入框:前端不应发送上下文;Gateway 收到这个取值时整个上下文都丢弃。
+  INPUT_FIELD_KIND_SENSITIVE = 6;
 }
 
 message PinyinKeyResponse {

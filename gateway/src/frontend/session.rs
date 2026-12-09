@@ -178,6 +178,9 @@ pub(crate) struct SessionState {
     pub deepen: Option<tokio::task::AbortHandle>,
     /// 流式分段输入(决策 0021):进行中的逐段解析任务,按段号。释放时全部中止。
     pub(super) segment_jobs: HashMap<u64, Job>,
+    /// 这一次组合的输入上下文(决策 0022)。组合开始时由第一个按键带来,换成新的或清空;只用来给融合候选重排。
+    /// 不写日志,不转发给后端。
+    pub context: Option<super::context::Context>,
     /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
     pub needs_reset: bool,
     /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由拼音事件流(`PinyinEvents.composition_lost`)或
@@ -217,6 +220,7 @@ impl Session {
                 multi_snapshot: 0,
                 deepen: None,
                 segment_jobs: HashMap::new(),
+                context: None,
                 needs_reset: false,
                 lost_notice: false,
                 events: None,

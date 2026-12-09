@@ -48,6 +48,7 @@ use super::pinyin::{
     self, composing, composition, composition_mut, result_of, unhandled, Composition, PAGE_SIZE,
     VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
 };
+use super::context::{rerank, Context};
 use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged};
 use super::pinyin::MultiNote;
 use super::session::{Core, Orphan, Session, SessionState};
@@ -610,7 +611,7 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
     let Some(multi) = st.multi.as_mut() else {
         return;
     };
-    multi.merged = fuse(multi, &preedit);
+    multi.merged = fuse(multi, &preedit, st.context.as_ref());
     let note = note_of(multi);
     let texts: Vec<String> = multi.merged.iter().map(|m| m.text.clone()).collect();
     st.multi_snapshot += 1;
@@ -627,7 +628,7 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
 }
 
 /// 把组合里各路现有的候选融合起来,只保留前 `MERGED_PAGES` 页。`preedit` 取字母数作为整段的长度。
-fn fuse(multi: &Multi, preedit: &str) -> Vec<Merged> {
+fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> {
     let lists: Vec<LaneList> = multi
         .lanes
         .iter()
@@ -639,7 +640,12 @@ fn fuse(multi: &Multi, preedit: &str) -> Vec<Merged> {
         })
         .collect();
     let total = preedit.chars().filter(|c| c.is_ascii_alphabetic()).count() as u32;
-    merge(&lists, total, MERGED_PAGES * PAGE_SIZE)
+    let mut merged = merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
+    // 输入上下文(决策 0022):只在融合之后、同一组内调整顺序;没有上下文时与以前完全一样。
+    if let Some(context) = context {
+        rerank(&mut merged, context);
+    }
+    merged
 }
 
 /// 融合结果的来源信息:每个候选由哪些引擎给出、各路是否还在参与、首项为什么是它。
@@ -1073,7 +1079,7 @@ fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: 
         .collect();
     lane.texts = list.texts;
 
-    let fresh = fuse(multi, &preedit);
+    let fresh = fuse(multi, &preedit, st.context.as_ref());
     let old = std::mem::take(&mut multi.merged);
     let same = |a: &Merged, b: &Merged| a.text == b.text && a.consumed == b.consumed;
     // 第 1 页:原来的顺序,来源换成新融合里的(可能多了深页里的引擎)。

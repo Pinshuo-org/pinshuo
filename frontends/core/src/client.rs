@@ -169,12 +169,23 @@ impl Client {
         session_id: &str,
         virtual_key: u32,
     ) -> Result<PinyinReply, CallResult> {
+        self.pinyin_key_with_context(session_id, virtual_key, None)
+    }
+
+    /// 带输入上下文的按键(决策 0022)。`context` 只在一次组合的第一个按键里给。
+    pub fn pinyin_key_with_context(
+        &self,
+        session_id: &str,
+        virtual_key: u32,
+        context: Option<pb::InputContext>,
+    ) -> Result<PinyinReply, CallResult> {
         let message = pb::PinyinKeyRequest {
             session_id: session_id.to_string(),
             key: Some(pb::KeyEvent {
                 virtual_key,
                 modifiers: None,
             }),
+            context,
         };
         let response = call_with_deadline(
             self.timeout,
