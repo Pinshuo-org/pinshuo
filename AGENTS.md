@@ -25,6 +25,7 @@
 - `gateway/`:Gateway 容器(Rust、tonic):后端登记、能力发现、健康检查、路由,前端 gRPC 服务,拼音与语音合并上屏,多引擎语音(`src/frontend/speech_multi.rs`、`speech_merge.rs`,决策 0007),多拼音后端的候选聚合(`src/frontend/pinyin_multi.rs`、`pinyin_merge.rs`,决策 0009;每页候选带来源、各路状态和优选缘由给前端画出来,决策 0014),词表与语音修正(`src/vocabulary.rs`,最终文字本地替换并向声明了 `supports_vocabulary` 的后端下发,决策 0008;日志不得出现词表和识别文字)。外发出口还没实现。
 - `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,Wine 豆包引擎)、`wanxiang/`(拼音,librime 加万象方案,不互斥,数据运行时挂载,决策 0010)、`sogou/`(拼音,Ubuntu 20.04 旧镜像里的 fcitx4 加搜狗 Linux 版,候选靠 LD_PRELOAD 绘制垫片读出,运行时镜像由用户用自己的安装包构建,决策 0012)、`xunfei/`(拼音加语音,同一个容器里一套官方 Linux 讯飞输入法:`xunfei_service.py` 仲裁、`container_bridge.py` 带起 fcitx4,拼音候选从 kimpanel 读出,`engine_exclusive` 为真;容器要联网;后端 id 就是语音原来的 `xunfei`,容器和 Containerfile 在 `asr/services/xunfei/`,决策 0013)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `sensevoice`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
 - `crates/pinshuo-proto/`:由 `protocol/` 生成的 Rust 代码。
+- `.github/`:GitHub Actions。`workflows/containers.yml` 构建服务镜像(Gateway、wanxiang、四个 asr 引擎)并在主分支推到 GHCR;`workflows/frontends.yml` 构建 Linux(fcitx5、IBus、ui 的 RPM 和 DEB)和 Windows(x86_64、i686、aarch64)前端包,推 `v*` 标签时发 GitHub Release;`scripts/package-linux.sh` 是 Linux 打包的入口,本机也能跑。商业授权的输入法后端(sogou、xunfei、doubao)的镜像不能由我们构建和发布,不进 CI,也不要加进 `containers.yml` 的矩阵,只在用户本机构建;macOS 前端还没有。工作流只在 GitHub 上跑(`github.server_url` 判断),中转库不跑。
 - `deploy/`:编排脚本 `pinshuo.sh`、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`)。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 
@@ -32,7 +33,7 @@
 
 ## 约定
 
-- 商业授权的输入法(搜狗 sogou、讯飞 xunfei、豆包 doubao)的后端不在版本库里,也不发布:`backends/sogou/`、`backends/xunfei/`、`backends/doubao/`、`backends/asr/services/xunfei/` 只在本机,已被 `.gitignore` 忽略,历史里也已清除。不要提交它们、它们的安装包、Wine 前缀或镜像。它们在本机挂在被忽略的 `backends/Cargo.toml` 工作区下,不属根工作区。下面布局和命令里提到这几个后端的地方,指的是本机上的那份;`deploy/` 和 `gateway/` 对它们的引用只是后端 id 和可选的镜像名。
+- 商业授权的输入法(搜狗 sogou、讯飞 xunfei、豆包 doubao)的后端不在版本库里,也不发布:`backends/sogou/`、`backends/xunfei/`、`backends/doubao/`、`backends/asr/services/xunfei/` 只在本机,已被 `.gitignore` 忽略,历史里也已清除。不要提交它们、它们的安装包、Wine 前缀或镜像。它们在本机挂在被忽略的 `backends/Cargo.toml` 工作区下,不属根工作区。下面布局和命令里提到这几个后端的地方,指的是本机上的那份。`deploy/pinshuo.sh` 在没有它们的源码时会跳过构建和启动;`deploy/compose.yaml` 里没有它们,它们的服务写在被忽略的 `deploy/compose.override.yaml`(本机专用,compose 自动合并),所以克隆下来的仓库直接 `up` 就行,本机照常 `up`;`gateway/` 和 `deploy/*.toml` 对它们的引用只是后端 id,Gateway 连不上时那一路显示失败,其余照常。
 - Gateway 的外发出口与主流程分开:异步、单向、不等回复。下游慢或不在线,不能拖慢候选返回,也不能影响输入。
 - 后端只通过 `protocol/engine/` 与 Gateway 交互。新增后端 = 一个新容器 + 在 Gateway 配置里登记。
 - 契约先于实现。改动 `protocol/` 下的契约时,同一个提交里同步更新用到它的组件和说明。
@@ -55,5 +56,6 @@
 - 万象拼音后端:宿主机跑 `cargo test -p pinshuo-backend-wanxiang --locked`(模拟输入法);容器内跑真 librime 集成测试 `backends/wanxiang/tests/run-in-container.sh test|build`;真实万象数据手工冒烟 `backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录>`。
 - 搜狗拼音后端:宿主机跑 `cargo test -p pinshuo-backend-sogou --locked`(假桥接);真实搜狗冒烟 `bash backends/sogou/tests/smoke-real-sogou.sh`(先按 `backends/sogou/README.md` 构建两个镜像)。
 - 讯飞后端(拼音加语音):宿主机跑 `cargo test -p pinshuo-backend-xunfei --locked`(假桥接和假服务 socket);真实讯飞冒烟 `bash backends/xunfei/tests/smoke-real-xunfei.sh`(先 `deploy/pinshuo.sh build asr-xunfei`,基础镜像是用户自己构建的讯飞运行时镜像,见 `backends/xunfei/README.md`)。
+- Linux 前端打包(RPM/DEB,只构建不做装包检查):`.github/scripts/package-linux.sh <fcitx5|ibus|ui> <rpm|deb> <输出目录>`;deb 需要 `PINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
 - 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。
 - 其余组件目前没有统一的构建和测试命令。

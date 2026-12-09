@@ -26,6 +26,17 @@
 - `preferred`(字段 10):第一项的缘由。`ANCHOR` 是锚定引擎自己的第一项,`CONSENSUS` 是多数引擎一致推翻了它;只剩一路是 `UNSPECIFIED`。只在第一页有意义。
 - 只含引擎 id,不含拼音和候选以外的内容;日志里不要打印候选文字。
 
+## 流式分段输入(`PinyinResolve`、`PinyinResolveCancel`、`PinyinEvents.segment_resolved`,决策 0021)
+
+前端自己保管分段、光标和选择,Gateway 只回答"这串字母有哪些候选"。流程:
+
+1. 先开 `PinyinEvents`(没开时 `PinyinResolve` 返回 `INVALID_REQUEST`;流在 Gateway 一侧登记有延迟,前端对这个错误稍等再试)。
+2. `PinyinResolve(session_id, segment_id, revision, letters, supersedes)`:`letters` 只含 a 到 z,长度 1 到 64。立刻返回"已收到",不等后端。同一段更高的修订会中止还在处理的旧修订;`PinyinResolveCancel` 取消一个修订。
+3. 结果经 `PinyinEvents` 的 `segment_resolved` 到达,同一个 (段, 修订) 可能推送多次:先答的后端先给出候选,其余后端到了再融合出更好的,`done` 为真的是最后一次。`snapshot` 在整个 Gateway 内单调递增,前端对同一修订只采用快照更高的结果。`texts` 只含能整段对上这串字母的候选;`lanes` 说明谁给出了结果、谁没赶上。
+4. 与同步组合(`PinyinKey`、`PinyinSelect` 等)互不相干,同一会话不要混用。
+
+Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin_segment_deadline_ms` 限时,连续赶不上的被淘汰出队(`pinyin_evict_*`,见 `deploy/gateway.example.toml`)。日志不含拼音和候选文字。
+
 ## 选中率记录(`EngineRecord`)
 
 多引擎配置下,`SpeechLanes.record`(字段 2)和 `SpeechChoice.record`(字段 8)带近 90 天每个引擎的文字在选择卡上被人选中的情况,
@@ -41,8 +52,11 @@
 
 能力状态(`CapabilityStatus`)只说"拼音、语音能不能用",不说哪个后端在跑。托盘等状态展示需要后者:
 
-- `BackendStatus`:Gateway 登记表里每个后端一条(`backend_id`、`engine_id`、`capabilities`、`connected`、`state`、`reason`、`detail`)。
-  只用于展示,前端不据此路由。`GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
+- `BackendStatus`:Gateway 登记表里每个后端一条(`backend_id`、`engine_id`、`capabilities`、`connected`、`state`、`reason`、`detail`、`hosting`、`location`)。
+  只用于展示,前端不据此路由。`hosting`(字段 8,容器或进程)和 `location`(字段 9,本地或远程)是新增的可选字段,只来自 Gateway 配置里的声明:
+  托管方式从地址推不出来(容器与 Gateway 共享挂载目录时也是 unix 地址),所以没声明就是 `UNSPECIFIED`,展示为"未知",不猜;
+  位置没声明时,unix 地址和回环地址推为本地,其余也是 `UNSPECIFIED`。旧的 Gateway 不带这两个字段,按 `UNSPECIFIED` 处理。
+  `GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
 - `WatchStatus`:服务端流,**不需要会话**。开流先推一次完整的 `StatusOverview`(全部能力加全部后端),之后每次有变化再推一次完整的,不推增量。
   `SessionEvents` 只在有输入会话时才开,空闲时看不到状态;`WatchStatus` 让前端常驻一条流就够。
 - Gateway 是否在线由流本身说明:连不上或流断开就是不在线,前端自己重连。Gateway 不会"报告自己不在线"。

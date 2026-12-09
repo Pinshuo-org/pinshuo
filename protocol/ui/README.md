@@ -29,6 +29,7 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 | 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`、`tray`) |
 | | `SceneResult` | 每个 `Scene` 一条:`SHOWN`、`HIDDEN` 或 `FAILED`(含原因) |
 | | `CandidatePicked`、`PageRequested`、`CancelRequested` | 鼠标交互。前端转成 `client.proto` 的 `PinyinSelect`、`PinyinPage`、`SpeechCancel` |
+| | `SegmentPicked` | 鼠标点了候选卡分段条的一段(流式分段输入,决策 0021)。前端把光标移到那一段 |
 
 ## 必须遵守的规则
 
@@ -51,6 +52,14 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
    - `gateway` 是三态:`CONNECTED`(流在读,`capabilities` 和 `backends` 新鲜)、`UNREACHABLE`(连不上或流中断,前端在重连;此时 `capabilities` 和 `backends` 必须当作未知,不显示旧数据)、`UNSPECIFIED`(前端还没试过)。
    - 前端流断开(前端退出或崩溃)时,辅助进程自己把托盘标成"前端未连接"(此时它也不知道 Gateway 的情况)。所以"Gateway 不在线"和"前端不在线"是两种不同的显示。
    - `tray` 为真只表示辅助进程实现了它;桌面没有系统托盘时辅助进程什么也不画,输入不受影响。
+
+## 分段条(`CandidateCard.segments`,决策 0021)
+
+流式分段输入时,前端在 `CandidateCard.segments`(字段 6,可选重复字段)里按输入顺序给出每一段:`text`(已有解析结果的段是选中的文字,否则是拼音字母)、`resolved`、`focused`(光标所在的段,至多一个;候选页是它的)。辅助进程在预编辑那一行画成一排可点的段。为空就是同步组合,卡片画法和点击穿透都与以前一样。
+
+- 点一段发 `SegmentPicked{scene_seq, index}`,`index` 是 `segments` 的下标(辅助进程不截断,太长就横向滚动);点一个候选发 `CandidatePicked{scene_seq, index_in_page, snapshot}`。`scene_seq` 是画着它的那个 `Scene` 的 `seq`,`snapshot` 是该页 `CandidatePage.snapshot`。前端丢掉不是最新 `Scene` 的点选和快照对不上的候选点选。
+- 窗口只在卡片带分段条时接收鼠标(`HelperFeatures.segment_pick`),并保持不接受键盘焦点,不会抢走应用的输入焦点。前端读到 `segment_pick` 为假(老的辅助进程)时分段条照样发,只是点不了,键盘不受影响。
+- `text` 是输入内容,不得写入日志。
 
 ## 选中率条(`VoicePanel.record`)
 

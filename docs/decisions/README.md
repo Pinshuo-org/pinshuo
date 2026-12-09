@@ -26,3 +26,4 @@
 | [0018](0018-multi-pinyin-coverage-first-and-progressive-pages.md) | 多拼音后端的排序:覆盖度优先、多数一致,逐页异步整合 |
 | [0019](0019-sogou-shim-in-rust.md) | 搜狗拦截库改用 Rust,淘汰其 C++ 实现 |
 | [0020](0020-remaining-cpp-plan.md) | 剩余的 C++:fcitx5 保留薄壳,其余改成 Rust |
+| [0021](0021-segmented-streaming-composition.md) | 分段流式输入:按键不等应答,待定段可随机回到任意位置修改(提议) |
