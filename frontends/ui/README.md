@@ -2,7 +2,7 @@
 
 用 Qt Quick 绘制候选卡片、语音面板和能力状态提示的独立进程。输入法前端(fcitx5、IBus、TSF 代理、macOS)拉起它,经本机 socket 说 `protocol/ui/` 的界面协议。它只显示,不处理按键,也不连 Gateway。决策见 `docs/decisions/0005`、`0006`。
 
-当前是**原型**:协议、渲染和安全规则可用;Linux 上有覆盖层(不抢焦点、置顶、点击穿透)和光标跟随。候选卡没有鼠标点选;语音的多引擎选择卡可以点一项(见"多引擎")。音量条的数据由前端按 `VoicePanel.level` 送来(来源见 0006)。Hello 里它按实际模式报告 `overlay`、`caret_follow`,并用 `mouse_pick` 报告能否接收鼠标点选(现在为真):Wayland 且合成器有 wlr-layer-shell(KDE、sway 等)或 X11 时为真;GNOME、weston 等没有 layer-shell 的合成器,或拿不到覆盖层时为假,前端据此保留系统自带候选窗。Windows、macOS 的窗口薄壳没做。
+当前是**原型**:协议、渲染和安全规则可用;Linux 上有覆盖层(不抢焦点、置顶、点击穿透)和光标跟随。候选卡没有鼠标点选;语音的多引擎选择卡可以点一项(见"多引擎")。音量条的数据由前端按 `VoicePanel.level` 送来(来源见 0006)。Hello 里它按实际模式报告 `overlay`、`caret_follow`,并用 `mouse_pick` 报告能否接收鼠标点选(现在为真):Wayland 且合成器有 wlr-layer-shell(KDE、sway 等)或 X11 时为真;GNOME、weston 等没有 layer-shell 的合成器,或拿不到覆盖层时为假,前端据此保留系统自带候选窗。Windows(覆盖层模式 3:`Tool`、无边框、置顶、不接收焦点的窗口,光标矩形是屏幕物理像素,辅助进程按屏幕换算成逻辑像素;管道 `\\.\pipe\pinshuo-ui-<用户名>`;托盘用 Qt 自带的原生实现,不换平台主题,换成 generic 会在 qwindows 里崩溃)由 TSF 代理使用,构建和打包见 `scripts/package-windows.ps1`,端到端测试见 `frontends/tsf/README.md`。macOS 的窗口薄壳没做。
 
 ## 构成
 

@@ -89,9 +89,12 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 - 一个后端可以声明多种能力(豆包后端同时声明拼音和语音),两种都路由到它。
 - 每种能力只路由到一个后端。两个后端声明同一能力时,`Gateway::start` 返回 `GatewayError::Conflict`,不静默选一个。
 - 启动后某后端才上线并声明了已被占用的能力:两个后端都不路由该能力,状态为冲突(原因 `Conflict`)。
-- 协议版本与 Gateway 不兼容(`ENGINE_PROTOCOL_VERSION` 为 1):该后端标为不可用,原因 `ProtocolMismatch`,说明里写出它的版本。
+- 协议版本与 Gateway 不兼容(`ENGINE_PROTOCOL_MAJOR` 为 1,只比较主版本):该后端标为不可用,原因 `ProtocolMismatch`,说明里写出它的版本。
   Gateway 照常启动,之后按退避时间重试发现。
-- 后端的声明(`engine_id`、协议主版本、`feature.pinshuo.dev/*` 特性;不认识的键和修订号忽略)保存在登记表里,断开后仍保留,供 G2、G3 使用。
+- 后端的声明(`engine_id`、`engine_version`、协议版本、标签、注解;`BackendStatus` 里原样保留,包括 Gateway 不认识的键)保存在登记表里,断开后仍保留。
+  用到的只有已登记的特性;不认识的键和修订号忽略,不拒绝后端(Gateway 对声明宽松,严格检查是 `tools/pinshuo-probe` 的事)。
+- 每次连上后端,日志里记一行:后端 id、引擎、版本、协议、标签和特性;声明不合规范或可疑(没有前缀的键、保留域名下拼错的键、特性依赖不满足)时再各记一行。
+  日志里只有标识、版本和键,没有识别文字和输入内容。声明的规范见 `protocol/engine/features.md`。
 
 ## 健康与降级
 

@@ -69,5 +69,5 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 
 ## 已知缺口
 
-- 音量(`VoicePanel.level`):来自 `client.proto` 的 `SessionEvent.speech_level`,后者来自引擎的 `SpeechLevel`。后端不声明 `speech_level` 时没有这类事件,`level` 恒为 0,面板的音量条停在最低。见决策 0006。
+- 音量(`VoicePanel.level`):来自 `client.proto` 的 `SessionEvent.speech_level`,后者来自引擎的 `SpeechLevel`。后端不声明特性 `feature.pinshuo.dev/speech-level` 时没有这类事件,`level` 恒为 0,面板的音量条停在最低。见决策 0006。
 - 传输地址:Linux 与 macOS 用 Unix socket,Windows 用命名管道。具体路径和权限由各前端目录写明,这份契约不规定。

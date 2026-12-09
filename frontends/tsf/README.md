@@ -2,7 +2,7 @@
 
 拼音输入法在 Windows 上的前端:一个薄 TSF DLL 加一个代理进程。架构见决策 [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md),实现语言改为 Rust 见 [0016](../../docs/decisions/0016-windows-frontend-in-rust.md)。这里没有 C++;原来的 C++ 实现(约 2800 行加 CMake 和 vcpkg 构建)已删除,留在 git 历史里。
 
-第一版只含拼音。语音、界面辅助进程不在这里。
+第一版只含拼音,语音不在这里。候选卡片、悬浮工具栏和托盘由界面辅助进程 `pinshuo-ui.exe`(`frontends/ui`,Rust + Qt Quick)画,代理经命名管道上的 gRPC(`UiService.Session`)与它通信,协议和 Linux 上相同;辅助进程不可用时回到 GDI 候选窗(见下面的“界面辅助进程”)。
 
 ## 布局
 
@@ -14,7 +14,7 @@
 | `proxy/` | `pinshuo-proxy.exe` | 拼音状态机、Gateway 客户端(tonic)、命名管道服务端。逻辑与传输分开:逻辑在 Linux 上用 TCP 回环测,Windows 上才用命名管道 |
 | `dll/` | `pinshuo_tsf.dll` | TSF 文本服务:按键、编辑会话、组合、GDI 候选窗、代理客户端、注册。只依赖系统库,不带 gRPC |
 | `desktop-test/` | `desktop-test.exe`、`fake-gateway.exe` | 端到端测试:假 Gateway 加一个真实窗口里的真 TSF |
-| `scripts/` | | `build.sh`(Linux 上交叉构建)、`register.ps1`(注册和卸载)、`desktop-test.ps1`(端到端测试) |
+| `scripts/` | | `build.sh`(Linux 上交叉构建)、`register.ps1`(注册和卸载)、`desktop-test.ps1`(端到端测试,`-Ui` 带上辅助进程) |
 
 DLL 只依赖系统库、静态链接 C 运行库、不开线程。panic 不能穿出 COM 边界和窗口过程:每个入口都包了 `catch_unwind`,所以 release profile 必须保持 `panic = "unwind"`(在工作区根的 `Cargo.toml`)。
 
@@ -30,6 +30,18 @@ scripts/build.sh i686 aarch64     # 其他架构
 ```
 
 32 位和 ARM64 要多下 SDK 库,脚本里已经设了 `XWIN_ARCH`。`dist/` 已被忽略。
+
+## 界面辅助进程
+
+和 Linux 的 fcitx5、IBus 前端一样,代理复用 `frontends/core` 的 `UiClient`、`CardView`、`StatusWatcher`:
+
+- **候选卡片**:代理在 `conn.rs` 里把拼音状态交给 `CardView`,DLL 用 `ToProxy::Caret` 把光标矩形(`GetTextExt`,换算成屏幕物理像素)告诉代理,辅助进程再换算成 Qt 逻辑坐标并摆在光标旁边。辅助进程确认显示后(`SceneResult` SHOWN),代理在 `RenderState.card` 里告诉 DLL 让位:DLL 隐藏 GDI 候选窗,并改用“虚拟组合”——不再保持 TSF 组合(Win32 的 EDIT 会终止空组合),只记着当前输入上下文轮询推送,上屏在选区处插入。辅助进程没连上、超时或掉线,DLL 回到真实的 TSF 组合和 GDI 候选窗。
+- **悬浮工具栏**:输入框获得焦点(或在已有焦点的输入框里激活拼说)时 DLL 发 `Focus`,代理让辅助进程显示工具栏,失焦收起。
+- **托盘**:代理起来就用 `StatusWatcher` 读 Gateway 的 `WatchStatus` 交给辅助进程(`PINSHUO_UI_TRAY=off` 关)。
+- **拉起**:代理在第一次获得焦点时连管道,连不上就拉起 `pinshuo-ui.exe`(先找代理所在目录,再找 `PATH`;`PINSHUO_UI_BIN` 可改,设成空不拉起;`PINSHUO_UI=off` 整个关掉;`PINSHUO_UI_SOCKET` 改管道名,默认 `\\.\pipe\pinshuo-ui-<用户名>`)。Qt 冷启动要几秒,辅助进程连上时第一次组合已经开始,代理每 400 毫秒看一次(最多 16 秒),连上就把正在进行的组合画成卡片。
+- **打包**:`frontends/ui/scripts/package-windows.ps1` 在 Windows 上构建辅助进程并用 `windeployqt` 收好 Qt 库,把产物目录放到代理旁边即可。
+
+端到端测试加 `-Ui <产物目录>` 就测这一整套(见下)。
 
 ## 测试
 
@@ -48,6 +60,8 @@ Windows(交叉编译出 exe,在真实 Windows 上跑):
 
 - **代理的管道测试**,`proxy/tests/winpipe.rs`(`cfg(windows)`),13 个。管道名唯一,不碰真实管道。用 `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p pinshuo-tsf-proxy` 编出测试 exe。覆盖:Hello 往返与完整按键往返;同名第二个监听器被拒(`FILE_FLAG_FIRST_PIPE_INSTANCE`);名字被别的管道先占时监听被拒;DACL 只有当前用户和 AppContainer,没有 Everyone、匿名、已验证用户或 Users;低完整性标签;经 `\\主机名\pipe\…` 的回环访问被拒;坏帧、版本不对、方向不对、半截帧只断那一条连接;断开后先 Reset 再 CloseSession 且监听器继续工作;两条并发连接互不串扰;用与 DLL 相同的 `SECURITY_IDENTIFICATION` 打开仍能通信;停服后管道名释放;单实例互斥量(这一个默认 `#[ignore]`,因为互斥量名写死在源码里,会占真实的互斥量,要加 `--include-ignored` 才跑)。
 - **端到端桌面测试**,`scripts/desktop-test.ps1`:真 TSF、真 DLL、DLL 自己拉起的真代理、假 Gateway。9 条断言:窗口在前台、`ActivateProfile` 成功、组合期间缓冲区为空(预编辑是 TSF 组合)、候选窗可见、数字 1 上屏"你好"、候选窗收起、无组合时空格交还应用、测试撤销自己的启用。它只对测试进程激活拼说(`TF_IPPMF_FORPROCESS`),不改用户的默认输入法。必须在交互式桌面会话里跑,窗口会在桌面上出现几秒钟并敲键,期间不要碰键盘。带 45 秒看门狗:超时就截屏、记下最后一步并以 99 退出,不会把窗口永远留在桌面上。
+
+加 `-Ui` 后(`desktop-test.ps1 -Dir … -Out … -Ui <package-windows.ps1 的产物目录>`)再多这些断言:代理自己拉起的辅助进程出现了候选卡片(置顶、点击穿透、不激活)、GDI 候选窗让位、悬浮工具栏出现、卡片摆在光标所在输入框附近、数字 1 上屏、空格交还应用、结束后卡片消失。卡片最多等 12 秒(辅助进程冷启动)。
 
 注册是就地的:COM 类指向 `-Dir` 里的 `pinshuo_tsf.dll`,所以产物目录之后不能移动或删除。`register.ps1` 要管理员,卸载(`-Unregister`)除了 `HKLM` 的 COM 类和 `CTF\TIP`,也清当前用户下的 `HKCU\Software\Microsoft\CTF\TIP\{CLSID}`。注册不等于启用(`bEnabledByDefault` 为 `FALSE`):传 `TRUE` 时系统会把 DLL 装进该语言下所有正在运行的应用,这些应用不退出就一直占着 DLL 文件。用户在"设置 > 时间和语言 > 语言和区域 > 中文 > 键盘"里自己添加。
 

@@ -11,6 +11,13 @@ cargo run -p pinshuo-probe -- tcp:127.0.0.1:50051 --format json \
   --require feature.pinshuo.dev/candidate-depth=1 --expect-candidate nihao=你好
 ```
 
+## 对部署里的所有后端跑
+
+`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]`:读 Gateway 配置里 `[[backend]]` 登记的后端,把容器内的 `/run/pinshuo/*.sock`
+换成宿主机的 `PINSHUO_RUN_DIR`,逐个校验;socket 不存在的跳过。按后端类型带上期望的特性(doubao、xunfei:拼音、语音、`exclusive`;wanxiang、sogou:拼音;
+sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下并松开录音键,真实引擎会开一下麦克风,请在没人用输入法时跑。
+退出码:0 全部通过,1 有失败,2 参数无效。校验程序的选项写在 `--` 之后,例如 `-- --strict --format json`。
+
 ## 检查什么
 
 按后端声明的能力展开:声明了什么就查什么,没声明的只查“没有乱用”。每项检查有稳定的编号。
@@ -44,6 +51,7 @@ cargo run -p pinshuo-probe -- tcp:127.0.0.1:50051 --format json \
 | `--strict` | 警告也算失败 |
 | `--format text\|json` | 输出格式。json 每项检查有 `id`、`requirement`、`status`、`title`、`detail` |
 | `--timeout-ms`、`--speech-timeout-ms` | 单个 rpc 和语音等待的上限 |
+| `--speech-hold-ms` | 语音按下后按住多久再松开,缺省 400。真实引擎连上麦克风要一百多毫秒,按得太短录不到音频,会返回 `ENGINE_UNAVAILABLE` |
 | `--show-text` | 输出里带候选、上屏文字的明文 |
 
 退出码:0 没有失败;1 有失败(`--strict` 时有警告也算);2 参数无效或连不上后端。
