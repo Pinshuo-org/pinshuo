@@ -1,0 +1,128 @@
+# 构建服务容器:Gateway 和各后端。主分支推送时构建并发布到 GHCR,版本标签(v*)同时打版本号标签;
+# 拉取请求只构建、不推送,用来在合并前发现构建失败。
+#
+# 不在 CI 里构建、也不发布的后端:商业授权的输入法,sogou(搜狗)、xunfei(讯飞)、doubao(豆包)。
+# 它们的镜像要用用户自己的专有安装包或引擎,授权不允许我们构建和分发;只能由用户在本机构建(bash deploy/pinshuo.sh build ...)。
+# 新增后端镜像前先确认它不含商业授权的输入法,是的话不要加进下面的矩阵。
+name: containers
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    # 文档、界面辅助进程和 Windows 前端不进任何服务镜像;其余(包括根工作区里的 frontends/core 等 Rust crate)改了都要重建。
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**.md"
+      - "!frontends/ui/**"
+      - "!frontends/tsf/**"
+      - "!frontends/macos/**"
+      - "!.github/workflows/frontends.yml"
+      - "!.github/scripts/**"
+  pull_request:
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**.md"
+      - "!frontends/ui/**"
+      - "!frontends/tsf/**"
+      - "!frontends/macos/**"
+      - "!.github/workflows/frontends.yml"
+      - "!.github/scripts/**"
+  workflow_dispatch:
+
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    # 只在 GitHub 上跑:仓库的中转库(Gitea)读同一个目录,但没有 GHCR。
+    if: github.server_url == 'https://github.com'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            image: pinshuo-gateway
+            file: gateway/Containerfile
+          - name: wanxiang
+            image: pinshuo-backend-wanxiang
+            file: backends/wanxiang/Containerfile
+          - name: asr-sensevoice
+            image: pinshuo-backend-asr-sensevoice
+            file: backends/asr/services/Containerfile
+            engine: sensevoice
+          - name: asr-funasr
+            image: pinshuo-backend-asr-funasr
+            file: backends/asr/services/Containerfile
+            engine: funasr
+          - name: asr-qwen
+            image: pinshuo-backend-asr-qwen
+            file: backends/asr/services/Containerfile
+            engine: qwen
+          - name: asr-azure
+            image: pinshuo-backend-asr-azure
+            file: backends/asr/services/Containerfile
+            engine: azure
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image name
+        id: name
+        run: |
+          # GHCR 的镜像名必须全小写,组织名 Pinshuo-org 不是。
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          echo "image=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      # 仓库用 .containerignore(podman 读它),docker buildx 只认 .dockerignore。内容相同,构建前复制一份。
+      - name: Use the repository ignore file for docker
+        run: cp .containerignore .dockerignore
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          build-args: ${{ matrix.engine && format('ENGINE={0}', matrix.engine) || '' }}
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max

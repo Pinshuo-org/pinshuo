@@ -1,0 +1,152 @@
+# 构建各平台的前端安装包:
+#   Linux    fcitx5、IBus、界面辅助进程,各出 RPM(Fedora 容器)和 DEB(Debian 13 容器)
+#   Windows  TSF 前端(DLL + 代理进程),在 Linux 上用 cargo-xwin 交叉编译 x86_64、i686、aarch64
+#   macOS    前端还没有实现(frontends/macos 是计划),有了再加进来
+#
+# 主分支推送和拉取请求只构建、把包存成工作流产物(保留 14 天);推 v* 标签时把所有包挂到同名的 GitHub Release 上。
+name: frontends
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "frontends/**"
+      - "protocol/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/frontends.yml"
+      - ".github/scripts/package-linux.sh"
+  pull_request:
+    paths:
+      - "frontends/**"
+      - "protocol/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/frontends.yml"
+      - ".github/scripts/package-linux.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: frontends-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # DEB 的 Maintainer 是必填字段,仓库里不替发行者写。要换成发行者自己的,在仓库变量里设 PINSHUO_PACKAGE_MAINTAINER。
+  PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
+
+jobs:
+  linux:
+    # 只在 GitHub 上跑:仓库的中转库(Gitea)读同一个目录,不该重复构建发行包。
+    if: github.server_url == 'https://github.com'
+    name: linux-${{ matrix.component }}-${{ matrix.kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [fcitx5, ibus, ui]
+        kind: [rpm, deb]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+
+      - name: Build ${{ matrix.kind }} packages
+        env:
+          CONTAINER_ENGINE: docker
+        run: .github/scripts/package-linux.sh ${{ matrix.component }} ${{ matrix.kind }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.component }}-${{ matrix.kind }}
+          path: dist/*.${{ matrix.kind }}
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    if: github.server_url == 'https://github.com'
+    name: windows-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, i686, aarch64]
+    defaults:
+      run:
+        working-directory: frontends/tsf
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch }}-pc-windows-msvc
+
+      # cargo-xwin 要 clang 和 lld(链接 MSVC 目标)、llvm(lib 工具)。
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm
+        working-directory: .
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/tsf
+          key: ${{ matrix.arch }}
+
+      - name: Build (scripts/build.sh)
+        run: scripts/build.sh ${{ matrix.arch }}
+
+      - name: Package
+        run: |
+          # 发行包:DLL、代理进程、注册脚本。端到端测试程序(desktop-test.exe、fake-gateway.exe)和 desktop-test.ps1 不放进去。
+          name=pinshuo-windows-${{ matrix.arch }}
+          mkdir -p "stage/$name"
+          cp "dist/${{ matrix.arch }}/pinshuo_tsf.dll" "dist/${{ matrix.arch }}/pinshuo-proxy.exe" scripts/register.ps1 "stage/$name/"
+          cp ../../LICENSE ../../NOTICE "stage/$name/"
+          (cd stage && zip -r "../$name.zip" "$name")
+          ls -l "$name.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: frontends/tsf/pinshuo-windows-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: release
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
