@@ -1,2 +1,25 @@
 target/
 build/
+
+# 商业授权输入法(搜狗、讯飞、豆包)的集成只留在本机,不提交、不发布(见 AGENTS.md)。
+/backends/sogou/
+/backends/xunfei/
+/backends/doubao/
+/backends/asr/services/xunfei/
+# 这三个后端在本机的独立工作区根(见 Cargo.toml 的注释)。
+/backends/Cargo.toml
+/backends/Cargo.lock
+/backends/target/
+
+# 厂商安装包、Wine 前缀、运行数据和密钥:不进版本库。
+*.deb
+*.rpm
+*.msi
+*.exe
+*.AppImage
+*.iso
+prefix/
+runtime/
+*.sock
+.env
+credentials.env

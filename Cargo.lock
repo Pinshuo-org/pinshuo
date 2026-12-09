@@ -687,34 +687,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pinshuo-backend-doubao"
-version = "0.1.0"
-dependencies = [
- "clap",
- "libc",
- "pinshuo-proto",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tonic",
-]
-
-[[package]]
 name = "pinshuo-backend-fake"
-version = "0.1.0"
-dependencies = [
- "clap",
- "hyper-util",
- "pinshuo-proto",
- "tokio",
- "tokio-stream",
- "tonic",
- "tower",
-]
-
-[[package]]
-name = "pinshuo-backend-sogou"
 version = "0.1.0"
 dependencies = [
  "clap",
@@ -733,22 +706,6 @@ dependencies = [
  "clap",
  "hyper-util",
  "pinshuo-proto",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tonic",
- "tower",
-]
-
-[[package]]
-name = "pinshuo-backend-xunfei"
-version = "0.1.0"
-dependencies = [
- "clap",
- "hyper-util",
- "pinshuo-backend-asr",
- "pinshuo-proto",
- "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -835,13 +792,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
-]
-
-[[package]]
-name = "pinshuo-sogou-qtext"
-version = "0.1.0"
-dependencies = [
- "libc",
 ]
 
 [[package]]

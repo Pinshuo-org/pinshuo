@@ -32,6 +32,7 @@
 
 ## 约定
 
+- 商业授权的输入法(搜狗 sogou、讯飞 xunfei、豆包 doubao)的后端不在版本库里,也不发布:`backends/sogou/`、`backends/xunfei/`、`backends/doubao/`、`backends/asr/services/xunfei/` 只在本机,已被 `.gitignore` 忽略,历史里也已清除。不要提交它们、它们的安装包、Wine 前缀或镜像。它们在本机挂在被忽略的 `backends/Cargo.toml` 工作区下,不属根工作区。下面布局和命令里提到这几个后端的地方,指的是本机上的那份;`deploy/` 和 `gateway/` 对它们的引用只是后端 id 和可选的镜像名。
 - Gateway 的外发出口与主流程分开:异步、单向、不等回复。下游慢或不在线,不能拖慢候选返回,也不能影响输入。
 - 后端只通过 `protocol/engine/` 与 Gateway 交互。新增后端 = 一个新容器 + 在 Gateway 配置里登记。
 - 契约先于实现。改动 `protocol/` 下的契约时,同一个提交里同步更新用到它的组件和说明。
