@@ -54,8 +54,7 @@ fi
 # 可写挂到容器的 /var/lib/pinshuo/wanxiang:部署产物 build/ 和用户词库(librime 会学习你的选词)写在里面。
 # 不要指向正在用的 Rime 目录。里面没有 wanxiang.schema.yaml 时不启动万象容器。
 WANXIANG_DIR=${PINSHUO_WANXIANG_DIR:-$DEFAULT_DATA_DIR/pinshuo/wanxiang}
-# xunfei 的基础镜像:已构建好的讯飞运行时镜像(Ubuntu 20.04 + fcitx4 + 官方讯飞输入法),由台阶输入法的
-# doubao-input-service/xunfei-install.sh 用用户自己的讯飞安装包构建;安装包是专有软件,不在本仓库里。
+# xunfei 的基础镜像:用户在本机自己构建的讯飞运行时镜像;安装包是专有软件,不在本仓库里,本仓库也不写怎么构建(见 backends/xunfei/PROMPT.md)。
 XUNFEI_RUNTIME_IMAGE=${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
 
 ENGINE_REL="drive_c/Doubao/versions/v1.1.1.12/ImeService.exe"
@@ -81,8 +80,8 @@ usage() {
 常用环境变量:
   PINSHUO_RUN_DIR         共享 socket 目录(默认 $XDG_RUNTIME_DIR/pinshuo)
   PINSHUO_GATEWAY_CONFIG  Gateway 配置路径(默认 deploy/gateway.toml)
-  PINSHUO_PREFIX          拼说专用 Wine 前缀目录(默认 $XDG_DATA_HOME/pinshuo/prefix)
-  PINSHUO_BRIDGE          bridge.exe 路径(默认 $XDG_DATA_HOME/pinshuo/bridge.exe)
+  PINSHUO_PREFIX          豆包后端的本机运行数据目录(默认 $XDG_DATA_HOME/pinshuo/prefix)
+  PINSHUO_BRIDGE          豆包后端的本机辅助程序路径(默认 $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
   PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
@@ -244,7 +243,7 @@ start_asr_engine() {
   local envs=()
   # 识别服务在容器里,它的 socket 在容器私有目录,由镜像的入口脚本补上 --socket;这里只给适配后端的参数。
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
-  # 讯飞的运行时(Xvfb、dbus、fcitx4、iflyime)原本就在容器里以 root 运行,不要用 keep-id;
+  # 讯飞的运行时原本就在容器里以 root 运行,不要用 keep-id;
   # rootless podman 里容器的 root 就是宿主机的当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
   local userns=(--userns=keep-id:uid=1000,gid=1000)
   if [ "$id" = "xunfei" ]; then
@@ -303,7 +302,7 @@ start_wanxiang() {
 build_asr_engine() {
   if [ "$1" = "xunfei" ]; then
     have_source "$XUNFEI_SRC" || die_usage "本仓库不含讯飞后端(商业授权的输入法,源码只在本机,没有 $XUNFEI_SRC)"
-    podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(用台阶输入法的 doubao-input-service/xunfei-install.sh 和你的讯飞安装包构建,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
+    podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(要用你自己的讯飞安装包在本机构建,见 backends/xunfei/PROMPT.md,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
     podman build -f "$ROOT/backends/asr/services/xunfei/Containerfile" \
       --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ROOT"
     return
@@ -409,7 +408,7 @@ cmd_up() {
       fi
 
       [ -f "$PREFIX_DIR/$ENGINE_REL" ] || die_usage "缺少拼说专用豆包前缀($PREFIX_DIR/$ENGINE_REL);可用 PINSHUO_PREFIX 指定,或加 --gateway-only 仅启动 Gateway"
-      [ -f "$BRIDGE_EXE" ] || die_usage "缺少 bridge.exe: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
+      [ -f "$BRIDGE_EXE" ] || die_usage "缺少豆包辅助程序: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
       [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(可用 PINSHUO_PULSE_SOCKET 指定)"
 
       podman run -d --name "$DOUBAO_CONTAINER" --init \
@@ -502,7 +501,7 @@ cmd_logs() {
       podman logs "$GATEWAY_CONTAINER"
       ;;
     doubao)
-      printf '提示:豆包容器原始日志可能包含 bridge.exe 的 stderr,请勿直接外传。\n' >&2
+      printf '提示:豆包容器原始日志可能包含引擎辅助程序的 stderr,请勿直接外传。\n' >&2
       podman logs "$DOUBAO_CONTAINER"
       ;;
     wanxiang)
