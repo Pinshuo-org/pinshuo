@@ -6,6 +6,7 @@ build/
 /backends/xunfei/
 /backends/doubao/
 /backends/asr/services/xunfei/
+/deploy/compose.override.yaml
 # 这三个后端在本机的独立工作区根(见 Cargo.toml 的注释)。
 /backends/Cargo.toml
 /backends/Cargo.lock

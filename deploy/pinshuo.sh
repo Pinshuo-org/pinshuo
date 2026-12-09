@@ -59,6 +59,12 @@ WANXIANG_DIR=${PINSHUO_WANXIANG_DIR:-$DEFAULT_DATA_DIR/pinshuo/wanxiang}
 XUNFEI_RUNTIME_IMAGE=${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
 
 ENGINE_REL="drive_c/Doubao/versions/v1.1.1.12/ImeService.exe"
+
+# 商业授权输入法(豆包、讯飞、搜狗)的后端源码不在版本库里,只在本机(.gitignore 忽略,见 AGENTS.md)。
+# 克隆下来的仓库里没有它们的 Containerfile:对应的构建和启动就跳过(或明说没有),不影响 Gateway 和开源后端。
+DOUBAO_SRC=backends/doubao/Containerfile
+XUNFEI_SRC=backends/asr/services/xunfei/Containerfile
+have_source() { [ -f "$ROOT/$1" ]; }
 SOCK_PATH_MAX=107
 
 usage() {
@@ -296,6 +302,7 @@ start_wanxiang() {
 # 构建一个引擎的镜像(识别服务加适配后端)。
 build_asr_engine() {
   if [ "$1" = "xunfei" ]; then
+    have_source "$XUNFEI_SRC" || die_usage "本仓库不含讯飞后端(商业授权的输入法,源码只在本机,没有 $XUNFEI_SRC)"
     podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(用台阶输入法的 doubao-input-service/xunfei-install.sh 和你的讯飞安装包构建,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
     podman build -f "$ROOT/backends/asr/services/xunfei/Containerfile" \
       --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ROOT"
@@ -307,7 +314,11 @@ build_asr_engine() {
 build_asr_engines() {
   local id
   for id in $ASR_ENGINES; do
-    # 没有讯飞基础镜像的机器不构建讯飞,不拖垮其他引擎(单独 build asr-xunfei 才会报错)。
+    # 没有讯飞源码或基础镜像的机器不构建讯飞,不拖垮其他引擎(单独 build asr-xunfei 才会报错)。
+    if [ "$id" = "xunfei" ] && ! have_source "$XUNFEI_SRC"; then
+      printf '跳过 xunfei:本仓库不含讯飞后端(商业授权,源码只在本机)\n' >&2
+      continue
+    fi
     if [ "$id" = "xunfei" ] && ! podman image exists "$XUNFEI_RUNTIME_IMAGE"; then
       printf '跳过 xunfei:缺少基础镜像 %s\n' "$XUNFEI_RUNTIME_IMAGE" >&2
       continue
@@ -322,7 +333,11 @@ cmd_build() {
   case "$target" in
     all)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
-      podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
+      if have_source "$DOUBAO_SRC"; then
+        podman build -f "$ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ROOT"
+      else
+        printf '跳过 doubao:本仓库不含豆包后端(商业授权,源码只在本机)\n' >&2
+      fi
       podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
       build_asr_engines
       ;;
@@ -330,7 +345,8 @@ cmd_build() {
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       ;;
     doubao)
-      podman build -f "$ROOT/backends/doubao/Containerfile" -t "$DOUBAO_IMAGE" "$ROOT"
+      have_source "$DOUBAO_SRC" || die_usage "本仓库不含豆包后端(商业授权的输入法,源码只在本机,没有 $DOUBAO_SRC)"
+      podman build -f "$ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ROOT"
       ;;
     wanxiang)
       podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
@@ -381,29 +397,33 @@ cmd_up() {
   fi
 
   if [ "$gateway_only" -eq 0 ]; then
-    podman image exists "$DOUBAO_IMAGE" || die_usage "镜像不存在: $DOUBAO_IMAGE(先运行 bash deploy/pinshuo.sh build doubao)"
-    if container_running "$DOUBAO_CONTAINER"; then
-      die_usage "容器已在运行: $DOUBAO_CONTAINER(如需重启请先运行 bash deploy/pinshuo.sh down)"
+    if have_source "$DOUBAO_SRC"; then
+      podman image exists "$DOUBAO_IMAGE" || die_usage "镜像不存在: $DOUBAO_IMAGE(先运行 bash deploy/pinshuo.sh build doubao)"
+      if container_running "$DOUBAO_CONTAINER"; then
+        die_usage "容器已在运行: $DOUBAO_CONTAINER(如需重启请先运行 bash deploy/pinshuo.sh down)"
+      fi
+      remove_stopped_container "$DOUBAO_CONTAINER"
+
+      if [ -e "$db_sock" ] || [ -L "$db_sock" ]; then
+        die_usage "发现残留的 socket 路径: $db_sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
+      fi
+
+      [ -f "$PREFIX_DIR/$ENGINE_REL" ] || die_usage "缺少拼说专用豆包前缀($PREFIX_DIR/$ENGINE_REL);可用 PINSHUO_PREFIX 指定,或加 --gateway-only 仅启动 Gateway"
+      [ -f "$BRIDGE_EXE" ] || die_usage "缺少 bridge.exe: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
+      [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(可用 PINSHUO_PULSE_SOCKET 指定)"
+
+      podman run -d --name "$DOUBAO_CONTAINER" --init \
+        --stop-signal SIGINT \
+        --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+        -v "$RUN_DIR:/run/pinshuo" \
+        -v "$PREFIX_DIR:/var/lib/pinshuo/prefix" \
+        -v "$BRIDGE_EXE:/opt/pinshuo/bridge/bridge.exe:ro" \
+        -v "$PULSE_SOCKET:/tmp/pulse-native" \
+        -e PULSE_SERVER=unix:/tmp/pulse-native \
+        "$DOUBAO_IMAGE" >/dev/null
+    else
+      printf '跳过 doubao:本仓库不含豆包后端(商业授权,源码只在本机)\n' >&2
     fi
-    remove_stopped_container "$DOUBAO_CONTAINER"
-
-    if [ -e "$db_sock" ] || [ -L "$db_sock" ]; then
-      die_usage "发现残留的 socket 路径: $db_sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
-    fi
-
-    [ -f "$PREFIX_DIR/$ENGINE_REL" ] || die_usage "缺少拼说专用豆包前缀($PREFIX_DIR/$ENGINE_REL);可用 PINSHUO_PREFIX 指定,或加 --gateway-only 仅启动 Gateway"
-    [ -f "$BRIDGE_EXE" ] || die_usage "缺少 bridge.exe: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
-    [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(可用 PINSHUO_PULSE_SOCKET 指定)"
-
-    podman run -d --name "$DOUBAO_CONTAINER" --init \
-      --stop-signal SIGINT \
-      --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
-      -v "$RUN_DIR:/run/pinshuo" \
-      -v "$PREFIX_DIR:/var/lib/pinshuo/prefix" \
-      -v "$BRIDGE_EXE:/opt/pinshuo/bridge/bridge.exe:ro" \
-      -v "$PULSE_SOCKET:/tmp/pulse-native" \
-      -e PULSE_SERVER=unix:/tmp/pulse-native \
-      "$DOUBAO_IMAGE" >/dev/null
 
     local engine
     while IFS= read -r engine; do

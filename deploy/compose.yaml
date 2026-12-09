@@ -4,13 +4,15 @@
 #   systemctl --user enable --now podman.socket
 # 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
 #
+# 商业授权的输入法后端(doubao、sogou、asr-xunfei)的源码只在本机,不在版本库里(见 AGENTS.md),所以这个文件里没有它们。
+# 本机把它们写在被 .gitignore 忽略的 compose.override.yaml 里:compose 会自动合并同目录的这个文件,
+# 本机照常 `podman compose up`,克隆下来的仓库没有它,也能直接 `up`。
+#
 # 语音引擎 asr-*:每个引擎一个容器,识别服务和适配后端在同一个容器里,宿主机上不需要任何识别服务;
 # 模型或密钥缺失时该容器起不来或不可用,Gateway 里那一路显示失败,其余照常。
 #
 # 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
 #   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
-#   PINSHUO_PREFIX        拼说专用 Wine 前缀目录(必填,不与旧项目共享)
-#   PINSHUO_BRIDGE        bridge.exe 路径(必填)
 #   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire 套接字(默认 /run/user/1000/pulse/native)
 #   PINSHUO_GATEWAY_CONFIG Gateway 配置路径(默认 ./gateway.toml)
 #   PINSHUO_SENSEVOICE_MODEL_DIR  sensevoice 引擎的 SenseVoice 模型目录(默认 ~/.local/share/local-asr-service/models/sense-voice)
@@ -22,34 +24,11 @@
 #   PINSHUO_HISTORY_DIR   多引擎选择记录目录(默认 ~/.local/share/pinshuo/history;要先建好)
 #   PINSHUO_WANXIANG_DIR  万象拼音后端的数据目录,可写(默认 ~/.local/share/pinshuo/wanxiang):一份万象方案的专用拷贝,
 #                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
-#   PINSHUO_SOGOU_IMAGE         搜狗拼音后端镜像(默认 pinshuo-backend-sogou:local)
-#   PINSHUO_SOGOU_RUNTIME_IMAGE 搜狗运行时基础镜像(默认 localhost/pinshuo-sogou-runtime:4.2.1.145),
-#                               用 backends/sogou/runtime/build-runtime.sh 构建
-#   PINSHUO_XUNFEI_RUNTIME_IMAGE 讯飞运行时基础镜像(默认 localhost/taijie-xunfei-runtime:2.0.51),构建 asr-xunfei 用
 
 services:
-  doubao:
-    image: ${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:saga-test}
-    build:
-      context: ..
-      dockerfile: backends/doubao/Containerfile
-    container_name: pinshuo-doubao
-    init: true
-    stop_signal: SIGINT
-    userns_mode: "keep-id:uid=1000,gid=1000"
-    security_opt:
-      - label=disable
-    environment:
-      PULSE_SERVER: unix:/tmp/pulse-native
-    volumes:
-      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${PINSHUO_PREFIX:?请设置 PINSHUO_PREFIX 为拼说专用 Wine 前缀目录}:/var/lib/pinshuo/prefix
-      - ${PINSHUO_BRIDGE:?请设置 PINSHUO_BRIDGE 为 bridge.exe 路径}:/opt/pinshuo/bridge/bridge.exe:ro
-      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
-
   # 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,默认不启动,用 `--profile wanxiang` 带上。
   # 启用还要在 gateway.toml 里登记它并写 pinyin_engines(见 gateway.example.toml);只登记不写 pinyin_engines,
-  # 会和豆包的拼音能力冲突。数据目录里没有 wanxiang.schema.yaml 时,容器照常运行但健康检查报"依赖缺失"。
+  # 会和已登记的其他拼音后端的拼音能力冲突。数据目录里没有 wanxiang.schema.yaml 时,容器照常运行但健康检查报"依赖缺失"。
   wanxiang:
     profiles:
       - wanxiang
@@ -67,34 +46,7 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_WANXIANG_DIR:-${HOME}/.local/share/pinshuo/wanxiang}:/var/lib/pinshuo/wanxiang
 
-  # 搜狗拼音后端(fcitx4 + 搜狗拼音 Linux 版 4.2.x,决策 0012):可选的拼音提供者,默认不启动,用 `--profile sogou` 带上。
-  # 基础镜像要先用你自己的搜狗安装包构建(backends/sogou/runtime/build-runtime.sh),见 backends/sogou/README.md。
-  # 启用还要在 gateway.toml 里登记它并写 pinyin_engines(见 gateway.example.toml)。
-  # 以容器里的 root 运行(不设 userns_mode):搜狗和 fcitx 按 root 的家目录放配置;rootless podman 里它就是宿主机的当前用户。
-  sogou:
-    profiles:
-      - sogou
-    image: ${PINSHUO_SOGOU_IMAGE:-pinshuo-backend-sogou:local}
-    build:
-      context: ..
-      dockerfile: backends/sogou/Containerfile
-      args:
-        SOGOU_RUNTIME_IMAGE: ${PINSHUO_SOGOU_RUNTIME_IMAGE:-localhost/pinshuo-sogou-runtime:4.2.1.145}
-    container_name: pinshuo-sogou
-    init: true
-    stop_signal: SIGINT
-    network_mode: none
-    security_opt:
-      - label=disable
-    command:
-      - --listen
-      - unix:/run/pinshuo/sogou.sock
-      - --engine-id
-      - sogou
-    volumes:
-      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-
-  # sensevoice、funasr、qwen、azure、xunfei 都已容器化:识别服务和适配后端在同一个容器里(backends/asr/services/Containerfile,
+  # sensevoice、funasr、qwen、azure 都已容器化:识别服务和适配后端在同一个容器里(backends/asr/services/Containerfile,
   # ENGINE 选引擎),不依赖宿主机上对应的 systemd 用户服务。模型只读挂进来,不进镜像。
   asr-sensevoice:
     image: ${PINSHUO_ASR_SENSEVOICE_IMAGE:-pinshuo-backend-asr-sensevoice:local}
@@ -179,37 +131,6 @@ services:
       - ${PINSHUO_VOCABULARY_DIR:-${HOME}/.local/share/taijie-ime/vocabulary}:/vocabulary:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
-  # xunfei 同样已容器化,但基础镜像不同,而且一个容器同时提供拼音和语音(决策 0013):基于已构建好的讯飞运行时镜像(Ubuntu 20.04 + fcitx4 + 官方讯飞输入法,
-  # 由台阶输入法的 doubao-input-service/xunfei-install.sh 和你的讯飞安装包构建,不在本仓库里),
-  # 适配后端和讯飞桥接在同一个容器里,不嵌套 podman。运行时要以容器里的 root 运行,所以没有 userns_mode keep-id;
-  # rootless podman 里容器的 root 就是宿主机的当前用户。
-  # 要用拼音还要在 gateway.toml 里把 xunfei 写进 pinyin_engines(见 gateway.example.toml);拼音和语音共用一套输入法,
-  # 同一时间只有一边在用。容器需要网络(语音要连讯飞云),不能设 network_mode: none。
-  asr-xunfei:
-    image: ${PINSHUO_ASR_XUNFEI_IMAGE:-pinshuo-backend-asr-xunfei:local}
-    build:
-      context: ..
-      dockerfile: backends/asr/services/xunfei/Containerfile
-      args:
-        XUNFEI_RUNTIME_IMAGE: ${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
-    container_name: pinshuo-asr-xunfei
-    init: true
-    stop_signal: SIGINT
-    security_opt:
-      - label=disable
-    environment:
-      PULSE_SERVER: unix:/tmp/pulse-native
-    command:
-      - --listen
-      - unix:/run/pinshuo/xunfei.sock
-      - --engine-id
-      - xunfei
-      - --level-command
-      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
-    volumes:
-      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
-
   asr-qwen:
     image: ${PINSHUO_ASR_QWEN_IMAGE:-pinshuo-backend-asr-qwen:local}
     build:
@@ -248,11 +169,9 @@ services:
     security_opt:
       - label=disable
     depends_on:
-      - doubao
       - asr-sensevoice
       - asr-funasr
       - asr-azure
-      - asr-xunfei
       - asr-qwen
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
