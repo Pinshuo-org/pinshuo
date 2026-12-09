@@ -31,5 +31,6 @@ pub use error::{CallError, GatewayError};
 pub use frontend::{FrontendError, FrontendListener, FrontendServer};
 pub use gateway::{BackendHandle, Gateway};
 pub use status::{
-    BackendStatus, Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason,
+    BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,
+    StatusReason,
 };

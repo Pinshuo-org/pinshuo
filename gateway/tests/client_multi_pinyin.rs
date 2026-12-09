@@ -126,10 +126,15 @@ fn port_of(server: &FakeServer) -> u16 {
 }
 
 /// 配置文本:`engines` 里的后端按顺序列进 `pinyin_engines`(`listed` 为 false 时不列,用来测单项和缺省)。
-fn config_text(ports: &[(&str, u16)], pinyin_engines: &[&str], lane_wait_ms: u64) -> String {
+fn config_text(
+    ports: &[(&str, u16)],
+    pinyin_engines: &[&str],
+    lane_wait_ms: u64,
+    extra: &str,
+) -> String {
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\npinyin_lane_wait_ms = {lane_wait_ms}\n\
-         pinyin_settle_delay_ms = 30\npinyin_engines = [{}]\n",
+         pinyin_settle_delay_ms = 30\npinyin_engines = [{}]\n{extra}\n",
         pinyin_engines
             .iter()
             .map(|id| format!("\"{id}\""))
@@ -152,6 +157,11 @@ async fn rig(specs: Vec<Fake>) -> Rig {
 }
 
 async fn rig_with(specs: Vec<Fake>, lane_wait_ms: u64, wait_usable: bool) -> Rig {
+    rig_extra(specs, lane_wait_ms, wait_usable, "").await
+}
+
+/// `extra`:追加到 `[gateway]` 段末尾的配置行。
+async fn rig_extra(specs: Vec<Fake>, lane_wait_ms: u64, wait_usable: bool, extra: &str) -> Rig {
     let mut fakes = Vec::new();
     for spec in &specs {
         fakes.push(start_fake(spec).await);
@@ -162,7 +172,7 @@ async fn rig_with(specs: Vec<Fake>, lane_wait_ms: u64, wait_usable: bool) -> Rig
         .map(|(spec, fake)| (spec.id, port_of(fake)))
         .collect();
     let listed: Vec<&str> = specs.iter().map(|spec| spec.id).collect();
-    start(&ports, &listed, lane_wait_ms, fakes, wait_usable).await
+    start_extra(&ports, &listed, lane_wait_ms, fakes, wait_usable, extra).await
 }
 
 async fn start(
@@ -172,7 +182,18 @@ async fn start(
     fakes: Vec<FakeServer>,
     wait_usable: bool,
 ) -> Rig {
-    let text = config_text(ports, listed, lane_wait_ms);
+    start_extra(ports, listed, lane_wait_ms, fakes, wait_usable, "").await
+}
+
+async fn start_extra(
+    ports: &[(&str, u16)],
+    listed: &[&str],
+    lane_wait_ms: u64,
+    fakes: Vec<FakeServer>,
+    wait_usable: bool,
+    extra: &str,
+) -> Rig {
+    let text = config_text(ports, listed, lane_wait_ms, extra);
     let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
     let gateway = bounded("Gateway 启动", Gateway::start(config))
         .await
@@ -674,6 +695,49 @@ async fn a_slow_secondary_backend_drops_out_without_slowing_the_key() {
 }
 
 #[tokio::test]
+async fn a_lane_that_keeps_missing_is_evicted_and_stops_costing_time() {
+    // b 每个 RPC 慢 400 毫秒,等待上限 100 毫秒。一次组合里落空的路本来就退出这个组合,
+    // 但下一次组合开头还会重置它、再问它,各等一次上限。连续 2 次落空就淘汰:之后的组合不再问它。
+    // 冷却设得很长,测试期间不会再试探。
+    let mut slow = fake("b", vec![("ni", vec!["霓虹"])]);
+    slow.faults.delay = Duration::from_millis(400);
+    let mut rig = rig_extra(
+        vec![fake("a", vec![]), slow],
+        100,
+        true,
+        "pinyin_evict_after_misses = 2\npinyin_evict_cooldown_ms = 60000\n",
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut elapsed = Vec::new();
+    for round in 0..5 {
+        let started = Instant::now();
+        let result = key(&mut rig.client, &session, letter('n'))
+            .await
+            .unwrap_or_else(|e| panic!("第 {round} 次按键失败:{e:?}"));
+        elapsed.push(started.elapsed());
+        assert!(!page_texts(&result).contains(&"霓虹"), "第 {round} 次");
+        key(&mut rig.client, &session, letter('i'))
+            .await
+            .expect("i");
+        key(&mut rig.client, &session, VK_SPACE)
+            .await
+            .expect("空格上屏");
+    }
+    assert!(
+        elapsed[0] >= Duration::from_millis(90),
+        "淘汰之前等满 b 的上限:{elapsed:?}"
+    );
+    for later in &elapsed[2..] {
+        assert!(
+            *later < Duration::from_millis(60),
+            "淘汰之后组合不再等 b:{elapsed:?}"
+        );
+    }
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn a_backend_that_disconnects_mid_composition_leaves_the_rest_working() {
     // b 在启动后约 800 毫秒断开。
     let mut dying = fake("b", vec![("ni", vec!["霓虹"])]);
@@ -1034,5 +1098,247 @@ async fn pinyin_events_stream_pushes_the_integrated_page_without_a_voice_stream(
         .await
         .expect("新快照上选词");
     assert_eq!(committed.commit_text, "甲一");
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 流式分段输入的逐段解析(决策 0021)
+// ---------------------------------------------------------------------------
+
+type Events = tonic::Streaming<pb::PinyinEvent>;
+
+async fn open_events(client: &mut Client, session: &str) -> Events {
+    client
+        .pinyin_events(pb::PinyinEventsRequest {
+            session_id: session.to_string(),
+        })
+        .await
+        .expect("PinyinEvents 应开始")
+        .into_inner()
+}
+
+async fn resolve(
+    client: &mut Client,
+    session: &str,
+    segment_id: u64,
+    revision: u64,
+    letters: &str,
+    supersedes: u64,
+) -> Result<(), pb::ClientError> {
+    let reply = bounded(
+        "PinyinResolve",
+        client.pinyin_resolve(pb::PinyinResolveRequest {
+            session_id: session.to_string(),
+            segment_id,
+            revision,
+            letters: letters.to_string(),
+            supersedes,
+        }),
+    )
+    .await
+    .expect("PinyinResolve 传输应成功")
+    .into_inner();
+    match reply.outcome.expect("应有结果") {
+        pb::pinyin_resolve_response::Outcome::Accepted(()) => Ok(()),
+        pb::pinyin_resolve_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+/// 收事件直到某个 (段, 修订) 的 `done`;返回它的全部推送(按到达顺序)。
+async fn collect_segment(
+    events: &mut Events,
+    segment_id: u64,
+    revision: u64,
+) -> Vec<pb::PinyinSegmentResolved> {
+    let mut seen = Vec::new();
+    loop {
+        let event = bounded("等 segment_resolved", events.message())
+            .await
+            .expect("事件流不应出错")
+            .expect("事件流不应提前结束");
+        if let Some(pb::pinyin_event::Event::SegmentResolved(resolved)) = event.event {
+            let ours = resolved.segment_id == segment_id && resolved.revision == revision;
+            let done = resolved.done;
+            if ours {
+                seen.push(resolved);
+                if done {
+                    return seen;
+                }
+            }
+        }
+    }
+}
+
+fn lane_active(resolved: &pb::PinyinSegmentResolved, id: &str) -> bool {
+    resolved
+        .lanes
+        .iter()
+        .find(|lane| lane.engine_id == id)
+        .is_some_and(|lane| lane.state == pb::PinyinLaneState::Active as i32)
+}
+
+#[tokio::test]
+async fn resolve_is_acknowledged_at_once_and_the_fused_candidates_follow_on_the_event_stream() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    let started = Instant::now();
+    resolve(&mut rig.client, &session, 7, 1, "ni", 0)
+        .await
+        .expect("应接受");
+    assert!(started.elapsed() < Duration::from_millis(100), "确认不等后端");
+
+    let pushes = collect_segment(&mut events, 7, 1).await;
+    let last = pushes.last().expect("至少一次推送");
+    assert!(last.done);
+    assert!(lane_active(last, "a") && lane_active(last, "b"), "{last:?}");
+    assert!(last.texts.iter().any(|t| t == "你"), "有 a 的候选");
+    assert!(last.texts.iter().any(|t| t == "霓虹"), "有 b 的候选");
+    // 每次推送的快照都比上一次高。
+    assert!(
+        pushes.windows(2).all(|w| w[0].snapshot < w[1].snapshot),
+        "{pushes:?}"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_newer_revision_of_a_segment_is_answered_and_snapshots_keep_rising_across_revisions() {
+    let mut rig = rig(vec![fake("a", vec![]), fake("b", vec![])]).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    resolve(&mut rig.client, &session, 1, 1, "n", 0).await.expect("rev 1");
+    resolve(&mut rig.client, &session, 1, 2, "ni", 1).await.expect("rev 2");
+    let second = collect_segment(&mut events, 1, 2).await;
+    let last = second.last().expect("推送");
+    assert!(last.texts.iter().any(|t| t == "你"), "{last:?}");
+
+    // 之后的更新修订得到更高的快照:前端只采用快照更高的结果。
+    resolve(&mut rig.client, &session, 1, 3, "ni", 0).await.expect("rev 3");
+    let third = collect_segment(&mut events, 1, 3).await;
+    assert!(third[0].snapshot > last.snapshot);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_slow_secondary_backend_is_left_out_of_a_segment_answer_then_evicted() {
+    // b 慢 400 毫秒,段的期限 100 毫秒;连续 2 次落空淘汰,冷却很长。
+    let mut slow = fake("b", vec![("ni", vec!["霓虹"])]);
+    slow.faults.delay = Duration::from_millis(400);
+    let mut rig = rig_extra(
+        vec![fake("a", vec![]), slow],
+        150,
+        true,
+        "pinyin_segment_deadline_ms = 100\npinyin_evict_after_misses = 2\npinyin_evict_cooldown_ms = 60000\n",
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    let mut elapsed = Vec::new();
+    for n in 1..=4u64 {
+        let started = Instant::now();
+        resolve(&mut rig.client, &session, n, 1, "ni", 0).await.expect("接受");
+        let pushes = collect_segment(&mut events, n, 1).await;
+        elapsed.push(started.elapsed());
+        let last = pushes.last().expect("推送");
+        assert!(lane_active(last, "a") && !lane_active(last, "b"), "第 {n} 段:{last:?}");
+        assert!(last.texts.iter().any(|t| t == "你"));
+        assert!(!last.texts.iter().any(|t| t == "霓虹"), "b 没赶上");
+    }
+    assert!(
+        elapsed[0] >= Duration::from_millis(90),
+        "淘汰之前等满期限:{elapsed:?}"
+    );
+    assert!(
+        elapsed[3] < Duration::from_millis(60),
+        "淘汰之后不再等 b:{elapsed:?}"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn resolve_rejects_bad_letters_and_needs_the_event_stream_and_a_session() {
+    let mut rig = rig(vec![fake("a", vec![]), fake("b", vec![])]).await;
+    let session = open(&mut rig.client).await;
+
+    // 没开事件流:结果没有去处,拒绝。
+    let error = resolve(&mut rig.client, &session, 1, 1, "ni", 0)
+        .await
+        .expect_err("没开事件流");
+    assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32);
+
+    let _events = open_events(&mut rig.client, &session).await;
+    for bad in ["", "n i", "ni'hao", "你好", &"a".repeat(65)] {
+        let error = resolve(&mut rig.client, &session, 1, 1, bad, 0)
+            .await
+            .expect_err("字母不合法");
+        assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32, "{bad:?}");
+    }
+    let error = resolve(&mut rig.client, &session, 1, 0, "ni", 0)
+        .await
+        .expect_err("修订号从 1 开始");
+    assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32);
+
+    let error = resolve(&mut rig.client, "nobody", 1, 1, "ni", 0)
+        .await
+        .expect_err("未知会话");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn cancel_of_a_segment_is_accepted_even_when_nothing_is_running() {
+    let mut rig = rig(vec![fake("a", vec![]), fake("b", vec![])]).await;
+    let session = open(&mut rig.client).await;
+    let reply = bounded(
+        "PinyinResolveCancel",
+        rig.client.pinyin_resolve_cancel(pb::PinyinResolveCancelRequest {
+            session_id: session,
+            segment_id: 9,
+            revision: 1,
+        }),
+    )
+    .await
+    .expect("传输")
+    .into_inner();
+    assert!(matches!(
+        reply.outcome,
+        Some(pb::pinyin_resolve_cancel_response::Outcome::Result(()))
+    ));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn sessions_resolving_at_once_share_the_backends_in_turn_and_leave_them_free() {
+    let mut rig = rig(vec![fake("a", vec![]), fake("b", vec![])]).await;
+    let first = open(&mut rig.client).await;
+    let second = open(&mut rig.client).await;
+    let mut first_events = open_events(&mut rig.client, &first).await;
+    let mut second_events = open_events(&mut rig.client, &second).await;
+
+    for n in 1..=3u64 {
+        resolve(&mut rig.client, &first, n, 1, "ni", 0).await.expect("第一个会话");
+        resolve(&mut rig.client, &second, n, 1, "hao", 0).await.expect("第二个会话");
+    }
+    for n in 1..=3u64 {
+        let ni = collect_segment(&mut first_events, n, 1).await;
+        let last = ni.last().expect("推送");
+        assert!(lane_active(last, "a") && lane_active(last, "b"), "{last:?}");
+        assert!(last.texts.iter().any(|t| t == "你"));
+        let hao = collect_segment(&mut second_events, n, 1).await;
+        let last = hao.last().expect("推送");
+        assert!(lane_active(last, "a") && lane_active(last, "b"), "{last:?}");
+        assert!(last.texts.iter().any(|t| t == "好"));
+    }
+    // 全部做完之后后端是空的:同步路径的组合能正常开始。
+    let result = type_letters(&mut rig.client, &first, "ni").await;
+    assert_eq!(result.preedit, "ni");
     rig.finish().await;
 }

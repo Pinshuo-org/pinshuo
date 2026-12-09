@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::status::{Hosting, Location};
+
 /// 单次请求超时的默认值(毫秒)。
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 500;
 /// 建立连接超时的默认值(毫秒)。
@@ -70,6 +72,19 @@ pub struct GatewaySection {
     /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
     #[serde(default = "default_pinyin_lane_wait_ms")]
     pub pinyin_lane_wait_ms: u64,
+    /// 多拼音后端的慢路淘汰(决策 0021 第 10 条):次要后端连续这么多次没赶上(超时或出错)就淘汰出队,
+    /// 冷却期内不再被询问。0 为关闭淘汰(只保留 0009 的"这一段组合里退出")。缺省 3。
+    #[serde(default = "default_pinyin_evict_after_misses")]
+    pub pinyin_evict_after_misses: u32,
+    /// 被淘汰后第一次的冷却时间(毫秒);冷却到期放一个试探请求,没成功冷却翻倍,最长 `pinyin_evict_cooldown_max_ms`。缺省 5000。
+    #[serde(default = "default_pinyin_evict_cooldown_ms")]
+    pub pinyin_evict_cooldown_ms: u64,
+    /// 淘汰冷却时间的上限(毫秒)。缺省 60000。
+    #[serde(default = "default_pinyin_evict_cooldown_max_ms")]
+    pub pinyin_evict_cooldown_max_ms: u64,
+    /// 按段解析(决策 0021)里等一个次要后端的时间(毫秒)。按段解析不阻塞按键,所以比 `pinyin_lane_wait_ms` 宽松。缺省 600。
+    #[serde(default = "default_pinyin_segment_deadline_ms")]
+    pub pinyin_segment_deadline_ms: u64,
     /// 多拼音后端的读深(决策 0018):按键停顿后,向声明了读深能力的后端要的候选页数,在后台逐路整合进候选的第 2 页起。
     /// 小于 2 为关闭读深。缺省 5。融合结果只保留前 3 页,读得更深只是让更多引擎一致的候选有机会升上来。
     #[serde(default = "default_pinyin_depth_pages")]
@@ -132,6 +147,20 @@ impl GatewaySection {
         Duration::from_millis(self.pinyin_lane_wait_ms)
     }
 
+    /// 慢路淘汰的参数(决策 0021)。
+    pub fn pinyin_evict_cooldown(&self) -> Duration {
+        Duration::from_millis(self.pinyin_evict_cooldown_ms)
+    }
+
+    pub fn pinyin_evict_cooldown_max(&self) -> Duration {
+        Duration::from_millis(self.pinyin_evict_cooldown_max_ms.max(self.pinyin_evict_cooldown_ms))
+    }
+
+    /// 按段解析里等次要后端的时间。
+    pub fn pinyin_segment_deadline(&self) -> Duration {
+        Duration::from_millis(self.pinyin_segment_deadline_ms)
+    }
+
     /// 读深前的停顿。
     pub fn pinyin_settle_delay(&self) -> Duration {
         Duration::from_millis(self.pinyin_settle_delay_ms)
@@ -152,6 +181,12 @@ pub struct BackendConfig {
     /// 后端地址:`unix:/绝对路径` 或 `tcp:主机:端口`。
     #[serde(deserialize_with = "de_backend_address")]
     pub address: BackendAddress,
+    /// 托管方式声明:`container` 或 `process`。不写就是未知,托盘显示"未知"。Gateway 不探测。
+    #[serde(default)]
+    pub hosting: Option<Hosting>,
+    /// 位置声明:`local` 或 `remote`。不写时,`unix:` 和回环 `tcp:` 推为本地,其余未知。
+    #[serde(default)]
+    pub location: Option<Location>,
     #[serde(default = "default_request_timeout_ms")]
     pub request_timeout_ms: u64,
     #[serde(default = "default_connect_timeout_ms")]
@@ -209,6 +244,22 @@ fn default_pinyin_lane_wait_ms() -> u64 {
     150
 }
 
+fn default_pinyin_evict_after_misses() -> u32 {
+    3
+}
+
+fn default_pinyin_evict_cooldown_ms() -> u64 {
+    5000
+}
+
+fn default_pinyin_evict_cooldown_max_ms() -> u64 {
+    60_000
+}
+
+fn default_pinyin_segment_deadline_ms() -> u64 {
+    600
+}
+
 fn default_pinyin_depth_pages() -> u32 {
     5
 }
@@ -230,6 +281,17 @@ fn default_speech_final_timeout_ms() -> u64 {
 }
 
 impl BackendConfig {
+    /// 托管方式:只看声明,没声明是未知。
+    pub fn hosting(&self) -> Hosting {
+        self.hosting.unwrap_or_default()
+    }
+
+    /// 位置:声明优先;没声明时 unix 套接字和回环地址推为本地,其余(包括容器服务名)未知。
+    pub fn location(&self) -> Location {
+        self.location
+            .unwrap_or_else(|| self.address.inferred_location())
+    }
+
     pub fn request_timeout(&self) -> Duration {
         Duration::from_millis(self.request_timeout_ms)
     }
@@ -263,6 +325,25 @@ pub enum ListenAddress {
 pub enum BackendAddress {
     Unix(PathBuf),
     Tcp { host: String, port: u16 },
+}
+
+impl BackendAddress {
+    /// 只凭地址能确定的位置:unix 套接字一定在本机;tcp 主机是回环地址或 `localhost` 也在本机。
+    /// 其余(容器服务名、局域网地址、域名)可能是同机容器也可能是远程,不猜,返回未知。
+    pub fn inferred_location(&self) -> Location {
+        match self {
+            BackendAddress::Unix(_) => Location::Local,
+            BackendAddress::Tcp { host, .. } => {
+                let loopback = host.eq_ignore_ascii_case("localhost")
+                    || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+                if loopback {
+                    Location::Local
+                } else {
+                    Location::Unknown
+                }
+            }
+        }
+    }
 }
 
 impl TryFrom<String> for ListenAddress {
@@ -422,6 +503,17 @@ impl GatewayConfig {
             if !seen.insert(backend.id.as_str()) {
                 return Err(ConfigError::DuplicateBackend(backend.id.clone()));
             }
+            if backend.location == Some(Location::Remote)
+                && backend.address.inferred_location() == Location::Local
+            {
+                return Err(invalid(
+                    format!("{label}.location"),
+                    format!(
+                        "地址 {} 在本机,不能声明为 remote;远程后端请用 tcp:主机:端口",
+                        backend.address
+                    ),
+                ));
+            }
             check_duration(&label, "request_timeout_ms", backend.request_timeout_ms)?;
             check_duration(&label, "connect_timeout_ms", backend.connect_timeout_ms)?;
             check_duration(&label, "health_interval_ms", backend.health_interval_ms)?;
@@ -458,6 +550,9 @@ impl GatewayConfig {
             }
         }
         check_duration("gateway", "pinyin_lane_wait_ms", self.gateway.pinyin_lane_wait_ms)?;
+        check_duration("gateway", "pinyin_evict_cooldown_ms", self.gateway.pinyin_evict_cooldown_ms)?;
+        check_duration("gateway", "pinyin_evict_cooldown_max_ms", self.gateway.pinyin_evict_cooldown_max_ms)?;
+        check_duration("gateway", "pinyin_segment_deadline_ms", self.gateway.pinyin_segment_deadline_ms)?;
         check_duration("gateway", "pinyin_settle_delay_ms", self.gateway.pinyin_settle_delay_ms)?;
         check_duration("gateway", "pinyin_depth_wait_ms", self.gateway.pinyin_depth_wait_ms)?;
         if self.gateway.pinyin_depth_pages > 20 {

@@ -21,7 +21,7 @@ use pinshuo_backend_fake::{
 };
 use pinshuo_gateway::{
     BackendAddress, BackendHandle, CallError, Capability, CapabilityStatus, ConfigError, Gateway,
-    GatewayConfig, GatewayError, ListenAddress, ServiceState, Snapshot, StatusReason,
+    GatewayConfig, GatewayError, Hosting, ListenAddress, Location, ServiceState, Snapshot, StatusReason,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS,
     DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS,
 };
@@ -588,6 +588,17 @@ fn example_config_parses_and_lists_every_tuning_key() {
 }
 
 #[test]
+fn the_compose_config_declares_every_backend_as_a_local_container() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../deploy/gateway.toml");
+    let config = GatewayConfig::load(&path).expect("deploy/gateway.toml 应能解析并通过校验");
+    assert!(!config.backend.is_empty());
+    for backend in &config.backend {
+        assert_eq!(backend.hosting(), Hosting::Container, "后端 {} 应声明为容器", backend.id);
+        assert_eq!(backend.location(), Location::Local, "后端 {} 的 unix 地址应推为本地", backend.id);
+    }
+}
+
+#[test]
 fn defaults_apply_when_tuning_keys_are_omitted() {
     let text = "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\n\
                 [[backend]]\nid = \"fake\"\naddress = \"tcp:127.0.0.1:50051\"\n";
@@ -602,6 +613,47 @@ fn defaults_apply_when_tuning_keys_are_omitted() {
         config.gateway.listen,
         ListenAddress::Unix("/run/pinshuo/gateway.sock".into())
     );
+}
+
+#[test]
+fn hosting_and_location_are_declared_or_inferred_from_the_address() {
+    let gw = "[gateway]\nlisten = \"unix:/run/pinshuo-test/gateway.sock\"\n";
+    let load = |backend: &str| {
+        GatewayConfig::from_toml_str(&format!("{gw}[[backend]]\nid = \"a\"\n{backend}"))
+            .expect("配置应有效")
+            .backend
+            .remove(0)
+    };
+    // 什么都不写:托管方式未知;unix 套接字推为本地。
+    let bare = load("address = \"unix:/run/pinshuo/a.sock\"\n");
+    assert_eq!((bare.hosting(), bare.location()), (Hosting::Unknown, Location::Local));
+    // 回环 tcp 和 localhost 推为本地。
+    assert_eq!(load("address = \"tcp:127.0.0.1:1\"\n").location(), Location::Local);
+    assert_eq!(load("address = \"tcp:[::1]:1\"\n").location(), Location::Local);
+    assert_eq!(load("address = \"tcp:localhost:1\"\n").location(), Location::Local);
+    // 容器服务名和局域网地址:不猜。
+    assert_eq!(load("address = \"tcp:pinshuo-backend-doubao:50051\"\n").location(), Location::Unknown);
+    assert_eq!(load("address = \"tcp:192.168.1.5:50051\"\n").location(), Location::Unknown);
+    // 声明优先于推断。
+    let declared = load("address = \"tcp:pinshuo-backend-doubao:50051\"\nhosting = \"container\"\nlocation = \"local\"\n");
+    assert_eq!((declared.hosting(), declared.location()), (Hosting::Container, Location::Local));
+    let remote = load("address = \"tcp:asr.example.com:50051\"\nhosting = \"process\"\nlocation = \"remote\"\n");
+    assert_eq!((remote.hosting(), remote.location()), (Hosting::Process, Location::Remote));
+
+    // 不合法的写法都报明确的错。
+    for (backend, expected) in [
+        ("address = \"tcp:h:1\"\nhosting = \"vm\"\n", "vm"),
+        ("address = \"tcp:h:1\"\nhosting = \"unknown\"\n", "unknown"),
+        ("address = \"tcp:h:1\"\nlocation = \"cloud\"\n", "cloud"),
+        ("address = \"unix:/run/pinshuo/a.sock\"\nlocation = \"remote\"\n", "backend[0].location"),
+        ("address = \"tcp:127.0.0.1:1\"\nlocation = \"remote\"\n", "backend[0].location"),
+    ] {
+        let text = format!("{gw}[[backend]]\nid = \"a\"\n{backend}");
+        match GatewayConfig::from_toml_str(&text) {
+            Ok(_) => panic!("应当报错(期望包含 {expected:?}):\n{text}"),
+            Err(err) => assert!(err.to_string().contains(expected), "错误信息应包含 {expected:?},实际:{err}"),
+        }
+    }
 }
 
 #[test]

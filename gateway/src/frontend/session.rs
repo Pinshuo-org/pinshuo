@@ -23,8 +23,10 @@ use pinshuo_proto::client::{pinyin_event, session_event};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use super::error::Failure;
+use super::lane_health::{HealthConfig, LaneTracker};
 use super::pinyin::{self, Composition};
 use super::pinyin_multi::{self, Multi};
+use super::pinyin_segments::{self, Job, SegmentHub};
 use super::speech::{self, Segment};
 use super::speech_history::SpeechHistory;
 
@@ -40,6 +42,10 @@ pub(crate) struct Core {
     next_connection: AtomicU64,
     /// 多引擎选择卡的人工选择记录(选中率条)。
     pub history: SpeechHistory,
+    /// 拼音后端各路的健康记录(决策 0021 第 10 条):跨会话、跨组合,慢路被淘汰出队。
+    health: Mutex<LaneTracker>,
+    /// 流式分段输入(决策 0021)的各后端队列和快照号。
+    pub(super) segments: SegmentHub,
     /// 服务关闭时置为 true,让常驻的状态监视流(WatchStatus)结束。
     closing: tokio::sync::watch::Sender<bool>,
 }
@@ -47,14 +53,33 @@ pub(crate) struct Core {
 impl Core {
     pub fn new(gateway: Arc<Gateway>) -> Arc<Self> {
         let history = SpeechHistory::from_setting(gateway.config().gateway.speech_history.as_deref());
+        let section = &gateway.config().gateway;
+        let health = LaneTracker::new(HealthConfig {
+            // 0 为关闭淘汰:门槛设成取不到的值。
+            evict_after_misses: if section.pinyin_evict_after_misses == 0 {
+                u32::MAX
+            } else {
+                section.pinyin_evict_after_misses
+            },
+            base_cooldown: section.pinyin_evict_cooldown(),
+            max_cooldown: section.pinyin_evict_cooldown_max(),
+            ..HealthConfig::default()
+        });
         Arc::new(Self {
             history,
+            health: Mutex::new(health),
+            segments: SegmentHub::default(),
             gateway,
             sessions: Mutex::new(HashMap::new()),
             orphans: Mutex::new(Vec::new()),
             next_connection: AtomicU64::new(1),
             closing: tokio::sync::watch::channel(false).0,
         })
+    }
+
+    /// 拼音后端各路的健康记录(决策 0021 第 10 条)。
+    pub(super) fn health(&self) -> MutexGuard<'_, LaneTracker> {
+        locked(&self.health)
     }
 
     /// 订阅"服务正在关闭"。
@@ -151,6 +176,8 @@ pub(crate) struct SessionState {
     pub multi_snapshot: u64,
     /// 多拼音后端(决策 0018):按键停顿后在后台读深并整合的任务。新按键、选词、重置或释放时中止它。
     pub deepen: Option<tokio::task::AbortHandle>,
+    /// 流式分段输入(决策 0021):进行中的逐段解析任务,按段号。释放时全部中止。
+    pub(super) segment_jobs: HashMap<u64, Job>,
     /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
     pub needs_reset: bool,
     /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由拼音事件流(`PinyinEvents.composition_lost`)或
@@ -189,6 +216,7 @@ impl Session {
                 lane_dirty: BTreeSet::new(),
                 multi_snapshot: 0,
                 deepen: None,
+                segment_jobs: HashMap::new(),
                 needs_reset: false,
                 lost_notice: false,
                 events: None,
@@ -223,6 +251,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
         return;
     }
     st.closed = true;
+    pinyin_segments::cancel_all(&mut st.segment_jobs);
     st.events = None;
     st.pinyin_events = None;
     let pinyin_held = st.composition.take().is_some() || st.needs_reset;

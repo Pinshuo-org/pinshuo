@@ -30,7 +30,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -43,6 +43,7 @@ use pinshuo_proto::engine::{
 use crate::gateway::Link;
 
 use super::error::Failure;
+use super::lane_health::{LaneStatus, Miss};
 use super::pinyin::{
     self, composing, composition, composition_mut, result_of, unhandled, Composition, PAGE_SIZE,
     VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
@@ -86,7 +87,7 @@ pub(super) fn enabled(core: &Core) -> bool {
     core.gateway.config().gateway.multi_pinyin()
 }
 
-fn ids(core: &Core) -> &[String] {
+pub(super) fn ids(core: &Core) -> &[String] {
     &core.gateway.config().gateway.pinyin_engines
 }
 
@@ -270,39 +271,97 @@ async fn engine_key(
     let ids = ids(core);
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
 
-    let participants: Vec<usize> = match &st.multi {
-        Some(multi) => multi.lanes.iter().map(|lane| lane.index).collect(),
+    let (participants, in_composition): (Vec<usize>, bool) = match &st.multi {
+        Some(multi) => (multi.lanes.iter().map(|lane| lane.index).collect(), true),
         None => {
             // 新的一段组合:先把待重置的后端重置掉,重置成功的加入。
             clean_dirty(core, session, st, wait).await;
-            (0..ids.len())
+            let fresh = (0..ids.len())
                 .filter(|&i| {
                     !st.lane_dirty.contains(&ids[i])
                         && core.gateway.pinyin_link_of(&ids[i]).is_some()
                 })
-                .collect()
+                .collect();
+            (fresh, false)
         }
     };
     if participants.is_empty() {
         return Err(fail(st, Failure::unavailable()));
     }
+    let anchor = participants[0];
+
+    // 慢路淘汰(决策 0021 第 10 条):次要路预计赶不上、或被淘汰冷却中的,这次不问。
+    // 锚定后端永远问。组合里已有的路这次不问就跟不上后面的键,所以它退出本段组合(留在待重置里)。
+    let now = Instant::now();
+    let asked: Vec<usize> = {
+        let mut health = core.health();
+        participants
+            .iter()
+            .copied()
+            .filter(|&i| {
+                i == anchor || health.admit(&ids[i], now, 1, wait, false).sends()
+            })
+            .collect()
+    };
     // 先把参与的后端记为待重置,成功处理之后再清掉:前端在后端回答前取消请求(future 被丢弃)时,
     // 后端可能已经开始组合,留着标记才能在下次清理它(与单后端的 needs_reset 同理)。
-    for &i in &participants {
+    // 组合里已有而这次没问的路,状态已经落后,同样记为待重置。
+    let marked = if in_composition { &participants } else { &asked };
+    for &i in marked {
         st.lane_dirty.insert(ids[i].clone());
     }
     sync_needs_reset(st);
 
-    let anchor = participants[0];
-    let replies = join_all(participants.iter().map(|&i| {
+    let timed = join_all(asked.iter().map(|&i| {
         let id = &ids[i];
         async move {
             let limit = (i != anchor).then_some(wait);
-            (i, within(limit, call_key(core, id, &session.id, vk)).await)
+            let started = Instant::now();
+            let reply = within(limit, call_key(core, id, &session.id, vk)).await;
+            (i, reply, started.elapsed())
         }
     }))
     .await;
+    record_health(core, ids, anchor, wait, &timed);
+    let replies = timed.into_iter().map(|(i, reply, _)| (i, reply)).collect();
     apply_key_replies(st, ids, replies)
+}
+
+/// 一路这一轮的结果:后端下标、回答(`None` 为没答上)、耗时。
+type TimedReply = (usize, Option<(Link, eng::PinyinResult)>, Duration);
+
+/// 把这一轮各路的结果记进健康记录。没回答的次要路:等满了期限的算超时(说明至少这么慢),否则算出错。
+/// 锚定后端只记数、不淘汰。一路刚被淘汰时打一行日志(只有后端 id)。
+fn record_health(
+    core: &Core,
+    ids: &[String],
+    anchor: usize,
+    wait: Duration,
+    timed: &[TimedReply],
+) {
+    let now = Instant::now();
+    let mut health = core.health();
+    for (i, reply, elapsed) in timed {
+        let id = &ids[*i];
+        let protected = *i == anchor;
+        match reply {
+            Some(_) => health.record_ok(id, now, 1, *elapsed),
+            None => {
+                let before = health.status(id);
+                let miss = if *elapsed >= wait.mul_f32(0.9) {
+                    Miss::Timeout { waited: *elapsed }
+                } else {
+                    Miss::Error
+                };
+                health.record_miss(id, now, 1, miss, protected);
+                if matches!(before, LaneStatus::Active | LaneStatus::Probing)
+                    && matches!(health.status(id), LaneStatus::Benched { .. })
+                {
+                    eprintln!("多拼音后端:{id} 连续没有赶上,淘汰出队(第 {} 次)", health.evictions(id));
+                }
+            }
+        }
+    }
 }
 
 /// 各路的按键结果 → 会话状态和前端结果。
@@ -691,23 +750,50 @@ fn sync_needs_reset(st: &mut SessionState) {
 
 /// 新一段组合开始前,把待重置的后端重置掉。成功的从待重置里移除;不可用的留着。
 async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait: Duration) {
-    let dirty: Vec<String> = st
-        .lane_dirty
-        .iter()
-        .filter(|id| ids(core).contains(id))
-        .cloned()
-        .collect();
-    let results = join_all(dirty.iter().map(|id| {
-        within(Some(wait), async {
+    // 淘汰冷却中的路不重置:它多半就是慢,重置一次又是一次等待;冷却到期后才重置并试探。
+    let now = Instant::now();
+    let dirty: Vec<String> = {
+        let health = core.health();
+        st.lane_dirty
+            .iter()
+            .filter(|id| ids(core).contains(id))
+            .filter(|id| !matches!(health.status(id), LaneStatus::Benched { until } if now < until))
+            .cloned()
+            .collect()
+    };
+    let results = join_all(dirty.iter().map(|id| async move {
+        let started = Instant::now();
+        let ok = within(Some(wait), async {
             call_reset(core, id, &session.id).await.then_some(())
         })
+        .await;
+        (ok, started.elapsed())
     }))
     .await;
-    for (id, ok) in dirty.iter().zip(results) {
+    // 重置也占着新组合开头的等待:一路连重置都赶不上,和按键落空一样要记账,否则它永远不会被淘汰,
+    // 每个组合开头都白等一个期限。锚定(第一个)后端和唯一的一路不淘汰。
+    let now = Instant::now();
+    let mut health = core.health();
+    for (id, (ok, elapsed)) in dirty.iter().zip(results) {
         if ok.is_some() {
             st.lane_dirty.remove(id);
+            continue;
+        }
+        let miss = if elapsed >= wait.mul_f32(0.9) {
+            Miss::Timeout { waited: elapsed }
+        } else {
+            Miss::Error
+        };
+        let protected = ids(core).len() == 1 || ids(core).first() == Some(id);
+        let before = health.status(id);
+        health.record_miss(id, now, 1, miss, protected);
+        if matches!(before, LaneStatus::Active | LaneStatus::Probing)
+            && matches!(health.status(id), LaneStatus::Benched { .. })
+        {
+            eprintln!("多拼音后端:{id} 连续没有赶上,淘汰出队(第 {} 次)", health.evictions(id));
         }
     }
+    drop(health);
     sync_needs_reset(st);
 }
 
@@ -716,14 +802,14 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
 // ---------------------------------------------------------------------------
 
 /// 带时限地等一个调用。`limit` 为 `None` 时只受调用自己的请求超时约束。
-async fn within<T>(limit: Option<Duration>, call: impl Future<Output = Option<T>>) -> Option<T> {
+pub(super) async fn within<T>(limit: Option<Duration>, call: impl Future<Output = Option<T>>) -> Option<T> {
     match limit {
         None => call.await,
         Some(limit) => tokio::time::timeout(limit, call).await.ok().flatten(),
     }
 }
 
-async fn call_key(
+pub(super) async fn call_key(
     core: &Core,
     id: &str,
     session_id: &str,
@@ -785,7 +871,7 @@ async fn call_select(
     }
 }
 
-async fn call_reset(core: &Core, id: &str, session_id: &str) -> bool {
+pub(super) async fn call_reset(core: &Core, id: &str, session_id: &str) -> bool {
     let Ok(handle) = core.gateway.pinyin_backend(id) else {
         return false;
     };
@@ -822,7 +908,7 @@ enum Aligned {
 }
 
 /// 预编辑里的拼音字母(小写)。撇号是引擎自己加的音节分隔,不算字母;各后端的分隔写法不同,比较时都去掉。
-fn letters(preedit: &str) -> String {
+pub(super) fn letters(preedit: &str) -> String {
     preedit
         .chars()
         .filter(char::is_ascii_alphabetic)
@@ -831,7 +917,7 @@ fn letters(preedit: &str) -> String {
 }
 
 /// 预编辑开头 `len` 个字节里的拼音字母数。
-fn letters_before(preedit: &str, len: u32) -> u32 {
+pub(super) fn letters_before(preedit: &str, len: u32) -> u32 {
     preedit
         .char_indices()
         .take_while(|(at, _)| (*at as u32) < len)

@@ -84,6 +84,74 @@ impl fmt::Display for ServiceState {
     }
 }
 
+/// 后端的托管方式。只来自配置里的声明;没声明就是 `Unknown`(从地址推不出来)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hosting {
+    /// 没声明。配置里不能写这个值。
+    #[serde(skip)]
+    #[default]
+    Unknown,
+    /// 容器。
+    Container,
+    /// 进程(宿主机上直接运行)。
+    Process,
+}
+
+impl Hosting {
+    fn to_client(self) -> pb::HostingMode {
+        match self {
+            Hosting::Unknown => pb::HostingMode::Unspecified,
+            Hosting::Container => pb::HostingMode::Container,
+            Hosting::Process => pb::HostingMode::Process,
+        }
+    }
+}
+
+impl fmt::Display for Hosting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Hosting::Unknown => "未知",
+            Hosting::Container => "容器",
+            Hosting::Process => "进程",
+        })
+    }
+}
+
+/// 后端相对 Gateway 所在机器的位置。同一台机器上的容器算本地。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Location {
+    /// 没声明,地址也推不出来。配置里不能写这个值。
+    #[serde(skip)]
+    #[default]
+    Unknown,
+    /// 本地。
+    Local,
+    /// 远程。
+    Remote,
+}
+
+impl Location {
+    fn to_client(self) -> pb::HostLocation {
+        match self {
+            Location::Unknown => pb::HostLocation::Unspecified,
+            Location::Local => pb::HostLocation::Local,
+            Location::Remote => pb::HostLocation::Remote,
+        }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Location::Unknown => "未知",
+            Location::Local => "本地",
+            Location::Remote => "远程",
+        })
+    }
+}
+
 /// 状态原因。
 ///
 /// 对外协议只有有限的几种原因;这里多出的 `Timeout`、`Conflict`、`ProtocolMismatch`
@@ -173,6 +241,10 @@ impl CapabilityStatus {
 pub struct BackendStatus {
     pub id: String,
     pub address: String,
+    /// 托管方式(容器或进程),来自配置声明。
+    pub hosting: Hosting,
+    /// 位置(本地或远程):配置声明优先,没声明时从地址推出本地,否则未知。
+    pub location: Location,
     /// 传输是否已连上且完成能力发现。
     pub connected: bool,
     pub engine_id: Option<String>,
@@ -201,6 +273,8 @@ impl BackendStatus {
             state: self.state.to_client() as i32,
             reason: self.reason.to_client() as i32,
             detail: self.detail.clone(),
+            hosting: self.hosting.to_client() as i32,
+            location: self.location.to_client() as i32,
         }
     }
 }

@@ -23,7 +23,8 @@ use tonic::transport::Channel;
 use crate::backend::Failure;
 use crate::config::BackendConfig;
 use crate::status::{
-    BackendStatus, Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason,
+    BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,
+    StatusReason,
 };
 
 /// 配置指定的引擎范围:语音和拼音各自只看列表里的后端(列表为空时看全部声明了它的后端)。
@@ -80,6 +81,8 @@ pub(crate) struct Observed {
 pub(crate) struct Slot {
     pub id: String,
     pub address: String,
+    pub hosting: Hosting,
+    pub location: Location,
     /// 已连上并完成能力发现时为 `Some`;断开后为 `None`。
     pub client: Option<EngineServiceClient<Channel>>,
     /// 连接代数:每建立一次新连接加一。句柄只对创建时的那一代生效,
@@ -100,6 +103,8 @@ impl Slot {
         Self {
             id: config.id.clone(),
             address: config.address.to_string(),
+            hosting: config.hosting(),
+            location: config.location(),
             client: None,
             generation: 0,
             wake: Arc::new(Notify::new()),
@@ -297,6 +302,8 @@ fn backend_status(slot: &Slot) -> BackendStatus {
     BackendStatus {
         id: slot.id.clone(),
         address: slot.address.clone(),
+        hosting: slot.hosting,
+        location: slot.location,
         connected: slot.client.is_some(),
         engine_id: declaration.map(|d| d.engine_id.clone()),
         protocol_version: declaration.map(|d| d.protocol_version),

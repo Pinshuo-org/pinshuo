@@ -14,9 +14,11 @@
 
 mod error;
 mod events;
+mod lane_health;
 mod pinyin;
 mod pinyin_merge;
 mod pinyin_multi;
+mod pinyin_segments;
 mod service;
 mod session;
 mod speech;

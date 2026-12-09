@@ -50,12 +50,18 @@ struct Frontend {
 }
 
 async fn start_frontend(backends: &[(&str, String)]) -> Frontend {
+    let declared: Vec<(&str, String, &str)> = backends.iter().map(|(id, address)| (*id, address.clone(), "")).collect();
+    start_frontend_declared(&declared).await
+}
+
+/// 第三项是附加在该后端配置末尾的 TOML 行(例如 hosting、location 的声明)。
+async fn start_frontend_declared(backends: &[(&str, String, &str)]) -> Frontend {
     let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\n");
-    for (id, address) in backends {
+    for (id, address, extra) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
              request_timeout_ms = 300\nconnect_timeout_ms = 300\n\
-             health_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n"
+             health_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n{extra}\n"
         ));
     }
     let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
@@ -100,6 +106,57 @@ async fn overview_until(
         }
         assert!(tokio::time::Instant::now() < deadline, "{WAIT:?} 内状态未满足条件;最后状态 {overview:?}");
     }
+}
+
+#[tokio::test]
+async fn backends_report_the_declared_hosting_and_location() {
+    let (a, a_addr) = start_fake("fake-a", &[EngineCapability::Pinyin]).await;
+    let (b, b_addr) = start_fake("fake-b", &[EngineCapability::Speech]).await;
+    let frontend = start_frontend_declared(&[
+        // 声明了容器和本地。
+        ("boxed", a_addr, "hosting = \"container\"\nlocation = \"local\"\n"),
+        // 什么都没声明:托管方式未知,回环地址推为本地。
+        ("bare", b_addr, ""),
+    ])
+    .await;
+    let mut client = connect(frontend.addr).await;
+
+    let response = bounded("GetCapabilities", client.get_capabilities(GetCapabilitiesRequest {}))
+        .await
+        .expect("GetCapabilities 应成功")
+        .into_inner();
+    let boxed = backend(&response.backends, "boxed");
+    assert_eq!(boxed.hosting, pb::HostingMode::Container as i32);
+    assert_eq!(boxed.location, pb::HostLocation::Local as i32);
+    let bare = backend(&response.backends, "bare");
+    assert_eq!(bare.hosting, pb::HostingMode::Unspecified as i32, "没声明就不猜");
+    assert_eq!(bare.location, pb::HostLocation::Local as i32, "回环地址一定在本机");
+
+    // WatchStatus 推送的完整状态带同样的信息。
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {}))
+        .await
+        .expect("WatchStatus 应成功")
+        .into_inner();
+    let overview = next_overview(&mut stream).await;
+    assert_eq!(backend(&overview.backends, "boxed").hosting, pb::HostingMode::Container as i32);
+    assert_eq!(backend(&overview.backends, "bare").hosting, pb::HostingMode::Unspecified as i32);
+    drop((a, b));
+}
+
+#[tokio::test]
+async fn a_process_backend_with_a_declared_remote_location_is_reported_as_such() {
+    // 远程后端:连不上也照常登记,位置和托管方式来自声明(回环地址不允许声明为远程,所以用一个不会解析的主机名)。
+    let addr = "tcp:asr.invalid:50051".to_string();
+    let frontend = start_frontend_declared(&[("proc", addr, "hosting = \"process\"\nlocation = \"remote\"\n")]).await;
+    let mut client = connect(frontend.addr).await;
+    let response = bounded("GetCapabilities", client.get_capabilities(GetCapabilitiesRequest {}))
+        .await
+        .expect("GetCapabilities 应成功")
+        .into_inner();
+    let proc = backend(&response.backends, "proc");
+    assert_eq!(proc.hosting, pb::HostingMode::Process as i32);
+    assert_eq!(proc.location, pb::HostLocation::Remote as i32);
+    assert!(!proc.connected);
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pinshuo_proto::client::{
     self as pb, client_service_server::ClientService, close_session_response,
     open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
-    pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
+    pinyin_resolve_cancel_response, pinyin_resolve_response, pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
     PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
@@ -20,6 +20,7 @@ use tonic::{Request, Response, Status};
 use super::error::Failure;
 use super::events::{self, EventStream, PinyinEventStream};
 use super::pinyin;
+use super::pinyin_segments;
 use super::session::{self, ConnId, Core, Session};
 use super::speech;
 
@@ -212,6 +213,54 @@ impl ClientService for ClientServiceImpl {
             Err(failure) => pinyin_reset_response::Outcome::Error(failure.to_proto()),
         };
         Ok(Response::new(pb::PinyinResetResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_resolve(
+        &self,
+        request: Request<pb::PinyinResolveRequest>,
+    ) -> Result<Response<pb::PinyinResolveResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => {
+                pinyin_segments::resolve(
+                    &self.core,
+                    &session,
+                    req.segment_id,
+                    req.revision,
+                    &req.letters,
+                    req.supersedes,
+                )
+                .await
+            }
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pinyin_resolve_response::Outcome::Accepted(()),
+            Err(failure) => pinyin_resolve_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinResolveResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_resolve_cancel(
+        &self,
+        request: Request<pb::PinyinResolveCancelRequest>,
+    ) -> Result<Response<pb::PinyinResolveCancelResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => {
+                pinyin_segments::cancel(&session, req.segment_id, req.revision).await
+            }
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pinyin_resolve_cancel_response::Outcome::Result(()),
+            Err(failure) => pinyin_resolve_cancel_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinResolveCancelResponse {
             outcome: Some(outcome),
         }))
     }
