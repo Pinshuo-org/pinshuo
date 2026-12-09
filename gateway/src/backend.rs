@@ -14,7 +14,7 @@ use pinshuo_proto::engine::{
     set_vocabulary_response, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
     GetHealthResponse, HealthReason, HealthState, SetVocabularyRequest,
 };
-use pinshuo_proto::{feature, ENGINE_PROTOCOL_MAJOR};
+use pinshuo_proto::{feature, Level, ENGINE_PROTOCOL_MAJOR};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{oneshot, Notify};
 use tonic::transport::{Channel, Endpoint, Uri};
@@ -88,6 +88,7 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
         match establish(&config, &epoch).await {
             Ok(established) if established.declaration.compatible() => {
                 backoff.reset();
+                log_declaration(&config.id, &established.declaration);
                 let client = established.client.clone();
                 let supports_vocabulary = established.declaration.supports_vocabulary;
                 let wake = inner.set_connected(
@@ -115,6 +116,49 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
         signal(&mut ready);
         tokio::time::sleep(backoff.next_delay()).await;
     }
+}
+
+/// 连上后在日志里记下后端的声明:引擎、版本、协议、标签、特性,以及声明里不合规范或可疑的地方。
+/// 只有标识、版本和键,没有识别文字和输入内容。Gateway 对声明宽松,有问题只记录,不拒绝后端。
+fn log_declaration(id: &str, declaration: &Declaration) {
+    let labels = join_pairs(declaration.labels.iter(), "=");
+    let features = declaration
+        .annotations
+        .iter()
+        .filter_map(|(key, value)| {
+            key.strip_prefix("feature.pinshuo.dev/")
+                .map(|name| format!("{name}={value}"))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    eprintln!(
+        "后端 {id} 已连接:引擎 {},版本 {},协议 {}.{},标签 [{labels}],特性 [{features}]",
+        declaration.engine_id,
+        if declaration.engine_version.is_empty() {
+            "未报告"
+        } else {
+            &declaration.engine_version
+        },
+        declaration.protocol_version,
+        declaration.protocol_minor,
+    );
+    for issue in declaration.issues() {
+        let level = match issue.level {
+            Level::Error => "不合规",
+            Level::Warn => "可疑",
+        };
+        match &issue.key {
+            Some(key) => eprintln!("后端 {id} 的声明{level}:{key}:{}", issue.message),
+            None => eprintln!("后端 {id} 的声明{level}:{}", issue.message),
+        }
+    }
+}
+
+fn join_pairs<'a>(pairs: impl Iterator<Item = (&'a String, &'a String)>, sep: &str) -> String {
+    pairs
+        .map(|(key, value)| format!("{key}{sep}{value}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn signal(ready: &mut Option<oneshot::Sender<()>>) {
@@ -285,6 +329,10 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         .collect();
     Ok(Declaration {
         protocol_version: response.protocol_major(),
+        protocol_minor: response.protocol_minor(),
+        engine_version: response.engine_version.clone(),
+        labels: response.labels.clone().into_iter().collect(),
+        annotations: response.annotations.clone().into_iter().collect(),
         capabilities,
         engine_exclusive: response.feature_enabled(feature::EXCLUSIVE),
         speech_level: response.feature_enabled(feature::SPEECH_LEVEL),

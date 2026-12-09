@@ -12,11 +12,12 @@
 //! - 没有后端声明它:若有协议版本不兼容的后端声明了它,原因是协议不兼容;若还有后端未确认能力,
 //!   原因取那个后端的连接情况;否则为未登记。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
-use pinshuo_proto::ENGINE_PROTOCOL_MAJOR;
+use pinshuo_proto::engine::{GetCapabilitiesResponse, ProtocolVersion};
+use pinshuo_proto::{Issue, ENGINE_PROTOCOL_MAJOR};
 use tokio::sync::Notify;
 use tonic::transport::Channel;
 
@@ -48,7 +49,13 @@ impl Scope {
 #[derive(Debug, Clone)]
 pub(crate) struct Declaration {
     pub engine_id: String,
+    /// 后端自报的版本(自由格式),只用于显示和排查。
+    pub engine_version: String,
     pub protocol_version: u32,
+    pub protocol_minor: u32,
+    /// 后端声明的标签和注解,原样保留(包括 Gateway 不认识的键)。
+    pub labels: BTreeMap<String, String>,
+    pub annotations: BTreeMap<String, String>,
     pub capabilities: BTreeSet<Capability>,
     pub engine_exclusive: bool,
     /// 后端声明能在录音中报告输入电平(SpeechLevel)。
@@ -60,6 +67,19 @@ pub(crate) struct Declaration {
 }
 
 impl Declaration {
+    /// 按规范检查声明,返回问题(只用于日志)。
+    pub fn issues(&self) -> Vec<Issue> {
+        let mut response = GetCapabilitiesResponse::new(self.engine_id.clone());
+        response.protocol = Some(ProtocolVersion {
+            major: self.protocol_version,
+            minor: self.protocol_minor,
+        });
+        response.engine_version = self.engine_version.clone();
+        response.labels = self.labels.clone().into_iter().collect();
+        response.annotations = self.annotations.clone().into_iter().collect();
+        response.validate()
+    }
+
     pub fn compatible(&self) -> bool {
         self.protocol_version == ENGINE_PROTOCOL_MAJOR
     }
@@ -307,6 +327,10 @@ fn backend_status(slot: &Slot) -> BackendStatus {
         connected: slot.client.is_some(),
         engine_id: declaration.map(|d| d.engine_id.clone()),
         protocol_version: declaration.map(|d| d.protocol_version),
+        protocol_minor: declaration.map(|d| d.protocol_minor),
+        engine_version: declaration.map(|d| d.engine_version.clone()),
+        labels: declaration.map(|d| d.labels.clone()).unwrap_or_default(),
+        annotations: declaration.map(|d| d.annotations.clone()).unwrap_or_default(),
         capabilities: declaration
             .map(|d| d.capabilities.iter().copied().collect())
             .unwrap_or_default(),

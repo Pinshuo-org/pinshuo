@@ -4,6 +4,7 @@
 //! `ServiceState` 一致:可用、降级、不可用;降级和不可用都带原因。
 //! [`CapabilityStatus::to_client_proto`] 把它转成前端协议的消息,G2 用它回答 GetCapabilities 和推送状态。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use pinshuo_proto::client as pb;
@@ -247,6 +248,12 @@ pub struct BackendStatus {
     pub connected: bool,
     pub engine_id: Option<String>,
     pub protocol_version: Option<u32>,
+    pub protocol_minor: Option<u32>,
+    /// 后端自报的版本(自由格式),只用于显示和排查。
+    pub engine_version: Option<String>,
+    /// 后端声明的标签和注解,原样保留,没连上过时为空。Gateway 不认识的键也在里面。
+    pub labels: BTreeMap<String, String>,
+    pub annotations: BTreeMap<String, String>,
     /// 后端声明的能力。
     pub capabilities: Vec<Capability>,
     /// 后端声明的 `engine_exclusive`:为真时拼音与语音共用一个引擎,同一时间只允许一个会话占用。

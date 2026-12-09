@@ -926,6 +926,28 @@ async fn unknown_features_revisions_and_vendor_annotations_are_ignored() {
     assert!(backend.connected);
     assert_eq!(backend.protocol_version, Some(ENGINE_PROTOCOL_MAJOR));
     assert_eq!(backend.capabilities, vec![Capability::Pinyin]);
+    // 声明原样保留在登记表里,包括 Gateway 不认识的键,供排查用。
+    assert_eq!(backend.annotations.get("vendor.example.com/tuning").map(String::as_str), Some("fast"));
+    assert_eq!(backend.annotations.get("feature.pinshuo.dev/candidate-depth").map(String::as_str), Some("99"));
+    assert!(backend.annotations.contains_key("no-prefix"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_registry_keeps_the_declared_version_labels_and_features() {
+    let (_fake, address) = start_fake_any(fake_config(
+        &[EngineCapability::Pinyin, EngineCapability::Speech],
+        FakeHealth::Ready,
+    ))
+    .await;
+    let gateway = start_gateway(&[("doubao", address)]).await;
+
+    let snapshot = gateway.snapshot();
+    let backend = snapshot.backend("doubao").expect("登记表里应有 doubao");
+    assert!(backend.engine_version.as_deref().is_some_and(|v| !v.is_empty()), "后端的版本应记下来");
+    assert_eq!(backend.protocol_minor, Some(pinshuo_proto::ENGINE_PROTOCOL_MINOR));
+    assert_eq!(backend.labels.get("pinshuo.dev/kind").map(String::as_str), Some("fake"));
+    assert_eq!(backend.annotations.get("feature.pinshuo.dev/pinyin").map(String::as_str), Some("1"));
+    assert_eq!(backend.annotations.get("feature.pinshuo.dev/exclusive").map(String::as_str), Some("1"));
 }
 
 // ---------------------------------------------------------------------------
