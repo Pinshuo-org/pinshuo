@@ -28,7 +28,7 @@ cd repos/pinshuo
 # 1. 构建镜像(或只构建 gateway: bash deploy/pinshuo.sh build gateway)
 bash deploy/pinshuo.sh build
 
-# 2. 启动完整编排(需要准备好拼说专用前缀、bridge.exe 和音频套接字)
+# 2. 启动完整编排(需要先在本机准备好豆包后端的运行数据和音频套接字;豆包是商业授权软件,不在版本库里)
 bash deploy/pinshuo.sh up
 
 # 若暂未准备豆包前缀,可先只起 Gateway 验证连接通路(豆包能力会报不可用,直到后端上线)
@@ -49,7 +49,7 @@ bash deploy/pinshuo.sh down
 ```bash
 cd repos/pinshuo
 PINSHUO_PREFIX="$HOME/.local/share/pinshuo/prefix" \
-PINSHUO_BRIDGE="$HOME/.local/share/pinshuo/bridge.exe" \
+PINSHUO_BRIDGE="<本机路径>" \
 podman compose -f deploy/compose.yaml up -d
 ```
 
@@ -57,6 +57,6 @@ podman compose -f deploy/compose.yaml up -d
 
 本目录只负责 Gateway 与豆包后端的容器编排,以下后续步骤仍需独立完成:
 
-- 拼说专用 Wine 前缀的容器化首次安装与豆包账号登录流程;
+- 豆包后端运行数据的首次准备与账号登录流程(本机操作,不在版本库里);
 - 豆包后端在真实引擎下的 `smoke-real-engine.sh` 冒烟验证;
 - 宿主机安装 Fcitx5 插件与 F2 语音输入实现。

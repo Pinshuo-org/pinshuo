@@ -14,7 +14,7 @@
 | `xunfei` | `xunfei-speech-service` | 讯飞官方 Linux 客户端,**已容器化**(基础镜像要用户自己构建) |
 | `qwen` | `qwen-asr-service` | Qwen3-ASR(ONNX,CPU),**已容器化** |
 
-豆包不走这里,仍用 `backends/doubao`(它要管 Wine 引擎和语音键)。
+豆包不走这里,仍用 `backends/doubao`(它要管豆包引擎和语音键)。
 
 ## 容器化的引擎
 
@@ -35,10 +35,10 @@
   - 词表目录 `PINSHUO_VOCABULARY_DIR`(默认 `$XDG_DATA_HOME/taijie-ime/vocabulary`)可选,挂到 `/vocabulary`,里面 `voice-terms/`、`hotwords/` 的词作为短语提示交给 Azure(最多 500 条);目录不存在就不挂,识别照常,只是没有短语表。Gateway 自己也读这份词表,并在连接上整表下发(`SetVocabulary`,适配后端用 `--vocabulary` 声明,转成识别服务的 `vocabulary.set`;入口脚本只对 azure 打开)。收到过 Gateway 的词表之后以它为准(空表也算),没收到过时仍读这个目录。`sensevoice`、`funasr`、`qwen`、`xunfei` 的识别服务没有热词接口,不声明,词表对它们只有 Gateway 的本地替换(决策 0008)。
   - 这一路会把录音上传到 Azure,和宿主机上的 `azure-speech-service` 一样。
 - **xunfei 不嵌套 podman。** 以前宿主机上的外壳脚本用 `podman run` 起一个讯飞运行时容器,再用它的 stdin/stdout 说 JSON 行。现在直接把那个运行时镜像当基础镜像:
-  - **基础镜像要先在本机。** `PINSHUO_XUNFEI_RUNTIME_IMAGE`(默认 `localhost/taijie-xunfei-runtime:2.0.51`)是 Ubuntu 20.04 + Xvfb + fcitx4 + PyQt5 + 官方 `com.iflytek.iflyime`,由台阶输入法的 `doubao-input-service/xunfei-install.sh` 用你自己的讯飞安装包(`.deb`)构建。安装包是讯飞的专有软件,不在本仓库里,本仓库也不构建这个基础镜像。
-  - 我们的镜像在它上面加三样:适配后端二进制、`services/xunfei/xunfei_service.py`(外壳,改为在容器里直接把 `container_bridge.py` 作为子进程拉起,不再调 `podman`)、`services/xunfei/container_bridge.py`(与基础镜像里的相同,放进仓库是为了可审查)。
-  - 适配后端用 Debian 11 的 Rust 镜像编译(glibc 2.31),因为基础镜像是 Ubuntu 20.04,glibc 比其他引擎用的 Debian 12 旧,新编译的二进制在上面跑不起来。
-  - **容器里以 root 运行**(不加 `--userns=keep-id`),和原来的运行时容器一样:Xvfb、dbus、fcitx4、iflyime 都按 root 装;rootless podman 里容器的 root 就是宿主机当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
+  - **基础镜像要先在本机。** `PINSHUO_XUNFEI_RUNTIME_IMAGE`(默认 `localhost/taijie-xunfei-runtime:2.0.51`)是讯飞运行时基础镜像,由用户用自己的讯飞安装包构建。安装包是讯飞的专有软件,不在本仓库里,本仓库也不构建这个基础镜像,也不写怎么构建(想自己接,见 `backends/xunfei/PROMPT.md`)。
+  - 我们的镜像在它上面加适配后端二进制和本机的服务脚本;这些脚本和 Containerfile 在被忽略的 `backends/asr/services/xunfei/` 里,只在本机。
+  - 基础镜像的 glibc 比其他引擎用的 Debian 12 旧,适配后端用 Debian 11 的 Rust 镜像编译(glibc 2.31),新编译的二进制才能在上面跑。
+  - **容器里以 root 运行**(不加 `--userns=keep-id`),和原来的运行时容器一样;rootless podman 里容器的 root 就是宿主机当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
 - 入口脚本 `services/entrypoint.sh` 先起识别服务,再起适配后端,任何一个退出整个容器就退出。识别服务的 socket 在容器私有目录 `/tmp/asr`,不挂到宿主机,所以不会有"识别服务重启后适配容器挂着旧目录"的问题(见下一节)。
 - 容器读宿主机的 PulseAudio/PipeWire 套接字录音,和其他引擎一样,音频不经过前端和 Gateway。
 - 不再需要宿主机上对应的 `local-asr-service`、`funasr-asr-service`、`qwen-asr-service`、`azure-speech-service`、`xunfei-speech-service`(以及它拉起的 `taijie-xunfei-runtime` 容器);它们还在运行时只是多占内存(Qwen 约 3 GB),Azure 还会重复上传音频,可以停掉。`deploy/pinshuo.sh up` 在模型文件(azure 是 `credentials.env`,xunfei 是已构建的镜像)存在时就启动这五个引擎,不再检查宿主机 socket。

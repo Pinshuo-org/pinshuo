@@ -15,6 +15,7 @@
 - `docs/architecture/`:架构图、用例图和多引擎语音时序图(svg 和 png)。
 - `docs/decisions/`:决策记录,一个决定一个文件,文件名 `NNNN-短名.md`。
 - `docs/compliance/`:第三方许可证核对和合规清单、发行包体积测量(目前是 Qt 辅助进程)。
+- `docs/commercial-backend-prompt.md`:给用户自己的 AI 助手用的中英文提示词,用来在本机把商业输入法接成后端。只写边界、要读的公开文档和交付要求,不写具体接法;不要往里加具体输入法的内部做法。各后端目录下的 `PROMPT.md` 是同一份提示词的预填版本。
 - `protocol/`:四份契约,独立于任何一种语言。
   - `protocol/client/`:前端与 Gateway。
   - `protocol/engine/`:Gateway 与拼音、语音后端。这份契约决定后端能不能替换。
@@ -23,9 +24,9 @@
 - `frontends/`:原生前端,`core/`(框架无关的 Rust 核心,决策 0020)、`fcitx5/`(Rust cdylib 加 C++ 薄壳,拼音和语音是两个插件)、`ibus/`(纯 Rust,一个引擎程序、两个引擎)、`tsf/`(Windows:薄 TSF DLL 加代理进程,第一版只含拼音,决策 0015;Rust 实现,独立 Cargo 工作区,不属根工作区,决策 0016)、`macos/`(计划)。不容器化,各平台用自己的原生工具链打包。语音与拼音按能力分开打包(决策 0004,已接受)。语音面板和拼音候选卡片优先画在界面辅助进程里(`core/src/ui_client.rs`、`voice_view.rs`、`card_view.rs`),辅助进程不可用或不能覆盖时画在预编辑和系统候选窗里;候选卡片还要求能定位:X11 上前端有全局光标坐标;KDE Wayland 上由辅助进程装的 KWin 脚本报告系统候选窗的位置(Hello 的 `locates_system_popup`),卡片摆在它那里,系统候选窗保持绘制但被脚本设为透明;其他 Wayland 合成器仍然不画卡片。发行包是按组件拆的 RPM 和 DEB(`common`、`pinyin`、`voice`)。
 - `frontends/ui/`:界面辅助进程(候选卡片、语音面板、悬浮工具栏、设置面板),Rust + cxx-qt + Qt Quick,不属根 Cargo 工作区(决策 0005、0006)。工具栏和设置面板移植自台阶输入法的 `taijie-toolbar`、`taijie-settings`,协议里是 `Toolbar`、`OpenSettings`(`protocol/ui/README.md`),对照见 `docs/ui-parity-taijie.md`。在容器里构建和测试,宿主只要 podman。
 - `gateway/`:Gateway 容器(Rust、tonic):后端登记、能力发现、健康检查、路由,前端 gRPC 服务,拼音与语音合并上屏,多引擎语音(`src/frontend/speech_multi.rs`、`speech_merge.rs`,决策 0007),多拼音后端的候选聚合(`src/frontend/pinyin_multi.rs`、`pinyin_merge.rs`,决策 0009;每页候选带来源、各路状态和优选缘由给前端画出来,决策 0014),词表与语音修正(`src/vocabulary.rs`,最终文字本地替换并向声明了 `supports_vocabulary` 的后端下发,决策 0008;日志不得出现词表和识别文字)。外发出口还没实现。
-- `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,Wine 豆包引擎)、`wanxiang/`(拼音,librime 加万象方案,不互斥,数据运行时挂载,决策 0010)、`sogou/`(拼音,Ubuntu 20.04 旧镜像里的 fcitx4 加搜狗 Linux 版,候选靠 LD_PRELOAD 绘制垫片读出,运行时镜像由用户用自己的安装包构建,决策 0012)、`xunfei/`(拼音加语音,同一个容器里一套官方 Linux 讯飞输入法:`xunfei_service.py` 仲裁、`container_bridge.py` 带起 fcitx4,拼音候选从 kimpanel 读出,`engine_exclusive` 为真;容器要联网;后端 id 就是语音原来的 `xunfei`,容器和 Containerfile 在 `asr/services/xunfei/`,决策 0013)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `sensevoice`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
+- `backends/`:后端容器,每个引擎一个目录,各带自己的 `Containerfile`:`doubao/`(拼音加语音,本机专用)、`wanxiang/`(拼音,librime 加万象方案,不互斥,数据运行时挂载,决策 0010)、`sogou/`(拼音,本机专用,运行时镜像由用户用自己的安装包构建,决策 0012)、`xunfei/`(拼音加语音,同一个后端、同一个容器,`engine_exclusive` 为真,本机专用;容器要联网;后端 id 就是语音原来的 `xunfei`,容器和 Containerfile 在 `asr/services/xunfei/`,决策 0013)、`asr/`(语音适配后端,一个进程接一个识别服务;`asr/services/<引擎>/` 是已容器化引擎的识别服务脚本和 `Containerfile`,五个引擎 `sensevoice`、`funasr`、`qwen`、`azure`、`xunfei` 都已容器化;`xunfei` 的基础镜像是用户自己用讯飞安装包构建的运行时镜像)、`fake/`(测试用)。
 - `crates/pinshuo-proto/`:由 `protocol/` 生成的 Rust 代码。
-- `.github/`:GitHub Actions。`workflows/containers.yml` 构建服务镜像(Gateway、wanxiang、四个 asr 引擎)并在主分支推到 GHCR;`workflows/frontends.yml` 构建 Linux(fcitx5、IBus、ui 的 RPM 和 DEB)和 Windows(x86_64、i686、aarch64)前端包,推 `v*` 标签时把包挂到同名 GitHub Release(已存在就上传,没有就新建);`workflows/release-draft.yml` 在主分支推送时用 `HagiCode-org/hagi-release-drafter`(固定 `v0.6.1`)按 Conventional Commits 起草下一个 `vX.Y.Z` 的 Release 草稿,只起草不发布,发布草稿可以在 GitHub 页面上手动发布,发布时创建标签并触发上面两个工作流;`workflows/release-publish-scheduled.yml` 每天太平洋时间 00:00 自动发布最新草稿,因为 `GITHUB_TOKEN` 创建的标签不触发 `v*` 推送,它会以新标签为 ref 显式派发 `frontends.yml` 和 `containers.yml`;`scripts/package-linux.sh` 是 Linux 打包的入口,本机也能跑。商业授权的输入法后端(sogou、xunfei、doubao)的镜像不能由我们构建和发布,不进 CI,也不要加进 `containers.yml` 的矩阵,只在用户本机构建;macOS 前端还没有。工作流只在 GitHub 上跑(`github.server_url` 判断),中转库不跑。
+- `.github/`:GitHub Actions。`workflows/containers.yml` 构建服务镜像(Gateway、wanxiang、四个 asr 引擎)并在主分支推到 GHCR;`workflows/frontends.yml` 构建 Linux(fcitx5、IBus、ui 的 RPM 和 DEB)和 Windows(x86_64、i686、aarch64)前端包,推 `v*` 标签时把包挂到同名 GitHub Release(已存在就上传,没有就新建);`workflows/release-draft.yml` 在主分支推送时用 `HagiCode-org/hagi-release-drafter`(固定 `v0.6.1`)按 Conventional Commits 起草下一个 `vX.Y.Z` 的 Release 草稿,只起草不发布,发布草稿可以在 GitHub 页面上手动发布,发布时创建标签并触发上面两个工作流;`workflows/prompts.yml` 检查商业后端提示词并扫描已提交文件里有没有商业输入法的具体接法(只读文本,不构建);`workflows/release-publish-scheduled.yml` 每天太平洋时间 00:00 自动发布最新草稿,因为 `GITHUB_TOKEN` 创建的标签不触发 `v*` 推送,它会以新标签为 ref 显式派发 `frontends.yml` 和 `containers.yml`;`scripts/package-linux.sh` 是 Linux 打包的入口,本机也能跑。商业授权的输入法后端(sogou、xunfei、doubao)的镜像不能由我们构建和发布,不进 CI,也不要加进 `containers.yml` 的矩阵,只在用户本机构建;macOS 前端还没有。工作流只在 GitHub 上跑(`github.server_url` 判断),中转库不跑。
 - `deploy/`:编排脚本 `pinshuo.sh`、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`)。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 
@@ -33,7 +34,7 @@
 
 ## 约定
 
-- 商业授权的输入法(搜狗 sogou、讯飞 xunfei、豆包 doubao)的后端不在版本库里,也不发布:`backends/sogou/`、`backends/xunfei/`、`backends/doubao/`、`backends/asr/services/xunfei/` 只在本机,已被 `.gitignore` 忽略,历史里也已清除。不要提交它们、它们的安装包、Wine 前缀或镜像。它们在本机挂在被忽略的 `backends/Cargo.toml` 工作区下,不属根工作区。下面布局和命令里提到这几个后端的地方,指的是本机上的那份。`deploy/pinshuo.sh` 在没有它们的源码时会跳过构建和启动;`deploy/compose.yaml` 里没有它们,它们的服务写在被忽略的 `deploy/compose.override.yaml`(本机专用,compose 自动合并),所以克隆下来的仓库直接 `up` 就行,本机照常 `up`;`gateway/` 和 `deploy/*.toml` 对它们的引用只是后端 id,Gateway 连不上时那一路显示失败,其余照常。
+- 商业授权的输入法(搜狗 sogou、讯飞 xunfei、豆包 doubao)的后端不在版本库里,也不发布:`backends/sogou/`、`backends/xunfei/`、`backends/doubao/`、`backends/asr/services/xunfei/` 只在本机,已被 `.gitignore` 忽略,历史里也已清除;例外是 `backends/sogou/`、`backends/xunfei/`、`backends/doubao/` 下的 `PROMPT.md`,它是给用户自己的 AI 用的提示词,不含接法,随仓库提交(通用说明见 `docs/commercial-backend-prompt.md`)。不要提交它们、它们的安装包、运行时前缀或镜像,也不要把它们的接法写进会提交的文件(要写就写在被忽略的本机文件里)。它们在本机挂在被忽略的 `backends/Cargo.toml` 工作区下,不属根工作区。下面布局和命令里提到这几个后端的地方,指的是本机上的那份。`deploy/pinshuo.sh` 在没有它们的源码时会跳过构建和启动;`deploy/compose.yaml` 里没有它们,它们的服务写在被忽略的 `deploy/compose.override.yaml`(本机专用,compose 自动合并),所以克隆下来的仓库直接 `up` 就行,本机照常 `up`;`gateway/` 和 `deploy/*.toml` 对它们的引用只是后端 id,Gateway 连不上时那一路显示失败,其余照常。
 - Gateway 的外发出口与主流程分开:异步、单向、不等回复。下游慢或不在线,不能拖慢候选返回,也不能影响输入。
 - 后端只通过 `protocol/engine/` 与 Gateway 交互。新增后端 = 一个新容器 + 在 Gateway 配置里登记。
 - 契约先于实现。改动 `protocol/` 下的契约时,同一个提交里同步更新用到它的组件和说明。
@@ -56,6 +57,7 @@
 - 万象拼音后端:宿主机跑 `cargo test -p pinshuo-backend-wanxiang --locked`(模拟输入法);容器内跑真 librime 集成测试 `backends/wanxiang/tests/run-in-container.sh test|build`;真实万象数据手工冒烟 `backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录>`。
 - 搜狗拼音后端:宿主机跑 `cargo test -p pinshuo-backend-sogou --locked`(假桥接);真实搜狗冒烟 `bash backends/sogou/tests/smoke-real-sogou.sh`(先按 `backends/sogou/README.md` 构建两个镜像)。
 - 讯飞后端(拼音加语音):宿主机跑 `cargo test -p pinshuo-backend-xunfei --locked`(假桥接和假服务 socket);真实讯飞冒烟 `bash backends/xunfei/tests/smoke-real-xunfei.sh`(先 `deploy/pinshuo.sh build asr-xunfei`,基础镜像是用户自己构建的讯飞运行时镜像,见 `backends/xunfei/README.md`)。
+- 商业后端提示词检查:`python3 .github/scripts/check-commercial-prompts.py`(需要 Python 3.11+,只读文本)。检查 `docs/commercial-backend-prompt.md` 和三个 `backends/*/PROMPT.md` 是否同步、是否与 `gateway/src/config.rs` 的默认值和 `deploy/gateway.toml` 的登记一致、是否混进具体接法,并扫描整个版本库已提交的文件(`frontends/` 除外),商业输入法的具体接法特征词不得出现;改了文档、部署文件或提示词后都要跑,CI 的 `workflows/prompts.yml` 每次推送和拉取请求也会跑。
 - Linux 前端打包(RPM/DEB,只构建不做装包检查):`.github/scripts/package-linux.sh <fcitx5|ibus|ui> <rpm|deb> <输出目录>`;deb 需要 `PINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
 - 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。
 - 其余组件目前没有统一的构建和测试命令。

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" font-family="Noto Sans CJK SC, Noto Sans SC, Inter, sans-serif">
-<title>拼说 Pinshuo:原生前端、界面辅助进程、Gateway 与可换后端</title><desc>用户机器上,应用经原生前端(fcitx5、IBus)输入;前端经本机界面协议驱动界面辅助进程 pinshuo-ui 画候选卡片、语音面板、工具栏和设置面板。前端经客户端协议(gRPC)连接 Gateway 容器。Gateway 做后端登记、能力发现、健康检查和路由,并负责语音的单引擎与多引擎合并,再经引擎协议(gRPC)连接后端容器:一个豆包后端(拼音和语音,Wine 引擎)和五个语音适配后端,后者各接宿主机上的一个识别服务。Gateway 的外发出口、Reducer 和下游记录中心只是预留。Windows TSF 和 macOS 前端还在计划中。</desc>
+<title>拼说 Pinshuo:原生前端、界面辅助进程、Gateway 与可换后端</title><desc>用户机器上,应用经原生前端(fcitx5、IBus)输入;前端经本机界面协议驱动界面辅助进程 pinshuo-ui 画候选卡片、语音面板、工具栏和设置面板。前端经客户端协议(gRPC)连接 Gateway 容器。Gateway 做后端登记、能力发现、健康检查和路由,并负责语音的单引擎与多引擎合并,再经引擎协议(gRPC)连接后端容器:一个豆包后端(拼音和语音)和五个语音适配后端,后者各接宿主机上的一个识别服务。Gateway 的外发出口、Reducer 和下游记录中心只是预留。Windows TSF 和 macOS 前端还在计划中。</desc>
 <defs><marker id="h-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1f2937" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#c2410c" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-sub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#4b5563" stroke-width="1.8" stroke-linejoin="round"/></marker></defs>
 <rect width="1600" height="900" fill="#ffffff"/>
 <text x="60" y="48" font-size="30" font-weight="700" fill="#1f2937" text-anchor="start">拼说 Pinshuo:原生前端 + 界面辅助进程 + Gateway + 可换后端</text>
@@ -66,7 +66,7 @@
 <rect x="1150" y="150" width="390" height="110" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2"/>
 <text x="1345.0" y="190.4" font-size="17" font-weight="700" fill="#1f2937" text-anchor="middle">豆包后端 backends/doubao</text>
 <text x="1345.0" y="214.5" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">一个容器,同时声明拼音和语音</text>
-<text x="1345.0" y="234.5" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">Wine 豆包引擎,两种能力共用、互斥</text>
+<text x="1345.0" y="234.5" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">豆包引擎,两种能力共用、互斥</text>
 <rect x="1150" y="290" width="390" height="370" rx="12" fill="none" stroke="#9ca3af" stroke-width="1.8"/>
 <rect x="1172" y="276" width="247.5543999999999" height="28" rx="14" fill="#ffffff" stroke="#9ca3af" stroke-width="1.8"/>
 <text x="1295.7772" y="295" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">语音适配后端 backends/asr × 5</text>

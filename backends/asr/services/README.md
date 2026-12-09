@@ -11,7 +11,7 @@ services/
   funasr/            funasr_asr_service.py、requirements.txt
   qwen/              qwen_asr_service.py、requirements.txt
   azure/             azure_service.py、requirements.txt(不用共用基类)
-  xunfei/            xunfei_service.py、container_bridge.py、Containerfile(基础镜像不同,见下)
+  xunfei/            本机专用:讯飞的服务脚本和 Containerfile(基础镜像不同,见下;不在版本库里)
 ```
 
 | 引擎 | 识别 | 状态 |
@@ -20,7 +20,7 @@ services/
 | `funasr` | Fun-ASR-Nano int8(sherpa-onnx,CPU) | 已容器化 |
 | `qwen` | Qwen3-ASR-0.6B(ONNX Runtime,CPU) | 已容器化 |
 | `azure` | Azure Speech SDK(云服务,音频上传) | 已容器化 |
-| `xunfei` | 讯飞官方 Linux 客户端(Ubuntu 20.04 运行时) | 已容器化,基础镜像要用户自己构建 |
+| `xunfei` | 讯飞官方 Linux 客户端(本机运行时镜像) | 已容器化,基础镜像要用户自己构建 |
 
 ## 来源
 
@@ -32,8 +32,7 @@ services/
 | `funasr/funasr_asr_service.py` | `funasr-asr-service/funasr_asr_service.py` | 无 |
 | `qwen/qwen_asr_service.py` | `qwen-asr-service/qwen_asr_service.py` | 无 |
 | `azure/azure_service.py` | `azure-speech-service/azure_service.py` | 无 |
-| `xunfei/xunfei_service.py` | `xunfei-speech-service/xunfei_service.py`(与 `doubao-input-service/xunfei_service.py` 相同) | `PodmanBridge` 换成 `ProcessBridge`:直接在本容器里把 `container_bridge.py` 作为子进程拉起,不再调 `podman`;`probe` 改为检查桥接脚本;环境变量 `XUNFEI_CONTAINER_IMAGE`、`XUNFEI_CONTAINER_NAME` 去掉,加 `XUNFEI_BRIDGE_COMMAND`(测试用) |
-| `xunfei/container_bridge.py` | `doubao-input-service/xunfei/container_bridge.py`(与基础镜像里的相同) | 无 |
+| `xunfei/` | 本机专用,不在版本库里 | 讯飞是商业授权软件,它的服务脚本和 Containerfile 只在本机(`.gitignore` 忽略);想自己接,见 `backends/xunfei/PROMPT.md` |
 
 socket、模型目录、草稿间隔用环境变量指定(`LOCAL_ASR_*`、`FUNASR_ASR_*`、`QWEN_ASR_*`、`AZURE_SPEECH_SOCKET`),由入口脚本设置;azure 的密钥和词表位置用 `XDG_CONFIG_HOME=/config`、`TAIJIE_VOCABULARY_DIR=/vocabulary` 指给脚本(挂载见 `deploy/pinshuo.sh`)。草稿间隔默认 2 秒,和台阶输入法的 systemd 单元一致。
 识别服务可以多支持一个套接字方法 `vocabulary.set`(`params.phrases`,整表替换,空表清空,返回 `accepted`),目前只有 azure 实现;适配后端带 `--vocabulary` 时才会把 Gateway 下发的词表转给它(决策 0008)。
@@ -47,4 +46,4 @@ socket、模型目录、草稿间隔用环境变量指定(`LOCAL_ASR_*`、`FUNAS
 
 ## 讯飞的基础镜像
 
-`xunfei` 不基于通用 Python 镜像,而基于已构建的讯飞运行时镜像 `PINSHUO_XUNFEI_RUNTIME_IMAGE`(默认 `localhost/taijie-xunfei-runtime:2.0.51`):Ubuntu 20.04 + Xvfb + dbus + fcitx4 + PyQt5 + 官方 `com.iflytek.iflyime`。它由台阶输入法的 `doubao-input-service/xunfei-install.sh` 用用户自己的讯飞安装包构建,安装包是专有软件,不进本仓库。适配后端因此用 Debian 11 的 Rust 镜像(glibc 2.31)编译,以便在 Ubuntu 20.04 上运行;容器以 root 运行,不加 `--userns=keep-id`。
+`xunfei` 不基于通用 Python 镜像,而基于用户自己构建的讯飞运行时镜像 `PINSHUO_XUNFEI_RUNTIME_IMAGE`(默认 `localhost/taijie-xunfei-runtime:2.0.51`)。安装包是专有软件,不进本仓库,本仓库也不写怎么构建这个镜像(见 `backends/xunfei/PROMPT.md`)。适配后端因此用 Debian 11 的 Rust 镜像(glibc 2.31)编译,以便在较旧的基础镜像上运行;容器以 root 运行,不加 `--userns=keep-id`。

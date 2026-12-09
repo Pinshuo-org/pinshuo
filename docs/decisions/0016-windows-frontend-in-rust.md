@@ -29,7 +29,7 @@
 | `frontends/ibus` | 约 1300 | 用 libibus(C/GLib) | 有几个实验性的 Rust IBus 实现(纯 Rust 走 D-Bus 的 `librush`,按 libibus 手写绑定的 `ibus-dl`),成熟度和许可证(`librush` 是 LGPL/GPL)没有评估 |
 | `frontends/ui/cpp` | 约 320 | cxx-qt 桥,Qt 的 C++ 类和 Wayland | Qt 本身是 C++,桥接代码在 cxx-qt 的模型里本来就要有一点 C++;换界面框架才能去掉,不在本决策内 |
 | `backends/wanxiang/csrc` | 132 | `pw_rime.c`,librime 的 C API 封装 | 已在决策 0017 里改成 Rust 直接调,`csrc/` 删除 |
-| `backends/sogou/shim` | 55 | `LD_PRELOAD` 垫片,覆盖搜狗二进制里的 Qt C++ 符号 | 已在决策 0019 里改成 Rust 的 cdylib(导出重整名符号,自己读 `QString` 布局),`qtext.cpp` 删除 |
+| `backends/sogou` 的适配层 | 55 | 搜狗后端在本机的小型 C++ 适配层(细节已移出版本库) | 已在决策 0019 里改成 Rust,C++ 文件删除 |
 
 要"全面淘汰 C++",最大的问题是 fcitx5 和界面辅助进程:它们依赖的宿主(fcitx5、Qt)本身就是 C++。能做到的上限很可能是"每个宿主只留一层很薄的 C++ 壳,逻辑全在 Rust",而不是零 C++。这一条要单独决定,本决策不做。
 
