@@ -1,48 +1,152 @@
-# 拼说容器编排:Windows(Docker Desktop)。只有 Gateway 和万象拼音后端,对应 Windows 前端第一版(只含拼音)。
+# 拼说容器编排:Windows(Docker Desktop)。服务和 Linux 本机(deploy/compose.yaml 加被忽略的 compose.override.yaml)一一对应,共 9 个容器:
+# gateway、wanxiang、sogou、doubao、asr-sensevoice、asr-funasr、asr-azure、asr-xunfei、asr-qwen。
 #
-# 为什么不用 deploy/compose.yaml:那份依赖 Unix socket、keep-id 用户命名空间和 PulseAudio,Windows 上都没有。
-# Gateway 只允许监听回环地址,而容器里的回环地址发布不到宿主机,所以:
-#   - wanxiang 和 relay 都用 network_mode: service:gateway,和 Gateway 共用一个网络命名空间;
-#   - relay 把容器内 0.0.0.0:50152 转到 127.0.0.1:50151,gateway 服务把它发布成宿主机的 127.0.0.1:50151。
-# Windows 前端的代理读 %APPDATA%\pinshuo\gateway-addr 第一行(或环境变量 PINSHUO_GATEWAY_ADDR),写 127.0.0.1:50151。
+# 和 Linux 编排的差别:
+#   - 套接字目录是命名卷 pinshuo-run(外部卷,先建好并 chmod 1777),不是宿主机的 /run/user/1000/pinshuo。
+#   - Docker 的容器 root 是真 root,sogou 和 xunfei 以 root 建的套接字 uid 1000 连不上,所以 gateway 以 root 运行。
+#   - Gateway 只允许监听回环地址,容器里的回环发布不出去:gateway 镜像(gateway-win.Containerfile)里多一个转发,
+#     把容器内 0.0.0.0:50152 转到 127.0.0.1:50151;宿主机上是 127.0.0.1:50151,Windows 前端读它。
+#   - 豆包的 Wine 前缀放在命名卷 pinshuo-prefix(Windows 目录挂进 Linux 虚拟机太慢,权限也不对)。
+#   - 没有 userns_mode: keep-id(那是 podman 的);镜像里的用户本来就是 uid 1000。
+#   - 麦克风:Docker Desktop 的虚拟机里没有 PulseAudio 套接字,PINSHUO_PULSE_SOCKET 默认指向 WSLg 的 /mnt/wslg/PulseServer,
+#     没有时语音录不了,但容器照常运行。Windows 前端第一版也没有语音。
 #
-# 环境变量:
-#   PINSHUO_WIN_WANXIANG_DIR  万象数据目录(可写,要有 wanxiang.schema.yaml),默认 ./wanxiang
-#   PINSHUO_WIN_TAG           镜像标签,默认 win-dev
+# 环境变量(都有默认值,指向本目录旁边的子目录):
+#   PINSHUO_WIN_DATA  数据根目录,默认本目录(里面有 models/、vocabulary/、wanxiang/、secrets/、data/;data/ 是豆包后端的辅助程序目录,整个目录只读挂进容器)
+#   PINSHUO_PULSE_SOCKET  PulseAudio 套接字,默认 /mnt/wslg/PulseServer
 #
-# 用法(在本目录):docker compose up -d | docker compose ps | docker compose logs gateway | docker compose down
+# 用法(在本目录):docker compose up -d | ps | logs <服务> | down
 
 name: pinshuo
 
+volumes:
+  run:
+    external: true
+    name: pinshuo-run
+  prefix:
+    external: true
+    name: pinshuo-prefix
+  history:
+    name: pinshuo-history
+
+x-asr: &asr
+  init: true
+  stop_signal: SIGINT
+  restart: unless-stopped
+  environment:
+    PULSE_SERVER: unix:/tmp/pulse-native
+
 services:
   gateway:
-    image: pinshuo-gateway:${PINSHUO_WIN_TAG:-win-dev}
+    image: pinshuo-gateway:win
     container_name: pinshuo-gateway
+    user: root
     stop_signal: SIGINT
     restart: unless-stopped
     ports:
       - "127.0.0.1:50151:50152"
     volumes:
+      - run:/run/pinshuo
+      - history:/var/lib/pinshuo/history
+      - ${PINSHUO_WIN_DATA:-.}/vocabulary:/vocabulary:ro
       - ./gateway.toml:/etc/pinshuo/gateway.toml:ro
-
-  relay:
-    image: pinshuo-tcp-relay:${PINSHUO_WIN_TAG:-win-dev}
-    container_name: pinshuo-relay
-    restart: unless-stopped
-    network_mode: "service:gateway"
-    command: ["TCP-LISTEN:50152,fork,reuseaddr", "TCP:127.0.0.1:50151"]
-    depends_on:
-      - gateway
+    depends_on: [wanxiang, sogou, doubao, asr-sensevoice, asr-funasr, asr-azure, asr-xunfei, asr-qwen]
 
   wanxiang:
-    image: pinshuo-backend-wanxiang:${PINSHUO_WIN_TAG:-win-dev}
+    image: pinshuo-backend-wanxiang:local
     container_name: pinshuo-wanxiang
     init: true
     stop_signal: SIGINT
     restart: unless-stopped
-    network_mode: "service:gateway"
-    command: ["--listen", "tcp:127.0.0.1:50161", "--engine-id", "wanxiang", "--user-data-dir", "/var/lib/pinshuo/wanxiang"]
     volumes:
-      - ${PINSHUO_WIN_WANXIANG_DIR:-./wanxiang}:/var/lib/pinshuo/wanxiang
-    depends_on:
-      - gateway
+      - run:/run/pinshuo
+      - ${PINSHUO_WIN_DATA:-.}/wanxiang:/var/lib/pinshuo/wanxiang
+
+  sogou:
+    image: pinshuo-backend-sogou:local
+    container_name: pinshuo-sogou
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    network_mode: none
+    command: ["--listen", "unix:/run/pinshuo/sogou.sock", "--engine-id", "sogou"]
+    volumes:
+      - run:/run/pinshuo
+
+  doubao:
+    image: pinshuo-backend-doubao:saga-test
+    container_name: pinshuo-doubao
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    command:
+      - --listen
+      - unix:/run/pinshuo/doubao.sock
+      - --bridge-command
+      - /usr/local/lib/pinshuo/bridge-launch
+      - --prestart
+      - /usr/local/lib/pinshuo/wine-stop
+      - --voice-key-command
+      - /usr/local/lib/pinshuo/voice-key
+      - --level-command
+      - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
+      - --prefix
+      - /var/lib/pinshuo/prefix
+    volumes:
+      - run:/run/pinshuo
+      - prefix:/var/lib/pinshuo/prefix
+      - ${PINSHUO_WIN_DATA:-.}/data:/opt/pinshuo/bridge:ro
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
+
+  asr-sensevoice:
+    <<: *asr
+    image: pinshuo-backend-asr-sensevoice:local
+    container_name: pinshuo-asr-sensevoice
+    command: ["--listen", "unix:/run/pinshuo/sensevoice.sock", "--engine-id", "sensevoice", "--level-command", "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"]
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_WIN_DATA:-.}/models/sense-voice:/models:ro
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
+
+  asr-funasr:
+    <<: *asr
+    image: pinshuo-backend-asr-funasr:local
+    container_name: pinshuo-asr-funasr
+    command: ["--listen", "unix:/run/pinshuo/funasr.sock", "--engine-id", "funasr", "--level-command", "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"]
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_WIN_DATA:-.}/models/funasr-nano-int8:/models:ro
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
+
+  asr-qwen:
+    <<: *asr
+    image: pinshuo-backend-asr-qwen:local
+    container_name: pinshuo-asr-qwen
+    command: ["--listen", "unix:/run/pinshuo/qwen.sock", "--engine-id", "qwen", "--level-command", "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"]
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_WIN_DATA:-.}/models/qwen3-asr-0.6b:/models:ro
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
+
+  asr-azure:
+    <<: *asr
+    image: pinshuo-backend-asr-azure:local
+    container_name: pinshuo-asr-azure
+    command: ["--listen", "unix:/run/pinshuo/azure.sock", "--engine-id", "azure", "--level-command", "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"]
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_WIN_DATA:-.}/secrets/azure-speech-service:/config/azure-speech-service:ro
+      - ${PINSHUO_WIN_DATA:-.}/vocabulary:/vocabulary:ro
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
+
+  asr-xunfei:
+    <<: *asr
+    image: pinshuo-backend-asr-xunfei:local
+    container_name: pinshuo-asr-xunfei
+    command: ["--listen", "unix:/run/pinshuo/xunfei.sock", "--engine-id", "xunfei", "--level-command", "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"]
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_PULSE_SOCKET:-/mnt/wslg/PulseServer}:/tmp/pulse-native
