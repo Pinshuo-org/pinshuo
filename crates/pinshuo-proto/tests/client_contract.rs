@@ -17,9 +17,10 @@ use pinshuo_proto::client::{
     close_session_response, open_session_response, pinyin_key_response, pinyin_select_response,
     session_event, speech_press_response, speech_release_response, Capability, CandidatePage,
     CapabilityStatus, ClientError, ClientErrorCode, CloseSessionRequest, CloseSessionResponse,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, KeyEvent, Modifiers, OpenSessionRequest,
+    GetCapabilitiesRequest, GetCapabilitiesResponse, HostLocation, HostingMode, KeyEvent, Modifiers, OpenSessionRequest,
     OpenSessionResponse, OpenSessionResult, PinyinEvent, PinyinEventsRequest, PinyinKeyRequest, PinyinKeyResponse, PinyinOutcome,
-    PinyinPageRequest, PinyinPageResponse, PinyinResetRequest, PinyinResetResponse, PinyinResult,
+    PinyinPageRequest, PinyinPageResponse, PinyinResetRequest, PinyinResetResponse, PinyinResolveCancelRequest,
+    PinyinResolveCancelResponse, PinyinResolveRequest, PinyinResolveResponse, PinyinResult,
     PinyinSelectRequest, PinyinSelectResponse, ServiceState, SessionEvent, SessionEventsRequest,
     SpeechCancelRequest, SpeechCancelResponse, SpeechDraft, SpeechFinal, SpeechPhase,
     SpeechPressRequest, SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
@@ -54,6 +55,8 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("PinyinPage", "PinyinPageRequest", "PinyinPageResponse"),
     ("PinyinSelect", "PinyinSelectRequest", "PinyinSelectResponse"),
     ("PinyinReset", "PinyinResetRequest", "PinyinResetResponse"),
+    ("PinyinResolve", "PinyinResolveRequest", "PinyinResolveResponse"),
+    ("PinyinResolveCancel", "PinyinResolveCancelRequest", "PinyinResolveCancelResponse"),
     ("SpeechPress", "SpeechPressRequest", "SpeechPressResponse"),
     ("SpeechRelease", "SpeechReleaseRequest", "SpeechReleaseResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
@@ -87,6 +90,11 @@ const FROZEN_MESSAGES: &[&str] = &[
     "PinyinSelectResponse",
     "PinyinResetRequest",
     "PinyinResetResponse",
+    "PinyinResolveRequest",
+    "PinyinResolveResponse",
+    "PinyinResolveCancelRequest",
+    "PinyinResolveCancelResponse",
+    "PinyinSegmentResolved",
     "SpeechPressRequest",
     "SpeechPressResponse",
     "SpeechReleaseRequest",
@@ -161,6 +169,25 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinResetRequest", "session_id", 1, "string"),
     ("PinyinResetResponse", "result", 1, "Empty"),
     ("PinyinResetResponse", "error", 2, "ClientError"),
+    ("PinyinResolveRequest", "session_id", 1, "string"),
+    ("PinyinResolveRequest", "segment_id", 2, "uint64"),
+    ("PinyinResolveRequest", "revision", 3, "uint64"),
+    ("PinyinResolveRequest", "letters", 4, "string"),
+    ("PinyinResolveRequest", "supersedes", 5, "uint64"),
+    ("PinyinResolveResponse", "accepted", 1, "Empty"),
+    ("PinyinResolveResponse", "error", 2, "ClientError"),
+    ("PinyinResolveCancelRequest", "session_id", 1, "string"),
+    ("PinyinResolveCancelRequest", "segment_id", 2, "uint64"),
+    ("PinyinResolveCancelRequest", "revision", 3, "uint64"),
+    ("PinyinResolveCancelResponse", "result", 1, "Empty"),
+    ("PinyinResolveCancelResponse", "error", 2, "ClientError"),
+    ("PinyinSegmentResolved", "segment_id", 1, "uint64"),
+    ("PinyinSegmentResolved", "revision", 2, "uint64"),
+    ("PinyinSegmentResolved", "snapshot", 3, "uint64"),
+    ("PinyinSegmentResolved", "texts", 4, "repeated string"),
+    ("PinyinSegmentResolved", "lanes", 5, "repeated PinyinLane"),
+    ("PinyinSegmentResolved", "done", 6, "bool"),
+    ("PinyinEvent", "segment_resolved", 5, "PinyinSegmentResolved"),
     ("SpeechPressRequest", "session_id", 1, "string"),
     ("SpeechPressRequest", "speech_engines", 2, "repeated string"),
     ("SpeechPressResponse", "result", 1, "Empty"),
@@ -561,6 +588,8 @@ fn fake_backend() -> BackendStatus {
         state: ServiceState::Available as i32,
         reason: StatusReason::None as i32,
         detail: String::new(),
+        hosting: HostingMode::Container as i32,
+        location: HostLocation::Local as i32,
     }
 }
 
@@ -743,6 +772,20 @@ impl ClientService for FakeGateway {
         _request: Request<PinyinResetRequest>,
     ) -> Result<Response<PinyinResetResponse>, Status> {
         Err(Status::unimplemented("往返测试不调用 PinyinReset"))
+    }
+
+    async fn pinyin_resolve(
+        &self,
+        _request: Request<PinyinResolveRequest>,
+    ) -> Result<Response<PinyinResolveResponse>, Status> {
+        Err(Status::unimplemented("往返测试不调用 PinyinResolve"))
+    }
+
+    async fn pinyin_resolve_cancel(
+        &self,
+        _request: Request<PinyinResolveCancelRequest>,
+    ) -> Result<Response<PinyinResolveCancelResponse>, Status> {
+        Err(Status::unimplemented("往返测试不调用 PinyinResolveCancel"))
     }
 
     async fn speech_press(

@@ -103,6 +103,17 @@ message CandidateCard {
   string run_text = 4;                      // 本轮连续输入已上屏的文字(累计行)。由前端累计,辅助进程只显示
   // 刚被选中并上屏的候选在页内的下标。设置后辅助进程播放"确认"动画;之后的 Scene 不再带它。
   optional uint32 picked_in_page = 5;
+  // 流式分段输入(决策 0021):分段条。非空时卡片在预编辑下面画一排段,光标所在的段高亮,点一段就把光标移到那里
+  // (SegmentPicked);候选页是光标所在段的。此时卡片接收鼠标(不再点击穿透),但仍不抢应用的键盘焦点。
+  // 为空时画原来的样子,卡片点击穿透(与同步组合一致)。
+  repeated CardSegment segments = 6;
+}
+
+// 分段条里的一段。text 是输入内容(选中的文字或拼音字母),不得写入日志。
+message CardSegment {
+  string text = 1;       // 显示的文字:已选中的候选;还没有解析结果时是拼音字母
+  bool resolved = 2;     // 已有解析结果(选中的文字是候选);假表示还在等结果,界面可以画成"待定"
+  bool focused = 3;      // 光标所在的段,候选页是它的
 }
 
 // 语音面板。
@@ -233,6 +244,7 @@ message HelperMessage {
     PageRequested page_requested = 4;
     CancelRequested cancel_requested = 5;
     ChoicePicked choice_picked = 6;    // 鼠标点了选择卡的一项
+    SegmentPicked segment_picked = 7;  // 鼠标点了分段条的一段(流式分段输入)
   }
 }
 
@@ -258,6 +270,9 @@ message HelperFeatures {
   bool toolbar = 6;          // 能显示悬浮工具栏(处理 Toolbar)
   bool settings_panel = 7;   // 能显示设置面板(处理 OpenSettings)
   bool tray = 8;             // 能在系统托盘里显示服务状态(处理 ServiceOverview)。被用户关掉(PINSHUO_UI_TRAY=off)时为假;桌面没有托盘时辅助进程不画图标,这里仍为真
+  // 候选卡带分段条时能被鼠标点选:点一段发 SegmentPicked,点一个候选发 CandidatePicked。窗口只在卡片带分段条时接收鼠标,
+  // 并保持"不接受键盘焦点"(与选择卡的点选相同),所以不会把应用的输入焦点抢走。
+  bool segment_pick = 9;
 }
 
 message SceneResult {
@@ -293,6 +308,13 @@ message CandidatePicked {
 // 用户用鼠标点了翻页或滚轮。前端转成 PinyinPage。
 message PageRequested {
   pinshuo.client.v1.PageDirection direction = 1;
+}
+
+// 用户用鼠标点了分段条的一段(流式分段输入)。index 是 CandidateCard.segments 的下标,scene_seq 是画着它的 Scene 的 seq。
+// 前端转成"把光标移到这一段"。
+message SegmentPicked {
+  uint64 scene_seq = 1;
+  uint32 index = 2;
 }
 
 // 用户点了语音面板上的取消。前端转成 SpeechCancel。

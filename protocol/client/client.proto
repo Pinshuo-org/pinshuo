@@ -54,6 +54,10 @@ service ClientService {
   rpc PinyinPage(PinyinPageRequest) returns (PinyinPageResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
+  // 流式分段输入(决策 0021):请求解析一段拼音字母,立刻确认收到,候选随后经 PinyinEvents 的 segment_resolved 推来。
+  // 前端自己保管分段、光标和选择;这两个 RPC 与上面的同步组合(PinyinKey 等)互不相干,同一会话不要混用。
+  rpc PinyinResolve(PinyinResolveRequest) returns (PinyinResolveResponse);
+  rpc PinyinResolveCancel(PinyinResolveCancelRequest) returns (PinyinResolveCancelResponse);
 
   // 语音:按住开始录音,松开开始识别,取消丢弃草稿。结果经 SessionEvents 推送。
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
@@ -143,6 +147,23 @@ message BackendStatus {
   ServiceState state = 5;               // 后端自己的状态;没连上时是 UNAVAILABLE
   StatusReason reason = 6;
   string detail = 7;                    // 给人看的简短说明,不含识别文字和拼音内容
+  HostingMode hosting = 8;              // 后端以容器还是进程运行(新增,只来自 Gateway 配置,旧的 Gateway 不带,按 UNSPECIFIED 处理)
+  HostLocation location = 9;            // 后端在运行 Gateway 的这台机器上,还是在别的机器上(新增,同上)
+}
+
+// 后端的托管方式。只来自 Gateway 配置里的声明,Gateway 不探测:从地址推不出来
+// (容器和 Gateway 共享挂载目录时也是 unix 地址)。
+enum HostingMode {
+  HOSTING_MODE_UNSPECIFIED = 0; // 未声明,展示为"未知"
+  HOSTING_MODE_CONTAINER = 1;   // 容器
+  HOSTING_MODE_PROCESS = 2;     // 进程(宿主机上直接运行)
+}
+
+// 后端相对 Gateway 所在机器的位置。同一台机器上的容器算本地。
+enum HostLocation {
+  HOST_LOCATION_UNSPECIFIED = 0; // 未声明且推不出来,展示为"未知"
+  HOST_LOCATION_LOCAL = 1;       // 本地:声明为本地,或地址是 unix 套接字、回环地址(Gateway 据此推出)
+  HOST_LOCATION_REMOTE = 2;      // 远程:只会来自配置里的声明
 }
 
 message GetCapabilitiesRequest {}
@@ -327,6 +348,37 @@ message PinyinResetResponse {
   }
 }
 
+// 流式分段输入(决策 0021)。段、光标和选择由前端保管;Gateway 只负责"这串字母有哪些候选"。
+message PinyinResolveRequest {
+  string session_id = 1;
+  uint64 segment_id = 2; // 前端分配的段号,在一次组合里唯一。Gateway 原样回传,不解释
+  uint64 revision = 3;   // 这一段的修订号,每次编辑加一。结果带着它回来,前端据此丢弃过期的结果
+  string letters = 4;    // 这一段的拼音字母,只含 a 到 z(大小写不分),不含空格和撇号;长度 1 到 64
+  // 非 0:这一段还没回来的旧请求的修订号,Gateway 可以丢掉它。0 表示没有。
+  uint64 supersedes = 5;
+}
+
+message PinyinResolveResponse {
+  oneof outcome {
+    // 已收到,开始处理(不代表有结果)。结果和失败都经 PinyinEvents 的 segment_resolved 送达。
+    google.protobuf.Empty accepted = 1;
+    ClientError error = 2;
+  }
+}
+
+message PinyinResolveCancelRequest {
+  string session_id = 1;
+  uint64 segment_id = 2;
+  uint64 revision = 3; // 要取消的请求的修订号;更新的请求不受影响
+}
+
+message PinyinResolveCancelResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1; // 没有这个请求也算成功
+    ClientError error = 2;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 语音
 //
@@ -495,6 +547,20 @@ message PinyinCandidatesUpdated {
   CandidatePage page = 1;
 }
 
+// 一段的解析结果(决策 0021)。同一个 (segment_id, revision) 可能推送多次:先到的后端先给出候选,
+// 其余后端到了再融合出更好的;每次 snapshot 都比上一次大(整个会话内单调递增,跨段、跨修订也是)。
+// 前端对同一修订只采用 snapshot 更高的结果。texts 只含能整段对上这串字母的候选,按融合后的顺序。
+message PinyinSegmentResolved {
+  uint64 segment_id = 1;
+  uint64 revision = 2;
+  uint64 snapshot = 3;
+  repeated string texts = 4;
+  // 每个配置的拼音后端一项:谁给出了结果、谁没赶上(DROPPED)。
+  repeated PinyinLane lanes = 5;
+  // 为真:这是这次请求的最后一次推送(所有参与的后端都答了或被放弃)。没有一个后端给出候选时 texts 为空。
+  bool done = 6;
+}
+
 message PinyinEvent {
   uint64 seq = 1; // 同一流内单调递增,从 1 开始
   oneof event {
@@ -502,6 +568,8 @@ message PinyinEvent {
     // 同一次丢失只送达一次。
     ClientError composition_lost = 2;
     PinyinCandidatesUpdated candidates_updated = 3;
+    // 一段的解析结果(决策 0021),见 PinyinSegmentResolved。
+    PinyinSegmentResolved segment_resolved = 5;
     // 会话错误:未知或已关闭的会话(UNKNOWN_SESSION),推送这一条之后流结束。
     ClientError error = 4;
   }

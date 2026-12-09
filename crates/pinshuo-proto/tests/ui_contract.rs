@@ -12,9 +12,9 @@ use pinshuo_proto::client::{CandidatePage, PageDirection, SpeechPhase};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, Appearance, CandidateCard, CandidatePicked, DisplayState,
+    frontend_message, helper_message, Appearance, CandidateCard, CandidatePicked, CardSegment, DisplayState,
     ExitStyle, FrontendHello, FrontendMessage, HelperFeatures, HelperHello, HelperMessage,
-    Platform, Scene, SceneResult, VoiceOutcome, VoicePanel,
+    Platform, Scene, SceneResult, SegmentPicked, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::{FILE_DESCRIPTOR_SET, UI_PROTOCOL_VERSION};
 use prost::Message;
@@ -52,8 +52,10 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     (
         "CandidateCard",
-        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32")],
+        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32"), ("segments", 6, "repeated CardSegment")],
     ),
+    ("CardSegment", &[("text", 1, "string"), ("resolved", 2, "bool"), ("focused", 3, "bool")]),
+    ("SegmentPicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
     (
         "VoicePanel",
         &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string"), ("record", 8, "repeated EngineRecord")],
@@ -82,6 +84,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("candidate_picked", 3, "CandidatePicked"),
             ("page_requested", 4, "PageRequested"),
             ("cancel_requested", 5, "CancelRequested"),
+            ("segment_picked", 7, "SegmentPicked"),
         ],
     ),
     ("HelperHello", &[("protocol_version", 1, "uint32"), ("helper_version", 2, "string"), ("features", 3, "HelperFeatures")]),
@@ -95,6 +98,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("locates_system_popup", 5, "bool"),
             ("toolbar", 6, "bool"),
             ("settings_panel", 7, "bool"),
+            ("segment_pick", 9, "bool"),
         ],
     ),
     ("SceneResult", &[("seq", 1, "uint64"), ("state", 2, "DisplayState"), ("failure", 3, "DisplayFailure")]),
@@ -263,7 +267,7 @@ impl UiService for FakeHelper {
                         let hello = HelperHello {
                             protocol_version: UI_PROTOCOL_VERSION,
                             helper_version: "test".into(),
-                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true, tray: true }),
+                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true, tray: true, segment_pick: true }),
                         };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::Hello(hello)) })).await;
                     }
@@ -324,7 +328,7 @@ async fn scene_roundtrip_over_loopback() {
         lanes: vec![pinshuo_proto::client::PinyinLane { engine_id: "doubao".into(), state: pinshuo_proto::client::PinyinLaneState::Active as i32 }],
         preferred: pinshuo_proto::client::PreferredReason::Anchor as i32,
     };
-    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0) };
+    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0), segments: vec![] };
     let voice = VoicePanel {
         phase: SpeechPhase::Recognizing as i32,
         level: 0.5,
@@ -405,5 +409,22 @@ fn optional_fields_distinguish_unset_from_default() {
     let decoded = CandidateCard::decode(card.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.picked_in_page, Some(0));
     assert_eq!(CandidateCard::default().picked_in_page, None);
+
+    // 流式分段输入的分段条:旧卡片没有分段(解码出空),带分段的卡片原样往返。
+    assert!(CandidateCard::default().segments.is_empty());
+    let card = CandidateCard {
+        preedit: "ni hao".into(),
+        segments: vec![
+            CardSegment { text: "你".into(), resolved: true, focused: false },
+            CardSegment { text: "hao".into(), resolved: false, focused: true },
+        ],
+        ..Default::default()
+    };
+    let decoded = CandidateCard::decode(card.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded.segments, card.segments);
+    let msg = HelperMessage { message: Some(helper_message::Message::SegmentPicked(SegmentPicked { scene_seq: 7, index: 1 })) };
+    let decoded = HelperMessage::decode(msg.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded, msg);
+    assert!(!HelperFeatures::default().segment_pick);
     let _ = PageDirection::Next;
 }
