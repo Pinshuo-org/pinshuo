@@ -33,7 +33,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 搜狗拼音后端(决策 0012):旧镜像里的 fcitx4 + 搜狗 Linux 版;延迟约 135 ms。
+# 搜狗拼音后端(决策 0012):本机专用;延迟约 135 ms。
 [[backend]]
 id = "sogou"
 address = "unix:/run/pinshuo/sogou.sock"

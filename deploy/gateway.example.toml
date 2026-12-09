@@ -111,10 +111,10 @@ retry_max_ms = 5000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
 
-# 搜狗拼音后端(决策 0012,可选):容器里的 fcitx4 加搜狗拼音 Linux 版 4.2.x,只声明拼音。
-# 启用同样要登记后端并写 pinyin_engines;前提是已按 backends/sogou/README.md 用你的搜狗安装包构建运行时镜像和后端镜像,
-# 并以 `podman compose --profile sogou up -d sogou` 起容器。启动要几秒(Xvfb、fcitx、搜狗服务),期间这一路显示启动中。
-# 每个按键要等搜狗重绘候选窗:只读一页约 50 毫秒,默认读两页约 130 毫秒;部分选词要重放剩余拼音,实测最慢约 350 毫秒,所以超时给 2000。
+# 搜狗拼音后端(决策 0012,可选):本机专用,只声明拼音。
+# 启用同样要登记后端并写 pinyin_engines;前提是你已在本机自己接好它(商业授权软件,不在版本库里;做法见 backends/sogou/PROMPT.md),
+# 并以 `podman compose --profile sogou up -d sogou` 起容器。启动要几秒,期间这一路显示启动中。
+# 每个按键的耗时随读的页数增加:只读一页约 50 毫秒,默认读两页约 130 毫秒;部分选词要重放剩余拼音,实测最慢约 350 毫秒,所以超时给 2000。
 # 作为次要后端时,130 毫秒接近 pinyin_lane_wait_ms 的默认 150;这一路若常退出本段组合,调大等待,或给后端加 --pages 1。
 # [gateway] 里加:  pinyin_engines = ["doubao", "sogou"]
 # [[backend]]
@@ -126,13 +126,13 @@ retry_max_ms = 5000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
 
-# 讯飞(决策 0013):一个容器、一个后端、一套官方 Linux 讯飞输入法,同时提供语音和拼音。
+# 讯飞(决策 0013):本机专用,一个容器、一个后端,同时提供语音和拼音。
 # 登记一次就够:同一个后端 id 既可以写进 speech_engines,也可以写进 pinyin_engines。
 # [gateway] 里加:  pinyin_engines = ["doubao", "xunfei"]  (语音要用的话 speech_engines 里也写 "xunfei")
-# 前提是已按 backends/xunfei/README.md 备好讯飞运行时镜像并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
-# 启动要几秒(Xvfb、fcitx、讯飞服务、预热),期间拼音这一路显示启动中。拼音和语音共用一套输入法,同一时间只有一边在用:
+# 前提是你已在本机自己接好它(商业授权软件,不在版本库里;做法见 backends/xunfei/PROMPT.md)并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
+# 启动要几秒,期间拼音这一路显示启动中。拼音和语音共用一套输入法,同一时间只有一边在用:
 # 拼音正在组合时按下语音键,语音返回"引擎被拼音占用";语音录音时敲拼音,按键当作没有处理。
-# 候选从 kimpanel 读,不用等窗口重绘:只读一页约 25 毫秒,默认读两页约 70 毫秒;部分选词要重放剩余拼音,实测最慢约 170 毫秒,
+# 每个按键的耗时随读的页数增加:只读一页约 25 毫秒,默认读两页约 70 毫秒;部分选词要重放剩余拼音,实测最慢约 170 毫秒,
 # 所以 request_timeout_ms 给 2000。
 # [[backend]]
 # id = "xunfei"
