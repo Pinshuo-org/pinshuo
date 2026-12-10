@@ -25,6 +25,16 @@
 #   PINSHUO_WANXIANG_DIR  万象拼音后端的数据目录,可写(默认 ~/.local/share/pinshuo/wanxiang):一份万象方案的专用拷贝,
 #                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
 
+# 长时间运行的自清洁(与 pinshuo.sh 的 runtime_opts 一致):失败重启、日志大小上限、每个服务的内存上限。
+#  - 内存上限(memswap_limit 与它相等,不拿交换空间兜底)是实测稳态用量的 1.5 到 2 倍;后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
+#  - 日志用 k8s-file 驱动并设 max-size(journald 驱动不认它,所有容器共用一份全局额度);看日志用 `podman logs`。
+x-runtime: &runtime
+  restart: on-failure
+  logging:
+    driver: k8s-file
+    options:
+      max-size: 10mb
+
 services:
   # 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,默认不启动,用 `--profile wanxiang` 带上。
   # 启用还要在 gateway.toml 里登记它并写 pinyin_engines(见 gateway.example.toml);只登记不写 pinyin_engines,
@@ -37,6 +47,9 @@ services:
       context: ..
       dockerfile: backends/wanxiang/Containerfile
     container_name: pinshuo-wanxiang
+    <<: *runtime
+    mem_limit: 512m
+    memswap_limit: 512m
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -56,6 +69,9 @@ services:
       args:
         ENGINE: sensevoice
     container_name: pinshuo-asr-sensevoice
+    <<: *runtime
+    mem_limit: 1g
+    memswap_limit: 1g
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -83,6 +99,9 @@ services:
       args:
         ENGINE: funasr
     container_name: pinshuo-asr-funasr
+    <<: *runtime
+    mem_limit: 4g
+    memswap_limit: 4g
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -110,6 +129,9 @@ services:
       args:
         ENGINE: azure
     container_name: pinshuo-asr-azure
+    <<: *runtime
+    mem_limit: 512m
+    memswap_limit: 512m
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -139,6 +161,9 @@ services:
       args:
         ENGINE: qwen
     container_name: pinshuo-asr-qwen
+    <<: *runtime
+    mem_limit: 5g
+    memswap_limit: 5g
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -164,6 +189,9 @@ services:
       context: ..
       dockerfile: gateway/Containerfile
     container_name: pinshuo-gateway
+    <<: *runtime
+    mem_limit: 512m
+    memswap_limit: 512m
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:

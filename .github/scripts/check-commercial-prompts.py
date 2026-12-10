@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 GENERIC = "docs/commercial-backend-prompt.md"
 # 后端 id -> (是否声明语音)。声明与 deploy/gateway.toml 里的登记要对得上。
-BACKENDS = {"sogou": False, "xunfei": True, "doubao": True}
+BACKENDS = {"sogou": True, "xunfei": True, "doubao": True}
 FILES = [GENERIC] + [f"backends/{b}/PROMPT.md" for b in BACKENDS]
 
 # 随后端变化的小节:只检查存在,不比较内容。

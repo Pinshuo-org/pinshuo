@@ -37,6 +37,9 @@ RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --she
 
 COPY --from=build /out/pinshuo-backend-wanxiang /usr/local/bin/pinshuo-backend-wanxiang
 
+# 托盘面板显示的"数据"大小统计这个目录(决策 0026,见 crates/pinshuo-resources)。
+ENV PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/wanxiang
+
 USER pinshuo
 ENTRYPOINT ["/usr/local/bin/pinshuo-backend-wanxiang"]
 CMD ["--listen", "unix:/run/pinshuo/wanxiang.sock", "--engine-id", "wanxiang", "--user-data-dir", "/var/lib/pinshuo/wanxiang"]

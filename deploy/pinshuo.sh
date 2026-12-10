@@ -66,6 +66,26 @@ XUNFEI_SRC=backends/asr/services/xunfei/Containerfile
 have_source() { [ -f "$ROOT/$1" ]; }
 SOCK_PATH_MAX=107
 
+# 长时间运行的自清洁:每个容器都带内存上限、失败重启和日志大小上限。
+#  - 内存上限(swap 与内存相等,不拿交换空间兜底):后端泄漏时只有这一个容器被杀,由重启策略拉起,Gateway 会自己重连,不拖垮整机。
+#    数值是实测稳态用量的 1.5 到 2 倍(sogou 约 2.4 GB、qwen 约 3.4 GB、funasr 约 2.6 GB、doubao 约 1.2 GB);换了更大的模型要相应调高。
+#  - 日志用 k8s-file 驱动,单个容器日志超过 PINSHUO_LOG_MAX_SIZE(默认 10mb)就截断旧内容;journald 驱动不认 max-size,所有容器共用一份全局额度。
+#    用 `bash deploy/pinshuo.sh logs <名字>`(即 podman logs)看日志,不再走 journalctl。
+LOG_MAX_SIZE=${PINSHUO_LOG_MAX_SIZE:-10mb}
+# runtime_opts <角色>:把该容器的限制参数放进数组 RUNTIME_OPTS。
+runtime_opts() {
+  local mem
+  case "$1" in
+    gateway|wanxiang|azure) mem=512m ;;
+    sensevoice|xunfei) mem=1g ;;
+    funasr) mem=4g ;;
+    qwen) mem=5g ;;
+    doubao) mem=2g ;;
+    *) mem=1g ;;
+  esac
+  RUNTIME_OPTS=(--memory "$mem" --memory-swap "$mem" --restart on-failure --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE")
+}
+
 usage() {
   cat <<'USAGE'
 用法: bash deploy/pinshuo.sh <命令> [参数]
@@ -98,6 +118,7 @@ usage() {
   PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
   PINSHUO_VOCABULARY_DIR  词表目录,可选(默认 $XDG_DATA_HOME/pinshuo/vocabulary;它不存在而台阶的
                           $XDG_DATA_HOME/taijie-ime/vocabulary 存在时用台阶的)。Gateway 和 azure 只读挂载
+  PINSHUO_LOG_MAX_SIZE    单个容器的日志大小上限(默认 10mb,超过就截断旧内容;每个容器另有内存上限和失败重启,见脚本开头)
   PINSHUO_PROBE_BIN       校验程序的路径(默认用 target/release 或 target/debug 里已构建的,都没有就 cargo run)
   PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(sensevoice funasr azure xunfei qwen);none 为不启动;
                           未设置时启动模型(azure 是密钥、xunfei 是镜像)齐全的那些
@@ -267,7 +288,9 @@ start_asr_engine() {
     envs+=(-e PULSE_SERVER=unix:/tmp/pulse-native)
     cmd+=(--level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40")
   fi
+  runtime_opts "$id"
   podman run -d --name "$name" --init \
+    "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
     "${userns[@]}" --security-opt label=disable \
     "${mounts[@]}" "${envs[@]}" \
@@ -294,7 +317,9 @@ start_wanxiang() {
     die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
   fi
   # 首次启动要部署方案,十几秒;期间 Gateway 里这一路显示"启动中",部署完自动可用。
+  runtime_opts wanxiang
   podman run -d --name "$WANXIANG_CONTAINER" --init \
+    "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     -v "$RUN_DIR:/run/pinshuo" \
@@ -415,7 +440,9 @@ cmd_up() {
       [ -f "$BRIDGE_EXE" ] || die_usage "缺少豆包辅助程序: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
       [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(可用 PINSHUO_PULSE_SOCKET 指定)"
 
+      runtime_opts doubao
       podman run -d --name "$DOUBAO_CONTAINER" --init \
+        "${RUNTIME_OPTS[@]}" \
         --stop-signal SIGINT \
         --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
         -v "$RUN_DIR:/run/pinshuo" \
@@ -443,7 +470,9 @@ cmd_up() {
   if [ -d "$VOCABULARY_DIR" ]; then
     gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
   fi
+  runtime_opts gateway
   podman run -d --name "$GATEWAY_CONTAINER" \
+    "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     -v "$RUN_DIR:/run/pinshuo" \
