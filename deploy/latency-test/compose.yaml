@@ -1,0 +1,31 @@
+# 延迟对比测试:Gateway(带 socat 转发)加万象拼音后端,两个容器。本机(podman compose)和 NAS(Coolify)用同一份。
+# 变量:
+#   PINSHUO_LT_PORT   宿主机上发布 Gateway 的端口(本机默认 50161,NAS 用 30601)
+#   PINSHUO_LT_DIR    放 gateway.toml 和 wanxiang 数据目录的宿主机目录(里面要有 gateway.toml 和 wanxiang/)
+name: pinshuo-lt
+volumes:
+  run:
+services:
+  wanxiang:
+    image: localhost/pinshuo-backend-wanxiang:local
+    pull_policy: never
+    container_name: pinshuo-lt-wanxiang
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_LT_DIR:?}/wanxiang:/var/lib/pinshuo/wanxiang
+  gateway:
+    image: localhost/pinshuo-gateway:lt
+    pull_policy: never
+    container_name: pinshuo-lt-gateway
+    user: root
+    stop_signal: SIGINT
+    restart: unless-stopped
+    ports:
+      - "${PINSHUO_LT_PORT:-50161}:50152"
+    volumes:
+      - run:/run/pinshuo
+      - ${PINSHUO_LT_DIR:?}/gateway.toml:/etc/pinshuo/gateway.toml:ro
+    depends_on: [wanxiang]

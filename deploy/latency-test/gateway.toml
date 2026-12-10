@@ -1,0 +1,16 @@
+# 延迟对比测试用的最小 Gateway 配置:只登记万象拼音后端,本机和 NAS 两边用同一份。
+# Gateway 只允许监听回环;镜像 pinshuo-gateway:win 里的 socat 把容器内 0.0.0.0:50152 转到下面这个回环端口。
+[gateway]
+listen = "tcp:127.0.0.1:50151"
+pinyin_engines = ["wanxiang"]
+speech_history = "off"
+
+[[backend]]
+id = "wanxiang"
+address = "unix:/run/pinshuo/wanxiang.sock"
+hosting = "container"
+request_timeout_ms = 1000
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
