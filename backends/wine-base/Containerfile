@@ -1,0 +1,27 @@
+# Wine 精简运行时基础镜像:需要在容器里跑 Windows 程序的后端共用这一份基底,只有运行用到的包,关闭弱依赖。
+# 镜像里只有 Wine、Xvfb、xdotool、xmodmap、python3、pgrep(procps-ng)、parec(pulseaudio-utils)、音频驱动和中文字体;
+# 不含 wine-mono、wine-gecko、dxvk、mesa 的 Vulkan 驱动、soundfont,也不含调试用的 tesseract、ImageMagick、xwd,
+# 以及只在建前缀时用的 winetricks、cabextract(建前缀不在本镜像里做)。
+# 不含任何应用本体:应用和它的数据放在挂载进来的 Wine 前缀里,不进镜像。
+#
+# 构建(上下文用本目录即可,不需要仓库根;下载慢时加 --network=host):
+#   podman build --network=host -f backends/wine-base/Containerfile -t localhost/pinshuo-wine-slim:1 backends/wine-base
+# 各后端的 Containerfile 默认 FROM localhost/pinshuo-wine-slim:1,所以先建这一份,再建各后端。
+# 这是本机构建的基底,不在 CI 里构建,也不发布。
+
+FROM registry.fedoraproject.org/fedora:45
+# 去调试符号:Fedora 的 wine-core 把 Wine 自己的 Windows DLL(PE 文件)连调试段一起装,占 1.4 GB 以上,去掉后约剩一半
+# (整个基底从 2.7 GB 降到 1.7 GB)。只去调试段(--strip-debug),保留导出表、重定位和 Wine 的内置 DLL 标记,运行不受影响。
+# 必须和 dnf install 在同一条 RUN 里完成,删除才会真正减小层;mingw 的 binutils 装完用完就卸掉。
+RUN dnf -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 --disable-repo=fedora-cisco-openh264 --setopt=max_parallel_downloads=3 install \
+        wine-core wine-pulseaudio wine-alsa wine-system-winefonts wine-tahoma-winefonts wine-ms-sans-serif-winefonts \
+        xorg-x11-server-Xvfb xdotool xmodmap procps-ng python3 pulseaudio-utils unzip \
+        google-noto-sans-cjk-fonts \
+        mingw64-binutils mingw32-binutils \
+    && w=/usr/lib64/wine-wow64/wine \
+    && test -d "$w/x86_64-windows" && test -d "$w/i386-windows" \
+    && { find "$w/x86_64-windows" -type f -exec x86_64-w64-mingw32-strip --strip-debug {} + 2>/dev/null || true; } \
+    && { find "$w/i386-windows" -type f -exec i686-w64-mingw32-strip --strip-debug {} + 2>/dev/null || true; } \
+    && dnf -y remove mingw64-binutils mingw32-binutils \
+    && dnf clean all && rm -rf /var/cache/dnf /var/cache/libdnf5
+ENV HOME=/root WINEPREFIX=/var/lib/pinshuo/prefix WINEDEBUG=-all DISPLAY=:99
