@@ -1,0 +1,141 @@
+{
+  "target": "unix:/run/user/1000/pinshuo/qwen.sock",
+  "engine_id": "qwen",
+  "engine_version": "0.1.0",
+  "protocol": "1.0",
+  "checks": [
+    {
+      "id": "D1",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "GetCapabilities 有应答",
+      "detail": ""
+    },
+    {
+      "id": "D2",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "协议主版本相同",
+      "detail": ""
+    },
+    {
+      "id": "D3",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "声明符合规范",
+      "detail": ""
+    },
+    {
+      "id": "D4",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "声明没有可疑之处",
+      "detail": ""
+    },
+    {
+      "id": "D7",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "声明满足 --require",
+      "detail": ""
+    },
+    {
+      "id": "H1",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "GetHealth 返回合法状态",
+      "detail": ""
+    },
+    {
+      "id": "H2",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "就绪时原因是 NONE",
+      "detail": ""
+    },
+    {
+      "id": "D8",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "没声明词表时 SetVocabulary 是 UNIMPLEMENTED",
+      "detail": ""
+    },
+    {
+      "id": "D9",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "没声明读深时 PinyinCandidates 是 UNIMPLEMENTED",
+      "detail": ""
+    },
+    {
+      "id": "S1",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "空 session_id 返回 INVALID_REQUEST",
+      "detail": ""
+    },
+    {
+      "id": "S2",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "SpeechPress 成功",
+      "detail": ""
+    },
+    {
+      "id": "S3",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "录音中 SpeechLevel 在 0 到 1 之间",
+      "detail": ""
+    },
+    {
+      "id": "S4",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "未松键就 SpeechAck 返回 FINAL_NOT_READY",
+      "detail": ""
+    },
+    {
+      "id": "S5",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "SpeechRelease 成功",
+      "detail": ""
+    },
+    {
+      "id": "S6",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "SpeechPoll 到达 final 且文字非空",
+      "detail": ""
+    },
+    {
+      "id": "S7",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "读到 final 后 SpeechAck 成功",
+      "detail": ""
+    },
+    {
+      "id": "S8",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "确认后会话结束(SpeechPoll 返回 UNKNOWN_SESSION)",
+      "detail": ""
+    },
+    {
+      "id": "S9",
+      "requirement": "MUST",
+      "status": "pass",
+      "title": "SpeechCancel 成功",
+      "detail": ""
+    },
+    {
+      "id": "S10",
+      "requirement": "SHOULD",
+      "status": "pass",
+      "title": "取消后 SpeechPoll 返回 UNKNOWN_SESSION",
+      "detail": ""
+    }
+  ]
+}
