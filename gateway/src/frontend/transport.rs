@@ -87,7 +87,17 @@ impl FrontendListener {
                 spawn_server(service, incoming, shutdown_rx)
             }
             Listener::Tcp { listener, .. } => {
-                let incoming = tracked(TcpListenerStream::new(listener), core.clone());
+                // 关闭 Nagle(TCP_NODELAY):tonic 的 serve_with_incoming 不替我们设。不关的话,一个应答的头、数据、尾
+                // 分成几个小段发出,后一段要等前一段的 ACK,碰上对端的延迟确认就多出约 40 毫秒,每个按键都如此。
+                let incoming = tracked(
+                    TcpListenerStream::new(listener).map(|accepted| {
+                        accepted.and_then(|stream| {
+                            stream.set_nodelay(true)?;
+                            Ok(stream)
+                        })
+                    }),
+                    core.clone(),
+                );
                 spawn_server(service, incoming, shutdown_rx)
             }
         };
