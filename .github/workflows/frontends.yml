@@ -1,7 +1,7 @@
 # 构建各平台的前端安装包:
 #   Linux    fcitx5、IBus、界面辅助进程,各出 RPM(Fedora 容器)和 DEB(Debian 13 容器)
 #   Windows  TSF 前端(DLL + 代理进程),在 Linux 上用 cargo-xwin 交叉编译 x86_64(只发布 x86_64);
-#            界面辅助进程(pinshuo-ui.exe,Rust + Qt Quick)只能在 Windows 上建,windows-ui 一步用 windeployqt 收好 Qt 库,并进同一个 zip
+#            界面辅助进程(pinshuo-ui.exe,Rust + Qt Quick)只能在 Windows 上建,windows-ui 一步用 windeployqt 收好 Qt 库,并进同一个 zip;同时出 NSIS 安装器(pinshuo-windows-x86_64-setup.exe)
 #   macOS    前端还没有实现(frontends/macos 是计划),有了再加进来
 #
 # 主分支推送和拉取请求只构建、把包存成工作流产物(保留 14 天);推 v* 标签时把所有包挂到同名的 GitHub Release 上
@@ -174,10 +174,24 @@ jobs:
           (cd stage && zip -r "../$name.zip" "$name")
           ls -l "$name.zip"
 
+      # 安装器(NSIS):装到 Program Files、注册文本服务、登记到"应用和功能",支持 /S 静默安装(决策 0024)。
+      # 目前不签名(决策 0024):不用配任何密钥,构建照常出未签名的安装器。
+      # 以后要签:仓库密钥 PINSHUO_SIGN_CMD 里放签名命令(见 scripts/sign.sh)就签载荷、卸载器和安装器;
+      # 仓库变量 PINSHUO_REQUIRE_SIGN 设为 1 时,没签名就让构建失败。
+      - name: Installer (scripts/build-installer.sh)
+        env:
+          PINSHUO_SIGN_CMD: ${{ secrets.PINSHUO_SIGN_CMD }}
+          PINSHUO_REQUIRE_SIGN: ${{ vars.PINSHUO_REQUIRE_SIGN }}
+        run: |
+          sudo apt-get install -y --no-install-recommends nsis
+          scripts/build-installer.sh ${{ matrix.arch }} --ui "${{ runner.temp }}/pinshuo-ui"
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
-          path: frontends/tsf/pinshuo-windows-${{ matrix.arch }}.zip
+          path: |
+            frontends/tsf/pinshuo-windows-${{ matrix.arch }}.zip
+            frontends/tsf/pinshuo-windows-${{ matrix.arch }}-setup.exe
           if-no-files-found: error
           retention-days: 14
 
