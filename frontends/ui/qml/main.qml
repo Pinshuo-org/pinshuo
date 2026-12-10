@@ -1354,6 +1354,10 @@ Window {
     property real mAppear: 0                    // 入场弹簧 / 离场淡出
     property real mEnergy: 0                    // 通道的文字一动就踢到 1,再衰减:驱动标题行的条形
     property real emph: 1                       // 选择卡上改动的字亮到几成(卡片出来后才亮起)
+    // 多数一致时选择卡折叠成一行(决策 0027):用户一动方向键、或点了票数条,就展开成各项;展开后不再折回去。
+    property bool engaged: false
+    readonly property bool compact: choiceOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
+    readonly property real compactBarH: compact ? 26 : 0
     property bool focusDiffs: true              // 选择卡:先看改动周围(折叠),还是全文
     property var rowOverrides: ({})             // 每一行自己的覆盖
     property real cdLeft: 0                     // 倒计时剩余毫秒(界面自己的时钟)
@@ -1367,7 +1371,7 @@ Window {
     readonly property real laneLeftW: choiceHasMerged ? [96, 112, 128][sizeIdx] : [72, 84, 96][sizeIdx]
     readonly property real laneLeftH: [38, 44, 50][sizeIdx]
     readonly property real recordH: [44, 47, 50][sizeIdx]
-    readonly property real recordBlockH: recordList.length > 0 ? recordH + laneGap : 0
+    readonly property real recordBlockH: (recordList.length > 0 && !compact) ? recordH + laneGap : 0
     readonly property real laneGap: 8
     readonly property real laneLineH: Math.round(laneTxtPx * 1.4)
     readonly property int laneMaxLines: laneList.length >= 4 ? 2 : [2, 3, 3][sizeIdx]
@@ -1392,18 +1396,19 @@ Window {
     readonly property real maxBodyH: Math.max(220, Math.min(Screen.height - 2 * vpad - 24, Math.round(Screen.height * 0.78)) - headH - 48 - recordBlockH)
     readonly property real perRowMaxH: choiceOn ? Math.max(56, Math.floor((maxBodyH - (choiceData.rows.length - 1) * laneGap) / choiceData.rows.length)) : 56
     readonly property real multiBoxH: choiceOn
-        ? headH + recordBlockH + choiceCol.implicitHeight + 8 + 40 + 8
+        ? headH + recordBlockH + choiceCol.implicitHeight + compactBarH + 8 + 40 + 8
         : headH + recordBlockH + liveCol.implicitHeight + 18
     readonly property int readyLanes: laneOn ? countState("ready") : 0
     readonly property string laneStatusText: countState("listen") > 0 ? "聆听中" : "识别中"
     readonly property string diffLabel: {
         if (!choiceOn) return ""
         var which = choiceData.rows.length <= 2 ? "两路" : "各路"
+        if (compact) return "另有 " + (choiceData.rows.length - 1) + " 种结果"
         if (!choiceData.aligned) return which + "差异较大"
         return choiceData.differences > 0 ? choiceData.differences + " 处不同" : which + "一致"
     }
     readonly property string keyLabel: { var a = []; for (var i = 1; i <= (choiceOn ? Math.max(choiceData.rows.length, 1) : 1); ++i) a.push(i); return a.join(" ") }
-    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + " 秒后自动选用" + choiceData.auto : ""
+    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + (compact ? " 秒后自动确认" : " 秒后自动选用" + choiceData.auto) : ""
 
     function countState(s) { var n = 0; for (var i = 0; i < laneList.length; ++i) if (laneList[i].state === s) ++n; return n }
     function laneBadge(s) {
@@ -1450,13 +1455,18 @@ Window {
     }
     function namesHtml(names, colors) {
         var parts = []
-        for (var i = 0; i < names.length; ++i)
+        var shown = names.length > 3 ? 2 : names.length     // 十个引擎说同一句时,名字列放不下:前两个加"等 N 路"
+        for (var i = 0; i < shown; ++i)
             parts.push('<span style="color:' + (colors[i] || "#9aa0a8") + '">' + esc(names[i]) + '</span>')
-        return parts.join('<span style="color:' + vmute + '"> + </span>')
+        var out = parts.join('<span style="color:' + vmute + '"> + </span>')
+        if (shown < names.length) out += '<br><span style="color:' + vmute + '">共 ' + names.length + ' 路</span>'
+        return out
     }
     function isRowFull(i) { var ov = rowOverrides[i]; return ov === undefined ? !focusDiffs : !!ov }
     function toggleRowFull(i) { var f = Object.assign({}, rowOverrides); f[i] = !isRowFull(i); rowOverrides = f }
-    function resetFull() { focusDiffs = true; rowOverrides = ({}) }
+    function resetFull() { focusDiffs = true; rowOverrides = ({}); engaged = false }
+    // 用户动了高亮(不在 Gateway 默认选的那一项上):说明他想看别的,选择卡展开
+    function noteEngaged() { if (choiceOn && choiceData.highlight !== choiceData.autoIndex) engaged = true }
     TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
     // 每一列的宽度(取各行里最宽的)、列的起点、总宽;哪些列是改动列
     function recomputeSlots() {
@@ -1493,7 +1503,7 @@ Window {
         for (var j = 0; j < widths.length; ++j) { offsets.push(cur); cur += widths[j] + (j + 1 < widths.length ? 4 : 0) }
         slotInfo = { w: widths, off: offsets, total: cur, diff: diffs }
     }
-    onChoiceDataChanged: recomputeSlots()
+    onChoiceDataChanged: { recomputeSlots(); noteEngaged() }
     onSizeIdxChanged: recomputeSlots()
     onLaneListChanged: if (laneOn) kickMulti()
     function kickMulti() { mEnergyAnim.stop(); mEnergy = 1; mEnergyAnim.restart() }
@@ -1590,7 +1600,7 @@ Window {
         readonly property real cellsX: capW + 10
         readonly property real cellW: n > 0 ? Math.floor((width - cellsX - (n - 1) * cellGap) / n) : 0
         height: root.recordH
-        visible: n > 0
+        visible: n > 0 && !root.compact
         objectName: "recordStrip"
         Accessible.role: Accessible.StaticText
         Accessible.name: "近 90 天被你选中的比例"
@@ -1814,7 +1824,7 @@ Window {
             visible: root.choiceOn
             x: 20 + 20 + 12
             y: (root.headH - height) / 2
-            text: "选择更合适的结果"
+            text: root.compact ? root.choiceData.votes + "/" + root.choiceData.total + " 路一致" : "选择更合适的结果"
             color: root.paper
             font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium; font.letterSpacing: 0.6
         }
@@ -1845,7 +1855,7 @@ Window {
             spacing: 10
             Rectangle {   // 行里显示哪种文字:两态开关,两个态都写出来,当前的亮着
                 objectName: "choiceFocusToggle"
-                visible: root.hasFolded
+                visible: root.hasFolded && !root.compact
                 width: segFocus.implicitWidth + segFull.implicitWidth + 2 * 14 + 6
                 height: 24
                 radius: 8
@@ -2105,7 +2115,7 @@ Window {
                     required property int index
                     required property var modelData
                     readonly property bool selected: root.choiceOn && root.clampHl(root.choiceData.highlight) === index
-                    readonly property bool showFull: root.isRowFull(index)
+                    readonly property bool showFull: root.compact || root.isRowFull(index)
                     readonly property bool useAligned: root.alignedFits && !showFull
                     readonly property var plainCells: modelData.full
                     readonly property string plain: root.cellsText(modelData.full)
@@ -2116,7 +2126,7 @@ Window {
                     readonly property color lastColor: Qt.color(modelData.colors[modelData.colors.length - 1] || "#9aa0a8")
                     property real lift: selected ? 1 : 0       // 将要选用的那一行读得最亮
                     Behavior on lift { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
-                    readonly property string diffBadge: root.choiceData.rows.length < 3 ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
+                    readonly property string diffBadge: (root.compact || root.choiceData.rows.length < 3) ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
                     readonly property real tintAlpha: ma.containsMouse ? 0.18 : (selected ? 0.17 : 0.13)
                     readonly property color surfaceTone: root.surfaceTint(firstColor, tintAlpha)
                     readonly property color rightSurfaceTone: root.surfaceTint(lastColor, tintAlpha)
@@ -2127,6 +2137,7 @@ Window {
                     readonly property bool overflowing: !useAligned && ctxt.contentHeight > cflick.height + 1
                     width: choiceCol.width
                     height: rowH
+                    visible: !(root.compact && index > 0)
                     radius: 12
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
@@ -2212,7 +2223,7 @@ Window {
                         spacing: 6
                         Text {
                             width: parent.width
-                            text: root.namesHtml(crow.modelData.names, crow.modelData.colors)
+                            text: (root.compact && crow.index === 0) ? crow.whos.length + " 路一致" : root.namesHtml(crow.modelData.names, crow.modelData.colors)
                             textFormat: Text.RichText
                             color: root.paper
                             font.family: root.pal.family; font.pixelSize: root.laneNamePx; font.weight: Font.Medium
@@ -2373,7 +2384,7 @@ Window {
 
                     // 这一行有折叠的部分时:一个小药丸"全文 / 聚焦"
                     Rectangle {
-                        visible: crow.hasFoldedText
+                        visible: crow.hasFoldedText && !root.compact
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.rightMargin: 10
@@ -2401,19 +2412,68 @@ Window {
             }
         }
 
+        // 多数一致时的票数条:每一项一段,段宽按引擎数;点它展开(键盘是 ↓)。展开后消失
+        Item {
+            id: voteBar
+            objectName: "voteBar"
+            visible: root.compact
+            x: root.cardPad
+            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + 8
+            width: multi.width - 2 * root.cardPad
+            height: root.compactBarH - 8
+            Accessible.role: Accessible.Button
+            Accessible.name: root.compact ? root.choiceData.votes + " 路一致,另有 " + (root.choiceData.rows.length - 1) + " 种结果,点击展开" : ""
+            Row {
+                id: voteRow
+                spacing: 3
+                height: 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - voteMore.implicitWidth - 12
+                Repeater {
+                    model: root.compact ? root.choiceData.rows : []
+                    delegate: Rectangle {
+                        required property int index
+                        required property var modelData
+                        readonly property real share: modelData.ids.length / Math.max(1, root.choiceData.total)
+                        width: Math.max(6, (voteRow.width - 3 * (root.choiceData.rows.length - 1)) * share)
+                        height: voteRow.height
+                        radius: 3
+                        color: Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, index === 0 ? 0.9 : 0.4)
+                    }
+                }
+            }
+            Text {
+                id: voteMore
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.compact ? "另 " + (root.choiceData.rows.length - 1) + " 种" : ""
+                color: voteMa.containsMouse ? root.paper : root.vmute
+                font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+            }
+            MouseArea {
+                id: voteMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.engaged = true
+            }
+        }
+
         // 页脚:按键提示(按键由前端处理,这里只是告诉人怎么按)和"都不使用 Esc"
         Item {
             id: mFoot
             visible: root.choiceOn
             x: root.cardPad
-            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + 8
+            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.compactBarH + 8
             width: multi.width - 2 * root.cardPad
             height: 40
             Row {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 16
                 Repeater {
-                    model: root.choiceOn ? [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ] : []
+                    model: !root.choiceOn ? [] : root.compact
+                        ? [ { k: "Enter", t: "确认" }, { k: "↓", t: "看另外 " + (root.choiceData.rows.length - 1) + " 种" } ]
+                        : [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ]
                     delegate: Row {
                         required property var modelData
                         spacing: 6

@@ -268,15 +268,32 @@ pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
     Value::Array(items).to_string()
 }
 
+/// (最多的一项的引擎数, 全部引擎数, 是否多数一致)。多数一致:最多的一项至少占 60%,并且严格多于第二项。
+fn tally(items: &[pinshuo_proto::client::SpeechChoiceItem]) -> (usize, usize, bool) {
+    let mut votes: Vec<usize> = items.iter().map(|i| i.engine_ids.len()).collect();
+    let total: usize = votes.iter().sum();
+    votes.sort_unstable_by(|a, b| b.cmp(a));
+    let top = votes.first().copied().unwrap_or(0);
+    let majority = votes.get(1).is_some_and(|second| top > *second && top * 10 >= total * 6);
+    (top, total, majority)
+}
+
 /// 选择卡(JSON):`rows`(每项:`name` 为引擎名连起来、`color`、`ids`、`diffs`、`fold` 和 `full` 格子)、
 /// `cols`(各列列宽,字数)、`aligned`、`highlight`、`auto`(倒计时到点选用的那一项的名字)、
 /// `cd`/`cdTotal`(倒计时毫秒,0 为没有)、`differences`(总处数,来自 Gateway)。格子是 [kind, text],kind 为 "d" 或 "s"。
+/// 另有 `autoIndex`(倒计时到点选用的项的序号)、`votes`(票数最多的一项有几个引擎)、`total`(全部有结果的引擎数)和
+/// `majority`(多数一致,界面把选择卡折叠成一行,决策 0027;规则同 Gateway 的 `speech_merge::has_majority`,改一处要一起改)。
 pub fn choice_json(choice: &VoiceChoice) -> String {
     let texts: Vec<&str> = choice.items.iter().map(|i| i.text.as_str()).collect();
     let layout = diff::choice_layout(&texts);
     let n = choice.items.len();
     let cell = |c: &diff::Cell| json!([if c.diff { "d" } else { "s" }, c.text]);
-    let item_name = |ids: &[String]| -> String { ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>().join(" + ") };
+    // 多于三个引擎时只写前两个,再加"等 N 路"(十个引擎说同一句时,全写出来会撑坏标题行和名字列)。
+    let item_name = |ids: &[String]| -> String {
+        let shown = if ids.len() > 3 { 2 } else { ids.len() };
+        let names = ids.iter().take(shown).map(|id| engines::describe(id).0).collect::<Vec<_>>().join(" + ");
+        if shown < ids.len() { format!("{names} 等 {} 路", ids.len()) } else { names }
+    };
     let rows: Vec<Value> = choice
         .items
         .iter()
@@ -296,12 +313,17 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
         })
         .collect();
     let highlight = if n == 0 { 0 } else { (choice.highlight as usize).min(n - 1) };
+    let (votes, total, majority) = tally(&choice.items);
     let auto = choice.items.get(choice.auto_index as usize).map(|i| item_name(&i.engine_ids)).unwrap_or_default();
     json!({
         "rows": rows,
         "cols": layout.cols,
         "aligned": layout.aligned,
         "highlight": highlight,
+        "autoIndex": if n == 0 { 0 } else { (choice.auto_index as usize).min(n - 1) },
+        "votes": votes,
+        "total": total,
+        "majority": majority,
         "auto": auto,
         "cd": choice.countdown_ms,
         "cdTotal": choice.countdown_total_ms,
@@ -662,6 +684,27 @@ mod multi_tests {
         assert_eq!(c["rows"][1]["fold"], c["rows"][1]["full"]);
         assert_eq!(c["aligned"], true);
         assert_eq!(c["cols"], json!([0, 1, 0]));
+    }
+
+    #[test]
+    fn majority_is_sixty_percent_and_beats_the_runner_up() {
+        let ids = |n: usize, p: &str| -> Vec<String> { (0..n).map(|i| format!("{p}{i}")).collect() };
+        let make = |sizes: &[usize]| VoiceChoice {
+            items: sizes
+                .iter()
+                .enumerate()
+                .map(|(k, n)| SpeechChoiceItem { engine_ids: ids(*n, &format!("e{k}_")), text: format!("结果{k}") })
+                .collect(),
+            ..Default::default()
+        };
+        let read = |sizes: &[usize]| -> Value { serde_json::from_str(&choice_json(&make(sizes))).unwrap() };
+        let c = read(&[6, 3, 1]);
+        assert_eq!((c["votes"].as_u64(), c["total"].as_u64(), c["majority"].as_bool()), (Some(6), Some(10), Some(true)));
+        assert_eq!(read(&[3, 2])["majority"], true, "3/5 正好六成");
+        assert_eq!(read(&[4, 3, 3])["majority"], false, "4/10");
+        assert_eq!(read(&[2, 2, 1])["majority"], false, "并列");
+        assert_eq!(read(&[1, 1])["majority"], false);
+        assert_eq!(read(&[])["majority"], false);
     }
 
     #[test]

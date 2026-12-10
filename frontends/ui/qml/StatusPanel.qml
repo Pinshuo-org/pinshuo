@@ -86,7 +86,7 @@ Window {
         return {
             visible: win.visible, opens: win.opens, closes: win.closes, lastClose: win.lastClose,
             summary: view.summary, level: view.level, rows: view.renderedRows(),
-            headerDot: String(view.headerDotColor),
+            headerDot: String(view.headerDotColor), total: view.totals.text, totalNote: view.totals.note,
             width: win.width, height: win.height, x: win.x, y: win.y,
             settingsButton: view.settingsButtonRect(), closeButton: view.closeButtonRect()
         }

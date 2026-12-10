@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::os::unix::fs::PermissionsExt;
 
 use hyper_util::rt::TokioIo;
-use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendResources, BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{frontend_message, helper_message, FrontendHello, FrontendMessage, GatewayLink, HelperMessage, Platform, ServiceOverview};
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -147,6 +147,7 @@ fn backend(id: &str, connected: bool, state: ServiceState, reason: StatusReason)
         detail: String::new(),
         hosting: HostingMode::Container as i32,
         location: HostLocation::Local as i32,
+        resources: None,
     }
 }
 
@@ -361,6 +362,53 @@ async fn the_status_panel_hangs_backends_under_their_capabilities() {
     assert_eq!(dots[at("语音")], YELLOW);
     assert_eq!(state["panel"]["headerDot"], YELLOW);
     keep_shot(&helper.shots, "tray-panel-chain.png");
+}
+
+/// 资源占用:每个后端一块计量,标题区有合计;没读数的后端不占位,合计写明有几个后端报告了读数。
+/// 肉眼检查的图是 tray-panel-usage.png(PINSHUO_UI_TEST_SHOTS)。
+#[tokio::test]
+async fn the_status_panel_shows_what_the_backends_consume() {
+    const MIB: u64 = 1024 * 1024;
+    let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
+    let (tx, _inbound, tray) = helper.open().await;
+    assert!(tray);
+    let mut doubao = backend("doubao", true, ServiceState::Available, StatusReason::None);
+    doubao.capabilities = vec![Capability::Pinyin as i32, Capability::Speech as i32];
+    // 有上限、内存用到九成以上:条换警示色并写"内存接近上限"。
+    doubao.resources = Some(BackendResources {
+        has_cpu: true,
+        cpu_percent: 230,
+        has_memory: true,
+        memory_bytes: 480 * MIB,
+        memory_limit_bytes: 512 * MIB,
+        pids: 12,
+        has_disk: true,
+        disk_bytes: 8 * MIB,
+    });
+    // 没有上限、没有 CPU 读数:只写内存数字,不画条。
+    let mut funasr = backend("funasr", true, ServiceState::Available, StatusReason::None);
+    funasr.resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
+    // 完全没报告:不占位。
+    let qwen = backend("qwen", true, ServiceState::Available, StatusReason::None);
+    tx.send(overview_message(ServiceOverview {
+        gateway: GatewayLink::Connected as i32,
+        capabilities: vec![
+            capability(Capability::Pinyin, ServiceState::Available, StatusReason::None, ""),
+            capability(Capability::Speech, ServiceState::Available, StatusReason::None, ""),
+        ],
+        backends: vec![doubao, funasr, qwen],
+        detail: String::new(),
+    }))
+    .await
+    .unwrap();
+    let state = wait_state(&helper.shots, "资源占用", |v| v["panel"]["total"].as_str().is_some_and(|t| !t.is_empty())).await;
+    // CPU 只有一个后端有读数,内存是 480 MiB + 1.5 GiB;三个后端里两个有读数。
+    assert_eq!(state["panel"]["total"], "CPU 230% · 内存 2.0 GiB", "{state}");
+    assert_eq!(state["panel"]["totalNote"], "仅 2 / 3 个后端报告了读数", "{state}");
+    let rows = panel_rows(&state);
+    assert!(rows.iter().any(|r| r.ends_with("容器 · 本地 · CPU 230% · 内存 480 MiB / 512 MiB · 数据 8 MiB · 12 个进程")), "托盘提示照读资源占用:{rows:?}");
+    assert_eq!(rows, row_texts(&state), "面板和托盘必须是同一份状态");
+    keep_shot(&helper.shots, "tray-panel-usage.png");
 }
 
 /// 没有托盘开关时,面板不会自己出现:右键点图标才开。

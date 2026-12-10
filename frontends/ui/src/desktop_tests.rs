@@ -23,6 +23,7 @@ fn overview() -> ServiceOverview {
             detail: String::new(),
             hosting: HostingMode::Container as i32,
             location: HostLocation::Local as i32,
+            resources: None,
         }],
         detail: String::new(),
     }

@@ -1610,14 +1610,15 @@ mod tests {
     #[test]
     fn theme_entry_carries_swatches_for_every_theme_in_the_json() {
         let v = pages_json();
-        let group = &v[1]["groups"][1];
-        assert_eq!(group["title"], "候选卡片配色");
+        let groups = v[1]["groups"].as_array().unwrap();
+        let group = groups.iter().find(|g| g["title"] == "候选卡片配色").expect("拼音页有配色组");
         let e = &group["entries"][0];
         assert_eq!((e["key"].as_str(), e["control"].as_str()), (Some("candidate_theme"), Some("themes")));
         let sw = e["swatches"].as_array().unwrap();
         assert_eq!(sw.len(), 6);
         assert_eq!(sw.iter().map(|x| x["value"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "dai", "indigo", "amber", "rouge", "moss"]);
-        assert!(v[1]["groups"][0]["entries"][0]["swatches"].is_null(), "别的项没有样张");
+        let other = groups.iter().find(|g| g["title"] == "候选窗").expect("拼音页有候选窗组");
+        assert!(other["entries"][0]["swatches"].is_null(), "别的项没有样张");
         assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
     }
 

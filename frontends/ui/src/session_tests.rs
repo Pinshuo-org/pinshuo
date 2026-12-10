@@ -683,6 +683,39 @@ async fn merged_choice_with_four_engines_and_the_record_strip() {
     assert_eq!(state["choice"]["rows"][0]["colors"], json!(["#6b9aff", "#a8dc58"]));
 }
 
+/// 十个引擎里六个说了同一句(多数一致):选择卡折叠成一行加票数条;按方向键后展开成各项(决策 0027)。
+#[tokio::test]
+async fn a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves() {
+    let helper = Helper::spawn("a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = |highlight: u32, countdown_ms: u32| VoiceChoice {
+        items: vec![
+            choice_item(&["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"], "明天上午九点半要参加产品评审会议"),
+            choice_item(&["sogou", "wanxiang", "baidu"], "明天上午神点半要参加产品评审会议"),
+            choice_item(&["qqpinyin"], "明天上午九点半要参加产品平审会议"),
+        ],
+        highlight,
+        auto_index: 0,
+        differences: 2,
+        countdown_ms,
+        countdown_total_ms: if countdown_ms > 0 { 1500 } else { 0 },
+    };
+    let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice(0, 1200)));
+    scene.voice.as_mut().unwrap().record = vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31)];
+    let state = show(&helper, &tx, &mut inbound, scene).await;
+    let c = &state["choice"];
+    assert_eq!((c["votes"].as_u64(), c["total"].as_u64(), c["majority"].as_bool()), (Some(6), Some(10), Some(true)));
+    assert_eq!(c["autoIndex"], 0);
+    assert_eq!(c["rows"].as_array().map(Vec::len), Some(3), "三项都在数据里,折叠只是界面不画");
+
+    // 用户按了 ↓:高亮不在默认项上,倒计时停住,选择卡展开。
+    let state = show(&helper, &tx, &mut inbound, voice_scene(2, SpeechPhase::Recognizing, vec![], Some(choice(1, 0)))).await;
+    assert_eq!(state["choice"]["highlight"], 1);
+    assert_eq!(state["choice"]["majority"], true);
+}
+
 /// 大档位:通道、选择卡的字号、名字列、选中率条都随档位变大(台阶 `dual-large-*`)。
 #[tokio::test]
 async fn lanes_and_choice_follow_the_large_size() {

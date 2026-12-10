@@ -8,7 +8,7 @@
 //!
 //! 隐私:状态里只有能力、后端标识和 Gateway 给的简短说明,没有识别文字或拼音内容。
 
-use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendResources, BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
 use serde::Serialize;
 
@@ -81,9 +81,29 @@ pub struct Row {
     pub hosting: &'static str,
     /// 后端的位置:"本地"、"远程"、"未知"。其他行为空。
     pub location: &'static str,
+    /// 后端自报的资源占用,已排成一行字:"CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"。
+    /// 后端没声明(或还没有读数)时为空。只有后端行可能非空。内存、磁盘是后端容器里量得到的,不含镜像。
+    pub usage: String,
+    /// 同一份资源占用拆成数字,给面板画计量条用(`usage` 是它排成的一行字)。后端没报告任何一项时为空。
+    pub meters: Option<Meters>,
 }
 
-/// 托盘要显示的全部内容。
+/// 后端资源占用的结构化形式。读不到的项是 `None`,不是 0:面板按有没有值决定画不画那一行。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Meters {
+    /// CPU 占用,以单个核为 100(两个核满载是 200)。
+    pub cpu: Option<u32>,
+    /// 当前内存占用(字节)。
+    pub memory: Option<u64>,
+    /// 内存上限(字节),0 表示没有上限。
+    pub memory_limit: u64,
+    /// 内存那一格的字:"180 MiB / 512 MiB",没有上限时是 "180 MiB";没有读数时为空。
+    pub memory_text: String,
+    /// 数据目录那一项的字:"8 MiB";没有读数时为空。
+    pub disk_text: String,
+    /// 进程和线程数,0 表示未知。
+    pub pids: u32,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Model {
     pub level: Level,
@@ -147,6 +167,60 @@ fn location_name(value: i32) -> &'static str {
 }
 
 /// 整行文字末尾的一段:"容器 · 本地";没声明的写成"托管方式未知"、"位置未知",不留含糊的"未知 · 未知"。
+/// 字节数写成人看的样子:1 MiB 以下写 KiB,1 GiB 以上保留一位小数。
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value >= KIB * KIB * KIB {
+        format!("{:.1} GiB", value / (KIB * KIB * KIB))
+    } else if value >= KIB * KIB {
+        format!("{:.0} MiB", value / (KIB * KIB))
+    } else {
+        format!("{:.0} KiB", value / KIB)
+    }
+}
+
+/// 资源占用排成一行字。读不到的项不写,不写成 0。一项都没有就是空字符串。
+fn usage_text(resources: &BackendResources) -> String {
+    let mut parts = Vec::new();
+    if resources.has_cpu {
+        parts.push(format!("CPU {}%", resources.cpu_percent));
+    }
+    if resources.has_memory {
+        parts.push(if resources.memory_limit_bytes > 0 {
+            format!("内存 {} / {}", format_bytes(resources.memory_bytes), format_bytes(resources.memory_limit_bytes))
+        } else {
+            format!("内存 {}", format_bytes(resources.memory_bytes))
+        });
+    }
+    if resources.has_disk {
+        parts.push(format!("数据 {}", format_bytes(resources.disk_bytes)));
+    }
+    if resources.pids > 0 {
+        parts.push(format!("{} 个进程", resources.pids));
+    }
+    parts.join(" · ")
+}
+
+/// 资源占用的结构化形式;一项都没有报告时是 `None`。
+fn meters_of(resources: &BackendResources) -> Option<Meters> {
+    let memory = resources.has_memory.then_some(resources.memory_bytes);
+    let meters = Meters {
+        cpu: resources.has_cpu.then_some(resources.cpu_percent),
+        memory,
+        memory_limit: resources.memory_limit_bytes,
+        memory_text: match memory {
+            Some(bytes) if resources.memory_limit_bytes > 0 => format!("{} / {}", format_bytes(bytes), format_bytes(resources.memory_limit_bytes)),
+            Some(bytes) => format_bytes(bytes),
+            None => String::new(),
+        },
+        disk_text: if resources.has_disk { format_bytes(resources.disk_bytes) } else { String::new() },
+        pids: resources.pids,
+    };
+    let empty = meters.cpu.is_none() && meters.memory.is_none() && meters.disk_text.is_empty() && meters.pids == 0;
+    (!empty).then_some(meters)
+}
+
 fn place_text(hosting: &str, location: &str) -> String {
     let hosting = if hosting == "未知" { "托管方式未知" } else { hosting };
     let location = if location == "未知" { "位置未知" } else { location };
@@ -227,13 +301,18 @@ fn backend_row(backend: &BackendStatus) -> Row {
     };
     let keys = backend.capabilities.iter().map(|c| capability_key(*c)).filter(|k| *k != "unknown").collect();
     let (hosting, location) = (hosting_name(backend.hosting), location_name(backend.location));
-    let text = format!("{text} · {}", place_text(hosting, location));
-    Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, ..node(Kind::Backend, level, name, state, detail, text) }
+    let usage = backend.resources.as_ref().map(usage_text).unwrap_or_default();
+    let meters = backend.resources.as_ref().and_then(meters_of);
+    let mut text = format!("{text} · {}", place_text(hosting, location));
+    if !usage.is_empty() {
+        text = format!("{text} · {usage}");
+    }
+    Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, usage, meters, ..node(Kind::Backend, level, name, state, detail, text) }
 }
 
 /// 一行状态的公共部分;能力和后端再补上自己的标识、颜色。
 fn node(kind: Kind, level: Level, name: &str, state: &str, detail: String, text: String) -> Row {
-    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "" }
+    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None }
 }
 
 /// 把辅助进程眼里的状态整理成托盘内容。
@@ -336,6 +415,7 @@ mod tests {
             detail: detail.into(),
             hosting: HostingMode::Container as i32,
             location: HostLocation::Local as i32,
+            resources: None,
         }
     }
 
@@ -482,6 +562,86 @@ mod tests {
         assert_eq!(funasr["text"], "Fun-ASR:未运行(连不上:拒绝连接) · 容器 · 本地", "整行文字末尾带托管方式和位置,托盘提示和测试照读");
         assert_eq!((doubao["hosting"].as_str(), doubao["location"].as_str()), (Some("容器"), Some("本地")), "面板的胶囊读这两个字段");
         assert_eq!((rows[2]["hosting"].as_str(), rows[2]["location"].as_str()), (Some(""), Some("")), "只有后端行带托管方式和位置");
+        assert_eq!(doubao["usage"], "", "后端没有报告资源占用就是空的,不写成 0");
+    }
+
+    #[test]
+    fn backend_rows_carry_the_resource_usage_the_backend_reported() {
+        const MIB: u64 = 1024 * 1024;
+        let mut overview = healthy();
+        overview.backends[0].resources = Some(BackendResources {
+            has_cpu: true,
+            cpu_percent: 12,
+            has_memory: true,
+            memory_bytes: 180 * MIB,
+            memory_limit_bytes: 512 * MIB,
+            pids: 4,
+            has_disk: true,
+            disk_bytes: 8 * MIB,
+        });
+        // 没有上限、没有 CPU 读数、磁盘未知:只写读得到的项。
+        overview.backends[1].resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
+        let model = build(&Presence::Frontend(overview));
+        let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
+        let rows = json["rows"].as_array().unwrap();
+        assert_eq!(rows[4]["usage"], "CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程");
+        assert_eq!(rows[5]["usage"], "内存 1.5 GiB");
+        assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "整行文字末尾带资源占用,托盘提示照读");
+        assert_eq!(rows[2]["usage"], "", "只有后端行带资源占用");
+    }
+
+    #[test]
+    fn meters_keep_the_numbers_and_leave_unread_items_null() {
+        const MIB: u64 = 1024 * 1024;
+        let mut overview = healthy();
+        overview.backends[0].resources = Some(BackendResources {
+            has_cpu: true,
+            cpu_percent: 230,
+            has_memory: true,
+            memory_bytes: 180 * MIB,
+            memory_limit_bytes: 512 * MIB,
+            pids: 4,
+            has_disk: true,
+            disk_bytes: 8 * MIB,
+        });
+        // 只有内存读数、没有上限:CPU 和数据是 null,不是 0。
+        overview.backends[1].resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
+        let model = build(&Presence::Frontend(overview));
+        let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
+        let rows = json["rows"].as_array().unwrap();
+        let full = &rows[4]["meters"];
+        assert_eq!(full["cpu"], 230, "CPU 以单核为 100,多核可以超过 100");
+        assert_eq!(full["memory"], 180 * MIB);
+        assert_eq!(full["memory_limit"], 512 * MIB);
+        assert_eq!(full["memory_text"], "180 MiB / 512 MiB");
+        assert_eq!(full["disk_text"], "8 MiB");
+        assert_eq!(full["pids"], 4);
+        let partial = &rows[5]["meters"];
+        assert!(partial["cpu"].is_null(), "没有读数的 CPU 是 null");
+        assert_eq!(partial["memory_text"], "1.5 GiB", "没有上限就只写占用");
+        assert_eq!(partial["memory_limit"], 0);
+        assert_eq!(partial["disk_text"], "");
+        assert!(rows[2]["meters"].is_null(), "非后端行没有计量");
+    }
+
+    #[test]
+    fn a_backend_that_reported_nothing_has_no_meters() {
+        let mut overview = healthy();
+        overview.backends[0].resources = Some(BackendResources::default());
+        let model = build(&Presence::Frontend(overview));
+        let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
+        assert!(json["rows"][4]["meters"].is_null(), "空的资源消息和没有消息一样,面板不画计量");
+        assert!(json["rows"][5]["meters"].is_null());
+    }
+
+    #[test]
+    fn an_empty_resources_message_adds_nothing() {
+        let mut overview = healthy();
+        overview.backends[0].resources = Some(BackendResources::default());
+        let model = build(&Presence::Frontend(overview));
+        let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
+        assert_eq!(json["rows"][4]["usage"], "");
+        assert!(json["rows"][4]["text"].as_str().unwrap().ends_with("容器 · 本地"));
     }
 
     #[test]

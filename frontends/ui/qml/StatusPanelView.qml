@@ -5,11 +5,15 @@ import QtQuick
 // 正常时有光点沿线缓慢流过,不可用时连线断成虚线,未知时是灰色的点线。后端用引擎自己的颜色做小胶囊,挂在它服务的能力下面。
 // 只依赖 QtQuick,不碰窗口和平台:宿主(今天是 StatusPanel.qml 的 Window,Windows、macOS 以后各自的宿主)给它 `rows`、`level`、
 // `summary`,听它的 `settingsRequested`、`closeRequested`。数据格式见 src/overview.rs:rows 是
-// [{ text, level, kind, name, state, detail, key, color, caps, hosting, location }](hosting、location 只有后端行有:容器或进程、本地或远程,没声明是"未知"),level 是 ok、warn、down、unknown 之一,
+// [{ text, level, kind, name, state, detail, key, color, caps, hosting, location, usage }](hosting、location 只有后端行有:容器或进程、本地或远程,没声明是"未知";usage 是后端自报的资源占用,排好的一行字,没有就是空;meters 是同一份占用拆成的数字 { cpu, memory, memory_limit, memory_text, disk_text, pids },读不到的项是 null,整个对象为 null 表示没报告),level 是 ok、warn、down、unknown 之一,
 // kind 是 frontend、gateway、capability、backend,顺序固定为前端、Gateway、能力、后端。
 //
 // 状态用文字加色两种方式表示(绿:正常,黄:降级或有后端没运行,红:不可用或连不上,灰:未知),颜色与托盘图标一致,
 // 每个站点都写着状态词,色盲用户读文字也一样完整。内容随绑定实时更新,面板开着时状态变了就地刷新。
+//
+// 资源占用:挂在每个后端的胶囊下面,一个后端一块,三行:名字加数据目录和进程数,CPU,内存。CPU 以单核为 100%,条画到一个核为止、数字照实写;
+// 内存有上限时画占上限的比例条,没有上限就只写数字,不画没有依据的条;内存用到上限的 90% 以上时条和文字换成警示色并写"接近上限"。
+// 读不到的项整行不画,不写成 0。标题区末尾一行是各后端的合计,并说明有几个后端报告了读数。
 //
 // 动效只有两处:打开时站点依次浮现、圆点荡开一圈(一次);开着的时候连线上的光点缓慢流动(`motion` 为假时静止,光点停在固定位置)。
 // 宿主在面板不可见时把 `shown` 设为假,动画随之停下。
@@ -51,7 +55,7 @@ Rectangle {
             var r = list[i]
             var item = {
                 idx: i, kind: r.kind || "backend", key: r.key || "", name: r.name || r.text, state: r.state || "",
-                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", chips: []
+                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", usage: r.usage || "", meters: r.meters || null, chips: []
             }
             if (item.kind === "backend") backends.push(item)
             else {
@@ -59,12 +63,19 @@ Rectangle {
                 if (item.kind === "capability") lanes.push(item)
             }
         }
+        // 资源占用是后端自己的,不属于哪一种能力:服务两种能力的后端,胶囊在两处各画一次,计量块只在第一处画(meterHere),免得读成两份。
         var placed = {}
         for (var b = 0; b < backends.length; b++)
             for (var l = 0; l < lanes.length; l++)
-                if (backends[b].caps.indexOf(lanes[l].key) >= 0) { lanes[l].chips.push(backends[b]); placed[backends[b].idx] = true }
+                if (backends[b].caps.indexOf(lanes[l].key) >= 0) {
+                    var chip = {}
+                    for (var field in backends[b]) chip[field] = backends[b][field]
+                    chip.meterHere = placed[backends[b].idx] !== true
+                    lanes[l].chips.push(chip)
+                    placed[backends[b].idx] = true
+                }
         var rest = []
-        for (var k = 0; k < backends.length; k++) if (!placed[backends[k].idx]) rest.push(backends[k])
+        for (var k = 0; k < backends.length; k++) if (!placed[backends[k].idx]) { backends[k].meterHere = true; rest.push(backends[k]) }
         if (rest.length > 0) {
             var worst = "ok"
             for (var w = 0; w < rest.length; w++) {
@@ -72,12 +83,12 @@ Rectangle {
                 else if (rest[w].level === "warn" && worst !== "down") worst = "warn"
                 else if (rest[w].level === "unknown" && worst === "ok") worst = "unknown"
             }
-            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", chips: rest })
+            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, chips: rest })
         }
         return out
     }
     readonly property var stations: buildStations(rows)
-    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", chips: [] })
+    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, chips: [] })
 
     // 标题下面那句:哪里不对。全部正常时说一句正常。
     readonly property string subline: {
@@ -91,6 +102,36 @@ Rectangle {
         if (bad.length === 0) return rows.length === 0 ? "还没有拿到状态" : "各个环节都在正常运行"
         return bad.join(" · ")
     }
+
+    // 字节数写成人看的样子,规则和 src/overview.rs 的 format_bytes 一致。
+    function formatBytes(bytes) {
+        var kib = 1024
+        if (bytes >= kib * kib * kib) return (bytes / (kib * kib * kib)).toFixed(1) + " GiB"
+        if (bytes >= kib * kib) return Math.round(bytes / (kib * kib)) + " MiB"
+        return Math.round(bytes / kib) + " KiB"
+    }
+    // 各后端的合计:只加读得到的项;reporting 是有读数的后端数,backends 是后端总数。
+    readonly property var totals: {
+        var cpu = 0, memory = 0, hasCpu = false, hasMemory = false, reporting = 0, backends = 0
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i]
+            if (r.kind !== "backend") continue
+            backends++
+            if (!r.meters) continue
+            reporting++
+            if (r.meters.cpu !== null && r.meters.cpu !== undefined) { cpu += r.meters.cpu; hasCpu = true }
+            if (r.meters.memory !== null && r.meters.memory !== undefined) { memory += r.meters.memory; hasMemory = true }
+        }
+        var parts = []
+        if (hasCpu) parts.push("CPU " + cpu + "%")
+        if (hasMemory) parts.push("内存 " + formatBytes(memory))
+        var text = parts.join(" · ")
+        // 不是每个后端都报告了:合计只是已报告的那几个,另起一行说明。
+        var note = (text !== "" && reporting < backends) ? "仅 " + reporting + " / " + backends + " 个后端报告了读数" : ""
+        return { text: text, note: note }
+    }
+    // 内存用到上限的这一成以上算接近上限。
+    readonly property real memoryNear: 0.9
 
     // ---- 动效的时钟 ----
     property real flow: 0.3                     // 光点沿线的位置(0 到 1),所有连线共用一个时钟
@@ -291,6 +332,20 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
+                }
+                Text {
+                    id: totalLine
+                    objectName: "totalLine"
+                    visible: view.totals.text !== ""
+                    width: parent.width
+                    text: "后端合计 " + view.totals.text + (view.totals.note !== "" ? "\n" + view.totals.note : "")
+                    color: view.mute
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
             }
             Rectangle {
@@ -496,6 +551,147 @@ Rectangle {
                                                 color: view.levelInk(chip.info.level)
                                                 font.pixelSize: 11
                                                 font.bold: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // 后端自报的资源占用:一个后端一块,没报告的后端不占位。
+                            Column {
+                                width: parent.width
+                                spacing: 10
+                                Repeater {
+                                    model: station.st.chips.filter(function (c) { return c.meters && c.meterHere })
+                                    delegate: Item {
+                                        id: usageBlock
+                                        required property var modelData
+                                        readonly property var m: modelData.meters
+                                        readonly property bool hasCpu: m.cpu !== null && m.cpu !== undefined
+                                        readonly property bool hasMemory: m.memory !== null && m.memory !== undefined
+                                        readonly property bool hasLimit: hasMemory && m.memory_limit > 0
+                                        readonly property real memoryRatio: hasLimit ? Math.min(1, m.memory / m.memory_limit) : 0
+                                        readonly property bool near: hasLimit && m.memory / m.memory_limit >= view.memoryNear
+                                        readonly property string facts: {
+                                            var parts = []
+                                            if (m.disk_text !== "") parts.push("数据 " + m.disk_text)
+                                            if (m.pids > 0) parts.push(m.pids + " 个进程")
+                                            return parts.join(" · ")
+                                        }
+                                        width: parent.width
+                                        height: usageColumn.implicitHeight
+                                        Accessible.role: Accessible.StaticText
+                                        Accessible.name: modelData.name + " 资源占用:" + modelData.usage + (near ? ",内存接近上限" : "")
+
+                                        Column {
+                                            id: usageColumn
+                                            width: parent.width
+                                            spacing: 3
+                                            // 名字(带引擎色的小点,和上面的胶囊对上号),右边是数据目录和进程数。
+                                            Item {
+                                                width: parent.width
+                                                height: 16
+                                                Rectangle {
+                                                    id: engineDot
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: 6; height: 6; radius: 3
+                                                    color: modelData.color !== "" ? modelData.color : "#9aa0a8"
+                                                }
+                                                Text {
+                                                    id: usageName
+                                                    anchors.left: engineDot.right
+                                                    anchors.leftMargin: 6
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: modelData.name
+                                                    color: view.ink
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                }
+                                                // 内存用到上限的九成以上:写出来,不只靠颜色。
+                                                Text {
+                                                    id: nearWord
+                                                    visible: usageBlock.near
+                                                    anchors.left: usageName.right
+                                                    anchors.leftMargin: 6
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: "内存接近上限"
+                                                    color: view.levelInk("warn")
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                }
+                                                Text {
+                                                    anchors.left: usageBlock.near ? nearWord.right : usageName.right
+                                                    anchors.leftMargin: 8
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    visible: usageBlock.facts !== ""
+                                                    horizontalAlignment: Text.AlignRight
+                                                    text: usageBlock.facts
+                                                    color: view.mute
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideLeft
+                                                }
+                                            }
+                                            // CPU:以单核为 100%,条画到一个核为止,数字照实写。
+                                            Item {
+                                                visible: usageBlock.hasCpu
+                                                width: parent.width
+                                                height: 14
+                                                Text { id: cpuLabel; anchors.verticalCenter: parent.verticalCenter; text: "CPU"; color: view.mute; font.pixelSize: 10 }
+                                                Text {
+                                                    id: cpuValue
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: usageBlock.hasCpu ? usageBlock.m.cpu + "%" : ""
+                                                    color: view.ink
+                                                    font.pixelSize: 11
+                                                }
+                                                Rectangle {
+                                                    anchors.left: parent.left
+                                                    anchors.leftMargin: 34
+                                                    anchors.right: cpuValue.left
+                                                    anchors.rightMargin: 8
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    height: 4; radius: 2
+                                                    color: view.line
+                                                    Rectangle {
+                                                        height: parent.height; radius: 2
+                                                        width: parent.width * Math.min(1, (usageBlock.hasCpu ? usageBlock.m.cpu : 0) / 100)
+                                                        color: view.mute
+                                                        Behavior on width { enabled: view.motion; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                                                    }
+                                                }
+                                            }
+                                            // 内存:有上限画占上限的比例,没有上限只写数字。
+                                            Item {
+                                                visible: usageBlock.hasMemory
+                                                width: parent.width
+                                                height: 14
+                                                Text { id: memLabel; anchors.verticalCenter: parent.verticalCenter; text: "内存"; color: view.mute; font.pixelSize: 10 }
+                                                Text {
+                                                    id: memValue
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: usageBlock.m.memory_text
+                                                    color: usageBlock.near ? view.levelInk("warn") : view.ink
+                                                    font.pixelSize: 11
+                                                    font.bold: usageBlock.near
+                                                }
+                                                Rectangle {
+                                                    visible: usageBlock.hasLimit
+                                                    anchors.left: parent.left
+                                                    anchors.leftMargin: 34
+                                                    anchors.right: memValue.left
+                                                    anchors.rightMargin: 8
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    height: 4; radius: 2
+                                                    color: view.line
+                                                    Rectangle {
+                                                        height: parent.height; radius: 2
+                                                        width: parent.width * usageBlock.memoryRatio
+                                                        color: usageBlock.near ? view.levelInk("warn") : view.mute
+                                                        Behavior on width { enabled: view.motion; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
