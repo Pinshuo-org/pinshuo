@@ -896,6 +896,7 @@ impl EngineService for VoiceStub {
             state: state as i32,
             reason: HealthReason::None as i32,
             detail: String::new(),
+            resources: None,
         }))
     }
 

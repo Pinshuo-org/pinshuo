@@ -123,6 +123,21 @@ message GetHealthResponse {
   HealthState state = 1;
   HealthReason reason = 2;
   string detail = 3; // 给人看的简短说明,不含识别文字
+  // 后端自己的资源占用。只有声明了特性 `resource-usage`(修订号 1)的后端才填;
+  // 没声明时 Gateway 忽略它。每次健康检查都可以带,不带表示这次没有数据。
+  ResourceUsage resources = 4;
+}
+
+// 后端所在容器(或进程)的资源占用,由后端自己读 cgroup 得到(决策 0026)。
+// 全部是此刻的原始读数,不含识别文字和输入内容。累计量由 Gateway 按两次读数的差折算成速率,
+// 所以后端不必自己算速率,也不必记上一次的读数。读不到的项填 0,表示"未知",不是真的 0。
+message ResourceUsage {
+  uint64 sampled_at_unix_ms = 1;      // 读数时刻(Unix 毫秒),Gateway 用它折算 CPU 速率
+  uint64 cpu_usage_usec = 2;          // 自容器启动累计的 CPU 时间(微秒,cgroup 的 cpu.stat usage_usec)
+  uint64 memory_bytes = 3;            // 当前内存占用(字节,cgroup 的 memory.current)
+  uint64 memory_limit_bytes = 4;      // 内存上限(字节);没有上限填 0
+  uint32 pids = 5;                    // 当前进程和线程数(cgroup 的 pids.current)
+  uint64 disk_bytes = 6;              // 后端自己数据目录的大小(字节),目录由后端声明;从容器里量不到镜像和可写层,所以不含它们
 }
 
 // ---------------------------------------------------------------------------

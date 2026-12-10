@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use pinshuo_backend_fake::{
-    start, FakeConfig, Faults, HealthConfig, HealthState, ListenAddr, SpeechConfig,
+    start, FakeConfig, FakeResources, Faults, HealthConfig, HealthState, ListenAddr, SpeechConfig,
 };
 use pinshuo_proto::Capability;
 
@@ -84,6 +84,10 @@ struct Cli {
     #[arg(long)]
     vocabulary: bool,
 
+    /// 声明特性 resource-usage,健康检查里报告固定的资源占用(内存 64 MiB、4 个进程、数据 8 MiB,CPU 50%)
+    #[arg(long)]
+    resource_usage: bool,
+
     /// 松开前后先返回 pending 的轮询次数
     #[arg(long, value_name = "N")]
     speech_pending_polls: Option<u32>,
@@ -143,6 +147,12 @@ impl Cli {
             pinyin_lexicon: Vec::new(),
             apostrophe_preedit: false,
             candidate_depth_pages: 0,
+            resource_usage: self.resource_usage.then(|| FakeResources {
+                memory_bytes: 64 * 1024 * 1024,
+                memory_limit_bytes: 0,
+                pids: 4,
+                disk_bytes: 8 * 1024 * 1024,
+            }),
             faults: Faults {
                 delay: Duration::from_millis(self.delay_ms),
                 fail_after_calls: self.fail_after_calls,

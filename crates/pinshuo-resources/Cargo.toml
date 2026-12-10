@@ -1,0 +1,17 @@
+[package]
+name = "pinshuo-resources"
+description = "后端读自己的资源占用(cgroup v2 的 CPU、内存、进程数,加数据目录大小),填进健康检查的 resources(决策 0026)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_resources"
+path = "src/lib.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../pinshuo-proto" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

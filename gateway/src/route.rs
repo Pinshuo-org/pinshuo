@@ -23,7 +23,7 @@ use tonic::transport::Channel;
 
 use crate::backend::Failure;
 use crate::config::BackendConfig;
-use crate::status::{
+use crate::status::{Resources, 
     BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,
     StatusReason,
 };
@@ -64,6 +64,8 @@ pub(crate) struct Declaration {
     pub supports_vocabulary: bool,
     /// 后端声明接受读深(PinyinCandidates,决策 0018)。
     pub supports_candidate_depth: bool,
+    /// 后端声明在健康检查里带资源占用(`GetHealthResponse.resources`,决策 0026)。
+    pub supports_resource_usage: bool,
 }
 
 impl Declaration {
@@ -95,6 +97,8 @@ pub(crate) struct Observed {
     pub state: ServiceState,
     pub reason: StatusReason,
     pub detail: String,
+    /// 折算后的资源占用(见 `resources.rs`)。没声明特性或没有读数时为 `None`。
+    pub resources: Option<Resources>,
 }
 
 /// 登记表里的一个后端。
@@ -338,6 +342,11 @@ fn backend_status(slot: &Slot) -> BackendStatus {
         state,
         reason,
         detail,
+        resources: slot
+            .health
+            .as_ref()
+            .filter(|_| slot.client.is_some())
+            .and_then(|observed| observed.resources.clone()),
     }
 }
 

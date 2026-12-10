@@ -151,6 +151,21 @@ message BackendStatus {
   string detail = 7;                    // 给人看的简短说明,不含识别文字和拼音内容
   HostingMode hosting = 8;              // 后端以容器还是进程运行(新增,只来自 Gateway 配置,旧的 Gateway 不带,按 UNSPECIFIED 处理)
   HostLocation location = 9;            // 后端在运行 Gateway 的这台机器上,还是在别的机器上(新增,同上)
+  BackendResources resources = 10;      // 后端自报的资源占用(新增,决策 0026);后端没声明特性 resource-usage、没连上或还没有读数时不带
+}
+
+// 后端的资源占用,由 Gateway 把后端自报的原始读数折算而成,只用于展示。
+// 数值已按展示粒度取整(CPU 取整到 1%、内存和磁盘取整到 1 MiB),变化不大时不会引起状态重发。
+// 读不到的项是 0,表示"未知",不是真的 0:显示时按有没有值区分(has_* 为假就不显示该项)。
+message BackendResources {
+  bool has_cpu = 1;                // cpu_percent 有效(需要连续两次读数才能折算,刚连上时没有)
+  uint32 cpu_percent = 2;          // CPU 占用,百分比,以单个核为 100(两个核满载是 200)
+  bool has_memory = 3;             // memory_bytes 有效
+  uint64 memory_bytes = 4;         // 当前内存占用(字节)
+  uint64 memory_limit_bytes = 5;   // 内存上限(字节);0 表示没有上限
+  uint32 pids = 6;                 // 进程和线程数;0 表示未知
+  bool has_disk = 7;               // disk_bytes 有效
+  uint64 disk_bytes = 8;           // 后端自己数据目录的大小(字节),不含镜像
 }
 
 // 后端的托管方式。只来自 Gateway 配置里的声明,Gateway 不探测:从地址推不出来

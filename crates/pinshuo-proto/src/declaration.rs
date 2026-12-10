@@ -21,6 +21,8 @@ pub mod feature {
     pub const VOCABULARY: &str = "feature.pinshuo.dev/vocabulary";
     /// 接受读深(PinyinCandidates,决策 0018)。要求声明拼音。
     pub const CANDIDATE_DEPTH: &str = "feature.pinshuo.dev/candidate-depth";
+    /// 在健康检查里报告自己的资源占用(`GetHealthResponse.resources`,决策 0026)。
+    pub const RESOURCE_USAGE: &str = "feature.pinshuo.dev/resource-usage";
 
     /// 项目登记的全部特性,和各自当前的修订号。登记在 `protocol/engine/features.md`。
     pub const KNOWN: &[(&str, u32)] = &[
@@ -30,6 +32,7 @@ pub mod feature {
         (SPEECH_LEVEL, 1),
         (VOCABULARY, 1),
         (CANDIDATE_DEPTH, 1),
+        (RESOURCE_USAGE, 1),
     ];
 
     /// 一个已登记特性当前的修订号。

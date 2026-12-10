@@ -320,6 +320,7 @@ fn health_response(state: HealthState, reason: HealthReason, detail: &str) -> Ge
         state: state as i32,
         reason: reason as i32,
         detail: detail.to_string(),
+        resources: None,
     }
 }
 
@@ -948,6 +949,46 @@ async fn the_registry_keeps_the_declared_version_labels_and_features() {
     assert_eq!(backend.labels.get("pinshuo.dev/kind").map(String::as_str), Some("fake"));
     assert_eq!(backend.annotations.get("feature.pinshuo.dev/pinyin").map(String::as_str), Some("1"));
     assert_eq!(backend.annotations.get("feature.pinshuo.dev/exclusive").map(String::as_str), Some("1"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resource_usage_reaches_the_client_status_only_when_declared() {
+    const MIB: u64 = 1024 * 1024;
+    let declared = FakeConfig {
+        resource_usage: Some(pinshuo_backend_fake::FakeResources {
+            memory_bytes: 64 * MIB + 12_345,
+            memory_limit_bytes: 512 * MIB,
+            pids: 4,
+            disk_bytes: 8 * MIB,
+        }),
+        ..fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)
+    };
+    let (_with, with_address) = start_fake_any(declared).await;
+    let (_without, without_address) =
+        start_fake_any(fake_config(&[EngineCapability::Speech], FakeHealth::Ready)).await;
+    let gateway = start_gateway(&[("with", with_address), ("without", without_address)]).await;
+
+    // 第一次健康检查(50 毫秒一次)之后才有读数;内存按 1 MiB 取整,CPU 要等一个窗口,先不要求。
+    let snapshot = wait_for(&gateway, "声明了 resource-usage 的后端带上资源占用", |snapshot| {
+        snapshot.backend("with").is_some_and(|b| b.resources.is_some())
+    })
+    .await;
+    let resources = snapshot.backend("with").unwrap().resources.clone().unwrap();
+    assert_eq!(resources.memory_bytes, Some(64 * MIB), "内存取整到 MiB");
+    assert_eq!(resources.memory_limit_bytes, 512 * MIB);
+    assert_eq!(resources.pids, 4);
+    assert_eq!(resources.disk_bytes, Some(8 * MIB));
+    assert_eq!(resources.cpu_percent, None, "刚连上还没有足够的窗口折算 CPU");
+
+    let proto = snapshot.backend("with").unwrap().to_client_proto();
+    let sent = proto.resources.expect("客户端协议带 resources");
+    assert!(sent.has_memory && sent.has_disk && !sent.has_cpu);
+    assert_eq!((sent.memory_bytes, sent.disk_bytes), (64 * MIB, 8 * MIB));
+
+    // 没声明特性的后端不带,哪怕健康检查里有字段也被忽略。
+    let without = snapshot.backend("without").unwrap();
+    assert!(without.resources.is_none());
+    assert!(without.to_client_proto().resources.is_none());
 }
 
 // ---------------------------------------------------------------------------

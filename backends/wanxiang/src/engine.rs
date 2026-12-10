@@ -106,6 +106,8 @@ pub struct Engine {
     health: Mutex<Health>,
     state: Mutex<State>,
     next_snapshot: AtomicU64,
+    /// 读本容器的资源占用,填进健康检查(决策 0026)。
+    resources: pinshuo_resources::ResourceReader,
 }
 
 impl Engine {
@@ -119,6 +121,7 @@ impl Engine {
                 sessions: HashMap::new(),
             }),
             next_snapshot: AtomicU64::new(1),
+            resources: pinshuo_resources::ResourceReader::from_env(),
         }
     }
 
@@ -142,6 +145,7 @@ impl Engine {
             .with_label(label::KIND, "ime")
             .with_capability(Capability::Pinyin)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
+            .with_feature(feature::RESOURCE_USAGE)
     }
 
     pub fn health(&self) -> GetHealthResponse {
@@ -163,6 +167,7 @@ impl Engine {
             state: state as i32,
             reason: reason as i32,
             detail,
+            resources: Some(self.resources.read()),
         }
     }
 

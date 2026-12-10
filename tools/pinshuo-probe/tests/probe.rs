@@ -52,7 +52,7 @@ async fn a_conforming_backend_passes_every_check() {
         assert_eq!(status(&report, id), Status::Pass, "{id}\n{text}");
     }
     assert_eq!(report.engine_id, "fake");
-    assert_eq!(report.protocol, "1.0");
+    assert_eq!(report.protocol, "1.1");
 }
 
 #[tokio::test]
@@ -165,6 +165,7 @@ impl EngineService for Stub {
             state: pinshuo_proto::engine::HealthState::Ready as i32,
             reason: HealthReason::None as i32,
             detail: String::new(),
+            resources: None,
         }))
     }
     async fn pinyin_key(&self, _: Request<PinyinKeyRequest>) -> Result<Response<PinyinKeyResponse>, GrpcStatus> {

@@ -261,6 +261,37 @@ pub struct BackendStatus {
     pub state: ServiceState,
     pub reason: StatusReason,
     pub detail: String,
+    /// 后端自报并折算后的资源占用。没声明特性 `resource-usage`、没连上或还没有读数时为 `None`。
+    pub resources: Option<Resources>,
+}
+
+/// 后端的资源占用(展示用)。折算和限频见 `resources.rs`。读不到的项是 `None`(或上限为 0)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resources {
+    /// CPU 占用百分比,以单个核为 100。需要两次读数才能折算。
+    pub cpu_percent: Option<u32>,
+    pub memory_bytes: Option<u64>,
+    /// 内存上限(字节),0 表示没有上限。
+    pub memory_limit_bytes: u64,
+    /// 进程和线程数,0 表示未知。
+    pub pids: u32,
+    /// 后端自己数据目录的大小(字节),不含镜像。
+    pub disk_bytes: Option<u64>,
+}
+
+impl Resources {
+    pub fn to_client_proto(&self) -> pb::BackendResources {
+        pb::BackendResources {
+            has_cpu: self.cpu_percent.is_some(),
+            cpu_percent: self.cpu_percent.unwrap_or(0),
+            has_memory: self.memory_bytes.is_some(),
+            memory_bytes: self.memory_bytes.unwrap_or(0),
+            memory_limit_bytes: self.memory_limit_bytes,
+            pids: self.pids,
+            has_disk: self.disk_bytes.is_some(),
+            disk_bytes: self.disk_bytes.unwrap_or(0),
+        }
+    }
 }
 
 impl BackendStatus {
@@ -280,6 +311,7 @@ impl BackendStatus {
             detail: self.detail.clone(),
             hosting: self.hosting.to_client() as i32,
             location: self.location.to_client() as i32,
+            resources: self.resources.as_ref().map(Resources::to_client_proto),
         }
     }
 }

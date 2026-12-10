@@ -6,7 +6,7 @@
 pub const ENGINE_PROTOCOL_MAJOR: u32 = 1;
 
 /// 引擎协议的次版本。增加特性或可选字段时加一,只用于记录,不参与兼容判断。
-pub const ENGINE_PROTOCOL_MINOR: u32 = 0;
+pub const ENGINE_PROTOCOL_MINOR: u32 = 1;
 
 mod declaration;
 pub use declaration::{

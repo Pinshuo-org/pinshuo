@@ -12,7 +12,7 @@ use hyper_util::rt::TokioIo;
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{
     set_vocabulary_response, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
-    GetHealthResponse, HealthReason, HealthState, SetVocabularyRequest,
+    GetHealthResponse, HealthReason, HealthState, ResourceUsage, SetVocabularyRequest,
 };
 use pinshuo_proto::{feature, Level, ENGINE_PROTOCOL_MAJOR};
 use tokio::net::{TcpStream, UnixStream};
@@ -23,6 +23,7 @@ use tower::service_fn;
 
 use crate::config::{BackendAddress, BackendConfig};
 use crate::gateway::Inner;
+use crate::resources::ResourceSampler;
 use crate::route::{Declaration, Observed};
 use crate::status::{Capability, ServiceState, StatusReason};
 
@@ -91,6 +92,7 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
                 log_declaration(&config.id, &established.declaration);
                 let client = established.client.clone();
                 let supports_vocabulary = established.declaration.supports_vocabulary;
+                let supports_resource_usage = established.declaration.supports_resource_usage;
                 let wake = inner.set_connected(
                     index,
                     established.client,
@@ -99,7 +101,7 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
                 );
                 signal(&mut ready);
                 // 健康检查循环:返回时已经记录了断开的原因。
-                monitor(&inner, index, &config, client, &wake, supports_vocabulary).await;
+                monitor(&inner, index, &config, client, &wake, supports_vocabulary, supports_resource_usage).await;
             }
             Ok(established) => {
                 // 协议版本不兼容:记录声明和原因,不路由,稍后再试(后端可能被升级)。
@@ -176,10 +178,12 @@ async fn monitor(
     mut client: EngineServiceClient<Channel>,
     wake: &Notify,
     supports_vocabulary: bool,
+    supports_resource_usage: bool,
 ) {
     let interval = config.health_interval();
     let limit = config.request_timeout();
     let mut vocabulary = VocabularyPush::new(supports_vocabulary);
+    let mut sampler = ResourceSampler::new(supports_resource_usage);
     loop {
         // 新连接上先下发一次;之后词表文件变了,下一轮检查时再发。失败不影响连接,稍后重试。
         vocabulary.sync(inner, &config.id, &mut client, limit).await;
@@ -189,7 +193,11 @@ async fn monitor(
             _ = tokio::time::sleep(interval) => {}
         }
         match check_health(&mut client, limit).await {
-            Ok(observed) => inner.set_health(index, observed),
+            Ok(checked) => {
+                let mut observed = checked.observed;
+                observed.resources = sampler.observe(checked.usage.as_ref());
+                inner.set_health(index, observed)
+            }
             Err(failure) => {
                 inner.set_down(index, failure);
                 return;
@@ -291,7 +299,7 @@ async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Est
     let limit = config.request_timeout();
     let capabilities = bounded(limit, client.get_capabilities(GetCapabilitiesRequest {})).await?;
     let declaration = declaration_from(capabilities)?;
-    let health = check_health(&mut client, limit).await?;
+    let health = check_health(&mut client, limit).await?.observed;
     Ok(Established {
         client,
         declaration,
@@ -299,12 +307,22 @@ async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Est
     })
 }
 
+/// 一次健康检查的结果:映射后的状态,加上后端带回的原始资源读数(没有就是 `None`)。
+struct Checked {
+    observed: Observed,
+    usage: Option<ResourceUsage>,
+}
+
 async fn check_health(
     client: &mut EngineServiceClient<Channel>,
     limit: Duration,
-) -> Result<Observed, Failure> {
-    let response = bounded(limit, client.get_health(GetHealthRequest {})).await?;
-    Ok(observe_health(response))
+) -> Result<Checked, Failure> {
+    let mut response = bounded(limit, client.get_health(GetHealthRequest {})).await?;
+    let usage = response.resources.take();
+    Ok(Checked {
+        observed: observe_health(response),
+        usage,
+    })
 }
 
 /// 等待一次 gRPC 调用,最多 `limit`。超时和状态错误都转成失败。
@@ -338,6 +356,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         speech_level: response.feature_enabled(feature::SPEECH_LEVEL),
         supports_vocabulary: response.feature_enabled(feature::VOCABULARY),
         supports_candidate_depth: response.feature_enabled(feature::CANDIDATE_DEPTH),
+        supports_resource_usage: response.feature_enabled(feature::RESOURCE_USAGE),
         engine_id: response.engine_id,
     })
 }
@@ -350,21 +369,25 @@ fn observe_health(response: GetHealthResponse) -> Observed {
             state: ServiceState::Available,
             reason: StatusReason::None,
             detail: response.detail,
+            resources: None,
         },
         Ok(HealthState::Degraded) => Observed {
             state: ServiceState::Degraded,
             reason,
             detail: response.detail,
+            resources: None,
         },
         Ok(HealthState::Unavailable) => Observed {
             state: ServiceState::Unavailable,
             reason,
             detail: response.detail,
+            resources: None,
         },
         _ => Observed {
             state: ServiceState::Unavailable,
             reason: StatusReason::Other,
             detail: "后端返回了未知的健康状态".to_string(),
+            resources: None,
         },
     }
 }

@@ -590,6 +590,7 @@ fn fake_backend() -> BackendStatus {
         detail: String::new(),
         hosting: HostingMode::Container as i32,
         location: HostLocation::Local as i32,
+        resources: None,
     }
 }
 

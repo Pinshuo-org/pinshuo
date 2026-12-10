@@ -44,7 +44,7 @@ pub async fn run(channel: Channel, target: &str, options: &Options) -> Report {
 
     let declaration = probe.declaration(&mut report).await;
     if let Some(declaration) = declaration {
-        let ready = probe.health().await;
+        let ready = probe.health(&declaration).await;
         let pinyin = probe.wanted(&declaration, Capability::Pinyin);
         let speech = probe.wanted(&declaration, Capability::Speech);
         probe.undeclared(&declaration).await;
@@ -197,7 +197,7 @@ impl Probe {
     }
 
     /// 健康。返回后端是否可以接收会话。
-    async fn health(&mut self) -> bool {
+    async fn health(&mut self, declaration: &GetCapabilitiesResponse) -> bool {
         let mut client = self.client.clone();
         let limit = self.limit();
         let response = match tokio::time::timeout(limit, client.get_health(GetHealthRequest {})).await {
@@ -219,6 +219,11 @@ impl Probe {
             self.expect("H2", Requirement::Should, "就绪时原因是 NONE", reason == HealthReason::None, format!("就绪时原因是 {}", reason.as_str_name()));
         } else {
             self.push("H2", Requirement::Should, Status::Warn, "后端就绪", format!("状态 {},原因 {}", state.as_str_name(), reason.as_str_name()));
+        }
+        if declaration.feature_enabled(feature::RESOURCE_USAGE) {
+            // 声明了就要带读数:至少内存读得到(读 cgroup,容器里一定有);读不到时还在启动之类的状态下也可以不带,所以只是 SHOULD。
+            let readable = response.resources.as_ref().is_some_and(|r| r.sampled_at_unix_ms > 0 && r.memory_bytes > 0);
+            self.expect("H3", Requirement::Should, "声明了 resource-usage 就带资源读数(读数时刻和内存)", readable, "GetHealth 没有带 resources,或读数时刻、内存为 0");
         }
         valid && state != HealthState::Unavailable
     }

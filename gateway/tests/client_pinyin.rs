@@ -2251,12 +2251,14 @@ impl EngineService for PinyinStub {
                 state: EngHealthState::Unavailable as i32,
                 reason: HealthReason::Failed as i32,
                 detail: "测试注入:健康不可用".to_string(),
+                resources: None,
             }));
         }
         Ok(Response::new(EngGetHealthResponse {
             state: EngHealthState::Ready as i32,
             reason: HealthReason::None as i32,
             detail: String::new(),
+            resources: None,
         }))
     }
 

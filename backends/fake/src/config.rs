@@ -105,6 +105,17 @@ pub struct FakeConfig {
     /// 声明接受读深(PinyinCandidates,决策 0018),值是读深时返回的候选页数上限;0 为不声明。
     /// 声明后:按键只返回第一页候选,读深才返回后面的页。测试用。
     pub candidate_depth_pages: u32,
+    /// 声明特性 `resource-usage` 并在健康检查里报告这份占用(决策 0026)。`None` 为不声明。测试用。
+    pub resource_usage: Option<FakeResources>,
+}
+
+/// 假后端报告的资源占用。CPU 累计时间随墙钟走,恒为 50% 的单核占用,好让折算结果可预期。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeResources {
+    pub memory_bytes: u64,
+    pub memory_limit_bytes: u64,
+    pub pids: u32,
+    pub disk_bytes: u64,
 }
 
 impl Default for FakeConfig {
@@ -119,6 +130,7 @@ impl Default for FakeConfig {
             pinyin_lexicon: Vec::new(),
             apostrophe_preedit: false,
             candidate_depth_pages: 0,
+            resource_usage: None,
         }
     }
 }

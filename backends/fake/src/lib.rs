@@ -13,6 +13,6 @@ pub mod lexicon;
 pub mod server;
 pub mod service;
 
-pub use config::{FakeConfig, Faults, HealthConfig, HealthState, SpeechConfig};
+pub use config::{FakeConfig, FakeResources, Faults, HealthConfig, HealthState, SpeechConfig};
 pub use error::FakeError;
 pub use server::{start, FakeServer, ListenAddr};

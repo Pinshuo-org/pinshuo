@@ -79,6 +79,8 @@ struct Active {
 struct Inner {
     config: Config,
     active: Mutex<Option<Active>>,
+    /// 读本容器的资源占用,填进健康检查(决策 0026)。
+    resources: pinshuo_resources::ResourceReader,
 }
 
 #[derive(Clone)]
@@ -93,6 +95,7 @@ impl Service {
             inner: Arc::new(Inner {
                 config,
                 active: Mutex::new(None),
+                resources: pinshuo_resources::ResourceReader::from_env(),
             }),
         })
     }
@@ -343,10 +346,12 @@ impl Inner {
 
     /// 向服务问一次状态,映射成健康状态。每次新开连接,不占用语音会话的连接。
     async fn health(&self) -> GetHealthResponse {
-        let health = |state: HealthState, reason: HealthReason, detail: &str| GetHealthResponse {
+        let usage = self.resources.read();
+        let health = move |state: HealthState, reason: HealthReason, detail: &str| GetHealthResponse {
             state: state as i32,
             reason: reason as i32,
             detail: detail.to_string(),
+            resources: Some(usage.clone()),
         };
         let mut conn = match Conn::open(&self.config.socket, self.config.io_timeout).await {
             Ok(conn) => conn,
@@ -406,7 +411,8 @@ impl EngineService for Service {
                 .with_label(label::KIND, "asr")
                 .with_capability(Capability::Speech)
                 .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
-                .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY),
+                .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY)
+                .with_feature(feature::RESOURCE_USAGE),
         ))
     }
 

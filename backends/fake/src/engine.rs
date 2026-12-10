@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use pinshuo_proto::engine::speech_poll_result::State as SpeechState;
 use pinshuo_proto::engine::{
     CandidateList, EngineError, ErrorCode, GetCapabilitiesResponse,
-    GetHealthResponse, HealthReason, HealthState as PbHealthState, KeyEvent, PinyinCode,
+    GetHealthResponse, HealthReason, HealthState as PbHealthState, KeyEvent, PinyinCode, ResourceUsage,
     PinyinResult, SelectKey, SpeechDraft, SpeechFinal, SpeechNoSpeech, SpeechPending,
     SpeechPollResult,
 };
@@ -134,6 +134,7 @@ impl Engine {
             .with_feature_if(self.config.speech.level, feature::SPEECH_LEVEL)
             .with_feature_if(self.config.supports_vocabulary, feature::VOCABULARY)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
+            .with_feature_if(self.config.resource_usage.is_some(), feature::RESOURCE_USAGE)
     }
 
     /// 整表替换词表,返回采用的条数(假后端全部采用)。没有声明词表能力时不保存,返回 `None`;
@@ -161,6 +162,7 @@ impl Engine {
                 state: PbHealthState::Unavailable as i32,
                 reason: HealthReason::Failed as i32,
                 detail: "注入的故障:引擎不可用".to_string(),
+                resources: None,
             };
         }
         let (state, reason) = match self.config.health.state {
@@ -172,7 +174,24 @@ impl Engine {
             state: state as i32,
             reason: reason as i32,
             detail: self.config.health.detail.clone(),
+            resources: self.resource_usage(),
         }
+    }
+
+    fn resource_usage(&self) -> Option<ResourceUsage> {
+        let fake = self.config.resource_usage.as_ref()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        Some(ResourceUsage {
+            sampled_at_unix_ms: now_ms,
+            // 每个墙钟毫秒用 500 微秒 CPU:50%。
+            cpu_usage_usec: now_ms.saturating_mul(500),
+            memory_bytes: fake.memory_bytes,
+            memory_limit_bytes: fake.memory_limit_bytes,
+            pids: fake.pids,
+            disk_bytes: fake.disk_bytes,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

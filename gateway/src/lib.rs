@@ -18,6 +18,7 @@ mod config;
 mod error;
 mod frontend;
 mod gateway;
+mod resources;
 mod route;
 mod status;
 mod vocabulary;
