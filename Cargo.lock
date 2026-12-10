@@ -679,6 +679,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "pinshuo-proto",
+ "pinshuo-resources",
  "serde_json",
  "tempfile",
  "tokio",
@@ -706,6 +707,7 @@ dependencies = [
  "clap",
  "hyper-util",
  "pinshuo-proto",
+ "pinshuo-resources",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -823,6 +825,14 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+]
+
+[[package]]
+name = "pinshuo-resources"
+version = "0.1.0"
+dependencies = [
+ "pinshuo-proto",
+ "tempfile",
 ]
 
 [[package]]

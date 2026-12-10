@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+pinshuo-resources = { path = "../../crates/pinshuo-resources" }
 clap.workspace = true
 serde_json = "1"
 tokio = { workspace = true, features = ["io-util", "sync", "signal", "process"] }
