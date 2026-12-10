@@ -125,11 +125,17 @@ fn reply_of(r: cpb::PinyinResult) -> PinyinReply {
     PinyinReply { outcome: r.code, commit_text: r.commit_text, preedit: r.preedit, cursor: r.cursor, has_page, page, composition_lost: r.composition_lost }
 }
 
+/// 选词调用的期限(至少是普通调用的期限)。选词是唯一会让文字上屏的调用:Gateway 已经选定、后端已经提交时,
+/// 代理若因等不及而放弃,上屏文字就丢了。后端在剩余拼音很长时单次选词要几百毫秒,所以比普通调用宽。
+/// 必须小于 DLL 等代理应答的上限(`dll/src/client.rs` 的 `REPLY_TIMEOUT_MS`,2500 毫秒),否则 DLL 先放弃。
+pub const SELECT_TIMEOUT: Duration = Duration::from_millis(2000);
+
 /// tonic 实现。自带一个单工作线程的 tokio 运行时,调用方用 `block_on` 同步等待。
 pub struct TonicGateway {
     rt: tokio::runtime::Runtime,
     client: ClientServiceClient<Channel>,
     timeout: Duration,
+    select_timeout: Duration,
 }
 
 impl TonicGateway {
@@ -152,7 +158,7 @@ impl TonicGateway {
             let _guard = rt.enter();
             endpoint.connect_lazy()
         };
-        Ok(TonicGateway { rt, client: ClientServiceClient::new(channel), timeout })
+        Ok(TonicGateway { rt, client: ClientServiceClient::new(channel), timeout, select_timeout: SELECT_TIMEOUT.max(timeout) })
     }
 
     fn call<T>(&self, method: &str, timeout: Duration, fut: impl Future<Output = Result<tonic::Response<T>, tonic::Status>>) -> Result<T, CallError> {
@@ -210,7 +216,7 @@ impl Gateway for TonicGateway {
     fn pinyin_select(&self, session_id: &str, index_in_page: u32, snapshot: u64) -> Result<PinyinReply, CallError> {
         let mut c = self.client.clone();
         let req = cpb::PinyinSelectRequest { session_id: session_id.into(), index_in_page, snapshot };
-        let resp = self.call("PinyinSelect", self.timeout, c.pinyin_select(req))?;
+        let resp = self.call("PinyinSelect", self.select_timeout, c.pinyin_select(req))?;
         match resp.outcome {
             Some(cpb::pinyin_select_response::Outcome::Result(r)) => Ok(reply_of(r)),
             Some(cpb::pinyin_select_response::Outcome::Error(e)) => Err(business("PinyinSelect", &e)),
