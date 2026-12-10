@@ -22,13 +22,14 @@ fcitx5 和 IBus 两个前端共用的核心(决策 0004、0020)。取代原来�
 | `voice`、`voice_view` | 语音状态机(`VoiceController`:按住、点按、Esc、与拼音互斥、多引擎通道和选择卡的键盘)和语音面板画在哪 |
 | `ui_client`、`card_view`、`candidate_ui` | 界面辅助进程(`pinshuo-ui`)的客户端、候选卡片、候选窗样式(`custom`/`system`);契约 `protocol/ui/ui.proto` |
 | `status_watcher` | 订阅 Gateway 状态 |
-| `config_files`、`speech_engines`、`voice_key` | `~/.config/pinshuo/` 里的偏好文件:`speech-engines`、`voice-key`、`candidate-ui` 等 |
+| `config_files`、`speech_engines`、`pinyin_engines`、`voice_key` | `~/.config/pinshuo/` 里的偏好文件:`speech-engines`、`pinyin-engines`、`voice-key`、`candidate-ui` 等 |
 | `types` | 各模块共用的值类型 |
 
 ## 配置(环境变量优先于文件)
 
 - `PINSHUO_GATEWAY_ADDR`:Gateway 地址,缺失或无效时前端拒绝加载并在日志里点出变量名。
 - `PINSHUO_VOICE_KEY`:按住说话的键(X11 键名,默认 `Alt_R`);否则读文件 `voice-key`;键名无效回到 `Alt_R`。
+- `PINSHUO_PINYIN_ENGINES`:拼音后端偏好(写法同上),否则读文件 `pinyin-engines`;每个拼音按键(和每个分段解析请求)都重读,随 `PinyinKeyRequest.pinyin_engines`、`PinyinResolveRequest.pinyin_engines` 发给 Gateway,Gateway 在一段组合的第一个按键上采纳(决策 0025)。没有偏好时用 Gateway 配置的全部拼音后端。
 - `PINSHUO_SPEECH_ENGINES`:识别引擎偏好(`,`、`+` 或空白分隔的 id),否则读文件 `speech-engines`;每次按住语音键时重读,随 `SpeechPress` 发给 Gateway。没有偏好时用 Gateway 配置的全部引擎。
 - 界面辅助进程:`PINSHUO_UI=off` 关闭;`PINSHUO_UI_SOCKET`(默认 `$XDG_RUNTIME_DIR/pinshuo-ui.sock`);`PINSHUO_UI_BIN`(默认 `pinshuo-ui`,设为空表示只连已有的不拉起);`PINSHUO_UI_PREVIEW=1`(辅助进程不能覆盖时仍发 Scene 看效果,系统界面照旧)。辅助进程没有覆盖层能力时默认不用它。
 

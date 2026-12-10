@@ -30,3 +30,4 @@
 | [0022](0022-input-context-rerank.md) | 输入上下文:前端报告程序和光标前的文字,Gateway 本地给候选重排 |
 | [0023](0023-engine-declaration-annotations.md) | 引擎声明改成版本加标签和注解,并新增后端校验程序 |
 | [0024](0024-windows-installer-nsis-not-msix.md) | Windows 发行用 NSIS 安装器,不做 MSIX:包外进程加载不了包里的 TSF DLL,注册也进不了真实的 HKLM |
+| [0025](0025-pinyin-engine-preference.md) | 拼音后端的偏好:设置面板里动态启用、禁用,照搬语音的做法 |

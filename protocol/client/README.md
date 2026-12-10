@@ -16,6 +16,12 @@
 空表示没有偏好,Gateway 用全部配置的引擎。只在多引擎配置时生效:取配置与偏好的交集,保持配置顺序;交集为空时忽略偏好。
 单引擎配置忽略它。偏好的来源和写法见 `docs/decisions/0007-multi-engine-speech.md` 的补充一节。
 
+## 拼音后端偏好
+
+`PinyinKeyRequest.pinyin_engines`(字段 4)和 `PinyinResolveRequest.pinyin_engines`(字段 6),新增、可选,是这一段组合想用的拼音后端 id(即 `gateway.toml` 里 `pinyin_engines` 的 id)。
+规则与上面的语音偏好相同:空表示没有偏好;只在多拼音后端配置时生效,取配置与偏好的交集并保持配置顺序;交集为空时忽略偏好。
+另有一条:交集里的后端都连不上、别的后端连得上时也忽略偏好,输入不能因为偏好而中断。同步组合只在一段组合的第一个按键上采纳偏好,下一段组合才用新的。见 `docs/decisions/0025-pinyin-engine-preference.md`。
+
 ## 多拼音后端的来源信息(`CandidatePage.sources`、`lanes`、`preferred`)
 
 配置了两个以上拼音后端(`pinyin_engines`,决策 0009)时,每页候选带上来源,给界面画"谁给出了哪个候选、谁在参与、优选为什么是它"(决策 0014)。
