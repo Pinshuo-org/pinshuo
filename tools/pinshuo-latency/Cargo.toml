@@ -1,0 +1,21 @@
+[package]
+name = "pinshuo-latency"
+description = "拼说延迟测量程序:经客户端协议连上 Gateway,量传输往返、逐键拼音和分段解析的耗时,输出分位数。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pinshuo-latency"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+clap.workspace = true
+hyper-util.workspace = true
+tower = { workspace = true, features = ["util"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net"] }
+tokio-stream.workspace = true
+tonic.workspace = true
