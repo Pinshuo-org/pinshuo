@@ -72,6 +72,13 @@ struct Rig {
     fakes: Vec<FakeServer>,
 }
 
+const DEFAULT_WAIT: u64 = u64::MAX;
+
+/// 同 [`rig`],但不配置选择倒计时,用默认的按差异字数浮动的倒计时(决策 0007、0027)。
+async fn rig_default_wait(engines: Vec<(&str, SpeechConfig, FakeHealth)>) -> Rig {
+    rig_full(engines, DEFAULT_WAIT, 4000, "off", "off", true).await
+}
+
 /// `engines`:(id, 脚本, 健康状态),按优先级顺序。`choice_wait_ms` 缩短选择倒计时。
 async fn rig(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64) -> Rig {
     rig_with(engines, choice_wait_ms, 4000).await
@@ -107,9 +114,15 @@ async fn rig_full(
     vocabulary: &str,
     correction: bool,
 ) -> Rig {
+    // `DEFAULT_WAIT` 表示不写这一项,走默认的按差异字数浮动的倒计时。
+    let wait_line = if choice_wait_ms == DEFAULT_WAIT {
+        String::new()
+    } else {
+        format!("speech_choice_wait_ms = {choice_wait_ms}\n")
+    };
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
-         speech_choice_wait_ms = {choice_wait_ms}\nspeech_straggler_wait_ms = {straggler_ms}\n\
+         {wait_line}speech_straggler_wait_ms = {straggler_ms}\n\
          speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\n\
          speech_engines = [{}]\n",
         engines
@@ -949,6 +962,60 @@ async fn no_preference_uses_every_configured_engine() {
     assert_eq!(ready_lane_ids(&mut events).await, vec!["a", "b", "c"]);
     assert_eq!(events.final_text().await, "甲");
     events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_pick_takes_the_majority_even_when_the_first_engine_is_in_the_minority() {
+    // a(优先级最高)单独说了甲;b、c、d 都说乙。自动选用票数最多的乙(决策 0027),不是 a 所在的甲。
+    let mut rig = rig(
+        vec![
+            ("a", speech("今天天汽很好"), FakeHealth::Ready),
+            ("b", speech("今天天气很好"), FakeHealth::Ready),
+            ("c", speech("今天天气很好"), FakeHealth::Ready),
+            ("d", speech("今天天气很好"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2);
+    assert_eq!(choice.items[0].engine_ids.len(), 3);
+    assert_eq!(choice.auto_index, 0, "多数在第 0 项");
+    assert_eq!(events.final_text().await, "今天天气很好");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_majority_shortens_the_default_countdown() {
+    // 不写 speech_choice_wait_ms(默认按差异字数 3 到 10 秒):多数一致时封顶 1.5 秒,没有多数时不缩短。
+    let mut rig = rig_default_wait(vec![
+        ("a", speech("今天天汽很好"), FakeHealth::Ready),
+        ("b", speech("今天天气很好"), FakeHealth::Ready),
+        ("c", speech("今天天气很好"), FakeHealth::Ready),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.countdown_total_ms, 1500, "2/3 是多数");
+    rig.finish().await;
+
+    let mut rig = rig_default_wait(vec![
+        ("a", speech("今天天汽很好"), FakeHealth::Ready),
+        ("b", speech("今天天气很好"), FakeHealth::Ready),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert!(choice.countdown_total_ms >= 3000, "各一票不是多数,不缩短");
     rig.finish().await;
 }
 

@@ -651,7 +651,11 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let (chars, spots) = speech_merge::differences(&items);
             let auto = speech_merge::auto_index(&items, &order) as u32;
             let total = match wait_config {
-                None => Some(speech_merge::wait_for(chars)),
+                None => {
+                    let wait = speech_merge::wait_for(chars);
+                    // 多数一致:大多数引擎已经同意,倒计时缩短(决策 0027);按方向键移动高亮仍会停住它。
+                    Some(if speech_merge::has_majority(&items) { wait.min(speech_merge::MAJORITY_WAIT) } else { wait })
+                }
                 Some(0) => None,
                 Some(ms) => Some(Duration::from_millis(ms)),
             };

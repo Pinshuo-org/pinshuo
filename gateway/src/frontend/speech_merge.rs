@@ -5,7 +5,9 @@
 //!   上屏的是排在前面的那个引擎自己的写法。
 //! - 各项按"说出这种文字的引擎数"从多到少排序;引擎数相同时,词表分高的在前(含术语的文字靠前,引擎自己说对
 //!   术语比被词表改对的分更高,决策 0008);分数也相同就保持引擎顺序。只调整顺序,不改变自动选用的规则。
-//! - 自动选用的是配置里最靠前、且有结果的那个引擎所在的项。
+//! - 自动选用票数最多的那一项(决策 0027);票数最多的有几项并列(含只有两个引擎各一票)时,取其中配置里最靠前、
+//!   且有结果的那个引擎所在的项,和决策 0007 原来的规则一致。
+//! - 多数一致(最多的一项占全部有结果的引擎的六成以上、且严格多于第二项)时,倒计时缩到 1.5 秒封顶。
 //! - 差异按归一后的字符做最长公共子序列,不在公共子序列里的连续一段算一处。
 //! - 倒计时按差异字数在 3 到 10 秒之间浮动:1 个字 3 秒,每翻一倍加 1.4 秒,封顶 10 秒。
 //!
@@ -94,16 +96,30 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
     items
 }
 
-/// 自动选用哪一项:配置顺序里最靠前、且在某一项里出现的引擎所在的项。
+/// 自动选用哪一项:票数最多的项;并列时取并列各项里配置顺序最靠前的引擎所在的项(决策 0027)。
 pub(crate) fn auto_index(items: &[Item], engine_order: &[String]) -> usize {
+    let most = items.iter().map(|item| item.engine_ids.len()).max().unwrap_or(0);
     engine_order
         .iter()
         .find_map(|engine| {
-            items
-                .iter()
-                .position(|item| item.engine_ids.contains(engine))
+            items.iter().position(|item| {
+                item.engine_ids.len() == most && item.engine_ids.contains(engine)
+            })
         })
         .unwrap_or(0)
+}
+
+/// 多数一致:最多的一项至少占全部有结果的引擎的 60%,并且严格多于第二项。只有一项或没有结果时为假。
+/// 界面辅助进程(`frontends/ui/src/view.rs` 的 `majority`)按同一条规则折叠选择卡,改这里要一起改。
+pub(crate) fn has_majority(items: &[Item]) -> bool {
+    let votes: Vec<usize> = items.iter().map(|item| item.engine_ids.len()).collect();
+    let total: usize = votes.iter().sum();
+    let mut sorted = votes;
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    match (sorted.first(), sorted.get(1)) {
+        (Some(top), Some(second)) => top > second && top * 10 >= total * 6,
+        _ => false,
+    }
 }
 
 /// 第 0 项与其余各项相比,最大的差异(字数,处数)。只有一项时为 (0, 0)。
@@ -173,6 +189,9 @@ pub(crate) fn wait_for(differing_chars: usize) -> Duration {
     let seconds = (3.0 + 1.4 * d.log2()).min(10.0);
     Duration::from_millis((seconds * 1000.0).round() as u64)
 }
+
+/// 多数一致时倒计时的上限:大多数引擎已经同意,不同意的人按方向键就会停住倒计时。
+pub(crate) const MAJORITY_WAIT: Duration = Duration::from_millis(1500);
 
 #[cfg(test)]
 mod tests {
@@ -267,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_pick_follows_the_configured_engine_order() {
+    fn auto_pick_takes_the_plurality_and_breaks_ties_by_the_configured_order() {
         let order: Vec<String> = ["doubao", "xunfei", "sensevoice"]
             .iter()
             .map(|s| s.to_string())
@@ -277,14 +296,45 @@ mod tests {
             ("sensevoice", "天气很好"),
             ("doubao", "天汽很好"),
         ]));
-        // 多数在第 0 项,但首选引擎 doubao 在第 1 项:自动选用 doubao 所在的项。
-        assert_eq!(auto_index(&items, &order), 1);
-        let only = group(&r(&[("sensevoice", "你好"), ("xunfei", "您好")]));
+        // 两票对一票:首选引擎 doubao 在少数那一项,自动选用多数那一项(决策 0027)。
+        assert_eq!(auto_index(&items, &order), 0);
+        // 各一票:并列,取配置里最靠前的引擎 xunfei 所在的项(doubao 没有结果)。
+        let tied = group(&r(&[("sensevoice", "你好"), ("xunfei", "您好")]));
         assert_eq!(
-            auto_index(&only, &order),
+            auto_index(&tied, &order),
             1,
-            "doubao 没有结果,取排序里最靠前的引擎 xunfei"
+            "doubao 没有结果,并列时取排序里最靠前的引擎 xunfei"
         );
+        // 并列的两项各两票,第三项一票,而首选引擎恰在一票那项:只在并列的两项里按顺序取。
+        let order: Vec<String> = ["e", "a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let items = group(&r(&[
+            ("a", "甲"),
+            ("b", "乙"),
+            ("c", "甲"),
+            ("d", "乙"),
+            ("e", "丙"),
+        ]));
+        assert_eq!(items[auto_index(&items, &order)].engine_ids, ["a", "c"]);
+    }
+
+    #[test]
+    fn a_majority_needs_sixty_percent_and_to_beat_the_runner_up() {
+        let m = |votes: &[&str]| {
+            let results: Vec<(String, String)> = votes
+                .iter()
+                .enumerate()
+                .map(|(i, text)| (format!("e{i}"), text.to_string()))
+                .collect();
+            has_majority(&group(&results))
+        };
+        assert!(m(&["甲", "甲", "甲", "乙", "丙"]), "3/5 = 60%");
+        assert!(!m(&["甲", "甲", "乙", "乙", "丙"]), "2/5,且与第二项并列");
+        assert!(m(&["甲", "甲", "乙"]), "2/3 是多数");
+        assert!(!m(&["甲", "乙"]), "1/2 不是");
+        assert!(!m(&["甲", "甲", "甲", "乙", "乙", "丙", "丁", "戊", "己", "庚"]), "3/10 不是");
+        assert!(m(&["甲", "甲", "甲", "甲", "甲", "甲", "乙", "乙", "乙", "丙"]), "6/10");
+        assert!(!m(&["甲", "甲", "甲", "甲", "乙", "乙", "乙", "丙", "丁", "戊"]), "4/10");
+        assert!(!has_majority(&[]), "没有结果");
     }
 
     #[test]
