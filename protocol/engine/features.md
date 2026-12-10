@@ -24,7 +24,7 @@
 - `protocol.minor`:增加特性或可选字段时加一。只做记录和排查,**不参与兼容判断**。
 - 具体能用什么,看注解里的特性,不看 `minor`。`minor` 回答"这个后端是按哪一版文档写的",特性回答"它现在能做什么"。
 
-当前:`major = 1`,`minor = 0`。
+当前:`major = 1`,`minor = 1`(1:健康检查带资源占用,特性 `resource-usage`)。
 
 ## 键的写法
 
@@ -71,6 +71,7 @@
 | `speech-level` | 录音中报告输入电平 | `speech` | `SpeechLevel` |
 | `vocabulary` | 接受 Gateway 下发的词表(决策 0008) | `speech` | `SetVocabulary` |
 | `candidate-depth` | 接受读深(决策 0018) | `pinyin` | `PinyinCandidates` |
+| `resource-usage` | 在 `GetHealth` 的响应里带 `resources`(CPU、内存、进程数、数据目录大小),给托盘面板显示(决策 0026) | | 无新 rpc;填 `GetHealthResponse.resources` |
 
 至少要声明 `pinyin` 或 `speech` 其中一项。
 

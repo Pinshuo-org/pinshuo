@@ -15,8 +15,8 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 
 ## 这个后端在仓库里的位置(以仓库里已提交的代码为准)
 
-- 后端 id 是 `sogou`,只声明拼音能力,不声明独占。
-- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/sogou.sock`,`request_timeout_ms = 2000`,并写在 `pinyin_engines` 里。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
+- 后端 id 是 `sogou`,同时声明拼音和语音,两者不互斥,不声明独占。
+- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/sogou.sock`,`request_timeout_ms = 2000`,并写在 `pinyin_engines` 和 `speech_engines` 里。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
 - 本机目录是 backends/sogou/(Containerfile 在 backends/sogou/Containerfile),在 deploy/compose.override.yaml 里作为 compose 的 `sogou` profile 起。这个目录除 PROMPT.md 外全部被 .gitignore 忽略。
 
 ## 先读,再动手
@@ -43,6 +43,12 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 - `PinyinReset` 必须彻底:清空组合,让旧快照失效。Gateway 会"先重置、再把这一段的字母逐个重放"来对齐各后端或重算某一段(0009、0021),所以重放后的预编辑和候选必须与全新输入完全一致。后端多是单实例引擎:不同 `session_id` 的组合不能串,重置要让出引擎。
 - 速度是硬指标:次要拼音后端的按键超过 `pinyin_lane_wait_ms`(默认 150 毫秒)没回答就退出该段组合;逐段解析的次要后端限时默认 600 毫秒;连续 3 次没赶上会被淘汰数秒再试探(0021)。所以第一页候选要尽快给出。读更深的页:声明 `feature.pinshuo.dev/candidate-depth` 并实现 `PinyinCandidates`(只读、不改变组合、返回的候选前面部分与此前一致,只在后面追加);做不到就别声明,也不要靠拖慢按键换候选数。
 
+语音(如果声明)
+- 音频不经过 Pinshuo:引擎自己读麦克风,Gateway 只发 `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel`,收文字(和可选的电平)。同一时间只有一个语音会话。
+- `SpeechPoll` 返回 `pending`、`draft`(中间结果,可变)、`final_result`(可确认,可以重复返回)或 `no_speech`(会话结束,不需要 ack)。`SpeechAck` 在没有 final 时返回 `FINAL_NOT_READY`;`SpeechCancel` 随时可以,丢弃草稿和结果、释放引擎,不重启引擎。不属于该会话的请求返回 `UNKNOWN_SESSION`。
+- 可选:`feature.pinshuo.dev/speech-level`(录音中的输入电平,0 到 1,只是一个数,不保存音频)和 `feature.pinshuo.dev/vocabulary`(`SetVocabulary` 整表下发,只当作"这些词要认对"的提示,不是替换规则)。没声明的 Gateway 不会调用。
+- 松开后等最终结果的上限由 Gateway 的 `speech_final_timeout_ms`(默认 10000)决定,超过就结束这段语音,拼音照常可用。
+
 隐私
 - 日志、标准错误和 `GetHealth.detail` 里不得出现我键入的拼音、预编辑、候选、识别文字、词表内容,只记数量、状态码、错误码和会话标识。
 
@@ -56,7 +62,7 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 
 - 源码、Containerfile、脚本、笔记都放在 backends/sogou/ 下(除 PROMPT.md 外已被 .gitignore 忽略,不要改这份文件)。
 - 如果用 Rust:在被忽略的 backends/Cargo.toml 里建一个独立的 Cargo 工作区(workspace 表照抄根 Cargo.toml,`pinshuo-proto` 用 `path = "../../crates/pinshuo-proto"`)。不要把它加进根 Cargo.toml 的 `members` 或 `default-members`,也不要改根 Cargo.lock;根工作区和 CI 因此不受影响。构建:`cd backends && cargo build --release -p <包名>`。
-- 起服务:在被忽略的 deploy/compose.override.yaml 里加 `sogou` 服务(profile `sogou`,参照 deploy/compose.yaml 里 wanxiang 的写法:把 `${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}` 挂到容器内 `/run/pinshuo`,`init: true`,`stop_signal: SIGINT`,参数 `--listen unix:/run/pinshuo/sogou.sock --engine-id sogou`)。socket 完整路径要短(deploy/compose.yaml 的注释要求短于 90 字节)。
+- 起服务:在被忽略的 deploy/compose.override.yaml 里加 `sogou` 服务(profile `sogou`,参照 deploy/compose.yaml 里 wanxiang 的写法:把 `${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}` 挂到容器内 `/run/pinshuo`,`init: true`,`stop_signal: SIGINT`,参数 `--listen unix:/run/pinshuo/sogou.sock --engine-id sogou`;语音要读麦克风,再把 `PINSHUO_PULSE_SOCKET` 挂进容器并设 `PULSE_SERVER`)。socket 完整路径要短(deploy/compose.yaml 的注释要求短于 90 字节)。
 - deploy/pinshuo.sh 不管这个后端,不要为它改。
 
 ## 验证
@@ -86,8 +92,8 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 
 ## Where this backend sits in the repository (as committed code says)
 
-- The backend id is `sogou`. It declares the pinyin capability only and is not exclusive.
-- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/sogou.sock`, `request_timeout_ms = 2000`, and it is listed in `pinyin_engines`. So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
+- The backend id is `sogou`. It declares both pinyin and voice, which do not exclude each other, so it does not declare exclusive.
+- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/sogou.sock`, `request_timeout_ms = 2000`, and it is listed in both `pinyin_engines` and `speech_engines`. So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
 - The local directory is backends/sogou/ (Containerfile at backends/sogou/Containerfile), started as the compose `sogou` profile from deploy/compose.override.yaml. Everything in this directory except PROMPT.md is ignored by .gitignore.
 
 ## Read first, then act
@@ -114,6 +120,12 @@ Pinyin (if declared)
 - `PinyinReset` must be thorough: clear the composition and invalidate old snapshots. The Gateway "resets, then replays the letters of a segment one by one" to align backends or to recompute one segment (0009, 0021), so after a replay the preedit and candidates must be identical to fresh input. Backends are usually single-instance engines: compositions of different `session_id`s must not mix, and a reset must release the engine.
 - Speed is a hard requirement. A secondary pinyin backend that does not answer a key within `pinyin_lane_wait_ms` (default 150 ms) drops out of that composition; for segment resolution the default limit for secondary backends is 600 ms; three misses in a row get a lane evicted for a few seconds before it is probed again (0021). So deliver the first page of candidates as fast as you can. For deeper pages, declare `feature.pinshuo.dev/candidate-depth` and implement `PinyinCandidates` (read-only, no change to the composition, the earlier part of the returned list identical to what was returned before, only appended to). If you cannot, do not declare it, and do not slow down keys to get more candidates.
 
+Voice (if declared)
+- Audio does not pass through Pinshuo: the engine reads the microphone itself, and the Gateway only sends `SpeechPress`, `SpeechRelease`, `SpeechPoll`, `SpeechAck` and `SpeechCancel` and receives text (and optionally a level). Only one voice session at a time.
+- `SpeechPoll` returns `pending`, `draft` (an intermediate result that may change), `final_result` (can be confirmed, and may be returned repeatedly) or `no_speech` (the session ends, no ack needed). `SpeechAck` returns `FINAL_NOT_READY` when there is no final yet; `SpeechCancel` is allowed at any time, drops the draft and result and releases the engine without restarting it. A request that does not belong to the session returns `UNKNOWN_SESSION`.
+- Optional: `feature.pinshuo.dev/speech-level` (the input level while recording, 0 to 1, just a number, no audio kept) and `feature.pinshuo.dev/vocabulary` (`SetVocabulary` sends the whole list; treat it only as a hint that these words must be recognized correctly, not as replacement rules). The Gateway never calls what is not declared.
+- The wait for the final result after release is bounded by the Gateway's `speech_final_timeout_ms` (default 10000); after that this utterance ends and pinyin keeps working.
+
 Privacy
 - Logs, stderr and `GetHealth.detail` must never contain the pinyin I type, preedit, candidates, recognized text or vocabulary contents. Log counts, state codes, error codes and session ids only.
 
@@ -127,7 +139,7 @@ Privacy
 
 - Put source, the Containerfile, scripts and notes under backends/sogou/ (already ignored by .gitignore except PROMPT.md; do not edit that file).
 - If you use Rust: create a standalone Cargo workspace in the ignored backends/Cargo.toml (copy the workspace table from the root Cargo.toml and use `path = "../../crates/pinshuo-proto"` for `pinshuo-proto`). Do not add it to `members` or `default-members` of the root Cargo.toml and do not change the root Cargo.lock, so the root workspace and CI stay unaffected. Build with `cd backends && cargo build --release -p <package>`.
-- Start it from the ignored deploy/compose.override.yaml by adding a `sogou` service (profile `sogou`; follow how wanxiang is written in deploy/compose.yaml: mount `${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}` at `/run/pinshuo`, `init: true`, `stop_signal: SIGINT`, arguments `--listen unix:/run/pinshuo/sogou.sock --engine-id sogou`). The full socket path must be short (the comment in deploy/compose.yaml asks for under 90 bytes).
+- Start it from the ignored deploy/compose.override.yaml by adding a `sogou` service (profile `sogou`; follow how wanxiang is written in deploy/compose.yaml: mount `${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}` at `/run/pinshuo`, `init: true`, `stop_signal: SIGINT`, arguments `--listen unix:/run/pinshuo/sogou.sock --engine-id sogou`; voice reads the microphone, so also mount `PINSHUO_PULSE_SOCKET` into the container and set `PULSE_SERVER`). The full socket path must be short (the comment in deploy/compose.yaml asks for under 90 bytes).
 - deploy/pinshuo.sh does not manage this backend; do not change it for it.
 
 ## Verification

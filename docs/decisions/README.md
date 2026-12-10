@@ -31,3 +31,5 @@
 | [0023](0023-engine-declaration-annotations.md) | 引擎声明改成版本加标签和注解,并新增后端校验程序 |
 | [0024](0024-windows-installer-nsis-not-msix.md) | Windows 发行用 NSIS 安装器,不做 MSIX:包外进程加载不了包里的 TSF DLL,注册也进不了真实的 HKLM |
 | [0025](0025-pinyin-engine-preference.md) | 拼音后端的偏好:设置面板里动态启用、禁用,照搬语音的做法 |
+| [0026](0026-backend-resource-usage.md) | 后端自报资源占用(CPU、内存、数据目录),Gateway 折算后在托盘面板显示 |
+| [0027](0027-speech-majority-default.md) | 多引擎语音:多数一致时默认选多数、倒计时缩短,选择卡折叠成一行,动方向键再展开 |

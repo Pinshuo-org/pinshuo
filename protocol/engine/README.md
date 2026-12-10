@@ -9,7 +9,7 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
   未知的键一律忽略,新增能力只需登记一个键。写法和全部已登记的特性见 [`features.md`](features.md)。
 - 会话与事件:拼音 `PinyinKey`、`PinyinSelect`、`PinyinReset`;语音 `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel`。
 - 超时与降级:后端慢或失败时,Gateway 如何得知并绕开。
-- 健康检查:`GetHealth`,后端容器是否可用。
+- 健康检查:`GetHealth`,后端容器是否可用。声明了特性 `resource-usage` 的后端还在响应里带 `resources`(CPU 累计时间、内存、进程数、数据目录大小,由后端读自己的 cgroup 得到),Gateway 折算后经客户端协议交给托盘面板显示(决策 0026)。
 - 输入电平:`SpeechLevel`,录音中的音量,只有声明了特性 `speech-level` 的后端才需要实现。
 - 候选的消耗长度:`CandidateList.consumed_lens`(可选),每个候选选中后消耗的拼音字母数,空表示整段预编辑。
   多个拼音后端并存时,Gateway 靠它判断相同文字的候选是否等价(决策 0009)。

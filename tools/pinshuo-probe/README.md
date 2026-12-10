@@ -29,6 +29,7 @@ sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下
 | D7 | MUST | `--require` 的每一项:声明里有这个注解或标签(给了值还要相等) |
 | D8、D9 | SHOULD | 没声明词表、读深时,对应 rpc 返回 `UNIMPLEMENTED` |
 | H1、H2 | MUST、SHOULD | `GetHealth` 返回合法状态;就绪时原因是 `NONE`。后端不可用时跳过后面的行为检查(P0) |
+| H3 | SHOULD | 声明了 `resource-usage`:`GetHealth` 带 `resources`,读数时刻和内存都不是 0 |
 | P1 到 P11 | MUST、SHOULD | 拼音:空 `session_id`、越界按键、组词、预编辑、候选表结构、页大小、越界下标、过期快照、选词到上屏、重置 |
 | P12、P13 | MUST | 读深(声明了才查):快照号不变、候选表只在后面追加、未知快照返回 `STALE_SNAPSHOT` |
 | P14 | SHOULD | 内容:输入拼音后,候选里有预期的词(缺省 `nihao` → `你好`,可用 `--expect-candidate` 增加) |
