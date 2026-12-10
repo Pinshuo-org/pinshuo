@@ -173,7 +173,7 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
     }
 }
 
-/// 语音识别引擎的开关(设置面板的"识别引擎"组)认的六个 id,按这个固定顺序写进文件。
+/// 语音识别引擎的开关(设置面板的"识别引擎"组)在拿不到 Gateway 的后端时显示的六个 id,按这个固定顺序。
 pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
@@ -204,10 +204,10 @@ pub fn speech_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
     (!list.is_empty()).then_some(list)
 }
 
-/// 写进文件的文字(不含换行):认识的 id 按 `SPEECH_ENGINE_IDS` 的顺序在前,不认识的保留在后面、按原来的顺序。
-pub fn format_speech_engines(list: &[String]) -> String {
-    let known = SPEECH_ENGINE_IDS.iter().copied().filter(|id| list.iter().any(|x| x.as_str() == *id)).map(str::to_owned);
-    let unknown = list.iter().filter(|x| !SPEECH_ENGINE_IDS.contains(&x.as_str())).cloned();
+/// 写进文件的文字(不含换行):面板上显示的引擎(`shown`,按显示顺序)在前,不在面板上的 id 保留在后面、按原来的顺序。
+pub fn format_speech_engines(list: &[String], shown: &[String]) -> String {
+    let known = shown.iter().filter(|id| list.contains(id)).cloned();
+    let unknown = list.iter().filter(|x| !shown.contains(x)).cloned();
     known.chain(unknown).collect::<Vec<_>>().join(",")
 }
 
@@ -380,8 +380,12 @@ mod tests {
 
     #[test]
     fn speech_engines_are_written_known_ids_first_in_fixed_order_then_unknown_ids_as_given() {
-        assert_eq!(format_speech_engines(&names(&["funasr", "ghost", "doubao", "sensevoice", "other"])), "doubao,sensevoice,funasr,ghost,other");
-        assert_eq!(format_speech_engines(&names(&["ghost"])), "ghost");
-        assert_eq!(format_speech_engines(&names(&SPEECH_ENGINE_IDS)), "doubao,xunfei,sensevoice,azure,qwen,funasr");
+        let fixed = names(&SPEECH_ENGINE_IDS);
+        assert_eq!(format_speech_engines(&names(&["funasr", "ghost", "doubao", "sensevoice", "other"]), &fixed), "doubao,sensevoice,funasr,ghost,other");
+        assert_eq!(format_speech_engines(&names(&["ghost"]), &fixed), "ghost");
+        assert_eq!(format_speech_engines(&names(&SPEECH_ENGINE_IDS), &fixed), "doubao,xunfei,sensevoice,azure,qwen,funasr");
+        // 面板上显示的是 Gateway 的后端(这里多了 sogou、少了 xunfei):显示的按显示顺序在前,其余在后。
+        let shown = names(&["doubao", "sogou", "funasr"]);
+        assert_eq!(format_speech_engines(&names(&["funasr", "xunfei", "sogou"]), &shown), "sogou,funasr,xunfei");
     }
 }

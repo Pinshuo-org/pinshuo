@@ -9,7 +9,7 @@
 //!
 //! | 页面 | 设置项 | 存在哪里 |
 //! | --- | --- | --- |
-//! | `voice` 语音输入 | 面板大小、识别引擎(六个开关,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
+//! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
 //! | `pinyin` 拼音输入 | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
@@ -17,7 +17,10 @@
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
 //!
 //! 识别引擎开关(`speech-engines` 文件或 `PINSHUO_SPEECH_ENGINES`)是拼说的写法:没有偏好时 Gateway 用它配置的全部引擎,
-//! 关掉几个就只用剩下的,至少留一个;Gateway 没配置的引擎打开了也不会出现。文件里不认识的 id 保留在后面,不显示开关。
+//! 关掉几个就只用剩下的,至少留一个;Gateway 的 `speech_engines` 里没写的引擎打开了也不会出现。
+//! 开关列表来自前端发给辅助进程的 `ServiceOverview`(`apply_overview`):Gateway 在线时取其中声明了语音能力的后端,按 Gateway 的顺序;
+//! Gateway 断开不会让开关消失(保留最后一次的列表),一次也没收到过就用固定的六个(`settings::SPEECH_ENGINE_IDS`)。
+//! 文件里面板上没有的 id 保留在后面。注意:`ServiceOverview` 只发给报告了托盘功能的辅助进程(`HelperFeatures.tray`)。
 //! 台阶有而这里没有的:English Practice、使用统计(拼说没有这两项功能)。见 `docs/ui-parity-taijie.md`。
 //!
 //! ## 结构
@@ -185,16 +188,32 @@ fn entry(key: &str, label: &str, control: Control, env: &'static str, desc: &str
     Entry { key: key.into(), label: label.into(), control, env, desc: desc.into(), keywords: keywords.into(), preview: "", choices: Vec::new(), color: "" }
 }
 
-/// 识别引擎开关:(id, 名字, 搜索词, 说明)。id 与 `settings::SPEECH_ENGINE_IDS` 一致(测试里对过)。
-const ENGINE_SWITCHES: [(&str, &str, &str, &str); 6] = [
+/// 已知识别引擎的开关文案:(id, 名字, 搜索词, 说明)。固定列表(`settings::SPEECH_ENGINE_IDS`)里的 id 都在这里;
+/// 其余能从 Gateway 的后端里认出的引擎(例如 sogou)也可以在这里写文案,没写的用 `engine_copy` 兜底。
+const ENGINE_SWITCHES: [(&str, &str, &str, &str); 7] = [
     ("doubao", "豆包识别", "豆包 doubao", "语音识别用豆包。"),
     ("xunfei", "讯飞识别", "讯飞 xunfei", "语音识别用讯飞。"),
     ("sensevoice", "SenseVoice 识别", "本地 离线 local sensevoice cpu", "语音识别用本机 CPU 运行的 SenseVoice。"),
     ("azure", "Azure 识别", "azure 微软 云端 流式 microsoft", "语音识别用 Azure Speech 的流式识别。"),
     ("qwen", "Qwen3 识别", "qwen qwen3 千问 通义 本地 离线", "语音识别用 Qwen3-ASR。"),
     ("funasr", "Fun-ASR 识别", "funasr fun-asr 阿里 通义 本地 离线 cpu", "语音识别用阿里的 Fun-ASR-Nano,本机 CPU 运行。"),
+    ("sogou", "搜狗识别", "搜狗 sogou 语音助手 云端 联网", "语音识别用搜狗语音助手,要联网做云端识别。"),
 ];
-const ENGINE_GROUP_NOTE: &str = "没设置时用 Gateway 配置里列出的全部引擎;只打开其中几个就只用它们;一个都不剩不行(至少留一个);Gateway 里没配置的引擎打开了也不会出现。";
+
+/// 一路引擎开关的文案:已知的用表里的,Gateway 里新登记的、表里没有的用 id 兜底(显示名和颜色同 `engines::describe`)。
+fn engine_copy(id: &str) -> (String, String, String) {
+    match ENGINE_SWITCHES.iter().find(|(known, ..)| *known == id) {
+        Some((_, label, words, desc)) => (label.to_string(), words.to_string(), desc.to_string()),
+        None => (format!("{} 识别", engines::describe(id).0), id.to_owned(), format!("语音识别用 {id}(Gateway 里登记的后端)。")),
+    }
+}
+
+/// 没拿到 Gateway 的后端时面板显示的引擎:固定的六个。
+fn fallback_engines() -> Vec<String> {
+    settings::SPEECH_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
+}
+
+const ENGINE_GROUP_NOTE: &str = "列出的是 Gateway 里登记了语音能力的后端(连不上 Gateway 时先显示常见的几个)。没设置时用 Gateway 配置里列出的全部引擎;只打开其中几个就只用它们;一个都不剩不行(至少留一个);Gateway 的 speech_engines 里没写的引擎打开了也不会出现。";
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
@@ -273,6 +292,11 @@ fn theme_ids() -> Vec<&'static str> {
 
 /// 全部页面。顺序就是左边页面列表的顺序。
 pub fn pages() -> Vec<Page> {
+    pages_for(&fallback_engines())
+}
+
+/// 注册表,识别引擎开关按 `engines` 生成(Gateway 里有语音能力的后端,或固定列表)。
+pub fn pages_for(engines: &[String]) -> Vec<Page> {
     let mut voice_size = entry(
         "size",
         "面板大小",
@@ -397,10 +421,11 @@ pub fn pages() -> Vec<Page> {
     let config_dir = entry("config_dir", "配置文件夹", Control::Info, "", "上面的设置都保存在这个文件夹里,可以选中后复制。", "配置 文件夹 路径 保存 config folder path");
     let overrides = entry("overrides", "正在生效的覆盖", Control::Info, "", "环境变量的优先级高于文件里的设置。", "环境变量 覆盖 env override");
 
-    let engine_switches: Vec<Entry> = ENGINE_SWITCHES
+    let engine_switches: Vec<Entry> = engines
         .iter()
-        .map(|(id, label, words, desc)| {
-            let mut e = entry(&format!("engine_{id}"), label, Control::Switch, settings::SPEECH_ENGINES_ENV, desc, &format!("语音 识别 引擎 开关 多路 对比 {words} engine switch"));
+        .map(|id| {
+            let (label, words, desc) = engine_copy(id);
+            let mut e = entry(&format!("engine_{id}"), &label, Control::Switch, settings::SPEECH_ENGINES_ENV, &desc, &format!("语音 识别 引擎 开关 多路 对比 {words} engine switch"));
             e.color = engines::describe(id).1; // 和多路识别的通道同一套颜色
             e
         })
@@ -439,8 +464,12 @@ pub fn pages() -> Vec<Page> {
 
 /// 注册表的 JSON(QML 用)。
 pub fn pages_json() -> Value {
+    pages_json_for(&fallback_engines())
+}
+
+pub fn pages_json_for(engines: &[String]) -> Value {
     Value::Array(
-        pages()
+        pages_for(engines)
             .iter()
             .map(|p| {
                 json!({
@@ -460,8 +489,8 @@ pub fn pages_json() -> Value {
     )
 }
 
-fn all_entries() -> Vec<Entry> {
-    pages().into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
+fn all_entries(engines: &[String]) -> Vec<Entry> {
+    pages_for(engines).into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -593,6 +622,8 @@ pub struct Model {
     /// 用虚构的屏幕(`--sample-screens`);这时 QML 报来的屏幕被忽略。
     sample: bool,
     entries: Vec<Entry>,
+    /// 面板上显示开关的识别引擎,按显示顺序:Gateway 里有语音能力的后端,或固定列表。
+    engines: Vec<String>,
     values: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     connected: Vec<ScreenRow>,
@@ -607,7 +638,8 @@ impl Model {
             base,
             env,
             sample,
-            entries: all_entries(),
+            entries: all_entries(&fallback_engines()),
+            engines: fallback_engines(),
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
             connected: Vec::new(),
@@ -616,6 +648,17 @@ impl Model {
         };
         model.reload();
         model
+    }
+
+    /// 换一份识别引擎列表(Gateway 的后端变了)。列表没变返回 false;变了就重建设置项、重读值,返回 true。
+    pub fn set_engines(&mut self, engines: Vec<String>) -> bool {
+        if engines.is_empty() || engines == self.engines {
+            return false;
+        }
+        self.entries = all_entries(&engines);
+        self.engines = engines;
+        self.reload();
+        true
     }
 
     /// 识别引擎的偏好:环境变量(解析后不空才算)优先,否则文件;都没有是 None(= Gateway 配置的全部引擎)。
@@ -800,13 +843,13 @@ impl Model {
         Vec::new()
     }
 
-    /// 一路识别引擎的开关。文件里的列表(没有文件就是六个已知 id)加上或去掉这一路,按固定顺序写回去,未知 id 保留在后面。
+    /// 一路识别引擎的开关。文件里的列表(没有文件就是面板上显示的全部引擎)加上或去掉这一路,按固定顺序写回去,未知 id 保留在后面。
     /// 环境变量设着时不写(开关显示环境变量的值);去掉以后一路都不剩就拒绝。
     fn set_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
         if self.engine_preference().1 {
             return self.refuse("识别引擎由环境变量 PINSHUO_SPEECH_ENGINES 决定,这里改不了;去掉环境变量后再改");
         }
-        let mut list = settings::speech_engines_file(self.base.as_deref()).unwrap_or_else(|| settings::SPEECH_ENGINE_IDS.iter().map(|s| s.to_string()).collect());
+        let mut list = settings::speech_engines_file(self.base.as_deref()).unwrap_or_else(|| self.engines.clone());
         list.retain(|x| x.as_str() != id);
         if on {
             list.push(id.to_owned());
@@ -814,13 +857,13 @@ impl Model {
         if list.is_empty() {
             return self.refuse("至少留一路识别引擎;要关掉这一路,先打开别的");
         }
-        let text = settings::format_speech_engines(&list);
+        let text = settings::format_speech_engines(&list, &self.engines);
         match self.write_file(settings::SPEECH_ENGINES_FILE, &format!("{text}\n")) {
             Err(e) => self.fail("engines", e),
             Ok(()) => {
                 self.notice = "已保存".into();
                 self.failed = false;
-                for known in settings::SPEECH_ENGINE_IDS {
+                for known in &self.engines {
                     let on = list.iter().any(|x| x == known);
                     self.values.insert(format!("engine_{known}"), (if on { "on" } else { "off" }).to_owned());
                 }
@@ -1006,13 +1049,17 @@ impl Default for SettingsBridgeRust {
             }
             None => settings::config_dir(),
         };
-        let model = Model::new(base, process_env(), sample);
+        let mut model = Model::new(base, process_env(), sample);
+        // 辅助进程先收到过 Gateway 的状态、面板后创建:直接用已知的后端。
+        if let Some(engines) = gateway_engines() {
+            model.set_engines(engines);
+        }
         let q = |v: Value| QString::from(v.to_string().as_str());
         SettingsBridgeRust {
             requested: false,
             page: QString::default(),
             open_count: 0,
-            pages_json: q(pages_json()),
+            pages_json: q(pages_json_for(&model.engines)),
             values_json: q(model.values_json()),
             overrides_json: q(model.overrides_json()),
             screens_json: q(model.screens_json()),
@@ -1072,6 +1119,16 @@ impl qobject::SettingsBridge {
         self.publish();
     }
 
+    /// Gateway 的语音后端变了:重建识别引擎开关(列表真变了才动),把页面和值交给 QML。
+    fn set_engines(mut self: Pin<&mut Self>, engines: Vec<String>) {
+        let changed = self.as_mut().rust_mut().model.set_engines(engines);
+        if changed {
+            let pages = QString::from(pages_json_for(&self.rust().model.engines).to_string().as_str());
+            self.as_mut().set_pages_json(pages);
+            self.publish();
+        }
+    }
+
     pub fn reload(mut self: Pin<&mut Self>, screens: &QString) {
         let rows = screens_from_json(&screens.to_string());
         {
@@ -1110,6 +1167,48 @@ impl qobject::SettingsBridge {
         }
         let _ = std::fs::write(dir.join(name), text.to_string());
     }
+}
+
+/// 最近一次从 Gateway 得到的、有语音能力的后端(按 Gateway 配置的顺序)。没有收到过就是 None,面板用固定列表。
+/// 只在 Gateway 在线且报了至少一个语音后端时更新:Gateway 暂时断开不会让开关消失。
+static GATEWAY_ENGINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+fn gateway_engines() -> Option<Vec<String>> {
+    GATEWAY_ENGINES.lock().unwrap().clone()
+}
+
+/// 从 `ServiceOverview` 里取有语音能力的后端 id,Gateway 的顺序,去重。Gateway 不在线、没有后端列表(老的 Gateway)
+/// 或没有语音后端时返回 None,表示"这份状态说明不了什么,保持原样"。
+pub fn speech_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<Vec<String>> {
+    use pinshuo_proto::client::Capability;
+    use pinshuo_proto::ui::GatewayLink;
+    if overview.gateway != GatewayLink::Connected as i32 {
+        return None;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for backend in overview.backends.iter().filter(|b| b.capabilities.contains(&(Capability::Speech as i32))) {
+        let id = if backend.backend_id.is_empty() { backend.engine_id.as_str() } else { backend.backend_id.as_str() };
+        // 与 `speech-engines` 文件认的写法一致:只有字母、数字、`_`、`-` 的 id 才能写进去。
+        let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if valid && !ids.iter().any(|x| x == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// 前端发来的 Gateway 状态:语音后端有变化就让设置面板重建识别引擎开关。可从任意线程调用。
+pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
+    let Some(engines) = speech_backends(overview) else { return };
+    {
+        let mut known = GATEWAY_ENGINES.lock().unwrap();
+        if known.as_ref() == Some(&engines) {
+            return;
+        }
+        *known = Some(engines.clone());
+    }
+    let Some(handle) = HANDLE.get() else { return }; // 面板还没起来:创建时从 GATEWAY_ENGINES 取
+    let _ = handle.lock().unwrap().queue(move |obj| obj.set_engines(engines));
 }
 
 /// 打开设置面板;`page` 是页面 id,空表示上次的或第一页。面板已开则带到前面。
@@ -1152,7 +1251,7 @@ mod tests {
     fn registry_has_the_five_pages_unique_keys_and_valid_controls() {
         let pages = pages();
         assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
-        let entries = all_entries();
+        let entries = all_entries(&fallback_engines());
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
         let n = keys.len();
@@ -1197,7 +1296,7 @@ mod tests {
     }
 
     fn find_choices(key: &str) -> Vec<(String, String)> {
-        all_entries().into_iter().find(|e| e.key == key).unwrap().choices
+        all_entries(&fallback_engines()).into_iter().find(|e| e.key == key).unwrap().choices
     }
 
     #[test]
@@ -1583,6 +1682,67 @@ mod tests {
         assert_eq!(sample.screens_json().as_array().unwrap().len(), 3, "虚构的三块屏");
     }
 
+    fn backend(id: &str, caps: &[pinshuo_proto::client::Capability]) -> pinshuo_proto::client::BackendStatus {
+        pinshuo_proto::client::BackendStatus { backend_id: id.into(), engine_id: id.into(), capabilities: caps.iter().map(|c| *c as i32).collect(), connected: true, ..Default::default() }
+    }
+
+    fn overview(link: pinshuo_proto::ui::GatewayLink, backends: Vec<pinshuo_proto::client::BackendStatus>) -> pinshuo_proto::ui::ServiceOverview {
+        pinshuo_proto::ui::ServiceOverview { gateway: link as i32, backends, ..Default::default() }
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_engine_list_is_the_speech_backends_of_a_connected_gateway_in_its_order() {
+        use pinshuo_proto::client::Capability::{Pinyin, Speech};
+        use pinshuo_proto::ui::GatewayLink::{Connected, Unreachable};
+        let backends = vec![backend("doubao", &[Pinyin, Speech]), backend("wanxiang", &[Pinyin]), backend("sogou", &[Pinyin, Speech]), backend("doubao", &[Speech]), backend("bad id", &[Speech])];
+        assert_eq!(speech_backends(&overview(Connected, backends.clone())), Some(ids(&["doubao", "sogou"])), "只要有语音能力的,去重,不合格的 id 丢掉");
+        assert_eq!(speech_backends(&overview(Unreachable, backends)), None, "Gateway 不在线:说明不了什么");
+        assert_eq!(speech_backends(&overview(Connected, vec![])), None, "老的 Gateway 没有后端列表");
+        assert_eq!(speech_backends(&overview(Connected, vec![backend("wanxiang", &[Pinyin])])), None, "没有语音后端");
+        let mut by_engine = backend("", &[Speech]);
+        by_engine.engine_id = "qwen".into();
+        assert_eq!(speech_backends(&overview(Connected, vec![by_engine])), Some(ids(&["qwen"])), "没有后端 id 就用引擎标识");
+    }
+
+    #[test]
+    fn the_engine_switches_follow_the_gateway_and_keep_the_preference_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert!(!m.set_engines(vec![]), "空列表不换");
+        assert!(m.set_engines(ids(&["doubao", "sogou", "mystery"])));
+        assert!(!m.set_engines(ids(&["doubao", "sogou", "mystery"])), "没变就不重建");
+        let keys: Vec<&str> = m.entries.iter().filter(|e| e.key.starts_with("engine_")).map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["engine_doubao", "engine_sogou", "engine_mystery"]);
+        assert_eq!(m.value("engine_sogou"), Some("on"), "没有偏好:都开着");
+        assert_eq!(m.value("engine_xunfei"), None, "Gateway 里没有的引擎没有开关");
+        assert!(m.set_value("engine_xunfei", "on").is_empty(), "没有的开关不处理");
+        assert!(file(dir.path(), "speech-engines").is_none());
+
+        // 用户已有的偏好文件(旧名字 local = sensevoice)里没有 sogou:面板上 sogou 是关的,打开后写回去,别的 id 原样保留。
+        std::fs::write(dir.path().join("speech-engines"), "doubao,local,azure,funasr\n").unwrap();
+        assert!(m.set_engines(ids(&["doubao", "sensevoice", "sogou"])));
+        assert_eq!(m.value("engine_sogou"), Some("off"));
+        assert_eq!(m.value("engine_sensevoice"), Some("on"));
+        m.set_value("engine_sogou", "on");
+        assert_eq!(file(dir.path(), "speech-engines").as_deref(), Some("doubao,sensevoice,sogou,azure,funasr\n"));
+        assert_eq!(m.value("engine_sogou"), Some("on"));
+    }
+
+    #[test]
+    fn the_pages_json_has_switches_for_the_given_engines_with_a_fallback_copy_for_new_ones() {
+        let v = pages_json_for(&ids(&["sogou", "mystery"]));
+        let entries: Vec<&Value> = v.as_array().unwrap().iter().flat_map(|p| p["groups"].as_array().unwrap()).flat_map(|g| g["entries"].as_array().unwrap()).filter(|e| e["key"].as_str().unwrap().starts_with("engine_")).collect();
+        assert_eq!(entries.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["engine_sogou", "engine_mystery"]);
+        assert_eq!(entries[0]["label"], "搜狗识别");
+        assert_eq!(entries[0]["color"], engines::describe("sogou").1);
+        assert_eq!(entries[1]["label"], "mystery 识别");
+        assert_eq!(entries[1]["color"], engines::describe("mystery").1, "不认识的引擎用中性灰");
+    }
+
     #[test]
     fn shortcuts_are_listed_read_only_with_keys_from_the_frontends() {
         let dir = tempfile::tempdir().unwrap();
@@ -1649,9 +1809,9 @@ mod tests {
         let voice = pages().into_iter().find(|p| p.id == "voice").unwrap();
         let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("语音页有 识别引擎 组");
         assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "提示音"]);
-        assert!(group.note.contains("没设置时用 Gateway 配置里列出的全部引擎") && group.note.contains("Gateway 里没配置的引擎打开了也不会出现"));
+        assert!(group.note.contains("没设置时用 Gateway 配置里列出的全部引擎") && group.note.contains("speech_engines 里没写的引擎打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
         let ids: Vec<&str> = group.entries.iter().map(|e| e.key.strip_prefix("engine_").unwrap()).collect();
-        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "六个开关,固定顺序");
+        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "没有 Gateway 的后端时:六个开关,固定顺序");
         for e in &group.entries {
             let id = e.key.strip_prefix("engine_").unwrap();
             assert_eq!((e.control, e.env), (Control::Switch, "PINSHUO_SPEECH_ENGINES"), "{}", e.key);

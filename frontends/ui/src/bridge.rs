@@ -466,6 +466,7 @@ impl Sink for QtSink {
     }
 
     fn apply_overview(&self, session: u64, overview: pinshuo_proto::ui::ServiceOverview) {
+        crate::settings_panel::apply_overview(&overview); // 设置面板的识别引擎开关跟着 Gateway 的语音后端走
         crate::tray::apply(session, overview);
     }
 
