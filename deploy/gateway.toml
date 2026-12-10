@@ -13,9 +13,9 @@ speech_final_timeout_ms = 10000
 # 多引擎语音:这几个后端同时识别,结果一致就合并上屏,不一致就出选择卡(决策 0007)。顺序即优先级:
 # 倒计时到点自动选第一个。后端 id 必须在下面的 [[backend]] 里。只写一个就只用那一个引擎;不写则按后端声明自动选。
 # 引擎的识别服务没有运行时,对应后端不可用,那一路显示失败,其余照常。
-speech_engines = ["doubao", "xunfei", "qwen", "funasr", "sensevoice", "azure"]
+speech_engines = ["doubao", "xunfei", "qwen", "funasr", "sensevoice", "azure", "sogou"]
 # 多拼音后端(决策 0009、0010):同时询问这些后端并融合候选,顺序即优先级(第一个锚定首选)。
-pinyin_engines = ["doubao", "wanxiang", "sogou", "xunfei"]
+pinyin_engines = ["doubao", "wanxiang", "sogou", "xunfei", "wetype"]
 # 多引擎选择记录("选中率 近 90 天"条的数据),放在宿主机挂载进来的目录里,容器重建后还在。只有次数,没有识别出的文字。
 speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
 # 词表(决策 0008):热词和语音术语。编排把宿主机的词表目录只读挂到 /vocabulary;没挂时就是空词表。
@@ -33,12 +33,25 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 搜狗拼音后端(决策 0012):本机专用;延迟约 135 ms。
+# 搜狗后端(搜狗 Windows 版在 Wine 里):本机专用,同一个容器提供拼音和语音,两者不互斥。
+# 拼音在没有网络的命名空间里跑(搜狗拼音会向云端请求候选),按键延迟约 20 ms;语音用搜狗语音助手,要联网做云端识别,
+# 松开后约 1 秒出结果,没有输入电平。启动要十几秒(语音助手慢),期间整个后端显示"启动中"。
 [[backend]]
 id = "sogou"
 address = "unix:/run/pinshuo/sogou.sock"
 hosting = "container"
 request_timeout_ms = 2000
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
+
+# 微信输入法后端(本机专用):只提供拼音,不联网,按键延迟约 7 ms。没有这个容器时这一路显示失败,其余照常。
+[[backend]]
+id = "wetype"
+address = "unix:/run/pinshuo/wetype.sock"
+hosting = "container"
+request_timeout_ms = 1000
 connect_timeout_ms = 1000
 health_interval_ms = 1000
 retry_initial_ms = 200

@@ -9,6 +9,10 @@ build/
 /backends/doubao/*
 !/backends/doubao/PROMPT.md
 /backends/asr/services/xunfei/
+# 腾讯 QQ 拼音、百度输入法、微信输入法(WeType)的 Wine 容器化试验:同样只留在本机。
+/backends/qqpinyin/
+/backends/baidu/
+/backends/wetype/
 /deploy/compose.override.yaml
 # 这三个后端在本机的独立工作区根(见 Cargo.toml 的注释)。
 /backends/Cargo.toml

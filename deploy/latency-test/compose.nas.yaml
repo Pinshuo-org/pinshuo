@@ -1,0 +1,28 @@
+# 延迟对比测试,NAS 版(Coolify 服务):compose.yaml 里的变量换成 NAS 上的路径和端口 30601。镜像已经用 docker load 装进 NAS。
+name: pinshuo-lt
+volumes:
+  run:
+services:
+  wanxiang:
+    image: localhost/pinshuo-backend-wanxiang:local
+    pull_policy: never
+    container_name: pinshuo-lt-wanxiang
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    volumes:
+      - run:/run/pinshuo
+      - /mnt/default/downloads/pinshuo-lt/wanxiang:/var/lib/pinshuo/wanxiang
+  gateway:
+    image: localhost/pinshuo-gateway:lt
+    pull_policy: never
+    container_name: pinshuo-lt-gateway
+    user: root
+    stop_signal: SIGINT
+    restart: unless-stopped
+    ports:
+      - "30601:50152"
+    volumes:
+      - run:/run/pinshuo
+      - /mnt/default/downloads/pinshuo-lt/gateway.toml:/etc/pinshuo/gateway.toml:ro
+    depends_on: [wanxiang]
