@@ -336,6 +336,33 @@ fn select_sends_index_and_snapshot() {
     );
 }
 
+/// 选词的期限比普通调用宽:后端在剩余拼音很长时选词要几百毫秒,前端放弃等待会丢掉已经上屏的文字。
+#[test]
+fn a_slow_select_still_lands_within_its_own_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw = FakeGateway::start_unix(&dir.path().join("g.sock")).unwrap();
+    let address = GatewayAddress {
+        target: gw.target().to_string(),
+    };
+    let client = Client::new(
+        Connection::new(&address).unwrap(),
+        Duration::from_millis(200),
+        "t",
+    );
+    // 600 ms 的选词应答:普通调用的 200 ms 等不到,选词自己的期限等得到。
+    gw.pinyin_select.push(
+        select_ok(result(pb::PinyinOutcome::Committed, "今天", "", &[], 0, 1))
+            .delayed(Duration::from_millis(600)),
+    );
+    assert_eq!(client.pinyin_select("s", 0, 0).unwrap().commit_text, "今天");
+    // 同样慢的按键仍按普通调用的期限失败。
+    gw.pinyin_key.push(
+        key_ok(result(pb::PinyinOutcome::Composing, "", "n", &["你"], 0, 1))
+            .delayed(Duration::from_millis(600)),
+    );
+    assert!(client.pinyin_key("s", 78).is_err());
+}
+
 #[test]
 fn the_deadline_is_per_call_kind() {
     let dir = tempfile::tempdir().unwrap();

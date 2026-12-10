@@ -27,6 +27,10 @@ use crate::types::{CallKind, CallResult, CandidatePageView, Lane, PinyinReply};
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_millis(700);
 /// 语音调用的默认超时。
 pub const DEFAULT_SPEECH_TIMEOUT: Duration = Duration::from_millis(1500);
+/// 选词调用的默认超时(至少是普通调用的超时)。选词是唯一会让文字上屏的调用:Gateway 已经选定、后端已经提交时,
+/// 前端若因等不及而放弃,上屏文字就丢了,按键还会漏给应用。后端在剩余拼音很长时单次选词要几百毫秒,
+/// 所以比普通调用宽。
+pub const DEFAULT_SELECT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 fn transport_failure(method: &str, status: &Status) -> CallResult {
     CallResult {
@@ -105,6 +109,7 @@ pub struct Client {
     connection: Connection,
     timeout: Duration,
     speech_timeout: Duration,
+    select_timeout: Duration,
     frontend_id: String,
 }
 
@@ -115,12 +120,18 @@ impl Client {
             connection,
             timeout,
             speech_timeout: DEFAULT_SPEECH_TIMEOUT,
+            select_timeout: DEFAULT_SELECT_TIMEOUT.max(timeout),
             frontend_id: frontend_id.to_string(),
         }
     }
 
     pub fn with_speech_timeout(mut self, speech_timeout: Duration) -> Self {
         self.speech_timeout = speech_timeout;
+        self
+    }
+
+    pub fn with_select_timeout(mut self, select_timeout: Duration) -> Self {
+        self.select_timeout = select_timeout;
         self
     }
 
@@ -186,6 +197,8 @@ impl Client {
                 modifiers: None,
             }),
             context,
+            // 每段组合第一个按键上生效;设置面板改了开关,下一段组合就用新的。
+            pinyin_engines: crate::pinyin_engines::read_pinyin_engine_preference(),
         };
         let response = call_with_deadline(
             self.timeout,
@@ -216,7 +229,7 @@ impl Client {
             snapshot,
         };
         let response = call_with_deadline(
-            self.timeout,
+            self.select_timeout,
             self.connection
                 .stub()
                 .pinyin_select(tonic::Request::new(message)),

@@ -179,13 +179,16 @@ fn lane_state_name(state: i32) -> &'static str {
     }
 }
 
+/// 引擎条最多画几路。原来是 6,第 7 个拼音后端(微信输入法)被截掉了,所以放宽到 8;再多的版式要另外量过。
+pub const MAX_PINYIN_LANES: usize = 8;
+
 /// 多拼音后端的各路(JSON 数组,按配置顺序):`id`、`name`、`color`、`on`(这一段组合里是否仍在参与)。
 /// 界面的"引擎条"和候选行右侧的圆点矩阵都按这个顺序排列,所以同一个引擎在每一行的同一列。
 pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String {
     use pinshuo_proto::client::PinyinLaneState;
     let items: Vec<Value> = lanes
         .iter()
-        .take(6)
+        .take(MAX_PINYIN_LANES)
         .map(|lane| {
             let (name, color) = engines::describe(&lane.engine_id);
             let on = PinyinLaneState::try_from(lane.state) == Ok(PinyinLaneState::Active);
@@ -712,5 +715,19 @@ mod multi_tests {
         // won 比 picks 大的坏数据不会超过 100%。
         let v: Value = serde_json::from_str(&record_json(&[r("sensevoice", 4, 9)])).unwrap();
         assert_eq!(v[0]["pct"], json!(100));
+    }
+
+    #[test]
+    fn seven_pinyin_lanes_are_all_kept() {
+        use pinshuo_proto::client::{PinyinLane, PinyinLaneState};
+        let ids = ["doubao", "wanxiang", "sogou", "xunfei", "qqpinyin", "baidu", "wetype"];
+        let lanes: Vec<PinyinLane> = ids
+            .iter()
+            .map(|id| PinyinLane { engine_id: (*id).to_string(), state: PinyinLaneState::Active as i32 })
+            .collect();
+        let json: Value = serde_json::from_str(&pinyin_lanes_json(&lanes)).unwrap();
+        let got: Vec<&str> = json.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+        assert_eq!(got, ids, "七路都在,顺序不变");
+        assert_eq!(json[6]["name"], "微信");
     }
 }

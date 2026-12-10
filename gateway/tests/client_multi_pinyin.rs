@@ -313,6 +313,17 @@ async fn key_with_context(
     vk: u32,
     context: Option<pb::InputContext>,
 ) -> Result<PinyinResult, pb::ClientError> {
+    key_full(client, session, vk, context, &[]).await
+}
+
+/// 带拼音后端偏好的按键(`PinyinKeyRequest.pinyin_engines`)。
+async fn key_full(
+    client: &mut Client,
+    session: &str,
+    vk: u32,
+    context: Option<pb::InputContext>,
+    prefer: &[&str],
+) -> Result<PinyinResult, pb::ClientError> {
     let response = bounded(
         "PinyinKey",
         client.pinyin_key(PinyinKeyRequest {
@@ -322,6 +333,7 @@ async fn key_with_context(
                 modifiers: None,
             }),
             context,
+            pinyin_engines: prefer.iter().map(|s| s.to_string()).collect(),
         }),
     )
     .await
@@ -431,6 +443,50 @@ async fn candidates_from_two_backends_are_merged_and_deduplicated() {
     // 14 个加上 霓虹 = 15 个,重复的 你、尼 只算一个。首位是锚定后端 a 的第一项。
     assert_eq!(total(&result), 15);
     assert_eq!(page_texts(&result), ["你", "尼", "泥", "霓虹", "呢"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_preference_leaves_the_disabled_backend_out_of_the_composition() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    // 只要 b:候选只有 b 的三个,a 记为没有参与。
+    let first = key_full(&mut rig.client, &session, letter('n'), None, &["b"])
+        .await
+        .expect("n");
+    assert_eq!(first.code, PinyinOutcome::Composing as i32);
+    let result = key_full(&mut rig.client, &session, letter('i'), None, &["b"])
+        .await
+        .expect("i");
+    assert_eq!(total(&result), 3);
+    assert!(page_lanes(&result).contains(&("a".to_string(), false)));
+    assert!(page_lanes(&result).contains(&("b".to_string(), true)));
+    // 组合中途换偏好不改这一段;下一段组合按新的来:全部后端。
+    key(&mut rig.client, &session, 0x1b).await.expect("Esc");
+    let again = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(total(&again), 15);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_preference_that_names_no_configured_backend_is_ignored() {
+    let mut rig = rig(vec![
+        fake("a", vec![]),
+        fake("b", vec![("ni", vec!["尼", "你", "霓虹"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    key_full(&mut rig.client, &session, letter('n'), None, &["ghost"])
+        .await
+        .expect("n");
+    let result = key_full(&mut rig.client, &session, letter('i'), None, &["ghost"])
+        .await
+        .expect("i");
+    assert_eq!(total(&result), 15);
     rig.finish().await;
 }
 
@@ -701,6 +757,34 @@ async fn a_slow_secondary_backend_drops_out_without_slowing_the_key() {
         .await
         .expect("空格");
     assert_eq!(committed.commit_text, "你");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_slow_anchor_does_not_hold_back_a_select_another_backend_already_made() {
+    // a(锚定、优先级最高)每个 RPC 慢 500 毫秒,b 正常;两台都有 你。选词时 a 超过 pinyin_lane_wait_ms(100)
+    // 还没答,b 已经选完同一个候选:不再等 a,上屏文字立刻回给前端(前端的调用期限只有几百毫秒)。
+    let mut slow = fake("a", vec![]);
+    slow.faults.delay = Duration::from_millis(500);
+    let mut rig = rig_with(vec![slow, fake("b", vec![])], 100, true).await;
+    let session = open(&mut rig.client).await;
+    // 按键里 a 是锚定,要等它;这里不计时。
+    let result = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(page_texts(&result)[0], "你");
+    let started = Instant::now();
+    let committed = key(&mut rig.client, &session, VK_SPACE)
+        .await
+        .expect("空格");
+    let elapsed = started.elapsed();
+    assert_eq!(committed.commit_text, "你");
+    assert_eq!(committed.preedit, "");
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "上屏不应等慢的锚定后端:{elapsed:?}"
+    );
+    // 下一段组合照常开始。
+    let next = key(&mut rig.client, &session, letter('n')).await.expect("n");
+    assert_eq!(next.preedit, "n");
     rig.finish().await;
 }
 
@@ -1143,6 +1227,7 @@ async fn resolve(
             revision,
             letters: letters.to_string(),
             supersedes,
+            pinyin_engines: Vec::new(),
         }),
     )
     .await

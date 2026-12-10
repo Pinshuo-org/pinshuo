@@ -307,6 +307,11 @@ message PinyinKeyRequest {
   KeyEvent key = 2;
   // 输入上下文(决策 0022),可选。前端只在一次组合的第一个按键里带它;没有或为空时 Gateway 的行为与以前完全一样。
   InputContext context = 3;
+  // 这一段组合希望使用的拼音后端(gateway.toml 里 pinyin_engines 的 id),可选,与 SpeechPressRequest.speech_engines 同一规则。
+  // 前端每次组合的第一个按键都带上当前偏好;组合中的按键不改它。空表示没有偏好,用全部配置的后端。
+  // 只在多拼音后端时生效:Gateway 取配置里与它的交集,保持配置顺序(即优先级);交集为空,或交集里的后端都连不上时忽略偏好。
+  // 单后端配置忽略它。未知 id 不报错,只是不参与交集。新增字段,字段号 4 为新分配,不复用旧号。
+  repeated string pinyin_engines = 4;
 }
 
 // 输入框所在的程序和位置,给候选重排用(决策 0022)。全部字段可选;前端拿不到的就留空。
@@ -381,6 +386,8 @@ message PinyinResolveRequest {
   string letters = 4;    // 这一段的拼音字母,只含 a 到 z(大小写不分),不含空格和撇号;长度 1 到 64
   // 非 0:这一段还没回来的旧请求的修订号,Gateway 可以丢掉它。0 表示没有。
   uint64 supersedes = 5;
+  // 希望使用的拼音后端,规则同 PinyinKeyRequest.pinyin_engines;每个请求各自带上,按这一段生效。新增字段,字段号 6。
+  repeated string pinyin_engines = 6;
 }
 
 message PinyinResolveResponse {

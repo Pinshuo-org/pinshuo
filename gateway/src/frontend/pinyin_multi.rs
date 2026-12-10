@@ -18,7 +18,11 @@
 //! - 在融合候选的来源后端上选词(优先级最高的先),也在其他给出同一个候选(同样的字、同样的消耗长度)的后端上选词,
 //!   让它们各自的引擎也学到这次选择。
 //! - 没有这个候选的后端,以及选词结果与来源后端不一致的后端,重置后把剩余拼音逐个字母重放进去,
-//!   这样部分选词之后各路的预编辑仍然一致。重放失败或超时的后端退出本段组合。
+//!   这样部分选词之后各路的预编辑仍然一致。重放失败或超时的后端退出本段组合;按它自己的耗时估计在
+//!   `pinyin_lane_wait_ms` 内放不完的,不重放、直接退出。
+//! - 来源后端比 `pinyin_lane_wait_ms` 还慢、而别的后端已经选定同一个候选时,改用其中最快的一路作来源,
+//!   不再等慢的那一路(它退出本段组合,不做重放)。前端对选词的等待有上限,等下去上屏文字会丢。
+//! - 选词超过 250 毫秒时记一行分段耗时(来源后端选词、各路选词、重放),只有后端 id、字母数和毫秒数。
 //!
 //! 失败:
 //! - 只有一路出问题(断开、超时、不一致):这一路退出,组合在其余后端上继续,候选按剩余后端重新融合,
@@ -86,6 +90,28 @@ pub(crate) struct Multi {
 /// 配置了两个以上拼音后端。
 pub(super) fn enabled(core: &Core) -> bool {
     core.gateway.config().gateway.multi_pinyin()
+}
+
+/// 一段组合参与的后端下标(`configured` 里的下标,保持配置顺序):配置里与偏好 `prefer` 的交集中连得上(`usable`)的。
+/// 规则与语音(`speech_multi::select`)相同:偏好为空,用全部连得上的;偏好与配置没有交集时忽略偏好;
+/// 交集里的后端一个都连不上时也忽略偏好,用全部连得上的(输入不能因为偏好而打不出字)。
+pub(super) fn choose_lanes(
+    configured: &[String],
+    prefer: &[String],
+    usable: impl Fn(&str) -> bool,
+) -> Vec<usize> {
+    let (chosen, _) = super::speech_multi::select(configured, prefer);
+    let pick = |allowed: &[String]| -> Vec<usize> {
+        (0..configured.len())
+            .filter(|&i| allowed.contains(&configured[i]) && usable(&configured[i]))
+            .collect()
+    };
+    let picked = pick(&chosen);
+    if picked.is_empty() && chosen.len() < configured.len() {
+        pick(configured)
+    } else {
+        picked
+    }
 }
 
 pub(super) fn ids(core: &Core) -> &[String] {
@@ -277,12 +303,10 @@ async fn engine_key(
         None => {
             // 新的一段组合:先把待重置的后端重置掉,重置成功的加入。
             clean_dirty(core, session, st, wait).await;
-            let fresh = (0..ids.len())
-                .filter(|&i| {
-                    !st.lane_dirty.contains(&ids[i])
-                        && core.gateway.pinyin_link_of(&ids[i]).is_some()
-                })
-                .collect();
+            // 前端这一段组合的偏好(设置面板里关掉的后端不参与):没有偏好、没有交集或选中的都连不上时用全部。
+            let fresh = choose_lanes(ids, &st.pinyin_prefer, |id| {
+                !st.lane_dirty.contains(id) && core.gateway.pinyin_link_of(id).is_some()
+            });
             (fresh, false)
         }
     };
@@ -326,6 +350,74 @@ async fn engine_key(
     record_health(core, ids, anchor, wait, &timed);
     let replies = timed.into_iter().map(|(i, reply, _)| (i, reply)).collect();
     apply_key_replies(st, ids, replies)
+}
+
+/// 在一路后端上选词,并量耗时。`limit` 为空表示一直等(来源后端)。
+async fn timed_select(
+    core: &Core,
+    lane: &Lane,
+    session_id: &str,
+    index_in_lane: u32,
+    select_key: SelectKey,
+    limit: Option<Duration>,
+) -> (usize, Option<(Link, eng::PinyinResult)>, Duration) {
+    let started = Instant::now();
+    let reply = within(
+        limit,
+        call_select(core, &lane.id, session_id, lane.snapshot, index_in_lane, select_key),
+    )
+    .await;
+    (lane.index, reply, started.elapsed())
+}
+
+/// 选词超过这个时间就记一行分段耗时(只有后端 id、字母数和毫秒数,没有任何文字)。
+const SLOW_SELECT_LOG: Duration = Duration::from_millis(250);
+
+/// 选词慢时记一行分段耗时:来源后端选词、各路选词、重放剩余拼音各花了多少。前端的调用期限只有 700 毫秒,
+/// 选词总耗时靠近它时,前端会放弃等待而丢掉上屏文字,所以这条日志用来看时间花在哪一段。
+fn log_slow_select(
+    ids: &[String],
+    origin: usize,
+    remaining_letters: usize,
+    total: Duration,
+    promoted: bool,
+    select: (Duration, &[(usize, Duration)]),
+    realign: (Duration, &[(usize, Duration, bool)]),
+    skipped: &[usize],
+) {
+    if total < SLOW_SELECT_LOG {
+        return;
+    }
+    let ms = |d: Duration| d.as_millis();
+    let selects: Vec<String> = select
+        .1
+        .iter()
+        .map(|(i, took)| format!("{}{}={}ms", ids[*i], if *i == origin { "(来源)" } else { "" }, ms(*took)))
+        .collect();
+    let mut realigns: Vec<String> = realign
+        .1
+        .iter()
+        .map(|(i, took, ok)| {
+            format!(
+                "{}{}={}ms{}",
+                ids[*i],
+                if *i == origin { "(来源)" } else { "" },
+                ms(*took),
+                if *ok { "" } else { "(未完成)" }
+            )
+        })
+        .collect();
+    realigns.extend(skipped.iter().map(|i| format!("{}=跳过(估计放不完)", ids[*i])));
+    eprintln!(
+        "多拼音选词偏慢:共 {} ms,{}剩余拼音 {} 个字母;选词 {} ms [{}];重放 {} ms [{}]",
+        ms(total),
+        if promoted { "来源后端太慢,改用最快的一路;" } else { "" },
+        remaining_letters,
+        ms(select.0),
+        selects.join(" "),
+        ms(realign.0),
+        realigns.join(" ")
+    );
 }
 
 /// 一路这一轮的结果:后端下标、回答(`None` 为没答上)、耗时。
@@ -452,28 +544,73 @@ async fn select_on_lanes(
     }
     sync_needs_reset(st);
 
-    // 第一步:在给出这个候选的每一路上选词(来源后端必须等,其余的限时)。
-    let selected = join_all(merged.sources.iter().filter_map(|source| {
-        let lane = lanes.iter().find(|lane| lane.index == source.lane)?;
-        let limit = (source.lane != origin).then_some(wait);
+    // 第一步:在给出这个候选的每一路上选词。来源后端(优先级最高的)可以一直等,其余的限时 `wait`。
+    // 但来源后端比 `wait` 还慢、而别的后端已经带着同一个候选选完了(上屏文字一致,见下面的对齐检查)时,
+    // 不再等来源后端:前端的调用期限只有几百毫秒,等下去上屏文字就会因前端放弃而丢掉(实测搜狗在剩余拼音
+    // 很长时单次选词要 0.3 到 1 秒)。来源后端那一路不对齐,按下面的规则退出本段组合,下一段组合再加入。
+    let select_started = Instant::now();
+    let mut origin_call = None;
+    let mut secondary_calls = Vec::new();
+    for source in &merged.sources {
+        let Some(lane) = lanes.iter().find(|lane| lane.index == source.lane) else {
+            continue;
+        };
         let index_in_lane = source.index as u32;
-        Some(async move {
-            let reply = within(
-                limit,
-                call_select(
-                    core,
-                    &lane.id,
-                    &session.id,
-                    lane.snapshot,
-                    index_in_lane,
-                    select_key,
-                ),
+        if source.lane == origin {
+            origin_call = Some(Box::pin(timed_select(
+                core, lane, &session.id, index_in_lane, select_key, None,
+            )));
+        } else {
+            secondary_calls.push(timed_select(
+                core, lane, &session.id, index_in_lane, select_key, Some(wait),
+            ));
+        }
+    }
+    let mut selected_timed: Vec<(usize, Option<(Link, eng::PinyinResult)>, Duration)> = Vec::new();
+    let mut origin = origin;
+    let mut promoted = false;
+    match origin_call.as_mut() {
+        None => selected_timed.extend(join_all(secondary_calls).await),
+        Some(call) => {
+            let (secondary, first) = futures_util::future::join(
+                join_all(secondary_calls),
+                tokio::time::timeout(wait, &mut *call),
             )
             .await;
-            (lane.index, reply)
-        })
-    }))
-    .await;
+            selected_timed.extend(secondary);
+            match first {
+                Ok(reply) => selected_timed.push(reply),
+                Err(_) => {
+                    // 来源后端超过 `wait` 还没答:有别的后端已选定同一个候选就改用最快的那一个,否则只能继续等它。
+                    let fastest = selected_timed
+                        .iter()
+                        .filter(|(_, reply, _)| {
+                            matches!(reply, Some((_, result))
+                                if result.code == eng::PinyinCode::Committed as i32)
+                        })
+                        .min_by_key(|(i, _, took)| (*took, *i))
+                        .map(|(i, _, _)| *i);
+                    match fastest {
+                        Some(i) => {
+                            origin = i;
+                            promoted = true;
+                        }
+                        None => selected_timed.push(call.await),
+                    }
+                }
+            }
+        }
+    }
+    drop(origin_call);
+    let select_elapsed = select_started.elapsed();
+    let select_times: Vec<(usize, Duration)> = selected_timed
+        .iter()
+        .map(|(i, _, took)| (*i, *took))
+        .collect();
+    let selected: Vec<(usize, Option<(Link, eng::PinyinResult)>)> = selected_timed
+        .into_iter()
+        .map(|(i, reply, _)| (i, reply))
+        .collect();
 
     let origin_result = selected
         .iter()
@@ -509,19 +646,53 @@ async fn select_on_lanes(
             None => realign.push(lane.index),
         }
     }
+    // 次要后端重放剩余拼音要一个字母一个请求。按它自己的耗时估计,在 `wait` 内肯定放不完的,不必白等满 `wait`:
+    // 这一路直接退出本段组合(仍在待重置里),下一段组合重新加入。来源后端不会在这里:它一定已经对齐。
+    // 改用了更快的一路时(`promoted`)不重放任何一路:被丢下的来源后端还在处理它的选词,这时往同一个会话重放
+    // 会和它交错;实测重放回来的一路在紧接着的下一次选词里会返回"组词中"而不是上屏。
+    let skipped: Vec<usize> = {
+        let health = core.health();
+        realign
+            .iter()
+            .copied()
+            .filter(|&i| {
+                i != origin
+                    && (promoted
+                        || health
+                            .max_letters(&ids[i], wait)
+                            .is_some_and(|max| max < remaining_letters.len()))
+            })
+            .collect()
+    };
+    realign.retain(|i| !skipped.contains(i));
+    let realign_started = Instant::now();
     let realigned = join_all(realign.iter().map(|&i| {
         let id = &ids[i];
         let remaining = &remaining;
         async move {
             let limit = (i != origin).then_some(wait);
-            (
-                i,
-                within(limit, call_realign(core, id, &session.id, remaining)).await,
-            )
+            let started = Instant::now();
+            let outcome = within(limit, call_realign(core, id, &session.id, remaining)).await;
+            (i, outcome, started.elapsed())
         }
     }))
     .await;
-    for (i, outcome) in realigned {
+    let realign_elapsed = realign_started.elapsed();
+    let realign_times: Vec<(usize, Duration, bool)> = realigned
+        .iter()
+        .map(|(i, outcome, took)| (*i, *took, outcome.is_some()))
+        .collect();
+    log_slow_select(
+        ids,
+        origin,
+        remaining_letters.len(),
+        select_started.elapsed(),
+        promoted,
+        (select_elapsed, &select_times),
+        (realign_elapsed, &realign_times),
+        &skipped,
+    );
+    for (i, outcome, _) in realigned {
         match outcome {
             Some(Aligned::Composing(link, result))
                 if letters(&result.preedit) == remaining_letters =>
@@ -1143,5 +1314,40 @@ async fn call_candidates(
     match reply.outcome {
         Some(pinyin_candidates_response::Outcome::Candidates(list)) => Some((link, list)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod prefer_tests {
+    use super::choose_lanes;
+
+    fn names(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_preference_uses_every_usable_backend() {
+        let configured = names(&["a", "b", "c"]);
+        assert_eq!(choose_lanes(&configured, &[], |id| id != "b"), [0, 2]);
+    }
+
+    #[test]
+    fn preference_keeps_configured_order_and_drops_the_others() {
+        let configured = names(&["a", "b", "c"]);
+        assert_eq!(choose_lanes(&configured, &names(&["c", "a"]), |_| true), [0, 2]);
+        assert_eq!(choose_lanes(&configured, &names(&["b"]), |_| true), [1]);
+    }
+
+    #[test]
+    fn unknown_or_disjoint_preference_is_ignored() {
+        let configured = names(&["a", "b"]);
+        assert_eq!(choose_lanes(&configured, &names(&["ghost"]), |_| true), [0, 1]);
+    }
+
+    #[test]
+    fn preferred_backends_all_down_falls_back_to_the_rest() {
+        let configured = names(&["a", "b", "c"]);
+        assert_eq!(choose_lanes(&configured, &names(&["a"]), |id| id != "a"), [1, 2]);
+        assert!(choose_lanes(&configured, &names(&["a"]), |_| false).is_empty());
     }
 }

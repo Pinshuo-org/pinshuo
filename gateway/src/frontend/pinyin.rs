@@ -215,6 +215,7 @@ pub(crate) async fn key(
     session: &Arc<Session>,
     key: Option<pb::KeyEvent>,
     context: Option<pb::InputContext>,
+    prefer: Vec<String>,
 ) -> Result<pb::PinyinResult, Failure> {
     // 缺失按键是请求错误;先于状态检查,不占用会话的状态锁。
     let key = key.ok_or_else(|| Failure::invalid_request("缺少按键"))?;
@@ -227,6 +228,7 @@ pub(crate) async fn key(
     // 输入上下文跟着一次组合:没有组合时的这个按键是第一个按键,换成它带来的上下文(没带就清空);组合中的按键不改它。
     if st.composition.is_none() {
         st.context = bind_context(core, context);
+        st.pinyin_prefer = prefer;
     }
     let mut result = if super::pinyin_multi::enabled(core) {
         let result = super::pinyin_multi::key_locked(core, session, &mut st, key).await?;

@@ -13,10 +13,13 @@ const TABLE: &[(&str, &str, &str)] = &[
     // 拼音后端(决策 0009、0010、0012;讯飞拼音和语音是同一个后端 xunfei,见上):语音和拼音不会同屏,颜色只要在各自的卡片里分得开。
     ("sogou", "搜狗", "#ff8a5c"),
     ("wanxiang", "万象", "#4fd1a5"),
+    ("qqpinyin", "QQ拼音", "#f5d142"),
+    ("baidu", "百度", "#b06bff"),
+    ("wetype", "微信", "#07c160"),
 ];
 
 /// (显示名, 颜色 `#rrggbb`)。
-pub fn describe(id: &str) -> (&str, &str) {
+pub fn describe(id: &str) -> (&str, &'static str) {
     match TABLE.iter().find(|(known, _, _)| *known == id) {
         Some((_, name, color)) => (name, color),
         None => (id, NEUTRAL),
@@ -33,6 +36,9 @@ mod tests {
         assert_eq!(describe("funasr"), ("Fun-ASR", "#ffb347"));
         assert_eq!(describe("sogou"), ("搜狗", "#ff8a5c"));
         assert_eq!(describe("wanxiang"), ("万象", "#4fd1a5"));
+        assert_eq!(describe("qqpinyin"), ("QQ拼音", "#f5d142"));
+        assert_eq!(describe("baidu"), ("百度", "#b06bff"));
+        assert_eq!(describe("wetype"), ("微信", "#07c160"));
         assert_eq!(describe("xunfei").0, "讯飞");
     }
 

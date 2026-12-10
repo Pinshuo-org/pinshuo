@@ -30,6 +30,7 @@ pub mod segment_input;
 pub mod segment_resolver;
 pub mod segments;
 pub mod session;
+pub mod pinyin_engines;
 pub mod speech_engines;
 pub mod status_watcher;
 pub mod symbol_settings;

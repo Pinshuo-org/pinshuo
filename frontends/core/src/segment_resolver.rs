@@ -90,6 +90,7 @@ impl SegmentResolver for GatewayResolver {
             revision,
             letters: letters.to_string(),
             supersedes: supersedes.unwrap_or(0),
+            pinyin_engines: crate::pinyin_engines::read_pinyin_engine_preference(),
         }));
     }
 

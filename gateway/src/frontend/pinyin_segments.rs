@@ -25,7 +25,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::error::Failure;
 use super::lane_health::Miss;
 use super::pinyin_merge::{merge, normalize_consumed, LaneList};
-use super::pinyin_multi::{call_key, call_reset, ids, letters, letters_before, within};
+use super::pinyin_multi::{choose_lanes, call_key, call_reset, ids, letters, letters_before, within};
 use super::session::{Core, Session};
 
 /// 一段最多多少个字母。
@@ -84,6 +84,7 @@ pub(super) async fn resolve(
     revision: u64,
     letters_in: &str,
     supersedes: u64,
+    prefer: Vec<String>,
 ) -> Result<(), Failure> {
     if letters_in.is_empty()
         || letters_in.len() > MAX_LETTERS
@@ -128,6 +129,7 @@ pub(super) async fn resolve(
         segment_id,
         revision,
         letters_in,
+        prefer,
     ))
     .abort_handle();
     st.segment_jobs.insert(segment_id, Job { revision, handle });
@@ -171,14 +173,13 @@ async fn run_job(
     segment_id: u64,
     revision: u64,
     text: String,
+    prefer: Vec<String>,
 ) {
     let all = ids(&core);
     let deadline = core.gateway.config().gateway.pinyin_segment_deadline();
     let count = text.len();
     let total = count as u32;
-    let linked: Vec<usize> = (0..all.len())
-        .filter(|&i| core.gateway.pinyin_link_of(&all[i]).is_some())
-        .collect();
+    let linked: Vec<usize> = choose_lanes(all, &prefer, |id| core.gateway.pinyin_link_of(id).is_some());
     let anchor = linked.first().copied();
 
     let now = Instant::now();
