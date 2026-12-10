@@ -1,0 +1,38 @@
+{
+  "addr": "tcp:127.0.0.1:50161",
+  "elapsed_s": 140.226063782,
+  "key_first": {
+    "failures": 0,
+    "max_ms": 67.053,
+    "mean_ms": 15.617790000000001,
+    "min_ms": 11.324,
+    "n": 300,
+    "p50_ms": 13.538,
+    "p95_ms": 23.325,
+    "p99_ms": 57.201
+  },
+  "key_next": {
+    "failures": 0,
+    "max_ms": 91.458,
+    "mean_ms": 17.7584311965812,
+    "min_ms": 12.255,
+    "n": 2340,
+    "p50_ms": 15.998,
+    "p95_ms": 25.174,
+    "p99_ms": 63.435
+  },
+  "label": "local-run1",
+  "rounds": 60,
+  "settle": null,
+  "transport": {
+    "failures": 0,
+    "max_ms": 0.301,
+    "mean_ms": 0.11499,
+    "min_ms": 0.078,
+    "n": 300,
+    "p50_ms": 0.108,
+    "p95_ms": 0.164,
+    "p99_ms": 0.231
+  },
+  "words": 5
+}

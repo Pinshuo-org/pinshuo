@@ -127,6 +127,7 @@ scripts/build-installer.sh x86_64 [--ui <界面辅助进程目录>] [--version 0
 - `[profile.release]` 写在非根 crate 里会被 cargo 忽略(只给警告),必须放在工作区根。
 - `windows` crate 0.101:`BOOL` 在 `windows::core`,部分方法要开 feature 才有;32 位上 `SetWindowLongPtrW` 的参数是 `i32` 而不是 `isize`(用 `as _`)。
 - 代理里:`tokio::time::timeout` 必须在运行时内创建;edition 2021 的闭包只捕获用到的字段,会绕过包装类型上的 `unsafe impl Send`;`HANDLE` 不是 `Send`。
+- 调用期限:代理对普通调用等 700 毫秒(`main.rs` 的 `CALL_TIMEOUT`),选词单独等 2000 毫秒(`gateway.rs` 的 `SELECT_TIMEOUT`):后端在剩余拼音很长时单次选词要几百毫秒到一秒,代理放弃等待会丢掉已经上屏的文字。选词期限必须小于 DLL 等代理应答的上限(`dll/src/client.rs` 的 `REPLY_TIMEOUT_MS`,2500 毫秒)。
 - 32 位和 ARM64 要设 `XWIN_ARCH=x86,x86_64,aarch64`,否则缺 SDK 库,链接失败。
 
 ## 没有验证的

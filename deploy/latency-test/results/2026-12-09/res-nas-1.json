@@ -1,0 +1,38 @@
+{
+  "addr": "tcp:192.168.50.148:30601",
+  "elapsed_s": 141.898261159,
+  "key_first": {
+    "failures": 0,
+    "max_ms": 29.039,
+    "mean_ms": 16.9297,
+    "min_ms": 11.656,
+    "n": 300,
+    "p50_ms": 16.985,
+    "p95_ms": 21.193,
+    "p99_ms": 22.96
+  },
+  "key_next": {
+    "failures": 0,
+    "max_ms": 33.139,
+    "mean_ms": 17.93715982905983,
+    "min_ms": 12.174,
+    "n": 2340,
+    "p50_ms": 17.178,
+    "p95_ms": 25.379,
+    "p99_ms": 28.502
+  },
+  "label": "nas-lan-run1",
+  "rounds": 60,
+  "settle": null,
+  "transport": {
+    "failures": 0,
+    "max_ms": 1.093,
+    "mean_ms": 0.81653,
+    "min_ms": 0.323,
+    "n": 300,
+    "p50_ms": 0.9,
+    "p95_ms": 1.024,
+    "p99_ms": 1.063
+  },
+  "words": 5
+}
