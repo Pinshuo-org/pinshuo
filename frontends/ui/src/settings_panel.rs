@@ -10,7 +10,8 @@
 //! | 页面 | 设置项 | 存在哪里 |
 //! | --- | --- | --- |
 //! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
-//! | `pinyin` 拼音输入 | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
+//! | `pinyin` 拼音输入 | 拼音引擎(Gateway 里有拼音能力的后端各一个开关,至少留一个;改了下一段组合生效,决策 0025) | `pinyin-engines` 文件或 `PINSHUO_PINYIN_ENGINES`,写法同 `speech-engines` |
+//! | | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
 //! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端每次按键最多隔一秒再读一次,改了不用重启);环境变量优先;其余不存 |
@@ -213,6 +214,28 @@ fn fallback_engines() -> Vec<String> {
     settings::SPEECH_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
 }
 
+/// 已知拼音后端的开关文案:(id, 名字, 搜索词, 说明)。没写的后端用 `pinyin_engine_copy` 兜底。
+const PINYIN_ENGINE_SWITCHES: [(&str, &str, &str, &str); 4] = [
+    ("doubao", "豆包拼音", "豆包 doubao", "拼音候选里用豆包。"),
+    ("sogou", "搜狗拼音", "搜狗 sogou", "拼音候选里用搜狗。"),
+    ("wanxiang", "万象拼音", "万象 wanxiang rime 本地 离线", "拼音候选里用万象(librime)。"),
+    ("xunfei", "讯飞拼音", "讯飞 xunfei", "拼音候选里用讯飞。"),
+];
+
+fn pinyin_engine_copy(id: &str) -> (String, String, String) {
+    match PINYIN_ENGINE_SWITCHES.iter().find(|(known, ..)| *known == id) {
+        Some((_, label, words, desc)) => (label.to_string(), words.to_string(), desc.to_string()),
+        None => (format!("{} 拼音", engines::describe(id).0), id.to_owned(), format!("拼音候选里用 {id}(Gateway 里登记的后端)。")),
+    }
+}
+
+/// 没拿到 Gateway 的后端时面板显示的拼音后端。
+fn fallback_pinyin_engines() -> Vec<String> {
+    settings::PINYIN_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
+}
+
+const PINYIN_GROUP_NOTE: &str = "列出的是 Gateway 里登记了拼音能力的后端(连不上 Gateway 时先显示常见的几个)。没设置时用 Gateway 配置里 pinyin_engines 列出的全部后端;只打开其中几个就只用它们,下一段拼音组合开始时生效,不用重启;一个都不剩不行(至少留一个);Gateway 的 pinyin_engines 只写了一个后端、或里面没写的后端,这里的开关不起作用。";
+
 const ENGINE_GROUP_NOTE: &str = "列出的是 Gateway 里登记了语音能力的后端(连不上 Gateway 时先显示常见的几个)。没设置时用 Gateway 配置里列出的全部引擎;只打开其中几个就只用它们;一个都不剩不行(至少留一个);Gateway 的 speech_engines 里没写的引擎打开了也不会出现。";
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
@@ -297,6 +320,11 @@ pub fn pages() -> Vec<Page> {
 
 /// 注册表,识别引擎开关按 `engines` 生成(Gateway 里有语音能力的后端,或固定列表)。
 pub fn pages_for(engines: &[String]) -> Vec<Page> {
+    pages_with(engines, &fallback_pinyin_engines())
+}
+
+/// 同上,拼音后端的开关也按 `pinyin_engines` 生成(Gateway 里有拼音能力的后端,或固定列表)。
+pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
     let mut voice_size = entry(
         "size",
         "面板大小",
@@ -433,6 +461,18 @@ pub fn pages_for(engines: &[String]) -> Vec<Page> {
     let mut engines_group = group("识别引擎", engine_switches);
     engines_group.note = ENGINE_GROUP_NOTE.into();
 
+    let pinyin_switches: Vec<Entry> = pinyin_engines
+        .iter()
+        .map(|id| {
+            let (label, words, desc) = pinyin_engine_copy(id);
+            let mut e = entry(&format!("pinyin_engine_{id}"), &label, Control::Switch, settings::PINYIN_ENGINES_ENV, &desc, &format!("拼音 引擎 后端 开关 启用 禁用 多路 {words} pinyin engine switch"));
+            e.color = engines::describe(id).1; // 和候选卡片里各路的颜色同一套
+            e
+        })
+        .collect();
+    let mut pinyin_group = group("拼音引擎", pinyin_switches);
+    pinyin_group.note = PINYIN_GROUP_NOTE.into();
+
     vec![
         Page {
             id: "voice",
@@ -449,7 +489,7 @@ pub fn pages_for(engines: &[String]) -> Vec<Page> {
             id: "pinyin",
             title: "拼音输入",
             summary: "打拼音时候选窗怎么显示、用什么配色。".into(),
-            groups: vec![group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
+            groups: vec![pinyin_group, group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
         Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换,其余的只供查看。".into(), groups: shortcut_groups },
@@ -468,8 +508,12 @@ pub fn pages_json() -> Value {
 }
 
 pub fn pages_json_for(engines: &[String]) -> Value {
+    pages_json_with(engines, &fallback_pinyin_engines())
+}
+
+pub fn pages_json_with(engines: &[String], pinyin_engines: &[String]) -> Value {
     Value::Array(
-        pages_for(engines)
+        pages_with(engines, pinyin_engines)
             .iter()
             .map(|p| {
                 json!({
@@ -490,7 +534,11 @@ pub fn pages_json_for(engines: &[String]) -> Value {
 }
 
 fn all_entries(engines: &[String]) -> Vec<Entry> {
-    pages_for(engines).into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
+    all_entries_with(engines, &fallback_pinyin_engines())
+}
+
+fn all_entries_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Entry> {
+    pages_with(engines, pinyin_engines).into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -624,6 +672,8 @@ pub struct Model {
     entries: Vec<Entry>,
     /// 面板上显示开关的识别引擎,按显示顺序:Gateway 里有语音能力的后端,或固定列表。
     engines: Vec<String>,
+    /// 面板上显示开关的拼音后端,按显示顺序:Gateway 里有拼音能力的后端,或固定列表。
+    pinyin_engines: Vec<String>,
     values: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     connected: Vec<ScreenRow>,
@@ -640,6 +690,7 @@ impl Model {
             sample,
             entries: all_entries(&fallback_engines()),
             engines: fallback_engines(),
+            pinyin_engines: fallback_pinyin_engines(),
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
             connected: Vec::new(),
@@ -655,10 +706,34 @@ impl Model {
         if engines.is_empty() || engines == self.engines {
             return false;
         }
-        self.entries = all_entries(&engines);
+        self.entries = all_entries_with(&engines, &self.pinyin_engines);
         self.engines = engines;
         self.reload();
         true
+    }
+
+    /// 换一份拼音后端列表(Gateway 的后端变了),规则同 `set_engines`。
+    pub fn set_pinyin_engines(&mut self, pinyin_engines: Vec<String>) -> bool {
+        if pinyin_engines.is_empty() || pinyin_engines == self.pinyin_engines {
+            return false;
+        }
+        self.entries = all_entries_with(&self.engines, &pinyin_engines);
+        self.pinyin_engines = pinyin_engines;
+        self.reload();
+        true
+    }
+
+    /// 面板的页面注册表(识别引擎和拼音后端的开关都按当前列表)。
+    pub fn pages_json(&self) -> Value {
+        pages_json_with(&self.engines, &self.pinyin_engines)
+    }
+
+    /// 拼音后端的偏好,规则同 `engine_preference`(环境变量 `PINSHUO_PINYIN_ENGINES` 优先,否则 `pinyin-engines` 文件)。
+    fn pinyin_preference(&self) -> (Option<Vec<String>>, bool) {
+        match self.env_var(settings::PINYIN_ENGINES_ENV).map(settings::parse_pinyin_engines).filter(|list| !list.is_empty()) {
+            Some(list) => (Some(list), true),
+            None => (settings::pinyin_engines_file(self.base.as_deref()), false),
+        }
     }
 
     /// 识别引擎的偏好:环境变量(解析后不空才算)优先,否则文件;都没有是 None(= Gateway 配置的全部引擎)。
@@ -707,6 +782,12 @@ impl Model {
             "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(), theme::THEME_SYSTEM), false),
             "candidate_scheme" => (settings::choice_word(base, settings::CARD_SCHEME_FILE, &CARD_SCHEME_CHOICES.map(|(n, _)| n), CARD_SCHEME_CHOICES[0].0), false),
             "toolbar" => ((if toolbar::load_enabled(base) { "on" } else { "off" }).to_owned(), false),
+            key if key.starts_with("pinyin_engine_") => {
+                let (list, from_env) = self.pinyin_preference();
+                let id = &key["pinyin_engine_".len()..];
+                let on = list.map_or(true, |list| list.iter().any(|x| x == id));
+                ((if on { "on" } else { "off" }).to_owned(), from_env)
+            }
             key if key.starts_with("engine_") => {
                 let (list, from_env) = self.engine_preference();
                 let id = &key["engine_".len()..];
@@ -872,6 +953,34 @@ impl Model {
         }
     }
 
+    /// 一路拼音后端的开关:规则同 `set_engine`,写的是 `pinyin-engines`。下一段拼音组合就生效(前端每个按键都重读)。
+    fn set_pinyin_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
+        if self.pinyin_preference().1 {
+            return self.refuse("拼音后端由环境变量 PINSHUO_PINYIN_ENGINES 决定,这里改不了;去掉环境变量后再改");
+        }
+        let mut list = settings::pinyin_engines_file(self.base.as_deref()).unwrap_or_else(|| self.pinyin_engines.clone());
+        list.retain(|x| x.as_str() != id);
+        if on {
+            list.push(id.to_owned());
+        }
+        if list.is_empty() {
+            return self.refuse("至少留一路拼音后端;要关掉这一路,先打开别的");
+        }
+        let text = settings::format_pinyin_engines(&list, &self.pinyin_engines);
+        match self.write_file(settings::PINYIN_ENGINES_FILE, &format!("{text}\n")) {
+            Err(e) => self.fail("pinyin_engines", e),
+            Ok(()) => {
+                self.notice = "已保存".into();
+                self.failed = false;
+                for known in &self.pinyin_engines {
+                    let on = list.iter().any(|x| x == known);
+                    self.values.insert(format!("pinyin_engine_{known}"), (if on { "on" } else { "off" }).to_owned());
+                }
+                vec![Effect::Applied]
+            }
+        }
+    }
+
     fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
         let base = self.base.as_deref().ok_or("没有配置文件夹")?;
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
@@ -889,6 +998,9 @@ impl Model {
         };
         if !valid {
             return Vec::new();
+        }
+        if let Some(id) = key.strip_prefix("pinyin_engine_") {
+            return self.set_pinyin_engine(id, value == "on");
         }
         if let Some(id) = key.strip_prefix("engine_") {
             return self.set_engine(id, value == "on");
@@ -1054,12 +1166,15 @@ impl Default for SettingsBridgeRust {
         if let Some(engines) = gateway_engines() {
             model.set_engines(engines);
         }
+        if let Some(engines) = gateway_pinyin_engines() {
+            model.set_pinyin_engines(engines);
+        }
         let q = |v: Value| QString::from(v.to_string().as_str());
         SettingsBridgeRust {
             requested: false,
             page: QString::default(),
             open_count: 0,
-            pages_json: q(pages_json_for(&model.engines)),
+            pages_json: q(model.pages_json()),
             values_json: q(model.values_json()),
             overrides_json: q(model.overrides_json()),
             screens_json: q(model.screens_json()),
@@ -1123,7 +1238,17 @@ impl qobject::SettingsBridge {
     fn set_engines(mut self: Pin<&mut Self>, engines: Vec<String>) {
         let changed = self.as_mut().rust_mut().model.set_engines(engines);
         if changed {
-            let pages = QString::from(pages_json_for(&self.rust().model.engines).to_string().as_str());
+            let pages = QString::from(self.rust().model.pages_json().to_string().as_str());
+            self.as_mut().set_pages_json(pages);
+            self.publish();
+        }
+    }
+
+    /// Gateway 的拼音后端变了:重建拼音引擎开关,规则同 `set_engines`。
+    fn set_pinyin_engines(mut self: Pin<&mut Self>, engines: Vec<String>) {
+        let changed = self.as_mut().rust_mut().model.set_pinyin_engines(engines);
+        if changed {
+            let pages = QString::from(self.rust().model.pages_json().to_string().as_str());
             self.as_mut().set_pages_json(pages);
             self.publish();
         }
@@ -1177,16 +1302,31 @@ fn gateway_engines() -> Option<Vec<String>> {
     GATEWAY_ENGINES.lock().unwrap().clone()
 }
 
+/// 同上,有拼音能力的后端。
+static GATEWAY_PINYIN_ENGINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+fn gateway_pinyin_engines() -> Option<Vec<String>> {
+    GATEWAY_PINYIN_ENGINES.lock().unwrap().clone()
+}
+
 /// 从 `ServiceOverview` 里取有语音能力的后端 id,Gateway 的顺序,去重。Gateway 不在线、没有后端列表(老的 Gateway)
 /// 或没有语音后端时返回 None,表示"这份状态说明不了什么,保持原样"。
 pub fn speech_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<Vec<String>> {
-    use pinshuo_proto::client::Capability;
+    backends_with(overview, pinshuo_proto::client::Capability::Speech)
+}
+
+/// 同上,有拼音能力的后端。
+pub fn pinyin_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<Vec<String>> {
+    backends_with(overview, pinshuo_proto::client::Capability::Pinyin)
+}
+
+fn backends_with(overview: &pinshuo_proto::ui::ServiceOverview, capability: pinshuo_proto::client::Capability) -> Option<Vec<String>> {
     use pinshuo_proto::ui::GatewayLink;
     if overview.gateway != GatewayLink::Connected as i32 {
         return None;
     }
     let mut ids: Vec<String> = Vec::new();
-    for backend in overview.backends.iter().filter(|b| b.capabilities.contains(&(Capability::Speech as i32))) {
+    for backend in overview.backends.iter().filter(|b| b.capabilities.contains(&(capability as i32))) {
         let id = if backend.backend_id.is_empty() { backend.engine_id.as_str() } else { backend.backend_id.as_str() };
         // 与 `speech-engines` 文件认的写法一致:只有字母、数字、`_`、`-` 的 id 才能写进去。
         let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
@@ -1199,16 +1339,33 @@ pub fn speech_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<
 
 /// 前端发来的 Gateway 状态:语音后端有变化就让设置面板重建识别引擎开关。可从任意线程调用。
 pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
-    let Some(engines) = speech_backends(overview) else { return };
-    {
-        let mut known = GATEWAY_ENGINES.lock().unwrap();
-        if known.as_ref() == Some(&engines) {
-            return;
+    if let Some(engines) = speech_backends(overview) {
+        let changed = {
+            let mut known = GATEWAY_ENGINES.lock().unwrap();
+            let changed = known.as_ref() != Some(&engines);
+            if changed {
+                *known = Some(engines.clone());
+            }
+            changed
+        };
+        // 面板还没起来:创建时从 GATEWAY_ENGINES 取
+        if let (true, Some(handle)) = (changed, HANDLE.get()) {
+            let _ = handle.lock().unwrap().queue(move |obj| obj.set_engines(engines));
         }
-        *known = Some(engines.clone());
     }
-    let Some(handle) = HANDLE.get() else { return }; // 面板还没起来:创建时从 GATEWAY_ENGINES 取
-    let _ = handle.lock().unwrap().queue(move |obj| obj.set_engines(engines));
+    if let Some(engines) = pinyin_backends(overview) {
+        let changed = {
+            let mut known = GATEWAY_PINYIN_ENGINES.lock().unwrap();
+            let changed = known.as_ref() != Some(&engines);
+            if changed {
+                *known = Some(engines.clone());
+            }
+            changed
+        };
+        if let (true, Some(handle)) = (changed, HANDLE.get()) {
+            let _ = handle.lock().unwrap().queue(move |obj| obj.set_pinyin_engines(engines));
+        }
+    }
 }
 
 /// 打开设置面板;`page` 是页面 id,空表示上次的或第一页。面板已开则带到前面。
@@ -1595,6 +1752,80 @@ mod tests {
         m.reload();
         assert_eq!(m.notice(), "");
         assert_eq!(m.value("size"), Some("medium"));
+    }
+
+    fn pinyin_on(m: &Model) -> Vec<&'static str> {
+        settings::PINYIN_ENGINE_IDS.iter().copied().filter(|id| m.value(&format!("pinyin_engine_{id}")) == Some("on")).collect()
+    }
+
+    #[test]
+    fn pinyin_engine_switches_sit_in_the_pinyin_page_and_are_all_on_without_a_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = model_in(dir.path(), &[]);
+        let page = pages().into_iter().find(|p| p.id == "pinyin").unwrap();
+        let group = page.groups.iter().find(|g| g.title == "拼音引擎").expect("拼音页有\"拼音引擎\"组");
+        let keys: Vec<&str> = group.entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["pinyin_engine_doubao", "pinyin_engine_sogou", "pinyin_engine_wanxiang", "pinyin_engine_xunfei"]);
+        assert!(group.entries.iter().all(|e| e.control == Control::Switch && e.env == "PINSHUO_PINYIN_ENGINES"));
+        assert_eq!(pinyin_on(&m), settings::PINYIN_ENGINE_IDS);
+        // 语音的开关不受影响:键不同,文件不同。
+        assert_eq!(engines_on(&m), settings::SPEECH_ENGINE_IDS);
+    }
+
+    #[test]
+    fn turning_a_pinyin_engine_off_writes_its_own_file_and_leaves_the_speech_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.set_value("pinyin_engine_sogou", "off"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,wanxiang,xunfei\n"));
+        assert!(file(dir.path(), "speech-engines").is_none());
+        assert_eq!(pinyin_on(&m), ["doubao", "wanxiang", "xunfei"]);
+        assert_eq!(pinyin_on(&model_in(dir.path(), &[])), ["doubao", "wanxiang", "xunfei"], "读回来一样");
+        assert_eq!(m.set_value("pinyin_engine_sogou", "on"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,sogou,wanxiang,xunfei\n"));
+    }
+
+    #[test]
+    fn the_last_pinyin_engine_stays_on_and_the_environment_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pinyin-engines"), "wanxiang\n").unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert!(m.set_value("pinyin_engine_wanxiang", "off").is_empty(), "一路都不剩,拒绝");
+        assert!(m.failed());
+        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("wanxiang\n"));
+        let mut env = model_in(dir.path(), &[("PINSHUO_PINYIN_ENGINES", "doubao+sogou")]);
+        assert_eq!(pinyin_on(&env), ["doubao", "sogou"]);
+        assert!(env.is_overridden("pinyin_engine_doubao"));
+        assert!(env.set_value("pinyin_engine_xunfei", "on").is_empty(), "环境变量设着时不写");
+        assert!(env.notice().contains("PINSHUO_PINYIN_ENGINES"));
+    }
+
+    #[test]
+    fn the_pinyin_switches_follow_the_gateways_pinyin_backends() {
+        use pinshuo_proto::client::Capability::{Pinyin, Speech};
+        use pinshuo_proto::ui::GatewayLink::{Connected, Disconnected};
+        let o = overview(Connected, vec![backend("doubao", &[Pinyin, Speech]), backend("sensevoice", &[Speech]), backend("mystery", &[Pinyin])]);
+        assert_eq!(pinyin_backends(&o), Some(ids(&["doubao", "mystery"])));
+        assert_eq!(speech_backends(&o), Some(ids(&["doubao", "sensevoice"])));
+        assert_eq!(pinyin_backends(&overview(Disconnected, vec![backend("doubao", &[Pinyin])])), None);
+        assert_eq!(pinyin_backends(&overview(Connected, vec![backend("sensevoice", &[Speech])])), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert!(!m.set_pinyin_engines(vec![]), "空列表不换");
+        assert!(m.set_pinyin_engines(ids(&["doubao", "mystery"])));
+        assert!(!m.set_pinyin_engines(ids(&["doubao", "mystery"])), "没变就不重建");
+        let keys: Vec<&str> = m.entries.iter().filter(|e| e.key.starts_with("pinyin_engine_")).map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["pinyin_engine_doubao", "pinyin_engine_mystery"]);
+        assert_eq!(m.value("pinyin_engine_sogou"), None, "Gateway 里没有的后端没有开关");
+        assert_eq!(m.value("engine_sensevoice"), Some("on"), "语音的开关还在");
+        std::fs::write(dir.path().join("pinyin-engines"), "doubao,ghost\n").unwrap();
+        m.reload();
+        m.set_value("pinyin_engine_mystery", "on");
+        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,mystery,ghost\n"), "不认识的 id 留在后面");
+        let json = m.pages_json();
+        let text = json.to_string();
+        assert!(text.contains("pinyin_engine_mystery") && text.contains("mystery 拼音"), "{text}");
     }
 
     fn rows() -> Vec<ScreenRow> {

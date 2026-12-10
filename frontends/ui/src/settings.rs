@@ -16,6 +16,7 @@
 //! | `candidate-ui` | — | 拼音候选窗样式:`custom`(默认)用拼说自己的候选卡片,`system` 只用输入法框架自带的候选窗。认不出的内容按默认。前端每次发卡片前重读 |
 //! | `candidate-theme`、`candidate-scheme` | — | 候选卡片的配色:主题 `system`(默认,配色跟系统)或五套之一(`dai`、`indigo`、`amber`、`rouge`、`moss`,每套有深浅两个版本);明暗 `auto`(默认,跟系统)、`light`、`dark`。认不出的内容按默认。卡片每次出现时重读(`theme.rs`) |
 //! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,sensevoice`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
+//! | `pinyin-engines` | `PINSHUO_PINYIN_ENGINES`(写法同上) | 拼音后端的偏好,如 `doubao,wanxiang`(决策 0025)。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部拼音后端。前端每个按键都重读,Gateway 在一段组合的第一个按键上采纳,改了下一段组合就生效。面板上显示的后端按显示顺序写入,其余 id 保留在后面 |
 //!
 //! 语音面板每次出现时重读,改了下一次说话就生效。纯逻辑,不依赖 Qt。
 
@@ -177,6 +178,10 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
 pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
+/// 拼音后端的开关(设置面板的"拼音引擎"组)在拿不到 Gateway 的后端时显示的 id,按这个固定顺序(决策 0025)。
+pub const PINYIN_ENGINE_IDS: [&str; 4] = ["doubao", "sogou", "wanxiang", "xunfei"];
+pub const PINYIN_ENGINES_ENV: &str = "PINSHUO_PINYIN_ENGINES";
+pub const PINYIN_ENGINES_FILE: &str = "pinyin-engines";
 /// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/core/src/candidate_ui.rs`)。
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 /// 候选卡片的主题(`system` 或 `theme::CARD_THEMES` 里的 id)和明暗(`auto`、`light`、`dark`)。辅助进程自己读(`theme.rs`),前端不管。
@@ -202,6 +207,29 @@ pub fn parse_speech_engines(text: &str) -> Vec<String> {
 pub fn speech_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
     let list = parse_speech_engines(&read_text(base, SPEECH_ENGINES_FILE));
     (!list.is_empty()).then_some(list)
+}
+
+/// 拼音后端的列表,写法同 `parse_speech_engines`,只是没有旧名字要改。
+pub fn parse_pinyin_engines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| c == ',' || c == '+' || c.is_whitespace()) {
+        let valid = !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if valid && !out.iter().any(|t| t == token) {
+            out.push(token.to_owned());
+        }
+    }
+    out
+}
+
+/// 文件 `pinyin-engines` 里的后端列表;没有文件、读不了或列表为空都是 None(没有偏好,Gateway 用它配置的全部拼音后端)。
+pub fn pinyin_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
+    let list = parse_pinyin_engines(&read_text(base, PINYIN_ENGINES_FILE));
+    (!list.is_empty()).then_some(list)
+}
+
+/// 写进文件的文字,规则同 `format_speech_engines`。
+pub fn format_pinyin_engines(list: &[String], shown: &[String]) -> String {
+    format_speech_engines(list, shown)
 }
 
 /// 写进文件的文字(不含换行):面板上显示的引擎(`shown`,按显示顺序)在前,不在面板上的 id 保留在后面、按原来的顺序。
@@ -376,6 +404,18 @@ mod tests {
         assert_eq!(speech_engines_file(Some(empty.path())), None);
         assert_eq!(speech_engines_file(Some(tempfile::tempdir().unwrap().path())), None);
         assert_eq!(speech_engines_file(None), None);
+    }
+
+    #[test]
+    fn pinyin_engines_parse_like_speech_ones_without_the_old_name_and_read_from_their_own_file() {
+        assert_eq!(parse_pinyin_engines("doubao+wanxiang, sogou\tdoubao,,"), names(&["doubao", "wanxiang", "sogou"]));
+        assert_eq!(parse_pinyin_engines("local,bad/path"), names(&["local"]), "local 不改名;不合规的 id 丢掉");
+        assert!(parse_pinyin_engines(" ,+ ").is_empty());
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pinyin-engines"), "wanxiang doubao\n").unwrap();
+        assert_eq!(pinyin_engines_file(Some(d.path())), Some(names(&["wanxiang", "doubao"])));
+        assert_eq!(pinyin_engines_file(Some(tempfile::tempdir().unwrap().path())), None);
+        assert_eq!(format_pinyin_engines(&names(&["sogou", "ghost", "doubao"]), &names(&PINYIN_ENGINE_IDS)), "doubao,sogou,ghost");
     }
 
     #[test]

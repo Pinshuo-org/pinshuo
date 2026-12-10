@@ -237,6 +237,7 @@ async fn run(args: Args) -> Result<(), String> {
                         revision: rev,
                         letters: p.clone(),
                         supersedes: 0,
+                        pinyin_engines: Vec::new(),
                     }),
                 )
                 .await?
