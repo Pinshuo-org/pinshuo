@@ -61,6 +61,9 @@ struct Cli {
     /// 传输基线的次数(GetCapabilities)
     #[arg(long, default_value_t = 300)]
     transport_samples: u32,
+    /// 只打印 Gateway 报告的能力和后端状态(原因、说明),然后退出;部署后查"为什么按键失败"用
+    #[arg(long)]
+    status: bool,
     /// 把结果写成 JSON 文件
     #[arg(long)]
     json: Option<std::path::PathBuf>,
@@ -143,6 +146,23 @@ async fn run(cli: &Cli) -> Result<(), String> {
     let channel = connect(&cli.addr).await?;
     let mut client = ClientServiceClient::new(channel);
     let timeout = Duration::from_millis(cli.timeout_ms);
+    if cli.status {
+        let caps = client
+            .get_capabilities(GetCapabilitiesRequest::default())
+            .await
+            .map_err(|e| e.to_string())?
+            .into_inner();
+        for c in &caps.capabilities {
+            println!("能力 {:?} state={:?} reason={:?} usable={} {}", c.capability(), c.state(), c.reason(), c.usable, c.detail);
+        }
+        for b in &caps.backends {
+            println!(
+                "后端 {} engine={} connected={} state={:?} reason={:?} location={:?} {}",
+                b.backend_id, b.engine_id, b.connected, b.state(), b.reason(), b.location(), b.detail
+            );
+        }
+        return Ok(());
+    }
 
     let opened = client
         .open_session(OpenSessionRequest { frontend_id: "latency-probe".into() })
