@@ -1803,11 +1803,11 @@ mod tests {
     #[test]
     fn the_pinyin_switches_follow_the_gateways_pinyin_backends() {
         use pinshuo_proto::client::Capability::{Pinyin, Speech};
-        use pinshuo_proto::ui::GatewayLink::{Connected, Disconnected};
+        use pinshuo_proto::ui::GatewayLink::{Connected, Unreachable};
         let o = overview(Connected, vec![backend("doubao", &[Pinyin, Speech]), backend("sensevoice", &[Speech]), backend("mystery", &[Pinyin])]);
         assert_eq!(pinyin_backends(&o), Some(ids(&["doubao", "mystery"])));
         assert_eq!(speech_backends(&o), Some(ids(&["doubao", "sensevoice"])));
-        assert_eq!(pinyin_backends(&overview(Disconnected, vec![backend("doubao", &[Pinyin])])), None);
+        assert_eq!(pinyin_backends(&overview(Unreachable, vec![backend("doubao", &[Pinyin])])), None);
         assert_eq!(pinyin_backends(&overview(Connected, vec![backend("sensevoice", &[Speech])])), None);
 
         let dir = tempfile::tempdir().unwrap();
