@@ -782,6 +782,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-latency"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hyper-util",
+ "pinshuo-proto",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+]
+
+[[package]]
 name = "pinshuo-probe"
 version = "0.1.0"
 dependencies = [
