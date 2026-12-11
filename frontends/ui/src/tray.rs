@@ -16,7 +16,9 @@
 //! 托盘在 Wayland 上不报告图标位置:KDE 下用 KWin 脚本取右键那一刻的鼠标位置,面板摆在它旁边(图标在下半屏就在上方);
 //! 取不到(不是 KDE、没有 KWin)时 layer-shell 下贴输出右下角,X11 贴可用区右下角,其他环境交给窗口系统,总能打开。
 //!
-//! 图标是运行时画的纯色圆(绿、黄、红、灰四种),写在运行目录里交给 Qt:不需要图标主题,也不需要 SVG 插件。
+//! 图标是编进程序的四张 PNG(`art/tray-<级别>.png`,用 Codex 生成,来历见 `art/README.md`):拼说的橙色气泡,右下角一枚状态徽标,
+//! 勾(正常)、感叹号(降级)、叉(不可用)、问号(未知),颜色与面板里的状态色一致,所以不只靠颜色区分。
+//! 启动时写在运行目录里交给 Qt:不需要图标主题,也不需要 SVG 插件。
 
 use core::pin::Pin;
 use std::collections::BTreeMap;
@@ -28,9 +30,6 @@ use cxx_qt_lib::{QString, QUrl};
 use pinshuo_proto::ui::ServiceOverview;
 
 use crate::overview::{self, Level, Model, Presence};
-
-/// 托盘图标的边长(像素)。StatusNotifier 的宿主会按自己的大小缩放。
-const ICON_SIZE: u32 = 64;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -248,15 +247,6 @@ impl qobject::TrayBridge {
 
 const LEVELS: [Level; 4] = [Level::Unknown, Level::Ok, Level::Warn, Level::Down];
 
-fn level_rgb(level: Level) -> [u8; 3] {
-    match level {
-        Level::Ok => [0x3f, 0xb9, 0x50],
-        Level::Warn => [0xe3, 0xb3, 0x41],
-        Level::Down => [0xf8, 0x51, 0x49],
-        Level::Unknown => [0x8b, 0x94, 0x9e],
-    }
-}
-
 /// 图标文件放哪:运行目录里的 `pinshuo-ui-tray/`(只有当前用户能进),没有运行目录时用临时目录。
 fn icons_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -278,58 +268,28 @@ fn write_icons(dir: &Path) -> std::io::Result<()> {
         // 先写临时文件再改名:Qt 读到的永远是完整的图。
         let target = icon_file(dir, level);
         let temp = target.with_extension("png.tmp");
-        std::fs::write(&temp, render_icon(level, ICON_SIZE))?;
+        std::fs::write(&temp, icon_bytes(level))?;
         std::fs::rename(&temp, &target)?;
     }
     Ok(())
 }
 
-/// 画一个带抗锯齿的圆:状态色的圆盘,中间一个浅色的点(与别的纯色圆点图标区分开)。返回 PNG 字节。
-pub fn render_icon(level: Level, size: u32) -> Vec<u8> {
-    let [r, g, b] = level_rgb(level);
-    let n = size as f32;
-    let (cx, cy) = (n / 2.0, n / 2.0);
-    let (outer, inner) = (n * 0.46, n * 0.15);
-    const SAMPLES: u32 = 4;
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let (mut disc, mut dot) = (0u32, 0u32);
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let px = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                    let py = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                    let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
-                    if d <= outer {
-                        disc += 1;
-                        if d <= inner {
-                            dot += 1;
-                        }
-                    }
-                }
-            }
-            let total = (SAMPLES * SAMPLES) as f32;
-            let alpha = (disc as f32 / total * 255.0).round() as u8;
-            // 点的比例按圆盘内的采样算,边缘的颜色才不会发灰。
-            let mix = if disc == 0 { 0.0 } else { dot as f32 / disc as f32 * 0.8 };
-            let blend = |c: u8| (c as f32 * (1.0 - mix) + 255.0 * mix).round() as u8;
-            rgba.extend_from_slice(&[blend(r), blend(g), blend(b), alpha]);
-        }
+/// 四个级别的托盘图标:64 像素见方的 RGBA PNG,背景透明。
+fn icon_bytes(level: Level) -> &'static [u8] {
+    match level {
+        Level::Ok => include_bytes!("../art/tray-ok.png"),
+        Level::Warn => include_bytes!("../art/tray-warn.png"),
+        Level::Down => include_bytes!("../art/tray-down.png"),
+        Level::Unknown => include_bytes!("../art/tray-unknown.png"),
     }
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, size, size);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().expect("PNG 头写进内存不会失败");
-        writer.write_image_data(&rgba).expect("PNG 数据写进内存不会失败");
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 托盘图标的边长(像素)。StatusNotifier 的宿主会按自己的大小缩放。
+    const ICON_SIZE: u32 = 64;
 
     fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -346,26 +306,56 @@ mod tests {
         [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
     }
 
-    #[test]
-    fn icons_are_round_transparent_at_the_corners_and_colored_by_level() {
-        let mut edge_colors = Vec::new();
-        for level in LEVELS {
-            let (w, h, buf) = decode(&render_icon(level, 64));
-            assert_eq!((w, h), (64, 64));
-            assert_eq!(pixel(&buf, w, 0, 0)[3], 0, "{level:?}:角落应当透明");
-            assert_eq!(pixel(&buf, w, 63, 63)[3], 0);
-            // 圆盘靠边但在圆内的一点:不透明,颜色就是状态色。
-            let on_disc = pixel(&buf, w, 32, 6);
-            assert_eq!(on_disc[3], 255, "{level:?}:圆盘应当不透明");
-            assert_eq!(&on_disc[..3], &level_rgb(level), "{level:?}");
-            // 中心是浅色的点。
-            let center = pixel(&buf, w, 32, 32);
-            assert!(center[0] > on_disc[0] || center[1] > on_disc[1] || center[2] > on_disc[2], "{level:?}:中心应比圆盘浅");
-            edge_colors.push(on_disc);
+    /// 状态徽标的颜色(与 `qml/StatusPanelView.qml` 的 levelColors 一致)。
+    fn level_rgb(level: Level) -> [u8; 3] {
+        match level {
+            Level::Ok => [0x3f, 0xb9, 0x50],
+            Level::Warn => [0xe3, 0xb3, 0x41],
+            Level::Down => [0xf8, 0x51, 0x49],
+            Level::Unknown => [0x8b, 0x94, 0x9e],
         }
-        edge_colors.sort();
-        edge_colors.dedup();
-        assert_eq!(edge_colors.len(), 4, "四种级别的颜色必须互不相同");
+    }
+
+    /// 右下角四分之一里不透明、且颜色接近 `rgb` 的像素数:徽标的底色就在那里。
+    fn badge_pixels(buf: &[u8], width: u32, height: u32, rgb: [u8; 3]) -> usize {
+        let mut n = 0;
+        for y in height / 2..height {
+            for x in width / 2..width {
+                let p = pixel(buf, width, x, y);
+                let dist: i32 = (0..3).map(|i| (p[i] as i32 - rgb[i] as i32).pow(2)).sum();
+                if p[3] == 255 && dist < 40 * 40 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn icons_are_transparent_at_the_corners_and_carry_a_badge_in_the_level_color() {
+        let decoded: Vec<_> = LEVELS.iter().map(|level| (*level, decode(icon_bytes(*level)))).collect();
+        for (level, (w, h, buf)) in &decoded {
+            assert_eq!((*w, *h), (ICON_SIZE, ICON_SIZE), "{level:?}");
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                assert_eq!(pixel(buf, *w, x, y)[3], 0, "{level:?}:角落应当透明");
+            }
+            // 图标不能是空的:有足够多的不透明像素。
+            let opaque = buf.chunks(4).filter(|p| p[3] == 255).count();
+            assert!(opaque > (w * h) as usize / 3, "{level:?}:图标主体应当占画面的大部分");
+            // 右下角的徽标底色是这一级的状态色,并且比别的级别的状态色多得多。
+            let own = badge_pixels(buf, *w, *h, level_rgb(*level));
+            assert!(own >= 80, "{level:?}:右下角应有这一级状态色的徽标,只数到 {own} 个像素");
+            for other in LEVELS.into_iter().filter(|o| o != level) {
+                let theirs = badge_pixels(buf, *w, *h, level_rgb(other));
+                assert!(own > theirs * 3, "{level:?}:状态色应压过 {other:?}({own} 对 {theirs})");
+            }
+        }
+        // 四张图两两不同:级别不能只靠一张图的颜色区分。
+        for i in 0..decoded.len() {
+            for j in i + 1..decoded.len() {
+                assert_ne!(decoded[i].1 .2, decoded[j].1 .2, "{:?} 和 {:?} 的图标相同", decoded[i].0, decoded[j].0);
+            }
+        }
     }
 
     #[test]
@@ -376,6 +366,7 @@ mod tests {
         for level in LEVELS {
             let bytes = std::fs::read(icon_file(&target, level)).unwrap();
             assert_eq!(decode(&bytes).0, ICON_SIZE);
+            assert_eq!(bytes, icon_bytes(level), "写出去的就是编进程序的那张图");
         }
         assert!(std::fs::read_dir(&target).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "不留临时文件");
         #[cfg(unix)]

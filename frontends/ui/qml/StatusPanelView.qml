@@ -1,8 +1,8 @@
 import QtQuick
 
-// 托盘状态面板的内容:一张"链路图"。标题区是总体状态(一颗和托盘图标同形的圆点、一句摘要、一句说明哪里不对),
+// 托盘状态面板的内容:一张"链路图"。标题区是总体状态(拼说气泡的状态形象、一句摘要、一句说明哪里不对),
 // 下面是拼说的真实链路:前端 → Gateway → 拼音、语音 → 各个后端。每一环是一个站点,站点之间的连线跟着状态变色:
-// 正常时有光点沿线缓慢流过,不可用时连线断成虚线,未知时是灰色的点线。后端用引擎自己的颜色做小胶囊,挂在它服务的能力下面。
+// 正常时有光点沿线缓慢流过,不可用时连线断成虚线,未知时是灰色的点线。后端用引擎自己的颜色做卡片,挂在它服务的能力下面,状态和资源占用都在这一张卡里。
 // 只依赖 QtQuick,不碰窗口和平台:宿主(今天是 StatusPanel.qml 的 Window,Windows、macOS 以后各自的宿主)给它 `rows`、`level`、
 // `summary`,听它的 `settingsRequested`、`closeRequested`。数据格式见 src/overview.rs:rows 是
 // [{ text, level, kind, name, state, detail, key, color, caps, hosting, location, usage }](hosting、location 只有后端行有:容器或进程、本地或远程,没声明是"未知";usage 是后端自报的资源占用,排好的一行字,没有就是空;meters 是同一份占用拆成的数字 { cpu, memory, memory_limit, memory_text, disk_text, pids },读不到的项是 null,整个对象为 null 表示没报告),level 是 ok、warn、down、unknown 之一,
@@ -11,11 +11,11 @@ import QtQuick
 // 状态用文字加色两种方式表示(绿:正常,黄:降级或有后端没运行,红:不可用或连不上,灰:未知),颜色与托盘图标一致,
 // 每个站点都写着状态词,色盲用户读文字也一样完整。内容随绑定实时更新,面板开着时状态变了就地刷新。
 //
-// 资源占用:挂在每个后端的胶囊下面,一个后端一块,三行:名字加数据目录和进程数,CPU,内存。CPU 以单核为 100%,条画到一个核为止、数字照实写;
+// 后端卡片:每个后端一张卡,状态、托管方式、资源占用、不正常的原因都在这一张里,名字只写一次。第一行是状态点、名字、状态词,右边是"托管 · 位置 · 数据目录 · 进程数",其后是 CPU 和内存。CPU 以单核为 100%,条画到一个核为止、数字照实写;
 // 内存有上限时画占上限的比例条,没有上限就只写数字,不画没有依据的条;内存用到上限的 90% 以上时条和文字换成警示色并写"接近上限"。
 // 读不到的项整行不画,不写成 0。标题区末尾一行是各后端的合计,并说明有几个后端报告了读数。
 //
-// 动效只有两处:打开时站点依次浮现、圆点荡开一圈(一次);开着的时候连线上的光点缓慢流动(`motion` 为假时静止,光点停在固定位置)。
+// 动效只有两处:打开或状态变化时站点依次浮现、形象跳一下并荡开一圈(各一次);开着的时候连线上的光点缓慢流动(`motion` 为假时静止,光点停在固定位置)。
 // 宿主在面板不可见时把 `shown` 设为假,动画随之停下。
 Rectangle {
     id: view
@@ -47,7 +47,7 @@ Rectangle {
     readonly property real pad: 14
 
     // ---- 数据:把扁平的 rows 整理成链路上的站点 ----
-    // 站点 = 前端、Gateway、每种能力(挂着它的后端胶囊)、没有挂在任何能力下的后端("其他后端")。
+    // 站点 = 前端、Gateway、每种能力(挂着它的后端卡片)、没有挂在任何能力下的后端("其他后端")。
     // 一个后端可以服务不止一种能力,就在每个能力下各出现一次。
     function buildStations(list) {
         var out = [], lanes = [], backends = []
@@ -63,7 +63,7 @@ Rectangle {
                 if (item.kind === "capability") lanes.push(item)
             }
         }
-        // 资源占用是后端自己的,不属于哪一种能力:服务两种能力的后端,胶囊在两处各画一次,计量块只在第一处画(meterHere),免得读成两份。
+        // 资源占用是后端自己的,不属于哪一种能力:服务两种能力的后端,卡片在两处各画一次,资源只在第一处的卡里画(meterHere),免得读成两份。
         var placed = {}
         for (var b = 0; b < backends.length; b++)
             for (var l = 0; l < lanes.length; l++)
@@ -143,7 +143,7 @@ Rectangle {
     function localReveal(i) { return Math.max(0, Math.min(1, (reveal - i * 0.12) / 0.8)) }
     onShownChanged: {
         if (shown && motion) { revealAnimation.restart(); ripple.restart() }
-        else if (!shown) { revealAnimation.stop(); ripple.stop(); reveal = 2 }
+        else if (!shown) { revealAnimation.stop(); ripple.stop(); reveal = 2; hop.y = 0 }
     }
     NumberAnimation {
         id: revealAnimation
@@ -154,7 +154,7 @@ Rectangle {
     onLevelChanged: if (motion && shown) ripple.restart()
 
     // 给测试:此刻真正画出来的行(文字和色点颜色),以及按钮在面板里的位置。
-    // 行从真正画出来的站点和胶囊里收集,按 rows 的顺序返回(一个后端出现在两个能力下时只算一行)。
+    // 行从真正画出来的站点和后端卡片里收集,按 rows 的顺序返回(一个后端出现在两个能力下时只算一行)。
     function renderedRows() {
         var found = {}
         function take(it) { if (it && it.rowIndex >= 0 && found[it.rowIndex] === undefined) found[it.rowIndex] = { text: it.label, color: String(it.dot) } }
@@ -177,8 +177,23 @@ Rectangle {
         return { x: p.x, y: p.y, width: closeButton.width, height: closeButton.height }
     }
     readonly property color headerDotColor: levelColor(level)
+    // 标题区的形象:四张图在 art/(用 Codex 生成,来历见 art/README.md),经 build.rs 进 Qt 资源。
+    // 未知的级别名一律用"未知"那张,和状态色、状态词的退让一致。
+    readonly property string artBase: "qrc:/qt/qml/pinshuo/ui/art/"
+    readonly property var moodNames: ({ ok: "ok", warn: "warn", down: "down", unknown: "unknown" })
+    function moodName(name) { return moodNames[name] !== undefined ? moodNames[name] : moodNames.unknown }
+    function moodSource(name) { return artBase + "mood-" + moodName(name) + ".png" }
+    readonly property string mood: moodName(level)                       // 给测试:此刻显示的是哪一张
+    readonly property bool moodReady: mascot.status === Image.Ready      // 给测试:图真的加载成功了
 
-    width: 320
+    // 宽度:面板里现在除了链路,还有每个后端的"托管方式 · 位置"小标签、数据目录和进程数、CPU 与内存条。
+    // 原来的 320 像素扣掉内边距和主干缩进后,文字只剩约 220 像素:托管标签折行,"数据 … · N 个进程"被从左边截断,进度条短到看不出差别。
+    // 加宽到 440(正文约 340 像素)让这些一行放得下;宿主给出 `maxWidth`(所在屏幕的可用宽度减去边距)时不超过它,
+    // 但不窄于 `minWidth`,小屏上内容靠折行和省略号兜底,不会被裁掉。
+    readonly property real preferredWidth: 440
+    readonly property real minWidth: 300
+    property real maxWidth: 0       // 0 表示宿主没有给上限
+    width: maxWidth > 0 ? Math.max(minWidth, Math.min(preferredWidth, maxWidth)) : preferredWidth
     height: content.implicitHeight + pad * 2
     radius: 12
     color: paper
@@ -226,7 +241,7 @@ Rectangle {
         }
     }
 
-    // 一个站点的圆点:状态色的实心圆,中间一点浅色(和托盘图标同形),状态变了颜色渐变过去。
+    // 一个站点的圆点:状态色的实心圆,中间一点浅色,状态变了颜色渐变过去。
     component Node: Item {
         id: node
         property color tone: "#8b949e"
@@ -253,7 +268,7 @@ Rectangle {
         width: view.width - view.pad * 2
         spacing: 10
 
-        // 标题区:总体状态的圆点、摘要、哪里不对、关闭钮。底色是状态色的淡染,状态变了跟着渐变。
+        // 标题区:总体状态的形象、摘要、哪里不对、关闭钮。底色是状态色的淡染,状态变了跟着渐变。
         Rectangle {
             id: header
             width: parent.width
@@ -262,50 +277,61 @@ Rectangle {
             color: view.alpha(view.headerDotColor, 0.14)
             Behavior on color { ColorAnimation { duration: 240 } }
 
+            // 总体状态的形象:拼说的气泡(和托盘图标是同一个气泡),按状态换神态,底下垫一个状态色的圆盘,
+            // 所以状态仍然是"形象加颜色加文字"三重表达,不只靠颜色。
             Item {
                 id: orb
-                x: 14
+                x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: 34; height: 34
+                width: 66; height: 52
                 // 状态变化和面板打开时荡开的一圈(只一次)。
                 Rectangle {
                     id: rippleRing
-                    anchors.centerIn: parent
-                    width: 22; height: 22; radius: 11
+                    anchors.centerIn: disc
+                    width: disc.width; height: disc.height; radius: width / 2
                     color: "transparent"
                     border.width: 2
                     border.color: view.headerDotColor
                     opacity: 0
                     scale: 1
                 }
-                SequentialAnimation {
+                // 形象跳一下:只在状态变化和面板打开时一次,跟荡开的那一圈同时。
+                ParallelAnimation {
                     id: ripple
-                    ParallelAnimation {
-                        NumberAnimation { target: rippleRing; property: "scale"; from: 1; to: 1.55; duration: 760; easing.type: Easing.OutExpo }
-                        NumberAnimation { target: rippleRing; property: "opacity"; from: 0.7; to: 0; duration: 760; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: rippleRing; property: "scale"; from: 1; to: 1.5; duration: 760; easing.type: Easing.OutExpo }
+                    NumberAnimation { target: rippleRing; property: "opacity"; from: 0.7; to: 0; duration: 760; easing.type: Easing.OutQuad }
+                    SequentialAnimation {
+                        NumberAnimation { target: hop; property: "y"; to: -6; duration: 120; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: hop; property: "y"; to: 0; duration: 300; easing.type: Easing.OutExpo }
                     }
                 }
                 Rectangle {
-                    id: headerDot
-                    objectName: "headerDot"
+                    id: disc
+                    objectName: "headerDisc"
                     anchors.centerIn: parent
-                    width: 22; height: 22; radius: 11
-                    color: view.headerDotColor
+                    width: 46; height: 46; radius: 23
+                    color: view.alpha(view.headerDotColor, 0.26)
                     Behavior on color { ColorAnimation { duration: 240 } }
+                }
+                Image {
+                    id: mascot
+                    objectName: "headerMascot"
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: 1
+                    width: 64; height: 48
+                    source: view.moodSource(view.level)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    transform: Translate { id: hop }
                     Accessible.role: Accessible.StaticText
                     Accessible.name: "总体状态:" + view.levelWord(view.level)
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 7; height: 7; radius: 3.5
-                        color: "#ffffff"
-                        opacity: 0.8
-                    }
                 }
             }
             Column {
                 id: headerText
                 anchors.left: orb.right
-                anchors.leftMargin: 10
+                anchors.leftMargin: 8
                 anchors.right: closeButton.left
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
@@ -386,7 +412,7 @@ Rectangle {
                 y: 6
                 width: parent.width - 20
 
-                // 模型只给个数:状态变了站点原地更新(圆点和胶囊的颜色渐变过去),不重建。
+                // 模型只给个数:状态变了站点原地更新(圆点和后端卡片的颜色渐变过去),不重建。
                 Repeater {
                     id: stationList
                     model: view.stations.length
@@ -492,9 +518,10 @@ Rectangle {
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
                             }
-                            // 挂在这个能力下面的后端。
-                            Flow {
-                                visible: station.st.chips.length > 0
+                            // 挂在这个能力下面的后端:一个后端一张卡,状态、托管方式、资源占用、不正常的原因都在这一张里,不再分几处重复写名字。
+                            // 第一行:状态点、名字、(不正常时的状态词、内存接近上限)、右边是"托管 · 位置 · 数据目录 · 进程数";
+                            // 后面是 CPU、内存条(读得到才画);最后是不正常时的原因。服务两种能力的后端在两处各有一张卡,资源只在第一处。
+                            Column {
                                 width: parent.width
                                 spacing: 6
                                 Repeater {
@@ -509,123 +536,86 @@ Rectangle {
                                         readonly property color dot: view.levelColor(info.level)
                                         readonly property bool healthy: info.level === "ok"
                                         readonly property color engine: info.color !== "" ? info.color : "#9aa0a8"
-                                        height: 24
-                                        width: chipRow.implicitWidth + 18
-                                        radius: 12
-                                        // 引擎色做底色的淡染;不正常时边框换成状态色。
-                                        color: healthy ? view.alpha(engine, 0.16) : "transparent"
-                                        border.width: healthy ? 1 : 1.5
-                                        border.color: healthy ? view.alpha(engine, 0.55) : view.levelColor(info.level)
-                                        Behavior on color { ColorAnimation { duration: 240 } }
-                                        Behavior on border.color { ColorAnimation { duration: 240 } }
-                                        Accessible.role: Accessible.StaticText
-                                        Accessible.name: info.text + "," + view.levelWord(info.level)
-                                        Row {
-                                            id: chipRow
-                                            anchors.centerIn: parent
-                                            spacing: 6
-                                            Rectangle {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                width: 8; height: 8; radius: 4
-                                                color: chip.dot
-                                                Behavior on color { ColorAnimation { duration: 240 } }
-                                            }
-                                            Text {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: chip.info.name
-                                                color: view.ink
-                                                font.pixelSize: 12
-                                            }
-                                            // 托管方式和位置:"容器 · 本地"。Gateway 没声明就写"未知",不猜。
-                                            Text {
-                                                visible: chip.info.hosting !== ""
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: chip.info.hosting + " · " + chip.info.location
-                                                color: view.mute
-                                                font.pixelSize: 10
-                                            }
-                                            Text {
-                                                visible: !chip.healthy
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: chip.info.state
-                                                color: view.levelInk(chip.info.level)
-                                                font.pixelSize: 11
-                                                font.bold: true
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            // 后端自报的资源占用:一个后端一块,没报告的后端不占位。
-                            Column {
-                                width: parent.width
-                                spacing: 10
-                                Repeater {
-                                    model: station.st.chips.filter(function (c) { return c.meters && c.meterHere })
-                                    delegate: Item {
-                                        id: usageBlock
-                                        required property var modelData
-                                        readonly property var m: modelData.meters
-                                        readonly property bool hasCpu: m.cpu !== null && m.cpu !== undefined
-                                        readonly property bool hasMemory: m.memory !== null && m.memory !== undefined
+                                        // 资源占用:后端自报的,没报告的整块不画。
+                                        readonly property var m: info.meters
+                                        readonly property bool showMeters: m !== null && m !== undefined && info.meterHere === true
+                                        readonly property bool hasCpu: showMeters && m.cpu !== null && m.cpu !== undefined
+                                        readonly property bool hasMemory: showMeters && m.memory !== null && m.memory !== undefined
                                         readonly property bool hasLimit: hasMemory && m.memory_limit > 0
                                         readonly property real memoryRatio: hasLimit ? Math.min(1, m.memory / m.memory_limit) : 0
                                         readonly property bool near: hasLimit && m.memory / m.memory_limit >= view.memoryNear
-                                        readonly property string facts: {
+                                        // 右上角那一串:托管方式和位置(Gateway 没声明就写"未知",不猜),加数据目录和进程数。
+                                        readonly property string meta: {
                                             var parts = []
-                                            if (m.disk_text !== "") parts.push("数据 " + m.disk_text)
-                                            if (m.pids > 0) parts.push(m.pids + " 个进程")
+                                            if (info.hosting !== "") parts.push(info.hosting + " · " + info.location)
+                                            if (showMeters && m.disk_text !== "") parts.push("数据 " + m.disk_text)
+                                            if (showMeters && m.pids > 0) parts.push(m.pids + " 个进程")
                                             return parts.join(" · ")
                                         }
                                         width: parent.width
-                                        height: usageColumn.implicitHeight
+                                        height: cardColumn.implicitHeight + 16
+                                        radius: 8
+                                        // 引擎色做底色的淡染;不正常时边框换成状态色。
+                                        color: healthy ? view.alpha(engine, 0.10) : "transparent"
+                                        border.width: healthy ? 1 : 1.5
+                                        border.color: healthy ? view.alpha(engine, 0.5) : view.levelColor(info.level)
+                                        Behavior on color { ColorAnimation { duration: 240 } }
+                                        Behavior on border.color { ColorAnimation { duration: 240 } }
                                         Accessible.role: Accessible.StaticText
-                                        Accessible.name: modelData.name + " 资源占用:" + modelData.usage + (near ? ",内存接近上限" : "")
+                                        Accessible.name: info.text + "," + view.levelWord(info.level) + (showMeters && info.usage !== "" ? ",资源占用:" + info.usage : "") + (near ? ",内存接近上限" : "")
 
                                         Column {
-                                            id: usageColumn
-                                            width: parent.width
-                                            spacing: 3
-                                            // 名字(带引擎色的小点,和上面的胶囊对上号),右边是数据目录和进程数。
+                                            id: cardColumn
+                                            x: 10
+                                            y: 8
+                                            width: parent.width - 20
+                                            spacing: 4
                                             Item {
                                                 width: parent.width
-                                                height: 16
-                                                Rectangle {
-                                                    id: engineDot
+                                                height: 18
+                                                Row {
+                                                    id: lead
                                                     anchors.verticalCenter: parent.verticalCenter
-                                                    width: 6; height: 6; radius: 3
-                                                    color: modelData.color !== "" ? modelData.color : "#9aa0a8"
+                                                    spacing: 6
+                                                    Rectangle {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        width: 8; height: 8; radius: 4
+                                                        color: chip.dot
+                                                        Behavior on color { ColorAnimation { duration: 240 } }
+                                                    }
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: chip.info.name
+                                                        color: view.ink
+                                                        font.pixelSize: 12
+                                                        font.bold: true
+                                                    }
+                                                    Text {
+                                                        visible: !chip.healthy
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: chip.info.state
+                                                        color: view.levelInk(chip.info.level)
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                    }
+                                                    // 内存用到上限的九成以上:写出来,不只靠颜色。
+                                                    Text {
+                                                        visible: chip.near
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: "内存接近上限"
+                                                        color: view.levelInk("warn")
+                                                        font.pixelSize: 10
+                                                        font.bold: true
+                                                    }
                                                 }
                                                 Text {
-                                                    id: usageName
-                                                    anchors.left: engineDot.right
-                                                    anchors.leftMargin: 6
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: modelData.name
-                                                    color: view.ink
-                                                    font.pixelSize: 11
-                                                    font.bold: true
-                                                }
-                                                // 内存用到上限的九成以上:写出来,不只靠颜色。
-                                                Text {
-                                                    id: nearWord
-                                                    visible: usageBlock.near
-                                                    anchors.left: usageName.right
-                                                    anchors.leftMargin: 6
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: "内存接近上限"
-                                                    color: view.levelInk("warn")
-                                                    font.pixelSize: 10
-                                                    font.bold: true
-                                                }
-                                                Text {
-                                                    anchors.left: usageBlock.near ? nearWord.right : usageName.right
+                                                    visible: chip.meta !== ""
+                                                    anchors.left: lead.right
                                                     anchors.leftMargin: 8
                                                     anchors.right: parent.right
                                                     anchors.verticalCenter: parent.verticalCenter
-                                                    visible: usageBlock.facts !== ""
                                                     horizontalAlignment: Text.AlignRight
-                                                    text: usageBlock.facts
+                                                    text: chip.meta
                                                     color: view.mute
                                                     font.pixelSize: 10
                                                     elide: Text.ElideLeft
@@ -633,15 +623,15 @@ Rectangle {
                                             }
                                             // CPU:以单核为 100%,条画到一个核为止,数字照实写。
                                             Item {
-                                                visible: usageBlock.hasCpu
+                                                visible: chip.hasCpu
                                                 width: parent.width
                                                 height: 14
-                                                Text { id: cpuLabel; anchors.verticalCenter: parent.verticalCenter; text: "CPU"; color: view.mute; font.pixelSize: 10 }
+                                                Text { anchors.verticalCenter: parent.verticalCenter; text: "CPU"; color: view.mute; font.pixelSize: 10 }
                                                 Text {
                                                     id: cpuValue
                                                     anchors.right: parent.right
                                                     anchors.verticalCenter: parent.verticalCenter
-                                                    text: usageBlock.hasCpu ? usageBlock.m.cpu + "%" : ""
+                                                    text: chip.hasCpu ? chip.m.cpu + "%" : ""
                                                     color: view.ink
                                                     font.pixelSize: 11
                                                 }
@@ -655,7 +645,7 @@ Rectangle {
                                                     color: view.line
                                                     Rectangle {
                                                         height: parent.height; radius: 2
-                                                        width: parent.width * Math.min(1, (usageBlock.hasCpu ? usageBlock.m.cpu : 0) / 100)
+                                                        width: parent.width * Math.min(1, (chip.hasCpu ? chip.m.cpu : 0) / 100)
                                                         color: view.mute
                                                         Behavior on width { enabled: view.motion; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                                                     }
@@ -663,21 +653,21 @@ Rectangle {
                                             }
                                             // 内存:有上限画占上限的比例,没有上限只写数字。
                                             Item {
-                                                visible: usageBlock.hasMemory
+                                                visible: chip.hasMemory
                                                 width: parent.width
                                                 height: 14
-                                                Text { id: memLabel; anchors.verticalCenter: parent.verticalCenter; text: "内存"; color: view.mute; font.pixelSize: 10 }
+                                                Text { anchors.verticalCenter: parent.verticalCenter; text: "内存"; color: view.mute; font.pixelSize: 10 }
                                                 Text {
                                                     id: memValue
                                                     anchors.right: parent.right
                                                     anchors.verticalCenter: parent.verticalCenter
-                                                    text: usageBlock.m.memory_text
-                                                    color: usageBlock.near ? view.levelInk("warn") : view.ink
+                                                    text: chip.hasMemory ? chip.m.memory_text : ""
+                                                    color: chip.near ? view.levelInk("warn") : view.ink
                                                     font.pixelSize: 11
-                                                    font.bold: usageBlock.near
+                                                    font.bold: chip.near
                                                 }
                                                 Rectangle {
-                                                    visible: usageBlock.hasLimit
+                                                    visible: chip.hasLimit
                                                     anchors.left: parent.left
                                                     anchors.leftMargin: 34
                                                     anchors.right: memValue.left
@@ -687,29 +677,22 @@ Rectangle {
                                                     color: view.line
                                                     Rectangle {
                                                         height: parent.height; radius: 2
-                                                        width: parent.width * usageBlock.memoryRatio
-                                                        color: usageBlock.near ? view.levelInk("warn") : view.mute
+                                                        width: parent.width * chip.memoryRatio
+                                                        color: chip.near ? view.levelInk("warn") : view.mute
                                                         Behavior on width { enabled: view.motion; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                                                     }
                                                 }
                                             }
+                                            // 不正常时的原因:名字已经在上面,这里只写原因。
+                                            Text {
+                                                visible: !chip.healthy && chip.info.detail !== ""
+                                                width: parent.width
+                                                text: chip.info.detail
+                                                color: view.mute
+                                                font.pixelSize: 11
+                                                wrapMode: Text.WordWrap
+                                            }
                                         }
-                                    }
-                                }
-                            }
-                            // 不正常的后端的原因,一行一个。
-                            Column {
-                                width: parent.width
-                                spacing: 2
-                                Repeater {
-                                    model: station.st.chips.filter(function (c) { return c.level !== "ok" && c.detail !== "" })
-                                    delegate: Text {
-                                        required property var modelData
-                                        width: parent.width
-                                        text: modelData.name + ":" + modelData.detail
-                                        color: view.mute
-                                        font.pixelSize: 11
-                                        wrapMode: Text.WordWrap
                                     }
                                 }
                             }

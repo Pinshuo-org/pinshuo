@@ -72,6 +72,7 @@ Window {
         id: view
         focus: true
         shown: win.visible
+        maxWidth: Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth - 24 : 0    // 小屏上不超出可用区
         motion: TrayBridge.snapshotDir === ""     // 快照模式(测试)下没有持续动画,截图才稳定
         Keys.onEscapePressed: win.closePanel("escape")
         onSettingsRequested: {
@@ -86,7 +87,7 @@ Window {
         return {
             visible: win.visible, opens: win.opens, closes: win.closes, lastClose: win.lastClose,
             summary: view.summary, level: view.level, rows: view.renderedRows(),
-            headerDot: String(view.headerDotColor), total: view.totals.text, totalNote: view.totals.note,
+            headerDot: String(view.headerDotColor), mood: view.mood, moodReady: view.moodReady, total: view.totals.text, totalNote: view.totals.note,
             width: win.width, height: win.height, x: win.x, y: win.y,
             settingsButton: view.settingsButtonRect(), closeButton: view.closeButtonRect()
         }
