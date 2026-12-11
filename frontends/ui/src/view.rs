@@ -227,6 +227,13 @@ pub fn pinyin_sources_json(sources: &[pinshuo_proto::client::CandidateSources], 
     Value::Array(items).to_string()
 }
 
+/// 这个 Scene 的语音面板里有没有能被鼠标点的东西:选择卡,或识别中的通道视图(至少两路)。
+/// 点击带的 `scene_seq` 取最近一个这样的 Scene 的 seq,前端只认画着选择卡或通道视图的 Scene 的点击,
+/// 所以这里漏掉哪一种,那一种的点击就会被前端当成过期的悄悄丢掉(决策 0028)。
+pub fn voice_scene_takes_clicks(scene: &Scene) -> bool {
+    scene.voice.as_ref().is_some_and(|v| v.choice.is_some() || v.lanes.len() >= 2)
+}
+
 /// 通道视图(JSON 数组,每条通道一项):`id`、`name`、`color`、`state`、`marks`([文字, "s"|"d"] 段落,"d" 为有改动)、
 /// `diffs`(与其他通道的改动数,None 为共有的字太少)。
 /// 有通道还在识别时按"还在说"处理:末尾的改动不标。
@@ -628,6 +635,16 @@ mod multi_tests {
             voice: Some(VoicePanel { phase: SpeechPhase::Recognizing as i32, lanes, choice, ..Default::default() }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn clicks_are_taken_by_the_choice_and_by_two_or_more_lanes_only() {
+        let two = vec![lane("doubao", LaneState::Recognizing, "你好"), lane("sensevoice", LaneState::Recognizing, "")];
+        assert!(voice_scene_takes_clicks(&voice_with(two.clone(), None)), "the lanes view takes clicks while recognizing");
+        assert!(!voice_scene_takes_clicks(&voice_with(two[..1].to_vec(), None)), "one lane is the plain panel");
+        assert!(!voice_scene_takes_clicks(&Scene::default()), "no voice panel");
+        let choice = VoiceChoice { items: vec![item(&["doubao"], "甲"), item(&["xunfei"], "乙")], ..Default::default() };
+        assert!(voice_scene_takes_clicks(&voice_with(vec![], Some(choice))), "the choice card takes clicks");
     }
 
     #[test]

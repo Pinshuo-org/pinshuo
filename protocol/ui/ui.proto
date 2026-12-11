@@ -245,6 +245,7 @@ message HelperMessage {
     CancelRequested cancel_requested = 5;
     ChoicePicked choice_picked = 6;    // 鼠标点了选择卡的一项
     SegmentPicked segment_picked = 7;  // 鼠标点了分段条的一段(流式分段输入)
+    LanePicked lane_picked = 8;        // 识别还在进行时,鼠标点了对比面板里的一路通道
   }
 }
 
@@ -258,7 +259,7 @@ message HelperHello {
 message HelperFeatures {
   bool overlay = 1;          // 能显示不抢焦点、置顶的覆盖层窗口
   bool caret_follow = 2;     // 能按 Placement.caret 摆放
-  bool mouse_pick = 3;       // 选择卡能被鼠标点选:选择卡弹出期间窗口接收鼠标,点选经 ChoicePicked 送回。候选卡仍是点击穿透,不能点
+  bool mouse_pick = 3;       // 选择卡能被鼠标点选:选择卡弹出期间窗口接收鼠标,点选经 ChoicePicked 送回;对比面板(通道视图)里有文字的通道也能点,经 LanePicked 送回。候选卡仍是点击穿透,不能点
   bool animation = 4;        // 动画可用(减弱动效时仍为真,只是不播)
   // 辅助进程自己能找到系统候选窗(输入法框架弹出的那一个)在屏幕上的位置,并把卡片摆在那里;
   // 之后由它(而不是前端)让系统候选窗不可见。用于 Wayland:前端拿不到全局光标坐标,但合成器知道系统候选窗在哪
@@ -319,6 +320,13 @@ message SegmentPicked {
 
 // 用户点了语音面板上的取消。前端转成 SpeechCancel。
 message CancelRequested {}
+
+// 识别还在进行时(选择卡出现之前),用户用鼠标点了对比面板里的第 `index` 路通道(0 起,与 VoicePanel.lanes 同序)。
+// 前端转成 SpeechChoose(PICK_LANE):立即选用那一路此刻的文字。
+message LanePicked {
+  uint64 scene_seq = 1;
+  uint32 index = 2;
+}
 
 // 用户用鼠标点了选择卡里的一项(点击即确认)。前端转成 SpeechChoose(CONFIRM)。
 message ChoicePicked {

@@ -185,6 +185,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                             choice_id: choice.choice_id,
                             action: ChooseAction::Move as i32,
                             index,
+                            engine_id: String::new(),
                         })
                         .await
                         .map_err(|e| e.to_string())?;
@@ -197,6 +198,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                             choice_id: choice.choice_id,
                             action: ChooseAction::Confirm as i32,
                             index,
+                            engine_id: String::new(),
                         })
                         .await
                         .map_err(|e| e.to_string())?;

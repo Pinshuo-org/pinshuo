@@ -563,6 +563,11 @@ enum ChooseAction {
   CHOOSE_ACTION_UNSPECIFIED = 0;
   CHOOSE_ACTION_MOVE = 1;    // 移动高亮到 index,停止倒计时
   CHOOSE_ACTION_CONFIRM = 2; // 确认 index
+  // 识别还在进行时(录音中或等待结果,选择卡还没出现)点了某一路通道:立即选用该引擎此刻的文字
+  // (草稿或最终),停掉其余通道,推 SpeechFinal 并结束这一段。用 engine_id 指明通道;choice_id、index 忽略。
+  // 该通道没有文字或已失败:INVALID_REQUEST;不在识别中(包括选择卡已出现):UNKNOWN_SESSION。
+  // 不计入选中率记录:草稿不是最终文字,不能和选择卡上的人工选择放在一起算。
+  CHOOSE_ACTION_PICK_LANE = 3;
 }
 
 message SpeechChooseRequest {
@@ -570,6 +575,7 @@ message SpeechChooseRequest {
   uint64 choice_id = 2;
   ChooseAction action = 3;
   uint32 index = 4;
+  string engine_id = 5; // 只用于 PICK_LANE:被点的通道的引擎标识
 }
 
 message SpeechChooseResponse {

@@ -197,6 +197,8 @@ pub struct UiHandlers {
     pub cancel_requested: Option<Box<dyn Fn()>>,
     /// `(scene_seq, index)`:用户用鼠标点了选择卡的第 index 项。`scene_seq` 是画着选择卡的那个 Scene 的 seq。只交给当前拥有面板的订阅者。
     pub choice_picked: Option<ChoiceHandler>,
+    /// `(scene_seq, index)`:识别还在进行时,用户用鼠标点了对比面板(通道视图)的第 index 路。`index` 与 `VoicePanel.lanes` 同序。只交给当前拥有面板的订阅者。
+    pub lane_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index)`:用户用鼠标点了候选卡分段条的第 index 段。只交给当前拥有面板的订阅者。
     pub segment_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index_in_page, snapshot)`:用户用鼠标点了候选卡的一个候选。只交给当前拥有面板的订阅者。
@@ -927,6 +929,18 @@ impl Inner {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_picked) = &h.choice_picked {
                                     choice_picked(scene_seq, index);
+                                }
+                            })
+                        }));
+                    }
+                }
+                Some(HelperBody::LanePicked(picked)) => {
+                    if let Some((subscription, poster)) = self.owner_target() {
+                        let (scene_seq, index) = (picked.scene_seq, picked.index);
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(lane_picked) = &h.lane_picked {
+                                    lane_picked(scene_seq, index);
                                 }
                             })
                         }));

@@ -272,6 +272,32 @@ async fn choose(
             choice_id,
             action: action as i32,
             index,
+            engine_id: String::new(),
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        speech_choose_response::Outcome::Result(()) => Ok(()),
+        speech_choose_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+/// 识别还在进行时点了某一路通道(PICK_LANE)。
+async fn pick_lane(
+    client: &mut Client,
+    session: &str,
+    engine_id: &str,
+) -> Result<(), pb::ClientError> {
+    let response = bounded(
+        "SpeechChoose(PICK_LANE)",
+        client.speech_choose(SpeechChooseRequest {
+            session_id: session.to_string(),
+            choice_id: 0,
+            action: ChooseAction::PickLane as i32,
+            index: 0,
+            engine_id: engine_id.to_string(),
         }),
     )
     .await
@@ -1362,4 +1388,189 @@ async fn a_single_engine_final_is_corrected_but_its_drafts_are_not() {
     }
     rig.finish().await;
     std::fs::remove_dir_all(dir).ok();
+}
+
+fn hung() -> SpeechConfig {
+    SpeechConfig {
+        pending_polls: u32::MAX,
+        ..speech("永远不会出现")
+    }
+}
+
+#[tokio::test]
+async fn picking_a_lane_that_still_has_only_a_draft_uses_the_draft_at_once() {
+    // a 松开后先给很多份草稿才给最终文字;b 一直没有文字。a 有了草稿就点它:立即上屏草稿,不等最终结果。
+    let full = "今天天气很好";
+    let a = SpeechConfig {
+        pending_polls: 0,
+        draft_count: 50,
+        ..speech(full)
+    };
+    let mut rig = rig_with(
+        vec![("a", a, FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)],
+        0,
+        60_000,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events
+        .until("a 通道有了草稿", |event| match event {
+            session_event::Event::SpeechLanes(lanes)
+                if lanes.lanes.iter().any(|lane| {
+                    lane.engine_id == "a"
+                        && lane.state == LaneState::Recognizing as i32
+                        && !lane.text.is_empty()
+                }) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    pick_lane(&mut rig.client, &session, "a")
+        .await
+        .expect("点 a 应成功");
+    let text = events.final_text().await;
+    assert!(!text.is_empty() && full.starts_with(&text), "上屏的是 a 此刻的文字,实际 {text:?}");
+    events.ended().await;
+    assert!(!events.saw_choice(), "点选之后不应再出现选择卡");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn picking_a_lane_while_the_key_is_held_is_refused_until_it_has_text() {
+    // 按住期间引擎还没有文字:点选被拒绝,这一段照常,松开键仍然成功。
+    let mut rig = rig_with(
+        vec![
+            ("a", speech("甲乙丙"), FakeHealth::Ready),
+            ("b", speech("甲乙丁"), FakeHealth::Ready),
+        ],
+        0,
+        60_000,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    press_preferring(&mut rig.client, &session, &[])
+        .await
+        .expect("按下应成功");
+    let error = pick_lane(&mut rig.client, &session, "a")
+        .await
+        .expect_err("按住期间还没有文字");
+    assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32);
+    release(&mut rig.client, &session).await.expect("松开应成功");
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn picking_a_ready_lane_after_release_does_not_wait_for_the_others() {
+    // a 已有最终文字,b 一直不出结果:点 a 立即上屏,不等 b,也不等倒计时。
+    let mut rig = rig_with(
+        vec![
+            ("a", speech("先到的结果"), FakeHealth::Ready),
+            ("b", hung(), FakeHealth::Ready),
+        ],
+        0,
+        60_000,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events
+        .until("a 通道有最终文字", |event| match event {
+            session_event::Event::SpeechLanes(lanes)
+                if lanes
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.engine_id == "a" && lane.state == LaneState::Ready as i32) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    let started = Instant::now();
+    pick_lane(&mut rig.client, &session, "a")
+        .await
+        .expect("点 a 应成功");
+    assert_eq!(events.final_text().await, "先到的结果");
+    events.ended().await;
+    assert!(started.elapsed() < Duration::from_secs(5), "不应等落后的通道");
+    assert!(!events.saw_choice());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn picking_an_empty_or_unknown_lane_is_rejected_and_the_segment_goes_on() {
+    let mut rig = rig_with(
+        vec![
+            ("a", speech("先到的结果"), FakeHealth::Ready),
+            ("b", hung(), FakeHealth::Ready),
+        ],
+        0,
+        60_000,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events
+        .until("a 通道有最终文字", |event| match event {
+            session_event::Event::SpeechLanes(lanes)
+                if lanes
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.engine_id == "a" && lane.state == LaneState::Ready as i32) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    let empty = pick_lane(&mut rig.client, &session, "b")
+        .await
+        .expect_err("b 还没有文字");
+    assert_eq!(empty.code, ClientErrorCode::InvalidRequest as i32);
+    let unknown = pick_lane(&mut rig.client, &session, "nobody")
+        .await
+        .expect_err("没有这一路");
+    assert_eq!(unknown.code, ClientErrorCode::InvalidRequest as i32);
+    // 被拒绝之后这一段还在:点 a 照样成功。
+    pick_lane(&mut rig.client, &session, "a")
+        .await
+        .expect("点 a 应成功");
+    assert_eq!(events.final_text().await, "先到的结果");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn picking_a_lane_is_refused_once_the_choice_card_is_open() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    let error = pick_lane(&mut rig.client, &session, "a")
+        .await
+        .expect_err("选择卡已出现,用选择卡选");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect("选择卡照常可用");
+    assert_eq!(events.final_text().await, "今天天汽很号");
+    events.ended().await;
+    rig.finish().await;
 }

@@ -331,12 +331,27 @@ impl Client {
         action: ChooseAction,
         index: u32,
     ) -> Result<(), CallResult> {
-        let message = pb::SpeechChooseRequest {
+        self.speech_choose_request(pb::SpeechChooseRequest {
             session_id: session_id.to_string(),
             choice_id,
             action: action as i32,
             index,
-        };
+            engine_id: String::new(),
+        })
+    }
+
+    /// 识别还在进行时点了某一路通道:立即选用 `engine_id` 这一路此刻的文字,Gateway 推 `SpeechFinal` 并结束这一段。
+    pub fn speech_pick_lane(&self, session_id: &str, engine_id: &str) -> Result<(), CallResult> {
+        self.speech_choose_request(pb::SpeechChooseRequest {
+            session_id: session_id.to_string(),
+            choice_id: 0,
+            action: ChooseAction::PickLane as i32,
+            index: 0,
+            engine_id: engine_id.to_string(),
+        })
+    }
+
+    fn speech_choose_request(&self, message: pb::SpeechChooseRequest) -> Result<(), CallResult> {
         let response = call_with_deadline(
             self.speech_timeout,
             self.connection

@@ -62,6 +62,8 @@ struct State {
     subscription: u64,
     /// 画着选择卡的 Scene 的 seq。鼠标点击只认这些 Scene 上的选择(旧的或别的选择的点击忽略)。
     choice_scenes: BTreeSet<u64>,
+    /// 画着对比面板(通道视图,选择卡还没出现)的 Scene 的 seq。识别中的点选只认这些 Scene。
+    lane_scenes: BTreeSet<u64>,
     /// 此刻应显示的面板;`None` 表示没有。
     current: Option<VoiceViewContent>,
     /// 最近发出且还在等结果(或刚得到结果)的 Scene。
@@ -78,6 +80,7 @@ struct Shared {
     ui: Option<Arc<UiClient>>,
     cancel_requested: Box<dyn Fn()>,
     choice_picked: Box<dyn Fn(u32)>,
+    lane_picked: Box<dyn Fn(u32)>,
     state: RefCell<State>,
 }
 
@@ -89,11 +92,13 @@ pub struct VoiceView {
 impl VoiceView {
     /// `ui` 为 `None` 表示不用辅助进程(纯预编辑)。`cancel_requested`:用户点了面板上的取消。
     /// `choice_picked`:用户用鼠标点了选择卡的第 `index` 项(只在辅助进程画着这张选择卡时才会发生)。
+    /// `lane_picked`:识别还在进行时,用户用鼠标点了对比面板的第 `index` 路通道(只在辅助进程画着通道视图时才会发生)。
     pub fn new(
         host: Rc<dyn VoiceHost>,
         ui: Option<Arc<UiClient>>,
         cancel_requested: impl Fn() + 'static,
         choice_picked: impl Fn(u32) + 'static,
+        lane_picked: impl Fn(u32) + 'static,
     ) -> VoiceView {
         VoiceView {
             shared: Rc::new(Shared {
@@ -101,6 +106,7 @@ impl VoiceView {
                 ui,
                 cancel_requested: Box::new(cancel_requested),
                 choice_picked: Box::new(choice_picked),
+                lane_picked: Box::new(lane_picked),
                 state: RefCell::new(State::default()),
             }),
         }
@@ -190,6 +196,7 @@ impl VoiceView {
             let mut state = shared.state.borrow_mut();
             state.current = None;
             state.choice_scenes.clear();
+            state.lane_scenes.clear();
             state.latest_seq = 0;
             state.helper_shown = false;
             state.preedit_drawn = false;
@@ -226,6 +233,7 @@ impl Shared {
         let on_result: Weak<Shared> = Rc::downgrade(self);
         let on_cancel: Weak<Shared> = Rc::downgrade(self);
         let on_pick: Weak<Shared> = Rc::downgrade(self);
+        let on_lane: Weak<Shared> = Rc::downgrade(self);
         let on_lost: Weak<Shared> = Rc::downgrade(self);
         let handlers = UiHandlers {
             scene_result: Some(Box::new(move |seq, state, failure| {
@@ -241,6 +249,11 @@ impl Shared {
             choice_picked: Some(Box::new(move |scene_seq, index| {
                 if let Some(shared) = on_pick.upgrade() {
                     shared.on_choice_picked(scene_seq, index);
+                }
+            })),
+            lane_picked: Some(Box::new(move |scene_seq, index| {
+                if let Some(shared) = on_lane.upgrade() {
+                    shared.on_lane_picked(scene_seq, index);
                 }
             })),
             link_lost: Some(Box::new(move |reason| {
@@ -304,6 +317,13 @@ impl Shared {
             } else if seq != 0 {
                 state.choice_scenes.insert(seq);
             }
+            if content.choice.is_none() && content.lanes.len() >= 2 {
+                if seq != 0 {
+                    state.lane_scenes.insert(seq);
+                }
+            } else {
+                state.lane_scenes.clear(); // 通道视图已经收起或换成选择卡:之前 Scene 上的点击不再有效
+            }
             if seq != 0 {
                 state.latest_seq = seq;
                 None
@@ -339,6 +359,7 @@ impl Shared {
             let mut state = self.state.borrow_mut();
             state.current = None;
             state.choice_scenes.clear();
+            state.lane_scenes.clear();
             state.latest_seq = 0;
             // 只清我们自己画的预编辑。没画过(点按、辅助进程在显示、已经清过一次)就不碰:那里可能是应用或别的输入法的预编辑。
             let wipe = state.preedit_drawn;
@@ -403,6 +424,13 @@ impl Shared {
             return;
         }
         (self.choice_picked)(index);
+    }
+
+    fn on_lane_picked(&self, scene_seq: u64, index: u32) {
+        if scene_seq == 0 || !self.state.borrow().lane_scenes.contains(&scene_seq) {
+            return;
+        }
+        (self.lane_picked)(index);
     }
 
     fn on_result_timeout(&self) {

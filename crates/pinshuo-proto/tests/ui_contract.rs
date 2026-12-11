@@ -14,7 +14,7 @@ use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
     frontend_message, helper_message, Appearance, CandidateCard, CandidatePicked, CardSegment, DisplayState,
     ExitStyle, FrontendHello, FrontendMessage, HelperFeatures, HelperHello, HelperMessage,
-    Platform, Scene, SceneResult, SegmentPicked, VoiceOutcome, VoicePanel,
+    LanePicked, Platform, Scene, SceneResult, SegmentPicked, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::{FILE_DESCRIPTOR_SET, UI_PROTOCOL_VERSION};
 use prost::Message;
@@ -56,6 +56,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     ("CardSegment", &[("text", 1, "string"), ("resolved", 2, "bool"), ("focused", 3, "bool")]),
     ("SegmentPicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
+    ("LanePicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
     (
         "VoicePanel",
         &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string"), ("record", 8, "repeated EngineRecord")],
@@ -85,6 +86,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("page_requested", 4, "PageRequested"),
             ("cancel_requested", 5, "CancelRequested"),
             ("segment_picked", 7, "SegmentPicked"),
+            ("lane_picked", 8, "LanePicked"),
         ],
     ),
     ("HelperHello", &[("protocol_version", 1, "uint32"), ("helper_version", 2, "string"), ("features", 3, "HelperFeatures")]),
@@ -423,6 +425,9 @@ fn optional_fields_distinguish_unset_from_default() {
     let decoded = CandidateCard::decode(card.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.segments, card.segments);
     let msg = HelperMessage { message: Some(helper_message::Message::SegmentPicked(SegmentPicked { scene_seq: 7, index: 1 })) };
+    let decoded = HelperMessage::decode(msg.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded, msg);
+    let msg = HelperMessage { message: Some(helper_message::Message::LanePicked(LanePicked { scene_seq: 9, index: 1 })) };
     let decoded = HelperMessage::decode(msg.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded, msg);
     assert!(!HelperFeatures::default().segment_pick);

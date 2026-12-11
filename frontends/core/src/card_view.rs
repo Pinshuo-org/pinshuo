@@ -217,6 +217,7 @@ impl Shared {
             // 卡片没有取消按钮:cancel_requested、choice_picked 留空。
             cancel_requested: None,
             choice_picked: None,
+            lane_picked: None,
             segment_picked: Some(Box::new({
                 let weak = Rc::downgrade(self);
                 move |seq, index| {

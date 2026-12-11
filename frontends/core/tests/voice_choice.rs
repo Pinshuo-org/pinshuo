@@ -394,3 +394,48 @@ fn choice_mouse() {
     assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the final result ends the segment");
     assert_eq!(r.host.commits(), vec!["你号".to_string()], "the clicked text is committed");
 }
+
+// 鼠标:识别还在进行时(选择卡出现之前)点对比面板的一路通道 -> PICK_LANE,带那一路的引擎标识。
+// 没有文字的通道、没画过通道的 scene_seq、选择卡出现之后的点击都忽略。
+#[test]
+fn lane_mouse_picks_that_engine_at_once() {
+    isolate_config();
+    let ui = UiRig::new();
+    let r = Rig::with_ui(Some(ui.client().clone()));
+    r.begin_segment();
+    push_choose_ok(&r.gw);
+    r.gw.push_event(ev_lanes(
+        &[lane("doubao", pb::LaneState::Recognizing, "你好"), lane("xunfei", pb::LaneState::Recognizing, "")],
+        &[],
+    ));
+    let mut lanes_seq = 0;
+    assert!(
+        r.pump_until(|| {
+            if let Some(s) = ui.helper().scenes().last() {
+                if s.lanes.len() == 2 {
+                    lanes_seq = s.seq;
+                }
+            }
+            lanes_seq != 0
+        }),
+        "the helper gets the lanes scene"
+    );
+    assert!(ui.helper().push_lane_picked(lanes_seq + 100, 0), "a click for a scene that never carried lanes is sent");
+    assert!(ui.helper().push_lane_picked(lanes_seq, 1), "a click on the lane without text is sent");
+    assert!(ui.helper().push_lane_picked(lanes_seq, 9), "a click past the last lane is sent");
+    assert!(ui.helper().push_lane_picked(lanes_seq, 0), "a click on the lane with text is sent");
+    assert!(r.pump_until(|| choose_calls(&r).len() == 1), "only the click on a lane with text sends SpeechChoose");
+    let calls = choose_calls(&r);
+    assert!(
+        calls[0].action == pb::ChooseAction::PickLane as i32 && calls[0].engine_id == "doubao",
+        "the click picks the first engine (the other clicks were ignored)"
+    );
+    // 已经发出的点选在 SpeechFinal 之前不会再发第二次。
+    assert!(ui.helper().push_lane_picked(lanes_seq, 0), "a second click is sent");
+    r.pump_until(|| false);
+    assert_eq!(choose_calls(&r).len(), 1, "no second SpeechChoose while the first is pending");
+    r.gw.push_event(ev_final("你好"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the final result ends the segment");
+    assert_eq!(r.host.commits(), vec!["你好".to_string()], "the picked lane's text is committed");
+}

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, CandidatePicked, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, Placement, Scene, SegmentPicked};
+use pinshuo_proto::ui::{helper_message, Appearance, CandidatePicked, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene, SegmentPicked};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -111,6 +111,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "choicePick"]
         fn choice_pick(self: &UiBridge, index: i32);
+
+        /// 识别还在进行时,对比面板里鼠标点了第 `index` 路通道:经界面协议回到前端(LanePicked),前端立即选用这一路此刻的文字。
+        #[qinvokable]
+        #[cxx_name = "lanePick"]
+        fn lane_pick(self: &UiBridge, index: i32);
 
         /// 候选卡分段条里鼠标点了第 `index` 段(SegmentPicked):前端把光标移到那一段。
         #[qinvokable]
@@ -259,6 +264,15 @@ impl qobject::UiBridge {
         }
     }
 
+    pub fn lane_pick(&self, index: i32) {
+        let Ok(index) = u32::try_from(index) else { return };
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::LanePicked(LanePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
+            });
+        }
+    }
+
     pub fn segment_pick(&self, index: i32) {
         let Ok(index) = u32::try_from(index) else { return };
         if let Some(outbox) = OUTBOX.get() {
@@ -355,7 +369,7 @@ impl Sink for QtSink {
         // 回话按前端发来的内容算(收起就是 HIDDEN),界面自己补的"完成"不影响它。
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
         let seq = (scene.seq & 0x7fff_ffff) as i32;
-        if scene.voice.as_ref().is_some_and(|v| v.choice.is_some()) {
+        if crate::view::voice_scene_takes_clicks(&scene) {
             PICK_SEQ.store(scene.seq, Ordering::SeqCst);
         }
         if let Some(card) = scene.card.as_ref().filter(|c| !c.segments.is_empty()) {

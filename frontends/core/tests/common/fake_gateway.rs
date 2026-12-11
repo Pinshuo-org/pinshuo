@@ -21,6 +21,9 @@ use pinshuo_proto::client as pb;
 use pinshuo_proto::client::client_service_server::{ClientService, ClientServiceServer};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{mpsc, oneshot, Notify};
+
+/// 真 Gateway 接受的一段字母的最大长度(`gateway/src/frontend/pinyin_segments.rs` 的 `MAX_LETTERS`)。
+pub const RESOLVE_MAX_LETTERS: usize = 64;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
 
@@ -100,6 +103,8 @@ pub struct Call {
     pub choice_id: u64,
     pub action: i32,
     pub index: u32,
+    /// SpeechChoose(PICK_LANE)的通道引擎标识。
+    pub engine_id: String,
     pub frontend_id: String,
     pub speech_engines: Vec<String>,
     /// `PinyinResolve`、`PinyinResolveCancel`:段号、修订号、字母、被顶掉的旧修订号。
@@ -431,6 +436,8 @@ impl ClientService for Service {
         request: Request<pb::PinyinResolveRequest>,
     ) -> Result<Response<pb::PinyinResolveResponse>, Status> {
         let req = request.into_inner();
+        let letters_len = req.letters.len();
+        let letters_ascii_alpha = req.letters.bytes().all(|b| b.is_ascii_alphabetic());
         self.0.record(Call {
             method: "PinyinResolve".into(),
             session_id: req.session_id,
@@ -441,8 +448,19 @@ impl ClientService for Service {
             ..Default::default()
         });
         if self.0.pinyin_resolve.len() == 0 {
+            // 与真 Gateway 一致(`gateway/src/frontend/pinyin_segments.rs`):一段只能是 1 到 64 个 a-z。
+            let valid = (1..=RESOLVE_MAX_LETTERS).contains(&letters_len)
+                && letters_ascii_alpha;
+            let outcome = if valid {
+                pb::pinyin_resolve_response::Outcome::Accepted(())
+            } else {
+                pb::pinyin_resolve_response::Outcome::Error(pb::ClientError {
+                    code: pb::ClientErrorCode::InvalidRequest as i32,
+                    message: "段的字母只能是 a 到 z,长度 1 到 64".into(),
+                })
+            };
             return Ok(Response::new(pb::PinyinResolveResponse {
-                outcome: Some(pb::pinyin_resolve_response::Outcome::Accepted(())),
+                outcome: Some(outcome),
             }));
         }
         self.0.answer("PinyinResolve", &self.0.pinyin_resolve).await
@@ -514,6 +532,7 @@ impl ClientService for Service {
             choice_id: request.choice_id,
             action: request.action,
             index: request.index,
+            engine_id: request.engine_id,
             ..Default::default()
         });
         self.0.answer("SpeechChoose", &self.0.speech_choose).await

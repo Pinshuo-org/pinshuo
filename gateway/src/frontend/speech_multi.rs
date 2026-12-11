@@ -735,6 +735,9 @@ pub(crate) async fn choose(
     if st.closed {
         return Err(Failure::unknown_session());
     }
+    if request.action == ChooseAction::PickLane as i32 {
+        return pick_lane(core, session, &mut st, &request.engine_id).await;
+    }
     let Some(seg) = st.speech.as_mut() else {
         return Err(Failure::unknown_session());
     };
@@ -775,7 +778,47 @@ pub(crate) async fn choose(
             Ok(())
         }
         ChooseAction::Unspecified => Err(Failure::invalid_request("没有指定选择动作")),
+        ChooseAction::PickLane => unreachable!("PICK_LANE 在上面已经处理"),
     }
+}
+
+/// SpeechChoose(PICK_LANE):识别还在进行时(录音中或等结果,选择卡还没出现),用户点了某一路通道。
+/// 立即选用这一路此刻的文字(最终文字按原样,草稿按词表替换),推 SpeechFinal 并结束这一段;
+/// `end_segment` 会取消其余通道,录音随之停止。不计入选中率记录:草稿不是最终文字,不能和选择卡上的人工选择放在一起算。
+async fn pick_lane(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+    st: &mut SessionState,
+    engine_id: &str,
+) -> Result<(), Failure> {
+    let Some(seg) = st.speech.as_ref() else {
+        return Err(Failure::unknown_session());
+    };
+    if !matches!(seg.phase, Phase::Listening | Phase::Recognizing) {
+        return Err(Failure::unknown_session());
+    }
+    let gen = seg.gen;
+    let Some(multi) = seg.multi.as_ref() else {
+        return Err(Failure::unknown_session());
+    };
+    let Some(lane) = multi.lanes.iter().find(|lane| lane.id == engine_id) else {
+        return Err(Failure::invalid_request("没有这一路通道"));
+    };
+    if !matches!(
+        lane.state,
+        LaneState::Listening | LaneState::Recognizing | LaneState::Ready
+    ) || lane.text.trim().is_empty()
+    {
+        return Err(Failure::invalid_request("这一路还没有文字"));
+    }
+    let text = if lane.state == LaneState::Ready {
+        lane.text.clone()
+    } else {
+        core.gateway.correct_speech(&lane.text).text
+    };
+    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
+    end_segment(core, session, st, gen, None).await;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

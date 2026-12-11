@@ -22,7 +22,7 @@ use pinshuo_proto::ui::frontend_message::Message as FrontendBody;
 use pinshuo_proto::ui::helper_message::Message as HelperBody;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
-    CancelRequested, CandidatePicked, ChoicePicked, DisplayFailure, DisplayState, FrontendMessage, HelperFeatures, HelperHello,
+    CancelRequested, CandidatePicked, ChoicePicked, DisplayFailure, DisplayState, LanePicked, FrontendMessage, HelperFeatures, HelperHello,
     HelperMessage, SceneResult, SegmentPicked,
 };
 use tokio::net::UnixListener;
@@ -209,6 +209,11 @@ impl State {
     /// 给当前流推一个 `CancelRequested`。返回是否有流可推。
     pub fn push_cancel(&self) -> bool {
         self.push(HelperBody::CancelRequested(CancelRequested {}))
+    }
+
+    /// 给当前流推一个 `LanePicked`(模拟识别中鼠标点了对比面板的第 `index` 路通道)。返回是否有流可推。
+    pub fn push_lane_picked(&self, scene_seq: u64, index: u32) -> bool {
+        self.push(HelperBody::LanePicked(LanePicked { scene_seq, index }))
     }
 
     /// 给当前流推一个 `ChoicePicked`(模拟鼠标点了选择卡的第 `index` 项)。`scene_seq` 是 Scene 的 seq。返回是否有流可推。

@@ -494,10 +494,10 @@ Window {
           : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
-    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现、候选卡带分段条时例外:窗口接收鼠标,可以点选。
+    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现、对比面板里有通道已有文字、候选卡带分段条时例外:窗口接收鼠标,可以点选。
     // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !root.segMode ? Qt.WindowTransparentForInput : 0)
+           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !(root.multiShown && root.lanePickable) && !root.segMode ? Qt.WindowTransparentForInput : 0)
            | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode === 3 ? Qt.Tool : 0))
 
     // ---- 摆放 ----
@@ -1349,6 +1349,14 @@ Window {
     readonly property bool choiceOn: choiceData !== null
     readonly property var litIds: (choiceOn && choiceData.rows.length > 0) ? choiceData.rows[clampHl(choiceData.highlight)].ids : []
     readonly property bool laneOn: !choiceOn && laneList.length >= 2
+    // 识别还在进行时,对比面板里有一路已经有文字:这一路能点,点了立即选用它此刻的文字(前端转成 SpeechChoose PICK_LANE)。
+    // 这时窗口要接收鼠标,否则点击会穿到下面的应用,应用重置输入框,整句语音被取消。没有文字的通道点不了,所以全都没有文字时仍然穿透。
+    function laneCanPick(l) { return l.state !== "failed" && l.state !== "no_speech" && cellsText(laneMarks(l.marks)).length > 0 }
+    readonly property bool lanePickable: {
+        if (!laneOn) return false
+        for (var i = 0; i < laneList.length; ++i) if (laneCanPick(laneList[i])) return true
+        return false
+    }
     readonly property bool multiWanted: ui.voiceVisible && (choiceOn || laneOn)
     property bool multiShown: false             // 面板还在屏幕上(含离场动画)
     property real mAppear: 0                    // 入场弹簧 / 离场淡出
@@ -1977,8 +1985,27 @@ Window {
                         halfW: 0.24 + 0.16 * lane.en
                         peak: root.calm || lane.dormant ? 0 : (lane.st === "listen" ? 0.7 + 0.3 * lane.en : (lane.st === "recognizing" ? 0.9 : (lane.settle < 1 ? 0.9 : 0)))
                     }
-                    Accessible.role: Accessible.StaticText
+                    readonly property bool pickable: !dormant && plain.length > 0
+                    Accessible.role: pickable ? Accessible.Button : Accessible.StaticText
                     Accessible.name: modelData.name + root.laneBadge(st) + (plain.length ? ":" + plain : "")
+                    Accessible.onPressAction: if (pickable) ui.lanePick(index)
+
+                    // 整行可点:点击即选用这一路此刻的文字(识别还在进行时;前端转成 SpeechChoose PICK_LANE)。没有文字的通道点不了。
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: Qt.rgba(1, 1, 1, 0.07)
+                        visible: lane.pickable && laneMa.containsMouse
+                    }
+                    MouseArea {
+                        id: laneMa
+                        z: 10
+                        anchors.fill: parent
+                        enabled: lane.pickable
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ui.lanePick(lane.index)
+                    }
 
                     Column {
                         x: 12

@@ -259,6 +259,8 @@ struct Inner {
     last_choice_id: Cell<u64>,
     /// 已发 CONFIRM,等 Gateway 推 `SpeechFinal`;这段时间键只吞掉。
     choice_pending: Cell<bool>,
+    /// 已发 PICK_LANE,等 Gateway 推 `SpeechFinal`;这段时间语音键的抬起只吞掉,不再发 `SpeechRelease`。
+    lane_pending: Cell<bool>,
     last_event_seq: Cell<u64>,
     /// 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
     stream_session_id: RefCell<String>,
@@ -281,6 +283,7 @@ impl VoiceController {
         let inner = Rc::new_cyclic(|weak: &Weak<Inner>| {
             let on_cancel = weak.clone();
             let on_pick = weak.clone();
+            let on_lane = weak.clone();
             let view = VoiceView::new(
                 host.clone(),
                 ui,
@@ -295,6 +298,11 @@ impl VoiceController {
                 move |index| {
                     if let Some(inner) = on_pick.upgrade() {
                         inner.pick_choice(index);
+                    }
+                },
+                move |index| {
+                    if let Some(inner) = on_lane.upgrade() {
+                        inner.pick_lane(index);
                     }
                 },
             );
@@ -318,6 +326,7 @@ impl VoiceController {
                 choice: RefCell::new(None),
                 last_choice_id: Cell::new(0),
                 choice_pending: Cell::new(false),
+                lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
                 stream_session_id: RefCell::new(String::new()),
                 stream: RefCell::new(None),
@@ -359,6 +368,13 @@ impl VoiceController {
     /// 鼠标点了选择卡的第 `index` 项(0 起)。等同于按下对应数字键。界面的 `ChoicePicked` 经它进来。
     pub fn pick_choice(&self, index: u32) {
         self.inner.pick_choice(index);
+    }
+
+    /// 识别还在进行时(选择卡出现之前),鼠标点了对比面板的第 `index` 路通道(0 起,与通道视图同序)。
+    /// 立即选用这一路此刻的文字:发 `SpeechChoose`(PICK_LANE),Gateway 停掉其余通道、推 `SpeechFinal` 上屏。界面的 `LanePicked` 经它进来。
+    /// 这一路还没有文字时什么也不做。
+    pub fn pick_lane(&self, index: u32) {
+        self.inner.pick_lane(index);
     }
 
     /// 应用重置了输入框:若在语音中则取消语音。
@@ -461,6 +477,9 @@ impl Inner {
         self.reset_timer(); // 延迟浮层还没到点就松开:点按,永远不画
         if !self.active.get() || !self.session.is_open() {
             return true;
+        }
+        if self.lane_pending.get() {
+            return true; // 按住时点了一路通道:这一段已经由点选结束,松键不再发 SpeechRelease,只吞掉抬起
         }
         if let Err(res) = self.session.client().speech_release(&self.session.id()) {
             self.warn(&res);
@@ -786,6 +805,7 @@ impl Inner {
     }
 
     fn end_local(&self) {
+        self.lane_pending.set(false);
         self.key_down.set(false);
         self.set_active(false);
         self.shown.set(false);
@@ -872,6 +892,31 @@ impl Inner {
             return;
         }
         self.confirm_choice(index);
+    }
+
+    fn pick_lane(&self, index: u32) {
+        if !self.active.get() || self.choice.borrow().is_some() || self.lane_pending.get() {
+            return;
+        }
+        let engine_id = match self.lanes.borrow().get(index as usize) {
+            Some(lane) if !lane.text.trim().is_empty() => lane.engine_id.clone(),
+            _ => return,
+        };
+        self.lane_pending.set(true);
+        match self.session.client().speech_pick_lane(&self.session.id(), &engine_id) {
+            Ok(()) => {} // 之后 Gateway 推 SpeechFinal,由它结束
+            Err(res) => {
+                self.warn(&res);
+                self.lane_pending.set(false);
+                if unknown_session(&res) {
+                    // 这一段已经结束(或会话不认识了):与其余语音调用同样处理,面板直接收起。
+                    self.close_event_stream();
+                    self.session.forget();
+                    self.end_local();
+                    self.clear_panel(false);
+                }
+            }
+        }
     }
 
     fn choice_len(&self) -> Option<u32> {

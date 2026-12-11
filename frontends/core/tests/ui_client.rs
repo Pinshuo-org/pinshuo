@@ -49,6 +49,7 @@ impl Sub {
             choice_picked: Some(Box::new(move |seq, index| c.borrow_mut().push(Event::Choice(seq, index)))),
             segment_picked: Some(Box::new(move |seq, index| e.borrow_mut().push(Event::Segment(seq, index)))),
             candidate_picked: Some(Box::new(move |seq, index, snapshot| f.borrow_mut().push(Event::Candidate(seq, index, snapshot)))),
+            lane_picked: None,
             link_lost: Some(Box::new(move |reason| d.borrow_mut().push(Event::LinkLost(reason.to_string())))),
         };
         Sub { id: client.subscribe(handlers, host.main_thread_poster()), events }
