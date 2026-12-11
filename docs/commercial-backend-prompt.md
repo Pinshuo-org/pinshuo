@@ -25,7 +25,7 @@ The prompts describe only what the committed Pinshuo code actually does (the con
 ## 这个后端在仓库里的位置(以仓库里已提交的代码为准)
 
 - 这个输入法还没有预置的位置。后端 id 由你和我商定(1 到 32 个字母、数字、短横线或下划线),目录用 backends/<id>/。
-- Gateway 里新增后端不改 Gateway 代码,只在配置里登记:`[[backend]]` 写 id 和 address(例如 `unix:/run/pinshuo/<id>.sock`),并在 `[gateway]` 的 `pinyin_engines`(拼音)或 `speech_engines`(语音)里写上这个 id;只登记不写,两个后端声明同一能力时 Gateway 启动会报冲突。未知字段会报错,字段名要对照 deploy/gateway.example.toml。
+- Gateway 里新增后端不改 Gateway 代码,只要把套接字放进共享目录(`unix:/run/pinshuo/<id>.sock`):Gateway 启动时自动登记(决策 0029),按声明的能力和优先级(`param.pinshuo.dev/pinyin-priority`、`param.pinshuo.dev/speech-priority`,数字小的在前,没写按 100)排进 `pinyin_engines`(拼音)和 `speech_engines`(语音)。只有要比默认更长的超时,或要固定顺序时,才在配置里写 `[[backend]]` 和这两个列表,写了的以写的为准。未知字段会报错,字段名要对照 deploy/gateway.example.toml。
 - 不要改已提交的 deploy/gateway.toml。把它复制成本机配置(被忽略的路径),在副本里登记,用环境变量 `PINSHUO_GATEWAY_CONFIG` 指向它。
 
 ## 先读,再动手
@@ -102,7 +102,7 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 ## Where this backend sits in the repository (as committed code says)
 
 - This IME has no preset place. Agree the backend id with me (1 to 32 letters, digits, hyphens or underscores); the directory is backends/<id>/.
-- Adding a backend does not change Gateway code; it is only registered in the config: a `[[backend]]` with id and address (for example `unix:/run/pinshuo/<id>.sock`), and the id in `pinyin_engines` (pinyin) or `speech_engines` (voice) under `[gateway]`. If it is registered but not listed there, the Gateway reports a conflict at start-up when two backends declare the same capability. Unknown fields are errors, so check the field names against deploy/gateway.example.toml.
+- Adding a backend does not change Gateway code; it only has to put its socket in the shared directory (`unix:/run/pinshuo/<id>.sock`): the Gateway registers it at start-up (decision 0029) and orders it into `pinyin_engines` (pinyin) and `speech_engines` (voice) by its declared capabilities and priorities (`param.pinshuo.dev/pinyin-priority`, `param.pinshuo.dev/speech-priority`, smaller comes first, 100 when unset). Write a `[[backend]]` and the two lists in the config only for a longer timeout than the default or a fixed order; what is written wins. Unknown fields are errors, so check the field names against deploy/gateway.example.toml.
 - Do not edit the committed deploy/gateway.toml. Copy it to a local, ignored path, register the backend in the copy, and point `PINSHUO_GATEWAY_CONFIG` at it.
 
 ## Read first, then act

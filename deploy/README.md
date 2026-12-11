@@ -4,7 +4,7 @@
 
 ## 目录内容
 
-- `gateway.toml`:容器编排使用的 Gateway 配置。前端监听 `unix:/run/pinshuo/gateway.sock`,后端指向共享目录里的 `unix:/run/pinshuo/doubao.sock`。
+- `gateway.toml`:容器编排使用的 Gateway 配置。前端监听 `unix:/run/pinshuo/gateway.sock`,后端由共享目录自动登记(`gateway.discover`,决策 0029):启动时扫描 `/run/pinshuo/*.sock`,按各后端声明的优先级生成语音和拼音引擎列表;超时比默认长的后端(豆包、搜狗、讯飞、QQ、百度、微信、万象)仍写 `[[backend]]`。新起的后端要重启 Gateway 才会加入。
 - `gateway.example.toml`:配置字段全量参考与默认值说明(含测试断言)。跨容器网络使用 `tcp:` 地址时可参照它。
 - `pinshuo.sh`:纯 rootless `podman` 编排脚本(无需开启 `podman.socket` 或安装 `docker-compose`),负责构建、启动、停止、查看状态与日志。
 - `compose.yaml`:标准 Compose 编排文件,适用于已启用 `podman.socket`(`systemctl --user enable --now podman.socket`)或 Docker Compose 的环境。

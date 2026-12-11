@@ -27,18 +27,18 @@
 
 ## 各后端的排位
 
-数字越小越优先,间隔 10,中间留着插新后端。豆包两项都是第一。拼音沿用 `deploy/gateway.toml` 里原来手写的顺序;语音按"联网识别的在前、本地模型在后"排:豆包、讯飞、azure、搜狗(都要联网做云端识别)在前,qwen、funasr、sensevoice(本地模型)在后,和原来手写的顺序不同。
+数字越小越优先,间隔 10,中间留着插新后端。豆包两项都是第一。拼音沿用 `deploy/gateway.toml` 里原来手写的顺序;语音按"联网识别的在前、本地模型在后"排:豆包、搜狗、azure、讯飞(都要联网做云端识别)在前,sensevoice、funasr、qwen(本地模型)在后,和原来手写的顺序不同。
 
 | 后端 | 拼音 | 语音 | 写在哪里 |
 | --- | --- | --- | --- |
 | doubao | 10 | 10 | 后端自己的声明 |
 | wanxiang | 20 | | 后端自己的声明 |
-| xunfei | 40 | 20 | 后端自己的声明 |
-| qwen | | 50 | 启动参数 `--speech-priority`,由 `deploy/pinshuo.sh` 给 |
+| xunfei | 40 | 40 | 后端自己的声明 |
+| qwen | | 70 | 启动参数 `--speech-priority`,由 `deploy/pinshuo.sh` 给 |
 | funasr | | 60 | 同上 |
-| sensevoice | | 70 | 同上 |
+| sensevoice | | 50 | 同上 |
 | azure | | 30 | 同上 |
-| sogou | 30 | 40 | 后端自己的声明 |
+| sogou | 30 | 20 | 后端自己的声明 |
 | qqpinyin | 50 | | 后端自己的声明 |
 | baidu | 60 | | 后端自己的声明 |
 | wetype | 70 | | 后端自己的声明 |

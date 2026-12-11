@@ -16,7 +16,7 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 ## 这个后端在仓库里的位置(以仓库里已提交的代码为准)
 
 - 后端 id 是 `sogou`,同时声明拼音和语音,两者不互斥,不声明独占。
-- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/sogou.sock`,`request_timeout_ms = 2000`,并写在 `pinyin_engines` 和 `speech_engines` 里。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
+- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/sogou.sock`,`request_timeout_ms = 2000`,后端声明了优先级(拼音 30、语音 20,数字小的在前),Gateway 启动时自动把它排进 `pinyin_engines` 和 `speech_engines`(决策 0029)。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
 - 本机目录是 backends/sogou/(Containerfile 在 backends/sogou/Containerfile),在 deploy/compose.override.yaml 里作为 compose 的 `sogou` profile 起。这个目录除 PROMPT.md 外全部被 .gitignore 忽略。
 
 ## 先读,再动手
@@ -93,7 +93,7 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 ## Where this backend sits in the repository (as committed code says)
 
 - The backend id is `sogou`. It declares both pinyin and voice, which do not exclude each other, so it does not declare exclusive.
-- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/sogou.sock`, `request_timeout_ms = 2000`, and it is listed in both `pinyin_engines` and `speech_engines`. So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
+- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/sogou.sock`, `request_timeout_ms = 2000`, and the backend declares its priorities (pinyin 30, voice 20; smaller comes first), so the Gateway puts it in both `pinyin_engines` and `speech_engines` automatically at start-up (decision 0029). So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
 - The local directory is backends/sogou/ (Containerfile at backends/sogou/Containerfile), started as the compose `sogou` profile from deploy/compose.override.yaml. Everything in this directory except PROMPT.md is ignored by .gitignore.
 
 ## Read first, then act

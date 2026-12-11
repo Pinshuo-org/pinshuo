@@ -16,7 +16,7 @@ The prompts below describe only what the committed Pinshuo code does (the contra
 ## 这个后端在仓库里的位置(以仓库里已提交的代码为准)
 
 - 后端 id 是 `xunfei`,一个后端同时声明拼音和语音,两者共用同一个输入法,声明 `feature.pinshuo.dev/exclusive`。
-- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/xunfei.sock`,`request_timeout_ms = 2000`,并写在 `pinyin_engines` 和 `speech_engines` 里。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
+- deploy/gateway.toml 已经登记了它:地址 `unix:/run/pinshuo/xunfei.sock`,`request_timeout_ms = 2000`,后端声明了优先级(拼音 40、语音 40,数字小的在前),Gateway 启动时自动把它排进 `pinyin_engines` 和 `speech_engines`(决策 0029)。所以不需要改 Gateway 代码,也不需要改任何已提交的配置;后端没起来时那一路显示不可用。
 - 本机目录是 backends/xunfei/(Rust 包)和 backends/asr/services/xunfei/(容器,Containerfile 在 backends/asr/services/xunfei/Containerfile),在 deploy/compose.override.yaml 里作为 `asr-xunfei` 服务起;deploy/pinshuo.sh 把它当作语音引擎 `xunfei`,`build asr-xunfei` 和 `up` 靠那个 Containerfile 是否存在判断有没有源码。这两个目录都被 .gitignore 忽略。
 
 ## 先读,再动手
@@ -94,7 +94,7 @@ You are my coding assistant. In the Pinshuo repository on my machine (the curren
 ## Where this backend sits in the repository (as committed code says)
 
 - The backend id is `xunfei`. One backend declares both pinyin and voice; both share the same IME, so it declares `feature.pinshuo.dev/exclusive`.
-- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/xunfei.sock`, `request_timeout_ms = 2000`, and it is listed in both `pinyin_engines` and `speech_engines`. So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
+- deploy/gateway.toml already registers it: address `unix:/run/pinshuo/xunfei.sock`, `request_timeout_ms = 2000`, and the backend declares its priorities (pinyin 40, voice 40; smaller comes first), so the Gateway puts it in both `pinyin_engines` and `speech_engines` automatically at start-up (decision 0029). So no Gateway code and no committed config needs to change; while the backend is down that lane shows as unavailable.
 - The local directories are backends/xunfei/ (a Rust package) and backends/asr/services/xunfei/ (the container; its Containerfile is backends/asr/services/xunfei/Containerfile), started as the `asr-xunfei` service from deploy/compose.override.yaml. deploy/pinshuo.sh treats it as the voice engine `xunfei`, and `build asr-xunfei` and `up` decide whether source exists by whether that Containerfile exists. Both directories are ignored by .gitignore.
 
 ## Read first, then act
