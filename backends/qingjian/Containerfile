@@ -1,0 +1,50 @@
+# 拼说青简后端容器(backends/qingjian,原型)。qingjian-core 驱动,只声明拼音能力。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f backends/qingjian/Containerfile -t pinshuo-backend-qingjian:local .
+#
+# 青简源码在构建阶段按 backends/qingjian/QINGJIAN_REF 检出(要联网),不进本仓库。
+# 许可证:链接了青简 Core(GPL-3.0-or-later),这个镜像按 GPL-3.0-or-later 分发,见 backends/qingjian/README.md。
+# 镜像里只带一份青简仓库的样例词库(很小,只够演示和测试);真词库运行时只读挂载到 /data,用 --dict /data/dict.qj 指定。
+# Fedora 45 自带 Rust 1.100,和青简的 rust-toolchain 一致。
+
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
+
+# ---- 工具链阶段:Rust、git。没有 librime-devel:万象后端的库在这里以"无引擎"方式构建(build.rs 找不到头文件就不链接),不会把 librime 带进二进制 ----
+FROM ${BASE_IMAGE} AS toolchain
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+RUN dnf -y --setopt=retries=10 install rust cargo gcc git \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+# ---- 构建阶段 ----
+FROM toolchain AS build
+WORKDIR /src
+COPY . .
+RUN backends/qingjian/scripts/fetch-qingjian.sh
+WORKDIR /src/backends/qingjian
+RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/backends/qingjian/target,sharing=locked \
+    cargo build --release \
+    && install -D -m 0755 target/release/pinshuo-backend-qingjian /out/pinshuo-backend-qingjian \
+    && install -D -m 0644 ../qingjian-src/assets/sample/dict.tsv /out/dict.tsv \
+    && install -D -m 0644 ../qingjian-src/LICENSE /out/LICENSE
+
+# ---- 运行阶段 ----
+FROM ${BASE_IMAGE}
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+COPY --from=build /out/pinshuo-backend-qingjian /usr/local/bin/pinshuo-backend-qingjian
+COPY --from=build /out/dict.tsv /usr/share/pinshuo/qingjian/dict.tsv
+COPY --from=build /out/LICENSE /usr/share/licenses/pinshuo-backend-qingjian/LICENSE
+USER pinshuo
+ENTRYPOINT ["/usr/local/bin/pinshuo-backend-qingjian"]
+CMD ["--listen", "unix:/run/pinshuo/qingjian.sock", "--engine-id", "qingjian"]

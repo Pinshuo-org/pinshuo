@@ -5,12 +5,17 @@ resolver = "2"
 # (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
 members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency"]
 
-# 商业授权输入法(搜狗、讯飞、豆包)的后端只在本机,不在版本库里(.gitignore 忽略,见 AGENTS.md)。
-# 本机上它们挂在 backends/Cargo.toml(同样被忽略)这个独立工作区下,不是本工作区的成员,所以根的 Cargo.lock 不受影响。
+# 商业授权输入法(搜狗、讯飞、豆包)的后端在私有仓库 pinshuo-ime-adapters,不在本仓库,也不是本工作区的成员(见 AGENTS.md)。
 
 # frontends/ibus 链接 glib/libibus 的开发库(pkg-config),宿主机不一定有;
 # 它在容器里构建和测试(frontends/ibus/tests/run-in-container.sh)。
 # 所以裸 `cargo build/test` 不含它,`-p pinshuo-ibus` 才含。
+# 青简后端(backends/qingjian,GPL-3.0-or-later)是独立工作区,青简源码检出在 backends/qingjian-src(已忽略)。
+# libime 后端(backends/libime)也是独立工作区:C++ 薄壳要 libime-devel 和 fcitx5-devel,宿主机不一定有。
+# 它们依赖本工作区的成员 pinshuo-backend-wanxiang,Cargo 会把本工作区当作路径下所有包的根,
+# 所以要显式排除,青简 Core 才能继承它自己工作区的 [workspace.package](决策 0031)。
+exclude = ["backends/qingjian", "backends/qingjian-src", "backends/libime"]
+
 default-members = ["crates/*", "tools/pinshuo-probe", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
 [workspace.package]

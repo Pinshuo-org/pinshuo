@@ -25,7 +25,8 @@ use pinshuo_proto::{feature, label, Capability};
 /// 拼音的优先级(`param.pinshuo.dev/*-priority`):数字越小越优先。Gateway 自动登记时按它排引擎列表(决策 0029)。
 /// 全部后端的排位:拼音 doubao 10、wanxiang 20、sogou 30、xunfei 40、qqpinyin 50、baidu 60、wetype 70;
 /// 语音:联网识别的在前(doubao 10、sogou 20、azure 30、xunfei 40),本地模型在后(sensevoice 50、funasr 60、qwen 70)。间隔留出,中间可以插新后端。
-pub(crate) const PINYIN_PRIORITY: u32 = 20;
+/// 同一份程序可以跑多个 Rime 方案实例(万象、雾凇、白霜……),各实例用 `--pinyin-priority` 给出自己的排位,这是默认值(万象)。
+pub const DEFAULT_PINYIN_PRIORITY: u32 = 20;
 
 use crate::ime::{Ime, ImeContext};
 use crate::keymap;
@@ -64,6 +65,8 @@ pub struct EngineConfig {
     pub candidate_depth_pages: u32,
     /// 引擎标识,写在能力声明里,例如 `wanxiang`。
     pub engine_id: String,
+    /// 拼音优先级,写在能力声明的 `param.pinshuo.dev/pinyin-priority`,数字越小越优先(决策 0029)。
+    pub pinyin_priority: u32,
 }
 
 impl Default for EngineConfig {
@@ -71,6 +74,7 @@ impl Default for EngineConfig {
         Self {
             candidate_depth_pages: 0,
             engine_id: "wanxiang".to_string(),
+            pinyin_priority: DEFAULT_PINYIN_PRIORITY,
         }
     }
 }
@@ -149,7 +153,7 @@ impl Engine {
             .with_engine_version(env!("CARGO_PKG_VERSION"))
             .with_label(label::KIND, "ime")
             .with_capability(Capability::Pinyin)
-            .with_priority(Capability::Pinyin, PINYIN_PRIORITY)
+            .with_priority(Capability::Pinyin, self.config.pinyin_priority)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
             .with_feature(feature::RESOURCE_USAGE)
     }
@@ -571,6 +575,22 @@ mod tests {
         let (done, rest) = split_confirmed(&ctx("你好ma", 4));
         assert_eq!(done, "你");
         assert_eq!(rest, "ma", "落在汉字里的那部分汉字被丢掉,只留拼音");
+    }
+
+    #[test]
+    fn declares_the_configured_engine_id_and_priority() {
+        let default_caps = Engine::new(EngineConfig::default()).capabilities();
+        assert_eq!(default_caps.engine_id, "wanxiang");
+        assert_eq!(default_caps.priority(Capability::Pinyin), Some(DEFAULT_PINYIN_PRIORITY));
+
+        let caps = Engine::new(EngineConfig {
+            engine_id: "rime-ice".to_string(),
+            pinyin_priority: 24,
+            ..EngineConfig::default()
+        })
+        .capabilities();
+        assert_eq!(caps.engine_id, "rime-ice");
+        assert_eq!(caps.priority(Capability::Pinyin), Some(24), "各 Rime 方案实例用自己的排位");
     }
 
     #[test]

@@ -1,23 +1,15 @@
 target/
 build/
 
-# 商业授权输入法(搜狗、讯飞、豆包)的集成只留在本机,不提交、不发布(见 AGENTS.md)。各目录只放行 PROMPT.md(给用户自己的 AI 用的提示词,不含接法)。
-/backends/sogou/*
-!/backends/sogou/PROMPT.md
-/backends/xunfei/*
-!/backends/xunfei/PROMPT.md
-/backends/doubao/*
-!/backends/doubao/PROMPT.md
+# 外部适配后端的代码在别的仓库,不放进本仓库。
+/backends/sogou/
+/backends/xunfei/
+/backends/doubao/
 /backends/asr/services/xunfei/
-# 腾讯 QQ 拼音、百度输入法、微信输入法(WeType)的 Wine 容器化试验:同样只留在本机。
 /backends/qqpinyin/
 /backends/baidu/
 /backends/wetype/
 /deploy/compose.override.yaml
-# 这三个后端在本机的独立工作区根(见 Cargo.toml 的注释)。
-/backends/Cargo.toml
-/backends/Cargo.lock
-/backends/target/
 
 # 厂商安装包、Wine 前缀、运行数据和密钥:不进版本库。
 *.deb
@@ -31,3 +23,9 @@ runtime/
 *.sock
 .env
 credentials.env
+
+# 青简后端(backends/qingjian)的源码检出和构建产物。
+/backends/qingjian-src/
+/backends/qingjian/target/
+# libime 后端(backends/libime)的构建产物。
+/backends/libime/target/

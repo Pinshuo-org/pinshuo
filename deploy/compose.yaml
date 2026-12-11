@@ -4,10 +4,6 @@
 #   systemctl --user enable --now podman.socket
 # 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
 #
-# 商业授权的输入法后端(doubao、sogou、asr-xunfei)的源码只在本机,不在版本库里(见 AGENTS.md),所以这个文件里没有它们。
-# 本机把它们写在被 .gitignore 忽略的 compose.override.yaml 里:compose 会自动合并同目录的这个文件,
-# 本机照常 `podman compose up`,克隆下来的仓库没有它,也能直接 `up`。
-#
 # 语音引擎 asr-*:每个引擎一个容器,识别服务和适配后端在同一个容器里,宿主机上不需要任何识别服务;
 # 模型或密钥缺失时该容器起不来或不可用,Gateway 里那一路显示失败,其余照常。
 #
@@ -22,6 +18,7 @@
 #   PINSHUO_VOCABULARY_DIR   词表目录:Gateway 本地替换并下发,azure 做短语提示(默认 ~/.local/share/taijie-ime/vocabulary;
 #                            要用拼说自己的目录,设成 ~/.local/share/pinshuo/vocabulary)
 #   PINSHUO_HISTORY_DIR   多引擎选择记录目录(默认 ~/.local/share/pinshuo/history;要先建好)
+#   PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR  雾凇、白霜的数据目录(默认 ~/.local/share/pinshuo/rime-ice、rime-frost),可写;见 backends/wanxiang/README.md
 #   PINSHUO_WANXIANG_DIR  万象拼音后端的数据目录,可写(默认 ~/.local/share/pinshuo/wanxiang):一份万象方案的专用拷贝,
 #                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
 
@@ -58,6 +55,108 @@ services:
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_WANXIANG_DIR:-${HOME}/.local/share/pinshuo/wanxiang}:/var/lib/pinshuo/wanxiang
+
+  # 雾凇(rime-ice)、白霜(rime-frost):和万象同一个镜像,只换数据目录、方案、引擎标识和排位。默认不启动,
+  # 用 `--profile rime-ice` 或 `--profile rime-frost` 带上。数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备
+  # (PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR,默认 ~/.local/share/pinshuo/rime-ice、rime-frost);
+  # 没有 Gateway 的 discover 时同样要在 gateway.toml 里登记并写 pinyin_engines(后端 id 是 rime-ice、rime-frost)。
+  rime-ice:
+    profiles:
+      - rime-ice
+    image: ${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
+    container_name: pinshuo-rime-ice
+    <<: *runtime
+    mem_limit: 1g
+    memswap_limit: 1g
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    command:
+      - --listen
+      - unix:/run/pinshuo/rime-ice.sock
+      - --engine-id
+      - rime-ice
+      - --schema
+      - rime_ice
+      - --pinyin-priority
+      - "24"
+      - --user-data-dir
+      - /var/lib/pinshuo/wanxiang
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_RIME_ICE_DIR:-${HOME}/.local/share/pinshuo/rime-ice}:/var/lib/pinshuo/wanxiang
+
+  rime-frost:
+    profiles:
+      - rime-frost
+    image: ${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
+    container_name: pinshuo-rime-frost
+    <<: *runtime
+    mem_limit: 1g
+    memswap_limit: 1g
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    command:
+      - --listen
+      - unix:/run/pinshuo/rime-frost.sock
+      - --engine-id
+      - rime-frost
+      - --schema
+      - rime_frost
+      - --pinyin-priority
+      - "22"
+      - --user-data-dir
+      - /var/lib/pinshuo/wanxiang
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_RIME_FROST_DIR:-${HOME}/.local/share/pinshuo/rime-frost}:/var/lib/pinshuo/wanxiang
+
+  # 青简(backends/qingjian,原型):qingjian-core 驱动,只声明拼音。默认不启动,`--profile qingjian` 带上。
+  # 镜像按 GPL-3.0-or-later 分发(链接了青简 Core)。自带青简仓库的样例词库;真词库只读挂进 /data,再用 --dict /data/dict.qj。
+  qingjian:
+    profiles:
+      - qingjian
+    image: ${PINSHUO_QINGJIAN_IMAGE:-pinshuo-backend-qingjian:local}
+    build:
+      context: ..
+      dockerfile: backends/qingjian/Containerfile
+    container_name: pinshuo-qingjian
+    <<: *runtime
+    mem_limit: 512m
+    memswap_limit: 512m
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+
+  # libime(backends/libime,原型):fcitx5 的拼音库驱动,只声明拼音。默认不启动,`--profile libime` 带上。
+  # 镜像里是 Fedora 的 libime、libime-data(系统词库和语言模型),动态链接;不需要挂载数据。
+  libime:
+    profiles:
+      - libime
+    image: ${PINSHUO_LIBIME_IMAGE:-pinshuo-backend-libime:local}
+    build:
+      context: ..
+      dockerfile: backends/libime/Containerfile
+    container_name: pinshuo-libime
+    <<: *runtime
+    mem_limit: 512m
+    memswap_limit: 512m
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
 
   # sensevoice、funasr、qwen、azure 都已容器化:识别服务和适配后端在同一个容器里(backends/asr/services/Containerfile,
   # ENGINE 选引擎),不依赖宿主机上对应的 systemd 用户服务。模型只读挂进来,不进镜像。

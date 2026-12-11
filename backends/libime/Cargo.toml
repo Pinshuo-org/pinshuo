@@ -1,0 +1,33 @@
+# 拼说 libime 后端(原型):libime(fcitx5 的拼音库)驱动,只声明拼音能力。
+# 自己的工作区,不属于根工作区:C++ 薄壳要 libime-devel 和 fcitx5-devel,宿主机不一定有,
+# 根的构建和测试不应因此受影响(根 Cargo.toml 的 exclude 列出了它,见决策 0031)。
+# 链接的 libime 是 LGPL-2.1-or-later,动态链接;适配代码跟随本仓库是 Apache-2.0。
+[workspace]
+
+[package]
+name = "pinshuo-backend-libime"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+description = "拼说 libime 后端(原型):libime 驱动,只声明拼音能力"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "pinshuo_backend_libime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-backend-libime"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-backend-wanxiang = { path = "../wanxiang" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]

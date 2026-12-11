@@ -1,0 +1,55 @@
+# 拼说 libime 后端容器(backends/libime,原型)。libime(fcitx5 的拼音库)驱动,只声明拼音能力。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f backends/libime/Containerfile -t pinshuo-backend-libime:local .
+#
+# 镜像里是二进制加 Fedora 的 libime、libime-data(系统拼音词库 sc.dict 和语言模型 zh_CN.lm),动态链接。
+# libime 是 LGPL-2.1-or-later,发行版包原样安装,不改、不静态链接,适配代码仍是 Apache-2.0(决策 0031)。
+
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
+
+# ---- 工具链阶段:Rust、C++ 编译器、libime 和 fcitx-utils 的开发包。测试脚本(tests/run-in-container.sh)也用这一阶段 ----
+FROM ${BASE_IMAGE} AS toolchain
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+RUN dnf -y --setopt=retries=10 install rust cargo gcc gcc-c++ libime-devel libime-data fcitx5-devel \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+# ---- 构建阶段 ----
+FROM toolchain AS build
+WORKDIR /src
+COPY . .
+WORKDIR /src/backends/libime
+RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/backends/libime/target,sharing=locked \
+    cargo build --release --locked \
+    && install -D -m 0755 target/release/pinshuo-backend-libime /out/pinshuo-backend-libime
+
+# ---- 运行阶段:二进制加 libime 运行库和数据,非 root 运行 ----
+FROM ${BASE_IMAGE}
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+RUN dnf -y --setopt=retries=10 install libime libime-data \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+COPY --from=build /out/pinshuo-backend-libime /usr/local/bin/pinshuo-backend-libime
+USER pinshuo
+ENTRYPOINT ["/usr/local/bin/pinshuo-backend-libime"]
+CMD ["--listen", "unix:/run/pinshuo/libime.sock", "--engine-id", "libime"]

@@ -1,0 +1,33 @@
+# 拼说青简后端(原型)。独立的 Cargo 工作区,不属根工作区:
+# 它链接青简的 Core(qingjian-core,GPL-3.0-or-later),整个二进制按 GPL-3.0-or-later 分发,
+# 不能和根工作区(Apache-2.0)的成员混在同一个可执行文件的发行里。见 README.md 的"许可证"。
+[workspace]
+
+[package]
+name = "pinshuo-backend-qingjian"
+description = "拼说青简后端:qingjian-core 驱动,只声明拼音能力,协议层复用万象后端。"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "pinshuo_backend_qingjian"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-backend-qingjian"
+path = "src/main.rs"
+
+[dependencies]
+# 协议层(gRPC 服务、会话、候选快照)直接复用万象后端的库,这里只实现它的 `Ime` 接口。
+pinshuo-backend-wanxiang = { path = "../wanxiang" }
+# 青简 Core:源码由 Containerfile 或 scripts/fetch-qingjian.sh 按 QINGJIAN_REF 检出到 backends/qingjian-src(已忽略,不提交)。
+# 不能放在本目录下面:路径依赖落在工作区目录里会被当成本工作区的成员,青简 Core 就继承不到它自己工作区的 [workspace.package]。
+qingjian-core = { path = "../qingjian-src/crates/qingjian-core" }
+qingjian-dictionary = { path = "../qingjian-src/crates/qingjian-dictionary" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

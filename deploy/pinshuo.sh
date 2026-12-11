@@ -54,16 +54,40 @@ fi
 # 可写挂到容器的 /var/lib/pinshuo/wanxiang:部署产物 build/ 和用户词库(librime 会学习你的选词)写在里面。
 # 不要指向正在用的 Rime 目录。里面没有 wanxiang.schema.yaml 时不启动万象容器。
 WANXIANG_DIR=${PINSHUO_WANXIANG_DIR:-$DEFAULT_DATA_DIR/pinshuo/wanxiang}
-# xunfei 的基础镜像:用户在本机自己构建的讯飞运行时镜像;安装包是专有软件,不在本仓库里,本仓库也不写怎么构建(见 backends/xunfei/PROMPT.md)。
+# 其他 Rime 方案样例:雾凇(rime-ice)、白霜(rime-frost)。和万象同一份后端镜像,只换数据目录、方案标识、引擎标识和排位,
+# 每个方案一个容器、一个套接字(<id>.sock)。数据目录也是可写的专用拷贝,里面有 <方案>.schema.yaml 才启动;
+# 用 backends/wanxiang/scripts/prepare-rime-data.sh 取数据。可用 PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR 指定目录。
+RIME_VARIANTS="rime-ice rime-frost"
+# 青简(backends/qingjian,原型)和 libime(backends/libime,原型):各自一个镜像、一个容器,数据在镜像里
+# (青简是样例词库,libime 是 Fedora 的 libime-data),不需要挂数据目录。镜像在才启动。
+# 它们不在 `build all` 里:青简的构建要按 QINGJIAN_REF 取源码(第一次要联网),libime 要装 C++ 工具链。用 `build qingjian`、`build libime` 构建。
+QINGJIAN_IMAGE=${PINSHUO_QINGJIAN_IMAGE:-pinshuo-backend-qingjian:local}
+LIBIME_IMAGE=${PINSHUO_LIBIME_IMAGE:-pinshuo-backend-libime:local}
+PROTO_PROTOTYPES="qingjian libime"
+# 青简的真词库目录:里面有 dict.qj 就只读挂到容器的 /data 并用它(没有就用镜像里的样例词库)。
+# 取法:在 backends/qingjian-src 里运行 tools/release/dicts-fetch.py,再把 data/generated/dict.qj 复制到这个目录。
+QINGJIAN_DICT_DIR=${PINSHUO_QINGJIAN_DICT_DIR:-$DEFAULT_DATA_DIR/pinshuo/qingjian}
+prototype_image() { case "$1" in qingjian) printf '%s\n' "$QINGJIAN_IMAGE" ;; libime) printf '%s\n' "$LIBIME_IMAGE" ;; esac; }
+prototype_container() { printf 'pinshuo-%s\n' "$1"; }
+RIME_ICE_DIR=${PINSHUO_RIME_ICE_DIR:-$DEFAULT_DATA_DIR/pinshuo/rime-ice}
+RIME_FROST_DIR=${PINSHUO_RIME_FROST_DIR:-$DEFAULT_DATA_DIR/pinshuo/rime-frost}
+rime_variant_dir() { case "$1" in rime-ice) printf '%s\n' "$RIME_ICE_DIR" ;; rime-frost) printf '%s\n' "$RIME_FROST_DIR" ;; esac; }
+rime_variant_schema() { case "$1" in rime-ice) printf 'rime_ice\n' ;; rime-frost) printf 'rime_frost\n' ;; esac; }
+# 拼音优先级(数字越小越优先):万象 20,白霜 22,雾凇 24,见决策 0029 的排位表。
+rime_variant_priority() { case "$1" in rime-frost) printf '22\n' ;; rime-ice) printf '24\n' ;; esac; }
+rime_variant_container() { printf 'pinshuo-%s\n' "$1"; }
+# xunfei 的基础镜像:用户在本机自己构建的讯飞运行时镜像;安装包是专有软件,不在本仓库里,本仓库也不写怎么构建(讯飞的适配代码在私有仓库 pinshuo-ime-adapters)。
 XUNFEI_RUNTIME_IMAGE=${PINSHUO_XUNFEI_RUNTIME_IMAGE:-localhost/taijie-xunfei-runtime:2.0.51}
 
 ENGINE_REL="drive_c/Doubao/versions/v1.1.1.12/ImeService.exe"
 
-# 商业授权输入法(豆包、讯飞、搜狗)的后端源码不在版本库里,只在本机(.gitignore 忽略,见 AGENTS.md)。
-# 克隆下来的仓库里没有它们的 Containerfile:对应的构建和启动就跳过(或明说没有),不影响 Gateway 和开源后端。
+# 商业授权输入法(豆包、讯飞、搜狗)的适配代码不在本仓库里,在私有仓库 pinshuo-ime-adapters(见 AGENTS.md)。
+# 默认认为它与本仓库相邻检出(mono 里是 repos/pinshuo-ime-adapters),可用 PINSHUO_ADAPTERS_DIR 指定。
+# 没有这个检出时,对应的构建和启动就跳过(或明说没有),不影响 Gateway 和开源后端。
+ADAPTERS_ROOT=${PINSHUO_ADAPTERS_DIR:-$ROOT/../pinshuo-ime-adapters}
 DOUBAO_SRC=backends/doubao/Containerfile
 XUNFEI_SRC=backends/asr/services/xunfei/Containerfile
-have_source() { [ -f "$ROOT/$1" ]; }
+have_source() { [ -f "$ADAPTERS_ROOT/$1" ]; }
 SOCK_PATH_MAX=107
 
 # 长时间运行的自清洁:每个容器都带内存上限、失败重启和日志大小上限。
@@ -91,11 +115,11 @@ usage() {
 用法: bash deploy/pinshuo.sh <命令> [参数]
 
 命令:
-  build [all|gateway|doubao|wanxiang|asr|asr-<引擎>]   构建镜像(默认 all;asr 构建全部语音镜像,asr-sensevoice、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
+  build [all|gateway|doubao|wanxiang|qingjian|libime|asr|asr-<引擎>]   构建镜像(默认 all,不含 qingjian、libime 两个原型;asr 构建全部语音镜像,asr-sensevoice、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
   up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
-  logs <gateway|doubao|wanxiang|引擎标识>  查看容器日志
+  logs <gateway|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|引擎标识>  查看容器日志
   probe [后端 id ...] [-- 校验程序选项]  用 tools/pinshuo-probe 校验 Gateway 配置里登记的后端(不给 id 就全部;socket 不存在的跳过)。
                                按后端类型带上期望的特性(例如 xunfei 要求 exclusive)。语音检查会按下并松开录音键,
                                请在没人使用输入法时跑;识别服务不会因此被改配置。退出码:0 全部通过,1 有失败,2 参数无效
@@ -112,9 +136,16 @@ usage() {
   PINSHUO_WANXIANG_IMAGE  万象拼音后端镜像(默认 pinshuo-backend-wanxiang:local)
   PINSHUO_WANXIANG_DIR    万象数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/wanxiang);里面有 wanxiang.schema.yaml 才启动万象。
                           启动后还要在 gateway.toml 里登记并用 pinyin_engines 启用,见 backends/wanxiang/README.md
+  PINSHUO_RIME_ICE_DIR    雾凇数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/rime-ice);里面有 rime_ice.schema.yaml 才启动 rime-ice,
+                          用同一个万象镜像。PINSHUO_RIME_FROST_DIR(默认 .../rime-frost,rime_frost.schema.yaml)是白霜。
+                          数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备
+  PINSHUO_QINGJIAN_IMAGE  青简原型镜像(默认 pinshuo-backend-qingjian:local),镜像存在才启动;PINSHUO_LIBIME_IMAGE
+                          是 libime 原型镜像(默认 pinshuo-backend-libime:local)。用 build qingjian、build libime 构建
+  PINSHUO_QINGJIAN_DICT_DIR 青简真词库目录(默认 $XDG_DATA_HOME/pinshuo/qingjian),里面有 dict.qj 就只读挂进容器并用它,否则用镜像里的样例词库
   PINSHUO_ASR_<引擎>_IMAGE  语音引擎(SENSEVOICE、FUNASR、QWEN、AZURE、XUNFEI)的镜像,含识别服务和适配后端(默认 pinshuo-backend-asr-<引擎>:local)
   PINSHUO_<引擎>_MODEL_DIR  LOCAL、FUNASR、QWEN 的模型目录(默认 $XDG_DATA_HOME/<服务名>/models/<模型名>,见 backends/asr/services/README.md)
   PINSHUO_XUNFEI_RUNTIME_IMAGE  xunfei 的基础镜像,即已构建的讯飞运行时(默认 localhost/taijie-xunfei-runtime:2.0.51)
+  PINSHUO_ADAPTERS_DIR    商业输入法适配仓库 pinshuo-ime-adapters 的检出目录(默认 ../pinshuo-ime-adapters)
   PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
   PINSHUO_VOCABULARY_DIR  词表目录,可选(默认 $XDG_DATA_HOME/pinshuo/vocabulary;它不存在而台阶的
                           $XDG_DATA_HOME/taijie-ime/vocabulary 存在时用台阶的)。Gateway 和 azure 只读挂载
@@ -357,13 +388,82 @@ start_wanxiang() {
     "$WANXIANG_IMAGE" >/dev/null
 }
 
+# 启动一个 Rime 方案实例(雾凇、白霜):用万象后端的镜像,数据目录里没有方案文件就跳过。
+start_rime_variant() {
+  local id=$1 dir schema priority container sock
+  dir=$(rime_variant_dir "$id")
+  schema=$(rime_variant_schema "$id")
+  priority=$(rime_variant_priority "$id")
+  container=$(rime_variant_container "$id")
+  sock="$RUN_DIR/$id.sock"
+  if [ ! -f "$dir/$schema.schema.yaml" ]; then
+    printf '跳过 %s:%s 里没有 %s.schema.yaml(用 backends/wanxiang/scripts/prepare-rime-data.sh %s 准备)\n' "$id" "$dir" "$schema" "${id#rime-}" >&2
+    return 0
+  fi
+  if ! podman image exists "$WANXIANG_IMAGE"; then
+    printf '跳过 %s:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build wanxiang)\n' "$id" "$WANXIANG_IMAGE" >&2
+    return 0
+  fi
+  check_sock_len "$sock"
+  if container_running "$container"; then
+    die_usage "容器已在运行: $container(如需重启请先运行 bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$container"
+  if [ -e "$sock" ] || [ -L "$sock" ]; then
+    die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
+  fi
+  runtime_opts "$id"
+  podman run -d --name "$container" --init \
+    "${RUNTIME_OPTS[@]}" \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$dir:/var/lib/pinshuo/wanxiang" \
+    "$WANXIANG_IMAGE" \
+    --listen "unix:/run/pinshuo/$id.sock" --engine-id "$id" --schema "$schema" \
+    --pinyin-priority "$priority" --user-data-dir /var/lib/pinshuo/wanxiang >/dev/null
+}
+
+# 启动青简或 libime 原型容器:镜像不存在就跳过(先 `build qingjian` / `build libime`)。
+start_prototype() {
+  local id=$1 image container sock
+  image=$(prototype_image "$id")
+  container=$(prototype_container "$id")
+  sock="$RUN_DIR/$id.sock"
+  if ! podman image exists "$image"; then
+    printf '跳过 %s:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build %s)\n' "$id" "$image" "$id" >&2
+    return 0
+  fi
+  check_sock_len "$sock"
+  if container_running "$container"; then
+    die_usage "容器已在运行: $container(如需重启请先运行 bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$container"
+  if [ -e "$sock" ] || [ -L "$sock" ]; then
+    die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
+  fi
+  runtime_opts "$id"
+  local extra_mounts=() extra_args=()
+  if [ "$id" = "qingjian" ] && [ -f "$QINGJIAN_DICT_DIR/dict.qj" ]; then
+    extra_mounts+=(-v "$QINGJIAN_DICT_DIR:/data:ro")
+    extra_args+=(--listen "unix:/run/pinshuo/qingjian.sock" --engine-id qingjian --dict /data/dict.qj)
+  fi
+  podman run -d --name "$container" --init \
+    "${RUNTIME_OPTS[@]}" \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    "${extra_mounts[@]}" \
+    "$image" "${extra_args[@]}" >/dev/null
+}
+
 # 构建一个引擎的镜像(识别服务加适配后端)。
 build_asr_engine() {
   if [ "$1" = "xunfei" ]; then
-    have_source "$XUNFEI_SRC" || die_usage "本仓库不含讯飞后端(商业授权的输入法,源码只在本机,没有 $XUNFEI_SRC)"
-    podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(要用你自己的讯飞安装包在本机构建,见 backends/xunfei/PROMPT.md,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
-    podman build -f "$ROOT/backends/asr/services/xunfei/Containerfile" \
-      --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ROOT"
+    have_source "$XUNFEI_SRC" || die_usage "没有找到讯飞后端(商业授权的输入法,在私有仓库 pinshuo-ime-adapters;缺 $ADAPTERS_ROOT/$XUNFEI_SRC,可用 PINSHUO_ADAPTERS_DIR 指定)"
+    podman image exists "$XUNFEI_RUNTIME_IMAGE" || die_usage "缺少讯飞运行时基础镜像: $XUNFEI_RUNTIME_IMAGE(要用你自己的讯飞安装包在本机构建,见 pinshuo-ime-adapters 里讯飞后端的 README,或用 PINSHUO_XUNFEI_RUNTIME_IMAGE 指定)"
+    podman build -f "$ADAPTERS_ROOT/$XUNFEI_SRC" \
+      --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ADAPTERS_ROOT"
     return
   fi
   podman build -f "$ROOT/backends/asr/services/Containerfile" --build-arg "ENGINE=$1" -t "$(asr_engine_image "$1")" "$ROOT"
@@ -374,7 +474,7 @@ build_asr_engines() {
   for id in $ASR_ENGINES; do
     # 没有讯飞源码或基础镜像的机器不构建讯飞,不拖垮其他引擎(单独 build asr-xunfei 才会报错)。
     if [ "$id" = "xunfei" ] && ! have_source "$XUNFEI_SRC"; then
-      printf '跳过 xunfei:本仓库不含讯飞后端(商业授权,源码只在本机)\n' >&2
+      printf '跳过 xunfei:没有找到 pinshuo-ime-adapters 里的讯飞后端(商业授权,私有仓库)\n' >&2
       continue
     fi
     if [ "$id" = "xunfei" ] && ! podman image exists "$XUNFEI_RUNTIME_IMAGE"; then
@@ -392,9 +492,9 @@ cmd_build() {
     all)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       if have_source "$DOUBAO_SRC"; then
-        podman build -f "$ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ROOT"
+        podman build -f "$ADAPTERS_ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ADAPTERS_ROOT"
       else
-        printf '跳过 doubao:本仓库不含豆包后端(商业授权,源码只在本机)\n' >&2
+        printf '跳过 doubao:没有找到 pinshuo-ime-adapters 里的豆包后端(商业授权,私有仓库)\n' >&2
       fi
       podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
       build_asr_engines
@@ -403,11 +503,17 @@ cmd_build() {
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       ;;
     doubao)
-      have_source "$DOUBAO_SRC" || die_usage "本仓库不含豆包后端(商业授权的输入法,源码只在本机,没有 $DOUBAO_SRC)"
-      podman build -f "$ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ROOT"
+      have_source "$DOUBAO_SRC" || die_usage "没有找到豆包后端(商业授权的输入法,在私有仓库 pinshuo-ime-adapters;缺 $ADAPTERS_ROOT/$DOUBAO_SRC,可用 PINSHUO_ADAPTERS_DIR 指定)"
+      podman build -f "$ADAPTERS_ROOT/$DOUBAO_SRC" -t "$DOUBAO_IMAGE" "$ADAPTERS_ROOT"
       ;;
     wanxiang)
       podman build -f "$ROOT/backends/wanxiang/Containerfile" -t "$WANXIANG_IMAGE" "$ROOT"
+      ;;
+    qingjian)
+      podman build -f "$ROOT/backends/qingjian/Containerfile" -t "$QINGJIAN_IMAGE" "$ROOT"
+      ;;
+    libime)
+      podman build -f "$ROOT/backends/libime/Containerfile" -t "$LIBIME_IMAGE" "$ROOT"
       ;;
     asr)
       build_asr_engines
@@ -416,7 +522,7 @@ cmd_build() {
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "未知构建目标: $target(可选 all|gateway|doubao|wanxiang|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
+      die_usage "未知构建目标: $target(可选 all|gateway|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
       ;;
   esac
 }
@@ -483,7 +589,7 @@ cmd_up() {
         -e PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/prefix \
         "$DOUBAO_IMAGE" >/dev/null
     else
-      printf '跳过 doubao:本仓库不含豆包后端(商业授权,源码只在本机)\n' >&2
+      printf '跳过 doubao:没有找到 pinshuo-ime-adapters 里的豆包后端(商业授权,私有仓库)\n' >&2
     fi
 
     local engine
@@ -493,6 +599,13 @@ cmd_up() {
     done < <(asr_engines)
 
     start_wanxiang
+    local variant
+    for variant in $RIME_VARIANTS; do
+      start_rime_variant "$variant"
+    done
+    for variant in $PROTO_PROTOTYPES; do
+      start_prototype "$variant"
+    done
   fi
 
   # 自动登记(决策 0029)只在 Gateway 启动时扫描一次共享目录:先等刚起的后端把套接字建出来,
@@ -538,10 +651,16 @@ cmd_down() {
   stop_and_remove_container "$DOUBAO_CONTAINER"
   stop_and_remove_container "$WANXIANG_CONTAINER"
   local id
+  for id in $RIME_VARIANTS; do
+    stop_and_remove_container "$(rime_variant_container "$id")"
+  done
+  for id in $PROTO_PROTOTYPES; do
+    stop_and_remove_container "$(prototype_container "$id")"
+  done
   for id in $ASR_ENGINES_DEFAULT; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -551,10 +670,10 @@ cmd_down() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-asr-.*)$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock doubao.sock wanxiang.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -577,11 +696,17 @@ cmd_logs() {
     wanxiang)
       podman logs "$WANXIANG_CONTAINER"
       ;;
+    rime-ice|rime-frost)
+      podman logs "$(rime_variant_container "$target")"
+      ;;
+    qingjian|libime)
+      podman logs "$(prototype_container "$target")"
+      ;;
     sensevoice|funasr|azure|xunfei|qwen)
       podman logs "$(asr_container "$target")"
       ;;
     *)
-      die_usage "请指定 logs 目标: gateway、doubao、wanxiang 或语音引擎(sensevoice funasr azure xunfei qwen)"
+      die_usage "请指定 logs 目标: gateway、doubao、wanxiang、rime-ice、rime-frost、qingjian、libime 或语音引擎(sensevoice funasr azure xunfei qwen)"
       ;;
   esac
 }
@@ -617,7 +742,7 @@ probe_requires() {
   local f=feature.pinshuo.dev
   case "$1" in
     doubao|xunfei) printf '%s\n' --require "$f/pinyin=1" --require "$f/speech=1" --require "$f/exclusive=1" ;;
-    wanxiang|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
+    wanxiang|rime-ice|rime-frost|qingjian|libime|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
     sensevoice|funasr|qwen) printf '%s\n' --require "$f/speech=1" ;;
     azure) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
   esac

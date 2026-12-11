@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use pinshuo_backend_wanxiang::engine::{Engine, EngineConfig, Health};
+use pinshuo_backend_wanxiang::engine::{Engine, EngineConfig, Health, DEFAULT_PINYIN_PRIORITY};
 use pinshuo_backend_wanxiang::rime::{RimeIme, RimeOptions, RimeStartError};
 use pinshuo_backend_wanxiang::{start, ListenAddr};
 
@@ -31,6 +31,11 @@ struct Cli {
     /// 引擎标识,写在能力声明里
     #[arg(long, value_name = "ID", default_value = "wanxiang")]
     engine_id: String,
+
+    /// 拼音优先级(`param.pinshuo.dev/pinyin-priority`),数字越小越优先,0 到 10000。
+    /// 同一个程序跑多个 Rime 方案(万象、雾凇、白霜)时,各实例用它区分排位
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_PINYIN_PRIORITY)]
+    pinyin_priority: u32,
 
     /// 用户数据目录,必须可写:万象方案文件、部署产物 build/、用户词库都在这里
     #[arg(long, value_name = "DIR", default_value = "/var/lib/pinshuo/wanxiang")]
@@ -66,6 +71,9 @@ impl Cli {
     fn validate(&self) -> Result<(), String> {
         if self.engine_id.trim().is_empty() {
             return Err("engine_id 不能为空".to_string());
+        }
+        if self.pinyin_priority > 10_000 {
+            return Err("pinyin_priority 须在 0 到 10000 之间".to_string());
         }
         if self.schema.trim().is_empty() || self.schema.contains('/') {
             return Err("schema 必须是方案标识,例如 wanxiang".to_string());
@@ -145,6 +153,7 @@ async fn main() -> ExitCode {
     let engine = Arc::new(Engine::new(EngineConfig {
         engine_id: cli.engine_id.clone(),
         candidate_depth_pages: cli.depth_pages,
+        pinyin_priority: cli.pinyin_priority,
     }));
     let mut server = match start(cli.listen.clone(), engine.clone()).await {
         Ok(server) => server,
