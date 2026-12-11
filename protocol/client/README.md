@@ -46,13 +46,23 @@ Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin
 ## 选中率记录(`EngineRecord`)
 
 多引擎配置下,`SpeechLanes.record`(字段 2)和 `SpeechChoice.record`(字段 8)带近 90 天每个引擎的文字在选择卡上被人选中的情况,
-给界面画"选中率"条:每个配置的引擎一项(`engine_id`、`picks`、`won`),顺序与配置里的 `speech_engines` 相同。
+给界面画"选中率"条:每个已启动的引擎一项(`engine_id`、`picks`、`won`),顺序与配置里的 `speech_engines` 相同;这一段里没连上、不可用或按下失败的引擎不列。
 
 - 只算人工选择:停在选择卡上、用 `SpeechChoose` 的 `CONFIRM` 确认并上屏。倒计时自动选用不算,取消不算。
 - `picks` 是这个引擎有最终文字、并出现在被人回答过的选择卡上的次数;`won` 是其中它的文字被选中(合并的一项里每个引擎都算)的次数。
   `picks` 为 0 表示还没有记录,界面写"无记录",不写 0%。一次记录都没有时 `record` 整个为空。
 - 只有次数,没有识别出的文字。数据由 Gateway 记在 `gateway.speech_history` 指定的文件里(见 `gateway/README.md`),前端不记、不改。
 - 一段语音开始时读一次,这一段的 `SpeechLanes` 和 `SpeechChoice` 都带同一份;下一段才反映这一段的选择。
+
+## 重新打开上一次的选择卡(`SpeechReopenChoice`,决策 0030)
+
+前端在录音键**双击**时不录音,而是请 Gateway 把上一次的对比再推一遍,从里面再选一次。
+
+- Gateway 保存最近一次出现的选择(跨会话,只存在内存里)(各引擎的原始结果,一路一项、不合并,即使当时各路一致没有弹选择卡也保存;另有"N 处不同"、选中率记录、当时选用的那一路)。只有一路有结果时清除;无语音、失败和取消不动它。Gateway 重启就没有了。
+- 成功时结果经 `SessionEvents` 推来,仍是 `SpeechChoice`:`choice_id` 比之前的都大,`highlight` 在上次选用的那一项,`countdown_ms`、`countdown_total_ms` 为 0。若有进行中的语音段(双击的第一下点按开的),Gateway 先结束它并推 `ENDED`,所以 `ENDED` 总在这条 `SpeechChoice` 之前。
+- 之后同选择卡:`SpeechChoose` 的 `MOVE`、`CONFIRM` 带新的 `choice_id`;`CONFIRM` 推 `SpeechFinal` 再推 `ENDED`;Esc 用 `SpeechCancel`。前端只把选中的文字上屏,**不删除**上一次已经上屏的文字。
+- 不计入选中率记录(同一段语音的第一次选择可能已经记过)。
+- 错误:`NO_PREVIOUS_CHOICE`(没有可打开的,前端按普通按下处理);`PINYIN_COMPOSING`;`INVALID_REQUEST`(没有开事件流);`UNKNOWN_SESSION`。出错时进行中的语音段不受影响。
 
 ## 后端状态与状态监视(`BackendStatus`、`WatchStatus`)
 

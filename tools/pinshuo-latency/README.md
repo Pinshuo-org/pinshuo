@@ -24,7 +24,7 @@ cargo xwin build --release --target x86_64-pc-windows-msvc -p pinshuo-latency
 
 ## 一次测量(2026-12-09)
 
-同样 8 个容器、同样的 Gateway 配置,都是真实的拼音后端(wanxiang、sogou、doubao、xunfei)。
+同样 8 个容器、同样的 Gateway 配置,都是真实的拼音后端。
 Linux:Gateway 在 Podman 里,程序走 unix socket。Windows(win01):Docker Desktop,程序在宿主机上走 `127.0.0.1:50151`(经容器内的转发)。
 两台机器的硬件不同,没有做归一化,下面只说量级。
 
@@ -32,12 +32,11 @@ Linux:Gateway 在 Podman 里,程序走 unix socket。Windows(win01):Docker Deskt
 | --- | --- | --- |
 | rtt | 0.08 | 0.4 到 0.5 |
 | 逐键(4 路都参与) | 51 | 136 到 145 |
-| 逐键(sogou 被淘汰,3 路) | | 27 |
+| 逐键(最慢的一路被淘汰,3 路) | | 27 |
 | resolve 首个结果 | 114 到 118 | 193 到 275 |
 | resolve done | 354 | 360 到 389 |
 
 - 传输不是瓶颈:Windows 的往返 0.5 毫秒,比 Linux 多的不到 0.5 毫秒。
-- 逐键延迟由最慢的参与后端决定。Windows 上 sogou 参与时是 140 毫秒上下,被 Gateway 淘汰后降到 27 毫秒,比 Linux 的 51 毫秒还低;
-  sogou 在 Windows 上时进时出(参与率 169/260 到 252/260),所以两次测量的逐键延迟会差几倍。看到这里要先看参与率再比较。
+- 逐键延迟由最慢的参与后端决定。Windows 上最慢的一路参与时是 140 毫秒上下,被 Gateway 淘汰后降到 27 毫秒,比 Linux 的 51 毫秒还低;
+  这一路在 Windows 上时进时出(参与率 169/260 到 252/260),所以两次测量的逐键延迟会差几倍。看到这里要先看参与率再比较。
 - `done` 两边都由慢后端的时限决定(约 350 毫秒,最大值 600 毫秒是时限),不反映传输。
-- 为什么 sogou 在 Windows 上慢(它在容器里经 Wine 运行,在 Docker Desktop 的虚拟机里)还没有查,只是观察到它慢。

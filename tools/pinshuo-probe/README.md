@@ -2,7 +2,7 @@
 
 后端校验程序。连上一个拼音或语音后端,按它自己的声明检查声明和行为是否符合引擎协议
 ([`protocol/engine/`](../../protocol/engine/README.md) 和 [`features.md`](../../protocol/engine/features.md))。
-不需要 Gateway,不需要麦克风。新写一个后端、升级一个后端、或把用户自己的商业输入法接成后端之后,先用它量一遍。
+不需要 Gateway,不需要麦克风。新写一个后端、升级一个后端之后,先用它量一遍。
 
 ```sh
 cargo run -p pinshuo-probe -- unix:/run/pinshuo/wanxiang.sock
@@ -14,7 +14,7 @@ cargo run -p pinshuo-probe -- tcp:127.0.0.1:50051 --format json \
 ## 对部署里的所有后端跑
 
 `bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]`:读 Gateway 配置里 `[[backend]]` 登记的后端,把容器内的 `/run/pinshuo/*.sock`
-换成宿主机的 `PINSHUO_RUN_DIR`,逐个校验;socket 不存在的跳过。按后端类型带上期望的特性(doubao、xunfei:拼音、语音、`exclusive`;wanxiang、sogou:拼音;
+换成宿主机的 `PINSHUO_RUN_DIR`,逐个校验;socket 不存在的跳过。按后端类型带上期望的特性(同时声明拼音和语音并互斥的后端:拼音、语音、`exclusive`;wanxiang:拼音;
 sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下并松开录音键,真实引擎会开一下麦克风,请在没人用输入法时跑。
 退出码:0 全部通过,1 有失败,2 参数无效。校验程序的选项写在 `--` 之后,例如 `-- --strict --format json`。
 
@@ -67,4 +67,4 @@ sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下
 `cargo test -p pinshuo-probe`:对进程内的假后端(合规)和几个故意不合规的桩(主版本不同、声明无效、声明了却没实现)跑一遍,
 断言每项检查的具体结果,并断言默认输出不含任何文字内容。
 
-商业输入法后端(sogou、xunfei、doubao)只在本机,用户自己构建容器、起来之后对它的监听地址运行本程序;不进 CI。
+需要真实引擎的后端只在本机用:起来之后对它的监听地址运行本程序;不进 CI。

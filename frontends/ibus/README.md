@@ -74,6 +74,7 @@ bash frontends/ibus/tests/run-in-container.sh package-deb    # DEB(Debian 13 容
 
 - 热键:默认右 Alt,`PINSHUO_VOICE_KEY` 或配置文件 `~/.config/pinshuo/voice-key`(设置面板"快捷键"页写它)覆盖,环境变量优先(IBus 的键名,如 `Shift_R`),引擎启动时读一次,之后每次按键最多隔一秒再看一眼,所以设置面板里改了键不用重启(环境变量要重启引擎才变);按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。点按不闪(150 ms)、出错有短提示、Esc 取消,与 fcitx5 一致(同一个核心 crate 的 `VoiceController`)。
 - 拼音:字母开始组合,空格和数字 1 到 5 选词,其余有虚拟键的键交给 Gateway;候选表只放 Gateway 给的一页。带 Shift、Ctrl、Alt、Super 的键交还应用。拼音组合中语音键交还应用。
+- 双击语音键:不录音,重新打开上一次的选择卡(决策 0030,逻辑在共用的前端核心里)。
 - 多引擎选择卡:卡片打开时键盘归语音(数字、方向、Tab、Enter),修饰键交还应用,其余键按下时处理、抬起时吞掉。IBus 的选择卡没有候选表,鼠标点选只在辅助进程画着选择卡时有效。
 - 会话:一个引擎实例一个会话;失焦、停用时拼音先 `PinyinReset` 再放手,语音停掉事件流并放手,最后一个放手的 `CloseSession`。
 - 线程:`PinyinKey` 是同步调用,在 GLib 主线程上阻塞,带 700 ms 的期限(语音的 `SpeechPress/Release` 1.5 s);`SessionEvents` 流在核心的 tokio 线程上收事件,经 `glib::idle_add_once` 回主线程处理。主线程阻塞时事件排队,返回后处理,不丢也不死锁(场景 `pinyin-during-voice-stream` 验证)。

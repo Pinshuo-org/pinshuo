@@ -17,14 +17,11 @@
 | [0009](0009-multi-pinyin-provider-aggregation.md) | 多拼音后端:同时询问,按名次融合,首位锚定 |
 | [0010](0010-wanxiang-pinyin-provider.md) | 万象拼音后端:librime 驱动万象方案,容器运行 |
 | [0011](0011-system-tray-status.md) | 系统托盘显示 Gateway 和后端状态 |
-| [0012](0012-sogou-pinyin-provider.md) | 搜狗拼音后端:本机专用的拼音提供者,容器运行,不入版本库 |
-| [0013](0013-xunfei-pinyin-and-voice-one-container.md) | 讯飞后端:拼音和语音合在一个后端里 |
 | [0014](0014-multi-pinyin-visible-participation.md) | 多拼音后端的前端呈现:谁给出了候选、谁在参与、优选为什么是它 |
 | [0015](0015-windows-tsf-thin-dll-and-proxy.md) | Windows 前端:薄 TSF DLL 加代理进程 |
 | [0016](0016-windows-frontend-in-rust.md) | Windows 前端改用 Rust,淘汰其 C++ 实现 |
 | [0017](0017-wanxiang-ffi-in-rust.md) | 万象后端去掉 C 垫片,Rust 直接调 librime 的函数表 |
 | [0018](0018-multi-pinyin-coverage-first-and-progressive-pages.md) | 多拼音后端的排序:覆盖度优先、多数一致,逐页异步整合 |
-| [0019](0019-sogou-shim-in-rust.md) | 搜狗后端的本机适配层改用 Rust,淘汰其 C++ 实现 |
 | [0020](0020-remaining-cpp-plan.md) | 剩余的 C++:fcitx5 保留薄壳,其余改成 Rust |
 | [0021](0021-segmented-streaming-composition.md) | 分段流式输入:按键不等应答,待定段可随机回到任意位置修改(提议) |
 | [0022](0022-input-context-rerank.md) | 输入上下文:前端报告程序和光标前的文字,Gateway 本地给候选重排 |
@@ -35,3 +32,6 @@
 | [0027](0027-speech-majority-default.md) | 多引擎语音:多数一致时默认选多数、倒计时缩短,选择卡折叠成一行,动方向键再展开 |
 | [0029](0029-backend-auto-discovery.md) | 后端自动登记:扫描套接字目录,按后端声明的优先级生成引擎列表,配置可覆盖 |
 | [0028](0028-pick-lane-while-recognizing.md) | 多引擎语音:识别还在进行时点对比面板的一路,立即选用它此刻的文字 |
+| [0030](0030-reopen-last-choice.md) | 多引擎语音:双击录音键,重新打开上一次的对比面板再选一次(只插入新文字,不删旧的) |
+| [0031](0031-open-source-pinyin-samples.md) | 开源拼音输入法样例:雾凇、白霜做成万象后端的实例,青简和 libime 各做成独立工作区里的原型 |
+| [0032](0032-speech-slot-voting.md) | 多引擎语音:同音归并、按槽位对齐和投票、倒计时按不确定度;评测语料默认关闭 |

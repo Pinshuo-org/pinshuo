@@ -26,7 +26,7 @@ podman build -f gateway/Containerfile -t pinshuo-gateway:local .
 podman run --rm pinshuo-gateway:local --help
 ```
 
-- 与 `backends/doubao/Containerfile` 一样,构建阶段用 `rust:1-bookworm`,运行阶段用 `fedora:45`,以非 root 用户 `pinshuo`(uid 1000)运行。两个基础镜像可用 `--build-arg BUILDER_IMAGE=...`、`--build-arg RUNTIME_IMAGE=...` 覆盖。
+- 构建阶段用 `rust:1-bookworm`,运行阶段用 `fedora:45`,以非 root 用户 `pinshuo`(uid 1000)运行。两个基础镜像可用 `--build-arg BUILDER_IMAGE=...`、`--build-arg RUNTIME_IMAGE=...` 覆盖。
 - 镜像内含 `/etc/pinshuo/gateway.toml`(复制自 `deploy/gateway.example.toml`),并默认使用 `--config /etc/pinshuo/gateway.toml`。运行时挂载自己的配置与 `/run/pinshuo` 目录即可覆盖。
 - 容器 `STOPSIGNAL` 为 `SIGINT`,与命令行入口的信号处理一致:正常停止时会先释放会话再删除 `gateway.sock`。
 - 完整编排见 `deploy/`。
@@ -64,7 +64,7 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
   写 0 则一直等到所有引擎都有结果或总超时。
 - `[gateway] speech_history`(不写):多引擎选择记录文件,界面"选中率 近 90 天"条的数据来源。人在选择卡上确认一项
   (数字键、回车、点击;倒计时自动选用不算)就追加一行,记下卡上每个有最终文字的引擎有没有被选中;**只有次数和类别,
-  没有识别出的文字**。读取时只数最近 90 天,文件超过 256 KiB 时追加会顺带整理掉窗口外和读不懂的行。
+  没有识别出的文字**。条里只列这一段里按下成功(已启动)的引擎,没启动的不列。读取时只数最近 90 天,文件超过 256 KiB 时追加会顺带整理掉窗口外和读不懂的行。
   不写:`$XDG_DATA_HOME/pinshuo/speech-history.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭。
   文件缺失、行损坏、别的版本的行一律跳过;写失败只在日志里记一句,不影响语音。结果以 `EngineRecord` 放进每份
   `SpeechLanes` 和 `SpeechChoice`(每个配置的引擎一项;一次记录都没有时为空)。
@@ -86,7 +86,7 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 
 启动时对每个后端调用 `GetCapabilities`,建立“能力 → 后端”路由表:
 
-- 一个后端可以声明多种能力(豆包后端同时声明拼音和语音),两种都路由到它。
+- 一个后端可以声明多种能力(例如同时声明拼音和语音),两种都路由到它。
 - 每种能力只路由到一个后端。两个后端声明同一能力时,`Gateway::start` 返回 `GatewayError::Conflict`,不静默选一个。
 - 启动后某后端才上线并声明了已被占用的能力:两个后端都不路由该能力,状态为冲突(原因 `Conflict`)。
 - 协议版本与 Gateway 不兼容(`ENGINE_PROTOCOL_MAJOR` 为 1,只比较主版本):该后端标为不可用,原因 `ProtocolMismatch`,说明里写出它的版本。
@@ -161,6 +161,7 @@ let reply = handle.call(client.pinyin_key(request)).await; // 带超时调用;�
     超时见上面的 `speech_final_timeout_ms`。轮询回复为空(没有结果)时,段以 `INTERNAL` 错误
     "后端没有返回结果" 结束,同样经收尾。
   - **取消**:幂等。没有语音时直接成功;进行中的段以 ENDED 结束,引擎释放。
+  - **重新打开上一次的选择卡**(`SpeechReopenChoice`,决策 0030):Gateway 保存最近一次各引擎的原始结果(`Core::last_choice`,跨会话,一路一项不合并,各路一致也保存);只有一路有结果时清除。重新打开先结束进行中的段(推 ENDED),再推新的 `SpeechChoice`(没有倒计时,`SessionState::reopened`,不碰引擎);确认只推 `SpeechFinal` 和 ENDED,不写选中率记录。没有可打开的返回 `NO_PREVIOUS_CHOICE`。
   - **拼音与语音互斥(合并上屏)**:语音段进行中,拼音按键、翻页、选词返回 `SPEECH_IN_PROGRESS`;重置允许,不结束语音。
     段结束(ENDED)之后拼音恢复。同一会话内拼音和语音交替进行,组合不会被语音丢弃。
   - **释放**:CloseSession、前端连接断开时,语音段随之释放(取消到达引擎)。CloseSession 与收尾共用同一个后端步骤。

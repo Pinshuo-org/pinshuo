@@ -32,7 +32,11 @@
 | 后端 | 拼音 | 语音 | 写在哪里 |
 | --- | --- | --- | --- |
 | doubao | 10 | 10 | 后端自己的声明 |
-| wanxiang | 20 | | 后端自己的声明 |
+| wanxiang | 20 | | 后端自己的声明(`--pinyin-priority`,默认 20) |
+| rime-frost | 22 | | 万象后端的实例(决策 0031),启动参数 `--pinyin-priority 22` |
+| rime-ice | 24 | | 同上,`--pinyin-priority 24` |
+| qingjian | 26 | | `backends/qingjian`(决策 0031),`--pinyin-priority`,默认 26 |
+| libime | 28 | | `backends/libime`(决策 0031),`--pinyin-priority`,默认 28 |
 | xunfei | 40 | 40 | 后端自己的声明 |
 | qwen | | 70 | 启动参数 `--speech-priority`,由 `deploy/pinshuo.sh` 给 |
 | funasr | | 60 | 同上 |

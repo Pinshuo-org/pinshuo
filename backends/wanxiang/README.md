@@ -17,7 +17,7 @@
 **没有覆盖**(依赖用户自备的真实万象数据):
 
 - 真实万象方案的 Lua 插件、`wanxiang-lts-zh-hans.gram` 语法模型与个人 `.custom.yaml` 补丁在容器内的首次部署耗时、选词排序与延迟,需要用真实万象数据运行手工冒烟脚本 `tests/smoke-real-wanxiang.sh`。
-- 与 Gateway、`backends/doubao` 在真实容器编排下组成 `pinyin_engines` 的端到端多引擎聚合输入。
+- 与 Gateway在真实容器编排下与其他拼音后端组成 `pinyin_engines` 的端到端多引擎聚合输入。
 
 ## 构建与测试
 
@@ -70,6 +70,7 @@ rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/
 | --- | --- | --- |
 | `--listen` | `unix:/run/pinshuo/wanxiang.sock` | `unix:/绝对路径` 或 `tcp:127.0.0.1:端口`(只允许回环地址) |
 | `--engine-id` | `wanxiang` | 写在能力声明里的引擎标识 |
+| `--pinyin-priority` | `20` | 拼音优先级(`param.pinshuo.dev/pinyin-priority`),越小越优先,`0..=10000`(决策 0029) |
 | `--user-data-dir` | `/var/lib/pinshuo/wanxiang` | 读写的用户数据目录:方案文件、部署产物 `build/` 与用户词库都在这里 |
 | `--shared-data-dir` | 同 `--user-data-dir` | 可选只读共享数据目录 |
 | `--schema` | `wanxiang` | 要加载的 Rime 方案标识 |
@@ -86,10 +87,36 @@ rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/
    ```bash
    bash deploy/pinshuo.sh build wanxiang
    ```
-2. 在 `deploy/gateway.toml` 中同时启用两处(只登记后端而不写 `pinyin_engines` 会与豆包的拼音能力冲突):
-   - 在 `[gateway]` 下设置 `pinyin_engines = ["doubao", "wanxiang"]`(若只用万象则写 `["wanxiang"]`)。
+2. 在 `deploy/gateway.toml` 中同时启用两处(只登记后端而不写 `pinyin_engines` 会与其他后端的拼音能力冲突):
+   - 在 `[gateway]` 下设置 `pinyin_engines = ["<其他拼音后端 id>", "wanxiang"]`(若只用万象则写 `["wanxiang"]`)。
    - 取消文件末尾 `[[backend]] id = "wanxiang"` 一节的注释。
 3. 启动编排(`deploy/pinshuo.sh up` 检测到 `$PINSHUO_WANXIANG_DIR/wanxiang.schema.yaml` 存在时会自动拉起 `pinshuo-wanxiang`;使用 `deploy/compose.yaml` 时加上 `--profile wanxiang`)。
+
+## 其他 Rime 方案样例:雾凇、白霜(决策 0031)
+
+万象后端其实是"librime 加一份方案数据"。换数据目录、`--schema`、`--engine-id` 和 `--pinyin-priority`,同一个镜像就能跑雾凇 `rime-ice`、白霜 `rime-frost`,各是一个容器、一个套接字,可以和万象同时参与多拼音融合(决策 0009)。
+
+```bash
+# 1. 取数据(浅克隆到 ~/.local/share/pinshuo/rime-ice、rime-frost;可写的专用拷贝,不进镜像)
+backends/wanxiang/scripts/prepare-rime-data.sh all        # 或 ice、frost
+
+# 2. 起来:deploy/pinshuo.sh up 在数据目录里有 rime_ice.schema.yaml、rime_frost.schema.yaml 时自动启动它们
+bash deploy/pinshuo.sh build wanxiang
+bash deploy/pinshuo.sh up
+# 用 compose:podman compose --profile rime-ice --profile rime-frost up -d
+
+# 3. 验证真实数据(默认 wanxiang;其他方案传方案标识)
+backends/wanxiang/tests/smoke-real-wanxiang.sh ~/.local/share/pinshuo/rime-ice rime_ice
+backends/wanxiang/tests/smoke-real-wanxiang.sh ~/.local/share/pinshuo/rime-frost rime_frost
+```
+
+| 实例 | 引擎标识 | 方案 | 数据目录变量 | 优先级 | 首次部署 |
+| --- | --- | --- | --- | --- | --- |
+| 万象 | `wanxiang` | `wanxiang` | `PINSHUO_WANXIANG_DIR` | 20 | 约十几秒 |
+| 白霜 | `rime-frost` | `rime_frost` | `PINSHUO_RIME_FROST_DIR` | 22 | 约 29 秒(实测) |
+| 雾凇 | `rime-ice` | `rime_ice` | `PINSHUO_RIME_ICE_DIR` | 24 | 约 15 秒(实测) |
+
+注意:三个实例都是 librime 的整句,候选高度相似,融合时"多数一致"的信号会被放大;它们的价值在验证多实例配置,不在融合质量。许可证不同(万象 CC-BY-4.0,雾凇、白霜 GPL-3.0),见 `docs/compliance/open-source-pinyin-samples.md`。
 
 ## 手工冒烟脚本
 

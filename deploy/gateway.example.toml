@@ -69,6 +69,9 @@ speech_final_timeout_ms = 10000
 # (倒计时自动选用不算);文件里只有次数和类别,没有识别出的文字。不写:$XDG_DATA_HOME/pinshuo/speech-history.jsonl
 # (没有就用 $HOME/.local/share/pinshuo/...);写 "off" 则不读不写,界面也不画这一条。容器里要保留历史,请把这个路径放在挂载的卷上。
 # speech_history = "/var/lib/pinshuo/speech-history.jsonl"
+# 评测语料(决策 0032),默认关闭。写了路径才记:人在选择卡上确认过的段,各引擎自己的识别文字和上屏的文字,
+# 只写这个本机文件(权限 0600),不进日志、不外发。想清空就删文件。重放:pinshuo-gateway --eval-corpus <文件>
+# speech_corpus = "/var/lib/pinshuo/speech-corpus.jsonl"
 # 词表(决策 0008):目录里放 voice-terms/*.txt(每行 `正确写法 | 误识别写法 [| 另一种误识别]`)和 hotwords/*.txt(每行 `词 拼音`),
 # `#` 开头是注释。Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地,不向引擎提交),并把词表整表下发给声明了
 # 词表能力的后端(目前是 azure)。文件改了,下一段语音就生效,不用重启。
@@ -131,8 +134,21 @@ retry_max_ms = 5000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
 
+# 雾凇 rime-ice、白霜 rime-frost(决策 0031,可选):和万象同一个镜像,只是方案和数据目录不同。
+# 数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备,deploy/pinshuo.sh up 在数据目录里有方案文件时自动启动。
+# 开了 gateway.discover 就不用写下面这些,它们会按后端声明的优先级自动登记(白霜 22、雾凇 24);手写时 id 与套接字名一致:
+# [gateway] 里加:  pinyin_engines = ["wanxiang", "rime-frost", "rime-ice"]
+# [[backend]]
+# id = "rime-ice"
+# address = "unix:/run/pinshuo/rime-ice.sock"
+# request_timeout_ms = 1000
+# [[backend]]
+# id = "rime-frost"
+# address = "unix:/run/pinshuo/rime-frost.sock"
+# request_timeout_ms = 1000
+
 # 搜狗拼音后端(决策 0012,可选):本机专用,只声明拼音。
-# 启用同样要登记后端并写 pinyin_engines;前提是你已在本机自己接好它(商业授权软件,不在版本库里;做法见 backends/sogou/PROMPT.md),
+# 启用同样要登记后端并写 pinyin_engines;前提是你已在本机自己接好它(商业授权软件,适配代码在私有仓库 pinshuo-ime-adapters),
 # 并以 `podman compose --profile sogou up -d sogou` 起容器。启动要几秒,期间这一路显示启动中。
 # 每个按键的耗时随读的页数增加:只读一页约 50 毫秒,默认读两页约 130 毫秒;部分选词要重放剩余拼音,实测最慢约 350 毫秒,所以超时给 2000。
 # 作为次要后端时,130 毫秒接近 pinyin_lane_wait_ms 的默认 150;这一路若常退出本段组合,调大等待,或给后端加 --pages 1。
@@ -149,7 +165,7 @@ retry_max_ms = 5000
 # 讯飞(决策 0013):本机专用,一个容器、一个后端,同时提供语音和拼音。
 # 登记一次就够:同一个后端 id 既可以写进 speech_engines,也可以写进 pinyin_engines。
 # [gateway] 里加:  pinyin_engines = ["doubao", "xunfei"]  (语音要用的话 speech_engines 里也写 "xunfei")
-# 前提是你已在本机自己接好它(商业授权软件,不在版本库里;做法见 backends/xunfei/PROMPT.md)并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
+# 前提是你已在本机自己接好它(商业授权软件,适配代码在私有仓库 pinshuo-ime-adapters)并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
 # 启动要几秒,期间拼音这一路显示启动中。拼音和语音共用一套输入法,同一时间只有一边在用:
 # 拼音正在组合时按下语音键,语音返回"引擎被拼音占用";语音录音时敲拼音,按键当作没有处理。
 # 每个按键的耗时随读的页数增加:只读一页约 25 毫秒,默认读两页约 70 毫秒;部分选词要重放剩余拼音,实测最慢约 170 毫秒,

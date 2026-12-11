@@ -74,7 +74,7 @@ bash frontends/fcitx5/tests/package-deb.sh               # 构建 DEB(Debian 13 
 
 - 独立的 `AddonInstance`,在 `PreInputMethod` 阶段拦截热键,所以拼说不是当前输入法、甚至没装拼音插件时也可用;反过来拼音也可单独用。
 - 热键默认右 Alt(`Alt_R`)。用环境变量 `PINSHUO_VOICE_KEY`(非空时优先)或设置面板写的 `~/.config/pinshuo/voice-key` 更换;键名无效时回退 `Alt_R` 并在日志里警告。文件改动最多隔一秒就生效(按着时不换)。键名到键值的表是 fcitx5 自己的,核心经回调 `keysym_from_name` 向壳要,不抄一份。
-- 按下/松开/点按不闪(150 毫秒)/Esc 取消/拼音组合中不处理/选择卡打开时键盘归选择卡:都由核心判断(`frontends/core/src/voice.rs` 和 `core/src/voice.rs`)。壳只传"归一化键"、"原始键"和原始修饰键。
+- 按下/松开/点按不闪(150 毫秒)/Esc 取消/拼音组合中不处理/选择卡打开时键盘归选择卡/双击录音键重新打开上一次的选择卡(决策 0030):都由核心判断(`frontends/core/src/voice.rs` 和 `core/src/voice.rs`)。壳只传"归一化键"、"原始键"和原始修饰键。
 - 失焦停掉事件流并放手会话;识别草稿和最终结果只在内存和输入上下文中传递,不写日志。
 - 已知限制:语音草稿画在预编辑里,另一个输入法正在显示自己的预编辑时会被覆盖。
 
