@@ -349,4 +349,150 @@ mod tests {
         // 两个档案词分数相同,保持它们原来的相对顺序;其余在后面,也保持原顺序。
         assert_eq!(texts(&m), ["不属", "部署", "布署", "步署"]);
     }
+
+    // -----------------------------------------------------------------------
+    // 性质测试(docs/testing/pinyin-input-requirements.md 的 P 系列):
+    // 不管上下文和候选长什么样,重排都必须守这几条规矩,否则"预测"就不可信。
+    // -----------------------------------------------------------------------
+
+    struct Rng(u64);
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            (x.wrapping_mul(0x2545_F491_4F6C_DD1D) % n as u64) as usize
+        }
+    }
+
+    /// 随机候选:消耗字母数取 2、4、6;文字是 1 到 3 个常用字,偶尔是纯 ASCII 的拼音回显,偶尔重复。
+    fn random_candidates(rng: &mut Rng, pool: &[&str]) -> Vec<Merged> {
+        let n = rng.below(40);
+        let rows: Vec<(String, u32)> = (0..n)
+            .map(|_| {
+                let consumed = [2u32, 4, 6][rng.below(3)];
+                let text = if rng.below(8) == 0 {
+                    "pinshuo"[..2 + rng.below(5)].to_string()
+                } else {
+                    (0..1 + rng.below(3)).map(|_| pool[rng.below(pool.len())]).collect::<String>()
+                };
+                (text, consumed)
+            })
+            .collect();
+        let refs: Vec<(&str, u32)> = rows.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        merged(&refs)
+    }
+
+    #[test]
+    fn rerank_keeps_the_rules_for_any_candidates_and_context() {
+        const POOL: [&str; 12] = ["拼", "说", "输", "入", "法", "你", "好", "部", "署", "测", "试", "们"];
+        for seed in 1..=400u64 {
+            let mut rng = Rng::new(seed);
+            let original = random_candidates(&mut rng, &POOL);
+            // 上下文:光标前是一串随机字(含候选里的词),应用档案随机放几个候选词。
+            let before: String = (0..rng.below(200)).map(|_| POOL[rng.below(POOL.len())]).collect();
+            let mut ctx = context(&before);
+            for m in original.iter().filter(|_| rng.below(6) == 0) {
+                ctx.phrases.insert(m.text.clone());
+            }
+
+            let mut out = original.clone();
+            let changed = rerank(&mut out, &ctx);
+
+            // P1 排列:不丢、不重、不改内容(每项的来源、消耗数、文字都原样带着)。
+            let mut a: Vec<_> = original.iter().map(|m| (m.text.clone(), m.consumed, m.sources.clone())).collect();
+            let mut b: Vec<_> = out.iter().map(|m| (m.text.clone(), m.consumed, m.sources.clone())).collect();
+            a.sort_by(|x, y| (&x.0, x.1, &x.2[0].index).cmp(&(&y.0, y.1, &y.2[0].index)));
+            b.sort_by(|x, y| (&x.0, x.1, &x.2[0].index).cmp(&(&y.0, y.1, &y.2[0].index)));
+            assert_eq!(a, b, "种子 {seed}:重排丢了或多了候选");
+
+            // P2 不跨组:每个位置上的"组"与原来相同(只有组内换序)。
+            let keys = |v: &[Merged]| v.iter().map(group_of).collect::<Vec<_>>();
+            assert_eq!(keys(&original), keys(&out), "种子 {seed}:候选跨组移动了");
+
+            // P3 返回值诚实:changed 当且仅当顺序变了。
+            let moved = original.iter().zip(&out).any(|(x, y)| x.sources != y.sources || x.text != y.text);
+            assert_eq!(changed, moved, "种子 {seed}:返回值与实际是否换序不一致");
+
+            // P4 组内规矩:加分够高的在前、按加分降序、同分保持原顺序;其余保持原顺序且排在后面。
+            let mut start = 0;
+            while start < original.len() {
+                let key = group_of(&original[start]);
+                let end = (start..original.len()).find(|&i| group_of(&original[i]) != key).unwrap_or(original.len());
+                let bonus_of = |m: &Merged| ctx.bonus(&m.text);
+                let strong: Vec<&Merged> = original[start..end].iter().filter(|m| bonus_of(m) >= MIN_BONUS).collect();
+                let weak: Vec<&Merged> = original[start..end].iter().filter(|m| bonus_of(m) < MIN_BONUS).collect();
+                if strong.is_empty() {
+                    assert_eq!(texts(&original[start..end]), texts(&out[start..end]), "种子 {seed}:没有够强的信号却换了序");
+                } else {
+                    let mut want = strong.clone();
+                    want.sort_by(|x, y| bonus_of(y).total_cmp(&bonus_of(x))); // 稳定排序:同分保持原顺序
+                    want.extend(weak);
+                    let want: Vec<&str> = want.iter().map(|m| m.text.as_str()).collect();
+                    assert_eq!(want, texts(&out[start..end]), "种子 {seed}:组内顺序不对");
+                }
+                start = end;
+            }
+
+            // P5 幂等:对结果再重排一次,顺序不变、返回 false(预测不能越排越乱,翻页时重排不会让候选跳来跳去)。
+            let mut again = out.clone();
+            assert!(!rerank(&mut again, &ctx), "种子 {seed}:二次重排还在换序");
+            assert_eq!(texts(&again), texts(&out));
+
+            // P6 首位:首项只可能被同一组里加分够高、且比它高的候选取代。
+            if let (Some(before_first), Some(after_first)) = (original.first(), out.first()) {
+                if before_first.text != after_first.text || before_first.sources != after_first.sources {
+                    assert_eq!(group_of(before_first), group_of(after_first), "种子 {seed}:首项被别的组的候选取代");
+                    assert!(ctx.bonus(&after_first.text) >= MIN_BONUS, "种子 {seed}:取代首项的候选信号太弱");
+                    assert!(ctx.bonus(&after_first.text) > ctx.bonus(&before_first.text), "种子 {seed}:取代首项的候选信号不比原首项强");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rerank_handles_empty_single_and_duplicate_candidates() {
+        let ctx = context("拼说拼说");
+        let mut none: Vec<Merged> = Vec::new();
+        assert!(!rerank(&mut none, &ctx));
+        let mut one = merged(&[("拼说", 4)]);
+        assert!(!rerank(&mut one, &ctx));
+        // 同一个文字出现两次(两个来源):都带着加分,相对顺序不变,不丢。
+        let mut dup = merged(&[("拼硕", 4), ("拼说", 4), ("拼说", 4)]);
+        assert!(rerank(&mut dup, &ctx));
+        assert_eq!(texts(&dup), ["拼说", "拼说", "拼硕"]);
+        assert_eq!(dup[0].sources[0].index, 1);
+        assert_eq!(dup[1].sources[0].index, 2);
+    }
+
+    #[test]
+    fn a_huge_context_and_a_huge_candidate_list_stay_cheap() {
+        // 一百万个字的上下文只留最后 256 个;两千个候选重排用不了多久。
+        let huge = "字".repeat(1_000_000) + "拼说";
+        let ctx = Context::from_proto(raw("app", pb::InputFieldKind::Normal, &huge), None).unwrap();
+        assert_eq!(ctx.before.len(), MAX_BEFORE_CHARS);
+        let rows: Vec<(String, u32)> = (0..2000).map(|i| (format!("词{}", i % 97), 4)).collect();
+        let refs: Vec<(&str, u32)> = rows.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        let mut m = merged(&refs);
+        m.push(merged(&[("拼说", 4)]).remove(0));
+        let started = std::time::Instant::now();
+        assert!(rerank(&mut m, &ctx));
+        assert_eq!(m[0].text, "拼说", "光标前刚打过的词排到同组最前");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "重排用了 {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn the_signal_follows_the_cursor_not_the_whole_document() {
+        // 很久以前出现过的词(256 字之外)不是信号;刚出现的才是。
+        let far = format!("拼说{}", "。".repeat(MAX_BEFORE_CHARS));
+        let ctx = Context::from_proto(raw("app", pb::InputFieldKind::Normal, &far), None).unwrap();
+        assert_eq!(ctx.bonus("拼说"), 0.0, "超出保留范围的文字不产生信号");
+        let near = Context::from_proto(raw("app", pb::InputFieldKind::Normal, "拼说。。"), None).unwrap();
+        assert!(near.bonus("拼说") >= MIN_BONUS);
+    }
 }

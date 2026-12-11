@@ -147,6 +147,7 @@ impl Cli {
             pinyin_lexicon: Vec::new(),
             apostrophe_preedit: false,
             candidate_depth_pages: 0,
+            priorities: Vec::new(),
             resource_usage: self.resource_usage.then(|| FakeResources {
                 memory_bytes: 64 * 1024 * 1024,
                 memory_limit_bytes: 0,

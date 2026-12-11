@@ -15,6 +15,7 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
+use tokio_stream::StreamExt;
 use tokio_stream::Stream;
 use tonic::transport::server::{Connected, Router};
 use tonic::transport::Server;
@@ -169,7 +170,15 @@ pub async fn start(listen: ListenAddr, engine: Arc<Engine>) -> Result<WanxiangSe
             let bound = listener.local_addr()?;
             let task = tokio::spawn(serve(
                 router,
-                TcpListenerStream::new(listener),
+                // 关闭 Nagle(TCP_NODELAY):tonic 的 serve_with_incoming 不替我们设。不关的话,一个应答的头、数据、尾分成几个
+                // 小段发出,后一段要等前一段的 ACK,碰上对端的延迟确认,长组合(几百个字母)的每个按键都多出几十毫秒。
+                // Gateway 自己的监听和连后端的连接早就这样做了(`gateway/src/frontend/transport.rs`、`gateway/src/backend.rs`)。
+                TcpListenerStream::new(listener).map(|accepted| {
+                    accepted.and_then(|stream| {
+                        stream.set_nodelay(true)?;
+                        Ok(stream)
+                    })
+                }),
                 stop_rx,
                 None,
             ));

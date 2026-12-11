@@ -1548,3 +1548,277 @@ async fn app_profile_promotes_its_phrases_and_a_hostile_app_id_reads_nothing() {
     assert_eq!(page_texts(&result), ["尼姑", "你们", "泥巴"]);
     rig.finish().await;
 }
+
+// ---------------------------------------------------------------------------
+// 分段解析的增量追加(决策 0021):后端里保留组合,末尾追加只发新增的字母
+// ---------------------------------------------------------------------------
+
+/// 解析一段并等到它的最后一次推送。
+async fn resolve_final(
+    client: &mut Client,
+    events: &mut Events,
+    session: &str,
+    segment_id: u64,
+    revision: u64,
+    letters: &str,
+) -> pb::PinyinSegmentResolved {
+    resolve(client, session, segment_id, revision, letters, 0)
+        .await
+        .unwrap_or_else(|e| panic!("接受 {letters}:{e:?}"));
+    collect_segment(events, segment_id, revision).await.pop().expect("至少一次推送")
+}
+
+fn stats(rig: &Rig) -> Vec<pinshuo_backend_fake::engine::PinyinStats> {
+    rig.fakes.iter().map(|f| f.pinyin_stats()).collect()
+}
+
+fn words_rig() -> Vec<Fake> {
+    let lexicon = vec![("nihao", vec!["你好"]), ("nihaoma", vec!["你好吗"]), ("woshi", vec!["我是"])];
+    vec![fake("a", lexicon.clone()), fake("b", lexicon)]
+}
+
+#[tokio::test]
+async fn typing_a_segment_one_letter_at_a_time_sends_each_key_to_each_backend_once() {
+    let mut rig = rig(words_rig()).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    let word = "nihao";
+    let mut last = None;
+    for n in 1..=word.len() {
+        last = Some(resolve_final(&mut rig.client, &mut events, &session, 1, n as u64, &word[..n]).await);
+    }
+    let last = last.unwrap();
+    assert!(lane_active(&last, "a") && lane_active(&last, "b"), "{last:?}");
+    assert!(last.texts.iter().any(|t| t == "你好"), "{:?}", last.texts);
+
+    for (i, s) in stats(&rig).iter().enumerate() {
+        // 整段重放要 1+2+3+4+5 = 15 个键;增量只要 5 个。
+        assert_eq!(s.keys, word.len() as u64, "后端 {i} 收到的键数");
+        assert_eq!(s.composing.as_ref().map(|c| c.1.as_str()), Some(word), "组合还留在后端里");
+    }
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn an_incremental_answer_equals_a_fresh_replay_of_the_same_letters() {
+    let mut rig = rig(words_rig()).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    for n in 1..=5usize {
+        resolve_final(&mut rig.client, &mut events, &session, 1, n as u64, &"nihao"[..n]).await;
+    }
+    let incremental = resolve_final(&mut rig.client, &mut events, &session, 1, 6, "nihaoma").await;
+    // 另一段(段号不同)没有保留的组合,必须整段重放。
+    let fresh = resolve_final(&mut rig.client, &mut events, &session, 2, 1, "nihaoma").await;
+    assert_eq!(incremental.texts, fresh.texts);
+    assert!(incremental.texts.iter().any(|t| t == "你好吗"), "{:?}", incremental.texts);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn deleting_or_editing_inside_the_segment_replays_it() {
+    let mut rig = rig(words_rig()).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    resolve_final(&mut rig.client, &mut events, &session, 1, 1, "nihao").await; // 5 个键
+    let before = stats(&rig)[0].keys;
+    assert_eq!(before, 5);
+
+    resolve_final(&mut rig.client, &mut events, &session, 1, 2, "niha").await; // 删了末尾:重放 4 个
+    assert_eq!(stats(&rig)[0].keys, before + 4);
+    let after_delete = stats(&rig)[0].keys;
+
+    resolve_final(&mut rig.client, &mut events, &session, 1, 3, "nihao").await; // 在已放的 niha 后追加:1 个
+    assert_eq!(stats(&rig)[0].keys, after_delete + 1);
+    let after_append = stats(&rig)[0].keys;
+
+    let edited = resolve_final(&mut rig.client, &mut events, &session, 1, 4, "nxhao").await; // 中间改了:重放 5 个
+    assert_eq!(stats(&rig)[0].keys, after_append + 5);
+    assert_eq!(stats(&rig)[0].composing.as_ref().map(|c| c.1.as_str()), Some("nxhao"));
+    assert!(!edited.texts.iter().any(|t| t == "你好"), "改过的字母不能带着旧结果:{:?}", edited.texts);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn another_session_takes_over_a_backend_by_releasing_the_previous_owner() {
+    let mut rig = rig(words_rig()).await;
+    let first = open(&mut rig.client).await;
+    let second = open(&mut rig.client).await;
+    let mut first_events = open_events(&mut rig.client, &first).await;
+    let mut second_events = open_events(&mut rig.client, &second).await;
+
+    resolve_final(&mut rig.client, &mut first_events, &first, 1, 1, "ni").await;
+    assert_eq!(stats(&rig)[0].composing.as_ref().map(|c| c.0.as_str()), Some(first.as_str()));
+    let hao = resolve_final(&mut rig.client, &mut second_events, &second, 1, 1, "woshi").await;
+    assert!(lane_active(&hao, "a") && lane_active(&hao, "b"), "{hao:?}");
+    assert!(hao.texts.iter().any(|t| t == "我是"));
+    assert_eq!(stats(&rig)[0].composing, Some((second.clone(), "woshi".to_string())));
+    // 第一个会话回来追加:前一个主人换了,必须重放而不是在别人的组合上接着发。
+    let again = resolve_final(&mut rig.client, &mut first_events, &first, 1, 2, "nihao").await;
+    assert!(again.texts.iter().any(|t| t == "你好"), "{:?}", again.texts);
+    assert_eq!(stats(&rig)[0].composing, Some((first, "nihao".to_string())));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_sync_key_from_another_session_is_not_blocked_by_a_held_segment() {
+    let mut rig = rig(words_rig()).await;
+    let first = open(&mut rig.client).await;
+    let second = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &first).await;
+
+    resolve_final(&mut rig.client, &mut events, &first, 1, 1, "nihao").await;
+    assert!(stats(&rig)[0].composing.is_some(), "分段组合还留在后端");
+    // 没有这一步放掉,后端会回 ENGINE_BUSY(假后端和真后端一样一次只持有一个组合)。
+    let result = type_letters(&mut rig.client, &second, "ni").await;
+    assert_eq!(result.preedit, "ni");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn the_held_composition_is_released_when_idle_cancelled_or_the_session_closes() {
+    let mut rig = rig(words_rig()).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    // 取消:很快放掉。
+    resolve_final(&mut rig.client, &mut events, &session, 1, 1, "nihao").await;
+    assert!(stats(&rig).iter().all(|s| s.composing.is_some()));
+    rig.client
+        .pinyin_resolve_cancel(pb::PinyinResolveCancelRequest { session_id: session.clone(), segment_id: 1, revision: 1 })
+        .await
+        .expect("取消");
+    // 空闲计时是 2 秒;取消要自己很快放掉,不能靠它。
+    wait_until_within(Duration::from_millis(1000), "取消后释放", || stats(&rig).iter().all(|s| s.composing.is_none())).await;
+
+    // 空闲:到点放掉(最多等一个空闲期再加余量)。
+    resolve_final(&mut rig.client, &mut events, &session, 2, 1, "woshi").await;
+    assert!(stats(&rig).iter().all(|s| s.composing.is_some()));
+    wait_until("空闲后释放", || stats(&rig).iter().all(|s| s.composing.is_none())).await;
+
+    // 释放会话:放掉。
+    resolve_final(&mut rig.client, &mut events, &session, 3, 1, "nihao").await;
+    assert!(stats(&rig).iter().all(|s| s.composing.is_some()));
+    let closed = rig.client.close_session(CloseSessionRequest { session_id: session.clone() }).await;
+    assert!(closed.is_ok());
+    wait_until_within(Duration::from_millis(1000), "关会话后释放", || stats(&rig).iter().all(|s| s.composing.is_none())).await;
+    rig.finish().await;
+}
+
+async fn wait_until(what: &str, done: impl FnMut() -> bool) {
+    wait_until_within(Duration::from_secs(6), what, done).await;
+}
+
+async fn wait_until_within(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "没等到:{what}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_job_cut_off_in_the_middle_leaves_a_state_that_is_replayed_not_trusted() {
+    // 每个后端调用固定慢 60 ms:"nihao" 要 300 ms 以上;100 ms 时来了更新的修订,把还在途中的旧任务中止。
+    let slow = |id| Fake { faults: Faults { delay: Duration::from_millis(60), ..Faults::default() }, ..fake(id, vec![]) };
+    let mut rig = rig(vec![slow("a"), slow("b")]).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    resolve(&mut rig.client, &session, 1, 1, "nihao", 0).await.expect("rev 1");
+    tokio::time::sleep(Duration::from_millis(130)).await;
+    resolve(&mut rig.client, &session, 1, 2, "nihaoma", 1).await.expect("rev 2");
+    let last = collect_segment(&mut events, 1, 2).await.pop().unwrap();
+    assert!(lane_active(&last, "a") && lane_active(&last, "b"), "{last:?}");
+    for s in stats(&rig) {
+        assert_eq!(s.composing.map(|c| c.1), Some("nihaoma".to_string()), "后端里正好是新的字母,没有被半截的旧字母污染");
+    }
+    rig.finish().await;
+}
+
+/// 随机的一串编辑(追加、删末尾、中间插入、整段换掉、换段、别的会话插进来):每一步的结果都必须和一个全新后端上的整段重放完全相同。
+#[tokio::test]
+async fn random_edit_sequences_give_the_same_answers_as_fresh_replays() {
+    const WORDS: [&str; 8] = ["ni", "hao", "wo", "men", "zhong", "guo", "ren", "shi"];
+    let mut rng = 0x9E3779B97F4A7C15u64;
+    let mut next = move |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+
+    let mut rig = rig(vec![fake("a", vec![]), fake("b", vec![])]).await;
+    let mut control = rig_extra(vec![fake("a", vec![]), fake("b", vec![])], 150, true, "").await;
+    let session = open(&mut rig.client).await;
+    let other = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+    let mut other_events = open_events(&mut rig.client, &other).await;
+
+    let mut segments: Vec<(u64, String, u64)> = vec![(1, String::new(), 0)]; // (段号, 字母, 修订)
+    let (mut appends, mut replays, mut other_runs) = (0u32, 0u32, 0u32);
+    let mut revision = 0u64;
+    let mut last_at = 0usize;
+    for step in 0..60u32 {
+        let pick = next(100);
+        // 多数时候接着编辑上一次的那一段(像真的打字),偶尔跳到别的段。
+        let at = if next(100) < 75 { last_at.min(segments.len() - 1) } else { next(segments.len() as u64) as usize };
+        last_at = at;
+        let (segment_id, letters, rev) = segments[at].clone();
+        let mut text = letters.clone();
+        let mut kind = "append";
+        if pick < 55 || text.is_empty() {
+            text.push_str(WORDS[next(WORDS.len() as u64) as usize]);
+        } else if pick < 70 {
+            text.pop();
+            kind = "delete";
+        } else if pick < 80 {
+            let at = next(text.len() as u64 + 1) as usize;
+            text.insert_str(at, WORDS[next(WORDS.len() as u64) as usize]);
+            kind = "insert";
+        } else if pick < 88 {
+            text = WORDS[next(WORDS.len() as u64) as usize].to_string();
+            kind = "replace";
+        } else if pick < 94 {
+            let id = segments.len() as u64 + 1;
+            segments.push((id, String::new(), 0));
+            continue;
+        } else {
+            // 别的会话在同一批后端上解析一段:前一个主人必须被放掉。
+            other_runs += 1;
+            revision += 1;
+            resolve_final(&mut rig.client, &mut other_events, &other, 1, revision, "woshi").await;
+            continue;
+        }
+        if text.is_empty() || text.len() > 60 {
+            continue;
+        }
+        revision += 1;
+        let before: u64 = stats(&rig).iter().map(|s| s.keys).sum();
+        let got = resolve_final(&mut rig.client, &mut events, &session, segment_id, revision.max(rev + 1), &text).await;
+        let sent: u64 = stats(&rig).iter().map(|s| s.keys).sum::<u64>() - before;
+        if sent < 2 * text.len() as u64 {
+            appends += 1;
+        } else {
+            replays += 1;
+        }
+        segments[at] = (segment_id, text.clone(), revision.max(rev + 1));
+
+        // 对照:全新的会话在全新的后端上整段重放。
+        let fresh_session = open(&mut control.client).await;
+        let mut fresh_events = open_events(&mut control.client, &fresh_session).await;
+        let want = resolve_final(&mut control.client, &mut fresh_events, &fresh_session, 1, 1, &text).await;
+        assert_eq!(got.texts, want.texts, "第 {step} 步({kind}):{letters} -> {text}");
+        assert!(lane_active(&got, "a") && lane_active(&got, "b"), "第 {step} 步:{got:?}");
+        let _ = control.client.close_session(CloseSessionRequest { session_id: fresh_session }).await;
+    }
+    // 覆盖:增量和重放都真的发生过,别的会话也插进来过,否则这个测试什么也没证明。
+    assert!(appends >= 10, "增量只发生了 {appends} 次");
+    assert!(replays >= 5, "重放只发生了 {replays} 次");
+    assert!(other_runs >= 1, "别的会话没有插进来过");
+    rig.finish().await;
+    control.finish().await;
+}

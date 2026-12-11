@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
+use tokio_stream::StreamExt;
 use tokio_stream::Stream;
 use tonic::transport::server::{Connected, Router};
 use tonic::transport::Server;
@@ -126,6 +127,11 @@ impl FakeServer {
         self.engine.vocabulary()
     }
 
+    /// 拼音调用的统计:收到多少个键、重置几次、后端里现在放着什么(测试用)。
+    pub fn pinyin_stats(&self) -> crate::engine::PinyinStats {
+        self.engine.pinyin_stats()
+    }
+
     /// 等待服务结束,例如故障注入的断开时间到了。服务正常运行时会一直等待。
     pub async fn wait_closed(&mut self) -> Result<(), FakeError> {
         match self.task.take() {
@@ -181,7 +187,15 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
             let bound = listener.local_addr()?;
             let task = tokio::spawn(serve(
                 router,
-                TcpListenerStream::new(listener),
+                // 关闭 Nagle(TCP_NODELAY):tonic 的 serve_with_incoming 不替我们设。不关的话,一个应答的头、数据、尾分成几个
+                // 小段发出,后一段要等前一段的 ACK,碰上对端的延迟确认,长组合(几百个字母)的每个按键都多出几十毫秒。
+                // Gateway 自己的监听和连后端的连接早就这样做了(`gateway/src/frontend/transport.rs`、`gateway/src/backend.rs`)。
+                TcpListenerStream::new(listener).map(|accepted| {
+                    accepted.and_then(|stream| {
+                        stream.set_nodelay(true)?;
+                        Ok(stream)
+                    })
+                }),
                 disconnect_after,
                 stop_rx,
                 None,

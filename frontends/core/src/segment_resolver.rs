@@ -24,6 +24,11 @@ use crate::segment_input::SegmentResolver;
 use crate::segments::SegmentId;
 use crate::session::GatewaySession;
 
+/// Gateway 一段最多接受的字母数(`gateway/src/frontend/pinyin_segments.rs` 的 `MAX_LETTERS`,协议文档写 1 到 64)。
+/// 更长的段 Gateway 一定回 `INVALID_REQUEST`,而下面的重试把这个错误当成"流还没登记好",
+/// 一个请求会白白堵住后台队列约 1 秒,所以超长的段不发请求:它保持显示字母,字母一个不少,删回上限以内会重新解析。
+pub const MAX_RESOLVE_LETTERS: usize = 64;
+
 /// 流还没登记好时的重试:次数和间隔。
 const NOT_READY_RETRIES: u32 = 20;
 const NOT_READY_WAIT: Duration = Duration::from_millis(50);
@@ -83,6 +88,10 @@ impl SegmentResolver for GatewayResolver {
         if session_id.is_empty() {
             self.stats.failed.fetch_add(1, Ordering::SeqCst);
             return; // 没有会话:控制器应当先打开它,这里不猜
+        }
+        if letters.len() > MAX_RESOLVE_LETTERS {
+            self.stats.failed.fetch_add(1, Ordering::SeqCst);
+            return; // 超长:见 MAX_RESOLVE_LETTERS
         }
         let _ = self.queue.send(Command::Resolve(pb::PinyinResolveRequest {
             session_id,

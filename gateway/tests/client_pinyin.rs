@@ -2933,3 +2933,305 @@ impl EngineService for SharedStub {
         self.0.speech_cancel(request).await
     }
 }
+
+// ---------------------------------------------------------------------------
+// 长输入、回滚、随机按键序列(决策外的测试要求,见 docs/testing/pinyin-input-requirements.md 的 G 系列)
+// ---------------------------------------------------------------------------
+
+/// 断言一次按键结果还在组合中,预编辑和光标是 `preedit`。
+fn assert_composing(r: &PinyinResult, preedit: &str, what: &str) {
+    assert_eq!(r.code, PinyinOutcome::Composing as i32, "{what}:应在组合中");
+    assert_eq!(r.preedit, preedit, "{what}:预编辑");
+    assert_eq!(r.cursor as usize, preedit.len(), "{what}:光标在末尾");
+}
+
+/// G1 超长输入经过 Gateway 一个字母不丢、不截断;Esc 能整个丢掉;逐个退格正好在最后一个字母删掉时结束组合,
+/// 之后的退格交还应用(不能因为组合很长就多吞或少吞一次)。
+#[tokio::test]
+async fn long_input_keeps_every_letter_and_backspaces_to_empty_exactly() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    let session = open(&mut client, "test-frontend").await;
+
+    for n in [1usize, 2, 63, 64, 65, 200, 1000] {
+        let started = Instant::now();
+        let letters: String = "nihaoshizz".chars().cycle().take(n).collect();
+
+        let last = type_keys(&mut client, &session, &compose(&letters)).await;
+        assert_composing(&last, &letters, &format!("{n} 个字母"));
+
+        // 再按一个字母、退一格:长度回到 n,预编辑不变。
+        let more = key(&mut client, &session, letter('q')).await.expect("多一个字母");
+        assert_composing(&more, &format!("{letters}q"), &format!("{n}+1"));
+        let back = key(&mut client, &session, VK_BACK).await.expect("退一格");
+        assert_composing(&back, &letters, &format!("{n}+1-1"));
+
+        // Esc 丢掉整个组合。
+        let esc = key(&mut client, &session, VK_ESC).await.expect("Esc");
+        assert_eq!(esc.code, PinyinOutcome::Cancelled as i32, "{n}:Esc");
+        assert_eq!(esc.preedit, "");
+        assert!(esc.page.is_none());
+        let after_esc = key(&mut client, &session, VK_ESC).await.expect("第二个 Esc");
+        assert_eq!(after_esc.code, PinyinOutcome::Unhandled as i32, "{n}:没有组合的 Esc 交还应用");
+
+        // 重打,逐个退格:每一步少一个字母,最后一个是 CANCELLED,再退一次是 UNHANDLED。
+        type_keys(&mut client, &session, &compose(&letters)).await;
+        for left in (1..n).rev() {
+            let r = key(&mut client, &session, VK_BACK).await.expect("退格");
+            assert_composing(&r, &letters[..left], &format!("{n} 退到 {left}"));
+        }
+        let emptied = key(&mut client, &session, VK_BACK).await.expect("删最后一个");
+        assert_eq!(emptied.code, PinyinOutcome::Cancelled as i32, "{n}:删空的那次退格结束组合");
+        let extra = key(&mut client, &session, VK_BACK).await.expect("多退一次");
+        assert_eq!(extra.code, PinyinOutcome::Unhandled as i32, "{n}:组合已空,退格交还应用");
+        // 每个键的平均耗时不随组合变长而跳变。后端的 TCP 服务端没关 Nagle 时,几百个字母之后每键固定多出 20 多毫秒
+        // (1000 个字母整个测试 60 多秒);关掉之后约 1.5 毫秒。阈值留了 8 倍余量。
+        let keys = (3 * n + 4) as u32;
+        let per_key = started.elapsed() / keys;
+        assert!(per_key < Duration::from_millis(12), "{n} 个字母:每键平均 {per_key:?},过慢");
+    }
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
+}
+
+/// G2 回滚:退格再敲回去,页、候选、总数、高亮与退格之前一样(只有快照号换新);
+/// 翻过页之后回滚,回到第一页(与全新输入一致);重置加重放与全新会话一致。
+#[tokio::test]
+async fn rolling_back_by_backspace_or_reset_gives_the_same_page_as_typing_fresh() {
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    let session = open(&mut client, "test-frontend").await;
+
+    fn shape(r: &PinyinResult) -> (String, Vec<String>, u32, u32, u32, u32) {
+        let p = r.page.as_ref().expect("候选页");
+        (r.preedit.clone(), p.texts.clone(), p.page_index, p.page_count, p.total, p.highlight_in_page)
+    }
+
+    for target in ["ni", "nihao", "shi", "zhongguo", "shurufa", "nihaobucuo"] {
+        let fresh = type_keys(&mut client, &session, &compose(target)).await;
+        let fresh_shape = shape(&fresh);
+        let fresh_snapshot = fresh.page.as_ref().unwrap().snapshot;
+
+        // 退 1 到 3 个字母(不退空),再敲回去。
+        for k in 1..=3.min(target.len() - 1) {
+            for _ in 0..k {
+                key(&mut client, &session, VK_BACK).await.expect("退格");
+            }
+            let mut last = None;
+            for c in target[target.len() - k..].chars() {
+                last = Some(key(&mut client, &session, letter(c)).await.expect("敲回"));
+            }
+            let again = last.unwrap();
+            assert_eq!(shape(&again), fresh_shape, "{target}:退 {k} 再敲回,页要和全新输入一样");
+            assert!(again.page.as_ref().unwrap().snapshot > fresh_snapshot, "{target}:快照号必须换新");
+        }
+
+        // 翻到最后一页再回滚:回到第一页。
+        for _ in 0..4 {
+            key(&mut client, &session, VK_NEXT).await.expect("PgDn");
+        }
+        key(&mut client, &session, VK_BACK).await.expect("退格");
+        let tail = target.chars().last().unwrap();
+        let again = key(&mut client, &session, letter(tail)).await.expect("敲回");
+        assert_eq!(shape(&again), fresh_shape, "{target}:翻页之后回滚,回到第一页");
+
+        // 重置加重放。
+        let stale = again.page.as_ref().unwrap().snapshot;
+        reset(&mut client, &session).await.expect("重置");
+        assert_error(select(&mut client, &session, 0, stale).await, ClientErrorCode::StaleCandidates);
+        let unhandled = key(&mut client, &session, VK_BACK).await.expect("重置后退格");
+        assert_eq!(unhandled.code, PinyinOutcome::Unhandled as i32, "{target}:重置之后没有组合可退");
+        let replayed = type_keys(&mut client, &session, &compose(target)).await;
+        assert_eq!(shape(&replayed), fresh_shape, "{target}:重置加重放与全新输入一致");
+
+        key(&mut client, &session, VK_ESC).await.expect("收尾");
+    }
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
+}
+
+/// G3 随机按键序列对拍:字母、退格、Esc、翻页、数字选词、重置,和一个用假后端公开词表写成的参考模型比。
+/// 模型的状态只有"剩余拼音"和"当前页号"。每一步的预编辑、候选页、上屏文字都必须一致。
+#[tokio::test]
+async fn random_key_sequences_agree_with_the_reference_model() {
+    use pinshuo_backend_fake::lexicon::candidates_for;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            (x.wrapping_mul(0x2545_F491_4F6C_DD1D) % n as u64) as usize
+        }
+    }
+
+    let (fake, address) = start_fake(&both(), Faults::default(), FakeHealth::Ready).await;
+    let frontend = start_frontend(&[("fake", address)]).await;
+    let mut client = connect(frontend.addr).await;
+    wait_capability(&mut client, pb::Capability::Pinyin, |s| s.usable).await;
+    let session = open(&mut client, "test-frontend").await;
+
+    const WORDS: [&str; 6] = ["nihao", "shi", "zhongguo", "tianqi", "bucuo", "shurufa"];
+    const PAGE: usize = 5;
+    // 覆盖计数:防止序列偏到"拼出来的拼音都不在词表里",页面对拍就成了空转。
+    let (mut pages_compared, mut flips, mut commits, mut partials, mut backspaced_pages) = (0usize, 0usize, 0usize, 0usize, 0usize);
+
+    for seed in 1..=80u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut rest = String::new();
+        let mut page_index = 0usize;
+        let mut trail: Vec<String> = Vec::new();
+        // 一个词一个词地打:粘住一个词,按它的字母顺序往下敲(偶尔夹一个随机字母),组合变空才换词。
+        let mut word = WORDS[rng.below(WORDS.len())];
+
+        macro_rules! fail {
+            ($($arg:tt)*) => {{
+                panic!("种子 {seed}:{}\n模型:剩余 {rest:?} 第 {page_index} 页\n操作:{}", format!($($arg)*), trail.join(" "))
+            }};
+        }
+
+        for _ in 0..80 {
+            let cands = candidates_for(&rest);
+            let pages = cands.len().div_ceil(PAGE);
+            let roll = rng.below(100);
+            let result: PinyinResult;
+            match roll {
+                0..=49 => {
+                    if rest.is_empty() {
+                        word = WORDS[rng.below(WORDS.len())];
+                    }
+                    let c = if rng.below(12) == 0 {
+                        (b'a' + rng.below(26) as u8) as char
+                    } else {
+                        word.chars().nth(rest.len() % word.len()).unwrap()
+                    };
+                    trail.push(format!("字母{c}"));
+                    result = key(&mut client, &session, letter(c)).await.expect("字母");
+                    rest.push(c);
+                    page_index = 0;
+                }
+                50..=61 => {
+                    trail.push("退格".into());
+                    result = key(&mut client, &session, VK_BACK).await.expect("退格");
+                    if rest.is_empty() {
+                        if result.code != PinyinOutcome::Unhandled as i32 {
+                            fail!("没有组合的退格应交还应用");
+                        }
+                        continue;
+                    }
+                    rest.pop();
+                    page_index = 0;
+                    if !candidates_for(&rest).is_empty() {
+                        backspaced_pages += 1;
+                    }
+                    if rest.is_empty() {
+                        if result.code != PinyinOutcome::Cancelled as i32 || result.page.is_some() {
+                            fail!("删空应是 CANCELLED 且没有候选页:{result:?}");
+                        }
+                        continue;
+                    }
+                }
+                62..=67 => {
+                    trail.push("Esc".into());
+                    result = key(&mut client, &session, VK_ESC).await.expect("Esc");
+                    let want = if rest.is_empty() { PinyinOutcome::Unhandled } else { PinyinOutcome::Cancelled };
+                    if result.code != want as i32 {
+                        fail!("Esc 应是 {want:?},实际 {}", result.code);
+                    }
+                    rest.clear();
+                    page_index = 0;
+                    continue;
+                }
+                68..=75 => {
+                    if cands.is_empty() {
+                        continue;
+                    }
+                    let down = rng.below(2) == 0;
+                    flips += 1;
+                    trail.push(if down { "PgDn".into() } else { "PgUp".into() });
+                    result = key(&mut client, &session, if down { VK_NEXT } else { VK_PRIOR }).await.expect("翻页");
+                    page_index = if down { (page_index + 1).min(pages - 1) } else { page_index.saturating_sub(1) };
+                }
+                76..=92 => {
+                    let d = 1 + rng.below(5);
+                    trail.push(format!("数字{d}"));
+                    result = key(&mut client, &session, digit(d as u32)).await.expect("数字");
+                    if rest.is_empty() {
+                        if result.code != PinyinOutcome::Unhandled as i32 {
+                            fail!("没有组合的数字应交还应用");
+                        }
+                        continue;
+                    }
+                    let index = page_index * PAGE + d - 1;
+                    if index >= cands.len() {
+                        if result.code != PinyinOutcome::Composing as i32 {
+                            fail!("空行上的数字应被吞掉,组合不变");
+                        }
+                    } else {
+                        let chosen = &cands[index];
+                        if result.code != PinyinOutcome::Committed as i32 || result.commit_text != chosen.text {
+                            fail!("选第 {index} 项应上屏 {:?},实际 {} {:?}", chosen.text, result.code, result.commit_text);
+                        }
+                        commits += 1;
+                        if chosen.consumed < rest.len() {
+                            partials += 1;
+                        }
+                        rest = rest[chosen.consumed..].to_string();
+                        page_index = 0;
+                        if rest.is_empty() {
+                            if !result.preedit.is_empty() || result.page.is_some() {
+                                fail!("选完最后一段:组合结束,预编辑和候选页为空:{result:?}");
+                            }
+                            continue;
+                        }
+                    }
+                }
+                _ => {
+                    trail.push("重置".into());
+                    reset(&mut client, &session).await.expect("重置");
+                    rest.clear();
+                    page_index = 0;
+                    continue;
+                }
+            }
+            // 还在组合中:预编辑和候选页与模型一致。
+            let cands = candidates_for(&rest);
+            if result.preedit != rest {
+                fail!("预编辑 {:?} 与模型不一致", result.preedit);
+            }
+            match result.page.as_ref() {
+                None if cands.is_empty() => {}
+                // 没有候选时 Gateway 给一页"总数为 0"的空页,也可以没有页:两种都算对。
+                Some(p) if cands.is_empty() && p.total == 0 && p.texts.is_empty() => {}
+                Some(p) if !cands.is_empty() => {
+                    let want: Vec<&str> = cands.iter().skip(page_index * PAGE).take(PAGE).map(|c| c.text.as_str()).collect();
+                    pages_compared += 1;
+                    if texts(p) != want || p.total as usize != cands.len() || p.page_index as usize != page_index {
+                        fail!("候选页 {:?} 与模型 {want:?}(共 {},第 {page_index} 页)不一致", texts(p), cands.len());
+                    }
+                }
+                other => fail!("候选页 {other:?} 与模型(候选 {} 个)不一致", cands.len()),
+            }
+        }
+        // 收尾:留着组合会占着后端,下一个种子要从空开始。
+        key(&mut client, &session, VK_ESC).await.expect("收尾 Esc");
+    }
+    eprintln!("G3 覆盖:比对候选页 {pages_compared} 次,翻页 {flips} 次,选词上屏 {commits} 次(部分选词 {partials}),退格后仍有候选 {backspaced_pages} 次");
+    assert!(pages_compared >= 400, "比对了 {pages_compared} 次候选页:序列太偏,对拍空转");
+    assert!(flips >= 30 && commits >= 40 && partials >= 8 && backspaced_pages >= 40, "覆盖不足:翻页 {flips}、上屏 {commits}、部分选词 {partials}、退格 {backspaced_pages}");
+
+    close(&mut client, &session).await.expect("关闭会话");
+    shutdown_frontend(frontend).await;
+    shutdown_fake(fake).await;
+}

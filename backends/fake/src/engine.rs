@@ -83,6 +83,20 @@ struct State {
     /// 最近一次收到的词表,和收到的次数。
     vocabulary: Vec<String>,
     vocabulary_calls: u32,
+    /// 收到的拼音按键和重置的次数(测试用,见 [`PinyinStats`])。
+    key_calls: u64,
+    reset_calls: u64,
+}
+
+/// 拼音调用的统计,测试用:看 Gateway 到底向后端发了多少个键、重置了几次、后端里现在放着什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinyinStats {
+    /// 收到的 `PinyinKey` 次数(含被拒绝的)。
+    pub keys: u64,
+    /// 收到的 `PinyinReset` 次数。
+    pub resets: u64,
+    /// 后端里现在的组合:(会话 id, 已放的字母)。
+    pub composing: Option<(String, String)>,
 }
 
 /// 语音轮询的一步结果。在持锁期间算好,之后再修改状态。
@@ -108,6 +122,8 @@ impl Engine {
                 speech: None,
                 vocabulary: Vec::new(),
                 vocabulary_calls: 0,
+                key_calls: 0,
+                reset_calls: 0,
             }),
         }
     }
@@ -126,6 +142,9 @@ impl Engine {
             .with_label(label::KIND, "fake");
         for capability in &self.config.capabilities {
             declaration = declaration.with_capability(*capability);
+        }
+        for (capability, priority) in &self.config.priorities {
+            declaration = declaration.with_priority(*capability, *priority);
         }
         // 拼音与语音同时声明时共用一个引擎;只声明一项时互斥没有意义,不声明。
         let both = Capability::ALL.iter().all(|c| self.config.declares(*c));
@@ -153,6 +172,19 @@ impl Engine {
     pub fn vocabulary(&self) -> (Vec<String>, u32) {
         let state = self.lock();
         (state.vocabulary.clone(), state.vocabulary_calls)
+    }
+
+    /// 拼音调用的统计(测试用)。
+    pub fn pinyin_stats(&self) -> PinyinStats {
+        let state = self.lock();
+        PinyinStats {
+            keys: state.key_calls,
+            resets: state.reset_calls,
+            composing: state
+                .pinyin
+                .as_ref()
+                .map(|c| (c.session_id.clone(), c.buffer.clone())),
+        }
     }
 
     pub fn health(&self) -> GetHealthResponse {
@@ -242,6 +274,7 @@ impl Engine {
         };
 
         let mut st = self.lock();
+        st.key_calls += 1;
         if let Some(speech) = &st.speech {
             return Err(if speech.session_id == session_id {
                 Rejection::new(
@@ -425,6 +458,7 @@ impl Engine {
         self.available()?;
         require_session(session_id)?;
         let mut st = self.lock();
+        st.reset_calls += 1;
         if matches!(&st.pinyin, Some(c) if c.session_id == session_id) {
             st.pinyin = None;
         }

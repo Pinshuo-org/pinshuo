@@ -107,6 +107,8 @@ pub struct FakeConfig {
     pub candidate_depth_pages: u32,
     /// 声明特性 `resource-usage` 并在健康检查里报告这份占用(决策 0026)。`None` 为不声明。测试用。
     pub resource_usage: Option<FakeResources>,
+    /// 声明各能力的优先级参数(`param.pinshuo.dev/<能力>-priority`,决策 0028)。缺省为空:不声明。测试用。
+    pub priorities: Vec<(Capability, u32)>,
 }
 
 /// 假后端报告的资源占用。CPU 累计时间随墙钟走,恒为 50% 的单核占用,好让折算结果可预期。
@@ -131,6 +133,7 @@ impl Default for FakeConfig {
             apostrophe_preedit: false,
             candidate_depth_pages: 0,
             resource_usage: None,
+            priorities: Vec::new(),
         }
     }
 }
