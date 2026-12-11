@@ -272,6 +272,11 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(state["panel"]["headerDot"], GRAY);
     assert_eq!(state["panel"]["mood"], "unknown", "前端未连接用\"未知\"的神态:{state}");
     assert_eq!(state["panel"]["moodReady"], true, "标题区的形象图应当加载成功(qrc 里有它):{state}");
+    // 链路每一环名字前的小插画(前端、Gateway 两环)和设置按钮上的齿轮都要加载成功。
+    assert_eq!(state["panel"]["glyphs"]["want"], 2, "{state}");
+    assert_eq!(state["panel"]["glyphs"]["ready"], 2, "链路上的小插画应当加载成功(qrc 里有它):{state}");
+    assert_eq!(state["panel"]["glyphs"]["settings"], true, "{state}");
+    keep_shot(&helper.shots, "tray-panel-unknown.png");
 
     // 前端连上、Gateway 在线、两个后端都在跑:全绿,文字里有前端、Gateway、拼音、语音和每个 Provider。
     let (tx, inbound, tray) = helper.open().await;
@@ -288,6 +293,9 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(state["panel"]["headerDot"], GREEN);
     assert_eq!(state["panel"]["mood"], "ok", "{state}");
     assert_eq!(state["panel"]["moodReady"], true, "{state}");
+    let glyphs = &state["panel"]["glyphs"];
+    assert!(glyphs["want"].as_u64().unwrap_or(0) >= 4, "前端、Gateway、拼音、语音四环都应有插画:{state}");
+    assert_eq!(glyphs["ready"], glyphs["want"], "{state}");
     assert!(helper.shots.join("tray-panel.png").exists(), "面板应渲染出 tray-panel.png");
     keep_shot(&helper.shots, "tray-panel-ok.png");
 

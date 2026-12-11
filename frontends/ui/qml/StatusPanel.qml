@@ -87,7 +87,7 @@ Window {
         return {
             visible: win.visible, opens: win.opens, closes: win.closes, lastClose: win.lastClose,
             summary: view.summary, level: view.level, rows: view.renderedRows(),
-            headerDot: String(view.headerDotColor), mood: view.mood, moodReady: view.moodReady, total: view.totals.text, totalNote: view.totals.note,
+            headerDot: String(view.headerDotColor), mood: view.mood, moodReady: view.moodReady, glyphs: view.glyphState(), total: view.totals.text, totalNote: view.totals.note,
             width: win.width, height: win.height, x: win.x, y: win.y,
             settingsButton: view.settingsButtonRect(), closeButton: view.closeButtonRect()
         }

@@ -183,6 +183,27 @@ Rectangle {
     readonly property var moodNames: ({ ok: "ok", warn: "warn", down: "down", unknown: "unknown" })
     function moodName(name) { return moodNames[name] !== undefined ? moodNames[name] : moodNames.unknown }
     function moodSource(name) { return artBase + "mood-" + moodName(name) + ".png" }
+    // 链路每一环名字前的小插画(同一批 Codex 生成,同一套配色,见 art/README.md)和"打开设置…"按钮上的齿轮。
+    // 插画只是点缀:状态仍由色点、状态词和文字表达,所以不亮的状态把插画调淡(down 0.75、unknown 0.5),不靠它传达状态。
+    // 不认识的环(没有对应插画)返回空串,名字照常靠左。
+    readonly property var glyphNames: ({ frontend: "frontend", gateway: "gateway", other: "backends", pinyin: "pinyin", speech: "speech" })
+    function glyphName(kind, key) {
+        if (kind === "capability") return glyphNames[key] !== undefined ? glyphNames[key] : ""
+        return glyphNames[kind] !== undefined ? glyphNames[kind] : ""
+    }
+    function glyphSource(kind, key) { var n = glyphName(kind, key); return n === "" ? "" : artBase + "glyph-" + n + ".png" }
+    function glyphOpacity(lvl) { return lvl === "down" ? 0.75 : (lvl === "unknown" ? 0.5 : 1) }
+    // 给测试:应该有插画的环有几个、真的加载成功的有几个,设置按钮上的齿轮是否加载成功。
+    function glyphState() {
+        var want = 0, ready = 0
+        for (var i = 0; i < stationList.count; i++) {
+            var st = stationList.itemAt(i)
+            if (!st || !st.hasGlyph) continue
+            want++
+            if (st.glyphReady) ready++
+        }
+        return { want: want, ready: ready, settings: settingsGlyph.status === Image.Ready }
+    }
     readonly property string mood: moodName(level)                       // 给测试:此刻显示的是哪一张
     readonly property bool moodReady: mascot.status === Image.Ready      // 给测试:图真的加载成功了
 
@@ -283,7 +304,7 @@ Rectangle {
                 id: orb
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: 66; height: 52
+                width: 72; height: 56
                 // 状态变化和面板打开时荡开的一圈(只一次)。
                 Rectangle {
                     id: rippleRing
@@ -309,7 +330,8 @@ Rectangle {
                     id: disc
                     objectName: "headerDisc"
                     anchors.centerIn: parent
-                    width: 46; height: 46; radius: 23
+                    anchors.horizontalCenterOffset: -7        // 垫在气泡的身体下面;声波在右边,不算在中心里
+                    width: 48; height: 48; radius: 24
                     color: view.alpha(view.headerDotColor, 0.26)
                     Behavior on color { ColorAnimation { duration: 240 } }
                 }
@@ -318,7 +340,7 @@ Rectangle {
                     objectName: "headerMascot"
                     anchors.centerIn: parent
                     anchors.verticalCenterOffset: 1
-                    width: 64; height: 48
+                    width: 72; height: 54
                     source: view.moodSource(view.level)
                     fillMode: Image.PreserveAspectFit
                     smooth: true
@@ -431,6 +453,8 @@ Rectangle {
                         readonly property int rowIndex: st.idx
                         readonly property string label: st.text
                         readonly property color dot: view.levelColor(st.level)
+                        readonly property bool hasGlyph: glyph.source.toString() !== ""
+                        readonly property bool glyphReady: glyph.status === Image.Ready
                         function chipCount() { return chips.count }
                         function chipAt(i) { return chips.itemAt(i) }
 
@@ -488,8 +512,26 @@ Rectangle {
                             Item {
                                 width: parent.width
                                 height: 20
-                                Text {
+                                // 名字前的小插画:纯装饰,不进无障碍树(站点自己的名字和状态已经读出来了)。
+                                Image {
+                                    id: glyph
                                     anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: source.toString() !== "" ? 18 : 0
+                                    height: 18
+                                    source: view.glyphSource(station.st.kind, station.st.key)
+                                    sourceSize: Qt.size(36, 36)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    mipmap: true
+                                    asynchronous: false
+                                    opacity: view.glyphOpacity(station.st.level)
+                                    Behavior on opacity { NumberAnimation { duration: 240 } }
+                                    Accessible.ignored: true
+                                }
+                                Text {
+                                    anchors.left: glyph.right
+                                    anchors.leftMargin: glyph.width > 0 ? 7 : 0
                                     anchors.right: stateWord.left
                                     anchors.rightMargin: 8
                                     anchors.verticalCenter: parent.verticalCenter
@@ -711,7 +753,24 @@ Rectangle {
             color: settingsArea.pressed ? view.line : (settingsArea.containsMouse ? view.hover : "transparent")
             border.width: 1
             border.color: view.line
-            Text { anchors.centerIn: parent; text: "打开设置…"; color: view.ink; font.pixelSize: 13 }
+            Row {
+                anchors.centerIn: parent
+                spacing: 7
+                Image {
+                    id: settingsGlyph
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    source: view.artBase + "glyph-settings.png"
+                    sourceSize: Qt.size(32, 32)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    asynchronous: false
+                    Accessible.ignored: true
+                }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "打开设置…"; color: view.ink; font.pixelSize: 13 }
+            }
             Accessible.role: Accessible.Button
             Accessible.name: "打开设置"
             Accessible.onPressAction: view.settingsRequested()
