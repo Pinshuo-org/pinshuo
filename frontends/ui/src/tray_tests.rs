@@ -270,6 +270,8 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(panel_rows(&state), row_texts(&state), "面板和托盘必须是同一份状态");
     assert!(panel_dots(&state).iter().all(|c| c == GRAY), "{state}");
     assert_eq!(state["panel"]["headerDot"], GRAY);
+    assert_eq!(state["panel"]["mood"], "unknown", "前端未连接用\"未知\"的神态:{state}");
+    assert_eq!(state["panel"]["moodReady"], true, "标题区的形象图应当加载成功(qrc 里有它):{state}");
 
     // 前端连上、Gateway 在线、两个后端都在跑:全绿,文字里有前端、Gateway、拼音、语音和每个 Provider。
     let (tx, inbound, tray) = helper.open().await;
@@ -284,6 +286,8 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert!(panel_dots(&state).iter().all(|c| c == GREEN), "{state}");
     assert_eq!(state["panel"]["summary"], "拼说:正常,2 个后端在运行");
     assert_eq!(state["panel"]["headerDot"], GREEN);
+    assert_eq!(state["panel"]["mood"], "ok", "{state}");
+    assert_eq!(state["panel"]["moodReady"], true, "{state}");
     assert!(helper.shots.join("tray-panel.png").exists(), "面板应渲染出 tray-panel.png");
     keep_shot(&helper.shots, "tray-panel-ok.png");
 
@@ -299,6 +303,8 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(panel_dots(&state).iter().filter(|c| *c == GREEN).count(), 5, "其余五行仍是绿色:{state}");
     assert_eq!(state["panel"]["opens"], 1, "状态更新不能重开面板");
     assert_eq!(state["panel"]["headerDot"], YELLOW);
+    assert_eq!(state["panel"]["mood"], "warn", "{state}");
+    assert_eq!(state["panel"]["moodReady"], true, "{state}");
 
     // 能力不可用:该行红。
     let mut down = healthy();
@@ -314,6 +320,8 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(panel_rows(&state), vec!["前端:已连接".to_string(), "Gateway:连不上,正在重连(连不上 Gateway)".to_string()], "{state}");
     assert_eq!(panel_dots(&state)[1], RED);
     assert_eq!(state["panel"]["headerDot"], RED);
+    assert_eq!(state["panel"]["mood"], "down", "{state}");
+    assert_eq!(state["panel"]["moodReady"], true, "{state}");
     keep_shot(&helper.shots, "tray-panel-gateway-down.png");
 
     // 重连后恢复。
