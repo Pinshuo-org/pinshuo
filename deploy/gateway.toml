@@ -6,16 +6,22 @@
 #
 # 跨主机或仅使用容器网络时,请参考 deploy/gateway.example.toml 改用 tcp: 地址。
 # 每个后端的 hosting = "container" 是声明,给托盘显示用:这份编排里的后端都是容器。位置(本地)由 unix 地址推出,不用写。
+#
+# 下面的 [[backend]] 只写超时和默认值不同的后端:自动登记的后端用默认超时(请求 500 毫秒),
+# 这几个更慢,要更长的 request_timeout_ms。sensevoice、funasr、azure、qwen 用默认值,不用写,由自动登记补上。
 
 [gateway]
 listen = "unix:/run/pinshuo/gateway.sock"
 speech_final_timeout_ms = 10000
-# 多引擎语音:这几个后端同时识别,结果一致就合并上屏,不一致就出选择卡(决策 0007)。顺序即优先级:
-# 倒计时到点自动选第一个。后端 id 必须在下面的 [[backend]] 里。只写一个就只用那一个引擎;不写则按后端声明自动选。
-# 引擎的识别服务没有运行时,对应后端不可用,那一路显示失败,其余照常。
-speech_engines = ["doubao", "xunfei", "qwen", "funasr", "sensevoice", "azure", "sogou"]
-# 多拼音后端(决策 0009、0010):同时询问这些后端并融合候选,顺序即优先级(第一个锚定首选)。
-pinyin_engines = ["doubao", "wanxiang", "sogou", "xunfei", "qqpinyin", "baidu", "wetype"]
+# 自动登记(决策 0029):启动时扫描这个目录里的 <id>.sock,读各后端的声明,没写 [[backend]] 的就地登记,
+# 并按声明的能力和优先级(param.pinshuo.dev/{pinyin,speech}-priority,数字小的在前)生成 speech_engines 和 pinyin_engines:
+# - 语音:联网识别在前,豆包、搜狗、azure、讯飞,然后本地 sensevoice、funasr、qwen;
+# - 拼音:豆包、万象、搜狗、讯飞、QQ、百度、微信。
+# 多引擎语音(决策 0007)和多拼音(决策 0009、0010)按这个顺序同时询问,第一个是首选。要固定顺序就在下面写
+# speech_engines / pinyin_engines,写了的以写的为准。引擎的容器没有运行时,它的套接字不在目录里,就不进列表;
+# 列表只在启动时生成一次,新起的引擎要重启 Gateway 才会加入。
+discover = "/run/pinshuo"
+discover_hosting = "container"
 # 多引擎选择记录("选中率 近 90 天"条的数据),放在宿主机挂载进来的目录里,容器重建后还在。只有次数,没有识别出的文字。
 speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
 # 词表(决策 0008):热词和语音术语。编排把宿主机的词表目录只读挂到 /vocabulary;没挂时就是空词表。
@@ -46,7 +52,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# QQ 拼音后端(本机专用):只提供拼音,按键延迟约 17 ms。没有这个容器时这一路显示失败,其余照常。
+# QQ 拼音后端(本机专用):只提供拼音,按键延迟约 17 ms。启动时容器没有答复就不进自动生成的列表,其余照常。
 [[backend]]
 id = "qqpinyin"
 address = "unix:/run/pinshuo/qqpinyin.sock"
@@ -57,7 +63,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 百度输入法后端(本机专用):只提供拼音,不联网,按键延迟约 13 ms。没有这个容器时这一路显示失败,其余照常。
+# 百度输入法后端(本机专用):只提供拼音,不联网,按键延迟约 13 ms。启动时容器没有答复就不进自动生成的列表,其余照常。
 [[backend]]
 id = "baidu"
 address = "unix:/run/pinshuo/baidu.sock"
@@ -68,45 +74,12 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 微信输入法后端(本机专用):只提供拼音,不联网,按键延迟约 7 ms。没有这个容器时这一路显示失败,其余照常。
+# 微信输入法后端(本机专用):只提供拼音,不联网,按键延迟约 7 ms。启动时容器没有答复就不进自动生成的列表,其余照常。
 [[backend]]
 id = "wetype"
 address = "unix:/run/pinshuo/wetype.sock"
 hosting = "container"
 request_timeout_ms = 1000
-connect_timeout_ms = 1000
-health_interval_ms = 1000
-retry_initial_ms = 200
-retry_max_ms = 5000
-
-# 语音引擎 sensevoice:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
-[[backend]]
-id = "sensevoice"
-address = "unix:/run/pinshuo/sensevoice.sock"
-hosting = "container"
-request_timeout_ms = 500
-connect_timeout_ms = 1000
-health_interval_ms = 1000
-retry_initial_ms = 200
-retry_max_ms = 5000
-
-# 语音引擎 funasr:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
-[[backend]]
-id = "funasr"
-address = "unix:/run/pinshuo/funasr.sock"
-hosting = "container"
-request_timeout_ms = 500
-connect_timeout_ms = 1000
-health_interval_ms = 1000
-retry_initial_ms = 200
-retry_max_ms = 5000
-
-# 语音引擎 azure:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
-[[backend]]
-id = "azure"
-address = "unix:/run/pinshuo/azure.sock"
-hosting = "container"
-request_timeout_ms = 500
 connect_timeout_ms = 1000
 health_interval_ms = 1000
 retry_initial_ms = 200
@@ -124,20 +97,8 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音引擎 qwen:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
-[[backend]]
-id = "qwen"
-address = "unix:/run/pinshuo/qwen.sock"
-hosting = "container"
-request_timeout_ms = 500
-connect_timeout_ms = 1000
-health_interval_ms = 1000
-retry_initial_ms = 200
-retry_max_ms = 5000
-
 # 万象拼音后端(决策 0010,可选):librime 加万象方案,和豆包并存时作为第二个拼音提供者。
-# 启用要同时做两件事:登记后端,并在 [gateway] 里写 pinyin_engines(顺序即优先级,第一个锚定首选);
-# 只登记不写 pinyin_engines,两个后端都声明拼音,启动会报冲突。
+# 容器在运行时自动进 pinyin_engines(优先级 20,排在豆包后面);启动时容器没有答复就不进自动生成的列表,其余照常。
 # 前提:宿主机上有万象数据目录(deploy/pinshuo.sh 默认 ~/.local/share/pinshuo/wanxiang,里面有 wanxiang.schema.yaml),
 # 并且已 `bash deploy/pinshuo.sh build wanxiang`。首次启动要部署方案,十几秒,期间这一路显示启动中,不影响其他后端。
 # 万象的候选更新很快(几毫秒到十几毫秒),request_timeout_ms 留 1000 毫秒给首次建会话和偶发的重新部署。
