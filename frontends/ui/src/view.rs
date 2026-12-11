@@ -286,6 +286,7 @@ fn tally(items: &[pinshuo_proto::client::SpeechChoiceItem]) -> (usize, usize, bo
 }
 
 /// 选择卡(JSON):`rows`(每项:`name` 为引擎名连起来、`color`、`ids`、`diffs`、`fold` 和 `full` 格子)、
+/// (`folds` 是各档折叠,从宽到紧,界面按卡片宽度挑第一个放得下的;`fold` 是第 0 档。)
 /// `cols`(各列列宽,字数)、`aligned`、`highlight`、`auto`(倒计时到点选用的那一项的名字)、
 /// `cd`/`cdTotal`(倒计时毫秒,0 为没有)、`differences`(总处数,来自 Gateway)。格子是 [kind, text],kind 为 "d" 或 "s"。
 /// 另有 `autoIndex`(倒计时到点选用的项的序号)、`votes`(票数最多的一项有几个引擎)、`total`(全部有结果的引擎数)和
@@ -315,6 +316,7 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
                 "colors": item.engine_ids.iter().map(|id| engines::describe(id).1).collect::<Vec<_>>(),
                 "diffs": row.diffs,
                 "fold": row.fold.iter().map(cell).collect::<Vec<_>>(),
+                "folds": row.folds.iter().map(|level| level.iter().map(cell).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "full": row.full.iter().map(cell).collect::<Vec<_>>(),
             })
         })
@@ -662,7 +664,7 @@ mod multi_tests {
         let lanes: Value = serde_json::from_str(&v.lanes).unwrap();
         let lanes = lanes.as_array().unwrap();
         assert_eq!(lanes.len(), 2);
-        assert_eq!((lanes[0]["name"].as_str(), lanes[0]["color"].as_str(), lanes[0]["state"].as_str()), (Some("豆包"), Some("#6b9aff"), Some("listen")));
+        assert_eq!((lanes[0]["name"].as_str(), lanes[0]["color"].as_str(), lanes[0]["state"].as_str()), (Some("豆包"), Some(engines::describe("doubao").1), Some("listen")));
         assert_eq!(lanes[1]["name"], "SenseVoice");
         assert_eq!(lanes[0]["marks"], json!([["我想用", "s"], ["包", "d"], ["输入", "s"]]));
         assert_eq!(lanes[0]["diffs"], 1);
@@ -697,8 +699,10 @@ mod multi_tests {
         assert_eq!((c["cd"].as_u64(), c["cdTotal"].as_u64()), (Some(1500), Some(3000)));
         assert_eq!(c["differences"], 1);
         assert_eq!(c["rows"][0]["name"], "豆包 + SenseVoice");
-        assert_eq!(c["rows"][0]["color"], "#6b9aff");
+        assert_eq!(c["rows"][0]["color"], engines::describe("doubao").1);
         assert_eq!(c["rows"][1]["fold"], c["rows"][1]["full"]);
+        assert_eq!(c["rows"][1]["folds"][0], c["rows"][1]["fold"]);
+        assert!(c["rows"][1]["folds"].as_array().is_some_and(|l| l.len() >= 2), "至少有两档折叠");
         assert_eq!(c["aligned"], true);
         assert_eq!(c["cols"], json!([0, 1, 0]));
     }
@@ -747,7 +751,8 @@ mod multi_tests {
     fn unknown_engine_and_unknown_state_are_shown_as_they_are() {
         let json = lanes_json(&[lane("mystery", LaneState::Unspecified, "你好"), lane("sensevoice", LaneState::Failed, "")]);
         let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!((v[0]["name"].as_str(), v[0]["color"].as_str(), v[0]["state"].as_str()), (Some("mystery"), Some("#9aa0a8"), Some("")));
+        assert_eq!((v[0]["name"].as_str(), v[0]["color"].as_str(), v[0]["state"].as_str()), (Some("mystery"), Some(engines::describe("mystery").1), Some("")));
+        assert_ne!(v[0]["color"], engines::NEUTRAL);
         assert_eq!(v[1]["state"], "failed");
         assert_eq!(v[1]["marks"], json!([]));
     }

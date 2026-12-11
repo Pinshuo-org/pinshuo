@@ -8,11 +8,15 @@
 //! 每段文字切成一串区域,未改动的区域和有改动的区域在各行的同一个列号上。有改动的区域每行一个格子,
 //! 格子的列宽取各行的最大值,所以改动的字在各行的同一列对齐。
 //! 未改动的部分折叠成"…",只保留每处改动两边各 `CONTEXT` 个字;"全文"时不折叠。
+//! 折叠有几档(`FOLD_LEVELS`):第 0 档保留 `CONTEXT` 个字,往后越来越紧,最后一档只留改动、其余全是"…"。
+//! 界面按卡片宽度挑第一个放得下的档,所以长句、多处不同时各路也还是一行、改动仍然竖着对齐,不必退回换行的全文。
 
 /// 差异两边保留的字符数(按键计)。
 pub const CONTEXT: usize = 3;
 /// 折叠的未改动部分至少这么多个字(按键计)才折叠。
 pub const MIN_FOLD: usize = 4;
+/// 折叠的档位:(差异两边保留的字符数, 至少折叠几个字)。从宽到紧;第 0 档就是 `CONTEXT` 和 `MIN_FOLD`。
+pub const FOLD_LEVELS: [(usize, usize); 3] = [(CONTEXT, MIN_FOLD), (1, 2), (0, 2)];
 /// 文字不超过这么长(按键计)就不折叠。
 pub const MIN_TOTAL: usize = 14;
 /// 两段文字共有的字不到较短那段的这个比例,就不标差异(说的根本不是同一句,标出来只是噪声)。
@@ -235,50 +239,55 @@ enum Plan {
     Prefix(usize),
     /// 两头保留,中间折叠。
     Middle(usize, usize),
+    /// 整段折成"…"(最紧的一档,两边不留字)。
+    All,
 }
 
-fn suffix_start(a: &Toks, s: usize, e: usize) -> usize {
+fn suffix_start(a: &Toks, s: usize, e: usize, ctx: usize) -> usize {
     let (mut k, mut chars) = (e, 0);
-    while k > s && chars < CONTEXT {
+    while k > s && chars < ctx {
         k -= 1;
         chars += a.keys[k].chars().count();
     }
     k
 }
 
-fn prefix_end(a: &Toks, s: usize, e: usize) -> usize {
+fn prefix_end(a: &Toks, s: usize, e: usize, ctx: usize) -> usize {
     let (mut k, mut chars) = (s, 0);
-    while k < e && chars < CONTEXT {
+    while k < e && chars < ctx {
         chars += a.keys[k].chars().count();
         k += 1;
     }
     k
 }
 
-/// 锚的未改动区域怎么折叠。与台阶 align_choice_slots 的 focus 条件一致。
-fn plan(a: &Toks, kind: Kind, first: bool, last: bool, cs: usize, ce: usize, focus: bool) -> Option<Plan> {
+/// 锚的未改动区域怎么折叠。与台阶 align_choice_slots 的 focus 条件一致;`ctx` 和 `min_fold` 是档位(`FOLD_LEVELS`)。
+fn plan(a: &Toks, kind: Kind, first: bool, last: bool, cs: usize, ce: usize, focus: bool, (ctx, min_fold): (usize, usize)) -> Option<Plan> {
     let Kind::Same { s, e } = kind else { return None };
     if !focus {
         return None;
     }
     let n_tok = e - s;
     let len = ce - cs;
-    if first && !last && n_tok > 1 && len > CONTEXT + MIN_FOLD {
-        let k = suffix_start(a, s, e);
-        if k > s && a.start(k) - cs >= MIN_FOLD {
+    if ctx == 0 {
+        return (len >= min_fold).then_some(Plan::All);
+    }
+    if first && !last && n_tok > 1 && len > ctx + min_fold {
+        let k = suffix_start(a, s, e, ctx);
+        if k > s && a.start(k) - cs >= min_fold {
             return Some(Plan::Suffix(k - s));
         }
     }
-    if last && !first && n_tok > 1 && len > CONTEXT + MIN_FOLD {
-        let k = prefix_end(a, s, e);
-        if k < e && ce - a.ends[k - 1] >= MIN_FOLD {
+    if last && !first && n_tok > 1 && len > ctx + min_fold {
+        let k = prefix_end(a, s, e, ctx);
+        if k < e && ce - a.ends[k - 1] >= min_fold {
             return Some(Plan::Prefix(k - s));
         }
     }
-    if !first && !last && n_tok > 2 && len > 2 * CONTEXT + MIN_FOLD {
-        let kp = prefix_end(a, s, e);
-        let ks = suffix_start(a, s, e);
-        if kp < ks && a.start(ks) - a.ends[kp - 1] >= MIN_FOLD {
+    if !first && !last && n_tok > 2 && len > 2 * ctx + min_fold {
+        let kp = prefix_end(a, s, e, ctx);
+        let ks = suffix_start(a, s, e, ctx);
+        if kp < ks && a.start(ks) - a.ends[kp - 1] >= min_fold {
             return Some(Plan::Middle(kp - s, ks - s));
         }
     }
@@ -293,9 +302,11 @@ pub struct Cell {
 }
 
 /// 选择卡的一行。fold 是折叠后的格子,full 是全文的格子;两者列数相同。
+/// folds 是各档折叠(`FOLD_LEVELS`,第 0 档等于 fold,越往后越紧),列数同样相同。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceRow {
     pub fold: Vec<Cell>,
+    pub folds: Vec<Vec<Cell>>,
     pub full: Vec<Cell>,
     /// 这一行与其他行相比,改动的处数(取与各行比较的最大值)。
     pub diffs: usize,
@@ -315,7 +326,7 @@ fn plain(texts: &[&str]) -> ChoiceLayout {
         .iter()
         .map(|t| {
             let cell = vec![Cell { diff: false, text: t.to_string() }];
-            ChoiceRow { fold: cell.clone(), full: cell, diffs: 0 }
+            ChoiceRow { fold: cell.clone(), folds: vec![cell.clone()], full: cell, diffs: 0 }
         })
         .collect();
     ChoiceLayout { rows, cols: Vec::new(), aligned: false }
@@ -448,14 +459,17 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
 
     let focus = toks[anchor].chars.len() > MIN_TOTAL;
     let col_count = resolved.len();
-    let plans: Vec<Option<Plan>> = resolved
-        .iter()
-        .enumerate()
-        .map(|(r, res)| {
-            let (cs, ce) = res.chars[anchor];
-            plan(&toks[anchor], res.kind, r == 0, r + 1 == col_count, cs, ce, focus)
-        })
-        .collect();
+    let plans_at = |level: (usize, usize)| -> Vec<Option<Plan>> {
+        resolved
+            .iter()
+            .enumerate()
+            .map(|(r, res)| {
+                let (cs, ce) = res.chars[anchor];
+                plan(&toks[anchor], res.kind, r == 0, r + 1 == col_count, cs, ce, focus, level)
+            })
+            .collect()
+    };
+    let level_plans: Vec<Vec<Option<Plan>>> = FOLD_LEVELS.iter().map(|&l| plans_at(l)).collect();
 
     let cell_text = |i: usize, res: &Resolved, plan: Option<Plan>| -> String {
         let t = &toks[i];
@@ -467,6 +481,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
             (Kind::Same { .. }, Some(Plan::Middle(rp, rs))) => {
                 format!("{}…{}", t.text(cs, t.ends[ts + rp - 1]), t.text(t.start(ts + rs), ce))
             }
+            (Kind::Same { .. }, Some(Plan::All)) => "…".to_string(),
             _ => t.text(cs, ce),
         }
     };
@@ -480,19 +495,20 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
 
     let rows = (0..n)
         .map(|i| {
-            let cells = |with_plan: bool| -> Vec<Cell> {
+            let cells = |plans: Option<&Vec<Option<Plan>>>| -> Vec<Cell> {
                 resolved
                     .iter()
                     .enumerate()
                     .map(|(r, res)| {
                         let diff = matches!(res.kind, Kind::Diff { .. });
-                        let p = if with_plan { plans[r] } else { None };
+                        let p = plans.and_then(|ps| ps[r]);
                         Cell { diff, text: cell_text(i, res, p) }
                     })
                     .collect()
             };
             let diffs = (0..n).filter(|&j| j != i).map(|j| pair_changes[i][j]).max().unwrap_or(0);
-            ChoiceRow { fold: cells(true), full: cells(false), diffs }
+            let folds: Vec<Vec<Cell>> = level_plans.iter().map(|ps| cells(Some(ps))).collect();
+            ChoiceRow { fold: folds[0].clone(), folds, full: cells(None), diffs }
         })
         .collect();
     ChoiceLayout { rows, cols, aligned: true }
@@ -662,6 +678,43 @@ mod tests {
         // 全文不折叠。
         assert_eq!(joined(&layout.rows[0].full), a);
         assert_eq!(joined(&layout.rows[1].full), b);
+    }
+
+    #[test]
+    fn tighter_levels_only_shrink_the_unchanged_cells() {
+        // 长句里有好几处不同:折叠越紧,未改动的格子越短,改动的格子和列数不变,第 0 档就是 fold。
+        let texts = [
+            "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态也就是说是配套的",
+            "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态也就是说是配套的",
+            "但是自净化技能库和特定的技能库通常可能来说我们希望设计的是邦定的状态也就是说是配套的",
+            "但是自净化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态也就是说是配套的吧",
+        ];
+        let layout = choice_layout(&texts);
+        assert!(layout.aligned);
+        for row in &layout.rows {
+            assert_eq!(row.folds.len(), FOLD_LEVELS.len());
+            assert_eq!(row.folds[0], row.fold);
+            for level in &row.folds {
+                assert_eq!(level.len(), row.full.len());
+            }
+            for c in 0..row.full.len() {
+                let widths: Vec<usize> = row.folds.iter().map(|l| l[c].text.chars().count()).collect();
+                assert!(widths.windows(2).all(|w| w[1] <= w[0]), "列 {c} 越折越长: {widths:?}");
+                for level in &row.folds {
+                    assert_eq!(level[c].diff, row.full[c].diff);
+                    if row.full[c].diff {
+                        assert_eq!(level[c].text, row.full[c].text, "改动的格子不能被折叠");
+                    }
+                }
+            }
+        }
+        // 最紧的一档:未改动的格子只剩 "…"(够长的)或原样(只有一个字)。
+        for cell in layout.rows[0].folds.last().unwrap().iter().filter(|c| !c.diff) {
+            assert!(cell.text == "…" || cell.text.chars().count() < 2, "{cell:?}");
+        }
+        // 最紧的一档比第 0 档短得多。
+        let total = |cells: &[Cell]| cells.iter().map(|c| c.text.chars().count()).sum::<usize>();
+        assert!(total(layout.rows[0].folds.last().unwrap()) < total(&layout.rows[0].folds[0]));
     }
 
     #[test]

@@ -1391,9 +1391,18 @@ Window {
         return false
     }
     // 选择卡按对齐的差异列取宽:每处改动和它周围留下的字并排放,宽度从档位的宽度长到 maxCardW。放不下的行改成换行的全文。
-    property bool hasFolded: false              // 有行折叠了没改动的部分
     property bool isLong: false                 // 文字太长,没有对齐的列
-    property var slotInfo: ({ w: [], off: [], total: 0, diff: [] })
+    property var slotLevels: []                 // 每一档折叠的列宽(recomputeSlots 量;档位见 diff.rs 的 FOLD_LEVELS,从宽到紧)
+    property var cellKinds: []                  // 每行每列:改动的格子在各路里是多数(0)、持平(1)还是个别(2)
+    function chromeW(folded) { return 2 * cardPad + 24 + laneLeftW + 12 + (folded ? 48 : 0) }
+    // 挑第一个放得下的折叠档:各路始终是一行,改动竖着对齐。都放不下才用第 0 档,那时各行退回换行的全文。
+    readonly property int foldLevel: {
+        for (var l = 0; l < slotLevels.length; ++l)
+            if (slotLevels[l].total <= maxCardW - chromeW(slotLevels[l].folded)) return l
+        return 0
+    }
+    readonly property var slotInfo: slotLevels.length > foldLevel ? slotLevels[foldLevel] : ({ w: [], off: [], total: 0, diff: [], folded: false })
+    readonly property bool hasFolded: slotInfo.folded === true   // 有行折叠了没改动的部分
     readonly property bool aligned: choiceOn && choiceData.aligned && slotInfo.w.length > 0
     readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
     readonly property real alignedTextW: Math.max(80, multiW - 2 * cardPad - 24 - laneLeftW - 12 - (hasFolded ? 48 : 0))
@@ -1403,8 +1412,12 @@ Window {
         : baseCardW
     readonly property real maxBodyH: Math.max(220, Math.min(Screen.height - 2 * vpad - 24, Math.round(Screen.height * 0.78)) - headH - 48 - recordBlockH)
     readonly property real perRowMaxH: choiceOn ? Math.max(56, Math.floor((maxBodyH - (choiceData.rows.length - 1) * laneGap) / choiceData.rows.length)) : 56
+    // 阅读条:折叠的差异列只剩碎片,当前高亮的那一路整句写在各行下面(那一行自己展开成全文时不重复)
+    readonly property int pickRow: choiceOn ? clampHl(choiceData.highlight) : 0
+    readonly property bool readOn: choiceOn && !compact && alignedFits && hasFolded && !isRowFull(pickRow)
+    readonly property real readBlockH: readOn ? readStrip.height + laneGap : 0
     readonly property real multiBoxH: choiceOn
-        ? headH + recordBlockH + choiceCol.implicitHeight + compactBarH + 8 + 40 + 8
+        ? headH + recordBlockH + choiceCol.implicitHeight + readBlockH + compactBarH + 8 + 40 + 8
         : headH + recordBlockH + liveCol.implicitHeight + 18
     readonly property int readyLanes: laneOn ? countState("ready") : 0
     readonly property string laneStatusText: countState("listen") > 0 ? "聆听中" : "识别中"
@@ -1432,12 +1445,20 @@ Window {
     function cellsText(cells) { var o = ""; for (var i = 0; i < cells.length; ++i) o += cells[i][1]; return o }
     function cellsHaveDiff(cells) { for (var i = 0; i < cells.length; ++i) if (cells[i][0] === "d") return true; return false }
     // 一段文字的标注:marks 是 [[文字, "s"|"d"], ...];改动的字琥珀色加下划线。dim 为 0 到 1:没改动的字退后几成。
-    function marksToHtml(marks, e, dim, forceDim) {
+    // 选择卡再传 kinds(每个格子是多数 0、持平 1、个别 2):多数的改动字淡一档不划线,个别的最亮,
+    // bg 为真时改动的字还垫一层底色(换行的全文里没有格子的底,靠它一眼找到)。
+    function diffSpan(body, e, kind, bg) {
+        var css = "color:" + tint(warn, e * (kind === 0 ? 0.6 : (kind === 1 ? 0.88 : 1))) + ";font-weight:" + (kind === 0 ? 500 : 600)
+        if (kind !== 0) css += ";text-decoration:underline"
+        if (bg && kind !== 0) css += ";background-color:" + surfaceTint(warn, e * (kind === 1 ? 0.2 : 0.3))
+        return '<span style="' + css + '">' + body + '</span>'
+    }
+    function marksToHtml(marks, e, dim, forceDim, kinds, bg) {
         var out = ""
         var back = dim > 0 && (forceDim || cellsHaveDiff(marks))
         for (var i = 0; i < marks.length; ++i) {
             var m = marks[i]
-            if (m[0] === "d") out += '<span style="color:' + tint(warn, e) + ';text-decoration:underline;font-weight:600">' + (m[1].length ? esc(m[1]) : "&#8194;") + '</span>'
+            if (m[0] === "d") out += diffSpan(m[1].length ? esc(m[1]) : "&#8194;", e, (kinds && kinds[i] !== undefined) ? kinds[i] : 2, bg === true)
             else if (back) out += '<span style="color:' + dimmed(dim) + '">' + esc(m[1]) + '</span>'
             else out += esc(m[1])
         }
@@ -1476,29 +1497,26 @@ Window {
     // 用户动了高亮(不在 Gateway 默认选的那一项上):说明他想看别的,选择卡展开
     function noteEngaged() { if (choiceOn && choiceData.highlight !== choiceData.autoIndex) engaged = true }
     TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
-    // 每一列的宽度(取各行里最宽的)、列的起点、总宽;哪些列是改动列
-    function recomputeSlots() {
-        var d = choiceData
-        var folded = false, longest = 0
-        if (d !== null) {
-            for (var r = 0; r < d.rows.length; ++r) {
-                if (cellsText(d.rows[r].fold) !== cellsText(d.rows[r].full)) folded = true
-                longest = Math.max(longest, cellsText(d.rows[r].full).length)
-            }
+    function foldOf(row) { var f = row.folds; return (f && f.length > foldLevel) ? f[foldLevel] : row.fold }
+    function rowKinds(r) { return cellKinds[r] || [] }
+    function kindAt(r, c) { var k = cellKinds[r]; return (k && k[c] !== undefined) ? k[c] : 2 }
+    function normCell(t) { return t.toLowerCase().replace(/[\s,.;:!?，。、；：！？]/g, "") }
+    // 某一档折叠:每一列的宽度(取各行里最宽的)、列的起点、总宽;哪些列是改动列
+    function measureLevel(d, level, nCols) {
+        var folded = false, widths = [], diffs = []
+        for (var r = 0; r < d.rows.length; ++r) {
+            var f = d.rows[r].folds ? d.rows[r].folds[level] : d.rows[r].fold
+            if (cellsText(f) !== cellsText(d.rows[r].full)) folded = true
         }
-        hasFolded = folded
-        isLong = longest > 48
-        if (d === null || !d.aligned || d.rows.length === 0) { slotInfo = { w: [], off: [], total: 0, diff: [] }; return }
-        var nCols = d.rows[0].fold.length
-        var widths = [], diffs = []
         for (var c = 0; c < nCols; ++c) {
             var isDiff = false
-            for (var q = 0; q < d.rows.length; ++q) if (d.rows[q].fold[c] && d.rows[q].fold[c][0] === "d") isDiff = true
+            for (var q = 0; q < d.rows.length; ++q) if (d.rows[q].full[c] && d.rows[q].full[c][0] === "d") isDiff = true
             var maxW = 0
             for (var rr = 0; rr < d.rows.length; ++rr) {
-                var cell = d.rows[rr].fold[c]
+                var cells = d.rows[rr].folds ? d.rows[rr].folds[level] : d.rows[rr].fold
+                var cell = cells[c]
                 if (!cell) continue
-                var txt = cell[1].length ? cell[1] : (isDiff ? " " : "")
+                var txt = cell[1].length ? cell[1] : (isDiff ? " " : "")
                 slotTm.font.weight = isDiff ? Font.DemiBold : Font.Normal
                 slotTm.text = txt
                 var w = Math.ceil(slotTm.advanceWidth) + (isDiff ? 18 : 0)
@@ -1509,7 +1527,42 @@ Window {
         }
         var offsets = [], cur = 0
         for (var j = 0; j < widths.length; ++j) { offsets.push(cur); cur += widths[j] + (j + 1 < widths.length ? 4 : 0) }
-        slotInfo = { w: widths, off: offsets, total: cur, diff: diffs }
+        return { w: widths, off: offsets, total: cur, diff: diffs, folded: folded }
+    }
+    // 每个改动的格子在各路里是多数、持平还是个别:两路时两个都是个别;三路以上,最多人一致的是多数,和它平手的是持平,其余是个别
+    function computeKinds(d, nCols) {
+        var kinds = []
+        for (var r = 0; r < d.rows.length; ++r) kinds.push([])
+        for (var c = 0; c < nCols; ++c) {
+            var counts = {}, maxN = 0, vals = []
+            for (var q = 0; q < d.rows.length; ++q) {
+                var cell = d.rows[q].full[c]
+                var v = cell ? normCell(cell[1]) : ""
+                vals.push(v)
+                counts[v] = (counts[v] || 0) + 1
+                if (counts[v] > maxN) maxN = counts[v]
+            }
+            var nMax = 0
+            for (var key in counts) if (counts[key] === maxN) ++nMax
+            for (var r2 = 0; r2 < d.rows.length; ++r2) {
+                var n = counts[vals[r2]]
+                kinds[r2].push(maxN === 1 || n < maxN ? 2 : (nMax > 1 ? 1 : 0))
+            }
+        }
+        return kinds
+    }
+    function recomputeSlots() {
+        var d = choiceData
+        var longest = 0
+        if (d !== null) for (var r = 0; r < d.rows.length; ++r) longest = Math.max(longest, cellsText(d.rows[r].full).length)
+        isLong = longest > 48
+        if (d === null || !d.aligned || d.rows.length === 0) { slotLevels = []; cellKinds = []; return }
+        var nCols = d.rows[0].full.length
+        var nLevels = d.rows[0].folds ? d.rows[0].folds.length : 1
+        var levels = []
+        for (var l = 0; l < nLevels; ++l) levels.push(measureLevel(d, l, nCols))
+        slotLevels = levels
+        cellKinds = computeKinds(d, nCols)
     }
     onChoiceDataChanged: { recomputeSlots(); noteEngaged() }
     onSizeIdxChanged: recomputeSlots()
@@ -2146,7 +2199,7 @@ Window {
                     readonly property bool useAligned: root.alignedFits && !showFull
                     readonly property var plainCells: modelData.full
                     readonly property string plain: root.cellsText(modelData.full)
-                    readonly property bool hasFoldedText: root.cellsText(modelData.fold) !== plain
+                    readonly property bool hasFoldedText: root.cellsText(root.foldOf(modelData)) !== plain
                     readonly property var whos: modelData.ids
                     readonly property bool isMerged: whos.length > 1
                     readonly property color firstColor: Qt.color(modelData.colors[0] || "#9aa0a8")
@@ -2288,13 +2341,15 @@ Window {
                         height: parent.height - 24
                         clip: true
                         Repeater {
-                            model: crow.useAligned ? crow.modelData.fold : []
+                            model: crow.useAligned ? root.foldOf(crow.modelData) : []
                             delegate: Item {
                                 required property int index
                                 required property var modelData
                                 readonly property bool isDiff: modelData[0] === "d"
                                 readonly property bool isPureGap: isDiff && modelData[1].length === 0
                                 readonly property bool isFoldMark: !isDiff && modelData[1] === "…"
+                                readonly property int kind: root.kindAt(crow.index, index)
+                                readonly property real kScale: kind === 2 ? 1 : (kind === 1 ? 0.8 : 0.45)
                                 x: index < root.slotInfo.off.length ? root.slotInfo.off[index] : 0
                                 width: index < root.slotInfo.w.length ? root.slotInfo.w[index] : 0
                                 height: parent.height
@@ -2304,9 +2359,9 @@ Window {
                                     width: parent.width
                                     height: root.laneLineH + 6
                                     radius: 6
-                                    color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.08 + 0.08 * crow.lift) * root.emph)
+                                    color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.08 + 0.08 * crow.lift) * root.emph * kScale)
                                     border.width: 1
-                                    border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.24 + 0.30 * crow.lift) * root.emph)
+                                    border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.24 + 0.30 * crow.lift) * root.emph * kScale)
                                 }
                                 Rectangle {
                                     visible: isPureGap
@@ -2314,14 +2369,14 @@ Window {
                                     width: Math.min(14, Math.max(8, parent.width - 8))
                                     height: 2
                                     radius: 1
-                                    color: root.tint(root.warn, root.emph)
+                                    color: root.tint(root.warn, root.emph * (kind === 0 ? 0.6 : 1))
                                 }
                                 Text {
                                     visible: !isPureGap
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width
                                     horizontalAlignment: (isDiff || isFoldMark) ? Text.AlignHCenter : Text.AlignLeft
-                                    text: root.marksToHtml([modelData], root.emph, root.emph * (1 - 0.75 * crow.lift), true)
+                                    text: root.marksToHtml([modelData], root.emph, root.emph * (1 - 0.75 * crow.lift), true, [kind], false)
                                     textFormat: Text.RichText
                                     color: root.paper
                                     font.family: root.pal.family
@@ -2356,7 +2411,7 @@ Window {
                                 id: ctxt
                                 width: cflick.width - 6
                                 y: height < cflick.height ? (cflick.height - height) / 2 : 0
-                                text: root.marksToHtml(crow.plainCells, root.emph, root.emph * (1 - 0.75 * crow.lift), false)
+                                text: root.marksToHtml(crow.plainCells, root.emph, root.emph * (1 - 0.75 * crow.lift), false, root.rowKinds(crow.index), true)
                                 textFormat: Text.RichText
                                 wrapMode: Text.Wrap
                                 color: root.paper
@@ -2439,6 +2494,56 @@ Window {
             }
         }
 
+        // 阅读条:折叠的差异列只剩碎片,这里把当前高亮的那一路整句写出来,改动照样标出,免得只看碎片丢了语境
+        Rectangle {
+            id: readStrip
+            objectName: "readStrip"
+            readonly property var row: root.readOn ? root.choiceData.rows[root.pickRow] : null
+            readonly property color tone: row ? Qt.color(row.colors[0] || "#9aa0a8") : "#9aa0a8"
+            visible: root.readOn
+            x: root.cardPad
+            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.laneGap
+            width: multi.width - 2 * root.cardPad
+            height: root.readOn ? Math.max(root.laneLeftH, Math.min(rtxt.contentHeight, root.laneLineH * 4)) + 24 : 0
+            radius: 12
+            color: row ? root.surfaceTint(tone, 0.07) : "transparent"
+            border.width: 1
+            border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.28)
+            Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: row ? "整句," + row.name + ":" + root.cellsText(row.full) : ""
+            Column {
+                x: 12
+                width: root.laneLeftW
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                Text {
+                    width: parent.width
+                    text: readStrip.row ? root.namesHtml(readStrip.row.names, readStrip.row.colors) : ""
+                    textFormat: Text.RichText
+                    color: root.paper
+                    font.family: root.pal.family; font.pixelSize: root.laneNamePx; font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
+                Text { text: "整句"; color: root.vmute; font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 1) }
+            }
+            Text {
+                id: rtxt
+                x: 12 + root.laneLeftW + 12
+                width: parent.width - x - 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: readStrip.row ? root.marksToHtml(readStrip.row.full, root.emph, root.emph * 0.3, false, root.rowKinds(root.pickRow), true) : ""
+                textFormat: Text.RichText
+                wrapMode: Text.Wrap
+                maximumLineCount: 4
+                elide: Text.ElideRight
+                color: root.paper
+                font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+                lineHeightMode: Text.FixedHeight
+                lineHeight: root.laneLineH
+            }
+        }
+
         // 多数一致时的票数条:每一项一段,段宽按引擎数;点它展开(键盘是 ↓)。展开后消失
         Item {
             id: voteBar
@@ -2491,7 +2596,7 @@ Window {
             id: mFoot
             visible: root.choiceOn
             x: root.cardPad
-            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.compactBarH + 8
+            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.readBlockH + root.compactBarH + 8
             width: multi.width - 2 * root.cardPad
             height: 40
             Row {

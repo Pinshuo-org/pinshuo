@@ -680,7 +680,63 @@ async fn merged_choice_with_four_engines_and_the_record_strip() {
     let state = show(&helper, &tx, &mut inbound, scene).await;
     assert_eq!(state["record"].as_array().map(Vec::len), Some(4));
     assert_eq!(state["choice"]["rows"][0]["names"], json!(["豆包", "SenseVoice"]));
-    assert_eq!(state["choice"]["rows"][0]["colors"], json!(["#6b9aff", "#a8dc58"]));
+    assert_eq!(state["choice"]["rows"][0]["colors"], json!([crate::engines::describe("doubao").1, crate::engines::describe("sensevoice").1]));
+}
+
+/// 四个引擎读同一句长话、各有近十处不同(现场截图的情形):整行折叠档位从宽到紧都给了界面,最紧的一档只剩改动。
+/// 肉眼检查的图是 scene-1.png(PINSHUO_UI_TEST_SHOTS):各路应该是一行、改动竖着对齐,下面有一条高亮那一路的整句。
+#[tokio::test]
+async fn long_choice_with_many_differences_gives_tighter_folds() {
+    let helper = Helper::spawn("long_choice_with_many_differences_gives_tighter_folds").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], "但是自进化技能库和特定的技能库,通常可能来说,我们希望设计的是绑定的状态,也就是说,是配套的。也就是说,技能库本身你是通过外部安装或者是查找安装形成固定状态,而自进化技能库是允许根据历史消息进行汇总变更的。但是由于这个,通常来说,我们指定一个Agent或多个Agent绑定这个固定技能库的时候,它也要绑定对应的自进化技能库。这样的话才能够使得它的行为和我们特定的技能库是强相关的。"),
+            choice_item(&["sogou"], "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态,也就是说是配套的,也就是说技能库本身也是通过外部安装或者是查找安装形成固定状态,而自进化技能库是允许根据历史消息进行汇同变更的,但是由于这个通常来说我们指定一个agent或多个agent绑定这个固定技能库的时候,它也要绑定对应的自进化技能库,这样的话才能够使得他的行为和我们特定的技能故事嗯强相关的。"),
+            choice_item(&["azure"], "但是自净化技能库和特定的技能库通常可能来说,我们希望设计的是绑定的状态,也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态,而自净化技能库是允许。根据历史消息进行汇同变更的,但是由于这个通常来说,我们指定一个agent或多个agent绑定这个固定技能库的时候,它也要绑定对应的资金化技能库,这样的话才能够使得它的行为和。我们特定的技能故事。嗯,长相关的。"),
+            choice_item(&["sensevoice"], "但是自净化技能库和特定的技能库通常可能来说,我们希望设计的是绑定的状态。也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态而自净化技能库是允许。根据历史消息进行会统变更的。但是由于这个通常来说,我们指定一个A件或多个A件绑定这个固定技能库的时候,他也要绑定对应的自净化技能库。这样的话才能够使得他的行为和我们特定的技能库是嗯全相关的。"),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 9,
+        ..Default::default()
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    let c = &state["choice"];
+    assert_eq!(c["aligned"], true);
+    for row in c["rows"].as_array().unwrap() {
+        let levels = row["folds"].as_array().unwrap();
+        assert!(levels.len() >= 2, "至少两档折叠");
+        let width = |l: &Value| l.as_array().unwrap().iter().map(|cell| cell[1].as_str().unwrap().chars().count()).sum::<usize>();
+        assert!(width(levels.last().unwrap()) < width(&levels[0]), "最紧的一档比第 0 档短");
+    }
+}
+
+/// 中等长度的一句、四处不同:放得下一行,各路只剩改动对齐成列(多数一致的淡一档,个别的最亮),下面有一条高亮那一路的整句。
+/// 肉眼检查的图是 scene-1.png(PINSHUO_UI_TEST_SHOTS)。
+#[tokio::test]
+async fn medium_choice_shows_the_diff_strip_and_the_full_sentence() {
+    let helper = Helper::spawn("medium_choice_shows_the_diff_strip_and_the_full_sentence").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], "我们希望自进化技能库和绑定的状态是配套的,也就是说技能库本身是通过外部安装形成固定状态"),
+            choice_item(&["sogou"], "我们希望自进化技能库和绑定的状态是配套的,也就是说技能库本身也是通过外部安装形成固定状态"),
+            choice_item(&["azure"], "我们希望自净化技能库和绑定的状态是配套的,也就是说技能库本身你是通过外部安装形成固定状态"),
+            choice_item(&["sensevoice"], "我们希望自净化技能库和绑定的状态是配套的,也就是说技能库本身你是通过外部按装形成固定状态"),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 3,
+        ..Default::default()
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    assert_eq!(state["choice"]["aligned"], true);
+    assert_eq!(state["choice"]["rows"].as_array().map(Vec::len), Some(4));
 }
 
 /// 十个引擎里六个说了同一句(多数一致):选择卡折叠成一行加票数条;按方向键后展开成各项(决策 0027)。

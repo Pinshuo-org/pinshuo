@@ -1471,7 +1471,7 @@ mod tests {
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
         assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
-        assert_eq!(groups[1]["entries"][0]["color"], "#6b9aff", "豆包的颜色,和多路识别的通道一致");
+        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "豆包的颜色,和多路识别的通道一致");
         assert_eq!(groups[2]["entries"][1]["control"], "screens");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
     }
@@ -1972,7 +1972,8 @@ mod tests {
         assert_eq!(entries[0]["label"], "搜狗识别");
         assert_eq!(entries[0]["color"], engines::describe("sogou").1);
         assert_eq!(entries[1]["label"], "mystery 识别");
-        assert_eq!(entries[1]["color"], engines::describe("mystery").1, "不认识的引擎用中性灰");
+        assert_eq!(entries[1]["color"], engines::describe("mystery").1, "新登记的引擎也按名称哈希从 20 色色板取色");
+        assert!(engines::PALETTE.contains(&entries[1]["color"].as_str().unwrap()));
     }
 
     #[test]
@@ -2048,7 +2049,7 @@ mod tests {
             let id = e.key.strip_prefix("engine_").unwrap();
             assert_eq!((e.control, e.env), (Control::Switch, "PINSHUO_SPEECH_ENGINES"), "{}", e.key);
             assert_eq!(e.color, engines::describe(id).1, "{id}:颜色取自 engines.rs(多路识别的通道)");
-            assert_ne!(e.color, engines::describe("unknown-engine").1, "{id} 是认得的引擎,不是中性灰");
+            assert_ne!(e.color, engines::NEUTRAL, "{id} 应有预设色板颜色,不是中性灰");
         }
     }
 
