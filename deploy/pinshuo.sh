@@ -270,12 +270,12 @@ start_asr_engine() {
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
   # 语音优先级(决策 0029):Gateway 自动登记时按它排 speech_engines,数字越小越优先。
   # 同一个适配程序跑多个引擎,所以由这里给;讯飞是自己的程序,优先级写在它自己的声明里,不传这个参数。
-  # 全部后端的排位:豆包 10、讯飞 20、qwen 30、funasr 40、sensevoice 50、azure 60、搜狗 70(见各后端声明)。
+  # 全部后端的排位:联网识别的在前(豆包 10、讯飞 20、azure 30、搜狗 40),本地模型在后(qwen 50、funasr 60、sensevoice 70)。
   case "$id" in
-    qwen) cmd+=(--speech-priority 30) ;;
-    funasr) cmd+=(--speech-priority 40) ;;
-    sensevoice) cmd+=(--speech-priority 50) ;;
-    azure) cmd+=(--speech-priority 60) ;;
+    azure) cmd+=(--speech-priority 30) ;;
+    qwen) cmd+=(--speech-priority 50) ;;
+    funasr) cmd+=(--speech-priority 60) ;;
+    sensevoice) cmd+=(--speech-priority 70) ;;
   esac
   # 讯飞的运行时原本就在容器里以 root 运行,不要用 keep-id;
   # rootless podman 里容器的 root 就是宿主机的当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
