@@ -115,6 +115,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
         return Err(Failure::pinyin_composing());
     }
     pinyin::retry_orphans(core).await;
+    st.reopened = None; // 新的一段取代重新打开的选择卡
 
     if super::speech_multi::enabled(core) {
         return super::speech_multi::press(core, session, &mut st, prefer).await;
@@ -251,10 +252,16 @@ pub(crate) async fn choose(
     super::speech_multi::choose(core, session, request).await
 }
 
+/// 重新打开上一次的选择卡(SpeechReopenChoice)。见 `speech_multi::reopen`。
+pub(crate) async fn reopen_choice(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    super::speech_multi::reopen(core, session).await
+}
+
 /// 取消语音(SpeechCancel)。幂等:没有进行中的语音且没有待取消的后端会话时直接成功。
 pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
     // `live` 在返回前补做待取消的语音会话。
     let mut st = pinyin::live(core, session).await?;
+    st.reopened = None; // 重新打开的选择卡上按 Esc
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
         end_segment(core, session, &mut st, gen, None).await;
     }

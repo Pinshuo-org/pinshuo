@@ -324,6 +324,24 @@ impl ClientService for ClientServiceImpl {
         }))
     }
 
+    async fn speech_reopen_choice(
+        &self,
+        request: Request<pb::SpeechReopenChoiceRequest>,
+    ) -> Result<Response<pb::SpeechReopenChoiceResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => speech::reopen_choice(&self.core, &session).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pb::speech_reopen_choice_response::Outcome::Result(()),
+            Err(failure) => pb::speech_reopen_choice_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::SpeechReopenChoiceResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<pb::SpeechCancelRequest>,

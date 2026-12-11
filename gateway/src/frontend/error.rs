@@ -158,6 +158,15 @@ impl Failure {
         Self::new(ClientErrorCode::NotInSpeech, "没有进行中的语音", false)
     }
 
+    /// 没有可重新打开的上一次选择(`SpeechReopenChoice`)。
+    pub const fn no_previous_choice() -> Self {
+        Self::new(
+            ClientErrorCode::NoPreviousChoice,
+            "没有可重新打开的上一次选择",
+            false,
+        )
+    }
+
     /// 引擎正被另一个会话占用。两个会话互不丢弃对方的组合或语音。
     pub const fn engine_busy() -> Self {
         Self::new(

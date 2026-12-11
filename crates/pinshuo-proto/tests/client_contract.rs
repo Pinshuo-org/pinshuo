@@ -60,6 +60,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechPress", "SpeechPressRequest", "SpeechPressResponse"),
     ("SpeechRelease", "SpeechReleaseRequest", "SpeechReleaseResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
+    ("SpeechReopenChoice", "SpeechReopenChoiceRequest", "SpeechReopenChoiceResponse"),
     ("SessionEvents", "SessionEventsRequest", "SessionEvent"),
 ];
 
@@ -101,6 +102,8 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechReleaseResponse",
     "SpeechCancelRequest",
     "SpeechCancelResponse",
+    "SpeechReopenChoiceRequest",
+    "SpeechReopenChoiceResponse",
     "SpeechDraft",
     "SpeechFinal",
     "SpeechNoSpeech",
@@ -198,6 +201,9 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechCancelRequest", "session_id", 1, "string"),
     ("SpeechCancelResponse", "result", 1, "Empty"),
     ("SpeechCancelResponse", "error", 2, "ClientError"),
+    ("SpeechReopenChoiceRequest", "session_id", 1, "string"),
+    ("SpeechReopenChoiceResponse", "result", 1, "Empty"),
+    ("SpeechReopenChoiceResponse", "error", 2, "ClientError"),
     ("SpeechDraft", "text", 1, "string"),
     ("SpeechFinal", "text", 1, "string"),
     ("SessionEventsRequest", "session_id", 1, "string"),
@@ -225,6 +231,7 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("ClientErrorCode", "CLIENT_ERROR_CODE_STALE_CANDIDATES", 8),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INVALID_CANDIDATE", 9),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INTERNAL", 10),
+    ("ClientErrorCode", "CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE", 11),
     ("Capability", "CAPABILITY_UNSPECIFIED", 0),
     ("Capability", "CAPABILITY_PINYIN", 1),
     ("Capability", "CAPABILITY_SPEECH", 2),
@@ -832,6 +839,17 @@ impl ClientService for FakeGateway {
         self.record(format!("choose:{}", req.session_id));
         Ok(Response::new(pinshuo_proto::client::SpeechChooseResponse {
             outcome: Some(pinshuo_proto::client::speech_choose_response::Outcome::Result(Default::default())),
+        }))
+    }
+
+    async fn speech_reopen_choice(
+        &self,
+        request: Request<pinshuo_proto::client::SpeechReopenChoiceRequest>,
+    ) -> Result<Response<pinshuo_proto::client::SpeechReopenChoiceResponse>, Status> {
+        let req = request.into_inner();
+        self.record(format!("reopen:{}", req.session_id));
+        Ok(Response::new(pinshuo_proto::client::SpeechReopenChoiceResponse {
+            outcome: Some(pinshuo_proto::client::speech_reopen_choice_response::Outcome::Result(Default::default())),
         }))
     }
 

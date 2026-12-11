@@ -195,6 +195,7 @@ pub struct State {
     pub speech_release: Script<pb::SpeechReleaseResponse>,
     pub speech_cancel: Script<pb::SpeechCancelResponse>,
     pub speech_choose: Script<pb::SpeechChooseResponse>,
+    pub speech_reopen_choice: Script<pb::SpeechReopenChoiceResponse>,
 
     /// 为真时 `WatchStatus` 返回 `UNIMPLEMENTED`(模拟老的 Gateway)。
     pub watch_unimplemented: AtomicBool,
@@ -519,6 +520,20 @@ impl ClientService for Service {
             ..Default::default()
         });
         self.0.answer("SpeechCancel", &self.0.speech_cancel).await
+    }
+
+    async fn speech_reopen_choice(
+        &self,
+        request: Request<pb::SpeechReopenChoiceRequest>,
+    ) -> Result<Response<pb::SpeechReopenChoiceResponse>, Status> {
+        self.0.record(Call {
+            method: "SpeechReopenChoice".into(),
+            session_id: request.into_inner().session_id,
+            ..Default::default()
+        });
+        self.0
+            .answer("SpeechReopenChoice", &self.0.speech_reopen_choice)
+            .await
     }
 
     async fn speech_choose(

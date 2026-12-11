@@ -759,6 +759,7 @@ dependencies = [
  "libc",
  "pinshuo-backend-fake",
  "pinshuo-proto",
+ "pinyin",
  "serde",
  "serde_json",
  "tempfile",
@@ -838,6 +839,12 @@ dependencies = [
 [[package]]
 name = "pinshuo-symbols"
 version = "0.1.0"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "pkg-config"

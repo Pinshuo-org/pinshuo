@@ -127,6 +127,12 @@ pub struct GatewaySection {
     /// 文件里只有次数和类别,没有识别出的文字;只统计最近 90 天。
     #[serde(default)]
     pub speech_history: Option<String>,
+    /// 评测语料文件(决策 0032),**默认关闭**:不写、写空串或 `"off"` 都不记。写了路径才记:人在选择卡上确认过的段,
+    /// 各引擎自己的识别文字和最终上屏的文字,一行一次,只写这个本机文件(权限 0600),不进日志、不外发。
+    /// 这是"记录里没有识别出的文字"(决策 0007 第 8 条)的例外,用来离线重放合并和投票算法;
+    /// 重放:`pinshuo-gateway --eval-corpus <文件>`。想清空就删文件。
+    #[serde(default)]
+    pub speech_corpus: Option<String>,
     /// 词表目录(决策 0008):里面的 `voice-terms/*.txt`(`正确写法 | 误识别写法`)和 `hotwords/*.txt`(`词 拼音`)。
     /// 不写:`$XDG_DATA_HOME/pinshuo/vocabulary`,它不存在而台阶输入法的 `…/taijie-ime/vocabulary` 存在时读台阶的;
     /// 写 `"off"` 关闭词表(不替换、不下发)。文件改了下一段语音就生效,不用重启。

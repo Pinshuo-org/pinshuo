@@ -67,6 +67,9 @@ service ClientService {
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
   // 多引擎语音:结果不一致时 Gateway 推出 SpeechChoice,前端用它移动高亮(停止倒计时)或确认一项。
   rpc SpeechChoose(SpeechChooseRequest) returns (SpeechChooseResponse);
+  // 多引擎语音:重新打开上一次的选择卡(前端在录音键双击时调用)。Gateway 结束进行中的语音段(如有),
+  // 把保存的上一次选择作为新的 SpeechChoice 经 SessionEvents 推来(新的 choice_id,没有倒计时),之后同 SpeechChoose。
+  rpc SpeechReopenChoice(SpeechReopenChoiceRequest) returns (SpeechReopenChoiceResponse);
 
   // 事件流(服务端流):语音阶段、草稿、最终结果、无语音、语音错误,以及能力状态。
   // 开流时先推一次全部能力的状态。会话关闭时流结束。
@@ -95,6 +98,7 @@ enum ClientErrorCode {
   CLIENT_ERROR_CODE_STALE_CANDIDATES = 8;       // 候选快照已过期(组合已变化)
   CLIENT_ERROR_CODE_INVALID_CANDIDATE = 9;      // index_in_page 超出当前页
   CLIENT_ERROR_CODE_INTERNAL = 10;              // Gateway 内部错误,message 给出简短说明
+  CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE = 11;    // 没有可重新打开的上一次选择(还没出现过,或上一次的结果已经一致、没有选择卡)
 }
 
 message ClientError {
@@ -582,6 +586,28 @@ message SpeechChooseResponse {
   oneof outcome {
     google.protobuf.Empty result = 1;
     ClientError error = 2; // UNKNOWN_SESSION:没有这次选择(已结束或 choice_id 过期);INVALID_REQUEST:index 越界
+  }
+}
+
+// 重新打开上一次的选择卡(决策 0030)。Gateway 保存最近一次各引擎的原始结果:一路一项、按引擎顺序、文字相同的也不合并,
+// 各路一致、当时直接上屏没有弹选择卡的那一段也保存;另有"N 处不同"、选中率记录和当时选用的那一路。保存跨会话
+// (换输入框、失焦关了会话,新会话里照样能打开)。只有一路有结果的一段会清除它;无语音和失败不动它。
+// - 成功:结果经 SessionEvents 推来,同样是 SpeechChoice,choice_id 比之前的都大,highlight 是上次选用的那一路,
+//   countdown_ms 和 countdown_total_ms 为 0(不自动选用)。若有进行中的语音段(双击的第一下点按开始的),Gateway 先结束它
+//   (推 ENDED),所以 ENDED 总在这条 SpeechChoice 之前。
+// - 之后同选择卡:SpeechChoose 的 MOVE 和 CONFIRM 用这个 choice_id;CONFIRM 推 SpeechFinal,再推 ENDED。Esc 用 SpeechCancel。
+//   前端只是把选中的文字上屏,不删除上一次已经上屏的文字。
+// - 重新选择不计入选中率记录:同一段语音的第一次选择可能已经记过了。
+// - 错误:NO_PREVIOUS_CHOICE(没有可打开的);PINYIN_COMPOSING(拼音组合未空);INVALID_REQUEST(没有开事件流);UNKNOWN_SESSION。
+//   出错时不动进行中的语音段。
+message SpeechReopenChoiceRequest {
+  string session_id = 1;
+}
+
+message SpeechReopenChoiceResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
   }
 }
 

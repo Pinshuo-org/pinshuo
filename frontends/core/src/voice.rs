@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{
@@ -38,6 +38,13 @@ use crate::voice_view::{VoiceView, VoiceViewContent};
 
 /// 按下语音键后多久才画"正在聆听"。这之前松开是点按,不画(台阶输入法的 `kTapMaxUs`,同为 150 ms)。
 pub const VOICE_SHOW_DELAY: Duration = Duration::from_millis(150);
+/// 点按录音键之后多久内再按一次算双击:不录音,重新打开上一次的选择卡。
+pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(400);
+/// 按住不超过这个时长、并且还没有任何识别内容(草稿、通道文字)就松开,算点按。不看浮层是否已画出:
+/// 按下时 `SpeechPress` 要等引擎起来,它阻塞主线程,松开事件排在后面,150 ms 的浮层定时器可能先于它触发。
+pub const TAP_MAX_HOLD: Duration = Duration::from_millis(350);
+/// 重新打开选择卡后,等 Gateway 把它推来的上限。到点还没来就放弃(收起面板、解除对旧事件的忽略)。
+pub const REOPEN_WAIT: Duration = Duration::from_millis(1500);
 /// 短提示("没听清"、"语音不可用"……)停留多久。
 pub const HINT_DURATION: Duration = Duration::from_millis(1500);
 /// 打开 `SessionEvents` 流并等待服务端响应头的上限。
@@ -262,6 +269,13 @@ struct Inner {
     /// 已发 PICK_LANE,等 Gateway 推 `SpeechFinal`;这段时间语音键的抬起只吞掉,不再发 `SpeechRelease`。
     lane_pending: Cell<bool>,
     last_event_seq: Cell<u64>,
+    /// 这一次按住是什么时候开始的(`SpeechPress` 成功之后)。
+    pressed_at: Cell<Option<Instant>>,
+    /// 最近一次点按(按住不超过 [`TAP_MAX_HOLD`] 且没有识别内容)松开的时刻;窗口 [`DOUBLE_TAP_WINDOW`] 内再按一次就是双击。
+    last_tap: Cell<Option<Instant>>,
+    /// 已让 Gateway 重新打开选择卡,还没等到它的 `SpeechChoice`。这段时间里到达的事件都来自被它结束的那一段(点按开的),
+    /// 除能力状态外一律忽略,免得迟到的 ENDED、无语音把刚要出现的选择卡收掉。
+    awaiting_reopen: Cell<bool>,
     /// 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
     stream_session_id: RefCell<String>,
     stream: RefCell<Option<SessionEventStream>>,
@@ -269,6 +283,8 @@ struct Inner {
     timer: RefCell<Option<TimerHandle>>,
     /// 短提示到时清除。
     hint_timer: RefCell<Option<TimerHandle>>,
+    /// 重新打开选择卡等不到时的兜底。
+    reopen_timer: RefCell<Option<TimerHandle>>,
 }
 
 /// 语音输入控制器。每个输入上下文一个,与同一输入上下文的拼音控制器共用 [`GatewaySession`]。
@@ -328,10 +344,14 @@ impl VoiceController {
                 choice_pending: Cell::new(false),
                 lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
+                pressed_at: Cell::new(None),
+                last_tap: Cell::new(None),
+                awaiting_reopen: Cell::new(false),
                 stream_session_id: RefCell::new(String::new()),
                 stream: RefCell::new(None),
                 timer: RefCell::new(None),
                 hint_timer: RefCell::new(None),
+                reopen_timer: RefCell::new(None),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -444,6 +464,10 @@ impl Inner {
         if self.pinyin_composing() {
             return false;
         }
+        // 双击:不录音,重新打开上一次的选择卡。点按那一下已经开了一段语音(按下就录),Gateway 在重新打开时把它结束。
+        if self.double_tap() && self.reopen_choice() {
+            return true;
+        }
         if self.active.get() {
             return true;
         }
@@ -475,6 +499,10 @@ impl Inner {
         }
         self.key_down.set(false);
         self.reset_timer(); // 延迟浮层还没到点就松开:点按,永远不画
+        let held = self.pressed_at.take().map(|at| at.elapsed());
+        let spoke = !self.draft.borrow().is_empty() || self.lanes.borrow().iter().any(|lane| !lane.text.is_empty());
+        let tap = !spoke && held.is_some_and(|held| held <= TAP_MAX_HOLD);
+        self.last_tap.set(if tap { Some(Instant::now()) } else { None });
         if !self.active.get() || !self.session.is_open() {
             return true;
         }
@@ -506,6 +534,7 @@ impl Inner {
         if let Err(res) = self.session.client().speech_cancel(&self.session.id()) {
             self.warn(&res);
         }
+        self.stop_awaiting_reopen();
         self.end_local();
         self.clear_panel(true);
         true
@@ -528,6 +557,9 @@ impl Inner {
         self.shown.set(false);
         self.fail_down.set(false);
         self.hint_active.set(false);
+        self.last_tap.set(None);
+        self.pressed_at.set(None);
+        self.stop_awaiting_reopen();
         self.reset_timer();
         self.reset_hint_timer();
         self.draft.borrow_mut().clear();
@@ -595,8 +627,10 @@ impl Inner {
             return false;
         }
         self.key_down.set(true);
+        self.pressed_at.set(Some(Instant::now()));
         self.set_active(true);
         self.shown.set(false);
+        self.stop_awaiting_reopen();
         self.draft.borrow_mut().clear();
         // 录音马上开始(SpeechPress 已发出),但浮层延迟 VOICE_SHOW_DELAY:期间松开就是点按,不闪。
         let weak = self.weak.clone();
@@ -609,6 +643,64 @@ impl Inner {
             inner.render_ui(true, false);
         }));
         true
+    }
+
+    /// 这一次按下是不是双击的第二下:上一次点按在窗口内。每次按下只算一次。有没有上一次的选择卡由 Gateway 说了算。
+    fn double_tap(&self) -> bool {
+        let Some(tapped) = self.last_tap.take() else { return false };
+        tapped.elapsed() <= DOUBLE_TAP_WINDOW
+    }
+
+    /// 请 Gateway 重新打开上一次的选择卡。成功返回真:键被消费,不录音;之后选择卡经事件流到达,键盘归它。
+    /// 失败(没有可打开的、会话不认识、调用出错)返回假,按下照常处理。
+    fn reopen_choice(&self) -> bool {
+        self.lease.acquire();
+        if !self.session.ensure_open() || !self.ensure_event_stream() {
+            return false;
+        }
+        self.host.log_info("pinshuo: double tap, asking for the previous choice");
+        if let Err(res) = self.session.client().speech_reopen_choice(&self.session.id()) {
+            if res.kind == CallKind::Business && res.error_code == ClientErrorCode::NoPreviousChoice {
+                // 上一次的结果一致、没有选择卡,或会话是新的:按普通按下处理。
+                self.host.log_info("pinshuo: no previous choice to reopen");
+            } else {
+                self.warn(&res);
+                if unknown_session(&res) {
+                    self.close_event_stream();
+                    self.session.forget();
+                }
+            }
+            return false;
+        }
+        // 点按开的那一段在 Gateway 已经结束:本地的残留也清掉,再等选择卡。键没有按住,放下"按住"标记(见 `handle_choice`)。
+        self.end_local();
+        self.hint_active.set(false);
+        self.set_active(true);
+        self.awaiting_reopen.set(true);
+        let weak = self.weak.clone();
+        let timer = self.host.start_timer(
+            REOPEN_WAIT,
+            Box::new(move || {
+                let Some(inner) = weak.upgrade() else { return };
+                if !inner.awaiting_reopen.get() {
+                    return;
+                }
+                inner.awaiting_reopen.set(false);
+                if inner.choice.borrow().is_none() {
+                    inner.end_local();
+                    inner.clear_panel(false);
+                }
+            }),
+        );
+        let old = self.reopen_timer.borrow_mut().replace(timer);
+        drop(old);
+        true
+    }
+
+    fn stop_awaiting_reopen(&self) {
+        self.awaiting_reopen.set(false);
+        let old = self.reopen_timer.borrow_mut().take();
+        drop(old);
     }
 
     fn ensure_event_stream(&self) -> bool {
@@ -668,6 +760,9 @@ impl Inner {
         self.last_event_seq.set(event.seq);
 
         let Some(body) = &event.event else { return };
+        if self.awaiting_reopen.get() && !matches!(body, Event::Status(_) | Event::SpeechChoice(_)) {
+            return; // 被重新打开结束的那一段的迟到事件
+        }
         match body {
             Event::Status(status) => {
                 let capability = Capability::try_from(status.capability).map(|c| c.as_str_name()).unwrap_or("?");
@@ -743,7 +838,10 @@ impl Inner {
                 }
             }
             Event::SpeechLanes(lanes) => self.handle_lanes(lanes),
-            Event::SpeechChoice(choice) => self.handle_choice(choice),
+            Event::SpeechChoice(choice) => {
+                self.stop_awaiting_reopen();
+                self.handle_choice(choice);
+            }
         }
     }
 

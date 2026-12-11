@@ -303,6 +303,27 @@ impl Client {
         }
     }
 
+    /// 重新打开上一次的选择卡(录音键双击)。成功后 Gateway 经事件流推来一份新的 `SpeechChoice`(没有倒计时);
+    /// 没有可打开的返回业务错误 `NoPreviousChoice`,出错时进行中的语音不受影响。
+    pub fn speech_reopen_choice(&self, session_id: &str) -> Result<(), CallResult> {
+        let message = pb::SpeechReopenChoiceRequest {
+            session_id: session_id.to_string(),
+        };
+        let response = call_with_deadline(
+            self.speech_timeout,
+            self.connection
+                .stub()
+                .speech_reopen_choice(tonic::Request::new(message)),
+        )
+        .map_err(|s| transport_failure("SpeechReopenChoice", &s))?;
+        match response.outcome {
+            Some(pb::speech_reopen_choice_response::Outcome::Error(e)) => {
+                Err(business_failure("SpeechReopenChoice", &e))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn speech_cancel(&self, session_id: &str) -> Result<(), CallResult> {
         let message = pb::SpeechCancelRequest {
             session_id: session_id.to_string(),

@@ -24,6 +24,10 @@ discover = "/run/pinshuo"
 discover_hosting = "container"
 # 多引擎选择记录("选中率 近 90 天"条的数据),放在宿主机挂载进来的目录里,容器重建后还在。只有次数,没有识别出的文字。
 speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
+# 评测语料(决策 0032):本机开启。只记人在选择卡上确认过的段(各引擎自己的识别文字和上屏的文字),只写这个文件
+# (宿主机 ~/.local/share/pinshuo/history/speech-corpus.jsonl,权限 0600),不进日志、不外发。想清空就删文件,想关就删掉这一行。
+# 重放:podman exec pinshuo-gateway pinshuo-gateway --eval-corpus /var/lib/pinshuo/history/speech-corpus.jsonl
+speech_corpus = "/var/lib/pinshuo/history/speech-corpus.jsonl"
 # 词表(决策 0008):热词和语音术语。编排把宿主机的词表目录只读挂到 /vocabulary;没挂时就是空词表。
 # Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地),并把词表下发给声明了词表能力的后端(azure)。
 vocabulary_dir = "/vocabulary"

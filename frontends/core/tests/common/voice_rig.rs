@@ -364,6 +364,21 @@ pub fn push_choose_err(gw: &FakeGateway, code: pb::ClientErrorCode) {
     }));
 }
 
+pub fn push_reopen_ok(gw: &FakeGateway) {
+    gw.speech_reopen_choice.push(Scripted::ok(pb::SpeechReopenChoiceResponse {
+        outcome: Some(pb::speech_reopen_choice_response::Outcome::Result(())),
+    }));
+}
+
+pub fn push_reopen_err(gw: &FakeGateway, code: pb::ClientErrorCode) {
+    gw.speech_reopen_choice.push(Scripted::ok(pb::SpeechReopenChoiceResponse {
+        outcome: Some(pb::speech_reopen_choice_response::Outcome::Error(pb::ClientError {
+            code: code as i32,
+            message: "no previous choice".to_string(),
+        })),
+    }));
+}
+
 pub fn push_reset_ok(gw: &FakeGateway) {
     gw.pinyin_reset.push(Scripted::ok(pb::PinyinResetResponse {
         outcome: Some(pb::pinyin_reset_response::Outcome::Result(())),

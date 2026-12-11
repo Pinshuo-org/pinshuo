@@ -31,7 +31,7 @@ pub use config::{
 };
 pub use discovery::DiscoveryReport;
 pub use error::{CallError, GatewayError};
-pub use frontend::{FrontendError, FrontendListener, FrontendServer};
+pub use frontend::{evaluate_file as evaluate_speech_corpus, EvalReport, FrontendError, FrontendListener, FrontendServer};
 pub use gateway::{BackendHandle, Gateway};
 pub use status::{
     BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,

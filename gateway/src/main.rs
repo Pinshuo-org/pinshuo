@@ -20,15 +20,34 @@ use pinshuo_gateway::{DiscoveryReport, FrontendListener, Gateway, GatewayConfig,
 )]
 struct Cli {
     /// 配置文件路径(TOML)。示例见 deploy/gateway.example.toml
+    #[arg(long, value_name = "PATH", required_unless_present = "eval_corpus")]
+    config: Option<PathBuf>,
+    /// 用评测语料(`gateway.speech_corpus` 记下的文件)重放多引擎语音的合并和投票算法,打印与人当时的选择的对比,然后退出。
     #[arg(long, value_name = "PATH")]
-    config: PathBuf,
+    eval_corpus: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(path) = &cli.eval_corpus {
+        return match pinshuo_gateway::evaluate_speech_corpus(path) {
+            Ok(report) => {
+                print!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("读不了评测语料 {}:{err}", path.display());
+                ExitCode::from(2)
+            }
+        };
+    }
+    let Some(config_path) = &cli.config else {
+        eprintln!("缺少 --config");
+        return ExitCode::from(2);
+    };
 
-    let config = match GatewayConfig::load(&cli.config) {
+    let config = match GatewayConfig::load(config_path) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("配置无效:{err}");

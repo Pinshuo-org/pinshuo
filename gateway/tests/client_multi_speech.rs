@@ -15,11 +15,12 @@ use pinshuo_backend_fake::{
 use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
-    self as pb, open_session_response, session_event, speech_choose_response,
-    speech_press_response, speech_release_response, ChooseAction, ClientErrorCode,
+    self as pb, close_session_response, open_session_response, session_event, speech_choose_response,
+    speech_press_response, speech_release_response, speech_reopen_choice_response, ChooseAction,
+    ClientErrorCode, CloseSessionRequest,
     GetCapabilitiesRequest, LaneState, OpenSessionRequest, SessionEventsRequest,
     SpeechCancelRequest, SpeechChooseRequest, SpeechPhase, SpeechPressRequest,
-    SpeechReleaseRequest,
+    SpeechReleaseRequest, SpeechReopenChoiceRequest,
 };
 use pinshuo_proto::Capability as EngineCapability;
 use tonic::transport::{Channel, Endpoint};
@@ -114,6 +115,19 @@ async fn rig_full(
     vocabulary: &str,
     correction: bool,
 ) -> Rig {
+    rig_full_extra(engines, choice_wait_ms, straggler_ms, history, vocabulary, correction, "").await
+}
+
+/// 同 [`rig_full`],`extra` 是追加在 `[gateway]` 里的几行配置(以换行结尾)。
+async fn rig_full_extra(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    choice_wait_ms: u64,
+    straggler_ms: u64,
+    history: &str,
+    vocabulary: &str,
+    correction: bool,
+    extra: &str,
+) -> Rig {
     // `DEFAULT_WAIT` 表示不写这一项,走默认的按差异字数浮动的倒计时。
     let wait_line = if choice_wait_ms == DEFAULT_WAIT {
         String::new()
@@ -123,7 +137,7 @@ async fn rig_full(
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
          {wait_line}speech_straggler_wait_ms = {straggler_ms}\n\
-         speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\n\
+         speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\n{extra}\
          speech_engines = [{}]\n",
         engines
             .iter()
@@ -282,6 +296,34 @@ async fn choose(
         speech_choose_response::Outcome::Result(()) => Ok(()),
         speech_choose_response::Outcome::Error(error) => Err(error),
     }
+}
+
+/// 重新打开上一次的选择卡(SpeechReopenChoice)。
+async fn reopen(client: &mut Client, session: &str) -> Result<(), pb::ClientError> {
+    let response = bounded(
+        "SpeechReopenChoice",
+        client.speech_reopen_choice(SpeechReopenChoiceRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("传输应成功")
+    .into_inner();
+    match response.outcome.expect("应有 outcome") {
+        speech_reopen_choice_response::Outcome::Result(()) => Ok(()),
+        speech_reopen_choice_response::Outcome::Error(error) => Err(error),
+    }
+}
+
+async fn cancel(client: &mut Client, session: &str) {
+    bounded(
+        "SpeechCancel",
+        client.speech_cancel(SpeechCancelRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await
+    .expect("传输应成功");
 }
 
 /// 识别还在进行时点了某一路通道(PICK_LANE)。
@@ -501,7 +543,7 @@ async fn different_results_open_a_choice_and_confirm_picks_the_chosen_one() {
     let mut rig = rig(
         vec![
             ("a", speech("今天天气很好"), FakeHealth::Ready),
-            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
         ],
         0,
     )
@@ -513,7 +555,7 @@ async fn different_results_open_a_choice_and_confirm_picks_the_chosen_one() {
     assert_eq!(choice.items.len(), 2);
     assert_eq!(choice.items[0].text, "今天天气很好");
     assert_eq!(choice.items[0].engine_ids, vec!["a".to_string()]);
-    assert_eq!(choice.items[1].text, "今天天汽很号");
+    assert_eq!(choice.items[1].text, "今天天空很坏");
     assert_eq!(choice.highlight, 0);
     assert_eq!(choice.auto_index, 0);
     assert!(choice.differences >= 1, "应报告有不同之处");
@@ -528,7 +570,7 @@ async fn different_results_open_a_choice_and_confirm_picks_the_chosen_one() {
     )
     .await
     .expect("确认应成功");
-    assert_eq!(events.final_text().await, "今天天汽很号");
+    assert_eq!(events.final_text().await, "今天天空很坏");
     events.ended().await;
     // 选择已结束:再确认应被拒绝。
     let error = choose(
@@ -822,7 +864,7 @@ async fn three_engines_group_by_text_and_merge_the_equal_ones() {
         vec![
             ("a", speech("打开设置页面"), FakeHealth::Ready),
             ("b", speech("打开设置页面。"), FakeHealth::Ready),
-            ("c", speech("打开设置也面"), FakeHealth::Ready),
+            ("c", speech("打开设置点面"), FakeHealth::Ready),
         ],
         0,
     )
@@ -996,7 +1038,7 @@ async fn automatic_pick_takes_the_majority_even_when_the_first_engine_is_in_the_
     // a(优先级最高)单独说了甲;b、c、d 都说乙。自动选用票数最多的乙(决策 0027),不是 a 所在的甲。
     let mut rig = rig(
         vec![
-            ("a", speech("今天天汽很好"), FakeHealth::Ready),
+            ("a", speech("今天天空很好"), FakeHealth::Ready),
             ("b", speech("今天天气很好"), FakeHealth::Ready),
             ("c", speech("今天天气很好"), FakeHealth::Ready),
             ("d", speech("今天天气很好"), FakeHealth::Ready),
@@ -1020,7 +1062,7 @@ async fn automatic_pick_takes_the_majority_even_when_the_first_engine_is_in_the_
 async fn a_majority_shortens_the_default_countdown() {
     // 不写 speech_choice_wait_ms(默认按差异字数 3 到 10 秒):多数一致时封顶 1.5 秒,没有多数时不缩短。
     let mut rig = rig_default_wait(vec![
-        ("a", speech("今天天汽很好"), FakeHealth::Ready),
+        ("a", speech("今天天空很好"), FakeHealth::Ready),
         ("b", speech("今天天气很好"), FakeHealth::Ready),
         ("c", speech("今天天气很好"), FakeHealth::Ready),
     ])
@@ -1033,7 +1075,7 @@ async fn a_majority_shortens_the_default_countdown() {
     rig.finish().await;
 
     let mut rig = rig_default_wait(vec![
-        ("a", speech("今天天汽很好"), FakeHealth::Ready),
+        ("a", speech("今天天空很好"), FakeHealth::Ready),
         ("b", speech("今天天气很好"), FakeHealth::Ready),
     ])
     .await;
@@ -1098,6 +1140,91 @@ async fn wait_for_lines(path: &std::path::Path, lines: usize) -> String {
     }
 }
 
+/// 开着评测语料(决策 0032)的试验台。
+async fn rig_corpus(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64, corpus: &str) -> Rig {
+    rig_full_extra(engines, choice_wait_ms, 4000, "off", "off", true, &format!("speech_corpus = {corpus:?}\n")).await
+}
+
+#[tokio::test]
+async fn the_corpus_records_only_what_a_human_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corpus.jsonl");
+    let mut rig = rig_corpus(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
+        ],
+        0,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    // 选择卡还没被人确认:什么也不记。
+    assert!(!path.exists());
+    choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1).await.expect("确认应成功");
+    assert_eq!(events.final_text().await, "今天天空很坏");
+    events.ended().await;
+    let written = wait_for_lines(&path, 1).await;
+    assert!(written.contains("今天天气很好") && written.contains("今天天空很坏"), "各路原文都在:{written}");
+    let row: serde_json::Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+    assert_eq!(row["chosen"], serde_json::json!(["b"]));
+    assert_eq!(row["text"], "今天天空很坏");
+    assert_eq!(row["lanes"].as_array().unwrap().len(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn the_corpus_ignores_an_automatic_pick_and_stays_off_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corpus.jsonl");
+    // 开着,但倒计时到点自动选用:不是人的判断,不记。
+    let mut with_corpus = rig_corpus(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
+        ],
+        150,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut with_corpus.client).await;
+    let mut events = subscribe(&mut with_corpus.client, &session).await;
+    speak(&mut with_corpus.client, &session).await;
+    let _ = events.choice().await;
+    assert_eq!(events.final_text().await, "今天天气很好");
+    events.ended().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!path.exists(), "自动选用不记");
+    with_corpus.finish().await;
+
+    // 默认(不写 speech_corpus):人确认了也不记。
+    let mut plain = rig(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut plain.client).await;
+    let mut events = subscribe(&mut plain.client, &session).await;
+    speak(&mut plain.client, &session).await;
+    let choice = events.choice().await;
+    choose(&mut plain.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("确认应成功");
+    assert_eq!(events.final_text().await, "今天天气很好");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!path.exists());
+    plain.finish().await;
+}
+
 #[tokio::test]
 async fn a_human_confirm_is_counted_and_shown_on_the_next_lanes_and_choice() {
     let dir = tempfile::tempdir().unwrap();
@@ -1105,7 +1232,7 @@ async fn a_human_confirm_is_counted_and_shown_on_the_next_lanes_and_choice() {
     let mut rig = rig_history(
         vec![
             ("a", speech("今天天气很好"), FakeHealth::Ready),
-            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
         ],
         0,
         4000,
@@ -1123,11 +1250,11 @@ async fn a_human_confirm_is_counted_and_shown_on_the_next_lanes_and_choice() {
     choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1)
         .await
         .expect("确认应成功");
-    assert_eq!(events.final_text().await, "今天天汽很号");
+    assert_eq!(events.final_text().await, "今天天空很坏");
     events.ended().await;
     let written = wait_for_lines(&path, 1).await;
     assert!(
-        !written.contains("天气") && !written.contains("天汽"),
+        !written.contains("天气") && !written.contains("天空"),
         "记录里不能有识别出的文字:{written}"
     );
 
@@ -1176,7 +1303,7 @@ async fn a_merged_item_counts_every_engine_in_it() {
         vec![
             ("a", speech("今天天气很好"), FakeHealth::Ready),
             ("b", speech("今天天气很好"), FakeHealth::Ready),
-            ("c", speech("今天天汽很号"), FakeHealth::Ready),
+            ("c", speech("今天天空很坏"), FakeHealth::Ready),
         ],
         0,
         4000,
@@ -1554,7 +1681,7 @@ async fn picking_a_lane_is_refused_once_the_choice_card_is_open() {
     let mut rig = rig(
         vec![
             ("a", speech("今天天气很好"), FakeHealth::Ready),
-            ("b", speech("今天天汽很号"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
         ],
         0,
     )
@@ -1570,7 +1697,285 @@ async fn picking_a_lane_is_refused_once_the_choice_card_is_open() {
     choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1)
         .await
         .expect("选择卡照常可用");
-    assert_eq!(events.final_text().await, "今天天汽很号");
+    assert_eq!(events.final_text().await, "今天天空很坏");
     events.ended().await;
+    rig.finish().await;
+}
+
+/// 两个引擎的结果不同、不倒计时的一台:等用户选。
+async fn disagreeing_rig() -> Rig {
+    rig(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn reopen_shows_the_previous_comparison_and_confirm_inserts_the_other_text() {
+    let mut rig = disagreeing_rig().await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let first = events.choice().await;
+    choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect("第一次确认");
+    assert_eq!(events.final_text().await, "今天天气很好");
+    events.ended().await;
+
+    reopen(&mut rig.client, &session).await.expect("重新打开应成功");
+    let again = events.choice().await;
+    assert!(again.choice_id > first.choice_id, "重新打开是一次新的选择");
+    assert_eq!(again.items.len(), 2);
+    assert_eq!(again.items[0].text, "今天天气很好");
+    assert_eq!(again.items[1].text, "今天天空很坏");
+    assert_eq!(again.items[1].engine_ids, vec!["b".to_string()]);
+    assert_eq!(again.highlight, 0, "高亮在上次选用的那一项");
+    assert_eq!(again.countdown_ms, 0);
+    assert_eq!(again.countdown_total_ms, 0, "重新打开没有倒计时");
+    assert_eq!(again.differences, first.differences);
+
+    // 旧的 choice_id 已经过期。
+    let stale = choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect_err("旧的选择已经结束");
+    assert_eq!(stale.code, ClientErrorCode::UnknownSession as i32);
+
+    choose(&mut rig.client, &session, again.choice_id, ChooseAction::Move, 1)
+        .await
+        .expect("移动高亮");
+    let moved = events.choice().await;
+    assert_eq!((moved.choice_id, moved.highlight), (again.choice_id, 1));
+    choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect("重新选择");
+    assert_eq!(events.final_text().await, "今天天空很坏");
+    events.ended().await;
+    let done = choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect_err("重新打开的选择已经结束");
+    assert_eq!(done.code, ClientErrorCode::UnknownSession as i32);
+
+    // 再打开一次:高亮在最近选用的那一项。
+    reopen(&mut rig.client, &session).await.expect("可以反复打开");
+    assert_eq!(events.choice().await.highlight, 1);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_without_a_previous_choice_is_refused() {
+    let mut rig = disagreeing_rig().await;
+    let session = open(&mut rig.client).await;
+    let _events = subscribe(&mut rig.client, &session).await;
+    let error = reopen(&mut rig.client, &session).await.expect_err("还没有选择");
+    assert_eq!(error.code, ClientErrorCode::NoPreviousChoice as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_needs_the_event_stream() {
+    let mut rig = disagreeing_rig().await;
+    let session = open(&mut rig.client).await;
+    let error = reopen(&mut rig.client, &session).await.expect_err("没有事件流");
+    // 没有事件流时先于"没有上一次选择"之前报它,前端可以据此知道要先开流。
+    assert_eq!(error.code, ClientErrorCode::InvalidRequest as i32);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_ends_the_tap_segment_first_and_cancel_closes_the_card() {
+    let mut rig = disagreeing_rig().await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let first = events.choice().await;
+    choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect("第一次确认");
+    events.ended().await;
+
+    // 双击的第一下:按下就开了一段语音,还没松开。
+    press_preferring(&mut rig.client, &session, &[]).await.expect("按下");
+    let mark = events.seen.len();
+    reopen(&mut rig.client, &session).await.expect("进行中的一段让位");
+    let again = events.choice().await;
+    let order: Vec<&session_event::Event> = events.seen[mark..].iter().collect();
+    let ended_at = order
+        .iter()
+        .position(|event| matches!(event, session_event::Event::SpeechPhase(p) if *p == SpeechPhase::Ended as i32))
+        .expect("进行中的一段应先收尾");
+    let choice_at = order
+        .iter()
+        .position(|event| matches!(event, session_event::Event::SpeechChoice(_)))
+        .expect("随后是选择卡");
+    assert!(ended_at < choice_at, "ENDED 在 SpeechChoice 之前");
+    // 这一段让位了:松开不再有语音可松。
+    let release_error = release(&mut rig.client, &session).await.expect_err("没有进行中的语音");
+    assert_eq!(release_error.code, ClientErrorCode::NotInSpeech as i32);
+
+    // Esc:SpeechCancel 关掉重新打开的选择卡,不上屏。
+    cancel(&mut rig.client, &session).await;
+    let error = choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect_err("已取消");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    assert!(
+        !events.seen[mark..]
+            .iter()
+            .any(|event| matches!(event, session_event::Event::FinalResult(_))),
+        "取消不上屏"
+    );
+    // 取消没有丢掉保存的选择。
+    reopen(&mut rig.client, &session).await.expect("取消后仍能重新打开");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_works_in_a_new_session_after_the_old_one_was_closed() {
+    // 前端失去焦点就关会话,下一次按键开新会话:上一次的对比要跨会话留得住。
+    let mut rig = disagreeing_rig().await;
+    let first_session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &first_session).await;
+    speak(&mut rig.client, &first_session).await;
+    let first = events.choice().await;
+    choose(&mut rig.client, &first_session, first.choice_id, ChooseAction::Confirm, 1)
+        .await
+        .expect("第一次确认第二项");
+    assert_eq!(events.final_text().await, "今天天空很坏");
+    events.ended().await;
+    let closed = bounded(
+        "CloseSession",
+        rig.client.close_session(CloseSessionRequest {
+            session_id: first_session.clone(),
+        }),
+    )
+    .await
+    .expect("CloseSession 传输应成功")
+    .into_inner();
+    assert!(matches!(
+        closed.outcome.expect("应有 outcome"),
+        close_session_response::Outcome::Result(())
+    ));
+
+    let second_session = open(&mut rig.client).await;
+    let mut second_events = subscribe(&mut rig.client, &second_session).await;
+    reopen(&mut rig.client, &second_session).await.expect("新会话也能重新打开");
+    let again = second_events.choice().await;
+    assert_eq!(again.items.len(), 2);
+    assert_eq!(again.items[0].text, "今天天气很好");
+    assert_eq!(again.highlight, 1, "高亮在上次选用的那一项");
+    choose(&mut rig.client, &second_session, again.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect("在新会话里重新选择");
+    assert_eq!(second_events.final_text().await, "今天天气很好");
+    second_events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn an_engine_that_is_not_running_is_left_out_of_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // b 以前被选过,但这一段它没有启动:选中率条里不该有它。
+    let row = |who: &str, agree: bool| {
+        format!(
+            "{{\"v\":1,\"t\":{},\"card\":true,\"how\":\"pick\",\"end\":\"commit\",\"engines\":[{{\"who\":\"{who}\",\"card\":true,\"out\":\"final\",\"agree\":{agree}}}]}}",
+            now - 3600
+        )
+    };
+    let text = [row("a", true), row("b", true), row("c", false)].join("\n");
+    std::fs::write(&path, text + "\n").unwrap();
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("甲"), FakeHealth::Ready),
+            ("b", speech("乙"), FakeHealth::Unavailable),
+            ("c", speech("丙"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.lanes_record().await, rec(&[("a", 1, 1), ("c", 1, 0)]));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_lists_every_engines_own_result_even_when_they_agreed() {
+    // 三路里 a、b 一致(差一个标点),c 不同:当时合并成两项,重新打开要是一路一项的原始列表。
+    let mut rig = rig(
+        vec![
+            ("a", speech("打开设置页面"), FakeHealth::Ready),
+            ("b", speech("打开设置页面。"), FakeHealth::Ready),
+            ("c", speech("打开设置点面"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let first = events.choice().await;
+    assert_eq!(first.items.len(), 2, "当时 a 与 b 合并成一项");
+    choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 0)
+        .await
+        .expect("第一次确认");
+    assert_eq!(events.final_text().await, "打开设置页面");
+    events.ended().await;
+
+    reopen(&mut rig.client, &session).await.expect("重新打开");
+    let again = events.choice().await;
+    let engines: Vec<Vec<String>> = again.items.iter().map(|item| item.engine_ids.clone()).collect();
+    assert_eq!(
+        engines,
+        vec![vec!["a".to_string()], vec!["b".to_string()], vec!["c".to_string()]],
+        "一路一项,按引擎顺序,不合并"
+    );
+    assert_eq!(again.items[1].text, "打开设置页面。");
+    assert_eq!(again.highlight, 0, "高亮在当时选用的那一路");
+    // 在原始列表里改选 c。
+    choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 2)
+        .await
+        .expect("改选 c");
+    assert_eq!(events.final_text().await, "打开设置点面");
+    events.ended().await;
+    reopen(&mut rig.client, &session).await.expect("再打开");
+    assert_eq!(events.choice().await.highlight, 2, "高亮在最近选用的那一路");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn reopen_works_after_every_engine_agreed_and_no_card_was_shown() {
+    let mut rig = rig(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天气很好"), FakeHealth::Ready),
+        ],
+        0,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "今天天气很好", "一致时直接上屏,没有选择卡");
+    events.ended().await;
+
+    reopen(&mut rig.client, &session).await.expect("一致时也能重新打开");
+    let again = events.choice().await;
+    assert_eq!(again.items.len(), 2);
+    assert_eq!(again.items[0].engine_ids, vec!["a".to_string()]);
+    assert_eq!(again.items[1].engine_ids, vec!["b".to_string()]);
+    assert_eq!(again.differences, 0);
     rig.finish().await;
 }

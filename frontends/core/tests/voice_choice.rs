@@ -439,3 +439,168 @@ fn lane_mouse_picks_that_engine_at_once() {
     assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the final result ends the segment");
     assert_eq!(r.host.commits(), vec!["你好".to_string()], "the picked lane's text is committed");
 }
+
+// ---------------------------------------------------------------------------
+// 双击录音键:不录音,重新打开上一次的选择卡(决策 0030)
+// ---------------------------------------------------------------------------
+
+/// 第一段语音:按下,选择卡出现,数字 1 确认,上屏"你好世界"。结束后本会话里出现过选择卡。
+fn finish_first_choice(r: &Rig) {
+    r.begin_segment();
+    r.start_choice(5, &two_items(), 0, 1);
+    push_choose_ok(&r.gw);
+    assert!(r.voice.handle_choice_key(key_of(K::Digit, 1)), "digit 1 confirms the first choice");
+    r.gw.push_event(ev_final("你好世界"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the first segment ends");
+}
+
+/// 点按:按下(开一段语音,按下就录)后马上松开,浮层从未画出。
+fn tap(r: &Rig) {
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    assert!(r.voice.pressed(), "the tap press is consumed");
+    assert!(r.voice.released(), "the tap release is consumed");
+}
+
+#[test]
+fn double_tap_reopens_the_previous_choice_instead_of_recording() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    assert_eq!(r.gw.count("SpeechPress"), 1);
+
+    tap(&r);
+    assert_eq!(r.gw.count("SpeechPress"), 2, "the first tap starts a segment as usual");
+    push_reopen_ok(&r.gw);
+    assert!(r.voice.pressed(), "the second press is consumed");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 1, "it asks the Gateway for the previous choice");
+    assert_eq!(r.gw.count("SpeechPress"), 2, "and does not start another recording");
+
+    // 被结束的点按那一段的迟到事件先到,然后才是重新打开的选择卡:前者不能把后者收掉。
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    r.gw.push_event(ev_no_speech());
+    r.gw.push_event(ev_choice(6, &two_items(), 0, 0, 1, &[]));
+    assert!(r.pump_until(|| r.voice.choice_active()), "the previous comparison is shown again");
+    assert!(r.voice.active(), "the card owns the keyboard like any choice");
+    assert_eq!(r.host.preedit(), "[1 豆包:你好]  2 讯飞:你号  (1 处不同)", "the same items, highlight on the one picked last time");
+    assert!(r.host.commits().len() == 1, "nothing is inserted yet");
+
+    // 选另一项:只插入新文字(不删旧的),然后收起。
+    push_choose_ok(&r.gw);
+    assert!(r.voice.handle_choice_key(key_of(K::Digit, 2)), "digit 2 picks the other text");
+    let chosen: Vec<_> = choose_calls(&r).into_iter().filter(|c| c.choice_id == 6).collect();
+    assert!(chosen.len() == 1 && chosen[0].index == 1, "the reopened card answers with its own choice id");
+    r.gw.push_event(ev_final("你号世界"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(
+        r.pump_until(|| r.host.commits().len() == 2 && !r.voice.active()),
+        "the other text is committed and the card closes"
+    );
+    assert_eq!(r.host.commits()[1], "你号世界");
+    assert!(!r.voice.choice_active());
+}
+
+#[test]
+fn esc_closes_a_reopened_card_without_inserting_anything() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    tap(&r);
+    push_reopen_ok(&r.gw);
+    assert!(r.voice.pressed());
+    r.gw.push_event(ev_choice(6, &two_items(), 0, 0, 1, &[]));
+    assert!(r.pump_until(|| r.voice.choice_active()));
+    push_speech_cancel_ok(&r.gw);
+    assert!(r.voice.handle_choice_key(kind(K::Cancel)), "Esc is consumed");
+    assert!(!r.voice.choice_active() && !r.voice.active(), "the card is gone");
+    assert_eq!(r.gw.count("SpeechCancel"), 1);
+    assert_eq!(r.host.commits().len(), 1, "nothing new is inserted");
+}
+
+#[test]
+fn a_slow_second_press_is_not_a_double_tap() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    tap(&r);
+    std::thread::sleep(pinshuo_frontend_core::voice::DOUBLE_TAP_WINDOW + std::time::Duration::from_millis(100));
+    assert!(r.voice.pressed(), "the press is taken as usual");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 0, "too late to be a double tap");
+}
+
+#[test]
+fn double_tap_with_nothing_to_reopen_falls_back_to_a_normal_press() {
+    let r = rig();
+    push_close_session(&r.gw);
+    push_open_session(&r.gw, "choice-none");
+    tap(&r);
+    push_reopen_err(&r.gw, pb::ClientErrorCode::NoPreviousChoice);
+    assert!(r.voice.pressed(), "the second press is taken as usual");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 1, "the Gateway is the one that knows there is nothing to reopen");
+    assert!(!r.voice.choice_active());
+    assert_eq!(r.gw.count("SpeechPress"), 1, "the tap's segment is still the only one");
+}
+
+// 按下时 SpeechPress 阻塞主线程,浮层定时器可能先于松开事件触发:这样的点按照样算点按,双击照样成立。
+#[test]
+fn a_tap_whose_overlay_timer_fired_first_still_counts() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    assert!(r.voice.pressed());
+    r.host.fire_all_timers(); // 150 ms 的浮层定时器先到:"正在聆听"已经画出
+    assert!(r.voice.released(), "the release is consumed");
+    push_reopen_ok(&r.gw);
+    assert!(r.voice.pressed(), "the second press is consumed");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 1, "it is still a double tap");
+}
+
+#[test]
+fn a_long_hold_is_not_a_tap() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    assert!(r.voice.pressed());
+    std::thread::sleep(pinshuo_frontend_core::voice::TAP_MAX_HOLD + std::time::Duration::from_millis(100));
+    assert!(r.voice.released());
+    assert!(r.voice.pressed(), "the next press is a normal one");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 0, "a long hold is dictation, not a tap");
+}
+
+#[test]
+fn speech_heard_during_the_hold_is_not_a_tap() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    assert!(r.voice.pressed());
+    r.gw.push_event(ev_draft("你好"));
+    assert!(r.pump_until(|| r.host.preedit().contains("你好")), "the draft is shown");
+    assert!(r.voice.released());
+    assert!(r.voice.pressed(), "the next press is a normal one");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 0, "someone was speaking: not a tap");
+}
+
+#[test]
+fn a_refused_reopen_falls_back_and_asks_again_next_time() {
+    let r = rig();
+    push_close_session(&r.gw);
+    finish_first_choice(&r);
+    tap(&r);
+    push_reopen_err(&r.gw, pb::ClientErrorCode::NoPreviousChoice);
+    assert!(r.voice.pressed(), "the press is taken as usual when there is nothing to reopen");
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 1);
+    assert!(!r.voice.choice_active());
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.voice.active()), "the tap segment ends");
+    tap(&r);
+    push_reopen_err(&r.gw, pb::ClientErrorCode::NoPreviousChoice);
+    assert!(r.voice.pressed());
+    assert_eq!(r.gw.count("SpeechReopenChoice"), 2, "every double tap asks again: the Gateway decides");
+}

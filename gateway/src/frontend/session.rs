@@ -28,6 +28,7 @@ use super::pinyin::{self, Composition};
 use super::pinyin_multi::{self, Multi};
 use super::pinyin_segments::{self, Job, SegmentHub};
 use super::speech::{self, Segment};
+use super::speech_corpus::SpeechCorpus;
 use super::speech_history::SpeechHistory;
 
 /// 一个前端连接的编号。由传输层在接受连接时分配,从 1 开始。
@@ -42,6 +43,11 @@ pub(crate) struct Core {
     next_connection: AtomicU64,
     /// 多引擎选择卡的人工选择记录(选中率条)。
     pub history: SpeechHistory,
+    /// 评测语料(决策 0032):默认关闭,开了也只记人确认过的选择卡,只写本机文件。
+    pub corpus: SpeechCorpus,
+    /// 最近一次出现的选择,供 `SpeechReopenChoice` 重新打开。跨会话:前端失去焦点就关会话、下一次录音开新会话,
+    /// 放在会话里就留不住。新的一段得出一致的结果时清除;无语音和失败不动它。短持有,不跨 await。
+    last_choice: Mutex<Option<super::speech_multi::LastChoice>>,
     /// 拼音后端各路的健康记录(决策 0021 第 10 条):跨会话、跨组合,慢路被淘汰出队。
     health: Mutex<LaneTracker>,
     /// 流式分段输入(决策 0021)的各后端队列和快照号。
@@ -53,6 +59,7 @@ pub(crate) struct Core {
 impl Core {
     pub fn new(gateway: Arc<Gateway>) -> Arc<Self> {
         let history = SpeechHistory::from_setting(gateway.config().gateway.speech_history.as_deref());
+        let corpus = SpeechCorpus::from_setting(gateway.config().gateway.speech_corpus.as_deref());
         let section = &gateway.config().gateway;
         let health = LaneTracker::new(HealthConfig {
             // 0 为关闭淘汰:门槛设成取不到的值。
@@ -67,7 +74,9 @@ impl Core {
         });
         Arc::new(Self {
             history,
+            corpus,
             health: Mutex::new(health),
+            last_choice: Mutex::new(None),
             segments: SegmentHub::default(),
             gateway,
             sessions: Mutex::new(HashMap::new()),
@@ -80,6 +89,11 @@ impl Core {
     /// 拼音后端各路的健康记录(决策 0021 第 10 条)。
     pub(super) fn health(&self) -> MutexGuard<'_, LaneTracker> {
         locked(&self.health)
+    }
+
+    /// 最近一次出现的选择(跨会话)。
+    pub(super) fn last_choice(&self) -> MutexGuard<'_, Option<super::speech_multi::LastChoice>> {
+        locked(&self.last_choice)
     }
 
     /// 订阅"服务正在关闭"。
@@ -206,8 +220,10 @@ pub(crate) struct SessionState {
     /// 多引擎语音:可能仍持有本会话语音的引擎(后端 id)。收尾和补做取消按它逐个取消;
     /// 非空时 `speech_needs_cancel` 为真。单引擎语音不用它。
     pub lane_cancel: BTreeSet<String>,
-    /// 多引擎语音选择的计数,每出现一次选择加一。
+    /// 多引擎语音选择的计数,每出现一次选择加一(重新打开上一次的选择也算一次)。
     pub choice_seq: u64,
+    /// 重新打开的选择卡,等 `SpeechChoose`。没有语音段时才有;新的语音、取消、确认都会清掉它。
+    pub reopened: Option<super::speech_multi::Choice>,
 }
 
 impl Session {
@@ -234,6 +250,7 @@ impl Session {
                 speech_needs_cancel: false,
                 lane_cancel: BTreeSet::new(),
                 choice_seq: 0,
+                reopened: None,
             }),
         })
     }

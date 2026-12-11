@@ -34,9 +34,11 @@ use crate::BackendHandle;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
-    cancel_with, emit_phase, end_segment, engine_failure, is_current, send_event, CancelError,
+    cancel_with, emit_phase, end_segment, engine_failure, has_open_stream, is_current, send_event,
+    CancelError,
     Phase, Segment, LEVEL_INTERVAL, POLL_INTERVAL,
 };
+use super::speech_align;
 use super::speech_merge::{self, Item};
 
 /// 录音期间轮询草稿的间隔。草稿只是显示,不需要像松开后那样紧。
@@ -101,6 +103,38 @@ pub(crate) struct Choice {
     pub deadline: Option<Instant>,
 }
 
+/// Gateway 保存的最近一次选择,`SpeechReopenChoice` 用它重新打开选择卡。只有文字、引擎和次数,和选择卡上给界面的一样。
+/// `items` 是各引擎的原始结果,一路一项、按引擎顺序,文字相同的也不合并:重新打开是为了在各引擎的结果里重选,
+/// 而不是看合并后的同义状态。即使当时各路一致、没有弹出选择卡,也保存。
+#[derive(Debug, Clone)]
+pub(crate) struct LastChoice {
+    pub items: Vec<Item>,
+    pub differences: u32,
+    /// 当时最终选用的那一路在 `items` 里的序号(人确认的或倒计时自动选用的)。没有选用过(取消、被新的语音取代)时是自动选用项所在的那一路。
+    pub selected: u32,
+    pub record: Vec<pb::EngineRecord>,
+}
+
+/// 各引擎的原始结果:一路一项,不按文字合并(归一后没有文字的不要)。
+fn raw_items(results: &[(String, String, u32)]) -> Vec<Item> {
+    results
+        .iter()
+        .filter(|(_, text, _)| !speech_merge::normalize(text).is_empty())
+        .map(|(engine, text, score)| Item {
+            engine_ids: vec![engine.clone()],
+            text: text.clone(),
+            score: *score,
+        })
+        .collect()
+}
+
+/// 合并后的某一项对应原始列表里的哪一项:它的第一个引擎那一路。
+fn raw_position(raw: &[Item], merged: &Item) -> u32 {
+    raw.iter()
+        .position(|item| item.engine_ids.first().is_some_and(|id| merged.engine_ids.contains(id)))
+        .unwrap_or(0) as u32
+}
+
 /// 通道是否需要多引擎路径:配置了两个以上引擎。
 pub(crate) fn enabled(core: &Core) -> bool {
     core.gateway.config().gateway.multi_speech()
@@ -108,6 +142,15 @@ pub(crate) fn enabled(core: &Core) -> bool {
 
 fn engines(core: &Core) -> Vec<String> {
     core.gateway.config().gateway.speech_engines.clone()
+}
+
+/// 本段里按下成功(有链路)的引擎 id,保持通道顺序。选中率条只列它们。
+fn started_ids(lanes: &[Lane]) -> Vec<String> {
+    lanes
+        .iter()
+        .filter(|lane| lane.link.is_some())
+        .map(|lane| lane.id.clone())
+        .collect()
 }
 
 /// 按前端这次按下的偏好选出要用的引擎:配置里与偏好取交集,保持配置顺序(即优先级)。
@@ -187,11 +230,12 @@ pub(crate) async fn press(
         return Err(last_failure);
     };
 
-    // 选中率记录:读一小个文件,放到阻塞线程上读,失败就当没有。
+    // 选中率记录:读一小个文件,放到阻塞线程上读,失败就当没有。只列这一段里真正启动了的引擎
+    // (按下时没连上、不可用或按下失败的不列),没启动的引擎不在选中率条里出现。
     let record = {
         let core = core.clone();
-        let configured = engines(&core);
-        tokio::task::spawn_blocking(move || core.history.record(&configured))
+        let started = started_ids(&lanes);
+        tokio::task::spawn_blocking(move || core.history.record(&started))
             .await
             .unwrap_or_default()
     };
@@ -601,7 +645,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         return;
     }
     let wait_config = core.gateway.config().gateway.speech_choice_wait_ms;
-    let (order, results, any_no_speech) = {
+    let (order, results, any_no_speech, record) = {
         let Some(seg) = st.speech.as_ref() else {
             return;
         };
@@ -627,9 +671,39 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             .lanes
             .iter()
             .any(|lane| matches!(lane.state, LaneState::NoSpeech | LaneState::Ready));
-        (order, results, heard_nothing)
+        (order, results, heard_nothing, multi.record.clone())
     };
+    // 各引擎的票权(选中率历史,没有历史时等权),只用来破平和算不确定度(决策 0032)。
+    let weights = speech_align::weights_from_record(&order, &record);
     let items = speech_merge::group_scored(&results);
+    // 只记数量,不记识别出的文字:排查"双击没有可重开的对比"时,看这一段有没有留下选择卡。
+    if !items.is_empty() {
+        // 保存各引擎的原始结果(一路一项),不论合并后是一项还是几项;只有一路有结果时没有可比的,清除更早的。
+        let raw = raw_items(&results);
+        eprintln!(
+            "多引擎语音:汇总 {} 路有结果,合并成 {} 项,{}",
+            results.len(),
+            items.len(),
+            if raw.len() >= 2 { "保存各路原始结果为上一次的选择" } else { "只有一路,清除上一次的选择" }
+        );
+        *core.last_choice() = if raw.len() >= 2 {
+            let (_, spots) = speech_merge::differences(&raw);
+            let auto = speech_merge::auto_index_weighted(&items, &order, &weights);
+            Some(LastChoice {
+                selected: raw_position(&raw, &items[auto]),
+                differences: spots as u32,
+                items: raw,
+                record: st
+                    .speech
+                    .as_ref()
+                    .and_then(|seg| seg.multi.as_ref())
+                    .map(|multi| multi.record.clone())
+                    .unwrap_or_default(),
+            })
+        } else {
+            None
+        };
+    }
     match items.len() {
         0 => {
             if any_no_speech {
@@ -649,10 +723,28 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         }
         _ => {
             let (chars, spots) = speech_merge::differences(&items);
-            let auto = speech_merge::auto_index(&items, &order) as u32;
+            let auto = speech_merge::auto_index_weighted(&items, &order, &weights) as u32;
             let total = match wait_config {
                 None => {
-                    let wait = speech_merge::wait_for(chars);
+                    // 倒计时按未定槽位的熵浮动(决策 0032);对齐不出槽位(只有一路有字、文字太长)时回到按差异字数。
+                    let started = Instant::now();
+                    let aligned = speech_align::align(
+                        &results
+                            .iter()
+                            .map(|(id, text, _)| speech_align::LaneText {
+                                text,
+                                weight: order.iter().position(|e| e == id).and_then(|i| weights.get(i)).copied().unwrap_or(1.0),
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    eprintln!(
+                        "多引擎语音:对齐 {} 个槽位,{} 个未定,不确定度 {:.2} 比特,用时 {} 微秒",
+                        aligned.slots.len(),
+                        aligned.open_slots().len(),
+                        aligned.uncertainty_bits(),
+                        started.elapsed().as_micros()
+                    );
+                    let wait = if aligned.slots.is_empty() { speech_merge::wait_for(chars) } else { speech_align::wait_for_bits(aligned.uncertainty_bits()) };
                     // 多数一致:大多数引擎已经同意,倒计时缩短(决策 0027);按方向键移动高亮仍会停住它。
                     Some(if speech_merge::has_majority(&items) { wait.min(speech_merge::MAJORITY_WAIT) } else { wait })
                 }
@@ -718,6 +810,7 @@ async fn countdown_task(
         }
         _ => return,
     };
+    // 保存的选择里 `selected` 一开始就是自动选用的那一路,倒计时选用它不用再改。
     send_event(
         &st,
         session_event::Event::FinalResult(pb::SpeechFinal { text }),
@@ -737,6 +830,9 @@ pub(crate) async fn choose(
     }
     if request.action == ChooseAction::PickLane as i32 {
         return pick_lane(core, session, &mut st, &request.engine_id).await;
+    }
+    if st.speech.is_none() && st.reopened.is_some() {
+        return choose_reopened(core, &mut st, request);
     }
     let Some(seg) = st.speech.as_mut() else {
         return Err(Failure::unknown_session());
@@ -761,6 +857,7 @@ pub(crate) async fn choose(
         }
         ChooseAction::Confirm => {
             let text = choice.items[index].text.clone();
+            let picked = choice.items[index].clone();
             // 人确认了一项:记下这张卡上每个引擎有没有被选中(只记次数,不记文字)。写文件放到阻塞线程,不等它。
             let answered: Vec<(String, bool)> = choice
                 .items
@@ -770,6 +867,20 @@ pub(crate) async fn choose(
                 .collect();
             let history = core.history.clone();
             std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&answered)));
+            // 评测语料(决策 0032,默认关闭):各引擎自己的结果加人选的那一项。同样放到阻塞线程。
+            if core.corpus.enabled() {
+                let lanes: Vec<(String, String)> = core
+                    .last_choice()
+                    .as_ref()
+                    .map(|last| last.items.iter().filter_map(|item| Some((item.engine_ids.first()?.clone(), item.text.clone()))).collect())
+                    .unwrap_or_default();
+                let corpus = core.corpus.clone();
+                let (chosen, shown) = (picked.engine_ids.clone(), text.clone());
+                std::mem::drop(tokio::task::spawn_blocking(move || corpus.append(&lanes, &chosen, &shown)));
+            }
+            if let Some(last) = core.last_choice().as_mut() {
+                last.selected = raw_position(&last.items, &picked);
+            }
             send_event(
                 &st,
                 session_event::Event::FinalResult(pb::SpeechFinal { text }),
@@ -858,16 +969,8 @@ fn emit_lanes(st: &mut SessionState) -> bool {
     )
 }
 
-/// 推送当前选择(高亮、剩余倒计时)。
-fn emit_choice(st: &SessionState) -> bool {
-    let Some(choice) = st
-        .speech
-        .as_ref()
-        .and_then(|seg| seg.multi.as_ref())
-        .and_then(|multi| multi.choice.as_ref())
-    else {
-        return false;
-    };
+/// 一张选择卡给前端的事件内容:高亮、剩余倒计时、选中率记录。
+fn choice_event(choice: &Choice, record: Vec<pb::EngineRecord>) -> pb::SpeechChoice {
     let remaining = choice
         .deadline
         .map(|deadline| {
@@ -876,7 +979,7 @@ fn emit_choice(st: &SessionState) -> bool {
                 .as_millis() as u32
         })
         .unwrap_or(0);
-    let event = pb::SpeechChoice {
+    pb::SpeechChoice {
         choice_id: choice.id,
         items: choice
             .items
@@ -895,14 +998,111 @@ fn emit_choice(st: &SessionState) -> bool {
             0
         },
         differences: choice.differences,
-        record: st
-            .speech
-            .as_ref()
-            .and_then(|seg| seg.multi.as_ref())
-            .map(|multi| multi.record.clone())
-            .unwrap_or_default(),
+        record,
+    }
+}
+
+/// 推送当前选择(高亮、剩余倒计时)。
+fn emit_choice(st: &SessionState) -> bool {
+    let Some(seg) = st.speech.as_ref() else {
+        return false;
     };
-    send_event(st, session_event::Event::SpeechChoice(event))
+    let Some(multi) = seg.multi.as_ref() else {
+        return false;
+    };
+    let Some(choice) = multi.choice.as_ref() else {
+        return false;
+    };
+    send_event(
+        st,
+        session_event::Event::SpeechChoice(choice_event(choice, multi.record.clone())),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 重新打开上一次的选择(SpeechReopenChoice)
+// ---------------------------------------------------------------------------
+
+/// SpeechReopenChoice:把 Gateway 保存的上一次选择作为新的选择卡推给前端。
+///
+/// 先检查再动手:没有保存的选择、拼音组合未空、没有事件流都直接报错,不碰进行中的语音段。
+/// 之后结束进行中的语音段(双击的第一下点按开的那一段,`end_segment` 推 ENDED 并取消各引擎),再推 SpeechChoice,
+/// 所以前端看到的顺序总是先 ENDED 后 SpeechChoice。重新打开的选择卡没有倒计时,高亮在上次选用的那一项。
+pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    let mut st = super::pinyin::live(core, session).await?;
+    if !has_open_stream(&st) {
+        return Err(Failure::speech_needs_event_stream());
+    }
+    if st.composition.is_some() {
+        return Err(Failure::pinyin_composing());
+    }
+    let last = core.last_choice().clone();
+    eprintln!("多引擎语音:重新打开上一次的选择,{}", if last.is_some() { "有" } else { "没有保存的选择" });
+    let Some(last) = last else {
+        return Err(Failure::no_previous_choice());
+    };
+    if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
+        end_segment(core, session, &mut st, gen, None).await;
+    }
+    st.choice_seq += 1;
+    let selected = last.selected.min(last.items.len().saturating_sub(1) as u32);
+    let choice = Choice {
+        id: st.choice_seq,
+        items: last.items,
+        highlight: selected,
+        auto_index: selected,
+        differences: last.differences,
+        total: Duration::ZERO,
+        deadline: None,
+    };
+    let event = choice_event(&choice, last.record);
+    st.reopened = Some(choice);
+    if !send_event(&st, session_event::Event::SpeechChoice(event)) {
+        st.reopened = None;
+        return Err(Failure::speech_needs_event_stream());
+    }
+    Ok(())
+}
+
+/// 重新打开的选择卡上的 SpeechChoose:MOVE 移动高亮,CONFIRM 把选中的文字作为 SpeechFinal 推出,再推 ENDED。
+/// 不写选中率记录(同一段语音的第一次选择可能已经记过)。只改 `last_choice.selected`,下次重新打开时高亮在这一项。
+fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChooseRequest) -> Result<(), Failure> {
+    let Some(choice) = st.reopened.as_mut() else {
+        return Err(Failure::unknown_session());
+    };
+    if choice.id != request.choice_id {
+        return Err(Failure::unknown_session());
+    }
+    let index = request.index as usize;
+    if index >= choice.items.len() {
+        return Err(Failure::invalid_request("选择的序号超出范围"));
+    }
+    match ChooseAction::try_from(request.action).unwrap_or(ChooseAction::Unspecified) {
+        ChooseAction::Move => {
+            choice.highlight = request.index;
+            let record = core
+                .last_choice()
+                .as_ref()
+                .map(|last| last.record.clone())
+                .unwrap_or_default();
+            let event = choice_event(st.reopened.as_ref().expect("checked above"), record);
+            send_event(st, session_event::Event::SpeechChoice(event));
+            Ok(())
+        }
+        ChooseAction::Confirm => {
+            let text = choice.items[index].text.clone();
+            st.reopened = None;
+            if let Some(last) = core.last_choice().as_mut() {
+                last.selected = request.index;
+            }
+            send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
+            emit_phase(st, SpeechPhase::Ended);
+            Ok(())
+        }
+        ChooseAction::Unspecified => Err(Failure::invalid_request("没有指定选择动作")),
+        // 通道只在识别进行中才有;重新打开的选择卡上没有。
+        ChooseAction::PickLane => Err(Failure::unknown_session()),
+    }
 }
 
 // ---------------------------------------------------------------------------

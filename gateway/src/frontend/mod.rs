@@ -23,10 +23,14 @@ mod pinyin_segments;
 mod service;
 mod session;
 mod speech;
+mod speech_align;
+mod speech_corpus;
 mod speech_history;
 mod speech_merge;
 mod speech_multi;
+mod speech_phonetic;
 mod transport;
 
 pub use error::FrontendError;
+pub use speech_corpus::{evaluate_file, EvalReport};
 pub use transport::{FrontendListener, FrontendServer};

@@ -1,8 +1,9 @@
 //! 多引擎语音的结果合并(纯函数,不碰网络和会话)。
 //!
 //! 规则(决策 0007,对应 taijie-ime 的多路语音):
-//! - 比较前先归一:去掉空白和标点,字母转小写,"他/她/它"算同一个字。归一后相同的结果算同一种,合并成一项,
-//!   上屏的是排在前面的那个引擎自己的写法。
+//! - 比较前先归一:去掉空白和标点,字母转小写,"他/她/它"算同一个字,再转成无声调拼音(`speech_phonetic`),
+//!   所以同音字(在/再)也能归并。读音相同、写法不同的几项,只有某种写法的引擎数严格多于其他写法时才并进它
+//!   (决策 0032);平票(例如 北京/背景 一比一)不合并,让人看到差异。
 //! - 各项按"说出这种文字的引擎数"从多到少排序;引擎数相同时,词表分高的在前(含术语的文字靠前,引擎自己说对
 //!   术语比被词表改对的分更高,决策 0008);分数也相同就保持引擎顺序。只调整顺序,不改变自动选用的规则。
 //! - 自动选用票数最多的那一项(决策 0027);票数最多的有几项并列(含只有两个引擎各一票)时,取其中配置里最靠前、
@@ -15,11 +16,13 @@
 
 use std::time::Duration;
 
+use super::speech_phonetic;
+
 /// 一种结果,以及说出它的引擎(按引擎顺序)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
     pub engine_ids: Vec<String>,
-    /// 排在最前的那个引擎自己的写法。
+    /// 排在最前的那个引擎自己的写法;同音归并时是领先的那种写法里排在最前的引擎的原文。
     pub text: String,
     /// 这一项的词表分(成员里最高的),没有词表时为 0。
     pub score: u32,
@@ -28,27 +31,33 @@ pub(crate) struct Item {
 /// 参与比较的文字太长时不做逐字比较(O(n·m)),直接按"全不同"算。
 const MAX_DIFF_CHARS: usize = 2000;
 
+/// 比较用的归一:一个字符归一成什么,被丢掉(标点、空白)时是 None。`normalize` 和对齐(`speech_align`)共用,
+/// 两边对"同一个字"的看法必须一致。
+pub(crate) fn normalize_char(c: char) -> Option<char> {
+    if !c.is_alphanumeric() {
+        return None;
+    }
+    let c = c.to_lowercase().next().unwrap_or(c);
+    Some(match c {
+        '她' | '它' => '他',
+        // 汉字数字和阿拉伯数字不算不同(三点 / 3点)。只比较用,两边同样处理,不影响上屏的原文。
+        '零' | '〇' => '0',
+        '一' => '1',
+        '二' | '两' => '2',
+        '三' => '3',
+        '四' => '4',
+        '五' => '5',
+        '六' => '6',
+        '七' => '7',
+        '八' => '8',
+        '九' => '9',
+        other => other,
+    })
+}
+
 /// 比较用的归一文字。
 pub(crate) fn normalize(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            '她' | '它' => '他',
-            // 汉字数字和阿拉伯数字不算不同(三点 / 3点)。只比较用,两边同样处理,不影响上屏的原文。
-            '零' | '〇' => '0',
-            '一' => '1',
-            '二' | '两' => '2',
-            '三' => '3',
-            '四' => '4',
-            '五' => '5',
-            '六' => '6',
-            '七' => '7',
-            '八' => '8',
-            '九' => '9',
-            other => other,
-        })
-        .collect()
+    text.chars().filter_map(normalize_char).collect()
 }
 
 /// 把各引擎的结果(引擎 id、文字,已按引擎顺序)分组合并,并排序。归一后为空(没有文字、只有标点)的结果不参与。
@@ -63,29 +72,71 @@ pub(crate) fn group(results: &[(String, String)]) -> Vec<Item> {
 
 /// 同 [`group`],每个结果带一个词表分(见 `vocabulary::Corrected::score`),用来在引擎数相同时排序。
 pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
-    let mut keys: Vec<String> = Vec::new();
-    let mut items: Vec<Item> = Vec::new();
-    for (engine, text, score) in results {
+    // 第一步:归一后完全相同的算一项(各引擎出现的先后顺序即下标)。
+    struct Slot {
+        key: String,
+        sound: String,
+        engines: Vec<(usize, String)>,
+        text: String,
+        score: u32,
+    }
+    let mut slots: Vec<Slot> = Vec::new();
+    for (index, (engine, text, score)) in results.iter().enumerate() {
         // 只有标点或空白的结果(噪声常见)等于没听到,不参与。
         let key = normalize(text);
         if key.is_empty() {
             continue;
         }
-        match keys.iter().position(|k| *k == key) {
-            Some(i) => {
-                items[i].engine_ids.push(engine.clone());
-                items[i].score = items[i].score.max(*score);
+        match slots.iter_mut().find(|slot| slot.key == key) {
+            Some(slot) => {
+                slot.engines.push((index, engine.clone()));
+                slot.score = slot.score.max(*score);
             }
-            None => {
-                keys.push(key);
-                items.push(Item {
-                    engine_ids: vec![engine.clone()],
-                    text: text.clone(),
-                    score: *score,
-                });
-            }
+            None => slots.push(Slot {
+                sound: speech_phonetic::sound_key(&key),
+                key,
+                engines: vec![(index, engine.clone())],
+                text: text.clone(),
+                score: *score,
+            }),
         }
     }
+    // 第二步:读音相同的几项,只有某种写法的引擎数严格多于其他写法时才并进它(北京/背景 这类同音不同义的词,
+    // 一比一时人要看到差异,所以平票不合并;被并掉的少数写法仍在"上一次的各路原始结果"里)。
+    let mut i = 0;
+    while i < slots.len() {
+        let same: Vec<usize> = (0..slots.len()).filter(|&j| slots[j].sound == slots[i].sound).collect();
+        if same.len() > 1 && same[0] == i {
+            let top = same.iter().copied().max_by(|&x, &y| {
+                slots[x].engines.len().cmp(&slots[y].engines.len()).then(y.cmp(&x))
+            });
+            if let Some(top) = top {
+                let strictly_ahead = same.iter().all(|&j| j == top || slots[j].engines.len() < slots[top].engines.len());
+                if strictly_ahead {
+                    let mut merged: Vec<(usize, String)> = Vec::new();
+                    let mut score = 0;
+                    for &j in &same {
+                        merged.append(&mut slots[j].engines);
+                        score = score.max(slots[j].score);
+                    }
+                    merged.sort_by_key(|(index, _)| *index);
+                    slots[top].engines = merged;
+                    slots[top].score = score;
+                    // 被并掉的几项现在没有引擎,下面统一去掉。
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut items: Vec<Item> = slots
+        .into_iter()
+        .filter(|slot| !slot.engines.is_empty())
+        .map(|slot| Item {
+            engine_ids: slot.engines.into_iter().map(|(_, id)| id).collect(),
+            text: slot.text,
+            score: slot.score,
+        })
+        .collect();
     // 稳定排序:引擎数多的在前;同数时词表分高的在前;再同就保持引擎顺序。
     items.sort_by(|a, b| {
         b.engine_ids
@@ -96,14 +147,30 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
     items
 }
 
-/// 自动选用哪一项:票数最多的项;并列时取并列各项里配置顺序最靠前的引擎所在的项(决策 0027)。
+/// 自动选用哪一项:票数最多的项;并列时先看票权(说它的引擎的选中率权重之和,见 `speech_align::weights_from_record`),
+/// 还并列就取并列各项里配置顺序最靠前的引擎所在的项(决策 0027、0032)。票权只用来破平,不改变"票数最多"。
+#[cfg(test)]
 pub(crate) fn auto_index(items: &[Item], engine_order: &[String]) -> usize {
+    auto_index_weighted(items, engine_order, &[])
+}
+
+/// 同 [`auto_index`],`weights` 与 `engine_order` 一一对应;长度不够或为空时缺的按 1 算。
+pub(crate) fn auto_index_weighted(items: &[Item], engine_order: &[String], weights: &[f64]) -> usize {
     let most = items.iter().map(|item| item.engine_ids.len()).max().unwrap_or(0);
+    let weight_of = |engine: &String| -> f64 {
+        engine_order.iter().position(|e| e == engine).and_then(|i| weights.get(i)).copied().unwrap_or(1.0)
+    };
+    let item_weight = |item: &Item| -> f64 { item.engine_ids.iter().map(weight_of).sum() };
+    let best = items
+        .iter()
+        .filter(|item| item.engine_ids.len() == most)
+        .map(item_weight)
+        .fold(f64::MIN, f64::max);
     engine_order
         .iter()
         .find_map(|engine| {
             items.iter().position(|item| {
-                item.engine_ids.len() == most && item.engine_ids.contains(engine)
+                item.engine_ids.len() == most && item_weight(item) >= best - 1e-9 && item.engine_ids.contains(engine)
             })
         })
         .unwrap_or(0)
@@ -267,7 +334,7 @@ mod tests {
     #[test]
     fn more_engines_saying_the_same_thing_sorts_first_and_ties_keep_engine_order() {
         let items = group(&r(&[
-            ("doubao", "天汽很好"),
+            ("doubao", "天空很好"),
             ("xunfei", "天气很好"),
             ("sensevoice", "天气很好"),
         ]));
@@ -276,6 +343,32 @@ mod tests {
         assert_eq!(items[0].engine_ids, ["xunfei", "sensevoice"]);
         let items = group(&r(&[("doubao", "甲"), ("xunfei", "乙")]));
         assert_eq!(items[0].text, "甲");
+    }
+
+    #[test]
+    fn homophones_merge_only_into_a_strictly_leading_spelling() {
+        // 三路说"再",一路说"在":读音相同,"再"领先,合成一项,引擎仍按顺序。
+        let items = group(&r(&[
+            ("a", "我在这里"),
+            ("b", "我再这里"),
+            ("c", "我再这里"),
+            ("d", "我今天来"),
+        ]));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].engine_ids, ["a", "b", "c"]);
+        assert_eq!(items[0].text, "我再这里");
+        // 一比一平票:同音不同义的词(北京/背景)不合并。
+        let items = group(&r(&[("a", "北京欢迎你"), ("b", "背景欢迎你")]));
+        assert_eq!(items.len(), 2);
+        // 二比二也是平票。
+        let items = group(&r(&[("a", "做饭"), ("b", "作饭"), ("c", "做饭"), ("d", "作饭")]));
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn near_sounds_do_not_merge() {
+        // 知 / 资 只是近音,是真正的分歧,仍然是两项。
+        assert_eq!(group(&r(&[("a", "我知道"), ("b", "我资道")])).len(), 2);
     }
 
     #[test]
@@ -294,7 +387,7 @@ mod tests {
         let items = group(&r(&[
             ("xunfei", "天气很好"),
             ("sensevoice", "天气很好"),
-            ("doubao", "天汽很好"),
+            ("doubao", "天空很好"),
         ]));
         // 两票对一票:首选引擎 doubao 在少数那一项,自动选用多数那一项(决策 0027)。
         assert_eq!(auto_index(&items, &order), 0);
@@ -315,6 +408,20 @@ mod tests {
             ("e", "丙"),
         ]));
         assert_eq!(items[auto_index(&items, &order)].engine_ids, ["a", "c"]);
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_heavier_engines_and_then_to_the_configured_order() {
+        let order: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let items = group(&r(&[("a", "甲"), ("b", "乙"), ("c", "乙"), ("d", "甲")]));
+        // 两项各两票:没有权重时取配置里最靠前的 a 所在的项。
+        assert_eq!(items[auto_index_weighted(&items, &order, &[])].engine_ids, ["a", "d"]);
+        // b、c 的选中率更高:同样两票,票权更大的一项赢。
+        let w = [0.8, 1.2, 1.2, 0.8];
+        assert_eq!(items[auto_index_weighted(&items, &order, &w)].engine_ids, ["b", "c"]);
+        // 票权不能越过票数:三票对一票,哪怕那一票的引擎权重再大。
+        let items = group(&r(&[("a", "甲"), ("b", "乙"), ("c", "乙"), ("d", "乙")]));
+        assert_eq!(items[auto_index_weighted(&items, &order, &[9.0, 0.5, 0.5, 0.5])].engine_ids, ["b", "c", "d"]);
     }
 
     #[test]
