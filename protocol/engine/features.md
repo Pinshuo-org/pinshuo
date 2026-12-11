@@ -75,6 +75,17 @@
 
 至少要声明 `pinyin` 或 `speech` 其中一项。
 
+## 已登记的参数
+
+参数是 `param.pinshuo.dev/<名字>` 注解,属于某个特性,值的写法由参数自己规定。读的一方不认识或值写错就忽略,不拒绝后端。
+
+| 名字 | 属于 | 值 | 含义 |
+| --- | --- | --- | --- |
+| `pinyin-priority` | `pinyin` | 0 到 10000 的整数,越小越优先 | Gateway 自动登记后端时(`gateway.discover`,决策 0029)用它排 `pinyin_engines`,最小的当锚定首选。不写按 100;并列按后端 id 的字母序 |
+| `speech-priority` | `speech` | 同上 | 同上,用来排 `speech_engines`,最小的是倒计时到点自动选用的首选 |
+
+只有 Gateway 没有写 `pinyin_engines`、`speech_engines` 时优先级才起作用;配置里写了列表,列表的顺序就是优先级。
+
 ## 已登记的标签
 
 | 键 | 取值 | 含义 |

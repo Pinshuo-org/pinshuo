@@ -33,3 +33,5 @@
 | [0025](0025-pinyin-engine-preference.md) | 拼音后端的偏好:设置面板里动态启用、禁用,照搬语音的做法 |
 | [0026](0026-backend-resource-usage.md) | 后端自报资源占用(CPU、内存、数据目录),Gateway 折算后在托盘面板显示 |
 | [0027](0027-speech-majority-default.md) | 多引擎语音:多数一致时默认选多数、倒计时缩短,选择卡折叠成一行,动方向键再展开 |
+| [0029](0029-backend-auto-discovery.md) | 后端自动登记:扫描套接字目录,按后端声明的优先级生成引擎列表,配置可覆盖 |
+| [0028](0028-pick-lane-while-recognizing.md) | 多引擎语音:识别还在进行时点对比面板的一路,立即选用它此刻的文字 |

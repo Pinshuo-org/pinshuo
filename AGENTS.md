@@ -15,6 +15,7 @@
 - `docs/architecture/`:架构图、用例图和多引擎语音时序图(svg 和 png)。
 - `docs/decisions/`:决策记录,一个决定一个文件,文件名 `NNNN-短名.md`。
 - `docs/compliance/`:第三方许可证核对和合规清单、发行包体积测量(目前是 Qt 辅助进程)。
+- `docs/testing/`:测试要求。`pinyin-input-requirements.md` 把超长输入、回滚、退格回车和暂存区、预测效果的要求按编号对应到测试;改拼音相关代码前先看它,要求变了先改文档再改测试。
 - `docs/commercial-backend-prompt.md`:给用户自己的 AI 助手用的中英文提示词,用来在本机把商业输入法接成后端。只写边界、要读的公开文档和交付要求,不写具体接法;不要往里加具体输入法的内部做法。各后端目录下的 `PROMPT.md` 是同一份提示词的预填版本。
 - `protocol/`:四份契约,独立于任何一种语言。
   - `protocol/client/`:前端与 Gateway。

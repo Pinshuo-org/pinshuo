@@ -61,6 +61,14 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 - 窗口只在卡片带分段条时接收鼠标(`HelperFeatures.segment_pick`),并保持不接受键盘焦点,不会抢走应用的输入焦点。前端读到 `segment_pick` 为假(老的辅助进程)时分段条照样发,只是点不了,键盘不受影响。
 - `text` 是输入内容,不得写入日志。
 
+## 识别中点通道(`HelperMessage.lane_picked`,决策 0028)
+
+多引擎语音在选择卡出现之前画的是通道视图(`VoicePanel.lanes`)。其中一路已有文字时,点它发 `LanePicked{scene_seq, index}`,`index` 与 `lanes` 同序;前端转成 `SpeechChoose`(`PICK_LANE`),立即选用这一路此刻的文字。
+
+- 窗口在通道视图里至少有一路有文字时接收鼠标(仍不接受键盘焦点),全都没有文字时点击穿透。没有文字、失败或没有听到的通道行点不了。
+- 前端只认画着通道视图的 `Scene` 的点击,过期的 `scene_seq` 丢掉;选择卡出现之后点击走 `ChoicePicked`。
+- `mouse_pick` 为假的辅助进程不能点通道,前端行为不变。
+
 ## 选中率条(`VoicePanel.record`)
 
 `VoicePanel.record`(字段 8,可选)是近 90 天每个引擎被人选中的次数,类型就是 `client.proto` 的 `EngineRecord`(`engine_id`、`picks`、`won`)。
