@@ -1,6 +1,6 @@
 # Rust 测试:协议契约、Gateway、校验程序、开源后端(fake、asr、wanxiang 的模拟输入法)和前端核心。
 # 每次推送和拉取请求都跑。不跑的部分:
-#   - 商业授权的输入法后端(sogou、xunfei、doubao):源码只在本机,不在版本库里;
+#   - 商业授权的输入法后端(sogou、xunfei、doubao):在私有仓库 pinshuo-ime-adapters,不在本仓库;
 #   - IBus 前端(要 glib 开发库)、fcitx5 的 C++ 壳、界面辅助进程(Qt)、Windows 前端:各有自己的容器或交叉编译流程,见 AGENTS.md;
 #   - 真 librime 的万象集成测试:在容器里跑(backends/wanxiang/tests/run-in-container.sh)。
 # 协议(protocol/)和 pinshuo-proto 的契约测试改坏任何一个组件,这里都会失败:契约先于实现。

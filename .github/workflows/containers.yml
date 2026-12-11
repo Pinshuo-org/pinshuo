@@ -2,7 +2,7 @@
 # 拉取请求只构建、不推送,用来在合并前发现构建失败。
 #
 # 不在 CI 里构建、也不发布的后端:商业授权的输入法,sogou(搜狗)、xunfei(讯飞)、doubao(豆包)。
-# 它们的镜像要用用户自己的专有安装包或引擎,授权不允许我们构建和分发;只能由用户在本机构建(bash deploy/pinshuo.sh build ...)。
+# 它们的镜像要用专有安装包或引擎,授权不允许构建和分发;代码在私有仓库 pinshuo-ime-adapters,只在本机构建(bash deploy/pinshuo.sh build ...)。
 # 新增后端镜像前先确认它不含商业授权的输入法,是的话不要加进下面的矩阵。
 name: containers
 
