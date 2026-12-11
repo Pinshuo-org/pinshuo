@@ -270,12 +270,12 @@ start_asr_engine() {
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
   # 语音优先级(决策 0029):Gateway 自动登记时按它排 speech_engines,数字越小越优先。
   # 同一个适配程序跑多个引擎,所以由这里给;讯飞是自己的程序,优先级写在它自己的声明里,不传这个参数。
-  # 全部后端的排位:联网识别的在前(豆包 10、讯飞 20、azure 30、搜狗 40),本地模型在后(qwen 50、funasr 60、sensevoice 70)。
+  # 全部后端的排位:联网识别的在前(豆包 10、搜狗 20、azure 30、讯飞 40),本地模型在后(sensevoice 50、funasr 60、qwen 70)。
   case "$id" in
     azure) cmd+=(--speech-priority 30) ;;
-    qwen) cmd+=(--speech-priority 50) ;;
+    sensevoice) cmd+=(--speech-priority 50) ;;
     funasr) cmd+=(--speech-priority 60) ;;
-    sensevoice) cmd+=(--speech-priority 70) ;;
+    qwen) cmd+=(--speech-priority 70) ;;
   esac
   # 讯飞的运行时原本就在容器里以 root 运行,不要用 keep-id;
   # rootless podman 里容器的 root 就是宿主机的当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
@@ -307,6 +307,27 @@ start_asr_engine() {
 }
 
 # 万象:数据目录里有方案文件才启动。镜像不在或数据不全都不算错误(它是可选的拼音提供者),只提示一句。
+# 等正在运行的后端容器把 <id>.sock 建出来。容器名 pinshuo-<id> 或 pinshuo-asr-<id>,Gateway 自己不算。
+wait_backend_sockets() {
+  local limit=$1 waited=0 name id missing
+  while :; do
+    missing=""
+    while IFS= read -r name; do
+      id=${name#pinshuo-}
+      id=${id#asr-}
+      [ "$id" = "gateway" ] && continue
+      [ -S "$RUN_DIR/$id.sock" ] || missing="$missing $id"
+    done < <(podman ps --format '{{.Names}}' --filter 'name=^pinshuo-')
+    [ -z "$missing" ] && return 0
+    if [ "$waited" -ge "$limit" ]; then
+      printf '提示:这些后端的套接字还没建出来,不会被自动登记:%s\n' "$missing" >&2
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 start_wanxiang() {
   local sock="$RUN_DIR/wanxiang.sock"
   if [ ! -f "$WANXIANG_DIR/wanxiang.schema.yaml" ]; then
@@ -474,6 +495,12 @@ cmd_up() {
     start_wanxiang
   fi
 
+  # 自动登记(决策 0029)只在 Gateway 启动时扫描一次共享目录:先等刚起的后端把套接字建出来,
+  # 否则启动慢的后端(豆包、搜狗)会被漏掉,直到下次重启 Gateway。最多等 30 秒,等不到只给提示,不算失败。
+  if [ "$gateway_only" -eq 0 ]; then
+    wait_backend_sockets 30
+  fi
+
   mkdir -p -m 0700 "$HISTORY_DIR"
   # 词表目录只读挂到 /vocabulary(gateway.toml 里 vocabulary_dir 指向它);目录不存在就不挂,Gateway 当作空词表。
   local gateway_mounts=()
@@ -559,16 +586,29 @@ cmd_logs() {
   esac
 }
 
-# 从 Gateway 配置里读出登记的后端:每行 "<id> <地址>"。只认 [[backend]] 下的 id 和 address。
+# 从 Gateway 配置里读出登记的后端:每行 "<id> <地址>"。认 [[backend]] 下的 id 和 address;
+# 配置里写了 gateway.discover(决策 0029)时,再加上共享目录里有套接字、但没写 [[backend]] 的后端。
 backend_entries() {
-  awk '
+  local listed
+  listed=$(awk '
     function flush() { if (id != "" && address != "") print id, address; id = ""; address = "" }
     /^[[:space:]]*\[\[backend\]\]/ { flush(); inside = 1; next }
     /^[[:space:]]*\[/ { flush(); inside = 0; next }
     inside && $1 == "id" { v = $3; gsub(/"/, "", v); id = v }
     inside && $1 == "address" { v = $3; gsub(/"/, "", v); address = v }
     END { flush() }
-  ' "$GATEWAY_CONFIG"
+  ' "$GATEWAY_CONFIG")
+  [ -z "$listed" ] || printf '%s\n' "$listed"
+  if grep -Eq '^[[:space:]]*discover[[:space:]]*=' "$GATEWAY_CONFIG"; then
+    local sock id
+    for sock in "$RUN_DIR"/*.sock; do
+      [ -S "$sock" ] || continue
+      id=$(basename "$sock" .sock)
+      [ "$id" = "gateway" ] && continue
+      printf '%s\n' "$listed" | awk -v id="$id" '$1 == id { found = 1 } END { exit !found }' && continue
+      printf '%s unix:/run/pinshuo/%s.sock\n' "$id" "$id"
+    done
+  fi
 }
 
 # 一个后端应该具备的特性(校验程序的 --require 参数)。按后端 id 判断,只写那些由后端类型决定的特性;

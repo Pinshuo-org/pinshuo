@@ -226,16 +226,19 @@ except tomllib.TOMLDecodeError as e:
 backend_table = {b.get("id"): b for b in gw.get("backend", [])}
 pinyin_engines = gw.get("gateway", {}).get("pinyin_engines", [])
 speech_engines = gw.get("gateway", {}).get("speech_engines", [])
+# 写了 gateway.discover(决策 0029)时两个列表由 Gateway 按后端声明自动生成,配置里不写;此时不检查列表成员。
+auto_lists = bool(gw.get("gateway", {}).get("discover")) and not pinyin_engines and not speech_engines
 for bid, has_speech in BACKENDS.items():
     rel = f"backends/{bid}/PROMPT.md"
     b = backend_table.get(bid)
     if b is None:
         err(f"deploy/gateway.toml: 没有登记后端 {bid},但 {rel} 说它已登记")
         continue
-    if bid not in pinyin_engines:
-        err(f"deploy/gateway.toml: {bid} 不在 pinyin_engines 里,但 {rel} 说它在")
-    if (bid in speech_engines) != has_speech:
-        err(f"deploy/gateway.toml: {bid} 在 speech_engines 里={bid in speech_engines},与 {rel} 的语音声明({has_speech})不符")
+    if not auto_lists:
+        if bid not in pinyin_engines:
+            err(f"deploy/gateway.toml: {bid} 不在 pinyin_engines 里,但 {rel} 说它在")
+        if (bid in speech_engines) != has_speech:
+            err(f"deploy/gateway.toml: {bid} 在 speech_engines 里={bid in speech_engines},与 {rel} 的语音声明({has_speech})不符")
     text = read(rel)
     addr = b.get("address", "")
     if addr not in text:
