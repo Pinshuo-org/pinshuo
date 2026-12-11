@@ -146,6 +146,7 @@ impl ClientService for ClientServiceImpl {
         request: Request<pb::PinyinKeyRequest>,
     ) -> Result<Response<pb::PinyinKeyResponse>, Status> {
         let req = request.into_inner();
+        pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
             Ok(session) => pinyin::key(&self.core, &session, req.key, req.context, req.pinyin_engines).await,
             Err(failure) => Err(failure),
@@ -184,6 +185,7 @@ impl ClientService for ClientServiceImpl {
         request: Request<pb::PinyinSelectRequest>,
     ) -> Result<Response<pb::PinyinSelectResponse>, Status> {
         let req = request.into_inner();
+        pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
             Ok(session) => {
                 pinyin::select(&self.core, &session, req.index_in_page, req.snapshot).await
@@ -204,6 +206,7 @@ impl ClientService for ClientServiceImpl {
         request: Request<pb::PinyinResetRequest>,
     ) -> Result<Response<pb::PinyinResetResponse>, Status> {
         let req = request.into_inner();
+        pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
             Ok(session) => pinyin::reset(&self.core, &session).await,
             Err(failure) => Err(failure),
@@ -253,7 +256,7 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
             Ok(session) => {
-                pinyin_segments::cancel(&session, req.segment_id, req.revision).await
+                pinyin_segments::cancel(&self.core, &session, req.segment_id, req.revision).await
             }
             Err(failure) => Err(failure),
         };
@@ -271,6 +274,7 @@ impl ClientService for ClientServiceImpl {
         request: Request<pb::SpeechPressRequest>,
     ) -> Result<Response<pb::SpeechPressResponse>, Status> {
         let req = request.into_inner();
+        pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
             Ok(session) => speech::press(&self.core, &session, &req.speech_engines).await,
             Err(failure) => Err(failure),

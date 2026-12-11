@@ -260,6 +260,8 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     }
     st.closed = true;
     pinyin_segments::cancel_all(&mut st.segment_jobs);
+    // 这个会话在各后端里保留的分段组合一并放掉(中止的任务不会再用到它们)。
+    pinyin_segments::free_session(core, &session.id, None).await;
     st.events = None;
     st.pinyin_events = None;
     let pinyin_held = st.composition.take().is_some() || st.needs_reset;
