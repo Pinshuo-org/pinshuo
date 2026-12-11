@@ -15,6 +15,10 @@ build
 
 # 运行数据(前缀、socket、日志、词库等不属于仓库)
 runtime
+# Wine 前缀(backends/baidu、qqpinyin、wetype 各约 2 GB):它们被 .gitignore 忽略,但不在上面几项里,
+# 不排除的话 `podman build` 会把它们整个复制进构建上下文,把磁盘写满(2026-12-10 就这样失败过)。
+# 只匹配名字正好是 prefix 的目录;`install-prefix.sh` 这类脚本不受影响。
+**/prefix
 **/*.sock
 **/*.log
 **/.DS_Store

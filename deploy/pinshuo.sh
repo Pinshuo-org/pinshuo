@@ -68,7 +68,7 @@ SOCK_PATH_MAX=107
 
 # 长时间运行的自清洁:每个容器都带内存上限、失败重启和日志大小上限。
 #  - 内存上限(swap 与内存相等,不拿交换空间兜底):后端泄漏时只有这一个容器被杀,由重启策略拉起,Gateway 会自己重连,不拖垮整机。
-#    数值是实测稳态用量的 1.5 到 2 倍(sogou 约 2.4 GB、qwen 约 3.4 GB、funasr 约 2.6 GB、doubao 约 1.2 GB);换了更大的模型要相应调高。
+#    数值是实测稳态用量的 1.5 到 2 倍(sogou 约 1 GB、qwen 约 3.4 GB、funasr 约 2.6 GB、doubao 约 1.2 GB);换了更大的模型要相应调高。
 #  - 日志用 k8s-file 驱动,单个容器日志超过 PINSHUO_LOG_MAX_SIZE(默认 10mb)就截断旧内容;journald 驱动不认 max-size,所有容器共用一份全局额度。
 #    用 `bash deploy/pinshuo.sh logs <名字>`(即 podman logs)看日志,不再走 journalctl。
 LOG_MAX_SIZE=${PINSHUO_LOG_MAX_SIZE:-10mb}
@@ -268,6 +268,15 @@ start_asr_engine() {
   local envs=()
   # 识别服务在容器里,它的 socket 在容器私有目录,由镜像的入口脚本补上 --socket;这里只给适配后端的参数。
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
+  # 语音优先级(决策 0029):Gateway 自动登记时按它排 speech_engines,数字越小越优先。
+  # 同一个适配程序跑多个引擎,所以由这里给;讯飞是自己的程序,优先级写在它自己的声明里,不传这个参数。
+  # 全部后端的排位:豆包 10、讯飞 20、qwen 30、funasr 40、sensevoice 50、azure 60、搜狗 70(见各后端声明)。
+  case "$id" in
+    qwen) cmd+=(--speech-priority 30) ;;
+    funasr) cmd+=(--speech-priority 40) ;;
+    sensevoice) cmd+=(--speech-priority 50) ;;
+    azure) cmd+=(--speech-priority 60) ;;
+  esac
   # 讯飞的运行时原本就在容器里以 root 运行,不要用 keep-id;
   # rootless podman 里容器的 root 就是宿主机的当前用户,仍能读宿主机的音频 socket、写共享 socket 目录。
   local userns=(--userns=keep-id:uid=1000,gid=1000)
@@ -450,6 +459,7 @@ cmd_up() {
         -v "$BRIDGE_EXE:/opt/pinshuo/bridge/bridge.exe:ro" \
         -v "$PULSE_SOCKET:/tmp/pulse-native" \
         -e PULSE_SERVER=unix:/tmp/pulse-native \
+        -e PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/prefix \
         "$DOUBAO_IMAGE" >/dev/null
     else
       printf '跳过 doubao:本仓库不含豆包后端(商业授权,源码只在本机)\n' >&2

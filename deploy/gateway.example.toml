@@ -3,7 +3,7 @@
 # 使用:复制为自己的配置文件,然后运行 pinshuo-gateway --config <路径>
 #
 # 规则:
-# - 必填项缺失(gateway.listen、每个后端的 id 和 address)、取值无效、后端 id 重复、没有后端,
+# - 必填项缺失(gateway.listen、每个后端的 id 和 address)、取值无效、后端 id 重复、没有后端(开了 discover 时除外),
 #   Gateway 都会报明确错误并退出,不会静默改用默认值。
 # - 调节项(超时、间隔、重试)写在下面,这里列出的就是代码里的默认值。删掉某一行则使用默认值。
 # - 未知的字段名会报错,防止拼错后被忽略。
@@ -17,6 +17,18 @@
 # unix socket 路径已存在或父目录不存在时,启动失败(退出码 1),不会换地址。
 # unix socket 文件权限为 0600,只有本用户可以连接。
 listen = "unix:/run/pinshuo/gateway.sock"
+# 自动登记(可选,决策 0029):一个绝对路径的目录。Gateway 启动时扫描里面的 `<后端 id>.sock`,连上每个读它的声明,
+# 把答复了的登记进来(文件名是后端 id,地址是这个套接字),不用逐个写下面的 [[backend]]。
+#   - speech_engines、pinyin_engines 没写时,按声明的能力自动生成,顺序按后端在声明里写的优先级
+#     (param.pinshuo.dev/pinyin-priority、speech-priority,小的在前,没写按 100,并列按 id 的字母序)。写了的以写的为准。
+#   - 下面的 [[backend]] 仍然可写,同 id 的以它为准(用来改超时、托管方式);开了自动登记,一个都不写也行。
+#   - 只在启动时扫描一次,启动后才出现的套接字要重启 Gateway 才登记。没有答复的套接字被跳过,原因写在启动日志里。
+#   - 只扫 Unix 套接字;TCP 后端继续手写 [[backend]]。不写则关闭。
+# discover = "/run/pinshuo"
+# 自动登记出来的后端的托管方式声明(只用于托盘显示)。不写就显示"未知"。
+# discover_hosting = "container"
+# 自动登记时探测每个后端的超时(毫秒),连接和读声明各算一次。默认 2000。
+# discover_timeout_ms = 2000
 # 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误,拼音照常可用。默认 10000。
 speech_final_timeout_ms = 10000
 # 多引擎语音(可选,决策 0007)。列出要同时识别的语音后端 id,顺序即优先级:
