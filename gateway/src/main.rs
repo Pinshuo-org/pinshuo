@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use pinshuo_gateway::{FrontendListener, Gateway, GatewayConfig, Snapshot};
+use pinshuo_gateway::{DiscoveryReport, FrontendListener, Gateway, GatewayConfig, Snapshot};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -35,7 +35,6 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let backend_count = config.backend.len();
     let listen = config.gateway.listen.clone();
     // 先注册 SIGINT:前端 socket 出现即表示可以接受连接,此后的 Ctrl-C 必须被接住并正常退出。
     // 注册会替换从父进程继承来的"忽略"处置;若在绑定之后才注册,中间到达的信号会被丢弃或直接终止进程。
@@ -69,6 +68,8 @@ async fn main() -> ExitCode {
         }
     };
 
+    report_discovery(gateway.discovery());
+    let backend_count = gateway.config().backend.len();
     let server = listener.serve(Arc::new(gateway));
     match (server.local_addr(), server.socket_path()) {
         (Some(addr), _) => eprintln!("Gateway 已启动,登记 {backend_count} 个后端,前端监听 {addr}"),
@@ -102,6 +103,28 @@ async fn main() -> ExitCode {
             eprintln!("关闭时出错:{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 输出自动登记的结果:登记了谁、跳过了谁和原因、自动生成了什么列表。没开自动登记时什么也不输出。
+fn report_discovery(report: &DiscoveryReport) {
+    let Some(directory) = &report.directory else {
+        return;
+    };
+    eprintln!(
+        "自动登记 {}:新登记 {} 个({})",
+        directory.display(),
+        report.registered.len(),
+        report.registered.join("、")
+    );
+    for (id, reason) in &report.skipped {
+        eprintln!("自动登记跳过 {id}:{reason}");
+    }
+    if let Some(list) = &report.speech_engines {
+        eprintln!("自动生成 speech_engines:[{}]", list.join("、"));
+    }
+    if let Some(list) = &report.pinyin_engines {
+        eprintln!("自动生成 pinyin_engines:[{}]", list.join("、"));
     }
 }
 

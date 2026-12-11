@@ -14,6 +14,9 @@ pub struct Config {
     pub level_command: Option<Vec<OsString>>,
     /// 识别服务接受词表(方法 `vocabulary.set`)。为真时能力声明里有 `feature.pinshuo.dev/vocabulary`。
     pub vocabulary: bool,
+    /// 语音优先级(`param.pinshuo.dev/speech-priority`),数字越小越优先。`None` 不声明。同一个程序跑多个引擎,
+    /// 每个引擎的排位不同,所以由命令行给(`--speech-priority`),不写死在程序里。
+    pub speech_priority: Option<u32>,
     /// 与服务之间一次请求和应答的上限。
     pub io_timeout: Duration,
     /// 一段语音在没有任何后续调用时的最长保留时间。超过后,新的按下可以顶替它(Gateway 异常退出时不会永久占住引擎)。
@@ -27,6 +30,7 @@ impl Config {
             socket: socket.into(),
             level_command: None,
             vocabulary: false,
+            speech_priority: None,
             io_timeout: Duration::from_secs(5),
             stale_after: Duration::from_secs(120),
         }

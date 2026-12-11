@@ -10,7 +10,7 @@ pub const ENGINE_PROTOCOL_MINOR: u32 = 1;
 
 mod declaration;
 pub use declaration::{
-    feature, label, Capability, Issue, Level, MAX_NAME_CHARS, MAX_PREFIX_CHARS, MAX_TOTAL_BYTES,
+    feature, label, param, Capability, Issue, Level, MAX_NAME_CHARS, MAX_PREFIX_CHARS, MAX_TOTAL_BYTES,
     MAX_VALUE_BYTES, RESERVED_DOMAIN,
 };
 

@@ -273,6 +273,33 @@ impl VocabularyPush {
     }
 }
 
+/// 只做一次能力发现:连上、读声明、断开。自动登记(`gateway.discover`,决策 0029)用它在启动时看一眼
+/// 一个后端声明了什么。不做健康检查,不保留连接;连接和读取共用 `limit` 作为各自的超时。
+pub(crate) async fn probe(
+    address: &BackendAddress,
+    limit: Duration,
+) -> Result<GetCapabilitiesResponse, Failure> {
+    // 探测用的连接不计入任何后端的代数。
+    let epoch = Arc::new(AtomicU64::new(0));
+    let channel = match tokio::time::timeout(limit, connect(address, epoch)).await {
+        Ok(Ok(channel)) => channel,
+        Ok(Err(detail)) => {
+            return Err(Failure::new(
+                StatusReason::Unreachable,
+                format!("无法连接后端:{detail}"),
+            ))
+        }
+        Err(_) => {
+            return Err(Failure::new(
+                StatusReason::Timeout,
+                format!("连接后端超过 {} 毫秒", limit.as_millis()),
+            ))
+        }
+    };
+    let mut client = EngineServiceClient::new(channel);
+    bounded(limit, client.get_capabilities(GetCapabilitiesRequest {})).await
+}
+
 /// 建立连接、发现能力、做一次健康检查。每一步都有超时。
 async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Established, Failure> {
     let channel = match tokio::time::timeout(

@@ -15,6 +15,7 @@
 
 mod backend;
 mod config;
+mod discovery;
 mod error;
 mod frontend;
 mod gateway;
@@ -25,9 +26,10 @@ mod vocabulary;
 
 pub use config::{
     BackendAddress, BackendConfig, ConfigError, GatewayConfig, GatewaySection, ListenAddress,
-    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_DISCOVER_TIMEOUT_MS, DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS,
     DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS, DEFAULT_SPEECH_FINAL_TIMEOUT_MS,
 };
+pub use discovery::DiscoveryReport;
 pub use error::{CallError, GatewayError};
 pub use frontend::{FrontendError, FrontendListener, FrontendServer};
 pub use gateway::{BackendHandle, Gateway};

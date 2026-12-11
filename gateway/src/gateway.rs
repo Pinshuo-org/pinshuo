@@ -12,6 +12,7 @@ use tonic::transport::Channel;
 
 use crate::backend::{self, is_transport_code, Failure};
 use crate::config::{BackendConfig, GatewayConfig};
+use crate::discovery::{self, DiscoveryReport};
 use crate::error::{CallError, GatewayError};
 use crate::route::{self, Declaration, Observed, Scope, Slot};
 use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
@@ -23,6 +24,7 @@ pub struct Gateway {
     rx: watch::Receiver<Snapshot>,
     tasks: Vec<JoinHandle<()>>,
     config: GatewayConfig,
+    discovery: DiscoveryReport,
 }
 
 /// 某能力当前路由到的后端连接:登记序号、监督代数与后端代数。
@@ -163,7 +165,11 @@ impl Gateway {
     ///
     /// 某个后端暂时不可用时仍然启动成功,该后端的能力显示为不可用,后端上线后自动恢复。
     /// 两个后端声明了同一能力时返回 [`GatewayError::Conflict`]。
+    ///
+    /// 配置里写了 `gateway.discover` 时,先扫描目录、探测后端、补全登记表和引擎列表(决策 0029),
+    /// 之后用补全的配置照常启动;[`Gateway::config`] 返回的是补全后的配置。
     pub async fn start(config: GatewayConfig) -> Result<Gateway, GatewayError> {
+        let (config, discovery) = discovery::expand(config).await?;
         let slots: Vec<Slot> = config.backend.iter().map(Slot::new).collect();
         let (tx, rx) = watch::channel(route::compute(&slots, &scope_of(&config)));
         let epoch = (0..config.backend.len())
@@ -183,6 +189,7 @@ impl Gateway {
             rx,
             tasks: Vec::new(),
             config,
+            discovery,
         };
         let mut first_attempts = Vec::new();
         for index in 0..gateway.config.backend.len() {
@@ -225,7 +232,12 @@ impl Gateway {
         Ok(())
     }
 
-    /// 生效的配置。
+    /// 自动登记做了什么(没开自动登记时是空报告)。
+    pub fn discovery(&self) -> &DiscoveryReport {
+        &self.discovery
+    }
+
+    /// 启动时用的配置;开了自动登记时是补全之后的。
     pub fn config(&self) -> &GatewayConfig {
         &self.config
     }

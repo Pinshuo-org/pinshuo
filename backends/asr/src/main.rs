@@ -48,6 +48,10 @@ struct Cli {
     #[arg(long)]
     vocabulary: bool,
 
+    /// 语音优先级,0 到 10000,数字越小越优先(决策 0029)。Gateway 自动登记时用它排 speech_engines;不写就不声明,按默认 100 排
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(0..=10_000))]
+    speech_priority: Option<u32>,
+
     /// 与识别服务之间一次请求和应答的上限(毫秒)
     #[arg(long, value_name = "MS", default_value_t = 5000)]
     io_timeout_ms: u64,
@@ -71,6 +75,7 @@ async fn main() -> ExitCode {
     let mut config = Config::new(cli.engine_id.clone(), cli.socket.clone());
     config.io_timeout = Duration::from_millis(cli.io_timeout_ms);
     config.vocabulary = cli.vocabulary;
+    config.speech_priority = cli.speech_priority;
     if let Some(text) = &cli.level_command {
         let command: Vec<OsString> = text.split_whitespace().map(OsString::from).collect();
         if command.is_empty() {

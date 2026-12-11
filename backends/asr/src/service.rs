@@ -405,15 +405,17 @@ impl EngineService for Service {
         &self,
         _request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        Ok(Response::new(
-            GetCapabilitiesResponse::new(self.inner.config.engine_id.clone())
-                .with_engine_version(env!("CARGO_PKG_VERSION"))
-                .with_label(label::KIND, "asr")
-                .with_capability(Capability::Speech)
-                .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
-                .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY)
-                .with_feature(feature::RESOURCE_USAGE),
-        ))
+        let mut declaration = GetCapabilitiesResponse::new(self.inner.config.engine_id.clone())
+            .with_engine_version(env!("CARGO_PKG_VERSION"))
+            .with_label(label::KIND, "asr")
+            .with_capability(Capability::Speech)
+            .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
+            .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY)
+            .with_feature(feature::RESOURCE_USAGE);
+        if let Some(priority) = self.inner.config.speech_priority {
+            declaration = declaration.with_priority(Capability::Speech, priority);
+        }
+        Ok(Response::new(declaration))
     }
 
     async fn pinyin_candidates(

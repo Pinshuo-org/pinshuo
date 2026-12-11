@@ -22,6 +22,11 @@ use pinshuo_proto::engine::{
 };
 use pinshuo_proto::{feature, label, Capability};
 
+/// 拼音的优先级(`param.pinshuo.dev/*-priority`):数字越小越优先。Gateway 自动登记时按它排引擎列表(决策 0029)。
+/// 全部后端的排位:拼音 doubao 10、wanxiang 20、sogou 30、xunfei 40、qqpinyin 50、baidu 60、wetype 70;
+/// 语音 doubao 10、xunfei 20、qwen 30、funasr 40、sensevoice 50、azure 60、sogou 70。间隔留出,中间可以插新后端。
+pub(crate) const PINYIN_PRIORITY: u32 = 20;
+
 use crate::ime::{Ime, ImeContext};
 use crate::keymap;
 
@@ -144,6 +149,7 @@ impl Engine {
             .with_engine_version(env!("CARGO_PKG_VERSION"))
             .with_label(label::KIND, "ime")
             .with_capability(Capability::Pinyin)
+            .with_priority(Capability::Pinyin, PINYIN_PRIORITY)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
             .with_feature(feature::RESOURCE_USAGE)
     }

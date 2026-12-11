@@ -41,6 +41,22 @@ pub mod feature {
     }
 }
 
+/// 参数的键(都在注解里)。参数属于某个特性,值的写法由特性规定,登记在 `protocol/engine/features.md`。
+pub mod param {
+    /// 拼音特性的优先级:非负整数,越小越优先。Gateway 自动登记后端时用它排 `pinyin_engines`(决策 0029)。
+    pub const PINYIN_PRIORITY: &str = "param.pinshuo.dev/pinyin-priority";
+    /// 语音特性的优先级,写法同拼音。
+    pub const SPEECH_PRIORITY: &str = "param.pinshuo.dev/speech-priority";
+
+    /// 项目登记的全部参数。
+    pub const KNOWN: &[&str] = &[PINYIN_PRIORITY, SPEECH_PRIORITY];
+
+    /// 没有声明优先级时按这个值排。
+    pub const DEFAULT_PRIORITY: u32 = 100;
+    /// 优先级的上限。
+    pub const MAX_PRIORITY: u32 = 10_000;
+}
+
 /// 标签的键。
 pub mod label {
     /// 后端的种类:`ime`(输入法后端)、`asr`(语音识别适配)、`fake`(测试用)。
@@ -64,6 +80,14 @@ impl Capability {
         match self {
             Capability::Pinyin => feature::PINYIN,
             Capability::Speech => feature::SPEECH,
+        }
+    }
+
+    /// 这项能力的优先级参数的键。
+    pub fn priority_key(self) -> &'static str {
+        match self {
+            Capability::Pinyin => param::PINYIN_PRIORITY,
+            Capability::Speech => param::SPEECH_PRIORITY,
         }
     }
 }
@@ -185,6 +209,18 @@ impl GetCapabilitiesResponse {
         }
     }
 
+    /// 声明这项能力的优先级(越小越优先)。没写、不是 0 到 [`param::MAX_PRIORITY`] 的整数都是 `None`,读的一方按
+    /// [`param::DEFAULT_PRIORITY`] 处理。
+    pub fn priority(&self, capability: Capability) -> Option<u32> {
+        let value: u32 = self.annotations.get(capability.priority_key())?.parse().ok()?;
+        (value <= param::MAX_PRIORITY).then_some(value)
+    }
+
+    /// 写这项能力的优先级。
+    pub fn with_priority(self, capability: Capability, priority: u32) -> Self {
+        self.with_annotation(capability.priority_key(), priority.to_string())
+    }
+
     /// 声明的核心能力(拼音、语音),只含修订号认识的。
     pub fn capabilities(&self) -> Vec<Capability> {
         Capability::ALL
@@ -260,7 +296,18 @@ impl GetCapabilitiesResponse {
                     },
                 }
             } else if key.starts_with("param.pinshuo.dev/") {
-                // 参数的键由各特性在 features.md 里登记,这里只检查键的写法。
+                // 参数的键由各特性在 features.md 里登记。登记过的检查值的写法;没登记的只检查键的写法。
+                if !param::KNOWN.contains(&key.as_str()) {
+                    issues.push(Issue::warn(
+                        Some(key),
+                        "param.pinshuo.dev 下没有登记这个参数,可能拼错了",
+                    ));
+                } else if value.parse::<u32>().map_or(true, |v| v > param::MAX_PRIORITY) {
+                    issues.push(Issue::warn(
+                        Some(key),
+                        format!("优先级必须是 0 到 {} 的整数,收到 {value:?},会被忽略", param::MAX_PRIORITY),
+                    ));
+                }
             } else if reserved(key) {
                 issues.push(Issue::warn(
                     Some(key),
@@ -409,6 +456,30 @@ mod tests {
         assert_eq!(errors(&r).len(), 1);
         let r = good().with_capability(Capability::Speech).with_feature(feature::EXCLUSIVE);
         assert_eq!(errors(&r), vec![]);
+    }
+
+    #[test]
+    fn priority_is_read_per_capability_and_bad_values_are_ignored() {
+        let r = good().with_capability(Capability::Speech).with_priority(Capability::Pinyin, 5);
+        assert_eq!(r.priority(Capability::Pinyin), Some(5));
+        assert_eq!(r.priority(Capability::Speech), None);
+        assert_eq!(r.validate(), vec![]);
+        for value in ["", "-1", "x", "1.5", "10001"] {
+            let r = good().with_annotation(param::PINYIN_PRIORITY, value);
+            assert_eq!(r.priority(Capability::Pinyin), None, "{value}");
+            let issues = r.validate();
+            assert_eq!(issues.len(), 1, "{value}");
+            assert_eq!(issues[0].level, Level::Warn);
+        }
+        let r = good().with_priority(Capability::Pinyin, param::MAX_PRIORITY);
+        assert_eq!(r.priority(Capability::Pinyin), Some(param::MAX_PRIORITY));
+    }
+
+    #[test]
+    fn an_unregistered_param_under_the_reserved_domain_is_a_warning() {
+        let issues = good().with_annotation("param.pinshuo.dev/pinyin-priorty", "1").validate();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].level, Level::Warn);
     }
 
     #[test]

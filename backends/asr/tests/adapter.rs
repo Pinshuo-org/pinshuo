@@ -513,6 +513,29 @@ async fn declares_vocabulary_only_when_configured_to() {
 }
 
 #[tokio::test]
+async fn declares_a_speech_priority_only_when_configured_to() {
+    use pinshuo_proto::Capability;
+    let dir = tempfile::tempdir().unwrap();
+    let plain = service(dir.path())
+        .get_capabilities(Request::new(GetCapabilitiesRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(plain.priority(Capability::Speech), None);
+    let mut config = Config::new("fake", dir.path().join("api.sock"));
+    config.speech_priority = Some(40);
+    let ranked = Service::new(config)
+        .unwrap()
+        .get_capabilities(Request::new(GetCapabilitiesRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ranked.priority(Capability::Speech), Some(40));
+    let issues: Vec<_> = ranked.validate();
+    assert!(issues.is_empty(), "声明不合规:{issues:?}");
+}
+
+#[tokio::test]
 async fn the_vocabulary_is_forwarded_and_the_accepted_count_comes_from_the_service() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}"]);

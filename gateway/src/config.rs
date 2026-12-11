@@ -31,6 +31,9 @@ pub const DEFAULT_SPEECH_FINAL_TIMEOUT_MS: u64 = 10_000;
 /// 多引擎语音:第一个最终结果之后再等其余引擎的默认时间。
 pub const DEFAULT_SPEECH_STRAGGLER_WAIT_MS: u64 = 4_000;
 
+/// 自动登记时探测每个后端的超时的默认值(毫秒),连接和读声明各算一次。
+pub const DEFAULT_DISCOVER_TIMEOUT_MS: u64 = 2_000;
+
 /// 任一时长配置项的上限(毫秒):一小时。
 pub const MAX_DURATION_MS: u64 = 3_600_000;
 
@@ -68,6 +71,21 @@ pub struct GatewaySection {
     /// - 两项以上:多拼音后端。每次按键同时交给每个后端,候选按名次融合(RRF),第一项由第一个有候选的后端锚定。
     #[serde(default)]
     pub pinyin_engines: Vec<String>,
+    /// 自动登记(决策 0029):一个目录。Gateway 启动时扫描里面的 `<后端 id>.sock`,连上每个套接字读它的声明,
+    /// 把答复了的后端登记进来(文件名就是后端 id,地址就是这个套接字),不用逐个写 `[[backend]]`。
+    /// `speech_engines`、`pinyin_engines` 没写时,按声明的能力和优先级(`param.pinshuo.dev/*-priority`)自动生成。
+    /// - `[[backend]]` 仍然可写,同 id 的以它为准(用来改超时、托管方式、地址),也不再需要至少写一个。
+    /// - 写了 `speech_engines` 或 `pinyin_engines` 的,以写的为准,不自动生成。
+    /// - 只在启动时扫描一次;启动后才出现的套接字要重启 Gateway 才会登记。没有答复的套接字(没有后端在听)被跳过。
+    /// 不写则关闭,行为与以前完全相同。必须是绝对路径。
+    #[serde(default)]
+    pub discover: Option<String>,
+    /// 自动登记的后端的托管方式声明,给托盘显示用。不写就是未知。
+    #[serde(default)]
+    pub discover_hosting: Option<Hosting>,
+    /// 自动登记时探测每个后端的超时(毫秒)。连接和读声明各算一次。
+    #[serde(default = "default_discover_timeout_ms")]
+    pub discover_timeout_ms: u64,
     /// 多拼音后端:一次按键里,等次要后端的时间(毫秒)。第一个后端(锚定)等到它自己的请求超时;
     /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
     #[serde(default = "default_pinyin_lane_wait_ms")]
@@ -244,6 +262,10 @@ fn default_retry_max_ms() -> u64 {
     DEFAULT_RETRY_MAX_MS
 }
 
+fn default_discover_timeout_ms() -> u64 {
+    DEFAULT_DISCOVER_TIMEOUT_MS
+}
+
 fn default_speech_straggler_wait_ms() -> u64 {
     DEFAULT_SPEECH_STRAGGLER_WAIT_MS
 }
@@ -289,6 +311,21 @@ fn default_speech_final_timeout_ms() -> u64 {
 }
 
 impl BackendConfig {
+    /// 自动登记出来的后端:地址是它的套接字,调节项都用默认值。
+    pub(crate) fn discovered(id: String, socket: PathBuf, hosting: Option<Hosting>) -> Self {
+        Self {
+            id,
+            address: BackendAddress::Unix(socket),
+            hosting,
+            location: None,
+            request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
+            connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
+            health_interval_ms: DEFAULT_HEALTH_INTERVAL_MS,
+            retry_initial_ms: DEFAULT_RETRY_INITIAL_MS,
+            retry_max_ms: DEFAULT_RETRY_MAX_MS,
+        }
+    }
+
     /// 托管方式:只看声明,没声明是未知。
     pub fn hosting(&self) -> Hosting {
         self.hosting.unwrap_or_default()
@@ -466,12 +503,23 @@ impl GatewayConfig {
     /// 解析并校验 TOML 文本。
     pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
         let config: GatewayConfig = toml::from_str(text)?;
-        config.validate()?;
+        config.validate_with(false)?;
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
-        if self.backend.is_empty() {
+    /// 校验。`after_discovery` 为真是自动登记之后的第二遍:这时登记表才完整,后端引用和"至少一个后端"按完整的表查。
+    pub(crate) fn validate_with(&self, after_discovery: bool) -> Result<(), ConfigError> {
+        let discovering = self.gateway.discover.is_some() && !after_discovery;
+        if let Some(dir) = &self.gateway.discover {
+            if !Path::new(dir).is_absolute() {
+                return Err(invalid(
+                    "gateway.discover".to_string(),
+                    format!("必须是绝对路径,收到 {dir:?}"),
+                ));
+            }
+        }
+        check_duration("gateway", "discover_timeout_ms", self.gateway.discover_timeout_ms)?;
+        if self.backend.is_empty() && !discovering {
             return Err(ConfigError::NoBackends);
         }
         check_duration(
@@ -543,7 +591,7 @@ impl GatewayConfig {
         ] {
             let mut engines = HashSet::new();
             for id in list {
-                if !self.backend.iter().any(|backend| &backend.id == id) {
+                if !discovering && !self.backend.iter().any(|backend| &backend.id == id) {
                     return Err(invalid(
                         field.to_string(),
                         format!("引用了没有登记的后端 {id:?}"),
@@ -577,7 +625,7 @@ fn invalid(field: String, message: String) -> ConfigError {
     ConfigError::Invalid { field, message }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_LEN
         && id
