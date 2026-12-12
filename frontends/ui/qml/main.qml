@@ -100,7 +100,13 @@ Window {
     readonly property real footGap: multiPinyin ? 6 : 0   // 引擎条和最后一行之间多留一点
     readonly property int activeLanes: { var n = 0; for (var i = 0; i < pLanes.length; ++i) if (pLanes[i].on) n++; return n }
     readonly property real dotD: Math.round(fs * 0.42)
-    readonly property real slotW: dotD + 8
+    // 圆点矩阵的列宽:引擎多、字号大时,列宽先收窄(最窄 dotD + 2),保证候选文字至少还剩 minTextW,
+    // 不让矩阵把文字挤成一个省略号,也不让它顶出卡片右边。
+    readonly property real minTextW: Math.round(fs * 6)
+    readonly property real prefReserve: 112                 // 第一行的"优选"标签最多占这么宽(定值:标签出没时列宽不跟着变)
+    readonly property real rowFixedW: 12 + 24 + 10 + 14 + 12 + spaceCapW + 4 + 6   // 行里除了文字、优选标签、圆点矩阵之外固定占的宽
+    readonly property real matrixBudget: cardMaxW - pad * 2 - rowFixedW - minTextW - prefReserve
+    readonly property real slotW: Math.max(dotD + 2, Math.min(dotD + 8, (matrixBudget - 12) / Math.max(1, pLanes.length)))
     readonly property real matrixW: hasSrc ? pLanes.length * slotW + 12 : 0
     readonly property real spaceCapW: spaceMeasure.implicitWidth + 14
     readonly property real prefW: prefMeasure.implicitWidth + 16
@@ -136,7 +142,7 @@ Window {
             if (drop.length > 0) { dropIds = drop; dropSeq++ }
             if (join.length > 0) { joinIds = join; joinSeq++ }
         }
-        if (raw !== lanesRaw) { lanesRaw = raw; pLanes = next }
+        if (raw !== lanesRaw) { lanesRaw = raw; pLanes = next; noteChipWidths() }
         if (srcNow !== srcRaw) {
             srcRaw = srcNow
             var src = []
@@ -144,7 +150,53 @@ Window {
             cSrc = src
         }
     }
-    function clearLanes() { lanesRaw = ""; srcRaw = ""; pLanes = []; cSrc = []; pPref = 0 }
+    function clearLanes() { lanesRaw = ""; srcRaw = ""; pLanes = []; cSrc = []; pPref = 0; chipFullWs = [] }
+
+    // ---- 引擎条的版式:引擎多到一行放不下时,芯片收成只剩圆点,只给"高亮候选的提供者"留名字 ----
+    // 引擎条和页码共用卡片底部一行,宽度不能超过卡片(封顶 cardMaxW)。芯片的名字宽度在这里量好(不依赖卡片宽度,免得绑定成环)。
+    readonly property real chipGap: 6
+    readonly property real chipDotW: dotD + 16              // 只有圆点的芯片:左右各 8
+    property var chipFullWs: []                             // 每路带名字时的芯片宽度,与 pLanes 对齐
+    TextMetrics {
+        id: chipMetrics
+        font.family: root.pal.family
+        font.pixelSize: Math.round(root.fs * 0.55)
+        font.weight: Font.Medium                            // 按最宽的字重量,亮起时字重变大也放得下
+        onFontChanged: root.noteChipWidths()                // 字体、字号换了(主题刷新)就重量
+    }
+    function noteChipWidths() {
+        var ws = []
+        for (var i = 0; i < pLanes.length; ++i) {
+            chipMetrics.text = pLanes[i].name + (pLanes[i].on ? "" : " 退出")
+            ws.push(Math.ceil(chipMetrics.advanceWidth) + dotD + 26)
+        }
+        chipFullWs = ws
+    }
+    onFsChanged: noteChipWidths()
+    onPalChanged: noteChipWidths()
+    function chipFullW(i) { return i < chipFullWs.length ? chipFullWs[i] : chipDotW + 48 }
+    readonly property real pageReserve: pageTotal > 1 ? pageLabel.width + 12 : 0
+    readonly property real chipsAvail: cardMaxW - pad * 2 - 24 - pageReserve
+    readonly property real chipsFullSum: {
+        var sum = 0
+        for (var i = 0; i < pLanes.length; ++i) sum += chipFullW(i)
+        return sum + Math.max(0, pLanes.length - 1) * chipGap
+    }
+    readonly property bool chipsCompact: multiPinyin && chipsFullSum > chipsAvail
+    // 紧凑时哪些芯片带名字:给出高亮候选的引擎,按列的顺序,放得下为止;其余只留圆点(退出的是空心虚线圆)。
+    readonly property var chipNamed: {
+        var out = []
+        var budget = chipsAvail - (pLanes.length * chipDotW + Math.max(0, pLanes.length - 1) * chipGap)
+        for (var i = 0; i < pLanes.length; ++i) {
+            var named = !chipsCompact
+            if (chipsCompact && pLanes[i].on && supports(hlRow, pLanes[i].id)) {
+                const extra = chipFullW(i) - chipDotW
+                if (extra <= budget) { named = true; budget -= extra }
+            }
+            out.push(named)
+        }
+        return out
+    }
 
     // ---- 版式的保持:快速打字时候选数、页数、宽度每个键都在变,卡片的外形不跟着跳 ----
     // 取"最近约一秒内的最大需求":要变大立即到位,要变小等一等(窗口翻一页才放下),
@@ -193,7 +245,8 @@ Window {
     readonly property real footTop: pad + accBlock + preBlock
     readonly property real preW: (cardSegs.length > 0 ? segRow.width : preRow.width) + 30
     readonly property real accW: acc.length > 0 ? accMeasure.implicitWidth + 24 : 0
-    readonly property real footW: multiPinyin && !strip ? chipsRow.width + 24 + (pageTotal > 1 ? pageLabel.width + 12 : 0) : 0
+    // 紧凑时引擎条占满一行(宽度定值,高亮换了、名字换了位置,卡片也不跟着伸缩)
+    readonly property real footW: multiPinyin && !strip ? (chipsCompact ? cardMaxW - pad * 2 : chipsFullSum + 24 + pageReserve) : 0
     readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
     readonly property real panelW: Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
     readonly property real panelH: footTop + pad + (layStrip ? 0 : Math.max(footRaw, holdFoot))
@@ -1062,7 +1115,7 @@ Window {
             x: root.pad + 12
             y: root.footTop + root.footGap + (root.footH - 20) / 2
             height: 20
-            spacing: 6
+            spacing: root.chipGap
             visible: root.multiPinyin && !root.strip
             Repeater {
                 model: root.pLanes.length
@@ -1074,8 +1127,13 @@ Window {
                     readonly property color tone: root.dotTone(lane.color)
                     property real shake: 0          // 退出时 1 降到 0
                     property real pop: 1            // 重新加入时从 1.25 落回 1
-                    width: label.implicitWidth + 12 + root.dotD + 8 + 6
+                    readonly property bool named: index < root.chipNamed.length && root.chipNamed[index]
+                    width: named ? root.chipFullW(index) : root.chipDotW
                     height: 20
+                    clip: true
+                    Behavior on width { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(140); easing.type: Easing.OutCubic } }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: lane.name + (lane.on ? (lit ? ",给出了高亮的候选" : "") : ",已退出")
                     transform: Translate { x: Math.sin(chip.shake * 26) * 4 * chip.shake }
                     scale: chip.pop
                     Connections {
@@ -1112,7 +1170,9 @@ Window {
                         font.pixelSize: Math.round(root.fs * 0.55)
                         font.weight: chip.lit ? Font.Medium : Font.Normal
                         color: chip.lit ? root.pal.text : root.pal.mute
+                        opacity: chip.named ? 1 : 0
                         Behavior on color { ColorAnimation { duration: root.dur(140) } }
+                        Behavior on opacity { NumberAnimation { duration: root.dur(140); easing.type: Easing.OutCubic } }
                     }
                 }
             }

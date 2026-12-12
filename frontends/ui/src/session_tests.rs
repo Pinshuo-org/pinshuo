@@ -953,6 +953,42 @@ async fn four_pinyin_lanes_on_a_light_card_over_two_pages() {
     assert_eq!(state["sources"].as_array().map(Vec::len), Some(2));
 }
 
+/// 八路引擎(上限)、两页、一个没登记的长标识:引擎条一行放不下,芯片收成圆点,只有给出高亮候选的带名字;
+/// 页码不被挤出卡片,圆点矩阵不顶掉候选文字。肉眼检查的图是 scene-1.png、scene-2.png(PINSHUO_UI_TEST_SHOTS)。
+#[tokio::test]
+async fn eight_pinyin_lanes_stay_inside_the_card() {
+    let helper = Helper::spawn("eight_pinyin_lanes_stay_inside_the_card").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let ids = ["doubao", "sogou", "wanxiang", "xunfei", "qqpinyin", "baidu", "wetype", "qingjian-libime"];
+    let lanes = || ids.iter().enumerate().map(|(i, id)| pinyin_lane(id, i != 3)).collect::<Vec<_>>();
+    let rows: &[(&str, &[&str])] = &[
+        ("明天上午九点半要参加产品评审会议", &ids[..]),
+        ("明天上午九点半", &["doubao", "wanxiang", "qqpinyin"]),
+        ("明天上午", &["sogou", "baidu"]),
+        ("明天", &["doubao", "sogou", "wanxiang", "qqpinyin", "baidu", "wetype"]),
+        ("名", &["qingjian-libime"]),
+    ];
+    let mut first = multi_card(1, 0, rows, lanes(), PreferredReason::Consensus);
+    {
+        let page = first.card.as_mut().unwrap().page.as_mut().unwrap();
+        page.page_count = 2;
+        page.total = 9;
+    }
+    let state = show(&helper, &tx, &mut inbound, first).await;
+    assert_eq!(state["pinyin_lanes"].as_array().map(Vec::len), Some(8));
+
+    // 高亮换到只有一路给出的一行:带名字的芯片跟着换。
+    let mut second = multi_card(2, 4, rows, lanes(), PreferredReason::Consensus);
+    {
+        let page = second.card.as_mut().unwrap().page.as_mut().unwrap();
+        page.page_count = 2;
+        page.total = 9;
+    }
+    show(&helper, &tx, &mut inbound, second).await;
+}
+
 // ---------------------------------------------------------------------------
 // 流式分段输入的分段条(决策 0021)
 // ---------------------------------------------------------------------------
