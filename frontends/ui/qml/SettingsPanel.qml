@@ -565,13 +565,16 @@ Window {
                     Item {
                         id: seg
                         // under the text: as wide as the labels need but never wider than the row; beside it: the natural width
+                        // more than five choices wrap into rows of five (the timbre list: two rows); fewer stay in one row
+                        readonly property int cols: ch.entry.choices.length > 5 ? 5 : ch.entry.choices.length
+                        readonly property int rows: Math.ceil(ch.entry.choices.length / seg.cols)
                         readonly property int cell: ch.entry.choices.length > 4
-                            ? Math.max(Math.max(40, Math.min(52, Math.floor((body.width - 8) / ch.entry.choices.length))), ch.labelMax + 16)
+                            ? Math.max(Math.max(40, Math.min(seg.rows > 1 ? 72 : 52, Math.floor((body.width - 8) / seg.cols))), ch.labelMax + 16)
                             : Math.min(ch.natural, Math.floor((body.width - 8) / ch.entry.choices.length))
                         x: ch.wide ? 0 : top.width - seg.width
                         y: ch.wide ? tb.height + 12 : 0
-                        width: ch.entry.choices.length * seg.cell + 8
-                        height: 36
+                        width: seg.cols * seg.cell + 8
+                        height: seg.rows * 28 + 8
                         activeFocusOnTab: true
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: ch.entry.label
@@ -581,20 +584,24 @@ Window {
                         }
                         Keys.onLeftPressed: seg.step(-1)
                         Keys.onRightPressed: seg.step(1)
+                        Keys.onUpPressed: if (seg.rows > 1) seg.step(-seg.cols)
+                        Keys.onDownPressed: if (seg.rows > 1) seg.step(seg.cols)
                         Rectangle { anchors.fill: parent; radius: 10; color: win.paper; border.width: 1; border.color: win.line }
                         Rectangle {
-                            x: 4 + ch.idx * seg.cell
-                            y: 4
+                            x: 4 + (ch.idx % seg.cols) * seg.cell
+                            y: 4 + Math.floor(ch.idx / seg.cols) * 28
                             width: seg.cell
                             height: 28
                             radius: 7
                             color: win.ink
                             visible: ch.matched
                             Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         }
-                        Row {
+                        Grid {
                             x: 4
                             y: 4
+                            columns: seg.cols
                             Repeater {
                                 model: ch.entry.choices
                                 delegate: Item {
