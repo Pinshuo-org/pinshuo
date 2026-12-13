@@ -78,6 +78,10 @@ enum Command {
         /// 一个输入只发一次请求(`more_keys`,决策 0033)。只对声明了 key-batch 的后端生效,其余照旧逐键。
         #[arg(long)]
         batch: bool,
+        /// 这些后端的预编辑必须等于输入的字母(忽略撇号和大小写),否则这一条算失败并重试。
+        /// 商业输入法的桥接偶尔会丢键(预编辑缺开头或只剩结尾),丢了键的候选不是引擎对这个输入的回答,不能入库。
+        #[arg(long, value_delimiter = ',')]
+        strict: Vec<String>,
     },
     /// 对照逐键和批量:每个后端取前 `limit` 个输入各打两遍,比较预编辑和首页候选是否一致,并报两种方式的平均耗时。
     BatchCheck {
@@ -362,6 +366,7 @@ async fn batch_check(
 
 async fn collect(
     batch: bool,
+    strict: Vec<String>,
     corpus: std::path::PathBuf,
     out: std::path::PathBuf,
     run_dir: String,
@@ -412,6 +417,7 @@ async fn collect(
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for w in 0..n {
             let path = format!("{run_dir}/{engine}.sock");
+            let strict_engine = strict.contains(&engine);
             let engine = engine.clone();
             let queue = queue.clone();
             let sink = sink.clone();
@@ -434,13 +440,33 @@ async fn collect(
                     let item = { queue.lock().await.pop() };
                     let Some(item) = item else { break };
                     // 后端暂时不可用(重启桥接等)时等一会儿再试,最多试 3 次;仍失败就记一条失败,下次重跑会补。
-                    let mut raw = type_one(&mut client, &session, &engine, &item, timeout, use_batch).await;
-                    for _ in 0..2 {
+                    // 严格模式:预编辑和输入对不上就是丢了键,当失败处理(同样重试)。
+                    let check = |mut raw: Raw| {
+                        if strict_engine && raw.ok {
+                            let got = raw.preedit.replace('\'', "").to_lowercase();
+                            let want = item.letters.to_lowercase();
+                            // 讯飞的组合串最长约 60 个字母,再长的输入输入法只收前 60 个,这是引擎自己的行为,不是丢键。
+                            let capped = want.starts_with(&got) && got.len() >= 55;
+                            if got != want && !capped {
+                                raw.err = format!("预编辑与输入不符:{got}");
+                                raw.ok = false;
+                            }
+                        }
+                        raw
+                    };
+                    let mut raw = check(type_one(&mut client, &session, &engine, &item, timeout, use_batch).await);
+                    for _ in 0..4 {
                         if raw.ok {
                             break;
                         }
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                        raw = type_one(&mut client, &session, &engine, &item, timeout, use_batch).await;
+                        // 批量打出来的预编辑对不上(长输入时讯飞会少读最后几个键):这一条改用逐键重打。
+                        let mismatch = raw.err.starts_with("预编辑");
+                        tokio::time::sleep(Duration::from_secs(if mismatch { 1 } else { 3 })).await;
+                        raw = check(type_one(&mut client, &session, &engine, &item, timeout, use_batch && !mismatch).await);
+                        if mismatch && !raw.ok {
+                            // 逐键也对不上才算真失败,之后的重试继续逐键。
+                            raw = check(type_one(&mut client, &session, &engine, &item, timeout, false).await);
+                        }
                     }
                     if raw.ok {
                         consecutive_failures = 0;
@@ -695,7 +721,8 @@ async fn main() {
             limit,
             timeout_ms,
             batch,
-        } => collect(batch, corpus, out, run_dir, backends, workers, limit, timeout_ms).await,
+            strict,
+        } => collect(batch, strict, corpus, out, run_dir, backends, workers, limit, timeout_ms).await,
         Command::BatchCheck {
             corpus,
             run_dir,
