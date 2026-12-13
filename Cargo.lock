@@ -772,6 +772,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-healthcheck"
+version = "0.1.0"
+dependencies = [
+ "hyper-util",
+ "pinshuo-backend-fake",
+ "pinshuo-proto",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+]
+
+[[package]]
 name = "pinshuo-ibus"
 version = "0.1.0"
 dependencies = [
