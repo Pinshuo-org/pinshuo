@@ -5,6 +5,8 @@
 #
 # 镜像里只放二进制和默认配置示例(/etc/pinshuo/gateway.toml);实际运行时可挂载自己的配置和 /run/pinshuo 目录。
 # 前端通过挂载进来的 Unix socket(/run/pinshuo/gateway.sock)连接,不对外暴露 TCP 端口。
+# 运行镜像不带完整的 Fedora 基础层(约 199 MB),只用 dnf --installroot 装进最小根文件系统:glibc、libgcc,再从 scratch 起。
+# 入口是二进制本身,镜像里没有 shell(要在它上面加脚本或工具,见 deploy/windows/gateway-win.Containerfile)。
 
 ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
 ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
@@ -17,15 +19,43 @@ COPY . .
 # protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p pinshuo-gateway \
-    && install -D -m 0755 target/release/pinshuo-gateway /out/pinshuo-gateway
+    cargo build --profile container --locked -p pinshuo-gateway \
+    && install -D -m 0755 target/container/pinshuo-gateway /out/pinshuo-gateway
 
-# ---- 运行阶段:最小运行时 + 非 root 用户 ----
-FROM ${RUNTIME_IMAGE}
+# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+FROM ${RUNTIME_IMAGE} AS rootfs
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+# Gateway 只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec(Gateway 不链接它):删掉。
+# 解析主机名用的 libnss_files、libnss_dns 留着。包数据库(rpmdb)也删了,代价是镜像扫描工具认不出里面的 Fedora 包版本。
+# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+# releasever 取自基础镜像,--build-arg RUNTIME_IMAGE 换成别的 Fedora 版本时也对得上。
+RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
+      --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+      install glibc libgcc \
+    && dnf --installroot=/rootfs --use-host-config clean all \
+    && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
+    && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
+    && for f in iconv iconvconfig localedef locale getent getconf ldd pldd sprof tzselect zdump gencat makedb pcprofiledump; do rm -f /rootfs/usr/bin/$f /rootfs/usr/sbin/$f; done \
+    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* /rootfs/usr/lib64/libmvec.so* \
+    && rm -rf /rootfs/usr/lib/sysimage /rootfs/var/lib/rpm \
+    && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
+    && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
+    && install -d -m 0755 /rootfs/etc/pinshuo
 
-RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
-    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo \
-    && install -d -m 0755 /etc/pinshuo
+# ---- 运行阶段:最小根文件系统 + 非 root 用户 ----
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 COPY --from=build /out/pinshuo-gateway /usr/local/bin/pinshuo-gateway
 COPY deploy/gateway.example.toml /etc/pinshuo/gateway.toml
