@@ -6,6 +6,9 @@
 //! 2. `key`:同步组合里,每个字母键从发出 `PinyinKey` 到收到应答的耗时(前端等它才能画预编辑和候选)。
 //! 3. `resolve`:分段流式输入里,从 `PinyinResolve` 发出到 `PinyinEvents` 推来第一次结果、最后一次结果(`done`)的耗时。
 //!
+//! `--engine` 直连一个后端引擎(`protocol/engine`),绕过 Gateway,只量 `rtt(GetHealth)` 和逐键(`engine.rs`)。
+//! 用来分清"这一路自己慢"还是"组合里别的路或融合慢"。
+//!
 //! 不输出候选文字,只输出耗时和数量(协议的隐私约定)。拼音是固定的几串,不涉及用户输入。
 
 use std::process::ExitCode;
@@ -13,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 mod connect;
+mod engine;
 use connect::{connect, Target};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
@@ -27,9 +31,13 @@ use tonic::transport::Channel;
 #[derive(Parser)]
 #[command(name = "pinshuo-latency", about = "拼说 Gateway 的延迟测量")]
 struct Args {
-    /// Gateway 地址:`unix:/绝对路径` 或 `tcp:主机:端口`
+    /// Gateway 地址(加 `--engine` 时是后端引擎的地址):`unix:/绝对路径` 或 `tcp:主机:端口`
     #[arg(value_name = "ADDR")]
     addr: Target,
+    /// 直连后端引擎而不是 Gateway:地址是后端的套接字(如 `unix:/run/user/1000/pinshuo/wanxiang.sock`),
+    /// 只量 GetHealth 往返和逐键,不量分段解析
+    #[arg(long)]
+    engine: bool,
     /// 每串拼音重复的轮数
     #[arg(long, default_value_t = 30)]
     rounds: usize,
@@ -79,7 +87,7 @@ impl Report {
                 .rows
                 .iter()
                 .map(|(n, s)| {
-                    json!({"name": n, "n": s.0.len(), "p50_ms": s.pct(0.5), "p95_ms": s.pct(0.95), "max_ms": s.pct(1.0)})
+                    json!({"name": n, "n": s.0.len(), "p50_ms": s.pct(0.5), "p95_ms": s.pct(0.95), "p99_ms": s.pct(0.99), "max_ms": s.pct(1.0)})
                 })
                 .collect();
             println!("{}", json!({"addr": addr.to_string(), "results": rows}));
@@ -125,6 +133,9 @@ async fn run(args: Args) -> Result<(), String> {
         if p.is_empty() || p.len() > 64 || !p.chars().all(|c| c.is_ascii_alphabetic()) {
             return Err(format!("拼音串只能含 a 到 z,长度 1 到 64: {p}"));
         }
+    }
+    if args.engine {
+        return engine::run(args, pinyin).await;
     }
     let t = args.timeout_ms;
     let channel = connect(&args.addr).await.map_err(|e| format!("连接 {}: {e}", args.addr))?;
