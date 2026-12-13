@@ -45,8 +45,8 @@ services:
       dockerfile: backends/wanxiang/Containerfile
     container_name: pinshuo-wanxiang
     <<: *runtime
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: 1g
+    memswap_limit: 1g
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
