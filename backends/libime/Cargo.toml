@@ -31,3 +31,11 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 cc = "1"
 
 [dev-dependencies]
+
+# 容器镜像用的构建配置(Containerfile 用 --profile container)。独立工作区不继承根的 profile,所以这里也要写。
+# 只用于镜像:去掉符号、链接时优化,二进制明显变小。不改 release。
+[profile.container]
+inherits = "release"
+strip = true
+lto = true
+codegen-units = 1

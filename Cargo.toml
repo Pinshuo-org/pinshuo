@@ -43,3 +43,11 @@ tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 serde_json = "1"
+
+# 容器镜像用的构建配置(gateway/Containerfile、backends/wanxiang/Containerfile 用 --profile container)。
+# 只用于镜像:去掉符号、链接时优化,二进制明显变小。不改 release,免得影响 RPM、deb 和 Windows 安装器的构建。
+[profile.container]
+inherits = "release"
+strip = true
+lto = true
+codegen-units = 1
