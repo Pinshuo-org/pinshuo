@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(read_position(&p), Some((Some("DP-2".into()), 700, 250)));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "DP-2 700 250\n");
         assert_eq!(load_position(&p, 2560, 1440, W, H, Some("DP-2")), (700, 250));
-        assert_eq!(load_position(&p, 2560, 1440, W, H, Some("DP-1")), default_position(2560, 1440, W, H), "存在另一块屏幕上:给这块屏幕的默认位置");
+        assert_eq!(load_position(&p, 2560, 1440, W, H, Some("DP-1")), default_position(2560, 1440, W, H), "存在另一块屏幕上：给这块屏幕的默认位置");
         assert_eq!(load_position(&p, 2560, 1440, W, H, None), (700, 250), "没说屏幕就不检查名字");
     }
 

@@ -103,7 +103,7 @@ impl Helper {
                 let f = h.features.expect("Hello 缺 features");
                 assert!(f.toolbar && f.settings_panel, "辅助进程必须报告工具栏和设置面板能力");
             }
-            other => panic!("期望 HelperHello,收到 {other:?}"),
+            other => panic!("期望 HelperHello，收到 {other:?}"),
         }
         (tx, inbound)
     }
@@ -112,7 +112,7 @@ impl Helper {
 fn app_binary() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
     let path = target.join("debug").join("pinshuo-ui");
-    assert!(path.exists(), "找不到 {};请先 cargo build", path.display());
+    assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
     path
 }
 
@@ -132,7 +132,7 @@ async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Valu
                 return v;
             }
         }
-        assert!(Instant::now() < deadline, "12 秒内状态没有变成「{what}」:{}", std::fs::read_to_string(&path).unwrap_or_default());
+        assert!(Instant::now() < deadline, "12 秒内状态没有变成「{what}」：{}", std::fs::read_to_string(&path).unwrap_or_default());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -190,11 +190,11 @@ async fn toolbar_is_shown_rendered_and_hidden_with_the_input_method() {
     tx.send(toolbar_message(true, "", "")).await.unwrap();
     let state = wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
     assert_eq!(state["height"], 52, "胶囊高 52 像素");
-    assert!(state["width"].as_i64().unwrap() > 150, "胶囊宽度含抓手、标志、名称、齿轮和关闭钮:{state}");
+    assert!(state["width"].as_i64().unwrap() > 150, "胶囊宽度含抓手、标志、名称、齿轮和关闭钮：{state}");
     assert_eq!(state["enabled"], true, "没有设置文件时默认显示");
     let png = wait_for_png(&helper.shots).await;
     let (ink, opaque) = ink_pixels(&png, card_surface(None, 0));
-    assert!(ink > 2000, "胶囊应当画成卡片的底色并占满大部分画面,底色像素 {ink}");
+    assert!(ink > 2000, "胶囊应当画成卡片的底色并占满大部分画面，底色像素 {ink}");
     assert!(opaque > ink, "标志和文字不是底色");
 
     // 输入法不再活动:去抖之后收起
@@ -215,10 +215,10 @@ async fn the_toolbar_follows_the_card_theme_and_scheme() {
         let png = wait_for_png(&helper.shots).await;
         let want = card_surface(Some(theme), scheme);
         let (ink, _) = ink_pixels(&png, want);
-        assert!(ink > 2000, "{theme}/{scheme_word}:胶囊应当是卡片的底色 {want:?},底色像素 {ink}");
+        assert!(ink > 2000, "{theme}/{scheme_word}：胶囊应当是卡片的底色 {want:?}，底色像素 {ink}");
         let default_surface = card_surface(None, 0);
-        assert_ne!(want, default_surface, "{theme}/{scheme_word} 的底色必须和默认的不同,否则这个测试什么也证明不了");
-        assert!(ink_pixels(&png, default_surface).0 < 2000, "{theme}/{scheme_word}:不该还是默认的底色");
+        assert_ne!(want, default_surface, "{theme}/{scheme_word} 的底色必须和默认的不同，否则这个测试什么也证明不了");
+        assert!(ink_pixels(&png, default_surface).0 < 2000, "{theme}/{scheme_word}：不该还是默认的底色");
     }
 }
 

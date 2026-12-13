@@ -138,7 +138,7 @@ async fn connect_local(path: &Path) -> std::io::Result<tokio::net::windows::name
 fn app_binary() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
     let path = target.join("debug").join(if cfg!(windows) { "pinshuo-ui.exe" } else { "pinshuo-ui" });
-    assert!(path.exists(), "找不到 {};请先 cargo build", path.display());
+    assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
     path
 }
 
@@ -193,7 +193,7 @@ async fn recv(inbound: &mut Streaming<HelperMessage>) -> helper_message::Message
 async fn next_result(inbound: &mut Streaming<HelperMessage>) -> SceneResult {
     match recv(inbound).await {
         helper_message::Message::SceneResult(r) => r,
-        other => panic!("期望 SceneResult,收到 {other:?}"),
+        other => panic!("期望 SceneResult，收到 {other:?}"),
     }
 }
 
@@ -208,7 +208,7 @@ async fn expect_hello(inbound: &mut Streaming<HelperMessage>) {
             assert_eq!((f.overlay, f.caret_follow), (cfg!(windows), cfg!(windows)));
             assert!(f.mouse_pick);
         }
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
 }
 
@@ -281,7 +281,7 @@ async fn voice_panel_is_shown() {
 #[tokio::test]
 async fn voice_verification_runs_through_its_stages() {
     // 变更时长 1100 毫秒:0 到 308 扫光,到 682 划掉,之后换成新字;1700 毫秒时已落到"已校正 1 处"。
-    for (size, draft, fin) in [("small", "我想用写完输入", "我想用豆包输入"), ("medium", "我想用写完输入,今天天气不错", "我想用豆包输入,今天天气不错")] {
+    for (size, draft, fin) in [("small", "我想用写完输入", "我想用豆包输入"), ("medium", "我想用写完输入，今天天气不错", "我想用豆包输入，今天天气不错")] {
         let mut frames: Vec<Vec<u8>> = Vec::new();
         for (stage, delay) in [("sweep", "150"), ("struck", "520"), ("swapped", "950"), ("verdict", "1700")] {
             let name = format!("voice_verification_{size}_{stage}");
@@ -313,7 +313,7 @@ async fn voice_verification_runs_through_its_stages() {
             frames.push(std::fs::read(png).unwrap());
         }
         for pair in frames.windows(2) {
-            assert_ne!(pair[0], pair[1], "{size}:相邻两个阶段的画面不该一样");
+            assert_ne!(pair[0], pair[1], "{size}：相邻两个阶段的画面不该一样");
         }
     }
 }
@@ -341,13 +341,13 @@ fn list_screens_prints_one_line_per_screen_and_exits() {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(status.success(), "--list-screens 应当成功退出:{status}");
+    assert!(status.success(), "--list-screens 应当成功退出：{status}");
     let mut text = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut text).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert!(!lines.is_empty(), "至少列出一块屏幕");
-    assert!(lines[0].trim_start().starts_with("1  ") && lines[0].ends_with("(primary)"), "第一行是主屏:{:?}", lines[0]);
-    assert!(lines.iter().all(|l| l.contains('x')), "每行带大小:{lines:?}");
+    assert!(lines[0].trim_start().starts_with("1  ") && lines[0].ends_with("(primary)"), "第一行是主屏：{:?}", lines[0]);
+    assert!(lines.iter().all(|l| l.contains('x')), "每行带大小：{lines:?}");
 }
 
 #[tokio::test]
@@ -370,10 +370,10 @@ async fn version_mismatch_ends_the_stream_after_the_helper_hello() {
     let (_tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION + 1).await;
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => assert_eq!(h.protocol_version, UI_PROTOCOL_VERSION),
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
     let end = tokio::time::timeout(Duration::from_secs(5), inbound.message()).await.expect("流没有结束");
-    assert!(matches!(end, Ok(None)), "版本不一致后应当正常结束流,实际 {end:?}");
+    assert!(matches!(end, Ok(None)), "版本不一致后应当正常结束流，实际 {end:?}");
 }
 
 #[tokio::test]
@@ -495,7 +495,7 @@ async fn three_lane_choice_with_second_highlighted() {
         items: vec![
             choice_item(&["doubao"], "天上午九点半要参加产品评审会议"),
             choice_item(&["xunfei"], "天上午神点半要参加产品评审会议"),
-            choice_item(&["sensevoice"], "天上午九点半要参加产品评审会议,请"),
+            choice_item(&["sensevoice"], "天上午九点半要参加产品评审会议，请"),
         ],
         highlight: 1,
         auto_index: 0,
@@ -619,8 +619,8 @@ async fn lanes_with_the_record_strip_like_taijie() {
         1,
         SpeechPhase::Listening,
         vec![
-            lane("doubao", LaneState::Listening, "今天天汽很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周包补上,再看看明天的会"),
-            lane("xunfei", LaneState::Listening, "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周报补上"),
+            lane("doubao", LaneState::Listening, "今天天汽很好，我们去公园散步，顺便买一杯咖啡，然后回来把上周没写完的周包补上，再看看明天的会"),
+            lane("xunfei", LaneState::Listening, "今天天气很好，我们去公园散步，顺便买一杯咖啡，然后回来把上周没写完的周报补上"),
         ],
         None,
     );
@@ -639,8 +639,8 @@ async fn choice_with_the_record_strip_like_taijie() {
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello(&mut inbound).await;
 
-    let a = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周包补上,再看看明天的会议安排有没有冲突。晚上想去超市买点菜,做一锅番茄牛南,顺便给朋友打个电话约周末爬山。";
-    let b = "今天天气很好,我们去公园散步,顺便买一杯咖啡,然后回来把上周没写完的周报补上,再看看明天的会议安排有没有冲突。晚上想去超市买点菜,做一锅番茄牛腩,顺便给朋友打个电话约周末爬山。";
+    let a = "今天天气很好，我们去公园散步，顺便买一杯咖啡，然后回来把上周没写完的周包补上，再看看明天的会议安排有没有冲突。晚上想去超市买点菜，做一锅番茄牛南，顺便给朋友打个电话约周末爬山。";
+    let b = "今天天气很好，我们去公园散步，顺便买一杯咖啡，然后回来把上周没写完的周报补上，再看看明天的会议安排有没有冲突。晚上想去超市买点菜，做一锅番茄牛腩，顺便给朋友打个电话约周末爬山。";
     let choice = VoiceChoice {
         items: vec![choice_item(&["doubao"], a), choice_item(&["xunfei"], b)],
         highlight: 0,
@@ -693,10 +693,10 @@ async fn long_choice_with_many_differences_gives_tighter_folds() {
 
     let choice = VoiceChoice {
         items: vec![
-            choice_item(&["doubao"], "但是自进化技能库和特定的技能库,通常可能来说,我们希望设计的是绑定的状态,也就是说,是配套的。也就是说,技能库本身你是通过外部安装或者是查找安装形成固定状态,而自进化技能库是允许根据历史消息进行汇总变更的。但是由于这个,通常来说,我们指定一个Agent或多个Agent绑定这个固定技能库的时候,它也要绑定对应的自进化技能库。这样的话才能够使得它的行为和我们特定的技能库是强相关的。"),
-            choice_item(&["sogou"], "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态,也就是说是配套的,也就是说技能库本身也是通过外部安装或者是查找安装形成固定状态,而自进化技能库是允许根据历史消息进行汇同变更的,但是由于这个通常来说我们指定一个agent或多个agent绑定这个固定技能库的时候,它也要绑定对应的自进化技能库,这样的话才能够使得他的行为和我们特定的技能故事嗯强相关的。"),
-            choice_item(&["azure"], "但是自净化技能库和特定的技能库通常可能来说,我们希望设计的是绑定的状态,也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态,而自净化技能库是允许。根据历史消息进行汇同变更的,但是由于这个通常来说,我们指定一个agent或多个agent绑定这个固定技能库的时候,它也要绑定对应的资金化技能库,这样的话才能够使得它的行为和。我们特定的技能故事。嗯,长相关的。"),
-            choice_item(&["sensevoice"], "但是自净化技能库和特定的技能库通常可能来说,我们希望设计的是绑定的状态。也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态而自净化技能库是允许。根据历史消息进行会统变更的。但是由于这个通常来说,我们指定一个A件或多个A件绑定这个固定技能库的时候,他也要绑定对应的自净化技能库。这样的话才能够使得他的行为和我们特定的技能库是嗯全相关的。"),
+            choice_item(&["doubao"], "但是自进化技能库和特定的技能库，通常可能来说，我们希望设计的是绑定的状态，也就是说，是配套的。也就是说，技能库本身你是通过外部安装或者是查找安装形成固定状态，而自进化技能库是允许根据历史消息进行汇总变更的。但是由于这个，通常来说，我们指定一个Agent或多个Agent绑定这个固定技能库的时候，它也要绑定对应的自进化技能库。这样的话才能够使得它的行为和我们特定的技能库是强相关的。"),
+            choice_item(&["sogou"], "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态，也就是说是配套的，也就是说技能库本身也是通过外部安装或者是查找安装形成固定状态，而自进化技能库是允许根据历史消息进行汇同变更的，但是由于这个通常来说我们指定一个agent或多个agent绑定这个固定技能库的时候，它也要绑定对应的自进化技能库，这样的话才能够使得他的行为和我们特定的技能故事嗯强相关的。"),
+            choice_item(&["azure"], "但是自净化技能库和特定的技能库通常可能来说，我们希望设计的是绑定的状态，也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态，而自净化技能库是允许。根据历史消息进行汇同变更的，但是由于这个通常来说，我们指定一个agent或多个agent绑定这个固定技能库的时候，它也要绑定对应的资金化技能库，这样的话才能够使得它的行为和。我们特定的技能故事。嗯，长相关的。"),
+            choice_item(&["sensevoice"], "但是自净化技能库和特定的技能库通常可能来说，我们希望设计的是绑定的状态。也就是说是配套的。也就是说技能库本身你是通过外部安装或者是查找安装形成固定状态而自净化技能库是允许。根据历史消息进行会统变更的。但是由于这个通常来说，我们指定一个A件或多个A件绑定这个固定技能库的时候，他也要绑定对应的自净化技能库。这样的话才能够使得他的行为和我们特定的技能库是嗯全相关的。"),
         ],
         highlight: 0,
         auto_index: 0,
@@ -724,10 +724,10 @@ async fn medium_choice_shows_the_diff_strip_and_the_full_sentence() {
 
     let choice = VoiceChoice {
         items: vec![
-            choice_item(&["doubao"], "我们希望自进化技能库和绑定的状态是配套的,也就是说技能库本身是通过外部安装形成固定状态"),
-            choice_item(&["sogou"], "我们希望自进化技能库和绑定的状态是配套的,也就是说技能库本身也是通过外部安装形成固定状态"),
-            choice_item(&["azure"], "我们希望自净化技能库和绑定的状态是配套的,也就是说技能库本身你是通过外部安装形成固定状态"),
-            choice_item(&["sensevoice"], "我们希望自净化技能库和绑定的状态是配套的,也就是说技能库本身你是通过外部按装形成固定状态"),
+            choice_item(&["doubao"], "我们希望自进化技能库和绑定的状态是配套的，也就是说技能库本身是通过外部安装形成固定状态"),
+            choice_item(&["sogou"], "我们希望自进化技能库和绑定的状态是配套的，也就是说技能库本身也是通过外部安装形成固定状态"),
+            choice_item(&["azure"], "我们希望自净化技能库和绑定的状态是配套的，也就是说技能库本身你是通过外部安装形成固定状态"),
+            choice_item(&["sensevoice"], "我们希望自净化技能库和绑定的状态是配套的，也就是说技能库本身你是通过外部按装形成固定状态"),
         ],
         highlight: 0,
         auto_index: 0,
@@ -764,7 +764,7 @@ async fn a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves(
     let c = &state["choice"];
     assert_eq!((c["votes"].as_u64(), c["total"].as_u64(), c["majority"].as_bool()), (Some(6), Some(10), Some(true)));
     assert_eq!(c["autoIndex"], 0);
-    assert_eq!(c["rows"].as_array().map(Vec::len), Some(3), "三项都在数据里,折叠只是界面不画");
+    assert_eq!(c["rows"].as_array().map(Vec::len), Some(3), "三项都在数据里，折叠只是界面不画");
 
     // 用户按了 ↓:高亮不在默认项上,倒计时停住,选择卡展开。
     let state = show(&helper, &tx, &mut inbound, voice_scene(2, SpeechPhase::Recognizing, vec![], Some(choice(1, 0)))).await;

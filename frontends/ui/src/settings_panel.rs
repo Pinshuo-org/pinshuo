@@ -197,15 +197,15 @@ const ENGINE_SWITCHES: [(&str, &str, &str, &str); 7] = [
     ("sensevoice", "SenseVoice 识别", "本地 离线 local sensevoice cpu", "语音识别用本机 CPU 运行的 SenseVoice。"),
     ("azure", "Azure 识别", "azure 微软 云端 流式 microsoft", "语音识别用 Azure Speech 的流式识别。"),
     ("qwen", "Qwen3 识别", "qwen qwen3 千问 通义 本地 离线", "语音识别用 Qwen3-ASR。"),
-    ("funasr", "Fun-ASR 识别", "funasr fun-asr 阿里 通义 本地 离线 cpu", "语音识别用阿里的 Fun-ASR-Nano,本机 CPU 运行。"),
-    ("sogou", "搜狗识别", "搜狗 sogou 语音助手 云端 联网", "语音识别用搜狗语音助手,要联网做云端识别。"),
+    ("funasr", "Fun-ASR 识别", "funasr fun-asr 阿里 通义 本地 离线 cpu", "语音识别用阿里的 Fun-ASR-Nano，本机 CPU 运行。"),
+    ("sogou", "搜狗识别", "搜狗 sogou 语音助手 云端 联网", "语音识别用搜狗语音助手，要联网做云端识别。"),
 ];
 
 /// 一路引擎开关的文案:已知的用表里的,Gateway 里新登记的、表里没有的用 id 兜底(显示名和颜色同 `engines::describe`)。
 fn engine_copy(id: &str) -> (String, String, String) {
     match ENGINE_SWITCHES.iter().find(|(known, ..)| *known == id) {
         Some((_, label, words, desc)) => (label.to_string(), words.to_string(), desc.to_string()),
-        None => (format!("{} 识别", engines::describe(id).0), id.to_owned(), format!("语音识别用 {id}(Gateway 里登记的后端)。")),
+        None => (format!("{} 识别", engines::describe(id).0), id.to_owned(), format!("语音识别用 {id}（Gateway 里登记的后端）。")),
     }
 }
 
@@ -218,14 +218,14 @@ fn fallback_engines() -> Vec<String> {
 const PINYIN_ENGINE_SWITCHES: [(&str, &str, &str, &str); 4] = [
     ("doubao", "豆包拼音", "豆包 doubao", "拼音候选里用豆包。"),
     ("sogou", "搜狗拼音", "搜狗 sogou", "拼音候选里用搜狗。"),
-    ("wanxiang", "万象拼音", "万象 wanxiang rime 本地 离线", "拼音候选里用万象(librime)。"),
+    ("wanxiang", "万象拼音", "万象 wanxiang rime 本地 离线", "拼音候选里用万象（librime）。"),
     ("xunfei", "讯飞拼音", "讯飞 xunfei", "拼音候选里用讯飞。"),
 ];
 
 fn pinyin_engine_copy(id: &str) -> (String, String, String) {
     match PINYIN_ENGINE_SWITCHES.iter().find(|(known, ..)| *known == id) {
         Some((_, label, words, desc)) => (label.to_string(), words.to_string(), desc.to_string()),
-        None => (format!("{} 拼音", engines::describe(id).0), id.to_owned(), format!("拼音候选里用 {id}(Gateway 里登记的后端)。")),
+        None => (format!("{} 拼音", engines::describe(id).0), id.to_owned(), format!("拼音候选里用 {id}（Gateway 里登记的后端）。")),
     }
 }
 
@@ -234,9 +234,9 @@ fn fallback_pinyin_engines() -> Vec<String> {
     settings::PINYIN_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
 }
 
-const PINYIN_GROUP_NOTE: &str = "列出的是 Gateway 里登记了拼音能力的后端(连不上 Gateway 时先显示常见的几个)。没设置时用 Gateway 配置里 pinyin_engines 列出的全部后端;只打开其中几个就只用它们,下一段拼音组合开始时生效,不用重启;一个都不剩不行(至少留一个);Gateway 的 pinyin_engines 只写了一个后端、或里面没写的后端,这里的开关不起作用。";
+const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一个，改了下一段拼音组合就生效。Gateway 只配了一个后端、或没列出的后端，这里的开关不起作用；连不上 Gateway 时先显示常见的几个。";
 
-const ENGINE_GROUP_NOTE: &str = "列出的是 Gateway 里登记了语音能力的后端(连不上 Gateway 时先显示常见的几个)。没设置时用 Gateway 配置里列出的全部引擎;只打开其中几个就只用它们;一个都不剩不行(至少留一个);Gateway 的 speech_engines 里没写的引擎打开了也不会出现。";
+const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个。Gateway 配置里没列出的引擎，打开了也不会出现；连不上 Gateway 时先显示常见的几个。";
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
@@ -267,26 +267,26 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Alt", "按住说话", "按住开始录音,松开后识别并上屏;很快点一下不算说话。默认是右 Alt,可以在下面换成别的键;换了以后下一次按键就生效,不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择(它要重启输入法才变),键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
-            ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下,放弃这一次,什么也不输入。"),
+            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在下面换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
+            ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下，放弃这一次，什么也不输入。"),
         ],
     ),
     (
         "多路识别的选择卡",
         &[
-            ("choice_digit", "1–9", "按数字选定", "几路识别的结果不一致时弹出选择卡,按数字键选第 n 项并上屏;小键盘的数字同样可以。"),
-            ("choice_move", "↑ / ↓ / ← / → / Tab", "移动高亮", "↓ → Tab 往后,↑ ← Shift+Tab 往前,移到的那一项高亮。"),
+            ("choice_digit", "1–9", "按数字选定", "几路识别的结果不一致时弹出选择卡，按数字键选第 n 项并上屏；小键盘的数字同样可以。"),
+            ("choice_move", "↑ / ↓ / ← / → / Tab", "移动高亮", "↓ → Tab 往后，↑ ← Shift+Tab 往前，移到的那一项高亮。"),
             ("choice_confirm", "Enter", "确认高亮的一项", "小键盘的 Enter 同样可以。"),
-            ("choice_cancel", "Esc", "放弃选择", "不选了,这一次语音输入作废。"),
+            ("choice_cancel", "Esc", "放弃选择", "不选了，这一次语音输入作废。"),
         ],
     ),
     (
         "拼音输入",
         &[
-            ("pinyin_letters", "A–Z", "开始组合", "拼说是当前输入法时,输入字母开始拼音组合。"),
-            ("pinyin_space", "Space", "选高亮的候选", "组合中按空格,选中当前高亮的候选。"),
-            ("pinyin_digit", "1–5", "按数字选候选", "选本页的第 n 个候选;本页没有第 n 个时按键被吞掉,组合不变。"),
-            ("pinyin_move", "↑ / ↓", "移动高亮", "在候选之间移动,由 Gateway 决定高亮到哪一个。"),
+            ("pinyin_letters", "A–Z", "开始组合", "拼说是当前输入法时，输入字母开始拼音组合。"),
+            ("pinyin_space", "Space", "选高亮的候选", "组合中按空格，选中当前高亮的候选。"),
+            ("pinyin_digit", "1–5", "按数字选候选", "选本页的第 n 个候选；本页没有第 n 个时按键被吞掉，组合不变。"),
+            ("pinyin_move", "↑ / ↓", "移动高亮", "在候选之间移动，由 Gateway 决定高亮到哪一个。"),
             ("pinyin_page", "PgUp / PgDn", "翻页", "候选多于一页时翻页。"),
             ("pinyin_cancel", "Esc", "清空组合", "放弃正在输入的拼音。"),
         ],
@@ -294,7 +294,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "悬浮工具栏",
         &[
-            ("toolbar_drag", "拖动", "移动工具栏", "按住工具栏的抓手拖到想要的位置,松手后记住;拖到另一块屏幕上就留在那块。"),
+            ("toolbar_drag", "拖动", "移动工具栏", "按住工具栏的抓手拖到想要的位置，松手后记住；拖到另一块屏幕上就留在那块。"),
             ("toolbar_close", "✕", "关闭工具栏", "关掉以后可以在设置的“悬浮工具栏”页再打开。"),
         ],
     ),
@@ -302,8 +302,8 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
         "设置窗口",
         &[
             ("settings_search", "Ctrl+F / /", "搜索设置", "光标跳到左上角的搜索框。"),
-            ("settings_escape", "Esc", "清除搜索,再按一次关闭", "有搜索词时先清掉搜索;没有时关闭窗口。"),
-            ("settings_nav", "↑ / ↓", "切换页面", "焦点在左边的页面列表时,上下键换页。"),
+            ("settings_escape", "Esc", "清除搜索，再按一次关闭", "有搜索词时先清掉搜索；没有时关闭窗口。"),
+            ("settings_nav", "↑ / ↓", "切换页面", "焦点在左边的页面列表时，上下键换页。"),
         ],
     ),
 ];
@@ -330,7 +330,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "面板大小",
         Control::Choice,
         "PINSHUO_VOICE_SIZE",
-        "小是单行胶囊,中和大会在出字时展开成卡片,识别文字在下面自动换行。",
+        "小是单行胶囊，中和大会在出字时展开成卡片，识别文字在下面自动换行。",
         "语音 面板 浮窗 胶囊 大小 小 中 大 voice size capsule",
     );
     voice_size.preview = "voice-size";
@@ -341,7 +341,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "面板位置",
         Control::Choice,
         "PINSHUO_VOICE_POSITION",
-        "语音面板在屏幕上方、正中或下方出现;展开的卡片朝远离屏幕边缘的方向长。下次语音输入时生效。",
+        "语音面板在屏幕上方、正中或下方出现；展开的卡片朝远离屏幕边缘的方向长。下次语音输入时生效。",
         "语音 面板 位置 中上 居中 中下 voice position upper middle lower",
     );
     position.preview = "voice-position";
@@ -352,7 +352,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "面板屏幕",
         Control::Screens,
         "PINSHUO_VOICE_SCREENS",
-        "按先后顺序点选屏幕,语音面板出现在已连接的第一块上;不选则由系统决定。",
+        "按先后顺序点选屏幕，语音面板出现在已连接的第一块上；不选则由系统决定。",
         "语音 面板 屏幕 显示器 优先级 顺序 monitor screen display",
     );
 
@@ -361,7 +361,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "开始录音提示音",
         Control::Switch,
         "PINSHUO_VOICE_SOUND",
-        "按住说话、开始录音时响一声短促的提示音,默认开启。下次语音输入时生效。",
+        "按住说话、开始录音时响一声短促的提示音，默认开启。下次语音输入时生效。",
         "语音 提示音 声音 开始 录音 提示 响 静音 sound beep chime start record",
     );
     let sound_done = entry(
@@ -369,7 +369,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "输入完成提示音",
         Control::Switch,
         "PINSHUO_VOICE_SOUND",
-        "识别出的文字上屏后响一声提示音,默认开启;失败、取消和没听到都不响。下次语音输入时生效。",
+        "识别出的文字上屏后响一声提示音，默认开启；失败、取消和没听到都不响。下次语音输入时生效。",
         "语音 提示音 声音 完成 输入完 上屏 提示 响 静音 sound beep chime done finish commit",
     );
     let mut sound_style = entry(
@@ -377,7 +377,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "提示音音色",
         Control::Choice,
         "",
-        "开始和完成两个提示音共用的音色,默认木鱼;开始音都不超过 0.2 秒。点一下就能听到。",
+        "开始和完成两个提示音共用的音色，默认木鱼；开始音都不超过 0.2 秒。点一下就能听到。",
         "语音 提示音 声音 音色 风格 木鱼 正弦 水滴 钟琴 气泡 马林巴 轻点 玻璃 五度 sound style tone voice woodblock bell marimba bubble glass tick",
     );
     sound_style.choices = sound::styles().map(|(name, label)| (name.to_owned(), label.to_owned())).collect();
@@ -386,7 +386,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "提示音音量",
         Control::Choice,
         "",
-        "提示音自身的响度,和系统音量相乘,默认中。点一下就能听到。",
+        "提示音自身的响度，和系统音量相乘，默认中。点一下就能听到。",
         "语音 提示音 声音 音量 响度 大声 小声 sound volume loud quiet level",
     );
     sound_volume.choices = choices(&VOLUME_LABELS);
@@ -396,7 +396,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "候选窗样式",
         Control::Choice,
         "",
-        "默认用拼说自己的候选卡片,它出现时系统自带的候选窗不再显示;选“系统自带”则只用输入法框架自带的预编辑和候选窗。下一次按键生效。",
+        "默认用拼说自己的候选卡片，它出现时系统自带的候选窗不再显示；选“系统自带”则只用输入法框架自带的预编辑和候选窗。下一次按键生效。",
         "拼音 候选 候选窗 候选卡片 样式 自定义 系统 自带 原生 默认 candidate window card custom system native default",
     );
     candidate_ui.choices = choices(&CANDIDATE_UI_CHOICES);
@@ -406,7 +406,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "配色主题",
         Control::Themes,
         "",
-        "五套主题,每套都有深色和浅色两个版本,成对出现:换明暗不换主题。默认跟随系统配色。只对拼说自己的候选卡片有效。下一次按键生效。",
+        "五套主题，每套都有深色和浅色两个版本，成对出现：换明暗不换主题。默认跟随系统配色。只对拼说自己的候选卡片有效。下一次按键生效。",
         "拼音 候选 候选窗 候选卡片 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 深色 浅色 theme color palette skin dark light",
     );
     card_theme.choices = std::iter::once((theme::THEME_SYSTEM.to_owned(), "跟随系统".to_owned())).chain(theme::CARD_THEMES.iter().map(|t| (t.id.to_owned(), t.name.to_owned()))).collect();
@@ -415,7 +415,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "明暗",
         Control::Choice,
         "",
-        "选了深色或浅色就固定用它,不管系统;跟随系统时,系统是深色用深色版,是浅色用浅色版。下一次按键生效。",
+        "选了深色或浅色就固定用它，不管系统；跟随系统时，系统是深色用深色版，是浅色用浅色版。下一次按键生效。",
         "拼音 候选 候选窗 候选卡片 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 dark light auto scheme mode",
     );
     card_scheme.choices = choices(&CARD_SCHEME_CHOICES);
@@ -425,7 +425,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         "显示悬浮工具栏",
         Control::Switch,
         "",
-        "切到拼说输入法时出现,可以拖到任意位置;也可以点工具栏上的 ✕ 关闭。",
+        "切到拼说输入法时出现，可以拖到任意位置；也可以点工具栏上的 ✕ 关闭。",
         "工具栏 悬浮 待机 拖动 toolbar floating",
     );
 
@@ -446,7 +446,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         shortcut_groups.push(group(title, entries));
     }
 
-    let config_dir = entry("config_dir", "配置文件夹", Control::Info, "", "上面的设置都保存在这个文件夹里,可以选中后复制。", "配置 文件夹 路径 保存 config folder path");
+    let config_dir = entry("config_dir", "配置文件夹", Control::Info, "", "上面的设置都保存在这个文件夹里，可以选中后复制。", "配置 文件夹 路径 保存 config folder path");
     let overrides = entry("overrides", "正在生效的覆盖", Control::Info, "", "环境变量的优先级高于文件里的设置。", "环境变量 覆盖 env override");
 
     let engine_switches: Vec<Entry> = engines
@@ -477,7 +477,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
         Page {
             id: "voice",
             title: "语音输入",
-            summary: "按住说话键(默认右 Alt)说话时,屏幕上的语音面板怎么显示、提示音怎么响。".into(),
+            summary: "按住说话键（默认右 Alt）说话时，屏幕上的语音面板怎么显示、提示音怎么响。".into(),
             groups: vec![
                 group("外观", vec![voice_size]),
                 engines_group,
@@ -492,7 +492,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String]) -> Vec<Page> {
             groups: vec![pinyin_group, group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换,其余的只供查看。".into(), groups: shortcut_groups },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换，其余的只供查看。".into(), groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",
@@ -795,7 +795,7 @@ impl Model {
                 ((if on { "on" } else { "off" }).to_owned(), from_env)
             }
             "sc_voice_key" => settings::voice_key(self.env_var(settings::VOICE_KEY_ENV), base),
-            "config_dir" => (base.map(display_path).unwrap_or_else(|| "(没有配置文件夹)".into()), false),
+            "config_dir" => (base.map(display_path).unwrap_or_else(|| "（没有配置文件夹）".into()), false),
             "overrides" => (self.overrides_text(), false),
             key if key.starts_with("sc_") => {
                 let id = &key[3..];
@@ -895,7 +895,7 @@ impl Model {
             self.connected
                 .iter()
                 .map(|r| {
-                    let mark = if r.primary { "  (主屏)" } else { "" };
+                    let mark = if r.primary { "  （主屏）" } else { "" };
                     json!({
                         "number": r.number, "name": r.name, "x": r.x, "y": r.y, "width": r.width, "height": r.height, "primary": r.primary,
                         "label": format!("{}  {}  {}×{}{}", r.number, r.name, r.width, r.height, mark),
@@ -911,7 +911,7 @@ impl Model {
     }
 
     fn fail(&mut self, key: &str, e: impl std::fmt::Display) -> Vec<Effect> {
-        self.notice = format!("保存失败: {e}");
+        self.notice = format!("保存失败：{e}");
         self.failed = true;
         eprintln!("pinshuo-ui: 设置 {key} 保存失败: {e}");
         Vec::new()
@@ -928,7 +928,7 @@ impl Model {
     /// 环境变量设着时不写(开关显示环境变量的值);去掉以后一路都不剩就拒绝。
     fn set_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
         if self.engine_preference().1 {
-            return self.refuse("识别引擎由环境变量 PINSHUO_SPEECH_ENGINES 决定,这里改不了;去掉环境变量后再改");
+            return self.refuse("识别引擎由环境变量 PINSHUO_SPEECH_ENGINES 决定，这里改不了；去掉环境变量后再改");
         }
         let mut list = settings::speech_engines_file(self.base.as_deref()).unwrap_or_else(|| self.engines.clone());
         list.retain(|x| x.as_str() != id);
@@ -936,7 +936,7 @@ impl Model {
             list.push(id.to_owned());
         }
         if list.is_empty() {
-            return self.refuse("至少留一路识别引擎;要关掉这一路,先打开别的");
+            return self.refuse("至少留一路识别引擎；要关掉这一路，先打开别的");
         }
         let text = settings::format_speech_engines(&list, &self.engines);
         match self.write_file(settings::SPEECH_ENGINES_FILE, &format!("{text}\n")) {
@@ -956,7 +956,7 @@ impl Model {
     /// 一路拼音后端的开关:规则同 `set_engine`,写的是 `pinyin-engines`。下一段拼音组合就生效(前端每个按键都重读)。
     fn set_pinyin_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
         if self.pinyin_preference().1 {
-            return self.refuse("拼音后端由环境变量 PINSHUO_PINYIN_ENGINES 决定,这里改不了;去掉环境变量后再改");
+            return self.refuse("拼音后端由环境变量 PINSHUO_PINYIN_ENGINES 决定，这里改不了；去掉环境变量后再改");
         }
         let mut list = settings::pinyin_engines_file(self.base.as_deref()).unwrap_or_else(|| self.pinyin_engines.clone());
         list.retain(|x| x.as_str() != id);
@@ -964,7 +964,7 @@ impl Model {
             list.push(id.to_owned());
         }
         if list.is_empty() {
-            return self.refuse("至少留一路拼音后端;要关掉这一路,先打开别的");
+            return self.refuse("至少留一路拼音后端；要关掉这一路，先打开别的");
         }
         let text = settings::format_pinyin_engines(&list, &self.pinyin_engines);
         match self.write_file(settings::PINYIN_ENGINES_FILE, &format!("{text}\n")) {
@@ -1040,7 +1040,7 @@ impl Model {
         match saved {
             Err(e) => self.fail(key, e),
             Ok(()) => {
-                self.notice = if voice_key_notice { "已保存,下一次按键就生效".into() } else { "已保存".into() };
+                self.notice = if voice_key_notice { "已保存，下一次按键就生效".into() } else { "已保存".into() };
                 self.failed = false;
                 if !self.overrides.contains_key(key) {
                     // 环境变量覆盖着的项,生效的值还是环境变量的。
@@ -1417,8 +1417,8 @@ mod tests {
         for e in &entries {
             assert!(!e.label.is_empty() && !e.desc.is_empty() && !e.keywords.is_empty(), "{}", e.key);
             match e.control {
-                Control::Choice => assert!(e.choices.len() >= 2, "{}:分段选择至少两项", e.key),
-                Control::Themes => assert_eq!(e.choices.len(), 6, "{}:跟随系统加五套主题", e.key),
+                Control::Choice => assert!(e.choices.len() >= 2, "{}：分段选择至少两项", e.key),
+                Control::Themes => assert_eq!(e.choices.len(), 6, "{}：跟随系统加五套主题", e.key),
                 // 快捷键行只有"按住说话"带选项(换键用)。
                 Control::Shortcut if e.key == "sc_voice_key" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
@@ -1471,7 +1471,7 @@ mod tests {
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
         assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
-        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "豆包的颜色,和多路识别的通道一致");
+        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "豆包的颜色，和多路识别的通道一致");
         assert_eq!(groups[2]["entries"][1]["control"], "screens");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
     }
@@ -1534,7 +1534,7 @@ mod tests {
         }
         assert!(!m.is_overridden("sound_style"));
         let listed: Vec<&str> = m.value("overrides").unwrap().lines().collect();
-        assert_eq!(listed.len(), 5, "PINSHUO_VOICE_SOUND 只列一次:{listed:?}");
+        assert_eq!(listed.len(), 5, "PINSHUO_VOICE_SOUND 只列一次：{listed:?}");
         for line in ["PINSHUO_VOICE_SIZE=large", "PINSHUO_VOICE_POSITION=lower-middle", "PINSHUO_VOICE_SCREENS=DP-1", "PINSHUO_VOICE_SOUND=done", "PINSHUO_VOICE_KEY=Shift_R"] {
             assert!(listed.contains(&line), "{line} 不在 {listed:?}");
         }
@@ -1626,7 +1626,7 @@ mod tests {
     fn candidate_ui_defaults_to_custom_and_writes_the_file_the_frontend_reads() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert_eq!(m.value("candidate_ui"), Some("custom"), "没有文件:拼说自己的候选卡片");
+        assert_eq!(m.value("candidate_ui"), Some("custom"), "没有文件：拼说自己的候选卡片");
         assert_eq!(m.set_value("candidate_ui", "system"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("system\n"));
         assert_eq!(m.value("candidate_ui"), Some("system"));
@@ -1649,7 +1649,7 @@ mod tests {
         assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "前端读的文件");
         assert_eq!(m.value("sc_voice_key"), Some("Pause"));
-        assert_eq!(m.notice(), "已保存,下一次按键就生效", "前端隔一秒再读键,要说清楚");
+        assert_eq!(m.notice(), "已保存，下一次按键就生效", "前端隔一秒再读键，要说清楚");
         assert!(!m.failed());
         assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("Pause"), "重新打开面板还是它");
         // 每个可选的键都能存,而且都是前端认得的写法(无空白)。
@@ -1730,7 +1730,7 @@ mod tests {
         let mut m = Model::new(Some(blocker.join("sub")), Env::new(), true); // 配置文件夹的父路径是个文件:建不了
         assert_eq!(m.set_value("size", "large"), Vec::<Effect>::new());
         assert!(m.failed());
-        assert!(m.notice().starts_with("保存失败: "), "{}", m.notice());
+        assert!(m.notice().starts_with("保存失败："), "{}", m.notice());
         assert_eq!(m.value("size"), Some("small"), "值不变");
         // 没有配置文件夹同样如此。
         let mut none = Model::new(None, Env::new(), true);
@@ -1791,7 +1791,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("pinyin-engines"), "wanxiang\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(m.set_value("pinyin_engine_wanxiang", "off").is_empty(), "一路都不剩,拒绝");
+        assert!(m.set_value("pinyin_engine_wanxiang", "off").is_empty(), "一路都不剩，拒绝");
         assert!(m.failed());
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("wanxiang\n"));
         let mut env = model_in(dir.path(), &[("PINSHUO_PINYIN_ENGINES", "doubao+sogou")]);
@@ -1840,12 +1840,12 @@ mod tests {
     #[test]
     fn screen_toggle_remove_and_ranks() {
         let rows = rows();
-        assert_eq!(toggle_screen("", &rows, 2), "HDMI-A-1", "按名字加,换了接口位置还是同一块");
+        assert_eq!(toggle_screen("", &rows, 2), "HDMI-A-1", "按名字加，换了接口位置还是同一块");
         assert_eq!(toggle_screen("HDMI-A-1", &rows, 1), "HDMI-A-1,DP-1");
         assert_eq!(toggle_screen("HDMI-A-1,DP-1", &rows, 2), "DP-1", "点已选的就拿出来");
         assert_eq!(toggle_screen("2,3", &rows, 2), "3", "数字写法也算点到它");
         assert_eq!(toggle_screen("gone,DP-1", &rows, 3), "gone,DP-1,eDP-1", "对不上的项保留");
-        assert_eq!(toggle_screen("DP-1", &rows, 9), "DP-1", "没有这块屏幕:不变");
+        assert_eq!(toggle_screen("DP-1", &rows, 9), "DP-1", "没有这块屏幕：不变");
         assert_eq!(remove_token("a,b,c", 1), "a,c");
         assert_eq!(remove_token("a,b", 5), "a,b");
         let ranks = screen_ranks(&tokens("HDMI-A-1, 1, HDMI-A-1"), &rows);
@@ -1876,7 +1876,7 @@ mod tests {
         assert_eq!(m.value("screens"), Some("DP-1"));
         assert_eq!(file(dir.path(), "voice-screen").as_deref(), Some("DP-1\n"));
         assert_eq!(m.clear_screens(), vec![Effect::Applied]);
-        assert!(!dir.path().join("voice-screen").exists(), "恢复默认:删掉文件");
+        assert!(!dir.path().join("voice-screen").exists(), "恢复默认：删掉文件");
         assert_eq!(m.value("screens"), Some(""));
         // 语音面板读到的是同一份。
         m.toggle_screen(3);
@@ -1904,11 +1904,11 @@ mod tests {
         assert!(screens_from_json("not json").is_empty());
         let dir = tempfile::tempdir().unwrap();
         let mut real = Model::new(Some(dir.path().to_path_buf()), Env::new(), false);
-        assert_eq!(real.screens_json(), json!([]), "还没报来:没有屏幕");
+        assert_eq!(real.screens_json(), json!([]), "还没报来：没有屏幕");
         real.set_connected_screens(rows.clone());
         assert_eq!(real.screens_json().as_array().unwrap().len(), 2);
         assert_eq!(real.screens_json()[1]["label"], "2  DP-2  2560×1440");
-        assert_eq!(real.screens_json()[0]["label"], "1  eDP-1  1920×1080  (主屏)");
+        assert_eq!(real.screens_json()[0]["label"], "1  eDP-1  1920×1080  （主屏）");
         let mut sample = Model::new(Some(dir.path().to_path_buf()), Env::new(), true);
         sample.set_connected_screens(rows);
         assert_eq!(sample.screens_json().as_array().unwrap().len(), 3, "虚构的三块屏");
@@ -1931,8 +1931,8 @@ mod tests {
         use pinshuo_proto::client::Capability::{Pinyin, Speech};
         use pinshuo_proto::ui::GatewayLink::{Connected, Unreachable};
         let backends = vec![backend("doubao", &[Pinyin, Speech]), backend("wanxiang", &[Pinyin]), backend("sogou", &[Pinyin, Speech]), backend("doubao", &[Speech]), backend("bad id", &[Speech])];
-        assert_eq!(speech_backends(&overview(Connected, backends.clone())), Some(ids(&["doubao", "sogou"])), "只要有语音能力的,去重,不合格的 id 丢掉");
-        assert_eq!(speech_backends(&overview(Unreachable, backends)), None, "Gateway 不在线:说明不了什么");
+        assert_eq!(speech_backends(&overview(Connected, backends.clone())), Some(ids(&["doubao", "sogou"])), "只要有语音能力的，去重，不合格的 id 丢掉");
+        assert_eq!(speech_backends(&overview(Unreachable, backends)), None, "Gateway 不在线：说明不了什么");
         assert_eq!(speech_backends(&overview(Connected, vec![])), None, "老的 Gateway 没有后端列表");
         assert_eq!(speech_backends(&overview(Connected, vec![backend("wanxiang", &[Pinyin])])), None, "没有语音后端");
         let mut by_engine = backend("", &[Speech]);
@@ -1949,7 +1949,7 @@ mod tests {
         assert!(!m.set_engines(ids(&["doubao", "sogou", "mystery"])), "没变就不重建");
         let keys: Vec<&str> = m.entries.iter().filter(|e| e.key.starts_with("engine_")).map(|e| e.key.as_str()).collect();
         assert_eq!(keys, ["engine_doubao", "engine_sogou", "engine_mystery"]);
-        assert_eq!(m.value("engine_sogou"), Some("on"), "没有偏好:都开着");
+        assert_eq!(m.value("engine_sogou"), Some("on"), "没有偏好：都开着");
         assert_eq!(m.value("engine_xunfei"), None, "Gateway 里没有的引擎没有开关");
         assert!(m.set_value("engine_xunfei", "on").is_empty(), "没有的开关不处理");
         assert!(file(dir.path(), "speech-engines").is_none());
@@ -1990,7 +1990,7 @@ mod tests {
         }
         assert_eq!(m.value("sc_voice_cancel"), Some("Esc"));
         assert_eq!(m.value("sc_choice_digit"), Some("1–9"));
-        assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "拼音选词是 1 到 5(页大小 5)");
+        assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "拼音选词是 1 到 5（页大小 5）");
         assert_eq!(m.value("sc_settings_search"), Some("Ctrl+F / /"));
         // 只有"按住说话"能换键:别的行没有选项。
         let with_choices: Vec<&str> = page.groups.iter().flat_map(|g| &g.entries).filter(|e| !e.choices.is_empty()).map(|e| e.key.as_str()).collect();
@@ -2008,7 +2008,7 @@ mod tests {
         assert_eq!(m.value("config_dir"), Some("~/.config/pinshuo"));
         let other = Model::new(Some(PathBuf::from("/etc/pinshuo")), Env::new(), true);
         assert_eq!(other.value("config_dir"), Some("/etc/pinshuo"));
-        assert_eq!(Model::new(None, Env::new(), true).value("config_dir"), Some("(没有配置文件夹)"));
+        assert_eq!(Model::new(None, Env::new(), true).value("config_dir"), Some("（没有配置文件夹）"));
     }
 
     #[test]
@@ -2042,14 +2042,14 @@ mod tests {
         let voice = pages().into_iter().find(|p| p.id == "voice").unwrap();
         let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("语音页有 识别引擎 组");
         assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "提示音"]);
-        assert!(group.note.contains("没设置时用 Gateway 配置里列出的全部引擎") && group.note.contains("speech_engines 里没写的引擎打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
+        assert!(group.note.contains("至少留一个") && group.note.contains("没列出的引擎，打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
         let ids: Vec<&str> = group.entries.iter().map(|e| e.key.strip_prefix("engine_").unwrap()).collect();
-        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "没有 Gateway 的后端时:六个开关,固定顺序");
+        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "没有 Gateway 的后端时：六个开关，固定顺序");
         for e in &group.entries {
             let id = e.key.strip_prefix("engine_").unwrap();
             assert_eq!((e.control, e.env), (Control::Switch, "PINSHUO_SPEECH_ENGINES"), "{}", e.key);
-            assert_eq!(e.color, engines::describe(id).1, "{id}:颜色取自 engines.rs(多路识别的通道)");
-            assert_ne!(e.color, engines::NEUTRAL, "{id} 应有预设色板颜色,不是中性灰");
+            assert_eq!(e.color, engines::describe(id).1, "{id}：颜色取自 engines.rs（多路识别的通道）");
+            assert_ne!(e.color, engines::NEUTRAL, "{id} 应有预设色板颜色，不是中性灰");
         }
     }
 
@@ -2081,7 +2081,7 @@ mod tests {
         assert_eq!(engines_on(&m), ["doubao", "sensevoice", "azure", "qwen", "funasr"]);
         assert_eq!((m.notice(), m.failed()), ("已保存", false));
         assert_eq!(m.set_value("engine_xunfei", "on"), vec![Effect::Applied]);
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,sensevoice,azure,qwen,funasr\n"), "全部打开也写下来,和没有偏好等价");
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,sensevoice,azure,qwen,funasr\n"), "全部打开也写下来，和没有偏好等价");
         assert_eq!(engines_on(&model_in(dir.path(), &[])), settings::SPEECH_ENGINE_IDS, "读回来一样");
     }
 
@@ -2102,9 +2102,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(m.set_value("engine_doubao", "off").is_empty(), "一路都不剩,拒绝");
+        assert!(m.set_value("engine_doubao", "off").is_empty(), "一路都不剩，拒绝");
         assert!(m.failed());
-        assert_eq!(m.notice(), "至少留一路识别引擎;要关掉这一路,先打开别的");
+        assert_eq!(m.notice(), "至少留一路识别引擎；要关掉这一路，先打开别的");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"), "文件不变");
         assert_eq!(engines_on(&m), ["doubao"], "开关还是开着");
         // 先打开别的,就能关它;拒绝之后的成功改动清掉红色状态
@@ -2146,7 +2146,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao,ghost\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied], "ghost 还在,列表不空");
+        assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied], "ghost 还在，列表不空");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("ghost\n"));
         assert!(engines_on(&m).is_empty(), "没有已知的开关是开着的");
     }
@@ -2202,7 +2202,7 @@ mod tests {
         let mut m = Model::new(Some(blocker.join("sub")), Env::new(), true);
         assert!(m.set_value("engine_xunfei", "off").is_empty());
         assert!(m.failed());
-        assert!(m.notice().starts_with("保存失败: "), "{}", m.notice());
+        assert!(m.notice().starts_with("保存失败："), "{}", m.notice());
         assert_eq!(m.value("engine_xunfei"), Some("on"), "值不变");
     }
 }
@@ -2228,7 +2228,7 @@ mod snapshot_tests {
     fn app_binary() -> PathBuf {
         let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
         let path = target.join("debug").join(if cfg!(windows) { "pinshuo-ui.exe" } else { "pinshuo-ui" });
-        assert!(path.exists(), "找不到 {};请先 cargo build", path.display());
+        assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
         path
     }
 
@@ -2314,9 +2314,9 @@ mod snapshot_tests {
         let done = out.join("done");
         while !done.exists() {
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("辅助进程提前退出了({status}):{}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
+                panic!("辅助进程提前退出了（{status}）：{}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
             }
-            assert!(Instant::now() < deadline, "90 秒内快照没有做完:{:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
+            assert!(Instant::now() < deadline, "90 秒内快照没有做完：{:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = child.kill();
@@ -2325,7 +2325,7 @@ mod snapshot_tests {
         // QML 没有出错:绑定循环、类型错误、未定义的名字……都会以文件名和行号出现在日志里。
         let stderr = std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default();
         let bad: Vec<&str> = stderr.lines().filter(|l| l.contains("SettingsPanel.qml")).collect();
-        assert!(bad.is_empty(), "设置面板的 QML 有警告或错误:\n{}", bad.join("\n"));
+        assert!(bad.is_empty(), "设置面板的 QML 有警告或错误：\n{}", bad.join("\n"));
 
         // 每一步都有 PNG 和状态。
         let steps = ["settings", "settings-pinyin", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-search", "settings-empty", "settings-edited"];
@@ -2333,13 +2333,13 @@ mod snapshot_tests {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
             let st = state(&out, name);
-            assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}:图的大小就是窗口的大小");
+            assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}：图的大小就是窗口的大小");
             assert!(w >= 780 && h >= 620, "{name}:{w}x{h}");
             // 左边是侧栏的颜色,右边卡片外的空白是页面底色,不是一张空白或全黑的图。
-            assert!(near(&pixel(&png, 4, 4), SIDE), "{name}:侧栏底色 {:?}", pixel(&png, 4, 4));
-            assert!(near(&pixel(&png, w - 16, 4), PAPER), "{name}:页面底色(卡片右边的空白) {:?}", pixel(&png, w - 16, 4));
+            assert!(near(&pixel(&png, 4, 4), SIDE), "{name}：侧栏底色 {:?}", pixel(&png, 4, 4));
+            assert!(near(&pixel(&png, w - 16, 4), PAPER), "{name}：页面底色（卡片右边的空白） {:?}", pixel(&png, w - 16, 4));
             let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
-            assert!(distinct.len() > 20, "{name}:颜色太少,像是空白图({})", distinct.len());
+            assert!(distinct.len() > 20, "{name}：颜色太少，像是空白图（{}）", distinct.len());
         }
 
         // 第一页:语音输入。
@@ -2354,19 +2354,19 @@ mod snapshot_tests {
         assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "文件和环境变量读出来的值");
         assert_eq!((v["sound_start"].as_str(), v["sound_done"].as_str()), (Some("on"), Some("off")));
         let engines_on: Vec<&str> = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"].into_iter().filter(|id| v[format!("engine_{id}")] == "on").collect();
-        assert_eq!(engines_on, ["doubao", "azure"], "speech-engines 文件:豆包和 Azure 开着,ghost 没有开关");
-        assert!(first["overrides"].get("engine_doubao").is_none(), "文件设的,不是环境变量");
+        assert_eq!(engines_on, ["doubao", "azure"], "speech-engines 文件：豆包和 Azure 开着，ghost 没有开关");
+        assert!(first["overrides"].get("engine_doubao").is_none(), "文件设的，不是环境变量");
         assert!(first["overrides"].get("size").is_some() && first["overrides"].get("position").is_none(), "只有环境变量设了的才是覆盖");
         let screens = first["screens"].as_array().unwrap();
         assert_eq!(screens.iter().map(|s| s["name"].as_str().unwrap()).collect::<Vec<_>>(), ["DP-1", "HDMI-A-1", "eDP-1"], "虚构的三块屏");
         assert_eq!(screens.iter().map(|s| s["rank"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 0], "HDMI-A-1 在优先顺序里排第一");
         assert_eq!(first["screenOrder"][0]["label"], "HDMI-A-1");
-        assert_eq!(first["screenOrder"][1]["connected"], false, "没连着的项还留着,可以移出");
-        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "语音页比窗口高,要滚动");
+        assert_eq!(first["screenOrder"][1]["connected"], false, "没连着的项还留着，可以移出");
+        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "语音页比窗口高，要滚动");
         // 选中的页面在侧栏里是一块墨色;搜索时没有选中的页面。
         let ink_selected = count(&out.join("settings.png"), INK, 188);
         let ink_searching = count(&out.join("settings-search.png"), INK, 188);
-        assert!(ink_selected > ink_searching + 4000, "侧栏墨色像素:选中 {ink_selected},搜索 {ink_searching}");
+        assert!(ink_selected > ink_searching + 4000, "侧栏墨色像素：选中 {ink_selected}，搜索 {ink_searching}");
         // 页面里有卡片(白底)。
         assert!(count(&out.join("settings.png"), CARD, 100_000) > 20_000, "卡片的底色");
 
@@ -2375,7 +2375,7 @@ mod snapshot_tests {
         assert!(a["contentY"].as_f64().unwrap() > 50.0 && b["contentY"].as_f64().unwrap() > a["contentY"].as_f64().unwrap(), "两张滚到不同位置");
         // 高窗口里整页可见:不用滚动。
         let full = state(&out, "settings-voice-full");
-        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "整页在 2250 高的窗口里放得下:{full}");
+        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "整页在 2250 高的窗口里放得下：{full}");
 
         // 其他页面。
         let toolbar = state(&out, "settings-toolbar");
@@ -2384,7 +2384,7 @@ mod snapshot_tests {
         let shortcuts = state(&out, "settings-shortcuts-full");
         assert_eq!(group_titles(&shortcuts), ["语音输入", "多路识别的选择卡", "拼音输入", "悬浮工具栏", "设置窗口"]);
         assert_eq!(rows(&shortcuts).len(), 17);
-        assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "快捷键页整页放得下:{shortcuts}");
+        assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "快捷键页整页放得下：{shortcuts}");
         let general = state(&out, "settings-general");
         assert_eq!(rows(&general), ["config_dir", "overrides"]);
         assert_eq!(general["values"]["overrides"], "PINSHUO_VOICE_SIZE=medium");
@@ -2400,7 +2400,7 @@ mod snapshot_tests {
         assert!(empty["groups"].as_array().unwrap().is_empty());
         let empty_png = out.join("settings-empty.png");
         let page_cards = count(&empty_png, CARD, 100_000) - count(&empty_png, CARD, 188); // 侧栏里的搜索框也是卡片色
-        assert!(page_cards < 200, "没有结果时页面里没有卡片:{page_cards}");
+        assert!(page_cards < 200, "没有结果时页面里没有卡片：{page_cards}");
 
         // 改动:音色换成玻璃、点了第三块屏幕、大小改成大(环境变量覆盖着,所以生效的还是中)。
         let edited = state(&out, "settings-edited");
@@ -2408,9 +2408,9 @@ mod snapshot_tests {
         assert_eq!(edited["values"]["size"], "medium", "环境变量仍然覆盖");
         assert_eq!(edited["notice"], "已保存");
         assert_eq!(edited["failed"], false);
-        assert!(edited["applied"].as_u64().unwrap() >= 4, "四次改动:{}", edited["applied"]);
+        assert!(edited["applied"].as_u64().unwrap() >= 4, "四次改动：{}", edited["applied"]);
         assert_eq!(edited["values"]["engine_qwen"], "on", "打开 Qwen3 识别");
-        assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "固定顺序,ghost 留在后面");
+        assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "固定顺序，ghost 留在后面");
         assert_eq!(edited["screens"][2]["rank"], 3, "eDP-1 加在优先顺序的最后");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-sound-style")).unwrap(), "glass\n");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-size")).unwrap(), "large\n", "文件照写");

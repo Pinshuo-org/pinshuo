@@ -113,7 +113,7 @@ mod tests {
             assert_eq!(name, want_name);
             assert!(PALETTE.contains(&color), "{id}: {color} 应在预设 20 色中");
             assert_eq!(describe(id).1, color, "{id} 每次哈希颜色应固定");
-            assert!(seen.insert(color), "{id} 与其他已知引擎颜色冲突: {color}");
+            assert!(seen.insert(color), "{id} 与其他已知引擎颜色冲突：{color}");
         }
     }
 

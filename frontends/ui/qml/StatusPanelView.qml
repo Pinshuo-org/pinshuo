@@ -176,6 +176,10 @@ Rectangle {
         var p = closeButton.mapToItem(view, 0, 0)
         return { x: p.x, y: p.y, width: closeButton.width, height: closeButton.height }
     }
+    // 给测试:两个按钮都能用键盘走到(Tab 停靠点),不只有鼠标区域。
+    function tabStops() {
+        return { close: closeButton.activeFocusOnTab, settings: settingsButton.activeFocusOnTab }
+    }
     readonly property color headerDotColor: levelColor(level)
     // 标题区的形象:四张图在 art/(用 Codex 生成,来历见 art/README.md),经 build.rs 进 Qt 资源。
     // 未知的级别名一律用"未知"那张,和状态色、状态词的退让一致。
@@ -347,7 +351,7 @@ Rectangle {
                     mipmap: true
                     transform: Translate { id: hop }
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: "总体状态:" + view.levelWord(view.level)
+                    Accessible.name: "总体状态：" + view.levelWord(view.level)
                 }
             }
             Column {
@@ -404,16 +408,33 @@ Rectangle {
                 anchors.top: parent.top
                 anchors.topMargin: 8
                 width: 28; height: 28; radius: 14
-                color: closeArea.containsMouse ? view.hover : "transparent"
-                Text { anchors.centerIn: parent; text: "✕"; color: view.mute; font.pixelSize: 13 }
+                color: closeArea.pressed ? view.line : (closeArea.containsMouse ? view.hover : "transparent")
+                // 键盘:Tab 能走到,回车、空格触发,有焦点环(和设置面板里的控件一样)。Esc 不在这里处理,冒泡给宿主关面板。
+                activeFocusOnTab: true
+                Icon { anchors.centerIn: parent; kind: "close"; size: 12; color: closeArea.containsMouse ? view.ink : view.mute }
                 Accessible.role: Accessible.Button
                 Accessible.name: "关闭状态面板"
+                Accessible.focusable: true
                 Accessible.onPressAction: view.closeRequested()
+                Keys.onReturnPressed: view.closeRequested()
+                Keys.onEnterPressed: view.closeRequested()
+                Keys.onSpacePressed: view.closeRequested()
                 MouseArea {
                     id: closeArea
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
                     onClicked: view.closeRequested()
+                }
+                Rectangle {
+                    objectName: "closeFocusRing"
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: 2
+                    border.color: view.ink
+                    visible: closeButton.activeFocus
                 }
             }
         }
@@ -463,7 +484,7 @@ Rectangle {
                         opacity: view.localReveal(index)
                         transform: Translate { y: (1 - view.localReveal(station.index)) * 6 }
                         Accessible.role: Accessible.StaticText
-                        Accessible.name: st.text !== "" ? st.text + "," + view.levelWord(st.level) : st.name
+                        Accessible.name: st.text !== "" ? st.text + "，" + view.levelWord(st.level) : st.name
                         Accessible.ignored: st.text === ""
 
                         // 主干:从这一行的顶端到圆点是这一环自己的连线,从圆点到底端是通往下一环的连线(颜色是下一环的)。
@@ -604,7 +625,7 @@ Rectangle {
                                         Behavior on color { ColorAnimation { duration: 240 } }
                                         Behavior on border.color { ColorAnimation { duration: 240 } }
                                         Accessible.role: Accessible.StaticText
-                                        Accessible.name: info.text + "," + view.levelWord(info.level) + (showMeters && info.usage !== "" ? ",资源占用:" + info.usage : "") + (near ? ",内存接近上限" : "")
+                                        Accessible.name: info.text + "，" + view.levelWord(info.level) + (showMeters && info.usage !== "" ? "，资源占用：" + info.usage : "") + (near ? "，内存接近上限" : "")
 
                                         Column {
                                             id: cardColumn
@@ -753,6 +774,7 @@ Rectangle {
             color: settingsArea.pressed ? view.line : (settingsArea.containsMouse ? view.hover : "transparent")
             border.width: 1
             border.color: view.line
+            activeFocusOnTab: true      // 键盘:Tab 走到,回车、空格打开设置,有焦点环
             Row {
                 anchors.centerIn: parent
                 spacing: 7
@@ -773,12 +795,27 @@ Rectangle {
             }
             Accessible.role: Accessible.Button
             Accessible.name: "打开设置"
+            Accessible.focusable: true
             Accessible.onPressAction: view.settingsRequested()
+            Keys.onReturnPressed: view.settingsRequested()
+            Keys.onEnterPressed: view.settingsRequested()
+            Keys.onSpacePressed: view.settingsRequested()
             MouseArea {
                 id: settingsArea
                 anchors.fill: parent
                 hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
                 onClicked: view.settingsRequested()
+            }
+            Rectangle {
+                objectName: "settingsFocusRing"
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: 11
+                color: "transparent"
+                border.width: 2
+                border.color: view.ink
+                visible: settingsButton.activeFocus
             }
         }
     }

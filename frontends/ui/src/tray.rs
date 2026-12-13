@@ -337,17 +337,17 @@ mod tests {
         for (level, (w, h, buf)) in &decoded {
             assert_eq!((*w, *h), (ICON_SIZE, ICON_SIZE), "{level:?}");
             for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
-                assert_eq!(pixel(buf, *w, x, y)[3], 0, "{level:?}:角落应当透明");
+                assert_eq!(pixel(buf, *w, x, y)[3], 0, "{level:?}：角落应当透明");
             }
             // 图标不能是空的:有足够多的不透明像素。
             let opaque = buf.chunks(4).filter(|p| p[3] == 255).count();
-            assert!(opaque > (w * h) as usize / 3, "{level:?}:图标主体应当占画面的大部分");
+            assert!(opaque > (w * h) as usize / 3, "{level:?}：图标主体应当占画面的大部分");
             // 右下角的徽标底色是这一级的状态色,并且比别的级别的状态色多得多。
             let own = badge_pixels(buf, *w, *h, level_rgb(*level));
-            assert!(own >= 80, "{level:?}:右下角应有这一级状态色的徽标,只数到 {own} 个像素");
+            assert!(own >= 80, "{level:?}：右下角应有这一级状态色的徽标，只数到 {own} 个像素");
             for other in LEVELS.into_iter().filter(|o| o != level) {
                 let theirs = badge_pixels(buf, *w, *h, level_rgb(other));
-                assert!(own > theirs * 3, "{level:?}:状态色应压过 {other:?}({own} 对 {theirs})");
+                assert!(own > theirs * 3, "{level:?}：状态色应压过 {other:?}({own} 对 {theirs})");
             }
         }
         // 四张图两两不同:级别不能只靠一张图的颜色区分。

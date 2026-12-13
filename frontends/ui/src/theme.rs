@@ -459,7 +459,7 @@ mod tests {
     fn user_settings_override_the_system() {
         let system = System { colors: parse_kdeglobals(KDEGLOBALS).0, font: Some(("Sans".into(), 15.0)), factor: Some(1.0) };
         let t = compute(&system, &Overrides { scheme: 2, font_family: Some("Serif".into()), font_pixel_size: Some(24), accent_rgb: Some(0xff8800), reduce_motion: Some(true), ..Overrides::default() });
-        assert!(t.dark, "用户指定深色,不管系统");
+        assert!(t.dark, "用户指定深色，不管系统");
         assert_eq!((t.family.as_str(), t.font_px, t.accent.as_str(), t.factor), ("Serif", 24.0, "#ff8800", 0.0));
         let t = compute(&system, &Overrides::default());
         assert_eq!((t.family.as_str(), t.font_px, t.factor), ("Sans", 20.0, 1.0), "磅数换算成像素");
@@ -504,8 +504,8 @@ mod tests {
                 assert!(contrast(parse_hex(&c.pending), surface) >= 4.5, "{what} 待确认文字");
                 assert!(contrast(parse_hex(&c.fresh), surface) >= 3.0, "{what} 新上屏文字");
                 assert!(contrast(parse_hex(&c.hl_text), hl) >= 7.0, "{what} 高亮行文字");
-                assert!(contrast(parse_hex(&c.on_accent), accent) >= 4.5, "{what} 强调色上的字(序号徽标)");
-                assert!(contrast(accent, surface) >= 4.5, "{what} 强调色对表面(高亮条、预编辑)");
+                assert!(contrast(parse_hex(&c.on_accent), accent) >= 4.5, "{what} 强调色上的字（序号徽标）");
+                assert!(contrast(accent, surface) >= 4.5, "{what} 强调色对表面（高亮条、预编辑）");
                 assert!(contrast(parse_hex(&c.cap_text), parse_hex(&c.cap_bg)) >= 4.5, "{what} 空格标签");
             }
         }
@@ -529,8 +529,8 @@ mod tests {
         let t = card_theme("indigo");
         let light_system = System { colors: parse_kdeglobals(KDEGLOBALS).0, ..System::default() };
         let run = |system: &System, scheme, card_scheme| compute(system, &Overrides { scheme, card_scheme, card_theme: t, ..Overrides::default() }).dark;
-        assert!(!run(&light_system, 0, 0), "什么都没选:跟随系统(浅色)");
-        assert!(run(&System::default(), 0, 0), "读不到系统配色:深色");
+        assert!(!run(&light_system, 0, 0), "什么都没选：跟随系统（浅色）");
+        assert!(run(&System::default(), 0, 0), "读不到系统配色：深色");
         assert!(run(&light_system, 2, 0), "Appearance 指定深色");
         assert!(!run(&light_system, 2, 1), "设置里选浅色盖过 Appearance");
         assert!(run(&light_system, 1, 2), "设置里选深色盖过 Appearance");
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn a_chosen_theme_owns_the_accent_but_system_theme_still_follows_appearance() {
         let o = Overrides { accent_rgb: Some(0xff8800), card_theme: card_theme("moss"), card_scheme: 2, ..Overrides::default() };
-        assert_eq!(compute(&System::default(), &o).accent, hex(CARD_THEMES[4].dark.accent), "选了主题,Appearance 的强调色不再覆盖");
+        assert_eq!(compute(&System::default(), &o).accent, hex(CARD_THEMES[4].dark.accent), "选了主题，Appearance 的强调色不再覆盖");
         let o = Overrides { accent_rgb: Some(0xff8800), ..Overrides::default() };
         assert_eq!(compute(&System::default(), &o).accent, "#ff8800", "跟随系统时 Appearance 的强调色照旧生效");
         let forced = Overrides { card_scheme: 1, ..Overrides::default() };
@@ -564,9 +564,9 @@ mod tests {
         assert_ne!(base, after);
         let v: serde_json::Value = serde_json::from_str(&after).unwrap();
         assert_eq!((v["dark"].as_bool(), v["accent"].as_str()), (Some(false), Some(hex(CARD_THEMES[2].light.accent).as_str())));
-        assert_eq!(loader.current(), after, "current 不吃掉变化:卡片和工具栏各自比较自己的上一次");
+        assert_eq!(loader.current(), after, "current 不吃掉变化：卡片和工具栏各自比较自己的上一次");
         std::fs::write(dir.path().join("candidate-theme"), "garbage\n").unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&loader.current()).unwrap()["dark"], false, "认不出的主题按跟随系统,明暗仍按设置");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&loader.current()).unwrap()["dark"], false, "认不出的主题按跟随系统，明暗仍按设置");
     }
 
     #[test]

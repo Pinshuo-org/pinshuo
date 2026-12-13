@@ -242,7 +242,7 @@ mod tests {
     async fn next_result(inbound: &mut Streaming<HelperMessage>) -> SceneResult {
         match inbound.next().await.unwrap().unwrap().message {
             Some(helper_message::Message::SceneResult(r)) => r,
-            other => panic!("应是 SceneResult,实际 {other:?}"),
+            other => panic!("应是 SceneResult，实际 {other:?}"),
         }
     }
 
@@ -296,7 +296,7 @@ mod tests {
         tx.send(hello(UI_PROTOCOL_VERSION + 1)).await.unwrap();
         let Some(helper_message::Message::Hello(h)) = inbound.next().await.unwrap().unwrap().message else { panic!("应是 HelperHello") };
         assert_eq!(h.protocol_version, UI_PROTOCOL_VERSION);
-        assert!(inbound.next().await.is_none(), "版本不同,流应当结束");
+        assert!(inbound.next().await.is_none(), "版本不同，流应当结束");
     }
 
     #[tokio::test]
@@ -368,7 +368,7 @@ mod tests {
         assert!(outbox.send(pick(7, 2)));
         match inbound.next().await.unwrap().unwrap().message {
             Some(helper_message::Message::ChoicePicked(p)) => assert_eq!((p.scene_seq, p.index), (7, 2)),
-            other => panic!("应是 ChoicePicked,实际 {other:?}"),
+            other => panic!("应是 ChoicePicked，实际 {other:?}"),
         }
 
         // 前端关流后,会话结束、出口摘掉;之后的点击发不出去。

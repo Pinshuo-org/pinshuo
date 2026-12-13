@@ -234,7 +234,7 @@ pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
     let script = write_script("pinshuo-ui-caret.js", SCRIPT)?;
     let cursor_script = write_script("pinshuo-ui-cursor.js", CURSOR_SCRIPT)?;
     let conn = zbus::connection::Builder::session()
-        .map_err(|e| format!("没有会话总线: {e}"))?
+        .map_err(|e| format!("没有会话总线：{e}"))?
         .name(BUS_NAME)
         .map_err(|e| format!("无法占用 {BUS_NAME}: {e}"))?
         .serve_at("/caret", Endpoint { state: state.clone() })
@@ -250,11 +250,11 @@ pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
     let id: i32 = kwin
         .call("loadScript", &(script.to_string_lossy().as_ref(), SCRIPT_NAME))
         .await
-        .map_err(|e| format!("KWin 拒绝装载脚本: {e}"))?;
+        .map_err(|e| format!("KWin 拒绝装载脚本：{e}"))?;
     if id < 0 {
         return Err("KWin 装载脚本失败".into());
     }
-    kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin 无法运行脚本: {e}"))?;
+    kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin 无法运行脚本：{e}"))?;
     install_rescan(&state, &conn, script);
     install_cursor_probe(&state, &conn, cursor_script);
     let _ = GLOBAL.set(state);
@@ -359,8 +359,8 @@ mod tests {
         let got = Arc::new(Mutex::new(None));
         let g = got.clone();
         state.locate(&tokio::runtime::Handle::current(), Duration::from_secs(5), move |l| *g.lock().unwrap() = Some(l));
-        assert!(got.lock().unwrap().is_none(), "还没有报告,不能先显示");
-        assert!(state.report(located(1.0)), "有 Scene 在等:显示它,所以脚本可以隐藏系统候选窗");
+        assert!(got.lock().unwrap().is_none(), "还没有报告，不能先显示");
+        assert!(state.report(located(1.0)), "有 Scene 在等：显示它，所以脚本可以隐藏系统候选窗");
         assert_eq!(got.lock().unwrap().clone().unwrap().unwrap().x, 1.0);
         assert!(state.wanted());
     }
@@ -382,7 +382,7 @@ mod tests {
         state.set_wanted(true);
         assert!(state.report(located(2.0)));
         state.set_wanted(false);
-        assert!(!state.report(located(3.0)), "卡片收起后,脚本必须让系统候选窗恢复");
+        assert!(!state.report(located(3.0)), "卡片收起后，脚本必须让系统候选窗恢复");
     }
 
     #[tokio::test]
@@ -407,7 +407,7 @@ mod tests {
         let g = got.clone();
         state.locate(&tokio::runtime::Handle::current(), Duration::from_millis(150), move |l| *g.lock().unwrap() = Some(l));
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(got.lock().unwrap().clone(), Some(None), "超时后以 None 结束,Scene 回 FAILED");
+        assert_eq!(got.lock().unwrap().clone(), Some(None), "超时后以 None 结束，Scene 回 FAILED");
         // 迟到的报告不会再触发已经结束的请求。
         assert!(!state.report(located(1.0)));
     }
@@ -427,9 +427,9 @@ mod tests {
             assert!(l.is_some());
             wanted.set_wanted(true);
         });
-        assert_eq!(rescans.load(Ordering::SeqCst), 1, "位置是缓存的,脚本不会自己再报告,必须叫它报告");
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "位置是缓存的，脚本不会自己再报告，必须叫它报告");
         state.locate(&rt, Duration::from_secs(5), |_| {});
-        assert_eq!(rescans.load(Ordering::SeqCst), 1, "卡片已经靠这个位置显示着:脚本的每次报告都会回 true,不用再叫");
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "卡片已经靠这个位置显示着：脚本的每次报告都会回 true，不用再叫");
     }
 
     #[tokio::test]

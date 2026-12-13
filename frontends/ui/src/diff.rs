@@ -615,11 +615,11 @@ mod tests {
 
     #[test]
     fn punctuation_case_and_spacing_are_not_differences() {
-        let a = choice_layout(&["你好,世界。", "你好，世界！"]);
+        let a = choice_layout(&["你好，世界。", "你好，世界！"]);
         assert!(!a.aligned && a.rows.iter().all(|r| r.diffs == 0));
         let b = choice_layout(&["OK 你好", "ok你好"]);
         assert!(!b.aligned);
-        let marks = lane_marks(&["你好,世界。OK", "你好，世界！ok"], false);
+        let marks = lane_marks(&["你好，世界。OK", "你好，世界！ok"], false);
         assert!(marks.iter().all(|m| m.segs.iter().all(|(_, d)| !d)));
     }
 
@@ -699,7 +699,7 @@ mod tests {
             }
             for c in 0..row.full.len() {
                 let widths: Vec<usize> = row.folds.iter().map(|l| l[c].text.chars().count()).collect();
-                assert!(widths.windows(2).all(|w| w[1] <= w[0]), "列 {c} 越折越长: {widths:?}");
+                assert!(widths.windows(2).all(|w| w[1] <= w[0]), "列 {c} 越折越长：{widths:?}");
                 for level in &row.folds {
                     assert_eq!(level[c].diff, row.full[c].diff);
                     if row.full[c].diff {

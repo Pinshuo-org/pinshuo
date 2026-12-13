@@ -72,14 +72,14 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
     // 设置面板的快照模式只是渲染图片,不能顺手占用真的辅助进程 socket:要求显式给一个临时 socket。
     let args: Vec<String> = std::env::args().skip(1).collect();
     if settings_panel::snapshot_dir_from(&args, std::env::var("PINSHUO_UI_SETTINGS_SNAPSHOT").ok().as_deref()).is_some() {
-        return Err("设置快照模式必须同时给 --listen <临时 socket>,否则会占用真实的辅助进程 socket".into());
+        return Err("设置快照模式必须同时给 --listen <临时 socket>，否则会占用真实的辅助进程 socket".into());
     }
     default_listen().map(|path| (path, false))
 }
 
 #[cfg(unix)]
 fn default_listen() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 --listen,也没有 XDG_RUNTIME_DIR")?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 --listen，也没有 XDG_RUNTIME_DIR")?;
     Ok(PathBuf::from(runtime).join("pinshuo-ui.sock"))
 }
 
@@ -87,7 +87,7 @@ fn default_listen() -> Result<PathBuf, String> {
 /// (`frontends/core/src/ui_client.rs` 的 `windows_default_pipe_name`):两边都不带版本号,改一边要改另一边。
 #[cfg(windows)]
 fn default_listen() -> Result<PathBuf, String> {
-    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).ok_or("没有 --listen,也没有 USERNAME")?;
+    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).ok_or("没有 --listen，也没有 USERNAME")?;
     let clean: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
     Ok(PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-{clean}")))
 }

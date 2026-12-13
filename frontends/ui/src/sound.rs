@@ -410,7 +410,7 @@ mod tests {
     fn start_is_short_and_done_is_lower_and_longer() {
         let start = samples(Kind::Start, DEFAULT_STYLE, VOLUME);
         let done = samples(Kind::Done, DEFAULT_STYLE, VOLUME);
-        assert!((start.len() as f64 / SAMPLE_RATE as f64) <= START_MAX_SECONDS + 1e-9, "开始音必须 ≤ 200 毫秒:麦克风开着");
+        assert!((start.len() as f64 / SAMPLE_RATE as f64) <= START_MAX_SECONDS + 1e-9, "开始音必须 ≤ 200 毫秒：麦克风开着");
         assert!(done.len() > start.len(), "完成音比开始音长");
         // 峰值 ≈ 0.30 满量程。
         for s in [&start, &done] {
@@ -425,15 +425,15 @@ mod tests {
     #[test]
     fn every_style_has_a_short_start_and_a_done_and_both_are_audible() {
         assert_eq!(styles().count(), 9);
-        assert_eq!(styles().next(), Some(("woodblock", "木鱼")), "木鱼排第一,也是默认");
+        assert_eq!(styles().next(), Some(("woodblock", "木鱼")), "木鱼排第一，也是默认");
         for (name, _) in styles() {
             let start = samples(Kind::Start, name, 0.5);
             let done = samples(Kind::Done, name, 0.5);
-            assert!(start.len() as f64 / SAMPLE_RATE as f64 <= START_MAX_SECONDS + 1e-9, "{name}:开始音 {} 秒", start.len() as f64 / SAMPLE_RATE as f64);
+            assert!(start.len() as f64 / SAMPLE_RATE as f64 <= START_MAX_SECONDS + 1e-9, "{name}：开始音 {} 秒", start.len() as f64 / SAMPLE_RATE as f64);
             assert!(!done.is_empty(), "{name}");
             for s in [&start, &done] {
                 let peak = s.iter().map(|x| x.unsigned_abs() as f64).fold(0.0, f64::max) / 32767.0;
-                assert!((peak - 0.5).abs() < 0.01, "{name}:峰值 {peak}");
+                assert!((peak - 0.5).abs() < 0.01, "{name}：峰值 {peak}");
             }
         }
     }
@@ -489,12 +489,12 @@ mod tests {
     #[test]
     fn cue_fires_once_per_event_and_never_for_failures() {
         assert_eq!(cue(None, Some((1, 0))), Some(Kind::Start), "开始录音");
-        assert_eq!(cue(Some((1, 0)), Some((1, 0))), None, "音量更新重发 Scene,不能再响");
+        assert_eq!(cue(Some((1, 0)), Some((1, 0))), None, "音量更新重发 Scene，不能再响");
         assert_eq!(cue(Some((1, 0)), Some((2, 0))), None, "进入识别不响");
         assert_eq!(cue(Some((2, 0)), Some((3, 1))), Some(Kind::Done), "最终文字上屏");
         assert_eq!(cue(Some((3, 1)), Some((3, 1))), None, "同一个结果只响一次");
         for outcome in [2, 3, 4] {
-            assert_eq!(cue(Some((2, 0)), Some((3, outcome))), None, "没听到、取消、失败都不出声({outcome})");
+            assert_eq!(cue(Some((2, 0)), Some((3, outcome))), None, "没听到、取消、失败都不出声（{outcome}）");
         }
         assert_eq!(cue(Some((3, 1)), None), None, "面板收起不响");
         assert_eq!(cue(Some((3, 1)), Some((1, 0))), Some(Kind::Start), "下一次按住又响");
@@ -607,8 +607,8 @@ mod tests {
         preview2.play("drop", "low");
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let text = std::fs::read_to_string(&log).unwrap();
-        assert!(!text.contains("done-sine-"), "旧试听的第二声被打断:{text}");
-        assert!(text.contains("done-drop-"), "新的试听完整放完:{text}");
+        assert!(!text.contains("done-sine-"), "旧试听的第二声被打断：{text}");
+        assert!(text.contains("done-drop-"), "新的试听完整放完：{text}");
     }
 
     #[cfg(unix)]
@@ -637,6 +637,6 @@ mod tests {
         let started = std::time::Instant::now();
         player.play(Kind::Start);
         player.play(Kind::Done);
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "play 不能等播放器:{:?}", started.elapsed());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "play 不能等播放器：{:?}", started.elapsed());
     }
 }

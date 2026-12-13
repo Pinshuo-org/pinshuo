@@ -245,7 +245,7 @@ fn why(reason: i32, detail: &str) -> String {
         (false, true) => reason.to_string(),
         (true, false) => detail,
         (false, false) if detail.contains(reason) => detail,
-        (false, false) => format!("{reason}:{detail}"),
+        (false, false) => format!("{reason}：{detail}"),
     }
 }
 
@@ -253,7 +253,7 @@ fn with_why(head: String, why: String) -> String {
     if why.is_empty() {
         head
     } else {
-        format!("{head}({why})")
+        format!("{head}（{why}）")
     }
 }
 
@@ -264,16 +264,16 @@ fn state_of(value: i32) -> ServiceState {
 fn capability_row(status: &CapabilityStatus) -> Row {
     let name = capability_name(status.capability);
     let (text, level, state, detail) = match state_of(status.state) {
-        ServiceState::Available => (format!("{name}:可用"), Level::Ok, "可用", String::new()),
+        ServiceState::Available => (format!("{name}：可用"), Level::Ok, "可用", String::new()),
         ServiceState::Degraded => {
             let detail = why(status.reason, &status.detail);
-            (with_why(format!("{name}:降级"), detail.clone()), Level::Warn, "降级", detail)
+            (with_why(format!("{name}：降级"), detail.clone()), Level::Warn, "降级", detail)
         }
         ServiceState::Unavailable => {
             let detail = why(status.reason, &status.detail);
-            (with_why(format!("{name}:不可用"), detail.clone()), Level::Down, "不可用", detail)
+            (with_why(format!("{name}：不可用"), detail.clone()), Level::Down, "不可用", detail)
         }
-        ServiceState::Unspecified => (format!("{name}:未知"), Level::Unknown, "未知", String::new()),
+        ServiceState::Unspecified => (format!("{name}：未知"), Level::Unknown, "未知", String::new()),
     };
     Row { key: capability_key(status.capability).to_string(), ..node(Kind::Capability, level, name, state, detail, text) }
 }
@@ -287,16 +287,16 @@ fn backend_row(backend: &BackendStatus) -> Row {
     let id = if backend.backend_id.is_empty() { backend.engine_id.as_str() } else { backend.backend_id.as_str() };
     let (name, color) = engines::describe(id);
     let caps: Vec<&str> = backend.capabilities.iter().map(|c| capability_name(*c)).collect();
-    let caps = if caps.is_empty() { String::new() } else { format!("(用于{})", caps.join("、")) };
+    let caps = if caps.is_empty() { String::new() } else { format!("（用于{}）", caps.join("、")) };
     let (text, level, state, detail) = if !backend.connected {
         let detail = why(backend.reason, &backend.detail);
-        (with_why(format!("{name}:未运行"), detail.clone()), Level::Down, "未运行", detail)
+        (with_why(format!("{name}：未运行"), detail.clone()), Level::Down, "未运行", detail)
     } else {
         let detail = why(backend.reason, &backend.detail);
         match state_of(backend.state) {
-            ServiceState::Unavailable => (with_why(format!("{name}:不可用"), detail.clone()), Level::Down, "不可用", detail),
-            ServiceState::Degraded => (with_why(format!("{name}:降级"), detail.clone()), Level::Warn, "降级", detail),
-            _ => (format!("{name}:运行中{caps}"), Level::Ok, "运行中", String::new()),
+            ServiceState::Unavailable => (with_why(format!("{name}：不可用"), detail.clone()), Level::Down, "不可用", detail),
+            ServiceState::Degraded => (with_why(format!("{name}：降级"), detail.clone()), Level::Warn, "降级", detail),
+            _ => (format!("{name}：运行中{caps}"), Level::Ok, "运行中", String::new()),
         }
     };
     let keys = backend.capabilities.iter().map(|c| capability_key(*c)).filter(|k| *k != "unknown").collect();
@@ -321,29 +321,29 @@ pub fn build(presence: &Presence) -> Model {
         Presence::NoFrontend => {
             return Model {
                 level: Level::Unknown,
-                tooltip: "拼说:前端未连接".to_string(),
+                tooltip: "拼说：前端未连接".to_string(),
                 rows: vec![
-                    node(Kind::Frontend, Level::Unknown, "前端", "未连接", "输入法没有运行,或还没有激活".to_string(), "前端:未连接(输入法没有运行,或还没有激活)".to_string()),
-                    node(Kind::Gateway, Level::Unknown, "Gateway", "未知", String::new(), "Gateway:未知".to_string()),
+                    node(Kind::Frontend, Level::Unknown, "前端", "未连接", "输入法没有运行，或还没有激活".to_string(), "前端：未连接（输入法没有运行，或还没有激活）".to_string()),
+                    node(Kind::Gateway, Level::Unknown, "Gateway", "未知", String::new(), "Gateway：未知".to_string()),
                 ],
             };
         }
         Presence::Frontend(overview) => overview,
     };
-    let mut rows = vec![node(Kind::Frontend, Level::Ok, "前端", "已连接", String::new(), "前端:已连接".to_string())];
+    let mut rows = vec![node(Kind::Frontend, Level::Ok, "前端", "已连接", String::new(), "前端：已连接".to_string())];
     match GatewayLink::try_from(overview.gateway).unwrap_or(GatewayLink::Unspecified) {
         GatewayLink::Unreachable => {
             let detail = clip(&overview.detail);
-            let text = with_why("Gateway:连不上,正在重连".to_string(), detail.clone());
-            let detail = if detail.is_empty() { "正在重连".to_string() } else { format!("正在重连:{detail}") };
+            let text = with_why("Gateway：连不上，正在重连".to_string(), detail.clone());
+            let detail = if detail.is_empty() { "正在重连".to_string() } else { format!("正在重连：{detail}") };
             rows.push(node(Kind::Gateway, Level::Down, "Gateway", "连不上", detail, text));
-            return Model { level: Level::Down, tooltip: "拼说:Gateway 连不上".to_string(), rows };
+            return Model { level: Level::Down, tooltip: "拼说：Gateway 连不上".to_string(), rows };
         }
         GatewayLink::Unspecified => {
-            rows.push(node(Kind::Gateway, Level::Unknown, "Gateway", "检查中", String::new(), "Gateway:检查中".to_string()));
-            return Model { level: Level::Unknown, tooltip: "拼说:正在检查 Gateway".to_string(), rows };
+            rows.push(node(Kind::Gateway, Level::Unknown, "Gateway", "检查中", String::new(), "Gateway：检查中".to_string()));
+            return Model { level: Level::Unknown, tooltip: "拼说：正在检查 Gateway".to_string(), rows };
         }
-        GatewayLink::Connected => rows.push(node(Kind::Gateway, Level::Ok, "Gateway", "在线", String::new(), "Gateway:在线".to_string())),
+        GatewayLink::Connected => rows.push(node(Kind::Gateway, Level::Ok, "Gateway", "在线", String::new(), "Gateway：在线".to_string())),
     }
 
     let capabilities: Vec<Row> = overview.capabilities.iter().map(capability_row).collect();
@@ -372,13 +372,13 @@ pub fn build(presence: &Presence) -> Model {
                 .filter(|c| state_of(c.state) == ServiceState::Unavailable)
                 .map(|c| capability_name(c.capability))
                 .collect();
-            format!("拼说:{}不可用", down.join("、"))
+            format!("拼说：{}不可用", down.join("、"))
         }
-        _ if total > 0 && running < total => format!("拼说:{running}/{total} 个后端在运行"),
-        Level::Warn => "拼说:部分降级".to_string(),
-        Level::Unknown => "拼说:状态未知".to_string(),
-        Level::Ok if total > 0 => format!("拼说:正常,{running} 个后端在运行"),
-        Level::Ok => "拼说:正常".to_string(),
+        _ if total > 0 && running < total => format!("拼说：{running}/{total} 个后端在运行"),
+        Level::Warn => "拼说：部分降级".to_string(),
+        Level::Unknown => "拼说：状态未知".to_string(),
+        Level::Ok if total > 0 => format!("拼说：正常，{running} 个后端在运行"),
+        Level::Ok => "拼说：正常".to_string(),
     };
 
     if !capabilities.is_empty() {
@@ -442,25 +442,25 @@ mod tests {
     fn no_frontend_is_unknown_and_says_so() {
         let model = build(&Presence::NoFrontend);
         assert_eq!(model.level, Level::Unknown);
-        assert_eq!(model.tooltip, "拼说:前端未连接");
-        assert!(texts(&model)[0].contains("前端:未连接"));
-        assert!(texts(&model)[1].contains("Gateway:未知"), "前端不在线时不知道 Gateway 的情况,不能说在线或不在线");
+        assert_eq!(model.tooltip, "拼说：前端未连接");
+        assert!(texts(&model)[0].contains("前端：未连接"));
+        assert!(texts(&model)[1].contains("Gateway：未知"), "前端不在线时不知道 Gateway 的情况，不能说在线或不在线");
     }
 
     #[test]
     fn everything_running_is_ok_and_lists_gateway_capabilities_and_backends() {
         let model = build(&Presence::Frontend(healthy()));
         assert_eq!(model.level, Level::Ok);
-        assert_eq!(model.tooltip, "拼说:正常,2 个后端在运行");
+        assert_eq!(model.tooltip, "拼说：正常，2 个后端在运行");
         assert_eq!(
             texts(&model),
             vec![
-                "前端:已连接",
-                "Gateway:在线",
-                "拼音:可用",
-                "语音:可用",
-                "豆包:运行中(用于拼音、语音) · 容器 · 本地",
-                "Fun-ASR:运行中(用于语音) · 容器 · 本地",
+                "前端：已连接",
+                "Gateway：在线",
+                "拼音：可用",
+                "语音：可用",
+                "豆包：运行中（用于拼音、语音） · 容器 · 本地",
+                "Fun-ASR：运行中（用于语音） · 容器 · 本地",
             ]
         );
     }
@@ -473,15 +473,15 @@ mod tests {
         overview.detail = "连接被拒绝".into();
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Down);
-        assert_eq!(model.tooltip, "拼说:Gateway 连不上");
-        assert_eq!(texts(&model), vec!["前端:已连接", "Gateway:连不上,正在重连(连接被拒绝)"]);
+        assert_eq!(model.tooltip, "拼说：Gateway 连不上");
+        assert_eq!(texts(&model), vec!["前端：已连接", "Gateway：连不上，正在重连（连接被拒绝）"]);
     }
 
     #[test]
     fn link_not_tried_yet_is_unknown_not_down() {
         let model = build(&Presence::Frontend(ServiceOverview::default()));
         assert_eq!(model.level, Level::Unknown);
-        assert_eq!(texts(&model)[1], "Gateway:检查中");
+        assert_eq!(texts(&model)[1], "Gateway：检查中");
     }
 
     #[test]
@@ -489,10 +489,10 @@ mod tests {
         let mut overview = healthy();
         overview.backends[1] = backend("funasr", &[Capability::Speech], false, ServiceState::Unavailable, StatusReason::Unreachable, "拒绝连接");
         let model = build(&Presence::Frontend(overview));
-        assert_eq!(model.level, Level::Warn, "语音仍有别的后端可用,整体只是警告");
-        assert_eq!(model.tooltip, "拼说:1/2 个后端在运行");
-        assert!(texts(&model).contains(&"Fun-ASR:未运行(连不上:拒绝连接) · 容器 · 本地"), "{:?}", texts(&model));
-        assert!(texts(&model).contains(&"语音:可用"));
+        assert_eq!(model.level, Level::Warn, "语音仍有别的后端可用，整体只是警告");
+        assert_eq!(model.tooltip, "拼说：1/2 个后端在运行");
+        assert!(texts(&model).contains(&"Fun-ASR：未运行（连不上：拒绝连接） · 容器 · 本地"), "{:?}", texts(&model));
+        assert!(texts(&model).contains(&"语音：可用"));
     }
 
     #[test]
@@ -502,8 +502,8 @@ mod tests {
         overview.backends.truncate(0);
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Down);
-        assert_eq!(model.tooltip, "拼说:语音不可用");
-        assert!(texts(&model).contains(&"语音:不可用(未配置:没有登记语音后端)"));
+        assert_eq!(model.tooltip, "拼说：语音不可用");
+        assert!(texts(&model).contains(&"语音：不可用（未配置：没有登记语音后端）"));
     }
 
     #[test]
@@ -513,7 +513,7 @@ mod tests {
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Warn);
         // 说明里已经带了原因文字时不重复。
-        assert!(texts(&model).contains(&"语音:降级(响应变慢)"), "{:?}", texts(&model));
+        assert!(texts(&model).contains(&"语音：降级（响应变慢）"), "{:?}", texts(&model));
     }
 
     #[test]
@@ -522,7 +522,7 @@ mod tests {
         overview.backends.clear();
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Ok);
-        assert_eq!(model.tooltip, "拼说:正常");
+        assert_eq!(model.tooltip, "拼说：正常");
         assert_eq!(model.rows.len(), 4);
     }
 
@@ -532,7 +532,7 @@ mod tests {
         overview.backends = vec![backend("mystery", &[Capability::Speech], false, ServiceState::Unavailable, StatusReason::Other, &"很长".repeat(60))];
         let model = build(&Presence::Frontend(overview));
         let line = model.rows.iter().find(|r| r.text.contains("mystery")).expect("不认识的引擎原样显示标识");
-        assert!(line.text.chars().count() < 90, "说明被截断:{}", line.text);
+        assert!(line.text.chars().count() < 90, "说明被截断：{}", line.text);
         assert!(line.text.contains('…'));
     }
 
@@ -540,7 +540,7 @@ mod tests {
     fn json_carries_level_tooltip_and_rows_for_qml() {
         let json: serde_json::Value = serde_json::from_str(&build(&Presence::Frontend(healthy())).to_json()).unwrap();
         assert_eq!(json["level"], "ok");
-        assert_eq!(json["rows"][1]["text"], "Gateway:在线");
+        assert_eq!(json["rows"][1]["text"], "Gateway：在线");
         assert_eq!(json["rows"][1]["level"], "ok");
     }
 
@@ -552,17 +552,17 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         let rows = json["rows"].as_array().unwrap();
         let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["frontend", "gateway", "capability", "capability", "backend", "backend"], "顺序固定:前端、Gateway、能力、后端");
+        assert_eq!(kinds, ["frontend", "gateway", "capability", "capability", "backend", "backend"], "顺序固定：前端、Gateway、能力、后端");
         assert_eq!((rows[2]["key"].as_str(), rows[2]["name"].as_str(), rows[2]["state"].as_str()), (Some("pinyin"), Some("拼音"), Some("可用")));
         let doubao = &rows[4];
         assert_eq!((doubao["name"].as_str(), doubao["color"].as_str(), doubao["state"].as_str()), (Some("豆包"), Some(engines::describe("doubao").1), Some("运行中")));
         assert_eq!(doubao["caps"], serde_json::json!(["pinyin", "speech"]), "一个后端可以挂在不止一种能力下面");
         let funasr = &rows[5];
-        assert_eq!((funasr["state"].as_str(), funasr["level"].as_str(), funasr["detail"].as_str()), (Some("未运行"), Some("down"), Some("连不上:拒绝连接")));
-        assert_eq!(funasr["text"], "Fun-ASR:未运行(连不上:拒绝连接) · 容器 · 本地", "整行文字末尾带托管方式和位置,托盘提示和测试照读");
+        assert_eq!((funasr["state"].as_str(), funasr["level"].as_str(), funasr["detail"].as_str()), (Some("未运行"), Some("down"), Some("连不上：拒绝连接")));
+        assert_eq!(funasr["text"], "Fun-ASR：未运行（连不上：拒绝连接） · 容器 · 本地", "整行文字末尾带托管方式和位置，托盘提示和测试照读");
         assert_eq!((doubao["hosting"].as_str(), doubao["location"].as_str()), (Some("容器"), Some("本地")), "面板的胶囊读这两个字段");
         assert_eq!((rows[2]["hosting"].as_str(), rows[2]["location"].as_str()), (Some(""), Some("")), "只有后端行带托管方式和位置");
-        assert_eq!(doubao["usage"], "", "后端没有报告资源占用就是空的,不写成 0");
+        assert_eq!(doubao["usage"], "", "后端没有报告资源占用就是空的，不写成 0");
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
         let rows = json["rows"].as_array().unwrap();
         assert_eq!(rows[4]["usage"], "CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程");
         assert_eq!(rows[5]["usage"], "内存 1.5 GiB");
-        assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "整行文字末尾带资源占用,托盘提示照读");
+        assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "整行文字末尾带资源占用，托盘提示照读");
         assert_eq!(rows[2]["usage"], "", "只有后端行带资源占用");
     }
 
@@ -630,7 +630,7 @@ mod tests {
         overview.backends[0].resources = Some(BackendResources::default());
         let model = build(&Presence::Frontend(overview));
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
-        assert!(json["rows"][4]["meters"].is_null(), "空的资源消息和没有消息一样,面板不画计量");
+        assert!(json["rows"][4]["meters"].is_null(), "空的资源消息和没有消息一样，面板不画计量");
         assert!(json["rows"][5]["meters"].is_null());
     }
 
@@ -656,9 +656,9 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         let rows = json["rows"].as_array().unwrap();
         assert_eq!((rows[4]["hosting"].as_str(), rows[4]["location"].as_str()), (Some("进程"), Some("远程")));
-        assert_eq!(rows[4]["text"], "豆包:运行中(用于拼音、语音) · 进程 · 远程");
+        assert_eq!(rows[4]["text"], "豆包：运行中（用于拼音、语音） · 进程 · 远程");
         assert_eq!((rows[5]["hosting"].as_str(), rows[5]["location"].as_str()), (Some("未知"), Some("未知")));
-        assert_eq!(rows[5]["text"], "Fun-ASR:运行中(用于语音) · 托管方式未知 · 位置未知");
+        assert_eq!(rows[5]["text"], "Fun-ASR：运行中（用于语音） · 托管方式未知 · 位置未知");
         // 状态不受影响:托管方式和位置只是标注。
         assert_eq!(model.level, Level::Ok);
     }
@@ -671,7 +671,7 @@ mod tests {
         let model = build(&Presence::Frontend(overview));
         let gateway = &model.rows[1];
         assert_eq!((gateway.kind, gateway.name.as_str(), gateway.state.as_str()), (Kind::Gateway, "Gateway", "连不上"));
-        assert_eq!(gateway.detail, "正在重连:连接被拒绝");
+        assert_eq!(gateway.detail, "正在重连：连接被拒绝");
 
         let idle = build(&Presence::NoFrontend);
         assert_eq!((idle.rows[0].kind, idle.rows[0].state.as_str()), (Kind::Frontend, "未连接"));

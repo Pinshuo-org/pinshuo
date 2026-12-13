@@ -122,7 +122,7 @@ Window {
         if (!multiPinyin) return ""
         var on = [], off = []
         for (var i = 0; i < pLanes.length; ++i) (pLanes[i].on ? on : off).push(pLanes[i].name)
-        return "多路并行:" + on.join("、") + "参与" + (off.length ? ";" + off.join("、") + "已退出" : "")
+        return "多路并行：" + on.join("、") + "参与" + (off.length ? "；" + off.join("、") + "已退出" : "")
     }
     function noteLanes() {
         const raw = ui.pinyinLanes
@@ -1133,7 +1133,7 @@ Window {
                     clip: true
                     Behavior on width { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(140); easing.type: Easing.OutCubic } }
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: lane.name + (lane.on ? (lit ? ",给出了高亮的候选" : "") : ",已退出")
+                    Accessible.name: lane.name + (lane.on ? (lit ? "，给出了高亮的候选" : "") : "，已退出")
                     transform: Translate { x: Math.sin(chip.shake * 26) * 4 * chip.shake }
                     scale: chip.pop
                     Connections {
@@ -1211,7 +1211,7 @@ Window {
         transformOrigin: root.voicePlace === 2 ? Item.Center : (root.voicePlace === 3 ? Item.Bottom : Item.Top)
         clip: true
         Accessible.role: Accessible.StaticText
-        Accessible.name: "语音输入:" + root.stateLabel
+        Accessible.name: "语音输入：" + root.stateLabel
 
         Behavior on width { enabled: root.voiceShown && !root.calm; SpringAnimation { spring: 4.2; damping: 0.36; epsilon: 0.4 } }
         Behavior on height { enabled: root.voiceShown && !root.calm; NumberAnimation { duration: root.dur(260); easing.type: Easing.OutCubic } }
@@ -1844,7 +1844,7 @@ Window {
         scale: 0.7 + 0.3 * Math.min(root.mAppear, 1.04)
         transformOrigin: root.voicePlace === 2 ? Item.Center : (root.voicePlace === 3 ? Item.Bottom : Item.Top)
         Accessible.role: Accessible.StaticText
-        Accessible.name: root.choiceOn ? "选择更合适的语音结果," + root.diffLabel : "语音输入:" + root.laneStatusText
+        Accessible.name: root.choiceOn ? "选择更合适的语音结果，" + root.diffLabel : "语音输入：" + root.laneStatusText
 
         // ---------- 标题行:通道视图 ----------
         // 录音圆点:两圈光环向外扩散;识别时变淡呼吸
@@ -1986,7 +1986,7 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 Behavior on color { ColorAnimation { duration: root.dur(120) } }
                 Accessible.role: Accessible.Button
-                Accessible.name: root.focusDiffs ? "当前为差异聚焦,点击展开完整全文" : "当前为完整全文,点击切换差异聚焦"
+                Accessible.name: root.focusDiffs ? "当前为差异聚焦，点击展开完整全文" : "当前为完整全文，点击切换差异聚焦"
                 Rectangle {   // 亮着的那一半
                     x: 3 + (root.focusDiffs ? 0 : segFocus.implicitWidth + 14)
                     y: 3
@@ -2100,7 +2100,7 @@ Window {
                     }
                     readonly property bool pickable: !dormant && plain.length > 0
                     Accessible.role: pickable ? Accessible.Button : Accessible.StaticText
-                    Accessible.name: modelData.name + root.laneBadge(st) + (plain.length ? ":" + plain : "")
+                    Accessible.name: modelData.name + root.laneBadge(st) + (plain.length ? "：" + plain : "")
                     Accessible.onPressAction: if (pickable) ui.lanePick(index)
 
                     // 整行可点:点击即选用这一路此刻的文字(识别还在进行时;前端转成 SpeechChoose PICK_LANE)。没有文字的通道点不了。
@@ -2296,7 +2296,7 @@ Window {
                     border.color: Qt.rgba(firstColor.r, firstColor.g, firstColor.b, ma.containsMouse ? 0.62 : 0.36)
                     Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
                     Accessible.role: Accessible.Button
-                    Accessible.name: modelData.name + (selected ? ",已选中" : "") + ":" + plain
+                    Accessible.name: modelData.name + (selected ? "，已选中" : "") + "：" + plain
 
                     // 合并的项:从左到右的渐变边框
                     Canvas {
@@ -2571,7 +2571,7 @@ Window {
             border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.28)
             Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
             Accessible.role: Accessible.StaticText
-            Accessible.name: row ? "整句," + row.name + ":" + root.cellsText(row.full) : ""
+            Accessible.name: row ? "整句，" + row.name + "：" + root.cellsText(row.full) : ""
             Column {
                 x: 12
                 width: root.laneLeftW
@@ -2614,7 +2614,7 @@ Window {
             width: multi.width - 2 * root.cardPad
             height: root.compactBarH - 8
             Accessible.role: Accessible.Button
-            Accessible.name: root.compact ? root.choiceData.votes + " 路一致,另有 " + (root.choiceData.rows.length - 1) + " 种结果,点击展开" : ""
+            Accessible.name: root.compact ? root.choiceData.votes + " 路一致，另有 " + (root.choiceData.rows.length - 1) + " 种结果，点击展开" : ""
             Row {
                 id: voteRow
                 spacing: 3

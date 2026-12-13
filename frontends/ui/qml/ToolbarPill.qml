@@ -32,6 +32,8 @@ Item {
     readonly property color paper: themed ? pal.text : "#f2f0ea"        // 主要文字
     readonly property color mute: themed ? pal.mute : "#a9a79f"         // 次要文字、抓手、图标
     readonly property color hover: themed ? pal.hl : "#2c3038"          // 悬停和亮起的底色(卡片的高亮行色)
+    // 按下:在悬停底色上再叠一层次要文字色,四个按钮共用,明暗主题下都比悬停深(浅色主题)或亮(深色主题)一档
+    readonly property color press: Qt.tint(hover, Qt.alpha(mute, 0.28))
     readonly property color accent: themed ? pal.accent : "#f2f0ea"     // 标志的底色
     readonly property color onAccent: themed ? pal.onAccent : "#17191d" // 标志上的字
     readonly property color busyDot: themed ? pal.fresh : "#4a7bd9"     // 忙碌的点
@@ -41,6 +43,16 @@ Item {
     function dur(ms) { return calm ? 1 : Math.max(1, Math.round(ms * k)) }
 
     readonly property bool busy: ToolbarBridge.busyLabel !== ""
+
+    // 悬停提示:胶囊的窗口只盖住胶囊,画不出系统提示框,所以把名称那一格临时换成按钮的说明(格子宽度不变,胶囊和窗口不会改变大小)。
+    // 说的是点一下会发生什么;幽灵不接收输入,所以没有提示。
+    readonly property string hint: {
+        if (widthArea.containsMouse) return ToolbarBridge.fullWidth ? "切为半角符号" : "切为全角符号"
+        if (punctArea.containsMouse) return ToolbarBridge.chinesePunct ? "切为英文标点" : "切为中文标点"
+        if (gearArea.containsMouse) return "打开拼说设置"
+        if (closeArea.containsMouse) return "关闭工具栏"
+        return ""
+    }
 
     function screensJson() {
         const out = []
@@ -165,17 +177,30 @@ Item {
                     id: nameText
                     objectName: "nameText"
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: !pill.busy
+                    visible: !pill.busy && pill.hint === ""
                     text: "拼说 Pinshuo"
                     color: pill.paper
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
 
+                // 按钮的悬停说明:比名称小一号,放不下就省略(最长的六个字在默认字体下放得下)
+                Text {
+                    id: hintText
+                    objectName: "hintText"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: nameSlot.width
+                    visible: pill.hint !== ""
+                    text: pill.hint
+                    elide: Text.ElideRight
+                    color: pill.paper
+                    font.pixelSize: 13
+                }
+
                 Row {
                     id: busyLabel
                     objectName: "busyLabel"
-                    visible: pill.busy
+                    visible: pill.busy && pill.hint === ""
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 4
                     width: nameSlot.width
@@ -211,7 +236,7 @@ Item {
                 objectName: "widthBtn"
                 width: 26; height: 26; radius: 13
                 anchors.verticalCenter: parent.verticalCenter
-                color: ToolbarBridge.fullWidth ? pill.hover : (widthArea.containsMouse ? pill.hover : "transparent")
+                color: widthArea.pressed ? pill.press : (ToolbarBridge.fullWidth ? pill.hover : (widthArea.containsMouse ? pill.hover : "transparent"))
                 Text {
                     anchors.centerIn: parent
                     text: ToolbarBridge.fullWidth ? "全" : "半"
@@ -227,7 +252,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
-                    Accessible.name: ToolbarBridge.fullWidth ? "全角符号(点击切换为半角)" : "半角符号(点击切换为全角)"
+                    Accessible.name: ToolbarBridge.fullWidth ? "全角符号（点击切换为半角）" : "半角符号（点击切换为全角）"
                     onClicked: ToolbarBridge.toggleWidth()
                 }
             }
@@ -238,12 +263,12 @@ Item {
                 objectName: "punctBtn"
                 width: 26; height: 26; radius: 13
                 anchors.verticalCenter: parent.verticalCenter
-                color: ToolbarBridge.chinesePunct ? pill.hover : (punctArea.containsMouse ? pill.hover : "transparent")
+                color: punctArea.pressed ? pill.press : (ToolbarBridge.chinesePunct ? pill.hover : (punctArea.containsMouse ? pill.hover : "transparent"))
                 Text {
                     anchors.centerIn: parent
                     text: ToolbarBridge.chinesePunct ? "，。" : ",."
                     color: ToolbarBridge.chinesePunct ? pill.paper : pill.mute
-                    font.pixelSize: 11
+                    font.pixelSize: 12
                     font.weight: ToolbarBridge.chinesePunct ? Font.DemiBold : Font.Normal
                 }
                 MouseArea {
@@ -254,7 +279,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
-                    Accessible.name: ToolbarBridge.chinesePunct ? "中文标点(点击切换为英文标点)" : "英文标点(点击切换为中文标点)"
+                    Accessible.name: ToolbarBridge.chinesePunct ? "中文标点（点击切换为英文标点）" : "英文标点（点击切换为中文标点）"
                     onClicked: ToolbarBridge.togglePunct()
                 }
             }
@@ -264,12 +289,12 @@ Item {
                 id: gearBtn
                 width: 26; height: 26; radius: 13
                 anchors.verticalCenter: parent.verticalCenter
-                color: gearArea.containsMouse ? pill.hover : "transparent"
-                Text {
+                color: gearArea.pressed ? pill.press : (gearArea.containsMouse ? pill.hover : "transparent")
+                Icon {
                     anchors.centerIn: parent
-                    text: "⚙"
-                    color: pill.mute
-                    font.pixelSize: 15
+                    kind: "gear"
+                    size: 16
+                    color: gearArea.containsMouse ? pill.paper : pill.mute
                 }
                 MouseArea {
                     id: gearArea
@@ -288,12 +313,12 @@ Item {
                 id: closeBtn
                 width: 26; height: 26; radius: 13
                 anchors.verticalCenter: parent.verticalCenter
-                color: closeArea.containsMouse ? pill.hover : "transparent"
-                Text {
+                color: closeArea.pressed ? pill.press : (closeArea.containsMouse ? pill.hover : "transparent")
+                Icon {
                     anchors.centerIn: parent
-                    text: "✕"
-                    color: pill.mute
-                    font.pixelSize: 13
+                    kind: "close"
+                    size: 12
+                    color: closeArea.containsMouse ? pill.paper : pill.mute
                 }
                 MouseArea {
                     id: closeArea

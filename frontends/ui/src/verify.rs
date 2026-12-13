@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn segments_join_back_to_both_texts() {
-        let (draft, fin) = ("我想用写完输入,hegic code 也行", "我想用豆包输入,HagiCode 也行");
+        let (draft, fin) = ("我想用写完输入，hegic code 也行", "我想用豆包输入，HagiCode 也行");
         let segs = verify_segments(draft, fin);
         assert_eq!(segs.iter().map(|s| s.draft.as_str()).collect::<String>(), draft);
         assert_eq!(segs.iter().map(|s| s.fin.as_str()).collect::<String>(), fin);

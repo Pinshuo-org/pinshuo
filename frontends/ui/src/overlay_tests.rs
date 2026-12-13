@@ -28,7 +28,7 @@ pub(crate) struct Shot {
 impl Shot {
     pub(crate) fn take() -> Shot {
         let out = Command::new("grim").arg("-").output().expect("无法运行 grim");
-        assert!(out.status.success(), "grim 失败: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "grim 失败：{}", String::from_utf8_lossy(&out.stderr));
         let mut decoder = png::Decoder::new(std::io::Cursor::new(out.stdout));
         decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().expect("grim 的输出不是 PNG");
@@ -117,7 +117,7 @@ async fn settle() {
 
 fn near(actual: usize, expected: i64, what: &str) {
     let diff = (actual as i64 - expected).abs();
-    assert!(diff <= 2, "{what}: 期望约 {expected},实际 {actual}");
+    assert!(diff <= 2, "{what}: 期望约 {expected}，实际 {actual}");
 }
 
 /// 起辅助进程、握手、发一个 Placement(可选)和一个 Scene,等 SHOWN。
@@ -147,9 +147,9 @@ async fn expect_hello_overlay(inbound: &mut Streaming<HelperMessage>) {
             let f = h.features.expect("Hello 缺 features");
             assert!(f.overlay, "在 layer-shell 合成器里辅助进程必须报告 overlay=true");
             assert!(f.caret_follow, "在 layer-shell 合成器里辅助进程必须报告 caret_follow=true");
-            assert!(f.mouse_pick, "选择卡可以用鼠标点选,mouse_pick 为真(候选卡仍然是点击穿透的)");
+            assert!(f.mouse_pick, "选择卡可以用鼠标点选，mouse_pick 为真（候选卡仍然是点击穿透的）");
         }
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
 }
 
@@ -160,7 +160,7 @@ async fn overlay_card_goes_below_the_caret_and_disappears_when_hidden() {
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), card_scene(1)).await;
     let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
     near(x0, 400 - LEFT_OF_CARET, "卡片左缘在光标左缘左 6 像素");
-    near(y0, 326, "卡片在光标下方留 6 像素空隙(光标底 320)");
+    near(y0, 326, "卡片在光标下方留 6 像素空隙（光标底 320）");
     assert!(CARD_W.contains(&(x1 + 1 - x0)), "卡片宽度 {} 不在 240 到 560 之间", x1 + 1 - x0);
     near(y1 + 1 - y0, CARD_H, "卡片高度");
 
@@ -253,7 +253,7 @@ async fn overlay_card_flips_above_the_caret_near_the_bottom() {
     let helper = Helper::spawn("overlay-flip").await;
     let _keep = show(&helper, Some(placement_message(400.0, 690.0, 2.0, 20.0)), None, card_scene(1)).await;
     let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(y1 + 1, 684, "下方放不下:卡片底缘在光标顶(690)上方 6 像素");
+    near(y1 + 1, 684, "下方放不下：卡片底缘在光标顶（690）上方 6 像素");
     assert!(y0 < 690, "卡片没有翻到光标上方");
 }
 
@@ -264,7 +264,7 @@ async fn overlay_card_is_clamped_into_the_screen() {
     let _keep = show(&helper, Some(placement_message(1270.0, 300.0, 2.0, 20.0)), None, card_scene(1)).await;
     let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
     // 光标在第一块屏幕的右缘:卡片被夹到屏幕里,右缘离屏幕右缘留 8 像素(第二块屏幕从 1280 开始,卡片不能跨过去)。
-    assert!(x1 < 1280, "卡片越过了屏幕右缘(右缘 {x1})");
+    assert!(x1 < 1280, "卡片越过了屏幕右缘（右缘 {x1}）");
     near(x1 + 1, 1280 - 8, "卡片右缘离屏幕右缘 8 像素");
     assert!(CARD_W.contains(&(x1 + 1 - x0)), "卡片宽度 {} 不在 240 到 560 之间", x1 + 1 - x0);
 }
@@ -295,9 +295,9 @@ async fn overlay_card_moves_between_screens_without_being_hidden() {
         seq += 1;
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
-        let (x0, y0, _x1, _y1) = Shot::take().bright_box().unwrap_or_else(|| panic!("{what}:屏幕上没有卡片"));
-        near(x0, want_x, &format!("{what}:卡片左缘"));
-        near(y0, want_y, &format!("{what}:卡片上沿"));
+        let (x0, y0, _x1, _y1) = Shot::take().bright_box().unwrap_or_else(|| panic!("{what}：屏幕上没有卡片"));
+        near(x0, want_x, &format!("{what}：卡片左缘"));
+        near(y0, want_y, &format!("{what}：卡片上沿"));
     }
 }
 
@@ -317,8 +317,8 @@ async fn overlay_voice_panel_uses_the_fallback_position() {
     let (tx, mut inbound) = show(&helper, None, None, voice_scene(1)).await;
     let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
     let cx = (x0 + x1 + 1) / 2;
-    assert!(cx.abs_diff(640) <= 2 || cx.abs_diff(1920) <= 2, "面板没有水平居中于任何一块屏幕(中心 {cx})");
-    near(y0, 86, "默认位置:上中,胶囊上沿在屏幕高度的 12% 处");
+    assert!(cx.abs_diff(640) <= 2 || cx.abs_diff(1920) <= 2, "面板没有水平居中于任何一块屏幕（中心 {cx}）");
+    near(y0, 86, "默认位置：上中，胶囊上沿在屏幕高度的 12% 处");
     near(y1 + 1 - y0, 52, "语音胶囊的高度");
 
     // 指定输出:面板必须在指定的那块屏幕上,无论主屏幕是哪块。
@@ -330,7 +330,7 @@ async fn overlay_voice_panel_uses_the_fallback_position() {
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
         let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-        near((x0 + x1 + 1) / 2, center, &format!("指定输出 {name}:面板居中于它"));
+        near((x0 + x1 + 1) / 2, center, &format!("指定输出 {name}：面板居中于它"));
     }
 
     // 用户选了中:胶囊居中;选了下中:胶囊下沿离屏幕下沿 36 像素,向上生长。
@@ -343,7 +343,7 @@ async fn overlay_voice_panel_uses_the_fallback_position() {
         let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
         match position {
             PanelPosition::Middle => near((y0 + y1 + 1) / 2, 360, &format!("{what}")),
-            _ => near(y1 + 1, 720 - 36, &format!("{what}:下沿离屏幕下沿 36 像素")),
+            _ => near(y1 + 1, 720 - 36, &format!("{what}：下沿离屏幕下沿 36 像素")),
         }
     }
 }
@@ -375,7 +375,7 @@ async fn overlay_voice_panel_follows_the_screen_preference() {
     let helper = Helper::spawn_with_env("overlay-screen-missing", &[("PINSHUO_VOICE_SCREENS", "HEADLESS-9")]).await;
     let (_tx, _inbound) = show(&helper, Some(output_only_message("HEADLESS-1")), None, voice_scene(1)).await;
     let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-    near((x0 + x1 + 1) / 2, 640, "偏好的屏幕没连着,用前端报告的 HEADLESS-1");
+    near((x0 + x1 + 1) / 2, 640, "偏好的屏幕没连着，用前端报告的 HEADLESS-1");
 }
 
 #[tokio::test]
@@ -387,7 +387,7 @@ async fn overlay_is_a_layer_surface_and_does_not_touch_focus() {
     assert!(Shot::take().bright_box().is_some(), "卡片没有显示");
     // 普通窗口(xdg-toplevel)会出现在 sway 的窗口树里;layer-shell 的表面不会。
     let tree = sway_json("get_tree");
-    assert!(!tree.contains("pinshuo"), "辅助进程的窗口出现在窗口树里:它不是覆盖层");
+    assert!(!tree.contains("pinshuo"), "辅助进程的窗口出现在窗口树里：它不是覆盖层");
     // 焦点没有变:座位的聚焦状态与显示前一致。
     assert_eq!(sway_json("get_seats"), before, "显示卡片改变了座位的焦点状态");
 }
@@ -416,9 +416,9 @@ async fn overlay_toolbar_sits_bottom_right_and_is_a_layer_surface() {
     near(right, screen_right - 48, "胶囊右缘离屏幕右缘 48 像素");
     near(bottom, 720 - 140, "胶囊下沿离屏幕下沿 140 像素");
     near(y1 + 1 - y0, 52, "胶囊高度");
-    assert!(x1 + 1 - x0 > 150, "胶囊宽度 {} 太窄,不像带名字的胶囊", x1 + 1 - x0);
+    assert!(x1 + 1 - x0 > 150, "胶囊宽度 {} 太窄，不像带名字的胶囊", x1 + 1 - x0);
 
-    assert!(!sway_json("get_tree").contains("pinshuo"), "工具栏出现在窗口树里:它不是覆盖层");
+    assert!(!sway_json("get_tree").contains("pinshuo"), "工具栏出现在窗口树里：它不是覆盖层");
     assert_eq!(sway_json("get_seats"), before, "显示工具栏改变了座位的焦点状态");
 
     // 撤回:胶囊稍后消失(有一小段宽限防闪烁)。
@@ -441,7 +441,7 @@ async fn overlay_toolbar_goes_where_the_position_file_says() {
     tx.send(toolbar_message(true)).await.unwrap();
     settle().await;
     let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
-    near(x0, 1280 + 100, "第二块屏幕上,左缘 100");
+    near(x0, 1280 + 100, "第二块屏幕上，左缘 100");
     near(y0, 200, "上沿 200");
 }
 
@@ -454,7 +454,7 @@ pub(crate) struct VirtualPointer {
 impl VirtualPointer {
     pub(crate) fn start() -> VirtualPointer {
         use std::io::BufRead;
-        let program = std::env::var("PINSHUO_TEST_VPTR").expect("没有 PINSHUO_TEST_VPTR:请用 run-in-container.sh overlay 跑");
+        let program = std::env::var("PINSHUO_TEST_VPTR").expect("没有 PINSHUO_TEST_VPTR：请用 run-in-container.sh overlay 跑");
         let mut child = Command::new(program).args(["2560", "720"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("无法启动虚拟指针");
         let mut line = String::new();
         std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
@@ -498,7 +498,7 @@ pub(crate) async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    panic!("等了 10 秒仍然没有:{what}");
+    panic!("等了 10 秒仍然没有：{what}");
 }
 
 /// 前端发 OpenSettings:设置窗口真的出现在合成器的窗口树里,标题是“拼说设置”;再发一次(窗口已开)不会多开一个。
@@ -560,7 +560,7 @@ impl PrivateBus {
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn()
-            .expect("无法运行 dbus-daemon(容器镜像里要装 dbus-daemon)");
+            .expect("无法运行 dbus-daemon（容器镜像里要装 dbus-daemon）");
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
         let address = line.trim().to_string();
@@ -635,9 +635,9 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => {
             let f = h.features.expect("Hello 缺 features");
-            assert!(f.overlay && f.locates_system_popup, "装上了脚本,辅助进程必须报告 locates_system_popup");
+            assert!(f.overlay && f.locates_system_popup, "装上了脚本，辅助进程必须报告 locates_system_popup");
         }
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
     // start 是不等回复的调用,可能比 Hello 晚到一点。
     for _ in 0..40 {
@@ -647,8 +647,8 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let seen = calls.lock().unwrap().clone();
-    assert!(seen.iter().any(|c| c == "load:pinshuo-caret:true"), "KWin 没有收到有效的脚本: {seen:?}");
-    assert!(seen.iter().any(|c| c == "start"), "KWin 没有被要求运行脚本: {seen:?}");
+    assert!(seen.iter().any(|c| c == "load:pinshuo-caret:true"), "KWin 没有收到有效的脚本：{seen:?}");
+    assert!(seen.iter().any(|c| c == "start"), "KWin 没有被要求运行脚本：{seen:?}");
 
     // 前端没有光标,而脚本还没有报告过位置:辅助进程等一小会儿,等不到就失败,前端继续画系统候选窗。
     tx.send(placement_unknown()).await.unwrap();
@@ -666,7 +666,7 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
     settle().await;
     let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
     near(x0, 500 - LEFT_OF_CARET, "卡片左缘在系统候选窗左缘左 6 像素");
-    near(y0, 306, "卡片盖在系统候选窗的位置上(上沿 +6)");
+    near(y0, 306, "卡片盖在系统候选窗的位置上（上沿 +6）");
     // 有卡片时脚本得到 true:它把系统候选窗藏起来(透明度 0),不会和卡片叠在一起。
     assert!(report_popup(&script, 520.0, 320.0, 300.0, 150.0).await, "有卡片时必须让脚本藏起系统候选窗");
 
@@ -674,7 +674,7 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
     assert!(report_popup(&script, 500.0, 520.0, 300.0, 150.0).await);
     settle().await;
     let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    assert!(y1 < 720 && y0 < 520, "卡片没有跟着候选窗(上沿 {y0},下沿 {y1})");
+    assert!(y1 < 720 && y0 < 520, "卡片没有跟着候选窗（上沿 {y0}，下沿 {y1}）");
 
     // 收起:卡片消失,脚本再报告时得到 false,系统候选窗恢复。
     tx.send(scene_message(Scene { seq: 3, exit: ExitStyle::Immediate as i32, ..Default::default() })).await.unwrap();
@@ -731,10 +731,10 @@ async fn x11_window_is_placed_bypasses_the_window_manager_and_keeps_focus() {
     let _keep = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), card_scene(1)).await;
     let window = x11_window_of(&helper).await;
     let (x, y, w, _h) = x11_geometry(&window);
-    assert_eq!((x, y), (400 - LEFT_OF_CARET - SHADOW, 326 - SHADOW), "窗口原点应是卡片原点(394, 326)减去 14 像素的阴影边");
-    assert_eq!(w, 560 + 2 * SHADOW, "窗口宽度 = 卡片最大宽度 + 两侧阴影边,不随动画变");
+    assert_eq!((x, y), (400 - LEFT_OF_CARET - SHADOW, 326 - SHADOW), "窗口原点应是卡片原点（394, 326）减去 14 像素的阴影边");
+    assert_eq!(w, 560 + 2 * SHADOW, "窗口宽度 = 卡片最大宽度 + 两侧阴影边，不随动画变");
     let info = tool("xwininfo", &["-id", &window, "-all"]);
-    assert!(info.contains("Override Redirect State: yes"), "窗口没有绕过窗口管理器:\n{info}");
+    assert!(info.contains("Override Redirect State: yes"), "窗口没有绕过窗口管理器：\n{info}");
     assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "显示卡片改变了输入焦点");
 }
 
@@ -745,7 +745,7 @@ async fn x11_card_flips_and_is_clamped() {
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 690.0, 2.0, 20.0)), None, card_scene(1)).await;
     let window = x11_window_of(&helper).await;
     let (_x, y, _w, _h) = x11_geometry(&window);
-    assert_eq!(y + SHADOW + CARD_MAX_H, 684, "下方放不下:窗口里卡片贴着下沿,底缘在光标顶(690)上方 6 像素");
+    assert_eq!(y + SHADOW + CARD_MAX_H, 684, "下方放不下：窗口里卡片贴着下沿，底缘在光标顶（690）上方 6 像素");
 
     tx.send(placement_message(1270.0, 300.0, 2.0, 20.0)).await.unwrap();
     tx.send(scene_message(card_scene(2))).await.unwrap();
@@ -753,7 +753,7 @@ async fn x11_card_flips_and_is_clamped() {
     settle().await;
     let (x, _y, w, _h) = x11_geometry(&window);
     // 卡片宽度随内容,窗口宽度固定:卡片右缘 = 屏幕右缘 - 8,而卡片左缘 = 窗口左缘 + 14。
-    assert!(x + SHADOW >= 1280 - 8 - 560 && x + SHADOW <= 1280 - 8 - 240, "卡片没有夹进屏幕:窗口 x={x} w={w}");
+    assert!(x + SHADOW >= 1280 - 8 - 560 && x + SHADOW <= 1280 - 8 - 240, "卡片没有夹进屏幕：窗口 x={x} w={w}");
 }
 
 /// X11:工具栏是绕过窗口管理器的置顶窗口,按全局坐标摆;用 xdotool 真的按下、移动、松开:胶囊跟着走,松手后位置文件记下新位置;
@@ -767,15 +767,15 @@ async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => assert!(h.features.expect("Hello 缺 features").toolbar),
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
     tx.send(toolbar_message(true)).await.unwrap();
     let window = x11_window_of(&helper).await;
     settle().await;
     let (x, y, w, h) = x11_geometry(&window);
-    assert_eq!((x, y, h), (1280 - w - 48, 720 - 52 - 140, 52), "X11 默认位置:距右 48、距底 140,胶囊高 52");
+    assert_eq!((x, y, h), (1280 - w - 48, 720 - 52 - 140, 52), "X11 默认位置：距右 48、距底 140,胶囊高 52");
     let info = tool("xwininfo", &["-id", &window, "-all"]);
-    assert!(info.contains("Override Redirect State: yes"), "工具栏没有绕过窗口管理器:\n{info}");
+    assert!(info.contains("Override Redirect State: yes"), "工具栏没有绕过窗口管理器：\n{info}");
 
     // 拖动:按在左边的抓手上,向左上移 200x100。
     let (gx, gy) = (x + 18, y + 26);
@@ -816,18 +816,18 @@ async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "需要无 layer-shell 的合成器(weston):tests/run-in-container.sh overlay"]
+#[ignore = "需要无 layer-shell 的合成器（weston）：tests/run-in-container.sh overlay"]
 async fn no_overlay_without_layer_shell_and_it_says_so() {
     let helper = Helper::spawn("no-overlay").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => {
             let f = h.features.expect("Hello 缺 features");
-            assert!(!f.overlay, "合成器没有 layer-shell,不能报告 overlay=true");
-            assert!(!f.caret_follow, "合成器没有 layer-shell,不能报告 caret_follow=true");
+            assert!(!f.overlay, "合成器没有 layer-shell，不能报告 overlay=true");
+            assert!(!f.caret_follow, "合成器没有 layer-shell，不能报告 caret_follow=true");
             assert!(f.animation);
         }
-        other => panic!("期望 HelperHello,收到 {other:?}"),
+        other => panic!("期望 HelperHello，收到 {other:?}"),
     }
     tx.send(scene_message(card_scene(1))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
@@ -868,7 +868,7 @@ async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
     tool("xdotool", &["mousemove", &(cx + 20 + 12).to_string(), &(cy + 8 + 15).to_string(), "click", "1"]);
     match message_within(&mut inbound, 3000).await {
         Some(helper_message::Message::SegmentPicked(p)) => assert_eq!((p.scene_seq, p.index), (1, 0), "点第一块 = 第 0 段"),
-        other => panic!("点分段条应得到 SegmentPicked,实际 {other:?}"),
+        other => panic!("点分段条应得到 SegmentPicked，实际 {other:?}"),
     }
 
     // 点第二个候选行:行在分段条下面 gap 6,每行 40 高、间隔 2;页内下标 1,快照是这一页的。
@@ -876,7 +876,7 @@ async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
     tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
     match message_within(&mut inbound, 3000).await {
         Some(helper_message::Message::CandidatePicked(p)) => assert_eq!((p.scene_seq, p.index_in_page, p.snapshot), (1, 1, 1)),
-        other => panic!("点候选行应得到 CandidatePicked,实际 {other:?}"),
+        other => panic!("点候选行应得到 CandidatePicked，实际 {other:?}"),
     }
     assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "点选改变了输入焦点");
 }
@@ -889,6 +889,6 @@ async fn x11_a_plain_card_stays_click_through() {
     settle().await;
     let (cx, cy) = (394_i64, 326_i64);
     tool("xdotool", &["mousemove", &(cx + 100).to_string(), &(cy + 8 + 30 + 6 + 20).to_string(), "click", "1"]);
-    assert!(message_within(&mut inbound, 800).await.is_none(), "同步组合的卡片点击穿透,不应收到任何点选");
+    assert!(message_within(&mut inbound, 800).await.is_none(), "同步组合的卡片点击穿透，不应收到任何点选");
 }
 

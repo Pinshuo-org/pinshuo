@@ -384,22 +384,22 @@ mod tests {
         write_text_atomic(&path, "small").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "small");
         let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(leftovers.len(), 1, "没有留下临时文件: {leftovers:?}");
+        assert_eq!(leftovers.len(), 1, "没有留下临时文件：{leftovers:?}");
     }
 
     #[test]
     fn speech_engine_names_split_on_comma_plus_and_blanks_and_drop_junk() {
         assert_eq!(parse_speech_engines("doubao+sensevoice, xunfei\tazure\n"), names(&["doubao", "sensevoice", "xunfei", "azure"]));
         assert_eq!(parse_speech_engines("doubao,doubao,, + ,"), names(&["doubao"]), "重复和空项去掉");
-        assert_eq!(parse_speech_engines("local,doubao,sensevoice"), names(&["sensevoice", "doubao"]), "旧名字 local 读作 sensevoice,和新名字去重");
-        assert_eq!(parse_speech_engines("ok_1,my-backend,bad/path,../x,中文"), names(&["ok_1", "my-backend"]), "不合规的 id 丢掉");
+        assert_eq!(parse_speech_engines("local,doubao,sensevoice"), names(&["sensevoice", "doubao"]), "旧名字 local 读作 sensevoice，和新名字去重");
+        assert_eq!(parse_speech_engines("ok_1,my-backend,bad/path,../x，中文"), names(&["ok_1", "my-backend"]), "不合规的 id 丢掉");
         assert!(parse_speech_engines(" \n ,+ ").is_empty());
     }
 
     #[test]
     fn speech_engine_file_is_none_when_missing_or_empty() {
         let d = dir_with(&[("speech-engines", "sensevoice,doubao\n")]);
-        assert_eq!(speech_engines_file(Some(d.path())), Some(names(&["sensevoice", "doubao"])), "文件里的顺序照读,写的时候才排");
+        assert_eq!(speech_engines_file(Some(d.path())), Some(names(&["sensevoice", "doubao"])), "文件里的顺序照读，写的时候才排");
         let empty = dir_with(&[("speech-engines", " , \n")]);
         assert_eq!(speech_engines_file(Some(empty.path())), None);
         assert_eq!(speech_engines_file(Some(tempfile::tempdir().unwrap().path())), None);
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn pinyin_engines_parse_like_speech_ones_without_the_old_name_and_read_from_their_own_file() {
         assert_eq!(parse_pinyin_engines("doubao+wanxiang, sogou\tdoubao,,"), names(&["doubao", "wanxiang", "sogou"]));
-        assert_eq!(parse_pinyin_engines("local,bad/path"), names(&["local"]), "local 不改名;不合规的 id 丢掉");
+        assert_eq!(parse_pinyin_engines("local,bad/path"), names(&["local"]), "local 不改名；不合规的 id 丢掉");
         assert!(parse_pinyin_engines(" ,+ ").is_empty());
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("pinyin-engines"), "wanxiang doubao\n").unwrap();

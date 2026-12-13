@@ -355,11 +355,14 @@ pub fn notice_text(status: &CapabilityStatus) -> Option<String> {
         StatusReason::DependencyMissing => "缺少依赖",
         StatusReason::Unreachable => "连不上服务",
         StatusReason::NotConfigured => "未配置",
+        StatusReason::Failed => "引擎失败",
         _ => "",
     };
+    // 没有固定文字的原因(如请求超时,Gateway 归为 OTHER)用 detail 说明;detail 不含输入内容。
+    let why = if why.is_empty() { status.detail.trim().to_string() } else { why.to_string() };
     match ServiceState::try_from(status.state).unwrap_or(ServiceState::Unspecified) {
-        ServiceState::Degraded => Some(if why.is_empty() { format!("{what}变慢") } else { format!("{what}变慢:{why}") }),
-        ServiceState::Unavailable => Some(if why.is_empty() { format!("{what}暂不可用") } else { format!("{what}暂不可用:{why}") }),
+        ServiceState::Degraded => Some(if why.is_empty() { format!("{what}变慢") } else { format!("{what}变慢：{why}") }),
+        ServiceState::Unavailable => Some(if why.is_empty() { format!("{what}暂不可用") } else { format!("{what}暂不可用：{why}") }),
         _ => None,
     }
 }
@@ -423,7 +426,7 @@ mod tests {
         segments.extend((0..60).map(|i| seg(&format!("s{i}"), true, false)));
         let parsed: Value = serde_json::from_str(&segments_json(&segments)).unwrap();
         let arr = parsed.as_array().unwrap();
-        assert_eq!(arr.len(), 62, "下标要与协议一致,不截断");
+        assert_eq!(arr.len(), 62, "下标要与协议一致，不截断");
         assert_eq!(arr.iter().filter(|s| s["focused"] == true).count(), 1);
         assert_eq!(arr[0]["focused"], true);
     }
@@ -499,12 +502,14 @@ mod tests {
             usable: state != ServiceState::Unavailable,
         };
         assert_eq!(notice_text(&status(ServiceState::Available, StatusReason::None)), None);
-        assert_eq!(notice_text(&status(ServiceState::Degraded, StatusReason::SlowResponse)).as_deref(), Some("语音变慢:响应较慢"));
-        assert_eq!(notice_text(&status(ServiceState::Unavailable, StatusReason::Failed)).as_deref(), Some("语音暂不可用"));
+        assert_eq!(notice_text(&status(ServiceState::Degraded, StatusReason::SlowResponse)).as_deref(), Some("语音变慢：响应较慢"));
+        assert_eq!(notice_text(&status(ServiceState::Unavailable, StatusReason::Failed)).as_deref(), Some("语音暂不可用：引擎失败"));
+        let timed_out = CapabilityStatus { detail: "请求超过 2000 毫秒未返回".into(), ..status(ServiceState::Unavailable, StatusReason::Other) };
+        assert_eq!(notice_text(&timed_out).as_deref(), Some("语音暂不可用：请求超过 2000 毫秒未返回"));
         let scene = Scene { notice: Some(Notice { status: Some(status(ServiceState::Unavailable, StatusReason::Restarting)) }), ..Scene::default() };
         let v = View::from_scene(&scene);
         assert!(v.notice_visible);
-        assert_eq!(v.notice_text, "语音暂不可用:正在重启");
+        assert_eq!(v.notice_text, "语音暂不可用：正在重启");
     }
 
     #[test]
@@ -792,7 +797,7 @@ mod multi_tests {
             .collect();
         let json: Value = serde_json::from_str(&pinyin_lanes_json(&lanes)).unwrap();
         let got: Vec<&str> = json.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
-        assert_eq!(got, ids, "七路都在,顺序不变");
+        assert_eq!(got, ids, "七路都在，顺序不变");
         assert_eq!(json[6]["name"], "微信");
     }
 }

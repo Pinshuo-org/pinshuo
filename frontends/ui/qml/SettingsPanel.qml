@@ -319,7 +319,7 @@ Window {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 18
             width: sidebar.width - 40
-            text: "改动立即生效,无需保存"
+            text: "改动立即生效，无需保存"
             color: win.mute
             font.pixelSize: 12
             wrapMode: Text.Wrap
@@ -395,7 +395,7 @@ Window {
                         Text { text: "没有找到相关的设置"; color: win.ink; font.pixelSize: 15 }
                         Text {
                             width: parent.width
-                            text: "换个词试试,例如 屏幕、大小、工具栏,或 screen、size、toolbar。"
+                            text: "换个词试试，例如 屏幕、大小、工具栏，或 screen、size、toolbar。"
                             color: win.mute
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
@@ -643,7 +643,7 @@ Window {
                 Text {
                     visible: ch.overridden
                     width: body.width
-                    text: "来自环境变量 " + ch.entry.env + ",当前生效: " + backend.overrides[ch.entry.key]
+                    text: "来自环境变量 " + ch.entry.env + "，当前生效：" + backend.overrides[ch.entry.key]
                     color: win.mute
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
@@ -652,7 +652,7 @@ Window {
                 Text {
                     visible: !ch.matched
                     width: body.width
-                    text: "文件里的值是 " + backend.values[ch.entry.key] + ",不在上面的选项中,目前按这个值生效;选择一项即可改用选项。"
+                    text: "文件里的值是 " + backend.values[ch.entry.key] + "，不在上面的选项中，目前按这个值生效；选择一项即可改用选项。"
                     color: win.mute
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
@@ -663,7 +663,7 @@ Window {
                     id: stage
                     visible: ch.entry.preview === "voice-size"
                     readonly property var dims: [{ w: 230, h: 34 }, { w: 300, h: 104 }, { w: 340, h: 132 }]
-                    readonly property string sample: "今天下午三点开会,记得把设置面板的设计稿发给我,另外帮我订一张明天去上海的高铁票,最好是早上九点以前到,再提醒我带上身份证和笔记本电脑的充电器,晚上回来之前别忘了取快递。"
+                    readonly property string sample: "今天下午三点开会，记得把设置面板的设计稿发给我，另外帮我订一张明天去上海的高铁票，最好是早上九点以前到，再提醒我带上身份证和笔记本电脑的充电器，晚上回来之前别忘了取快递。"
                     width: body.width
                     height: 172
                     radius: 8
@@ -820,7 +820,7 @@ Window {
                                 border.width: tile.chosen ? 2 : 1
                                 border.color: tile.chosen ? win.ink : win.line
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: tile.modelData.label + (tile.modelData.single ? ",深浅随系统" : ",深色和浅色成对")
+                                Accessible.name: tile.modelData.label + (tile.modelData.single ? "，深浅随系统" : "，深色和浅色成对")
                                 Accessible.checked: tile.chosen
 
                                 Row {
@@ -909,7 +909,7 @@ Window {
                     Text {
                         visible: tg.overridden
                         width: tcol.width
-                        text: "来自环境变量 " + tg.entry.env + ",当前生效: " + (tg.on ? "开" : "关")
+                        text: "来自环境变量 " + tg.entry.env + "，当前生效：" + (tg.on ? "开" : "关")
                         color: win.mute
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
@@ -986,7 +986,7 @@ Window {
                 Text {
                     visible: sc.locked
                     width: sbody.width
-                    text: "来自环境变量 " + sc.entry.env + ",当前生效: " + backend.overrides[sc.entry.key] + "。取消这个环境变量后,才能在这里修改。"
+                    text: "来自环境变量 " + sc.entry.env + "，当前生效：" + backend.overrides[sc.entry.key] + "。取消这个环境变量后，才能在这里修改。"
                     color: win.mute
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
@@ -1038,8 +1038,8 @@ Window {
                             activeFocusOnTab: !sc.locked
                             Behavior on color { ColorAnimation { duration: 140 } }
                             Accessible.role: Accessible.CheckBox
-                            Accessible.name: "屏幕 " + tile.modelData.name + "," + tile.modelData.width + "×" + tile.modelData.height
-                                             + (tile.picked ? ",第 " + tile.modelData.rank + " 优先" : ",未选择")
+                            Accessible.name: "屏幕 " + tile.modelData.name + "，" + tile.modelData.width + "×" + tile.modelData.height
+                                             + (tile.picked ? "，第 " + tile.modelData.rank + " 优先" : "，未选择")
                             Accessible.checked: tile.picked
                             Keys.onSpacePressed: backend.toggleScreen(tile.modelData.number)
                             Keys.onReturnPressed: backend.toggleScreen(tile.modelData.number)
@@ -1107,7 +1107,7 @@ Window {
                     Text {
                         height: 28
                         verticalAlignment: Text.AlignVCenter
-                        text: backend.screenOrder.length > 0 ? "优先顺序" : "未设置,由系统决定"
+                        text: backend.screenOrder.length > 0 ? "优先顺序" : "未设置，由系统决定"
                         color: win.mute
                         font.pixelSize: 13
                     }
@@ -1130,7 +1130,7 @@ Window {
                                 spacing: 6
                                 Text { text: chip.modelData.index + 1; color: win.mute; font.pixelSize: 13; font.weight: Font.DemiBold }
                                 Text {
-                                    text: chip.modelData.label + (chip.modelData.connected ? "" : " (未连接)")
+                                    text: chip.modelData.label + (chip.modelData.connected ? "" : "（未连接）")
                                     color: win.ink
                                     font.pixelSize: 13
                                 }
@@ -1301,7 +1301,7 @@ Window {
                     Text {
                         visible: sk.overridden
                         width: skText.width
-                        text: "来自环境变量 " + sk.entry.env + ",当前生效: " + backend.values[sk.entry.key]
+                        text: "来自环境变量 " + sk.entry.env + "，当前生效：" + backend.values[sk.entry.key]
                         color: win.mute
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
@@ -1357,7 +1357,7 @@ Window {
                     Text {
                         visible: sk.editable && sk.picked === null && !sk.overridden
                         width: skText.width
-                        text: "文件里的键是 " + backend.values[sk.entry.key] + ",不在上面的选项中,目前按它生效;选一项即可换掉。"
+                        text: "文件里的键是 " + backend.values[sk.entry.key] + "，不在上面的选项中，目前按它生效；选一项即可换掉。"
                         color: win.mute
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
