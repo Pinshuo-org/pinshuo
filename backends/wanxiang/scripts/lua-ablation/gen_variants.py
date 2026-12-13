@@ -146,6 +146,12 @@ def build_variants(cur, orig):
             seen.append(m)
     for m in seen:
         add("lf-" + m, "只去掉 lua_filter %s" % m, f=[x for x in F if mod(x) != m])
+    # 逐个去掉 lua_translator(留一法)
+    for x in T:
+        m = mod(x)
+        if is_lua(x) and m:
+            add("lt-" + m, "只去掉 lua_translator %s" % m, t=[y for y in T if y != x])
+    # 逐个去掉 lua_processor(留一法;整组去掉已知无影响,这里只为完整)
     return V
 
 
