@@ -22,6 +22,25 @@ cargo xwin build --release --target x86_64-pc-windows-msvc -p pinshuo-latency
 `--timeout-ms`、`--json`。地址写法与 Gateway 一致;`unix:` 只在 Unix 上可用,TCP 连接开 `TCP_NODELAY`(和前端一样)。
 会开一个输入会话并逐键输入,不要在有人正用输入法时跑。
 
+## 直连后端引擎(`--engine`)
+
+多后端时逐键延迟混着传输、融合和别的后端,看不出是哪一路慢。加 `--engine`,地址写成后端自己的套接字(绕过 Gateway,走 `protocol/engine`),只量这一路:
+
+```sh
+cargo run --release -p pinshuo-latency -- unix:/run/user/1000/pinshuo/wanxiang.sock --engine --rounds 30
+```
+
+| 项目 | 量什么 |
+| --- | --- |
+| `rtt(GetHealth)` | 一次空请求的往返,不进输入法,是下限 |
+| `key <拼音>` | 每个字母键从发出 `PinyinKey` 到收到应答,分每个键、首键、末键 |
+
+输出末尾还有健康状态和每个键应答的候选数平均值。不量分段解析(`resolve`)。会占用后端一个会话 `latency-engine`,每轮和结束时都重置;只发字母键,不选词、不上屏,不写用户词库。后端没有就绪时直接报错退出。
+
+这样量出来的数字是"这一路自己"的:同一个后端,Gateway 里逐键由最慢的参与路决定,直连数字比它低说明慢的是别的路或融合。
+
+2026-12-13 的一个教训:`pinshuo-wanxiang` 容器连续运行两天后,直连逐键 p50 是 260 到 380 毫秒(进程里 `wanxiang-lts-zh-hans.gram` 驻留约 400 MB,一个工作线程在算);用同一份数据和镜像新起一个容器是 6 到 9 毫秒,重启线上容器后也回到 7 到 9 毫秒。所以万象的延迟要在容器运行了一段时间之后再量,不能只看刚部署的数字。原因没有查清。
+
 ## 一次测量(2026-12-09)
 
 同样 8 个容器、同样的 Gateway 配置,都是真实的拼音后端。
