@@ -23,7 +23,8 @@
 #                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
 
 # 长时间运行的自清洁(与 pinshuo.sh 的 runtime_opts 一致):失败重启、日志大小上限、每个服务的内存上限。
-#  - 内存上限(memswap_limit 与它相等,不拿交换空间兜底)是实测稳态用量的 1.5 到 2 倍;后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
+#  - 内存上限(memswap_limit 与它相等,不拿交换空间兜底)按实测的 cgroup 峰值定,只在 limits.env 里维护;这里每个服务写
+#    `${PINSHUO_MEM_<角色>:-<默认值>}`,默认值与 limits.env 一致(`bash deploy/tests/check-limits.sh` 检查)。后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
 #  - 日志用 k8s-file 驱动并设 max-size(journald 驱动不认它,所有容器共用一份全局额度);看日志用 `podman logs`。
 x-runtime: &runtime
   restart: on-failure
@@ -31,6 +32,16 @@ x-runtime: &runtime
     driver: k8s-file
     options:
       max-size: 10mb
+
+# 健康检查(决策见 deploy/README.md 的"健康检查"):镜像里的 pinshuo-healthcheck 调后端的 GetHealth,就绪或降级算健康。
+# 用 exec 形式(["CMD", ...]),不经 shell:万象、Gateway 的镜像是 FROM scratch,没有 shell。
+# start_period 内的失败不计入重试;连续 3 次失败(约 90 秒)才标为 unhealthy。compose 只标记状态,不自动重启:
+# 要让 podman 在 unhealthy 时重启容器,用 deploy/pinshuo.sh(--health-on-failure restart)。
+x-health: &health
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 60s
 
 services:
   # 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,默认不启动,用 `--profile wanxiang` 带上。
@@ -45,8 +56,11 @@ services:
       dockerfile: backends/wanxiang/Containerfile
     container_name: pinshuo-wanxiang
     <<: *runtime
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: ${PINSHUO_MEM_WANXIANG:-1536m}
+    memswap_limit: ${PINSHUO_MEM_WANXIANG:-1536m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/wanxiang.sock"]
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -66,8 +80,11 @@ services:
     image: ${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
     container_name: pinshuo-rime-ice
     <<: *runtime
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: ${PINSHUO_MEM_RIME_ICE:-1536m}
+    memswap_limit: ${PINSHUO_MEM_RIME_ICE:-1536m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/rime-ice.sock"]
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -94,8 +111,11 @@ services:
     image: ${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
     container_name: pinshuo-rime-frost
     <<: *runtime
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: ${PINSHUO_MEM_RIME_FROST:-1536m}
+    memswap_limit: ${PINSHUO_MEM_RIME_FROST:-1536m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/rime-frost.sock"]
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -127,8 +147,12 @@ services:
       dockerfile: backends/qingjian/Containerfile
     container_name: pinshuo-qingjian
     <<: *runtime
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: ${PINSHUO_MEM_QINGJIAN:-512m}
+    memswap_limit: ${PINSHUO_MEM_QINGJIAN:-512m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/qingjian.sock"]
+      start_period: 30s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -148,8 +172,12 @@ services:
       dockerfile: backends/libime/Containerfile
     container_name: pinshuo-libime
     <<: *runtime
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: ${PINSHUO_MEM_LIBIME:-512m}
+    memswap_limit: ${PINSHUO_MEM_LIBIME:-512m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/libime.sock"]
+      start_period: 30s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -169,8 +197,12 @@ services:
         ENGINE: sensevoice
     container_name: pinshuo-asr-sensevoice
     <<: *runtime
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: ${PINSHUO_MEM_SENSEVOICE:-1g}
+    memswap_limit: ${PINSHUO_MEM_SENSEVOICE:-1g}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/sensevoice.sock"]
+      start_period: 120s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -199,8 +231,12 @@ services:
         ENGINE: funasr
     container_name: pinshuo-asr-funasr
     <<: *runtime
-    mem_limit: 4g
-    memswap_limit: 4g
+    mem_limit: ${PINSHUO_MEM_FUNASR:-4g}
+    memswap_limit: ${PINSHUO_MEM_FUNASR:-4g}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/funasr.sock"]
+      start_period: 120s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -229,8 +265,12 @@ services:
         ENGINE: azure
     container_name: pinshuo-asr-azure
     <<: *runtime
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: ${PINSHUO_MEM_AZURE:-512m}
+    memswap_limit: ${PINSHUO_MEM_AZURE:-512m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/azure.sock"]
+      start_period: 60s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -261,8 +301,12 @@ services:
         ENGINE: qwen
     container_name: pinshuo-asr-qwen
     <<: *runtime
-    mem_limit: 5g
-    memswap_limit: 5g
+    mem_limit: ${PINSHUO_MEM_QWEN:-5g}
+    memswap_limit: ${PINSHUO_MEM_QWEN:-5g}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/qwen.sock"]
+      start_period: 120s
     init: true
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
@@ -289,8 +333,12 @@ services:
       dockerfile: gateway/Containerfile
     container_name: pinshuo-gateway
     <<: *runtime
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: ${PINSHUO_MEM_GATEWAY:-256m}
+    memswap_limit: ${PINSHUO_MEM_GATEWAY:-256m}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "--connect-only", "/run/pinshuo/gateway.sock"]
+      start_period: 20s
     stop_signal: SIGINT
     userns_mode: "keep-id:uid=1000,gid=1000"
     security_opt:

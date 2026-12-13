@@ -90,24 +90,85 @@ XUNFEI_SRC=backends/asr/services/xunfei/Containerfile
 have_source() { [ -f "$ADAPTERS_ROOT/$1" ]; }
 SOCK_PATH_MAX=107
 
-# 长时间运行的自清洁:每个容器都带内存上限、失败重启和日志大小上限。
+# 长时间运行的自清洁:每个容器都带内存上限、失败重启、日志大小上限和健康检查。
 #  - 内存上限(swap 与内存相等,不拿交换空间兜底):后端泄漏时只有这一个容器被杀,由重启策略拉起,Gateway 会自己重连,不拖垮整机。
-#    数值是实测稳态用量的 1.5 到 2 倍(sogou 约 1 GB、qwen 约 3.4 GB、funasr 约 2.6 GB、doubao 约 1.2 GB);换了更大的模型要相应调高。
+#    数值只在 limits.env 里(本仓库管开源后端和 Gateway,pinshuo-ime-adapters 的 deploy/limits.env 管商业后端),
+#    依据是实测的 cgroup 峰值;compose.yaml 用同样的默认值,`bash deploy/tests/check-limits.sh` 检查两边一致。
+#    单次覆盖:环境变量 PINSHUO_MEM_<角色大写,- 换成 _>,例如 PINSHUO_MEM_RIME_ICE=2g。
 #  - 日志用 k8s-file 驱动,单个容器日志超过 PINSHUO_LOG_MAX_SIZE(默认 10mb)就截断旧内容;journald 驱动不认 max-size,所有容器共用一份全局额度。
 #    用 `bash deploy/pinshuo.sh logs <名字>`(即 podman logs)看日志,不再走 journalctl。
+#  - 健康检查:镜像里的 pinshuo-healthcheck 调后端的 GetHealth(Gateway 只检查 socket 可连)。exec 形式,不经 shell(万象、Gateway 的镜像没有 shell)。
+#    连续 3 次(约 90 秒)不健康,podman 按 PINSHUO_HEALTH_ON_FAILURE 处理:restart(默认,重启容器)、kill、stop 或 none(只标记)。
+#    start-period 内的失败不计入,Wine 类后端的首次启动要几十秒。缺依赖(没挂前缀、没有方案数据)算健康,免得无谓重启。
+#    镜像没有 pinshuo-healthcheck 时(旧镜像)不加健康检查,重新 build 后才有。
 LOG_MAX_SIZE=${PINSHUO_LOG_MAX_SIZE:-10mb}
-# runtime_opts <角色>:把该容器的限制参数放进数组 RUNTIME_OPTS。
-runtime_opts() {
-  local mem
-  case "$1" in
-    gateway|azure) mem=512m ;;
-    wanxiang|sensevoice|xunfei) mem=1g ;;
-    funasr) mem=4g ;;
-    qwen) mem=5g ;;
-    doubao) mem=8g ;;
-    *) mem=1g ;;
+HEALTH_ON_FAILURE=${PINSHUO_HEALTH_ON_FAILURE:-restart}
+HEALTH_BIN=/usr/local/bin/pinshuo-healthcheck
+LIMITS_FILES=("$DEPLOY_DIR/limits.env" "$ADAPTERS_ROOT/deploy/limits.env")
+
+# limits_lookup <角色>:在 limits.env 里找角色的值(去掉注释和空白),没有就什么也不输出。
+limits_lookup() {
+  local f
+  for f in "${LIMITS_FILES[@]}"; do
+    [ -f "$f" ] || continue
+    awk -F= -v role="$1" '{ sub(/#.*/, ""); gsub(/[ \t]/, "") } $1 == role && $2 != "" { print $2; exit }' "$f"
+  done | head -n 1
+}
+
+# mem_limit_for <角色>:环境变量 > limits.env 的角色 > limits.env 的 default > 1g。值必须是 podman 的写法(数字加 k、m、g)。
+mem_limit_for() {
+  local var value
+  var=PINSHUO_MEM_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')
+  value=${!var:-}
+  [ -n "$value" ] || value=$(limits_lookup "$1")
+  [ -n "$value" ] || value=$(limits_lookup default)
+  [ -n "$value" ] || value=1g
+  case "$value" in
+    *[!0-9kKmMgG]*|"") die_usage "内存上限写法不对: $1=$value(要写成 512m、1g 这样)" ;;
   esac
+  printf '%s\n' "$value"
+}
+
+# health_start_period <角色>:首次启动要多久才算失败(秒)。
+health_start_period() {
+  case "$1" in
+    gateway) printf '20s\n' ;;
+    qingjian|libime) printf '30s\n' ;;
+    wanxiang|rime-ice|rime-frost|azure) printf '60s\n' ;;
+    *) printf '120s\n' ;;
+  esac
+}
+
+# runtime_opts <角色> [镜像]:把该容器的限制参数放进数组 RUNTIME_OPTS。
+# 镜像给了就检查里面有没有 pinshuo-healthcheck,没有就不加健康检查。socket 名等于角色名(gateway 是 gateway.sock)。
+runtime_opts() {
+  local role=$1 image=${2:-} mem check
+  mem=$(mem_limit_for "$role")
   RUNTIME_OPTS=(--memory "$mem" --memory-swap "$mem" --restart on-failure --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE")
+  if [ -n "$image" ] && image_has_healthcheck "$image"; then
+    if [ "$role" = gateway ]; then
+      check="[\"CMD\",\"$HEALTH_BIN\",\"--connect-only\",\"/run/pinshuo/$role.sock\"]"
+    else
+      check="[\"CMD\",\"$HEALTH_BIN\",\"/run/pinshuo/$role.sock\"]"
+    fi
+    RUNTIME_OPTS+=(--health-cmd "$check" --health-interval 30s --health-timeout 5s --health-retries 3
+      --health-start-period "$(health_start_period "$role")" --health-on-failure "$HEALTH_ON_FAILURE")
+  fi
+}
+
+# image_has_healthcheck <镜像>:镜像里有健康检查程序。结果按镜像缓存,一次 up 里同一镜像只看一次。
+declare -A HEALTH_IMAGE_CACHE=()
+image_has_healthcheck() {
+  local image=$1
+  if [ -z "${HEALTH_IMAGE_CACHE[$image]:-}" ]; then
+    if podman run --rm --entrypoint "$HEALTH_BIN" "$image" --help >/dev/null 2>&1; then
+      HEALTH_IMAGE_CACHE[$image]=yes
+    else
+      HEALTH_IMAGE_CACHE[$image]=no
+      printf '提示: 镜像 %s 里没有 %s,不加健康检查(重新 build 后才有)\n' "$image" "$HEALTH_BIN" >&2
+    fi
+  fi
+  [ "${HEALTH_IMAGE_CACHE[$image]}" = yes ]
 }
 
 usage() {
@@ -328,7 +389,7 @@ start_asr_engine() {
     envs+=(-e PULSE_SERVER=unix:/tmp/pulse-native)
     cmd+=(--level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40")
   fi
-  runtime_opts "$id"
+  runtime_opts "$id" "$image"
   podman run -d --name "$name" --init \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
@@ -378,7 +439,7 @@ start_wanxiang() {
     die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
   fi
   # 首次启动要部署方案,十几秒;期间 Gateway 里这一路显示"启动中",部署完自动可用。
-  runtime_opts wanxiang
+  runtime_opts wanxiang "$WANXIANG_IMAGE"
   podman run -d --name "$WANXIANG_CONTAINER" --init \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
@@ -412,7 +473,7 @@ start_rime_variant() {
   if [ -e "$sock" ] || [ -L "$sock" ]; then
     die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
   fi
-  runtime_opts "$id"
+  runtime_opts "$id" "$WANXIANG_IMAGE"
   podman run -d --name "$container" --init \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
@@ -442,7 +503,7 @@ start_prototype() {
   if [ -e "$sock" ] || [ -L "$sock" ]; then
     die_usage "发现残留的 socket 路径: $sock(请先运行 bash deploy/pinshuo.sh down 或手动清理)"
   fi
-  runtime_opts "$id"
+  runtime_opts "$id" "$image"
   local extra_mounts=() extra_args=()
   if [ "$id" = "qingjian" ] && [ -f "$QINGJIAN_DICT_DIR/dict.qj" ]; then
     extra_mounts+=(-v "$QINGJIAN_DICT_DIR:/data:ro")
@@ -576,7 +637,7 @@ cmd_up() {
       [ -f "$BRIDGE_EXE" ] || die_usage "缺少豆包辅助程序: $BRIDGE_EXE;可用 PINSHUO_BRIDGE 指定,或加 --gateway-only 仅启动 Gateway"
       [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(可用 PINSHUO_PULSE_SOCKET 指定)"
 
-      runtime_opts doubao
+      runtime_opts doubao "$DOUBAO_IMAGE"
       podman run -d --name "$DOUBAO_CONTAINER" --init \
         "${RUNTIME_OPTS[@]}" \
         --stop-signal SIGINT \
@@ -620,7 +681,7 @@ cmd_up() {
   if [ -d "$VOCABULARY_DIR" ]; then
     gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
   fi
-  runtime_opts gateway
+  runtime_opts gateway "$GATEWAY_IMAGE"
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
