@@ -100,11 +100,11 @@ LOG_MAX_SIZE=${PINSHUO_LOG_MAX_SIZE:-10mb}
 runtime_opts() {
   local mem
   case "$1" in
-    gateway|wanxiang|azure) mem=512m ;;
-    sensevoice|xunfei) mem=1g ;;
+    gateway|azure) mem=512m ;;
+    wanxiang|sensevoice|xunfei) mem=1g ;;
     funasr) mem=4g ;;
     qwen) mem=5g ;;
-    doubao) mem=2g ;;
+    doubao) mem=8g ;;
     *) mem=1g ;;
   esac
   RUNTIME_OPTS=(--memory "$mem" --memory-swap "$mem" --restart on-failure --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE")
