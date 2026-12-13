@@ -19,8 +19,9 @@ COPY . .
 # protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --profile container --locked -p pinshuo-gateway \
-    && install -D -m 0755 target/container/pinshuo-gateway /out/pinshuo-gateway
+    cargo build --profile container --locked -p pinshuo-gateway -p pinshuo-healthcheck \
+    && install -D -m 0755 target/container/pinshuo-gateway /out/pinshuo-gateway \
+    && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck
 
 # ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
 FROM ${RUNTIME_IMAGE} AS rootfs
@@ -58,6 +59,10 @@ COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 COPY --from=build /out/pinshuo-gateway /usr/local/bin/pinshuo-gateway
+# 健康检查程序(tools/pinshuo-healthcheck):镜像里没有 shell,所以用一个小二进制。Gateway 说的是客户端协议,用 --connect-only 只检查 socket 可连。
+# 健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令。检查在 compose 的 healthcheck 和
+# deploy/pinshuo.sh 的 --health-cmd 里定义(命令都是 pinshuo-healthcheck <socket>),见 deploy/README.md。
+COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 COPY deploy/gateway.example.toml /etc/pinshuo/gateway.toml
 
 USER pinshuo

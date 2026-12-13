@@ -29,6 +29,12 @@ RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install rust cargo gcc gcc-
 FROM toolchain AS build
 WORKDIR /src
 COPY . .
+# 健康检查程序属于根工作区(tools/pinshuo-healthcheck),这里的后端是独立工作区,所以单独构建一次。
+WORKDIR /src
+RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target-healthcheck,sharing=locked \
+    cargo build --profile container --locked -p pinshuo-healthcheck --target-dir /src/target-healthcheck \
+    && install -D -m 0755 /src/target-healthcheck/container/pinshuo-healthcheck /out/pinshuo-healthcheck
 WORKDIR /src/backends/libime
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/backends/libime/target,sharing=locked \
@@ -63,6 +69,7 @@ FROM scratch
 COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-libime /usr/local/bin/pinshuo-backend-libime
+COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 USER pinshuo
 ENTRYPOINT ["/usr/local/bin/pinshuo-backend-libime"]
 CMD ["--listen", "unix:/run/pinshuo/libime.sock", "--engine-id", "libime"]

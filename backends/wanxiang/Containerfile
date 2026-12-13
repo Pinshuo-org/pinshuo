@@ -32,8 +32,9 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --profile container --locked -p pinshuo-backend-wanxiang \
-    && install -D -m 0755 target/container/pinshuo-backend-wanxiang /out/pinshuo-backend-wanxiang
+    cargo build --profile container --locked -p pinshuo-backend-wanxiang -p pinshuo-healthcheck \
+    && install -D -m 0755 target/container/pinshuo-backend-wanxiang /out/pinshuo-backend-wanxiang \
+    && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck
 
 # ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
 FROM ${BASE_IMAGE} AS rootfs
@@ -66,6 +67,10 @@ COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 COPY --from=build /out/pinshuo-backend-wanxiang /usr/local/bin/pinshuo-backend-wanxiang
+# 健康检查程序(tools/pinshuo-healthcheck):镜像里没有 shell,用一个小二进制调 GetHealth。rime-ice、rime-frost 复用本镜像,各自的 socket 在编排里给。
+# 健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令。检查在 compose 的 healthcheck 和
+# deploy/pinshuo.sh 的 --health-cmd 里定义(命令都是 pinshuo-healthcheck <socket>),见 deploy/README.md。
+COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 
 # 托盘面板显示的"数据"大小统计这个目录(决策 0026,见 crates/pinshuo-resources)。
 ENV PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/wanxiang

@@ -15,8 +15,9 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p pinshuo-backend-asr \
-    && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr
+    cargo build --release --locked -p pinshuo-backend-asr -p pinshuo-healthcheck \
+    && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr \
+    && install -D -m 0755 target/release/pinshuo-healthcheck /out/pinshuo-healthcheck
 
 FROM ${RUNTIME_IMAGE}
 ARG ENGINE
@@ -35,6 +36,9 @@ RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --she
     && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
 
 COPY --from=build /out/pinshuo-backend-asr /usr/local/bin/pinshuo-backend-asr
+# 健康检查程序(tools/pinshuo-healthcheck)。健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令,
+# 在 compose 的 healthcheck 和 deploy/pinshuo.sh 的 --health-cmd 里定义,见 deploy/README.md。
+COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 # 共用基类在前,引擎自己的脚本在后(同名时引擎的优先)。脚本放同一个目录:引擎脚本靠同目录 import 基类。
 COPY backends/asr/services/common/ /opt/asr/
 COPY backends/asr/services/${ENGINE}/ /opt/asr/

@@ -1,0 +1,27 @@
+[package]
+name = "pinshuo-healthcheck"
+description = "容器健康检查程序:连上后端的 Unix socket 调 GetHealth,按状态给出退出码;也能只检查 socket 是否可连(Gateway 用)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_healthcheck"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-healthcheck"
+path = "src/main.rs"
+
+[dependencies]
+pinshuo-proto = { path = "../../crates/pinshuo-proto" }
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+tonic.workspace = true
+tower = { workspace = true, features = ["util"] }
+
+[dev-dependencies]
+tokio-stream.workspace = true
+tempfile.workspace = true
+pinshuo-backend-fake = { path = "../../backends/fake" }
