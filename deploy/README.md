@@ -8,6 +8,8 @@
 - `gateway.example.toml`:配置字段全量参考与默认值说明(含测试断言)。跨容器网络使用 `tcp:` 地址时可参照它。
 - `pinshuo.sh`:纯 rootless `podman` 编排脚本(无需开启 `podman.socket` 或安装 `docker-compose`),负责构建、启动、停止、查看状态与日志。
 - `compose.yaml`:标准 Compose 编排文件,适用于已启用 `podman.socket`(`systemctl --user enable --now podman.socket`)或 Docker Compose 的环境。
+- `limits.env`:容器内存上限的唯一来源(`角色=值`),`pinshuo.sh` 和 `compose.yaml` 都按它。商业后端的在私有仓库 `pinshuo-ime-adapters/deploy/limits.env`。
+- `tests/check-limits.sh`:检查 `limits.env`、compose 默认值和 `pinshuo.sh` 解析结果一致(不需要 podman)。
 
 ## 通路设计
 
@@ -52,6 +54,38 @@ PINSHUO_PREFIX="$HOME/.local/share/pinshuo/prefix" \
 PINSHUO_BRIDGE="<本机路径>" \
 podman compose -f deploy/compose.yaml up -d
 ```
+
+## 内存上限与健康检查
+
+### 内存上限
+
+- 数值只在 `limits.env` 里改。`pinshuo.sh` 读它;`compose.yaml` 每个服务写 `${PINSHUO_MEM_<角色>:-<默认值>}`,默认值要一致,改完跑 `bash deploy/tests/check-limits.sh`。
+- 单次覆盖:环境变量 `PINSHUO_MEM_<角色大写,- 换成 _>`,例如 `PINSHUO_MEM_RIME_ICE=2g bash deploy/pinshuo.sh up`。
+- 内存与 swap 相等,不拿交换空间兜底:后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
+- 取值依据是 cgroup 的 `memory.peak`(含页缓存)和 `memory.stat` 的 `anon`。2026-12-13 在本机的实测(开源部分):
+
+| 角色 | 峰值 | anon | 上限(原 → 现) |
+| --- | --- | --- | --- |
+| gateway | 27 MB | 14 MB | 512m → 256m |
+| sensevoice | 706 MB | 677 MB | 1g(不变) |
+| rime-ice | 1.00 GB | 862 MB | 1g → 1536m(原上限已用到 92%) |
+| rime-frost | 1.07 GB | 974 MB | 1g → 1536m(原上限已用到 92%) |
+| qingjian | 274 MB | 228 MB | 512m(不变) |
+| libime | 177 MB | 134 MB | 512m(不变) |
+
+- 观察窗口只有容器本次启动以来(几分钟到两天),长时间运行的增长要隔一段时间再复测:
+  `for n in $(podman ps --format '{{.Names}}'); do echo $n $(podman exec $n cat /sys/fs/cgroup/memory.peak); done`。
+- rime-ice、rime-frost 两天后 anon 就到 0.9 GB 左右,而万象刚重启时只有 50 MB。librime 加载词典和语法模型本来就大,但是否随运行时间增长没有查清,建议隔天复测同一个容器。
+
+### 健康检查
+
+- `tools/pinshuo-healthcheck` 是一个小二进制,放进每个镜像的 `/usr/local/bin/`:连后端的 Unix socket,调一次 `GetHealth`(Gateway 用 `--connect-only`,只看 socket 能不能连)。退出码 0 健康、1 不健康、2 参数无效,输出一行状态,不含识别文字或输入内容。
+- "健康"回答的是"重启有没有用":就绪、降级是健康;缺依赖(没挂前缀、没有方案数据)也算健康,免得无谓地反复重启;启动中、不可用、连不上、超时都是不健康。
+- 命令写在编排里,不写在 `Containerfile` 里:`podman build` 默认是 OCI 格式,会丢掉 `HEALTHCHECK` 指令。命令用 exec 形式(`["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/<后端>.sock"]`),因为万象、Gateway 的镜像是 `FROM scratch`,没有 shell。
+- 间隔 30 秒,超时 5 秒,连续 3 次失败(约 90 秒)才算 unhealthy;`start-period`(Gateway 20 秒,青简、libime 30 秒,万象、雾凇、白霜、azure 60 秒,其余 120 秒)内的失败不计。
+- `pinshuo.sh` 默认加 `--health-on-failure restart`:unhealthy 时 podman 重启容器。用 `PINSHUO_HEALTH_ON_FAILURE=none`(只标记)、`kill` 或 `stop` 改。`compose.yaml` 里只标记状态,不自动重启;Gateway 的 `depends_on` 也没有改成等 healthy,因为 Gateway 本来就按"某一路缺了其余照常"设计。
+- 看状态:`podman ps` 的状态列带 `(healthy)` / `(unhealthy)`,`bash deploy/pinshuo.sh status` 同样;原因 `podman healthcheck run <容器>` 或 `podman inspect <容器> --format '{{json .State.Health}}'`。
+- 旧镜像里没有这个程序,`pinshuo.sh up` 会提示并跳过健康检查,重新 `build` 后才有。
 
 ## 当前未包含的环节
 

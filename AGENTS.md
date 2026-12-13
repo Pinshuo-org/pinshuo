@@ -15,6 +15,7 @@
 - `docs/architecture/`:架构图、用例图和多引擎语音时序图(svg 和 png)。
 - `docs/decisions/`:决策记录,一个决定一个文件,文件名 `NNNN-短名.md`。
 - `docs/compliance/`:第三方许可证核对和合规清单、发行包体积测量(目前是 Qt 辅助进程)。
+- `docs/research/`:对外部项目的调研记录(来源、许可证结论、可借鉴点)。它不是决策;要做时另写 `docs/decisions/` 的决策记录。目前有 `bambooime.md`。
 - `docs/testing/`:测试要求。`pinyin-input-requirements.md` 把超长输入、回滚、退格回车和暂存区、预测效果的要求按编号对应到测试;改拼音相关代码前先看它,要求变了先改文档再改测试。
 - `protocol/`:四份契约,独立于任何一种语言。
   - `protocol/client/`:前端与 Gateway。

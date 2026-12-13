@@ -62,6 +62,20 @@ cp -a ~/.local/share/fcitx5/rime/* ~/.local/share/pinshuo/wanxiang/
 rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/build
 ```
 
+## 关闭"无感造词"(建议)
+
+万象方案的 `engine/filters` 里有 `lua_filter@*wanxiang.auto_phrase`。它在每个候选上都过一遍 Lua,即使没有开启造词(`add_user_dict/enable_auto_phrase` 默认关闭)也一样。
+实测同一台机器、同一份数据、前 20 个输入共 447 键:每键耗时 p50 从 353 毫秒降到 12 毫秒,p99 从 552 毫秒降到 50 毫秒;
+前 100 个输入的 30 个候选 99 条完全一致,首选 100% 一致(详见 `Pinshuo.Docs` 的 `experiments/fusion-eval/results/latency.md`)。
+
+```bash
+backends/wanxiang/scripts/disable-auto-phrase.sh            # 写入 wanxiang.custom.yaml,然后重启万象容器
+backends/wanxiang/scripts/disable-auto-phrase.sh --restore  # 还原
+```
+
+Rime 的补丁不能删列表中的一项,所以脚本读用户目录里的 `wanxiang.schema.yaml`,把去掉 `auto_phrase` 的 `engine/filters` 整体写进 `wanxiang.custom.yaml`(带标记,可重复运行)。升级万象后重新运行一次即可。
+代价:万象自带的英文造词(输入以 `\` 结尾再上屏时记入英文词库)不再工作;中文造词本来就是关的。只影响 `wanxiang` 方案,不影响 rime-ice、rime-frost。
+
 ## 运行与参数
 
 容器默认入口为 `pinshuo-backend-wanxiang`,主要命令行参数如下:
