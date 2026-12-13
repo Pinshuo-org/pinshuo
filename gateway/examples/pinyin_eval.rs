@@ -498,12 +498,17 @@ async fn collect(
     eprintln!("完成,用时 {:.0}s", started.elapsed().as_secs_f64());
 }
 
+/// 与 `pinyin_multi::is_pinyin_letter` 相同:`ü` 算字母(按键 `v`)。
+fn is_pinyin_letter(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, 'ü' | 'Ü')
+}
+
 /// 与 `pinyin_multi::letters_before` 相同。
 fn letters_before(preedit: &str, len: u32) -> u32 {
     preedit
         .char_indices()
         .take_while(|(at, _)| (*at as u32) < len)
-        .filter(|(_, c)| c.is_ascii_alphabetic())
+        .filter(|(_, c)| is_pinyin_letter(*c))
         .count() as u32
 }
 
@@ -568,7 +573,7 @@ fn fuse(
                 if !r.ok || r.texts.is_empty() || r.page_size as usize != PAGE_SIZE {
                     continue;
                 }
-                let letters = r.preedit.chars().filter(char::is_ascii_alphabetic).count() as u32;
+                let letters = r.preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
                 if letters != total {
                     continue;
                 }

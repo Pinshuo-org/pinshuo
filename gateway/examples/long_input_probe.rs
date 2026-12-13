@@ -154,7 +154,7 @@ async fn one_round(
                 preedit_letters: result
                     .preedit
                     .chars()
-                    .filter(char::is_ascii_alphabetic)
+                    .filter(|c| c.is_ascii_alphabetic() || matches!(c, 'ü' | 'Ü'))
                     .count(),
                 top_chars: list.texts.first().map(|t| t.chars().count()).unwrap_or(0),
                 candidates: list.texts.len(),

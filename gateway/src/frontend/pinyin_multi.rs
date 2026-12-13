@@ -810,7 +810,7 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
             consumed: lane.consumed.clone(),
         })
         .collect();
-    let total = preedit.chars().filter(|c| c.is_ascii_alphabetic()).count() as u32;
+    let total = preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
     let mut merged = merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
     // 输入上下文(决策 0022):只在融合之后、同一组内调整顺序;没有上下文时与以前完全一样。
     if let Some(context) = context {
@@ -1085,21 +1085,28 @@ enum Aligned {
     Composing(Link, eng::PinyinResult),
 }
 
+/// 预编辑里的一个字符是不是拼音字母。`ü` 算字母(按键 `v`):libime 等后端把"女、律"写成 `nü`、`lü`,
+/// 只认 ASCII 会让字母数比输入少,这一路被当成丢了字母。
+pub(crate) fn is_pinyin_letter(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, 'ü' | 'Ü')
+}
+
 /// 预编辑里的拼音字母(小写)。撇号是引擎自己加的音节分隔,不算字母;各后端的分隔写法不同,比较时都去掉。
+/// `ü` 还原成输入时的按键 `v`,这样才能和用户敲的字母比较。
 pub(super) fn letters(preedit: &str) -> String {
     preedit
         .chars()
-        .filter(char::is_ascii_alphabetic)
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| is_pinyin_letter(*c))
+        .map(|c| if matches!(c, 'ü' | 'Ü') { 'v' } else { c.to_ascii_lowercase() })
         .collect()
 }
 
-/// 预编辑开头 `len` 个字节里的拼音字母数。
+/// 预编辑开头 `len` 个字节里的拼音字母数(`ü` 占两个字节,算一个字母)。
 pub(super) fn letters_before(preedit: &str, len: u32) -> u32 {
     preedit
         .char_indices()
         .take_while(|(at, _)| (*at as u32) < len)
-        .filter(|(_, c)| c.is_ascii_alphabetic())
+        .filter(|(_, c)| is_pinyin_letter(*c))
         .count() as u32
 }
 
@@ -1350,5 +1357,28 @@ mod prefer_tests {
         let configured = names(&["a", "b", "c"]);
         assert_eq!(choose_lanes(&configured, &names(&["a"]), |id| id != "a"), [1, 2]);
         assert!(choose_lanes(&configured, &names(&["a"]), |_| false).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod letter_tests {
+    use super::{is_pinyin_letter, letters, letters_before};
+
+    #[test]
+    fn umlaut_counts_as_a_letter_and_maps_back_to_v() {
+        assert!(is_pinyin_letter('ü') && is_pinyin_letter('Ü'));
+        assert!(!is_pinyin_letter('\'') && !is_pinyin_letter('女'));
+        // 用户敲的是 `nvzi`,libime 的预编辑是 `nü'zi`。
+        assert_eq!(letters("nü'zi"), "nvzi");
+        assert_eq!(letters("lü'shi"), "lvshi");
+        assert_eq!(letters("xian'zai"), "xianzai");
+    }
+
+    #[test]
+    fn letters_before_counts_umlaut_as_one_letter_despite_two_bytes() {
+        // `nü'zi`:n(1 字节) ü(2 字节) '(1) z i;前 4 个字节是 `nü'`,有 2 个字母。
+        assert_eq!(letters_before("nü'zi", 4), 2);
+        assert_eq!(letters_before("nü'zi", 7), 4);
+        assert_eq!(letters_before("nü'zi", 0), 0);
     }
 }
