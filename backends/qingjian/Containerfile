@@ -7,6 +7,7 @@
 # 许可证:链接了青简 Core(GPL-3.0-or-later),这个镜像按 GPL-3.0-or-later 分发,见 backends/qingjian/README.md。
 # 镜像里只带一份青简仓库的样例词库(很小,只够演示和测试);真词库运行时只读挂载到 /data,用 --dict /data/dict.qj 指定。
 # Fedora 45 自带 Rust 1.100,和青简的 rust-toolchain 一致。
+# 运行镜像不带完整的 Fedora 基础层,只用 dnf --installroot 装 glibc、libgcc,再从 scratch 起;入口是二进制本身,镜像里没有 shell。
 
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
@@ -21,7 +22,8 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-RUN dnf -y --setopt=retries=10 install rust cargo gcc git \
+# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install rust cargo gcc git \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
@@ -33,15 +35,44 @@ RUN backends/qingjian/scripts/fetch-qingjian.sh
 WORKDIR /src/backends/qingjian
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/backends/qingjian/target,sharing=locked \
-    cargo build --release \
-    && install -D -m 0755 target/release/pinshuo-backend-qingjian /out/pinshuo-backend-qingjian \
+    cargo build --profile container \
+    && install -D -m 0755 target/container/pinshuo-backend-qingjian /out/pinshuo-backend-qingjian \
     && install -D -m 0644 ../qingjian-src/assets/sample/dict.tsv /out/dict.tsv \
     && install -D -m 0644 ../qingjian-src/LICENSE /out/LICENSE
 
+# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+FROM ${BASE_IMAGE} AS rootfs
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+# 只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec:删掉。
+# 解析主机名用的 libnss_files、libnss_dns 留着。包数据库(rpmdb)也删了,代价是镜像扫描工具认不出里面的 Fedora 包版本。
+# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+# releasever 取自基础镜像,--build-arg BASE_IMAGE 换成别的 Fedora 版本时也对得上。
+RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
+      --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+      install glibc libgcc \
+    && dnf --installroot=/rootfs --use-host-config clean all \
+    && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
+    && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
+    && for f in iconv iconvconfig localedef locale getent getconf ldd pldd sprof tzselect zdump gencat makedb pcprofiledump; do rm -f /rootfs/usr/bin/$f /rootfs/usr/sbin/$f; done \
+    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* /rootfs/usr/lib64/libmvec.so* \
+    && rm -rf /rootfs/usr/lib/sysimage /rootfs/var/lib/rpm \
+    && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
+    && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo
+
 # ---- 运行阶段 ----
-FROM ${BASE_IMAGE}
-RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
-    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-qingjian /usr/local/bin/pinshuo-backend-qingjian
 COPY --from=build /out/dict.tsv /usr/share/pinshuo/qingjian/dict.tsv
 COPY --from=build /out/LICENSE /usr/share/licenses/pinshuo-backend-qingjian/LICENSE

@@ -5,6 +5,7 @@
 #
 # 镜像里是二进制加 Fedora 的 libime、libime-data(系统拼音词库 sc.dict 和语言模型 zh_CN.lm),动态链接。
 # libime 是 LGPL-2.1-or-later,发行版包原样安装,不改、不静态链接,适配代码仍是 Apache-2.0(决策 0031)。
+# 运行镜像不带完整的 Fedora 基础层,只用 dnf --installroot 装 libime 和 libime-data,再从 scratch 起;入口是二进制本身,镜像里没有 shell。
 
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
@@ -19,7 +20,8 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-RUN dnf -y --setopt=retries=10 install rust cargo gcc gcc-c++ libime-devel libime-data fcitx5-devel \
+# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install rust cargo gcc gcc-c++ libime-devel libime-data fcitx5-devel \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
@@ -30,11 +32,11 @@ COPY . .
 WORKDIR /src/backends/libime
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/backends/libime/target,sharing=locked \
-    cargo build --release --locked \
-    && install -D -m 0755 target/release/pinshuo-backend-libime /out/pinshuo-backend-libime
+    cargo build --profile container --locked \
+    && install -D -m 0755 target/container/pinshuo-backend-libime /out/pinshuo-backend-libime
 
-# ---- 运行阶段:二进制加 libime 运行库和数据,非 root 运行 ----
-FROM ${BASE_IMAGE}
+# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+FROM ${BASE_IMAGE} AS rootfs
 # package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
 # 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
 ARG FEDORA_CACHE=auto
@@ -44,11 +46,22 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-RUN dnf -y --setopt=retries=10 install libime libime-data \
-    && dnf clean all \
-    && rm -rf /var/cache/dnf /var/cache/libdnf5
-RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
-    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+# releasever 取自基础镜像,--build-arg BASE_IMAGE 换成别的 Fedora 版本时也对得上。
+RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
+      --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+      install libime libime-data \
+    && dnf --installroot=/rootfs --use-host-config clean all \
+    && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
+    && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
+    && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo
+
+# ---- 运行阶段:最小根文件系统加 libime 运行库和数据,二进制,非 root 运行 ----
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-libime /usr/local/bin/pinshuo-backend-libime
 USER pinshuo
 ENTRYPOINT ["/usr/local/bin/pinshuo-backend-libime"]
