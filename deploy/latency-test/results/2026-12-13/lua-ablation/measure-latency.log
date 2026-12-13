@@ -35,3 +35,5 @@
 轮 2 noop5 完成 load=17.22
 轮 2 noop5t 完成 load=20.05
 轮 2 lf-charset_filter 完成 load=21.04
+轮 2 lf-super_lookup 完成 load=19.95
+轮 2 lf-custom_phrase 完成 load=19.66
