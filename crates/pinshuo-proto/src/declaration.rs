@@ -21,6 +21,8 @@ pub mod feature {
     pub const VOCABULARY: &str = "feature.pinshuo.dev/vocabulary";
     /// 接受读深(PinyinCandidates,决策 0018)。要求声明拼音。
     pub const CANDIDATE_DEPTH: &str = "feature.pinshuo.dev/candidate-depth";
+    /// 批量按键(`PinyinKeyRequest.more_keys`,决策 0033)。要求声明拼音。
+    pub const KEY_BATCH: &str = "feature.pinshuo.dev/key-batch";
     /// 在健康检查里报告自己的资源占用(`GetHealthResponse.resources`,决策 0026)。
     pub const RESOURCE_USAGE: &str = "feature.pinshuo.dev/resource-usage";
 
@@ -33,6 +35,7 @@ pub mod feature {
         (VOCABULARY, 1),
         (CANDIDATE_DEPTH, 1),
         (RESOURCE_USAGE, 1),
+        (KEY_BATCH, 1),
     ];
 
     /// 一个已登记特性当前的修订号。
@@ -326,6 +329,7 @@ impl GetCapabilitiesResponse {
             (feature::SPEECH_LEVEL, feature::SPEECH),
             (feature::VOCABULARY, feature::SPEECH),
             (feature::CANDIDATE_DEPTH, feature::PINYIN),
+            (feature::KEY_BATCH, feature::PINYIN),
         ];
         for (feature_key, needed) in requires {
             if has(feature_key) && !has(needed) {

@@ -118,6 +118,7 @@ async fn one_round(
                 modifiers: None,
             }),
             candidate_page_size: 5,
+            more_keys: Vec::new(),
         };
         let reply = match tokio::time::timeout(timeout, client.pinyin_key(request)).await {
             Ok(Ok(reply)) => reply.into_inner(),

@@ -1002,6 +1002,7 @@ pub(super) async fn call_key(
             modifiers: None,
         }),
         candidate_page_size: PAGE_SIZE as u32,
+        more_keys: Vec::new(),
     };
     let reply = handle
         .call(client.pinyin_key(request))

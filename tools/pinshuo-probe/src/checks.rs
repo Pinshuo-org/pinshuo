@@ -257,6 +257,7 @@ impl Probe {
                 session_id: session.to_string(),
                 key: Some(KeyEvent { virtual_key: vk, modifiers: None }),
                 candidate_page_size: page_size,
+                more_keys: Vec::new(),
             }),
         )
         .await

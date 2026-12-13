@@ -46,6 +46,7 @@ async fn press(client: &mut Client, vk: u32, worst: &mut Duration) -> PinyinResu
                 modifiers: None,
             }),
             candidate_page_size: 0,
+            more_keys: Vec::new(),
         })
         .await
         .expect("PinyinKey")

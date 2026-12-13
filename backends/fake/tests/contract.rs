@@ -116,6 +116,7 @@ async fn key(
             session_id: session.to_string(),
             key: Some(key),
             candidate_page_size: page_size,
+            more_keys: Vec::new(),
         })
         .await
         .expect("PinyinKey 传输应正常")

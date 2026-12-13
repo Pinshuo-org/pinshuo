@@ -491,6 +491,7 @@ async fn engine_key(
             modifiers: None,
         }),
         candidate_page_size: PAGE_SIZE as u32,
+        more_keys: Vec::new(),
     };
     // 在 await 之前先记下 needs_reset:若前端在后端回答前取消请求(future 被丢弃),
     // 后端可能已开始组合;保留 needs_reset=true 才能在下次调用或释放会话时清理引擎。

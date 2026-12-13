@@ -145,6 +145,7 @@ fn key_request(virtual_key: u32) -> PinyinKeyRequest {
             modifiers: None,
         }),
         candidate_page_size: 0,
+        more_keys: Vec::new(),
     }
 }
 

@@ -102,6 +102,7 @@ async fn press_with(
             session_id: session.to_string(),
             key,
             candidate_page_size: page_size,
+            more_keys: Vec::new(),
         })
         .await
         .expect("PinyinKey 的 gRPC 调用")

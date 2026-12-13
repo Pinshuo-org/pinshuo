@@ -31,7 +31,10 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
-use pinshuo_proto::engine::{pinyin_key_response, KeyEvent, PinyinKeyRequest, PinyinResetRequest};
+use pinshuo_proto::engine::{
+    pinyin_key_response, GetCapabilitiesRequest, KeyEvent, PinyinKeyRequest, PinyinResetRequest,
+};
+use pinshuo_proto::feature;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::UnixStream;
@@ -71,6 +74,22 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
         #[arg(long, default_value_t = 3000)]
+        timeout_ms: u64,
+        /// 一个输入只发一次请求(`more_keys`,决策 0033)。只对声明了 key-batch 的后端生效,其余照旧逐键。
+        #[arg(long)]
+        batch: bool,
+    },
+    /// 对照逐键和批量:每个后端取前 `limit` 个输入各打两遍,比较预编辑和首页候选是否一致,并报两种方式的平均耗时。
+    BatchCheck {
+        #[arg(long)]
+        corpus: std::path::PathBuf,
+        #[arg(long, default_value = "/run/user/1000/pinshuo")]
+        run_dir: String,
+        #[arg(long, value_delimiter = ',')]
+        backends: Vec<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
     },
     /// 逐键量延迟:每个后端依次打前 `limit` 个输入,记录每一键 RPC 的耗时(只用来定位慢在哪)。
@@ -174,6 +193,7 @@ async fn type_one(
     engine: &str,
     item: &Item,
     timeout: Duration,
+    batch: bool,
 ) -> Raw {
     let failed = |err: String, ms: f64| Raw {
         e: engine.to_string(),
@@ -189,14 +209,23 @@ async fn type_one(
     reset(client, session, timeout).await;
     let started = Instant::now();
     let mut last = None;
-    for (i, ch) in item.letters.chars().enumerate() {
+    let key_of = |ch: char| KeyEvent {
+        virtual_key: ch.to_ascii_uppercase() as u32,
+        modifiers: None,
+    };
+    let letters: Vec<char> = item.letters.chars().collect();
+    // 批量:第一个字母放 `key`,其余放 `more_keys`,一次请求只读一次候选(决策 0033)。
+    let groups: Vec<&[char]> = if batch {
+        vec![&letters[..]]
+    } else {
+        letters.chunks(1).collect()
+    };
+    for (i, group) in groups.iter().enumerate() {
         let request = PinyinKeyRequest {
             session_id: session.to_string(),
-            key: Some(KeyEvent {
-                virtual_key: ch.to_ascii_uppercase() as u32,
-                modifiers: None,
-            }),
+            key: Some(key_of(group[0])),
             candidate_page_size: PAGE_SIZE as u32,
+            more_keys: group[1..].iter().map(|c| key_of(*c)).collect(),
         };
         let reply = match tokio::time::timeout(timeout, client.pinyin_key(request)).await {
             Ok(Ok(reply)) => reply.into_inner(),
@@ -255,7 +284,84 @@ async fn type_one(
     }
 }
 
+async fn supports_batch(client: &mut EngineServiceClient<Channel>) -> bool {
+    match client.get_capabilities(GetCapabilitiesRequest {}).await {
+        Ok(r) => r.into_inner().feature_enabled(feature::KEY_BATCH),
+        Err(_) => false,
+    }
+}
+
+async fn batch_check(
+    corpus: std::path::PathBuf,
+    run_dir: String,
+    backends: Vec<String>,
+    limit: usize,
+    timeout_ms: u64,
+) {
+    let items = read_corpus(&corpus);
+    let timeout = Duration::from_millis(timeout_ms);
+    for engine in &backends {
+        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("连接后端");
+        if !supports_batch(&mut client).await {
+            println!("{engine}: 没声明 key-batch,跳过");
+            continue;
+        }
+        let (mut n, mut same_pre, mut same_page, mut same_top1) = (0, 0, 0, 0);
+        // 对照组:逐键再打一遍,看引擎自己两次之间有多不稳(云候选、时序都会让它不稳)。
+        let (mut ctl_pre, mut ctl_page, mut ctl_top1) = (0, 0, 0);
+        let (mut ms_seq, mut ms_batch) = (0.0, 0.0);
+        let mut failed = 0;
+        for item in items.iter().take(limit) {
+            let a = type_one(&mut client, "chk-seq", engine, item, timeout, false).await;
+            let b = type_one(&mut client, "chk-bat", engine, item, timeout, true).await;
+            let c = type_one(&mut client, "chk-seq2", engine, item, timeout, false).await;
+            if !a.ok || !b.ok || !c.ok {
+                failed += 1;
+                continue;
+            }
+            n += 1;
+            ms_seq += a.ms;
+            ms_batch += b.ms;
+            same_pre += (a.preedit == b.preedit) as u32;
+            let page = |r: &Raw| r.texts.iter().take(PAGE_SIZE).cloned().collect::<Vec<_>>();
+            same_page += (page(&a) == page(&b)) as u32;
+            same_top1 += (a.texts.first() == b.texts.first()) as u32;
+            ctl_pre += (a.preedit == c.preedit) as u32;
+            ctl_page += (page(&a) == page(&c)) as u32;
+            ctl_top1 += (a.texts.first() == c.texts.first()) as u32;
+            if a.preedit != b.preedit || a.texts.first() != b.texts.first() {
+                println!(
+                    "  差异 {}: 逐键 {:?} {:?} | 批量 {:?} {:?} | 逐键再打 {:?} {:?}",
+                    item.id,
+                    a.preedit,
+                    a.texts.first(),
+                    b.preedit,
+                    b.texts.first(),
+                    c.preedit,
+                    c.texts.first()
+                );
+            }
+        }
+        let pct = |x: u32| 100.0 * x as f64 / n.max(1) as f64;
+        println!(
+            "{engine}: 有效 {n} 条(失败 {failed});预编辑一致 {:.1}%,首选一致 {:.1}%,首页 5 项一致 {:.1}%;平均耗时 逐键 {:.0} 毫秒 → 批量 {:.0} 毫秒",
+            pct(same_pre),
+            pct(same_top1),
+            pct(same_page),
+            ms_seq / n.max(1) as f64,
+            ms_batch / n.max(1) as f64
+        );
+        println!(
+            "{engine}: 对照(逐键 vs 再逐键一遍)预编辑一致 {:.1}%,首选一致 {:.1}%,首页 5 项一致 {:.1}%",
+            pct(ctl_pre),
+            pct(ctl_top1),
+            pct(ctl_page)
+        );
+    }
+}
+
 async fn collect(
+    batch: bool,
     corpus: std::path::PathBuf,
     out: std::path::PathBuf,
     run_dir: String,
@@ -319,18 +425,22 @@ async fn collect(
                     }
                 };
                 let session = format!("eval-{engine}-{w}");
+                let use_batch = batch && supports_batch(&mut client).await;
+                if batch && !use_batch {
+                    eprintln!("[{engine}] 没声明 key-batch,逐键采集");
+                }
                 let mut consecutive_failures = 0u32;
                 loop {
                     let item = { queue.lock().await.pop() };
                     let Some(item) = item else { break };
                     // 后端暂时不可用(重启桥接等)时等一会儿再试,最多试 3 次;仍失败就记一条失败,下次重跑会补。
-                    let mut raw = type_one(&mut client, &session, &engine, &item, timeout).await;
+                    let mut raw = type_one(&mut client, &session, &engine, &item, timeout, use_batch).await;
                     for _ in 0..2 {
                         if raw.ok {
                             break;
                         }
                         tokio::time::sleep(Duration::from_secs(3)).await;
-                        raw = type_one(&mut client, &session, &engine, &item, timeout).await;
+                        raw = type_one(&mut client, &session, &engine, &item, timeout, use_batch).await;
                     }
                     if raw.ok {
                         consecutive_failures = 0;
@@ -545,6 +655,7 @@ async fn latency(
                         modifiers: None,
                     }),
                     candidate_page_size: PAGE_SIZE as u32,
+                    more_keys: Vec::new(),
                 };
                 let t = Instant::now();
                 let r = tokio::time::timeout(timeout, client.pinyin_key(request)).await;
@@ -583,7 +694,15 @@ async fn main() {
             workers,
             limit,
             timeout_ms,
-        } => collect(corpus, out, run_dir, backends, workers, limit, timeout_ms).await,
+            batch,
+        } => collect(batch, corpus, out, run_dir, backends, workers, limit, timeout_ms).await,
+        Command::BatchCheck {
+            corpus,
+            run_dir,
+            backends,
+            limit,
+            timeout_ms,
+        } => batch_check(corpus, run_dir, backends, limit, timeout_ms).await,
         Command::Fuse {
             corpus,
             raw,

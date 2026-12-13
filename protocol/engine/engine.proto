@@ -197,6 +197,12 @@ message PinyinKeyRequest {
   KeyEvent key = 2;
   // 候选页大小。0 表示默认 5;可配置,允许 1 到 9(数字键只能选页内的 1 到 9)。
   uint32 candidate_page_size = 3;
+  // 批量按键(特性 feature.pinshuo.dev/key-batch,决策 0033):先按 `key`,再依次按这里的键,
+  // 只在最后一键之后读一次候选并返回,中间的结果不返回。给评测和压测用,按一键一回的交互不用它。
+  // - 只有声明了 key-batch 的后端才处理它;没声明的后端会忽略这个字段(只处理 `key`),所以调用方必须先看声明。
+  // - 这里的键只允许字母 A 到 Z 和撇号(0xDE),不带修饰键;别的键返回 INVALID_KEY,整批都不按。
+  // - 结果应当与逐键调用得到的最后一次结果相同(预编辑、候选、快照语义一致)。
+  repeated KeyEvent more_keys = 4;
 }
 
 message PinyinKeyResponse {

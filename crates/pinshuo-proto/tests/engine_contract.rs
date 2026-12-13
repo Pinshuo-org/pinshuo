@@ -648,6 +648,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             }),
         }),
         candidate_page_size: 3,
+        more_keys: Vec::new(),
     };
     let reply = client
         .pinyin_key(sent.clone())
@@ -681,6 +682,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
                 modifiers: None,
             }),
             candidate_page_size: 0,
+            more_keys: Vec::new(),
         })
         .await
         .expect("PinyinKey 占用冲突")
