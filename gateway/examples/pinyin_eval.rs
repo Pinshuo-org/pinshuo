@@ -1,0 +1,597 @@
+//! 多拼音后端融合评测(单引擎 vs 多引擎融合)。两步:
+//!
+//! 1. `collect`:直连各拼音后端,把语料里每个输入(只含 a 到 z)逐键打进去,记下最后一次的预编辑、候选表和 `consumed_lens`,
+//!    追加写进原始结果文件(JSONL)。可以中断后重跑,已有的 (后端, 输入) 会跳过。
+//! 2. `fuse`:读原始结果,用**生产代码** `pinyin_merge::merge`(用 `#[path]` 直接引入同一个源文件)离线融合任意后端子集,
+//!    对每个输入记下标准答案在融合结果里的名次、首选的字错误率和首字是否正确,写成 JSON,统计在 `tools/pinyin-eval/analyze.py`。
+//!
+//! 为什么离线融合:直连每个后端一次,所有子集(每个单引擎、每个组合、逐个去掉一路)共用同一份后端回答,
+//! 比较是成对的(同一个输入、同一批回答),也不受 Gateway 的限时丢路影响,量的是排序算法本身的质量。
+//!
+//! ```text
+//! cargo run --release -p pinshuo-gateway --example pinyin_eval -- collect \
+//!     --corpus corpus.jsonl --out raw.jsonl --backends wanxiang,doubao,sogou
+//! cargo run --release -p pinshuo-gateway --example pinyin_eval -- fuse \
+//!     --corpus corpus.jsonl --raw raw.jsonl --subsets subsets.txt --out fused.json
+//! ```
+//!
+//! 语料行:`{"id":"chat-00001","scenario":"chat","text":"你好吗","letters":"nihaoma"}`。
+//! 请在没人使用输入法时跑:单实例后端(搜狗、豆包)运行期间会被占着,会话号是 `eval-<后端>-<序号>`。
+
+#![allow(dead_code)]
+
+#[path = "../src/frontend/pinyin_merge.rs"]
+mod pinyin_merge;
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand};
+use hyper_util::rt::TokioIo;
+use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
+use pinshuo_proto::engine::{pinyin_key_response, KeyEvent, PinyinKeyRequest, PinyinResetRequest};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::net::UnixStream;
+use tokio::sync::Mutex;
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
+
+use pinyin_merge::{merge, normalize_consumed, LaneList};
+
+/// 与 `pinyin::PAGE_SIZE`、`pinyin_multi::MERGED_PAGES` 相同。
+const PAGE_SIZE: usize = 5;
+const MERGED_PAGES: usize = 3;
+/// 每个后端每个输入最多保存的候选数(融合只看前 15 项,留一些深页给覆盖等级判断)。
+const KEEP: usize = 30;
+
+#[derive(Debug, Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    Collect {
+        #[arg(long)]
+        corpus: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long, default_value = "/run/user/1000/pinshuo")]
+        run_dir: String,
+        #[arg(long, value_delimiter = ',')]
+        backends: Vec<String>,
+        /// 每个后端的并发会话数,写成 `wanxiang=4,doubao=1`;没写的是 1。
+        #[arg(long, value_delimiter = ',')]
+        workers: Vec<String>,
+        /// 只处理前 n 个输入(试跑用)。
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long, default_value_t = 3000)]
+        timeout_ms: u64,
+    },
+    /// 逐键量延迟:每个后端依次打前 `limit` 个输入,记录每一键 RPC 的耗时(只用来定位慢在哪)。
+    Latency {
+        #[arg(long)]
+        corpus: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long, default_value = "/run/user/1000/pinshuo")]
+        run_dir: String,
+        #[arg(long, value_delimiter = ',')]
+        backends: Vec<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
+    },
+    Fuse {
+        #[arg(long)]
+        corpus: std::path::PathBuf,
+        #[arg(long)]
+        raw: std::path::PathBuf,
+        /// 子集文件:每行一个子集,后端用逗号分隔,顺序就是优先级(第一个是锚定引擎)。
+        #[arg(long)]
+        subsets: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// 只用语料的前 n 个输入。语料是各场景交错排列的,前 n 个在各场景里是均衡的。
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 把融合结果的前 `--dump-top` 项(文字、消耗字母数、给出它的后端)写进这个 JSONL,供以后分析别的问题。
+        /// 只写单引擎子集和最大的那个子集(全集),每个输入每个子集一行。
+        #[arg(long)]
+        dump: Option<std::path::PathBuf>,
+        #[arg(long, default_value_t = 3)]
+        dump_top: usize,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Item {
+    id: String,
+    scenario: String,
+    text: String,
+    letters: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Raw {
+    e: String,
+    id: String,
+    ok: bool,
+    #[serde(default)]
+    err: String,
+    #[serde(default)]
+    preedit: String,
+    #[serde(default)]
+    page_size: u32,
+    #[serde(default)]
+    texts: Vec<String>,
+    #[serde(default)]
+    consumed: Vec<u32>,
+    #[serde(default)]
+    ms: f64,
+}
+
+fn read_corpus(path: &std::path::Path) -> Vec<Item> {
+    std::fs::read_to_string(path)
+        .expect("读语料")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("语料行"))
+        .collect()
+}
+
+async fn connect(path: String) -> Result<EngineServiceClient<Channel>, String> {
+    let channel = Endpoint::try_from("http://[::]:50051")
+        .map_err(|e| e.to_string())?
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let path = path.clone();
+            async move { UnixStream::connect(path).await.map(TokioIo::new) }
+        }))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(EngineServiceClient::new(channel))
+}
+
+async fn reset(client: &mut EngineServiceClient<Channel>, session: &str, timeout: Duration) {
+    let _ = tokio::time::timeout(
+        timeout,
+        client.pinyin_reset(PinyinResetRequest {
+            session_id: session.to_string(),
+        }),
+    )
+    .await;
+}
+
+async fn type_one(
+    client: &mut EngineServiceClient<Channel>,
+    session: &str,
+    engine: &str,
+    item: &Item,
+    timeout: Duration,
+) -> Raw {
+    let failed = |err: String, ms: f64| Raw {
+        e: engine.to_string(),
+        id: item.id.clone(),
+        ok: false,
+        err,
+        preedit: String::new(),
+        page_size: 0,
+        texts: Vec::new(),
+        consumed: Vec::new(),
+        ms,
+    };
+    reset(client, session, timeout).await;
+    let started = Instant::now();
+    let mut last = None;
+    for (i, ch) in item.letters.chars().enumerate() {
+        let request = PinyinKeyRequest {
+            session_id: session.to_string(),
+            key: Some(KeyEvent {
+                virtual_key: ch.to_ascii_uppercase() as u32,
+                modifiers: None,
+            }),
+            candidate_page_size: PAGE_SIZE as u32,
+        };
+        let reply = match tokio::time::timeout(timeout, client.pinyin_key(request)).await {
+            Ok(Ok(reply)) => reply.into_inner(),
+            Ok(Err(status)) => {
+                reset(client, session, timeout).await;
+                return failed(
+                    format!("第 {} 键 RPC 失败:{}", i + 1, status.message()),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+            Err(_) => {
+                reset(client, session, timeout).await;
+                return failed(
+                    format!("第 {} 键超时", i + 1),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        };
+        match reply.outcome {
+            Some(pinyin_key_response::Outcome::Result(r)) => last = Some(r),
+            Some(pinyin_key_response::Outcome::Error(e)) => {
+                reset(client, session, timeout).await;
+                return failed(
+                    format!("第 {} 键后端错误:{:?}", i + 1, e.code()),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+            None => {
+                return failed(
+                    format!("第 {} 键没有结果", i + 1),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                )
+            }
+        }
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    reset(client, session, timeout).await;
+    let Some(result) = last else {
+        return failed("空输入".into(), ms);
+    };
+    let list = result.candidates.unwrap_or_default();
+    Raw {
+        e: engine.to_string(),
+        id: item.id.clone(),
+        ok: true,
+        err: String::new(),
+        preedit: result.preedit,
+        page_size: list.page_size,
+        texts: list.texts.iter().take(KEEP).cloned().collect(),
+        consumed: if list.consumed_lens.len() == list.texts.len() {
+            list.consumed_lens.iter().take(KEEP).copied().collect()
+        } else {
+            Vec::new()
+        },
+        ms,
+    }
+}
+
+async fn collect(
+    corpus: std::path::PathBuf,
+    out: std::path::PathBuf,
+    run_dir: String,
+    backends: Vec<String>,
+    workers: Vec<String>,
+    limit: Option<usize>,
+    timeout_ms: u64,
+) {
+    let mut items = read_corpus(&corpus);
+    if let Some(n) = limit {
+        items.truncate(n);
+    }
+    let timeout = Duration::from_millis(timeout_ms);
+    let worker_count: HashMap<String, usize> = workers
+        .iter()
+        .filter_map(|w| w.split_once('='))
+        .filter_map(|(k, v)| v.parse().ok().map(|v| (k.to_string(), v)))
+        .collect();
+    let mut done: HashSet<(String, String)> = HashSet::new();
+    if let Ok(text) = std::fs::read_to_string(&out) {
+        for line in text.lines() {
+            // 只有成功的算已完成;失败的(后端暂时不可用、超时)重跑时再试一次,`fuse` 读到的是同一个输入最后一条记录。
+            if let Ok(r) = serde_json::from_str::<Raw>(line) {
+                if r.ok {
+                    done.insert((r.e, r.id));
+                }
+            }
+        }
+    }
+    let sink = Arc::new(Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&out)
+            .expect("打开输出"),
+    ));
+    let started = Instant::now();
+    let mut handles = Vec::new();
+    for engine in backends {
+        let todo: Vec<Item> = items
+            .iter()
+            .filter(|i| !done.contains(&(engine.clone(), i.id.clone())))
+            .cloned()
+            .collect();
+        eprintln!("[{engine}] 待处理 {} / {}", todo.len(), items.len());
+        let queue = Arc::new(Mutex::new(todo.into_iter().rev().collect::<Vec<_>>()));
+        let n = worker_count.get(&engine).copied().unwrap_or(1).max(1);
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for w in 0..n {
+            let path = format!("{run_dir}/{engine}.sock");
+            let engine = engine.clone();
+            let queue = queue.clone();
+            let sink = sink.clone();
+            let counter = counter.clone();
+            handles.push(tokio::spawn(async move {
+                let mut client = match connect(path).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("[{engine}] 连不上:{e}");
+                        return;
+                    }
+                };
+                let session = format!("eval-{engine}-{w}");
+                let mut consecutive_failures = 0u32;
+                loop {
+                    let item = { queue.lock().await.pop() };
+                    let Some(item) = item else { break };
+                    // 后端暂时不可用(重启桥接等)时等一会儿再试,最多试 3 次;仍失败就记一条失败,下次重跑会补。
+                    let mut raw = type_one(&mut client, &session, &engine, &item, timeout).await;
+                    for _ in 0..2 {
+                        if raw.ok {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        raw = type_one(&mut client, &session, &engine, &item, timeout).await;
+                    }
+                    if raw.ok {
+                        consecutive_failures = 0;
+                    } else {
+                        consecutive_failures += 1;
+                    }
+                    {
+                        let mut f = sink.lock().await;
+                        let _ = writeln!(f, "{}", serde_json::to_string(&raw).unwrap());
+                    }
+                    let c = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if c % 500 == 0 {
+                        eprintln!(
+                            "[{engine}] 已完成 {c},用时 {:.0}s",
+                            started.elapsed().as_secs_f64()
+                        );
+                    }
+                    if consecutive_failures >= 30 {
+                        eprintln!("[{engine}] 连续 30 个输入失败(每个已试 3 次),停止这个会话;后端恢复后重跑同一条命令即可续上");
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+    eprintln!("完成,用时 {:.0}s", started.elapsed().as_secs_f64());
+}
+
+/// 与 `pinyin_multi::letters_before` 相同。
+fn letters_before(preedit: &str, len: u32) -> u32 {
+    preedit
+        .char_indices()
+        .take_while(|(at, _)| (*at as u32) < len)
+        .filter(|(_, c)| c.is_ascii_alphabetic())
+        .count() as u32
+}
+
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn fuse(
+    corpus: std::path::PathBuf,
+    raw: std::path::PathBuf,
+    subsets: std::path::PathBuf,
+    out: std::path::PathBuf,
+    limit: Option<usize>,
+    dump: Option<std::path::PathBuf>,
+    dump_top: usize,
+) {
+    let mut items = read_corpus(&corpus);
+    if let Some(n) = limit {
+        items.truncate(n);
+    }
+    let mut by_engine: HashMap<String, HashMap<String, Raw>> = HashMap::new();
+    for line in std::fs::read_to_string(&raw).expect("读原始结果").lines() {
+        if let Ok(r) = serde_json::from_str::<Raw>(line) {
+            by_engine.entry(r.e.clone()).or_default().insert(r.id.clone(), r);
+        }
+    }
+    let subset_list: Vec<Vec<String>> = std::fs::read_to_string(&subsets)
+        .expect("读子集")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split(',').map(|s| s.trim().to_string()).collect())
+        .collect();
+
+    let largest = subset_list.iter().map(Vec::len).max().unwrap_or(0);
+    let mut dump_file = dump.map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("创建 dump")));
+    let mut results = Vec::new();
+    for subset in &subset_list {
+        let dump_this = subset.len() == 1 || subset.len() == largest;
+        let mut ranks = Vec::with_capacity(items.len());
+        let mut cers = Vec::with_capacity(items.len());
+        let mut firsts = Vec::with_capacity(items.len());
+        let mut lanes_used = Vec::with_capacity(items.len());
+        for item in &items {
+            let total = item.letters.len() as u32;
+            let truth: Vec<char> = item.text.chars().collect();
+            let mut lists = Vec::new();
+            for (lane, engine) in subset.iter().enumerate() {
+                let Some(r) = by_engine.get(engine).and_then(|m| m.get(&item.id)) else {
+                    continue;
+                };
+                // 与 `pinyin_multi::install` 一致:没有候选、页大小不是 5、预编辑字母数与输入不符的一路不参与。
+                if !r.ok || r.texts.is_empty() || r.page_size as usize != PAGE_SIZE {
+                    continue;
+                }
+                let letters = r.preedit.chars().filter(char::is_ascii_alphabetic).count() as u32;
+                if letters != total {
+                    continue;
+                }
+                let plen = r.preedit.len() as u32;
+                let consumed: Vec<u32> = normalize_consumed(&r.consumed, r.texts.len(), plen)
+                    .into_iter()
+                    .map(|n| letters_before(&r.preedit, n))
+                    .collect();
+                lists.push(LaneList {
+                    lane,
+                    weight: 1.0,
+                    texts: r.texts.clone(),
+                    consumed,
+                });
+            }
+            lanes_used.push(lists.len() as u32);
+            let merged = merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
+            if dump_this {
+                if let Some(f) = dump_file.as_mut() {
+                    let top: Vec<_> = merged
+                        .iter()
+                        .take(dump_top)
+                        .map(|m| {
+                            let src: Vec<&str> =
+                                m.sources.iter().map(|s| subset[s.lane].as_str()).collect();
+                            json!({"t": m.text, "c": m.consumed, "src": src})
+                        })
+                        .collect();
+                    let line = json!({"id": item.id, "subset": subset.join(","), "top": top});
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+            // 名次:整段上屏的候选(文字等于答案且消耗全部字母)在融合结果里的位置,1 起,没有为 0。
+            let rank = merged
+                .iter()
+                .position(|m| m.text == item.text && m.consumed >= total)
+                .map(|p| p + 1)
+                .unwrap_or(0);
+            ranks.push(rank as u32);
+            match merged.first() {
+                Some(top) => {
+                    let chars: Vec<char> = top.text.chars().collect();
+                    firsts.push(u32::from(chars.first() == truth.first()));
+                    if top.consumed >= total {
+                        let d = edit_distance(&chars, &truth);
+                        cers.push(((d as f64 / truth.len() as f64) * 1000.0).round() as i64);
+                    } else {
+                        cers.push(-1);
+                    }
+                }
+                None => {
+                    firsts.push(0);
+                    cers.push(-2);
+                }
+            }
+        }
+        results.push(json!({
+            "subset": subset,
+            "rank": ranks,
+            "cer_milli": cers,
+            "first_char_ok": firsts,
+            "lanes": lanes_used,
+        }));
+    }
+    let scenarios: Vec<&str> = items.iter().map(|i| i.scenario.as_str()).collect();
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    let lens: Vec<usize> = items.iter().map(|i| i.text.chars().count()).collect();
+    // 覆盖:某个后端对某个输入有没有记录(没有 = 没跑到,不是失败)。分析时只比较所有参与后端都跑到的输入。
+    let mut coverage = serde_json::Map::new();
+    let mut engines: Vec<&String> = by_engine.keys().collect();
+    engines.sort();
+    for engine in engines {
+        let have: Vec<u8> = items
+            .iter()
+            .map(|i| u8::from(by_engine[engine].contains_key(&i.id)))
+            .collect();
+        coverage.insert(engine.clone(), json!(have));
+    }
+    let doc = json!({
+        "ids": ids, "scenarios": scenarios, "chars": lens,
+        "coverage": coverage, "results": results,
+    });
+    std::fs::write(&out, serde_json::to_string(&doc).unwrap()).expect("写结果");
+    eprintln!("已写 {}:{} 个子集,{} 个输入", out.display(), subset_list.len(), items.len());
+}
+
+async fn latency(
+    corpus: std::path::PathBuf,
+    out: std::path::PathBuf,
+    run_dir: String,
+    backends: Vec<String>,
+    limit: usize,
+    timeout_ms: u64,
+) {
+    let items = read_corpus(&corpus);
+    let timeout = Duration::from_millis(timeout_ms);
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&out).expect("创建输出"));
+    for engine in &backends {
+        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("连接后端");
+        for item in items.iter().take(limit) {
+            let started = Instant::now();
+            reset(&mut client, "lat", timeout).await;
+            let reset_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let total = item.letters.chars().count();
+            for (i, ch) in item.letters.chars().enumerate() {
+                let request = PinyinKeyRequest {
+                    session_id: "lat".to_string(),
+                    key: Some(KeyEvent {
+                        virtual_key: ch.to_ascii_uppercase() as u32,
+                        modifiers: None,
+                    }),
+                    candidate_page_size: PAGE_SIZE as u32,
+                };
+                let t = Instant::now();
+                let r = tokio::time::timeout(timeout, client.pinyin_key(request)).await;
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let ok = matches!(r, Ok(Ok(_)));
+                let line = json!({"e": engine, "id": item.id, "pos": i + 1, "len": total,
+                    "ms": ms, "reset_ms": if i == 0 { reset_ms } else { -1.0 }, "ok": ok});
+                let _ = writeln!(file, "{line}");
+                if !ok {
+                    break;
+                }
+            }
+            reset(&mut client, "lat", timeout).await;
+        }
+        let _ = file.flush();
+        eprintln!("{engine} 完成");
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    match Cli::parse().command {
+        Command::Latency {
+            corpus,
+            out,
+            run_dir,
+            backends,
+            limit,
+            timeout_ms,
+        } => latency(corpus, out, run_dir, backends, limit, timeout_ms).await,
+        Command::Collect {
+            corpus,
+            out,
+            run_dir,
+            backends,
+            workers,
+            limit,
+            timeout_ms,
+        } => collect(corpus, out, run_dir, backends, workers, limit, timeout_ms).await,
+        Command::Fuse {
+            corpus,
+            raw,
+            subsets,
+            out,
+            limit,
+            dump,
+            dump_top,
+        } => fuse(corpus, raw, subsets, out, limit, dump, dump_top),
+    }
+}
