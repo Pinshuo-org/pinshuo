@@ -19,6 +19,7 @@
 libime 是 LGPL-2.1-or-later。本后端**动态链接**发行版的 `libime` 包,不改它、不静态链接,所以适配代码(`src/`、`cpp/`、`tests/`)仍是 Apache-2.0,镜像里附发行版包自带的许可证文本。
 
 - 它是**独立的 Cargo 工作区**(`Cargo.toml` 里有自己的 `[workspace]`,根 `Cargo.toml` 的 `exclude` 里列了它),原因不是许可证,是构建:C++ 壳要 `libime-devel` 和 `fcitx5-devel`,宿主机不一定有。没有这两个开发包时它以"无引擎"方式构建,健康状态报告缺少依赖。
+- 运行镜像从 `scratch` 起:`dnf --installroot` 只装 `libime`、`libime-data`(许可证文本随包保留),不带完整的 Fedora 基础层,也没有 shell;二进制用 `--profile container` 构建(去符号、LTO,本目录是独立工作区,profile 写在本目录的 `Cargo.toml`)。镜像约 92 MB(之前约 281 MB)。
 - 镜像里的数据(`sc.dict`、`zh_CN.lm`)是 Fedora `libime-data` 包的,不进本仓库。它的许可证以包元数据为准,发布前按 `docs/compliance/open-source-pinyin-samples.md` 核对。
 - 如果以后改成静态链接,或者自己改 libime,要提供重新链接的办法和对应源码。
 

@@ -19,6 +19,7 @@
 
 - 它是**独立的 Cargo 工作区**(`Cargo.toml` 里有自己的 `[workspace]`),不属于根工作区(Apache-2.0);根工作区的构建和测试不会拉进青简(根 `Cargo.toml` 的 `exclude` 列出了 `backends/qingjian` 和 `backends/qingjian-src`)。
 - 青简源码不进本仓库:构建时按 `QINGJIAN_REF` 检出到 `backends/qingjian-src`(已忽略)。
+- 运行镜像从 `scratch` 起:`dnf --installroot` 只装 `glibc`、`libgcc`,不带完整的 Fedora 基础层,也没有 shell;二进制用 `--profile container` 构建(去符号、LTO,本目录是独立工作区,profile 写在本目录的 `Cargo.toml`)。镜像约 14 MB(之前约 209 MB)。
 - 发布镜像要附带许可证文本(镜像里在 `/usr/share/licenses/pinshuo-backend-qingjian/`)并提供对应源码(源码就是 `QINGJIAN_REF` 指的那个提交加本目录)。发布前按 `docs/compliance/open-source-pinyin-samples.md` 逐项确认。
 - 青简自己说它的雾凇数据与它不兼容已经移除了,所以不要往青简里放雾凇词库。
 

@@ -43,6 +43,7 @@
 - 目录名和代码标识符用英文;说明文档以中文为主。
 - 实现语言:Gateway 和后端用 Rust(根 Cargo 工作区),Linux 前端核心和 IBus 用 Rust,fcitx5 只剩一层 C++ 薄壳(fcitx5 的插件接口是 C++ 虚函数表,没有 C API,决策 0020),Windows 前端用 Rust(独立工作区,决策 0016),界面辅助进程用 Rust(独立工作区),决策 0003、0006。
 - 音频不经过前端和 Gateway:引擎和各识别服务自己读麦克风。
+- Gateway、万象、libime、qingjian 四个镜像的运行阶段从 `scratch` 起,用 `dnf --installroot` 装最小根文件系统,二进制用 `[profile.container]` 构建(根 `Cargo.toml` 有一份;libime、qingjian 是独立工作区,各自的 `Cargo.toml` 里也有一份,不继承根的;`cargo build --release` 不变,RPM、DEB 和 Windows 安装器不受影响)。Gateway 镜像只有 `glibc`、`libgcc`,并删掉了 bash、`ldconfig`、iconv 数据和 rpmdb(所以镜像扫描工具认不出里面的包版本);万象后端镜像只有 `librime` 及两个插件;libime 镜像是 `libime`、`libime-data`;qingjian 镜像和 Gateway 一样只有 `glibc`、`libgcc`。入口都是二进制本身,**镜像里没有 shell,`podman exec <容器> sh` 用不了**。要在镜像里多一个命令或库,加到 `rootfs` 阶段;要在 Gateway 镜像上叠加脚本或工具(如 `deploy/windows`、`deploy/latency-test` 加 socat),用多阶段构建把需要的文件复制进去,不要在里面跑 `dnf`。asr 和前端镜像没有按这个方式精简(asr 是 Python 镜像,收益有限;前端是打包和测试用的工具链容器)。
 
 ## 命令
 

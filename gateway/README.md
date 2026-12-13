@@ -26,7 +26,7 @@ podman build -f gateway/Containerfile -t pinshuo-gateway:local .
 podman run --rm pinshuo-gateway:local --help
 ```
 
-- 构建阶段用 `rust:1-bookworm`,运行阶段用 `fedora:45`,以非 root 用户 `pinshuo`(uid 1000)运行。两个基础镜像可用 `--build-arg BUILDER_IMAGE=...`、`--build-arg RUNTIME_IMAGE=...` 覆盖。
+- 构建阶段用 `rust:1-bookworm`,二进制用 `--profile container` 构建(去符号、LTO,见根 `Cargo.toml`)。运行镜像从 `scratch` 起:用 `fedora:45` 的 `dnf --installroot` 只装 `glibc`、`libgcc`,以非 root 用户 `pinshuo`(uid 1000)运行,镜像约 12 MB(之前约 210 MB);里面没有 shell,`podman exec <容器> sh` 用不了。两个基础镜像可用 `--build-arg BUILDER_IMAGE=...`、`--build-arg RUNTIME_IMAGE=...` 覆盖。
 - 镜像内含 `/etc/pinshuo/gateway.toml`(复制自 `deploy/gateway.example.toml`),并默认使用 `--config /etc/pinshuo/gateway.toml`。运行时挂载自己的配置与 `/run/pinshuo` 目录即可覆盖。
 - 容器 `STOPSIGNAL` 为 `SIGINT`,与命令行入口的信号处理一致:正常停止时会先释放会话再删除 `gateway.sock`。
 - 完整编排见 `deploy/`。
