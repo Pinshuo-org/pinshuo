@@ -67,13 +67,26 @@ fn validate_unix_path(path: &Path) -> Result<(), WanxiangError> {
             parent.display()
         )));
     }
-    if path.exists() {
+    // 残留的套接字(没有进程在听)不算占用,启动时会清掉;活着的监听者和别的文件一律不覆盖。
+    if path.exists() && !is_stale_socket(path) {
         return Err(WanxiangError::Config(format!(
             "unix 监听路径已存在,不会覆盖: {}",
             path.display()
         )));
     }
     Ok(())
+}
+
+/// 残留的套接字:是套接字文件,但连不上(没有进程在听)。上次被强杀(OOM、kill -9)时来不及删它。
+/// 连得上(有进程在听)、不是套接字、查不到,都返回假,调用方不会去删它。
+pub fn is_stale_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let is_socket = std::fs::symlink_metadata(path).map(|m| m.file_type().is_socket()).unwrap_or(false);
+    is_socket
+        && matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
 }
 
 impl FromStr for ListenAddr {
@@ -156,6 +169,10 @@ pub async fn start(listen: ListenAddr, engine: Arc<Engine>) -> Result<WanxiangSe
 
     let (addr, task) = match listen {
         ListenAddr::Unix(path) => {
+            if is_stale_socket(&path) {
+                eprintln!("清掉没人在听的残留套接字 {}", path.display());
+                std::fs::remove_file(&path)?;
+            }
             let listener = UnixListener::bind(&path)?;
             let task = tokio::spawn(serve(
                 router,
@@ -214,4 +231,55 @@ where
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener as StdUnixListener;
+
+    fn temp_path(name: &str) -> PathBuf {
+        // 套接字路径有长度上限(约 108 字节),放在短的临时目录下。
+        let dir = std::env::temp_dir().join(format!("pw{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn a_leftover_socket_nobody_listens_on_is_stale_and_passes_validation() {
+        let path = temp_path("stale.sock");
+        let _ = std::fs::remove_file(&path);
+        drop(StdUnixListener::bind(&path).unwrap()); // 丢弃监听者,文件还在
+        assert!(path.exists());
+        assert!(is_stale_socket(&path));
+        assert!(validate_unix_path(&path).is_ok());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_socket_with_a_live_listener_is_never_overwritten() {
+        let path = temp_path("live.sock");
+        let _ = std::fs::remove_file(&path);
+        let _listener = StdUnixListener::bind(&path).unwrap();
+        assert!(!is_stale_socket(&path));
+        assert!(validate_unix_path(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_regular_file_is_never_overwritten() {
+        let path = temp_path("plain.sock");
+        std::fs::write(&path, b"x").unwrap();
+        assert!(!is_stale_socket(&path));
+        assert!(validate_unix_path(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_missing_path_is_not_stale_and_passes_validation() {
+        let path = temp_path("missing.sock");
+        let _ = std::fs::remove_file(&path);
+        assert!(!is_stale_socket(&path));
+        assert!(validate_unix_path(&path).is_ok());
+    }
 }
