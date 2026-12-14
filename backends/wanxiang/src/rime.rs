@@ -183,7 +183,8 @@ mod real {
         _config_and_misc: [Unused; 36],
         select_candidate: unsafe extern "C" fn(SessionId, usize) -> Bool,
         // get_version、set_caret_pos、select_candidate_on_current_page
-        _version_and_page: [Unused; 3],
+        get_version: Option<unsafe extern "C" fn() -> *const c_char>,
+        _caret_and_page: [Unused; 2],
         candidate_list_begin: unsafe extern "C" fn(SessionId, *mut CandidateListIterator) -> Bool,
         candidate_list_next: unsafe extern "C" fn(*mut CandidateListIterator) -> Bool,
         candidate_list_end: unsafe extern "C" fn(*mut CandidateListIterator),
@@ -213,6 +214,8 @@ mod real {
         api: &'static RimeApi,
         schema: CString,
         max_candidates: usize,
+        /// 方案和词库的版本,启动时读一次(见 `software::rime_data_version`)。
+        data_version: Option<String>,
         /// librime 的会话接口不保证并发安全,所有调用都先拿这把锁。
         lock: Mutex<()>,
     }
@@ -272,6 +275,11 @@ mod real {
                 api,
                 schema,
                 max_candidates: options.max_candidates.max(1),
+                data_version: crate::software::rime_data_version(
+                    &options.user_data_dir,
+                    &options.shared_data_dir,
+                    &options.schema,
+                ),
                 lock: Mutex::new(()),
             };
             // 试建一个会话再销毁:部署失败时这里选不上方案,启动阶段就能发现。
@@ -316,6 +324,29 @@ mod real {
     }
 
     impl Ime for RimeIme {
+        fn software_info(&self) -> crate::software::SoftwareInfo {
+            // SAFETY: get_version 在表的前缀里(表至少到 candidate_list_end);返回 librime 内部的静态字符串,可能为空。
+            let version = self
+                .api
+                .get_version
+                .and_then(|f| unsafe { copy_string(f()) })
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("librime {v}"));
+            crate::software::SoftwareInfo {
+                source: Some(
+                    match (&version, &self.data_version) {
+                        (Some(_), Some(_)) => "librime-api,schema-yaml",
+                        (Some(_), None) => "librime-api",
+                        (None, Some(_)) => "schema-yaml",
+                        (None, None) => return Default::default(),
+                    }
+                    .to_string(),
+                ),
+                version,
+                data_version: self.data_version.clone(),
+            }
+        }
+
         fn create_session(&self) -> Option<u64> {
             let _g = self.guard();
             // SAFETY: schema 是有效的 C 字符串;选不上方案时销毁刚建的会话。

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use pinshuo_backend_wanxiang::keymap::{XK_BACKSPACE, XK_ESCAPE, XK_RETURN};
-use pinshuo_backend_wanxiang::{Ime, ImeContext};
+use pinshuo_backend_wanxiang::{Ime, ImeContext, SoftwareInfo};
 
 use crate::ffi::{Context, Shim};
 
@@ -36,6 +36,8 @@ struct Inner {
 
 pub struct LibimeIme {
     inner: Mutex<Inner>,
+    /// 输入法软件的信息(镜像构建时写下的发行版包版本),写进能力声明。
+    software: SoftwareInfo,
 }
 
 impl LibimeIme {
@@ -47,7 +49,14 @@ impl LibimeIme {
                 next_id: 1,
                 shim: Shim::open(dict_path, lm_path)?,
             }),
+            software: SoftwareInfo::default(),
         })
+    }
+
+    /// 带上输入法软件的信息,写进能力声明的 `software.pinshuo.dev/*`。
+    pub fn with_software(mut self, software: SoftwareInfo) -> Self {
+        self.software = software;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -56,6 +65,10 @@ impl LibimeIme {
 }
 
 impl Ime for LibimeIme {
+    fn software_info(&self) -> SoftwareInfo {
+        self.software.clone()
+    }
+
     fn create_session(&self) -> Option<u64> {
         let mut inner = self.lock();
         let ctx = inner.shim.new_context()?;

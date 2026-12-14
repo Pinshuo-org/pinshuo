@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use pinshuo_backend_wanxiang::keymap::{XK_BACKSPACE, XK_ESCAPE, XK_RETURN};
-use pinshuo_backend_wanxiang::{Ime, ImeContext};
+use pinshuo_backend_wanxiang::{Ime, ImeContext, SoftwareInfo};
 use qingjian_core::{Backspace, Engine, EngineSession};
 
 /// 每次最多交给协议层的候选数。青简自己的查询最多给 500 个,拼说的页大小是 5,取一百个绰绰有余。
@@ -33,6 +33,8 @@ struct Inner {
 
 pub struct QingjianIme {
     inner: Mutex<Inner>,
+    /// 输入法软件的信息(青简源码的提交、词库文件),写进能力声明。
+    software: SoftwareInfo,
 }
 
 impl QingjianIme {
@@ -45,7 +47,14 @@ impl QingjianIme {
                 next_id: 1,
                 sessions: HashMap::new(),
             }),
+            software: SoftwareInfo::default(),
         }
+    }
+
+    /// 带上输入法软件的信息,写进能力声明的 `software.pinshuo.dev/*`。
+    pub fn with_software(mut self, software: SoftwareInfo) -> Self {
+        self.software = software;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -65,6 +74,10 @@ impl Inner {
 }
 
 impl Ime for QingjianIme {
+    fn software_info(&self) -> SoftwareInfo {
+        self.software.clone()
+    }
+
     fn create_session(&self) -> Option<u64> {
         let mut inner = self.lock();
         let id = inner.next_id;

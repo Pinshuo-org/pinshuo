@@ -2,6 +2,8 @@
 //!
 //! 1. `collect`:直连各拼音后端,把语料里每个输入(只含 a 到 z)逐键打进去,记下最后一次的预编辑、候选表和 `consumed_lens`,
 //!    追加写进原始结果文件(JSONL)。可以中断后重跑,已有的 (后端, 输入) 会跳过。
+//!    开始前还会读各后端自己报告的输入法软件版本(能力声明的 `software.pinshuo.dev/*`),追加写进 `<原始结果文件>.software.jsonl`,
+//!    每次采集每个引擎一行,没报告的字段是 null。
 //! 2. `fuse`:读原始结果,用**生产代码** `pinyin_merge::merge`(用 `#[path]` 直接引入同一个源文件)离线融合任意后端子集,
 //!    对每个输入记下标准答案在融合结果里的名次、首选的字错误率和首字是否正确,写成 JSON,统计在 `tools/pinyin-eval/analyze.py`。
 //!
@@ -364,6 +366,50 @@ async fn batch_check(
     }
 }
 
+/// 把各后端自己报告的输入法软件信息记下来,追加写到 `<out>.software.jsonl`,每次采集每个引擎一行。
+/// 版本是后端启动时从安装的程序、包数据库或方案文件里读的(`software.pinshuo.dev/*`),不是评测程序猜的;
+/// 后端没报告的字段就是 null,不补。只有采集时的值才算数,事后再查得到的版本不能证明当时用的是哪个。
+async fn record_software(out: &std::path::Path, run_dir: &str, backends: &[String]) {
+    let mut name = out.as_os_str().to_owned();
+    name.push(".software.jsonl");
+    let path = std::path::PathBuf::from(name);
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        eprintln!("打不开 {},不记录软件版本", path.display());
+        return;
+    };
+    let recorded_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for engine in backends {
+        let line = match connect(format!("{run_dir}/{engine}.sock")).await {
+            Ok(mut client) => match client.get_capabilities(GetCapabilitiesRequest {}).await {
+                Ok(r) => {
+                    let caps = r.into_inner();
+                    eprintln!(
+                        "[{engine}] 软件版本:{}(数据 {},来源 {})",
+                        caps.software_version().unwrap_or("未报告"),
+                        caps.software_data_version().unwrap_or("未报告"),
+                        caps.software_source().unwrap_or("未报告"),
+                    );
+                    json!({
+                        "recorded_unix": recorded_unix,
+                        "engine": engine,
+                        "engine_id": caps.engine_id,
+                        "engine_version": caps.engine_version,
+                        "software_version": caps.software_version(),
+                        "software_data_version": caps.software_data_version(),
+                        "software_source": caps.software_source(),
+                    })
+                }
+                Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("读声明失败:{}", e.code()) }),
+            },
+            Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("连不上:{e}") }),
+        };
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 async fn collect(
     batch: bool,
     strict: Vec<String>,
@@ -403,6 +449,7 @@ async fn collect(
             .open(&out)
             .expect("打开输出"),
     ));
+    record_software(&out, &run_dir, &backends).await;
     let started = Instant::now();
     let mut handles = Vec::new();
     for engine in backends {

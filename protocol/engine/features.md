@@ -42,6 +42,7 @@
 | `pinshuo.dev/` | 标签 | 身份和分类 |
 | `feature.pinshuo.dev/` | 注解 | 特性。值是**修订号**(正整数,十进制) |
 | `param.pinshuo.dev/` | 注解 | 特性的参数,值的写法由对应特性规定 |
+| `software.pinshuo.dev/` | 注解 | 后端驱动的输入法软件本身的信息(版本、数据版本),自由文本,只记录 |
 
 ## 读声明的规则(Gateway 和任何读声明的程序)
 
@@ -86,6 +87,16 @@
 | `speech-priority` | `speech` | 同上 | 同上,用来排 `speech_engines`,最小的是倒计时到点自动选用的首选 |
 
 只有 Gateway 没有写 `pinyin_engines`、`speech_engines` 时优先级才起作用;配置里写了列表,列表的顺序就是优先级。
+
+## 已登记的软件信息
+
+软件信息是 `software.pinshuo.dev/<名字>` 注解,报告后端**驱动的那个输入法软件**是什么版本。它和 `engine_version` 不同:`engine_version` 是适配程序(后端自己)的版本,通常是 crate 版本;输入法软件的版本只有后端在启动时从安装的程序、包数据库或方案文件里读,Gateway 和评测程序没法从外面知道。值是自由文本,**只记录和排查,不参与兼容判断**,读的一方不认识或没有就忽略。后端取不到就不写,不要写猜的值。
+
+| 名字 | 值 | 含义 |
+| --- | --- | --- |
+| `version` | 自由文本,最长 256 字节 | 输入法软件的版本:Windows 程序的文件版本(`14.8.0.0`)、deb 包版本、发行版包版本(`1.1.18-1.fc45`) |
+| `data-version` | 同上 | 输入法所用数据的版本或指纹:Rime 方案的 `version`、词库文件的 sha256 前缀 |
+| `source` | 同上 | 版本是怎么取得的,例如 `pe-version-info`、`dpkg`、`build-time`、`schema-yaml`、`file-sha256` |
 
 ## 已登记的标签
 

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use clap::Parser;
 use pinshuo_backend_wanxiang::engine::{Engine as ProtoEngine, EngineConfig, Health};
 use pinshuo_backend_wanxiang::server::{start, ListenAddr};
+use pinshuo_backend_wanxiang::software::read_software_file;
 
 use pinshuo_backend_libime::ime::LibimeIme;
 
@@ -33,6 +34,10 @@ struct Cli {
     /// libime 的语言模型(.lm),同一个包里的 zh_CN.lm
     #[arg(long, value_name = "FILE", default_value = "/usr/lib64/libime/zh_CN.lm")]
     lm: String,
+
+    /// 镜像构建时写下的 libime 发行版包版本(`键=值` 文本,键 `version`、`data-version`、`source`);文件不存在就不报告版本
+    #[arg(long, value_name = "FILE", default_value = "/usr/share/pinshuo/software.txt")]
+    software_file: String,
 }
 
 #[tokio::main]
@@ -60,8 +65,11 @@ async fn main() -> ExitCode {
     // 词库和语言模型的载入放到阻塞线程,期间健康状态是"启动中"。
     let boot = proto.clone();
     let (dict, lm) = (cli.dict.clone(), cli.lm.clone());
+    let software_file = cli.software_file.clone();
     tokio::task::spawn_blocking(move || match LibimeIme::open(&dict, &lm) {
         Ok(ime) => {
+            let software = read_software_file(std::path::Path::new(&software_file)).unwrap_or_default();
+            let ime = ime.with_software(software);
             eprintln!("pinshuo-backend-libime: 词库和语言模型已载入");
             boot.attach(Arc::new(ime));
         }

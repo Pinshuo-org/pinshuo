@@ -113,6 +113,8 @@ pub struct Engine {
     config: EngineConfig,
     ime: Mutex<Option<Arc<dyn Ime>>>,
     health: Mutex<Health>,
+    /// 输入法软件的信息,挂上输入法时读一次。
+    software: Mutex<crate::software::SoftwareInfo>,
     state: Mutex<State>,
     next_snapshot: AtomicU64,
     /// 读本容器的资源占用,填进健康检查(决策 0026)。
@@ -126,6 +128,7 @@ impl Engine {
             config,
             ime: Mutex::new(None),
             health: Mutex::new(Health::Starting),
+            software: Mutex::new(crate::software::SoftwareInfo::default()),
             state: Mutex::new(State {
                 sessions: HashMap::new(),
             }),
@@ -136,6 +139,7 @@ impl Engine {
 
     /// 挂上已经启动好的输入法,状态变为就绪。
     pub fn attach(&self, ime: Arc<dyn Ime>) {
+        *lock(&self.software) = ime.software_info();
         *lock(&self.ime) = Some(ime);
         *lock(&self.health) = Health::Ready;
     }
@@ -149,13 +153,15 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> GetCapabilitiesResponse {
-        GetCapabilitiesResponse::new(self.config.engine_id.clone())
+        let caps = GetCapabilitiesResponse::new(self.config.engine_id.clone())
             .with_engine_version(env!("CARGO_PKG_VERSION"))
             .with_label(label::KIND, "ime")
             .with_capability(Capability::Pinyin)
             .with_priority(Capability::Pinyin, self.config.pinyin_priority)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
-            .with_feature(feature::RESOURCE_USAGE)
+            .with_feature(feature::RESOURCE_USAGE);
+        // 输入法软件的版本:输入法还没挂上(启动中)时没有,挂上后下一次读声明就有。
+        lock(&self.software).apply(caps)
     }
 
     pub fn health(&self) -> GetHealthResponse {

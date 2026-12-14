@@ -60,6 +60,20 @@ pub mod param {
     pub const MAX_PRIORITY: u32 = 10_000;
 }
 
+/// 软件信息的键(都在注解里)。后端报告自己驱动的那个输入法软件的版本,和适配程序自己的 `engine_version` 分开。
+/// 值是自由文本,只记录、不参与兼容判断;读的一方不认识或没有就忽略。登记在 `protocol/engine/features.md`。
+pub mod software {
+    /// 输入法软件的版本,例如 Windows 程序的文件版本、deb 包版本、libime 的发行版包版本。
+    pub const VERSION: &str = "software.pinshuo.dev/version";
+    /// 输入法所用数据(词库、方案)的版本或指纹,例如 Rime 方案的 `version`、词库文件的 sha256 前缀。
+    pub const DATA_VERSION: &str = "software.pinshuo.dev/data-version";
+    /// 版本是怎么取得的,便于判断可信度,例如 `pe-version-info`、`dpkg`、`build-time`、`schema-yaml`。
+    pub const SOURCE: &str = "software.pinshuo.dev/source";
+
+    /// 项目登记的全部软件信息键。
+    pub const KNOWN: &[&str] = &[VERSION, DATA_VERSION, SOURCE];
+}
+
 /// 标签的键。
 pub mod label {
     /// 后端的种类:`ime`(输入法后端)、`asr`(语音识别适配)、`fake`(测试用)。
@@ -167,6 +181,50 @@ impl GetCapabilitiesResponse {
     pub fn with_annotation(mut self, key: &str, value: impl Into<String>) -> Self {
         self.annotations.insert(key.to_string(), value.into());
         self
+    }
+
+    /// 写输入法软件的版本。空串不写。
+    pub fn with_software_version(self, version: impl Into<String>) -> Self {
+        self.with_nonempty_annotation(software::VERSION, version.into())
+    }
+
+    /// 写输入法所用数据的版本。空串不写。
+    pub fn with_software_data_version(self, version: impl Into<String>) -> Self {
+        self.with_nonempty_annotation(software::DATA_VERSION, version.into())
+    }
+
+    /// 写版本的来源。空串不写。
+    pub fn with_software_source(self, source: impl Into<String>) -> Self {
+        self.with_nonempty_annotation(software::SOURCE, source.into())
+    }
+
+    fn with_nonempty_annotation(self, key: &str, value: String) -> Self {
+        let value = value.trim();
+        if value.is_empty() {
+            self
+        } else {
+            // 值有上限,超长的截断到字符边界,不让一个异常的版本串把整份声明判成不合格。
+            let mut end = value.len().min(MAX_VALUE_BYTES);
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.with_annotation(key, &value[..end])
+        }
+    }
+
+    /// 输入法软件的版本;没报告是 `None`。
+    pub fn software_version(&self) -> Option<&str> {
+        self.annotations.get(software::VERSION).map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// 输入法所用数据的版本;没报告是 `None`。
+    pub fn software_data_version(&self) -> Option<&str> {
+        self.annotations.get(software::DATA_VERSION).map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// 版本的来源;没报告是 `None`。
+    pub fn software_source(&self) -> Option<&str> {
+        self.annotations.get(software::SOURCE).map(String::as_str).filter(|v| !v.is_empty())
     }
 
     /// 声明一项特性,修订号取登记表里的当前值。未登记的键按修订号 1 写。
@@ -311,10 +369,18 @@ impl GetCapabilitiesResponse {
                         format!("优先级必须是 0 到 {} 的整数,收到 {value:?},会被忽略", param::MAX_PRIORITY),
                     ));
                 }
+            } else if key.starts_with("software.pinshuo.dev/") {
+                // 软件信息是自由文本,只检查键有没有登记。
+                if !software::KNOWN.contains(&key.as_str()) {
+                    issues.push(Issue::warn(
+                        Some(key),
+                        "software.pinshuo.dev 下没有登记这个键,可能拼错了",
+                    ));
+                }
             } else if reserved(key) {
                 issues.push(Issue::warn(
                     Some(key),
-                    "pinshuo.dev 的注解应在 feature. 或 param. 子域名下",
+                    "pinshuo.dev 的注解应在 feature.、param. 或 software. 子域名下",
                 ));
             }
         }
@@ -497,5 +563,39 @@ mod tests {
         let r = GetCapabilitiesResponse { engine_id: "x".into(), ..Default::default() };
         assert_eq!(r.protocol_major(), 0);
         assert!(!errors(&r).is_empty());
+    }
+
+    #[test]
+    fn software_info_is_valid_and_readable() {
+        let r = good()
+            .with_software_version("14.8.0.0")
+            .with_software_data_version("v15.9.3")
+            .with_software_source("pe-version-info");
+        assert_eq!(r.validate(), vec![]);
+        assert_eq!(r.software_version(), Some("14.8.0.0"));
+        assert_eq!(r.software_data_version(), Some("v15.9.3"));
+        assert_eq!(r.software_source(), Some("pe-version-info"));
+        assert_eq!(good().software_version(), None);
+    }
+
+    #[test]
+    fn empty_software_info_is_not_written() {
+        let r = good().with_software_version("  ").with_software_data_version("");
+        assert!(r.annotations.get(software::VERSION).is_none());
+        assert!(r.annotations.get(software::DATA_VERSION).is_none());
+    }
+
+    #[test]
+    fn an_overlong_software_version_is_truncated_not_rejected() {
+        let r = good().with_software_version("版".repeat(200));
+        assert!(r.software_version().unwrap().len() <= MAX_VALUE_BYTES);
+        assert_eq!(errors(&r), vec![]);
+    }
+
+    #[test]
+    fn an_unregistered_software_key_is_a_warning() {
+        let r = good().with_annotation("software.pinshuo.dev/versoin", "1");
+        assert_eq!(errors(&r), vec![]);
+        assert_eq!(r.validate().len(), 1);
     }
 }

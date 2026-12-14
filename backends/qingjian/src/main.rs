@@ -9,10 +9,25 @@ use std::sync::Arc;
 use clap::Parser;
 use pinshuo_backend_wanxiang::engine::{Engine as ProtoEngine, EngineConfig, Health};
 use pinshuo_backend_wanxiang::server::{start, ListenAddr};
+use pinshuo_backend_wanxiang::software::file_stamp;
+use pinshuo_backend_wanxiang::SoftwareInfo;
 use qingjian_core::Engine;
 use qingjian_dictionary::Dictionary;
 
 use pinshuo_backend_qingjian::ime::QingjianIme;
+
+/// 构建时的青简源码提交(`backends/qingjian/QINGJIAN_REF`,构建阶段按它检出 `qingjian-src`)。
+const QINGJIAN_REF: &str = include_str!("../QINGJIAN_REF");
+
+/// 青简的软件信息:版本是构建时检出的源码提交,数据版本是词库文件的大小和修改日期。
+fn software_info(dict: &std::path::Path) -> SoftwareInfo {
+    let reference = QINGJIAN_REF.trim();
+    SoftwareInfo {
+        version: (!reference.is_empty()).then(|| format!("qingjian {}", &reference[..reference.len().min(12)])),
+        data_version: file_stamp(dict),
+        source: Some("build-ref,file-stamp".to_string()),
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "pinshuo-backend-qingjian", version, about = "拼说青简后端:qingjian-core 驱动,只提供拼音")]
@@ -67,7 +82,7 @@ async fn main() -> ExitCode {
     tokio::task::spawn_blocking(move || match Dictionary::from_path(&dict) {
         Ok(dictionary) => {
             eprintln!("pinshuo-backend-qingjian: 词库已载入({} 条)", dictionary.len());
-            boot.attach(Arc::new(QingjianIme::new(Engine::new(dictionary))));
+            boot.attach(Arc::new(QingjianIme::new(Engine::new(dictionary)).with_software(software_info(&dict))));
         }
         Err(e) => {
             eprintln!("pinshuo-backend-qingjian: 词库载入失败: {e}");

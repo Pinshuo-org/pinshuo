@@ -58,6 +58,11 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       install libime libime-data \
     && dnf --installroot=/rootfs --use-host-config clean all \
+    && install -d /rootfs/usr/share/pinshuo \
+    && { echo '# 构建镜像时从 rootfs 的 rpm 数据库取的版本;后端启动时读它,写进能力声明的 software.pinshuo.dev/*'; \
+         echo "version=libime $(rpm --root /rootfs -q libime --qf '%{VERSION}-%{RELEASE}')"; \
+         echo "data-version=libime-data $(rpm --root /rootfs -q libime-data --qf '%{VERSION}-%{RELEASE}')"; \
+         echo 'source=rpm-at-image-build'; } > /rootfs/usr/share/pinshuo/software.txt \
     && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
     && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
     && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \

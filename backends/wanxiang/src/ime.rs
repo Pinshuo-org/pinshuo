@@ -38,4 +38,8 @@ pub trait Ime: Send + Sync {
     fn select(&self, id: u64, index: usize) -> bool;
     /// 清空组合,不上屏。
     fn clear(&self, id: u64);
+    /// 输入法软件自己的信息(版本、数据版本),写进能力声明的 `software.pinshuo.dev/*`。取不到的字段留空。
+    fn software_info(&self) -> crate::software::SoftwareInfo {
+        crate::software::SoftwareInfo::default()
+    }
 }

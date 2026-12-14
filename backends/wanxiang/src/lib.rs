@@ -19,8 +19,10 @@ pub mod mock;
 pub mod rime;
 pub mod server;
 pub mod service;
+pub mod software;
 
 pub use engine::{Engine, EngineConfig, Health};
 pub use error::WanxiangError;
 pub use ime::{Ime, ImeContext};
 pub use server::{start, ListenAddr, WanxiangServer};
+pub use software::SoftwareInfo;

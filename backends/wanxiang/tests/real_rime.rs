@@ -99,6 +99,14 @@ fn real_librime_follows_the_protocol() {
     engine.attach(Arc::new(ime));
     assert_eq!(engine.health_state(), Health::Ready);
 
+    // 0. 能力声明带上输入法软件的版本:librime 自己报的版本,和方案、词库文件头里的版本(两者相同时只写一个)。
+    let caps = engine.capabilities();
+    let version = caps.software_version().expect("应报告 librime 版本");
+    assert!(version.starts_with("librime "), "{version}");
+    assert_eq!(caps.software_data_version(), Some("0.1"));
+    assert_eq!(caps.software_source(), Some("librime-api,schema-yaml"));
+    assert_eq!(caps.validate(), vec![]);
+
     // 1. 字母组合,首选是词组。
     let result = type_text(&engine, "s1", "nihao");
     assert_eq!(code(&result), PinyinCode::Composing);

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use pinshuo_proto::{feature, label, param};
+use pinshuo_proto::{feature, label, param, software};
 
 const FEATURES_MD: &str = include_str!("../../../protocol/engine/features.md");
 
@@ -43,6 +43,16 @@ fn registered_params_match_the_documentation() {
         .map(|key| key.strip_prefix("param.pinshuo.dev/").expect("参数键在 param.pinshuo.dev 下").to_string())
         .collect();
     assert_eq!(documented, in_code, "features.md 的参数表和 param::KNOWN 不一致");
+}
+
+#[test]
+fn registered_software_keys_match_the_documentation() {
+    let documented = first_column("已登记的软件信息");
+    let in_code: BTreeSet<String> = software::KNOWN
+        .iter()
+        .map(|key| key.strip_prefix("software.pinshuo.dev/").expect("软件信息键在 software.pinshuo.dev 下").to_string())
+        .collect();
+    assert_eq!(documented, in_code, "features.md 的软件信息表和 software::KNOWN 不一致");
 }
 
 #[test]
