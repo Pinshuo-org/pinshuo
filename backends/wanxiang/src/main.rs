@@ -17,6 +17,8 @@ use pinshuo_backend_wanxiang::engine::{Engine, EngineConfig, Health, DEFAULT_PIN
 use pinshuo_backend_wanxiang::rime::{RimeIme, RimeOptions, RimeStartError};
 use pinshuo_backend_wanxiang::{start, ListenAddr};
 
+mod auto_phrase;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "pinshuo-backend-wanxiang",
@@ -65,6 +67,15 @@ struct Cli {
     /// 部署时完整检查(重新编译全部方案)
     #[arg(long)]
     full_check: bool,
+
+    /// 保留万象 auto_phrase 过滤器。镜像默认 false;只影响 wanxiang 方案
+    #[arg(
+        long,
+        env = "PINSHUO_WANXIANG_AUTO_PHRASE",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    auto_phrase: bool,
 }
 
 impl Cli {
@@ -106,7 +117,7 @@ impl Cli {
 }
 
 /// 启动输入法并挂到引擎上。阻塞(首次部署要十几秒),在阻塞线程里跑。
-fn bring_up(engine: &Engine, options: &RimeOptions) {
+fn bring_up(engine: &Engine, options: &RimeOptions, auto_phrase: bool) {
     // 用户目录要能写:部署产物和用户词库都在里面。
     let probe = options.user_data_dir.join("build");
     if let Err(e) = std::fs::create_dir_all(&probe) {
@@ -123,6 +134,11 @@ fn bring_up(engine: &Engine, options: &RimeOptions) {
         engine.set_health(Health::DependencyMissing(format!(
             "找不到万象方案文件 {schema_file},需要把万象数据挂进用户数据目录"
         )));
+        return;
+    }
+    if let Err(e) = auto_phrase::configure(options, auto_phrase) {
+        eprintln!("pinshuo-backend-wanxiang: auto_phrase 配置失败: {e}");
+        engine.set_health(Health::Failed(format!("auto_phrase 配置失败: {e}")));
         return;
     }
     eprintln!("pinshuo-backend-wanxiang: 启动 librime(首次要部署方案,可能要十几秒)");
@@ -170,7 +186,7 @@ async fn main() -> ExitCode {
 
     let options = cli.rime_options();
     let boot_engine = engine.clone();
-    tokio::task::spawn_blocking(move || bring_up(&boot_engine, &options));
+    tokio::task::spawn_blocking(move || bring_up(&boot_engine, &options, cli.auto_phrase));
 
     let closed_early = tokio::select! {
         _ = tokio::signal::ctrl_c() => None,
@@ -191,5 +207,33 @@ async fn main() -> ExitCode {
             eprintln!("pinshuo-backend-wanxiang: 运行失败: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_phrase_accepts_explicit_boolean_values() {
+        for (value, expected) in [("false", false), ("true", true)] {
+            let cli = Cli::try_parse_from([
+                "pinshuo-backend-wanxiang",
+                "--listen",
+                "unix:/tmp/test.sock",
+                "--auto-phrase",
+                value,
+            ])
+            .unwrap();
+            assert_eq!(cli.auto_phrase, expected);
+        }
+        assert!(Cli::try_parse_from([
+            "pinshuo-backend-wanxiang",
+            "--listen",
+            "unix:/tmp/test.sock",
+            "--auto-phrase",
+            "invalid",
+        ])
+        .is_err());
     }
 }
