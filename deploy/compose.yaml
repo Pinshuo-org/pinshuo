@@ -21,6 +21,7 @@
 #   PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR  雾凇、白霜的数据目录(默认 ~/.local/share/pinshuo/rime-ice、rime-frost),可写;见 backends/wanxiang/README.md
 #   PINSHUO_WANXIANG_DIR  万象拼音后端的数据目录,可写(默认 ~/.local/share/pinshuo/wanxiang):一份万象方案的专用拷贝,
 #                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
+#   PINSHUO_WANXIANG_AUTO_PHRASE  保留万象无感造词过滤器,true/false,默认 false
 
 # 长时间运行的自清洁(与 pinshuo.sh 的 runtime_opts 一致):失败重启、日志大小上限、每个服务的内存上限。
 #  - 内存上限(memswap_limit 与它相等,不拿交换空间兜底)按实测的 cgroup 峰值定,只在 limits.env 里维护;这里每个服务写
@@ -55,6 +56,8 @@ services:
       context: ..
       dockerfile: backends/wanxiang/Containerfile
     container_name: pinshuo-wanxiang
+    environment:
+      PINSHUO_WANXIANG_AUTO_PHRASE: ${PINSHUO_WANXIANG_AUTO_PHRASE:-false}
     <<: *runtime
     mem_limit: ${PINSHUO_MEM_WANXIANG:-1536m}
     memswap_limit: ${PINSHUO_MEM_WANXIANG:-1536m}

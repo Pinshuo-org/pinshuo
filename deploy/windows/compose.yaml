@@ -14,6 +14,7 @@
 # 环境变量(都有默认值,指向本目录旁边的子目录):
 #   PINSHUO_WIN_DATA  数据根目录,默认本目录(里面有 models/、vocabulary/、wanxiang/、secrets/、data/;data/ 是豆包后端的辅助程序目录,整个目录只读挂进容器)
 #   PINSHUO_PULSE_SOCKET  PulseAudio 套接字,默认 /mnt/wslg/PulseServer
+#   PINSHUO_WANXIANG_AUTO_PHRASE  保留万象无感造词过滤器,true/false,默认 false
 #
 # 用法(在本目录):docker compose up -d | ps | logs <服务> | down
 
@@ -55,6 +56,8 @@ services:
   wanxiang:
     image: pinshuo-backend-wanxiang:local
     container_name: pinshuo-wanxiang
+    environment:
+      PINSHUO_WANXIANG_AUTO_PHRASE: ${PINSHUO_WANXIANG_AUTO_PHRASE:-false}
     init: true
     stop_signal: SIGINT
     restart: unless-stopped

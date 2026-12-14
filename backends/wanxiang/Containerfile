@@ -74,6 +74,7 @@ COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 
 # 托盘面板显示的"数据"大小统计这个目录(决策 0026,见 crates/pinshuo-resources)。
 ENV PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/wanxiang
+ENV PINSHUO_WANXIANG_AUTO_PHRASE=false
 
 USER pinshuo
 ENTRYPOINT ["/usr/local/bin/pinshuo-backend-wanxiang"]

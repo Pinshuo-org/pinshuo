@@ -18,12 +18,15 @@ path = "src/main.rs"
 [dependencies]
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 pinshuo-resources = { path = "../../crates/pinshuo-resources" }
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tokio-stream.workspace = true
 tonic.workspace = true
 
 [dev-dependencies]
 hyper-util.workspace = true
-tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

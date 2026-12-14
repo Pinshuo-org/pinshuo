@@ -197,6 +197,7 @@ usage() {
   PINSHUO_WANXIANG_IMAGE  万象拼音后端镜像(默认 pinshuo-backend-wanxiang:local)
   PINSHUO_WANXIANG_DIR    万象数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/wanxiang);里面有 wanxiang.schema.yaml 才启动万象。
                           启动后还要在 gateway.toml 里登记并用 pinyin_engines 启用,见 backends/wanxiang/README.md
+  PINSHUO_WANXIANG_AUTO_PHRASE  保留无感造词过滤器(true/false,默认 false);改值后重建容器。
   PINSHUO_RIME_ICE_DIR    雾凇数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/rime-ice);里面有 rime_ice.schema.yaml 才启动 rime-ice,
                           用同一个万象镜像。PINSHUO_RIME_FROST_DIR(默认 .../rime-frost,rime_frost.schema.yaml)是白霜。
                           数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备
@@ -441,6 +442,7 @@ start_wanxiang() {
   # 首次启动要部署方案,十几秒;期间 Gateway 里这一路显示"启动中",部署完自动可用。
   runtime_opts wanxiang "$WANXIANG_IMAGE"
   podman run -d --name "$WANXIANG_CONTAINER" --init \
+    -e "PINSHUO_WANXIANG_AUTO_PHRASE=${PINSHUO_WANXIANG_AUTO_PHRASE:-false}" \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
