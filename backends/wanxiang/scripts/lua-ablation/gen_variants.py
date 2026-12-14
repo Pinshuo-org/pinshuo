@@ -103,6 +103,13 @@ end
 function M.fini(env) end
 return M
 """
+NOOP_T = """-- 空翻译器:调用即返回,不产生候选。对照用,测每个 Lua 翻译器每个键的固定调用成本。
+local M = {}
+function M.init(env) end
+function M.func(input, seg, env) end
+function M.fini(env) end
+return M
+"""
 NOOP_TOUCH = NOOP.replace("yield(cand)", "local _ = cand.text; _ = cand.comment; _ = cand.quality; yield(cand)")
 
 
@@ -151,7 +158,21 @@ def build_variants(cur, orig):
         m = mod(x)
         if is_lua(x) and m:
             add("lt-" + m, "只去掉 lua_translator %s" % m, t=[y for y in T if y != x])
-    # 逐个去掉 lua_processor(留一法;整组去掉已知无影响,这里只为完整)
+    # 加一法:从 nolua 出发只加回一个 Lua 组件,单独量它的成本和对候选的影响
+    base_f = [x for x in nl(F) if x != "uniquifier"]
+    for x in F:
+        m = mod(x)
+        if is_lua(x) and m and ("of-" + m) not in V:
+            add("of-" + m, "无 Lua,只加回过滤器 %s" % m, p=nl(P), t=nl(T), f=base_f + [x, "uniquifier"])
+    for x in T:
+        m = mod(x)
+        if is_lua(x) and m:
+            add("ot-" + m, "无 Lua,只加回翻译器 %s" % m, p=nl(P), t=nl(T) + [x], f=nl(F))
+    add("noopt1", "无 Lua + 1 个空翻译器(调用即返回)", p=nl(P), t=nl(T) + ["lua_translator@*pinshuo_noopt1"],
+        f=nl(F), noop=["noopt1"])
+    add("noopt10", "无 Lua + 10 个空翻译器", p=nl(P),
+        t=nl(T) + ["lua_translator@*pinshuo_noopt%d" % (i + 1) for i in range(10)], f=nl(F),
+        noop=["noopt%d" % (i + 1) for i in range(10)])
     return V
 
 
@@ -181,7 +202,7 @@ def main():
         if os.path.exists(bf):
             os.remove(bf)
         for noop in v["noop"]:
-            body = NOOP_TOUCH if noop.endswith("t") else NOOP
+            body = NOOP_T if noop.startswith("noopt") else (NOOP_TOUCH if noop.endswith("t") else NOOP)
             with open(os.path.join(d, "lua", "pinshuo_%s.lua" % noop), "w", encoding="utf-8") as f:
                 f.write(body)
         with open(os.path.join(d, "wanxiang.custom.yaml"), "w", encoding="utf-8") as f:
