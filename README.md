@@ -4,6 +4,23 @@
 
 *One session for pinyin and voice. Swap the engines behind it.*
 
+## 目录
+
+- `frontends/`:原生前端。`fcitx5/`、`ibus/`、`tsf/`(Windows),`core/` 是共用的 Rust 核心,`ui/` 是界面辅助进程。
+- `gateway/`:Gateway 容器,聚合拼音与语音候选,路由到后端。
+- `backends/`:后端容器(万象拼音、语音识别服务等)。
+- `protocol/`:前端、Gateway、后端之间的契约。
+- `crates/`、`tools/`:共用的 Rust crate 与开发工具。
+- `deploy/`:容器编排(`pinshuo.sh`、`compose.yaml`)和 Gateway 配置。
+- `docs/`:架构图、决策记录和测试要求。
+
+## 运行与测试
+
+- 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`,说明见 `deploy/README.md`。
+- Gateway 配置在 `deploy/gateway.toml`,字段说明见 `deploy/gateway.example.toml`。
+- 前端核心测试:`cargo test -p pinshuo-frontend-core`。
+- 其余组件的构建和测试命令见 [AGENTS.md](AGENTS.md) 的"命令"一节。
+
 ## 许可证
 
 Apache-2.0,见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
