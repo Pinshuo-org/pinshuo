@@ -1005,7 +1005,7 @@ pub(super) async fn call_key(
         more_keys: Vec::new(),
     };
     let reply = handle
-        .call(client.pinyin_key(request))
+        .call_units(1, client.pinyin_key(request))
         .await
         .ok()?
         .into_inner();

@@ -497,7 +497,7 @@ async fn engine_key(
     // 后端可能已开始组合;保留 needs_reset=true 才能在下次调用或释放会话时清理引擎。
     let prev_needs_reset = st.needs_reset;
     st.needs_reset = true;
-    let reply = match handle.call(client.pinyin_key(request)).await {
+    let reply = match handle.call_units(1, client.pinyin_key(request)).await {
         Ok(reply) => reply.into_inner(),
         Err(err) => return Err(fail(st, call_failure(err))),
     };

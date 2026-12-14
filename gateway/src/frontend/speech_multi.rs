@@ -259,6 +259,8 @@ pub(crate) async fn press(
             straggler_armed: false,
             record,
         }),
+        pressed_at: Instant::now(),
+        released_at: None,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
         end_segment(core, session, st, gen, None).await;
@@ -386,6 +388,7 @@ pub(crate) async fn release(
     }
     if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
         seg.phase = Phase::Recognizing;
+        seg.released_at = Some(Instant::now());
     }
     if !emit_phase(st, SpeechPhase::Recognizing) {
         end_segment(core, session, st, gen, None).await;
@@ -487,6 +490,7 @@ async fn lane_task(
         };
         let phase = st.speech.as_ref().map(|seg| seg.phase);
         let listening = phase == Some(Phase::Listening);
+        let timing = st.speech.as_ref().and_then(Segment::timing);
         let mut ready = false;
         if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
             let lane = &mut multi.lanes[index];
@@ -503,6 +507,10 @@ async fn lane_task(
                     lane.score = corrected.score;
                     lane.state = LaneState::Ready;
                     ready = true;
+                    // 这一路完成:记音频时长和松开后的等待,每个引擎各记各的(决策 0034)。
+                    if let Some((audio, wait)) = timing {
+                        handle.note_speech_segment(audio, wait);
+                    }
                 }
                 Some(speech_poll_result::State::NoSpeech(_)) if !listening => {
                     lane.state = LaneState::NoSpeech

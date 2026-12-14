@@ -55,7 +55,7 @@ Rectangle {
             var r = list[i]
             var item = {
                 idx: i, kind: r.kind || "backend", key: r.key || "", name: r.name || r.text, state: r.state || "",
-                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", usage: r.usage || "", meters: r.meters || null, chips: []
+                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", usage: r.usage || "", meters: r.meters || null, traffic: r.traffic || "", chips: []
             }
             if (item.kind === "backend") backends.push(item)
             else {
@@ -83,12 +83,12 @@ Rectangle {
                 else if (rest[w].level === "warn" && worst !== "down") worst = "warn"
                 else if (rest[w].level === "unknown" && worst === "ok") worst = "unknown"
             }
-            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, chips: rest })
+            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", chips: rest })
         }
         return out
     }
     readonly property var stations: buildStations(rows)
-    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, chips: [] })
+    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", chips: [] })
 
     // 标题下面那句:哪里不对。全部正常时说一句正常。
     readonly property string subline: {
@@ -625,7 +625,7 @@ Rectangle {
                                         Behavior on color { ColorAnimation { duration: 240 } }
                                         Behavior on border.color { ColorAnimation { duration: 240 } }
                                         Accessible.role: Accessible.StaticText
-                                        Accessible.name: info.text + "，" + view.levelWord(info.level) + (showMeters && info.usage !== "" ? "，资源占用：" + info.usage : "") + (near ? "，内存接近上限" : "")
+                                        Accessible.name: info.text + "，" + view.levelWord(info.level) + (showMeters && info.usage !== "" ? "，资源占用：" + info.usage : "") + (info.meterHere === true && info.traffic !== "" ? "，调用统计：" + info.traffic : "") + (near ? "，内存接近上限" : "")
 
                                         Column {
                                             id: cardColumn
@@ -745,6 +745,15 @@ Rectangle {
                                                         Behavior on width { enabled: view.motion; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                                                     }
                                                 }
+                                            }
+                                            // 调用统计:Gateway 量的吞吐、延迟和失败数(含排队),一行字;还没被调用过的后端不画。
+                                            Text {
+                                                visible: chip.info.meterHere === true && chip.info.traffic !== ""
+                                                width: parent.width
+                                                text: chip.info.traffic
+                                                color: view.mute
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
                                             }
                                             // 不正常时的原因:名字已经在上面,这里只写原因。
                                             Text {

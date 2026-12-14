@@ -263,6 +263,61 @@ pub struct BackendStatus {
     pub detail: String,
     /// 后端自报并折算后的资源占用。没声明特性 `resource-usage`、没连上或还没有读数时为 `None`。
     pub resources: Option<Resources>,
+    /// Gateway 对这个后端的调用统计(决策 0034)。从没调用过时为 `None`。
+    pub traffic: Option<Traffic>,
+}
+
+/// Gateway 对一个后端的调用统计(展示用)。量法和限频见 `traffic.rs`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Traffic {
+    /// 统计窗口长度(秒)。
+    pub window_secs: u32,
+    /// 窗口内结束的调用数(成功、出错、超时)。
+    pub requests: u32,
+    /// 吞吐:每秒调用数的十倍。
+    pub rate_tenths: u32,
+    pub errors: u32,
+    pub timeouts: u32,
+    /// 被调用方中途放弃的调用数,不计入 `requests`。
+    pub abandoned: u32,
+    /// 成功调用耗时的中位数和第 95 百分位(毫秒);窗口内没有成功的调用时为 `None`。
+    pub latency_ms: Option<(u32, u32)>,
+    /// 此刻还没返回的调用数。
+    pub in_flight: u32,
+    /// 自 Gateway 启动累计的调用数。
+    pub total: u64,
+    /// 拼音每个按键的平均耗时(微秒);窗口内没有成功的按键调用时为 `None`。
+    pub per_key_micros: Option<u32>,
+    /// 最近 10 分钟内完成的语音段数。
+    pub speech_segments: u32,
+    /// 语音实时率的一千倍(等待总和 ÷ 按下到松开的总时长);没有语音段或音频总时长为 0 时为 `None`。
+    pub realtime_factor_milli: Option<u32>,
+    /// 松开到拿到最终文字的等待中位数(毫秒);没有语音段时为 `None`。
+    pub final_wait_p50_ms: Option<u32>,
+}
+
+impl Traffic {
+    pub fn to_client_proto(&self) -> pb::BackendTraffic {
+        pb::BackendTraffic {
+            window_seconds: self.window_secs,
+            requests: self.requests,
+            requests_per_second_tenths: self.rate_tenths,
+            errors: self.errors,
+            timeouts: self.timeouts,
+            has_latency: self.latency_ms.is_some(),
+            latency_p50_ms: self.latency_ms.map_or(0, |(p50, _)| p50),
+            latency_p95_ms: self.latency_ms.map_or(0, |(_, p95)| p95),
+            in_flight: self.in_flight,
+            total_requests: self.total,
+            abandoned: self.abandoned,
+            has_per_key: self.per_key_micros.is_some(),
+            per_key_micros: self.per_key_micros.unwrap_or(0),
+            speech_segments: self.speech_segments,
+            has_realtime_factor: self.realtime_factor_milli.is_some(),
+            realtime_factor_milli: self.realtime_factor_milli.unwrap_or(0),
+            final_wait_p50_ms: self.final_wait_p50_ms.unwrap_or(0),
+        }
+    }
 }
 
 /// 后端的资源占用(展示用)。折算和限频见 `resources.rs`。读不到的项是 `None`(或上限为 0)。
@@ -312,6 +367,7 @@ impl BackendStatus {
             hosting: self.hosting.to_client() as i32,
             location: self.location.to_client() as i32,
             resources: self.resources.as_ref().map(Resources::to_client_proto),
+            traffic: self.traffic.as_ref().map(Traffic::to_client_proto),
         }
     }
 }

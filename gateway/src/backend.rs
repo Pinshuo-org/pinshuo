@@ -26,6 +26,7 @@ use crate::gateway::Inner;
 use crate::resources::ResourceSampler;
 use crate::route::{Declaration, Observed};
 use crate::status::{Capability, ServiceState, StatusReason};
+use crate::traffic::TrafficSampler;
 
 /// 一次失败的原因和说明。说明不含识别文字或拼音内容。
 #[derive(Debug, Clone)]
@@ -184,6 +185,7 @@ async fn monitor(
     let limit = config.request_timeout();
     let mut vocabulary = VocabularyPush::new(supports_vocabulary);
     let mut sampler = ResourceSampler::new(supports_resource_usage);
+    let mut traffic = TrafficSampler::new(inner.traffic_meter(index));
     loop {
         // 新连接上先下发一次;之后词表文件变了,下一轮检查时再发。失败不影响连接,稍后重试。
         vocabulary.sync(inner, &config.id, &mut client, limit).await;
@@ -196,6 +198,7 @@ async fn monitor(
             Ok(checked) => {
                 let mut observed = checked.observed;
                 observed.resources = sampler.observe(checked.usage.as_ref());
+                observed.traffic = traffic.observe(Instant::now());
                 inner.set_health(index, observed)
             }
             Err(failure) => {
@@ -397,24 +400,28 @@ fn observe_health(response: GetHealthResponse) -> Observed {
             reason: StatusReason::None,
             detail: response.detail,
             resources: None,
+            traffic: None,
         },
         Ok(HealthState::Degraded) => Observed {
             state: ServiceState::Degraded,
             reason,
             detail: response.detail,
             resources: None,
+            traffic: None,
         },
         Ok(HealthState::Unavailable) => Observed {
             state: ServiceState::Unavailable,
             reason,
             detail: response.detail,
             resources: None,
+            traffic: None,
         },
         _ => Observed {
             state: ServiceState::Unavailable,
             reason: StatusReason::Other,
             detail: "后端返回了未知的健康状态".to_string(),
             resources: None,
+            traffic: None,
         },
     }
 }

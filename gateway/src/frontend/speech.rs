@@ -84,6 +84,21 @@ pub(crate) struct Segment {
     pub last_draft: Option<String>,
     /// 多引擎语音(决策 0007)的通道和选择状态。None 表示单引擎段。多引擎段的 `link` 是第一个通道的连接,只作占位。
     pub multi: Option<super::speech_multi::Multi>,
+    /// 按下被后端接受的时刻。和 `released_at` 一起近似音频时长(音频不经过 Gateway),只用于调用统计(决策 0034)。
+    pub pressed_at: Instant,
+    /// 松开被后端接受的时刻;还在录音时为 None。
+    pub released_at: Option<Instant>,
+}
+
+impl Segment {
+    /// 近似音频时长(按下到松开)和松开到此刻的等待。还没松开时是 None。
+    pub(crate) fn timing(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        let released = self.released_at?;
+        Some((
+            released.saturating_duration_since(self.pressed_at),
+            Instant::now().saturating_duration_since(released),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +163,8 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 link,
                 last_draft: None,
                 multi: None,
+                pressed_at: Instant::now(),
+                released_at: None,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
                 end_segment(core, session, &mut st, gen, None).await;
@@ -223,6 +240,7 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
         Some(speech_release_response::Outcome::Result(())) => {
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
                 seg.phase = Phase::Recognizing;
+                seg.released_at = Some(Instant::now());
             }
             if !emit_phase(&st, SpeechPhase::Recognizing) {
                 end_segment(core, session, &mut st, gen, None).await;
@@ -414,6 +432,10 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 }
             }
             Some(speech_poll_result::State::FinalResult(fin)) => {
+                // 一段语音完成:记音频时长和松开后的等待,给实时率统计(决策 0034)。不含文字。
+                if let Some((audio, wait)) = st.speech.as_ref().filter(|seg| seg.gen == gen).and_then(Segment::timing) {
+                    handle.note_speech_segment(audio, wait);
+                }
                 // 词表替换只作用在最终文字上;草稿保持引擎原样,界面据此显示"已校正"。
                 let text = core.gateway.correct_speech(&fin.text).text;
                 if !send_event(

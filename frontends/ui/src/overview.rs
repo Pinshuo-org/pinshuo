@@ -8,7 +8,7 @@
 //!
 //! 隐私:状态里只有能力、后端标识和 Gateway 给的简短说明,没有识别文字或拼音内容。
 
-use pinshuo_proto::client::{BackendResources, BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendResources, BackendStatus, BackendTraffic, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
 use serde::Serialize;
 
@@ -86,6 +86,9 @@ pub struct Row {
     pub usage: String,
     /// 同一份资源占用拆成数字,给面板画计量条用(`usage` 是它排成的一行字)。后端没报告任何一项时为空。
     pub meters: Option<Meters>,
+    /// Gateway 量到的调用统计,排成一行字:"吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"。
+    /// 后端还没被调用过时为空。只有后端行可能非空。这是 Gateway 自己量的(含排队),不是后端自报的。
+    pub traffic: String,
 }
 
 /// 后端资源占用的结构化形式。读不到的项是 `None`,不是 0:面板按有没有值决定画不画那一行。
@@ -221,6 +224,55 @@ fn meters_of(resources: &BackendResources) -> Option<Meters> {
     (!empty).then_some(meters)
 }
 
+/// 调用统计排成一行字。吞吐总写;延迟只在有成功的调用时写;出错、超时、放弃、在途为 0 时不写。
+/// 一次调用都没有的后端没有统计,返回空字符串(不写成 0)。窗口里没有调用但以前有过,写"吞吐 0 次/秒 · 累计 N 次"。
+fn traffic_text(traffic: &BackendTraffic) -> String {
+    let mut parts = vec![format!("吞吐 {} 次/秒", rate_text(traffic.requests_per_second_tenths))];
+    if traffic.has_latency {
+        parts.push(format!("延迟 中位 {} ms / P95 {} ms", traffic.latency_p50_ms, traffic.latency_p95_ms));
+    }
+    if traffic.has_per_key {
+        parts.push(format!("每键 {} ms", tenths_text(traffic.per_key_micros / 100)));
+    }
+    if traffic.speech_segments > 0 {
+        let mut speech = format!("语音 {} 段", traffic.speech_segments);
+        if traffic.has_realtime_factor {
+            speech.push_str(&format!(" · 实时率 {}×", milli_text(traffic.realtime_factor_milli)));
+        }
+        speech.push_str(&format!(" · 出字等待 {} ms", traffic.final_wait_p50_ms));
+        parts.push(speech);
+    }
+    for (label, count) in [("出错", traffic.errors), ("超时", traffic.timeouts), ("放弃", traffic.abandoned), ("在途", traffic.in_flight)] {
+        if count > 0 {
+            parts.push(format!("{label} {count}"));
+        }
+    }
+    if traffic.requests == 0 && traffic.total_requests > 0 {
+        parts.push(format!("累计 {} 次", traffic.total_requests));
+    }
+    parts.join(" · ")
+}
+
+/// 十倍的整数写成一位小数,整数时不带小数点:12 → "1.2",30 → "3",0 → "0"。
+fn rate_text(tenths: u32) -> String {
+    tenths_text(tenths)
+}
+
+fn tenths_text(tenths: u32) -> String {
+    if tenths % 10 == 0 {
+        (tenths / 10).to_string()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
+
+/// 千倍的整数写成两位小数:350 → "0.35",1200 → "1.2",2000 → "2"。去掉末尾的 0。
+fn milli_text(milli: u32) -> String {
+    let text = format!("{}.{:02}", milli / 1000, (milli % 1000 + 5) / 10 % 100);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    text.to_string()
+}
+
 fn place_text(hosting: &str, location: &str) -> String {
     let hosting = if hosting == "未知" { "托管方式未知" } else { hosting };
     let location = if location == "未知" { "位置未知" } else { location };
@@ -307,12 +359,16 @@ fn backend_row(backend: &BackendStatus) -> Row {
     if !usage.is_empty() {
         text = format!("{text} · {usage}");
     }
-    Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, usage, meters, ..node(Kind::Backend, level, name, state, detail, text) }
+    let traffic = backend.traffic.as_ref().map(traffic_text).unwrap_or_default();
+    if !traffic.is_empty() {
+        text = format!("{text} · {traffic}");
+    }
+    Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, usage, meters, traffic, ..node(Kind::Backend, level, name, state, detail, text) }
 }
 
 /// 一行状态的公共部分;能力和后端再补上自己的标识、颜色。
 fn node(kind: Kind, level: Level, name: &str, state: &str, detail: String, text: String) -> Row {
-    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None }
+    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None, traffic: String::new() }
 }
 
 /// 把辅助进程眼里的状态整理成托盘内容。
@@ -416,6 +472,7 @@ mod tests {
             hosting: HostingMode::Container as i32,
             location: HostLocation::Local as i32,
             resources: None,
+            traffic: None,
         }
     }
 
@@ -588,6 +645,61 @@ mod tests {
         assert_eq!(rows[5]["usage"], "内存 1.5 GiB");
         assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "整行文字末尾带资源占用，托盘提示照读");
         assert_eq!(rows[2]["usage"], "", "只有后端行带资源占用");
+    }
+
+    #[test]
+    fn backend_rows_carry_the_call_traffic_the_gateway_measured() {
+        let mut overview = healthy();
+        overview.backends[1].traffic = Some(BackendTraffic {
+            window_seconds: 30,
+            requests: 36,
+            requests_per_second_tenths: 12,
+            timeouts: 1,
+            has_latency: true,
+            latency_p50_ms: 18,
+            latency_p95_ms: 40,
+            in_flight: 2,
+            total_requests: 500,
+            ..Default::default()
+        });
+        let json: serde_json::Value = serde_json::from_str(&build(&Presence::Frontend(overview)).to_json()).unwrap();
+        let rows = &json["rows"];
+        let row = rows.as_array().unwrap().iter().find(|row| row["traffic"] != "").expect("有统计的后端行");
+        assert_eq!(row["traffic"], "吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2");
+        assert!(row["text"].as_str().unwrap().ends_with("吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"), "整行文字末尾带统计,托盘提示照读");
+        assert_eq!(rows.as_array().unwrap().iter().filter(|row| row["traffic"] != "").count(), 1, "没统计的行是空的,不写成 0");
+    }
+
+    #[test]
+    fn traffic_text_covers_idle_and_failed_only_windows() {
+        assert_eq!(traffic_text(&BackendTraffic { requests_per_second_tenths: 30, requests: 90, has_latency: true, latency_p50_ms: 5, latency_p95_ms: 9, ..Default::default() }), "吞吐 3 次/秒 · 延迟 中位 5 ms / P95 9 ms");
+        assert_eq!(
+            traffic_text(&BackendTraffic {
+                requests_per_second_tenths: 5,
+                has_per_key: true,
+                per_key_micros: 18_400,
+                ..Default::default()
+            }),
+            "吞吐 0.5 次/秒 · 每键 18.4 ms"
+        );
+        assert_eq!(
+            traffic_text(&BackendTraffic {
+                speech_segments: 3,
+                has_realtime_factor: true,
+                realtime_factor_milli: 350,
+                final_wait_p50_ms: 820,
+                ..Default::default()
+            }),
+            "吞吐 0 次/秒 · 语音 3 段 · 实时率 0.35× · 出字等待 820 ms"
+        );
+        assert_eq!(
+            traffic_text(&BackendTraffic { speech_segments: 1, final_wait_p50_ms: 400, ..Default::default() }),
+            "吞吐 0 次/秒 · 语音 1 段 · 出字等待 400 ms",
+            "音频时长为 0 时没有实时率,不写成 0"
+        );
+        assert_eq!((milli_text(2000), milli_text(1200), milli_text(350), milli_text(5)), ("2".into(), "1.2".into(), "0.35".into(), "0.01".into()));
+        assert_eq!(traffic_text(&BackendTraffic { total_requests: 42, ..Default::default() }), "吞吐 0 次/秒 · 累计 42 次");
+        assert_eq!(traffic_text(&BackendTraffic { requests: 4, requests_per_second_tenths: 1, timeouts: 3, errors: 1, abandoned: 2, ..Default::default() }), "吞吐 0.1 次/秒 · 出错 1 · 超时 3 · 放弃 2");
     }
 
     #[test]

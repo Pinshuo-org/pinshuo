@@ -122,6 +122,16 @@ async fn wait_for(gateway: &Gateway, what: &str, ready: impl Fn(&Snapshot) -> bo
     }
 }
 
+/// 同 [`call_bounded`],并告诉调用统计这次调用承载的单位数(拼音按键是 1)。
+async fn call_bounded_units<T, F>(handle: &BackendHandle, units: u32, request: F) -> Result<T, CallError>
+where
+    F: Future<Output = Result<T, Status>>,
+{
+    tokio::time::timeout(WAIT, handle.call_units(units, request))
+        .await
+        .unwrap_or_else(|_| panic!("{WAIT:?} 内调用未返回:请求超时机制可能已失效"))
+}
+
 /// 经句柄调用后端,整个过程最多 `WAIT`。调用本身已有请求超时;这里再加一层测试上限,
 /// 即使超时机制失效,测试也会失败,而不是挂起。
 async fn call_bounded<T, F>(handle: &BackendHandle, request: F) -> Result<T, CallError>
@@ -990,6 +1000,49 @@ async fn resource_usage_reaches_the_client_status_only_when_declared() {
     let without = snapshot.backend("without").unwrap();
     assert!(without.resources.is_none());
     assert!(without.to_client_proto().resources.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn call_traffic_is_measured_by_the_gateway_and_reaches_the_client_status() {
+    let (_fake, address) =
+        start_fake_any(fake_config(&[EngineCapability::Pinyin], FakeHealth::Ready)).await;
+    let (_idle, idle_address) =
+        start_fake_any(fake_config(&[EngineCapability::Speech], FakeHealth::Ready)).await;
+    let gateway = start_gateway(&[("busy", address), ("idle", idle_address)]).await;
+
+    // 还没有调用时没有统计:不报 0,不占位。
+    let snapshot = gateway.snapshot();
+    assert!(snapshot.backend("busy").unwrap().traffic.is_none());
+
+    let handle = gateway.backend_for(Capability::Pinyin).expect("拼音应可用");
+    for _ in 0..6 {
+        let mut client = handle.client();
+        call_bounded_units(&handle, 1, client.pinyin_key(key_request(0x4E)))
+            .await
+            .expect("拼音按键应返回");
+    }
+
+    // 统计每 5 秒才发布一次,等带齐 6 次调用的那次发布(中途的发布可能只有一部分)。后端不用声明任何特性:数据是 Gateway 自己量的。
+    let snapshot = wait_for(&gateway, "有调用的后端带上调用统计", |snapshot| {
+        snapshot.backend("busy").is_some_and(|b| b.traffic.as_ref().is_some_and(|t| t.total == 6))
+    })
+    .await;
+    let traffic = snapshot.backend("busy").unwrap().traffic.clone().unwrap();
+    assert_eq!((traffic.requests, traffic.errors, traffic.timeouts, traffic.abandoned), (6, 0, 0, 0));
+    assert_eq!(traffic.total, 6);
+    assert_eq!(traffic.in_flight, 0);
+    assert!(traffic.rate_tenths > 0, "6 次调用应折算出大于 0 的吞吐");
+    assert!(traffic.latency_ms.is_some_and(|(p50, p95)| p50 <= p95));
+    assert!(traffic.per_key_micros.is_some(), "经 call_units 发的拼音按键应折算出每键耗时");
+    assert_eq!(traffic.speech_segments, 0);
+
+    let sent = snapshot.backend("busy").unwrap().to_client_proto().traffic.expect("客户端协议带 traffic");
+    assert_eq!((sent.requests, sent.total_requests), (6, 6));
+    assert!(sent.has_latency && sent.latency_p50_ms <= sent.latency_p95_ms);
+
+    // 没被调用过的后端不带。
+    let idle = snapshot.backend("idle").unwrap();
+    assert!(idle.traffic.is_none() && idle.to_client_proto().traffic.is_none());
 }
 
 // ---------------------------------------------------------------------------

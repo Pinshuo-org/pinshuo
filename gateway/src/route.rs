@@ -23,9 +23,9 @@ use tonic::transport::Channel;
 
 use crate::backend::Failure;
 use crate::config::BackendConfig;
-use crate::status::{Resources, 
-    BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,
-    StatusReason,
+use crate::status::{
+    BackendStatus, Capability, CapabilityStatus, Hosting, Location, Resources, ServiceState, Snapshot,
+    StatusReason, Traffic,
 };
 
 /// 配置指定的引擎范围:语音和拼音各自只看列表里的后端(列表为空时看全部声明了它的后端)。
@@ -99,6 +99,8 @@ pub(crate) struct Observed {
     pub detail: String,
     /// 折算后的资源占用(见 `resources.rs`)。没声明特性或没有读数时为 `None`。
     pub resources: Option<Resources>,
+    /// Gateway 自己量的调用统计(见 `traffic.rs`),由健康检查循环按 5 秒一次填入。从没调用过时为 `None`。
+    pub traffic: Option<Traffic>,
 }
 
 /// 登记表里的一个后端。
@@ -347,6 +349,11 @@ fn backend_status(slot: &Slot) -> BackendStatus {
             .as_ref()
             .filter(|_| slot.client.is_some())
             .and_then(|observed| observed.resources.clone()),
+        traffic: slot
+            .health
+            .as_ref()
+            .filter(|_| slot.client.is_some())
+            .and_then(|observed| observed.traffic.clone()),
     }
 }
 

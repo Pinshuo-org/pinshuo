@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use tokio::sync::{oneshot, watch, Notify};
@@ -16,6 +16,7 @@ use crate::discovery::{self, DiscoveryReport};
 use crate::error::{CallError, GatewayError};
 use crate::route::{self, Declaration, Observed, Scope, Slot};
 use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
+use crate::traffic::{Outcome, TrafficMeter};
 use crate::vocabulary::{Corrected, VocabularySource};
 
 /// 运行中的 Gateway。丢弃它会停止全部后台任务。
@@ -55,6 +56,8 @@ pub(crate) struct Inner {
     scope: Scope,
     /// 每个后端的代数,下标与登记序号相同。见 [`Link::epoch`]。
     epoch: Vec<Arc<AtomicU64>>,
+    /// 每个后端的调用统计,下标与登记序号相同(决策 0034)。连接重建不清零。
+    traffic: Vec<Arc<TrafficMeter>>,
     /// 词表(热词和语音术语)。后端任务把它下发给声明了词表能力的后端;语音段用它做本地替换。
     pub(crate) vocabulary: VocabularySource,
 }
@@ -81,6 +84,11 @@ impl Inner {
     /// 某后端的代数计数。交给连接器,每建立一条新连接加一。
     pub(crate) fn epoch_counter(&self, index: usize) -> Arc<AtomicU64> {
         self.epoch[index].clone()
+    }
+
+    /// 某后端的调用统计。健康检查循环按 5 秒一次取出发布。
+    pub(crate) fn traffic_meter(&self, index: usize) -> Arc<TrafficMeter> {
+        self.traffic[index].clone()
     }
 
     fn epoch_now(&self, index: usize) -> u64 {
@@ -181,6 +189,9 @@ impl Gateway {
             configs: config.backend.clone(),
             scope: scope_of(&config),
             epoch,
+            traffic: (0..config.backend.len())
+                .map(|_| TrafficMeter::new(Instant::now()))
+                .collect(),
             vocabulary: VocabularySource::from_setting(config.gateway.vocabulary_dir.as_deref()),
         });
 
@@ -412,6 +423,7 @@ impl Gateway {
             id: id.to_string(),
             client,
             timeout: self.inner.configs[index].request_timeout(),
+            meter: self.inner.traffic_meter(index),
             inner: self.inner.clone(),
         })
     }
@@ -441,6 +453,7 @@ impl Gateway {
             id,
             client,
             timeout: self.inner.configs[index].request_timeout(),
+            meter: self.inner.traffic_meter(index),
             inner: self.inner.clone(),
         })
     }
@@ -464,6 +477,8 @@ pub struct BackendHandle {
     id: String,
     client: EngineServiceClient<Channel>,
     timeout: Duration,
+    /// 这个后端的调用统计;`call` 每次都记一笔。
+    meter: Arc<TrafficMeter>,
     inner: Arc<Inner>,
 }
 
@@ -492,6 +507,12 @@ impl BackendHandle {
         self.client.clone()
     }
 
+    /// 记一段语音(决策 0034):`audio` 是按下到松开的时长(音频不经过 Gateway,按键时长是它的近似),
+    /// `wait` 是松开到拿到最终文字的时长。只用于统计实时率和等待,不含任何文字。
+    pub fn note_speech_segment(&self, audio: Duration, wait: Duration) {
+        self.meter.record_segment(Instant::now(), audio, wait);
+    }
+
     /// 带超时执行一次后端调用。
     ///
     /// - 超时:返回 [`CallError::Timeout`],该后端的能力标为不可用(原因超时),后台任务重连。
@@ -503,9 +524,24 @@ impl BackendHandle {
     where
         F: Future<Output = Result<T, tonic::Status>>,
     {
+        self.call_units(0, request).await
+    }
+
+    /// 同 [`BackendHandle::call`],并告诉调用统计这次调用承载了几个单位(拼音按键传 1)。
+    /// 有单位的成功调用另算"每单位耗时",不和选词、重置、读候选这些调用的耗时混在一起(决策 0034)。
+    pub async fn call_units<T, F>(&self, units: u32, request: F) -> Result<T, CallError>
+    where
+        F: Future<Output = Result<T, tonic::Status>>,
+    {
+        // 计一次调用(决策 0034):结束时记结果和耗时;调用方中途丢掉这个 Future 则记为放弃。
+        let metered = self.meter.begin(units);
         match tokio::time::timeout(self.timeout, request).await {
-            Ok(Ok(value)) => Ok(value),
+            Ok(Ok(value)) => {
+                metered.finish(Outcome::Ok);
+                Ok(value)
+            }
             Ok(Err(status)) => {
+                metered.finish(Outcome::Error);
                 let code = status.code();
                 if is_transport_code(code) {
                     self.inner.report_failure(
@@ -520,6 +556,7 @@ impl BackendHandle {
                 })
             }
             Err(_) => {
+                metered.finish(Outcome::Timeout);
                 self.inner.report_failure(
                     self.index,
                     self.generation,

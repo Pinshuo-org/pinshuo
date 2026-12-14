@@ -156,6 +156,7 @@ message BackendStatus {
   HostingMode hosting = 8;              // 后端以容器还是进程运行(新增,只来自 Gateway 配置,旧的 Gateway 不带,按 UNSPECIFIED 处理)
   HostLocation location = 9;            // 后端在运行 Gateway 的这台机器上,还是在别的机器上(新增,同上)
   BackendResources resources = 10;      // 后端自报的资源占用(新增,决策 0026);后端没声明特性 resource-usage、没连上或还没有读数时不带
+  BackendTraffic traffic = 11;          // Gateway 对这个后端的调用统计(新增,决策 0034);没连上或还没有调用过时不带
 }
 
 // 后端的资源占用,由 Gateway 把后端自报的原始读数折算而成,只用于展示。
@@ -170,6 +171,30 @@ message BackendResources {
   uint32 pids = 6;                 // 进程和线程数;0 表示未知
   bool has_disk = 7;               // disk_bytes 有效
   uint64 disk_bytes = 8;           // 后端自己数据目录的大小(字节),不含镜像
+}
+
+// Gateway 对一个后端的调用统计(决策 0034),只用于展示。由 Gateway 自己量:每次经 `BackendHandle::call` 发出的
+// 后端调用都计一次,所以包含排队时间;调用方中途放弃(Future 被丢弃)的也单独计数。后端不用实现任何东西。
+// 统计的是最近 `window_seconds` 秒内已经结束的调用,每 5 秒才更新一次。不含拼音、识别文字和音频。
+// 延迟只用成功的调用算;读不到的项用 `has_*` 区分,不要当成 0。
+message BackendTraffic {
+  uint32 window_seconds = 1;                // 统计窗口长度(秒)
+  uint32 requests = 2;                      // 窗口内结束的调用数(成功、出错、超时都算)
+  uint32 requests_per_second_tenths = 3;    // 吞吐:每秒调用数的十倍(12 表示 1.2 次/秒),避免用浮点数
+  uint32 errors = 4;                        // 窗口内出错(含传输层失败)的调用数,不含超时
+  uint32 timeouts = 5;                      // 窗口内超时的调用数
+  bool has_latency = 6;                     // latency_* 有效(窗口内至少有一次成功的调用)
+  uint32 latency_p50_ms = 7;                // 成功调用的耗时中位数(毫秒)
+  uint32 latency_p95_ms = 8;                // 成功调用的耗时第 95 百分位(毫秒)
+  uint32 in_flight = 9;                     // 此刻还没返回的调用数(排队深度的近似)
+  uint64 total_requests = 10;               // 自 Gateway 启动累计的调用数
+  uint32 abandoned = 11;                    // 窗口内被调用方中途放弃(没等到结果)的调用数,不计入 requests 和延迟
+  bool has_per_key = 12;                    // per_key_micros 有效(窗口内至少有一次成功的拼音按键)
+  uint32 per_key_micros = 13;               // 拼音每个按键的平均耗时(微秒):成功的按键调用耗时总和 ÷ 键数;不含选词、重置、读候选
+  uint32 speech_segments = 14;              // 最近 10 分钟内完成的语音段数;0 表示没有,下面两项无效
+  bool has_realtime_factor = 15;            // realtime_factor_milli 有效(有语音段且音频总时长大于 0)
+  uint32 realtime_factor_milli = 16;        // 语音实时率的一千倍:松开到拿到最终文字的等待总和 ÷ 按下到松开的总时长(350 表示 0.35 倍;音频不经过 Gateway,按键时长是它的近似)
+  uint32 final_wait_p50_ms = 17;            // 松开到拿到最终文字的等待中位数(毫秒),用户感到的"说完到出字"的延迟;speech_segments 为 0 时无效
 }
 
 // 后端的托管方式。只来自 Gateway 配置里的声明,Gateway 不探测:从地址推不出来

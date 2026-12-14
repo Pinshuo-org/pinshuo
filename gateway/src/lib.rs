@@ -22,6 +22,7 @@ mod gateway;
 mod resources;
 mod route;
 mod status;
+mod traffic;
 mod vocabulary;
 
 pub use config::{

@@ -1242,6 +1242,44 @@ async fn full_flow_emits_the_ordered_events_and_frees_the_engine() {
     rig.finish().await;
 }
 
+/// 一段语音完成后,Gateway 记下"按下到松开"和"松开到最终文字",经能力查询里的后端状态给出语音实时率(决策 0034)。
+/// 统计每 5 秒才发布一次,所以最多等一个窗口。
+#[tokio::test]
+async fn a_finished_segment_shows_up_as_speech_traffic_in_the_backend_status() {
+    let mut rig = rig(script(), 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    press(&mut rig.client, &a).await.expect("按下应成功");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    release(&mut rig.client, &a).await.expect("松开应成功");
+    let _ = collect_segment(&mut events).await;
+
+    let deadline = Instant::now() + WAIT;
+    let traffic = loop {
+        let backends = bounded(
+            "GetCapabilities",
+            rig.client.get_capabilities(GetCapabilitiesRequest {}),
+        )
+        .await
+        .expect("GetCapabilities 应成功")
+        .into_inner()
+        .backends;
+        // 中途的一次发布可能还没带上这一段;等到语音段数是 1。
+        if let Some(traffic) = backends.iter().filter_map(|b| b.traffic.clone()).find(|t| t.speech_segments == 1) {
+            break traffic;
+        }
+        assert!(Instant::now() < deadline, "{WAIT:?} 内后端状态没带上语音统计;最后状态 {backends:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(traffic.has_realtime_factor, "按下到松开隔了 200 毫秒,音频时长大于 0");
+    // 假后端马上给出最终结果:等待远小于音频时长。
+    assert!(traffic.realtime_factor_milli < 1000, "实时率 {}‰", traffic.realtime_factor_milli);
+    assert!(traffic.final_wait_p50_ms < 5_000);
+    assert!(traffic.has_per_key == false, "这段只有语音调用,没有拼音按键");
+    rig.finish().await;
+}
+
 /// 输入电平:后端声明了就在录音期间推给前端(量化后,只推变化),松开之后不再推;
 /// 其余的事件顺序与没有电平时一致。
 #[tokio::test]
