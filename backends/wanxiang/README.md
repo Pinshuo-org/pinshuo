@@ -64,6 +64,18 @@ rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/
 
 ## 关闭"无感造词"(建议)
 
+镜像默认 `PINSHUO_WANXIANG_AUTO_PHRASE=false`:启动时只从万象的 `engine/filters` 移除
+`lua_filter@*wanxiang.auto_phrase`,其余过滤器和配置保留。雾凇、白霜不受影响。
+设置容器环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE=true` 后重建容器,即可还原镜像生成的覆盖;
+`deploy/pinshuo.sh` 和 `deploy/compose.yaml` 都支持传入这个变量。直接运行二进制默认保留,
+也可用 `--auto-phrase false|true` 显式覆盖环境变量。无效值会导致参数错误。
+
+关闭时会原子写入 `wanxiang.custom.yaml`,YAML 排版和注释会被规范化;原文件的完整内容保存在同目录
+`.pinshuo-auto-phrase-backup.json`,开启时原样还原。不要在覆盖生效期间直接编辑 custom:
+请先开启并重建容器,再修改配置。检测到外部编辑时启动失败并报告冲突,不会覆盖修改。
+用户自定义的完整 `engine/filters` 列表会保留其他项;列表增删或嵌套补丁须先合并成完整列表。
+以前手动运行下面脚本生成的覆盖不属于镜像备份,需要先用脚本的 `--restore` 还原。
+
 万象方案的 `engine/filters` 里有 `lua_filter@*wanxiang.auto_phrase`。它在每个候选上都过一遍 Lua,即使没有开启造词(`add_user_dict/enable_auto_phrase` 默认关闭)也一样。
 实测同一台机器、同一份数据、前 20 个输入共 447 键:每键耗时 p50 从 353 毫秒降到 12 毫秒,p99 从 552 毫秒降到 50 毫秒;
 前 100 个输入的 30 个候选 99 条完全一致,首选 100% 一致(详见 `Pinshuo.Docs` 的 `experiments/fusion-eval/results/latency.md`)。
@@ -92,6 +104,7 @@ Rime 的补丁不能删列表中的一项,所以脚本读用户目录里的 `wan
 | `--depth-pages` | `0` | 读深最多读几页(`0..=20`,一页 5 个)。大于 0 时按键只返回第 1 页,更深的候选由 Gateway 在停顿后经 `PinyinCandidates` 读;默认关:librime 在进程内,取全表几乎不花时间,让 Gateway 第一次融合就看到全表,多路优选的第 1 页更准 |
 | `--rime-log-level` | `2` | librime 日志级别(`0` 信息、`1` 警告、`2` 错误、`3` 致命),只输出到 stderr,不写磁盘日志文件 |
 | `--full-check` | 假 | 部署时强制完整检查并重编全部方案 |
+| `--auto-phrase` | 镜像 `false`,二进制 `true` | 是否保留万象无感造词过滤器;环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`,命令行优先 |
 
 退出码:`0` 正常结束;`1` 启动或运行失败;`2` 参数或取值无效(未启动)。
 
