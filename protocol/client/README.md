@@ -69,7 +69,7 @@ Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin
 能力状态(`CapabilityStatus`)只说"拼音、语音能不能用",不说哪个后端在跑。托盘等状态展示需要后者:
 
 - `BackendStatus`:Gateway 登记表里每个后端一条(`backend_id`、`engine_id`、`capabilities`、`connected`、`state`、`reason`、`detail`、`hosting`、`location`)。
-  只用于展示,前端不据此路由。`resources`(字段 10,`BackendResources`,决策 0026)是后端自报的资源占用,Gateway 已折算并取整、每 5 秒才更新一次;每项带 `has_*`,没读到的项不要当成 0。`hosting`(字段 8,容器或进程)和 `location`(字段 9,本地或远程)是新增的可选字段,只来自 Gateway 配置里的声明:
+  只用于展示,前端不据此路由。`resources`(字段 10,`BackendResources`,决策 0026)是后端自报的资源占用,Gateway 已折算并取整、每 5 秒才更新一次;每项带 `has_*`,没读到的项不要当成 0。`traffic`(字段 11,`BackendTraffic`,决策 0034)是 Gateway 自己量的调用统计(最近 30 秒的吞吐、延迟中位数和 P95、出错、超时、放弃、在途数,以及累计调用数),每 5 秒才更新一次;后端还没被调用过时不带,延迟没有成功的调用时 `has_latency` 为假,不要当成 0。同一条消息里还有拼音每键平均耗时(`has_per_key`、`per_key_micros`)和语音实时率(`speech_segments`、`has_realtime_factor`、`realtime_factor_milli` 是实时率的一千倍,`final_wait_p50_ms` 是松开到拿到最终文字的等待中位数),语音这一组统计最近 10 分钟的语音段,`speech_segments` 为 0 时后两项无效。`hosting`(字段 8,容器或进程)和 `location`(字段 9,本地或远程)是新增的可选字段,只来自 Gateway 配置里的声明:
   托管方式从地址推不出来(容器与 Gateway 共享挂载目录时也是 unix 地址),所以没声明就是 `UNSPECIFIED`,展示为"未知",不猜;
   位置没声明时,unix 地址和回环地址推为本地,其余也是 `UNSPECIFIED`。旧的 Gateway 不带这两个字段,按 `UNSPECIFIED` 处理。
   `GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
