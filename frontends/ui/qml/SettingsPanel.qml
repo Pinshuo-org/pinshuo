@@ -461,6 +461,7 @@ Window {
                                                                  : rowBox.modelData.control === "switch" ? switchRow
                                                                  : rowBox.modelData.control === "screens" ? screensRow
                                                                  : rowBox.modelData.control === "themes" ? themeRow
+                                                                 : rowBox.modelData.control === "profiles" ? profileRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -865,6 +866,207 @@ Window {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Built-in pinyin engine profiles: one card per profile (its engines, the measured numbers, what is missing); a click writes the
+    // whole engine list. The numbers come from the fusion experiment (profiles.rs), the link opens the docs in the system language.
+    Component {
+        id: profileRow
+        Item {
+            id: pf
+            readonly property var entry: parent.entryData
+            readonly property var cards: (pf.entry.extra && pf.entry.extra.profiles) || []
+            readonly property string current: backend.values[pf.entry.key] || "custom"
+            readonly property bool overridden: backend.overrides[pf.entry.key] !== undefined
+            readonly property bool gatewayUnknown: pf.cards.length > 0 && pf.cards[0].status === "unknown"
+            readonly property string docsUrl: pf.entry.extra && pf.entry.extra.docs
+                ? (Qt.locale().name.indexOf("zh") === 0 ? pf.entry.extra.docs.zh : pf.entry.extra.docs.en) : ""
+            implicitHeight: body.implicitHeight + 32
+
+            Column {
+                id: body
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+
+                Column {
+                    width: body.width
+                    spacing: 3
+                    Text { width: body.width; text: pf.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: body.width; text: pf.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    Text {
+                        visible: pf.current === "custom" && !pf.overridden
+                        width: body.width
+                        text: "现在是自定义组合，没有哪个方案被选中。"
+                        color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        visible: pf.gatewayUnknown
+                        width: body.width
+                        text: "还没连上 Gateway，不能确认方案里的引擎是否都在。"
+                        color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        visible: pf.overridden
+                        width: body.width
+                        text: "来自环境变量 " + pf.entry.env + "，这里改不了；去掉环境变量后再选。"
+                        color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap
+                    }
+                }
+
+                Repeater {
+                    model: pf.cards
+                    delegate: Rectangle {
+                        id: card
+                        required property var modelData
+                        readonly property bool chosen: pf.current === card.modelData.id
+                        width: body.width
+                        height: cardCol.implicitHeight + 24
+                        radius: 12
+                        opacity: pf.overridden && !card.chosen ? 0.55 : 1
+                        color: cardHit.containsMouse && !card.chosen && !pf.overridden ? win.hover : win.paper
+                        border.width: card.chosen ? 2 : 1
+                        border.color: card.chosen ? win.ink : win.line
+                        activeFocusOnTab: !pf.overridden
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: card.modelData.name + (card.modelData.recommended ? "，推荐" : "") + "。" + card.modelData.summary
+                        Accessible.checked: card.chosen
+                        function choose() { if (!pf.overridden) backend.setValue(pf.entry.key, card.modelData.id); }
+                        Keys.onReturnPressed: card.choose()
+                        Keys.onSpacePressed: card.choose()
+
+                        MouseArea {
+                            id: cardHit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: pf.overridden ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            onClicked: { card.forceActiveFocus(); card.choose() }
+                        }
+                        Column {
+                            id: cardCol
+                            x: 14
+                            y: 12
+                            width: card.width - 28
+                            spacing: 7
+
+                            Row {
+                                spacing: 8
+                                Text { text: card.modelData.name; color: win.ink; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                Rectangle {
+                                    visible: card.modelData.recommended
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: recText.implicitWidth + 14; height: 18; radius: 9
+                                    color: win.ink
+                                    Text { id: recText; anchors.centerIn: parent; text: "推荐"; color: win.paper; font.pixelSize: 12 }
+                                }
+                                Text {
+                                    visible: card.chosen
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "使用中"; color: win.ink; font.pixelSize: 13; font.weight: Font.Medium
+                                }
+                            }
+                            Text { width: cardCol.width; text: card.modelData.summary; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+
+                            Flow {
+                                width: cardCol.width
+                                spacing: 6
+                                Repeater {
+                                    model: card.modelData.engines
+                                    delegate: Rectangle {
+                                        id: chip
+                                        required property var modelData
+                                        width: chipRow.implicitWidth + 18
+                                        height: 24
+                                        radius: 12
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: chip.modelData.missing ? win.mute : win.line
+                                        Row {
+                                            id: chipRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 8; height: 8; radius: 4
+                                                color: chip.modelData.missing ? "transparent" : chip.modelData.color
+                                                border.width: 1
+                                                border.color: chip.modelData.missing ? win.mute : Qt.rgba(0, 0, 0, 0.16)
+                                            }
+                                            Text {
+                                                text: chip.modelData.name + (chip.modelData.missing ? "（缺）" : "")
+                                                color: chip.modelData.missing ? win.mute : win.ink
+                                                font.pixelSize: 12
+                                                font.strikeout: chip.modelData.missing
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: cardCol.width
+                                text: "首选 " + card.modelData.top1.toFixed(1) + "%　前三名加权 " + card.modelData.weighted.toFixed(1)
+                                      + "%　首页 " + card.modelData.top5.toFixed(1) + "%\n最慢一路 " + card.modelData.p99.toFixed(card.modelData.p99 < 100 ? 1 : 0)
+                                      + " 毫秒　外部桥接 " + card.modelData.bridges + " 路"
+                                color: win.ink; font.pixelSize: 13; wrapMode: Text.Wrap
+                            }
+                            Text {
+                                visible: card.modelData.overLimit
+                                width: cardCol.width
+                                text: "最慢一路超过线上 150 毫秒的限时，万象的一部分键会被丢掉，实际效果低于上面的数字。"
+                                color: win.bad; font.pixelSize: 13; wrapMode: Text.Wrap
+                            }
+                            Text {
+                                visible: card.modelData.status === "missing"
+                                width: cardCol.width
+                                text: card.modelData.noneAvailable
+                                      ? "缺少：" + card.modelData.missing.join("、") + "。Gateway 里一路都没有，选了也不起作用，会用全部可用的后端；它们登记后自动参与。"
+                                      : "缺少：" + card.modelData.missing.join("、") + "。Gateway 里没有这几路，可以先选，现在只用已有的；它们登记后自动参与。"
+                                color: win.bad; font.pixelSize: 13; wrapMode: Text.Wrap
+                            }
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            radius: 16
+                            color: "transparent"
+                            border.width: 2
+                            border.color: win.ink
+                            visible: card.activeFocus
+                        }
+                    }
+                }
+
+                Text {
+                    id: docsLink
+                    visible: pf.docsUrl !== ""
+                    text: "查看这些方案的说明和实验数据 ↗"
+                    color: win.ink
+                    font.pixelSize: 13
+                    font.underline: true
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Link
+                    Accessible.name: "查看这些方案的说明和实验数据，在浏览器里打开"
+                    Keys.onReturnPressed: Qt.openUrlExternally(pf.docsUrl)
+                    Keys.onSpacePressed: Qt.openUrlExternally(pf.docsUrl)
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Qt.openUrlExternally(pf.docsUrl)
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 4
+                        color: "transparent"
+                        border.width: 2
+                        border.color: win.ink
+                        visible: docsLink.activeFocus
                     }
                 }
             }
@@ -1382,6 +1584,10 @@ Window {
             out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
             out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2250 });
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
+            out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2700 });
+            // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
+            out.push({ name: "settings-pinyin-profile", page: "pinyin", query: "", scroll: 0, height: 2700,
+                       act: function () { panel.setValue("pinyin_profile", "balanced"); } });
             out.push({ name: "settings-search", page: "", query: "屏幕", scroll: 0 });
             out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),

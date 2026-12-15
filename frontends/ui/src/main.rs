@@ -13,6 +13,7 @@ mod engines;
 mod locator;
 mod overview;
 mod overlay;
+mod profiles;
 mod server;
 mod settings;
 mod settings_panel;
