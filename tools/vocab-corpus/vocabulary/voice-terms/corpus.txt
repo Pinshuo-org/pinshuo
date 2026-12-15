@@ -1,0 +1,19 @@
+# 合成语料评测用的"语音修正"对:只放真实使用中已经手写过的那几条,用来对照"精确替换"和"精确替换加读音模糊匹配"。
+HagiCode | Hegic Code | HG Code | Hagi Code | 哈吉扣的
+DSPy | DS Py
+Docsy | Doc Sy
+FFmpeg | FF mpeg
+HashiCorp | Hashi Corp
+KubeSphere | Kube Sphere
+MkDocs | Mk Docs
+MudBlazor | Mud Blazor
+NuGet | Nu Get
+PyTorch | Py Torch
+SQLite | SQ Lite
+UnityPy | Unity Py
+ImGui | Im Gui
+Wowchemy | Wow Chemy
+HuixiangDou | Huixiang Dou
+Hagi18n | Hagi 18n
+SigV4 | Sig V4
+XiaoxiaoNeural | Xiaoxiao Neural

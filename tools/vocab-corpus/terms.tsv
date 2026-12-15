@@ -1,0 +1,84 @@
+# 合成语料用的热词。列:类别<TAB>热词<TAB>念法(可选,多种用 | 分隔;不写就按热词原样念)
+# 类别:
+#   en-special   英文特殊词:驼峰、缩写、专名(引擎的词典里大多没有)
+#   en-common    常见英文单词(软件工程里常说的)
+#   zh-coined    我们自己的生造概念和项目术语(中文,3 个字及以上,读音匹配的适用范围)
+#   zh-short     2 个字的概念(读音匹配有意不处理,用来量这一类漏了多少)
+en-special	HagiCode	HagiCode|Hagi Code
+en-special	DSPy	DSPy|D S Py
+en-special	Docsy	Docsy|Doc Sy
+en-special	FFmpeg	FFmpeg|F F mpeg
+en-special	HashiCorp	HashiCorp|Hashi Corp
+en-special	KubeSphere	KubeSphere|Kube Sphere
+en-special	MkDocs	MkDocs|M K Docs
+en-special	MudBlazor	MudBlazor|Mud Blazor
+en-special	NuGet	NuGet|New Get
+en-special	PyTorch	PyTorch|Py Torch
+en-special	SQLite	SQLite|S Q Lite
+en-special	UnityPy	UnityPy|Unity Py
+en-special	ImGui	ImGui|Im Gui
+en-special	Wowchemy	Wowchemy|Wow Chemy
+en-special	HuixiangDou	HuixiangDou|Huixiang Dou
+en-special	Hagi18n	Hagi18n|Hagi eighteen n
+en-special	SigV4	SigV4|Sig V four
+en-special	XiaoxiaoNeural	XiaoxiaoNeural|Xiaoxiao Neural
+en-common	Gateway
+en-common	token
+en-common	commit
+en-common	rebase
+en-common	merge
+en-common	workflow
+en-common	prompt
+en-common	agent
+en-common	repository
+en-common	backend
+en-common	endpoint
+en-common	schema
+en-common	docker
+en-common	deploy
+en-common	proxy
+en-common	cache
+en-common	release
+en-common	config
+zh-coined	台阶输入法
+zh-coined	拼音后端
+zh-coined	词表维护
+zh-coined	死信主题
+zh-coined	运行锁
+zh-coined	硬校验
+zh-coined	软警告
+zh-coined	保护规则
+zh-coined	保持原样
+zh-coined	保留英文
+zh-coined	复合术语
+zh-coined	代理编排
+zh-coined	子仓库
+zh-coined	根仓库
+zh-coined	站点仓库
+zh-coined	工作流标签
+zh-coined	推理强度
+zh-coined	变更地图
+zh-coined	重新认领
+zh-coined	首选译法
+zh-coined	无人值守
+zh-coined	证据标签
+zh-coined	评分维度
+zh-coined	本地克隆
+zh-coined	提交并推送
+zh-coined	未提交改动
+zh-coined	默认分支
+zh-coined	未跟踪文件
+zh-coined	锁文件
+zh-coined	作用域
+zh-coined	命名空间
+zh-coined	构建产物
+zh-short	拼说
+zh-short	万象
+zh-short	雾凇
+zh-short	白霜
+zh-short	青简
+zh-short	智能体
+zh-short	提案
+zh-short	技能
+zh-short	插件
+zh-short	模组
