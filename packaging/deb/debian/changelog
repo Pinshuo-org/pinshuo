@@ -1,0 +1,5 @@
+pinshuo (0.1.0-1) unstable; urgency=medium
+
+  * Initial package; releases follow the git tags.
+
+ -- Pinshuo-org <noreply@pinshuo.hagicode.com>  Mon, 14 Dec 2026 00:00:00 +0000

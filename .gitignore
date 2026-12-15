@@ -1,5 +1,7 @@
 target/
 build/
+# 发行打包的产物(源码包、vendor、各包管理器的构建结果)。
+/packaging/dist/
 
 # 外部适配后端的代码在别的仓库,不放进本仓库。
 /backends/sogou/

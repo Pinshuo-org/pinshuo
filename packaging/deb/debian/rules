@@ -1,0 +1,80 @@
+#!/usr/bin/make -f
+# 一个源码包出七个二进制包:fcitx5 的 common、pinyin、voice,IBus 的 common、pinyin、voice,和界面辅助进程 pinshuo-ui。
+# 三个前端各是一个独立的 CMake 项目(frontends/fcitx5、frontends/ibus、frontends/ui),构建目录都在 obj/ 下(在源码树里,
+# 这样 cargo 能找到源码树根的 .cargo/config.toml,离线构建靠它)。安装按 CMake 的组件(--component)直接装进各包的目录,
+# 不用 debian/*.install:组件划分已经在 CMakeLists.txt 里,和 CPack 出的包一致。
+include /usr/share/dpkg/architecture.mk
+# SOURCE_DATE_EPOCH:changelog 的日期(见 override_dh_builddeb)。
+include /usr/share/dpkg/pkg-info.mk
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+CMAKE_BS = --buildsystem=cmake+ninja
+ICONDIR = usr/share/icons/hicolor/scalable/apps
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	@command -v cargo >/dev/null || { echo "cargo not found: install a stable Rust toolchain (rustup) first" >&2; exit 1; }
+	# PPA(Launchpad)的构建环境没有网络:源码包里带 vendor/(cargo vendor --locked 的结果)时,让 cargo 只用它。
+	# 在 Debian 13 容器里联网构建(build-deb.sh)时没有 vendor/,这一步不做任何事。
+	@if [ -d vendor ]; then \
+		mkdir -p .cargo && \
+		printf '%s\n' '[source.crates-io]' 'replace-with = "vendored-sources"' '' '[source.vendored-sources]' 'directory = "vendor"' >.cargo/config.toml; \
+	fi
+	# 版本号只影响 CMake 里的 CPack 打包,对 deb 没有影响(deb 的版本取自 changelog);cargo 步骤都带 --locked。
+	# libexec 装在 /usr/libexec:和 CPack 出的 deb 一致(Debian Policy 4.7 允许),IBus 组件文件里的 <exec> 随它。
+	dh_auto_configure $(CMAKE_BS) --sourcedirectory=frontends/fcitx5 --builddirectory=obj/fcitx5 -- \
+		-DCMAKE_BUILD_TYPE=Release -DPINSHUO_BUILD_TESTS=OFF -DPINSHUO_TEST_HOOKS=OFF
+	dh_auto_configure $(CMAKE_BS) --sourcedirectory=frontends/ibus --builddirectory=obj/ibus -- \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBEXECDIR=libexec
+	dh_auto_configure $(CMAKE_BS) --sourcedirectory=frontends/ui --builddirectory=obj/ui -- \
+		-DCMAKE_BUILD_TYPE=Release
+
+override_dh_auto_build:
+	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/fcitx5 --builddirectory=obj/fcitx5
+	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/ibus --builddirectory=obj/ibus
+	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/ui --builddirectory=obj/ui
+
+# 每个包的目录是 debian/<包名>。fcitx5 和 IBus 按组件装,pinshuo-ui 没有组件,整个装进去。
+override_dh_auto_install:
+	for c in common pinyin voice; do \
+		DESTDIR=$(CURDIR)/debian/pinshuo-fcitx5-$$c cmake --install obj/fcitx5 --component $$c || exit 1; \
+		DESTDIR=$(CURDIR)/debian/pinshuo-ibus-$$c cmake --install obj/ibus --component $$c || exit 1; \
+	done
+	DESTDIR=$(CURDIR)/debian/pinshuo-ui cmake --install obj/ui
+	# fcitx5 和 IBus 的 common 包都装 pinshuo.svg,同一个路径两个包不能同时拥有(dpkg 会拒绝两个一起装)。
+	# IBus 的图标改名为 ibus-pinshuo.svg,组件文件里的 <icon> 路径跟着改。
+	# 已经改过名的(CMakeLists 以后自己用这个名字)就什么也不做。
+	if [ -f debian/pinshuo-ibus-common/$(ICONDIR)/pinshuo.svg ]; then \
+		mv debian/pinshuo-ibus-common/$(ICONDIR)/pinshuo.svg debian/pinshuo-ibus-common/$(ICONDIR)/ibus-pinshuo.svg && \
+		sed -i 's#/apps/pinshuo[.]svg</icon>#/apps/ibus-pinshuo.svg</icon>#' debian/pinshuo-ibus-pinyin/usr/share/ibus/component/*.xml debian/pinshuo-ibus-voice/usr/share/ibus/component/*.xml; \
+	fi
+
+# 没有测试程序可跑(测试在 CI 的容器里做)。
+override_dh_auto_test:
+
+# pinyin 和 voice 的插件库靠 RUNPATH $ORIGIN 找同目录的核心库,核心库在 common 包里:告诉 shlibdeps 去那里找,免得报"找不到库"。
+# 包与包之间的依赖(对 common 的 = 版本)在 debian/control 里写明。
+override_dh_shlibdeps:
+	dh_shlibdeps -l$(CURDIR)/debian/pinshuo-fcitx5-common/usr/lib/$(DEB_HOST_MULTIARCH)/fcitx5
+
+# 核心库在 fcitx5 的插件目录里,不是系统的库路径,不需要 shlibs 文件和 ldconfig 触发器。
+override_dh_makeshlibs:
+
+# Rust 的调试符号包很大,不出。
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+# vendor/ 里每个 crate 都带 Cargo.toml.orig,cargo 校验它的存在(.cargo-checksum.json);dh_clean 默认会删掉 *.orig。
+override_dh_clean:
+	dh_clean -X.orig
+	rm -rf obj frontends/ui/.qmlls.ini
+
+# Launchpad 拒收带"太久以前"时间戳的文件(早于 1984 年):orig 压缩包里的文件时间戳固定为 1970-01-01(为了同样的输入得到逐字节相同的压缩包),
+# 图标等文件原样装进包里就会被拒("has N file(s) with a time stamp too far in the past")。
+# 打包之前把早于 2001 年的文件改成 changelog 的日期(dpkg-deb 只会把过新的时间截到这个值,不会抬高过旧的)。
+override_dh_builddeb:
+	find $(addprefix debian/,$(shell dh_listpackages)) ! -newermt 2001-01-01 -exec touch -h -d @$(SOURCE_DATE_EPOCH) {} +
+	dh_builddeb

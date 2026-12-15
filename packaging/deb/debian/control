@@ -1,0 +1,92 @@
+Source: pinshuo
+Section: utils
+Priority: optional
+Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
+# Rust 工具链(cargo)不在这里列:发行版自带的版本偏旧,在 Debian 13 上用 rustup 装的稳定版构建(debian/rules 会检查 cargo 在不在)。
+# PPA 的源码包由 packaging/deb/build-ppa-source.sh 在副本里加上 cargo (>= 1.92)。
+# fcitx5 要 5.1.9 以上(源码用到的接口);Debian 13 是 5.1.12。
+# 最后一组是 pinshuo-ui(Rust + cxx-qt + Qt Quick)的构建依赖,和 frontends/ui/Containerfile.debian 一致。
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               ninja-build,
+               g++,
+               pkg-config,
+               libfcitx5core-dev (>= 5.1.9),
+               libibus-1.0-dev,
+               libglib2.0-dev,
+               qt6-base-dev,
+               qt6-declarative-dev,
+               qt6-declarative-dev-tools,
+               qt6-wayland-dev,
+               libgl-dev,
+               libxkbcommon-dev,
+               liblayershellqtinterface-dev,
+               libwayland-dev,
+Standards-Version: 4.7.0
+Homepage: https://github.com/Pinshuo-org/pinshuo
+Rules-Requires-Root: no
+
+Package: pinshuo-fcitx5-common
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Pinshuo fcitx5 frontend: shared core library
+ The framework-neutral core of the Pinshuo fcitx5 frontend (Gateway
+ connection, sessions, voice and pinyin state machines). Required by the
+ pinyin and voice packages.
+
+Package: pinshuo-fcitx5-pinyin
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, pinshuo-fcitx5-common (= ${binary:Version}), fcitx5
+Suggests: pinshuo-ui
+Description: Pinshuo pinyin input method for fcitx5
+ Pinshuo pinyin input method for fcitx5. Talks to the Pinshuo Gateway.
+ Independent of the voice package.
+
+Package: pinshuo-fcitx5-voice
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, pinshuo-fcitx5-common (= ${binary:Version}), fcitx5
+Suggests: pinshuo-ui
+Description: Pinshuo voice input for fcitx5
+ Pinshuo voice input for fcitx5: hold a key to dictate. Works without the
+ pinyin package and without the Pinshuo input method being the current one.
+ Talks to the Pinshuo Gateway.
+
+Package: pinshuo-ibus-common
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, ibus
+Description: Pinshuo IBus frontend: shared engine
+ The framework-neutral core of the Pinshuo IBus frontend (Gateway connection,
+ sessions, voice and pinyin state machines) linked into the engine program.
+ Required by the pinyin and voice packages.
+
+Package: pinshuo-ibus-pinyin
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, pinshuo-ibus-common (= ${binary:Version})
+Suggests: pinshuo-ui
+Description: Pinshuo pinyin input method for IBus
+ Pinshuo pinyin input method for IBus. Talks to the Pinshuo Gateway.
+ Independent of the voice package. After installing, restart IBus
+ (ibus restart) and add "Pinshuo" in the input method settings.
+
+Package: pinshuo-ibus-voice
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, pinshuo-ibus-common (= ${binary:Version})
+Suggests: pinshuo-ui
+Description: Pinshuo voice input for IBus
+ Pinshuo voice input for IBus: hold a key to dictate. Works without the
+ pinyin package and without the Pinshuo input method being the current one.
+ Talks to the Pinshuo Gateway.
+
+Package: pinshuo-ui
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends},
+         qml6-module-qtquick,
+         qml6-module-qt-labs-platform,
+         qt6-wayland,
+         layer-shell-qt
+Description: Pinshuo UI helper: candidate card and voice panel
+ Draws the Pinshuo candidate card, voice panel and status notices in a
+ separate Qt Quick process, so the input method plugins do not link Qt.
+ Optional: without it the pinyin and voice frontends fall back to the input
+ method framework's own candidate window and preedit. Started on demand by
+ the fcitx5 and IBus frontends.

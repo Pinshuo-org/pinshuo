@@ -53,7 +53,14 @@ set(description "Draws the Pinshuo candidate card, voice panel and status notice
 
 set(CPACK_GENERATOR "RPM")
 set(CPACK_PACKAGE_NAME "pinshuo-ui")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+# 发行构建用 -DPINSHUO_RELEASE_VERSION=x.y.z 覆盖包版本(取自发布标签);不设则用 project() 里的占位版本
+# (它要和 Cargo.toml 的版本一致,上面检查过)。
+set(PINSHUO_RELEASE_VERSION "" CACHE STRING "Version of the packages; empty means the project version")
+if(PINSHUO_RELEASE_VERSION)
+    set(CPACK_PACKAGE_VERSION "${PINSHUO_RELEASE_VERSION}")
+else()
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+endif()
 set(CPACK_PACKAGE_CONTACT "")
 set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_STRIP_FILES ON)

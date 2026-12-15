@@ -22,7 +22,12 @@ function(pinshuo_packaging)
         message(FATAL_ERROR "pinshuo_packaging needs FRONTEND and FRAMEWORK")
     endif()
 
+    # 发行构建用 -DPINSHUO_RELEASE_VERSION=x.y.z 覆盖包版本(取自发布标签);不设则用 project() 里的占位版本。
+    set(PINSHUO_RELEASE_VERSION "" CACHE STRING "Version of the packages; empty means the project version")
     set(version "${PROJECT_VERSION}")
+    if(PINSHUO_RELEASE_VERSION)
+        set(version "${PINSHUO_RELEASE_VERSION}")
+    endif()
     set(release "1")
     set(prefix "pinshuo-${P_FRONTEND}")
 

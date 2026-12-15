@@ -87,6 +87,47 @@ podman compose -f deploy/compose.yaml up -d
 - 看状态:`podman ps` 的状态列带 `(healthy)` / `(unhealthy)`,`bash deploy/pinshuo.sh status` 同样;原因 `podman healthcheck run <容器>` 或 `podman inspect <容器> --format '{{json .State.Health}}'`。
 - 旧镜像里没有这个程序,`pinshuo.sh up` 会提示并跳过健康检查,重新 `build` 后才有。
 
+## 一键部署(`pinshuo-install.sh`)
+
+给只想装好就用的人:不用克隆仓库、不用本地构建。`pinshuo-install.sh` 随每个发布一起发出(资产名 `pinshuo-install.sh`,校验和在同一发布的 `SHA256SUMS` 里),它从 GHCR 拉镜像,起 Gateway 和万象后端,再用发行版的包管理器装输入法前端。Linux 专用,用 rootless podman 或 docker,不需要 `podman.socket`、`podman compose` 和 `docker compose`。
+
+```bash
+# 一条命令装好
+curl -fsSL https://github.com/Pinshuo-org/pinshuo/releases/latest/download/pinshuo-install.sh | bash -s -- install
+# 或者先下载、核对校验和、再运行
+bash pinshuo-install.sh install --frontend fcitx5 --with-ui
+```
+
+装好后命令在 `~/.local/bin/pinshuo-install`:`status`、`doctor`、`logs wanxiang -f`、`down`、`update`、`autostart on`、`uninstall [--purge]`。`--help` 看全部命令和选项,`--dry-run` 只打印会执行的改动命令。
+
+**它做什么**
+
+1. 把万象数据下载到 `~/.local/share/pinshuo/wanxiang`(`rime_wanxiang` 的发布和 LTS 语法模型,约 400 MB,校验 SHA-256,署名说明写在目录里的 `PINSHUO-DATA-NOTICE.txt`)。**拼说的万象镜像不带数据**(与 pinshuo-mini 不同:`backends/wanxiang/Containerfile` 里没有数据阶段),所以数据由脚本下载。目录里已经有 `wanxiang.schema.yaml` 就直接用,不会覆盖;想用自己的数据,`--wanxiang-dir <目录>`(可写,不要指向正在用的 Rime 目录,见 `backends/wanxiang/README.md`)。上游的 LTS 发布是滚动更新的,脚本里的校验和过期时会报 `SHA-256 对不上` 而不是悄悄换数据:换新版脚本,或自己核对上游发布页的 digest 之后用 `PINSHUO_WANXIANG_GRAM_SHA256` 指定。
+2. 拉 `ghcr.io/pinshuo-org/pinshuo-gateway` 和 `pinshuo-backend-wanxiang`(标签是发布的版本号;`--version latest` 取最新),起两个容器。容器里没有 shell 和命令行客户端,状态用镜像里的 `pinshuo-healthcheck` 判断。Gateway 配置由脚本生成(`~/.config/pinshuo-install/gateway.toml`,自动登记 `/run/pinshuo` 里的后端),要自己的配置用 `--gateway-config`。
+3. 装前端:Fedora 启用 COPR 后 `dnf install`,Debian/Ubuntu 加 APT 源后 `apt-get install`,Arch 只提示 AUR 包名。默认装拼音包(`pinshuo-fcitx5-pinyin` 或 `pinshuo-ibus-pinyin`,公共库 `-common` 由依赖带进来);`--with-voice` 加语音包,`--with-ui` 加界面辅助进程 `pinshuo-ui`。
+4. 前端不回退到默认地址,没有 `PINSHUO_GATEWAY_ADDR` 插件就拒绝加载:脚本写 `~/.config/environment.d/60-pinshuo.conf`,并设进当前的 systemd 用户环境。**已经在运行的 fcitx5 或 IBus 读不到,注销再登录。**
+
+**和 `pinshuo.sh` 的关系**:两个脚本管的是同一套服务,容器名(`pinshuo-gateway`、`pinshuo-wanxiang`)、socket 目录(`$XDG_RUNTIME_DIR/pinshuo`)和万象数据目录都一样,所以不能同时运行,但数据和词库互通。`pinshuo-install.sh` 起的容器带标签 `io.pinshuo.installer=1`;遇到不带这个标签的同名容器(例如 `pinshuo.sh up` 起的),它不会去动,让你先 `bash deploy/pinshuo.sh down`。反过来,`pinshuo.sh up` 遇到同名的运行中容器也会拒绝。在仓库里开发用 `pinshuo.sh`,装给自己用 `pinshuo-install.sh`。本机构建的镜像(`pinshuo.sh build` 或 `pinshuo-install.sh build`,标签 `:local`)可以用 `pinshuo-install.sh up --local` 启动。
+
+**语音后端不在一键脚本里。** 语音引擎要模型文件或云端密钥(见 `backends/asr/services/README.md`),不适合一条命令装好。要加语音,两种办法:
+
+- 用 `pinshuo-install.sh down` 停掉两个容器,再在仓库里用 `bash deploy/pinshuo.sh build asr-<引擎>` 和 `up`,它会把拼音、语音一起起来(同一个数据目录)。
+- 保持一键部署的两个容器不动,自己再起一个语音容器,挂同一个 socket 目录。Gateway 每 5 秒扫描一次,新的后端不用重启 Gateway 就会登记,例如本地 sensevoice(模型目录按 `backends/asr/services/README.md` 准备,镜像是 `ghcr.io/pinshuo-org/pinshuo-backend-asr-sensevoice`):
+
+  ```bash
+  podman run -d --name pinshuo-asr-sensevoice --init --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$XDG_RUNTIME_DIR/pinshuo:/run/pinshuo" -v <模型目录>:/models:ro \
+    ghcr.io/pinshuo-org/pinshuo-backend-asr-sensevoice:latest \
+    --listen unix:/run/pinshuo/sensevoice.sock --engine-id sensevoice --speech-priority 50
+  ```
+
+**测试**
+
+- `bash deploy/tests/install-dry-run.sh`:假的 podman、docker、sudo 和 curl,不联网,不需要容器运行时。检查各发行版上打印的命令、docker 与 podman 的参数差别、万象数据的校验与不覆盖、和 `pinshuo.sh` 的同名容器共存时的拒绝、版本标记的格式。
+- `bash deploy/tests/install-smoke.sh [万象数据目录]`:真的起容器。用脚本起两个容器,`pinshuo-probe` 直连后端,`pinshuo-latency` 经 Gateway 走分段拼音,停止后端再恢复。没有给数据目录时用 `backends/wanxiang/tests/data` 的测试方案;已有 `pinshuo-gateway` 或 `pinshuo-wanxiang` 容器在运行时直接退出,不动它们。
+
+**发布**:`DEFAULT_VERSION="latest" # release-stamp: ...` 那一行由发布流水线的 `release stamp-version` 改成发布的版本号,这样 `curl` 下载的脚本拉的就是同一版本的镜像,而不是 `latest`。
+
 ## 当前未包含的环节
 
 本目录只负责 Gateway 与后端的容器编排,以下后续步骤仍需独立完成:

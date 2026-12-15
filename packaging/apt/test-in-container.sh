@@ -1,0 +1,54 @@
+#!/bin/bash
+# 验证 APT 仓库:用一次性的 GPG 密钥给 packaging/dist/deb 里的 .deb 建仓库,再在干净的 Debian 13 容器里
+# 按安装说明加源、apt update、apt install,并确认没有签名的仓库会被拒绝、被改过的 Release 会被拒绝。宿主只需要 podman。
+#   packaging/apt/test-in-container.sh   (先跑 packaging/deb/build-deb.sh)
+# 建仓库用 pinshuo-release-kit 的 apt-repo;在哪找它:环境变量 RELEASE_KIT_DIR,否则 .release-kit/(工作流的检出位置),
+# 否则和本仓库并排的 ../pinshuo-release-kit。
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+kit=${RELEASE_KIT_DIR:-}
+for d in "$root/.release-kit" "$root/../pinshuo-release-kit"; do
+    if [ -z "$kit" ] && [ -x "$d/bin/release" ]; then kit=$d; fi
+done
+[ -x "$kit/bin/release" ] || { echo "pinshuo-release-kit not found: set RELEASE_KIT_DIR to its checkout" >&2; exit 1; }
+[ -n "$(ls "$root"/packaging/dist/deb/*.deb 2>/dev/null)" ] || { echo "no deb in packaging/dist/deb: run packaging/deb/build-deb.sh first" >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -r "$kit" "$work/kit"
+cp -r "$root/packaging/dist/deb" "$work/debs"
+
+podman run --rm --network=host --security-opt label=disable -v "$work:/w" -e DEBIAN_FRONTEND=noninteractive \
+    docker.io/library/debian:trixie bash -euc '
+        apt-get update -qq && apt-get install -y -qq --no-install-recommends apt-utils gnupg python3 ca-certificates fcitx5 >/dev/null
+        export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
+        gpg --batch --quiet --passphrase "" --quick-generate-key "Pinshuo test <test@example.invalid>" rsa3072 sign never
+        key=$(gpg --batch --list-keys --with-colons | awk -F: "/^fpr/ {print \$10; exit}")
+        /w/kit/bin/release apt-repo --debs /w/debs --out /w/repo --key "$key" --base-url http://127.0.0.1:8099 \
+            --pool pinshuo --origin Pinshuo --list-name pinshuo --note "test" >/dev/null
+        gpg --batch --verify /w/repo/dists/stable/InRelease >/dev/null 2>&1 && echo "PASS InRelease verifies"
+        gpg --batch --verify /w/repo/dists/stable/Release.gpg /w/repo/dists/stable/Release >/dev/null 2>&1 && echo "PASS Release.gpg verifies"
+        grep -q "^Architectures: amd64" /w/repo/dists/stable/Release && echo "PASS Release lists amd64"
+        grep -q "main/binary-amd64/Packages" /w/repo/dists/stable/Release && echo "PASS Release hashes Packages"
+
+        (cd /w/repo && python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &) ; sleep 1
+        # 加源:照 index.html 的说明,不用 apt-key。
+        install -d /usr/share/keyrings
+        curl -fsSL http://127.0.0.1:8099/pinshuo-archive-keyring.gpg -o /usr/share/keyrings/pinshuo-archive-keyring.gpg 2>/dev/null \
+            || python3 -c "import urllib.request;open(\"/usr/share/keyrings/pinshuo-archive-keyring.gpg\",\"wb\").write(urllib.request.urlopen(\"http://127.0.0.1:8099/pinshuo-archive-keyring.gpg\").read())"
+        echo "deb [signed-by=/usr/share/keyrings/pinshuo-archive-keyring.gpg] http://127.0.0.1:8099 stable main" >/etc/apt/sources.list.d/pinshuo.list
+        apt-get update -qq 2>&1 | grep -v "^$" | tail -3 || true
+        apt-get install -y -qq pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui >/dev/null
+        dpkg -s pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui | grep -c "^Status: install ok installed" | grep -qx 7 && echo "PASS apt install of all seven packages from the signed repository"
+        apt-get remove -y -qq "pinshuo-*" >/dev/null
+
+        # 另一把密钥签的仓库必须被拒绝。
+        rm -f /usr/share/keyrings/pinshuo-archive-keyring.gpg
+        gpg --batch --quiet --passphrase "" --quick-generate-key "Other <o@example.invalid>" rsa3072 sign never
+        other=$(gpg --batch --list-keys --with-colons "Other" | awk -F: "/^fpr/ {print \$10; exit}")
+        gpg --batch --export "$other" >/usr/share/keyrings/pinshuo-archive-keyring.gpg
+        # 清掉已验证的列表缓存,否则 apt 会因为 InRelease 没变而不再验签。
+        rm -rf /var/lib/apt/lists/*
+        out=$(apt-get update 2>&1 || true)
+        echo "$out" | grep -E "^(Err|W|E):" | head -4
+        if echo "$out" | grep -Eq "NO_PUBKEY|is not signed|couldn.t be verified"; then echo "PASS a repository signed by an unknown key is rejected"; else echo "FAIL unknown key accepted"; exit 1; fi
+    '

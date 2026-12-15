@@ -1,0 +1,38 @@
+# Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
+# 拼说的界面辅助进程 pinshuo-ui(候选卡片、语音面板、悬浮工具栏、设置面板;可选),发布版(AUR 包 pinshuo-ui)。
+# 跟 main 走的版本见 PKGBUILD-ui-git(AUR 包 pinshuo-ui-git)。
+# 上传到 AUR 时把这个文件改名为 PKGBUILD;发布工具的 publish-aur 会做这件事(写入 pkgver、校验和)。
+# 手动发布时:pkgver 改成新标签的版本、pkgrel 归 1、运行 updpkgsums、再 makepkg --printsrcinfo > .SRCINFO。
+pkgname=pinshuo-ui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pinshuo UI helper: candidate card, voice panel, toolbar and settings (Qt Quick, optional)'
+arch=('x86_64')
+url='https://github.com/Pinshuo-org/pinshuo'
+license=('Apache-2.0')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'layer-shell-qt' 'wayland' 'libxkbcommon' 'libglvnd' 'hicolor-icon-theme')
+makedepends=('cargo' 'cmake' 'ninja' 'pkgconf' 'qt6-shadertools')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "pinshuo-$pkgver"
+  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  cargo fetch --locked --manifest-path frontends/ui/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "pinshuo-$pkgver"
+  export CARGO_NET_OFFLINE=true
+  # cxx-qt + Qt Quick,cargo 步骤在 CMake 里(--locked);Qt 由系统提供(动态链接)。
+  cmake -S frontends/ui -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+package() {
+  cd "pinshuo-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

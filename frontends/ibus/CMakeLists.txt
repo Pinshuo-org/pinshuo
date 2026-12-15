@@ -31,14 +31,15 @@ add_custom_target(ibus-engine-pinshuo ALL
 
 # 两个组件文件,拼音引擎和只有语音的引擎可以分开打包、分开安装。<exec> 写装好的引擎的路径,<icon> 写装好的图标的路径。
 set(PINSHUO_ENGINE_EXEC "${CMAKE_INSTALL_FULL_LIBEXECDIR}/ibus-engine-pinshuo")
-set(PINSHUO_ICON "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps/pinshuo.svg")
+set(PINSHUO_ICON "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps/ibus-pinshuo.svg")
 configure_file(src/pinshuo.xml.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" @ONLY)
 configure_file(src/pinshuo-voice.xml.in "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" @ONLY)
 
 # 组件:common(引擎程序和图标)、pinyin、voice。pinyin 和 voice 的包依赖 common。
 install(PROGRAMS "${PINSHUO_ENGINE_BIN}" DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}" COMPONENT common)
 # 两个组件文件都写的图标。和引擎程序一样放在 common,装哪个引擎包都找得到。
-install(FILES icons/pinshuo.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" COMPONENT common)
+# 装成 ibus-pinshuo.svg:fcitx5 前端的包拥有 pinshuo.svg,两个包不能拥有同一个路径(DEB 会拒绝,同时装两个前端会失败)。
+install(FILES icons/pinshuo.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME ibus-pinshuo.svg COMPONENT common)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT pinyin)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/pinshuo-voice.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component" COMPONENT voice)
 

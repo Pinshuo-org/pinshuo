@@ -1,0 +1,53 @@
+# Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
+# 拼说的 fcitx5 前端(拼音和语音两个插件加共用核心库),跟 main 走(AUR 包 pinshuo-fcitx5-git)。
+# 上传到 AUR 时把这个文件改名为 PKGBUILD。
+# 与 RPM、DEB 的差异:这里一个包装下该前端的 common、pinyin、voice 三个组件,不再细拆(Arch 的习惯)。
+pkgname=pinshuo-fcitx5-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Pinshuo pinyin and voice input for fcitx5 (frontend only; needs the Pinshuo Gateway), git version'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Pinshuo-org/pinshuo'
+license=('Apache-2.0')
+depends=('fcitx5' 'hicolor-icon-theme')
+makedepends=('cargo' 'cmake' 'git' 'ninja' 'pkgconf')
+optdepends=('pinshuo-ui: candidate card, voice panel and toolbar drawn by a separate Qt process; without it the framework candidate window is used')
+provides=('pinshuo-fcitx5')
+conflicts=('pinshuo-fcitx5')
+source=("git+https://github.com/Pinshuo-org/pinshuo.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd pinshuo
+  # 最近的标签 vX.Y.Z 加上之后的提交数和哈希;还没有标签时用 0.1.0 加总提交数。
+  if tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null); then
+    git describe --tags --match 'v[0-9]*' --long | sed -E 's/^v//; s/-([0-9]+)-g/.r\1.g/'
+  else
+    printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  fi
+}
+
+prepare() {
+  cd pinshuo
+  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd pinshuo
+  export CARGO_NET_OFFLINE=true
+  # cargo 步骤在 CMake 里(--locked);不带测试程序和测试钩子。库目录固定 lib(Arch 没有 lib64)。
+  cmake -S frontends/fcitx5 -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DPINSHUO_BUILD_TESTS=OFF \
+    -DPINSHUO_TEST_HOOKS=OFF \
+    -DCMAKE_INSTALL_LIBDIR=lib
+  cmake --build build
+}
+
+package() {
+  cd pinshuo
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

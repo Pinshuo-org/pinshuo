@@ -1,0 +1,43 @@
+# Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
+# 拼说的 IBus 前端(拼音和语音两个引擎),发布版(AUR 包 pinshuo-ibus)。
+# 跟 main 走的版本见 PKGBUILD-ibus-git(AUR 包 pinshuo-ibus-git)。
+# 上传到 AUR 时把这个文件改名为 PKGBUILD;发布工具的 publish-aur 会做这件事(写入 pkgver、校验和)。
+# 手动发布时:pkgver 改成新标签的版本、pkgrel 归 1、运行 updpkgsums、再 makepkg --printsrcinfo > .SRCINFO。
+# 与 RPM、DEB 的差异:这里一个包装下该前端的 common、pinyin、voice 三个组件,不再细拆(Arch 的习惯)。
+pkgname=pinshuo-ibus
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pinshuo pinyin and voice input for IBus (frontend only; needs the Pinshuo Gateway)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Pinshuo-org/pinshuo'
+license=('Apache-2.0')
+depends=('ibus' 'glib2' 'hicolor-icon-theme')
+makedepends=('cargo' 'cmake' 'ninja' 'pkgconf')
+optdepends=('pinshuo-ui: candidate card, voice panel and toolbar drawn by a separate Qt process; without it the framework candidate window is used')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "pinshuo-$pkgver"
+  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "pinshuo-$pkgver"
+  export CARGO_NET_OFFLINE=true
+  # 引擎是纯 Rust,cargo 步骤在 CMake 里(--locked)。Arch 不用 /usr/libexec,引擎放 /usr/lib/ibus-pinshuo(组件文件里的路径随之变)。
+  cmake -S frontends/ibus -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBEXECDIR=lib/ibus-pinshuo
+  cmake --build build
+}
+
+package() {
+  cd "pinshuo-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+  # 图标:CMake 已把它装成 ibus-pinshuo.svg(fcitx5 包拥有 pinshuo.svg,两个包不能拥有同一个路径),组件文件里的路径跟着是它。
+  grep -q "/apps/ibus-pinshuo.svg" "$pkgdir"/usr/share/ibus/component/pinshuo.xml "$pkgdir"/usr/share/ibus/component/pinshuo-voice.xml
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

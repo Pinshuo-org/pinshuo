@@ -1,0 +1,53 @@
+# Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
+# 拼说的 IBus 前端(拼音和语音两个引擎),跟 main 走(AUR 包 pinshuo-ibus-git)。
+# 上传到 AUR 时把这个文件改名为 PKGBUILD。
+# 与 RPM、DEB 的差异:这里一个包装下该前端的 common、pinyin、voice 三个组件,不再细拆(Arch 的习惯)。
+pkgname=pinshuo-ibus-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Pinshuo pinyin and voice input for IBus (frontend only; needs the Pinshuo Gateway), git version'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Pinshuo-org/pinshuo'
+license=('Apache-2.0')
+depends=('ibus' 'glib2' 'hicolor-icon-theme')
+makedepends=('cargo' 'cmake' 'git' 'ninja' 'pkgconf')
+optdepends=('pinshuo-ui: candidate card, voice panel and toolbar drawn by a separate Qt process; without it the framework candidate window is used')
+provides=('pinshuo-ibus')
+conflicts=('pinshuo-ibus')
+source=("git+https://github.com/Pinshuo-org/pinshuo.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd pinshuo
+  # 最近的标签 vX.Y.Z 加上之后的提交数和哈希;还没有标签时用 0.1.0 加总提交数。
+  if tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null); then
+    git describe --tags --match 'v[0-9]*' --long | sed -E 's/^v//; s/-([0-9]+)-g/.r\1.g/'
+  else
+    printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  fi
+}
+
+prepare() {
+  cd pinshuo
+  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd pinshuo
+  export CARGO_NET_OFFLINE=true
+  # 引擎是纯 Rust,cargo 步骤在 CMake 里(--locked)。Arch 不用 /usr/libexec,引擎放 /usr/lib/ibus-pinshuo(组件文件里的路径随之变)。
+  cmake -S frontends/ibus -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBEXECDIR=lib/ibus-pinshuo
+  cmake --build build
+}
+
+package() {
+  cd pinshuo
+  DESTDIR="$pkgdir" cmake --install build
+  # 图标:CMake 已把它装成 ibus-pinshuo.svg(fcitx5 包拥有 pinshuo.svg,两个包不能拥有同一个路径),组件文件里的路径跟着是它。
+  grep -q "/apps/ibus-pinshuo.svg" "$pkgdir"/usr/share/ibus/component/pinshuo.xml "$pkgdir"/usr/share/ibus/component/pinshuo-voice.xml
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

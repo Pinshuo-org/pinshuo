@@ -45,7 +45,7 @@ check $([ "$(ls -1 *.rpm | wc -l)" -eq 3 ]; echo $?) "exactly three packages: co
 
 LIBEXEC=/usr/libexec
 COMP=/usr/share/ibus/component
-ICON=/usr/share/icons/hicolor/scalable/apps/pinshuo.svg
+ICON=/usr/share/icons/hicolor/scalable/apps/ibus-pinshuo.svg
 same_list "$COMMON" "$LIBEXEC/ibus-engine-pinshuo
 $ICON"; check $? "common holds the engine binary and the icon (the core is linked into the engine, no separate library)"
 same_list "$PINYIN" "$COMP/pinshuo.xml"; check $? "pinyin holds only its component file"
