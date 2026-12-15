@@ -2564,7 +2564,11 @@ Window {
             x: root.cardPad
             y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.laneGap
             width: multi.width - 2 * root.cardPad
-            height: root.readOn ? Math.max(root.laneLeftH, Math.min(rtxt.contentHeight, root.laneLineH * 4)) + 24 : 0
+            // 整句再长也只占最多 readMaxLines 行:富文本不认 maximumLineCount 和 elide,所以靠视口裁切,放不下的在底部渐隐。
+            readonly property int readMaxLines: 4
+            readonly property real readTextH: Math.max(1, Math.min(readMaxLines, Math.round(rtxt.contentHeight / root.laneLineH))) * root.laneLineH
+            readonly property bool readOverflow: rtxt.contentHeight > readTextH + 6
+            height: root.readOn ? Math.max(root.laneLeftH, readTextH) + 24 : 0
             radius: 12
             color: row ? root.surfaceTint(tone, 0.07) : "transparent"
             border.width: 1
@@ -2587,20 +2591,35 @@ Window {
                 }
                 Text { text: "整句"; color: root.vmute; font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 1) }
             }
-            Text {
-                id: rtxt
+            Item {
+                id: rview
                 x: 12 + root.laneLeftW + 12
+                y: 12
                 width: parent.width - x - 12
-                anchors.verticalCenter: parent.verticalCenter
-                text: readStrip.row ? root.marksToHtml(readStrip.row.full, root.emph, root.emph * 0.3, false, root.rowKinds(root.pickRow), true) : ""
-                textFormat: Text.RichText
-                wrapMode: Text.Wrap
-                maximumLineCount: 4
-                elide: Text.ElideRight
-                color: root.paper
-                font.family: root.pal.family; font.pixelSize: root.laneTxtPx
-                lineHeightMode: Text.FixedHeight
-                lineHeight: root.laneLineH
+                height: parent.height - 24
+                clip: true
+                Text {
+                    id: rtxt
+                    width: parent.width
+                    y: contentHeight <= parent.height ? (parent.height - contentHeight) / 2 : 0
+                    text: readStrip.row ? root.marksToHtml(readStrip.row.full, root.emph, root.emph * 0.3, false, root.rowKinds(root.pickRow), true) : ""
+                    textFormat: Text.RichText
+                    wrapMode: Text.Wrap
+                    color: root.paper
+                    font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: root.laneLineH
+                }
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: Math.min(root.laneLineH * 0.9, parent.height * 0.4)
+                    visible: readStrip.readOverflow
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Qt.rgba(readStrip.color.r, readStrip.color.g, readStrip.color.b, 0) }
+                        GradientStop { position: 1; color: readStrip.color }
+                    }
+                }
             }
         }
 

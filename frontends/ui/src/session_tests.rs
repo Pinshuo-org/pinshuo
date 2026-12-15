@@ -465,6 +465,81 @@ async fn two_lanes_show_each_engines_draft() {
     assert!(state["choice"].is_null(), "没有选择卡");
 }
 
+/// 说了很长一段话(超过 300 字)时,各路通道的草稿一路增长,最后各路给出选择卡:每条通道最多留几行,更早的行滚出去;
+/// 各行之间、行和面板底部、行里的文字之间都不能互相压住。三个字号各跑一遍。
+/// 肉眼检查的图是 very_long_speech_*_<档位>/scene-N.png(PINSHUO_UI_TEST_SHOTS):1 短句,2 很长的一段,3 一路就绪,4 选择卡(少量不同),5 选择卡(很多不同)。
+async fn very_long_speech(size: &str) {
+    let name = format!("very_long_speech_{size}");
+    let helper = Helper::spawn_with_env(&name, &[("PINSHUO_VOICE_SIZE", size)]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let base = "但是自进化技能库和特定的技能库，通常可能来说，我们希望设计的是绑定的状态，也就是说，是配套的。也就是说，技能库本身你是通过外部安装或者是查找安装形成固定状态，而自进化技能库是允许根据历史消息进行汇总变更的。但是由于这个，通常来说，我们指定一个Agent或多个Agent绑定这个固定技能库的时候，它也要绑定对应的自进化技能库。这样的话才能够使得它的行为和我们特定的技能库是强相关的。";
+    let long = format!("{base}{base}");
+    assert!(long.chars().count() > 300);
+    let other = long.replace("自进化", "自净化").replace("汇总", "汇同");
+    let near = long.replacen("汇总", "汇同", 1);
+    let engines = ["doubao", "sensevoice", "azure", "sogou"];
+    let text = |i: usize| if i % 2 == 0 { long.clone() } else { other.clone() };
+
+    let short = voice_scene(1, SpeechPhase::Listening, engines.iter().map(|e| lane(e, LaneState::Listening, "但是自进化技能库")).collect(), None);
+    show(&helper, &tx, &mut inbound, short).await;
+    let growing = voice_scene(2, SpeechPhase::Listening, engines.iter().enumerate().map(|(i, e)| lane(e, LaneState::Listening, &text(i))).collect(), None);
+    let state = show(&helper, &tx, &mut inbound, growing).await;
+    assert_eq!(state["lanes"].as_array().map(Vec::len), Some(4));
+    let done = voice_scene(
+        3,
+        SpeechPhase::Recognizing,
+        engines.iter().enumerate().map(|(i, e)| lane(e, if i == 0 { LaneState::Ready } else { LaneState::Recognizing }, &text(i))).collect(),
+        None,
+    );
+    show(&helper, &tx, &mut inbound, done).await;
+
+    let few = VoiceChoice {
+        items: vec![choice_item(&["doubao"], &long), choice_item(&["sensevoice"], &near)],
+        highlight: 0,
+        auto_index: 0,
+        differences: 1,
+        ..Default::default()
+    };
+    show(&helper, &tx, &mut inbound, voice_scene(4, SpeechPhase::Recognizing, vec![], Some(few))).await;
+    let many = VoiceChoice {
+        items: engines.iter().enumerate().map(|(i, e)| choice_item(&[e], &text(i))).collect(),
+        highlight: 1,
+        auto_index: 0,
+        differences: 9,
+        ..Default::default()
+    };
+    show(&helper, &tx, &mut inbound, voice_scene(5, SpeechPhase::Recognizing, vec![], Some(many))).await;
+    let three = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], &long),
+            choice_item(&["sensevoice"], &long.replacen("汇总", "汇同", 1)),
+            choice_item(&["azure"], &long.replacen("强相关", "墙相关", 1).replacen("绑定", "邦定", 2)),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 3,
+        ..Default::default()
+    };
+    show(&helper, &tx, &mut inbound, voice_scene(6, SpeechPhase::Recognizing, vec![], Some(three))).await;
+}
+
+#[tokio::test]
+async fn very_long_speech_keeps_the_lanes_apart_small() {
+    very_long_speech("small").await;
+}
+
+#[tokio::test]
+async fn very_long_speech_keeps_the_lanes_apart_medium() {
+    very_long_speech("medium").await;
+}
+
+#[tokio::test]
+async fn very_long_speech_keeps_the_lanes_apart_large() {
+    very_long_speech("large").await;
+}
+
 /// 一条通道已就绪,一条失败(不可用),其余照常。
 #[tokio::test]
 async fn one_lane_ready_and_one_failed() {
