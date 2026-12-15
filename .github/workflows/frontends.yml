@@ -137,6 +137,11 @@ jobs:
         with:
           targets: ${{ matrix.arch }}-pc-windows-msvc
 
+      # frontends/tsf 是独立 Cargo 工作区,有自己的 Cargo.lock;它依赖的共享 crate 加了依赖而没更新锁文件时,
+      # 构建会在下载 MSVC CRT(约 8 分钟)之后才因 --locked 失败。这里先检查,几秒内就能失败。
+      - name: Check frontends/tsf/Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
       # cargo-xwin 要 clang 和 lld(链接 MSVC 目标)、llvm(lib 工具)。
       - name: Install cross toolchain
         run: |
