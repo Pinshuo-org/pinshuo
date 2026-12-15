@@ -814,6 +814,34 @@ async fn medium_choice_shows_the_diff_strip_and_the_full_sentence() {
     assert_eq!(state["choice"]["rows"].as_array().map(Vec::len), Some(4));
 }
 
+/// 同一个词在整句里出现三次、两个引擎各自读得前后一致:选择卡只标第一处,"N 处不同"也只算一处;折叠档里重复的列只剩"…"。
+#[tokio::test]
+async fn a_repeated_difference_is_shown_once_in_the_choice() {
+    let helper = Helper::spawn("a_repeated_difference_is_shown_once_in_the_choice").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], "哈基说今天哈基要上线然后哈基发布新版本"),
+            choice_item(&["sogou"], "哈吉说今天哈吉要上线然后哈吉发布新版本"),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 3,
+        ..Default::default()
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    let c = &state["choice"];
+    assert_eq!(c["aligned"], true);
+    assert_eq!(c["differences"], 1, "三次同样的改动只算一处");
+    for row in c["rows"].as_array().unwrap() {
+        let marked = |cells: &Value| cells.as_array().unwrap().iter().filter(|cell| cell[0] == "d").count();
+        assert_eq!(marked(&row["full"]), 1);
+        assert_eq!(marked(&row["fold"]), 1);
+    }
+}
+
 /// 十个引擎里六个说了同一句(多数一致):选择卡折叠成一行加票数条;按方向键后展开成各项(决策 0027)。
 #[tokio::test]
 async fn a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves() {

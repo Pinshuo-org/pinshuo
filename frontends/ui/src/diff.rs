@@ -10,6 +10,11 @@
 //! 未改动的部分折叠成"…",只保留每处改动两边各 `CONTEXT` 个字;"全文"时不折叠。
 //! 折叠有几档(`FOLD_LEVELS`):第 0 档保留 `CONTEXT` 个字,往后越来越紧,最后一档只留改动、其余全是"…"。
 //! 界面按卡片宽度挑第一个放得下的档,所以长句、多处不同时各路也还是一行、改动仍然竖着对齐,不必退回换行的全文。
+//!
+//! 重复的差异只展示一次:大语言模型识别完会按自己的语言环境整体校正,同一个词在一次识别里被改成什么样通常前后一致
+//! (比如每个引擎都把"哈基"读成自己的那一种)。某一列的改动在各行的读法与前面已经出现过的一列完全相同(按键比较,
+//! 忽略标点、空白和大小写),它就是重复:只有第一处标成改动,后面的各档折叠里是"…",全文里是普通文字,
+//! 不再占一个改动格子,"N 处不同"也按不同的读法数,不按出现的次数数。
 
 /// 差异两边保留的字符数(按键计)。
 pub const CONTEXT: usize = 3;
@@ -159,9 +164,13 @@ pub fn ops(pairs: &[(usize, usize)], n: usize, m: usize) -> Vec<Op> {
     out
 }
 
-/// 改动的数量(不相等的操作数)。
-fn change_count(list: &[Op]) -> usize {
-    list.iter().filter(|op| op.tag != Tag::Equal).count()
+/// 改动的数量:不相等的操作里,两边读法不同的有几种。同一对读法(如"哈基"→"哈吉")出现多次只算一处。
+fn change_count(list: &[Op], a: &Toks, b: &Toks) -> usize {
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for op in list.iter().filter(|op| op.tag != Tag::Equal) {
+        seen.insert((a.keys[op.i1..op.i2].join("\u{1}"), b.keys[op.j1..op.j2].join("\u{1}")));
+    }
+    seen.len()
 }
 
 /// 锚的每个键边界(0..=n)对应到另一段的键位置:left 是边界左边内容结束的位置,right 是右边内容开始的位置。
@@ -319,6 +328,8 @@ pub struct ChoiceLayout {
     /// 每一列的列宽(字数):有改动的列取各行的最大字数,未改动的列为 0。
     pub cols: Vec<usize>,
     pub aligned: bool,
+    /// 因为重复而没有再标成改动的列数(0 为没有重复)。
+    pub repeats: usize,
 }
 
 fn plain(texts: &[&str]) -> ChoiceLayout {
@@ -329,7 +340,7 @@ fn plain(texts: &[&str]) -> ChoiceLayout {
             ChoiceRow { fold: cell.clone(), folds: vec![cell.clone()], full: cell, diffs: 0 }
         })
         .collect();
-    ChoiceLayout { rows, cols: Vec::new(), aligned: false }
+    ChoiceLayout { rows, cols: Vec::new(), aligned: false, repeats: 0 }
 }
 
 /// 选择卡的布局:各段文字(按界面顺序)的差异、对齐和折叠。
@@ -361,7 +372,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     for i in 0..n {
         for j in 0..n {
             if i != j {
-                pair_changes[i][j] = change_count(&ops(&pairs[i][j], toks[i].keys.len(), toks[j].keys.len()));
+                pair_changes[i][j] = change_count(&ops(&pairs[i][j], toks[i].keys.len(), toks[j].keys.len()), &toks[i], &toks[j]);
             }
         }
     }
@@ -457,6 +468,20 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         resolved.push(Resolved { kind, spans, chars });
     }
 
+    // 重复的差异:这一列各行的读法与前面某一列完全相同,只留第一处。
+    let mut seen_reads: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let repeated: Vec<bool> = resolved
+        .iter()
+        .map(|res| {
+            if !matches!(res.kind, Kind::Diff { .. }) {
+                return false;
+            }
+            let reads: Vec<String> = (0..n).map(|i| toks[i].keys[res.spans[i].0..res.spans[i].1].join("\u{1}")).collect();
+            !seen_reads.insert(reads)
+        })
+        .collect();
+    let repeats = repeated.iter().filter(|&&r| r).count();
+
     let focus = toks[anchor].chars.len() > MIN_TOTAL;
     let col_count = resolved.len();
     let plans_at = |level: (usize, usize)| -> Vec<Option<Plan>> {
@@ -488,7 +513,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
 
     let mut cols = vec![0usize; col_count];
     for (r, res) in resolved.iter().enumerate() {
-        if matches!(res.kind, Kind::Diff { .. }) {
+        if matches!(res.kind, Kind::Diff { .. }) && !repeated[r] {
             cols[r] = (0..n).map(|i| cell_text(i, res, None).chars().count()).max().unwrap_or(0);
         }
     }
@@ -500,9 +525,14 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
                     .iter()
                     .enumerate()
                     .map(|(r, res)| {
-                        let diff = matches!(res.kind, Kind::Diff { .. });
+                        let diff = matches!(res.kind, Kind::Diff { .. }) && !repeated[r];
                         let p = plans.and_then(|ps| ps[r]);
-                        Cell { diff, text: cell_text(i, res, p) }
+                        // 重复的差异在折叠档里只剩"…"(各行相同,列对齐不受影响);全文里是普通文字。
+                        let text = match (repeated[r] && plans.is_some(), cell_text(i, res, p)) {
+                            (true, t) if !t.is_empty() => "…".to_string(),
+                            (_, t) => t,
+                        };
+                        Cell { diff, text }
                     })
                     .collect()
             };
@@ -511,7 +541,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
             ChoiceRow { fold: folds[0].clone(), folds, full: cells(None), diffs }
         })
         .collect();
-    ChoiceLayout { rows, cols, aligned: true }
+    ChoiceLayout { rows, cols, aligned: true, repeats }
 }
 
 /// 一条通道的标注:(文字, 是否有改动) 的段落,以及它与其他通道的改动数(None 表示有一对共有的字太少)。
@@ -552,19 +582,20 @@ pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
                     continue;
                 }
                 let list = ops(&pairs, t.keys.len(), u.keys.len());
-                let mut count = 0;
+                let mut reads: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
                 for op in list.iter().filter(|op| op.tag != Tag::Equal) {
                     if live && (op.i2 == t.keys.len() || op.j2 == u.keys.len()) {
                         continue; // 末尾还在说
                     }
-                    count += 1;
+                    // 同一对读法出现多次只算一处;文字里每一处仍然都标出来。
+                    reads.insert((t.keys[op.i1..op.i2].join("\u{1}"), u.keys[op.j1..op.j2].join("\u{1}")));
                     for p in op.i1..op.i2 {
                         for k in t.starts[p]..t.ends[p] {
                             flags[k] = true;
                         }
                     }
                 }
-                diffs = diffs.map(|d| d.max(count));
+                diffs = diffs.map(|d| d.max(reads.len()));
             }
             let mut segs: Vec<(String, bool)> = Vec::new();
             for (k, &c) in t.chars.iter().enumerate() {
@@ -761,5 +792,68 @@ mod tests {
         assert!(marks[0].segs.is_empty());
         assert_eq!(marks[1].segs, vec![("我想用包".into(), false)]);
         assert_eq!(marks[1].diffs, Some(0));
+    }
+
+    #[test]
+    fn a_difference_read_the_same_way_every_time_is_shown_once() {
+        // 两个引擎各自把"哈基"读成固定的样子,整段里出现三次:只有第一处是改动格子。
+        let a = "哈基说今天哈基要上线然后哈基发布新版本";
+        let b = "哈吉说今天哈吉要上线然后哈吉发布新版本";
+        let layout = choice_layout(&[a, b]);
+        assert!(layout.aligned);
+        assert_eq!(layout.repeats, 2);
+        for (row, text) in layout.rows.iter().zip([a, b]) {
+            assert_eq!(joined(&row.full), text, "全文仍然是原文");
+            assert_eq!(row.full.iter().filter(|c| c.diff).count(), 1);
+            assert_eq!(row.diffs, 1, "三次同样的改动只算一处");
+            for level in &row.folds {
+                assert_eq!(level.len(), row.full.len(), "列数不变");
+                assert_eq!(level.iter().filter(|c| c.diff).count(), 1);
+            }
+        }
+        assert_eq!(diff_texts(&layout.rows[0].full), vec!["基"]);
+        assert_eq!(diff_texts(&layout.rows[1].full), vec!["吉"]);
+        assert_eq!(layout.cols.iter().filter(|&&w| w > 0).count(), 1);
+        // 折叠档里重复的那些列只剩"…"。
+        let fold = &layout.rows[0].fold;
+        assert_eq!(fold.iter().filter(|c| !c.diff && c.text == "…").count(), 2, "{fold:?}");
+        // 通道标注:文字里每一处都标,处数只算一种读法。
+        let marks = lane_marks(&[a, b], false);
+        assert_eq!(marks[0].diffs, Some(1));
+        assert_eq!(marks[0].segs.iter().filter(|(_, d)| *d).count(), 3);
+    }
+
+    #[test]
+    fn different_readings_of_the_same_word_are_all_shown() {
+        // 第二个引擎前两次读成"哈吉"、第三次读成"哈鸡":读法不同,不是重复。
+        let a = "哈基说今天哈基要上线然后哈基发布新版本";
+        let b = "哈吉说今天哈吉要上线然后哈鸡发布新版本";
+        let layout = choice_layout(&[a, b]);
+        assert_eq!(layout.repeats, 1);
+        assert_eq!(layout.rows[0].full.iter().filter(|c| c.diff).count(), 2);
+        assert_eq!(layout.rows[1].diffs, 2);
+        // 三路里,同一处在各路的读法组合不同(第一处是 基/吉/鸡,第二处是 基/吉/基),也不算重复。
+        let layout = choice_layout(&[a, "哈吉说今天哈吉要上线然后哈基发布新版本", "哈鸡说今天哈基要上线然后哈基发布新版本"]);
+        assert_eq!(layout.repeats, 0);
+        assert_eq!(layout.rows[0].full.iter().filter(|c| c.diff).count(), 2);
+    }
+
+    #[test]
+    fn repeated_differences_keep_columns_aligned_across_many_lanes() {
+        let texts = [
+            "哈基说今天哈基要上线然后哈基发布新版本大家都很期待",
+            "哈吉说今天哈吉要上线然后哈吉发布新版本大家都很期待",
+            "哈基说今天哈基要上线然后哈基发布新版本大家都很期待",
+            "哈鸡说今天哈鸡要上线然后哈鸡发布新板本大家都很期待",
+        ];
+        let layout = choice_layout(&texts);
+        assert!(layout.aligned);
+        let cols = layout.rows[0].full.len();
+        for (row, text) in layout.rows.iter().zip(texts) {
+            assert_eq!(joined(&row.full), text);
+            assert_eq!(row.full.len(), cols);
+            assert!(row.folds.iter().all(|l| l.len() == cols));
+        }
+        assert_eq!(layout.cols.len(), cols);
     }
 }

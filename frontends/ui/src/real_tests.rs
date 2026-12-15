@@ -416,6 +416,68 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
     }
 }
 
+/// 重复的差异只展示一次(决策 0040)在真实 KWin 里:两个引擎都把"哈基"读得前后一致(一个全读"哈基",一个全读"哈吉"),整句出现三次,
+/// 选择卡只标第一处,标题是"1 处不同";再来一张四引擎的长句。每次都只有一个 pinshuo 窗口,并用 spectacle 截下整块屏幕
+/// (只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 repeat-shots)里供肉眼核对。
+#[tokio::test]
+#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出选择卡）"]
+async fn real_kwin_repeated_difference_choice_is_shown_once_and_can_be_captured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shots = std::path::PathBuf::from(std::env::var("PINSHUO_REAL_SHOTS").unwrap_or_else(|_| "repeat-shots".into()));
+    std::fs::create_dir_all(&shots).unwrap();
+    let _unload = UnloadScript;
+    let helper = Helper::spawn("real-kwin-repeat").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello_real(&mut inbound).await;
+
+    let two = voice_scene(
+        1,
+        SpeechPhase::Recognizing,
+        vec![],
+        Some(VoiceChoice {
+            items: vec![
+                choice_item(&["doubao"], "哈基说今天哈基要上线，然后哈基发布新版本。"),
+                choice_item(&["sogou"], "哈吉说今天哈吉要上线，然后哈吉发布新版本。"),
+            ],
+            highlight: 0,
+            auto_index: 0,
+            differences: 3,
+            ..Default::default()
+        }),
+    );
+    let four = voice_scene(
+        2,
+        SpeechPhase::Recognizing,
+        vec![],
+        Some(VoiceChoice {
+            items: vec![
+                choice_item(&["doubao"], "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态，而自进化技能库是允许根据历史消息进行汇总变更的。"),
+                choice_item(&["sogou"], "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态，而自进化技能库是允许根据历史消息进行汇同变更的。"),
+                choice_item(&["azure"], "但是自净化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态，而自净化技能库是允许根据历史消息进行汇同变更的。"),
+                choice_item(&["sensevoice"], "但是自净化技能库和特定的技能库通常可能来说我们希望设计的是邦定的状态，而自净化技能库是允许根据历史消息进行会统变更的。"),
+            ],
+            highlight: 0,
+            auto_index: 0,
+            differences: 6,
+            ..Default::default()
+        }),
+    );
+    for (name, scene) in [("two-engines", two), ("four-engines", four)] {
+        let seq = scene.seq;
+        tx.send(scene_message(scene)).await.unwrap();
+        let r = next_result(&mut inbound).await;
+        assert_eq!((r.seq, r.state), (seq, DisplayState::Shown as i32), "{name}");
+        settle().await;
+        let view = kwin_query(tmp.path());
+        let w = only_window(&view);
+        eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
+        assert!(w.w > 300 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        let png = shots.join(format!("real-{name}.png"));
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+    }
+}
+
 /// 多拼音后端的候选卡片在真实 KWin 里(决策 0014):三路都在、高亮第二项、一路退出,各弹出一次,每次都只有一个 pinshuo 窗口,
 /// 并用 spectacle 截下整块屏幕(只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 pinyin-shots)里供肉眼核对。
 /// 光标放在第一块输出的 (400, 300) 处:卡片摆在它下方。

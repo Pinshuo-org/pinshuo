@@ -336,7 +336,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
         "auto": auto,
         "cd": choice.countdown_ms,
         "cdTotal": choice.countdown_total_ms,
-        "differences": choice.differences,
+        // 重复的差异只算一处:对齐的布局里去过重的,就用它的处数(只会比 Gateway 给的少)。
+        "differences": if layout.aligned && layout.repeats > 0 { layout.rows.iter().map(|r| r.diffs as u32).max().unwrap_or(0).min(choice.differences.max(1)) } else { choice.differences },
     })
     .to_string()
 }
