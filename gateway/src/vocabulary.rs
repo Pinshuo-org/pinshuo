@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::vocabulary_fuzzy::Fuzzy;
+
 /// 同一个词表目录,检查文件是否变化的最短间隔。语音每一段、每个后端的健康检查都会问,不必每次都 stat。
 const RECHECK: Duration = Duration::from_millis(500);
 /// 下发给引擎的词数上限。后端自己的上限可能更小,它从前面取。
@@ -205,11 +207,15 @@ pub(crate) struct Vocabulary {
     glossary: Glossary,
     /// 热词,按文件里出现的先后,去重。
     hotwords: Vec<String>,
+    /// 读音模糊匹配(决策 0036),由术语和热词建出。
+    fuzzy: Fuzzy,
 }
 
 /// 引擎打分用的加分:引擎自己说对了术语,比被词表改对的得分更高。
 const NATIVE_TERM_BONUS: u32 = 300;
 const FIXED_TERM_BONUS: u32 = 100;
+/// 读音模糊匹配改对的比精确替换改对的更不确定,加分更低。
+const FUZZY_TERM_BONUS: u32 = 60;
 
 /// 一路识别结果经过词表之后的样子。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,10 +238,13 @@ impl Vocabulary {
                 }
             }
         }
-        Self {
+        let mut vocabulary = Self {
             glossary: Glossary::parse(voice_terms),
             hotwords: words,
-        }
+            fuzzy: Fuzzy::default(),
+        };
+        vocabulary.fuzzy = Fuzzy::build(&vocabulary.phrases());
+        vocabulary
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -243,16 +252,34 @@ impl Vocabulary {
     }
 
     /// 对一路识别结果做替换并算分。词表里没有可用规则时原样返回。
-    pub(crate) fn correct(&self, raw: &str) -> Corrected {
+    /// `fuzzy` 为真时,精确替换之后再按读音把"像热词的片段"改成热词(决策 0036)。
+    pub(crate) fn correct(&self, raw: &str, fuzzy: bool) -> Corrected {
         let native = self.glossary.count_targets(raw);
         let applied = self.glossary.apply(raw);
         let total = self.glossary.count_targets(&applied.text);
-        let score = native as u32 * NATIVE_TERM_BONUS
+        let mut score = native as u32 * NATIVE_TERM_BONUS
             + total.saturating_sub(native) as u32 * FIXED_TERM_BONUS;
+        let (text, fuzzy_fixed) = if fuzzy {
+            self.fuzzy.apply(&applied.text)
+        } else {
+            (applied.text, 0)
+        };
+        score += fuzzy_fixed as u32 * FUZZY_TERM_BONUS;
         Corrected {
-            text: applied.text,
-            replaced: applied.replaced,
+            text,
+            replaced: applied.replaced + fuzzy_fixed,
             score,
+        }
+    }
+
+    /// 只做读音模糊匹配(不做精确替换),`peers` 是同一段语音其他通道的文字,用来做共识保护(决策 0036)。
+    /// 返回改写后的文字、处数和排序分的增量。多引擎在各路都拿到最终结果之后才调,所以和 [`Vocabulary::correct`] 分开。
+    pub(crate) fn fuzzy_with_peers(&self, text: &str, peers: &[&str]) -> Corrected {
+        let (text, fixed) = self.fuzzy.apply_with_peers(text, peers);
+        Corrected {
+            text,
+            replaced: fixed,
+            score: fixed as u32 * FUZZY_TERM_BONUS,
         }
     }
 
@@ -504,11 +531,11 @@ mod tests {
     #[test]
     fn native_terms_outscore_fixed_ones() {
         let v = Vocabulary::from_texts("HagiCode | Hegic Code\n", "");
-        let native = v.correct("用 HagiCode 吧");
-        let fixed = v.correct("用 Hegic Code 吧");
+        let native = v.correct("用 HagiCode 吧", false);
+        let fixed = v.correct("用 Hegic Code 吧", false);
         assert_eq!(native.text, fixed.text);
         assert!(native.score > fixed.score && fixed.score > 0);
-        assert_eq!(v.correct("没有术语").score, 0);
+        assert_eq!(v.correct("没有术语", false).score, 0);
     }
 
     #[test]

@@ -499,8 +499,9 @@ async fn lane_task(
                     lane.text = fin.text
                 }
                 Some(speech_poll_result::State::FinalResult(fin)) => {
-                    // 最终文字按词表替换并算分;草稿(上面两个分支)保持引擎原样。
-                    let corrected = core.gateway.correct_speech(&fin.text);
+                    // 最终文字按词表替换并算分;草稿(上面两个分支)保持引擎原样。这里只做精确替换:
+                    // 读音模糊匹配要等各路都到了,带着其他通道的文字做共识保护(`try_finish`,决策 0036)。
+                    let corrected = core.gateway.correct_speech_exact(&fin.text);
                     lane.text = corrected.text;
                     lane.score = corrected.score;
                     lane.state = LaneState::Ready;
@@ -645,13 +646,44 @@ async fn timeout_task(core: Arc<Core>, session: Arc<Session>, gen: u64, deadline
 // 汇总与选择
 // ---------------------------------------------------------------------------
 
+/// 对每一路已就绪的最终文字做读音模糊匹配(决策 0036)。`peers` 是**其他就绪通道**在这一步之前的文字(先整体取快照,
+/// 所以结果不依赖通道的先后):窗口的写法在过半数的通道里一致就不改。返回有没有改动的通道。
+/// 开关没开或词表没有可用规则时什么也不改。幂等:再调一次,已经改过的文字不会再变,分数也不会再加。
+fn fuzzy_lanes(core: &Arc<Core>, st: &mut SessionState) -> bool {
+    let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) else {
+        return false;
+    };
+    let snapshot: Vec<Option<String>> = multi
+        .lanes
+        .iter()
+        .map(|lane| (lane.state == LaneState::Ready && !lane.text.trim().is_empty()).then(|| lane.text.clone()))
+        .collect();
+    let mut changed = false;
+    for (i, lane) in multi.lanes.iter_mut().enumerate() {
+        let Some(own) = &snapshot[i] else { continue };
+        let peers: Vec<&str> = snapshot
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .filter_map(|(_, text)| text.as_deref())
+            .collect();
+        let fuzzy = core.gateway.fuzzy_speech(own, &peers);
+        if fuzzy.replaced > 0 && fuzzy.text != *own {
+            lane.text = fuzzy.text;
+            lane.score += fuzzy.score;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// 松开之后,全部通道都有终态时汇总。还没有就什么也不做。
 async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, gen: u64) {
     if !is_current(st, gen) {
         return;
     }
     let wait_config = core.gateway.config().gateway.speech_choice_wait_ms;
-    let (order, results, any_no_speech, record) = {
+    {
         let Some(seg) = st.speech.as_ref() else {
             return;
         };
@@ -664,6 +696,15 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         if !multi.lanes.iter().all(Lane::terminal) {
             return;
         }
+    }
+    // 各路都有终态了:对每一路最终文字做读音模糊匹配,带着其他通道的文字做共识保护(决策 0036)。
+    if fuzzy_lanes(core, st) {
+        emit_lanes(st);
+    }
+    let (order, results, any_no_speech, record) = {
+        let Some(multi) = st.speech.as_ref().and_then(|seg| seg.multi.as_ref()) else {
+            return;
+        };
         // 自动选用的优先级是本段的通道顺序(配置顺序里选出的那些)。
         let order: Vec<String> = multi.lanes.iter().map(|lane| lane.id.clone()).collect();
         let results: Vec<(String, String, u32)> = multi
@@ -928,11 +969,20 @@ async fn pick_lane(
     {
         return Err(Failure::invalid_request("这一路还没有文字"));
     }
-    let text = if lane.state == LaneState::Ready {
+    // 其他通道现有的文字(草稿也算)当对照,做读音模糊匹配的共识保护(决策 0036)。已就绪的通道已经做过精确替换,
+    // 没就绪的先按词表替换草稿;两种情况下模糊匹配都是幂等的。
+    let peers: Vec<&str> = multi
+        .lanes
+        .iter()
+        .filter(|other| other.id != engine_id && !other.text.trim().is_empty())
+        .map(|other| other.text.as_str())
+        .collect();
+    let base = if lane.state == LaneState::Ready {
         lane.text.clone()
     } else {
-        core.gateway.correct_speech(&lane.text).text
+        core.gateway.correct_speech_exact(&lane.text).text
     };
+    let text = core.gateway.fuzzy_speech(&base, &peers).text;
     send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
     end_segment(core, session, st, gen, None).await;
     Ok(())

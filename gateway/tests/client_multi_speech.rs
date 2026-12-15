@@ -1523,6 +1523,78 @@ async fn a_single_engine_final_is_corrected_but_its_drafts_are_not() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// 读音模糊匹配(决策 0036)打开的词表台:热词 `锁文件`。
+async fn fuzzy_rig(engines: Vec<(&str, SpeechConfig, FakeHealth)>, dir: &std::path::Path, fuzzy: bool) -> Rig {
+    let extra = if fuzzy { "voice_fuzzy_correction = true\n" } else { "" };
+    rig_full_extra(engines, 300, 4000, "off", dir.to_str().unwrap(), true, extra).await
+}
+
+#[tokio::test]
+async fn fuzzy_correction_waits_for_peers_and_fixes_when_engines_disagree() {
+    let dir = vocabulary_dir("fuzzy-disagree", "", "锁文件 suowenjian\n");
+    let mut rig = fuzzy_rig(
+        vec![
+            ("a", speech("这个所文件很大"), FakeHealth::Ready),
+            ("b", speech("这个锁文件很大"), FakeHealth::Ready),
+        ],
+        &dir,
+        true,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "这个锁文件很大");
+    events.ended().await;
+    assert!(!events.saw_choice(), "a 按读音改成热词之后两路相同,不应出现选择卡");
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn fuzzy_correction_leaves_a_window_alone_when_the_engines_agree_on_it() {
+    // 两路都写 `压缩文件`:单独看会按读音改成 `压锁文件`,有对照就不改。
+    let dir = vocabulary_dir("fuzzy-agree", "", "锁文件 suowenjian\n");
+    let mut rig = fuzzy_rig(
+        vec![
+            ("a", speech("打开压缩文件"), FakeHealth::Ready),
+            ("b", speech("打开压缩文件"), FakeHealth::Ready),
+        ],
+        &dir,
+        true,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "打开压缩文件");
+    events.ended().await;
+    assert!(!events.saw_choice());
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn fuzzy_correction_is_off_by_default() {
+    let dir = vocabulary_dir("fuzzy-off", "", "锁文件 suowenjian\n");
+    let mut rig = fuzzy_rig(
+        vec![
+            ("a", speech("这个所文件很大"), FakeHealth::Ready),
+            ("b", speech("这个锁文件很大"), FakeHealth::Ready),
+        ],
+        &dir,
+        false,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    assert_eq!(choice.items.len(), 2, "默认不做模糊匹配,两路不同要出选择卡");
+    rig.finish().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
 fn hung() -> SpeechConfig {
     SpeechConfig {
         pending_polls: u32::MAX,
