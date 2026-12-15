@@ -719,6 +719,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hyper-util",
+ "pinshuo-config",
+ "pinshuo-proto",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+]
+
+[[package]]
+name = "pinshuo-config"
+version = "0.1.0"
+dependencies = [
+ "pinshuo-symbols",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "pinshuo-fcitx5-core"
 version = "0.1.0"
 dependencies = [
@@ -743,6 +769,7 @@ version = "0.1.0"
 dependencies = [
  "hyper-util",
  "libc",
+ "pinshuo-config",
  "pinshuo-proto",
  "pinshuo-symbols",
  "tempfile",
@@ -761,6 +788,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "pinshuo-backend-fake",
+ "pinshuo-config",
  "pinshuo-proto",
  "pinyin",
  "serde",
