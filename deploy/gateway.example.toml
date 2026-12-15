@@ -88,12 +88,42 @@ speech_final_timeout_ms = 10000
 # vocabulary_dir = "/vocabulary"
 # 识别结果出来后是否按词表本地替换,并让含术语的结果在选择卡上靠前(默认 true)。设为 false 只关这一项,词表仍会下发给后端。
 # voice_correction = true
+# 精确替换之后,再按读音把识别结果里"读起来像热词"的片段改成热词(决策 0036),不要求词表里写明误识别写法:
+# 3 个字及以上的热词,最多一半的字是近音;英文热词拆开写(`hagi code`)也改回,`HagiCode` 这类内部有大写的还改大小写、容忍 1~2 个字母的差(`MK dos`→`MkDocs`)。多引擎时,某处写法在过半数的通道里一致就不改
+# (共识保护)。默认 false(还没有真人语音的验证)。
+# voice_fuzzy_correction = false
 # 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里把"刚在这里
 # 出现过"的候选排前一点。只在本地重排,不转发给任何后端;密码类输入框的上下文整个丢弃。默认 true;设为 false 则收到也丢弃。
 # context_rerank = true
 # 应用档案目录:里面的 `<程序标识>.txt` 每行一个词(`#` 开头是注释),这个程序里命中的候选排前。
 # 不写:$XDG_DATA_HOME/pinshuo/context/apps;写 "off" 不读应用档案(光标前文字的信号仍然有效)。
 # context_dir = "/context/apps"
+# 个人拼音词库(决策 0037):Gateway 记下用户明确选过的词(空格、数字键、选词请求),对每个拼音后端一视同仁地给候选重排,
+# 并补入引擎没给出的词。只作用于两个及以上拼音后端的融合路径;单后端路径和流式分段输入不变。
+# 只记两个字以上的非 ASCII 候选;第一次选词只记录,从第二次起才影响排序和补词;敏感输入框、拼音回显、单字都不记。
+# 词库只在本机:文件 0600、目录 0700,不发给任何后端、不进日志(日志只有条数)。**默认关闭**,因为它会把选过的词写到本机文件。
+# 想撤销:上屏后紧接着按退格,会撤销最近一次学习(5 秒内)。想删某个词:停掉 Gateway 后运行
+#   pinshuo-gateway --lexicon-forget <文字> / --lexicon-clear
+# lexicon = false
+# 词库文件。不写:$XDG_DATA_HOME/pinshuo/lexicon.jsonl(没有就用 $HOME/.local/share/pinshuo/lexicon.jsonl);写 "off" 只放内存。
+# 容器里要把目录挂进来,再把路径写在这里。
+# lexicon_path = "/data/lexicon.jsonl"
+# 最多多少条(满了淘汰得分最低的),缺省 5000。得分 = 次数 × 0.5^(距上次使用的天数 / 半衰期)。
+# lexicon_capacity = 5000
+# 半衰期(天),缺省 30。
+# lexicon_half_life_days = 30
+# 学习的最大词长(字),缺省 8。更长的候选不存;长句靠分几次选词累积。
+# lexicon_max_chars = 8
+# 个人得分不低于它,词库里的词才可能取代首选(约等于最近选过这么多次),缺省 5.0。低于它只能调整后面的位置。
+# lexicon_first_threshold = 5.0
+# 补入引擎没给出的词:"off" 不补;"full" 只补消耗整个预编辑的(缺省);"prefix" 也补只消耗前缀的
+# (选中后上屏,再把剩余字母重放给各后端;重放不能保证引擎内部的上下文,所以 "prefix" 要自己打开)。
+# lexicon_inject = "full"
+# 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词(万象的 userdb 就会学)。
+# 后端也可以自己声明可选特性 feature.pinshuo.dev/self-learning。缺省为空:没配置的后端按"不学习"处理,拿全额加分。
+# lexicon_self_learning = ["wanxiang"]
+# 自学习后端的个人加分系数,0 到 1;缺省 0(不加)。
+# lexicon_self_learning_factor = 0.0
 
 # 每个 [[backend]] 登记一个后端容器。
 # 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。
