@@ -3,41 +3,20 @@
 
 use std::path::PathBuf;
 
-/// 按给定的环境变量值算配置目录(测试用,不碰进程环境)。
+/// 按给定的环境变量值算配置目录(测试用,不碰进程环境)。规则在 `pinshuo-config`(决策 0038),命令行共用。
 /// Windows:`%APPDATA%\pinshuo`(漫游目录,与其他输入法的用户设置同处)。其他平台:见模块说明。
 /// 需要的变量都没有(或为空)时返回 `None`。
-#[cfg(not(windows))]
 pub fn config_directory_from(
     xdg_config_home: Option<&str>,
     home: Option<&str>,
-    _app_data: Option<&str>,
-) -> Option<PathBuf> {
-    if let Some(xdg) = xdg_config_home.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(xdg).join("pinshuo"));
-    }
-    home.filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".config").join("pinshuo"))
-}
-
-#[cfg(windows)]
-pub fn config_directory_from(
-    _xdg_config_home: Option<&str>,
-    _home: Option<&str>,
     app_data: Option<&str>,
 ) -> Option<PathBuf> {
-    app_data
-        .filter(|v| !v.is_empty())
-        .map(|dir| PathBuf::from(dir).join("pinshuo"))
+    pinshuo_config::paths::config_dir_from(xdg_config_home, home, app_data)
 }
 
 /// 配置目录;环境里没有可用的目录时返回 `None`。
 pub fn config_directory() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var(name).ok();
-    config_directory_from(
-        var("XDG_CONFIG_HOME").as_deref(),
-        var("HOME").as_deref(),
-        var("APPDATA").as_deref(),
-    )
+    pinshuo_config::paths::config_dir()
 }
 
 /// 读配置目录里的一个文件的全部内容;没有配置目录、没有文件或读不了返回 `None`。
