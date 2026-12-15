@@ -4,14 +4,13 @@
 #            界面辅助进程(pinshuo-ui.exe,Rust + Qt Quick)只能在 Windows 上建,windows-ui 一步用 windeployqt 收好 Qt 库,并进同一个 zip;同时出 NSIS 安装器(pinshuo-windows-x86_64-setup.exe)
 #   macOS    前端还没有实现(frontends/macos 是计划),有了再加进来
 #
-# 主分支推送和拉取请求只构建、把包存成工作流产物(保留 14 天);推 v* 标签时把所有包挂到同名的 GitHub Release 上
-# (Release 已由 release-draft 起草并发布则上传到它,没有则新建)。
+# 只构建、把包存成工作流产物(保留 14 天),用来在合并前发现构建失败;不发布。
+# 发布(挂到 GitHub Release、容器镜像、COPR/AUR/APT/PPA)全在 release.yml,经 pinshuo-release-kit 完成,包的版本取自标签。
 name: frontends
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - "frontends/**"
       - "protocol/**"
@@ -194,35 +193,3 @@ jobs:
             frontends/tsf/pinshuo-windows-${{ matrix.arch }}-setup.exe
           if-no-files-found: error
           retention-days: 14
-
-  release:
-    name: release
-    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      - name: Checksums
-        run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS
-          cat SHA256SUMS
-
-      # 正常流程:release-draft 起草的草稿被手动发布,发布时创建标签并触发本工作区,Release 已存在,只上传安装包。
-      # 直接推 v* 标签、Release 还不存在时,才自己创建。
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" artifacts/* \
-              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
-          fi

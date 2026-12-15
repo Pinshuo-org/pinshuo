@@ -1,8 +1,7 @@
 # 用 HagiCode-org/hagi-release-drafter 按 Conventional Commits 起草下一个稳定版 vX.Y.Z 的 GitHub Release 草稿。
 # 只创建或更新草稿,不发布;发布草稿是在 GitHub 页面上的手动一步。
-# 手动发布草稿会创建 vX.Y.Z 标签,随后 frontends、containers 两个工作流由 v* 标签触发,
-# frontends 把安装包挂到这个已发布的 Release 上(见 frontends.yml 的 release 任务)。
-# 每天定时发布最新草稿见 release-publish-scheduled.yml,它会显式派发这两个工作流。
+# 手动发布草稿会创建 vX.Y.Z 标签并触发 release.yml(release: published 事件),它构建安装包、挂到这个已发布的 Release 上,
+# 再推镜像和各个包管理器。每天定时发布最新草稿见 release-publish-scheduled.yml,它会显式派发 release.yml。
 # 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
 name: release-draft
 

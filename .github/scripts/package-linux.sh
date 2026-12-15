@@ -5,6 +5,7 @@
 #
 # 环境变量:
 #   CONTAINER_ENGINE            podman 或 docker(默认 podman,没有就用 docker)
+#   PINSHUO_VERSION             包版本 x.y.z(发布时取自标签);不设则用各 CMakeLists.txt 里的占位版本
 #   PINSHUO_PACKAGE_MAINTAINER  DEB 的 Maintainer("名字 <邮箱>")。DEB 必填,仓库里不替发行者写,所以 deb 不给就报错
 #
 # 镜像和 CMake 参数与各前端的 tests/package-check*.sh 一致,但这里只构建和打包,不做装包检查
@@ -36,6 +37,10 @@ fcitx5) cmake_args+=(-DPINSHUO_TEST_HOOKS=OFF) ;;
 ibus) ;;
 ui) cmake_args+=(-DPINSHUO_CARGO_TARGET_DIR=/work/target) ;;
 esac
+if [ -n "${PINSHUO_VERSION:-}" ]; then
+    [[ "$PINSHUO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "PINSHUO_VERSION 必须是 X.Y.Z: $PINSHUO_VERSION" >&2; exit 2; }
+    cmake_args+=("-DPINSHUO_RELEASE_VERSION=$PINSHUO_VERSION")
+fi
 if [ "$kind" = deb ]; then
     : "${PINSHUO_PACKAGE_MAINTAINER:?DEB 需要 PINSHUO_PACKAGE_MAINTAINER(\"名字 <邮箱>\")}"
     cmake_args+=("-DPINSHUO_PACKAGE_MAINTAINER=$PINSHUO_PACKAGE_MAINTAINER")

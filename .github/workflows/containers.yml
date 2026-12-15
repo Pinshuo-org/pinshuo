@@ -1,5 +1,6 @@
-# 构建服务容器:Gateway 和各后端。主分支推送时构建并发布到 GHCR,版本标签(v*)同时打版本号标签;
+# 构建服务容器:Gateway 和各后端。主分支推送时构建并发布到 GHCR(latest 和提交标签);
 # 拉取请求只构建、不推送,用来在合并前发现构建失败。
+# 带版本号的发布镜像由 release.yml 的 images 任务经 pinshuo-release-kit 构建和推送(清单 .release/images.conf),这里不处理标签。
 #
 # 不在 CI 里构建、也不发布的后端:商业授权的输入法,sogou(搜狗)、xunfei(讯飞)、doubao(豆包)。
 # 它们的镜像要用专有安装包或引擎,授权不允许构建和分发;代码在私有仓库 pinshuo-ime-adapters,只在本机构建(bash deploy/pinshuo.sh build ...)。
@@ -9,7 +10,6 @@ name: containers
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     # 文档、界面辅助进程和 Windows 前端不进任何服务镜像;其余(包括根工作区里的 frontends/core 等 Rust crate)改了都要重建。
     paths:
       - "**"
@@ -108,8 +108,6 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha,format=short
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
           labels: |
             org.opencontainers.image.title=${{ matrix.image }}
             org.opencontainers.image.licenses=Apache-2.0

@@ -1,0 +1,642 @@
+# 构建发布的安装包,挂到对应的 GitHub 发布上,再核对资产,最后推到容器仓库和各个包管理器。
+#
+# 谁来启动它:
+#   release-publish-scheduled.yml 在夜间发布草稿之后 dispatch 它,带 tag。
+#   在 GitHub 界面手动发布草稿(release: published 事件):标签取自这次发布,自动构建。预发布版的标签不是 vX.Y.Z,会在 prepare 里报错退出。
+#   手动运行:填 tag(重跑失败的构建,或为已发布的标签补资产,--clobber 会替换同名资产);不填 tag 只构建,产物当作工作流产物保留 7 天,不动任何发布。
+#
+# 资产(<版本> 取自标签):
+#   pinshuo-<版本>-windows-x86_64-setup.exe    Windows NSIS 安装器(TSF 前端加界面辅助进程)。目前没有代码签名。
+#   pinshuo-<版本>-windows-x86_64.zip          Windows 免安装包(同样的文件加 register.ps1)。
+#   pinshuo-fcitx5-{common,pinyin,voice}-<版本>-1.x86_64.rpm   fcitx5 前端,按组件拆成三个 RPM(Fedora 容器里构建)。没有签名。
+#   pinshuo-ibus-{common,pinyin,voice}-<版本>-1.x86_64.rpm     IBus 前端,同上。
+#   pinshuo-ui-<版本>-1.x86_64.rpm             界面辅助进程(候选卡片、语音面板、悬浮工具栏、设置面板)。
+#   pinshuo-{fcitx5,ibus}-{common,pinyin,voice}_<版本>-1_amd64.deb 和 pinshuo-ui_<版本>-1_amd64.deb   同样的包的 deb 版(Debian 13 容器里构建)。没有签名;APT 仓库里的才有仓库签名。
+#   pinshuo-install.sh                         一键部署脚本(deploy/pinshuo-install.sh,DEFAULT_VERSION 写成发布的版本号)
+#   SHA256SUMS                                 所有安装包和脚本的校验和
+# 不在发布里,但发布之后会推到 GHCR:Gateway、万象后端和四个语音后端的镜像(清单见 .release/images.conf)。
+#
+# 发布之后(verify 通过之后)推到包管理器,四个任务各自在缺少配置时跳过,不让整个发布失败:
+#   copr       让 Fedora COPR 从标签构建 RPM         需要机密 COPR_CONFIG(copr-cli 的配置文件内容),变量 COPR_PROJECT(owner/project)
+#   aur        更新 AUR 包 pinshuo-fcitx5、pinshuo-ibus 和 pinshuo-ui   需要机密 AUR_SSH_PRIVATE_KEY
+#   apt-repo   重建并签名 APT 仓库,发布到 GitHub Pages  需要机密 APT_GPG_PRIVATE_KEY(可选 APT_GPG_PASSPHRASE),并在仓库设置里把 Pages 的来源设为 GitHub Actions
+#   ppa        把 Debian 源码包签名后传到 Launchpad PPA,由 Launchpad 为每个 Ubuntu 系列构建  需要机密 PPA_GPG_PRIVATE_KEY(可选 PPA_GPG_PASSPHRASE),变量 PPA_TARGET(ppa:账号/名字)、PPA_SERIES(系列代号,空格分隔)
+#              源码包的 orig 压缩包(带 vendor/)也挂在发布上(pinshuo_<版本>.orig.tar.xz):重传同一版本时必须用同一份,否则 Launchpad 拒收。
+# 一次性的准备见 packaging/README.md。
+#
+# 版本号:一律取自标签。Cargo.toml 和 CMake 里的 0.1.0 只是占位,不要为了发布去改。
+# 测试不在这里重跑:rust.yml 在推送和拉取请求时跑,装包检查(frontends/*/tests/ 的 package 目标)在本机或容器里跑。
+# 工作流只在 GitHub 上跑(github.server_url 判断),中转库(Gitea)不跑。
+#
+# 与平台无关的步骤(校验标签、收集资产、写入版本号、校验和、挂到发布、核对资产、镜像、各渠道)由
+# Pinshuo-org/pinshuo-release-kit 的 bin/release 完成,按下面的 RELEASE_KIT_REF 固定到一个提交,
+# 每个用到它的任务先检出到 .release-kit。升级:改这个提交号。要在本地试,检出该仓库后运行它的 tests/run.sh。
+# 检出顺序:先检出本仓库,再检出发布工具(本仓库的检出会清掉工作区里多余的目录)。
+name: release
+
+on:
+  # 在 GitHub 界面手动发布草稿时触发,标签取自这次发布。
+  # 夜间发布用 GITHUB_TOKEN,它发布的发布不会触发这个事件,仍由 release-publish-scheduled.yml 显式 dispatch,不会重复构建。
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已有发布对应的标签 vX.Y.Z;留空则只构建、不碰发布
+        required: false
+        type: string
+      ppa_revision:
+        description: PPA 源码包的修订号(版本号 X.Y.Z-1~系列N 里的 N);同一版本要重传到 PPA 时加一,默认 1
+        required: false
+        default: "1"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # 发布工具的提交(清单第四列,即语音后端镜像要用的构建参数,从这个提交起才有)。升级:改这个提交号。
+  RELEASE_KIT_REF: a769a5b6cc719dc08ed6dc88195f55e5c33b180b
+  # DEB 的 Maintainer 是必填字段,仓库里不替发行者写。要换成发行者自己的,在仓库变量里设 PINSHUO_PACKAGE_MAINTAINER。
+  PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
+
+# 同一个标签排队,不互相覆盖资产。
+concurrency:
+  group: release-${{ inputs.tag || github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: prepare
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      ref: ${{ steps.meta.outputs.ref }}
+    steps:
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      # 标签必须是稳定版 vX.Y.Z,发布必须已经存在(草稿或已发布);这里不创建发布。
+      - id: meta
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .release-kit/bin/release meta --tag "$TAG" --output "$GITHUB_OUTPUT"
+
+  # 界面辅助进程(候选卡片、悬浮工具栏、托盘)要 Qt 和 MSVC,不能在 Linux 上交叉编译:单独在 Windows 机器上建,
+  # windeployqt 把 Qt 库收进一个目录(frontends/ui/scripts/package-windows.ps1),交给 windows 任务并进发行包。
+  windows-ui:
+    name: windows ui (x86_64)
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # Qt 6.10 的 msvc2022_64 套件,动态链接(LGPL,见 docs/compliance/qt-lgpl.md);只装用到的模块。
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.10.3
+          arch: win64_msvc2022_64
+          modules: ""
+          cache: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/ui
+          key: x86_64
+      - name: Build and collect Qt (scripts/package-windows.ps1)
+        shell: pwsh
+        working-directory: frontends/ui
+        run: |
+          # 加载 MSVC 环境(cxx-qt 编 C++ 要 cl.exe)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
+          .\scripts\package-windows.ps1 -Qt $env:QT_ROOT_DIR -Out "$env:RUNNER_TEMP\pinshuo-ui"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-ui-x86_64
+          path: ${{ runner.temp }}/pinshuo-ui
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: windows installer and zip (x86_64)
+    needs: [prepare, windows-ui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      # cargo-xwin 要 clang 和 lld(链接 MSVC 目标)、llvm(lib 工具)。
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm nsis
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/tsf
+          key: x86_64
+      - name: Build (scripts/build.sh)
+        working-directory: frontends/tsf
+        run: scripts/build.sh x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ui-x86_64
+          path: ${{ runner.temp }}/pinshuo-ui
+      - name: Package
+        working-directory: frontends/tsf
+        run: |
+          # 发行包:DLL、代理进程、界面辅助进程(pinshuo-ui.exe 和它的 Qt 库,放在代理旁边)、注册脚本。
+          # 端到端测试程序(desktop-test.exe、fake-gateway.exe)和 desktop-test.ps1 不放进去。
+          name=pinshuo-windows-x86_64
+          mkdir -p "stage/$name"
+          cp dist/x86_64/pinshuo_tsf.dll dist/x86_64/pinshuo-proxy.exe scripts/register.ps1 "stage/$name/"
+          cp -r "${{ runner.temp }}/pinshuo-ui/." "stage/$name/"
+          cp ../../LICENSE ../../NOTICE "stage/$name/"
+          (cd stage && zip -r "../$name.zip" "$name")
+          ls -l "$name.zip"
+      # 安装器(NSIS):装到 Program Files、注册文本服务、登记到"应用和功能",支持 /S 静默安装(决策 0024)。版本经 PINSHUO_VERSION 传入。
+      # 目前不签名(决策 0024):不用配任何密钥,构建照常出未签名的安装器。
+      # 以后要签:仓库密钥 PINSHUO_SIGN_CMD 里放签名命令(见 scripts/sign.sh)就签载荷、卸载器和安装器;
+      # 仓库变量 PINSHUO_REQUIRE_SIGN 设为 1 时,没签名就让构建失败。
+      - name: Installer (scripts/build-installer.sh)
+        working-directory: frontends/tsf
+        env:
+          PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
+          PINSHUO_SIGN_CMD: ${{ secrets.PINSHUO_SIGN_CMD }}
+          PINSHUO_REQUIRE_SIGN: ${{ vars.PINSHUO_REQUIRE_SIGN }}
+        run: scripts/build-installer.sh x86_64 --ui "${{ runner.temp }}/pinshuo-ui"
+      - name: 整理资产
+        run: |
+          set -euo pipefail
+          .release-kit/bin/release collect-assets --dest assets --label "Windows installer" \
+            --rename "pinshuo-${VERSION}-windows-x86_64-setup.exe" frontends/tsf/pinshuo-windows-x86_64-setup.exe
+          .release-kit/bin/release collect-assets --dest assets --label "Windows zip" \
+            --rename "pinshuo-${VERSION}-windows-x86_64.zip" frontends/tsf/pinshuo-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: assets/*
+          retention-days: 7
+          if-no-files-found: error
+
+  # fcitx5、IBus、界面辅助进程各出 RPM(Fedora 容器)和 deb(Debian 13 容器)。包名、组件和文件清单由各自的 CMake 打包定义
+  # (frontends/*/cmake/PinshuoPackaging.cmake、frontends/ui/CMakeLists.txt);版本经 PINSHUO_VERSION 传给 package-linux.sh。
+  linux:
+    name: linux-${{ matrix.component }}-${{ matrix.kind }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [fcitx5, ibus, ui]
+        kind: [rpm, deb]
+        include:
+          - component: fcitx5
+            packages: pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice
+          - component: ibus
+            packages: pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice
+          - component: ui
+            packages: pinshuo-ui
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+      - name: Build ${{ matrix.kind }} packages
+        env:
+          CONTAINER_ENGINE: docker
+          PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
+        run: .github/scripts/package-linux.sh ${{ matrix.component }} ${{ matrix.kind }} dist
+      # 每个包恰好一个文件:名字或版本不对(或多出调试包)时立刻失败,不悄悄漏掉或多传。
+      - name: 整理资产
+        env:
+          KIND: ${{ matrix.kind }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          for pkg in $PACKAGES; do
+            if [ "$KIND" = rpm ]; then glob="dist/${pkg}-${VERSION}-[0-9]*.x86_64.rpm"; else glob="dist/${pkg}_${VERSION}-[0-9]*_amd64.deb"; fi
+            .release-kit/bin/release collect-assets --dest assets --label "$pkg $KIND" "$glob"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.component }}-${{ matrix.kind }}
+          path: assets/*
+          retention-days: 7
+          if-no-files-found: error
+
+  install-script:
+    name: install script
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      # 脚本里的 DEFAULT_VERSION 写成发布的版本号,这样 curl 下载的脚本拉的是同一版本的镜像,不是 latest。
+      - name: 写入版本号并检查
+        run: |
+          set -euo pipefail
+          bash -n deploy/pinshuo-install.sh
+          shellcheck deploy/pinshuo-install.sh
+          bash deploy/tests/install-dry-run.sh
+          .release-kit/bin/release stamp-version --file deploy/pinshuo-install.sh --out assets/pinshuo-install.sh --version "$VERSION"
+          bash assets/pinshuo-install.sh version --dry-run | head -3
+          ls -l assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-script
+          path: assets/*
+          retention-days: 7
+          if-no-files-found: error
+
+  # 汇总各个构建的产物,生成校验和,挂到发布上。不带 tag 时只做汇总,产物留作工作流产物。
+  attach:
+    name: checksums and attach
+    needs: [prepare, windows, linux, install-script]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: 生成校验和
+        run: .release-kit/bin/release checksums --dir release-assets '*.exe' '*.zip' '*.rpm' '*.deb' pinshuo-install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinshuo-release-assets
+          path: release-assets/*
+          retention-days: ${{ env.TAG == '' && 7 || 30 }}
+          if-no-files-found: error
+      - name: 挂到发布上
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .release-kit/bin/release upload-assets --tag "$TAG" --dir release-assets
+
+  verify:
+    name: verify release assets
+    needs: [prepare, attach]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      # 期望的资产清单在本仓库的 .release/assets.expect,只检出这一个目录。取运行这个工作流的提交,不取标签:
+      # 为加入这个文件之前的旧标签重跑(补资产)时,标签里没有它。
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .release
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - name: 核对资产
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        # 先核对资产名都在,再把安装包和一键脚本下载下来,校验和要和发布上的文件对得上。
+        run: |
+          .release-kit/bin/release verify-assets --tag "$TAG" --version "$VERSION" --expect .release/assets.expect \
+            --checksums SHA256SUMS --work dl \
+            --download '*setup.exe' --download '*.zip' --download '*.rpm' --download '*.deb' --download pinshuo-install.sh --download SHA256SUMS
+
+  # ---- 推到容器仓库和包管理器(发布核对通过之后)。缺少机密或变量时只打一条通知,不让发布失败。 ----
+
+  # 把 Gateway、万象后端和四个语音后端的镜像推到 GHCR(发布核对通过之后)。清单(名字、Containerfile、许可证、构建参数)在 .release/images.conf。
+  # 第一次推送会创建私有的包:在组织的 Packages 设置里把包改成公开,并关联到本仓库(镜像带 source 标签,通常自动关联)。
+  images:
+    name: publish container images (ghcr.io)
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      # 镜像清单取运行这个工作流的提交,不取标签:为旧标签重跑时,标签里没有这个文件;Containerfile 仍取自标签。
+      - name: 取镜像清单
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .release
+          path: .release-config
+          persist-credentials: false
+      - name: 构建镜像
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "REGISTRY=ghcr.io/${owner}" >>"$GITHUB_ENV"
+          .release-kit/bin/release images build --manifest .release-config/.release/images.conf --version "$VERSION" \
+            --registry "ghcr.io/${owner}" --source-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+      # 脚本按 PINSHUO_REGISTRY 和 PINSHUO_VERSION 找镜像,本机已有同名镜像,所以不会去拉。
+      # 起 Gateway 和万象后端,用后端自带的测试方案走完整条路径(就绪、后端声明、经 Gateway 拼音、停止、恢复);不通过就不推。
+      # 需要 cargo 构建 pinshuo-probe 和 pinshuo-latency(ubuntu-24.04 runner 自带)。
+      - name: 冒烟(一键脚本,后端自带的测试方案)
+        run: |
+          set -euo pipefail
+          export PINSHUO_REGISTRY="$REGISTRY" PINSHUO_VERSION="$VERSION"
+          deploy/tests/install-smoke.sh
+      - name: 登录并推送
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .release-kit/bin/release images push --manifest .release-config/.release/images.conf --version "$VERSION" --registry "$REGISTRY" --login-host ghcr.io
+
+  copr:
+    name: trigger the COPR build
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+      COPR_PROJECT: ${{ vars.COPR_PROJECT }}
+    steps:
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      # COPR 克隆仓库,在标签上用 .copr/Makefile 做源码 RPM(packaging/rpm/copr-srpm.sh),再按 spec 构建;结果等到出来,失败就让任务失败。
+      # 缺 COPR_CONFIG 或 COPR_PROJECT 时跳过(见 packaging/README.md)。
+      - name: 提交标签的构建
+        run: |
+          .release-kit/bin/release publish-copr --clone-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            --commit "$TAG" --spec packaging/rpm/pinshuo.spec
+
+  aur:
+    name: update the AUR packages
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+        with:
+          free-disk: "false"
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      # 缺 AUR_SSH_PRIVATE_KEY 时跳过(见 packaging/README.md)。
+      - name: 更新 AUR
+        run: |
+          .release-kit/bin/release publish-aur --version "$VERSION" --work packaging/dist/aur \
+            --source-url 'https://github.com/Pinshuo-org/pinshuo/archive/refs/tags/v{version}.tar.gz' \
+            --package pinshuo-fcitx5=packaging/arch/PKGBUILD \
+            --package pinshuo-ibus=packaging/arch/PKGBUILD-ibus \
+            --package pinshuo-ui=packaging/arch/PKGBUILD-ui \
+            --git-name "Pinshuo release" --git-email noreply@pinshuo.hagicode.com
+
+  apt-repo:
+    name: publish the APT repository
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+      APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - name: 检查配置
+        id: cfg
+        run: .release-kit/bin/release configured --label "the APT repository (see packaging/README.md)" --output "$GITHUB_OUTPUT" APT_GPG_PRIVATE_KEY
+      # 仓库每次整体重建:把所有已发布版本的 deb 收齐(草稿不收),这样旧版本不会从仓库里消失。
+      - name: 收集所有已发布的 deb
+        if: steps.cfg.outputs.enabled == 'true'
+        run: .release-kit/bin/release fetch-assets --dir debs --pattern 'pinshuo-*_*.deb' --all-published
+      - name: 建仓库并签名
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq --no-install-recommends apt-utils gnupg >/dev/null
+          .release-kit/bin/release gpg-import --key-env APT_GPG_PRIVATE_KEY --pass-env APT_GPG_PASSPHRASE \
+            --home "$RUNNER_TEMP/gnupg" --env-file "$RUNNER_TEMP/gpg.env"
+          . "$RUNNER_TEMP/gpg.env"
+          pass=()
+          if [ -n "$GPG_PASSPHRASE_FILE" ]; then pass=(--passphrase-file "$GPG_PASSPHRASE_FILE"); fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          .release-kit/bin/release apt-repo --debs debs --out site --key "$GPG_KEY" \
+            --pool pinshuo --origin Pinshuo --list-name pinshuo \
+            --base-url "https://${owner}.github.io/${GITHUB_REPOSITORY#*/}" \
+            --note 'Debian 13 and Ubuntu 25.04 or later (fcitx5 needs 5.1.9 or newer), amd64.' \
+            --install 'sudo apt install pinshuo-fcitx5-pinyin   # fcitx5 pinyin (add pinshuo-fcitx5-voice for voice input)' \
+            --install '# or: sudo apt install pinshuo-ibus-pinyin   # IBus pinyin (add pinshuo-ibus-voice for voice input)' \
+            --install '# optional candidate card and voice panel: sudo apt install pinshuo-ui' "${pass[@]}"
+      - uses: actions/configure-pages@v5
+        if: steps.cfg.outputs.enabled == 'true'
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.cfg.outputs.enabled == 'true'
+        with:
+          path: site
+      - id: deploy
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: actions/deploy-pages@v4
+
+  # 把 Debian 源码包(带 vendor/,Launchpad 的构建没有网络)签名后传到 PPA。源码包在 Ubuntu 26.04 容器里生成
+  # (packaging/deb/build-ppa-source.sh);本机用 packaging/deb/test-ppa.sh 验证:离线构建、装、冒烟、卸。
+  # 上传成功只表示 Launchpad 收下了;能不能构建成功,要看 PPA 页面上的构建记录(Launchpad 也会给密钥的邮箱发信)。
+  ppa:
+    name: upload to the Launchpad PPA
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
+      PPA_GPG_PASSPHRASE: ${{ secrets.PPA_GPG_PASSPHRASE }}
+      PPA_TARGET: ${{ vars.PPA_TARGET }}
+      PPA_SERIES: ${{ vars.PPA_SERIES }}
+      PPA_REVISION: ${{ inputs.ppa_revision }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # 先检出本仓库、再检出发布工具,然后才检查配置(检出会清掉工作区里多余的目录)。
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - name: 检查配置
+        id: cfg
+        run: .release-kit/bin/release configured --label "the PPA upload (see packaging/README.md)" --output "$GITHUB_OUTPUT" PPA_GPG_PRIVATE_KEY PPA_TARGET PPA_SERIES
+      - uses: ./.github/actions/podman-setup
+        if: steps.cfg.outputs.enabled == 'true'
+        with:
+          free-disk: "false"
+      # 发布上已经有这个版本的 orig 就用它(逐字节相同),没有就生成,并在上传前挂到发布上。
+      - name: 生成源码包
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          orig="pinshuo_${VERSION}.orig.tar.xz"
+          mkdir -p packaging/dist/ppa
+          .release-kit/bin/release fetch-assets --dir packaging/dist/ppa --pattern "$orig" --tag "$TAG"
+          args=()
+          if [ -f "packaging/dist/ppa/$orig" ]; then args=(--orig "packaging/dist/ppa/$orig"); fi
+          packaging/deb/build-ppa-source.sh --version "$VERSION" --series "$PPA_SERIES" --revision "${PPA_REVISION:-1}" "${args[@]}"
+          if [ "${#args[@]}" = 0 ]; then .release-kit/bin/release upload-assets --tag "$TAG" --file "packaging/dist/ppa/$orig"; fi
+      - name: 签名并上传
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq --no-install-recommends devscripts dput gnupg >/dev/null
+          .release-kit/bin/release gpg-import --key-env PPA_GPG_PRIVATE_KEY --pass-env PPA_GPG_PASSPHRASE \
+            --home "$RUNNER_TEMP/gnupg-ppa" --env-file "$RUNNER_TEMP/gpg-ppa.env"
+          . "$RUNNER_TEMP/gpg-ppa.env"
+          pass=()
+          if [ -n "$GPG_PASSPHRASE_FILE" ]; then pass=(--passphrase-file "$GPG_PASSPHRASE_FILE"); fi
+          .release-kit/bin/release upload-ppa --ppa "$PPA_TARGET" --key "$GPG_KEY" --dir packaging/dist/ppa --source pinshuo "${pass[@]}"
+      - uses: actions/upload-artifact@v4
+        if: steps.cfg.outputs.enabled == 'true'
+        with:
+          name: ppa-source-packages
+          path: packaging/dist/ppa/*
+          retention-days: 30
+          if-no-files-found: error
