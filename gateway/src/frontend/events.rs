@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-use crate::{Capability, Snapshot};
+use crate::Snapshot;
 
 use super::error::Failure;
 use super::pinyin::{sync_link, take_notice};
@@ -182,13 +182,8 @@ async fn sync_speech(core: &Core, session: &Session) {
     if st.closed {
         return;
     }
-    speech::sync_link(
-        core,
-        session,
-        &mut st,
-        core.gateway.link_for(Capability::Speech),
-    )
-    .await;
+    let current = speech::current_link(core, &st);
+    speech::sync_link(core, session, &mut st, current).await;
 }
 
 /// 推送与上一次不同的能力状态。返回 false 表示客户端已经离开。
@@ -309,7 +304,8 @@ async fn send_pinyin_lost(
         if st.closed {
             return true;
         }
-        sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
+        let current = super::pinyin::current_link(core, &st);
+        sync_link(&mut st, current);
         take_notice(&mut st)
     };
     if !notice {

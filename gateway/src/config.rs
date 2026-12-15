@@ -34,6 +34,9 @@ pub const DEFAULT_SPEECH_STRAGGLER_WAIT_MS: u64 = 4_000;
 /// 自动登记时探测每个后端的超时的默认值(毫秒),连接和读声明各算一次。
 pub const DEFAULT_DISCOVER_TIMEOUT_MS: u64 = 2_000;
 
+/// 自动登记的周期重扫间隔的默认值(毫秒)。0 表示关闭周期重扫(决策 0035)。
+pub const DEFAULT_DISCOVER_INTERVAL_MS: u64 = 5_000;
+
 /// 任一时长配置项的上限(毫秒):一小时。
 pub const MAX_DURATION_MS: u64 = 3_600_000;
 
@@ -76,7 +79,8 @@ pub struct GatewaySection {
     /// `speech_engines`、`pinyin_engines` 没写时,按声明的能力和优先级(`param.pinshuo.dev/*-priority`)自动生成。
     /// - `[[backend]]` 仍然可写,同 id 的以它为准(用来改超时、托管方式、地址),也不再需要至少写一个。
     /// - 写了 `speech_engines` 或 `pinyin_engines` 的,以写的为准,不自动生成。
-    /// - 只在启动时扫描一次;启动后才出现的套接字要重启 Gateway 才会登记。没有答复的套接字(没有后端在听)被跳过。
+    /// - 启动后按 `discover_interval_ms` 周期重扫(决策 0035):新出现的套接字被探测并登记,没有答复的下次再试。
+    ///   已登记的后端不会被移除或换位置;套接字消失后后端保持登记、显示为不可用。没有答复的套接字(没有后端在听)被跳过。
     /// 不写则关闭,行为与以前完全相同。必须是绝对路径。
     #[serde(default)]
     pub discover: Option<String>,
@@ -86,6 +90,11 @@ pub struct GatewaySection {
     /// 自动登记时探测每个后端的超时(毫秒)。连接和读声明各算一次。
     #[serde(default = "default_discover_timeout_ms")]
     pub discover_timeout_ms: u64,
+    /// 启动后周期重扫 `discover` 目录的间隔(毫秒),缺省 5000。每次扫描结束后等这么久再扫,扫描不会重叠。
+    /// 设为 0 关闭周期重扫:只在启动时扫一次,之后出现的套接字不再登记(与决策 0029 相同)。
+    /// 没有写 `discover` 时这个值不起作用。
+    #[serde(default = "default_discover_interval_ms")]
+    pub discover_interval_ms: u64,
     /// 多拼音后端:一次按键里,等次要后端的时间(毫秒)。第一个后端(锚定)等到它自己的请求超时;
     /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
     #[serde(default = "default_pinyin_lane_wait_ms")]
@@ -162,16 +171,6 @@ impl GatewaySection {
     pub fn speech_straggler_wait(&self) -> Option<Duration> {
         (self.speech_straggler_wait_ms > 0)
             .then(|| Duration::from_millis(self.speech_straggler_wait_ms))
-    }
-
-    /// 配置了两个以上语音引擎:多引擎语音。
-    pub fn multi_speech(&self) -> bool {
-        self.speech_engines.len() >= 2
-    }
-
-    /// 配置了两个以上拼音后端:多拼音后端(决策 0009)。
-    pub fn multi_pinyin(&self) -> bool {
-        self.pinyin_engines.len() >= 2
     }
 
     /// 多拼音后端里次要后端的等待时间。
@@ -270,6 +269,10 @@ fn default_retry_max_ms() -> u64 {
 
 fn default_discover_timeout_ms() -> u64 {
     DEFAULT_DISCOVER_TIMEOUT_MS
+}
+
+fn default_discover_interval_ms() -> u64 {
+    DEFAULT_DISCOVER_INTERVAL_MS
 }
 
 fn default_speech_straggler_wait_ms() -> u64 {
@@ -525,6 +528,14 @@ impl GatewayConfig {
             }
         }
         check_duration("gateway", "discover_timeout_ms", self.gateway.discover_timeout_ms)?;
+        // 0 表示关闭周期重扫(决策 0035);其他值和其他时长项一样受上限约束。
+        if self.gateway.discover_interval_ms != 0 {
+            check_duration(
+                "gateway",
+                "discover_interval_ms",
+                self.gateway.discover_interval_ms,
+            )?;
+        }
         if self.backend.is_empty() && !discovering {
             return Err(ConfigError::NoBackends);
         }

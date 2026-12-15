@@ -361,7 +361,7 @@ start_asr_engine() {
   local envs=()
   # 识别服务在容器里,它的 socket 在容器私有目录,由镜像的入口脚本补上 --socket;这里只给适配后端的参数。
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
-  # 语音优先级(决策 0029):Gateway 自动登记时按它排 speech_engines,数字越小越优先。
+  # 语音优先级(决策 0029、0035):Gateway 自动登记时按它排语音引擎列表,数字越小越优先。
   # 同一个适配程序跑多个引擎,所以由这里给;讯飞是自己的程序,优先级写在它自己的声明里,不传这个参数。
   # 全部后端的排位:联网识别的在前(豆包 10、搜狗 20、azure 30、讯飞 40),本地模型在后(sensevoice 50、funasr 60、qwen 70)。
   case "$id" in
@@ -413,7 +413,7 @@ wait_backend_sockets() {
     done < <(podman ps --format '{{.Names}}' --filter 'name=^pinshuo-')
     [ -z "$missing" ] && return 0
     if [ "$waited" -ge "$limit" ]; then
-      printf '提示:这些后端的套接字还没建出来,不会被自动登记:%s\n' "$missing" >&2
+      printf '提示:这些后端的套接字还没建出来,启动时不会登记(之后由 Gateway 的周期扫描登记,discover_interval_ms 为 0 时不会):%s\n' "$missing" >&2
       return 0
     fi
     sleep 1
@@ -671,8 +671,9 @@ cmd_up() {
     done
   fi
 
-  # 自动登记(决策 0029)只在 Gateway 启动时扫描一次共享目录:先等刚起的后端把套接字建出来,
-  # 否则启动慢的后端(豆包、搜狗)会被漏掉,直到下次重启 Gateway。最多等 30 秒,等不到只给提示,不算失败。
+  # 自动登记(决策 0029、0035)在 Gateway 启动时先扫一次共享目录,之后按 discover_interval_ms 周期重扫。
+  # 这里先等刚起的后端把套接字建出来,让它们在启动时就进入引擎列表,不必等下一次周期扫描;
+  # 启动慢的后端(豆包、搜狗)晚到也会被周期扫描登记。最多等 30 秒,等不到只给提示,不算失败。
   if [ "$gateway_only" -eq 0 ]; then
     wait_backend_sockets 30
   fi

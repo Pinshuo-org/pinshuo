@@ -87,9 +87,9 @@ pub(crate) struct Multi {
     pub merged: Vec<Merged>,
 }
 
-/// 配置了两个以上拼音后端。
+/// 拼音列表(写的或自动推导的)有两个以上后端。
 pub(super) fn enabled(core: &Core) -> bool {
-    core.gateway.config().gateway.multi_pinyin()
+    core.gateway.multi_pinyin()
 }
 
 /// 一段组合参与的后端下标(`configured` 里的下标,保持配置顺序):配置里与偏好 `prefer` 的交集中连得上(`usable`)的。
@@ -114,8 +114,17 @@ pub(super) fn choose_lanes(
     }
 }
 
-pub(super) fn ids(core: &Core) -> &[String] {
-    &core.gateway.config().gateway.pinyin_engines
+/// 新组合的锚定后端:偏好里排在配置前面的那个(和 `choose_lanes` 同样的规则,但不看健康状态)。
+/// 真正的锚定要等重置结果出来才定,所以 `clean_dirty` 用它决定哪一路的重置失败不记入淘汰。
+pub(super) fn anchor_candidate(configured: &[String], prefer: &[String]) -> Option<String> {
+    choose_lanes(configured, prefer, |_| true)
+        .first()
+        .map(|&i| configured[i].clone())
+}
+
+/// 当前的拼音后端列表,按优先级。每次调用都读登记表,所以要在一个函数里用多次时先存进局部变量。
+pub(super) fn ids(core: &Core) -> Vec<String> {
+    core.gateway.engine_list(crate::status::Capability::Pinyin)
 }
 
 /// 释放会话时需要重置的后端:组合里的和待重置的。
@@ -295,7 +304,9 @@ async fn engine_key(
     vk: u32,
 ) -> Result<pb::PinyinResult, Failure> {
     prepare(core, session, st).await?;
-    let ids = ids(core);
+    // 组合进行中,下标和 `Lane.index` 都指向组合开始时的列表(`Multi::all_ids`),登记表之后的变化不影响它。
+    // 只有新组合才读当前的列表。
+    let ids = composition_ids(core, st);
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
 
     let (participants, in_composition): (Vec<usize>, bool) = match &st.multi {
@@ -304,7 +315,7 @@ async fn engine_key(
             // 新的一段组合:先把待重置的后端重置掉,重置成功的加入。
             clean_dirty(core, session, st, wait).await;
             // 前端这一段组合的偏好(设置面板里关掉的后端不参与):没有偏好、没有交集或选中的都连不上时用全部。
-            let fresh = choose_lanes(ids, &st.pinyin_prefer, |id| {
+            let fresh = choose_lanes(&ids, &st.pinyin_prefer, |id| {
                 !st.lane_dirty.contains(id) && core.gateway.pinyin_link_of(id).is_some()
             });
             (fresh, false)
@@ -347,9 +358,18 @@ async fn engine_key(
         }
     }))
     .await;
-    record_health(core, ids, anchor, wait, &timed);
+    record_health(core, &ids, anchor, wait, &timed);
     let replies = timed.into_iter().map(|(i, reply, _)| (i, reply)).collect();
-    apply_key_replies(st, ids, replies)
+    apply_key_replies(st, &ids, replies)
+}
+
+/// 这一次操作用的拼音后端列表(下标的含义):组合进行中用组合自己的快照,否则用登记表当前的列表。
+/// 调用方在一个函数里只调用一次,之后都用这份副本,所以函数里看到的列表前后一致。
+fn composition_ids(core: &Core, st: &SessionState) -> Vec<String> {
+    match &st.multi {
+        Some(multi) => multi.all_ids.clone(),
+        None => ids(core),
+    }
 }
 
 /// 在一路后端上选词,并量耗时。`limit` 为空表示一直等(来源后端)。
@@ -525,7 +545,7 @@ async fn select_on_lanes(
     index: usize,
     select_key: SelectKey,
 ) -> Result<pb::PinyinResult, Failure> {
-    let ids = ids(core);
+    let ids = composition_ids(core, st);
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
     let (merged, lanes) = {
         let multi = st.multi.as_ref().ok_or_else(Failure::stale_candidates)?;
@@ -683,7 +703,7 @@ async fn select_on_lanes(
         .map(|(i, outcome, took)| (*i, *took, outcome.is_some()))
         .collect();
     log_slow_select(
-        ids,
+        &ids,
         origin,
         remaining_letters.len(),
         select_started.elapsed(),
@@ -716,7 +736,7 @@ async fn select_on_lanes(
     } else if good.is_empty() {
         return Err(fail(st, Failure::unavailable()));
     } else {
-        install(st, ids, good)?;
+        install(st, &ids, good)?;
     }
     sync_needs_reset(st);
     Ok(result_of(
@@ -928,12 +948,15 @@ fn sync_needs_reset(st: &mut SessionState) {
 /// 新一段组合开始前,把待重置的后端重置掉。成功的从待重置里移除;不可用的留着。
 async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait: Duration) {
     // 淘汰冷却中的路不重置:它多半就是慢,重置一次又是一次等待;冷却到期后才重置并试探。
+    // 只在新组合开始前调用(见 `engine_key`),所以这里的列表就是新组合将要用的列表,读一次。
+    let all = ids(core);
+    let anchor = anchor_candidate(&all, &st.pinyin_prefer);
     let now = Instant::now();
     let dirty: Vec<String> = {
         let health = core.health();
         st.lane_dirty
             .iter()
-            .filter(|id| ids(core).contains(id))
+            .filter(|id| all.contains(id))
             .filter(|id| !matches!(health.status(id), LaneStatus::Benched { until } if now < until))
             .cloned()
             .collect()
@@ -961,7 +984,8 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
         } else {
             Miss::Error
         };
-        let protected = ids(core).len() == 1 || ids(core).first() == Some(id);
+        // 锚定的是新组合的第一个后端(偏好排在前的那个,见 `anchor_candidate`),唯一的一路不淘汰。
+        let protected = all.len() == 1 || anchor.as_deref() == Some(id.as_str());
         let before = health.status(id);
         health.record_miss(id, now, 1, miss, protected);
         if matches!(before, LaneStatus::Active | LaneStatus::Probing)
@@ -1327,10 +1351,19 @@ async fn call_candidates(
 
 #[cfg(test)]
 mod prefer_tests {
-    use super::choose_lanes;
+    use super::{anchor_candidate, choose_lanes};
 
     fn names(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_anchor_is_the_first_preferred_backend_in_configured_order() {
+        let configured = names(&["a", "b", "c"]);
+        assert_eq!(anchor_candidate(&configured, &[]).as_deref(), Some("a"));
+        // 偏好的顺序不影响锚定,配置的顺序才影响:b 排在 c 前面。
+        assert_eq!(anchor_candidate(&configured, &names(&["c", "b"])).as_deref(), Some("b"));
+        assert_eq!(anchor_candidate(&[], &[]), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pinshuo_backend_fake::{
@@ -156,7 +157,12 @@ async fn rig_full_extra(
         ));
         fakes.push(fake);
     }
-    let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+    start_text(&text, fakes).await
+}
+
+/// 用现成的配置文本启动 Gateway 和前端,并等语音能力可用。
+async fn start_text(text: &str, fakes: Vec<FakeServer>) -> Rig {
+    let config = GatewayConfig::from_toml_str(text).expect("测试配置应有效");
     let gateway = bounded("Gateway 启动", Gateway::start(config))
         .await
         .expect("Gateway 应能启动");
@@ -1977,5 +1983,104 @@ async fn reopen_works_after_every_engine_agreed_and_no_card_was_shown() {
     assert_eq!(again.items[0].engine_ids, vec!["a".to_string()]);
     assert_eq!(again.items[1].engine_ids, vec!["b".to_string()]);
     assert_eq!(again.differences, 0);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 进行中的段遇到登记(决策 0035):段开始时用的引擎,在段结束前不变
+// ---------------------------------------------------------------------------
+
+/// 自动登记的前端:语音后端是 `dir` 里的套接字,列表由登记表推导,周期重扫每 100 毫秒一次。
+async fn discovering_rig(dir: &Path, engines: Vec<(&str, SpeechConfig)>) -> Rig {
+    let mut fakes = Vec::new();
+    for (id, script) in engines {
+        fakes.push(start_discovered(dir, id, script).await);
+    }
+    let text = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\ndiscover = {:?}\ndiscover_timeout_ms = 400\n\
+         discover_interval_ms = 100\nspeech_final_timeout_ms = 3000\nspeech_straggler_wait_ms = 4000\n\
+         speech_choice_wait_ms = 300\nspeech_history = \"off\"\nvocabulary_dir = \"off\"\nvoice_correction = true\n",
+        dir.display().to_string()
+    );
+    start_text(&text, fakes).await
+}
+
+/// 在 `dir` 里起一台语音后端(套接字 `<id>.sock`),之后由周期重扫登记。
+async fn start_discovered(dir: &Path, id: &str, speech: SpeechConfig) -> FakeServer {
+    let config = FakeConfig {
+        capabilities: vec![EngineCapability::Speech],
+        speech,
+        health: HealthConfig {
+            state: FakeHealth::Ready,
+            detail: "测试注入".to_string(),
+        },
+        ..FakeConfig::default()
+    };
+    let listen = FakeListen::Unix(dir.join(format!("{id}.sock")));
+    bounded("启动假后端", start_fake_server(listen, config))
+        .await
+        .expect("假后端应能启动")
+}
+
+/// 等周期重扫跑几轮(间隔 100 毫秒),让新登记的后端连上。
+async fn let_scans_run() {
+    tokio::time::sleep(Duration::from_millis(900)).await;
+}
+
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn an_engine_registered_while_the_key_is_held_is_left_out_of_that_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = discovering_rig(dir.path(), vec![("a", speech("甲")), ("b", speech("甲"))]).await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+
+    press_preferring(&mut rig.client, &session, &[]).await.expect("按下应成功");
+    // 按住期间登记第三个引擎。
+    rig.fakes.push(start_discovered(dir.path(), "c", speech("甲")).await);
+    let_scans_run().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    release(&mut rig.client, &session).await.expect("松开应成功");
+
+    // 这一段只有按下时的两个引擎,段正常结束。
+    assert_eq!(sorted(ready_lane_ids(&mut events).await), ["a", "b"]);
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+
+    // 下一次按下用上三个。
+    speak(&mut rig.client, &session).await;
+    assert_eq!(sorted(ready_lane_ids(&mut events).await), ["a", "b", "c"]);
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_single_engine_segment_stays_on_its_engine_when_another_registers_mid_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = discovering_rig(dir.path(), vec![("a", speech("甲"))]).await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+
+    press_preferring(&mut rig.client, &session, &[]).await.expect("按下应成功");
+    // 按住期间登记第二个引擎:这一段仍是单引擎,结果来自 a。
+    rig.fakes.push(start_discovered(dir.path(), "b", speech("甲")).await);
+    let_scans_run().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    release(&mut rig.client, &session).await.expect("松开应成功");
+
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
+    assert!(!events.saw_choice(), "单引擎段不应出现选择卡");
+
+    // 下一段用两个引擎。
+    speak(&mut rig.client, &session).await;
+    assert_eq!(sorted(ready_lane_ids(&mut events).await), ["a", "b"]);
+    assert_eq!(events.final_text().await, "甲");
+    events.ended().await;
     rig.finish().await;
 }

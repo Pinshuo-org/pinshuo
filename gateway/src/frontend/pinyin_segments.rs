@@ -385,7 +385,7 @@ async fn run_job(
     let all = ids(&core);
     let deadline = core.gateway.config().gateway.pinyin_segment_deadline();
     let total = text.len() as u32;
-    let linked: Vec<usize> = choose_lanes(all, &prefer, |id| core.gateway.pinyin_link_of(id).is_some());
+    let linked: Vec<usize> = choose_lanes(&all, &prefer, |id| core.gateway.pinyin_link_of(id).is_some());
     let anchor = linked.first().copied();
 
     // 每一路要发多少个键:保留着这一段前缀的后端只发新增的字母,其余整段重放。预判和计时都按它算。
@@ -417,6 +417,7 @@ async fn run_job(
         })
         .collect();
 
+    let all_list: &[String] = &all;
     let mut running: FuturesUnordered<_> = asked
         .iter()
         .map(|&i| {
@@ -427,7 +428,7 @@ async fn run_job(
                 let started = Instant::now();
                 let limit = (Some(i) != anchor).then_some(deadline);
                 let answer =
-                    within(limit, lane_work(core, &all[i], session_id, segment_id, text)).await;
+                    within(limit, lane_work(core, &all_list[i], session_id, segment_id, text)).await;
                 (i, answer, started.elapsed())
             }
         })
@@ -438,7 +439,7 @@ async fn run_job(
     while let Some((i, answer, elapsed)) = running.next().await {
         record(
             &core,
-            &all[i],
+            &all_list[i],
             answer.as_ref().map_or(keys[i], |a| a.keys),
             deadline,
             answer.as_ref(),

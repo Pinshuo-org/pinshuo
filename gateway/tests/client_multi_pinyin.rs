@@ -7,6 +7,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pinshuo_backend_fake::{
@@ -55,6 +56,8 @@ struct Fake {
     apostrophes: bool,
     /// 声明读深(决策 0018),值是读深能给的页数上限;0 为不声明。声明后按键只带第一页候选。
     depth: u32,
+    /// 拼音优先级(声明的 `pinyin-priority`);`None` 为不声明,用默认的 100。
+    priority: Option<u32>,
 }
 
 fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
@@ -65,6 +68,7 @@ fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fa
         faults: Faults::default(),
         apostrophes: false,
         depth: 0,
+        priority: None,
     }
 }
 
@@ -90,8 +94,8 @@ struct Rig {
     fakes: Vec<FakeServer>,
 }
 
-async fn start_fake(spec: &Fake) -> FakeServer {
-    let config = FakeConfig {
+fn fake_config(spec: &Fake) -> FakeConfig {
+    FakeConfig {
         capabilities: vec![EngineCapability::Pinyin],
         health: HealthConfig {
             state: spec.health,
@@ -110,10 +114,17 @@ async fn start_fake(spec: &Fake) -> FakeServer {
                 )
             })
             .collect(),
+        priorities: spec
+            .priority
+            .map(|p| vec![(EngineCapability::Pinyin, p)])
+            .unwrap_or_default(),
         ..FakeConfig::default()
-    };
+    }
+}
+
+async fn start_fake(spec: &Fake) -> FakeServer {
     let listen = FakeListen::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)));
-    bounded("启动假后端", start_fake_server(listen, config))
+    bounded("启动假后端", start_fake_server(listen, fake_config(spec)))
         .await
         .expect("假后端应能启动")
 }
@@ -194,7 +205,12 @@ async fn start_extra(
     extra: &str,
 ) -> Rig {
     let text = config_text(ports, listed, lane_wait_ms, extra);
-    let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+    start_text(&text, fakes, wait_usable).await
+}
+
+/// 用现成的配置文本启动 Gateway 和前端,并等拼音能力可用(`wait_usable`)。
+async fn start_text(text: &str, fakes: Vec<FakeServer>, wait_usable: bool) -> Rig {
+    let config = GatewayConfig::from_toml_str(text).expect("测试配置应有效");
     let gateway = bounded("Gateway 启动", Gateway::start(config))
         .await
         .expect("Gateway 应能启动");
@@ -1060,7 +1076,7 @@ fn config_rejects_unknown_and_duplicate_pinyin_engines() {
     let fine =
         format!("[gateway]\nlisten = \"tcp:127.0.0.1:1\"\npinyin_engines = [\"a\"]\n{backends}");
     let config = GatewayConfig::from_toml_str(&fine).expect("一项是有效配置");
-    assert!(!config.gateway.multi_pinyin());
+    assert_eq!(config.gateway.pinyin_engines.len(), 1, "一项不是多后端");
     assert_eq!(config.gateway.pinyin_lane_wait_ms, 150);
 }
 
@@ -1821,4 +1837,94 @@ async fn random_edit_sequences_give_the_same_answers_as_fresh_replays() {
     assert!(other_runs >= 1, "别的会话没有插进来过");
     rig.finish().await;
     control.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 进行中的组合遇到登记(决策 0035):组合开始时用的列表,在组合结束前不变
+// ---------------------------------------------------------------------------
+
+/// 自动登记的 Gateway:后端是 `dir` 里的套接字,列表由登记表推导,周期重扫每 100 毫秒一次。
+async fn discovering_rig(dir: &Path, specs: Vec<Fake>) -> Rig {
+    let mut fakes = Vec::new();
+    for spec in &specs {
+        fakes.push(start_discovered(dir, spec).await);
+    }
+    let text = format!(
+        "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\ndiscover = {:?}\ndiscover_timeout_ms = 400\n\
+         discover_interval_ms = 100\npinyin_lane_wait_ms = 150\npinyin_settle_delay_ms = 30\n",
+        dir.display().to_string()
+    );
+    start_text(&text, fakes, true).await
+}
+
+/// 在 `dir` 里起一台后端(套接字 `<id>.sock`),之后由周期重扫登记。
+async fn start_discovered(dir: &Path, spec: &Fake) -> FakeServer {
+    let listen = FakeListen::Unix(dir.join(format!("{}.sock", spec.id)));
+    bounded("启动假后端", start_fake_server(listen, fake_config(spec)))
+        .await
+        .expect("假后端应能启动")
+}
+
+/// 等周期重扫跑几轮(间隔 100 毫秒),让新登记的后端连上。
+async fn let_scans_run() {
+    tokio::time::sleep(Duration::from_millis(900)).await;
+}
+
+fn lane_ids(result: &PinyinResult) -> Vec<String> {
+    page_lanes(result).into_iter().map(|(id, _)| id).collect()
+}
+
+fn ni(text: &'static str) -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![("ni", vec![text])]
+}
+
+#[tokio::test]
+async fn a_backend_registered_during_a_composition_joins_only_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = discovering_rig(dir.path(), vec![fake("alpha", ni("你")), fake("beta", ni("泥"))]).await;
+    let session = open(&mut rig.client).await;
+    let before = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(lane_ids(&before), ["alpha", "beta"]);
+
+    // 组合进行中,优先级数字更小(更靠前)的 gamma 登记进来。
+    let gamma = start_discovered(dir.path(), &Fake { priority: Some(0), ..fake("gamma", ni("拟")) }).await;
+    rig.fakes.push(gamma);
+    let_scans_run().await;
+
+    // 同一段组合继续打字:各路和锚定不变,gamma 没有收到任何按键。
+    let during = type_letters(&mut rig.client, &session, "h").await;
+    assert_eq!(lane_ids(&during), ["alpha", "beta"]);
+    assert_eq!(rig.fakes.last().unwrap().pinyin_stats().keys, 0, "进行中的组合不接新后端");
+
+    // 组合结束(Esc 清空)之后,新组合用新的列表:gamma 优先级最高,排在最前面并参与。
+    key(&mut rig.client, &session, VK_ESC).await.expect("Esc 应成功");
+    let next = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(lane_ids(&next), ["gamma", "alpha", "beta"]);
+    assert!(rig.fakes.last().unwrap().pinyin_stats().keys > 0, "新组合里 gamma 收到按键");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_single_backend_composition_does_not_switch_to_multi_when_one_registers_midway() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = discovering_rig(dir.path(), vec![fake("alpha", ni("你"))]).await;
+    let session = open(&mut rig.client).await;
+    let before = type_letters(&mut rig.client, &session, "ni").await;
+    assert!(page_lanes(&before).is_empty(), "单后端组合不带各路信息:{before:?}");
+
+    let beta = start_discovered(dir.path(), &fake("beta", ni("泥"))).await;
+    rig.fakes.push(beta);
+    let_scans_run().await;
+
+    // 进行中的单后端组合继续走单后端路径:没有各路信息,新后端没有收到按键。
+    let during = type_letters(&mut rig.client, &session, "hao").await;
+    assert_eq!(during.code, PinyinOutcome::Composing as i32, "组合应仍在进行中:{during:?}");
+    assert!(page_lanes(&during).is_empty(), "进行中的组合不切到多后端:{during:?}");
+    assert_eq!(rig.fakes.last().unwrap().pinyin_stats().keys, 0);
+
+    // 下一段组合才用两个后端。
+    key(&mut rig.client, &session, VK_ESC).await.expect("Esc 应成功");
+    let next = type_letters(&mut rig.client, &session, "ni").await;
+    assert_eq!(lane_ids(&next), ["alpha", "beta"]);
+    rig.finish().await;
 }

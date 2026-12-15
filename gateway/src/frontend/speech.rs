@@ -132,8 +132,10 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     pinyin::retry_orphans(core).await;
     st.reopened = None; // 新的一段取代重新打开的选择卡
 
-    if super::speech_multi::enabled(core) {
-        return super::speech_multi::press(core, session, &mut st, prefer).await;
+    // 一次按下只读一次引擎列表:它决定走单引擎还是多引擎路径,多引擎时也用它决定引擎。
+    let engines = core.gateway.engine_list(crate::status::Capability::Speech);
+    if engines.len() >= 2 {
+        return super::speech_multi::press(core, session, &mut st, prefer, engines).await;
     }
     let handle = speech_handle(core)?;
     let link = handle.link();
@@ -205,11 +207,11 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     // 先经当前连接探测一次,让静默重启的传输连接在比较之前重建(见 G2 的拼音探测)。
     probe(core).await;
     // 探测失败时句柄已把语音标为不可用,连接也已变化:这是段丢失,不是后端不可用。
-    if core.gateway.link_for(Capability::Speech) != Some(expected) {
+    if core.gateway.current_link_of(expected) != Some(expected) {
         end_segment(core, session, &mut st, gen, None).await;
         return Err(Failure::speech_lost());
     }
-    let handle = match speech_handle(core) {
+    let handle = match speech_handle_at(core, Some(expected)) {
         Ok(handle) => handle,
         Err(failure) => {
             end_segment(core, session, &mut st, gen, None).await;
@@ -286,6 +288,14 @@ pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
     Ok(())
 }
 
+/// 语音段的当前连接,用来 [`sync_link`]:单后端段看它自己的后端,否则看当前的路由。
+pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
+    match st.speech.as_ref() {
+        Some(segment) if segment.multi.is_none() => core.gateway.current_link_of(segment.link),
+        _ => core.gateway.link_for(Capability::Speech),
+    }
+}
+
 /// 事件流的 pump 在能力快照变化时调用(开流时和每次变化时)。语音段的连接与当前语音连接不一致,
 /// 即段丢失:经收尾结束段,推出 speech_error 和 ENDED(经事件通道,由 pump 加序号)。
 /// 返回是否结束了一段。
@@ -343,7 +353,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
             .await;
             return;
         }
-        let handle = match speech_handle(&core) {
+        let handle = match speech_handle_at(&core, Some(link)) {
             Ok(handle) => handle,
             Err(failure) => {
                 let mut st = session.state.lock().await;
@@ -447,7 +457,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 }
                 drop(st);
                 // 最终结果已送出:确认后端,然后经收尾结束段。
-                ack(&core, &session, gen).await;
+                ack(&core, &session, gen, link).await;
                 return;
             }
             Some(speech_poll_result::State::NoSpeech(_)) => {
@@ -491,7 +501,7 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
                 return;
             }
         }
-        let Ok(handle) = speech_handle(&core) else {
+        let Ok(handle) = speech_handle_at(&core, Some(link)) else {
             return;
         };
         if handle.link() != link {
@@ -534,14 +544,14 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
 
 /// 最终结果送出之后:确认后端,然后经收尾结束段。确认失败时段照样结束(最终结果已经送达),
 /// 收尾的取消会再处理后端;取消也失败则记为待取消。
-async fn ack(core: &Core, session: &Session, gen: u64) {
-    let _ = ack_on_engine(core, &session.id).await;
+async fn ack(core: &Core, session: &Session, gen: u64, link: Link) {
+    let _ = ack_on_engine(core, &session.id, Some(link)).await;
     let mut st = session.state.lock().await;
     end_segment(core, session, &mut st, gen, None).await;
 }
 
-async fn ack_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
-    let handle = speech_handle(core)?;
+async fn ack_on_engine(core: &Core, session_id: &str, held: Option<Link>) -> Result<(), Failure> {
+    let handle = speech_handle_at(core, held)?;
     let mut client = handle.client();
     let request = eng::SpeechAckRequest {
         session_id: session_id.to_string(),
@@ -565,8 +575,12 @@ async fn ack_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
 }
 
 /// 向后端发出 SpeechCancel。后端没有这个会话(UNKNOWN_SESSION)视为已经取消。
-pub(crate) async fn cancel_on_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
-    let handle = speech_handle(core)?;
+pub(crate) async fn cancel_on_engine(
+    core: &Core,
+    session_id: &str,
+    held: Option<Link>,
+) -> Result<(), Failure> {
+    let handle = speech_handle_at(core, held)?;
     cancel_with(handle, session_id)
         .await
         .map_err(CancelError::into_failure)
@@ -620,7 +634,7 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
     if !st.speech_needs_cancel {
         return;
     }
-    if super::speech_multi::enabled(core) {
+    if multi_path(core, st) {
         // 多引擎的段进行中,各通道的引擎本来就持有会话(lane_cancel 是段结束时要取消的清单),
         // 不是待补做的取消:现在取消会把正在录音的会话取消掉。
         if st.speech.is_some() {
@@ -629,7 +643,7 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
         super::speech_multi::release_lanes(core, session_id, st, Duration::ZERO).await;
         return;
     }
-    if cancel_on_engine(core, session_id).await.is_ok() {
+    if cancel_on_engine(core, session_id, None).await.is_ok() {
         st.speech_needs_cancel = false;
     }
 }
@@ -639,8 +653,16 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
 /// 先把会话标为待取消,然后在 [`BACKEND_WAIT`] 之内等后端可达并取消。调用没有到达后端(例如连接刚断开,
 /// 网关还拿着旧句柄)时,在同一个上限之内重试;后端明确拒绝时不再重试。取消成功,或后端明确报告
 /// 会话不存在,都清除待取消标记;否则标记保留,下次调用前补做。调用方在推出 ENDED 之前调用它。
-pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut SessionState) {
-    if super::speech_multi::enabled(core) {
+///
+/// `multi` 是这一段走的路径(见 [`multi_path`])。调用方在清掉段之前取得它,之后再问就可能已经变了。
+pub(crate) async fn release_on_engine(
+    core: &Core,
+    session_id: &str,
+    st: &mut SessionState,
+    multi: bool,
+    held: Option<Link>,
+) {
+    if multi {
         super::speech_multi::release_lanes(core, session_id, st, BACKEND_WAIT).await;
         return;
     }
@@ -648,7 +670,7 @@ pub(crate) async fn release_on_engine(core: &Core, session_id: &str, st: &mut Se
     let deadline = Instant::now() + BACKEND_WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let Ok(handle) = handle_within(core, remaining).await else {
+        let Ok(handle) = handle_within(core, remaining, held).await else {
             return;
         };
         match cancel_with(handle, session_id).await {
@@ -684,9 +706,20 @@ pub(crate) async fn end_segment(
     if !is_current(st, gen) {
         return;
     }
+    let multi = multi_path(core, st);
+    let held = st.speech.as_ref().map(|segment| segment.link);
     st.speech = None;
-    release_on_engine(core, &session.id, st).await;
+    release_on_engine(core, &session.id, st, multi, held).await;
     end(st, failure);
+}
+
+/// 这一段语音走多引擎路径吗。段进行中看段自己的路径(`Segment::multi`),不随之后登记的后端改变;
+/// 没有段时看当前的引擎列表。
+pub(crate) fn multi_path(core: &Core, st: &SessionState) -> bool {
+    match &st.speech {
+        Some(segment) => segment.multi.is_some(),
+        None => super::speech_multi::enabled(core),
+    }
 }
 
 /// 推出 speech_error(如有)和 ENDED。只能在 [`end_segment`] 的后端收尾之后调用。
@@ -722,16 +755,24 @@ pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
 }
 
 fn speech_handle(core: &Core) -> Result<BackendHandle, Failure> {
-    core.gateway
-        .backend_for(Capability::Speech)
-        .map_err(|_| Failure::speech_unavailable())
+    speech_handle_at(core, None)
+}
+
+/// 语音单后端路径用的后端。有 `held`(段或释放时取得的连接)时用它所在的后端:登记了第二个后端、路由变成多后端之后,
+/// 这一段仍在原来的后端上(决策 0035);没有时用当前的路由。
+fn speech_handle_at(core: &Core, held: Option<Link>) -> Result<BackendHandle, Failure> {
+    let handle = match held {
+        Some(link) => core.gateway.backend_at(link, Capability::Speech),
+        None => core.gateway.backend_for(Capability::Speech),
+    };
+    handle.map_err(|_| Failure::speech_unavailable())
 }
 
 /// 等待语音后端可达,最多 `limit`。不可达时返回最近一次的失败。
-async fn handle_within(core: &Core, limit: Duration) -> Result<BackendHandle, Failure> {
+async fn handle_within(core: &Core, limit: Duration, held: Option<Link>) -> Result<BackendHandle, Failure> {
     let deadline = Instant::now() + limit;
     loop {
-        match speech_handle(core) {
+        match speech_handle_at(core, held) {
             Ok(handle) => return Ok(handle),
             Err(failure) if Instant::now() >= deadline => return Err(failure),
             Err(_) => tokio::time::sleep(POLL_INTERVAL).await,
@@ -740,7 +781,8 @@ async fn handle_within(core: &Core, limit: Duration) -> Result<BackendHandle, Fa
 }
 
 fn still_linked(core: &Core, link: Link) -> bool {
-    core.gateway.link_for(Capability::Speech) == Some(link)
+    // 看的是这一段自己的后端(见 `speech_handle_at`),路由变成多后端之后也一样。
+    core.gateway.current_link_of(link) == Some(link)
 }
 
 /// 经语音后端做一次健康探测。结果不用;它的作用是让传输连接在比较连接之前完成重建。

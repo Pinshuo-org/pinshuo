@@ -281,6 +281,10 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     pinyin_segments::free_session(core, &session.id, None).await;
     st.events = None;
     st.pinyin_events = None;
+    // 两条路径各自在清掉状态之前取得它走的是哪一条:清掉之后只剩当前的列表可问,可能已经不同了。
+    let pinyin_on_multi = pinyin::multi_path(core, &st);
+    let speech_on_multi = speech::multi_path(core, &st);
+    let speech_link = st.speech.as_ref().map(|segment| segment.link);
     let pinyin_held = st.composition.take().is_some() || st.needs_reset;
     let held_lanes = pinyin_multi::held_lanes(&st);
     st.multi = None;
@@ -289,7 +293,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     let speech_held = st.speech.take().is_some() || st.speech_needs_cancel;
     let (pinyin_failed, pinyin_lanes) = if !pinyin_held {
         (false, Vec::new())
-    } else if pinyin_multi::enabled(core) {
+    } else if pinyin_on_multi {
         let failed = pinyin_multi::release_lanes(core, &session.id, &held_lanes).await;
         (!failed.is_empty(), failed)
     } else {
@@ -297,7 +301,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     };
     // 与收尾(`speech::end_segment`)共用同一个后端步骤;标记仍在,说明取消失败,记入 orphans。
     let speech_failed = if speech_held {
-        speech::release_on_engine(core, &session.id, &mut st).await;
+        speech::release_on_engine(core, &session.id, &mut st, speech_on_multi, speech_link).await;
         std::mem::take(&mut st.speech_needs_cancel)
     } else {
         false

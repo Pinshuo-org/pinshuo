@@ -230,7 +230,7 @@ pub(crate) async fn key(
         st.context = bind_context(core, context);
         st.pinyin_prefer = prefer;
     }
-    let mut result = if super::pinyin_multi::enabled(core) {
+    let mut result = if multi_path(core, &st) {
         let result = super::pinyin_multi::key_locked(core, session, &mut st, key).await?;
         super::pinyin_multi::schedule_deepen(core, session, &mut st);
         result
@@ -306,7 +306,7 @@ pub(crate) async fn page(
     if st.composition.is_none() {
         return Err(Failure::stale_candidates());
     }
-    if super::pinyin_multi::enabled(core) {
+    if multi_path(core, &st) {
         super::pinyin_multi::prepare(core, session, &mut st).await?;
     } else {
         prepare(core, session, &mut st).await?;
@@ -319,6 +319,15 @@ pub(crate) async fn page(
     Ok(comp.candidate_page())
 }
 
+/// 这一次按键、翻页、选词或重置走多后端路径吗。组合进行中,看它开始时走的路径(多后端组合才有 `st.multi`),
+/// 不随之后登记的后端改变:单后端的组合不会因为第二个后端上线就转到多后端路径。没有组合时看当前的列表。
+pub(super) fn multi_path(core: &Core, st: &SessionState) -> bool {
+    match st.composition {
+        Some(_) => st.multi.is_some(),
+        None => super::pinyin_multi::enabled(core),
+    }
+}
+
 /// 选词:按页内下标。快照非零时必须与当前快照一致。
 pub(crate) async fn select(
     core: &Arc<Core>,
@@ -328,7 +337,7 @@ pub(crate) async fn select(
 ) -> Result<pb::PinyinResult, Failure> {
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
-    let mut result = if super::pinyin_multi::enabled(core) {
+    let mut result = if multi_path(core, &st) {
         let result =
             super::pinyin_multi::select_locked(core, session, &mut st, index_in_page, snapshot).await?;
         super::pinyin_multi::schedule_deepen(core, session, &mut st);
@@ -370,13 +379,15 @@ pub(crate) async fn reset(core: &Core, session: &Session) -> Result<(), Failure>
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
     }
-    if super::pinyin_multi::enabled(core) {
+    if multi_path(core, &st) {
         super::pinyin_multi::reset_locked(core, session, &mut st).await;
         return Ok(());
     }
+    // 先取得句柄:清掉组合之后就不知道它在哪个后端上了。
+    let handle = pinyin_handle_for(core, &st);
     st.composition = None;
     st.needs_reset = true;
-    if let Ok(handle) = pinyin_handle(core) {
+    if let Ok(handle) = handle {
         if engine_reset(&handle, &session.id).await.is_ok() {
             st.needs_reset = false;
         }
@@ -421,7 +432,7 @@ pub(crate) async fn retry_orphans(core: &Core) {
         }
         if !stopped && orphan.speech {
             let done = if orphan.lanes.is_empty() {
-                speech::cancel_on_engine(core, &orphan.id).await.is_ok()
+                speech::cancel_on_engine(core, &orphan.id, None).await.is_ok()
             } else {
                 super::speech_multi::cancel_orphan(core, &mut orphan).await
             };
@@ -449,6 +460,16 @@ fn pinyin_handle(core: &Core) -> Result<BackendHandle, Failure> {
         .map_err(|_| Failure::unavailable())
 }
 
+/// 单后端路径用的后端。进行中的组合用它开始时所在的后端:登记了第二个后端、路由变成多后端之后,组合仍在原来的后端上
+/// (决策 0035);没有组合时用当前的路由。
+fn pinyin_handle_for(core: &Core, st: &SessionState) -> Result<BackendHandle, Failure> {
+    let handle = match st.composition.as_ref().and_then(|comp| comp.link) {
+        Some(held) => core.gateway.backend_at(held, Capability::Pinyin),
+        None => core.gateway.backend_for(Capability::Pinyin),
+    };
+    handle.map_err(|_| Failure::unavailable())
+}
+
 /// 调用前的准备:先重试 orphans,确认拼音可用,会话需要时先 reset 自己的组合。
 ///
 /// 任何一步失败,组合都被丢弃(之后的按键由前端交还应用)。
@@ -458,7 +479,7 @@ async fn prepare(
     st: &mut SessionState,
 ) -> Result<BackendHandle, Failure> {
     retry_orphans(core).await;
-    let handle = match pinyin_handle(core) {
+    let handle = match pinyin_handle_for(core, st) {
         Ok(handle) => handle,
         Err(failure) => return Err(fail(st, failure)),
     };
@@ -752,6 +773,15 @@ pub(super) fn discard(st: &mut SessionState) {
     st.needs_reset = true;
 }
 
+/// 会话的拼音组合当前所属的连接,用来 `sync_link`。进行中的组合看它自己的后端:单后端组合开始之后登记了
+/// 第二个后端,路由变成多后端,组合仍在原来的后端上进行,不能因此丢弃(决策 0035)。没有组合时看当前的路由。
+pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
+    match st.composition.as_ref().and_then(|comp| comp.link) {
+        Some(link) => core.gateway.current_link_of(link),
+        None => core.gateway.link_for(Capability::Pinyin),
+    }
+}
+
 /// 组合所属的连接不是 `current` 时丢弃组合:连接断开、换代,或能力不可用(`current` 为 `None`)。
 /// 返回是否丢弃了组合。没有组合时什么也不做。
 ///
@@ -798,7 +828,8 @@ pub(crate) async fn live<'a>(
     if core.gateway.link_for(Capability::Pinyin).is_some() {
         confirm_transport(core).await;
     }
-    sync_link(&mut st, core.gateway.link_for(Capability::Pinyin));
+    let current = current_link(core, &st);
+    sync_link(&mut st, current);
     // 拼音调用前补做待取消的语音会话(收尾或释放时取消失败留下的),不等待后端重连。
     speech::settle(core, &mut st, &session.id).await;
     Ok(st)
@@ -820,7 +851,8 @@ async fn confirm_transport(core: &Core) {
 /// 引擎回复之后:拼音连接仍是调用前取得的那一条。不是时,回复不能确定来自组合所在的连接,
 /// 调用方应按传输失败处理(丢弃组合,不记入结果)。
 fn still_linked(core: &Core, link: Link) -> bool {
-    core.gateway.link_for(Capability::Pinyin) == Some(link)
+    // 看的是这一路自己的后端,不是拼音的路由:登记了第二个后端之后路由变成多后端,单后端的组合仍在原来的后端上。
+    core.gateway.current_link_of(link) == Some(link)
 }
 
 /// 语音段进行中时拼音按键、翻页和选词被拒绝:返回 SPEECH_IN_PROGRESS,组合和引擎都不动。

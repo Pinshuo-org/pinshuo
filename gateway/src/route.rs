@@ -9,6 +9,8 @@
 //!   没有单一路由(`route` 为空),状态按各引擎汇总:都可用为可用,部分可用为降级,都不可用为不可用。
 //! - 拼音同理(`pinyin_engines`,决策 0009):一项就路由到它;两项以上是多拼音后端,没有单一路由,
 //!   状态按各后端汇总(规则与多引擎语音相同)。
+//! - 没有写列表、开了自动登记(`gateway.discover`)时,列表由当前登记表推导([`engine_list`],决策 0035):
+//!   声明了该能力、协议兼容的后端,按优先级排。推导出的列表随登记变化,所以两个以上声明者是多引擎,不是冲突。
 //! - 没有后端声明它:若有协议版本不兼容的后端声明了它,原因是协议不兼容;若还有后端未确认能力,
 //!   原因取那个后端的连接情况;否则为未登记。
 
@@ -17,7 +19,7 @@ use std::sync::Arc;
 
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{GetCapabilitiesResponse, ProtocolVersion};
-use pinshuo_proto::{Issue, ENGINE_PROTOCOL_MAJOR};
+use pinshuo_proto::{param, Issue, ENGINE_PROTOCOL_MAJOR};
 use tokio::sync::Notify;
 use tonic::transport::Channel;
 
@@ -28,21 +30,69 @@ use crate::status::{
     StatusReason, Traffic,
 };
 
-/// 配置指定的引擎范围:语音和拼音各自只看列表里的后端(列表为空时看全部声明了它的后端)。
+/// 某种能力的引擎列表从哪里来(决策 0035)。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// 配置里写了列表:原样使用,之后的登记不改变它。
+    Explicit(Vec<String>),
+    /// 没写列表且开了自动登记:由当前登记表推导,每次读取都重算。
+    Auto,
+    /// 没写列表且没开自动登记:列表为空,沿用原来的语义(一个声明者提供能力,两个就冲突)。
+    #[default]
+    Unscoped,
+}
+
+/// 配置指定的引擎范围:语音和拼音各自的 [`Mode`]。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
-    pub speech: Vec<String>,
-    pub pinyin: Vec<String>,
+    pub speech: Mode,
+    pub pinyin: Mode,
 }
 
 impl Scope {
-    /// 某种能力的配置列表。
-    pub fn list(&self, capability: Capability) -> &[String] {
+    /// 某种能力的列表来源。
+    pub fn mode(&self, capability: Capability) -> &Mode {
         match capability {
             Capability::Speech => &self.speech,
             Capability::Pinyin => &self.pinyin,
         }
     }
+}
+
+/// 某种能力当前的引擎列表(有序的后端 id)。
+///
+/// 只读 `slots` 和 `scope`,不看到达顺序,所以同一批后端不论以什么顺序登记,结果都一样:
+/// - `Explicit`:配置里的列表,原样返回。
+/// - `Auto`:声明了该能力、协议兼容的后端,按 [`ordered`] 排(优先级小的在前,并列按 id)。
+/// - `Unscoped`:空。
+pub(crate) fn engine_list(capability: Capability, slots: &[Slot], scope: &Scope) -> Vec<String> {
+    match scope.mode(capability) {
+        Mode::Explicit(list) => list.clone(),
+        Mode::Unscoped => Vec::new(),
+        Mode::Auto => ordered(
+            slots
+                .iter()
+                .filter(|slot| slot.declares_usable(capability))
+                .map(|slot| {
+                    let priority = slot
+                        .declaration
+                        .as_ref()
+                        .and_then(|declaration| declaration.priority(capability));
+                    (slot.id.clone(), priority)
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// 按优先级排:数值小的在前,没写按 [`param::DEFAULT_PRIORITY`],并列按 id 的字母序。
+pub(crate) fn ordered(mut candidates: Vec<(String, Option<u32>)>) -> Vec<String> {
+    candidates.sort_by(|(a_id, a), (b_id, b)| {
+        let a = a.unwrap_or(param::DEFAULT_PRIORITY);
+        let b = b.unwrap_or(param::DEFAULT_PRIORITY);
+        a.cmp(&b).then_with(|| a_id.cmp(b_id))
+    });
+    candidates.into_iter().map(|(id, _)| id).collect()
 }
 
 /// 后端在能力发现时声明的内容。
@@ -88,6 +138,17 @@ impl Declaration {
 
     pub fn declares(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    /// 声明的优先级(越小越优先),规则与 `GetCapabilitiesResponse::priority` 相同:没写、不是 0 到
+    /// [`param::MAX_PRIORITY`] 的整数都是 `None`,读的一方按 [`param::DEFAULT_PRIORITY`] 处理。
+    pub fn priority(&self, capability: Capability) -> Option<u32> {
+        let key = match capability {
+            Capability::Pinyin => param::PINYIN_PRIORITY,
+            Capability::Speech => param::SPEECH_PRIORITY,
+        };
+        let value: u32 = self.annotations.get(key)?.parse().ok()?;
+        (value <= param::MAX_PRIORITY).then_some(value)
     }
 }
 
@@ -171,9 +232,11 @@ pub(crate) fn capability_status(
     slots: &[Slot],
     scope: &Scope,
 ) -> CapabilityStatus {
-    // 语音只看 speech_engines、拼音只看 pinyin_engines 里的后端(列表为空时看全部)。
-    let configured_list = scope.list(capability);
-    let in_scope = |slot: &&Slot| configured_list.is_empty() || configured_list.contains(&slot.id);
+    // 写了列表时语音只看 speech_engines、拼音只看 pinyin_engines 里的后端;否则看全部。
+    // 自动推导的列表就是全部声明者,所以两个以上是多引擎,不会走到下面的冲突分支。
+    let list = engine_list(capability, slots, scope);
+    let explicit = matches!(scope.mode(capability), Mode::Explicit(_));
+    let in_scope = |slot: &&Slot| !explicit || list.contains(&slot.id);
     let scoped: Vec<&Slot> = slots.iter().filter(in_scope).collect();
     let declarers: Vec<&Slot> = scoped
         .iter()
@@ -181,8 +244,8 @@ pub(crate) fn capability_status(
         .filter(|slot| slot.declares_usable(capability))
         .collect();
 
-    if configured_list.len() >= 2 && !declarers.is_empty() {
-        return multi_status(capability, &declarers, configured_list.len());
+    if list.len() >= 2 && !declarers.is_empty() {
+        return multi_status(capability, &declarers, list.len());
     }
 
     let (state, reason, detail, route) = match declarers.as_slice() {
@@ -365,5 +428,177 @@ fn observed_or_starting(health: &Option<Observed>) -> (ServiceState, StatusReaso
             StatusReason::Starting,
             "正在检查健康状态".to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// 一个只有声明、没有连接的登记项。`priority` 是 `(能力, 注解里的值)`。
+    fn declared(id: &str, capabilities: &[Capability], priority: Option<(Capability, &str)>) -> Slot {
+        let config = BackendConfig::discovered(
+            id.to_string(),
+            PathBuf::from(format!("/run/pinshuo/{id}.sock")),
+            None,
+        );
+        let mut slot = Slot::new(&config);
+        let mut annotations = BTreeMap::new();
+        if let Some((capability, value)) = priority {
+            let key = match capability {
+                Capability::Pinyin => param::PINYIN_PRIORITY,
+                Capability::Speech => param::SPEECH_PRIORITY,
+            };
+            annotations.insert(key.to_string(), value.to_string());
+        }
+        slot.declaration = Some(Declaration {
+            engine_id: id.to_string(),
+            engine_version: String::new(),
+            protocol_version: ENGINE_PROTOCOL_MAJOR,
+            protocol_minor: 0,
+            labels: BTreeMap::new(),
+            annotations,
+            capabilities: capabilities.iter().copied().collect::<BTreeSet<_>>(),
+            engine_exclusive: false,
+            speech_level: false,
+            supports_vocabulary: false,
+            supports_candidate_depth: false,
+            supports_resource_usage: false,
+        });
+        slot
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn auto() -> Scope {
+        Scope {
+            speech: Mode::Auto,
+            pinyin: Mode::Auto,
+        }
+    }
+
+    #[test]
+    fn smaller_priority_comes_first_and_ties_follow_the_id() {
+        assert_eq!(
+            ordered(vec![
+                ("b".into(), Some(10)),
+                ("a".into(), Some(20)),
+                ("c".into(), Some(10)),
+            ]),
+            ids(&["b", "c", "a"])
+        );
+    }
+
+    #[test]
+    fn a_missing_priority_counts_as_the_default() {
+        // 默认 100:比它小的排前面,比它大的排后面,恰好 100 的和没写的并列,按 id。
+        assert_eq!(
+            ordered(vec![
+                ("z".into(), None),
+                ("a".into(), Some(101)),
+                ("m".into(), Some(5)),
+                ("b".into(), Some(100)),
+            ]),
+            ids(&["m", "b", "z", "a"])
+        );
+    }
+
+    #[test]
+    fn the_declared_priority_is_read_from_the_stored_annotation() {
+        let slot = declared("x", &[Capability::Pinyin], Some((Capability::Pinyin, "7")));
+        let declaration = slot.declaration.as_ref().unwrap();
+        assert_eq!(declaration.priority(Capability::Pinyin), Some(7));
+        assert_eq!(declaration.priority(Capability::Speech), None);
+        let bad = declared("y", &[Capability::Pinyin], Some((Capability::Pinyin, "70000")));
+        assert_eq!(bad.declaration.unwrap().priority(Capability::Pinyin), None, "超过上限按没写");
+    }
+
+    #[test]
+    fn the_list_is_the_same_for_every_arrival_order() {
+        // 优先级 10、30、没写(默认 100):不论登记顺序,列表都一样。
+        let backends: [(&str, Option<&str>); 3] = [("doubao", Some("10")), ("sogou", Some("30")), ("qqpinyin", None)];
+        let expected = ids(&["doubao", "sogou", "qqpinyin"]);
+        let permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for perm in permutations {
+            let slots: Vec<Slot> = perm
+                .iter()
+                .map(|&i| {
+                    let (id, priority) = backends[i];
+                    declared(id, &[Capability::Pinyin], priority.map(|v| (Capability::Pinyin, v)))
+                })
+                .collect();
+            assert_eq!(engine_list(Capability::Pinyin, &slots, &auto()), expected, "{perm:?}");
+        }
+    }
+
+    #[test]
+    fn auto_with_no_declarer_is_not_configured_and_not_a_conflict() {
+        let slots = vec![declared("a", &[Capability::Speech], None)];
+        let status = capability_status(Capability::Pinyin, &slots, &auto());
+        assert_eq!(status.route, None);
+        assert!(!status.usable());
+        assert!(matches!(status.reason, StatusReason::NotConfigured), "{status:?}");
+    }
+
+    #[test]
+    fn auto_with_one_declarer_routes_to_it() {
+        let slots = vec![declared("a", &[Capability::Pinyin], None)];
+        let status = capability_status(Capability::Pinyin, &slots, &auto());
+        assert_eq!(status.route.as_deref(), Some("a"));
+        assert!(!matches!(status.reason, StatusReason::Conflict));
+    }
+
+    #[test]
+    fn auto_with_two_declarers_is_multi_not_a_conflict() {
+        let slots = vec![
+            declared("a", &[Capability::Pinyin], None),
+            declared("b", &[Capability::Pinyin], None),
+        ];
+        let status = capability_status(Capability::Pinyin, &slots, &auto());
+        assert_eq!(status.route, None, "多后端没有单一路由");
+        assert!(!matches!(status.reason, StatusReason::Conflict), "{status:?}");
+        assert_eq!(engine_list(Capability::Pinyin, &slots, &auto()), ids(&["a", "b"]));
+    }
+
+    #[test]
+    fn explicit_list_ignores_a_late_declarer() {
+        let scope = Scope {
+            speech: Mode::Unscoped,
+            pinyin: Mode::Explicit(ids(&["a", "b"])),
+        };
+        let slots = vec![
+            declared("a", &[Capability::Pinyin], None),
+            declared("b", &[Capability::Pinyin], None),
+            declared("late", &[Capability::Pinyin], Some((Capability::Pinyin, "1"))),
+        ];
+        assert_eq!(engine_list(Capability::Pinyin, &slots, &scope), ids(&["a", "b"]));
+        let status = capability_status(Capability::Pinyin, &slots, &scope);
+        assert_eq!(status.route, None, "两项列表是多后端");
+        assert!(!matches!(status.reason, StatusReason::Conflict));
+    }
+
+    #[test]
+    fn unscoped_keeps_the_conflict_for_two_declarers() {
+        let scope = Scope::default();
+        let slots = vec![
+            declared("a", &[Capability::Pinyin], None),
+            declared("b", &[Capability::Pinyin], None),
+        ];
+        assert_eq!(engine_list(Capability::Pinyin, &slots, &scope), Vec::<String>::new());
+        let status = capability_status(Capability::Pinyin, &slots, &scope);
+        assert!(matches!(status.reason, StatusReason::Conflict), "{status:?}");
+        assert_eq!(status.route, None);
+    }
+
+    #[test]
+    fn unscoped_with_one_declarer_routes_to_it() {
+        let scope = Scope::default();
+        let slots = vec![declared("a", &[Capability::Pinyin], None)];
+        assert_eq!(capability_status(Capability::Pinyin, &slots, &scope).route.as_deref(), Some("a"));
     }
 }

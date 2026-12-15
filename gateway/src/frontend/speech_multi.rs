@@ -135,13 +135,9 @@ fn raw_position(raw: &[Item], merged: &Item) -> u32 {
         .unwrap_or(0) as u32
 }
 
-/// 通道是否需要多引擎路径:配置了两个以上引擎。
+/// 通道是否需要多引擎路径:引擎列表(写的或自动推导的)有两项以上。
 pub(crate) fn enabled(core: &Core) -> bool {
-    core.gateway.config().gateway.multi_speech()
-}
-
-fn engines(core: &Core) -> Vec<String> {
-    core.gateway.config().gateway.speech_engines.clone()
+    core.gateway.multi_speech()
 }
 
 /// 本段里按下成功(有链路)的引擎 id,保持通道顺序。选中率条只列它们。
@@ -177,6 +173,7 @@ pub(crate) fn select(configured: &[String], prefer: &[String]) -> (Vec<String>, 
 // ---------------------------------------------------------------------------
 
 /// 开始一段多引擎语音。调用方(`speech::press`)已经检查过会话、事件流、拼音组合。
+/// `configured` 是这次按下读到的引擎列表(按顺序),调用方只读一次,这里不再读登记表。
 /// `prefer` 是前端这次按下的引擎偏好,见 [`select`]。本段的通道只包括选出的引擎,之后的释放、轮询、
 /// 取消、选择和排序都只看这些通道。
 pub(crate) async fn press(
@@ -184,8 +181,9 @@ pub(crate) async fn press(
     session: &Arc<Session>,
     st: &mut SessionState,
     prefer: &[String],
+    configured: Vec<String>,
 ) -> Result<(), Failure> {
-    let (ids, fell_back) = select(&engines(core), prefer);
+    let (ids, fell_back) = select(&configured, prefer);
     if fell_back {
         eprintln!(
             "多引擎语音:偏好的引擎都不在配置里,忽略偏好,使用全部 {} 个引擎",

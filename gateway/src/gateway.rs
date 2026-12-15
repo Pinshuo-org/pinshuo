@@ -1,8 +1,8 @@
 //! Gateway 句柄:启动后台任务、查询和订阅状态、取得某能力的后端句柄。
 
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
@@ -14,16 +14,19 @@ use crate::backend::{self, is_transport_code, Failure};
 use crate::config::{BackendConfig, GatewayConfig};
 use crate::discovery::{self, DiscoveryReport};
 use crate::error::{CallError, GatewayError};
-use crate::route::{self, Declaration, Observed, Scope, Slot};
+use crate::route::{self, Declaration, Mode, Observed, Scope, Slot};
 use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
 use crate::traffic::{Outcome, TrafficMeter};
 use crate::vocabulary::{Corrected, VocabularySource};
 
-/// 运行中的 Gateway。丢弃它会停止全部后台任务。
+/// 后台任务的列表。Gateway 和周期重扫共用它:重扫登记新后端时把新的监督任务加进来,丢弃 Gateway 时全部中止。
+pub(crate) type TaskList = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+/// 运行中的 Gateway。丢弃它会停止全部后台任务(包括之后登记的后端的监督任务)。
 pub struct Gateway {
     inner: Arc<Inner>,
     rx: watch::Receiver<Snapshot>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: TaskList,
     config: GatewayConfig,
     discovery: DiscoveryReport,
 }
@@ -50,16 +53,28 @@ pub(crate) struct Link {
 pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
     tx: watch::Sender<Snapshot>,
-    configs: Vec<BackendConfig>,
-    /// 配置的语音引擎和拼音后端(见 `GatewaySection::speech_engines`、`pinyin_engines`),
-    /// 状态计算只在它们里面选对应能力的后端。
+    /// 每个后端的配置,下标与登记序号相同。登记只追加(决策 0035),已有下标不变。
+    configs: RwLock<Vec<BackendConfig>>,
+    /// 每个后端的引擎列表来源(见 [`Mode`]),状态计算据此选后端。启动后不变。
     scope: Scope,
     /// 每个后端的代数,下标与登记序号相同。见 [`Link::epoch`]。
-    epoch: Vec<Arc<AtomicU64>>,
+    epoch: RwLock<Vec<Arc<AtomicU64>>>,
     /// 每个后端的调用统计,下标与登记序号相同(决策 0034)。连接重建不清零。
-    traffic: Vec<Arc<TrafficMeter>>,
+    traffic: RwLock<Vec<Arc<TrafficMeter>>>,
+    /// Gateway 正在丢弃时为真。登记新后端与加入监督任务在 [`TaskList`] 的锁下检查它,
+    /// 所以丢弃之后不会再有新任务漏出去。
+    closing: AtomicBool,
     /// 词表(热词和语音术语)。后端任务把它下发给声明了词表能力的后端;语音段用它做本地替换。
     pub(crate) vocabulary: VocabularySource,
+}
+
+/// 读写锁取得失败(中毒)时仍然取出内容:这些向量只在登记时追加,中途 panic 不会让内容失效。
+fn read_vec<T>(lock: &RwLock<Vec<T>>) -> std::sync::RwLockReadGuard<'_, Vec<T>> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_vec_write<T>(lock: &RwLock<Vec<T>>) -> std::sync::RwLockWriteGuard<'_, Vec<T>> {
+    lock.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Inner {
@@ -78,27 +93,57 @@ impl Inner {
     }
 
     pub(crate) fn config(&self, index: usize) -> BackendConfig {
-        self.configs[index].clone()
+        read_vec(&self.configs)[index].clone()
+    }
+
+    /// 某能力当前的引擎列表(见 [`Gateway::engine_list`])。
+    pub(crate) fn engine_list(&self, capability: Capability) -> Vec<String> {
+        let slots = self.lock();
+        route::engine_list(capability, &slots, &self.scope)
+    }
+
+    /// 某后端的请求超时(调用时用)。
+    fn request_timeout(&self, index: usize) -> Duration {
+        read_vec(&self.configs)[index].request_timeout()
     }
 
     /// 某后端的代数计数。交给连接器,每建立一条新连接加一。
     pub(crate) fn epoch_counter(&self, index: usize) -> Arc<AtomicU64> {
-        self.epoch[index].clone()
+        read_vec(&self.epoch)[index].clone()
     }
 
     /// 某后端的调用统计。健康检查循环按 5 秒一次取出发布。
     pub(crate) fn traffic_meter(&self, index: usize) -> Arc<TrafficMeter> {
-        self.traffic[index].clone()
+        read_vec(&self.traffic)[index].clone()
     }
 
     fn epoch_now(&self, index: usize) -> u64 {
-        self.epoch[index].load(Ordering::SeqCst)
+        read_vec(&self.epoch)[index].load(Ordering::SeqCst)
     }
 
     /// 健康检查报告后端不可用时加一。后端在同一条连接上恢复时,组合也已经不属于它。
     /// 断开、协议不兼容或调用失败都会让监督任务重新建立连接,由连接器加一,这里不重复计。
     fn mark_unavailable(&self, index: usize) {
-        self.epoch[index].fetch_add(1, Ordering::SeqCst);
+        read_vec(&self.epoch)[index].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// 登记一个新后端(周期重扫发现的套接字,决策 0035),返回它的下标。
+    ///
+    /// 同 id 已经登记时什么也不做,返回 `None`:登记表里每个 id 只有一个槽位。
+    /// 只追加:已有后端的下标、连接和代数都不变,之前取得的 [`Link`] 和句柄仍然指向同一个后端。
+    /// 锁顺序固定为登记表锁在先,之后才取各个向量的锁。
+    pub(crate) fn register(&self, config: BackendConfig) -> Option<usize> {
+        let mut slots = self.lock();
+        if slots.iter().any(|slot| slot.id == config.id) {
+            return None;
+        }
+        let index = slots.len();
+        read_vec_write(&self.configs).push(config.clone());
+        read_vec_write(&self.epoch).push(Arc::new(AtomicU64::new(0)));
+        read_vec_write(&self.traffic).push(TrafficMeter::new(Instant::now()));
+        slots.push(Slot::new(&config));
+        self.tx.send_replace(route::compute(&slots, &self.scope));
+        Some(index)
     }
 
     /// 记录一次新连接,代数加一。返回本次连接专用的唤醒信号,交给健康检查循环。
@@ -178,38 +223,39 @@ impl Gateway {
     /// 之后用补全的配置照常启动;[`Gateway::config`] 返回的是补全后的配置。
     pub async fn start(config: GatewayConfig) -> Result<Gateway, GatewayError> {
         let (config, discovery) = discovery::expand(config).await?;
+        let scope = scope_of(&config);
         let slots: Vec<Slot> = config.backend.iter().map(Slot::new).collect();
-        let (tx, rx) = watch::channel(route::compute(&slots, &scope_of(&config)));
-        let epoch = (0..config.backend.len())
-            .map(|_| Arc::new(AtomicU64::new(0)))
-            .collect();
+        let (tx, rx) = watch::channel(route::compute(&slots, &scope));
         let inner = Arc::new(Inner {
             slots: Mutex::new(slots),
             tx,
-            configs: config.backend.clone(),
-            scope: scope_of(&config),
-            epoch,
-            traffic: (0..config.backend.len())
-                .map(|_| TrafficMeter::new(Instant::now()))
-                .collect(),
+            configs: RwLock::new(config.backend.clone()),
+            scope,
+            epoch: RwLock::new(
+                (0..config.backend.len())
+                    .map(|_| Arc::new(AtomicU64::new(0)))
+                    .collect(),
+            ),
+            traffic: RwLock::new(
+                (0..config.backend.len())
+                    .map(|_| TrafficMeter::new(Instant::now()))
+                    .collect(),
+            ),
+            closing: AtomicBool::new(false),
             vocabulary: VocabularySource::from_setting(config.gateway.vocabulary_dir.as_deref()),
         });
 
         let mut gateway = Gateway {
             inner: inner.clone(),
             rx,
-            tasks: Vec::new(),
+            tasks: Arc::new(Mutex::new(Vec::new())),
             config,
             discovery,
         };
         let mut first_attempts = Vec::new();
         for index in 0..gateway.config.backend.len() {
             let (ready_tx, ready_rx) = oneshot::channel();
-            gateway.tasks.push(tokio::spawn(backend::supervise(
-                inner.clone(),
-                index,
-                ready_tx,
-            )));
+            gateway.spawn(backend::supervise(inner.clone(), index, ready_tx));
             first_attempts.push(ready_rx);
         }
         // 每次尝试都有超时,所以这里不会无限等待。任务异常结束时接收端会收到错误,忽略。
@@ -217,14 +263,37 @@ impl Gateway {
             let _ = attempt.await;
         }
         gateway.check_startup_conflicts()?;
+        // 列表由自动登记推导时,报告里记下启动那一刻的列表(决策 0035 D6)。写了列表的为 `None`。
+        gateway.discovery.speech_engines = gateway.auto_list(Capability::Speech);
+        gateway.discovery.pinyin_engines = gateway.auto_list(Capability::Pinyin);
+        // 周期重扫在首次尝试和冲突检查之后才开始,启动期间的结果已经体现在上面。
+        if let Some(settings) = discovery::rescan_settings(&gateway.config) {
+            let tasks = gateway.tasks.clone();
+            let loop_inner = inner.clone();
+            gateway.spawn(discovery::rescan(loop_inner, tasks, settings));
+        }
         Ok(gateway)
+    }
+
+    /// 在 Gateway 的任务列表里启动一个后台任务。
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        spawn_into(&self.inner, &self.tasks, task);
+    }
+
+    /// 某能力若由自动登记推导则返回当前列表,否则 `None`。
+    fn auto_list(&self, capability: Capability) -> Option<Vec<String>> {
+        let auto = match capability {
+            Capability::Speech => matches!(self.inner.scope.speech, Mode::Auto),
+            Capability::Pinyin => matches!(self.inner.scope.pinyin, Mode::Auto),
+        };
+        auto.then(|| self.engine_list(capability))
     }
 
     fn check_startup_conflicts(&self) -> Result<(), GatewayError> {
         let slots = self.inner.lock();
         for capability in Capability::ALL {
-            // 配置了 speech_engines、pinyin_engines 时,对应能力由配置指定,不按声明数量判冲突。
-            if !self.inner.scope.list(capability).is_empty() {
+            // 列表写了或由自动登记推导出来时,由列表决定,不按声明数量判冲突。
+            if !route::engine_list(capability, &slots, &self.inner.scope).is_empty() {
                 continue;
             }
             let ids: Vec<&str> = slots
@@ -243,14 +312,37 @@ impl Gateway {
         Ok(())
     }
 
-    /// 自动登记做了什么(没开自动登记时是空报告)。
+    /// 自动登记做了什么(没开自动登记时是空报告)。`speech_engines`、`pinyin_engines` 是启动那一刻推导出的列表,
+    /// 之后的登记不改它;此刻的列表用 [`Gateway::engine_list`]。
     pub fn discovery(&self) -> &DiscoveryReport {
         &self.discovery
     }
 
-    /// 启动时用的配置;开了自动登记时是补全之后的。
+    /// 启动时用的配置。开了自动登记时,它不含推导出的引擎列表,也不含之后登记的后端;
+    /// 要看当前的列表用 [`Gateway::engine_list`],要看登记了哪些后端用 [`Gateway::registered_ids`]。
     pub fn config(&self) -> &GatewayConfig {
         &self.config
+    }
+
+    /// 某能力当前的引擎列表,按顺序(优先级)。写了列表的是配置里的;开了自动登记且没写的,
+    /// 由当前登记表推导(声明了该能力、协议兼容的后端)。每次调用都重新计算,读的是调用那一刻的登记表。
+    pub fn engine_list(&self, capability: Capability) -> Vec<String> {
+        self.inner.engine_list(capability)
+    }
+
+    /// 语音是否多引擎(列表里有两项以上,决策 0007)。读一次列表。
+    pub fn multi_speech(&self) -> bool {
+        self.engine_list(Capability::Speech).len() >= 2
+    }
+
+    /// 拼音是否多后端(列表里有两项以上,决策 0009)。读一次列表。
+    pub fn multi_pinyin(&self) -> bool {
+        self.engine_list(Capability::Pinyin).len() >= 2
+    }
+
+    /// 当前登记表里的全部后端 id,按登记顺序(启动时的在前,之后登记的按登记先后)。
+    pub fn registered_ids(&self) -> Vec<String> {
+        self.inner.lock().iter().map(|slot| slot.id.clone()).collect()
     }
 
     /// 当前全部状态的快照。
@@ -276,6 +368,52 @@ impl Gateway {
     /// 订阅状态变化。接收端的 `borrow` 总是得到最新快照;`changed` 在有新快照时返回。
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
         self.rx.clone()
+    }
+
+    /// `held` 所指的后端的句柄,用于进行中的单后端组合:它的后端不是当前路由时(登记了第二个后端之后)也能用。
+    /// 后端没有连上时返回不可用。只读登记表,不发起调用。
+    pub(crate) fn backend_at(&self, held: Link, capability: Capability) -> Result<BackendHandle, GatewayError> {
+        let index = held.index;
+        let slots = self.inner.lock();
+        let unavailable = || GatewayError::Unavailable {
+            capability,
+            reason: StatusReason::Unreachable,
+            detail: "组合所在的后端没有连上".to_string(),
+        };
+        let slot = slots.get(index).ok_or_else(unavailable)?;
+        let client = slot.client.clone().ok_or_else(unavailable)?;
+        // 和路由一样:健康状态不可用时不给句柄,调用到不了后端。
+        if !slot.health.as_ref().is_some_and(|observed| observed.state.usable()) {
+            return Err(unavailable());
+        }
+        Ok(BackendHandle {
+            index,
+            generation: slot.generation,
+            epoch: self.inner.epoch_now(index),
+            id: slot.id.clone(),
+            client,
+            timeout: self.inner.request_timeout(index),
+            meter: self.inner.traffic_meter(index),
+            inner: self.inner.clone(),
+        })
+    }
+
+    /// `held` 所指后端当前的连接,没有连上时为 `None`。只看这一个后端,不看能力的路由:
+    /// 单后端的组合用它判断自己的连接还在不在,登记了第二个后端、路由变成多后端之后也一样。
+    pub(crate) fn current_link_of(&self, held: Link) -> Option<Link> {
+        let index = held.index;
+        let slots = self.inner.lock();
+        let slot = slots.get(index)?;
+        slot.client.as_ref()?;
+        // 和路由一样:健康状态不可用(连接还在)也算没有连接,组合或段随之结束。
+        if !slot.health.as_ref().is_some_and(|observed| observed.state.usable()) {
+            return None;
+        }
+        Some(Link {
+            index,
+            generation: slot.generation,
+            epoch: self.inner.epoch_now(index),
+        })
     }
 
     /// 某能力当前所在的后端连接。能力不可用、没有路由或没有连接时返回 `None`。
@@ -422,7 +560,7 @@ impl Gateway {
             epoch: self.inner.epoch_now(index),
             id: id.to_string(),
             client,
-            timeout: self.inner.configs[index].request_timeout(),
+            timeout: self.inner.request_timeout(index),
             meter: self.inner.traffic_meter(index),
             inner: self.inner.clone(),
         })
@@ -452,7 +590,7 @@ impl Gateway {
             epoch: self.inner.epoch_now(index),
             id,
             client,
-            timeout: self.inner.configs[index].request_timeout(),
+            timeout: self.inner.request_timeout(index),
             meter: self.inner.traffic_meter(index),
             inner: self.inner.clone(),
         })
@@ -461,10 +599,26 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        // 先在任务列表的锁下置位 closing,再中止:之后不会再有新任务加进来(见 `spawn_into`)。
+        let tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.inner.closing.store(true, Ordering::SeqCst);
+        for task in tasks.iter() {
             task.abort();
         }
     }
+}
+
+/// 启动一个后台任务并记入任务列表。Gateway 正在丢弃时不再启动,所以丢弃之后不会漏出新的监督任务。
+pub(crate) fn spawn_into(
+    inner: &Inner,
+    tasks: &TaskList,
+    task: impl Future<Output = ()> + Send + 'static,
+) {
+    let mut tasks = tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if inner.closing.load(Ordering::SeqCst) {
+        return;
+    }
+    tasks.push(tokio::spawn(task));
 }
 
 /// 某个后端的客户端句柄。调用经 [`BackendHandle::call`] 带超时执行。
@@ -571,10 +725,128 @@ impl BackendHandle {
     }
 }
 
-/// 配置里的语音引擎和拼音后端列表。
+/// 每种能力的引擎列表来源:写了列表就用它;没写而开了自动登记则由登记表推导;都没有则沿用原来的
+/// "一个声明者提供能力、两个就冲突"(决策 0035)。
 fn scope_of(config: &GatewayConfig) -> Scope {
+    let mode = |list: &[String]| {
+        if !list.is_empty() {
+            Mode::Explicit(list.to_vec())
+        } else if config.gateway.discover.is_some() {
+            Mode::Auto
+        } else {
+            Mode::Unscoped
+        }
+    };
     Scope {
-        speech: config.gateway.speech_engines.clone(),
-        pinyin: config.gateway.pinyin_engines.clone(),
+        speech: mode(&config.gateway.speech_engines),
+        pinyin: mode(&config.gateway.pinyin_engines),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use pinshuo_backend_fake::{start as start_fake, FakeConfig, FakeServer, ListenAddr};
+    use pinshuo_proto::Capability as Declared;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// 等条件成立,最多 `WAIT`。
+    async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let poll = async {
+            while !ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, poll)
+            .await
+            .unwrap_or_else(|_| panic!("{WAIT:?} 内未满足:{what}"));
+    }
+
+    async fn fake_pinyin(dir: &Path, id: &str) -> FakeServer {
+        let config = FakeConfig {
+            engine_id: id.to_string(),
+            capabilities: vec![Declared::Pinyin],
+            ..FakeConfig::default()
+        };
+        start_fake(ListenAddr::Unix(dir.join(format!("{id}.sock"))), config)
+            .await
+            .expect("假后端应能启动")
+    }
+
+    /// 周期重扫每 50 毫秒一次,探测超时 400 毫秒。
+    fn gateway_config(dir: &Path) -> GatewayConfig {
+        let text = format!(
+            "[gateway]\nlisten = \"tcp:127.0.0.1:1\"\ndiscover = {:?}\ndiscover_timeout_ms = 400\ndiscover_interval_ms = 50\n",
+            dir.display().to_string()
+        );
+        GatewayConfig::from_toml_str(&text).expect("测试配置应有效")
+    }
+
+    fn discovered(dir: &Path, id: &str) -> BackendConfig {
+        BackendConfig::discovered(id.to_string(), PathBuf::from(dir.join(format!("{id}.sock"))), None)
+    }
+
+    #[tokio::test]
+    async fn registering_an_id_twice_adds_one_slot_and_links_taken_before_stay_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let _alpha = fake_pinyin(dir.path(), "alpha").await;
+        let gateway = Gateway::start(gateway_config(dir.path())).await.unwrap();
+        until("alpha 连上", || gateway.pinyin_link_of("alpha").is_some()).await;
+        let link = gateway.pinyin_link_of("alpha").unwrap();
+
+        let index = gateway.inner.register(discovered(dir.path(), "beta"));
+        assert_eq!(index, Some(1), "新 id 追加在末尾");
+        assert_eq!(
+            gateway.inner.register(discovered(dir.path(), "beta")),
+            None,
+            "同一个 id 再登记一次不增加槽位"
+        );
+        assert_eq!(gateway.registered_ids(), ["alpha", "beta"]);
+        assert_eq!(
+            gateway.pinyin_link_of("alpha"),
+            Some(link),
+            "登记之前取得的连接,登记之后仍然相同"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_receives_a_snapshot_that_contains_a_later_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let _alpha = fake_pinyin(dir.path(), "alpha").await;
+        let gateway = Gateway::start(gateway_config(dir.path())).await.unwrap();
+        let mut rx = gateway.subscribe();
+        rx.borrow_and_update();
+
+        gateway.inner.register(discovered(dir.path(), "beta"));
+
+        assert!(rx.has_changed().unwrap(), "登记之后应有新快照");
+        let snapshot = rx.borrow_and_update().clone();
+        assert!(snapshot.backends.iter().any(|b| b.id == "beta"), "{:?}", snapshot.backends);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_gateway_stops_the_supervisor_of_a_backend_registered_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let _alpha = fake_pinyin(dir.path(), "alpha").await;
+        let gateway = Gateway::start(gateway_config(dir.path())).await.unwrap();
+        let tasks = gateway.tasks.clone();
+
+        // 启动之后才出现的后端,由周期重扫登记并启动监督任务。
+        let _late = fake_pinyin(dir.path(), "late").await;
+        until("late 被登记", || gateway.registered_ids().iter().any(|id| id == "late")).await;
+        // alpha 的监督任务、周期重扫、late 的监督任务。
+        until("late 的监督任务已加入任务列表", || tasks.lock().unwrap().len() >= 3).await;
+
+        drop(gateway);
+
+        until("丢弃 Gateway 之后,全部任务都结束", || {
+            tasks.lock().unwrap().iter().all(|task| task.is_finished())
+        })
+        .await;
     }
 }
