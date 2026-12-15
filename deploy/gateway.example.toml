@@ -119,6 +119,9 @@ speech_final_timeout_ms = 10000
 # 补入引擎没给出的词:"off" 不补;"full" 只补消耗整个预编辑的(缺省);"prefix" 也补只消耗前缀的
 # (选中后上屏,再把剩余字母重放给各后端;重放不能保证引擎内部的上下文,所以 "prefix" 要自己打开)。
 # lexicon_inject = "full"
+# 整句修正(决策 0044):投票得到的句子里,有一段字母与词库条目相同而写法不同,就在它后面补一个换成词库写法的候选;
+# 条目分数达到 lexicon_first_threshold 才排第一。缺省 true;false 关闭。
+# lexicon_correct = true
 # 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词(万象的 userdb 就会学)。
 # 后端也可以自己声明可选特性 feature.pinshuo.dev/self-learning。缺省为空:没配置的后端按"不学习"处理,拿全额加分。
 # lexicon_self_learning = ["wanxiang"]
