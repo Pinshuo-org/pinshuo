@@ -40,3 +40,8 @@
 | [0035](0035-backend-periodic-rescan.md) | 后端周期重扫:登记只增不减,引擎列表按登记动态生成,写了的列表保留(部分取代 0029) |
 | [0036](0036-fuzzy-hotword-correction.md) | 热词的读音模糊匹配:Gateway 本地把读起来像热词的片段改回热词(默认关闭);LLM 受限纠错暂不做 |
 | [0037](0037-pinyin-personal-lexicon.md) | 个人拼音词库:Gateway 学习用户明确选过的词,给多拼音后端的候选重排和补词;分词、整句等只记选项 |
+| [0038](0038-cli-file-channel.md) | 命令行 `pinshuo`:读写设置和词表文件管理热词、术语、设置;读写规则收进 `pinshuo-config` 库;引擎启停暂不做;Skill 放在本仓库 |
+| [0039](0039-pinyin-engine-profiles.md) | 拼音引擎方案:设置面板里五个内置方案一键换一组引擎,卡片写实验数据和缺哪几路,缺的也能选;链接到按系统语言选的文档 |
+| [0040](0040-repeated-diff-shown-once.md) | 选择卡:各引擎读法完全相同的重复差异只展示一次,"N 处不同"按不同的读法数;Gateway 的字符级处数不动 |
+| [0041](0041-admin-service.md) | 管理服务 `AdminService`:命令行经 Gateway 改运行中的个人拼音词库(不用停 Gateway),连不上再改文件;引擎启停以后加在这里 |
+| [0042](0042-lexicon-on-by-default.md) | 个人拼音词库默认打开:只在两个及以上拼音后端时学习、写文件,单后端时什么也不做;`lexicon = false` 关闭(改写 0037 的默认值) |
