@@ -24,6 +24,8 @@ prepare() {
 build() {
   cd "pinshuo-$pkgver"
   export CARGO_NET_OFFLINE=true
+  # Arch 的 rustc 默认用 lld 链接,cxx-qt 的静态库顺序它处理不了(undefined symbol: cxxbridge1$...);改用 bfd。
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=bfd"
   # cxx-qt + Qt Quick,cargo 步骤在 CMake 里(--locked);Qt 由系统提供(动态链接)。
   cmake -S frontends/ui -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
