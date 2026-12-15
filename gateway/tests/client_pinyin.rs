@@ -125,7 +125,7 @@ fn gateway_config(
     request_timeout_ms: u64,
     health_interval_ms: u64,
 ) -> GatewayConfig {
-    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\n");
+    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n");
     for (id, address) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
@@ -2032,7 +2032,7 @@ fn write_config(dir: &Path, listen: &str) -> PathBuf {
     let path = dir.join("gateway.toml");
     let dead = dead_backend();
     let text = format!(
-        "[gateway]\nlisten = \"{listen}\"\n\n[[backend]]\nid = \"dead\"\naddress = \"{dead}\"\n"
+        "[gateway]\nlisten = \"{listen}\"\nlexicon_path = \"off\"\n\n[[backend]]\nid = \"dead\"\naddress = \"{dead}\"\n"
     );
     std::fs::write(&path, text).expect("写配置");
     path

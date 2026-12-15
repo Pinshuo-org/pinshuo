@@ -56,7 +56,7 @@ async fn start_frontend(backends: &[(&str, String)]) -> Frontend {
 
 /// 第三项是附加在该后端配置末尾的 TOML 行(例如 hosting、location 的声明)。
 async fn start_frontend_declared(backends: &[(&str, String, &str)]) -> Frontend {
-    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\n");
+    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n");
     for (id, address, extra) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\

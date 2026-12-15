@@ -138,7 +138,7 @@ async fn rig_full_extra(
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nspeech_final_timeout_ms = 3000\n\
          {wait_line}speech_straggler_wait_ms = {straggler_ms}\n\
-         speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\n{extra}\
+         speech_history = {history:?}\nvocabulary_dir = {vocabulary:?}\nvoice_correction = {correction}\nlexicon_path = \"off\"\n{extra}\
          speech_engines = [{}]\n",
         engines
             .iter()
@@ -2071,7 +2071,7 @@ async fn discovering_rig(dir: &Path, engines: Vec<(&str, SpeechConfig)>) -> Rig 
     let text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\ndiscover = {:?}\ndiscover_timeout_ms = 400\n\
          discover_interval_ms = 100\nspeech_final_timeout_ms = 3000\nspeech_straggler_wait_ms = 4000\n\
-         speech_choice_wait_ms = 300\nspeech_history = \"off\"\nvocabulary_dir = \"off\"\nvoice_correction = true\n",
+         speech_choice_wait_ms = 300\nspeech_history = \"off\"\nvocabulary_dir = \"off\"\nvoice_correction = true\nlexicon_path = \"off\"\n",
         dir.display().to_string()
     );
     start_text(&text, fakes).await

@@ -12,6 +12,7 @@
 //! 设计要点和与 `protocol/client/client.proto` 的对应,见各子模块的文件头注释。
 //! 日志与错误信息只含状态、错误码和会话标识,不含识别文字或拼音内容。
 
+mod admin;
 mod context;
 mod error;
 mod events;
@@ -33,7 +34,7 @@ pub(crate) mod speech_phonetic;
 mod transport;
 
 pub(crate) use context::MIN_BONUS;
-pub(crate) use pinyin_multi::letters;
+pub(crate) use pinyin_multi::{is_pinyin_letter, letters};
 pub use error::FrontendError;
 pub use lexicon_replay::{replay_selections, ReplayEntry, ReplayLane, ReplayRanks};
 pub use speech_corpus::{evaluate_file, EvalReport};

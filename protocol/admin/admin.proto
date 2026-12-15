@@ -1,0 +1,103 @@
+// 管理协议 v1:命令行 pinshuo(以后也可能是别的管理工具)与运行中的 Gateway 之间的契约。决策 0041。
+//
+// 设计要点
+// - 管理服务和客户端服务(pinshuo.client.v1)挂在 Gateway 的同一个监听上,不另开 socket:前端用的 Unix socket
+//   权限是 0600(只有本用户能连),管理请求同样只有本用户能发。监听是回环 TCP 时,本机任何进程都能连,和客户端协议
+//   一样没有额外认证;那种部署里管理接口的暴露面也一样。
+// - 第一批只有个人拼音词库(决策 0037):列出、添加或调整、删除、清空。Gateway 把词库放在内存里并定时写回文件,
+//   经这个接口改,改动立刻生效,不用停 Gateway,也不会被写回覆盖。引擎启停等以后在这里追加 RPC。
+// - 业务错误放在响应的 error 分支里(AdminError)。gRPC 状态码只用于传输和协议层面的失败。
+//
+// 演进规则(protobuf):同 client.proto。不复用字段号,新增字段一律可选,enum 的 0 值是 *_UNSPECIFIED,
+// 不兼容的改动新建 v2 包。
+//
+// 隐私约定
+// - LexiconEntry 的 letters 和 text 是用户的输入记录,不得写入日志,也不得出现在 AdminError.message 里。
+//   日志只记 RPC 名、条数和错误码。
+
+syntax = "proto3";
+
+package pinshuo.admin.v1;
+
+service AdminService {
+  // 列出个人拼音词库的全部条目:返回 Gateway 内存里的当前内容。
+  rpc LexiconList(LexiconListRequest) returns (LexiconListResponse);
+  // 添加一条;已有同一条(字母和文字都相同)就把次数改成新值。最近使用时间记成 Gateway 收到请求的时刻。
+  rpc LexiconUpsert(LexiconUpsertRequest) returns (LexiconUpsertResponse);
+  // 删除:文字等于 text 的全部条目;给了 letters 就只删字母也相同的那一条。
+  rpc LexiconRemove(LexiconRemoveRequest) returns (LexiconRemoveResponse);
+  // 清空。
+  rpc LexiconClear(LexiconClearRequest) returns (LexiconClearResponse);
+}
+
+enum AdminErrorCode {
+  ADMIN_ERROR_CODE_UNSPECIFIED = 0;
+  ADMIN_ERROR_CODE_INVALID_REQUEST = 1;   // 字段为空或不合法(拼音含非字母、文字不满足词库的收录条件、次数为 0)
+  ADMIN_ERROR_CODE_LEXICON_DISABLED = 2;  // Gateway 配置里没有开个人拼音词库(`[gateway] lexicon = false`)
+  ADMIN_ERROR_CODE_NOT_FOUND = 3;         // 删除时没有匹配的条目
+  ADMIN_ERROR_CODE_INTERNAL = 4;
+}
+
+message AdminError {
+  AdminErrorCode code = 1;
+  string message = 2; // 给人看的简短说明,不含词库里的拼音和文字
+}
+
+message LexiconEntry {
+  string letters = 1;     // 消耗的拼音字母:小写 a-z,没有撇号,ü 写成 v
+  string text = 2;
+  uint32 count = 3;
+  uint64 last_used = 4;   // 最近使用,Unix 秒
+}
+
+message LexiconListRequest {}
+message LexiconListResponse {
+  oneof outcome {
+    LexiconEntries result = 1;
+    AdminError error = 2;
+  }
+}
+message LexiconEntries {
+  repeated LexiconEntry entries = 1; // 按 (letters, text) 排序
+  // 词库有没有文件。false 表示配置成只用内存(`lexicon_path = "off"`),Gateway 退出后内容就没了。
+  bool persisted = 2;
+}
+
+message LexiconUpsertRequest {
+  string letters = 1; // Gateway 会规范化(去撇号和空格、转小写、ü 当 v)
+  string text = 2;
+  uint32 count = 3;   // 必须大于 0
+}
+message LexiconUpsertResponse {
+  oneof outcome {
+    LexiconUpserted result = 1;
+    AdminError error = 2;
+  }
+}
+message LexiconUpserted {
+  string letters = 1;        // 规范化之后的字母
+  bool created = 2;          // true 新建;false 调整了已有的一条
+  uint32 previous_count = 3; // created 为 false 时,改之前的次数
+}
+
+message LexiconRemoveRequest {
+  string text = 1;
+  optional string letters = 2;
+}
+message LexiconRemoveResponse {
+  oneof outcome {
+    LexiconRemoved result = 1;
+    AdminError error = 2;
+  }
+}
+message LexiconRemoved {
+  uint32 removed = 1;
+}
+
+message LexiconClearRequest {}
+message LexiconClearResponse {
+  oneof outcome {
+    LexiconRemoved result = 1;
+    AdminError error = 2;
+  }
+}

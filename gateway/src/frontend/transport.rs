@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::{Gateway, ListenAddress};
+use pinshuo_proto::admin::admin_service_server::AdminServiceServer;
 use pinshuo_proto::client::client_service_server::ClientServiceServer;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, UnixListener};
@@ -25,6 +26,7 @@ use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::server::Connected;
 
+use super::admin::AdminServiceImpl;
 use super::error::FrontendError;
 use super::service::ClientServiceImpl;
 use super::session::{self, ConnId, Core};
@@ -77,7 +79,11 @@ impl FrontendListener {
     pub fn serve(self, gateway: Arc<Gateway>) -> FrontendServer {
         let core = Core::new(gateway);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        let service = ClientServiceServer::new(ClientServiceImpl::new(core.clone()));
+        // 管理服务(决策 0041)和客户端服务挂在同一个监听上,连接的权限也一样。
+        let service = Services {
+            client: ClientServiceServer::new(ClientServiceImpl::new(core.clone())),
+            admin: AdminServiceServer::new(AdminServiceImpl::new(core.lexicon.clone())),
+        };
         let socket_path = self.socket_path().map(Path::to_path_buf);
         let local_addr = self.local_addr();
 
@@ -247,9 +253,15 @@ impl Drop for FrontendServer {
     }
 }
 
+/// 一个监听上挂的两个服务。
+struct Services {
+    client: ClientServiceServer<ClientServiceImpl>,
+    admin: AdminServiceServer<AdminServiceImpl>,
+}
+
 /// 在后台运行 tonic 服务,直到 `shutdown` 被触发。
 fn spawn_server<T, I>(
-    service: ClientServiceServer<ClientServiceImpl>,
+    service: Services,
     incoming: I,
     shutdown: oneshot::Receiver<()>,
 ) -> JoinHandle<Result<(), tonic::transport::Error>>
@@ -259,7 +271,8 @@ where
 {
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(service)
+            .add_service(service.client)
+            .add_service(service.admin)
             .serve_with_incoming_shutdown(incoming, async {
                 let _ = shutdown.await;
             })

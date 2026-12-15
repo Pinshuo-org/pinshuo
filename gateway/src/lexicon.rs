@@ -88,6 +88,26 @@ struct State {
     seq: u64,
 }
 
+/// 管理接口添加或调整的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upserted {
+    /// 规范化后的字母。
+    pub letters: String,
+    /// 调整已有条目时,改之前的 (次数, 最近使用);`None` 是新建。
+    pub previous: Option<(u32, u64)>,
+}
+
+/// 管理接口添加条目被拒绝的原因。不带词本身。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UpsertError {
+    #[error("拼音只能是 a-z(可带撇号和空格)且不能为空")]
+    Letters,
+    #[error("文字至少两个字,不能全是 ASCII,不能含空白和控制字符")]
+    Text,
+    #[error("次数必须大于 0")]
+    Count,
+}
+
 /// 一次写入的回执:会话留着它,用来在窗口内撤销。
 #[derive(Debug, Clone)]
 pub(crate) struct Receipt {
@@ -366,9 +386,16 @@ impl Lexicon {
 
     /// 删掉所有文字等于 `text` 的条目(不论字母)。返回删了几条。
     pub fn forget(&self, text: &str) -> usize {
+        self.forget_entry(text, None)
+    }
+
+    /// 删掉文字等于 `text` 的条目;给了 `letters`(已规范化)就只删字母也相同的那一条。返回删了几条。
+    pub fn forget_entry(&self, text: &str, letters: Option<&str>) -> usize {
         let mut state = self.write();
         let before = state.entries.len();
-        state.entries.retain(|(_, t), _| t != text);
+        state
+            .entries
+            .retain(|(l, t), _| !(t == text && letters.is_none_or(|want| want == l)));
         let removed = before - state.entries.len();
         if removed > 0 {
             state.seq += 1;
@@ -380,6 +407,77 @@ impl Lexicon {
             self.wake.notify_one();
         }
         removed
+    }
+
+    // -----------------------------------------------------------------------
+    // 管理接口(决策 0041):列出、添加或调整。只由 AdminService 调用,不经过学习门槛
+    // -----------------------------------------------------------------------
+
+    /// 词库有没有文件(拿到了锁):`false` 是只用内存,Gateway 退出后内容就没了。
+    pub fn is_persisted(&self) -> bool {
+        self.path.is_some() && self.lock.is_some()
+    }
+
+    /// 全部条目 `(字母, 文字, 次数, 最近使用)`,按 (字母, 文字) 排序。
+    pub fn snapshot(&self) -> Vec<(String, String, u32, u64)> {
+        let mut rows: Vec<_> = self
+            .read()
+            .entries
+            .iter()
+            .map(|((l, t), e)| (l.clone(), t.clone(), e.count, e.last_used))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// 添加,或把已有同一条的次数改成 `count`;最近使用时间记成现在。不满足收录条件的拒绝,错误里不带词。
+    /// 收录条件和学习门槛里与配置无关的部分一致:字母只能是拼音字母(可带撇号和空白),文字至少两个字、不含空白和控制字符、
+    /// 不是纯 ASCII;`count` 大于 0。字数上限 `max_chars` 只限制自动学习,这里不拦。
+    pub fn upsert(&self, letters: &str, text: &str, count: u32) -> Result<Upserted, UpsertError> {
+        self.upsert_at(letters, text, count, unix_now())
+    }
+
+    pub(crate) fn upsert_at(
+        &self,
+        letters: &str,
+        text: &str,
+        count: u32,
+        now: u64,
+    ) -> Result<Upserted, UpsertError> {
+        if count == 0 {
+            return Err(UpsertError::Count);
+        }
+        if letters
+            .chars()
+            .any(|c| !(crate::frontend::is_pinyin_letter(c) || c == '\'' || c == '’' || c.is_whitespace()))
+        {
+            return Err(UpsertError::Letters);
+        }
+        let letters = crate::frontend::letters(letters);
+        if letters.is_empty() {
+            return Err(UpsertError::Letters);
+        }
+        if text.chars().any(|c| c.is_whitespace() || c.is_control())
+            || text.chars().count() < 2
+            || text.is_ascii()
+        {
+            return Err(UpsertError::Text);
+        }
+        let mut state = self.write();
+        let previous = state
+            .entries
+            .insert((letters.clone(), text.to_string()), Entry { count, last_used: now });
+        state.seq += 1;
+        state.dirty = true;
+        drop(state);
+        // 超过容量时丢得分最低的(刚加的得分最高,除非容量已经塞满比它还高的)。
+        self.trim_to_capacity(now);
+        note("词库经管理接口添加或调整了 1 条");
+        self.wake.notify_one();
+        Ok(Upserted {
+            letters,
+            previous: previous.map(|e| (e.count, e.last_used)),
+        })
     }
 
     /// 清空。返回清掉几条。
@@ -1221,6 +1319,46 @@ mod tests {
         let (removed, left) = run_offline_at(&path, &OfflineAction::Clear).unwrap();
         assert_eq!((removed, left), (1, 0));
         assert_eq!(Lexicon::open(settings(), Some(path)).len(), 0);
+    }
+
+    /// 命令行 `pinshuo lexicon`(库 `pinshuo-config`)和 Gateway 各有一份读写代码;这个测试保证它们互相读得懂、
+    /// 都认同一把锁。Gateway 的 `VERSION`、行规则或锁文件名变了,这里会先失败。
+    #[test]
+    fn files_and_lock_agree_with_the_cli_library() {
+        use pinshuo_config::lexicon::{Added, Lexicon as Cli};
+        use pinshuo_config::ConfigError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexicon.jsonl");
+        let cli = Cli::new(&path);
+        // 命令行写的,Gateway 读得到,而且 count >= 2 的马上参与排名。
+        cli.add("pin'shuo", "拼说", 5, T0).unwrap();
+        cli.add("shurufa", "输入法", 1, T0).unwrap();
+        let lex = Lexicon::open(settings(), Some(path.clone()));
+        assert_eq!(lex.len(), 2);
+        assert_eq!(lex.count_for("pinshuo", "拼说"), Some(5));
+        assert_eq!(lex.count_for("shurufa", "输入法"), Some(1));
+        assert_eq!(lex.matches_at("pinshuo", T0).len(), 1);
+        // Gateway 开着的时候命令行拒绝写,但能读。
+        assert!(matches!(
+            cli.add("ceshi", "测试", 5, T0),
+            Err(ConfigError::InUse(_))
+        ));
+        assert_eq!(cli.list().unwrap().len(), 2);
+        // Gateway 学到的、写回文件的,命令行读得到。
+        learn(&lex, "ceshi", "测试", T0);
+        lex.flush().unwrap();
+        assert_eq!(cli.list().unwrap().len(), 3);
+        drop(lex);
+        // Gateway 退出后命令行可以改,Gateway 再启动读到的是改后的。
+        assert!(matches!(
+            cli.add("pinshuo", "拼说", 9, T0 + 1).unwrap(),
+            Added::Updated { count: 5, .. }
+        ));
+        assert_eq!(cli.remove("测试", None).unwrap(), 1);
+        let lex = Lexicon::open(settings(), Some(path));
+        assert_eq!(lex.len(), 2);
+        assert_eq!(lex.count_for("pinshuo", "拼说"), Some(9));
     }
 
     #[test]

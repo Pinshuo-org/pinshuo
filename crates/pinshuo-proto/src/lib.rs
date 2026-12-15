@@ -39,6 +39,11 @@ mod pinshuo {
             tonic::include_proto!("pinshuo.ui.v1");
         }
     }
+    pub mod admin {
+        pub mod v1 {
+            tonic::include_proto!("pinshuo.admin.v1");
+        }
+    }
 }
 
 /// Gateway 与后端之间的引擎协议(`pinshuo.engine.v1`)。
@@ -49,6 +54,9 @@ pub use pinshuo::client::v1 as client;
 
 /// 前端与界面辅助进程之间的界面协议(`pinshuo.ui.v1`)。
 pub use pinshuo::ui::v1 as ui;
+
+/// 命令行与 Gateway 之间的管理协议(`pinshuo.admin.v1`)。
+pub use pinshuo::admin::v1 as admin;
 
 /// 所有协议的 FileDescriptorSet(序列化形式)。契约测试用它检查字段号、名字和演进规则。
 pub const FILE_DESCRIPTOR_SET: &[u8] =

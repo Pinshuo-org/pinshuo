@@ -561,6 +561,28 @@ mod tests {
         fs::remove_dir_all(dir).ok();
     }
 
+    /// 命令行(`pinshuo-config`)写的词表,Gateway 读得到。
+    #[test]
+    fn files_written_by_the_cli_library_are_read_as_written() {
+        use pinshuo_config::vocabulary::Vocabulary as Written;
+        let dir = tempdir("cli-written");
+        let written = Written::new(&dir);
+        written.add_voice_hotword("拼说").unwrap();
+        written
+            .add_term("HagiCode", &["哈基扣".to_string(), "Hegic Code".to_string()])
+            .unwrap();
+        let source = VocabularySource::new(Some(dir.clone()));
+        let (v, _) = source.current();
+        assert_eq!(v.phrases(), vec!["HagiCode", "拼说"]);
+        assert_eq!(v.correct("哈基扣 hegic code", false).text, "HagiCode HagiCode");
+        // 删掉之后也读不到了。
+        std::thread::sleep(RECHECK + Duration::from_millis(50));
+        written.remove_voice_hotword("拼说").unwrap();
+        written.remove_term("HagiCode", None).unwrap();
+        assert!(source.current().0.is_empty());
+        fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn missing_directory_and_off_are_empty() {
         let source = VocabularySource::new(Some(PathBuf::from("/nonexistent/pinshuo-vocab")));

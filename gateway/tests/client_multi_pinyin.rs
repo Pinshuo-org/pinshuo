@@ -151,9 +151,11 @@ fn config_text(
     lane_wait_ms: u64,
     extra: &str,
 ) -> String {
+    // 词库默认打开(决策 0042):测试一律只放内存,不碰真实的数据目录;要测落盘的用例自己在 extra 里写 lexicon_path。
+    let lexicon_path = if extra.contains("lexicon_path") { "" } else { "lexicon_path = \"off\"\n" };
     let mut text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\npinyin_lane_wait_ms = {lane_wait_ms}\n\
-         pinyin_settle_delay_ms = 30\npinyin_engines = [{}]\n{extra}\n",
+         pinyin_settle_delay_ms = 30\npinyin_engines = [{}]\n{lexicon_path}{extra}\n",
         pinyin_engines
             .iter()
             .map(|id| format!("\"{id}\""))
@@ -1859,7 +1861,7 @@ async fn discovering_rig(dir: &Path, specs: Vec<Fake>) -> Rig {
     }
     let text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\ndiscover = {:?}\ndiscover_timeout_ms = 400\n\
-         discover_interval_ms = 100\npinyin_lane_wait_ms = 150\npinyin_settle_delay_ms = 30\n",
+         discover_interval_ms = 100\npinyin_lane_wait_ms = 150\npinyin_settle_delay_ms = 30\nlexicon_path = \"off\"\n",
         dir.display().to_string()
     );
     start_text(&text, fakes, true).await
@@ -2045,12 +2047,12 @@ async fn lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_c
 async fn lexicon_disabled_creates_no_file_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lexicon.jsonl");
-    // 配了路径但没打开词库(缺省关):不学习,不建文件。
+    // 配了路径但明确关了词库(缺省是开,决策 0042):不学习,不建文件。
     let mut rig = rig_extra(
         vec![fake("a", xiyou()), fake("b", xiyou())],
         150,
         true,
-        &format!("lexicon_path = \"{}\"\n", path.display()),
+        &format!("lexicon = false\nlexicon_path = \"{}\"\n", path.display()),
     )
     .await;
     let session = open(&mut rig.client).await;
@@ -2459,4 +2461,166 @@ async fn lexicon_injected_selection_counts_and_rolls_back() {
     let counted = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
     assert_eq!(page_texts(&counted)[0], "洗油", "补入的候选选中也计数:{counted:?}");
     rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 管理接口:经 AdminService 改运行中的个人词库(决策 0041)
+// ---------------------------------------------------------------------------
+
+mod admin_rpc {
+    use super::*;
+    use pinshuo_proto::admin::admin_service_client::AdminServiceClient;
+    use pinshuo_proto::admin::{
+        lexicon_clear_response, lexicon_list_response, lexicon_remove_response,
+        lexicon_upsert_response, AdminErrorCode, LexiconClearRequest, LexiconEntries,
+        LexiconListRequest, LexiconRemoveRequest, LexiconUpsertRequest,
+    };
+
+    async fn admin(rig: &Rig) -> AdminServiceClient<Channel> {
+        let addr = rig.server.local_addr().expect("TCP 监听有地址");
+        let channel = bounded(
+            "连接管理服务",
+            Endpoint::from_shared(format!("http://{addr}")).unwrap().connect(),
+        )
+        .await
+        .expect("同一个监听上应有管理服务");
+        AdminServiceClient::new(channel)
+    }
+
+    async fn list(admin: &mut AdminServiceClient<Channel>) -> LexiconEntries {
+        match bounded("LexiconList", admin.lexicon_list(LexiconListRequest {}))
+            .await
+            .unwrap()
+            .into_inner()
+            .outcome
+        {
+            Some(lexicon_list_response::Outcome::Result(entries)) => entries,
+            other => panic!("列出应成功:{other:?}"),
+        }
+    }
+
+    async fn upsert(
+        admin: &mut AdminServiceClient<Channel>,
+        letters: &str,
+        text: &str,
+        count: u32,
+    ) -> lexicon_upsert_response::Outcome {
+        bounded(
+            "LexiconUpsert",
+            admin.lexicon_upsert(LexiconUpsertRequest {
+                letters: letters.into(),
+                text: text.into(),
+                count,
+            }),
+        )
+        .await
+        .unwrap()
+        .into_inner()
+        .outcome
+        .expect("有结果")
+    }
+
+    #[tokio::test]
+    async fn an_entry_added_through_the_admin_service_changes_the_next_composition() {
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, LEX).await;
+        let mut admin = admin(&rig).await;
+        let session = open(&mut rig.client).await;
+        let before = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&before)[0], "西游");
+        key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+        // 次数 9:够得上首位门槛,不靠选词学习。
+        match upsert(&mut admin, "Xi'You", "洗油", 9).await {
+            lexicon_upsert_response::Outcome::Result(done) => {
+                assert_eq!(done.letters, "xiyou");
+                assert!(done.created);
+            }
+            other => panic!("{other:?}"),
+        }
+        let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&after)[0], "洗油", "{after:?}");
+        key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+        // 同一条再添加是调整。
+        match upsert(&mut admin, "xiyou", "洗油", 3).await {
+            lexicon_upsert_response::Outcome::Result(done) => {
+                assert!(!done.created);
+                assert_eq!(done.previous_count, 9);
+            }
+            other => panic!("{other:?}"),
+        }
+        let entries = list(&mut admin).await;
+        assert!(!entries.persisted, "lexicon_path = off 只用内存");
+        assert_eq!(entries.entries.len(), 1);
+        assert_eq!(entries.entries[0].count, 3);
+
+        // 删除后不再起作用;再删一次是 NOT_FOUND。
+        let removed = admin
+            .lexicon_remove(LexiconRemoveRequest {
+                text: "洗油".into(),
+                letters: Some("xi'you".into()),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .outcome;
+        assert!(matches!(removed, Some(lexicon_remove_response::Outcome::Result(r)) if r.removed == 1));
+        let again = admin
+            .lexicon_remove(LexiconRemoveRequest {
+                text: "洗油".into(),
+                letters: None,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .outcome;
+        assert!(
+            matches!(again, Some(lexicon_remove_response::Outcome::Error(e)) if e.code == AdminErrorCode::NotFound as i32)
+        );
+        let last = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&last)[0], "西游");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn bad_entries_are_refused_without_echoing_them_and_clear_empties() {
+        let rig = rig_extra(vec![fake("a", xiyou())], 150, true, LEX).await;
+        let mut admin = admin(&rig).await;
+        for (letters, text, count) in [("xi1you", "洗油", 5), ("xiyou", "a", 5), ("xiyou", "xiyou", 5), ("xiyou", "洗油", 0)] {
+            match upsert(&mut admin, letters, text, count).await {
+                lexicon_upsert_response::Outcome::Error(e) => {
+                    assert_eq!(e.code, AdminErrorCode::InvalidRequest as i32);
+                    assert!(!e.message.contains("洗油"), "错误信息不带词:{}", e.message);
+                }
+                other => panic!("{letters} {text} {count}:{other:?}"),
+            }
+        }
+        assert!(list(&mut admin).await.entries.is_empty());
+        upsert(&mut admin, "xiyou", "洗油", 5).await;
+        upsert(&mut admin, "ceshi", "测试", 5).await;
+        let cleared = admin
+            .lexicon_clear(LexiconClearRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .outcome;
+        assert!(matches!(cleared, Some(lexicon_clear_response::Outcome::Result(r)) if r.removed == 2));
+        assert!(list(&mut admin).await.entries.is_empty());
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn every_call_says_so_when_the_lexicon_is_off() {
+        let rig = rig_extra(vec![fake("a", xiyou())], 150, true, "lexicon = false\n").await;
+        let mut admin = admin(&rig).await;
+        let listed = admin.lexicon_list(LexiconListRequest {}).await.unwrap().into_inner().outcome;
+        assert!(
+            matches!(listed, Some(lexicon_list_response::Outcome::Error(e)) if e.code == AdminErrorCode::LexiconDisabled as i32)
+        );
+        assert!(matches!(
+            upsert(&mut admin, "xiyou", "洗油", 5).await,
+            lexicon_upsert_response::Outcome::Error(e) if e.code == AdminErrorCode::LexiconDisabled as i32
+        ));
+        rig.finish().await;
+    }
 }

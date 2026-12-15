@@ -164,9 +164,10 @@ pub struct GatewaySection {
     /// 不写:`$XDG_DATA_HOME/pinshuo/context/apps`;写 `"off"` 不读应用档案(光标前文字的信号仍然有效)。
     #[serde(default)]
     pub context_dir: Option<String>,
-    /// 个人拼音词库(决策 0037)的总开关。**默认 false**:词库会把用户选过的词写到本机文件,所以要用户自己打开。
-    /// 关闭时 Gateway 不读、不写、不应用词库,行为与没有这个功能时完全相同。只作用于多拼音后端的融合路径。
-    #[serde(default)]
+    /// 个人拼音词库(决策 0037)的总开关。**默认 true**(决策 0042):词库只在多拼音后端的融合路径里学习和应用,
+    /// 单后端时不学、不改候选,所以没有第二个拼音后端就什么也不会写进词库文件;有了第二个后端,学到的词自动记到本机文件。
+    /// 写 `false` 关闭:Gateway 不读、不写、不应用词库,行为与没有这个功能时完全相同。
+    #[serde(default = "default_lexicon")]
     pub lexicon: bool,
     /// 词库文件。不写:`$XDG_DATA_HOME/pinshuo/lexicon.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);
     /// 写 `"off"` 只放内存、不落盘。目录 0700,文件 0600。
@@ -361,6 +362,10 @@ fn default_pinyin_depth_wait_ms() -> u64 {
 }
 
 fn default_voice_correction() -> bool {
+    true
+}
+
+fn default_lexicon() -> bool {
     true
 }
 
@@ -801,7 +806,7 @@ address = "unix:/tmp/a.sock"
     #[test]
     fn lexicon_defaults() {
         let g = parse("").unwrap().gateway;
-        assert!(!g.lexicon, "词库默认关闭:它把用户选过的词写到本机文件");
+        assert!(g.lexicon, "词库默认打开(决策 0042):只在多拼音后端的融合路径里学习");
         assert_eq!(g.lexicon_path, None);
         assert_eq!(g.lexicon_capacity, 5000);
         assert_eq!(g.lexicon_half_life_days, 30);
@@ -810,6 +815,11 @@ address = "unix:/tmp/a.sock"
         assert_eq!(g.lexicon_inject, InjectMode::Full);
         assert!(g.lexicon_self_learning.is_empty());
         assert_eq!(g.lexicon_self_learning_factor, 0.0);
+    }
+
+    #[test]
+    fn lexicon_can_be_switched_off() {
+        assert!(!parse("lexicon = false").unwrap().gateway.lexicon);
     }
 
     #[test]
