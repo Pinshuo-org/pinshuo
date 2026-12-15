@@ -1,0 +1,19 @@
+[package]
+name = "pinshuo-config"
+description = "拼说的设置文件和词表文件的读写规则:配置目录、每个设置项的取值和校验、热词、语音术语与个人拼音词库的增删。纯逻辑,不依赖任何输入法框架;命令行 pinshuo 用它,前端核心复用其中的目录规则(决策 0038)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_config"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pinshuo-symbols = { path = "../pinshuo-symbols" }
+tempfile.workspace = true

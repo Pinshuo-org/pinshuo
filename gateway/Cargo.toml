@@ -33,6 +33,8 @@ tower = { workspace = true, features = ["util"] }
 [dev-dependencies]
 # 测试用的假后端只作开发依赖,运行时的 Gateway 不依赖它。
 pinshuo-backend-fake = { path = "../backends/fake" }
+# 命令行 pinshuo 写词表的规则(决策 0038):测试里用它写文件,确认 Gateway 读得到。
+pinshuo-config = { path = "../crates/pinshuo-config" }
 libc.workspace = true
 tempfile.workspace = true
 tokio-stream.workspace = true
