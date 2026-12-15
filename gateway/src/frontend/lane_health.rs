@@ -278,6 +278,12 @@ impl LaneTracker {
         Some((deadline.as_secs_f64() / per_letter).floor() as usize)
     }
 
+    /// 这一路每个字母的耗时估计(毫秒),日志用;还没有样本时为空。
+    pub(crate) fn per_letter_ms(&self, id: &str) -> Option<u64> {
+        let per_letter = self.lanes.get(id)?.per_letter?;
+        Some((per_letter * 1000.0).round() as u64)
+    }
+
     /// 被淘汰过的总次数(状态显示用)。
     pub(crate) fn evictions(&self, id: &str) -> u32 {
         self.lanes.get(id).map_or(0, |l| l.evictions)

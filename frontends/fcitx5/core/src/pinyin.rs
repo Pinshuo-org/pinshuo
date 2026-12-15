@@ -84,12 +84,14 @@ impl Pinyin {
     }
 
     /// 输入上下文(决策 0022):聚焦和周围文字变化时由壳调用。`kind` 是 `InputFieldKind` 的取值;
-    /// `surrounding` 为 `None` 表示应用没有提供周围文字。没有开启采集(`PINSHUO_CONTEXT`)时什么也不做。
+    /// `surrounding` 为 `None` 表示应用没有提供周围文字。没有开启采集(`PINSHUO_CONTEXT`)时,只有敏感输入框会发出东西:
+    /// 一个只有类型的上下文(决策 0037),让 Gateway 不学这一段组合;其他输入框清空上下文,什么也不发。
     pub fn set_context(&self, app_id: &str, kind: i32, surrounding: Option<&str>, cursor_chars: usize) {
+        let kind = pb::InputFieldKind::try_from(kind).unwrap_or(pb::InputFieldKind::Unspecified);
         if !input_context::enabled() {
+            self.controller.set_input_context(input_context::kind_only(kind));
             return;
         }
-        let kind = pb::InputFieldKind::try_from(kind).unwrap_or(pb::InputFieldKind::Unspecified);
         self.controller
             .set_input_context(input_context::build(app_id, kind, surrounding, cursor_chars));
     }

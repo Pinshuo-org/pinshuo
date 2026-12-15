@@ -202,6 +202,8 @@ struct Inner {
     quotes: QuoteState,
     /// 输入上下文(决策 0022):适配层在聚焦和周围文字变化时更新,一次组合的第一个按键带上它。
     input_context: RefCell<Option<pinshuo_proto::client::InputContext>>,
+    /// 上一次按键让一个词上屏了(并且之后没有别的按键):下一个键若是退格,就是"刚上屏就删掉"(决策 0037)。
+    just_committed: Cell<bool>,
 }
 
 /// 取此刻的符号模式。
@@ -295,6 +297,7 @@ impl PinyinController {
                 symbols: RefCell::new(Rc::new(current_symbol_mode)),
                 quotes: QuoteState::new(),
                 input_context: RefCell::new(None),
+                just_committed: Cell::new(false),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -533,6 +536,7 @@ impl Inner {
     }
 
     fn key(&self, keysym: u32) -> bool {
+        let after_commit = self.just_committed.replace(false); // 任何按键都结束"紧接着"的窗口
         if self.session.voice_active() {
             return false;
         }
@@ -552,6 +556,9 @@ impl Inner {
         }
 
         if !self.view.borrow().composing {
+            if virtual_key == VK_BACKSPACE && after_commit {
+                self.retract_last_commit();
+            }
             if !is_letter(virtual_key) {
                 if let Some(card) = &self.card {
                     card.end_run(); // 一轮连续输入以一个交还应用的键结束:累计行清空
@@ -597,6 +604,7 @@ impl Inner {
     }
 
     fn reset_by_application(&self) {
+        self.just_committed.set(false);
         if let Some(input) = self.streaming_input() {
             input.reset(); // 取消还没回来的解析请求;Gateway 一侧没有组合要重置
             return;
@@ -609,7 +617,22 @@ impl Inner {
         self.drop_composition();
     }
 
+    /// 刚上屏就按退格:告诉 Gateway 撤销那次计数。退格本身仍交还应用(它删掉刚上屏的字)。失败只记日志。
+    fn retract_last_commit(&self) {
+        if !self.session.is_open() {
+            return;
+        }
+        if let Err(failure) = self
+            .session
+            .client()
+            .pinyin_retract_last_commit(&self.session.id())
+        {
+            self.host.log_warn(&format!("pinshuo: {}", failure.detail));
+        }
+    }
+
     fn release_session(&self) {
+        self.just_committed.set(false);
         if let Some(input) = self.streaming_input() {
             input.reset();
         } else if self.view.borrow().composing && self.session.is_open() {
@@ -682,6 +705,7 @@ impl Inner {
         if reply.outcome == PinyinOutcome::Committed && !reply.commit_text.is_empty() {
             self.host.commit(&reply.commit_text);
             committed = reply.commit_text.clone();
+            self.just_committed.set(true);
         }
         let composing = !reply.preedit.is_empty();
         self.set_composing(composing);

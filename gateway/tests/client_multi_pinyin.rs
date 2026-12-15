@@ -58,6 +58,10 @@ struct Fake {
     depth: u32,
     /// 拼音优先级(声明的 `pinyin-priority`);`None` 为不声明,用默认的 100。
     priority: Option<u32>,
+    /// 声明特性 `self-learning`(后端自己会学习,决策 0037)。
+    self_learning: bool,
+    /// 声明特性 `key-batch` 并处理 `more_keys`(决策 0033)。
+    key_batch: bool,
 }
 
 fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fake {
@@ -69,6 +73,8 @@ fn fake(id: &'static str, lexicon: Vec<(&'static str, Vec<&'static str>)>) -> Fa
         apostrophes: false,
         depth: 0,
         priority: None,
+        self_learning: false,
+        key_batch: false,
     }
 }
 
@@ -114,6 +120,8 @@ fn fake_config(spec: &Fake) -> FakeConfig {
                 )
             })
             .collect(),
+        self_learning: spec.self_learning,
+        key_batch: spec.key_batch,
         priorities: spec
             .priority
             .map(|p| vec![(EngineCapability::Pinyin, p)])
@@ -1926,5 +1934,529 @@ async fn a_single_backend_composition_does_not_switch_to_multi_when_one_register
     key(&mut rig.client, &session, VK_ESC).await.expect("Esc 应成功");
     let next = type_letters(&mut rig.client, &session, "ni").await;
     assert_eq!(lane_ids(&next), ["alpha", "beta"]);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 个人词库(决策 0037)
+// ---------------------------------------------------------------------------
+
+/// 打开词库,只放内存(不碰磁盘)。
+const LEX: &str = "lexicon = true\nlexicon_path = \"off\"\n";
+
+/// 一串 5 个字母的拼音 `xiyou`,六个都是两个字的候选,整段消耗。
+fn xiyou() -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![("xiyou", vec!["西游", "喜悠", "细游", "洗油", "西优", "惜有"])]
+}
+
+/// 开一段组合:第一个键带上下文和后端偏好,其余是普通按键。返回最后一次的结果。
+async fn compose(
+    client: &mut Client,
+    session: &str,
+    letters: &str,
+    context: Option<pb::InputContext>,
+    prefer: &[&str],
+) -> PinyinResult {
+    let mut chars = letters.chars();
+    let first = chars.next().expect("至少一个字母");
+    let mut last = key_full(client, session, letter(first), context, prefer)
+        .await
+        .unwrap_or_else(|e| panic!("按键 {first} 失败:{e:?}"));
+    for c in chars {
+        last = key(client, session, letter(c))
+            .await
+            .unwrap_or_else(|e| panic!("按键 {c} 失败:{e:?}"));
+    }
+    last
+}
+
+/// 用数字键选当前页的第 `n` 个(从 1 起),必须上屏。
+async fn choose(client: &mut Client, session: &str, n: u32) -> PinyinResult {
+    let result = key(client, session, digit(n))
+        .await
+        .unwrap_or_else(|e| panic!("选词 {n} 失败:{e:?}"));
+    assert_eq!(result.code, PinyinOutcome::Committed as i32, "{result:?}");
+    result
+}
+
+/// 选同一个词 `times` 次:每次开一段新的组合,在当前页里找到 `word` 再选它(它的位置会随学习前移,不能按固定序号选)。
+async fn choose_repeatedly(
+    client: &mut Client,
+    session: &str,
+    letters: &str,
+    word: &str,
+    times: usize,
+    prefer: &[&str],
+) -> String {
+    let mut text = String::new();
+    for _ in 0..times {
+        let result = compose(client, session, letters, None, prefer).await;
+        let at = page_texts(&result)
+            .iter()
+            .position(|t| *t == word)
+            .unwrap_or_else(|| panic!("当前页里没有 {word}:{result:?}"));
+        text = choose(client, session, at as u32 + 1).await.commit_text;
+    }
+    text
+}
+
+#[tokio::test]
+async fn lexicon_word_selected_repeatedly_moves_earlier() {
+    // 一个词的加分要得分到 2 才够 0022 的最小加分,而得分随时间衰减,所以 2 次是临界、第 3 次起稳定生效。
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        LEX,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let before = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&before), ["西游", "喜悠", "细游", "洗油", "西优"]);
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+    let text = choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 3, &[]).await;
+    assert_eq!(text, "洗油");
+
+    // 第 4 次:洗油 排到首项之后(得分 3,不到首位阈值 5,首项不变)。
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after), ["西游", "洗油", "喜悠", "细游", "西优"]);
+    assert_eq!(total(&after), total(&before), "只换序,不增减候选");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_candidate() {
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("{LEX}lexicon_first_threshold = 3.0\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 3, &[]).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after)[0], "洗油", "得分到阈值,取代首项:{after:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_disabled_creates_no_file_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexicon.jsonl");
+    // 配了路径但没打开词库(缺省关):不学习,不建文件。
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("lexicon_path = \"{}\"\n", path.display()),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after), ["西游", "喜悠", "细游", "洗油", "西优"]);
+    rig.finish().await;
+    assert!(!path.exists(), "没打开词库不该建文件");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "目录里不该有任何东西");
+}
+
+#[tokio::test]
+async fn lexicon_single_backend_and_resolve_are_unchanged() {
+    // 单后端:走原来的路径,词库打开也不改候选顺序,也不学习。
+    let mut single = rig_extra(vec![fake("a", xiyou())], 150, true, LEX).await;
+    let session = open(&mut single.client).await;
+    choose_repeatedly(&mut single.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let after = type_letters(&mut single.client, &session, "xiyou").await;
+    assert_eq!(page_texts(&after), ["西游", "喜悠", "细游", "洗油", "西优"]);
+    single.finish().await;
+
+    // 多后端:在组合里学到的词,不改 PinyinResolve 的结果(分段解析不走个人词库)。
+    let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, LEX).await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+    resolve(&mut rig.client, &session, 1, 1, "xiyou", 0).await.expect("应接受");
+    let pushes = collect_segment(&mut events, 1, 1).await;
+    let last = pushes.last().expect("推送");
+    assert_eq!(last.texts[..5], ["西游", "喜悠", "细游", "洗油", "西优"], "{last:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_prefix_selection_is_keyed_by_consumed_letters() {
+    // 预编辑 xiyouji,候选只吃前 5 个字母(xiyou)。学到的键是 xiyou,不是整段 xiyouji。
+    let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, LEX).await;
+    let session = open(&mut rig.client).await;
+    for _ in 0..3 {
+        let result = compose(&mut rig.client, &session, "xiyouji", None, &[]).await;
+        let at = page_texts(&result).iter().position(|t| *t == "洗油").expect("有 洗油");
+        let committed = choose(&mut rig.client, &session, at as u32 + 1).await;
+        assert_eq!(committed.commit_text, "洗油");
+        assert_eq!(committed.preedit, "ji", "剩下没上屏的拼音");
+        key(&mut rig.client, &session, VK_ESC).await.expect("取消剩余");
+    }
+    // 只打 xiyou 也命中,而且排序受益。
+    let short = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&short)[1], "洗油", "{short:?}");
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+    // 再打 xiyouji:同一个词同样靠前。
+    let long = compose(&mut rig.client, &session, "xiyouji", None, &[]).await;
+    assert_eq!(page_texts(&long)[1], "洗油", "{long:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_self_learning_backend_gets_no_boost() {
+    // 两个后端都声明了 self-learning:每个候选的来源都是自学习的,系数缺省 0,词库不加分。
+    let learning = |id| Fake { self_learning: true, ..fake(id, xiyou()) };
+    let mut rig = rig_extra(vec![learning("a"), learning("b")], 150, true, LEX).await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after), ["西游", "喜悠", "细游", "洗油", "西优"], "{after:?}");
+    rig.finish().await;
+
+    // 配置里列出同样有效;只列一个后端时,候选有来源不自学习,仍然加分。
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("{LEX}lexicon_self_learning = [\"a\", \"b\"]\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after), ["西游", "喜悠", "细游", "洗油", "西优"], "{after:?}");
+    rig.finish().await;
+
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("{LEX}lexicon_self_learning = [\"a\"]\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &[]).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after)[1], "洗油", "混合来源拿全额加分:{after:?}");
+    rig.finish().await;
+}
+
+fn sensitive_context() -> pb::InputContext {
+    pb::InputContext {
+        app_id: String::new(),
+        field_kind: pb::InputFieldKind::Sensitive as i32,
+        before_cursor: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn lexicon_sensitive_marker_creates_no_entry_even_with_context_rerank_off() {
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("{LEX}context_rerank = false\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    // 敏感输入框里选 4 次:一条也不学。
+    for _ in 0..4 {
+        compose(&mut rig.client, &session, "xiyou", Some(sensitive_context()), &[]).await;
+        choose(&mut rig.client, &session, 4).await;
+    }
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after), ["西游", "喜悠", "细游", "洗油", "西优"], "敏感输入框里不该学习:{after:?}");
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+    // 之后的普通组合照常学习:标记只管那一段组合。
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 3, &[]).await;
+    let learned = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&learned)[1], "洗油", "{learned:?}");
+    rig.finish().await;
+}
+
+/// 刚上屏就退格:前端发一次带撤销标志的 `PinyinReset`。
+async fn retract(client: &mut Client, session: &str) {
+    client
+        .pinyin_reset(pb::PinyinResetRequest {
+            session_id: session.to_string(),
+            retract_last_commit: true,
+        })
+        .await
+        .expect("撤销");
+}
+
+#[tokio::test]
+async fn lexicon_retract_rolls_back_and_a_newer_write_blocks_it() {
+    // 阈值 3.5:第 4 次选择后洗油排到首位,撤销那一次就回到第二位。
+    let mut rig = rig_extra(
+        vec![fake("a", xiyou()), fake("b", xiyou())],
+        150,
+        true,
+        &format!("{LEX}lexicon_first_threshold = 3.5\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 3, &[]).await;
+
+    // 第 4 次选择,紧接着撤销:这次计数被拿掉。
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 1, &[]).await;
+    retract(&mut rig.client, &session).await;
+    let after = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&after)[0], "西游", "撤销后得分回到 3,不到首位阈值:{after:?}");
+    assert_eq!(page_texts(&after)[1], "洗油");
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+    // 同一次上屏只能撤销一次:再撤销没有效果。
+    retract(&mut rig.client, &session).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 1, &[]).await; // 回到 4
+    // 上屏之后又开始了新的组合:撤销标志对旧的写入不再有效(且组合中不撤销)。
+    compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    retract(&mut rig.client, &session).await;
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+    retract(&mut rig.client, &session).await;
+    let kept = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&kept)[0], "洗油", "新组合开始后旧写入不能再撤销:{kept:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_retract_without_a_lexicon_or_a_write_is_harmless() {
+    let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, "").await;
+    let session = open(&mut rig.client).await;
+    retract(&mut rig.client, &session).await;
+    let page = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+    assert_eq!(page_texts(&page), ["西游", "喜悠", "细游", "洗油", "西优"]);
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// 个人词库:候选补入(决策 0037 D6,第 2 档)
+// ---------------------------------------------------------------------------
+
+/// 只有两个候选的 `xiyou`:没有 洗油。
+fn xiyou_short() -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![("xiyou", vec!["西游", "喜悠"])]
+}
+
+/// 三个假后端:a、b 的 `xiyou` 里没有 洗油,c 有。先偏好 c 把 洗油 选 `times` 次让词库记住,
+/// 之后偏好 a、b(c 不参与)时 洗油 只能由词库补入。
+async fn injection_rig(extra: &str, c_apostrophes: bool) -> (Rig, String) {
+    let c = if c_apostrophes {
+        fake_apostrophes("c", xiyou())
+    } else {
+        fake("c", xiyou())
+    };
+    let mut rig = rig_extra(
+        vec![
+            fake("a", xiyou_short()),
+            fake("b", xiyou_short()),
+            c,
+        ],
+        150,
+        true,
+        &format!("{LEX}{extra}"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 4, &["c"]).await;
+    (rig, session)
+}
+
+#[tokio::test]
+async fn lexicon_injects_a_whole_preedit_candidate_and_selecting_it_commits() {
+    let (mut rig, session) = injection_rig("", false).await;
+    let page = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    let texts = page_texts(&page);
+    let at = texts.iter().position(|t| *t == "洗油").unwrap_or_else(|| panic!("词库该补入 洗油:{page:?}"));
+    assert!(page_sources(&page)[at].is_empty(), "补入的候选没有引擎来源:{:?}", page_sources(&page));
+    assert!(page_sources(&page).iter().enumerate().all(|(i, s)| i == at || !s.is_empty()));
+
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let committed = select(&mut rig.client, &session, at as u32, snapshot).await.expect("选补入的候选");
+    assert_eq!(committed.commit_text, "洗油");
+    assert_eq!(committed.code, PinyinOutcome::Committed as i32);
+    assert!(committed.preedit.is_empty(), "整段候选上屏后组合结束:{committed:?}");
+    assert!(committed.page.is_none() || page_texts(&committed).is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_engine_state_stays_clean_after_an_injected_select() {
+    let (mut rig, session) = injection_rig("", false).await;
+    let page = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入");
+    let resets_before: Vec<u64> = stats(&rig).iter().map(|s| s.resets).collect();
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    select(&mut rig.client, &session, at as u32, snapshot).await.expect("选");
+    // 参与的 a、b 都被重置,后端里没有残留的组合。
+    let after = stats(&rig);
+    for i in 0..2 {
+        assert!(after[i].composing.is_none(), "后端 {i} 里不该还有组合:{:?}", after[i]);
+        assert!(after[i].resets > resets_before[i], "后端 {i} 应被重置");
+    }
+    // 下一段组合照常。
+    let next = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    assert!(page_texts(&next).contains(&"西游"));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_stale_snapshot_on_an_injected_candidate_is_rejected() {
+    let (mut rig, session) = injection_rig("", false).await;
+    let first = type_letters_with(&mut rig.client, &session, "xiyo", &["a", "b"]).await;
+    let old = first.page.as_ref().unwrap().snapshot;
+    let page = key(&mut rig.client, &session, letter('u')).await.expect("u");
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入");
+    let stale = select(&mut rig.client, &session, at as u32, old).await.expect_err("旧快照应被拒绝");
+    assert_eq!(stale.code, ClientErrorCode::StaleCandidates as i32);
+    // 当前快照仍然可以选。
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let ok = select(&mut rig.client, &session, at as u32, snapshot).await.expect("当前快照");
+    assert_eq!(ok.commit_text, "洗油");
+    rig.finish().await;
+}
+
+/// 第一个键带后端偏好,其余是普通按键。
+async fn type_letters_with(client: &mut Client, session: &str, letters: &str, prefer: &[&str]) -> PinyinResult {
+    compose(client, session, letters, None, prefer).await
+}
+
+const LONG: &str = "xiyounihao";
+
+/// 前缀补入的场景:a、b(可慢、可声明 key-batch)的 `xiyou` 里没有 洗油,c 有。
+/// 先偏好 c,在 `xiyounihao` 里选 洗油(只消耗 `xiyou`)4 次,让词库记住 (xiyou, 洗油)。
+async fn prefix_rig(a: Fake, b: Fake) -> (Rig, String) {
+    let mut rig = rig_extra(
+        vec![a, b, fake("c", xiyou())],
+        150,
+        true,
+        &format!("{LEX}lexicon_inject = \"prefix\"\n"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    for _ in 0..4 {
+        let page = compose(&mut rig.client, &session, LONG, None, &["c"]).await;
+        let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("c 给出 洗油");
+        let done = choose(&mut rig.client, &session, at as u32 + 1).await;
+        assert_eq!(done.preedit, "nihao", "只消耗了 xiyou:{done:?}");
+        key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+    }
+    (rig, session)
+}
+
+#[tokio::test]
+async fn lexicon_injected_prefix_candidate_replays_the_remaining_letters() {
+    let (mut rig, session) = prefix_rig(fake("a", xiyou_short()), fake("b", xiyou_short())).await;
+    let page = compose(&mut rig.client, &session, LONG, None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("前缀模式补入 洗油");
+    assert!(page_sources(&page)[at].is_empty());
+
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let done = select(&mut rig.client, &session, at as u32, snapshot).await.expect("选补入的前缀候选");
+    assert_eq!(done.commit_text, "洗油");
+    assert_eq!(done.preedit, "nihao", "剩余的拼音留在预编辑里:{done:?}");
+    // 接下来的候选是剩余拼音 nihao 的,不是 xiyounihao 的。
+    assert_eq!(&page_texts(&done)[..2], ["你好", "尼豪"], "{done:?}");
+    // a、b 的后端里正好是剩余字母,按顺序重放。
+    for s in &stats(&rig)[..2] {
+        assert_eq!(s.composing.as_ref().map(|c| c.1.as_str()), Some("nihao"), "{s:?}");
+    }
+    // 之后可以接着选。
+    let next = select(&mut rig.client, &session, 0, done.page.as_ref().unwrap().snapshot).await.expect("接着选");
+    assert_eq!(next.commit_text, "你好");
+    assert!(next.preedit.is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_injected_prefix_replay_is_batched_where_the_backend_declares_key_batch() {
+    let batching = |id| Fake { key_batch: true, ..fake(id, xiyou_short()) };
+    let (mut rig, session) = prefix_rig(batching("a"), batching("b")).await;
+    let page = compose(&mut rig.client, &session, LONG, None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入");
+    let batches_before: Vec<u64> = stats(&rig).iter().map(|s| s.batches).collect();
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let done = select(&mut rig.client, &session, at as u32, snapshot).await.expect("选");
+    assert_eq!(done.preedit, "nihao");
+    for (i, s) in stats(&rig)[..2].iter().enumerate() {
+        assert!(s.batches > batches_before[i], "后端 {i} 应收到整批的剩余字母:{s:?}");
+        assert_eq!(s.composing.as_ref().map(|c| c.1.as_str()), Some("nihao"));
+    }
+    rig.finish().await;
+}
+
+fn slow_by(ms: u64, id: &'static str) -> Fake {
+    Fake { faults: Faults { delay: Duration::from_millis(ms), ..Faults::default() }, ..fake(id, xiyou_short()) }
+}
+
+#[tokio::test]
+async fn lexicon_slow_secondary_lane_leaves_the_composition() {
+    // b 每次调用慢 40 ms:逐个字母敲还赶得上,但重放 5 个字母放不进 150 ms,这一路退出本段组合。
+    let (mut rig, session) = prefix_rig(fake("a", xiyou_short()), slow_by(40, "b")).await;
+    let page = compose(&mut rig.client, &session, LONG, None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入");
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let done = select(&mut rig.client, &session, at as u32, snapshot).await.expect("选");
+    assert_eq!(done.commit_text, "洗油");
+    assert_eq!(done.preedit, "nihao");
+    let lanes = page_lanes(&done);
+    assert!(lanes.iter().any(|(id, active)| id == "a" && *active), "{lanes:?}");
+    assert!(lanes.iter().any(|(id, active)| id == "b" && !*active), "慢的一路退出:{lanes:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_replay_failing_everywhere_commits_and_ends_the_composition() {
+    let (mut rig, session) = prefix_rig(slow_by(40, "a"), slow_by(40, "b")).await;
+    let page = compose(&mut rig.client, &session, LONG, None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入");
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let done = select(&mut rig.client, &session, at as u32, snapshot).await.expect("选");
+    assert_eq!(done.commit_text, "洗油", "文字照常上屏");
+    assert_eq!(done.code, PinyinOutcome::Committed as i32);
+    assert!(done.composition_lost, "组合结束并告知前端:{done:?}");
+    assert!(done.preedit.is_empty() && done.page.is_none(), "{done:?}");
+    // 之后还能继续输入:各路在下一段组合前被重置。
+    let again = compose(&mut rig.client, &session, "ni", None, &[]).await;
+    assert!(page_texts(&again).contains(&"你"), "{again:?}");
+    for s in &stats(&rig)[..2] {
+        assert_eq!(s.composing.as_ref().map(|c| c.1.as_str()), Some("ni"), "各路在新组合前被重置,不带旧字母:{s:?}");
+    }
+    rig.finish().await;
+}
+
+/// 选一次补入的 洗油(组合 `xiyou`,只用 a、b)。
+async fn select_injected_word(rig: &mut Rig, session: &str) -> PinyinResult {
+    let page = compose(&mut rig.client, session, "xiyou", None, &["a", "b"]).await;
+    let at = page_texts(&page).iter().position(|t| *t == "洗油").expect("补入 洗油");
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    select(&mut rig.client, session, at as u32, snapshot).await.expect("选补入的候选")
+}
+
+#[tokio::test]
+async fn lexicon_injected_selection_counts_and_rolls_back() {
+    // 已经选过 4 次(得分约 4);阈值 4.5:再选一次才够取代首项。
+    let (mut rig, session) = injection_rig("lexicon_first_threshold = 4.5\n", false).await;
+    let before = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    assert_eq!(page_texts(&before)[0], "西游", "{before:?}");
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+    // 选补入的候选并马上撤销:计数回到原来,首项不变。
+    select_injected_word(&mut rig, &session).await;
+    retract(&mut rig.client, &session).await;
+    let rolled = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    assert_eq!(page_texts(&rolled)[0], "西游", "撤销后回到选之前:{rolled:?}");
+    key(&mut rig.client, &session, VK_ESC).await.expect("取消");
+
+    // 不撤销:计数涨了,洗油 到阈值,取代首项。
+    select_injected_word(&mut rig, &session).await;
+    let counted = compose(&mut rig.client, &session, "xiyou", None, &["a", "b"]).await;
+    assert_eq!(page_texts(&counted)[0], "洗油", "补入的候选选中也计数:{counted:?}");
     rig.finish().await;
 }

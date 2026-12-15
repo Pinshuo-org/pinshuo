@@ -227,6 +227,14 @@ pub(crate) async fn key(
     reject_during_speech(&st)?;
     // 输入上下文跟着一次组合:没有组合时的这个按键是第一个按键,换成它带来的上下文(没带就清空);组合中的按键不改它。
     if st.composition.is_none() {
+        // 敏感输入框的标记先于 `context_rerank` 读(关了上下文重排也要认,决策 0037):这一段组合都不学习。
+        st.no_learn = context
+            .as_ref()
+            .is_some_and(|c| c.field_kind == pb::InputFieldKind::Sensitive as i32);
+        if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
+            // 新的一段组合:之前那次写入不再能被退格撤销。
+            st.last_write = None;
+        }
         st.context = bind_context(core, context);
         st.pinyin_prefer = prefer;
     }
@@ -372,10 +380,18 @@ async fn select_locked(
 }
 
 /// 重置:清空组合。后端不可用时,Gateway 上的组合照样清空,后端的 reset 留待下次使用前补做。
-pub(crate) async fn reset(core: &Core, session: &Session) -> Result<(), Failure> {
+///
+/// `retract` 为真(前端报告上屏之后的下一个键是退格,决策 0037)且没有组合时,撤销最近一次词库学习。
+/// 回执取走就用掉:不论撤没撤成,同一次上屏不会被撤两次。
+pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Result<(), Failure> {
     let mut st = live(core, session).await?;
     // 前端主动重置:它已经清空了预编辑,不再需要告知组合丢失。
     st.lost_notice = false;
+    if retract && st.composition.is_none() {
+        if let (Some(receipt), Some(lexicon)) = (st.last_write.take(), core.lexicon.as_ref()) {
+            lexicon.rollback(&receipt);
+        }
+    }
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
     }

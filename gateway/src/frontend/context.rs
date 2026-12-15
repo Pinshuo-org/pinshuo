@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use pinshuo_proto::client as pb;
 
 use super::pinyin_merge::Merged;
+use crate::lexicon::{Personal, PersonalView};
 
 /// 光标前的文字最多保留的字数(取最靠近光标的一段)。
 pub(crate) const MAX_BEFORE_CHARS: usize = 256;
@@ -172,6 +173,23 @@ pub(crate) fn profile_dir(setting: Option<&str>) -> Option<PathBuf> {
 /// 候选按加分从高到低排到前面,其余保持原来的相对顺序。组与组之间不动,所以覆盖度优先、多数一致和首位锚定都不受影响
 /// ——除非首项所在的组里有加分够高的候选,这时它可以取代首项,因为上下文正是为了回答"这里更可能打哪个"。
 pub(crate) fn rerank(merged: &mut [Merged], context: &Context) -> bool {
+    rerank_with(merged, Some(context), None)
+}
+
+/// [`rerank`] 加上个人词库的信号(决策 0037)。`personal` 为 `None`(或空)时与 [`rerank`] 逐字节一致,走原来的代码路径。
+///
+/// 个人信号的规则:
+/// - 总加分 = 上下文加分 + 个人加分,组内换序的规则不变(组、弱信号下限、稳定排序都和上面一样)。
+/// - **补入的候选**(没有引擎来源)不按个人加分在组内排序:它们留在组的末尾,只可能经下面的首位规则到首位。
+/// - **首位规则**:首组里要取代首项的候选,必须是上下文加分本身不低于 [`MIN_BONUS`],或者个人得分不低于首位阈值
+///   (`PersonalView::first_threshold`),并且它的总加分比首项的高。低于阈值的个人信号只能调整后面的位置,
+///   不能改变"空格上屏什么"。
+pub(crate) fn rerank_with(
+    merged: &mut [Merged],
+    context: Option<&Context>,
+    personal: Option<&PersonalView>,
+) -> bool {
+    let personal = personal.filter(|view| !view.is_empty());
     let mut changed = false;
     let mut start = 0;
     while start < merged.len() {
@@ -181,23 +199,92 @@ pub(crate) fn rerank(merged: &mut [Merged], context: &Context) -> bool {
             end += 1;
         }
         let group = &mut merged[start..end];
-        let bonus: Vec<f64> = group.iter().map(|m| context.bonus(&m.text)).collect();
-        if bonus.iter().any(|b| *b >= MIN_BONUS) {
-            let mut order: Vec<usize> = (0..group.len()).collect();
-            // 稳定排序:加分够高的在前、按加分降序;其余加分一律按 0 算,保持原来的相对顺序。
-            order.sort_by(|&a, &b| {
-                let score = |i: usize| if bonus[i] >= MIN_BONUS { bonus[i] } else { 0.0 };
-                score(b).total_cmp(&score(a))
-            });
-            if order.iter().enumerate().any(|(to, &from)| to != from) {
-                changed = true;
-                let reordered: Vec<Merged> = order.iter().map(|&i| group[i].clone()).collect();
-                group.clone_from_slice(&reordered);
-            }
+        let order = match personal {
+            None => legacy_order(group, context),
+            Some(view) => personal_order(group, context, view, start == 0),
+        };
+        if order.iter().enumerate().any(|(to, &from)| to != from) {
+            changed = true;
+            let reordered: Vec<Merged> = order.iter().map(|&i| group[i].clone()).collect();
+            group.clone_from_slice(&reordered);
         }
         start = end;
     }
     changed
+}
+
+/// 只有上下文信号时一组的新顺序(`order[to] = from`)。这是决策 0022 的原样逻辑。
+fn legacy_order(group: &[Merged], context: Option<&Context>) -> Vec<usize> {
+    let bonus: Vec<f64> = group
+        .iter()
+        .map(|m| context.map_or(0.0, |c| c.bonus(&m.text)))
+        .collect();
+    let mut order: Vec<usize> = (0..group.len()).collect();
+    if bonus.iter().any(|b| *b >= MIN_BONUS) {
+        // 稳定排序:加分够高的在前、按加分降序;其余加分一律按 0 算,保持原来的相对顺序。
+        order.sort_by(|&a, &b| qualifying(bonus[b]).total_cmp(&qualifying(bonus[a])));
+    }
+    order
+}
+
+/// 低于最小加分的信号按 0 算。
+fn qualifying(bonus: f64) -> f64 {
+    if bonus >= MIN_BONUS {
+        bonus
+    } else {
+        0.0
+    }
+}
+
+/// 有个人信号时一组的新顺序。`first_group` 为真时套用首位规则。
+fn personal_order(
+    group: &[Merged],
+    context: Option<&Context>,
+    view: &PersonalView,
+    first_group: bool,
+) -> Vec<usize> {
+    let ctx: Vec<f64> = group
+        .iter()
+        .map(|m| context.map_or(0.0, |c| c.bonus(&m.text)))
+        .collect();
+    let own: Vec<Option<&Personal>> = group.iter().map(|m| view.get(m.consumed, &m.text)).collect();
+    // 组内排序用的加分:补入的候选不拿个人加分。
+    let rank: Vec<f64> = (0..group.len())
+        .map(|i| ctx[i] + own[i].filter(|p| !p.injected).map_or(0.0, |p| p.bonus))
+        .collect();
+    // 首位比较用的加分:补入的候选也算。
+    let head_value: Vec<f64> = (0..group.len())
+        .map(|i| ctx[i] + own[i].map_or(0.0, |p| p.bonus))
+        .collect();
+
+    let mut head = 0;
+    if first_group {
+        let eligible = |i: usize| {
+            ctx[i] >= MIN_BONUS || own[i].is_some_and(|p| p.score >= view.first_threshold)
+        };
+        let mut best: Option<usize> = None;
+        for i in 1..group.len() {
+            if eligible(i)
+                && qualifying(head_value[i]) > best.map_or(0.0, |b| qualifying(head_value[b]))
+            {
+                best = Some(i);
+            }
+        }
+        if let Some(winner) = best {
+            if qualifying(head_value[winner]) > qualifying(head_value[0]) {
+                head = winner;
+            }
+        }
+    }
+    // 首组:首项定了,其余按加分排。其他组:没有首位规则,全组一起按加分排(补入的候选 rank 为 0,留在原位)。
+    let mut rest: Vec<usize> = (0..group.len()).filter(|&i| !first_group || i != head).collect();
+    rest.sort_by(|&a, &b| qualifying(rank[b]).total_cmp(&qualifying(rank[a])));
+    let mut order = Vec::with_capacity(group.len());
+    if first_group {
+        order.push(head);
+    }
+    order.extend(rest);
+    order
 }
 
 fn group_of(m: &Merged) -> (u32, bool) {
@@ -207,7 +294,7 @@ fn group_of(m: &Merged) -> (u32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frontend::pinyin_merge::Source;
+    use crate::frontend::pinyin_merge::{Origin, Source};
 
     fn merged(texts: &[(&str, u32)]) -> Vec<Merged> {
         texts
@@ -218,6 +305,7 @@ mod tests {
                 consumed: *consumed,
                 sources: vec![Source { lane: 0, index: i }],
                 score: 0.0,
+                origin: Origin::Engines,
             })
             .collect()
     }
@@ -494,5 +582,225 @@ mod tests {
         assert_eq!(ctx.bonus("拼说"), 0.0, "超出保留范围的文字不产生信号");
         let near = Context::from_proto(raw("app", pb::InputFieldKind::Normal, "拼说。。"), None).unwrap();
         assert!(near.bonus("拼说") >= MIN_BONUS);
+    }
+
+    // -----------------------------------------------------------------------
+    // 个人词库的信号(决策 0037):在上下文重排之上再加一路,规则见 `rerank_with`。
+    // -----------------------------------------------------------------------
+
+    fn view(threshold: f64, rows: &[(u32, &str, f64, bool)]) -> PersonalView {
+        let mut view = PersonalView::new(threshold);
+        for (consumed, text, score, injected) in rows {
+            view.insert(
+                *consumed,
+                text,
+                Personal {
+                    score: *score,
+                    bonus: crate::lexicon::bonus_of(*score),
+                    injected: *injected,
+                },
+            );
+        }
+        view
+    }
+
+    fn lexicon_candidate(text: &str, consumed: u32) -> Merged {
+        Merged::lexicon(text.to_string(), consumed, 0.0)
+    }
+
+    #[test]
+    fn personal_none_is_identical_to_the_old_path() {
+        const POOL: [&str; 6] = ["拼", "说", "输", "入", "法", "你"];
+        for seed in 1..=200u64 {
+            let mut rng = Rng::new(seed);
+            let original = random_candidates(&mut rng, &POOL);
+            let before: String = (0..rng.below(100)).map(|_| POOL[rng.below(POOL.len())]).collect();
+            let ctx = context(&before);
+            let mut old = original.clone();
+            let mut new = original.clone();
+            let mut empty = original.clone();
+            let changed_old = rerank(&mut old, &ctx);
+            let changed_new = rerank_with(&mut new, Some(&ctx), None);
+            let changed_empty = rerank_with(&mut empty, Some(&ctx), Some(&PersonalView::new(5.0)));
+            assert_eq!((changed_old, texts(&old)), (changed_new, texts(&new)), "种子 {seed}");
+            assert_eq!((changed_old, texts(&old)), (changed_empty, texts(&empty)), "种子 {seed}:空视图不该改变结果");
+        }
+    }
+
+    #[test]
+    fn no_personal_entries_leaves_order_unchanged() {
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 4), ("戊己", 2)]);
+        // 视图里没有任何一个候选的条目:没有信号,顺序不动,返回 false。
+        let v = view(5.0, &[(4, "别的", 9.0, false)]);
+        assert!(!rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["甲乙", "丙丁", "戊己"]);
+    }
+
+    #[test]
+    fn personal_signal_never_crosses_groups() {
+        // 消耗 4 个字母的一组在前、2 个字母的一组在后。后一组里的词个人得分很高,也不能越过前一组。
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 4), ("戊己", 2), ("庚辛", 2)]);
+        let v = view(5.0, &[(2, "庚辛", 50.0, false)]);
+        assert!(rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["甲乙", "丙丁", "庚辛", "戊己"]);
+        // ASCII 回显和中文候选也不是同一组。
+        let mut m = merged(&[("甲乙", 4), ("ab", 4), ("丙丁", 4)]);
+        let v = view(5.0, &[(4, "丙丁", 50.0, false)]);
+        rerank_with(&mut m, None, Some(&v));
+        assert_eq!(texts(&m)[1], "ab");
+    }
+
+    #[test]
+    fn weak_personal_signal_keeps_order() {
+        // 得分 1.0 的加分是 0.1,低于最小加分 0.2:不动。
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 2), ("戊己", 2)]);
+        let v = view(5.0, &[(2, "戊己", 1.0, false)]);
+        assert!(!rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["甲乙", "丙丁", "戊己"]);
+    }
+
+    #[test]
+    fn below_the_first_position_threshold_the_head_stays() {
+        // 得分 4.0:加分 0.4 够调整后面的位置,但不到首位阈值 5.0,首项不变。
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 4), ("戊己", 4)]);
+        let v = view(5.0, &[(4, "戊己", 4.0, false)]);
+        assert!(rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["甲乙", "戊己", "丙丁"]);
+    }
+
+    #[test]
+    fn at_the_first_position_threshold_the_head_is_replaced() {
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 4), ("戊己", 4)]);
+        let v = view(5.0, &[(4, "戊己", 5.0, false)]);
+        assert!(rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["戊己", "甲乙", "丙丁"]);
+        // 首项自己也有个人信号时,取代它的必须比它更强。
+        let mut m = merged(&[("甲乙", 4), ("戊己", 4)]);
+        let v = view(5.0, &[(4, "甲乙", 8.0, false), (4, "戊己", 6.0, false)]);
+        assert!(!rerank_with(&mut m, None, Some(&v)));
+        assert_eq!(texts(&m), ["甲乙", "戊己"]);
+    }
+
+    #[test]
+    fn context_and_personal_bonus_add() {
+        // 后一组:原顺序 丙丁、戊己、庚辛。丙丁和戊己的上下文加分相同,庚辛另有个人加分,加起来才排到最前。
+        let ctx = Context {
+            phrases: ["丙丁", "庚辛"].iter().map(|s| s.to_string()).collect(),
+            ..Context::default()
+        };
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 2), ("戊己", 2), ("庚辛", 2)]);
+        rerank_with(&mut m, Some(&ctx), None);
+        assert_eq!(texts(&m), ["甲乙", "丙丁", "庚辛", "戊己"], "只有上下文时,同分保持原顺序");
+        let mut m = merged(&[("甲乙", 4), ("丙丁", 2), ("戊己", 2), ("庚辛", 2)]);
+        let v = view(5.0, &[(2, "庚辛", 3.0, false)]);
+        rerank_with(&mut m, Some(&ctx), Some(&v));
+        assert_eq!(texts(&m), ["甲乙", "庚辛", "丙丁", "戊己"], "上下文加分加上个人加分");
+    }
+
+    #[test]
+    fn injected_candidates_stay_at_the_end_of_their_group_until_the_first_position_rule() {
+        // 补入的词不按个人加分在组内排序:它留在组尾,哪怕得分高过阈值以下的所有引擎候选。
+        let mut m = merged(&[("甲乙", 2), ("丙丁", 2)]);
+        m.push(lexicon_candidate("补入", 2));
+        m.push(merged(&[("戊己", 2)]).remove(0));
+        let v = view(5.0, &[(2, "补入", 4.0, true), (2, "戊己", 3.0, false)]);
+        rerank_with(&mut m, None, Some(&v));
+        // 首项不变;戊己有加分排到前面;补入的词加分按 0 排,留在原来的相对位置(戊己之后)。
+        assert_eq!(texts(&m), ["甲乙", "戊己", "丙丁", "补入"]);
+        // 达到阈值就能取代首项。
+        let mut m = merged(&[("甲乙", 2), ("丙丁", 2)]);
+        m.push(lexicon_candidate("补入", 2));
+        let v = view(5.0, &[(2, "补入", 5.0, true)]);
+        rerank_with(&mut m, None, Some(&v));
+        assert_eq!(texts(&m)[0], "补入");
+    }
+
+    #[test]
+    fn rerank_rules_hold_for_random_candidates_and_lexicon() {
+        const POOL: [&str; 12] = ["拼", "说", "输", "入", "法", "你", "好", "部", "署", "测", "试", "们"];
+        let key = |m: &Merged| (m.text.clone(), m.consumed, m.sources.first().map(|s| s.index));
+        for seed in 1..=400u64 {
+            let mut rng = Rng::new(seed);
+            let mut original = random_candidates(&mut rng, &POOL);
+            let threshold = 5.0;
+            // 随机把一些候选换成补入的(没有引擎来源),再给一部分候选个人得分。
+            for m in original.iter_mut().filter(|m| !m.text.is_ascii()) {
+                if rng.below(5) == 0 {
+                    *m = lexicon_candidate(&m.text.clone(), m.consumed);
+                }
+            }
+            // 真实的融合里同一个(文字, 消耗数)只出现一次:补入前已经和引擎候选去过重。
+            let mut seen = std::collections::HashSet::new();
+            original.retain(|m| seen.insert((m.text.clone(), m.consumed)));
+            let mut personal = PersonalView::new(threshold);
+            for m in &original {
+                if rng.below(3) == 0 {
+                    let score = [0.5, 1.0, 2.5, 4.0, 5.0, 9.0][rng.below(6)];
+                    personal.insert(
+                        m.consumed,
+                        &m.text,
+                        Personal {
+                            score,
+                            bonus: crate::lexicon::bonus_of(score),
+                            injected: m.is_injected(),
+                        },
+                    );
+                }
+            }
+            let use_context = rng.below(2) == 0;
+            let before: String = (0..rng.below(150)).map(|_| POOL[rng.below(POOL.len())]).collect();
+            let ctx = context(&before);
+            let ctx_ref = use_context.then_some(&ctx);
+            let ctx_bonus = |m: &Merged| ctx_ref.map_or(0.0, |c| c.bonus(&m.text));
+            let personal_of = |m: &Merged| personal.get(m.consumed, &m.text).copied();
+
+            let mut out = original.clone();
+            let changed = rerank_with(&mut out, ctx_ref, Some(&personal));
+
+            // P1 排列:不丢、不重、不改内容。
+            let mut a: Vec<_> = original.iter().map(key).collect();
+            let mut b: Vec<_> = out.iter().map(key).collect();
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "种子 {seed}:重排丢了或多了候选");
+            // 补入的候选仍然是补入的。
+            assert_eq!(
+                original.iter().filter(|m| m.is_injected()).count(),
+                out.iter().filter(|m| m.is_injected()).count()
+            );
+            // P2 不跨组。
+            let keys = |v: &[Merged]| v.iter().map(group_of).collect::<Vec<_>>();
+            assert_eq!(keys(&original), keys(&out), "种子 {seed}:候选跨组移动了");
+            // P3 返回值诚实。
+            let moved = original.iter().zip(&out).any(|(x, y)| key(x) != key(y));
+            assert_eq!(changed, moved, "种子 {seed}:返回值与实际是否换序不一致");
+            // P5 幂等。
+            let mut again = out.clone();
+            assert!(!rerank_with(&mut again, ctx_ref, Some(&personal)), "种子 {seed}:二次重排还在换序");
+            // P6 首位:被换掉的首项,换上来的必须同组、信号够格(上下文 ≥ 最小加分,或个人得分 ≥ 阈值),并且总加分更高。
+            if let (Some(old), Some(new)) = (original.first(), out.first()) {
+                if key(old) != key(new) {
+                    assert_eq!(group_of(old), group_of(new), "种子 {seed}:首项被别的组的候选取代");
+                    let eligible = ctx_bonus(new) >= MIN_BONUS
+                        || personal_of(new).is_some_and(|p| p.score >= threshold);
+                    assert!(eligible, "种子 {seed}:取代首项的候选信号不够格");
+                    let total = |m: &Merged| ctx_bonus(m) + personal_of(m).map_or(0.0, |p| p.bonus);
+                    assert!(total(new) > total(old), "种子 {seed}:取代首项的候选不比原首项强");
+                }
+            }
+            // P7 没有上下文时,补入的候选(不当首项时)不会排到原来在它前面的引擎候选之前。
+            if !use_context {
+                for (at, m) in out.iter().enumerate().skip(1) {
+                    if !m.is_injected() {
+                        continue;
+                    }
+                    let was = original.iter().position(|o| key(o) == key(m)).unwrap();
+                    for earlier in original[..was].iter().filter(|o| !o.is_injected() && group_of(o) == group_of(m)) {
+                        let now = out.iter().position(|o| key(o) == key(earlier)).unwrap();
+                        assert!(now < at, "种子 {seed}:补入的候选排到了原来在它前面的引擎候选之前");
+                    }
+                }
+            }
+        }
     }
 }

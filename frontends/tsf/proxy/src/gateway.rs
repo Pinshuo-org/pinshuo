@@ -248,7 +248,7 @@ impl Gateway for TonicGateway {
 
     fn pinyin_reset(&self, session_id: &str) -> Result<(), CallError> {
         let mut c = self.client.clone();
-        let resp = self.call("PinyinReset", self.timeout, c.pinyin_reset(cpb::PinyinResetRequest { session_id: session_id.into() }))?;
+        let resp = self.call("PinyinReset", self.timeout, c.pinyin_reset(cpb::PinyinResetRequest { session_id: session_id.into(), ..Default::default() }))?;
         match resp.outcome {
             Some(cpb::pinyin_reset_response::Outcome::Error(e)) => Err(business("PinyinReset", &e)),
             _ => Ok(()),

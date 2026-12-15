@@ -23,6 +23,9 @@ pub mod feature {
     pub const CANDIDATE_DEPTH: &str = "feature.pinshuo.dev/candidate-depth";
     /// 批量按键(`PinyinKeyRequest.more_keys`,决策 0033)。要求声明拼音。
     pub const KEY_BATCH: &str = "feature.pinshuo.dev/key-batch";
+    /// 拼音后端自己会从用户的选词里学习(自带个人词库),所以 Gateway 的个人词库不再给它的候选加分(决策 0037)。
+    /// 要求声明拼音。
+    pub const SELF_LEARNING: &str = "feature.pinshuo.dev/self-learning";
     /// 在健康检查里报告自己的资源占用(`GetHealthResponse.resources`,决策 0026)。
     pub const RESOURCE_USAGE: &str = "feature.pinshuo.dev/resource-usage";
 
@@ -36,6 +39,7 @@ pub mod feature {
         (CANDIDATE_DEPTH, 1),
         (RESOURCE_USAGE, 1),
         (KEY_BATCH, 1),
+        (SELF_LEARNING, 1),
     ];
 
     /// 一个已登记特性当前的修订号。
@@ -396,6 +400,7 @@ impl GetCapabilitiesResponse {
             (feature::VOCABULARY, feature::SPEECH),
             (feature::CANDIDATE_DEPTH, feature::PINYIN),
             (feature::KEY_BATCH, feature::PINYIN),
+            (feature::SELF_LEARNING, feature::PINYIN),
         ];
         for (feature_key, needed) in requires {
             if has(feature_key) && !has(needed) {

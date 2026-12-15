@@ -208,7 +208,7 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
-            Ok(session) => pinyin::reset(&self.core, &session).await,
+            Ok(session) => pinyin::reset(&self.core, &session, req.retract_last_commit).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {

@@ -245,8 +245,19 @@ impl Client {
     }
 
     pub fn pinyin_reset(&self, session_id: &str) -> Result<(), CallResult> {
+        self.pinyin_reset_with(session_id, false)
+    }
+
+    /// 刚上屏一个词、紧接着的退格键:让 Gateway 撤销这次上屏对个人词库的计数(决策 0037)。
+    /// 没有组合可重置,所以这是一次只带撤销标志的 `PinyinReset`。
+    pub fn pinyin_retract_last_commit(&self, session_id: &str) -> Result<(), CallResult> {
+        self.pinyin_reset_with(session_id, true)
+    }
+
+    fn pinyin_reset_with(&self, session_id: &str, retract: bool) -> Result<(), CallResult> {
         let message = pb::PinyinResetRequest {
             session_id: session_id.to_string(),
+            retract_last_commit: retract,
         };
         let response = call_with_deadline(
             self.timeout,

@@ -209,7 +209,7 @@ impl ClientService for Svc {
         let ctx = req
             .context
             .as_ref()
-            .map(|c| format!(" ctx=app:{},before:{}", !c.app_id.is_empty(), c.before_cursor.chars().count()))
+            .map(|c| format!(" ctx=app:{},before:{},kind:{}", !c.app_id.is_empty(), c.before_cursor.chars().count(), c.field_kind))
             .unwrap_or_default();
         self.0
             .rec(format!("PinyinKey {} vk={vk:#x}{ctx}", req.session_id));

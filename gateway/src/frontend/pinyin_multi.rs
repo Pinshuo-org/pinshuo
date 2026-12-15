@@ -47,18 +47,20 @@ use pinshuo_proto::engine::{
 use crate::gateway::Link;
 
 use super::error::Failure;
-use super::lane_health::{LaneStatus, Miss};
+use super::lane_health::{Admission, LaneStatus, Miss};
 use super::pinyin::{
     self, composing, composition, composition_mut, result_of, unhandled, Composition, PAGE_SIZE,
     VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
 };
-use super::context::{rerank, Context};
-use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged};
+use super::context::{rerank_with, Context};
+use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged, Source};
+use crate::config::InjectMode;
+use crate::lexicon::{bonus_of, Lexicon, Personal, PersonalView};
 use super::pinyin::MultiNote;
 use super::session::{Core, Orphan, Session, SessionState};
 
 /// 融合结果保留几页(决策 0018)。各引擎读到的更深的候选融合之后,只保留前几页。
-const MERGED_PAGES: usize = 3;
+pub(super) const MERGED_PAGES: usize = 3;
 
 /// 组合里的一路:一个拼音后端和它这一段组合的状态。
 #[derive(Debug, Clone)]
@@ -85,6 +87,10 @@ pub(crate) struct Multi {
     pub lanes: Vec<Lane>,
     /// 融合后的候选,与 `Composition::texts` 一一对应。
     pub merged: Vec<Merged>,
+    /// 个人词库(决策 0037)。没开词库时为 `None`;组合开始时从 `Core` 取得。
+    pub lexicon: Option<Arc<Lexicon>>,
+    /// 按 `pinyin_engines` 下标:这一路的后端是否自己会学习(配置列表或特性 `self-learning`)。
+    pub learning: Vec<bool>,
 }
 
 /// 拼音列表(写的或自动推导的)有两个以上后端。
@@ -335,7 +341,22 @@ async fn engine_key(
             .iter()
             .copied()
             .filter(|&i| {
-                i == anchor || health.admit(&ids[i], now, 1, wait, false).sends()
+                if i == anchor {
+                    return true;
+                }
+                let admission = health.admit(&ids[i], now, 1, wait, false);
+                let est = health.per_letter_ms(&ids[i]);
+                match admission {
+                    Admission::SkipTooSlow => note_lane(
+                        &ids[i],
+                        "跳过:预计赶不上",
+                        &format!("每字母估计 {} ms,期限 {} ms", est.unwrap_or(0), ms(wait)),
+                    ),
+                    Admission::SkipBenched => note_lane(&ids[i], "跳过:淘汰冷却中", ""),
+                    Admission::Probe => note_lane(&ids[i], "试探", "冷却结束,放一个请求出去"),
+                    Admission::Send => {}
+                }
+                admission.sends()
             })
             .collect()
     };
@@ -360,7 +381,7 @@ async fn engine_key(
     .await;
     record_health(core, &ids, anchor, wait, &timed);
     let replies = timed.into_iter().map(|(i, reply, _)| (i, reply)).collect();
-    apply_key_replies(st, &ids, replies)
+    apply_key_replies(core, st, &ids, replies)
 }
 
 /// 这一次操作用的拼音后端列表(下标的含义):组合进行中用组合自己的快照,否则用登记表当前的列表。
@@ -467,6 +488,20 @@ fn record_health(
                     Miss::Error
                 };
                 health.record_miss(id, now, 1, miss, protected);
+                let kind = match miss {
+                    Miss::Timeout { .. } => "按键超时",
+                    Miss::Error => "按键出错",
+                };
+                note_lane(
+                    id,
+                    kind,
+                    &format!(
+                        "用时 {} ms,等待上限 {} ms{}",
+                        ms(*elapsed),
+                        ms(wait),
+                        if protected { ",锚定后端不淘汰" } else { "" }
+                    ),
+                );
                 if matches!(before, LaneStatus::Active | LaneStatus::Probing)
                     && matches!(health.status(id), LaneStatus::Benched { .. })
                 {
@@ -477,8 +512,42 @@ fn record_health(
     }
 }
 
+fn ms(d: Duration) -> u128 {
+    d.as_millis()
+}
+
+/// 一路没有参与本次按键时的日志。只写后端 id、原因、耗时,不含拼音和候选。
+/// 打字时同一原因每个键都会来一次,所以同一个(后端, 原因)至少隔 `NOTE_EVERY` 才写一行,期间的次数合并到下一行。
+fn note_lane(id: &str, kind: &'static str, detail: &str) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    const NOTE_EVERY: Duration = Duration::from_secs(10);
+    type Seen = HashMap<(String, &'static str), (Instant, u32)>;
+    static LAST: OnceLock<Mutex<Seen>> = OnceLock::new();
+    let now = Instant::now();
+    let mut last = LAST
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let entry = last.entry((id.to_string(), kind)).or_insert((now - NOTE_EVERY, 0));
+    if now.saturating_duration_since(entry.0) < NOTE_EVERY {
+        entry.1 += 1;
+        return;
+    }
+    let merged = std::mem::take(&mut entry.1);
+    entry.0 = now;
+    drop(last);
+    let sep = if detail.is_empty() { "" } else { "," };
+    if merged > 0 {
+        eprintln!("多拼音后端:{id} {kind}{sep}{detail}(此前 10 秒内另有 {merged} 次)");
+    } else {
+        eprintln!("多拼音后端:{id} {kind}{sep}{detail}");
+    }
+}
+
 /// 各路的按键结果 → 会话状态和前端结果。
 fn apply_key_replies(
+    core: &Core,
     st: &mut SessionState,
     ids: &[String],
     replies: Vec<(usize, Option<(Link, eng::PinyinResult)>)>,
@@ -506,6 +575,8 @@ fn apply_key_replies(
             if result.code == anchor_code && letters(&result.preedit) == anchor_letters {
                 st.lane_dirty.remove(&ids[i]);
                 good.push((i, link, result));
+            } else {
+                note_lane(&ids[i], "结果与锚定后端不一致,退出本段组合", "");
             }
         }
     }
@@ -520,7 +591,7 @@ fn apply_key_replies(
             if anchor_preedit.is_empty() {
                 clear_composition(st);
             } else {
-                install(st, ids, good)?;
+                install(core, st, ids, good)?;
             }
         }
         eng::PinyinCode::Cancelled => clear_composition(st),
@@ -556,13 +627,24 @@ async fn select_on_lanes(
             .ok_or_else(Failure::invalid_candidate)?;
         (merged, multi.lanes.clone())
     };
-    let origin = merged.primary().lane;
+    // 选词之前的预编辑字母:学习用它截出这个候选消耗的那一段。
+    let preedit_letters = st
+        .composition
+        .as_ref()
+        .map(|comp| letters(&comp.preedit))
+        .unwrap_or_default();
 
     // 先把组合里的各路记为待重置(同按键)。
     for lane in &lanes {
         st.lane_dirty.insert(lane.id.clone());
     }
     sync_needs_reset(st);
+
+    // 词库补入的候选没有引擎来源,引擎里选不了它(决策 0037):走自己的分支。
+    let Some(primary) = merged.primary() else {
+        return select_injected(core, session, st, &merged, &preedit_letters, &ids, &lanes).await;
+    };
+    let origin = primary.lane;
 
     // 第一步:在给出这个候选的每一路上选词。来源后端(优先级最高的)可以一直等,其余的限时 `wait`。
     // 但来源后端比 `wait` 还慢、而别的后端已经带着同一个候选选完了(上屏文字一致,见下面的对齐检查)时,
@@ -692,7 +774,7 @@ async fn select_on_lanes(
         async move {
             let limit = (i != origin).then_some(wait);
             let started = Instant::now();
-            let outcome = within(limit, call_realign(core, id, &session.id, remaining)).await;
+            let outcome = within(limit, call_realign(core, id, &session.id, remaining, false)).await;
             (i, outcome, started.elapsed())
         }
     }))
@@ -736,9 +818,108 @@ async fn select_on_lanes(
     } else if good.is_empty() {
         return Err(fail(st, Failure::unavailable()));
     } else {
-        install(st, &ids, good)?;
+        install(core, st, &ids, good)?;
     }
     sync_needs_reset(st);
+    // 引擎候选的选词已经确认:学习这一次(决策 0037)。上面任何一处失败返回都不会走到这里,所以没上屏的不学。
+    learn(core, st, &preedit_letters, merged.consumed, &commit_text);
+    Ok(result_of(
+        PinyinOutcome::Committed,
+        commit_text,
+        st.composition.as_ref(),
+    ))
+}
+
+/// 学习一次已经确认上屏的选词,并记下回执(留给下一个退格撤销用)。词库没开时什么也不做。
+/// 被学习门拒绝的也要把回执清掉:退格撤销只认"最近一次写入",不能让它撤到更早的一次。
+fn learn(core: &Core, st: &mut SessionState, preedit_letters: &str, consumed: u32, text: &str) {
+    let Some(lexicon) = core.lexicon.as_ref() else {
+        return;
+    };
+    let end = (consumed as usize).min(preedit_letters.len());
+    st.last_write = lexicon.consider(&preedit_letters[..end], text, st.no_learn);
+}
+
+/// 选词补入的候选(决策 0037 D6):各路引擎里没有这个候选,所以由 Gateway 自己上屏,再让各路对齐到剩余拼音。
+///
+/// 调用方已经把组合里的各路记为待重置。一路只在确认状态之后才从待重置里移出:
+/// - 整段候选:每一路重置,重置成功的移出,组合结束。
+/// - 前缀候选:每一路重置并重放剩余拼音(声明了 `key-batch` 的整批发,否则逐个字母),预编辑与剩余拼音一致的才装进新组合,
+///   其余留在待重置里,按下一段组合的规则重新加入。按健康记录估计在 `pinyin_lane_wait_ms` 内放不完的路不重放。
+/// - 一路也没有对齐:上屏的文字保留,组合结束并告知组合丢失(前端自己清预编辑),各路留在待重置里。
+///   丢的只有没上屏的那几个字母。
+async fn select_injected(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    merged: &Merged,
+    preedit_letters: &str,
+    ids: &[String],
+    lanes: &[Lane],
+) -> Result<pb::PinyinResult, Failure> {
+    let wait = core.gateway.config().gateway.pinyin_lane_wait();
+    let cut = (merged.consumed as usize).min(preedit_letters.len());
+    let remaining = preedit_letters[cut..].to_string();
+    let commit_text = merged.text.clone();
+
+    let skipped: Vec<usize> = {
+        let health = core.health();
+        lanes
+            .iter()
+            .map(|lane| lane.index)
+            .filter(|&i| {
+                !remaining.is_empty()
+                    && health
+                        .max_letters(&ids[i], wait)
+                        .is_some_and(|max| max < remaining.len())
+            })
+            .collect()
+    };
+    let realigned = join_all(
+        lanes
+            .iter()
+            .map(|lane| lane.index)
+            .filter(|i| !skipped.contains(i))
+            .map(|i| {
+                let id = &ids[i];
+                let remaining = &remaining;
+                async move {
+                    let batch = core.gateway.pinyin_key_batch_declared_by(id);
+                    let outcome =
+                        within(Some(wait), call_realign(core, id, &session.id, remaining, batch)).await;
+                    (i, outcome)
+                }
+            }),
+    )
+    .await;
+    let mut good: Vec<(usize, Link, eng::PinyinResult)> = Vec::new();
+    for (i, outcome) in realigned {
+        match outcome {
+            Some(Aligned::Composing(link, result)) if letters(&result.preedit) == remaining => {
+                good.push((i, link, result));
+            }
+            Some(Aligned::Clean) if remaining.is_empty() => {
+                st.lane_dirty.remove(&ids[i]);
+            }
+            _ => {}
+        }
+    }
+    good.sort_by_key(|(i, _, _)| *i);
+    for (i, _, _) in &good {
+        st.lane_dirty.remove(&ids[*i]);
+    }
+
+    if remaining.is_empty() {
+        clear_composition(st);
+    } else if good.is_empty() {
+        // 没有一路能对齐:文字照常上屏,组合结束。剩余的拼音由前端随组合丢失的告知一起清掉。
+        note_lane("词库补入的候选", "各路都没能对齐到剩余拼音,组合结束", "");
+        pinyin::discard(st); // 要在组合还在时调用:它记下"待告知",前端据此清掉预编辑
+    } else {
+        install(core, st, ids, good)?;
+    }
+    sync_needs_reset(st);
+    learn(core, st, preedit_letters, merged.consumed, &commit_text);
     Ok(result_of(
         PinyinOutcome::Committed,
         commit_text,
@@ -753,6 +934,7 @@ async fn select_on_lanes(
 /// 用各路的结果建立(或替换)组合。每路必须带候选且页大小一致,否则这一路退出;一路也不剩是内部错误。
 /// 预编辑和光标取自第一路(锚定后端)。
 fn install(
+    core: &Core,
     st: &mut SessionState,
     ids: &[String],
     good: Vec<(usize, Link, eng::PinyinResult)>,
@@ -761,10 +943,12 @@ fn install(
     let mut lanes = Vec::new();
     for (i, link, result) in good {
         let Some(list) = result.candidates else {
+            note_lane(&ids[i], "有预编辑却没有候选,退出本段组合", "");
             st.lane_dirty.insert(ids[i].clone());
             continue;
         };
         if list.page_size as usize != PAGE_SIZE {
+            note_lane(&ids[i], "候选页大小不一致,退出本段组合", &format!("页大小 {}", list.page_size));
             st.lane_dirty.insert(ids[i].clone());
             continue;
         }
@@ -792,6 +976,8 @@ fn install(
         all_ids: ids.to_vec(),
         lanes,
         merged: Vec::new(),
+        lexicon: core.lexicon.clone(),
+        learning: self_learning_of(core, ids),
     });
     rebuild(st, preedit, cursor);
     Ok(())
@@ -831,12 +1017,131 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
         })
         .collect();
     let total = preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
-    let mut merged = merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
-    // 输入上下文(决策 0022):只在融合之后、同一组内调整顺序;没有上下文时与以前完全一样。
-    if let Some(context) = context {
-        rerank(&mut merged, context);
+    let limit = MERGED_PAGES * PAGE_SIZE;
+    let mut merged = merge(&lists, total, limit);
+    // 个人词库(决策 0037):在融合之后、重排之前补入引擎没给出的词,并算出每个候选的个人信号。
+    let personal = personal_view(multi, preedit, &mut merged);
+    // 输入上下文(决策 0022)和个人信号:只在同一组内调整顺序;两者都没有时与以前完全一样。
+    if context.is_some() || personal.is_some() {
+        rerank_with(&mut merged, context, personal.as_ref());
     }
+    merged.truncate(limit);
     merged
+}
+
+/// 各路后端是否自己会学习,按 `ids` 的下标。配置里的 `lexicon_self_learning` 或后端声明的特性 `self-learning`
+/// 任一成立就算;都没有就是不学习,不从后端 id 推断。
+fn self_learning_of(core: &Core, ids: &[String]) -> Vec<bool> {
+    if core.lexicon.is_none() {
+        return Vec::new();
+    }
+    let listed = &core.gateway.config().gateway.lexicon_self_learning;
+    ids.iter()
+        .map(|id| listed.contains(id) || core.gateway.pinyin_self_learning_declared_by(id))
+        .collect()
+}
+
+/// 用个人词库给融合候选算个人信号,并按模式补入引擎没给出的词。没有词库或没有匹配的条目时返回 `None`。
+///
+/// 引擎候选的得分按自学习后端缩放:它的每个来源后端都自己会学习时乘 `self_learning_factor`,
+/// 有一个来源不学习就是原值。补入的候选没有引擎来源,不缩放(引擎不会学到它们)。
+fn personal_view(multi: &Multi, preedit: &str, merged: &mut Vec<Merged>) -> Option<PersonalView> {
+    personal_view_with(multi.lexicon.as_ref()?, &multi.learning, preedit, merged, crate::lexicon::unix_now())
+}
+
+/// [`personal_view`] 的本体:词库、各路是否自学习、"现在"都由调用方给(离线重放用模拟的时间)。
+pub(super) fn personal_view_with(
+    lexicon: &Lexicon,
+    learning: &[bool],
+    preedit: &str,
+    merged: &mut Vec<Merged>,
+    now: u64,
+) -> Option<PersonalView> {
+    let wanted = letters(preedit);
+    let found = lexicon.matches_at(&wanted, now);
+    if found.is_empty() {
+        return None;
+    }
+    let settings = lexicon.settings();
+    let scale = |sources: &[Source]| -> f64 {
+        let all_learn = !sources.is_empty()
+            && sources
+                .iter()
+                .all(|s| learning.get(s.lane).copied().unwrap_or(false));
+        if all_learn {
+            settings.self_learning_factor
+        } else {
+            1.0
+        }
+    };
+    let mut view = PersonalView::new(settings.first_threshold);
+    for m in merged.iter() {
+        if let Some(hit) = found.iter().find(|f| f.consumed == m.consumed && f.text == m.text) {
+            let score = hit.score * scale(&m.sources);
+            view.insert(
+                m.consumed,
+                &m.text,
+                Personal {
+                    score,
+                    bonus: bonus_of(score),
+                    injected: false,
+                },
+            );
+        }
+    }
+    let total = wanted.len() as u32;
+    let mut injected = 0;
+    for hit in &found {
+        if injected >= settings.inject_limit || settings.inject == InjectMode::Off {
+            break;
+        }
+        if settings.inject == InjectMode::Full && hit.consumed != total {
+            continue;
+        }
+        if merged
+            .iter()
+            .any(|m| m.consumed == hit.consumed && m.text == hit.text)
+        {
+            continue;
+        }
+        // 衰减到没有加分的旧词不补:补入它没有任何作用,只会多一个候选。
+        let bonus = bonus_of(hit.score);
+        if bonus <= 0.0 {
+            continue;
+        }
+        view.insert(
+            hit.consumed,
+            &hit.text,
+            Personal {
+                score: hit.score,
+                bonus,
+                injected: true,
+            },
+        );
+        place_injected(merged, Merged::lexicon(hit.text.clone(), hit.consumed, hit.score));
+        injected += 1;
+    }
+    (!view.is_empty()).then_some(view)
+}
+
+/// 把补入的候选放进融合列表:已有同一组(消耗的字母数相同、同为非 ASCII)的,放在该组最后一个之后;
+/// 没有时放在第一个消耗更少、或消耗相同但是 ASCII 的候选之前(从第二项起找,第一项归首位规则管);都没有就放最后。
+/// 所以它不会因为位置而越过引擎的候选,要到首位只能经 `rerank_with` 的首位规则。
+fn place_injected(merged: &mut Vec<Merged>, candidate: Merged) {
+    let same_group = |m: &Merged| m.consumed == candidate.consumed && !m.text.is_ascii();
+    let at = match merged.iter().rposition(same_group) {
+        Some(last) => last + 1,
+        None => merged
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, m)| {
+                m.consumed < candidate.consumed
+                    || (m.consumed == candidate.consumed && m.text.is_ascii())
+            })
+            .map_or(merged.len(), |(at, _)| at),
+    };
+    merged.insert(at, candidate);
 }
 
 /// 融合结果的来源信息:每个候选由哪些引擎给出、各路是否还在参与、首项为什么是它。
@@ -851,6 +1156,7 @@ fn note_of(multi: &Multi) -> MultiNote {
     let sources = multi
         .merged
         .iter()
+        // 补入的候选没有引擎来源:来源列表为空,协议不变。
         .map(|m| m.sources.iter().map(|s| name(s.lane)).collect())
         .collect();
     let lanes = multi
@@ -872,7 +1178,7 @@ fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
     let (Some(first), Some(anchor)) = (multi.merged.first(), multi.lanes.iter().min_by_key(|l| l.index)) else {
         return pb::PreferredReason::Unspecified;
     };
-    if multi.lanes.len() < 2 {
+    if multi.lanes.len() < 2 || first.is_injected() {
         return pb::PreferredReason::Unspecified;
     }
     let anchors_own = anchor.texts.first().is_some_and(|t| *t == first.text)
@@ -988,6 +1294,11 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
         let protected = all.len() == 1 || anchor.as_deref() == Some(id.as_str());
         let before = health.status(id);
         health.record_miss(id, now, 1, miss, protected);
+        note_lane(
+            id,
+            "新组合前重置没赶上",
+            &format!("用时 {} ms,等待上限 {} ms", ms(elapsed), ms(wait)),
+        );
         if matches!(before, LaneStatus::Active | LaneStatus::Probing)
             && matches!(health.status(id), LaneStatus::Benched { .. })
         {
@@ -1016,6 +1327,17 @@ pub(super) async fn call_key(
     session_id: &str,
     vk: u32,
 ) -> Option<(Link, eng::PinyinResult)> {
+    call_keys(core, id, session_id, vk, &[]).await
+}
+
+/// 先按 `vk`,再依次按 `more`(批量按键,决策 0033;只有声明了 `key-batch` 的后端才可以传非空的 `more`)。
+async fn call_keys(
+    core: &Core,
+    id: &str,
+    session_id: &str,
+    vk: u32,
+    more: &[u32],
+) -> Option<(Link, eng::PinyinResult)> {
     let handle = core.gateway.pinyin_backend(id).ok()?;
     let link = handle.link();
     let mut client = handle.client();
@@ -1026,10 +1348,16 @@ pub(super) async fn call_key(
             modifiers: None,
         }),
         candidate_page_size: PAGE_SIZE as u32,
-        more_keys: Vec::new(),
+        more_keys: more
+            .iter()
+            .map(|&virtual_key| eng::KeyEvent {
+                virtual_key,
+                modifiers: None,
+            })
+            .collect(),
     };
     let reply = handle
-        .call_units(1, client.pinyin_key(request))
+        .call_units(1 + more.len() as u32, client.pinyin_key(request))
         .await
         .ok()?
         .into_inner();
@@ -1117,7 +1445,7 @@ pub(crate) fn is_pinyin_letter(c: char) -> bool {
 
 /// 预编辑里的拼音字母(小写)。撇号是引擎自己加的音节分隔,不算字母;各后端的分隔写法不同,比较时都去掉。
 /// `ü` 还原成输入时的按键 `v`,这样才能和用户敲的字母比较。
-pub(super) fn letters(preedit: &str) -> String {
+pub(crate) fn letters(preedit: &str) -> String {
     preedit
         .chars()
         .filter(|c| is_pinyin_letter(*c))
@@ -1136,7 +1464,15 @@ pub(super) fn letters_before(preedit: &str, len: u32) -> u32 {
 
 /// 让一路对齐到剩余拼音:重置,再把剩余拼音的字母逐个发进去(撇号是分隔,不发,引擎自己重新分音节)。
 /// 拼音里有字母和撇号以外的字符(例如已选的汉字)时不能重放,返回 `None`。
-async fn call_realign(core: &Core, id: &str, session_id: &str, remaining: &str) -> Option<Aligned> {
+///
+/// `batch` 为真(后端声明了 `key-batch`)时把剩余拼音整批发出,否则逐个字母发。
+async fn call_realign(
+    core: &Core,
+    id: &str,
+    session_id: &str,
+    remaining: &str,
+    batch: bool,
+) -> Option<Aligned> {
     if !remaining
         .bytes()
         .all(|b| b.is_ascii_alphabetic() || b == b'\'')
@@ -1147,9 +1483,17 @@ async fn call_realign(core: &Core, id: &str, session_id: &str, remaining: &str) 
     if !call_reset(core, id, session_id).await {
         return None;
     }
+    let keys: Vec<u32> = remaining
+        .bytes()
+        .map(|letter| letter.to_ascii_uppercase() as u32)
+        .collect();
     let mut last = None;
-    for letter in remaining.bytes() {
-        last = Some(call_key(core, id, session_id, letter.to_ascii_uppercase() as u32).await?);
+    if batch && keys.len() > 1 {
+        last = Some(call_keys(core, id, session_id, keys[0], &keys[1..]).await?);
+    } else {
+        for vk in keys {
+            last = Some(call_key(core, id, session_id, vk).await?);
+        }
     }
     Some(match last {
         None => Aligned::Clean,
@@ -1413,5 +1757,218 @@ mod letter_tests {
         assert_eq!(letters_before("nü'zi", 4), 2);
         assert_eq!(letters_before("nü'zi", 7), 4);
         assert_eq!(letters_before("nü'zi", 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    //! 个人词库(决策 0037)在融合里的行为:补入、位置、自学习缩放。不连后端,直接造 `Multi`。
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::lexicon::{Lexicon, Settings, DEFAULT_INJECT_LIMIT};
+
+    fn settings(inject: InjectMode, factor: f64) -> Settings {
+        Settings {
+            capacity: 100,
+            half_life_days: 30.0,
+            max_chars: 8,
+            first_threshold: 5.0,
+            inject,
+            inject_limit: DEFAULT_INJECT_LIMIT,
+            self_learning_factor: factor,
+        }
+    }
+
+    /// 每一路:(候选文字, 每个候选消耗的字母数)。
+    fn multi(
+        lanes: &[(&[&str], &[u32])],
+        lexicon: Option<Arc<Lexicon>>,
+        learning: Vec<bool>,
+    ) -> Multi {
+        Multi {
+            all_ids: (0..lanes.len()).map(|i| format!("lane{i}")).collect(),
+            lanes: lanes
+                .iter()
+                .enumerate()
+                .map(|(i, (texts, consumed))| Lane {
+                    index: i,
+                    id: format!("lane{i}"),
+                    link: Link::for_test(i),
+                    snapshot: 1,
+                    texts: texts.iter().map(|t| t.to_string()).collect(),
+                    consumed: consumed.to_vec(),
+                    preedit: String::new(),
+                })
+                .collect(),
+            merged: Vec::new(),
+            lexicon,
+            learning,
+        }
+    }
+
+    fn learn(lex: &Lexicon, letters: &str, text: &str, times: usize) {
+        for _ in 0..times {
+            lex.consider(letters, text, false).expect("应学到");
+        }
+    }
+
+    fn texts(merged: &[Merged]) -> Vec<&str> {
+        merged.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    const XIYOU: [&str; 4] = ["西游", "喜悠", "细游", "洗油"];
+
+    #[test]
+    fn no_lexicon_or_no_matching_entry_is_the_same_as_before() {
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let plain = fuse(&multi(&lanes, None, vec![]), "xiyou", None);
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "other", "别的词", 5);
+        let with = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(texts(&plain), texts(&with));
+        assert!(with.iter().all(|m| !m.is_injected()));
+    }
+
+    #[test]
+    fn count_one_is_not_injected() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 1);
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert!(merged.iter().all(|m| !m.is_injected()), "{:?}", texts(&merged));
+    }
+
+    #[test]
+    fn injects_what_the_engines_missed() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 3);
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        let injected: Vec<&Merged> = merged.iter().filter(|m| m.is_injected()).collect();
+        assert_eq!(injected.len(), 1, "{:?}", texts(&merged));
+        assert_eq!(injected[0].text, "西游记");
+        assert_eq!(injected[0].consumed, 5);
+        assert!(injected[0].sources.is_empty());
+        assert_eq!(injected[0].primary(), None);
+    }
+
+    #[test]
+    fn does_not_duplicate_an_engine_candidate() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "洗油", 3);
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(merged.iter().filter(|m| m.text == "洗油").count(), 1);
+        assert!(merged.iter().all(|m| !m.is_injected()));
+        // 引擎候选有来源,得到了个人加分:排到首项之后。
+        assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
+    }
+
+    #[test]
+    fn injected_candidates_sit_at_the_end_of_their_group() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Prefix, 0.0));
+        learn(&lex, "xiyou", "西游记", 3); // 整段,5 个字母
+        learn(&lex, "xi", "西门", 3); // 前缀,2 个字母
+        // 引擎给的:整段 4 个、前缀 2 个字母的 2 个,最后一个 ASCII 回显。
+        let lanes: [(&[&str], &[u32]); 1] = [(
+            &["西游", "喜悠", "细游", "洗油", "习", "细", "xiyou"],
+            &[5, 5, 5, 5, 2, 2, 5],
+        )];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        // 整段那组的末尾,前缀那组的末尾。(融合把 ASCII 回显排在所有中文候选之后,补入的不去动它。)
+        assert_eq!(
+            texts(&merged),
+            ["西游", "喜悠", "细游", "洗油", "西游记", "习", "细", "西门", "xiyou"]
+        );
+    }
+
+    #[test]
+    fn injected_head_needs_the_threshold() {
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        // 得分 3:补入了,但首项不变。
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 3);
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(merged[0].text, "西游");
+        assert_eq!(merged.last().unwrap().text, "西游记");
+        // 得分 5:取代首项。
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 5);
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(merged[0].text, "西游记");
+        assert!(merged[0].is_injected());
+    }
+
+    #[test]
+    fn injection_is_bounded() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        for (i, word) in ["词甲", "词乙", "词丙", "词丁", "词戊"].iter().enumerate() {
+            learn(&lex, "xiyou", word, 3 + i);
+        }
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        let injected: Vec<&str> = merged.iter().filter(|m| m.is_injected()).map(|m| m.text.as_str()).collect();
+        assert_eq!(injected.len(), DEFAULT_INJECT_LIMIT);
+        // 取得分最高的三个;得分最高的(词戊,7 次)够首位阈值,排首项。
+        assert!(injected.contains(&"词戊") && injected.contains(&"词丁") && injected.contains(&"词丙"), "{injected:?}");
+    }
+
+    #[test]
+    fn injection_modes_limit_what_is_injected() {
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let build = |mode| {
+            let lex = Lexicon::in_memory(settings(mode, 0.0));
+            learn(&lex, "xiyou", "西游记", 3);
+            learn(&lex, "xi", "西门", 3);
+            fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None)
+        };
+        let injected = |m: &[Merged]| -> Vec<String> {
+            m.iter().filter(|m| m.is_injected()).map(|m| m.text.clone()).collect()
+        };
+        assert!(injected(&build(InjectMode::Off)).is_empty(), "off 不补");
+        assert_eq!(injected(&build(InjectMode::Full)), ["西游记"], "full 只补整段");
+        let both = injected(&build(InjectMode::Prefix));
+        assert!(both.contains(&"西游记".to_string()) && both.contains(&"西门".to_string()), "{both:?}");
+        // off 时个人加分对引擎候选照常生效,只是不补入。
+        let lex = Lexicon::in_memory(settings(InjectMode::Off, 0.0));
+        learn(&lex, "xiyou", "洗油", 3);
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
+    }
+
+    #[test]
+    fn self_learning_factor_applies_only_when_every_source_learns() {
+        let lanes: [(&[&str], &[u32]); 2] = [(&XIYOU, &[5, 5, 5, 5]), (&XIYOU, &[5, 5, 5, 5])];
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "洗油", 4);
+        // 两路都自学习,系数 0:没有加分,顺序不变。
+        let merged = fuse(&multi(&lanes, Some(lex.clone()), vec![true, true]), "xiyou", None);
+        assert_eq!(texts(&merged), ["西游", "喜悠", "细游", "洗油"]);
+        // 系数 0.5:得分 4 × 0.5 = 2,刚好够最小加分,排到首项之后。
+        let half = Lexicon::in_memory(settings(InjectMode::Full, 0.5));
+        learn(&half, "xiyou", "洗油", 4);
+        let merged = fuse(&multi(&lanes, Some(half), vec![true, true]), "xiyou", None);
+        assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
+    }
+
+    #[test]
+    fn mixed_sources_get_the_full_bonus() {
+        let lanes: [(&[&str], &[u32]); 2] = [(&XIYOU, &[5, 5, 5, 5]), (&XIYOU, &[5, 5, 5, 5])];
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "洗油", 4);
+        // 只有第一路自学习:这个候选还有一个不学习的来源,拿全额加分。
+        let merged = fuse(&multi(&lanes, Some(lex), vec![true, false]), "xiyou", None);
+        assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
+    }
+
+    #[test]
+    fn unknown_backend_is_non_learning() {
+        // `learning` 比后端少(后端是组合开始后登记的,或者表是空的):没有记录的一路按不学习处理。
+        let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "洗油", 4);
+        let merged = fuse(&multi(&lanes, Some(lex), vec![]), "xiyou", None);
+        assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
     }
 }

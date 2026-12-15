@@ -109,6 +109,10 @@ pub struct FakeConfig {
     pub resource_usage: Option<FakeResources>,
     /// 声明各能力的优先级参数(`param.pinshuo.dev/<能力>-priority`,决策 0028)。缺省为空:不声明。测试用。
     pub priorities: Vec<(Capability, u32)>,
+    /// 声明特性 `self-learning`(后端自己会学习,决策 0037)。测试用。
+    pub self_learning: bool,
+    /// 声明特性 `key-batch` 并处理 `PinyinKeyRequest.more_keys`(决策 0033)。测试用。
+    pub key_batch: bool,
 }
 
 /// 假后端报告的资源占用。CPU 累计时间随墙钟走,恒为 50% 的单核占用,好让折算结果可预期。
@@ -134,6 +138,8 @@ impl Default for FakeConfig {
             candidate_depth_pages: 0,
             resource_usage: None,
             priorities: Vec::new(),
+            self_learning: false,
+            key_batch: false,
         }
     }
 }

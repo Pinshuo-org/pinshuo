@@ -18,6 +18,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::lexicon::{path_from_setting, Lexicon, Settings};
 use crate::Gateway;
 use pinshuo_proto::client::{pinyin_event, session_event};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
@@ -48,6 +49,8 @@ pub(crate) struct Core {
     /// 最近一次出现的选择,供 `SpeechReopenChoice` 重新打开。跨会话:前端失去焦点就关会话、下一次录音开新会话,
     /// 放在会话里就留不住。新的一段得出一致的结果时清除;无语音和失败不动它。短持有,不跨 await。
     last_choice: Mutex<Option<super::speech_multi::LastChoice>>,
+    /// 个人拼音词库(决策 0037)。`None`:`[gateway] lexicon` 没开,不读、不写、不应用,行为与没有这个功能时相同。
+    pub lexicon: Option<Arc<Lexicon>>,
     /// 拼音后端各路的健康记录(决策 0021 第 10 条):跨会话、跨组合,慢路被淘汰出队。
     health: Mutex<LaneTracker>,
     /// 流式分段输入(决策 0021)的各后端队列和快照号。
@@ -72,9 +75,18 @@ impl Core {
             max_cooldown: section.pinyin_evict_cooldown_max(),
             ..HealthConfig::default()
         });
+        let lexicon = section.lexicon.then(|| {
+            let lexicon = Lexicon::open(
+                Settings::from_config(section),
+                path_from_setting(section.lexicon_path.as_deref()),
+            );
+            lexicon.spawn_flusher();
+            lexicon
+        });
         Arc::new(Self {
             history,
             corpus,
+            lexicon,
             health: Mutex::new(health),
             last_choice: Mutex::new(None),
             segments: SegmentHub::default(),
@@ -195,6 +207,10 @@ pub(crate) struct SessionState {
     /// 这一次组合的输入上下文(决策 0022)。组合开始时由第一个按键带来,换成新的或清空;只用来给融合候选重排。
     /// 不写日志,不转发给后端。
     pub context: Option<super::context::Context>,
+    /// 这一次组合不学习(决策 0037):第一个按键带来的输入框类型是敏感的。整段组合都不学,下一段组合重新判断。
+    pub no_learn: bool,
+    /// 最近一次学习写入的回执,给退格撤销用(`PinyinResetRequest.retract_last_commit`)。新一段组合的第一个字母键清掉它。
+    pub last_write: Option<crate::lexicon::Receipt>,
     /// 这一次组合前端希望使用的拼音后端(`PinyinKeyRequest.pinyin_engines`)。组合开始时由第一个按键带来,换成新的或清空。
     /// 只在多拼音后端时用,见 `pinyin_multi::choose_lanes`。
     pub pinyin_prefer: Vec<String>,
@@ -240,6 +256,8 @@ impl Session {
                 deepen: None,
                 segment_jobs: HashMap::new(),
                 context: None,
+                no_learn: false,
+                last_write: None,
                 pinyin_prefer: Vec::new(),
                 needs_reset: false,
                 lost_notice: false,

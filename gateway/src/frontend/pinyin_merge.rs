@@ -45,20 +45,46 @@ pub(crate) struct Source {
     pub index: usize,
 }
 
+/// 合并候选从哪里来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// 至少一个引擎给出的候选。
+    Engines,
+    /// 个人词库补入的候选(决策 0037):没有引擎来源,选它由 Gateway 自己上屏。
+    Lexicon,
+}
+
 /// 合并后的一个候选。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Merged {
     pub text: String,
     pub consumed: u32,
-    /// 给出这个候选的引擎,按引擎优先级排列(下标小的在前);至少有一项。
+    /// 给出这个候选的引擎,按引擎优先级排列(下标小的在前)。`origin` 为 [`Origin::Engines`] 时至少有一项,
+    /// 为 [`Origin::Lexicon`] 时为空。读它的地方都要先看 `origin`,不要直接按下标取。
     pub sources: Vec<Source>,
     pub score: f64,
+    pub origin: Origin,
 }
 
 impl Merged {
-    /// 优先级最高的来源:选词时先在它上面执行。
-    pub fn primary(&self) -> Source {
-        self.sources[0]
+    /// 优先级最高的来源:选词时先在它上面执行。补入的候选没有引擎来源,返回 `None`。
+    pub fn primary(&self) -> Option<Source> {
+        self.sources.first().copied()
+    }
+
+    /// 个人词库补入的候选。
+    pub fn lexicon(text: String, consumed: u32, score: f64) -> Self {
+        Self {
+            text,
+            consumed,
+            sources: Vec::new(),
+            score,
+            origin: Origin::Lexicon,
+        }
+    }
+
+    pub fn is_injected(&self) -> bool {
+        self.origin == Origin::Lexicon
     }
 }
 
@@ -168,6 +194,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
                 consumed: e.consumed,
                 sources: e.sources,
                 score: e.score,
+                origin: Origin::Engines,
             }
         })
         .collect();
@@ -276,7 +303,7 @@ mod tests {
             b.sources,
             [Source { lane: 0, index: 1 }, Source { lane: 1, index: 1 }]
         );
-        assert_eq!(b.primary(), Source { lane: 0, index: 1 });
+        assert_eq!(b.primary(), Some(Source { lane: 0, index: 1 }));
         // 三个不同的候选,不是四个。
         assert_eq!(merged.len(), 3);
     }
@@ -529,5 +556,17 @@ mod tests {
         }
         assert_eq!(early[0].text, "你好世界");
         assert_eq!(late[0].text, "你好世界");
+    }
+
+    #[test]
+    fn a_lexicon_candidate_has_no_primary_source() {
+        // 词库补入的候选没有引擎来源:没有"优先级最高的来源",选词不能去引擎里找它。
+        let injected = Merged::lexicon("西游记".to_string(), 5, 3.0);
+        assert!(injected.is_injected());
+        assert_eq!(injected.primary(), None);
+        assert!(injected.sources.is_empty());
+        // 融合出来的候选都有来源,也都不是补入的。
+        let merged = merge5(&[list(0, &["甲", "乙"]), list(1, &["丙", "乙"])]);
+        assert!(merged.iter().all(|m| !m.is_injected() && m.primary().is_some()));
     }
 }

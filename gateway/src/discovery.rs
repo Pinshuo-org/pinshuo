@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use crate::backend;
 use crate::config::{BackendAddress, BackendConfig, ConfigError, GatewayConfig, valid_id};
 use crate::gateway::{spawn_into, Inner, TaskList};
-use crate::status::{Capability, Hosting};
+use crate::status::Hosting;
 
 /// 自动登记做了什么。启动时用来写日志,和测试用。里面只有后端 id、地址和原因,没有输入内容。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -227,7 +227,6 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                     let BackendAddress::Unix(socket) = probed.address.clone() else {
                         continue;
                     };
-                    let before = (inner.engine_list(Capability::Speech), inner.engine_list(Capability::Pinyin));
                     let config = BackendConfig::discovered(probed.id.clone(), socket, settings.hosting);
                     let Some(index) = inner.register(config) else {
                         continue;
@@ -237,7 +236,6 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                     // 没人等它的第一次尝试结果,所以接收端直接丢掉。
                     let (ready, _) = oneshot::channel();
                     spawn_into(&inner, &tasks, backend::supervise(inner.clone(), index, ready));
-                    log_changed_lists(&before, &(inner.engine_list(Capability::Speech), inner.engine_list(Capability::Pinyin)));
                 }
             }
         }
@@ -269,16 +267,6 @@ pub(crate) fn after_scan(state: Seen, present: bool) -> Option<Seen> {
         (Seen::Registered, false) => Some(Seen::SocketGone),
         (Seen::SocketGone, true) => Some(Seen::Registered),
         _ => None,
-    }
-}
-
-/// 两组引擎列表(语音、拼音)比较,变了的那一组记一行。
-fn log_changed_lists(before: &(Vec<String>, Vec<String>), after: &(Vec<String>, Vec<String>)) {
-    if before.0 != after.0 {
-        eprintln!("自动列表变了:语音 [{}]", after.0.join("、"));
-    }
-    if before.1 != after.1 {
-        eprintln!("自动列表变了:拼音 [{}]", after.1.join("、"));
     }
 }
 

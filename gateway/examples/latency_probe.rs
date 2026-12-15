@@ -207,7 +207,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
         let warm = round < cli.warmup as usize;
         let words: Vec<&String> = if warm { vec![&cli.words[round % cli.words.len()]] } else { cli.words.iter().collect() };
         for word in words {
-            let _ = tokio::time::timeout(timeout, client.pinyin_reset(PinyinResetRequest { session_id: session_id.clone() })).await;
+            let _ = tokio::time::timeout(timeout, client.pinyin_reset(PinyinResetRequest { session_id: session_id.clone(), ..Default::default() })).await;
             let mut last_key_at = Instant::now();
             for (i, letter) in word.chars().enumerate() {
                 let t = Instant::now();

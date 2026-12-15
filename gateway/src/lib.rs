@@ -19,21 +19,29 @@ mod discovery;
 mod error;
 mod frontend;
 mod gateway;
+mod lexicon;
 mod resources;
 mod route;
 mod status;
 mod traffic;
 mod vocabulary;
+mod vocabulary_fuzzy;
+#[cfg(test)]
+mod vocabulary_replay;
 
 pub use config::{
-    BackendAddress, BackendConfig, ConfigError, GatewayConfig, GatewaySection, ListenAddress,
+    BackendAddress, BackendConfig, ConfigError, GatewayConfig, GatewaySection, InjectMode, ListenAddress,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_DISCOVER_TIMEOUT_MS, DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS,
     DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS, DEFAULT_SPEECH_FINAL_TIMEOUT_MS,
 };
 pub use discovery::DiscoveryReport;
 pub use error::{CallError, GatewayError};
-pub use frontend::{evaluate_file as evaluate_speech_corpus, EvalReport, FrontendError, FrontendListener, FrontendServer};
+pub use frontend::{
+    evaluate_file as evaluate_speech_corpus, replay_selections, EvalReport, FrontendError, FrontendListener,
+    FrontendServer, ReplayEntry, ReplayLane, ReplayRanks,
+};
 pub use gateway::{BackendHandle, Gateway};
+pub use lexicon::{run_offline as lexicon_offline, OfflineAction, OfflineError};
 pub use status::{
     BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,
     StatusReason,

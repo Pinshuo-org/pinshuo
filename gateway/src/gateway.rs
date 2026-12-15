@@ -49,6 +49,18 @@ pub(crate) struct Link {
     epoch: u64,
 }
 
+#[cfg(test)]
+impl Link {
+    /// 单元测试里造一个连接标识(不连任何后端)。
+    pub(crate) fn for_test(index: usize) -> Self {
+        Self {
+            index,
+            generation: 0,
+            epoch: 0,
+        }
+    }
+}
+
 /// 登记表和状态发布。后台任务通过它更新后端状态,外部通过它读取。
 pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
@@ -476,17 +488,44 @@ impl Gateway {
         })
     }
 
-    /// 对一路最终识别结果做词表替换并算分。词表关闭、`voice_correction = false` 或词表里没有可用规则时,
-    /// 文字原样返回、分数为 0。只在内存里处理,不写日志。
+    /// 对一路最终识别结果做词表替换并算分(`voice_fuzzy_correction` 打开时再按读音模糊匹配热词,决策 0036)。
+    /// 词表关闭、`voice_correction = false` 或词表里没有可用规则时,文字原样返回、分数为 0。只在内存里处理,不写日志。
+    /// 单引擎用它:没有别的通道可以对照,模糊匹配不带共识保护。
     pub(crate) fn correct_speech(&self, raw: &str) -> Corrected {
+        self.correct_speech_with(raw, self.config.gateway.voice_fuzzy_correction)
+    }
+
+    /// 只做精确替换(0008),不做读音模糊匹配。多引擎每路最终结果到达时用它;模糊匹配要等各路都到了、
+    /// 能互相对照(共识保护)再做,见 [`Gateway::fuzzy_speech`]。
+    pub(crate) fn correct_speech_exact(&self, raw: &str) -> Corrected {
+        self.correct_speech_with(raw, false)
+    }
+
+    fn correct_speech_with(&self, raw: &str, fuzzy: bool) -> Corrected {
         if self.config.gateway.voice_correction {
             let (vocabulary, _) = self.inner.vocabulary.current();
             if !vocabulary.is_empty() {
-                return vocabulary.correct(raw);
+                return vocabulary.correct(raw, fuzzy);
             }
         }
         Corrected {
             text: raw.to_string(),
+            replaced: 0,
+            score: 0,
+        }
+    }
+
+    /// 多引擎:对一路(已做过精确替换的)文字做读音模糊匹配,`peers` 是其他通道的文字(共识保护,决策 0036)。
+    /// `voice_correction`、`voice_fuzzy_correction` 任一为 false 或词表为空时原样返回,`score` 是排序分的增量。
+    pub(crate) fn fuzzy_speech(&self, text: &str, peers: &[&str]) -> Corrected {
+        if self.config.gateway.voice_correction && self.config.gateway.voice_fuzzy_correction {
+            let (vocabulary, _) = self.inner.vocabulary.current();
+            if !vocabulary.is_empty() {
+                return vocabulary.fuzzy_with_peers(text, peers);
+            }
+        }
+        Corrected {
+            text: text.to_string(),
             replaced: 0,
             score: 0,
         }
@@ -512,6 +551,27 @@ impl Gateway {
             .filter(|slot| slot.client.is_some())
             .and_then(|slot| slot.declaration.as_ref())
             .is_some_and(|declaration| declaration.supports_candidate_depth)
+    }
+
+    /// 某个后端是否声明了批量按键(`key-batch`,决策 0033)。
+    pub(crate) fn pinyin_key_batch_declared_by(&self, id: &str) -> bool {
+        let slots = self.inner.lock();
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .filter(|slot| slot.client.is_some())
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.supports_key_batch)
+    }
+
+    /// 某个后端是否声明了自己会学习(`self-learning`,决策 0037)。没有连接或没有声明都算不学习。
+    pub(crate) fn pinyin_self_learning_declared_by(&self, id: &str) -> bool {
+        let slots = self.inner.lock();
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.self_learning)
     }
 
     /// 取得指定后端的语音句柄(多引擎语音按 id 取每个引擎)。后端没有连接、没有声明语音或健康检查报告不可用时返回错误。

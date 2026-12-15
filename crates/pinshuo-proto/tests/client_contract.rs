@@ -170,6 +170,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinSelectResponse", "result", 1, "PinyinResult"),
     ("PinyinSelectResponse", "error", 2, "ClientError"),
     ("PinyinResetRequest", "session_id", 1, "string"),
+    ("PinyinResetRequest", "retract_last_commit", 2, "bool"),
     ("PinyinResetResponse", "result", 1, "Empty"),
     ("PinyinResetResponse", "error", 2, "ClientError"),
     ("PinyinResolveRequest", "session_id", 1, "string"),

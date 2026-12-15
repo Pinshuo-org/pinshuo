@@ -142,8 +142,11 @@ std::vector<Step> contextSensitive() {
         giveSurroundingText(c);
         c.type({"n", "i"});
         // fcitx5 自己在密码框里默认不把键交给输入法,所以这里一个 PinyinKey 都不会到;不论哪种情况,都不能有上下文离开前端。
-        // 核心里"敏感输入框什么也不带"的分支由 input_context 和 Gateway 的测试单独覆盖。
-        check(!has(c.gwlog(), "ctx="), "a password field sends no context, not even the app");
+        // 核心里"敏感输入框只带类型"的分支由 input_context 和 Gateway 的测试单独覆盖。
+        // 万一有键到了:上下文只能是"没有程序标识、没有文字、类型 6(敏感)",别的都不行(决策 0037)。
+        const std::string g = c.gwlog();
+        check(!has(g, "ctx=") || (has(g, "ctx=app:false,before:0,kind:6") && !has(g, "ctx=app:true")),
+              "a password field sends the kind only, never the app or any text");
     }}};
 }
 

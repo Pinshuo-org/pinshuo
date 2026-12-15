@@ -1,7 +1,9 @@
 //! 输入上下文的采集(决策 0022):程序标识、输入框类型、光标前的文字,随一次组合的第一个按键发给 Gateway。
 //!
 //! 默认关闭,环境变量 `PINSHUO_CONTEXT=1`(或 `true`、`on`)才采集。采集的内容只发给本机的 Gateway(它只用来重排候选,
-//! 不转发给后端);日志只记数量,不记程序标识和文字。密码类输入框不采集:连程序标识也不带。
+//! 不转发给后端);日志只记数量,不记程序标识和文字。密码类输入框不采集内容:程序标识和周围文字都不带,
+//! 只带输入框类型(`SENSITIVE`),Gateway 据此不学习这一段组合(决策 0037)。类型不是内容,所以不论是否开了采集,
+//! 敏感输入框都会发它(适配层用 [`kind_only`])。
 
 use pinshuo_proto::client as pb;
 
@@ -23,7 +25,7 @@ fn parse_switch(value: Option<&str>) -> bool {
 /// 由适配层给出的原始信息建立上下文。
 ///
 /// - `app_id`:程序标识,空串表示拿不到。
-/// - `kind`:输入框类型。`Sensitive` 返回 `None`。
+/// - `kind`:输入框类型。`Sensitive` 只返回类型([`kind_only`]),不带程序标识和文字。
 /// - `surrounding`:输入框里的全部文字,`cursor_chars` 是光标前有多少个字符;不知道文字时 `surrounding` 为 `None`。
 ///
 /// 什么信息都没有时返回 `None`。
@@ -34,7 +36,7 @@ pub fn build(
     cursor_chars: usize,
 ) -> Option<pb::InputContext> {
     if kind == pb::InputFieldKind::Sensitive {
-        return None;
+        return kind_only(kind);
     }
     let before = surrounding.map(|text| before_cursor(text, cursor_chars)).unwrap_or_default();
     if app_id.is_empty() && before.is_empty() {
@@ -44,6 +46,16 @@ pub fn build(
         app_id: app_id.to_string(),
         field_kind: kind as i32,
         before_cursor: before,
+    })
+}
+
+/// 只带输入框类型的上下文:敏感输入框用它告诉 Gateway"这一段组合不要学"(决策 0037)。其他类型返回 `None`:
+/// 没有采集时,普通输入框什么也不发。
+pub fn kind_only(kind: pb::InputFieldKind) -> Option<pb::InputContext> {
+    (kind == pb::InputFieldKind::Sensitive).then(|| pb::InputContext {
+        app_id: String::new(),
+        field_kind: kind as i32,
+        before_cursor: String::new(),
     })
 }
 
@@ -77,9 +89,26 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_field_sends_nothing_not_even_the_app() {
-        let ctx = build("firefox", pb::InputFieldKind::Sensitive, Some("hunter2"), 7);
-        assert!(ctx.is_none());
+    fn sensitive_field_sends_the_kind_only() {
+        let ctx = build("firefox", pb::InputFieldKind::Sensitive, Some("hunter2"), 7).expect("只带类型");
+        assert_eq!(ctx.field_kind, pb::InputFieldKind::Sensitive as i32);
+        assert!(ctx.app_id.is_empty(), "不带程序标识");
+        assert!(ctx.before_cursor.is_empty(), "不带周围文字");
+        // 没有程序标识也没有文字时同样只有类型。
+        assert_eq!(build("", pb::InputFieldKind::Sensitive, None, 0), Some(ctx));
+    }
+
+    #[test]
+    fn kind_only_is_for_sensitive_fields_alone() {
+        assert!(kind_only(pb::InputFieldKind::Sensitive).is_some());
+        for kind in [
+            pb::InputFieldKind::Unspecified,
+            pb::InputFieldKind::Normal,
+            pb::InputFieldKind::Url,
+            pb::InputFieldKind::Terminal,
+        ] {
+            assert!(kind_only(kind).is_none(), "{kind:?}");
+        }
     }
 
     #[test]

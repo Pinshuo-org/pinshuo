@@ -209,7 +209,7 @@ async fn run(args: Args) -> Result<(), String> {
                     }
                 }
             }
-            let r = within(t, "PinyinReset", client.pinyin_reset(PinyinResetRequest { session_id: session.clone() }))
+            let r = within(t, "PinyinReset", client.pinyin_reset(PinyinResetRequest { session_id: session.clone(), ..Default::default() }))
                 .await?
                 .map_err(|e| format!("PinyinReset: {e}"))?
                 .into_inner();

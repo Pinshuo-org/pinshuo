@@ -7,6 +7,11 @@
 //! 2. `fuse`:读原始结果,用**生产代码** `pinyin_merge::merge`(用 `#[path]` 直接引入同一个源文件)离线融合任意后端子集,
 //!    对每个输入记下标准答案在融合结果里的名次、首选的字错误率和首字是否正确,写成 JSON,统计在 `tools/pinyin-eval/analyze.py`。
 //!
+//! 3. `replay`(决策 0037):把一份选词记录按时间顺序交给 Gateway 的个人词库,比较被选的词在三种排法里排第几:
+//!    只用第一路后端(`--backends` 的第一个)、融合但不用词库、融合加词库。用的是生产代码(`replay_selections`),
+//!    只读 `collect` 的原始结果,不连后端。记录每行 `{"letters":"xiyou","text":"洗油"}`(可选 `"consumed":5`,缺省是整段),
+//!    letters 必须在语料里有;没有记录时用 `--synth <条数>` 从语料里按 Zipf 分布造一份(只用来跑通和粗调,不是真实使用)。
+//!
 //! 为什么离线融合:直连每个后端一次,所有子集(每个单引擎、每个组合、逐个去掉一路)共用同一份后端回答,
 //! 比较是成对的(同一个输入、同一批回答),也不受 Gateway 的限时丢路影响,量的是排序算法本身的质量。
 //!
@@ -15,6 +20,11 @@
 //!     --corpus corpus.jsonl --out raw.jsonl --backends wanxiang,doubao,sogou
 //! cargo run --release -p pinshuo-gateway --example pinyin_eval -- fuse \
 //!     --corpus corpus.jsonl --raw raw.jsonl --subsets subsets.txt --out fused.json
+//! ```
+//!
+//! ```text
+//! cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay \
+//!     --corpus corpus.jsonl --raw raw.jsonl --backends wanxiang,libime,rime-ice --log selections.jsonl
 //! ```
 //!
 //! 语料行:`{"id":"chat-00001","scenario":"chat","text":"你好吗","letters":"nihaoma"}`。
@@ -112,6 +122,36 @@ enum Command {
         limit: usize,
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
+    },
+    /// 个人词库重放(决策 0037):见文件头。
+    Replay {
+        #[arg(long)]
+        corpus: std::path::PathBuf,
+        #[arg(long)]
+        raw: std::path::PathBuf,
+        /// 参与融合的后端,顺序就是优先级,第一个是"只用它"那一行的后端。
+        #[arg(long, value_delimiter = ',')]
+        backends: Vec<String>,
+        /// 选词记录(JSONL)。不给就必须给 `--synth`。
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
+        /// 从语料里造这么多条选词记录(2 到 8 个字、第一路有回答的条目,按 Zipf 分布重复)。
+        #[arg(long)]
+        synth: Option<usize>,
+        /// 造记录时不同词的个数。
+        #[arg(long, default_value_t = 60)]
+        pool: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// 相邻两条记录的模拟间隔(秒),词库的衰减按它算。
+        #[arg(long, default_value_t = 120)]
+        gap_secs: u64,
+        /// 追加到 `[gateway]` 表里的配置行,例如 `--set 'lexicon_first_threshold = 3.0'`,可以重复。
+        #[arg(long = "set")]
+        set: Vec<String>,
+        /// 自学习的后端(它们的候选只拿缩小的个人加分)。
+        #[arg(long, value_delimiter = ',')]
+        self_learning: Vec<String>,
     },
     Fuse {
         #[arg(long)]
@@ -572,6 +612,152 @@ fn edit_distance(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
+/// 一条后端的原始回答转成融合用的一路;不够格的(失败、没有候选、页大小不对、预编辑字母数与输入不符)返回 `None`,与 `fuse` 一致。
+fn lane_of(r: &Raw, total: u32) -> Option<pinshuo_gateway::ReplayLane> {
+    if !r.ok || r.texts.is_empty() || r.page_size as usize != PAGE_SIZE {
+        return None;
+    }
+    if r.preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32 != total {
+        return None;
+    }
+    let plen = r.preedit.len() as u32;
+    let consumed = normalize_consumed(&r.consumed, r.texts.len(), plen)
+        .into_iter()
+        .map(|n| letters_before(&r.preedit, n))
+        .collect();
+    Some(pinshuo_gateway::ReplayLane { texts: r.texts.clone(), consumed })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay(
+    corpus: std::path::PathBuf,
+    raw: std::path::PathBuf,
+    backends: Vec<String>,
+    log: Option<std::path::PathBuf>,
+    synth: Option<usize>,
+    pool: usize,
+    seed: u64,
+    gap_secs: u64,
+    set: Vec<String>,
+    self_learning: Vec<String>,
+) {
+    assert!(!backends.is_empty(), "--backends 至少一个");
+    let items = read_corpus(&corpus);
+    let mut by_engine: HashMap<String, HashMap<String, Raw>> = HashMap::new();
+    for line in std::fs::read_to_string(&raw).expect("读原始结果").lines() {
+        if let Ok(r) = serde_json::from_str::<Raw>(line) {
+            if backends.contains(&r.e) {
+                by_engine.entry(r.e.clone()).or_default().insert(r.id.clone(), r);
+            }
+        }
+    }
+    let lanes_of = |item: &Item| -> Vec<pinshuo_gateway::ReplayLane> {
+        let total = item.letters.len() as u32;
+        backends
+            .iter()
+            .filter_map(|e| by_engine.get(e).and_then(|m| m.get(&item.id)).and_then(|r| lane_of(r, total)))
+            .collect()
+    };
+    // 第一路没有回答的条目没法比"只用第一路",不进记录。
+    let first_answers = |item: &Item| {
+        by_engine
+            .get(&backends[0])
+            .and_then(|m| m.get(&item.id))
+            .and_then(|r| lane_of(r, item.letters.len() as u32))
+            .is_some()
+    };
+
+    // 选词记录:(letters, text, consumed)。
+    let mut chosen: Vec<(Item, u32)> = Vec::new();
+    if let Some(path) = &log {
+        let by_letters: HashMap<&str, &Item> = items.iter().map(|i| (i.letters.as_str(), i)).collect();
+        let mut skipped = 0;
+        for line in std::fs::read_to_string(path).expect("读选词记录").lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(line).expect("记录行");
+            let letters = v["letters"].as_str().expect("letters");
+            let text = v["text"].as_str().expect("text");
+            let Some(item) = by_letters.get(letters).filter(|i| first_answers(i)) else {
+                skipped += 1;
+                continue;
+            };
+            let consumed = v["consumed"].as_u64().map_or(letters.len() as u32, |n| n as u32);
+            chosen.push((Item { text: text.to_string(), ..(*item).clone() }, consumed));
+        }
+        if skipped > 0 {
+            eprintln!("有 {skipped} 条记录在语料或第一路里找不到,已跳过");
+        }
+    } else if let Some(n) = synth {
+        let mut candidates: Vec<&Item> = items
+            .iter()
+            .filter(|i| (2..=8).contains(&i.text.chars().count()) && first_answers(i))
+            .collect();
+        let mut rng = seed.max(1);
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        // 洗牌后取前 pool 个当"常用词",再按 Zipf(1/名次)抽 n 次。
+        for i in (1..candidates.len()).rev() {
+            candidates.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        candidates.truncate(pool.max(1));
+        let weights: Vec<f64> = (1..=candidates.len()).map(|r| 1.0 / r as f64).collect();
+        let sum: f64 = weights.iter().sum();
+        for _ in 0..n {
+            let mut x = (next() % 1_000_000) as f64 / 1_000_000.0 * sum;
+            let mut at = 0;
+            while at + 1 < weights.len() && x >= weights[at] {
+                x -= weights[at];
+                at += 1;
+            }
+            let item = candidates[at];
+            chosen.push((item.clone(), item.letters.len() as u32));
+        }
+    } else {
+        panic!("要给 --log 或 --synth");
+    }
+    assert!(!chosen.is_empty(), "没有可重放的选词记录");
+
+    let extra = set.join("\n");
+    let config = pinshuo_gateway::GatewayConfig::from_toml_str(&format!(
+        "[gateway]\nlisten = \"unix:/tmp/pinshuo-eval.sock\"\nlexicon = true\nlexicon_path = \"off\"\n{extra}\n[[backend]]\nid = \"eval\"\naddress = \"unix:/tmp/eval.sock\"\n"
+    ))
+    .expect("配置");
+    let learning: Vec<bool> = backends.iter().map(|b| self_learning.contains(b)).collect();
+    let entries: Vec<pinshuo_gateway::ReplayEntry> = chosen
+        .iter()
+        .map(|(item, consumed)| pinshuo_gateway::ReplayEntry {
+            letters: item.letters.clone(),
+            chosen: item.text.clone(),
+            consumed: *consumed,
+            lanes: lanes_of(item),
+        })
+        .collect();
+    let ranks = pinshuo_gateway::replay_selections(&config.gateway, &learning, &entries, gap_secs);
+
+    let row = |name: &str, pick: &dyn Fn(&pinshuo_gateway::ReplayRanks) -> Option<usize>, filter: &dyn Fn(&pinshuo_gateway::ReplayRanks) -> bool| {
+        let sel: Vec<_> = ranks.iter().filter(|r| filter(r)).collect();
+        let n = sel.len().max(1) as f64;
+        let top1 = sel.iter().filter(|r| pick(r) == Some(0)).count() as f64;
+        let top5 = sel.iter().filter(|r| pick(r).is_some_and(|k| k < 5)).count() as f64;
+        println!("  {name:<28} top-1 {:>6.1}%  top-5 {:>6.1}%  (n={})", top1 / n * 100.0, top5 / n * 100.0, sel.len());
+    };
+    println!("选词记录 {} 条,后端 {},间隔 {} 秒,配置 {:?}", ranks.len(), backends.join(","), gap_secs, set);
+    let groups: [(&str, Box<dyn Fn(&pinshuo_gateway::ReplayRanks) -> bool>); 3] = [
+        ("全部", Box::new(|_| true)),
+        ("第一次见(此前选过 0 次)", Box::new(|r| r.seen_before == 0)),
+        ("重复(此前选过 3 次以上)", Box::new(|r| r.seen_before >= 3)),
+    ];
+    for (title, filter) in &groups {
+        println!("{title}:");
+        row(&format!("只用 {}", backends[0]), &|r| r.alone, filter.as_ref());
+        row("融合,词库关", &|r| r.off, filter.as_ref());
+        row("融合,词库开", &|r| r.on, filter.as_ref());
+    }
+}
+
 fn fuse(
     corpus: std::path::PathBuf,
     raw: std::path::PathBuf,
@@ -791,5 +977,17 @@ async fn main() {
             dump,
             dump_top,
         } => fuse(corpus, raw, subsets, out, limit, dump, dump_top),
+        Command::Replay {
+            corpus,
+            raw,
+            backends,
+            log,
+            synth,
+            pool,
+            seed,
+            gap_secs,
+            set,
+            self_learning,
+        } => replay(corpus, raw, backends, log, synth, pool, seed, gap_secs, set, self_learning),
     }
 }

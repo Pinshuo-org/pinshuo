@@ -86,6 +86,7 @@ struct State {
     /// 收到的拼音按键和重置的次数(测试用,见 [`PinyinStats`])。
     key_calls: u64,
     reset_calls: u64,
+    batch_calls: u64,
 }
 
 /// 拼音调用的统计,测试用:看 Gateway 到底向后端发了多少个键、重置了几次、后端里现在放着什么。
@@ -95,6 +96,8 @@ pub struct PinyinStats {
     pub keys: u64,
     /// 收到的 `PinyinReset` 次数。
     pub resets: u64,
+    /// 带了 `more_keys` 的 `PinyinKey` 请求次数(只有声明了 key-batch 才处理,才计数)。
+    pub batches: u64,
     /// 后端里现在的组合:(会话 id, 已放的字母)。
     pub composing: Option<(String, String)>,
 }
@@ -124,6 +127,7 @@ impl Engine {
                 vocabulary_calls: 0,
                 key_calls: 0,
                 reset_calls: 0,
+                batch_calls: 0,
             }),
         }
     }
@@ -154,6 +158,18 @@ impl Engine {
             .with_feature_if(self.config.supports_vocabulary, feature::VOCABULARY)
             .with_feature_if(self.config.candidate_depth_pages > 0, feature::CANDIDATE_DEPTH)
             .with_feature_if(self.config.resource_usage.is_some(), feature::RESOURCE_USAGE)
+            .with_feature_if(self.config.self_learning, feature::SELF_LEARNING)
+            .with_feature_if(self.config.key_batch, feature::KEY_BATCH)
+    }
+
+    /// 声明了批量按键并处理 `more_keys`。
+    pub fn key_batch(&self) -> bool {
+        self.config.key_batch
+    }
+
+    /// 记一次批量按键请求。
+    pub fn note_batch(&self) {
+        self.lock().batch_calls += 1;
     }
 
     /// 整表替换词表,返回采用的条数(假后端全部采用)。没有声明词表能力时不保存,返回 `None`;
@@ -180,6 +196,7 @@ impl Engine {
         PinyinStats {
             keys: state.key_calls,
             resets: state.reset_calls,
+            batches: state.batch_calls,
             composing: state
                 .pinyin
                 .as_ref()

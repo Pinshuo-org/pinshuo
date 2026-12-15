@@ -505,6 +505,7 @@ async fn reset(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
         "PinyinReset",
         client.pinyin_reset(PinyinResetRequest {
             session_id: session_id.to_string(),
+            ..Default::default()
         }),
     )
     .await

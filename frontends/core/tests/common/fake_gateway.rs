@@ -116,6 +116,8 @@ pub struct Call {
     pub seq: u64,
     /// `PinyinKey`:请求里带的输入上下文(决策 0022)。
     pub context: Option<pb::InputContext>,
+    /// `PinyinReset`:是否带了"撤销上一次上屏的计数"(决策 0037)。
+    pub retract: bool,
 }
 
 struct EventQueue<E> {
@@ -424,9 +426,11 @@ impl ClientService for Service {
         &self,
         request: Request<pb::PinyinResetRequest>,
     ) -> Result<Response<pb::PinyinResetResponse>, Status> {
+        let request = request.into_inner();
         self.0.record(Call {
             method: "PinyinReset".into(),
-            session_id: request.into_inner().session_id,
+            session_id: request.session_id,
+            retract: request.retract_last_commit,
             ..Default::default()
         });
         self.0.answer("PinyinReset", &self.0.pinyin_reset).await

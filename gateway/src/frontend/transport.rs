@@ -201,6 +201,10 @@ impl FrontendServer {
         for session in self.core.take_all() {
             session::release(&self.core, &session).await;
         }
+        // 个人词库(决策 0037):退出前把还没落盘的改动写掉。写文件不占运行时线程;失败只是状态,不挡关闭。
+        if let Some(lexicon) = self.core.lexicon.clone() {
+            let _ = tokio::task::spawn_blocking(move || lexicon.flush()).await;
+        }
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }

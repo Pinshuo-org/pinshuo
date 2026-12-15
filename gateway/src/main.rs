@@ -10,7 +10,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use pinshuo_gateway::{DiscoveryReport, FrontendListener, Gateway, GatewayConfig, Snapshot};
+use pinshuo_gateway::{
+    lexicon_offline, Capability, DiscoveryReport, FrontendListener, Gateway, GatewayConfig, OfflineAction, Snapshot,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -20,11 +22,22 @@ use pinshuo_gateway::{DiscoveryReport, FrontendListener, Gateway, GatewayConfig,
 )]
 struct Cli {
     /// 配置文件路径(TOML)。示例见 deploy/gateway.example.toml
-    #[arg(long, value_name = "PATH", required_unless_present = "eval_corpus")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present_any = ["eval_corpus", "lexicon_forget", "lexicon_clear"]
+    )]
     config: Option<PathBuf>,
     /// 用评测语料(`gateway.speech_corpus` 记下的文件)重放多引擎语音的合并和投票算法,打印与人当时的选择的对比,然后退出。
     #[arg(long, value_name = "PATH")]
     eval_corpus: Option<PathBuf>,
+    /// 删掉个人词库(决策 0037)里文字等于它的全部条目,然后退出。直接改文件,Gateway 正在使用时拒绝。
+    /// 有 --config 时按配置里的 lexicon_path 找文件,没有就用默认位置。只打印条数,不打印文字。
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["eval_corpus", "lexicon_clear"])]
+    lexicon_forget: Option<String>,
+    /// 清空个人词库,然后退出。规则同 --lexicon-forget。
+    #[arg(long, conflicts_with = "eval_corpus")]
+    lexicon_clear: bool,
 }
 
 #[tokio::main]
@@ -41,6 +54,9 @@ async fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         };
+    }
+    if cli.lexicon_forget.is_some() || cli.lexicon_clear {
+        return run_lexicon_command(&cli);
     }
     let Some(config_path) = &cli.config else {
         eprintln!("缺少 --config");
@@ -87,8 +103,9 @@ async fn main() -> ExitCode {
         }
     };
 
-    report_discovery(gateway.discovery());
-    let backend_count = gateway.config().backend.len();
+    report_discovery(gateway.discovery(), gateway.config().gateway.discover_interval_ms);
+    // 登记的数量从登记表读:启动时登记的加上之后周期重扫登记的。
+    let backend_count = gateway.registered_ids().len();
     let server = listener.serve(Arc::new(gateway));
     match (server.local_addr(), server.socket_path()) {
         (Some(addr), _) => eprintln!("Gateway 已启动,登记 {backend_count} 个后端,前端监听 {addr}"),
@@ -102,6 +119,7 @@ async fn main() -> ExitCode {
     let mut updates = server.gateway().subscribe();
     let mut current = server.gateway().snapshot();
     report_changes(None, &current);
+    let mut lists = derived_lists(server.gateway());
     loop {
         tokio::select! {
             _ = interrupt.recv() => break,
@@ -111,6 +129,8 @@ async fn main() -> ExitCode {
                 }
                 let previous = std::mem::replace(&mut current, updates.borrow_and_update().clone());
                 report_changes(Some(&previous), &current);
+                // 后端连上之后才有声明,列表才变;登记的那一刻列表还没变。
+                report_list_changes(server.gateway(), &mut lists);
             }
         }
     }
@@ -125,8 +145,38 @@ async fn main() -> ExitCode {
     }
 }
 
-/// 输出自动登记的结果:登记了谁、跳过了谁和原因、自动生成了什么列表。没开自动登记时什么也不输出。
-fn report_discovery(report: &DiscoveryReport) {
+/// 个人词库的离线命令。拿不到文件旁边的锁(Gateway 在用)就拒绝。输出只有条数。
+/// 退出码:0 成功;1 失败(正被使用、文件无法解析、写失败);2 配置无效。
+fn run_lexicon_command(cli: &Cli) -> ExitCode {
+    let setting = match &cli.config {
+        Some(path) => match GatewayConfig::load(path) {
+            Ok(config) => config.gateway.lexicon_path,
+            Err(err) => {
+                eprintln!("配置无效:{err}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    let action = match &cli.lexicon_forget {
+        Some(text) => OfflineAction::Forget(text.clone()),
+        None => OfflineAction::Clear,
+    };
+    match lexicon_offline(setting.as_deref(), &action) {
+        Ok((removed, left)) => {
+            println!("词库删除了 {removed} 条,剩 {left} 条");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// 输出自动登记的结果:登记了谁、跳过了谁和原因、周期重扫的间隔、由登记表自动推导的列表。
+/// 没开自动登记时什么也不输出。日志只含后端 id 和列表,不含输入或识别的文字。
+fn report_discovery(report: &DiscoveryReport, interval_ms: u64) {
     let Some(directory) = &report.directory else {
         return;
     };
@@ -139,12 +189,43 @@ fn report_discovery(report: &DiscoveryReport) {
     for (id, reason) in &report.skipped {
         eprintln!("自动登记跳过 {id}:{reason}");
     }
-    if let Some(list) = &report.speech_engines {
-        eprintln!("自动生成 speech_engines:[{}]", list.join("、"));
+    if interval_ms == 0 {
+        eprintln!("周期重扫关闭(discover_interval_ms = 0):之后出现的后端不会自动登记");
+    } else {
+        eprintln!("周期重扫:每 {interval_ms} 毫秒扫描一次目录,之后出现的后端自动登记");
     }
-    if let Some(list) = &report.pinyin_engines {
-        eprintln!("自动生成 pinyin_engines:[{}]", list.join("、"));
+    // 写了列表的不在这里;没写的由登记表推导(自动),之后登记的后端会进入列表。
+    let derived: Vec<String> = [("语音", &report.speech_engines), ("拼音", &report.pinyin_engines)]
+        .into_iter()
+        .filter_map(|(name, list)| list.as_ref().map(|list| format!("{name} [{}]", list.join("、"))))
+        .collect();
+    if !derived.is_empty() {
+        eprintln!("引擎列表由登记表自动推导:{}", derived.join(";"));
     }
+}
+
+/// 两组引擎列表:语音、拼音。只读登记表,每次调用都重新算。
+fn derived_lists(gateway: &Gateway) -> (Vec<String>, Vec<String>) {
+    (
+        gateway.engine_list(Capability::Speech),
+        gateway.engine_list(Capability::Pinyin),
+    )
+}
+
+/// 由登记表自动推导的列表变了时记一行,只记变了的那一组。写了列表的不记(它不会变)。
+fn report_list_changes(gateway: &Gateway, last: &mut (Vec<String>, Vec<String>)) {
+    let now = derived_lists(gateway);
+    if now == *last {
+        return;
+    }
+    let report = gateway.discovery();
+    if report.speech_engines.is_some() && now.0 != last.0 {
+        eprintln!("自动列表变了:语音 [{}]", now.0.join("、"));
+    }
+    if report.pinyin_engines.is_some() && now.1 != last.1 {
+        eprintln!("自动列表变了:拼音 [{}]", now.1.join("、"));
+    }
+    *last = now;
 }
 
 /// 输出发生变化的能力状态。

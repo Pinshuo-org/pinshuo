@@ -387,6 +387,8 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         supports_vocabulary: response.feature_enabled(feature::VOCABULARY),
         supports_candidate_depth: response.feature_enabled(feature::CANDIDATE_DEPTH),
         supports_resource_usage: response.feature_enabled(feature::RESOURCE_USAGE),
+        supports_key_batch: response.feature_enabled(feature::KEY_BATCH),
+        self_learning: response.feature_enabled(feature::SELF_LEARNING),
         engine_id: response.engine_id,
     })
 }

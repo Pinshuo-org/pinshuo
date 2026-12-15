@@ -116,6 +116,10 @@ pub(crate) struct Declaration {
     pub supports_candidate_depth: bool,
     /// 后端声明在健康检查里带资源占用(`GetHealthResponse.resources`,决策 0026)。
     pub supports_resource_usage: bool,
+    /// 后端声明接受批量按键(`PinyinKeyRequest.more_keys`,决策 0033)。
+    pub supports_key_batch: bool,
+    /// 后端声明自己会从用户的选词里学习(决策 0037)。
+    pub self_learning: bool,
 }
 
 impl Declaration {
@@ -467,6 +471,8 @@ mod tests {
             supports_vocabulary: false,
             supports_candidate_depth: false,
             supports_resource_usage: false,
+            supports_key_batch: false,
+            self_learning: false,
         });
         slot
     }

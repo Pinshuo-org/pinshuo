@@ -413,6 +413,11 @@ message PinyinSelectResponse {
 
 message PinyinResetRequest {
   string session_id = 1; // 清空预编辑和候选,让当前快照失效
+  // 撤销最近一次个人词库学习(决策 0037),可选。前端在"上屏之后紧接着的下一个键是退格、而且没有组合"时带它,
+  // 然后照常把退格还给应用。这是启发式:上屏后的第一个退格就当作用户否定了刚上屏的词。
+  // Gateway 只在最近一次学习仍是该会话的最近一次写入、而且不到 5 秒时才撤销,否则忽略;有组合时也忽略。
+  // 没开个人词库、没带或为假时,行为与以前完全一样。新增字段,字段号 2 为新分配,不复用旧号。
+  bool retract_last_commit = 2;
 }
 
 message PinyinResetResponse {

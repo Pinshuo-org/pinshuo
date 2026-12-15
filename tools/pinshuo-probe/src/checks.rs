@@ -265,7 +265,7 @@ impl Probe {
 
     async fn reset(&mut self, session: &str) -> Reply<()> {
         let mut c = self.client.clone();
-        call(self.limit(), c.pinyin_reset(PinyinResetRequest { session_id: session.to_string() })).await
+        call(self.limit(), c.pinyin_reset(PinyinResetRequest { session_id: session.to_string(), ..Default::default() })).await
     }
 
     async fn select(&mut self, session: &str, snapshot: u64, index: u32) -> Reply<PinyinResult> {

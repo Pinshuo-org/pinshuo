@@ -42,12 +42,13 @@ public:
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override {
         e.inputContext()->statusArea().addAction(fcitx::StatusGroup::InputMethod, &settings_); // fcitx5 失焦时清空状态区,每次激活再加
         pinshuo_pinyin_set_active(pinyin(e.inputContext()), 1);
-        if (pinshuo_context_enabled()) pushContext(e.inputContext());
+        // 没开采集时也要推:敏感输入框要把"只有类型"的上下文交给核心(决策 0037),核心在没开采集时只认这一种。
+        pushContext(e.inputContext());
     }
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_reset(pinyin(e.inputContext())); }
     void deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_set_active(pinyin(e.inputContext()), 0); }
 private:
-    // 输入框类型:密码和敏感优先(核心收到 6 什么也不带),再看网址、邮箱、数字、终端。
+    // 输入框类型:密码和敏感优先(核心收到 6 只带类型,不带程序标识和文字),再看网址、邮箱、数字、终端。
     static int fieldKind(const fcitx::InputContext *ic) {
         const auto flags = ic->capabilityFlags();
         if (flags.test(fcitx::CapabilityFlag::Password) || flags.test(fcitx::CapabilityFlag::Sensitive)) return 6;
@@ -59,10 +60,12 @@ private:
     }
     void pushContext(fcitx::InputContext *ic) {
         const int kind = fieldKind(ic);
+        // 没开采集(PINSHUO_CONTEXT)时不读程序标识和周围文字:核心只看类型。敏感输入框也不读它们。
+        const bool collect = pinshuo_context_enabled() != 0 && kind != 6;
         const auto &st = ic->surroundingText();
-        // 敏感输入框不读周围文字;应用没有提供周围文字时只带程序标识。
-        const bool haveText = kind != 6 && st.isValid();
-        const std::string &program = ic->program();
+        // 应用没有提供周围文字时只带程序标识。
+        const bool haveText = collect && st.isValid();
+        const std::string program = collect ? ic->program() : std::string();
         pinshuo_pinyin_set_context(pinyin(ic), program.empty() ? nullptr : program.c_str(), kind, haveText ? st.text().c_str() : nullptr, haveText ? st.cursor() : 0);
     }
     PinshuoPinyin *pinyin(fcitx::InputContext *ic) { return ic->propertyFor(&factory_)->pinyin; }

@@ -103,11 +103,24 @@ impl EngineService for Service {
         self.gate.enter().await?;
         self.require(Capability::Pinyin)?;
         let req = request.into_inner();
-        let outcome = match self.engine.pinyin_key(
-            &req.session_id,
-            req.key.as_ref(),
-            req.candidate_page_size,
-        ) {
+        let mut reply = self
+            .engine
+            .pinyin_key(&req.session_id, req.key.as_ref(), req.candidate_page_size);
+        // 批量按键(声明了 key-batch 才处理;没声明的后端忽略 more_keys):依次按下,只返回最后一次的结果。
+        if self.engine.key_batch() {
+            if !req.more_keys.is_empty() {
+                self.engine.note_batch();
+            }
+            for more in &req.more_keys {
+                if reply.is_err() {
+                    break;
+                }
+                reply = self
+                    .engine
+                    .pinyin_key(&req.session_id, Some(more), req.candidate_page_size);
+            }
+        }
+        let outcome = match reply {
             Ok(result) => pinyin_key_response::Outcome::Result(result),
             Err(e) => pinyin_key_response::Outcome::Error(e.into()),
         };

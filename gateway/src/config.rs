@@ -44,7 +44,7 @@ pub const MAX_DURATION_MS: u64 = 3_600_000;
 const MAX_ID_LEN: usize = 32;
 
 /// Gateway 的完整配置。对应 TOML 的 `[gateway]` 表和若干 `[[backend]]` 表。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
     pub gateway: GatewaySection,
@@ -53,7 +53,7 @@ pub struct GatewayConfig {
 }
 
 /// `[gateway]` 表。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewaySection {
     /// 前端监听地址。G1 只登记和校验,不监听;G2 起使用。
@@ -151,6 +151,11 @@ pub struct GatewaySection {
     /// 替换只在本地,不向引擎提交。设为 false 只关闭这一项,词表仍会下发给声明了词表能力的后端。
     #[serde(default = "default_voice_correction")]
     pub voice_correction: bool,
+    /// 在精确替换之后,按读音把识别结果里"读起来像热词"的片段改成热词(决策 0036):不要求词表里写明误识别写法。
+    /// 默认 false:门槛是窄的(2 个字只收同音,3 个字及以上最多一半是近音),但还没有真人语音的数据验证,先关着。
+    /// 只在 `voice_correction = true` 时有效;只在本地改,不向引擎提交。
+    #[serde(default)]
+    pub voice_fuzzy_correction: bool,
     /// 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里
     /// 把"刚在这里出现过"的候选排前一点。只在本地重排,不转发给任何后端。默认 true;设为 false 则收到也丢弃。
     #[serde(default = "default_voice_correction")]
@@ -159,6 +164,50 @@ pub struct GatewaySection {
     /// 不写:`$XDG_DATA_HOME/pinshuo/context/apps`;写 `"off"` 不读应用档案(光标前文字的信号仍然有效)。
     #[serde(default)]
     pub context_dir: Option<String>,
+    /// 个人拼音词库(决策 0037)的总开关。**默认 false**:词库会把用户选过的词写到本机文件,所以要用户自己打开。
+    /// 关闭时 Gateway 不读、不写、不应用词库,行为与没有这个功能时完全相同。只作用于多拼音后端的融合路径。
+    #[serde(default)]
+    pub lexicon: bool,
+    /// 词库文件。不写:`$XDG_DATA_HOME/pinshuo/lexicon.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);
+    /// 写 `"off"` 只放内存、不落盘。目录 0700,文件 0600。
+    #[serde(default)]
+    pub lexicon_path: Option<String>,
+    /// 词库最多多少条;满了淘汰得分最低的。缺省 5000。
+    #[serde(default = "default_lexicon_capacity")]
+    pub lexicon_capacity: u32,
+    /// 得分的半衰期(天):`得分 = 次数 × 0.5^(距上次使用的天数 / 半衰期)`。缺省 30。
+    #[serde(default = "default_lexicon_half_life_days")]
+    pub lexicon_half_life_days: u32,
+    /// 学习的最大词长(字)。更长的候选不存,长句靠分几次选词累积。缺省 8。
+    #[serde(default = "default_lexicon_max_chars")]
+    pub lexicon_max_chars: u32,
+    /// 个人得分不低于它,词库里的词才可能取代首选(约等于最近选过这么多次)。缺省 5.0。
+    #[serde(default = "default_lexicon_first_threshold")]
+    pub lexicon_first_threshold: f64,
+    /// 补入词库里引擎没给出的词:`"off"` 不补;`"full"` 只补消耗整个预编辑的;`"prefix"` 也补只消耗前缀的
+    /// (选中后上屏、再把剩余字母重放给各后端)。缺省 `"full"`。
+    #[serde(default)]
+    pub lexicon_inject: InjectMode,
+    /// 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词。
+    /// 后端也可以自己声明可选特性 `feature.pinshuo.dev/self-learning`。缺省为空:没配置的后端按"不学习"处理。
+    #[serde(default)]
+    pub lexicon_self_learning: Vec<String>,
+    /// 自学习后端的个人加分系数,0 到 1;0 为不加。缺省 0。
+    #[serde(default)]
+    pub lexicon_self_learning_factor: f64,
+}
+
+/// 词库补入的模式(决策 0037)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InjectMode {
+    /// 不补。
+    Off,
+    /// 只补消耗整个预编辑的词。
+    #[default]
+    Full,
+    /// 也补只消耗前缀的词。
+    Prefix,
 }
 
 impl GatewaySection {
@@ -313,6 +362,22 @@ fn default_pinyin_depth_wait_ms() -> u64 {
 
 fn default_voice_correction() -> bool {
     true
+}
+
+fn default_lexicon_capacity() -> u32 {
+    5000
+}
+
+fn default_lexicon_half_life_days() -> u32 {
+    30
+}
+
+fn default_lexicon_max_chars() -> u32 {
+    8
+}
+
+fn default_lexicon_first_threshold() -> f64 {
+    5.0
 }
 
 fn default_speech_final_timeout_ms() -> u64 {
@@ -634,6 +699,62 @@ impl GatewayConfig {
                 format!("必须在 0 到 20 之间,收到 {}", self.gateway.pinyin_depth_pages),
             ));
         }
+        self.validate_lexicon()?;
+        Ok(())
+    }
+}
+
+impl GatewayConfig {
+    /// 个人词库的取值范围(决策 0037)。关着的时候也检查:写错的值不该等到打开才发现。
+    fn validate_lexicon(&self) -> Result<(), ConfigError> {
+        let g = &self.gateway;
+        let range = |field: &str, ok: bool, message: &str| -> Result<(), ConfigError> {
+            if ok {
+                Ok(())
+            } else {
+                Err(invalid(format!("gateway.{field}"), message.to_string()))
+            }
+        };
+        range(
+            "lexicon_capacity",
+            (1..=100_000).contains(&g.lexicon_capacity),
+            &format!("必须在 1 到 100000 之间,收到 {}", g.lexicon_capacity),
+        )?;
+        range(
+            "lexicon_half_life_days",
+            (1..=3650).contains(&g.lexicon_half_life_days),
+            &format!("必须在 1 到 3650 天之间,收到 {}", g.lexicon_half_life_days),
+        )?;
+        range(
+            "lexicon_max_chars",
+            (2..=32).contains(&g.lexicon_max_chars),
+            &format!("必须在 2 到 32 个字之间(单字不学),收到 {}", g.lexicon_max_chars),
+        )?;
+        range(
+            "lexicon_first_threshold",
+            g.lexicon_first_threshold.is_finite() && g.lexicon_first_threshold > 0.0,
+            &format!("必须是大于 0 的数,收到 {}", g.lexicon_first_threshold),
+        )?;
+        range(
+            "lexicon_self_learning_factor",
+            (0.0..=1.0).contains(&g.lexicon_self_learning_factor),
+            &format!("必须在 0 到 1 之间,收到 {}", g.lexicon_self_learning_factor),
+        )?;
+        let mut seen = HashSet::new();
+        for id in &g.lexicon_self_learning {
+            if !valid_id(id) {
+                return Err(invalid(
+                    "gateway.lexicon_self_learning".to_string(),
+                    format!("后端标识必须是 1 到 {MAX_ID_LEN} 个字母、数字、短横线或下划线,收到 {id:?}"),
+                ));
+            }
+            if !seen.insert(id.as_str()) {
+                return Err(invalid(
+                    "gateway.lexicon_self_learning".to_string(),
+                    format!("后端 {id:?} 重复出现"),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -658,4 +779,98 @@ fn check_duration(label: &str, name: &str, value: u64) -> Result<(), ConfigError
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"
+[gateway]
+listen = "unix:/tmp/pinshuo-test.sock"
+__EXTRA__
+[[backend]]
+id = "a"
+address = "unix:/tmp/a.sock"
+"#;
+
+    fn parse(extra: &str) -> Result<GatewayConfig, ConfigError> {
+        GatewayConfig::from_toml_str(&BASE.replace("__EXTRA__", extra))
+    }
+
+    #[test]
+    fn lexicon_defaults() {
+        let g = parse("").unwrap().gateway;
+        assert!(!g.lexicon, "词库默认关闭:它把用户选过的词写到本机文件");
+        assert_eq!(g.lexicon_path, None);
+        assert_eq!(g.lexicon_capacity, 5000);
+        assert_eq!(g.lexicon_half_life_days, 30);
+        assert_eq!(g.lexicon_max_chars, 8);
+        assert_eq!(g.lexicon_first_threshold, 5.0);
+        assert_eq!(g.lexicon_inject, InjectMode::Full);
+        assert!(g.lexicon_self_learning.is_empty());
+        assert_eq!(g.lexicon_self_learning_factor, 0.0);
+    }
+
+    #[test]
+    fn lexicon_values_are_read() {
+        let g = parse(
+            r#"lexicon = true
+lexicon_path = "/tmp/x/lexicon.jsonl"
+lexicon_capacity = 100
+lexicon_half_life_days = 7
+lexicon_max_chars = 6
+lexicon_first_threshold = 3.5
+lexicon_inject = "prefix"
+lexicon_self_learning = ["wanxiang", "rime-frost"]
+lexicon_self_learning_factor = 0.25"#,
+        )
+        .unwrap()
+        .gateway;
+        assert!(g.lexicon);
+        assert_eq!(g.lexicon_path.as_deref(), Some("/tmp/x/lexicon.jsonl"));
+        assert_eq!((g.lexicon_capacity, g.lexicon_half_life_days, g.lexicon_max_chars), (100, 7, 6));
+        assert_eq!(g.lexicon_first_threshold, 3.5);
+        assert_eq!(g.lexicon_inject, InjectMode::Prefix);
+        assert_eq!(g.lexicon_self_learning, ["wanxiang", "rime-frost"]);
+        assert_eq!(g.lexicon_self_learning_factor, 0.25);
+        assert_eq!(parse(r#"lexicon_inject = "off""#).unwrap().gateway.lexicon_inject, InjectMode::Off);
+    }
+
+    #[test]
+    fn lexicon_invalid_values_are_rejected() {
+        for (extra, field) in [
+            ("lexicon_capacity = 0", "lexicon_capacity"),
+            ("lexicon_capacity = 100001", "lexicon_capacity"),
+            ("lexicon_half_life_days = 0", "lexicon_half_life_days"),
+            ("lexicon_half_life_days = 4000", "lexicon_half_life_days"),
+            ("lexicon_max_chars = 1", "lexicon_max_chars"),
+            ("lexicon_max_chars = 33", "lexicon_max_chars"),
+            ("lexicon_first_threshold = 0.0", "lexicon_first_threshold"),
+            ("lexicon_first_threshold = -1.0", "lexicon_first_threshold"),
+            ("lexicon_self_learning_factor = 1.5", "lexicon_self_learning_factor"),
+            ("lexicon_self_learning_factor = -0.1", "lexicon_self_learning_factor"),
+            (r#"lexicon_self_learning = ["bad id"]"#, "lexicon_self_learning"),
+            (r#"lexicon_self_learning = ["a", "a"]"#, "lexicon_self_learning"),
+        ] {
+            match parse(extra) {
+                Err(ConfigError::Invalid { field: got, .. }) => {
+                    assert_eq!(got, format!("gateway.{field}"), "{extra}");
+                }
+                other => panic!("{extra} 应被拒绝,实际 {other:?}"),
+            }
+        }
+        // 未知的补入模式是解析错误,不是静默改用默认值。
+        assert!(parse(r#"lexicon_inject = "everything""#).is_err());
+    }
+
+    #[test]
+    fn lexicon_path_off_keeps_it_in_memory() {
+        let g = parse(r#"lexicon = true
+lexicon_path = "off""#)
+            .unwrap()
+            .gateway;
+        assert_eq!(g.lexicon_path.as_deref(), Some("off"));
+        assert_eq!(crate::lexicon::path_from_setting(g.lexicon_path.as_deref()), None);
+    }
 }

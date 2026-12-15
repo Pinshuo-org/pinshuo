@@ -55,7 +55,7 @@ fn a_round_walks_through_nihao_and_commits_the_first_candidate() {
             }
             other => panic!("unexpected outcome {other:?}"),
         }
-        c.pinyin_reset(cpb::PinyinResetRequest { session_id: sid.clone() }).await.unwrap();
+        c.pinyin_reset(cpb::PinyinResetRequest { session_id: sid.clone(), ..Default::default() }).await.unwrap();
         c.close_session(cpb::CloseSessionRequest { session_id: sid.clone() }).await.unwrap();
         // 第二轮是新的会话,从头再来。
         assert_eq!(open(&mut c).await.unwrap(), "desktop-1");
