@@ -17,6 +17,7 @@ mod context;
 mod error;
 mod events;
 mod lane_health;
+mod lexicon_correct;
 mod lexicon_replay;
 mod pinyin;
 mod pinyin_merge;

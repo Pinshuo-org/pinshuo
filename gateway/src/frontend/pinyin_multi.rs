@@ -1025,8 +1025,44 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
     if context.is_some() || personal.is_some() {
         rerank_with(&mut merged, context, personal.as_ref());
     }
-    merged.truncate(limit);
+    // 句内修正(决策 0044):在重排之后、截断之前,给第 1 页的整句候选加上词库写法的版本。
+    if let Some(lexicon) = multi.lexicon.as_ref() {
+        super::lexicon_correct::apply(lexicon, preedit, &mut merged, crate::lexicon::unix_now());
+    }
+    truncate_keeping_injected(&mut merged, limit);
     merged
+}
+
+/// 截到 `limit` 个,但不丢词库补入、修正的候选(决策 0044):引擎候选多到把列表填满时(大多数真实后端不报
+/// `consumed_lens`,所有候选都按整个预编辑算),补入的词排在整组末尾,会正好落在截断线之外。
+/// 这里把线外的词库候选留下,代价是去掉线内最后几个引擎候选(不动首项),其余顺序不变。
+fn truncate_keeping_injected(merged: &mut Vec<Merged>, limit: usize) {
+    if merged.len() <= limit {
+        return;
+    }
+    let outside: Vec<usize> = (limit..merged.len())
+        .filter(|&i| merged[i].is_injected())
+        .collect();
+    let mut keep: Vec<bool> = (0..merged.len()).map(|i| i < limit).collect();
+    let mut dropped = 0;
+    for i in (1..limit).rev() {
+        if dropped == outside.len() {
+            break;
+        }
+        if !merged[i].is_injected() {
+            keep[i] = false;
+            dropped += 1;
+        }
+    }
+    // 线内全是词库候选时腾不出位置,只留得下的那几个。
+    for &i in outside.iter().take(dropped) {
+        keep[i] = true;
+    }
+    let mut at = 0;
+    merged.retain(|_| {
+        at += 1;
+        keep[at - 1]
+    });
 }
 
 /// 各路后端是否自己会学习,按 `ids` 的下标。配置里的 `lexicon_self_learning` 或后端声明的特性 `self-learning`
@@ -1124,14 +1160,28 @@ pub(super) fn personal_view_with(
     (!view.is_empty()).then_some(view)
 }
 
-/// 把补入的候选放进融合列表:已有同一组(消耗的字母数相同、同为非 ASCII)的,放在该组最后一个之后;
-/// 没有时放在第一个消耗更少、或消耗相同但是 ASCII 的候选之前(从第二项起找,第一项归首位规则管);都没有就放最后。
-/// 所以它不会因为位置而越过引擎的候选,要到首位只能经 `rerank_with` 的首位规则。
+/// 把补入的候选放进融合列表。
+///
+/// 已有同一组(消耗的字母数相同、同为非 ASCII)的:排在最前的那一组放在第一页的最后一格(第 `PAGE_SIZE` 位,决策 0044),组不够长就放组末尾;其余组放组末尾。
+/// 用户反复选过的词因此一眼能看到,又不挤掉引擎投票出来的前几项。同一组里已经补入的排在它前面(分数高的先补)。
+/// 不按"多数一致"定位:真实后端大多不报消耗的字母数,十来路引擎的单字候选也都过半,多数一致块会一直排到末尾。
+/// 没有同组候选时放在第一个消耗更少、或消耗相同但是 ASCII 的候选之前(从第二项起找,第一项归首位规则管);都没有就放最后。
+/// 要到首位只能经 `rerank_with` 的首位规则。
 fn place_injected(merged: &mut Vec<Merged>, candidate: Merged) {
     let same_group = |m: &Merged| m.consumed == candidate.consumed && !m.text.is_ascii();
-    let at = match merged.iter().rposition(same_group) {
-        Some(last) => last + 1,
-        None => merged
+    let at = match (
+        merged.iter().position(same_group),
+        merged.iter().rposition(same_group),
+    ) {
+        (Some(first), Some(last)) => {
+            // 只有排在最前的那一组(整段的)用第一页的最后一格;其余组(只消耗前缀的)放组末尾。
+            let mut at = if first == 0 { (PAGE_SIZE - 1).clamp(1, last + 1) } else { last + 1 };
+            while merged.get(at).is_some_and(|m| same_group(m) && m.is_injected()) {
+                at += 1;
+            }
+            at
+        }
+        _ => merged
             .iter()
             .enumerate()
             .skip(1)
@@ -1777,6 +1827,7 @@ mod personal_tests {
             inject,
             inject_limit: DEFAULT_INJECT_LIMIT,
             self_learning_factor: factor,
+            correct: true,
         }
     }
 
@@ -1818,6 +1869,140 @@ mod personal_tests {
     }
 
     const XIYOU: [&str; 4] = ["西游", "喜悠", "细游", "洗油"];
+
+    const DONGBEI: &str = "dongbeihuanyingni";
+    const DONGBEI_LEN: u32 = 17;
+
+    fn sentence_lanes() -> [(&'static [&'static str], &'static [u32]); 1] {
+        [(&["冬北欢迎你", "动北欢迎你"], &[DONGBEI_LEN, DONGBEI_LEN])]
+    }
+
+    fn texts_of(merged: &[Merged]) -> Vec<String> {
+        merged.iter().map(|m| m.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_correction_follows_the_voted_sentence_and_does_not_replace_it() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 3);
+        let merged = fuse(&multi(&sentence_lanes(), Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(&texts_of(&merged)[..3], ["冬北欢迎你", "东北欢迎你", "动北欢迎你"]);
+        assert!(!merged[0].is_injected());
+        assert!(merged[1].is_injected());
+        assert_eq!(merged[1].consumed, DONGBEI_LEN);
+        assert!(merged[1].sources.is_empty());
+    }
+
+    #[test]
+    fn a_correction_takes_the_first_place_only_at_the_first_threshold() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 6);
+        let merged = fuse(&multi(&sentence_lanes(), Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(&texts_of(&merged)[..3], ["东北欢迎你", "冬北欢迎你", "动北欢迎你"]);
+        assert!(merged[0].is_injected());
+    }
+
+    #[test]
+    fn a_count_of_one_gives_no_correction() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 1);
+        let merged = fuse(&multi(&sentence_lanes(), Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(texts_of(&merged), ["冬北欢迎你", "动北欢迎你"]);
+    }
+
+    #[test]
+    fn corrections_can_be_switched_off() {
+        let mut off = settings(InjectMode::Full, 0.0);
+        off.correct = false;
+        let lex = Lexicon::in_memory(off);
+        learn(&lex, "dongbei", "东北", 6);
+        let merged = fuse(&multi(&sentence_lanes(), Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(texts_of(&merged), ["冬北欢迎你", "动北欢迎你"]);
+    }
+
+    #[test]
+    fn an_engine_candidate_with_the_same_text_is_not_duplicated() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 3);
+        let lanes: [(&[&str], &[u32]); 1] = [(
+            &["冬北欢迎你", "东北欢迎你"],
+            &[DONGBEI_LEN, DONGBEI_LEN],
+        )];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(texts_of(&merged), ["冬北欢迎你", "东北欢迎你"]);
+        assert!(merged.iter().all(|m| !m.is_injected()));
+    }
+
+    #[test]
+    fn a_correction_survives_when_the_list_is_already_full() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 3);
+        // 同一个整句组里有 20 个候选:列表在截断线上已满。
+        let many: Vec<String> = std::iter::once("冬北欢迎你".to_string())
+            .chain("动栋洞冻懂董抖斗陡豆逗都兜蔸痘窦读堵赌".chars().map(|c| format!("{c}北欢迎你")))
+            .collect();
+        assert_eq!(many.len(), 20);
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let consumed = vec![DONGBEI_LEN; refs.len()];
+        let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), DONGBEI, None);
+        assert_eq!(merged.len(), MERGED_PAGES * PAGE_SIZE, "仍然截到上限");
+        assert_eq!(merged[1].text, "东北欢迎你", "{:?}", texts_of(&merged));
+    }
+
+    const MANY_CHARS: &str = "西喜细洗习系戏稀吸析锡溪膝熙牺夕昔惜晰犀";
+
+    /// 一路给出 `n` 个同长的候选(消耗整个预编辑,字母 `xiyou`),把融合列表填满。
+    fn full_xiyou_lane(n: usize) -> Vec<String> {
+        MANY_CHARS.chars().take(n).map(|c| format!("{c}游")).collect()
+    }
+
+    #[test]
+    fn an_injected_word_survives_when_engines_fill_the_list() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 3);
+        let many = full_xiyou_lane(MERGED_PAGES * PAGE_SIZE + 3);
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let consumed = vec![5; refs.len()];
+        let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(merged.len(), MERGED_PAGES * PAGE_SIZE);
+        assert_eq!(merged[0].text, many[0], "首项不变");
+        let at = merged.iter().position(|m| m.text == "西游记").expect("补入的词在列表里");
+        assert!(merged[at].is_injected());
+        // 引擎候选的相对顺序不变,被去掉的是线内最后几个。
+        let engine: Vec<&str> = merged.iter().filter(|m| !m.is_injected()).map(|m| m.text.as_str()).collect();
+        let expect: Vec<&str> = many.iter().take(engine.len()).map(String::as_str).collect();
+        assert_eq!(engine, expect);
+    }
+
+    #[test]
+    fn a_full_list_without_injected_words_is_cut_as_before() {
+        let many = full_xiyou_lane(MERGED_PAGES * PAGE_SIZE + 3);
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let consumed = vec![5; refs.len()];
+        let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
+        let merged = fuse(&multi(&lanes, None, vec![]), "xiyou", None);
+        assert_eq!(texts(&merged), many.iter().take(MERGED_PAGES * PAGE_SIZE).map(String::as_str).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn injected_words_beyond_the_line_never_displace_the_first_item() {
+        let mut merged: Vec<Merged> = (0..4).map(|i| Merged::lexicon(format!("词{i}"), 5, 3.0)).collect();
+        merged.extend((0..4).map(|i| Merged::lexicon(format!("补{i}"), 5, 3.0)));
+        truncate_keeping_injected(&mut merged, 3);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].text, "词0");
+    }
+
+    #[test]
+    fn a_sentence_with_other_letters_is_not_corrected() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "dongbei", "东北", 3);
+        let lanes: [(&[&str], &[u32]); 1] = [(&["北京欢迎你"], &[13])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "beijinghuanyingni", None);
+        assert_eq!(texts_of(&merged), ["北京欢迎你"]);
+    }
 
     #[test]
     fn no_lexicon_or_no_matching_entry_is_the_same_as_before() {
@@ -1881,6 +2066,32 @@ mod personal_tests {
             texts(&merged),
             ["西游", "喜悠", "细游", "洗油", "西游记", "习", "细", "西门", "xiyou"]
         );
+    }
+
+    #[test]
+    fn an_injected_word_takes_the_last_slot_of_the_first_page() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 3);
+        learn(&lex, "xiyou", "西游团", 3);
+        let many = full_xiyou_lane(12);
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let consumed = vec![5; refs.len()];
+        let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        // 前四项是引擎的,补入的排第五、第六(同分按文字),其后是引擎的其余候选。
+        assert_eq!(texts(&merged)[..4], many[..4].iter().map(String::as_str).collect::<Vec<_>>()[..]);
+        assert!(merged[4].is_injected() && merged[5].is_injected(), "{:?}", texts(&merged));
+        assert_eq!(texts(&merged)[6], many[4]);
+        assert_eq!(merged.len(), 14);
+    }
+
+    #[test]
+    fn a_short_group_gets_the_injected_word_at_its_end() {
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "xiyou", "西游记", 3);
+        let lanes: [(&[&str], &[u32]); 1] = [(&["西游", "喜悠"], &[5, 5])];
+        let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
+        assert_eq!(texts(&merged), ["西游", "喜悠", "西游记"]);
     }
 
     #[test]

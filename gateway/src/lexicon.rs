@@ -52,6 +52,8 @@ pub(crate) struct Settings {
     pub inject: InjectMode,
     pub inject_limit: usize,
     pub self_learning_factor: f64,
+    /// 句内修正(决策 0044)。
+    pub correct: bool,
 }
 
 impl Settings {
@@ -64,6 +66,7 @@ impl Settings {
             inject: section.lexicon_inject,
             inject_limit: DEFAULT_INJECT_LIMIT,
             self_learning_factor: section.lexicon_self_learning_factor,
+            correct: section.lexicon_correct,
         }
     }
 }
@@ -124,6 +127,15 @@ pub(crate) struct Match {
     pub consumed: u32,
     pub text: String,
     pub count: u32,
+    pub score: f64,
+}
+
+/// 一条可用于句内修正的词库条目(决策 0044)。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Span {
+    /// 规范化后的字母(小写、无撇号)。
+    pub letters: String,
+    pub text: String,
     pub score: f64,
 }
 
@@ -532,6 +544,39 @@ impl Lexicon {
         found
     }
 
+    /// 句内修正用:`count >= 2`、字母出现在 `wanted` 里(但不等于整个预编辑,那是补入的事)、
+    /// 得分还没衰减到没有加分的条目,得分从高到低。只拿读锁,只复制匹配的。
+    pub(crate) fn spans_in(&self, wanted: &str, now: u64) -> Vec<Span> {
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<Span> = {
+            let state = self.read();
+            state
+                .entries
+                .iter()
+                .filter(|((letters, _), entry)| {
+                    entry.count >= MIN_COUNT
+                        && letters.len() < wanted.len()
+                        && wanted.contains(letters.as_str())
+                })
+                .map(|((letters, text), entry)| Span {
+                    letters: letters.clone(),
+                    text: text.clone(),
+                    score: self.score_of(entry, now),
+                })
+                .collect()
+        };
+        found.retain(|span| bonus_of(span.score) > 0.0);
+        found.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(b.letters.len().cmp(&a.letters.len()))
+                .then(a.text.cmp(&b.text))
+        });
+        found
+    }
+
     /// 当前所有条目的得分(测试和评测用)。
     #[cfg(test)]
     fn score_for(&self, letters: &str, text: &str, now: u64) -> Option<f64> {
@@ -931,6 +976,7 @@ mod tests {
             inject: InjectMode::Full,
             inject_limit: DEFAULT_INJECT_LIMIT,
             self_learning_factor: 0.0,
+            correct: true,
         }
     }
 

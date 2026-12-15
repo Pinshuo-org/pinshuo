@@ -189,6 +189,10 @@ pub struct GatewaySection {
     /// (选中后上屏、再把剩余字母重放给各后端)。缺省 `"full"`。
     #[serde(default)]
     pub lexicon_inject: InjectMode,
+    /// 句内修正(决策 0044):整句候选里读音(字母)和词库条目一致、写法不同的一段,换成词库的写法,作为新候选
+    /// 放在原候选之后;词库得分不低于首位阈值时取代原候选。`false` 关闭。缺省 `true`。
+    #[serde(default = "default_lexicon_correct")]
+    pub lexicon_correct: bool,
     /// 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词。
     /// 后端也可以自己声明可选特性 `feature.pinshuo.dev/self-learning`。缺省为空:没配置的后端按"不学习"处理。
     #[serde(default)]
@@ -366,6 +370,10 @@ fn default_voice_correction() -> bool {
 }
 
 fn default_lexicon() -> bool {
+    true
+}
+
+fn default_lexicon_correct() -> bool {
     true
 }
 

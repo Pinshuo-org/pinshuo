@@ -2288,6 +2288,67 @@ async fn lexicon_injects_a_whole_preedit_candidate_and_selecting_it_commits() {
     rig.finish().await;
 }
 
+/// 句内修正(决策 0044):a、b 把 `dongbeihuanyingni` 投成 冬北欢迎你,词库里 dongbei → 东北 选过几次(由 c 给出)。
+async fn correction_rig(extra: &str, times: usize) -> (Rig, String) {
+    let sentence = || vec![("dongbeihuanyingni", vec!["冬北欢迎你", "动北欢迎你"])];
+    let mut rig = rig_extra(
+        vec![
+            fake("a", sentence()),
+            fake("b", sentence()),
+            fake("c", vec![("dongbei", vec!["东北"])]),
+        ],
+        150,
+        true,
+        &format!("{LEX}{extra}"),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    choose_repeatedly(&mut rig.client, &session, "dongbei", "东北", times, &["c"]).await;
+    (rig, session)
+}
+
+#[tokio::test]
+async fn lexicon_correction_adds_the_personal_spelling_after_the_voted_sentence() {
+    let (mut rig, session) = correction_rig("", 4).await;
+    let page = compose(&mut rig.client, &session, "dongbeihuanyingni", None, &["a", "b"]).await;
+    let texts = page_texts(&page);
+    assert_eq!(&texts[..2], ["冬北欢迎你", "东北欢迎你"], "投票结果不动,修正紧跟其后:{texts:?}");
+    assert!(page_sources(&page)[1].is_empty(), "修正候选没有引擎来源:{:?}", page_sources(&page));
+    assert!(!page_sources(&page)[0].is_empty());
+
+    let snapshot = page.page.as_ref().unwrap().snapshot;
+    let committed = select(&mut rig.client, &session, 1, snapshot).await.expect("选修正候选");
+    assert_eq!(committed.commit_text, "东北欢迎你");
+    assert_eq!(committed.code, PinyinOutcome::Committed as i32);
+    assert!(committed.preedit.is_empty(), "整句上屏后组合结束:{committed:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_correction_stays_second_while_the_entry_is_below_the_first_threshold() {
+    // 选 4 次得分约 4,低于首位阈值 5:空格上屏的仍是投票结果。
+    let (mut rig, session) = correction_rig("", 4).await;
+    let page = compose(&mut rig.client, &session, "dongbeihuanyingni", None, &["a", "b"]).await;
+    assert_eq!(page_texts(&page)[0], "冬北欢迎你");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_correction_takes_the_first_place_at_the_first_threshold() {
+    let (mut rig, session) = correction_rig("", 6).await;
+    let page = compose(&mut rig.client, &session, "dongbeihuanyingni", None, &["a", "b"]).await;
+    assert_eq!(&page_texts(&page)[..2], ["东北欢迎你", "冬北欢迎你"]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn lexicon_correction_can_be_switched_off() {
+    let (mut rig, session) = correction_rig("lexicon_correct = false\n", 6).await;
+    let page = compose(&mut rig.client, &session, "dongbeihuanyingni", None, &["a", "b"]).await;
+    assert!(!page_texts(&page).contains(&"东北欢迎你"), "{:?}", page_texts(&page));
+    rig.finish().await;
+}
+
 #[tokio::test]
 async fn lexicon_engine_state_stays_clean_after_an_injected_select() {
     let (mut rig, session) = injection_rig("", false).await;
