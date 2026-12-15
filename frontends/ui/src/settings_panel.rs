@@ -14,6 +14,7 @@
 //! | | 拼音引擎(Gateway 里有拼音能力的后端各一个开关,至少留一个;改了下一段组合生效,决策 0025) | `pinyin-engines` 文件或 `PINSHUO_PINYIN_ENGINES`,写法同 `speech-engines` |
 //! | | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
+//! | `vocabulary` 词表 | 语音热词(标签,可增删、批量添加、筛选)、语音术语(正确写法加几个误识别写法,可整条删或逐个删)、词表文件夹(只读) | 词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`(`PINSHUO_VOCABULARY_DIR` 或 `$XDG_DATA_HOME/pinshuo/vocabulary`,同 Gateway 和命令行);读写规则在 `pinshuo-config`,面板自己的整理在 `vocabulary_panel.rs`;不连 Gateway,Gateway 按修改时间重读,下一段语音生效(决策 0043) |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
 //! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端每次按键最多隔一秒再读一次,改了不用重启);环境变量优先;其余不存 |
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
@@ -56,6 +57,7 @@ use crate::settings;
 use crate::sound;
 use crate::theme;
 use crate::toolbar;
+use crate::vocabulary_panel;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -109,6 +111,21 @@ pub mod qobject {
         #[cxx_name = "clearScreens"]
         fn clear_screens(self: Pin<&mut SettingsBridge>);
 
+        /// 词表页:往热词(`hotwords`)或术语(`terms`)里加一条。术语的 `first` 是正确写法、`second` 是误识别写法(几个用逗号或 | 分隔);热词只用 `first`。
+        #[qinvokable]
+        #[cxx_name = "vocabAdd"]
+        fn vocab_add(self: Pin<&mut SettingsBridge>, key: &QString, first: &QString, second: &QString);
+
+        /// 词表页:删一条。术语的 `sub` 非空时只删这个误识别写法,空就整条删。
+        #[qinvokable]
+        #[cxx_name = "vocabRemove"]
+        fn vocab_remove(self: Pin<&mut SettingsBridge>, key: &QString, id: &QString, sub: &QString);
+
+        /// 词表页:批量添加,一行一条;整体校验,有错就一条都不写。
+        #[qinvokable]
+        #[cxx_name = "vocabImport"]
+        fn vocab_import(self: Pin<&mut SettingsBridge>, key: &QString, text: &QString);
+
         /// 快照模式:往快照目录写一个文件(名字不能带路径)。
         #[qinvokable]
         #[cxx_name = "writeSnapshotFile"]
@@ -134,6 +151,9 @@ pub enum Control {
     /// 拼音引擎方案:一排卡片(名字、引擎、实验里测到的指标、缺哪几路),点一张就换成这一组引擎(`profiles.rs`)。
     /// 值是方案的 id,当前列表不是任何方案时是 `custom`;卡片数据在 `Entry::extra`。
     Profiles,
+    /// 可增删的列表(词表页的热词和术语):输入框、添加、批量添加、筛选、每条带删除。值是 JSON 文本(`vocabulary_panel::lists_json`),
+    /// 控件自己的文案在 `Entry::extra`。
+    List,
 }
 
 impl Control {
@@ -146,6 +166,7 @@ impl Control {
             Control::Shortcut => "shortcut",
             Control::Themes => "themes",
             Control::Profiles => "profiles",
+            Control::List => "list",
         }
     }
 }
@@ -245,6 +266,11 @@ fn fallback_pinyin_engines() -> Vec<String> {
 const PROFILE_GROUP_NOTE: &str = "每个方案是一组引擎，同时问它们、按简单多数投票合成候选。卡片上的数字来自公开语料上的实验（理想融合），不是线上实测；缺的引擎也能选，Gateway 只用已有的。";
 
 const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一个，改了下一段拼音组合就生效。Gateway 只配了一个后端、或没列出的后端，这里的开关不起作用；连不上 Gateway 时先显示常见的几个。";
+
+const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同一份。拼音写在行尾也认得,但识别时只用词本身。";
+/// 找不到词表目录时词表文件夹那一行写的话,以及添加、删除被拒绝时的原因。
+const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";
+const TERMS_GROUP_NOTE: &str = "同一个误识别写法对应了两个不同的正确写法时,Gateway 对它不做替换,添加时会提醒。";
 
 const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个。Gateway 配置里没列出的引擎，打开了也不会出现；连不上 Gateway 时先显示常见的几个。";
 
@@ -501,6 +527,51 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     let mut profile_group = group("方案", vec![profile_entry]);
     profile_group.note = PROFILE_GROUP_NOTE.into();
 
+    let mut hotwords = entry(
+        vocabulary_panel::HOTWORDS,
+        "热词",
+        Control::List,
+        "",
+        "说话时容易识别错的词(人名、产品名、术语),写进来识别时会偏向它们。一行一个词,不含空格。",
+        "热词 语音 识别 偏向 词表 人名 专有名词 hotword vocabulary bias",
+    );
+    hotwords.extra = json!({
+        "kind": vocabulary_panel::HOTWORDS,
+        "placeholder": "输入一个词，回车添加",
+        "bulkHint": "一行一个词，可以写 词 拼音；# 之后是注释",
+        "bulkExample": "拼说\nHagiCode\n# 这一行是注释",
+        "empty": "还没有热词",
+    });
+    let mut terms = entry(
+        vocabulary_panel::TERMS,
+        "术语",
+        Control::List,
+        "",
+        "识别出来的文字里,把常被听错的写法换成正确的写法。例如 哈基code → HagiCode。",
+        "术语 语音 替换 纠正 误识别 听错 词表 term correct replace",
+    );
+    terms.extra = json!({
+        "kind": vocabulary_panel::TERMS,
+        "placeholder": "正确写法",
+        "placeholderSecond": "常被听成的写法，几个用逗号分隔",
+        "bulkHint": "一行一条：正确写法 | 误识别写法 [| 另一种]；有一行不对就都不添加",
+        "bulkExample": "HagiCode | 哈基code | hagi code\nGateway | 盖特维",
+        "empty": "还没有术语",
+    });
+    let mut vocab_dir = entry(
+        "vocab_dir",
+        "词表文件夹",
+        Control::Info,
+        "PINSHUO_VOCABULARY_DIR",
+        "热词和术语保存在这个文件夹里(hotwords、voice-terms 两个子文件夹),Gateway 和命令行 pinshuo 读写的是同一份。",
+        "词表 文件夹 路径 保存 热词 术语 vocabulary folder path",
+    );
+    vocab_dir.keywords.push_str(" PINSHUO_VOCABULARY_DIR");
+    let mut hotwords_group = group("语音热词", vec![hotwords]);
+    hotwords_group.note = HOTWORDS_GROUP_NOTE.into();
+    let mut terms_group = group("语音术语", vec![terms]);
+    terms_group.note = TERMS_GROUP_NOTE.into();
+
     vec![
         Page {
             id: "voice",
@@ -518,6 +589,12 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             title: "拼音输入",
             summary: "用哪几路拼音引擎，打拼音时候选窗怎么显示、用什么配色。".into(),
             groups: vec![profile_group, pinyin_group, group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
+        },
+        Page {
+            id: "vocabulary",
+            title: "词表",
+            summary: "语音识别用的热词和术语。改了下一段语音就生效,不用重启。".into(),
+            groups: vec![hotwords_group, terms_group, group("文件", vec![vocab_dir])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
         Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换，其余的只供查看。".into(), groups: shortcut_groups },
@@ -695,6 +772,8 @@ fn display_path(path: &Path) -> String {
 
 pub struct Model {
     base: Option<PathBuf>,
+    /// 词表目录(热词、语音术语);`None` 是找不到(Windows 上没设 `PINSHUO_VOCABULARY_DIR`),词表页只读。
+    vocabulary: Option<PathBuf>,
     env: Env,
     /// 用虚构的屏幕(`--sample-screens`);这时 QML 报来的屏幕被忽略。
     sample: bool,
@@ -714,9 +793,16 @@ pub struct Model {
 }
 
 impl Model {
+    /// 没有词表目录的模型(测试用;词表页的测试用 `with_vocabulary`)。
+    #[cfg(test)]
     pub fn new(base: Option<PathBuf>, env: Env, sample: bool) -> Model {
+        Model::with_vocabulary(base, None, env, sample)
+    }
+
+    pub fn with_vocabulary(base: Option<PathBuf>, vocabulary: Option<PathBuf>, env: Env, sample: bool) -> Model {
         let mut model = Model {
             base,
+            vocabulary,
             env,
             sample,
             entries: all_entries(&fallback_engines()),
@@ -833,6 +919,11 @@ impl Model {
             }
             "sc_voice_key" => settings::voice_key(self.env_var(settings::VOICE_KEY_ENV), base),
             "config_dir" => (base.map(display_path).unwrap_or_else(|| "（没有配置文件夹）".into()), false),
+            "vocab_dir" => (self.vocabulary.as_deref().map(display_path).unwrap_or_else(|| VOCAB_DIR_MISSING.into()), env_set),
+            key @ (vocabulary_panel::HOTWORDS | vocabulary_panel::TERMS) => {
+                let (hotwords, terms) = self.vocabulary_lists();
+                ((if key == vocabulary_panel::HOTWORDS { hotwords } else { terms }).to_string(), false)
+            }
             "overrides" => (self.overrides_text(), false),
             key if key.starts_with("sc_") => {
                 let id = &key[3..];
@@ -1036,6 +1127,67 @@ impl Model {
         self.save_pinyin_engines(&profile.engine_list())
     }
 
+    /// 词表页的两份列表(JSON)。没有词表目录或读不了是两份空的(读不了的原因写进标准错误,不进界面:名字是用户的数据,错误里没有词)。
+    fn vocabulary_lists(&self) -> (Value, Value) {
+        let Some(dir) = &self.vocabulary else { return (json!([]), json!([])) };
+        let (hotwords, terms, error) = vocabulary_panel::lists_json(&pinshuo_config::vocabulary::Vocabulary::new(dir));
+        if let Some(error) = error {
+            eprintln!("pinshuo-ui: 读词表失败: {error}");
+        }
+        (hotwords, terms)
+    }
+
+    /// 词表页上的一次写操作:没有词表目录就拒绝,否则交给 `vocabulary_panel`,再按结果更新状态条和两份列表。
+    fn vocabulary_edit(&mut self, op: impl FnOnce(&pinshuo_config::vocabulary::Vocabulary) -> vocabulary_panel::Outcome) -> Vec<Effect> {
+        let Some(dir) = self.vocabulary.clone() else { return self.refuse(VOCAB_DIR_MISSING) };
+        let outcome = op(&pinshuo_config::vocabulary::Vocabulary::new(dir));
+        // 不管成没成功都重读:删除时别处已经改过、批量添加写了一半,面板都该显示文件里现在的样子。
+        let (hotwords, terms) = self.vocabulary_lists();
+        self.values.insert(vocabulary_panel::HOTWORDS.into(), hotwords.to_string());
+        self.values.insert(vocabulary_panel::TERMS.into(), terms.to_string());
+        match outcome.message {
+            None => {
+                self.notice = "已保存".into();
+                self.failed = false;
+            }
+            Some(message) => {
+                self.notice = message;
+                self.failed = true;
+            }
+        }
+        if outcome.saved {
+            vec![Effect::Applied]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 词表页添加一条:热词用 `first`;术语 `first` 是正确写法、`second` 是误识别写法。不认识的键什么也不做。
+    pub fn vocab_add(&mut self, key: &str, first: &str, second: &str) -> Vec<Effect> {
+        match key {
+            vocabulary_panel::HOTWORDS => self.vocabulary_edit(|v| vocabulary_panel::add_hotword(v, first)),
+            vocabulary_panel::TERMS => self.vocabulary_edit(|v| vocabulary_panel::add_term(v, first, second)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 词表页删一条:热词按词;术语按正确写法,`sub` 非空只删这个误识别写法。
+    pub fn vocab_remove(&mut self, key: &str, id: &str, sub: &str) -> Vec<Effect> {
+        match key {
+            vocabulary_panel::HOTWORDS => self.vocabulary_edit(|v| vocabulary_panel::remove_hotword(v, id)),
+            vocabulary_panel::TERMS => self.vocabulary_edit(|v| vocabulary_panel::remove_term(v, id, (!sub.is_empty()).then_some(sub))),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 词表页批量添加:整体校验,有错就一条都不写。
+    pub fn vocab_import(&mut self, key: &str, text: &str) -> Vec<Effect> {
+        if key != vocabulary_panel::HOTWORDS && key != vocabulary_panel::TERMS {
+            return Vec::new();
+        }
+        self.vocabulary_edit(|v| vocabulary_panel::import(v, key, text))
+    }
+
     fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
         let base = self.base.as_deref().ok_or("没有配置文件夹")?;
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
@@ -1219,7 +1371,12 @@ impl Default for SettingsBridgeRust {
             }
             None => settings::config_dir(),
         };
-        let mut model = Model::new(base, process_env(), sample);
+        // 词表目录:快照模式读写快照目录里的 vocabulary/,否则同 Gateway 和命令行(`PINSHUO_VOCABULARY_DIR`、XDG 数据目录)。
+        let vocabulary = match &snapshot {
+            Some(dir) => Some(dir.join("vocabulary")),
+            None => pinshuo_config::paths::vocabulary_dir(),
+        };
+        let mut model = Model::with_vocabulary(base, vocabulary, process_env(), sample);
         // 辅助进程先收到过 Gateway 的状态、面板后创建:直接用已知的后端。
         if let Some(engines) = gateway_engines() {
             model.set_engines(engines);
@@ -1357,6 +1514,21 @@ impl qobject::SettingsBridge {
         self.apply(effects);
     }
 
+    pub fn vocab_add(mut self: Pin<&mut Self>, key: &QString, first: &QString, second: &QString) {
+        let effects = self.as_mut().rust_mut().model.vocab_add(&key.to_string(), &first.to_string(), &second.to_string());
+        self.apply(effects);
+    }
+
+    pub fn vocab_remove(mut self: Pin<&mut Self>, key: &QString, id: &QString, sub: &QString) {
+        let effects = self.as_mut().rust_mut().model.vocab_remove(&key.to_string(), &id.to_string(), &sub.to_string());
+        self.apply(effects);
+    }
+
+    pub fn vocab_import(mut self: Pin<&mut Self>, key: &QString, text: &QString) {
+        let effects = self.as_mut().rust_mut().model.vocab_import(&key.to_string(), &text.to_string());
+        self.apply(effects);
+    }
+
     pub fn write_snapshot_file(&self, name: &QString, text: &QString) {
         let Some(dir) = &self.rust().snapshot else { return };
         let name = name.to_string();
@@ -1481,9 +1653,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_the_five_pages_unique_keys_and_valid_controls() {
+    fn registry_has_the_six_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
         let entries = all_entries(&fallback_engines());
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
@@ -1512,6 +1684,216 @@ mod tests {
         assert_eq!(find("position").preview, "voice-position");
     }
 
+    // ---- 词表页 ----
+
+    fn vocab_model(dir: &Path, pairs: &[(&str, &str)]) -> Model {
+        Model::with_vocabulary(Some(dir.join("config")), Some(dir.join("vocabulary")), env(pairs), true)
+    }
+
+    fn items(m: &Model, key: &str) -> Vec<Value> {
+        serde_json::from_str(m.value(key).unwrap()).unwrap()
+    }
+
+    fn texts(m: &Model, key: &str) -> Vec<String> {
+        items(m, key).iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn the_vocabulary_page_has_two_lists_and_the_folder() {
+        let pages = pages();
+        let page = pages.iter().find(|p| p.id == "vocabulary").unwrap();
+        let groups: Vec<(&str, Vec<(&str, Control)>)> = page.groups.iter().map(|g| (g.title.as_str(), g.entries.iter().map(|e| (e.key.as_str(), e.control)).collect())).collect();
+        assert_eq!(
+            groups,
+            [("语音热词", vec![("hotwords", Control::List)]), ("语音术语", vec![("terms", Control::List)]), ("文件", vec![("vocab_dir", Control::Info)])]
+        );
+        let json = pages_json();
+        let hot = &json[2]["groups"][0]["entries"][0];
+        assert_eq!((hot["control"].as_str(), hot["extra"]["kind"].as_str()), (Some("list"), Some("hotwords")));
+        for key in ["placeholder", "bulkHint", "bulkExample", "empty"] {
+            assert!(!hot["extra"][key].as_str().unwrap_or("").is_empty(), "热词：{key}");
+        }
+        let terms = &json[2]["groups"][1]["entries"][0];
+        for key in ["placeholder", "placeholderSecond", "bulkHint", "bulkExample", "empty"] {
+            assert!(!terms["extra"][key].as_str().unwrap_or("").is_empty(), "术语：{key}");
+        }
+        // 搜得到:热词、术语、词表文件夹各有搜索词。
+        for word in ["热词", "术语", "词表"] {
+            assert!(all_entries(&fallback_engines()).iter().any(|e| e.control == Control::List && format!("{} {} {}", e.label, e.desc, e.keywords).contains(word)), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_lists_start_empty_and_read_what_the_files_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = vocab_model(dir.path(), &[]);
+        assert_eq!((m.value("hotwords"), m.value("terms")), (Some("[]"), Some("[]")), "文件夹还没有:两份空列表");
+        assert!(m.value("vocab_dir").unwrap().ends_with("vocabulary"));
+        let vocab = dir.path().join("vocabulary");
+        std::fs::create_dir_all(vocab.join("hotwords")).unwrap();
+        std::fs::create_dir_all(vocab.join("voice-terms")).unwrap();
+        std::fs::write(vocab.join("hotwords/a.txt"), "拼说 pin shuo\n万象\n").unwrap();
+        std::fs::write(vocab.join("voice-terms/a.txt"), "HagiCode | 哈基code\n").unwrap();
+        let m = vocab_model(dir.path(), &[]);
+        assert_eq!(texts(&m, "hotwords"), ["万象", "拼说"]);
+        assert_eq!(items(&m, "hotwords")[1]["sub"], "pin shuo");
+        assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code"]));
+    }
+
+    #[test]
+    fn adding_and_removing_write_the_vocabulary_files_and_report_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = vocab_model(dir.path(), &[]);
+        let vocab = dir.path().join("vocabulary");
+        assert_eq!(m.vocab_add("hotwords", " 拼说 ", ""), [Effect::Applied]);
+        assert_eq!((m.notice(), m.failed()), ("已保存", false));
+        assert_eq!(texts(&m, "hotwords"), ["拼说"], "加完列表就是新的");
+        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "拼说\n");
+        assert_eq!(m.vocab_add("terms", "HagiCode", "哈基code，hagi code"), [Effect::Applied]);
+        assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code", "hagi code"]));
+        assert_eq!(m.vocab_remove("terms", "HagiCode", "hagi code"), [Effect::Applied]);
+        assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code"]), "只删了一个误识别写法");
+        assert_eq!(m.vocab_remove("terms", "HagiCode", ""), [Effect::Applied]);
+        assert!(items(&m, "terms").is_empty(), "整条删掉");
+        assert_eq!(m.vocab_remove("hotwords", "拼说", ""), [Effect::Applied]);
+        assert!(items(&m, "hotwords").is_empty());
+        // 命令行用的是同一个库:面板写的文件它读得到,别的行没被动过。
+        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "");
+        assert!(!dir.path().join("config").join("hotwords").exists(), "词表不写进配置目录");
+    }
+
+    #[test]
+    fn a_refused_edit_writes_nothing_says_why_and_reads_the_files_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = vocab_model(dir.path(), &[]);
+        assert_eq!(m.vocab_add("hotwords", "拼说", ""), [Effect::Applied]);
+        // 每一次都在下一次之前检查:状态条只留最近一次的话。
+        macro_rules! refused {
+            ($why:expr, $call:expr) => {
+                assert!($call.is_empty(), "{}", $why);
+                assert!(m.failed() && m.notice().contains($why), "{}:{}", $why, m.notice());
+            };
+        }
+        refused!("已经在热词里", m.vocab_add("hotwords", "拼说", ""));
+        refused!("空白", m.vocab_add("hotwords", "拼 说", ""));
+        refused!("至少给一个", m.vocab_add("terms", "拼说", ""));
+        refused!("没有「没有的词」", m.vocab_remove("hotwords", "没有的词", ""));
+        refused!("第 1 行", m.vocab_import("terms", "坏的一行\n"));
+        assert_eq!(texts(&m, "hotwords"), ["拼说"]);
+        // 下一次成功就把红色的状态条换回"已保存"。
+        assert_eq!(m.vocab_add("hotwords", "万象", ""), [Effect::Applied]);
+        assert_eq!((m.notice(), m.failed()), ("已保存", false));
+        // 别处(命令行)改了文件:失败的那次也会让面板显示文件现在的样子。
+        std::fs::write(dir.path().join("vocabulary/hotwords/cli.txt"), "拼说\n万象\n台阶\n").unwrap();
+        assert!(m.vocab_add("hotwords", "台阶", "").is_empty());
+        assert_eq!(texts(&m, "hotwords"), ["台阶", "万象", "拼说"]);
+    }
+
+    #[test]
+    fn a_warning_after_a_save_is_shown_in_the_red_bar_but_still_counts_as_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = vocab_model(dir.path(), &[]);
+        assert_eq!(m.vocab_add("terms", "HagiCode", "hagi code"), [Effect::Applied]);
+        assert_eq!(m.vocab_add("terms", "Hagicode", "hagi code"), [Effect::Applied], "写了");
+        assert!(m.failed() && m.notice().contains("也对应「HagiCode」"), "{}", m.notice());
+        assert_eq!(texts(&m, "terms"), ["Hagicode", "HagiCode"]);
+    }
+
+    #[test]
+    fn a_batch_with_a_bad_line_changes_nothing_and_a_good_one_adds_every_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = vocab_model(dir.path(), &[]);
+        assert!(m.vocab_import("terms", "A | b\n坏\n").is_empty());
+        assert!(m.notice().contains("一条都没有写入"));
+        assert!(!dir.path().join("vocabulary/voice-terms/cli.txt").exists());
+        assert_eq!(m.vocab_import("terms", "A | b\nC | d | e\n"), [Effect::Applied]);
+        assert_eq!(texts(&m, "terms"), ["C", "A"]);
+        assert_eq!(m.vocab_import("hotwords", "拼说 pin shuo\n万象\n# 注释\n"), [Effect::Applied]);
+        assert_eq!(texts(&m, "hotwords"), ["万象", "拼说"]);
+    }
+
+    #[test]
+    fn without_a_vocabulary_folder_the_page_is_read_only_and_says_how_to_fix_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("hotwords"), m.value("terms")), (Some("[]"), Some("[]")));
+        assert!(m.value("vocab_dir").unwrap().contains("PINSHUO_VOCABULARY_DIR"));
+        for effects in [m.vocab_add("hotwords", "拼说", ""), m.vocab_remove("hotwords", "拼说", ""), m.vocab_import("hotwords", "拼说")] {
+            assert!(effects.is_empty());
+            assert!(m.failed() && m.notice().contains("PINSHUO_VOCABULARY_DIR"));
+        }
+        assert!(m.vocab_add("lexicon", "x", "y").is_empty(), "不认识的词表什么也不做");
+    }
+
+    #[test]
+    fn the_vocabulary_folder_override_is_listed_with_the_other_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = vocab_model(dir.path(), &[("PINSHUO_VOCABULARY_DIR", "/somewhere/vocab")]);
+        assert!(m.is_overridden("vocab_dir"));
+        assert!(m.value("overrides").unwrap().contains("PINSHUO_VOCABULARY_DIR=/somewhere/vocab"));
+        assert!(!vocab_model(dir.path(), &[]).is_overridden("vocab_dir"));
+    }
+
+    #[test]
+    fn panel_choices_and_defaults_agree_with_the_shared_settings_table() {
+        // 取值表在 pinshuo-config 里是命令行和前端核心用的那份;面板的选项和读取的默认值要和它一致,不然面板能写出命令行拒绝的值。
+        use pinshuo_config::settings::{find, Kind};
+        let entries = all_entries(&fallback_engines());
+        let panel_values = |key: &str| entries.iter().find(|e| e.key == key).unwrap().choices.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
+        for (panel_key, setting_key) in [
+            ("size", "voice-size"),
+            ("position", "voice-position"),
+            ("sound_style", "voice-sound-style"),
+            ("sound_volume", "voice-sound-volume"),
+            ("candidate_ui", "candidate-ui"),
+            ("candidate_theme", "candidate-theme"),
+            ("candidate_scheme", "candidate-scheme"),
+        ] {
+            let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key} 不是选择项") };
+            let mut shared: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
+            let mut shown = panel_values(panel_key);
+            shared.sort();
+            shown.sort();
+            assert_eq!(shown, shared, "{panel_key} ↔ {setting_key}");
+        }
+        // 默认值:什么文件都没有时面板读出来的,就是共用表里的默认值。
+        let dir = tempfile::tempdir().unwrap();
+        let m = model_in(dir.path(), &[]);
+        for (panel_key, setting_key) in [
+            ("size", "voice-size"),
+            ("position", "voice-position"),
+            ("sound_style", "voice-sound-style"),
+            ("sound_volume", "voice-sound-volume"),
+            ("candidate_ui", "candidate-ui"),
+            ("candidate_theme", "candidate-theme"),
+            ("candidate_scheme", "candidate-scheme"),
+            ("toolbar", "toolbar"),
+            ("sound_start", "voice-sound-start"),
+            ("sound_done", "voice-sound-done"),
+        ] {
+            assert_eq!(m.value(panel_key), Some(find(setting_key).unwrap().default_value()), "{panel_key} 的默认值");
+        }
+        assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
+        // 开关写的文件名、值也在共用表里:面板写 voice-sound-start 的 on/off,命令行认。
+        for setting_key in ["voice-sound-start", "voice-sound-done", "toolbar"] {
+            let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
+            assert_eq!(choices, ["on", "off"], "{setting_key}");
+        }
+        // 引擎偏好的文件名和环境变量。
+        assert_eq!(find("speech-engines").unwrap().key, settings::SPEECH_ENGINES_FILE);
+        assert_eq!(find("speech-engines").unwrap().env, Some(settings::SPEECH_ENGINES_ENV));
+        assert_eq!(find("pinyin-engines").unwrap().key, settings::PINYIN_ENGINES_FILE);
+        assert_eq!(find("pinyin-engines").unwrap().env, Some(settings::PINYIN_ENGINES_ENV));
+        assert_eq!(find("voice-key").unwrap().key, settings::VOICE_KEY_FILE);
+        assert_eq!(find("voice-key").unwrap().env, Some(settings::VOICE_KEY_ENV));
+        assert_eq!(find("candidate-ui").unwrap().key, settings::CANDIDATE_UI_FILE);
+        assert_eq!(find("candidate-theme").unwrap().key, settings::CARD_THEME_FILE);
+        assert_eq!(find("candidate-scheme").unwrap().key, settings::CARD_SCHEME_FILE);
+        // 面板写的引擎列表,命令行也认:固定顺序的已知 id 和面板写的格式一样。
+        let written = settings::format_speech_engines(&["funasr".into(), "doubao".into()], &fallback_engines());
+        assert_eq!(find("speech-engines").unwrap().normalize(&written).unwrap(), written);
+    }
+
     #[test]
     fn every_registry_choice_is_understood_by_the_readers() {
         // 设置面板写下的每个选项,settings.rs 和 sound.rs 都认得。
@@ -1537,7 +1919,7 @@ mod tests {
     fn json_shape_for_qml() {
         let v = pages_json();
         let pages = v.as_array().unwrap();
-        assert_eq!(pages.len(), 5);
+        assert_eq!(pages.len(), 6);
         let voice = &pages[0];
         assert_eq!(voice["id"], "voice");
         let groups = voice["groups"].as_array().unwrap();
@@ -2471,6 +2853,17 @@ mod snapshot_tests {
         for (name, text) in [("voice-position", "lower-middle\n"), ("voice-screen", "HDMI-A-1,ghost\n"), ("voice-sound-style", "bell\n"), ("voice-sound-volume", "high\n"), ("voice-sound-done", "off\n"), ("speech-engines", "doubao,azure,ghost\n")] {
             std::fs::write(cfg.join(name), text).unwrap();
         }
+        // 词表:快照模式读写 <快照目录>/vocabulary/。台阶写的热词(带拼音)、两个文件里的术语,面板都要读出来。
+        let vocab = out.join("vocabulary");
+        for (name, text) in [
+            ("hotwords/taijie.txt", "# 台阶\n拼说 pin shuo\n万象 wan xiang\n"),
+            ("hotwords/cli.txt", "台阶\n雾凇\n"),
+            ("voice-terms/taijie.txt", "拼说 | 品说 | 拼硕\n"),
+            ("voice-terms/cli.txt", "HagiCode | 哈基code | hagi code\n"),
+        ] {
+            std::fs::create_dir_all(vocab.join(name).parent().unwrap()).unwrap();
+            std::fs::write(vocab.join(name), text).unwrap();
+        }
         let xdg = tmp.path().join("xdg"); // 辅助进程的其他部分(工具栏)读的配置目录,与真实的隔开
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
@@ -2488,6 +2881,7 @@ mod snapshot_tests {
             .env_remove("PINSHUO_VOICE_KEY")
             .env_remove("PINSHUO_SPEECH_ENGINES")
             .env_remove("PINSHUO_PINYIN_ENGINES")
+            .env_remove("PINSHUO_VOCABULARY_DIR")
             .env("PINSHUO_UI_SAMPLE_PINYIN_BACKENDS", "doubao,wanxiang,rime-frost,libime") // Gateway 只登记了这四路,缺 QQ拼音
             .stdin(Stdio::null())
             .stderr(log)
@@ -2511,7 +2905,7 @@ mod snapshot_tests {
         assert!(bad.is_empty(), "设置面板的 QML 有警告或错误：\n{}", bad.join("\n"));
 
         // 每一步都有 PNG 和状态。
-        let steps = ["settings", "settings-pinyin", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-pinyin-full", "settings-pinyin-profile", "settings-search", "settings-empty", "settings-edited"];
+        let steps = ["settings", "settings-pinyin", "settings-vocabulary", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-pinyin-full", "settings-pinyin-profile", "settings-search", "settings-empty", "settings-edited", "settings-vocabulary-full", "settings-vocabulary-edited", "settings-vocabulary-refused", "settings-vocabulary-bulk"];
         for name in steps {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
@@ -2611,5 +3005,43 @@ mod snapshot_tests {
         assert_eq!(std::fs::read_to_string(cfg.join("voice-size")).unwrap(), "large\n", "文件照写");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-screen")).unwrap(), "HDMI-A-1,ghost,eDP-1\n");
         assert!(!xdg.join("pinshuo").join("voice-sound-style").exists(), "快照模式不碰真实的配置目录");
+
+        // 词表页:两组加文件夹,热词和术语从快照目录的词表文件夹里读出来(最近的在前,术语按正确写法合并)。
+        let vocabulary = state(&out, "settings-vocabulary-full");
+        assert_eq!(vocabulary["page"], "vocabulary");
+        assert_eq!(group_titles(&vocabulary), ["语音热词", "语音术语", "文件"]);
+        assert_eq!(rows(&vocabulary), ["hotwords", "terms", "vocab_dir"]);
+        assert!(vocabulary["contentHeight"].as_f64().unwrap() <= vocabulary["viewHeight"].as_f64().unwrap() + 1.0, "词表页整页放得下：{vocabulary}");
+        let list = |st: &Value, key: &str| -> Vec<Value> { serde_json::from_str(st["values"][key].as_str().unwrap()).unwrap() };
+        let texts = |items: &[Value]| items.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts(&list(&vocabulary, "hotwords")), ["雾凇", "台阶", "万象", "拼说"]);
+        assert_eq!(texts(&list(&vocabulary, "terms")), ["HagiCode", "拼说"]);
+        assert!(vocabulary["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "快照模式用快照目录里的 vocabulary:{}", vocabulary["values"]["vocab_dir"]);
+        assert!(vocabulary["overrides"].get("vocab_dir").is_none());
+        // 页面里有可见的内容:卡片、墨色的"添加"按钮(每组一个,至少几百像素)。
+        assert!(count(&out.join("settings-vocabulary-full.png"), CARD, 100_000) > 20_000, "卡片的底色");
+        assert!(count(&out.join("settings-vocabulary-full.png"), INK, 100_000) - count(&out.join("settings-vocabulary-full.png"), INK, 188) > 1500, "两个添加按钮是墨色的");
+
+        // 添加和删除:写的是词表目录里的文件,别的行原样保留;成功是"已保存"。
+        let edited = state(&out, "settings-vocabulary-edited");
+        assert_eq!((edited["notice"].as_str(), edited["failed"].as_bool()), (Some("已保存"), Some(false)), "{edited}");
+        assert_eq!(texts(&list(&edited, "hotwords")), ["HagiCode", "雾凇", "台阶", "拼说"], "加了 HagiCode、删了万象");
+        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "台阶\n雾凇\nHagiCode\n");
+        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/taijie.txt")).unwrap(), "# 台阶\n拼说 pin shuo\n", "删万象只删它那一行");
+        let terms = list(&edited, "terms");
+        assert_eq!(texts(&terms), ["Gateway", "HagiCode", "拼说"], "加了 Gateway;拼说两个误识别写法删了一个,条目还在");
+        assert_eq!(terms[0]["wrongs"], json!(["盖特维", "盖特威"]));
+        assert_eq!(std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap(), "HagiCode | 哈基code | hagi code\nGateway | 盖特维 | 盖特威\n");
+        assert_eq!(std::fs::read_to_string(vocab.join("voice-terms/taijie.txt")).unwrap(), "拼说 | 拼硕\n");
+        // 批量添加里有一行不对:一条都不写,状态条是红的,列表和文件都没变。
+        let refused = state(&out, "settings-vocabulary-refused");
+        assert_eq!(refused["failed"], true);
+        assert!(refused["notice"].as_str().unwrap().contains("第 2 行") && refused["notice"].as_str().unwrap().contains("一条都没有写入"), "{}", refused["notice"]);
+        assert_eq!(texts(&list(&refused, "terms")), ["Gateway", "HagiCode", "拼说"]);
+        assert!(!std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap().contains("好的"));
+        assert!(!cfg.join("hotwords").exists() && !cfg.join("voice-terms").exists(), "词表不写进配置目录");
+        // 批量添加区展开的那张图比没展开的高亮处更多(多了一个输入框和按钮):内容更高。
+        let bulk = state(&out, "settings-vocabulary-bulk");
+        assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "展开批量添加后页面变高：{} → {}", refused["contentHeight"], bulk["contentHeight"]);
     }
 }

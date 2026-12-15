@@ -9,8 +9,10 @@
 //! - 模块 `lexicon`:个人拼音词库 `lexicon.jsonl`(Gateway 学到的词)的列出、添加、调整、删除。
 //! - 模块 `vocabulary`:热词(`hotwords/*.txt`)和语音术语(`voice-terms/*.txt`)的列出、添加、删除。
 //!
-//! 不属于这个库的:界面辅助进程 `frontends/ui` 是独立工作区,仍有自己的 `settings.rs`,两边的取值表由本库的测试
-//! 对照 `pinshuo-symbols` 等共用的常量,但还没有合并(决策 0038 的后续)。
+//! 界面辅助进程 `frontends/ui`(独立工作区)也用这个库(决策 0043):配置目录的规则只在这里写一份,设置面板的"词表"页
+//! 读写词表走 `vocabulary` 模块。面板自己的取值表(`frontends/ui/src/settings.rs`、`settings_panel.rs`)还留着,
+//! 因为面板读设置比这里宽松、还带显示用的文案;它们是否一致由面板的测试
+//! `panel_choices_and_defaults_agree_with_the_shared_settings_table` 对照本库的 `settings::SETTINGS` 盯住,改了一边测试会失败。
 
 pub mod error;
 pub mod lexicon;

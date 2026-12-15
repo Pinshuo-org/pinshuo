@@ -72,6 +72,67 @@ Window {
         }
     }
 
+    // A text box for the vocabulary page. An inline component does not see this file's ids, so the colours come in as properties.
+    component VocabInput: Rectangle {
+        id: vi
+        property alias text: input.text
+        property string hint: ""
+        property string label: ""
+        property color ink: "#17191d"
+        property color paper: "#f2f0ea"
+        property color line: "#d9d5c9"
+        property color mute: "#625f58"
+        signal submitted()
+        function focusInput() { input.forceActiveFocus() }
+        height: 34
+        radius: 8
+        color: vi.paper
+        border.width: 1
+        border.color: input.activeFocus ? vi.ink : vi.line
+        // Plain TextInput, not QtQuick.Controls (see the search box)
+        TextInput {
+            id: input
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            verticalAlignment: TextInput.AlignVCenter
+            color: vi.ink
+            font.pixelSize: 14
+            clip: true
+            selectByMouse: true
+            selectionColor: vi.ink
+            selectedTextColor: vi.paper
+            onAccepted: vi.submitted()
+            Accessible.role: Accessible.EditableText
+            Accessible.name: vi.label
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: input.text === "" && !input.inputMethodComposing
+                text: vi.hint
+                color: vi.mute
+                font: input.font
+            }
+        }
+    }
+
+    // A small cross that removes the thing it sits on (two crossed bars, like the one in the search box).
+    component Cross: Item {
+        id: cx
+        property color tint: "#625f58"
+        property string label: ""
+        signal clicked()
+        width: 18
+        height: 18
+        Accessible.role: Accessible.Button
+        Accessible.name: cx.label
+        Rectangle { anchors.centerIn: parent; width: 9; height: 1.5; rotation: 45; color: cx.tint }
+        Rectangle { anchors.centerIn: parent; width: 9; height: 1.5; rotation: -45; color: cx.tint }
+        MouseArea { anchors.fill: parent; anchors.margins: -3; cursorShape: Qt.PointingHandCursor; onClicked: cx.clicked() }
+    }
+
+    // snapshot mode only: open the "batch add" area of the vocabulary lists so it can be looked at
+    property bool snapshotBulk: false
+
     // The bridge hands over JSON text; this unpacks it so the rest reads backend.pages, backend.values, ... as in Taijie's panel.
     QtObject {
         id: backend
@@ -89,6 +150,9 @@ Window {
         function toggleScreen(number) { panel.toggleScreen(number) }
         function removeScreenToken(index) { panel.removeScreenToken(index) }
         function clearScreens() { panel.clearScreens() }
+        function vocabAdd(key, first, second) { panel.vocabAdd(key, first, second) }
+        function vocabRemove(key, id, sub) { panel.vocabRemove(key, id, sub) }
+        function vocabImport(key, text) { panel.vocabImport(key, text) }
     }
 
     property string pageId: backend.pages.length > 0 ? backend.pages[0].id : ""
@@ -462,6 +526,7 @@ Window {
                                                                  : rowBox.modelData.control === "screens" ? screensRow
                                                                  : rowBox.modelData.control === "themes" ? themeRow
                                                                  : rowBox.modelData.control === "profiles" ? profileRow
+                                                                 : rowBox.modelData.control === "list" ? listRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -1382,6 +1447,333 @@ Window {
         }
     }
 
+    // A list the user adds to and removes from (the vocabulary page: hotwords as chips, terms as rows with their wrong spellings).
+    // The value is the list as JSON text, newest first (src/vocabulary_panel.rs); an add or a remove goes to the files at once and the
+    // list comes back re-read. Batch add takes one entry per line and writes nothing when a line is bad. A box to filter shows up
+    // once the list is long, and only the first batch is drawn until "show more".
+    Component {
+        id: listRow
+        Item {
+            id: ls
+            readonly property var entry: parent.entryData
+            readonly property bool isTerms: ls.entry.extra.kind === "terms"
+            readonly property var items: backend.parse(backend.values[ls.entry.key], [])
+            property bool bulk: win.snapshotBulk
+            property string filter: ""
+            property int limit: 40
+            readonly property var matches: ls.filtered(ls.items, ls.filter)
+            readonly property var shownItems: ls.matches.slice(0, ls.limit)
+
+            function filtered(list, f) {
+                var needle = String(f).trim().toLowerCase();
+                if (needle === "") return list;
+                return list.filter(function (it) {
+                    return (it.text + " " + (it.sub || "") + " " + (it.wrongs || []).join(" ")).toLowerCase().indexOf(needle) >= 0;
+                });
+            }
+            // the calls are synchronous: the bridge has done the write (and published the result) when they return
+            function add() {
+                var before = panel.appliedCount;
+                backend.vocabAdd(ls.entry.key, first.text, ls.isTerms ? second.text : "");
+                if (panel.appliedCount > before) { first.text = ""; second.text = ""; first.focusInput(); }
+            }
+            function addBulk() {
+                var before = panel.appliedCount;
+                backend.vocabImport(ls.entry.key, bulkText.text);
+                if (panel.appliedCount > before) { bulkText.text = ""; ls.bulk = false; }
+            }
+            implicitHeight: lbody.implicitHeight + 32
+
+            Column {
+                id: lbody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+
+                Column {
+                    width: lbody.width
+                    spacing: 3
+                    Row {
+                        spacing: 8
+                        Text { text: ls.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text { text: ls.items.length + " 条"; color: win.mute; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                    Text { width: lbody.width; text: ls.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                // add one: hotwords take a word; terms take the right spelling and what it is often heard as
+                Row {
+                    id: addRow
+                    width: lbody.width
+                    spacing: 8
+                    readonly property real avail: lbody.width - addBtn.width - addRow.spacing * (ls.isTerms ? 2 : 1)
+                    VocabInput {
+                        id: first
+                        width: ls.isTerms ? Math.floor(addRow.avail * 0.38) : addRow.avail
+                        hint: ls.entry.extra.placeholder
+                        label: ls.entry.label + (ls.isTerms ? "：正确写法" : "")
+                        ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
+                        onSubmitted: { if (ls.isTerms && second.text === "") second.focusInput(); else ls.add(); }
+                    }
+                    VocabInput {
+                        id: second
+                        visible: ls.isTerms
+                        width: ls.isTerms ? addRow.avail - first.width : 0
+                        hint: ls.isTerms ? ls.entry.extra.placeholderSecond : ""
+                        label: ls.entry.label + "：常被听成的写法"
+                        ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
+                        onSubmitted: ls.add()
+                    }
+                    Rectangle {
+                        id: addBtn
+                        width: 64
+                        height: 34
+                        radius: 8
+                        color: win.ink
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "添加" + ls.entry.label
+                        Keys.onReturnPressed: ls.add()
+                        Keys.onSpacePressed: ls.add()
+                        Text { anchors.centerIn: parent; text: "添加"; color: win.paper; font.pixelSize: 14 }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ls.add() }
+                        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 11; color: "transparent"; border.width: 2; border.color: win.ink; visible: addBtn.activeFocus }
+                    }
+                }
+
+                Item {
+                    width: batchText.width
+                    height: 22
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ls.bulk ? "收起批量添加" : "批量添加"
+                    Text {
+                        id: batchText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: ls.bulk ? "收起批量添加" : "批量添加…"
+                        color: win.ink
+                        font.pixelSize: 13
+                        font.underline: batchArea.containsMouse
+                    }
+                    MouseArea { id: batchArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ls.bulk = !ls.bulk }
+                }
+
+                Column {
+                    visible: ls.bulk
+                    width: lbody.width
+                    spacing: 8
+                    Text { width: lbody.width; text: ls.entry.extra.bulkHint; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    Rectangle {
+                        width: lbody.width
+                        height: 120
+                        radius: 8
+                        color: win.paper
+                        border.width: 1
+                        border.color: bulkText.activeFocus ? win.ink : win.line
+                        Flickable {
+                            id: bf
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            clip: true
+                            contentWidth: width
+                            contentHeight: bulkText.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            TextEdit {
+                                id: bulkText
+                                width: bf.width
+                                height: Math.max(bf.height, bulkText.contentHeight)
+                                color: win.ink
+                                font.pixelSize: 14
+                                wrapMode: TextEdit.Wrap
+                                selectByMouse: true
+                                selectionColor: win.ink
+                                selectedTextColor: win.paper
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: ls.entry.label + "批量添加"
+                                onCursorRectangleChanged: {
+                                    var r = bulkText.cursorRectangle;
+                                    if (r.y < bf.contentY) bf.contentY = r.y;
+                                    else if (r.y + r.height > bf.contentY + bf.height) bf.contentY = r.y + r.height - bf.height;
+                                }
+                                Text {
+                                    visible: bulkText.text === "" && !bulkText.inputMethodComposing
+                                    text: ls.entry.extra.bulkExample
+                                    color: win.mute
+                                    opacity: 0.7
+                                    font: bulkText.font
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        id: bulkBtn
+                        width: 96
+                        height: 34
+                        radius: 8
+                        color: win.ink
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "添加这些"
+                        Keys.onReturnPressed: ls.addBulk()
+                        Keys.onSpacePressed: ls.addBulk()
+                        Text { anchors.centerIn: parent; text: "添加这些"; color: win.paper; font.pixelSize: 14 }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ls.addBulk() }
+                        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 11; color: "transparent"; border.width: 2; border.color: win.ink; visible: bulkBtn.activeFocus }
+                    }
+                }
+
+                VocabInput {
+                    id: filterBox
+                    visible: ls.items.length > 8
+                    width: lbody.width
+                    hint: "在 " + ls.items.length + " 条里筛选"
+                    label: ls.entry.label + "筛选"
+                    ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
+                    onTextChanged: { ls.filter = filterBox.text; ls.limit = 40; }
+                }
+
+                Text {
+                    visible: ls.items.length === 0 || ls.matches.length === 0
+                    width: lbody.width
+                    text: ls.items.length === 0 ? ls.entry.extra.empty : "没有匹配的条目"
+                    color: win.mute
+                    font.pixelSize: 13
+                }
+
+                // hotwords: chips
+                Flow {
+                    visible: !ls.isTerms
+                    width: lbody.width
+                    spacing: 8
+                    Repeater {
+                        model: ls.isTerms ? [] : ls.shownItems
+                        delegate: Rectangle {
+                            id: hw
+                            required property var modelData
+                            width: Math.min(hwRow.width + 20, lbody.width)
+                            height: 28
+                            radius: 14
+                            color: win.paper
+                            border.width: 1
+                            border.color: win.line
+                            Row {
+                                id: hwRow
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Text { text: hw.modelData.text; color: win.ink; font.pixelSize: 13 }
+                                Text { visible: hw.modelData.sub !== ""; text: hw.modelData.sub; color: win.mute; font.pixelSize: 12 }
+                                Cross {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    tint: win.mute
+                                    label: "删除热词 " + hw.modelData.text
+                                    onClicked: backend.vocabRemove(ls.entry.key, hw.modelData.id, "")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // terms: one block per right spelling, its wrong spellings as chips that can go one by one
+                Column {
+                    visible: ls.isTerms
+                    width: lbody.width
+                    spacing: 8
+                    Repeater {
+                        model: ls.isTerms ? ls.shownItems : []
+                        delegate: Rectangle {
+                            id: tm
+                            required property var modelData
+                            width: lbody.width
+                            height: tmCol.height + 20
+                            radius: 8
+                            color: win.paper
+                            border.width: 1
+                            border.color: win.line
+                            Column {
+                                id: tmCol
+                                x: 12
+                                y: 10
+                                width: parent.width - 24
+                                spacing: 6
+                                Item {
+                                    width: tmCol.width
+                                    height: 20
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(implicitWidth, tmCol.width - 56)
+                                        elide: Text.ElideRight
+                                        text: tm.modelData.text
+                                        color: win.ink
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Item {
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: delText.width
+                                        height: 20
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: "删除术语 " + tm.modelData.text
+                                        Text { id: delText; anchors.verticalCenter: parent.verticalCenter; text: "删除"; color: win.mute; font.pixelSize: 13; font.underline: delArea.containsMouse }
+                                        MouseArea { id: delArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: backend.vocabRemove(ls.entry.key, tm.modelData.id, "") }
+                                    }
+                                }
+                                Flow {
+                                    width: tmCol.width
+                                    spacing: 6
+                                    Repeater {
+                                        model: tm.modelData.wrongs
+                                        delegate: Rectangle {
+                                            id: wr
+                                            required property var modelData
+                                            width: Math.min(wrRow.width + 18, tmCol.width)
+                                            height: 26
+                                            radius: 13
+                                            color: win.card
+                                            border.width: 1
+                                            border.color: win.line
+                                            Row {
+                                                id: wrRow
+                                                x: 9
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                spacing: 5
+                                                Text { text: wr.modelData; color: win.ink; font.pixelSize: 13 }
+                                                Cross {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    tint: win.mute
+                                                    label: "删除误识别写法 " + wr.modelData
+                                                    onClicked: backend.vocabRemove(ls.entry.key, tm.modelData.id, wr.modelData)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Item {
+                    visible: ls.matches.length > ls.limit
+                    width: moreText.width
+                    height: 24
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "显示更多"
+                    Text {
+                        id: moreText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "还有 " + (ls.matches.length - ls.limit) + " 条，显示更多"
+                        color: win.ink
+                        font.pixelSize: 13
+                        font.underline: moreArea.containsMouse
+                    }
+                    MouseArea { id: moreArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ls.limit += 40 }
+                }
+            }
+        }
+    }
+
     // Read-only text under its label; the value can be selected and copied.
     Component {
         id: infoRow
@@ -1594,6 +1986,17 @@ Window {
             // and one more speech engine switched on
             out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2250,
                        act: function () { panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on"); } });
+            // the vocabulary page through the real invocables: add, remove, a bad batch (refused as a whole), then the batch area open
+            out.push({ name: "settings-vocabulary-full", page: "vocabulary", query: "", scroll: 0, height: 1500 });
+            out.push({ name: "settings-vocabulary-edited", page: "vocabulary", query: "", scroll: 0, height: 1500,
+                       act: function () {
+                           panel.vocabAdd("hotwords", "HagiCode", ""); panel.vocabRemove("hotwords", "万象", "");
+                           panel.vocabAdd("terms", "Gateway", "盖特维，盖特威"); panel.vocabRemove("terms", "拼说", "品说");
+                       } });
+            out.push({ name: "settings-vocabulary-refused", page: "vocabulary", query: "", scroll: 0, height: 1500,
+                       act: function () { panel.vocabImport("terms", "好的 | 蒿的\n这一行不对\n"); } });
+            out.push({ name: "settings-vocabulary-bulk", page: "vocabulary", query: "", scroll: 0, height: 1500,
+                       act: function () { win.snapshotBulk = true; } });
             return out;
         }
 

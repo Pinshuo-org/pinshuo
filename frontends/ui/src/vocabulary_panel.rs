@@ -1,0 +1,408 @@
+//! 设置面板的"词表"页:语音热词和语音术语的列出、添加、删除、批量添加。
+//!
+//! 读写规则都在 `pinshuo-config` 的 `vocabulary` 模块(决策 0038):命令行 `pinshuo voice-hotword`、`voice-term` 和这一页写的是
+//! 同一批文件(词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`),Gateway 按修改时间重读,改了下一段语音就生效。
+//! 这个文件只做面板自己的事:把列表整理成 QML 要的 JSON,把输入框里的文字拆成库认的参数,把结果说成一句话。
+//! 不依赖 Qt,有单元测试。
+//!
+//! 约定(同命令行):
+//! - 添加只写各自子目录里的 `cli.txt`,已经在任何文件里的不重复;删除可以改任何 `*.txt`,只删匹配的行。
+//! - 批量添加**整体校验,有错就一条都不写**,错误按行号列出。
+//! - 词表是用户的数据:错误信息里只写行号和原因,不写进日志。
+
+use pinshuo_config::vocabulary::{HotwordAdded, Vocabulary, CLI_FILE};
+use pinshuo_config::ConfigError;
+use serde_json::{json, Value};
+
+/// 面板上两份词表的键(也是 QML 里 `list` 行的 `entry.key`)。
+pub const HOTWORDS: &str = "hotwords";
+pub const TERMS: &str = "terms";
+
+/// 一次操作的结果,由 `Model` 说成状态条上的一句话。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// 写了文件(状态条闪"已保存"、工具栏等照常)。
+    pub saved: bool,
+    /// 要对用户说的话。`None` 就是普通的"已保存";有话说时状态条是红的,即使 `saved` 为真(比如写了但有歧义)。
+    pub message: Option<String>,
+}
+
+impl Outcome {
+    fn saved() -> Self {
+        Outcome { saved: true, message: None }
+    }
+    fn saved_with(message: String) -> Self {
+        Outcome { saved: true, message: Some(message) }
+    }
+    fn nothing(message: String) -> Self {
+        Outcome { saved: false, message: Some(message) }
+    }
+    fn error(e: ConfigError) -> Self {
+        Outcome::nothing(format!("保存失败：{e}"))
+    }
+}
+
+/// 面板上显示的两份列表(JSON,交给 QML):热词 `[{id,text,sub,file}]`、术语 `[{id,text,wrongs,file}]`。
+/// 最近添加的在前:命令行和面板都往 `cli.txt` 末尾追加,所以别的文件(台阶的等)的条目排在前面、`cli.txt` 的排在最后,再整个反过来。
+/// 术语按正确写法合并,同一个正确写法散在几行里也只列一条。
+/// 读不了(权限等)返回空列表和错误文字。
+pub fn lists_json(vocab: &Vocabulary) -> (Value, Value, Option<String>) {
+    let mut error = None;
+    let hotwords = match vocab.voice_hotwords() {
+        Ok(mut list) => {
+            list.sort_by_key(|h| h.file == CLI_FILE); // 稳定排序:别的文件里的先后不变
+            list.into_iter()
+                .rev()
+                .map(|h| json!({"id": h.word, "text": h.word, "sub": h.pinyin.unwrap_or_default(), "file": h.file}))
+                .collect()
+        }
+        Err(e) => {
+            error = Some(e.to_string());
+            Vec::new()
+        }
+    };
+    let mut merged: Vec<(String, Vec<String>, String)> = Vec::new();
+    match vocab.terms() {
+        Ok(mut list) => {
+            list.sort_by_key(|t| t.file == CLI_FILE);
+            for t in list {
+                match merged.iter_mut().find(|(c, _, _)| *c == t.correct) {
+                    Some((_, wrongs, _)) => {
+                        for w in t.wrong {
+                            if !wrongs.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
+                                wrongs.push(w);
+                            }
+                        }
+                    }
+                    None => merged.push((t.correct, t.wrong, t.file)),
+                }
+            }
+        }
+        Err(e) => error = error.or(Some(e.to_string())),
+    }
+    let terms = merged
+        .into_iter()
+        .rev()
+        .map(|(correct, wrongs, file)| json!({"id": correct, "text": correct, "wrongs": wrongs, "file": file}))
+        .collect();
+    (Value::Array(hotwords), Value::Array(terms), error)
+}
+
+/// 输入框里的"误识别写法":逗号、顿号、分号、`|` 分隔,去掉两端空白和空项。
+pub fn split_wrongs(text: &str) -> Vec<String> {
+    text.split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '|' | '\n' | '\r'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn add_hotword(vocab: &Vocabulary, text: &str) -> Outcome {
+    let word = text.trim();
+    match vocab.add_voice_hotword(word) {
+        Ok(HotwordAdded::Added) => Outcome::saved(),
+        Ok(HotwordAdded::AlreadyPresent { .. }) => Outcome::nothing(format!("「{word}」已经在热词里了")),
+        Err(e) => Outcome::error(e),
+    }
+}
+
+pub fn add_term(vocab: &Vocabulary, correct: &str, wrong_text: &str) -> Outcome {
+    let correct = correct.trim();
+    let wrongs = split_wrongs(wrong_text);
+    match vocab.add_term(correct, &wrongs) {
+        Ok(done) => term_outcome(correct, &done),
+        Err(e) => Outcome::error(e),
+    }
+}
+
+fn term_outcome(correct: &str, done: &pinshuo_config::vocabulary::TermAdded) -> Outcome {
+    if let Some((wrong, other)) = done.ambiguous.first() {
+        return Outcome::saved_with(format!("已保存，但「{wrong}」也对应「{other}」；Gateway 对有歧义的写法不替换"));
+    }
+    if done.added.is_empty() {
+        return Outcome::nothing(format!("「{correct}」的这些误识别写法已经都有了"));
+    }
+    Outcome::saved()
+}
+
+pub fn remove_hotword(vocab: &Vocabulary, word: &str) -> Outcome {
+    match vocab.remove_voice_hotword(word) {
+        Ok(files) if files.is_empty() => Outcome::nothing(format!("热词里没有「{word}」(可能已被别处删掉)")),
+        Ok(_) => Outcome::saved(),
+        Err(e) => Outcome::error(e),
+    }
+}
+
+/// 删一条术语(`wrong` 为 `None`)或其中的一个误识别写法。
+pub fn remove_term(vocab: &Vocabulary, correct: &str, wrong: Option<&str>) -> Outcome {
+    match vocab.remove_term(correct, wrong) {
+        Ok(files) if files.is_empty() => Outcome::nothing(format!("术语里没有「{correct}」(可能已被别处删掉)")),
+        Ok(_) => Outcome::saved(),
+        Err(e) => Outcome::error(e),
+    }
+}
+
+/// 批量添加:一行一条。热词的行是 `词 [拼音]`(拼音不读,`#` 之后是注释),术语的行是 `正确写法 | 误识别写法 [| 另一种]`。
+/// 先把每一行都检查一遍,有任何一行不合法就一条都不写。
+pub fn import(vocab: &Vocabulary, key: &str, text: &str) -> Outcome {
+    match key {
+        HOTWORDS => import_hotwords(vocab, text),
+        TERMS => import_terms(vocab, text),
+        _ => Outcome::nothing("不认识的词表".into()),
+    }
+}
+
+/// 最多列几条错误,其余用"还有 N 处"带过。
+const SHOWN_ERRORS: usize = 3;
+
+fn report(problems: &[String]) -> Outcome {
+    let shown: Vec<&str> = problems.iter().take(SHOWN_ERRORS).map(String::as_str).collect();
+    let more = problems.len().saturating_sub(SHOWN_ERRORS);
+    let tail = if more > 0 { format!("；还有 {more} 处") } else { String::new() };
+    Outcome::nothing(format!("没有添加：{}{tail}（一条都没有写入）", shown.join("；")))
+}
+
+fn import_hotwords(vocab: &Vocabulary, text: &str) -> Outcome {
+    let mut words: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if let Some(word) = line.split_whitespace().next() {
+            if !words.iter().any(|w| w == word) {
+                words.push(word.to_owned());
+            }
+        }
+    }
+    if words.is_empty() {
+        return Outcome::nothing("没有可添加的热词：一行写一个词".into());
+    }
+    let mut added = 0usize;
+    for word in &words {
+        match vocab.add_voice_hotword(word) {
+            Ok(HotwordAdded::Added) => added += 1,
+            Ok(HotwordAdded::AlreadyPresent { .. }) => {}
+            Err(e) => return Outcome::error(e),
+        }
+    }
+    if added == 0 {
+        return Outcome::nothing("这些热词已经都有了".into());
+    }
+    Outcome::saved()
+}
+
+fn import_terms(vocab: &Vocabulary, text: &str) -> Outcome {
+    let mut parsed: Vec<(String, Vec<String>)> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let n = index + 1;
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+            problems.push(format!("第 {n} 行要写成 正确写法 | 误识别写法"));
+            continue;
+        }
+        if let Some(same) = parts[1..].iter().find(|w| **w == parts[0]) {
+            problems.push(format!("第 {n} 行：误识别写法「{same}」和正确写法相同"));
+            continue;
+        }
+        parsed.push((parts[0].to_owned(), parts[1..].iter().map(|s| s.to_string()).collect()));
+    }
+    if !problems.is_empty() {
+        return report(&problems);
+    }
+    if parsed.is_empty() {
+        return Outcome::nothing("没有可添加的术语：一行写 正确写法 | 误识别写法".into());
+    }
+    let mut added = 0usize;
+    let mut warning: Option<String> = None;
+    for (correct, wrongs) in &parsed {
+        match vocab.add_term(correct, wrongs) {
+            Ok(done) => {
+                added += done.added.len();
+                if warning.is_none() {
+                    if let Some((wrong, other)) = done.ambiguous.first() {
+                        warning = Some(format!("已保存，但「{wrong}」也对应「{other}」；Gateway 对有歧义的写法不替换"));
+                    }
+                }
+            }
+            Err(e) => return Outcome::error(e),
+        }
+    }
+    match (added, warning) {
+        (0, _) => Outcome::nothing("这些术语已经都有了".into()),
+        (_, Some(w)) => Outcome::saved_with(w),
+        _ => Outcome::saved(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn vocab() -> (tempfile::TempDir, Vocabulary) {
+        let d = tempfile::tempdir().unwrap();
+        let v = Vocabulary::new(d.path().join("vocabulary"));
+        (d, v)
+    }
+
+    fn put(v: &Vocabulary, rel: &str, text: &str) {
+        let p = v.dir().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn read(v: &Vocabulary, rel: &str) -> String {
+        fs::read_to_string(v.dir().join(rel)).unwrap()
+    }
+
+    #[test]
+    fn wrong_spellings_split_on_commas_bars_and_newlines() {
+        assert_eq!(split_wrongs("哈基code，hagi code|  哈吉 、\n 哈给;"), ["哈基code", "hagi code", "哈吉", "哈给"]);
+        assert!(split_wrongs(" , ;|").is_empty());
+    }
+
+    #[test]
+    fn lists_show_the_newest_first_and_merge_terms_by_their_correct_spelling() {
+        let (_d, v) = vocab();
+        put(&v, "hotwords/a.txt", "# 注释\n拼说 pin shuo\n万象\n");
+        put(&v, "hotwords/cli.txt", "台阶\n拼说\n");
+        put(&v, "voice-terms/a.txt", "HagiCode | 哈基code\n");
+        put(&v, "voice-terms/cli.txt", "Gateway | 盖特维\nHagiCode | hagi code | 哈基CODE\n");
+        let (hot, terms, err) = lists_json(&v);
+        assert_eq!(err, None);
+        let words: Vec<&str> = hot.as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap()).collect();
+        assert_eq!(words, ["台阶", "万象", "拼说"], "同一个词只列一次,最近的文件在前");
+        assert_eq!(hot[2]["sub"], "pin shuo", "台阶写的拼音照列");
+        let t: Vec<(&str, Vec<&str>)> = terms
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["id"].as_str().unwrap(), t["wrongs"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect()))
+            .collect();
+        assert_eq!(t, [("Gateway", vec!["盖特维"]), ("HagiCode", vec!["哈基code", "hagi code"])], "按正确写法合并,误识别写法不分大小写去重");
+    }
+
+    #[test]
+    fn what_was_added_through_cli_txt_comes_first_even_when_another_file_sorts_after_it() {
+        let (_d, v) = vocab();
+        put(&v, "hotwords/taijie.txt", "拼说\n万象\n");
+        put(&v, "hotwords/cli.txt", "台阶\n雾凇\n");
+        put(&v, "voice-terms/taijie.txt", "拼说 | 品说\n");
+        put(&v, "voice-terms/cli.txt", "HagiCode | 哈基code\n");
+        let (hot, terms, _) = lists_json(&v);
+        let words: Vec<&str> = hot.as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap()).collect();
+        assert_eq!(words, ["雾凇", "台阶", "万象", "拼说"]);
+        let correct: Vec<&str> = terms.as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap()).collect();
+        assert_eq!(correct, ["HagiCode", "拼说"]);
+    }
+
+    #[test]
+    fn an_empty_or_missing_directory_is_two_empty_lists() {
+        let (_d, v) = vocab();
+        let (hot, terms, err) = lists_json(&v);
+        assert_eq!((hot, terms, err), (json!([]), json!([]), None));
+    }
+
+    #[test]
+    fn adding_a_hotword_writes_cli_txt_and_refuses_duplicates_and_bad_words() {
+        let (_d, v) = vocab();
+        assert_eq!(add_hotword(&v, "  拼说 "), Outcome::saved());
+        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n");
+        let again = add_hotword(&v, "拼说");
+        assert!(!again.saved && again.message.unwrap().contains("已经在热词里"));
+        let spaced = add_hotword(&v, "拼 说");
+        assert!(!spaced.saved && spaced.message.unwrap().contains("空白"));
+        assert!(!add_hotword(&v, "   ").saved);
+        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n", "失败的不改文件");
+    }
+
+    #[test]
+    fn removing_a_hotword_keeps_the_other_lines_and_reports_a_word_that_is_gone() {
+        let (_d, v) = vocab();
+        put(&v, "hotwords/a.txt", "# 头\r\n拼说 pin shuo\r\n万象\r\n");
+        assert_eq!(remove_hotword(&v, "拼说"), Outcome::saved());
+        assert_eq!(read(&v, "hotwords/a.txt"), "# 头\r\n万象\r\n");
+        let gone = remove_hotword(&v, "拼说");
+        assert!(!gone.saved && gone.message.unwrap().contains("没有「拼说」"));
+    }
+
+    #[test]
+    fn adding_a_term_takes_several_wrong_spellings_and_warns_about_ambiguity() {
+        let (_d, v) = vocab();
+        assert_eq!(add_term(&v, "HagiCode", "哈基code，hagi code"), Outcome::saved());
+        assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\n");
+        let part = add_term(&v, "HagiCode", "Hagi Code, 哈给扣");
+        assert!(part.saved && part.message.is_none(), "有一个是新的就算保存");
+        assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\nHagiCode | 哈给扣\n", "和已有的只差大小写的不重复写");
+        let none = add_term(&v, "HagiCode", "hagi code");
+        assert!(!none.saved && none.message.unwrap().contains("已经都有了"));
+        let ambiguous = add_term(&v, "Hagicode", "hagi code");
+        assert!(ambiguous.saved);
+        let message = ambiguous.message.unwrap();
+        assert!(message.contains("也对应「HagiCode」") && message.contains("不替换"), "{message}");
+        let same = add_term(&v, "Gateway", "Gateway");
+        assert!(!same.saved && same.message.unwrap().contains("相同"));
+        let empty = add_term(&v, "Gateway", " ， ");
+        assert!(!empty.saved && empty.message.unwrap().contains("至少给一个"));
+    }
+
+    #[test]
+    fn removing_one_wrong_spelling_or_the_whole_term() {
+        let (_d, v) = vocab();
+        put(&v, "voice-terms/a.txt", "# 头\nHagiCode | 哈基code | hagi code\nGateway | 盖特维\n");
+        assert_eq!(remove_term(&v, "HagiCode", Some("HAGI CODE")), Outcome::saved(), "误识别写法不分大小写");
+        assert_eq!(read(&v, "voice-terms/a.txt"), "# 头\nHagiCode | 哈基code\nGateway | 盖特维\n");
+        assert_eq!(remove_term(&v, "HagiCode", None), Outcome::saved());
+        assert_eq!(read(&v, "voice-terms/a.txt"), "# 头\nGateway | 盖特维\n");
+        assert!(!remove_term(&v, "HagiCode", None).saved);
+    }
+
+    #[test]
+    fn bulk_hotwords_take_the_first_word_of_each_line_and_skip_comments_and_known_words() {
+        let (_d, v) = vocab();
+        put(&v, "hotwords/a.txt", "万象\n");
+        let text = "# 我的词\n拼说 pin shuo\n万象\n台阶 # 旁注\n\n拼说\n";
+        assert_eq!(import(&v, HOTWORDS, text), Outcome::saved());
+        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n台阶\n", "万象已有,重复的拼说只写一次");
+        let again = import(&v, HOTWORDS, text);
+        assert!(!again.saved && again.message.unwrap().contains("已经都有了"));
+        assert!(import(&v, HOTWORDS, "# 只有注释\n\n").message.unwrap().contains("没有可添加"));
+    }
+
+    #[test]
+    fn bulk_terms_are_checked_line_by_line_and_nothing_is_written_when_one_is_bad() {
+        let (_d, v) = vocab();
+        let bad = "HagiCode | 哈基code\n坏的一行\nGateway | Gateway\nA | B |\n# 注释\nX | y\n";
+        let out = import(&v, TERMS, bad);
+        assert!(!out.saved);
+        let message = out.message.unwrap();
+        assert!(message.contains("第 2 行") && message.contains("第 3 行") && message.contains("第 4 行"), "{message}");
+        assert!(message.contains("一条都没有写入"), "{message}");
+        assert!(!v.dir().join("voice-terms/cli.txt").exists(), "有错就一个文件都不建");
+        let many: String = (1..=6).map(|i| format!("坏{i}\n")).collect();
+        assert!(import(&v, TERMS, &many).message.unwrap().contains("还有 3 处"));
+
+        let good = "# 术语\nHagiCode | 哈基code | hagi code\nGateway | 盖特维\n";
+        assert_eq!(import(&v, TERMS, good), Outcome::saved());
+        assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\nGateway | 盖特维\n");
+        let again = import(&v, TERMS, good);
+        assert!(!again.saved && again.message.unwrap().contains("已经都有了"));
+    }
+
+    #[test]
+    fn bulk_terms_report_an_ambiguous_spelling_after_saving() {
+        let (_d, v) = vocab();
+        put(&v, "voice-terms/a.txt", "HagiCode | hagi code\n");
+        let out = import(&v, TERMS, "Hagicode | hagi code\n");
+        assert!(out.saved && out.message.unwrap().contains("也对应「HagiCode」"));
+    }
+
+    #[test]
+    fn an_unknown_list_is_refused() {
+        let (_d, v) = vocab();
+        assert!(!import(&v, "lexicon", "x").saved);
+    }
+}

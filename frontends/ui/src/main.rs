@@ -29,6 +29,7 @@ mod tray_tests;
 mod toolbar_tests;
 mod verify;
 mod view;
+mod vocabulary_panel;
 
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
