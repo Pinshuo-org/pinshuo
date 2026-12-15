@@ -46,3 +46,4 @@
 | [0041](0041-admin-service.md) | 管理服务 `AdminService`:命令行经 Gateway 改运行中的个人拼音词库(不用停 Gateway),连不上再改文件;引擎启停以后加在这里 |
 | [0042](0042-lexicon-on-by-default.md) | 个人拼音词库默认打开:只在两个及以上拼音后端时学习、写文件,单后端时什么也不做;`lexicon = false` 关闭(改写 0037 的默认值) |
 | [0043](0043-settings-vocabulary-page.md) | 设置面板加"词表"页:直接读写词表文件,界面辅助进程依赖 pinshuo-config |
+| [0044](0044-lexicon-sentence-correction.md) | 个人词库的整句修正:在投票得到的句子上把词库里的写法替进去,作为紧跟其后的候选;分数过首位阈值才排第一;`lexicon_correct` 开关,缺省打开 |
