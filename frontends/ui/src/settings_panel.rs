@@ -1193,8 +1193,17 @@ impl Default for SettingsBridgeRust {
 static HANDLE: OnceLock<Mutex<CxxQtThread<qobject::SettingsBridge>>> = OnceLock::new();
 
 impl qobject::SettingsBridge {
-    pub fn start(self: Pin<&mut Self>) {
+    pub fn start(mut self: Pin<&mut Self>) {
         let _ = HANDLE.set(Mutex::new(self.qt_thread()));
+        // 补上"对象已创建、HANDLE 还没设"这段时间里到的 Gateway 状态:辅助进程刚启动时前端马上推状态,
+        // 那一次 `apply_overview` 只记进静态变量、没有句柄可排队,之后列表不变就不会再通知,面板会一直停在固定列表上。
+        // 先设句柄、后读静态变量,与 `apply_overview` 的"先写静态变量、后取句柄"配对,两种先后都不会漏。
+        if let Some(engines) = gateway_engines() {
+            self.as_mut().set_engines(engines);
+        }
+        if let Some(engines) = gateway_pinyin_engines() {
+            self.as_mut().set_pinyin_engines(engines);
+        }
         // 面板还没起来时到的请求(辅助进程刚启动、前端马上发了 OpenSettings)留在 PENDING 里,现在补上。
         deliver_pending();
     }
