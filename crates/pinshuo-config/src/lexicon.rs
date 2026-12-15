@@ -30,6 +30,11 @@ pub const FILE_NAME: &str = "lexicon.jsonl";
 /// 命令行添加条目时的默认次数:大于 Gateway 开始排名的门槛 2,又刚好是"首选"得分门槛的缺省值 5.0;
 /// 之后随时间衰减,所以不是永久置顶。
 pub const DEFAULT_COUNT: u32 = 5;
+/// 批量导入的默认次数。比首位阈值(得分 5.0)低,所以导入的词能参与排序和补词,但一次导入不会让它们直接成为首选;
+/// 用户之后真的选它,次数会继续涨。
+pub const IMPORT_COUNT: u32 = 3;
+/// 批量导入允许的最大次数:再大就越过首位阈值了(决策 0037),要那样请用单条添加。
+pub const IMPORT_MAX_COUNT: u32 = 4;
 
 /// 一条词库条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +115,64 @@ pub fn check_text(text: &str) -> Result<(), ConfigError> {
         return Err(invalid("词库里的文字", "不能全是 ASCII 字符".into()));
     }
     Ok(())
+}
+
+/// 批量导入文件里的一条:已规范化的拼音字母和词。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportItem {
+    pub letters: String,
+    pub text: String,
+}
+
+/// 一行不合法的原因。`line` 从 1 算起。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProblem {
+    pub line: usize,
+    pub reason: String,
+}
+
+/// 解析导入文件(格式同决策 0008 的热词文件):每行 `词 拼音`,词和拼音之间用空白隔开,拼音可以含空格和撇号;
+/// 空行和 `#` 开头的行跳过。同一个 (拼音, 词) 只留第一条。有任何一行不合法就整体不收,返回全部问题,不写任何东西。
+pub fn parse_import(input: &str) -> Result<Vec<ImportItem>, Vec<ImportProblem>> {
+    let mut items: Vec<ImportItem> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut problems = Vec::new();
+    for (i, raw) in input.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let text = parts.next().unwrap_or_default();
+        let pinyin = parts.next().unwrap_or_default().trim();
+        let parsed = (|| {
+            if pinyin.is_empty() {
+                return Err("缺拼音,每行要写成 `词 拼音`".to_string());
+            }
+            check_text(text).map_err(|e| e.to_string())?;
+            let letters = normalize_letters(pinyin).map_err(|e| e.to_string())?;
+            Ok(ImportItem {
+                letters,
+                text: text.to_string(),
+            })
+        })();
+        match parsed {
+            Ok(item) => {
+                if seen.insert((item.letters.clone(), item.text.clone())) {
+                    items.push(item);
+                }
+            }
+            Err(reason) => problems.push(ImportProblem {
+                line: i + 1,
+                reason,
+            }),
+        }
+    }
+    if problems.is_empty() {
+        Ok(items)
+    } else {
+        Err(problems)
+    }
 }
 
 fn invalid(what: &'static str, reason: String) -> ConfigError {
@@ -524,5 +587,33 @@ mod tests {
             ));
             assert_eq!(fs::read_to_string(lexicon.path()).unwrap(), bad);
         }
+    }
+    #[test]
+    fn import_parses_word_and_pinyin_lines() {
+        let input = "# 注释\n\n拼说 pin shuo\n  测试\tCe'Shi  \n拼说 pinshuo\n";
+        let items = parse_import(input).unwrap();
+        assert_eq!(
+            items,
+            vec![
+                ImportItem {
+                    letters: "pinshuo".into(),
+                    text: "拼说".into()
+                },
+                ImportItem {
+                    letters: "ceshi".into(),
+                    text: "测试".into()
+                },
+            ],
+            "同一条只留一次,拼音按词库的写法规范化"
+        );
+    }
+
+    #[test]
+    fn import_rejects_the_whole_file_and_lists_every_bad_line() {
+        let input = "拼说 pinshuo\n只有词\nabc abc\n单 dan\n好词 hao3ci\n";
+        let problems = parse_import(input).unwrap_err();
+        let lines: Vec<usize> = problems.iter().map(|p| p.line).collect();
+        assert_eq!(lines, vec![2, 3, 4, 5]);
+        assert!(problems[0].reason.contains("缺拼音"));
     }
 }

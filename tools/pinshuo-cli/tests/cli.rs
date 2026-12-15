@@ -257,6 +257,84 @@ fn lexicon_add_list_adjust_remove() {
 }
 
 #[test]
+fn lexicon_import_adds_new_raises_low_and_keeps_higher_counts() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说", "--count", "9"]);
+    e.run(&["lexicon", "add", "ceshi", "测试", "--count", "1"]);
+    let file = e._tmp.path().join("words.txt");
+    std::fs::write(&file, "# 来自仓库\n拼说 pin shuo\n测试 ce'shi\n热词 reci\n").unwrap();
+    let f = file.to_str().unwrap();
+
+    // 试运行不写。
+    let v = json(&e.run(&["--json", "lexicon", "import", f, "--dry-run"]));
+    assert_eq!(
+        (
+            v["created"].as_u64(),
+            v["raised"].as_u64(),
+            v["unchanged"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(
+        json(&e.run(&["--json", "lexicon", "list"]))
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let v = json(&e.run(&["--json", "lexicon", "import", f]));
+    assert_eq!(v["count"], 3);
+    assert_eq!(v["via"], "file");
+    let rows = json(&e.run(&["--json", "lexicon", "list"]));
+    let count = |t: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["text"] == t)
+            .unwrap()["count"]
+            .as_u64()
+    };
+    assert_eq!(count("拼说"), Some(9), "用户的次数不被改低");
+    assert_eq!(count("测试"), Some(3));
+    assert_eq!(count("热词"), Some(3));
+
+    // 再导一次:什么都不变。
+    let v = json(&e.run(&["--json", "lexicon", "import", f]));
+    assert_eq!(
+        (
+            v["created"].as_u64(),
+            v["raised"].as_u64(),
+            v["unchanged"].as_u64()
+        ),
+        (Some(0), Some(0), Some(3))
+    );
+}
+
+#[test]
+fn lexicon_import_refuses_the_whole_file_on_a_bad_line_or_count() {
+    let e = Env::new();
+    let file = e._tmp.path().join("bad.txt");
+    std::fs::write(&file, "拼说 pinshuo\n只有词\n").unwrap();
+    let f = file.to_str().unwrap();
+    let o = e.run(&["lexicon", "import", f]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("第 2 行"), "{}", err(&o));
+    assert!(!e.lexicon.exists(), "一条都不写");
+    for count in ["0", "5"] {
+        let o = e.run(&["lexicon", "import", f, "--count", count]);
+        assert_eq!(o.status.code(), Some(1), "{count}");
+    }
+    assert_eq!(
+        e.run(&["lexicon", "import", "/nonexistent/x.txt"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
 fn lexicon_refuses_bad_entries_and_clear_needs_yes() {
     let e = Env::new();
     for args in [

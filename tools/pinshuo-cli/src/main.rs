@@ -128,6 +128,17 @@ enum LexiconCommand {
         #[arg(long, default_value_t = lexicon::DEFAULT_COUNT, value_name = "N")]
         count: u32,
     },
+    /// 批量导入:读一个文件(`-` 是标准输入),每行 `词 拼音`,和语音热词文件同一个写法;`#` 开头和空行跳过。
+    /// 有一行不合法就整个文件都不导入。已有且次数不低于导入次数的条目不动,不会把用户选出来的次数改低
+    Import {
+        file: PathBuf,
+        /// 导入条目的次数。默认 3,最大 4:不越过首位阈值,导入的词能参与排序和补词,但不会一次就排到第一
+        #[arg(long, default_value_t = lexicon::IMPORT_COUNT, value_name = "N")]
+        count: u32,
+        /// 只报告会做什么,不写入
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// 删掉这个词的条目;给了拼音就只删那一条
     Remove {
         text: String,
@@ -416,19 +427,28 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
         }
         _ => {}
     }
+    // 导入:先读完、解析完、检查完,什么都不写。
+    let import = match &cmd {
+        LexiconCommand::Import { file, count, .. } => Some((read_import(file, *count)?, *count)),
+        _ => None,
+    };
+    let dry_run = matches!(&cmd, LexiconCommand::Import { dry_run: true, .. });
+    let run = |store: &dyn LexiconStore, via: &str| match &import {
+        Some((items, count)) => import_items(store, via, items, *count, dry_run),
+        None => apply(store, via, &cmd),
+    };
     let mut note = None;
     if !ctx.offline {
         if let Some(target) = remote::target(ctx.gateway.as_deref()).map_err(Failure)? {
             if let Some(remote) = Remote::connect(&target) {
-                match apply(&remote, "gateway", &cmd) {
+                match run(&remote, "gateway") {
                     Err(StoreError::Fallback(why)) => note = Some(why),
                     other => return other.map_err(Failure::from),
                 }
             }
         }
     }
-    let (value, mut text) =
-        apply(&FileStore(ctx.lexicon()?), "file", &cmd).map_err(Failure::from)?;
+    let (value, mut text) = run(&FileStore(ctx.lexicon()?), "file").map_err(Failure::from)?;
     let value = match (value, note) {
         (Value::Object(mut map), Some(why)) => {
             map.insert("note".into(), json!(why));
@@ -521,7 +541,79 @@ fn apply(
             ))
         }
         LexiconCommand::Path => unreachable!("path 在 lexicon() 里先处理了"),
+        LexiconCommand::Import { .. } => unreachable!("import 在 lexicon() 里单独处理"),
     }
+}
+
+/// 读导入文件(`-` 是标准输入)并解析。有不合法的行就整体拒绝,把所有问题行一次列出来。
+fn read_import(file: &std::path::Path, count: u32) -> Result<Vec<lexicon::ImportItem>, Failure> {
+    if count == 0 || count > lexicon::IMPORT_MAX_COUNT {
+        return Err(Failure(format!(
+            "导入的次数要在 1 到 {} 之间(再大就越过首位阈值了,要那样请用 add --count)",
+            lexicon::IMPORT_MAX_COUNT
+        )));
+    }
+    let text = if file == std::path::Path::new("-") {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(file)
+    }
+    .map_err(|e| Failure(format!("读不了 {}:{e}", file.display())))?;
+    lexicon::parse_import(&text).map_err(|problems| {
+        let lines: Vec<String> = problems
+            .iter()
+            .map(|p| format!("第 {} 行:{}", p.line, p.reason))
+            .collect();
+        Failure(format!(
+            "导入文件有不合法的行,一条都没导入:\n{}",
+            lines.join("\n")
+        ))
+    })
+}
+
+/// 导入:新条目添加;已有的只在次数低于导入次数时调高,不把用户选出来的次数改低。
+fn import_items(
+    store: &dyn LexiconStore,
+    via: &str,
+    items: &[lexicon::ImportItem],
+    count: u32,
+    dry_run: bool,
+) -> Result<(Value, String), StoreError> {
+    let (rows, _) = store.list()?;
+    let existing: std::collections::HashMap<(&str, &str), u32> = rows
+        .iter()
+        .map(|r| ((r.letters.as_str(), r.text.as_str()), r.count))
+        .collect();
+    let (mut created, mut raised, mut unchanged) = (0usize, 0usize, 0usize);
+    for item in items {
+        match existing.get(&(item.letters.as_str(), item.text.as_str())) {
+            Some(&old) if old >= count => unchanged += 1,
+            Some(_) => {
+                raised += 1;
+                if !dry_run {
+                    store.add(&item.letters, &item.text, count)?;
+                }
+            }
+            None => {
+                created += 1;
+                if !dry_run {
+                    store.add(&item.letters, &item.text, count)?;
+                }
+            }
+        }
+    }
+    let head = if dry_run {
+        "试运行,没有写入:"
+    } else {
+        "已导入:"
+    };
+    Ok((
+        json!({"created": created, "raised": raised, "unchanged": unchanged,
+               "count": count, "dry_run": dry_run, "via": via}),
+        format!(
+            "{head}新增 {created} 条,调高 {raised} 条,已有且不低于 {count} 次的 {unchanged} 条没动"
+        ),
+    ))
 }
 
 fn show_paths(ctx: &Ctx) -> Output {
