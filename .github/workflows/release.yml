@@ -56,7 +56,7 @@ permissions:
 
 env:
   # 发布工具的提交(清单第四列,即语音后端镜像要用的构建参数,从这个提交起才有)。升级:改这个提交号。
-  RELEASE_KIT_REF: a769a5b6cc719dc08ed6dc88195f55e5c33b180b
+  RELEASE_KIT_REF: 155eae40e109892dcbd4b15ebca4a01291c87fe3
   # DEB 的 Maintainer 是必填字段,仓库里不替发行者写。要换成发行者自己的,在仓库变量里设 PINSHUO_PACKAGE_MAINTAINER。
   PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
 
@@ -441,11 +441,21 @@ jobs:
           set -euo pipefail
           export PINSHUO_REGISTRY="$REGISTRY" PINSHUO_VERSION="$VERSION"
           deploy/tests/install-smoke.sh
+      # 预发布(包括测试发布)只推版本号标签,不动用户在用的 latest。
       - name: 登录并推送
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .release-kit/bin/release images push --manifest .release-config/.release/images.conf --version "$VERSION" --registry "$REGISTRY" --login-host ghcr.io
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" = true ]; then
+            echo "$TAG 是预发布:不推 latest。"
+            flags+=(--no-latest)
+          fi
+          .release-kit/bin/release images push --manifest .release-config/.release/images.conf --version "$VERSION" --registry "$REGISTRY" --login-host ghcr.io ${flags[@]+"${flags[@]}"}
 
   copr:
     name: trigger the COPR build
