@@ -24,7 +24,7 @@ Gateway                         界面辅助进程(Rust + Qt Quick)
 | | `Placement` | 光标矩形和屏幕。随光标高频更新 |
 | | `Appearance` | 用户的外观设置,只传覆盖项,其余由辅助进程读系统 |
 | | `Toolbar` | 悬浮工具栏的状态:输入法是否处于活动(`active`)、角标、忙碌文字。不受 `Scene` 的 `seq` 和 `SceneResult` 约束 |
-| | `OpenSettings` | 请求打开设置面板,可带页面 id(`voice`、`toolbar`、`shortcuts`、`general`) |
+| | `OpenSettings` | 请求打开设置面板,可带页面 id(`voice`、`pinyin`、`vocabulary`、`toolbar`、`shortcuts`、`general`) |
 | | `ServiceOverview` | 托盘显示的服务状态:前端与 Gateway 的连接(`gateway`)、各能力、各后端。全量,不受 `Scene` 约束 |
 | 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`、`tray`) |
 | | `SceneResult` | 每个 `Scene` 一条:`SHOWN`、`HIDDEN` 或 `FAILED`(含原因) |

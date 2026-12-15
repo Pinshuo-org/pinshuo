@@ -81,6 +81,9 @@ pinshuo voice-term remove HagiCode            # 删掉它的全部行
 pinshuo lexicon list                          # 拼音 / 词 / 次数 / 距上次使用多少天
 pinshuo lexicon add pinshuo 拼说              # 次数默认 5;已有就调整次数
 pinshuo lexicon add pin'shuo 拼说 --count 9   # 调整次数(拼音的大小写、撇号、空格不影响)
+pinshuo lexicon import words.txt              # 批量导入,每行「词 拼音」,# 开头和空行跳过;- 读标准输入
+pinshuo lexicon import words.txt --dry-run    # 只报告新增/调高/不动各几条,不写
+pinshuo lexicon import words.txt --count 4    # 导入次数,默认 3、最大 4(不越过首位阈值)
 pinshuo lexicon remove 拼说                   # 删这个词的全部条目
 pinshuo lexicon remove 拼说 --letters pinsuo  # 只删这一条
 pinshuo lexicon clear --yes                   # 清空,不能撤销
@@ -97,6 +100,7 @@ pinshuo paths                                 # 实际用的配置目录、词�
 | 用户说 | 做什么 |
 | --- | --- |
 | "让拼说认识 XXX" | `voice-hotword add`;如果它常被听成别的字,再 `voice-term add XXX <听成的字>` |
+| "一批词都要让打字认识" | 写成每行 `词 拼音` 的文件,先 `lexicon import 文件 --dry-run` 给用户看,确认后去掉 `--dry-run`。有一行不合法整个文件都不导入;已有且次数不低于导入次数的条目不动 |
 | "打字时让 XXX 好打 / 排前面" | 没有拼音热词。用 `lexicon add 拼音 XXX`(次数调大一点更靠前),并确认 Gateway 没写 `lexicon = false`、有两个以上拼音后端(关了时命令会改文件并提示,开启后才生效) |
 | "它老是把我不想要的词排前面" | `lexicon list` 找到那一条,`lexicon remove 词` 或用 `add --count` 调低 |
 | "看看/清掉拼说记住了我什么" | `lexicon list` / `lexicon clear --yes`(先确认) |

@@ -45,3 +45,4 @@
 | [0040](0040-repeated-diff-shown-once.md) | 选择卡:各引擎读法完全相同的重复差异只展示一次,"N 处不同"按不同的读法数;Gateway 的字符级处数不动 |
 | [0041](0041-admin-service.md) | 管理服务 `AdminService`:命令行经 Gateway 改运行中的个人拼音词库(不用停 Gateway),连不上再改文件;引擎启停以后加在这里 |
 | [0042](0042-lexicon-on-by-default.md) | 个人拼音词库默认打开:只在两个及以上拼音后端时学习、写文件,单后端时什么也不做;`lexicon = false` 关闭(改写 0037 的默认值) |
+| [0043](0043-settings-vocabulary-page.md) | 设置面板加"词表"页:直接读写词表文件,界面辅助进程依赖 pinshuo-config |
