@@ -3026,12 +3026,13 @@ mod snapshot_tests {
         let edited = state(&out, "settings-vocabulary-edited");
         assert_eq!((edited["notice"].as_str(), edited["failed"].as_bool()), (Some("已保存"), Some(false)), "{edited}");
         assert_eq!(texts(&list(&edited, "hotwords")), ["HagiCode", "雾凇", "台阶", "拼说"], "加了 HagiCode、删了万象");
-        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "台阶\n雾凇\nHagiCode\n");
+        // (后面的"很长的列表"步骤还会往 cli.txt 里追加,所以这两处只比开头)
+        assert!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap().starts_with("台阶\n雾凇\nHagiCode\n"));
         assert_eq!(std::fs::read_to_string(vocab.join("hotwords/taijie.txt")).unwrap(), "# 台阶\n拼说 pin shuo\n", "删万象只删它那一行");
         let terms = list(&edited, "terms");
         assert_eq!(texts(&terms), ["Gateway", "HagiCode", "拼说"], "加了 Gateway;拼说两个误识别写法删了一个,条目还在");
         assert_eq!(terms[0]["wrongs"], json!(["盖特维", "盖特威"]));
-        assert_eq!(std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap(), "HagiCode | 哈基code | hagi code\nGateway | 盖特维 | 盖特威\n");
+        assert!(std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap().starts_with("HagiCode | 哈基code | hagi code\nGateway | 盖特维 | 盖特威\n"));
         assert_eq!(std::fs::read_to_string(vocab.join("voice-terms/taijie.txt")).unwrap(), "拼说 | 拼硕\n");
         // 批量添加里有一行不对:一条都不写,状态条是红的,列表和文件都没变。
         let refused = state(&out, "settings-vocabulary-refused");
@@ -3043,5 +3044,22 @@ mod snapshot_tests {
         // 批量添加区展开的那张图比没展开的高亮处更多(多了一个输入框和按钮):内容更高。
         let bulk = state(&out, "settings-vocabulary-bulk");
         assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "展开批量添加后页面变高：{} → {}", refused["contentHeight"], bulk["contentHeight"]);
+
+        // 很长的列表(300 条热词、80 条术语):页面不跟着变长,每个列表在自己固定高度的框里滚;滚到底再显示下一批。
+        let many = state(&out, "settings-vocabulary-many");
+        assert_eq!(list(&many, "hotwords").len(), 300 + 4, "300 条都写进了文件和列表");
+        assert_eq!(list(&many, "terms").len(), 80 + 3);
+        let f = |v: &Value| v.as_f64().unwrap();
+        assert!(f(&many["contentHeight"]) < 1500.0, "列表很长,页面高度仍有上限:{}", many["contentHeight"]);
+        for key in ["hotwords", "terms"] {
+            let l = &many["lists"][key];
+            assert!(f(&l["height"]) <= 240.0 + 1.0, "{key} 的列表框最高 240 像素:{l}");
+            assert!(f(&l["contentHeight"]) > f(&l["height"]) + 50.0, "{key} 在框里滚动:{l}");
+        }
+        let scrolled = state(&out, "settings-vocabulary-many-scrolled");
+        assert!(f(&scrolled["lists"]["hotwords"]["contentY"]) > 0.0, "热词列表滚到了底:{}", scrolled["lists"]["hotwords"]);
+        assert!(f(&scrolled["lists"]["hotwords"]["contentHeight"]) > f(&many["lists"]["hotwords"]["contentHeight"]) + 100.0, "滚到底后显示了下一批:{} → {}", many["lists"]["hotwords"], scrolled["lists"]["hotwords"]);
+        assert!(f(&scrolled["lists"]["terms"]["contentY"]) > 100.0, "术语列表滚到了中间:{}", scrolled["lists"]["terms"]);
+        assert!((f(&scrolled["contentHeight"]) - f(&many["contentHeight"])).abs() < 60.0, "列表里滚动不改变页面高度:{} → {}", many["contentHeight"], scrolled["contentHeight"]);
     }
 }
