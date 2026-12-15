@@ -199,7 +199,9 @@ jobs:
           PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
           PINSHUO_SIGN_CMD: ${{ secrets.PINSHUO_SIGN_CMD }}
           PINSHUO_REQUIRE_SIGN: ${{ vars.PINSHUO_REQUIRE_SIGN }}
-        run: scripts/build-installer.sh x86_64 --ui "${{ runner.temp }}/pinshuo-ui"
+        run: |
+          export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
+          scripts/build-installer.sh x86_64 --ui "${{ runner.temp }}/pinshuo-ui"
       - name: 整理资产
         run: |
           set -euo pipefail
@@ -255,7 +257,10 @@ jobs:
         env:
           CONTAINER_ENGINE: docker
           PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
-        run: .github/scripts/package-linux.sh ${{ matrix.component }} ${{ matrix.kind }} dist
+        # 不带 tag 的构建版本是 0.0.0-dev,包版本不能带后缀:去掉 -dev。
+        run: |
+          export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
+          .github/scripts/package-linux.sh ${{ matrix.component }} ${{ matrix.kind }} dist
       # 每个包恰好一个文件:名字或版本不对(或多出调试包)时立刻失败,不悄悄漏掉或多传。
       - name: 整理资产
         env:
@@ -263,8 +268,9 @@ jobs:
           PACKAGES: ${{ matrix.packages }}
         run: |
           set -euo pipefail
+          ver="${VERSION/-dev/}"
           for pkg in $PACKAGES; do
-            if [ "$KIND" = rpm ]; then glob="dist/${pkg}-${VERSION}-[0-9]*.x86_64.rpm"; else glob="dist/${pkg}_${VERSION}-[0-9]*_amd64.deb"; fi
+            if [ "$KIND" = rpm ]; then glob="dist/${pkg}-${ver}-[0-9]*.x86_64.rpm"; else glob="dist/${pkg}_${ver}-[0-9]*_amd64.deb"; fi
             .release-kit/bin/release collect-assets --dest assets --label "$pkg $KIND" "$glob"
           done
       - uses: actions/upload-artifact@v4
@@ -303,7 +309,8 @@ jobs:
           shellcheck deploy/pinshuo-install.sh
           bash deploy/tests/install-dry-run.sh
           .release-kit/bin/release stamp-version --file deploy/pinshuo-install.sh --out assets/pinshuo-install.sh --version "$VERSION"
-          bash assets/pinshuo-install.sh version --dry-run | head -3
+          out="$(bash assets/pinshuo-install.sh version --dry-run)"
+          printf '%s\n' "$out" | head -3
           ls -l assets
       - uses: actions/upload-artifact@v4
         with:
