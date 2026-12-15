@@ -1,0 +1,101 @@
+# 发行版打包的检查:按和 COPR、PPA、APT、AUR 同一套文件(packaging/、.copr/)在容器里构建、装、卸一遍。
+# 这些文件平时只在发布时才被用到,所以改了它们(或手动触发)就在这里跑一遍,不用等到发布才发现坏了。
+# 不上传任何东西,不需要机密。构建要联网、要几十分钟(Rust 和 Qt),所以只在 packaging/、.copr/ 和这个文件改动时跑。
+# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+name: packaging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packaging/**"
+      - ".copr/**"
+      - ".github/workflows/packaging.yml"
+      - ".github/actions/podman-setup/**"
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".copr/**"
+      - ".github/workflows/packaging.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 与 release.yml 用同一个发布工具提交(APT 仓库的测试要用它的 apt-repo)。
+  RELEASE_KIT_REF: a769a5b6cc719dc08ed6dc88195f55e5c33b180b
+
+jobs:
+  rpm:
+    name: rpm (Fedora 45, COPR spec)
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+      - name: 构建、检查、装、卸
+        run: packaging/rpm/build-rpm.sh --version 0.0.0
+
+  deb:
+    name: deb and APT repository (Debian 13)
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 取发布工具
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+      - name: 构建、检查、装、卸
+        run: packaging/deb/build-deb.sh --version 0.0.0
+      - name: APT 仓库(一次性密钥签名,未签名和被改过的都要被拒绝)
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends apt-utils gnupg >/dev/null
+          RELEASE_KIT_DIR="$PWD/.release-kit" packaging/apt/test-in-container.sh
+
+  ppa:
+    name: ppa source package (Ubuntu 26.04)
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+      - name: 生成源码包
+        run: packaging/deb/build-ppa-source.sh --version 0.0.0 --series resolute
+      - name: 离线构建、装、冒烟、卸
+        run: packaging/deb/test-ppa.sh --series resolute
+
+  arch:
+    name: arch (${{ matrix.mode }})
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [git, ibus-git, ui-git]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/podman-setup
+      - name: makepkg、namcap、装、卸
+        run: packaging/arch/test-in-container.sh ${{ matrix.mode }}
