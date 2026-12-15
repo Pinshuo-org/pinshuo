@@ -32,6 +32,14 @@
 - `preferred`(字段 10):第一项的缘由。`ANCHOR` 是锚定引擎自己的第一项,`CONSENSUS` 是多数引擎一致推翻了它;只剩一路是 `UNSPECIFIED`。只在第一页有意义。
 - 只含引擎 id,不含拼音和候选以外的内容;日志里不要打印候选文字。
 
+## 个人词库(`PinyinResetRequest.retract_last_commit`、敏感输入框、补入的候选,决策 0037)
+
+Gateway 在多拼音后端(`pinyin_engines` 两个以上)时可以学习用户明确选过的词(`lexicon = true`,缺省关),给候选重排,也可能补入一个引擎没给出的学过的词。协议上有三处和前端有关:
+
+- `PinyinResetRequest.retract_last_commit`(字段 2),新增、可选。前端在"上屏之后紧接着的下一个键是退格、而且没有组合"时发一次带它的重置,然后照常把退格还给应用,Gateway 据此撤销刚学的那一条。这是启发式:上屏后的第一个退格就当作用户否定了这个词。Gateway 只在它仍是这个会话最近一次学习、而且不到 5 秒时才撤销,有组合时忽略;没开词库、没带或为假时与以前完全一样。
+- 敏感输入框(密码等):前端在这一段组合的第一个按键里带 `InputContext{field_kind: SENSITIVE}`,**只带类型**,不带 `app_id` 和 `before_cursor`,不论是否收集上下文。Gateway 看到它,这一整段组合都不学习(`context_rerank = false` 时也认)。决策 0022 原来的"敏感输入框什么都不发"据此改成"只发类型"。
+- 补入的候选:`CandidatePage.sources` 里它的 `engine_ids` 为空(没有引擎给出它)。前端画来源时不要假定每个候选都有来源;选它和选别的候选一样用 `PinyinSelect` 或数字键,Gateway 自己上屏并让各路引擎对齐到剩余拼音。
+
 ## 流式分段输入(`PinyinResolve`、`PinyinResolveCancel`、`PinyinEvents.segment_resolved`,决策 0021)
 
 前端自己保管分段、光标和选择,Gateway 只回答"这串字母有哪些候选"。流程:

@@ -24,7 +24,7 @@
 - `protocol.minor`:增加特性或可选字段时加一。只做记录和排查,**不参与兼容判断**。
 - 具体能用什么,看注解里的特性,不看 `minor`。`minor` 回答"这个后端是按哪一版文档写的",特性回答"它现在能做什么"。
 
-当前:`major = 1`,`minor = 2`(1:健康检查带资源占用,特性 `resource-usage`;2:批量按键,特性 `key-batch`)。
+当前:`major = 1`,`minor = 3`(1:健康检查带资源占用,特性 `resource-usage`;2:批量按键,特性 `key-batch`;3:后端自己学习,特性 `self-learning`)。
 
 ## 键的写法
 
@@ -73,6 +73,7 @@
 | `vocabulary` | 接受 Gateway 下发的词表(决策 0008) | `speech` | `SetVocabulary` |
 | `candidate-depth` | 接受读深(决策 0018) | `pinyin` | `PinyinCandidates` |
 | `key-batch` | 接受批量按键:`PinyinKeyRequest.more_keys`(决策 0033) | `pinyin` | 无新 rpc;读 `PinyinKeyRequest.more_keys` |
+| `self-learning` | 后端自己会从用户的选词里学习:Gateway 的个人词库(决策 0037)不给它独自给出的候选加分,免得同一个选词被两边各学一遍。不声明就当它不学习。Gateway 配置里的 `lexicon_self_learning` 列表有同样的作用 | `pinyin` | 无新 rpc |
 | `resource-usage` | 在 `GetHealth` 的响应里带 `resources`(CPU、内存、进程数、数据目录大小),给托盘面板显示(决策 0026) | | 无新 rpc;填 `GetHealthResponse.resources` |
 
 至少要声明 `pinyin` 或 `speech` 其中一项。

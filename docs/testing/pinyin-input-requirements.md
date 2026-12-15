@@ -14,6 +14,9 @@
 | 万象后端引擎层(模拟输入法,不需要 librime) | `cargo test -p pinshuo-backend-wanxiang --test engine_model` |
 | Gateway 端到端(真 Gateway + 假后端,走 gRPC) | `cargo test -p pinshuo-gateway --test client_pinyin -- long_input rolling_back random_key` |
 | 候选重排的性质 | `cargo test -p pinshuo-gateway --lib context` |
+| 个人词库(决策 0037):词库本身、日志隐私、重排、配置 | `cargo test -p pinshuo-gateway --lib -- lexicon context config personal_tests`(`cargo test` 一次只收一个过滤词,要几个就放在 `--` 后面) |
+| 个人词库:Gateway 端到端(学习、补入、回滚、敏感) | `cargo test -p pinshuo-gateway --test client_multi_pinyin lexicon` |
+| 个人词库:前端核心(退格撤销标记、只带类型的敏感上下文) | `cargo test -p pinshuo-frontend-core` |
 
 以上都在 `.github/workflows/rust.yml` 的整包测试里,不需要单独加进 CI。随机序列的种子固定,失败信息里带种子和到失败为止的全部操作,可以原样复现。
 
@@ -88,6 +91,32 @@
 | P6 | 首项只可能被同组、信号够强且比它更强的候选取代 |
 | P7 | 一百万字的上下文只留最后 256 字,两千个候选重排在两秒内 |
 | P8 | 信号只看光标附近:256 字之外出现过的词不是信号 |
+
+### M 个人词库(决策 0037,`gateway/src/lexicon.rs`、`context.rs`、`config.rs` 的单元测试和 `gateway/tests/client_multi_pinyin.rs`)
+
+下面的测试名已按实际代码逐个核对过存在(2026-12-14),并在整包测试里跑过。
+
+| 编号 | 要求 | 测试 |
+| --- | --- | --- |
+| M1 | 学习:没有明确选词就没有条目;第一次选词只记录、没有加分;分几次选的长句每次各是一个条目;键是消耗的那段字母,撇号和大小写不产生新条目 | `lexicon.rs` 的 `no_entry_without_learning`、`first_selection_records_without_bonus`、`apostrophes_and_case_share_one_entry`、`each_piecewise_selection_is_its_own_entry`;`client_multi_pinyin.rs` 的 `lexicon_prefix_selection_is_keyed_by_consumed_letters` |
+| M2 | 学习门:纯 ASCII、单字、等于字母回显、超过最大长度、字母为空、会话标了不学,都不写入;唯一写入口是 `consider` | `lexicon.rs` 的 `gates_reject_each_excluded_case` |
+| M3 | 衰减和容量:得分按半衰期减半;超容量淘汰得分最低的;再次选词计数加一并更新时间 | `lexicon.rs` 的 `score_halves_over_the_half_life`、`eviction_removes_the_lowest_score_first`、`count_grows_and_last_used_updates` |
+| M4 | 回滚:撤销最近一次写入(新建的删掉,重复的减一);更新的写入之后、超过 5 秒之后都不能撤销 | `lexicon.rs` 的 `rollback_removes_a_new_entry`、`rollback_decrements_a_repeated_entry`、`rollback_refused_after_a_newer_write`、`rollback_refused_after_the_window`;`client_multi_pinyin.rs` 的 `lexicon_retract_rolls_back_and_a_newer_write_blocks_it`、`lexicon_retract_without_a_lexicon_or_a_write_is_harmless` |
+| M5 | 删除:删一个条目、清空,内存和文件都没有,不会从文件里回来;离线命令拒绝在 Gateway 持有锁时运行,只打印数量 | `lexicon.rs` 的 `forget_removes_one_entry`、`clear_removes_all_entries`;`gateway/tests/lexicon_cli.rs` 的 `lexicon_cli_forget_and_clear_edit_the_file`、`lexicon_cli_refuses_while_the_lock_is_held` |
+| M6 | 存储:重启往返;衰减在重启后继续;文件 0600、目录 0700;损坏的文件留成 `.bak` 并从空词库开始;后台刷新不挡查词;写失败不影响返回 | `lexicon.rs` 的 `restart_round_trip`、`decay_continues_across_restart`、`file_and_directory_are_private`、`corrupt_file_is_kept_as_bak`、`flush_does_not_block_a_lookup`、`a_failing_flush_is_only_a_status` |
+| M7 | 个人视图:字母是前缀、`count >= 2` 的条目才进视图;count 为 1 没有条目;撇号不影响匹配 | `lexicon.rs` 的 `view_matches_prefix_entries_with_count_two_or_more`、`count_one_gives_no_view_entry`、`view_ignores_apostrophes` |
+| M8 | 隐私:学习、回滚、删除、淘汰、刷新失败之后,日志里没有学到的文字和它的字母(加一行打印条目的日志,这条测试必须失败) | `lexicon.rs` 的 `logs_never_contain_learned_text_or_letters` |
+| M9 | 重排:`None` 和空词库与以前完全一致(0022 的测试不改);count 为 1 没加分;不跨组;弱信号不动;低于首位阈值不能改首位、到阈值可以;上下文加分和个人加分相加;随机候选和词库下规则恒成立 | `context.rs` 的 `personal_none_is_identical_to_the_old_path`、`no_personal_entries_leaves_order_unchanged`、`personal_signal_never_crosses_groups`、`weak_personal_signal_keeps_order`、`below_the_first_position_threshold_the_head_stays`、`at_the_first_position_threshold_the_head_is_replaced`、`context_and_personal_bonus_add`、`rerank_rules_hold_for_random_candidates_and_lexicon` |
+| M10 | 自学习后端:全部来源都自学习才乘系数,混合来源拿全额,未知后端按不学习;`client_multi_pinyin` 里配置的假自学习后端的候选不被加分 | `lexicon.rs` 或 `pinyin_multi.rs` 的 `self_learning_factor_applies_only_when_every_source_learns`、`mixed_sources_get_the_full_bonus`、`unknown_backend_is_non_learning`;`client_multi_pinyin.rs` 的 `lexicon_self_learning_backend_gets_no_boost` |
+| M11 | 范围:反复选的词在下一次组合里排前(第 3 次选择起稳定生效,见决策 0037 的校准一节;选到阈值的词取代首项);单后端路径和 `PinyinResolve` 不变;关闭时没有文件、顺序不变 | `client_multi_pinyin.rs` 的 `lexicon_word_selected_repeatedly_moves_earlier`、`lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_candidate`、`lexicon_single_backend_and_resolve_are_unchanged`、`lexicon_disabled_creates_no_file_and_changes_nothing` |
+| M12 | 补入:`count >= 2` 且引擎没给出才补;引擎给了的不重复;count 为 1 不补;按组放末尾,过阈值才到首位;数量有上限;模式 `off`、`full`、`prefix` 各自的范围;没有来源的候选不让任何读 `sources` 的地方崩溃 | `pinyin_multi.rs` 的 `injects_what_the_engines_missed`、`does_not_duplicate_an_engine_candidate`、`count_one_is_not_injected`、`injected_candidates_sit_at_the_end_of_their_group`、`injected_head_needs_the_threshold`、`injection_is_bounded`、`injection_modes_limit_what_is_injected`;`pinyin_merge.rs` 的 `a_lexicon_candidate_has_no_primary_source` |
+| M13 | 选补入的候选:整个预编辑——上屏文字、重置所有路、不叫后端选词;前缀——上屏、按序重放剩余字母、下一批候选是剩余字母的;引擎状态稳定(没有路停在组合里、成功后 `lane_dirty` 为空、重置失败下次组合前重试);慢的次要路离开组合;各路重放都失败时文字照样上屏、组合结束;旧快照被拒绝;计数增加并可回滚 | `client_multi_pinyin.rs` 的 `lexicon_injects_a_whole_preedit_candidate_and_selecting_it_commits`、`lexicon_injected_prefix_candidate_replays_the_remaining_letters`、`lexicon_engine_state_stays_clean_after_an_injected_select`、`lexicon_slow_secondary_lane_leaves_the_composition`、`lexicon_replay_failing_everywhere_commits_and_ends_the_composition`、`lexicon_stale_snapshot_on_an_injected_candidate_is_rejected`、`lexicon_injected_selection_counts_and_rolls_back`、`lexicon_injected_prefix_replay_is_batched_where_the_backend_declares_key_batch` |
+| M14 | 敏感:标记敏感的组合(即使 `context_rerank = false`)不产生条目,之后的正常组合照常学习;敏感标记只带类型,没有程序标识和文字 | `client_multi_pinyin.rs` 的 `lexicon_sensitive_marker_creates_no_entry_even_with_context_rerank_off`;前端核心 `input_context.rs`(单元测试)的 `sensitive_field_sends_the_kind_only`、`kind_only_is_for_sensitive_fields_alone`;`frontends/core/tests/retract_commit.rs` 的 `a_sensitive_kind_only_context_rides_on_the_first_key`;fcitx5 壳场景 `pinyin` 的 `context-sensitive`(验证没有泄露程序标识和文字;fcitx5 不把密码框的键交给输入法,所以类型本身只在核心测试里验证) |
+| M15 | 撤销标记:只有上屏之后紧接着的退格才发 `retract_last_commit`,其余不发;之后退格仍还给应用 | `frontends/core/tests/retract_commit.rs` 的 `retract_flag_is_sent_only_for_the_immediate_backspace`、`another_key_between_the_commit_and_backspace_closes_the_window`、`backspace_while_composing_is_not_a_retract`、`a_failing_retract_does_not_block_the_backspace`;冻结字段表 `crates/pinshuo-proto/tests/client_contract.rs` 含 `retract_last_commit` |
+| M16 | 配置:默认值、非法值被拒绝、`lexicon_path = "off"` | `config.rs` 的 `lexicon_defaults`、`lexicon_invalid_values_are_rejected`、`lexicon_path_off_keeps_it_in_memory` |
+| M17 | 重放评测:`pinyin_eval replay` 在一份记录上打印"只用第一路、融合词库关、融合词库开"三行的 top-1、top-5,按"全部/第一次见/重复"分组;不连后端 | 手工运行(命令见决策 0037 的校准一节,结果记在那里);没有自动化测试,因为它要采集到的原始候选 |
+
+回放评测(决策 0037 第 3 档的进入条件)不是测试:`cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <语料> --raw <原始结果> --backends <后端,…> (--log <选词日志> | --synth <条数>)` 打印只用第一路、融合词库关、融合词库开三行的 top-1 和 top-5(M17)。
 
 ## 变异检验
 

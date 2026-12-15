@@ -38,3 +38,5 @@
 | [0033](0033-key-batch.md) | 批量按键 `more_keys`:给评测和压测用,特性 `key-batch` 门控,只允许字母和撇号 |
 | [0034](0034-backend-call-traffic.md) | Gateway 量每个后端的调用统计(吞吐、延迟、出错、超时、放弃、在途),托盘面板显示;后端不用改 |
 | [0035](0035-backend-periodic-rescan.md) | 后端周期重扫:登记只增不减,引擎列表按登记动态生成,写了的列表保留(部分取代 0029) |
+| [0036](0036-fuzzy-hotword-correction.md) | 热词的读音模糊匹配:Gateway 本地把读起来像热词的片段改回热词(默认关闭);LLM 受限纠错暂不做 |
+| [0037](0037-pinyin-personal-lexicon.md) | 个人拼音词库:Gateway 学习用户明确选过的词,给多拼音后端的候选重排和补词;分词、整句等只记选项 |
