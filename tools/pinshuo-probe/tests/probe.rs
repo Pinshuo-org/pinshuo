@@ -52,7 +52,7 @@ async fn a_conforming_backend_passes_every_check() {
         assert_eq!(status(&report, id), Status::Pass, "{id}\n{text}");
     }
     assert_eq!(report.engine_id, "fake");
-    assert_eq!(report.protocol, "1.2");
+    assert_eq!(report.protocol, "1.3");
 }
 
 #[tokio::test]
