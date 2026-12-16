@@ -21,9 +21,20 @@ inline void choose_platform_theme() {
     qputenv("QT_QPA_PLATFORMTHEME", wanted.isEmpty() ? QByteArray("generic") : wanted);
 }
 
+// 文字渲染:关掉 Qt Quick 的距离场文字(QML_DISABLE_DISTANCEFIELD=1),改用原生字形栅格化。
+// 默认的距离场路径下,只要卡片或语音面板的文字内容变化,辅助进程就会涨到 GB 级内存和约 1 GB 显存
+// (真机 KDE Wayland + NVIDIA 与无头容器里都复现;固定文字不涨,与汉字个数无关;关掉后约 60 到 130 MB、显存几十 MiB,
+// 场景应答的排队延迟也基本消失)。只在 Linux 上默认关闭(验证只覆盖了 Linux);环境里已经设置了这个变量就不覆盖(取值由 Qt 解释)。
+inline void choose_text_rendering() {
+#ifndef Q_OS_WIN
+    if (!qEnvironmentVariableIsSet("QML_DISABLE_DISTANCEFIELD")) qputenv("QML_DISABLE_DISTANCEFIELD", "1");
+#endif
+}
+
 // Qt.labs.platform 在平台未提供原生托盘或菜单时需要 QApplication。
 inline std::unique_ptr<QGuiApplication> new_application(const QVector<QByteArray> &args) {
     choose_platform_theme();
+    choose_text_rendering();
     auto argsData = std::make_unique<rust::cxxqtlib1::ApplicationArgsData>(args);
     auto app = std::make_unique<QApplication>(argsData->size(), argsData->data());
     argsData.release()->setParent(app.get());
