@@ -23,6 +23,8 @@ AZURE_SPEECH_LANGUAGES（默认 `zh-CN`：这个模型本身就识别夹杂的�
 AZURE_SPEECH_PHRASES（`off` 关闭短语表）、AZURE_SPEECH_PHRASE_LIMIT（最多提示多少条，默认 500）；AZURE_SPEECH_EXTRA_PHRASES（仅 transcribe 试验用，逗号分隔）；
 AZURE_SPEECH_SOCKET、AZURE_SPEECH_SOURCE（录音设备）。
 """
+import base64
+import binascii
 import json
 import os
 import shutil
@@ -372,6 +374,54 @@ class ParecRecorder:
             return self.total
 
 
+def audio_push_enabled():
+    """音频由 Gateway 推来(拼说决策 0045,适配后端以 --audio-input 启动,容器入口设 ASR_AUDIO_INPUT=1):不再用 parec 录麦克风。"""
+    return os.environ.get("ASR_AUDIO_INPUT", "").strip() not in ("", "0")
+
+
+class PushRecorder:
+    """音频经 `speech.audio` 推进来(适配后端按偏移整理好、按序送来),交给 `sink(bytes)`(Azure 的推流输入)。接口与 ParecRecorder 一致。"""
+
+    def __init__(self, sink, source=None):
+        self.sink = sink
+        self.total = 0
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        pass
+
+    def feed(self, pcm):
+        limit = int(MAX_AUDIO_S * BYTES_PER_SECOND)
+        with self.lock:
+            if self.closed or self.total >= limit:
+                return
+            pcm = pcm[: limit - self.total]
+            self.total += len(pcm)
+        self.sink(pcm)
+
+    def stop(self):
+        """停止接收，返回已收的字节数。"""
+        with self.lock:
+            self.closed = True
+            return self.total
+
+
+def decode_audio(request):
+    """`speech.audio` 的 params.data(base64)解成 s16le 字节。不合格就拒绝。"""
+    params = request.get("params")
+    data = params.get("data") if isinstance(params, dict) else None
+    if not isinstance(data, str):
+        raise SpeechError("invalid_request")
+    try:
+        pcm = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise SpeechError("invalid_request") from None
+    if len(pcm) % 2 or len(pcm) > 4096:
+        raise SpeechError("invalid_request")
+    return pcm
+
+
 class Session:
     """一次 speech.press .. speech.ack/cancel。"""
 
@@ -411,7 +461,7 @@ class Session:
 class Service:
     def __init__(self, recognition_factory=None, recorder_factory=None, credentials=None):
         self.recognition_factory = recognition_factory or self._default_recognition
-        self.recorder_factory = recorder_factory or ParecRecorder
+        self.recorder_factory = recorder_factory or (PushRecorder if audio_push_enabled() else ParecRecorder)
         self.credentials = credentials or load_credentials
         self.state, self.detail = "starting", ""
         self.current = None
@@ -554,6 +604,16 @@ class Service:
                     raise SpeechError("engine_unavailable", f"{type(error).__name__}: {error}"[:200]) from None
                 self.current = session
                 return {"session": session.id}
+            if method == "speech.audio":
+                # Gateway 推来的音频(决策 0045)。由适配后端另开的连接送来,所以只认会话号,不认连接;松开之后不再收。
+                current = self.current
+                if current is None or request.get("session") != current.id or current.released or current.cancelled:
+                    raise SpeechError("unknown_session")
+                feed = getattr(current.recorder, "feed", None)
+                if feed is None:
+                    raise SpeechError("audio_not_supported")
+                feed(decode_audio(request))
+                return {}
             if method in ("speech.release", "speech.poll", "speech.ack", "speech.cancel"):
                 current = self._require_session(request, owner)
                 if method == "speech.release":

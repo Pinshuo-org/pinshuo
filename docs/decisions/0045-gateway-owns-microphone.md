@@ -1,6 +1,6 @@
 # 0045 Gateway 统一采集麦克风,经 `SpeechAudio` 把音频推给后端
 
-状态:提议(2026-12-16)。接受后改写 0007 里"各识别服务各管各的麦克风读取"的做法,并改写 `AGENTS.md` 和 `protocol/engine/README.md` 里"音频不经过前端和 Gateway / 这份契约"的约定。协议和 Gateway 一侧的实现已经做完(见后果),各后端(asr、搜狗)的实现还没做。
+状态:已接受(2026-12-16)。改写 0007 里"各识别服务各管各的麦克风读取"的做法,并改写 `AGENTS.md` 和 `protocol/engine/README.md` 里"音频不经过前端和 Gateway / 这份契约"的约定。协议和 Gateway 一侧的实现已经做完(见后果),各后端的实现:asr(本地模型)、搜狗都有,豆包在做,都用 `--audio-input` 开关(缺省关闭,不影响旧部署),见后果。
 
 ## 背景
 
@@ -47,7 +47,9 @@
   热键松开之后才发现 -1000 也能救(再按下、重发、放完再松开)。测试:偏移整理和引擎状态机的单元测试、对着真 gRPC 服务的 `tests/speech_audio.rs`,以及一个对着真 `pacat` 的手动冒烟(`--ignored real_pacat`,在隔离的 PipeWire 上跑过:
   整段按实时速度放完、monitor 里录到整段、重发后又完整放了一遍)。**没有在容器里和真实的搜狗语音助手一起验证**:镜像里的 `pulseaudio` 包和起法、winepulse 是否选中虚拟麦克风、云端识别对这路音频的结果。
   这一侧要先把本仓库的改动提交并推送,adapters 才能把三个 pinshuo 依赖的 `rev` 升到新提交(它还一并需要给 adapters 里所有 `EngineService` 实现补上 `SpeechAudio` 的占位)。
-- **还没做:** asr 后端接收推流并删掉里面的 `parec` 电平读者;Gateway 镜像里的采集能力(见下)。
+- **共用部分(2026-12-16):** 三个后端共用 pinshuo 里的 `crates/pinshuo-audio-input`:`serve`(`SpeechAudio` 流的校验和分发,实现 `AudioStreamHandler` 即可)、`Assembler`(按偏移去重重排)、`AudioInput`(实时写进 PulseAudio null-sink 的虚拟麦克风,带 replay/resume/drain,搜狗和豆包用)。
+- **asr 后端已经实现(带 `--audio-input` 时生效,缺省不变):** 后端把整理好的音频经识别服务新增的 JSON 行方法 `speech.audio`(base64,每条至多 3000 字节,另开一条连接专送)交给 sensevoice、funasr、qwen、azure 的 Python 服务,服务在 `ASR_AUDIO_INPUT=1` 时用 `PushRecorder` 代替 `parec`(Azure 的推流输入直接收)。声明 `audio-input` 时不再声明 `speech-level`(带 `--level-command` 同时设置会拒绝启动),容器不挂宿主机音频 socket。松开先等 `end` 之后的音频送完(`--audio-drain-max-ms`,缺省 3000)再发 `speech.release`。本地模型没有重发需求(识别在松开之后才开始)。测试:Rust 的 `tests/audio.rs`(假识别服务,6 条)、Python 的 `common/test_push_audio.py`(5 条)。没在真容器里跑过:真实 sherpa-onnx/funasr/qwen/Azure 对推送音频的识别、镜像构建、`deploy/pinshuo.sh` 的 `PINSHUO_AUDIO_INPUT=1`。
+- **还没做:** Gateway 镜像里的采集能力(见下);豆包一侧见 `pinshuo-ime-adapters` 的说明;给 asr 的 `level.rs` 在全部部署都切换后删掉。
 - **兼容:** 老后端不受影响。老 Gateway 不认识新特性,按"未知键忽略、不识别的修订号当作没声明"处理,所以带 `audio-input` 的新后端放在老 Gateway 下会没有音频,而它又不会自己读麦克风:部署时 Gateway 要先于这类后端升级。
 - **Gateway 镜像要带音频采集能力。** 现在 Gateway 镜像从 `scratch` 起,只有 `glibc`、`libgcc`,没有 `parec`,也没有挂音频套接字。第一期要么往镜像里加一个很小的 PulseAudio 客户端(`pulseaudio-utils` 或 `pipewire-utils`)并挂套接字,要么单独起一个只做采集、经 Unix socket 把 PCM 交给 Gateway 的小容器。倾向后者,Gateway 镜像保持最小,但这是实现阶段才定的事,不在这个决策里写死。
 - **麦克风变成"Gateway 所在机器的麦克风"。** 现在 Gateway、前端和后端容器都在同一台机器上,这没有问题。Gateway 以后如果部署在别的机器上,采集源就要换成"前端上传"那一种(见决定 5)。

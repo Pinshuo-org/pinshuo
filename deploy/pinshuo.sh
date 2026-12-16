@@ -191,6 +191,7 @@ usage() {
   PINSHUO_PREFIX          豆包后端的本机运行数据目录(默认 $XDG_DATA_HOME/pinshuo/prefix)
   PINSHUO_BRIDGE          豆包后端的本机辅助程序路径(默认 $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
+  PINSHUO_AUDIO_INPUT     设为 1:本地识别容器(sensevoice、funasr、qwen、azure)不再挂音频 socket,音频由 Gateway 推来(决策 0045;Gateway 须已升级)
   PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
@@ -385,7 +386,11 @@ start_asr_engine() {
   elif [ "$id" != "xunfei" ]; then
     mounts+=(-v "$(asr_model_dir "$id"):/models:ro")
   fi
-  if [ -S "$PULSE_SOCKET" ]; then
+  if [ "${PINSHUO_AUDIO_INPUT:-0}" = 1 ] && [ "$id" != "xunfei" ]; then
+    # 音频由 Gateway 采集并推来(决策 0045):容器不挂宿主机的音频 socket,电平由 Gateway 算。
+    # 要求 Gateway 已升级到支持 audio-input(协议 1.4),并且能采集麦克风。
+    cmd+=(--audio-input)
+  elif [ -S "$PULSE_SOCKET" ]; then
     mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native")
     envs+=(-e PULSE_SERVER=unix:/tmp/pulse-native)
     cmd+=(--level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40")

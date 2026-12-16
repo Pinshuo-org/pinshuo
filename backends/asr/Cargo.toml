@@ -15,6 +15,7 @@ name = "pinshuo-backend-asr"
 path = "src/main.rs"
 
 [dependencies]
+pinshuo-audio-input = { path = "../../crates/pinshuo-audio-input" }
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 pinshuo-resources = { path = "../../crates/pinshuo-resources" }
 clap.workspace = true

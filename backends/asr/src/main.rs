@@ -44,6 +44,15 @@ struct Cli {
     #[arg(long, value_name = "COMMAND")]
     level_command: Option<String>,
 
+    /// 音频由 Gateway 采集并推来(决策 0045):能力声明里有 feature.pinshuo.dev/audio-input,后端把音频经 `speech.audio` 交给识别服务,
+    /// 识别服务须以同样的模式启动(`ASR_AUDIO_INPUT=1`,容器入口脚本会设置),不再自己录麦克风。电平由 Gateway 算,不能与 --level-command 同用
+    #[arg(long)]
+    audio_input: bool,
+
+    /// 松开之后等 Gateway 的音频送进识别服务的上限(毫秒),只在 --audio-input 时有用
+    #[arg(long, value_name = "MS", default_value_t = 3000)]
+    audio_drain_max_ms: u64,
+
     /// 识别服务接受词表:Gateway 下发的热词和术语交给它(方法 vocabulary.set)。设置后能力声明里有 feature.pinshuo.dev/vocabulary
     #[arg(long)]
     vocabulary: bool,
@@ -75,6 +84,8 @@ async fn main() -> ExitCode {
     let mut config = Config::new(cli.engine_id.clone(), cli.socket.clone());
     config.io_timeout = Duration::from_millis(cli.io_timeout_ms);
     config.vocabulary = cli.vocabulary;
+    config.audio_input = cli.audio_input;
+    config.audio_drain_max = Duration::from_millis(cli.audio_drain_max_ms);
     config.speech_priority = cli.speech_priority;
     if let Some(text) = &cli.level_command {
         let command: Vec<OsString> = text.split_whitespace().map(OsString::from).collect();

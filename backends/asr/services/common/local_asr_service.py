@@ -2,7 +2,7 @@
 """本地语音识别服务：用本机 CPU 运行开源的 SenseVoice-Small（sherpa-onnx），对外提供 API v1 语音服务。
 
 和豆包、讯飞服务并列：接口沿用豆包输入服务 API v1 的 `status`、`stats` 与 `speech.*` 子集，
-socket 在 `$XDG_RUNTIME_DIR/local-asr-service/api.sock`。按下 `speech.press` 开始用 `parec` 录默认麦克风（16 kHz 单声道），
+socket 在 `$XDG_RUNTIME_DIR/local-asr-service/api.sock`。按下 `speech.press` 开始用 `parec` 录默认麦克风（16 kHz 单声道；`ASR_AUDIO_INPUT=1` 时改为由 Gateway 经适配后端推音频，用 `speech.audio` 送进来，不碰麦克风），
 录音期间每隔约 1 秒对已录部分识别一次作为草稿，`speech.release` 后对整段识别并给出最终文本。不联网，不上传任何音频。
 
 用法：
@@ -12,6 +12,8 @@ socket 在 `$XDG_RUNTIME_DIR/local-asr-service/api.sock`。按下 `speech.press`
   local_asr_service.py listen [SECONDS]      通过正在运行的服务录麦克风若干秒并打印结果（默认 5 秒）
   local_asr_service.py transcribe FILE.wav   不经服务，直接识别一个 16 kHz 单声道 WAV 并打印结果
 """
+import base64
+import binascii
 import json
 import os
 import shutil
@@ -31,6 +33,8 @@ MIN_AUDIO_S = 0.3        # 更短的录音按"没说话"处理（轻点按键）
 MAX_AUDIO_S = 120.0      # 一次录音的上限，超过的部分丢弃
 DRAFT_INTERVAL_S = 1.0   # 录音期间草稿识别的间隔
 RESULT_WAIT_S = 15.0     # 松开后等待最终文本的上限
+MAX_REQUEST_BYTES = 8192  # 一行请求的上限(speech.audio 带 base64 音频,单条约 4 KB)
+MAX_AUDIO_PART = 4096    # 一条 speech.audio 带的原始音频上限(字节)
 
 
 def socket_path():
@@ -150,6 +154,64 @@ class ParecRecorder:
         return self.snapshot()
 
 
+def audio_push_enabled():
+    """音频由 Gateway 推来(拼说决策 0045,适配后端以 --audio-input 启动,容器入口设 ASR_AUDIO_INPUT=1):不再用 parec 录麦克风。"""
+    return os.environ.get("ASR_AUDIO_INPUT", "").strip() not in ("", "0")
+
+
+class PushRecorder:
+    """录音缓存,音频不是自己录的,而是经 `speech.audio` 推进来(适配后端按偏移整理好、按序送来)。接口与 ParecRecorder 一致。"""
+
+    def __init__(self):
+        self.buffer = bytearray()
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.buffer = bytearray()
+        self.closed = False
+
+    def feed(self, pcm):
+        limit = int(MAX_AUDIO_S * BYTES_PER_SECOND)
+        with self.lock:
+            if self.closed:
+                return
+            room = limit - len(self.buffer)
+            if room > 0:
+                self.buffer.extend(pcm[:room])
+
+    def snapshot(self):
+        with self.lock:
+            return bytes(self.buffer) if len(self.buffer) % 2 == 0 else bytes(self.buffer[:-1])
+
+    def stop(self):
+        with self.lock:
+            self.closed = True
+        return self.snapshot()
+
+
+def default_recorder_factory(source_env):
+    """默认的录音器工厂:推送模式下是 PushRecorder,否则是读 `$source_env` 指定设备的 parec。"""
+    if audio_push_enabled():
+        return PushRecorder
+    return lambda: ParecRecorder(os.environ.get(source_env, "").strip())
+
+
+def decode_audio(request):
+    """`speech.audio` 的 params.data(base64)解成 s16le 字节。不合格就拒绝。"""
+    params = request.get("params")
+    data = params.get("data") if isinstance(params, dict) else None
+    if not isinstance(data, str):
+        raise SpeechError("invalid_request")
+    try:
+        pcm = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise SpeechError("invalid_request") from None
+    if len(pcm) % 2 or len(pcm) > MAX_AUDIO_PART:
+        raise SpeechError("invalid_request")
+    return pcm
+
+
 class Session:
     """一次 speech.press .. speech.ack/cancel。"""
 
@@ -189,7 +251,7 @@ class Service:
     def __init__(self, engine=None, recorder_factory=None, draft_interval=DRAFT_INTERVAL_S, backend="sensevoice"):
         self.engine = engine or SenseVoiceEngine()
         self.backend = backend                # status 里报告的后端名；qwen_asr_service 复用本类时改成 "qwen"
-        self.recorder_factory = recorder_factory or ParecRecorder
+        self.recorder_factory = recorder_factory or default_recorder_factory("LOCAL_ASR_SOURCE")
         self.draft_interval = draft_interval
         self.state, self.detail = "starting", ""
         self.current = None
@@ -311,6 +373,16 @@ class Service:
                 if self.draft_interval > 0:  # 间隔为 0 表示不做草稿（识别一次很慢的引擎）
                     threading.Thread(target=self._draft_loop, args=(session,), name="local-asr-draft", daemon=True).start()
                 return {"session": session.id}
+            if method == "speech.audio":
+                # Gateway 推来的音频(决策 0045)。由适配后端另开的连接送来,所以只认会话号,不认连接;松开之后不再收。
+                current = self.current
+                if current is None or request.get("session") != current.id or current.released or current.cancelled:
+                    raise SpeechError("unknown_session")
+                feed = getattr(current.recorder, "feed", None)
+                if feed is None:
+                    raise SpeechError("audio_not_supported")
+                feed(decode_audio(request))
+                return {}
             if method in ("speech.release", "speech.poll", "speech.ack", "speech.cancel"):
                 current = self._require_session(request, owner)
                 if method == "speech.release":
@@ -380,7 +452,7 @@ def make_handler(service):
             owner = id(self)
             try:
                 for raw in self.rfile:
-                    if len(raw) >= 4096:
+                    if len(raw) >= MAX_REQUEST_BYTES:
                         self.wfile.write(json_line({"ok": False, "error": "invalid_request"}))
                         continue
                     try:
@@ -493,7 +565,7 @@ def transcribe_file(path):
 
 
 def probe():
-    parec = shutil.which("parec")
+    parec = "不需要(音频由 Gateway 推来)" if audio_push_enabled() else shutil.which("parec")
     directory = model_dir()
     files_ok = all((directory / name).is_file() for name in ("model.int8.onnx", "tokens.txt"))
     try:

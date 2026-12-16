@@ -8,6 +8,7 @@
 //!
 //! 与服务的约定:会话属于连接,所以每段语音单独开一条连接,直到确认、取消或失败;连接断开等于取消。
 
+mod audio;
 pub mod config;
 pub mod level;
 pub mod listen;

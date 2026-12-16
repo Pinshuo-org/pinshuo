@@ -133,7 +133,7 @@ class FunAsrEngine:
 
 
 def make_service():
-    return base.Service(engine=FunAsrEngine(), recorder_factory=lambda: base.ParecRecorder(os.environ.get("FUNASR_ASR_SOURCE", "").strip()),
+    return base.Service(engine=FunAsrEngine(), recorder_factory=base.default_recorder_factory("FUNASR_ASR_SOURCE"),
                         draft_interval=draft_interval(), backend="funasr")
 
 

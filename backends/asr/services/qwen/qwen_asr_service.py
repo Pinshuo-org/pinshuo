@@ -113,7 +113,7 @@ class QwenAsrEngine:
 
 
 def make_service():
-    return base.Service(engine=QwenAsrEngine(), recorder_factory=lambda: base.ParecRecorder(os.environ.get("QWEN_ASR_SOURCE", "").strip()),
+    return base.Service(engine=QwenAsrEngine(), recorder_factory=base.default_recorder_factory("QWEN_ASR_SOURCE"),
                         draft_interval=draft_interval(), backend="qwen")
 
 

@@ -47,4 +47,4 @@
 | [0042](0042-lexicon-on-by-default.md) | 个人拼音词库默认打开:只在两个及以上拼音后端时学习、写文件,单后端时什么也不做;`lexicon = false` 关闭(改写 0037 的默认值) |
 | [0043](0043-settings-vocabulary-page.md) | 设置面板加"词表"页:直接读写词表文件,界面辅助进程依赖 pinshuo-config |
 | [0044](0044-lexicon-sentence-correction.md) | 个人词库的整句修正:在投票得到的句子上把词库里的写法替进去,作为紧跟其后的候选;分数过首位阈值才排第一;`lexicon_correct` 开关,缺省打开 |
-| [0045](0045-gateway-owns-microphone.md) | Gateway 统一采集麦克风,经 `SpeechAudio` 双向流推给声明了 `audio-input` 的后端,缓存按下以来的音频供后端重试时重发(提议;改写 0007 的各引擎自读麦克风) |
+| [0045](0045-gateway-owns-microphone.md) | Gateway 统一采集麦克风,经 `SpeechAudio` 双向流推给声明了 `audio-input` 的后端,缓存按下以来的音频供后端重试时重发(已接受;改写 0007 的各引擎自读麦克风) |

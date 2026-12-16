@@ -8,6 +8,13 @@
 set -eu
 
 ADAPTER_ARGS=()
+# 适配后端带 --audio-input(音频由 Gateway 推来,决策 0045):识别服务也要用推送模式,不再自己录麦克风。
+# 两边必须一致,所以由这里按命令行统一设置 ASR_AUDIO_INPUT,不依赖编排另外给环境变量。
+for arg in "$@"; do
+  if [ "$arg" = "--audio-input" ]; then
+    export ASR_AUDIO_INPUT=1
+  fi
+done
 ASR_DIR=/tmp/asr
 SOCKET="$ASR_DIR/api.sock"
 mkdir -p -m 0700 "$ASR_DIR"

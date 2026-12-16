@@ -688,6 +688,7 @@ name = "pinshuo-backend-asr"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "pinshuo-audio-input",
  "pinshuo-proto",
  "pinshuo-resources",
  "serde_json",

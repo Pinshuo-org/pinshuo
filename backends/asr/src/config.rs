@@ -17,6 +17,11 @@ pub struct Config {
     /// 语音优先级(`param.pinshuo.dev/speech-priority`),数字越小越优先。`None` 不声明。同一个程序跑多个引擎,
     /// 每个引擎的排位不同,所以由命令行给(`--speech-priority`),不写死在程序里。
     pub speech_priority: Option<u32>,
+    /// 音频由 Gateway 推来(决策 0045,特性 `feature.pinshuo.dev/audio-input`):后端把音频经 `speech.audio` 交给识别服务,
+    /// 服务不再自己录麦克风。为真时不能同时设 `level_command`(电平由 Gateway 算)。
+    pub audio_input: bool,
+    /// 松开之后等 Gateway 的音频送进服务的上限;到了就不等,直接松开。
+    pub audio_drain_max: Duration,
     /// 与服务之间一次请求和应答的上限。
     pub io_timeout: Duration,
     /// 一段语音在没有任何后续调用时的最长保留时间。超过后,新的按下可以顶替它(Gateway 异常退出时不会永久占住引擎)。
@@ -31,6 +36,8 @@ impl Config {
             level_command: None,
             vocabulary: false,
             speech_priority: None,
+            audio_input: false,
+            audio_drain_max: Duration::from_secs(3),
             io_timeout: Duration::from_secs(5),
             stale_after: Duration::from_secs(120),
         }
@@ -51,6 +58,12 @@ impl Config {
         }
         if !self.socket.is_absolute() {
             return Err("识别服务的 socket 必须是绝对路径".to_string());
+        }
+        if self.audio_input && self.level_command.is_some() {
+            return Err("音频输入由 Gateway 采集并算电平,不能同时设置 level_command".to_string());
+        }
+        if self.audio_input && self.audio_drain_max.is_zero() {
+            return Err("audio_drain_max 必须大于 0".to_string());
         }
         if self.io_timeout.is_zero() {
             return Err("io_timeout 必须大于 0".to_string());

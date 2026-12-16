@@ -9,7 +9,7 @@
 //! - 拼音相关 RPC 返回 gRPC UNIMPLEMENTED:能力声明里没有拼音,Gateway 不会路由过来。
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Instant;
 
 use pinshuo_proto::engine::engine_service_server::EngineService;
@@ -31,6 +31,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
 
+use crate::audio::AudioLink;
 use crate::config::Config;
 use crate::level::LevelMeter;
 use crate::remote::{Broken, Conn, Reply};
@@ -73,12 +74,16 @@ struct Active {
     /// 松开时服务就直接报了无语音(轻触),下一次轮询返回它。
     no_speech: bool,
     meter: Option<LevelMeter>,
+    /// 音频输入模式下,这段语音的音频通道(决策 0045)。
+    audio: Option<Arc<AudioLink>>,
     touched: Instant,
 }
 
 struct Inner {
     config: Config,
     active: Mutex<Option<Active>>,
+    /// 当前语音的音频通道(弱引用:`Active` 丢弃时通道随之结束)。`SpeechAudio` 流从这里找到它。
+    audio: StdMutex<Weak<AudioLink>>,
     /// 读本容器的资源占用,填进健康检查(决策 0026)。
     resources: pinshuo_resources::ResourceReader,
 }
@@ -95,6 +100,7 @@ impl Service {
             inner: Arc::new(Inner {
                 config,
                 active: Mutex::new(None),
+                audio: StdMutex::new(Weak::new()),
                 resources: pinshuo_resources::ResourceReader::from_env(),
             }),
         })
@@ -107,6 +113,14 @@ impl Service {
         slot.as_ref()
             .filter(|active| active.touched.elapsed() < self.inner.config.stale_after)
             .map(|active| active.session_id.clone())
+    }
+
+    pub(crate) fn audio_link(&self) -> Option<Arc<AudioLink>> {
+        self.inner
+            .audio
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .upgrade()
     }
 
     /// 在独立任务里跑完一个操作。
@@ -215,6 +229,17 @@ impl Inner {
             .level_command
             .as_deref()
             .and_then(LevelMeter::spawn);
+        // 音频输入:另开一条连接专送音频;开不了就算没按成(会话那条连接随 `conn` 一起关闭,服务当作取消)。
+        let audio = if self.config.audio_input {
+            let audio_conn = Conn::open(&self.config.socket, self.config.io_timeout)
+                .await
+                .map_err(broken)?;
+            let link = AudioLink::start(session_id.to_string(), remote, audio_conn);
+            *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(&link);
+            Some(link)
+        } else {
+            None
+        };
         *slot = Some(Active {
             session_id: session_id.to_string(),
             remote,
@@ -222,6 +247,7 @@ impl Inner {
             released: false,
             no_speech: false,
             meter,
+            audio,
             touched: Instant::now(),
         });
         Ok(())
@@ -234,6 +260,13 @@ impl Inner {
             return Ok(());
         }
         let remote = active.remote;
+        // 音频由 Gateway 推来时,服务一收到松开就停止录音并识别,所以先等音频全部送进服务。
+        if let Some(link) = active.audio.clone() {
+            if link.was_opened() {
+                link.wait_done(self.config.audio_drain_max).await;
+            }
+            link.stop(self.config.io_timeout).await;
+        }
         let result = active.conn.call("speech.release", Some(remote)).await;
         match result {
             Ok(Reply::Ok(result)) => {
@@ -410,6 +443,7 @@ impl EngineService for Service {
             .with_label(label::KIND, "asr")
             .with_capability(Capability::Speech)
             .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
+            .with_feature_if(self.inner.config.audio_input, feature::AUDIO_INPUT)
             .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY)
             .with_feature(feature::RESOURCE_USAGE);
         if let Some(priority) = self.inner.config.speech_priority {
@@ -558,13 +592,20 @@ impl EngineService for Service {
         }))
     }
 
-    type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;
+    type SpeechAudioStream = pinshuo_audio_input::SpeechAudioStream;
 
+    /// Gateway 推来的音频(决策 0045)。只有启用了音频输入的后端声明并接受;校验在共用 crate 的 `serve`。
     async fn speech_audio(
         &self,
-        _: tonic::Request<tonic::Streaming<pinshuo_proto::engine::SpeechAudioIn>>,
+        request: tonic::Request<tonic::Streaming<pinshuo_proto::engine::SpeechAudioIn>>,
     ) -> Result<tonic::Response<Self::SpeechAudioStream>, tonic::Status> {
-        pinshuo_proto::speech_audio_unimplemented()
+        if !self.inner.config.audio_input {
+            return Err(Status::unimplemented("后端没有声明音频输入"));
+        }
+        Ok(pinshuo_audio_input::serve(
+            Arc::new(self.clone()),
+            request.into_inner(),
+        ))
     }
 
     async fn speech_level(

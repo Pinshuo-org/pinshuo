@@ -10,6 +10,9 @@
 # 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
 #   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
 #   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire 套接字(默认 /run/user/1000/pulse/native)
+#
+# 音频由 Gateway 推来(决策 0045):本地识别容器(asr-*)可以改用 --audio-input:去掉 PULSE_SERVER、Pulse 挂载和 --level-command,
+# 在 command 里加一行 --audio-input。要先把 Gateway 升到支持 audio-input 的版本(协议 1.4)。pinshuo.sh 用 PINSHUO_AUDIO_INPUT=1 做同样的事。
 #   PINSHUO_GATEWAY_CONFIG Gateway 配置路径(默认 ./gateway.toml)
 #   PINSHUO_SENSEVOICE_MODEL_DIR  sensevoice 引擎的 SenseVoice 模型目录(默认 ~/.local/share/local-asr-service/models/sense-voice)
 #   PINSHUO_FUNASR_MODEL_DIR funasr 引擎的 Fun-ASR-Nano 模型目录(默认 ~/.local/share/funasr-asr-service/models/funasr-nano-int8)
