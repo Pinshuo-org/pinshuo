@@ -79,6 +79,7 @@ Gateway 同时用两个以上拼音后端时(决策 0009),`CandidatePage` 带来
 - 第一页第一项的**优选标签**:"优选 · 主引擎"或"优选 · 多数一致"。
 - 底部的**引擎条**:高亮哪一行,给出它的引擎的芯片就亮;已退出的写"退出";引擎中途退出时芯片抖一下,重新加入时弹一下(减弱动效时不播)。
 - 来源数与候选数对不上时不画圆点;`lanes` 少于两项时什么都不画。
+- 候选文字很长时,那一行行尾的控件按"优选标签 → 圆点矩阵 → 空格标签"的顺序依次让位;全收了一行还是放不下,就在行内换行,显示全部内容(行高随之变化,高亮方块跟着)。判断按行进行,只看文字的自然宽度和卡片最大行宽,不随宽度动画变。多出来的行有上限:单个候选最多 9 行,所有行加起来最多多出 8 行(高亮的候选先分),再长才用省略号;窗口高度 `cardMaxH` 只在真有换行时才加高(每多一行加一行高,带保持窗口,快速打字时不抖),没有换行时和以前一样,所以短候选不会因此被翻到光标上方。底部的引擎条不受影响。场景 `a_long_first_candidate_gives_way_and_then_wraps`。
 
 `shots` 渲染三个场景:`three_pinyin_lanes_show_who_gave_each_candidate`、`a_pinyin_lane_that_dropped_out_is_marked`、`single_backend_and_mismatched_sources_draw_nothing_extra`、`four_pinyin_lanes_on_a_light_card_over_two_pages`(浅色卡片、四路、两页)。
 
