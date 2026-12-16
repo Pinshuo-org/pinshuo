@@ -57,7 +57,8 @@ pinshuo-backend-asr --listen unix:/run/pinshuo/sensevoice.sock --engine-id sense
 - 松开要等音频送完:`SpeechRelease` 到达后,后端等到 `end` 之后的音频全部送进识别服务(上限 `--audio-drain-max-ms`,默认 3000)才对服务发 `speech.release`;
   整个会话里 Gateway 从没打开过音频流时不等(旧 Gateway:识别服务收不到音频,会报 `no_audio` 失败)。**先升级 Gateway,再给容器加 `--audio-input`。**
 - 本地模型不需要重发(`replay`):识别在松开后才开始,不存在"云端连不上、重新录音"的情形。
-- 适用 sensevoice、funasr、qwen、azure(Azure 的推流输入直接收这份音频)。讯飞容器不在此列。
+- 适用 sensevoice、funasr、qwen、azure(Azure 的推流输入直接收这份音频)和讯飞。讯飞的识别客户端自己读系统麦克风,收不了流,所以讯飞容器里起私有的 PulseAudio 当虚拟麦克风(null-sink `pinshuo_mic`,
+  `xunfei_service.py` 的 `start_virtual_mic`),`speech.audio` 的音频由 `pacat` 按实时速度写进去;松开时先等这一段放完再通知桥接。容器同样不挂宿主机音频 socket。镜像要含 pulseaudio(私有仓库 pinshuo-ime-adapters 的 Containerfile 已装)。
 - 识别服务的 `speech.audio` 只认会话号,不认连接;松开之后的音频被拒绝(`unknown_session`)。
 容器和编排见 `services/` 与 `deploy/pinshuo.sh`(`bash deploy/pinshuo.sh build asr`,`up` 会为每个模型齐全的引擎起一个容器)。容器里的入口脚本会替你补上 `--socket`。
 
