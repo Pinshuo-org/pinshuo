@@ -952,6 +952,7 @@ dependencies = [
  "prost",
  "prost-types",
  "protoc-bin-vendored",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
