@@ -75,7 +75,7 @@ fn ui_shown() {
     let r = rig_with(&ui);
     assert!(start_shown(&r, &ui), "the helper connects, gets the listening scene and the preedit is withdrawn after SHOWN");
     assert_eq!(ui.helper().last_frontend_id(), "test", "the frontend id reaches the helper in FrontendHello");
-    assert_eq!(r.host.shown(), vec!["正在聆听...".to_string()], "the preedit showed the indicator only until SHOWN arrived");
+    assert!(r.host.shown().is_empty(), "the preedit never showed the indicator: nothing is drawn while the first scene result is pending");
     let scenes = ui.helper().scenes();
     assert!(
         scenes[0].has_voice && scenes[0].phase == pb::SpeechPhase::Listening as i32 && scenes[0].seq == 1,
@@ -115,8 +115,8 @@ fn ui_shown() {
     );
     assert_eq!(all.last().unwrap().exit, ExitStyle::Linger as i32, "the hide after a final result lingers");
     assert!(
-        r.host.preedit() == "别的输入法的预编辑" && r.host.shown().len() == 1,
-        "voice never touched the preedit after SHOWN: another input method's preedit survives the whole segment"
+        r.host.preedit() == "别的输入法的预编辑" && r.host.shown().is_empty(),
+        "voice never touched the preedit: another input method's preedit survives the whole segment"
     );
     assert!(!r.host.log_contains("你好"), "no recognized text in the log");
 }
@@ -137,7 +137,7 @@ fn ui_level() {
     );
     r.gw.push_event(ev_level(0.8));
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.level > 0.79)), "the next level updates the bar again");
-    assert!(r.host.preedit().is_empty() && r.host.shown().len() == 1, "level updates never touch the preedit while the helper shows the panel");
+    assert!(r.host.preedit().is_empty() && r.host.shown().is_empty(), "level updates never touch the preedit while the helper shows the panel");
     // 草稿到来时重画面板,音量条的值保留。
     r.gw.push_event(ev_draft("带音量的草稿"));
     assert!(r.pump_until(|| ui.helper().any_content_in("带音量的草稿")), "the draft reaches the helper");
@@ -186,6 +186,27 @@ fn ui_timeout() {
     r.host.fire_timers(SCENE_RESULT_TIMEOUT);
     assert_eq!(r.host.preedit(), "没人回话的草稿", "after the timeout the preedit takes over with the current draft");
     assert!(r.host.warning_contains("no scene result in time"), "the timeout is logged");
+}
+
+// 第一个 Scene 的回话迟到:200 毫秒内预编辑保持空(不闪);超时后预编辑接手,之后草稿接着画;SHOWN 迟到则收起。
+#[test]
+fn ui_first_scene_slow_reply_does_not_flash() {
+    let ui = UiRig::new();
+    ui.helper().set_reply(HelperReply::Silent);
+    let r = rig_with(&ui);
+    press_with(&r, "ui-s");
+    assert!(r.pump_until(|| ui.client().usable()), "the helper connects");
+    r.host.fire_timers(VOICE_SHOW_DELAY);
+    assert!(wait_scenes(&r, &ui, 1), "the scene reaches the silent helper");
+    assert!(r.host.preedit().is_empty() && r.host.shown().is_empty(), "while the result is pending nothing is drawn into the preedit");
+    r.host.fire_timers(SCENE_RESULT_TIMEOUT);
+    assert_eq!(r.host.preedit(), "正在聆听...", "after the timeout the preedit takes over");
+    r.gw.push_event(ev_draft("超时后的草稿"));
+    assert!(r.pump_until(|| r.host.preedit() == "超时后的草稿"), "once fallen back, later updates keep drawing into the preedit");
+    assert!(wait_scenes(&r, &ui, 2), "the draft scene reaches the helper");
+    let latest = ui.helper().scenes().last().unwrap().seq;
+    assert!(ui.helper().push_scene_result(latest, DisplayState::Shown, DisplayFailure::Unspecified));
+    assert!(r.pump_until(|| r.host.preedit().is_empty()), "a late SHOWN withdraws the preedit");
 }
 
 // 旧 Scene 的结果不算数:只认最新那个 Scene 的 SceneResult。

@@ -6,7 +6,9 @@
 //!
 //! # 规则(契约 `protocol/ui/ui.proto` 的"辅助进程必须回话")
 //! - 预编辑只在收到当前 Scene 的 `SceneResult=SHOWN` 之后才收起,而且辅助进程必须报告 overlay 能力(`can_replace_system_ui`)。
-//! - 没收到([`SCENE_RESULT_TIMEOUT`] 内)、收到 FAILED、流断了:立刻在预编辑里画当前内容。
+//! - Scene 发出后、结果到达前不画预编辑(辅助进程正常时,预编辑里不该闪出文字)。
+//! - 没收到([`SCENE_RESULT_TIMEOUT`] 内)、收到 FAILED、流断了:立刻在预编辑里画当前内容,之后每次更新接着画,直到收到 SHOWN。
+//! - 辅助进程此刻不可用(没发出 Scene)时,每次更新直接画预编辑。
 //! - 辅助进程不可用时(没装、没拉起来、版本不同、不能覆盖)就是纯预编辑,与没有这一层时完全一样。
 //!
 //! # 线程与隐私
@@ -119,7 +121,7 @@ impl VoiceView {
         ui.warm_up();
     }
 
-    /// 显示或更新面板。辅助进程没确认显示之前,同时画预编辑。
+    /// 显示或更新面板。辅助进程可用时,结果到达前预编辑保持不动;超时、失败、不可用时才画预编辑。
     pub fn show(&self, content: &VoiceViewContent) {
         self.shared.show(content);
     }
@@ -347,9 +349,16 @@ impl Shared {
             let old = self.state.borrow_mut().result_timer.replace(timer);
             drop(old);
         }
-        // 辅助进程没确认显示(或不可用)就画预编辑;确认过的,预编辑保持收起,辅助进程更新自己的面板。
-        let helper_shown = self.state.borrow().helper_shown;
-        if !helper_shown {
+        // 确认过的:预编辑保持收起,辅助进程更新自己的面板。
+        // 辅助进程不可用(没发出 Scene)或已经退回到预编辑:接着画。
+        // Scene 刚发出、结果还没到:先不画,等 SHOWN 或超时/失败(`fall_back`)再决定,否则辅助进程正常时预编辑也会闪一下。
+        // 预览模式(辅助进程不能取代系统界面)里预编辑本来就一直画,不等回话。
+        let (helper_shown, preedit_drawn) = {
+            let state = self.state.borrow();
+            (state.helper_shown, state.preedit_drawn)
+        };
+        let can_replace = self.ui.as_ref().is_some_and(|ui| ui.can_replace_system_ui());
+        if !helper_shown && (seq == 0 || preedit_drawn || !can_replace) {
             self.draw_preedit(&content.text);
         }
     }
