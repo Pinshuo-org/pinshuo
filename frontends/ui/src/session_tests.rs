@@ -1056,6 +1056,42 @@ async fn four_pinyin_lanes_on_a_light_card_over_two_pages() {
     assert_eq!(state["sources"].as_array().map(Vec::len), Some(2));
 }
 
+/// 首选候选很长时,行尾的控件依次让位(优选标签 → 圆点矩阵 → 空格标签),再长就在行内换行,把全部内容显示出来。
+/// 肉眼检查的图是 scene-1.png(中等长度:只收优选标签、空格)、scene-2.png(一行放不下:控件全收,换成两行)、
+/// scene-3.png(特别长,三行,第二项也换行,行高和高亮方块跟着变)、scene-4.png(单后端,特别长)、
+/// scene-5.png(长到超出行数上限:最后用省略号)(PINSHUO_UI_TEST_SHOTS)。
+#[tokio::test]
+async fn a_long_first_candidate_gives_way_and_then_wraps() {
+    let helper = Helper::spawn("a_long_first_candidate_gives_way_and_then_wraps").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = || vec![pinyin_lane("doubao", true), pinyin_lane("sogou", true), pinyin_lane("wanxiang", true)];
+    let all: &[&str] = &["doubao", "sogou", "wanxiang"];
+    let medium = "明天上午九点半要参加产品评审会议然后去机场接人";
+    let long = "明天上午九点半要参加产品评审会议然后去机场接人再回公司整理会议纪要发给大家";
+    let longest = "明天上午九点半要参加产品评审会议然后去机场接人再回公司整理会议纪要发给大家最后晚上还要和客户确认下周的排期";
+    let silly = longest.repeat(6);
+
+    let state = show(&helper, &tx, &mut inbound, multi_card(1, 0, &[(medium, all), ("明天上午", &["sogou"])], lanes(), PreferredReason::Consensus)).await;
+    assert_eq!(state["preferred"], 2);
+    show(&helper, &tx, &mut inbound, multi_card(2, 0, &[(long, all), ("明天上午", &["sogou"])], lanes(), PreferredReason::Consensus)).await;
+    show(&helper, &tx, &mut inbound, multi_card(3, 0, &[(longest, all), (long, &["doubao"]), ("明天上午", &["sogou"])], lanes(), PreferredReason::Consensus)).await;
+
+    // 单后端:没有圆点和优选。
+    let mut scene = card_scene(4);
+    {
+        let page = scene.card.as_mut().unwrap().page.as_mut().unwrap();
+        page.texts = vec![longest.to_string(), "明天".to_string()];
+        page.total = 2;
+        page.highlight_in_page = 0;
+    }
+    show(&helper, &tx, &mut inbound, scene).await;
+
+    // 荒唐的长度:超过单个候选的行数上限,最后一行用省略号;窗口里放得下。
+    show(&helper, &tx, &mut inbound, multi_card(5, 0, &[(silly.as_str(), all), (longest, &["doubao"]), ("明天上午", &["sogou"])], lanes(), PreferredReason::Consensus)).await;
+}
+
 /// 八路引擎(上限)、两页、一个没登记的长标识:引擎条一行放不下,芯片收成圆点,只有给出高亮候选的带名字;
 /// 页码不被挤出卡片,圆点矩阵不顶掉候选文字。肉眼检查的图是 scene-1.png、scene-2.png(PINSHUO_UI_TEST_SHOTS)。
 #[tokio::test]

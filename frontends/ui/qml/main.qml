@@ -46,7 +46,14 @@ Window {
     readonly property real accGap: 8
     readonly property real shadowPad: 14          // 窗口比卡片四周各大这么多,留给阴影
     readonly property real cardMaxW: 560
-    readonly property real cardMaxH: pad * 2 + accMaxLines * accLineH + accGap + preH + gap + maxRows * rowH + (maxRows - 1) * rowGap + footH
+    // 候选文字太长一行放不下时换行,把全部内容显示出来。每个多出来的行加一个 candLineH。
+    // 窗口按最大高度开(摆放和上下翻转只看 cardMaxH):cardMaxH 只在真有换行时才加高(layExtra 行,带保持,快打字时不抖),
+    // 没有换行时和以前一样,短候选不会因为预留了换行的高度而被翻到光标上方。
+    // 所有行加起来最多多出 extraLinesMax 行,单个候选最多 rowMaxLines 行(再长才用省略号);多出来的行先给高亮的候选,再按顺序给其余的。
+    readonly property real candLineH: Math.round(fs * 1.35)
+    readonly property int extraLinesMax: 8
+    readonly property int rowMaxLines: 9
+    readonly property real cardMaxH: pad * 2 + accMaxLines * accLineH + accGap + preH + gap + maxRows * rowH + (maxRows - 1) * rowGap + layExtra * candLineH + footH
 
     // ---- 候选卡片的状态 ----
     property bool cardShown: false              // 卡片还在屏幕上(含离场前的停留)
@@ -65,6 +72,36 @@ Window {
     property bool leaveConfirmed: false
     property var widths: [0, 0, 0, 0, 0]
     property real maxRowW: 0
+    property var natLines: [1, 1, 1, 1, 1]      // 每行的候选文字按自己的宽度排,需要几行(各行自己量好报上来)
+    property var rowHs: [0, 0, 0, 0, 0]         // 每行此刻的高度(各行报上来;不在场的行是 0)
+    function setNatLines(i, n) { if (natLines[i] === n) return; var a = natLines.slice(); a[i] = n; natLines = a }
+    function setRowH(i, h) { if (rowHs[i] === h) return; var a = rowHs.slice(); a[i] = h; rowHs = a }
+    // 每行分到几行:高亮的先拿,再按顺序;多出来的行总数不超过 extraLinesMax。
+    readonly property var rowAlloc: {
+        var out = [1, 1, 1, 1, 1]
+        var left = extraLinesMax
+        var order = [hlRow]
+        for (var i = 0; i < Math.min(maxRows, cands.length); ++i) if (i !== hlRow) order.push(i)
+        for (var k = 0; k < order.length; ++k) {
+            const idx = order[k]
+            if (idx >= cands.length) continue
+            const give = Math.min(Math.max(1, Math.min(natLines[idx], rowMaxLines)) - 1, left)
+            out[idx] = 1 + give
+            left -= give
+        }
+        return out
+    }
+    readonly property int extraNow: { var n = 0; for (var i = 0; i < Math.min(maxRows, cands.length); ++i) n += rowAlloc[i] - 1; return n }
+    property int holdExtra: 0
+    property int peakExtra: 0
+    readonly property int layExtra: layStrip ? extraNow : Math.max(extraNow, holdExtra)
+    function rowHeightOf(i) { return i < cands.length && rowHs[i] > 0 ? rowHs[i] : rowH }
+    // 每行上沿相对第一行上沿的距离
+    readonly property var rowTops: {
+        var out = [], y = 0
+        for (var i = 0; i < maxRows; ++i) { out.push(y); y += rowHeightOf(i) + rowGap }
+        return out
+    }
 
     // ---- 流式分段输入的分段条(决策 0021) ----
     // 每段 { text, resolved, focused }。非空时预编辑那一行换成一排段,点一段把光标移过去,点候选行选它;窗口因此接收鼠标。
@@ -205,6 +242,8 @@ Window {
     readonly property int stripHoldMs: 700      // 词间只剩累计行:卡片晚这么久才收起
     readonly property int enterDelayMs: calm ? 0 : 80     // 第一个键到卡片开始入场之间的停留,把一串连击合成一次出场
     property int holdRows: 0
+    property real holdRowsH: 0
+    property real peakRowsH: 0
     property real holdFoot: 0
     property real holdW: 0
     property int peakRows: 0
@@ -214,28 +253,34 @@ Window {
     readonly property real footRaw: (pageTotal > 1 || multiPinyin) && !strip ? footH + footGap : 0
     function noteLayout() {
         holdRows = Math.max(holdRows, cands.length); peakRows = Math.max(peakRows, cands.length)
+        holdRowsH = Math.max(holdRowsH, rowsHNow); peakRowsH = Math.max(peakRowsH, rowsHNow)
+        holdExtra = Math.max(holdExtra, extraNow); peakExtra = Math.max(peakExtra, extraNow)
         holdFoot = Math.max(holdFoot, footRaw); peakFoot = Math.max(peakFoot, footRaw)
         holdW = Math.max(holdW, rawPanelW); peakW = Math.max(peakW, rawPanelW)
     }
     function resetLayout() {
-        holdRows = 0; holdFoot = 0; holdW = 0; peakRows = 0; peakFoot = 0; peakW = 0
+        holdRows = 0; holdFoot = 0; holdW = 0; peakRows = 0; peakFoot = 0; peakW = 0; holdRowsH = 0; peakRowsH = 0; holdExtra = 0; peakExtra = 0
         layStrip = false; stripHold.stop()
     }
     onStripChanged: { if (strip) stripHold.restart(); else { stripHold.stop(); layStrip = false } }
     onRawPanelWChanged: noteLayout()
+    onRowsHNowChanged: noteLayout()
+    onExtraNowChanged: noteLayout()
     Timer { id: stripHold; interval: root.stripHoldMs; onTriggered: root.layStrip = true }
     Timer {
         interval: root.relaxMs; repeat: true; running: root.cardShown
         onTriggered: {
             if (root.strip && !root.layStrip) return        // 词间的停留里不放松,免得先缩一截再收起
-            root.holdRows = root.peakRows; root.holdFoot = root.peakFoot; root.holdW = root.peakW
-            root.peakRows = root.cands.length; root.peakFoot = root.footRaw; root.peakW = root.rawPanelW
+            root.holdRows = root.peakRows; root.holdFoot = root.peakFoot; root.holdW = root.peakW; root.holdRowsH = root.peakRowsH; root.holdExtra = root.peakExtra
+            root.peakRows = root.cands.length; root.peakFoot = root.footRaw; root.peakW = root.rawPanelW; root.peakRowsH = root.rowsHNow; root.peakExtra = root.extraNow
         }
     }
 
     readonly property int hlRow: Math.min(Math.max(0, hlIdx), Math.max(0, cands.length - 1))
     readonly property int layRows: Math.min(maxRows, Math.max(cands.length, holdRows))
-    readonly property real rowsH: layRows > 0 ? layRows * rowH + (layRows - 1) * rowGap : 0
+    // 候选行占的高度:在场的行按自己的高度(换行的更高),为保持数量而留的空行按单行算。
+    readonly property real rowsHNow: layRows > 0 ? rowTops[layRows - 1] + rowHeightOf(layRows - 1) : 0
+    readonly property real rowsH: layStrip ? rowsHNow : Math.max(rowsHNow, holdRowsH)
     // 待确认的词:高亮候选,空格会把它接到累计行后面。累计行里有字之后才显示(第一个词有自己的行)。
     readonly property string pendingText: (acc.length > 0 && !strip && pickIdx < 0 && cands.length > 0) ? cands[hlRow] : ""
     readonly property real accVpH: acc.length > 0 ? accLineH * Math.min(Math.max(accText.lineCount, 1), accMaxLines) : 0
@@ -921,9 +966,9 @@ Window {
             id: hlBox
             objectName: "hlBox"
             x: root.pad
-            y: root.pad + root.accBlock + root.preH + root.gap + root.hlRow * (root.rowH + root.rowGap)
+            y: root.pad + root.accBlock + root.preH + root.gap + root.rowTops[root.hlRow]
             width: parent.width - root.pad * 2
-            height: root.rowH
+            height: root.rowHeightOf(root.hlRow)
             radius: 11
             color: root.pal.hl
             visible: root.cands.length > 0 && root.pickIdx < 0
@@ -943,23 +988,49 @@ Window {
                 readonly property bool picked: root.pickIdx === index
                 // 多后端:右侧依次是"优选"标签(只有第一页的第一项)、圆点矩阵、"空格"标签的位置(每行都留,矩阵的列才对齐)
                 readonly property bool multi: root.hasSrc
+                // 候选文字很长时,尾部的控件按"优选标签 → 圆点矩阵 → 空格标签"的顺序依次让位,把宽度还给文字。
+                // 判断用卡片的最大行宽(定值),不用此刻的卡片宽度:卡片宽度在动画中,拿它判断会让控件随动画闪。
+                readonly property real availW: root.cardMaxW - root.pad * 2
+                readonly property real natW: Math.ceil(nat.advanceWidth)                          // 文字排成一行的宽度
+                readonly property real coreW: 12 + 24 + 10 + natW + 14                              // 数字徽标、文字和两侧留白
+                readonly property bool wrapped: coreW > availW                                      // 控件全收了一行还是放不下:换行
+                readonly property real wrapW: availW - 12 - 24 - 10 - 14                            // 换行时文字的宽度(定值,不随卡片宽度动画重排)
+                readonly property real txtW: wrapped ? wrapW : Math.max(0, (matrixShown ? matrixX - 6 - (prefShown ? root.prefW + 8 : 0) : width - 14 - capReserve) - 46)
+                readonly property int lines: root.rowAlloc[index]
+                readonly property real capFullW: multi ? 12 + root.spaceCapW : (hl ? 12 + spaceCap.width : 0)
+                readonly property real matFullW: multi ? root.matrixW + 4 + 6 : 0
+                readonly property bool capShown: capFullW > 0 && coreW + capFullW <= availW        // 文字再长,"空格"提示也让出来
+                readonly property bool matrixShown: multi && capShown && coreW + capFullW + matFullW <= availW
+                readonly property bool prefShown: showPref && matrixShown && coreW + capFullW + matFullW + root.prefW + 8 <= availW
                 readonly property bool showPref: multi && index === 0 && root.pPref !== 0
-                readonly property real capReserve: multi ? 12 + root.spaceCapW : (hl ? 12 + spaceCap.width : 0)
-                readonly property real matrixX: width - capReserve - root.matrixW - (multi ? 4 : 0)
+                readonly property real capReserve: capShown ? capFullW : 0
+                readonly property real matrixX: width - capReserve - root.matrixW - (matrixShown ? 4 : 0)
                 readonly property bool unanimous: multi && root.activeLanes >= 2 && root.cSrc.length > index && root.cSrc[index].ids.length >= root.activeLanes
-                readonly property real want: 12 + 24 + 10 + txt.implicitWidth + 14 + capReserve + (multi ? root.matrixW + 4 + 6 : 0) + (showPref ? root.prefW + 8 : 0)
+                readonly property real want: coreW + capReserve + (matrixShown ? matFullW : 0) + (prefShown ? root.prefW + 8 : 0)
                 property real enter: 1
 
                 x: root.pad
-                y: root.pad + root.accBlock + root.preH + root.gap + index * (root.rowH + root.rowGap)
+                y: root.pad + root.accBlock + root.preH + root.gap + root.rowTops[index]
                 width: panel.width - root.pad * 2
-                height: root.rowH
+                height: root.rowH + (lines - 1) * root.candLineH
                 visible: active
                 opacity: root.pickIdx >= 0 && !picked ? 0.22 : 1
                 Behavior on opacity { NumberAnimation { duration: root.dur(120); easing.type: Easing.OutCubic } }
 
                 onWantChanged: root.setWidth(index, active ? want : 0)
-                onActiveChanged: root.setWidth(index, active ? want : 0)
+                onActiveChanged: { root.setWidth(index, active ? want : 0); root.setRowH(index, active ? height : 0); root.setNatLines(index, active ? Math.max(1, meas.lineCount) : 1) }
+                onHeightChanged: root.setRowH(index, active ? height : 0)
+                TextMetrics { id: nat; font: txt.font; text: row.label }
+                Text {   // 只用来量:同样的字、同样的宽,不限行数,看要排几行(不可见但照常排版)
+                    id: meas
+                    opacity: 0
+                    enabled: false
+                    width: row.wrapped ? row.wrapW : 100000      // 没换行的行一行就够,不跟着卡片宽度的动画量
+                    text: row.label
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    font: txt.font
+                    onLineCountChanged: root.setNatLines(row.index, row.active ? Math.max(1, lineCount) : 1)
+                }
                 // 只有原本是空的行(新一轮,或列表变长)播错开的入场;只是候选变了的行原地换,不淡出也不位移:
                 // 每次按键整张列表的文字都会换,任何淡入淡出叠在一起就是一次闪。
                 property bool hadLabel: false
@@ -1000,7 +1071,7 @@ Window {
                     }
                     Rectangle {   // 数字徽标:高亮行是实心强调色,其他行只有数字
                         x: 12; width: 24; height: 24; radius: 8
-                        anchors.verticalCenter: parent.verticalCenter
+                        y: (root.rowH - height) / 2
                         color: row.picked ? Qt.alpha(root.pal.onAccent, 0.22) : (row.hl ? root.pal.accent : "transparent")
                         Behavior on color { ColorAnimation { duration: root.dur(100) } }
                         Text {
@@ -1015,11 +1086,14 @@ Window {
                     Text {
                         id: txt
                         x: 12 + 24 + 10
-                        width: Math.max(0, (row.multi ? row.matrixX - 6 - (row.showPref ? root.prefW + 8 : 0) : parent.width - 14 - row.capReserve) - x)
-                        anchors.verticalCenter: parent.verticalCenter
+                        width: row.txtW
+                        y: (root.rowH - root.candLineH) / 2
                         text: row.label
                         elide: Text.ElideRight
-                        maximumLineCount: 1
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: row.lines
+                        lineHeight: root.candLineH
+                        lineHeightMode: Text.FixedHeight
                         font.family: root.pal.family
                         font.pixelSize: Math.round(root.fs)
                         font.weight: row.hl ? Font.Medium : Font.Normal
@@ -1028,10 +1102,10 @@ Window {
                     }
                     Rectangle {   // 优选:第一项为什么是它。主引擎的第一项是中性标签;多数引擎一致推翻了主引擎的第一项时用强调色
                         id: prefChip
-                        visible: row.showPref
-                        x: txt.x + Math.min(txt.implicitWidth, txt.width) + 8
+                        visible: row.prefShown
+                        x: txt.x + Math.min(row.natW, txt.width) + 8
                         width: root.prefW; height: 20; radius: 6
-                        anchors.verticalCenter: parent.verticalCenter
+                        y: (root.rowH - height) / 2
                         readonly property bool consensus: root.pPref === 2
                         color: row.picked ? Qt.alpha(root.pal.onAccent, 0.22)
                              : consensus ? Qt.alpha(root.pal.accent, row.hl ? 0.38 : 0.2)
@@ -1050,9 +1124,9 @@ Window {
                     }
                     Item {   // 圆点矩阵:每个配置的引擎一列。实心 = 它给出了这个候选;空心 = 它参与了但没有给出;短横 = 这一段里已退出
                         id: matrix
-                        visible: row.multi
+                        visible: row.matrixShown
                         x: row.matrixX
-                        width: root.matrixW; height: parent.height
+                        width: root.matrixW; height: root.rowH
                         Rectangle {   // 所有参与的引擎都给出了这个候选:一圈淡淡的强调色托底
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width; height: root.dotD + 10; radius: height / 2
@@ -1087,9 +1161,9 @@ Window {
                     }
                     Rectangle {   // 空格会确认高亮的候选:在那一行上说明
                         id: spaceCap
-                        visible: row.hl
+                        visible: row.hl && row.capShown
                         width: spaceText.implicitWidth + 14; height: 20; radius: 6
-                        anchors.verticalCenter: parent.verticalCenter
+                        y: (root.rowH - height) / 2
                         x: parent.width - 12 - width
                         color: row.picked ? Qt.alpha(root.pal.onAccent, 0.22) : root.pal.capBg
                         Behavior on color { ColorAnimation { duration: root.dur(100) } }
