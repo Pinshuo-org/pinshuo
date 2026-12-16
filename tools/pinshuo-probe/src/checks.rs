@@ -7,14 +7,17 @@ use std::time::{Duration, Instant};
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::speech_poll_result::State as SpeechState;
 use pinshuo_proto::engine::{
-    CandidateList, ErrorCode, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
+    speech_audio_in, AudioFormat, CandidateList, ErrorCode, GetCapabilitiesRequest, GetCapabilitiesResponse, GetHealthRequest,
     HealthReason, HealthState, KeyEvent, PinyinCandidatesRequest, PinyinCode, PinyinKeyRequest,
     PinyinResetRequest, PinyinResult, PinyinSelectRequest, SelectKey, SetVocabularyRequest,
-    SpeechAckRequest, SpeechCancelRequest, SpeechLevelRequest, SpeechPollRequest,
-    SpeechPressRequest, SpeechReleaseRequest,
+    SpeechAckRequest, SpeechAudioChunk, SpeechAudioEnd, SpeechAudioIn, SpeechAudioOpen,
+    SpeechCancelRequest, SpeechLevelRequest, SpeechPollRequest, SpeechPressRequest,
+    SpeechReleaseRequest,
 };
 use pinshuo_proto::{feature, Capability, Level, ENGINE_PROTOCOL_MAJOR};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
+use tonic::Code;
 
 use crate::reply::{call, Reply};
 use crate::{Check, Expectation, Options, Profile, Report, Requirement, Status};
@@ -577,6 +580,62 @@ impl Probe {
                 }
                 other => self.expect("S11", Requirement::Must, "SetVocabulary 采用的条数不超过下发的条数", false, other.describe()),
             }
+        }
+
+        self.audio_input(declaration).await;
+    }
+
+    /// S13、S14:音频输入(决策 0045)。声明了 `audio-input` 就按下、推一小段静音再收尾,流不应报错;没声明就应该是 UNIMPLEMENTED。
+    /// 只检查流本身被接受,不检查识别结果(推的是静音)。
+    async fn audio_input(&mut self, declaration: &GetCapabilitiesResponse) {
+        let limit = self.limit();
+        let a = self.session("a");
+        self.cancel_speech(&a).await;
+        let declared = declaration.feature_enabled(feature::AUDIO_INPUT);
+        if declared {
+            let mut c = self.client.clone();
+            let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
+            if !matches!(r, Reply::Ok(())) {
+                self.expect("S13", Requirement::Must, "SpeechAudio 接受 open、chunk、end,流不报错", false, format!("按下失败:{}", r.describe()));
+                return;
+            }
+        }
+        const CHUNK: usize = 3200;
+        let (tx, rx) = tokio::sync::mpsc::channel::<SpeechAudioIn>(8);
+        let messages = [
+            speech_audio_in::Msg::Open(SpeechAudioOpen { session_id: a.clone(), format: AudioFormat::PcmS16le16kMono as i32, start_offset: 0 }),
+            speech_audio_in::Msg::Chunk(SpeechAudioChunk { offset: 0, pcm: vec![0u8; CHUNK] }),
+            speech_audio_in::Msg::End(SpeechAudioEnd { total: CHUNK as u64 }),
+        ];
+        for msg in messages {
+            let _ = tx.send(SpeechAudioIn { msg: Some(msg) }).await;
+        }
+        let mut c = self.client.clone();
+        let opened = tokio::time::timeout(limit, c.speech_audio(ReceiverStream::new(rx))).await;
+        if declared {
+            let (ok, detail) = match opened {
+                Ok(Ok(response)) => {
+                    // 流应保持打开或正常结束;立刻报错(例如不认识格式)算失败。
+                    let mut inbound = response.into_inner();
+                    match tokio::time::timeout(Duration::from_millis(300), inbound.message()).await {
+                        Ok(Err(status)) => (false, format!("流报错 {:?}", status.code())),
+                        _ => (true, "流被接受".to_string()),
+                    }
+                }
+                Ok(Err(status)) => (false, format!("打不开流 {:?}", status.code())),
+                Err(_) => (false, "打开流超时".to_string()),
+            };
+            self.expect("S13", Requirement::Must, "SpeechAudio 接受 open、chunk、end,流不报错", ok, detail);
+            drop(tx);
+            self.cancel_speech(&a).await;
+        } else {
+            let unimplemented = matches!(&opened, Ok(Err(status)) if status.code() == Code::Unimplemented);
+            let detail = match &opened {
+                Ok(Ok(_)) => "流被接受".to_string(),
+                Ok(Err(status)) => format!("{:?}", status.code()),
+                Err(_) => "超时".to_string(),
+            };
+            self.expect("S14", Requirement::Should, "没声明 audio-input 时 SpeechAudio 是 UNIMPLEMENTED", unimplemented, detail);
         }
     }
 

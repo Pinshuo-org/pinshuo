@@ -6,7 +6,7 @@
 pub const ENGINE_PROTOCOL_MAJOR: u32 = 1;
 
 /// 引擎协议的次版本。增加特性或可选字段时加一,只用于记录,不参与兼容判断。
-pub const ENGINE_PROTOCOL_MINOR: u32 = 3;
+pub const ENGINE_PROTOCOL_MINOR: u32 = 4;
 
 mod declaration;
 pub use declaration::{
@@ -61,3 +61,13 @@ pub use pinshuo::admin::v1 as admin;
 /// 所有协议的 FileDescriptorSet(序列化形式)。契约测试用它检查字段号、名字和演进规则。
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pinshuo_descriptor.bin"));
+
+/// 没有声明 `audio-input` 的后端用的 `SpeechAudio` 占位流类型(决策 0045)。
+pub type NoSpeechAudio = tokio_stream::Empty<Result<engine::SpeechAudioOut, tonic::Status>>;
+
+/// 没有声明 `audio-input` 的后端实现 `SpeechAudio` 时直接返回它:gRPC UNIMPLEMENTED,Gateway 不会调用。
+///
+/// 用法:`type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;`,方法体 `pinshuo_proto::speech_audio_unimplemented()`。
+pub fn speech_audio_unimplemented() -> Result<tonic::Response<NoSpeechAudio>, tonic::Status> {
+    Err(tonic::Status::unimplemented("后端未声明音频输入"))
+}

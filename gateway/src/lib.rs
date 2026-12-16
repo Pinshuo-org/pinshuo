@@ -13,6 +13,7 @@
 //!
 //! 日志与错误信息只包含状态、地址、能力名和错误码,不包含识别文字或拼音内容。
 
+mod audio;
 mod backend;
 mod config;
 mod discovery;

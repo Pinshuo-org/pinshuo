@@ -384,6 +384,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
         capabilities,
         engine_exclusive: response.feature_enabled(feature::EXCLUSIVE),
         speech_level: response.feature_enabled(feature::SPEECH_LEVEL),
+        audio_input: response.feature_enabled(feature::AUDIO_INPUT),
         supports_vocabulary: response.feature_enabled(feature::VOCABULARY),
         supports_candidate_depth: response.feature_enabled(feature::CANDIDATE_DEPTH),
         supports_resource_usage: response.feature_enabled(feature::RESOURCE_USAGE),

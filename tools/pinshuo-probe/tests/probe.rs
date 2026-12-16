@@ -52,7 +52,7 @@ async fn a_conforming_backend_passes_every_check() {
         assert_eq!(status(&report, id), Status::Pass, "{id}\n{text}");
     }
     assert_eq!(report.engine_id, "fake");
-    assert_eq!(report.protocol, "1.3");
+    assert_eq!(report.protocol, "1.4");
 }
 
 #[tokio::test]
@@ -195,6 +195,15 @@ impl EngineService for Stub {
     async fn speech_cancel(&self, _: Request<SpeechCancelRequest>) -> Result<Response<SpeechCancelResponse>, GrpcStatus> {
         Err(GrpcStatus::unimplemented("stub"))
     }
+    type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;
+
+    async fn speech_audio(
+        &self,
+        _: tonic::Request<tonic::Streaming<pinshuo_proto::engine::SpeechAudioIn>>,
+    ) -> Result<tonic::Response<Self::SpeechAudioStream>, tonic::Status> {
+        pinshuo_proto::speech_audio_unimplemented()
+    }
+
     async fn speech_level(&self, _: Request<SpeechLevelRequest>) -> Result<Response<SpeechLevelResponse>, GrpcStatus> {
         Err(GrpcStatus::unimplemented("stub"))
     }

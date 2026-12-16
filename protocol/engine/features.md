@@ -24,7 +24,7 @@
 - `protocol.minor`:增加特性或可选字段时加一。只做记录和排查,**不参与兼容判断**。
 - 具体能用什么,看注解里的特性,不看 `minor`。`minor` 回答"这个后端是按哪一版文档写的",特性回答"它现在能做什么"。
 
-当前:`major = 1`,`minor = 3`(1:健康检查带资源占用,特性 `resource-usage`;2:批量按键,特性 `key-batch`;3:后端自己学习,特性 `self-learning`)。
+当前:`major = 1`,`minor = 4`(1:健康检查带资源占用,特性 `resource-usage`;2:批量按键,特性 `key-batch`;3:后端自己学习,特性 `self-learning`;4:Gateway 统一麦克风,特性 `audio-input`,决策 0045)。
 
 ## 键的写法
 
@@ -70,6 +70,7 @@
 | `speech` | 语音输入(按住说话) | | `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel` |
 | `exclusive` | 拼音与语音共用一个引擎,同一时间只有一个会话占用;冲突返回 `ENGINE_HELD_BY_*` | `pinyin` 和 `speech` | |
 | `speech-level` | 录音中报告输入电平 | `speech` | `SpeechLevel` |
+| `audio-input` | 接收 Gateway 统一采集、经 `SpeechAudio` 推来的音频(16 kHz s16le 单声道),不再自己读麦克风;后端自己的识别连接失败重试时,可以用反向流的 `replay` 要回按下以来的音频(决策 0045)。没声明的后端照旧自己读麦克风 | `speech` | `SpeechAudio` |
 | `vocabulary` | 接受 Gateway 下发的词表(决策 0008) | `speech` | `SetVocabulary` |
 | `candidate-depth` | 接受读深(决策 0018) | `pinyin` | `PinyinCandidates` |
 | `key-batch` | 接受批量按键:`PinyinKeyRequest.more_keys`(决策 0033) | `pinyin` | 无新 rpc;读 `PinyinKeyRequest.more_keys` |

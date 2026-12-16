@@ -54,6 +54,8 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
     ("SpeechLevel", "SpeechLevelRequest", "SpeechLevelResponse"),
     ("SetVocabulary", "SetVocabularyRequest", "SetVocabularyResponse"),
+    // 决策 0045:双向流,请求和响应都是流。
+    ("SpeechAudio", "SpeechAudioIn", "SpeechAudioOut"),
 ];
 
 const FROZEN_MESSAGES: &[&str] = &[
@@ -93,6 +95,12 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SetVocabularyRequest",
     "SetVocabularyResult",
     "SetVocabularyResponse",
+    "SpeechAudioOpen",
+    "SpeechAudioChunk",
+    "SpeechAudioEnd",
+    "SpeechAudioIn",
+    "SpeechAudioReplay",
+    "SpeechAudioOut",
     "EngineError",
 ];
 
@@ -165,6 +173,17 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SetVocabularyResult", "accepted", 1, "uint32"),
     ("SetVocabularyResponse", "result", 1, "SetVocabularyResult"),
     ("SetVocabularyResponse", "error", 2, "EngineError"),
+    ("SpeechAudioOpen", "session_id", 1, "string"),
+    ("SpeechAudioOpen", "format", 2, "AudioFormat"),
+    ("SpeechAudioOpen", "start_offset", 3, "uint64"),
+    ("SpeechAudioChunk", "offset", 1, "uint64"),
+    ("SpeechAudioChunk", "pcm", 2, "bytes"),
+    ("SpeechAudioEnd", "total", 1, "uint64"),
+    ("SpeechAudioIn", "open", 1, "SpeechAudioOpen"),
+    ("SpeechAudioIn", "chunk", 2, "SpeechAudioChunk"),
+    ("SpeechAudioIn", "end", 3, "SpeechAudioEnd"),
+    ("SpeechAudioReplay", "from_offset", 1, "uint64"),
+    ("SpeechAudioOut", "replay", 1, "SpeechAudioReplay"),
     ("EngineError", "code", 1, "ErrorCode"),
     ("EngineError", "message", 2, "string"),
 ];
@@ -188,6 +207,8 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("PinyinCode", "PINYIN_CODE_COMPOSING", 2),
     ("PinyinCode", "PINYIN_CODE_CANCELLED", 3),
     ("PinyinCode", "PINYIN_CODE_COMMITTED", 4),
+    ("AudioFormat", "AUDIO_FORMAT_UNSPECIFIED", 0),
+    ("AudioFormat", "AUDIO_FORMAT_PCM_S16LE_16K_MONO", 1),
     ("SelectKey", "SELECT_KEY_UNSPECIFIED", 0),
     ("SelectKey", "SELECT_KEY_SPACE", 1),
     ("SelectKey", "SELECT_KEY_DIGIT", 2),
@@ -288,6 +309,23 @@ fn service_and_rpc_names_are_frozen() {
         }
     }
     assert_no_problems(problems, "服务与 RPC");
+}
+
+/// 决策 0045:SpeechAudio 是双向流;其余 RPC 都是一元的。
+#[test]
+fn speech_audio_is_the_only_streaming_rpc() {
+    let file = engine_file();
+    let service = file
+        .service
+        .iter()
+        .find(|s| s.name.as_deref() == Some(SERVICE))
+        .expect("服务 EngineService 存在");
+    for m in &service.method {
+        let name = m.name.as_deref().unwrap_or("");
+        let streaming = (m.client_streaming(), m.server_streaming());
+        let want = if name == "SpeechAudio" { (true, true) } else { (false, false) };
+        assert_eq!(streaming, want, "{name} 的流式属性(客户端流, 服务端流)");
+    }
 }
 
 #[test]
@@ -577,6 +615,15 @@ impl EngineService for FakeEngine {
         _request: Request<SpeechAckRequest>,
     ) -> Result<Response<SpeechAckResponse>, Status> {
         Err(Status::unimplemented("往返测试不调用 SpeechAck"))
+    }
+
+    type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;
+
+    async fn speech_audio(
+        &self,
+        _: tonic::Request<tonic::Streaming<pinshuo_proto::engine::SpeechAudioIn>>,
+    ) -> Result<tonic::Response<Self::SpeechAudioStream>, tonic::Status> {
+        pinshuo_proto::speech_audio_unimplemented()
     }
 
     async fn speech_level(

@@ -77,6 +77,13 @@ speech_final_timeout_ms = 10000
 # (倒计时自动选用不算);文件里只有次数和类别,没有识别出的文字。不写:$XDG_DATA_HOME/pinshuo/speech-history.jsonl
 # (没有就用 $HOME/.local/share/pinshuo/...);写 "off" 则不读不写,界面也不画这一条。容器里要保留历史,请把这个路径放在挂载的卷上。
 # speech_history = "/var/lib/pinshuo/speech-history.jsonl"
+# 语音音频的统一采集(决策 0045):后端声明了 audio-input 时,Gateway 起这条命令采集麦克风,把音频推给它们(它们不再自己读麦克风)。
+# 命令的标准输出必须是 16 kHz、s16le、单声道的原始音频;每段语音起一个子进程,松开或取消时结束。没有声明 audio-input 的后端不受影响,
+# 也不会起这条命令。命令起不来时,声明了 audio-input 的引擎这一段不可用(不会去读别的麦克风)。
+# 缺省是 parec(经 PULSE_SERVER 或默认的 PulseAudio、PipeWire 套接字读麦克风);要指定麦克风,加 --device=<源名>。
+# speech_audio_command = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"]
+# 每段语音在内存里缓存的音频秒数上限(默认 60,范围 1 到 600)。后端重试时可以要回按下以来的音频,超出上限丢最早的。音频不落盘,不写日志。
+# speech_audio_max_secs = 60
 # 评测语料(决策 0032),默认关闭。写了路径才记:人在选择卡上确认过的段,各引擎自己的识别文字和上屏的文字,
 # 只写这个本机文件(权限 0600),不进日志、不外发。想清空就删文件。重放:pinshuo-gateway --eval-corpus <文件>
 # speech_corpus = "/var/lib/pinshuo/speech-corpus.jsonl"

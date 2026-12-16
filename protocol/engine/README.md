@@ -11,6 +11,7 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 - 超时与降级:后端慢或失败时,Gateway 如何得知并绕开。
 - 健康检查:`GetHealth`,后端容器是否可用。声明了特性 `resource-usage` 的后端还在响应里带 `resources`(CPU 累计时间、内存、进程数、数据目录大小,由后端读自己的 cgroup 得到),Gateway 折算后经客户端协议交给托盘面板显示(决策 0026)。
 - 输入电平:`SpeechLevel`,录音中的音量,只有声明了特性 `speech-level` 的后端才需要实现。
+- 音频输入:`SpeechAudio`(双向流,可选),Gateway 把统一采集的麦克风音频推给声明了特性 `audio-input` 的后端,后端可以在反向流里要求从某个偏移重发;格式、偏移和缓存的约定写在 `engine.proto` 的"音频输入"一节。
 - 候选的消耗长度:`CandidateList.consumed_lens`(可选),每个候选选中后消耗的拼音字母数,空表示整段预编辑。
   多个拼音后端并存时,Gateway 靠它判断相同文字的候选是否等价(决策 0009)。
 - 词表:`SetVocabulary`,Gateway 整表下发热词和术语的正确写法(`phrases`,空表清空),后端用它偏向识别。只有声明了特性
@@ -24,7 +25,8 @@ Gateway 与后端引擎之间的契约。它决定后端能不能替换,是整�
 - 后端不知道别的后端,也不知道前端。它只和 Gateway 说话。
 - 新增后端 = 一个新容器 + 在 Gateway 配置里登记,不改 Gateway 代码。
 - 能力以后端的声明为准,Gateway 不按名字推断。声明是否合格,用 [`tools/pinshuo-probe`](../../tools/pinshuo-probe/README.md) 校验。
-- 音频不经过这份契约:引擎自己读麦克风,Gateway 只发按下、松开,收文字和电平。
+- 音频默认不经过这份契约:引擎自己读麦克风,Gateway 只发按下、松开,收文字和电平。例外是声明了特性 `audio-input` 的后端(决策 0045,提议中):
+  Gateway 统一采集麦克风,经 `SpeechAudio` 双向流把会话音频推给它们(也缓存按下以来的音频,后端重试时用 `replay` 要回),这些后端不再自己读麦克风。
 
 ## 已有的封装
 

@@ -52,6 +52,7 @@ use pinshuo_proto::engine::{
     ErrorCode,
 };
 
+use crate::audio::{AudioConfig, SegmentAudio};
 use crate::gateway::Link;
 use crate::{BackendHandle, CallError, Capability};
 
@@ -88,6 +89,8 @@ pub(crate) struct Segment {
     pub pressed_at: Instant,
     /// 松开被后端接受的时刻;还在录音时为 None。
     pub released_at: Option<Instant>,
+    /// Gateway 统一采集的音频和各引擎的推送任务(决策 0045)。只有声明了 `audio-input` 的引擎在场时才有;段结束随段丢弃。
+    pub audio: Option<SegmentAudio>,
 }
 
 impl Segment {
@@ -140,6 +143,16 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     let handle = speech_handle(core)?;
     let link = handle.link();
     let mut client = handle.client();
+    // 声明了 audio-input 的引擎只用 Gateway 推来的音频(决策 0045):先起采集再按下,这样偏移 0 不会晚于按下。
+    // 采集起不来就这一段不可用,不让引擎去读别的麦克风。
+    let mut audio = if core.gateway.audio_input_declared() {
+        match start_audio(core) {
+            Some(audio) => Some(audio),
+            None => return Err(Failure::speech_unavailable()),
+        }
+    } else {
+        None
+    };
     let request = eng::SpeechPressRequest {
         session_id: session.id.clone(),
     };
@@ -157,6 +170,10 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     }
     match reply.outcome {
         Some(speech_press_response::Outcome::Result(())) => {
+            if let Some(audio) = audio.as_mut() {
+                audio.attach(handle.client(), session.id.clone());
+            }
+            let has_audio = audio.is_some();
             st.speech_gen += 1;
             let gen = st.speech_gen;
             st.speech = Some(Segment {
@@ -167,13 +184,17 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 multi: None,
                 pressed_at: Instant::now(),
                 released_at: None,
+                audio,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
                 end_segment(core, session, &mut st, gen, None).await;
                 return Err(Failure::speech_needs_event_stream());
             }
-            // 后端声明了输入电平:录音期间后台取电平推给前端画音量条。取不到不影响语音本身。
-            if core.gateway.speech_level_declared() {
+            // Gateway 自己采集音频时,电平直接从采集算(不问后端);否则后端声明了输入电平就后台向它取。
+            // 取不到不影响语音本身。
+            if has_audio {
+                tokio::spawn(audio_level_task(session.clone(), gen));
+            } else if core.gateway.speech_level_declared() {
                 tokio::spawn(level_task(core.clone(), session.clone(), gen, link));
             }
             Ok(())
@@ -224,6 +245,10 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     }
     let link = handle.link();
     let mut client = handle.client();
+    // 先停采集并让推送任务把 `end` 发出去,再发松开:引擎收到 SpeechRelease 时音频已经到齐。
+    if let Some(audio) = st.speech.as_ref().filter(|seg| seg.gen == gen).and_then(|seg| seg.audio.as_ref()) {
+        audio.finish().await;
+    }
     let request = eng::SpeechReleaseRequest {
         session_id: session.id.clone(),
     };
@@ -480,6 +505,51 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         }
         drop(st);
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// 起一段语音的音频采集(决策 0045)。起不来返回 `None`;日志只记原因类别,不含音频。
+pub(crate) fn start_audio(core: &Core) -> Option<SegmentAudio> {
+    let config = AudioConfig::from_gateway(&core.gateway.config().gateway);
+    match SegmentAudio::start(&config) {
+        Ok(audio) => Some(audio),
+        Err(reason) => {
+            eprintln!("pinshuo-gateway: 语音音频采集不可用:{reason}");
+            None
+        }
+    }
+}
+
+/// 录音期间(段处于 Listening)按 [`LEVEL_INTERVAL`] 读 Gateway 自己采集的电平,明显变化时推送给前端。
+/// 和 [`level_task`] 一样只推数值,不含音频,不写日志;段不在录音、事件流断开或段换了就结束。
+pub(crate) async fn audio_level_task(session: Arc<Session>, gen: u64) {
+    let mut last_sent: Option<f32> = None;
+    loop {
+        {
+            let st = session.state.lock().await;
+            let level = match &st.speech {
+                Some(seg) if seg.gen == gen && seg.phase == Phase::Listening && !st.closed => {
+                    seg.audio.as_ref().map(SegmentAudio::level)
+                }
+                _ => None,
+            };
+            let Some(level) = level else {
+                return;
+            };
+            let step = (level.clamp(0.0, 1.0) / LEVEL_STEP).round() * LEVEL_STEP;
+            if last_sent.map_or(true, |last| (step - last).abs() >= LEVEL_STEP / 2.0) {
+                if !send_event(
+                    &st,
+                    session_event::Event::SpeechLevel(pb::SpeechLevel {
+                        level: step.min(1.0),
+                    }),
+                ) {
+                    return;
+                }
+                last_sent = Some(step);
+            }
+        }
+        tokio::time::sleep(LEVEL_INTERVAL).await;
     }
 }
 

@@ -466,6 +466,35 @@ impl Gateway {
             .is_some_and(|declaration| declaration.speech_level)
     }
 
+    /// 语音后端是否声明了音频输入(`SpeechAudio`,决策 0045)。没有语音后端、没有连接或没有声明都是假。只读登记表。
+    pub(crate) fn audio_input_declared(&self) -> bool {
+        let slots = self.inner.lock();
+        let status =
+            route::capability_status(Capability::Speech, &slots, &self.inner.scope);
+        if !status.usable() {
+            return false;
+        }
+        let Some(id) = status.route else {
+            return false;
+        };
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.audio_input)
+    }
+
+    /// 某个后端是否声明了音频输入(`SpeechAudio`)。
+    pub(crate) fn audio_input_declared_by(&self, id: &str) -> bool {
+        let slots = self.inner.lock();
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .filter(|slot| slot.client.is_some())
+            .and_then(|slot| slot.declaration.as_ref())
+            .is_some_and(|declaration| declaration.audio_input)
+    }
+
     /// 多引擎语音里某个引擎当前的连接。没有这个后端、没有连接或它没有声明语音时返回 `None`。只读登记表。
     pub(crate) fn link_of(&self, id: &str) -> Option<Link> {
         self.link_of_capability(id, Capability::Speech)

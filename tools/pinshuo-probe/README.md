@@ -34,6 +34,7 @@ sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下
 | P12、P13 | MUST | 读深(声明了才查):快照号不变、候选表只在后面追加、未知快照返回 `STALE_SNAPSHOT` |
 | P14 | SHOULD | 内容:输入拼音后,候选里有预期的词(缺省 `nihao` → `你好`,可用 `--expect-candidate` 增加) |
 | S1 到 S12 | MUST、SHOULD | 语音状态机:按下、电平、未松键确认、松开、轮询到 final 或 no_speech、确认、取消、词表 |
+| S13、S14 | MUST、SHOULD | 音频输入(决策 0045):声明了 `audio-input` 就推一段静音(open、chunk、end),流不报错;没声明则 `SpeechAudio` 应是 UNIMPLEMENTED |
 | X1 到 X3 | MUST、SHOULD | 声明了拼音和语音:声明了 `exclusive` 就查 `ENGINE_HELD_BY_*` 和 `SESSION_SPEECH_IN_PROGRESS`;没声明就查两者可以并存 |
 
 等级:MUST 不满足记失败;SHOULD 不满足记警告,加 `--strict` 算失败。内容检查(P14)是 SHOULD,因为不同引擎的候选本来就不同。

@@ -146,6 +146,15 @@ impl EngineService for Service {
         Err(not_speech())
     }
 
+    type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;
+
+    async fn speech_audio(
+        &self,
+        _: tonic::Request<tonic::Streaming<pinshuo_proto::engine::SpeechAudioIn>>,
+    ) -> Result<tonic::Response<Self::SpeechAudioStream>, tonic::Status> {
+        pinshuo_proto::speech_audio_unimplemented()
+    }
+
     async fn speech_level(
         &self,
         _request: Request<SpeechLevelRequest>,

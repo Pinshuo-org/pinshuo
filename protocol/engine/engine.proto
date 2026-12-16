@@ -15,6 +15,8 @@
 //   拼音候选快照和语音会话都只对发起它的 session_id 有效。
 // - 语音 v1 采用轮询:SpeechPoll 读取草稿和最终结果。以后若要流式回传,新增一个
 //   server-streaming rpc,不改动已有消息。
+// - 音频:默认由引擎自己读麦克风。声明了特性 feature.pinshuo.dev/audio-input 的后端改为接收 Gateway 统一采集、
+//   经 SpeechAudio 推来的音频(决策 0045,改写了原先"音频不经过这份契约"的约定)。
 //
 // 演进规则(protobuf)
 // - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
@@ -58,6 +60,13 @@ service EngineService {
   // 输入电平:录音中的音量,给界面画音量条。只有声明了特性 feature.pinshuo.dev/speech-level 的后端才需要实现;
   // 其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
   rpc SpeechLevel(SpeechLevelRequest) returns (SpeechLevelResponse);
+
+  // 音频输入(决策 0045):Gateway 统一采集麦克风,把一次语音会话的音频推给后端。只有声明了特性
+  // feature.pinshuo.dev/audio-input 的后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用,它们仍然自己读麦克风。
+  // 双向流,每个语音会话一条:Gateway 在 SpeechPress 成功之后打开,先发 open,再按顺序发 chunk,松开时发 end 再调 SpeechRelease。
+  // 后端在反向流里可以发 replay,要求 Gateway 从缓存的音频里重发(例如后端的云端识别连接失败、重试之后)。
+  // 会话结束(ack、cancel、no_speech)或任何一方关闭流,这条流就结束;流断开不等于会话取消,Gateway 可以带着缓存重新打开。
+  rpc SpeechAudio(stream SpeechAudioIn) returns (stream SpeechAudioOut);
 
   // 词表:Gateway 把用户的热词和语音术语(正确写法)整表下发,后端用它偏向识别(短语提示、热词、上下文)。
   // 只有声明了特性 feature.pinshuo.dev/vocabulary 的后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,
@@ -354,6 +363,59 @@ message SpeechLevelResponse {
   oneof outcome {
     SpeechLevelResult result = 1;
     EngineError error = 2; // UNKNOWN_SESSION:没有这个会话或已松开;ENGINE_UNAVAILABLE:电平来源不可用
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 音频输入(决策 0045)
+//
+// 约定
+// - 格式:16 kHz、16 位小端、单声道的原始 PCM(AUDIO_FORMAT_PCM_S16LE_16K_MONO)。v1 只有这一种;要换格式,新增枚举值并用特性修订号区分。
+// - 位置:offset 是这个语音会话里的字节偏移,0 是 Gateway 开始采集的位置(在调用 SpeechPress 之前开始,所以不晚于按下),只增不减,偶数(样本对齐)。
+// - 缓存:Gateway 在内存里保留会话从按下起的音频(有上限,见 Gateway 配置),会话结束就丢。音频不落盘,不写日志,不进评测语料。
+// - 后端必须容忍 chunk 的 offset 不连续:replay 之后 Gateway 会从较早的 offset 重发,后端以 offset 为准去重或覆盖,不按到达顺序拼接。
+// - 声明了 audio-input 的后端只用这里收到的音频,不再自己读麦克风。
+// ---------------------------------------------------------------------------
+
+enum AudioFormat {
+  AUDIO_FORMAT_UNSPECIFIED = 0;
+  AUDIO_FORMAT_PCM_S16LE_16K_MONO = 1;
+}
+
+message SpeechAudioOpen {
+  string session_id = 1;      // 必须是已经 SpeechPress 成功的语音会话
+  AudioFormat format = 2;     // 后端不支持的格式回 INVALID_REQUEST 并关流
+  uint64 start_offset = 3;    // 后面第一个 chunk 的 offset。重新打开流时可以从缓存中较早的位置开始;缓存已经丢掉最早的部分时,它就是缓存里还剩的最早位置
+}
+
+message SpeechAudioChunk {
+  uint64 offset = 1;          // 这块音频第一个字节在会话里的偏移
+  bytes pcm = 2;              // 通常 20 到 100 毫秒;音频内容,不得保存或写入日志
+}
+
+message SpeechAudioEnd {
+  uint64 total = 1;           // 松开时会话音频的总字节数:后端据此知道所有音频都到齐了。replay 不改变它
+}
+
+message SpeechAudioIn {
+  oneof msg {
+    SpeechAudioOpen open = 1;   // 流的第一条,且只发一次
+    SpeechAudioChunk chunk = 2;
+    SpeechAudioEnd end = 3;     // 之后不再有新音频;之前要求过的 replay 仍然会被满足
+  }
+}
+
+// 后端要求 Gateway 从 from_offset 起把缓存里的音频重发一遍,然后接着发实时的。
+// 用在后端自己的识别连接失败重试之后:后端的识别会话重新开始,需要之前说过的那一段。
+// from_offset 早于缓存里最早的位置时(缓存上限已经丢掉了更早的音频),Gateway 从缓存最早的位置发:
+// 接下来 chunk 的 offset 会比 from_offset 大,后端以 offset 为准,不另设回执。
+message SpeechAudioReplay {
+  uint64 from_offset = 1;
+}
+
+message SpeechAudioOut {
+  oneof msg {
+    SpeechAudioReplay replay = 1;
   }
 }
 

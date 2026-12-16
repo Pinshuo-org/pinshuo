@@ -110,6 +110,8 @@ pub(crate) struct Declaration {
     pub engine_exclusive: bool,
     /// 后端声明能在录音中报告输入电平(SpeechLevel)。
     pub speech_level: bool,
+    /// 后端声明接收 Gateway 推来的音频(`SpeechAudio`,决策 0045),自己不再读麦克风。
+    pub audio_input: bool,
     /// 后端声明接受词表(SetVocabulary)。
     pub supports_vocabulary: bool,
     /// 后端声明接受读深(PinyinCandidates,决策 0018)。
@@ -468,6 +470,7 @@ mod tests {
             capabilities: capabilities.iter().copied().collect::<BTreeSet<_>>(),
             engine_exclusive: false,
             speech_level: false,
+            audio_input: false,
             supports_vocabulary: false,
             supports_candidate_depth: false,
             supports_resource_usage: false,

@@ -17,6 +17,8 @@ pub mod feature {
     pub const EXCLUSIVE: &str = "feature.pinshuo.dev/exclusive";
     /// 录音中报告输入电平(SpeechLevel)。要求声明语音。
     pub const SPEECH_LEVEL: &str = "feature.pinshuo.dev/speech-level";
+    /// 接收 Gateway 统一采集、经 `SpeechAudio` 推来的音频,不再自己读麦克风(决策 0045)。要求声明语音。
+    pub const AUDIO_INPUT: &str = "feature.pinshuo.dev/audio-input";
     /// 接受词表(SetVocabulary)。要求声明语音。
     pub const VOCABULARY: &str = "feature.pinshuo.dev/vocabulary";
     /// 接受读深(PinyinCandidates,决策 0018)。要求声明拼音。
@@ -40,6 +42,7 @@ pub mod feature {
         (RESOURCE_USAGE, 1),
         (KEY_BATCH, 1),
         (SELF_LEARNING, 1),
+        (AUDIO_INPUT, 1),
     ];
 
     /// 一个已登记特性当前的修订号。
@@ -397,6 +400,7 @@ impl GetCapabilitiesResponse {
             (feature::EXCLUSIVE, feature::PINYIN),
             (feature::EXCLUSIVE, feature::SPEECH),
             (feature::SPEECH_LEVEL, feature::SPEECH),
+            (feature::AUDIO_INPUT, feature::SPEECH),
             (feature::VOCABULARY, feature::SPEECH),
             (feature::CANDIDATE_DEPTH, feature::PINYIN),
             (feature::KEY_BATCH, feature::PINYIN),

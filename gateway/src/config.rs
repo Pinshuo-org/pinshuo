@@ -136,6 +136,15 @@ pub struct GatewaySection {
     /// 文件里只有次数和类别,没有识别出的文字;只统计最近 90 天。
     #[serde(default)]
     pub speech_history: Option<String>,
+    /// 语音音频的采集命令(决策 0045):"程序 参数…",标准输出是 16 kHz、s16le、单声道的原始音频,读哪个麦克风由命令自己决定。
+    /// 只有声明了 `audio-input` 的语音后端在场时才会起它,每段语音一个子进程,松开或取消时结束。
+    /// 缺省是 `parec --raw --format=s16le --rate=16000 --channels=1 --latency-msec=20`(经 `PULSE_SERVER` 或默认的 PulseAudio、PipeWire 套接字读麦克风)。
+    /// 命令起不来时,声明了 `audio-input` 的引擎这一段不可用,Gateway 不会让它去读别的麦克风。
+    #[serde(default = "default_speech_audio_command")]
+    pub speech_audio_command: Vec<String>,
+    /// 每段语音在内存里缓存的音频秒数上限(决策 0045)。后端重试时可以要回按下以来的音频;超出上限丢最早的。缺省 60,范围 1 到 600。
+    #[serde(default = "default_speech_audio_max_secs")]
+    pub speech_audio_max_secs: u32,
     /// 评测语料文件(决策 0032),**默认关闭**:不写、写空串或 `"off"` 都不记。写了路径才记:人在选择卡上确认过的段,
     /// 各引擎自己的识别文字和最终上屏的文字,一行一次,只写这个本机文件(权限 0600),不进日志、不外发。
     /// 这是"记录里没有识别出的文字"(决策 0007 第 8 条)的例外,用来离线重放合并和投票算法;
@@ -327,6 +336,28 @@ fn default_discover_timeout_ms() -> u64 {
 
 fn default_discover_interval_ms() -> u64 {
     DEFAULT_DISCOVER_INTERVAL_MS
+}
+
+/// 缺省的音频采集命令。16 kHz 单声道 s16le 是引擎协议 `AUDIO_FORMAT_PCM_S16LE_16K_MONO` 的格式。
+pub const DEFAULT_SPEECH_AUDIO_COMMAND: &[&str] = &[
+    "parec",
+    "--raw",
+    "--format=s16le",
+    "--rate=16000",
+    "--channels=1",
+    "--latency-msec=20",
+];
+
+/// 音频缓存秒数的缺省值和上限。
+pub const DEFAULT_SPEECH_AUDIO_MAX_SECS: u32 = 60;
+pub const MAX_SPEECH_AUDIO_MAX_SECS: u32 = 600;
+
+fn default_speech_audio_command() -> Vec<String> {
+    DEFAULT_SPEECH_AUDIO_COMMAND.iter().map(|s| s.to_string()).collect()
+}
+
+fn default_speech_audio_max_secs() -> u32 {
+    DEFAULT_SPEECH_AUDIO_MAX_SECS
 }
 
 fn default_speech_straggler_wait_ms() -> u64 {
@@ -629,6 +660,21 @@ impl GatewayConfig {
                     format!("必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {wait}"),
                 ));
             }
+        }
+        if !(1..=MAX_SPEECH_AUDIO_MAX_SECS).contains(&self.gateway.speech_audio_max_secs) {
+            return Err(invalid(
+                "gateway.speech_audio_max_secs".to_string(),
+                format!(
+                    "必须在 1 到 {MAX_SPEECH_AUDIO_MAX_SECS} 之间,收到 {}",
+                    self.gateway.speech_audio_max_secs
+                ),
+            ));
+        }
+        if self.gateway.speech_audio_command.first().map_or(true, |program| program.is_empty()) {
+            return Err(invalid(
+                "gateway.speech_audio_command".to_string(),
+                "不能为空,第一项是程序".to_string(),
+            ));
         }
         if self.gateway.speech_straggler_wait_ms > MAX_DURATION_MS {
             return Err(invalid(

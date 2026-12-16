@@ -20,10 +20,10 @@ clap.workspace = true
 hyper-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["signal", "macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["signal", "macros", "rt-multi-thread", "sync"] }
+tokio-stream.workspace = true
 tonic.workspace = true
 tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
-tokio-stream.workspace = true
 pinshuo-backend-fake = { path = "../../backends/fake" }

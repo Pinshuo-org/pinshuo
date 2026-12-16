@@ -191,7 +191,28 @@ pub(crate) async fn press(
         );
     }
     let session_id = session.id.clone();
-    let attempts = join_all(ids.iter().map(|id| press_lane(core, id, &session_id))).await;
+    // 声明了 audio-input 的引擎只用 Gateway 推来的音频(决策 0045):有这样的引擎在场就先起一次采集,再按下各引擎。
+    // 采集起不来时,这些引擎的通道直接失败(不去按下它们),其余通道照常。
+    let audio_lanes: Vec<bool> = ids
+        .iter()
+        .map(|id| core.gateway.audio_input_declared_by(id))
+        .collect();
+    let mut audio = if audio_lanes.iter().any(|wants| *wants) {
+        super::speech::start_audio(core)
+    } else {
+        None
+    };
+    let audio_ok = audio.is_some();
+    let attempts = join_all(ids.iter().zip(&audio_lanes).map(|(id, wants)| async {
+        if *wants && !audio_ok {
+            return LanePress::Failed {
+                maybe_held: false,
+                failure: None,
+            };
+        }
+        press_lane(core, id, &session_id).await
+    }))
+    .await;
 
     let mut lanes = Vec::new();
     let mut last_failure = Failure::speech_unavailable();
@@ -245,6 +266,21 @@ pub(crate) async fn press(
         .enumerate()
         .filter_map(|(i, lane)| lane.link.map(|link| (i, lane.id.clone(), link)))
         .collect();
+    // 按下成功的、声明了 audio-input 的通道各开一个推送任务;一个也没有就不留采集。
+    let mut audio_attached = false;
+    if let Some(sink) = audio.as_mut() {
+        for (_, id, _) in &running {
+            if !core.gateway.audio_input_declared_by(id) {
+                continue;
+            }
+            if let Ok(handle) = core.gateway.speech_backend(id) {
+                sink.attach(handle.client(), session_id.clone());
+                audio_attached = true;
+            }
+        }
+    }
+    let audio = audio.filter(|_| audio_attached);
+    let has_audio = audio.is_some();
     st.speech = Some(Segment {
         gen,
         phase: Phase::Listening,
@@ -259,13 +295,17 @@ pub(crate) async fn press(
         }),
         pressed_at: Instant::now(),
         released_at: None,
+        audio,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
         end_segment(core, session, st, gen, None).await;
         return Err(Failure::speech_needs_event_stream());
     }
     emit_lanes(st);
-    if let Some((_, id, link)) = running
+    if has_audio {
+        // Gateway 自己采集了音频:电平直接从采集算,不再问各后端。
+        tokio::spawn(super::speech::audio_level_task(session.clone(), gen));
+    } else if let Some((_, id, link)) = running
         .iter()
         .find(|(_, id, _)| core.gateway.speech_level_declared_by(id))
         .cloned()
@@ -359,6 +399,15 @@ pub(crate) async fn release(
             None => return Err(Failure::not_in_speech()),
         };
     let session_id = session.id.clone();
+    // 先停采集并让推送任务把 `end` 发出去,再发松开(决策 0045)。
+    if let Some(audio) = st
+        .speech
+        .as_ref()
+        .filter(|seg| seg.gen == gen)
+        .and_then(|seg| seg.audio.as_ref())
+    {
+        audio.finish().await;
+    }
     let results = join_all(
         targets
             .iter()
