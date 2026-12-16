@@ -360,6 +360,23 @@ struct QtSink {
     sound: sound::Player,
 }
 
+/// 回话慢于此就记一行:前端等 SceneResult 只有 200 毫秒,超了它会把文字画进应用的预编辑(闪一下)。
+const SLOW_REPLY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// 记下慢回话的分段耗时:`queue` 是排到 Qt 主线程之前的等待(含等系统候选窗位置),`apply` 是 `apply_view` 本身。
+/// 只记序号和毫秒数,不记文字。
+fn log_slow_reply(seq: u64, received: std::time::Instant, started: std::time::Instant, applied: std::time::Instant) {
+    let total = applied.saturating_duration_since(received);
+    if total >= SLOW_REPLY {
+        eprintln!(
+            "pinshuo-ui: slow scene reply seq={seq} total={}ms queue={}ms apply={}ms",
+            total.as_millis(),
+            started.saturating_duration_since(received).as_millis(),
+            applied.saturating_duration_since(started).as_millis(),
+        );
+    }
+}
+
 /// 等系统候选窗位置的时间。比前端等 Scene 结果的 200 毫秒短,留出回话的时间。
 const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -406,18 +423,23 @@ impl Sink for QtSink {
                 }
             }
         };
+        let received = std::time::Instant::now();
+        let scene_seq = scene.seq;
         let apply = {
             let slot = slot.clone();
             let fail = fail.clone();
             move |located: Option<Located>| {
                 let queued = qt.queue(move |mut obj| {
+                    let started = std::time::Instant::now();
                     if let Some(l) = &located {
                         obj.as_mut().apply_popup(l);
                     }
                     obj.apply_view(&view, seq);
+                    let applied = std::time::Instant::now();
                     if let Some(reply) = slot.lock().unwrap().take() {
                         reply(shown, DisplayFailure::Unspecified);
                     }
+                    log_slow_reply(scene_seq, received, started, applied);
                 });
                 if queued.is_err() {
                     fail(DisplayFailure::RenderError);
