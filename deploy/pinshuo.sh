@@ -689,6 +689,11 @@ cmd_up() {
   if [ -d "$VOCABULARY_DIR" ]; then
     gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
   fi
+  # 音频输入(决策 0045):Gateway 自己采集麦克风,要挂宿主机的音频 socket(镜像里有 parec)。
+  if [ "${PINSHUO_AUDIO_INPUT:-0}" = 1 ]; then
+    [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(PINSHUO_AUDIO_INPUT=1 时 Gateway 要采集麦克风;可用 PINSHUO_PULSE_SOCKET 指定)"
+    gateway_mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native" -e PULSE_SERVER=unix:/tmp/pulse-native)
+  fi
   runtime_opts gateway "$GATEWAY_IMAGE"
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \

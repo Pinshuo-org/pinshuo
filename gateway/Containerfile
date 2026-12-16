@@ -34,13 +34,15 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# Gateway 只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec(Gateway 不链接它):删掉。
+# pulseaudio-utils 只为 parec:声明了 audio-input 的后端在场时,Gateway 用它采集麦克风(决策 0045,gateway.toml 的 speech_audio_command)。
+# 要采集还得把宿主机的 PulseAudio/PipeWire socket 挂进来并设 PULSE_SERVER(deploy/pinshuo.sh 在 PINSHUO_AUDIO_INPUT=1 时做)。
+# Gateway 本身只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec(Gateway 不链接它):删掉。
 # 解析主机名用的 libnss_files、libnss_dns 留着。包数据库(rpmdb)也删了,代价是镜像扫描工具认不出里面的 Fedora 包版本。
 # zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
 # releasever 取自基础镜像,--build-arg RUNTIME_IMAGE 换成别的 Fedora 版本时也对得上。
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
-      install glibc libgcc \
+      install glibc libgcc pulseaudio-utils \
     && dnf --installroot=/rootfs --use-host-config clean all \
     && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
     && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
