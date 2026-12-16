@@ -180,6 +180,7 @@ usage() {
   up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
+  restart-asr <引擎...>        只重启指定的语音引擎容器(配合 PINSHUO_AUDIO_INPUT=1 切换成 Gateway 推音频,先升级 Gateway)
   logs <gateway|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|引擎标识>  查看容器日志
   probe [后端 id ...] [-- 校验程序选项]  用 tools/pinshuo-probe 校验 Gateway 配置里登记的后端(不给 id 就全部;socket 不存在的跳过)。
                                按后端类型带上期望的特性(例如 xunfei 要求 exclusive)。语音检查会按下并松开录音键,
@@ -742,6 +743,22 @@ cmd_down() {
   printf '已停止并清理拼说容器。\n'
 }
 
+# 只重启指定的语音引擎容器(不动 Gateway 和别的后端)。用来在切换 PINSHUO_AUDIO_INPUT 之后换掉识别容器。
+cmd_restart_asr() {
+  require_podman
+  [ "$#" -gt 0 ] || die_usage "restart-asr 需要至少一个引擎标识(例如 sensevoice funasr azure)"
+  local id
+  for id in "$@"; do
+    asr_known "$id" || die_usage "未知语音引擎: $id(可选 ${ASR_ENGINES// /|})"
+  done
+  for id in "$@"; do
+    stop_and_remove_container "$(asr_container "$id")"
+    rm -f -- "$RUN_DIR/$id.sock"
+    start_asr_engine "$id"
+    printf '已重启 %s\n' "$id"
+  done
+}
+
 cmd_status() {
   require_podman
   podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
@@ -902,6 +919,10 @@ case "${1:-}" in
   down)
     shift
     cmd_down "$@"
+    ;;
+  restart-asr)
+    shift
+    cmd_restart_asr "$@"
     ;;
   status)
     shift
