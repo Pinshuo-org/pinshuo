@@ -30,6 +30,13 @@ const MAX_COMMIT_STEPS: usize = 8;
 /// 内置的内容检查:输入 nihao,候选里应有"你好"。
 const DEFAULT_CONTENT: (&str, &str) = ("nihao", "你好");
 
+/// 一次会话里推给后端的音频流:发送端和后端回来的流都要保持到会话结束。
+struct AudioPush {
+    tx: tokio::sync::mpsc::Sender<SpeechAudioIn>,
+    _inbound: tonic::Streaming<pinshuo_proto::engine::SpeechAudioOut>,
+    total: u64,
+}
+
 pub async fn run(channel: Channel, target: &str, options: &Options) -> Report {
     let mut probe = Probe {
         client: EngineServiceClient::new(channel),
@@ -521,6 +528,14 @@ impl Probe {
         }
         self.pass("S2", Requirement::Must, "SpeechPress 成功");
 
+        // 声明了 audio-input 的后端自己不录音:按下之后由本程序当 Gateway 推一小段静音(按住的时间),否则引擎没有音频可识别,
+        // 会在松开后报没有音频(S6 失败)。流在松开前收尾(end),整个会话结束前保持打开。
+        let audio = if declaration.feature_enabled(feature::AUDIO_INPUT) {
+            self.push_silence(&a).await
+        } else {
+            None
+        };
+
         // S3:电平。
         let mut c = self.client.clone();
         let level = call(limit, c.speech_level(SpeechLevelRequest { session_id: a.clone() })).await;
@@ -540,6 +555,9 @@ impl Probe {
 
         // S5:按住一会儿(给真实引擎连上麦克风的时间),再松开并轮询到结束。
         tokio::time::sleep(self.options.speech_hold).await;
+        if let Some(audio) = &audio {
+            let _ = audio.tx.send(SpeechAudioIn { msg: Some(speech_audio_in::Msg::End(SpeechAudioEnd { total: audio.total })) }).await;
+        }
         let mut c = self.client.clone();
         let r = call(limit, c.speech_release(SpeechReleaseRequest { session_id: a.clone() })).await;
         if !matches!(r, Reply::Ok(())) {
@@ -549,6 +567,7 @@ impl Probe {
         }
         self.pass("S5", Requirement::Must, "SpeechRelease 成功");
         self.poll_to_end(&a).await;
+        drop(audio);
         self.cancel_speech(&a).await;
 
         // S9:取消后会话不存在。
@@ -583,6 +602,26 @@ impl Probe {
         }
 
         self.audio_input(declaration).await;
+    }
+
+    /// 打开 SpeechAudio 流并推一小段静音(模拟 Gateway)。打不开就返回 None,后面的检查会如实失败。
+    /// 返回的句柄在会话期间保持流打开,调用方在松开前发 `end`。
+    async fn push_silence(&mut self, session: &str) -> Option<AudioPush> {
+        const CHUNK: usize = 3200;
+        // 按住时长对应的静音(16 kHz、16 位、单声道:每毫秒 32 字节),至少一块。
+        let chunks = ((self.options.speech_hold.as_millis() as usize * 32) / CHUNK).max(1);
+        let (tx, rx) = tokio::sync::mpsc::channel::<SpeechAudioIn>(chunks + 4);
+        let open = SpeechAudioIn {
+            msg: Some(speech_audio_in::Msg::Open(SpeechAudioOpen { session_id: session.to_string(), format: AudioFormat::PcmS16le16kMono as i32, start_offset: 0 })),
+        };
+        tx.send(open).await.ok()?;
+        for i in 0..chunks {
+            let chunk = SpeechAudioChunk { offset: (i * CHUNK) as u64, pcm: vec![0u8; CHUNK] };
+            tx.send(SpeechAudioIn { msg: Some(speech_audio_in::Msg::Chunk(chunk)) }).await.ok()?;
+        }
+        let mut c = self.client.clone();
+        let response = tokio::time::timeout(self.limit(), c.speech_audio(ReceiverStream::new(rx))).await.ok()?.ok()?;
+        Some(AudioPush { tx, _inbound: response.into_inner(), total: (chunks * CHUNK) as u64 })
     }
 
     /// S13、S14:音频输入(决策 0045)。声明了 `audio-input` 就按下、推一小段静音再收尾,流不应报错;没声明就应该是 UNIMPLEMENTED。

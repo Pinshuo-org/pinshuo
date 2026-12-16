@@ -159,11 +159,22 @@ async fn declares_audio_input_only_when_enabled_and_never_with_level() {
     assert!(has(&caps, feature::AUDIO_INPUT), "{caps:?}");
     assert!(has(&caps, Capability::Speech.feature_key()), "{caps:?}");
     assert!(!has(&caps, feature::SPEECH_LEVEL), "电平由 Gateway 算");
+    let status = on
+        .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "a".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unimplemented);
 
     let dir2 = tempfile::tempdir().unwrap();
     let (mut off, _) = backend(dir2.path(), false).await;
     let caps = off.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
     assert!(!has(&caps, feature::AUDIO_INPUT));
+    // 没有 --level-command 就没声明电平:SpeechLevel 是 UNIMPLEMENTED(与 features.md 一致)。
+    let status = off
+        .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "a".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unimplemented);
     let (tx, rx) = mpsc::channel(4);
     tx.send(open("a", 0)).await.unwrap();
     let status = off.speech_audio(ReceiverStream::new(rx)).await.unwrap_err();

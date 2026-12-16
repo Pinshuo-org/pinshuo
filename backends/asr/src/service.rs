@@ -612,6 +612,10 @@ impl EngineService for Service {
         &self,
         request: Request<SpeechLevelRequest>,
     ) -> Result<Response<SpeechLevelResponse>, Status> {
+        // 没声明电平(没有 --level-command,例如音频由 Gateway 推来、电平由它算)就是 UNIMPLEMENTED,与 features.md 一致。
+        if self.inner.config.level_command.is_none() {
+            return Err(Status::unimplemented("后端没有声明输入电平"));
+        }
         let id = request.into_inner().session_id;
         let outcome = match self.inner.level(&id).await {
             Ok(level) => speech_level_response::Outcome::Result(SpeechLevelResult { level }),
