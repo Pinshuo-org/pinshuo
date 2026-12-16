@@ -1,0 +1,13 @@
+[package]
+name = "pinshuo-audio-input"
+description = "引擎后端接收 Gateway 推来的音频(决策 0045)的共用部分:按偏移整理、SpeechAudio 流的处理,以及写进虚拟麦克风(PulseAudio null-sink)的实时写入线程。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pinshuo-proto = { path = "../pinshuo-proto" }
+tokio = { workspace = true, features = ["sync"] }
+tokio-stream.workspace = true
+tonic.workspace = true
