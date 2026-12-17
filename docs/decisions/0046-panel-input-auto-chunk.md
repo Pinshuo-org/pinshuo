@@ -74,3 +74,8 @@
 - 用户的判断:每个键都让下面的候选和上面的内容整个刷新,所以抖。解法是面板输入下卡片大小一个键都不变:`fixedCard`(`segMode` 且不在词间状态)时候选区常留 `maxRows` 行、宽度固定 `cardMaxW`、底栏高度固定,长候选用省略号不换行加高;分段条的格子改用 `ListModel` 原地更新,每个键只改变了的格子,不再重建整排。
 - 空格:面板输入(自动切块开着)下空格 = 全部确认,与回车一样整个上屏,不留尾部空格。还有段在等解析结果时不立刻上屏,记下"等结果到齐再上屏"(`commit_when_ready`),最后一段的结果一到就整句上屏;等待期间再输入、退格、移动、点格子、Esc、重置都会取消它。回车在等结果时仍立刻上屏(待解析的段按原始字母)。没开自动切块时空格的含义不变。
 - 测试:核心 `panel_space_commits_everything_when_all_segments_are_resolved`、`panel_space_waits_for_pending_segments_then_commits`、`panel_space_wait_is_cancelled_by_any_other_key`、`space_keeps_its_old_meaning_without_auto_chunk`;覆盖层 `overlay_segment_card_has_a_fixed_size_whatever_the_candidates`(关掉 `fixedCard` 时失败:没有候选时高度 175 → 45)。
+
+### 第五次试用:回车上屏英文、卡片开头跟光标后定住
+
+- 回车:面板输入(自动切块开着)下回车把打的原始字母当英文原样上屏(`SegmentedComposition::commit_raw`),不管有没有解析结果;空格才确认汉字。等空格"到齐再上屏"期间按回车,改为立刻上屏英文。没开自动切块时回车仍上屏当前显示的内容。测试 `panel_return_commits_the_typed_letters_as_english`、`panel_return_while_waiting_for_space_commit_sends_english`。
+- 位置:试过让面板输入的卡片完全跟光标,内容变多、靠屏幕边缘时系统候选窗上下翻、横向被挤,卡片每个键跳一次。现在开头跟光标(第一份位置报告之后再跟 220 毫秒),然后一段组合里定住(`main.qml` 的 `latch`、`latchSettle`),开关 `panelFollowsCaret`;改回 `false` 就是固定在屏幕下半部分(`fixedPlan`)。测试 `overlay_segment_card_follows_at_first_then_stays_put_while_the_system_popup_jumps_around`(关掉定住时失败)。上面"第三次试用"里"不读候选窗位置"的结论被这条取代。
