@@ -17,7 +17,21 @@ fn main() {
     dirs.push(PathBuf::from("/usr/include"));
     dirs.push(PathBuf::from("/usr/local/include"));
 
-    if dirs.iter().any(|d| d.join("rime_api.h").is_file()) {
+    // 头文件装上或卸掉后要重新判断,否则 Cargo 会一直用缓存里的结果(装 librime-devel 之前编过一次的话,
+    // "无引擎"的 warning 会被重放,真实 librime 的测试整个文件都不编译)。
+    // 找到了就盯着那一个头文件;没找到时盯着所有候选路径:不存在的路径 Cargo 当作"已变",每次构建都重跑这个脚本(很快),
+    // 装上之后的第一次构建就会重新判断。
+    let found = dirs.iter().map(|d| d.join("rime_api.h")).find(|p| p.is_file());
+    match &found {
+        Some(header) => println!("cargo:rerun-if-changed={}", header.display()),
+        None => {
+            for dir in &dirs {
+                println!("cargo:rerun-if-changed={}", dir.join("rime_api.h").display());
+            }
+        }
+    }
+
+    if found.is_some() {
         println!("cargo:rustc-link-lib=rime");
         println!("cargo:rustc-cfg=pinshuo_rime");
     } else {
