@@ -571,3 +571,29 @@ fn space_keeps_its_old_meaning_without_auto_chunk() {
     assert!(rig.commits().is_empty());
     assert!(rig.input.composing());
 }
+
+/// 面板输入下回车 = 英文:不管结果到没到,上屏的都是打的原始字母,小写原样。
+#[test]
+fn panel_return_commits_the_typed_letters_as_english() {
+    for answered in [false, true] {
+        let rig = panel_rig();
+        rig.type_text("ni");
+        if answered {
+            rig.answer_pending();
+        }
+        assert!(rig.press("Return"));
+        assert_eq!(rig.commits().concat(), "ni", "答复过={answered}");
+        assert!(!rig.input.composing());
+    }
+}
+
+/// 面板输入下等空格上屏的期间按回车:立刻改为英文上屏。
+#[test]
+fn panel_return_while_waiting_for_space_commit_sends_english() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    assert!(rig.press("space"));
+    assert!(rig.press("Return"));
+    rig.answer_pending();
+    assert_eq!(rig.commits().concat(), "ni");
+}

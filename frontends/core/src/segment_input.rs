@@ -11,7 +11,7 @@
 //! | 字母 | 在光标处插入,本地回显,请求解析这一段 |
 //! | 空格 | 见 [`SegmentedComposition::space`](crate::segments::SegmentedComposition::space):关闭、拆开或确认,**不上屏**。开了自动切块(面板输入)时改为“全部确认”:与回车一样整个上屏;还有段在等结果就等它们到齐再上屏 |
 //! | 1 到 5 | 选光标所在段当前页的第 n 项,确认并跳到末尾;没有第 n 项时吞掉 |
-//! | 回车 | 整个组合上屏 |
+//! | 回车 | 整个组合上屏。开了自动切块(面板输入)时改为把打的原始字母当英文原样上屏 |
 //! | Esc | 丢弃整个组合 |
 //! | 退格、Delete | 删字母;段首退格并入前一段 |
 //! | ← → | 逐字母移动,跨过段边界 |
@@ -156,6 +156,8 @@ impl SegmentedInput {
                 KEY_SPACE => c.space(),
                 KEY_BACKSPACE => c.backspace(),
                 KEY_DELETE => c.delete(),
+                // 面板输入:回车 = 把打的字母当英文原样上屏(空格才是确认汉字);其余模式回车上屏当前显示的内容。
+                KEY_RETURN | KEY_KP_ENTER if c.auto_chunk() => c.commit_raw(),
                 KEY_RETURN | KEY_KP_ENTER => c.commit_all(),
                 KEY_ESCAPE => c.clear(),
                 KEY_LEFT => {

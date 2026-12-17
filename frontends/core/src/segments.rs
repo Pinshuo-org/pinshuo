@@ -764,6 +764,16 @@ impl SegmentedComposition {
         effects
     }
 
+    /// 面板输入下的回车:把打的原始字母当英文直接上屏(各段的字母连起来,不管有没有解析结果),清空。
+    pub fn commit_raw(&mut self) -> Vec<Effect> {
+        let text: String = self.segments.iter().map(|s| s.letters.as_str()).collect();
+        let mut effects = self.clear();
+        if !text.is_empty() {
+            effects.push(Effect::Commit(text));
+        }
+        effects
+    }
+
     /// Esc:丢弃整个组合。
     pub fn clear(&mut self) -> Vec<Effect> {
         let mut effects: Vec<Effect> = self
