@@ -11,6 +11,9 @@
 //! - **实时速度。** null-sink 本来就按实时消耗;这里自己按实时速度写([`AudioConfig::bytes_per_sec`]),所以管道里不会积几秒的音频,
 //!   "音频已经放完"是能算出来的([`AudioInput::drained`])。松开热键要等它放完,否则语音助手会少收一截。代价是重发之后整体延后一个重发长度。
 //!   云端能不能接受比实时更快的音频没有验证过,所以不抢跑。
+//! - **保活。** 私有 PulseAudio 的 null-sink 没有任何输入时会进入 IDLE;下一次有流连上、它回到 RUNNING 的时候,会先往前渲染一大块静音
+//!   (实测 0.5 到 2 秒,取决于唤醒的时机),这段时间里它不消耗我们写入的音频,写入端于是一直落后实时,松开热键要等这段落后放完。
+//!   所以会话之间常驻一个往 null-sink 播静音的低延迟流([`KeepaliveCommand`]),让它一直是 RUNNING,按下时 `pacat` 连上就没有这段停顿。
 //! - **音频只在内存里。** 不落盘,不写日志(日志只有字节数和事件名),`pacat` 的标准输出丢弃。
 
 use std::collections::{BTreeMap, VecDeque};
@@ -238,6 +241,103 @@ pub fn command_factory(argv: Vec<String>, env: Vec<(String, String)>) -> SinkFac
 }
 
 // ---------------------------------------------------------------------------
+// 保活流
+// ---------------------------------------------------------------------------
+
+/// 保活流的命令:往虚拟麦克风持续播静音的 `pacat`(标准输入接 `/dev/zero`),让 null-sink 会话之间也保持 RUNNING。
+/// 参数和写入命令一样,只是流名字不同,而且是低延迟的(`--latency-msec`)。
+#[derive(Debug, Clone)]
+pub struct KeepaliveCommand {
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// 保活进程的看护:没有就起,死了过一会儿再起。丢弃时杀掉。
+struct Keepalive {
+    cmd: KeepaliveCommand,
+    child: Option<Child>,
+    /// 在这之前不再尝试起(进程刚退出或起不来时退避)。
+    next_try: Instant,
+    /// 退出或起不来的次数,只用来限制日志。
+    failures: u32,
+}
+
+/// 保活进程退出或起不来之后,隔多久再起。
+const KEEPALIVE_RETRY: Duration = Duration::from_secs(2);
+
+impl Keepalive {
+    fn new(cmd: KeepaliveCommand) -> Self {
+        Self {
+            cmd,
+            child: None,
+            next_try: Instant::now(),
+            failures: 0,
+        }
+    }
+
+    fn spawn(&self) -> io::Result<Child> {
+        let (program, args) = self
+            .cmd
+            .argv
+            .split_first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "保活命令为空"))?;
+        Command::new(program)
+            .args(args)
+            .envs(self.cmd.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::from(std::fs::File::open("/dev/zero")?))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    }
+
+    /// 保证它在跑。便宜(只有一次 `try_wait`),写入线程每次醒来都调用。
+    fn ensure(&mut self) {
+        if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(None) => return,
+                _ => {
+                    self.child = None;
+                    self.failures += 1;
+                    if self.failures <= 3 {
+                        eprintln!("pinshuo-audio-input: AUDIO event=keepalive_exited count={}", self.failures);
+                    }
+                    self.next_try = Instant::now() + KEEPALIVE_RETRY;
+                }
+            }
+        }
+        if Instant::now() < self.next_try {
+            return;
+        }
+        match self.spawn() {
+            Ok(child) => {
+                if self.failures == 0 {
+                    eprintln!("pinshuo-audio-input: AUDIO event=keepalive_started");
+                }
+                self.child = Some(child);
+                // 刚起来可能马上因为 PulseAudio 还没就绪而退出;下一次醒来发现了再按退避重起。
+                self.next_try = Instant::now() + KEEPALIVE_RETRY;
+            }
+            Err(e) => {
+                self.failures += 1;
+                if self.failures <= 3 {
+                    eprintln!("pinshuo-audio-input: AUDIO event=keepalive_start_failed error={}", e.kind());
+                }
+                self.next_try = Instant::now() + KEEPALIVE_RETRY;
+            }
+        }
+    }
+}
+
+impl Drop for Keepalive {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 共享状态和写入线程
 // ---------------------------------------------------------------------------
 
@@ -290,8 +390,14 @@ pub struct AudioInput {
 }
 
 impl AudioInput {
-    /// 起写入线程。`factory` 在需要写的时候创建写入端。
+    /// 起写入线程。`factory` 在需要写的时候创建写入端。没有保活流。
     pub fn new(cfg: AudioConfig, factory: SinkFactory) -> Self {
+        Self::with_keepalive(cfg, factory, None)
+    }
+
+    /// 同 [`new`](Self::new),另外在会话之间常驻一个保活流,让虚拟麦克风的 null-sink 一直是 RUNNING(见模块说明)。
+    /// 保活进程挂了会自动重起;起不起得来都不影响写音频。
+    pub fn with_keepalive(cfg: AudioConfig, factory: SinkFactory, keepalive: Option<KeepaliveCommand>) -> Self {
         let inner = Arc::new(Inner {
             cfg,
             state: Mutex::new(State {
@@ -307,7 +413,7 @@ impl AudioInput {
             }),
         });
         let (tx, rx) = mpsc::channel();
-        let writer = Writer::new(inner.clone(), rx, factory);
+        let writer = Writer::new(inner.clone(), rx, factory, keepalive.map(Keepalive::new));
         std::thread::Builder::new()
             .name("pinshuo-audio-writer".to_string())
             .spawn(move || writer.run())
@@ -481,13 +587,14 @@ struct Writer {
     head: Instant,
     written_to: u64,
     broken: bool,
+    keepalive: Option<Keepalive>,
 }
 
 /// 写入端连续失败多少次算坏了。
 const SINK_FAILURES: u32 = 3;
 
 impl Writer {
-    fn new(inner: Arc<Inner>, rx: mpsc::Receiver<Cmd>, factory: SinkFactory) -> Self {
+    fn new(inner: Arc<Inner>, rx: mpsc::Receiver<Cmd>, factory: SinkFactory, keepalive: Option<Keepalive>) -> Self {
         let now = Instant::now();
         let asm = Assembler::new(0, inner.cfg.gap_wait, inner.cfg.max_pending);
         Self {
@@ -505,11 +612,15 @@ impl Writer {
             head: now,
             written_to: 0,
             broken: false,
+            keepalive,
         }
     }
 
     fn run(mut self) {
         loop {
+            if let Some(keepalive) = &mut self.keepalive {
+                keepalive.ensure();
+            }
             match self.rx.recv_timeout(self.wait()) {
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -667,6 +778,101 @@ mod tests {
 
     fn bytes(pieces: &[Piece]) -> Vec<u8> {
         pieces.iter().flat_map(|(_, d)| d.clone()).collect()
+    }
+
+    fn sleeper() -> KeepaliveCommand {
+        KeepaliveCommand { argv: vec!["sleep".into(), "30".into()], env: Vec::new() }
+    }
+
+    fn alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[test]
+    fn keepalive_starts_once_and_is_left_alone_while_it_runs() {
+        let mut k = Keepalive::new(sleeper());
+        k.ensure();
+        let pid = k.child.as_ref().expect("起来了").id();
+        k.ensure();
+        k.ensure();
+        assert_eq!(k.child.as_ref().map(|c| c.id()), Some(pid), "活着的不重起");
+        assert_eq!(k.failures, 0);
+    }
+
+    #[test]
+    fn keepalive_that_dies_is_restarted_after_a_backoff() {
+        let mut k = Keepalive::new(sleeper());
+        k.ensure();
+        let old = k.child.as_ref().unwrap().id();
+        {
+            let child = k.child.as_mut().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        k.ensure();
+        assert!(k.child.is_none(), "刚发现它死了:先退避,不马上重起");
+        assert_eq!(k.failures, 1);
+        k.next_try = Instant::now();
+        k.ensure();
+        let new = k.child.as_ref().expect("退避之后重起").id();
+        assert_ne!(new, old);
+    }
+
+    #[test]
+    fn keepalive_is_killed_with_its_owner() {
+        let mut k = Keepalive::new(sleeper());
+        k.ensure();
+        let pid = k.child.as_ref().unwrap().id();
+        assert!(alive(pid));
+        drop(k);
+        assert!(!alive(pid), "丢弃时杀掉并收尸");
+    }
+
+    #[test]
+    fn keepalive_with_a_missing_program_backs_off_and_does_not_panic() {
+        let mut k = Keepalive::new(KeepaliveCommand { argv: vec!["/nonexistent/pinshuo-pacat".into()], env: Vec::new() });
+        k.ensure();
+        assert!(k.child.is_none());
+        assert_eq!(k.failures, 1);
+        k.ensure();
+        assert_eq!(k.failures, 1, "退避期间不重试");
+        let empty = Keepalive::new(KeepaliveCommand { argv: Vec::new(), env: Vec::new() });
+        let mut empty = empty;
+        empty.ensure();
+        assert!(empty.child.is_none());
+    }
+
+    #[test]
+    fn audio_input_with_keepalive_still_writes_audio() {
+        let sunk = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = sunk.clone();
+        struct Collect(Arc<Mutex<Vec<u8>>>);
+        impl AudioSink for Collect {
+            fn write(&mut self, pcm: &[u8]) -> io::Result<()> {
+                self.0.lock().unwrap().extend_from_slice(pcm);
+                Ok(())
+            }
+        }
+        let cfg = AudioConfig { bytes_per_sec: 32_000_000, start_delay: Duration::from_millis(1), ..AudioConfig::default() };
+        let audio = AudioInput::with_keepalive(
+            cfg,
+            Box::new(move || Ok(Box::new(Collect(sink.clone())) as Box<dyn AudioSink>)),
+            Some(sleeper()),
+        );
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        audio.begin("s");
+        let stream = audio.open("s", 0, tx).unwrap();
+        audio.chunk("s", stream, 0, vec![1, 2, 3, 4]);
+        audio.end("s", stream, 4);
+        for _ in 0..200 {
+            if audio.drained("s") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(audio.drained("s"));
+        assert_eq!(*sunk.lock().unwrap(), vec![1, 2, 3, 4]);
+        audio.finish("s");
     }
 
     #[test]
