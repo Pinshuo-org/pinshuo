@@ -84,6 +84,8 @@ pub(crate) struct Lane {
 pub(crate) struct Multi {
     /// 配置里的全部拼音后端(`pinyin_engines`),按优先级;不在 `lanes` 里的就是这一段组合已退出的。
     pub all_ids: Vec<String>,
+    /// 与 `all_ids` 等长:这一路要不要画给前端(见 `drawn_mask`)。被偏好关掉的后端不画。
+    pub drawn: Vec<bool>,
     pub lanes: Vec<Lane>,
     /// 融合后的候选,与 `Composition::texts` 一一对应。
     pub merged: Vec<Merged>,
@@ -118,6 +120,18 @@ pub(super) fn choose_lanes(
     } else {
         picked
     }
+}
+
+/// 前端要画的路,与 `configured` 等长:偏好选出的后端(`speech_multi::select`,没有交集时是全部),
+/// 加上这一段实际参与的(偏好被忽略、用了偏好之外的后端时)。被偏好关掉又没参与的不画,免得占着列和芯片;
+/// 偏好选中的后端连不上或中途退出时照样画,画成"已退出"。语音的通道本来就只含选出的引擎,这里与它一致。
+pub(super) fn drawn_mask(configured: &[String], prefer: &[String], participants: &[usize]) -> Vec<bool> {
+    let (chosen, _) = super::speech_multi::select(configured, prefer);
+    configured
+        .iter()
+        .enumerate()
+        .map(|(i, id)| chosen.contains(id) || participants.contains(&i))
+        .collect()
 }
 
 /// 新组合的锚定后端:偏好里排在配置前面的那个(和 `choose_lanes` 同样的规则,但不看健康状态)。
@@ -972,8 +986,10 @@ fn install(
     let Some((preedit, cursor)) = preedit else {
         return Err(fail(st, Failure::internal("后端有预编辑却没有候选")));
     };
+    let drawn = drawn_mask(ids, &st.pinyin_prefer, &lanes.iter().map(|l| l.index).collect::<Vec<_>>());
     st.multi = Some(Multi {
         all_ids: ids.to_vec(),
+        drawn,
         lanes,
         merged: Vec::new(),
         lexicon: core.lexicon.clone(),
@@ -1212,7 +1228,9 @@ fn note_of(multi: &Multi) -> MultiNote {
     let lanes = multi
         .all_ids
         .iter()
-        .map(|id| (id.clone(), multi.lanes.iter().any(|l| &l.id == id)))
+        .zip(&multi.drawn)
+        .filter(|(_, drawn)| **drawn)
+        .map(|(id, _)| (id.clone(), multi.lanes.iter().any(|l| &l.id == id)))
         .collect();
     MultiNote {
         sources,
@@ -1839,6 +1857,7 @@ mod personal_tests {
     ) -> Multi {
         Multi {
             all_ids: (0..lanes.len()).map(|i| format!("lane{i}")).collect(),
+            drawn: vec![true; lanes.len()],
             lanes: lanes
                 .iter()
                 .enumerate()

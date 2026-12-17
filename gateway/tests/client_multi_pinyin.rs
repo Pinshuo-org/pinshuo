@@ -480,7 +480,7 @@ async fn a_preference_leaves_the_disabled_backend_out_of_the_composition() {
     ])
     .await;
     let session = open(&mut rig.client).await;
-    // 只要 b:候选只有 b 的三个,a 记为没有参与。
+    // 只要 b:候选只有 b 的三个,a 没有参与,也不画给前端(只剩一路,卡片按单引擎画)。
     let first = key_full(&mut rig.client, &session, letter('n'), None, &["b"])
         .await
         .expect("n");
@@ -489,12 +489,32 @@ async fn a_preference_leaves_the_disabled_backend_out_of_the_composition() {
         .await
         .expect("i");
     assert_eq!(total(&result), 3);
-    assert!(page_lanes(&result).contains(&("a".to_string(), false)));
-    assert!(page_lanes(&result).contains(&("b".to_string(), true)));
+    assert_eq!(page_lanes(&result), [("b".to_string(), true)], "被偏好关掉的 a 不在 lanes 里");
     // 组合中途换偏好不改这一段;下一段组合按新的来:全部后端。
     key(&mut rig.client, &session, 0x1b).await.expect("Esc");
     let again = type_letters(&mut rig.client, &session, "ni").await;
     assert_eq!(total(&again), 15);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_disabled_backend_takes_no_lane_but_a_chosen_one_that_drops_out_still_does() {
+    // 偏好 a、b:c 被偏好关掉,不进 lanes;b 是选中的(即使它没给出结果),仍在 lanes 里,画成参与或已退出。
+    let mut rig = rig(vec![
+        fake("a", vec![("ni", vec!["你", "尼"])]),
+        fake("b", vec![]),
+        fake("c", vec![("ni", vec!["泥"])]),
+    ])
+    .await;
+    let session = open(&mut rig.client).await;
+    key_full(&mut rig.client, &session, letter('n'), None, &["a", "b"])
+        .await
+        .expect("n");
+    let result = key_full(&mut rig.client, &session, letter('i'), None, &["a", "b"])
+        .await
+        .expect("i");
+    let ids: Vec<String> = page_lanes(&result).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["a", "b"], "c 被偏好关掉,不占列和芯片:{:?}", page_lanes(&result));
     rig.finish().await;
 }
 

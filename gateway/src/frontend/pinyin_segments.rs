@@ -33,7 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::error::Failure;
 use super::lane_health::Miss;
 use super::pinyin_merge::{merge, normalize_consumed, LaneList};
-use super::pinyin_multi::{choose_lanes, call_key, call_reset, ids, letters, letters_before, within};
+use super::pinyin_multi::{choose_lanes, drawn_mask, call_key, call_reset, ids, letters, letters_before, within};
 use super::session::{Core, Session};
 
 /// 一段最多多少个字母。
@@ -387,6 +387,8 @@ async fn run_job(
     let total = text.len() as u32;
     let linked: Vec<usize> = choose_lanes(&all, &prefer, |id| core.gateway.pinyin_link_of(id).is_some());
     let anchor = linked.first().copied();
+    // 被偏好关掉的后端不画给前端(`drawn_mask`);下标与 `all` 对齐。
+    let drawn = drawn_mask(&all, &prefer, &linked);
 
     // 每一路要发多少个键:保留着这一段前缀的后端只发新增的字母,其余整段重放。预判和计时都按它算。
     let keys: Vec<usize> = all
@@ -459,14 +461,14 @@ async fn run_job(
         // 没有新候选的中间状态不推;最后一次一定推(没有候选时 texts 为空)。
         if done || lanes[i].state == pb::PinyinLaneState::Active as i32 {
             emit(
-                &core, &events, segment_id, revision, &lists, &lanes, total, done,
+                &core, &events, segment_id, revision, &lists, &lanes, &drawn, total, done,
             );
             sent = true;
         }
     }
     if !sent {
         emit(
-            &core, &events, segment_id, revision, &lists, &lanes, total, true,
+            &core, &events, segment_id, revision, &lists, &lanes, &drawn, total, true,
         );
     }
 
@@ -610,6 +612,7 @@ fn emit(
     revision: u64,
     lists: &[LaneList],
     lanes: &[pb::PinyinLane],
+    drawn: &[bool],
     total: u32,
     done: bool,
 ) {
@@ -625,7 +628,12 @@ fn emit(
             revision,
             snapshot: core.segments.next_snapshot(),
             texts,
-            lanes: lanes.to_vec(),
+            lanes: lanes
+                .iter()
+                .zip(drawn)
+                .filter(|(_, drawn)| **drawn)
+                .map(|(lane, _)| lane.clone())
+                .collect(),
             done,
         },
     ));
