@@ -58,6 +58,10 @@ Window {
     // ---- 候选卡片的状态 ----
     property bool cardShown: false              // 卡片还在屏幕上(含离场前的停留)
     property var cands: []
+    // 面板输入(分段条)里,光标所在段刚被改过、新结果还没回来时,前端继续画上一页候选(核心里的 hold_page),
+    // 免得卡片和系统候选窗缩成一行再长回五行、每个键晃一次;这里把它调暗、不能点,新结果一到原地换(决策 0046)。
+    // 前端没替我们留(候选页是空的)时,卡片自己也留一页。
+    property bool candsStale: false
     property int hlIdx: 0
     property int pageNo: 1
     property int pageTotal: 1
@@ -79,6 +83,7 @@ Window {
     // 每行分到几行:高亮的先拿,再按顺序;多出来的行总数不超过 extraLinesMax。
     readonly property var rowAlloc: {
         var out = [1, 1, 1, 1, 1]
+        if (segMode) return out                 // 面板输入:卡片大小固定,长候选用省略号,不换行加高
         var left = extraLinesMax
         var order = [hlRow]
         for (var i = 0; i < Math.min(maxRows, cands.length); ++i) if (i !== hlRow) order.push(i)
@@ -116,7 +121,21 @@ Window {
         var next = []
         if (raw !== "") { try { next = JSON.parse(raw) } catch (e) { next = [] } }
         cardSegs = next
+        syncSegModel(next)
         if (next.length > 0) segMode = true
+    }
+    // 分段条的格子原地更新:每个键只改变了的格子,不重建整排(重建会让整条闪一下)。
+    ListModel { id: segModel }
+    function syncSegModel(next) {
+        while (segModel.count > next.length) segModel.remove(segModel.count - 1)
+        for (var i = 0; i < next.length; ++i) {
+            const it = { text: String(next[i].text), resolved: next[i].resolved === true, focused: next[i].focused === true }
+            if (i >= segModel.count) { segModel.append(it); continue }
+            const cur = segModel.get(i)
+            if (cur.text !== it.text) segModel.setProperty(i, "text", it.text)
+            if (cur.resolved !== it.resolved) segModel.setProperty(i, "resolved", it.resolved)
+            if (cur.focused !== it.focused) segModel.setProperty(i, "focused", it.focused)
+        }
     }
 
     // ---- 多拼音后端(决策 0009、0014):谁给出了哪个候选、谁在参与、首项为什么是它 ----
@@ -277,7 +296,9 @@ Window {
     }
 
     readonly property int hlRow: Math.min(Math.max(0, hlIdx), Math.max(0, cands.length - 1))
-    readonly property int layRows: Math.min(maxRows, Math.max(cands.length, holdRows))
+    // 面板输入:候选区永远留满 maxRows 行、宽度固定 cardMaxW、底栏高度固定,卡片大小一个键都不变(决策 0046)。
+    readonly property bool fixedCard: segMode && !strip
+    readonly property int layRows: fixedCard ? maxRows : Math.min(maxRows, Math.max(cands.length, holdRows))
     // 候选行占的高度:在场的行按自己的高度(换行的更高),为保持数量而留的空行按单行算。
     readonly property real rowsHNow: layRows > 0 ? rowTops[layRows - 1] + rowHeightOf(layRows - 1) : 0
     readonly property real rowsH: layStrip ? rowsHNow : Math.max(rowsHNow, holdRowsH)
@@ -293,8 +314,8 @@ Window {
     // 紧凑时引擎条占满一行(宽度定值,高亮换了、名字换了位置,卡片也不跟着伸缩)
     readonly property real footW: multiPinyin && !strip ? (chipsCompact ? cardMaxW - pad * 2 : chipsFullSum + 24 + pageReserve) : 0
     readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
-    readonly property real panelW: Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
-    readonly property real panelH: footTop + pad + (layStrip ? 0 : Math.max(footRaw, holdFoot))
+    readonly property real panelW: fixedCard ? cardMaxW : Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
+    readonly property real panelH: footTop + pad + (fixedCard ? footH : (layStrip ? 0 : Math.max(footRaw, holdFoot)))
 
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     readonly property string accHtml: {
@@ -347,8 +368,19 @@ Window {
             appear = 0; cardShown = true
         }
         syncPreedit(ui.preedit)
-        cands = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
-        hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
+        const incoming = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
+        // 只有光标所在的那一格还在等结果才留旧页;结果回来了但确实没有候选,就如实空着。
+        var focusedPending = false
+        if (ui.segments !== "") {
+            try { const chips = JSON.parse(ui.segments); for (var k = 0; k < chips.length; ++k) if (chips[k].focused === true && chips[k].resolved !== true) focusedPending = true } catch (e) {}
+        }
+        const holdPage = !opening && incoming.length === 0 && cands.length > 0 && focusedPending && ui.preedit !== ""
+        if (!holdPage) {
+            cands = incoming
+            hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
+        }
+        // 前端在等结果时继续画上一页(核心里的 hold_page),这里按"光标那一格在等结果"调暗它,不让点。
+        candsStale = focusedPending && cands.length > 0
         pPref = ui.pinyinPreferred
         noteLanes()
         noteSegs()
@@ -375,7 +407,7 @@ Window {
         if (exitAnim.running) return
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
-        if (acc.length > 0) { cands = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
+        if (acc.length > 0) { cands = []; candsStale = false; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; syncSegModel([]); segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
         else lingerTimer.interval = 480      // 取消或单字上屏:多停一拍,下一个键来得及接住
         lingerTimer.restart()
     }
@@ -391,7 +423,9 @@ Window {
         resetLayout()
         acc = ""; lastCommit = ""; strip = false; freshAnim.stop(); fresh = 0
         cands = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
-        cardSegs = []; segsRaw = ""; segMode = false
+        cardSegs = []; syncSegModel([]); segsRaw = ""; segMode = false
+        candsStale = false
+        latch = null; latchFrozen = false; latchSettle.stop()
         cardShown = false
         panel.width = panelW
     }
@@ -642,17 +676,53 @@ Window {
         const p = cardPlan()
         return Qt.point(Math.round(p.x) - shadowPad, Math.round(p.y) - shadowPad)
     }
+    // ---- 面板输入(分段条)时卡片不跟光标(决策 0046) ----
+    // 卡片本来摆在系统候选窗的位置上,候选窗又跟着应用里预编辑的光标走。面板输入的预编辑是汉字和字母混排,每个键光标都往右挪、
+    // 结果回来候选窗高度又变,KWin 就在光标上方和下方来回翻它(实测:每个键 y 在光标下方和上方之间翻两三次),卡片跟着翻。
+    // 面板输入时卡片是一块独立的输入区域,不读候选窗的位置,只取它在哪块屏幕上:放在这块屏的下半部分,左缘固定在按最大宽度居中的位置,
+    // 一段组合里不动。系统候选窗仍然画着、被透明化,只是不再决定卡片的位置。
+    // 试验:面板输入的卡片也跟光标(卡片大小已固定,看抖不抖)。为真时 cardPlan 不走 fixedPlan。
+    readonly property bool panelFollowsCaret: true
+    function fixedPlan(s) {
+        const edge = 8
+        const x = s.virtualX + (s.width - cardMaxW) / 2
+        const y = Math.min(s.virtualY + s.height * 0.55, s.virtualY + s.height - cardMaxH - 64)
+        return { x: x, y: Math.max(s.virtualY + edge, y), above: false }
+    }
+
     // 候选卡片的摆放:返回卡片(不含阴影边)左上角的全局坐标,以及卡片是不是在光标上方。
     // 窗口是按整张卡片的最大高度开的,所以摆放只看 cardMaxH,不看当前有几行:
     //   - 上下翻转的判断不随候选数、预编辑长短抖动(否则贴近屏幕下沿时每次按键都可能在光标上下跳一次);
     //   - 卡片在光标上方时,卡片贴着窗口下沿(panel.y 里按动画中的高度算),窗口本身不动,只有卡片在窗口里长高或缩短。
-    function cardPlan() {
+    // 面板输入跟光标,但一段组合里只在开头(入场的头半秒、系统候选窗的位置报到之前)跟,之后定住(锁定位置 latch):
+    // 实测内容一多,系统候选窗每个键都在光标上下翻、被屏幕边缘挤得横向跳,卡片跟着它每个键跳一次(靠屏幕边缘时最明显)。
+    property var latch: null
+    property bool latchFrozen: false
+    function updateLatch() {
+        if (!segMode || !panelFollowsCaret) { latch = null; latchFrozen = false; latchSettle.stop(); return }
+        if (latchFrozen) return
+        latch = livePlan
+        if ((ui.caretKnown || ui.popupKnown) && !latchSettle.running) latchSettle.start()
+    }
+    // 第一份位置报告到了之后再多跟 220 毫秒(头一两个键,候选窗还小、没被挤到翻来翻去;旧位置也来得及被新位置换掉),然后定住。
+    Timer { id: latchSettle; interval: 220; onTriggered: root.latchFrozen = true }
+    readonly property var livePlan: livePlanCalc()
+    onLivePlanChanged: updateLatch()
+    onSegModeChanged: updateLatch()
+    function cardPlan() { return (segMode && panelFollowsCaret && latch) ? latch : livePlan }
+    function livePlanCalc() {
         const screens = Qt.application.screens
         if (screens.length === 0) return { x: 40, y: 40, above: false }
         const edge = 8
         const cw = panelW
         const ch = cardMaxH
         let px, py, s, above = false
+        if (segMode && !panelFollowsCaret) {
+            // 面板输入:不跟光标(见 fixedPlan)。
+            const fs = screenNamed(ui.popupOutput) || screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screenAt(ui.popupX, ui.popupY) || screens[0]
+            const f = fixedPlan(fs)
+            return { x: clamp(f.x, fs.virtualX + edge, fs.virtualX + fs.width - cw - edge), y: clamp(f.y, fs.virtualY + edge, fs.virtualY + fs.height - ch - edge), above: false }
+        }
         if (ui.caretKnown) {
             s = screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screens[0]
             px = ui.caretX
@@ -923,13 +993,15 @@ Window {
                 spacing: 4
                 Repeater {
                     id: segRep
-                    model: root.cardSegs
+                    model: segModel
                     delegate: Rectangle {
                         id: chip
-                        required property var modelData
+                        required property string text
+                        required property bool resolved
+                        required property bool focused
                         required property int index
-                        readonly property bool isFocus: modelData.focused === true
-                        readonly property bool ready: modelData.resolved === true
+                        readonly property bool isFocus: focused
+                        readonly property bool ready: resolved
                         anchors.verticalCenter: parent.verticalCenter
                         height: parent.height - 6
                         width: chipText.implicitWidth + 18
@@ -942,7 +1014,7 @@ Window {
                         Text {
                             id: chipText
                             anchors.centerIn: parent
-                            text: chip.modelData.text
+                            text: chip.text
                             font.family: root.pal.family
                             font.pixelSize: Math.round(root.fs * 0.8)
                             font.italic: !chip.ready
@@ -1014,7 +1086,7 @@ Window {
                 width: panel.width - root.pad * 2
                 height: root.rowH + (lines - 1) * root.candLineH
                 visible: active
-                opacity: root.pickIdx >= 0 && !picked ? 0.22 : 1
+                opacity: root.pickIdx >= 0 && !picked ? 0.22 : (root.candsStale ? 0.45 : 1)
                 Behavior on opacity { NumberAnimation { duration: root.dur(120); easing.type: Easing.OutCubic } }
 
                 onWantChanged: root.setWidth(index, active ? want : 0)
@@ -1058,7 +1130,7 @@ Window {
 
                     MouseArea {   // 流式分段输入:点一行选它(同步组合的卡片点击穿透,收不到)
                         anchors.fill: parent
-                        enabled: root.segMode && row.active
+                        enabled: root.segMode && row.active && !root.candsStale
                         cursorShape: Qt.PointingHandCursor
                         onClicked: ui.candidatePick(row.index)
                     }

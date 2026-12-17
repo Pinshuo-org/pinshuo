@@ -157,6 +157,16 @@ pub const SETTINGS: &[Setting] = &[
         summary: "标点的样式:english 英文标点、chinese 中文标点",
     },
     Setting {
+        key: "pinyin-input",
+        env: None,
+        kind: Kind::Choice {
+            choices: &["classic", "panel"],
+            default: "classic",
+            ignore_case: false,
+        },
+        summary: "拼音输入方式:classic 逐键同步、预编辑在应用里;panel 面板输入(本地回显、自动切块、点字修改,要候选卡片)",
+    },
+    Setting {
         key: "candidate-ui",
         env: None,
         kind: Kind::Choice {

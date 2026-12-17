@@ -13,6 +13,7 @@
 //! | `toolbar` | — | `off` 关悬浮工具栏;没有文件或别的内容是开(见 `toolbar.rs`) |
 //! | `symbol-width` | — | 符号的宽度:`half`(默认,半角)、`full`(全角)。悬浮工具栏的"全/半"按钮写它;前端在没有组合时按符号键前读它(`crates/pinshuo-symbols`、`frontends/core/src/symbol_settings.rs`)。只有 `full` 是全角 |
 //! | `punctuation` | — | 标点的样式:`english`(默认)、`chinese`(中文标点,`，。！？` 等,引号成对)。悬浮工具栏的"，。"按钮写它,读法同上。只有 `chinese` 是中文标点 |
+//! | `pinyin-input` | — | 拼音输入方式:`classic`(默认,在应用里原位预编辑)、`panel`(面板输入:拼音自动切块,在候选卡片上点一个字单独修改,决策 0046)。认不出的内容按默认。前端在每段组合开始前重读,面板输入还要求候选窗样式是 `custom`、输入框不是密码框 |
 //! | `candidate-ui` | — | 拼音候选窗样式:`custom`(默认)用拼说自己的候选卡片,`system` 只用输入法框架自带的候选窗。认不出的内容按默认。前端每次发卡片前重读 |
 //! | `candidate-theme`、`candidate-scheme` | — | 候选卡片的配色:主题 `system`(默认,配色跟系统)或五套之一(`dai`、`indigo`、`amber`、`rouge`、`moss`,每套有深浅两个版本);明暗 `auto`(默认,跟系统)、`light`、`dark`。认不出的内容按默认。卡片每次出现时重读(`theme.rs`) |
 //! | `speech-engines` | `PINSHUO_SPEECH_ENGINES`(逗号、加号或空白分隔) | 语音识别引擎的偏好,如 `doubao,sensevoice`。没有文件、没有环境变量(或列表是空的)= 没有偏好,Gateway 用它配置的全部引擎。固定顺序写入六个已知 id,其余 id(用户自己在 Gateway 配置的后端)保留在后面 |
@@ -167,6 +168,8 @@ pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
 pub const PINYIN_ENGINE_IDS: [&str; 4] = ["doubao", "sogou", "wanxiang", "xunfei"];
 pub const PINYIN_ENGINES_ENV: &str = "PINSHUO_PINYIN_ENGINES";
 pub const PINYIN_ENGINES_FILE: &str = "pinyin-engines";
+/// 拼音输入方式:`classic`(默认,在应用里原位预编辑)或 `panel`(面板输入,拼音自动切块、在卡片上点字修改,决策 0046)。前端读它(`frontends/core/src/pinyin_input.rs`)。
+pub const PINYIN_INPUT_FILE: &str = "pinyin-input";
 /// 候选窗样式:`custom`(默认,拼说自己的候选卡片)或 `system`(只用输入法框架自带的)。前端读它(`frontends/core/src/candidate_ui.rs`)。
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 /// 候选卡片的主题(`system` 或 `theme::CARD_THEMES` 里的 id)和明暗(`auto`、`light`、`dark`)。辅助进程自己读(`theme.rs`),前端不管。

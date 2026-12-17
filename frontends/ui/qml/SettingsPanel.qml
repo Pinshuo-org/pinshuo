@@ -2005,9 +2005,9 @@ Window {
             out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
             out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2250 });
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
-            out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2700 });
+            out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2900 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
-            out.push({ name: "settings-pinyin-profile", page: "pinyin", query: "", scroll: 0, height: 2700,
+            out.push({ name: "settings-pinyin-profile", page: "pinyin", query: "", scroll: 0, height: 2900,
                        act: function () { panel.setValue("pinyin_profile", "balanced"); } });
             out.push({ name: "settings-search", page: "", query: "屏幕", scroll: 0 });
             out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });

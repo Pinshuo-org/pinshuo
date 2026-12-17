@@ -333,6 +333,7 @@ impl Ctx {
         let ctl = PinyinController::new(session.clone(), host.clone());
         // 不读本机的 symbol-width 和 punctuation 设置:既有场景测的是不转换符号的行为。
         ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
+        ctl.set_panel_mode_source(Rc::new(|| false)); // 不读本机的 pinyin-input 设置
         Self {
             gw,
             host,

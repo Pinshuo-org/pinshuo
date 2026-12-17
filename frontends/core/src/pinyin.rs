@@ -25,7 +25,9 @@ use crate::segment_resolver::GatewayResolver;
 use crate::segments::{CommitPolicy, Resolution};
 use crate::session::{GatewaySession, SessionLease};
 use crate::symbol_settings::current_symbol_mode;
-use crate::types::{CallKind, CallResult, CandidatePageView, CardPick, CaretRect, PinyinReply, PinyinView};
+use crate::types::{
+    CallKind, CallResult, CandidatePageView, CardPick, CaretRect, PinyinReply, PinyinView,
+};
 
 // Windows 虚拟键码。
 const VK_BACKSPACE: u32 = 0x08;
@@ -202,6 +204,10 @@ struct Inner {
     quotes: QuoteState,
     /// 输入上下文(决策 0022):适配层在聚焦和周围文字变化时更新,一次组合的第一个按键带上它。
     input_context: RefCell<Option<pinshuo_proto::client::InputContext>>,
+    /// 设置是否要求面板输入(决策 0046):默认读配置文件,测试可以换。
+    mode_source: RefCell<Rc<dyn Fn() -> bool>>,
+    /// 当前的流式模式是设置项 `pinyin-input` 打开的(可以由它关掉),不是调用方用 `set_streaming` 明确要求的。
+    mode_owned: Cell<bool>,
     /// 上一次按键让一个词上屏了(并且之后没有别的按键):下一个键若是退格,就是"刚上屏就删掉"(决策 0037)。
     just_committed: Cell<bool>,
 }
@@ -297,6 +303,11 @@ impl PinyinController {
                 symbols: RefCell::new(Rc::new(current_symbol_mode)),
                 quotes: QuoteState::new(),
                 input_context: RefCell::new(None),
+                mode_owned: Cell::new(false),
+                mode_source: RefCell::new(Rc::new(|| {
+                    crate::pinyin_input::panel_requested()
+                        && crate::candidate_ui::custom_candidates_enabled()
+                })),
                 just_committed: Cell::new(false),
             }
         });
@@ -306,7 +317,9 @@ impl PinyinController {
             let weak = Rc::downgrade(&inner);
             card.set_picker(Box::new(move |pick| {
                 let Some(inner) = weak.upgrade() else { return };
-                let Some(input) = inner.streaming_input() else { return };
+                let Some(input) = inner.streaming_input() else {
+                    return;
+                };
                 match pick {
                     CardPick::Segment(index) => input.pick_segment(index),
                     CardPick::Row(row) => input.pick_row(row),
@@ -329,7 +342,34 @@ impl PinyinController {
     /// - 组合中,数字 1 到 5:`PinyinSelect(页内下标, 快照)`。该页没有第 n 个时数字被吞掉,组合不变。
     /// - 组合中,其余有虚拟键的键:`PinyinKey`。结果由 Gateway 决定;`UNHANDLED` 时交还应用。
     pub fn key(&self, keysym: u32) -> bool {
+        self.sync_input_mode();
         self.inner.key(keysym)
+    }
+
+    /// 按设置 `pinyin-input` 决定这一段组合走面板输入还是经典路径(决策 0046)。只在没有组合时切换。
+    /// 面板输入要求:设置是 `panel`、拼说自己的候选卡片可用(有卡片且候选窗样式不是 system)、输入框不是敏感输入框。
+    fn sync_input_mode(&self) {
+        if self.composing() || self.inner.is_composing() {
+            return;
+        }
+        let source = self.inner.mode_source.borrow().clone();
+        let want = source() && self.inner.card.is_some() && !self.inner.sensitive_field();
+        let streaming = self.streaming();
+        if want && !streaming {
+            if self.set_streaming(true) {
+                if let Some(input) = self.inner.streaming_input() {
+                    input.set_auto_chunk(true);
+                }
+                self.inner.mode_owned.set(true); // set_streaming 把它清成"调用方管",这里再认回来
+            }
+        } else if !want && streaming && self.inner.mode_owned.get() {
+            self.set_streaming(false);
+        }
+    }
+
+    /// 换掉"设置要不要面板输入"的来源(默认读配置目录里的 `pinyin-input` 和 `candidate-ui`)。测试用。
+    pub fn set_panel_mode_source(&self, source: Rc<dyn Fn() -> bool>) {
+        *self.inner.mode_source.borrow_mut() = source;
     }
 
     /// 鼠标点中候选窗的第 `row` 行(页内下标),与按数字键相同。
@@ -344,6 +384,7 @@ impl PinyinController {
         if self.composing() {
             return false;
         }
+        self.inner.mode_owned.set(false); // 调用方明确要求的开关,设置项 `pinyin-input` 不再替它改
         let mut streaming = self.inner.streaming.borrow_mut();
         if on == streaming.is_some() {
             return true;
@@ -460,6 +501,13 @@ impl Drop for PinyinController {
 }
 
 impl Inner {
+    /// 当前输入框是敏感输入框(密码等):面板输入的本地回显和候选卡片不该出现在那里。
+    fn sensitive_field(&self) -> bool {
+        self.input_context.borrow().as_ref().is_some_and(|c| {
+            c.field_kind == pinshuo_proto::client::InputFieldKind::Sensitive as i32
+        })
+    }
+
     fn streaming_input(&self) -> Option<Rc<SegmentedInput>> {
         self.streaming.borrow().clone()
     }
@@ -660,11 +708,11 @@ impl Inner {
         if let Some(context) = &context {
             self.host.log_info(&crate::input_context::summary(context));
         }
-        match self
-            .session
-            .client()
-            .pinyin_key_with_context(&self.session.id(), virtual_key, context)
-        {
+        match self.session.client().pinyin_key_with_context(
+            &self.session.id(),
+            virtual_key,
+            context,
+        ) {
             Ok(reply) => self.apply(reply),
             Err(failure) => {
                 self.failed(&failure);

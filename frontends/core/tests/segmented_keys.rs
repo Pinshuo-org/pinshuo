@@ -214,9 +214,9 @@ const MATRIX: &[Row] = &[
     Row { state: ResolvedNi, keys: &["Down", "Up", "Return"], consumed: true, preedit: "",   commits: &["你"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["Page_Down"],            consumed: true, preedit: "ni", commits: &[],     composing: true,  page: &["你", "尼", "泥"] },
     // 退格改了字母,旧候选必须立刻消失(S2),不能留着一个属于 "n" 的 你。
-    Row { state: ResolvedNi, keys: &["BackSpace"],            consumed: true, preedit: "n",  commits: &[],     composing: true,  page: &[] },
+    Row { state: ResolvedNi, keys: &["BackSpace"],            consumed: true, preedit: "n",  commits: &[],     composing: true,  page: &["你", "尼", "泥"] }, // 光标那一段在等结果:继续画上一页,版面不缩
     Row { state: ResolvedNi, keys: &["BackSpace", "Return"],  consumed: true, preedit: "",   commits: &["n"],  composing: false, page: &[] },
-    Row { state: ResolvedNi, keys: &["x"],                    consumed: true, preedit: "nix", commits: &[],    composing: true,  page: &[] },
+    Row { state: ResolvedNi, keys: &["x"],                    consumed: true, preedit: "nix", commits: &[],    composing: true,  page: &["你", "尼", "泥"] },
     // 空格先关闭这一段;之后回车上屏选中的文字,尾部空格只是分隔,不上屏。
     Row { state: ResolvedNi, keys: &["space"],                consumed: true, preedit: "你 ", commits: &[],    composing: true,  page: &[] },
     Row { state: ResolvedNi, keys: &["space", "Return"],      consumed: true, preedit: "",   commits: &["你"], composing: false, page: &[] },
@@ -241,16 +241,16 @@ const MATRIX: &[Row] = &[
     Row { state: TwoResolved, keys: &[],                      consumed: true, preedit: "你 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TwoResolved, keys: &["Return"],              consumed: true, preedit: "", commits: &["你好"], composing: false, page: &[] },
     Row { state: TwoResolved, keys: &["Escape"],              consumed: true, preedit: "", commits: &[],       composing: false, page: &[] },
-    Row { state: TwoResolved, keys: &["BackSpace"],           consumed: true, preedit: "你 ha", commits: &[], composing: true, page: &[] },
+    Row { state: TwoResolved, keys: &["BackSpace"],           consumed: true, preedit: "你 ha", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TwoResolved, keys: &["BackSpace", "Return"], consumed: true, preedit: "", commits: &["你ha"], composing: false, page: &[] },
     Row { state: TwoResolved, keys: &["2", "Return"],         consumed: true, preedit: "", commits: &["你号"], composing: false, page: &[] },
     Row { state: TwoResolved, keys: &["Home", "BackSpace"],   consumed: true, preedit: "ni 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
-    Row { state: TwoResolved, keys: &["Home", "Delete"],      consumed: true, preedit: "i 好", commits: &[], composing: true, page: &[] },
+    Row { state: TwoResolved, keys: &["Home", "Delete"],      consumed: true, preedit: "i 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     // 在 hao 的段首退格:并入前一段,变成 nihao,两段的旧候选都作废。
-    Row { state: TwoResolved, keys: &["Left", "Left", "Left", "BackSpace"], consumed: true, preedit: "nihao", commits: &[], composing: true, page: &[] },
+    Row { state: TwoResolved, keys: &["Left", "Left", "Left", "BackSpace"], consumed: true, preedit: "nihao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TwoResolved, keys: &["Left", "Left", "Left", "BackSpace", "Return"], consumed: true, preedit: "", commits: &["nihao"], composing: false, page: &[] },
     // 在 ni 的段末 Delete:同样并入后一段。
-    Row { state: CursorInFirst, keys: &["Delete"],            consumed: true, preedit: "nihao", commits: &[], composing: true, page: &[] },
+    Row { state: CursorInFirst, keys: &["Delete"],            consumed: true, preedit: "nihao", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     Row { state: CursorInFirst, keys: &[],                    consumed: true, preedit: "ni 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     Row { state: CursorInFirst, keys: &["2"],                 consumed: true, preedit: "尼 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: CursorInFirst, keys: &["2", "Return"],       consumed: true, preedit: "", commits: &["尼好"], composing: false, page: &[] },
@@ -427,6 +427,7 @@ fn long_input_in_the_middle_of_a_segment_edits_in_place() {
     for _ in 0..100 {
         assert!(rig.press("Left"));
     }
+    let before = rig.page();
     assert!(rig.press("x"));
     assert!(rig.press("Delete"));
     assert!(rig.press("Delete"));
@@ -435,7 +436,8 @@ fn long_input_in_the_middle_of_a_segment_edits_in_place() {
     expected.remove(101);
     expected.remove(101);
     assert_eq!(rig.preedit(), expected);
-    assert!(rig.page().is_empty(), "编辑过的段,旧候选作废");
+    // 编辑过的段,旧结果作废(不能再选它);新结果回来之前继续画上一页,只是为了版面不缩。
+    assert_eq!(rig.page(), before, "等结果时画上一页");
     assert!(rig.press("Return"));
     assert_eq!(rig.commits(), [expected]);
 }
@@ -504,4 +506,68 @@ fn typing_five_thousand_letters_is_fast() {
     let took = started.elapsed();
     assert_eq!(rig.commits(), [letters]);
     assert!(took < Duration::from_secs(10), "5000 个字母(含每键重画)用了 {took:?}");
+}
+
+// -- 面板输入(自动切块)下,空格 = 全部确认 ------------------------------------
+
+fn panel_rig() -> Rig {
+    let rig = Rig::new();
+    rig.input.set_auto_chunk(true);
+    rig
+}
+
+/// 结果都到了:空格把整句上屏,与回车一样,不留尾部空格。
+#[test]
+fn panel_space_commits_everything_when_all_segments_are_resolved() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    rig.answer_pending();
+    assert!(rig.press("space"));
+    assert_eq!(rig.commits().concat(), "你");
+    assert!(!rig.input.composing(), "上屏后组合应结束");
+}
+
+/// 还有段在等结果:空格先不上屏,最后一段到了才整句上屏。
+#[test]
+fn panel_space_waits_for_pending_segments_then_commits() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    assert!(rig.press("space"));
+    assert!(rig.commits().is_empty(), "结果没到,不该上屏");
+    assert!(rig.input.composing());
+    rig.answer_pending();
+    assert_eq!(rig.commits().concat(), "你");
+    assert!(!rig.input.composing());
+}
+
+/// 等待期间继续输入、退格或 Esc:空格的“全部确认”作废,结果到了也不自动上屏。
+#[test]
+fn panel_space_wait_is_cancelled_by_any_other_key() {
+    for key in ["a", "BackSpace", "Left", "Down"] {
+        let rig = panel_rig();
+        rig.type_text("ni");
+        assert!(rig.press("space"));
+        assert!(rig.press(key), "{key}");
+        rig.answer_pending();
+        assert!(rig.commits().is_empty(), "按了 {key} 之后结果到了不该自动上屏");
+        assert!(rig.input.composing(), "{key}");
+    }
+    let rig = panel_rig();
+    rig.type_text("ni");
+    assert!(rig.press("space"));
+    assert!(rig.press("Escape"));
+    rig.answer_pending();
+    assert!(rig.commits().is_empty());
+    assert!(!rig.input.composing());
+}
+
+/// 没开自动切块(原位输入、普通流式):空格的含义不变,不上屏。
+#[test]
+fn space_keeps_its_old_meaning_without_auto_chunk() {
+    let rig = Rig::new();
+    rig.type_text("ni");
+    rig.answer_pending();
+    assert!(rig.press("space"));
+    assert!(rig.commits().is_empty());
+    assert!(rig.input.composing());
 }

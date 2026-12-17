@@ -684,6 +684,94 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
     assert!(!report_popup(&script, 500.0, 300.0, 300.0, 150.0).await, "没有卡片时脚本必须得到 false");
 }
 
+/// 面板输入(卡片带分段条):卡片大小一个键都不变。候选页满的、等结果时为空的(核心前端也没有留页)、
+/// 结果回来确实没有候选的,三种画面下卡片的宽和高都一样(候选区常留五行,宽度固定)。
+#[tokio::test]
+#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+async fn overlay_segment_card_has_a_fixed_size_whatever_the_candidates() {
+    let helper = Helper::spawn("overlay-segment-fixed").await;
+    let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    let (full_w, full_h) = (x1 - x0, y1 - y0);
+
+    // 又打了一个字母:光标所在的格子(hao,未解析)在等结果,候选页是空的。
+    let mut waiting = waiting_segment_scene(2);
+    if let Some(card) = waiting.card.as_mut() {
+        card.page = Some(CandidatePage { snapshot: 2, page_size: 5, ..Default::default() });
+    }
+    tx.send(scene_message(waiting)).await.unwrap();
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+    settle().await;
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    assert!((x1 - x0).abs_diff(full_w) <= 2, "等结果时卡片宽度要不变:之前 {full_w},现在 {}", x1 - x0);
+    assert!((y1 - y0).abs_diff(full_h) <= 2, "等结果时卡片高度要不变:之前 {full_h},现在 {}", y1 - y0);
+
+    // 结果回来了,但这一格确实没有候选(格子是已解析的):候选区空着,卡片仍是原来的大小。
+    let mut empty = segment_scene(3);
+    if let Some(card) = empty.card.as_mut() {
+        card.page = Some(CandidatePage { snapshot: 3, page_size: 5, ..Default::default() });
+        if let Some(last) = card.segments.last_mut() {
+            last.resolved = true;
+        }
+    }
+    tx.send(scene_message(empty)).await.unwrap();
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+    settle().await;
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    assert!((x1 - x0).abs_diff(full_w) <= 2, "没有候选时卡片宽度也不变:之前 {full_w},现在 {}", x1 - x0);
+    assert!((y1 - y0).abs_diff(full_h) <= 2, "没有候选时卡片高度也不变:之前 {full_h},现在 {}", y1 - y0);
+}
+
+/// 面板输入(卡片带分段条):开头跟光标(系统候选窗的位置),一段组合里定住之后,候选窗在光标上下翻、横向乱动,卡片一动不动。
+#[tokio::test]
+#[ignore = "需要无头 sway 和 dbus-daemon:tests/run-in-container.sh overlay"]
+async fn overlay_segment_card_follows_at_first_then_stays_put_while_the_system_popup_jumps_around() {
+    let bus = PrivateBus::start();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _kwin = zbus::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .name("org.kde.KWin")
+        .unwrap()
+        .serve_at("/Scripting", FakeScripting { calls: calls.clone() })
+        .unwrap()
+        .build()
+        .await
+        .expect("假 KWin 连不上私有总线");
+    let script = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
+
+    let helper = Helper::spawn_with_env("overlay-locator-segments", &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    let _ = recv(&mut inbound).await;
+    for _ in 0..40 {
+        if calls.lock().unwrap().iter().any(|c| c == "start") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tx.send(placement_unknown()).await.unwrap();
+    assert!(!report_popup(&script, 500.0, 40.0, 300.0, 48.0).await);
+    tx.send(scene_message(segment_scene(1))).await.unwrap();
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+    settle().await;
+    let (x0, y0, _, _) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    // 开头跟光标:卡片左缘在候选窗左缘左 6 像素(500 - 6),上沿在候选窗上沿附近(40 + 6)。
+    near(x0, 494, "开头卡片跟着系统候选窗的横坐标");
+    assert!(y0 < 120, "开头卡片跟着候选窗的纵坐标(上沿 40):上沿 {y0}");
+    // 定住的等待(220 毫秒)过后,候选窗怎么动都不再跟。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // 候选窗在光标上方和下方来回翻、横向往右挪、变高变矮:卡片一动不动。
+    for (x, y, h) in [(509.0, 300.0, 48.0), (509.0, 40.0, 258.0), (518.0, 300.0, 90.0), (518.0, 40.0, 258.0), (700.0, 520.0, 132.0), (640.0, 100.0, 258.0)] {
+        assert!(report_popup(&script, x, y, 300.0, h).await);
+        tx.send(scene_message(segment_scene(2))).await.unwrap();
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        settle().await;
+        let (x1, y1, _, _) = Shot::take().bright_box().expect("屏幕上没有卡片");
+        near(x1, x0 as i64, "候选窗怎么动,面板输入的卡片横向都不动");
+        near(y1, y0 as i64, "候选窗怎么动,面板输入的卡片纵向都不动");
+    }
+}
+
 /// 没有光标、没有指定输出:Wayland 前端在 locator 模式下发的 Placement。
 fn placement_unknown() -> FrontendMessage {
     FrontendMessage {
@@ -842,8 +930,20 @@ fn segment_scene(seq: u64) -> Scene {
     if let Some(card) = scene.card.as_mut() {
         card.segments = vec![
             pinshuo_proto::ui::CardSegment { text: "你".into(), resolved: true, focused: false },
-            pinshuo_proto::ui::CardSegment { text: "hao".into(), resolved: false, focused: true },
+            pinshuo_proto::ui::CardSegment { text: "好".into(), resolved: true, focused: true },
         ];
+    }
+    scene
+}
+
+/// `segment_scene` 之后光标那一格又被改了:它在等结果,前端继续画上一页候选(调暗、不能点)。
+fn waiting_segment_scene(seq: u64) -> Scene {
+    let mut scene = segment_scene(seq);
+    if let Some(card) = scene.card.as_mut() {
+        if let Some(last) = card.segments.last_mut() {
+            last.text = "hao".into();
+            last.resolved = false;
+        }
     }
     scene
 }
@@ -861,9 +961,10 @@ async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Opti
 async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
     let focus_before = tool("xdotool", &["getwindowfocus"]);
     let helper = Helper::spawn("x11-segment-click").await;
-    let (_tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
+    let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
     settle().await;
-    // 卡片原点 (394, 326);分段条在卡片内 (20, 8),高 30(字号 20),第一块从分段条左缘开始,块高 24、上下各留 3。
+    // 分段条在卡片内 (20, 8),高 30(字号 20),第一块从分段条左缘开始,块高 24、上下各留 3。
+    // 卡片跟光标(开头):光标 (400, 300) 高 20,卡片左缘在光标左 6、上沿在光标下 6,即 (394, 326)。X11 里没有 grim,用这两个值。
     let (cx, cy) = (394_i64, 326_i64);
     tool("xdotool", &["mousemove", &(cx + 20 + 12).to_string(), &(cy + 8 + 15).to_string(), "click", "1"]);
     match message_within(&mut inbound, 3000).await {
@@ -879,6 +980,14 @@ async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
         other => panic!("点候选行应得到 CandidatePicked，实际 {other:?}"),
     }
     assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "点选改变了输入焦点");
+
+    // 光标那一格又被改了、在等结果:卡片画着上一页候选,调暗,点它不应该选中任何东西。
+    tx.send(scene_message(waiting_segment_scene(2))).await.unwrap();
+    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+    settle().await;
+    tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
+    let stale_click = message_within(&mut inbound, 800).await;
+    assert!(stale_click.is_none(), "等结果时点旧候选行不应有任何点选,收到 {stale_click:?}");
 }
 
 #[tokio::test]

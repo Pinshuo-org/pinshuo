@@ -313,6 +313,7 @@ fn card_ctx() -> CardCtx {
         Box::new(MockCard(l))
     });
     ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
+    ctl.set_panel_mode_source(Rc::new(|| false)); // 不读本机的 pinyin-input 设置
     let redraw = slot.borrow().clone().unwrap();
     CardCtx {
         gw,
@@ -501,8 +502,16 @@ fn streaming_card_gets_the_segment_strip_and_mouse_picks_move_the_cursor() {
     }
     let shows = c.log.shows.borrow().clone();
     let (view, _, _) = shows.last().unwrap();
-    let chips: Vec<(String, bool, bool)> = view.segments.iter().map(|s| (s.text.clone(), s.resolved, s.focused)).collect();
-    assert_eq!(chips, [("ni".into(), false, false), ("hao".into(), false, true)], "没有应答:两段都还是字母,光标在第二段");
+    let chips: Vec<(String, bool, bool)> = view
+        .segments
+        .iter()
+        .map(|s| (s.text.clone(), s.resolved, s.focused))
+        .collect();
+    assert_eq!(
+        chips,
+        [("ni".into(), false, false), ("hao".into(), false, true)],
+        "没有应答:两段都还是字母,光标在第二段"
+    );
 
     // 点第一段:光标移过去,下一次渲染里它高亮。
     let picker = c.log.picker.borrow();
@@ -527,5 +536,64 @@ fn mouse_picks_without_streaming_are_ignored() {
     let before = c.log.shows.borrow().len();
     (c.log.picker.borrow().as_ref().expect("注册了"))(CardPick::Segment(0));
     (c.log.picker.borrow().as_ref().unwrap())(CardPick::Row(0));
-    assert_eq!(c.log.shows.borrow().len(), before, "同步组合没有分段条,点选无效");
+    assert_eq!(
+        c.log.shows.borrow().len(),
+        before,
+        "同步组合没有分段条,点选无效"
+    );
+}
+
+// ---- 面板输入的切换(决策 0046) ----
+
+#[test]
+fn the_panel_setting_turns_the_next_composition_into_streaming_with_auto_chunk() {
+    let c = card_ctx();
+    c.ctl.set_panel_mode_source(Rc::new(|| true));
+    c.gw.open_session.push(open_ok("s-1"));
+    assert!(!c.ctl.streaming());
+    assert!(c.ctl.key(keysym("n")));
+    assert!(
+        c.ctl.streaming(),
+        "设置是 panel、有卡片:这一段组合走面板输入"
+    );
+    assert_eq!(c.gw.count("PinyinKey"), 0);
+    assert!(c.ctl.composing());
+    // 组合中改设置不切换。
+    c.ctl.set_panel_mode_source(Rc::new(|| false));
+    assert!(c.ctl.key(keysym("i")));
+    assert!(c.ctl.streaming());
+    // 回车上屏、组合结束后,下一个字母按新设置走回经典路径。
+    assert!(c.ctl.key(keysym("Return")));
+    assert!(!c.ctl.composing());
+    c.gw.pinyin_key
+        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
+    assert!(c.ctl.key(keysym("n")));
+    assert!(!c.ctl.streaming());
+    assert_eq!(c.gw.count("PinyinKey"), 1);
+}
+
+#[test]
+fn without_a_card_or_in_a_sensitive_field_the_panel_setting_is_ignored() {
+    // 没有卡片(辅助进程不可用或从来没有):经典路径。
+    let c = Ctx::new();
+    c.ctl.set_panel_mode_source(Rc::new(|| true));
+    c.gw.open_session.push(open_ok("s-1"));
+    c.gw.pinyin_key
+        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
+    assert!(c.press("n"));
+    assert!(!c.ctl.streaming());
+
+    // 敏感输入框:有卡片也走经典路径。
+    let c = card_ctx();
+    c.ctl.set_panel_mode_source(Rc::new(|| true));
+    c.ctl
+        .set_input_context(Some(pinshuo_proto::client::InputContext {
+            field_kind: pinshuo_proto::client::InputFieldKind::Sensitive as i32,
+            ..Default::default()
+        }));
+    c.gw.open_session.push(open_ok("s-1"));
+    c.gw.pinyin_key
+        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
+    assert!(c.ctl.key(keysym("n")));
+    assert!(!c.ctl.streaming());
 }

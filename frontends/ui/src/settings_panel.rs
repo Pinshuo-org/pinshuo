@@ -12,6 +12,7 @@
 //! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
 //! | `pinyin` 拼音输入 | 引擎方案(五个内置方案,一键换一组拼音引擎,卡片上写实验里的命中率、延迟和缺哪几路,链接到文档;决策 0039) | 写 `pinyin-engines` 文件(同下面的逐个开关),`profiles.rs` 是方案表 |
 //! | | 拼音引擎(Gateway 里有拼音能力的后端各一个开关,至少留一个;改了下一段组合生效,决策 0025) | `pinyin-engines` 文件或 `PINSHUO_PINYIN_ENGINES`,写法同 `speech-engines` |
+//! | | 输入方式:原位输入(默认)或面板输入(拼音自动切块,在卡片上点字修改,决策 0046) | `pinyin-input` 文件(`classic`/`panel`),前端每段组合开始前重读,下一段输入生效 |
 //! | | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
 //! | `vocabulary` 词表 | 语音热词(标签,可增删、批量添加、筛选)、语音术语(正确写法加几个误识别写法,可整条删或逐个删)、词表文件夹(只读) | 词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`(`PINSHUO_VOCABULARY_DIR` 或 `$XDG_DATA_HOME/pinshuo/vocabulary`,同 Gateway 和命令行);读写规则在 `pinshuo-config`,面板自己的整理在 `vocabulary_panel.rs`;不连 Gateway,Gateway 按修改时间重读,下一段语音生效(决策 0043) |
@@ -276,6 +277,8 @@ const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个�
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
+/// 拼音输入方式:第一项是默认值。值与 `frontends/core/src/pinyin_input.rs` 认的一致(决策 0046)。
+const PINYIN_INPUT_CHOICES: [(&str, &str); 2] = [("classic", "原位输入"), ("panel", "面板输入")];
 /// 候选窗样式:第一项是默认值。值与 `frontends/core/src/candidate_ui.rs` 认的一致。
 const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
 /// 候选卡片配色的明暗:第一项是默认值。
@@ -427,6 +430,16 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "语音 提示音 声音 音量 响度 大声 小声 sound volume loud quiet level",
     );
     sound_volume.choices = choices(&VOLUME_LABELS);
+
+    let mut pinyin_input = entry(
+        "pinyin_input",
+        "输入方式",
+        Control::Choice,
+        "",
+        "“原位输入”是默认的：拼音直接显示在应用的输入位置。“面板输入”把拼音和汉字放在拼说的候选卡片里，拼音自动按音节切块，点一个字就能单独改它，不用退格删回去；卡片固定在屏幕下半部分、不跟光标。需要候选窗样式是“拼说自己的”，密码框里不生效。下一段输入开始时生效。",
+        "拼音 输入方式 面板 面板输入 原位 流式 分段 切块 点击 修改 预编辑 panel classic streaming segment chunk preedit inline",
+    );
+    pinyin_input.choices = choices(&PINYIN_INPUT_CHOICES);
 
     let mut candidate_ui = entry(
         "candidate_ui",
@@ -588,7 +601,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             id: "pinyin",
             title: "拼音输入",
             summary: "用哪几路拼音引擎，打拼音时候选窗怎么显示、用什么配色。".into(),
-            groups: vec![profile_group, pinyin_group, group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
+            groups: vec![profile_group, pinyin_group, group("输入方式", vec![pinyin_input]), group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
         },
         Page {
             id: "vocabulary",
@@ -897,6 +910,7 @@ impl Model {
             }
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
+            "pinyin_input" => (settings::choice_word(base, settings::PINYIN_INPUT_FILE, &PINYIN_INPUT_CHOICES.map(|(n, _)| n), PINYIN_INPUT_CHOICES[0].0), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
             "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(), theme::THEME_SYSTEM), false),
             "candidate_scheme" => (settings::choice_word(base, settings::CARD_SCHEME_FILE, &CARD_SCHEME_CHOICES.map(|(n, _)| n), CARD_SCHEME_CHOICES[0].0), false),
@@ -1230,6 +1244,7 @@ impl Model {
                 effects.push(Effect::Preview);
                 self.write_file("voice-sound-volume", &format!("{value}\n"))
             }
+            "pinyin_input" => self.write_file(settings::PINYIN_INPUT_FILE, &format!("{value}\n")),
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
             "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
@@ -1845,6 +1860,7 @@ mod tests {
             ("position", "voice-position"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
+            ("pinyin_input", "pinyin-input"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
@@ -1864,6 +1880,7 @@ mod tests {
             ("position", "voice-position"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
+            ("pinyin_input", "pinyin-input"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
@@ -1886,6 +1903,7 @@ mod tests {
         assert_eq!(find("pinyin-engines").unwrap().env, Some(settings::PINYIN_ENGINES_ENV));
         assert_eq!(find("voice-key").unwrap().key, settings::VOICE_KEY_FILE);
         assert_eq!(find("voice-key").unwrap().env, Some(settings::VOICE_KEY_ENV));
+        assert_eq!(find("pinyin-input").unwrap().key, settings::PINYIN_INPUT_FILE);
         assert_eq!(find("candidate-ui").unwrap().key, settings::CANDIDATE_UI_FILE);
         assert_eq!(find("candidate-theme").unwrap().key, settings::CARD_THEME_FILE);
         assert_eq!(find("candidate-scheme").unwrap().key, settings::CARD_SCHEME_FILE);
@@ -1939,7 +1957,7 @@ mod tests {
     fn defaults_when_nothing_is_set() {
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
-        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("candidate_ui", "custom"), ("candidate_theme", "system"), ("candidate_scheme", "auto")] {
+        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("pinyin_input", "classic"), ("candidate_ui", "custom"), ("candidate_theme", "system"), ("candidate_scheme", "auto")] {
             assert_eq!(m.value(key), Some(want), "{key}");
             assert!(!m.is_overridden(key), "{key}");
         }
@@ -2079,6 +2097,24 @@ mod tests {
         let other = groups.iter().find(|g| g["title"] == "候选窗").expect("拼音页有候选窗组");
         assert!(other["entries"][0]["swatches"].is_null(), "别的项没有样张");
         assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn pinyin_input_defaults_to_classic_and_writes_the_file_the_frontend_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("pinyin_input"), Some("classic"), "没有文件:原位输入");
+        assert_eq!(m.set_value("pinyin_input", "panel"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("panel\n"));
+        assert_eq!(m.value("pinyin_input"), Some("panel"));
+        assert_eq!(m.set_value("pinyin_input", "classic"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("classic\n"));
+        assert!(m.set_value("pinyin_input", "streaming").is_empty(), "不认识的值什么也不写");
+        assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("classic\n"));
+        std::fs::write(dir.path().join("pinyin-input"), "garbage\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("pinyin_input"), Some("classic"));
+        std::fs::write(dir.path().join("pinyin-input"), "panel\n").unwrap();
+        assert_eq!(model_in(dir.path(), &[]).value("pinyin_input"), Some("panel"));
     }
 
     #[test]
@@ -2956,7 +2992,7 @@ mod snapshot_tests {
 
         // 拼音页:方案在最上面,没有偏好时是"自定义";缺 QQ拼音的均衡方案照样选得上,文件写的是方案的整个列表。
         let pinyin = state(&out, "settings-pinyin-full");
-        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "候选窗", "候选卡片配色"]);
+        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "输入方式", "候选窗", "候选卡片配色"]);
         assert_eq!(rows(&pinyin)[0], "pinyin_profile");
         assert_eq!(pinyin["values"]["pinyin_profile"], "custom");
         assert!(pinyin["contentHeight"].as_f64().unwrap() <= pinyin["viewHeight"].as_f64().unwrap() + 1.0, "拼音页整页放得下：{pinyin}");
