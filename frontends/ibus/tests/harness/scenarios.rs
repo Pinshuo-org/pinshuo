@@ -308,10 +308,10 @@ fn voice_ui_panel(c: &Ctx) {
     check(c.app.seen.borrow().shown_preedits.is_empty(), "the warm-up tap drew nothing");
 
     check(c.app.press(IBUS_KEY_ALT_R, 0), "Alt_R press starts voice");
-    check(
-        c.app.pump_until(|| helper.scene_count() >= 1 && c.app.seen.borrow().preedit.is_empty() && !c.app.seen.borrow().shown_preedits.is_empty(), 4000),
-        "the helper got the listening scene and the preedit was withdrawn after SHOWN",
-    );
+    check(c.app.pump_until(|| helper.scene_count() >= 1, 4000), "the helper got the listening scene");
+    c.app.pump(300); // 假辅助进程回 SHOWN 之前,预编辑也不该先画出来(7f10dcf:辅助进程正常时不闪)
+    check(c.app.seen.borrow().preedit.is_empty(), "the preedit stays empty while the helper shows the panel");
+    check(c.app.seen.borrow().shown_preedits.is_empty(), "the preedit never flashed before the helper replied SHOWN");
     check(c.app.release(IBUS_KEY_ALT_R, 0), "Alt_R release is consumed");
     c.gw.push_event(ev_phase(pb::SpeechPhase::Recognizing));
     c.gw.push_event(ev_draft("你好草稿"));
