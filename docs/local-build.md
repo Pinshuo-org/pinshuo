@@ -21,12 +21,13 @@ sudo dnf -y install \
   fcitx5-devel libime-devel libime-data \
   qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel qt6-qtwayland-devel \
   mesa-libGL-devel libxkbcommon-devel layer-shell-qt-devel wayland-devel \
-  librime-devel openssl-devel
+  librime-devel openssl-devel mingw-nsis-base
 ```
 
 | 包 | 用在哪里 |
 | --- | --- |
 | `clang` `lld` `llvm` | `cargo xwin` 交叉编译 Windows 目标时处理 C 依赖 |
+| `mingw-nsis-base` | 提供 `makensis`,Windows 安装器(`build-installer.sh`) |
 | `cmake` `ninja-build` | `frontends/fcitx5`、`frontends/ibus` 的 CMake 构建 |
 | `ibus-devel` `glib2-devel` | `frontends/ibus` |
 | `fcitx5-devel` | `frontends/fcitx5`、`backends/libime` |
@@ -54,6 +55,7 @@ command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
 | 万象后端(真实 librime) | `cargo test --locked -p pinshuo-backend-wanxiang` | 需要 `librime-devel`。`build.rs` 没有监视头文件:先编过一次"无引擎"版本再装 `librime-devel`,缓存的 warning 会一直重放,真实 librime 测试(`real_rime*.rs`,`#![cfg(pinshuo_rime)]`)被整个跳过。装完运行 `cargo clean -p pinshuo-backend-wanxiang`,输出里不应再有"未找到 rime_api.h" |
 | libime 后端 | 在 `backends/libime/` 里 `cargo build --locked`、`cargo test --locked` | 独立工作区 |
 | Windows 前端(TSF) | `frontends/tsf/scripts/build.sh [x86_64\|i686\|aarch64]` | 产物在 `frontends/tsf/dist/<架构>/`。i686 会有一批 `LNK4099` 链接 warning(找不到 `libcmt.i386.pdb`),只影响调试符号 |
+| Windows 安装器(NSIS) | `frontends/tsf/scripts/build-installer.sh [x86_64\|i686\|aarch64] --out <目录>` | 先跑 `build.sh`;要 `makensis`,见"已知问题" |
 
 ## 本机运行 fcitx5 harness
 
@@ -73,4 +75,5 @@ Fedora 45 上 4 组全部通过:`load` 5 个、`pinyin` 18 个、`voice` 13 个�
 - **只能在容器里跑的部分:** `frontends/ui/tests/run-in-container.sh overlay`(无头 sway、Xvfb、weston)、各前端的 `package`、`package-deb`,以及 fcitx5 的 `load`、`pinyin`、`voice`、`shell`(要真 fcitx5)。
 - **`--locked` 与锁文件:** `backends/libime` 是独立工作区,依赖根工作区的 crate。根工作区的依赖变了而它的 `Cargo.lock` 没更新时,`cargo build --locked` 会报 "cannot update the lock file"(青简后端同理,没有验证过)。在对应目录里运行 `cargo update --workspace` 并提交 `Cargo.lock`。
 - **只读检查别写锁文件:** 想看哪些包会变,用 `cargo update --workspace --dry-run`。
-- **NSIS 安装器:** `frontends/tsf/scripts/build-installer.sh` 需要 `makensis`,本机没有装,这条路径没有验证过(`dnf search nsis` 能看到 `mingw32-nsis`、`mingw64-nsis`,哪个带 `makensis` 没有确认)。
+- **IBus 场景只在容器里跑:** `frontends/ibus/tests/run-in-container.sh scenarios` 的 17 个场景要起 `ibus-daemon`,而它只读编译时写死的 `/usr/share/ibus/component`,不理 `IBUS_COMPONENT_PATH`、`XDG_DATA_DIRS`、`XDG_DATA_HOME`。本机要跑就得把引擎组件文件装进系统目录,或者在挂载命名空间里覆盖那个目录,这里都没有做,所以本机没有验证过。引擎本身的构建(CMake 和 `cargo build -p pinshuo-ibus`)在本机是通过的。
+- **NSIS 安装器(已验证):** `frontends/tsf/scripts/build-installer.sh <架构> --out <目录>` 需要 Fedora 的 `mingw-nsis-base`(提供 `/usr/bin/makensis`,版本 3.12),前提是 `scripts/build.sh <架构>` 已经产出 `dist/<架构>/`。x86_64、i686、aarch64 三个架构都能出 `pinshuo-windows-<架构>-setup.exe`(约 0.9 到 1.0 MB)。没有设 `PINSHUO_SIGN_CMD` 时会打印"stays unsigned",产物未签名。这里只验证了能构建,没有在 Windows 上运行过安装器。默认输出到 `frontends/tsf/`,`*.exe` 已被忽略,想保持目录干净就用 `--out`。
