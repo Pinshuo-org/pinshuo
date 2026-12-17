@@ -32,7 +32,7 @@
   - 密钥目录 `PINSHUO_AZURE_CONFIG_DIR`(默认 `$XDG_CONFIG_HOME/azure-speech-service`,里面要有 `credentials.env`,内容是 `AZURE_SPEECH_KEY` 和 `AZURE_SPEECH_REGION`)挂到容器的 `$XDG_CONFIG_HOME/azure-speech-service`。挂的是目录不是单个文件,这样编辑器替换文件后容器里读到的是新的。
   - 词表目录 `PINSHUO_VOCABULARY_DIR`(默认 `$XDG_DATA_HOME/taijie-ime/vocabulary`)可选,挂到 `/vocabulary`,里面 `voice-terms/`、`hotwords/` 的词作为短语提示交给 Azure(最多 500 条);目录不存在就不挂,识别照常,只是没有短语表。Gateway 自己也读这份词表,并在连接上整表下发(`SetVocabulary`,适配后端用 `--vocabulary` 声明,转成识别服务的 `vocabulary.set`;入口脚本只对 azure 打开)。收到过 Gateway 的词表之后以它为准(空表也算),没收到过时仍读这个目录。`sensevoice`、`funasr`、`qwen` 的识别服务没有热词接口,不声明,词表对它们只有 Gateway 的本地替换(决策 0008)。
   - 这一路会把录音上传到 Azure,和宿主机上的 `azure-speech-service` 一样。
-- 不再需要宿主机上对应的 `local-asr-service`、`funasr-asr-service`、`qwen-asr-service`、`azure-speech-service`;它们还在运行时只是多占内存(Qwen 约 3 GB),Azure 还会重复上传音频,可以停掉。`deploy/pinshuo.sh up` 在模型文件(azure 是 `credentials.env`)存在时就启动这些引擎,不再检查宿主机 socket。
+- 不再需要宿主机上对应的 `local-asr-service`、`funasr-asr-service`、`qwen-asr-service`、`azure-speech-service`;它们还在运行时只是多占内存(Qwen 约 3 GB),Azure 还会重复上传音频,可以停掉(这台机器上的 `funasr-asr-service`、`qwen-asr-service`、`azure-speech-service` 和 `xunfei-speech-service` 单元已在 2026-12-17 删除,`local-asr-service` 仍登记为临时、停用;单元登记在 fedora-service)。`deploy/pinshuo.sh up` 在模型文件(azure 是 `credentials.env`)存在时就启动这些引擎,不再检查宿主机 socket。
 
 ## 已知现象
 
