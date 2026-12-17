@@ -91,8 +91,10 @@ fn resolved_events_fill_in_the_text_and_the_candidate_page() {
     let hao = resolve_of(&c, "hao");
     c.gw.push_pinyin_event(resolved(ni.0, ni.1, 1, &["你", "尼", "泥"]));
     c.gw.push_pinyin_event(resolved(hao.0, hao.1, 2, &["好", "号", "浩"]));
-    assert!(c.host.pump_until(WAIT, || c.preedit() == "你 hao"));
-    assert_eq!(c.ctl.view().page.texts, ["好", "号", "浩"]);
+    // 光标在末段,预编辑显示的是拼音,"你 hao"在"hao"的结果到达之前就成立;
+    // 末段的候选页才说明两个事件都已处理(事件按顺序处理)。
+    assert!(c.host.pump_until(WAIT, || c.ctl.view().page.texts == ["好", "号", "浩"]));
+    assert_eq!(c.preedit(), "你 hao");
 
     // 选第二个候选并回车:整个组合一次上屏。
     assert!(c.press("2"));
@@ -115,7 +117,9 @@ fn a_stale_revision_is_ignored_and_ctrl_arrows_jump_between_segments() {
     c.gw.push_pinyin_event(resolved(n.0, n.1, 1, &["那"]));
     c.gw.push_pinyin_event(resolved(ni.0, ni.1, 2, &["你", "尼", "泥"]));
     c.gw.push_pinyin_event(resolved(hao.0, hao.1, 3, &["好"]));
-    assert!(c.host.pump_until(WAIT, || c.preedit() == "你 hao"));
+    // 同上:等末段("hao")的候选页出现,才说明 "ni" 和 "hao" 的结果都已处理,再移动光标。
+    assert!(c.host.pump_until(WAIT, || c.ctl.view().page.texts == ["好"]));
+    assert_eq!(c.preedit(), "你 hao");
 
     assert!(c.ctl.key_with_ctrl(keysym("Left")));
     assert_eq!(c.preedit(), "ni 好");
