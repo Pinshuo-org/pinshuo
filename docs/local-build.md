@@ -51,8 +51,21 @@ command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
 | fcitx5 前端(C++ 薄壳加 Rust 核心) | `cmake -S frontends/fcitx5 -B <构建目录> -G Ninja -DCMAKE_BUILD_TYPE=Debug` 再 `cmake --build <构建目录>` | 构建目录放在仓库外,测试 harness 只编译,运行要 fcitx5 环境(容器里的 `load`、`pinyin`、`voice`、`shell`) |
 | IBus 前端 | `cmake -S frontends/ibus -B <构建目录> -G Ninja` 再 `cmake --build <构建目录>`,或 `cargo build --locked -p pinshuo-ibus` | |
 | 界面辅助进程 | 在 `frontends/ui/` 里 `cargo build --locked`、`QT_QPA_PLATFORM=offscreen cargo test --locked` | 独立工作区。见下面"已知问题" |
+| 万象后端(真实 librime) | `cargo test --locked -p pinshuo-backend-wanxiang` | 需要 `librime-devel`。`build.rs` 没有监视头文件:先编过一次"无引擎"版本再装 `librime-devel`,缓存的 warning 会一直重放,真实 librime 测试(`real_rime*.rs`,`#![cfg(pinshuo_rime)]`)被整个跳过。装完运行 `cargo clean -p pinshuo-backend-wanxiang`,输出里不应再有"未找到 rime_api.h" |
 | libime 后端 | 在 `backends/libime/` 里 `cargo build --locked`、`cargo test --locked` | 独立工作区 |
 | Windows 前端(TSF) | `frontends/tsf/scripts/build.sh [x86_64\|i686\|aarch64]` | 产物在 `frontends/tsf/dist/<架构>/`。i686 会有一批 `LNK4099` 链接 warning(找不到 `libcmt.i386.pdb`),只影响调试符号 |
+
+## 本机运行 fcitx5 harness
+
+harness 是进程内的 fcitx5 加载测试,不需要启动 fcitx5 守护进程。本机已经有 fcitx5 在运行时,给它一套隔离的 `XDG_*` 目录并去掉 `WAYLAND_DISPLAY`、`DISPLAY`,不会碰到正在用的输入法。场景列表在 `frontends/fcitx5/tests/run-in-container.sh` 开头(`LOAD_MODES`、`PINYIN_SCENARIOS`、`VOICE_SCENARIOS`、`SHELL_SCENARIOS`),一个场景一个进程:
+
+```bash
+B=<构建目录>; H=$(mktemp -d); mkdir -p $H/{cfg,data,run,cache}; chmod 700 $H/run
+env -u WAYLAND_DISPLAY -u DISPLAY HOME=$H XDG_CONFIG_HOME=$H/cfg XDG_DATA_HOME=$H/data XDG_RUNTIME_DIR=$H/run XDG_CACHE_HOME=$H/cache \
+  timeout 120 $B/load-harness unix $B          # 其余程序:pinyin-harness、voice-shell-harness、shell-harness
+```
+
+Fedora 45 上 4 组全部通过:`load` 5 个、`pinyin` 18 个、`voice` 13 个、`shell` 6 个场景。
 
 ## 已知问题
 
@@ -60,3 +73,4 @@ command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
 - **只能在容器里跑的部分:** `frontends/ui/tests/run-in-container.sh overlay`(无头 sway、Xvfb、weston)、各前端的 `package`、`package-deb`,以及 fcitx5 的 `load`、`pinyin`、`voice`、`shell`(要真 fcitx5)。
 - **`--locked` 与锁文件:** `backends/libime` 是独立工作区,依赖根工作区的 crate。根工作区的依赖变了而它的 `Cargo.lock` 没更新时,`cargo build --locked` 会报 "cannot update the lock file"(青简后端同理,没有验证过)。在对应目录里运行 `cargo update --workspace` 并提交 `Cargo.lock`。
 - **只读检查别写锁文件:** 想看哪些包会变,用 `cargo update --workspace --dry-run`。
+- **NSIS 安装器:** `frontends/tsf/scripts/build-installer.sh` 需要 `makensis`,本机没有装,这条路径没有验证过(`dnf search nsis` 能看到 `mingw32-nsis`、`mingw64-nsis`,哪个带 `makensis` 没有确认)。
