@@ -191,6 +191,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinSegmentResolved", "texts", 4, "repeated string"),
     ("PinyinSegmentResolved", "lanes", 5, "repeated PinyinLane"),
     ("PinyinSegmentResolved", "done", 6, "bool"),
+    ("PinyinSegmentResolved", "consumed", 7, "repeated uint32"),
     ("PinyinEvent", "segment_resolved", 5, "PinyinSegmentResolved"),
     ("SpeechPressRequest", "session_id", 1, "string"),
     ("SpeechPressRequest", "speech_engines", 2, "repeated string"),

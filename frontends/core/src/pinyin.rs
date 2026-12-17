@@ -924,6 +924,7 @@ impl Inner {
                         Resolution {
                             snapshot: resolved.snapshot,
                             texts: resolved.texts.clone(),
+                            consumed: resolved.consumed.clone(),
                         },
                     );
                 }

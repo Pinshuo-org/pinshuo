@@ -18,6 +18,8 @@
 //!
 //! 这是原型:还没有接进 `pinyin.rs` 的控制器,也没有对应的协议。见决策 0021 的"实现情况"。
 
+use std::borrow::Cow;
+
 use crate::syllables;
 
 /// 段 id,在一次组合里唯一,不复用。
@@ -41,6 +43,42 @@ pub enum SegmentState {
 pub struct Resolution {
     pub snapshot: u64,
     pub texts: Vec<String>,
+    /// 与 `texts` 等长,每项是选中这个候选后消耗的字母数(决策 0047)。小于这一段字母数的只吃前缀。
+    /// 空(后端或旧 Gateway 没报)、长度不符、某项为 0 或超过字母数:都按整段处理,见 [`Resolution::normalize`]。
+    pub consumed: Vec<u32>,
+}
+
+impl Resolution {
+    /// 整理 `consumed`,使它与 `texts` 等长、每项在 1 到字母数之间;不合规的按整段。
+    ///
+    /// 后备推断:后端没报消耗字数时,Gateway 把候选都当整段。字母能干净地切成 `m` 个音节(没有打了一半的尾巴),
+    /// 候选又全是汉字、只有 `n < m` 个字时,它不可能拼出全部字母(一个字一个音节,`m` 是最少的音节数),
+    /// 按前 `n` 个音节算它的消耗,选中时剩下的字母另起一段(决策 0047)。含英文、标点或更长的词(预测)不动。
+    fn normalize(&mut self, letters: &str) {
+        let total = letters.len();
+        let whole = u32::try_from(total).unwrap_or(u32::MAX);
+        if self.consumed.len() != self.texts.len() {
+            self.consumed = vec![whole; self.texts.len()];
+        }
+        for c in &mut self.consumed {
+            if *c == 0 || *c > whole {
+                *c = whole;
+            }
+        }
+        let split = syllables::split(letters);
+        if split.syllables.is_empty() || !split.tail.is_empty() {
+            return;
+        }
+        for (text, c) in self.texts.iter().zip(self.consumed.iter_mut()) {
+            if *c != whole || !syllables::all_han(text) {
+                continue;
+            }
+            let n = text.chars().count();
+            if n < split.syllables.len() {
+                *c = u32::try_from(split.syllables[n - 1].end).unwrap_or(whole);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,21 +119,35 @@ impl Segment {
         let Some(resolution) = self.resolution.as_mut() else {
             return;
         };
+        let whole = u32::try_from(self.letters.len()).unwrap_or(u32::MAX);
         let pinned = if self.user_chosen {
-            resolution.texts.get(self.chosen).cloned()
+            resolution
+                .texts
+                .get(self.chosen)
+                .cloned()
+                .zip(resolution.consumed.get(self.chosen).copied())
         } else {
             None
         };
         let mut texts = self.refined.clone();
-        for text in &resolution.texts {
-            if !texts.contains(text) {
+        let mut consumed = vec![whole; texts.len()];
+        for (text, &c) in resolution.texts.iter().zip(&resolution.consumed) {
+            let seen = texts.iter().zip(&consumed).any(|(t, &k)| t == text && k == c);
+            if !seen {
                 texts.push(text.clone());
+                consumed.push(c);
             }
         }
         self.chosen = pinned
-            .and_then(|p| texts.iter().position(|t| *t == p))
+            .and_then(|(p, c)| {
+                texts
+                    .iter()
+                    .zip(&consumed)
+                    .position(|(t, &k)| *t == p && k == c)
+            })
             .unwrap_or(0);
         resolution.texts = texts;
+        resolution.consumed = consumed;
     }
 
     /// 从一段已有的文字切出来的段(决策 0046):带着那段文字作为"用户选中"的结果,马上要去向后端要候选;
@@ -114,6 +166,7 @@ impl Segment {
         segment.resolution = Some(Resolution {
             snapshot: 0,
             texts: vec![text],
+            consumed: vec![u32::try_from(segment.letters.len()).unwrap_or(u32::MAX)],
         });
         segment.user_chosen = true;
         segment.confirmed = confirmed;
@@ -124,6 +177,16 @@ impl Segment {
             supersedes: None,
         });
         segment
+    }
+
+    /// 给这一段装上一份现成的候选(都整段对得上它的字母)。
+    fn consumed_fill(&mut self, texts: Vec<String>, snapshot: u64) {
+        let whole = u32::try_from(self.letters.len()).unwrap_or(u32::MAX);
+        self.resolution = Some(Resolution {
+            snapshot,
+            consumed: vec![whole; texts.len()],
+            texts,
+        });
     }
 
     pub fn id(&self) -> SegmentId {
@@ -160,9 +223,35 @@ impl Segment {
             .map(String::as_str)
     }
 
-    /// 这一段在组合里显示的文字:选中的候选,没有就是原始字母(本地回显)。
-    pub fn display(&self) -> &str {
-        self.text().unwrap_or(&self.letters)
+    /// 选中的候选消耗了几个字母(决策 0047);没有解析结果时是整段。
+    pub fn chosen_consumed(&self) -> usize {
+        self.consumed_at(self.chosen)
+    }
+
+    /// 第 `index` 个候选消耗的字母数;没报、不合规都是整段。
+    fn consumed_at(&self, index: usize) -> usize {
+        let len = self.letters.len();
+        self.resolution
+            .as_ref()
+            .and_then(|r| r.consumed.get(index))
+            .map(|&c| c as usize)
+            .filter(|&c| c > 0 && c < len)
+            .unwrap_or(len)
+    }
+
+    /// 选中的候选只吃了这一段字母的前缀(剩下的字母还没有文字)。
+    pub fn is_partial(&self) -> bool {
+        self.text().is_some() && self.chosen_consumed() < self.letters.len()
+    }
+
+    /// 这一段在组合里显示的文字:选中的候选,没有就是原始字母(本地回显)。选中的候选只吃前缀时,
+    /// 后面接着没吃掉的字母,上屏也一样,不让字母凭空消失(决策 0047)。
+    pub fn display(&self) -> Cow<'_, str> {
+        match self.text() {
+            None => Cow::Borrowed(&self.letters),
+            Some(text) if !self.is_partial() => Cow::Borrowed(text),
+            Some(text) => Cow::Owned(format!("{text}{}", &self.letters[self.chosen_consumed()..])),
+        }
     }
 
     /// 字母变了(或刚建):作废旧结果和用户的选择,发一次新的解析请求,取代还没回来的旧请求。
@@ -386,10 +475,25 @@ impl SegmentedComposition {
             };
         } else {
             let Cursor { segment, offset } = self.cursor;
-            let target = &mut self.segments[segment];
-            target.letters.insert(offset, c);
-            target.edited(&mut effects);
-            self.cursor.offset += 1;
+            let finished = self.auto_chunk
+                && self.segments[segment].confirmed
+                && offset == self.segments[segment].letters.len();
+            if finished {
+                // 面板输入:光标在已确认(选中过)的段末,新字母另起一段,前面的选择不再被重新判断(决策 0047)。
+                let id = self.fresh_id();
+                let mut next = Segment::new(id, c.to_string());
+                next.edited(&mut effects);
+                self.segments.insert(segment + 1, next);
+                self.cursor = Cursor {
+                    segment: segment + 1,
+                    offset: 1,
+                };
+            } else {
+                let target = &mut self.segments[segment];
+                target.letters.insert(offset, c);
+                target.edited(&mut effects);
+                self.cursor.offset += 1;
+            }
         }
         self.plan_refine(&mut effects);
         effects
@@ -689,21 +793,70 @@ impl SegmentedComposition {
         true
     }
 
-    /// 选光标所在段当前页的第 `row` 项(数字键或鼠标点候选)。选中即确认这一段,光标跳到末尾。
-    pub fn select_in_page(&mut self, row: usize) -> bool {
-        let Some(segment) = self.focused_resolved() else {
-            return false;
-        };
+    /// 选光标所在段当前页的第 `row` 项(数字键或鼠标点候选)。没有这一项时返回 `None`,什么也不变。
+    ///
+    /// 选中整段候选即确认这一段,光标跳到末尾。选中的候选只吃了前缀(`consumed` 小于字母数)时,这一段按
+    /// 它吃掉的字母数拆成两段:左段带着选中的文字锁定,不再被重新判断;剩下的字母成为新的右段,光标落在它的末尾,
+    /// 接着打字或选词只影响右段(决策 0047)。要执行的事(右段的解析请求等)在返回值里。
+    pub fn select_in_page(&mut self, row: usize) -> Option<Vec<Effect>> {
+        let si = self.cursor.segment;
+        let segment = self.focused_resolved()?;
         let total = segment.resolution.as_ref().map_or(0, |r| r.texts.len());
         let index = segment.chosen / PAGE_SIZE * PAGE_SIZE + row;
         if row >= PAGE_SIZE || index >= total {
-            return false;
+            return None;
         }
         segment.chosen = index;
         segment.user_chosen = true;
+        let used = segment.consumed_at(index);
+        if used < segment.letters.len() {
+            return Some(self.split_after_pick(si, used));
+        }
         segment.confirmed = true;
         self.cursor = self.end_cursor();
-        true
+        Some(Vec::new())
+    }
+
+    /// 第 `si` 段选中了一个只吃前 `used` 个字母的候选:拆成左右两段(见 [`select_in_page`](Self::select_in_page))。
+    /// 左段用原来候选里同样吃 `used` 个字母的那些(整段对得上它的字母),不用再向后端要;右段向后端要候选。
+    fn split_after_pick(&mut self, si: usize, used: usize) -> Vec<Effect> {
+        let old = self.segments.remove(si);
+        let mut effects = Vec::new();
+        if let Some(revision) = old.in_flight {
+            effects.push(Effect::Cancel {
+                id: old.id,
+                revision,
+            });
+        }
+        let resolution = old.resolution.unwrap_or_default();
+        let (mut texts, mut chosen) = (Vec::new(), 0);
+        for (i, text) in resolution.texts.iter().enumerate() {
+            if resolution.consumed.get(i).map(|&c| c as usize) == Some(used) {
+                if i == old.chosen {
+                    chosen = texts.len();
+                }
+                texts.push(text.clone());
+            }
+        }
+        let left_id = self.fresh_id();
+        let mut left = Segment::new(left_id, old.letters[..used].to_owned());
+        left.revision = 1;
+        left.consumed_fill(texts, resolution.snapshot);
+        left.chosen = chosen;
+        left.user_chosen = true;
+        left.confirmed = true;
+        let right_id = self.fresh_id();
+        let mut right = Segment::new(right_id, old.letters[used..].to_owned());
+        right.edited(&mut effects);
+        let right_len = right.letters.len();
+        self.segments.insert(si, left);
+        self.segments.insert(si + 1, right);
+        self.cursor = Cursor {
+            segment: si + 1,
+            offset: right_len,
+        };
+        self.plan_refine(&mut effects);
+        effects
     }
 
     // -- 解析结果 -----------------------------------------------------------
@@ -731,20 +884,32 @@ impl SegmentedComposition {
             }
         }
         let pinned = if segment.user_chosen {
-            segment.text().map(str::to_owned)
+            segment
+                .text()
+                .map(str::to_owned)
+                .map(|text| (text, segment.chosen_consumed() as u32))
         } else {
             None
         };
         let mut resolution = resolution;
+        resolution.normalize(&segment.letters);
         match pinned {
-            Some(text) => match resolution.texts.iter().position(|t| *t == text) {
-                Some(index) => segment.chosen = index,
-                None => {
-                    let at = segment.chosen.min(resolution.texts.len());
-                    resolution.texts.insert(at, text);
-                    segment.chosen = at;
+            Some((text, used)) => {
+                let found = resolution
+                    .texts
+                    .iter()
+                    .zip(&resolution.consumed)
+                    .position(|(t, &c)| *t == text && c == used);
+                match found {
+                    Some(index) => segment.chosen = index,
+                    None => {
+                        let at = segment.chosen.min(resolution.texts.len());
+                        resolution.texts.insert(at, text);
+                        resolution.consumed.insert(at, used);
+                        segment.chosen = at;
+                    }
                 }
-            },
+            }
             None => segment.chosen = 0,
         }
         segment.resolution = Some(resolution);
@@ -811,7 +976,7 @@ impl SegmentedComposition {
             && self.cursor.segment > 0
             && self.segments[0].resolution.is_some()
         {
-            text.push_str(self.segments[0].display());
+            text.push_str(&self.segments[0].display());
             self.segments.remove(0);
             self.cursor.segment -= 1;
         }
@@ -848,7 +1013,7 @@ impl SegmentedComposition {
             if i == index {
                 continue;
             }
-            if segment.state() != SegmentState::Locked {
+            if segment.state() != SegmentState::Locked || segment.is_partial() {
                 return None;
             }
             let text = segment.text()?;
@@ -951,6 +1116,9 @@ impl SegmentedComposition {
     /// 第 `index` 段按字对齐的结果:有解析结果、选中项全是汉字、字母恰好切成同样多的音节。至少两个字才算(一个字就是整段)。
     fn chunks_of(&self, index: usize) -> Option<Vec<syllables::Chunk>> {
         let segment = self.segments.get(index)?;
+        if segment.is_partial() {
+            return None;
+        }
         let chunks = syllables::align(&segment.letters, segment.text()?)?;
         (chunks.len() >= 2).then_some(chunks)
     }
@@ -1068,7 +1236,7 @@ impl SegmentedComposition {
                     let text = if self.auto_chunk && (focused || segment.text().is_none()) {
                         spaced(&segment.letters)
                     } else {
-                        segment.display().to_owned()
+                        segment.display().into_owned()
                     };
                     chips.push(ChipView {
                         text,
@@ -1097,12 +1265,12 @@ impl SegmentedComposition {
                 cursor_byte = preedit.len() + self.cursor.offset;
                 preedit.push_str(&segment.letters);
             } else {
-                preedit.push_str(segment.display());
+                preedit.push_str(&segment.display());
             }
             segments.push(SegmentView {
                 id: segment.id,
                 letters: segment.letters.clone(),
-                text: segment.display().to_owned(),
+                text: segment.display().into_owned(),
                 state: segment.state(),
                 focused,
             });
@@ -1224,6 +1392,7 @@ mod tests {
                         Resolution {
                             snapshot,
                             texts: lookup(&letters),
+                            ..Default::default()
                         },
                     )
                 })
@@ -1252,7 +1421,7 @@ mod tests {
     fn texts(c: &SegmentedComposition) -> Vec<String> {
         c.segments()
             .iter()
-            .map(|s| s.display().to_owned())
+            .map(|s| s.display().into_owned())
             .collect()
     }
 
@@ -1621,7 +1790,7 @@ mod tests {
         assert!(c.focus_segment(0));
         let page = c.view().candidates.expect("光标段有候选");
         assert_eq!(page.texts, vec!["你", "尼", "泥"]);
-        assert!(c.select_in_page(1));
+        assert!(c.select_in_page(1).is_some());
         assert_eq!(c.segments()[0].display(), "尼");
         assert_eq!(c.segments()[0].state(), SegmentState::Locked);
         assert_eq!(
@@ -1639,6 +1808,7 @@ mod tests {
         let updated = Resolution {
             snapshot: 2,
             texts: vec!["泥".into(), "你".into(), "尼".into(), "拟".into()],
+            ..Default::default()
         };
         assert!(c.resolved(id, rev, updated));
         assert_eq!(c.segments()[0].display(), "尼");
@@ -1646,6 +1816,7 @@ mod tests {
         let gone = Resolution {
             snapshot: 3,
             texts: vec!["泥".into(), "你".into(), "拟".into()],
+            ..Default::default()
         };
         assert!(c.resolved(id, rev, gone));
         assert_eq!(c.segments()[0].display(), "尼");
@@ -1655,7 +1826,8 @@ mod tests {
             rev,
             Resolution {
                 snapshot: 3,
-                texts: vec!["x".into()]
+                texts: vec!["x".into()],
+                ..Default::default()
             }
         ));
         assert_eq!(c.segments()[0].display(), "尼");
@@ -1668,7 +1840,7 @@ mod tests {
         type_str(&mut c, &mut p, "ni ");
         p.answer_all(&mut c, 1);
         assert!(c.focus_segment(0));
-        assert!(c.select_in_page(2));
+        assert!(c.select_in_page(2).is_some());
         assert_eq!(c.segments()[0].display(), "泥");
         assert!(c.focus_segment(0));
         p.take(c.type_letter('h'));
@@ -1691,8 +1863,8 @@ mod tests {
         assert_eq!((page.page_index, page.highlight_in_page), (1, 0));
         assert_eq!(page.texts, vec!["码", "蚂"]);
         assert!(!c.page_down(), "没有第三页");
-        assert!(!c.select_in_page(2), "第二页只有两项");
-        assert!(c.select_in_page(1));
+        assert!(c.select_in_page(2).is_none(), "第二页只有两项");
+        assert!(c.select_in_page(1).is_some());
         assert_eq!(c.segments()[0].display(), "蚂");
         assert!(c.page_up());
         assert!(c.highlight_next());
@@ -1749,6 +1921,7 @@ mod tests {
             Resolution {
                 snapshot: 1,
                 texts: lookup("ni"),
+                ..Default::default()
             },
         );
         c.resolved(
@@ -1757,6 +1930,7 @@ mod tests {
             Resolution {
                 snapshot: 1,
                 texts: lookup("hao"),
+                ..Default::default()
             },
         );
         let effects = c.commit_all();
@@ -1794,7 +1968,8 @@ mod tests {
             revision,
             Resolution {
                 snapshot: 1,
-                texts: vec!["好".into()]
+                texts: vec!["好".into()],
+                ..Default::default()
             }
         ));
     }
@@ -1844,6 +2019,7 @@ mod tests {
             Resolution {
                 snapshot: 1,
                 texts: lookup("ni"),
+                ..Default::default()
             },
         );
         let effects = c.drain_committable(CommitPolicy::Window(1));
@@ -1877,6 +2053,7 @@ mod tests {
             Resolution {
                 snapshot: 1,
                 texts: lookup("ni"),
+                ..Default::default()
             },
         );
         let view = c.view();
@@ -2183,5 +2360,188 @@ mod tests {
         p.answer_all(&mut c, 1); // 候选是 你h:不是全汉字
         assert_eq!(chips(&c).len(), 1);
         assert!(c.isolate(0, 0).is_empty());
+    }
+    // -- 选中只吃前缀的候选(决策 0047) ------------------------------------------
+
+    /// 一个段 `nihaoshijie`,候选带消耗字母数:整句 11 个,"你好"吃前 5 个,"你"吃前 2 个。
+    fn prefix_segment(auto_chunk: bool) -> (SegmentedComposition, Pending) {
+        let mut c = SegmentedComposition::new();
+        c.set_auto_chunk(auto_chunk);
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "nihaoshijie");
+        let (id, revision, letters) = p.0.last().cloned().unwrap();
+        assert_eq!(letters, "nihaoshijie");
+        p.0.clear();
+        assert!(c.resolved(
+            id,
+            revision,
+            Resolution {
+                snapshot: 1,
+                texts: vec!["你好世界".into(), "你好".into(), "你".into()],
+                consumed: vec![11, 5, 2],
+            }
+        ));
+        (c, p)
+    }
+
+    fn resolve_letters(effects: &[Effect]) -> Vec<&str> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Resolve { letters, .. } => Some(letters.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn picking_a_prefix_candidate_splits_off_the_rest_and_typing_only_touches_the_rest() {
+        for auto_chunk in [true, false] {
+            let (mut c, mut p) = prefix_segment(auto_chunk);
+            let effects = c.select_in_page(1).expect("第二项存在"); // 你好,吃前 5 个字母
+            assert!(resolve_letters(&effects).contains(&"shijie"), "剩下的字母去向后端要候选");
+            assert_eq!(c.segments().len(), 2);
+            let (left, right) = (&c.segments()[0], &c.segments()[1]);
+            assert_eq!((left.letters(), left.display().as_ref()), ("nihao", "你好"));
+            assert_eq!(left.state(), SegmentState::Locked);
+            assert_eq!((right.letters(), right.state()), ("shijie", SegmentState::Pending));
+            assert_eq!(c.cursor(), Cursor { segment: 1, offset: 6 }, "光标落在剩下那段的末尾");
+            let left_revision = left.revision();
+            p.take(effects);
+
+            // 接着打字:只有右段重新解析,左段的选择和修订号都不动,也不会有整串的请求。
+            let effects = c.type_letter('x');
+            assert_eq!(resolve_letters(&effects), vec!["shijiex"]);
+            assert_eq!(c.segments().len(), 2);
+            assert_eq!(c.segments()[0].display(), "你好");
+            assert_eq!(c.segments()[0].revision(), left_revision);
+            assert_eq!(c.segments()[1].letters(), "shijiex");
+        }
+    }
+
+    #[test]
+    fn the_left_piece_of_a_split_keeps_only_candidates_that_fit_its_letters() {
+        let (mut c, _) = prefix_segment(true);
+        c.select_in_page(1).unwrap();
+        let left = c.segments()[0].resolution().unwrap();
+        assert_eq!(left.texts, vec!["你好"]);
+        assert_eq!(left.consumed, vec![5]);
+        assert!(c.focus_segment(0));
+        assert_eq!(c.view().candidates.unwrap().texts, vec!["你好"]);
+    }
+
+    #[test]
+    fn picking_a_whole_candidate_does_not_split() {
+        let (mut c, _) = prefix_segment(true);
+        let effects = c.select_in_page(0).unwrap();
+        assert!(effects.is_empty());
+        assert_eq!(c.segments().len(), 1);
+        assert_eq!(c.segments()[0].display(), "你好世界");
+    }
+
+    #[test]
+    fn highlighting_a_prefix_candidate_never_drops_the_rest_of_the_letters() {
+        let (mut c, _) = prefix_segment(true);
+        assert!(c.highlight_next()); // 你好,只吃前 5 个字母
+        assert_eq!(c.segments()[0].display(), "你好shijie");
+        assert!(c.segments()[0].is_partial());
+        assert_eq!(c.view().segments[0].text, "你好shijie");
+        let effects = c.commit_all();
+        assert_eq!(effects, vec![Effect::Commit("你好shijie".into())]);
+    }
+
+    #[test]
+    fn a_prefix_candidate_is_not_chunked_or_used_as_refinement_context() {
+        let (mut c, _) = prefix_segment(true);
+        assert!(c.highlight_next());
+        assert_eq!(chips(&c).len(), 1, "对不上整段的候选不按字分格");
+        assert!(c.isolate(0, 0).is_empty());
+    }
+
+    #[test]
+    fn typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode() {
+        for auto_chunk in [true, false] {
+            let mut c = SegmentedComposition::new();
+            c.set_auto_chunk(auto_chunk);
+            let mut p = Pending::default();
+            type_str(&mut c, &mut p, "nihao");
+            p.answer_all(&mut c, 1);
+            assert!(c.select_in_page(0).is_some());
+            assert_eq!(c.segments()[0].display(), "你好");
+            let revision = c.segments()[0].revision();
+            let effects = c.type_letter('s');
+            if auto_chunk {
+                assert_eq!(c.segments().len(), 2, "确认过的段不再被追加");
+                assert_eq!(c.segments()[0].display(), "你好");
+                assert_eq!(c.segments()[0].revision(), revision);
+                assert_eq!(c.cursor(), Cursor { segment: 1, offset: 1 });
+                assert_eq!(resolve_letters(&effects), vec!["s"]);
+            } else {
+                assert_eq!(c.segments().len(), 1, "0021:追加到同一段,选择作废");
+                assert_eq!(c.segments()[0].letters(), "nihaos");
+                assert_eq!(c.segments()[0].state(), SegmentState::Pending);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_consumed_list_is_read_as_whole_segments() {
+        // 文字都不比音节少,推断也不会把它们当前缀:坏的 consumed 就是整段。
+        for consumed in [vec![], vec![5], vec![0, 0, 0], vec![99, 99, 99]] {
+            let mut c = SegmentedComposition::new();
+            let mut p = Pending::default();
+            type_str(&mut c, &mut p, "nihaoshijie");
+            let (id, revision, _) = p.0.last().cloned().unwrap();
+            let texts: Vec<String> = ["你好世界", "你好视界", "你好世界啊"].map(String::from).to_vec();
+            assert!(c.resolved(id, revision, Resolution { snapshot: 1, texts, consumed: consumed.clone() }));
+            let effects = c.select_in_page(2).unwrap();
+            assert!(effects.is_empty(), "{consumed:?}");
+            assert_eq!(c.segments().len(), 1, "{consumed:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_update_keeps_a_chosen_prefix_candidate_by_text_and_length() {
+        let (mut c, _) = prefix_segment(false);
+        assert!(c.highlight_next()); // 你好 / 5
+        let (id, revision) = (c.segments()[0].id(), c.segments()[0].revision());
+        // 新结果里还有它:跟过去,连同消耗的长度。
+        let texts = ["你好世界", "你好世界啊", "你好"].map(String::from).to_vec();
+        assert!(c.resolved(id, revision, Resolution { snapshot: 2, texts, consumed: vec![11, 11, 5] }));
+        assert_eq!((c.segments()[0].chosen(), c.segments()[0].chosen_consumed()), (2, 5));
+        // 新结果里没有它:插回原来的位置,长度不丢,显示仍带着没吃掉的字母。
+        let texts = vec!["你好世界".to_string()];
+        assert!(c.resolved(id, revision, Resolution { snapshot: 3, texts, consumed: vec![11] }));
+        assert_eq!((c.segments()[0].chosen(), c.segments()[0].chosen_consumed()), (1, 5));
+        assert_eq!(c.segments()[0].display(), "你好shijie");
+    }
+
+    #[test]
+    fn candidates_with_fewer_characters_than_syllables_are_read_as_prefixes_when_nothing_was_reported() {
+        let mut c = SegmentedComposition::new();
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "nihaoshijie");
+        let (id, revision, _) = p.0.last().cloned().unwrap();
+        // 后端没报消耗字数(consumed 为空):你好 只有 2 个字,而 nihaoshijie 至少 4 个音节,它不可能吃下全部字母。
+        let texts = ["你好世界", "你好", "你", "Hello", "你好世界啊"].map(String::from).to_vec();
+        assert!(c.resolved(id, revision, Resolution { snapshot: 1, texts, ..Default::default() }));
+        let r = c.segments()[0].resolution().unwrap();
+        assert_eq!(r.consumed, vec![11, 5, 2, 11, 11], "英文和更长的预测不动");
+        let effects = c.select_in_page(1).unwrap();
+        assert_eq!(resolve_letters(&effects), vec!["shijie"]);
+        assert_eq!(c.segments()[0].display(), "你好");
+    }
+
+    #[test]
+    fn an_unfinished_syllable_or_initials_are_never_guessed_as_prefixes() {
+        for letters in ["nihaosh", "nhsj"] {
+            let mut c = SegmentedComposition::new();
+            let mut p = Pending::default();
+            type_str(&mut c, &mut p, letters);
+            let (id, revision, _) = p.0.last().cloned().unwrap();
+            let texts = vec!["你好".to_string()];
+            assert!(c.resolved(id, revision, Resolution { snapshot: 1, texts, ..Default::default() }));
+            assert!(!c.segments()[0].is_partial(), "{letters}");
+        }
     }
 }

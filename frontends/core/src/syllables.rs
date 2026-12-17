@@ -165,6 +165,11 @@ pub fn split(letters: &str) -> Split {
     }
 }
 
+/// 文字非空且全是汉字。
+pub fn all_han(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_han)
+}
+
 fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2a6df)
 }

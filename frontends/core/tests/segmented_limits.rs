@@ -42,6 +42,7 @@ fn resolved(segment_id: u64, revision: u64, snapshot: u64, texts: &[&str]) -> pb
             snapshot,
             texts: texts.iter().map(|t| t.to_string()).collect(),
             lanes: Vec::new(),
+            consumed: Vec::new(),
             done: true,
         })),
     }

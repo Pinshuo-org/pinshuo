@@ -1647,6 +1647,27 @@ async fn typing_a_segment_one_letter_at_a_time_sends_each_key_to_each_backend_on
 }
 
 #[tokio::test]
+async fn segment_results_say_how_many_letters_each_candidate_consumes() {
+    let mut rig = rig(words_rig()).await;
+    let session = open(&mut rig.client).await;
+    let mut events = open_events(&mut rig.client, &session).await;
+
+    // 整段对得上:消耗的字母数等于这一段的字母数。
+    let whole = resolve_final(&mut rig.client, &mut events, &session, 1, 1, "nihao").await;
+    assert_eq!(whole.consumed.len(), whole.texts.len(), "{whole:?}");
+    let at = whole.texts.iter().position(|t| t == "你好").expect("有你好");
+    assert_eq!(whole.consumed[at], 5);
+
+    // 整段对不上、只有前缀有词条:候选只吃前缀,剩下的字母前端接着解析(决策 0047)。
+    let prefix = resolve_final(&mut rig.client, &mut events, &session, 2, 1, "nihaowoshi").await;
+    assert_eq!(prefix.consumed.len(), prefix.texts.len(), "{prefix:?}");
+    let at = prefix.texts.iter().position(|t| t == "你好").unwrap_or_else(|| panic!("有只吃前缀的你好:{prefix:?}"));
+    assert_eq!(prefix.consumed[at], 5, "{prefix:?}");
+    assert!(prefix.consumed.iter().all(|&c| (1..=10).contains(&c)), "{prefix:?}");
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn an_incremental_answer_equals_a_fresh_replay_of_the_same_letters() {
     let mut rig = rig(words_rig()).await;
     let session = open(&mut rig.client).await;

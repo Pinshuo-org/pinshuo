@@ -395,7 +395,11 @@ impl Run {
             if i > 0 {
                 expect.push(' ');
             }
-            expect.push_str(if i == cursor_seg { s.letters() } else { s.display() });
+            if i == cursor_seg {
+                expect.push_str(s.letters());
+            } else {
+                expect.push_str(&s.display());
+            }
         }
         if self.c.has_trailing_space() {
             expect.push(' ');
@@ -501,7 +505,7 @@ impl Run {
                     s.resolution()
                         .is_some_and(|r| row < PAGE_SIZE && s.chosen() / PAGE_SIZE * PAGE_SIZE + row < r.texts.len())
                 });
-                let ok = self.c.select_in_page(row);
+                let ok = self.c.select_in_page(row).is_some();
                 if ok != expect_ok {
                     self.fail(&format!("选第{row}项:返回 {ok},应为 {expect_ok}"));
                 }
@@ -558,7 +562,7 @@ impl Run {
             Some((rev, old, _, _)) if *rev == revision && old.is_none_or(|o| snapshot > o)
         );
         let before_view = self.c.view();
-        let used = self.c.resolved(id, revision, Resolution { snapshot, texts: candidates_for(&letters) });
+        let used = self.c.resolved(id, revision, Resolution { snapshot, texts: candidates_for(&letters), ..Default::default() });
         if used != expect_used {
             self.fail(&format!("答复被{}采用,应{}", if used { "" } else { "不" }, if expect_used { "采用" } else { "丢弃" }));
         }

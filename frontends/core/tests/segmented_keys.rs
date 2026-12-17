@@ -35,6 +35,10 @@ fn candidates(letters: &str) -> Vec<String> {
         ("ni", &["你", "尼", "泥"]),
         ("hao", &["好", "号", "浩"]),
         ("ma", &["吗", "妈", "马", "骂", "麻", "码", "蚂"]),
+        // 整句,加两个只对上前缀的候选(后端没报消耗字数:由前端按字数和音节数推断,决策 0047)。
+        ("nihaoshijie", &["你好世界", "你好", "你"]),
+        ("nihaoyanizhidaoma", &["你好呀你知道吗", "你好呀", "你好"]),
+        ("nizhidaoma", &["你知道吗", "你知道"]),
     ];
     table
         .iter()
@@ -79,7 +83,7 @@ impl Rig {
         *self.answered.borrow_mut() += todo.len();
         for (id, revision, letters) in todo {
             *self.snapshot.borrow_mut() += 1;
-            self.input.resolved(id, revision, Resolution { snapshot: *self.snapshot.borrow(), texts: candidates(&letters) });
+            self.input.resolved(id, revision, Resolution { snapshot: *self.snapshot.borrow(), texts: candidates(&letters), ..Default::default() });
         }
     }
 
@@ -596,4 +600,60 @@ fn panel_return_while_waiting_for_space_commit_sends_english() {
     assert!(rig.press("Return"));
     rig.answer_pending();
     assert_eq!(rig.commits().concat(), "ni");
+}
+
+// -- 面板输入:整句打完,逐批选词(决策 0047) ---------------------------------------
+
+/// 一口气打完整句,数字键选前两个字,接着打字:选好的不再被重新判断,只有后面的字母重新解析,最后整句上屏。
+#[test]
+fn panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest() {
+    let rig = panel_rig();
+    rig.type_text("nihaoshijie");
+    rig.answer_pending();
+    assert_eq!(rig.page(), ["你好世界", "你好", "你"]);
+
+    assert!(rig.press("2")); // 你好,只吃 nihao
+    let view = rig.host.last_view().unwrap();
+    assert!(view.preedit.starts_with("你好 "), "前两个字已定下:{}", view.preedit);
+    rig.answer_pending();
+
+    let before = rig.resolver.requests.borrow().len();
+    rig.type_text("x");
+    let asked: Vec<String> = rig.resolver.requests.borrow()[before..].iter().map(|r| r.2.clone()).collect();
+    assert_eq!(asked, ["shijiex"], "只判断后面的字母,不带 nihao");
+    rig.answer_pending();
+
+    assert!(rig.press("space"));
+    assert_eq!(rig.commits().concat(), "你好SHIJIEX", "前面选好的原样上屏,后面的字母一个不丢");
+}
+
+/// 再选一次:剩下的部分也可以继续逐批确认,每一批都不影响已经定下的。
+#[test]
+fn panel_can_pick_batch_after_batch() {
+    let rig = panel_rig();
+    rig.type_text("nihaoshijie");
+    rig.answer_pending();
+    assert!(rig.press("2"));
+    rig.answer_pending();
+    // 光标在剩下的那段上,候选只是它的;整句精修(0046 第 8 条)借左边已选的"你好"把"世界"排到最前。
+    assert_eq!(rig.page(), ["世界", "SHIJIE"]);
+    assert!(rig.press("1"));
+    assert!(rig.press("space"));
+    assert_eq!(rig.commits().concat(), "你好世界");
+}
+
+/// 用户报告的整句:选了"你好呀"以后,后面的 nizhidaoma 不能没有。
+#[test]
+fn panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest() {
+    let rig = panel_rig();
+    rig.type_text("nihaoyanizhidaoma");
+    rig.answer_pending();
+    assert_eq!(rig.page(), ["你好呀你知道吗", "你好呀", "你好"]);
+    assert!(rig.press("2"));
+    let preedit = rig.host.last_view().unwrap().preedit;
+    assert_eq!(preedit, "你好呀 nizhidaoma", "{preedit}");
+    rig.answer_pending();
+    assert_eq!(rig.page()[0], "你知道吗");
+    assert!(rig.press("space"));
+    assert_eq!(rig.commits().concat(), "你好呀你知道吗");
 }

@@ -563,12 +563,12 @@ async fn lane_work(
         .map(|n| letters_before(&result.preedit, n))
         .collect();
     let worked = started.elapsed();
-    let full = text.len() as u32;
+    // 只吃前缀的候选也留下,带着消耗的字母数交给前端(决策 0047);融合时整段候选排在前面。
     let (texts, consumed): (Vec<String>, Vec<u32>) = list
         .texts
         .into_iter()
         .zip(consumed)
-        .filter(|(text, n)| !text.is_empty() && *n == full)
+        .filter(|(text, n)| !text.is_empty() && *n >= 1)
         .unzip();
     Some(LaneAnswer {
         texts,
@@ -618,16 +618,16 @@ fn emit(
 ) {
     let mut ordered: Vec<LaneList> = lists.to_vec();
     ordered.sort_by_key(|list| list.lane);
-    let texts: Vec<String> = merge(&ordered, total, MAX_TEXTS)
-        .into_iter()
-        .map(|merged| merged.text)
-        .collect();
+    let merged = merge(&ordered, total, MAX_TEXTS);
+    let consumed: Vec<u32> = merged.iter().map(|m| m.consumed).collect();
+    let texts: Vec<String> = merged.into_iter().map(|m| m.text).collect();
     let _ = events.send(pinyin_event::Event::SegmentResolved(
         pb::PinyinSegmentResolved {
             segment_id,
             revision,
             snapshot: core.segments.next_snapshot(),
             texts,
+            consumed,
             lanes: lanes
                 .iter()
                 .zip(drawn)

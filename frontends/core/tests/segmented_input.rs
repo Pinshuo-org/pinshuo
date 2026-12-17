@@ -92,6 +92,7 @@ impl Rig {
                 Resolution {
                     snapshot: *self.snapshot.borrow(),
                     texts: candidates(&letters),
+                    ..Default::default()
                 },
             );
         }
@@ -230,6 +231,7 @@ fn late_and_stale_answers_are_dropped() {
         Resolution {
             snapshot: 99,
             texts: vec!["错".into()],
+            ..Default::default()
         },
     );
     assert_eq!(rig.page(), vec!["你", "尼", "泥"]);

@@ -658,7 +658,8 @@ message PinyinCandidatesUpdated {
 
 // 一段的解析结果(决策 0021)。同一个 (segment_id, revision) 可能推送多次:先到的后端先给出候选,
 // 其余后端到了再融合出更好的;每次 snapshot 都比上一次大(整个会话内单调递增,跨段、跨修订也是)。
-// 前端对同一修订只采用 snapshot 更高的结果。texts 只含能整段对上这串字母的候选,按融合后的顺序。
+// 前端对同一修订只采用 snapshot 更高的结果。texts 按融合后的顺序,整段对上这串字母的候选排在只吃一个前缀的候选之前,
+// 两种都会出现:一个候选吃了几个字母看 consumed(决策 0047)。
 message PinyinSegmentResolved {
   uint64 segment_id = 1;
   uint64 revision = 2;
@@ -668,6 +669,9 @@ message PinyinSegmentResolved {
   repeated PinyinLane lanes = 5;
   // 为真:这是这次请求的最后一次推送(所有参与的后端都答了或被放弃)。没有一个后端给出候选时 texts 为空。
   bool done = 6;
+  // 与 texts 等长,每项是选中这个候选后消耗的字母数(1 到这一段的字母数);等于字母数的是整段候选,小于的只吃前缀,
+  // 剩下的字母要接着解析。长度不符、没有提供,或某项为 0、超过字母数,一律当作整段。
+  repeated uint32 consumed = 7;
 }
 
 message PinyinEvent {
