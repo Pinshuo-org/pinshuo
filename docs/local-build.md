@@ -56,9 +56,7 @@ command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
 
 ## 已知问题
 
-- **UI 会话测试:** `frontends/ui/src/session_tests.rs` 的 `choice_gives_way_to_the_final_text`、`voice_panel_is_shown`、`voice_verification_runs_through_its_stages` 在本机失败,等 `scene-2.png` 超时(语音"完成"那一幕没有渲染出截图)。同一份代码在容器里全部通过(`frontends/ui/tests/run-in-container.sh test`:322 个通过,0 个失败,31 个忽略)。
-  - 本机加 `QT_QUICK_BACKEND=software`、`--test-threads=1` 仍然失败,所以不是渲染后端或并发造成的。
-  - 把 `PINSHUO_UI_SNAPSHOT_MS` 调到 100 到 300,前两个通过,第三个在测试里固定了延迟,调不动。
-  - 原因没有查清,怀疑和宿主的 Qt 版本或时序有关。UI 的测试以容器结果为准。
+- **UI 会话测试读开发机的配置(已修):** 辅助进程启动时会读 `~/.config/kdeglobals` 和 `~/.config/pinshuo/`。KDE 里把动画调快(`AnimationDurationFactor=0.5`)后,语音"完成"那一幕的停留缩短一半,`session_tests` 里的 `choice_gives_way_to_the_final_text`、`voice_panel_is_shown`、`voice_verification_runs_through_its_stages` 就等不到 `scene-2.png`,超时失败。容器里没有这份配置,所以容器里一直是通过的。现在 `Helper::spawn_with_env` 把 `XDG_CONFIG_HOME` 和 `APPDATA` 指向每个测试自己的临时目录,本机和容器结果一致(322 个通过,0 个失败,31 个忽略)。以后新写会启动辅助进程的测试,也要隔离配置目录。
+- **只能在容器里跑的部分:** `frontends/ui/tests/run-in-container.sh overlay`(无头 sway、Xvfb、weston)、各前端的 `package`、`package-deb`,以及 fcitx5 的 `load`、`pinyin`、`voice`、`shell`(要真 fcitx5)。
 - **`--locked` 与锁文件:** `backends/libime` 是独立工作区,依赖根工作区的 crate。根工作区的依赖变了而它的 `Cargo.lock` 没更新时,`cargo build --locked` 会报 "cannot update the lock file"(青简后端同理,没有验证过)。在对应目录里运行 `cargo update --workspace` 并提交 `Cargo.lock`。
 - **只读检查别写锁文件:** 想看哪些包会变,用 `cargo update --workspace --dry-run`。
