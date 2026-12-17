@@ -49,3 +49,5 @@
 | [0044](0044-lexicon-sentence-correction.md) | 个人词库的整句修正:在投票得到的句子上把词库里的写法替进去,作为紧跟其后的候选;分数过首位阈值才排第一;`lexicon_correct` 开关,缺省打开 |
 | [0045](0045-gateway-owns-microphone.md) | Gateway 统一采集麦克风,经 `SpeechAudio` 双向流推给声明了 `audio-input` 的后端,缓存按下以来的音频供后端重试时重发(已接受;改写 0007 的各引擎自读麦克风) |
 | [0046](0046-panel-input-auto-chunk.md) | 面板输入:设置项 `pinyin-input=panel` 打开 0021 的流式模式并自动按字切块(本地音节切分,一个字对一个音节),点分段条上的一个字把它隔出来、左右锁定,只改这一块;默认 `classic`(提议,补充 0021) |
+| [0047](0047-prefix-candidate-batches.md) | 面板输入:选中只吃前缀的候选时按消耗的字母数拆段,左段锁定、剩下的字母另起一段继续解析,确认过的段后面再打字另起新段;协议 `PinyinSegmentResolved` 加可选字段 `consumed`,Gateway 放开前缀候选,前端按字数和音节数后备推断(提议,补充 0021、0046) |
+| [0048](0048-gateway-mounts-audio-socket-by-default.md) | `deploy/pinshuo.sh` 默认把宿主机音频 socket 挂给 Gateway(有才挂),`PINSHUO_AUDIO_INPUT=0` 才不挂;`up` 和 `restart-asr` 在识别容器已是 `--audio-input` 而 Gateway 没挂时警告(已接受,补充 0045) |

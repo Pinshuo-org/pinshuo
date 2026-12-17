@@ -64,3 +64,4 @@
   - 后端自己缓存音频再重试。省得改 Gateway,但每个后端都得各写一份缓存和重放,Gateway 也还是看不到音频。
   - 让后端从 Gateway 拉音频(Gateway 做 gRPC 服务端)。方向和现有的"Gateway 是客户端、后端是服务端"相反,Gateway 要多开一个监听。
   - 单向的客户端流(没有反向的 `replay`)。后端要重发就得让 Gateway 另开一条新流,而 Gateway 不知道后端什么时候需要,只能靠轮询的结果间接触发,绕。
+- **Gateway 的音频 socket 默认挂(2026-12-16,决策 0048):** `deploy/pinshuo.sh` 不再要求带 `PINSHUO_AUDIO_INPUT=1` 才给 Gateway 挂宿主机的音频 socket,有就挂;识别容器那一半的开关不变。

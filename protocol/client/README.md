@@ -46,7 +46,7 @@ Gateway 在多拼音后端(`pinyin_engines` 两个以上)时可以学习用户�
 
 1. 先开 `PinyinEvents`(没开时 `PinyinResolve` 返回 `INVALID_REQUEST`;流在 Gateway 一侧登记有延迟,前端对这个错误稍等再试)。
 2. `PinyinResolve(session_id, segment_id, revision, letters, supersedes)`:`letters` 只含 a 到 z,长度 1 到 64。立刻返回"已收到",不等后端。同一段更高的修订会中止还在处理的旧修订;`PinyinResolveCancel` 取消一个修订。
-3. 结果经 `PinyinEvents` 的 `segment_resolved` 到达,同一个 (段, 修订) 可能推送多次:先答的后端先给出候选,其余后端到了再融合出更好的,`done` 为真的是最后一次。`snapshot` 在整个 Gateway 内单调递增,前端对同一修订只采用快照更高的结果。`texts` 只含能整段对上这串字母的候选;`lanes` 说明谁给出了结果、谁没赶上。
+3. 结果经 `PinyinEvents` 的 `segment_resolved` 到达,同一个 (段, 修订) 可能推送多次:先答的后端先给出候选,其余后端到了再融合出更好的,`done` 为真的是最后一次。`snapshot` 在整个 Gateway 内单调递增,前端对同一修订只采用快照更高的结果。`texts` 里整段对上这串字母的候选排在只吃一个前缀的候选之前,两种都会出现;`consumed`(字段 7,可选)与 `texts` 等长,每项是选中该候选后消耗的字母数,小于这一段的字母数的就是只吃前缀,剩下的字母前端要接着解析(决策 0047);长度不符、缺失或某项为 0、超过字母数,一律当整段。`lanes` 说明谁给出了结果、谁没赶上。
 4. 与同步组合(`PinyinKey`、`PinyinSelect` 等)互不相干,同一会话不要混用。
 
 Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin_segment_deadline_ms` 限时,连续赶不上的被淘汰出队(`pinyin_evict_*`,见 `deploy/gateway.example.toml`)。日志不含拼音和候选文字。

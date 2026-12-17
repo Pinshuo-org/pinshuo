@@ -33,6 +33,17 @@
 | K5 | 带 Ctrl 的键只有 Ctrl+←、Ctrl+→ 在组合中被接收,其余交还应用且不重画 | `ctrl_combinations` |
 | K6 | 长按退格(自动重复几百次):恰好在最后一个字母删掉时结束组合,之后每一次都交还应用 | `held_backspace_stops_consuming_exactly_when_the_composition_is_empty` |
 
+### Q 逐批确认(面板输入,决策 0047)
+
+| 编号 | 要求 | 测试 |
+| --- | --- | --- |
+| Q1 | 选中只吃前缀的候选:拆成左右两段,左段带着选中的文字锁定,剩下的字母另起右段去解析,光标在右段末尾;之后打字只重新解析右段,左段的文字和修订号不变,不会有整串的请求 | `segments.rs` 的 `picking_a_prefix_candidate_splits_off_the_rest_and_typing_only_touches_the_rest`、`segmented_keys.rs` 的 `panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest` |
+| Q2 | 可以一批一批确认,每一批都不影响已经定下的;整句精修借左边已选的文字排右段的候选 | `panel_can_pick_batch_after_batch`、`panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest`(整句 `nihaoyanizhidaoma` 选 `你好呀` 后剩下的 `nizhidaoma` 仍在) |
+| Q3 | 选中整段候选不拆段;面板输入里光标在已确认段末再打字另起新段,没开自动切块的流式模式仍追加并作废选择(0021) | `picking_a_whole_candidate_does_not_split`、`typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode` |
+| Q4 | 高亮一个前缀候选还没确认时,预编辑、空格和回车上屏都带着没吃掉的字母,字母永远不丢;吃前缀的段不按字分格 | `highlighting_a_prefix_candidate_never_drops_the_rest_of_the_letters`、`a_prefix_candidate_is_not_chunked_or_used_as_refinement_context` |
+| Q5 | `consumed` 缺失、长度不符、为 0 或超过字母数,一律当整段;后端没报时,汉字数少于最少音节数的候选按前缀推断,英文、更长的词、没打完的音节、简拼不动;后到的更新里按(文字,消耗长度)跟上用户选的候选 | `a_bad_consumed_list_is_read_as_whole_segments`、`candidates_with_fewer_characters_than_syllables_are_read_as_prefixes_when_nothing_was_reported`、`an_unfinished_syllable_or_initials_are_never_guessed_as_prefixes`、`a_later_update_keeps_a_chosen_prefix_candidate_by_text_and_length` |
+| Q6 | Gateway 的分段结果带 `consumed`,整段候选等于字母数,前缀候选等于它吃的字母数 | `gateway/tests/client_multi_pinyin.rs` 的 `segment_results_say_how_many_letters_each_candidate_consumes`、冻结清单 `client_contract.rs` |
+
 ### S 暂存区(前端,`segmented_model.rs`)
 
 | 编号 | 要求 |
