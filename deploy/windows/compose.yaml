@@ -77,7 +77,7 @@ services:
       - run:/run/pinshuo
 
   doubao:
-    image: pinshuo-backend-doubao:saga-test
+    image: pinshuo-backend-doubao:local
     container_name: pinshuo-doubao
     init: true
     stop_signal: SIGINT
