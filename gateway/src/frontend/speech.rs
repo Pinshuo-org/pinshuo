@@ -171,7 +171,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     match reply.outcome {
         Some(speech_press_response::Outcome::Result(())) => {
             if let Some(audio) = audio.as_mut() {
-                audio.attach(handle.client(), session.id.clone());
+                audio.attach(handle.id(), handle.client(), session.id.clone());
             }
             let has_audio = audio.is_some();
             st.speech_gen += 1;

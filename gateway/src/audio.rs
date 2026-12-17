@@ -148,8 +148,7 @@ impl AudioBuffer {
         self.lock().base
     }
 
-    /// 到目前为止的总字节数。
-    #[cfg(test)]
+    /// 到目前为止的总字节数(含已被上限丢掉的)。
     pub(crate) fn total(&self) -> u64 {
         let st = self.lock();
         st.base + st.data.len() as u64
@@ -294,6 +293,8 @@ impl Drop for Capture {
 /// 一个引擎的推送任务。丢弃时中止任务。
 #[derive(Debug)]
 struct Feeder {
+    /// 引擎 id,只用来在日志里说明是哪一路。
+    engine: String,
     task: JoinHandle<()>,
     /// 任务把 `end` 发出去之后变为真。
     end_sent: watch::Receiver<bool>,
@@ -419,10 +420,11 @@ impl SegmentAudio {
     }
 
     /// 给一个引擎开推送任务。在它的 `SpeechPress` 成功之后调用。
-    pub(crate) fn attach(&mut self, client: EngineServiceClient<Channel>, session_id: String) {
+    pub(crate) fn attach(&mut self, engine: &str, client: EngineServiceClient<Channel>, session_id: String) {
         let (sent_tx, sent_rx) = watch::channel(false);
         let task = tokio::spawn(feed(self.capture.buffer.clone(), client, session_id, sent_tx));
         self.feeders.push(Feeder {
+            engine: engine.to_string(),
             task,
             end_sent: sent_rx,
         });
@@ -435,17 +437,27 @@ impl SegmentAudio {
 
     /// 松开:停止采集,等缓冲收尾,再等每个推送任务把 `end` 发出去。调用方在它返回之后才发 `SpeechRelease`。
     /// 重复调用无副作用。有上限,不会无限等:推送任务已经结束(后端关了流)的不等。
+    /// 超时或提前结束时照常返回(调用方仍然发松开),但在日志里写明是哪一路、缓冲了多少字节;
+    /// 日志只记引擎 id 和字节数,不含音频内容和识别文字。
     pub(crate) async fn finish(&self) {
         self.capture.stop.notify_one();
         let mut updates = self.capture.buffer.subscribe();
-        let _ = tokio::time::timeout(DRAIN_LIMIT * 2, async {
+        let drained = tokio::time::timeout(DRAIN_LIMIT * 2, async {
             while !self.capture.buffer.is_finished() {
                 if updates.changed().await.is_err() {
                     break;
                 }
             }
         })
-        .await;
+        .await
+        .is_ok();
+        if !drained {
+            eprintln!(
+                "pinshuo-gateway: 松开时采集没有在 {} 毫秒内收尾,已缓冲 {} 字节,照常松开",
+                (DRAIN_LIMIT * 2).as_millis(),
+                self.capture.buffer.total()
+            );
+        }
         let waits = self.feeders.iter().map(|feeder| {
             let mut sent = feeder.end_sent.clone();
             let task = &feeder.task;
@@ -459,6 +471,26 @@ impl SegmentAudio {
             }
         });
         let _ = tokio::time::timeout(END_SENT_LIMIT, futures_util::future::join_all(waits)).await;
+        // 逐路核对:`end` 没发出去的,要么是等超时了(任务还在),要么是任务提前结束了(后端关了流或出错)。
+        let total = self.capture.buffer.total();
+        for feeder in &self.feeders {
+            if *feeder.end_sent.borrow() {
+                continue;
+            }
+            if feeder.task.is_finished() {
+                eprintln!(
+                    "pinshuo-gateway: 引擎 {} 的音频推送在发出 end 之前就结束了(后端关了流或出错),已缓冲 {} 字节,照常松开",
+                    feeder.engine, total
+                );
+            } else {
+                eprintln!(
+                    "pinshuo-gateway: 引擎 {} 的 end 没有在 {} 毫秒内发出,已缓冲 {} 字节,照常松开",
+                    feeder.engine,
+                    END_SENT_LIMIT.as_millis(),
+                    total
+                );
+            }
+        }
     }
 }
 

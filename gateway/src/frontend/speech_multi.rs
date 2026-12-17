@@ -274,7 +274,7 @@ pub(crate) async fn press(
                 continue;
             }
             if let Ok(handle) = core.gateway.speech_backend(id) {
-                sink.attach(handle.client(), session_id.clone());
+                sink.attach(id, handle.client(), session_id.clone());
                 audio_attached = true;
             }
         }
