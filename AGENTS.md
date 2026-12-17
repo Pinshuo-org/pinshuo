@@ -72,4 +72,5 @@
 - 万象拼音后端:宿主机跑 `cargo test -p pinshuo-backend-wanxiang --locked`(模拟输入法);容器内跑真 librime 集成测试 `backends/wanxiang/tests/run-in-container.sh test|build`;真实万象数据手工冒烟 `backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录>`。
 - Linux 前端打包(RPM/DEB,只构建不做装包检查):`.github/scripts/package-linux.sh <fcitx5|ibus|ui> <rpm|deb> <输出目录>`;deb 需要 `PINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
 - 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]` 用 `pinshuo-probe` 校验 Gateway 配置里登记的后端(按后端类型带期望的特性,socket 不存在的跳过);语音检查会按下并松开录音键,在没人使用输入法时跑。它自己的冒烟测试:`bash deploy/tests/probe-smoke.sh`(只用假后端,不需要 podman)。环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`(默认 `false`,改后重建容器)开关万象无感造词过滤,细节见 `backends/wanxiang/README.md`;容器内存上限只在 `deploy/limits.env` 里配。
+- Windows 前端锁文件检查(与 CI `frontends.yml` 同一条命令):`frontends/tsf/scripts/check-lock.sh`。推送前由 `.githooks/pre-push` 运行,每个克隆启用一次:`git config core.hooksPath .githooks`。过期就在 `frontends/tsf/` 里运行 `cargo metadata --offline` 并提交 `Cargo.lock`。
 - 其余组件目前没有统一的构建和测试命令。
