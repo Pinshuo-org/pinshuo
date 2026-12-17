@@ -75,3 +75,12 @@
 - 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]` 用 `pinshuo-probe` 校验 Gateway 配置里登记的后端(按后端类型带期望的特性,socket 不存在的跳过);语音检查会按下并松开录音键,在没人使用输入法时跑。它自己的冒烟测试:`bash deploy/tests/probe-smoke.sh`(只用假后端,不需要 podman)。`PINSHUO_AUDIO_INPUT=1` 让识别容器改用 `--audio-input` 并要求 Gateway 挂上音频 socket;不设时 Gateway 有 `PINSHUO_PULSE_SOCKET`(默认 `$XDG_RUNTIME_DIR/pulse/native`)就挂,`=0` 明确不挂。识别容器已是 `--audio-input` 而 Gateway 没挂时,`up` 和 `restart-asr` 会警告(决策 0048)。环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`(默认 `false`,改后重建容器)开关万象无感造词过滤,细节见 `backends/wanxiang/README.md`;容器内存上限只在 `deploy/limits.env` 里配。
 - Windows 前端锁文件检查(与 CI `frontends.yml` 同一条命令):`frontends/tsf/scripts/check-lock.sh`。推送前由 `.githooks/pre-push` 运行,每个克隆启用一次:`git config core.hooksPath .githooks`。过期就在 `frontends/tsf/` 里运行 `cargo metadata --offline` 并提交 `Cargo.lock`。
 - 其余组件目前没有统一的构建和测试命令。
+
+## 自定义 systemd 单元
+
+本机自己定义的 systemd 单元(`.service`、`.timer`、drop-in,无论临时还是永久)统一在 `~/repos/justin/newbe-mono/repos/fedora-service` 仓库登记和管理,以那里登记的副本为准;`skills/fedora-service/SKILL.md` 说明怎么创建、登记和核对。
+
+- 本仓库相关的单元:`pinshuo-stack`(`deploy/pinshuo.sh up`)、`pinshuo-commercial`(商业拼音后端容器)。`deploy/pinshuo-install.sh autostart` 会写 `pinshuo-install.service`,目前没有安装;安装后要登记。
+- ASR 服务已容器化。宿主机上的 `azure-speech-service`、`funasr-asr-service`、`qwen-asr-service`、`xunfei-speech-service` 已在 2026-12-17 删除并在 `fedora-service` 标为 `retired`,不要重新装回来。`local-asr-service` 仍登记为临时、停用。
+- 新增、修改或删除单元时,在同一次变更里到 `fedora-service` 登记(`fedora_service.py register|install|status`,先跑 `status` 看有没有漂移或未登记的单元)。本仓库里的安装脚本和模板只是安装手段,不是单元的唯一来源。
+- 单元文件里不放密钥,用仓库外的 `EnvironmentFile=`。不要擅自启用、启动系统级单元或运行 `sudo`。
