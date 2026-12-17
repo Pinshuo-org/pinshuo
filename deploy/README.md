@@ -42,6 +42,7 @@ bash deploy/pinshuo.sh logs gateway
 bash deploy/pinshuo.sh down
 ```
 
+- `up` 遇到镜像不存在的后端(豆包、语音引擎、万象、青简、libime)会提示并跳过,其余照常启动;只有 Gateway 镜像不存在才中止。镜像被清理或改了标签时,用 `build` 重建,或用 `PINSHUO_DOUBAO_IMAGE`、`PINSHUO_ASR_<引擎>_IMAGE` 指向现有镜像。单独的 `restart-asr <引擎>` 仍然严格报错。
 - `gateway` 和各后端容器均配置 `STOPSIGNAL SIGINT`,因此 `down` 会触发优雅退出并删除各自的 `.sock` 文件。
 
 ## 用法(`compose.yaml`)

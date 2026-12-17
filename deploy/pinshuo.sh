@@ -632,8 +632,10 @@ cmd_up() {
   fi
 
   if [ "$gateway_only" -eq 0 ]; then
-    if have_source "$DOUBAO_SRC"; then
-      podman image exists "$DOUBAO_IMAGE" || die_usage "镜像不存在: $DOUBAO_IMAGE(先运行 bash deploy/pinshuo.sh build doubao)"
+    if have_source "$DOUBAO_SRC" && ! podman image exists "$DOUBAO_IMAGE"; then
+      # 镜像不在(被清理、改过标签)不能拖垮整个栈:跳过豆包,拼音和其余语音引擎照常起。
+      printf '跳过 doubao:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build doubao,或用 PINSHUO_DOUBAO_IMAGE 指定)\n' "$DOUBAO_IMAGE" >&2
+    elif have_source "$DOUBAO_SRC"; then
       if container_running "$DOUBAO_CONTAINER"; then
         die_usage "容器已在运行: $DOUBAO_CONTAINER(如需重启请先运行 bash deploy/pinshuo.sh down)"
       fi
@@ -666,6 +668,12 @@ cmd_up() {
     local engine
     while IFS= read -r engine; do
       [ -n "$engine" ] || continue
+      # 同豆包:镜像不在就跳过这个引擎并提示,不中止整个 up(单独的 restart-asr 仍然严格报错)。
+      if asr_known "$engine" && ! podman image exists "$(asr_engine_image "$engine")"; then
+        printf '跳过 %s:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build asr-%s,或用 PINSHUO_ASR_%s_IMAGE 指定)\n' \
+          "$engine" "$(asr_engine_image "$engine")" "$engine" "$(printf '%s' "$engine" | tr '[:lower:]' '[:upper:]')" >&2
+        continue
+      fi
       start_asr_engine "$engine"
     done < <(asr_engines)
 
