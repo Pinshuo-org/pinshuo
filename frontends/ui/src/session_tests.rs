@@ -1161,6 +1161,30 @@ fn segment_card(seq: u64, segments: Vec<CardSegment>, texts: &[&str]) -> Scene {
     }
 }
 
+/// 短暂等待不应让旧候选闪暗;持续等待才调暗。只比较分段条下方的候选区。
+#[tokio::test]
+async fn segment_candidates_stay_bright_during_short_waits() {
+    let helper = Helper::spawn_with_env("segment_candidates_stay_bright_during_short_waits", &[("PINSHUO_UI_SNAPSHOT_MS", "60")]).await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+    let page = |seq, ready| segment_card(seq, vec![seg("hao", ready, true)], &["好", "号", "浩", "豪", "毫"]);
+    let rows = |seq| {
+        let file = std::fs::File::open(helper.shots.join(format!("scene-{seq}.png"))).unwrap();
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf[info.buffer_size() / 2..info.buffer_size()].to_vec()
+    };
+    show(&helper, &tx, &mut inbound, page(1, true)).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    show(&helper, &tx, &mut inbound, page(2, true)).await;
+    show(&helper, &tx, &mut inbound, page(3, false)).await;
+    assert!(rows(2) == rows(3), "短暂等待时候选不应变暗");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    show(&helper, &tx, &mut inbound, page(4, false)).await;
+    assert!(rows(2) != rows(4), "持续等待时应调暗旧候选");
+}
+
 /// 有结果的段显示选中的文字,没有结果的显示拼音;光标所在的段高亮;界面拿到的段与前端发的一致、顺序不变。
 #[tokio::test]
 async fn the_segment_strip_reaches_the_card_in_order() {

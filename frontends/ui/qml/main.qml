@@ -59,9 +59,16 @@ Window {
     property bool cardShown: false              // 卡片还在屏幕上(含离场前的停留)
     property var cands: []
     // 面板输入(分段条)里,光标所在段刚被改过、新结果还没回来时,前端继续画上一页候选(核心里的 hold_page),
-    // 免得卡片和系统候选窗缩成一行再长回五行、每个键晃一次;这里把它调暗、不能点,新结果一到原地换(决策 0046)。
+    // 免得卡片和系统候选窗缩成一行再长回五行、每个键晃一次;旧页立即禁点,新结果一到原地换(决策 0046)。
     // 前端没替我们留(候选页是空的)时,卡片自己也留一页。
     property bool candsStale: false
+    // 只在连续等待超过一小段时间后调暗,避免每个键都让整页忽明忽暗。
+    property bool dimStaleCands: false
+    onCandsStaleChanged: {
+        if (candsStale) staleDelay.start()
+        else { staleDelay.stop(); dimStaleCands = false }
+    }
+    Timer { id: staleDelay; interval: 150; onTriggered: root.dimStaleCands = true }
     property int hlIdx: 0
     property int pageNo: 1
     property int pageTotal: 1
@@ -1086,7 +1093,7 @@ Window {
                 width: panel.width - root.pad * 2
                 height: root.rowH + (lines - 1) * root.candLineH
                 visible: active
-                opacity: root.pickIdx >= 0 && !picked ? 0.22 : (root.candsStale ? 0.45 : 1)
+                opacity: root.pickIdx >= 0 && !picked ? 0.22 : (root.dimStaleCands ? 0.45 : 1)
                 Behavior on opacity { NumberAnimation { duration: root.dur(120); easing.type: Easing.OutCubic } }
 
                 onWantChanged: root.setWidth(index, active ? want : 0)
