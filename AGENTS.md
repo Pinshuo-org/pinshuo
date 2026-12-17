@@ -51,7 +51,7 @@
 - `protocol/client/`、`protocol/engine/`、`protocol/ui/` 用 gRPC,契约是 `.proto`(决策 0003 已按它实现;决策 0002 的状态仍是"提议",等延迟和 Windows 集成方式验证后再改)。写 `.proto` 时遵守 protobuf 的演进规则:不复用字段号,新增字段保持可选。
 - 目录名和代码标识符用英文;说明文档以中文为主。
 - 实现语言:Gateway 和后端用 Rust(根 Cargo 工作区),Linux 前端核心和 IBus 用 Rust,fcitx5 只剩一层 C++ 薄壳(fcitx5 的插件接口是 C++ 虚函数表,没有 C API,决策 0020),Windows 前端用 Rust(独立工作区,决策 0016),界面辅助进程用 Rust(独立工作区),决策 0003、0006。
-- 音频默认不经过前端和 Gateway:引擎和各识别服务自己读麦克风。决策 0045(已接受,`--audio-input` 开关,缺省关闭)要改成由 Gateway 统一采集麦克风,经引擎协议的 `SpeechAudio` 推给声明了特性 `audio-input` 的后端;没开 `--audio-input` 的后端仍然自己读麦克风。共用代码在 `crates/pinshuo-audio-input`(搜狗、豆包、asr 共用)。
+- 音频输入(决策 0045、0048,已接受):Gateway 统一采集麦克风(`[gateway] speech_audio_command`,缺省 `parec`),经引擎协议的 `SpeechAudio` 推给声明了特性 `audio-input` 的后端;没开 `--audio-input` 的后端仍然自己读麦克风,该开关缺省关闭。共用代码在 `crates/pinshuo-audio-input`(搜狗、豆包、讯飞、asr 共用)。
 - Gateway、万象、libime、qingjian 四个镜像的运行阶段从 `scratch` 起,用 `dnf --installroot` 装最小根文件系统,二进制用 `[profile.container]` 构建(根 `Cargo.toml` 有一份;libime、qingjian 是独立工作区,各自的 `Cargo.toml` 里也有一份,不继承根的;`cargo build --release` 不变,RPM、DEB 和 Windows 安装器不受影响)。Gateway 镜像只有 `glibc`、`libgcc`,并删掉了 bash、`ldconfig`、iconv 数据和 rpmdb(所以镜像扫描工具认不出里面的包版本);万象后端镜像只有 `librime` 及两个插件;libime 镜像是 `libime`、`libime-data`;qingjian 镜像和 Gateway 一样只有 `glibc`、`libgcc`。入口都是二进制本身,**镜像里没有 shell,`podman exec <容器> sh` 用不了**。要在镜像里多一个命令或库,加到 `rootfs` 阶段;要在 Gateway 镜像上叠加脚本或工具(如 `deploy/windows`、`deploy/latency-test` 加 socat),用多阶段构建把需要的文件复制进去,不要在里面跑 `dnf`。asr 和前端镜像没有按这个方式精简(asr 是 Python 镜像,收益有限;前端是打包和测试用的工具链容器)。
 
 ## 命令
@@ -72,6 +72,6 @@
 - libime 后端(原型):`backends/libime/README.md`;在 Fedora 45 容器里(要 `libime-devel`、`fcitx5-devel`)`cargo test`,命令见它的 README。它也不属根工作区。
 - 万象拼音后端:宿主机跑 `cargo test -p pinshuo-backend-wanxiang --locked`(模拟输入法);容器内跑真 librime 集成测试 `backends/wanxiang/tests/run-in-container.sh test|build`;真实万象数据手工冒烟 `backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录>`。
 - Linux 前端打包(RPM/DEB,只构建不做装包检查):`.github/scripts/package-linux.sh <fcitx5|ibus|ui> <rpm|deb> <输出目录>`;deb 需要 `PINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>"`。
-- 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]` 用 `pinshuo-probe` 校验 Gateway 配置里登记的后端(按后端类型带期望的特性,socket 不存在的跳过);语音检查会按下并松开录音键,在没人使用输入法时跑。它自己的冒烟测试:`bash deploy/tests/probe-smoke.sh`(只用假后端,不需要 podman)。环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`(默认 `false`,改后重建容器)开关万象无感造词过滤,细节见 `backends/wanxiang/README.md`;容器内存上限只在 `deploy/limits.env` 里配。
+- 容器编排:`bash deploy/pinshuo.sh build|up|down|status|logs`。`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]` 用 `pinshuo-probe` 校验 Gateway 配置里登记的后端(按后端类型带期望的特性,socket 不存在的跳过);语音检查会按下并松开录音键,在没人使用输入法时跑。它自己的冒烟测试:`bash deploy/tests/probe-smoke.sh`(只用假后端,不需要 podman)。`PINSHUO_AUDIO_INPUT=1` 让识别容器改用 `--audio-input` 并要求 Gateway 挂上音频 socket;不设时 Gateway 有 `PINSHUO_PULSE_SOCKET`(默认 `$XDG_RUNTIME_DIR/pulse/native`)就挂,`=0` 明确不挂。识别容器已是 `--audio-input` 而 Gateway 没挂时,`up` 和 `restart-asr` 会警告(决策 0048)。环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`(默认 `false`,改后重建容器)开关万象无感造词过滤,细节见 `backends/wanxiang/README.md`;容器内存上限只在 `deploy/limits.env` 里配。
 - Windows 前端锁文件检查(与 CI `frontends.yml` 同一条命令):`frontends/tsf/scripts/check-lock.sh`。推送前由 `.githooks/pre-push` 运行,每个克隆启用一次:`git config core.hooksPath .githooks`。过期就在 `frontends/tsf/` 里运行 `cargo metadata --offline` 并提交 `Cargo.lock`。
 - 其余组件目前没有统一的构建和测试命令。

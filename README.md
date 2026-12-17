@@ -1,6 +1,6 @@
 # Pinshuo(拼说)
 
-拼音和语音共用一个会话、后端可替换的输入法。前端、后端和相关内容都在本仓库。
+拼音和语音共用一个会话、后端可替换的输入法。开源部分的前端、后端和相关内容都在本仓库;商业授权输入法的后端不在公开仓库里,见 [AGENTS.md](AGENTS.md)。
 
 *One session for pinyin and voice. Swap the engines behind it.*
 
