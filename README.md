@@ -21,6 +21,7 @@
 - Gateway 配置在 `deploy/gateway.toml`,字段说明见 `deploy/gateway.example.toml`。
 - 前端核心测试:`cargo test -p pinshuo-frontend-core`。
 - 命令行:`cargo build --release -p pinshuo-cli`,用法 `pinshuo --help`;测试 `cargo test -p pinshuo-config -p pinshuo-cli`。
+- 本机(Fedora)直接构建各个前端和后端:依赖和命令见 [docs/local-build.md](docs/local-build.md)。
 - 其余组件的构建和测试命令见 [AGENTS.md](AGENTS.md) 的"命令"一节。
 
 ## 许可证

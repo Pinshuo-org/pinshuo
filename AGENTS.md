@@ -56,6 +56,7 @@
 
 ## 命令
 
+- 本机构建:Fedora 上的依赖包、Rust 目标和各组件的本机命令见 `docs/local-build.md`。下面写"在容器里"的组件,多数也能直接在本机构建;容器路径是 CI 和打包检查用的。
 - 前端核心:`cargo test -p pinshuo-frontend-core`(框架无关,自带假 Gateway 和假界面辅助进程)。
 - fcitx5 前端:`frontends/fcitx5/tests/run-in-container.sh load|pinyin|voice|shell|rust|package|all`。`rust` 跑 cdylib 的单元测试,`load`、`pinyin`、`voice`、`shell` 是 C++ 壳加载真 fcitx5 的集成场景,`package` 构建 RPM 并按组件安装检查。
 - 本机安装和重启 fcitx5 插件(KDE Wayland):`frontends/fcitx5/scripts/pinshuo-fcitx5.sh install|restart|status|rollback`;界面辅助进程用 `install-ui|restart-ui|rollback-ui`。不要手动 `fcitx5 -d`、`fcitx5 -r`,也不要只装 RPM:本机生效的是 `~/.local/share/pinshuo/fcitx5/` 里的库和 `~/.local/share/pinshuo/ui/pinshuo-ui`;杀掉 fcitx5 还会让 KWin 丢掉 `fcitx5-wayland-launcher`,Wayland 应用里就打不出字。脚本把这些都处理了。

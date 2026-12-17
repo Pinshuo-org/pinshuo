@@ -1,0 +1,64 @@
+# 本机构建(Fedora)
+
+大部分组件可以直接在本机构建和测试,不必走容器。本页记录 Fedora 45 上验证过的依赖和命令。容器路径(`tests/run-in-container.sh`)仍然可用,CI 和打包检查用的是它。
+
+## 依赖
+
+Rust 用 rustup 装 `stable`,再加 Windows 目标:
+
+```bash
+rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-pc-windows-msvc
+cargo install cargo-xwin
+```
+
+系统包:
+
+```bash
+sudo dnf -y install \
+  gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config \
+  clang lld llvm \
+  ibus-devel glib2-devel \
+  fcitx5-devel libime-devel libime-data \
+  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel qt6-qtwayland-devel \
+  mesa-libGL-devel libxkbcommon-devel layer-shell-qt-devel wayland-devel \
+  librime-devel openssl-devel
+```
+
+| 包 | 用在哪里 |
+| --- | --- |
+| `clang` `lld` `llvm` | `cargo xwin` 交叉编译 Windows 目标时处理 C 依赖 |
+| `cmake` `ninja-build` | `frontends/fcitx5`、`frontends/ibus` 的 CMake 构建 |
+| `ibus-devel` `glib2-devel` | `frontends/ibus` |
+| `fcitx5-devel` | `frontends/fcitx5`、`backends/libime` |
+| `libime-devel` `libime-data` | `backends/libime` |
+| `qt6-*`、`layer-shell-qt-devel`、`wayland-devel`、`libxkbcommon-devel`、`mesa-libGL-devel` | `frontends/ui` |
+| `librime-devel` | `backends/wanxiang`。缺了也能编,但以"无引擎"方式构建,只给 warning |
+
+检查:
+
+```bash
+for p in ibus-1.0 glib-2.0 Fcitx5Core xkbcommon wayland-client; do printf '%-14s' $p; pkg-config --exists $p && echo ok || echo missing; done
+command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
+```
+
+`cargo xwin` 第一次运行会把 Windows SDK 和 CRT 下到 `~/.cache/cargo-xwin`(约 1.6 GB)。
+
+## 命令
+
+| 组件 | 命令 | 备注 |
+| --- | --- | --- |
+| 根工作区(Gateway、后端、前端核心、IBus、fcitx5 核心、命令行) | `cargo build --locked --workspace`、`cargo test --locked --workspace` | |
+| fcitx5 前端(C++ 薄壳加 Rust 核心) | `cmake -S frontends/fcitx5 -B <构建目录> -G Ninja -DCMAKE_BUILD_TYPE=Debug` 再 `cmake --build <构建目录>` | 构建目录放在仓库外,测试 harness 只编译,运行要 fcitx5 环境(容器里的 `load`、`pinyin`、`voice`、`shell`) |
+| IBus 前端 | `cmake -S frontends/ibus -B <构建目录> -G Ninja` 再 `cmake --build <构建目录>`,或 `cargo build --locked -p pinshuo-ibus` | |
+| 界面辅助进程 | 在 `frontends/ui/` 里 `cargo build --locked`、`QT_QPA_PLATFORM=offscreen cargo test --locked` | 独立工作区。见下面"已知问题" |
+| libime 后端 | 在 `backends/libime/` 里 `cargo build --locked`、`cargo test --locked` | 独立工作区 |
+| Windows 前端(TSF) | `frontends/tsf/scripts/build.sh [x86_64\|i686\|aarch64]` | 产物在 `frontends/tsf/dist/<架构>/`。i686 会有一批 `LNK4099` 链接 warning(找不到 `libcmt.i386.pdb`),只影响调试符号 |
+
+## 已知问题
+
+- **UI 会话测试:** `frontends/ui/src/session_tests.rs` 的 `choice_gives_way_to_the_final_text`、`voice_panel_is_shown`、`voice_verification_runs_through_its_stages` 在本机失败,等 `scene-2.png` 超时(语音"完成"那一幕没有渲染出截图)。同一份代码在容器里全部通过(`frontends/ui/tests/run-in-container.sh test`:322 个通过,0 个失败,31 个忽略)。
+  - 本机加 `QT_QUICK_BACKEND=software`、`--test-threads=1` 仍然失败,所以不是渲染后端或并发造成的。
+  - 把 `PINSHUO_UI_SNAPSHOT_MS` 调到 100 到 300,前两个通过,第三个在测试里固定了延迟,调不动。
+  - 原因没有查清,怀疑和宿主的 Qt 版本或时序有关。UI 的测试以容器结果为准。
+- **`--locked` 与锁文件:** `backends/libime` 是独立工作区,依赖根工作区的 crate。根工作区的依赖变了而它的 `Cargo.lock` 没更新时,`cargo build --locked` 会报 "cannot update the lock file"(青简后端同理,没有验证过)。在对应目录里运行 `cargo update --workspace` 并提交 `Cargo.lock`。
+- **只读检查别写锁文件:** 想看哪些包会变,用 `cargo update --workspace --dry-run`。
