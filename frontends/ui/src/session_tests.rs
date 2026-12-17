@@ -64,11 +64,17 @@ impl Helper {
         };
         let _ = std::fs::remove_dir_all(&shots);
         std::fs::create_dir_all(&shots).unwrap();
+        let cfg_home = dir.path().join("config");
+        std::fs::create_dir_all(&cfg_home).unwrap();
         let child = Command::new(app_binary())
             .arg("--listen")
             .arg(&socket)
             .env("PINSHUO_UI_SNAPSHOT_DIR", &shots)
             .env("PINSHUO_VOICE_SOUND", "off") // 测试里不出声
+            // 配置目录指向空的临时目录:否则辅助进程会读开发机自己的 kdeglobals 和 pinshuo 设置。
+            // 例如 KDE 的 AnimationDurationFactor=0.5 会把语音"完成"的停留缩短一半,截图就赶不上。需要特定配置的测试在 envs 里覆盖。
+            .env("XDG_CONFIG_HOME", &cfg_home)
+            .env("APPDATA", &cfg_home)
             .envs(envs.iter().copied())
             .stdin(Stdio::null())
             .spawn()
