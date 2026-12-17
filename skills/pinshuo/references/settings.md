@@ -15,6 +15,7 @@
 | `toolbar` | `on` | 取 on、off 之一 | — | 悬浮工具栏(on、off) |
 | `symbol-width` | `half` | 取 half、full 之一 | — | 符号的宽度:half 半角、full 全角 |
 | `punctuation` | `english` | 取 english、chinese 之一 | — | 标点的样式:english 英文标点、chinese 中文标点 |
+| `pinyin-input` | `classic` | 取 classic、panel 之一 | — | 拼音输入方式:classic 逐键同步、预编辑在应用里;panel 面板输入(本地回显、自动切块、点字修改,要候选卡片) |
 | `candidate-ui` | `custom` | 取 custom、system 之一 | — | 拼音候选窗:custom 用拼说自己的候选卡片、system 只用输入法框架自带的 |
 | `candidate-theme` | `system` | 取 system、dai、indigo、amber、rouge、moss 之一 | — | 候选卡片的配色主题:system 跟随系统,或五套之一 |
 | `candidate-scheme` | `auto` | 取 auto、light、dark 之一 | — | 候选卡片的明暗:auto 跟随系统 |

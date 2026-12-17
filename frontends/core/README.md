@@ -22,7 +22,7 @@ fcitx5 和 IBus 两个前端共用的核心(决策 0004、0020)。取代原来�
 | `voice`、`voice_view` | 语音状态机(`VoiceController`:按住、点按、Esc、与拼音互斥、多引擎通道和选择卡的键盘)和语音面板画在哪 |
 | `ui_client`、`card_view`、`candidate_ui` | 界面辅助进程(`pinshuo-ui`)的客户端、候选卡片、候选窗样式(`custom`/`system`);契约 `protocol/ui/ui.proto` |
 | `status_watcher` | 订阅 Gateway 状态 |
-| `config_files`、`speech_engines`、`pinyin_engines`、`voice_key` | `~/.config/pinshuo/` 里的偏好文件:`speech-engines`、`pinyin-engines`、`voice-key`、`candidate-ui` 等 |
+| `config_files`、`speech_engines`、`pinyin_engines`、`voice_key` | `~/.config/pinshuo/` 里的偏好文件:`speech-engines`、`pinyin-engines`、`voice-key`、`candidate-ui`、`pinyin-input` 等 |
 | `types` | 各模块共用的值类型 |
 
 ## 配置(环境变量优先于文件)
