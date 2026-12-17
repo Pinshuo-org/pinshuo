@@ -192,7 +192,8 @@ usage() {
   PINSHUO_PREFIX          豆包后端的本机运行数据目录(默认 $XDG_DATA_HOME/pinshuo/prefix)
   PINSHUO_BRIDGE          豆包后端的本机辅助程序路径(默认 $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire 套接字(默认 $XDG_RUNTIME_DIR/pulse/native)
-  PINSHUO_AUDIO_INPUT     设为 1:语音识别容器(sensevoice、funasr、qwen、azure、xunfei)不再挂音频 socket,音频由 Gateway 推来(决策 0045;Gateway 须已升级)
+  PINSHUO_AUDIO_INPUT     设为 1:语音识别容器(sensevoice、funasr、qwen、azure、xunfei)不再挂音频 socket,音频由 Gateway 推来(决策 0045;Gateway 须已升级)。
+                          Gateway 自己:默认宿主机有音频 socket 就挂给它(决策 0048),设为 0 明确不挂,设为 1 时 socket 不存在会报错
   PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:saga-test)
@@ -691,11 +692,22 @@ cmd_up() {
   if [ -d "$VOCABULARY_DIR" ]; then
     gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
   fi
-  # 音频输入(决策 0045):Gateway 自己采集麦克风,要挂宿主机的音频 socket(镜像里有 parec)。
-  if [ "${PINSHUO_AUDIO_INPUT:-0}" = 1 ]; then
-    [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(PINSHUO_AUDIO_INPUT=1 时 Gateway 要采集麦克风;可用 PINSHUO_PULSE_SOCKET 指定)"
-    gateway_mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native" -e PULSE_SERVER=unix:/tmp/pulse-native)
-  fi
+  # 音频输入(决策 0045、0048):Gateway 自己采集麦克风,要挂宿主机的音频 socket(镜像里有 parec)。
+  # 默认:宿主机上有这个 socket 就挂。没有声明 audio-input 的后端在场时 Gateway 不会起采集命令,多挂一个 socket 没有影响;
+  # 反过来,识别容器已经是 --audio-input 而 Gateway 没挂,它们的语音就整体不可用(0045 第 6 条,不回退)。
+  # PINSHUO_AUDIO_INPUT=1:socket 不存在就报错;=0:明确不挂。
+  case "${PINSHUO_AUDIO_INPUT:-}" in
+    0) ;;
+    1)
+      [ -S "$PULSE_SOCKET" ] || die_usage "缺少音频套接字: $PULSE_SOCKET(PINSHUO_AUDIO_INPUT=1 时 Gateway 要采集麦克风;可用 PINSHUO_PULSE_SOCKET 指定)"
+      gateway_mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native" -e PULSE_SERVER=unix:/tmp/pulse-native)
+      ;;
+    *)
+      if [ -S "$PULSE_SOCKET" ]; then
+        gateway_mounts+=(-v "$PULSE_SOCKET:/tmp/pulse-native" -e PULSE_SERVER=unix:/tmp/pulse-native)
+      fi
+      ;;
+  esac
   runtime_opts gateway "$GATEWAY_IMAGE"
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \
@@ -719,6 +731,35 @@ cmd_up() {
   done
 
   printf '已启动。前端连接环境变量:\n  export PINSHUO_GATEWAY_ADDR=unix:%s\n' "$gw_sock"
+  warn_audio_input_mismatch
+}
+
+# 已经是 --audio-input 的识别容器(音频要靠 Gateway 推来)。每行一个容器名。
+asr_containers_with_audio_input() {
+  local name
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if podman inspect -f '{{.Config.Cmd}} {{.Config.Entrypoint}}' "$name" 2>/dev/null | grep -q -- '--audio-input'; then
+      printf '%s\n' "$name"
+    fi
+  done < <(podman ps --filter 'name=^pinshuo-asr-' --format '{{.Names}}')
+}
+
+# Gateway 在运行的容器有没有挂音频 socket。
+gateway_has_audio_socket() {
+  podman inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$GATEWAY_CONTAINER" 2>/dev/null | grep -qx '/tmp/pulse-native'
+}
+
+# 有识别容器是 --audio-input、Gateway 却没挂音频 socket:这些引擎的语音会整体不可用,而且不会去读别的麦克风(决策 0045 第 6 条)。
+# 只警告,不改任何容器;Gateway 没在运行时不说(那是另一个问题)。
+warn_audio_input_mismatch() {
+  container_running "$GATEWAY_CONTAINER" || return 0
+  gateway_has_audio_socket && return 0
+  local names
+  names=$(asr_containers_with_audio_input | tr '\n' ' ')
+  [ -n "$names" ] || return 0
+  printf '警告: %s已用 --audio-input(音频由 Gateway 采集),但 Gateway 容器没有挂音频 socket,这些引擎的语音现在不可用。\n' "$names" >&2
+  printf '       重启 Gateway(先 down 或 podman stop/rm),不要设 PINSHUO_AUDIO_INPUT=0,且保证 %s 存在。\n' "$PULSE_SOCKET" >&2
 }
 
 cmd_down() {
@@ -758,6 +799,7 @@ cmd_restart_asr() {
     start_asr_engine "$id"
     printf '已重启 %s\n' "$id"
   done
+  warn_audio_input_mismatch
 }
 
 cmd_status() {
