@@ -1,0 +1,68 @@
+# 拼说记录中心容器(records/,决策 0050):Rust 的只读 API 加 React 统计页面,读收集服务写下的事件文件。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f records/Containerfile -t pinshuo-records:local .
+#
+# 数据目录只读挂 /var/lib/pinshuo-collector(和收集服务的数据目录是同一个),容器里监听 0.0.0.0:8787;
+# 没有认证,所以 compose 只把端口发布到宿主的回环。镜像里没有 shell,入口是二进制本身。基础层的做法与收集服务相同。
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG WEB_BUILDER_IMAGE=docker.io/library/node:22-bookworm-slim
+ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
+
+FROM ${WEB_BUILDER_IMAGE} AS web
+WORKDIR /web
+RUN npm install --global pnpm@12
+COPY records/web/package.json records/web/pnpm-lock.yaml records/web/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY records/web/ ./
+RUN pnpm build
+
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --profile container --locked -p pinshuo-records \
+    && install -D -m 0755 target/container/pinshuo-records /out/pinshuo-records
+
+FROM ${RUNTIME_IMAGE} AS rootfs
+# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
+# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+ARG FEDORA_CACHE=auto
+RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
+      mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
+        'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/releases/$releasever/Everything/$basearch/os/ https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/' '' \
+        '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
+        > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
+    fi
+RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
+      --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+      install glibc libgcc \
+    && dnf --installroot=/rootfs --use-host-config clean all \
+    && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
+    && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
+    && for f in iconv iconvconfig localedef locale getent getconf ldd pldd sprof tzselect zdump gencat makedb pcprofiledump; do rm -f /rootfs/usr/bin/$f /rootfs/usr/sbin/$f; done \
+    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* /rootfs/usr/lib64/libmvec.so* \
+    && rm -rf /rootfs/usr/lib/sysimage /rootfs/var/lib/rpm \
+    && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
+    && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/var/lib/pinshuo-collector
+
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+COPY --from=build /out/pinshuo-records /usr/local/bin/pinshuo-records
+COPY --from=web /web/dist/ /usr/share/pinshuo-records/web/
+
+USER pinshuo
+WORKDIR /home/pinshuo
+EXPOSE 8787
+
+# 收到 SIGINT 或 SIGTERM 会等手头的请求答完再退出。
+STOPSIGNAL SIGINT
+
+ENTRYPOINT ["/usr/local/bin/pinshuo-records"]
+CMD ["--data-dir", "/var/lib/pinshuo-collector", "--listen", "0.0.0.0:8787", "--web-dir", "/usr/share/pinshuo-records/web"]

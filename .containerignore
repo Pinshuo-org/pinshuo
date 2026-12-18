@@ -33,3 +33,7 @@ frontends/*
 frontends/fcitx5/*
 !frontends/fcitx5/core
 !frontends/fcitx5/fake-gateway
+
+# 记录中心的页面依赖和构建产物(容器里自己装、自己建,宿主的不能进上下文)
+**/node_modules
+records/web/dist

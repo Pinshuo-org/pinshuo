@@ -1,0 +1,30 @@
+# 记录中心(records/,决策 0050)经本机 Traefik(localcool 的 Coolify 代理)转发到 pinshuo.n.pro,页面可以装成 PWA。
+# 代理在 docker 容器里运行,到不了宿主的回环,所以用 host.docker.internal(= docker0 网关 172.17.0.1)指回宿主机:
+# `deploy/pinshuo.sh` 起记录中心时会把端口同时发布到 127.0.0.1 和 docker0 的地址(PINSHUO_RECORDS_PROXY_BIND,默认 auto);
+# 端口要和 PINSHUO_RECORDS_PORT 一致(默认 8787)。
+# 软路由的 dnsmasq 已把 *.n.pro 解析到本机;证书用 localcool 的 tls.yaml 里的默认 mkcert 通配证书(只覆盖一级子域名,所以不能叫 records.pinshuo.n.pro),
+# 所以这里不写 certresolver。服务没运行时访问返回 502。
+# 安装:cp deploy/traefik/pinshuo-records.yaml /data/coolify/proxy/dynamic/(Traefik 监视该目录,不用重启)。
+# localcool 仓库的 proxy/ 目录收一份同样的文件(那里是本机代理配置的登记处)。
+#
+# 没有认证:*.n.pro 对整个局域网开放,任何能上这个局域网的设备都能打开页面、读到统计数字(只有计数,没有输入的文字)。
+# 要限制访问,在这里给 router 加 Traefik 的 basicAuth 或 ipAllowList 中间件。
+#
+# PWA 要 HTTPS:设备要信任 mkcert 的根证书(localcool 的 lan-https-and-ops 说明怎么装),否则 Chrome 不给"安装"。
+http:
+  routers:
+    pinshuo-records-http:
+      entryPoints: [http]
+      rule: Host(`pinshuo.n.pro`)
+      middlewares: [redirect-to-https]
+      service: pinshuo-records
+    pinshuo-records-https:
+      entryPoints: [https]
+      rule: Host(`pinshuo.n.pro`)
+      service: pinshuo-records
+      tls: {}
+  services:
+    pinshuo-records:
+      loadBalancer:
+        servers:
+          - url: http://host.docker.internal:8787

@@ -356,6 +356,31 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_COLLECTOR_DIR:-${HOME}/.local/share/pinshuo/collector}:/var/lib/pinshuo-collector
 
+  # 记录中心(records/,决策 0050):只读读收集服务的数据目录,按天统计输入输出,给一个统计页面和 API。
+  # 默认不启动,`--profile records` 带上。没有认证,端口只发布到宿主的回环。
+  #   PINSHUO_COLLECTOR_DIR  和收集服务同一个目录(只读挂载)
+  #   PINSHUO_RECORDS_PORT   宿主上的端口(默认 8787),浏览器打开 http://127.0.0.1:8787
+  records:
+    profiles:
+      - records
+    image: ${PINSHUO_RECORDS_IMAGE:-pinshuo-records:local}
+    build:
+      context: ..
+      dockerfile: records/Containerfile
+    container_name: pinshuo-records
+    <<: *runtime
+    mem_limit: ${PINSHUO_MEM_RECORDS:-128m}
+    memswap_limit: ${PINSHUO_MEM_RECORDS:-128m}
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    ports:
+      - 127.0.0.1:${PINSHUO_RECORDS_PORT:-8787}:8787
+    volumes:
+      - ${PINSHUO_COLLECTOR_DIR:-${HOME}/.local/share/pinshuo/collector}:/var/lib/pinshuo-collector:ro
+
   gateway:
     image: ${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
     build:

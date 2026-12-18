@@ -1,0 +1,27 @@
+[package]
+name = "pinshuo-records"
+description = "拼说记录中心(参考实现):读收集服务写下的决策事件,按天统计输入输出,提供只读的 HTTP API 和统计页面(决策 0050)。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_records"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-records"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal", "fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { workspace = true, features = ["util"] }
+http-body-util = "0.1"
