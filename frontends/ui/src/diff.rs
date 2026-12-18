@@ -435,7 +435,13 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         }
         let group = &atoms[idx..=end];
         if flag {
-            kinds.push(Kind::Diff { first: group[0].0, last: group[group.len() - 1].0 });
+            let (first, last) = (group[0].0, group[group.len() - 1].0);
+            // 相邻的两个改动之间如果只有未改动的 gap(没有插入),它们在文字上紧挨着,合并成一个改动列。
+            if let Some(Kind::Diff { last: prev_last, .. }) = kinds.last_mut() {
+                *prev_last = last;
+            } else {
+                kinds.push(Kind::Diff { first, last });
+            }
         } else {
             let toks_in: Vec<usize> = group.iter().filter_map(|(a, _)| if let Atom::Tok(p) = a { Some(*p) } else { None }).collect();
             if let (Some(&s), Some(&e)) = (toks_in.first(), toks_in.last()) {
@@ -855,5 +861,27 @@ mod tests {
             assert!(row.folds.iter().all(|l| l.len() == cols));
         }
         assert_eq!(layout.cols.len(), cols);
+    }
+
+    #[test]
+    fn consecutive_differences_merge_into_one_cell() {
+        let layout = choice_layout(&["我想用豆包输入", "我想用米饭输入"]);
+        assert!(layout.aligned);
+        assert_eq!(diff_texts(&layout.rows[0].full), vec!["豆包"]);
+        assert_eq!(diff_texts(&layout.rows[1].full), vec!["米饭"]);
+        assert_eq!(layout.rows[0].full.len(), 3);
+
+        // 三路里相邻位置各自不同,也合并成同一个差异格子。
+        let layout3 = choice_layout(&["我想用豆包", "我想用豆腐", "我想用面包"]);
+        assert!(layout3.aligned);
+        assert_eq!(diff_texts(&layout3.rows[0].full), vec!["豆包"]);
+        assert_eq!(diff_texts(&layout3.rows[1].full), vec!["豆腐"]);
+        assert_eq!(diff_texts(&layout3.rows[2].full), vec!["面包"]);
+
+        // 中间隔着相同字的差异仍然分开。
+        let separated = choice_layout(&["我想用豆子包", "我想用面子报"]);
+        assert!(separated.aligned);
+        assert_eq!(diff_texts(&separated.rows[0].full), vec!["豆", "包"]);
+        assert_eq!(diff_texts(&separated.rows[1].full), vec!["面", "报"]);
     }
 }
