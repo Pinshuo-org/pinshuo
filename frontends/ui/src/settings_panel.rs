@@ -16,6 +16,7 @@
 //! | | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
 //! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
 //! | `vocabulary` 词表 | 语音热词(标签,可增删、批量添加、筛选)、语音术语(正确写法加几个误识别写法,可整条删或逐个删)、词表文件夹(只读) | 词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`(`PINSHUO_VOCABULARY_DIR` 或 `$XDG_DATA_HOME/pinshuo/vocabulary`,同 Gateway 和命令行);读写规则在 `pinshuo-config`,面板自己的整理在 `vocabulary_panel.rs`;不连 Gateway,Gateway 按修改时间重读,下一段语音生效(决策 0043) |
+//! | `maintenance` 引擎维护 | 定时重启:重启时刻(本机时间 `HH:MM`,逗号分隔,最多四个,留空 = 不定时重启)、参与的引擎(留空 = 全部接入了监督程序的)。决策 0051 | `engine-restart-times`、`engine-restart-engines` 文件;Gateway 只读挂载配置目录,约十秒内重读,到点逐个重启 |
 //! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
 //! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端每次按键最多隔一秒再读一次,改了不用重启);环境变量优先;其余不存 |
 //! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
@@ -49,7 +50,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
+use pinshuo_config::settings::{Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -426,6 +427,25 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     );
     suffix_blacklist.extra = json!({ "placeholder": "例如：qq,telegram", "preview": false });
 
+    let mut restart_times = entry(
+        "restart_times",
+        "重启时刻",
+        Control::Text,
+        "",
+        "每天到这个时刻（本机时间），拼说把上游引擎重启一遍，让它们保持健康。写成 HH:MM，多个用英文逗号隔开，最多四个，例如：04:00 或 04:00,16:30。留空表示不定时重启。建议选夜里不用的时候：重启期间那一路引擎暂时不可用。",
+        "引擎 定时 重启 维护 健康 时刻 每天 夜里 restart schedule engine maintenance",
+    );
+    restart_times.extra = json!({ "placeholder": "例如：04:00", "preview": false });
+    let mut restart_engines = entry(
+        "restart_engines",
+        "参与的引擎",
+        Control::Text,
+        "",
+        "填引擎 id，多个用英文逗号隔开，例如：wanxiang,sensevoice。留空时所有已接入监督程序的引擎都参与；还没接入的引擎（旧镜像）会被自动跳过。引擎一个接一个重启，上一个恢复了才轮到下一个。",
+        "引擎 定时 重启 维护 参与 id wanxiang sensevoice restart engines",
+    );
+    restart_engines.extra = json!({ "placeholder": "留空 = 全部", "preview": false });
+
     let sound_start = entry(
         "sound_start",
         "开始录音提示音",
@@ -639,6 +659,12 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             title: "词表",
             summary: "语音识别用的热词和术语。改了下一段语音就生效,不用重启。".into(),
             groups: vec![hotwords_group, terms_group, group("文件", vec![vocab_dir])],
+        },
+        Page {
+            id: "maintenance",
+            title: "引擎维护",
+            summary: "定时重启上游引擎，让它们保持健康。到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into(),
+            groups: vec![group("定时重启", vec![restart_times, restart_engines])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
         Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换，其余的只供查看。".into(), groups: shortcut_groups },
@@ -939,6 +965,11 @@ impl Model {
                     "suffix_text" => VOICE_SUFFIX_TEXT,
                     _ => VOICE_SUFFIX_BLACKLIST,
                 };
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
+            "restart_times" | "restart_engines" => {
+                let setting = if entry.key == "restart_times" { ENGINE_RESTART_TIMES } else { ENGINE_RESTART_ENGINES };
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
                 (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
             }
@@ -1292,6 +1323,22 @@ impl Model {
                 match result {
                     Err(pinshuo_config::ConfigError::InvalidValue { .. }) => {
                         return self.refuse(if key == "suffix_blacklist" { "程序标识只能填写一行，用逗号分隔" } else { "后缀只能填写单行文字" })
+                    }
+                    other => other.map_err(|e| e.to_string()),
+                }
+            }
+            "restart_times" | "restart_engines" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                let setting = if key == "restart_times" { ENGINE_RESTART_TIMES } else { ENGINE_RESTART_ENGINES };
+                let result = if value.is_empty() { store.unset(&setting).map(|_| ()) } else { store.set(&setting, value).map(|_| ()) };
+                match result {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => {
+                        return self.refuse(if key == "restart_times" {
+                            "时刻要写成 HH:MM（本机时间），多个用逗号隔开，最多四个"
+                        } else {
+                            "引擎 id 只能含字母、数字、下划线和短横线，多个用逗号隔开"
+                        })
                     }
                     other => other.map_err(|e| e.to_string()),
                 }
@@ -1730,9 +1777,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_the_six_pages_unique_keys_and_valid_controls() {
+    fn registry_has_the_seven_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "maintenance", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
         let entries = all_entries(&fallback_engines());
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
@@ -2002,7 +2049,7 @@ mod tests {
     fn json_shape_for_qml() {
         let v = pages_json();
         let pages = v.as_array().unwrap();
-        assert_eq!(pages.len(), 6);
+        assert_eq!(pages.len(), 7);
         let voice = &pages[0];
         assert_eq!(voice["id"], "voice");
         let groups = voice["groups"].as_array().unwrap();
@@ -2123,6 +2170,30 @@ mod tests {
         assert!(again.failed());
         assert_eq!(again.set_value("suffix_blacklist", "　 "), [Effect::Applied]);
         assert!(file(dir.path(), "voice-suffix-blacklist").is_none());
+    }
+
+    #[test]
+    fn engine_restart_schedule_is_stored_in_the_shared_files_and_cleared_by_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("restart_times"), m.value("restart_engines")), (Some(""), Some("")));
+        // 写进文件的是共用设置库的规范写法:补零、升序、去重。
+        assert_eq!(m.set_value("restart_times", " 16:30, 4:00 ,04:00"), [Effect::Applied]);
+        assert_eq!(file(dir.path(), "engine-restart-times").as_deref(), Some("04:00,16:30\n"));
+        assert_eq!(m.set_value("restart_engines", "wanxiang + sensevoice"), [Effect::Applied]);
+        assert_eq!(file(dir.path(), "engine-restart-engines").as_deref(), Some("wanxiang,sensevoice\n"));
+        let mut again = model_in(dir.path(), &[]);
+        assert_eq!((again.value("restart_times"), again.value("restart_engines")), (Some("04:00,16:30"), Some("wanxiang,sensevoice")));
+        // 不合法的值拒绝、不动文件。
+        for bad in ["25:00", "noon", "01:00,02:00,03:00,04:00,05:00"] {
+            assert!(again.set_value("restart_times", bad).is_empty(), "{bad}");
+            assert!(again.failed());
+        }
+        assert!(again.set_value("restart_engines", "bad!").is_empty());
+        assert_eq!(file(dir.path(), "engine-restart-times").as_deref(), Some("04:00,16:30\n"));
+        // 留空 = 关闭:删文件。
+        assert_eq!(again.set_value("restart_times", "  "), [Effect::Applied]);
+        assert!(file(dir.path(), "engine-restart-times").is_none());
     }
 
     #[test]

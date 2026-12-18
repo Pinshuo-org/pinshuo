@@ -211,7 +211,7 @@ message Toolbar {
 
 // 请求打开设置面板(输入法状态区的"设置…")。面板已开则带到前面。页面不认识时打开第一页。
 message OpenSettings {
-  string page = 1;          // 页面 id:voice、pinyin、vocabulary、toolbar、shortcuts、general;空表示上次的或第一页
+  string page = 1;          // 页面 id:voice、pinyin、vocabulary、maintenance、toolbar、shortcuts、general;空表示上次的或第一页
 }
 
 // 托盘显示的服务状态。辅助进程不连 Gateway,所以由前端经 Gateway 的 WatchStatus 流取得,整理后发来。
