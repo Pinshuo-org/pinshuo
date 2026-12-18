@@ -4,9 +4,10 @@
 //! - `GET /api/status`:数据目录里有什么(文件数、决策数、最早和最近的时间、断档次数、读不懂的行数)。
 //! - `GET /api/stats/daily?days=30&tz_offset_minutes=480`:结束于"今天"的最近 `days` 天,每天一项,没有决策的天补零。
 //! - `GET /api/stats/summary?days=30&tz_offset_minutes=480`:同一窗口的合计,加拼音来源后端和语音引擎的分布。
+//! - `GET /api/stats/vocabulary?q=&lang=all&limit=100&offset=0`:全量(不限时间)中英文词汇频率统计,支持搜索与分页。
 //!
 //! `tz_offset_minutes` 是本地时间相对 UTC 的分钟数(东八区是 480,浏览器的 `-new Date().getTimezoneOffset()`),缺省 0。
-//! 响应里只有计数,没有用户输入的文字。没有认证:监听地址默认只在回环上,容器里由 compose 只发布到宿主的回环。
+//! 没有认证:监听地址默认只在回环上,容器里由 compose 只发布到宿主的回环。
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -22,17 +23,21 @@ use tokio::sync::Mutex;
 
 use crate::dataset::{fingerprint, Dataset, Fingerprint};
 use crate::stats::{daily, local_day, summary, Day, Summary, MAX_DAYS};
+use crate::vocab::{LangFilter, VocabIndex};
 
 /// 数据目录两次检查之间至少隔多久:页面每次刷新不用都去列目录。
 const RECHECK: Duration = Duration::from_secs(2);
 const DEFAULT_DAYS: u32 = 30;
 const MAX_OFFSET_MINUTES: i32 = 14 * 60;
+const DEFAULT_VOCAB_LIMIT: usize = 100;
+const MAX_VOCAB_LIMIT: usize = 500;
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 struct Cache {
     fingerprint: Option<Fingerprint>,
     dataset: Arc<Dataset>,
+    vocab: Arc<VocabIndex>,
     checked: Option<Instant>,
 }
 
@@ -65,16 +70,17 @@ impl AppState {
             cache: Mutex::new(Cache {
                 fingerprint: None,
                 dataset: Arc::new(Dataset::default()),
+                vocab: Arc::new(VocabIndex::default()),
                 checked: None,
             }),
         }))
     }
 
     /// 目录里的文件变了才重读;没变就用缓存。读取放到阻塞线程里,不占着异步的工作线程。
-    async fn dataset(&self) -> Result<Arc<Dataset>, ApiError> {
+    async fn snapshot(&self) -> Result<(Arc<Dataset>, Arc<VocabIndex>), ApiError> {
         let mut cache = self.0.cache.lock().await;
         if cache.checked.is_some_and(|at| at.elapsed() < RECHECK) {
-            return Ok(cache.dataset.clone());
+            return Ok((cache.dataset.clone(), cache.vocab.clone()));
         }
         let dir = self.0.data_dir.clone();
         let print = tokio::task::spawn_blocking(move || fingerprint(&dir))
@@ -83,15 +89,28 @@ impl AppState {
             .map_err(|_| ApiError::internal())?;
         if cache.fingerprint.as_ref() != Some(&print) {
             let dir = self.0.data_dir.clone();
-            let dataset = tokio::task::spawn_blocking(move || Dataset::load(&dir))
-                .await
-                .map_err(|_| ApiError::internal())?
-                .map_err(|_| ApiError::internal())?;
+            let (dataset, vocab) = tokio::task::spawn_blocking(move || {
+                let dataset = Dataset::load(&dir)?;
+                let vocab = VocabIndex::build(&dataset);
+                Ok::<_, std::io::Error>((dataset, vocab))
+            })
+            .await
+            .map_err(|_| ApiError::internal())?
+            .map_err(|_| ApiError::internal())?;
             cache.dataset = Arc::new(dataset);
+            cache.vocab = Arc::new(vocab);
             cache.fingerprint = Some(print);
         }
         cache.checked = Some(Instant::now());
-        Ok(cache.dataset.clone())
+        Ok((cache.dataset.clone(), cache.vocab.clone()))
+    }
+
+    async fn dataset(&self) -> Result<Arc<Dataset>, ApiError> {
+        Ok(self.snapshot().await?.0)
+    }
+
+    async fn vocab(&self) -> Result<Arc<VocabIndex>, ApiError> {
+        Ok(self.snapshot().await?.1)
     }
 
     fn now_ms(&self) -> u64 {
@@ -220,12 +239,44 @@ async fn summary_stats(
     Ok(Json(summary(&data, today, days, offset)))
 }
 
+#[derive(Deserialize)]
+struct VocabQuery {
+    q: Option<String>,
+    lang: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+impl VocabQuery {
+    fn parse(&self) -> Result<(&str, LangFilter, usize, usize), ApiError> {
+        let lang = LangFilter::parse(self.lang.as_deref())
+            .ok_or_else(|| ApiError::bad("lang 只能是 all、zh 或 en"))?;
+        let limit = self.limit.unwrap_or(DEFAULT_VOCAB_LIMIT);
+        if !(1..=MAX_VOCAB_LIMIT).contains(&limit) {
+            return Err(ApiError::bad("limit 要在 1 到 500 之间"));
+        }
+        let offset = self.offset.unwrap_or(0);
+        let q = self.q.as_deref().unwrap_or("");
+        Ok((q, lang, limit, offset))
+    }
+}
+
+async fn vocabulary_stats(
+    State(state): State<AppState>,
+    Query(query): Query<VocabQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (q, lang, limit, offset) = query.parse()?;
+    let vocab = state.vocab().await?;
+    Ok((no_store(), Json(vocab.query(q, lang, limit, offset))))
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/stats/daily", get(daily_stats))
         .route("/api/stats/summary", get(summary_stats))
+        .route("/api/stats/vocabulary", get(vocabulary_stats))
         .fallback(static_file)
         .with_state(state)
 }

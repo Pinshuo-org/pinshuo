@@ -65,6 +65,7 @@ impl Dataset {
                     boot_id,
                     target_seq,
                     chars,
+                    text,
                     engines,
                 } => {
                     if let Some(&at) = index.get(&(boot_id, target_seq)) {
@@ -75,6 +76,7 @@ impl Dataset {
                         } = &mut decision.kind
                         {
                             decision.chars = chars;
+                            decision.text = text;
                             decision.rechosen = true;
                             if !engines.is_empty() {
                                 *current = engines;
@@ -166,6 +168,7 @@ mod tests {
             seq,
             time_ms: time,
             chars: text_len,
+            text: String::new(),
             kind: Kind::Pinyin {
                 letters: 4,
                 rank: 0,
@@ -183,6 +186,7 @@ mod tests {
             seq,
             time_ms: time,
             chars: 3,
+            text: String::new(),
             kind: Kind::Speech {
                 selection: crate::model::Selection::AutoAgreed,
                 engines: vec!["a".into()],
@@ -228,12 +232,14 @@ mod tests {
                 boot_id: "b".into(),
                 target_seq: 1,
                 chars: 5,
+                text: "abcde".into(),
                 engines: vec!["z".into()],
             },
             Row::Rechosen {
                 boot_id: "b".into(),
                 target_seq: 2,
                 chars: 9,
+                text: "123456789".into(),
                 engines: vec!["z".into()],
             },
         ]);

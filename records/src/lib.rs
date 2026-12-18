@@ -10,5 +10,6 @@ pub mod api;
 pub mod dataset;
 pub mod model;
 pub mod stats;
+pub mod vocab;
 
 pub use api::{router, AppState};

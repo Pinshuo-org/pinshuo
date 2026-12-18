@@ -245,6 +245,7 @@ mod tests {
             seq,
             time_ms: time,
             chars,
+            text: String::new(),
             kind: Kind::Pinyin {
                 letters,
                 rank,
@@ -262,6 +263,7 @@ mod tests {
             seq,
             time_ms: time,
             chars,
+            text: String::new(),
             kind: Kind::Speech {
                 selection,
                 engines: vec!["a".into(), "b".into()],
@@ -358,6 +360,7 @@ mod tests {
                 boot_id: "b".into(),
                 target_seq: 1,
                 chars: 6,
+                text: String::new(),
                 engines: vec!["b".into()],
             },
         ]);

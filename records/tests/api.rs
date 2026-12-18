@@ -278,3 +278,63 @@ async fn without_a_web_dir_only_the_api_answers() {
     assert_eq!(get(&app, "/").await.0, StatusCode::NOT_FOUND);
     assert_eq!(get(&app, "/api/health").await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging() {
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    // 写入一条远古日期(超过 366 天前)的记录,验证词汇统计不受时间窗口限制
+    let ancient = NOW - 500 * 86_400_000;
+    let mut old_text = String::new();
+    old_text += &line(
+        "pinyin",
+        10,
+        ancient,
+        ",\"text\":\"你好\",\"consumed\":5,\"rank\":0",
+    );
+    old_text += &line(
+        "pinyin",
+        11,
+        ancient + 1000,
+        ",\"text\":\"Rust\",\"consumed\":4,\"rank\":0",
+    );
+    old_text += &line(
+        "pinyin",
+        12,
+        ancient + 2000,
+        ",\"text\":\"的\",\"consumed\":2,\"rank\":0", // 单字不统计
+    );
+    fs::write(dir.path().join("events-2022-01-01.jsonl"), old_text).unwrap();
+
+    let app = router(state(dir.path(), None));
+    let v = json(&app, "/api/stats/vocabulary?limit=2&offset=0").await;
+    assert_eq!(v["limit"], 2);
+    assert_eq!(v["offset"], 0);
+    assert!(v["total_words"].as_u64().unwrap() >= 3);
+    // "你好" 在 2023-11-14 和 2022-01-01 各出现一次,总计 2 次(崩溃重复行已去重)
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items[0]["word"], "你好");
+    assert_eq!(items[0]["count"], 2);
+    assert_eq!(items[0]["pinyin"], 2);
+
+    // 搜索 + 语言筛选 + 翻页
+    let en = json(&app, "/api/stats/vocabulary?lang=en&q=ru").await;
+    assert_eq!(en["matched_words"], 1);
+    assert_eq!(en["items"][0]["word"], "rust");
+
+    // 被撤销的 "世界" 和单字 "的" 不应出现
+    let undone = json(&app, "/api/stats/vocabulary?q=世界").await;
+    assert_eq!(undone["matched_words"], 0);
+    let single = json(&app, "/api/stats/vocabulary?q=的").await;
+    assert_eq!(single["matched_words"], 0);
+
+    // 参数校验
+    assert_eq!(
+        get(&app, "/api/stats/vocabulary?limit=0").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(&app, "/api/stats/vocabulary?lang=jp").await.0,
+        StatusCode::BAD_REQUEST
+    );
+}

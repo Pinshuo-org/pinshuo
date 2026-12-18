@@ -1,5 +1,5 @@
 //! 把收集服务写的一行 JSON 解析成内存里的紧凑记录。字段名见 `tools/pinshuo-collector/README.md`。
-//! 只留统计要用的字段:候选列表 `shown` 和各路原文 `lanes` 不读,文字只取长度。
+//! 候选列表 `shown` 和各路原文 `lanes` 不读;上屏文字 `text` 用于全量词汇统计。
 
 use serde_json::Value;
 
@@ -52,6 +52,8 @@ pub struct Decision {
     pub time_ms: u64,
     /// 上屏文字的字符数(Unicode 标量值,汉字、字母、标点各算一个)。
     pub chars: u32,
+    /// 最终上屏文字(用于全量词汇统计)。
+    pub text: String,
     pub kind: Kind,
     /// 上屏后紧接着被退格撤销:不计入输出。
     pub undone: bool,
@@ -70,6 +72,7 @@ pub enum Row {
         boot_id: String,
         target_seq: u64,
         chars: u32,
+        text: String,
         engines: Vec<String>,
     },
     /// Gateway 重启过:重启前没取走的事件丢了。
@@ -107,11 +110,10 @@ fn strings_of(value: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn chars_of(value: &Value, key: &str) -> u32 {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map_or(0, |t| t.chars().count().min(u32::MAX as usize) as u32)
+fn text_and_chars(value: &Value, key: &str) -> (String, u32) {
+    let text = text_of(value, key).unwrap_or_default();
+    let chars = text.chars().count().min(u32::MAX as usize) as u32;
+    (text, chars)
 }
 
 /// 解析一行。看不懂的行(未知类型、缺字段)返回 `None`:记录中心不因为一行坏数据停下。
@@ -144,11 +146,13 @@ pub fn parse_row(value: &Value) -> Option<Row> {
                     deliberation_ms: count_of(value, "deliberation_ms"),
                 }
             };
+            let (text, chars) = text_and_chars(value, "text");
             Some(Row::Decision(Decision {
                 boot_id,
                 seq,
                 time_ms,
-                chars: chars_of(value, "text"),
+                chars,
+                text,
                 kind,
                 undone: false,
                 rechosen: false,
@@ -162,12 +166,16 @@ pub fn parse_row(value: &Value) -> Option<Row> {
                     boot_id,
                     target_seq,
                 }),
-                "rechosen" => Some(Row::Rechosen {
-                    boot_id,
-                    target_seq,
-                    chars: chars_of(value, "text"),
-                    engines: strings_of(value, "chosen_engines"),
-                }),
+                "rechosen" => {
+                    let (text, chars) = text_and_chars(value, "text");
+                    Some(Row::Rechosen {
+                        boot_id,
+                        target_seq,
+                        chars,
+                        text,
+                        engines: strings_of(value, "chosen_engines"),
+                    })
+                }
                 _ => None,
             }
         }
@@ -186,7 +194,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pinyin_row_keeps_counts_and_only_the_length_of_the_text() {
+    fn pinyin_row_keeps_counts_and_text() {
         let row = parse_row(&json!({
             "type": "pinyin", "boot_id": "b", "seq": 3, "time_unix_ms": 10,
             "letters": "nihaoshijie", "text": "你好", "consumed": 5, "rank": 1,
@@ -196,7 +204,7 @@ mod tests {
         let Row::Decision(d) = row else {
             panic!("应当是决策")
         };
-        assert_eq!((d.seq, d.chars, d.time_ms), (3, 2, 10));
+        assert_eq!((d.seq, d.chars, d.text.as_str(), d.time_ms), (3, 2, "你好", 10));
         assert_eq!(
             d.kind,
             Kind::Pinyin {
@@ -243,6 +251,7 @@ mod tests {
                 boot_id: "b".into(),
                 target_seq: 4,
                 chars: 2,
+                text: "天空".into(),
                 engines: vec!["e".into()]
             })
         );
