@@ -43,6 +43,7 @@ pub fn to_service_overview(status: &StatusOverview) -> ServiceOverview {
         capabilities: status.capabilities.clone(),
         backends: status.backends.clone(),
         detail: String::new(),
+        export: status.export.clone(),
     }
 }
 
@@ -184,6 +185,7 @@ impl Worker {
             protocol_version: response.protocol_version,
             capabilities: response.capabilities,
             backends: response.backends,
+            export: None, // GetCapabilities 不带导出状态,只有 WatchStatus 有
         };
         self.notify(to_service_overview(&status));
     }
@@ -192,7 +194,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinshuo_proto::client::{BackendStatus, CapabilityStatus};
+    use pinshuo_proto::client::{BackendStatus, CapabilityStatus, ExportStatus};
 
     #[test]
     fn overview_from_status_is_connected_and_carries_the_lists_in_order() {
@@ -203,12 +205,21 @@ mod tests {
                 BackendStatus { backend_id: "doubao".into(), ..Default::default() },
                 BackendStatus { backend_id: "funasr".into(), ..Default::default() },
             ],
+            export: None,
         };
         let overview = to_service_overview(&status);
         assert_eq!(overview.gateway, GatewayLink::Connected as i32);
         assert_eq!(overview.capabilities.len(), 2);
         assert_eq!(overview.backends.iter().map(|b| b.backend_id.as_str()).collect::<Vec<_>>(), ["doubao", "funasr"]);
         assert!(overview.detail.is_empty());
+    }
+
+    #[test]
+    fn the_export_section_is_passed_through_and_absent_stays_absent() {
+        let export = ExportStatus { buffered_events: 7, capacity_events: 5000, dropped_total: 2, collector_active: true, ..Default::default() };
+        let status = StatusOverview { export: Some(export.clone()), ..Default::default() };
+        assert_eq!(to_service_overview(&status).export, Some(export));
+        assert_eq!(to_service_overview(&StatusOverview::default()).export, None);
     }
 
     #[test]

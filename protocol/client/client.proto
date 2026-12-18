@@ -227,6 +227,21 @@ message StatusOverview {
   uint32 protocol_version = 1;
   repeated CapabilityStatus capabilities = 2;
   repeated BackendStatus backends = 3;
+  // 决策事件导出的缓冲占用(新增,决策 0049)。只在 Gateway 配了 export_listen 时带;旧的 Gateway 和没开导出时不带。
+  ExportStatus export = 4;
+}
+
+// 决策事件导出缓冲的占用情况,只用于展示。不含任何事件内容。字节数已取整到 1 KiB,变化不大时不会引起状态重发;
+// Gateway 每 5 秒刷新一次,所以数字最多滞后几秒。
+message ExportStatus {
+  uint32 buffered_events = 1;   // 缓冲里现存的事件数
+  uint32 capacity_events = 2;   // 条数上限(export_buffer_events)
+  uint64 buffered_bytes = 3;    // 现存事件的编码字节数(取整到 1 KiB)
+  uint64 capacity_bytes = 4;    // 字节上限(export_buffer_bytes)
+  uint64 total_events = 5;      // 自 Gateway 启动记下的事件总数(含已被覆盖的)
+  uint64 dropped_total = 6;     // 因缓冲写满被覆盖、没来得及取走的累计条数;大于 0 说明收集服务跟不上或不在线过
+  bool collector_seen = 7;      // 自启动以来收到过收集服务的拉取
+  bool collector_active = 8;    // 最近 90 秒内收到过拉取,视为收集服务在线
 }
 
 // ---------------------------------------------------------------------------

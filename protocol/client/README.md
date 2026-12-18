@@ -83,6 +83,7 @@ Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin
   `GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
 - `WatchStatus`:服务端流,**不需要会话**。开流先推一次完整的 `StatusOverview`(全部能力加全部后端),之后每次有变化再推一次完整的,不推增量。
   `SessionEvents` 只在有输入会话时才开,空闲时看不到状态;`WatchStatus` 让前端常驻一条流就够。
+  `StatusOverview.export`(字段 4,`ExportStatus`,决策 0049,新增的可选字段)只在 Gateway 开了决策事件导出时带:缓冲占用、累计条数、累计丢弃数、收集服务是否在拉,每 5 秒才更新一次,字节数取整到 1 KiB;不含事件内容。没开导出和旧的 Gateway 不带,前端按"没有这一项"处理。
 - Gateway 是否在线由流本身说明:连不上或流断开就是不在线,前端自己重连。Gateway 不会"报告自己不在线"。
 - 日志只记数量和状态,`detail` 不含识别文字和拼音内容。
 

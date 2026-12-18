@@ -8,7 +8,7 @@
 //!
 //! 隐私:状态里只有能力、后端标识和 Gateway 给的简短说明,没有识别文字或拼音内容。
 
-use pinshuo_proto::client::{BackendResources, BackendStatus, BackendTraffic, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
+use pinshuo_proto::client::{BackendResources, BackendStatus, BackendTraffic, ExportStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
 use serde::Serialize;
 
@@ -89,6 +89,9 @@ pub struct Row {
     /// Gateway 量到的调用统计,排成一行字:"吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"。
     /// 后端还没被调用过时为空。只有后端行可能非空。这是 Gateway 自己量的(含排队),不是后端自报的。
     pub traffic: String,
+    /// 决策事件导出的缓冲占用,排成一行字:"缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线"。
+    /// 只有 Gateway 行可能非空:Gateway 没开导出(或太旧)时为空。数字取自 Gateway 的状态,最多滞后几秒(决策 0049)。
+    pub export: String,
 }
 
 /// 后端资源占用的结构化形式。读不到的项是 `None`,不是 0:面板按有没有值决定画不画那一行。
@@ -181,6 +184,27 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{:.0} KiB", value / KIB)
     }
+}
+
+/// 决策导出的缓冲占用排成一行字。丢弃数为 0 时不写;收集服务的三种情况各一句。
+fn export_text(export: &ExportStatus) -> String {
+    let mut parts = vec![
+        format!("缓冲 {} / {} 条", export.buffered_events, export.capacity_events),
+        format!("{} / {}", format_bytes(export.buffered_bytes), format_bytes(export.capacity_bytes)),
+        format!("累计 {} 条", export.total_events),
+    ];
+    if export.dropped_total > 0 {
+        parts.push(format!("丢弃 {} 条", export.dropped_total));
+    }
+    parts.push(
+        match (export.collector_active, export.collector_seen) {
+            (true, _) => "收集服务在线",
+            (false, true) => "收集服务已离线",
+            (false, false) => "还没有收集服务来取",
+        }
+        .to_string(),
+    );
+    parts.join(" · ")
 }
 
 /// 资源占用排成一行字。读不到的项不写,不写成 0。一项都没有就是空字符串。
@@ -368,7 +392,7 @@ fn backend_row(backend: &BackendStatus) -> Row {
 
 /// 一行状态的公共部分;能力和后端再补上自己的标识、颜色。
 fn node(kind: Kind, level: Level, name: &str, state: &str, detail: String, text: String) -> Row {
-    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None, traffic: String::new() }
+    Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None, traffic: String::new(), export: String::new() }
 }
 
 /// 把辅助进程眼里的状态整理成托盘内容。
@@ -399,7 +423,11 @@ pub fn build(presence: &Presence) -> Model {
             rows.push(node(Kind::Gateway, Level::Unknown, "Gateway", "检查中", String::new(), "Gateway：检查中".to_string()));
             return Model { level: Level::Unknown, tooltip: "拼说：正在检查 Gateway".to_string(), rows };
         }
-        GatewayLink::Connected => rows.push(node(Kind::Gateway, Level::Ok, "Gateway", "在线", String::new(), "Gateway：在线".to_string())),
+        GatewayLink::Connected => {
+            let export = overview.export.as_ref().map(export_text).unwrap_or_default();
+            let text = if export.is_empty() { "Gateway：在线".to_string() } else { format!("Gateway：在线 · 决策导出 {export}") };
+            rows.push(Row { export, ..node(Kind::Gateway, Level::Ok, "Gateway", "在线", String::new(), text) });
+        }
     }
 
     let capabilities: Vec<Row> = overview.capabilities.iter().map(capability_row).collect();
@@ -488,6 +516,7 @@ mod tests {
                 backend("funasr", &[Capability::Speech], true, ServiceState::Available, StatusReason::None, ""),
             ],
             detail: String::new(),
+            export: None,
         }
     }
 
@@ -520,6 +549,40 @@ mod tests {
                 "Fun-ASR：运行中（用于语音） · 容器 · 本地",
             ]
         );
+    }
+
+    #[test]
+    fn export_occupancy_shows_on_the_gateway_row_only_when_the_gateway_reports_it() {
+        let plain = build(&Presence::Frontend(healthy()));
+        assert_eq!(plain.rows[1].export, "", "没开导出就没有这一项");
+
+        let mut overview = healthy();
+        overview.export = Some(ExportStatus {
+            buffered_events: 123,
+            capacity_events: 5000,
+            buffered_bytes: 212 * 1024,
+            capacity_bytes: 16 << 20,
+            total_events: 480,
+            dropped_total: 0,
+            collector_seen: true,
+            collector_active: true,
+        });
+        let model = build(&Presence::Frontend(overview.clone()));
+        let gateway = &model.rows[1];
+        assert_eq!(gateway.export, "缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 收集服务在线");
+        assert_eq!(gateway.text, format!("Gateway：在线 · 决策导出 {}", gateway.export));
+        assert_eq!(gateway.level, Level::Ok, "展示用,不影响整体状态");
+        assert_eq!(model.level, Level::Ok);
+
+        // 丢了数据、收集服务不在:都如实写出来。
+        let export = overview.export.as_mut().unwrap();
+        export.dropped_total = 3;
+        export.collector_active = false;
+        let text = build(&Presence::Frontend(overview.clone())).rows[1].export.clone();
+        assert!(text.contains("丢弃 3 条") && text.ends_with("收集服务已离线"), "{text}");
+        let export = overview.export.as_mut().unwrap();
+        export.collector_seen = false;
+        assert!(build(&Presence::Frontend(overview)).rows[1].export.ends_with("还没有收集服务来取"));
     }
 
     #[test]

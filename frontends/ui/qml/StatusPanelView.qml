@@ -55,7 +55,7 @@ Rectangle {
             var r = list[i]
             var item = {
                 idx: i, kind: r.kind || "backend", key: r.key || "", name: r.name || r.text, state: r.state || "",
-                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", usage: r.usage || "", meters: r.meters || null, traffic: r.traffic || "", chips: []
+                detail: r.detail || "", level: r.level, text: r.text, color: r.color || "", caps: r.caps || [], hosting: r.hosting || "", location: r.location || "", usage: r.usage || "", meters: r.meters || null, traffic: r.traffic || "", export: r.export || "", chips: []
             }
             if (item.kind === "backend") backends.push(item)
             else {
@@ -83,12 +83,12 @@ Rectangle {
                 else if (rest[w].level === "warn" && worst !== "down") worst = "warn"
                 else if (rest[w].level === "unknown" && worst === "ok") worst = "unknown"
             }
-            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", chips: rest })
+            out.push({ idx: -1, kind: "other", key: "", name: "其他后端", state: "", detail: "", level: worst, text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", export: "", chips: rest })
         }
         return out
     }
     readonly property var stations: buildStations(rows)
-    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", chips: [] })
+    readonly property var emptyStation: ({ idx: -1, kind: "", key: "", name: "", state: "", detail: "", level: "unknown", text: "", color: "", caps: [], hosting: "", location: "", usage: "", meters: null, traffic: "", export: "", chips: [] })
 
     // 标题下面那句:哪里不对。全部正常时说一句正常。
     readonly property string subline: {
@@ -577,6 +577,16 @@ Rectangle {
                                 visible: station.st.detail !== ""
                                 width: parent.width
                                 text: station.st.detail
+                                color: view.mute
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                            }
+                            // 决策事件导出的缓冲占用(只有 Gateway 一站有;Gateway 没开导出时为空,不画):缓冲、累计、丢弃数和收集服务在不在线。
+                            Text {
+                                visible: station.st.export !== ""
+                                objectName: "exportLine"
+                                width: parent.width
+                                text: "决策导出:" + station.st.export
                                 color: view.mute
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap

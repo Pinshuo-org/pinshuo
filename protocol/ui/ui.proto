@@ -223,6 +223,8 @@ message ServiceOverview {
   repeated pinshuo.client.v1.CapabilityStatus capabilities = 2;
   repeated pinshuo.client.v1.BackendStatus backends = 3;
   string detail = 4;  // gateway 不是 CONNECTED 时的简短原因(固定短语,不含输入内容)
+  // 决策事件导出的缓冲占用(新增,决策 0049),原样取自 Gateway 的 StatusOverview.export。Gateway 没开导出或太旧时不带。
+  pinshuo.client.v1.ExportStatus export = 5;
 }
 
 // 前端与 Gateway 的连接。

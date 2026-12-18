@@ -22,14 +22,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pinshuo_proto::client::{
-    pinyin_event, session_event, CapabilityStatus, PinyinEvent, SessionEvent, StatusOverview,
+    pinyin_event, session_event, CapabilityStatus, ExportStatus, PinyinEvent, SessionEvent, StatusOverview,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
+use crate::export::ExportStats;
 use crate::Snapshot;
 
 use super::error::Failure;
@@ -39,6 +41,9 @@ use super::speech;
 
 /// 事件流的输出缓冲。
 const OUT_QUEUE: usize = 32;
+
+/// 导出缓冲占用的刷新间隔。
+const EXPORT_REFRESH: Duration = Duration::from_secs(5);
 
 pub(crate) type EventStream = ReceiverStream<Result<SessionEvent, Status>>;
 pub(crate) type PinyinEventStream = ReceiverStream<Result<PinyinEvent, Status>>;
@@ -50,10 +55,18 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
     let mut watch = core.gateway.subscribe();
     let mut closing = core.closing();
+    let core = core.clone();
     tokio::spawn(async move {
         let mut sent: Option<StatusOverview> = None;
+        // 开了导出才有定时刷新:缓冲占用不经过后端状态的 watch,要自己隔一段时间看一次;和后端调用统计同一个节拍。
+        let mut refresh = core.export.is_some().then(|| {
+            let mut tick = tokio::time::interval(EXPORT_REFRESH);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick
+        });
         loop {
-            let overview = watch.borrow_and_update().to_overview();
+            let mut overview = watch.borrow_and_update().to_overview();
+            overview.export = core.export.as_ref().map(|buffer| export_status(&buffer.status(Instant::now())));
             if sent.as_ref() != Some(&overview) {
                 sent = Some(overview.clone());
                 if out_tx.send(Ok(overview)).await.is_err() {
@@ -66,12 +79,28 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
                         return;
                     }
                 }
+                _ = async { refresh.as_mut().expect("只在开了导出时轮到").tick().await }, if refresh.is_some() => {}
                 _ = closing.wait_for(|closing| *closing) => return,
                 _ = out_tx.closed() => return,
             }
         }
     });
     ReceiverStream::new(out_rx)
+}
+
+/// 导出缓冲的占用转成状态里的 `ExportStatus`。字节数取整到 1 KiB,省得每条事件都让状态变一次。
+fn export_status(stats: &ExportStats) -> ExportStatus {
+    let kib = |bytes: usize| (bytes as u64).div_ceil(1024) * 1024;
+    ExportStatus {
+        buffered_events: u32::try_from(stats.buffered_events).unwrap_or(u32::MAX),
+        capacity_events: u32::try_from(stats.capacity_events).unwrap_or(u32::MAX),
+        buffered_bytes: kib(stats.buffered_bytes),
+        capacity_bytes: stats.capacity_bytes as u64,
+        total_events: stats.total_events,
+        dropped_total: stats.dropped_total,
+        collector_seen: stats.collector_seen,
+        collector_active: stats.collector_active,
+    }
 }
 
 /// 为会话开一条事件流。调用方已确认会话存在且未释放。

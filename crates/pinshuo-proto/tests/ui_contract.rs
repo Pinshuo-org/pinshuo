@@ -398,10 +398,18 @@ fn optional_fields_distinguish_unset_from_default() {
                 ..Default::default()
             }],
             detail: String::new(),
+            export: Some(pinshuo_proto::client::ExportStatus {
+                buffered_events: 3,
+                capacity_events: 5000,
+                dropped_total: 1,
+                collector_active: true,
+                ..Default::default()
+            }),
         })),
     };
     assert_eq!(FrontendMessage::decode(overview.encode_to_vec().as_slice()).unwrap(), overview);
     assert_eq!(ServiceOverview::default().gateway, GatewayLink::Unspecified as i32);
+    assert_eq!(ServiceOverview::default().export, None, "旧的前端不带导出状态");
 
     let decoded = Appearance::decode(a.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.reduce_motion, Some(false));

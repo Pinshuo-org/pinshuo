@@ -70,6 +70,8 @@ const FROZEN_SERVER_STREAMING: &[&str] = &["SessionEvents"];
 const FROZEN_MESSAGES: &[&str] = &[
     "ClientError",
     "CapabilityStatus",
+    "StatusOverview",
+    "ExportStatus",
     "GetCapabilitiesRequest",
     "GetCapabilitiesResponse",
     "OpenSessionRequest",
@@ -121,6 +123,15 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("CapabilityStatus", "reason", 3, "StatusReason"),
     ("CapabilityStatus", "detail", 4, "string"),
     ("CapabilityStatus", "usable", 5, "bool"),
+    ("StatusOverview", "export", 4, "ExportStatus"),
+    ("ExportStatus", "buffered_events", 1, "uint32"),
+    ("ExportStatus", "capacity_events", 2, "uint32"),
+    ("ExportStatus", "buffered_bytes", 3, "uint64"),
+    ("ExportStatus", "capacity_bytes", 4, "uint64"),
+    ("ExportStatus", "total_events", 5, "uint64"),
+    ("ExportStatus", "dropped_total", 6, "uint64"),
+    ("ExportStatus", "collector_seen", 7, "bool"),
+    ("ExportStatus", "collector_active", 8, "bool"),
     ("GetCapabilitiesResponse", "protocol_version", 1, "uint32"),
     ("GetCapabilitiesResponse", "capabilities", 2, "repeated CapabilityStatus"),
     ("OpenSessionRequest", "frontend_id", 1, "string"),
@@ -671,6 +682,7 @@ impl ClientService for FakeGateway {
             protocol_version: CLIENT_PROTOCOL_VERSION,
             capabilities: vec![status_of(Capability::Pinyin, ServiceState::Available, StatusReason::None, "")],
             backends: vec![fake_backend()],
+            export: None,
         }))
         .await
         .map_err(|_| Status::internal("通道已关闭"))?;

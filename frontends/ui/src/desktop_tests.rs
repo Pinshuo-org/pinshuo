@@ -27,6 +27,7 @@ fn overview() -> ServiceOverview {
             traffic: None,
         }],
         detail: String::new(),
+        export: None,
     }
 }
 

@@ -36,12 +36,33 @@ struct Inner {
     dropped: u64,
 }
 
+/// 距离上一次 `Pull` 不超过这么久,状态里算"收集服务在线"。收集服务长轮询最多等 30 秒就会再来,留三倍余量。
+pub(crate) const COLLECTOR_ACTIVE_WITHIN: Duration = Duration::from_secs(90);
+
+/// 缓冲的占用情况,给状态面板用(`ExportStatus`)。不含事件内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportStats {
+    pub buffered_events: usize,
+    pub capacity_events: usize,
+    pub buffered_bytes: usize,
+    pub capacity_bytes: usize,
+    /// 自 Gateway 启动记过的事件总数(含已被覆盖的)。
+    pub total_events: u64,
+    pub dropped_total: u64,
+    /// 启动以来有没有收到过 `Pull`。
+    pub collector_seen: bool,
+    /// 最近 [`COLLECTOR_ACTIVE_WITHIN`] 内收到过 `Pull`。
+    pub collector_active: bool,
+}
+
 pub(crate) struct ExportBuffer {
     boot_id: String,
     max_events: usize,
     max_bytes: usize,
     inner: Mutex<Inner>,
     arrived: Notify,
+    /// 最近一次收到 `Pull` 的时刻。
+    last_pull: Mutex<Option<Instant>>,
 }
 
 impl ExportBuffer {
@@ -61,6 +82,7 @@ impl ExportBuffer {
                 dropped: 0,
             }),
             arrived: Notify::new(),
+            last_pull: Mutex::new(None),
         }
     }
 
@@ -104,6 +126,29 @@ impl ExportBuffer {
         seq
     }
 
+    /// 占用情况,状态面板用。`now` 由调用方给,测试里可以控制。
+    pub fn status(&self, now: Instant) -> ExportStats {
+        let (buffered_events, buffered_bytes, dropped_total, total_events) = {
+            let inner = self.lock();
+            (inner.events.len(), inner.bytes, inner.dropped, inner.next_seq - 1)
+        };
+        let last = *self.last_pull.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        ExportStats {
+            buffered_events,
+            capacity_events: self.max_events,
+            buffered_bytes,
+            capacity_bytes: self.max_bytes,
+            total_events,
+            dropped_total,
+            collector_seen: last.is_some(),
+            collector_active: last.is_some_and(|t| now.saturating_duration_since(t) <= COLLECTOR_ACTIVE_WITHIN),
+        }
+    }
+
+    fn touch_pull(&self) {
+        *self.last_pull.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+    }
+
     /// 缓冲当前的状态:(现存条数, 现存字节, 累计覆盖数)。
     #[cfg(test)]
     pub fn stats(&self) -> (usize, usize, u64) {
@@ -114,6 +159,7 @@ impl ExportBuffer {
     /// 拉取。`after_seq` 之后最多 `max_events` 条;没有新事件时最多等 `wait`。
     /// 请求的 `boot_id` 与当前不同时立即按"重启过"返回(即使缓冲是空的),让收集服务尽快拿到新的 `boot_id`。
     pub async fn pull(&self, boot_id: &str, after_seq: u64, max_events: u32, wait: Duration) -> PullResult {
+        self.touch_pull();
         let deadline = Instant::now() + wait;
         loop {
             // 先登记"有新事件"的通知,再看缓冲:登记之后到达的事件不会被漏掉。
@@ -127,6 +173,7 @@ impl ExportBuffer {
                 return result;
             }
             if tokio::time::timeout(remaining, notified).await.is_err() {
+                self.touch_pull(); // 长轮询等满了:这段时间收集服务一直在连着
                 return self.snapshot(boot_id, after_seq, max_events);
             }
         }
@@ -310,6 +357,30 @@ mod tests {
         let result = buffer.pull(buffer.boot_id(), 0, 10, Duration::from_millis(80)).await;
         assert!(result.events.is_empty() && !result.boot_changed);
         assert!(started.elapsed() >= Duration::from_millis(70));
+    }
+
+    #[tokio::test]
+    async fn status_reports_occupancy_drops_and_whether_a_collector_is_pulling() {
+        let buffer = ExportBuffer::new(2, 1 << 20);
+        let idle = buffer.status(Instant::now());
+        assert_eq!((idle.buffered_events, idle.capacity_events, idle.total_events), (0, 2, 0));
+        assert!(!idle.collector_seen && !idle.collector_active);
+
+        for n in 1..=3 {
+            buffer.record(payload(n));
+        }
+        let full = buffer.status(Instant::now());
+        assert_eq!((full.buffered_events, full.total_events, full.dropped_total), (2, 3, 1));
+        assert!(full.buffered_bytes > 0 && full.capacity_bytes == 1 << 20);
+        assert!(!full.collector_seen, "还没有人来拉");
+
+        buffer.pull(buffer.boot_id(), 0, 10, NO_WAIT).await;
+        let pulled = buffer.status(Instant::now());
+        assert!(pulled.collector_seen && pulled.collector_active);
+        // 很久没来拉:见过,但不再算在线。
+        let later = Instant::now() + COLLECTOR_ACTIVE_WITHIN + Duration::from_secs(1);
+        let stale = buffer.status(later);
+        assert!(stale.collector_seen && !stale.collector_active);
     }
 
     #[test]

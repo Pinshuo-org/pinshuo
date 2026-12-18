@@ -52,14 +52,20 @@
 - 连不上或出错就退避重试(1 秒起,翻倍,最多 30 秒);游标文件损坏或数据目录写不了则退出,不去猜。日志只记条数和状态,不记事件内容。
 - 存储选了"按天的 JSONL 文件":没有额外的服务和依赖,后续的处理和页面读文件或自行导入数据库都行。它不做去重、不做查询,那是处理流程的事。
 
+## 状态面板
+
+开了导出,Gateway 的状态流(`WatchStatus` 的 `StatusOverview`)多带一项 `export`(`ExportStatus`,客户端协议新增的可选字段,没开导出和旧的 Gateway 不带):缓冲现存条数和上限、字节数(取整到 1 KiB)和上限、自启动累计记下的条数、累计被覆盖的条数、收集服务有没有拉过、最近 90 秒内有没有拉。
+- Gateway 在 `watch_status` 里每 5 秒看一次缓冲(和后端调用统计同一个节拍),内容变了才重发;字节数取整是为了不让每条事件都触发一次重发。收集服务是否"在线"由最近一次 `Pull` 的时刻判断,不需要它做任何事。
+- 一路传下去:`client.proto` 的 `StatusOverview.export` → 前端核心的 `status_watcher` 原样放进 `ui.proto` 的 `ServiceOverview.export` → 界面辅助进程 `overview.rs` 在 Gateway 那一行加一句"决策导出 缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线" → 面板 `StatusPanelView.qml` 在 Gateway 一站下画出来,托盘提示读到同样的文字。只是展示,不影响整体状态的颜色。
+- 丢弃数大于 0 本身不告警:没有收集服务时缓冲写满覆盖旧的是预期行为;看"收集服务在线"和"丢弃"两项一起读。
+
 ## 没有做的
 
 
 - **面板输入(0021、0046、0047)的分段选词没有接采集点,而且在 Gateway 里接不了。** 分段、光标、选择和上屏都由前端保管,Gateway 只回答"这串字母有哪些候选",永远不知道用户最后选了哪个、上屏了什么。要记只能由前端在上屏时报告,即给客户端协议加一个 RPC。
   `ClientService` 有 7 处实现(Gateway 和 fcitx5、TSF 两份假 Gateway、前端核心的测试桩、契约测试),加 RPC 要它们全部同步,其中 TSF 在 Windows 上编译;还要先定"一段"和"整句上屏"哪个算一次决策。这是一次跨前端的协议改动,不适合顺手做,单独立项。
 - **取消、没听到、识别失败的语音和被取消的拼音组合没有记。** 只记有结果的决策。
-- **状态面板里还没有缓冲占用和累计丢弃数。** `dropped_total` 已经在协议里,Gateway 自己的状态面板(0034)以后再接。
-- **`docs/architecture/` 的图没有更新。** 改了要同步复制到 `Pinshuo.Docs`,留给后续一并做。
+- **架构图已更新,但还没同步到 `Pinshuo.Docs`。** `docs/architecture/pinshuo-architecture.svg`、`.png` 改好了(决策导出、ingest 协议、收集服务画成已实现);`Pinshuo.Docs` 的 `src/assets/architecture/` 要在那个仓库里复制。
 - **评测语料(0032)仍然是它自己的一份本机文件。** 收集服务稳定后可以由事件流取代,现在不动。
 - **多个收集服务同时拉取没有专门设计。** 游标由每个消费者自己保管,所以能工作,但缓冲容量要按最慢的算。
 
@@ -74,6 +80,7 @@
 
 - 收集服务:`tools/pinshuo-collector` 的单元测试(地址、JSON、日期、游标、文件权限)和 `tests/collector.rs`(对进程内的假导出服务:按天分文件、断点续拉、Gateway 重启和缺口标记、Gateway 晚起重试、游标损坏退出)。容器镜像没有在这里构建验证。
 - 单元测试:`gateway/src/export.rs`(seq 连续、读不删、`boot_id` 变了从头给、覆盖和 `gap`、字节上限、超大事件被丢、长轮询到点返回和有事件立即返回),`config.rs`(默认关闭、取值范围、不能和 `listen` 相同)。
-- 契约测试:`crates/pinshuo-proto/tests/ingest_contract.rs`。
+- 契约测试:`crates/pinshuo-proto/tests/ingest_contract.rs`;`client_contract.rs` 冻结了 `ExportStatus` 和 `StatusOverview.export`,`ui_contract.rs` 检查 `ServiceOverview.export` 的往返。
+- 状态:`gateway/src/export.rs` 的 `status_reports_occupancy_…`,`gateway/tests/client_status.rs` 的 `export_status`(没开导出不带、开了带占用、收集服务来拉之后变在线),`frontends/core` 的 `status_watcher`(原样传递),界面辅助进程 `overview.rs` 的文字,`tray_tests.rs` 里面板读到同样的文字(只在容器里跑)。
 - 集成测试(真 Gateway、真 Unix socket、假后端):`gateway/tests/client_multi_pinyin.rs` 的 `export_rpc`(选词成一条事件、敏感输入框不记且不占 `seq`、退格只记一次更正、游标和 `boot_id`、非法请求回错误分支、长轮询、socket 权限和关闭时删除),
   `gateway/tests/client_multi_speech.rs` 的 `export_rpc`(人确认带各路原文和考虑时间、倒计时标为自动、各路一致标为自动一致、重开选择卡改选记 `RECHOSEN` 更正并指回原决策)。

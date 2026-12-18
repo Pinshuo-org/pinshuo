@@ -169,6 +169,7 @@ fn healthy() -> ServiceOverview {
             backend("funasr", true, ServiceState::Available, StatusReason::None),
         ],
         detail: String::new(),
+        export: None,
     }
 }
 
@@ -369,6 +370,7 @@ async fn the_status_panel_hangs_backends_under_their_capabilities() {
         ],
         backends: vec![doubao, funasr, mystery],
         detail: String::new(),
+        export: None,
     }))
     .await
     .unwrap();
@@ -418,6 +420,7 @@ async fn the_status_panel_shows_what_the_backends_consume() {
         ],
         backends: vec![doubao, funasr, qwen],
         detail: String::new(),
+        export: None,
     }))
     .await
     .unwrap();
@@ -429,6 +432,35 @@ async fn the_status_panel_shows_what_the_backends_consume() {
     assert!(rows.iter().any(|r| r.ends_with("容器 · 本地 · CPU 230% · 内存 480 MiB / 512 MiB · 数据 8 MiB · 12 个进程")), "托盘提示照读资源占用：{rows:?}");
     assert_eq!(rows, row_texts(&state), "面板和托盘必须是同一份状态");
     keep_shot(&helper.shots, "tray-panel-usage.png");
+}
+
+/// 决策事件导出(决策 0049):Gateway 报告了缓冲占用,Gateway 那一行带上它,托盘提示和面板读同一份;没开导出的 Gateway 不带这一项。
+#[tokio::test]
+async fn the_status_panel_shows_the_decision_export_occupancy_on_the_gateway_row() {
+    let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
+    let (tx, _inbound, tray) = helper.open().await;
+    assert!(tray);
+    tx.send(overview_message(healthy())).await.unwrap();
+    let state = wait_state(&helper.shots, "面板全绿", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
+    assert!(panel_rows(&state).iter().any(|r| r == "Gateway：在线"), "没开导出时 Gateway 行不带导出：{state}");
+
+    let mut overview = healthy();
+    overview.export = Some(pinshuo_proto::client::ExportStatus {
+        buffered_events: 123,
+        capacity_events: 5000,
+        buffered_bytes: 212 * 1024,
+        capacity_bytes: 16 << 20,
+        total_events: 480,
+        dropped_total: 3,
+        collector_seen: true,
+        collector_active: true,
+    });
+    tx.send(overview_message(overview)).await.unwrap();
+    let want = "Gateway：在线 · 决策导出 缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线";
+    let state = wait_state(&helper.shots, "导出占用", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.iter().any(|row| row["text"] == want))).await;
+    assert_eq!(panel_rows(&state), row_texts(&state), "面板和托盘必须是同一份状态");
+    assert_eq!(state["panel"]["level"], "ok", "导出占用只是展示,不改变整体状态：{state}");
+    keep_shot(&helper.shots, "tray-panel-export.png");
 }
 
 /// 没有托盘开关时,面板不会自己出现:右键点图标才开。

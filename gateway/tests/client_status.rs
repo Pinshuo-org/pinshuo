@@ -251,3 +251,73 @@ async fn watch_status_ends_when_the_gateway_goes_away() {
     let _ = ended;
     bounded("关闭假后端", fake.shutdown()).await.expect("假后端应能关闭");
 }
+
+mod export_status {
+    use super::*;
+    use hyper_util::rt::TokioIo;
+    use pinshuo_proto::ingest::export_service_client::ExportServiceClient;
+    use pinshuo_proto::ingest::PullRequest;
+    use tokio::net::UnixStream;
+    use tower::service_fn;
+
+    async fn start_with_export(dir: &std::path::Path, backend_address: &str) -> Frontend {
+        let text = format!(
+            "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n\
+             export_listen = \"unix:{}\"\nexport_buffer_events = 100\n\n\
+             [[backend]]\nid = \"a\"\naddress = \"{backend_address}\"\nrequest_timeout_ms = 300\nconnect_timeout_ms = 300\n\
+             health_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n",
+            dir.join("export.sock").display()
+        );
+        let config = GatewayConfig::from_toml_str(&text).expect("测试配置应有效");
+        let export = config.gateway.export_listen.clone().expect("配置里有 export_listen");
+        let gateway = bounded("Gateway 启动", Gateway::start(config)).await.expect("Gateway 应能启动");
+        let listener = FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))))
+            .await
+            .expect("前端应能绑定回环端口");
+        let listener = listener.with_export(&export).await.expect("导出监听应能绑定");
+        let addr = listener.local_addr().expect("TCP 监听有地址");
+        Frontend { server: listener.serve(Arc::new(gateway)), addr }
+    }
+
+    #[tokio::test]
+    async fn without_export_the_status_has_no_export_section() {
+        let (_fake, address) = start_fake("fake-a", &[EngineCapability::Pinyin]).await;
+        let frontend = start_frontend(&[("a", address)]).await;
+        let mut client = connect(frontend.addr).await;
+        let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+        assert_eq!(next_overview(&mut stream).await.export, None, "没开导出就不带,和旧的 Gateway 一样");
+    }
+
+    #[tokio::test]
+    async fn export_occupancy_is_in_the_status_and_follows_the_collector() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, address) = start_fake("fake-a", &[EngineCapability::Pinyin]).await;
+        let frontend = start_with_export(dir.path(), &address).await;
+        let mut client = connect(frontend.addr).await;
+        let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+
+        let first = next_overview(&mut stream).await.export.expect("开了导出就带 export");
+        assert_eq!((first.buffered_events, first.capacity_events, first.total_events), (0, 100, 0));
+        assert_eq!(first.capacity_bytes, 16 << 20, "字节上限取默认值");
+        assert!(!first.collector_seen && !first.collector_active);
+
+        // 收集服务来拉一次:状态在下一个刷新节拍(5 秒)里变成"在线"。
+        let path = dir.path().join("export.sock");
+        let channel = bounded(
+            "连接导出服务",
+            Endpoint::from_static("http://[::]:50051").connect_with_connector(service_fn(move |_: tonic::codegen::http::Uri| {
+                let path = path.clone();
+                async move { UnixStream::connect(path).await.map(TokioIo::new) }
+            })),
+        )
+        .await
+        .expect("应能连上导出服务");
+        let mut export = ExportServiceClient::new(channel);
+        bounded("Pull", export.pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 10, wait_ms: 0 }))
+            .await
+            .expect("Pull 应成功");
+
+        let seen = overview_until(&mut stream, |o| o.export.as_ref().is_some_and(|e| e.collector_active)).await;
+        assert!(seen.export.unwrap().collector_seen);
+    }
+}

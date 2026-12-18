@@ -19,6 +19,10 @@
 | `export_buffer_events` | 5000 | 缓冲最多条数,100 到 1000000 |
 | `export_buffer_bytes` | 16 MiB | 缓冲最多字节数(按事件编码长度算),1 MiB 到 1 GiB |
 
+## 状态面板
+
+开了导出,Gateway 的 `WatchStatus`(`protocol/client`)多带可选的 `export`(`ExportStatus`):缓冲占用、累计条数、累计丢弃数、收集服务是否在拉。数据取自缓冲本身,不含事件内容,见决策 0049 的"状态面板"。
+
 ## 不在事件里的内容
 
 输入上下文(应用标识、光标前文字)、音频、个人词库的内容、会话 id。

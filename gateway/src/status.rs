@@ -386,6 +386,7 @@ impl Snapshot {
             protocol_version: pinshuo_proto::CLIENT_PROTOCOL_VERSION,
             capabilities: self.capabilities.iter().map(CapabilityStatus::to_client_proto).collect(),
             backends: self.backends.iter().map(BackendStatus::to_client_proto).collect(),
+            export: None,
         }
     }
 

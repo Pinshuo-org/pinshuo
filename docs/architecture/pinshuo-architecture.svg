@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" font-family="Noto Sans CJK SC, Noto Sans SC, Inter, sans-serif">
-<title>拼说 Pinshuo:原生前端、界面辅助进程、Gateway 与可换后端</title><desc>用户机器上,应用经原生前端(fcitx5、IBus)输入;前端经本机界面协议驱动界面辅助进程 pinshuo-ui 画候选卡片、语音面板、工具栏和设置面板。前端经客户端协议(gRPC)连接 Gateway 容器。Gateway 做后端登记、能力发现、健康检查和路由,并负责语音的单引擎与多引擎合并,再经引擎协议(gRPC)连接后端容器:一个豆包后端(拼音和语音)和五个语音适配后端,后者各接宿主机上的一个识别服务。Gateway 的外发出口、Reducer 和下游记录中心只是预留。Windows TSF 和 macOS 前端还在计划中。</desc>
+<title>拼说 Pinshuo:原生前端、界面辅助进程、Gateway 与可换后端</title><desc>用户机器上,应用经原生前端(fcitx5、IBus)输入;前端经本机界面协议驱动界面辅助进程 pinshuo-ui 画候选卡片、语音面板、工具栏和设置面板。前端经客户端协议(gRPC)连接 Gateway 容器。Gateway 做后端登记、能力发现、健康检查和路由,并负责语音的单引擎与多引擎合并,再经引擎协议(gRPC)连接后端容器:一个豆包后端(拼音和语音)和五个语音适配后端,后者各接宿主机上的一个识别服务。Gateway 把一次决策记进内存缓冲,经 ingest 协议(gRPC,单独的监听,默认关闭)供另一个容器里的收集服务拉取;收集服务按天写 JSON Lines,Reducer 和下游记录中心还只是预留。Windows TSF 和 macOS 前端还在计划中。</desc>
 <defs><marker id="h-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1f2937" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#c2410c" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linejoin="round"/></marker><marker id="h-sub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#4b5563" stroke-width="1.8" stroke-linejoin="round"/></marker></defs>
 <rect width="1600" height="900" fill="#ffffff"/>
 <text x="60" y="48" font-size="30" font-weight="700" fill="#1f2937" text-anchor="start">拼说 Pinshuo:原生前端 + 界面辅助进程 + Gateway + 可换后端</text>
@@ -54,8 +54,8 @@
 <text x="790.0" y="462.0" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">多引擎:同时按下、同时松开</text>
 <text x="790.0" y="482.0" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">归一合并,一致直接上屏</text>
 <text x="790.0" y="502.0" font-size="13" font-weight="400" fill="#4b5563" text-anchor="middle">不一致出选择卡,倒计时自动选</text>
-<rect x="605" y="540" width="370" height="52" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
-<text x="790.0" y="570.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">外发出口 · 异步、单向(预留,未实现)</text>
+<rect x="605" y="540" width="370" height="52" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="790.0" y="570.5" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">决策导出 · 内存环形缓冲,等人来拉</text>
 <path d="M435 330 H605" fill="none" stroke="#c2410c" stroke-width="2.2" marker-end="url(#h-orange)" marker-start="url(#h-orange)"/>
 <text x="520" y="296" font-size="13" font-weight="700" fill="#c2410c" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">客户端协议</text>
 <text x="520" y="313" font-size="12" font-weight="700" fill="#c2410c" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">protocol/client</text>
@@ -114,19 +114,22 @@
 <text x="1065" y="154" font-size="13" font-weight="700" fill="#c2410c" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">引擎协议</text>
 <text x="1065" y="171" font-size="12" font-weight="700" fill="#c2410c" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">protocol/engine</text>
 <text x="1065" y="188" font-size="12" font-weight="400" fill="#c2410c" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">gRPC</text>
-<path d="M900 592 V640" fill="none" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#h-gray)"/>
-<text x="912" y="628" font-size="12" font-weight="400" fill="#6b7280" text-anchor="start">ingest 协议 · 预留</text>
+<path d="M900 640 V592" fill="none" stroke="#c2410c" stroke-width="2.2" marker-end="url(#h-orange)"/>
+<text x="912" y="628" font-size="12" font-weight="400" fill="#c2410c" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">ingest 协议 · 收集服务来拉</text>
 <rect x="580" y="640" width="420" height="160" rx="12" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="7 5"/>
 <rect x="602" y="626" width="229.89480000000006" height="28" rx="14" fill="#ffffff" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="7 5"/>
-<text x="716.9474" y="645" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">Reducer · 以后做,不在本仓库</text>
-<text x="790" y="692" font-size="13" font-weight="400" fill="#6b7280" text-anchor="middle">接收 Gateway 外发的数据,再发布给记录中心</text>
-<rect x="600" y="715" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
-<text x="660.0" y="744.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">历史消息汇总</text>
-<rect x="730" y="715" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
-<text x="790.0" y="744.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">AI 学习</text>
-<rect x="860" y="715" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
-<text x="920.0" y="744.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">数据统计</text>
+<text x="716.9474" y="645" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">收集容器 · Reducer 以后做</text>
+<rect x="600" y="662" width="380" height="44" rx="8" fill="#dbeafe" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="2.2"/>
+<text x="790" y="680" font-size="14" font-weight="700" fill="#1f2937" text-anchor="middle">收集服务 tools/pinshuo-collector</text>
+<text x="790" y="697" font-size="12" font-weight="400" fill="#4b5563" text-anchor="middle">长轮询拉取,按天写 JSON Lines,记游标</text>
+<text x="790" y="728" font-size="12" font-weight="400" fill="#6b7280" text-anchor="middle">以后做(不在本仓库):Reducer 读事件文件,再发布给记录中心</text>
+<rect x="600" y="738" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="660.0" y="767.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">历史消息汇总</text>
+<rect x="730" y="738" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="790.0" y="767.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">AI 学习</text>
+<rect x="860" y="738" width="120" height="50" rx="8" fill="#f3f4f6" fill-opacity="0.9" stroke="#6b7280" stroke-width="2.2" stroke-dasharray="7 5"/>
+<text x="920.0" y="767.5" font-size="14" font-weight="700" fill="#6b7280" text-anchor="middle">数据统计</text>
 <text x="60" y="828" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">音频不经过前端和 Gateway:豆包引擎和各识别服务自己读麦克风,Gateway 只发按下、松开,收文字和输入电平。</text>
 <text x="60" y="850" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">新增后端 = 一个新容器 + 在 gateway.toml 里登记一项;每种能力由后端的声明决定,多引擎语音由 speech_engines 指定。</text>
-<text x="60" y="872" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">验证状态:豆包后端只用假桥接测过;讯飞、Qwen 适配只测了协议层。Windows TSF、macOS 前端、外发出口和 Reducer 还没做。</text>
+<text x="60" y="872" font-size="14" font-weight="400" fill="#4b5563" text-anchor="start">验证状态:豆包后端只用假桥接测过;讯飞、Qwen 适配只测了协议层。Windows TSF、macOS 前端和 Reducer 还没做;决策导出只记拼音候选选词和语音选定,面板输入的分段选词还没接。</text>
 </svg>
