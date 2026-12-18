@@ -59,8 +59,8 @@ struct Probed {
 #[derive(Debug, Clone)]
 pub(crate) struct RescanSettings {
     pub directory: PathBuf,
-    /// Gateway 自己监听的套接字,扫描时跳过。
-    pub own_socket: Option<PathBuf>,
+    /// Gateway 自己监听的套接字(前端服务和决策导出),扫描时跳过。
+    pub own_sockets: Vec<PathBuf>,
     pub hosting: Option<Hosting>,
     pub probe_timeout: Duration,
     pub interval: Duration,
@@ -74,19 +74,23 @@ pub(crate) fn rescan_settings(config: &GatewayConfig) -> Option<RescanSettings> 
     }
     Some(RescanSettings {
         directory: PathBuf::from(directory),
-        own_socket: own_socket(config),
+        own_sockets: own_sockets(config),
         hosting: config.gateway.discover_hosting,
         probe_timeout: Duration::from_millis(config.gateway.discover_timeout_ms),
         interval: Duration::from_millis(config.gateway.discover_interval_ms),
     })
 }
 
-/// Gateway 自己监听的 Unix 套接字(扫描时要跳过)。监听 TCP 时没有。
-fn own_socket(config: &GatewayConfig) -> Option<PathBuf> {
-    match &config.gateway.listen {
-        crate::config::ListenAddress::Unix(path) => Some(path.clone()),
-        crate::config::ListenAddress::Tcp(_) => None,
-    }
+/// Gateway 自己监听的 Unix 套接字(扫描时要跳过):前端服务,以及放在同一目录里的决策导出(决策 0049)。监听 TCP 的没有。
+fn own_sockets(config: &GatewayConfig) -> Vec<PathBuf> {
+    [Some(&config.gateway.listen), config.gateway.export_listen.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|address| match address {
+            crate::config::ListenAddress::Unix(path) => Some(path.clone()),
+            crate::config::ListenAddress::Tcp(_) => None,
+        })
+        .collect()
 }
 
 /// 启动时的自动登记:返回登记了答复的后端的配置和报告。
@@ -102,7 +106,7 @@ pub(crate) async fn expand(
 
     // 只探测还没有手写登记的候选;手写的不需要知道它声明了什么,列表由登记表推导。
     let configured: HashSet<String> = config.backend.iter().map(|b| b.id.clone()).collect();
-    let targets: Vec<Target> = scan(&directory, own_socket(&config).as_deref())?
+    let targets: Vec<Target> = scan(&directory, &own_sockets(&config))?
         .into_iter()
         .filter(|(id, _)| !configured.contains(id))
         .map(|(id, socket)| Target {
@@ -165,7 +169,7 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
     loop {
         tokio::time::sleep(settings.interval).await;
 
-        let found = match scan(&settings.directory, settings.own_socket.as_deref()) {
+        let found = match scan(&settings.directory, &settings.own_sockets) {
             Ok(found) => {
                 scan_failure = None;
                 found
@@ -283,8 +287,8 @@ fn describe_skipped(skipped: &[(String, String)]) -> String {
 }
 
 /// 扫描目录,返回 `(id, 套接字路径)`,按 id 排序。
-/// 只收文件类型是套接字、扩展名是 `.sock`、文件名主干是合法后端 id 的条目;`skip` 是 Gateway 自己监听的那个。
-fn scan(directory: &Path, skip: Option<&Path>) -> Result<Vec<(String, PathBuf)>, ConfigError> {
+/// 只收文件类型是套接字、扩展名是 `.sock`、文件名主干是合法后端 id 的条目;`skip` 是 Gateway 自己监听的那些。
+fn scan(directory: &Path, skip: &[PathBuf]) -> Result<Vec<(String, PathBuf)>, ConfigError> {
     let entries = std::fs::read_dir(directory).map_err(|source| ConfigError::Invalid {
         field: "gateway.discover".to_string(),
         message: format!("读取目录 {} 失败:{source}", directory.display()),
@@ -292,7 +296,7 @@ fn scan(directory: &Path, skip: Option<&Path>) -> Result<Vec<(String, PathBuf)>,
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if skip == Some(path.as_path()) {
+        if skip.contains(&path) {
             continue;
         }
         if !entry.file_type().is_ok_and(|kind| kind.is_socket()) {
@@ -350,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_keeps_only_sockets_with_valid_ids_and_skips_the_gateways_own() {
+    fn scan_keeps_only_sockets_with_valid_ids_and_skips_the_gateways_own_sockets() {
         let dir = tempfile::tempdir().unwrap();
         let keep = |name: &str| UnixListener::bind(dir.path().join(name)).unwrap();
         let _a = keep("beta.sock");
@@ -362,7 +366,10 @@ mod tests {
         std::fs::write(dir.path().join("plain.sock"), b"not a socket").unwrap();
         std::fs::create_dir(dir.path().join("dir.sock")).unwrap();
 
-        let found = scan(dir.path(), Some(&own)).unwrap();
+        let export = dir.path().join("export.sock");
+        let _export = UnixListener::bind(&export).unwrap();
+
+        let found = scan(dir.path(), &[own, export]).unwrap();
         let ids: Vec<_> = found.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["alpha", "beta"]);
         assert_eq!(found[0].1, dir.path().join("alpha.sock"));
@@ -370,7 +377,7 @@ mod tests {
 
     #[test]
     fn scanning_a_missing_directory_is_a_config_error() {
-        let error = scan(Path::new("/nonexistent/pinshuo-discover"), None).unwrap_err();
+        let error = scan(Path::new("/nonexistent/pinshuo-discover"), &[]).unwrap_err();
         assert!(error.to_string().contains("gateway.discover"), "{error}");
     }
 

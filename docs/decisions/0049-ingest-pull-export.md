@@ -59,6 +59,10 @@
 - 一路传下去:`client.proto` 的 `StatusOverview.export` → 前端核心的 `status_watcher` 原样放进 `ui.proto` 的 `ServiceOverview.export` → 界面辅助进程 `overview.rs` 在 Gateway 那一行加一句"决策导出 缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线" → 面板 `StatusPanelView.qml` 在 Gateway 一站下画出来,托盘提示读到同样的文字。只是展示,不影响整体状态的颜色。
 - 丢弃数大于 0 本身不告警:没有收集服务时缓冲写满覆盖旧的是预期行为;看"收集服务在线"和"丢弃"两项一起读。
 
+## 本机部署
+
+`deploy/pinshuo.sh` 管收集服务的生命周期:`gateway.toml` 里写了 `export_listen` 且镜像在(`build collector`)才在 Gateway 之后启动,`down` 先停它。导出 socket 约定叫 `export.sock`,和前端 socket、各后端 socket 在同一个共享目录。自动登记(决策 0029)扫的正是这个目录,所以扫描要和跳过 Gateway 自己的前端 socket 一样跳过导出 socket,否则它会被当成一个后端去探测(`discovery::own_sockets`)。
+
 ## 没有做的
 
 

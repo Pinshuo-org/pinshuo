@@ -11,6 +11,10 @@ ROOT=$(cd -- "$DEPLOY_DIR/.." && pwd)
 GATEWAY_IMAGE=${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
 DOUBAO_IMAGE=${PINSHUO_DOUBAO_IMAGE:-pinshuo-backend-doubao:local}
 GATEWAY_CONTAINER=${PINSHUO_GATEWAY_CONTAINER:-pinshuo-gateway}
+# 决策事件收集服务(tools/pinshuo-collector,决策 0049):从 Gateway 的导出服务拉事件,写成按天分文件的 JSON Lines。
+# 只有 gateway.toml 里写了 export_listen(导出开着)而且镜像在时才启动;导出 socket 固定叫 export.sock,和 Gateway 在同一个共享目录里。
+COLLECTOR_IMAGE=${PINSHUO_COLLECTOR_IMAGE:-pinshuo-collector:local}
+COLLECTOR_CONTAINER=${PINSHUO_COLLECTOR_CONTAINER:-pinshuo-collector}
 DOUBAO_CONTAINER=${PINSHUO_DOUBAO_CONTAINER:-pinshuo-doubao}
 # 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,在 gateway.toml 里用 pinyin_engines 启用。
 WANXIANG_IMAGE=${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
@@ -34,6 +38,8 @@ BRIDGE_EXE=${PINSHUO_BRIDGE:-$DEFAULT_DATA_DIR/pinshuo/bridge.exe}
 PULSE_SOCKET=${PINSHUO_PULSE_SOCKET:-$DEFAULT_RUNTIME_DIR/pulse/native}
 # 多引擎选择记录("选中率"条的数据)放在宿主机的这个目录,容器重建后历史还在(gateway.toml 里 speech_history 指向容器内的挂载点)。
 HISTORY_DIR=${PINSHUO_HISTORY_DIR:-$DEFAULT_DATA_DIR/pinshuo/history}
+# 收集服务的事件文件和游标目录(0700,容器内用户是 uid 1000)。事件里有拼音字母、候选和选中的文字,不要放进会同步或外发的目录。
+COLLECTOR_DIR=${PINSHUO_COLLECTOR_DIR:-$DEFAULT_DATA_DIR/pinshuo/collector}
 # 已容器化引擎的模型目录(只读挂进容器的 /models;模型不进镜像)。可用 PINSHUO_<引擎大写>_MODEL_DIR 覆盖。
 SENSEVOICE_MODEL_DIR=${PINSHUO_SENSEVOICE_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
@@ -176,12 +182,12 @@ usage() {
 用法: bash deploy/pinshuo.sh <命令> [参数]
 
 命令:
-  build [all|gateway|doubao|wanxiang|qingjian|libime|asr|asr-<引擎>]   构建镜像(默认 all,不含 qingjian、libime 两个原型;asr 构建全部语音镜像,asr-sensevoice、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
+  build [all|gateway|collector|doubao|wanxiang|qingjian|libime|asr|asr-<引擎>]   构建镜像(默认 all,不含 qingjian、libime 两个原型和 collector 收集服务;asr 构建全部语音镜像,asr-sensevoice、asr-funasr、asr-qwen、asr-azure、asr-xunfei 只构建一个)
   up [--gateway-only]          启动容器编排(--gateway-only 只启动 Gateway,不启动任何后端)
   down                         停止并清理容器,以及遗留的 Unix socket
   status                       查看容器状态与 socket 通路
   restart-asr <引擎...>        只重启指定的语音引擎容器(配合 PINSHUO_AUDIO_INPUT=1 切换成 Gateway 推音频,先升级 Gateway)
-  logs <gateway|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|引擎标识>  查看容器日志
+  logs <gateway|collector|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|引擎标识>  查看容器日志
   probe [后端 id ...] [-- 校验程序选项]  用 tools/pinshuo-probe 校验 Gateway 配置里登记的后端(不给 id 就全部;socket 不存在的跳过)。
                                按后端类型带上期望的特性(例如 xunfei 要求 exclusive)。语音检查会按下并松开录音键,
                                请在没人使用输入法时跑;识别服务不会因此被改配置。退出码:0 全部通过,1 有失败,2 参数无效
@@ -196,6 +202,8 @@ usage() {
                           Gateway 自己:默认宿主机有音频 socket 就挂给它(决策 0048),设为 0 明确不挂,设为 1 时 socket 不存在会报错
   PINSHUO_HISTORY_DIR     多引擎选择记录目录(默认 $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_GATEWAY_IMAGE   Gateway 镜像(默认 pinshuo-gateway:local)
+  PINSHUO_COLLECTOR_IMAGE 决策事件收集服务镜像(默认 pinshuo-collector:local),gateway.toml 里开了 export_listen 且镜像在才启动;
+                          PINSHUO_COLLECTOR_DIR 是事件文件目录(默认 $XDG_DATA_HOME/pinshuo/collector,权限 0700),用 build collector 构建
   PINSHUO_DOUBAO_IMAGE    豆包后端镜像(默认 pinshuo-backend-doubao:local)
   PINSHUO_WANXIANG_IMAGE  万象拼音后端镜像(默认 pinshuo-backend-wanxiang:local)
   PINSHUO_WANXIANG_DIR    万象数据目录,可写(默认 $XDG_DATA_HOME/pinshuo/wanxiang);里面有 wanxiang.schema.yaml 才启动万象。
@@ -556,6 +564,36 @@ build_asr_engines() {
   done
 }
 
+# gateway.toml 里是否开着决策导出(有一行没注释的 export_listen)。
+export_enabled() {
+  grep -Eq '^[[:space:]]*export_listen[[:space:]]*=' "$GATEWAY_CONFIG"
+}
+
+# 启动收集服务。导出没开或镜像不在就跳过并提示,不中止 up。收集服务自己会等 Gateway 的导出 socket、断了会退避重连,所以不必等它建好。
+start_collector() {
+  export_enabled || return 0
+  if ! podman image exists "$COLLECTOR_IMAGE"; then
+    printf '跳过收集服务:镜像不存在 %s(先运行 bash deploy/pinshuo.sh build collector,或用 PINSHUO_COLLECTOR_IMAGE 指定)\n' "$COLLECTOR_IMAGE" >&2
+    return 0
+  fi
+  if container_running "$COLLECTOR_CONTAINER"; then
+    return 0
+  fi
+  remove_stopped_container "$COLLECTOR_CONTAINER"
+  mkdir -p -m 0700 "$COLLECTOR_DIR"
+  local mem
+  mem=$(mem_limit_for collector)
+  # 镜像里没有 pinshuo-healthcheck(只有一个静态二进制),不加健康检查;进程退出由 --restart on-failure 兜底。
+  podman run -d --name "$COLLECTOR_CONTAINER" --init \
+    --memory "$mem" --memory-swap "$mem" --restart on-failure \
+    --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE" \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$COLLECTOR_DIR:/var/lib/pinshuo-collector" \
+    "$COLLECTOR_IMAGE" >/dev/null
+}
+
 cmd_build() {
   require_podman
   local target=${1:-all}
@@ -572,6 +610,9 @@ cmd_build() {
       ;;
     gateway)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
+      ;;
+    collector)
+      podman build -f "$ROOT/tools/pinshuo-collector/Containerfile" -t "$COLLECTOR_IMAGE" "$ROOT"
       ;;
     doubao)
       have_source "$DOUBAO_SRC" || die_usage "没有找到豆包后端(商业授权的输入法,在私有仓库 pinshuo-ime-adapters;缺 $ADAPTERS_ROOT/$DOUBAO_SRC,可用 PINSHUO_ADAPTERS_DIR 指定)"
@@ -593,7 +634,7 @@ cmd_build() {
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "未知构建目标: $target(可选 all|gateway|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
+      die_usage "未知构建目标: $target(可选 all|gateway|collector|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
       ;;
   esac
 }
@@ -738,6 +779,8 @@ cmd_up() {
     sleep 0.2
   done
 
+  start_collector
+
   printf '已启动。前端连接环境变量:\n  export PINSHUO_GATEWAY_ADDR=unix:%s\n' "$gw_sock"
   warn_audio_input_mismatch
 }
@@ -772,6 +815,8 @@ warn_audio_input_mismatch() {
 
 cmd_down() {
   require_podman
+  # 收集服务先停:Gateway 先走的话它会白白退避重连。
+  stop_and_remove_container "$COLLECTOR_CONTAINER"
   stop_and_remove_container "$GATEWAY_CONTAINER"
   stop_and_remove_container "$DOUBAO_CONTAINER"
   stop_and_remove_container "$WANXIANG_CONTAINER"
@@ -785,7 +830,7 @@ cmd_down() {
   for id in $ASR_ENGINES_DEFAULT; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -812,10 +857,10 @@ cmd_restart_asr() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -834,6 +879,9 @@ cmd_logs() {
     doubao)
       printf '提示:豆包容器原始日志可能包含引擎辅助程序的 stderr,请勿直接外传。\n' >&2
       podman logs "$DOUBAO_CONTAINER"
+      ;;
+    collector)
+      podman logs "$COLLECTOR_CONTAINER"
       ;;
     wanxiang)
       podman logs "$WANXIANG_CONTAINER"

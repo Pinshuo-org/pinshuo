@@ -42,6 +42,11 @@ voice_fuzzy_correction = true
 # --lexicon-file ~/.local/share/pinshuo/history/lexicon.jsonl。想关就加一行 `lexicon = false`。
 lexicon_path = "/var/lib/pinshuo/history/lexicon.jsonl"
 
+# 决策事件导出(决策 0049):开启即视为用户同意收集事件里的全部内容(拼音字母、候选和选中的文字、语音各引擎的识别文字;密码框的输入不记)。
+# Gateway 只在内存里留有界缓冲,由同机的收集服务容器(pinshuo-collector)来拉,事件文件写在宿主机 ~/.local/share/pinshuo/collector(权限 0700)。
+# 要关就删掉这一行(收集服务不会再启动,已经收下的事件文件不动)。要重启 Gateway 才生效。socket 和自动登记扫的是同一个目录,Gateway 自己会跳过它。
+export_listen = "unix:/run/pinshuo/export.sock"
+
 [[backend]]
 id = "doubao"
 address = "unix:/run/pinshuo/doubao.sock"

@@ -43,6 +43,7 @@ bash deploy/pinshuo.sh down
 ```
 
 - `up` 遇到镜像不存在的后端(豆包、语音引擎、万象、青简、libime)会提示并跳过,其余照常启动;只有 Gateway 镜像不存在才中止。镜像被清理或改了标签时,用 `build` 重建,或用 `PINSHUO_DOUBAO_IMAGE`、`PINSHUO_ASR_<引擎>_IMAGE` 指向现有镜像。单独的 `restart-asr <引擎>` 仍然严格报错。
+- 决策事件收集(决策 0049)是可选的:`gateway.toml` 里写了 `export_listen = "unix:/run/pinshuo/export.sock"`(导出开着,视为用户同意收集事件里的全部内容)并且构建过镜像(`bash deploy/pinshuo.sh build collector`),`up` 才会在 Gateway 之后启动 `pinshuo-collector` 容器,事件写进 `$XDG_DATA_HOME/pinshuo/collector`(权限 0700,可用 `PINSHUO_COLLECTOR_DIR` 改);没有镜像就提示并跳过。收集服务和 Gateway 必须在同一台机器上,它自己会等 Gateway、断了退避重连,所以只重启 Gateway 不用管它。`logs collector` 看它的日志,`down` 先停它再停 Gateway。
 - `gateway` 和各后端容器均配置 `STOPSIGNAL SIGINT`,因此 `down` 会触发优雅退出并删除各自的 `.sock` 文件。
 
 ## 用法(`compose.yaml`)
