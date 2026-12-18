@@ -124,7 +124,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-main {
+.page {
   max-width: 1024px;
   margin: 0 auto;
   padding: 28px 18px 56px;
@@ -659,6 +659,135 @@ tr.idle {
   color: var(--muted);
 }
 
+/* 全量词汇统计 */
+.vocab-section {
+  display: grid;
+  gap: 12px;
+}
+
+.vocab-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.vocab-head h2 {
+  margin: 0 0 4px;
+}
+
+.vocab-head .muted {
+  margin: 0;
+}
+
+.vocab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.vocab-search {
+  min-width: 190px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: inherit;
+  font-size: 0.88rem;
+  outline: none;
+  transition: border-color 140ms var(--ease);
+}
+
+.vocab-search:focus {
+  border-color: var(--border-strong);
+}
+
+.vocab-rank {
+  color: var(--muted);
+  width: 3.5em;
+}
+
+.lang-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.lang-tag--zh {
+  background: var(--lab-cobalt-bg);
+  color: var(--lab-cobalt-fg);
+}
+
+.lang-tag--en {
+  background: var(--lab-mint-bg);
+  color: var(--lab-mint-fg);
+}
+
+.vocab-freq {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.vocab-bar {
+  display: inline-block;
+  width: 72px;
+  height: 7px;
+  background: var(--surface-alt);
+  border-radius: 999px;
+  overflow: hidden;
+  text-align: left;
+}
+
+.vocab-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--lab-cobalt);
+}
+
+.vocab-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vocab-pager-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vocab-pager-btns button {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.vocab-pager-btns button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vocab-empty {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  margin: 0;
+}
+
 .col-dot {
   display: inline-block;
   width: 7px;
@@ -697,5 +826,33 @@ footer {
   }
   .tile:hover {
     transform: none;
+  }
+}
+
+/* 侧栏菜单(shadcn Sidebar)与顶栏 */
+.top {
+  position: sticky;
+  top: 12px;
+  z-index: 10;
+  margin: 12px 18px 0;
+  padding: 10px 14px;
+}
+.top-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.top-sep {
+  height: 1rem;
+}
+.page-title {
+  margin: 0;
+  font-size: 1.35rem;
+}
+@media (max-width: 640px) {
+  .top {
+    margin: 8px 10px 0;
+    top: 8px;
   }
 }

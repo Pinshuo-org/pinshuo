@@ -3,6 +3,21 @@ import { useEffect, useState } from "react";
 import { loadSnapshot, type Counts, type Snapshot } from "./api";
 import { BarChart, type Series } from "./BarChart";
 import { formatCount, formatRate, formatSeconds, formatTime, isActive } from "./format";
+import { VocabularySection } from "./VocabularySection";
+import { AppSidebar } from "./AppSidebar";
+import { hrefOf, isLeafGroup, type NavPage } from "./nav";
+import { useHashRoute } from "./useHashRoute";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import { Separator } from "@/components/ui/separator";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 const RANGES = [7, 30, 90] as const;
 const REFRESH_MS = 30_000;
@@ -24,6 +39,7 @@ type Tone = "cobalt" | "berry" | "indigo" | "amber" | "mint" | "tangerine";
 export function App() {
   const [range, setRange] = useState<number>(30);
   const [load, setLoad] = useState<Load>({ state: "loading" });
+  const { group, page } = useHashRoute();
 
   useEffect(() => {
     let controller = new AbortController();
@@ -48,56 +64,81 @@ export function App() {
     };
   }, [range]);
 
+  // 页面切换时回到顶部,并把标题带到浏览器标签上。
+  useEffect(() => {
+    document.title = `${page.title} · 拼说记录中心`;
+    window.scrollTo?.({ top: 0 });
+  }, [page]);
+
   return (
-    <main>
-      <header className="top">
-        <div className="brand-row">
-          <div className="brand-mark" aria-hidden="true">
-            <LabFlaskIcon />
+    <TooltipProvider delayDuration={200}>
+      <SidebarProvider>
+        <AppSidebar activeGroup={group} activePage={page} />
+        <SidebarInset>
+          <header className="top">
+            <div className="top-nav">
+              <SidebarTrigger aria-label="展开或收起菜单" />
+              <Separator orientation="vertical" className="top-sep" />
+              <Breadcrumb>
+                <BreadcrumbList>
+                  {!isLeafGroup(group) && (
+                    <>
+                      <BreadcrumbItem className="hidden sm:inline-flex">
+                        <BreadcrumbLink href={hrefOf(group.pages[0]!)}>{group.title}</BreadcrumbLink>
+                      </BreadcrumbItem>
+                      <BreadcrumbSeparator className="hidden sm:block" />
+                    </>
+                  )}
+                  <BreadcrumbItem>
+                    <BreadcrumbPage>{page.title}</BreadcrumbPage>
+                  </BreadcrumbItem>
+                </BreadcrumbList>
+              </Breadcrumb>
+            </div>
+            <div className="top-actions">
+              {load.state === "ok" && (
+                <span className="live-pill" aria-label="实时统计状态">
+                  <span className="live-dot" aria-hidden="true" />
+                  {formatCount(load.data.status.decisions)} 次决策
+                </span>
+              )}
+              {page.usesRange && (
+                <div className="range" role="group" aria-label="统计范围">
+                  {RANGES.map((n) => (
+                    <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>
+                      近 {n} 天
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </header>
+          <div className="page">
+            <h1 className="page-title">{page.title}</h1>
+            {load.state === "loading" && (
+              <p role="status" className="loading-card">
+                <PulseIcon />
+                正在读取事件统计…
+              </p>
+            )}
+            {load.state === "error" && (
+              <p role="alert" className="notice error">
+                <AlertIcon />
+                <span>读不到统计数据({load.message})。记录中心服务在运行吗?</span>
+              </p>
+            )}
+            {load.state === "ok" && <PageView page={page} data={load.data} />}
           </div>
-          <div>
-            <h1>拼说记录中心</h1>
-            <p className="sub">每日输入输出统计 · 只有计数,不含输入的文字</p>
-          </div>
-        </div>
-        <div className="top-actions">
-          {load.state === "ok" && (
-            <span className="live-pill" aria-label="实时统计状态">
-              <span className="live-dot" aria-hidden="true" />
-              {formatCount(load.data.status.decisions)} 次决策
-            </span>
-          )}
-          <div className="range" role="group" aria-label="统计范围">
-            {RANGES.map((n) => (
-              <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>
-                近 {n} 天
-              </button>
-            ))}
-          </div>
-        </div>
-      </header>
-      {load.state === "loading" && (
-        <p role="status" className="loading-card">
-          <PulseIcon />
-          正在读取事件统计…
-        </p>
-      )}
-      {load.state === "error" && (
-        <p role="alert" className="notice error">
-          <AlertIcon />
-          <span>读不到统计数据({load.message})。记录中心服务在运行吗?</span>
-        </p>
-      )}
-      {load.state === "ok" && <Dashboard data={load.data} />}
-    </main>
+        </SidebarInset>
+      </SidebarProvider>
+    </TooltipProvider>
   );
 }
 
-function Dashboard({ data }: { data: Snapshot }) {
+function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
   const { days, summary, status } = data;
-  const today = days[days.length - 1];
-  const t = summary.totals;
-  if (status.decisions === 0) {
+  // 数据状态页在没有数据时也要能看:那正是用户要查原因的时候。
+  if (status.decisions === 0 && page.id !== "status") {
     return (
       <p className="notice">
         <InfoIcon />
@@ -108,144 +149,201 @@ function Dashboard({ data }: { data: Snapshot }) {
       </p>
     );
   }
+  const t = summary.totals;
+  switch (page.id) {
+    case "overview":
+      return (
+        <>
+          <Overview data={data} />
+          <BarChart title="每日输出" unit="字" days={days} series={OUTPUT_SERIES} />
+          <Footer status={status} />
+        </>
+      );
+    case "stats-output":
+      return (
+        <>
+          <BarChart title="每日输出" unit="字" days={days} series={OUTPUT_SERIES} />
+          <Footer status={status} />
+        </>
+      );
+    case "stats-input":
+      return (
+        <>
+          <div className="pair">
+            <BarChart title="每日拼音输入" unit="个字母" days={days} series={INPUT_SERIES} width={360} />
+            <BarChart title="每日语音段数" unit="段" days={days} series={SPEECH_SERIES} width={360} />
+          </div>
+          <Footer status={status} />
+        </>
+      );
+    case "stats-daily":
+      return (
+        <>
+          <DailyTable days={days} />
+          <Footer status={status} />
+        </>
+      );
+    case "engines-pinyin":
+      return (
+        <>
+          <Distribution
+            title="拼音候选来源后端"
+            tone="cobalt"
+            badge="拼音引擎"
+            counts={summary.pinyin_sources}
+            empty="没有记到来源(个人词库补入的没有来源)"
+          />
+          <Footer status={status} />
+        </>
+      );
+    case "engines-speech":
+      return (
+        <>
+          <Distribution
+            title="语音被选中的引擎"
+            tone="tangerine"
+            badge="语音引擎"
+            counts={summary.speech_engines}
+            empty="还没有语音决策"
+          />
+          <Footer status={status} />
+        </>
+      );
+    case "engines-selection":
+      return (
+        <>
+          <Distribution
+            title="语音选定方式"
+            tone="mint"
+            badge="交互方式"
+            counts={{
+              人工确认: t.speech.human_confirm,
+              各路一致: t.speech.auto_agreed,
+              倒计时自动: t.speech.auto_countdown,
+              点选通道: t.speech.pick_lane,
+              单引擎: t.speech.single_engine,
+            }}
+            empty="还没有语音决策"
+          />
+          <Footer status={status} />
+        </>
+      );
+    case "vocab-all":
+    case "vocab-zh":
+    case "vocab-en":
+      // 换语言页时重新挂载,让页内的筛选回到该页的初始语言。
+      return <VocabularySection key={page.id} decisions={status.decisions} initialLang={page.lang ?? "all"} />;
+    case "status":
+      return <Footer status={status} />;
+  }
+}
+
+function Overview({ data }: { data: Snapshot }) {
+  const { days, summary } = data;
+  const today = days[days.length - 1];
+  const t = summary.totals;
   const avgOutput = summary.active_days > 0 ? Math.round(t.output_chars / summary.active_days) : 0;
   return (
-    <>
-      <section className="tiles" aria-label="概览">
-        <Tile
-          label="今日输出"
-          badge="今日 · 输出"
-          tone="cobalt"
-          focus
-          icon={<SparkIcon />}
-          value={today?.output_chars ?? 0}
-          unit="字"
-          note={`拼音 ${formatCount(today?.pinyin.chars ?? 0)} · 语音 ${formatCount(today?.speech.chars ?? 0)}`}
-        />
-        <Tile
-          label="今日输入"
-          badge="今日 · 输入"
-          tone="berry"
-          focus
-          icon={<PulseIcon />}
-          value={today?.input_letters ?? 0}
-          unit="个字母"
-          note={`语音 ${formatCount(today?.speech_segments ?? 0)} 段`}
-        />
-        <Tile
-          label={`近 ${summary.days} 天输出`}
-          badge="周期 · 输出"
-          tone="indigo"
-          icon={<LayersIcon />}
-          value={t.output_chars}
-          unit="字"
-          note={`活跃 ${summary.active_days} 天,日均 ${formatCount(avgOutput)} 字`}
-        />
-        <Tile
-          label={`近 ${summary.days} 天输入`}
-          badge="周期 · 输入"
-          tone="amber"
-          icon={<KeyboardIcon />}
-          value={t.input_letters}
-          unit="个字母"
-          note={`语音 ${formatCount(t.speech_segments)} 段`}
-        />
-        <TextTile
-          label="拼音首选命中率"
-          badge="拼音 · 准确率"
-          tone="mint"
-          icon={<TargetIcon />}
-          value={formatRate(t.pinyin.first_choice, t.pinyin.decisions)}
-          note={`选词 ${formatCount(t.pinyin.decisions)} 次,被撤销 ${formatCount(t.pinyin.undone)} 次`}
-        />
-        <TextTile
-          label="语音人工确认用时"
-          badge="语音 · 确认"
-          tone="tangerine"
-          icon={<ClockIcon />}
-          value={formatSeconds(t.speech.deliberation_ms_total, t.speech.human_confirm)}
-          note={`人工确认 ${formatCount(t.speech.human_confirm)} · 自动 ${formatCount(autoCount(t))} 段`}
-        />
-      </section>
+    <section className="tiles" aria-label="概览">
+      <Tile
+        label="今日输出"
+        badge="今日 · 输出"
+        tone="cobalt"
+        focus
+        icon={<SparkIcon />}
+        value={today?.output_chars ?? 0}
+        unit="字"
+        note={`拼音 ${formatCount(today?.pinyin.chars ?? 0)} · 语音 ${formatCount(today?.speech.chars ?? 0)}`}
+      />
+      <Tile
+        label="今日输入"
+        badge="今日 · 输入"
+        tone="berry"
+        focus
+        icon={<PulseIcon />}
+        value={today?.input_letters ?? 0}
+        unit="个字母"
+        note={`语音 ${formatCount(today?.speech_segments ?? 0)} 段`}
+      />
+      <Tile
+        label={`近 ${summary.days} 天输出`}
+        badge="周期 · 输出"
+        tone="indigo"
+        icon={<LayersIcon />}
+        value={t.output_chars}
+        unit="字"
+        note={`活跃 ${summary.active_days} 天,日均 ${formatCount(avgOutput)} 字`}
+      />
+      <Tile
+        label={`近 ${summary.days} 天输入`}
+        badge="周期 · 输入"
+        tone="amber"
+        icon={<KeyboardIcon />}
+        value={t.input_letters}
+        unit="个字母"
+        note={`语音 ${formatCount(t.speech_segments)} 段`}
+      />
+      <TextTile
+        label="拼音首选命中率"
+        badge="拼音 · 准确率"
+        tone="mint"
+        icon={<TargetIcon />}
+        value={formatRate(t.pinyin.first_choice, t.pinyin.decisions)}
+        note={`选词 ${formatCount(t.pinyin.decisions)} 次,被撤销 ${formatCount(t.pinyin.undone)} 次`}
+      />
+      <TextTile
+        label="语音人工确认用时"
+        badge="语音 · 确认"
+        tone="tangerine"
+        icon={<ClockIcon />}
+        value={formatSeconds(t.speech.deliberation_ms_total, t.speech.human_confirm)}
+        note={`人工确认 ${formatCount(t.speech.human_confirm)} · 自动 ${formatCount(autoCount(t))} 段`}
+      />
+    </section>
+  );
+}
 
-      <BarChart title="每日输出" unit="字" days={days} series={OUTPUT_SERIES} />
-      <div className="pair">
-        <BarChart title="每日拼音输入" unit="个字母" days={days} series={INPUT_SERIES} width={360} />
-        <BarChart title="每日语音段数" unit="段" days={days} series={SPEECH_SERIES} width={360} />
-      </div>
-
-      <section className="pair">
-        <Distribution
-          title="拼音候选来源后端"
-          tone="cobalt"
-          badge="拼音引擎"
-          counts={summary.pinyin_sources}
-          empty="没有记到来源(个人词库补入的没有来源)"
-        />
-        <Distribution
-          title="语音被选中的引擎"
-          tone="tangerine"
-          badge="语音引擎"
-          counts={summary.speech_engines}
-          empty="还没有语音决策"
-        />
-        <Distribution
-          title="语音选定方式"
-          tone="mint"
-          badge="交互方式"
-          counts={{
-            人工确认: t.speech.human_confirm,
-            各路一致: t.speech.auto_agreed,
-            倒计时自动: t.speech.auto_countdown,
-            点选通道: t.speech.pick_lane,
-            单引擎: t.speech.single_engine,
-          }}
-          empty="还没有语音决策"
-        />
-      </section>
-
-      <section className="table-section" aria-labelledby="table-title">
-        <h2 id="table-title">按天明细</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">日期</th>
-                <th scope="col">输入字母</th>
-                <th scope="col">语音段</th>
-                <th scope="col">输出字</th>
-                <th scope="col">
-                  <span className="col-dot" style={{ background: "var(--series-pinyin)" }} aria-hidden="true" />
-                  拼音字
-                </th>
-                <th scope="col">
-                  <span className="col-dot" style={{ background: "var(--series-speech)" }} aria-hidden="true" />
-                  语音字
-                </th>
-                <th scope="col">首选命中</th>
-                <th scope="col">撤销</th>
+function DailyTable({ days }: { days: Snapshot["days"] }) {
+  return (
+    <section className="table-section" aria-labelledby="table-title">
+      <h2 id="table-title">按天明细</h2>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">日期</th>
+              <th scope="col">输入字母</th>
+              <th scope="col">语音段</th>
+              <th scope="col">输出字</th>
+              <th scope="col">
+                <span className="col-dot" style={{ background: "var(--series-pinyin)" }} aria-hidden="true" />
+                拼音字
+              </th>
+              <th scope="col">
+                <span className="col-dot" style={{ background: "var(--series-speech)" }} aria-hidden="true" />
+                语音字
+              </th>
+              <th scope="col">首选命中</th>
+              <th scope="col">撤销</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...days].reverse().map((d) => (
+              <tr key={d.date} className={isActive(d) ? undefined : "idle"}>
+                <th scope="row">{d.date}</th>
+                <td>{formatCount(d.input_letters)}</td>
+                <td>{formatCount(d.speech_segments)}</td>
+                <td>{formatCount(d.output_chars)}</td>
+                <td>{formatCount(d.pinyin.chars)}</td>
+                <td>{formatCount(d.speech.chars)}</td>
+                <td>{formatRate(d.pinyin.first_choice, d.pinyin.decisions)}</td>
+                <td>{formatCount(d.pinyin.undone)}</td>
               </tr>
-            </thead>
-            <tbody>
-              {[...days].reverse().map((d) => (
-                <tr key={d.date} className={isActive(d) ? undefined : "idle"}>
-                  <th scope="row">{d.date}</th>
-                  <td>{formatCount(d.input_letters)}</td>
-                  <td>{formatCount(d.speech_segments)}</td>
-                  <td>{formatCount(d.output_chars)}</td>
-                  <td>{formatCount(d.pinyin.chars)}</td>
-                  <td>{formatCount(d.speech.chars)}</td>
-                  <td>{formatRate(d.pinyin.first_choice, d.pinyin.decisions)}</td>
-                  <td>{formatCount(d.pinyin.undone)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <Footer status={status} />
-    </>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
@@ -371,15 +469,6 @@ function Footer({ status }: { status: Snapshot["status"] }) {
       )}
       {status.skipped_lines > 0 && <p className="muted">有 {formatCount(status.skipped_lines)} 行读不懂,已跳过。</p>}
     </footer>
-  );
-}
-
-function LabFlaskIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 3h6M10 3v5l-5.2 8.7A2 2 0 0 0 6.5 20h11a2 2 0 0 0 1.7-3.3L14 8V3" />
-      <path d="M7.5 14h9" />
-    </svg>
   );
 }
 

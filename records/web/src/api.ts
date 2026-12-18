@@ -61,6 +61,27 @@ export interface Snapshot {
   status: Status;
 }
 
+export type VocabLang = "zh" | "en";
+export type LangFilter = "all" | VocabLang;
+
+export interface VocabEntry {
+  word: string;
+  count: number;
+  pinyin: number;
+  speech: number;
+  lang: VocabLang;
+}
+
+export interface VocabPage {
+  total_words: number;
+  total_occurrences: number;
+  matched_words: number;
+  matched_occurrences: number;
+  offset: number;
+  limit: number;
+  items: VocabEntry[];
+}
+
 /** 本地时间相对 UTC 的分钟数(东八区是 480)。 */
 export function localOffsetMinutes(now: Date = new Date()): number {
   return -now.getTimezoneOffset();
@@ -80,4 +101,20 @@ export async function loadSnapshot(days: number, signal: AbortSignal): Promise<S
     getJson<Status>("/api/status", signal),
   ]);
   return { days: daily.days, summary, status };
+}
+
+export async function loadVocabulary(params: {
+  q: string;
+  lang: LangFilter;
+  limit: number;
+  offset: number;
+  signal: AbortSignal;
+}): Promise<VocabPage> {
+  const search = new URLSearchParams({
+    q: params.q,
+    lang: params.lang,
+    limit: String(params.limit),
+    offset: String(params.offset),
+  });
+  return getJson<VocabPage>(`/api/stats/vocabulary?${search.toString()}`, params.signal);
 }

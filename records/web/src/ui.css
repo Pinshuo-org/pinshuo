@@ -1,0 +1,132 @@
+/*
+ * shadcn/ui 的入口样式。
+ * 只引入 Tailwind 的主题和工具类,不引入 preflight:页面原有的 styles.css 自己管元素重置,
+ * 再叠一层 preflight 会改掉表格、按钮、标题的现有样式。
+ * 这个文件先于 styles.css 加载,styles.css 里同名的变量以它为准。
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+
+/*
+ * 只给 shadcn 渲染出来的子树套一份等价于 preflight 的重置(列表符号、链接下划线、按钮外观、边框样式)。
+ * 重置在 base 层,styles.css 是未分层样式,优先级更高,所以页面原有的样式不受影响。
+ * 新增 shadcn 组件如果长得不对(带圆点、下划线、原生按钮),先看它的 data-slot 在不在下面的范围里。
+ */
+@layer base {
+  :is(
+      [data-sidebar],
+      [data-slot="sidebar-container"],
+      [data-slot="breadcrumb"],
+      [data-slot^="sheet"],
+      [data-slot="tooltip-content"],
+      [data-slot="separator"],
+      [data-slot="collapsible-content"]
+    ),
+  :is(
+      [data-sidebar],
+      [data-slot="sidebar-container"],
+      [data-slot="breadcrumb"],
+      [data-slot^="sheet"],
+      [data-slot="tooltip-content"],
+      [data-slot="collapsible-content"]
+    )
+    * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+  }
+  :is([data-sidebar], [data-slot="sidebar-container"], [data-slot="breadcrumb"], [data-slot^="sheet"]) :is(ul, ol) {
+    list-style: none;
+  }
+  :is([data-sidebar], [data-slot="sidebar-container"], [data-slot="breadcrumb"], [data-slot^="sheet"]) a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+  :is([data-sidebar], [data-slot="sidebar-container"], [data-slot="breadcrumb"], [data-slot^="sheet"]) :is(button, input) {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    background: transparent;
+    border-radius: 0;
+  }
+  :is([data-sidebar], [data-slot="sidebar-container"], [data-slot^="sheet"]) button {
+    cursor: pointer;
+  }
+  :is([data-sidebar], [data-slot="sidebar-container"], [data-slot="breadcrumb"], [data-slot^="sheet"]) svg {
+    display: block;
+    vertical-align: middle;
+  }
+}
+
+/* 页面按系统配色切换深浅,不用 .dark 类。 */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted-surface);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent-surface);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+/*
+ * shadcn 的语义色映射到页面已有的色板(styles.css 的 --surface、--text、--accent 等),
+ * 菜单跟页面其余部分同色,深浅色随系统。--border 沿用 styles.css 的值,这里不重复定义。
+ */
+:root {
+  --radius: 0.625rem;
+  --background: var(--bg);
+  --foreground: var(--text);
+  --card: var(--surface);
+  --card-foreground: var(--text);
+  --popover: var(--surface);
+  --popover-foreground: var(--text);
+  --primary: var(--accent);
+  --primary-foreground: var(--accent-contrast);
+  --secondary: var(--surface-alt);
+  --secondary-foreground: var(--text);
+  --muted-surface: var(--surface-alt);
+  --muted-foreground: var(--muted);
+  --accent-surface: var(--lab-cobalt-bg);
+  --accent-foreground: var(--lab-cobalt-fg);
+  --destructive: #dc2626;
+  --input: var(--border-strong);
+  --ring: var(--accent);
+
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--text);
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: var(--accent-contrast);
+  --sidebar-accent: var(--lab-cobalt-bg);
+  --sidebar-accent-foreground: var(--lab-cobalt-fg);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--accent);
+}
