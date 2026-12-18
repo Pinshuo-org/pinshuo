@@ -1,0 +1,285 @@
+//! 读数据目录里的 `events-*.jsonl`,去重、合并更正,得到一份只读的决策集合。
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+use std::time::SystemTime;
+
+use crate::model::{parse_row, Decision, Kind, Row};
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Dataset {
+    /// 按时间(再按 boot_id、seq)排序的决策,更正已经合并进去。
+    pub decisions: Vec<Decision>,
+    pub files: usize,
+    /// 文件里读懂的行数(去重前,含更正和断档标记)。
+    pub rows: u64,
+    /// 读不懂的行数:坏 JSON、未知类型。收集服务正写着的最后半行也在这里,下次重读就好了。
+    pub skipped_lines: u64,
+    pub boot_changes: u64,
+    pub gaps: u64,
+    pub missed_events: u64,
+    pub first_ms: Option<u64>,
+    pub last_ms: Option<u64>,
+}
+
+impl Dataset {
+    /// 从已经解析好的行建集合。先收全部决策,再合并更正(更正可能出现在目标所在文件之后的文件里)。
+    pub fn from_rows(rows: impl IntoIterator<Item = Row>) -> Self {
+        let mut set = Dataset::default();
+        let mut index: HashMap<(String, u64), usize> = HashMap::new();
+        let mut corrections = Vec::new();
+        for row in rows {
+            set.rows += 1;
+            match row {
+                Row::Decision(decision) => {
+                    // 至少一次:崩溃后最后一批会重复,同一个 (boot_id, seq) 只留第一份。
+                    if let Entry::Vacant(slot) =
+                        index.entry((decision.boot_id.clone(), decision.seq))
+                    {
+                        slot.insert(set.decisions.len());
+                        set.decisions.push(decision);
+                    }
+                }
+                Row::BootChanged { .. } => set.boot_changes += 1,
+                Row::Gap { missed, .. } => {
+                    set.gaps += 1;
+                    set.missed_events += missed;
+                }
+                correction => corrections.push(correction),
+            }
+        }
+        for correction in corrections {
+            match correction {
+                Row::Undone {
+                    boot_id,
+                    target_seq,
+                } => {
+                    if let Some(&at) = index.get(&(boot_id, target_seq)) {
+                        set.decisions[at].undone = true;
+                    }
+                }
+                Row::Rechosen {
+                    boot_id,
+                    target_seq,
+                    chars,
+                    engines,
+                } => {
+                    if let Some(&at) = index.get(&(boot_id, target_seq)) {
+                        let decision = &mut set.decisions[at];
+                        // 重选只发生在语音;其他类型的决策收到它就忽略,不让坏数据改了拼音的计数。
+                        if let Kind::Speech {
+                            engines: current, ..
+                        } = &mut decision.kind
+                        {
+                            decision.chars = chars;
+                            decision.rechosen = true;
+                            if !engines.is_empty() {
+                                *current = engines;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        set.decisions
+            .sort_by(|a, b| (a.time_ms, &a.boot_id, a.seq).cmp(&(b.time_ms, &b.boot_id, b.seq)));
+        set.first_ms = set.decisions.first().map(|d| d.time_ms);
+        set.last_ms = set.decisions.last().map(|d| d.time_ms);
+        set
+    }
+
+    /// 读目录。目录不存在当作还没有数据(收集服务还没写过),不是错误。
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let mut skipped = 0u64;
+        let mut rows = Vec::new();
+        let names = event_files(dir)?;
+        for (name, _) in &names {
+            let reader = BufReader::new(File::open(dir.join(name))?);
+            for line in reader.lines() {
+                // 读到一半被改动的文件按已读到的算;非 UTF-8 的行和坏 JSON 一样跳过。
+                let Ok(line) = line else {
+                    skipped += 1;
+                    continue;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<serde_json::Value>(&line)
+                    .ok()
+                    .as_ref()
+                    .and_then(parse_row)
+                {
+                    Some(row) => rows.push(row),
+                    None => skipped += 1,
+                }
+            }
+        }
+        let mut set = Self::from_rows(rows);
+        set.files = names.len();
+        set.skipped_lines = skipped;
+        Ok(set)
+    }
+}
+
+/// 事件文件名和大小加修改时间,按文件名排序。数据变了没有:比较两次的结果就知道。
+pub type Fingerprint = Vec<(String, u64, Option<SystemTime>)>;
+
+pub fn event_files(dir: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("events-") && name.ends_with(".jsonl") {
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                files.push((name, meta));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+pub fn fingerprint(dir: &Path) -> io::Result<Fingerprint> {
+    Ok(event_files(dir)?
+        .into_iter()
+        .map(|(name, meta)| (name, meta.len(), meta.modified().ok()))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pinyin(boot: &str, seq: u64, time: u64, text_len: u32) -> Row {
+        Row::Decision(Decision {
+            boot_id: boot.into(),
+            seq,
+            time_ms: time,
+            chars: text_len,
+            kind: Kind::Pinyin {
+                letters: 4,
+                rank: 0,
+                from_personal_lexicon: false,
+                sources: vec![],
+            },
+            undone: false,
+            rechosen: false,
+        })
+    }
+
+    fn speech(boot: &str, seq: u64, time: u64) -> Row {
+        Row::Decision(Decision {
+            boot_id: boot.into(),
+            seq,
+            time_ms: time,
+            chars: 3,
+            kind: Kind::Speech {
+                selection: crate::model::Selection::AutoAgreed,
+                engines: vec!["a".into()],
+                deliberation_ms: 0,
+            },
+            undone: false,
+            rechosen: false,
+        })
+    }
+
+    #[test]
+    fn duplicates_from_a_crash_replay_count_once() {
+        let set = Dataset::from_rows([
+            pinyin("b", 1, 10, 2),
+            pinyin("b", 1, 10, 2),
+            pinyin("c", 1, 20, 2),
+        ]);
+        assert_eq!(set.decisions.len(), 2);
+    }
+
+    #[test]
+    fn a_correction_in_a_later_file_still_reaches_its_target() {
+        let set = Dataset::from_rows([
+            pinyin("b", 1, 10, 2),
+            Row::Undone {
+                boot_id: "b".into(),
+                target_seq: 1,
+            },
+            Row::Undone {
+                boot_id: "b".into(),
+                target_seq: 99,
+            },
+        ]);
+        assert!(set.decisions[0].undone);
+    }
+
+    #[test]
+    fn rechosen_replaces_the_text_length_and_engines_of_speech_only() {
+        let set = Dataset::from_rows([
+            speech("b", 1, 10),
+            pinyin("b", 2, 20, 2),
+            Row::Rechosen {
+                boot_id: "b".into(),
+                target_seq: 1,
+                chars: 5,
+                engines: vec!["z".into()],
+            },
+            Row::Rechosen {
+                boot_id: "b".into(),
+                target_seq: 2,
+                chars: 9,
+                engines: vec!["z".into()],
+            },
+        ]);
+        assert_eq!(
+            (set.decisions[0].chars, set.decisions[0].rechosen),
+            (5, true)
+        );
+        assert!(
+            matches!(&set.decisions[0].kind, Kind::Speech { engines, .. } if engines == &["z".to_string()])
+        );
+        assert_eq!(
+            (set.decisions[1].chars, set.decisions[1].rechosen),
+            (2, false)
+        );
+    }
+
+    #[test]
+    fn markers_are_counted_and_decisions_sorted_by_time() {
+        let set = Dataset::from_rows([
+            pinyin("b", 2, 30, 1),
+            Row::BootChanged { time_ms: 25 },
+            Row::Gap {
+                time_ms: 26,
+                missed: 7,
+            },
+            pinyin("b", 1, 10, 1),
+        ]);
+        assert_eq!((set.boot_changes, set.gaps, set.missed_events), (1, 1, 7));
+        assert_eq!((set.first_ms, set.last_ms), (Some(10), Some(30)));
+        assert_eq!(set.decisions[0].seq, 1);
+    }
+
+    #[test]
+    fn load_reads_files_in_order_skips_bad_lines_and_tolerates_a_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Dataset::load(&dir.path().join("none")).unwrap().files, 0);
+        fs::write(
+            dir.path().join("events-2024-01-01.jsonl"),
+            "{\"type\":\"pinyin\",\"boot_id\":\"b\",\"seq\":1,\"time_unix_ms\":5,\"text\":\"你\",\"consumed\":2}\nnot json\n{\"type\":\"pin",
+        )
+        .unwrap();
+        fs::write(dir.path().join("cursor.json"), "{}").unwrap();
+        let set = Dataset::load(dir.path()).unwrap();
+        assert_eq!(
+            (set.files, set.decisions.len(), set.skipped_lines),
+            (1, 1, 2)
+        );
+    }
+}

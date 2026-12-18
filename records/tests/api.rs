@@ -1,0 +1,280 @@
+//! 对真的路由(不开端口)和真的数据目录:口径、缓存重读、参数校验、静态文件的路径安全。
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use pinshuo_records::{router, AppState};
+use serde_json::Value;
+use tower::ServiceExt;
+
+// 2023-11-14 22:13:20 UTC;东八区是 11 月 15 日 06:13。
+const NOW: u64 = 1_700_000_000_000;
+
+fn state(data: &Path, web: Option<&Path>) -> AppState {
+    AppState::with_clock(
+        data.to_path_buf(),
+        web.map(Path::to_path_buf),
+        Arc::new(|| NOW),
+    )
+}
+
+async fn get(app: &axum::Router, uri: &str) -> (StatusCode, String, Option<String>) {
+    let response = app
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        String::from_utf8_lossy(&bytes).into_owned(),
+        content_type,
+    )
+}
+
+async fn json(app: &axum::Router, uri: &str) -> Value {
+    let (status, body, _) = get(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn line(kind: &str, seq: u64, time: u64, extra: &str) -> String {
+    format!(
+        "{{\"type\":\"{kind}\",\"boot_id\":\"b\",\"seq\":{seq},\"time_unix_ms\":{time}{extra}}}\n"
+    )
+}
+
+fn write_events(dir: &Path) {
+    let mut text = String::new();
+    // 14 日 22:00 UTC(东八区是 15 日 06:00)
+    let t = NOW - 13 * 60_000;
+    text += &line(
+        "pinyin",
+        1,
+        t,
+        ",\"text\":\"你好\",\"consumed\":5,\"rank\":0,\"sources\":[\"wanxiang\"]",
+    );
+    text += &line(
+        "pinyin",
+        2,
+        t + 1000,
+        ",\"text\":\"世界\",\"consumed\":6,\"rank\":3",
+    );
+    text += &line(
+        "correction",
+        3,
+        t + 1500,
+        ",\"target_seq\":2,\"kind\":\"undone_by_backspace\"",
+    );
+    text += &line("speech", 4, t + 2000, ",\"text\":\"今天天气不错\",\"selection\":\"human_confirm\",\"deliberation_ms\":1200,\"chosen_engines\":[\"azure\"]");
+    text += &line(
+        "pinyin",
+        1,
+        t,
+        ",\"text\":\"你好\",\"consumed\":5,\"rank\":0",
+    ); // 崩溃后重复的一行
+       // 前一天
+    text += &line(
+        "pinyin",
+        9,
+        NOW - 30 * 3_600_000,
+        ",\"text\":\"明天\",\"consumed\":6,\"rank\":0",
+    );
+    fs::write(dir.join("events-2023-11-14.jsonl"), text).unwrap();
+}
+
+#[tokio::test]
+async fn daily_counts_input_and_output_net_of_undone_and_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    let app = router(state(dir.path(), None));
+
+    let v = json(&app, "/api/stats/daily?days=2&tz_offset_minutes=0").await;
+    let days = v["days"].as_array().unwrap();
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[1]["date"], "2023-11-14");
+    assert_eq!(days[1]["input_letters"], 5); // 被撤销的 6 个字母不算
+    assert_eq!(days[1]["output_chars"], 2 + 6); // 你好 + 今天天气不错
+    assert_eq!(days[1]["speech_segments"], 1);
+    assert_eq!(days[1]["pinyin"]["undone"], 1);
+    assert_eq!(days[1]["speech"]["deliberation_ms_total"], 1200);
+    assert_eq!(days[0]["date"], "2023-11-13");
+    assert_eq!(days[0]["output_chars"], 2);
+}
+
+#[tokio::test]
+async fn the_requested_offset_decides_which_day_an_event_belongs_to() {
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    let app = router(state(dir.path(), None));
+    let v = json(&app, "/api/stats/daily?days=1&tz_offset_minutes=480").await;
+    assert_eq!(v["days"][0]["date"], "2023-11-15");
+    assert_eq!(v["days"][0]["output_chars"], 8);
+}
+
+#[tokio::test]
+async fn summary_and_status_report_totals_breakdowns_and_data_health() {
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    fs::write(
+        dir.path().join("events-2023-11-15.jsonl"),
+        "{\"type\":\"gap\",\"time_unix_ms\":5,\"missed\":4}\nbroken\n",
+    )
+    .unwrap();
+    let app = router(state(dir.path(), None));
+
+    let s = json(&app, "/api/stats/summary?days=7").await;
+    assert_eq!(s["totals"]["output_chars"], 10);
+    assert_eq!(s["active_days"], 2);
+    assert_eq!(s["pinyin_sources"]["wanxiang"], 2 - 1); // 你好;重复行不再数;前一天那条没有来源
+    assert_eq!(s["speech_engines"]["azure"], 1);
+    assert_eq!(s["to"], "2023-11-14");
+
+    let st = json(&app, "/api/status").await;
+    assert_eq!(
+        (st["files"].as_u64(), st["decisions"].as_u64()),
+        (Some(2), Some(4))
+    );
+    assert_eq!(
+        (
+            st["gaps"].as_u64(),
+            st["missed_events"].as_u64(),
+            st["skipped_lines"].as_u64()
+        ),
+        (Some(1), Some(4), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn an_empty_or_missing_data_directory_is_zeroes_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(state(&dir.path().join("nothing"), None));
+    let v = json(&app, "/api/stats/daily?days=3").await;
+    assert_eq!(v["days"].as_array().unwrap().len(), 3);
+    assert_eq!(v["days"][2]["output_chars"], 0);
+    assert_eq!(json(&app, "/api/status").await["decisions"], 0);
+}
+
+#[tokio::test]
+async fn new_data_shows_up_after_the_recheck_interval_is_bypassed_by_a_fresh_state() {
+    // 缓存按文件指纹重读;这里用两个 AppState 模拟"过了检查间隔后文件变了"。
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    let before = json(&router(state(dir.path(), None)), "/api/status").await["decisions"]
+        .as_u64()
+        .unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join("events-2023-11-14.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        line("pinyin", 20, NOW, ",\"text\":\"新\",\"consumed\":2").as_bytes(),
+    )
+    .unwrap();
+    let after = json(&router(state(dir.path(), None)), "/api/status").await["decisions"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(after, before + 1);
+}
+
+#[tokio::test]
+async fn bad_parameters_are_400_and_responses_carry_no_text() {
+    let dir = tempfile::tempdir().unwrap();
+    write_events(dir.path());
+    let app = router(state(dir.path(), None));
+    for uri in [
+        "/api/stats/daily?days=0",
+        "/api/stats/daily?days=367",
+        "/api/stats/daily?tz_offset_minutes=900",
+        "/api/stats/daily?days=abc",
+    ] {
+        assert_eq!(get(&app, uri).await.0, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    let (_, body, _) = get(&app, "/api/stats/summary?days=30").await;
+    for word in ["你好", "世界", "今天"] {
+        assert!(!body.contains(word), "响应里不该有用户输入的文字");
+    }
+}
+
+#[tokio::test]
+async fn static_files_serve_the_spa_and_refuse_traversal() {
+    let data = tempfile::tempdir().unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fs::write(web.path().join("index.html"), "<html>home</html>").unwrap();
+    fs::create_dir(web.path().join("assets")).unwrap();
+    fs::write(web.path().join("assets/app.js"), "console.log(1)").unwrap();
+    fs::write(data.path().join("secret.txt"), "secret").unwrap();
+    let app = router(state(data.path(), Some(web.path())));
+
+    let (status, body, ct) = get(&app, "/").await;
+    assert_eq!(
+        (status, body.as_str(), ct.as_deref()),
+        (
+            StatusCode::OK,
+            "<html>home</html>",
+            Some("text/html; charset=utf-8")
+        )
+    );
+    assert_eq!(get(&app, "/trend").await.1, "<html>home</html>"); // 页面内路由
+    let (status, _, ct) = get(&app, "/assets/app.js").await;
+    assert_eq!(
+        (status, ct.as_deref()),
+        (StatusCode::OK, Some("text/javascript; charset=utf-8"))
+    );
+    assert_eq!(
+        get(&app, "/assets/missing.js").await.0,
+        StatusCode::NOT_FOUND
+    );
+    // PWA:清单有自己的类型;service worker 不在 /assets 下,不能被浏览器长期缓存,否则更新推不下去。
+    fs::write(web.path().join("manifest.webmanifest"), "{}").unwrap();
+    fs::write(web.path().join("sw.js"), "//").unwrap();
+    assert_eq!(
+        get(&app, "/manifest.webmanifest").await.2.as_deref(),
+        Some("application/manifest+json")
+    );
+    let sw = app
+        .clone()
+        .oneshot(Request::get("/sw.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sw.headers()["cache-control"], "no-cache");
+    let asset = app
+        .clone()
+        .oneshot(Request::get("/assets/app.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(asset.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("immutable"));
+    assert_eq!(get(&app, "/api/nope").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/../secret.txt").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        get(&app, "/%2e%2e/secret.txt").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let post = app
+        .clone()
+        .oneshot(Request::post("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn without_a_web_dir_only_the_api_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(state(dir.path(), None));
+    assert_eq!(get(&app, "/").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/api/health").await.0, StatusCode::OK);
+}

@@ -1,0 +1,83 @@
+// 与 records/src/api.rs 的响应一一对应。口径见 records/src/stats.rs 开头。
+
+export interface PinyinCounts {
+  decisions: number;
+  letters: number;
+  chars: number;
+  first_choice: number;
+  from_lexicon: number;
+  undone: number;
+}
+
+export interface SpeechCounts {
+  decisions: number;
+  chars: number;
+  human_confirm: number;
+  auto_agreed: number;
+  auto_countdown: number;
+  pick_lane: number;
+  single_engine: number;
+  rechosen: number;
+  deliberation_ms_total: number;
+}
+
+export interface Counts {
+  input_letters: number;
+  speech_segments: number;
+  output_chars: number;
+  pinyin: PinyinCounts;
+  speech: SpeechCounts;
+}
+
+export interface Day extends Counts {
+  date: string;
+}
+
+export interface Summary {
+  from: string;
+  to: string;
+  days: number;
+  active_days: number;
+  totals: Counts;
+  pinyin_sources: Record<string, number>;
+  speech_engines: Record<string, number>;
+}
+
+export interface Status {
+  files: number;
+  decisions: number;
+  rows: number;
+  skipped_lines: number;
+  boot_changes: number;
+  gaps: number;
+  missed_events: number;
+  first_ms: number | null;
+  last_ms: number | null;
+}
+
+export interface Snapshot {
+  days: Day[];
+  summary: Summary;
+  status: Status;
+}
+
+/** 本地时间相对 UTC 的分钟数(东八区是 480)。 */
+export function localOffsetMinutes(now: Date = new Date()): number {
+  return -now.getTimezoneOffset();
+}
+
+async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal });
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  return (await response.json()) as T;
+}
+
+export async function loadSnapshot(days: number, signal: AbortSignal): Promise<Snapshot> {
+  const query = `days=${days}&tz_offset_minutes=${localOffsetMinutes()}`;
+  const [daily, summary, status] = await Promise.all([
+    getJson<{ days: Day[] }>(`/api/stats/daily?${query}`, signal),
+    getJson<Summary>(`/api/stats/summary?${query}`, signal),
+    getJson<Status>("/api/status", signal),
+  ]);
+  return { days: daily.days, summary, status };
+}
