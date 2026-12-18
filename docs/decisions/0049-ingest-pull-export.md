@@ -78,7 +78,7 @@
 
 ## 验证
 
-- 收集服务:`tools/pinshuo-collector` 的单元测试(地址、JSON、日期、游标、文件权限)和 `tests/collector.rs`(对进程内的假导出服务:按天分文件、断点续拉、Gateway 重启和缺口标记、Gateway 晚起重试、游标损坏退出)。容器镜像没有在这里构建验证。
+- 收集服务:`tools/pinshuo-collector` 的单元测试(地址、JSON、日期、游标、文件权限)和 `tests/collector.rs`(对进程内的假导出服务:按天分文件、断点续拉、Gateway 重启和缺口标记、Gateway 晚起重试、游标损坏退出)。另外手工端到端跑过一遍:真 Gateway(Unix socket 导出)加假拼音后端加收集服务二进制,选词、Gateway 重启(写 `boot_changed` 标记、新 `boot_id` 从 seq 1 起)、Gateway 不在时退避重试、SIGTERM 干净退出;收集服务镜像(11.8 MB)构建成功,容器里用同一个运行目录拉到事件,0600 权限和 `podman stop` 的干净退出都符合预期。镜像构建时 Fedora 镜像站偶尔下载失败,重试或 `--build-arg FEDORA_CACHE=off` 即可。
 - 单元测试:`gateway/src/export.rs`(seq 连续、读不删、`boot_id` 变了从头给、覆盖和 `gap`、字节上限、超大事件被丢、长轮询到点返回和有事件立即返回),`config.rs`(默认关闭、取值范围、不能和 `listen` 相同)。
 - 契约测试:`crates/pinshuo-proto/tests/ingest_contract.rs`;`client_contract.rs` 冻结了 `ExportStatus` 和 `StatusOverview.export`,`ui_contract.rs` 检查 `ServiceOverview.export` 的往返。
 - 状态:`gateway/src/export.rs` 的 `status_reports_occupancy_…`,`gateway/tests/client_status.rs` 的 `export_status`(没开导出不带、开了带占用、收集服务来拉之后变在线),`frontends/core` 的 `status_watcher`(原样传递),界面辅助进程 `overview.rs` 的文字,`tray_tests.rs` 里面板读到同样的文字(只在容器里跑)。
