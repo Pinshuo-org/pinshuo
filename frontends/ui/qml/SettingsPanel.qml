@@ -133,6 +133,35 @@ Window {
         MouseArea { anchors.fill: parent; anchors.margins: -3; cursorShape: Qt.PointingHandCursor; onClicked: cx.clicked() }
     }
 
+    // Qt 6 Flickable's default wheel step is small on desktop mice; scale discrete angleDelta while keeping touchpad pixelDelta 1:1.
+    // Nested Flickables set bubbleAtBounds: true so scrolling at bounds or when not overflowing passes through to the page.
+    component WheelBoost: WheelHandler {
+        id: wb
+        required property Flickable flickable
+        property real step: 0.8
+        property bool bubbleAtBounds: false
+        target: null
+        onWheel: function (event) {
+            var maxY = Math.max(0, wb.flickable.contentHeight - wb.flickable.height);
+            if (maxY <= 0) {
+                event.accepted = !wb.bubbleAtBounds;
+                return;
+            }
+            var dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y * wb.step;
+            if (dy === 0) {
+                event.accepted = false;
+                return;
+            }
+            var nextY = Math.max(0, Math.min(maxY, wb.flickable.contentY - dy));
+            if (wb.bubbleAtBounds && Math.abs(nextY - wb.flickable.contentY) < 0.5) {
+                event.accepted = false;
+                return;
+            }
+            wb.flickable.contentY = nextY;
+            event.accepted = true;
+        }
+    }
+
     // snapshot mode only: open the "batch add" area of the vocabulary lists so it can be looked at
     property bool snapshotBulk: false
     property var vocabLists: ({})   // key -> the list's Flickable, so the snapshot can scroll it and read how far it got
@@ -414,6 +443,7 @@ Window {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            WheelBoost { flickable: flick }
 
             Item {
                 id: pageBox
@@ -1160,7 +1190,7 @@ Window {
                     id: editor
                     width: parent.width
                     label: field.entry.label
-                    hint: "例如：这段信息来自于语音识别"
+                    hint: (field.entry.extra && field.entry.extra.placeholder) || ""
                     ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
                     onEdited: backend.setValue(field.entry.key, text)
                     // Keep the cursor and spaces intact while the saved value is trimmed.
@@ -1178,7 +1208,7 @@ Window {
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: editor.text.trim() ? "开启后示例：你好（" + editor.text.trim() + "）" : field.entry.desc
+                    text: (field.entry.extra && field.entry.extra.preview && editor.text.trim()) ? "开启后示例：你好（" + editor.text.trim() + "）" : field.entry.desc
                 }
             }
         }
@@ -1626,6 +1656,7 @@ Window {
                             contentWidth: width
                             contentHeight: bulkText.height
                             boundsBehavior: Flickable.StopAtBounds
+                            WheelBoost { flickable: bf; bubbleAtBounds: true }
                             TextEdit {
                                 id: bulkText
                                 width: bf.width
@@ -1708,6 +1739,7 @@ Window {
                         contentHeight: lcol.height
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: Flickable.VerticalFlick
+                        WheelBoost { flickable: lflick; bubbleAtBounds: true }
                         function fill() {
                             if (ls.matches.length > ls.limit && lflick.contentHeight - lflick.contentY - lflick.height < 120) ls.limit += 40;
                         }
@@ -2048,7 +2080,7 @@ Window {
                 out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, query: "", scroll: 0 });
             out.push({ name: "settings-voice-position", page: "voice", query: "", scroll: 0.42 });
             out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
-            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2550 });
+            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2700 });
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
             out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2900 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
@@ -2058,7 +2090,7 @@ Window {
             out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),
             // and one more speech engine switched on
-            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2550,
+            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2700,
                        act: function () {
                            panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on");
                            panel.setValue("suffix_text", "这段信息来自于语音识别"); panel.setValue("suffix_enabled", "on");

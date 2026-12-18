@@ -407,7 +407,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "在语音识别结果末尾加上括号和说明。关闭后保留已填的内容。",
         "语音 识别 来源 说明 上屏 后缀 voice suffix",
     );
-    let suffix_text = entry(
+    let mut suffix_text = entry(
         "suffix_text",
         "后缀内容",
         Control::Text,
@@ -415,14 +415,16 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "只填说明文字，不用加括号。留空时不添加后缀。",
         "语音 识别 来源 说明 上屏 后缀 voice suffix",
     );
-    let suffix_blacklist = entry(
+    suffix_text.extra = json!({ "placeholder": "例如：这段信息来自于语音识别", "preview": true });
+    let mut suffix_blacklist = entry(
         "suffix_blacklist",
         "不加后缀的程序",
         Control::Text,
         "",
-        "填程序标识，多个用逗号分隔，例如 qq，不分大小写；这些程序里语音上屏不加后缀。留空时所有程序都加。",
-        "语音 识别 后缀 黑名单 程序 应用 排除 不加 qq voice suffix blacklist",
+        "填程序标识，多个用英文逗号隔开，例如：qq,telegram（逗号前后的空格会忽略，不分大小写）。这些程序里语音上屏不加后缀；留空时所有程序都加。程序标识是输入法框架报的名字，如 qq、org.kde.kate、brave-browser。",
+        "语音 识别 后缀 黑名单 程序 应用 排除 不加 多个 逗号 qq voice suffix blacklist",
     );
+    suffix_blacklist.extra = json!({ "placeholder": "例如：qq,telegram", "preview": false });
 
     let sound_start = entry(
         "sound_start",

@@ -48,15 +48,25 @@ pub fn effective(setting_on: bool, overridden: Option<bool>) -> bool {
 
 /// 当前程序在不在后缀黑名单里。`list` 是设置 `voice-suffix-blacklist` 的值(逗号分隔),
 /// `program` 是输入法框架报的程序标识(Wayland 的 app_id、X11 的 WM_CLASS);逐项整串比较,不分大小写。
-/// 黑名单为空或拿不到程序标识时返回 `false`(照常追加后缀)。
+/// 经 ibus 前端连上来的 GTK 程序会带 `gtk3-im:`、`gtk4-im:` 这样的前缀(如 `gtk3-im:qq`),比较前去掉,
+/// 所以名单里写 `qq` 两种都命中。黑名单为空或拿不到程序标识时返回 `false`(照常追加后缀)。
 pub fn blacklisted(list: &str, program: Option<&str>) -> bool {
     let Some(program) = program.map(str::trim).filter(|p| !p.is_empty()) else {
         return false;
     };
+    let program = strip_im_prefix(program);
     list.split(',')
         .map(str::trim)
         .filter(|item| !item.is_empty())
-        .any(|item| item.eq_ignore_ascii_case(program))
+        .any(|item| strip_im_prefix(item).eq_ignore_ascii_case(program))
+}
+
+/// 去掉 `gtk3-im:` 这类"客户端模块名-im:"前缀;不是这个形状就原样返回。
+fn strip_im_prefix(program: &str) -> &str {
+    match program.split_once(':') {
+        Some((head, rest)) if !rest.is_empty() && head.strip_suffix("-im").is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric())) => rest,
+        _ => program,
+    }
 }
 
 /// 工具栏点一下:把此刻的有效状态翻过来,返回翻过之后的有效状态。
@@ -156,6 +166,10 @@ mod tests {
         assert!(!blacklisted("", Some("qq")), "黑名单为空");
         assert!(!blacklisted("qq", None), "拿不到程序标识就照常追加");
         assert!(!blacklisted("qq", Some("  ")));
+        assert!(blacklisted("qq", Some("gtk3-im:qq")), "ibus 前端的 GTK 程序带前缀");
+        assert!(blacklisted("gtk3-im:qq", Some("qq")), "名单里写带前缀的也行");
+        assert!(!blacklisted("qq", Some("gtk3-im:qqmusic")));
+        assert!(!blacklisted("qq", Some("foo:qq")), "只认 -im: 前缀");
         assert!(!blacklisted(",,", Some("")));
     }
 
