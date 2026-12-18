@@ -39,9 +39,10 @@
 - `.release/`:发布清单,由 `release.yml` 交给发布工具:`assets.expect`(发布上必须有的资产)、`images.conf`(要推的镜像)。
 - `.gitea/`:Gitea 工作流。`workflows/sync-main.yml` 把 `main` 快进同步到 GitHub(不强推、不镜像),需要密钥 `GH_SYNC_TOKEN` 和带 `ubuntu-latest` 标签的 runner。
 - `deploy/`:编排脚本 `pinshuo.sh`(本地构建)、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`);`pinshuo-install.sh` 是发行的一键部署脚本(拉镜像、下万象数据、装前端包,随发布挂出,`DEFAULT_VERSION` 在发布时写成版本号),测试在 `deploy/tests/install-dry-run.sh`(不联网)和 `install-smoke.sh`(起真容器,发布前在 `release.yml` 的 `images` 任务里跑)。
+- `records/`:记录中心(决策 0050),见下面的说明。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 
-`reducer/` 这一期不建。最小的参考收集服务在 `tools/pinshuo-collector/`(拉取、按天写 JSON Lines、记游标,compose 里 `--profile collector`,决策 0049);Reducer、页面和下游记录中心在另一个容器里,不在本仓库。
+`reducer/` 不建。最小的参考收集服务在 `tools/pinshuo-collector/`(拉取、按天写 JSON Lines、记游标,compose 里 `--profile collector`,决策 0049)。记录中心在 `records/`(决策 0050):Rust(axum)只读 API 加 `records/web/` 的 React 统计页面,读收集服务的数据目录,按天统计输入输出(口径见决策 0050 和 `records/README.md`),本机由 `deploy/pinshuo.sh` 管(`build records`、`restart-records`,随 `up` 和收集服务一起起),compose 里 `--profile records`;页面是 PWA(`web/public/` 下的清单和 `sw.js`,`/api/` 不缓存),经本机 Traefik 代理成 `pinshuo.n.pro` 的路由文件在 `deploy/traefik/`;API 只给计数,不给用户输入的文字,改它不要让响应带上文字。页面用 pnpm:`cd records/web && pnpm install && pnpm test && pnpm build`。更远的 Reducer 和下游存储仍不在本仓库。
 
 ## 约定
 

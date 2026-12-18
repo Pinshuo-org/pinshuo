@@ -63,6 +63,8 @@ pinshuo config get symbol-width
 pinshuo config set symbol-width full          # 全角
 pinshuo config set punctuation chinese        # 中文标点
 pinshuo config set candidate-ui system        # 只用输入法框架自带的候选窗
+pinshuo config set voice-suffix-text "这段信息来自于语音识别"  # 上屏时自动加中文括号
+pinshuo config set voice-suffix-enabled on    # 改为 off 可关闭并保留内容
 pinshuo config set speech-engines doubao sensevoice   # 语音引擎的偏好(列表可以分开写)
 pinshuo config unset speech-engines           # 回到默认:用 Gateway 配置的全部引擎
 

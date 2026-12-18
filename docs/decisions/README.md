@@ -52,3 +52,4 @@
 | [0047](0047-prefix-candidate-batches.md) | 面板输入:选中只吃前缀的候选时按消耗的字母数拆段,左段锁定、剩下的字母另起一段继续解析,确认过的段后面再打字另起新段;协议 `PinyinSegmentResolved` 加可选字段 `consumed`,Gateway 放开前缀候选,前端按字数和音节数后备推断(提议,补充 0021、0046) |
 | [0048](0048-gateway-mounts-audio-socket-by-default.md) | `deploy/pinshuo.sh` 默认把宿主机音频 socket 挂给 Gateway(有才挂),`PINSHUO_AUDIO_INPUT=0` 才不挂;`up` 和 `restart-asr` 在识别容器已是 `--audio-input` 而 Gateway 没挂时警告(已接受,补充 0045) |
 | [0049](0049-ingest-pull-export.md) | 决策事件导出:Gateway 把"一次决策"(拼音选词、语音选定、退格更正)记进内存有界环形缓冲,经单独监听上的 gRPC `ExportService.Pull` 由收集服务来取,不主动推送;开启即视为同意,密码框不记;这一期收集服务与 Gateway 同机(改写 0001 第 5 条、补全 0002) |
+| [0050](0050-records-center.md) | 记录中心 `records/`:Rust 只读 API 加 React 统计页面,只读收集服务的事件文件,按天统计输入(拼音字母数、语音段数)和输出(上屏字数),合并撤销和重选更正,API 只给计数不给文字;补充 0049 里"页面不在本仓库" |
