@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#1f5fbf"/>
-  <rect x="96" y="352" width="320" height="28" rx="14" fill="#f0984a"/>
-  <text x="256" y="320" text-anchor="middle" font-family="'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="230" font-weight="700" fill="#ffffff">拼</text>
+  <rect width="512" height="512" rx="116" fill="#2554e8"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
+  <rect x="96" y="366" width="124" height="28" rx="14" fill="#2dd4bf"/>
+  <rect x="234" y="366" width="96" height="28" rx="14" fill="#fbbf24"/>
+  <rect x="344" y="366" width="72" height="28" rx="14" fill="#fb923c"/>
+  <text x="256" y="314" text-anchor="middle" font-family="'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="228" font-weight="700" fill="#ffffff">拼</text>
 </svg>
