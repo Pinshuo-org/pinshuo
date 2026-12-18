@@ -1,17 +1,17 @@
-//! 多引擎选择卡的人工选择记录(界面的"选中率 近 90 天"条)。
+//! Manual choice records of the multi-engine choice card (the "selection rate, last 90 days" bar in the UI).
 //!
-//! 规则取自台阶输入法的 `speech_history.py`:一段语音只有在**停在选择卡上、被人用 SpeechChoose 确认、并且上屏**时才算一次。
-//! 倒计时自动选用不算。那张卡上每个有最终文字的引擎多一次机会(`picks`);文字与上屏的文字相同的引擎算被选中(`won`)。
+//! Rules are taken from the Taijie input method's `speech_history.py`: a speech counts once only when it **stays on the choice card, is confirmed by a person with SpeechChoose, and is committed**.
+//! Auto-picking after the countdown does not count. Each engine on that card that has a final text gets one chance (`picks`); an engine whose text equals the committed text counts as chosen (`won`).
 //!
-//! 文件是 jsonl,每行一次被回答的选择卡,带版本号 `v`,与台阶的 `speech.jsonl` 同形:
-//! `{"v":1,"t":<unix 秒>,"card":true,"how":"pick","end":"commit","engines":[{"who":"doubao","card":true,"out":"final","agree":true}]}`。
-//! **只有次数和类别,没有任何识别出的文字。**
+//! The file is jsonl, one answered choice card per line, with a version number `v`, the same shape as Taijie's `speech.jsonl`:
+//! `{"v":1,"t":<unix seconds>,"card":true,"how":"pick","end":"commit","engines":[{"who":"doubao","card":true,"out":"final","agree":true}]}`.
+//! **Only counts and categories; no recognized text at all.**
 //!
-//! 容错:文件不存在、行损坏、别的版本的行,读的时候一律跳过;写失败只在日志里记一句(不含内容),不影响语音流程。
-//! 窗口 90 天:读的时候只数窗口内的行;追加时文件超过 [`COMPACT_BYTES`] 就把窗口外的行整理掉。
+//! Fault tolerance: a missing file, a corrupt line, or a line of another version is skipped on read; a write failure logs only one line (without content) and does not affect the speech flow.
+//! 90-day window: reads count only the lines inside the window; on append, if the file exceeds [`COMPACT_BYTES`], lines outside the window are compacted away.
 //!
-//! 路径来自配置 `gateway.speech_history`;不写则是 `$XDG_DATA_HOME/pinshuo/speech-history.jsonl`(没有它再用
-//! `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭记录(此时不读不写,界面不画这一条)。
+//! The path comes from the config `gateway.speech_history`; if unset it is `$XDG_DATA_HOME/pinshuo/speech-history.jsonl` (without that, `$HOME/.local/share/pinshuo/...`);
+//! writing `"off"` disables recording (then nothing is read or written, and the UI does not draw this bar).
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -22,21 +22,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pinshuo_proto::client as pb;
 use serde_json::{json, Value};
 
-/// 统计窗口(天)。
+/// Statistics window (days).
 pub(crate) const DAYS: u64 = 90;
 const DAY_SECS: u64 = 86_400;
-/// 追加时,文件超过这个大小就整理一次。
+/// On append, the file is compacted once it exceeds this size.
 const COMPACT_BYTES: u64 = 256 * 1024;
 const VERSION: u64 = 1;
 
-/// 选择记录。`path` 为 None 表示关闭。
+/// Choice record. `path` None means disabled.
 #[derive(Debug, Clone)]
 pub(crate) struct SpeechHistory {
     path: Option<PathBuf>,
 }
 
 impl SpeechHistory {
-    /// `setting` 是配置里的 `speech_history`:None 用默认位置,`"off"` 关闭,其余是文件路径。
+    /// `setting` is the config's `speech_history`: None uses the default location, `"off"` disables, anything else is a file path.
     pub fn from_setting(setting: Option<&str>) -> Self {
         let path = match setting {
             Some("off") => None,
@@ -46,8 +46,8 @@ impl SpeechHistory {
         Self { path }
     }
 
-    /// 近 90 天每个引擎的记录,按 `engines` 的顺序一个引擎一项。关闭、没有文件、或窗口内一次都没有时返回空,
-    /// 界面据此不画这一条。会读文件,调用方不要在异步上下文里直接调(用 `spawn_blocking`)。
+    /// Per-engine records for the last 90 days, one item per engine in `engines` order. Returns empty when disabled, when there is no file, or when there are no entries in the window;
+    /// the UI uses this to skip drawing the bar. Reads the file, so callers must not call it directly in async context (use `spawn_blocking`).
     pub fn record(&self, engines: &[String]) -> Vec<pb::EngineRecord> {
         let Some(path) = &self.path else {
             return Vec::new();
@@ -55,14 +55,14 @@ impl SpeechHistory {
         record_from(path, engines, unix_now())
     }
 
-    /// 追加一次被人回答的选择卡:`engines` 是卡上有最终文字的引擎,`agree` 为真表示它的文字就是上屏的文字。
-    /// 失败只记一句不含内容的日志。会写文件,同样要放进 `spawn_blocking`。
+    /// Appends one answered choice card: `engines` are the engines on the card with a final text; `agree` true means its text is the committed text.
+    /// A failure logs only one line without content. It writes a file, so it too must go inside `spawn_blocking`.
     pub fn append_pick(&self, engines: &[(String, bool)]) {
         let Some(path) = &self.path else {
             return;
         };
         if let Err(error) = append_to(path, engines, unix_now()) {
-            eprintln!("多引擎语音:选择记录写入失败({})", error.kind());
+            eprintln!("multi-engine speech: failed to write choice record ({})", error.kind());
         }
     }
 }
@@ -86,10 +86,10 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// 一行记录的内容:被人选过的卡才有值,否则 None。
+/// Content of one line: has a value only for a choice card that was picked, otherwise None.
 fn picked_engines(line: &str, since: u64) -> Option<Vec<(String, bool)>> {
     if !line.contains("pick") {
-        return None; // 大多数行不是被选过的卡,免得解析
+        return None; // Most lines are not picked cards; skip them to avoid parsing
     }
     let row: Value = serde_json::from_str(line).ok()?;
     let row = row.as_object()?;
@@ -169,7 +169,7 @@ fn append_to(path: &Path, engines: &[(String, bool)], now: u64) -> std::io::Resu
             .collect::<Vec<_>>(),
     });
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    // 一行一次 write,追加是原子的,并发的两个 Gateway 也不会写串行。
+    // One write per line, so appends are atomic; two Gateways writing concurrently will not interleave.
     file.write_all(format!("{row}\n").as_bytes())?;
     if file.metadata()?.len() > COMPACT_BYTES {
         compact(path, now)?;
@@ -177,7 +177,7 @@ fn append_to(path: &Path, engines: &[(String, bool)], now: u64) -> std::io::Resu
     Ok(())
 }
 
-/// 把窗口之外和读不懂的行整理掉,写临时文件再换名。
+/// Compacts away lines outside the window and lines that cannot be read: writes a temp file, then renames it over the original.
 fn compact(path: &Path, now: u64) -> std::io::Result<()> {
     let since = now.saturating_sub(DAYS * DAY_SECS);
     let text = fs::read_to_string(path)?;
@@ -225,9 +225,9 @@ mod tests {
             line(recent, "pick", "commit", &[("a", true, "final", true), ("b", true, "final", false)]),
             line(recent, "pick", "commit", &[("a", true, "final", false), ("b", true, "final", true)]),
             line(recent, "pick", "commit", &[("a", true, "final", true), ("b", true, "final", false)]),
-            // 窗口之外
+            // Outside the window
             line(old, "pick", "commit", &[("a", true, "final", true)]),
-            // 自动选用、没上屏、引擎不在卡上或没有最终文字:都不算
+            // Auto-picked, not committed, engine not on the card, or no final text: none of these count
             line(recent, "auto", "commit", &[("a", true, "final", true)]),
             line(recent, "pick", "cancel", &[("a", true, "final", true)]),
             line(recent, "pick", "commit", &[("b", false, "final", true), ("a", true, "none", true)]),
@@ -261,7 +261,7 @@ mod tests {
         let path = dir.path().join("h.jsonl");
         fs::write(&path, line(100, "auto", "commit", &[("a", true, "final", true)]) + "\n").unwrap();
         assert!(record_from(&path, &ids(&["a", "b"]), 200).is_empty());
-        // 记录里只有别的引擎:同样没有。
+        // Records with only other engines: likewise none.
         fs::write(&path, line(100, "pick", "commit", &[("z", true, "final", true)]) + "\n").unwrap();
         assert!(record_from(&path, &ids(&["a", "b"]), 200).is_empty());
     }
@@ -275,7 +275,7 @@ mod tests {
         append_to(&path, &[("a".into(), false), ("b".into(), true)], now).unwrap();
         let written = fs::read_to_string(&path).unwrap();
         assert_eq!(written.lines().count(), 2);
-        assert!(!written.contains("text"), "记录里不能有文字字段:{written}");
+        assert!(!written.contains("text"), "record must not contain a text field: {written}");
         let record = record_from(&path, &ids(&["a", "b"]), now);
         assert_eq!((record[0].picks, record[0].won, record[1].won), (2, 1, 1));
     }
@@ -300,6 +300,6 @@ mod tests {
     fn off_disables_both_reading_and_writing() {
         let history = SpeechHistory::from_setting(Some("off"));
         assert!(history.record(&ids(&["a"])).is_empty());
-        history.append_pick(&[("a".into(), true)]); // 不 panic,也没有地方可写
+        history.append_pick(&[("a".into(), true)]); // does not panic, and there is nowhere to write
     }
 }

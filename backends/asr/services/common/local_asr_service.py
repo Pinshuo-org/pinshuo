@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""本地语音识别服务：用本机 CPU 运行开源的 SenseVoice-Small（sherpa-onnx），对外提供 API v1 语音服务。
+"""Local speech recognition service: runs the open-source SenseVoice-Small (sherpa-onnx) on local CPU and serves the API v1 speech service.
 
-和豆包、讯飞服务并列：接口沿用豆包输入服务 API v1 的 `status`、`stats` 与 `speech.*` 子集，
-socket 在 `$XDG_RUNTIME_DIR/local-asr-service/api.sock`。按下 `speech.press` 开始用 `parec` 录默认麦克风（16 kHz 单声道；`ASR_AUDIO_INPUT=1` 时改为由 Gateway 经适配后端推音频，用 `speech.audio` 送进来，不碰麦克风），
-录音期间每隔约 1 秒对已录部分识别一次作为草稿，`speech.release` 后对整段识别并给出最终文本。不联网，不上传任何音频。
+Alongside the Doubao and iFlytek services: the interface follows the `status`, `stats` and `speech.*` subset of the Doubao input service API v1,
+the socket is at `$XDG_RUNTIME_DIR/local-asr-service/api.sock`. `speech.press` starts recording the default microphone with `parec` (16 kHz mono; with `ASR_AUDIO_INPUT=1` the Gateway instead pushes audio through the adapter backend, sent with `speech.audio`, and the microphone is not touched),
+and while recording, a draft is recognized about once per second on the part recorded so far; after `speech.release` the whole recording is recognized and the final text is given. No network; no audio is uploaded.
 
-用法：
-  local_asr_service.py serve                 常驻服务（加载模型后就绪）
-  local_asr_service.py probe                 检查 parec、模型文件和 sherpa-onnx
-  local_asr_service.py status                查询正在运行的服务
-  local_asr_service.py listen [SECONDS]      通过正在运行的服务录麦克风若干秒并打印结果（默认 5 秒）
-  local_asr_service.py transcribe FILE.wav   不经服务，直接识别一个 16 kHz 单声道 WAV 并打印结果
+Usage:
+  local_asr_service.py serve                 resident service (ready once the model is loaded)
+  local_asr_service.py probe                 check parec, model files and sherpa-onnx
+  local_asr_service.py status                query the running service
+  local_asr_service.py listen [SECONDS]      record the microphone for a few seconds through the running service and print the result (default 5 seconds)
+  local_asr_service.py transcribe FILE.wav   recognize one 16 kHz mono WAV directly, without the service, and print the result
 """
 import base64
 import binascii
@@ -28,13 +28,13 @@ from pathlib import Path
 
 API = 1
 SAMPLE_RATE = 16000
-BYTES_PER_SECOND = SAMPLE_RATE * 2  # s16le 单声道
-MIN_AUDIO_S = 0.3        # 更短的录音按"没说话"处理（轻点按键）
-MAX_AUDIO_S = 120.0      # 一次录音的上限，超过的部分丢弃
-DRAFT_INTERVAL_S = 1.0   # 录音期间草稿识别的间隔
-RESULT_WAIT_S = 15.0     # 松开后等待最终文本的上限
-MAX_REQUEST_BYTES = 8192  # 一行请求的上限(speech.audio 带 base64 音频,单条约 4 KB)
-MAX_AUDIO_PART = 4096    # 一条 speech.audio 带的原始音频上限(字节)
+BYTES_PER_SECOND = SAMPLE_RATE * 2  # s16le mono
+MIN_AUDIO_S = 0.3        # shorter recordings are treated as no speech (a light tap)
+MAX_AUDIO_S = 120.0      # maximum length of one recording; anything beyond it is dropped
+DRAFT_INTERVAL_S = 1.0   # interval of draft recognition while recording
+RESULT_WAIT_S = 15.0     # maximum wait for the final text after release
+MAX_REQUEST_BYTES = 8192  # maximum size of one request line (speech.audio carries base64 audio, about 4 KB each)
+MAX_AUDIO_PART = 4096    # raw audio limit carried by one speech.audio (bytes)
 
 
 def socket_path():
@@ -67,7 +67,7 @@ class SpeechError(Exception):
 
 
 class SenseVoiceEngine:
-    """sherpa-onnx 的 SenseVoice（int8）离线识别器。输入是 16 kHz 单声道 s16le 字节，输出文本。"""
+    """Offline SenseVoice (int8) recognizer for sherpa-onnx. Input is 16 kHz mono s16le bytes; output is text."""
 
     def __init__(self, directory=None, threads=None):
         self.directory = Path(directory) if directory else model_dir()
@@ -87,7 +87,7 @@ class SenseVoiceEngine:
         self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(model), tokens=str(tokens), num_threads=self.threads,
             use_itn=True, language="auto", provider="cpu")
-        self.transcribe(b"\0\0" * SAMPLE_RATE)  # 预热一次，第一句不再慢
+        self.transcribe(b"\0\0" * SAMPLE_RATE)  # warm up once so the first sentence is not slow
 
     def transcribe(self, pcm):
         import numpy as np
@@ -99,7 +99,7 @@ class SenseVoiceEngine:
 
 
 class ParecRecorder:
-    """用 `parec` 从 PulseAudio/PipeWire 录 16 kHz 单声道 s16le，缓存在内存里。"""
+    """Records 16 kHz mono s16le from PulseAudio/PipeWire with `parec`, buffered in memory."""
 
     def __init__(self, source=None):
         self.source = source if source is not None else os.environ.get("LOCAL_ASR_SOURCE", "").strip()
@@ -155,12 +155,12 @@ class ParecRecorder:
 
 
 def audio_push_enabled():
-    """音频由 Gateway 推来(拼说决策 0045,适配后端以 --audio-input 启动,容器入口设 ASR_AUDIO_INPUT=1):不再用 parec 录麦克风。"""
+    """Audio is pushed by the Gateway (Pinshuo decision 0045; the adapter backend starts with --audio-input and the container entrypoint sets ASR_AUDIO_INPUT=1): parec no longer records the microphone."""
     return os.environ.get("ASR_AUDIO_INPUT", "").strip() not in ("", "0")
 
 
 class PushRecorder:
-    """录音缓存,音频不是自己录的,而是经 `speech.audio` 推进来(适配后端按偏移整理好、按序送来)。接口与 ParecRecorder 一致。"""
+    """Recording buffer. The audio is not recorded here; it is pushed in through `speech.audio` (the adapter backend orders it by offset and sends it in sequence). Interface matches ParecRecorder."""
 
     def __init__(self):
         self.buffer = bytearray()
@@ -191,14 +191,14 @@ class PushRecorder:
 
 
 def default_recorder_factory(source_env):
-    """默认的录音器工厂:推送模式下是 PushRecorder,否则是读 `$source_env` 指定设备的 parec。"""
+    """Default recorder factory: PushRecorder in push mode, otherwise parec reading the device given by `$source_env`."""
     if audio_push_enabled():
         return PushRecorder
     return lambda: ParecRecorder(os.environ.get(source_env, "").strip())
 
 
 def decode_audio(request):
-    """`speech.audio` 的 params.data(base64)解成 s16le 字节。不合格就拒绝。"""
+    """Decode `speech.audio`'s params.data (base64) into s16le bytes. Malformed input is rejected."""
     params = request.get("params")
     data = params.get("data") if isinstance(params, dict) else None
     if not isinstance(data, str):
@@ -213,7 +213,7 @@ def decode_audio(request):
 
 
 class Session:
-    """一次 speech.press .. speech.ack/cancel。"""
+    """One speech.press .. speech.ack/cancel exchange."""
 
     def __init__(self, session_id, owner, recorder):
         self.id = session_id
@@ -250,14 +250,14 @@ class Session:
 class Service:
     def __init__(self, engine=None, recorder_factory=None, draft_interval=DRAFT_INTERVAL_S, backend="sensevoice"):
         self.engine = engine or SenseVoiceEngine()
-        self.backend = backend                # status 里报告的后端名；qwen_asr_service 复用本类时改成 "qwen"
+        self.backend = backend                # backend name reported in status; qwen_asr_service changes it to "qwen" when it reuses this class
         self.recorder_factory = recorder_factory or default_recorder_factory("LOCAL_ASR_SOURCE")
         self.draft_interval = draft_interval
         self.state, self.detail = "starting", ""
         self.current = None
         self.issued = 0
         self.lock = threading.Lock()
-        self.engine_lock = threading.Lock()  # 草稿和最终识别共用一个识别器，串行执行
+        self.engine_lock = threading.Lock()  # draft and final recognition share one recognizer and run in series
         self.processed = self.transcribed = 0
         self.audio_seconds = 0.0
 
@@ -277,7 +277,7 @@ class Service:
                 self.state = "failed"
                 self.detail = f"{error.reason}: {error.detail}" if error.detail else error.reason
             return False
-        except Exception as error:  # 模型文件损坏之类，不让加载线程静默死掉
+        except Exception as error:  # e.g. corrupt model files; do not let the load thread die silently
             with self.lock:
                 self.state, self.detail = "failed", f"load_failed: {error}"[:200]
             return False
@@ -330,7 +330,7 @@ class Service:
                     session.draft = text
 
     def _finish(self, session):
-        """松开之后：停止录音，识别整段，写入最终结果。在自己的线程里运行，不占服务锁。"""
+        """After release: stop recording, recognize the whole recording and write the final result. Runs in its own thread and does not hold the service lock."""
         pcm = session.recorder.stop()
         seconds = len(pcm) / BYTES_PER_SECOND
         text, failure = "", None
@@ -366,15 +366,15 @@ class Service:
                 if self.current is not None:
                     raise SpeechError("speech_busy")
                 recorder = self.recorder_factory()
-                recorder.start()  # 起不来就抛 SpeechError，不建会话
+                recorder.start()  # if it cannot start, raise SpeechError and do not create the session
                 self.issued += 1
                 session = Session(self.issued, owner, recorder)
                 self.current = session
-                if self.draft_interval > 0:  # 间隔为 0 表示不做草稿（识别一次很慢的引擎）
+                if self.draft_interval > 0:  # interval 0 means no drafts (for engines where one recognition is very slow)
                     threading.Thread(target=self._draft_loop, args=(session,), name="local-asr-draft", daemon=True).start()
                 return {"session": session.id}
             if method == "speech.audio":
-                # Gateway 推来的音频(决策 0045)。由适配后端另开的连接送来,所以只认会话号,不认连接;松开之后不再收。
+                # Audio pushed by the Gateway (decision 0045). It arrives on a connection the adapter backend opens separately, so only the session id is checked, not the connection; nothing is accepted after release.
                 current = self.current
                 if current is None or request.get("session") != current.id or current.released or current.cancelled:
                     raise SpeechError("unknown_session")
@@ -423,7 +423,7 @@ class Service:
             self.current = None
 
     def _abort(self, current):
-        """取消或拥有者断线：停止录音，丢弃结果。已持有 self.lock。"""
+        """Cancel, or owner disconnected: stop recording and discard the result. The caller already holds self.lock."""
         current.cancelled = True
         threading.Thread(target=current.recorder.stop, name="local-asr-stop", daemon=True).start()
         self._settle(current, count=False)
@@ -482,7 +482,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def serve(path=None, service=None, label="local-asr-service"):
-    """常驻服务。`path`、`service`、`label` 让同协议的兄弟服务（qwen_asr_service）复用这段代码。"""
+    """Resident service. `path`, `service` and `label` let sibling services with the same protocol (qwen_asr_service) reuse this code."""
     path = Path(path) if path else socket_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.exists():
@@ -552,29 +552,29 @@ def transcribe_file(path):
     import wave
     with wave.open(path, "rb") as wav:
         if wav.getframerate() != SAMPLE_RATE or wav.getnchannels() != 1 or wav.getsampwidth() != 2:
-            print("需要 16 kHz 单声道 16 位 WAV", file=sys.stderr)
+            print("needs a 16 kHz mono 16-bit WAV", file=sys.stderr)
             return 2
         pcm = wav.readframes(wav.getnframes())
     engine = SenseVoiceEngine()
     engine.load()
     started = time.monotonic()
     text = engine.transcribe(pcm)
-    print(f"{text}\n[{len(pcm) / BYTES_PER_SECOND:.1f}s 音频，识别 {time.monotonic() - started:.2f}s]", file=sys.stderr)
+    print(f"{text}\n[{len(pcm) / BYTES_PER_SECOND:.1f}s audio, recognized in {time.monotonic() - started:.2f}s]", file=sys.stderr)
     print(text)
     return 0
 
 
 def probe():
-    parec = "不需要(音频由 Gateway 推来)" if audio_push_enabled() else shutil.which("parec")
+    parec = "not needed (audio is pushed by the Gateway)" if audio_push_enabled() else shutil.which("parec")
     directory = model_dir()
     files_ok = all((directory / name).is_file() for name in ("model.int8.onnx", "tokens.txt"))
     try:
         import sherpa_onnx
-        sherpa = f"已安装 {sherpa_onnx.__version__}"
+        sherpa = f"installed {sherpa_onnx.__version__}"
     except ImportError:
-        sherpa = "缺失"
-    print(f"parec: {parec or 'missing'}\n模型: {directory} ({'就绪' if files_ok else '缺失'})\nsherpa-onnx: {sherpa}")
-    return 0 if (parec and files_ok and sherpa != "缺失") else 1
+        sherpa = "missing"
+    print(f"parec: {parec or 'missing'}\nmodel: {directory} ({'ready' if files_ok else 'missing'})\nsherpa-onnx: {sherpa}")
+    return 0 if (parec and files_ok and sherpa != "missing") else 1
 
 
 def main(argv):

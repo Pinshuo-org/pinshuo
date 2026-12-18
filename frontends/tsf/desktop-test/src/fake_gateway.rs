@@ -1,5 +1,5 @@
-//! 脚本化的假 Gateway(真 tonic 服务端):每个方法一个应答队列,队列空就回 UNIMPLEMENTED。
-//! 移植自 C++ 的 frontends/common/tests/fake-gateway.* 和 tsf/tests/fake-gateway-main.cpp(只含 Windows 前端用到的拼音方法)。
+//! Scripted fake Gateway (real tonic server): one answer queue per method; an empty queue returns UNIMPLEMENTED.
+//! Ported from the C++ frontends/common/tests/fake-gateway.* and tsf/tests/fake-gateway-main.cpp (only the pinyin methods used by the Windows frontend).
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,7 @@ use pinshuo_proto::client::client_service_server::{ClientService, ClientServiceS
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status};
 
-/// 一次被调用的记录,按到达顺序编号。
+/// Record of one call, numbered in arrival order.
 #[derive(Clone, Debug, Default)]
 pub struct Call {
     pub seq: u64,
@@ -61,7 +61,7 @@ impl ClientService for Fake {
         answer(&self.0.close, "CloseSession")
     }
     async fn get_capabilities(&self, _r: Request<cpb::GetCapabilitiesRequest>) -> Result<Response<cpb::GetCapabilitiesResponse>, Status> {
-        // 与 C++ 版一致:拼音可用,语音降级但可用。
+        // Same as the C++ version: pinyin available, voice degraded but usable.
         Ok(Response::new(cpb::GetCapabilitiesResponse {
             protocol_version: 1,
             capabilities: vec![
@@ -150,7 +150,7 @@ pub struct FakeGateway {
 }
 
 impl FakeGateway {
-    /// 在 127.0.0.1 的临时端口上启动。
+    /// Starts on a temporary port on 127.0.0.1.
     pub fn start() -> std::io::Result<FakeGateway> {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
@@ -205,9 +205,9 @@ impl FakeGateway {
         self.state.select.lock().unwrap().push_back(Ok(cpb::PinyinSelectResponse { outcome: Some(cpb::pinyin_select_response::Outcome::Result(r)) }));
     }
 
-    /// 桌面测试的预置脚本(与 C++ 的 fake-gateway-main.cpp 相同):
-    /// 每一轮:打开会话 `desktop-<轮号>`;输入 n i h a o 依次得到预编辑 n、ni、nih、niha、nihao 和一页候选
-    /// (你好、你、尼、泥、拟,快照号 = 第几个键);数字 1 选第一个,"你好"上屏;再备一个 Reset 和一个 CloseSession 应答。
+    /// Scripted behavior for the desktop test (same as the C++ fake-gateway-main.cpp):
+    /// Each round: opens session `desktop-<round number>`; typing n i h a o yields the preedits n, ni, nih, niha, nihao and one page of candidates
+    /// (你好、你、尼、泥、拟 are the candidate data; snapshot number = which key); digit 1 selects the first, "你好" is committed; then a Reset and a CloseSession answer are queued.
     pub fn script_desktop_rounds(&self, rounds: usize) {
         const WORD: &str = "nihao";
         const TEXTS: [&str; 5] = ["你好", "你", "尼", "泥", "拟"];

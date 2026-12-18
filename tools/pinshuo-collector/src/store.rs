@@ -1,4 +1,4 @@
-//! 落盘:按 UTC 日期追加的 JSON Lines 文件,和记录"拉到哪里"的游标文件。
+//! Persistence: JSON Lines files appended by UTC date, and the cursor file that records "how far it has read".
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 const CURSOR_FILE: &str = "cursor.json";
 
-/// 已经处理到哪里:Gateway 这次启动的标识,和已经写盘的最大 seq。
+/// How far processing has got: the Gateway's startup identifier for this run, and the largest seq written to disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub boot_id: String,
@@ -18,18 +18,18 @@ pub struct Cursor {
 
 pub struct Store {
     dir: PathBuf,
-    /// 当前打开的日期文件:(日期, 句柄)。
+    /// The currently open date file: (date, handle).
     open: Option<(String, File)>,
 }
 
 impl Store {
-    /// 建好目录(0700)。已存在则沿用。
+    /// Creates the directory (0700). Reuses it if it already exists.
     pub fn open(dir: &Path) -> io::Result<Self> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         Ok(Self { dir: dir.to_path_buf(), open: None })
     }
 
-    /// 读游标。没有文件是第一次运行;文件损坏当作错误,不猜(猜错会漏数据或重复灌数据)。
+    /// Reads the cursor. A missing file means the first run. A corrupt file is an error and is never guessed at (a wrong guess would lose data or duplicate it).
     pub fn cursor(&self) -> io::Result<Cursor> {
         let text = match fs::read_to_string(self.dir.join(CURSOR_FILE)) {
             Ok(text) => text,
@@ -37,16 +37,16 @@ impl Store {
             Err(err) => return Err(err),
         };
         let value: Value = serde_json::from_str(&text)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{CURSOR_FILE} 不是合法的 JSON: {err}")))?;
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{CURSOR_FILE} is not valid JSON: {err}")))?;
         let boot_id = value["boot_id"].as_str();
         let after_seq = value["after_seq"].as_u64();
         match (boot_id, after_seq) {
             (Some(boot_id), Some(after_seq)) => Ok(Cursor { boot_id: boot_id.to_string(), after_seq }),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{CURSOR_FILE} 缺少 boot_id 或 after_seq"))),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{CURSOR_FILE} is missing boot_id or after_seq"))),
         }
     }
 
-    /// 原子地写游标:先写临时文件、落盘,再改名。
+    /// Writes the cursor atomically: write a temporary file, flush it, then rename.
     pub fn save_cursor(&self, cursor: &Cursor) -> io::Result<()> {
         let temp = self.dir.join(format!("{CURSOR_FILE}.tmp"));
         let body = serde_json::json!({"boot_id": cursor.boot_id, "after_seq": cursor.after_seq}).to_string();
@@ -57,7 +57,7 @@ impl Store {
         fs::rename(&temp, self.dir.join(CURSOR_FILE))
     }
 
-    /// 把一批行追加进 `date` 那天的文件并落盘。一批一次 `sync_data`,不是每行一次。
+    /// Appends a batch of lines to the file for `date` and flushes it. One `sync_data` per batch, not per line.
     pub fn append(&mut self, date: &str, lines: &[Value]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
@@ -67,7 +67,7 @@ impl Store {
             let file = OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
             self.open = Some((date.to_string(), file));
         }
-        let (_, file) = self.open.as_mut().expect("上面刚打开");
+        let (_, file) = self.open.as_mut().expect("opened just above");
         let mut buffer = String::new();
         for line in lines {
             buffer.push_str(&line.to_string());
@@ -78,7 +78,7 @@ impl Store {
     }
 }
 
-/// Unix 毫秒 → UTC 日期 `YYYY-MM-DD`(Howard Hinnant 的 civil_from_days),不依赖时间库。
+/// Unix milliseconds → UTC date `YYYY-MM-DD` (Howard Hinnant's civil_from_days), without a time library.
 pub fn utc_date(unix_ms: u64) -> String {
     let days = (unix_ms / 86_400_000) as i64;
     let z = days + 719_468;
@@ -102,9 +102,9 @@ mod tests {
     #[test]
     fn dates_are_utc_civil_dates() {
         assert_eq!(utc_date(0), "1970-01-01");
-        assert_eq!(utc_date(951_782_400_000), "2000-02-29"); // 闰日
+        assert_eq!(utc_date(951_782_400_000), "2000-02-29"); // leap day
         assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
-        assert_eq!(utc_date(1_700_000_000_000 + 86_400_000 - 1), "2023-11-15"); // 1700000000000 是 22:13 UTC,再加近一天已是 15 日
+        assert_eq!(utc_date(1_700_000_000_000 + 86_400_000 - 1), "2023-11-15"); // 1700000000000 is 22:13 UTC; adding almost a day makes it the 15th
         assert_eq!(utc_date(1_699_919_999_999), "2023-11-13");
     }
 

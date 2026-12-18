@@ -1,24 +1,23 @@
-# 界面辅助进程 pinshuo-ui 的发行包(RPM 和 DEB)。程序本身由 Cargo 构建(Rust + cxx-qt + Qt Quick),这个文件只做三件事:
-# 调用 cargo build --release、把产物装到前缀下、用 CPack 打成一个包。
-# 平时开发不需要它:日常构建和测试用 frontends/ui/tests/run-in-container.sh build|test。
+# Release packages (RPM and DEB) for the pinshuo-ui helper process. The program itself is built by Cargo (Rust + cxx-qt + Qt Quick). This file does three things only:
+# run cargo build --release, install the output under the prefix, and pack it into one package with CPack.
+# Daily development does not need it: daily build and test use frontends/ui/tests/run-in-container.sh build|test.
 #
-# 一个包,不分组件:辅助进程是单个可执行文件加两份文档,没有可单独安装的部分。包名 pinshuo-ui,
-# 就是 fcitx5 和 IBus 的 voice、pinyin 包在"建议"里写的那个名字(决策 0004)。
-# 共享库依赖(Qt、layer-shell-qt、wayland-client)由 rpmbuild(RPM)或 dpkg-shlibdeps(DEB)按 ELF 自动算出。
-# 另外写明的运行时依赖,是 ELF 看不出来的:Qt 的 Wayland 平台插件、QML 模块、layer-shell 的平台插件。
-# 发行版自带 Qt:Qt 由发行版分发,这里只声明依赖(docs/compliance/qt-lgpl.md 2.4)。
+# One package, no components: the helper is one executable plus two documents, with no part that can be installed separately. The package name pinshuo-ui is the name that the voice and pinyin packages of the fcitx5 and IBus frontends list in "Suggests" (decision 0004).
+# Shared library dependencies (Qt, layer-shell-qt, wayland-client) are computed from the ELF files automatically by rpmbuild (RPM) or dpkg-shlibdeps (DEB).
+# Other runtime dependencies, which ELF cannot show, are declared here: the Qt Wayland platform plugin, the QML modules, and the layer-shell platform plugin.
+# Qt is supplied by the distribution; this file only declares the dependency (docs/compliance/qt-lgpl.md 2.4).
 #
-# 构建:cmake -S frontends/ui -B <构建目录> -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release,然后在构建目录里:
+# Build: cmake -S frontends/ui -B <build dir> -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release, then in the build dir:
 #   cmake --build .
 #   cpack -G RPM
-#   cpack -G DEB     需要在配置时给 -DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>":DEB 的 Maintainer 字段必填,仓库里不替发行者写。
-# 要联网:cargo 要下载 crates(Cargo.lock 锁定了版本,构建加 --locked)。
+#   cpack -G DEB     needs -DPINSHUO_PACKAGE_MAINTAINER="Name <email>" at configure time: the DEB Maintainer field is required, and the repository does not fill it in for the distributor.
+# Network needed: cargo downloads crates (Cargo.lock pins the versions; the build adds --locked).
 cmake_minimum_required(VERSION 3.20)
 project(pinshuo-ui VERSION 0.1.0 LANGUAGES NONE)
 
 include(GNUInstallDirs)
 
-# 包的版本必须和 Cargo.toml 一致:--version 打印的是 Cargo 的,包管理器看的是这里的。
+# The package version must match Cargo.toml: --version prints Cargo's, and the package manager reads the one here.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" cargo_toml)
 if(NOT cargo_toml MATCHES "\nversion = \"([^\"]+)\"")
     message(FATAL_ERROR "no version in Cargo.toml")
@@ -41,8 +40,8 @@ install(PROGRAMS "${PINSHUO_CARGO_TARGET_DIR}/release/pinshuo-ui" DESTINATION "$
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
               "${CMAKE_CURRENT_SOURCE_DIR}/packaging/THIRD-PARTY-NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
-# 图标和桌面条目:设置窗口在任务栏和标题栏里用。Qt 在 Wayland 上把 app id 设成程序名 pinshuo-ui,桌面按它找 pinshuo-ui.desktop。
-# 图标和输入法前端是同一份设计(各自一份拷贝),但装成 pinshuo-ui.svg:前端的包拥有 pinshuo.svg,两个包不能拥有同一个路径(DEB 会拒绝)。
+# Icon and desktop entry: the settings window uses them in the taskbar and title bar. On Wayland, Qt sets the app id to the program name pinshuo-ui, and the desktop finds pinshuo-ui.desktop by it.
+# The icon and the input method frontend use the same design (one copy each), but are installed as pinshuo-ui.svg: the frontend package owns pinshuo.svg, and two packages cannot own the same path (DEB rejects it).
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/pinshuo.svg"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME "pinshuo-ui.svg")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pinshuo-ui.desktop" DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
@@ -53,8 +52,8 @@ set(description "Draws the Pinshuo candidate card, voice panel and status notice
 
 set(CPACK_GENERATOR "RPM")
 set(CPACK_PACKAGE_NAME "pinshuo-ui")
-# 发行构建用 -DPINSHUO_RELEASE_VERSION=x.y.z 覆盖包版本(取自发布标签);不设则用 project() 里的占位版本
-# (它要和 Cargo.toml 的版本一致,上面检查过)。
+# Release builds override the package version with -DPINSHUO_RELEASE_VERSION=x.y.z (taken from the release tag). If unset, the placeholder version in project() is used
+# (it must match the version in Cargo.toml, checked above).
 set(PINSHUO_RELEASE_VERSION "" CACHE STRING "Version of the packages; empty means the project version")
 if(PINSHUO_RELEASE_VERSION)
     set(CPACK_PACKAGE_VERSION "${PINSHUO_RELEASE_VERSION}")
@@ -71,9 +70,9 @@ set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
 set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 set(CPACK_RPM_PACKAGE_SUMMARY "${summary}")
 set(CPACK_RPM_PACKAGE_DESCRIPTION "${description}")
-# ELF 看不出来的运行时依赖:Qt 的 Wayland 平台插件(qt6-qtwayland)和 layer-shell 的平台插件(layer-shell-qt,
-# 它的接口库已经由 ELF 依赖带进来,插件在同一个包里)。QML 模块在 qt6-qtdeclarative,同样被 ELF 依赖带进来。
-# 图标主题和桌面条目的目录归 hicolor-icon-theme、桌面环境所有,这个包只往里放文件;文档目录是它自己的。
+# Runtime dependencies that ELF cannot show: the Qt Wayland platform plugin (qt6-qtwayland) and the layer-shell platform plugin (layer-shell-qt,
+# its interface library is already pulled in by the ELF dependency, and the plugin is in the same package). The QML modules are in qt6-qtdeclarative, also pulled in by the ELF dependency.
+# The icon theme and desktop entry directories belong to hicolor-icon-theme and the desktop environment; this package only puts files in them. Its documentation directory is its own.
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
     "${CMAKE_INSTALL_FULL_DATADIR}/applications" "${CMAKE_INSTALL_FULL_DATADIR}/icons" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor"
     "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps")
@@ -85,9 +84,9 @@ set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${summary}\n ${description}")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-# Debian 把 QML 模块拆成独立的包,ELF 依赖看不到 QtQuick 和托盘用的 Qt.labs.platform。
+# Debian splits the QML modules into separate packages; the ELF dependencies do not show QtQuick, or Qt.labs.platform used by the tray.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml6-module-qtquick, qml6-module-qt-labs-platform, qt6-wayland, layer-shell-qt")
-# 发行者在配置时给 PINSHUO_PACKAGE_MAINTAINER;不给就不设,cpack -G DEB 会因缺 Maintainer 而失败(这是想要的)。
+# The distributor sets PINSHUO_PACKAGE_MAINTAINER at configure time. If it is not given, it stays unset, and cpack -G DEB fails because the Maintainer is missing (this is intended).
 if(PINSHUO_PACKAGE_MAINTAINER)
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${PINSHUO_PACKAGE_MAINTAINER}")
 endif()

@@ -1,7 +1,7 @@
-//! Rust 与 QML 之间的桥:一个 QObject(`UiBridge`),属性就是界面要显示的扁平状态。
+//! Bridge between Rust and QML: one QObject (`UiBridge`) whose properties are the flat state the UI displays.
 //!
-//! 线程:界面协议的 gRPC 服务跑在自己的线程和 tokio 运行时里,收到 Scene 后经 `qt_thread().queue`
-//! 排回 Qt 主线程,在那里一次性更新全部属性。属性只在主线程上被写。
+//! Threads: the interface-protocol gRPC service runs on its own thread and tokio runtime. After receiving a Scene it hands the work back to the Qt main thread via `qt_thread().queue`,
+//! where all properties are updated at once. Properties are only written on the main thread.
 
 use core::pin::Pin;
 use std::path::PathBuf;
@@ -21,27 +21,27 @@ use crate::theme;
 use crate::server::{Outbox, Reply, Sink, UiServer};
 use crate::view::View;
 
-/// 进程级配置,由 main 在启动 Qt 之前写入。
+/// Process-level config, written by main before starting Qt.
 pub struct Config {
     pub listen: PathBuf,
-    /// `--list-screens`:只列屏幕就退出,不起服务。
+    /// `--list-screens`: only lists screens and exits; no service is started.
     pub list_screens: bool,
-    /// 设置后,每个 Scene 应用完把界面渲染成 PNG 存到这个目录(测试和肉眼检查用)。
+    /// When set, each Scene renders the UI as a PNG into this directory after it is applied (for tests and visual checks).
     pub snapshot_dir: Option<PathBuf>,
-    /// 截图前等多久(毫秒);默认 650,等动画基本落定。
+    /// How long to wait before the snapshot, in milliseconds; default 650, enough for animations to settle.
     pub snapshot_delay_ms: i32,
-    /// 覆盖层模式(由 main 在创建 QGuiApplication 之前探测)。
+    /// Overlay mode (probed by main before creating QGuiApplication).
     pub overlay: overlay::Mode,
 }
 
 pub static CONFIG: OnceLock<Config> = OnceLock::new();
 
-/// 界面协议的发送出口(鼠标点选的选择卡经它回到前端)。由 `run_server` 在开始监听前设置。
+/// Send outlet of the interface protocol (mouse-picked choices go back to the frontend through it). Set by `run_server` before it starts listening.
 pub static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
 
-/// 当前可点选的面板(语音选择卡、带分段条的候选卡)所在 Scene 的完整序号(协议里是 u64;界面属性里的序号只有 31 位)。
+/// Full sequence number of the Scene holding the currently clickable panel (voice choice card, candidate card with a segment bar); the protocol uses u64, but sequence numbers in UI properties have only 31 bits.
 static PICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// 带分段条的候选卡当前页的快照号,点候选时原样回给前端校验。
+/// Snapshot number of the current page of a candidate card with a segment bar; sent back unchanged to the frontend for validation when a candidate is clicked.
 static CARD_SNAPSHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cxx_qt::bridge]
@@ -103,41 +103,41 @@ pub mod qobject {
         #[qproperty(QString, theme)]
         type UiBridge = super::UiBridgeRust;
 
-        /// QML 在根对象创建完成后调用一次,启动界面协议的服务。
+        /// Called once by QML after the root object is created; starts the interface-protocol service.
         #[qinvokable]
         fn start(self: Pin<&mut UiBridge>);
 
-        /// 选择卡里鼠标点了第 `index` 项:经界面协议回到前端(ChoicePicked),前端转成确认。
+        /// Mouse click on item `index` of the choice card: sent back to the frontend through the interface protocol (ChoicePicked); the frontend turns it into a confirmation.
         #[qinvokable]
         #[cxx_name = "choicePick"]
         fn choice_pick(self: &UiBridge, index: i32);
 
-        /// 识别还在进行时,对比面板里鼠标点了第 `index` 路通道:经界面协议回到前端(LanePicked),前端立即选用这一路此刻的文字。
+        /// While recognition is still running, a mouse click on lane `index` in the comparison panel: sent back to the frontend through the interface protocol (LanePicked); the frontend uses that lane's current text right away.
         #[qinvokable]
         #[cxx_name = "lanePick"]
         fn lane_pick(self: &UiBridge, index: i32);
 
-        /// 候选卡分段条里鼠标点了第 `index` 段(SegmentPicked):前端把光标移到那一段。
+        /// Mouse click on segment `index` of the candidate card segment bar (SegmentPicked): the frontend moves the cursor to that segment.
         #[qinvokable]
         #[cxx_name = "segmentPick"]
         fn segment_pick(self: &UiBridge, index: i32);
 
-        /// 候选卡里鼠标点了页内第 `index` 个候选(CandidatePicked):前端按它选词。
+        /// Mouse click on candidate `index` on the current page of the candidate card (CandidatePicked): the frontend selects the word.
         #[qinvokable]
         #[cxx_name = "candidatePick"]
         fn candidate_pick(self: &UiBridge, index: i32);
 
-        /// 语音面板的屏幕偏好(`voiceScreens`)选中哪块屏:`names` 是 Qt 的屏幕名用 U+001F 连起来,返回下标,没有对得上的是 -1。
+        /// Index of the screen selected by the voice panel's screen preference (`voiceScreens`): `names` are Qt screen names joined with U+001F; returns the index, or -1 if none matches.
         #[qinvokable]
         #[cxx_name = "chooseScreen"]
         fn choose_screen(self: &UiBridge, names: &QString) -> i32;
 
-        /// `--list-screens`:QML 为每块屏幕调用一次,打印一行到标准输出。
+        /// `--list-screens`: QML calls this once per screen, printing one line to stdout.
         #[qinvokable]
         #[cxx_name = "printScreen"]
         fn print_screen(self: &UiBridge, number: i32, name: &QString, width: i32, height: i32, primary: bool);
 
-        /// QML 算出窗口应在的位置后调用(全局逻辑坐标)。覆盖层的摆放在平台薄壳里做。
+        /// Called by QML after it computes the window position (global logical coordinates). Overlay placement is done in the platform shim.
         #[qinvokable]
         #[cxx_name = "placeWindow"]
         fn place_window(self: &UiBridge, x: i32, y: i32);
@@ -198,11 +198,11 @@ pub struct UiBridgeRust {
 }
 
 impl qobject::UiBridge {
-    /// 把扁平状态写进属性。顺序:先内容,再可见性,最后序号(序号变化触发快照)。
+    /// Writes the flat state into the properties. Order: content first, then visibility, and the sequence number last (a change of sequence number triggers the snapshot).
     fn apply_view(mut self: Pin<&mut Self>, v: &View, seq: i32) {
         self.as_mut().refresh_theme();
         if v.voice_visible && !*self.voice_visible() {
-            self.as_mut().refresh_settings(); // 语音面板刚出现:读最新的大小和屏幕偏好
+            self.as_mut().refresh_settings(); // voice panel just appeared: read the latest size and screen preference
         }
         self.as_mut().set_preedit(QString::from(v.preedit.as_str()));
         self.as_mut().set_candidates(QString::from(v.candidates.as_str()));
@@ -232,16 +232,16 @@ impl qobject::UiBridge {
         self.as_mut().set_scene_seq(seq);
     }
 
-    /// 外观(配色、字体、动画速度)有变化时更新属性。文件按时间戳缓存,没变化就不重读。
+    /// Updates the properties when the appearance (colors, fonts, animation speed) changes. Files are cached by timestamp; unchanged files are not reread.
     fn refresh_theme(mut self: Pin<&mut Self>) {
-        // 和工具栏共用一个加载器,所以和自己上一次的结果比,而不是问加载器"变了没有"(它一次只告诉第一个来问的)。
+        // Shares one loader with the toolbar, so compare against this object's own previous result instead of asking the loader whether it changed (it only tells the first caller).
         let json = theme::with_loader(|l| l.current());
         if String::from(self.theme()) != json {
             self.as_mut().set_theme(QString::from(json.as_str()));
         }
     }
 
-    /// 系统候选窗的位置(来自 KWin 脚本,见 locator.rs)。卡片按它摆放,取代光标。
+    /// Position of the system candidate window (from the KWin script, see locator.rs). Cards are placed by it, replacing the cursor.
     fn apply_popup(mut self: Pin<&mut Self>, l: &Located) {
         self.as_mut().set_popup_x(l.x as f32);
         self.as_mut().set_popup_y(l.y as f32);
@@ -305,7 +305,7 @@ impl qobject::UiBridge {
         println!("{}", settings::format_screen_row(number.max(0) as usize, &name.to_string(), width, height, primary));
     }
 
-    /// 重读语音面板的设置(大小、位置、屏幕偏好)。语音面板每次出现时调用,所以改了设置下一次说话就生效。
+    /// Rereads the voice panel settings (size, position, screen preference). Called each time the voice panel appears, so a settings change takes effect on the next speech.
     fn refresh_settings(mut self: Pin<&mut Self>) {
         let dir = settings::config_dir();
         let size = settings::voice_size(std::env::var("PINSHUO_VOICE_SIZE").ok().as_deref(), dir.as_deref());
@@ -323,14 +323,14 @@ impl qobject::UiBridge {
     }
 
     pub fn start(mut self: Pin<&mut Self>) {
-        let config = CONFIG.get().expect("main 必须先写入配置");
+        let config = CONFIG.get().expect("main must write the config first");
         if config.list_screens {
             self.as_mut().set_list_screens(true);
-            return; // QML 列完屏幕就退出;不起服务,不动窗口
+            return; // QML lists the screens and exits; no service is started and no window is moved
         }
         self.as_mut().set_overlay_mode(config.overlay as i32);
         self.as_mut().refresh_settings();
-        // 窗口对象此刻已经存在(QML 根对象的 Component.onCompleted),配置覆盖层属性。
+        // The window object already exists now (QML root's Component.onCompleted); configure the overlay properties.
         overlay::attach();
         self.as_mut().set_snapshot_delay(config.snapshot_delay_ms);
         if let Some(dir) = &config.snapshot_dir {
@@ -341,30 +341,30 @@ impl qobject::UiBridge {
         let overlay_mode = config.overlay;
         let spawned = std::thread::Builder::new().name("ui-server".into()).spawn(move || run_server(qt, listen, overlay_mode));
         if let Err(e) = spawned {
-            eprintln!("pinshuo-ui: 无法启动服务线程: {e}");
+            eprintln!("pinshuo-ui: cannot start the service thread: {e}");
             std::process::exit(1);
         }
     }
 }
 
-/// 界面一侧:把调用排回 Qt 主线程。
+/// UI side: queues calls back to the Qt main thread.
 struct QtSink {
     qt: Mutex<CxxQtThread<qobject::UiBridge>>,
-    /// Wayland + KWin:卡片摆在系统候选窗的位置(没有时前端必须给光标,否则不发卡片)。
+    /// Wayland + KWin: the card is placed at the system candidate window's position (without it, the frontend must supply the cursor or it sends no card).
     locator: Option<Arc<locator::State>>,
     runtime: tokio::runtime::Handle,
-    /// 最近一条 Placement 是否带了光标。有光标就用光标摆放,不等系统候选窗。
+    /// Whether the latest Placement carried a cursor. If so, place by cursor and do not wait for the system candidate window.
     caret_known: AtomicBool,
-    /// 语音面板上一个状态 (phase, outcome),用来判断该不该响提示音。
+    /// Previous voice panel state (phase, outcome), used to decide whether to play the prompt sound.
     voice_state: Mutex<Option<(i32, i32)>>,
     sound: sound::Player,
 }
 
-/// 回话慢于此就记一行:前端等 SceneResult 只有 200 毫秒,超了它会把文字画进应用的预编辑(闪一下)。
+/// If a reply is slower than this, log a line: the frontend waits only 200 ms for SceneResult, and beyond that it draws the text into the app's preedit (a flicker).
 const SLOW_REPLY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// 记下慢回话的分段耗时:`queue` 是排到 Qt 主线程之前的等待(含等系统候选窗位置),`apply` 是 `apply_view` 本身。
-/// 只记序号和毫秒数,不记文字。
+/// Records per-stage timing of slow replies: `queue` is the wait before being queued to the Qt main thread (including waiting for the system candidate window position), `apply` is `apply_view` itself.
+/// Only the sequence number and milliseconds are recorded, not the text.
 fn log_slow_reply(seq: u64, received: std::time::Instant, started: std::time::Instant, applied: std::time::Instant) {
     let total = applied.saturating_duration_since(received);
     if total >= SLOW_REPLY {
@@ -377,13 +377,13 @@ fn log_slow_reply(seq: u64, received: std::time::Instant, started: std::time::In
     }
 }
 
-/// 等系统候选窗位置的时间。比前端等 Scene 结果的 200 毫秒短,留出回话的时间。
+/// Time spent waiting for the system candidate window position. Shorter than the frontend's 200 ms wait for Scene results, leaving time for the reply.
 const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(120);
 
 impl Sink for QtSink {
     fn apply_scene(&self, scene: Scene, reply: Reply) {
         let mut view = View::from_scene(&scene);
-        // 回话按前端发来的内容算(收起就是 HIDDEN),界面自己补的"完成"不影响它。
+        // The reply is computed from what the frontend sent (collapsed means HIDDEN); the "done" the UI adds itself does not affect it.
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
         let seq = (scene.seq & 0x7fff_ffff) as i32;
         if crate::view::voice_scene_takes_clicks(&scene) {
@@ -393,12 +393,12 @@ impl Sink for QtSink {
             PICK_SEQ.store(scene.seq, Ordering::SeqCst);
             CARD_SNAPSHOT.store(card.page.as_ref().map_or(0, |p| p.snapshot), Ordering::SeqCst);
         }
-        // 提示音:录音开始、最终文字上屏各一声。播放从不阻塞,也不影响回话。
+        // Prompt sounds: one each when recording starts and when the final text lands on screen. Playback never blocks and does not affect the reply.
         {
             let mut prev = self.voice_state.lock().unwrap();
-            // 前端在最终文字上屏时先发带草稿和最终文字的 ENDED/FINAL(界面做校验动画),再按 LINGER 收起。
-            // 没发 ENDED/FINAL 就收起(聆听或识别中被 LINGER 收起,例如旧版前端):界面补上"完成",
-            // 好播完成动画和提示音,并自己停留一会儿再收起。
+            // The frontend sends ENDED/FINAL with the draft and final text when the final text lands on screen (the UI runs the verification animation), and only then collapses after LINGER.
+            // If it sends no ENDED/FINAL, collapse anyway (for example an older frontend collapsed by LINGER while listening or recognizing): the UI adds "done",
+            // so the done animation and prompt sound can play, and it lingers for a while on its own before collapsing.
             if view.voice_finished_by_hide(*prev) {
                 view.mark_voice_done();
             }
@@ -408,11 +408,11 @@ impl Sink for QtSink {
             }
             *prev = next;
         }
-        // 测试用:截图目录里同时写下界面拿到的状态(JSON),测试检查的是这份,不是猜 PNG。
+        // For tests: the state the UI received (JSON) is also written into the screenshot directory; the tests check this, not guesses from the PNG.
         if let Some(dir) = CONFIG.get().and_then(|c| c.snapshot_dir.as_ref()) {
             let _ = std::fs::write(dir.join(format!("scene-{seq}.json")), view.state_json().to_string());
         }
-        // 队列失败时闭包不会运行,所以 reply 放在共享槽里,谁先取到谁调用。
+        // If the queue fails the closure does not run, so the reply lives in a shared slot; whoever takes it first calls it.
         let slot: Arc<Mutex<Option<Reply>>> = Arc::new(Mutex::new(Some(reply)));
         let qt = self.qt.lock().unwrap().clone();
         let fail = {
@@ -447,12 +447,12 @@ impl Sink for QtSink {
             }
         };
 
-        // 卡片靠系统候选窗的位置显示(Wayland + KWin,前端没给光标)时,先等到位置再显示:
-        // 卡片不会先出现在错的地方;等不到就失败,前端继续用系统候选窗(它从没被收起,也没被隐藏)。
+        // When the card is shown by the system candidate window's position (Wayland + KWin, frontend supplied no cursor), wait until the position arrives before showing it:
+        // the card never appears in the wrong place first; if it does not arrive, fail, and the frontend keeps using the system candidate window (which was never hidden or collapsed).
         let state = match &self.locator {
             Some(state) if shown == DisplayState::Shown && scene.card.is_some() && !self.caret_known.load(Ordering::SeqCst) => state.clone(),
             Some(state) => {
-                state.set_wanted(false); // 没有靠系统候选窗位置显示的卡片:脚本让系统候选窗恢复可见
+                state.set_wanted(false); // a card not shown by the system candidate window's position: the script restores the system candidate window to visible
                 apply(None);
                 return;
             }
@@ -502,7 +502,7 @@ impl Sink for QtSink {
     }
 
     fn apply_overview(&self, session: u64, overview: pinshuo_proto::ui::ServiceOverview) {
-        crate::settings_panel::apply_overview(&overview); // 设置面板的识别引擎开关跟着 Gateway 的语音后端走
+        crate::settings_panel::apply_overview(&overview); // the settings panel's engine switches follow the Gateway's speech backend
         crate::tray::apply(session, overview);
     }
 
@@ -515,13 +515,13 @@ impl Sink for QtSink {
     }
 
     fn apply_placement(&self, placement: Placement) {
-        // 只记下光标和屏幕名;摆在哪里由 QML 按内容大小和屏幕范围算(窗口位置随后经 placeWindow 交给平台薄壳)。
+        // Only the cursor and screen name are recorded; QML computes placement from content size and screen bounds (the window position is then handed to the platform shim through placeWindow).
         let caret = placement.caret.unwrap_or_default();
         let known = placement.caret_known && placement.caret.is_some();
         self.caret_known.store(known, Ordering::SeqCst);
         let output = placement.output_name;
         let _ = self.qt.lock().unwrap().queue(move |mut obj| {
-            // Windows 前端给的是屏幕物理像素,这里(Qt 线程)换成 Qt 的逻辑坐标;其他平台原样。
+            // The Windows frontend gives physical screen pixels; here (on the Qt thread) they are converted to Qt logical coordinates; other platforms are unchanged.
             let (x, y, w, h) = if known { crate::overlay::native_to_logical((caret.x, caret.y, caret.width, caret.height)) } else { (caret.x, caret.y, caret.width, caret.height) };
             obj.as_mut().set_caret_x(x);
             obj.as_mut().set_caret_y(y);
@@ -533,7 +533,7 @@ impl Sink for QtSink {
     }
 }
 
-/// Unix:绑定 socket(上一次异常退出留下的文件先清掉),只有当前用户能连。
+/// Unix: binds the socket (first removes a file left by an abnormal previous exit); only the current user can connect.
 #[cfg(unix)]
 fn bind_incoming(listen: &std::path::Path) -> std::io::Result<tokio_stream::wrappers::UnixListenerStream> {
     use std::os::unix::fs::PermissionsExt;
@@ -543,8 +543,8 @@ fn bind_incoming(listen: &std::path::Path) -> std::io::Result<tokio_stream::wrap
     Ok(tokio_stream::wrappers::UnixListenerStream::new(listener))
 }
 
-/// Windows:命名管道。同一个管道名同一时刻只允许一个辅助进程(`first_pipe_instance`):第二个起来就报错退出,
-/// 不像 Unix 上那样接管 socket 文件。拒绝远程客户端;访问控制用默认的安全描述符(创建者、SYSTEM、管理员),只有当前用户的进程能写。
+/// Windows: named pipe. Only one helper process may hold a given pipe name at a time (`first_pipe_instance`): a second one fails and exits,
+/// unlike on Unix where it takes over the socket file. Remote clients are refused; access control uses the default security descriptor (creator, SYSTEM, administrators), so only processes of the current user can write.
 #[cfg(windows)]
 fn bind_incoming(listen: &std::path::Path) -> std::io::Result<tokio_stream::wrappers::ReceiverStream<std::io::Result<pipe::PipeConn>>> {
     pipe::bind(listen.as_os_str().to_owned())
@@ -561,7 +561,7 @@ mod pipe {
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use tokio_stream::wrappers::ReceiverStream;
 
-    /// tonic 要的连接类型:命名管道的一个已连上的实例。
+    /// The connection type tonic needs: one connected instance of the named pipe.
     pub struct PipeConn(NamedPipeServer);
 
     impl AsyncRead for PipeConn {
@@ -591,7 +591,7 @@ mod pipe {
         ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).create(name)
     }
 
-    /// 创建第一个管道实例(已有同名管道就失败),并在后台接连接:每接上一个就立刻再创建下一个实例等下一位客户端。
+    /// Creates the first pipe instance (fails if a pipe with that name exists) and accepts connections in the background: after each one, it immediately creates the next instance to wait for the next client.
     pub fn bind(name: OsString) -> io::Result<ReceiverStream<io::Result<PipeConn>>> {
         let mut server = create(&name, true)?;
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -624,7 +624,7 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("pinshuo-ui: 无法创建 tokio 运行时: {e}");
+            eprintln!("pinshuo-ui: cannot create tokio runtime: {e}");
             std::process::exit(1);
         }
     };
@@ -632,15 +632,15 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         let incoming = match bind_incoming(&listen) {
             Ok(incoming) => incoming,
             Err(e) => {
-                eprintln!("pinshuo-ui: 无法监听 {}: {e}", listen.display());
+                eprintln!("pinshuo-ui: cannot listen on {}: {e}", listen.display());
                 std::process::exit(1);
             }
         };
-        // 覆盖层和光标跟随由平台薄壳决定(cpp/overlay.cpp):拿到 layer-shell 或 X11 才为真,否则前端不会收起系统自带候选窗。
-        // 窗口是点击穿透的,所以鼠标点选还不能用。
+        // Overlay and cursor following are decided by the platform shim (cpp/overlay.cpp): only true with layer-shell or X11; otherwise the frontend does not collapse the system's own candidate window.
+        // The window is click-through, so mouse picking is not usable yet.
         let can_overlay = overlay_mode.can_overlay();
-        // Wayland 上前端没有全局光标坐标:在 KDE(KWin)里,让 KWin 脚本报告系统候选窗的位置,卡片摆在那里(locator.rs)。
-        // 只有 layer-shell 模式才试;失败(不是 KDE、没有 KWin、没有会话总线)就不声明这个能力,前端照旧用系统候选窗。
+        // On Wayland the frontend has no global cursor coordinates: on KDE (KWin), have the KWin script report the system candidate window's position and place the card there (locator.rs).
+        // Only tried in layer-shell mode; on failure (not KDE, no KWin, no session bus) the capability is not declared and the frontend keeps using the system candidate window.
         let mut locator_conn = None;
         let locator_state = if overlay_mode == overlay::Mode::LayerShell {
             let state = locator::State::new();
@@ -650,12 +650,12 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
             });
             match locator::start(state.clone()).await {
                 Ok(conn) => {
-                    eprintln!("pinshuo-ui: KWin 脚本已装载,卡片按系统候选窗的位置摆放");
+                    eprintln!("pinshuo-ui: KWin script loaded; cards are placed by the system candidate window's position");
                     locator_conn = Some(conn);
                     Some(state)
                 }
                 Err(e) => {
-                    eprintln!("pinshuo-ui: 不用 KWin 脚本定位: {e}");
+                    eprintln!("pinshuo-ui: not locating with the KWin script: {e}");
                     None
                 }
             }
@@ -665,14 +665,14 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         let features = HelperFeatures {
             overlay: can_overlay,
             caret_follow: can_overlay,
-            // 选择卡可以用鼠标点选(窗口只在选择卡出现时接收鼠标);候选卡只在带分段条时能点(segment_pick)。
+            // The choice card can be picked with the mouse (the window receives mouse input only while the choice card is shown); candidate cards are clickable only with a segment bar (segment_pick).
             mouse_pick: true,
             segment_pick: true,
             animation: true,
             locates_system_popup: locator_state.is_some(),
             toolbar: true,
             settings_panel: true,
-            // 托盘开着就声明。桌面没有系统托盘时 Qt 什么也不画,但前端照发状态也无害。
+            // Declared when the tray is on. Without a system tray on the desktop Qt draws nothing, but sending state from the frontend is harmless.
             tray: crate::tray::enabled(),
         };
         let sink = QtSink {
@@ -685,13 +685,13 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         };
         let server = UiServer::new(Arc::new(sink), features, env!("CARGO_PKG_VERSION"));
         let _ = OUTBOX.set(server.outbox());
-        eprintln!("pinshuo-ui: 监听 {}", listen.display());
+        eprintln!("pinshuo-ui: listening on {}", listen.display());
         let served = tonic::transport::Server::builder().add_service(UiServiceServer::new(server)).serve_with_incoming(incoming).await;
         if let Some(conn) = &locator_conn {
             locator::stop(conn).await;
         }
         if let Err(e) = served {
-            eprintln!("pinshuo-ui: 服务退出: {e}");
+            eprintln!("pinshuo-ui: service exited: {e}");
             std::process::exit(1);
         }
     });

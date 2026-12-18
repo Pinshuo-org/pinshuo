@@ -1,10 +1,10 @@
-//! 测试用的输入法替身:确定、同步,按 librime 的会话语义行事,不依赖 librime 和万象数据。
+//! Test double for the IME: deterministic and synchronous, behaves according to librime's session semantics, and does not depend on librime or Wanxiang data.
 //!
-//! 复刻的 librime 行为(都是在真实 librime 加万象上实测过的):
-//! - 部分选词不上屏:选中的候选留在组合里,预编辑变成"已选文字加剩余拼音";最后一次选词才上屏全部文字。
-//! - 部分选词之后退格,撤销最近一次选词。
-//! - 回车上屏原始拼音(不是候选)。
-//! - Esc 清空组合,不上屏;没有组合时按键不被处理。
+//! Reproduced librime behavior (each measured on real librime with Wanxiang):
+//! - Partial selection does not commit: the chosen candidate stays in the composition, and the preedit becomes "chosen text plus remaining pinyin"; only the last selection commits all the text.
+//! - Backspace after a partial selection undoes the most recent selection.
+//! - Enter commits the raw pinyin (not a candidate).
+//! - Esc clears the composition without committing; when there is no composition, the key is not handled.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::ime::{Ime, ImeContext};
 use crate::keymap::{XK_BACKSPACE, XK_ESCAPE, XK_RETURN};
 
-/// 小词表:(拼音, 候选)。整段匹配的排前面,之后是最长真前缀的。
+/// Small lexicon: (pinyin, candidates). Full-string matches come first, followed by those with the longest proper prefix.
 const ENTRIES: &[(&str, &[&str])] = &[
     ("ni", &["你", "尼", "泥", "呢", "拟", "逆", "倪"]),
     ("hao", &["好", "号", "豪", "毫"]),
@@ -25,9 +25,9 @@ const ENTRIES: &[(&str, &[&str])] = &[
 
 #[derive(Default)]
 struct Session {
-    /// 用户敲进来的全部字母。
+    /// All letters the user has typed.
     input: String,
-    /// 已选的候选:(文字, 它消耗的字母数)。
+    /// Chosen candidates: (text, number of letters it consumes).
     selected: Vec<(String, usize)>,
     commit: Option<String>,
 }
@@ -45,7 +45,7 @@ impl Session {
         !self.input.is_empty()
     }
 
-    /// 剩余拼音的候选:(文字, 消耗的字母数)。
+    /// Candidates for the remaining pinyin: (text, letters consumed).
     fn candidates(&self) -> Vec<(String, usize)> {
         let rest = self.remaining();
         let mut out = Vec::new();
@@ -65,7 +65,7 @@ impl Session {
 struct State {
     next_id: u64,
     sessions: HashMap<u64, Session>,
-    /// 为真时 `create_session` 失败,用来测"建不起会话"。
+    /// When true, `create_session` fails; used to test "cannot create a session".
     fail_create: bool,
 }
 
@@ -90,12 +90,12 @@ impl MockIme {
         }
     }
 
-    /// 让之后的 `create_session` 失败(`true`)或恢复正常(`false`)。
+    /// Makes later `create_session` calls fail (`true`) or return to normal (`false`).
     pub fn set_fail_create(&self, fail: bool) {
         self.lock().fail_create = fail;
     }
 
-    /// 现存的会话数,测试里用来核对淘汰和销毁。
+    /// Number of existing sessions; tests use it to check eviction and destruction.
     pub fn session_count(&self) -> usize {
         self.lock().sessions.len()
     }
@@ -133,7 +133,7 @@ impl Ime for MockIme {
             }
             XK_BACKSPACE if s.composing() => {
                 if s.selected.pop().is_none() {
-                    // 没有已选的候选:删最后一个字母。
+                    // No chosen candidate: delete the last letter.
                     s.input.pop();
                 }
                 true

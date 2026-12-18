@@ -1,8 +1,8 @@
-# DEB 打包检查的镜像:Debian 13 上构建 fcitx5 的 Rust 核心和 C++ 壳、出 DEB、装进系统跑真实的 fcitx5 加载场景。
-# 要在 Debian 系环境里才能用 dpkg-shlibdeps 算出共享库依赖,所以 DEB 单独用这个镜像,与 Fedora 的 RPM 镜像(Containerfile)分开。
-# 不再有 gRPC、protobuf、IBus;要的是 Rust 工具链、C++ 编译器(只编壳)、cmake 和 fcitx5 的开发包。
-# Rust 用 rustup 装:tonic 要 rustc 1.88 以上,Debian 13 自带的 rustc 太旧。
-# 构建:frontends/fcitx5/tests/package-deb.sh(脚本会调用 podman build)。
+# Image for the DEB packaging check: builds the fcitx5 Rust core and C++ shell on Debian 13, produces DEBs, and installs them to run the real fcitx5 loading scenarios.
+# dpkg-shlibdeps needs a Debian-family environment to compute shared-library dependencies, so DEBs use this image on their own, separate from the Fedora RPM image (Containerfile).
+# No more gRPC, protobuf or IBus; it needs the Rust toolchain, a C++ compiler (for the shell only), cmake and the fcitx5 development packages.
+# Rust is installed with rustup: tonic needs rustc 1.88 or newer, and the rustc bundled with Debian 13 is too old.
+# Build: frontends/fcitx5/tests/package-deb.sh (the script calls podman build).
 FROM docker.io/library/debian:stable-slim
 
 RUN apt-get update \

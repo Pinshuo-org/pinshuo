@@ -1,19 +1,19 @@
 [workspace]
 resolver = "2"
-# 成员用目录通配:每个匹配的目录都必须有 Cargo.toml。
-# Cargo 对零匹配的通配会直接报错,所以 backends/*、tools/* 在对应目录第一次出现时再加入
-# (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
+# Members use a directory glob: every matching directory must have a Cargo.toml.
+# Cargo fails outright when a glob matches nothing, so backends/* and tools/* are added when the first directory appears there
+# (added by the work item that creates it). gateway/ is not in a glob; G1 adds it explicitly.
 members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "records"]
 
-# 商业授权输入法(搜狗、讯飞、豆包)的后端在私有仓库 pinshuo-ime-adapters,不在本仓库,也不是本工作区的成员(见 AGENTS.md)。
+# Backends for commercially licensed input methods (Sogou, iFlytek, Doubao) live in the private repository pinshuo-ime-adapters. They are not in this repository and not members of this workspace (see AGENTS.md).
 
-# frontends/ibus 链接 glib/libibus 的开发库(pkg-config),宿主机不一定有;
-# 它在容器里构建和测试(frontends/ibus/tests/run-in-container.sh)。
-# 所以裸 `cargo build/test` 不含它,`-p pinshuo-ibus` 才含。
-# 青简后端(backends/qingjian,GPL-3.0-or-later)是独立工作区,青简源码检出在 backends/qingjian-src(已忽略)。
-# libime 后端(backends/libime)也是独立工作区:C++ 薄壳要 libime-devel 和 fcitx5-devel,宿主机不一定有。
-# 它们依赖本工作区的成员 pinshuo-backend-wanxiang,Cargo 会把本工作区当作路径下所有包的根,
-# 所以要显式排除,青简 Core 才能继承它自己工作区的 [workspace.package](决策 0031)。
+# frontends/ibus links the glib/libibus development libraries (pkg-config), which the host machine may not have;
+# it is built and tested in a container (frontends/ibus/tests/run-in-container.sh).
+# So a bare `cargo build/test` does not include it; `-p pinshuo-ibus` does.
+# The Qingjian backend (backends/qingjian, GPL-3.0-or-later) is a separate workspace; its source checkout is backends/qingjian-src (ignored).
+# The libime backend (backends/libime) is also a separate workspace: its C++ shim needs libime-devel and fcitx5-devel, which the host may not have.
+# It depends on the workspace member pinshuo-backend-wanxiang, and Cargo treats this workspace as the root of every package under its path,
+# so it must be excluded explicitly for Qingjian Core to inherit its own workspace's [workspace.package] (decision 0031).
 exclude = ["backends/qingjian", "backends/qingjian-src", "backends/libime"]
 
 default-members = ["crates/*", "tools/pinshuo-probe", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
@@ -25,7 +25,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# 版本集中在这里;Cargo.lock 随仓库提交。
+# Versions are centralised here; Cargo.lock is committed with the repository.
 prost = "0.14"
 prost-types = "0.14"
 tonic = "0.14"
@@ -44,8 +44,8 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 serde_json = "1"
 
-# 容器镜像用的构建配置(gateway/Containerfile、backends/wanxiang/Containerfile 用 --profile container)。
-# 只用于镜像:去掉符号、链接时优化,二进制明显变小。不改 release,免得影响 RPM、deb 和 Windows 安装器的构建。
+# Build profile for container images (gateway/Containerfile and backends/wanxiang/Containerfile use --profile container).
+# Only for images: strips symbols and enables link-time optimisation, making the binary noticeably smaller. release is unchanged so RPM, deb and the Windows installer builds are not affected.
 [profile.container]
 inherits = "release"
 strip = true

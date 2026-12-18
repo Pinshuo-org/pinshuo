@@ -1,33 +1,33 @@
-// 引擎协议 v1:Gateway 与拼音、语音后端之间的契约(决策 0002 传输 gRPC,决策 0003 布局,决策 0022 声明格式)。
+// Engine protocol v1: the contract between Gateway and the pinyin and voice backends (decision 0002 transport gRPC, decision 0003 layout, decision 0022 declaration format).
 //
-// 设计要点
-// - 能力以声明为准:后端用 GetCapabilities 说明自己的协议版本、标签和注解。拼音、语音、互斥、读深、词表、
-//   输入电平这些能力都是注解里的特性(feature.pinshuo.dev/<名字>,值是特性的修订号),不再是 GetCapabilitiesResponse 的字段。
-//   Gateway 只按声明路由,不按目录名或容器名推断能力。键、值的写法和全部已登记的特性见 protocol/engine/features.md。
-// - 版本分两层:ProtocolVersion.major 变就是不兼容,Gateway 只接受自己的 major;minor 只在增加了新的特性或可选字段时加一,
-//   只做记录。具体能用什么,看注解里的特性,不看 minor。
-// - 一个后端可以同时声明拼音与语音(豆包后端就是这样)。声明了 exclusive 特性时,
-//   两者共用同一个引擎,同一时间只允许一个会话占用引擎。占用冲突返回 ENGINE_HELD_BY_* 错误码,
-//   不排队、不静默等待。
-// - 业务错误(占用冲突、快照过期、引擎不可用等)放在响应的 error 分支里返回。
-//   gRPC 状态码只用于传输和协议层面的失败。
-// - 会话由调用方(Gateway)分配的不透明 session_id 标识。后端按 session_id 判断归属:
-//   拼音候选快照和语音会话都只对发起它的 session_id 有效。
-// - 语音 v1 采用轮询:SpeechPoll 读取草稿和最终结果。以后若要流式回传,新增一个
-//   server-streaming rpc,不改动已有消息。
-// - 音频:默认由引擎自己读麦克风。声明了特性 feature.pinshuo.dev/audio-input 的后端改为接收 Gateway 统一采集、
-//   经 SpeechAudio 推来的音频(决策 0045,改写了原先"音频不经过这份契约"的约定)。
+// Design points
+// - Capabilities follow declarations: a backend uses GetCapabilities to state its protocol version, labels and annotations. Pinyin, voice, mutual exclusion, candidate depth, vocabulary,
+//   and input level are all features in the annotations (feature.pinshuo.dev/<name>, whose value is the feature's revision number), not fields of GetCapabilitiesResponse.
+//   Gateway routes only by declarations, never by directory or container name. The key and value syntax and all registered features are in protocol/engine/features.md.
+// - Versioning has two layers: a change to ProtocolVersion.major is incompatible, and Gateway accepts only its own major. minor goes up by one only when a new feature or optional field is added,
+//   and is for records only. What is usable is determined by the features in the annotations, not by minor.
+// - One backend may declare both pinyin and voice (the Doubao backend does). When the exclusive feature is declared,
+//   both share the same engine, and only one session may occupy the engine at a time. An occupancy conflict returns an ENGINE_HELD_BY_* error code,
+//   without queueing or silently waiting.
+// - Business errors (occupancy conflicts, expired snapshots, engine unavailable, and so on) are returned in the response's error branch.
+//   gRPC status codes are used only for transport and protocol-level failures.
+// - Sessions are identified by an opaque session_id assigned by the caller (Gateway). Backends decide ownership by session_id:
+//   pinyin candidate snapshots and voice sessions are valid only for the session_id that started them.
+// - Voice v1 uses polling: SpeechPoll reads the draft and the final result. If streaming is added later, add a
+//   server-streaming rpc and leave the existing messages unchanged.
+// - Audio: by default the engine reads the microphone itself. A backend that declares the feature feature.pinshuo.dev/audio-input instead receives audio that Gateway captures centrally and
+//   pushes via SpeechAudio (decision 0045, which replaces the earlier rule that "audio does not pass through this contract").
 //
-// 演进规则(protobuf)
-// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
-// - 新增字段一律可选(proto3 的默认语义),调用方不得依赖某个新字段一定存在。
-// - 新的能力优先做成注解里的特性,不新增 GetCapabilitiesResponse 字段;未知的键一律忽略,不报错。
-// - 带特性的可选 rpc:声明了特性,后端必须实现;没声明,后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
-// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置;后端不得返回它。
+// Evolution rules (protobuf)
+// - Do not reuse field numbers. When a field is removed, reserve its number and name with reserved.
+// - New fields are always optional (proto3's default semantics), and callers must not depend on a new field always being present.
+// - Prefer new capabilities as features in the annotations rather than new GetCapabilitiesResponse fields; unknown keys are always ignored, not errors.
+// - Optional rpcs tied to a feature: if the feature is declared, the backend must implement it; if not, the backend returns gRPC UNIMPLEMENTED and Gateway never calls it.
+// - The 0 value of every enum is *_UNSPECIFIED, meaning not set; a backend must never return it.
 //
-// 隐私约定
-// - 识别文字和拼音输入内容不得写入日志。日志只记录数量、状态码、错误码和会话标识。
-//   本文件中的 text、commit_text、preedit、texts 字段都属于这类内容。
+// Privacy policy
+// - Recognized text and pinyin input content must not be written to logs. Logs record only counts, status codes, error codes and session identifiers.
+//   The text, commit_text, preedit, and texts fields in this file all fall into this category.
 
 syntax = "proto3";
 
@@ -36,94 +36,94 @@ package pinshuo.engine.v1;
 import "google/protobuf/empty.proto";
 
 service EngineService {
-  // 能力声明:后端说明自己的引擎协议版本、标识、标签和注解(特性在注解里)。
+  // Capability declaration: the backend states its engine protocol version, identifier, labels and annotations (features are in the annotations).
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
 
-  // 健康检查与状态:就绪、降级或不可用,并给出原因。
+  // Health check and status: ready, degraded or unavailable, with a reason.
   rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
 
-  // 拼音会话:按键、选词、重置。第一次按键即开始组合。
+  // Pinyin session: key press, candidate selection, reset. The first key press starts composition.
   rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
-  // 读深(决策 0018):只读,取当前候选快照更深的几页。只有声明了特性 feature.pinshuo.dev/candidate-depth 的
-  // 后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  // Candidate depth (decision 0018): read-only, fetches deeper pages of the current candidate snapshot. Only backends that declare the feature feature.pinshuo.dev/candidate-depth
+  // need to implement it; others return gRPC UNIMPLEMENTED and Gateway never calls it.
   rpc PinyinCandidates(PinyinCandidatesRequest) returns (PinyinCandidatesResponse);
 
-  // 语音会话:按下开始录音,松开后等待识别,轮询草稿和最终结果,确认或取消。
+  // Voice session: press to start recording, release to wait for recognition, poll for the draft and final result, then confirm or cancel.
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
   rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
   rpc SpeechPoll(SpeechPollRequest) returns (SpeechPollResponse);
   rpc SpeechAck(SpeechAckRequest) returns (SpeechAckResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
 
-  // 输入电平:录音中的音量,给界面画音量条。只有声明了特性 feature.pinshuo.dev/speech-level 的后端才需要实现;
-  // 其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用。
+  // Input level: the volume while recording, used to draw the volume bar in the UI. Only backends that declare the feature feature.pinshuo.dev/speech-level need to implement it;
+  // others return gRPC UNIMPLEMENTED and Gateway never calls it.
   rpc SpeechLevel(SpeechLevelRequest) returns (SpeechLevelResponse);
 
-  // 音频输入(决策 0045):Gateway 统一采集麦克风,把一次语音会话的音频推给后端。只有声明了特性
-  // feature.pinshuo.dev/audio-input 的后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,Gateway 不会调用,它们仍然自己读麦克风。
-  // 双向流,每个语音会话一条:Gateway 在 SpeechPress 成功之后打开,先发 open,再按顺序发 chunk,松开时发 end 再调 SpeechRelease。
-  // 后端在反向流里可以发 replay,要求 Gateway 从缓存的音频里重发(例如后端的云端识别连接失败、重试之后)。
-  // 会话结束(ack、cancel、no_speech)或任何一方关闭流,这条流就结束;流断开不等于会话取消,Gateway 可以带着缓存重新打开。
+  // Audio input (decision 0045): Gateway captures the microphone centrally and pushes the audio of one voice session to the backend. Only backends that declare the feature
+  // feature.pinshuo.dev/audio-input need to implement it; others return gRPC UNIMPLEMENTED and Gateway never calls it, and they still read the microphone themselves.
+  // Bidirectional stream, one per voice session: Gateway opens it after SpeechPress succeeds, sends open first, then chunks in order, and on release sends end and then calls SpeechRelease.
+  // On the reverse stream the backend may send replay, asking Gateway to resend from the cached audio (for example after the backend's cloud recognition connection failed and was retried).
+  // The stream ends when the session ends (ack, cancel, no_speech) or when either side closes it; closing the stream does not cancel the session, and Gateway may reopen it with the cache.
   rpc SpeechAudio(stream SpeechAudioIn) returns (stream SpeechAudioOut);
 
-  // 词表:Gateway 把用户的热词和语音术语(正确写法)整表下发,后端用它偏向识别(短语提示、热词、上下文)。
-  // 只有声明了特性 feature.pinshuo.dev/vocabulary 的后端才需要实现;其余后端返回 gRPC UNIMPLEMENTED,
-  // Gateway 不会调用。错误写法的替换在 Gateway 本地做,不经过这个调用。
+  // Vocabulary: Gateway sends the user's hotwords and voice terms (correct spellings) as a whole table, and the backend uses it to bias recognition (phrase hints, hotwords, context).
+  // Only backends that declare the feature feature.pinshuo.dev/vocabulary need to implement it; others return gRPC UNIMPLEMENTED,
+  // and Gateway never calls it. Replacement of wrong spellings happens locally in Gateway and does not go through this call.
   rpc SetVocabulary(SetVocabularyRequest) returns (SetVocabularyResponse);
 }
 
 // ---------------------------------------------------------------------------
-// 能力声明
+// Capability declaration
 // ---------------------------------------------------------------------------
 
-// 协议版本。major 不同就是不兼容的协议:Gateway 不路由给 major 不同的后端。
-// minor 在增加特性或可选字段时加一,只用于记录和排查,不参与兼容判断。
+// Protocol version. A different major means an incompatible protocol: Gateway does not route to a backend with a different major.
+// minor goes up by one when features or optional fields are added, is used only for records and troubleshooting, and does not take part in compatibility decisions.
 message ProtocolVersion {
-  uint32 major = 1; // v1 为 1
-  uint32 minor = 2; // 当前为 0
+  uint32 major = 1; // v1 is 1
+  uint32 minor = 2; // currently 0
 }
 
 message GetCapabilitiesRequest {}
 
-// 声明的写法照搬 Kubernetes 的标签(labels)和注解(annotations):
-// - 键是 `[前缀/]名字`。前缀是小写域名;名字由小写字母、数字、`-`、`.` 组成,首尾是字母或数字,最长 63 个字符。
-//   键必须带前缀;没有前缀的键无效。`pinshuo.dev` 和 `*.pinshuo.dev` 归项目保留,后端自己的扩展用自己的域名做前缀。
-// - 值是字符串,最长 256 字节。两张表合计不超过 16 KiB。
-// - 标签(labels):身份和分类,短而稳定,用来选择和分组,例如 pinshuo.dev/kind。
-// - 注解(annotations):特性和参数,例如 feature.pinshuo.dev/candidate-depth: "1"。
-//   特性的值是修订号(正整数)。修订号不同就是不兼容的用法,Gateway 只使用自己认识的修订号;
-//   不认识的修订号和不认识的键都忽略,当作没有声明。
-// 声明在后端一次进程生命里保持不变;要改变就重启后端,Gateway 重连后重新读取。
+// Declarations follow the same syntax as Kubernetes labels and annotations:
+// - A key is `[prefix/]name`. The prefix is a lowercase domain name; the name consists of lowercase letters, digits, `-` and `.`, starts and ends with a letter or digit, and is at most 63 characters.
+//   A key must have a prefix; a key without one is invalid. `pinshuo.dev` and `*.pinshuo.dev` are reserved for the project, and backends use their own domains as prefixes for their extensions.
+// - A value is a string of at most 256 bytes. Both tables together must not exceed 16 KiB.
+// - Labels: identity and classification, short and stable, used to select and group, for example pinshuo.dev/kind.
+// - Annotations: features and parameters, for example feature.pinshuo.dev/candidate-depth: "1".
+//   A feature's value is its revision number (a positive integer). A different revision means incompatible usage; Gateway uses only revision numbers it knows;
+//   unknown revisions and unknown keys are ignored and treated as not declared.
+// Declarations stay unchanged for the life of a backend process; to change them, restart the backend, and Gateway reads them again after reconnecting.
 message GetCapabilitiesResponse {
   ProtocolVersion protocol = 1;
-  string engine_id = 2;             // 引擎标识,用于配置和日志,例如 "doubao"
-  string engine_version = 3;        // 后端自己的版本(自由格式),只用于显示和排查
+  string engine_id = 2;             // engine identifier, used for configuration and logs, for example "doubao"
+  string engine_version = 3;        // the backend's own version (free format), for display and troubleshooting only
   map<string, string> labels = 4;
   map<string, string> annotations = 5;
 }
 
 // ---------------------------------------------------------------------------
-// 健康检查与状态
+// Health check and status
 // ---------------------------------------------------------------------------
 
 enum HealthState {
   HEALTH_STATE_UNSPECIFIED = 0;
-  HEALTH_STATE_READY = 1;       // 就绪:可以接收会话
-  HEALTH_STATE_DEGRADED = 2;    // 降级:仍可用,但响应变慢或部分功能受限,见 reason
-  HEALTH_STATE_UNAVAILABLE = 3; // 不可用:暂不接收会话,见 reason
+  HEALTH_STATE_READY = 1;       // ready: can accept sessions
+  HEALTH_STATE_DEGRADED = 2;    // degraded: still usable, but responses are slow or some features are limited; see reason
+  HEALTH_STATE_UNAVAILABLE = 3; // unavailable: not accepting sessions for now; see reason
 }
 
 enum HealthReason {
   HEALTH_REASON_UNSPECIFIED = 0;
-  HEALTH_REASON_NONE = 1;               // 就绪时使用
-  HEALTH_REASON_STARTING = 2;           // 引擎启动中
-  HEALTH_REASON_RESTARTING = 3;         // 引擎重启中
-  HEALTH_REASON_FAILED = 4;             // 引擎失败,需要修复或重启服务
-  HEALTH_REASON_DEPENDENCY_MISSING = 5; // 缺少依赖(运行时或安装文件),detail 说明缺什么
-  HEALTH_REASON_SLOW_RESPONSE = 6;      // 响应变慢
-  HEALTH_REASON_OTHER = 7;              // 其他原因,见 detail
+  HEALTH_REASON_NONE = 1;               // used when ready
+  HEALTH_REASON_STARTING = 2;           // engine is starting
+  HEALTH_REASON_RESTARTING = 3;         // engine is restarting
+  HEALTH_REASON_FAILED = 4;             // engine failed; needs repair or a service restart
+  HEALTH_REASON_DEPENDENCY_MISSING = 5; // a dependency is missing (runtime or installed files); detail says what is missing
+  HEALTH_REASON_SLOW_RESPONSE = 6;      // slow responses
+  HEALTH_REASON_OTHER = 7;              // other cause; see detail
 }
 
 message GetHealthRequest {}
@@ -131,86 +131,86 @@ message GetHealthRequest {}
 message GetHealthResponse {
   HealthState state = 1;
   HealthReason reason = 2;
-  string detail = 3; // 给人看的简短说明,不含识别文字
-  // 后端自己的资源占用。只有声明了特性 `resource-usage`(修订号 1)的后端才填;
-  // 没声明时 Gateway 忽略它。每次健康检查都可以带,不带表示这次没有数据。
+  string detail = 3; // short explanation for people, contains no recognized text
+  // The backend's own resource usage. Only backends that declare the feature `resource-usage` (revision 1) fill it;
+  // when not declared, Gateway ignores it. It may be included in every health check; leaving it out means there is no data this time.
   ResourceUsage resources = 4;
 }
 
-// 后端所在容器(或进程)的资源占用,由后端自己读 cgroup 得到(决策 0026)。
-// 全部是此刻的原始读数,不含识别文字和输入内容。累计量由 Gateway 按两次读数的差折算成速率,
-// 所以后端不必自己算速率,也不必记上一次的读数。读不到的项填 0,表示"未知",不是真的 0。
+// Resource usage of the backend's container (or process), read by the backend itself from cgroup (decision 0026).
+// All values are raw readings at this moment and contain no recognized text or input content. Cumulative values are converted to rates by Gateway from the difference between two readings,
+// so the backend does not need to compute rates or remember the previous reading. Items that cannot be read are set to 0, meaning "unknown", not a real 0.
 message ResourceUsage {
-  uint64 sampled_at_unix_ms = 1;      // 读数时刻(Unix 毫秒),Gateway 用它折算 CPU 速率
-  uint64 cpu_usage_usec = 2;          // 自容器启动累计的 CPU 时间(微秒,cgroup 的 cpu.stat usage_usec)
-  uint64 memory_bytes = 3;            // 当前内存占用(字节,cgroup 的 memory.current)
-  uint64 memory_limit_bytes = 4;      // 内存上限(字节);没有上限填 0
-  uint32 pids = 5;                    // 当前进程和线程数(cgroup 的 pids.current)
-  uint64 disk_bytes = 6;              // 后端自己数据目录的大小(字节),目录由后端声明;从容器里量不到镜像和可写层,所以不含它们
+  uint64 sampled_at_unix_ms = 1;      // time of the reading (Unix milliseconds); Gateway uses it to convert to CPU rate
+  uint64 cpu_usage_usec = 2;          // cumulative CPU time since container start (microseconds, cgroup cpu.stat usage_usec)
+  uint64 memory_bytes = 3;            // current memory use (bytes, cgroup memory.current)
+  uint64 memory_limit_bytes = 4;      // memory limit (bytes); 0 if there is no limit
+  uint32 pids = 5;                    // current number of processes and threads (cgroup pids.current)
+  uint64 disk_bytes = 6;              // size of the backend's own data directory (bytes); the directory is declared by the backend; image and writable layers cannot be measured from inside the container, so they are excluded
 }
 
 // ---------------------------------------------------------------------------
-// 拼音会话
+// Pinyin session
 // ---------------------------------------------------------------------------
 
 enum PinyinCode {
   PINYIN_CODE_UNSPECIFIED = 0;
-  PINYIN_CODE_UNHANDLED = 1; // 未处理:按键应原样交还前端
-  PINYIN_CODE_COMPOSING = 2; // 组词中:预编辑和候选已更新
-  PINYIN_CODE_CANCELLED = 3; // 取消:组合已清空,不提交文本
-  PINYIN_CODE_COMMITTED = 4; // 已提交:commit_text 是要上屏的文本
+  PINYIN_CODE_UNHANDLED = 1; // unhandled: the key should be handed back to the frontend as is
+  PINYIN_CODE_COMPOSING = 2; // composing: preedit and candidates have been updated
+  PINYIN_CODE_CANCELLED = 3; // cancelled: the composition is cleared, no text is committed
+  PINYIN_CODE_COMMITTED = 4; // committed: commit_text is the text to commit to the input
 }
 
 enum SelectKey {
   SELECT_KEY_UNSPECIFIED = 0;
-  SELECT_KEY_SPACE = 1; // 空格:选中首选
-  SELECT_KEY_DIGIT = 2; // 数字键:选中当前页内的候选
+  SELECT_KEY_SPACE = 1; // space: select the first choice
+  SELECT_KEY_DIGIT = 2; // digit key: select a candidate on the current page
 }
 
 message Modifiers {
   bool shift = 1;
   bool control = 2;
   bool alt = 3;
-  bool meta = 4; // Windows 键 / Meta
+  bool meta = 4; // Windows key / Meta
 }
 
 message KeyEvent {
-  // Windows 虚拟键码,取值 1 到 254。字母 A 到 Z 为 0x41 到 0x5A,空格 0x20,数字 0x30 到 0x39。
+  // Windows virtual key code, values 1 to 254. Letters A to Z are 0x41 to 0x5A, space 0x20, digits 0x30 to 0x39.
   uint32 virtual_key = 1;
   Modifiers modifiers = 2;
 }
 
 message CandidateList {
-  uint64 snapshot = 1;        // 快照号。选词时回传;只对发起它的 session_id 有效
-  repeated string texts = 2;  // 引擎表中的全部候选。PinyinSelectRequest.index 是这里的下标,从 0 开始
-  uint32 page_size = 3;       // 生效的页大小,默认 5。前端按它分页显示
-  // 可选(决策 0009)。与 texts 一一对应:选中该候选时从当前 PinyinResult.preedit 开头消耗的字符数
-  // (预编辑是 ASCII 时就是字节数;预编辑里用撇号分音节时,算到被消耗的最后一个音节之后的撇号为止)。
-  // 空列表表示每个候选都消耗整段预编辑(原有行为)。某一项为 0 同样表示整段。
-  // 长度不为 0 时必须等于 texts 的长度,否则 Gateway 按"没有提供"处理。
-  // 多个拼音后端并存时,Gateway 靠它判断两个相同文字的候选是否真的等价(消耗长度相同),
-  // 并在部分选词之后让没有选中的后端对齐到剩余拼音。
+  uint64 snapshot = 1;        // snapshot number. Returned when selecting; valid only for the session_id that started it
+  repeated string texts = 2;  // all candidates in the engine table. PinyinSelectRequest.index is an index into this, starting at 0
+  uint32 page_size = 3;       // effective page size, default 5. The frontend uses it to paginate the display
+  // Optional (decision 0009). One-to-one with texts: the number of characters consumed from the start of the current PinyinResult.preedit when that candidate is selected
+  // (when the preedit is ASCII this is the byte count; when the preedit uses apostrophes to separate syllables, count up to the apostrophe after the last consumed syllable).
+  // An empty list means every candidate consumes the whole preedit (the original behavior). An entry of 0 also means the whole preedit.
+  // When the list is not empty it must equal the length of texts, otherwise Gateway treats it as not provided.
+  // When several pinyin backends coexist, Gateway uses it to tell whether two candidates with the same text are truly equivalent (same consumed length),
+  // and after a partial selection lets the backends that were not selected align to the remaining pinyin.
   repeated uint32 consumed_lens = 4;
 }
 
 message PinyinResult {
   PinyinCode code = 1;
-  string commit_text = 2;       // 仅 COMMITTED 时有效:要上屏的文本
-  string preedit = 3;           // 预编辑:尚未提交的拼音字母。部分选词后即为剩余拼音
-  uint32 cursor = 4;            // 预编辑中的光标位置,由引擎给出,前端原样使用
-  CandidateList candidates = 5; // 有候选或仍有预编辑时带上
+  string commit_text = 2;       // valid only for COMMITTED: the text to commit to the input
+  string preedit = 3;           // preedit: pinyin letters not yet committed. After a partial selection, this is the remaining pinyin
+  uint32 cursor = 4;            // cursor position within the preedit, given by the engine; the frontend uses it as is
+  CandidateList candidates = 5; // included when there are candidates or the preedit is still non-empty
 }
 
 message PinyinKeyRequest {
   string session_id = 1;
   KeyEvent key = 2;
-  // 候选页大小。0 表示默认 5;可配置,允许 1 到 9(数字键只能选页内的 1 到 9)。
+  // Candidate page size. 0 means the default 5; configurable, allowed 1 to 9 (digit keys can only select 1 to 9 on the page).
   uint32 candidate_page_size = 3;
-  // 批量按键(特性 feature.pinshuo.dev/key-batch,决策 0033):先按 `key`,再依次按这里的键,
-  // 只在最后一键之后读一次候选并返回,中间的结果不返回。给评测和压测用,按一键一回的交互不用它。
-  // - 只有声明了 key-batch 的后端才处理它;没声明的后端会忽略这个字段(只处理 `key`),所以调用方必须先看声明。
-  // - 这里的键只允许字母 A 到 Z 和撇号(0xDE),不带修饰键;别的键返回 INVALID_KEY,整批都不按。
-  // - 结果应当与逐键调用得到的最后一次结果相同(预编辑、候选、快照语义一致)。
+  // Batch keys (feature feature.pinshuo.dev/key-batch, decision 0033): press `key` first, then press the keys here in order,
+  // and read the candidates only once after the last key, returning that result without the intermediate ones. For evaluation and stress tests; interactions that press one key per response do not use it.
+  // - Only backends that declare key-batch process it; a backend that does not declare it ignores this field (it handles only `key`), so callers must check the declaration first.
+  // - The keys here may only be letters A to Z and the apostrophe (0xDE), with no modifiers; any other key returns INVALID_KEY and the whole batch is not pressed.
+  // - The result should match the last result of pressing the keys one at a time (preedit, candidates and snapshot semantics are consistent).
   repeated KeyEvent more_keys = 4;
 }
 
@@ -223,8 +223,8 @@ message PinyinKeyResponse {
 
 message PinyinSelectRequest {
   string session_id = 1;
-  uint64 snapshot = 2; // 候选快照号,来自最近一次 PinyinResult.candidates
-  uint32 index = 3;    // 快照 texts 中的下标,从 0 开始。超出范围返回 INVALID_CANDIDATE
+  uint64 snapshot = 2; // candidate snapshot number, from the most recent PinyinResult.candidates
+  uint32 index = 3;    // index into the snapshot's texts, starting at 0. Out of range returns INVALID_CANDIDATE
   SelectKey select_key = 4;
 }
 
@@ -236,7 +236,7 @@ message PinyinSelectResponse {
 }
 
 message PinyinResetRequest {
-  string session_id = 1; // 清空预编辑、释放组合,并让该会话的候选快照失效
+  string session_id = 1; // clears the preedit, releases the composition, and invalidates this session's candidate snapshot
 }
 
 message PinyinResetResponse {
@@ -246,14 +246,14 @@ message PinyinResetResponse {
   }
 }
 
-// 读深(决策 0018)。多拼音后端时,按键只读第一页就返回,Gateway 在按键停顿之后再用它向每个引擎要更深的候选,
-// 逐页异步整合。约定:
-// - 只读:不改变预编辑、光标、高亮或当前页,不使当前快照失效,不产生上屏。
-// - snapshot 必须是该会话当前的候选快照,否则返回 STALE_SNAPSHOT(组合已变化或已结束)。
-// - 返回的 `CandidateList.snapshot` 与请求的 snapshot 相同;`texts` 是同一张候选表,前面的部分与此前返回的完全一致
-//   (只在后面追加),`consumed_lens` 与 `texts` 等长或为空,规则同 PinyinKey。
-// - pages 是希望读到的页数(页大小同按键时的 candidate_page_size);后端可以读得更少,但不能多。0 表示后端默认。
-// - 不应拖慢按键:收到按键时可以放弃读深,返回 STALE_SNAPSHOT。
+// Candidate depth (decision 0018). With several pinyin backends, a key press reads only the first page and returns; after a pause in key presses, Gateway uses this to ask each engine for deeper candidates,
+// and merges them page by page asynchronously. Conventions:
+// - Read-only: does not change the preedit, cursor, highlight or current page, does not invalidate the snapshot, and does not commit text.
+// - snapshot must be the session's current candidate snapshot; otherwise returns STALE_SNAPSHOT (the composition has changed or ended).
+// - The returned `CandidateList.snapshot` equals the requested snapshot; `texts` is the same candidate table, and the leading part matches what was returned earlier exactly
+//   (only appended to the end); `consumed_lens` is either the same length as `texts` or empty, with the same rules as PinyinKey.
+// - pages is the number of pages wanted (the page size is the same as candidate_page_size for key presses); the backend may read fewer but not more. 0 means the backend default.
+// - Must not slow down key presses: when a key arrives, the backend may abandon the depth read and return STALE_SNAPSHOT.
 message PinyinCandidatesRequest {
   string session_id = 1;
   uint64 snapshot = 2;
@@ -268,14 +268,14 @@ message PinyinCandidatesResponse {
 }
 
 // ---------------------------------------------------------------------------
-// 语音会话
+// Voice session
 //
-// 约定:同一时间只有一个语音会话。松开后引擎开始识别。会话在 ack 之后结束,
-// 或在 SpeechPoll 返回 no_speech 之后结束。取消随时可以发起。
+// Convention: only one voice session at a time. The engine starts recognition after release. A session ends after ack,
+// or after SpeechPoll returns no_speech. Cancel may be started at any time.
 // ---------------------------------------------------------------------------
 
 message SpeechPressRequest {
-  string session_id = 1; // 开始按住录音;同一 session_id 的拼音组合会被清空
+  string session_id = 1; // start holding to record; the pinyin composition of the same session_id is cleared
 }
 
 message SpeechPressResponse {
@@ -286,7 +286,7 @@ message SpeechPressResponse {
 }
 
 message SpeechReleaseRequest {
-  string session_id = 1; // 松开录音键,开始等待识别结果
+  string session_id = 1; // release the recording key, and start waiting for the recognition result
 }
 
 message SpeechReleaseResponse {
@@ -300,17 +300,17 @@ message SpeechPollRequest {
   string session_id = 1;
 }
 
-message SpeechPending {} // 待定:还没有文字
+message SpeechPending {} // pending: no text yet
 
 message SpeechDraft {
-  string text = 1; // 草稿:中间结果,之后可能改变
+  string text = 1; // draft: an interim result, may change later
 }
 
 message SpeechFinal {
-  string text = 1; // 最终:可以确认。可能重复返回,调用方按 session_id 去重
+  string text = 1; // final: can be confirmed. May be returned repeatedly, so the caller deduplicates by session_id
 }
 
-message SpeechNoSpeech {} // 无语音:会话结束,不需要 ack
+message SpeechNoSpeech {} // no speech: the session ends and no ack is needed
 
 message SpeechPollResult {
   oneof state {
@@ -329,7 +329,7 @@ message SpeechPollResponse {
 }
 
 message SpeechAckRequest {
-  string session_id = 1; // 松键并读到 final 后调用,确认结果并释放引擎
+  string session_id = 1; // call after releasing the key and reading the final, to confirm the result and release the engine
 }
 
 message SpeechAckResponse {
@@ -340,7 +340,7 @@ message SpeechAckResponse {
 }
 
 message SpeechCancelRequest {
-  string session_id = 1; // 松开录音键,丢弃草稿和结果,释放引擎。不重启引擎
+  string session_id = 1; // release the recording key to discard the draft and result and release the engine. Does not restart the engine
 }
 
 message SpeechCancelResponse {
@@ -350,31 +350,31 @@ message SpeechCancelResponse {
   }
 }
 
-// 输入电平:录音中(已按下、尚未松开)的当前音量。只是一个数,不含音频内容,不得保存或写入日志。
+// Input level: the current volume while recording (key held, not yet released). It is only a number, contains no audio content, and must not be stored or written to logs.
 message SpeechLevelRequest {
   string session_id = 1;
 }
 
 message SpeechLevelResult {
-  float level = 1; // 0 到 1,0 为静音。后端自行做感知换算,调用方不再换算。录音以外的时刻不要调用,会返回 UNKNOWN_SESSION
+  float level = 1; // 0 to 1, 0 is silence. The backend does its own perceptual mapping; callers do no further mapping. Do not call outside recording; it returns UNKNOWN_SESSION
 }
 
 message SpeechLevelResponse {
   oneof outcome {
     SpeechLevelResult result = 1;
-    EngineError error = 2; // UNKNOWN_SESSION:没有这个会话或已松开;ENGINE_UNAVAILABLE:电平来源不可用
+    EngineError error = 2; // UNKNOWN_SESSION: no such session or already released; ENGINE_UNAVAILABLE: the level source is unavailable
   }
 }
 
 // ---------------------------------------------------------------------------
-// 音频输入(决策 0045)
+// Audio input (decision 0045)
 //
-// 约定
-// - 格式:16 kHz、16 位小端、单声道的原始 PCM(AUDIO_FORMAT_PCM_S16LE_16K_MONO)。v1 只有这一种;要换格式,新增枚举值并用特性修订号区分。
-// - 位置:offset 是这个语音会话里的字节偏移,0 是 Gateway 开始采集的位置(在调用 SpeechPress 之前开始,所以不晚于按下),只增不减,偶数(样本对齐)。
-// - 缓存:Gateway 在内存里保留会话从按下起的音频(有上限,见 Gateway 配置),会话结束就丢。音频不落盘,不写日志,不进评测语料。
-// - 后端必须容忍 chunk 的 offset 不连续:replay 之后 Gateway 会从较早的 offset 重发,后端以 offset 为准去重或覆盖,不按到达顺序拼接。
-// - 声明了 audio-input 的后端只用这里收到的音频,不再自己读麦克风。
+// Conventions
+// - Format: 16 kHz, 16-bit little-endian, mono raw PCM (AUDIO_FORMAT_PCM_S16LE_16K_MONO). v1 has only this one; for a different format, add an enum value and distinguish it with the feature revision number.
+// - Position: offset is the byte offset within this voice session. 0 is where Gateway started capturing (before SpeechPress is called, so no later than the press). It only increases, and is even (sample-aligned).
+// - Cache: Gateway keeps the session's audio from the press onward in memory (with a cap, see Gateway configuration), and drops it when the session ends. Audio is not written to disk, not logged, and not added to evaluation corpora.
+// - The backend must tolerate non-contiguous chunk offsets: after replay, Gateway resends from an earlier offset, and the backend deduplicates or overwrites by offset rather than concatenating in arrival order.
+// - A backend that declares audio-input uses only the audio received here and no longer reads the microphone itself.
 // ---------------------------------------------------------------------------
 
 enum AudioFormat {
@@ -383,32 +383,32 @@ enum AudioFormat {
 }
 
 message SpeechAudioOpen {
-  string session_id = 1;      // 必须是已经 SpeechPress 成功的语音会话
-  AudioFormat format = 2;     // 后端不支持的格式回 INVALID_REQUEST 并关流
-  uint64 start_offset = 3;    // 后面第一个 chunk 的 offset。重新打开流时可以从缓存中较早的位置开始;缓存已经丢掉最早的部分时,它就是缓存里还剩的最早位置
+  string session_id = 1;      // must be a voice session whose SpeechPress succeeded
+  AudioFormat format = 2;     // a format the backend does not support returns INVALID_REQUEST and closes the stream
+  uint64 start_offset = 3;    // offset of the first chunk that follows. When reopening the stream, it may start from an earlier point in the cache; if the cache has dropped the oldest part, this is the earliest position still in the cache
 }
 
 message SpeechAudioChunk {
-  uint64 offset = 1;          // 这块音频第一个字节在会话里的偏移
-  bytes pcm = 2;              // 通常 20 到 100 毫秒;音频内容,不得保存或写入日志
+  uint64 offset = 1;          // offset within the session of the first byte of this block of audio
+  bytes pcm = 2;              // usually 20 to 100 milliseconds; audio content, must not be stored or written to logs
 }
 
 message SpeechAudioEnd {
-  uint64 total = 1;           // 松开时会话音频的总字节数:后端据此知道所有音频都到齐了。replay 不改变它
+  uint64 total = 1;           // total bytes of session audio at release: the backend uses it to know all audio has arrived. replay does not change it
 }
 
 message SpeechAudioIn {
   oneof msg {
-    SpeechAudioOpen open = 1;   // 流的第一条,且只发一次
+    SpeechAudioOpen open = 1;   // first message on the stream, sent only once
     SpeechAudioChunk chunk = 2;
-    SpeechAudioEnd end = 3;     // 之后不再有新音频;之前要求过的 replay 仍然会被满足
+    SpeechAudioEnd end = 3;     // no new audio after this; replays requested earlier are still honored
   }
 }
 
-// 后端要求 Gateway 从 from_offset 起把缓存里的音频重发一遍,然后接着发实时的。
-// 用在后端自己的识别连接失败重试之后:后端的识别会话重新开始,需要之前说过的那一段。
-// from_offset 早于缓存里最早的位置时(缓存上限已经丢掉了更早的音频),Gateway 从缓存最早的位置发:
-// 接下来 chunk 的 offset 会比 from_offset 大,后端以 offset 为准,不另设回执。
+// The backend asks Gateway to resend the cached audio from from_offset onward, then continue with live audio.
+// Used after the backend's own recognition connection fails and is retried: the backend's recognition session restarts and needs the earlier stretch of speech.
+// When from_offset is earlier than the earliest position in the cache (the cache limit has already dropped older audio), Gateway resends from the earliest cached position:
+// the offsets of the following chunks will be larger than from_offset; the backend uses offset as the authority, with no separate acknowledgement.
 message SpeechAudioReplay {
   uint64 from_offset = 1;
 }
@@ -419,44 +419,44 @@ message SpeechAudioOut {
   }
 }
 
-// 词表:整表替换。后端把 phrases 当作"这些词要认对"的提示,不是替换规则。
-// 词是用户自己的数据,不是识别出的文字,但仍然不写入日志;日志只记数量。
+// Vocabulary: whole-table replacement. The backend treats phrases as hints that these words must be recognized correctly, not as replacement rules.
+// Words are the user's own data, not recognized text, but still must not be written to logs; logs record only counts.
 message SetVocabularyRequest {
-  // 要偏向的词和短语,已去重、按重要性排序(语音术语的正确写法在前,其次是热词)。后端支持的条数有限时从前面取。
-  // 空表表示清空之前下发的词表。
+  // Phrases and words to bias toward, deduplicated and sorted by importance (correct spellings of voice terms first, then hotwords). When the backend has a limit on entries, it takes them from the front.
+  // An empty table means clear the vocabulary sent previously.
   repeated string phrases = 1;
 }
 
 message SetVocabularyResult {
-  uint32 accepted = 1; // 后端实际采用的条数,可能少于下发的条数
+  uint32 accepted = 1; // number of entries the backend actually adopted; may be fewer than sent
 }
 
 message SetVocabularyResponse {
   oneof outcome {
     SetVocabularyResult result = 1;
-    EngineError error = 2; // INVALID_REQUEST:词表无法使用;ENGINE_UNAVAILABLE:识别服务不可用
+    EngineError error = 2; // INVALID_REQUEST: the vocabulary cannot be used; ENGINE_UNAVAILABLE: the recognition service is unavailable
   }
 }
 
 // ---------------------------------------------------------------------------
-// 业务错误
+// Business errors
 // ---------------------------------------------------------------------------
 
 enum ErrorCode {
   ERROR_CODE_UNSPECIFIED = 0;
-  ERROR_CODE_INVALID_REQUEST = 1;             // 字段缺失、取值越界或 session_id 为空
-  ERROR_CODE_INVALID_KEY = 2;                 // virtual_key 不在 1 到 254
-  ERROR_CODE_INVALID_CANDIDATE = 3;           // index 超出快照的候选范围
-  ERROR_CODE_STALE_SNAPSHOT = 4;              // 快照不属于该会话、已被替换,或组合已结束
-  ERROR_CODE_UNKNOWN_SESSION = 5;             // 语音会话不存在,或属于别的会话
-  ERROR_CODE_FINAL_NOT_READY = 6;             // 还不能确认:未松键或尚无 final
-  ERROR_CODE_ENGINE_UNAVAILABLE = 7;          // 引擎未就绪、重启中或已失败;组合结束,不合成上屏文本
-  ERROR_CODE_ENGINE_HELD_BY_PINYIN = 8;       // 引擎正被另一个拼音会话占用
-  ERROR_CODE_ENGINE_HELD_BY_SPEECH = 9;       // 引擎正被另一个语音会话占用
-  ERROR_CODE_SESSION_SPEECH_IN_PROGRESS = 10; // 同一 session_id 仍有语音会话,拼音请求被拒绝
+  ERROR_CODE_INVALID_REQUEST = 1;             // a field is missing, a value is out of range, or session_id is empty
+  ERROR_CODE_INVALID_KEY = 2;                 // virtual_key is not in 1 to 254
+  ERROR_CODE_INVALID_CANDIDATE = 3;           // index is outside the snapshot's candidate range
+  ERROR_CODE_STALE_SNAPSHOT = 4;              // the snapshot does not belong to this session, has been replaced, or the composition has ended
+  ERROR_CODE_UNKNOWN_SESSION = 5;             // no such voice session, or it belongs to another session
+  ERROR_CODE_FINAL_NOT_READY = 6;             // cannot confirm yet: key not released or no final yet
+  ERROR_CODE_ENGINE_UNAVAILABLE = 7;          // engine not ready, restarting or failed; the composition ends and no commit text is synthesized
+  ERROR_CODE_ENGINE_HELD_BY_PINYIN = 8;       // the engine is occupied by another pinyin session
+  ERROR_CODE_ENGINE_HELD_BY_SPEECH = 9;       // the engine is occupied by another voice session
+  ERROR_CODE_SESSION_SPEECH_IN_PROGRESS = 10; // the same session_id still has a voice session; the pinyin request is rejected
 }
 
 message EngineError {
   ErrorCode code = 1;
-  string message = 2; // 给人看的简短说明,不含识别文字
+  string message = 2; // short explanation for people, contains no recognized text
 }

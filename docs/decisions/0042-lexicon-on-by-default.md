@@ -1,24 +1,23 @@
-# 0042 个人拼音词库默认打开:有两个及以上拼音后端时自动学习并生成词库文件
+# 0042 The personal pinyin lexicon is on by default: with two or more pinyin backends it learns and generates the lexicon file automatically
 
-状态:已接受(2026-12-15)。只改 0037 的默认开关,不改学习规则、隐私边界和命令行。
+Status: Accepted (2026-12-15). Changes only the default switch of ADR 0037; the learning rules, privacy boundary, and command line are unchanged.
 
-## 背景
+## Context
 
-0037 把 `[gateway] lexicon` 默认设为 `false`,理由是词库会把用户选过的词写到本机文件。但词库只作用于多拼音后端的融合路径:
-只有一个拼音后端时它不学、不补词、不改候选。要用户自己改配置才有"越用越准",门槛不必要。
+ADR 0037 set `[gateway] lexicon` to `false` by default, on the grounds that the lexicon writes the words the user chose to a local file. But the lexicon only acts on the multi-pinyin-backend fusion path: with just one pinyin backend it does not learn, inject words, or change candidates. Getting "it gets better the more you use it" required the user to edit the configuration, and that threshold was unnecessary.
 
-## 决定
+## Decision
 
-1. **`lexicon` 默认 `true`。** 不写配置就打开;写 `lexicon = false` 关闭,关闭时与以前一样:不读、不写、不建文件、不应用,管理服务回 `LEXICON_DISABLED`。
-2. **"有多个才生成"靠现有的作用范围,不新增开关。** 学习和写入只发生在 `pinyin_multi::fuse` 路径(0037 第 10 条):单后端路径、流式分段输入都不学。
-   所以只有两个及以上拼音后端的会话里有明确选词时,词库才变脏、才写出 `lexicon.jsonl`。文件本身是第一次写入时才生成。
-3. **打开时仍会建目录和锁文件。** `Lexicon::open` 在启动时建 0700 目录并拿 `<文件>.lock`(0041 的管理服务和命令行靠它协调)。单后端部署因此会多一个空目录和锁文件,但没有 `lexicon.jsonl`。
-   没有按"启动时后端数量"决定是否打开:后端可以在运行中登记(0035),启动时数量不可靠。
-4. **隐私边界不变。** 只存本机、文件 0600、不进日志、敏感输入框不学、退格撤销、`--lexicon-forget`/`--lexicon-clear` 与 `pinshuo lexicon` 都照旧。默认打开等于默认开始在本机记录选过的词,发行说明里要写明怎么关。
-5. **测试不碰真实数据目录。** 默认打开后,起前端服务的集成测试配置一律写 `lexicon_path = "off"`(只放内存);测"关闭"的用例显式写 `lexicon = false`。
+1. **`lexicon` defaults to `true`.** If the configuration does not mention it, the lexicon is on. Writing `lexicon = false` turns it off, and off means exactly what it did before: nothing is read, nothing is written, no file is created, nothing is applied, and the management service returns `LEXICON_DISABLED`.
+2. **"Generated only with more than one backend" relies on the existing scope, with no new switch.** Learning and writing happen only on the `pinyin_multi::fuse` path (ADR 0037 item 10). The single-backend path and streaming segmented input do not learn.
+   So the lexicon becomes dirty and `lexicon.jsonl` is written only when a session with two or more pinyin backends makes an explicit selection. The file itself is created on the first write.
+3. **The directory and lock file are still created when the lexicon is opened.** `Lexicon::open` creates the 0700 directory and takes `<file>.lock` at startup (the management service of ADR 0041 and the command line rely on the lock to coordinate). A single-backend deployment therefore gains an empty directory and a lock file, but no `lexicon.jsonl`.
+   It is not decided at startup based on the number of backends, because backends can be registered at runtime (ADR 0035), so the count at startup is not reliable.
+4. **The privacy boundary is unchanged.** It is stored only on this machine; the file is 0600; nothing goes into logs; sensitive input fields are not learned; backspace undo applies; `--lexicon-forget`/`--lexicon-clear` and `pinshuo lexicon` all work as before. Turning the default on means that words the user chooses start being recorded on this machine by default, so the release notes must say how to turn it off.
+5. **Tests do not touch the real data directory.** With the default on, integration test configurations that start the frontend service always write `lexicon_path = "off"` (memory only). Tests of the "off" case explicitly write `lexicon = false`.
 
-## 后果
+## Consequences
 
-- 已有部署:没写 `lexicon` 的 Gateway 升级后开始记词(多后端时)。`deploy/gateway.toml` 去掉了 `lexicon = true`,只保留指向挂载目录的 `lexicon_path`。
-- 要关:`lexicon = false`,重启 Gateway;已有 `lexicon.jsonl` 不会被删,用 `pinshuo-gateway --lexicon-clear` 或删文件。
-- 没有验证:没有在真机多后端上跑过默认配置;只用 fake 后端的集成测试和配置单元测试验证(`config::tests::lexicon_defaults`、`lexicon_can_be_switched_off`、`client_multi_pinyin` 的关闭用例)。
+- Existing deployments: a Gateway that does not mention `lexicon` starts recording words after the upgrade (when there are multiple backends). `deploy/gateway.toml` drops `lexicon = true` and keeps only the `lexicon_path` that points to the mounted directory.
+- To turn it off: `lexicon = false`, then restart the Gateway. An existing `lexicon.jsonl` is not deleted; use `pinshuo-gateway --lexicon-clear` or delete the file.
+- Not verified: the default configuration was not run on a real machine with multiple backends. It was verified only with the integration tests using fake backends and the configuration unit tests (`config::tests::lexicon_defaults`, `lexicon_can_be_switched_off`, and the "off" case in `client_multi_pinyin`).

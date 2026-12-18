@@ -1,8 +1,8 @@
 import QtQuick
 import pinshuo.ui
 
-// 拖动工具栏经过另一块屏幕时,胶囊在那里的幽灵:一张不接收输入的图。真的胶囊一直握着按下(和指针的抓取),
-// 只在松手之后才由 ToolbarBridge 移到新屏幕;显示或收起幽灵从不碰这次按下。只在 layer-shell 下用到。
+// While the toolbar is dragged across another screen, this is the capsule's ghost there: an image that takes no input. The real capsule keeps the press (and the pointer grab) all the time,
+// and ToolbarBridge moves it to the new screen only after release; showing or hiding the ghost never touches that press. Used only under layer-shell.
 Window {
     id: ghost
     objectName: "pinshuoToolbarGhost"
@@ -14,7 +14,7 @@ Window {
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
            | (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0)
 
-    // 同 Toolbar.qml:翻转 tick 让场景变脏,新的边距才会提交
+    // Same as Toolbar.qml: flipping the tick marks the scene dirty, so the new margins get committed
     Rectangle {
         width: 0
         height: 0

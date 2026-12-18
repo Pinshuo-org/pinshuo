@@ -1,36 +1,36 @@
-# 0033 批量按键:给评测和压测用的 `more_keys`
+# 0033 Batch keys: `more_keys`, for evaluation and stress testing
 
-状态:已接受(2026-12-13)。补充 0002、0023(特性声明)。
+Status: Accepted (2026-12-13). Supplements ADR 0002 and ADR 0023 (feature declaration).
 
-## 背景
+## Context
 
-拼音融合的评测(`gateway/examples/pinyin_eval.rs`)要把每个引擎对大量输入的回答采下来。一个输入约 21 个字母,协议一次只能按一键,所以要走 21 次往返。
-商业输入法的后端经 Wine 或 fcitx 的桥接驱动输入法,每按一键桥接都要等一个固定的静默窗口(15 到 20 毫秒)才读候选,实测单键 15 到 38 毫秒(见 `Pinshuo.Docs` 的 `experiments/fusion-eval/results/latency.md`),整个输入要几百毫秒到一两秒。桥接协议本来就支持一次发多个键只等一次(`KEYS`),是 gRPC 这一层限制了它。
+The pinyin fusion evaluation (`gateway/examples/pinyin_eval.rs`) has to capture each engine's answer to a large number of inputs. One input is about 21 letters, and the protocol takes only one key per call, so each input needs 21 round trips.
+Commercial IME backends drive the input method through Wine or fcitx bridging. Each keystroke on that bridge waits a fixed quiet window (15 to 20 ms) before it reads candidates. Measured single-key times are 15 to 38 ms (see `experiments/fusion-eval/results/latency.md` in `Pinshuo.Docs`), so a whole input takes several hundred milliseconds to one or two seconds. The bridge protocol itself already supports sending several keys and waiting once (`KEYS`); it is the gRPC layer that limits this.
 
-## 决定
+## Decision
 
-1. **在 `PinyinKeyRequest` 加可选字段 `repeated KeyEvent more_keys = 4`。** 先按 `key`,再依次按 `more_keys`,只在最后一键之后读一次候选并返回。没有新 rpc,因为每个后端都要给新 rpc 写一个存根;新字段对没声明的后端没有代价。
-2. **用特性 `feature.pinshuo.dev/key-batch`(修订号 1)门控,要求声明 `pinyin`。** 没声明的后端不认识这个字段,会只处理 `key` 而悄悄丢掉其余的键,所以调用方必须先读声明再决定能不能用。`protocol.minor` 加一(2)。
-3. **只允许字母 A 到 Z 和撇号(0xDE),不带修饰键。** 其他键(退格、回车、翻页、选词用的数字)会提前上屏或改变状态,中间结果又不返回,语义说不清;遇到就返回 `INVALID_KEY`,整批都不按。
-4. **结果应当与逐键调用得到的最后一次结果相同。** 后端实现要用逐键对照验证(预编辑相同、首页候选相同)。由于输入法的候选可能是异步到达的(云候选),批量读到的可能比逐键更早或更晚,所以评测里把"逐键与批量是否一致"作为一项检查,不一致的比例写进报告。
-5. **Gateway 不用它。** 线上用户一次只按一个键,批量没有意义;它只给评测工具 `pinyin_eval collect --batch` 用。
+1. **Add an optional field `repeated KeyEvent more_keys = 4` to `PinyinKeyRequest`.** The `key` is sent first, then each of `more_keys` in turn, and candidates are read and returned only once, after the last key. There is no new rpc, because every backend would then need a stub for a new rpc; a new field costs nothing for backends that do not declare it.
+2. **Gated by the feature `feature.pinshuo.dev/key-batch` (revision 1), which requires declaring `pinyin`.** A backend that does not declare it does not recognise the field and would process only `key`, silently dropping the other keys. So callers must read the declaration before deciding whether they can use it. `protocol.minor` goes up by one (2).
+3. **Only the letters A to Z and the apostrophe (0xDE) are allowed, with no modifier keys.** Other keys (backspace, enter, paging, the digits used for selection) would commit early or change state, and intermediate results are not returned, so the semantics would be unclear. When one is encountered, the call returns `INVALID_KEY` and the whole batch is not sent.
+4. **The result should be the same as the last result of key-by-key calls.** Backend implementations must be verified against key-by-key (same preedit, same first-page candidates). Because an input method's candidates may arrive asynchronously (cloud candidates), a batch read may be earlier or later than key-by-key. So the evaluation treats "whether batch and key-by-key agree" as a check and reports the proportion that disagrees.
+5. **The Gateway does not use it.** Online users press one key at a time, so batching has no meaning there. It is only for the evaluation tool `pinyin_eval collect --batch`.
 
-## 后果
+## Consequences
 
-- 放弃了:新 rpc(要改所有实现);允许批量里夹别的键(语义不清)。
-- 要付出:每个想加速的后端要实现一遍;批量与逐键的一致性要验证,不能默认相等。
-- 采集的速度提升只对评测有用,线上延迟不变。线上要降单键延迟,要改桥接的静默窗口或改成按事件判断完成。
+- Given up: a new rpc (it would require changing every implementation); allowing other keys inside a batch (unclear semantics).
+- Costs: each backend that wants the speed-up must implement it, and batch/key-by-key consistency must be verified rather than assumed.
+- The speed-up in collection helps only evaluation; online latency is unchanged. To reduce single-key latency online, the bridge's quiet window must change or completion must be judged from events.
 
-## 实测(2026-12-13,前 100 条语料,逐键与批量各打一遍)
+## Measurements (2026-12-13, first 100 corpus entries, key-by-key and batch each run once)
 
-| 后端 | 预编辑一致 | 首选一致 | 首页 5 项一致 | 平均耗时(逐键 → 批量) | 结论 |
+| Backend | Preedit agrees | First choice agrees | Top 5 on first page agree | Average time (key-by-key → batch) | Conclusion |
 | --- | --- | --- | --- | --- | --- |
-| qqpinyin | 100% | 100% | 100% | 463 → 80 毫秒 | 声明 |
-| sogou | 100% | 100% | 100% | 954 → 564 毫秒 | 声明(静默窗口之外还有云候选等待,提速有限) |
-| xunfei | 100% | 100% | 100% | 611 → 78 毫秒 | 声明 |
-| baidu | 98% | 92% | 92% | 397 → 59 毫秒 | **不声明** |
+| qqpinyin | 100% | 100% | 100% | 463 → 80 ms | Declared |
+| sogou | 100% | 100% | 100% | 954 → 564 ms | Declared (cloud candidates still wait after the quiet window, so the speed-up is limited) |
+| xunfei | 100% | 100% | 100% | 611 → 78 ms | Declared |
+| baidu | 98% | 92% | 92% | 397 → 59 ms | **Not declared** |
 
-baidu 的对照:同一个输入逐键打两遍,首选一致 97%。批量与逐键差 8%,多出的部分不是时序噪声,而是路径依赖:逐键时输入法每按一键重算一次并带着上一步的状态(有时还会丢掉首字母,如 `ianzai`),批量只在末尾算一次。两者没有谁"对",但批量采到的不是真实逐键输入的结果,违反上面第 4 条,所以 baidu 不声明 `key-batch`,评测里 baidu 仍然逐键采集。
-这也说明第 4 条的验证不能省:速度大幅提升的后端,必须先过对照。
+Baidu control: the same input typed key by key twice gives 97% first-choice agreement with itself. Batch against key-by-key differs by 8%, and the extra disagreement is not timing noise but path dependence: key by key, the IME recomputes on every keystroke, carrying the state of the previous step (sometimes it even drops the first letter, e.g. `ianzai`), while the batch computes only once at the end. Neither is "correct", but the batch collects something other than the result of real key-by-key input, which violates item 4 above. So baidu does not declare `key-batch`, and in the evaluation baidu is still collected key by key.
+This also shows that the verification in item 4 cannot be skipped: a backend with a large speed-up must pass the control first.
 
-未实现:doubao(本来 8.6 毫秒/键,不需要)、本地引擎(0.7 到 9 毫秒/键,不需要)、wetype(数据不可靠,未验证)。
+Not implemented: doubao (already 8.6 ms per key, not needed), local engines (0.7 to 9 ms per key, not needed), wetype (data not reliable, not verified).

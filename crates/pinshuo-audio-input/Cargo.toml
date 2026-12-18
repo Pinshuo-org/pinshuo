@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-audio-input"
-description = "引擎后端接收 Gateway 推来的音频(决策 0045)的共用部分:按偏移整理、SpeechAudio 流的处理,以及写进虚拟麦克风(PulseAudio null-sink)的实时写入线程。"
+description = "Shared parts for the engine backends that receive audio pushed by the Gateway (decision 0045): offset reassembly, SpeechAudio stream handling, and the real-time writer thread that feeds the virtual microphone (PulseAudio null-sink)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

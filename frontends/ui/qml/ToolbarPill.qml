@@ -1,51 +1,51 @@
 import QtQuick
 import pinshuo.ui
 
-// 悬浮工具栏的胶囊:抓手、标志、名称、设置齿轮、关闭钮,右上角有可选的小标记。取自台阶 taijie-toolbar,
-// 真的工具栏窗口(Toolbar.qml)和拖过另一块屏幕时的幽灵(ToolbarGhost.qml)共用它。
+// The capsule of the floating toolbar: grip, badge, name, settings gear, close button, with an optional small badge at the top right. Taken from Taijie's taijie-toolbar,
+// shared by the real toolbar window (Toolbar.qml) and the ghost shown when dragged across another screen (ToolbarGhost.qml).
 //
-// 拖动:按住胶囊的任何地方(除了齿轮和关闭钮,它们在 Row 里、声明在拖动区域之后,盖在它上面)再移动。
-// layer-shell 和 X11 下由我们摆窗口(ToolbarBridge.drag 改位置);普通窗口交给系统移动。
-// 窗口大小只随内容变,不随动画变;右上角的标记画在胶囊上而不在 Row 里,所以出现和消失都不改变胶囊和窗口的大小。
+// Dragging: press anywhere on the capsule and move (except the gear and close button, which are in the Row, declared after the drag area, and sit on top of it).
+// Under layer-shell and X11 we place the window (ToolbarBridge.drag changes the position); a normal window is moved by the system.
+// The window size changes only with content, not with animation; the top-right badge is drawn on the capsule rather than in the Row, so its appearing or disappearing changes neither the capsule's nor the window's size.
 Item {
     id: pill
 
-    // false:真的胶囊,接收按下和拖动。true:幽灵,只是一张图,不接收输入。
+    // false: the real capsule, which receives presses and drags. true: the ghost, just an image, which receives no input.
     property bool ghost: false
-    // 0 隐藏 .. 1 显示
+    // 0 hidden .. 1 shown
     property real appear: 1
-    // 幽灵显示期间,真的胶囊仍握着按下,但什么也不画
+    // While the ghost is shown, the real capsule still holds the press but draws nothing
     property bool away: false
 
     width: bar.width
     height: bar.height
 
-    // 配色:跟候选卡片(主输入框)用同一份主题(ToolbarBridge.theme,和卡片共用一个加载器):
-    // 设置里选的候选卡片主题和明暗、没选时是系统配色。胶囊的底是卡片的底色,字是卡片的文字色。
-    // 还没读到主题时(JSON 为空)用原来的墨色和纸色。
+    // Colors: shared with the candidate card (the main input box) with the same theme (ToolbarBridge.theme, one loader shared with the card):
+    // the candidate card theme and light/dark chosen in settings, or the system colors when none is chosen. The capsule's background is the card's background, and its text is the card's text color.
+    // Until the theme has been read (JSON empty), the original ink and paper colors are used.
     readonly property var pal: {
         if (ToolbarBridge.theme === "") return ({ factor: 1 })
         try { return JSON.parse(ToolbarBridge.theme) } catch (e) { return ({ factor: 1 }) }
     }
     readonly property bool themed: pal.surface !== undefined
-    readonly property color ink: themed ? pal.surface : "#17191d"       // 胶囊底色
-    readonly property color paper: themed ? pal.text : "#f2f0ea"        // 主要文字
-    readonly property color mute: themed ? pal.mute : "#a9a79f"         // 次要文字、抓手、图标
-    readonly property color hover: themed ? pal.hl : "#2c3038"          // 悬停和亮起的底色(卡片的高亮行色)
-    // 按下:在悬停底色上再叠一层次要文字色,四个按钮共用,明暗主题下都比悬停深(浅色主题)或亮(深色主题)一档
+    readonly property color ink: themed ? pal.surface : "#17191d"       // Capsule background
+    readonly property color paper: themed ? pal.text : "#f2f0ea"        // Primary text
+    readonly property color mute: themed ? pal.mute : "#a9a79f"         // Secondary text, grip, icons
+    readonly property color hover: themed ? pal.hl : "#2c3038"          // Hover and lit background (the card's highlight row color)
+    // Pressed: the secondary text color layered over the hover background; shared by the four buttons; one step darker than hover in light themes, or lighter in dark themes
     readonly property color press: Qt.tint(hover, Qt.alpha(mute, 0.28))
-    readonly property color accent: themed ? pal.accent : "#f2f0ea"     // 标志的底色
-    readonly property color onAccent: themed ? pal.onAccent : "#17191d" // 标志上的字
-    readonly property color busyDot: themed ? pal.fresh : "#4a7bd9"     // 忙碌的点
-    readonly property color busyText: themed ? pal.pending : "#8fb0f2"  // 忙碌的文字
+    readonly property color accent: themed ? pal.accent : "#f2f0ea"     // Badge background
+    readonly property color onAccent: themed ? pal.onAccent : "#17191d" // Text on the badge
+    readonly property color busyDot: themed ? pal.fresh : "#4a7bd9"     // Busy dot
+    readonly property color busyText: themed ? pal.pending : "#8fb0f2"  // Busy text
     readonly property real k: pal.factor === undefined ? 1 : pal.factor
     readonly property bool calm: k <= 0
     function dur(ms) { return calm ? 1 : Math.max(1, Math.round(ms * k)) }
 
     readonly property bool busy: ToolbarBridge.busyLabel !== ""
 
-    // 悬停提示:胶囊的窗口只盖住胶囊,画不出系统提示框,所以把名称那一格临时换成按钮的说明(格子宽度不变,胶囊和窗口不会改变大小)。
-    // 说的是点一下会发生什么;幽灵不接收输入,所以没有提示。
+    // Hover hint: the capsule's window only covers the capsule and cannot draw a system tooltip, so the name cell temporarily shows the button's description (the cell width does not change, so the capsule and window keep their size).
+    // It says what a click will do; the ghost takes no input, so it has no hint.
     readonly property string hint: {
         if (suffixArea.containsMouse) return ToolbarBridge.voiceSuffix ? "临时关闭语音后缀" : "临时打开语音后缀"
         if (widthArea.containsMouse) return ToolbarBridge.fullWidth ? "切为半角符号" : "切为全角符号"
@@ -65,14 +65,14 @@ Item {
         return JSON.stringify(out)
     }
 
-    // ---- 拖动:指针自上一帧以来的位移,和上一次的指针位置,都用窗口自己的像素 ----
+    // ---- Drag: the pointer's displacement since the last frame, and its last position, both in the window's own pixels ----
     property real pendX: 0
     property real pendY: 0
     property real lastX: 0
     property real lastY: 0
 
-    // 每帧最多应用一次待处理的位移。窗口移动了桥实际摆放的量(夹过的),指针在窗口里的位置也随之移动同样的量;
-    // lastX/lastY 跟着它,下一次的位移才对。
+    // Apply the pending displacement at most once per frame. The window moved by the amount the bridge actually placed (clamped), and the pointer's position in the window moves by the same amount;
+    // lastX/lastY follow it, so the next displacement is correct.
     function flushDrag() {
         const dx = Math.round(pendX), dy = Math.round(pendY)
         pendX = 0; pendY = 0
@@ -97,7 +97,7 @@ Item {
         height: 52
         radius: height / 2
         color: pill.ink
-        // 细边:胶囊的底色和下面的窗口接近时(浅色主题落在浅色窗口上)仍能看出边缘;和卡片的边同色
+        // Hairline border: keeps the edge visible when the capsule's background is close to the window below (light theme on a light window); same color as the card's border
         border.width: 1
         border.color: Qt.alpha(pill.mute, 0.28)
         opacity: pill.appear * (pill.away ? 0 : 1)
@@ -135,7 +135,7 @@ Item {
             anchors.centerIn: parent
             spacing: 10
 
-            // 抓手:六个点,拖动把手的样子(拖动本身是 dragArea,它盖住整个胶囊)
+            // Grip: six dots, the look of a drag handle (dragging itself is done by dragArea, which covers the whole capsule)
             Item {
                 width: 22
                 height: 36
@@ -152,7 +152,7 @@ Item {
                 }
             }
 
-            // 标志
+            // Badge
             Rectangle {
                 width: 26; height: 26; radius: 8
                 color: pill.accent
@@ -166,7 +166,7 @@ Item {
                 }
             }
 
-            // 名称;忙碌时变成"闪动的蓝点 + 文字"。名称占的宽度不变,所以胶囊和窗口不会改变大小。
+            // Name; when busy it becomes "a blinking blue dot + text". The width the name takes does not change, so the capsule and window keep their size.
             Item {
                 id: nameSlot
                 objectName: "nameSlot"
@@ -185,7 +185,7 @@ Item {
                     font.weight: Font.DemiBold
                 }
 
-                // 按钮的悬停说明:比名称小一号,放不下就省略(最长的六个字在默认字体下放得下)
+                // Button hover description: one size smaller than the name; elided when it does not fit (the longest six-character one fits in the default font)
                 Text {
                     id: hintText
                     objectName: "hintText"
@@ -230,8 +230,8 @@ Item {
                 }
             }
 
-            // 语音后缀:点一下临时开或关语音上屏后缀,不改设置里的默认值(登出即恢复),下一次语音上屏起生效。开着时字亮起并有底色。
-            // 放在全/半钮的左边:右边几个钮到胶囊右缘的距离不变。
+            // Voice suffix: a click temporarily turns the voice commit suffix on or off without changing the default in settings (restored on logout); it takes effect from the next voice commit. When on, the text lights up and gets a background.
+            // Placed to the left of the full/half button: the distance from the buttons on the right to the capsule's right edge does not change.
             Rectangle {
                 id: suffixBtn
                 objectName: "suffixBtn"
@@ -258,8 +258,8 @@ Item {
                 }
             }
 
-            // 全角/半角:点一下切换,写进设置文件,前端下一个符号键起生效。全角时字亮起并有底色。
-            // 在 dragArea 之上(Row 里、声明得更晚),所以按它不会开始拖动;不拿焦点。
+            // Full/half width: a click toggles it and writes the settings file; the frontend applies it from the next symbol key. When full width, the text lights up and gets a background.
+            // Above dragArea (in the Row, declared later), so pressing it does not start a drag; it does not take focus.
             Rectangle {
                 id: widthBtn
                 objectName: "widthBtn"
@@ -286,7 +286,7 @@ Item {
                 }
             }
 
-            // 中文/英文标点:中文标点时显示"，。"并亮起,英文标点时显示",."。
+            // Chinese/English punctuation: with Chinese punctuation it shows "，。" and lights up; with English punctuation it shows ",.".
             Rectangle {
                 id: punctBtn
                 objectName: "punctBtn"
@@ -313,7 +313,7 @@ Item {
                 }
             }
 
-            // 齿轮:打开设置面板。在 dragArea 之上(它在 Row 里,声明得更晚),所以按它不会开始拖动;不移动工具栏,不拿焦点。
+            // Gear: opens the settings panel. Above dragArea (it is in the Row, declared later), so pressing it does not start a drag; it does not move the toolbar or take focus.
             Rectangle {
                 id: gearBtn
                 width: 26; height: 26; radius: 13
@@ -363,8 +363,8 @@ Item {
             }
         }
 
-        // 右上角的小标记(如 EN):纯文字,画在胶囊的右上角、关闭钮上方。它是胶囊的子项而不是 Row 的,
-        // 所以胶囊和窗口都不会改变大小。不处理输入。
+        // Small badge at the top right (such as EN): plain text, drawn at the capsule's top right above the close button. It is a child of the capsule, not of the Row,
+        // so neither the capsule nor the window changes size. It handles no input.
         Text {
             id: badge
             objectName: "badge"

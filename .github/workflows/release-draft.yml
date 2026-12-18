@@ -1,8 +1,8 @@
-# 用 HagiCode-org/hagi-release-drafter 按 Conventional Commits 起草下一个稳定版 vX.Y.Z 的 GitHub Release 草稿。
-# 只创建或更新草稿,不发布;发布草稿是在 GitHub 页面上的手动一步。
-# 手动发布草稿会创建 vX.Y.Z 标签并触发 release.yml(release: published 事件),它构建安装包、挂到这个已发布的 Release 上,
-# 再推镜像和各个包管理器。每天定时发布最新草稿见 release-publish-scheduled.yml,它会显式派发 release.yml。
-# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+# Draft the GitHub Release for the next stable version vX.Y.Z from Conventional Commits, using HagiCode-org/hagi-release-drafter.
+# Only creates or updates the draft, and does not publish; publishing the draft is a manual step on the GitHub page.
+# Publishing the draft by hand creates the vX.Y.Z tag and triggers release.yml (release: published event), which builds the installers, attaches them to this published Release,
+# then pushes the images and the package managers. The scheduled daily publish of the latest draft is in release-publish-scheduled.yml, which dispatches release.yml explicitly.
+# The workflow runs on GitHub only (decided by github.server_url); the relay repository does not run it.
 name: release-draft
 
 on:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 可选。用这个稳定版 X.Y.Z 代替由提交推导出的版本
+        description: Optional. Use this stable X.Y.Z instead of the version derived from commits
         required: false
         type: string
 
@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      # 版本号和说明由完整历史和标签算出,浅克隆会直接报错。
+      # The version and notes are computed from the full history and tags; a shallow clone fails outright.
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0

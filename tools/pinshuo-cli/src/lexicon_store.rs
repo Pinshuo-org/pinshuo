@@ -1,8 +1,8 @@
-//! 个人拼音词库的两条路(决策 0041):
-//! - [`Remote`](crate::remote::Remote):经管理服务交给运行中的 Gateway,改动立刻生效,不用停 Gateway;
-//! - [`FileStore`]:Gateway 没在运行(或没开词库)时直接改 `lexicon.jsonl`,要拿文件锁(决策 0038)。
+//! Two paths for the personal pinyin lexicon (decision 0041):
+//! - [`Remote`](crate::remote::Remote): handed to the running Gateway through the management service; changes take effect immediately, with no need to stop the Gateway;
+//! - [`FileStore`]: when the Gateway is not running (or the lexicon is not enabled), edits `lexicon.jsonl` directly, taking the file lock (decision 0038).
 //!
-//! 两条路给同样的接口,命令的输出只写一份。
+//! Both paths share the same interface, so the command output is written only once.
 
 use pinshuo_config::lexicon::{Added, Lexicon, Row};
 use pinshuo_config::ConfigError;
@@ -15,7 +15,7 @@ use pinshuo_proto::admin::{
 use crate::remote::Remote;
 
 pub enum StoreError {
-    /// 这条路走不通,可以改走文件:Gateway 没开词库,或太旧、没有管理服务。
+    /// This path does not work; falling back to the file is possible: the Gateway has the lexicon disabled, or it is too old and has no management service.
     Fallback(&'static str),
     Failed(String),
 }
@@ -27,10 +27,10 @@ impl From<ConfigError> for StoreError {
 }
 
 pub trait LexiconStore {
-    /// 全部条目,和词库有没有存到文件。
+    /// All entries, and whether the lexicon was saved to the file.
     fn list(&self) -> Result<(Vec<Row>, bool), StoreError>;
     fn add(&self, letters: &str, text: &str, count: u32) -> Result<Added, StoreError>;
-    /// 删了几条;没有匹配的是 0。
+    /// How many entries were removed; 0 if none matched.
     fn remove(&self, text: &str, letters: Option<&str>) -> Result<usize, StoreError>;
     fn clear(&self) -> Result<usize, StoreError>;
 }
@@ -58,18 +58,18 @@ impl LexiconStore for FileStore {
     }
 }
 
-/// gRPC 失败:管理服务不存在(旧 Gateway)可以改走文件,其余是真失败。
+/// gRPC failure: if the management service does not exist (old Gateway), falling back to the file is possible; any other failure is a real failure.
 fn status(s: tonic::Status) -> StoreError {
     if s.code() == tonic::Code::Unimplemented {
-        StoreError::Fallback("这个 Gateway 还没有管理服务")
+        StoreError::Fallback("this Gateway has no management service yet")
     } else {
-        StoreError::Failed(format!("Gateway 管理接口失败:{}", s.code()))
+        StoreError::Failed(format!("Gateway management interface failed: {}", s.code()))
     }
 }
 
 fn admin_error(e: AdminError) -> StoreError {
     if e.code == AdminErrorCode::LexiconDisabled as i32 {
-        StoreError::Fallback("Gateway 没有开个人拼音词库(lexicon = false)")
+        StoreError::Fallback("the Gateway has not enabled the personal pinyin lexicon (lexicon = false)")
     } else {
         StoreError::Failed(e.message)
     }
@@ -98,7 +98,7 @@ impl LexiconStore for Remote {
                 entries.persisted,
             )),
             Some(lexicon_list_response::Outcome::Error(e)) => Err(admin_error(e)),
-            None => Err(StoreError::Failed("Gateway 的应答是空的".into())),
+            None => Err(StoreError::Failed("the Gateway's reply is empty".into())),
         }
     }
 
@@ -119,11 +119,11 @@ impl LexiconStore for Remote {
             }
             Some(lexicon_upsert_response::Outcome::Result(done)) => Ok(Added::Updated {
                 count: done.previous_count,
-                // Gateway 不回报改之前的时间,命令行也用不到。
+                // The Gateway does not report the time before the change; the command line does not need it either.
                 last_used: 0,
             }),
             Some(lexicon_upsert_response::Outcome::Error(e)) => Err(admin_error(e)),
-            None => Err(StoreError::Failed("Gateway 的应答是空的".into())),
+            None => Err(StoreError::Failed("the Gateway's reply is empty".into())),
         }
     }
 
@@ -145,7 +145,7 @@ impl LexiconStore for Remote {
                 Ok(0)
             }
             Some(lexicon_remove_response::Outcome::Error(e)) => Err(admin_error(e)),
-            None => Err(StoreError::Failed("Gateway 的应答是空的".into())),
+            None => Err(StoreError::Failed("the Gateway's reply is empty".into())),
         }
     }
 
@@ -159,7 +159,7 @@ impl LexiconStore for Remote {
         match response.outcome {
             Some(lexicon_clear_response::Outcome::Result(done)) => Ok(done.removed as usize),
             Some(lexicon_clear_response::Outcome::Error(e)) => Err(admin_error(e)),
-            None => Err(StoreError::Failed("Gateway 的应答是空的".into())),
+            None => Err(StoreError::Failed("the Gateway's reply is empty".into())),
         }
     }
 }

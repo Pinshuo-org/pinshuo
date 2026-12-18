@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 拼说:拼音加语音。安装到 ibus 的组件目录(/usr/share/ibus/component/)。 -->
+<!-- Pinshuo: pinyin plus voice. Installed into ibus's component directory (/usr/share/ibus/component/). -->
 <component>
   <name>org.pinshuo.IBus.Pinyin</name>
   <description>Pinshuo pinyin and voice input</description>

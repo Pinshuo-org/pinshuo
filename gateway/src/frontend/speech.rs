@@ -1,45 +1,45 @@
-//! 语音会话(G3):按住说话、草稿、最终结果、无语音、取消,以及与拼音的互斥(合并上屏)。
+//! Speech sessions (G3): push-to-talk, drafts, final results, no speech, cancel, and mutual exclusion with pinyin (merged commit).
 //!
-//! 与 `protocol/client/client.proto` 的约定:
-//! - SpeechPress 开始录音(阶段 LISTENING),SpeechRelease 松开并开始识别(RECOGNIZING),SpeechCancel 随时丢弃。
-//!   三者都是一元 RPC,只返回能否接受;草稿、最终结果、无语音、阶段变化和语音错误都经 SessionEvents 推送。
-//! - 同一会话同一时间只有一段语音。开始前拼音组合必须为空,否则返回 PINYIN_COMPOSING,组合保留。
-//! - 语音段进行中,拼音按键、翻页和选词返回 SPEECH_IN_PROGRESS(见 `pinyin::reject_during_speech`)。
-//!   段结束(推出 ENDED)之后拼音恢复。
-//! - 最终结果每段只推一次。
-//! - ENDED 的语义:后端可达时,推出 ENDED 之后引擎已释放(见下面的收尾)。
+//! Conventions with `protocol/client/client.proto`:
+//! - SpeechPress starts recording (phase LISTENING), SpeechRelease releases and starts recognition (RECOGNIZING), SpeechCancel discards at any time.
+//!   All three are unary RPCs that only return whether they were accepted; drafts, final results, no speech, phase changes and speech errors are all pushed via SessionEvents.
+//! - Only one speech segment at a time per session. Before starting, the pinyin composition must be empty; otherwise PINYIN_COMPOSING is returned and the composition is kept.
+//! - While a speech segment is in progress, pinyin keystrokes, paging and selection return SPEECH_IN_PROGRESS (see `pinyin::reject_during_speech`).
+//!   Pinyin resumes after the segment ends (ENDED is pushed).
+//! - The final result is pushed only once per segment.
+//! - ENDED semantics: when the backend is reachable, the engine has been released by the time ENDED is pushed (see the cleanup below).
 //!
-//! 收尾(G3 调优 1):所有结束语音段的路径都经过同一个函数 [`end_segment`]:正常结束、超时、取消、
-//! 无语音、连接变化(能力快照或松开时的探测)、轮询回复为空、前端事件流断开。它先经
-//! [`release_on_engine`] 在引擎上取消本会话的语音(取消成功,或后端明确报告会话不存在,都算已释放),
-//! 然后才推出 speech_error(如有)和 ENDED。CloseSession 的释放(`session::release`)也经同一个
+//! Cleanup (G3 tuning 1): every path that ends a speech segment goes through the same function [`end_segment`]: normal end, timeout, cancel,
+//! no speech, connection change (from the capability snapshot, or a probe on release), empty poll reply, and the frontend event stream dropping. It first goes through
+//! [`release_on_engine`] to cancel this session's speech on the engine (a successful cancel, or the backend explicitly reporting that the session does not exist, both count as released),
+//! and only then pushes speech_error (if any) and ENDED. CloseSession's release (`session::release`) also goes through the same
 //! `release_on_engine`。
-//! - 取消失败或超时(后端不可用)时,记为待取消(`speech_needs_cancel`),段照样结束。
-//!   这时 ENDED 可能先于引擎释放;下一次语音、取消、释放或拼音调用前补做。
-//! - 等待后端可达的上限是 [`BACKEND_WAIT`],用来覆盖静默重启时的重连。在上限之内,调用没有到达后端时重试;取消的调用本身受后端的请求超时限制。
+//! - If the cancel fails or times out (backend unavailable), it is recorded as a pending cancel (`speech_needs_cancel`), and the segment still ends.
+//!   In that case ENDED may come before the engine is released; the cancel is made up before the next speech, cancel, release or pinyin call.
+//! - The upper bound for waiting for the backend to become reachable is [`BACKEND_WAIT`], to cover reconnection after a silent restart. Within that bound, a call that did not reach the backend is retried; the cancel call itself is limited by the backend's request timeout.
 //!
-//! 与 G2 拼音的对应(同一套机制):
-//! - 连接:段开始时记下后端连接(`Link`)。之后每次识别唤醒、每次回复之后、以及能力快照变化
-//!   (事件流的 pump 调用 [`sync_link`])都比较连接。不一致即段丢失,告知 speech_error 并结束。
-//! - 静默重启:松开前经 GetHealth 探测一次(与拼音相同),让已经断开的传输连接先重建,然后比较连接。
-//! - 后端可能仍持有会话(调用超时、传输失败、段丢失、最终结果未确认)时,置 `speech_needs_cancel`,
-//!   下次语音、取消、释放或拼音调用前补做 SpeechCancel;失败的记入 orphans(释放时)。
+//! Correspondence with G2 pinyin (same mechanism):
+//! - Connection: the backend connection (`Link`) is recorded when a segment starts. Afterwards, each recognition wake-up, after each reply, and when the capability snapshot changes
+//!   (the event stream's pump calls [`sync_link`]), the connection is compared. A mismatch means the segment was lost: speech_error is reported and the segment ends.
+//! - Silent restart: before release, GetHealth is probed once (as with pinyin), so an already-broken transport connection is rebuilt first, and then the connections are compared.
+//! - If the backend may still hold the session (call timed out, transport failure, segment lost, final result unconfirmed), `speech_needs_cancel` is set,
+//!   and SpeechCancel is made up before the next speech, cancel, release or pinyin call; failures are recorded in orphans (on release).
 //!
-//! 语音段的生命周期(`Segment`):
-//! - `Listening`:SpeechPress 已接受,等待松开。
-//! - `Recognizing`:SpeechRelease 已接受,由识别任务轮询后端(SpeechPoll)直到最终结果、无语音、
-//!   错误或超时(`speech_final_timeout_ms`)。最终结果经 SpeechAck 确认后同样进入收尾。
-//! - 结束(`end_segment`):段被清空,后端收尾,然后推出 speech_error(如有)和 ENDED。之后段的任何后台工作
-//!   都会发现自己过期并退出。
+//! Lifecycle of a speech segment (`Segment`):
+//! - `Listening`: SpeechPress accepted, waiting for release.
+//! - `Recognizing`: SpeechRelease accepted; the recognition task polls the backend (SpeechPoll) until a final result, no speech,
+//!   an error, or a timeout (`speech_final_timeout_ms`). A final result, once confirmed by SpeechAck, likewise goes through cleanup.
+//! - Ending (`end_segment`): the segment is cleared, the backend is cleaned up, then speech_error (if any) and ENDED are pushed. Afterwards any background work of the segment
+//!   finds that it is stale and exits.
 //!
-//! 设计决定(本期的选择,在 README 里列出):
-//! - 开始语音要求事件流已打开:结果只经 SessionEvents 送达。没有流时返回 INVALID_REQUEST。
-//! - 取消的语义:只要本地段已结束,Cancel 就成功。后端取消失败时记为待做(`speech_needs_cancel`),不让 Cancel 失败。
-//!   这样 Cancel 在任何状态下都幂等,并且不会因后端不可用而报错。
-//! - 事件通道无界(见 `session.rs`),事件从持锁的代码直接送入;不存在阻塞发送。
-//! - 语音段的识别超时从松开时开始计算,超时即 speech_error(CAPABILITY_UNAVAILABLE),然后 ENDED。
+//! Design decisions (choices for this phase, listed in the README):
+//! - Starting speech requires the event stream to be open: results are delivered only via SessionEvents. Without a stream, INVALID_REQUEST is returned.
+//! - Cancel semantics: as long as the local segment has ended, Cancel succeeds. A failed backend cancel is recorded as pending (`speech_needs_cancel`) and does not make Cancel fail.
+//!   This makes Cancel idempotent in every state, and it never fails because the backend is unavailable.
+//! - The event channel is unbounded (see `session.rs`); events are sent directly from code holding the lock, so there is no blocking send.
+//! - The recognition timeout of a segment is counted from release; on timeout, speech_error (CAPABILITY_UNAVAILABLE) is pushed, then ENDED.
 //!
-//! 隐私:识别文字只在内存里传递和推送,不写日志。所有错误说明都是固定文字,不含识别文字。
+//! Privacy: recognized text is passed and pushed only in memory, never logged. All error explanations are fixed text and contain no recognized text.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,41 +60,41 @@ use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
 
-/// 两次轮询之间的等待。假后端的脚本很短,这个间隔不影响测试的速度。
+/// Wait between two polls. The fake backend's script is short, so this interval does not affect test speed.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// 录音中两次取输入电平之间的等待。音量条不需要更快,也不该给后端添负担。
+/// Wait between two input-level reads during recording. The volume meter does not need to be faster, and should not burden the backend.
 pub(crate) const LEVEL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// 电平变化小于这个值就不推送(量化步长),避免音量条的事件流在静音附近抖个不停。
+/// Level changes smaller than this are not pushed (quantization step), so the volume meter's event stream does not jitter around silence.
 const LEVEL_STEP: f32 = 0.05;
 
-/// 收尾时等待后端可达的上限。静默重启之后连接需要重建;超过这个时间仍不可达,就记为待取消,
-/// 段照样结束(ENDED 可能先于引擎释放,见模块说明)。
+/// Upper bound for waiting, during cleanup, for the backend to become reachable. After a silent restart the connection needs rebuilding; if it is still unreachable after this time, it is recorded as a pending cancel,
+/// and the segment still ends (ENDED may come before the engine is released; see the module notes).
 pub(crate) const BACKEND_WAIT: Duration = Duration::from_secs(1);
 
-/// 进行中的语音段。
+/// A speech segment in progress.
 #[derive(Debug)]
 pub(crate) struct Segment {
-    /// 段的编号(见 `SessionState::speech_gen`)。
+    /// The segment's number (see `SessionState::speech_gen`).
     pub gen: u64,
     pub phase: Phase,
-    /// 段所在的后端连接。连接变化即段丢失。
+    /// The backend connection the segment is on. A connection change means the segment was lost.
     pub link: Link,
-    /// 最近一次推送的草稿,只用于去重。
+    /// The most recent draft pushed; used only for de-duplication.
     pub last_draft: Option<String>,
-    /// 多引擎语音(决策 0007)的通道和选择状态。None 表示单引擎段。多引擎段的 `link` 是第一个通道的连接,只作占位。
+    /// Channels and choice state of multi-engine speech (decision 0007). None means a single-engine segment. For a multi-engine segment, `link` is the connection of the first channel and is only a placeholder.
     pub multi: Option<super::speech_multi::Multi>,
-    /// 按下被后端接受的时刻。和 `released_at` 一起近似音频时长(音频不经过 Gateway),只用于调用统计(决策 0034)。
+    /// The moment the press was accepted by the backend. Together with `released_at` it approximates the audio duration (audio does not pass through the Gateway); used only for call statistics (decision 0034).
     pub pressed_at: Instant,
-    /// 松开被后端接受的时刻;还在录音时为 None。
+    /// The moment the release was accepted by the backend; None while still recording.
     pub released_at: Option<Instant>,
-    /// Gateway 统一采集的音频和各引擎的推送任务(决策 0045)。只有声明了 `audio-input` 的引擎在场时才有;段结束随段丢弃。
+    /// Audio collected by the Gateway itself, and each engine's push tasks (decision 0045). Present only when an engine that declares `audio-input` is involved; dropped with the segment when it ends.
     pub audio: Option<SegmentAudio>,
 }
 
 impl Segment {
-    /// 近似音频时长(按下到松开)和松开到此刻的等待。还没松开时是 None。
+    /// Approximate audio duration (press to release) and the wait from release until now. None before release.
     pub(crate) fn timing(&self) -> Option<(std::time::Duration, std::time::Duration)> {
         let released = self.released_at?;
         Some((
@@ -106,21 +106,21 @@ impl Segment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// 录音中(SpeechPress 已接受)。
+    /// Recording (SpeechPress accepted).
     Listening,
-    /// 识别中(SpeechRelease 已接受)。
+    /// Recognizing (SpeechRelease accepted).
     Recognizing,
-    /// 多引擎语音:各通道结果不一致,等用户选择(SpeechChoose)或倒计时自动选用。
+    /// Multi-engine speech: the lanes' results disagree; waiting for the user to choose (SpeechChoose), or for the countdown to auto-pick.
     Choosing,
 }
 
 // ---------------------------------------------------------------------------
-// 对外入口:每个 RPC 一个函数
+// Public entry points: one function per RPC
 // ---------------------------------------------------------------------------
 
-/// 开始语音(SpeechPress)。`prefer` 是前端这次按下想用的引擎(空表示没有偏好);只在多引擎时生效,见 `speech_multi::press`。
+/// Starts speech (SpeechPress). `prefer` is the engine the frontend wants for this press (empty means no preference); it takes effect only for multi-engine, see `speech_multi::press`.
 pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String]) -> Result<(), Failure> {
-    // `live` 在返回前补做待取消的语音会话。
+    // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
     if st.speech.is_some() {
         return Err(Failure::speech_in_progress());
@@ -129,13 +129,13 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
         return Err(Failure::speech_needs_event_stream());
     }
     if st.composition.is_some() {
-        // 组合不丢弃:前端自行选词或重置。
+        // The composition is not discarded: the frontend chooses a candidate or resets itself.
         return Err(Failure::pinyin_composing());
     }
     pinyin::retry_orphans(core).await;
-    st.reopened = None; // 新的一段取代重新打开的选择卡
+    st.reopened = None; // a new segment replaces the reopened choice card
 
-    // 一次按下只读一次引擎列表:它决定走单引擎还是多引擎路径,多引擎时也用它决定引擎。
+    // A press reads the engine list only once: it decides between the single-engine and multi-engine paths, and for multi-engine it also decides the engines.
     let engines = core.gateway.engine_list(crate::status::Capability::Speech);
     if engines.len() >= 2 {
         return super::speech_multi::press(core, session, &mut st, prefer, engines).await;
@@ -143,8 +143,8 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     let handle = speech_handle(core)?;
     let link = handle.link();
     let mut client = handle.client();
-    // 声明了 audio-input 的引擎只用 Gateway 推来的音频(决策 0045):先起采集再按下,这样偏移 0 不会晚于按下。
-    // 采集起不来就这一段不可用,不让引擎去读别的麦克风。
+    // Engines that declare audio-input use only the audio the Gateway pushes (decision 0045): capture starts before the press, so offset 0 is not later than the press.
+    // If capture cannot start, this segment is unavailable; the engine is not allowed to read another microphone.
     let mut audio = if core.gateway.audio_input_declared() {
         match start_audio(core) {
             Some(audio) => Some(audio),
@@ -159,7 +159,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     let reply = match handle.call(client.speech_press(request)).await {
         Ok(reply) => reply.into_inner(),
         Err(_) => {
-            // 调用可能已在后端生效,记为待取消。
+            // The call may already have taken effect on the backend; record it as a pending cancel.
             st.speech_needs_cancel = true;
             return Err(Failure::speech_unavailable());
         }
@@ -190,8 +190,8 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 end_segment(core, session, &mut st, gen, None).await;
                 return Err(Failure::speech_needs_event_stream());
             }
-            // Gateway 自己采集音频时,电平直接从采集算(不问后端);否则后端声明了输入电平就后台向它取。
-            // 取不到不影响语音本身。
+            // When the Gateway captures audio itself, the level is computed directly from the capture (the backend is not asked); otherwise, if the backend declares an input level, it is fetched from the backend in the background.
+            // Failure to get it does not affect the speech itself.
             if has_audio {
                 tokio::spawn(audio_level_task(session.clone(), gen));
             } else if core.gateway.speech_level_declared() {
@@ -201,21 +201,21 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
         }
         Some(speech_press_response::Outcome::Error(error)) => {
             if error.code == ErrorCode::SessionSpeechInProgress as i32 {
-                // 后端仍持有本会话的语音,而 Gateway 没有这一段:记为待取消,下次先清掉。
+                // The backend still holds this session's speech, but the Gateway has no such segment: record it as a pending cancel, to be cleared first next time.
                 st.speech_needs_cancel = true;
             }
             Err(engine_failure(error.code))
         }
         None => {
             st.speech_needs_cancel = true;
-            Err(Failure::internal("后端没有返回结果"))
+            Err(Failure::internal("backend returned no result"))
         }
     }
 }
 
-/// 松开语音(SpeechRelease):开始识别,并在后台轮询后端直到结束。
+/// Releases speech (SpeechRelease): starts recognition and polls the backend in the background until it ends.
 pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
-    // `live` 在返回前补做待取消的语音会话。
+    // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
     let (gen, expected, multi) = match &st.speech {
         Some(seg) if seg.phase == Phase::Listening => (seg.gen, seg.link, seg.multi.is_some()),
@@ -225,9 +225,9 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
         return super::speech_multi::release(core, session, &mut st, gen).await;
     }
 
-    // 先经当前连接探测一次,让静默重启的传输连接在比较之前重建(见 G2 的拼音探测)。
+    // First probe once through the current connection, so that a silently restarted transport connection is rebuilt before the comparison (see the G2 pinyin probe).
     probe(core).await;
-    // 探测失败时句柄已把语音标为不可用,连接也已变化:这是段丢失,不是后端不可用。
+    // If the probe fails, the handle has already marked speech unavailable and the connection has also changed: this is a lost segment, not a backend unavailability.
     if core.gateway.current_link_of(expected) != Some(expected) {
         end_segment(core, session, &mut st, gen, None).await;
         return Err(Failure::speech_lost());
@@ -245,7 +245,7 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     }
     let link = handle.link();
     let mut client = handle.client();
-    // 先停采集并让推送任务把 `end` 发出去,再发松开:引擎收到 SpeechRelease 时音频已经到齐。
+    // Stop capture first and let the push task send `end` out, then send release: by the time the engine receives SpeechRelease, the audio has all arrived.
     if let Some(audio) = st.speech.as_ref().filter(|seg| seg.gen == gen).and_then(|seg| seg.audio.as_ref()) {
         audio.finish().await;
     }
@@ -277,18 +277,18 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
             Ok(())
         }
         Some(speech_release_response::Outcome::Error(error)) => {
-            // 收尾仍然取消:引擎若还持有会话,取消会释放它;若已不持有,答复是会话不存在,同样算已释放。
+            // Cleanup still cancels: if the engine still holds the session, cancelling releases it; if it no longer holds it, the reply is session-not-found, which likewise counts as released.
             end_segment(core, session, &mut st, gen, None).await;
             Err(engine_failure(error.code))
         }
         None => {
             end_segment(core, session, &mut st, gen, None).await;
-            Err(Failure::internal("后端没有返回结果"))
+            Err(Failure::internal("backend returned no result"))
         }
     }
 }
 
-/// 多引擎语音的选择(SpeechChoose)。没有多引擎段或没有选择时返回 UNKNOWN_SESSION。
+/// Multi-engine speech choice (SpeechChoose). Returns UNKNOWN_SESSION when there is no multi-engine segment or no choice.
 pub(crate) async fn choose(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -297,23 +297,23 @@ pub(crate) async fn choose(
     super::speech_multi::choose(core, session, request).await
 }
 
-/// 重新打开上一次的选择卡(SpeechReopenChoice)。见 `speech_multi::reopen`。
+/// Reopens the previous choice card (SpeechReopenChoice). See `speech_multi::reopen`.
 pub(crate) async fn reopen_choice(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
     super::speech_multi::reopen(core, session).await
 }
 
-/// 取消语音(SpeechCancel)。幂等:没有进行中的语音且没有待取消的后端会话时直接成功。
+/// Cancels speech (SpeechCancel). Idempotent: succeeds immediately when there is no speech in progress and no pending backend session to cancel.
 pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
-    // `live` 在返回前补做待取消的语音会话。
+    // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
-    st.reopened = None; // 重新打开的选择卡上按 Esc
+    st.reopened = None; // Esc pressed on the reopened choice card
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
         end_segment(core, session, &mut st, gen, None).await;
     }
     Ok(())
 }
 
-/// 语音段的当前连接,用来 [`sync_link`]:单后端段看它自己的后端,否则看当前的路由。
+/// The current connection of the speech segment, used by [`sync_link`]: a single-backend segment looks at its own backend; otherwise at the current route.
 pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
     match st.speech.as_ref() {
         Some(segment) if segment.multi.is_none() => core.gateway.current_link_of(segment.link),
@@ -321,9 +321,9 @@ pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
     }
 }
 
-/// 事件流的 pump 在能力快照变化时调用(开流时和每次变化时)。语音段的连接与当前语音连接不一致,
-/// 即段丢失:经收尾结束段,推出 speech_error 和 ENDED(经事件通道,由 pump 加序号)。
-/// 返回是否结束了一段。
+/// Called by the event stream's pump when the capability snapshot changes (at stream open and on each change). If the segment's connection differs from the current speech connection,
+/// the segment was lost: it is ended through cleanup, and speech_error and ENDED are pushed (through the event channel; the pump adds the sequence number).
+/// Returns whether a segment was ended.
 pub(crate) async fn sync_link(
     core: &Core,
     session: &Session,
@@ -333,7 +333,7 @@ pub(crate) async fn sync_link(
     let Some(seg) = st.speech.as_ref() else {
         return false;
     };
-    // 多引擎段的每个通道自己盯着自己的连接(见 `speech_multi::lane_task`)。
+    // Each channel of a multi-engine segment watches its own connection (see `speech_multi::lane_task`).
     if seg.multi.is_some() || Some(seg.link) == current {
         return false;
     }
@@ -342,8 +342,8 @@ pub(crate) async fn sync_link(
     true
 }
 
-/// 前端的事件流断开(而不是会话被释放)时由 pump 调用。没有接收方的段无法完成,所以结束它并取消后端的会话。
-/// 若会话已经换上新的事件流,或已释放,什么也不做。
+/// Called by the pump when the frontend's event stream drops (rather than the session being released). A segment with no receiver cannot complete, so it is ended and the backend session is cancelled.
+/// If the session has already switched to a new event stream, or has been released, does nothing.
 pub(crate) async fn stream_closed(core: &Core, session: &Session) {
     let mut st = session.state.lock().await;
     if st.closed || has_open_stream(&st) {
@@ -355,10 +355,10 @@ pub(crate) async fn stream_closed(core: &Core, session: &Session) {
 }
 
 // ---------------------------------------------------------------------------
-// 识别任务
+// Recognition task
 // ---------------------------------------------------------------------------
 
-/// 松开后在后台轮询后端,直到段结束。不持有会话的状态锁去等待后端。
+/// After release, polls the backend in the background until the segment ends. Does not hold the session's state lock while waiting for the backend.
 async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link) {
     let limit = core.gateway.config().gateway.speech_final_timeout();
     let deadline = Instant::now() + limit;
@@ -416,7 +416,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 return;
             }
         };
-        // 回复必须来自段所在的连接;否则不能确定它属于这一段。
+        // The reply must come from the segment's connection; otherwise it cannot be determined to belong to this segment.
         if !still_linked(&core, link) {
             end_segment(&core, &session, &mut st, gen, Some(Failure::speech_lost())).await;
             return;
@@ -440,7 +440,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     &session,
                     &mut st,
                     gen,
-                    Some(Failure::internal("后端没有返回结果")),
+                    Some(Failure::internal("backend returned no result")),
                 )
                 .await;
                 return;
@@ -467,13 +467,13 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 }
             }
             Some(speech_poll_result::State::FinalResult(fin)) => {
-                // 一段语音完成:记音频时长和松开后的等待,给实时率统计(决策 0034)。不含文字。
+                // One speech segment completed: record audio duration and post-release wait for real-time-factor statistics (decision 0034). No text.
                 if let Some((audio, wait)) = st.speech.as_ref().filter(|seg| seg.gen == gen).and_then(Segment::timing) {
                     handle.note_speech_segment(audio, wait);
                 }
-                // 词表替换只作用在最终文字上;草稿保持引擎原样,界面据此显示"已校正"。
+                // Vocabulary replacement applies only to the final text; the draft keeps the engine's original, and the UI shows "corrected" based on that.
                 let text = core.gateway.correct_speech(&fin.text).text;
-                // 导出(决策 0049):只有一个语音引擎,没有选择。
+                // Export (decision 0049): there is only one speech engine, so there is no choice.
                 if core.export.is_some() {
                     let engine = core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default();
                     let selection = pinshuo_proto::ingest::SpeechSelection::SingleEngine;
@@ -489,12 +489,12 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     return;
                 }
                 drop(st);
-                // 最终结果已送出:确认后端,然后经收尾结束段。
+                // The final result has been sent: confirm with the backend, then end the segment through cleanup.
                 ack(&core, &session, gen, link).await;
                 return;
             }
             Some(speech_poll_result::State::NoSpeech(_)) => {
-                // 先推 no_speech,再经收尾结束段(收尾会取消;后端已结束会话时答复为会话不存在,同样算已释放)。
+                // Push no_speech first, then end the segment through cleanup (cleanup cancels; if the backend has already ended the session, the reply is session-not-found, which likewise counts as released).
                 send_event(&st, session_event::Event::NoSpeech(pb::SpeechNoSpeech {}));
                 end_segment(&core, &session, &mut st, gen, None).await;
                 return;
@@ -505,7 +505,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     &session,
                     &mut st,
                     gen,
-                    Some(Failure::internal("后端没有返回结果")),
+                    Some(Failure::internal("backend returned no result")),
                 )
                 .await;
                 return;
@@ -516,20 +516,20 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
     }
 }
 
-/// 起一段语音的音频采集(决策 0045)。起不来返回 `None`;日志只记原因类别,不含音频。
+/// Starts audio capture for a speech segment (decision 0045). Returns `None` if it cannot start; the log records only the category of the cause, never audio.
 pub(crate) fn start_audio(core: &Core) -> Option<SegmentAudio> {
     let config = AudioConfig::from_gateway(&core.gateway.config().gateway);
     match SegmentAudio::start(&config) {
         Ok(audio) => Some(audio),
         Err(reason) => {
-            eprintln!("pinshuo-gateway: 语音音频采集不可用:{reason}");
+            eprintln!("pinshuo-gateway: speech audio capture unavailable: {reason}");
             None
         }
     }
 }
 
-/// 录音期间(段处于 Listening)按 [`LEVEL_INTERVAL`] 读 Gateway 自己采集的电平,明显变化时推送给前端。
-/// 和 [`level_task`] 一样只推数值,不含音频,不写日志;段不在录音、事件流断开或段换了就结束。
+/// During recording (segment in Listening), reads the level captured by the Gateway itself every [`LEVEL_INTERVAL`] and pushes it to the frontend when it changes noticeably.
+/// Like [`level_task`], it pushes only numbers, no audio, and does not log; it ends when the segment is no longer recording, the event stream drops, or the segment changes.
 pub(crate) async fn audio_level_task(session: Arc<Session>, gen: u64) {
     let mut last_sent: Option<f32> = None;
     loop {
@@ -561,11 +561,11 @@ pub(crate) async fn audio_level_task(session: Arc<Session>, gen: u64) {
     }
 }
 
-/// 录音期间(段处于 Listening)按 [`LEVEL_INTERVAL`] 向后端取输入电平,明显变化时推送给前端。
+/// During recording (segment in Listening), fetches the input level from the backend every [`LEVEL_INTERVAL`] and pushes it to the frontend when it changes noticeably.
 ///
-/// 尽力而为:任何失败(后端不可达、拒绝、没有电平)都只让这个任务安静地结束,不影响语音段。
-/// 为此不经 `BackendHandle::call`:它会在超时和传输失败时把整个语音能力标为不可用,而电平只是个装饰。
-/// 只推数值,不含音频;不写日志。
+/// Best effort: any failure (backend unreachable, refused, no level) just quietly ends this task and does not affect the speech segment.
+/// For this it does not go through `BackendHandle::call`: that would mark the whole speech capability unavailable on a timeout or transport failure, but the level is only a decoration.
+/// Pushes only numbers, no audio; does not log.
 async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link) {
     let mut last_sent: Option<f32> = None;
     loop {
@@ -620,8 +620,8 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
     }
 }
 
-/// 最终结果送出之后:确认后端,然后经收尾结束段。确认失败时段照样结束(最终结果已经送达),
-/// 收尾的取消会再处理后端;取消也失败则记为待取消。
+/// After the final result is sent: confirm with the backend, then end the segment through cleanup. If confirmation fails, the segment still ends (the final result was already delivered),
+/// and the cleanup's cancel handles the backend again; if the cancel also fails, it is recorded as a pending cancel.
 async fn ack(core: &Core, session: &Session, gen: u64, link: Link) {
     let _ = ack_on_engine(core, &session.id, Some(link)).await;
     let mut st = session.state.lock().await;
@@ -641,18 +641,18 @@ async fn ack_on_engine(core: &Core, session_id: &str, held: Option<Link>) -> Res
         .into_inner();
     match reply.outcome {
         Some(speech_ack_response::Outcome::Result(())) => Ok(()),
-        // 后端已经没有这个会话:引擎已释放,等同于确认成功。
+        // The backend no longer has this session: the engine has been released, which is equivalent to a successful confirmation.
         Some(speech_ack_response::Outcome::Error(error))
             if error.code == ErrorCode::UnknownSession as i32 =>
         {
             Ok(())
         }
         Some(speech_ack_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
-        None => Err(Failure::internal("后端没有返回结果")),
+        None => Err(Failure::internal("backend returned no result")),
     }
 }
 
-/// 向后端发出 SpeechCancel。后端没有这个会话(UNKNOWN_SESSION)视为已经取消。
+/// Sends SpeechCancel to the backend. If the backend has no such session (UNKNOWN_SESSION), it is treated as cancelled.
 pub(crate) async fn cancel_on_engine(
     core: &Core,
     session_id: &str,
@@ -664,7 +664,7 @@ pub(crate) async fn cancel_on_engine(
         .map_err(CancelError::into_failure)
 }
 
-/// 取消失败的原因:调用没有到达后端(后端可能正在回来,可以再等),或后端明确拒绝。
+/// Reason a cancel failed: the call did not reach the backend (the backend may be coming back, so it can be waited for), or the backend explicitly refused.
 pub(crate) enum CancelError {
     Unreachable,
     Refused(Failure),
@@ -702,19 +702,19 @@ pub(crate) async fn cancel_with(
         Some(speech_cancel_response::Outcome::Error(error)) => {
             Err(CancelError::Refused(engine_failure(error.code)))
         }
-        None => Err(CancelError::Refused(Failure::internal("后端没有返回结果"))),
+        None => Err(CancelError::Refused(Failure::internal("backend returned no result"))),
     }
 }
 
-/// 补做待取消的后端会话(不等待后端重连)。成功则清除待取消标记;失败则保留,下次再做。
-/// 语音、取消、释放和拼音调用在使用会话之前都调用它(拼音经 `pinyin::live`)。
+/// Makes up a pending backend cancel (does not wait for the backend to reconnect). On success, clears the pending mark; on failure, keeps it to retry next time.
+/// Speech, cancel, release and pinyin calls all call it before using the session (pinyin via `pinyin::live`).
 pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str) {
     if !st.speech_needs_cancel {
         return;
     }
     if multi_path(core, st) {
-        // 多引擎的段进行中,各通道的引擎本来就持有会话(lane_cancel 是段结束时要取消的清单),
-        // 不是待补做的取消:现在取消会把正在录音的会话取消掉。
+        // For a multi-engine segment in progress, each channel's engine already holds the session (lane_cancel is the list to cancel when the segment ends),
+        // so these are not pending cancels to make up; cancelling now would cancel the recording session.
         if st.speech.is_some() {
             return;
         }
@@ -726,13 +726,13 @@ pub(crate) async fn settle(core: &Core, st: &mut SessionState, session_id: &str)
     }
 }
 
-/// 释放会话在引擎上的语音:收尾(`end_segment`)和 CloseSession 共用的后端步骤。
+/// Cancels the speech on the engine for a released session: the backend step shared by cleanup (`end_segment`) and CloseSession.
 ///
-/// 先把会话标为待取消,然后在 [`BACKEND_WAIT`] 之内等后端可达并取消。调用没有到达后端(例如连接刚断开,
-/// 网关还拿着旧句柄)时,在同一个上限之内重试;后端明确拒绝时不再重试。取消成功,或后端明确报告
-/// 会话不存在,都清除待取消标记;否则标记保留,下次调用前补做。调用方在推出 ENDED 之前调用它。
+/// First marks the session as a pending cancel, then within [`BACKEND_WAIT`] waits for the backend to become reachable and cancels. When the call did not reach the backend (for example the connection just dropped,
+/// and the Gateway still holds the old handle), it retries within the same bound; when the backend explicitly refuses, it does not retry. On a successful cancel, or when the backend explicitly reports
+/// that the session does not exist, the pending-cancel mark is cleared; otherwise the mark stays and is made up before the next call. The caller calls it before pushing ENDED.
 ///
-/// `multi` 是这一段走的路径(见 [`multi_path`])。调用方在清掉段之前取得它,之后再问就可能已经变了。
+/// `multi` is the path this segment took (see [`multi_path`]). The caller obtains it before clearing the segment; asking again afterwards may give a different answer.
 pub(crate) async fn release_on_engine(
     core: &Core,
     session_id: &str,
@@ -765,15 +765,15 @@ pub(crate) async fn release_on_engine(
 }
 
 // ---------------------------------------------------------------------------
-// 辅助
+// Helpers
 // ---------------------------------------------------------------------------
 
-/// 结束当前段。这是所有结束语音段路径的唯一入口:
-/// 1. 清空段(之后段的后台工作发现自己过期并退出);
-/// 2. 经 [`release_on_engine`] 在引擎上取消本会话的语音;
-/// 3. 推出 speech_error(给出 `failure` 时)和 ENDED。
+/// Ends the current segment. This is the only entry point for every path that ends a speech segment:
+/// 1. Clear the segment (background work of the segment then finds it is stale and exits);
+/// 2. Cancel this session's speech on the engine via [`release_on_engine`];
+/// 3. Push speech_error (when `failure` is given) and ENDED.
 ///
-/// 因此,后端可达时,客户端收到 ENDED 时引擎已经释放。段已经不是 `gen` 时什么也不做。
+/// Therefore, when the backend is reachable, the engine has been released by the time the client receives ENDED. If the segment is no longer `gen`, does nothing.
 pub(crate) async fn end_segment(
     core: &Core,
     session: &Session,
@@ -791,8 +791,8 @@ pub(crate) async fn end_segment(
     end(st, failure);
 }
 
-/// 这一段语音走多引擎路径吗。段进行中看段自己的路径(`Segment::multi`),不随之后登记的后端改变;
-/// 没有段时看当前的引擎列表。
+/// Whether this speech segment takes the multi-engine path. While a segment is in progress it uses the segment's own path (`Segment::multi`) and does not change with backends registered later;
+/// with no segment, it looks at the current engine list.
 pub(crate) fn multi_path(core: &Core, st: &SessionState) -> bool {
     match &st.speech {
         Some(segment) => segment.multi.is_some(),
@@ -800,7 +800,7 @@ pub(crate) fn multi_path(core: &Core, st: &SessionState) -> bool {
     }
 }
 
-/// 推出 speech_error(如有)和 ENDED。只能在 [`end_segment`] 的后端收尾之后调用。
+/// Pushes speech_error (if any) and ENDED. May only be called after the backend cleanup of [`end_segment`].
 fn end(st: &mut SessionState, failure: Option<Failure>) {
     if let Some(failure) = failure {
         send_event(st, session_event::Event::SpeechError(failure.to_proto()));
@@ -836,8 +836,8 @@ fn speech_handle(core: &Core) -> Result<BackendHandle, Failure> {
     speech_handle_at(core, None)
 }
 
-/// 语音单后端路径用的后端。有 `held`(段或释放时取得的连接)时用它所在的后端:登记了第二个后端、路由变成多后端之后,
-/// 这一段仍在原来的后端上(决策 0035);没有时用当前的路由。
+/// The backend used by the single-backend speech path. When there is a `held` connection (obtained at segment start or release), its backend is used: after a second backend is registered and the route becomes multi-backend,
+/// this segment stays on its original backend (decision 0035); otherwise the current route is used.
 fn speech_handle_at(core: &Core, held: Option<Link>) -> Result<BackendHandle, Failure> {
     let handle = match held {
         Some(link) => core.gateway.backend_at(link, Capability::Speech),
@@ -846,7 +846,7 @@ fn speech_handle_at(core: &Core, held: Option<Link>) -> Result<BackendHandle, Fa
     handle.map_err(|_| Failure::speech_unavailable())
 }
 
-/// 等待语音后端可达,最多 `limit`。不可达时返回最近一次的失败。
+/// Waits for the speech backend to become reachable, up to `limit`. If it is unreachable, returns the most recent failure.
 async fn handle_within(core: &Core, limit: Duration, held: Option<Link>) -> Result<BackendHandle, Failure> {
     let deadline = Instant::now() + limit;
     loop {
@@ -859,11 +859,11 @@ async fn handle_within(core: &Core, limit: Duration, held: Option<Link>) -> Resu
 }
 
 fn still_linked(core: &Core, link: Link) -> bool {
-    // 看的是这一段自己的后端(见 `speech_handle_at`),路由变成多后端之后也一样。
+    // Looks at this segment's own backend (see `speech_handle_at`), which is also true after the route becomes multi-backend.
     core.gateway.current_link_of(link) == Some(link)
 }
 
-/// 经语音后端做一次健康探测。结果不用;它的作用是让传输连接在比较连接之前完成重建。
+/// Performs a health probe through the speech backend. The result is not used; its purpose is to let the transport connection finish rebuilding before the connections are compared.
 async fn probe(core: &Core) {
     let Ok(handle) = speech_handle(core) else {
         return;
@@ -878,7 +878,7 @@ fn call_failure(_: CallError) -> Failure {
     Failure::speech_unavailable()
 }
 
-/// 引擎的业务错误 → 客户端错误。引擎的说明文字不转发。
+/// Business error of the engine becomes a client error. The engine's explanation text is not forwarded.
 pub(crate) fn engine_failure(code: i32) -> Failure {
     match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
         ErrorCode::EngineUnavailable => Failure::speech_unavailable(),
@@ -886,8 +886,8 @@ pub(crate) fn engine_failure(code: i32) -> Failure {
         ErrorCode::SessionSpeechInProgress => Failure::speech_in_progress(),
         ErrorCode::UnknownSession => Failure::speech_lost(),
         ErrorCode::InvalidRequest | ErrorCode::InvalidKey => {
-            Failure::invalid_request("后端拒绝了请求参数")
+            Failure::invalid_request("backend rejected the request parameters")
         }
-        _ => Failure::internal("后端返回了无法解释的语音结果"),
+        _ => Failure::internal("backend returned an uninterpretable speech result"),
     }
 }

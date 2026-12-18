@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# IBus 前端的测试:容器里构建(Rust),每个场景起一个临时的 ibus-daemon 和一个假 Gateway,用真实引擎进程跑。
-# 用法: frontends/ibus/tests/run-in-container.sh [engine|unit|scenarios|package|package-deb]
-#   engine       单元测试(含 FFI 布局核对)加全部场景(默认)
-#   unit         只跑单元测试
-#   scenarios    只构建并跑全部场景,不跑单元测试(验证"故意改坏"时,让场景层单独暴露问题用)
-#   package      构建三个 RPM(common、pinyin、voice),检查内容和依赖,按只装语音、只装拼音、都装安装,
-#                让 ibus-daemon 用装好的组件和引擎跑场景(见 tests/package-check.sh)
-#   package-deb  同上,DEB,在 Debian 容器里(见 tests/package-deb.sh)
-# 环境变量 PINSHUO_TEST_PREFIX(默认 pinshuo-ibus):镜像、容器和缓存卷的名字前缀。同时有别的会话在跑时换一个,互不干扰。
-# 退出码:全部通过 0,有失败 1(跑完全部场景再返回);容器或构建失败返回对应的非零码。
+# IBus frontend tests: built in the container (Rust); each scenario starts a temporary ibus-daemon and a fake Gateway, and runs against the real engine process.
+# Usage: frontends/ibus/tests/run-in-container.sh [engine|unit|scenarios|package|package-deb]
+#   engine       unit tests (including the FFI layout check) plus all scenarios (default)
+#   unit         unit tests only
+#   scenarios    build and run all scenarios only, without unit tests (use it when checking a deliberately broken change, to expose problems at the scenario layer on their own)
+#   package      build three RPMs (common, pinyin, voice), check contents and dependencies, install as voice only, pinyin only, and both,
+#                then have ibus-daemon run the scenarios with the installed components and engine (see tests/package-check.sh)
+#   package-deb  same, as DEB, in a Debian container (see tests/package-deb.sh)
+# Environment variable PINSHUO_TEST_PREFIX (default pinshuo-ibus): name prefix for the image, containers and cache volumes. Use a different one while another session is running so they do not interfere.
+# Exit codes: 0 if all pass, 1 if any fail (all scenarios run before returning); a container or build failure returns the corresponding non-zero code.
 set -euo pipefail
 FRONTEND=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$FRONTEND/../.." && pwd)
 PREFIX=${PINSHUO_TEST_PREFIX:-pinshuo-ibus}
 IMAGE=$PREFIX-test
-# cargo 的下载缓存和构建产物放在卷里:源码目录以只读挂进容器,宿主的 target 目录也不被污染。
+# cargo download cache and build output live in volumes: the source directory is mounted read-only into the container, and the host target directory is left untouched.
 VOLUMES=(-v "$PREFIX-cargo:/cargo" -v "$PREFIX-target:/target" -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target)
 
-# 场景名,与 tests/harness/scenarios.rs 的 ALL 一致。
+# Scenario names; must match ALL in tests/harness/scenarios.rs.
 SCENARIOS="voice-hold-release voice-pass-through voice-tap voice-cancel pinyin-compose pinyin-blocks-voice focus-out shared-session pinyin-during-voice-stream voice-ui-panel voice-choice-keys voice-choice-esc voice-choice-ui toolbar-engine toolbar-voice-engine toolbar-disable toolbar-unsupported"
 
 if [ "${1:-engine}" = package-deb ]; then
@@ -27,8 +27,8 @@ fi
 echo "[image] podman build $IMAGE"
 timeout 1500 podman build -t "$IMAGE" -f "$FRONTEND/Containerfile" "$FRONTEND" </dev/null
 
-# 构建要联网下载 crate(缓存在卷里);之后的测试在 --network=none 里跑:gRPC 只走 unix socket。
-build() { # build <cargo 参数...>
+# The build downloads crates over the network (cached in a volume); the tests afterwards run with --network=none: gRPC uses only the unix socket.
+build() { # build <cargo args...>
     timeout 1800 podman run --rm --name "$PREFIX-build" --security-opt label=disable \
         -v "$ROOT:/src:ro" "${VOLUMES[@]}" -w /src "$IMAGE" cargo "$@" </dev/null
 }
@@ -61,7 +61,7 @@ ENGINE=/target/debug/ibus-engine-pinshuo
 HARNESS=/target/debug/examples/ibus-harness
 mkdir -p /work/home /work/run /usr/share/ibus/component
 chmod 700 /work/run
-# 组件文件:模板里的引擎路径换成构建出来的,图标用源码里的。
+# Component files: the engine path in the template is replaced with the built one; the icon comes from the source tree.
 for name in pinshuo pinshuo-voice; do
     sed -e "s|@PINSHUO_ENGINE_EXEC@|$ENGINE|" -e "s|@PINSHUO_ICON@|/src/frontends/ibus/icons/pinshuo.svg|" \
         /src/frontends/ibus/src/$name.xml.in >/usr/share/ibus/component/$name.xml

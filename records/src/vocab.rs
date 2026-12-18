@@ -1,9 +1,9 @@
-//! 全量词汇统计:覆盖数据目录里所有未删除的 `events-*.jsonl`,与时间维度无关。
+//! All-time vocabulary counts: covers every undeleted `events-*.jsonl` in the data directory, independent of time.
 //!
-//! 口径:
-//! - 被退格撤销(`undone`)的决策不计入;语音重选(`rechosen`)按改选后的文字统计。
-//! - 拼音(`pinyin`):中文及中英混合按原词保留(跳过单字);纯英文按词切分并小写归一化。
-//! - 语音(`speech`):用 `jieba-rs` 做中文分词(跳过单字),英文按非字母数字边界切分并小写归一化。
+//! Definitions:
+//! - Decisions undone by Backspace (`undone`) are not counted; speech re-choices (`rechosen`) are counted by the new text.
+//! - Pinyin (`pinyin`): Chinese and mixed Chinese-English words are kept as written (single characters skipped); pure English is split into words and lowercased.
+//! - Speech (`speech`): Chinese is segmented with `jieba-rs` (single characters skipped); English is split at non-alphanumeric boundaries and lowercased.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -269,9 +269,9 @@ mod tests {
         let dataset = Dataset {
             decisions: vec![
                 pinyin_decision(1, "拼说", false),
-                pinyin_decision(2, "的", false),      // 单字跳过
-                pinyin_decision(3, "Hello", false),   // 英文小写归一化
-                pinyin_decision(4, "撤销词", true),   // 被撤销跳过
+                pinyin_decision(2, "的", false),      // single character, skipped
+                pinyin_decision(3, "Hello", false),   // English, lowercased
+                pinyin_decision(4, "撤销词", true),   // undone, skipped
                 speech_decision(5, "今天天气不错，Hello Rust!", false),
                 speech_decision(6, "拼说真好用", false),
             ],
@@ -281,8 +281,8 @@ mod tests {
         let index = VocabIndex::build(&dataset);
         let find = |w: &str| index.items.iter().find(|e| e.word == w);
 
-        assert!(find("的").is_none(), "单字不统计");
-        assert!(find("撤销词").is_none(), "被撤销的不统计");
+        assert!(find("的").is_none(), "single characters are not counted");
+        assert!(find("撤销词").is_none(), "undone decisions are not counted");
 
         let hello = find("hello").unwrap();
         assert_eq!((hello.count, hello.pinyin, hello.speech, hello.lang), (2, 1, 1, VocabLang::En));

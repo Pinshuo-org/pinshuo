@@ -1,12 +1,12 @@
-//! 真实桌面验证:辅助进程跑在用户正在用的 KDE Plasma(KWin,Wayland)会话里,不用容器合成器。
-//! 位置不靠截图像素量(真实桌面的内容在变),而是让 KWin 自己报告窗口几何:加载一个只读的 KWin 脚本,
-//! 脚本经 D-Bus 把窗口列表(只含类名含 pinshuo 的窗口,和当前活动窗口的 id)发回,测试用 dbus-monitor 收。
-//! 屏幕布局取自 kscreen-doctor。
+//! Real desktop verification: the helper runs in the user's KDE Plasma (KWin, Wayland) session that is in use, without a container compositor.
+//! Positions are not measured from screenshot pixels (real desktop content changes); instead KWin reports the window geometry itself: a read-only KWin script is loaded,
+//! the script sends the window list over D-Bus (only windows whose class name contains pinshuo, plus the active window id), and the test receives it with dbus-monitor.
+//! The screen layout comes from kscreen-doctor.
 //!
-//! 全部 `#[ignore]`:要在真实的 KDE Wayland 会话里、用 `--ignored` 跑,会在用户的屏幕上短暂弹出卡片。
-//! 约定:卡片的窗口比内容四周各大 12 像素;卡片内容宽 360。
-//! 可选环境变量 PINSHUO_REAL_SENT_LOG=1:每发出一个 Scene 往 stderr 写一行 `PSQ-SENT seq=<n> t=[HH:MM:SS.微秒]`(UTC 墙钟,微秒),
-//! 配合 WAYLAND_DEBUG=client 的时间戳量"发出 Scene 到表面提交"的时间。
+//! All `#[ignore]`: run them with `--ignored` in a real KDE Wayland session; they briefly pop up cards on the user's screen.
+//! Convention: the card window is 12 px larger than the content on each side; card content width 360.
+//! Optional env var PINSHUO_REAL_SENT_LOG=1: each Scene sent writes a line `PSQ-SENT seq=<n> t=[HH:MM:SS.microseconds]` to stderr (UTC wall clock, microseconds),
+//! used with WAYLAND_DEBUG=client timestamps to measure the time from sending a Scene to the surface commit.
 
 use std::process::{Child, Command, Stdio};
 
@@ -28,11 +28,11 @@ struct Output {
     scale: f64,
 }
 
-/// kscreen-doctor 里启用的输出,几何是逻辑像素。
+/// Enabled outputs from kscreen-doctor; geometry is in logical pixels.
 fn outputs() -> Vec<Output> {
-    let out = Command::new("kscreen-doctor").arg("-o").output().expect("无法运行 kscreen-doctor");
+    let out = Command::new("kscreen-doctor").arg("-o").output().expect("cannot run kscreen-doctor");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    // 去掉颜色转义。
+    // Strip color escapes.
     let mut clean = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -74,7 +74,7 @@ fn outputs() -> Vec<Output> {
         }
     }
     push(current.take(), &mut result);
-    assert!(!result.is_empty(), "kscreen-doctor 没有给出启用的输出：\n{clean}");
+    assert!(!result.is_empty(), "kscreen-doctor did not report any enabled output:\n{clean}");
     result
 }
 
@@ -108,7 +108,7 @@ for (const w of workspace.windowList()) {
 rep("PSQ count=" + n);
 "#;
 
-/// 让 KWin 报告窗口:活动窗口的 id、类名含 pinshuo 的窗口的几何。只读,不改变任何窗口。
+/// Have KWin report windows: the active window id and the geometry of windows whose class name contains pinshuo. Read-only, changes no window.
 fn kwin_query(dir: &std::path::Path) -> KWinView {
     let script = dir.join("probe.js");
     std::fs::write(&script, SCRIPT).unwrap();
@@ -119,16 +119,16 @@ fn kwin_query(dir: &std::path::Path) -> KWinView {
         .stdout(mon_file)
         .stderr(Stdio::null())
         .spawn()
-        .expect("无法运行 dbus-monitor");
+        .expect("cannot run dbus-monitor");
     std::thread::sleep(Duration::from_millis(500));
     let bus = |args: &[&str]| {
-        let out = Command::new("busctl").arg("--user").arg("call").args(args).output().expect("无法运行 busctl");
-        assert!(out.status.success(), "busctl {args:?} 失败：{}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("busctl").arg("--user").arg("call").args(args).output().expect("cannot run busctl");
+        assert!(out.status.success(), "busctl {args:?} failed：{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let name = format!("pinshuo-probe-{}", std::process::id());
     let id = bus(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss", script.to_str().unwrap(), &name]);
-    let id: i64 = id.trim().trim_start_matches("i ").parse().expect("loadScript 没返回脚本号");
+    let id: i64 = id.trim().trim_start_matches("i ").parse().expect("loadScript returned no script number");
     bus(&["org.kde.KWin", &format!("/Scripting/Script{id}"), "org.kde.kwin.Script", "run"]);
     std::thread::sleep(Duration::from_millis(900));
     bus(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", &name]);
@@ -151,11 +151,11 @@ fn kwin_query(dir: &std::path::Path) -> KWinView {
             view.windows.push(KWinWindow { class, x: g[0], y: g[1], w: g[2], h: g[3] });
         }
     }
-    assert!(view.total > 0, "KWin 脚本没有回报（dbus-monitor 没收到）：\n{text}");
+    assert!(view.total > 0, "KWin script did not report (dbus-monitor received nothing):\n{text}");
     view
 }
 
-/// 现在的 UTC 时刻,格式 HH:MM:SS.微秒,与 WAYLAND_DEBUG 日志的时间戳同一种写法。
+/// The current UTC time, formatted HH:MM:SS.microseconds, the same format as the WAYLAND_DEBUG log timestamps.
 fn wall_clock() -> String {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
@@ -188,23 +188,23 @@ fn appearance(position: PanelPosition) -> FrontendMessage {
     FrontendMessage {
         message: Some(frontend_message::Message::Appearance(Appearance {
             color_scheme: ColorScheme::Light as i32,
-            font_pixel_size: Some(20), // 固定字号,卡片高度才确定(240)
+            font_pixel_size: Some(20), // fixed font size so the card height is known (240)
             fallback_position: position as i32,
             ..Default::default()
         })),
     }
 }
 
-/// KWin 里这个脚本是否已加载(经 busctl 问 org.kde.kwin.Scripting.isScriptLoaded)。
+/// Whether this script is loaded in KWin (asks org.kde.kwin.Scripting.isScriptLoaded via busctl).
 fn kwin_script_loaded(name: &str) -> bool {
     let out = std::process::Command::new("busctl")
         .args(["--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "isScriptLoaded", "s", name])
         .output()
-        .expect("无法运行 busctl");
+        .expect("cannot run busctl");
     String::from_utf8_lossy(&out.stdout).trim() == "b true"
 }
 
-/// 测试结束时卸载脚本:辅助进程被直接杀掉(Helper 的 Drop)时来不及自己卸载,不能把脚本留在用户的 KWin 里。
+/// Unload the script when the test ends: if the helper is killed directly (Helper's Drop), it has no time to unload itself, and the script must not be left in the user's KWin.
 struct UnloadScript;
 impl Drop for UnloadScript {
     fn drop(&mut self) {
@@ -225,36 +225,36 @@ async fn settle() {
 async fn expect_hello_real(inbound: &mut Streaming<HelperMessage>) {
     match recv(inbound).await {
         helper_message::Message::Hello(h) => {
-            let f = h.features.expect("Hello 缺 features");
-            assert!(f.overlay, "在 KWin 里辅助进程必须报告 overlay=true");
-            assert!(f.caret_follow, "在 KWin 里辅助进程必须报告 caret_follow=true");
-            assert!(f.locates_system_popup, "在 KWin 里脚本装得上，辅助进程必须报告 locates_system_popup=true");
+            let f = h.features.expect("Hello is missing features");
+            assert!(f.overlay, "the helper must report overlay=true in KWin");
+            assert!(f.caret_follow, "the helper must report caret_follow=true in KWin");
+            assert!(f.locates_system_popup, "the script installs in KWin, so the helper must report locates_system_popup=true");
             assert!(f.mouse_pick);
         }
-        other => panic!("期望 HelperHello，收到 {other:?}"),
+        other => panic!("expected HelperHello, got {other:?}"),
     }
 }
 
 fn only_window(view: &KWinView) -> &KWinWindow {
-    assert_eq!(view.windows.len(), 1, "KWin 里应当恰有一个辅助进程的窗口，实际 {:?}", view.windows);
+    assert_eq!(view.windows.len(), 1, "KWin should have exactly one helper window, got {:?}", view.windows);
     &view.windows[0]
 }
 
-/// 在每块启用的输出上:卡片在光标下方、靠近底缘时翻到上方、靠近右缘时被夹进屏幕、收起后消失、焦点不变。
+/// On every enabled output: the card is below the caret, flips above it near the bottom edge, is clamped inside the screen near the right edge, disappears after hiding, and focus does not change.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出卡片）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up a card on screen)"]
 async fn real_kwin_card_follows_the_caret_on_every_output() {
     let tmp = tempfile::tempdir().unwrap();
     let outs = outputs();
     eprintln!("outputs: {outs:?}");
     let before = kwin_query(tmp.path());
-    assert!(before.windows.is_empty(), "测试开始前就有 pinshuo 窗口：{:?}", before.windows);
+    assert!(before.windows.is_empty(), "pinshuo windows exist before the test starts: {:?}", before.windows);
 
     let _unload = UnloadScript;
     let helper = Helper::spawn("real-kwin").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_real(&mut inbound).await;
-    assert!(kwin_script_loaded("pinshuo-caret"), "辅助进程应该已经把定位脚本装进了 KWin");
+    assert!(kwin_script_loaded("pinshuo-caret"), "the helper should have installed the caret script into KWin");
     tx.send(appearance(PanelPosition::Unspecified)).await.unwrap();
 
     let mut seq = 0;
@@ -263,7 +263,7 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         *seq
     };
     for o in &outs {
-        // 1) 下方。窗口原点 = 卡片原点 - 14(阴影边);卡片左缘在光标左缘左 6 像素,上缘 = 光标底 + 6。窗口大小固定为卡片最大的样子。
+        // 1) Below. Window origin = card origin - 14 (shadow margin); card left edge 6 px left of the caret's left edge, top edge = caret bottom + 6. Window size is fixed at the card's maximum.
         let (cx, cy) = (o.x + 400, o.y + 300);
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -272,11 +272,11 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: below -> {:?} class={} (scale {})", o.name, (w.x, w.y, w.w, w.h), w.class, o.scale);
-        assert_eq!((w.x, w.y), (cx - 6 - 14, cy + 20 + 6 - 14), "{}: 卡片没有在光标下方、左缘在光标左 6 像素", o.name);
-        assert_eq!(w.w, 560 + 28, "{}: 窗口宽度（固定）", o.name);
-        assert_eq!(view.active, before.active, "{}: 显示卡片改变了活动窗口", o.name);
+        assert_eq!((w.x, w.y), (cx - 6 - 14, cy + 20 + 6 - 14), "{}: card is not below the caret, or its left edge is not 6 px left of the caret", o.name);
+        assert_eq!(w.w, 560 + 28, "{}: window width (fixed)", o.name);
+        assert_eq!(view.active, before.active, "{}: showing the card changed the active window", o.name);
 
-        // 2) 靠近底缘:翻到光标上方,卡片底 = 光标顶 - 6。窗口按卡片最大高度(354)摆,卡片贴着窗口下沿,所以窗口顶 = 光标顶 - 6 - 354 - 14。
+        // 2) Near the bottom edge: flips above the caret, card bottom = caret top - 6. The window is placed by the card's maximum height (354) and the card sits against the window's bottom edge, so window top = caret top - 6 - 354 - 14.
         let cy = o.y + o.h - 30;
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -285,9 +285,9 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{}: flip -> {:?}", o.name, (w.x, w.y, w.w, w.h));
-        assert_eq!(w.y, cy - 6 - 354 - 14, "{}: 下方放不下，卡片应翻到光标上方", o.name);
+        assert_eq!(w.y, cy - 6 - 354 - 14, "{}: no room below, the card should flip above the caret", o.name);
 
-        // 3) 靠近右缘:卡片右缘夹在输出右缘内 8 像素。卡片宽度随内容(240 到 560),窗口宽度固定,所以只能查范围。
+        // 3) Near the right edge: card right edge is clamped 8 px inside the output's right edge. Card width follows the content (240 to 560) and window width is fixed, so only the range can be checked.
         let (cx, cy) = (o.x + o.w - 10, o.y + 300);
         tx.send(placement(cx, cy, 2, 20, &o.name)).await.unwrap();
         send_scene(&tx, card_scene(sample(&mut seq))).await;
@@ -299,25 +299,25 @@ async fn real_kwin_card_follows_the_caret_on_every_output() {
         let card_left = w.x + 14;
         assert!(
             card_left >= o.x + o.w - 8 - 560 && card_left <= o.x + o.w - 8 - 240,
-            "{}: 卡片应被夹进输出右缘内 8 像素（卡片左缘 {card_left}，输出右缘 {}）",
+            "{}: card should be clamped 8 px inside the output's right edge (card left edge {card_left}, output right edge {})",
             o.name,
             o.x + o.w
         );
     }
 
-    // 收起:窗口消失,焦点还是原来的窗口。
+    // Hide: the window disappears, and focus stays on the original window.
     send_scene(&tx, Scene { seq: sample(&mut seq), exit: ExitStyle::Immediate as i32, ..Default::default() }).await;
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Hidden as i32);
     settle().await;
     let view = kwin_query(tmp.path());
-    assert!(view.windows.is_empty(), "收起后 KWin 里还有辅助进程的窗口：{:?}", view.windows);
-    assert_eq!(view.active, before.active, "收起后活动窗口变了");
+    assert!(view.windows.is_empty(), "helper windows still in KWin after hiding: {:?}", view.windows);
+    assert_eq!(view.active, before.active, "active window changed after hiding");
 }
 
-/// 语音面板没有光标:指定输出时水平居中于该输出,垂直按回退位置:上中(默认,胶囊上沿在 12% 屏高处,不小于 36)、中、下中(下沿离屏幕下沿 36)。
-/// 窗口比胶囊四周各大 24 像素,小档位胶囊高 52,窗口高 100、宽 608。
+/// Voice panel with no caret: when an output is given, it is centered horizontally on that output; vertically it uses the fallback position: upper-middle (default, capsule top edge at 12% of the screen height, not less than 36), middle, lower-middle (bottom edge 36 px from the screen bottom).
+/// The window is 24 px larger than the capsule on each side; capsule height 52 at the small size; window height 100, width 608.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出面板）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up a panel on screen)"]
 async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
     let tmp = tempfile::tempdir().unwrap();
     let outs = outputs();
@@ -338,23 +338,23 @@ async fn real_kwin_voice_panel_uses_the_fallback_position_on_each_output() {
             let w = only_window(&view);
             let cx = w.x + w.w / 2;
             eprintln!("{} {:?}: window {:?}", o.name, position, (w.x, w.y, w.w, w.h));
-            assert!((cx - (o.x + o.w / 2)).abs() <= 1, "{}: 面板没有水平居中（中心 {cx}，输出中心 {}）", o.name, o.x + o.w / 2);
+            assert!((cx - (o.x + o.w / 2)).abs() <= 1, "{}: panel is not horizontally centered (center {cx}, output center {})", o.name, o.x + o.w / 2);
             let capsule_top = (w.y + 24) as f64;
             let capsule_bottom = capsule_top + 52.0;
             let (got, expect, what) = match position {
-                PanelPosition::Middle => ((capsule_top + capsule_bottom) / 2.0, o.y as f64 + o.h as f64 / 2.0, "中：胶囊中心"),
-                PanelPosition::LowerMiddle => (capsule_bottom, o.y as f64 + o.h as f64 - 36.0, "下中：胶囊下沿"),
-                _ => (capsule_top, o.y as f64 + (o.h as f64 * 0.12).max(36.0), "上中：胶囊上沿"),
+                PanelPosition::Middle => ((capsule_top + capsule_bottom) / 2.0, o.y as f64 + o.h as f64 / 2.0, "middle: capsule center"),
+                PanelPosition::LowerMiddle => (capsule_bottom, o.y as f64 + o.h as f64 - 36.0, "lower-middle: capsule bottom edge"),
+                _ => (capsule_top, o.y as f64 + (o.h as f64 * 0.12).max(36.0), "upper-middle: capsule top edge"),
             };
-            assert!((got - expect).abs() <= 2.0, "{}: {what} {got}，期望约 {expect}", o.name);
+            assert!((got - expect).abs() <= 2.0, "{}: {what} {got}，expected about {expect}", o.name);
         }
     }
 }
 
-/// 多引擎面板在真实 KWin 里:通道视图、选择卡、四引擎合并卡各弹出一次,每次都只有一个 pinshuo 窗口,窗口里有内容(宽高都大于 0),
-/// 并用 spectacle 截下整块屏幕(只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 multi-shots)里供肉眼核对。
+/// Multi-engine panel in real KWin: the lane view, a choice card, and a four-engine merged card each pop up once; each time there is exactly one pinshuo window, with content (width and height both above 0),
+/// and spectacle captures the whole screen (read-only, no clicks or input), saved to `PINSHUO_REAL_SHOTS` (default multi-shots in the current directory) for visual checking.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出多引擎面板）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up a multi-engine panel on screen)"]
 async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
     let tmp = tempfile::tempdir().unwrap();
     let shots = std::path::PathBuf::from(std::env::var("PINSHUO_REAL_SHOTS").unwrap_or_else(|_| "multi-shots".into()));
@@ -409,18 +409,18 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
-        assert!(w.w > 300 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        assert!(w.w > 300 && w.h > 80, "{name}: window too small {:?}", (w.w, w.h));
         let png = shots.join(format!("real-{name}.png"));
-        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
-        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("cannot run spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle did not capture the screen");
     }
 }
 
-/// 重复的差异只展示一次(决策 0040)在真实 KWin 里:两个引擎都把"哈基"读得前后一致(一个全读"哈基",一个全读"哈吉"),整句出现三次,
-/// 选择卡只标第一处,标题是"1 处不同";再来一张四引擎的长句。每次都只有一个 pinshuo 窗口,并用 spectacle 截下整块屏幕
-/// (只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 repeat-shots)里供肉眼核对。
+/// Repeated differences are shown only once (decision 0040), in real KWin: two engines each read "哈基" consistently (one reads all of them as "哈基", the other all as "哈吉"), the whole sentence appears three times,
+/// the choice card marks only the first occurrence, with the title "1 处不同"; then a long four-engine sentence. Each time there is exactly one pinshuo window, and spectacle captures the whole screen
+/// (read-only, no clicks or input), saved to `PINSHUO_REAL_SHOTS` (default repeat-shots in the current directory) for visual checking.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出选择卡）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up a choice card on screen)"]
 async fn real_kwin_repeated_difference_choice_is_shown_once_and_can_be_captured() {
     let tmp = tempfile::tempdir().unwrap();
     let shots = std::path::PathBuf::from(std::env::var("PINSHUO_REAL_SHOTS").unwrap_or_else(|_| "repeat-shots".into()));
@@ -471,18 +471,18 @@ async fn real_kwin_repeated_difference_choice_is_shown_once_and_can_be_captured(
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
-        assert!(w.w > 300 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        assert!(w.w > 300 && w.h > 80, "{name}: window too small {:?}", (w.w, w.h));
         let png = shots.join(format!("real-{name}.png"));
-        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
-        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("cannot run spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle did not capture the screen");
     }
 }
 
-/// 多拼音后端的候选卡片在真实 KWin 里(决策 0014):三路都在、高亮第二项、一路退出,各弹出一次,每次都只有一个 pinshuo 窗口,
-/// 并用 spectacle 截下整块屏幕(只读,不点击不输入),放在 `PINSHUO_REAL_SHOTS`(默认当前目录下的 pinyin-shots)里供肉眼核对。
-/// 光标放在第一块输出的 (400, 300) 处:卡片摆在它下方。
+/// Candidate cards from multi-pinyin backends in real KWin (decision 0014): all three lanes present, second item highlighted, one lane drops out; each pops up once, each time with exactly one pinshuo window,
+/// and spectacle captures the whole screen (read-only, no clicks or input), saved to `PINSHUO_REAL_SHOTS` (default pinyin-shots in the current directory) for visual checking.
+/// The caret is at (400, 300) on the first output: the card is placed below it.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出拼音候选卡片）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up pinyin candidate cards on screen)"]
 async fn real_kwin_multi_pinyin_card_shows_and_can_be_captured() {
     use pinshuo_proto::client::PreferredReason;
     let tmp = tempfile::tempdir().unwrap();
@@ -517,23 +517,23 @@ async fn real_kwin_multi_pinyin_card_shows_and_can_be_captured() {
         let r = next_result(&mut inbound).await;
         assert_eq!((r.seq, r.state), (seq, DisplayState::Shown as i32), "{name}");
         settle().await;
-        // 退出那一幕的抖动有 460 毫秒:再等一会儿,截到的是落定后的样子。
+        // The shake in the drop-out scene lasts 460 ms: wait a little longer so the capture shows the settled state.
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let view = kwin_query(tmp.path());
         let w = only_window(&view);
         eprintln!("{name}: window {:?}", (w.x, w.y, w.w, w.h));
-        assert!(w.w > 200 && w.h > 80, "{name}: 窗口太小 {:?}", (w.w, w.h));
+        assert!(w.w > 200 && w.h > 80, "{name}: window too small {:?}", (w.w, w.h));
         let png = shots.join(format!("real-{name}.png"));
-        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("无法运行 spectacle");
-        assert!(st.success() && png.exists(), "{name}: spectacle 没有截到屏幕");
+        let st = Command::new("spectacle").args(["-b", "-n", "-f", "-o"]).arg(&png).status().expect("cannot run spectacle");
+        assert!(st.success() && png.exists(), "{name}: spectacle did not capture the screen");
     }
 }
 
-/// 悬浮工具栏和设置窗口:工具栏出现在某块输出的右下(距右 48、距底 140),只有它一个 pinshuo 窗口,活动窗口不变;
-/// OpenSettings 之后多出一个设置窗口(780x620);撤回工具栏后只剩设置窗口。用的是临时的配置目录和位置文件,不碰用户的设置。
-/// 拖动没有测:不往用户的桌面注入指针事件。
+/// Floating toolbar and settings window: the toolbar appears at the bottom-right of an output (48 px from the right, 140 px from the bottom), it is the only pinshuo window, and the active window does not change;
+/// after OpenSettings a settings window (780x620) is added; after withdrawing the toolbar only the settings window remains. Uses a temporary config dir and position file, and does not touch the user's settings.
+/// Dragging is not tested: no pointer events are injected into the user's desktop.
 #[tokio::test]
-#[ignore = "需要真实的 KDE Wayland 会话（会在屏幕上短暂弹出工具栏和设置窗口）"]
+#[ignore = "needs a real KDE Wayland session (briefly pops up the toolbar and settings window on screen)"]
 async fn real_kwin_toolbar_appears_bottom_right_and_settings_window_opens() {
     let tmp = tempfile::tempdir().unwrap();
     let outs = outputs();
@@ -544,30 +544,30 @@ async fn real_kwin_toolbar_appears_bottom_right_and_settings_window_opens() {
     let helper = Helper::spawn_with_env("real-kwin-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", pos.to_str().unwrap())]).await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_real(&mut inbound).await;
-    // 辅助进程起来之后才查(KWin 脚本探针在没有辅助进程的时候有时收不到回报):此时还没有可见的窗口。
+    // Check only after the helper is up (the KWin script probe sometimes gets no reply without a helper): there are no visible windows yet.
     let before = kwin_query(tmp.path());
-    assert!(before.windows.is_empty(), "显示工具栏之前就有 pinshuo 窗口：{:?}", before.windows);
+    assert!(before.windows.is_empty(), "pinshuo windows exist before the toolbar is shown: {:?}", before.windows);
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, ..Default::default() })) }).await.unwrap();
     settle().await;
     let view = kwin_query(tmp.path());
     let t = only_window(&view);
     eprintln!("toolbar window {:?}", (t.x, t.y, t.w, t.h));
     let on = outs.iter().find(|o| (t.x + t.w - (o.x + o.w) + 48).abs() <= 2 && (t.y + t.h - (o.y + o.h) + 140).abs() <= 2);
-    assert!(on.is_some(), "工具栏窗口 {:?} 不在任何输出的右下（距右 48、距底 140）；输出 {outs:?}", (t.x, t.y, t.w, t.h));
-    assert_eq!(t.h, 52, "胶囊高度");
-    assert_eq!(view.active, before.active, "显示工具栏改变了活动窗口");
+    assert!(on.is_some(), "toolbar window {:?} is not at the bottom-right of any output (48 px from the right, 140 px from the bottom); outputs {outs:?}", (t.x, t.y, t.w, t.h));
+    assert_eq!(t.h, 52, "capsule height");
+    assert_eq!(view.active, before.active, "showing the toolbar changed the active window");
 
     tx.send(FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: "toolbar".into() })) }).await.unwrap();
     settle().await;
     let view = kwin_query(tmp.path());
-    assert_eq!(view.windows.len(), 2, "OpenSettings 之后应有工具栏和设置两个窗口：{:?}", view.windows);
-    let settings = view.windows.iter().find(|w| w.w >= 600 && w.h >= 400).expect("没有设置窗口");
+    assert_eq!(view.windows.len(), 2, "after OpenSettings there should be two windows, the toolbar and settings: {:?}", view.windows);
+    let settings = view.windows.iter().find(|w| w.w >= 600 && w.h >= 400).expect("no settings window");
     eprintln!("settings window {:?}", (settings.x, settings.y, settings.w, settings.h));
-    assert!(view.windows.iter().any(|w| w.h == 52), "工具栏窗口不见了");
+    assert!(view.windows.iter().any(|w| w.h == 52), "toolbar window is gone");
 
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: false, ..Default::default() })) }).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(2500)).await; // 0.8 秒宽限加淡出
+    tokio::time::sleep(Duration::from_millis(2500)).await; // 0.8 s grace period plus fade-out
     let view = kwin_query(tmp.path());
-    assert_eq!(view.windows.len(), 1, "撤回工具栏后应只剩设置窗口：{:?}", view.windows);
-    assert!(view.windows[0].w >= 600, "剩下的应是设置窗口：{:?}", view.windows);
+    assert_eq!(view.windows.len(), 1, "only the settings window should remain after withdrawing the toolbar: {:?}", view.windows);
+    assert!(view.windows[0].w >= 600, "the remaining window should be the settings window: {:?}", view.windows);
 }

@@ -1,12 +1,12 @@
-//! 语音探针:对运行中的 Gateway 做一段语音(按住、松开、等结果),把事件打印出来。
+//! Speech probe: performs one speech input against a running Gateway (press, release, wait for the result) and prints the events.
 //!
 //! ```text
 //! cargo run -p pinshuo-gateway --example speech_probe -- --addr unix:/run/user/1000/pinshuo/gateway.sock \
 //!     --hold-ms 3000 --choose 1
 //! ```
 //!
-//! 用于在真机上端到端检查多引擎语音:每路的状态、选择卡、自动选择或指定确认某一项。
-//! 识别文字会打印出来,所以只对合成的测试语音使用。退出码:0 收到 ENDED;1 失败;2 参数无效。
+//! Used to check multi-engine speech end to end on real hardware: the status of each path, the choice card, and automatic selection or confirming a specific item.
+//! Recognized text is printed, so use it only with synthetic test speech. Exit codes: 0 ENDED received; 1 failure; 2 invalid arguments.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,22 +26,22 @@ use tower::service_fn;
 
 #[derive(Debug, Parser)]
 struct Cli {
-    /// Gateway 地址:unix:/绝对路径
+    /// Gateway address: unix:/absolute/path
     #[arg(long)]
     addr: String,
-    /// 按住多久(毫秒)再松开
+    /// How long to hold the key before releasing (milliseconds)
     #[arg(long, default_value_t = 3000)]
     hold_ms: u64,
-    /// 出现选择卡后立即确认这一项(从 0 起);不给则等倒计时自动选择
+    /// Confirm this item right after the choice card appears (0-based); if not given, wait for the countdown to auto-select
     #[arg(long)]
     choose: Option<u32>,
-    /// 出现选择卡后先把高亮移到这一项,再等倒计时(验证 MOVE 停止倒计时)
+    /// After the choice card appears, first move the highlight to this item, then wait for the countdown (verifies that MOVE stops the countdown)
     #[arg(long)]
     move_to: Option<u32>,
-    /// 不做语音,改测拼音:依次按这些字母(例如 nihao),打印预编辑和第一页候选,再选第一个候选并打印上屏文字
+    /// No speech; test pinyin instead: press these letters in turn (e.g. nihao), print the preedit and the first page of candidates, then select the first candidate and print the committed text
     #[arg(long)]
     pinyin: Option<String>,
-    /// 整段的等待上限(毫秒)
+    /// Upper bound for waiting on the whole run (milliseconds)
     #[arg(long, default_value_t = 30000)]
     timeout_ms: u64,
 }
@@ -50,13 +50,13 @@ struct Cli {
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let Some(path) = cli.addr.strip_prefix("unix:") else {
-        eprintln!("--addr 只支持 unix:/绝对路径");
+        eprintln!("--addr only supports unix:/absolute/path");
         return std::process::ExitCode::from(2);
     };
     match run(&cli, PathBuf::from(path)).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("失败:{message}");
+            eprintln!("failed: {message}");
             std::process::ExitCode::from(1)
         }
     }
@@ -70,7 +70,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
             async move { UnixStream::connect(path).await.map(TokioIo::new) }
         }))
         .await
-        .map_err(|e| format!("连接 Gateway:{e}"))?;
+        .map_err(|e| format!("connect to Gateway: {e}"))?;
     let mut client = ClientServiceClient::new(channel);
 
     let opened = client
@@ -105,7 +105,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
         })
         .await
         .map_err(|e| e.to_string())?;
-    println!("{} 按下", stamp());
+    println!("{} press", stamp());
     let release_at = tokio::time::Instant::now() + Duration::from_millis(cli.hold_ms);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(cli.timeout_ms);
     let mut released = false;
@@ -121,7 +121,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                 })
                 .await
                 .map_err(|e| e.to_string())?;
-            println!("{} 松开", stamp());
+            println!("{} release", stamp());
             released = true;
         }
         let wait = if released {
@@ -130,16 +130,16 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
             release_at.min(deadline)
         };
         let message = match tokio::time::timeout_at(wait, events.message()).await {
-            Err(_) if tokio::time::Instant::now() >= deadline => return Err("等待超时".into()),
+            Err(_) if tokio::time::Instant::now() >= deadline => return Err("wait timed out".into()),
             Err(_) => continue,
             Ok(message) => message
                 .map_err(|e| e.to_string())?
-                .ok_or("事件流提前结束")?,
+                .ok_or("event stream ended early")?,
         };
         match message.event {
             Some(session_event::Event::SpeechPhase(phase)) => {
                 let phase = SpeechPhase::try_from(phase).unwrap_or(SpeechPhase::Unspecified);
-                println!("{} 阶段 {phase:?}", stamp());
+                println!("{} phase {phase:?}", stamp());
                 if phase == SpeechPhase::Ended {
                     return Ok(());
                 }
@@ -159,13 +159,13 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                     .collect::<Vec<_>>()
                     .join("  ");
                 if line != last_lanes {
-                    println!("{} 通道 {line}", stamp());
+                    println!("{} channel {line}", stamp());
                     last_lanes = line;
                 }
             }
             Some(session_event::Event::SpeechChoice(choice)) => {
                 println!(
-                    "{} 选择卡 #{} 高亮 {} 自动 {} 倒计时 {}/{}ms 不同处 {}",
+                    "{} choice card #{} highlight {} auto {} countdown {}/{}ms differs {}",
                     stamp(),
                     choice.choice_id,
                     choice.highlight,
@@ -189,7 +189,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                         })
                         .await
                         .map_err(|e| e.to_string())?;
-                    println!("{} 移动高亮到 {index}", stamp());
+                    println!("{} move highlight to {index}", stamp());
                 } else if let (Some(index), false) = (cli.choose, confirmed) {
                     confirmed = true;
                     client
@@ -202,22 +202,22 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                         })
                         .await
                         .map_err(|e| e.to_string())?;
-                    println!("{} 确认 {index}", stamp());
+                    println!("{} confirm {index}", stamp());
                 }
             }
             Some(session_event::Event::Draft(draft)) => {
-                println!("{} 草稿 “{}”", stamp(), draft.text)
+                println!("{} draft “{}”", stamp(), draft.text)
             }
             Some(session_event::Event::FinalResult(fin)) => {
-                println!("{} 最终 “{}”", stamp(), fin.text)
+                println!("{} final “{}”", stamp(), fin.text)
             }
-            Some(session_event::Event::NoSpeech(_)) => println!("{} 无语音", stamp()),
+            Some(session_event::Event::NoSpeech(_)) => println!("{} no speech", stamp()),
             Some(session_event::Event::SpeechError(error)) => {
-                println!("{} 错误 {:?} {}", stamp(), error.code(), error.message)
+                println!("{} error {:?} {}", stamp(), error.code(), error.message)
             }
             Some(session_event::Event::Status(status)) => {
                 println!(
-                    "{} 能力 {:?} usable={} {}",
+                    "{} capability {:?} usable={} {}",
                     stamp(),
                     status.capability(),
                     status.usable,
@@ -229,13 +229,13 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
     }
 }
 
-/// 拼音探针:按字母,打印预编辑和第一页候选,选第一个候选。
+/// Pinyin probe: presses letters, prints the preedit and the first page of candidates, then selects the first candidate.
 async fn pinyin(
     client: &mut ClientServiceClient<tonic::transport::Channel>,
     session_id: &str,
     letters: &str,
 ) -> Result<(), String> {
-    // 拼音事件流(与语音的 SessionEvents 分开):候选在后台读深整合后,更新从这里推来。
+    // Pinyin event stream (separate from the speech SessionEvents): after the background deep read is merged, updates are pushed from here.
     let mut events = client
         .pinyin_events(PinyinEventsRequest {
             session_id: session_id.to_string(),
@@ -247,7 +247,7 @@ async fn pinyin(
     let describe = |page: &pinshuo_proto::client::CandidatePage| {
         let lanes: Vec<String> = page.lanes.iter().map(|l| format!("{}:{:?}", l.engine_id, l.state())).collect();
         format!(
-            "快照 {} 共 {} 项 {} 页  第 1 页 [{}]  路 [{}]",
+            "snapshot {} total {} items {} pages  page 1 [{}]  paths [{}]",
             page.snapshot,
             page.total,
             page.page_count,
@@ -272,12 +272,12 @@ async fn pinyin(
         match response.outcome {
             Some(pinyin_key_response::Outcome::Result(result)) => {
                 let detail = result.page.as_ref().map(|p| describe(p)).unwrap_or_default();
-                println!("按 {letter} ({:>4}ms)  预编辑 {:?}  {detail}", sent.elapsed().as_millis(), result.preedit);
+                println!("key {letter} ({:>4}ms)  preedit {:?}  {detail}", sent.elapsed().as_millis(), result.preedit);
             }
             other => return Err(format!("PinyinKey:{other:?}")),
         }
     }
-    // 停下来:等后台读深。最后一次按键之后的更新才是读深的结果。
+    // Stop and wait for the background deep read. Only the update after the last key press is the deep-read result.
     let wait = tokio::time::Instant::now() + Duration::from_millis(3000);
     loop {
         match tokio::time::timeout_at(wait, events.message()).await {
@@ -287,10 +287,10 @@ async fn pinyin(
             Ok(Ok(Some(event))) => match event.event {
                 Some(pinyin_event::Event::CandidatesUpdated(update)) => {
                     let detail = update.page.as_ref().map(|p| describe(p)).unwrap_or_default();
-                    println!("{:>6}ms 事件 候选更新  {detail}", start.elapsed().as_millis());
+                    println!("{:>6}ms event candidate update  {detail}", start.elapsed().as_millis());
                 }
-                Some(pinyin_event::Event::CompositionLost(_)) => println!("事件 组合丢失"),
-                other => println!("事件 {other:?}"),
+                Some(pinyin_event::Event::CompositionLost(_)) => println!("event composition lost"),
+                other => println!("event {other:?}"),
             },
         }
     }
@@ -306,7 +306,7 @@ async fn pinyin(
     match response.outcome {
         Some(pinyin_select_response::Outcome::Result(result)) => {
             println!(
-                "选第 1 个 -> {:?} 上屏 {:?} 余下预编辑 {:?}",
+                "select 1st -> {:?} commit {:?} remaining preedit {:?}",
                 result.code(),
                 result.commit_text,
                 result.preedit

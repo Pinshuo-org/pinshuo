@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-proto"
-description = "拼说协议的生成代码:引擎协议(engine)、客户端协议(client)和界面协议(ui)。"
+description = "Generated code for the Pinshuo protocols: engine protocol (engine), client protocol (client) and UI protocol (ui)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,5 +18,5 @@ protoc-bin-vendored.workspace = true
 tonic-prost-build.workspace = true
 
 [dev-dependencies]
-# 测试用的假服务需要 mpsc 通道(tokio 的 sync 特性),这里只为测试追加。
+# The fake services used by tests need mpsc channels (tokio's sync feature); this is added here for tests only.
 tokio = { workspace = true, features = ["sync"] }

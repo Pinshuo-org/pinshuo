@@ -1,5 +1,5 @@
-//! 个人词库的离线命令(决策 0037):`pinshuo-gateway --lexicon-forget <文字>`、`--lexicon-clear`。
-//! 跑真的二进制,对着临时文件;检查文件内容、退出码和输出里只有条数。
+//! Offline commands for the personal lexicon (decision 0037): `pinshuo-gateway --lexicon-forget <text>`, `--lexicon-clear`.
+//! Runs the real binary against temporary files; checks the file contents, the exit code, and that the output has only counts.
 //! `cargo test -p pinshuo-gateway --test lexicon_cli`
 
 use std::fs;
@@ -52,16 +52,16 @@ fn lexicon_cli_forget_and_clear_edit_the_file() {
     let out = run(&["--config", config, "--lexicon-forget", "拼说"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
-    assert!(stdout.contains("删除了 1 条") && stdout.contains("剩 1 条"), "{stdout}");
-    assert!(!stdout.contains("拼说") && !stdout.contains("pinshuo"), "输出里只有条数:{stdout}");
+    assert!(stdout.contains("removed 1 entries") && stdout.contains("1 left"), "{stdout}");
+    assert!(!stdout.contains("拼说") && !stdout.contains("pinshuo"), "the output has only counts:{stdout}");
     let left = fs::read_to_string(&file).unwrap();
     assert!(!left.contains("拼说") && left.contains("输入法"), "{left}");
 
     let out = run(&["--config", config, "--lexicon-clear"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(text(&out.stdout).contains("删除了 1 条,剩 0 条"));
+    assert!(text(&out.stdout).contains("removed 1 entries, 0 left"));
     let left = fs::read_to_string(&file).unwrap();
-    assert_eq!(left.lines().count(), 1, "只剩版本头:{left}");
+    assert_eq!(left.lines().count(), 1, "only the version header is left:{left}");
     assert!(!left.contains("输入法"));
 }
 
@@ -71,7 +71,7 @@ fn lexicon_cli_refuses_while_the_lock_is_held() {
     let file = dir.path().join("lexicon.jsonl");
     seed(&file);
     let config = write_config(dir.path(), &file);
-    // 模拟 Gateway 持有建议锁。
+    // Simulates the Gateway holding the advisory lock.
     let lock = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -84,12 +84,12 @@ fn lexicon_cli_refuses_while_the_lock_is_held() {
     let out = run(&["--config", config.to_str().unwrap(), "--lexicon-clear"]);
     assert!(!out.status.success());
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("正被 Gateway 使用"), "{stderr}");
-    assert_eq!(fs::read_to_string(&file).unwrap(), before, "拒绝时一个字都不能改");
+    assert!(stderr.contains("in use by the Gateway"), "{stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), before, "nothing may be changed when refused");
     drop(lock);
 
     let out = run(&["--config", config.to_str().unwrap(), "--lexicon-clear"]);
-    assert!(out.status.success(), "放开锁之后可以:{}", text(&out.stderr));
+    assert!(out.status.success(), "allowed once the lock is released:{}", text(&out.stderr));
 }
 
 #[test]
@@ -106,5 +106,5 @@ fn lexicon_cli_with_the_path_off_has_no_file_to_edit() {
     .unwrap();
     let out = run(&["--config", config.to_str().unwrap(), "--lexicon-clear"]);
     assert!(!out.status.success());
-    assert!(text(&out.stderr).contains("没有词库文件可用"));
+    assert!(text(&out.stderr).contains("no lexicon file available"));
 }

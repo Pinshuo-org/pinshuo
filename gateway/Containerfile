@@ -1,32 +1,32 @@
-# 拼说 Gateway 容器(gateway)。登记后端、发现能力、健康检查与降级,并提供前端 gRPC 服务(ClientService)。
+# Pinshuo Gateway container (gateway). Registers backends, discovers capabilities, health-checks and degrades, and serves the frontend gRPC service (ClientService).
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run from the repository root repos/pinshuo; the context is the repository root; rootless podman):
 #   podman build -f gateway/Containerfile -t pinshuo-gateway:local .
 #
-# 镜像里只放二进制和默认配置示例(/etc/pinshuo/gateway.toml);实际运行时可挂载自己的配置和 /run/pinshuo 目录。
-# 前端通过挂载进来的 Unix socket(/run/pinshuo/gateway.sock)连接,不对外暴露 TCP 端口。
-# 运行镜像不带完整的 Fedora 基础层(约 199 MB),只用 dnf --installroot 装进最小根文件系统:glibc、libgcc,再从 scratch 起。
-# 入口是二进制本身,镜像里没有 shell(要在它上面加脚本或工具,见 deploy/windows/gateway-win.Containerfile)。
+# The image only holds the binary and the default example config (/etc/pinshuo/gateway.toml); at run time you can mount your own config and the /run/pinshuo directory.
+# The frontend connects through the mounted Unix socket (/run/pinshuo/gateway.sock); no TCP port is exposed.
+# The runtime image does not include the full Fedora base layer (about 199 MB); it installs only glibc and libgcc into a minimal root filesystem with dnf --installroot, then starts from scratch.
+# The entrypoint is the binary itself, and the image has no shell (to add scripts or tools on top of it, see deploy/windows/gateway-win.Containerfile).
 
 ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
 ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
 
-# ---- 构建阶段:官方 Rust 镜像编译二进制 ----
+# ---- Build stage: compile the binary with the official Rust image ----
 FROM ${BUILDER_IMAGE} AS build
 WORKDIR /src
 COPY . .
-# 用缓存挂载保留 cargo 注册表和 target/:源码改动后只重编改动的部分,层缓存失效时也不用从头编。
-# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。
+# Cache mounts keep the cargo registry and target/: after source changes only the changed parts are rebuilt, and a layer cache miss does not force a full rebuild.
+# protoc is provided by protoc-bin-vendored; no system protoc needs to be installed.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --profile container --locked -p pinshuo-gateway -p pinshuo-healthcheck \
     && install -D -m 0755 target/container/pinshuo-gateway /out/pinshuo-gateway \
     && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck
 
-# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+# ---- Minimal root filesystem: install only the packages needed at run time (no weak dependencies, no docs), then clear the package cache ----
 FROM ${RUNTIME_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. Fedora package cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (3-second probe; skipped automatically on the public internet and in CI, and no internal address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -34,12 +34,12 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# pulseaudio-utils 只为 parec:声明了 audio-input 的后端在场时,Gateway 用它采集麦克风(决策 0045,gateway.toml 的 speech_audio_command)。
-# 要采集还得把宿主机的 PulseAudio/PipeWire socket 挂进来并设 PULSE_SERVER(deploy/pinshuo.sh 在 PINSHUO_AUDIO_INPUT=1 时做)。
-# Gateway 本身只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec(Gateway 不链接它):删掉。
-# 解析主机名用的 libnss_files、libnss_dns 留着。包数据库(rpmdb)也删了,代价是镜像扫描工具认不出里面的 Fedora 包版本。
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
-# releasever 取自基础镜像,--build-arg RUNTIME_IMAGE 换成别的 Fedora 版本时也对得上。
+# pulseaudio-utils is only for parec: when a backend declaring audio-input is present, the Gateway uses it to capture the microphone (decision 0045, speech_audio_command in gateway.toml).
+# Capture also requires mounting the host's PulseAudio/PipeWire socket and setting PULSE_SERVER (deploy/pinshuo.sh does this when PINSHUO_AUDIO_INPUT=1).
+# The Gateway itself only uses glibc and libgcc_s. The Rust program needs no iconv, locale sources, glibc's bundled command-line tools or libmvec (the Gateway does not link it), so they are removed.
+# libnss_files and libnss_dns, used for host name resolution, are kept. The package database (rpmdb) is also removed; the cost is that image scanners cannot identify the Fedora package versions inside.
+# zchunk=False: the mirror's zchunk metadata occasionally fails to read (Checksum error ... Unable to read zchunk lead); with it off, full metadata is used instead.
+# releasever is taken from the base image, so it still matches when --build-arg RUNTIME_IMAGE is switched to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       install glibc libgcc pulseaudio-utils \
@@ -55,22 +55,22 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
     && install -d -m 0755 /rootfs/etc/pinshuo
 
-# ---- 运行阶段:最小根文件系统 + 非 root 用户 ----
+# ---- Runtime stage: minimal root filesystem + non-root user ----
 FROM scratch
 COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 COPY --from=build /out/pinshuo-gateway /usr/local/bin/pinshuo-gateway
-# 健康检查程序(tools/pinshuo-healthcheck):镜像里没有 shell,所以用一个小二进制。Gateway 说的是客户端协议,用 --connect-only 只检查 socket 可连。
-# 健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令。检查在 compose 的 healthcheck 和
-# deploy/pinshuo.sh 的 --health-cmd 里定义(命令都是 pinshuo-healthcheck <socket>),见 deploy/README.md。
+# Health-check program (tools/pinshuo-healthcheck): the image has no shell, so a small binary is used. The Gateway speaks the client protocol; --connect-only only checks that the socket is reachable.
+# The health-check command is not written here: podman build defaults to the OCI format, which drops the HEALTHCHECK instruction. The check is defined in the compose healthcheck and
+# the --health-cmd of deploy/pinshuo.sh (the commands are all pinshuo-healthcheck <socket>); see deploy/README.md.
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 COPY deploy/gateway.example.toml /etc/pinshuo/gateway.toml
 
 USER pinshuo
 WORKDIR /home/pinshuo
 
-# pinshuo-gateway 捕获 SIGINT 释放会话并删除 gateway.sock;用 SIGINT 停止可避免下次启动报 socket 已存在。
+# pinshuo-gateway catches SIGINT, releases the session and deletes gateway.sock; stopping with SIGINT avoids a 'socket already exists' error on the next start.
 STOPSIGNAL SIGINT
 
 ENTRYPOINT ["/usr/local/bin/pinshuo-gateway"]

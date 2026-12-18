@@ -1,4 +1,4 @@
-//! 假 Gateway 的应答脚本:桌面测试的断言(候选、数字 1 上屏)靠它成立,所以脚本本身要有测试。
+//! Scripted answers of the fake Gateway: the desktop test's assertions (candidates, digit 1 commit) rely on it, so the script itself needs tests.
 use std::time::{Duration, Instant};
 
 use pinshuo_proto::client as cpb;
@@ -57,11 +57,11 @@ fn a_round_walks_through_nihao_and_commits_the_first_candidate() {
         }
         c.pinyin_reset(cpb::PinyinResetRequest { session_id: sid.clone(), ..Default::default() }).await.unwrap();
         c.close_session(cpb::CloseSessionRequest { session_id: sid.clone() }).await.unwrap();
-        // 第二轮是新的会话,从头再来。
+        // The second round is a new session, starting from scratch.
         assert_eq!(open(&mut c).await.unwrap(), "desktop-1");
         assert_eq!(key(&mut c, "desktop-1").await.preedit, "n");
     });
-    // 调用按到达顺序记录,选词带着下标和快照号。
+    // Calls are recorded in arrival order; candidate selection carries the index and the snapshot number.
     let calls = gw.calls();
     let select = calls.iter().find(|c| c.method == "PinyinSelect").unwrap();
     assert_eq!((select.index_in_page, select.snapshot, select.session_id.as_str()), (0, 5, "desktop-0"));
@@ -94,7 +94,7 @@ fn capabilities_say_pinyin_is_usable() {
     });
 }
 
-/// 二进制的接口:`fake-gateway <地址文件>` 把 `127.0.0.1:端口` 写进文件,desktop-test.ps1 靠它拿地址。
+/// Binary interface: `fake-gateway <address-file>` writes `127.0.0.1:port` into the file; desktop-test.ps1 uses it to get the address.
 #[test]
 fn the_binary_writes_its_address_into_the_file_and_serves_the_script() {
     let dir = std::env::temp_dir().join(format!("pinshuo-fake-gateway-test-{}", std::process::id()));

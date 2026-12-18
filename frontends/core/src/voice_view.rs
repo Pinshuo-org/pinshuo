@@ -1,19 +1,19 @@
-//! 语音视图:语音面板画在哪里。框架无关(决策 0004、0005、0006),与候选卡片视图(`CardView`)并列。对应 C++ 的 `voice-view.*`。
+//! Voice view: where the voice panel is drawn. Framework-independent (decisions 0004, 0005, 0006), parallel to the candidate card view (`CardView`). Corresponds to the C++ `voice-view.*`.
 //!
-//! 两个去处:
-//! - 界面辅助进程(pinshuo-ui,经 [`UiClient`]):独立的面板,不占应用的预编辑,所以不会盖掉别的输入法的预编辑。
-//! - 预编辑([`VoiceHost::show_preedit`]):系统自带的退回路径,辅助进程不可用时用。
+//! Two destinations:
+//! - The UI helper process (pinshuo-ui, via [`UiClient`]): a separate panel that does not occupy the application's preedit, so it does not cover another input method's preedit.
+//! - Preedit ([`VoiceHost::show_preedit`]): the system's own fallback path, used when the helper process is unavailable.
 //!
-//! # 规则(契约 `protocol/ui/ui.proto` 的"辅助进程必须回话")
-//! - 预编辑只在收到当前 Scene 的 `SceneResult=SHOWN` 之后才收起,而且辅助进程必须报告 overlay 能力(`can_replace_system_ui`)。
-//! - Scene 发出后、结果到达前不画预编辑(辅助进程正常时,预编辑里不该闪出文字)。
-//! - 没收到([`SCENE_RESULT_TIMEOUT`] 内)、收到 FAILED、流断了:立刻在预编辑里画当前内容,之后每次更新接着画,直到收到 SHOWN。
-//! - 辅助进程此刻不可用(没发出 Scene)时,每次更新直接画预编辑。
-//! - 辅助进程不可用时(没装、没拉起来、版本不同、不能覆盖)就是纯预编辑,与没有这一层时完全一样。
+//! # Rules (contract `protocol/ui/ui.proto`, "the helper process must reply")
+//! - Preedit is hidden only after `SceneResult=SHOWN` is received for the current Scene, and the helper must report the overlay capability (`can_replace_system_ui`).
+//! - Between sending a Scene and receiving its result, preedit is not drawn (when the helper works normally, no text should flash in preedit).
+//! - If none is received (within [`SCENE_RESULT_TIMEOUT`]), FAILED is received, or the stream breaks: the current content is drawn in preedit at once, and each later update keeps drawing there until SHOWN is received.
+//! - While the helper is unavailable at this moment (no Scene sent), each update is drawn directly in preedit.
+//! - When the helper is unavailable (not installed, not launched, version differs, or cannot overlay), it is pure preedit, exactly as if this layer did not exist.
 //!
-//! # 线程与隐私
-//! 全部在框架主线程上调用;`UiClient` 的回调经 `UiHost::main_thread_poster` 回到主线程。
-//! 草稿和最终文字只放进 Scene 和预编辑,不写日志。
+//! # Threading and privacy
+//! Everything is called on the framework's main thread; `UiClient`'s callbacks return to the main thread via `UiHost::main_thread_poster`.
+//! Drafts and final text are placed only in Scenes and preedit, and are not written to logs.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -27,20 +27,20 @@ use crate::host::TimerHandle;
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 use crate::voice::VoiceHost;
 
-/// 面板此刻应有的内容。`text` 是退回到预编辑时画的那一行(指示、草稿或短提示)。
+/// What the panel should show right now. `text` is the line drawn when falling back to preedit (indicator, draft, or short hint).
 #[derive(Debug, Clone)]
 pub struct VoiceViewContent {
     pub phase: SpeechPhase,
     pub draft: String,
-    /// 录音中的输入电平 0 到 1;后端不能提供时恒为 0。
+    /// Input level during recording, 0 to 1; always 0 when the backend cannot provide it.
     pub level: f32,
-    /// `phase` 为 `Ended` 时有效。
+    /// Valid when `phase` is `Ended`.
     pub outcome: VoiceOutcome,
     pub text: String,
-    /// 多引擎(决策 0007):通道至少两条时才有 `lanes`;`choice` 有值时画选择卡。都为空时就是单引擎面板。
+    /// Multi-engine (decision 0007): `lanes` is present only when there are at least two lanes; `choice` being set draws the choice card. When both are empty it is a single-engine panel.
     pub lanes: Vec<SpeechLane>,
     pub choice: Option<SpeechChoice>,
-    /// 选中率条:每个引擎近 90 天被人选中的次数(通道视图和选择卡都带);空则界面不画这一条。
+    /// Selection-rate bar: the number of times each engine was picked in the last 90 days (both the lane view and the choice card carry it); empty means the UI does not draw this bar.
     pub record: Vec<EngineRecord>,
 }
 
@@ -62,17 +62,17 @@ impl Default for VoiceViewContent {
 #[derive(Default)]
 struct State {
     subscription: u64,
-    /// 画着选择卡的 Scene 的 seq。鼠标点击只认这些 Scene 上的选择(旧的或别的选择的点击忽略)。
+    /// The seq of the Scene that is drawing the choice card. Mouse clicks only accept choices on these Scenes (clicks on old or other choices are ignored).
     choice_scenes: BTreeSet<u64>,
-    /// 画着对比面板(通道视图,选择卡还没出现)的 Scene 的 seq。识别中的点选只认这些 Scene。
+    /// The seq of the Scene that is drawing the comparison panel (lane view, choice card not yet shown). Mouse selection during recognition only accepts these Scenes.
     lane_scenes: BTreeSet<u64>,
-    /// 此刻应显示的面板;`None` 表示没有。
+    /// The panel that should be shown right now; `None` means none.
     current: Option<VoiceViewContent>,
-    /// 最近发出且还在等结果(或刚得到结果)的 Scene。
+    /// The most recently sent Scene that is still awaiting a result (or has just received one).
     latest_seq: u64,
-    /// 最近一个 Scene 的结果是 SHOWN,且能取代系统界面。
+    /// The latest Scene's result was SHOWN, and it can replace the system UI.
     helper_shown: bool,
-    /// 预编辑里现在是我们画的。
+    /// Preedit currently shows what we drew.
     preedit_drawn: bool,
     result_timer: Option<TimerHandle>,
 }
@@ -86,15 +86,15 @@ struct Shared {
     state: RefCell<State>,
 }
 
-/// 语音面板视图。每个输入上下文一个(由 `VoiceController` 持有)。
+/// Voice panel view. One per input context (held by `VoiceController`).
 pub struct VoiceView {
     shared: Rc<Shared>,
 }
 
 impl VoiceView {
-    /// `ui` 为 `None` 表示不用辅助进程(纯预编辑)。`cancel_requested`:用户点了面板上的取消。
-    /// `choice_picked`:用户用鼠标点了选择卡的第 `index` 项(只在辅助进程画着这张选择卡时才会发生)。
-    /// `lane_picked`:识别还在进行时,用户用鼠标点了对比面板的第 `index` 路通道(只在辅助进程画着通道视图时才会发生)。
+    /// `ui` is `None` when the helper process is not used (pure preedit). `cancel_requested`: the user clicked cancel on the panel.
+    /// `choice_picked`: the user mouse-clicked item `index` of the choice card (only happens while the helper is drawing this card).
+    /// `lane_picked`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (only happens while the helper is drawing the lane view).
     pub fn new(
         host: Rc<dyn VoiceHost>,
         ui: Option<Arc<UiClient>>,
@@ -114,19 +114,19 @@ impl VoiceView {
         }
     }
 
-    /// 第一次激活(按下语音键)时调用:让辅助进程开始连接。不阻塞。
+    /// Called on the first activation (pressing the voice key): makes the helper process start connecting. Does not block.
     pub fn warm_up(&self) {
         let Some(ui) = &self.shared.ui else { return };
         self.shared.ensure_subscribed();
         ui.warm_up();
     }
 
-    /// 显示或更新面板。辅助进程可用时,结果到达前预编辑保持不动;超时、失败、不可用时才画预编辑。
+    /// Shows or updates the panel. When the helper is available, preedit stays unchanged until a result arrives; preedit is drawn only on timeout, failure, or unavailability.
     pub fn show(&self, content: &VoiceViewContent) {
         self.shared.show(content);
     }
 
-    /// 录音中的输入电平变了:只更新辅助进程的面板(音量条)。预编辑里没有音量条,所以辅助进程没在显示时什么也不做。
+    /// The input level during recording changed: only updates the helper's panel (the volume bar). Preedit has no volume bar, so when the helper is not showing, nothing is done.
     pub fn set_level(&self, level: f32) {
         let current = {
             let state = self.shared.state.borrow();
@@ -137,16 +137,16 @@ impl VoiceView {
         };
         let mut content = current;
         content.level = level;
-        self.shared.show(&content); // helper_shown 为真,所以 show 不会碰预编辑
+        self.shared.show(&content); // helper_shown is true, so show does not touch preedit
     }
 
-    /// 面板用完了:辅助进程按 LINGER 或 IMMEDIATE 离场;预编辑是我们画的就清掉。
+    /// Panel no longer needed: the helper dismisses it with LINGER or IMMEDIATE; if we drew the preedit, it is cleared.
     pub fn clear(&self, immediate: bool) {
         self.shared.clear(immediate);
     }
 
-    /// 识别完成,最终文字已上屏:先把"草稿 + 最终文字"作为 ENDED/FINAL 面板交给辅助进程(它拿两者做校验动画),
-    /// 再按 LINGER 收起。辅助进程没在显示时等同 `clear(false)`。文字只放进 Scene,不写日志。
+    /// Recognition is complete and the final text has been committed: first hand "draft + final text" to the helper as an ENDED/FINAL panel (it uses both for a verification animation),
+    /// then dismiss per LINGER. If the helper is not showing, this is the same as `clear(false)`. Text goes only into the Scene, not into logs.
     pub fn finish(&self, draft: &str, final_text: &str) {
         let shared = &self.shared;
         let send = {
@@ -164,14 +164,14 @@ impl VoiceView {
             let scene = Scene { voice: Some(panel), ..Default::default() };
             let subscription = shared.state.borrow().subscription;
             if let Some(ui) = &shared.ui {
-                ui.show(subscription, scene, None); // 结果不用等:紧接着的 clear() 把它当作旧 Scene
+                ui.show(subscription, scene, None); // the result need not be waited for: the clear() that follows treats it as an old Scene
             }
         }
         shared.clear(false);
     }
 
-    /// 悬浮工具栏:所在输入法(只有语音的引擎,如 IBus 的 pinshuo-voice)是否为当前输入法。经
-    /// [`UiClient::set_toolbar_active`];激活时顺便开始连接。
+    /// Floating toolbar: whether the input method this is (only the voice engine, e.g. IBus's pinshuo-voice) is the current input method. Sent via
+    /// [`UiClient::set_toolbar_active`]; activation also starts connecting.
     pub fn set_toolbar_active(&self, active: bool) {
         let Some(ui) = &self.shared.ui else { return };
         if active {
@@ -184,14 +184,14 @@ impl VoiceView {
         }
     }
 
-    /// 请求打开设置面板(`page` 为页面 id,空表示上次的或第一页)。
+    /// Requests opening the settings panel (`page` is a page id; empty means the last or first page).
     pub fn open_settings(&self, page: &str) {
         if let Some(ui) = &self.shared.ui {
             ui.open_settings(page);
         }
     }
 
-    /// 面板不再属于语音(失焦、被拼音接管):收起辅助进程的面板,但不碰预编辑。
+    /// The panel no longer belongs to voice (focus lost, or taken over by pinyin): dismisses the helper's panel, but does not touch preedit.
     pub fn dismiss(&self) {
         let shared = &self.shared;
         let (timer, subscription) = {
@@ -210,7 +210,7 @@ impl VoiceView {
         }
     }
 
-    /// 辅助进程此刻在显示语音面板,并且预编辑已收起(测试用)。
+    /// The helper is showing the voice panel right now, and preedit is hidden (for tests).
     pub fn helper_showing(&self) -> bool {
         self.shared.state.borrow().helper_shown
     }
@@ -220,7 +220,7 @@ impl Drop for Shared {
     fn drop(&mut self) {
         let subscription = self.state.borrow().subscription;
         if let (Some(ui), true) = (&self.ui, subscription != 0) {
-            ui.hide(subscription, ExitStyle::Immediate); // 输入上下文销毁时不留下孤立的面板
+            ui.hide(subscription, ExitStyle::Immediate); // when the input context is destroyed, no orphan panel is left
             ui.unsubscribe(subscription);
         }
     }
@@ -309,13 +309,13 @@ impl Shared {
         if let Some(ui) = &self.ui {
             let subscription = self.state.borrow().subscription;
             if subscription != 0 {
-                seq = ui.show(subscription, Self::build_scene(content), None); // 0:辅助进程此刻不可用
+                seq = ui.show(subscription, Self::build_scene(content), None); // 0: the helper is unavailable right now
             }
         }
         let stale_timer = {
             let mut state = self.state.borrow_mut();
             if content.choice.is_none() {
-                state.choice_scenes.clear(); // 选择卡已经收起或被替换:之前 Scene 上的点击不再有效
+                state.choice_scenes.clear(); // the choice card has been dismissed or replaced: earlier clicks on its Scene are no longer valid
             } else if seq != 0 {
                 state.choice_scenes.insert(seq);
             }
@@ -324,7 +324,7 @@ impl Shared {
                     state.lane_scenes.insert(seq);
                 }
             } else {
-                state.lane_scenes.clear(); // 通道视图已经收起或换成选择卡:之前 Scene 上的点击不再有效
+                state.lane_scenes.clear(); // the lane view has been dismissed or replaced by the choice card: earlier clicks on its Scene are no longer valid
             }
             if seq != 0 {
                 state.latest_seq = seq;
@@ -349,10 +349,10 @@ impl Shared {
             let old = self.state.borrow_mut().result_timer.replace(timer);
             drop(old);
         }
-        // 确认过的:预编辑保持收起,辅助进程更新自己的面板。
-        // 辅助进程不可用(没发出 Scene)或已经退回到预编辑:接着画。
-        // Scene 刚发出、结果还没到:先不画,等 SHOWN 或超时/失败(`fall_back`)再决定,否则辅助进程正常时预编辑也会闪一下。
-        // 预览模式(辅助进程不能取代系统界面)里预编辑本来就一直画,不等回话。
+        // Confirmed: preedit stays hidden, and the helper updates its own panel.
+        // The helper is unavailable (no Scene sent) or has already fallen back to preedit: draw it.
+        // A Scene was just sent and the result has not arrived: do not draw yet; wait for SHOWN or a timeout/failure (`fall_back`) to decide, otherwise preedit would also flash when the helper works normally.
+        // In preview mode (the helper cannot replace the system UI), preedit is always drawn anyway, so there is no waiting for a reply.
         let (helper_shown, preedit_drawn) = {
             let state = self.state.borrow();
             (state.helper_shown, state.preedit_drawn)
@@ -370,7 +370,7 @@ impl Shared {
             state.choice_scenes.clear();
             state.lane_scenes.clear();
             state.latest_seq = 0;
-            // 只清我们自己画的预编辑。没画过(点按、辅助进程在显示、已经清过一次)就不碰:那里可能是应用或别的输入法的预编辑。
+            // Clear only the preedit we drew ourselves. If we never drew one (a tap, the helper is showing, or it was already cleared once), do not touch it: it may be the application's or another input method's preedit.
             let wipe = state.preedit_drawn;
             state.helper_shown = false;
             state.preedit_drawn = false;
@@ -403,13 +403,13 @@ impl Shared {
         let timer = {
             let mut s = self.state.borrow_mut();
             if seq == 0 || seq != s.latest_seq {
-                return; // 旧 Scene 的结果:以最新的为准
+                return; // result of an old Scene: the newest one wins
             }
             s.result_timer.take()
         };
         drop(timer);
         if state == DisplayState::Shown {
-            // 预览模式(辅助进程不能覆盖):它显示它的,系统界面照旧。
+            // Preview mode (the helper cannot overlay): it shows its own, and the system UI stays as it is.
             if !self.ui.as_ref().is_some_and(|ui| ui.can_replace_system_ui()) {
                 return;
             }
@@ -419,11 +419,11 @@ impl Shared {
                 std::mem::take(&mut s.preedit_drawn)
             };
             if was_drawn && !self.host.pinyin_composing() {
-                self.host.clear_preedit(); // 拼音接管了预编辑就不能清
+                self.host.clear_preedit(); // pinyin took over preedit, so it must not be cleared here
             }
             return;
         }
-        // HIDDEN(带面板的 Scene 却被收起)和 FAILED:辅助进程没有显示它,系统界面接手。
+        // HIDDEN (a Scene with a panel was hidden) and FAILED: the helper is not showing it, so the system UI takes over.
         self.host.log_warn(&format!("pinshuo: voice view not shown by helper (failure {}); using preedit", failure as i32));
         self.fall_back();
     }

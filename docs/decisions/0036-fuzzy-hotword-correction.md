@@ -1,130 +1,105 @@
-# 0036 热词的读音模糊匹配:在 Gateway 本地把"读起来像热词"的片段改回热词;LLM 纠错暂不做
+# 0036 Pronunciation-based fuzzy hotword matching: locally in the Gateway, turn fragments that sound like a hotword back into the hotword; LLM correction is not done for now
 
-状态:已接受(2026-12-14,同日补共识保护),**功能默认关闭**(`voice_fuzzy_correction = false`)。补充 0008、0032:不改协议、不改任何引擎,
-只在 Gateway 对识别结果多做一步。
+Status: Accepted (2026-12-14; a consensus guard was added the same day). **The feature is off by default** (`voice_fuzzy_correction = false`). Supplements ADR 0008 and ADR 0032: no protocol change and no engine change; it only adds one more step in the Gateway on the recognition result.
 
-## 背景
+## Context
 
-0008 的本地替换只认词表里**事先写明**的误识别写法(`正确写法 | 误识别写法`)。引擎换一种错法就漏掉,而且 `sensevoice`、`funasr`、
-`qwen`、`xunfei`、`doubao` 没有热词接口,词表对它们只有这一种作用。热词文件每行本来就带拼音(`词 拼音`),但 `vocabulary.rs`
-一直不读它;0032 又已经有了读音比较(`speech_phonetic.rs`:同音 0、近音 0.4 / 0.7、不同 1)。
+The local replacement in ADR 0008 only recognises mis-recognition spellings that are **stated in advance** in the vocabulary (`correct | misrecognised`). If an engine makes a different mistake, it is missed. Also, `sensevoice`, `funasr`, `qwen`, `xunfei`, and `doubao` have no hotword interface, so for them the vocabulary has only this one use. Each line of the hotword file already carries a pinyin (`word pinyin`), but `vocabulary.rs` never reads it. ADR 0032 already has a pronunciation comparison (`speech_phonetic.rs`: same 0, near-sound 0.4 or 0.7, different 1).
 
-问题是:**不指望引擎配合,我们自己能把多少热词救回来,代价是多大的误改。**
+The question is: **without relying on the engines to cooperate, how many hotwords can we rescue ourselves, and at what cost in wrong edits?**
 
-## 决定
+## Decision
 
-1. **读音模糊匹配(`gateway/src/vocabulary_fuzzy.rs`)。** 在 0008 的精确替换之后,对热词(含术语的正确写法)做滑窗比较:
-   识别文字和热词都转无声调拼音,用 `speech_phonetic::substitution_cost` 算窗口代价,够低就改成热词。复用 0032 的读音表,没有新依赖。
-2. **门槛窄,宁可漏改不要误改。**
-   - 只处理**至少 3 个字**、全是汉字的热词;只比**等长**窗口,窗口里有标点、英文、数字就断开。
-   - 总代价不超过 `0.2 × 字数`(3 个字最多一个近音,5 个字最多两个),**且每个字都是同音或近音**,不允许有读音完全不同的字。
-   - 窗口已经是某个热词的原样时不动,也不被别的热词的近似窗口重叠;同一个窗口两个热词代价并列时有歧义,不改。
-   - 重叠候选按代价小、长度长、位置靠前贪心取。
-3. **英文热词(2026-12-14 补了近似匹配)。** 对象是 ASCII 字母数字、骨架(去掉空格连字符、转小写)至少 4 个字符的热词;骨架重复而写法不同的整条丢弃。
-   - **拆开写:** `hagi code`、`hagi-code`、`D S Py` 骨架与热词相同就改成热词(至少两个词)。
-   - **只差大小写:** 热词是 `HagiCode`、`DSPy` 这类**内部有大写或数字**的,`hagicode` 改成它的写法。`Gateway`、`token` 这类普通词不动
-     (`gateway` 会出现在路径和命令里,`Token` 在句首本来就该大写)。
-   - **近似:** 同样只对内部有大写或数字的热词,把 1~2 个相邻词拼起来,**首字母相同**、编辑距离(插入、删除、替换、相邻互换)在允许范围内才改:
-     骨架 5~7 个字母差 1,8 个以上差 2,更短的不近似。`MK dos`→`MkDocs`、`no get`→`NuGet`、`pytoch`→`PyTorch`、`hash crop`→`HashiCorp`。
-     全小写的普通词(`docker`、`cache`)**不做近似**,否则会撞上 `docket`、`cash`。最多拼 2 个词(3 个词的 `hag is code` 是正常英文)。
-4. **接入点。** `Vocabulary::correct(raw, fuzzy)`:精确替换之后,`fuzzy` 为真时再做模糊匹配。改对的处数计入 `replaced`("已校正 N 处"),
-   排序分每处加 60(精确替换改对 100、引擎自己说对 300):读音匹配比精确替换更不确定,在选择卡上排得靠后一点。
-5. **开关。** `[gateway] voice_fuzzy_correction`,默认 `false`;只在 `voice_correction = true` 时有效。改的只是本地文字,不向引擎提交,
-   不改词表文件,原文由调用方保留(与 0008 一致)。
-6. **2 个字的热词不做读音匹配。** 见下面的实测:2 个字的汉字词同音撞上普通词的概率太高,只保留 0008 的精确替换(要写明误识别写法)。
-7. **多引擎共识保护(2026-12-14 补)。** 同音撞词靠读音分不出,但多引擎时有现成的信号:某个窗口的原文在**过半数**的通道里写得一样(含本路),
-   就当作引擎们一致认为它对,不按读音改;只有各路写法不一、或只有少数路这么写时才改。
-   - **时机。** 每路最终结果到达时只做 0008 的精确替换(`Gateway::correct_speech_exact`);读音模糊匹配等**各路都有终态**之后,
-     在 `try_finish` 里做一次(`speech_multi::fuzzy_lanes`,`Gateway::fuzzy_speech`)。对照用的是其他就绪通道在这一步之前的文字快照,
-     所以结果不依赖通道的先后;函数幂等,重复调用不会再改、不会重复加分。改动之后重新推一次通道快照,选择卡和各路显示的文字一致。
-   - **用户在识别中途手动选了一路**(`pick_lane`):对照用其他通道现有的文字(草稿也算),同样做保护。
-   - **单引擎**(`speech.rs`)和其余通道都失败、只剩一路时没有对照,没有这个保护。
-   - **票的算法:** `agree × 2 > 通道数`(含本路)才算过半,恰好一半不保护。对照文字是子串匹配,窗口外的差异不影响。
-   - **代价:** 几路引擎犯**同一个错**时,错也被保护下来,模糊匹配救不回(评测集里有两行专门记录这一点)。这是用召回换精确的取舍。
+1. **Pronunciation fuzzy matching (`gateway/src/vocabulary_fuzzy.rs`).** After ADR 0008's exact replacement, slide a window over the hotwords (including the correct spellings of terms): the recognised text and the hotwords are both converted to toneless pinyin, `speech_phonetic::substitution_cost` computes the window cost, and if it is low enough the window is replaced with the hotword. It reuses ADR 0032's pronunciation table; no new dependency.
+2. **The threshold is narrow: better to miss than to wrongly edit.**
+   - Only hotwords of **at least 3 characters**, all Chinese characters, are handled. Only windows of **equal length** are compared; a window that contains punctuation, English, or digits is broken off.
+   - The total cost must not exceed `0.2 × number of characters` (3 characters allow at most one near-sound; 5 characters at most two), **and every character must be homophonous or near-sounding**; a character whose pronunciation is entirely different is not allowed.
+   - If the window is already exactly a hotword, it is not touched, and it is not overlapped by a near-match window of another hotword. If two hotwords tie on cost for the same window, it is ambiguous and is not changed.
+   - Overlapping candidates are chosen greedily: lower cost first, then longer, then earlier in position.
+3. **English hotwords (added 2026-12-14 for approximate matching).** The targets are hotwords made of ASCII letters and digits whose skeleton (spaces and hyphens removed, lowercased) has at least 4 characters. If skeletons repeat with different spellings, the whole entry is discarded.
+   - **Written apart:** `hagi code`, `hagi-code`, or `D S Py`, whose skeleton equals that of the hotword, are changed to the hotword (at least two words).
+   - **Differing only in case:** when the hotword has an internal capital letter or digit, such as `HagiCode` or `DSPy`, `hagicode` is changed to its written form. Ordinary words such as `Gateway` or `token` are not changed (`gateway` appears in paths and commands, and `Token` should be capitalised at the start of a sentence anyway).
+   - **Approximate:** also only for hotwords with an internal capital or digit, one or two adjacent words are joined together, and the match applies only if the **first letter is the same** and the edit distance (insertion, deletion, substitution, adjacent swap) is within range: a skeleton of 5 to 7 letters may differ by 1, 8 or more letters by 2; shorter ones are not approximated. Examples: `MK dos` → `MkDocs`, `no get` → `NuGet`, `pytoch` → `PyTorch`, `hash crop` → `HashiCorp`.
+     All-lowercase ordinary words (`docker`, `cache`) are **not** approximated, because they would collide with `docket` and `cash`. At most two words are joined (`hag is code`, with three words, is normal English).
+4. **Where it plugs in.** `Vocabulary::correct(raw, fuzzy)`: after exact replacement, when `fuzzy` is true, fuzzy matching is also applied. Each corrected place counts in `replaced` ("corrected N places"), and each place adds 60 to the sort score (exact replacement that corrects scores 100; the engine getting it right on its own scores 300). A pronunciation match is more uncertain than an exact replacement, so it ranks a little lower on the choice card.
+5. **Switch.** `[gateway] voice_fuzzy_correction`, default `false`; it only takes effect when `voice_correction = true`. It changes only the local text: it is not submitted to the engine, the vocabulary file is not changed, and the original text is kept by the caller (consistent with ADR 0008).
+6. **Two-character hotwords get no pronunciation matching.** See the measurements below: two-character words that sound the same collide with common words too often, so only ADR 0008's exact replacement is kept for them (the mis-recognised spelling must be written out).
+7. **Multi-engine consensus guard (added 2026-12-14).** Homophone collisions cannot be told apart by pronunciation, but when several engines are involved there is an existing signal: if a window's original text is written the same way by a **majority** of lanes (counting this lane), it is taken that the engines agree it is right, and it is not changed by pronunciation. Only when the lanes write it differently, or only a minority write it that way, is it changed.
+   - **Timing.** When each lane's final result arrives, only ADR 0008's exact replacement is done (`Gateway::correct_speech_exact`). Pronunciation fuzzy matching is done once in `try_finish` (`speech_multi::fuzzy_lanes`, `Gateway::fuzzy_speech`), after **all** lanes have reached a terminal state. The comparison uses a snapshot of the other ready lanes' text taken before this step, so the result does not depend on the order in which lanes finish. The function is idempotent: repeated calls do not change anything further and do not add the score again. After a change, the lane snapshot is pushed again, so the choice card and each lane show the same text.
+   - **The user manually picks a lane mid-recognition** (`pick_lane`): the comparison uses the text other lanes currently have (drafts count too), and the same guard applies.
+   - **Single engine** (`speech.rs`), and the case where the other lanes all failed and only one remains: there is no comparison, so this guard does not apply.
+   - **Vote rule:** `agree × 2 > number of lanes` (counting this lane) counts as a majority; exactly half is not protected. The comparison text is a substring match, so differences outside the window do not affect it.
+   - **Cost:** when several engines make the **same mistake**, that mistake is also protected, and fuzzy matching cannot rescue it. The evaluation set has two rows that record this. This is a trade of recall for precision.
 
-## 评测
+## Evaluation
 
-**评测集(`gateway/testdata/vocab-eval.tsv`,测试 `vocabulary_fuzzy::tests::vocab_eval`)。** 18 个热词、26 条"必须改对"、29 条"必须原样"、
-8 条"已知漏掉"(当前门槛有意不处理的:2 个字的热词、缺字、中文转英文)。`cargo test -p pinshuo-gateway vocab_eval -- --nocapture` 打印指标,
-测试断言误改为 0、改错为 0、召回不低于 90%、模糊匹配比精确替换多改对,以及"已知漏掉"没有悄悄变成改对(变了就该把它挪到"必须改对")。
+**The evaluation set (`gateway/testdata/vocab-eval.tsv`, test `vocabulary_fuzzy::tests::vocab_eval`).** 18 hotwords, 26 cases that **must be corrected**, 29 cases that **must be left as they are**, and 8 **known misses** (cases the current threshold deliberately does not handle: two-character hotwords, missing characters, Chinese-to-English). `cargo test -p pinshuo-gateway vocab_eval -- --nocapture` prints the metrics. The test asserts that wrong edits are 0, wrong corrections are 0, recall is at least 90%, fuzzy matching corrects more than exact replacement does, and that the "known misses" have not quietly become corrections (if one has, it should be moved to "must be corrected").
 
-| 指标 | 只靠精确替换 | 加模糊匹配 |
+| Metric | Exact replacement only | With fuzzy matching |
 | --- | --- | --- |
-| 必须改对的 26 条 | 1(4%,就是词表里写明的那一条) | 26(100%) |
-| 必须原样的 29 条被误改 | 0 | 0 |
+| The 26 cases that must be corrected | 1 (4%, the one written in the vocabulary) | 26 (100%) |
+| The 29 cases that must be left alone that were wrongly edited | 0 | 0 |
 
-多引擎共识保护有 13 行用例(29 路),格式 `M`:每行是各路文字和各路期望,测试对每路带着其他路的文字做模糊匹配。结果全部符合期望,
-共有 15 路"单路会被改、有了对照后没改"(其中包括被保护下来的共同错误)。用例涵盖:两路都写 `压缩文件`(保护)、
-一路写 `所文件` 一路写 `锁文件`(分歧,改)、三路里两路一致(保护)、一路对两路错(改)、恰好一半(不保护)、英文拆开写、单路(无对照,改)。
-集成测试 `client_multi_speech::fuzzy_correction_*` 用假后端走完整条链路:两路写法一致不改、分歧时改且合并成一项不出选择卡、默认关闭时仍出选择卡。
+The multi-engine consensus guard has 13 rows of cases (29 lanes) in format `M`: each row gives the text of each lane and what each lane is expected to become. The test runs fuzzy matching for each lane with the other lanes' text as context. All results match expectations; in total there are 15 lanes where "on its own the lane would be changed, but with the others' text as context it is not changed" (including the protected common mistakes). The cases cover: two lanes both writing `压缩文件` (protected); one lane writing `所文件` and another `锁文件` (disagreement, changed); two of three lanes agreeing (protected); one lane wrong against two (changed); exactly half (not protected); English written apart; a single lane (no comparison, changed).
+The integration tests `client_multi_speech::fuzzy_correction_*` run the full path with fake backends: when two lanes write the same thing it is not changed; when they disagree it is changed and merged into one item that does not appear on the choice card; when the default is off the choice card still appears.
 
-**这组数字不能当真实效果**:样例是我按"常见的同音、近音误识别"合成的,不是引擎的真实输出,作者偏差很大,100% 只说明规则按设计工作。
-它的用处是改门槛或读音代价时防回退。
+**These numbers cannot be taken as real-world effect.** The samples are synthesised by me from "common homophone and near-sound mis-recognitions", not real engine output, and my bias is large. 100% only shows that the rules work as designed. Their use is to guard against regressions when the threshold or the pronunciation cost changes.
 
-**真实词表对真实文字的压力测试(`vocab_scan`,默认 `#[ignore]`)。**
-`PINSHUO_VOCAB_DIR=<词表> PINSHUO_SCAN_DIR=<文本> cargo test -p pinshuo-gateway vocab_scan -- --ignored --nocapture`
-用真实词表扫一批中文文本,打印被改的行。拿本机 248 条热词扫本仓库 `docs/`(1544 行含汉字的文字,主题和热词高度重叠,是偏严的测试):
+**Stress test of the real vocabulary on real text (`vocab_scan`, `#[ignore]` by default).**
+`PINSHUO_VOCAB_DIR=<vocabulary> PINSHUO_SCAN_DIR=<text> cargo test -p pinshuo-gateway vocab_scan -- --ignored --nocapture` scans a batch of Chinese text with the real vocabulary and prints the lines that were changed. Using the 248 hotwords on this machine to scan this repository's `docs/` (1544 lines containing Chinese characters; the topics overlap heavily with the hotwords, so this is a strict test):
 
-| 规则 | 被改的行 | 说明 |
+| Rule | Lines changed | Notes |
 | --- | --- | --- |
-| 2 个字同音也改(最初的设想) | 34 行(2.2%) | `话交`→`花椒`、`键只`→`剑指`、`青简之后`→`青剑指后`:热词表里的 2 字词太常见 |
-| 只处理 ≥3 个字,单字代价上限 1.0 | 6 行(0.4%) | 多出一例 `豆包输入服务`→`豆包输入法务`:5 字热词预算 1.0,允许一个字读音完全不同 |
-| **≥3 个字,且每个字同音或近音(现行)** | **4 行(0.26%)** | `作用于`→`作用域`、`压缩文件`→`压锁文件`、`挤出去`→`集出去`、`显示`→`箱示` |
-| ≥4 个字(对照) | 2 行 | 但合成评测里 3 个字的热词全部漏掉,召回 69% |
+| Two-character homophones also changed (the first idea) | 34 lines (2.2%) | `话交`→`花椒`, `键只`→`剑指`, `青简之后`→`青剑指后`: the two-character hotwords are too common |
+| Only ≥3 characters, single-character cost cap 1.0 | 6 lines (0.4%) | One more case: `豆包输入服务`→`豆包输入法务`: a 5-character hotword has a budget of 1.0, which allows one character with a completely different pronunciation |
+| **≥3 characters, and every character homophonous or near-sounding (current)** | **4 lines (0.26%)** | `作用于`→`作用域`, `压缩文件`→`压锁文件`, `挤出去`→`集出去`, `显示`→`箱示` |
+| ≥4 characters (control) | 2 lines | But in the synthetic evaluation, every 3-character hotword was missed, recall 69% |
 
-剩下的 4 行是**同音撞上普通词**:热词 `作用域`、`锁文件`(`lockfile`)等本身是对的,普通文字里却有读音相同的另一个词(`作用于`、`压缩文件`)。
-读音匹配分不出,这是这个方法的固有局限,不是门槛能调掉的:只靠读音和长度,没有"这个窗口本来就是个正常词"的信息。**所以默认关闭。**
+The remaining 4 lines are **homophones colliding with ordinary words**: the hotwords `作用域` and `锁文件` (`lockfile`) are themselves right, but the ordinary text contains another word with the same sound (`作用于`, `压缩文件`). Pronunciation matching cannot tell them apart. This is an inherent limit of the method, not something a threshold can tune away: with only pronunciation and length, there is no information about whether "this window is already a normal word". **So it is off by default.**
 
-## 合成语料回放(2026-12-14)
+## Synthetic corpus replay (2026-12-14)
 
-做法和复现见 `tools/vocab-corpus/README.md`:84 个热词(`en-special` 18、`en-common` 18、`zh-coined` 32、`zh-short` 10)造出 812 条正例句和 76 条不含热词的负例,
-用 edge-tts(两个音色)或 MeloTTS 合成语音,SenseVoice 和 Fun-ASR-Nano 在本机识别,再重放 0008 精确替换、本决策的模糊匹配、共识保护。下表是 edge-tts 的结果(百分比 = 期望热词逐字出现的比例;
-funasr / sensevoice):
+How it was done and how to reproduce it are in `tools/vocab-corpus/README.md`: 84 hotwords (`en-special` 18, `en-common` 18, `zh-coined` 32, `zh-short` 10) were used to generate 812 positive example sentences and 76 negative examples with no hotwords in them. Speech was synthesised with edge-tts (two voices) or MeloTTS, recognised locally by SenseVoice and Fun-ASR-Nano, and then ADR 0008's exact replacement, this ADR's fuzzy matching, and the consensus guard were replayed. The table below is for edge-tts. The percentage is the proportion of expected hotword characters that appear in full (funasr / sensevoice):
 
-| 类别(条数) | 引擎原样 | 精确替换 | 加模糊匹配 | 再加共识保护 |
+| Category (number of items) | Engine as is | Exact replacement | With fuzzy matching | Plus consensus guard |
 | --- | --- | --- | --- | --- |
-| 自造概念 `zh-coined`(192) | 83% / 77% | 83% / 77% | **94% / 96%** | 85% / 86% |
-| 两字词 `zh-short`(60) | 85% / 87% | 同左 | 85% / 88% | 85% / 88% |
-| 常见英文词 `en-common`(144) | 49% / 66% | 49% / 66% | 60% / 70% | 58% / 68% |
-| 英文专名 `en-special`(288) | 2% / 0% | 10% / 7% | 22% / 19% | 21% / 18% |
-| 全部(812) | 41% / 42% | 44% / 44% | 54% / 57% | 50% / 53% |
+| Self-coined concepts `zh-coined` (192) | 83% / 77% | 83% / 77% | **94% / 96%** | 85% / 86% |
+| Two-character words `zh-short` (60) | 85% / 87% | same as left | 85% / 88% | 85% / 88% |
+| Common English words `en-common` (144) | 49% / 66% | 49% / 66% | 60% / 70% | 58% / 68% |
+| English proper nouns `en-special` (288) | 2% / 0% | 10% / 7% | 22% / 19% | 21% / 18% |
+| All (812) | 41% / 42% | 44% / 44% | 54% / 57% | 50% / 53% |
 
-- 两个引擎任一在共识保护之后命中:全部 61%,`zh-coined` 88%,`en-common` 82%,`en-special` 30%。
-- 负例(76 句)里模糊匹配改了 8~9 句,**全是故意放的读音陷阱**(`压缩文件`→`压锁文件`、`作用于`→`作用域`);开共识保护后 edge 上为 0,Melo 上 1~2 句。精确替换 0。
-- 英文专名的近似匹配把 `en-special` 从 0~2%(模糊匹配只做拆开写时)提到 19~22%,但引擎对专名的错是字母级的(`Docsy`→`doxy`/`Doc C`、`FFmpeg`→`F pack`、`KubeSphere`→`cubapher`、`Wowchemy`→`我猜你`),
-  编辑距离救不回来,仍有大半没命中。这一类要么靠引擎侧的热词(0008 对 azure 的下发),要么在 `voice-terms` 里写明误识别写法。
-- 共识保护把 `zh-coined` 从 ~95% 拉回 ~86%:两个引擎常犯同一个错,过半数一致就被当作"引擎一致认为对",这是 7 里写明的代价;换来的是负例误改归零。
-- MeloTTS 对不认识的英文词逐字母拼读(`HagiCode` 念成字母),英文专名几乎全军覆没(原样 0%),不能代表英文专名的真实表现,所以以 edge-tts 为准。
-- 局限:音色干净、只有两个音色;两个引擎的错相关;没有 qwen、azure、xunfei。这是"理想声音下的参考",真人语音要靠真实录音。
+- When either of the two engines hits after the consensus guard: all 61%, `zh-coined` 88%, `en-common` 82%, `en-special` 30%.
+- Among the negative examples (76 sentences), fuzzy matching changed 8 or 9 sentences, **all of them deliberately placed pronunciation traps** (`压缩文件`→`压锁文件`, `作用于`→`作用域`). With the consensus guard on, this is 0 on edge and 1 or 2 on Melo. Exact replacement: 0.
+- The near-match for English proper nouns raised `en-special` from 0 to 2% (fuzzy matching only handling the written-apart case) to 19 to 22%. But the engines' errors on proper nouns are at the letter level (`Docsy`→`doxy`/`Doc C`, `FFmpeg`→`F pack`, `KubeSphere`→`cubapher`, `Wowchemy`→`我猜你`), which edit distance cannot rescue, so most of them are still missed. For this category, either rely on the engine-side hotwords (ADR 0008's delivery to azure), or write the mis-recognised spellings in `voice-terms`.
+- The consensus guard brought `zh-coined` back from about 95% to about 86%. Two engines often make the same mistake, and a majority agreeing is taken to mean "the engines think it is right". That is the cost described in item 7; in return, wrong edits on negative examples go to zero.
+- MeloTTS reads English words it does not know letter by letter (`HagiCode` is read as letters), so English proper nouns almost entirely fail (0% as is). It does not represent the real performance on English proper nouns, so edge-tts is the reference.
+- Limits: clean voices, only two voices; the two engines' errors are correlated; no qwen, azure, or xunfei. This is a "reference under ideal sound", and real recordings of people's voices are needed.
 
-## 没有验证
+## Not verified
 
-- **共识保护在真实多引擎语音上的效果。** 合成语料上量过(见上),但是合成语音、两个相关的引擎;真人语音和更多引擎上的效果没有量化。
+- **The consensus guard on real multi-engine speech.** It was measured on the synthetic corpus (see above), but the speech is synthetic and the two engines are correlated. The effect on human speech and on more engines has not been quantified.
+- **Recall on human speech.** There is no real annotated data of "recognised text + the correct spelling confirmed by a person + where the hotword appears". The ADR 0032 evaluation corpus records only which lane the person chose, not the hotwords, so it cannot directly replay this feature. To evaluate it, the corpus would have to record one more item: "which hotword corresponds to the text the person finally committed" (still off by default, still a local file), or a separate manually annotated set must be made.
+- **The real trigger rate of English-hotword approximate matching**: measured only on the synthetic corpus and this repository's documents. Known error: one lane reading `Hahi code` (actually `HashiCorp`) was changed to `HagiCode` (edit distance 1; the pronunciations cannot be told apart).
+- **Polyphonic characters:** the first reading from the `pinyin` crate is used. A wrong reading can only cause fewer edits, not more (as in ADR 0032). The pinyin column of the hotword file is not used; polyphonic hotwords (`重庆`) would need it to correct, which is left for later.
 
-- **真人语音上的召回。** 没有"识别文字 + 人确认的正确写法 + 热词出现位置"的真实标注数据。0032 的评测语料只记人选了哪一路,不记热词,不能直接重放这个功能;
-  要评就得在语料里再记一份"人最终上屏的文字与哪个热词对应"(仍是默认关闭、本机文件),或者另做一份人工标注集。
-- **英文热词近似匹配**的真实触发率:只在合成语料和本仓库文档上量过。已知会错:一路读成 `Hahi code`(其实是 `HashiCorp`)被改成 `HagiCode`(编辑距离 1,读音上无法区分)。
-- **多音字**:取 `pinyin` crate 的第一个读音,读错只会少改,不会多改(与 0032 一致)。热词文件里的拼音列没有用上,多音字热词(`重庆`)要靠它矫正,留待以后。
+## Not done, and why
 
-## 没有做的,以及为什么
+- **LLM-constrained correction (decided against after this evaluation).** The idea was to first recall the top-k from the vocabulary by pronunciation similarity, then let a small model choose only within the candidate fragments. It is not done, for these reasons:
+  1. **There is no data showing how many errors remain to be rescued after pronunciation matching.** The evaluation set is synthetic, and the real corpus has no hotword annotations. Before there is a measure of the remaining errors, adding an LLM means paying a cost for an unquantified gap.
+  2. **Latency conflicts with the boundary ADR 0032 already drew.** ADR 0032 says that LLM or re-recognition re-scoring takes hundreds of milliseconds to seconds, so on the hot path it would slow the choice card; it is only suitable for a future asynchronous outbound channel.
+  3. **It addresses the class that pronunciation matching cannot handle** (homophone collisions need context to judge). But this is exactly where an LLM is most likely to overreach and rewrite things, so it would need a constraint that only the matched fragment may change and never the whole sentence, plus its own evaluation. That is a substantial amount of work.
+  4. **Privacy and dependencies:** the recognised text would have to be sent to a model (a local model also needs a resident process). The boundary from ADR 0008, that recognised text is only processed in memory and never written to logs, would need to be renegotiated.
 
-- **LLM 受限纠错(本次评估后决定不做)。** 想法是先用读音相似度从词表召回 top-k,再让小模型只在候选片段里选。不做的理由:
-  1. **没有数据说明读音匹配之后还剩多少该救的错。** 评测集是合成的,真实语料里没有热词标注;在没有"剩余错误量"之前上 LLM,等于为一个未量化的缺口付成本。
-  2. **延迟和 0032 已经划出的边界冲突。** 0032 末尾写明:LLM 或再识别重打分都是百毫秒到秒级,放在热路径上会拖慢选择卡,只适合放在以后的异步外发出口。
-  3. **它治的是读音匹配治不了的那一类**(同音撞词需要上下文判断),但这恰好也是最容易让 LLM 越权改写的地方,要加"只许改命中的片段、禁止改写整句"的约束和单独的评测,工作量不小。
-  4. **隐私和依赖:** 要把识别文字送给模型(本地模型也要常驻进程),与 0008 "识别文字只在内存里处理、不写日志"的边界要重新谈。
-  
-  **重新评估的条件**(都满足再做):(a) 有了带热词标注的真实语料;(b) 开了读音匹配之后,真实语料里仍有明显比例的热词没被救回或被误改,且这些样本里**读音就是分不开**(同音撞词);
-  (c) 能接受放在异步路径(比如"事后给出建议",不是替换已上屏的文字)。
-- **软纠正(把改后的版本作为选择卡上多出来的一项,而不是直接改)。** 0032 的槽位已经能表示"这一处有几个候选",是更安全的呈现,但需要协议和界面决定怎么用槽位(0032 已经列为没做),不在本次范围。
-- **不等长窗口(缺字、多字)**、**中文转英文**(`哈吉扣的`→`HagiCode`)、**2 个字的热词**:都在评测集的"已知漏掉"里。前两者可以后做(带长度惩罚的编辑距离);
-  2 个字的热词如果确实常被听错,用 0008 的 `voice-terms` 明确写误识别写法。
-- **用热词文件里的拼音列。** 见上。
+  **Conditions for re-evaluation** (all must hold before doing it): (a) a real corpus with hotword annotations exists; (b) after pronunciation matching is turned on, the real corpus still has a noticeable share of hotwords that are either not rescued or wrongly edited, and in those samples **the pronunciation really cannot tell them apart** (homophone collisions); (c) the work can be placed on an asynchronous path (for example, "giving advice after the fact", not replacing text that has already been committed).
+- **Soft correction (presenting the changed version as an extra item on the choice card, instead of changing it directly).** ADR 0032's slots can already express "this place has several candidates", which is the safer presentation. But it needs the protocol and the UI to decide how to use slots (ADR 0032 already lists this as not done). It is outside this decision's scope.
+- **Windows of unequal length (missing or extra characters), and Chinese-to-English conversion** (`哈吉扣的`→`HagiCode`), **and two-character hotwords**: all three are in the "known misses" of the evaluation set. The first two could be done later (edit distance with a length penalty). If two-character hotwords are really often misheard, write their mis-recognised spellings explicitly in ADR 0008's `voice-terms`.
+- **Using the pinyin column of the hotword file.** See above.
 
-## 后果
+## Consequences
 
-- 新增一个模块和一个配置项;`speech_phonetic` 从 `frontend` 里的私有模块改成 `pub(crate)`,没有新依赖,协议不变。
-- 默认行为不变(开关关着)。要试用:`voice_fuzzy_correction = true`,同时留意选择卡上"已校正"的处数是否合理。
-- 热词表本身的质量会直接影响误改:表里如果混进了别的词的同音写法(比如 `锁文件` 和 `压缩文件` 同时常用),这一处就会被改。
-- 共识保护需要各路都有终态才做模糊匹配:通道里有落后的引擎时,模糊匹配跟着等 `speech_straggler_wait_ms` 到点汇总,不会比原来的汇总时机更晚。
-- 验证:`cargo test -p pinshuo-gateway --lib`、`--test backends`、`--test client_multi_speech`(含 `vocab_eval` 和三条 `fuzzy_correction_*` 集成测试)全部通过;`cargo clippy` 在新文件上没有告警;`vocab_scan` 的数字如上,在本机词表和本仓库 `docs/` 上跑出。
+- One new module and one new configuration item are added. `speech_phonetic` changes from a private module of `frontend` to `pub(crate)`. No new dependency, and no protocol change.
+- The default behaviour is unchanged (the switch is off). To try it: `voice_fuzzy_correction = true`, and watch whether the "corrected" count on the choice card looks reasonable.
+- The quality of the hotword list directly affects wrong edits: if the list contains homophone spellings of other words (for example, if `锁文件` and `压缩文件` are both common), those places will be changed.
+- The consensus guard means fuzzy matching waits until every lane has reached a terminal state. If a lane is lagging, fuzzy matching waits for `speech_straggler_wait_ms` to expire and then summarises, so it is never later than the original summary timing.
+- Verification: `cargo test -p pinshuo-gateway --lib`, `--test backends`, and `--test client_multi_speech` (including `vocab_eval` and the three `fuzzy_correction_*` integration tests) all pass; `cargo clippy` reports no warnings on the new files; the `vocab_scan` figures above were produced on this machine's vocabulary and this repository's `docs/`.

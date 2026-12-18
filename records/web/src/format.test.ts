@@ -25,7 +25,7 @@ describe("format", () => {
     expect(formatRate(0, 0)).toBe("—");
     expect(formatRate(1, 3)).toBe("33.3%");
     expect(formatSeconds(0, 0)).toBe("—");
-    expect(formatSeconds(3000, 2)).toBe("1.5 秒");
+    expect(formatSeconds(3000, 2)).toBe("1.5 s");
   });
 
   it("shortens dates", () => {

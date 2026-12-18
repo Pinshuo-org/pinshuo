@@ -1,14 +1,14 @@
-//! 测试用假 Gateway:一个 tonic `ClientService` 服务端,可脚本化每个 rpc 的应答。对应 C++ 的 `frontends/common/tests/fake-gateway.*`。
+//! Fake Gateway for tests: a tonic `ClientService` server whose reply to each rpc can be scripted. Corresponds to C++ `frontends/common/tests/fake-gateway.*`.
 //!
-//! 脚本是 FIFO 队列:每次调用取队列头的一项作为应答,并记录请求(方法名、会话、虚拟键、页内下标、快照、翻页方向、
-//! 选择卡的 choice_id、动作和下标、语音引擎偏好)。队列为空时该 rpc 返回 `UNIMPLEMENTED`,
-//! 于是测试里多余的调用会失败,而不是静默通过。
-//! `GetCapabilities` 没有队列:固定应答(拼音 AVAILABLE、语音 DEGRADED),据此确认前端真的解码了回答。
+//! Scripts are FIFO queues: each call takes the item at the head as its reply and records the request (method name, session, virtual key, index within the page, snapshot, page-turn direction,
+//! the choice card choice_id, action and index, and the voice engine preference). When the queue is empty, the rpc returns `UNIMPLEMENTED`,
+//! so an extra call in a test fails instead of passing silently.
+//! `GetCapabilities` has no queue: it always replies with fixed values (pinyin AVAILABLE, speech DEGRADED), which confirms that the frontend really decodes the reply.
 //!
-//! 服务端跑在自己的 tokio 运行时里,测试本身是普通的 `#[test]`(前端核心的同步调用不能在运行时线程上调)。
-//! `Scripted::delay` 只用于测试超时,不超过 2 秒;关闭有宽限期。
+//! The server runs in its own tokio runtime, and the test itself is an ordinary `#[test]` (the frontend core's synchronous calls cannot be made on a runtime thread).
+//! `Scripted::delay` is used only to test timeouts and does not exceed 2 seconds; shutdown has a grace period.
 
-#![allow(dead_code)] // 每个测试文件只用其中一部分
+#![allow(dead_code)] // each test file uses only part of these
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -22,19 +22,19 @@ use pinshuo_proto::client::client_service_server::{ClientService, ClientServiceS
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{mpsc, oneshot, Notify};
 
-/// 真 Gateway 接受的一段字母的最大长度(`gateway/src/frontend/pinyin_segments.rs` 的 `MAX_LETTERS`)。
+/// Maximum length of one run of letters the real Gateway accepts (`MAX_LETTERS` in `gateway/src/frontend/pinyin_segments.rs`).
 pub const RESOLVE_MAX_LETTERS: usize = 64;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
 
-/// 假服务端睡眠的上限:不能让测试等待无限久。
+/// Upper bound on how long the fake server sleeps: a test must not wait forever.
 const MAX_DELAY: Duration = Duration::from_millis(2000);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 一次脚本化的应答。`status` 为 `Some` 时返回传输层错误(例如 `UNAVAILABLE`);`delay` 让服务端先睡一会儿再答。
+/// One scripted reply. When `status` is `Some`, a transport-layer error is returned (e.g. `UNAVAILABLE`); `delay` makes the server sleep first before answering.
 pub struct Scripted<T> {
     pub status: Option<Status>,
     pub response: T,
@@ -85,13 +85,13 @@ impl<T> Script<T> {
         lock(&self.queue).pop_front()
     }
 
-    /// 还没被取走的应答数。
+    /// Number of replies not yet taken.
     pub fn len(&self) -> usize {
         lock(&self.queue).len()
     }
 }
 
-/// 服务端收到的一次请求(只记录测试需要的字段)。
+/// One request received by the server (only the fields the tests need are recorded).
 #[derive(Debug, Clone, Default)]
 pub struct Call {
     pub method: String,
@@ -103,25 +103,25 @@ pub struct Call {
     pub choice_id: u64,
     pub action: i32,
     pub index: u32,
-    /// SpeechChoose(PICK_LANE)的通道引擎标识。
+    /// Channel engine identifier of SpeechChoose(PICK_LANE).
     pub engine_id: String,
     pub frontend_id: String,
     pub speech_engines: Vec<String>,
-    /// `PinyinResolve`、`PinyinResolveCancel`:段号、修订号、字母、被顶掉的旧修订号。
+    /// `PinyinResolve`, `PinyinResolveCancel`: segment number, revision number, letters, and the old revision number it displaced.
     pub segment_id: u64,
     pub revision: u64,
     pub letters: String,
     pub supersedes: u64,
-    /// 到达序号,从 1 起,跨所有方法;用于断言先后顺序。
+    /// Arrival sequence number, starting from 1, across all methods; used to assert ordering.
     pub seq: u64,
-    /// `PinyinKey`:请求里带的输入上下文(决策 0022)。
+    /// `PinyinKey`: the input context carried in the request (decision 0022).
     pub context: Option<pb::InputContext>,
-    /// `PinyinReset`:是否带了"撤销上一次上屏的计数"(决策 0037)。
+    /// `PinyinReset`: whether it carried the "count of the last commit to undo" (decision 0037).
     pub retract: bool,
 }
 
 struct EventQueue<E> {
-    state: Mutex<(VecDeque<E>, bool, u64)>, // 队列、已关闭、下一个序号
+    state: Mutex<(VecDeque<E>, bool, u64)>, // queue, closed flag, next sequence number
     notify: Notify,
 }
 
@@ -135,7 +135,7 @@ impl<E> Default for EventQueue<E> {
 }
 
 impl<E> EventQueue<E> {
-    /// `assign` 在 `seq` 为 0 时给事件分配序号。
+    /// `assign` gives the event a sequence number when `seq` is 0.
     fn push(&self, mut event: E, assign: impl FnOnce(&mut E, u64) -> bool) {
         {
             let mut state = lock(&self.state);
@@ -160,7 +160,7 @@ impl<E> EventQueue<E> {
         self.notify.notify_waiters();
     }
 
-    /// `Ok(Some)`:取到一项;`Ok(None)`:队列空;`Err(())`:已关闭且队列空。
+    /// `Ok(Some)`: took an item; `Ok(None)`: queue empty; `Err(())`: closed and queue empty.
     fn pop(&self) -> Result<Option<E>, ()> {
         let mut state = lock(&self.state);
         if let Some(event) = state.0.pop_front() {
@@ -181,7 +181,7 @@ struct StatusState {
     close_epoch: u64,
 }
 
-/// 假 Gateway 的共享状态。脚本队列是公开字段,测试直接 `gateway.pinyin_key.push(..)`。
+/// Shared state of the fake Gateway. The script queues are public fields; tests call `gateway.pinyin_key.push(..)` directly.
 #[derive(Default)]
 pub struct State {
     pub open_session: Script<pb::OpenSessionResponse>,
@@ -190,8 +190,8 @@ pub struct State {
     pub pinyin_page: Script<pb::PinyinPageResponse>,
     pub pinyin_select: Script<pb::PinyinSelectResponse>,
     pub pinyin_reset: Script<pb::PinyinResetResponse>,
-    /// `PinyinResolve` 的应答脚本:队列为空时默认答"已收到"(分段输入每个字母一次请求,逐个脚本化太啰嗦);
-    /// 要模拟失败就先往里放。`PinyinResolveCancel` 一律答成功。
+    /// Script for `PinyinResolve` replies: when the queue is empty it defaults to answering "received" (segmented input sends one request per letter, too verbose to script one by one);
+    /// to simulate a failure, push one first. `PinyinResolveCancel` always answers success.
     pub pinyin_resolve: Script<pb::PinyinResolveResponse>,
     pub speech_press: Script<pb::SpeechPressResponse>,
     pub speech_release: Script<pb::SpeechReleaseResponse>,
@@ -199,7 +199,7 @@ pub struct State {
     pub speech_choose: Script<pb::SpeechChooseResponse>,
     pub speech_reopen_choice: Script<pb::SpeechReopenChoiceResponse>,
 
-    /// 为真时 `WatchStatus` 返回 `UNIMPLEMENTED`(模拟老的 Gateway)。
+    /// When true, `WatchStatus` returns `UNIMPLEMENTED` (simulates an older Gateway).
     pub watch_unimplemented: AtomicBool,
 
     calls: Mutex<Vec<Call>>,
@@ -218,12 +218,12 @@ impl State {
         calls.push(call);
     }
 
-    /// 收到的请求的副本,按到达顺序。
+    /// Copies of the requests received, in arrival order.
     pub fn calls(&self) -> Vec<Call> {
         lock(&self.calls).clone()
     }
 
-    /// 某个方法收到的请求,按到达顺序。
+    /// Requests received by one method, in arrival order.
     pub fn calls_of(&self, method: &str) -> Vec<Call> {
         self.calls()
             .into_iter()
@@ -231,12 +231,12 @@ impl State {
             .collect()
     }
 
-    /// 某个方法收到的次数。
+    /// Number of times one method was received.
     pub fn count(&self, method: &str) -> usize {
         self.calls_of(method).len()
     }
 
-    /// `PinyinKey` 收到的虚拟键,按到达顺序。
+    /// Virtual keys received by `PinyinKey`, in arrival order.
     pub fn keys_sent(&self) -> Vec<u32> {
         self.calls_of("PinyinKey")
             .iter()
@@ -252,7 +252,7 @@ impl State {
         self.watch_streams.load(Ordering::SeqCst)
     }
 
-    /// 推一条语音会话事件(`seq` 为 0 时分配序号)。
+    /// Pushes one voice session event (`seq` is assigned when it is 0).
     pub fn push_event(&self, event: pb::SessionEvent) {
         self.events.push(event, |e, next| {
             if e.seq == 0 {
@@ -268,7 +268,7 @@ impl State {
         self.events.close();
     }
 
-    /// 拼音事件流(`PinyinEvents`):与 `SessionEvents` 分开的另一条队列。开流时不推初始事件(与真的 Gateway 一样)。
+    /// Pinyin event stream (`PinyinEvents`): a separate queue from `SessionEvents`. Opening the stream pushes no initial event (same as the real Gateway).
     pub fn push_pinyin_event(&self, event: pb::PinyinEvent) {
         self.pinyin_events.push(event, |e, next| {
             if e.seq == 0 {
@@ -284,8 +284,8 @@ impl State {
         self.pinyin_events.close();
     }
 
-    /// 状态监视(`WatchStatus`):每条流先收到最近一次推送的状态(没有就等),之后每次 `push_status` 都收到最新的一条
-    /// (快速连推时可能合并,和真的 Gateway 一样只保证最终状态)。
+    /// Status watch (`WatchStatus`): each stream first receives the most recently pushed status (or waits if there is none), and after that every `push_status` delivers the latest one
+    /// (rapid pushes may be merged; as with the real Gateway, only the final state is guaranteed).
     pub fn push_status(&self, status: pb::StatusOverview) {
         {
             let mut state = lock(&self.status);
@@ -295,7 +295,7 @@ impl State {
         self.status_notify.notify_waiters();
     }
 
-    /// 关掉当前所有 `WatchStatus` 流(模拟 Gateway 退出),之后的新流照常工作。
+    /// Closes all current `WatchStatus` streams (simulates the Gateway exiting); new streams after that work normally.
     pub fn close_status(&self) {
         lock(&self.status).close_epoch += 1;
         self.status_notify.notify_waiters();
@@ -453,7 +453,7 @@ impl ClientService for Service {
             ..Default::default()
         });
         if self.0.pinyin_resolve.len() == 0 {
-            // 与真 Gateway 一致(`gateway/src/frontend/pinyin_segments.rs`):一段只能是 1 到 64 个 a-z。
+            // Same as the real Gateway (`gateway/src/frontend/pinyin_segments.rs`): a segment may only be 1 to 64 a-z.
             let valid = (1..=RESOLVE_MAX_LETTERS).contains(&letters_len)
                 && letters_ascii_alpha;
             let outcome = if valid {
@@ -569,7 +569,7 @@ impl ClientService for Service {
         });
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
-            // 开流时先推一条初始状态:拼音 AVAILABLE(真的 Gateway 开流时全量推送能力状态)。
+            // On opening the stream, first push one initial status: pinyin AVAILABLE (the real Gateway pushes the full capability state when a stream opens).
             let initial = pb::SessionEvent {
                 seq: state.events.take_seq(),
                 event: Some(pb::session_event::Event::Status(pb::CapabilityStatus {
@@ -655,7 +655,7 @@ impl ClientService for Service {
     }
 }
 
-/// 把队列里的事件按序写进流,直到队列被关闭或客户端取消。
+/// Writes queued events to the stream in order, until the queue is closed or the client cancels.
 async fn drain<E: Send + 'static>(queue: &EventQueue<E>, tx: mpsc::Sender<EventResult<E>>) {
     loop {
         match queue.pop() {
@@ -701,7 +701,7 @@ impl FakeGateway {
             .expect("runtime")
     }
 
-    /// 监听 Unix socket(绝对路径)。
+    /// Listens on a Unix socket (absolute path).
     pub fn start_unix(path: &Path) -> std::io::Result<Self> {
         let runtime = Self::runtime();
         let state = Arc::new(State::default());
@@ -728,7 +728,7 @@ impl FakeGateway {
         })
     }
 
-    /// 监听 127.0.0.1 的一个临时端口。
+    /// Listens on a temporary port on 127.0.0.1.
     pub fn start_loopback() -> std::io::Result<Self> {
         let runtime = Self::runtime();
         let state = Arc::new(State::default());
@@ -753,7 +753,7 @@ impl FakeGateway {
         })
     }
 
-    /// 前端应当使用的地址,和 `PINSHUO_GATEWAY_ADDR` 同形:`unix:/path` 或 `127.0.0.1:port`。
+    /// The address the frontend should use, same form as `PINSHUO_GATEWAY_ADDR`: `unix:/path` or `127.0.0.1:port`.
     pub fn target(&self) -> &str {
         &self.target
     }
@@ -765,7 +765,7 @@ impl FakeGateway {
 
 impl Drop for FakeGateway {
     fn drop(&mut self) {
-        // 先让事件流结束,否则优雅关闭会一直等它们。
+        // End the event streams first, otherwise graceful shutdown waits for them forever.
         self.state.events.close();
         self.state.pinyin_events.close();
         self.state.close_status();
@@ -773,7 +773,7 @@ impl Drop for FakeGateway {
             let _ = tx.send(());
         }
         if let (Some(runtime), Some(server)) = (self.runtime.take(), self.server.take()) {
-            // 有截止时间:3 秒后不再等,直接丢掉运行时。
+            // Has a deadline: after 3 seconds stop waiting and drop the runtime directly.
             let _ = runtime
                 .block_on(async { tokio::time::timeout(Duration::from_secs(3), server).await });
             runtime.shutdown_timeout(Duration::from_secs(1));

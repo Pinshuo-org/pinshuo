@@ -1,11 +1,11 @@
-# 拼说语音后端:识别服务和适配后端在同一个容器里。一份 Containerfile,用 ENGINE 选引擎(sensevoice、funasr、qwen、azure)。
+# Speech backend for Pinshuo: the recognition service and the adapter backend run in the same container. One Containerfile; ENGINE selects the engine (sensevoice, funasr, qwen, azure).
 #
-# 构建(上下文是仓库根 repos/pinshuo,rootless podman):
+# Build (context is the repository root repos/pinshuo, rootless podman):
 #   podman build -f backends/asr/services/Containerfile --build-arg ENGINE=sensevoice -t pinshuo-backend-asr-sensevoice:local .
 #
-# 镜像里有:适配后端二进制、共用的识别服务基类(common/local_asr_service.py)、该引擎的识别服务脚本和
-# Python 虚拟环境(依赖见 <引擎>/requirements.txt)、读麦克风用的 parec。
-# 镜像里没有:模型和密钥。模型运行时只读挂到 /models,azure 的密钥目录和词表目录也是运行时只读挂载(见 backends/asr/services/README.md)。
+# The image contains: the adapter backend binary, the shared recognition-service base class (common/local_asr_service.py), the engine's recognition-service scripts, a
+# Python virtual environment (dependencies in <engine>/requirements.txt), and parec for reading the microphone.
+# The image does not contain models or keys. Models are mounted read-only at /models at runtime; azure's key directory and vocabulary directory are also mounted read-only at runtime (see backends/asr/services/README.md).
 
 ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
 ARG RUNTIME_IMAGE=docker.io/library/python:3.12-slim-bookworm
@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM ${RUNTIME_IMAGE}
 ARG ENGINE
 
-# pulseaudio-utils 提供 parec:识别服务用它录麦克风,适配后端用它算输入电平(只算音量,不保存音频)。
+# pulseaudio-utils provides parec: the recognition service uses it to record the microphone, and the adapter backend uses it to compute the input level (volume only; no audio is saved).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pulseaudio-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -37,13 +37,13 @@ RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --she
     && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
 
 COPY --from=build /out/pinshuo-backend-asr /usr/local/bin/pinshuo-backend-asr
-# 健康检查程序(tools/pinshuo-healthcheck)。健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令,
-# 在 compose 的 healthcheck 和 deploy/pinshuo.sh 的 --health-cmd 里定义,见 deploy/README.md。
+# Health-check program (tools/pinshuo-healthcheck). The health-check command is not defined here: podman build defaults to OCI format, which drops the HEALTHCHECK instruction,
+# so it is defined in the compose healthcheck and in deploy/pinshuo.sh's --health-cmd; see deploy/README.md.
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
-# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,入口脚本是它看管的"单元"。Gateway 按用户设的时刻经 <id>.ctl 让它重启入口脚本
-# (识别服务和适配后端一起重启),不重建容器。--control auto:控制 socket 的名字从编排给的 --listen 推出。
+# Supervisor program (tools/pinshuo-init, decision 0051): runs as PID 1; the entrypoint script is the unit it supervises. At a time the user sets, the Gateway asks it through <id>.ctl to restart the entrypoint script
+# (the recognition service and the adapter backend restart together), without rebuilding the container. --control auto: the control socket name is derived from the --listen given by the orchestration.
 COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
-# 共用基类在前,引擎自己的脚本在后(同名时引擎的优先)。脚本放同一个目录:引擎脚本靠同目录 import 基类。
+# Shared base class first, then the engine's own scripts (the engine's win on a name clash). They go in the same directory: engine scripts import the base class from the same directory.
 COPY backends/asr/services/common/ /opt/asr/
 COPY backends/asr/services/${ENGINE}/ /opt/asr/
 COPY backends/asr/services/entrypoint.sh /usr/local/bin/pinshuo-asr-entrypoint
@@ -53,6 +53,6 @@ ENV ASR_ENGINE=${ENGINE}
 USER pinshuo
 WORKDIR /home/pinshuo
 
-# --engine-id、--listen、--level-command 由编排给出;--socket 由入口脚本补上。
+# --engine-id, --listen and --level-command are given by the orchestration; --socket is added by the entrypoint script.
 ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-asr-entrypoint"]
 CMD ["--help"]

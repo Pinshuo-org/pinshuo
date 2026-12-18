@@ -1,217 +1,208 @@
-# 拼音输入的测试要求
+# Test requirements for pinyin input
 
-这份文档把"超长输入、回滚、退格、回车等各种输入情况下结果符合预期"写成可检查的要求,并指出每条由哪个测试守着。
-改拼音相关代码时,先看对应的要求有没有被改变;要求变了,先改这里,再改测试。
+This document turns "results match expectations for all input situations, including very long input, rollback, backspace and Enter" into checkable requirements, and names the test that guards each one.
+When changing pinyin-related code, first check whether the corresponding requirement has changed. If it has, update this document first, then the tests.
 
-"暂存区"指用户已经敲下、还没上屏的内容:同步路径里是 Gateway 返回的预编辑和候选页,流式分段输入(决策 0021)里是前端本地的分段列表。
-"预测效果"指系统替用户做的猜测:首选候选、候选排序、流式解析给每一段选中的文字,以及输入上下文对候选的重排(决策 0022)。
+"Staging area" means what the user has typed but not yet committed: on the synchronous path it is the pre-edit and candidate page returned by the Gateway; on the streaming segmented input path (decision 0021) it is the frontend's local list of segments.
+"Prediction" means the guesses the system makes for the user: the top candidate, candidate ordering, the text chosen for each segment by streaming resolution, and the reordering of candidates by input context (decision 0022).
 
-## 怎么跑
+## How to run
 
-| 范围 | 命令 |
+| Scope | Command |
 | --- | --- |
-| 前端核心(按键矩阵、模型、长度边界) | `cargo test -p pinshuo-frontend-core --test segmented_keys --test segmented_model --test segmented_limits` |
-| 万象后端引擎层(模拟输入法,不需要 librime) | `cargo test -p pinshuo-backend-wanxiang --test engine_model` |
-| Gateway 端到端(真 Gateway + 假后端,走 gRPC) | `cargo test -p pinshuo-gateway --test client_pinyin -- long_input rolling_back random_key` |
-| 候选重排的性质 | `cargo test -p pinshuo-gateway --lib context` |
-| 个人词库(决策 0037):词库本身、日志隐私、重排、配置 | `cargo test -p pinshuo-gateway --lib -- lexicon context config personal_tests`(`cargo test` 一次只收一个过滤词,要几个就放在 `--` 后面) |
-| 个人词库:Gateway 端到端(学习、补入、回滚、敏感) | `cargo test -p pinshuo-gateway --test client_multi_pinyin lexicon` |
-| 个人词库:前端核心(退格撤销标记、只带类型的敏感上下文) | `cargo test -p pinshuo-frontend-core` |
+| Frontend core (key matrix, model, length limits) | `cargo test -p pinshuo-frontend-core --test segmented_keys --test segmented_model --test segmented_limits` |
+| Wanxiang backend engine layer (simulated input method, no librime needed) | `cargo test -p pinshuo-backend-wanxiang --test engine_model` |
+| Gateway end to end (real Gateway plus fake backend, over gRPC) | `cargo test -p pinshuo-gateway --test client_pinyin -- long_input rolling_back random_key` |
+| Properties of candidate reranking | `cargo test -p pinshuo-gateway --lib context` |
+| Personal lexicon (decision 0037): the lexicon itself, log privacy, reranking, configuration | `cargo test -p pinshuo-gateway --lib -- lexicon context config personal_tests` (`cargo test` takes only one filter word per run; to run several, put them after `--`) |
+| Personal lexicon: Gateway end to end (learning, injection, rollback, sensitive input) | `cargo test -p pinshuo-gateway --test client_multi_pinyin lexicon` |
+| Personal lexicon: frontend core (backspace-undo marker, sensitive context carrying only its type) | `cargo test -p pinshuo-frontend-core` |
 
-以上都在 `.github/workflows/rust.yml` 的整包测试里,不需要单独加进 CI。随机序列的种子固定,失败信息里带种子和到失败为止的全部操作,可以原样复现。
+All of the above run in the full-package test job in `.github/workflows/rust.yml`; they do not need to be added to CI separately. Random sequences use fixed seeds; failure messages include the seed and every operation up to the failure, so they can be reproduced exactly.
 
-## 要求和对应测试
+## Requirements and their tests
 
-### K 按键(前端,`frontends/core/tests/segmented_keys.rs`)
+### K Keys (frontend, `frontends/core/tests/segmented_keys.rs`)
 
-| 编号 | 要求 | 测试 |
+| ID | Requirement | Test |
 | --- | --- | --- |
-| K1 | 没有组合时只有字母开始组合;退格、回车、Esc、空格、方向键、数字、标点、Tab 全部交还应用,不上屏、不画、不发请求 | `key_matrix`、`keys_without_a_composition_leave_no_trace` |
-| K2 | 回车把整个组合一次上屏:有解析结果的段上屏选中的候选,没有的上屏原始字母;尾部空格只是分隔,不上屏 | `key_matrix` |
-| K3 | 回车只上屏一次;组合清空后的回车、退格交还应用,输入法不能吞掉应用里的换行和退格 | `a_repeated_enter_commits_once`、`held_backspace_stops_consuming_exactly_when_the_composition_is_empty` |
-| K4 | 数字 1 到 5 选当前页对应行,没有那一行就吞掉;0 和 6 到 9 吞掉,组合不变;标点先上屏整个组合再交还按键 | `key_matrix` |
-| K5 | 带 Ctrl 的键只有 Ctrl+←、Ctrl+→ 在组合中被接收,其余交还应用且不重画 | `ctrl_combinations` |
-| K6 | 长按退格(自动重复几百次):恰好在最后一个字母删掉时结束组合,之后每一次都交还应用 | `held_backspace_stops_consuming_exactly_when_the_composition_is_empty` |
+| K1 | With no composition, only letters start one; backspace, Enter, Esc, space, arrow keys, digits, punctuation and Tab are all handed back to the application: nothing is committed, drawn or requested | `key_matrix`, `keys_without_a_composition_leave_no_trace` |
+| K2 | Enter commits the whole composition at once: segments with a resolution commit the selected candidate, segments without one commit the raw letters; trailing spaces are only separators and are not committed | `key_matrix` |
+| K3 | Enter commits only once; Enter and backspace after the composition is empty are handed back to the application; the input method must not swallow newlines and backspaces in the application | `a_repeated_enter_commits_once`, `held_backspace_stops_consuming_exactly_when_the_composition_is_empty` |
+| K4 | Digits 1 to 5 select the row of the current page; if there is no such row, the key is swallowed; 0 and 6 to 9 are swallowed and the composition is unchanged; punctuation first commits the whole composition, then hands the key back | `key_matrix` |
+| K5 | Keys with Ctrl: only Ctrl+← and Ctrl+→ are accepted during a composition; the rest are handed back to the application without redrawing | `ctrl_combinations` |
+| K6 | Held backspace (auto-repeat several hundred times): the composition ends exactly when the last letter is deleted, and every press after that is handed back to the application | `held_backspace_stops_consuming_exactly_when_the_composition_is_empty` |
 
-### Q 逐批确认(面板输入,决策 0047)
+### Q Confirm batch by batch (panel input, decision 0047)
 
-| 编号 | 要求 | 测试 |
+| ID | Requirement | Test |
 | --- | --- | --- |
-| Q1 | 选中只吃前缀的候选:拆成左右两段,左段带着选中的文字锁定,剩下的字母另起右段去解析,光标在右段末尾;之后打字只重新解析右段,左段的文字和修订号不变,不会有整串的请求 | `segments.rs` 的 `picking_a_prefix_candidate_splits_off_the_rest_and_typing_only_touches_the_rest`、`segmented_keys.rs` 的 `panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest` |
-| Q2 | 可以一批一批确认,每一批都不影响已经定下的;整句精修借左边已选的文字排右段的候选 | `panel_can_pick_batch_after_batch`、`panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest`(整句 `nihaoyanizhidaoma` 选 `你好呀` 后剩下的 `nizhidaoma` 仍在) |
-| Q3 | 选中整段候选不拆段;面板输入里光标在已确认段末再打字另起新段,没开自动切块的流式模式仍追加并作废选择(0021) | `picking_a_whole_candidate_does_not_split`、`typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode` |
-| Q4 | 高亮一个前缀候选还没确认时,预编辑、空格和回车上屏都带着没吃掉的字母,字母永远不丢;吃前缀的段不按字分格 | `highlighting_a_prefix_candidate_never_drops_the_rest_of_the_letters`、`a_prefix_candidate_is_not_chunked_or_used_as_refinement_context` |
-| Q5 | `consumed` 缺失、长度不符、为 0 或超过字母数,一律当整段;后端没报时,汉字数少于最少音节数的候选按前缀推断,英文、更长的词、没打完的音节、简拼不动;后到的更新里按(文字,消耗长度)跟上用户选的候选 | `a_bad_consumed_list_is_read_as_whole_segments`、`candidates_with_fewer_characters_than_syllables_are_read_as_prefixes_when_nothing_was_reported`、`an_unfinished_syllable_or_initials_are_never_guessed_as_prefixes`、`a_later_update_keeps_a_chosen_prefix_candidate_by_text_and_length` |
-| Q6 | Gateway 的分段结果带 `consumed`,整段候选等于字母数,前缀候选等于它吃的字母数 | `gateway/tests/client_multi_pinyin.rs` 的 `segment_results_say_how_many_letters_each_candidate_consumes`、冻结清单 `client_contract.rs` |
+| Q1 | Selecting a prefix candidate eats only the prefix: the composition is split into a left and a right segment; the left segment holds the selected text and is locked, and the remaining letters start a new right segment that is resolved separately, with the cursor at the end of the right segment. Later typing re-resolves only the right segment; the left segment's text and revision number do not change, and no whole-string request is sent | `picking_a_prefix_candidate_splits_off_the_rest_and_typing_only_touches_the_rest` in `segments.rs`, `panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest` in `segmented_keys.rs` |
+| Q2 | Selection can be confirmed batch by batch, and each batch leaves what was already fixed unaffected; whole-sentence refinement uses the already-selected text on the left to rank candidates for the right segment | `panel_can_pick_batch_after_batch`, `panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest` (for the sentence `nihaoyanizhidaoma`, after selecting `你好呀` the remaining `nizhidaoma` is still there) |
+| Q3 | Selecting a whole-segment candidate does not split the segment; in panel input, with the cursor at the end of a confirmed segment, typing starts a new segment; streaming mode without automatic chunking still appends and discards the selection (0021) | `picking_a_whole_candidate_does_not_split`, `typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode` |
+| Q4 | While a prefix candidate is highlighted but not confirmed, pre-edit, space and Enter commits all carry the letters it did not eat, so letters are never lost; a segment that eats a prefix is not chunked by letter | `highlighting_a_prefix_candidate_never_drops_the_rest_of_the_letters`, `a_prefix_candidate_is_not_chunked_or_used_as_refinement_context` |
+| Q5 | `consumed` missing, of the wrong length, zero, or greater than the letter count is always read as the whole segment; when the backend reports nothing, a candidate with fewer Chinese characters than the minimum syllable count is inferred as a prefix, while English, longer words, unfinished syllables and abbreviations are left alone; later updates keep the user's chosen candidate by (text, consumed length) | `a_bad_consumed_list_is_read_as_whole_segments`, `candidates_with_fewer_characters_than_syllables_are_read_as_prefixes_when_nothing_was_reported`, `an_unfinished_syllable_or_initials_are_never_guessed_as_prefixes`, `a_later_update_keeps_a_chosen_prefix_candidate_by_text_and_length` |
+| Q6 | Gateway segment results carry `consumed`: a whole-segment candidate equals the letter count, a prefix candidate equals the letters it eats | `segment_results_say_how_many_letters_each_candidate_consumes` in `gateway/tests/client_multi_pinyin.rs`; frozen manifest `client_contract.rs` |
 
-### S 暂存区(前端,`segmented_model.rs`)
+### S Staging area (frontend, `segmented_model.rs`)
 
-| 编号 | 要求 |
+| ID | Requirement |
 | --- | --- |
-| S1 | 预编辑里的字母永远等于用户敲下、没删掉的字母,一个不多一个不少;没有解析结果的段显示原始字母 |
-| S2 | 一段只要字母变了,旧的解析结果和用户选择立刻作废:界面上不会出现属于别的字母的候选 |
-| S3 | 迟到、乱序、重复的解析结果不能改变画面:修订号不是当前的、快照号不更高的一律丢弃 |
-| S4 | 回车上屏的文字 = 逐段"选中的候选,没有就是字母";上屏后组合为空,没有残留的请求 |
-| S5 | 用户挑过的候选不会因为后到的更新消失 |
-| S6 | 请求纪律:字母变了的段恰好发一个新修订的请求并取代还没回来的旧请求;没变的段不重发;段没了就取消它还没回来的请求 |
-| S7 | 窗口策略只上屏最前面、已有解析、光标不在其中的段,上屏的文字等于它们显示的文字,已上屏加留在组合里的等于打过的全部 |
+| S1 | The letters in the pre-edit always equal the letters the user typed and has not deleted: none extra, none missing; a segment with no resolution shows its raw letters |
+| S2 | As soon as a segment's letters change, its old resolution and the user's selection are discarded: no candidate belonging to other letters can appear on screen |
+| S3 | Late, out-of-order and duplicate resolutions cannot change the display: a revision that is not current, or a snapshot number that is not higher, is always dropped |
+| S4 | The text committed by Enter = for each segment, "the selected candidate, or the letters if there is none"; after commit the composition is empty and no request is left behind |
+| S5 | A candidate the user picked does not disappear because a later update arrives |
+| S6 | Request discipline: a segment whose letters changed sends exactly one new request with a new revision, replacing any old request still outstanding; a segment that did not change is not re-sent; when a segment is removed, its outstanding request is cancelled |
+| S7 | The window policy commits only the frontmost segment that already has a resolution and where the cursor is not inside it; the committed text equals the text they display; committed plus what remains in the composition equals everything typed |
 
-测试方法:随机按键序列(字母、空格、退格、Delete、方向键、Ctrl 方向键、Home、End、高亮、翻页、选词、答复、回车、Esc)对拍一个"字母加空格的扁平字符串加光标"的参考模型,
-每一步检查上面的不变量。`random_key_sequences_agree_with_the_flat_model` 跑 600 个种子,`long_random_sessions_stay_consistent` 跑 12 个 4000 步的长序列。
+Test method: random key sequences (letters, space, backspace, Delete, arrow keys, Ctrl+arrow keys, Home, End, highlight, paging, selection, replies, Enter, Esc) are checked against a reference model of "a flat string of letters and spaces plus a cursor"; each step checks the invariants above. `random_key_sequences_agree_with_the_flat_model` runs 600 seeds; `long_random_sessions_stay_consistent` runs 12 long sequences of 4000 steps.
 
-### L 长输入
+### L Long input
 
-| 编号 | 要求 | 测试 |
+| ID | Requirement | Test |
 | --- | --- | --- |
-| L1 | 一段里连续打 1、2、63、64、65、200、1000 个字母,回显、回车上屏、退格到空、Esc 都不丢字母,回到空时没有残留请求 | `segmented_keys.rs` 的 `one_long_segment_commits_every_letter_and_leaves_nothing_behind`;`engine_model.rs` 的 `very_long_input_is_kept_letter_for_letter_and_backspaces_down_to_empty`;`client_pinyin.rs` 的 `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` |
-| L2 | 很多短段(最多 250 段)按序上屏;窗口策略下边打边上屏,合起来等于打过的全部 | `many_short_segments_commit_in_order`、`window_policy_conserves_everything_while_typing_a_very_long_text` |
-| L3 | 在长段中间插入和删除,其余字母不动,旧候选作废 | `long_input_in_the_middle_of_a_segment_edits_in_place` |
-| L4 | Gateway 一段最多接受 64 个字母。前端不发超过 64 个字母的解析请求(那一段保持显示字母),也不能因为被拒绝而重试把后台队列堵住;删回 64 以内重新解析 | `segmented_limits.rs` |
-| L5 | 每个键的耗时不随组合变长而跳变(1000 个字母时每键平均小于 12 毫秒) | `client_pinyin.rs` 的 `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` |
-| L6 | 5000 个字母本地输入在十秒内完成,没有二次方爆炸 | `typing_five_thousand_letters_is_fast` |
+| L1 | Typing 1, 2, 63, 64, 65, 200 or 1000 letters continuously in one segment: echo, commit on Enter, backspace down to empty, and Esc all keep every letter, and returning to empty leaves no request behind | `one_long_segment_commits_every_letter_and_leaves_nothing_behind` in `segmented_keys.rs`; `very_long_input_is_kept_letter_for_letter_and_backspaces_down_to_empty` in `engine_model.rs`; `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` in `client_pinyin.rs` |
+| L2 | Many short segments (up to 250) commit in order; under the window policy, text commits while typing, and together they equal everything typed | `many_short_segments_commit_in_order`, `window_policy_conserves_everything_while_typing_a_very_long_text` |
+| L3 | Inserting and deleting in the middle of a long segment edits in place; the other letters do not move; old candidates are discarded | `long_input_in_the_middle_of_a_segment_edits_in_place` |
+| L4 | The Gateway accepts at most 64 letters per segment. The frontend does not send resolution requests for more than 64 letters (that segment keeps showing letters), and must not retry on rejection in a way that blocks the background queue; deleting back to 64 or fewer resolves again | `segmented_limits.rs` |
+| L5 | The time per key does not jump as the composition grows (with 1000 letters, the average per key is under 12 ms) | `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` in `client_pinyin.rs` |
+| L6 | Local input of 5000 letters completes within ten seconds, with no quadratic blow-up | `typing_five_thousand_letters_is_fast` |
 
-### B 后端引擎(`backends/wanxiang/tests/engine_model.rs`)
+### B Backend engine (`backends/wanxiang/tests/engine_model.rs`)
 
-| 编号 | 要求 |
+| ID | Requirement |
 | --- | --- |
-| B1 | 预编辑里的拼音(去掉分隔符)永远等于还没被选走、没被删掉的字母 |
-| B2 | 退格删最后一个字母,删空那一次是 `CANCELLED`,没有组合时 `UNHANDLED`;Esc 同理;回车上屏原始拼音 |
-| B3 | 部分选词当场上屏所选文字,剩余拼音留在预编辑,候选按剩余拼音重新生成;选完最后一段结束组合 |
-| B4 | 字母守恒:敲下的 = 退格删掉的 + Esc 或重置丢弃的 + 回车上屏的 + 选词消耗的 + 还在预编辑里的 |
-| B5 | 每次返回候选的结果都换更大的快照号;旧快照选词一律 `STALE_SNAPSHOT` 且状态不变;越界下标 `INVALID_CANDIDATE` |
-| B6 | 回滚:退格 k 次再敲回去,预编辑和候选与之前完全一致;重置加重放与全新会话完全一致(脏状态包括打错的字母、更长的残留、已退格、已部分选词) |
-| B7 | 两个会话交错输入,互不影响 |
+| B1 | The pinyin in the pre-edit (with separators removed) always equals the letters not yet taken by a selection and not deleted |
+| B2 | Backspace deletes the last letter; deleting the last one is `CANCELLED`; with no composition it is `UNHANDLED`; Esc is the same; Enter commits the raw pinyin |
+| B3 | A partial selection commits the selected text immediately, the remaining pinyin stays in the pre-edit, and candidates are regenerated from the remaining pinyin; the composition ends when the last segment is selected |
+| B4 | Letter conservation: typed = deleted by backspace + discarded by Esc or reset + committed by Enter + consumed by selections + still in the pre-edit |
+| B5 | Every result that returns candidates has a larger snapshot number; a selection with an old snapshot is always `STALE_SNAPSHOT` and changes no state; an out-of-range index is `INVALID_CANDIDATE` |
+| B6 | Rollback: backspace k times and type the same letters back, and the pre-edit and candidates are exactly as before; reset plus replay is exactly the same as a fresh session (dirty state includes mistyped letters, a longer leftover, backspaced letters, and partial selections) |
+| B7 | Two sessions typed interleaved do not affect each other |
 
-### G Gateway 端到端(`gateway/tests/client_pinyin.rs`)
+### G Gateway end to end (`gateway/tests/client_pinyin.rs`)
 
-| 编号 | 要求 | 测试 |
+| ID | Requirement | Test |
 | --- | --- | --- |
-| G1 | 超长输入经过 Gateway 一个字母不丢;逐个退格恰好在最后一个字母时结束组合,再退一次交还应用 | `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` |
-| G2 | 回滚:退格再敲回去、翻页之后回滚、重置加重放,页、候选、总数、高亮都和全新输入一致,快照号换新,旧快照被拒绝 | `rolling_back_by_backspace_or_reset_gives_the_same_page_as_typing_fresh` |
-| G3 | 随机按键序列(字母、退格、Esc、翻页、数字选词、重置)对拍参考模型,每一步预编辑、候选页、上屏文字一致;内置覆盖计数,序列偏离时测试自己失败,不会空转 | `random_key_sequences_agree_with_the_reference_model` |
+| G1 | Very long input through the Gateway loses no letters; backspacing letter by letter ends the composition exactly at the last letter, and one more backspace hands it back to the application | `long_input_keeps_every_letter_and_backspaces_to_empty_exactly` |
+| G2 | Rollback: backspace and retype, rollback after paging, reset plus replay; the page, candidates, total and highlight all match fresh input; the snapshot number is new, and old snapshots are rejected | `rolling_back_by_backspace_or_reset_gives_the_same_page_as_typing_fresh` |
+| G3 | Random key sequences (letters, backspace, Esc, paging, digit selection, reset) are checked against the reference model; at each step the pre-edit, candidate page and committed text match; a built-in coverage counter makes the test fail on its own if the sequence drifts, rather than running idle | `random_key_sequences_agree_with_the_reference_model` |
 
-### P 预测:候选重排(`gateway/src/frontend/context.rs` 的单元测试)
+### P Prediction: candidate reranking (unit tests in `gateway/src/frontend/context.rs`)
 
-| 编号 | 要求 |
+| ID | Requirement |
 | --- | --- |
-| P1 | 重排是一个排列:不丢、不重、不改每个候选的内容和来源 |
-| P2 | 只在组内换序:每个位置的组(消耗字母数、是否 ASCII)不变,覆盖度优先不被破坏 |
-| P3 | 返回值诚实:有候选换了位置才返回真 |
-| P4 | 组内:加分不低于 0.2 的按加分降序排前面,同分保持原顺序;其余保持原顺序排后面;没有够强的信号就一个不动 |
-| P5 | 幂等:重排两次等于一次(翻页时重排不会让候选跳来跳去) |
-| P6 | 首项只可能被同组、信号够强且比它更强的候选取代 |
-| P7 | 一百万字的上下文只留最后 256 字,两千个候选重排在两秒内 |
-| P8 | 信号只看光标附近:256 字之外出现过的词不是信号 |
+| P1 | Reranking is a permutation: nothing is lost, nothing is duplicated, and the content and source of each candidate are unchanged |
+| P2 | Reordering happens only within groups: each position's group (letters consumed, whether ASCII) is unchanged, and coverage priority is not broken |
+| P3 | The return value is honest: true is returned only if a candidate changed position |
+| P4 | Within a group: candidates with a bonus of at least 0.2 move to the front in descending bonus order, ties keep their original order; the rest keep their original order after them; with no strong enough signal, nothing moves |
+| P5 | Idempotent: reranking twice equals reranking once (paging does not make candidates jump around) |
+| P6 | The first item can only be replaced by a candidate in the same group that has a strong enough signal and a higher score than it |
+| P7 | A context of one million characters keeps only the last 256; reranking 2000 candidates takes under two seconds |
+| P8 | Signals only look near the cursor: words that appeared outside the last 256 characters are not signals |
 
-### M 个人词库(决策 0037,`gateway/src/lexicon.rs`、`context.rs`、`config.rs` 的单元测试和 `gateway/tests/client_multi_pinyin.rs`)
+### M Personal lexicon (decision 0037; unit tests in `gateway/src/lexicon.rs`, `context.rs`, `config.rs`, and `gateway/tests/client_multi_pinyin.rs`)
 
-下面的测试名已按实际代码逐个核对过存在(2026-12-14),并在整包测试里跑过。
+The test names below were checked one by one against the actual code (2026-12-14), and were run in the full-package test job.
 
-| 编号 | 要求 | 测试 |
+| ID | Requirement | Test |
 | --- | --- | --- |
-| M1 | 学习:没有明确选词就没有条目;第一次选词只记录、没有加分;分几次选的长句每次各是一个条目;键是消耗的那段字母,撇号和大小写不产生新条目 | `lexicon.rs` 的 `no_entry_without_learning`、`first_selection_records_without_bonus`、`apostrophes_and_case_share_one_entry`、`each_piecewise_selection_is_its_own_entry`;`client_multi_pinyin.rs` 的 `lexicon_prefix_selection_is_keyed_by_consumed_letters` |
-| M2 | 学习门:纯 ASCII、单字、等于字母回显、超过最大长度、字母为空、会话标了不学,都不写入;唯一写入口是 `consider` | `lexicon.rs` 的 `gates_reject_each_excluded_case` |
-| M3 | 衰减和容量:得分按半衰期减半;超容量淘汰得分最低的;再次选词计数加一并更新时间 | `lexicon.rs` 的 `score_halves_over_the_half_life`、`eviction_removes_the_lowest_score_first`、`count_grows_and_last_used_updates` |
-| M4 | 回滚:撤销最近一次写入(新建的删掉,重复的减一);更新的写入之后、超过 5 秒之后都不能撤销 | `lexicon.rs` 的 `rollback_removes_a_new_entry`、`rollback_decrements_a_repeated_entry`、`rollback_refused_after_a_newer_write`、`rollback_refused_after_the_window`;`client_multi_pinyin.rs` 的 `lexicon_retract_rolls_back_and_a_newer_write_blocks_it`、`lexicon_retract_without_a_lexicon_or_a_write_is_harmless` |
-| M5 | 删除:删一个条目、清空,内存和文件都没有,不会从文件里回来;离线命令拒绝在 Gateway 持有锁时运行,只打印数量 | `lexicon.rs` 的 `forget_removes_one_entry`、`clear_removes_all_entries`;`gateway/tests/lexicon_cli.rs` 的 `lexicon_cli_forget_and_clear_edit_the_file`、`lexicon_cli_refuses_while_the_lock_is_held` |
-| M6 | 存储:重启往返;衰减在重启后继续;文件 0600、目录 0700;损坏的文件留成 `.bak` 并从空词库开始;后台刷新不挡查词;写失败不影响返回 | `lexicon.rs` 的 `restart_round_trip`、`decay_continues_across_restart`、`file_and_directory_are_private`、`corrupt_file_is_kept_as_bak`、`flush_does_not_block_a_lookup`、`a_failing_flush_is_only_a_status` |
-| M7 | 个人视图:字母是前缀、`count >= 2` 的条目才进视图;count 为 1 没有条目;撇号不影响匹配 | `lexicon.rs` 的 `view_matches_prefix_entries_with_count_two_or_more`、`count_one_gives_no_view_entry`、`view_ignores_apostrophes` |
-| M8 | 隐私:学习、回滚、删除、淘汰、刷新失败之后,日志里没有学到的文字和它的字母(加一行打印条目的日志,这条测试必须失败) | `lexicon.rs` 的 `logs_never_contain_learned_text_or_letters` |
-| M9 | 重排:`None` 和空词库与以前完全一致(0022 的测试不改);count 为 1 没加分;不跨组;弱信号不动;低于首位阈值不能改首位、到阈值可以;上下文加分和个人加分相加;随机候选和词库下规则恒成立 | `context.rs` 的 `personal_none_is_identical_to_the_old_path`、`no_personal_entries_leaves_order_unchanged`、`personal_signal_never_crosses_groups`、`weak_personal_signal_keeps_order`、`below_the_first_position_threshold_the_head_stays`、`at_the_first_position_threshold_the_head_is_replaced`、`context_and_personal_bonus_add`、`rerank_rules_hold_for_random_candidates_and_lexicon` |
-| M10 | 自学习后端:全部来源都自学习才乘系数,混合来源拿全额,未知后端按不学习;`client_multi_pinyin` 里配置的假自学习后端的候选不被加分 | `lexicon.rs` 或 `pinyin_multi.rs` 的 `self_learning_factor_applies_only_when_every_source_learns`、`mixed_sources_get_the_full_bonus`、`unknown_backend_is_non_learning`;`client_multi_pinyin.rs` 的 `lexicon_self_learning_backend_gets_no_boost` |
-| M11 | 范围:反复选的词在下一次组合里排前(第 3 次选择起稳定生效,见决策 0037 的校准一节;选到阈值的词取代首项);单后端路径和 `PinyinResolve` 不变;关闭时没有文件、顺序不变 | `client_multi_pinyin.rs` 的 `lexicon_word_selected_repeatedly_moves_earlier`、`lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_candidate`、`lexicon_single_backend_and_resolve_are_unchanged`、`lexicon_disabled_creates_no_file_and_changes_nothing` |
-| M12 | 补入:`count >= 2` 且引擎没给出才补;引擎给了的不重复;count 为 1 不补;按组放末尾,过阈值才到首位;数量有上限;模式 `off`、`full`、`prefix` 各自的范围;没有来源的候选不让任何读 `sources` 的地方崩溃 | `pinyin_multi.rs` 的 `injects_what_the_engines_missed`、`does_not_duplicate_an_engine_candidate`、`count_one_is_not_injected`、`injected_candidates_sit_at_the_end_of_their_group`、`injected_head_needs_the_threshold`、`injection_is_bounded`、`injection_modes_limit_what_is_injected`;`pinyin_merge.rs` 的 `a_lexicon_candidate_has_no_primary_source` |
-| M13 | 选补入的候选:整个预编辑——上屏文字、重置所有路、不叫后端选词;前缀——上屏、按序重放剩余字母、下一批候选是剩余字母的;引擎状态稳定(没有路停在组合里、成功后 `lane_dirty` 为空、重置失败下次组合前重试);慢的次要路离开组合;各路重放都失败时文字照样上屏、组合结束;旧快照被拒绝;计数增加并可回滚 | `client_multi_pinyin.rs` 的 `lexicon_injects_a_whole_preedit_candidate_and_selecting_it_commits`、`lexicon_injected_prefix_candidate_replays_the_remaining_letters`、`lexicon_engine_state_stays_clean_after_an_injected_select`、`lexicon_slow_secondary_lane_leaves_the_composition`、`lexicon_replay_failing_everywhere_commits_and_ends_the_composition`、`lexicon_stale_snapshot_on_an_injected_candidate_is_rejected`、`lexicon_injected_selection_counts_and_rolls_back`、`lexicon_injected_prefix_replay_is_batched_where_the_backend_declares_key_batch` |
-| M14 | 敏感:标记敏感的组合(即使 `context_rerank = false`)不产生条目,之后的正常组合照常学习;敏感标记只带类型,没有程序标识和文字 | `client_multi_pinyin.rs` 的 `lexicon_sensitive_marker_creates_no_entry_even_with_context_rerank_off`;前端核心 `input_context.rs`(单元测试)的 `sensitive_field_sends_the_kind_only`、`kind_only_is_for_sensitive_fields_alone`;`frontends/core/tests/retract_commit.rs` 的 `a_sensitive_kind_only_context_rides_on_the_first_key`;fcitx5 壳场景 `pinyin` 的 `context-sensitive`(验证没有泄露程序标识和文字;fcitx5 不把密码框的键交给输入法,所以类型本身只在核心测试里验证) |
-| M15 | 撤销标记:只有上屏之后紧接着的退格才发 `retract_last_commit`,其余不发;之后退格仍还给应用 | `frontends/core/tests/retract_commit.rs` 的 `retract_flag_is_sent_only_for_the_immediate_backspace`、`another_key_between_the_commit_and_backspace_closes_the_window`、`backspace_while_composing_is_not_a_retract`、`a_failing_retract_does_not_block_the_backspace`;冻结字段表 `crates/pinshuo-proto/tests/client_contract.rs` 含 `retract_last_commit` |
-| M16 | 配置:默认值、非法值被拒绝、`lexicon_path = "off"` | `config.rs` 的 `lexicon_defaults`、`lexicon_invalid_values_are_rejected`、`lexicon_path_off_keeps_it_in_memory` |
-| M17 | 重放评测:`pinyin_eval replay` 在一份记录上打印"只用第一路、融合词库关、融合词库开"三行的 top-1、top-5,按"全部/第一次见/重复"分组;不连后端 | 手工运行(命令见决策 0037 的校准一节,结果记在那里);没有自动化测试,因为它要采集到的原始候选 |
-| M18 | 整句修正(决策 0044):投票的句子不被替换,词库写法的修正候选紧跟其后;分数达到首位阈值才排第一;count 为 1 不修正;可关;引擎已给出同文字的不重复;列表已满时修正候选不被截掉;字母对不上的句子不修正;选中修正候选后上屏的是修正后的整句并结束组合 | `lexicon_correct.rs` 的 8 个单元测试;`pinyin_multi.rs` 的 `a_correction_follows_the_voted_sentence_and_does_not_replace_it`、`a_correction_takes_the_first_place_only_at_the_first_threshold`、`a_count_of_one_gives_no_correction`、`corrections_can_be_switched_off`、`an_engine_candidate_with_the_same_text_is_not_duplicated`、`a_correction_survives_when_the_list_is_already_full`、`a_sentence_with_other_letters_is_not_corrected`;补入不被截断线丢掉:`an_injected_word_survives_when_engines_fill_the_list`、`a_full_list_without_injected_words_is_cut_as_before`、`injected_words_beyond_the_line_never_displace_the_first_item`;补入的位置:`an_injected_word_takes_the_last_slot_of_the_first_page`、`a_short_group_gets_the_injected_word_at_its_end`;`client_multi_pinyin.rs` 的 `lexicon_correction_adds_the_personal_spelling_after_the_voted_sentence`、`lexicon_correction_stays_second_while_the_entry_is_below_the_first_threshold`、`lexicon_correction_takes_the_first_place_at_the_first_threshold`、`lexicon_correction_can_be_switched_off`;真机:隔离 Gateway 接真实后端,开关对照(结果记在决策 0044) |
+| M1 | Learning: without an explicit selection there is no entry; the first selection is only recorded, with no bonus; a long sentence selected in several pieces gives one entry per piece; the key is the segment of consumed letters, and apostrophes and case do not create new entries | `no_entry_without_learning`, `first_selection_records_without_bonus`, `apostrophes_and_case_share_one_entry`, `each_piecewise_selection_is_its_own_entry` in `lexicon.rs`; `lexicon_prefix_selection_is_keyed_by_consumed_letters` in `client_multi_pinyin.rs` |
+| M2 | Learning gate: pure ASCII, single characters, text equal to the letter echo, longer than the maximum length, empty letters, and sessions marked as not to learn are all not written; the only write entry point is `consider` | `gates_reject_each_excluded_case` in `lexicon.rs` |
+| M3 | Decay and capacity: the score halves every half-life; when over capacity, the lowest score is evicted; selecting the word again adds one to the count and updates the time | `score_halves_over_the_half_life`, `eviction_removes_the_lowest_score_first`, `count_grows_and_last_used_updates` in `lexicon.rs` |
+| M4 | Rollback: undoes the most recent write (a new entry is deleted, a repeated one is decremented); cannot be undone after a newer write, or after 5 seconds | `rollback_removes_a_new_entry`, `rollback_decrements_a_repeated_entry`, `rollback_refused_after_a_newer_write`, `rollback_refused_after_the_window` in `lexicon.rs`; `lexicon_retract_rolls_back_and_a_newer_write_blocks_it`, `lexicon_retract_without_a_lexicon_or_a_write_is_harmless` in `client_multi_pinyin.rs` |
+| M5 | Deletion: deleting one entry or clearing all leaves neither in memory nor in the file, and they do not come back from the file; offline commands refuse to run while the Gateway holds the lock, and only print counts | `forget_removes_one_entry`, `clear_removes_all_entries` in `lexicon.rs`; `lexicon_cli_forget_and_clear_edit_the_file`, `lexicon_cli_refuses_while_the_lock_is_held` in `gateway/tests/lexicon_cli.rs` |
+| M6 | Storage: round trip across restart; decay continues after restart; file 0600, directory 0700; a corrupt file is kept as `.bak` and the lexicon starts empty; background flush does not block lookups; a write failure does not affect returned results | `restart_round_trip`, `decay_continues_across_restart`, `file_and_directory_are_private`, `corrupt_file_is_kept_as_bak`, `flush_does_not_block_a_lookup`, `a_failing_flush_is_only_a_status` in `lexicon.rs` |
+| M7 | Personal view: letters are a prefix, and only entries with `count >= 2` enter the view; count 1 gives no entry; apostrophes do not affect matching | `view_matches_prefix_entries_with_count_two_or_more`, `count_one_gives_no_view_entry`, `view_ignores_apostrophes` in `lexicon.rs` |
+| M8 | Privacy: after learning, rollback, deletion, eviction, or a failed flush, the logs contain no learned text and no letters for it (add a log line that prints the entry, and this test must fail) | `logs_never_contain_learned_text_or_letters` in `lexicon.rs` |
+| M9 | Reranking: `None` and an empty lexicon are exactly as before (the 0022 tests are unchanged); count 1 gets no bonus; no crossing of groups; weak signals do not move anything; below the first-position threshold the head cannot change, at the threshold it can; context bonus and personal bonus add; for random candidates and lexicons the rules always hold | `personal_none_is_identical_to_the_old_path`, `no_personal_entries_leaves_order_unchanged`, `personal_signal_never_crosses_groups`, `weak_personal_signal_keeps_order`, `below_the_first_position_threshold_the_head_stays`, `at_the_first_position_threshold_the_head_is_replaced`, `context_and_personal_bonus_add`, `rerank_rules_hold_for_random_candidates_and_lexicon` in `context.rs` |
+| M10 | Self-learning backends: the factor is applied only when all sources self-learn; mixed sources get the full bonus; unknown backends are treated as non-learning; candidates from the fake self-learning backend configured in `client_multi_pinyin` get no boost | `self_learning_factor_applies_only_when_every_source_learns`, `mixed_sources_get_the_full_bonus`, `unknown_backend_is_non_learning` in `lexicon.rs` or `pinyin_multi.rs`; `lexicon_self_learning_backend_gets_no_boost` in `client_multi_pinyin.rs` |
+| M11 | Scope: a word selected repeatedly moves earlier in the next composition (it takes effect steadily from the third selection; see the calibration section of decision 0037); a word reaching the threshold replaces the head; the single-backend path and `PinyinResolve` are unchanged; with it off there is no file and the order does not change | `lexicon_word_selected_repeatedly_moves_earlier`, `lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_candidate`, `lexicon_single_backend_and_resolve_are_unchanged`, `lexicon_disabled_creates_no_file_and_changes_nothing` in `client_multi_pinyin.rs` |
+| M12 | Injection: injected only when `count >= 2` and the engines did not supply it; engine-supplied candidates are not duplicated; count 1 is not injected; injected candidates go at the end of their group, and reach the first position only past the threshold; the number is capped; the ranges of modes `off`, `full` and `prefix` are each respected; candidates without sources do not crash anything that reads `sources` | `injects_what_the_engines_missed`, `does_not_duplicate_an_engine_candidate`, `count_one_is_not_injected`, `injected_candidates_sit_at_the_end_of_their_group`, `injected_head_needs_the_threshold`, `injection_is_bounded`, `injection_modes_limit_what_is_injected` in `pinyin_multi.rs`; `a_lexicon_candidate_has_no_primary_source` in `pinyin_merge.rs` |
+| M13 | Selecting an injected candidate: for a whole preedit, the committed text, all paths reset, and no backend is asked to select; for a prefix, it commits, replays the remaining letters in order, and the next candidates are for the remaining letters; engine state stays stable (no path left in the composition, `lane_dirty` empty after success, reset failure retried before the next composition); a slow secondary path leaves the composition; when replay fails on every path, the text is still committed and the composition ends; an old snapshot is rejected; the count increases and can be rolled back | `lexicon_injects_a_whole_preedit_candidate_and_selecting_it_commits`, `lexicon_injected_prefix_candidate_replays_the_remaining_letters`, `lexicon_engine_state_stays_clean_after_an_injected_select`, `lexicon_slow_secondary_lane_leaves_the_composition`, `lexicon_replay_failing_everywhere_commits_and_ends_the_composition`, `lexicon_stale_snapshot_on_an_injected_candidate_is_rejected`, `lexicon_injected_selection_counts_and_rolls_back`, `lexicon_injected_prefix_replay_is_batched_where_the_backend_declares_key_batch` in `client_multi_pinyin.rs` |
+| M14 | Sensitive: a composition marked sensitive (even with `context_rerank = false`) produces no entry, and later normal compositions learn as usual; the sensitive marker carries only a type, with no program identifier and no text | `lexicon_sensitive_marker_creates_no_entry_even_with_context_rerank_off` in `client_multi_pinyin.rs`; `sensitive_field_sends_the_kind_only`, `kind_only_is_for_sensitive_fields_alone` in the frontend core `input_context.rs` (unit tests); `a_sensitive_kind_only_context_rides_on_the_first_key` in `frontends/core/tests/retract_commit.rs`; the fcitx5 shell scenario `context-sensitive` in `pinyin` (checks that no program identifier or text leaks; fcitx5 does not hand password-field keys to the input method, so the type itself is only verified in the core tests) |
+| M15 | Undo marker: only a backspace immediately after a commit sends `retract_last_commit`; nothing else does; after that, backspace is still handed back to the application | `retract_flag_is_sent_only_for_the_immediate_backspace`, `another_key_between_the_commit_and_backspace_closes_the_window`, `backspace_while_composing_is_not_a_retract`, `a_failing_retract_does_not_block_the_backspace` in `frontends/core/tests/retract_commit.rs`; the frozen field table `crates/pinshuo-proto/tests/client_contract.rs` contains `retract_last_commit` |
+| M16 | Configuration: default values, invalid values are rejected, `lexicon_path = "off"` | `lexicon_defaults`, `lexicon_invalid_values_are_rejected`, `lexicon_path_off_keeps_it_in_memory` in `config.rs` |
+| M17 | Replay evaluation: `pinyin_eval replay` prints, on one recording, three lines for "first path only, fusion lexicon off, fusion lexicon on" with top-1 and top-5, grouped by "all / first seen / repeated"; does not connect to backends | Run by hand (command in the calibration section of decision 0037; results recorded there); no automated test, because it needs the raw candidates it collects |
+| M18 | Whole-sentence correction (decision 0044): a voted sentence is not replaced, and the correction candidate written in the lexicon's spelling follows right after it; it ranks first only when its score reaches the first-position threshold; count 1 is not corrected; it can be switched off; an engine candidate with the same text is not duplicated; when the list is already full the correction is not cut off; a sentence whose letters do not match is not corrected; after a correction candidate is selected, the corrected whole sentence is committed and the composition ends | The 8 unit tests in `lexicon_correct.rs`; `a_correction_follows_the_voted_sentence_and_does_not_replace_it`, `a_correction_takes_the_first_place_only_at_the_first_threshold`, `a_count_of_one_gives_no_correction`, `corrections_can_be_switched_off`, `an_engine_candidate_with_the_same_text_is_not_duplicated`, `a_correction_survives_when_the_list_is_already_full`, `a_sentence_with_other_letters_is_not_corrected` in `pinyin_multi.rs`; injected words are not cut off by the cut line: `an_injected_word_survives_when_engines_fill_the_list`, `a_full_list_without_injected_words_is_cut_as_before`, `injected_words_beyond_the_line_never_displace_the_first_item`; injected word positions: `an_injected_word_takes_the_last_slot_of_the_first_page`, `a_short_group_gets_the_injected_word_at_its_end`; `lexicon_correction_adds_the_personal_spelling_after_the_voted_sentence`, `lexicon_correction_stays_second_while_the_entry_is_below_the_first_threshold`, `lexicon_correction_takes_the_first_place_at_the_first_threshold`, `lexicon_correction_can_be_switched_off` in `client_multi_pinyin.rs`; on a real machine: an isolated Gateway connected to real backends, with on/off comparison (results recorded in decision 0044) |
 
-回放评测(决策 0037 第 3 档的进入条件)不是测试:`cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <语料> --raw <原始结果> --backends <后端,…> (--log <选词日志> | --synth <条数>)` 打印只用第一路、融合词库关、融合词库开三行的 top-1 和 top-5(M17)。
+Replay evaluation (the entry condition for tier 3 of decision 0037) is not a test: `cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <corpus> --raw <raw results> --backends <backend,…> (--log <selection log> | --synth <count>)` prints the top-1 and top-5 for the three lines of first path only, fusion lexicon off, and fusion lexicon on (M17).
 
-## 变异检验
+## Mutation checks
 
-这些测试在写完之后用故意改坏被测代码的办法检验过,确认它们抓得到:
+These tests were checked after being written, by deliberately breaking the code under test, to confirm they catch the breakage:
 
-- 状态机:编辑后不清旧结果、不检查修订号、快照不比较、段末 Delete 不并段、回车丢最后一段、删空段不取消请求、锁定的候选被覆盖,共 7 种,全部被抓到。
-- 按键层:KP_Enter 不上屏、数字 0 交还应用、空组合退格被吞、Esc 变成上屏、Ctrl+Home 放行,共 5 种,全部被抓到。
-- 引擎层:退格撤销已选而不是删字母、旧快照也能选、回车丢最后一个字母,3 种被抓到;"Esc 不清已选"没被抓到,它是等价变异(后端当场上屏部分选词,模拟输入法里的已选列表在引擎使用时始终为空)。
-- Gateway:数字键行号错位、假后端退格不刷新候选(这一种最初漏掉了,原因是随机输入拼出来的拼音几乎都不在词表里;改成粘住一个词逐字母打并加覆盖计数之后被抓到)。
-- 重排:组界忽略 ASCII、弱信号也参与排序、同分反序、重排丢候选,4 种全部被抓到。
+- State machine: 7 kinds of edits (not clearing old results after an edit, not checking the revision number, not comparing snapshots, Delete at the end of a segment not merging segments, Enter losing the last segment, deleting a segment empty not cancelling the request, a locked candidate being overwritten): all caught.
+- Key layer: KP_Enter not committing, digit 0 handed back to the application, backspace on an empty composition swallowed, Esc turned into a commit, Ctrl+Home passed through: 5 kinds, all caught.
+- Engine layer: backspace undoing a selection instead of deleting a letter, old snapshots also selectable, Enter losing the last letter: 3 caught; "Esc does not clear selections" was not caught, and it is an equivalent mutation (the backend commits the partial selection on the spot, so the selected list in the simulated input method is always empty when the engine is used).
+- Gateway: digit-key row numbers misaligned, a fake backend not refreshing candidates on backspace (this one was missed at first, because randomly typed pinyin almost never matched the dictionary; after changing the test to stick to one word and type it letter by letter, with a coverage counter, it was caught).
+- Reranking: group boundary ignoring ASCII, weak signals also taking part in sorting, reversed order on ties, reranking dropping a candidate: all 4 caught.
 
-## 测试发现并已修复的问题
+## Problems found by the tests and fixed
 
-1. **超过 64 个字母的段把后台队列堵住。** Gateway 对超长的 `PinyinResolve` 回 `INVALID_REQUEST`,前端的解析器把这个错误当作"事件流还没登记好"重试 20 次(约 1 秒),
-   每多一个字母堵一秒,同一队列里别的段和取消请求都被拖住。修复:`frontends/core/src/segment_resolver.rs` 里超过 `MAX_RESOLVE_LETTERS`(64)的段不发请求。
-   没有改的是产品行为:超长的段仍然只显示字母、不解析,要不要在 64 个字母处自动拆段,是产品决定,见下。
-2. **后端的 TCP 服务端没关 Nagle。** 组合超过几百个字母后,每个键固定多出 20 多毫秒(假后端上 1000 个字母的测试要 60 多秒,关掉之后几秒)。
-   Gateway 自己的监听和连后端的连接早已关了 `TCP_NODELAY`(`gateway/src/frontend/transport.rs`、`gateway/src/backend.rs` 里有说明),
-   假后端(`backends/fake/src/server.rs`)和万象后端(`backends/wanxiang/src/server.rs`)的 TCP 监听没有。已补上。
-   通过 Unix socket 连的后端不受影响。
-3. 测试用的假 Gateway(`frontends/core/tests/common/fake_gateway.rs`)现在像真 Gateway 一样校验解析请求的字母(1 到 64 个 a-z),否则上面第 1 条在测试里永远碰不到。
+1. **A segment of more than 64 letters blocked the background queue.** For an over-long `PinyinResolve`, the Gateway returned `INVALID_REQUEST`; the frontend's resolver treated this error as "the event stream is not registered yet" and retried 20 times (about one second). Each extra letter blocked for another second, and other segments and cancel requests on the same queue were held up. Fix: in `frontends/core/src/segment_resolver.rs`, a segment longer than `MAX_RESOLVE_LETTERS` (64) sends no request.
+   The product behaviour was not changed: an over-long segment still only shows letters and is not resolved. Whether to split automatically at 64 letters is a product decision, see below.
+2. **The backend's TCP server did not disable Nagle.** Once a composition exceeded a few hundred letters, every key took an extra 20-plus milliseconds (the 1000-letter test against the fake backend took over 60 seconds; a few seconds with it disabled).
+   The Gateway's own listener and its backend connections had long had `TCP_NODELAY` disabled (see the notes in `gateway/src/frontend/transport.rs` and `gateway/src/backend.rs`), but the TCP listeners of the fake backend (`backends/fake/src/server.rs`) and the Wanxiang backend (`backends/wanxiang/src/server.rs`) did not. Now added.
+   Backends connected over a Unix socket were not affected.
+3. The fake Gateway used by the tests (`frontends/core/tests/common/fake_gateway.rs`) now validates resolution request letters the same way the real Gateway does (1 to 64 letters, a–z); otherwise item 1 above could never be hit in tests.
 
-## 还没覆盖的
+## Not yet covered
 
-- **真实 librime。** `backends/wanxiang/tests/real_rime*.rs` 需要 librime-devel,宿主机没有,这一轮没有在容器里跑,也没有扩展。
-  引擎层的模型测试用的是 `MockIme`,它复刻了 librime 的会话语义,但长输入、随机序列在真 librime 上的表现(比如超长拼音的候选数、耗时)没有验证。
-- **输入法适配层的端到端。** IBus、fcitx5、TSF 的场景测试里退格、回车、Esc 和长输入仍然很少(IBus 只有一个拼音场景,TSF 的代理测试里没有),
-  键从框架 keysym 变成核心按键这一层的映射没有按键矩阵守着。
-- **同步路径的前端。** `PinyinController` 在同步路径(默认路径)里用脚本化的假 Gateway,测的是路由,不是结果;结果由 Gateway 层的 G3 间接守着。
-- **多拼音后端路径的随机对拍。** `client_multi_pinyin.rs` 仍是示例式测试。多后端合并、慢后端淘汰的组合在随机序列下没有对拍。
-- **`backends/asr` 的 TCP 监听。** 同样没有关 Nagle(`backends/asr/src/main.rs`),这一轮没有改:语音路径不是逐键请求,影响小,而且没有测试量过它。要不要改,等有语音侧的延迟数据再定。
-- **产品决定:** 流式分段输入里,同一段超过 64 个字母时是自动拆段、提示用户,还是保持现状(只显示字母)。流式模式目前只能由代码打开(`PinyinController::set_streaming`),适配层还没接,所以这个问题现在只影响开了流式的前端。
-- **第 2、3 档预测**(决策 0022 暂不做的下发后端和本地语言模型)没有测试,因为没有实现。
+- **Real librime.** `backends/wanxiang/tests/real_rime*.rs` needs librime-devel, which the host does not have. This round they were not run in the container, and were not extended.
+  The engine-layer model tests use `MockIme`, which reproduces librime's session semantics, but how long input and random sequences behave on real librime (for example the number of candidates and the time taken for very long pinyin) has not been verified.
+- **End to end at the input method adapter layer.** In the IBus, fcitx5 and TSF scenario tests, backspace, Enter, Esc and long input are still rare (IBus has only one pinyin scenario, and the TSF proxy tests have none). The mapping from framework keysyms to core keys is not guarded by a key matrix.
+- **The frontend on the synchronous path.** `PinyinController` on the synchronous path (the default path) uses a scripted fake Gateway, which tests routing, not results; results are guarded indirectly by G3 at the Gateway layer.
+- **Random comparison for the multi-pinyin backend path.** `client_multi_pinyin.rs` is still example-style tests. Combinations of multi-backend merging and eviction of slow backends are not compared under random sequences.
+- **TCP listener in `backends/asr`.** It also does not disable Nagle (`backends/asr/src/main.rs`). This round it was not changed: the voice path is not a per-key request, so the impact is small, and no test has measured it. Whether to change it will be decided once there is latency data from the voice side.
+- **Product decision:** in streaming segmented input, when one segment exceeds 64 letters, should it split automatically and tell the user, or keep the current behaviour (show letters only)? Streaming mode can currently only be turned on in code (`PinyinController::set_streaming`), and the adapter layer does not use it yet, so this issue currently affects only frontends with streaming turned on.
+- **Tier 2 and 3 predictions** (the downstream backends and the local language model that decision 0022 defers) have no tests, because they are not implemented.
 
-## 后端长输入实测(2026-12-10,本机正在运行的后端)
+## Measured long input on the backends (2026-12-10, backends running on this machine)
 
-两个探针都在 `gateway/examples/`:`long_input_probe` 直连后端 socket,逐键输入同一句 190 个字母的测试句,量每键耗时和首选候选;
-`long_resolve_probe` 经 Gateway 发 `PinyinResolve`,量首个结果、全部返回的时间和各路是否被放弃。流式分段的解析是"重置、逐键重放整段、读候选",
-所以一段 n 个字母的解析耗时约等于 n 个按键耗时之和。测量时机器负载约 4,数字只作量级参考。
+Both probes are in `gateway/examples/`: `long_input_probe` connects directly to the backend socket and types the same 190-letter test sentence key by key, measuring the time per key and the top candidate; `long_resolve_probe` sends `PinyinResolve` through the Gateway, measuring the time to the first result, the time until all have returned, and whether each path was abandoned. Streaming segment resolution is "reset, replay the whole segment key by key, read the candidates", so the resolution time for a segment of n letters is roughly the sum of the n per-key times. Machine load during measurement was about 4; the numbers are only a rough guide.
 
-| 后端 | 每键 p50 | 预编辑上限 | 超过上限时 |
+| Backend | p50 per key | Pre-edit limit | Beyond the limit |
 | --- | --- | --- | --- |
-| doubao | 5 到 7 ms | 64 | 候选停在 64 个字母处,后面的字母被吞 |
-| wanxiang | 48 ms | 无(测到 190) | 正常,但每键成本不随长度下降 |
-| sogou | 19 到 39 ms | 63 | 第 64 个字母起只剩原始字母一个候选,不再转换 |
-| xunfei | 24 ms | 60 | 后面的字母被吞 |
-| qqpinyin | 16 到 21 ms | 64 | 后面的字母被吞 |
-| baidu | 15 ms | 63 | 之后每个键固定 600 ms(后端等一个不会来的变化),190 个字母要 76 秒 |
-| wetype | 7 ms | 60 | 后面的字母被吞;个别轮在 128 个字母后有 170 ms 的尖峰 |
+| doubao | 5 to 7 ms | 64 | Candidates stop at 64 letters; the letters after are swallowed |
+| wanxiang | 48 ms | none (tested to 190) | Normal, but the cost per key does not fall with length |
+| sogou | 19 to 39 ms | 63 | From the 64th letter only the raw letters remain as a single candidate; no more conversion |
+| xunfei | 24 ms | 60 | Letters after are swallowed |
+| qqpinyin | 16 to 21 ms | 64 | Letters after are swallowed |
+| baidu | 15 ms | 63 | Every key after that takes a fixed 600 ms (the backend waits for a change that never comes); 190 letters take 76 seconds |
+| wetype | 7 ms | 60 | Letters after are swallowed; some rounds show a 170 ms spike after 128 letters |
 
-经 Gateway 的 `PinyinResolve`(默认 7 个后端、`pinyin_segment_deadline_ms` = 600):
+Through the Gateway's `PinyinResolve` (default 7 backends, `pinyin_segment_deadline_ms` = 600):
 
-| 字母数 | 还在的后端 |
+| Letters | Backends still present |
 | --- | --- |
-| 8 | 7 个全在 |
-| 16 | wanxiang、sogou 被放弃,剩 5 个 |
-| 24 | 加上 xunfei,剩 4 个 |
-| 32 | 加上 qqpinyin,剩 3 个 |
-| 40 到 56 | 加上 baidu,剩 2 个(doubao、wetype) |
-| 64 | 只剩 doubao,候选只有 2 个 |
+| 8 | all 7 |
+| 16 | wanxiang and sogou abandoned; 5 left |
+| 24 | xunfei also gone; 4 left |
+| 32 | qqpinyin also gone; 3 left |
+| 40 to 56 | baidu also gone; 2 left (doubao, wetype) |
+| 64 | only doubao left; 2 candidates |
 
-结论:64 不是各后端各自的瓶颈(它们自己的上限就是 60 到 64,wanxiang 之外的后端放宽也没有用),
-真正限制多后端融合的是"重放整段 × 600 ms 期限":段长超过约 16 个字母,融合就开始少后端。
+Conclusion: 64 is not a bottleneck of each backend on its own (their own limits are 60 to 64, and relaxing the limits of backends other than wanxiang would not help). What actually limits multi-backend fusion is "replay of the whole segment × the 600 ms deadline": once a segment is longer than about 16 letters, fusion starts to lose backends.
 
-### 增量追加之后(同一天,本机 7 个拼音后端,逐字母打字)
+### After incremental append (same day, 7 pinyin backends on this machine, typed letter by letter)
 
-`long_resolve_probe --typing`:同一段,每次多一个字母,等到上一次 `done` 再发下一个。旧 Gateway(整段重放)和新 Gateway(增量追加)各跑 2 轮:
+`long_resolve_probe --typing`: the same segment, one more letter each time, waiting for the previous `done` before sending the next. The old Gateway (whole-segment replay) and the new Gateway (incremental append) each ran 2 rounds:
 
-| 字母数 | 旧:还在的后端 | 新:还在的后端 | 新:全部返回 |
+| Letters | Old: backends still present | New: backends still present | New: all returned |
 | --- | --- | --- | --- |
-| 8 | 2 到 6 个 | 7 个 | 约 150 ms |
-| 16 | 2 到 5 个 | 7 个 | 约 150 ms |
-| 32 | 3 个 | 7 个 | 约 150 ms |
-| 48 | 2 个 | 7 个 | 约 150 ms |
-| 56 | 2 个 | 7 个 | 约 170 ms |
-| 64 | 1 个(只剩 doubao) | 4 个 | 600 ms |
+| 8 | 2 to 6 | 7 | about 150 ms |
+| 16 | 2 to 5 | 7 | about 150 ms |
+| 32 | 3 | 7 | about 150 ms |
+| 48 | 2 | 7 | about 150 ms |
+| 56 | 2 | 7 | about 170 ms |
+| 64 | 1 (only doubao) | 4 | 600 ms |
 
-64 个字母时 `xunfei`、`wetype`(预编辑上限 60)和 `baidu`(63)自己吞字母,预编辑对不上,所以仍会掉;这是后端自己的上限,不是期限。
-首结果约 10 ms(原先 80 到 520 ms):先到的是锚定后端,其余后端在 150 ms 内陆续并入。
-一次测量里 `doubao` 在第一轮的 8 到 32 个字母处被放弃过,之后重跑 20 多次没有再出现,原因没有查清(可能当时它被语音占着)。
+At 64 letters, `xunfei`, `wetype` (pre-edit limit 60) and `baidu` (63) swallow letters themselves, so the pre-edit no longer matches and they still drop out; this is the backend's own limit, not the deadline.
+The first result arrives in about 10 ms (previously 80 to 520 ms): the anchoring backend arrives first, and the others merge in within 150 ms.
+In one measurement, `doubao` was abandoned in the first round at 8 to 32 letters; over 20-plus reruns it did not recur, and the cause has not been found (possibly it was busy with voice at the time).
 
-对应测试(`gateway/tests/client_multi_pinyin.rs`):逐字母打一个词每个后端只收到 5 个键(整段重放是 15 个);增量结果与全新整段重放逐项相同;
-中间编辑、删字母、换会话、被中止的任务之后都重放;空闲、取消、关会话后保留的组合被放掉;同步按键不被保留的组合挡住;
-60 步随机编辑序列(追加、删末尾、中间插入、换整段、换段、别的会话插入)每一步都和全新后端上的整段重放对拍,并断言增量和重放都真的发生过。
-故意改坏的检查:不检查前缀、同步按键前不放掉、不重置前一个主人、空闲不放、取消不放、关会话不放,6 种全部被抓到;
-"键在途中不标不确定"没有被抓到:假后端的延迟发生在处理之前,中止总落在"键还没生效"的一侧,造不出"键已生效但回复没收到"的状态,所以这条保护没有测试守着。
+Corresponding tests (`gateway/tests/client_multi_pinyin.rs`): typing one word letter by letter, each backend receives only 5 keys (whole-segment replay would send 15); the incremental result equals a fresh whole-segment replay item by item; replay happens after middle edits, letter deletion, session switches and aborted tasks; a composition kept while idle, cancelled, or after the session is closed is released; a synchronous key is not blocked by a kept composition; a random sequence of 60 edit steps (append, delete from the end, insert in the middle, replace the whole segment, change segments, insertion from another session) is compared at each step with whole-segment replay on a fresh backend, and asserts that both incremental and replay actually happened.
+Deliberately broken checks: not checking the prefix, not releasing before a synchronous key, not resetting the previous owner, not releasing when idle, not releasing on cancel, not releasing when the session closes: all 6 caught.
+"Keys in flight are not marked uncertain" was not caught: the fake backend's delay happens before processing, so an abort always lands on the "key not yet applied" side, and it cannot produce the state "key applied but reply not received". So this protection has no test guarding it.

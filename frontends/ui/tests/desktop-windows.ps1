@@ -1,16 +1,16 @@
 <#
 .SYNOPSIS
-  Windows 真实桌面验证:候选卡片覆盖层、悬浮工具栏、托盘状态面板。
+  Real Windows desktop verification: candidate card overlay, floating toolbar, tray status panel.
 .DESCRIPTION
-  在交互式桌面会话里跑(窗口会出现在屏幕上,脚本会移动鼠标并点击,期间不要碰键盘鼠标)。
-  它启动 src/desktop_tests.rs 里的 ignored 测试(拉起真实的 pinshuo-ui,经命名管道发卡片、工具栏、托盘状态),
-  然后检查:窗口的扩展样式(TOPMOST、NOACTIVATE、TRANSPARENT、TOOLWINDOW)、前台窗口有没有被抢、
-  工具栏点击不抢焦点、托盘图标右键能打开状态面板(再右键关闭),并截图。
-  先 cargo build 并让 Qt 的 bin 目录在 PATH 里;本脚本不构建。
+  Runs in an interactive desktop session (windows appear on screen, and the script moves the mouse and clicks; do not touch the keyboard or mouse meanwhile).
+  It starts the ignored tests in src/desktop_tests.rs (launches the real pinshuo-ui and sends the card, toolbar and tray state over a named pipe),
+  then checks: the windows' extended styles (TOPMOST, NOACTIVATE, TRANSPARENT, TOOLWINDOW), whether the foreground window was stolen,
+  whether toolbar clicks take focus, whether right-clicking the tray icon opens the status panel (and right-clicking again closes it), and takes screenshots.
+  Run cargo build first and put Qt's bin directory on PATH; this script does not build.
 .PARAMETER CargoBat
-  设好环境(vcvars、Qt、CARGO_TARGET_DIR)后运行 `cargo test desktop_ -- --ignored --nocapture` 的批处理文件。
+  A batch file that, with the environment set (vcvars, Qt, CARGO_TARGET_DIR), runs `cargo test desktop_ -- --ignored --nocapture`.
 .PARAMETER OutDir
-  输出目录:截图和日志。
+  Output directory: screenshots and logs.
 #>
 param(
   [Parameter(Mandatory)] [string] $CargoBat,
@@ -56,7 +56,7 @@ function Ex([IntPtr]$h) { $s = [W]::GetWindowLong($h, -20); @{ topmost = [bool](
 function Shot($name) { $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save("$OutDir\$name.png"); $g.Dispose(); $bmp.Dispose() }
 function HelperWindows { $p = Get-Process pinshuo-ui -ErrorAction SilentlyContinue; foreach ($proc in $p) { foreach ($h in [W]::OfProcess([uint32]$proc.Id)) { $t = Title $h; if ([W]::IsWindowVisible($h)) { [pscustomobject]@{ h = $h; title = $t; rect = Rect $h; ex = Ex $h } } } } }
 
-# 一个会拿走前台的普通窗口,用来证明拼说的窗口不抢焦点
+# An ordinary window that takes the foreground, used to prove Pinshuo's windows do not steal focus
 $notepad = Start-Process notepad.exe -PassThru; Start-Sleep 2
 [void][W]::SetForegroundWindow($notepad.MainWindowHandle); Start-Sleep 1
 $fgBefore = Title ([W]::GetForegroundWindow())
@@ -88,7 +88,7 @@ if ($toolbar) {
   Check "foreground not stolen by a toolbar click" ((Title ([W]::GetForegroundWindow())) -eq $fgBefore) (Title ([W]::GetForegroundWindow()))
 }
 
-# 托盘:图标默认在溢出菜单里。打开溢出菜单,按提示文字找到拼说的图标,右键。
+# Tray: the icon is in the overflow menu by default. Open the overflow menu, find Pinshuo's icon by its tooltip text, and right-click it.
 $ui = [System.Windows.Automation.AutomationElement]::RootElement
 function FindByName($pattern) {
   $all = $ui.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -101,8 +101,8 @@ $panelOpen = $false
 if ($chevron) {
   try { $chevron.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { $b = $chevron.Current.BoundingRectangle; [W]::Click([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2), $false) }
   Start-Sleep 2
-  # 输入指示器("Tray Input Indicator ... 拼说")也带这两个字,要排除
-  # 先找带提示文字的("拼说:正常,…");崩溃留下的幽灵图标只有进程名 pinshuo-ui,点不开面板
+  # The input indicator ("Tray Input Indicator ... 拼说") also carries these two characters, so exclude it
+  # First look for the icon with tooltip text ("拼说:正常,…"); a ghost icon left by a crash only has the process name pinshuo-ui and cannot open the panel
   $icon = FindByName "^拼说[::]"
   if (-not $icon) { $icon = FindByName "^(?!.*(Input Indicator|输入指示器)).*(拼说|Pinshuo|pinshuo)" }
   Check "pinshuo tray icon found in the overflow flyout" ($null -ne $icon) $(if ($icon) { $icon.Current.Name })
@@ -120,9 +120,9 @@ if ($chevron) {
     Shot "3-status-panel"
   }
 }
-[System.Windows.Forms.SendKeys]::SendWait("{ESC}")   # 关掉溢出菜单(和面板)
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}")   # Close the overflow menu (and the panel)
 
-# 等测试自己结束(保持时间到了会关掉辅助进程)
+# Wait for the test itself to finish (the helper is shut down when its keep-alive time runs out)
 $run.WaitForExit(120000) | Out-Null
 "--- test output"; Get-Content "$OutDir\test.out", "$OutDir\test.err" -ErrorAction SilentlyContinue | Where-Object { $_ -match "test result|DESKTOP_(HELPER|READY|DONE)|FAILED|panicked" }
 $notepad.CloseMainWindow() | Out-Null

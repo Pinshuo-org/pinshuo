@@ -1,25 +1,25 @@
-//! 流式分段输入的逐段解析(决策 0021 第 7、9、10 条):前端把一段拼音字母交来,Gateway 向各拼音后端要这段的候选,
-//! 先到的先推给前端,其余后端到了再融合出更好的。
+//! //! Per-segment parsing of streaming segmented input (decision 0021, items 7, 9 and 10): the frontend sends the letters of one pinyin segment, and the Gateway asks each pinyin backend for the candidates of that segment.
+//! //! Answers that arrive first are pushed to the frontend; the rest are merged into a better result when their backends reply.
 //!
-//! 与同步组合(`pinyin.rs`、`pinyin_multi.rs`)互不相干:不碰会话的组合状态,同一会话不混用。
+//! //! Independent of the synchronous composition (`pinyin.rs`, `pinyin_multi.rs`): it does not touch the session's composition state, and one session does not mix the two.
 //!
-//! - **请求即返回。** [`resolve`] 校验后登记任务就返回;结果经拼音事件流(`segment_resolved`)送达,所以前端必须先开事件流。
-//! - **每个后端一个队列。** 后端一次只持有一个组合(单实例的搜狗、讯飞、豆包尤其如此),所以对同一个后端的任务排队、一次一个。不同后端并行。
-//!   队列在 `Core` 里,跨会话共享。
-//! - **整段重放。** 默认的做法:重置,把这一段的字母逐个发进去,读最后一次的候选。结果与用户从头输入这一段完全一致,
-//!   代价是耗时与段长成正比,每多打一个字母整段又要重放一遍。
-//! - **增量追加。** 任务做完后不重置,后端里的组合留着,队列记下"后端现在放着谁的、哪一段的、哪些字母"([`Held`])。
-//!   下一个请求若是同一会话同一段、字母恰好是已放字母加上一个后缀,就只发后缀(打字时最常见的末尾追加),耗时与新增字母数成正比。
-//!   其余情况(中间插入或删除、换了一段、换了会话、上一次被中止或失败而状态不确定)都退回整段重放,结果不变。
-//! - **保留的组合要及时放掉。** 后端被占着会挡住别的会话和语音(`ENGINE_BUSY`),所以保留只在打字期间:空闲 [`IDLE_RELEASE`] 后重置;
-//!   段被取消、会话释放时重置;别的会话的任务来用同一个后端时先重置前一个主人;同步拼音按键、选词、重置和语音按下之前,
-//!   `service.rs` 先调 [`free_all`] 放掉全部。
-//! - **新请求顶掉旧的。** 同一段的更新修订,或 `supersedes` 指名的旧修订,会中止还在排队或执行的旧任务;
-//!   `PinyinResolveCancel` 同理。中止发生在任务的 await 点,后端上残留的组合由下一个任务开头的重置清掉。
-//! - **慢路淘汰。** 次要后端按 `pinyin_segment_deadline_ms` 限时(含排队),用 [`LaneTracker`](super::lane_health::LaneTracker)
-//!   预判:预计赶不上、冷却中的这次不问。锚定后端(第一个有连接的)永远问,等它自己的请求超时。
-//! - **快照号。** 整个 Gateway 内单调递增(跨会话、跨段、跨修订),前端只采用比已有结果更高的快照(决策 0018 的约定)。
-//! - 日志不含拼音和候选文字。
+//! //! - **Request returns immediately.** After [`resolve`] validates the request and registers the task, it returns; the result is delivered over the pinyin event stream (`segment_resolved`), so the frontend must open the event stream first.
+//! //! - **One queue per backend.** A backend holds only one composition at a time (single-instance Sogou, iFlytek and doubao especially), so tasks for the same backend queue and run one at a time. Different backends run in parallel.
+//!   //!   The queues live in `Core` and are shared across sessions.
+//! //! - **Full replay.** The default: reset, send the segment's letters one by one, and read the candidates of the last send. The result matches exactly what the user would get typing this segment from scratch,
+//!   //!   at the cost of time proportional to the segment length; each extra letter means replaying the whole segment again.
+//! //! - **Incremental append.** After a task finishes it does not reset; the composition stays in the backend, and the queue records whom the backend currently holds, which segment and which letters ([`Held`]).
+//!   //!   If the next request is for the same session and segment, and its letters are exactly the letters already sent plus one suffix, only the suffix is sent (the most common case: appending at the end while typing), so the time is proportional to the number of new letters.
+//!   //!   Everything else (an insertion or deletion in the middle, a different segment, a different session, or a previous task that was aborted or failed so its state is uncertain) falls back to full replay, with the same result.
+//! //! - **Kept compositions must be released promptly.** A backend held by a kept composition blocks other sessions and speech (`ENGINE_BUSY`), so keeping applies only while typing: released after [`IDLE_RELEASE`] of idleness and reset;
+//!   //!   reset when the segment is cancelled or the session is released; when another session's task needs the same backend, the previous owner is reset first; and before a synchronous pinyin key, selection, reset or speech press,
+//!   //!   `service.rs` first calls [`free_all`] to release everything.
+//! //! - **A new request supersedes the old one.** A later revision of the same segment, or an old revision named by `supersedes`, aborts the old task if it is still queued or running;
+//!   //!   `PinyinResolveCancel` does the same. Aborting happens at an await point of the task; a composition left on the backend is cleared by the reset at the start of the next task.
+//! //! - **Slow-lane eviction.** Secondary backends are limited to `pinyin_segment_deadline_ms` (including queueing), and [`LaneTracker`](super::lane_health::LaneTracker)
+//!   //!   predicts: a lane expected to miss the deadline, or one in cooldown, is not asked this time. The anchor backend (the first one with a connection) is always asked and waits for its own request timeout.
+//! //! - **Snapshot numbers.** Monotonically increasing across the whole Gateway (across sessions, segments and revisions); the frontend only adopts a snapshot newer than the one it already has (the convention of decision 0018).
+//! //! - Logs contain no pinyin and no candidate text.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -36,46 +36,46 @@ use super::pinyin_merge::{merge, normalize_consumed, LaneList};
 use super::pinyin_multi::{choose_lanes, drawn_mask, call_key, call_reset, ids, letters, letters_before, within};
 use super::session::{Core, Session};
 
-/// 一段最多多少个字母。
+/// /// Maximum number of letters in one segment.
 pub(super) const MAX_LETTERS: usize = 64;
-/// 一次推送最多带多少个候选。
+/// /// Maximum number of candidates carried in one push.
 const MAX_TEXTS: usize = 60;
 
-/// 一个后端的任务队列:一次只做一个任务。
+/// /// A backend's task queue: one task runs at a time.
 struct LaneQueue {
     turn: AsyncMutex<()>,
     hold: Mutex<HoldState>,
 }
 
-/// 后端里保留着的组合:谁的、哪一段、已经放了哪些字母。
+/// /// The composition kept in a backend: whose it is, which segment, and which letters have been sent into it.
 struct Held {
     session_id: String,
     segment_id: u64,
-    /// 已经确认放进后端的字母(一个键的调用返回之后才计入)。
+    ///     /// Letters confirmed as sent into the backend (counted only after the key's call returns).
     letters: String,
-    /// 为假:状态不确定(有键在途中被中止、调用失败或结果对不上),下一个任务必须重置后整段重放。
+    ///     /// False: the state is uncertain (a key was aborted in flight, a call failed, or the result did not match); the next task must reset and replay the whole segment.
     trusted: bool,
 }
 
 struct HoldState {
     held: Option<Held>,
-    /// 最后一次动它的时间,空闲计时用。
+    ///     /// When it was last touched, used for the idle timer.
     last: Instant,
-    /// 空闲计时任务是否在跑(每个后端最多一个)。
+    ///     /// Whether the idle-timer task is running (at most one per backend).
     timer: bool,
 }
 
-/// 一个请求在某个后端上的做法。
+/// /// How one request is handled on one backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
-    /// 重置后整段重放。
+    ///     /// Reset, then replay the whole segment.
     Replay,
-    /// 后端里已有这一段的前 `from` 个字母,只发后面的。
+    ///     /// The backend already holds the first `from` letters of this segment; only the rest are sent.
     Append { from: usize },
 }
 
 impl Plan {
-    /// 要发多少个键。
+    ///     /// How many keys to send.
     fn keys(self, text: &str) -> usize {
         match self {
             Plan::Replay => text.len(),
@@ -84,7 +84,7 @@ impl Plan {
     }
 }
 
-/// 保留的组合能不能接着用:同一会话同一段、状态可信、新字母是已放字母加上非空后缀。
+/// /// Whether a kept composition can be reused: same session, same segment, state trusted, and the new letters are the letters already sent plus a non-empty suffix.
 fn plan_for(held: Option<&Held>, session_id: &str, segment_id: u64, text: &str) -> Plan {
     match held {
         Some(h)
@@ -101,15 +101,15 @@ fn plan_for(held: Option<&Held>, session_id: &str, segment_id: u64, text: &str) 
     }
 }
 
-/// 保留的组合空闲多久后放掉。
+/// /// How long a kept composition may sit idle before it is released.
 const IDLE_RELEASE: Duration = Duration::from_millis(2000);
 
-/// 各后端的队列和快照号。放在 `Core` 里,跨会话共享。
+/// /// Per-backend queues and snapshot numbers. Kept in `Core` and shared across sessions.
 #[derive(Default)]
 pub(crate) struct SegmentHub {
     queues: Mutex<HashMap<String, Arc<LaneQueue>>>,
     snapshot: AtomicU64,
-    /// 现在有多少个后端保留着组合。0 时 [`free_all`] 什么都不做,同步按键路径几乎没有开销。
+    ///     /// How many backends currently hold a kept composition. When 0, [`free_all`] does nothing, so the synchronous key path has almost no overhead.
     holds: AtomicUsize,
 }
 
@@ -135,7 +135,7 @@ impl SegmentHub {
         self.snapshot.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// 改保留状态,并维护 `holds` 计数。
+    ///     /// Change the held state, and keep the `holds` count in step.
     fn update_hold<R>(&self, queue: &LaneQueue, f: impl FnOnce(&mut HoldState) -> R) -> R {
         let mut state = queue.hold.lock().unwrap_or_else(|e| e.into_inner());
         let before = state.held.is_some();
@@ -152,7 +152,7 @@ impl SegmentHub {
         out
     }
 
-    /// 这个请求在这个后端上打算怎么做(只看一眼,不占队列)。
+    ///     /// What this request intends to do on this backend (a look only; it does not take a queue slot).
     fn plan(&self, id: &str, session_id: &str, segment_id: u64, text: &str) -> Plan {
         let queue = self.queue(id);
         let state = queue.hold.lock().unwrap_or_else(|e| e.into_inner());
@@ -165,8 +165,8 @@ impl SegmentHub {
     }
 }
 
-/// 放掉保留的组合:对符合条件的后端取队列的轮次(等正在做的任务做完),重置前一个主人的会话,清掉记录。
-/// `session` 为空表示全部;`segment` 非空时只放那一段的。后端重置失败也清记录(下一个任务开头会再重置)。
+/// /// Release kept compositions: on the matching backends, wait for their queue turn (letting the running task finish), reset the previous owner's session, and clear the records.
+/// /// `session` empty means all; a non-empty `segment` releases only that segment. A backend that fails to reset still has its record cleared (the next task's start resets it again).
 async fn free_where(core: &Core, session: Option<&str>, segment: Option<u64>) {
     for (id, queue) in core.segments.queues_snapshot() {
         let matches = |held: &Held| {
@@ -193,7 +193,7 @@ async fn free_where(core: &Core, session: Option<&str>, segment: Option<u64>) {
     }
 }
 
-/// 放掉全部后端上保留的组合。同步拼音按键、选词、重置和语音按下之前调用:它们要用后端,不能被保留的组合挡住。
+/// /// Release the kept compositions on all backends. Called before a synchronous pinyin key, selection, reset, or a speech press: they need the backends and must not be blocked by kept compositions.
 pub(super) async fn free_all(core: &Core) {
     if core.segments.holds.load(Ordering::SeqCst) == 0 {
         return;
@@ -201,7 +201,7 @@ pub(super) async fn free_all(core: &Core) {
     free_where(core, None, None).await;
 }
 
-/// 放掉一个会话的(可只放某一段的)组合:段被取消、会话释放时。
+/// /// Release one session's compositions (or only one segment's): when a segment is cancelled or the session is released.
 pub(super) async fn free_session(core: &Core, session_id: &str, segment: Option<u64>) {
     if core.segments.holds.load(Ordering::SeqCst) == 0 {
         return;
@@ -209,7 +209,7 @@ pub(super) async fn free_session(core: &Core, session_id: &str, segment: Option<
     free_where(core, Some(session_id), segment).await;
 }
 
-/// 起空闲计时(每个后端最多一个):空闲满 [`IDLE_RELEASE`] 就放掉保留的组合。
+/// /// Start the idle timer (at most one per backend): when the backend has been idle for [`IDLE_RELEASE`], release its kept composition.
 fn arm_idle_timer(core: &Arc<Core>, id: &str, queue: &Arc<LaneQueue>) {
     let start = core.segments.update_hold(queue, |state| {
         if state.timer || state.held.is_none() {
@@ -242,7 +242,7 @@ fn arm_idle_timer(core: &Arc<Core>, id: &str, queue: &Arc<LaneQueue>) {
             let _turn = queue.turn.lock().await;
             let taken = core.segments.update_hold(&queue, |state| {
                 if state.last.elapsed() < IDLE_RELEASE {
-                    return None; // 排队等轮次时又有任务用过它
+                    return None; //                     return None; // another task used it while this one was waiting for its turn
                 }
                 state.timer = false;
                 state.held.take()
@@ -264,20 +264,20 @@ fn arm_idle_timer(core: &Arc<Core>, id: &str, queue: &Arc<LaneQueue>) {
     });
 }
 
-/// 一个进行中的解析任务。
+/// /// One in-flight resolve task.
 pub(crate) struct Job {
     revision: u64,
     handle: tokio::task::AbortHandle,
 }
 
-/// 中止会话里全部进行中的解析任务(重置、释放时)。
+/// /// Abort all in-flight resolve tasks in the session (on reset or release).
 pub(super) fn cancel_all(jobs: &mut HashMap<u64, Job>) {
     for (_, job) in jobs.drain() {
         job.handle.abort();
     }
 }
 
-/// 请求解析一段。校验后登记任务就返回。
+/// /// Request resolution of a segment. Validates, registers the task, and returns.
 pub(super) async fn resolve(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -312,7 +312,7 @@ pub(super) async fn resolve(
     };
     if let Some(job) = st.segment_jobs.get(&segment_id) {
         if job.revision >= revision {
-            return Ok(()); // 更新的(或同一个)请求已在处理
+            return Ok(()); //             return Ok(()); // the newer (or the same) request is already being handled
         }
         job.handle.abort();
     }
@@ -337,7 +337,7 @@ pub(super) async fn resolve(
     Ok(())
 }
 
-/// 取消一段的某个修订的请求(它还没完成就中止)。没有这个请求也算成功。
+/// /// Cancel the request for one revision of a segment (abort it if still in progress). Succeeds if there is no such request.
 pub(super) async fn cancel(
     core: &Arc<Core>,
     session: &Session,
@@ -348,31 +348,31 @@ pub(super) async fn cancel(
     if st.closed {
         return Err(Failure::unknown_session());
     }
-    // 有更新的修订在跑,这次取消不管它。否则中止还在跑的(如果有),并放掉这一段在各后端里保留的组合:
-    // 已经解析完的段任务早就不在表里了,组合却还留着,所以没有任务也要放。
+    //     // A newer revision is running; this cancel does not touch it. Otherwise abort the running one (if any) and release the composition this segment holds in each backend:
+    //     // a segment task that has already finished is no longer in the table, but its composition may still be held, so release even when there is no task.
     if st.segment_jobs.get(&segment_id).is_some_and(|job| job.revision > revision) {
         return Ok(());
     }
     if let Some(job) = st.segment_jobs.remove(&segment_id) {
         job.handle.abort();
     }
-    // 放掉要等各后端的队列,后台做,不让取消等。
+    //     // Releasing waits for each backend's queue, so do it in the background and do not make the cancel wait.
     let core = core.clone();
     let session_id = session.id.clone();
     tokio::spawn(async move { free_session(&core, &session_id, Some(segment_id)).await });
     Ok(())
 }
 
-/// 一路的结果:全表候选的文字和每个候选消耗的字母数,以及占着后端的时间(不含排队)。
+/// /// The result of one lane: the full-table candidate texts, the number of letters each candidate consumes, and the time the backend was occupied (excluding queueing).
 struct LaneAnswer {
     texts: Vec<String>,
     consumed: Vec<u32>,
     worked: Duration,
-    /// 这一路实际发了多少个键(增量时比段长少)。
+    ///     /// How many keys this lane actually sent (fewer than the segment length when incremental).
     keys: usize,
 }
 
-/// 任务的主体:各路并行,先答的先推,最后一路到了(或放弃了)推最后一次。
+/// /// Body of the task: lanes run in parallel; the answers that arrive first are pushed first, and the last lane to answer (or give up) gets the final push.
 async fn run_job(
     core: Arc<Core>,
     session: Arc<Session>,
@@ -387,10 +387,10 @@ async fn run_job(
     let total = text.len() as u32;
     let linked: Vec<usize> = choose_lanes(&all, &prefer, |id| core.gateway.pinyin_link_of(id).is_some());
     let anchor = linked.first().copied();
-    // 被偏好关掉的后端不画给前端(`drawn_mask`);下标与 `all` 对齐。
+    //     // Backends turned off in preferences are not drawn to the frontend (`drawn_mask`); indices align with `all`.
     let drawn = drawn_mask(&all, &prefer, &linked);
 
-    // 每一路要发多少个键:保留着这一段前缀的后端只发新增的字母,其余整段重放。预判和计时都按它算。
+    //     // How many keys each lane sends: a backend holding this segment's prefix sends only the new letters, the rest replay the whole segment. Prediction and timing are both computed from this.
     let keys: Vec<usize> = all
         .iter()
         .map(|id| {
@@ -458,7 +458,7 @@ async fn run_job(
             });
         }
         let done = running.is_empty();
-        // 没有新候选的中间状态不推;最后一次一定推(没有候选时 texts 为空)。
+        //         // Do not push an intermediate state with no new candidates; the last push always happens (texts is empty when there are no candidates).
         if done || lanes[i].state == pb::PinyinLaneState::Active as i32 {
             emit(
                 &core, &events, segment_id, revision, &lists, &lanes, &drawn, total, done,
@@ -482,9 +482,9 @@ async fn run_job(
     }
 }
 
-/// 向一个后端要这一段的候选:排队,然后增量追加或整段重放,读最后一次的候选。
-/// 只留整段对得上的候选。任何一步失败(含预编辑和字母对不上)返回 `None`,后端上的状态记为不确定,下一个任务会重置。
-/// 做完不重置:组合留在后端里给下一次追加用,空闲、取消、释放或别人要用时由 [`free_where`] 放掉。
+/// /// Ask one backend for this segment's candidates: queue, then incrementally append or fully replay, and read the candidates of the last send.
+/// /// Keep only candidates that match the whole segment. If any step fails (including when the pre-edit and letters do not match), return `None`; the backend's state is marked uncertain and the next task resets.
+/// /// Nothing is reset when done: the composition stays in the backend for the next append. It is released by [`free_where`] when idle, cancelled, released, or when someone else needs the backend.
 async fn lane_work(
     core: &Arc<Core>,
     id: &str,
@@ -496,7 +496,7 @@ async fn lane_work(
     let _turn = queue.turn.lock().await;
     let started = Instant::now();
 
-    // 在轮次内再定一次:排队期间前一个任务可能改了保留状态。
+    //     // Decide again within the turn: the previous task may have changed the held state while this one was queued.
     let plan = core.segments.update_hold(&queue, |state| {
         state.last = Instant::now();
         plan_for(state.held.as_ref(), session_id, segment_id, text)
@@ -504,7 +504,7 @@ async fn lane_work(
     let sent_from = match plan {
         Plan::Append { from } => from,
         Plan::Replay => {
-            // 先放掉别的会话留在后端里的组合(重置只认自己的会话 id),再清自己的。
+            //             // Release compositions other sessions left in the backend first (reset only recognises its own session id), then clear our own.
             let previous = core.segments.update_hold(&queue, |state| {
                 let previous = state.held.take();
                 state.held = Some(Held {
@@ -525,12 +525,12 @@ async fn lane_work(
         }
     };
     let keys = text.len() - sent_from;
-    // 从这里起后端里可能有组合:不管后面成不成功,空闲了都要放掉。
+    //     // From here the backend may hold a composition: whatever happens later, release it when idle.
     arm_idle_timer(core, id, &queue);
 
     let mut last = None;
     for c in text[sent_from..].chars() {
-        // 键在途中:状态不确定。调用返回后才把这个字母记进已放的字母。
+        //         // Key in flight: state is uncertain. The letter is recorded as sent only after the call returns.
         core.segments.update_hold(&queue, |state| {
             if let Some(held) = state.held.as_mut() {
                 held.trusted = false;
@@ -548,7 +548,7 @@ async fn lane_work(
     }
     let result = last?;
     if letters(&result.preedit) != text {
-        // 后端悄悄丢了字母(超过它自己的上限)或预编辑不对:不再信这个状态。
+        //         // The backend silently dropped letters (past its own limit) or the pre-edit is wrong: stop trusting this state.
         core.segments.update_hold(&queue, |state| {
             if let Some(held) = state.held.as_mut() {
                 held.trusted = false;
@@ -563,7 +563,7 @@ async fn lane_work(
         .map(|n| letters_before(&result.preedit, n))
         .collect();
     let worked = started.elapsed();
-    // 只吃前缀的候选也留下,带着消耗的字母数交给前端(决策 0047);融合时整段候选排在前面。
+    //     // Keep prefix-only candidates too, handing them to the frontend with their consumed letter count (decision 0047); when merging, whole-segment candidates come first.
     let (texts, consumed): (Vec<String>, Vec<u32>) = list
         .texts
         .into_iter()
@@ -578,7 +578,7 @@ async fn lane_work(
     })
 }
 
-/// 把一路的结果记进健康记录。没答上的:等满期限的算超时,否则算出错。锚定后端不淘汰。
+/// /// Record one lane's result in the health record. A lane that gave no answer: counts as a timeout if its deadline ran out, otherwise as an error. The anchor backend is never evicted.
 fn record(
     core: &Core,
     id: &str,
@@ -603,7 +603,7 @@ fn record(
     }
 }
 
-/// 融合现有各路的候选并推一次。
+/// /// Merge the current lanes' candidates and push once.
 #[allow(clippy::too_many_arguments)]
 fn emit(
     core: &Core,

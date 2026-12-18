@@ -1,14 +1,14 @@
-//! 输入电平(音量条的数据来源)。
+//! Input level (the data source for the volume meter).
 //!
-//! 识别服务自己录音,不向外报告音量,桥接协议里也没有这个字段。所以电平来自另一个独立的读者:
-//! 录音期间起一个子进程(容器里默认是 `parec`,经挂进来的 PulseAudio 或 PipeWire 套接字读同一个麦克风,
-//! 声音服务允许多个读者),按固定大小的块读 16 位小端单声道原始音频,取每块的峰值换算成 0 到 1。
+//! The recognition service records on its own and does not report volume outward, and the bridge protocol has no such field. So the level comes from a separate reader:
+//! during recording a child process is started (in the container it is `parec` by default, reading the same microphone through the mounted PulseAudio or PipeWire socket;
+//! the sound server allows several readers). It reads raw 16-bit little-endian mono audio in fixed-size chunks and converts each chunk's peak to a value from 0 to 1.
 //!
-//! - 只保留最近一个数。音频样本不落盘、不转发、不写日志;这里读到的字节算完峰值就丢。
-//! - 子进程随语音会话开始、随会话结束(`LevelMeter` 被丢弃时杀掉并回收)。拿不到子进程(命令不存在、套接字不通)
-//!   不影响识别:该会话没有电平,`SpeechLevel` 返回 ENGINE_UNAVAILABLE。
-//! - 这个读者与引擎读的是同一个麦克风,但它不保证与引擎听到的完全一致(例如引擎自己的增益);
-//!   它只用来画音量条,不能用来判断有没有说话。
+//! - Only the most recent value is kept. Audio samples are never written to disk, forwarded or logged; the bytes read here are discarded once their peak is computed.
+//! - The child process starts with the speech session and ends with it (killed and reaped when the `LevelMeter` is dropped). If no child process can be obtained (command missing, socket unreachable)
+//!   recognition is unaffected: the session has no level, and `SpeechLevel` returns ENGINE_UNAVAILABLE.
+//! - This reader and the engine read the same microphone, but it does not guarantee to hear exactly what the engine hears (for example the engine's own gain);
+//!   it is only used to draw the volume meter and must not be used to decide whether someone is speaking.
 
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -19,14 +19,14 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
-/// 一次读多少字节。16 位单声道 8 kHz 下 640 字节是 40 毫秒,足够让音量条平滑。
+/// Bytes read per call. At 16-bit mono 8 kHz, 640 bytes is 40 ms, enough to keep the meter smooth.
 const CHUNK_BYTES: usize = 640;
 
-/// 一个会话的电平读者。丢弃时杀掉子进程并中止读取任务。
+/// The level reader of one session. Dropping it kills the child process and aborts the read task.
 pub(crate) struct LevelMeter {
     latest: Arc<AtomicU32>,
     task: JoinHandle<()>,
-    // 持有子进程只是为了 kill_on_drop;读取任务拿走了它的 stdout。
+    // The child is held only for kill_on_drop; the read task has taken its stdout.
     _child: Child,
 }
 
@@ -37,7 +37,7 @@ impl std::fmt::Debug for LevelMeter {
 }
 
 impl LevelMeter {
-    /// 启动读者。命令是"程序 参数…",标准输出是原始 s16le 单声道音频。起不来返回 `None`。
+    /// Start the reader. The command is "program args…" and its standard output is raw s16le mono audio. Returns `None` if it cannot start.
     pub(crate) fn spawn(command: &[OsString]) -> Option<Self> {
         let (program, args) = command.split_first()?;
         let mut child = Command::new(program)
@@ -54,7 +54,7 @@ impl LevelMeter {
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; CHUNK_BYTES];
             loop {
-                // 读满一块再算;读到结尾(子进程退出)就停,电平停在最后一个值上之后归零。
+                // Compute once a full chunk has been read. At end of stream (child exited) stop; the level holds its last value and then drops to zero.
                 if stdout.read_exact(&mut buf).await.is_err() {
                     sink.store(0f32.to_bits(), Ordering::Relaxed);
                     return;
@@ -69,7 +69,7 @@ impl LevelMeter {
         })
     }
 
-    /// 最近一块的电平,0 到 1。
+    /// Level of the latest chunk, 0 to 1.
     pub(crate) fn level(&self) -> f32 {
         f32::from_bits(self.latest.load(Ordering::Relaxed))
     }
@@ -81,8 +81,8 @@ impl Drop for LevelMeter {
     }
 }
 
-/// 一块 s16le 样本的电平:峰值除以满幅,再开平方做感知换算(人耳对响度近似对数,
-/// 线性峰值会让普通说话只占音量条很小一段),限在 0 到 1。
+/// Level of one chunk of s16le samples: the peak divided by full scale, then a square root as a perceptual mapping (loudness is roughly logarithmic to the ear,
+/// so a linear peak would make normal speech fill only a small part of the meter), clamped to 0 to 1.
 pub(crate) fn level_of(chunk: &[u8]) -> f32 {
     let peak = chunk
         .chunks_exact(2)

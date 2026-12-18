@@ -20,22 +20,22 @@ import { hrefOf, isLeafGroup, NAV, type NavGroup, type NavPage } from "./nav";
 
 export function AppSidebar({ activeGroup, activePage }: { activeGroup: NavGroup; activePage: NavPage }) {
   const { isMobile, setOpenMobile } = useSidebar();
-  // 手机上菜单是抽屉:点了页面就收起,不然会一直盖着内容。
+  // On phones the menu is a drawer: close it when a page is picked, or it keeps covering the content.
   const close = () => {
     if (isMobile) setOpenMobile(false);
   };
   return (
-    <Sidebar collapsible="icon" aria-label="记录中心菜单">
+    <Sidebar collapsible="icon" aria-label="Records center menu">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild tooltip="拼说记录中心">
+            <SidebarMenuButton size="lg" asChild tooltip="Pinshuo records center">
               <a href="#/overview" onClick={close}>
                 <span className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                   <FlaskConical className="size-4" aria-hidden="true" />
                 </span>
                 <span className="grid flex-1 text-left leading-tight">
-                  <span className="truncate font-semibold">拼说记录中心</span>
+                  <span className="truncate font-semibold">Pinshuo records center</span>
                   <span className="truncate text-xs text-muted-foreground">Pinshuo Records</span>
                 </span>
               </a>
@@ -96,7 +96,7 @@ function BranchItem({
 }) {
   const Icon = group.icon;
   const [open, setOpen] = useState(containsActive);
-  // 从别处(面包屑、地址栏、浏览器后退)进到这个分组的页面时,自动展开它。
+  // When a page in this group is reached from elsewhere (breadcrumb, address bar, browser back), expand the group automatically.
   useEffect(() => {
     if (containsActive) setOpen(true);
   }, [containsActive]);

@@ -1,10 +1,10 @@
-//! 界面协议(`pinshuo.ui.v1`)的契约测试。
+//! Contract tests for the UI protocol (`pinshuo.ui.v1`).
 //!
-//! 两部分:
-//! 1. 冻结清单检查:`protocol/ui/ui.proto` 里的服务、RPC、消息字段、枚举值必须与下面写死的清单一致。
-//!    允许新增;删除、改名、改号、改类型都会失败。已冻结的条目要改,就新建 v2。
-//! 2. 进程内往返:起一个假辅助进程,经本机回环 gRPC 的双向流完成 Hello、一个带候选页的 Scene 和
-//!    一个隐藏的 Scene,并收到 SceneResult 与鼠标点选请求,断言字段无损。
+//! Two parts:
+//! 1. Frozen-list check: the services, RPCs, message fields and enum values in `protocol/ui/ui.proto` must match the list hard-coded below.
+//!    Additions are allowed; deletions, renames, renumbering and type changes all fail. To change a frozen entry, create v2.
+//! 2. In-process round trip: start a fake helper process, and over the bidirectional stream of local loopback gRPC complete Hello, a Scene with a candidate page, and
+//!    a hidden Scene, and receive the SceneResult and the mouse-click selection request; assert that the fields survive losslessly.
 
 use std::collections::HashMap;
 
@@ -32,7 +32,7 @@ use tonic::{Request, Response, Status, Streaming};
 const PACKAGE: &str = "pinshuo.ui.v1";
 const SERVICE: &str = "UiService";
 
-/// (消息名, [(字段名, 字段号, 类型)])。类型写短名;repeated 前缀写在类型里。
+/// (message name, [(field name, field number, type)]). Types are written as short names; the repeated prefix is part of the type.
 const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     (
         "FrontendMessage",
@@ -108,7 +108,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("PageRequested", &[("direction", 1, "PageDirection")]),
 ];
 
-/// (枚举名, [(值名, 值)])。
+/// (enum name, [(value name, value)]).
 const FROZEN_ENUMS: &[(&str, &[(&str, i32)])] = &[
     (
         "Platform",
@@ -142,11 +142,11 @@ const FROZEN_ENUMS: &[(&str, &[(&str, i32)])] = &[
 ];
 
 fn ui_file() -> FileDescriptorProto {
-    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet 可以解码");
+    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet can be decoded");
     set.file
         .into_iter()
         .find(|f| f.package.as_deref() == Some(PACKAGE))
-        .expect("描述符中有 pinshuo.ui.v1 文件")
+        .expect("the descriptor has the pinshuo.ui.v1 file")
 }
 
 fn short(full: &str) -> &str {
@@ -157,7 +157,7 @@ fn describe_field(field: &FieldDescriptorProto) -> String {
     let ty = match field.type_name.as_deref() {
         Some(name) => short(name).to_string(),
         None => {
-            let t = field_descriptor_proto::Type::try_from(field.r#type.unwrap_or(0)).expect("标量类型已知");
+            let t = field_descriptor_proto::Type::try_from(field.r#type.unwrap_or(0)).expect("scalar type is known");
             t.as_str_name().trim_start_matches("TYPE_").to_lowercase()
         }
     };
@@ -177,18 +177,18 @@ fn enums(file: &FileDescriptorProto) -> HashMap<&str, &EnumDescriptorProto> {
 }
 
 fn assert_no_problems(problems: Vec<String>, what: &str) {
-    assert!(problems.is_empty(), "{what} 与冻结清单不一致(删除、改名、改号或改类型都不允许):\n{}", problems.join("\n"));
+    assert!(problems.is_empty(), "{what} does not match the frozen list (deleting, renaming, renumbering or changing a type is not allowed):\n{}", problems.join("\n"));
 }
 
 #[test]
 fn session_is_a_bidirectional_stream() {
     let file = ui_file();
-    let service = file.service.iter().find(|s| s.name.as_deref() == Some(SERVICE)).expect("服务 UiService 存在");
-    let m = service.method.iter().find(|m| m.name.as_deref() == Some("Session")).expect("RPC Session 存在");
+    let service = file.service.iter().find(|s| s.name.as_deref() == Some(SERVICE)).expect("service UiService exists");
+    let m = service.method.iter().find(|m| m.name.as_deref() == Some("Session")).expect("RPC Session exists");
     assert_eq!(m.input_type.as_deref().map(short), Some("FrontendMessage"));
     assert_eq!(m.output_type.as_deref().map(short), Some("HelperMessage"));
-    assert_eq!(m.client_streaming, Some(true), "Session 的请求必须是流");
-    assert_eq!(m.server_streaming, Some(true), "Session 的响应必须是流");
+    assert_eq!(m.client_streaming, Some(true), "the Session request must be a stream");
+    assert_eq!(m.server_streaming, Some(true), "the Session response must be a stream");
 }
 
 #[test]
@@ -198,25 +198,25 @@ fn message_fields_are_frozen() {
     let mut problems = Vec::new();
     for (msg, fields) in FROZEN_MESSAGES {
         let Some(desc) = by_name.get(msg) else {
-            problems.push(format!("消息缺失: {msg}"));
+            problems.push(format!("message missing: {msg}"));
             continue;
         };
         for (name, number, ty) in *fields {
             match desc.field.iter().find(|f| f.name.as_deref() == Some(name)) {
-                None => problems.push(format!("字段缺失: {msg}.{name}")),
+                None => problems.push(format!("field missing: {msg}.{name}")),
                 Some(f) => {
                     if f.number != Some(*number) {
-                        problems.push(format!("字段号改变: {msg}.{name} 应为 {number},实际 {:?}", f.number));
+                        problems.push(format!("field number changed: {msg}.{name} should be {number}, actual {:?}", f.number));
                     }
                     let got = describe_field(f);
                     if got != *ty {
-                        problems.push(format!("字段类型改变: {msg}.{name} 应为 {ty},实际 {got}"));
+                        problems.push(format!("field type changed: {msg}.{name} should be {ty}, actual {got}"));
                     }
                 }
             }
         }
     }
-    assert_no_problems(problems, "消息字段");
+    assert_no_problems(problems, "message fields");
 }
 
 #[test]
@@ -226,32 +226,32 @@ fn enum_values_are_frozen_and_zero_is_unspecified() {
     let mut problems = Vec::new();
     for (en, values) in FROZEN_ENUMS {
         let Some(desc) = by_name.get(en) else {
-            problems.push(format!("枚举缺失: {en}"));
+            problems.push(format!("enum missing: {en}"));
             continue;
         };
         for (name, number) in *values {
             match desc.value.iter().find(|v| v.name.as_deref() == Some(name)) {
-                None => problems.push(format!("枚举值缺失: {en}.{name}")),
+                None => problems.push(format!("enum value missing: {en}.{name}")),
                 Some(v) if v.number != Some(*number) => {
-                    problems.push(format!("枚举值改变: {en}.{name} 应为 {number},实际 {:?}", v.number));
+                    problems.push(format!("enum value changed: {en}.{name} should be {number}, actual {:?}", v.number));
                 }
                 Some(_) => {}
             }
         }
         let zero = desc.value.iter().find(|v| v.number == Some(0)).and_then(|v| v.name.as_deref());
         if !zero.map(|n| n.ends_with("_UNSPECIFIED")).unwrap_or(false) {
-            problems.push(format!("{en} 的 0 值必须是 *_UNSPECIFIED,实际 {zero:?}"));
+            problems.push(format!("{en}'s 0 value must be *_UNSPECIFIED, actual {zero:?}"));
         }
     }
-    assert_no_problems(problems, "枚举");
+    assert_no_problems(problems, "enums");
 }
 
 // ---------------------------------------------------------------------------
-// 进程内往返
+// In-process round trip
 // ---------------------------------------------------------------------------
 
-/// 假辅助进程:回 Hello;每个 Scene 回一条 SceneResult(有面板 SHOWN,没有 HIDDEN);
-/// 看到带候选页的 Scene 后,额外发一条鼠标点选。
+/// Fake helper process: replies Hello; each Scene gets one SceneResult back (SHOWN if there is a panel, no HIDDEN);
+/// after seeing a Scene with a candidate page, it additionally sends one mouse click selection.
 struct FakeHelper;
 
 #[tonic::async_trait]
@@ -279,7 +279,7 @@ impl UiService for FakeHelper {
                         let result = SceneResult { seq: scene.seq, state: state as i32, failure: 0 };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::SceneResult(result)) })).await;
                         if let Some(page) = scene.card.and_then(|c| c.page) {
-                            // 来源信息经界面协议无损到达(决策 0014)。
+                            // Source information arrives losslessly through the UI protocol (decision 0014).
                             assert_eq!(page.sources.len(), 2);
                             assert_eq!(page.sources[0].engine_ids, ["doubao", "sogou"]);
                             assert_eq!(page.preferred, pinshuo_proto::client::PreferredReason::Anchor as i32);
@@ -297,24 +297,24 @@ impl UiService for FakeHelper {
 
 #[tokio::test]
 async fn scene_roundtrip_over_loopback() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定回环端口");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback port");
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         Server::builder().add_service(UiServiceServer::new(FakeHelper)).serve_with_incoming(TcpListenerStream::new(listener)).await.unwrap();
     });
 
-    let mut client = UiServiceClient::connect(format!("http://{addr}")).await.expect("连接假辅助进程");
+    let mut client = UiServiceClient::connect(format!("http://{addr}")).await.expect("connect to fake helper process");
     let (tx, rx) = mpsc::channel::<FrontendMessage>(16);
-    let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("打开会话流").into_inner();
+    let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("open session stream").into_inner();
 
     let hello = FrontendHello { protocol_version: UI_PROTOCOL_VERSION, frontend_id: "test".into(), platform: Platform::LinuxWayland as i32 };
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Hello(hello)) }).await.unwrap();
-    let first = inbound.next().await.expect("有回话").expect("无错误");
-    let Some(helper_message::Message::Hello(h)) = first.message else { panic!("第一条应是 HelperHello") };
+    let first = inbound.next().await.expect("a reply was received").expect("no error");
+    let Some(helper_message::Message::Hello(h)) = first.message else { panic!("the first message should be HelperHello") };
     assert_eq!(h.protocol_version, UI_PROTOCOL_VERSION);
-    assert!(h.features.expect("带能力").overlay);
+    assert!(h.features.expect("with capabilities").overlay);
 
-    // 带候选页的 Scene:语音阶段、picked 等可选字段无损。
+    // Scene with a candidate page: optional fields such as the voice phase and picked survive losslessly.
     let page = CandidatePage {
         snapshot: 7,
         page_index: 0,
@@ -345,27 +345,27 @@ async fn scene_roundtrip_over_loopback() {
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Scene(scene)) }).await.unwrap();
 
     let result = inbound.next().await.unwrap().unwrap();
-    let Some(helper_message::Message::SceneResult(r)) = result.message else { panic!("应是 SceneResult") };
+    let Some(helper_message::Message::SceneResult(r)) = result.message else { panic!("should be SceneResult") };
     assert_eq!((r.seq, r.state), (1, DisplayState::Shown as i32));
 
     let picked = inbound.next().await.unwrap().unwrap();
-    let Some(helper_message::Message::CandidatePicked(p)) = picked.message else { panic!("应是 CandidatePicked") };
+    let Some(helper_message::Message::CandidatePicked(p)) = picked.message else { panic!("should be CandidatePicked") };
     assert_eq!((p.scene_seq, p.index_in_page, p.snapshot), (1, 1, 7));
 
-    // 没有任何面板的 Scene = 隐藏。
+    // a Scene with no panels = hidden.
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Scene(Scene { seq: 2, exit: ExitStyle::Immediate as i32, ..Default::default() })) })
         .await
         .unwrap();
     let hidden = inbound.next().await.unwrap().unwrap();
-    let Some(helper_message::Message::SceneResult(r)) = hidden.message else { panic!("应是 SceneResult") };
+    let Some(helper_message::Message::SceneResult(r)) = hidden.message else { panic!("should be SceneResult") };
     assert_eq!((r.seq, r.state), (2, DisplayState::Hidden as i32));
 }
 
 #[test]
 fn optional_fields_distinguish_unset_from_default() {
-    // proto3 optional:没设置和设置为 0 要能分开(Appearance 只传覆盖项)。
+    // proto3 optional: unset and set-to-0 must be distinguishable (Appearance only sends overridden items).
     let a = Appearance { reduce_motion: Some(false), accent_rgb: None, ..Default::default() };
-    // 工具栏和设置入口:不是 Scene,字段无损;旧版本(不认识 5、6 号)读到时当未知字段略过,不出错。
+    // Toolbar and settings entry: not a Scene, fields survive losslessly; an older version (which does not know fields 5 and 6) skips them as unknown fields when reading, without error.
     let toolbar = FrontendMessage {
         message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, badge: "EN".into(), busy_label: "识别中".into() })),
     };
@@ -377,7 +377,7 @@ fn optional_fields_distinguish_unset_from_default() {
     let decoded = HelperFeatures::decode(caps.encode_to_vec().as_slice()).unwrap();
     assert!(decoded.toolbar && decoded.settings_panel && decoded.tray && !decoded.overlay);
 
-    // 托盘状态:Gateway 连接、能力和后端无损往返;没设置 gateway 就是 UNSPECIFIED(前端还没试过)。
+    // Tray status: the Gateway connection, capabilities and backend round-trip losslessly; without a gateway set it is UNSPECIFIED (the frontend has not tried yet).
     use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, ServiceState};
     use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
     let overview = FrontendMessage {
@@ -409,7 +409,7 @@ fn optional_fields_distinguish_unset_from_default() {
     };
     assert_eq!(FrontendMessage::decode(overview.encode_to_vec().as_slice()).unwrap(), overview);
     assert_eq!(ServiceOverview::default().gateway, GatewayLink::Unspecified as i32);
-    assert_eq!(ServiceOverview::default().export, None, "旧的前端不带导出状态");
+    assert_eq!(ServiceOverview::default().export, None, "an older frontend does not send export status");
 
     let decoded = Appearance::decode(a.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.reduce_motion, Some(false));
@@ -420,7 +420,7 @@ fn optional_fields_distinguish_unset_from_default() {
     assert_eq!(decoded.picked_in_page, Some(0));
     assert_eq!(CandidateCard::default().picked_in_page, None);
 
-    // 流式分段输入的分段条:旧卡片没有分段(解码出空),带分段的卡片原样往返。
+    // Segment bar for streaming segmented input: old cards have no segments (they decode as empty); cards with segments round-trip as they are.
     assert!(CandidateCard::default().segments.is_empty());
     let card = CandidateCard {
         preedit: "ni hao".into(),

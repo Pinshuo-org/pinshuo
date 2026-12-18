@@ -1,11 +1,11 @@
-//! 拼说语音适配后端的命令行入口。
+//! Command-line entry point of the pinshuo speech adapter backend.
 //!
 //! ```text
 //! pinshuo-backend-asr --listen unix:/run/pinshuo/sensevoice.sock --engine-id sensevoice \
 //!   --socket /run/asr/api.sock --level-command "parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40"
 //! ```
 //!
-//! 退出码:0 正常结束(收到 Ctrl-C);1 运行失败;2 参数或取值无效(未启动)。
+//! Exit codes: 0 normal exit (Ctrl-C received); 1 run failed; 2 invalid argument or value (not started).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -24,44 +24,44 @@ use tonic::transport::Server;
 #[command(
     name = "pinshuo-backend-asr",
     version,
-    about = "拼说语音适配后端:把 taijie-ime 一族的识别服务(讯飞、本地 SenseVoice、Azure、Qwen3、Fun-ASR 等)按引擎协议暴露为只有语音能力的后端",
-    after_help = "退出码:0 正常结束;1 运行失败;2 参数或取值无效(未启动)。"
+    about = "Pinshuo speech adapter backend: exposes the taijie-ime family of recognition services (iFlytek, local SenseVoice, Azure, Qwen3, Fun-ASR, etc.) as speech-only backends over the engine protocol",
+    after_help = "Exit codes: 0 normal exit; 1 run failed; 2 invalid argument or value (not started)."
 )]
 struct Cli {
-    /// 监听地址:unix:/绝对路径,或 tcp:127.0.0.1:端口
+    /// Listen address: unix:/absolute/path, or tcp:127.0.0.1:port
     #[arg(long, value_name = "ADDR")]
     listen: ListenAddr,
 
-    /// 引擎标识,写在能力声明里(例如 sensevoice、azure、xunfei、qwen、funasr)
+    /// Engine id, written into the capability declaration (e.g. sensevoice, azure, xunfei, qwen, funasr)
     #[arg(long, value_name = "ID")]
     engine_id: String,
 
-    /// 识别服务的 Unix socket(绝对路径)
+    /// Unix socket of the recognition service (absolute path)
     #[arg(long, value_name = "PATH")]
     socket: PathBuf,
 
-    /// 输入电平读者的命令(程序加参数,标准输出须是 s16le 单声道原始音频)。设置后能力声明里有 feature.pinshuo.dev/speech-level
+    /// Command of the input-level reader (program plus arguments; its standard output must be raw s16le mono audio). When set, the capability declaration includes feature.pinshuo.dev/speech-level
     #[arg(long, value_name = "COMMAND")]
     level_command: Option<String>,
 
-    /// 音频由 Gateway 采集并推来(决策 0045):能力声明里有 feature.pinshuo.dev/audio-input,后端把音频经 `speech.audio` 交给识别服务,
-    /// 识别服务须以同样的模式启动(`ASR_AUDIO_INPUT=1`,容器入口脚本会设置),不再自己录麦克风。电平由 Gateway 算,不能与 --level-command 同用
+    /// Audio is captured and pushed by the Gateway (decision 0045): the capability declaration includes feature.pinshuo.dev/audio-input, and the backend hands the audio to the recognition service through `speech.audio`,
+    /// which must be started in the same mode (`ASR_AUDIO_INPUT=1`, set by the container entrypoint script) and no longer records the microphone itself. The Gateway computes the level; it cannot be combined with --level-command
     #[arg(long)]
     audio_input: bool,
 
-    /// 松开之后等 Gateway 的音频送进识别服务的上限(毫秒),只在 --audio-input 时有用
+    /// Upper bound (milliseconds) on how long to wait after release for the Gateway's audio to reach the recognition service; only useful with --audio-input
     #[arg(long, value_name = "MS", default_value_t = 3000)]
     audio_drain_max_ms: u64,
 
-    /// 识别服务接受词表:Gateway 下发的热词和术语交给它(方法 vocabulary.set)。设置后能力声明里有 feature.pinshuo.dev/vocabulary
+    /// Recognition service accepts a vocabulary: the hotwords and terms the Gateway distributes are handed to it (method vocabulary.set). When set, the capability declaration includes feature.pinshuo.dev/vocabulary
     #[arg(long)]
     vocabulary: bool,
 
-    /// 语音优先级,0 到 10000,数字越小越优先(决策 0029)。Gateway 自动登记时用它排 speech_engines;不写就不声明,按默认 100 排
+    /// Speech priority, 0 to 10000; a smaller number wins (decision 0029). The Gateway uses it to order speech_engines on automatic registration; if not given it is not declared and ranks at the default 100
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(0..=10_000))]
     speech_priority: Option<u32>,
 
-    /// 与识别服务之间一次请求和应答的上限(毫秒)
+    /// Upper bound (milliseconds) for one request and reply with the recognition service
     #[arg(long, value_name = "MS", default_value_t = 5000)]
     io_timeout_ms: u64,
 }
@@ -90,7 +90,7 @@ async fn main() -> ExitCode {
     if let Some(text) = &cli.level_command {
         let command: Vec<OsString> = text.split_whitespace().map(OsString::from).collect();
         if command.is_empty() {
-            return usage("--level-command 的命令为空");
+            return usage("--level-command command is empty");
         }
         config.level_command = Some(command);
     }
@@ -99,7 +99,7 @@ async fn main() -> ExitCode {
         Err(message) => return usage(message),
     };
     eprintln!(
-        "pinshuo-backend-asr: 监听 {} 引擎 {} 服务 {}",
+        "pinshuo-backend-asr: listening on {} engine {} service {}",
         cli.listen,
         cli.engine_id,
         cli.socket.display()
@@ -116,7 +116,7 @@ async fn main() -> ExitCode {
                     .await
             }
             Err(error) => {
-                eprintln!("pinshuo-backend-asr: 无法监听 {addr}: {error}");
+                eprintln!("pinshuo-backend-asr: cannot listen on {addr}: {error}");
                 return ExitCode::from(1);
             }
         },
@@ -132,7 +132,7 @@ async fn main() -> ExitCode {
                 result
             }
             Err(error) => {
-                eprintln!("pinshuo-backend-asr: 无法监听 {}: {error}", path.display());
+                eprintln!("pinshuo-backend-asr: cannot listen on {}: {error}", path.display());
                 return ExitCode::from(1);
             }
         },
@@ -140,7 +140,7 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("pinshuo-backend-asr: 运行失败: {error}");
+            eprintln!("pinshuo-backend-asr: run failed: {error}");
             ExitCode::from(1)
         }
     }

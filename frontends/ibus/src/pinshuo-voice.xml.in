@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 拼说语音:只有语音,其余按键全部放行。IBus 上语音只在这个引擎是当前引擎时可用(决策 0004)。 -->
+<!-- Pinshuo voice: voice only; all other keys pass through. On IBus, voice is only available while this engine is the current engine (decision 0004). -->
 <component>
   <name>org.pinshuo.IBus.Voice</name>
   <description>Pinshuo voice input</description>

@@ -1,8 +1,8 @@
-//! 语音视图(`VoiceView`)与界面辅助进程:面板画在辅助进程里还是预编辑里(决策 0005、0006)。
-//! 对应 C++ `voice-core-harness.cpp` 的 ui-shown、ui-level、ui-failed、ui-timeout、ui-link-lost、ui-no-overlay、ui-preview、
-//! ui-version-mismatch、ui-absent、ui-cancel、ui-hint、ui-owner-hide,以及 `voice-harness.cpp` 的 ui-panel、toolbar 的语音一侧。
+//! The voice view (`VoiceView`) and the UI helper process: whether the panel is drawn in the helper process or in the preedit (decisions 0005, 0006).
+//! Corresponds to C++ `voice-core-harness.cpp`: ui-shown, ui-level, ui-failed, ui-timeout, ui-link-lost, ui-no-overlay, ui-preview,
+//! ui-version-mismatch, ui-absent, ui-cancel, ui-hint, ui-owner-hide, and the voice side of the ui-panel and toolbar in `voice-harness.cpp`.
 //!
-//! 辅助进程是 `tests/common/fake_helper.rs` 的真 tonic 服务端;Gateway 是真的 gRPC 假服务端;适配层是假的 `VoiceHost`。
+//! The helper process is the real tonic server in `tests/common/fake_helper.rs`; the Gateway is a real gRPC fake server; the adapter layer is a fake `VoiceHost`.
 
 mod common;
 #[path = "common/fake_helper.rs"]
@@ -42,7 +42,7 @@ fn wait_scenes(r: &Rig, ui: &UiRig, n: usize) -> bool {
     r.pump_until(|| ui.helper().scene_count() >= n)
 }
 
-/// 按下并等辅助进程连上、画出"正在聆听"、收到 SHOWN。返回时预编辑已收起。
+/// Presses, then waits for the helper process to connect, draw "listening" and receive SHOWN. On return the preedit has been collapsed.
 fn start_shown(r: &Rig, ui: &UiRig) -> bool {
     push_open_session(&r.gw, "ui-1");
     push_speech_press_ok(&r.gw);
@@ -59,7 +59,7 @@ fn start_shown(r: &Rig, ui: &UiRig) -> bool {
     r.pump_until(|| r.host.preedit().is_empty() && ui.helper().scene_count() >= 1)
 }
 
-/// 辅助进程不会连上的几种情况共用的一段:按下、浮层延迟到点之后预编辑里是"正在聆听..."。
+/// A shared segment for several cases where the helper process never connects: after the press and the overlay delay, the preedit reads "正在聆听...".
 fn press_with(r: &Rig, id: &str) {
     push_open_session(&r.gw, id);
     push_speech_press_ok(&r.gw);
@@ -68,7 +68,7 @@ fn press_with(r: &Rig, id: &str) {
     assert!(r.voice.pressed(), "press starts voice");
 }
 
-// 辅助进程确认显示后,语音面板只在辅助进程里:草稿、最终结果都不再占预编辑。
+// Once the helper process confirms display, the voice panel lives only in the helper process: neither the draft nor the final result occupies the preedit any more.
 #[test]
 fn ui_shown() {
     let ui = UiRig::new();
@@ -93,7 +93,7 @@ fn ui_shown() {
     r.gw.push_event(ev_draft("你好草稿"));
     assert!(r.pump_until(|| ui.helper().any_content_in("你好草稿")), "the draft goes to the helper");
     assert!(r.host.preedit().is_empty(), "the draft is not drawn into the preedit");
-    r.host.set_preedit("别的输入法的预编辑"); // 辅助进程在显示时,预编辑归应用和别的输入法
+    r.host.set_preedit("别的输入法的预编辑"); // while the helper displays, the preedit belongs to the app and other input methods
     r.gw.push_event(ev_final("你好世界"));
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
     assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the final text is committed");
@@ -101,7 +101,7 @@ fn ui_shown() {
         r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| !s.has_voice && !s.has_card)),
         "a scene without any panel (hide) follows the final result"
     );
-    // 结束前,辅助进程先拿到"草稿 + 最终文字"(它用两者做校验动画),再收到收起。
+    // Before ending, the helper process first gets "draft + final text" (it uses both for its verification animation), and only then receives the collapse.
     let all = ui.helper().scenes();
     assert!(all.len() >= 2);
     let before_hide = &all[all.len() - 2];
@@ -121,8 +121,8 @@ fn ui_shown() {
     assert!(!r.host.log_contains("你好"), "no recognized text in the log");
 }
 
-// 输入电平:Gateway 推来的电平只更新辅助进程面板的音量条;预编辑里没有音量条,所以不碰它。
-// 电平只在按住时有效:松开(识别中)的面板不带电平,下一段从 0 开始。
+// Input level: a level pushed by the Gateway only updates the volume bar of the helper panel; the preedit has no volume bar, so it is not touched.
+// A level is valid only while held: a panel in recognition after release carries no level, and the next segment starts at 0.
 #[test]
 fn ui_level() {
     let ui = UiRig::new();
@@ -138,7 +138,7 @@ fn ui_level() {
     r.gw.push_event(ev_level(0.8));
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.level > 0.79)), "the next level updates the bar again");
     assert!(r.host.preedit().is_empty() && r.host.shown().is_empty(), "level updates never touch the preedit while the helper shows the panel");
-    // 草稿到来时重画面板,音量条的值保留。
+    // When the draft arrives the panel is redrawn, and the volume bar value is kept.
     r.gw.push_event(ev_draft("带音量的草稿"));
     assert!(r.pump_until(|| ui.helper().any_content_in("带音量的草稿")), "the draft reaches the helper");
     assert!(ui.helper().scenes().last().unwrap().level > 0.79, "the redraw keeps the current level");
@@ -150,12 +150,12 @@ fn ui_level() {
     );
     assert_eq!(ui.helper().scenes().last().unwrap().level, 0.0, "the recognizing panel carries no level");
     let before = ui.helper().scenes().len();
-    r.gw.push_event(ev_level(0.6)); // 松开后迟到的电平:忽略
+    r.gw.push_event(ev_level(0.6)); // a level arriving late after release: ignored
     r.host.pump_for(ms(200));
     assert_eq!(ui.helper().scenes().len(), before, "a late level event after release sends no scene");
 }
 
-// 辅助进程回 FAILED:系统界面(预编辑)继续显示,草稿也画在预编辑里。
+// The helper process replies FAILED: the system UI (preedit) keeps showing, and the draft is drawn in the preedit as well.
 #[test]
 fn ui_failed() {
     let ui = UiRig::new();
@@ -165,14 +165,14 @@ fn ui_failed() {
     assert!(r.pump_until(|| ui.client().usable()), "the helper connects");
     r.host.fire_timers(VOICE_SHOW_DELAY);
     assert!(wait_scenes(&r, &ui, 1), "the scene reaches the helper");
-    r.host.pump_for(ms(300)); // 让 FAILED 回来
+    r.host.pump_for(ms(300)); // let FAILED come back
     assert_eq!(r.host.preedit(), "正在聆听...", "after FAILED the indicator stays in the preedit");
     assert!(r.host.warning_contains("not shown by helper"), "the fall-back is logged");
     r.gw.push_event(ev_draft("失败时的草稿"));
     assert!(r.pump_until(|| r.host.preedit() == "失败时的草稿"), "after FAILED the draft is drawn in the preedit");
 }
 
-// 已经显示后,新 Scene 在 200 毫秒内没有结果:预编辑立刻接手,画当前内容。
+// After it has been shown, a new Scene gets no result within 200 ms: the preedit takes over at once and draws the current content.
 #[test]
 fn ui_timeout() {
     let ui = UiRig::new();
@@ -188,7 +188,7 @@ fn ui_timeout() {
     assert!(r.host.warning_contains("no scene result in time"), "the timeout is logged");
 }
 
-// 第一个 Scene 的回话迟到:200 毫秒内预编辑保持空(不闪);超时后预编辑接手,之后草稿接着画;SHOWN 迟到则收起。
+// The reply to the first Scene arrives late: within 200 ms the preedit stays empty (no flashing); after the timeout the preedit takes over and later drafts keep drawing; a late SHOWN collapses it.
 #[test]
 fn ui_first_scene_slow_reply_does_not_flash() {
     let ui = UiRig::new();
@@ -209,7 +209,7 @@ fn ui_first_scene_slow_reply_does_not_flash() {
     assert!(r.pump_until(|| r.host.preedit().is_empty()), "a late SHOWN withdraws the preedit");
 }
 
-// 旧 Scene 的结果不算数:只认最新那个 Scene 的 SceneResult。
+// The result of an old Scene does not count: only the SceneResult of the latest Scene is accepted.
 #[test]
 fn ui_old_scene_result_is_ignored() {
     let ui = UiRig::new();
@@ -227,7 +227,7 @@ fn ui_old_scene_result_is_ignored() {
     assert!(r.pump_until(|| r.host.preedit() == "新草稿"), "the latest scene's FAILED does");
 }
 
-// 辅助进程崩溃(流断开):预编辑立刻接手。
+// The helper process crashes (stream drops): the preedit takes over at once.
 #[test]
 fn ui_link_lost() {
     let ui = UiRig::new();
@@ -241,7 +241,7 @@ fn ui_link_lost() {
     assert!(r.host.log_contains("voice view helper unavailable"), "the loss is logged");
 }
 
-// 辅助进程没有覆盖层能力:不依赖它。预编辑照常画,一个 Scene 也不发。
+// The helper process has no overlay capability: do not rely on it. The preedit draws as usual, and no Scene is sent.
 #[test]
 fn ui_no_overlay() {
     let ui = UiRig::new();
@@ -256,7 +256,7 @@ fn ui_no_overlay() {
     assert_eq!(ui.helper().scene_count(), 0, "no scene is sent to a helper that cannot overlay");
 }
 
-// 预览模式:辅助进程不能覆盖也发 Scene(开发用),但系统界面照旧,SHOWN 也不收预编辑。
+// Preview mode: the helper process cannot overlay but still gets Scenes (for development), while the system UI stays as it is; SHOWN does not withdraw the preedit.
 #[test]
 fn ui_preview() {
     let ui = UiRig::with(RigOptions { preview: true, ..Default::default() });
@@ -271,7 +271,7 @@ fn ui_preview() {
     assert_eq!(r.host.preedit(), "正在聆听...", "SHOWN from a helper that cannot overlay does not withdraw the preedit");
 }
 
-// 版本不同:关流,退回预编辑。
+// Version differs: close the stream and fall back to the preedit.
 #[test]
 fn ui_version_mismatch() {
     let ui = UiRig::new();
@@ -285,7 +285,7 @@ fn ui_version_mismatch() {
     assert!(r.host.preedit() == "正在聆听..." && ui.helper().scene_count() == 0, "the preedit shows the panel and no scene is sent");
 }
 
-// 辅助进程不在:就是没有这一层。
+// No helper process: this layer is simply absent.
 #[test]
 fn ui_absent() {
     let ui = UiRig::absent();
@@ -298,7 +298,7 @@ fn ui_absent() {
     assert!(!ui.client().usable(), "the client is not usable");
 }
 
-// 面板上的取消(鼠标)等同按 Esc:发 SpeechCancel,语音结束。
+// Cancel on the panel (mouse) is the same as pressing Esc: sends SpeechCancel, and voice ends.
 #[test]
 fn ui_cancel() {
     let ui = UiRig::new();
@@ -313,7 +313,7 @@ fn ui_cancel() {
     );
 }
 
-// 面板上的取消只在语音进行中有意义:空闲时辅助进程说取消,什么也不发。
+// Cancel on the panel only means something while voice is in progress: when idle, a cancel from the helper process sends nothing.
 #[test]
 fn ui_cancel_when_idle_does_nothing() {
     let ui = UiRig::new();
@@ -328,7 +328,7 @@ fn ui_cancel_when_idle_does_nothing() {
     assert_eq!(r.gw.count("SpeechCancel"), 0, "no SpeechCancel while voice is idle");
 }
 
-// 短提示("没听清")是 ENDED 面板,outcome=NO_SPEECH;到时收起。
+// The short hint ("没听清") is an ENDED panel with outcome=NO_SPEECH; it collapses when due.
 #[test]
 fn ui_hint() {
     let ui = UiRig::new();
@@ -351,7 +351,7 @@ fn ui_hint() {
     );
 }
 
-// 两个输入上下文共用一个辅助进程:先失焦那个的收起不能收掉后到那个的面板。
+// Two input contexts share one helper process: the collapse from the one that lost focus first must not collapse the panel of the one that came later.
 #[test]
 fn ui_owner_hide() {
     let ui = UiRig::new();
@@ -365,13 +365,13 @@ fn ui_owner_hide() {
     b.host.fire_timers(VOICE_SHOW_DELAY);
     assert!(b.pump_until(|| ui.helper().scene_count() >= 2), "context B's panel reaches the helper");
     let before = ui.helper().scene_count();
-    a.voice.shutdown(); // A 失焦
+    a.voice.shutdown(); // A loses focus
     a.host.pump_for(ms(300));
     assert_eq!(ui.helper().scene_count(), before, "A losing focus sends no hide while B owns the panel");
     assert!(ui.helper().scenes().last().unwrap().has_voice, "B's panel is still the last scene");
 }
 
-// 失焦(shutdown):辅助进程里的面板立刻收起(IMMEDIATE),预编辑不碰。
+// Focus out (shutdown): the panel in the helper process collapses at once (IMMEDIATE); the preedit is not touched.
 #[test]
 fn ui_focus_out_hides_the_panel_immediately() {
     let ui = UiRig::new();
@@ -383,7 +383,7 @@ fn ui_focus_out_hides_the_panel_immediately() {
     assert!(!last.has_voice && last.exit == ExitStyle::Immediate as i32, "the hide is immediate");
 }
 
-// 取消(Esc):辅助进程的面板立刻收起(IMMEDIATE)。
+// Cancel (Esc): the helper process panel collapses at once (IMMEDIATE).
 #[test]
 fn ui_esc_hides_immediately() {
     let ui = UiRig::new();
@@ -395,7 +395,7 @@ fn ui_esc_hides_immediately() {
     assert!(!last.has_voice && last.exit == ExitStyle::Immediate as i32, "Esc hides the panel at once");
 }
 
-// 悬浮工具栏和设置入口(只有语音的引擎):激活时辅助进程收到 Toolbar active=true,停用时 false;设置入口发 OpenSettings。
+// Floating toolbar and settings entry (engines that are voice only): when active, the helper process receives Toolbar active=true, and false when deactivated; the settings entry sends OpenSettings.
 #[test]
 fn ui_toolbar_and_settings() {
     let ui = UiRig::new();
@@ -413,7 +413,7 @@ fn ui_toolbar_and_settings() {
     assert_eq!(ui.helper().scene_count(), 0, "none of this is a Scene");
 }
 
-// 没有辅助进程:工具栏和设置入口什么也不做(不崩溃,不连接)。
+// No helper process: the toolbar and settings entry do nothing (no crash, no connection).
 #[test]
 fn toolbar_and_settings_without_helper_do_nothing() {
     isolate_config();

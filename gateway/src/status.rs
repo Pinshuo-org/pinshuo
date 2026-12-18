@@ -1,28 +1,28 @@
-//! 对外的状态模型:能力、后端和快照。
+//! The externally visible status model: capabilities, backends and snapshots.
 //!
-//! 能力状态按能力分开报告(拼音、语音各一条)。取值与 `protocol/client/client.proto` 的
-//! `ServiceState` 一致:可用、降级、不可用;降级和不可用都带原因。
-//! [`CapabilityStatus::to_client_proto`] 把它转成前端协议的消息,G2 用它回答 GetCapabilities 和推送状态。
+//! Capability states are reported per capability (one each for pinyin and speech). The values match `ServiceState` in `protocol/client/client.proto`:
+//! available, degraded, unavailable; degraded and unavailable both carry a reason.
+//! [`CapabilityStatus::to_client_proto`] converts it into the frontend protocol's message; G2 uses it to answer GetCapabilities and to push status.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use pinshuo_proto::client as pb;
 
-/// 能力。与引擎协议和客户端协议的能力一一对应。
+/// Capability. One-to-one with the capabilities of the engine protocol and the client protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
-    /// 拼音输入。
+    /// Pinyin input.
     Pinyin,
-    /// 语音输入(按住说话)。
+    /// Speech input (push-to-talk).
     Speech,
 }
 
 impl Capability {
-    /// 全部能力,固定顺序。
+    /// All capabilities, in fixed order.
     pub const ALL: [Capability; 2] = [Capability::Pinyin, Capability::Speech];
 
-    /// 把引擎声明里的核心能力转成 Gateway 的能力。
+    /// Converts a core capability declared by an engine into the Gateway's capability.
     pub(crate) fn from_declared(value: pinshuo_proto::Capability) -> Self {
         match value {
             pinshuo_proto::Capability::Pinyin => Capability::Pinyin,
@@ -41,25 +41,25 @@ impl Capability {
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Capability::Pinyin => "拼音",
-            Capability::Speech => "语音",
+            Capability::Pinyin => "pinyin",
+            Capability::Speech => "speech",
         })
     }
 }
 
-/// 服务状态。
+/// Service state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceState {
-    /// 可用。
+    /// Available.
     Available,
-    /// 降级:仍可用,但变慢或部分受限,见原因。
+    /// Degraded: still available, but slower or partly limited; see the reason.
     Degraded,
-    /// 不可用:暂时不接收该能力的请求,见原因。
+    /// Unavailable: temporarily not accepting requests for this capability; see the reason.
     Unavailable,
 }
 
 impl ServiceState {
-    /// 前端可以发送该能力的请求(可用或降级)。
+    /// The frontend may send requests for this capability (available or degraded).
     pub fn usable(self) -> bool {
         matches!(self, ServiceState::Available | ServiceState::Degraded)
     }
@@ -76,24 +76,24 @@ impl ServiceState {
 impl fmt::Display for ServiceState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            ServiceState::Available => "可用",
-            ServiceState::Degraded => "降级",
-            ServiceState::Unavailable => "不可用",
+            ServiceState::Available => "available",
+            ServiceState::Degraded => "degraded",
+            ServiceState::Unavailable => "unavailable",
         })
     }
 }
 
-/// 后端的托管方式。只来自配置里的声明;没声明就是 `Unknown`(从地址推不出来)。
+/// How the backend is hosted. Only from the declaration in the config; if not declared it is `Unknown` (it cannot be inferred from the address).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Hosting {
-    /// 没声明。配置里不能写这个值。
+    /// Not declared. This value cannot be written in the config.
     #[serde(skip)]
     #[default]
     Unknown,
-    /// 容器。
+    /// Container.
     Container,
-    /// 进程(宿主机上直接运行)。
+    /// Process (run directly on the host).
     Process,
 }
 
@@ -110,24 +110,24 @@ impl Hosting {
 impl fmt::Display for Hosting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Hosting::Unknown => "未知",
-            Hosting::Container => "容器",
-            Hosting::Process => "进程",
+            Hosting::Unknown => "unknown",
+            Hosting::Container => "container",
+            Hosting::Process => "process",
         })
     }
 }
 
-/// 后端相对 Gateway 所在机器的位置。同一台机器上的容器算本地。
+/// Where the backend is relative to the machine the Gateway runs on. A container on the same machine counts as local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Location {
-    /// 没声明,地址也推不出来。配置里不能写这个值。
+    /// Not declared, and the address cannot infer it. This value cannot be written in the config.
     #[serde(skip)]
     #[default]
     Unknown,
-    /// 本地。
+    /// Local.
     Local,
-    /// 远程。
+    /// Remote.
     Remote,
 }
 
@@ -144,42 +144,42 @@ impl Location {
 impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Location::Unknown => "未知",
-            Location::Local => "本地",
-            Location::Remote => "远程",
+            Location::Unknown => "unknown",
+            Location::Local => "local",
+            Location::Remote => "remote",
         })
     }
 }
 
-/// 状态原因。
+/// Status reason.
 ///
-/// 对外协议只有有限的几种原因;这里多出的 `Timeout`、`Conflict`、`ProtocolMismatch`
-/// 在转成协议消息时归为 `OTHER`,具体说明放在 `detail` 里。
+/// The external protocol has only a limited set of reasons; the extra `Timeout`, `Conflict` and `ProtocolMismatch` here
+/// are mapped to `OTHER` when converted to protocol messages, with the specifics in `detail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusReason {
-    /// 可用时没有原因。
+    /// No reason when available.
     None,
-    /// 后端启动中,或尚未完成首次连接。
+    /// The backend is starting, or has not yet completed its first connection.
     Starting,
-    /// 后端重启中。
+    /// The backend is restarting.
     Restarting,
-    /// 后端失败,需要修复或重启服务。
+    /// The backend failed; it needs repair or a service restart.
     Failed,
-    /// 缺少依赖,`detail` 说明缺什么。
+    /// A dependency is missing; `detail` says what is missing.
     DependencyMissing,
-    /// 响应变慢。
+    /// Responses are slowing down.
     SlowResponse,
-    /// Gateway 连不上后端,或连接中断。
+    /// The Gateway cannot reach the backend, or the connection dropped.
     Unreachable,
-    /// 请求超时:超过配置的超时仍未返回,按失败处理。
+    /// Request timed out: it did not return within the configured timeout; treated as a failure.
     Timeout,
-    /// 没有后端登记声明该能力。
+    /// No registered backend declares this capability.
     NotConfigured,
-    /// 两个以上后端声明了同一能力。
+    /// Two or more backends declare the same capability.
     Conflict,
-    /// 后端的引擎协议版本与 Gateway 不兼容。
+    /// The backend's engine protocol version is incompatible with the Gateway's.
     ProtocolMismatch,
-    /// 其他原因,见 `detail`。
+    /// Other reasons; see `detail`.
     Other,
 }
 
@@ -202,25 +202,25 @@ impl StatusReason {
     }
 }
 
-/// 一种能力的当前状态。
+/// The current state of one capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityStatus {
     pub capability: Capability,
     pub state: ServiceState,
     pub reason: StatusReason,
-    /// 给人看的简短说明。不含识别文字或拼音内容。
+    /// A short explanation for people. Contains no recognized text or pinyin content.
     pub detail: String,
-    /// 路由到的后端标识。没有可用路由(未登记、冲突、后端未连上)时为 `None`。
+    /// The backend id routed to. `None` when there is no usable route (not registered, conflict, or backend not connected).
     pub route: Option<String>,
 }
 
 impl CapabilityStatus {
-    /// 前端可以发送该能力的请求。
+    /// The frontend may send requests for this capability.
     pub fn usable(&self) -> bool {
         self.state.usable()
     }
 
-    /// 转成客户端协议的 `CapabilityStatus` 消息。
+    /// Converts into the client protocol's `CapabilityStatus` message.
     pub fn to_client_proto(&self) -> pb::CapabilityStatus {
         pb::CapabilityStatus {
             capability: self.capability.to_client() as i32,
@@ -232,67 +232,67 @@ impl CapabilityStatus {
     }
 }
 
-/// 登记表里一个后端的当前情况。
+/// The current state of one backend in the registry.
 ///
-/// 声明(`capabilities`、`engine_exclusive` 等)是最近一次成功发现的结果,后端断开后仍保留,
-/// 供 G2 和 G3 使用。
+/// The declaration (`capabilities`, `engine_exclusive`, etc.) is the result of the most recent successful discovery; it is kept after the backend disconnects,
+/// for use by G2 and G3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendStatus {
     pub id: String,
     pub address: String,
-    /// 托管方式(容器或进程),来自配置声明。
+    /// How it is hosted (container or process), from the config declaration.
     pub hosting: Hosting,
-    /// 位置(本地或远程):配置声明优先,没声明时从地址推出本地,否则未知。
+    /// Location (local or remote): the config declaration takes precedence; if not declared, local is inferred from the address, otherwise unknown.
     pub location: Location,
-    /// 传输是否已连上且完成能力发现。
+    /// Whether the transport is connected and capability discovery is complete.
     pub connected: bool,
     pub engine_id: Option<String>,
     pub protocol_version: Option<u32>,
     pub protocol_minor: Option<u32>,
-    /// 后端自报的版本(自由格式),只用于显示和排查。
+    /// The backend's self-reported version (free format), used only for display and troubleshooting.
     pub engine_version: Option<String>,
-    /// 后端声明的标签和注解,原样保留,没连上过时为空。Gateway 不认识的键也在里面。
+    /// The backend's declared labels and annotations, kept as is; empty if it was never connected. Keys the Gateway does not recognize are included.
     pub labels: BTreeMap<String, String>,
     pub annotations: BTreeMap<String, String>,
-    /// 后端声明的能力。
+    /// The capabilities the backend declares.
     pub capabilities: Vec<Capability>,
-    /// 后端声明的 `engine_exclusive`:为真时拼音与语音共用一个引擎,同一时间只允许一个会话占用。
+    /// The backend's declared `engine_exclusive`: when true, pinyin and speech share one engine, and only one session may occupy it at a time.
     pub engine_exclusive: Option<bool>,
     pub state: ServiceState,
     pub reason: StatusReason,
     pub detail: String,
-    /// 后端自报并折算后的资源占用。没声明特性 `resource-usage`、没连上或还没有读数时为 `None`。
+    /// Self-reported resource usage from the backend, folded. None if the feature `resource-usage` is not declared, not connected, or there is no reading yet.
     pub resources: Option<Resources>,
-    /// Gateway 对这个后端的调用统计(决策 0034)。从没调用过时为 `None`。
+    /// The Gateway's call statistics for this backend (decision 0034). None if never called.
     pub traffic: Option<Traffic>,
 }
 
-/// Gateway 对一个后端的调用统计(展示用)。量法和限频见 `traffic.rs`。
+/// The Gateway's call statistics for one backend (for display). Measurement and rate limiting: see `traffic.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Traffic {
-    /// 统计窗口长度(秒)。
+    /// Length of the statistics window (seconds).
     pub window_secs: u32,
-    /// 窗口内结束的调用数(成功、出错、超时)。
+    /// Number of calls finished within the window (successful, errored, timed out).
     pub requests: u32,
-    /// 吞吐:每秒调用数的十倍。
+    /// Throughput: ten times the calls per second.
     pub rate_tenths: u32,
     pub errors: u32,
     pub timeouts: u32,
-    /// 被调用方中途放弃的调用数,不计入 `requests`。
+    /// Calls the caller abandoned partway through; not counted in `requests`.
     pub abandoned: u32,
-    /// 成功调用耗时的中位数和第 95 百分位(毫秒);窗口内没有成功的调用时为 `None`。
+    /// Median and 95th-percentile latency of successful calls (milliseconds); None when there are no successful calls in the window.
     pub latency_ms: Option<(u32, u32)>,
-    /// 此刻还没返回的调用数。
+    /// Number of calls not yet returned at this moment.
     pub in_flight: u32,
-    /// 自 Gateway 启动累计的调用数。
+    /// Calls, cumulative since the Gateway started.
     pub total: u64,
-    /// 拼音每个按键的平均耗时(微秒);窗口内没有成功的按键调用时为 `None`。
+    /// Average latency per pinyin keystroke (microseconds); None when there are no successful keystroke calls in the window.
     pub per_key_micros: Option<u32>,
-    /// 最近 10 分钟内完成的语音段数。
+    /// Number of speech segments finished in the last 10 minutes.
     pub speech_segments: u32,
-    /// 语音实时率的一千倍(等待总和 ÷ 按下到松开的总时长);没有语音段或音频总时长为 0 时为 `None`。
+    /// Ten times the speech real-time factor (total wait / total press-to-release duration); None when there are no speech segments or the total audio duration is 0.
     pub realtime_factor_milli: Option<u32>,
-    /// 松开到拿到最终文字的等待中位数(毫秒);没有语音段时为 `None`。
+    /// Median wait from release until the final text is received (milliseconds); None when there are no speech segments.
     pub final_wait_p50_ms: Option<u32>,
 }
 
@@ -320,17 +320,17 @@ impl Traffic {
     }
 }
 
-/// 后端的资源占用(展示用)。折算和限频见 `resources.rs`。读不到的项是 `None`(或上限为 0)。
+/// Resource usage of a backend (for display). Folding and rate limiting: see `resources.rs`. Items that cannot be read are `None` (or the limit is 0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resources {
-    /// CPU 占用百分比,以单个核为 100。需要两次读数才能折算。
+    /// CPU usage percentage, with one core = 100. Two readings are needed to compute it.
     pub cpu_percent: Option<u32>,
     pub memory_bytes: Option<u64>,
-    /// 内存上限(字节),0 表示没有上限。
+    /// Memory limit (bytes); 0 means no limit.
     pub memory_limit_bytes: u64,
-    /// 进程和线程数,0 表示未知。
+    /// Process and thread count; 0 means unknown.
     pub pids: u32,
-    /// 后端自己数据目录的大小(字节),不含镜像。
+    /// Size of the backend's own data directory (bytes), not including the image.
     pub disk_bytes: Option<u64>,
 }
 
@@ -350,7 +350,7 @@ impl Resources {
 }
 
 impl BackendStatus {
-    /// 转成客户端协议的 `BackendStatus` 消息(只用于展示)。
+    /// Converts into the client protocol's `BackendStatus` message (for display only).
     pub fn to_client_proto(&self) -> pb::BackendStatus {
         pb::BackendStatus {
             backend_id: self.id.clone(),
@@ -372,7 +372,7 @@ impl BackendStatus {
     }
 }
 
-/// 某一时刻的全部状态:每种能力一条、每个后端一条。
+/// The full state at one moment: one entry per capability, one per backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub capabilities: Vec<CapabilityStatus>,
@@ -380,7 +380,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// 转成客户端协议的 `StatusOverview`:全部能力和全部后端,供 WatchStatus 推送。
+    /// Converts into the client protocol's `StatusOverview`: all capabilities and all backends, for WatchStatus to push.
     pub fn to_overview(&self) -> pb::StatusOverview {
         pb::StatusOverview {
             protocol_version: pinshuo_proto::CLIENT_PROTOCOL_VERSION,
@@ -390,14 +390,14 @@ impl Snapshot {
         }
     }
 
-    /// 某种能力的状态。快照总是包含全部能力,所以只在没有该能力时返回 `None`。
+    /// The state of one capability. The snapshot always contains all capabilities, so this returns `None` only when the capability is absent.
     pub fn capability(&self, capability: Capability) -> Option<&CapabilityStatus> {
         self.capabilities
             .iter()
             .find(|status| status.capability == capability)
     }
 
-    /// 某个后端的状态。
+    /// The state of one backend.
     pub fn backend(&self, id: &str) -> Option<&BackendStatus> {
         self.backends.iter().find(|backend| backend.id == id)
     }

@@ -1,6 +1,6 @@
-//! 校验程序的测试:`cargo test -p pinshuo-probe`。
+//! Tests for the checker: `cargo test -p pinshuo-probe`.
 //!
-//! 对象是进程内的真 gRPC 服务:假后端(合规的)和几个故意不合规的桩。断言写了具体的检查编号和结果。
+//! The subjects are real in-process gRPC services: a fake backend (compliant) and a few deliberately non-compliant stubs. Assertions name the specific check IDs and results.
 
 use std::time::Duration;
 
@@ -19,17 +19,17 @@ fn fast() -> Options {
 }
 
 async fn probe_fake(config: FakeConfig, options: Options) -> Report {
-    let server = start(ListenAddr::Tcp("127.0.0.1:0".parse().unwrap()), config).await.expect("启动假后端");
-    let ListenAddr::Tcp(addr) = server.addr().clone() else { panic!("应是 tcp 地址") };
+    let server = start(ListenAddr::Tcp("127.0.0.1:0".parse().unwrap()), config).await.expect("start fake backend");
+    let ListenAddr::Tcp(addr) = server.addr().clone() else { panic!("should be a tcp address") };
     let target: Target = format!("tcp:{addr}").parse().unwrap();
-    let channel = connect(&target).await.expect("连接");
+    let channel = connect(&target).await.expect("connect");
     let report = run(channel, &target.to_string(), &options).await;
-    server.shutdown().await.expect("关闭");
+    server.shutdown().await.expect("shutdown");
     report
 }
 
 fn status(report: &Report, id: &str) -> Status {
-    report.find(id).unwrap_or_else(|| panic!("缺少检查 {id}:\n{}", report.render_text())).status
+    report.find(id).unwrap_or_else(|| panic!("missing check {id}:\n{}", report.render_text())).status
 }
 
 fn full_fake() -> FakeConfig {
@@ -61,10 +61,10 @@ async fn checks_follow_the_declaration() {
     let report = probe_fake(config, fast()).await;
     assert_eq!(report.count(Status::Fail), 0, "{}", report.render_text());
     assert!(report.find("P3").is_some());
-    assert!(report.find("S2").is_none(), "没声明语音就不查语音");
-    assert!(report.find("X1").is_none(), "只有一种能力不查互斥");
-    assert_eq!(status(&report, "D8"), Status::Pass, "没声明词表,SetVocabulary 应是 UNIMPLEMENTED");
-    assert_eq!(status(&report, "D9"), Status::Pass, "没声明读深,PinyinCandidates 应是 UNIMPLEMENTED");
+    assert!(report.find("S2").is_none(), "voice is not checked when no voice is declared");
+    assert!(report.find("X1").is_none(), "mutual exclusion is not checked with only one capability");
+    assert_eq!(status(&report, "D8"), Status::Pass, "no vocabulary declared, SetVocabulary should be UNIMPLEMENTED");
+    assert_eq!(status(&report, "D9"), Status::Pass, "no read-depth declared, PinyinCandidates should be UNIMPLEMENTED");
 }
 
 #[tokio::test]
@@ -130,29 +130,29 @@ async fn content_check_warns_and_hides_text_by_default() {
     assert_eq!(status(&report, "P14"), Status::Warn);
     assert_eq!(report.count(Status::Fail), 0);
     for output in [report.render_text(), report.render_json()] {
-        assert!(!output.contains(secret), "默认不输出预期文字:{output}");
-        assert!(!output.contains("语音秘密内容"), "不输出识别文字");
-        assert!(!output.contains("你好"), "不输出候选文字");
+        assert!(!output.contains(secret), "expected text is not printed by default: {output}");
+        assert!(!output.contains("语音秘密内容"), "recognized text is not printed");
+        assert!(!output.contains("你好"), "candidate text is not printed");
     }
 
     let shown = Options { expect_candidates: vec![("nihao".to_string(), secret.to_string())], show_text: true, ..fast() };
     let report = probe_fake(config, shown).await;
-    assert!(report.render_text().contains(secret), "show_text 才带明文");
+    assert!(report.render_text().contains(secret), "plain text only with show_text");
 }
 
 #[tokio::test]
 async fn the_json_report_is_machine_readable() {
     let report = probe_fake(FakeConfig::default(), Options { profile: Profile::Declaration, ..fast() }).await;
-    let value: serde_json::Value = serde_json::from_str(&report.render_json()).expect("合法 JSON");
+    let value: serde_json::Value = serde_json::from_str(&report.render_json()).expect("valid JSON");
     assert_eq!(value["engine_id"], "fake");
     assert_eq!(value["checks"][0]["id"], "D1");
     assert_eq!(value["checks"][0]["status"], "pass");
     assert_eq!(value["checks"][0]["requirement"], "MUST");
 }
 
-// ---- 故意不合规的桩 ----
+// ---- deliberately non-compliant stubs ----
 
-/// 只实现声明和健康,其余都是 UNIMPLEMENTED。
+/// Implements only declarations and health; everything else is UNIMPLEMENTED.
 struct Stub(GetCapabilitiesResponse);
 
 #[tonic::async_trait]
@@ -221,7 +221,7 @@ async fn probe_stub(declaration: GetCapabilitiesResponse, options: Options) -> R
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let target: Target = format!("tcp:{addr}").parse().unwrap();
-    let channel = connect(&target).await.expect("连接");
+    let channel = connect(&target).await.expect("connect");
     let report = run(channel, &target.to_string(), &options).await;
     task.abort();
     report
@@ -253,7 +253,7 @@ async fn an_invalid_declaration_fails_and_a_suspicious_one_warns() {
     let report = probe_stub(odd, Options { profile: Profile::Declaration, ..fast() }).await;
     assert_eq!(status(&report, "D3"), Status::Pass);
     assert_eq!(status(&report, "D4"), Status::Warn);
-    assert!(report.passed(false) && !report.passed(true), "警告在 strict 下算失败");
+    assert!(report.passed(false) && !report.passed(true), "warnings count as failures under strict");
 }
 
 #[tokio::test]

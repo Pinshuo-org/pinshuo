@@ -1,42 +1,42 @@
-# 0016 Windows 前端改用 Rust,淘汰其 C++ 实现
+# 0016 Windows Frontend Switched to Rust; Its C++ Implementation Retired
 
-状态:已接受(2026-12-08)。范围只有 Windows 前端(`frontends/tsf/`);仓库里其余的 C++ 没有动,评估见"范围"。
+Status: Accepted (2026-12-08). The scope is only the Windows frontend (`frontends/tsf/`); the rest of the C++ in the repository was not touched; see "Scope" for the assessment.
 
-## 背景
+## Context
 
-0003 定下"Gateway 和后端用 Rust,前端用 C++"。0015 在这个前提下做了 Windows 的薄 TSF DLL 加代理进程,用 Visual Studio 和 vcpkg 的 gRPC 在 Windows 上构建(从零装 gRPC 用了 45 分钟)。
+ADR 0003 set "the Gateway and backends in Rust, the frontend in C++." On that basis, ADR 0015 built the Windows thin TSF DLL plus proxy process, using Visual Studio and gRPC from vcpkg on Windows (installing gRPC from scratch took 45 minutes).
 
-随后做了一次实验:用 Rust 完整重写这两个组件,在 Linux 上交叉编译,在 Windows 桌面上用同一套端到端测试验证。结果是可行,并且 C++ 与 Rust 的 DLL、代理可以任意互换(协议字节一致)。维护者的意见是:如果能全面淘汰 C++,就用 Rust 全面重写并替换。
+After that, an experiment was run: the two components were fully rewritten in Rust, cross-compiled on Linux, and verified on a Windows desktop with the same end-to-end tests. The result was feasible, and the C++ and Rust DLLs and proxies can be swapped freely (the protocol bytes are identical). The maintainer's view: if C++ can be fully retired, rewrite everything in Rust and replace it.
 
-## 决定
+## Decision
 
-1. **Windows 前端用 Rust,删除 C++ 实现。** `frontends/tsf/` 现在是一个独立的 Cargo 工作区(和 `frontends/ui` 一样不属根工作区:这些 crate 只在 Windows 上有意义,根工作区的 `cargo build --workspace` 要在 Linux 上通过)。C++ 版留在 git 历史里。
-2. **0015 的架构不变。** 两个进程、命名管道协议、同步应答、按键翻译在 DLL、候选窗在 DLL 里、注册不等于启用,都照旧。变的只是实现语言和构建方式:
-   - 协议由 `ipc` crate 定义,字节与旧 `ipc.h` 一致,由 C++ 编译出的黄金字节保证。
-   - 0015 第 10 条(`pinshuo_core` 在 Windows 上是静态库)不再适用:代理里的拼音状态机是 Rust 的。
-   - 构建用 `cargo-xwin` 在 Linux 上交叉编译 x86_64、i686、ARM64,不再需要 Visual Studio 和 vcpkg。
-3. **测试程序也是 Rust。** 端到端桌面测试、假 Gateway 都用 Rust 重写;管道级测试(原 `pipe-harness`)变成代理的集成测试,在 Linux 上跑。
-4. **DLL 的纪律不变且更明确**:只依赖系统库、静态链接 C 运行库、不开线程、panic 不跨出 COM 边界(每个入口 `catch_unwind`,release 保持 `panic = "unwind"`)。
+1. **The Windows frontend uses Rust, and the C++ implementation is deleted.** `frontends/tsf/` is now a separate Cargo workspace (like `frontends/ui`, it is not part of the root workspace: these crates only make sense on Windows, and the root `cargo build --workspace` must pass on Linux). The C++ version remains in git history.
+2. **The architecture of ADR 0015 is unchanged.** Two processes, the named-pipe protocol, synchronous replies, key translation in the DLL, the candidate window in the DLL, and "registration is not activation" all stay the same. What changes is the implementation language and the build method:
+   - The protocol is defined by the `ipc` crate. Its bytes match the old `ipc.h`, guaranteed by golden bytes compiled from the C++ version.
+   - Item 10 of ADR 0015 (`pinshuo_core` is a static library on Windows) no longer applies: the pinyin state machine in the proxy is Rust.
+   - The build uses `cargo-xwin` to cross-compile x86_64, i686, and ARM64 on Linux, so Visual Studio and vcpkg are no longer needed.
+3. **The test programs are also Rust.** The end-to-end desktop tests and the fake Gateway are rewritten in Rust; the pipe-level tests (the original `pipe-harness`) become the proxy's integration tests and run on Linux.
+4. **The DLL discipline is unchanged and more explicit**: only system libraries are depended on, the C runtime is statically linked, no threads are started, and panics do not cross the COM boundary (each entry point is wrapped in `catch_unwind`, and release keeps `panic = "unwind"`).
 
-## 范围:其余的 C++ 没有动
+## Scope: the rest of the C++ is untouched
 
-仓库里 C/C++ 合计约 1.2 万行。下表是评估,**没有验证过**,不是决定。
+The repository has about 12,000 lines of C and C++ in total. The table below is an assessment, **not verified**, and is not a decision.
 
-| 位置 | 行数 | 为什么现在还是 C/C++ | 评估 |
+| Location | Lines | Why it is still C/C++ | Assessment |
 | --- | --- | --- | --- |
-| `frontends/common` | 约 7100 | fcitx5 和 IBus 共用的框架无关核心(拼音、语音、界面辅助进程客户端),链接 gRPC C++ | 逻辑上可以用 Rust 重写(Windows 代理里已有一份 Rust 的拼音状态机和 tonic 客户端,语音部分没有)。但它的使用者是 fcitx5 和 IBus 的 C++ 适配层,要先决定它们 |
-| `frontends/fcitx5` | 约 2900 | 链接 fcitx5 的 C++ 插件 API | 没找到成熟的 Rust 插件绑定;有人用 Rust 库的做法是保留一层 C++ 插件。可行的方向是插件缩成薄壳,逻辑放进 Rust 进程,但那仍然留有 C++ |
-| `frontends/ibus` | 约 1300 | 用 libibus(C/GLib) | 有几个实验性的 Rust IBus 实现(纯 Rust 走 D-Bus 的 `librush`,按 libibus 手写绑定的 `ibus-dl`),成熟度和许可证(`librush` 是 LGPL/GPL)没有评估 |
-| `frontends/ui/cpp` | 约 320 | cxx-qt 桥,Qt 的 C++ 类和 Wayland | Qt 本身是 C++,桥接代码在 cxx-qt 的模型里本来就要有一点 C++;换界面框架才能去掉,不在本决策内 |
-| `backends/wanxiang/csrc` | 132 | `pw_rime.c`,librime 的 C API 封装 | 已在决策 0017 里改成 Rust 直接调,`csrc/` 删除 |
-| `backends/sogou` 的适配层 | 55 | 搜狗后端在本机的小型 C++ 适配层(细节已移出版本库) | 已在决策 0019 里改成 Rust,C++ 文件删除 |
+| `frontends/common` | about 7100 | Framework-independent core shared by fcitx5 and IBus (pinyin, voice, UI helper client), linking gRPC C++ | Can logically be rewritten in Rust (the Windows proxy already has a Rust pinyin state machine and tonic client; the voice part does not). But its users are the C++ adapter layers of fcitx5 and IBus, so those must be decided first |
+| `frontends/fcitx5` | about 2900 | Links the fcitx5 C++ plugin API | No mature Rust plugin binding has been found; the approach others take with Rust libraries is to keep a C++ plugin layer. The feasible direction is to shrink the plugin to a thin shell with logic in a Rust process, but that still leaves C++ |
+| `frontends/ibus` | about 1300 | Uses libibus (C/GLib) | There are a few experimental Rust IBus implementations (`librush`, pure Rust over D-Bus, and `ibus-dl`, which hand-writes bindings to libibus); their maturity and license (`librush` is LGPL/GPL) have not been assessed |
+| `frontends/ui/cpp` | about 320 | cxx-qt bridge, Qt's C++ classes and Wayland | Qt itself is C++, and the bridge code must have a little C++ in cxx-qt's model; it can be removed only by changing the UI framework, which is outside this decision |
+| `backends/wanxiang/csrc` | 132 | `pw_rime.c`, a wrapper of librime's C API | Already changed to direct Rust calls in ADR 0017; `csrc/` deleted |
+| The adapter layer of `backends/sogou` | 55 | A small C++ adapter layer for the Sogou backend locally (details moved out of version control) | Already changed to Rust in ADR 0019; the C++ files deleted |
 
-要"全面淘汰 C++",最大的问题是 fcitx5 和界面辅助进程:它们依赖的宿主(fcitx5、Qt)本身就是 C++。能做到的上限很可能是"每个宿主只留一层很薄的 C++ 壳,逻辑全在 Rust",而不是零 C++。这一条要单独决定,本决策不做。
+To "fully retire C++," the biggest problems are fcitx5 and the UI helper process: the hosts they depend on (fcitx5, Qt) are themselves C++. The likely upper bound is "each host keeps one very thin C++ shell, with all the logic in Rust," rather than zero C++. That point needs its own decision, and this decision does not make it.
 
-## 后果
+## Consequences
 
-- Windows 上的拼音逻辑现在有两份:Windows 的 Rust 代理一份,`frontends/core`(Rust,fcitx5 和 IBus 共用,取代已删除的 C++ `frontends/common`,决策 0020)一份。它们行为要保持一致;把代理并入 core 是可选的后续,没做。(原文:C++ 的 `frontends/common` 一份,直到 `common` 也迁移。)已有的做法是代理测试从 C++ 的管道场景逐条移植(35 条断言,另加一条"先 Reset 再 CloseSession"的顺序断言)。
-- 0003 里"前端是 C++"对 Windows 不再成立;其余平台仍按它。
-- Rust 版相对 C++ 版的已知差异:只接受 `127.0.0.1:端口` 形式的 Gateway 地址;`frontend_id` 是 `tsf`;语音、界面卡片、定时器、`Caret` 没移植(C++ 版的 Windows 前端本来也没有语音)。
-- `frontends/common` 里当初为在 Windows 上编译 C++ 代理加的移植代码(`config-files.cpp`、`ui-client.cpp` 和 `CMakeLists.txt` 里的 Windows 分支)现在没有使用者了,是死代码。**已随 `frontends/common` 一起删除(2026-12-08,决策 0020)。**
-- 验证记录和没有验证的部分在 `frontends/tsf/README.md`。
+- The pinyin logic on Windows now exists in two copies: one in the Windows Rust proxy, and one in `frontends/core` (Rust, shared by fcitx5 and IBus, replacing the deleted C++ `frontends/common`, ADR 0020). They must behave consistently; merging the proxy into core is an optional follow-up and has not been done. (The original text: the C++ `frontends/common` copy existed until `common` was also migrated.) The approach so far has been to port the proxy tests one by one from the C++ pipe scenarios (35 assertions, plus one additional assertion for the order "Reset before CloseSession").
+- "The frontend is C++" in ADR 0003 no longer holds for Windows; other platforms still follow it.
+- Known differences of the Rust version from the C++ version: it accepts only Gateway addresses of the form `127.0.0.1:port`; `frontend_id` is `tsf`; voice, the interface card, timers, and `Caret` are not ported (the C++ Windows frontend did not have voice either).
+- The porting code for Windows that was added to `frontends/common` so the C++ proxy would compile on Windows (`config-files.cpp`, `ui-client.cpp`, and the Windows branches in `CMakeLists.txt`) now has no users and is dead code. **It was removed along with `frontends/common` (2026-12-08, ADR 0020).**
+- The verification record and the parts not verified are in `frontends/tsf/README.md`.

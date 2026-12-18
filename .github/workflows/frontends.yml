@@ -1,11 +1,11 @@
-# 构建各平台的前端安装包:
-#   Linux    fcitx5、IBus、界面辅助进程,各出 RPM(Fedora 容器)和 DEB(Debian 13 容器)
-#   Windows  TSF 前端(DLL + 代理进程),在 Linux 上用 cargo-xwin 交叉编译 x86_64(只发布 x86_64);
-#            界面辅助进程(pinshuo-ui.exe,Rust + Qt Quick)只能在 Windows 上建,windows-ui 一步用 windeployqt 收好 Qt 库,并进同一个 zip;同时出 NSIS 安装器(pinshuo-windows-x86_64-setup.exe)
-#   macOS    前端还没有实现(frontends/macos 是计划),有了再加进来
+# Build the frontend installers for each platform:
+#   Linux    fcitx5, IBus and the UI helper process, each as RPM (Fedora container) and DEB (Debian 13 container)
+#   Windows  TSF frontend (DLL + proxy process), cross-compiled for x86_64 on Linux with cargo-xwin (only x86_64 is published);
+#            the UI helper process (pinshuo-ui.exe, Rust + Qt Quick) can only be built on Windows; the windows-ui step uses windeployqt to collect the Qt libraries and puts them in the same zip; the NSIS installer (pinshuo-windows-x86_64-setup.exe) is produced too
+#   macOS    frontend not implemented yet (frontends/macos is planned); add it here when it exists
 #
-# 只构建、把包存成工作流产物(保留 14 天),用来在合并前发现构建失败;不发布。
-# 发布(挂到 GitHub Release、容器镜像、COPR/AUR/APT/PPA)全在 release.yml,经 pinshuo-release-kit 完成,包的版本取自标签。
+# Build only: packages are kept as workflow artifacts (14 days) to catch build failures before merging; nothing is published.
+# Publishing (GitHub Release, container images, COPR/AUR/APT/PPA) all happens in release.yml through pinshuo-release-kit; the package version comes from the tag.
 name: frontends
 
 on:
@@ -38,12 +38,12 @@ permissions:
   contents: read
 
 env:
-  # DEB 的 Maintainer 是必填字段,仓库里不替发行者写。要换成发行者自己的,在仓库变量里设 PINSHUO_PACKAGE_MAINTAINER。
+  # The DEB Maintainer is a required field and the repository does not fill it in for the publisher. To use the publisher's own, set PINSHUO_PACKAGE_MAINTAINER in the repository variables.
   PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
 
 jobs:
   linux:
-    # 只在 GitHub 上跑:仓库的中转库(Gitea)读同一个目录,不该重复构建发行包。
+    # Runs on GitHub only: the repository's relay (Gitea) reads the same directory and should not build the packages again.
     if: github.server_url == 'https://github.com'
     name: linux-${{ matrix.component }}-${{ matrix.kind }}
     runs-on: ubuntu-24.04
@@ -71,8 +71,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # 界面辅助进程(候选卡片、悬浮工具栏、托盘)要 Qt 和 MSVC,不能在 Linux 上交叉编译:单独在 Windows 机器上建,
-  # windeployqt 把 Qt 库收进一个目录(frontends/ui/scripts/package-windows.ps1),交给下面的 windows 一步并进发行包。
+  # The UI helper process (candidate cards, floating toolbar, tray) needs Qt and MSVC and cannot be cross-compiled on Linux: it is built on a Windows machine on its own,
+  # windeployqt collects the Qt libraries into one directory (frontends/ui/scripts/package-windows.ps1), handed to the windows step below to go into the package.
   windows-ui:
     if: github.server_url == 'https://github.com'
     name: windows-ui-${{ matrix.arch }}
@@ -87,7 +87,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # Qt 6.10 的 msvc2022_64 套件,动态链接(LGPL,见 docs/compliance/qt-lgpl.md);只装用到的模块。
+      # Qt 6.10 msvc2022_64 kit, dynamically linked (LGPL, see docs/compliance/qt-lgpl.md); only the modules used are installed.
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
@@ -105,7 +105,7 @@ jobs:
         shell: pwsh
         working-directory: frontends/ui
         run: |
-          # 加载 MSVC 环境(cxx-qt 编 C++ 要 cl.exe)
+          # Load the MSVC environment (cxx-qt needs cl.exe to compile C++)
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
           .\scripts\package-windows.ps1 -Qt $env:QT_ROOT_DIR -Out "$env:RUNNER_TEMP\pinshuo-ui"
@@ -137,12 +137,12 @@ jobs:
         with:
           targets: ${{ matrix.arch }}-pc-windows-msvc
 
-      # frontends/tsf 是独立 Cargo 工作区,有自己的 Cargo.lock;它依赖的共享 crate 加了依赖而没更新锁文件时,
-      # 构建会在下载 MSVC CRT(约 8 分钟)之后才因 --locked 失败。这里先检查,几秒内就能失败。
+      # frontends/tsf is a separate Cargo workspace with its own Cargo.lock; if a shared crate it depends on gained a dependency without updating the lock file,
+      # the build fails with --locked only after downloading the MSVC CRT (about 8 minutes). Check here first so it fails within seconds.
       - name: Check frontends/tsf/Cargo.lock is up to date
         run: cargo metadata --locked --format-version 1 > /dev/null
 
-      # cargo-xwin 要 clang 和 lld(链接 MSVC 目标)、llvm(lib 工具)。
+      # cargo-xwin needs clang and lld (to link the MSVC target) and llvm (for the lib tool).
       - name: Install cross toolchain
         run: |
           sudo apt-get update
@@ -168,8 +168,8 @@ jobs:
 
       - name: Package
         run: |
-          # 发行包:DLL、代理进程、界面辅助进程(pinshuo-ui.exe 和它的 Qt 库,放在代理旁边)、注册脚本。
-          # 端到端测试程序(desktop-test.exe、fake-gateway.exe)和 desktop-test.ps1 不放进去。
+          # Package contents: the DLL, proxy process, UI helper process (pinshuo-ui.exe and its Qt libraries, next to the proxy), registration scripts.
+          # The end-to-end test programs (desktop-test.exe, fake-gateway.exe) and desktop-test.ps1 are not included.
           name=pinshuo-windows-${{ matrix.arch }}
           mkdir -p "stage/$name"
           cp "dist/${{ matrix.arch }}/pinshuo_tsf.dll" "dist/${{ matrix.arch }}/pinshuo-proxy.exe" scripts/register.ps1 "stage/$name/"
@@ -178,10 +178,10 @@ jobs:
           (cd stage && zip -r "../$name.zip" "$name")
           ls -l "$name.zip"
 
-      # 安装器(NSIS):装到 Program Files、注册文本服务、登记到"应用和功能",支持 /S 静默安装(决策 0024)。
-      # 目前不签名(决策 0024):不用配任何密钥,构建照常出未签名的安装器。
-      # 以后要签:仓库密钥 PINSHUO_SIGN_CMD 里放签名命令(见 scripts/sign.sh)就签载荷、卸载器和安装器;
-      # 仓库变量 PINSHUO_REQUIRE_SIGN 设为 1 时,没签名就让构建失败。
+      # Installer (NSIS): installs to Program Files, registers the text service, adds an entry to "Apps and Features", supports silent install with /S (decision 0024).
+      # Not signed for now (decision 0024): no key needs to be configured; the build still produces an unsigned installer.
+      # To sign later: put the signing command in the repository secret PINSHUO_SIGN_CMD (see scripts/sign.sh) to sign the payload, uninstaller and installer;
+      # if the repository variable PINSHUO_REQUIRE_SIGN is set to 1, the build fails when it is not signed.
       - name: Installer (scripts/build-installer.sh)
         env:
           PINSHUO_SIGN_CMD: ${{ secrets.PINSHUO_SIGN_CMD }}

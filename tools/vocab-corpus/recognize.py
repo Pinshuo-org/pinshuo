@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""用本机已有的识别模型(sherpa-onnx,CPU)识别 synth.py 合成的音频,每个引擎写一个结果文件。
+"""Recognizes the audio synthesized by synth.py with the local recognition models (sherpa-onnx, CPU), writing one result file per engine.
 
-引擎:sensevoice(SenseVoice,同拼说的 `sensevoice` 后端用的模型)、funasr(Fun-ASR-Nano,同 `funasr` 后端)。
-这两个都没有热词接口,所以这里的结果就是"引擎原样吐出的文字",后面再交给 Gateway 的词表修正去处理。
-用法:python3 recognize.py --engine sensevoice --dir <synth.py 的输出目录>
-结果:<目录>/results-<引擎>.jsonl,一行 {"clip","text"}。
+Engines: sensevoice (SenseVoice, the same model as Pinshuo's `sensevoice` backend) and funasr (Fun-ASR-Nano, the same as the `funasr` backend).
+Neither has a hotword interface, so the result here is "the text the engine emits as-is"; it is passed on to the Gateway's vocabulary correction afterwards.
+Usage: python3 recognize.py --engine sensevoice --dir <synth.py output directory>
+Output: <dir>/results-<engine>.jsonl, one {"clip","text"} object per line.
 """
 import argparse
 import json
@@ -30,7 +30,7 @@ def load(engine, threads):
             encoder_adaptor=str(d / "encoder_adaptor.int8.onnx"), llm=str(d / "llm.int8.onnx"),
             embedding=str(d / "embedding.int8.onnx"), tokenizer=str(d / "Qwen3-0.6B"),
             num_threads=threads, language="", itn=True, provider="cpu")
-    raise SystemExit(f"没有这个引擎:{engine}")
+    raise SystemExit(f"unknown engine: {engine}")
 
 
 def main():

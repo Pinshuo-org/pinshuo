@@ -1,4 +1,4 @@
-//! 把各个 RPC 的 oneof 响应统一成 [`Reply`],检查代码只处理成功、业务错误和传输失败三种。
+//! Normalizes each RPC's oneof response into [`Reply`], so the check code only handles three cases: success, business error and transport failure.
 
 use std::future::Future;
 use std::time::Duration;
@@ -6,15 +6,15 @@ use std::time::Duration;
 use pinshuo_proto::engine::*;
 use tonic::{Code, Response, Status};
 
-/// 一次调用的结果。
+/// The result of one call.
 #[derive(Debug)]
 pub enum Reply<T> {
     Ok(T),
-    /// 响应的 error 分支(业务错误)。
+    /// The error branch of the response (business error).
     Business(ErrorCode),
     /// gRPC UNIMPLEMENTED。
     Unimplemented,
-    /// 其他传输和协议层失败,或响应里什么都没有。
+    /// Other transport and protocol-layer failures, or a response with neither a result nor an error.
     Failed(String),
 }
 
@@ -26,11 +26,11 @@ impl<T> Reply<T> {
         }
     }
 
-    /// 给人看的一句话,不含任何内容数据。
+    /// A one-line description for humans, containing no content data.
     pub fn describe(&self) -> String {
         match self {
-            Reply::Ok(_) => "成功".to_string(),
-            Reply::Business(code) => format!("业务错误 {}", code.as_str_name()),
+            Reply::Ok(_) => "ok".to_string(),
+            Reply::Business(code) => format!("business error {}", code.as_str_name()),
             Reply::Unimplemented => "gRPC UNIMPLEMENTED".to_string(),
             Reply::Failed(detail) => detail.clone(),
         }
@@ -41,7 +41,7 @@ impl<T> Reply<T> {
     }
 }
 
-/// 响应消息的 oneof 拆成 `Result<成功值, 错误>`。
+/// Splits the response message's oneof into `Result<success value, error>`.
 pub trait Split {
     type Ok;
     fn split(self) -> Option<Result<Self::Ok, EngineError>>;
@@ -82,7 +82,7 @@ impl Split for PinyinCandidatesResponse {
     }
 }
 
-/// 传输层失败的一句话:状态码加截短的状态消息(例如解码失败)。消息不含内容数据,给排查用。
+/// One line for a transport-layer failure: the status code plus a shortened status message (e.g. decode failure). The message contains no content data; it is for troubleshooting.
 pub fn describe_status(status: &Status) -> String {
     let message: String = status.message().chars().take(120).collect();
     if message.is_empty() {
@@ -92,21 +92,21 @@ pub fn describe_status(status: &Status) -> String {
     }
 }
 
-/// 等待一次调用,最多 `limit`。
+/// Waits for one call, at most `limit`.
 pub async fn call<R: Split>(
     limit: Duration,
     call: impl Future<Output = Result<Response<R>, Status>>,
 ) -> Reply<R::Ok> {
     match tokio::time::timeout(limit, call).await {
-        Err(_) => Reply::Failed(format!("超过 {} 毫秒没有应答", limit.as_millis())),
+        Err(_) => Reply::Failed(format!("no reply within {} ms", limit.as_millis())),
         Ok(Err(status)) if status.code() == Code::Unimplemented => Reply::Unimplemented,
         Ok(Err(status)) => Reply::Failed(describe_status(&status)),
         Ok(Ok(response)) => match response.into_inner().split() {
-            None => Reply::Failed("响应里没有结果也没有错误".to_string()),
+            None => Reply::Failed("response has neither a result nor an error".to_string()),
             Some(Ok(value)) => Reply::Ok(value),
             Some(Err(error)) => match ErrorCode::try_from(error.code) {
                 Ok(ErrorCode::Unspecified) | Err(_) => {
-                    Reply::Failed(format!("响应返回了无效的错误码 {}", error.code))
+                    Reply::Failed(format!("response returned an invalid error code {}", error.code))
                 }
                 Ok(code) => Reply::Business(code),
             },

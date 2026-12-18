@@ -1,16 +1,16 @@
-//! 万象后端引擎层的模型测试(输入法用 `MockIme`,不依赖 librime,宿主机直接跑):
-//! 随机按键序列对拍一个只有"剩余拼音"一个状态的参考模型,并验证"回滚"和长输入。
+//! Model tests for the engine layer of the Wanxiang backend (the IME is `MockIme`, does not depend on librime, and runs directly on the host):
+//! Random key sequences are compared against a reference model with a single state, "remaining pinyin"; it also verifies "rollback" and long input.
 //!
-//! 后端协议的承诺(`protocol/engine/README.md`、`docs/testing/pinyin-input-requirements.md` 的 B 系列):
+//! Protocol commitments of the backend (`protocol/engine/README.md`, the B series in `docs/testing/pinyin-input-requirements.md`):
 //!
-//! - B1 预编辑里的拼音(去掉分隔符)永远等于还没被选走、没被删掉的字母。
-//! - B2 退格删最后一个字母,删空那一次是 `CANCELLED`,没有组合时交还前端(`UNHANDLED`);Esc 同理;回车上屏原始拼音。
-//! - B3 部分选词当场上屏所选文字,剩余拼音留在预编辑,候选按剩余拼音重新生成;选完最后一段上屏并结束组合。
-//! - B4 字母守恒:敲下的字母 = 被退格删掉的 + 被 Esc 或重置丢弃的 + 回车上屏的 + 选词消耗的 + 还留在预编辑里的。
-//! - B5 每次返回候选的结果都换一个更大的快照号;旧快照选词一律 `STALE_SNAPSHOT`,而且不改变状态;越界下标 `INVALID_CANDIDATE`。
-//! - B6 回滚:退格 k 次再把这 k 个字母敲回去,预编辑和候选与退格之前完全一致;重置加重放与全新会话完全一致。
-//! - B7 两个会话互不影响。
-//! - B8 超长输入(上千个字母)不崩、不丢字母、逐个退格能回到空。
+//! - B1 The pinyin in the preedit (separators removed) always equals the letters not yet selected or deleted.
+//! - B2 Backspace deletes the last letter; deleting the last one gives `CANCELLED`; with no composition it returns to the frontend (`UNHANDLED`); Esc likewise; Enter commits the raw pinyin.
+//! - B3 Partial selection commits the chosen text on the spot, the remaining pinyin stays in the preedit, and candidates are regenerated from the remaining pinyin; the last segment commits and ends the composition.
+//! - B4 Letter conservation: letters typed = deleted by backspace + discarded by Esc or reset + committed by Enter + consumed by selection + still in the preedit.
+//! - B5 Every result that returns candidates gets a larger snapshot number; selecting with a stale snapshot always gives `STALE_SNAPSHOT` and does not change state; an out-of-range index gives `INVALID_CANDIDATE`.
+//! - B6 Rollback: backspace k times, then retype those k letters; the preedit and candidates match exactly what they were before the backspaces. Reset plus replay matches a brand-new session exactly.
+//! - B7 Two sessions do not affect each other.
+//! - B8 Very long input (thousands of letters) does not crash, lose letters, and backspacing one by one returns to empty.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ fn engine() -> Engine {
 
 fn key(e: &Engine, session: &str, vk: u32) -> PinyinResult {
     e.pinyin_key(session, Some(&KeyEvent { virtual_key: vk, modifiers: None }), 0)
-        .expect("按键不应被拒绝")
+        .expect("key should not be rejected")
 }
 
 fn letter(e: &Engine, session: &str, c: char) -> PinyinResult {
@@ -44,11 +44,11 @@ fn type_text(e: &Engine, session: &str, text: &str) -> PinyinResult {
     for c in text.chars() {
         last = Some(letter(e, session, c));
     }
-    last.expect("至少一个字母")
+    last.expect("at least one letter")
 }
 
 fn code(r: &PinyinResult) -> PinyinCode {
-    PinyinCode::try_from(r.code).expect("已知结果码")
+    PinyinCode::try_from(r.code).expect("known result code")
 }
 
 fn bare(preedit: &str) -> String {
@@ -64,10 +64,10 @@ fn snapshot(r: &PinyinResult) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// 参考模型:一个会话 = 剩余拼音 + 字母账
+// Reference model: one session = remaining pinyin + letter ledger
 // ---------------------------------------------------------------------------
 
-/// 与 `MockIme` 的小词表一致(整段匹配的排前面,之后是最长真前缀的)。词表是测试数据的一部分,抄在这里。
+/// Consistent with the small lexicon of `MockIme` (whole-string matches first, then the longest real prefix). The lexicon is test data and is copied here.
 const ENTRIES: &[(&str, &[&str])] = &[
     ("ni", &["你", "尼", "泥", "呢", "拟", "逆", "倪"]),
     ("hao", &["好", "号", "豪", "毫"]),
@@ -107,10 +107,10 @@ struct Session {
     rest: String,
     account: Account,
     last_snapshot: u64,
-    /// 最近一次结果里的候选快照号(没有组合时为 0)。
+    /// Snapshot number of the candidates in the latest result (0 when not composing).
     live_snapshot: u64,
     committed: Vec<String>,
-    /// 最近一次"在组合中"的结果:(去分隔符的预编辑,候选文字)。回滚前后拿它比。
+    /// Latest "composing" result: (preedit without separators, candidate texts). Compared before and after rollback.
     last: Option<(String, Vec<String>)>,
 }
 
@@ -119,21 +119,21 @@ impl Session {
         Self { id: id.to_string(), ..Self::default() }
     }
 
-    /// 核对一次结果:预编辑、候选、快照都与模型一致(B1、B3、B5)。
+    /// Checks one result: preedit, candidates and snapshot all match the model (B1, B3, B5).
     fn check(&mut self, e: &Engine, r: &PinyinResult, what: &str) {
         if self.rest.is_empty() {
-            assert!(r.candidates.is_none() || texts(r).is_empty(), "{what}:没有组合时不该有候选");
+            assert!(r.candidates.is_none() || texts(r).is_empty(), "{what}:should have no candidates when not composing");
             self.live_snapshot = 0;
             return;
         }
-        assert_eq!(bare(&r.preedit), self.rest, "{what}:预编辑 {:?} 应对应剩余拼音 {:?}", r.preedit, self.rest);
+        assert_eq!(bare(&r.preedit), self.rest, "{what}:preedit {:?} should correspond to remaining pinyin {:?}", r.preedit, self.rest);
         self.last = Some((bare(&r.preedit), texts(r)));
-        assert!(!r.preedit.contains(' '), "{what}:音节分隔用撇号,不用空格");
+        assert!(!r.preedit.contains(' '), "{what}:syllable separators are apostrophes, not spaces");
         let want: Vec<String> = expected_candidates(&self.rest).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(texts(r), want, "{what}:候选(剩余拼音 {:?})", self.rest);
+        assert_eq!(texts(r), want, "{what}:candidates (remaining pinyin {:?})", self.rest);
         if !want.is_empty() {
             let s = snapshot(r);
-            assert!(s > self.last_snapshot, "{what}:快照号 {s} 没有比 {} 大(B5)", self.last_snapshot);
+            assert!(s > self.last_snapshot, "{what}:snapshot number {s} is not greater than {} (B5)", self.last_snapshot);
             self.last_snapshot = s;
             self.live_snapshot = s;
         }
@@ -143,41 +143,41 @@ impl Session {
     fn assert_balanced(&self, what: &str) {
         let a = &self.account;
         let accounted = a.backspaced + a.discarded + a.raw_committed + a.consumed_by_select + self.rest.len();
-        assert_eq!(a.typed, accounted, "{what}:字母不守恒 {} 敲了 {},账上 {}(B4)", self.id, a.typed, accounted);
+        assert_eq!(a.typed, accounted, "{what}:letters not conserved: {} typed {}, ledger {} (B4)", self.id, a.typed, accounted);
     }
 
     fn type_letter(&mut self, e: &Engine, c: char) {
         let r = letter(e, &self.id, c);
         self.rest.push(c);
         self.account.typed += 1;
-        assert_eq!(code(&r), PinyinCode::Composing, "字母 {c}");
-        self.check(e, &r, &format!("字母 {c}"));
+        assert_eq!(code(&r), PinyinCode::Composing, "letter {c}");
+        self.check(e, &r, &format!("letter {c}"));
     }
 
     fn backspace(&mut self, e: &Engine) {
         let r = key(e, &self.id, VK_BACKSPACE);
         if self.rest.is_empty() {
-            assert_eq!(code(&r), PinyinCode::Unhandled, "没有组合时退格交还前端");
+            assert_eq!(code(&r), PinyinCode::Unhandled, "with no composition, backspace returns to the frontend");
             return;
         }
         self.rest.pop();
         self.account.backspaced += 1;
         if self.rest.is_empty() {
-            assert_eq!(code(&r), PinyinCode::Cancelled, "删空的那一次退格是 CANCELLED");
+            assert_eq!(code(&r), PinyinCode::Cancelled, "the backspace that empties it is CANCELLED");
             assert!(r.commit_text.is_empty());
         } else {
             assert_eq!(code(&r), PinyinCode::Composing);
         }
-        self.check(e, &r, "退格");
+        self.check(e, &r, "backspace");
     }
 
     fn escape(&mut self, e: &Engine) {
         let r = key(e, &self.id, VK_ESCAPE);
         if self.rest.is_empty() {
-            assert_eq!(code(&r), PinyinCode::Unhandled, "没有组合时 Esc 交还前端");
+            assert_eq!(code(&r), PinyinCode::Unhandled, "with no composition, Esc returns to the frontend");
         } else {
             assert_eq!(code(&r), PinyinCode::Cancelled);
-            assert!(r.commit_text.is_empty(), "Esc 不上屏");
+            assert!(r.commit_text.is_empty(), "Esc does not commit");
             self.account.discarded += self.rest.len();
             self.rest.clear();
         }
@@ -187,19 +187,19 @@ impl Session {
     fn enter(&mut self, e: &Engine) {
         let r = key(e, &self.id, VK_RETURN);
         if self.rest.is_empty() {
-            assert_eq!(code(&r), PinyinCode::Unhandled, "没有组合时回车交还前端");
+            assert_eq!(code(&r), PinyinCode::Unhandled, "with no composition, Enter returns to the frontend");
         } else {
             assert_eq!(code(&r), PinyinCode::Committed);
-            assert_eq!(r.commit_text, self.rest, "回车上屏原始拼音(B2)");
+            assert_eq!(r.commit_text, self.rest, "Enter commits the raw pinyin (B2)");
             self.account.raw_committed += self.rest.len();
             self.committed.push(r.commit_text.clone());
             self.rest.clear();
         }
-        self.check(e, &r, "回车");
+        self.check(e, &r, "Enter");
     }
 
     fn space(&mut self, e: &Engine) {
-        // 空格不是后端的按键:组合中由前端发 PinyinSelect;后端对没有组合的空格交还前端。
+        // Space is not a key for the backend: during a composition the frontend sends PinyinSelect; with no composition the backend returns Space to the frontend.
         if self.rest.is_empty() {
             assert_eq!(code(&key(e, &self.id, VK_SPACE)), PinyinCode::Unhandled);
         }
@@ -210,29 +210,29 @@ impl Session {
         let select_key = if index == 0 { SelectKey::Space } else { SelectKey::Digit };
         let outcome = e.pinyin_select(&self.id, self.live_snapshot, index as u32, select_key as i32);
         if self.rest.is_empty() {
-            let err = outcome.expect_err("没有组合时选词必须被拒绝");
+            let err = outcome.expect_err("selection must be rejected with no composition");
             assert_eq!(err.code, ErrorCode::StaleSnapshot);
             return;
         }
         if cands.is_empty() {
-            // 组合中但没有候选:没有东西可选。快照过期或下标越界都是合理的拒绝,要求是被拒绝。
-            let err = outcome.expect_err("没有候选时选词必须被拒绝");
+            // Composing but no candidates: nothing to select. A stale snapshot or an out-of-range index are both reasonable rejections; the requirement is that it is rejected.
+            let err = outcome.expect_err("selection must be rejected with no candidates");
             assert!(matches!(err.code, ErrorCode::StaleSnapshot | ErrorCode::InvalidCandidate), "{:?}", err.code);
             return;
         }
         if index >= cands.len() {
-            let err = outcome.expect_err("越界下标必须被拒绝(B5)");
+            let err = outcome.expect_err("out-of-range index must be rejected (B5)");
             assert_eq!(err.code, ErrorCode::InvalidCandidate);
             return;
         }
         let (text, consumed) = cands[index].clone();
-        let r = outcome.expect("合法选词");
-        assert_eq!(code(&r), PinyinCode::Committed, "选词当场上屏(B3)");
+        let r = outcome.expect("valid selection");
+        assert_eq!(code(&r), PinyinCode::Committed, "selection commits on the spot (B3)");
         assert_eq!(r.commit_text, text);
         self.committed.push(text);
         self.account.consumed_by_select += consumed;
         self.rest = self.rest[consumed..].to_string();
-        self.check(e, &r, "选词");
+        self.check(e, &r, "selection");
     }
 
     fn stale_select_is_rejected_and_changes_nothing(&mut self, e: &Engine) {
@@ -242,37 +242,37 @@ impl Session {
         let stale = self.live_snapshot - 1;
         let err = e
             .pinyin_select(&self.id, stale, 0, SelectKey::Space as i32)
-            .expect_err("旧快照选词必须被拒绝(B5)");
+            .expect_err("selection with a stale snapshot must be rejected (B5)");
         assert_eq!(err.code, ErrorCode::StaleSnapshot);
-        // 状态不变:再敲一个字母再退回来,预编辑仍与模型一致。
+        // State unchanged: type one more letter and backspace back; the preedit still matches the model.
         let r = letter(e, &self.id, 'a');
         assert_eq!(bare(&r.preedit), format!("{}a", self.rest));
         let r = key(e, &self.id, VK_BACKSPACE);
         assert_eq!(bare(&r.preedit), self.rest);
         let want: Vec<String> = expected_candidates(&self.rest).into_iter().map(|(t, _)| t).collect();
         assert_eq!(texts(&r), want);
-        // 敲 a 再退格也换了快照:同步一下账。
+        // Typing a and backspacing also changed the snapshot: sync the ledger.
         self.last_snapshot = self.last_snapshot.max(snapshot(&r));
         self.live_snapshot = snapshot(&r);
     }
 
     fn reset(&mut self, e: &Engine) {
-        e.pinyin_reset(&self.id).expect("重置");
+        e.pinyin_reset(&self.id).expect("reset");
         self.account.discarded += self.rest.len();
         self.rest.clear();
         if self.live_snapshot != 0 {
             let err = e
                 .pinyin_select(&self.id, self.live_snapshot, 0, SelectKey::Space as i32)
-                .expect_err("重置之后旧快照必须作废");
+                .expect_err("the old snapshot must be invalid after reset");
             assert_eq!(err.code, ErrorCode::StaleSnapshot);
         }
         self.live_snapshot = 0;
-        assert_eq!(code(&key(e, &self.id, VK_BACKSPACE)), PinyinCode::Unhandled, "重置之后没有组合可退");
+        assert_eq!(code(&key(e, &self.id, VK_BACKSPACE)), PinyinCode::Unhandled, "nothing to backspace after reset");
     }
 }
 
 // ---------------------------------------------------------------------------
-// 伪随机
+// Pseudo-random
 // ---------------------------------------------------------------------------
 
 struct Rng(u64);
@@ -290,7 +290,7 @@ impl Rng {
     }
 }
 
-/// 输入偏向词表里有的拼音,这样选词、部分选词经常发生;偶尔来点随机字母。
+/// Input favors pinyin that appears in the lexicon, so selection and partial selection happen often; occasionally random letters are added.
 fn next_letter(rng: &mut Rng, rest: &str) -> char {
     const WORDS: [&str; 5] = ["nihaoma", "shi", "haoma", "ni", "ma"];
     if rng.below(5) == 0 {
@@ -305,7 +305,7 @@ fn run(seed: u64, ops: usize) {
     let mut rng = Rng::new(seed);
     let mut sessions = [Session::new("A"), Session::new("B")];
     for step in 0..ops {
-        let s = &mut sessions[rng.below(2)]; // B7:两个会话交错,互不影响
+        let s = &mut sessions[rng.below(2)]; // B7: the two sessions interleave without affecting each other
         let roll = rng.below(100);
         match roll {
             0..=44 => {
@@ -323,22 +323,22 @@ fn run(seed: u64, ops: usize) {
             85..=90 => s.stale_select_is_rejected_and_changes_nothing(&e),
             91..=93 => s.reset(&e),
             _ => {
-                // B6:回滚——退格 k 次再敲回去,预编辑和候选与之前一致。
+                // B6: rollback — backspace k times, then retype; the preedit and candidates match the earlier state.
                 rollback_and_retype(&e, s, 1 + rng.below(4));
             }
         }
         for s in sessions.iter() {
-            s.assert_balanced(&format!("种子 {seed} 第 {step} 步"));
+            s.assert_balanced(&format!("seed {seed} step {step}"));
         }
     }
 }
 
-/// 回滚(B6):退格 k 次,再把这 k 个字母敲回去,预编辑和候选必须与退格之前完全一致。
+/// Rollback (B6): backspace k times, then retype those k letters; the preedit and candidates must match exactly what they were before the backspaces.
 fn rollback_and_retype(e: &Engine, s: &mut Session, k: usize) {
     if s.rest.len() < 2 || s.last.is_none() {
         return;
     }
-    let k = k.min(s.rest.len() - 1); // 至少留一个字母:删到空是另一回事,别处测
+    let k = k.min(s.rest.len() - 1); // keep at least one letter: deleting to empty is a different case, tested elsewhere
     let before = s.rest.clone();
     let before_state = s.last.clone();
     let tail = before[before.len() - k..].to_string();
@@ -350,7 +350,7 @@ fn rollback_and_retype(e: &Engine, s: &mut Session, k: usize) {
         s.type_letter(e, c);
     }
     assert_eq!(s.rest, before);
-    assert_eq!(s.last, before_state, "回滚之后预编辑和候选必须回到原样(退格 {k} 次再敲回)");
+    assert_eq!(s.last, before_state, "after rollback the preedit and candidates must match the originals (backspace {k} times, then retype)");
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn random_sessions_agree_with_the_remaining_pinyin_model() {
 }
 
 // ---------------------------------------------------------------------------
-// 回滚:重置加重放、部分选词之后的恢复
+// Rollback: reset plus replay, recovery after partial selection
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -376,19 +376,19 @@ fn reset_and_replay_equals_a_fresh_session_for_any_dirty_state() {
             if !junk.is_empty() {
                 let dirty = type_text(&e, &id, junk);
                 let stale = snapshot(&dirty);
-                // 再退一格,把状态弄得更脏,然后重置。
+                // Backspace once more to make the state dirtier, then reset.
                 key(&e, &id, VK_BACKSPACE);
-                e.pinyin_reset(&id).expect("重置");
+                e.pinyin_reset(&id).expect("reset");
                 if stale != 0 {
                     assert_eq!(
-                        e.pinyin_select(&id, stale, 0, SelectKey::Space as i32).expect_err("旧快照作废").code,
+                        e.pinyin_select(&id, stale, 0, SelectKey::Space as i32).expect_err("stale snapshot is invalidated").code,
                         ErrorCode::StaleSnapshot
                     );
                 }
             }
             let replayed = type_text(&e, &id, target);
-            assert_eq!(bare(&replayed.preedit), bare(&fresh.preedit), "{target}:预编辑(脏状态 {junk:?})");
-            assert_eq!(texts(&replayed), texts(&fresh), "{target}:候选(脏状态 {junk:?})");
+            assert_eq!(bare(&replayed.preedit), bare(&fresh.preedit), "{target}:preedit (dirty state {junk:?})");
+            assert_eq!(texts(&replayed), texts(&fresh), "{target}:candidates (dirty state {junk:?})");
         }
     }
 }
@@ -397,23 +397,23 @@ fn reset_and_replay_equals_a_fresh_session_for_any_dirty_state() {
 fn backspacing_back_to_empty_and_retyping_reproduces_every_intermediate_state() {
     let e = engine();
     let target = "nihaoma";
-    // 记下每个前缀的状态。
+    // Record the state of each prefix.
     let mut states = Vec::new();
     for n in 1..=target.len() {
         let r = type_text(&e, &format!("ref-{n}"), &target[..n]);
         states.push((bare(&r.preedit), texts(&r)));
     }
-    // 打满,一路退到空,每一步都要与记下的前缀状态一致;再一路敲回去,同样一致。
+    // Fill up, backspace all the way to empty, checking each step against the recorded prefix state; then type back, again checking.
     let id = "walk";
     type_text(&e, id, target);
     for n in (1..target.len()).rev() {
         let r = key(&e, id, VK_BACKSPACE);
-        assert_eq!((bare(&r.preedit), texts(&r)), states[n - 1], "退到 {n} 个字母");
+        assert_eq!((bare(&r.preedit), texts(&r)), states[n - 1], "back to {n} letters");
     }
     assert_eq!(code(&key(&e, id, VK_BACKSPACE)), PinyinCode::Cancelled);
     for n in 1..=target.len() {
         let r = letter(&e, id, target.chars().nth(n - 1).unwrap());
-        assert_eq!((bare(&r.preedit), texts(&r)), states[n - 1], "敲回 {n} 个字母");
+        assert_eq!((bare(&r.preedit), texts(&r)), states[n - 1], "retype {n} letters");
     }
 }
 
@@ -421,25 +421,25 @@ fn backspacing_back_to_empty_and_retyping_reproduces_every_intermediate_state() 
 fn after_a_partial_select_edits_only_touch_the_rest_and_a_reset_forgets_everything() {
     let e = engine();
     let r = type_text(&e, "s", "nihaoma");
-    // "nihaoma" 的候选:整段匹配的 你好吗、你号码 在前,最长真前缀 nihao 的 你好、拟好 在后。选 你好:消耗 nihao,剩 ma。
-    let index = texts(&r).iter().position(|t| t == "你好").expect("有 你好") as u32;
+    // Candidates for "nihaoma": the whole-string matches 你好吗 and 你号码 come first, and the longest real prefix nihao gives 你好 and 拟好 after them. Choosing 你好 consumes nihao and leaves ma.
+    let index = texts(&r).iter().position(|t| t == "你好").expect("你好 should be a candidate") as u32;
     let partial = e.pinyin_select("s", snapshot(&r), index, SelectKey::Digit as i32).expect("选词");
     assert_eq!(code(&partial), PinyinCode::Committed);
     assert_eq!(partial.commit_text, "你好");
     let rest = bare(&partial.preedit);
     assert_eq!(rest, "ma");
-    // 退格只改剩余拼音,已上屏的不会回来。
+    // Backspace only changes the remaining pinyin; what was already committed does not come back.
     let shorter = key(&e, "s", VK_BACKSPACE);
     assert_eq!(bare(&shorter.preedit), rest[..rest.len() - 1]);
     assert!(shorter.commit_text.is_empty());
-    // 重置:什么都不留。
-    e.pinyin_reset("s").expect("重置");
+    // Reset: keep nothing.
+    e.pinyin_reset("s").expect("reset");
     assert_eq!(code(&key(&e, "s", VK_BACKSPACE)), PinyinCode::Unhandled);
     assert_eq!(bare(&type_text(&e, "s", "hao").preedit), "hao");
 }
 
 // ---------------------------------------------------------------------------
-// 超长输入
+// Very long input
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -450,44 +450,44 @@ fn very_long_input_is_kept_letter_for_letter_and_backspaces_down_to_empty() {
         let started = Instant::now();
         let r = type_text(&e, "long", &letters);
         assert_eq!(code(&r), PinyinCode::Composing, "{n}");
-        assert_eq!(bare(&r.preedit), letters, "{n}:预编辑一个字母不少");
+        assert_eq!(bare(&r.preedit), letters, "{n}: no letter missing from the preedit");
 
-        // 回车上屏原始拼音:完整、不截断。
+        // Enter commits the raw pinyin: complete, not truncated.
         let enter = key(&e, "long", VK_RETURN);
         assert_eq!(code(&enter), PinyinCode::Committed);
-        assert_eq!(enter.commit_text, letters, "{n}:回车上屏的原始拼音完整");
+        assert_eq!(enter.commit_text, letters, "{n}: the raw pinyin committed by Enter is complete");
 
-        // 再打一遍,逐个退格:每一步预编辑都少一个字母,最后一次是 CANCELLED。
+        // Type again and backspace one by one: each step removes one letter; the last one is CANCELLED.
         type_text(&e, "long", &letters);
         for left in (1..n).rev() {
             let r = key(&e, "long", VK_BACKSPACE);
             assert_eq!(code(&r), PinyinCode::Composing);
-            assert_eq!(bare(&r.preedit).len(), left, "{n}:退到 {left}");
+            assert_eq!(bare(&r.preedit).len(), left, "{n}: backspaced down to {left}");
         }
         assert_eq!(code(&key(&e, "long", VK_BACKSPACE)), PinyinCode::Cancelled, "{n}");
         assert_eq!(code(&key(&e, "long", VK_BACKSPACE)), PinyinCode::Unhandled, "{n}");
 
-        // Esc 和重置:长组合也能整个丢掉。
+        // Esc and reset: even long compositions can be discarded entirely.
         type_text(&e, "long", &letters);
         assert_eq!(code(&key(&e, "long", VK_ESCAPE)), PinyinCode::Cancelled);
         type_text(&e, "long", &letters);
-        e.pinyin_reset("long").expect("重置");
+        e.pinyin_reset("long").expect("reset");
         assert_eq!(code(&key(&e, "long", VK_ESCAPE)), PinyinCode::Unhandled);
 
-        assert!(started.elapsed() < Duration::from_secs(20), "{n} 个字母用了 {:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(20), "{n} letters took {:?}", started.elapsed());
     }
 }
 
 #[test]
 fn a_long_composition_can_still_be_selected_from_and_finished() {
     let e = engine();
-    // "nihaoma" 重复:只有开头能匹配词表,选词消耗开头,剩余拼音很长。
+    // "nihaoma" repeated: only the start can match the lexicon; the selection consumes the start, and the remaining pinyin is very long.
     let letters = format!("nihao{}", "x".repeat(300));
     let r = type_text(&e, "s", &letters);
-    let index = texts(&r).iter().position(|t| t == "你好").expect("有 你好") as u32;
+    let index = texts(&r).iter().position(|t| t == "你好").expect("你好 should be a candidate") as u32;
     let partial = e.pinyin_select("s", snapshot(&r), index, SelectKey::Digit as i32).expect("选词");
     assert_eq!(partial.commit_text, "你好");
-    assert_eq!(bare(&partial.preedit), "x".repeat(300), "剩余的 300 个字母原样留在预编辑里");
+    assert_eq!(bare(&partial.preedit), "x".repeat(300), "the remaining 300 letters stay in the preedit unchanged");
     let enter = key(&e, "s", VK_RETURN);
     assert_eq!(enter.commit_text, "x".repeat(300));
 }

@@ -1,61 +1,50 @@
-# 0029 后端自动登记:扫描套接字目录,按声明和优先级生成引擎列表
+# 0029 Automatic backend registration: scan the socket directory and generate the engine lists from declarations and priorities
 
-状态:已接受(2026-12-10)。部分已被 0035 取代:后果里的"只在启动时扫描一次"不再成立(见 0035)。补充 0009(多拼音后端)、0007(多引擎语音)、0023(引擎声明),不推翻它们。
+Status: Accepted (2026-12-10). Partly superseded by ADR 0035: the "scans only once at startup" consequence below no longer holds (see ADR 0035). Supplements ADR 0009 (multi-pinyin backends), ADR 0007 (multi-engine speech), and ADR 0023 (engine declarations); does not overturn them.
 
-## 背景
+## Context
 
-能力已经是自动发现的:Gateway 连上一个后端后读它的 `GetCapabilities`,声明了什么就能做什么(0023)。但"有哪些后端"和"哪些后端参与"还全靠手写:
-每个后端要写一段 `[[backend]]`,多引擎还要在 `speech_engines`、`pinyin_engines` 里按顺序列出 id。新加一个后端容器就得改配置;
-忘了写 `pinyin_engines`,两个后端都声明拼音,启动就报冲突。
+Capabilities were already discovered automatically: the Gateway connects to a backend, reads its `GetCapabilities`, and what the backend declares is what it can do (ADR 0023). But "which backends exist" and "which backends take part" were still entirely hand-written: each backend needs a `[[backend]]` section, and multi-engine setups must also list ids in order in `speech_engines` and `pinyin_engines`. Adding a new backend container meant editing the configuration; forgetting `pinyin_engines` when two backends both declared pinyin caused an error at startup.
 
-## 决定
+## Decision
 
-1. **新增 `gateway.discover`:一个绝对路径的目录。** 不写则关闭,行为与以前完全相同。写了,Gateway 启动时先扫描目录里的 `<id>.sock`
-   (必须是套接字,id 合法,不是 Gateway 自己监听的那个),再做后面的事。后端的地址就是这个套接字,文件名就是后端 id。
-2. **探测:** 对每个新候选连上、读一次声明、断开(`gateway.discover_timeout_ms`,默认 2000,连接和读声明各算一次)。
-   - 没有答复(连接被拒绝、超时)的套接字被跳过并记下原因,不登记。
-   - 答复了的登记,即使协议不兼容(托盘显示"协议不兼容",比装作不存在好排查);声明里没有拼音也没有语音的跳过。
-3. **`[[backend]]` 仍然可写,同 id 的以它为准**(改超时、托管方式、地址),这个套接字不再登记。开了自动登记后,一个 `[[backend]]` 都不写也合法。
-4. **引擎列表自动生成,配置可覆盖。** `speech_engines`、`pinyin_engines` 没写时,取协议兼容、声明了该能力的全部后端(包括手写登记的),
-   按优先级排;写了的以写的为准,另一个没写的照常生成。顺序仍是原来的语义:拼音的第一项锚定首选,语音的第一项是倒计时到点自动选用的首选。
-5. **优先级写在后端的声明里**:参数 `param.pinshuo.dev/pinyin-priority`、`param.pinshuo.dev/speech-priority`,0 到 10000 的整数,越小越优先,
-   没写按 100,并列按 id 的字母序。按能力分开写,因为同一个后端的拼音和语音排位不一定一样。值写错只是被忽略(读的一方的通用规则),`validate()` 给警告。
-   这是参数不是特性:不改 `engine.proto`,不升 `protocol.minor`,旧 Gateway 读到会当未知键忽略。登记在 `protocol/engine/features.md` 的"已登记的参数"。
-6. **展开发生在 `Gateway::start` 一开始,做成一份写全了的静态配置。** 后面的登记、路由、状态计算都不知道这件事;`Gateway::config()` 返回展开后的配置,
-   `Gateway::discovery()` 返回做了什么(登记了谁、跳过了谁和原因、生成了什么列表),`pinshuo-gateway` 启动时把它写到标准错误。
-   配置里引用后端 id 的检查分两遍:开了自动登记时,第一遍不查引用,展开后再查。
+1. **New `gateway.discover`: an absolute directory path.** If it is not set, discovery is off and behaviour is exactly as before. If it is set, the Gateway scans the directory for `<id>.sock` at startup (it must be a socket, the id must be valid, and it must not be the socket the Gateway itself listens on) before doing anything else. A backend's address is that socket, and the file name is the backend id.
+2. **Probing:** for each new candidate, connect, read the declaration once, and disconnect (`gateway.discover_timeout_ms`, default 2000; connecting and reading the declaration each count against it).
+   - A socket that does not answer (connection refused, timeout) is skipped, with the reason recorded, and not registered.
+   - A socket that answers is registered even if the protocol is incompatible (the tray shows `协议不兼容`, "protocol incompatible", which is easier to diagnose than pretending it does not exist). A declaration with neither pinyin nor speech is skipped.
+3. **`[[backend]]` is still writable; for the same id, the hand-written entry wins** (to change the timeout, the hosting mode, or the address), and that socket is then not registered. With automatic registration on, writing no `[[backend]]` at all is also valid.
+4. **Engine lists are generated automatically, and the configuration can override them.** When `speech_engines` and `pinyin_engines` are not written, they are taken from all protocol-compatible backends that declare that capability (including the hand-registered ones), ordered by priority. Where a list is written, the written list wins; a list that is not written is still generated as usual. The order keeps its original meaning: the first pinyin entry anchors the preferred choice, and the first speech entry is the preferred engine that is selected automatically when the countdown ends.
+5. **Priority is declared in the backend's declaration:** the parameters `param.pinshuo.dev/pinyin-priority` and `param.pinshuo.dev/speech-priority`, integers from 0 to 10000. Lower is more preferred; if not written, 100 is used; ties are broken alphabetically by id. They are per capability, because the pinyin and speech positions of the same backend are not necessarily the same. An invalid value is simply ignored (the general rule for readers), and `validate()` gives a warning. This is a parameter, not a feature: `engine.proto` does not change, `protocol.minor` does not change, and an older Gateway treats it as an unknown key and ignores it. It is registered under "registered parameters" in `protocol/engine/features.md`.
+6. **Expansion happens at the start of `Gateway::start` and produces a fully written static configuration.** Later registration, routing, and status calculation do not know about this. `Gateway::config()` returns the expanded configuration, `Gateway::discovery()` returns what was done (who was registered, who was skipped and why, and which lists were generated), and `pinshuo-gateway` writes it to standard error at startup. Checks of backend ids referenced in the configuration happen in two passes: when automatic registration is on, the first pass does not check references, and they are checked after expansion.
 
-## 各后端的排位
+## Positions of each backend
 
-数字越小越优先,间隔 10,中间留着插新后端。豆包两项都是第一。拼音沿用 `deploy/gateway.toml` 里原来手写的顺序;语音按"联网识别的在前、本地模型在后"排:豆包、搜狗、azure、讯飞(都要联网做云端识别)在前,sensevoice、funasr、qwen(本地模型)在后,和原来手写的顺序不同。
+Lower numbers come first, with gaps of 10 to leave room for new backends. Both Doubao entries are first. Pinyin keeps the order that was hand-written in `deploy/gateway.toml`. Speech is ordered "online recognition first, local models after": Doubao, Sogou, azure, and Xunfei (all of which do cloud recognition) come first; sensevoice, funasr, and qwen (local models) come later. This differs from the original hand-written order.
 
-| 后端 | 拼音 | 语音 | 写在哪里 |
+| Backend | Pinyin | Speech | Where it is written |
 | --- | --- | --- | --- |
-| doubao | 10 | 10 | 后端自己的声明 |
-| wanxiang | 20 | | 后端自己的声明(`--pinyin-priority`,默认 20) |
-| rime-frost | 22 | | 万象后端的实例(决策 0031),启动参数 `--pinyin-priority 22` |
-| rime-ice | 24 | | 同上,`--pinyin-priority 24` |
-| qingjian | 26 | | `backends/qingjian`(决策 0031),`--pinyin-priority`,默认 26 |
-| libime | 28 | | `backends/libime`(决策 0031),`--pinyin-priority`,默认 28 |
-| xunfei | 40 | 40 | 后端自己的声明 |
-| qwen | | 70 | 启动参数 `--speech-priority`,由 `deploy/pinshuo.sh` 给 |
-| funasr | | 60 | 同上 |
-| sensevoice | | 50 | 同上 |
-| azure | | 30 | 同上 |
-| sogou | 30 | 20 | 后端自己的声明 |
-| qqpinyin | 50 | | 后端自己的声明 |
-| baidu | 60 | | 后端自己的声明 |
-| wetype | 70 | | 后端自己的声明 |
+| doubao | 10 | 10 | The backend's own declaration |
+| wanxiang | 20 | | The backend's own declaration (`--pinyin-priority`, default 20) |
+| rime-frost | 22 | | An instance of the wanxiang backend (ADR 0031), start parameter `--pinyin-priority 22` |
+| rime-ice | 24 | | Same, `--pinyin-priority 24` |
+| qingjian | 26 | | `backends/qingjian` (ADR 0031), `--pinyin-priority`, default 26 |
+| libime | 28 | | `backends/libime` (ADR 0031), `--pinyin-priority`, default 28 |
+| xunfei | 40 | 40 | The backend's own declaration |
+| qwen | | 70 | Start parameter `--speech-priority`, supplied by `deploy/pinshuo.sh` |
+| funasr | | 60 | Same as above |
+| sensevoice | | 50 | Same as above |
+| azure | | 30 | Same as above |
+| sogou | 30 | 20 | The backend's own declaration |
+| qqpinyin | 50 | | The backend's own declaration |
+| baidu | 60 | | The backend's own declaration |
+| wetype | 70 | | The backend's own declaration |
 
-语音适配程序(`backends/asr`)一个程序跑四个引擎,排位不同,所以用启动参数给;其余每个后端是独立程序,排位写成它声明旁边的常量。
+The speech adapter (`backends/asr`) runs four engines in one program with different positions, so its positions are given by start parameters. Every other backend is a separate program, and its position is written as a constant next to its declaration.
 
-## 后果
+## Consequences
 
-- 新增一个后端 = 起一个容器,把套接字放进同一个目录,不用改 Gateway 配置。优先级由后端自己声明,调整排位是改后端,不是改 Gateway。
-- **只在启动时扫描一次。** 启动之后才出现的套接字要重启 Gateway 才会登记;启动时没有答复的后端也一样(自动生成的列表只含当时答复了的)。
-  这是有意的限制:登记表、路由范围和引擎列表现在都是启动后不变的,运行时增减后端要动它们全部,留给以后。
-  手写 `[[backend]]` 加手写列表的做法不受影响:它们会一直重连,后端晚起也能恢复。
-- 启动会多等最多一个探测超时(并发探测,不是逐个等)。
-- 只扫 Unix 套接字。TCP 后端没有可扫描的东西,继续手写 `[[backend]]`。
-- 现有的 `deploy/gateway.toml` 没改,仍是显式登记;要换成自动登记,加 `discover = "/run/pinshuo"`,删掉不需要覆盖的 `[[backend]]`
-  (豆包、讯飞要的 2000 毫秒请求超时要留着它们的 `[[backend]]`,或让后端自己报告,这一期没做)和两个列表,优先级由各后端的声明给出。
+- Adding a backend means starting a container and putting its socket in the same directory; no Gateway configuration changes. The backend declares its own priority; adjusting positions means changing the backend, not the Gateway.
+- **Scanning happens only once, at startup.** A socket that appears after startup is registered only after the Gateway is restarted, and so is a backend that did not answer at startup (the automatically generated lists contain only those that answered at that time). This is a deliberate limit: the registration table, routing scope, and engine lists are all fixed after startup; changing backends at runtime would mean changing all of them, which is left for later. Hand-written `[[backend]]` entries with hand-written lists are not affected: they reconnect continuously, so a late backend recovers.
+- Startup can wait up to one probe timeout more (probes run concurrently, not one after another).
+- Only Unix sockets are scanned. TCP backends have nothing to scan; they continue to be written by hand as `[[backend]]`.
+- The existing `deploy/gateway.toml` is not changed and still registers explicitly. To switch to automatic registration, add `discover = "/run/pinshuo"`, delete the `[[backend]]` entries that need no overrides, and delete the two lists. (The 2000 ms request timeout that Doubao and Xunfei need must keep their `[[backend]]` entries, or the backends must report it themselves; this phase did not do that.) Priorities come from each backend's declaration.

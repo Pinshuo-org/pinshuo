@@ -1,11 +1,11 @@
-//! 拼说协议的生成代码。
+//! Generated code for the Pinshuo protocol.
 //!
-//! 只做生成和导出,不含业务逻辑。协议正文在 `protocol/` 下的 `.proto` 文件里。
+//! Only generation and export, no business logic. The protocol text is in the `.proto` files under `protocol/`.
 
-/// 引擎协议的主版本。后端在 `GetCapabilities` 的 `protocol.major` 里报告它,Gateway 只路由给主版本相同的后端。
+/// Major version of the engine protocol. The backend reports it in `protocol.major` of `GetCapabilities`; the Gateway only routes to backends with the same major version.
 pub const ENGINE_PROTOCOL_MAJOR: u32 = 1;
 
-/// 引擎协议的次版本。增加特性或可选字段时加一,只用于记录,不参与兼容判断。
+/// Minor version of the engine protocol. Incremented when adding features or optional fields; for recording only, not used in compatibility checks.
 pub const ENGINE_PROTOCOL_MINOR: u32 = 4;
 
 mod declaration;
@@ -14,18 +14,18 @@ pub use declaration::{
     MAX_VALUE_BYTES, RESERVED_DOMAIN,
 };
 
-/// 客户端协议版本(前端与 Gateway)。Gateway 在 `OpenSession` 和 `GetCapabilities` 里回报它。
+/// Client protocol version (frontend and Gateway). The Gateway reports it in `OpenSession` and `GetCapabilities`.
 pub const CLIENT_PROTOCOL_VERSION: u32 = 1;
 
-/// 界面协议版本(前端与界面辅助进程)。双方在 Hello 里互报它。
+/// UI protocol version (frontend and UI helper process). Both sides report it to each other in Hello.
 pub const UI_PROTOCOL_VERSION: u32 = 1;
 
-/// 导出协议版本(收集服务与 Gateway,决策 0049)。Gateway 在 `PullResult.protocol_version` 里回报它。
+/// Export protocol version (collection service and Gateway, decision 0049). The Gateway reports it in `PullResult.protocol_version`.
 pub const INGEST_PROTOCOL_VERSION: u32 = 1;
 
-// 生成代码按 protobuf 包名嵌套(pinshuo::<名>::v1):界面协议引用了客户端协议的类型,
-// prost 生成的是 `super::super::client::v1::..` 这样的相对路径,只有嵌套布局才能解析。
-// 对外仍然用短路径 `pinshuo_proto::engine`、`client`、`ui`。
+// Generated code is nested by protobuf package name (pinshuo::<name>::v1): the UI protocol references types from the client protocol,
+// and prost generates relative paths like `super::super::client::v1::..`, which only resolve with the nested layout.
+// Externally it still uses the short paths `pinshuo_proto::engine`, `client`, `ui`.
 mod pinshuo {
     pub mod engine {
         pub mod v1 {
@@ -54,31 +54,31 @@ mod pinshuo {
     }
 }
 
-/// Gateway 与后端之间的引擎协议(`pinshuo.engine.v1`)。
+/// Engine protocol between the Gateway and backends (`pinshuo.engine.v1`).
 pub use pinshuo::engine::v1 as engine;
 
-/// 前端与 Gateway 之间的客户端协议(`pinshuo.client.v1`)。
+/// Client protocol between the frontend and the Gateway (`pinshuo.client.v1`).
 pub use pinshuo::client::v1 as client;
 
-/// 前端与界面辅助进程之间的界面协议(`pinshuo.ui.v1`)。
+/// UI protocol between the frontend and the UI helper process (`pinshuo.ui.v1`).
 pub use pinshuo::ui::v1 as ui;
 
-/// 命令行与 Gateway 之间的管理协议(`pinshuo.admin.v1`)。
+/// Admin protocol between the command line and the Gateway (`pinshuo.admin.v1`).
 pub use pinshuo::admin::v1 as admin;
 
-/// 收集服务与 Gateway 之间的导出协议(`pinshuo.ingest.v1`,决策 0049)。
+/// Export protocol between the collection service and the Gateway (`pinshuo.ingest.v1`, decision 0049).
 pub use pinshuo::ingest::v1 as ingest;
 
-/// 所有协议的 FileDescriptorSet(序列化形式)。契约测试用它检查字段号、名字和演进规则。
+/// FileDescriptorSet of all protocols (serialized form). Contract tests use it to check field numbers, names and evolution rules.
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pinshuo_descriptor.bin"));
 
-/// 没有声明 `audio-input` 的后端用的 `SpeechAudio` 占位流类型(决策 0045)。
+/// Placeholder stream type for `SpeechAudio` in backends that do not declare `audio-input` (decision 0045).
 pub type NoSpeechAudio = tokio_stream::Empty<Result<engine::SpeechAudioOut, tonic::Status>>;
 
-/// 没有声明 `audio-input` 的后端实现 `SpeechAudio` 时直接返回它:gRPC UNIMPLEMENTED,Gateway 不会调用。
+/// Backends that do not declare `audio-input` return this directly when implementing `SpeechAudio`: gRPC UNIMPLEMENTED; the Gateway will not call it.
 ///
-/// 用法:`type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;`,方法体 `pinshuo_proto::speech_audio_unimplemented()`。
+/// Usage: `type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;`, with method body `pinshuo_proto::speech_audio_unimplemented()`.
 pub fn speech_audio_unimplemented() -> Result<tonic::Response<NoSpeechAudio>, tonic::Status> {
-    Err(tonic::Status::unimplemented("后端未声明音频输入"))
+    Err(tonic::Status::unimplemented("backend does not declare audio input"))
 }

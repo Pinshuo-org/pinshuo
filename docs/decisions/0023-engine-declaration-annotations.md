@@ -1,43 +1,36 @@
-# 0023 引擎声明改成版本加标签和注解
+# 0023 Engine Declarations Changed to Version Plus Labels and Annotations
 
-状态:已接受。
+Status: Accepted.
 
-## 背景
+## Context
 
-引擎协议的能力声明是 `GetCapabilitiesResponse` 上的一组字段:一个整数 `protocol_version`,一个能力枚举,和三个布尔位
-(`speech_level`、`supports_vocabulary`、`supports_candidate_depth`),外加 `engine_exclusive`。每加一个能力就要加一个字段号,
-同时改 Gateway、所有后端和契约测试;版本只有一个整数,表达不了"协议没变,只是多了一项可选能力";能力枚举里出现 Gateway 不认识的值,
-Gateway 会直接拒绝这个后端。
+The capability declaration of the engine protocol is a set of fields on `GetCapabilitiesResponse`: an integer `protocol_version`, a capability enum, three boolean flags (`speech_level`, `supports_vocabulary`, `supports_candidate_depth`), and `engine_exclusive`. Every new capability requires a new field number, and changes to the Gateway, all backends, and the contract tests at the same time; a single integer version cannot express "the protocol has not changed, but there is one more optional capability"; and if the capability enum contains a value the Gateway does not recognize, the Gateway rejects that backend outright.
 
-另外,没有任何办法在不启动 Gateway 的情况下确认一个后端具备我们探测和使用所需要的基础能力。契约测试散在各后端自己的 `tests/contract.rs` 里,
-商业后端(只在本机)更是没有统一的尺子。
+In addition, there was no way to confirm that a backend has the basic capabilities we need to probe and use without starting the Gateway. Contract tests were scattered across each backend's own `tests/contract.rs`, and commercial backends (which exist only on the local machine) had no common yardstick.
 
-产品还没有正式发布,没有需要兼容的旧后端和旧 Gateway,所以这次可以直接重定规范。
+The product has not been formally released and there are no old backends or old Gateways that need compatibility, so the specification can be redefined directly this time.
 
-## 决定
+## Decision
 
-1. **声明改成** `protocol{major, minor}`、`engine_id`、`engine_version`、`labels`、`annotations`,写法照搬 Kubernetes 的标签和注解:
-   键是 `前缀/名字`(必须带前缀),值是字符串,`pinshuo.dev` 和 `*.pinshuo.dev` 归项目保留,别人用自己的域名。
-2. **版本分两层。** `major` 不同就是不兼容,Gateway 不路由;`minor` 只记录,不参与判断。能用什么看特性,不看 `minor`。
-3. **能力都是特性。** 拼音、语音、互斥、输入电平、词表、读深,全部是注解 `feature.pinshuo.dev/<名字>`,值是修订号(正整数)。
-   旧的 `Capability` 枚举和四个布尔字段删除(字段号不保留,协议未发布)。
-4. **读声明的规则:** 未知的键、不认识的修订号一律忽略。要加新特性,只需登记一个键,旧 Gateway 照常工作。
-5. **写声明的规则:** 声明了就必须实现对应 rpc;没声明的可选 rpc 返回 `UNIMPLEMENTED`;特性有依赖(如 `exclusive` 要求拼音和语音都声明)。
-   规范正文在 `protocol/engine/features.md`,特性的登记表也在那里。
-6. **声明的构造、读取和检查放在 `pinshuo-proto`**(`GetCapabilitiesResponse::new/with_*/feature_enabled/validate`),
-   后端、Gateway 和校验程序共用,不各自拼键。
-7. **新增校验程序** `tools/pinshuo-probe`(Rust,库加命令行):连上任意后端,按声明检查声明本身、健康和行为(拼音、语音状态机、互斥),
-   支持 `--require` 断言期望的特性、`--expect-candidate` 做内容检查、json 输出和退出码,默认不输出任何文字内容。
-   商业后端本机运行,不进 CI。
+1. **The declaration becomes** `protocol{major, minor}`, `engine_id`, `engine_version`, `labels`, and `annotations`, copying the style of Kubernetes labels and annotations:
+   keys are `prefix/name` (the prefix is required); values are strings; `pinshuo.dev` and `*.pinshuo.dev` are reserved for the project, and others use their own domains.
+2. **Versions have two levels.** A different `major` means incompatible, and the Gateway does not route to it; `minor` is only recorded and does not take part in the decision. What can be used is determined by features, not by `minor`.
+3. **Capabilities are all features.** Pinyin, voice, mutual exclusion, input level, vocabulary, and deeper reading are all annotations `feature.pinshuo.dev/<name>`, whose values are revision numbers (positive integers). The old `Capability` enum and the four boolean fields are deleted (their field numbers are not reserved, because the protocol is unpublished).
+4. **Rules for reading a declaration:** unknown keys and unrecognized revision numbers are always ignored. To add a new feature, only one key needs to be registered, and old Gateways keep working.
+5. **Rules for writing a declaration:** a declared feature must implement the corresponding RPC; an optional RPC that is not declared returns `UNIMPLEMENTED`; features can have dependencies (for example, `exclusive` requires both pinyin and voice to be declared).
+   The normative text is in `protocol/engine/features.md`, and the feature registry is there too.
+6. **The construction, reading, and checking of declarations live in `pinshuo-proto`** (`GetCapabilitiesResponse::new/with_*/feature_enabled/validate`), shared by backends, the Gateway, and the probe tool, so that no one assembles keys by hand.
+7. **A new probe tool, `tools/pinshuo-probe`** (Rust, library plus command line): connects to any backend and checks the declaration itself, health, and behavior (pinyin, the voice state machine, mutual exclusion) according to the declaration. It supports `--require` to assert expected features, `--expect-candidate` for content checks, JSON output, and exit codes, and by default prints no text content.
+   Commercial backends run locally and are not part of CI.
 
-## 后果
+## Consequences
 
-- 放弃了:
-  - 用强类型消息逐个声明特性。字符串键值少了编译期检查,靠 `validate()` 和校验程序补。
-  - 任何兼容旧声明的过渡代码。没有发布过,没必要。
-- 要付出:
-  - 特性的值是字符串,每个特性的修订号语义要自己写进 `features.md`,不会自动随 `.proto` 变化。
-  - `FROZEN_FIELDS` 里 `GetCapabilitiesResponse` 的清单重写了一次(这是未发布时的一次性重置),此后仍按"只增不改"。
-- 之后:
-  - 要限制某个后端必须具备哪些特性(例如隐私模式只允许本机后端),可以在 Gateway 配置里按标签选择后端,标签的规范已经就位,这次没有实现。
-  - 各后端自己的 `tests/contract.rs` 里和声明、状态机重复的部分,可以逐步换成对 `pinshuo-probe` 库的调用。
+- Given up:
+  - Declaring features one by one with strongly typed messages. String keys and values lose compile-time checking, which `validate()` and the probe tool make up for.
+  - Any transitional code for compatibility with old declarations. Nothing has been released, so there is no need.
+- Costs:
+  - Feature values are strings; the meaning of each feature's revision number must be written into `features.md` by hand, and does not change automatically with `.proto`.
+  - The frozen manifest of `GetCapabilitiesResponse` in `FROZEN_FIELDS` was rewritten once (a one-time reset while unpublished); from now on it remains "only add, never change."
+- Later:
+  - To restrict a backend to having certain features (for example, a privacy mode that allows only local backends), backends can be selected in the Gateway configuration by label. The label specification is already in place, but this was not implemented.
+  - The parts of each backend's `tests/contract.rs` that duplicate the declaration and the state machine can gradually be replaced with calls to the `pinshuo-probe` library.

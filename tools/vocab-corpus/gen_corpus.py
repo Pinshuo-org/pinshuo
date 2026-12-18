@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""由 terms.tsv 生成合成语料 `corpus.jsonl`(确定性,同样的输入同样的输出)。
+"""Generates the synthetic corpus `corpus.jsonl` from terms.tsv (deterministic: the same input gives the same output).
 
-每条:{"id","kind":"pos|neg","category","expect":[热词...],"text":写出来的句子,"say":[念出来的句子...]}
-- 正例:一个热词放进载体句(中文和英文各一组),带念法变体(驼峰词另有拆开念的写法);再加一批两个热词的句子。
-- 反例:不含任何热词的句子,其中一批是"读音撞热词"的陷阱(例如 `压缩文件` 对热词 `锁文件`),用来量误改。
+Each entry: {"id","kind":"pos|neg","category","expect":[hotwords...],"text": written sentence,"say":[spoken sentences...]}
+- Positive examples: one hotword placed in a carrier sentence (one set in Chinese, one in English), with pronunciation variants (camel-case words also have a split-pronunciation form); plus a batch of sentences with two hotwords.
+- Negative examples: sentences with no hotword. One batch is "sound-alike" traps whose pronunciation collides with a hotword (e.g. `压缩文件` against the hotword `锁文件`), used to measure false corrections.
 
-用法:python3 gen_corpus.py > corpus.jsonl
+Usage: python3 gen_corpus.py > corpus.jsonl
 """
 import json
 import sys
@@ -50,23 +50,23 @@ NEG = [
     "麻烦你把窗户关一下,外面有点冷",
     "这家餐厅的菜味道很好,价格也合理",
     "我打算下个月开始学习游泳",
-    # 陷阱:读音和热词相近的普通说法
-    "这个压缩文件太大了,先拆开再上传",  # 锁文件
-    "更新作用于全部用户,不用单独设置",  # 作用域
+    # Traps: ordinary phrases whose pronunciation is close to a hotword
+    "这个压缩文件太大了,先拆开再上传",  # 锁文件 (lock file)
+    "更新作用于全部用户,不用单独设置",  # 作用域 (scope)
     "请把压缩文件解压到桌面上",
-    "他们把这个房间命名了一个新名字",  # 命名空间
+    "他们把这个房间命名了一个新名字",  # 命名空间 (namespace)
     "我们把这批货物锁在仓库里了",
     "这条规则只作用于新建的项目",
-    "新的子系统已经部署到服务器上了",  # 子仓库
-    "他把旧的根据地改成了新的指挥部",  # 根仓库
-    "请保持原来的样子,不要改动太多",  # 保持原样
-    "这个地图上标记了变更的位置",  # 变更地图
-    "无人值班的时候也要保证安全",  # 无人值守
-    "默认的分支机构设在北京",  # 默认分支
-    "他在本地克隆了一只小狗的故事",  # 本地克隆
-    "我们需要重新申领一张新的证件",  # 重新认领
-    "请检查一下运行的路线是否通畅",  # 运行锁
-    "台阶上有积水,走路小心一点",  # 台阶输入法
+    "新的子系统已经部署到服务器上了",  # 子仓库 (sub-repo)
+    "他把旧的根据地改成了新的指挥部",  # 根仓库 (root repo)
+    "请保持原来的样子,不要改动太多",  # 保持原样 (keep as is)
+    "这个地图上标记了变更的位置",  # 变更地图 (change map)
+    "无人值班的时候也要保证安全",  # 无人值守 (unattended)
+    "默认的分支机构设在北京",  # 默认分支 (default branch)
+    "他在本地克隆了一只小狗的故事",  # 本地克隆 (local clone)
+    "我们需要重新申领一张新的证件",  # 重新认领 (reclaim)
+    "请检查一下运行的路线是否通畅",  # 运行锁 (run lock)
+    "台阶上有积水,走路小心一点",  # 台阶输入法 (Taijie IME)
     "这个插件有点慢,换一个吧",
     "他是个很有想法的青年人",
     "大雾天气里高速公路封闭了",
@@ -110,7 +110,7 @@ def main():
         for carrier in carriers:
             add("pos", category, [term], carrier.format(w=term),
                 [carrier.format(w=s) for s in say])
-    # 两个热词的句子:不同类别搭配
+    # Sentences with two hotwords: pairs from different categories
     by = {}
     for category, term, say in terms:
         by.setdefault(category, []).append((term, say))

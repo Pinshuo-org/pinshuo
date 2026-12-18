@@ -1,81 +1,81 @@
-# 界面协议
+# UI protocol
 
-输入法前端与界面辅助进程之间的契约。契约正文是 [`ui.proto`](ui.proto)(包 `pinshuo.ui.v1`),决策见 [0005](../../docs/decisions/0005-ui-qt-quick-helper-process.md) 和 [0006](../../docs/decisions/0006-ui-helper-rust-and-ui-protocol.md)。
+The contract between the IME frontend and the UI helper process. The contract body is [`ui.proto`](ui.proto) (package `pinshuo.ui.v1`); for decisions see [0005](../../docs/decisions/0005-ui-qt-quick-helper-process.md) and [0006](../../docs/decisions/0006-ui-helper-rust-and-ui-protocol.md).
 
-## 谁和谁说话
+## Who talks to whom
 
 ```
-前端(fcitx5 / IBus / TSF 代理 / macOS)
-   │  client.proto(gRPC)           ↕  ui.proto(gRPC 双向流,本机)
+Frontend (fcitx5 / IBus / TSF proxy / macOS)
+   │  client.proto (gRPC)           ↕  ui.proto (gRPC bidirectional stream, local)
    ▼                                 ▼
-Gateway                         界面辅助进程(Rust + Qt Quick)
+Gateway                         UI helper process (Rust + Qt Quick)
 ```
 
-- 辅助进程是服务端,前端是客户端。前端拉起辅助进程,经本机地址连接,只开一条双向流 `UiService.Session`。
-- 辅助进程不连 Gateway,也不处理按键。它只显示前端发来的 `Scene`。
-- 候选页(`CandidatePage`)、语音阶段(`SpeechPhase`)、能力状态(`CapabilityStatus`)直接复用 `client.proto` 的类型。
+- The helper process is the server; the frontend is the client. The frontend launches the helper process, connects over a local address, and opens only one bidirectional stream, `UiService.Session`.
+- The helper process does not connect to the Gateway and does not handle keys. It only displays the `Scene`s the frontend sends.
+- Candidate pages (`CandidatePage`), speech phases (`SpeechPhase`) and capability status (`CapabilityStatus`) directly reuse the types from `client.proto`.
 
-## 消息
+## Messages
 
-| 方向 | 消息 | 作用 |
+| Direction | Message | Purpose |
 | --- | --- | --- |
-| 前端 → 辅助进程 | `FrontendHello` | 流上第一条。协议版本、前端标识、平台 |
-| | `Scene` | 界面此刻应有的完整状态:候选卡片、语音面板、状态提示。面板缺席就是隐藏 |
-| | `Placement` | 光标矩形和屏幕。随光标高频更新 |
-| | `Appearance` | 用户的外观设置,只传覆盖项,其余由辅助进程读系统 |
-| | `Toolbar` | 悬浮工具栏的状态:输入法是否处于活动(`active`)、角标、忙碌文字。不受 `Scene` 的 `seq` 和 `SceneResult` 约束 |
-| | `OpenSettings` | 请求打开设置面板,可带页面 id(`voice`、`pinyin`、`vocabulary`、`maintenance`、`toolbar`、`shortcuts`、`general`) |
-| | `ServiceOverview` | 托盘显示的服务状态:前端与 Gateway 的连接(`gateway`)、各能力、各后端。全量,不受 `Scene` 约束 |
-| 辅助进程 → 前端 | `HelperHello` | 协议版本、版本号、能力(覆盖层、跟随光标、鼠标点选、动画、`locates_system_popup`、`toolbar`、`settings_panel`、`tray`) |
-| | `SceneResult` | 每个 `Scene` 一条:`SHOWN`、`HIDDEN` 或 `FAILED`(含原因) |
-| | `CandidatePicked`、`PageRequested`、`CancelRequested` | 鼠标交互。前端转成 `client.proto` 的 `PinyinSelect`、`PinyinPage`、`SpeechCancel` |
-| | `SegmentPicked` | 鼠标点了候选卡分段条的一段(流式分段输入,决策 0021)。前端把光标移到那一段 |
+| Frontend → helper process | `FrontendHello` | The first message on the stream. Protocol version, frontend identifier, platform |
+| | `Scene` | The complete state the interface should have right now: candidate card, voice panel, status hints. An absent panel means hidden |
+| | `Placement` | Caret rectangle and screen. Updated frequently as the caret moves |
+| | `Appearance` | The user's appearance settings; only overridden items are sent, and the rest is read from the system by the helper process |
+| | `Toolbar` | State of the floating toolbar: whether the IME is active (`active`), badge, busy text. Not bound by `Scene`'s `seq` and `SceneResult` |
+| | `OpenSettings` | Request to open the settings panel; may carry a page id (`voice`, `pinyin`, `vocabulary`, `maintenance`, `toolbar`, `shortcuts`, `general`) |
+| | `ServiceOverview` | Service status shown in the tray: the frontend's connection to the Gateway (`gateway`), each capability, each backend. Full state, not bound by `Scene` |
+| Helper process → frontend | `HelperHello` | Protocol version, version number, capabilities (overlay, follow caret, mouse selection, animation, `locates_system_popup`, `toolbar`, `settings_panel`, `tray`) |
+| | `SceneResult` | One per `Scene`: `SHOWN`, `HIDDEN` or `FAILED` (with reason) |
+| | `CandidatePicked`, `PageRequested`, `CancelRequested` | Mouse interactions. The frontend turns them into `PinyinSelect`, `PinyinPage` and `SpeechCancel` in `client.proto` |
+| | `SegmentPicked` | The user clicked a segment of the candidate card's segment bar (streaming segmented input, decision 0021). The frontend moves the cursor to that segment |
 
-## 必须遵守的规则
+## Rules that must be followed
 
-1. **状态,不是命令。** 每次变化前端都发整份 `Scene`,`seq` 单调递增;辅助进程忽略不大于已处理 `seq` 的 `Scene`。
-2. **辅助进程必须回话。** 每个 `Scene` 在 200 毫秒内得到一条 `SceneResult`。前端只有收到 `SHOWN` 才可以收起系统自带候选窗;没收到、收到 `FAILED`、或流断了,前端必须立刻显示系统自带候选窗。
-3. **版本。** 双方 `Hello` 的主版本不同,前端关流并退回系统自带候选窗。
-4. **坐标。** `Rect` 用全局逻辑像素(设备无关像素),原点在虚拟桌面左上角,y 向下,与 Qt 的 `QScreen::geometry` 同一坐标系;各平台前端自己换算。`Placement.output_name` 非空时,辅助进程以该屏幕为准摆放(layer-shell 的边距是相对屏幕的,必须知道屏幕);为空时按光标所在位置找屏幕。
-5. **隐私。** `preedit`、`run_text`、`texts`、`draft`、`final_text` 是输入内容,不得写入日志。
+1. **State, not commands.** On every change the frontend sends the whole `Scene`, with `seq` increasing monotonically; the helper process ignores any `Scene` whose `seq` is not greater than the last processed one.
+2. **The helper process must reply.** Each `Scene` gets a `SceneResult` within 200 milliseconds. The frontend may only hide the system candidate window after receiving `SHOWN`; if it receives no result, receives `FAILED`, or the stream breaks, the frontend must show the system candidate window immediately.
+3. **Version.** If the major versions in the two sides' `Hello` differ, the frontend closes the stream and falls back to the system candidate window.
+4. **Coordinates.** `Rect` uses global logical pixels (device-independent pixels), with the origin at the top-left of the virtual desktop, y pointing down, in the same coordinate system as Qt's `QScreen::geometry`; each platform frontend converts on its own. When `Placement.output_name` is non-empty, the helper process positions relative to that screen (layer-shell margins are relative to the screen, so the screen must be known); when empty, the screen is found from the caret position.
+5. **Privacy.** `preedit`, `run_text`, `texts`, `draft` and `final_text` are input content and must not be written to logs.
 
-6. **自己定位的辅助进程(`locates_system_popup`)。** Wayland 上前端拿不到全局光标坐标时,辅助进程可以自己找到系统候选窗的位置(KDE:KWin 脚本)。此时前端的 `Placement` 是 `caret_known=false`,**`SHOWN` 不是收起系统候选窗的理由**(定位要靠它),前端继续画系统界面;辅助进程在没有位置时回 `FAILED` 并带 `DISPLAY_FAILURE_CARET_UNKNOWN`。没有报告这个能力的辅助进程,Wayland 上不会收到卡片。
-7. **悬浮工具栏与设置入口(`Toolbar`、`OpenSettings`,v1 内可选的新增)。** 它们不是 `Scene`:没有 `seq`,辅助进程不回 `SceneResult`,也没有 200 毫秒规则,没有它们输入照常。
-   - 前端只在 Hello 里读到 `toolbar` / `settings_panel` 为真时才发对应消息;辅助进程不报告就不发。
-   - `Toolbar.active` 表示"拼说是当前输入法"。前端每次连上辅助进程后都要重发当前状态(此刻没有处于活动的输入法就不发);断流后不假设辅助进程还记得。
-   - 是否真的显示还看用户设置(设置面板里的"显示悬浮工具栏",工具栏上的关闭钮写同一项),这个设置属于辅助进程,前端不读也不改。
-   - 多个输入上下文同时订阅时,只要有一个处于活动就算活动。fcitx5 在每次焦点切换时都会先停用再启用,所以辅助进程应当对 `active=false` 做短暂的去抖,避免工具栏在换焦点时闪一下,也避免用户点设置窗口时工具栏消失;IBus 用启用/停用,没有这个问题。
-   - `OpenSettings` 是一次性请求:连着时立即发;没连着时前端先拉起辅助进程,连上后补发;连不上或辅助进程不支持就丢弃,不会过一会儿再冒出一个设置窗口。
-   - 没有覆盖层(`overlay=false`)的辅助进程会被前端拒绝连接,所以这种辅助进程下没有工具栏也没有设置入口。
-8. **托盘状态(`ServiceOverview`,v1 内可选的新增)。** 辅助进程不连 Gateway,托盘里的"Gateway 是否在线、各后端是否在跑"由前端从 Gateway 的 `WatchStatus` 流(`client.proto`)取得后整理发来。`ServiceOverview.export`(字段 5,决策 0049)原样转交 Gateway 的决策导出缓冲占用,没有就不带,托盘和面板在 Gateway 那一行显示。
-   - 前端只在 Hello 里读到 `tray` 为真时才发;每次连上辅助进程后重发当前状态。没有 `Scene` 的 `seq`,不回话,没有 200 毫秒规则。
-   - `gateway` 是三态:`CONNECTED`(流在读,`capabilities` 和 `backends` 新鲜)、`UNREACHABLE`(连不上或流中断,前端在重连;此时 `capabilities` 和 `backends` 必须当作未知,不显示旧数据)、`UNSPECIFIED`(前端还没试过)。
-   - 前端流断开(前端退出或崩溃)时,辅助进程自己把托盘标成"前端未连接"(此时它也不知道 Gateway 的情况)。所以"Gateway 不在线"和"前端不在线"是两种不同的显示。
-   - `tray` 为真只表示辅助进程实现了它;桌面没有系统托盘时辅助进程什么也不画,输入不受影响。
+6. **Self-locating helper process (`locates_system_popup`).** On Wayland, when the frontend cannot get global caret coordinates, the helper process can find the position of the system candidate window itself (KDE: via a KWin script). In that case the frontend's `Placement` is `caret_known=false`, and **`SHOWN` is not a reason to hide the system candidate window** (locating depends on it); the frontend keeps drawing the system interface. When there is no position, the helper process replies `FAILED` with `DISPLAY_FAILURE_CARET_UNKNOWN`. A helper process that does not report this capability will not receive cards on Wayland.
+7. **Floating toolbar and settings entry (`Toolbar`, `OpenSettings`, optional new additions within v1).** They are not `Scene`s: they have no `seq`, the helper process does not reply with `SceneResult`, and the 200-millisecond rule does not apply; input works as usual without them.
+   - The frontend only sends the corresponding messages when `toolbar` / `settings_panel` is true in Hello; the helper process not reporting them means they are not sent.
+   - `Toolbar.active` means "Pinshuo is the current input method". Every time the frontend connects to the helper process it must resend the current state (if no input method is active at this moment, it does not send); after the stream breaks, it does not assume the helper process still remembers anything.
+   - Whether it is actually shown also depends on the user's setting (the "show floating toolbar" option in the settings panel; the close button on the toolbar writes the same item). This setting belongs to the helper process; the frontend neither reads nor changes it.
+   - When several input contexts subscribe at the same time, it counts as active if any one is active. fcitx5 deactivates and then activates on every focus change, so the helper process should debounce `active=false` briefly, to avoid the toolbar flickering during a focus change and to avoid it disappearing when the user clicks the settings window; IBus uses activate/deactivate and does not have this problem.
+   - `OpenSettings` is a one-shot request: if connected, it is sent immediately; if not connected, the frontend first launches the helper process and sends it after connecting; if connection fails or the helper process does not support it, it is discarded and a settings window will not pop up later.
+   - A helper process without overlay (`overlay=false`) will have its connection refused by the frontend, so with such a helper process there is no toolbar and no settings entry.
+8. **Tray status (`ServiceOverview`, optional new additions within v1).** The helper process does not connect to the Gateway; whether "the Gateway is online and which backends are running" shown in the tray is obtained by the frontend from the Gateway's `WatchStatus` stream (`client.proto`), organized, and sent. `ServiceOverview.export` (field 5, decision 0049) passes on the Gateway's decision export buffer usage unchanged; if absent it is not carried, and the tray and panel show it on the Gateway row.
+   - The frontend only sends this when `tray` is true in Hello; it resends the current state every time it connects to the helper process. There is no `seq` for it, no reply, and no 200-millisecond rule.
+   - `gateway` has three states: `CONNECTED` (the stream is being read, `capabilities` and `backends` are fresh), `UNREACHABLE` (cannot connect or the stream broke; the frontend is reconnecting; in this case `capabilities` and `backends` must be treated as unknown, and old data must not be shown), and `UNSPECIFIED` (the frontend has not tried yet).
+   - When the frontend stream closes (the frontend exits or crashes), the helper process marks the tray as "frontend not connected" by itself (it does not know the Gateway's status at this point). So "Gateway not online" and "frontend not online" are two different displays.
+   - `tray` being true only means the helper process implements it; when the desktop has no system tray, the helper process draws nothing, and input is unaffected.
 
-## 分段条(`CandidateCard.segments`,决策 0021)
+## Segment bar (`CandidateCard.segments`, decision 0021)
 
-流式分段输入时,前端在 `CandidateCard.segments`(字段 6,可选重复字段)里按输入顺序给出每一段:`text`(已有解析结果的段是选中的文字,否则是拼音字母)、`resolved`、`focused`(光标所在的段,至多一个;候选页是它的)。辅助进程在预编辑那一行画成一排可点的段。为空就是同步组合,卡片画法和点击穿透都与以前一样。
+During streaming segmented input, the frontend gives each segment in input order in `CandidateCard.segments` (field 6, optional repeated field): `text` (for segments with a parse result, the selected text; otherwise the pinyin letters), `resolved`, and `focused` (the segment the cursor is in; at most one; the candidate page belongs to it). The helper process draws them as a row of clickable segments on the pre-edit line. When empty, it is synchronous composition, and the card drawing and click pass-through are the same as before.
 
-- 点一段发 `SegmentPicked{scene_seq, index}`,`index` 是 `segments` 的下标(辅助进程不截断,太长就横向滚动);点一个候选发 `CandidatePicked{scene_seq, index_in_page, snapshot}`。`scene_seq` 是画着它的那个 `Scene` 的 `seq`,`snapshot` 是该页 `CandidatePage.snapshot`。前端丢掉不是最新 `Scene` 的点选和快照对不上的候选点选。
-- 窗口只在卡片带分段条时接收鼠标(`HelperFeatures.segment_pick`),并保持不接受键盘焦点,不会抢走应用的输入焦点。前端读到 `segment_pick` 为假(老的辅助进程)时分段条照样发,只是点不了,键盘不受影响。
-- `text` 是输入内容,不得写入日志。
+- Clicking a segment sends `SegmentPicked{scene_seq, index}`, where `index` is the index into `segments` (the helper process does not truncate; if too long it scrolls horizontally); clicking a candidate sends `CandidatePicked{scene_seq, index_in_page, snapshot}`. `scene_seq` is the `seq` of the `Scene` that displayed it, and `snapshot` is that page's `CandidatePage.snapshot`. The frontend discards picks that are not from the latest `Scene`, and candidate picks whose snapshot does not match.
+- The window only receives mouse input when the card has a segment bar (`HelperFeatures.segment_pick`), and it stays without keyboard focus so it never takes the input focus from the application. When the frontend reads `segment_pick` as false (an old helper process), the segment bar is still sent, but cannot be clicked; the keyboard is unaffected.
+- `text` is input content and must not be written to logs.
 
-## 识别中点通道(`HelperMessage.lane_picked`,决策 0028)
+## Lane-picked on the recognition channel (`HelperMessage.lane_picked`, decision 0028)
 
-多引擎语音在选择卡出现之前画的是通道视图(`VoicePanel.lanes`)。其中一路已有文字时,点它发 `LanePicked{scene_seq, index}`,`index` 与 `lanes` 同序;前端转成 `SpeechChoose`(`PICK_LANE`),立即选用这一路此刻的文字。
+Multi-engine speech draws the lane view (`VoicePanel.lanes`) before the choice card appears. When one lane already has text, clicking it sends `LanePicked{scene_seq, index}`, where `index` is in the same order as `lanes`; the frontend turns it into `SpeechChoose` (`PICK_LANE`) and immediately selects that lane's current text.
 
-- 窗口在通道视图里至少有一路有文字时接收鼠标(仍不接受键盘焦点),全都没有文字时点击穿透。没有文字、失败或没有听到的通道行点不了。
-- 前端只认画着通道视图的 `Scene` 的点击,过期的 `scene_seq` 丢掉;选择卡出现之后点击走 `ChoicePicked`。
-- `mouse_pick` 为假的辅助进程不能点通道,前端行为不变。
+- The window receives mouse input (still without keyboard focus) when at least one lane in the lane view has text; when none has text, clicks pass through. Lanes with no text, failed lanes, or lanes that heard nothing cannot be clicked.
+- The frontend only accepts clicks from the `Scene` that is drawing the lane view; clicks with an expired `scene_seq` are discarded; after the choice card appears, clicks go through `ChoicePicked`.
+- A helper process with `mouse_pick` false cannot be clicked for lanes, and frontend behavior is unchanged.
 
-## 选中率条(`VoicePanel.record`)
+## Selection rate bar (`VoicePanel.record`)
 
-`VoicePanel.record`(字段 8,可选)是近 90 天每个引擎被人选中的次数,类型就是 `client.proto` 的 `EngineRecord`(`engine_id`、`picks`、`won`)。
-前端把最近一次 `SpeechLanes.record` / `SpeechChoice.record` 原样放进通道视图和选择卡的 Scene(选择卡没带就沿用通道带来的);
-为空(没有历史、单引擎、Gateway 关了记录)就不画这一条。`picks` 为 0 的引擎显示"无记录",不显示 0%。只有次数,没有文字。
+`VoicePanel.record` (field 8, optional) is how often each engine was picked by a person over the last 90 days; its type is `EngineRecord` from `client.proto` (`engine_id`, `picks`, `won`).
+The frontend passes the most recent `SpeechLanes.record` / `SpeechChoice.record` unchanged into the Scene of the lane view and the choice card (if the choice card does not carry it, it reuses what the lane view carried);
+if empty (no history, a single engine, or the Gateway turned off recording), this bar is not drawn. An engine with `picks` of 0 shows "no record", not 0%. There are only counts, no text.
 
-## 已知缺口
+## Known gaps
 
-- 音量(`VoicePanel.level`):来自 `client.proto` 的 `SessionEvent.speech_level`,后者来自引擎的 `SpeechLevel`。后端不声明特性 `feature.pinshuo.dev/speech-level` 时没有这类事件,`level` 恒为 0,面板的音量条停在最低。见决策 0006。
-- 传输地址:Linux 与 macOS 用 Unix socket,Windows 用命名管道。具体路径和权限由各前端目录写明,这份契约不规定。
+- Volume (`VoicePanel.level`): comes from `SessionEvent.speech_level` in `client.proto`, which comes from the engine's `SpeechLevel`. When a backend does not declare the feature `feature.pinshuo.dev/speech-level`, there are no such events, `level` is always 0, and the panel's volume bar stays at its lowest. See decision 0006.
+- Transport address: Linux and macOS use Unix sockets, Windows uses named pipes. The specific paths and permissions are described in each frontend's directory; this contract does not specify them.

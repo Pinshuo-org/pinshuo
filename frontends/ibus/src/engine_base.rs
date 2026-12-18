@@ -1,7 +1,7 @@
-//! 把 libibus 的 `IBusEngine` 交给 glib-rs 的子类化机制:包装类型 + 虚函数转发 + 引擎向输入上下文发东西的方法。
+//! Hands libibus's `IBusEngine` to glib-rs's subclassing machinery: a wrapper type, virtual function forwarding, and the methods the engine uses to send things to the input context.
 //!
-//! 每个虚函数入口都拦 panic:Rust 的 panic 不能穿过 C 帧回到 libibus(那是未定义行为),拦住后按"没处理"返回。
-//! 引擎只在 GLib 主线程上被调用,所以子类的状态用 `RefCell` 就够。
+//! Every virtual function entry catches panics: a Rust panic must not unwind through C frames back into libibus (that is undefined behavior), so a caught panic returns "not handled".
+//! The engine is only called on the GLib main thread, so `RefCell` is enough for the subclass state.
 
 use std::ffi::{c_char, c_int, c_uint, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -18,7 +18,7 @@ glib::wrapper! {
     }
 }
 
-/// 子类实现的虚函数。默认实现什么都不做(按键不处理)。
+/// Virtual functions implemented by the subclass. The defaults do nothing (keys are not handled).
 pub trait IBusEngineImpl: ObjectImpl {
     fn process_key_event(&self, _keyval: u32, _keycode: u32, _state: u32) -> bool {
         false
@@ -49,7 +49,7 @@ unsafe impl<T: IBusEngineImpl> IsSubclassable<T> for IBusEngine {
     }
 }
 
-/// 回调拿到的是 C 对象指针;子类实例的头部就是它,所以可以直接转成 `T::Instance` 取 `imp()`。
+/// Callbacks receive a C object pointer; the subclass instance starts with it, so it can be cast directly to `T::Instance` to get `imp()`.
 unsafe fn imp<'a, T: IBusEngineImpl>(ptr: *mut ffi::IBusEngine) -> &'a T {
     let instance = &*(ptr as *mut T::Instance);
     instance.imp()
@@ -87,29 +87,29 @@ unsafe extern "C" fn candidate_clicked<T: IBusEngineImpl>(p: *mut ffi::IBusEngin
     let _ = catch_unwind(AssertUnwindSafe(|| imp::<T>(p).candidate_clicked(index, button, state)));
 }
 
-/// 文字里的 NUL 在 C 字符串里没法表示:去掉(识别文字和拼音里不该有,防御一下,不能 panic)。
+/// A NUL in the text cannot be represented in a C string, so it is stripped (it should not appear in recognized text or pinyin; this is defensive and must not panic).
 fn c_string(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
-/// 新建一个 `IBusText`(浮动引用,交给 libibus 的函数后由它们接管)。
+/// Creates a new `IBusText` (a floating reference; libibus takes ownership once it is passed to its functions).
 unsafe fn new_text(text: &str) -> *mut ffi::IBusText {
     ffi::ibus_text_new_from_string(c_string(text).as_ptr())
 }
 
-/// 引擎向输入上下文发的东西。`IBusText`、`IBusLookupTable`、`IBusPropList` 都是浮动引用的对象:
-/// 传给 `ibus_engine_*` 之后由 libibus 接管并释放,这里不用释放(与 C++ 版相同)。
+/// Things the engine sends to the input context. `IBusText`, `IBusLookupTable` and `IBusPropList` are floating-reference objects:
+/// after they are passed to `ibus_engine_*`, libibus takes ownership and frees them, so nothing is freed here (as in the C++ version).
 impl IBusEngine {
     fn raw(&self) -> *mut ffi::IBusEngine {
         self.to_glib_none().0
     }
 
     pub fn commit_text(&self, text: &str) {
-        // SAFETY: 在主线程上调用;文字对象交给 libibus。
+        // SAFETY: called on the main thread; the text object is handed to libibus.
         unsafe { ffi::ibus_engine_commit_text(self.raw(), new_text(text)) }
     }
 
-    /// 预编辑,整段带单下划线。`cursor` 是字符(不是字节)下标。
+    /// Preedit, the whole text with a single underline. `cursor` is a character (not byte) index.
     pub fn update_preedit(&self, text: &str, cursor: u32) {
         unsafe {
             let t = new_text(text);
@@ -122,7 +122,7 @@ impl IBusEngine {
         unsafe { ffi::ibus_engine_hide_preedit_text(self.raw()) }
     }
 
-    /// 候选表只放这一页(翻页和高亮由 Gateway 决定),`highlight` 是页内下标。
+    /// The candidate table holds only this page (paging and highlighting are decided by the Gateway); `highlight` is the index within the page.
     pub fn update_lookup(&self, page: &[String], highlight: u32) {
         if page.is_empty() {
             self.hide_lookup();
@@ -143,7 +143,7 @@ impl IBusEngine {
         unsafe { ffi::ibus_engine_hide_lookup_table(self.raw()) }
     }
 
-    /// 引擎属性里的一个普通按钮(IBus 面板里引擎名旁边的菜单)。点击触发 `property_activate(key)`。
+    /// A plain button in the engine properties (the menu next to the engine name in the IBus panel). Clicking triggers `property_activate(key)`.
     pub fn register_button(&self, key: &str, label: &str, icon: &str, tooltip: &str) {
         unsafe {
             let list = ffi::ibus_prop_list_new();

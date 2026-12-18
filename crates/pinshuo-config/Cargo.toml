@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-config"
-description = "拼说的设置文件和词表文件的读写规则:配置目录、每个设置项的取值和校验、热词、语音术语与个人拼音词库的增删。纯逻辑,不依赖任何输入法框架;命令行 pinshuo 用它,前端核心复用其中的目录规则(决策 0038)。"
+description = "Read/write rules for Pinshuo's settings and vocabulary files: the config directory, each setting's values and validation, and adding/removing hotwords, voice terms and personal pinyin lexicon entries. Pure logic with no input-method framework dependency; used by the pinshuo CLI, and the frontend core reuses its directory rules (decision 0038)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,5 @@
-//! 拼说 TSF 文本服务(Rust 实现,实验)。DLL 会被加载进每个用 TSF 的应用,
-//! 所以:静态链接运行库、不依赖 gRPC 和 protobuf、不开后台线程、panic 不跨出 COM 边界。
+//! Pinshuo TSF text service (Rust implementation, experimental). The DLL is loaded into every application that uses TSF,
+//! so: statically link the runtime, do not depend on gRPC and protobuf, start no background threads, and do not let panics cross the COM boundary.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod keys;

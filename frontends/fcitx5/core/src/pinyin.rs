@@ -1,4 +1,4 @@
-//! 一个输入上下文里的拼音:核心的 `PinyinController` 加壳适配。
+//! Pinyin for one input context: the core's `PinyinController` plus the shell adapter.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,13 +16,13 @@ use crate::card::Card;
 use crate::host::{PluginShared, ShellHost};
 use crate::FRONTEND_ID;
 
-/// 修饰键位(与头文件、fcitx5 的 KeyState 相同)。带这些键的组合键交还应用。
+/// Modifier bits (same as the header and fcitx5's KeyState). Combinations with these keys are handed back to the application.
 pub const MOD_SHIFT: u32 = 0x01;
 pub const MOD_CTRL: u32 = 0x04;
 pub const MOD_ALT: u32 = 0x08;
 pub const MOD_SUPER: u32 = 0x40;
 
-/// 面板输入(决策 0046)组合中按段跳转的键:只带 Ctrl 的 ←、→。其他带 Ctrl 的键仍交还应用。
+/// Keys that jump between segments during a panel-input composition (decision 0046): only Ctrl with ← or →. Other Ctrl keys are still handed back to the application.
 pub fn is_segment_jump(sym: u32, raw_states: u32, is_release: bool) -> bool {
     const KEY_LEFT: u32 = 0xff51;
     const KEY_RIGHT: u32 = 0xff53;
@@ -31,7 +31,7 @@ pub fn is_segment_jump(sym: u32, raw_states: u32, is_release: bool) -> bool {
         && matches!(sym, KEY_LEFT | KEY_RIGHT)
 }
 
-/// 这个键事件不交给拼音控制器(直接交还应用)。
+/// This key event is not passed to the pinyin controller (handed straight back to the application).
 pub fn blocks_pinyin(sym: u32, raw_states: u32, is_release: bool) -> bool {
     is_release
         || raw_states & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0
@@ -39,7 +39,7 @@ pub fn blocks_pinyin(sym: u32, raw_states: u32, is_release: bool) -> bool {
 }
 
 pub struct Pinyin {
-    // 字段顺序即销毁顺序:控制器先于它用到的适配器销毁。
+    // Field order is the drop order: the controller is dropped before the adapters it uses.
     controller: PinyinController,
     _host: Rc<ShellHost>,
 }
@@ -68,11 +68,11 @@ impl Pinyin {
         }
     }
 
-    /// 抬起事件、带 Ctrl、Alt、Super 的键、带 Shift 但不是符号的键交还应用(与 Gateway 的 UNHANDLED 约定一致,且不发请求);
-    /// 其余交给控制器按键分流。只带 Shift 的符号(`!`、`?`、`(`)也交给控制器:全角/半角、中文标点的转换要看到它们。
+    /// Release events, keys with Ctrl, Alt or Super, and keys with Shift that are not symbols are handed back to the application (consistent with Gateway's UNHANDLED convention, and no request is sent);
+    /// everything else is routed to the controller. Shift-only symbols (`!`, `?`, `(`) also go to the controller: the full-width/half-width and Chinese punctuation conversion needs to see them.
     pub fn key(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
         if is_segment_jump(sym, raw_states, is_release) {
-            // 只在面板输入的组合中有用;控制器不在这种组合里时返回 false,键交还应用。
+            // Only useful within a panel-input composition; when the controller is not in such a composition this returns false and the key is handed back to the application.
             return self.controller.key_with_ctrl(sym);
         }
         if blocks_pinyin(sym, raw_states, is_release) {
@@ -96,9 +96,9 @@ impl Pinyin {
         self.controller.set_engine_active(active);
     }
 
-    /// 输入上下文(决策 0022):聚焦和周围文字变化时由壳调用。`kind` 是 `InputFieldKind` 的取值;
-    /// `surrounding` 为 `None` 表示应用没有提供周围文字。没有开启采集(`PINSHUO_CONTEXT`)时,只有敏感输入框会发出东西:
-    /// 一个只有类型的上下文(决策 0037),让 Gateway 不学这一段组合;其他输入框清空上下文,什么也不发。
+    /// Input context (decision 0022): called by the shell when focus and surrounding text change. `kind` is a value of `InputFieldKind`;
+    /// `surrounding` being `None` means the application gave no surrounding text. When collection (`PINSHUO_CONTEXT`) is off, only sensitive fields send anything:
+    /// a type-only context (decision 0037), so Gateway does not learn this composition; other fields clear the context and send nothing.
     pub fn set_context(
         &self,
         app_id: &str,
@@ -148,14 +148,14 @@ mod tests {
         assert!(is_segment_jump(0xff51, MOD_CTRL, false));
         assert!(
             is_segment_jump(0xff53, MOD_CTRL | 0x10, false),
-            "NumLock 等锁定位不算修饰键"
+            "lock bits such as NumLock are not modifiers"
         );
         assert!(!is_segment_jump(0xff51, MOD_CTRL | MOD_SHIFT, false));
         assert!(!is_segment_jump(0xff51, MOD_CTRL | MOD_ALT, false));
         assert!(!is_segment_jump(0xff51, 0, false));
-        assert!(!is_segment_jump(0xff51, MOD_CTRL, true), "抬起不处理");
-        assert!(!is_segment_jump(0xff52, MOD_CTRL, false), "Ctrl+↑ 不是");
-        assert!(!is_segment_jump(0x61, MOD_CTRL, false), "Ctrl+A 交还应用");
+        assert!(!is_segment_jump(0xff51, MOD_CTRL, true), "release is not handled");
+        assert!(!is_segment_jump(0xff52, MOD_CTRL, false), "Ctrl+Up is not a jump");
+        assert!(!is_segment_jump(0x61, MOD_CTRL, false), "Ctrl+A is handed back to the application");
     }
 
     #[test]
@@ -163,8 +163,8 @@ mod tests {
         for mask in [MOD_CTRL, MOD_ALT, MOD_SUPER, MOD_SHIFT | MOD_CTRL] {
             assert!(blocks_pinyin(0x21, mask, false), "{mask:#x}");
         }
-        assert!(blocks_pinyin(0x2c, 0, true), "抬起交还应用");
+        assert!(blocks_pinyin(0x2c, 0, true), "release is handed back to the application");
         assert!(!blocks_pinyin(0x2c, 0, false));
-        assert!(!blocks_pinyin(0x6e, 0, false), "没有修饰键的字母交给控制器");
+        assert!(!blocks_pinyin(0x6e, 0, false), "a letter without modifiers goes to the controller");
     }
 }

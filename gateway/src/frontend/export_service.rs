@@ -1,7 +1,7 @@
-//! `ExportService` 的 gRPC 实现(决策 0049,`protocol/ingest/ingest.proto`):收集服务经它拉取决策事件。
+//! gRPC implementation of `ExportService` (decision 0049, `protocol/ingest/ingest.proto`): the collection service pulls decision events through it.
 //!
-//! 业务错误放在响应的 error 分支里(`ExportError`),gRPC 状态不用于业务错误。
-//! 事件里是用户的输入记录:不写日志,也不进错误信息;日志只在调用方记条数。
+//! Business errors go in the error branch of the response (`ExportError`); gRPC status is not used for business errors.
+//! Events hold the user's input record: they are not logged and do not appear in error messages; logs only count events, at the caller.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,13 +38,13 @@ impl ExportService for ExportServiceImpl {
         let request = request.into_inner();
         if request.max_events == 0 || request.max_events > MAX_PULL_EVENTS {
             return Ok(Response::new(invalid(format!(
-                "max_events 必须在 1 到 {MAX_PULL_EVENTS} 之间,收到 {}",
+                "max_events must be between 1 and {MAX_PULL_EVENTS}, got {}",
                 request.max_events
             ))));
         }
         if request.wait_ms > MAX_PULL_WAIT_MS {
             return Ok(Response::new(invalid(format!(
-                "wait_ms 不能超过 {MAX_PULL_WAIT_MS},收到 {}",
+                "wait_ms must not exceed {MAX_PULL_WAIT_MS}, got {}",
                 request.wait_ms
             ))));
         }

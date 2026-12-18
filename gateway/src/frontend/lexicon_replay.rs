@@ -1,11 +1,11 @@
-//! 个人词库的离线重放(决策 0037,任务 6.1):把一份按时间排好的选词记录,交给与生产相同的融合、个人信号和重排,
-//! 比较三种排法里被选的词排第几:只用第一路后端、融合但不用词库、融合加词库。
+//! Offline replay of the personal lexicon (decision 0037, task 6.1): a time-ordered record of word choices is run through the same fusion, personal signal and reranking as production,
+//! and compares where the chosen word ranks under three orderings: first backend only, fusion without the lexicon, and fusion with the lexicon.
 //!
-//! 生产代码的原样复用:`pinyin_merge::merge`、`pinyin_multi::personal_view_with`(匹配、自学习缩放、补入)、
-//! `context::rerank_with`(首位规则)和 `Lexicon::consider_at`(学习门)。这里不改它们的任何规则。
-//! 记录里的时间是模拟的:第 `i` 条的"现在"是 `start + i × gap_secs`,所以衰减按记录的节奏算,不依赖重放用了多久。
+//! Production code is reused unchanged: `pinyin_merge::merge`, `pinyin_multi::personal_view_with` (matching, self-learning scaling, injection),
+//! `context::rerank_with` (top-position rule) and `Lexicon::consider_at` (learning gate). None of their rules are changed here.
+//! Times in the record are simulated: the "now" of entry `i` is `start + i × gap_secs`, so decay follows the record's pace and does not depend on how long the replay takes.
 //!
-//! 记录是用户自己的选词,属于隐私:重放只在终端打印命中率,不写日志,调用方不要把记录写进仓库。
+//! The record is the user's own word choices and is private: the replay only prints hit rates to the terminal, does not log, and callers must not commit the record to the repository.
 
 use std::time::Instant;
 
@@ -17,35 +17,35 @@ use super::pinyin::PAGE_SIZE;
 use super::pinyin_merge::{merge, LaneList};
 use super::pinyin_multi::{personal_view_with, MERGED_PAGES};
 
-/// 一路后端对这条输入的回答:候选文字,和每个候选消耗的拼音字母数(与 `texts` 等长)。
+/// One backend's answer for this input: candidate texts, and the number of pinyin letters each candidate consumes (same length as `texts`).
 #[derive(Debug, Clone)]
 pub struct ReplayLane {
     pub texts: Vec<String>,
     pub consumed: Vec<u32>,
 }
 
-/// 记录里的一次选词。`letters` 是整段预编辑的字母,`consumed` 是被选的候选消耗的字母数(整段就是 `letters` 的长度)。
+/// One word choice from the record. `letters` is all the letters of the whole pre-edit, `consumed` is the number of letters the chosen candidate consumes (for a whole-buffer choice it equals the length of `letters`).
 #[derive(Debug, Clone)]
 pub struct ReplayEntry {
     pub letters: String,
     pub chosen: String,
     pub consumed: u32,
-    /// 各后端对这条输入的回答,按优先级排(第一路是锚定后端)。没回答的路不放。
+    /// Each backend's answer for this input, in priority order (the first backend is the anchor). Backends that gave no answer are left out.
     pub lanes: Vec<ReplayLane>,
 }
 
-/// 被选的词在三种排法里的名次(从 0 起);不在前 `MERGED_PAGES × 页大小` 项里是 `None`。
+/// Rank (from 0) of the chosen word under each of the three orderings; `None` if it is not in the first `MERGED_PAGES × page size` items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayRanks {
     pub alone: Option<usize>,
     pub off: Option<usize>,
     pub on: Option<usize>,
-    /// 这个词之前在记录里被选过几次(学习门通过的),用来区分"第一次见"和"重复"。
+    /// How many times this word was chosen earlier in the record (that passed the learning gate); distinguishes "first time seen" from "repeat".
     pub seen_before: u32,
 }
 
-/// 按记录的顺序重放。`section` 给词库参数(容量、半衰期、首位阈值、补入模式……),`learning` 标出各路是否自学习,
-/// `gap_secs` 是相邻两条记录的模拟间隔。
+/// Replays in record order. `section` gives the lexicon parameters (capacity, half-life, top-position threshold, injection mode, ...), `learning` marks which backends self-learn,
+/// `gap_secs` is the simulated interval between adjacent records.
 pub fn replay_selections(
     section: &GatewaySection,
     learning: &[bool],
@@ -93,7 +93,7 @@ pub fn replay_selections(
         let before = seen.get(&key).copied().unwrap_or(0);
         out.push(ReplayRanks { alone, off, on, seen_before: before });
 
-        // 用户选了它:学习(不管我们的排法有没有把它排出来)。
+        // The user picked it: learn (whether or not our ordering ranked it).
         if lexicon
             .consider_at(&entry.letters[..consumed], &entry.chosen, false, now, Instant::now())
             .is_some()

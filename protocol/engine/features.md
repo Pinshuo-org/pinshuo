@@ -1,119 +1,119 @@
-# 引擎声明:版本、标签、注解与特性
+# Engine declaration: versions, labels, annotations and features
 
-后端用 `GetCapabilities` 声明自己是什么、能做什么。声明的写法照搬 Kubernetes 的标签(labels)和注解(annotations),
-新能力加一个键就行,不用改 `engine.proto`,不用同时升级 Gateway 和所有后端。决策见 [0023](../../docs/decisions/0023-engine-declaration-annotations.md)。
+Backends use `GetCapabilities` to declare what they are and what they can do. The declaration format follows Kubernetes labels and annotations.
+A new capability only needs a new key; there is no need to change `engine.proto`, and Gateway and all backends do not need to be upgraded together. See decision [0023](../../docs/decisions/0023-engine-declaration-annotations.md).
 
-## 声明的结构
+## Structure of the declaration
 
 `GetCapabilitiesResponse`:
 
-| 字段 | 含义 |
+| Field | Meaning |
 | --- | --- |
-| `protocol` | `ProtocolVersion{major, minor}`,后端实现的协议版本 |
-| `engine_id` | 引擎标识,用于配置和日志(必填) |
-| `engine_version` | 后端自己的版本,自由格式,只用于显示和排查(建议填) |
-| `labels` | 身份和分类,短而稳定,例如 `pinshuo.dev/kind: ime` |
-| `annotations` | 特性和参数,例如 `feature.pinshuo.dev/candidate-depth: "1"` |
+| `protocol` | `ProtocolVersion{major, minor}`, the protocol version the backend implements |
+| `engine_id` | Engine identifier, used for configuration and logs (required) |
+| `engine_version` | The backend's own version, free format, only for display and troubleshooting (recommended) |
+| `labels` | Identity and classification; short and stable, e.g. `pinshuo.dev/kind: ime` |
+| `annotations` | Features and parameters, e.g. `feature.pinshuo.dev/candidate-depth: "1"` |
 
-声明在后端一次进程生命里保持不变;要改变就重启后端,Gateway 重连后重新读取。
+The declaration stays unchanged for the whole life of a backend process. To change it, restart the backend; the Gateway rereads it after reconnecting.
 
-## 版本
+## Versions
 
-- `protocol.major`:不兼容的变化(改字段号、改语义、删 rpc)才加。Gateway 只路由给 `major` 与自己相同的后端,
-  不同则记为不兼容,不路由,稍后重试(后端可能被升级)。
-- `protocol.minor`:增加特性或可选字段时加一。只做记录和排查,**不参与兼容判断**。
-- 具体能用什么,看注解里的特性,不看 `minor`。`minor` 回答"这个后端是按哪一版文档写的",特性回答"它现在能做什么"。
+- `protocol.major`: increment only for incompatible changes (changing field numbers, changing semantics, removing an rpc). The Gateway only routes to backends whose `major` equals its own;
+  otherwise the backend is recorded as incompatible, is not routed to, and is retried later (the backend may have been upgraded).
+- `protocol.minor`: incremented when adding features or optional fields. It is for recording and troubleshooting only, and **does not take part in compatibility checks**.
+- What a backend can actually do is given by the features in its annotations, not by `minor`. `minor` answers "which version of the document was this backend written against", while features answer "what can it do now".
 
-当前:`major = 1`,`minor = 4`(1:健康检查带资源占用,特性 `resource-usage`;2:批量按键,特性 `key-batch`;3:后端自己学习,特性 `self-learning`;4:Gateway 统一麦克风,特性 `audio-input`,决策 0045)。
+Current: `major = 1`, `minor = 4` (1: health check reports resource usage, feature `resource-usage`; 2: batch keys, feature `key-batch`; 3: backend learns on its own, feature `self-learning`; 4: Gateway-wide microphone capture, feature `audio-input`, decision 0045).
 
-## 键的写法
+## Key format
 
-`[前缀/]名字`,和 Kubernetes 一样,但**键必须带前缀**,没有前缀的键无效。
+`[prefix/]name`, as in Kubernetes, but **keys must have a prefix**; a key without a prefix is invalid.
 
-- 前缀:小写域名(`[a-z0-9-]` 的标签用 `.` 连接,每段不超过 63 字符),总长不超过 253。
-- 名字:小写字母、数字、`-`、`.`,首尾是字母或数字,最长 63。
-- 值:字符串,最长 256 字节。标签和注解两张表的键值合计不超过 16 KiB。
-- `pinshuo.dev` 和 `*.pinshuo.dev` 归项目保留。后端自己的扩展用自己的域名做前缀(例如 `vendor.example.com/note`)。
+- Prefix: a lowercase domain (labels made of `[a-z0-9-]` joined by `.`, each segment at most 63 characters), total length at most 253.
+- Name: lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, at most 63 characters.
+- Value: a string, at most 256 bytes. The keys and values of the labels and annotations tables together must not exceed 16 KiB.
+- `pinshuo.dev` and `*.pinshuo.dev` are reserved for the project. A backend's own extensions use its own domain as the prefix (for example `vendor.example.com/note`).
 
-保留前缀的分工:
+Division of reserved prefixes:
 
-| 前缀 | 放在 | 含义 |
+| Prefix | Placed in | Meaning |
 | --- | --- | --- |
-| `pinshuo.dev/` | 标签 | 身份和分类 |
-| `feature.pinshuo.dev/` | 注解 | 特性。值是**修订号**(正整数,十进制) |
-| `param.pinshuo.dev/` | 注解 | 特性的参数,值的写法由对应特性规定 |
-| `software.pinshuo.dev/` | 注解 | 后端驱动的输入法软件本身的信息(版本、数据版本),自由文本,只记录 |
+| `pinshuo.dev/` | labels | identity and classification |
+| `feature.pinshuo.dev/` | annotations | feature. The value is a **revision number** (positive integer, decimal) |
+| `param.pinshuo.dev/` | annotations | parameter of a feature; the value format is set by the corresponding feature |
+| `software.pinshuo.dev/` | annotations | information about the IME software driven by the backend itself (version, data version); free text, recorded only |
 
-## 读声明的规则(Gateway 和任何读声明的程序)
+## Rules for reading a declaration (Gateway and any program that reads declarations)
 
-1. **未知的键一律忽略**,不报错,不拒绝后端。这是向前兼容的根本:旧 Gateway 能连新后端。
-2. 特性只有在**修订号是自己认识的那一个**时才使用。修订号不同,当作没有声明。
-3. 缺少 `protocol` 按 `major = 0` 处理,即不兼容。
-4. 不得从 `engine_id`、容器名、目录名推断能力。
+1. **Unknown keys are always ignored**: no error, and the backend is not rejected. This is the basis of forward compatibility: an old Gateway can connect to a new backend.
+2. A feature is only used when its **revision number is the one the reader recognizes**. A different revision is treated as not declared.
+3. A missing `protocol` is treated as `major = 0`, i.e. incompatible.
+4. Capabilities must not be inferred from `engine_id`, container names or directory names.
 
-## 写声明的规则(后端)
+## Rules for writing a declaration (backends)
 
-1. 只声明真正实现的特性。声明了就必须实现对应的 rpc,不能返回 `UNIMPLEMENTED`。
-2. 没声明的可选特性,对应 rpc 返回 gRPC `UNIMPLEMENTED`(Gateway 不会调用)。
-3. 特性的依赖必须满足(见下表“要求”一列)。
-4. 填写 `engine_id`、`engine_version`;标签里至少有 `pinshuo.dev/kind`。
-5. 在 Rust 里用 `pinshuo_proto` 的构建器写,不要手拼键:
-   `GetCapabilitiesResponse::new(id).with_engine_version(..).with_label(label::KIND, "ime").with_capability(Capability::Pinyin).with_feature(feature::CANDIDATE_DEPTH)`。
+1. Only declare features that are really implemented. Once declared, the corresponding rpc must be implemented and must not return `UNIMPLEMENTED`.
+2. For optional features that are not declared, the corresponding rpc returns gRPC `UNIMPLEMENTED` (the Gateway will not call it).
+3. Feature dependencies must be satisfied (see the "Requires" column of the table below).
+4. Fill in `engine_id` and `engine_version`; the labels must include at least `pinshuo.dev/kind`.
+5. In Rust, write the declaration with the builders from `pinshuo_proto`; do not assemble keys by hand:
+   `GetCapabilitiesResponse::new(id).with_engine_version(..).with_label(label::KIND, "ime").with_capability(Capability::Pinyin).with_feature(feature::CANDIDATE_DEPTH)`.
 
-## 已登记的特性
+## Registered features
 
-修订号都是 `1`。键全名是 `feature.pinshuo.dev/<名字>`。
+Every revision is `1`. The full key name is `feature.pinshuo.dev/<name>`.
 
-| 名字 | 含义 | 要求 | 门控的 rpc |
+| Name | Meaning | Requires | Gated rpcs |
 | --- | --- | --- | --- |
-| `pinyin` | 拼音输入 | | `PinyinKey`、`PinyinSelect`、`PinyinReset` |
-| `speech` | 语音输入(按住说话) | | `SpeechPress`、`SpeechRelease`、`SpeechPoll`、`SpeechAck`、`SpeechCancel` |
-| `exclusive` | 拼音与语音共用一个引擎,同一时间只有一个会话占用;冲突返回 `ENGINE_HELD_BY_*` | `pinyin` 和 `speech` | |
-| `speech-level` | 录音中报告输入电平 | `speech` | `SpeechLevel` |
-| `audio-input` | 接收 Gateway 统一采集、经 `SpeechAudio` 推来的音频(16 kHz s16le 单声道),不再自己读麦克风;后端自己的识别连接失败重试时,可以用反向流的 `replay` 要回按下以来的音频(决策 0045)。没声明的后端照旧自己读麦克风 | `speech` | `SpeechAudio` |
-| `vocabulary` | 接受 Gateway 下发的词表(决策 0008) | `speech` | `SetVocabulary` |
-| `candidate-depth` | 接受读深(决策 0018) | `pinyin` | `PinyinCandidates` |
-| `key-batch` | 接受批量按键:`PinyinKeyRequest.more_keys`(决策 0033) | `pinyin` | 无新 rpc;读 `PinyinKeyRequest.more_keys` |
-| `self-learning` | 后端自己会从用户的选词里学习:Gateway 的个人词库(决策 0037)不给它独自给出的候选加分,免得同一个选词被两边各学一遍。不声明就当它不学习。Gateway 配置里的 `lexicon_self_learning` 列表有同样的作用 | `pinyin` | 无新 rpc |
-| `resource-usage` | 在 `GetHealth` 的响应里带 `resources`(CPU、内存、进程数、数据目录大小),给托盘面板显示(决策 0026) | | 无新 rpc;填 `GetHealthResponse.resources` |
+| `pinyin` | Pinyin input | | `PinyinKey`, `PinyinSelect`, `PinyinReset` |
+| `speech` | Voice input (push to talk) | | `SpeechPress`, `SpeechRelease`, `SpeechPoll`, `SpeechAck`, `SpeechCancel` |
+| `exclusive` | Pinyin and voice share one engine; only one session occupies it at a time; a conflict returns `ENGINE_HELD_BY_*` | `pinyin` and `speech` | |
+| `speech-level` | Reports the input level while recording | `speech` | `SpeechLevel` |
+| `audio-input` | Receives audio that the Gateway captures centrally and pushes via `SpeechAudio` (16 kHz s16le mono), instead of reading the microphone itself; when the backend's own recognition connection fails and is retried, it can use `replay` on the reverse stream to ask for the audio since the key was pressed (decision 0045). Backends that do not declare it keep reading the microphone themselves | `speech` | `SpeechAudio` |
+| `vocabulary` | Accepts the vocabulary sent down by the Gateway (decision 0008) | `speech` | `SetVocabulary` |
+| `candidate-depth` | Accepts candidate depth (decision 0018) | `pinyin` | `PinyinCandidates` |
+| `key-batch` | Accepts batch keys: `PinyinKeyRequest.more_keys` (decision 0033) | `pinyin` | No new rpc; reads `PinyinKeyRequest.more_keys` |
+| `self-learning` | The backend learns from the user's choices on its own: the Gateway's personal lexicon (decision 0037) does not add scores to candidates it gives on its own, so the same choice is not learned twice by both sides. If not declared, the backend is treated as not learning. The `lexicon_self_learning` list in the Gateway configuration has the same effect | `pinyin` | No new rpc |
+| `resource-usage` | Includes `resources` (CPU, memory, process count, data directory size) in the response of `GetHealth`, for display in the tray panel (decision 0026) | | No new rpc; fills `GetHealthResponse.resources` |
 
-至少要声明 `pinyin` 或 `speech` 其中一项。
+At least one of `pinyin` or `speech` must be declared.
 
-## 已登记的参数
+## Registered parameters
 
-参数是 `param.pinshuo.dev/<名字>` 注解,属于某个特性,值的写法由参数自己规定。读的一方不认识或值写错就忽略,不拒绝后端。
+A parameter is a `param.pinshuo.dev/<name>` annotation. It belongs to a feature, and its value format is set by the parameter itself. A reader that does not recognize it, or whose value is malformed, ignores it; the backend is not rejected.
 
-| 名字 | 属于 | 值 | 含义 |
+| Name | Belongs to | Value | Meaning |
 | --- | --- | --- | --- |
-| `pinyin-priority` | `pinyin` | 0 到 10000 的整数,越小越优先 | Gateway 自动登记后端时(`gateway.discover`,决策 0029)用它排 `pinyin_engines`,最小的当锚定首选。不写按 100;并列按后端 id 的字母序 |
-| `speech-priority` | `speech` | 同上 | 同上,用来排 `speech_engines`,最小的是倒计时到点自动选用的首选 |
+| `pinyin-priority` | `pinyin` | Integer from 0 to 10000; lower means higher priority | When the Gateway auto-registers a backend (`gateway.discover`, decision 0029), it is used to order `pinyin_engines`; the smallest becomes the anchored preferred one. If not written, 100 is used; ties are broken by the alphabetical order of the backend id |
+| `speech-priority` | `speech` | Same as above | Same as above, used to order `speech_engines`; the smallest is the preferred one automatically selected when the countdown expires |
 
-只有 Gateway 没有写 `pinyin_engines`、`speech_engines` 时优先级才起作用;配置里写了列表,列表的顺序就是优先级。
+Priority only takes effect when the Gateway has no `pinyin_engines` or `speech_engines` written; if a list is written in the configuration, the order of the list is the priority.
 
-## 已登记的软件信息
+## Registered software information
 
-软件信息是 `software.pinshuo.dev/<名字>` 注解,报告后端**驱动的那个输入法软件**是什么版本。它和 `engine_version` 不同:`engine_version` 是适配程序(后端自己)的版本,通常是 crate 版本;输入法软件的版本只有后端在启动时从安装的程序、包数据库或方案文件里读,Gateway 和评测程序没法从外面知道。值是自由文本,**只记录和排查,不参与兼容判断**,读的一方不认识或没有就忽略。后端取不到就不写,不要写猜的值。
+Software information is a `software.pinshuo.dev/<name>` annotation that reports the version of the **IME software driven by the backend**. It differs from `engine_version`: `engine_version` is the version of the adapter program (the backend itself), usually the crate version; the version of the IME software is only read by the backend at startup from the installed program, the package database or the scheme file, and neither the Gateway nor the evaluation programs can know it from outside. The value is free text, **recorded and used for troubleshooting only, and does not take part in compatibility checks**; a reader that does not recognize it or finds it absent ignores it. If the backend cannot obtain it, do not write it; do not write guessed values.
 
-| 名字 | 值 | 含义 |
+| Name | Value | Meaning |
 | --- | --- | --- |
-| `version` | 自由文本,最长 256 字节 | 输入法软件的版本:Windows 程序的文件版本(`14.8.0.0`)、deb 包版本、发行版包版本(`1.1.18-1.fc45`) |
-| `data-version` | 同上 | 输入法所用数据的版本或指纹:Rime 方案的 `version`、词库文件的 sha256 前缀 |
-| `source` | 同上 | 版本是怎么取得的,例如 `pe-version-info`、`dpkg`、`build-time`、`schema-yaml`、`file-sha256` |
+| `version` | Free text, at most 256 bytes | Version of the IME software: the file version of a Windows program (`14.8.0.0`), deb package version, distribution package version (`1.1.18-1.fc45`) |
+| `data-version` | Same as above | Version or fingerprint of the data used by the IME: the `version` of a Rime scheme, or the sha256 prefix of a dictionary file |
+| `source` | Same as above | How the version was obtained, e.g. `pe-version-info`, `dpkg`, `build-time`, `schema-yaml`, `file-sha256` |
 
-## 已登记的标签
+## Registered labels
 
-| 键 | 取值 | 含义 |
+| Key | Values | Meaning |
 | --- | --- | --- |
-| `pinshuo.dev/kind` | `ime`、`asr`、`fake` | 输入法后端、语音识别适配后端、测试用 |
+| `pinshuo.dev/kind` | `ime`, `asr`, `fake` | IME backend, speech recognition adapter backend, for testing |
 
-## 怎么加一个新特性
+## How to add a new feature
 
-1. 在这里登记名字、含义、要求、门控的 rpc。需要新 rpc 或新消息时,先改 `engine.proto`(只增不改),并把 `protocol.minor` 加一。
-2. 在 `crates/pinshuo-proto/src/declaration.rs` 的 `feature` 模块加常量,进 `KNOWN` 表,必要时在 `validate` 里加依赖规则。
-3. 声明了它的后端实现 rpc;Gateway 用 `feature_enabled` 决定是否调用;`pinshuo-probe` 在 `tools/pinshuo-probe/src/checks.rs` 加行为检查。
-4. 特性的用法发生不兼容变化时,**不要改旧修订号的含义**:加一个新修订号。Gateway 认识新修订号之前会忽略它,旧后端照常工作。
+1. Register the name, meaning, requirements and gated rpcs here. If a new rpc or new message is needed, first change `engine.proto` (only additions, no changes), and increment `protocol.minor` by one.
+2. In the `feature` module of `crates/pinshuo-proto/src/declaration.rs`, add the constant and put it in the `KNOWN` table; if needed, add the dependency rule in `validate`.
+3. A backend that declares it implements the rpc; the Gateway uses `feature_enabled` to decide whether to call it; `pinshuo-probe` adds a behavior check in `tools/pinshuo-probe/src/checks.rs`.
+4. When a feature's usage changes incompatibly, **do not change the meaning of an old revision number**: add a new revision number. Until the Gateway recognizes the new revision, it ignores it, and old backends keep working.
 
-## 校验
+## Validation
 
-`tools/pinshuo-probe` 按这份文档校验一个后端,见它的 [README](../../tools/pinshuo-probe/README.md)。
-`GetCapabilitiesResponse::validate()`(`pinshuo-proto`)检查声明本身:键值写法、修订号、特性依赖、保留域名下的拼写。
+`tools/pinshuo-probe` validates a backend against this document; see its [README](../../tools/pinshuo-probe/README.md).
+`GetCapabilitiesResponse::validate()` (in `pinshuo-proto`) checks the declaration itself: key and value format, revision numbers, feature dependencies, and spelling under reserved domains.

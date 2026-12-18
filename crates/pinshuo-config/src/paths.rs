@@ -1,10 +1,10 @@
-//! 配置目录和词表目录在哪。规则与前端、Gateway 一致,改了这里要同步它们(见各函数的说明)。
+//! Where the config directory and vocabulary directory are. The rules match the frontend and the Gateway; if you change them here, update them too (see each function's notes).
 
 use std::path::{Path, PathBuf};
 
-/// 按给定的环境变量值算配置目录(测试用,不碰进程环境)。
-/// Windows:`%APPDATA%\pinshuo`(漫游目录,与 TSF 代理、界面辅助进程读的位置一致)。
-/// 其他平台:`$XDG_CONFIG_HOME/pinshuo`,没有就 `~/.config/pinshuo`。需要的变量都没有(或为空)时返回 `None`。
+/// Computes the config directory from the given environment variable values (for tests; does not touch the process environment).
+/// Windows: `%APPDATA%\pinshuo` (roaming directory; matches where the TSF proxy and the UI helper process read).
+/// Other platforms: `$XDG_CONFIG_HOME/pinshuo`, or `~/.config/pinshuo` if that is unset. Returns `None` when the required variables are all missing (or empty).
 #[cfg(not(windows))]
 pub fn config_dir_from(
     xdg_config_home: Option<&str>,
@@ -29,7 +29,7 @@ pub fn config_dir_from(
         .map(|dir| PathBuf::from(dir).join("pinshuo"))
 }
 
-/// 配置目录;环境里没有可用的目录时返回 `None`。
+/// The config directory; returns `None` when no usable directory exists in the environment.
 pub fn config_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var(name).ok();
     config_dir_from(
@@ -39,14 +39,14 @@ pub fn config_dir() -> Option<PathBuf> {
     )
 }
 
-/// 按给定的值算词表目录(测试用)。
+/// Computes the vocabulary directory from the given values (for tests).
 ///
-/// 1. `override_dir`(命令行参数或环境变量 `PINSHUO_VOCABULARY_DIR`,`deploy/pinshuo.sh` 用同一个变量)非空就用它;
-/// 2. 否则和 Gateway 的默认一样(`gateway/src/vocabulary.rs` 的 `default_directory`):`$XDG_DATA_HOME/pinshuo/vocabulary`,
-///    没有就 `~/.local/share/pinshuo/vocabulary`;它不存在、但台阶输入法的 `…/taijie-ime/vocabulary` 存在时用台阶的
-///    (两个输入法共用词表,所以改它也会影响台阶)。
+/// 1. If `override_dir` (the command-line argument or the environment variable `PINSHUO_VOCABULARY_DIR`, which `deploy/pinshuo.sh` uses too) is non-empty, use it;
+/// 2. Otherwise, the same default as the Gateway (`default_directory` in `gateway/src/vocabulary.rs`): `$XDG_DATA_HOME/pinshuo/vocabulary`,
+///    or `~/.local/share/pinshuo/vocabulary` if that is unset; if it does not exist but the Taijie IME's `…/taijie-ime/vocabulary` does, use Taijie's
+///    (the two IMEs share the vocabulary, so changing it also affects Taijie).
 ///
-/// Windows 没有默认位置(Gateway 只在容器里跑),必须明确指定。
+/// Windows has no default location (the Gateway only runs in a container), so it must be specified explicitly.
 pub fn vocabulary_dir_from(
     override_dir: Option<&str>,
     xdg_data_home: Option<&str>,
@@ -72,7 +72,7 @@ pub fn vocabulary_dir_from(
     }
 }
 
-/// 词表目录,读进程环境(`PINSHUO_VOCABULARY_DIR`、`XDG_DATA_HOME`、`HOME`)。
+/// The vocabulary directory, reading the process environment (`PINSHUO_VOCABULARY_DIR`, `XDG_DATA_HOME`, `HOME`).
 pub fn vocabulary_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var(name).ok();
     vocabulary_dir_from(
@@ -126,13 +126,13 @@ mod tests {
             Some(PathBuf::from("/h/.local/share/pinshuo/vocabulary"))
         );
         assert_eq!(vocabulary_dir_from(None, None, None, &none), None);
-        // 自己的不存在、台阶的存在:用台阶的。
+        // Ours does not exist, Taijie's does: use Taijie's.
         let only_taijie = |p: &Path| p == Path::new("/d/taijie-ime/vocabulary");
         assert_eq!(
             vocabulary_dir_from(None, Some("/d"), None, &only_taijie),
             Some(PathBuf::from("/d/taijie-ime/vocabulary"))
         );
-        // 自己的存在:不管台阶的。
+        // Ours exists: ignore Taijie's.
         let both = |_: &Path| true;
         assert_eq!(
             vocabulary_dir_from(None, Some("/d"), None, &both),

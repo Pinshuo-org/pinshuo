@@ -1,12 +1,12 @@
 #!/bin/bash
-# 在 Fedora 45 容器里按 spec 构建 RPM(fcitx5 三个包、IBus 三个包、界面辅助进程一个包,共七个)(和 COPR 一样:rpm 构建这一步没有网络)。
-# 宿主只需要 podman。
+# Build the RPMs from the spec in a Fedora 45 container (three fcitx5 packages, three IBus packages and one UI helper package, seven in all) (like COPR, the rpm build step has no network access).
+# The host only needs podman.
 #
 #   packaging/rpm/build-rpm.sh [--version X.Y.Z] [--release N]
 #
-# 版本默认取自最近的标签 vX.Y.Z,没有标签时是 0.1.0。源码包和 vendor 包由 packaging/make-source.sh 在宿主上生成(要联网)。
-# 产物:packaging/dist/rpm/*.rpm、*.src.rpm。构建完检查文件清单和依赖,七个包一起装进干净的系统、检查、卸载(检查在 in-container.sh)。
-# 环境变量:PINSHUO_RPM_IMAGE 换测试镜像名(默认 pinshuo-rpm-test)。
+# The version defaults to the latest tag vX.Y.Z, or 0.1.0 when there is no tag. The source package and vendor package are generated on the host by packaging/make-source.sh (needs the network).
+# Output: packaging/dist/rpm/*.rpm and *.src.rpm. After the build, the file list and dependencies are checked, the seven packages are installed together on a clean system and checked, then removed (the checks are in in-container.sh).
+# Environment variable: PINSHUO_RPM_IMAGE sets the test image name (default pinshuo-rpm-test).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -30,7 +30,7 @@ mkdir -p "$dist/rpm"
 image=${PINSHUO_RPM_IMAGE:-pinshuo-rpm-test}
 podman image exists "$image" || podman build --network=host -t "$image" -f "$root/packaging/rpm/Containerfile" "$root/packaging/rpm"
 
-# --network=none:和 COPR 的 rpm 构建一样,没有网络也要能构建。
+# --network=none: like COPR's rpm build, it must build without network access.
 podman run --rm --network=none --security-opt label=disable \
     -v "$dist:/dist" -v "$root/packaging/rpm:/spec:ro" \
     -e VERSION="$version" -e RELEASE="$release" "$image" bash /spec/in-container.sh

@@ -1,5 +1,5 @@
-//! 分段流式输入的键盘路径(决策 0021):接在测试适配层上,解析器是一个只记录请求的假解析器,
-//! 测试自己决定答复的顺序,模拟迟到和乱序。
+//! Keyboard path of segmented streaming input (decision 0021): wired onto the test adapter layer, with a fake parser that only records requests,
+//! and the test decides the order of replies itself, to simulate late and out-of-order arrivals.
 
 mod common;
 
@@ -73,11 +73,11 @@ impl Rig {
             } else {
                 c.to_string()
             };
-            assert!(self.press(&name), "按键 {name} 应被消费");
+            assert!(self.press(&name), "key {name} should be consumed");
         }
     }
 
-    /// 答复还没答复过的所有请求(按到达顺序)。
+    /// Replies to all requests not yet replied to (in arrival order).
     fn answer_pending(&self) {
         let todo: Vec<_> = {
             let all = self.resolver.requests.borrow();
@@ -114,20 +114,20 @@ impl Rig {
 fn typing_does_not_wait_for_answers_and_shows_letters_at_once() {
     let rig = Rig::new();
     rig.type_text("ni hao");
-    assert_eq!(rig.preedit(), "ni hao", "没有任何应答也立刻显示字母");
-    assert!(rig.host.commits.borrow().is_empty(), "空格不上屏");
+    assert_eq!(rig.preedit(), "ni hao", "letters are shown immediately even with no reply");
+    assert!(rig.host.commits.borrow().is_empty(), "a space does not commit");
     assert_eq!(
         rig.resolver.requests.borrow().len(),
         5,
-        "每个字母一次解析请求"
+        "one resolve request per letter"
     );
-    assert!(rig.page().is_empty(), "还没有候选");
+    assert!(rig.page().is_empty(), "no candidates yet");
 
     rig.answer_pending();
     assert_eq!(
         rig.preedit(),
         "你 hao",
-        "已解析的段显示选中的文字,光标所在的段显示拼音"
+        "resolved segments show the chosen text, the segment under the cursor shows pinyin"
     );
     assert_eq!(rig.page(), vec!["好", "号", "浩"]);
     assert!(rig.host.commits.borrow().is_empty());
@@ -140,25 +140,25 @@ fn going_back_to_an_earlier_segment_and_choosing_without_backspacing() {
     rig.answer_pending();
     let requests_before = rig.resolver.requests.borrow().len();
 
-    // Ctrl+←:回到第一段,候选页换成它的。
+    // Ctrl+←: back to the first segment; the candidate page becomes its page.
     assert!(rig.input.key(keysym("Left"), true));
     assert_eq!(rig.preedit(), "ni 好");
     assert_eq!(rig.page(), vec!["你", "尼", "泥"]);
 
-    // 数字键 2 选"尼"。选中即确认,光标跳到末尾。
+    // Digit key 2 selects "尼". Selection confirms at once; the cursor jumps to the end.
     assert!(rig.press("2"));
     assert_eq!(rig.preedit(), "尼 hao");
     assert_eq!(
         rig.resolver.requests.borrow().len(),
         requests_before,
-        "选词不重新解析任何段"
+        "selecting does not re-resolve any segment"
     );
 
-    // 回车整个组合上屏。
+    // Enter commits the whole composition.
     assert!(rig.press("Return"));
     assert_eq!(*rig.host.commits.borrow(), vec!["尼好".to_string()]);
     assert!(!rig.input.composing());
-    assert!(!rig.host.last_view().expect("渲染过").composing);
+    assert!(!rig.host.last_view().expect("rendered").composing);
 }
 
 #[test]
@@ -168,16 +168,16 @@ fn editing_inside_one_segment_resolves_only_that_segment() {
     rig.answer_pending();
     let before = rig.resolver.requests.borrow().len();
 
-    // 回到第一段,在 "ni" 的 i 前面插入字母:只有这一段重新解析。
+    // Back to the first segment, insert a letter before the i in "ni": only this segment is re-resolved.
     assert!(rig.input.key(keysym("Left"), true));
     assert!(rig.input.key(keysym("Left"), true));
     assert!(rig.press("Left"));
     assert!(rig.press("x"));
     let requests = rig.resolver.requests.borrow();
     assert_eq!(requests.len(), before + 1);
-    assert_eq!(requests.last().expect("有请求").2, "nxi");
+    assert_eq!(requests.last().expect("a request exists").2, "nxi");
     drop(requests);
-    assert_eq!(rig.preedit(), "nxi 好 吗", "其余段的结果保留");
+    assert_eq!(rig.preedit(), "nxi 好 吗", "results of the other segments are kept");
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn space_in_the_middle_of_a_segment_splits_it() {
     assert!(rig.press("Right"));
     assert!(rig.press("Right"));
     assert!(rig.press("space"));
-    assert_eq!(rig.preedit(), "ni hao", "拆成两段");
+    assert_eq!(rig.preedit(), "ni hao", "split into two segments");
     let letters: Vec<String> = rig
         .resolver
         .requests
@@ -203,7 +203,7 @@ fn space_in_the_middle_of_a_segment_splits_it() {
     assert_eq!(
         letters,
         vec!["hao".to_string(), "ni".to_string()],
-        "两段都重新解析"
+        "both segments are re-resolved"
     );
 }
 
@@ -222,9 +222,9 @@ fn backspace_at_a_segment_start_removes_the_space() {
 fn late_and_stale_answers_are_dropped() {
     let rig = Rig::new();
     rig.type_text("ni");
-    let stale = rig.resolver.requests.borrow()[0].clone(); // "n" 的请求
+    let stale = rig.resolver.requests.borrow()[0].clone(); // the request for "n"
     rig.answer_pending();
-    // 再来一次迟到的、修订号过期的答复。
+    // Another late reply arrives, with an expired revision number.
     rig.input.resolved(
         stale.0,
         stale.1,
@@ -242,11 +242,11 @@ fn punctuation_commits_everything_and_goes_to_the_application() {
     let rig = Rig::new();
     rig.type_text("ni hao");
     rig.answer_pending();
-    assert!(!rig.press("comma"), "标点交还应用");
+    assert!(!rig.press("comma"), "punctuation is passed back to the application");
     assert_eq!(
         *rig.host.commits.borrow(),
         vec!["你好".to_string()],
-        "标点之前先上屏整个组合"
+        "the whole composition commits before the punctuation"
     );
     assert!(!rig.input.composing());
 }
@@ -261,9 +261,9 @@ fn escape_drops_the_composition_and_cancels_unanswered_requests() {
     assert_eq!(
         rig.resolver.cancelled.borrow().len(),
         2,
-        "两段各取消一个没回来的请求"
+        "each of the two segments cancels one request that did not return"
     );
-    assert!(!rig.host.last_view().expect("渲染过").composing);
+    assert!(!rig.host.last_view().expect("rendered").composing);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn keys_outside_a_composition_are_not_consumed_except_letters() {
     }
     assert!(
         !rig.input.key(keysym("Left"), true),
-        "没有组合时 Ctrl+← 也交还应用"
+        "Ctrl+← with no composition is also passed back to the application"
     );
     assert!(rig.host.renders.borrow().is_empty());
     assert!(rig.press("a"));
@@ -292,12 +292,12 @@ fn keys_outside_a_composition_are_not_consumed_except_letters() {
 fn digits_without_a_candidate_are_swallowed_and_other_digits_do_nothing() {
     let rig = Rig::new();
     rig.type_text("ni");
-    assert!(rig.press("3"), "还没有候选:数字被吞掉");
+    assert!(rig.press("3"), "no candidates yet: the digit is swallowed");
     assert!(rig.press("0"));
     assert!(rig.press("7"));
     assert_eq!(rig.preedit(), "ni");
     rig.answer_pending();
-    assert!(rig.press("5"), "第 5 项不存在:吞掉,组合不变");
+    assert!(rig.press("5"), "item 5 does not exist: swallowed, composition unchanged");
     assert_eq!(rig.preedit(), "ni");
     assert!(rig.host.commits.borrow().is_empty());
 }
@@ -318,14 +318,14 @@ fn window_policy_commits_the_front_segments_as_answers_arrive() {
     rig.type_text("ni hao ma ");
     assert!(
         rig.host.commits.borrow().is_empty(),
-        "没有解析结果,什么也不上屏"
+        "no resolve result, nothing is committed"
     );
     rig.answer_pending();
-    // 答复一个个到达,每到一个就上屏一次:拼起来是按序的"你好"。
+    // The replies arrive one by one, and each one commits as it arrives: together they read "你好" in order.
     assert_eq!(
         rig.host.commits.borrow().concat(),
         "你好",
-        "只留最后一段,前面解析好的按序上屏"
+        "only the last segment remains; the earlier resolved ones are committed in order"
     );
     assert_eq!(rig.preedit(), "吗 ");
 }
@@ -339,10 +339,10 @@ fn window_policy_never_commits_under_the_cursor() {
     rig.answer_pending();
     assert!(
         rig.host.commits.borrow().is_empty(),
-        "光标在第一段:什么也不上屏"
+        "cursor in the first segment: nothing is committed"
     );
     assert!(rig.press("End"));
-    assert!(rig.press("Down"), "高亮移动被消费");
+    assert!(rig.press("Down"), "highlight movement is consumed");
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn reset_by_application_cancels_everything() {
     rig.input.reset();
     assert!(!rig.input.composing());
     assert_eq!(rig.resolver.cancelled.borrow().len(), 1);
-    assert!(rig.host.commits.borrow().is_empty(), "重置不上屏");
+    assert!(rig.host.commits.borrow().is_empty(), "reset does not commit");
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn mouse_picks_a_segment_and_a_row() {
     assert_eq!(rig.page(), vec!["你", "尼", "泥"]);
     rig.input.pick_row(2);
     assert_eq!(rig.preedit(), "泥 好 ma");
-    // 点不存在的段和行:什么也不变。
+    // Pick a segment or row that does not exist: nothing changes.
     rig.input.pick_segment(9);
     rig.input.pick_row(4);
     assert_eq!(rig.preedit(), "泥 好 ma");

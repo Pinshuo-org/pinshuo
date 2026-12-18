@@ -1,27 +1,27 @@
-# 0002 传输方式:gRPC
+# 0002 Transport: gRPC
 
-状态:提议(2026-12-06)。用最小原型验证前端到 Gateway 的延迟和 Windows 前端的集成方式后,再改为"已接受"。
+Status: Proposed (2026-12-06). Change to "Accepted" after a minimal prototype has validated the frontend-to-Gateway latency and how the Windows frontend integrates.
 
-## 背景
+## Context
 
-`protocol/client/` 和 `protocol/engine/` 需要一种传输方式。两份契约都有流式数据:按键流、音频流、中间结果,都是双向的;Gateway 和后端又是容器,可能在本机、局域网或远端。
+`protocol/client/` and `protocol/engine/` need a transport. Both contracts carry streaming data: keystroke streams, audio streams, and intermediate results, all bidirectional. The Gateway and the backends are containers, which may be local, on the LAN, or remote.
 
-## 决定
+## Decision
 
-`protocol/client/` 和 `protocol/engine/` 使用 gRPC,契约用 Protocol Buffers(`.proto`)描述,放在对应目录里。`protocol/ingest/` 暂不定,等 Reducer 要做时再选。
+`protocol/client/` and `protocol/engine/` use gRPC, with the contracts described in Protocol Buffers (`.proto`) and placed in their respective directories. `protocol/ingest/` is not decided yet and will be chosen when the Reducer is built.
 
-## 理由
+## Rationale
 
-- 双向流式是 gRPC 的原生能力,适合按键和音频。
-- `.proto` 是与语言无关的契约,能同时生成 C++(fcitx5、TSF)、Swift(macOS)和 Gateway、后端所用语言的代码。这符合"契约先于实现"。
-- 持久的 HTTP/2 连接,避免每次按键重新握手。
-- 已有先例:`rime-winime` 就用 gRPC 连接原生前端和后端。
+- Bidirectional streaming is a native gRPC capability, a good fit for keystrokes and audio.
+- `.proto` is a language-neutral contract. It can generate C++ (fcitx5, TSF), Swift (macOS), and code in the languages used by the Gateway and the backends. This matches "contract before implementation."
+- A persistent HTTP/2 connection avoids a new handshake on every keystroke.
+- There is a precedent: `rime-winime` uses gRPC to connect a native frontend to a backend.
 
-## 后果与待验证
+## Consequences and items to verify
 
-- **按键延迟。** 拼音每敲一键都要往返 Gateway。原型需要量一下本机 Unix socket 或回环 TCP 上的往返时间,确认可接受。
-- **Windows TSF。** TSF 前端会被加载进每个应用的进程,不适合直接带上 gRPC 这么重的依赖。更稳的做法是 TSF 部分只做薄薄一层,通过本机进程间通信连到一个独立的原生代理进程,由代理再用 gRPC 连 Gateway。这需要原型验证,验证后再单独记录。
-- **fcitx5 与 macOS。** fcitx5 插件跑在 fcitx5 进程里,macOS 的输入法本身是独立进程,都可以直接使用 gRPC 客户端,预计没有这个问题。
-- **本机连接方式。** Linux 和 macOS 上前端到本机 Gateway 可走 Unix socket;Windows 上预计走回环 TCP,具体是否可行要验证。
-- **向后兼容。** `.proto` 要遵守 protobuf 的演进规则(不复用字段号、新增字段可选),这一条要写进 `AGENTS.md`。
-- **已有引擎封装。** 现有 `doubao-input-service` 是自定义 Unix socket 接口,封装成引擎协议时要写一层适配。
+- **Keystroke latency.** Every pinyin keystroke makes a round trip to the Gateway. The prototype needs to measure the round-trip time over a local Unix socket or loopback TCP and confirm it is acceptable.
+- **Windows TSF.** The TSF frontend is loaded into every application's process, so it should not carry a heavy dependency such as gRPC directly. A safer approach keeps the TSF part thin: it connects over local inter-process communication to a separate native proxy process, and the proxy uses gRPC to connect to the Gateway. This needs prototype validation, and will be recorded separately once validated.
+- **fcitx5 and macOS.** The fcitx5 plugin runs inside the fcitx5 process, and the macOS input method is a separate process. Both can use a gRPC client directly, and no problem is expected here.
+- **Local connection.** On Linux and macOS, the frontend can reach the local Gateway over a Unix socket. On Windows it is expected to use loopback TCP; whether that works must be verified.
+- **Backward compatibility.** `.proto` files must follow protobuf's evolution rules (do not reuse field numbers; new fields are optional). This rule must be written into `AGENTS.md`.
+- **Existing engine wrapper.** The current `doubao-input-service` exposes a custom Unix socket interface. Wrapping it as an engine protocol requires an adapter layer.

@@ -1,5 +1,5 @@
-//! 把决策事件转成一行 JSON。prost 生成的类型没有 serde,这里手写,字段名与 `ingest.proto` 一致(snake_case),
-//! 枚举写成名字(去掉前缀,小写),下游不用背数字。
+//! Converts a decision event into one line of JSON. The prost-generated types have no serde, so this is written by hand; field names match `ingest.proto` (snake_case),
+//! enums are written as names (prefix removed, lowercase), so downstream consumers do not need to memorize numbers.
 
 use pinshuo_proto::ingest::{decision_event::Payload, CorrectionKind, DecisionEvent, SpeechSelection};
 use serde_json::{json, Value};
@@ -23,14 +23,14 @@ fn correction_name(value: i32) -> &'static str {
     }
 }
 
-/// `boot_id` 是这批事件所属的 Gateway 启动标识:和 `seq` 一起是事件的唯一键。
+/// `boot_id` is the startup identifier of the Gateway this batch of events belongs to; together with `seq` it is the unique key of an event.
 pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
     let mut line = json!({
         "boot_id": boot_id,
         "seq": event.seq,
         "time_unix_ms": event.time_unix_ms,
     });
-    let object = line.as_object_mut().expect("json! 给的是对象");
+    let object = line.as_object_mut().expect("json! must produce an object");
     match &event.payload {
         Some(Payload::Pinyin(p)) => {
             object.insert("type".into(), "pinyin".into());

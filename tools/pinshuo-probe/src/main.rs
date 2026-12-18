@@ -1,6 +1,6 @@
-//! `pinshuo-probe`:校验一个拼音或语音后端是否符合引擎协议。
+//! `pinshuo-probe`: checks whether a pinyin or voice backend conforms to the engine protocol.
 //!
-//! 退出码:0 没有失败;1 有失败(`--strict` 时有警告也算);2 参数无效或连不上后端。
+//! Exit codes: 0 no failures; 1 failures (with `--strict`, warnings count too); 2 invalid arguments or the backend cannot be reached.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -10,15 +10,15 @@ use pinshuo_probe::{connect, run, Expectation, Options, Profile, Target};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ProfileArg {
-    /// 按后端声明的能力检查
+    /// Check according to the capabilities the backend declares
     Auto,
-    /// 只查声明和健康
+    /// Check only declarations and health
     Declaration,
-    /// 声明、健康和拼音(后端必须声明拼音)
+    /// Declarations, health and pinyin (the backend must declare pinyin)
     Pinyin,
-    /// 声明、健康和语音(后端必须声明语音)
+    /// Declarations, health and voice (the backend must declare voice)
     Speech,
-    /// 拼音和语音都要求
+    /// Require both pinyin and voice
     Full,
 }
 
@@ -32,46 +32,46 @@ enum FormatArg {
 #[command(
     name = "pinshuo-probe",
     version,
-    about = "拼说后端校验程序:检查后端的声明和行为是否符合引擎协议(protocol/engine)"
+    about = "Pinshuo backend checker: checks whether the backend's declarations and behavior conform to the engine protocol (protocol/engine)"
 )]
 struct Cli {
-    /// 后端地址:unix:/绝对路径,或 tcp:主机:端口
+    /// Backend address: unix:/absolute/path, or tcp:host:port
     #[arg(value_name = "ADDR")]
     address: Target,
 
-    /// 校验哪些部分
+    /// Which parts to check
     #[arg(long, value_enum, default_value_t = ProfileArg::Auto)]
     profile: ProfileArg,
 
-    /// 声明里必须有的注解或标签,`键` 或 `键=值`,可重复。例如 feature.pinshuo.dev/candidate-depth=1
+    /// Annotation or label that must be present in the declaration, `key` or `key=value`; may be repeated. For example feature.pinshuo.dev/candidate-depth=1
     #[arg(long = "require", value_name = "KEY[=VALUE]")]
     require: Vec<Expectation>,
 
-    /// 内容检查:`拼音=文字`,输入这串拼音后候选里应该有这段文字,可重复。缺省检查 nihao=你好
+    /// Content check: `pinyin=text`; after typing this pinyin, the candidates should include this text; may be repeated. Default check: nihao=你好
     #[arg(long = "expect-candidate", value_name = "PINYIN=TEXT", value_parser = parse_content)]
     expect_candidates: Vec<(String, String)>,
 
-    /// 警告也算失败
+    /// Treat warnings as failures
     #[arg(long)]
     strict: bool,
 
-    /// 输出格式
+    /// Output format
     #[arg(long, value_enum, default_value_t = FormatArg::Text)]
     format: FormatArg,
 
-    /// 每个 RPC 的等待上限,毫秒
+    /// Wait limit for each RPC, in milliseconds
     #[arg(long, value_name = "MS", default_value_t = 3000)]
     timeout_ms: u64,
 
-    /// 语音:松开后等待 final 或 no_speech 的上限,毫秒
+    /// Voice: how long to wait after release for final or no_speech, in milliseconds
     #[arg(long, value_name = "MS", default_value_t = 10000)]
     speech_timeout_ms: u64,
 
-    /// 语音:按下后按住多久再松开,毫秒(真实引擎连麦克风要一百多毫秒,太短会录不到音频)
+    /// Voice: how long to hold after pressing before release, in milliseconds (a real engine needs over a hundred milliseconds to open the microphone; too short records no audio)
     #[arg(long, value_name = "MS", default_value_t = 400)]
     speech_hold_ms: u64,
 
-    /// 在输出里带上候选、上屏文字的明文(默认只给数量,识别和输入内容不进日志)
+    /// Include the plain text of candidates and committed text in the output (by default only counts are given; recognition and input content do not go into the log)
     #[arg(long)]
     show_text: bool,
 }
@@ -81,7 +81,7 @@ fn parse_content(s: &str) -> Result<(String, String), String> {
         Some((p, t)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic()) && !t.is_empty() => {
             Ok((p.to_ascii_lowercase(), t.to_string()))
         }
-        _ => Err("写成 拼音=文字,拼音只含字母".to_string()),
+        _ => Err("write as pinyin=text; the pinyin may contain only letters".to_string()),
     }
 }
 

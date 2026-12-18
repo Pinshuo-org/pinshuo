@@ -1,6 +1,6 @@
-//! 拼音控制器的场景测试:对应 C++ 的 `frontends/fcitx5/tests/pinyin-harness.cpp` 里与框架无关的那部分。
-//! 真的假 Gateway(tonic 服务端,Unix socket)、真的 `Client`、真的 `GatewaySession`;只有适配层是测试替身。
-//! fcitx5 专有的部分(插件加载、日志文件、输入上下文的生命周期)不在这里,它们属于 fcitx5 适配层的测试。
+//! Scenario tests for the pinyin controller: corresponds to the framework-independent part of C++ `frontends/fcitx5/tests/pinyin-harness.cpp`.
+//! A real fake Gateway (tonic server over a Unix socket), a real `Client` and a real `GatewaySession`; only the adapter layer is a test double.
+//! The fcitx5-specific parts (plugin loading, log files, the input context lifecycle) are not here; they belong to the fcitx5 adapter layer's tests.
 
 mod common;
 
@@ -10,7 +10,7 @@ use common::host::*;
 use pinshuo_proto::client::ClientErrorCode as Code;
 use pinshuo_proto::client::PinyinOutcome as Out;
 
-/// 字母组合拼音:预编辑、每页 5 个候选、按键都被处理、请求带上会话。
+/// Alphabetic pinyin: preedit, 5 candidates per page, every key is handled, and requests carry the session.
 #[test]
 fn composing() {
     let c = Ctx::new();
@@ -56,7 +56,7 @@ fn composing() {
     );
 }
 
-/// 上下键移动高亮:高亮跟随 Gateway 返回的 highlight_in_page。
+/// Up and Down move the highlight: the highlight follows `highlight_in_page` returned by the Gateway.
 #[test]
 fn highlight_follows_the_gateway() {
     let c = Ctx::new();
@@ -76,8 +76,8 @@ fn highlight_follows_the_gateway() {
     assert_eq!(c.keys_sent(), [0x4E, 0x49, 0x28, 0x28, 0x26]);
 }
 
-/// PgDn、PgUp 翻页:发 PinyinKey(0x22)、PinyinKey(0x21),新页由 Gateway 给出。
-/// '=' 和 '-' 不是翻页键:原样发给 Gateway,Gateway 说未处理时交还应用、组合不变。
+/// PgDn and PgUp turn the page: they send PinyinKey(0x22) and PinyinKey(0x21), and the Gateway gives the new page.
+/// '=' and '-' are not page-turn keys: they are sent to the Gateway as is; when the Gateway says unhandled, the key is passed back to the application and the composition is unchanged.
 #[test]
 fn paging_goes_through_pinyin_key() {
     let c = Ctx::new();
@@ -120,7 +120,7 @@ fn paging_goes_through_pinyin_key() {
     assert_eq!(c.gw.count("PinyinSelect"), 0);
 }
 
-/// 空格上屏高亮项:发 PinyinKey(0x20),不发 PinyinSelect。Gateway 选中高亮项并回上屏结果。
+/// Space commits the highlighted item: sends PinyinKey(0x20), not PinyinSelect. The Gateway selects the highlighted item and returns the commit result.
 #[test]
 fn space_commits_what_the_gateway_answers() {
     let c = Ctx::new();
@@ -151,7 +151,7 @@ fn space_commits_what_the_gateway_answers() {
     assert!(!c.session.pinyin_composing(), "the composition is over");
 }
 
-/// 跨页高亮后空格:翻到第二页,高亮第二页的第二个候选(妮),空格仍发 PinyinKey(0x20)。
+/// Space after a highlight across pages: turns to the second page, highlights the second candidate there (妮), and space still sends PinyinKey(0x20).
 #[test]
 fn space_after_a_cross_page_highlight() {
     let c = Ctx::new();
@@ -172,7 +172,7 @@ fn space_after_a_cross_page_highlight() {
     assert_eq!(c.gw.count("PinyinSelect"), 0);
 }
 
-/// 数字键:该页有的候选才上屏;该页没有的数字被吞掉,不发请求,组合不变。
+/// Digit keys: only a candidate on the current page is committed; a digit with no candidate on this page is swallowed, sends no request, and the composition is unchanged.
 #[test]
 fn digits_select_only_what_the_page_has() {
     let c = Ctx::new();
@@ -210,7 +210,7 @@ fn digits_select_only_what_the_page_has() {
     );
 }
 
-/// 部分上屏后空格:剩余拼音留在预编辑,候选重新生成;两次空格都发 PinyinKey(0x20)。
+/// Space after a partial commit: the remaining pinyin stays in the preedit and the candidates are regenerated; both spaces send PinyinKey(0x20).
 #[test]
 fn partial_commit_keeps_the_rest_of_the_pinyin() {
     let c = Ctx::new();
@@ -238,7 +238,7 @@ fn partial_commit_keeps_the_rest_of_the_pinyin() {
     assert_eq!(c.gw.count("PinyinSelect"), 0);
 }
 
-/// 退格:交给 Gateway(VK_BACK 0x08);组合为空后退格交还应用。
+/// Backspace: handed to the Gateway (VK_BACK 0x08); once the composition is empty, backspace is passed back to the application.
 #[test]
 fn backspace_belongs_to_the_gateway_until_the_composition_is_empty() {
     let c = Ctx::new();
@@ -266,7 +266,7 @@ fn backspace_belongs_to_the_gateway_until_the_composition_is_empty() {
     assert_eq!(c.keys_sent().len(), before, "and sends no request");
 }
 
-/// Esc:发 PinyinKey(0x1B),由 Gateway 清空组合,键被吞掉;没有组合时交还应用,不发请求。插件不在本地清空,也不发 PinyinReset。
+/// Esc: sends PinyinKey(0x1B); the Gateway clears the composition and the key is swallowed; with no composition it is passed back to the application and no request is sent. The plugin does not clear locally and does not send PinyinReset.
 #[test]
 fn escape_is_sent_to_the_gateway() {
     let c = Ctx::new();
@@ -285,7 +285,7 @@ fn escape_is_sent_to_the_gateway() {
     assert_eq!(c.gw.count("PinyinReset"), 0);
 }
 
-/// 未处理的键:没有组合时的无关键不发请求;组合中 Gateway 说未处理时交还应用且组合不变。
+/// Unhandled keys: an unrelated key with no composition sends no request; during composition, when the Gateway says unhandled, the key is passed back to the application and the composition is unchanged.
 #[test]
 fn unhandled_keys_go_back_to_the_application() {
     let c = Ctx::new();
@@ -326,7 +326,7 @@ fn unhandled_keys_go_back_to_the_application() {
     assert_eq!(c.preedit(), "ni", "the preedit survives those keys");
 }
 
-/// 按键路由表(与 `map_key_sym` 和 Gateway 的键路径一致)。
+/// Key routing table (consistent with `map_key_sym` and the Gateway key path).
 #[rustfmt::skip]
 const FORWARDED: [(&str, u32); 30] = [
     ("BackSpace", 0x08), ("Tab", 0x09), ("Return", 0x0D), ("KP_Enter", 0x0D), ("Escape", 0x1B),
@@ -369,7 +369,7 @@ fn every_key_in_the_routing_table_reaches_the_gateway_only_while_composing() {
     assert_eq!(c.preedit(), "ni");
     assert_eq!(c.candidates(), first_page(&NI));
 
-    // 表外的键(没有虚拟键):组合中也不发给 Gateway。
+    // Keys outside the table (no virtual key): not sent to the Gateway, even during composition.
     let outside = c.keys_sent().len();
     for name in ["F1", "Caps_Lock", "KP_Add"] {
         assert!(
@@ -381,7 +381,7 @@ fn every_key_in_the_routing_table_reaches_the_gateway_only_while_composing() {
     assert_eq!(c.preedit(), "ni");
 }
 
-/// Gateway 返回 CAPABILITY_UNAVAILABLE:按键交还应用,组合丢弃;下一次按键重试;会话不重开。
+/// The Gateway returns CAPABILITY_UNAVAILABLE: the key is passed back to the application and the composition is dropped; the next key retries; the session is not reopened.
 #[test]
 fn capability_unavailable_drops_the_composition_and_keeps_the_session() {
     let c = Ctx::new();
@@ -421,7 +421,7 @@ fn capability_unavailable_drops_the_composition_and_keeps_the_session() {
     assert_eq!(c.gw.count("PinyinKey"), 4);
 }
 
-/// 传输失败(OpenSession 失败):按键交还应用;下一次按键重新打开会话。
+/// Transport failure (OpenSession fails): the key is passed back to the application; the next key reopens the session.
 #[test]
 fn transport_failure_is_retried_on_the_next_key() {
     let c = Ctx::new();
@@ -448,7 +448,7 @@ fn transport_failure_is_retried_on_the_next_key() {
     assert_eq!(c.gw.calls_of("PinyinKey").last().unwrap().session_id, "s-2");
 }
 
-/// 没有服务端(地址有效):按键交还应用,不崩溃,每次按键都在有限时间内返回。
+/// No server (address valid): the key is passed back to the application, nothing crashes, and each key returns within a bounded time.
 #[test]
 fn gateway_down_returns_within_bounded_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -472,7 +472,7 @@ fn gateway_down_returns_within_bounded_time() {
     assert_eq!(host.shown_preedit(), "");
 }
 
-/// Gateway 不在时间内回答:同步调用有截止时间,按键交还应用,主线程不会卡死。
+/// The Gateway does not answer in time: synchronous calls have a deadline, the key is passed back to the application, and the main thread does not hang.
 #[test]
 fn a_late_answer_goes_to_the_application_at_the_deadline() {
     let c = Ctx::new();
@@ -498,8 +498,8 @@ fn a_late_answer_goes_to_the_application_at_the_deadline() {
     assert_eq!(c.preedit(), "");
 }
 
-/// 组合在 Gateway 上丢失:UNHANDLED 结果带 composition_lost 时清空预编辑;之后用户能继续输入;
-/// 翻页键得到业务错误 STALE_CANDIDATES 时清空组合并交还按键。
+/// The composition is lost on the Gateway: an UNHANDLED result with composition_lost clears the preedit; afterwards the user can keep typing;
+/// a page-turn key that gets the business error STALE_CANDIDATES clears the composition and hands the key back.
 #[test]
 fn a_lost_composition_is_cleared() {
     let c = Ctx::new();
@@ -531,7 +531,7 @@ fn a_lost_composition_is_cleared() {
     );
 }
 
-/// composition_lost 随 COMPOSING 结果一起到达:先清空旧预编辑和候选,再显示新结果的预编辑和候选。
+/// composition_lost arrives together with a COMPOSING result: first clear the old preedit and candidates, then show the preedit and candidates of the new result.
 #[test]
 fn lost_together_with_a_new_composing_result_shows_the_new_result() {
     let c = Ctx::new();
@@ -554,7 +554,7 @@ fn lost_together_with_a_new_composing_result_shows_the_new_result() {
     assert_eq!(c.cursor(), 1);
 }
 
-/// 失焦、切换输入法:重置组合(PinyinReset)并关闭会话(CloseSession),先后顺序如此;再次输入时开新会话。
+/// Focus out and input method switch: resets the composition (PinyinReset) and closes the session (CloseSession), in that order; the next input opens a new session.
 #[test]
 fn release_resets_then_closes_and_the_next_key_opens_a_new_session() {
     let c = Ctx::new();
@@ -587,7 +587,7 @@ fn release_resets_then_closes_and_the_next_key_opens_a_new_session() {
     assert_eq!(c.gw.calls_of("PinyinKey").last().unwrap().session_id, "s-2");
 }
 
-/// 应用重置输入框:组合清空(PinyinReset),会话保留(不 CloseSession)。
+/// The application resets the input box: the composition is cleared (PinyinReset), the session is kept (no CloseSession).
 #[test]
 fn an_application_reset_keeps_the_session() {
     let c = Ctx::new();
@@ -609,7 +609,7 @@ fn an_application_reset_keeps_the_session() {
     );
 }
 
-/// 输入上下文销毁(控制器销毁):组合重置并关闭会话,先 PinyinReset 后 CloseSession。
+/// Input context destroyed (controller destroyed): resets the composition and closes the session, PinyinReset first, then CloseSession.
 #[test]
 fn dropping_the_controller_resets_and_closes() {
     let Ctx {
@@ -638,7 +638,7 @@ fn dropping_the_controller_resets_and_closes() {
     drop(host);
 }
 
-/// 点击候选窗的一行:与按数字键相同,上屏该行。
+/// Clicking a row of the candidate window: the same as pressing the digit key, it commits that row.
 #[test]
 fn clicking_a_row_selects_it() {
     let c = Ctx::new();
@@ -656,11 +656,11 @@ fn clicking_a_row_selects_it() {
     assert_eq!(selects.len(), 1);
     assert_eq!(selects[0].index_in_page, 1);
 
-    // 没有组合时的点击什么也不做。
+    // A click with no composition does nothing.
     c.ctl.pick_row(0);
     assert_eq!(c.gw.count("PinyinSelect"), 1);
 
-    // 组合中,越界的行(负数、页里没有的行)什么也不做;页里有的行照常选。
+    // During composition, a row out of range (negative, or not on the page) does nothing; a row on the page is selected as usual.
     c.gw.pinyin_key.push(key_ok(result(
         Out::Composing,
         "",
@@ -685,7 +685,7 @@ fn clicking_a_row_selects_it() {
     assert_eq!(c.gw.calls_of("PinyinSelect")[1].index_in_page, 2);
 }
 
-/// Enter:组合中发 PinyinKey(0x0D)。带上屏文字则上屏、组合清空;未处理则交还应用、组合不变。没有组合时不开会话、不发请求。
+/// Enter: during composition sends PinyinKey(0x0D). If it carries commit text, it commits and the composition is cleared; if unhandled, it is passed back and the composition is unchanged. With no composition, no session is opened and no request is sent.
 #[test]
 fn enter() {
     let c = Ctx::new();
@@ -723,7 +723,7 @@ fn enter() {
     assert_eq!(c.keys_sent(), [0x4E, 0x0D, 0x4E, 0x0D]);
 }
 
-/// UNKNOWN_SESSION:Gateway 不再认得这个会话。按键交还应用,本地组合丢弃;下一次按键重新 OpenSession。
+/// UNKNOWN_SESSION: the Gateway no longer recognizes this session. The key is passed back to the application and the local composition is dropped; the next key reopens the session with OpenSession.
 #[test]
 fn unknown_session_reopens_on_the_next_key() {
     let c = Ctx::new();
@@ -767,7 +767,7 @@ fn contains_word(text: &str, word: &str) -> bool {
     false
 }
 
-/// 日志不得含拼音字母和候选文字:用 zqxv 这个不像任何拼音的序列组合,预编辑显示它;核心写的每条日志里都不能出现它。
+/// The log must not contain pinyin letters or candidate text: compose with the zqxv sequence (which looks like no pinyin) shown in the preedit; no log line written by the core may contain it.
 #[test]
 fn logs_hold_no_pinyin_and_no_candidates() {
     let c = Ctx::new();
@@ -785,7 +785,7 @@ fn logs_hold_no_pinyin_and_no_candidates() {
         "the probe sequence is shown as the preedit"
     );
 
-    // 让日志里真的有内容:一次传输失败、一次丢失、一次业务错误。
+    // Make the log actually contain content: one transport failure, one loss, one business error.
     c.gw.pinyin_key.push(key_error(Code::UnknownSession));
     c.press("a");
     c.gw.open_session.push(open_ok("s-2"));
@@ -805,12 +805,12 @@ fn logs_hold_no_pinyin_and_no_candidates() {
             );
         }
     }
-    // 自检:词边界匹配找得到完整的词,忽略藏在别的词里的子串。
+    // Self-check: word-boundary matching finds the complete word, ignoring substrings hidden inside other words.
     assert!(contains_word("pinshuo: preedit ni", "ni") && contains_word("x:n", "n"));
     assert!(!contains_word("Loaded addon unicode", "ni") && !contains_word("ning", "n"));
 }
 
-/// 语音进行中:拼音键不处理,不发请求。
+/// Voice in progress: pinyin keys are not handled and no request is sent.
 #[test]
 fn voice_in_progress_blocks_pinyin_keys() {
     let c = Ctx::new();
@@ -824,7 +824,7 @@ fn voice_in_progress_blocks_pinyin_keys() {
     assert!(c.press("n"));
 }
 
-/// 面板版本:每次重画都加一,语音据此判断自己的短提示还有没有效。
+/// Panel version: incremented on every redraw; voice uses it to tell whether its own short hint is still valid.
 #[test]
 fn every_render_bumps_the_panel_epoch() {
     let c = Ctx::new();

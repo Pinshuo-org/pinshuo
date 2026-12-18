@@ -1,11 +1,11 @@
-# 构建和测试镜像:原生 fcitx5 前端(frontends/fcitx5)。
-# 宿主只需要 podman,这里装的 fcitx5-devel、cmake、Rust 工具链都只在镜像里。
-# 构建:frontends/fcitx5/tests/run-in-container.sh load(脚本会调用 podman build -t pinshuo-fcitx5-test)。
+# Build and test image: the native fcitx5 frontend (frontends/fcitx5).
+# The host only needs podman; the fcitx5-devel, cmake and Rust toolchain installed here exist only inside the image.
+# Build: frontends/fcitx5/tests/run-in-container.sh load (the script calls podman build -t pinshuo-fcitx5-test).
 #
-# gRPC 和 protobuf 不再需要:它们在 Rust 一侧(tonic、prost,静态链进 libpinshuo_fcitx5_core.so);protoc 由 protoc-bin-vendored 自带。
+# gRPC and protobuf are no longer needed: they live on the Rust side (tonic, prost, statically linked into libpinshuo_fcitx5_core.so); protoc is bundled via protoc-bin-vendored.
 FROM registry.fedoraproject.org/fedora:45
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only when the NAS is reachable (3-second probe; skipped automatically on the internet and in CI; no intranet address is left in the image). --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \

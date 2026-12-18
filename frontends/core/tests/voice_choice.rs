@@ -1,5 +1,5 @@
-//! 多引擎:通道、选择卡、选择卡键盘接管、鼠标点选、选中率条(决策 0007)。
-//! 对应 C++ `voice-core-harness.cpp` 的 choice-keysyms、choice-fallback-preedit、choice-digit、choice-move-confirm、
+//! Multi-engine: lanes, choice card, keyboard takeover by the choice card, mouse picks, and the selection rate bar (decision 0007).
+//! Corresponds to C++ `voice-core-harness.cpp`: choice-keysyms, choice-fallback-preedit, choice-digit, choice-move-confirm,
 //! choice-esc-cancel、choice-swallows-keys、choice-stale、choice-session-gone、choice-while-held、choice-lanes-one-engine、
 //! choice-ui-scene、choice-record、choice-mouse。
 
@@ -41,7 +41,7 @@ fn kind_of(sym: u32, shift: bool, chord: bool) -> ChoiceKey {
     choice_key_from_keysym(sym, shift, chord)
 }
 
-// 键符号表:数字(含小键盘)、方向键、Tab、回车、Esc、修饰键;带 Ctrl/Alt/Super 的数字不算选择。
+// Key symbol table: digits (including the keypad), arrow keys, Tab, Enter, Esc, modifier keys; digits with Ctrl/Alt/Super do not count as a choice.
 #[test]
 fn choice_keysyms() {
     let k = |sym: u32| kind_of(sym, false, false);
@@ -59,7 +59,7 @@ fn choice_keysyms() {
     assert!(kind_of(0x32, false, true).kind == K::Other, "Ctrl/Alt/Super with a digit is other, not a pick");
 }
 
-// 多引擎、没有辅助进程:通道和选择卡画在预编辑里,格式固定。
+// Multiple engines, no helper process: lanes and the choice card are drawn in the preedit, in a fixed format.
 #[test]
 fn choice_fallback_preedit() {
     let r = rig();
@@ -83,7 +83,7 @@ fn choice_fallback_preedit() {
     assert!(!r.host.log_contains("你好") && !r.host.log_contains("你号"), "no recognized text in any log line");
 }
 
-// 数字键选中并确认;确认之后到 SpeechFinal 之前的键只吞掉;SpeechFinal 上屏并结束面板。
+// A digit key selects and confirms; keys after confirmation and before SpeechFinal are only swallowed; SpeechFinal commits and ends the panel.
 #[test]
 fn choice_digit() {
     let r = rig();
@@ -116,7 +116,7 @@ fn choice_digit() {
     assert!(!r.voice.handle_choice_key(key_of(K::Digit, 1)), "with no choice open the keys go back to the application");
 }
 
-// 下、Tab、上 移动高亮(本地立即变),每次都发 MOVE;Enter 确认高亮项。
+// Down, Tab, Up move the highlight (it changes locally at once), each one sends MOVE; Enter confirms the highlighted item.
 #[test]
 fn choice_move_confirm() {
     let r = rig();
@@ -137,7 +137,7 @@ fn choice_move_confirm() {
         moves.len() == 3 && moves[0].action == move_action && moves[0].index == 1 && moves[1].index == 0 && moves[2].index == 1 && moves[2].choice_id == 7,
         "each move sends MOVE for the new index with choice 7"
     );
-    // Gateway 的回推确认高亮(倒计时已停止):这次不改变画面。
+    // The Gateway pushes back the confirmed highlight (the countdown has stopped): this changes nothing on screen.
     r.gw.push_event(ev_choice(7, &two_items(), 1, 0, 0, &[]));
     assert!(
         r.pump_until(|| r.voice.choice_active()) && r.host.preedit() == "1 豆包:你好  [2 讯飞:你号]",
@@ -152,7 +152,7 @@ fn choice_move_confirm() {
     assert!(all[3].seq > all[2].seq, "CONFIRM is sent after the last MOVE");
 }
 
-// Esc 取消:SpeechCancel,不上屏;会话随 shutdown 关闭。
+// Esc cancels: SpeechCancel, nothing is committed; the session closes with shutdown.
 #[test]
 fn choice_esc_cancel() {
     let r = rig();
@@ -169,7 +169,7 @@ fn choice_esc_cancel() {
     assert_eq!(r.gw.count("CloseSession"), 1, "the session closes cleanly at shutdown");
 }
 
-// 选择卡打开时键盘归语音:非修饰键吞掉、修饰键放行,都不发 RPC。
+// While the choice card is open, the keyboard belongs to voice: non-modifier keys are swallowed, modifier keys pass through, and none send an RPC.
 #[test]
 fn choice_swallows_keys() {
     let r = rig();
@@ -181,7 +181,7 @@ fn choice_swallows_keys() {
     assert!(r.voice.choice_active(), "the choice stays open");
 }
 
-// 过期的选择:编号更小的、已确认之后的、段结束之后的回推都忽略。
+// Stale choices: a push with a smaller number, a push after confirmation, or a push after the segment ended, is ignored.
 #[test]
 fn choice_stale() {
     let r = rig();
@@ -189,15 +189,15 @@ fn choice_stale() {
     push_choose_ok(&r.gw);
     r.start_choice(5, &two_items(), 0, 0);
     r.gw.push_event(ev_choice(4, &[item(&["doubao"], "旧"), item(&["xunfei"], "旧二")], 1, 3000, 0, &[]));
-    r.gw.push_event(ev_marker()); // 标记:之前那条已处理。它不画任何东西,所以能看出旧选择有没有被画出来
+    r.gw.push_event(ev_marker()); // marker: the earlier one has been handled. It draws nothing, so we can tell whether the old choice was drawn
     assert!(r.pump_until(|| r.host.log_contains(MARKER_LOG)), "the marker event is handled after the older choice");
     assert!(!r.host.preedit().contains('旧') && !r.host.shown().iter().any(|s| s.contains('旧')), "the older choice never reaches the preedit");
     assert_eq!(r.host.preedit(), "[1 豆包:你好]  2 讯飞:你号", "the current choice is kept as it was");
-    r.gw.push_event(ev_choice(5, &two_items(), 1, 0, 0, &[])); // 同一个编号的回推:更新高亮
+    r.gw.push_event(ev_choice(5, &two_items(), 1, 0, 0, &[])); // a push with the same number: updates the highlight
     assert!(r.pump_until(|| r.host.preedit() == "1 豆包:你好  [2 讯飞:你号]"), "an update of the open choice is applied");
     assert!(r.voice.handle_choice_key(key_of(K::Digit, 1)), "digit 1 confirms");
     assert!(r.pump_until(|| choose_calls(&r).len() == 1), "one CONFIRM is sent");
-    // 已确认、等 SpeechFinal 的时候,同一个选择的回推不能再打开它。
+    // While confirmed and waiting for SpeechFinal, a push for the same choice must not reopen it.
     r.gw.push_event(ev_choice(5, &two_items(), 0, 3000, 0, &[]));
     assert!(
         r.pump_until(|| choose_calls(&r).len() == 1 && r.voice.choice_active()),
@@ -211,7 +211,7 @@ fn choice_stale() {
     r.gw.push_event(ev_final("你号"));
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
     r.pump_until(|| !r.voice.active());
-    // 段结束之后迟到的选择:忽略。用一个语音错误做标记(它在段外会显示提示)。
+    // A late choice after the segment ended: ignored. Use a voice error as the marker (outside the segment it shows a hint).
     r.gw.push_event(ev_choice(6, &two_items(), 0, 3000, 0, &[]));
     r.gw.push_event(ev_error(pb::ClientErrorCode::CapabilityUnavailable));
     assert!(r.pump_until(|| r.host.preedit() == "语音不可用"), "the marker error is handled after the late choice");
@@ -219,7 +219,7 @@ fn choice_stale() {
     assert_eq!(r.host.commits(), vec!["你号".to_string()], "only the one final result is committed");
 }
 
-// 确认时 Gateway 说没有这次选择(UNKNOWN_SESSION):面板收起,段结束,不留选择。
+// Confirm when the Gateway says this choice does not exist (UNKNOWN_SESSION): the panel collapses, the segment ends, no choice is left.
 #[test]
 fn choice_session_gone() {
     let r = rig();
@@ -233,7 +233,7 @@ fn choice_session_gone() {
     assert!(!r.voice.handle_choice_key(key_of(K::Digit, 1)), "after that the keys belong to the application");
 }
 
-// 语音键还按着时选择出现:抬起不再送到语音(键盘归选择卡),之后的新一段要能正常开始。
+// The choice appears while the voice key is still held: the release is no longer sent to voice (the keyboard belongs to the choice card), and a new segment afterwards must start normally.
 #[test]
 fn choice_while_held() {
     let r = rig();
@@ -255,7 +255,7 @@ fn choice_while_held() {
     assert!(r.voice.pressed() && r.gw.count("SpeechPress") == 2, "the next press starts a new segment (not taken for auto-repeat)");
 }
 
-// 通道快照:单独的一条不算多引擎(不画通道)。
+// Lane snapshot: a single lane does not count as multiple engines (no lanes are drawn).
 #[test]
 fn choice_lanes_one_engine() {
     let r = rig();
@@ -265,7 +265,7 @@ fn choice_lanes_one_engine() {
     assert!(r.pump_until(|| r.host.preedit() == "草稿"), "a single lane does not replace the single-engine preedit");
 }
 
-// 界面辅助进程:通道进 Scene.voice.lanes;选择卡进 Scene.voice.choice;移动高亮后倒计时为 0。
+// Helper process: lanes go into Scene.voice.lanes; the choice card goes into Scene.voice.choice; after moving the highlight the countdown is 0.
 #[test]
 fn choice_ui_scene() {
     isolate_config();
@@ -313,8 +313,8 @@ fn choice_ui_scene() {
     assert!(!r.host.warning_contains("你好"), "no recognized text in warnings");
 }
 
-// 选中率条的数据:SpeechLanes.record 进通道 Scene 的 voice.record;选择卡没带 record 时沿用通道带来的,带了就用新的;
-// 没有历史时(空)Scene 里也是空的。
+// Data for the selection rate bar: SpeechLanes.record goes into the lane Scene's voice.record; the choice card, if it has no record, reuses the one the lanes carried; if it has one, the new one is used;
+// with no history (empty), the Scene is also empty.
 #[test]
 fn choice_record() {
     isolate_config();
@@ -333,11 +333,11 @@ fn choice_record() {
         }
         out
     };
-    // 没有历史:通道 Scene 不带 record。
+    // No history: the lane Scene carries no record.
     r.gw.push_event(ev_lanes(&[lane("doubao", pb::LaneState::Listening, "你"), lane("xunfei", pb::LaneState::Listening, "你")], &[]));
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.lanes.len() == 2)), "the lanes scene is shown");
     assert!(ui.helper().scenes().last().unwrap().record.is_empty(), "no history: the lanes scene carries no record");
-    // 有历史:每个引擎一项,顺序与通道快照带来的一致。
+    // With history: one entry per engine, in the order the lane snapshot carried.
     r.gw.push_event(ev_lanes(
         &[lane("doubao", pb::LaneState::Recognizing, "你好"), lane("xunfei", pb::LaneState::Recognizing, "你号")],
         &[rec("doubao", 5, 3), rec("xunfei", 5, 2)],
@@ -345,11 +345,11 @@ fn choice_record() {
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.record.len() == 2)), "the lanes record reaches Scene.voice.record");
     assert!(record_of("doubao") == (5, 3) && record_of("xunfei") == (5, 2), "picks and won are carried per engine");
     assert_eq!(ui.helper().scenes().last().unwrap().record[0].engine_id, "doubao", "the record keeps the engines' order");
-    // 选择卡没带 record:沿用通道的(选择卡出现时界面还要画这一条)。
+    // The choice card carries no record: reuse the lanes' (the choice card appears while the UI still draws this one).
     r.gw.push_event(ev_choice(7, &two_items(), 0, 3000, 1, &[]));
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.has_choice)), "the choice scene is shown");
     assert_eq!(record_of("doubao"), (5, 3), "a choice without a record keeps the last known one");
-    // 选择卡带了新的 record:用新的(Gateway 回推时的更新)。
+    // The choice card carries a new record: use it (an update pushed by the Gateway).
     r.gw.push_event(ev_choice(7, &two_items(), 1, 0, 1, &[rec("doubao", 6, 3), rec("xunfei", 6, 3)]));
     assert!(
         r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.has_choice && s.choice.highlight == 1)),
@@ -359,7 +359,7 @@ fn choice_record() {
     assert!(!r.host.warning_contains("你好"), "no recognized text in warnings");
 }
 
-// 鼠标:辅助进程报告点了选择卡的第 2 项 -> CONFIRM。过期的 scene_seq 忽略。
+// Mouse: the helper process reports a click on item 2 of the choice card -> CONFIRM. A stale scene_seq is ignored.
 #[test]
 fn choice_mouse() {
     isolate_config();
@@ -395,8 +395,8 @@ fn choice_mouse() {
     assert_eq!(r.host.commits(), vec!["你号".to_string()], "the clicked text is committed");
 }
 
-// 鼠标:识别还在进行时(选择卡出现之前)点对比面板的一路通道 -> PICK_LANE,带那一路的引擎标识。
-// 没有文字的通道、没画过通道的 scene_seq、选择卡出现之后的点击都忽略。
+// Mouse: while recognition is still in progress (before the choice card appears), a click on one lane of the comparison panel -> PICK_LANE, carrying that lane's engine id.
+// A lane with no text, a scene_seq for a lane that was never drawn, and clicks after the choice card appears are all ignored.
 #[test]
 fn lane_mouse_picks_that_engine_at_once() {
     isolate_config();
@@ -430,7 +430,7 @@ fn lane_mouse_picks_that_engine_at_once() {
         calls[0].action == pb::ChooseAction::PickLane as i32 && calls[0].engine_id == "doubao",
         "the click picks the first engine (the other clicks were ignored)"
     );
-    // 已经发出的点选在 SpeechFinal 之前不会再发第二次。
+    // A pick already sent is not sent a second time before SpeechFinal.
     assert!(ui.helper().push_lane_picked(lanes_seq, 0), "a second click is sent");
     r.pump_until(|| false);
     assert_eq!(choose_calls(&r).len(), 1, "no second SpeechChoose while the first is pending");
@@ -441,10 +441,10 @@ fn lane_mouse_picks_that_engine_at_once() {
 }
 
 // ---------------------------------------------------------------------------
-// 双击录音键:不录音,重新打开上一次的选择卡(决策 0030)
+// Double-tap the record key: does not record; reopens the last choice card (decision 0030)
 // ---------------------------------------------------------------------------
 
-/// 第一段语音:按下,选择卡出现,数字 1 确认,上屏"你好世界"。结束后本会话里出现过选择卡。
+/// First voice segment: press, the choice card appears, digit 1 confirms and commits "你好世界". Afterwards the choice card has appeared in this session.
 fn finish_first_choice(r: &Rig) {
     r.begin_segment();
     r.start_choice(5, &two_items(), 0, 1);
@@ -455,7 +455,7 @@ fn finish_first_choice(r: &Rig) {
     assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the first segment ends");
 }
 
-/// 点按:按下(开一段语音,按下就录)后马上松开,浮层从未画出。
+/// Tap: press (starts a voice segment, which records on press), then release at once; the overlay is never drawn.
 fn tap(r: &Rig) {
     push_speech_press_ok(&r.gw);
     push_speech_release_ok(&r.gw);
@@ -477,7 +477,7 @@ fn double_tap_reopens_the_previous_choice_instead_of_recording() {
     assert_eq!(r.gw.count("SpeechReopenChoice"), 1, "it asks the Gateway for the previous choice");
     assert_eq!(r.gw.count("SpeechPress"), 2, "and does not start another recording");
 
-    // 被结束的点按那一段的迟到事件先到,然后才是重新打开的选择卡:前者不能把后者收掉。
+    // The late events of the tapped segment that was ended arrive first, then the reopened choice card: the former must not close the latter.
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
     r.gw.push_event(ev_no_speech());
     r.gw.push_event(ev_choice(6, &two_items(), 0, 0, 1, &[]));
@@ -486,7 +486,7 @@ fn double_tap_reopens_the_previous_choice_instead_of_recording() {
     assert_eq!(r.host.preedit(), "[1 豆包:你好]  2 讯飞:你号  (1 处不同)", "the same items, highlight on the one picked last time");
     assert!(r.host.commits().len() == 1, "nothing is inserted yet");
 
-    // 选另一项:只插入新文字(不删旧的),然后收起。
+    // Pick the other item: only inserts the new text (does not delete the old), then collapses.
     push_choose_ok(&r.gw);
     assert!(r.voice.handle_choice_key(key_of(K::Digit, 2)), "digit 2 picks the other text");
     let chosen: Vec<_> = choose_calls(&r).into_iter().filter(|c| c.choice_id == 6).collect();
@@ -542,7 +542,7 @@ fn double_tap_with_nothing_to_reopen_falls_back_to_a_normal_press() {
     assert_eq!(r.gw.count("SpeechPress"), 1, "the tap's segment is still the only one");
 }
 
-// 按下时 SpeechPress 阻塞主线程,浮层定时器可能先于松开事件触发:这样的点按照样算点按,双击照样成立。
+// On press SpeechPress blocks the main thread, so the overlay timer may fire before the release event: a tap like this still counts as a tap, and double-tap still holds.
 #[test]
 fn a_tap_whose_overlay_timer_fired_first_still_counts() {
     let r = rig();
@@ -551,7 +551,7 @@ fn a_tap_whose_overlay_timer_fired_first_still_counts() {
     push_speech_press_ok(&r.gw);
     push_speech_release_ok(&r.gw);
     assert!(r.voice.pressed());
-    r.host.fire_all_timers(); // 150 ms 的浮层定时器先到:"正在聆听"已经画出
+    r.host.fire_all_timers(); // the 150 ms overlay timer fires first: "listening" is already drawn
     assert!(r.voice.released(), "the release is consumed");
     push_reopen_ok(&r.gw);
     assert!(r.voice.pressed(), "the second press is consumed");

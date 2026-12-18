@@ -1,4 +1,4 @@
-//! 二进制本身:没有 Gateway 地址时明确报错退出,不用默认地址。
+//! The binary itself: with no Gateway address it exits with an explicit error and does not use the default address.
 use std::process::Command;
 
 fn proxy() -> Command {

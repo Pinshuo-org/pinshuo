@@ -1,10 +1,10 @@
-//! IBus 引擎端到端测试:真实的 `ibus-daemon`(容器里临时起)+ 真实构建的 `ibus-engine-pinshuo` + 假 Gateway(真 gRPC,脚本应答)
-//! + 假界面辅助进程。本进程扮演应用:创建输入上下文、设全局引擎、发按键,记录引擎发回的上屏、预编辑和候选表信号,
-//! 断言它们和 Gateway、辅助进程收到的请求。
+//! IBus engine end-to-end test: a real `ibus-daemon` (started temporarily in the container) + the real build of `ibus-engine-pinshuo` + a fake Gateway (real gRPC, scripted replies)
+//! + a fake UI helper process. This process plays the application: it creates the input context, sets the global engine, sends keys, and records the commit, preedit and candidate table signals the engine sends back,
+//! and asserts them against the requests the Gateway and the helper received.
 //!
-//! 用法:`ibus-harness <场景> <假 Gateway 的 socket 路径>`。引擎进程由守护进程按组件文件启动,
-//! 它继承守护进程的环境,所以 `run-in-container.sh` 在启动守护进程前就设好 `PINSHUO_GATEWAY_ADDR`。
-//! 假 Gateway 和假辅助进程是核心 crate 的测试装置(`frontends/core/tests/common`),原样引入,不另写一份。
+//! Usage: `ibus-harness <scenario> <fake Gateway socket path>`. The engine process is started by the daemon from the component file,
+//! and inherits the daemon's environment, so `run-in-container.sh` sets `PINSHUO_GATEWAY_ADDR` before starting the daemon.
+//! The fake Gateway and fake helper process are test fixtures of the core crate (`frontends/core/tests/common`), included as they are rather than duplicated.
 
 #[path = "../../../core/tests/common/fake_gateway.rs"]
 mod fake_gateway;
@@ -28,7 +28,7 @@ const SCENARIO_SECONDS: u64 = 60;
 
 static FAILURES: AtomicUsize = AtomicUsize::new(0);
 
-/// 打印一项断言的结果。失败只记数,场景继续往下跑(与旧 C++ harness 一致)。
+/// Prints the result of one assertion. A failure only increments the count; the scenario keeps running (as in the old C++ harness).
 pub fn check(ok: bool, what: &str) {
     println!("{} {what}", if ok { "PASS" } else { "FAIL" });
     if !ok {
@@ -36,11 +36,11 @@ pub fn check(ok: bool, what: &str) {
     }
 }
 
-/// 一个场景用到的东西。
+/// What a scenario uses.
 pub struct Ctx {
     pub app: client::App,
     pub gw: FakeGateway,
-    /// 假界面辅助进程;只有要求辅助进程的场景才起。
+    /// Fake UI helper process; only started for scenarios that need the helper.
     pub helper: Option<FakeHelper>,
 }
 
@@ -50,7 +50,7 @@ impl Ctx {
     }
 }
 
-/// 场景卡住时把进程杀掉并报失败,不让一个坏场景拖住整套测试。
+/// If a scenario hangs, kill the process and report failure, so one bad scenario does not stall the whole test run.
 fn arm_watchdog(seconds: u64) -> Arc<AtomicBool> {
     let disarmed = Arc::new(AtomicBool::new(false));
     let flag = disarmed.clone();
@@ -93,7 +93,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         };
         if scenario.name == "toolbar-unsupported" {
-            // 在引擎连上来之前就声明没有这两项能力。
+            // Declare that these two capabilities are absent before the engine connects.
             h.toolbar.store(false, Ordering::SeqCst);
             h.settings_panel.store(false, Ordering::SeqCst);
         }

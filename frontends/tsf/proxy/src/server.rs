@@ -1,8 +1,8 @@
-//! 服务端:接受连接,把所有连接的所有工作投递到一个主循环线程顺序执行。
-//! 对应 C++ 的 main-loop.h 与 ProxyServer。
+//! Server: accepts connections and dispatches all work of all connections to one main-loop thread, which runs it sequentially.
+//! Corresponds to the C++ main-loop.h and ProxyServer.
 //!
-//! 输入法核心要求"全部在一个线程上调用":管道读线程只读帧并投递,这里的循环线程是唯一碰
-//! `Connection`、控制器和 Gateway 的线程。
+//! The IME core requires that everything is called on one thread: the pipe reader thread only reads frames and dispatches them; the loop thread here is the only thread that touches
+//! `Connection`, the controller and the Gateway.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -26,13 +26,13 @@ pub enum Job {
     New(u64, Box<dyn FrameWriter>),
     Frame(u64, Vec<u8>),
     Closed(u64),
-    /// 拼音事件流推来的事件:连接号、事件所属的会话、事件。
+    /// Events pushed by the pinyin event stream: connection id, the session the event belongs to, and the event.
     Push(u64, String, PinyinPush),
-    /// 界面辅助进程的回调(经 `UiHost::main_thread_poster` 投递):在主循环线程上执行。
+    /// Callbacks from the UI helper process (posted via `UiHost::main_thread_poster`): run on the main loop thread.
     Call(Box<dyn FnOnce() + Send>),
-    /// 候选卡片的显示状态变了(确认显示、超时、失败):这个连接要按新状态重画系统界面。
+    /// The candidate card's display state changed (display confirmed, timed out, failed): this connection must redraw the system UI according to the new state.
     Redraw(u64),
-    /// 辅助进程启动等待的定时到了:`(连接, 已看过的次数)`。
+    /// Timer for the helper process startup wait fired: `(connection, number of times already seen)`.
     HelperPoll(u64, u32),
     Quit,
 }
@@ -104,13 +104,13 @@ fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbo
                 }
             }
             Job::Closed(id) => {
-                // 连接掉了:Connection 的 Drop 会先 Reset 再 CloseSession
+                // Connection dropped: Connection's Drop runs Reset first, then CloseSession
                 conns.remove(&id);
             }
             Job::Quit => break,
         }
     }
-    // 退出前把还开着的连接都清理掉(Drop)
+    // Before exit, clean up all connections still open (Drop)
     conns.clear();
 }
 
@@ -133,12 +133,12 @@ impl Server {
         Self::start_with_symbols(listener, gateway, default_symbol_source())
     }
 
-    /// 同 `start`,符号模式(全角/半角、中英文标点)的来源由调用方给(测试用)。
+    /// Same as `start`, but the source of symbol mode (full-width/half-width, Chinese/English punctuation) is provided by the caller (for tests).
     pub fn start_with_symbols(listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource) -> Server {
         Self::start_full(listener, gateway, symbols, None)
     }
 
-    /// 带界面辅助进程:候选卡片、悬浮工具栏经 `ui` 显示。`None` 时一切照旧(系统自带的候选窗)。
+    /// With the UI helper process: the candidate card and floating toolbar are shown via `ui`. When `None`, everything is as before (the system candidate window).
     pub fn start_full(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) -> Server {
         let (tx, rx) = channel::<Job>();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -158,7 +158,7 @@ impl Server {
                         Ok(Some(acc)) => {
                             let id = next_id;
                             next_id += 1;
-                            // 先登记连接,再起读线程:同一个通道里 New 一定排在这条连接的 Frame 前面
+                            // Register the connection first, then start the reader thread: on the same channel, New is guaranteed to come before this connection's Frame
                             if acc_tx.send(Job::New(id, acc.writer)).is_err() {
                                 break;
                             }
@@ -177,12 +177,12 @@ impl Server {
         Server { tx, stop_accept, stopping, acceptor: Some(acceptor), looper: Some(looper) }
     }
 
-    /// 可以从别的线程(例如控制台事件的回调)让主循环退出。
+    /// Can be called from another thread (e.g. the console event callback) to make the main loop exit.
     pub fn quit_handle(&self) -> Sender<Job> {
         self.tx.clone()
     }
 
-    /// 阻塞到主循环退出(收到 `Job::Quit`)。
+    /// Blocks until the main loop exits (receives `Job::Quit`).
     pub fn wait(&mut self) {
         if let Some(h) = self.looper.take() {
             let _ = h.join();

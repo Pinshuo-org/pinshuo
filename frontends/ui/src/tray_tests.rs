@@ -1,8 +1,8 @@
-//! 托盘的端到端测试:拉起真正的辅助进程(Qt offscreen + 软件渲染),经界面协议发 `ServiceOverview`,
-//! 检查托盘此刻的内容(`tray-state.json`,QML 在内容落定后写下)。offscreen 平台没有系统托盘,
-//! Wayland 的测试经隔离的 D-Bus 会话检查实际的 StatusNotifierItem,并像桌面那样对图标发 `ContextMenu`(右键)和 `Activate`(左键,没有效果),
-//! 检查状态面板的打开、实时更新、关闭和设置入口(weston 里是没有覆盖层的回退,sway 里是 layer-shell),由容器的 overlay 目标运行。
-//! 状态模型的纯逻辑在 `overview.rs`,图标在 `tray.rs`。需要 Qt 运行库,所以在容器里跑。
+//! End-to-end tray tests: start the real helper process (Qt offscreen + software rendering) and send `ServiceOverview` over the UI protocol,
+//! and check what the tray shows right now (`tray-state.json`, which QML writes once content settles). The offscreen platform has no system tray,
+//! so Wayland tests check the real StatusNotifierItem over an isolated D-Bus session and send `ContextMenu` (right-click) and `Activate` (left-click, no effect) to the icon, as a desktop would,
+//! and check the status panel's open, live update, close and settings entry (weston falls back to no overlay, sway uses layer-shell); run by the container's overlay target.
+//! The pure state-model logic is in `overview.rs`, the icon in `tray.rs`. Needs the Qt runtime, so it runs in a container.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -63,11 +63,11 @@ impl Helper {
         for (key, value) in extra_env {
             command.env(key, value);
         }
-        let child = command.spawn().expect("无法启动 pinshuo-ui");
+        let child = command.spawn().expect("cannot start pinshuo-ui");
         let helper = Helper { child, socket, shots, _dir: dir };
         let deadline = Instant::now() + Duration::from_secs(20);
         while !helper.socket.exists() {
-            assert!(Instant::now() < deadline, "辅助进程 20 秒内没有开始监听");
+            assert!(Instant::now() < deadline, "helper did not start listening within 20 seconds");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         helper
@@ -82,10 +82,10 @@ impl Helper {
                 async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
             }))
             .await
-            .expect("连不上辅助进程")
+            .expect("cannot connect to the helper")
     }
 
-    /// 以前端身份开会话。返回发送端、接收流和 Hello 里的 `tray` 能力。
+    /// Open a session as the frontend. Returns the sender, the receive stream, and the `tray` capability from Hello.
     async fn open(&self) -> (mpsc::Sender<FrontendMessage>, Streaming<HelperMessage>, bool) {
         let (tx, rx) = mpsc::channel(16);
         tx.send(FrontendMessage {
@@ -98,10 +98,10 @@ impl Helper {
         .await
         .unwrap();
         let mut client = UiServiceClient::new(self.channel().await);
-        let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("Session 打不开").into_inner();
+        let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("cannot open Session").into_inner();
         let tray = match inbound.message().await.unwrap().unwrap().message.unwrap() {
-            helper_message::Message::Hello(h) => h.features.expect("Hello 缺 features").tray,
-            other => panic!("期望 HelperHello，收到 {other:?}"),
+            helper_message::Message::Hello(h) => h.features.expect("Hello is missing features").tray,
+            other => panic!("expected HelperHello, got {other:?}"),
         };
         (tx, inbound, tray)
     }
@@ -110,11 +110,11 @@ impl Helper {
 fn app_binary() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
     let path = target.join("debug").join("pinshuo-ui");
-    assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
+    assert!(path.exists(), "cannot find {}; run cargo build first", path.display());
     path
 }
 
-/// 等托盘状态满足条件(状态文件在内容落定后重写)。
+/// Wait until the tray state meets the condition (the state file is rewritten after content settles).
 async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
     let path = dir.join("tray-state.json");
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -124,7 +124,7 @@ async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Valu
                 return v;
             }
         }
-        assert!(Instant::now() < deadline, "12 秒内托盘没有变成「{what}」：{}", std::fs::read_to_string(&path).unwrap_or_default());
+        assert!(Instant::now() < deadline, "tray did not become '{what}' within 12 seconds: {}", std::fs::read_to_string(&path).unwrap_or_default());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -177,21 +177,21 @@ fn healthy() -> ServiceOverview {
 async fn the_tray_follows_the_frontend_and_the_gateway() {
     let helper = Helper::spawn(&[]).await;
 
-    // 还没有前端:托盘照样存在,说明前端没连。
-    let state = wait_state(&helper.shots, "前端未连接", |v| v["tooltip"] == "拼说：前端未连接").await;
+    // No frontend yet: the tray still exists, so the frontend is not connected.
+    let state = wait_state(&helper.shots, "frontend not connected", |v| v["tooltip"] == "拼说：前端未连接").await;
     assert_eq!(state["level"], "unknown");
     assert_eq!(state["enabled"], true);
     assert!(row_texts(&state)[0].contains("前端：未连接"), "{state}");
 
-    // 前端连上,什么也没发:Gateway 还在检查。
+    // Frontend connected, nothing sent yet: Gateway is still being checked.
     let (tx, inbound, tray) = helper.open().await;
-    assert!(tray, "辅助进程必须报告托盘能力，前端才会发状态");
-    let state = wait_state(&helper.shots, "前端已连接", |v| v["tooltip"] == "拼说：正在检查 Gateway").await;
+    assert!(tray, "the helper must report the tray capability, or the frontend will not send state");
+    let state = wait_state(&helper.shots, "frontend connected", |v| v["tooltip"] == "拼说：正在检查 Gateway").await;
     assert_eq!(state["level"], "unknown");
 
-    // Gateway 在线,两个后端都在跑。
+    // Gateway online, both backends running.
     tx.send(overview_message(healthy())).await.unwrap();
-    let state = wait_state(&helper.shots, "一切正常", |v| v["level"] == "ok").await;
+    let state = wait_state(&helper.shots, "all normal", |v| v["level"] == "ok").await;
     assert_eq!(state["tooltip"], "拼说：正常，2 个后端在运行");
     let rows = row_texts(&state);
     assert!(rows.contains(&"Gateway：在线".to_string()), "{rows:?}");
@@ -199,44 +199,44 @@ async fn the_tray_follows_the_frontend_and_the_gateway() {
     assert!(rows.contains(&"豆包：运行中（用于语音） · 容器 · 本地".to_string()), "{rows:?}");
     assert!(rows.contains(&"Fun-ASR：运行中（用于语音） · 容器 · 本地".to_string()), "{rows:?}");
 
-    // 一个后端掉了:黄色,逐个列出。
+    // One backend went down: yellow, listed one by one.
     let mut partly = healthy();
     partly.backends[1] = backend("funasr", false, ServiceState::Unavailable, StatusReason::Unreachable);
     tx.send(overview_message(partly)).await.unwrap();
-    let state = wait_state(&helper.shots, "有后端没运行", |v| v["level"] == "warn").await;
+    let state = wait_state(&helper.shots, "a backend is not running", |v| v["level"] == "warn").await;
     assert_eq!(state["tooltip"], "拼说：1/2 个后端在运行");
     assert!(row_texts(&state).contains(&"Fun-ASR：未运行（连不上） · 容器 · 本地".to_string()), "{state}");
 
-    // Gateway 连不上:红色,旧的能力和后端不再显示。
+    // Gateway unreachable: red, old capabilities and backends are no longer shown.
     tx.send(overview_message(ServiceOverview { gateway: GatewayLink::Unreachable as i32, detail: "连不上 Gateway".into(), ..healthy() })).await.unwrap();
-    let state = wait_state(&helper.shots, "Gateway 连不上", |v| v["level"] == "down").await;
+    let state = wait_state(&helper.shots, "Gateway unreachable", |v| v["level"] == "down").await;
     assert_eq!(state["tooltip"], "拼说：Gateway 连不上");
     let rows = row_texts(&state);
     assert_eq!(rows, vec!["前端：已连接".to_string(), "Gateway：连不上，正在重连（连不上 Gateway）".to_string()]);
 
-    // 新会话先取代托盘状态,断开时回到仍在连接的原会话。
+    // A new session replaces the tray state first; when it disconnects, the original still-connected session takes over again.
     let (another_tx, another_inbound, _) = helper.open().await;
     another_tx.send(overview_message(healthy())).await.unwrap();
-    wait_state(&helper.shots, "第二个会话报告在线", |v| v["level"] == "ok").await;
+    wait_state(&helper.shots, "second session reports online", |v| v["level"] == "ok").await;
     drop(another_tx);
     drop(another_inbound);
-    wait_state(&helper.shots, "回到仍在线的前端", |v| v["level"] == "down").await;
+    wait_state(&helper.shots, "back to the still-online frontend", |v| v["level"] == "down").await;
 
-    // 前端走了(退出或崩溃):不再显示旧的 Gateway 状态。
+    // Frontend gone (exited or crashed): the old Gateway state is no longer shown.
     drop(tx);
     drop(inbound);
-    let state = wait_state(&helper.shots, "前端未连接", |v| v["tooltip"] == "拼说：前端未连接").await;
+    let state = wait_state(&helper.shots, "frontend not connected", |v| v["tooltip"] == "拼说：前端未连接").await;
     assert_eq!(state["level"], "unknown");
-    assert!(!row_texts(&state).iter().any(|r| r.contains("Gateway：连不上")), "旧状态必须清掉：{state}");
+    assert!(!row_texts(&state).iter().any(|r| r.contains("Gateway：连不上")), "old state must be cleared: {state}");
 }
 
 #[tokio::test]
 async fn the_environment_switch_turns_the_tray_off() {
     let helper = Helper::spawn(&[("PINSHUO_UI_TRAY", "off")]).await;
     let (_tx, _inbound, tray) = helper.open().await;
-    assert!(!tray, "托盘关掉时不能声称有托盘能力");
+    assert!(!tray, "the tray must not claim the tray capability when it is turned off");
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!helper.shots.join("tray-state.json").exists(), "托盘关掉时不应加载托盘界面");
+    assert!(!helper.shots.join("tray-state.json").exists(), "the tray UI must not load when the tray is turned off");
 }
 
 fn panel_rows(state: &Value) -> Vec<String> {
@@ -247,7 +247,7 @@ fn panel_dots(state: &Value) -> Vec<String> {
     state["panel"]["rows"].as_array().unwrap().iter().map(|r| r["color"].as_str().unwrap().to_string()).collect()
 }
 
-/// 设置了 PINSHUO_UI_TEST_SHOTS=<目录> 时,把当前渲染出的面板图留下来肉眼检查(渲染是异步的,等一下再拷)。
+/// When PINSHUO_UI_TEST_SHOTS=<dir> is set, keep the rendered panel images for visual inspection (rendering is async, so wait a bit before copying).
 fn keep_shot(shots: &Path, name: &str) {
     let Some(dir) = std::env::var_os("PINSHUO_UI_TEST_SHOTS") else { return };
     std::thread::sleep(Duration::from_millis(700));
@@ -260,37 +260,37 @@ const YELLOW: &str = "#e3b341";
 const RED: &str = "#f85149";
 const GRAY: &str = "#8b949e";
 
-/// 状态面板开着(测试开关 PINSHUO_UI_TRAY_PANEL=open;离屏平台没有托盘,点不了图标):
-/// 面板和原生菜单读同一份状态,逐行有文字和对应颜色的色点,状态变了就地刷新,Gateway 断开时清掉旧的后端状态。
+/// Status panel open (test switch PINSHUO_UI_TRAY_PANEL=open; the offscreen platform has no tray, so the icon cannot be clicked):
+/// the panel and the native menu read the same state; each row has text and a matching colored dot; it refreshes in place when the state changes, and clears the old backend state when the Gateway disconnects.
 #[tokio::test]
 async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
 
-    // 前端还没连:面板是开着的,说明前端未连接,灰点。
-    let state = wait_state(&helper.shots, "面板显示前端未连接", |v| v["panel"]["visible"] == true && v["tooltip"] == "拼说：前端未连接").await;
+    // Frontend not connected yet: the panel is open, which means the frontend is not connected; grey dot.
+    let state = wait_state(&helper.shots, "panel shows frontend not connected", |v| v["panel"]["visible"] == true && v["tooltip"] == "拼说：前端未连接").await;
     assert_eq!(state["panel"]["opens"], 1, "{state}");
     assert_eq!(state["panel"]["summary"], "拼说：前端未连接");
-    assert_eq!(panel_rows(&state), row_texts(&state), "面板和托盘必须是同一份状态");
+    assert_eq!(panel_rows(&state), row_texts(&state), "panel and tray must show the same state");
     assert!(panel_dots(&state).iter().all(|c| c == GRAY), "{state}");
     assert_eq!(state["panel"]["headerDot"], GRAY);
-    assert_eq!(state["panel"]["mood"], "unknown", "前端未连接用\"未知\"的神态：{state}");
-    assert_eq!(state["panel"]["moodReady"], true, "标题区的形象图应当加载成功（qrc 里有它）：{state}");
-    // 链路每一环名字前的小插画(前端、Gateway 两环)和设置按钮上的齿轮都要加载成功。
+    assert_eq!(state["panel"]["mood"], "unknown", "the unknown mood is used when the frontend is not connected: {state}");
+    assert_eq!(state["panel"]["moodReady"], true, "the title-area image should load (it is in qrc): {state}");
+    // The small illustrations before each link's name (the frontend and Gateway links) and the gear on the settings button must both load.
     assert_eq!(state["panel"]["glyphs"]["want"], 2, "{state}");
-    assert_eq!(state["panel"]["glyphs"]["ready"], 2, "链路上的小插画应当加载成功（qrc 里有它）：{state}");
+    assert_eq!(state["panel"]["glyphs"]["ready"], 2, "the link illustrations should load (they are in qrc): {state}");
     assert_eq!(state["panel"]["glyphs"]["settings"], true, "{state}");
-    // 面板里的两个按钮(✕、打开设置…)要能用键盘走到,不能只有鼠标区域。
+    // The two buttons in the panel (✕, 打开设置…) must be reachable by keyboard, not only by mouse area.
     assert_eq!(state["panel"]["tabStops"], serde_json::json!({ "close": true, "settings": true }), "{state}");
     keep_shot(&helper.shots, "tray-panel-unknown.png");
 
-    // 前端连上、Gateway 在线、两个后端都在跑:全绿,文字里有前端、Gateway、拼音、语音和每个 Provider。
+    // Frontend connected, Gateway online, both backends running: all green; the text includes the frontend, Gateway, pinyin, speech and each provider.
     let (tx, inbound, tray) = helper.open().await;
     assert!(tray);
     tx.send(overview_message(healthy())).await.unwrap();
-    let state = wait_state(&helper.shots, "面板全绿", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
+    let state = wait_state(&helper.shots, "panel all green", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
     let rows = panel_rows(&state);
     for wanted in ["前端：已连接", "Gateway：在线", "拼音：可用", "语音：可用", "豆包：运行中（用于语音） · 容器 · 本地", "Fun-ASR：运行中（用于语音） · 容器 · 本地"] {
-        assert!(rows.contains(&wanted.to_string()), "面板缺「{wanted}」：{rows:?}");
+        assert!(rows.contains(&wanted.to_string()), "panel is missing '{wanted}':{rows:?}");
     }
     assert_eq!(rows, row_texts(&state));
     assert!(panel_dots(&state).iter().all(|c| c == GREEN), "{state}");
@@ -299,37 +299,37 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(state["panel"]["mood"], "ok", "{state}");
     assert_eq!(state["panel"]["moodReady"], true, "{state}");
     let glyphs = &state["panel"]["glyphs"];
-    assert!(glyphs["want"].as_u64().unwrap_or(0) >= 4, "前端、Gateway、拼音、语音四环都应有插画：{state}");
+    assert!(glyphs["want"].as_u64().unwrap_or(0) >= 4, "frontend, Gateway, pinyin and speech links should all have illustrations: {state}");
     assert_eq!(glyphs["ready"], glyphs["want"], "{state}");
-    assert!(helper.shots.join("tray-panel.png").exists(), "面板应渲染出 tray-panel.png");
+    assert!(helper.shots.join("tray-panel.png").exists(), "the panel should render tray-panel.png");
     keep_shot(&helper.shots, "tray-panel-ok.png");
 
-    // 一个后端掉了:面板开着就地变黄(总体降级),掉线的那一行红色并写明原因,不需要重开。
+    // A backend went down: with the panel open it turns yellow in place (overall degraded), and the offline row turns red with the reason written out; no reopening needed.
     let mut partly = healthy();
     partly.backends[1] = backend("funasr", false, ServiceState::Unavailable, StatusReason::Unreachable);
     tx.send(overview_message(partly)).await.unwrap();
-    let state = wait_state(&helper.shots, "面板变黄", |v| v["panel"]["level"] == "warn").await;
+    let state = wait_state(&helper.shots, "panel turns yellow", |v| v["panel"]["level"] == "warn").await;
     let rows = panel_rows(&state);
     keep_shot(&helper.shots, "tray-panel-warn.png");
     let funasr = rows.iter().position(|r| r == "Fun-ASR：未运行（连不上） · 容器 · 本地").unwrap_or_else(|| panic!("{rows:?}"));
     assert_eq!(panel_dots(&state)[funasr], RED, "{state}");
-    assert_eq!(panel_dots(&state).iter().filter(|c| *c == GREEN).count(), 5, "其余五行仍是绿色：{state}");
-    assert_eq!(state["panel"]["opens"], 1, "状态更新不能重开面板");
+    assert_eq!(panel_dots(&state).iter().filter(|c| *c == GREEN).count(), 5, "the other five rows are still green: {state}");
+    assert_eq!(state["panel"]["opens"], 1, "a state update must not reopen the panel");
     assert_eq!(state["panel"]["headerDot"], YELLOW);
     assert_eq!(state["panel"]["mood"], "warn", "{state}");
     assert_eq!(state["panel"]["moodReady"], true, "{state}");
 
-    // 能力不可用:该行红。
+    // Capability unavailable: that row is red.
     let mut down = healthy();
     down.capabilities[1] = capability(Capability::Speech, ServiceState::Unavailable, StatusReason::Failed, "");
     tx.send(overview_message(down)).await.unwrap();
-    let state = wait_state(&helper.shots, "语音红", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["text"].as_str().is_some_and(|t| t.starts_with("语音：不可用"))))).await;
+    let state = wait_state(&helper.shots, "speech red", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["text"].as_str().is_some_and(|t| t.starts_with("语音：不可用"))))).await;
     let speech = panel_rows(&state).iter().position(|r| r.starts_with("语音：不可用")).unwrap();
     assert_eq!(panel_dots(&state)[speech], RED, "{state}");
 
-    // Gateway 连不上:面板里旧的能力和后端立刻清掉,只剩前端和 Gateway 两行,红色。
+    // Gateway unreachable: the old capabilities and backends in the panel are cleared at once, leaving only the frontend and Gateway rows, in red.
     tx.send(overview_message(ServiceOverview { gateway: GatewayLink::Unreachable as i32, detail: "连不上 Gateway".into(), ..healthy() })).await.unwrap();
-    let state = wait_state(&helper.shots, "面板显示 Gateway 断开", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 2)).await;
+    let state = wait_state(&helper.shots, "panel shows Gateway disconnected", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 2)).await;
     assert_eq!(panel_rows(&state), vec!["前端：已连接".to_string(), "Gateway：连不上，正在重连（连不上 Gateway）".to_string()], "{state}");
     assert_eq!(panel_dots(&state)[1], RED);
     assert_eq!(state["panel"]["headerDot"], RED);
@@ -337,21 +337,21 @@ async fn the_status_panel_follows_the_frontend_and_the_gateway() {
     assert_eq!(state["panel"]["moodReady"], true, "{state}");
     keep_shot(&helper.shots, "tray-panel-gateway-down.png");
 
-    // 重连后恢复。
+    // Recovers after reconnecting.
     tx.send(overview_message(healthy())).await.unwrap();
-    wait_state(&helper.shots, "重连后恢复", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
+    wait_state(&helper.shots, "recovered after reconnecting", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
 
-    // 前端走了:面板回到前端未连接,不再有旧状态。
+    // Frontend gone: the panel goes back to frontend not connected, with no old state.
     drop(tx);
     drop(inbound);
-    let state = wait_state(&helper.shots, "前端未连接", |v| v["panel"]["summary"] == "拼说：前端未连接").await;
-    assert!(!panel_rows(&state).iter().any(|r| r.contains("Gateway：在线")), "旧状态必须清掉：{state}");
+    let state = wait_state(&helper.shots, "frontend not connected", |v| v["panel"]["summary"] == "拼说：前端未连接").await;
+    assert!(!panel_rows(&state).iter().any(|r| r.contains("Gateway：在线")), "old state must be cleared: {state}");
     assert!(panel_dots(&state).iter().all(|c| c == GRAY));
     assert_eq!(state["panel"]["visible"], true);
 }
 
-/// 链路图:后端挂在它服务的能力下面。服务两种能力的后端在两处各画一次,但在状态里只算一行;
-/// 不挂在任何能力下的后端(还没连上过、不知道能力)放进"其他后端",照样有一行。
+/// Link diagram: backends hang under the capability they serve. A backend serving two capabilities is drawn in both places but counted as one row in the state;
+/// a backend under no capability (never connected, capability unknown) goes into "其他后端" and still gets a row.
 #[tokio::test]
 async fn the_status_panel_hangs_backends_under_their_capabilities() {
     let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
@@ -374,20 +374,20 @@ async fn the_status_panel_hangs_backends_under_their_capabilities() {
     }))
     .await
     .unwrap();
-    let state = wait_state(&helper.shots, "链路图", |v| v["panel"]["level"] == "warn" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 7)).await;
-    assert_eq!(panel_rows(&state), row_texts(&state), "每个状态只算一行，顺序和托盘一致：{state}");
+    let state = wait_state(&helper.shots, "link diagram", |v| v["panel"]["level"] == "warn" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 7)).await;
+    assert_eq!(panel_rows(&state), row_texts(&state), "each state counts as one row, in the same order as the tray: {state}");
     let dots = panel_dots(&state);
-    let at = |text: &str| panel_rows(&state).iter().position(|r| r.starts_with(text)).unwrap_or_else(|| panic!("缺「{text}」：{state}"));
+    let at = |text: &str| panel_rows(&state).iter().position(|r| r.starts_with(text)).unwrap_or_else(|| panic!("missing '{text}':{state}"));
     assert_eq!(dots[at("豆包")], GREEN);
     assert_eq!(dots[at("Fun-ASR")], RED);
-    assert_eq!(dots[at("mystery")], RED, "不认识的后端也在面板里：{state}");
+    assert_eq!(dots[at("mystery")], RED, "unknown backends also appear in the panel: {state}");
     assert_eq!(dots[at("语音")], YELLOW);
     assert_eq!(state["panel"]["headerDot"], YELLOW);
     keep_shot(&helper.shots, "tray-panel-chain.png");
 }
 
-/// 资源占用:每个后端一块计量,标题区有合计;没读数的后端不占位,合计写明有几个后端报告了读数。
-/// 肉眼检查的图是 tray-panel-usage.png(PINSHUO_UI_TEST_SHOTS)。
+/// Resource usage: each backend has a meter, with a total in the title area; backends with no readings take no space, and the total states how many backends reported readings.
+/// Picture to inspect by eye is tray-panel-usage.png (PINSHUO_UI_TEST_SHOTS).
 #[tokio::test]
 async fn the_status_panel_shows_what_the_backends_consume() {
     const MIB: u64 = 1024 * 1024;
@@ -396,7 +396,7 @@ async fn the_status_panel_shows_what_the_backends_consume() {
     assert!(tray);
     let mut doubao = backend("doubao", true, ServiceState::Available, StatusReason::None);
     doubao.capabilities = vec![Capability::Pinyin as i32, Capability::Speech as i32];
-    // 有上限、内存用到九成以上:条换警示色并写"内存接近上限"。
+    // Has a limit and memory is above 90%: the bar switches to a warning color and shows "内存接近上限".
     doubao.resources = Some(BackendResources {
         has_cpu: true,
         cpu_percent: 230,
@@ -407,10 +407,10 @@ async fn the_status_panel_shows_what_the_backends_consume() {
         has_disk: true,
         disk_bytes: 8 * MIB,
     });
-    // 没有上限、没有 CPU 读数:只写内存数字,不画条。
+    // No limit and no CPU reading: only the memory figure is written, no bar.
     let mut funasr = backend("funasr", true, ServiceState::Available, StatusReason::None);
     funasr.resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
-    // 完全没报告:不占位。
+    // Nothing reported: takes no space.
     let qwen = backend("qwen", true, ServiceState::Available, StatusReason::None);
     tx.send(overview_message(ServiceOverview {
         gateway: GatewayLink::Connected as i32,
@@ -424,25 +424,25 @@ async fn the_status_panel_shows_what_the_backends_consume() {
     }))
     .await
     .unwrap();
-    let state = wait_state(&helper.shots, "资源占用", |v| v["panel"]["total"].as_str().is_some_and(|t| !t.is_empty())).await;
-    // CPU 只有一个后端有读数,内存是 480 MiB + 1.5 GiB;三个后端里两个有读数。
+    let state = wait_state(&helper.shots, "resource usage", |v| v["panel"]["total"].as_str().is_some_and(|t| !t.is_empty())).await;
+    // Only one backend has a CPU reading; memory is 480 MiB + 1.5 GiB; two of the three backends have readings.
     assert_eq!(state["panel"]["total"], "CPU 230% · 内存 2.0 GiB", "{state}");
     assert_eq!(state["panel"]["totalNote"], "仅 2 / 3 个后端报告了读数", "{state}");
     let rows = panel_rows(&state);
-    assert!(rows.iter().any(|r| r.ends_with("容器 · 本地 · CPU 230% · 内存 480 MiB / 512 MiB · 数据 8 MiB · 12 个进程")), "托盘提示照读资源占用：{rows:?}");
-    assert_eq!(rows, row_texts(&state), "面板和托盘必须是同一份状态");
+    assert!(rows.iter().any(|r| r.ends_with("容器 · 本地 · CPU 230% · 内存 480 MiB / 512 MiB · 数据 8 MiB · 12 个进程")), "the tray tooltip still reads resource usage: {rows:?}");
+    assert_eq!(rows, row_texts(&state), "panel and tray must show the same state");
     keep_shot(&helper.shots, "tray-panel-usage.png");
 }
 
-/// 决策事件导出(决策 0049):Gateway 报告了缓冲占用,Gateway 那一行带上它,托盘提示和面板读同一份;没开导出的 Gateway 不带这一项。
+/// Decision event export (decision 0049): the Gateway reports buffer usage and its row includes it; the tray tooltip and panel read the same data; a Gateway without export enabled does not include this item.
 #[tokio::test]
 async fn the_status_panel_shows_the_decision_export_occupancy_on_the_gateway_row() {
     let helper = Helper::spawn(&[("PINSHUO_UI_TRAY_PANEL", "open")]).await;
     let (tx, _inbound, tray) = helper.open().await;
     assert!(tray);
     tx.send(overview_message(healthy())).await.unwrap();
-    let state = wait_state(&helper.shots, "面板全绿", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
-    assert!(panel_rows(&state).iter().any(|r| r == "Gateway：在线"), "没开导出时 Gateway 行不带导出：{state}");
+    let state = wait_state(&helper.shots, "panel all green", |v| v["panel"]["level"] == "ok" && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
+    assert!(panel_rows(&state).iter().any(|r| r == "Gateway：在线"), "the Gateway row has no export info when export is off: {state}");
 
     let mut overview = healthy();
     overview.export = Some(pinshuo_proto::client::ExportStatus {
@@ -457,17 +457,17 @@ async fn the_status_panel_shows_the_decision_export_occupancy_on_the_gateway_row
     });
     tx.send(overview_message(overview)).await.unwrap();
     let want = "Gateway：在线 · 决策导出 缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线";
-    let state = wait_state(&helper.shots, "导出占用", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.iter().any(|row| row["text"] == want))).await;
+    let state = wait_state(&helper.shots, "export usage", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.iter().any(|row| row["text"] == want))).await;
     assert_eq!(panel_rows(&state), row_texts(&state), "面板和托盘必须是同一份状态");
-    assert_eq!(state["panel"]["level"], "ok", "导出占用只是展示,不改变整体状态：{state}");
+    assert_eq!(state["panel"]["level"], "ok", "export usage is display only and does not change the overall state: {state}");
     keep_shot(&helper.shots, "tray-panel-export.png");
 }
 
-/// 没有托盘开关时,面板不会自己出现:右键点图标才开。
+/// With the tray switch off, the panel does not appear on its own: right-click the icon to open it.
 #[tokio::test]
 async fn the_status_panel_stays_closed_until_the_icon_is_right_clicked() {
     let helper = Helper::spawn(&[]).await;
-    let state = wait_state(&helper.shots, "托盘就绪", |v| v["tooltip"] == "拼说：前端未连接").await;
+    let state = wait_state(&helper.shots, "tray ready", |v| v["tooltip"] == "拼说：前端未连接").await;
     assert_eq!(state["panel"]["visible"], false, "{state}");
     assert_eq!(state["panel"]["opens"], 0);
     assert_eq!(state["settingsRequests"], 0);
@@ -492,9 +492,9 @@ impl TrayWatcher {
 
 type IconPixmaps = Vec<(i32, i32, Vec<u8>)>;
 
-/// 无头 Wayland 里的托盘装置:测试扮演 StatusNotifierWatcher,拉起辅助进程,取到它注册的图标项。
+/// Tray rig in headless Wayland: the test plays StatusNotifierWatcher, starts the helper, and gets the icon item it registers.
 struct TrayRig {
-    _conn: zbus::Connection, // 保持 StatusNotifierWatcher 的连接
+    _conn: zbus::Connection, // keeps the StatusNotifierWatcher connection alive
     item: zbus::Proxy<'static>,
     helper: Helper,
     tx: mpsc::Sender<FrontendMessage>,
@@ -511,7 +511,7 @@ async fn tray_rig() -> TrayRig {
         .build().await.unwrap();
     let helper = Helper::spawn(&[("WAYLAND_DISPLAY", display.to_str().unwrap())]).await;
     let (service, path) = tokio::time::timeout(Duration::from_secs(12), items.recv())
-        .await.expect("Qt 没有注册托盘图标").unwrap();
+        .await.expect("Qt did not register a tray icon").unwrap();
     let item: zbus::Proxy<'static> = zbus::proxy::Builder::new(&conn)
         .destination(service.clone()).unwrap()
         .path(path).unwrap()
@@ -524,18 +524,18 @@ async fn tray_rig() -> TrayRig {
 }
 
 impl TrayRig {
-    /// 像桌面那样右键点一下图标:Plasma 对没有菜单的 StatusNotifierItem 调用 ContextMenu(x, y)。
+    /// Right-click the icon as the desktop does: Plasma calls ContextMenu(x, y) on a StatusNotifierItem that has no menu.
     async fn right_click(&self) {
-        let _: () = self.item.call("ContextMenu", &(0_i32, 0_i32)).await.expect("ContextMenu 调用失败");
+        let _: () = self.item.call("ContextMenu", &(0_i32, 0_i32)).await.expect("ContextMenu call failed");
     }
 
-    /// 左键点一下图标:StatusNotifierItem 的 Activate。
+    /// Left-click the icon: StatusNotifierItem's Activate.
     async fn left_click(&self) {
-        let _: () = self.item.call("Activate", &(0_i32, 0_i32)).await.expect("Activate 调用失败");
+        let _: () = self.item.call("Activate", &(0_i32, 0_i32)).await.expect("Activate call failed");
     }
 }
 
-/// 图标本身:桌面收到可用的图标,Gateway 离线后换新图标;托盘不再导出原生菜单(右键是状态面板);左键点图标什么也不发生。
+/// The icon itself: the desktop gets a usable icon, and a new one after the Gateway goes offline; the tray no longer exports a native menu (right-click is the status panel); left-clicking the icon does nothing.
 #[tokio::test]
 #[ignore = "需要无头 Wayland 和独立的 D-Bus 会话"]
 async fn wayland_tray_exports_the_icon_without_a_native_menu() {
@@ -543,70 +543,70 @@ async fn wayland_tray_exports_the_icon_without_a_native_menu() {
     let (item, helper, tx) = (&rig.item, &rig.helper, &rig.tx);
 
     tx.send(overview_message(healthy())).await.unwrap();
-    let state = wait_state(&helper.shots, "在线", |v| v["level"] == "ok").await;
+    let state = wait_state(&helper.shots, "online", |v| v["level"] == "ok").await;
     assert_eq!(state["available"], true);
     let online: IconPixmaps = item.get_property("IconPixmap").await.unwrap();
-    assert!(online.iter().any(|(_, _, argb)| argb.iter().any(|byte| *byte != 0)), "桌面应收到可用的图标");
+    assert!(online.iter().any(|(_, _, argb)| argb.iter().any(|byte| *byte != 0)), "the desktop should receive a usable icon");
     let menu_path: OwnedObjectPath = item.get_property("Menu").await.unwrap();
-    assert!(!menu_path.as_str().contains("MenuBar"), "托盘不应再导出原生菜单：{menu_path}");
+    assert!(!menu_path.as_str().contains("MenuBar"), "the tray should no longer export a native menu: {menu_path}");
 
-    // 左键:没有任何效果(不开面板,不开设置)。
+    // Left click: no effect (no panel, no settings).
     rig.left_click().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let state = wait_state(&helper.shots, "托盘就绪", |v| v["level"] == "ok").await;
-    assert_eq!(state["panel"]["visible"], false, "左键不应打开面板：{state}");
+    let state = wait_state(&helper.shots, "tray ready", |v| v["level"] == "ok").await;
+    assert_eq!(state["panel"]["visible"], false, "left click should not open the panel: {state}");
     assert_eq!(state["panel"]["opens"], 0);
-    assert_eq!(state["settingsRequests"], 0, "左键不应打开设置");
+    assert_eq!(state["settingsRequests"], 0, "left click should not open settings");
 
     tx.send(overview_message(ServiceOverview { gateway: GatewayLink::Unreachable as i32, ..Default::default() })).await.unwrap();
-    wait_state(&helper.shots, "离线", |v| v["level"] == "down").await;
+    wait_state(&helper.shots, "offline", |v| v["level"] == "down").await;
     let offline: IconPixmaps = item.get_property("IconPixmap").await.unwrap();
-    assert_ne!(offline, online, "Gateway 离线后桌面应收到新图标");
+    assert_ne!(offline, online, "the desktop should receive a new icon after the Gateway goes offline");
 }
 
-/// 右键点图标(ContextMenu)打开状态面板:没有托盘位置时也能开(weston 没有覆盖层,sway 是 layer-shell)。
-/// 面板与托盘状态同一份;开着时 Gateway 断开,旧的后端状态立刻清掉;再点一下关闭;关闭后重开看到的是当前状态。
+/// Right-click the icon (ContextMenu) to open the status panel: it also opens when there is no tray position (weston has no overlay, sway is layer-shell).
+/// The panel and tray share the same state; with it open, if the Gateway disconnects the old backend state is cleared at once; click again to close; reopening after closing shows the current state.
 #[tokio::test]
 #[ignore = "需要无头 Wayland 和独立的 D-Bus 会话"]
 async fn wayland_tray_right_click_toggles_the_status_panel() {
     let rig = tray_rig().await;
     rig.tx.send(overview_message(healthy())).await.unwrap();
-    let state = wait_state(&rig.helper.shots, "在线", |v| v["level"] == "ok").await;
-    assert_eq!(state["panel"]["visible"], false, "没点图标时面板不应出现：{state}");
+    let state = wait_state(&rig.helper.shots, "online", |v| v["level"] == "ok").await;
+    assert_eq!(state["panel"]["visible"], false, "the panel should not appear without clicking the icon: {state}");
 
-    // 右键点图标:面板打开,内容就是托盘的状态行,各行有色点。
+    // Right-click the icon: the panel opens, with the tray's status rows and colored dots.
     rig.right_click().await;
-    let state = wait_state(&rig.helper.shots, "面板打开", |v| v["panel"]["visible"] == true && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
+    let state = wait_state(&rig.helper.shots, "panel open", |v| v["panel"]["visible"] == true && v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 6)).await;
     assert_eq!(state["panel"]["opens"], 1);
     assert_eq!(panel_rows(&state), row_texts(&state), "面板和托盘必须是同一份状态");
     assert!(panel_dots(&state).iter().all(|c| c == GREEN), "{state}");
-    assert!(state["panel"]["width"].as_f64().unwrap() > 200.0 && state["panel"]["height"].as_f64().unwrap() > 150.0, "面板应有实际大小：{state}");
-    assert_eq!(state["settingsRequests"], 0, "点图标是开面板，不是直接开设置");
+    assert!(state["panel"]["width"].as_f64().unwrap() > 200.0 && state["panel"]["height"].as_f64().unwrap() > 150.0, "the panel should have a real size: {state}");
+    assert_eq!(state["settingsRequests"], 0, "clicking the icon opens the panel, not settings directly");
 
-    // 面板开着时 Gateway 断开:旧的拼音、语音和后端状态立刻没有了。
+    // Gateway disconnects with the panel open: the old pinyin, speech and backend state is gone at once.
     rig.tx.send(overview_message(ServiceOverview { gateway: GatewayLink::Unreachable as i32, detail: "连不上 Gateway".into(), ..healthy() })).await.unwrap();
-    let state = wait_state(&rig.helper.shots, "面板显示 Gateway 断开", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 2)).await;
+    let state = wait_state(&rig.helper.shots, "panel shows Gateway disconnected", |v| v["panel"]["rows"].as_array().is_some_and(|r| r.len() == 2)).await;
     assert_eq!(panel_rows(&state), vec!["前端：已连接".to_string(), "Gateway：连不上，正在重连（连不上 Gateway）".to_string()], "{state}");
     assert_eq!(state["panel"]["visible"], true);
     assert_eq!(state["panel"]["opens"], 1);
 
-    // 再点一下:关闭。
+    // Click again: close.
     rig.right_click().await;
-    let state = wait_state(&rig.helper.shots, "面板关闭", |v| v["panel"]["visible"] == false).await;
+    let state = wait_state(&rig.helper.shots, "panel closed", |v| v["panel"]["visible"] == false).await;
     assert_eq!(state["panel"]["lastClose"], "toggle");
     assert_eq!(state["panel"]["closes"], 1);
 
-    // 关着的时候状态恢复;再点开,看到的是当前状态,不是上次的旧状态。
+    // State recovers while closed; reopen it to see the current state, not the old one from last time.
     rig.tx.send(overview_message(healthy())).await.unwrap();
-    wait_state(&rig.helper.shots, "状态恢复", |v| v["level"] == "ok").await;
+    wait_state(&rig.helper.shots, "state recovered", |v| v["level"] == "ok").await;
     rig.right_click().await;
-    let state = wait_state(&rig.helper.shots, "面板再次打开", |v| v["panel"]["visible"] == true && v["panel"]["opens"] == 2).await;
+    let state = wait_state(&rig.helper.shots, "panel reopened", |v| v["panel"]["visible"] == true && v["panel"]["opens"] == 2).await;
     assert_eq!(panel_rows(&state), row_texts(&state));
     assert_eq!(panel_rows(&state).len(), 6, "{state}");
     assert_eq!(state["settingsRequests"], 0);
 }
 
-/// sway(layer-shell)里用真的指针:没有 KWin 时面板贴在所在输出的右下角(托盘不报告图标位置,取不到指针位置时的兜底);点 ✕ 关闭;点"打开设置…"打开设置窗口并收起面板。
+/// Real pointer in sway (layer-shell): without KWin the panel sticks to the bottom-right corner of its output (the fallback when the tray does not report the icon position and the pointer position is unknown); click ✕ to close; click "打开设置…" to open the settings window and hide the panel.
 #[tokio::test]
 #[ignore = "需要无头 sway 和独立的 D-Bus 会话"]
 async fn wayland_tray_panel_buttons_work_with_a_real_pointer() {
@@ -614,40 +614,40 @@ async fn wayland_tray_panel_buttons_work_with_a_real_pointer() {
     let rig = tray_rig().await;
     let mut pointer = VirtualPointer::start();
     rig.tx.send(overview_message(healthy())).await.unwrap();
-    wait_state(&rig.helper.shots, "在线", |v| v["level"] == "ok").await;
-    assert!(!sway_json("get_tree").contains(SETTINGS_TITLE), "还没请求就有设置窗口");
+    wait_state(&rig.helper.shots, "online", |v| v["level"] == "ok").await;
+    assert!(!sway_json("get_tree").contains(SETTINGS_TITLE), "settings window exists before any request");
 
-    // 点图标:屏幕上出现面板,在右下角,离输出边缘 12 像素。
+    // Click the icon: the panel appears on screen at the bottom-right, 12 px from the output edges.
     rig.right_click().await;
     let state = wait_state(&rig.helper.shots, "面板打开", |v| v["panel"]["visible"] == true).await;
-    tokio::time::sleep(Duration::from_millis(700)).await; // 等合成器把面板画出来
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有面板");
+    tokio::time::sleep(Duration::from_millis(700)).await; // wait for the compositor to draw the panel
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no panel on screen");
     let (width, height) = (x1 + 1 - x0, y1 + 1 - y0);
-    assert!((width as f64 - state["panel"]["width"].as_f64().unwrap()).abs() <= 2.0, "面板宽 {width}，状态里是 {}", state["panel"]["width"]);
-    assert!((height as f64 - state["panel"]["height"].as_f64().unwrap()).abs() <= 2.0, "面板高 {height}，状态里是 {}", state["panel"]["height"]);
-    assert!([1280usize, 2560].iter().any(|edge| (x1 + 1 + 12).abs_diff(*edge) <= 2), "右缘应离输出边缘 12 像素：右缘 {}", x1 + 1);
-    assert!((y1 + 1 + 12).abs_diff(720) <= 2, "下沿应离输出下沿 12 像素：下沿 {}", y1 + 1);
+    assert!((width as f64 - state["panel"]["width"].as_f64().unwrap()).abs() <= 2.0, "panel width {width}, state has {}", state["panel"]["width"]);
+    assert!((height as f64 - state["panel"]["height"].as_f64().unwrap()).abs() <= 2.0, "panel height {height}, state has {}", state["panel"]["height"]);
+    assert!([1280usize, 2560].iter().any(|edge| (x1 + 1 + 12).abs_diff(*edge) <= 2), "right edge should be 12 px from the output edge: right edge {}", x1 + 1);
+    assert!((y1 + 1 + 12).abs_diff(720) <= 2, "bottom edge should be 12 px from the output bottom: bottom edge {}", y1 + 1);
 
-    // 点 ✕:关闭。
+    // Click ✕: close.
     let button = |state: &Value, which: &str| {
         let b = &state["panel"][which];
         ((b["x"].as_f64().unwrap() + b["width"].as_f64().unwrap() / 2.0) as usize, (b["y"].as_f64().unwrap() + b["height"].as_f64().unwrap() / 2.0) as usize)
     };
     let (bx, by) = button(&state, "closeButton");
     pointer.click(x0 + bx, y0 + by).await;
-    let state = wait_state(&rig.helper.shots, "点 ✕ 后面板关闭", |v| v["panel"]["visible"] == false).await;
+    let state = wait_state(&rig.helper.shots, "panel closed after clicking ✕", |v| v["panel"]["visible"] == false).await;
     assert_eq!(state["panel"]["lastClose"], "button");
-    assert_eq!(state["settingsRequests"], 0, "点 ✕ 不应打开设置");
+    assert_eq!(state["settingsRequests"], 0, "clicking ✕ should not open settings");
 
-    // 再点图标打开,点"打开设置…":设置窗口出现,面板收起。
+    // Click the icon to open it again, then click "打开设置…": the settings window appears and the panel hides.
     rig.right_click().await;
-    let state = wait_state(&rig.helper.shots, "面板再次打开", |v| v["panel"]["visible"] == true && v["panel"]["opens"] == 2).await;
+    let state = wait_state(&rig.helper.shots, "panel reopened", |v| v["panel"]["visible"] == true && v["panel"]["opens"] == 2).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
-    let (x0, y0, _, _) = Shot::take().bright_box().expect("屏幕上没有面板");
+    let (x0, y0, _, _) = Shot::take().bright_box().expect("no panel on screen");
     let (bx, by) = button(&state, "settingsButton");
     pointer.click(x0 + bx, y0 + by).await;
-    wait_until("点“打开设置…”后设置窗口出现", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
-    let state = wait_state(&rig.helper.shots, "设置入口收起面板", |v| v["panel"]["visible"] == false && v["settingsRequests"] == 1).await;
+    wait_until("settings window appears after clicking “打开设置…”", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
+    let state = wait_state(&rig.helper.shots, "settings entry hides the panel", |v| v["panel"]["visible"] == false && v["settingsRequests"] == 1).await;
     assert_eq!(state["panel"]["lastClose"], "settings");
     assert_eq!(sway_json("get_tree").matches(SETTINGS_TITLE).count(), 1);
 }

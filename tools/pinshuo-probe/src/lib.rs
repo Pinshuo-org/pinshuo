@@ -1,14 +1,14 @@
-//! 拼说后端校验程序(库部分)。
+//! Pinshuo backend checker (library part).
 //!
-//! 连上一个实现了 `pinshuo.engine.v1.EngineService` 的后端,按它自己的声明检查声明本身和行为是否符合
-//! `protocol/engine/`(契约和 `features.md`)。不需要 Gateway,也不需要麦克风:语音只查协议和状态机,
-//! 不喂音频。检查分三级:
+//! Connects to a backend that implements `pinshuo.engine.v1.EngineService` and checks, against its own declarations, whether the declarations and behavior conform to
+//! `protocol/engine/` (the contract and `features.md`). No Gateway or microphone is needed: speech only checks the protocol and state machine,
+//! and no audio is fed in. Checks have three levels:
 //!
-//! - MUST:违反就是后端不合格,结果为失败。
-//! - SHOULD:建议遵守,违反只给警告(加 `--strict` 才算失败)。
-//! - MAY:可选行为,只提示。
+//! - MUST: a violation means the backend fails; the result is a failure.
+//! - SHOULD: recommended; a violation only gives a warning (it counts as a failure with `--strict`).
+//! - MAY: optional behavior; informational only.
 //!
-//! 默认不输出识别文字、候选和拼音内容,只输出数量和状态;要看明文要显式打开 `show_text`(协议的隐私约定)。
+//! By default, recognized text, candidates and pinyin content are not printed; only counts and status are. To see plain text, explicitly enable `show_text` (the protocol's privacy rule).
 
 mod checks;
 mod connect;
@@ -21,7 +21,7 @@ use serde::Serialize;
 
 pub use connect::{connect, Target};
 
-/// 检查的约束等级。
+/// Constraint level of a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Requirement {
@@ -40,16 +40,16 @@ impl fmt::Display for Requirement {
     }
 }
 
-/// 一项检查的结果。
+/// Result of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Pass,
-    /// 没满足一项 SHOULD,或一项 MAY 的提示。
+    /// A SHOULD was not met, or a MAY note.
     Warn,
-    /// 没满足一项 MUST。
+    /// A MUST was not met.
     Fail,
-    /// 前提不成立(例如后端不可用),没有检查。
+    /// Precondition not met (e.g. backend unavailable); not checked.
     Skip,
 }
 
@@ -59,26 +59,26 @@ pub struct Check {
     pub requirement: Requirement,
     pub status: Status,
     pub title: &'static str,
-    /// 给人看的说明。不含识别文字和输入内容(除非开了 `show_text`)。
+    /// Description for humans. Contains no recognized text or input content (unless `show_text` is enabled).
     pub detail: String,
 }
 
-/// 校验哪些部分。
+/// Which parts to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// 按后端声明的能力检查(缺省)。
+    /// Check according to the capabilities the backend declares (default).
     Auto,
-    /// 只查声明和健康。
+    /// Check only declarations and health.
     Declaration,
-    /// 声明、健康和拼音(后端必须声明了拼音)。
+    /// Declarations, health and pinyin (the backend must declare pinyin).
     Pinyin,
-    /// 声明、健康和语音(后端必须声明了语音)。
+    /// Declarations, health and voice (the backend must declare voice).
     Speech,
-    /// 拼音和语音都要求,缺哪个都算失败。
+    /// Require both pinyin and voice; missing either counts as a failure.
     Full,
 }
 
-/// 对声明的一条期望:`key` 必须存在,给了 `value` 时还必须相等。
+/// An expectation on a declaration: `key` must exist, and if a `value` is given it must also be equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expectation {
     pub key: String,
@@ -88,14 +88,14 @@ pub struct Expectation {
 impl std::str::FromStr for Expectation {
     type Err = String;
 
-    /// `键` 或 `键=值`。
+    /// `key` or `key=value`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let (key, value) = match s.split_once('=') {
             Some((k, v)) => (k, Some(v.to_string())),
             None => (s, None),
         };
         if key.is_empty() {
-            return Err("键不能为空".to_string());
+            return Err("key must not be empty".to_string());
         }
         Ok(Self { key: key.to_string(), value })
     }
@@ -104,17 +104,17 @@ impl std::str::FromStr for Expectation {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub profile: Profile,
-    /// 每个 RPC 的等待上限。
+    /// Wait limit for each RPC.
     pub timeout: Duration,
-    /// 语音:松开后等待 final 或 no_speech 的上限。
+    /// Voice: how long to wait after release for final or no_speech.
     pub speech_timeout: Duration,
-    /// 语音:按下之后到松开之前按住多久。真实引擎连上麦克风要一百多毫秒,按得太短会录不到任何音频。
+    /// Voice: how long to hold after pressing and before release. A real engine needs over a hundred milliseconds to open the microphone; holding too briefly records no audio at all.
     pub speech_hold: Duration,
-    /// 声明里必须有的注解或标签(先查注解,再查标签)。
+    /// Annotation or label that must be present in the declaration (annotations are checked first, then labels).
     pub require: Vec<Expectation>,
-    /// 内容检查:输入这串拼音,候选里应该有这段文字。空表用内置的一项(nihao → 你好)。
+    /// Content check: after typing this pinyin, the candidates should include this text. When the table is empty, the built-in check is used (nihao → 你好).
     pub expect_candidates: Vec<(String, String)>,
-    /// 在输出里带上候选、上屏和识别文字的明文。默认只给数量。
+    /// Include the plain text of candidates, committed text and recognized text in the output. By default only counts are given.
     pub show_text: bool,
 }
 
@@ -132,7 +132,7 @@ impl Default for Options {
     }
 }
 
-/// 一次校验的全部结果。
+/// All results of one check run.
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub target: String,
@@ -147,7 +147,7 @@ impl Report {
         self.checks.iter().filter(|c| c.status == status).count()
     }
 
-    /// 没有失败(`strict` 时警告也不允许)。
+    /// No failures (with `strict`, warnings are not allowed either).
     pub fn passed(&self, strict: bool) -> bool {
         self.count(Status::Fail) == 0 && (!strict || self.count(Status::Warn) == 0)
     }
@@ -156,10 +156,10 @@ impl Report {
         self.checks.iter().find(|c| c.id == id)
     }
 
-    /// 人看的文本。
+    /// Human-readable text.
     pub fn render_text(&self) -> String {
         let mut out = format!(
-            "目标 {}\n引擎 {}  版本 {}  协议 {}\n\n",
+            "target {}\nengine {}  version {}  protocol {}\n\n",
             self.target,
             self.engine_id,
             if self.engine_version.is_empty() { "-" } else { &self.engine_version },
@@ -189,11 +189,11 @@ impl Report {
     }
 
     pub fn render_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("报告可以序列化")
+        serde_json::to_string_pretty(self).expect("report can be serialized")
     }
 }
 
-/// 校验失败的原因之外的错误:连不上、没有声明可读。
+/// Errors other than check failures: cannot connect, or no declaration could be read.
 #[derive(Debug)]
 pub enum ProbeError {
     Connect(String),
@@ -202,14 +202,14 @@ pub enum ProbeError {
 impl fmt::Display for ProbeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ProbeError::Connect(detail) => write!(f, "无法连接后端:{detail}"),
+            ProbeError::Connect(detail) => write!(f, "cannot connect to backend: {detail}"),
         }
     }
 }
 
 impl std::error::Error for ProbeError {}
 
-/// 对一个已连接的后端跑全部检查。
+/// Runs all checks against a connected backend.
 pub async fn run(
     channel: tonic::transport::Channel,
     target: &str,

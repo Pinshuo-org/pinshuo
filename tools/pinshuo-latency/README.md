@@ -1,61 +1,61 @@
 # pinshuo-latency
 
-延迟测量程序。经客户端协议([`protocol/client/`](../../protocol/client/README.md))连上 Gateway,量三件事,每件重复多轮,输出 p50、p95、最大值(毫秒):
+Latency measurement program. Connects to the Gateway over the client protocol ([`protocol/client/`](../../protocol/client/README.md)), measures three things, repeats each for several rounds, and prints p50, p95 and the maximum (milliseconds):
 
-| 项目 | 量什么 |
+| Item | What it measures |
 | --- | --- |
-| `rtt(GetCapabilities)` | 一次空请求的往返,只含传输和 Gateway 的最小处理,是下限 |
-| `key <拼音>` | 同步组合里,每个字母键从发出 `PinyinKey` 到收到应答。分每个键、首键、末键三行 |
-| `resolve <拼音>` | 分段流式输入里,从 `PinyinResolve` 发出到 `PinyinEvents` 推来第一个结果、最后一个结果(`done`) |
+| `rtt(GetCapabilities)` | Round trip of an empty request; covers only transport and the Gateway's minimal processing, so it is the lower bound |
+| `key <pinyin>` | In synchronous composition, each letter key from sending `PinyinKey` to receiving the reply. Reported in three rows: each key, first key, last key |
+| `resolve <pinyin>` | In segmented streaming input, from sending `PinyinResolve` until `PinyinEvents` delivers the first result and the last result (`done`) |
 
-最后还列出逐键应答里每个拼音后端的参与率(`ACTIVE/出现次数`):多后端时,每个键要等参与的后端,所以最慢的那路决定了这一行的数,
-看到延迟高时先看这里是哪一路在拖。不输出候选文字,只有耗时、数量和引擎 id。
+It also lists the participation rate of each pinyin backend in the per-key replies (`ACTIVE/appearances`). With several backends, each key waits for the participating ones, so the slowest lane sets the number for that row;
+when latency is high, check here first to see which lane is holding it up. Candidate text is never printed, only timings, counts and engine ids.
 
 ```sh
 cargo run --release -p pinshuo-latency -- unix:/run/user/1000/pinshuo/gateway.sock
 cargo run --release -p pinshuo-latency -- tcp:127.0.0.1:50151 --rounds 50 --pinyin nihao --json
-# Windows 版(在 Linux 上交叉编译,不需要 Windows):
+# Windows build (cross-compiled on Linux; Windows is not needed):
 cargo xwin build --release --target x86_64-pc-windows-msvc -p pinshuo-latency
 ```
 
-选项:`--rounds`(每串拼音的轮数,缺省 30)、`--warmup`(预热轮数,缺省 5,不计入)、`--pinyin`(可重复;缺省 `nihao`、`zhongwenshuru`、`jintiantianqihenhao`)、
-`--timeout-ms`、`--json`。地址写法与 Gateway 一致;`unix:` 只在 Unix 上可用,TCP 连接开 `TCP_NODELAY`(和前端一样)。
-会开一个输入会话并逐键输入,不要在有人正用输入法时跑。
+Options: `--rounds` (rounds per pinyin string, default 30), `--warmup` (warm-up rounds, default 5, not counted), `--pinyin` (repeatable; default `nihao`, `zhongwenshuru`, `jintiantianqihenhao`),
+`--timeout-ms`, `--json`. The address syntax matches the Gateway; `unix:` only works on Unix; TCP connections set `TCP_NODELAY` (as the frontend does).
+It opens an input session and types key by key, so do not run it while someone is using the input method.
 
-## 直连后端引擎(`--engine`)
+## Direct to a backend engine (`--engine`)
 
-多后端时逐键延迟混着传输、融合和别的后端,看不出是哪一路慢。加 `--engine`,地址写成后端自己的套接字(绕过 Gateway,走 `protocol/engine`),只量这一路:
+With several backends, per-key latency mixes transport, fusion and the other backends, so it is impossible to tell which lane is slow. Add `--engine` and give the backend's own socket as the address (bypasses the Gateway and uses `protocol/engine`); this measures only that lane:
 
 ```sh
 cargo run --release -p pinshuo-latency -- unix:/run/user/1000/pinshuo/wanxiang.sock --engine --rounds 30
 ```
 
-| 项目 | 量什么 |
+| Item | What it measures |
 | --- | --- |
-| `rtt(GetHealth)` | 一次空请求的往返,不进输入法,是下限 |
-| `key <拼音>` | 每个字母键从发出 `PinyinKey` 到收到应答,分每个键、首键、末键 |
+| `rtt(GetHealth)` | Round trip of an empty request; does not go through the input method, so it is the lower bound |
+| `key <pinyin>` | Each letter key from sending `PinyinKey` to receiving the reply; reported as each key, first key, last key |
 
-输出末尾还有健康状态和每个键应答的候选数平均值。不量分段解析(`resolve`)。会占用后端一个会话 `latency-engine`,每轮和结束时都重置;只发字母键,不选词、不上屏,不写用户词库。后端没有就绪时直接报错退出。
+The output ends with the health status and the average number of candidates in the per-key replies. Segmented parsing (`resolve`) is not measured. It occupies one backend session, `latency-engine`, which is reset at the end of each round and at exit; only letter keys are sent: no word selection, no commit, and the user lexicon is not written. If the backend is not ready, it exits with an error right away.
 
-这样量出来的数字是"这一路自己"的:同一个后端,Gateway 里逐键由最慢的参与路决定,直连数字比它低说明慢的是别的路或融合。
+The numbers measured this way belong to "this lane itself": for the same backend, the per-key figure in the Gateway is set by the slowest participating lane; a direct figure lower than that means the slowness is in another lane or in fusion.
 
-2026-12-13 的一个教训:`pinshuo-wanxiang` 容器连续运行两天后,直连逐键 p50 是 260 到 380 毫秒(进程里 `wanxiang-lts-zh-hans.gram` 驻留约 400 MB,一个工作线程在算);用同一份数据和镜像新起一个容器是 6 到 9 毫秒,重启线上容器后也回到 7 到 9 毫秒。所以万象的延迟要在容器运行了一段时间之后再量,不能只看刚部署的数字。原因没有查清。
+A lesson from 2026-12-13: after the `pinshuo-wanxiang` container had run for two days, the direct per-key p50 was 260 to 380 ms (inside the process, `wanxiang-lts-zh-hans.gram` stayed resident at about 400 MB and one worker thread was busy); a new container started from the same data and image gave 6 to 9 ms, and restarting the live container also returned it to 7 to 9 ms. So Wanxiang latency should be measured after the container has run for a while, not only from the numbers right after deployment. The cause has not been identified.
 
-## 一次测量(2026-12-09)
+## One measurement (2026-12-09)
 
-同样 8 个容器、同样的 Gateway 配置,都是真实的拼音后端。
-Linux:Gateway 在 Podman 里,程序走 unix socket。Windows(win01):Docker Desktop,程序在宿主机上走 `127.0.0.1:50151`(经容器内的转发)。
-两台机器的硬件不同,没有做归一化,下面只说量级。
+The same 8 containers and the same Gateway configuration, all real pinyin backends.
+Linux: the Gateway runs in Podman, and the program uses a unix socket. Windows (win01): Docker Desktop, and the program runs on the host and uses `127.0.0.1:50151` (forwarded into the container).
+The two machines have different hardware and the numbers are not normalized; the table below only gives orders of magnitude.
 
-| 项目(`zhongwenshuru`,p50 ms) | Linux | Windows |
+| Item (`zhongwenshuru`, p50 ms) | Linux | Windows |
 | --- | --- | --- |
-| rtt | 0.08 | 0.4 到 0.5 |
-| 逐键(4 路都参与) | 51 | 136 到 145 |
-| 逐键(最慢的一路被淘汰,3 路) | | 27 |
-| resolve 首个结果 | 114 到 118 | 193 到 275 |
-| resolve done | 354 | 360 到 389 |
+| rtt | 0.08 | 0.4 to 0.5 |
+| Per key (all 4 lanes participating) | 51 | 136 to 145 |
+| Per key (slowest lane dropped, 3 lanes) | | 27 |
+| resolve first result | 114 to 118 | 193 to 275 |
+| resolve done | 354 | 360 to 389 |
 
-- 传输不是瓶颈:Windows 的往返 0.5 毫秒,比 Linux 多的不到 0.5 毫秒。
-- 逐键延迟由最慢的参与后端决定。Windows 上最慢的一路参与时是 140 毫秒上下,被 Gateway 淘汰后降到 27 毫秒,比 Linux 的 51 毫秒还低;
-  这一路在 Windows 上时进时出(参与率 169/260 到 252/260),所以两次测量的逐键延迟会差几倍。看到这里要先看参与率再比较。
-- `done` 两边都由慢后端的时限决定(约 350 毫秒,最大值 600 毫秒是时限),不反映传输。
+- Transport is not the bottleneck: the Windows round trip is 0.5 ms, less than 0.5 ms more than Linux.
+- Per-key latency is set by the slowest participating backend. On Windows, when the slowest lane participates it is around 140 ms; once the Gateway drops it, it falls to 27 ms, lower than Linux's 51 ms;
+  this lane comes and goes on Windows (participation 169/260 to 252/260), so the per-key latency of two measurements can differ several-fold. When you see this, compare participation rates first.
+- `done` on both sides is set by the slow backend's time limit (about 350 ms; the 600 ms maximum is the limit), so it does not reflect transport.

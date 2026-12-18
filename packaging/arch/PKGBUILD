@@ -1,9 +1,9 @@
 # Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
-# 拼说的 fcitx5 前端(拼音和语音两个插件加共用核心库),发布版(AUR 包 pinshuo-fcitx5)。
-# 跟 main 走的版本见 PKGBUILD-git(AUR 包 pinshuo-fcitx5-git)。
-# 上传到 AUR 时把这个文件改名为 PKGBUILD;发布工具的 publish-aur 会做这件事(写入 pkgver、校验和)。
-# 手动发布时:pkgver 改成新标签的版本、pkgrel 归 1、运行 updpkgsums、再 makepkg --printsrcinfo > .SRCINFO。
-# 与 RPM、DEB 的差异:这里一个包装下该前端的 common、pinyin、voice 三个组件,不再细拆(Arch 的习惯)。
+# Pinshuo fcitx5 frontend (the pinyin and voice plugins plus the shared core library), release version (AUR package pinshuo-fcitx5).
+# The version that follows main is PKGBUILD-git (AUR package pinshuo-fcitx5-git).
+# When uploading to AUR, rename this file to PKGBUILD; the publish-aur step of the release tool does this (it writes pkgver and the checksums).
+# Manual release: set pkgver to the new tag's version, set pkgrel to 1, run updpkgsums, then makepkg --printsrcinfo > .SRCINFO.
+# Difference from RPM and DEB: here one package holds the frontend's common, pinyin and voice components, not split further (the Arch convention).
 pkgname=pinshuo-fcitx5
 pkgver=0.1.0
 pkgrel=1
@@ -19,14 +19,14 @@ sha256sums=('SKIP')
 
 prepare() {
   cd "pinshuo-$pkgver"
-  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  # Dependencies are fixed by Cargo.lock; network access is used only in this step, and build runs offline.
   cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd "pinshuo-$pkgver"
   export CARGO_NET_OFFLINE=true
-  # cargo 步骤在 CMake 里(--locked);不带测试程序和测试钩子。库目录固定 lib(Arch 没有 lib64)。
+  # The cargo step is in CMake (--locked); test programs and test hooks are not included. The library directory is fixed at lib (Arch has no lib64).
   cmake -S frontends/fcitx5 -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \

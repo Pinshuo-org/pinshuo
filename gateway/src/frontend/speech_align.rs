@@ -1,42 +1,42 @@
-//! 多引擎语音的多序列对齐、槽位投票和不确定度(纯函数,不碰网络和会话;决策 0032)。
+//! Multi-sequence alignment, slot voting and uncertainty for multi-engine speech (pure functions; no network or sessions; decision 0032).
 //!
-//! 做法是 ROVER / 混淆网络(confusion network)那一套,按字比较、按读音算代价:
-//! 1. 每一路文字先归一(同 `speech_merge::normalize`),再拆成"字 + 无声调拼音"的单位(`speech_phonetic`)。
-//! 2. 渐进式对齐:先选"与其他各路最像"的一路做起点,其余各路按与它相似的程度由近到远,逐路对齐到已有的剖面
-//!    (profile,每一列是各路在这一位置的字,或空缺)。代价:同音 0,近音 0.4 / 0.7,不同 1,空缺 1。
-//!    五路各约 50 字时,动态规划一共约 10⁴ 格。不再依赖某一路做锚,所以非锚点的几路之间的差异也落在同一列。
-//! 3. 各路在某一列上字都一样的叫"一致"。连续的不一致列合成一个槽位(slot)。槽位里每一路给出一个候选(它在这一段里
-//!    的文字,可以是空,即这一路漏了这一段)。
-//! 4. 槽位投票:每个候选的票权是说它的引擎的权重之和(权重来自选中率历史,没有历史时全是 1)。读音相同的几种写法,
-//!    只有某种写法严格领先时才并进它;平票不并(北京/背景 这类要让人看到)。
-//! 5. 槽位的不确定度是候选分布的香农熵(比特)。领先者占六成以上并严格多于第二名的槽位算"有把握",由系统定下;
-//!    其余的槽位交给人。倒计时按未定槽位的熵之和浮动,而不是按差异字数。
-//! 6. 综合结果:取与各槽位赢家最一致的那一路为底稿,把它没赢的槽位换成赢家的原文。它可能是没有任何一路说过的句子,
-//!    所以只作为额外的候选或评测指标,不替代各路原文。
+//! The approach follows ROVER / the confusion network: compare character by character, and compute the cost by sound:
+//! 1. Each lane's text is first normalized (same as `speech_merge::normalize`), then split into units of "character + toneless pinyin" (`speech_phonetic`).
+//! 2. Progressive alignment: first pick the lane "most similar to the other lanes" as the starting point; the others are aligned one by one into the existing profile, in order of similarity to it, from near to far
+//!    (profile: each column holds each lane's character at that position, or a gap). Cost: homophone 0, near-sound 0.4 / 0.7, different 1, gap 1.
+//!    With five lanes of about 50 characters each, dynamic programming takes about 10⁴ cells in total. No single lane serves as the anchor any more, so differences among the non-anchor lanes also land in the same column.
+//! 3. A column where all lanes agree on the character is "agreement". Consecutive disagreeing columns are merged into one slot. Within a slot each lane gives one candidate (its text in this segment,
+//!    which may be empty, i.e. this lane omitted this segment).
+//! 4. Slot voting: each candidate's vote weight is the sum of the weights of the engines that say it (weights come from the choice-rate history; all 1 when there is no history). Several spellings with the same pronunciation
+//!    are merged into one only when one spelling strictly leads; a tie is not merged (cases like 北京/背景 must be shown to the person).
+//! 5. A slot's uncertainty is the Shannon entropy (bits) of the candidate distribution. A slot where the leader has more than 60% and strictly more than the runner-up counts as "confident" and is decided by the system;
+//!    the rest go to a person. The countdown varies with the sum of the entropies of the open slots, not with the number of differing characters.
+//! 6. Composite result: take the lane that best agrees with each slot's winners as the base text, and replace its non-winning slots with the winners' original text. It may be a sentence no lane said,
+//!    so it is used only as an extra candidate or evaluation metric, and does not replace the lanes' original text.
 //!
-//! 识别文字只在内存里处理,不写日志。
+//! Recognized text is handled only in memory and is not logged.
 
 use pinshuo_proto::client as pb;
 
 use super::speech_merge::normalize_char;
 use super::speech_phonetic::{self, kind_of, substitution_cost, Kind, Unit};
 
-/// 一路的输入。
+/// One lane's input.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LaneText<'a> {
     pub text: &'a str,
-    /// 票权:一个引擎的可靠度(见 [`weights_from_record`]);没有历史时是 1。
+    /// Vote weight: an engine's reliability (see [`weights_from_record`]); 1 when there is no history.
     pub weight: f64,
 }
 
-/// 空缺(插入、删除)的代价。比"完全不同"(1.0)不低,所以同样长度的两段不会靠空缺绕开替换。
+/// Cost of a gap (insertion or deletion). Not lower than "completely different" (1.0), so two segments of equal length cannot avoid substitutions by using gaps.
 const GAP: f32 = 1.0;
-/// 领先者占比至少这么多、并且严格多于第二名,槽位才算有把握(和决策 0027 的"多数一致"同一个门槛)。
+/// The leader must hold at least this share and strictly exceed the runner-up for a slot to count as confident (the same threshold as decision 0027's "majority agreement").
 pub(crate) const CONFIDENT_SHARE: f64 = 0.6;
-/// 参与对齐的每一路最多这么多个字;超过的整体不对齐(与 `speech_merge::diff` 的上限同量级)。
+/// At most this many characters per lane take part in alignment; longer input is not aligned as a whole (same order of magnitude as the limit in `speech_merge::diff`).
 const MAX_UNITS: usize = 600;
 
-/// 一路里的一个字:比较单位,以及它在这一路原文(字符下标)里的位置。
+/// One character in a lane: the comparison unit, and its position in that lane's original text (character index).
 #[derive(Debug, Clone, Copy)]
 struct LaneUnit {
     unit: Unit,
@@ -57,10 +57,10 @@ fn lane_units(raw: &str) -> Vec<LaneUnit> {
         .collect()
 }
 
-/// 剖面的一列:每一路在这一位置的字(在该路单位序列里的下标),没有则空缺。
+/// One column of the profile: each lane's character at this position (its index in that lane's unit sequence), or a gap if there is none.
 type Column = Vec<Option<usize>>;
 
-/// 把一路对齐进剖面,返回新剖面和总代价。
+/// Aligns one lane into the profile; returns the new profile and the total cost.
 fn align_into(
     profile: &[Column],
     units: &[Vec<LaneUnit>],
@@ -69,7 +69,7 @@ fn align_into(
 ) -> (Vec<Column>, f32) {
     let seq = &units[lane];
     let (rows, cols) = (profile.len(), seq.len());
-    // 列与字的替换代价:列里各路的字与它的代价取平均。
+    // Column-to-character substitution cost: the average of each lane's character in the column against it.
     let sub = |i: usize, j: usize| -> f32 {
         let (mut total, mut count) = (0.0, 0);
         for &l in lanes_in_profile {
@@ -100,7 +100,7 @@ fn align_into(
             dp[i * w + j] = diagonal.min(up).min(left);
         }
     }
-    // 回溯:相同代价时优先对角线(替换),让长度相同的两段按位置对上。
+    // Traceback: on equal cost, prefer the diagonal (substitution) so that equal-length segments line up by position.
     let total_lanes = units.len();
     let (mut i, mut j) = (rows, cols);
     let mut reversed: Vec<Column> = Vec::with_capacity(rows + cols);
@@ -126,35 +126,35 @@ fn align_into(
     (reversed, dp[rows * w + cols])
 }
 
-/// 一个候选:一种文字,以及说它的各路。
+/// One candidate: one text, and the lanes that say it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Candidate {
-    /// 原文(带标点),取说它的几路里权重最大的那一路的写法;空串表示这些路漏了这一段。
+    /// Original text (with punctuation), taking the spelling of the heaviest-weighted lane among those that say it; an empty string means these lanes omitted this segment.
     pub text: String,
-    /// 说它的路(按输入顺序的下标)。
+    /// Lanes that say it (indexes in input order).
     pub lanes: Vec<usize>,
     pub weight: f64,
-    /// 占这个槽位全部票权的比例。
+    /// Share of all the slot's vote weight.
     pub share: f64,
-    /// 与领先候选的读音关系(领先者自己是 `Homophone`)。
+    /// Pronunciation relation to the leading candidate (the leader itself is `Homophone`).
     pub kind: Kind,
 }
 
-/// 一个槽位:连续的几列不一致。
+/// A slot: consecutive disagreeing columns.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Slot {
-    /// 列范围 [start, end)。
+    /// Column range [start, end).
     pub columns: (usize, usize),
-    /// 按票权从高到低,票权相同按输入顺序。
+    /// By vote weight, high to low; equal weights in input order.
     pub candidates: Vec<Candidate>,
-    /// 候选分布的熵(比特)。
+    /// Entropy of the candidate distribution (bits).
     pub entropy: f64,
-    /// 各路在这一段的原文字符区间(插入点时为空区间);综合结果用。
+    /// The original character span of each lane in this segment (an empty span at an insertion point); used by the composite result.
     ranges: Vec<(usize, usize)>,
 }
 
 impl Slot {
-    /// 领先者占六成以上并严格多于第二名:系统可以直接定下。
+    /// The leader holds more than 60% and strictly exceeds the runner-up: the system can decide it directly.
     pub fn confident(&self) -> bool {
         match (self.candidates.first(), self.candidates.get(1)) {
             (Some(top), Some(second)) => top.share >= CONFIDENT_SHARE && top.weight > second.weight,
@@ -164,36 +164,36 @@ impl Slot {
     }
 }
 
-/// 对齐的结果。
+/// Result of alignment.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Alignment {
     pub lane_count: usize,
     pub columns: usize,
     pub slots: Vec<Slot>,
-    /// 每一路的原文(字符序列),综合结果用。
+    /// Each lane's original text (character sequence), used by the composite result.
     raws: Vec<Vec<char>>,
     weights: Vec<f64>,
 }
 
 impl Alignment {
-    /// 还要人来定的槽位,按熵从高到低。
+    /// Slots that still need a person, sorted by entropy, high to low.
     pub fn open_slots(&self) -> Vec<&Slot> {
         let mut open: Vec<&Slot> = self.slots.iter().filter(|slot| !slot.confident()).collect();
         open.sort_by(|a, b| b.entropy.partial_cmp(&a.entropy).unwrap_or(std::cmp::Ordering::Equal));
         open
     }
 
-    /// 要人来定的不确定度(比特):未定槽位的熵之和。
+    /// Uncertainty (bits) that needs a person: the sum of the entropies of the open slots.
     pub fn uncertainty_bits(&self) -> f64 {
         self.slots.iter().filter(|slot| !slot.confident()).map(|slot| slot.entropy).sum()
     }
 
-    /// 综合结果:各槽位取赢家,没有任何不一致时返回 None(各路本来就相同)。
+    /// Composite result: each slot takes its winner; None if there is no disagreement at all (the lanes were already identical).
     pub fn composite(&self) -> Option<String> {
         if self.slots.is_empty() || self.raws.is_empty() {
             return None;
         }
-        // 底稿:赢下槽位最多的那一路;一样多取权重大的,再一样取靠前的。
+        // Base text: the lane that wins the most slots; on a tie, the heavier weight; on a further tie, the earlier one.
         let wins: Vec<usize> = (0..self.lane_count)
             .map(|lane| {
                 self.slots
@@ -232,7 +232,7 @@ fn entropy_bits(shares: impl Iterator<Item = f64>) -> f64 {
     -shares.filter(|p| *p > 0.0).map(|p| p * p.log2()).sum::<f64>()
 }
 
-/// 一个候选字符串(归一后)与另一个的差异类别:同长时取逐位代价的最大值,不同长算"读音不同"。
+/// The difference category between one candidate string (normalized) and another: for equal length, the maximum per-position cost; for different lengths, "different pronunciation".
 fn kind_between(a: &[LaneUnit], b: &[LaneUnit]) -> Kind {
     if a.len() != b.len() {
         return Kind::Distinct;
@@ -241,7 +241,7 @@ fn kind_between(a: &[LaneUnit], b: &[LaneUnit]) -> Kind {
     kind_of(worst)
 }
 
-/// 把各路对齐、分槽位、投票。少于两路有文字时没有槽位。
+/// Aligns lanes, divides them into slots, and votes. When fewer than two lanes have text there are no slots.
 pub(crate) fn align(lanes: &[LaneText]) -> Alignment {
     let n = lanes.len();
     let units: Vec<Vec<LaneUnit>> = lanes.iter().map(|lane| lane_units(lane.text)).collect();
@@ -253,7 +253,7 @@ pub(crate) fn align(lanes: &[LaneText]) -> Alignment {
         return empty;
     }
 
-    // 起点:与其他各路总代价最小的一路。顺序:与起点由近到远。
+    // Starting point: the lane with the smallest total cost against the other lanes. Order: from near to far relative to the starting point.
     let cost_between = |a: usize, b: usize| -> f32 {
         let profile: Vec<Column> = (0..units[a].len())
             .map(|k| {
@@ -286,7 +286,7 @@ pub(crate) fn align(lanes: &[LaneText]) -> Alignment {
         in_profile.push(lane);
     }
 
-    // 一致列:所有有文字的路都有字,并且是同一个字。
+    // Agreement column: all lanes with text have a character, and it is the same character.
     let agreed = |column: &Column| -> bool {
         let mut chars = active.iter().map(|&l| column[l].map(|k| units[l][k].unit.ch));
         match chars.next() {
@@ -320,7 +320,7 @@ fn build_slot(
     (start, end): (usize, usize),
 ) -> Slot {
     let n = lanes.len();
-    // 每一路在这一段的字,以及它在原文里的区间。
+    // Each lane's characters in this segment, and their spans in the original text.
     let mut pieces: Vec<Vec<LaneUnit>> = vec![Vec::new(); n];
     let mut ranges = vec![(0usize, 0usize); n];
     for &l in active {
@@ -332,19 +332,19 @@ fn build_slot(
         ranges[l] = match (pieces[l].first(), pieces[l].last()) {
             (Some(first), Some(last)) => (first.start, last.end),
             _ => {
-                // 这一路漏了这一段:插入点取它前一个字的末尾(没有前一个字就是开头)。
+                // This lane omitted this segment: the insertion point is the end of the character before it (or the start, if there is none).
                 let before = profile[..start].iter().rev().find_map(|column| column[l]).map(|k| units[l][k].end).unwrap_or(0);
                 (before, before)
             }
         };
     }
-    // 第一步:写法完全相同的路并成一个候选。
+    // Step 1: lanes with exactly the same spelling merge into one candidate.
     struct Group {
         key: String,
         sound: String,
         lanes: Vec<usize>,
         weight: f64,
-        /// 代表这一种写法的那一路(写法相同的几路里权重最大、同重取靠前的);读音归并之后仍是领先写法的那一路。
+        /// The lane representing this spelling (the heaviest-weighted of the lanes with the same spelling, the earlier one on a tie); after pronunciation merging it remains the lane of the leading spelling.
         spokesman: usize,
     }
     let mut groups: Vec<Group> = Vec::new();
@@ -367,7 +367,7 @@ fn build_slot(
             }),
         }
     }
-    // 第二步:读音相同的几种写法,只有一种严格领先时才并进它。
+    // Step 2: spellings with the same pronunciation are merged into one only when one leads strictly.
     for i in 0..groups.len() {
         let same: Vec<usize> = (0..groups.len()).filter(|&j| groups[j].sound == groups[i].sound && !groups[j].lanes.is_empty()).collect();
         if same.len() < 2 || same[0] != i {
@@ -415,16 +415,16 @@ fn build_slot(
     Slot { columns: (start, end), candidates, entropy, ranges }
 }
 
-/// 倒计时时长:未定槽位的不确定度(比特)。1 比特(两个等票的候选)是 3 秒,往后每多 1 比特加 1.4 秒,封顶 10 秒。
-/// 和 `speech_merge::wait_for` 同一条曲线,只是把"不同字数的对数"换成了"熵"。
+/// Countdown duration: the uncertainty (bits) of the open slots. 1 bit (two equally weighted candidates) is 3 seconds; each further bit adds 1.4 seconds, capped at 10 seconds.
+/// Same curve as `speech_merge::wait_for`, except that "log of the character count difference" is replaced by "entropy".
 pub(crate) fn wait_for_bits(bits: f64) -> std::time::Duration {
     let seconds = (3.0 + 1.4 * (bits - 1.0).max(0.0)).min(10.0);
     std::time::Duration::from_millis((seconds * 1000.0).round() as u64)
 }
 
-/// 各引擎的票权:选中率历史(`speech_history`)里的"被选中次数 / 出现次数",加上先验平滑,映射到 0.5..1.5。
-/// 没有历史(`record` 为空,或某个引擎没有记录)时是 1.0,所以刚装好时所有引擎等权。
-/// 平滑:先验相当于 10 次、一半被选中,所以样本很少时权重几乎不动,不会因为一两次选择就偏向某个引擎。
+/// Each engine's vote weight: "times chosen / times appeared" from the choice-rate history (`speech_history`), with prior smoothing, mapped to 0.5..1.5.
+/// With no history (`record` empty, or an engine has no records) it is 1.0, so all engines have equal weight when first installed.
+/// Smoothing: the prior is equivalent to 10 times with half chosen, so with few samples the weight barely moves and is not pushed toward an engine by one or two choices.
 pub(crate) fn weights_from_record(order: &[String], record: &[pb::EngineRecord]) -> Vec<f64> {
     order
         .iter()
@@ -463,8 +463,8 @@ mod tests {
         assert_eq!(slot.candidates[0].text, "气");
         assert_eq!(slot.candidates[0].lanes, [1, 2, 3, 4]);
         assert!((slot.candidates[0].share - 0.8).abs() < 1e-9);
-        assert!(slot.entropy < 0.8, "熵 {}", slot.entropy);
-        assert_eq!(a.uncertainty_bits(), 0.0, "有把握的槽位不算要人定的");
+        assert!(slot.entropy < 0.8, "entropy {}", slot.entropy);
+        assert_eq!(a.uncertainty_bits(), 0.0, "a confident slot does not count as needing a person");
         assert!(a.open_slots().is_empty());
     }
 
@@ -486,7 +486,7 @@ mod tests {
         let slot = &a.slots[0];
         assert_eq!(slot.candidates[0].text, "气");
         assert!((slot.candidates[0].share - 2.0 / 3.0).abs() < 1e-9);
-        assert!(slot.confident(), "三分之二占六成以上并严格领先");
+        assert!(slot.confident(), "two-thirds holds more than 60% and strictly leads");
         assert!(slot.entropy < 1.0);
     }
 
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn differences_between_non_anchor_lanes_share_a_column() {
-        // 五路:两处不同,分在不同的几路里。不论哪一路做起点,两个槽位都应各只有一个。
+        // Five lanes: two differences, spread across different lanes. No matter which lane is the starting point, each of the two slots should have only one.
         let a = align(&lanes(&["今天天空很好我想去北京", "今天天气很好我想出北京", "今天天气很好我想去北京", "今天天气很坏我想去北京", "今天天气很好我想去北京"]));
         assert_eq!(a.slots.len(), 3, "{:?}", a.slots);
         assert!(a.slots.iter().all(Slot::confident));
@@ -513,12 +513,12 @@ mod tests {
 
     #[test]
     fn homophones_fold_only_when_one_spelling_leads() {
-        // 三比一:同音的"再"并进"在"(票权 3 对 1 严格领先),只剩一个候选,槽位算有把握。
+        // Three to one: the homophone "再" merges into "在" (vote weight 3 to 1, strictly leading), leaving one candidate, so the slot is confident.
         let a = align(&lanes(&["我在这里", "我再这里", "我再这里", "我再这里"]));
         assert_eq!(a.slots.len(), 1);
         assert_eq!(a.slots[0].candidates.len(), 1);
         assert_eq!(a.slots[0].candidates[0].text, "再");
-        // 平票不并。
+        // A tie is not merged.
         let a = align(&lanes(&["我在这里", "我再这里"]));
         assert_eq!(a.slots[0].candidates.len(), 2);
         assert_eq!(a.slots[0].candidates[1].kind, Kind::Homophone);
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn the_composite_fixes_each_lanes_own_mistake() {
-        // 每一路各错一处,没有任何一路是对的;综合结果取各槽位的赢家。
+        // Each lane is wrong in one place, and no lane is entirely right; the composite takes each slot's winner.
         let a = align(&lanes(&["今天天空很好我想去北京", "今天天气很好我想出北京", "今天天气很好我想去背影"]));
         assert_eq!(a.composite().as_deref(), Some("今天天气很好我想去北京"));
     }
@@ -555,7 +555,7 @@ mod tests {
         let a = align(&lanes(&refs));
         let took = started.elapsed();
         assert!(!a.slots.is_empty());
-        // 宽松的上限,只防退化成秒级;真实耗时用 `tools/pinshuo-latency` 量。
+        // A lenient bound, only to guard against degenerating into seconds; real timing is measured with `tools/pinshuo-latency`.
         assert!(took < std::time::Duration::from_millis(250), "{took:?}");
     }
 
@@ -569,9 +569,9 @@ mod tests {
             pb::EngineRecord { engine_id: "c".into(), picks: 0, won: 0 },
         ];
         let w = weights_from_record(&order, &record);
-        assert!(w[0] > 1.0 && w[0] < 1.2, "样本少,权重几乎不动:{}", w[0]);
-        assert!(w[1] < 0.8, "常年不被选:{}", w[1]);
-        assert_eq!(w[2], 1.0, "没有记录");
+        assert!(w[0] > 1.0 && w[0] < 1.2, "few samples, the weight barely moves: {}", w[0]);
+        assert!(w[1] < 0.8, "rarely chosen: {}", w[1]);
+        assert_eq!(w[2], 1.0, "no records");
     }
 
     #[test]

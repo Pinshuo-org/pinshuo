@@ -7,18 +7,18 @@ use clap::Parser;
 use pinshuo_collector::{parse_endpoint, run, Config, Stop};
 
 #[derive(Parser)]
-#[command(about = "拼说决策事件收集服务:从 Gateway 的导出服务拉取事件,写成按天分文件的 JSON Lines(决策 0049)")]
+#[command(about = "Pinshuo decision-event collector: pulls events from the Gateway's export service and writes them as per-day JSON Lines files (decision 0049)")]
 struct Args {
-    /// Gateway 导出服务的地址(gateway.toml 的 export_listen):unix:/绝对路径 或 tcp:127.0.0.1:端口
+    /// Address of the Gateway export service (export_listen in gateway.toml): unix:/absolute/path or tcp:127.0.0.1:port
     #[arg(long, default_value = "unix:/run/pinshuo/export.sock")]
     gateway: String,
-    /// 事件文件和游标所在目录(不存在时创建,权限 0700)
+    /// Directory holding the event files and the cursor (created if missing, mode 0700)
     #[arg(long, default_value = "/var/lib/pinshuo-collector")]
     data_dir: PathBuf,
-    /// 一次最多拉多少条(1 到 1000)
+    /// Maximum number of events to pull at once (1 to 1000)
     #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(1..=1000))]
     max_events: u32,
-    /// 没有新事件时 Gateway 最多等多少毫秒再回(0 到 30000)
+    /// When there are no new events, how many milliseconds at most the Gateway waits before replying (0 to 30000)
     #[arg(long, default_value_t = 20_000, value_parser = clap::value_parser!(u32).range(0..=30_000))]
     wait_ms: u32,
 }
@@ -43,7 +43,7 @@ async fn main() -> ExitCode {
         let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             Ok(term) => term,
             Err(err) => {
-                eprintln!("pinshuo-collector: 注册不了 SIGTERM: {err}");
+                eprintln!("pinshuo-collector: cannot register SIGTERM: {err}");
                 return;
             }
         };

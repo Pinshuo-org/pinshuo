@@ -1,11 +1,11 @@
-//! pinshuo-proxy 的库部分:除传输以外全部平台无关,Linux 上就能跑测试。
+//! Library part of pinshuo-proxy: everything except transport is platform-independent, so tests can run on Linux.
 //!
-//! 分层(与 C++ 版 `frontends/tsf/src/proxy` 和 `frontends/common` 对应):
-//! - `controller`:拼音状态机(`PinyinController` + `mapKeySym`)。
-//! - `gateway`:Gateway 客户端:同步接口(`Gateway`)加 tonic 实现。
-//! - `conn`:一条管道连接的协议处理(`Connection::handle`)。
-//! - `server`:主循环:所有连接的所有处理都在一个线程上顺序执行。
-//! - `transport`:读写帧的抽象;测试用 TCP 回环,Windows 用命名管道(`winpipe`)。
+//! Layers (corresponding to the C++ version's `frontends/tsf/src/proxy` and `frontends/common`):
+//! - `controller`: pinyin state machine (`PinyinController` + `mapKeySym`).
+//! - `gateway`: Gateway client: synchronous interface (`Gateway`) plus tonic implementation.
+//! - `conn`: protocol handling for one pipe connection (`Connection::handle`).
+//! - `server`: main loop: all processing for all connections runs sequentially on one thread.
+//! - `transport`: abstraction for reading and writing frames; tests use TCP loopback, Windows uses named pipes (`winpipe`).
 pub mod addr;
 pub mod conn;
 pub mod controller;

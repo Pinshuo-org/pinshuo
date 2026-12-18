@@ -1,21 +1,21 @@
-//! 语音后缀的临时覆盖。
+//! Temporary override of the voice suffix.
 //!
-//! 悬浮工具栏(界面辅助进程)上有一个"尾"钮,临时开或关语音上屏后缀,不改设置里的默认值
-//! (`voice-suffix-enabled`)。工具栏和前端是两个进程,不共用内存,所以覆盖值放在运行时目录里的一个小文件:
-//! `$XDG_RUNTIME_DIR/pinshuo/voice-suffix-override`,内容 `on` 或 `off`。运行时目录是内存盘,登出或重启就清空,
-//! 这就是"临时"。没有文件(或认不出内容)表示不覆盖,按设置里的默认值。
+//! The floating toolbar (UI helper process) has a "tail" button that temporarily turns the voice commit suffix on or off, without changing the default in settings
+//! (`voice-suffix-enabled`). The toolbar and the frontend are two processes that do not share memory, so the override value lives in a small file in the runtime directory:
+//! `$XDG_RUNTIME_DIR/pinshuo/voice-suffix-override`, containing `on` or `off`. The runtime directory is a memory filesystem, cleared on logout or reboot, which is what makes it "temporary".
+//! No file (or unrecognized contents) means no override; the default in settings applies.
 //!
-//! 前端在每次最终语音上屏前读它;工具栏点一下写它。点的结果和默认值相同时直接删文件,回到"跟随设置"。
-//! Windows 没有这样的运行时目录,也没有语音前端,这里没有路径,工具栏的钮在那里什么也不写。
+//! The frontend reads it before every final voice commit; a click on the toolbar writes it. If the result equals the default, the file is deleted directly, returning to "follow settings".
+//! Windows has no such runtime directory and no voice frontend, so there is no path here, and the toolbar button writes nothing there.
 
 use std::path::{Path, PathBuf};
 
 use crate::ConfigError;
 
-/// 覆盖文件的名字。
+/// The name of the override file.
 pub const OVERRIDE_FILE: &str = "voice-suffix-override";
 
-/// 按给定的 `XDG_RUNTIME_DIR` 算覆盖文件的路径(测试用)。变量为空或在 Windows 上返回 `None`。
+/// Computes the override file path from the given `XDG_RUNTIME_DIR` (for tests). Returns `None` if the variable is empty or on Windows.
 pub fn override_path_from(xdg_runtime_dir: Option<&str>) -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
@@ -25,13 +25,13 @@ pub fn override_path_from(xdg_runtime_dir: Option<&str>) -> Option<PathBuf> {
         .map(|dir| PathBuf::from(dir).join("pinshuo").join(OVERRIDE_FILE))
 }
 
-/// 覆盖文件的路径,读进程环境(`XDG_RUNTIME_DIR`)。
+/// The override file path, reading the process environment (`XDG_RUNTIME_DIR`).
 pub fn override_path() -> Option<PathBuf> {
     override_path_from(std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
 }
 
-/// 读覆盖值:`on` 是 `Some(true)`,`off` 是 `Some(false)`(忽略大小写和空白),
-/// 其余(没有文件、读不了、认不出)都是 `None`,即不覆盖。读宽松,与前端读设置的规则一致。
+/// Reads the override value: `on` is `Some(true)`, `off` is `Some(false)` (case and whitespace ignored),
+/// anything else (no file, unreadable, unrecognized) is `None`, meaning no override. Reading is lenient, matching the frontend's rules for reading settings.
 pub fn read_override(path: Option<&Path>) -> Option<bool> {
     let text = std::fs::read_to_string(path?).ok()?;
     match text.trim().to_ascii_lowercase().as_str() {
@@ -41,15 +41,15 @@ pub fn read_override(path: Option<&Path>) -> Option<bool> {
     }
 }
 
-/// 后缀此刻开不开:有覆盖值用覆盖值,否则用设置里的默认值。
+/// Whether the suffix is on right now: uses the override value if there is one, otherwise the default in settings.
 pub fn effective(setting_on: bool, overridden: Option<bool>) -> bool {
     overridden.unwrap_or(setting_on)
 }
 
-/// 当前程序在不在后缀黑名单里。`list` 是设置 `voice-suffix-blacklist` 的值(逗号分隔),
-/// `program` 是输入法框架报的程序标识(Wayland 的 app_id、X11 的 WM_CLASS);逐项整串比较,不分大小写。
-/// 经 ibus 前端连上来的 GTK 程序会带 `gtk3-im:`、`gtk4-im:` 这样的前缀(如 `gtk3-im:qq`),比较前去掉,
-/// 所以名单里写 `qq` 两种都命中。黑名单为空或拿不到程序标识时返回 `false`(照常追加后缀)。
+/// Whether the current program is on the suffix blocklist. `list` is the value of the setting `voice-suffix-blacklist` (comma-separated),
+/// `program` is the program identifier reported by the input method framework (Wayland's app_id, X11's WM_CLASS); entries are compared whole, case-insensitively.
+/// GTK programs connected through the ibus frontend carry a prefix such as `gtk3-im:` or `gtk4-im:` (e.g. `gtk3-im:qq`); it is stripped before comparing,
+/// so an entry of `qq` matches both forms. An empty blocklist or an unavailable program identifier returns `false` (the suffix is appended as usual).
 pub fn blacklisted(list: &str, program: Option<&str>) -> bool {
     let Some(program) = program.map(str::trim).filter(|p| !p.is_empty()) else {
         return false;
@@ -61,7 +61,7 @@ pub fn blacklisted(list: &str, program: Option<&str>) -> bool {
         .any(|item| strip_im_prefix(item).eq_ignore_ascii_case(program))
 }
 
-/// 去掉 `gtk3-im:` 这类"客户端模块名-im:"前缀;不是这个形状就原样返回。
+/// Strips a prefix of the form "client-module-name-im:", such as `gtk3-im:`; if the input is not of that shape it is returned unchanged.
 fn strip_im_prefix(program: &str) -> &str {
     match program.split_once(':') {
         Some((head, rest)) if !rest.is_empty() && head.strip_suffix("-im").is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric())) => rest,
@@ -69,15 +69,15 @@ fn strip_im_prefix(program: &str) -> &str {
     }
 }
 
-/// 工具栏点一下:把此刻的有效状态翻过来,返回翻过之后的有效状态。
-/// 翻过之后和设置里的默认值相同就删掉覆盖文件(回到跟随设置),不同才写。
+/// Click on the toolbar: flips the current effective state and returns the state after flipping.
+/// If the flipped state equals the default in settings, the override file is deleted (back to following settings); it is written only if it differs.
 pub fn toggle(path: &Path, setting_on: bool) -> Result<bool, ConfigError> {
     let next = !effective(setting_on, read_override(Some(path)));
     set(path, setting_on, next)?;
     Ok(next)
 }
 
-/// 把有效状态定成 `want`:和默认值相同就清掉覆盖,不同就写下覆盖。
+/// Sets the effective state to `want`: if it equals the default, clears the override; if it differs, writes the override.
 pub fn set(path: &Path, setting_on: bool, want: bool) -> Result<(), ConfigError> {
     if want == setting_on {
         return match std::fs::remove_file(path) {
@@ -116,13 +116,13 @@ mod tests {
     #[test]
     fn read_is_lenient_and_only_on_off_count() {
         let (_d, p) = file();
-        assert_eq!(read_override(Some(&p)), None, "没有文件");
+        assert_eq!(read_override(Some(&p)), None, "no file");
         crate::write_atomic(&p, " ON \n").unwrap();
         assert_eq!(read_override(Some(&p)), Some(true));
         crate::write_atomic(&p, "off").unwrap();
         assert_eq!(read_override(Some(&p)), Some(false));
         crate::write_atomic(&p, "maybe\n").unwrap();
-        assert_eq!(read_override(Some(&p)), None, "认不出就不覆盖");
+        assert_eq!(read_override(Some(&p)), None, "unrecognized means no override");
         assert_eq!(read_override(None), None);
     }
 
@@ -137,12 +137,12 @@ mod tests {
     #[test]
     fn toggle_writes_only_when_it_differs_from_the_setting() {
         let (_d, p) = file();
-        // 默认关:点一下临时开,再点一下回到跟随设置(文件删掉)。
+        // Default off: a click temporarily turns it on, another click returns to following settings (file deleted).
         assert!(toggle(&p, false).unwrap());
         assert_eq!(read_override(Some(&p)), Some(true));
         assert!(!toggle(&p, false).unwrap());
-        assert!(!p.exists(), "和默认值相同就不留文件");
-        // 默认开:点一下临时关,再点一下回来。
+        assert!(!p.exists(), "equal to the default leaves no file");
+        // Default on: a click temporarily turns it off, another click turns it back on.
         assert!(!toggle(&p, true).unwrap());
         assert_eq!(read_override(Some(&p)), Some(false));
         assert!(toggle(&p, true).unwrap());
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn setting_changed_underneath_does_not_leave_a_stale_override() {
         let (_d, p) = file();
-        // 默认关时临时开,然后用户在设置里把默认改成开:有效状态仍是开,再点一下是关(写 off)。
+        // Default off, temporarily on, then the user changes the default to on in settings: the effective state is still on, and another click turns it off (writes off).
         assert!(toggle(&p, false).unwrap());
         assert!(!toggle(&p, true).unwrap());
         assert_eq!(read_override(Some(&p)), Some(false));
@@ -162,14 +162,14 @@ mod tests {
     fn blacklist_matches_whole_program_ids_ignoring_case() {
         assert!(blacklisted("qq", Some("QQ")));
         assert!(blacklisted(" Telegram , qq ", Some("qq")));
-        assert!(!blacklisted("qq", Some("qqmusic")), "整串相等,不是子串");
-        assert!(!blacklisted("", Some("qq")), "黑名单为空");
-        assert!(!blacklisted("qq", None), "拿不到程序标识就照常追加");
+        assert!(!blacklisted("qq", Some("qqmusic")), "whole-string equality, not substring");
+        assert!(!blacklisted("", Some("qq")), "blocklist is empty");
+        assert!(!blacklisted("qq", None), "no program identifier means the suffix is appended as usual");
         assert!(!blacklisted("qq", Some("  ")));
-        assert!(blacklisted("qq", Some("gtk3-im:qq")), "ibus 前端的 GTK 程序带前缀");
-        assert!(blacklisted("gtk3-im:qq", Some("qq")), "名单里写带前缀的也行");
+        assert!(blacklisted("qq", Some("gtk3-im:qq")), "GTK programs through the ibus frontend carry the prefix");
+        assert!(blacklisted("gtk3-im:qq", Some("qq")), "an entry with the prefix also works");
         assert!(!blacklisted("qq", Some("gtk3-im:qqmusic")));
-        assert!(!blacklisted("qq", Some("foo:qq")), "只认 -im: 前缀");
+        assert!(!blacklisted("qq", Some("foo:qq")), "only the -im: prefix is recognized");
         assert!(!blacklisted(",,", Some("")));
     }
 

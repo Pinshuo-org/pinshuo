@@ -1,7 +1,7 @@
-//! 假后端的命令行入口。容器里用它设置监听地址、能力、延迟和故障。
+//! Command-line entry point for the fake backend. In containers, it sets the listen address, capabilities, latency and faults.
 //!
-//! 退出码:0 正常结束(收到 Ctrl-C,或按配置断开);2 参数或取值无效,未启动;1 启动或运行失败。
-//! 取值无效时直接报错,不静默改用默认值或其他传输。
+//! Exit codes: 0 normal end (Ctrl-C, or disconnected as configured); 2 invalid arguments or values, not started; 1 startup or run failure.
+//! Invalid values are reported as errors and never silently replaced with defaults or another transport.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -29,76 +29,76 @@ enum HealthArg {
 #[command(
     name = "pinshuo-backend-fake",
     version,
-    about = "拼说假后端:确定性的拼音和语音引擎,可注入延迟与失败,供测试使用"
+    about = "Pinshuo fake backend: deterministic pinyin and speech engines with injectable latency and failures, for tests"
 )]
 struct Cli {
-    /// 监听地址:unix:/绝对路径,或 tcp:127.0.0.1:端口(只允许回环地址)
+    /// Listen address: unix:/absolute/path, or tcp:127.0.0.1:port (loopback addresses only)
     #[arg(long, value_name = "ADDR")]
     listen: ListenAddr,
 
-    /// 引擎标识,用于日志和配置
+    /// Engine identifier, used in logs and configuration
     #[arg(long, value_name = "ID", default_value = "fake")]
     engine_id: String,
 
-    /// 声明的能力。可逗号分隔,也可重复给出。缺省为 pinyin 和 speech 两项
+    /// Declared capabilities. Comma-separated or repeated. Defaults to both pinyin and speech
     #[arg(long = "capability", value_name = "CAP", value_enum, value_delimiter = ',')]
     capabilities: Vec<CapabilityArg>,
 
-    /// 健康状态:ready、degraded 或 unavailable
+    /// Health state: ready, degraded or unavailable
     #[arg(long, value_name = "STATE", value_enum, default_value_t = HealthArg::Ready)]
     health: HealthArg,
 
-    /// 健康状态的简短说明(给人看,不含识别文字)
+    /// Short health detail (for humans; contains no recognized text)
     #[arg(long, value_name = "TEXT", default_value = "")]
     health_detail: String,
 
-    /// 每个 RPC 固定延迟的毫秒数
+    /// Fixed delay for each RPC, in milliseconds
     #[arg(long, value_name = "MS", default_value_t = 0)]
     delay_ms: u64,
 
-    /// 第 N 次 RPC 调用(含)之后的调用返回 UNAVAILABLE;计数针对所有 RPC,从 1 开始
+    /// Calls from the Nth RPC call onward (inclusive) return UNAVAILABLE; counting covers all RPCs, starting at 1
     #[arg(long, value_name = "N")]
     fail_after_calls: Option<u64>,
 
-    /// 引擎不可用:会话类 RPC 返回 ENGINE_UNAVAILABLE,健康状态报告不可用
+    /// Engine unavailable: session RPCs return ENGINE_UNAVAILABLE, and health reports unavailable
     #[arg(long)]
     engine_unavailable: bool,
 
-    /// 启动后经过这么多毫秒就断开(关闭监听和全部连接)
+    /// Disconnect (close the listener and all connections) this many milliseconds after startup
     #[arg(long, value_name = "MS")]
     disconnect_after_ms: Option<u64>,
 
-    /// 语音松开后最终返回的文字(固定不变,不写入日志)
+    /// Final text returned after release (fixed, never written to logs)
     #[arg(long, value_name = "TEXT")]
     speech_final_text: Option<String>,
 
-    /// 无语音:松开后不返回草稿和最终结果,直接返回 no_speech
+    /// No speech: after release, returns no_speech directly, with no drafts or final result
     #[arg(long)]
     speech_no_speech: bool,
 
-    /// 声明并提供输入电平:录音中依次返回 0.2、0.4、0.6、0.8,再循环
+    /// Declares and provides the input level: while recording, returns 0.2, 0.4, 0.6, 0.8 in turn, then repeats
     #[arg(long)]
     speech_level: bool,
 
-    /// 声明接受词表(SetVocabulary),收到的词表只记在内存里
+    /// Declares vocabulary acceptance (SetVocabulary); a received vocabulary is kept in memory only
     #[arg(long)]
     vocabulary: bool,
 
-    /// 声明特性 resource-usage,健康检查里报告固定的资源占用(内存 64 MiB、4 个进程、数据 8 MiB,CPU 50%)
+    /// Declares the resource-usage feature; health checks report fixed resource usage (64 MiB memory, 4 processes, 8 MiB data, 50% CPU)
     #[arg(long)]
     resource_usage: bool,
 
-    /// 松开前后先返回 pending 的轮询次数
+    /// Number of polls that return pending first, both before and after release
     #[arg(long, value_name = "N")]
     speech_pending_polls: Option<u32>,
 
-    /// pending 之后返回的草稿次数
+    /// Number of drafts returned after the pending polls
     #[arg(long, value_name = "N")]
     speech_draft_count: Option<u32>,
 }
 
 impl Cli {
-    /// 把命令行取值整理成配置。取值无效时返回错误说明,不回退到默认值。
+    /// Turns command-line values into a configuration. Invalid values return an error message and never fall back to defaults.
     fn to_config(&self) -> Result<FakeConfig, String> {
         let requested: Vec<CapabilityArg> = if self.capabilities.is_empty() {
             vec![CapabilityArg::Pinyin, CapabilityArg::Speech]
@@ -199,19 +199,19 @@ async fn main() -> ExitCode {
     let mut server = match start(cli.listen.clone(), config.clone()).await {
         Ok(server) => server,
         Err(e) => {
-            eprintln!("pinshuo-backend-fake: 启动失败: {e}");
+            eprintln!("pinshuo-backend-fake: failed to start: {e}");
             return ExitCode::FAILURE;
         }
     };
     eprintln!(
-        "pinshuo-backend-fake: 监听 {} 引擎 {} 能力 {} 健康 {:?}",
+        "pinshuo-backend-fake: listening on {} engine {} capabilities {} health {:?}",
         server.addr(),
         config.engine_id,
         capability_names(&config),
         config.health.state,
     );
 
-    // 等待 Ctrl-C,或按配置断开。两种情况都正常结束。
+    // Wait for Ctrl-C, or for the configured disconnect. Both cases end normally.
     let closed_early = tokio::select! {
         _ = tokio::signal::ctrl_c() => None,
         closed = server.wait_closed() => Some(closed),
@@ -219,14 +219,14 @@ async fn main() -> ExitCode {
     let result = match closed_early {
         None => server.shutdown().await,
         Some(result) => {
-            eprintln!("pinshuo-backend-fake: 服务已结束(按配置断开或传输中断)");
+            eprintln!("pinshuo-backend-fake: service ended (disconnected as configured, or transport interrupted)");
             result
         }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("pinshuo-backend-fake: 运行失败: {e}");
+            eprintln!("pinshuo-backend-fake: run failed: {e}");
             ExitCode::FAILURE
         }
     }

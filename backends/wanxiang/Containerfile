@@ -1,19 +1,19 @@
-# 拼说万象后端容器(backends/wanxiang)。librime 驱动万象拼音方案,只声明拼音能力。
+# Pinshuo Wanxiang backend container (backends/wanxiang). librime drives the Wanxiang pinyin scheme; only pinyin capability is declared.
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run from the repo root repos/pinshuo; the context is the repo root; rootless podman):
 #   podman build -f backends/wanxiang/Containerfile -t pinshuo-backend-wanxiang:local .
 #
-# 镜像里只有二进制和运行 librime 需要的包(librime、Lua 插件、octagram 语法模型插件)。
-# 万象方案数据(词库、Lua 脚本、语法模型 .gram)不进镜像,运行时挂载;用户词库和部署产物放在可写的卷里。
-# 构建和包来源用 Fedora 45:它自带 librime 1.16、librime-lua、librime-octagram,和万象 LTS 需要的一致。
-# 运行镜像不带完整的 Fedora 基础层(约 199 MB),只用 dnf --installroot 装进最小根文件系统,再从 scratch 起;入口是二进制本身,镜像里没有 shell。
+# The image contains only the binary and the packages librime needs at runtime (librime, the Lua plugin, the octagram grammar-model plugin).
+# Wanxiang scheme data (dictionaries, Lua scripts, grammar model .gram) is not baked into the image; it is mounted at runtime. User dictionaries and deployment output live in a writable volume.
+# Build and package source is Fedora 45: it ships librime 1.16, librime-lua and librime-octagram, which match what Wanxiang LTS requires.
+# The runtime image does not include the full Fedora base layer (about 199 MB). It installs only into a minimal root filesystem with dnf --installroot and starts from scratch; the entry point is the binary itself, and the image has no shell.
 
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
-# ---- 工具链阶段:Rust 和 librime 开发包。测试脚本(tests/run-in-container.sh)也用这一阶段 ----
+# ---- Toolchain stage: Rust and the librime development packages. The test script (tests/run-in-container.sh) also uses this stage ----
 FROM ${BASE_IMAGE} AS toolchain
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only when the NAS is reachable (3-second probe; skipped automatically on the internet and in CI; no internal address is left in the image). --build-arg FEDORA_CACHE=on forces it on; off disables it.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -21,12 +21,12 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# protoc 由 protoc-bin-vendored 提供,不需要安装系统 protoc。gcc 只当链接器用(没有 C 代码)。
+# protoc comes from protoc-bin-vendored, so no system protoc is needed. gcc is used only as the linker (there is no C code).
 RUN dnf -y --setopt=retries=10 install rust cargo gcc librime-devel librime librime-lua librime-octagram \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
-# ---- 构建阶段 ----
+# ---- Build stage ----
 FROM toolchain AS build
 WORKDIR /src
 COPY . .
@@ -37,10 +37,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck \
     && install -D -m 0755 target/container/pinshuo-init /out/pinshuo-init
 
-# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+# ---- Minimal root filesystem: install only the packages needed at runtime (no weak dependencies, no docs), then clear the package cache ----
 FROM ${BASE_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only when the NAS is reachable (3-second probe; skipped automatically on the internet and in CI; no internal address is left in the image). --build-arg FEDORA_CACHE=on forces it on; off disables it.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -48,9 +48,9 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# 包:librime 及两个插件(依赖的 glibc、libstdc++ 等由它们带进来)。入口是二进制本身,不装 bash 和 coreutils。
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
-# releasever 取自基础镜像,--build-arg BASE_IMAGE 换成别的 Fedora 版本时也对得上。
+# Packages: librime and its two plugins (their dependencies such as glibc and libstdc++ come with them). The entry point is the binary itself; bash and coreutils are not installed.
+# zchunk=False: the mirror's zchunk metadata occasionally cannot be read ("Checksum error ... Unable to read zchunk lead"); with it off, full metadata is used instead.
+# releasever is taken from the base image, so it still matches when --build-arg BASE_IMAGE switches to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       install librime librime-lua librime-octagram \
@@ -62,21 +62,21 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
     && install -d -o 1000 -g 1000 -m 0755 /rootfs/var/lib/pinshuo/wanxiang
 
-# ---- 运行阶段:最小根文件系统加 librime 及其插件,非 root 运行 ----
+# ---- Runtime stage: minimal root filesystem plus librime and its plugins, running as non-root ----
 FROM scratch
 COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 COPY --from=build /out/pinshuo-backend-wanxiang /usr/local/bin/pinshuo-backend-wanxiang
-# 健康检查程序(tools/pinshuo-healthcheck):镜像里没有 shell,用一个小二进制调 GetHealth。rime-ice、rime-frost 复用本镜像,各自的 socket 在编排里给。
-# 健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令。检查在 compose 的 healthcheck 和
-# deploy/pinshuo.sh 的 --health-cmd 里定义(命令都是 pinshuo-healthcheck <socket>),见 deploy/README.md。
+# Health check program (tools/pinshuo-healthcheck): the image has no shell, so a small binary calls GetHealth. rime-ice and rime-frost reuse this image; their sockets are given in the orchestration.
+# The health check command is not written here: podman build defaults to OCI format, which drops the HEALTHCHECK instruction. The check is defined in the compose healthcheck and
+# in deploy/pinshuo.sh's --health-cmd (the command is always pinshuo-healthcheck <socket>); see deploy/README.md.
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
-# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,Gateway 按用户设的时刻经 <id>.ctl 让它只重启引擎进程、不重建容器。
-# --control auto:控制 socket 的名字从 CMD 里的 --listen 推出,rime-ice、rime-frost 复用本镜像时各自有自己的 .ctl。
+# Supervisor (tools/pinshuo-init, decision 0051): runs as PID 1. At the time the user sets, the Gateway uses <id>.ctl to make it restart only the engine process, without recreating the container.
+# --control auto: the control socket name is derived from --listen in CMD; when rime-ice and rime-frost reuse this image, each has its own .ctl.
 COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 
-# 托盘面板显示的"数据"大小统计这个目录(决策 0026,见 crates/pinshuo-resources)。
+# The "data" size shown in the tray panel counts this directory (decision 0026; see crates/pinshuo-resources).
 ENV PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/wanxiang
 ENV PINSHUO_WANXIANG_AUTO_PHRASE=false
 

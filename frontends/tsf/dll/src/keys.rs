@@ -1,6 +1,6 @@
-//! 虚拟键 → X11 keysym(代理的 mapKeySym 认的那一套)。纯函数,不依赖 Windows,所以能在 Linux 上测。
+//! Virtual key → X11 keysym (the set that the proxy's mapKeySym accepts). Pure function, does not depend on Windows, so it can be tested on Linux.
 //!
-//! 标点按美式键盘的位置翻译;别的键盘布局上标点会不对,字母和数字不受影响(与 C++ 版相同)。
+//! Punctuation is translated by position on a US keyboard; on other keyboard layouts punctuation may be wrong, while letters and digits are unaffected (same as the C++ version).
 
 pub const VK_BACK: u32 = 0x08;
 pub const VK_TAB: u32 = 0x09;
@@ -36,11 +36,11 @@ pub const VK_OEM_5: u32 = 0xDC;
 pub const VK_OEM_6: u32 = 0xDD;
 pub const VK_OEM_7: u32 = 0xDE;
 
-/// 单独的修饰键 keysym 范围(Shift_L .. Hyper_R)。
+/// Keysym range of the standalone modifier keys (Shift_L .. Hyper_R).
 pub const KEYSYM_MODIFIER_FIRST: u32 = 0xffe1;
 pub const KEYSYM_MODIFIER_LAST: u32 = 0xffec;
 
-/// `lparam` 的第 24 位是"扩展键"标志,第 16..23 位是扫描码。返回 0 表示这个键拼说不处理。
+/// Bit 24 of `lparam` is the "extended key" flag, bits 16..23 are the scan code. Returns 0 if Pinshuo does not handle this key.
 pub fn keysym_from_key(vk: u32, lparam: isize) -> u32 {
     let lp = lparam as usize;
     let extended = lp & (1 << 24) != 0;
@@ -82,15 +82,15 @@ pub fn keysym_from_key(vk: u32, lparam: isize) -> u32 {
         VK_OEM_7 => b'\'' as u32,
         VK_SHIFT => if (lp >> 16) & 0xff == 0x36 { 0xffe2 } else { 0xffe1 },
         VK_CONTROL => if extended { 0xffe4 } else { 0xffe3 },
-        VK_MENU => if extended { 0xffea } else { 0xffe9 }, // 右 Alt 是语音键,语音接入后用
+        VK_MENU => if extended { 0xffea } else { 0xffe9 }, // Right Alt is the voice key; to be used once voice is wired up
         VK_LWIN => 0xffeb,
         VK_RWIN => 0xffec,
         _ => 0,
     }
 }
 
-/// 按住 Shift 时,这个虚拟键在美式键盘上打出的符号(`Shift+1` → `!`);不是符号键返回 0。
-/// 字母不在这里:Shift+字母仍是字母,拼说不处理。
+/// The symbol this virtual key types on a US keyboard when Shift is held (`Shift+1` → `!`); returns 0 if it is not a symbol key.
+/// Letters are not here: Shift+letter is still a letter, and Pinshuo does not handle it.
 pub fn shifted_symbol_keysym(vk: u32) -> u32 {
     let c = match vk {
         0x31 => '!',
@@ -119,7 +119,7 @@ pub fn shifted_symbol_keysym(vk: u32) -> u32 {
     c as u32
 }
 
-/// 同 `keysym_from_key`,但按住 Shift 时符号键给出 Shift 之后的符号(全角/半角、中文标点要看到 `!`、`?`、`(`)。
+/// Same as `keysym_from_key`, but with Shift held, symbol keys give the post-Shift symbol (full-width/half-width and Chinese punctuation must show `!`, `?`, `(`).
 pub fn keysym_from_key_with_shift(vk: u32, lparam: isize, shift: bool) -> u32 {
     if shift {
         let sym = shifted_symbol_keysym(vk);
@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(keysym_from_key_with_shift(VK_OEM_2, 0, true), b'?' as u32);
         assert_eq!(keysym_from_key_with_shift(VK_OEM_7, 0, true), b'"' as u32);
         assert_eq!(keysym_from_key_with_shift(VK_OEM_MINUS, 0, true), b'_' as u32);
-        // 不按 Shift 不变;Shift+字母仍是字母(调用方会因为带 Shift 的非符号键而交还应用)
+        // Unchanged without Shift; Shift+letter is still a letter (the caller hands it back to the application because of the non-symbol key with Shift)
         assert_eq!(keysym_from_key_with_shift(0x31, 0, false), b'1' as u32);
         assert_eq!(keysym_from_key_with_shift(VK_OEM_COMMA, 0, false), b',' as u32);
         assert_eq!(keysym_from_key_with_shift(b'A' as u32, 0, true), b'a' as u32);

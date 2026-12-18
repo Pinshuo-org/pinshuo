@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""Azure 语音服务：用 Azure Speech 的流式识别（Speech SDK），对外提供 API v1 语音服务。
+"""Azure voice service: uses Azure Speech streaming recognition (Speech SDK) and serves the API v1 speech service.
 
-和豆包、讯飞、本地识别服务并列：接口沿用豆包输入服务 API v1 的 `status`、`stats` 与 `speech.*` 子集，
-socket 在 `$XDG_RUNTIME_DIR/azure-speech-service/api.sock`。按下 `speech.press` 开始用 `parec` 录默认麦克风
-（16 kHz 单声道），音频边录边推给 Azure；说话期间的中间结果作为草稿，`speech.release` 后等最后一段结果并给出最终文本。
-音频会上传到 Azure（美国区域）。密钥放在 `~/.config/azure-speech-service/credentials.env`，不写进仓库。
+Alongside Doubao, iFlytek and the local recognition services: the interface follows the `status`, `stats` and `speech.*` subset of the Doubao input service API v1,
+the socket is at `$XDG_RUNTIME_DIR/azure-speech-service/api.sock`. `speech.press` starts recording the default microphone with `parec`
+(16 kHz mono), and audio is pushed to Azure while it is recorded; interim results during speech are used as drafts, and after `speech.release` it waits for the last segment's result and gives the final text.
+Audio is uploaded to Azure (US region). The key lives in `~/.config/azure-speech-service/credentials.env` and is not written into the repository.
 
-用法：
-  azure_service.py serve                 常驻服务
-  azure_service.py probe                 检查 parec、Speech SDK 和密钥
-  azure_service.py status                查询正在运行的服务
-  azure_service.py listen [SECONDS]      通过正在运行的服务录麦克风若干秒并打印结果（默认 5 秒）
-  azure_service.py transcribe FILE.wav   不经服务，直接把一个 16 kHz 单声道 WAV 当流推给 Azure 并打印结果
+Usage:
+  azure_service.py serve                 resident service
+  azure_service.py probe                 check parec, the Speech SDK and the key
+  azure_service.py status                query the running service
+  azure_service.py listen [SECONDS]      record the microphone for a few seconds through the running service and print the result (default 5 seconds)
+  azure_service.py transcribe FILE.wav   push one 16 kHz mono WAV directly to Azure as a stream, without the service, and print the result
 
-短语表：每次识别把词表（`<词表目录>/voice-terms/*.txt` 里的正确写法，其次是 `<词表目录>/hotwords/*.txt` 里的词）作为
-Azure 的短语提示（PhraseListGrammar）交给识别器，提高专有名词和英文术语的命中率；它只是偏置，不会强行改写。
-词表目录来自 TAIJIE_VOCABULARY_DIR，默认 `$TAIJIE_HOME/vocabulary`（`~/.local/share/taijie-ime/vocabulary`）。词表文件只读，
-文件变化后下一次按键自动生效。
+Phrase list: on each recognition, the vocabulary (the correct forms in `<vocabulary dir>/voice-terms/*.txt`, then the words in `<vocabulary dir>/hotwords/*.txt`) is passed to the recognizer as
+Azure phrase hints (PhraseListGrammar), to improve hits on proper nouns and English terms; they only bias recognition and never force a rewrite.
+The vocabulary directory comes from TAIJIE_VOCABULARY_DIR, default `$TAIJIE_HOME/vocabulary` (`~/.local/share/taijie-ime/vocabulary`). Vocabulary files are read-only;
+changes take effect automatically on the next key press.
 
-环境变量：AZURE_SPEECH_KEY、AZURE_SPEECH_REGION（必需，可来自 credentials.env）；
-AZURE_SPEECH_LANGUAGES（默认 `zh-CN`：这个模型本身就识别夹杂的英文，实测比连续语言识别准；写多种语言才启用连续语言识别）；
-AZURE_SPEECH_PHRASES（`off` 关闭短语表）、AZURE_SPEECH_PHRASE_LIMIT（最多提示多少条，默认 500）；AZURE_SPEECH_EXTRA_PHRASES（仅 transcribe 试验用，逗号分隔）；
-AZURE_SPEECH_SOCKET、AZURE_SPEECH_SOURCE（录音设备）。
+Environment variables: AZURE_SPEECH_KEY, AZURE_SPEECH_REGION (required; may come from credentials.env);
+AZURE_SPEECH_LANGUAGES (default `zh-CN`: this model already recognizes mixed-in English and tests better than continuous language identification; list several languages to enable continuous language identification);
+AZURE_SPEECH_PHRASES (`off` disables the phrase list), AZURE_SPEECH_PHRASE_LIMIT (maximum number of hints, default 500); AZURE_SPEECH_EXTRA_PHRASES (for transcribe experiments only, comma-separated);
+AZURE_SPEECH_SOCKET, AZURE_SPEECH_SOURCE (recording device).
 """
 import base64
 import binascii
@@ -39,11 +39,11 @@ from pathlib import Path
 
 API = 1
 SAMPLE_RATE = 16000
-BYTES_PER_SECOND = SAMPLE_RATE * 2  # s16le 单声道
-MIN_AUDIO_S = 0.3        # 更短的录音按"没说话"处理（轻点按键）
-MAX_AUDIO_S = 120.0      # 一次录音的上限，超过的部分丢弃
-RESULT_WAIT_S = 15.0     # 松开后等待最终文本的上限
-DEFAULT_LANGUAGES = "zh-CN"  # zh-CN 模型本身就认英文：中英混说、纯英文实测都比连续语言识别准
+BYTES_PER_SECOND = SAMPLE_RATE * 2  # s16le mono
+MIN_AUDIO_S = 0.3        # shorter recordings are treated as no speech (a light tap)
+MAX_AUDIO_S = 120.0      # maximum length of one recording; anything beyond it is dropped
+RESULT_WAIT_S = 15.0     # maximum wait for the final text after release
+DEFAULT_LANGUAGES = "zh-CN"  # the zh-CN model itself recognizes English: mixed Chinese-English and pure English both test better than continuous language identification
 
 
 def socket_path():
@@ -59,7 +59,7 @@ def credentials_path():
 
 
 def load_credentials():
-    """返回 (key, region)。环境变量优先，其次 credentials.env（KEY=VALUE 行）。缺失时抛 SpeechError。"""
+    """Returns (key, region). Environment variables take precedence, then credentials.env (KEY=VALUE lines). Raises SpeechError if missing."""
     values = {}
     path = credentials_path()
     if path.is_file():
@@ -81,8 +81,8 @@ def languages():
     return found or DEFAULT_LANGUAGES.split(",")
 
 
-PHRASE_LIMIT = 500       # Azure 建议的短语表规模上限
-MAX_REQUEST_BYTES = 256 * 1024  # 一行请求的上限;Gateway 下发的整张词表(最多 1000 条)在这个范围内
+PHRASE_LIMIT = 500       # Azure's suggested upper limit on phrase list size
+MAX_REQUEST_BYTES = 256 * 1024  # maximum size of one request line; a whole vocabulary pushed by the Gateway (at most 1000 entries) fits within this
 MAX_PUSHED_PHRASES = 1000
 
 
@@ -106,7 +106,7 @@ def phrases_enabled():
 
 
 def _terms_of(kind, text):
-    """词表文本里的词：voice-terms 取每行 `正确 | 误识别 ...` 的第一段，hotwords 取每行 `词 pinyin` 的词。`#` 行是注释。"""
+    """ 误识别 ...` 的第一段，hotwords 取每行 `词 pinyin` 的词。`#` 行是注释。|words from vocabulary text: voice-terms takes the first field of each line `正确 | 误识别 ...` (the correct form); hotwords takes the word on each line `词 pinyin`. Lines starting with `#` are comments.| 误识别 ...` 的第一段，hotwords 取每行 `词 pinyin` 的词。`#` 行是注释。"""
     out = []
     for raw in text.splitlines():
         line = raw.strip() if kind == "voice-terms" else raw.split("#", 1)[0].strip()
@@ -119,9 +119,9 @@ def _terms_of(kind, text):
 
 
 class PhraseSource:
-    """词表目录里的短语，按文件修改时间缓存：目录不变就不重新读。读不了的文件跳过，不让识别失败。"""
+    """phrases from the vocabulary directory, cached by file modification time: not re-read while the directory is unchanged. Unreadable files are skipped and do not fail recognition."""
 
-    KINDS = ("voice-terms", "hotwords")  # 英文术语多在 voice-terms，先放，超过上限时先保住它们
+    KINDS = ("voice-terms", "hotwords")  # English terms are mostly in voice-terms, so it goes first and is kept first when the limit is exceeded
 
     def __init__(self, directory=None):
         self.directory = Path(directory) if directory is not None else vocabulary_dir()
@@ -173,8 +173,8 @@ def _has_cjk(text):
 
 
 def tidy_punctuation(text):
-    """zh-CN 模型会在英文词后面给全角标点。前一个字符是英文字母数字、后面是英文或结尾、且这一句里还没出现中文时，
-    换成英文标点（`deploy，the` → `deploy, the`）；中文句子末尾的 `Azure。` 保持原样。"""
+    """The zh-CN model puts full-width punctuation after English words. When the previous character is an English letter or digit, the next is English or the end, and no Chinese has appeared yet in this sentence,
+    it is replaced with English punctuation (`deploy，the` → `deploy, the`); a trailing `Azure。` at the end of a Chinese sentence is left as is."""
     out = []
     sentence_start = 0
     for index, ch in enumerate(text):
@@ -190,7 +190,7 @@ def tidy_punctuation(text):
 
 
 def join_text(parts):
-    """把各段最终文本接起来：前一段以英文字母数字或英文标点结尾、后一段以英文字母数字开头时补一个空格，中文之间不加。"""
+    """Join the final texts of the segments: add a space when the previous segment ends with an English letter, digit or punctuation and the next starts with an English letter or digit; nothing is added between Chinese."""
     out = ""
     for part in parts:
         part = part.strip()
@@ -211,9 +211,9 @@ class SpeechError(Exception):
 
 
 class AzureRecognition:
-    """一次识别：往 `write` 推 PCM，`finish` 后等 Azure 给完最后一段。回调在 SDK 线程里运行。
+    """One recognition: push PCM with `write`; after `finish`, wait for Azure to deliver the last segment. Callbacks run on the SDK thread.
 
-    `on_draft(text)` 在中间结果或某段定稿时被调用，text 是"已定稿各段 + 当前未定稿片段"。
+    `on_draft(text)` is called on an interim result or when a segment is finalized; text is "finalized segments + the current unfinalized fragment".
     """
 
     def __init__(self, key, region, language_list, on_draft=None, phrases=()):
@@ -292,7 +292,7 @@ class AzureRecognition:
             self.push.close()
 
     def finish(self, timeout=RESULT_WAIT_S):
-        """关闭输入，等 Azure 处理完。返回 (最终文本, 错误或 None)。"""
+        """Close the input and wait for Azure to finish. Returns (final text, error or None)."""
         self.close_input()
         finished = self.stopped.wait(timeout)
         try:
@@ -319,7 +319,7 @@ class AzureRecognition:
 
 
 class ParecRecorder:
-    """用 `parec` 从 PulseAudio/PipeWire 录 16 kHz 单声道 s16le，边录边交给 `sink(bytes)`，同时留一份计时用。"""
+    """Records 16 kHz mono s16le from PulseAudio/PipeWire with `parec`, handing it to `sink(bytes)` as it records, and keeps a timing record."""
 
     def __init__(self, sink, source=None):
         self.sink = sink
@@ -358,7 +358,7 @@ class ParecRecorder:
             pass
 
     def stop(self):
-        """停止录音，返回已录的字节数。"""
+        """Stop recording; return the number of bytes recorded."""
         proc, self.proc = self.proc, None
         if proc is not None:
             proc.terminate()
@@ -375,12 +375,12 @@ class ParecRecorder:
 
 
 def audio_push_enabled():
-    """音频由 Gateway 推来(拼说决策 0045,适配后端以 --audio-input 启动,容器入口设 ASR_AUDIO_INPUT=1):不再用 parec 录麦克风。"""
+    """Audio is pushed by the Gateway (Pinshuo decision 0045; the adapter backend starts with --audio-input and the container entrypoint sets ASR_AUDIO_INPUT=1): parec no longer records the microphone."""
     return os.environ.get("ASR_AUDIO_INPUT", "").strip() not in ("", "0")
 
 
 class PushRecorder:
-    """音频经 `speech.audio` 推进来(适配后端按偏移整理好、按序送来),交给 `sink(bytes)`(Azure 的推流输入)。接口与 ParecRecorder 一致。"""
+    """Audio is pushed in through `speech.audio` (the adapter backend orders it by offset and sends it in sequence) and handed to `sink(bytes)` (Azure's push input). Interface matches ParecRecorder."""
 
     def __init__(self, sink, source=None):
         self.sink = sink
@@ -401,14 +401,14 @@ class PushRecorder:
         self.sink(pcm)
 
     def stop(self):
-        """停止接收，返回已收的字节数。"""
+        """Stop receiving; return the number of bytes received."""
         with self.lock:
             self.closed = True
             return self.total
 
 
 def decode_audio(request):
-    """`speech.audio` 的 params.data(base64)解成 s16le 字节。不合格就拒绝。"""
+    """Decode `speech.audio`'s params.data (base64) into s16le bytes. Malformed input is rejected."""
     params = request.get("params")
     data = params.get("data") if isinstance(params, dict) else None
     if not isinstance(data, str):
@@ -423,7 +423,7 @@ def decode_audio(request):
 
 
 class Session:
-    """一次 speech.press .. speech.ack/cancel。"""
+    """One speech.press .. speech.ack/cancel exchange."""
 
     def __init__(self, session_id, owner, recorder, recognition):
         self.id = session_id
@@ -471,21 +471,21 @@ class Service:
         self.audio_seconds = 0.0
         self.key = self.region = None
         self.phrase_source = PhraseSource()
-        self.pushed_phrases = None  # Gateway 下发的词表;None 表示还没收到过,用词表目录里的文件
+        self.pushed_phrases = None  # vocabulary pushed by the Gateway; None means none has been received yet, so the files in the vocabulary directory are used
 
     def _phrases(self):
         if not phrases_enabled():
             return []
         try:
             pushed = self.pushed_phrases
-            if pushed is not None:  # 收到过 Gateway 的词表,以它为准(空表也算:Gateway 说"没有")
+            if pushed is not None:  # a vocabulary has been received from the Gateway and takes precedence (an empty one counts too: the Gateway said there are none)
                 return pushed[:phrase_limit()]
             return self.phrase_source.phrases()
-        except Exception:  # 词表问题不能挡住听写
+        except Exception:  # a vocabulary problem must not block dictation
             return []
 
     def set_vocabulary(self, params):
-        """Gateway 下发整张词表(方法 vocabulary.set,params.phrases)。下一次识别起生效,不影响正在进行的那一段。"""
+        """Gateway pushes a whole vocabulary (method vocabulary.set, params.phrases). It takes effect from the next recognition and does not affect the segment in progress."""
         phrases = params.get("phrases") if isinstance(params, dict) else None
         if not isinstance(phrases, list) or not all(isinstance(item, str) for item in phrases):
             raise SpeechError("invalid_vocabulary")
@@ -505,7 +505,7 @@ class Service:
         return AzureRecognition(self.key, self.region, languages(), on_draft, self._phrases())
 
     def start(self):
-        """检查密钥和 SDK 就绪；这一步不联网，密钥错误要到第一次识别才会暴露。"""
+        """Check that the key and SDK are ready; this step does not touch the network, so a wrong key only shows up at the first recognition."""
         try:
             self.key, self.region = self.credentials()
             if self.recognition_factory == self._default_recognition:
@@ -553,7 +553,7 @@ class Service:
                 session.draft = text
 
     def _finish(self, session):
-        """松开之后：停止录音，等 Azure 给完最后一段，写入最终结果。在自己的线程里运行，不占服务锁。"""
+        """After release: stop recording, wait for Azure to deliver the last segment, and write the final result. Runs in its own thread and does not hold the service lock."""
         total = session.recorder.stop()
         seconds = total / BYTES_PER_SECOND
         text, error = "", None
@@ -569,7 +569,7 @@ class Service:
                 return
             session.audio_seconds = seconds
             if text:
-                session.final_text = text  # 有部分结果时宁可交出，不因为尾部超时而丢
+                session.final_text = text  # if there is a partial result, hand it over rather than lose it to a trailing timeout
             elif error:
                 session.failure = error
             else:
@@ -597,7 +597,7 @@ class Service:
                     session = Session(self.issued, owner, recorder, recognition)
                     holder["session"] = session
                     recognition.start()
-                    recorder.start()  # 起不来就抛 SpeechError，不建会话
+                    recorder.start()  # if it cannot start, raise SpeechError and do not create the session
                 except SpeechError:
                     raise
                 except Exception as error:
@@ -605,7 +605,7 @@ class Service:
                 self.current = session
                 return {"session": session.id}
             if method == "speech.audio":
-                # Gateway 推来的音频(决策 0045)。由适配后端另开的连接送来,所以只认会话号,不认连接;松开之后不再收。
+                # Audio pushed by the Gateway (decision 0045). It arrives on a connection the adapter backend opens separately, so only the session id is checked, not the connection; nothing is accepted after release.
                 current = self.current
                 if current is None or request.get("session") != current.id or current.released or current.cancelled:
                     raise SpeechError("unknown_session")
@@ -654,7 +654,7 @@ class Service:
             self.current = None
 
     def _abort(self, current):
-        """取消或拥有者断线：停止录音，丢弃结果。已持有 self.lock。"""
+        """Cancel, or owner disconnected: stop recording and discard the result. The caller already holds self.lock."""
         current.cancelled = True
 
         def stop():
@@ -777,7 +777,7 @@ def listen_once(seconds=5.0):
                 rpc("speech.ack", session=sid)
                 if res["kind"] == "final":
                     print(res["text"])
-                    print(f"[松开后 {time.monotonic() - released:.2f}s 出最终文本]", file=sys.stderr)
+                    print(f"[after release {time.monotonic() - released:.2f}s to final text]", file=sys.stderr)
                     return 0
                 print("no_speech", file=sys.stderr)
                 return 1
@@ -790,24 +790,24 @@ def transcribe_file(path):
     import wave
     with wave.open(path, "rb") as wav:
         if wav.getframerate() != SAMPLE_RATE or wav.getnchannels() != 1 or wav.getsampwidth() != 2:
-            print("需要 16 kHz 单声道 16 位 WAV", file=sys.stderr)
+            print("needs a 16 kHz mono 16-bit WAV", file=sys.stderr)
             return 2
         pcm = wav.readframes(wav.getnframes())
     key, region = load_credentials()
     phrases = PhraseSource().phrases() if phrases_enabled() else []
-    extra = [p.strip() for p in os.environ.get("AZURE_SPEECH_EXTRA_PHRASES", "").split(",") if p.strip()]  # 试验用，不属于常驻服务的配置
+    extra = [p.strip() for p in os.environ.get("AZURE_SPEECH_EXTRA_PHRASES", "").split(",") if p.strip()]  # for experiments only; not part of the resident service configuration
     recognition = AzureRecognition(key, region, languages(), None, extra + phrases)
     started = time.monotonic()
     recognition.start()
-    for offset in range(0, len(pcm), 3200):  # 100 ms 一块，按真实速度推流
+    for offset in range(0, len(pcm), 3200):  # 100 ms per chunk, pushed at real-time speed
         recognition.write(pcm[offset:offset + 3200])
         time.sleep(0.1)
     pushed = time.monotonic()
     text, error = recognition.finish()
     done = time.monotonic()
-    print(f"[{len(pcm) / BYTES_PER_SECOND:.1f}s 音频，推完 {pushed - started:.2f}s，推完后 {done - pushed:.2f}s 出最终文本]", file=sys.stderr)
+    print(f"[{len(pcm) / BYTES_PER_SECOND:.1f}s audio, pushed in {pushed - started:.2f}s, after pushing {done - pushed:.2f}s to final text]", file=sys.stderr)
     if error:
-        print(f"错误: {error}", file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)
     print(text)
     return 0 if text and not error else 1
 
@@ -816,18 +816,18 @@ def probe():
     parec = shutil.which("parec")
     try:
         import azure.cognitiveservices.speech as speechsdk
-        sdk = f"已安装 {speechsdk.__version__}"
+        sdk = f"installed {speechsdk.__version__}"
     except ImportError:
-        sdk = "缺失"
+        sdk = "missing"
     try:
         _key, region = load_credentials()
-        creds = f"就绪（区域 {region}）"
+        creds = f"ready (region {region})"
     except SpeechError:
-        creds = f"缺失（{credentials_path()}）"
+        creds = f"missing ({credentials_path()})"
     phrase_count = len(PhraseSource().phrases()) if phrases_enabled() else 0
-    print(f"parec: {parec or 'missing'}\nSpeech SDK: {sdk}\n密钥: {creds}\n语言: {','.join(languages())}\n"
-          f"短语表: {'已关闭' if not phrases_enabled() else f'{phrase_count} 条（{vocabulary_dir()}）'}")
-    return 0 if (parec and sdk != "缺失" and not creds.startswith("缺失")) else 1
+    print(f"parec: {parec or 'missing'}\nSpeech SDK: {sdk}\nkey: {creds}\nlanguages: {','.join(languages())}\n"
+          f"phrase list: {'disabled' if not phrases_enabled() else f'{phrase_count} entries ({vocabulary_dir()})'}")
+    return 0 if (parec and sdk != "missing" and not creds.startswith("missing")) else 1
 
 
 def main(argv):

@@ -1,24 +1,24 @@
-//! 界面辅助进程(pinshuo-ui)的客户端,框架无关(决策 0004、0005、0006;契约 `protocol/ui/ui.proto`)。对应 C++ 的 `ui-client.*`。
+//! Client for the UI helper process (pinshuo-ui), framework-independent (decisions 0004, 0005, 0006; contract `protocol/ui/ui.proto`). Corresponds to the C++ `ui-client.*`.
 //!
-//! 它管:找到或拉起辅助进程、经本机 Unix socket(Windows 上是命名管道)开一条 `UiService.Session` 流、握手(Hello 与版本)、把 Scene 发过去、
-//! 把 SceneResult 和取消请求交回订阅者。它不决定画什么,也不决定要不要收起系统自带的界面:那是订阅者(`CardView`、`VoiceView`)的事。
+//! It handles: finding or launching the helper process, opening a `UiService.Session` stream over the local Unix socket (a named pipe on Windows), the handshake (Hello and version), sending Scenes to it,
+//! and passing SceneResult and cancel requests back to subscribers. It does not decide what to draw, nor whether to hide the system's own UI: that is up to the subscribers (`CardView`, `VoiceView`).
 //!
-//! 安全规则(契约):
-//! - 只有 Hello 里 overlay 为真,[`UiClient::can_replace_system_ui`] 才为真。辅助进程不能覆盖时,前端不得因它而收起系统自带的界面。
-//!   默认连这样的辅助进程都不用(无覆盖层的窗口可能抢走输入焦点);`PINSHUO_UI_PREVIEW=1` 允许发 Scene 给它看效果,但系统界面照旧。
-//! - 连不上、握手失败、版本不同、流断开:`usable()` 变假,订阅者收到 `link_lost`,必须立刻改用系统自带的界面。
-//! - 每个 Scene 的 SceneResult 的 200 毫秒期限由订阅者用自己的定时器盯([`SCENE_RESULT_TIMEOUT`]),这里不替它判断。
+//! Safety rules (contract):
+//! - Only when the Hello has overlay true does [`UiClient::can_replace_system_ui`] return true. When the helper cannot overlay, the frontend must not hide the system's own UI because of it.
+//!   By default such a helper is not used at all (a window without an overlay may steal input focus); `PINSHUO_UI_PREVIEW=1` allows sending Scenes to it to show the effect, but the system UI stays as it is.
+//! - Cannot connect, handshake fails, version differs, or the stream breaks: `usable()` becomes false, subscribers receive `link_lost`, and must switch to the system UI at once.
+//! - Each Scene's 200 ms deadline for SceneResult is watched by the subscriber with its own timer ([`SCENE_RESULT_TIMEOUT`]); it is not judged here.
 //!
-//! # 线程
-//! `UiClient` 是 `Send + Sync`,所有公开方法可从任意线程调用(通常是框架主线程)。网络在进程共用的 tokio 运行时上做;
-//! 订阅者的回调经订阅时给的 [`MainPoster`] 回到订阅者自己的线程(框架主线程)。
+//! # Threading
+//! `UiClient` is `Send + Sync`, and all public methods can be called from any thread (usually the framework's main thread). The network runs on the process-shared tokio runtime;
+//! subscribers' callbacks return to the subscriber's own thread (the framework's main thread) through the [`MainPoster`] given at subscription.
 //!
-//! 回调本身不要求 `Send`(它们通常捕获 `Rc`):[`UiHandlers`] 存在**订阅所在线程**的线程局部表里,
-//! 后台任务只把"订阅号 + 参数"交给 poster,poster 在同一个线程上执行时再去表里取回调。
-//! 所以 `subscribe` / `unsubscribe` 必须在 poster 执行闭包的那个线程(框架主线程)上调用。
+//! The callbacks themselves do not require `Send` (they usually capture `Rc`): [`UiHandlers`] lives in a thread-local table on the **thread where subscription happened**,
+//! and the background task only hands "subscription id + arguments" to the poster; when the poster runs on that same thread, it looks the callback up in the table.
+//! So `subscribe` / `unsubscribe` must be called on the thread where the poster runs closures (the framework's main thread).
 //!
-//! # 隐私
-//! Scene 里的草稿、最终文字、预编辑、候选不写日志;本模块不写任何日志,只把原因(固定字符串)交给订阅者。
+//! # Privacy
+//! Drafts, final text, preedit and candidates in a Scene are not written to logs. This module writes no logs at all; it hands only the reason (a fixed string) to subscribers.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -49,26 +49,26 @@ use tonic::transport::{Channel, Endpoint, Uri};
 
 use crate::host::MainPoster;
 
-/// 每个 Scene 必须在这个时间内得到 SceneResult(契约),否则前端改用系统界面。
+/// Each Scene must get a SceneResult within this time (contract), otherwise the frontend switches to the system UI.
 pub const SCENE_RESULT_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// 辅助进程已经在跑时,连接应当很快成功。
+/// When the helper is already running, the connection should succeed quickly.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
-/// 拉起辅助进程后等它开始监听(Qt 和 QML 加载要一会儿)。
+/// After launching the helper, time to wait for it to start listening (Qt and QML take a while to load).
 const LAUNCH_WAIT: Duration = Duration::from_millis(4000);
-/// 重试连接的间隔(拉起之后)。
+/// Interval between connection retries (after launching).
 const LAUNCH_POLL: Duration = Duration::from_millis(50);
-/// 流打开后等 HelperHello 的上限。
+/// Upper limit to wait for HelperHello after the stream opens.
 const HELLO_TIMEOUT: Duration = Duration::from_millis(1000);
-/// 一次失败或断开之后多久内不再重试。
+/// After a failure or disconnect, do not retry for this long.
 const RETRY_DELAY: Duration = Duration::from_secs(3);
-/// 记住最近多少个 seq 的归属。
+/// How many recent seq ownership records to remember.
 const SEQ_OWNER_KEEP: usize = 64;
 
-/// 订阅者的线程里用来交回调的函数。就是 [`MainPoster`]。
+/// The function used on the subscriber's thread to hand callbacks back. This is [`MainPoster`].
 pub type UiPoster = MainPoster;
 
-// 后台任务跑在 `connection::runtime()` 上:进程里所有 gRPC 流共用这一个运行时。
+// The background task runs on `connection::runtime()`: all gRPC streams in the process share this one runtime.
 use crate::connection::runtime;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -76,19 +76,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 // ---------------------------------------------------------------------------
-// 配置
+// Configuration
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 pub struct UiConfig {
-    /// 辅助进程监听的地址:Unix socket 路径;Windows 上是命名管道名(`\\.\pipe\...`)。
+    /// Address the helper listens on: a Unix socket path; on Windows, a named pipe name (`\\.\pipe\...`).
     pub socket_path: String,
-    /// 辅助进程的可执行文件(含路径分隔符按路径用,否则在 PATH 里找;Windows 上先找本进程所在目录);空表示不拉起,只连已有的。
+    /// The helper's executable (a path containing a separator is used as is; otherwise it is looked up in PATH, and on Windows the directory of this process is checked first). Empty means do not launch, only connect to an existing one.
     pub helper_path: String,
-    /// `FrontendHello.frontend_id`,例如 "fcitx5"、"ibus"。
+    /// `FrontendHello.frontend_id`, e.g. "fcitx5", "ibus".
     pub frontend_id: String,
     pub platform: Platform,
-    /// 辅助进程不能覆盖时仍发 Scene(开发用);系统界面照旧显示。
+    /// Still send Scenes when the helper cannot overlay (for development); the system UI is still shown.
     pub preview: bool,
 }
 
@@ -108,17 +108,17 @@ fn is_off(value: Option<&str>) -> bool {
     matches!(value, Some("off" | "0" | "false"))
 }
 
-/// 从环境变量取配置。返回 `None` 表示界面辅助进程被关掉了(`PINSHUO_UI=off`)或没有地方放 socket。
+/// Reads the configuration from environment variables. Returns `None` if the UI helper is disabled (`PINSHUO_UI=off`) or there is nowhere to put the socket.
 ///
-/// - `PINSHUO_UI`:off、0、false 关闭
-/// - `PINSHUO_UI_SOCKET`:socket 路径,默认 `$XDG_RUNTIME_DIR/pinshuo-ui.sock`
-/// - `PINSHUO_UI_BIN`:辅助进程,默认 `pinshuo-ui`;设为空表示不拉起
-/// - `PINSHUO_UI_PREVIEW`:1 开启预览
+/// - `PINSHUO_UI`: off, 0, false disable it
+/// - `PINSHUO_UI_SOCKET`: socket path, default `$XDG_RUNTIME_DIR/pinshuo-ui.sock`
+/// - `PINSHUO_UI_BIN`: the helper executable, default `pinshuo-ui`; set to empty to not launch it
+/// - `PINSHUO_UI_PREVIEW`: 1 enables preview
 pub fn ui_config_from_environment(frontend_id: &str) -> Option<UiConfig> {
     ui_config_from_vars(frontend_id, &|name| std::env::var(name).ok())
 }
 
-/// [`ui_config_from_environment`] 的纯函数形式:变量从 `get` 取,测试用。
+/// Pure-function form of [`ui_config_from_environment`]: variables are taken from `get`, for tests.
 pub fn ui_config_from_vars(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<UiConfig> {
     if cfg!(windows) {
         windows_ui_config(frontend_id, get)
@@ -133,7 +133,7 @@ fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Op
     }
     let socket_path = match get("PINSHUO_UI_SOCKET").filter(|s| !s.is_empty()) {
         Some(socket) => socket,
-        // 没有安全的地方放 socket 就没有这一层
+        // Without a safe place for the socket, there is no such layer.
         None => format!("{}/pinshuo-ui.sock", get("XDG_RUNTIME_DIR").filter(|s| !s.is_empty())?),
     };
     let helper_path = get("PINSHUO_UI_BIN").unwrap_or_else(|| "pinshuo-ui".to_string());
@@ -153,8 +153,8 @@ fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Op
     })
 }
 
-/// Windows 上的默认命名管道名:`\\.\pipe\pinshuo-ui-<用户名>`。管道名是整台机器共享的,
-/// 多个用户同时登录(快速用户切换、远程桌面)时不能撞名;用户名里不能进管道名的字符换成下划线。
+/// The default named pipe name on Windows: `\\.\pipe\pinshuo-ui-<username>`. Pipe names are shared across the whole machine,
+/// so they must not collide when several users are logged in at once (fast user switching, remote desktop); characters in the username that cannot go in a pipe name are replaced with underscores.
 pub fn windows_default_pipe_name(user: &str) -> String {
     let clean: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
     format!(r"\\.\pipe\pinshuo-ui-{}", if clean.is_empty() { "user" } else { &clean })
@@ -166,12 +166,12 @@ fn windows_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) ->
     }
     let socket_path = match get("PINSHUO_UI_SOCKET").filter(|s| !s.is_empty()) {
         Some(pipe) => pipe,
-        // 没有用户名就没有不会撞名的默认管道名:与 Unix 上"没地方放 socket"一样,没有这一层。
+        // Without a username there is no default pipe name that cannot collide: like on Unix where there is no place for the socket, there is no such layer.
         None => windows_default_pipe_name(&get("USERNAME").filter(|s| !s.is_empty())?),
     };
     Some(UiConfig {
         socket_path,
-        // 默认找本进程所在目录里的 pinshuo-ui.exe(安装包把它放在代理旁边),再找 PATH。
+        // By default look for pinshuo-ui.exe in the directory of this process (the installer puts it next to the proxy), then in PATH.
         helper_path: get("PINSHUO_UI_BIN").unwrap_or_else(|| "pinshuo-ui.exe".to_string()),
         frontend_id: frontend_id.to_string(),
         platform: Platform::Windows,
@@ -180,7 +180,7 @@ fn windows_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) ->
 }
 
 // ---------------------------------------------------------------------------
-// 订阅者的回调
+// Subscriber callbacks
 // ---------------------------------------------------------------------------
 
 type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
@@ -188,35 +188,35 @@ type ChoiceHandler = Box<dyn Fn(u64, u32)>;
 type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
 
-/// 订阅者的回调。都在订阅者线程上(经 poster)执行,不要求 `Send`。
+/// Subscriber callbacks. All run on the subscriber's thread (via the poster) and do not require `Send`.
 #[derive(Default)]
 pub struct UiHandlers {
-    /// `(seq, state, failure)`:某个 Scene 的结果。
+    /// `(seq, state, failure)`: the result of a Scene.
     pub scene_result: Option<SceneResultHandler>,
-    /// 用户点了语音面板上的取消。只交给当前拥有面板的订阅者。
+    /// The user clicked cancel on the voice panel. Only given to the subscriber that currently owns the panel.
     pub cancel_requested: Option<Box<dyn Fn()>>,
-    /// `(scene_seq, index)`:用户用鼠标点了选择卡的第 index 项。`scene_seq` 是画着选择卡的那个 Scene 的 seq。只交给当前拥有面板的订阅者。
+    /// `(scene_seq, index)`: the user mouse-clicked item `index` of the choice card. `scene_seq` is the seq of the Scene that drew the choice card. Only given to the subscriber that currently owns the panel.
     pub choice_picked: Option<ChoiceHandler>,
-    /// `(scene_seq, index)`:识别还在进行时,用户用鼠标点了对比面板(通道视图)的第 index 路。`index` 与 `VoicePanel.lanes` 同序。只交给当前拥有面板的订阅者。
+    /// `(scene_seq, index)`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (lane view). `index` has the same order as `VoicePanel.lanes`. Only given to the subscriber that currently owns the panel.
     pub lane_picked: Option<ChoiceHandler>,
-    /// `(scene_seq, index)`:用户用鼠标点了候选卡分段条的第 index 段。只交给当前拥有面板的订阅者。
+    /// `(scene_seq, index)`: the user mouse-clicked segment `index` of the candidate card's segment bar. Only given to the subscriber that currently owns the panel.
     pub segment_picked: Option<ChoiceHandler>,
-    /// `(scene_seq, index_in_page, snapshot)`:用户用鼠标点了候选卡的一个候选。只交给当前拥有面板的订阅者。
+    /// `(scene_seq, index_in_page, snapshot)`: the user mouse-clicked a candidate on the candidate card. Only given to the subscriber that currently owns the panel.
     pub candidate_picked: Option<CandidateHandler>,
-    /// 辅助进程变得不可用;参数是固定字符串,不含输入内容。每次连接结束(包括没连上)都会收到。
+    /// The helper became unusable; the argument is a fixed string with no input content. Received at the end of every connection (including failed ones).
     pub link_lost: Option<LinkLostHandler>,
 }
 
 thread_local! {
-    /// 本线程上订阅的回调。键是全局唯一的订阅号。
+    /// Callbacks subscribed on this thread. Keys are globally unique subscription ids.
     static HANDLERS: RefCell<HashMap<u64, Rc<UiHandlers>>> = RefCell::new(HashMap::new());
 }
 
-/// 订阅号在整个进程里唯一(与哪个 `UiClient` 无关),线程局部表才不会串。
+/// Subscription ids are unique across the whole process (regardless of which `UiClient`), so the thread-local tables never mix.
 static NEXT_SUBSCRIPTION: AtomicU64 = AtomicU64::new(1);
 
 fn with_handlers(subscription: u64, call: impl FnOnce(&UiHandlers)) {
-    // 先取出 Rc 再放开借用:回调里可能再订阅、退订。
+    // Take the Rc out first, then release the borrow: a callback may subscribe or unsubscribe again.
     let handlers = HANDLERS.try_with(|table| table.borrow().get(&subscription).cloned()).ok().flatten();
     if let Some(handlers) = handlers {
         call(&handlers);
@@ -224,7 +224,7 @@ fn with_handlers(subscription: u64, call: impl FnOnce(&UiHandlers)) {
 }
 
 // ---------------------------------------------------------------------------
-// 拉起辅助进程
+// Launching the helper
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
@@ -241,7 +241,7 @@ mod spawn {
         }
     }
 
-    /// 在 PATH 里找可执行文件。含 '/' 的按路径本身。找不到返回 `None`。
+    /// Looks for an executable in PATH. A name containing '/' is used by its path itself. Returns `None` if not found.
     pub fn resolve_executable(name: &str) -> Option<PathBuf> {
         if name.is_empty() {
             return None;
@@ -257,12 +257,12 @@ mod spawn {
             .find(|candidate| is_executable_file(candidate))
     }
 
-    /// 让本进程继承来的文件描述符(0、1、2 之外)在 exec 时全部关掉,
-    /// 免得常驻的辅助进程握着输入法的连接不放。
+    /// Closes, at exec time, all file descriptors inherited by this process (other than 0, 1, 2),
+    /// so that the long-lived helper does not hold on to the input method's connections.
     ///
-    /// 只用异步信号安全的调用(本进程是多线程的输入法)。优先 `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`:
-    /// 与 C++ 版的 `close_range(3, ~0, 0)` 效果相同(exec 之后这些描述符都不在了),但 Rust 标准库用来把 exec 失败报回父进程的管道
-    /// 也带 CLOEXEC,不会在 exec 之前被误关,所以 exec 失败仍能被父进程看到。内核没有 `close_range`(< 5.9)时逐个标 CLOEXEC。
+    /// Only async-signal-safe calls are used (this process is multi-threaded, as an input method). Preferably `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`:
+    /// same effect as the C++ version's `close_range(3, ~0, 0)` (after exec these descriptors are gone), but the pipe the Rust standard library uses to report exec failure to the parent also has CLOEXEC,
+    /// so it is not closed by mistake before exec, and exec failures can still be seen by the parent. When the kernel has no `close_range` (< 5.9), each descriptor is marked CLOEXEC one by one.
     unsafe fn close_inherited_descriptors() {
         const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
         let result = libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
@@ -281,16 +281,16 @@ mod spawn {
         }
     }
 
-    /// 拉起辅助进程并让它脱离本进程:fork 两次,中间进程立刻退出,辅助进程由 init 接管,不留僵尸。
-    /// 与 C++ 版同样的做法:`pre_exec` 里 `setsid`,再 `fork` 一次让中间进程 `_exit(0)`,孙进程继续 exec。
-    /// 标准输入输出接 /dev/null,继承来的其他描述符在 exec 时关掉。
+    /// Launches the helper and detaches it from this process: fork twice; the middle process exits at once, the helper is taken over by init, leaving no zombie.
+    /// The same approach as the C++ version: `setsid` in `pre_exec`, then one more `fork` so that the middle process does `_exit(0)`, and the grandchild continues to exec.
+    /// Standard input and output are connected to /dev/null; other inherited descriptors are closed at exec time.
     ///
-    /// 返回是否成功拉起(可执行文件找得到、exec 没有失败)。不等辅助进程开始监听。
+    /// Returns whether the launch succeeded (the executable was found and exec did not fail). Does not wait for the helper to start listening.
     pub fn spawn_helper(path: &str, socket_path: &str) -> bool {
         let Some(exe) = resolve_executable(path) else { return false };
         let mut command = Command::new(exe);
         command.arg("--listen").arg(socket_path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // SAFETY: pre_exec 里只调用 setsid、fork、_exit、syscall、fcntl、sysconf(都是异步信号安全的),不分配内存。
+        // SAFETY: pre_exec only calls setsid, fork, _exit, syscall, fcntl and sysconf (all async-signal-safe), and does not allocate memory.
         unsafe {
             command.pre_exec(|| {
                 libc::setsid();
@@ -299,7 +299,7 @@ mod spawn {
                     return Err(std::io::Error::last_os_error());
                 }
                 if grandchild != 0 {
-                    // 中间进程:没有留下的理由。孙进程已经脱离会话,由 init 接管。
+                    // Middle process: nothing to keep. The grandchild has already left the session and is taken over by init.
                     libc::_exit(0);
                 }
                 close_inherited_descriptors();
@@ -308,7 +308,7 @@ mod spawn {
         }
         match command.spawn() {
             Ok(mut intermediate) => {
-                // 收掉中间进程,不留僵尸。孙进程不是我们的子进程,不会出现在这里。
+                // Reap the middle process, leaving no zombie. The grandchild is not our child, so it will not show up here.
                 let _ = intermediate.wait();
                 true
             }
@@ -323,14 +323,14 @@ mod spawn {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`:不继承输入法宿主的控制台,宿主退出后辅助进程照常活着。
+    /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`: does not inherit the input method host's console, so the helper stays alive after the host exits.
     const CREATION_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
 
     fn is_file(path: &Path) -> bool {
         std::fs::metadata(path).map(|meta| meta.is_file()).unwrap_or(false)
     }
 
-    /// 找可执行文件。带路径分隔符的按路径本身;否则先找本进程所在目录,再找 PATH。找不到返回 `None`。
+    /// Looks for the executable. A path containing a separator is used as is; otherwise the directory of this process is searched first, then PATH. Returns `None` if not found.
     pub fn resolve_executable(name: &str) -> Option<PathBuf> {
         if name.is_empty() {
             return None;
@@ -344,7 +344,7 @@ mod spawn {
         beside.into_iter().chain(on_path).filter(|candidate| candidate.parent().is_some_and(|dir| !dir.as_os_str().is_empty())).find(|candidate| is_file(candidate))
     }
 
-    /// 拉起辅助进程并让它脱离本进程。标准输入输出接空。返回是否成功拉起;不等辅助进程开始监听。
+    /// Launches the helper and detaches it from this process. Standard input and output are empty. Returns whether the launch succeeded; does not wait for the helper to start listening.
     pub fn spawn_helper(path: &str, pipe_name: &str) -> bool {
         let Some(exe) = resolve_executable(path) else { return false };
         Command::new(exe)
@@ -360,7 +360,7 @@ mod spawn {
 }
 
 // ---------------------------------------------------------------------------
-// 连接:Unix socket(Linux、macOS)或命名管道(Windows)
+// Connection: Unix socket (Linux, macOS) or named pipe (Windows)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -393,7 +393,7 @@ async fn open_local(path: &str) -> io::Result<LocalStream> {
     UnixStream::connect(path).await
 }
 
-/// `ERROR_PIPE_BUSY`:管道存在,但服务端此刻没有空闲的实例(正在接别的连接)。稍等再试,不是"没有辅助进程"。
+/// `ERROR_PIPE_BUSY`: the pipe exists, but the server has no free instance at this moment (it is serving another connection). Try again shortly; this does not mean "no helper process".
 #[cfg(windows)]
 const ERROR_PIPE_BUSY: i32 = 231;
 
@@ -418,8 +418,8 @@ async fn connect_channel(socket_path: &str) -> Option<Channel> {
 // UiClient
 // ---------------------------------------------------------------------------
 
-/// 一条已握手(或正在握手)的连接:发往辅助进程的队列。
-/// 握手确认前消息只排队,确认后由写任务按顺序发出。
+/// One connection that has handshaken (or is handshaking): the queue of messages to the helper.
+/// Before handshake confirmation, messages are only queued; after confirmation the write task sends them in order.
 struct Link {
     queue: mpsc::UnboundedSender<FrontendMessage>,
     accepted: Notify,
@@ -450,23 +450,23 @@ struct State {
     helper_segment_pick: bool,
     have_overview: bool,
     overview: ServiceOverview,
-    /// 报告"拼说是当前输入法"的订阅者。
+    /// Subscriber that reports "Pinshuo is the current input method".
     toolbar_active: HashSet<u64>,
-    /// 当前连接上最后发出的整体状态。
+    /// The last overall state sent on the current connection.
     toolbar_sent: bool,
-    /// 连上后要发 OpenSettings。
+    /// After connecting, OpenSettings must be sent.
     settings_pending: bool,
     settings_page: String,
     retry_at: Option<Instant>,
     worker: Option<tokio::task::JoinHandle<()>>,
     subscribers: HashMap<u64, Subscriber>,
-    /// 当前拥有面板的订阅者。
+    /// The subscriber that currently owns the panel.
     owner: u64,
-    /// 当前连接上已发的最大 seq(每条流从 1 开始)。
+    /// The largest seq sent on the current connection (each stream starts from 1).
     seq: u64,
-    /// seq -> 订阅者,用来把 SceneResult 交给发它的人。
+    /// seq -> subscriber, used to hand SceneResult to whoever sent the Scene.
     seq_owner: BTreeMap<u64, u64>,
-    /// 当前已握手的连接。
+    /// The currently handshaken connection.
     link: Option<Arc<Link>>,
 }
 
@@ -488,7 +488,7 @@ impl Drop for UiClient {
             state.link = None;
             state.worker.take()
         };
-        // 后台任务可能卡在读流上:中止它,流随之取消(辅助进程那一侧看到流结束)。不阻塞调用线程。
+        // The background task may be stuck reading the stream: abort it; the stream is cancelled with it (the helper side sees the stream end). Does not block the calling thread.
         if let Some(worker) = worker {
             worker.abort();
         }
@@ -500,77 +500,77 @@ impl UiClient {
         UiClient { inner: Arc::new(Inner { config, state: Mutex::new(State::default()), wake: Notify::new() }) }
     }
 
-    /// 进程内共用的实例,按环境变量配置。界面被关掉时返回 `None`。`frontend_id` 以第一次调用的为准。
+    /// The process-shared instance, configured from environment variables. Returns `None` when the UI is disabled. `frontend_id` is taken from the first call.
     pub fn shared(frontend_id: &str) -> Option<Arc<UiClient>> {
         static INSTANCE: OnceLock<Option<Arc<UiClient>>> = OnceLock::new();
         INSTANCE.get_or_init(|| ui_config_from_environment(frontend_id).map(|config| Arc::new(UiClient::new(config)))).clone()
     }
 
-    /// 在后台开始连接(必要时拉起辅助进程)。重复调用无害;失败后短时间内不重试。第一次激活时调用,不阻塞。
+    /// Starts connecting in the background (launching the helper if needed). Calling repeatedly is harmless; after a failure there is no retry for a short time. Called on first activation; does not block.
     pub fn warm_up(&self) {
         let mut state = lock(&self.inner.state);
         self.inner.warm_up_locked(&mut state);
     }
 
-    /// 已连上、版本一致、能力够用。
+    /// Connected, versions match, and capabilities are sufficient.
     pub fn usable(&self) -> bool {
         lock(&self.inner.state).usable
     }
 
-    /// 辅助进程能覆盖显示,前端因此可以收起系统自带的界面。
+    /// The helper can overlay the display, so the frontend may hide the system's own UI.
     pub fn can_replace_system_ui(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.can_replace
     }
 
-    /// 辅助进程能显示悬浮工具栏(`HelperFeatures.toolbar`)。老的辅助进程不报告,前端就不发 `Toolbar`。
+    /// The helper can show the floating toolbar (`HelperFeatures.toolbar`). An old helper does not report it, so the frontend does not send `Toolbar`.
     pub fn supports_toolbar(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_toolbar
     }
 
-    /// 辅助进程能显示设置面板(`HelperFeatures.settings_panel`)。
+    /// The helper can show the settings panel (`HelperFeatures.settings_panel`).
     pub fn supports_settings_panel(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_settings
     }
 
-    /// 辅助进程能在系统托盘里显示服务状态(`HelperFeatures.tray`)。
+    /// The helper can show service status in the system tray (`HelperFeatures.tray`).
     pub fn supports_tray(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_tray
     }
 
-    /// 辅助进程能让带分段条的候选卡被鼠标点选(`HelperFeatures.segment_pick`)。老的辅助进程不报告:
-    /// 流式分段输入照常用键盘,卡片上的分段条只是看不到点选。
+    /// The helper can let a candidate card with a segment bar be picked with the mouse (`HelperFeatures.segment_pick`). An old helper does not report it:
+    /// streaming segmented input still works with the keyboard; the segment bar on the card just cannot be clicked.
     pub fn supports_segment_pick(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_segment_pick
     }
 
-    /// 辅助进程还能按光标矩形摆放(`HelperFeatures.caret_follow`)。候选卡片要求它:卡片取代的系统候选窗是跟着光标的,
-    /// 换成不跟随的窗口是退步。语音面板不要求(它本来就在固定位置)。
+    /// The helper can also place the card by the caret rectangle (`HelperFeatures.caret_follow`). The candidate card requires it: the system candidate window the card replaces follows the caret,
+    /// and replacing it with a window that does not follow would be a regression. The voice panel does not require it (it is at a fixed position anyway).
     pub fn can_follow_caret(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.can_replace && state.can_follow
     }
 
-    /// 辅助进程能自己找到系统候选窗的位置并把卡片摆在那里(Wayland + KWin)。
-    /// 为真时前端在 Wayland 下也发候选卡片,但系统界面照常画。
+    /// The helper can find the system candidate window's position itself and place the card there (Wayland + KWin).
+    /// When true, the frontend also sends candidate cards under Wayland, but the system UI is still drawn as usual.
     pub fn locates_system_popup(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.can_replace && state.locates_popup
     }
 
-    /// 前端所在的平台(来自环境)。光标矩形是不是全局坐标取决于它:X11 是,Wayland 不是。
+    /// The frontend's platform (from the environment). Whether the caret rectangle is in global coordinates depends on it: X11 yes, Wayland no.
     pub fn platform(&self) -> Platform {
         self.inner.config.platform
     }
 
-    /// 订阅。返回的号用于 `show`、`hide`、`unsubscribe`。
+    /// Subscribes. The returned id is used for `show`, `hide` and `unsubscribe`.
     ///
-    /// 必须在 `poster` 执行闭包的那个线程(框架主线程)上调用:`handlers` 存在本线程的线程局部表里,
-    /// 事件到达时 poster 在本线程上执行闭包,再从表里取回调。
+    /// Must be called on the thread where `poster` runs closures (the framework's main thread): `handlers` lives in this thread's thread-local table,
+    /// and when an event arrives the poster runs the closure on this thread, then fetches the callback from the table.
     pub fn subscribe(&self, handlers: UiHandlers, poster: UiPoster) -> u64 {
         let id = NEXT_SUBSCRIPTION.fetch_add(1, Ordering::Relaxed);
         HANDLERS.with(|table| table.borrow_mut().insert(id, Rc::new(handlers)));
@@ -578,7 +578,7 @@ impl UiClient {
         id
     }
 
-    /// 退订。同时撤销它的工具栏状态,并丢掉它的面板所有权。与 `subscribe` 在同一个线程上调用。
+    /// Unsubscribes. Also revokes its toolbar state and drops its panel ownership. Call on the same thread as `subscribe`.
     pub fn unsubscribe(&self, subscription: u64) {
         let _ = HANDLERS.try_with(|table| table.borrow_mut().remove(&subscription));
         let mut state = lock(&self.inner.state);
@@ -592,9 +592,9 @@ impl UiClient {
         state.seq_owner.retain(|_, owner| *owner != subscription);
     }
 
-    /// 悬浮工具栏:当前输入法是拼说(输入上下文里它被激活)。每个订阅者各记各的状态,任一订阅者为活动则整体活动;
-    /// 订阅者取消订阅时它的状态撤销。整体状态变化时发一条 `Toolbar`(不带 seq,不回话,不受 200 毫秒规则约束:没有工具栏输入照常),
-    /// 辅助进程重新连上时补发当前状态。是否真的显示取决于辅助进程里的用户设置。辅助进程不支持(没报告 toolbar)就不发。
+    /// Floating toolbar: whether the current input method is Pinshuo (it is activated in the input context). Each subscriber keeps its own state; if any subscriber is active, the whole is active;
+    /// when a subscriber unsubscribes, its state is revoked. When the overall state changes, a `Toolbar` is sent (without seq, no reply expected, not subject to the 200 ms rule: toolbar input works regardless),
+    /// and after the helper reconnects the current state is re-sent. Whether it is actually shown depends on the user's setting in the helper. Not sent if the helper does not support it (did not report toolbar).
     pub fn set_toolbar_active(&self, subscription: u64, active: bool) {
         let mut state = lock(&self.inner.state);
         if !state.subscribers.contains_key(&subscription) {
@@ -608,8 +608,8 @@ impl UiClient {
         self.inner.push_toolbar_locked(&mut state, false);
     }
 
-    /// 请求打开设置面板(`page` 是页面 id,空表示上次的或第一页)。已连上就直接发;没连上就先拉起(`warm_up`),连上后发,
-    /// 这次连接失败或辅助进程不支持就丢弃(不会在很久以后突然弹出)。
+    /// Requests opening the settings panel (`page` is a page id; empty means the last one or the first page). If connected, sends at once; if not, launches first (`warm_up`) and sends after connecting,
+    /// and if this connection fails or the helper does not support it, the request is dropped (it will not pop up suddenly much later).
     pub fn open_settings(&self, page: &str) {
         let mut state = lock(&self.inner.state);
         if state.usable {
@@ -627,9 +627,9 @@ impl UiClient {
         self.inner.warm_up_locked(&mut state);
     }
 
-    /// 托盘的服务状态(Gateway 是否在线、各能力和各后端)。只记最近一次;已连上且辅助进程支持托盘就立即发,
-    /// 之后每次连上辅助进程都补发。不回话、不受 200 毫秒规则约束。辅助进程不支持(没报告 tray)就不发。
-    /// 从收到第一条状态起主动连接辅助进程,断开后会重试,即使状态没有变化。
+    /// Service status for the tray (whether the Gateway is online, each capability and each backend). Only the latest is kept; if connected and the helper supports the tray, it is sent at once,
+    /// and re-sent every time the helper reconnects. No reply expected; not subject to the 200 ms rule. Not sent if the helper does not support it (did not report tray).
+    /// From the first status received, actively connects to the helper, and retries after a disconnect, even if the status does not change.
     pub fn set_service_overview(&self, overview: &ServiceOverview) {
         let mut state = lock(&self.inner.state);
         state.overview = overview.clone();
@@ -638,8 +638,8 @@ impl UiClient {
         self.inner.warm_up_locked(&mut state);
     }
 
-    /// 发一个带面板的 Scene(seq 由这里分配)。返回 seq;返回 0 表示不可用,调用者此刻就要画系统自带的界面。
-    /// `placement` 不为空时,先于 Scene 发出(同一把锁内,中间不会插进别人的消息),面板出现时位置已经对了。
+    /// Sends one Scene with a panel (seq is assigned here). Returns the seq; 0 means unavailable, and the caller must draw the system's own UI right now.
+    /// When `placement` is not empty, it is sent before the Scene (within the same lock, so no one else's message is interleaved), so the position is right when the panel appears.
     pub fn show(&self, subscription: u64, mut scene: Scene, placement: Option<&Placement>) -> u64 {
         let mut state = lock(&self.inner.state);
         let Some(link) = state.link.clone() else { return 0 };
@@ -661,7 +661,7 @@ impl UiClient {
         seq
     }
 
-    /// 光标动了:只更新位置。只有当前拥有面板的订阅者才有效。
+    /// The caret moved: only the position is updated. Only valid for the subscriber that currently owns the panel.
     pub fn place(&self, subscription: u64, placement: &Placement) {
         let state = lock(&self.inner.state);
         let Some(link) = state.link.as_ref() else { return };
@@ -671,7 +671,7 @@ impl UiClient {
         link.push(FrontendMessage { message: Some(FrontendBody::Placement(placement.clone())) });
     }
 
-    /// 收起面板。只有当前拥有面板的订阅者才有效,别人的收起请求被忽略(免得误收另一个输入上下文的面板)。
+    /// Dismisses the panel. Only valid for the subscriber that currently owns the panel; another's dismiss request is ignored (to avoid accidentally closing another input context's panel).
     pub fn hide(&self, subscription: u64, exit: ExitStyle) {
         let mut state = lock(&self.inner.state);
         let Some(link) = state.link.clone() else { return };
@@ -688,7 +688,7 @@ impl UiClient {
 }
 
 impl Inner {
-    /// 要持有 `state`。已在连接或已可用就什么也不做;第一次调用时起后台任务。
+    /// Must hold `state`. If already connecting or usable, does nothing; the first call starts the background task.
     fn warm_up_locked(self: &Arc<Self>, state: &mut State) {
         if state.stop || state.usable || state.connecting {
             return;
@@ -701,7 +701,7 @@ impl Inner {
         self.wake.notify_one();
     }
 
-    /// 把最近一次的托盘状态发给辅助进程(要持有 `state`)。没有状态或辅助进程不支持就什么也不做。
+    /// Sends the latest tray status to the helper (must hold `state`). Does nothing if there is no status or the helper does not support it.
     fn push_overview_locked(&self, state: &State) {
         let Some(link) = state.link.as_ref() else { return };
         if !state.usable || !state.helper_tray || !state.have_overview {
@@ -710,7 +710,7 @@ impl Inner {
         link.push(FrontendMessage { message: Some(FrontendBody::Overview(state.overview.clone())) });
     }
 
-    /// 整体工具栏状态变了或刚连上:把当前状态发给辅助进程(要持有 `state`)。`force` 为真时即使与上次发的相同也发(新连接)。
+    /// When the overall toolbar state changed or a connection was just made: sends the current state to the helper (must hold `state`). When `force` is true it is sent even if it equals the last one sent (new connection).
     fn push_toolbar_locked(&self, state: &mut State, force: bool) {
         let Some(link) = state.link.clone() else { return };
         if !state.usable || !state.helper_toolbar {
@@ -720,7 +720,7 @@ impl Inner {
         if !force && active == state.toolbar_sent {
             return;
         }
-        // 新连接上什么都没有活动时不必发:辅助进程的工具栏默认就是收起的。
+        // Nothing is active on a new connection, so nothing needs to be sent: the helper's toolbar is collapsed by default.
         if force && !active {
             state.toolbar_sent = false;
             return;
@@ -729,10 +729,10 @@ impl Inner {
         link.push(FrontendMessage { message: Some(FrontendBody::Toolbar(Toolbar { active, ..Default::default() })) });
     }
 
-    /// 后台任务:等触发,连一次,读到流结束,通知订阅者,过重试间隔再来。
+    /// Background task: waits for a trigger, connects once, reads until the stream ends, notifies subscribers, then comes back after the retry interval.
     async fn run(self: Arc<Self>) {
         loop {
-            // 等"有人要连"或"有托盘状态要送"。notify_one 会存一个许可,检查和等待之间不会丢唤醒。
+            // Wait for "someone wants to connect" or "a tray status is to be sent". notify_one stores a permit, so no wakeup is lost between the check and the wait.
             loop {
                 {
                     let state = lock(&self.state);
@@ -745,7 +745,7 @@ impl Inner {
                 }
                 self.wake.notified().await;
             }
-            // 托盘在没有输入事件、Gateway 状态不变时也要恢复连接:有托盘状态就一直等到重试时间到。
+            // Even without input events and with an unchanged Gateway status, the tray must recover the connection: while there is a tray status, wait until the retry time.
             let (have_overview, retry_at) = {
                 let state = lock(&self.state);
                 (state.have_overview, state.retry_at)
@@ -779,7 +779,7 @@ impl Inner {
                 state.helper_tray = false;
                 state.helper_segment_pick = false;
                 state.toolbar_sent = false;
-                state.settings_pending = false; // 这次连接没把它送出去(失败、断了):丢掉,免得很久以后突然弹出
+                state.settings_pending = false; // this connection did not deliver it (failed or dropped): discard, so it does not pop up much later
                 state.link = None;
                 state.owner = 0;
                 state.retry_at = Some(Instant::now() + RETRY_DELAY);
@@ -804,14 +804,14 @@ impl Inner {
         }
     }
 
-    /// 连一次并一直读到流结束。返回结束的原因(固定字符串)。
+    /// Connects once and reads until the stream ends. Returns the reason it ended (a fixed string).
     async fn run_connection(self: &Arc<Self>) -> String {
         let Some(channel) = self.connect().await else { return "helper not reachable".to_string() };
 
         let (queue_tx, queue_rx) = mpsc::unbounded_channel::<FrontendMessage>();
         let link = Arc::new(Link { queue: queue_tx, accepted: Notify::new() });
 
-        // 请求流:Hello 先放进去,服务端(例如先读后写的实现)不必等我们。之后的消息等握手确认才从队列里转进来。
+        // Request stream: Hello is put in first, so the server (e.g. an implementation that reads before writing) need not wait for us. Later messages move from the queue only after handshake confirmation.
         let (out_tx, out_rx) = mpsc::channel::<FrontendMessage>(32);
         let hello = FrontendMessage {
             message: Some(FrontendBody::Hello(FrontendHello {
@@ -831,7 +831,7 @@ impl Inner {
         };
         let mut inbound = response.into_inner();
 
-        // 写任务:等 HelperHello 被接受(超时就结束,连接随之取消),然后按队列顺序发。
+        // Write task: waits for HelperHello to be accepted (on timeout it ends, and the connection is cancelled with it), then sends in queue order.
         let pump = pump_outgoing(link.clone(), queue_rx, out_tx, deadline);
         tokio::pin!(pump);
 
@@ -863,7 +863,7 @@ impl Inner {
                         if state.stop {
                             break;
                         }
-                        state.seq = 0; // 辅助进程按流记 seq,每条新流从 1 开始
+                        state.seq = 0; // the helper keeps seq per stream; each new stream starts from 1
                         state.seq_owner.clear();
                         state.owner = 0;
                         state.link = Some(link.clone());
@@ -875,9 +875,9 @@ impl Inner {
                         state.helper_settings = features.settings_panel;
                         state.helper_tray = features.tray;
                         state.helper_segment_pick = features.segment_pick;
-                        // 重连后补发当前的工具栏状态;等着的"打开设置"此刻发出(消息进队列,握手确认后由写任务发)。
+                        // After reconnecting, re-send the current toolbar state; a pending "open settings" is sent now (the message goes into the queue and the write task sends it after handshake confirmation).
                         self.push_toolbar_locked(&mut state, true);
-                        self.push_overview_locked(&state); // 托盘:重连后补发最近一次状态
+                        self.push_overview_locked(&state); // tray: after reconnect, re-send the latest status
                         if state.settings_pending {
                             state.settings_pending = false;
                             if state.helper_settings {
@@ -970,7 +970,7 @@ impl Inner {
                         }));
                     }
                 }
-                // PageRequested:翻页还没有前端回调,收到就忽略。
+                // PageRequested: there is no frontend callback for paging yet; ignored when received.
                 _ => {}
             }
         }
@@ -987,7 +987,7 @@ impl Inner {
             state.helper_segment_pick = false;
             state.toolbar_sent = false;
         }
-        // inbound、out_tx 随函数返回而销毁:请求流结束、响应流被取消,辅助进程那一侧看到流结束。
+        // inbound and out_tx are destroyed when the function returns: the request stream ends, the response stream is cancelled, and the helper side sees the stream end.
         reason
     }
 
@@ -996,7 +996,7 @@ impl Inner {
         state.subscribers.get(&state.owner).map(|sub| (state.owner, sub.poster.clone()))
     }
 
-    /// 连上辅助进程的 socket。连不上且配置了辅助进程就拉起它,等它开始监听。
+    /// Connects to the helper's socket. If the connection fails and a helper is configured, launches it and waits for it to start listening.
     async fn connect(&self) -> Option<Channel> {
         if let Some(channel) = connect_channel(&self.config.socket_path).await {
             return Some(channel);
@@ -1020,8 +1020,8 @@ impl Inner {
     }
 }
 
-/// 写任务:等握手确认(`HELLO_TIMEOUT` 内),然后把队列里的消息按顺序转进请求流。
-/// 返回就意味着这条连接该结束了(没等到握手、请求流已关)。
+/// Write task: waits for handshake confirmation (within `HELLO_TIMEOUT`), then moves the messages in the queue into the request stream in order.
+/// Returning means this connection should end (no handshake within the time, or the request stream is closed).
 async fn pump_outgoing(
     link: Arc<Link>,
     mut queue: mpsc::UnboundedReceiver<FrontendMessage>,
@@ -1038,7 +1038,7 @@ async fn pump_outgoing(
     }
 }
 
-// 让 `UiClient` 可以放进 `Arc` 在线程间传:内部只有互斥量保护的状态和 `Arc`。
+// Lets `UiClient` be put in an `Arc` and passed between threads: it only contains state protected by a mutex, and `Arc`s.
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<UiClient>();
@@ -1074,7 +1074,7 @@ mod tests {
         }
         assert!(ui_config_from_vars("x", &vars(&[])).is_none());
         assert!(ui_config_from_vars("x", &vars(&[("XDG_RUNTIME_DIR", "")])).is_none());
-        // 其他取值不是"关"。
+        // Other values are not "off".
         assert!(ui_config_from_vars("x", &vars(&[("PINSHUO_UI", "on"), ("XDG_RUNTIME_DIR", "/r")])).is_some());
     }
 
@@ -1090,11 +1090,11 @@ mod tests {
         ]);
         let config = ui_config_from_vars("ibus", &get).unwrap();
         assert_eq!(config.socket_path, "/tmp/s.sock");
-        assert_eq!(config.helper_path, "", "设为空表示不拉起");
+        assert_eq!(config.helper_path, "", "empty means do not launch");
         assert!(config.preview);
-        assert_eq!(config.platform, Platform::LinuxWayland, "wayland 优先于 DISPLAY(XWayland 也会有 DISPLAY)");
+        assert_eq!(config.platform, Platform::LinuxWayland, "wayland takes priority over DISPLAY (XWayland also sets DISPLAY)");
         let preview_other = vars(&[("PINSHUO_UI_SOCKET", "/s"), ("PINSHUO_UI_PREVIEW", "yes")]);
-        assert!(!ui_config_from_vars("x", &preview_other).unwrap().preview, "只有 1 开启预览");
+        assert!(!ui_config_from_vars("x", &preview_other).unwrap().preview, "only 1 enables preview");
     }
 
     #[cfg(unix)]
@@ -1103,13 +1103,13 @@ mod tests {
         assert!(spawn::resolve_executable("").is_none());
         assert!(spawn::resolve_executable("/nonexistent/helper").is_none());
         assert!(spawn::resolve_executable("/bin/sh").is_some());
-        assert!(spawn::resolve_executable("sh").is_some(), "在 PATH 里找");
+        assert!(spawn::resolve_executable("sh").is_some(), "looked up in PATH");
         assert!(spawn::resolve_executable("definitely-not-a-real-binary-xyz").is_none());
-        // 目录不是可执行文件。
+        // A directory is not an executable.
         assert!(spawn::resolve_executable("/usr/bin").is_none());
     }
 
-    // Windows 的配置是纯函数,在 Linux 上也能测。
+    // The Windows configuration is a pure function, so it can also be tested on Linux.
     #[test]
     fn windows_config_uses_a_per_user_pipe_and_the_windows_platform() {
         let config = windows_ui_config("tsf", &vars(&[("USERNAME", "Ada Lovelace")])).unwrap();
@@ -1126,8 +1126,8 @@ mod tests {
         let config = windows_ui_config("tsf", &get).unwrap();
         assert_eq!((config.socket_path.as_str(), config.helper_path.as_str(), config.preview), (r"\\.\pipe\test", "", true));
         assert!(windows_ui_config("tsf", &vars(&[("PINSHUO_UI", "off"), ("USERNAME", "a")])).is_none());
-        assert!(windows_ui_config("tsf", &vars(&[])).is_none(), "没有用户名就没有不撞名的默认管道");
+        assert!(windows_ui_config("tsf", &vars(&[])).is_none(), "without a username there is no default pipe name that cannot collide");
         assert_eq!(windows_default_pipe_name(""), r"\\.\pipe\pinshuo-ui-user");
-        assert_eq!(windows_default_pipe_name(r"a\b"), r"\\.\pipe\pinshuo-ui-a_b", "反斜杠不能进管道名");
+        assert_eq!(windows_default_pipe_name(r"a\b"), r"\\.\pipe\pinshuo-ui-a_b", "backslashes cannot go into a pipe name");
     }
 }

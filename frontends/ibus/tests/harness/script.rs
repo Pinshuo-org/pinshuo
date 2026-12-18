@@ -1,4 +1,4 @@
-//! 给假 Gateway 排脚本、造事件的小函数(对应旧 C++ harness 里的 `push*` 和 `ev*`)。
+//! Small helpers that queue scripts on the fake Gateway and build events (corresponding to the `push*` and `ev*` functions in the old C++ harness).
 
 use pinshuo_proto::client as pb;
 use pinshuo_proto::client::session_event::Event;
@@ -23,7 +23,7 @@ pub fn speech_release_ok(gw: &FakeGateway) {
     gw.speech_release.push(Scripted::ok(pb::SpeechReleaseResponse { outcome: Some(pb::speech_release_response::Outcome::Result(())) }));
 }
 
-/// 一次按下加一次松开。
+/// One press followed by one release.
 pub fn speech_ok(gw: &FakeGateway) {
     speech_press_ok(gw);
     speech_release_ok(gw);
@@ -41,7 +41,7 @@ pub fn reset_ok(gw: &FakeGateway) {
     gw.pinyin_reset.push(Scripted::ok(pb::PinyinResetResponse { outcome: Some(pb::pinyin_reset_response::Outcome::Result(())) }));
 }
 
-/// 组合中:预编辑 `preedit`,候选只有这一页(页大小 5)。
+/// While composing: preedit `preedit`, with candidates limited to this page (page size 5).
 pub fn composing(gw: &FakeGateway, preedit: &str, texts: &[&str]) {
     gw.pinyin_key.push(Scripted::ok(pb::PinyinKeyResponse {
         outcome: Some(pb::pinyin_key_response::Outcome::Result(pb::PinyinResult {
@@ -124,7 +124,7 @@ pub fn two_items() -> [(&'static str, &'static str); 2] {
     [("doubao", "你好"), ("xunfei", "你号")]
 }
 
-/// 选择卡的 `SpeechChoose` 调用(按顺序),取 (action, index)。
+/// The `SpeechChoose` calls of the choice card (in order), taking (action, index).
 pub fn choose_calls(gw: &FakeGateway) -> Vec<(i32, u32)> {
     gw.calls().into_iter().filter(|c| c.method == "SpeechChoose").map(|c| (c.action, c.index)).collect()
 }

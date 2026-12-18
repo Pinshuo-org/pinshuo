@@ -1,14 +1,14 @@
 #!/bin/bash
-# 在容器里运行:构建 RPM,检查每个包装了什么、依赖什么,再按"只装语音""只装拼音""两个都装"装进系统,
-# 用测试程序加载装好的文件(而不是构建目录里的),最后卸载并确认什么都没留下。
-# 测试包没有签名,所以安装时用 --nosignature;发行的包要签名(见 README 的"发行打包")。
-# 由 run-in-container.sh package 调用,分两步:`build`(联网:cargo 下载 crate,Release,不带测试钩子)和 `check`(无网络:装包、检查、跑测试程序)。
-# 源码在 /src(只读),构建在 /work/pkg。
-# 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
+# Runs in the container: builds the RPMs, checks what each package contains and depends on, then installs them into the system as "voice only", "pinyin only" and "both",
+# runs the test programs against the installed files (not the ones in the build directory), and finally uninstalls and confirms nothing is left.
+# Test packages are unsigned, so install uses --nosignature; released packages must be signed (see the "Packaging" section of README).
+# Called by run-in-container.sh package in two steps: `build` (network: cargo downloads crates, Release, without test hooks) and `check` (no network: install the packages, check, run the test programs).
+# Source is at /src (read-only), the build is at /work/pkg.
+# Does not use set -e: each failing check is recorded and execution continues, with a summary at the end.
 set -uo pipefail
 
 if [ "${1:-}" = build ]; then
-    # 测试钩子关掉:发行的核心库不导出 pinshuo_test_*。测试程序(load、pinyin)照常构建,用来加载装好的文件。
+    # Test hooks off: the released core library does not export pinshuo_test_*. The test programs (load, pinyin) are still built, to load the installed files.
     cmake -S /src/frontends/fcitx5 -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DPINSHUO_BUILD_TESTS=ON -DPINSHUO_TEST_HOOKS=OFF >/dev/null || exit 1
     cmake --build /work/pkg --parallel || exit 1
     (cd /work/pkg && rm -f ./*.rpm && cpack -G RPM >/work/cpack.log 2>&1) || { cat /work/cpack.log; echo "FAIL cpack"; exit 1; }
@@ -19,10 +19,10 @@ fi
 [ "${1:-}" = check ] || { echo "usage: package-check.sh build|check" >&2; exit 2; }
 
 failed=0
-check() { # check <条件为真时 0> <说明>
+check() { # check <0 when the condition is true> <description>
     if [ "$1" -eq 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=$((failed + 1)); fi
 }
-same_list() { # same_list <包文件> <期望的文件列表(换行分隔)>
+same_list() { # same_list <package file> <expected file list (newline-separated)>
     local actual expected
     actual=$(rpm -qlp "$1" | sort)
     expected=$(printf '%s\n' "$2" | sort)
@@ -64,17 +64,17 @@ nm -D --defined-only /work/pkg/cargo/release/libpinshuo_fcitx5_core.so | grep -E
 readelf -d /work/pkg/cargo/release/libpinshuo_fcitx5_core.so | grep -E "SONAME.*libpinshuo_fcitx5_core.so" >/dev/null; check $? "the core's soname is libpinshuo_fcitx5_core.so"
 readelf -d /work/pkg/cargo/release/libpinshuo_fcitx5_core.so | grep -E "FLAGS.*NODELETE" >/dev/null; check $? "the core is linked -z nodelete (it is never unloaded under a running tokio runtime)"
 
-# 装好的文件能用:rpm 自己检查依赖(没有 --nodeps),所以单装 voice 而不装 common 要被拒。
+# Installed files must work: rpm checks dependencies itself (no --nodeps), so installing voice without common must be rejected.
 rpm -i --nosignature --test "$VOICE" 2>/dev/null; rc=$?; check $([ $rc -ne 0 ]; echo $?) "voice alone without common is refused by rpm"
 
-run_harness() { # run_harness <二进制> <场景>
+run_harness() { # run_harness <binary> <scenario>
     echo "== $1 $2 (against the installed files)"
     timeout 120 "/work/pkg/$1" "$2" /work/pkg --installed
 }
 no_missing_libs() {
     local bad=0
     for f in "$@"; do
-        # 先取输出再判断:管道里 grep -q 提前退出会让 ldd 收到 SIGPIPE,pipefail 下判断就反了。
+        # Capture the output first, then test it: with grep -q in a pipe, an early exit makes ldd get SIGPIPE, and under pipefail the test result would be inverted.
         missing=$(ldd "$f" | grep "not found" || true)
         if [ -n "$missing" ]; then echo "$missing"; bad=1; fi
     done

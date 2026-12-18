@@ -1,18 +1,24 @@
-//! 个人拼音词库(决策 0037):Gateway 自己持有、对每个拼音后端一视同仁的"用户明确选过哪些词"。
+//! Personal pinyin lexicon (decision 0037 / ADR 0037): "which words the user explicitly picked", owned by the Gateway
+//! and treated the same for every pinyin backend.
 //!
-//! 键是 `(letters, text)`:`letters` 是候选消耗的那段规范化字母(与融合比较预编辑用的同一个 `letters()`),
-//! `text` 是上屏的文字;值是 `{count, last_used}`。得分 `count × 0.5^(距上次使用的天数 / 半衰期)`。
+//! The key is `(letters, text)`: `letters` is the normalized span of letters the candidate consumed (the same `letters()`
+//! fusion uses to compare preedits), `text` is the committed text; the value is `{count, last_used}`. The score is
+//! `count × 0.5^(days since last use / half-life)`.
 //!
-//! 边界:
-//! - **唯一写入口是 [`Lexicon::consider`]。** 学习门都在里面:会话标了不学、纯 ASCII、少于 2 个字、等于字母回显、
-//!   超过最大长度、字母为空都拒绝。调用点只有拼音选词确认之后的成功分支。
-//! - **第一次选词只记录,不起作用。** [`Lexicon::matches`] 只给出 `count >= 2` 的条目。
-//! - **本机、不外发、不进日志。** 日志只有数量和状态(经 [`note`]),不含学到的文字和为它打的字母。文件 0600、目录 0700。
-//! - **读写不互相等。** 查词只拿读锁、只复制匹配的条目;落盘是后台任务,最多每 [`FLUSH_DELAY`] 一次,先写临时文件再改名,
-//!   不持锁做 I/O。
-//! - **旁边有一把建议锁**(`<文件>.lock`)。Gateway 活着时一直持有;离线的删除命令拿不到锁就拒绝,
-//!   第二个 Gateway 拿不到锁就只用内存,不去覆盖文件。
-//! - **损坏的文件**改名成 `.bak`,从空词库开始,不覆盖。
+//! Boundaries:
+//! - **The only write entry point is [`Lexicon::consider`].** All learning gates live there: it rejects sessions marked
+//!   no-learn, pure ASCII, fewer than 2 characters, an echo of the letters, over the maximum length, and empty letters.
+//!   Its only call site is the success branch after a pinyin selection is confirmed.
+//! - **The first selection is only recorded and has no effect.** [`Lexicon::matches`] returns only entries with `count >= 2`.
+//! - **Local only, never sent out, never logged.** Logs carry only counts and states (via [`note`]), never the learned
+//!   text or the letters typed for it. File 0600, directory 0700.
+//! - **Reads and writes do not wait on each other.** A lookup takes only the read lock and copies only the matching
+//!   entries; flushing to disk is a background task, at most once per [`FLUSH_DELAY`], writing a temporary file and then
+//!   renaming it, with no lock held during I/O.
+//! - **An advisory lock sits next to the file** (`<file>.lock`). The Gateway holds it for as long as it runs; the offline
+//!   delete command refuses when it cannot get the lock, and a second Gateway that cannot get it uses memory only and
+//!   never overwrites the file.
+//! - **A corrupt file** is renamed to `.bak` and the lexicon starts empty; nothing is overwritten.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -26,23 +32,23 @@ use serde_json::{json, Value};
 
 use crate::config::{GatewaySection, InjectMode};
 
-/// 文件格式版本。
+/// File format version.
 const VERSION: u64 = 1;
-/// 从第几次选词起条目才起作用(排序和补入)。
+/// From which selection on an entry takes effect (ranking and injection).
 pub(crate) const MIN_COUNT: u32 = 2;
-/// 个人加分的系数:`bonus = min(1, BONUS_PER_SCORE × score)`。`score = 2` 正好是 0022 的最小加分 0.2。
+/// Coefficient of the personal bonus: `bonus = min(1, BONUS_PER_SCORE × score)`. `score = 2` is exactly the minimum bonus 0.2 of ADR 0022.
 const BONUS_PER_SCORE: f64 = 0.1;
-/// 个人加分的上限。
+/// Upper limit of the personal bonus.
 const MAX_BONUS: f64 = 1.0;
-/// 撤销最近一次写入的时间窗口。
+/// Time window for undoing the most recent write.
 pub(crate) const ROLLBACK_WINDOW: Duration = Duration::from_secs(5);
-/// 后台落盘的合并间隔:第一次变化之后等这么久再写,期间的变化合并成一次。
+/// Coalescing interval of the background flush: after the first change, wait this long before writing; changes in between are merged into one write.
 const FLUSH_DELAY: Duration = Duration::from_secs(2);
 const SECS_PER_DAY: f64 = 86_400.0;
-/// 单个文件最多读多少字节;更大的当作损坏。
+/// Maximum number of bytes read from one file; anything larger is treated as corrupt.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 词库的参数,来自 `[gateway]` 配置。
+/// Lexicon parameters, from the `[gateway]` configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Settings {
     pub capacity: usize,
@@ -52,7 +58,7 @@ pub(crate) struct Settings {
     pub inject: InjectMode,
     pub inject_limit: usize,
     pub self_learning_factor: f64,
-    /// 句内修正(决策 0044)。
+    /// In-sentence correction (decision 0044 / ADR 0044).
     pub correct: bool,
 }
 
@@ -71,7 +77,7 @@ impl Settings {
     }
 }
 
-/// 每次组合最多补入几个候选。
+/// Maximum number of candidates injected per composition.
 pub(crate) const DEFAULT_INJECT_LIMIT: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,43 +91,43 @@ type Key = (String, String);
 #[derive(Debug, Default)]
 struct State {
     entries: HashMap<Key, Entry>,
-    /// 内存里有还没落盘的变化。
+    /// There are in-memory changes not yet flushed to disk.
     dirty: bool,
-    /// 每次写入(学习、回滚、删除、清空)加一;回滚只认最近一次。
+    /// Incremented on every write (learn, rollback, delete, clear); a rollback only accepts the most recent one.
     seq: u64,
 }
 
-/// 管理接口添加或调整的结果。
+/// Result of an add or adjust through the admin API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upserted {
-    /// 规范化后的字母。
+    /// The normalized letters.
     pub letters: String,
-    /// 调整已有条目时,改之前的 (次数, 最近使用);`None` 是新建。
+    /// When adjusting an existing entry, its (count, last used) before the change; `None` means newly created.
     pub previous: Option<(u32, u64)>,
 }
 
-/// 管理接口添加条目被拒绝的原因。不带词本身。
+/// Why the admin API refused to add an entry. Does not include the word itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UpsertError {
-    #[error("拼音只能是 a-z(可带撇号和空格)且不能为空")]
+    #[error("pinyin may only contain a-z (apostrophes and spaces allowed) and must not be empty")]
     Letters,
-    #[error("文字至少两个字,不能全是 ASCII,不能含空白和控制字符")]
+    #[error("text must be at least two characters, not all ASCII, and contain no whitespace or control characters")]
     Text,
-    #[error("次数必须大于 0")]
+    #[error("count must be greater than 0")]
     Count,
 }
 
-/// 一次写入的回执:会话留着它,用来在窗口内撤销。
+/// Receipt of one write: the session keeps it to undo the write within the window.
 #[derive(Debug, Clone)]
 pub(crate) struct Receipt {
     key: Key,
-    /// 写入之前的条目;`None` 表示这次写入新建了它。
+    /// The entry before the write; `None` means this write created it.
     prev: Option<Entry>,
     seq: u64,
     at: Instant,
 }
 
-/// 视图里的一个匹配条目:消耗的字母数、文字、次数、得分。
+/// One matching entry in the view: letters consumed, text, count, score.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Match {
     pub consumed: u32,
@@ -130,30 +136,30 @@ pub(crate) struct Match {
     pub score: f64,
 }
 
-/// 一条可用于句内修正的词库条目(决策 0044)。
+/// A lexicon entry usable for in-sentence correction (decision 0044 / ADR 0044).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Span {
-    /// 规范化后的字母(小写、无撇号)。
+    /// The normalized letters (lowercase, no apostrophes).
     pub letters: String,
     pub text: String,
     pub score: f64,
 }
 
-/// 一个候选的个人信号。`score` 与 `bonus` 都已按自学习后端的系数缩放过。
+/// The personal signal of one candidate. Both `score` and `bonus` are already scaled by the self-learning backend factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Personal {
     pub score: f64,
-    /// 个人加分;低于最小加分的衰减条目为 0。
+    /// Personal bonus; 0 for decayed entries below the minimum bonus.
     pub bonus: f64,
-    /// 是补入的候选(没有引擎来源):不按个人加分在组内排序,只可能经首位规则取代首项。
+    /// An injected candidate (no engine source): not ordered within its group by the personal bonus; it can only replace the first item through the first-place rule.
     pub injected: bool,
 }
 
-/// 一次 `fuse` 用的个人视图:快照,`rerank` 因此保持纯函数。
+/// The personal view used by one `fuse`: a snapshot, so `rerank` stays a pure function.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PersonalView {
     entries: HashMap<(u32, String), Personal>,
-    /// 个人得分不低于它才可能取代首项。
+    /// A personal score must be at least this to replace the first item.
     pub first_threshold: f64,
 }
 
@@ -178,7 +184,7 @@ impl PersonalView {
     }
 }
 
-/// 把得分换成个人加分:`min(1, 0.1 × score)`;低于 0022 的最小加分(0.2)的衰减条目为 0。
+/// Converts a score into the personal bonus: `min(1, 0.1 × score)`; 0 for decayed entries below the minimum bonus (0.2) of ADR 0022.
 pub(crate) fn bonus_of(score: f64) -> f64 {
     let bonus = (BONUS_PER_SCORE * score).min(MAX_BONUS);
     if bonus < crate::frontend::MIN_BONUS {
@@ -188,20 +194,20 @@ pub(crate) fn bonus_of(score: f64) -> f64 {
     }
 }
 
-/// 个人词库。
+/// The personal lexicon.
 pub(crate) struct Lexicon {
     settings: Settings,
     state: RwLock<State>,
-    /// 落盘的文件;`None` 为只用内存。
+    /// The file on disk; `None` means memory only.
     path: Option<PathBuf>,
-    /// 持有的建议锁。`None`:没有文件,或这个文件被别的进程占着(这时不写,以免互相覆盖)。
+    /// The advisory lock held. `None`: no file, or the file is held by another process (then nothing is written, so neither overwrites the other).
     lock: Option<File>,
     wake: Arc<tokio::sync::Notify>,
 }
 
 impl fmt::Debug for Lexicon {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // 只有数量和状态,不含条目。
+        // Only counts and state, never entries.
         f.debug_struct("Lexicon")
             .field("entries", &self.len())
             .field("persisted", &self.lock.is_some())
@@ -210,7 +216,7 @@ impl fmt::Debug for Lexicon {
 }
 
 impl Lexicon {
-    /// 一个只用内存的词库(`lexicon_path = "off"`,测试)。
+    /// A memory-only lexicon (`lexicon_path = "off"`, tests).
     pub fn in_memory(settings: Settings) -> Arc<Self> {
         Arc::new(Self {
             settings,
@@ -221,20 +227,21 @@ impl Lexicon {
         })
     }
 
-    /// 打开(必要时建立)文件上的词库:建 0700 目录,拿建议锁,读文件。文件损坏改名成 `.bak`,从空词库开始。
-    /// 拿不到锁(别的 Gateway 在用)就只用内存。任何失败都不让 Gateway 起不来。
+    /// Opens (creating if needed) the lexicon on a file: creates the 0700 directory, takes the advisory lock, reads the
+    /// file. A corrupt file is renamed to `.bak` and the lexicon starts empty. Without the lock (another Gateway is using
+    /// it) it uses memory only. No failure here keeps the Gateway from starting.
     pub fn open(settings: Settings, path: Option<PathBuf>) -> Arc<Self> {
         let Some(path) = path else {
             return Self::in_memory(settings);
         };
         if let Err(error) = ensure_dir(&path) {
-            note(&format!("词库目录建不了({}),这次只用内存", error.kind()));
+            note(&format!("cannot create the lexicon directory ({}); using memory only this time", error.kind()));
             return Self::in_memory(settings);
         }
         let lock = match acquire_lock(&path) {
             Ok(lock) => Some(lock),
             Err(error) => {
-                note(&format!("词库文件正被占用或锁不了({}),这次只用内存", error.kind()));
+                note(&format!("the lexicon file is in use or cannot be locked ({}); using memory only this time", error.kind()));
                 None
             }
         };
@@ -246,9 +253,9 @@ impl Lexicon {
                 Err(()) => {
                     let bak = backup_path(&path);
                     match fs::rename(&path, &bak) {
-                        Ok(()) => note("词库文件无法解析,已改名保留为 .bak,从空词库开始"),
+                        Ok(()) => note("cannot parse the lexicon file; kept it renamed as .bak and starting with an empty lexicon"),
                         Err(error) => note(&format!(
-                            "词库文件无法解析,改名保留也失败({}),这次不写文件",
+                            "cannot parse the lexicon file and renaming it also failed ({}); not writing the file this time",
                             error.kind()
                         )),
                     }
@@ -266,11 +273,11 @@ impl Lexicon {
             lock,
             wake: Arc::new(tokio::sync::Notify::new()),
         };
-        // 文件里的条目比容量多(配置调小过):留得分最高的。
+        // The file has more entries than the capacity (the setting was lowered): keep the highest-scoring ones.
         lexicon.trim_to_capacity(unix_now());
         let count = lexicon.len();
         if count > 0 {
-            note(&format!("词库已读入 {count} 条"));
+            note(&format!("loaded {count} entries"));
         }
         Arc::new(lexicon)
     }
@@ -291,17 +298,18 @@ impl Lexicon {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 得分:`count × 0.5^(天数 / 半衰期)`。`now` 早于 `last_used` 时不衰减。
+    /// Score: `count × 0.5^(days / half-life)`. No decay when `now` is earlier than `last_used`.
     fn score_of(&self, entry: &Entry, now: u64) -> f64 {
         score(entry, now, self.settings.half_life_days)
     }
 
     // -----------------------------------------------------------------------
-    // 学习:唯一的写入口
+    // Learning: the only write entry point
     // -----------------------------------------------------------------------
 
-    /// 学习一次明确的选词。`letters` 是候选消耗的那段字母(会再规范化),`text` 是上屏的文字,`no_learn` 是会话标了不学。
-    /// 通过全部学习门才写入,返回这次写入的回执;被拒绝返回 `None`。
+    /// Learns one explicit selection. `letters` is the span of letters the candidate consumed (normalized again), `text`
+    /// is the committed text, `no_learn` means the session is marked no-learn. Writes only after passing every learning
+    /// gate and returns the receipt of this write; returns `None` when rejected.
     pub fn consider(&self, letters: &str, text: &str, no_learn: bool) -> Option<Receipt> {
         self.consider_at(letters, text, no_learn, unix_now(), Instant::now())
     }
@@ -325,7 +333,7 @@ impl Lexicon {
         if chars < 2 || chars > self.settings.max_chars {
             return None;
         }
-        // 拼音回显(含 ü 的写法)不学。
+        // Do not learn a pinyin echo (including spellings with ü).
         if crate::frontend::letters(text) == letters {
             return None;
         }
@@ -334,7 +342,7 @@ impl Lexicon {
         let prev = state.entries.get(&key).copied();
         let mut evicted = 0usize;
         if prev.is_none() {
-            // 满了先淘汰得分最低的旧条目,新条目才进来。
+            // When full, evict the lowest-scoring old entry first, then let the new one in.
             while state.entries.len() >= self.settings.capacity.max(1) {
                 if !evict_lowest(&mut state.entries, now, self.settings.half_life_days) {
                     break;
@@ -352,7 +360,7 @@ impl Lexicon {
         let seq = state.seq;
         drop(state);
         if evicted > 0 {
-            note(&format!("词库满了,淘汰了 {evicted} 条得分最低的"));
+            note(&format!("lexicon full; evicted the {evicted} lowest-scoring entries"));
         }
         self.wake.notify_one();
         Some(Receipt {
@@ -363,8 +371,9 @@ impl Lexicon {
         })
     }
 
-    /// 撤销最近一次写入:新建的删掉,重复的恢复到写入之前。只认最近一次写入、只在 [`ROLLBACK_WINDOW`] 内。
-    /// 之间有过别的写入(包括删除、清空)、超过窗口、条目已经不在,都不动,返回 `false`。
+    /// Undoes the most recent write: a new entry is deleted, a repeated one is restored to its state before the write.
+    /// Only the most recent write, and only within [`ROLLBACK_WINDOW`]. If another write happened in between (including
+    /// delete and clear), the window has passed, or the entry is gone, nothing changes and it returns `false`.
     pub fn rollback(&self, receipt: &Receipt) -> bool {
         self.rollback_at(receipt, Instant::now())
     }
@@ -393,15 +402,15 @@ impl Lexicon {
     }
 
     // -----------------------------------------------------------------------
-    // 删除
+    // Deletion
     // -----------------------------------------------------------------------
 
-    /// 删掉所有文字等于 `text` 的条目(不论字母)。返回删了几条。
+    /// Deletes every entry whose text equals `text` (whatever the letters). Returns how many were deleted.
     pub fn forget(&self, text: &str) -> usize {
         self.forget_entry(text, None)
     }
 
-    /// 删掉文字等于 `text` 的条目;给了 `letters`(已规范化)就只删字母也相同的那一条。返回删了几条。
+    /// Deletes entries whose text equals `text`; with `letters` (already normalized), only the one whose letters also match. Returns how many were deleted.
     pub fn forget_entry(&self, text: &str, letters: Option<&str>) -> usize {
         let mut state = self.write();
         let before = state.entries.len();
@@ -415,22 +424,22 @@ impl Lexicon {
         }
         drop(state);
         if removed > 0 {
-            note(&format!("词库删除了 {removed} 条"));
+            note(&format!("removed {removed} entries"));
             self.wake.notify_one();
         }
         removed
     }
 
     // -----------------------------------------------------------------------
-    // 管理接口(决策 0041):列出、添加或调整。只由 AdminService 调用,不经过学习门槛
+    // Admin API (decision 0041 / ADR 0041): list, add or adjust. Called only by AdminService, bypassing the learning gates
     // -----------------------------------------------------------------------
 
-    /// 词库有没有文件(拿到了锁):`false` 是只用内存,Gateway 退出后内容就没了。
+    /// Whether the lexicon has a file (and got the lock): `false` means memory only, and the content is gone once the Gateway exits.
     pub fn is_persisted(&self) -> bool {
         self.path.is_some() && self.lock.is_some()
     }
 
-    /// 全部条目 `(字母, 文字, 次数, 最近使用)`,按 (字母, 文字) 排序。
+    /// All entries as `(letters, text, count, last used)`, sorted by (letters, text).
     pub fn snapshot(&self) -> Vec<(String, String, u32, u64)> {
         let mut rows: Vec<_> = self
             .read()
@@ -442,9 +451,11 @@ impl Lexicon {
         rows
     }
 
-    /// 添加,或把已有同一条的次数改成 `count`;最近使用时间记成现在。不满足收录条件的拒绝,错误里不带词。
-    /// 收录条件和学习门槛里与配置无关的部分一致:字母只能是拼音字母(可带撇号和空白),文字至少两个字、不含空白和控制字符、
-    /// 不是纯 ASCII;`count` 大于 0。字数上限 `max_chars` 只限制自动学习,这里不拦。
+    /// Adds an entry, or sets the count of the same existing entry to `count`; the last-used time is set to now. Entries
+    /// that fail the admission rules are refused, and the error does not include the word. The admission rules match the
+    /// configuration-independent part of the learning gates: letters are pinyin letters only (apostrophes and whitespace
+    /// allowed); text is at least two characters, has no whitespace or control characters, and is not pure ASCII; `count`
+    /// is greater than 0. The length limit `max_chars` only restricts automatic learning and is not enforced here.
     pub fn upsert(&self, letters: &str, text: &str, count: u32) -> Result<Upserted, UpsertError> {
         self.upsert_at(letters, text, count, unix_now())
     }
@@ -482,9 +493,9 @@ impl Lexicon {
         state.seq += 1;
         state.dirty = true;
         drop(state);
-        // 超过容量时丢得分最低的(刚加的得分最高,除非容量已经塞满比它还高的)。
+        // Over capacity, drop the lowest-scoring ones (the entry just added scores highest unless the capacity is already full of higher ones).
         self.trim_to_capacity(now);
-        note("词库经管理接口添加或调整了 1 条");
+        note("added or adjusted 1 entry through the admin API");
         self.wake.notify_one();
         Ok(Upserted {
             letters,
@@ -492,7 +503,7 @@ impl Lexicon {
         })
     }
 
-    /// 清空。返回清掉几条。
+    /// Clears everything. Returns how many entries were cleared.
     pub fn clear(&self) -> usize {
         let mut state = self.write();
         let removed = state.entries.len();
@@ -500,16 +511,16 @@ impl Lexicon {
         state.seq += 1;
         state.dirty = true;
         drop(state);
-        note(&format!("词库已清空({removed} 条)"));
+        note(&format!("cleared ({removed} entries)"));
         self.wake.notify_one();
         removed
     }
 
     // -----------------------------------------------------------------------
-    // 查词
+    // Lookup
     // -----------------------------------------------------------------------
 
-    /// 字母是 `preedit_letters` 前缀、`count >= 2` 的条目,得分从高到低。只拿读锁,只复制匹配的。
+    /// Entries whose letters are a prefix of `preedit_letters` and with `count >= 2`, highest score first. Takes only the read lock and copies only the matches.
     pub fn matches(&self, preedit_letters: &str) -> Vec<Match> {
         self.matches_at(preedit_letters, unix_now())
     }
@@ -544,8 +555,9 @@ impl Lexicon {
         found
     }
 
-    /// 句内修正用:`count >= 2`、字母出现在 `wanted` 里(但不等于整个预编辑,那是补入的事)、
-    /// 得分还没衰减到没有加分的条目,得分从高到低。只拿读锁,只复制匹配的。
+    /// For in-sentence correction: entries with `count >= 2` whose letters occur in `wanted` (but are not the whole
+    /// preedit; that is injection's job) and whose score has not decayed to no bonus, highest score first. Takes only the
+    /// read lock and copies only the matches.
     pub(crate) fn spans_in(&self, wanted: &str, now: u64) -> Vec<Span> {
         if wanted.is_empty() {
             return Vec::new();
@@ -577,7 +589,7 @@ impl Lexicon {
         found
     }
 
-    /// 当前所有条目的得分(测试和评测用)。
+    /// The current score of an entry (for tests and evaluation).
     #[cfg(test)]
     fn score_for(&self, letters: &str, text: &str, now: u64) -> Option<f64> {
         let key = (crate::frontend::letters(letters), text.to_string());
@@ -602,21 +614,21 @@ impl Lexicon {
         if dropped > 0 {
             state.dirty = true;
             drop(state);
-            note(&format!("词库超过容量,丢掉了 {dropped} 条得分最低的"));
+            note(&format!("over capacity; dropped the {dropped} lowest-scoring entries"));
         }
     }
 
     // -----------------------------------------------------------------------
-    // 落盘
+    // Flushing to disk
     // -----------------------------------------------------------------------
 
-    /// 把改动写到文件(同步)。没有文件、没有改动、没拿到锁时什么也不做。成功或没事可做返回 `Ok`。
+    /// Writes changes to the file (synchronously). Does nothing without a file, without changes, or without the lock. Returns `Ok` on success or when there is nothing to do.
     pub fn flush(&self) -> io::Result<()> {
         self.flush_with(|path, rows| write_file(path, rows))
     }
 
-    /// 与 [`flush`](Self::flush) 相同,写文件那一步可替换(测试用来模拟慢盘和失败)。
-    /// 复制快照时才持锁,写文件时不持锁:查词不会等磁盘。
+    /// Same as [`flush`](Self::flush), with a replaceable file-writing step (tests use it to simulate a slow disk and
+    /// failures). The lock is held only while copying the snapshot, not while writing the file: lookups never wait on the disk.
     pub(crate) fn flush_with(
         &self,
         writer: impl FnOnce(&Path, &[(Key, Entry)]) -> io::Result<()>,
@@ -636,14 +648,14 @@ impl Lexicon {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.write().dirty = true;
-                note(&format!("词库写文件失败({}),稍后重试", error.kind()));
+                note(&format!("failed to write the lexicon file ({}); will retry later", error.kind()));
                 Err(error)
             }
         }
     }
 
-    /// 启动后台落盘:有变化后等 [`FLUSH_DELAY`] 再写,期间的变化合并成一次。没有 tokio 运行时时什么也不做
-    /// (退出时的 `flush`、`Drop` 仍会落盘)。
+    /// Starts the background flush: after a change, waits [`FLUSH_DELAY`] before writing, merging changes in between
+    /// into one write. Does nothing without a tokio runtime (`flush` on exit and `Drop` still write to disk).
     pub fn spawn_flusher(self: &Arc<Self>) {
         if self.path.is_none() || self.lock.is_none() {
             return;
@@ -660,7 +672,7 @@ impl Lexicon {
                 let Some(lexicon) = weak.upgrade() else {
                     break;
                 };
-                // 写文件不在运行时线程上做。
+                // File writes do not run on a runtime thread.
                 let _ = tokio::task::spawn_blocking(move || {
                     let _ = lexicon.flush();
                 })
@@ -682,7 +694,7 @@ fn score(entry: &Entry, now: u64, half_life_days: f64) -> f64 {
     f64::from(entry.count) * 0.5f64.powf(age_days / half_life_days.max(f64::MIN_POSITIVE))
 }
 
-/// 淘汰得分最低的一条(同分淘汰更久没用的,再同分按键排,保证确定)。空表返回 `false`。
+/// Evicts the lowest-scoring entry (on a tie, the one unused for longer, then by key, so the result is deterministic). Returns `false` for an empty map.
 fn evict_lowest(entries: &mut HashMap<Key, Entry>, now: u64, half_life_days: f64) -> bool {
     let lowest = entries
         .iter()
@@ -703,11 +715,11 @@ fn evict_lowest(entries: &mut HashMap<Key, Entry>, now: u64, half_life_days: f64
 }
 
 // ---------------------------------------------------------------------------
-// 文件
+// File
 // ---------------------------------------------------------------------------
 
-/// 默认路径:`$XDG_DATA_HOME/pinshuo/lexicon.jsonl`,没有就 `$HOME/.local/share/pinshuo/lexicon.jsonl`。
-/// 配置值:`None` 用默认,`"off"`(或空串)只用内存,其余是文件路径。
+/// Default path: `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`, otherwise `$HOME/.local/share/pinshuo/lexicon.jsonl`.
+/// Setting value: `None` uses the default, `"off"` (or an empty string) means memory only, anything else is a file path.
 pub(crate) fn path_from_setting(setting: Option<&str>) -> Option<PathBuf> {
     match setting.map(str::trim) {
         Some("off" | "") => None,
@@ -771,7 +783,7 @@ fn acquire_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// 读文件。不存在是 `Ok(None)`;能读但格式不对(头、行、版本、过大)是 `Err(())`(调用方改名保留)。
+/// Reads the file. Missing is `Ok(None)`; readable but malformed (header, line, version, too large) is `Err(())` (the caller keeps it renamed).
 fn read_file(path: &Path) -> Result<Option<HashMap<Key, Entry>>, ()> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -812,7 +824,7 @@ fn read_file(path: &Path) -> Result<Option<HashMap<Key, Entry>>, ()> {
     Ok(Some(entries))
 }
 
-/// 写文件:先写同目录的临时文件(0600),再改名替换。条目按键排序,文件内容稳定。
+/// Writes the file: first a temporary file (0600) in the same directory, then a rename over the original. Entries are sorted by key so the content is stable.
 fn write_file(path: &Path, rows: &[(Key, Entry)]) -> io::Result<()> {
     ensure_dir(path)?;
     let mut tmp_name = path.as_os_str().to_owned();
@@ -848,32 +860,32 @@ fn write_file(path: &Path, rows: &[(Key, Entry)]) -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 离线删除(`pinshuo-gateway --lexicon-forget` / `--lexicon-clear`)
+// Offline deletion (`pinshuo-gateway --lexicon-forget` / `--lexicon-clear`)
 // ---------------------------------------------------------------------------
 
-/// 离线命令。
+/// An offline command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfflineAction {
-    /// 删掉所有文字等于它的条目。
+    /// Delete every entry whose text equals this.
     Forget(String),
-    /// 清空。
+    /// Clear everything.
     Clear,
 }
 
-/// 离线命令的失败。信息里没有学到的文字。
+/// Failure of an offline command. Messages never contain learned text.
 #[derive(Debug, thiserror::Error)]
 pub enum OfflineError {
-    #[error("没有词库文件可用:配置写了 lexicon_path = \"off\",或找不到数据目录")]
+    #[error("no lexicon file available: the config sets lexicon_path = \"off\", or the data directory cannot be found")]
     NoFile,
-    #[error("词库文件正被 Gateway 使用,请先停掉 Gateway 再删除")]
+    #[error("the lexicon file is in use by the Gateway; stop the Gateway before deleting")]
     InUse,
-    #[error("词库文件无法解析,没有动它({0})")]
+    #[error("cannot parse the lexicon file; left it untouched ({0})")]
     Unreadable(String),
-    #[error("写词库文件失败:{0}")]
+    #[error("failed to write the lexicon file: {0}")]
     Io(String),
 }
 
-/// 直接改文件:拿不到建议锁(Gateway 在用)就拒绝。文件不存在算 0 条。返回 `(删除的条数, 剩余的条数)`。
+/// Edits the file directly: refuses without the advisory lock (the Gateway is using it). A missing file counts as 0 entries. Returns `(entries deleted, entries left)`.
 pub fn run_offline(setting: Option<&str>, action: &OfflineAction) -> Result<(usize, usize), OfflineError> {
     let path = path_from_setting(setting).ok_or(OfflineError::NoFile)?;
     run_offline_at(&path, action)
@@ -890,7 +902,7 @@ pub(crate) fn run_offline_at(path: &Path, action: &OfflineAction) -> Result<(usi
     let mut entries = match read_file(path) {
         Ok(Some(entries)) => entries,
         Ok(None) => return Ok((0, 0)),
-        Err(()) => return Err(OfflineError::Unreadable("格式不对".to_string())),
+        Err(()) => return Err(OfflineError::Unreadable("malformed".to_string())),
     };
     let before = entries.len();
     match action {
@@ -906,11 +918,11 @@ pub(crate) fn run_offline_at(path: &Path, action: &OfflineAction) -> Result<(usi
 }
 
 // ---------------------------------------------------------------------------
-// 日志
+// Logging
 // ---------------------------------------------------------------------------
 
-/// 词库的日志出口。**只写数量和状态**:这里不接收条目,调用方也不得把文字或字母拼进来。
-/// 测试里改成收集到线程本地的缓冲,用来断言日志里没有学到的内容。
+/// The lexicon's log outlet. **Only counts and states**: it takes no entries, and callers must not splice text or letters
+/// into the message. In tests it collects into a thread-local buffer, used to assert that logs contain nothing learned.
 fn note(message: &str) {
     #[cfg(test)]
     {
@@ -918,7 +930,7 @@ fn note(message: &str) {
             return;
         }
     }
-    eprintln!("个人词库:{message}");
+    eprintln!("personal lexicon: {message}");
 }
 
 #[cfg(test)]
@@ -929,17 +941,17 @@ mod capture {
         static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     }
 
-    /// 开始收集本线程的日志。
+    /// Starts collecting this thread's logs.
     pub fn start() {
         LINES.with(|lines| *lines.borrow_mut() = Some(Vec::new()));
     }
 
-    /// 取走收集到的日志并停止收集。
+    /// Takes the collected logs and stops collecting.
     pub fn take() -> Vec<String> {
         LINES.with(|lines| lines.borrow_mut().take().unwrap_or_default())
     }
 
-    /// 收集中就记下并返回 `true`。
+    /// While collecting, records the message and returns `true`.
     pub fn push(message: &str) -> bool {
         LINES.with(|lines| match lines.borrow_mut().as_mut() {
             Some(buffer) => {
@@ -996,7 +1008,7 @@ mod tests {
         let lex = Lexicon::in_memory(settings());
         assert!(learn(&lex, "pinshuo", "拼说", T0).is_some());
         assert_eq!(lex.count_for("pinshuo", "拼说"), Some(1));
-        // 记录了,但第一次选词不起作用:视图里没有它。
+        // Recorded, but the first selection has no effect: it is not in the view.
         assert!(lex.matches_at("pinshuo", T0).is_empty());
         learn(&lex, "pinshuo", "拼说", T0 + 1);
         assert_eq!(lex.matches_at("pinshuo", T0 + 1).len(), 1);
@@ -1005,9 +1017,9 @@ mod tests {
     #[test]
     fn gates_reject_each_excluded_case() {
         let lex = Lexicon::in_memory(settings());
-        // 会话标了不学。
+        // The session is marked no-learn.
         assert!(lex.consider_at("pinshuo", "拼说", true, T0, Instant::now()).is_none());
-        // 纯 ASCII、单字、回显、含 ü 的回显、超长、字母为空。
+        // Pure ASCII, single character, echo, echo with ü, too long, empty letters.
         assert!(learn(&lex, "pinshuo", "pinshuo", T0).is_none());
         assert!(learn(&lex, "ni", "ni", T0).is_none());
         assert!(learn(&lex, "ni", "你", T0).is_none());
@@ -1015,8 +1027,8 @@ mod tests {
         assert!(learn(&lex, "pinshuoshurufa", "这是一个超过最大长度限制的词语", T0).is_none());
         assert!(learn(&lex, "", "拼说", T0).is_none());
         assert!(learn(&lex, "'", "拼说", T0).is_none());
-        assert_eq!(lex.len(), 0, "被拒绝的一条都不能进词库");
-        // 刚好是最大长度的可以。
+        assert_eq!(lex.len(), 0, "no rejected entry may enter the lexicon");
+        // Exactly the maximum length is allowed.
         assert!(learn(&lex, "abcdefgh", "一二三四五六七八", T0).is_some());
         assert_eq!(lex.len(), 1);
     }
@@ -1051,8 +1063,8 @@ mod tests {
         let fresh = lex.score_for("pinshuo", "拼说", T0).unwrap();
         let aged = lex.score_for("pinshuo", "拼说", T0 + 30 * DAY).unwrap();
         assert!((fresh - 3.0).abs() < 1e-9);
-        assert!((aged - 1.5).abs() < 1e-9, "一个半衰期后得分减半,实际 {aged}");
-        // 未来的时间(时钟回拨)不衰减。
+        assert!((aged - 1.5).abs() < 1e-9, "the score halves after one half-life, got {aged}");
+        // A time in the future (clock moved back) does not decay.
         assert!((lex.score_for("pinshuo", "拼说", T0 - DAY).unwrap() - 3.0).abs() < 1e-9);
     }
 
@@ -1071,7 +1083,7 @@ mod tests {
         let mut s = settings();
         s.capacity = 3;
         let lex = Lexicon::in_memory(s);
-        // 常用的两条,和一条很久以前的。
+        // Two frequently used entries, and one from long ago.
         learn(&lex, "aa", "甲甲", T0);
         learn(&lex, "aa", "甲甲", T0);
         learn(&lex, "aa", "甲甲", T0);
@@ -1079,7 +1091,7 @@ mod tests {
         learn(&lex, "bb", "乙乙", T0);
         learn(&lex, "cc", "丙丙", T0 - 120 * DAY);
         assert_eq!(lex.len(), 3);
-        // 满了,再来一条新的:过时的那条被淘汰,常用的都在。
+        // Full, then a new one arrives: the stale one is evicted and the frequent ones stay.
         learn(&lex, "dd", "丁丁", T0);
         assert_eq!(lex.len(), 3);
         assert_eq!(lex.count_for("cc", "丙丙"), None);
@@ -1105,8 +1117,8 @@ mod tests {
         assert!(lex.rollback(&receipt));
         assert_eq!(lex.count_for("pinshuo", "拼说"), Some(1));
         let key = ("pinshuo".to_string(), "拼说".to_string());
-        assert_eq!(lex.read().entries[&key].last_used, T0, "上次使用时间也回到写入之前");
-        // 回执只能用一次。
+        assert_eq!(lex.read().entries[&key].last_used, T0, "the last-used time also returns to its value before the write");
+        // A receipt can be used only once.
         assert!(!lex.rollback(&receipt));
         assert_eq!(lex.count_for("pinshuo", "拼说"), Some(1));
     }
@@ -1116,7 +1128,7 @@ mod tests {
         let lex = Lexicon::in_memory(settings());
         let first = learn(&lex, "pinshuo", "拼说", T0).unwrap();
         let second = learn(&lex, "shurufa", "输入法", T0 + 1).unwrap();
-        assert!(!lex.rollback(&first), "更新的写入之后,旧的不能撤销");
+        assert!(!lex.rollback(&first), "after a newer write, the older one cannot be undone");
         assert_eq!(lex.len(), 2);
         assert!(lex.rollback(&second));
         assert_eq!(lex.len(), 1);
@@ -1129,7 +1141,7 @@ mod tests {
         let late = receipt.at + ROLLBACK_WINDOW + Duration::from_millis(1);
         assert!(!lex.rollback_at(&receipt, late));
         assert_eq!(lex.len(), 1);
-        // 窗口内最后一刻还可以。
+        // The last moment inside the window still works.
         let edge = receipt.at + ROLLBACK_WINDOW;
         assert!(lex.rollback_at(&receipt, edge));
     }
@@ -1141,7 +1153,7 @@ mod tests {
         learn(&lex, "pinshuo", "拼说", T0);
         learn(&lex, "pinshu", "拼说", T0);
         learn(&lex, "shurufa", "输入法", T0);
-        assert_eq!(lex.forget("拼说"), 2, "同一个文字的所有读音都删");
+        assert_eq!(lex.forget("拼说"), 2, "every reading of the same text is deleted");
         assert_eq!(lex.len(), 1);
         assert!(lex.count_for("shurufa", "输入法").is_some());
         assert_eq!(lex.forget("不存在"), 0);
@@ -1167,13 +1179,13 @@ mod tests {
         }
         learn(&lex, "shurufa", "输入法", T0);
         learn(&lex, "shurufa", "输入法", T0);
-        // 预编辑 pinshuoshurufa:两个条目的字母是它的前缀,shurufa 不是。
+        // Preedit pinshuoshurufa: the letters of two entries are prefixes of it; shurufa is not.
         let found = lex.matches_at("pinshuoshurufa", T0);
         let texts: Vec<&str> = found.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(texts, ["拼说输入法", "拼说"], "得分从高到低");
+        assert_eq!(texts, ["拼说输入法", "拼说"], "highest score first");
         assert_eq!(found[0].consumed, 14);
         assert_eq!(found[1].consumed, 7);
-        // 预编辑更短时,更长的条目不匹配。
+        // With a shorter preedit, the longer entry does not match.
         assert_eq!(lex.matches_at("pinshuo", T0).len(), 1);
     }
 
@@ -1195,14 +1207,14 @@ mod tests {
 
     #[test]
     fn bonus_follows_the_formula_and_the_weak_signal_floor() {
-        assert_eq!(bonus_of(1.0), 0.0, "score 1 的加分 0.1 低于最小加分");
-        assert!((bonus_of(2.0) - 0.2).abs() < 1e-9, "score 2 正好是最小加分");
+        assert_eq!(bonus_of(1.0), 0.0, "the bonus 0.1 for score 1 is below the minimum bonus");
+        assert!((bonus_of(2.0) - 0.2).abs() < 1e-9, "score 2 is exactly the minimum bonus");
         assert!((bonus_of(5.0) - 0.5).abs() < 1e-9);
-        assert_eq!(bonus_of(50.0), 1.0, "上限 1.0");
+        assert_eq!(bonus_of(50.0), 1.0, "capped at 1.0");
         assert_eq!(bonus_of(1.99), 0.0);
     }
 
-    // --- 持久化 ---
+    // --- Persistence ---
 
     #[cfg(unix)]
     fn mode_of(path: &Path) -> u32 {
@@ -1238,9 +1250,9 @@ mod tests {
             lex.flush().unwrap();
         }
         let lex = Lexicon::open(settings(), Some(path));
-        // 重启后得分仍按上次使用的时间衰减,不是从重启时重新算。
+        // After a restart the score still decays from the last-use time, not from the restart.
         let score = lex.score_for("pinshuo", "拼说", T0 + 60 * DAY).unwrap();
-        assert!((score - 0.5).abs() < 1e-9, "2 × 0.5^2 = 0.5,实际 {score}");
+        assert!((score - 0.5).abs() < 1e-9, "2 × 0.5^2 = 0.5, got {score}");
     }
 
     #[test]
@@ -1262,11 +1274,11 @@ mod tests {
         let path = dir.path().join("lexicon.jsonl");
         fs::write(&path, "这不是词库\n{ 坏的").unwrap();
         let lex = Lexicon::open(settings(), Some(path.clone()));
-        assert_eq!(lex.len(), 0, "损坏的文件从空词库开始");
+        assert_eq!(lex.len(), 0, "a corrupt file starts an empty lexicon");
         let bak = backup_path(&path);
-        assert_eq!(fs::read_to_string(&bak).unwrap(), "这不是词库\n{ 坏的", ".bak 里是原来的内容");
-        assert!(!path.exists(), "没有覆盖,也没有留下新文件,直到有改动");
-        // 之后照常写。
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "这不是词库\n{ 坏的", ".bak holds the original content");
+        assert!(!path.exists(), "nothing overwritten and no new file left behind until there is a change");
+        // Writes work as usual afterwards.
         learn(&lex, "pinshuo", "拼说", T0);
         lex.flush().unwrap();
         assert!(path.exists());
@@ -1297,14 +1309,14 @@ mod tests {
             thread::spawn(move || {
                 lex.flush_with(|_, _| {
                     started_tx.send(()).unwrap();
-                    // 慢盘:等测试放行才"写完"。
+                    // Slow disk: "finishes writing" only when the test releases it.
                     release_rx.recv().unwrap();
                     Ok(())
                 })
             })
         };
         started_rx.recv().unwrap();
-        // 落盘正卡在 I/O 上:查词和写入都不能被它挡住。
+        // The flush is stuck on I/O: neither lookups nor writes may be blocked by it.
         let found = lex.matches_at("pinshuo", T0);
         assert_eq!(found.len(), 1);
         assert!(learn(&lex, "shurufa", "输入法", T0).is_some());
@@ -1319,11 +1331,11 @@ mod tests {
         let lex = Lexicon::open(settings(), Some(path.clone()));
         learn(&lex, "pinshuo", "拼说", T0);
         capture::start();
-        let result = lex.flush_with(|_, _| Err(io::Error::new(io::ErrorKind::PermissionDenied, "盘满了")));
+        let result = lex.flush_with(|_, _| Err(io::Error::new(io::ErrorKind::PermissionDenied, "disk full")));
         let lines = capture::take();
         assert!(result.is_err());
-        assert!(lines.iter().any(|l| l.contains("写文件失败")), "失败要有一行状态");
-        // 失败之后仍是脏的,下一次会重试并写成功。
+        assert!(lines.iter().any(|l| l.contains("failed to write")), "a failure must produce a status line");
+        // Still dirty after the failure; the next attempt retries and succeeds.
         lex.flush().unwrap();
         assert!(path.exists());
         assert_eq!(lex.len(), 1);
@@ -1341,10 +1353,10 @@ mod tests {
         learn(&second, "shurufa", "输入法", T0);
         second.flush().unwrap();
         drop(second);
-        assert_eq!(fs::read_to_string(&path).unwrap(), before, "没拿到锁的不写文件");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before, "a holder without the lock does not write the file");
     }
 
-    // --- 离线命令 ---
+    // --- Offline commands ---
 
     #[test]
     fn offline_forget_and_clear_edit_the_file() {
@@ -1367,8 +1379,9 @@ mod tests {
         assert_eq!(Lexicon::open(settings(), Some(path)).len(), 0);
     }
 
-    /// 命令行 `pinshuo lexicon`(库 `pinshuo-config`)和 Gateway 各有一份读写代码;这个测试保证它们互相读得懂、
-    /// 都认同一把锁。Gateway 的 `VERSION`、行规则或锁文件名变了,这里会先失败。
+    /// The `pinshuo lexicon` command line (library `pinshuo-config`) and the Gateway each have their own read/write code;
+    /// this test ensures each can read the other's files and both honor the same lock. If the Gateway's `VERSION`, line
+    /// rules or lock file name change, this fails first.
     #[test]
     fn files_and_lock_agree_with_the_cli_library() {
         use pinshuo_config::lexicon::{Added, Lexicon as Cli};
@@ -1377,7 +1390,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lexicon.jsonl");
         let cli = Cli::new(&path);
-        // 命令行写的,Gateway 读得到,而且 count >= 2 的马上参与排名。
+        // What the command line writes, the Gateway reads, and entries with count >= 2 rank right away.
         cli.add("pin'shuo", "拼说", 5, T0).unwrap();
         cli.add("shurufa", "输入法", 1, T0).unwrap();
         let lex = Lexicon::open(settings(), Some(path.clone()));
@@ -1385,18 +1398,18 @@ mod tests {
         assert_eq!(lex.count_for("pinshuo", "拼说"), Some(5));
         assert_eq!(lex.count_for("shurufa", "输入法"), Some(1));
         assert_eq!(lex.matches_at("pinshuo", T0).len(), 1);
-        // Gateway 开着的时候命令行拒绝写,但能读。
+        // While the Gateway is running, the command line refuses to write but can read.
         assert!(matches!(
             cli.add("ceshi", "测试", 5, T0),
             Err(ConfigError::InUse(_))
         ));
         assert_eq!(cli.list().unwrap().len(), 2);
-        // Gateway 学到的、写回文件的,命令行读得到。
+        // What the Gateway learned and wrote back to the file, the command line can read.
         learn(&lex, "ceshi", "测试", T0);
         lex.flush().unwrap();
         assert_eq!(cli.list().unwrap().len(), 3);
         drop(lex);
-        // Gateway 退出后命令行可以改,Gateway 再启动读到的是改后的。
+        // After the Gateway exits the command line can edit, and the restarted Gateway reads the edited file.
         assert!(matches!(
             cli.add("pinshuo", "拼说", 9, T0 + 1).unwrap(),
             Added::Updated { count: 5, .. }
@@ -1417,7 +1430,7 @@ mod tests {
         let error = run_offline_at(&path, &OfflineAction::Clear).unwrap_err();
         assert!(matches!(error, OfflineError::InUse), "{error}");
         assert_eq!(lex.len(), 1);
-        // 错误信息里没有学到的文字。
+        // The error message contains no learned text.
         assert!(!error.to_string().contains("拼说"));
         drop(lex);
         assert!(run_offline_at(&path, &OfflineAction::Clear).is_ok());
@@ -1434,7 +1447,7 @@ mod tests {
             run_offline_at(&bad, &OfflineAction::Clear),
             Err(OfflineError::Unreadable(_))
         ));
-        assert_eq!(fs::read_to_string(&bad).unwrap(), "坏的", "不动损坏的文件");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "坏的", "a corrupt file is left untouched");
     }
 
     #[test]
@@ -1444,9 +1457,9 @@ mod tests {
         assert_eq!(path_from_setting(Some("/x/y.jsonl")), Some(PathBuf::from("/x/y.jsonl")));
     }
 
-    // --- 隐私 ---
+    // --- Privacy ---
 
-    /// 学习、回滚、删除、淘汰、写失败之后,收集到的日志里没有学到的文字,也没有为它打的字母。
+    /// After learning, rollback, deletion, eviction and a failed write, the collected logs contain neither the learned text nor the letters typed for it.
     fn exercise_everything_and_collect_logs(extra: impl FnOnce(&Lexicon)) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lexicon.jsonl");
@@ -1458,10 +1471,10 @@ mod tests {
         lex.rollback(&first);
         learn(&lex, "qwzxkj", "独特甲乙", T0);
         learn(&lex, "mnbvcx", "奇异丙丁", T0);
-        learn(&lex, "plokij", "稀有戊己", T0); // 满了:淘汰
-        learn(&lex, "uhygtf", "罕见庚辛", T0); // 再淘汰
+        learn(&lex, "plokij", "稀有戊己", T0); // full: evicts
+        learn(&lex, "uhygtf", "罕见庚辛", T0); // evicts again
         lex.forget("罕见庚辛");
-        let _ = lex.flush_with(|_, _| Err(io::Error::other("盘满了")));
+        let _ = lex.flush_with(|_, _| Err(io::Error::other("disk full")));
         extra(&lex);
         lex.clear();
         drop(lex);
@@ -1471,26 +1484,26 @@ mod tests {
     #[test]
     fn logs_never_contain_learned_text_or_letters() {
         let lines = exercise_everything_and_collect_logs(|_| {});
-        assert!(!lines.is_empty(), "这条测试要真的收到日志,否则它什么也没检查");
+        assert!(!lines.is_empty(), "this test must actually receive logs, otherwise it checks nothing");
         let secrets = [
             "独特甲乙", "奇异丙丁", "稀有戊己", "罕见庚辛", "qwzxkj", "mnbvcx", "plokij", "uhygtf",
         ];
         for line in &lines {
             for secret in secrets {
-                assert!(!line.contains(secret), "日志里出现了学到的内容:{line}");
+                assert!(!line.contains(secret), "learned content appeared in the log: {line}");
             }
         }
-        // 淘汰、删除、清空、写失败都要有(只有数量)。
-        for needle in ["淘汰", "删除", "清空", "写文件失败"] {
-            assert!(lines.iter().any(|l| l.contains(needle)), "缺少一行含 {needle} 的状态");
+        // Eviction, deletion, clearing and a failed write must all appear (counts only).
+        for needle in ["evicted", "removed", "cleared", "failed to write"] {
+            assert!(lines.iter().any(|l| l.contains(needle)), "missing a status line containing {needle}");
         }
     }
 
-    /// 变异检验:往日志里加一行打印条目的代码,上面那条测试必须失败。这里直接模拟那一行。
+    /// Mutation check: if code that prints an entry is added to the log, the test above must fail. This simulates that line directly.
     #[test]
     fn the_log_test_catches_a_line_that_prints_an_entry() {
-        let lines = exercise_everything_and_collect_logs(|_| note("学到了 独特甲乙"));
+        let lines = exercise_everything_and_collect_logs(|_| note("learned 独特甲乙"));
         let leaked = lines.iter().any(|l| l.contains("独特甲乙"));
-        assert!(leaked, "模拟的泄漏行必须被收集到,说明断言看得见它");
+        assert!(leaked, "the simulated leaking line must be collected, showing the assertion can see it");
     }
 }

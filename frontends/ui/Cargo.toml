@@ -1,13 +1,13 @@
 [package]
 name = "pinshuo-ui"
-description = "拼说界面辅助进程:Rust + Qt Quick,实现界面协议(protocol/ui)的服务端,绘制候选卡片、语音面板和状态提示。"
+description = "Pinshuo UI helper process: Rust + Qt Quick, implements the server side of the UI protocol (protocol/ui), and draws the candidate card, voice panel and status notices."
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
 
-# 独立工作区:构建需要 Qt 6 开发包(见 Containerfile),不能放进根 Cargo 工作区,
-# 否则没有 Qt 的机器上 `cargo build --workspace` 会失败。
+# Standalone workspace: building needs the Qt 6 development packages (see Containerfile), so it cannot go into the root Cargo workspace,
+# otherwise `cargo build --workspace` fails on machines without Qt.
 [workspace]
 
 [dependencies]

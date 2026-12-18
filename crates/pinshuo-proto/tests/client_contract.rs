@@ -1,11 +1,11 @@
-//! 客户端协议(`pinshuo.client.v1`)的契约测试。
+//! Contract tests for the client protocol (`pinshuo.client.v1`).
 //!
-//! 两部分:
-//! 1. 冻结清单检查:`protocol/client/client.proto` 里的服务、RPC、消息字段、枚举值,
-//!    必须与下面写死的清单一致。允许新增;删除、改名、改号、改类型都会失败。
-//!    改动已冻结的条目时,要新建协议版本(v2),不能在 v1 里改。
-//! 2. 进程内往返:起一个假 Gateway,经本机回环 gRPC 完成打开会话、一次拼音按键、选词、
-//!    一次语音按下和松开,并从事件流收到草稿与最终结果,断言字段无损。
+//! Two parts:
+//! 1. Frozen-list check: the services, RPCs, message fields and enum values in `protocol/client/client.proto`,
+//!    must match the list hard-coded below. Additions are allowed; deletions, renames, renumbering and type changes all fail.
+//!    To change a frozen entry, create a new protocol version (v2); do not change v1.
+//! 2. In-process round trip: start a fake Gateway, and over local loopback gRPC open a session, press one pinyin key, select a candidate,
+//!    press and release voice once, and receive the draft and final result from the event stream; assert the fields survive losslessly.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,13 +40,13 @@ use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
 // ---------------------------------------------------------------------------
-// 冻结清单。新增条目允许;这里列出的条目不得删除、改名、改号或改类型。
+// Frozen list. Additions are allowed; entries listed here must not be deleted, renamed, renumbered or retyped.
 // ---------------------------------------------------------------------------
 
 const PACKAGE: &str = "pinshuo.client.v1";
 const SERVICE: &str = "ClientService";
 
-/// (方法名, 请求消息, 响应消息)。SessionEvents 是服务端流,见 FROZEN_SERVER_STREAMING。
+/// (method name, request message, response message). SessionEvents is a server stream; see FROZEN_SERVER_STREAMING.
 const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("OpenSession", "OpenSessionRequest", "OpenSessionResponse"),
     ("CloseSession", "CloseSessionRequest", "CloseSessionResponse"),
@@ -64,7 +64,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SessionEvents", "SessionEventsRequest", "SessionEvent"),
 ];
 
-/// 必须是服务端流的 RPC。
+/// RPCs that must be server streams.
 const FROZEN_SERVER_STREAMING: &[&str] = &["SessionEvents"];
 
 const FROZEN_MESSAGES: &[&str] = &[
@@ -114,7 +114,7 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SessionEvent",
 ];
 
-/// (消息, 字段名, 字段号, 类型)。类型为标量名、消息或枚举名;repeated 前缀 "repeated "。
+/// (message, field name, field number, type). The type is a scalar name, a message or an enum name; the repeated prefix is "repeated ".
 const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("ClientError", "code", 1, "ClientErrorCode"),
     ("ClientError", "message", 2, "string"),
@@ -231,7 +231,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechLevel", "level", 1, "float"),
 ];
 
-/// (枚举, 值名, 值号)
+/// (enum, value name, value number)
 const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("ClientErrorCode", "CLIENT_ERROR_CODE_UNSPECIFIED", 0),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INVALID_REQUEST", 1),
@@ -283,18 +283,18 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// 描述符辅助函数
+// Descriptor helper functions
 // ---------------------------------------------------------------------------
 
 fn client_file() -> FileDescriptorProto {
-    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet 可以解码");
+    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet can be decoded");
     set.file
         .into_iter()
         .find(|f| f.package.as_deref() == Some(PACKAGE))
-        .expect("描述符中有 pinshuo.client.v1 文件")
+        .expect("the descriptor has the pinshuo.client.v1 file")
 }
 
-/// 取类型名的最后一段,例如 ".pinshuo.client.v1.Modifiers" -> "Modifiers"。
+/// Takes the last segment of a type name, e.g. ".pinshuo.client.v1.Modifiers" -> "Modifiers".
 fn short(full: &str) -> &str {
     full.rsplit('.').next().unwrap_or(full)
 }
@@ -304,7 +304,7 @@ fn describe_field(field: &FieldDescriptorProto) -> String {
         Some(name) => short(name).to_string(),
         None => {
             let t = field_descriptor_proto::Type::try_from(field.r#type.unwrap_or(0))
-                .expect("标量类型已知");
+                .expect("scalar type is known");
             t.as_str_name().trim_start_matches("TYPE_").to_lowercase()
         }
     };
@@ -332,13 +332,13 @@ fn enums_by_name(file: &FileDescriptorProto) -> std::collections::HashMap<&str, 
 fn assert_no_problems(problems: Vec<String>, what: &str) {
     assert!(
         problems.is_empty(),
-        "{what} 与冻结清单不一致(删除、改名、改号或改类型都不允许):\n{}",
+        "{what} does not match the frozen list (deleting, renaming, renumbering or changing a type is not allowed):\n{}",
         problems.join("\n")
     );
 }
 
 // ---------------------------------------------------------------------------
-// 契约检查
+// Contract checks
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -348,24 +348,24 @@ fn service_and_rpc_names_are_frozen() {
         .service
         .iter()
         .find(|s| s.name.as_deref() == Some(SERVICE))
-        .expect("服务 ClientService 存在");
+        .expect("service ClientService exists");
 
     let mut problems = Vec::new();
     for (method, input, output) in FROZEN_RPCS {
         match service.method.iter().find(|m| m.name.as_deref() == Some(method)) {
-            None => problems.push(format!("RPC 缺失: {SERVICE}.{method}")),
+            None => problems.push(format!("RPC missing: {SERVICE}.{method}")),
             Some(m) => {
                 let got_in = m.input_type.as_deref().map(short).unwrap_or("");
                 let got_out = m.output_type.as_deref().map(short).unwrap_or("");
                 if got_in != *input || got_out != *output {
                     problems.push(format!(
-                        "RPC 签名改变: {SERVICE}.{method} 应为 ({input}) -> {output},实际 ({got_in}) -> {got_out}"
+                        "RPC signature changed: {SERVICE}.{method} should be ({input}) -> {output}, actual ({got_in}) -> {got_out}"
                     ));
                 }
             }
         }
     }
-    assert_no_problems(problems, "服务与 RPC");
+    assert_no_problems(problems, "service and RPCs");
 }
 
 #[test]
@@ -375,22 +375,22 @@ fn session_events_is_a_server_streaming_rpc() {
         .service
         .iter()
         .find(|s| s.name.as_deref() == Some(SERVICE))
-        .expect("服务 ClientService 存在");
+        .expect("service ClientService exists");
     let mut problems = Vec::new();
     for name in FROZEN_SERVER_STREAMING {
         match service.method.iter().find(|m| m.name.as_deref() == Some(name)) {
-            None => problems.push(format!("流式 RPC 缺失: {name}")),
+            None => problems.push(format!("streaming RPC missing: {name}")),
             Some(m) => {
                 if m.server_streaming != Some(true) {
-                    problems.push(format!("{name} 必须是服务端流(returns stream)"));
+                    problems.push(format!("{name} must be a server stream (returns stream)"));
                 }
                 if m.client_streaming == Some(true) {
-                    problems.push(format!("{name} 不应是客户端流"));
+                    problems.push(format!("{name} should not be a client stream"));
                 }
             }
         }
     }
-    assert_no_problems(problems, "流式 RPC");
+    assert_no_problems(problems, "streaming RPC");
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn package_name_is_pinshuo_client_v1() {
 
 #[test]
 fn protocol_version_is_one() {
-    assert_eq!(CLIENT_PROTOCOL_VERSION, 1, "客户端协议 v1 的版本号固定为 1");
+    assert_eq!(CLIENT_PROTOCOL_VERSION, 1, "the client protocol v1 version number is fixed at 1");
 }
 
 #[test]
@@ -410,31 +410,31 @@ fn frozen_messages_are_kept() {
     let mut problems: Vec<String> = FROZEN_MESSAGES
         .iter()
         .filter(|name| !messages.contains_key(*name))
-        .map(|name| format!("消息缺失或改名: {name}"))
+        .map(|name| format!("message missing or renamed: {name}"))
         .collect();
 
     for (msg, field, number, ty) in FROZEN_FIELDS {
         let Some(message) = messages.get(msg) else {
-            problems.push(format!("消息缺失: {msg}"));
+            problems.push(format!("message missing: {msg}"));
             continue;
         };
         match message.field.iter().find(|f| f.name.as_deref() == Some(field)) {
-            None => problems.push(format!("字段缺失或改名: {msg}.{field}")),
+            None => problems.push(format!("field missing or renamed: {msg}.{field}")),
             Some(f) => {
                 if f.number != Some(*number) {
                     problems.push(format!(
-                        "字段号改变: {msg}.{field} 应为 {number},实际 {:?}",
+                        "field number changed: {msg}.{field} should be {number}, actual {:?}",
                         f.number
                     ));
                 }
                 let actual = describe_field(f);
                 if actual != *ty {
-                    problems.push(format!("字段类型改变: {msg}.{field} 应为 {ty},实际 {actual}"));
+                    problems.push(format!("field type changed: {msg}.{field} should be {ty}, actual {actual}"));
                 }
             }
         }
     }
-    assert_no_problems(problems, "消息与字段");
+    assert_no_problems(problems, "messages and fields");
 }
 
 #[test]
@@ -444,19 +444,19 @@ fn frozen_enum_values_are_kept() {
     let mut problems = Vec::new();
     for (enum_name, value, number) in FROZEN_ENUM_VALUES {
         let Some(e) = enums.get(enum_name) else {
-            problems.push(format!("枚举缺失: {enum_name}"));
+            problems.push(format!("enum missing: {enum_name}"));
             continue;
         };
         match e.value.iter().find(|v| v.name.as_deref() == Some(value)) {
-            None => problems.push(format!("枚举值缺失或改名: {enum_name}.{value}")),
+            None => problems.push(format!("enum value missing or renamed: {enum_name}.{value}")),
             Some(v) if v.number != Some(*number) => problems.push(format!(
-                "枚举值号改变: {enum_name}.{value} 应为 {number},实际 {:?}",
+                "enum value number changed: {enum_name}.{value} should be {number}, actual {:?}",
                 v.number
             )),
             Some(_) => {}
         }
     }
-    assert_no_problems(problems, "枚举");
+    assert_no_problems(problems, "enums");
 }
 
 #[test]
@@ -466,17 +466,17 @@ fn every_enum_zero_value_is_unspecified() {
     for e in &file.enum_type {
         let name = e.name.as_deref().unwrap_or("?");
         match e.value.iter().find(|v| v.number == Some(0)) {
-            None => problems.push(format!("枚举 {name} 没有 0 值")),
+            None => problems.push(format!("enum {name} has no 0 value")),
             Some(v) => {
                 let value = v.name.as_deref().unwrap_or("");
                 if !value.ends_with("_UNSPECIFIED") {
-                    problems.push(format!("枚举 {name} 的 0 值是 {value},应为 *_UNSPECIFIED"));
+                    problems.push(format!("enum {name}'s 0 value is {value}, should be *_UNSPECIFIED"));
                 }
             }
         }
     }
-    assert!(!file.enum_type.is_empty(), "协议里应有枚举");
-    assert!(problems.is_empty(), "0 值约定被破坏:\n{}", problems.join("\n"));
+    assert!(!file.enum_type.is_empty(), "the protocol should contain enums");
+    assert!(problems.is_empty(), "0-value convention broken:\n{}", problems.join("\n"));
 }
 
 #[test]
@@ -489,15 +489,15 @@ fn no_field_number_is_duplicated_within_a_message() {
         for f in &m.field {
             let number = f.number.unwrap_or(0);
             if !seen.insert(number) {
-                problems.push(format!("消息 {name} 的字段号 {number} 重复"));
+                problems.push(format!("field number {number} of message {name} is duplicated"));
             }
-            // 19000 到 19999 为 protobuf 实现保留。
+            // 19000 to 19999 are reserved for the protobuf implementation.
             if (19000..=19999).contains(&number) || number < 1 {
-                problems.push(format!("消息 {name} 的字段号 {number} 不可用"));
+                problems.push(format!("field number {number} of message {name} is unusable"));
             }
         }
     }
-    assert!(problems.is_empty(), "字段号问题:\n{}", problems.join("\n"));
+    assert!(problems.is_empty(), "field number problems:\n{}", problems.join("\n"));
 }
 
 #[test]
@@ -507,47 +507,47 @@ fn capability_and_state_enums_cover_pinyin_and_speech() {
 
     let capability: HashSet<&str> = enums
         .get("Capability")
-        .expect("枚举 Capability 存在")
+        .expect("enum Capability exists")
         .value
         .iter()
         .filter_map(|v| v.name.as_deref())
         .collect();
-    assert!(capability.contains("CAPABILITY_PINYIN"), "能力枚举必须包含 PINYIN");
-    assert!(capability.contains("CAPABILITY_SPEECH"), "能力枚举必须包含 SPEECH");
+    assert!(capability.contains("CAPABILITY_PINYIN"), "the capability enum must include PINYIN");
+    assert!(capability.contains("CAPABILITY_SPEECH"), "the capability enum must include SPEECH");
 
-    // 状态按能力分开报告:每种能力各有一条 CapabilityStatus,状态枚举要有可用、降级、不可用三档。
+    // status is reported separately per capability: each capability has one CapabilityStatus, and the state enum needs three levels: available, degraded, unavailable.
     let states: HashSet<&str> = enums
         .get("ServiceState")
-        .expect("枚举 ServiceState 存在")
+        .expect("enum ServiceState exists")
         .value
         .iter()
         .filter_map(|v| v.name.as_deref())
         .collect();
     for want in ["SERVICE_STATE_AVAILABLE", "SERVICE_STATE_DEGRADED", "SERVICE_STATE_UNAVAILABLE"] {
-        assert!(states.contains(want), "状态枚举必须包含 {want}");
+        assert!(states.contains(want), "the state enum must include {want}");
     }
 }
 
 // ---------------------------------------------------------------------------
-// 进程内 gRPC 往返:假 Gateway
+// In-process gRPC round trip: fake Gateway
 // ---------------------------------------------------------------------------
 
-/// 假 Gateway 的候选页内容(每页 5 个)。页大小由 Gateway 决定,这里固定为 5 并回显。
+/// Fake Gateway candidate page contents (5 per page). The Gateway decides the page size; here it is fixed at 5 and echoed.
 const FAKE_PAGE: [&str; 5] = ["你", "尼", "拟", "泥", "逆"];
 
 #[derive(Default)]
 struct CallLog {
-    /// 每次调用记一条,例如 "key:sess-1"。只含会话标识和动作,不含输入内容。
+    /// Records one entry per call, e.g. "key:sess-1". Contains only the session ID and the action, not the input content.
     calls: Mutex<Vec<String>>,
-    /// 收到的按键请求原样保存,用于断言字段无损。
+    /// Saves the received key requests as they are, for asserting that fields survive losslessly.
     pinyin_keys: Mutex<Vec<PinyinKeyRequest>>,
 }
 
 struct FakeGateway {
     log: Arc<CallLog>,
-    /// 当前事件流的发送端。SessionEvents 时创建,之后语音调用往里推事件。
+    /// Sender of the current event stream. Created on SessionEvents; voice calls push events into it afterwards.
     events: Mutex<Option<mpsc::Sender<Result<SessionEvent, Status>>>>,
-    /// 同一流内的事件序号。
+    /// Event sequence number within the same stream.
     seq: AtomicU64,
 }
 
@@ -564,21 +564,21 @@ impl FakeGateway {
         self.log.calls.lock().unwrap().push(entry);
     }
 
-    /// 推一个事件到当前流,seq 从 1 递增。
+    /// Pushes one event to the current stream; seq increments from 1.
     async fn push(&self, event: session_event::Event) -> Result<(), Status> {
         let tx = self
             .events
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| Status::failed_precondition("尚未订阅事件流"))?;
+            .ok_or_else(|| Status::failed_precondition("the event stream has not been subscribed to yet"))?;
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         tx.send(Ok(SessionEvent {
             seq,
             event: Some(event),
         }))
         .await
-        .map_err(|_| Status::internal("事件流已关闭"))
+        .map_err(|_| Status::internal("the event stream is closed"))
     }
 }
 
@@ -631,7 +631,7 @@ impl ClientService for FakeGateway {
             return Ok(Response::new(OpenSessionResponse {
                 outcome: Some(open_session_response::Outcome::Error(error(
                     ClientErrorCode::InvalidRequest,
-                    "缺少前端标识",
+                    "missing frontend ID",
                 ))),
             }));
         }
@@ -685,8 +685,8 @@ impl ClientService for FakeGateway {
             export: None,
         }))
         .await
-        .map_err(|_| Status::internal("通道已关闭"))?;
-        // 发送端随后丢弃:流在一条状态之后结束。
+        .map_err(|_| Status::internal("channel is closed"))?;
+        // The sender is dropped afterwards: the stream ends after one status.
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 
@@ -698,12 +698,12 @@ impl ClientService for FakeGateway {
         self.record(format!("key:{}", req.session_id));
         self.log.pinyin_keys.lock().unwrap().push(req.clone());
 
-        // 约定的会话标识,用来触发"拼音不可用"的错误分支:前端应交还按键,会话保持有效。
+        // Agreed session ID, used to trigger the "pinyin unavailable" error branch: the frontend hands the key back, and the session stays valid.
         if req.session_id == "sess-down" {
             return Ok(Response::new(PinyinKeyResponse {
                 outcome: Some(pinyin_key_response::Outcome::Error(error(
                     ClientErrorCode::CapabilityUnavailable,
-                    "拼音后端不可用",
+                    "pinyin backend unavailable",
                 ))),
             }));
         }
@@ -711,7 +711,7 @@ impl ClientService for FakeGateway {
             return Ok(Response::new(PinyinKeyResponse {
                 outcome: Some(pinyin_key_response::Outcome::Error(error(
                     ClientErrorCode::InvalidRequest,
-                    "缺少按键",
+                    "missing key",
                 ))),
             }));
         };
@@ -752,7 +752,7 @@ impl ClientService for FakeGateway {
         &self,
         _request: Request<PinyinPageRequest>,
     ) -> Result<Response<PinyinPageResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinPage"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinPage"))
     }
 
     async fn pinyin_select(
@@ -761,12 +761,12 @@ impl ClientService for FakeGateway {
     ) -> Result<Response<PinyinSelectResponse>, Status> {
         let req = request.into_inner();
         self.record(format!("select:{}:{}", req.session_id, req.index_in_page));
-        // 快照不一致时返回过期错误;0 表示不校验。
+        // Returns a stale error when the snapshot does not match; 0 means no check.
         if req.snapshot != 0 && req.snapshot != 3 {
             return Ok(Response::new(PinyinSelectResponse {
                 outcome: Some(pinyin_select_response::Outcome::Error(error(
                     ClientErrorCode::StaleCandidates,
-                    "候选已变化",
+                    "candidates have changed",
                 ))),
             }));
         }
@@ -774,7 +774,7 @@ impl ClientService for FakeGateway {
             return Ok(Response::new(PinyinSelectResponse {
                 outcome: Some(pinyin_select_response::Outcome::Error(error(
                     ClientErrorCode::InvalidCandidate,
-                    "选词下标超出当前页",
+                    "selection index is outside the current page",
                 ))),
             }));
         };
@@ -794,21 +794,21 @@ impl ClientService for FakeGateway {
         &self,
         _request: Request<PinyinResetRequest>,
     ) -> Result<Response<PinyinResetResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinReset"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinReset"))
     }
 
     async fn pinyin_resolve(
         &self,
         _request: Request<PinyinResolveRequest>,
     ) -> Result<Response<PinyinResolveResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinResolve"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinResolve"))
     }
 
     async fn pinyin_resolve_cancel(
         &self,
         _request: Request<PinyinResolveCancelRequest>,
     ) -> Result<Response<PinyinResolveCancelResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinResolveCancel"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinResolveCancel"))
     }
 
     async fn speech_press(
@@ -830,7 +830,7 @@ impl ClientService for FakeGateway {
     ) -> Result<Response<SpeechReleaseResponse>, Status> {
         let req = request.into_inner();
         self.record(format!("release:{}", req.session_id));
-        // 松开后依次推送:识别中、草稿、最终结果。
+        // After release, pushes in order: recognizing, draft, final result.
         self.push(session_event::Event::SpeechPhase(SpeechPhase::Recognizing as i32))
             .await?;
         self.push(session_event::Event::Draft(SpeechDraft {
@@ -896,7 +896,7 @@ impl ClientService for FakeGateway {
         self.record(format!("events:{}", req.session_id));
         let (tx, rx) = mpsc::channel(16);
         *self.events.lock().unwrap() = Some(tx);
-        // 开流时先推一次全部能力的状态:拼音可用,语音降级。
+        // On stream open, first push the status of all capabilities once: pinyin available, voice degraded.
         self.push(session_event::Event::Status(status_of(
             Capability::Pinyin,
             ServiceState::Available,
@@ -918,8 +918,8 @@ impl ClientService for FakeGateway {
 #[tokio::test]
 async fn loopback_grpc_round_trip_keeps_fields() {
     let log = Arc::new(CallLog::default());
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定回环端口");
-    let addr = listener.local_addr().expect("本地地址");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback port");
+    let addr = listener.local_addr().expect("local address");
     let server = tokio::spawn(
         Server::builder()
             .add_service(ClientServiceServer::new(FakeGateway::new(log.clone())))
@@ -928,9 +928,9 @@ async fn loopback_grpc_round_trip_keeps_fields() {
 
     let mut client = ClientServiceClient::connect(format!("http://{addr}"))
         .await
-        .expect("连接假 Gateway");
+        .expect("connect to fake Gateway");
 
-    // 打开会话:前端标识经请求回到 Gateway,会话 ID 和协议版本经响应回到前端。
+    // Open a session: the frontend ID goes to the Gateway in the request; the session ID and protocol version come back to the frontend in the response.
     let opened = client
         .open_session(OpenSessionRequest {
             frontend_id: "fcitx5".to_string(),
@@ -940,35 +940,35 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     let session = match opened.outcome {
         Some(open_session_response::Outcome::Result(r)) => r,
-        other => panic!("期望打开会话成功,实际 {other:?}"),
+        other => panic!("expected session open to succeed, actual {other:?}"),
     };
     assert_eq!(session.session_id, "sess-1");
     assert_eq!(session.protocol_version, CLIENT_PROTOCOL_VERSION);
 
-    // 能力查询:拼音可用,语音降级(仍可用),按能力分开报告。
+    // Capability query: pinyin available, voice degraded (still usable), reported separately per capability.
     let caps = client
         .get_capabilities(GetCapabilitiesRequest {})
         .await
         .expect("GetCapabilities")
         .into_inner();
     assert_eq!(caps.protocol_version, CLIENT_PROTOCOL_VERSION);
-    assert_eq!(caps.capabilities.len(), 2, "每种能力一条状态");
+    assert_eq!(caps.capabilities.len(), 2, "one status per capability");
     assert_eq!(caps.capabilities[0].capability, Capability::Pinyin as i32);
     assert_eq!(caps.capabilities[0].state, ServiceState::Available as i32);
     assert_eq!(caps.capabilities[1].capability, Capability::Speech as i32);
     assert_eq!(caps.capabilities[1].state, ServiceState::Degraded as i32);
-    // 后端状态(新增字段):每个登记的后端一条,声明的能力无损。
+    // Backend status (new field): one entry per registered backend; declared capabilities survive losslessly.
     assert_eq!(caps.backends, vec![fake_backend()]);
 
-    // 状态监视不需要会话:流里是完整的能力和后端状态,之后流结束(服务端关掉了通道)。
+    // Status watch needs no session: the stream carries the full capability and backend status, then the stream ends (the server closed the channel).
     let mut watch = client.watch_status(WatchStatusRequest {}).await.expect("WatchStatus").into_inner();
-    let overview = watch.message().await.expect("读状态").expect("至少一条状态");
+    let overview = watch.message().await.expect("read status").expect("at least one status");
     assert_eq!(overview.protocol_version, CLIENT_PROTOCOL_VERSION);
     assert_eq!(overview.capabilities.len(), 1);
     assert_eq!(overview.backends, vec![fake_backend()]);
-    assert!(watch.message().await.expect("流正常结束").is_none());
+    assert!(watch.message().await.expect("stream ended normally").is_none());
 
-    // 订阅事件流:开流时先收到能力状态的全量推送。之后的语音事件都经它到达。
+    // Subscribe to the event stream: the full capability status is pushed first on open. Later voice events arrive through it.
     let mut events = client
         .session_events(SessionEventsRequest {
             session_id: session.session_id.clone(),
@@ -977,7 +977,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .expect("SessionEvents")
         .into_inner();
 
-    // 一次拼音按键:请求的修饰键、虚拟键和响应的候选页字段无损。
+    // One pinyin keypress: the request's modifiers and virtual key, and the response's candidate page fields, survive losslessly.
     let sent = PinyinKeyRequest {
         session_id: session.session_id.clone(),
         key: Some(KeyEvent {
@@ -998,24 +998,24 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     let result = match reply.outcome {
         Some(pinyin_key_response::Outcome::Result(r)) => r,
-        other => panic!("期望拼音结果,实际 {other:?}"),
+        other => panic!("expected pinyin result, actual {other:?}"),
     };
     assert_eq!(result.code, PinyinOutcome::Composing as i32);
     assert_eq!(result.preedit, "n");
     assert_eq!(result.cursor, 1);
-    assert!(result.commit_text.is_empty(), "组词中不带上屏文字");
-    let page = result.page.expect("仍有候选时必须带 page");
+    assert!(result.commit_text.is_empty(), "no commit text while composing");
+    let page = result.page.expect("page must be present while candidates remain");
     assert_eq!(page.snapshot, 3);
     assert_eq!(page.page_index, 0);
     assert_eq!(page.page_count, 2);
-    assert_eq!(page.page_size, 5, "页大小由 Gateway 决定并回显");
+    assert_eq!(page.page_size, 5, "page size is decided by the Gateway and echoed");
     assert_eq!(page.total, 7);
     assert_eq!(
         page.texts,
         FAKE_PAGE.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        "候选文字原样到达"
+        "candidate text arrives unchanged"
     );
-    assert_eq!(page.sources.len(), page.texts.len(), "来源信息与候选一一对应");
+    assert_eq!(page.sources.len(), page.texts.len(), "source information matches candidates one-to-one");
     assert_eq!(page.sources[0].engine_ids, ["a", "b"]);
     assert_eq!(page.lanes.len(), 2);
     assert_eq!(page.lanes[1].state, pinshuo_proto::client::PinyinLaneState::Dropped as i32);
@@ -1023,10 +1023,10 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     assert_eq!(
         log.pinyin_keys.lock().unwrap().as_slice(),
         std::slice::from_ref(&sent),
-        "Gateway 收到的按键请求与发出的一致"
+        "the key request received by the Gateway matches the one sent"
     );
 
-    // 选词:页内下标 1 经请求到达,上屏文字经响应回到前端。
+    // Selection: page index 1 arrives in the request; the committed text comes back to the frontend in the response.
     let picked = client
         .pinyin_select(PinyinSelectRequest {
             session_id: session.session_id.clone(),
@@ -1039,13 +1039,13 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     match picked.outcome {
         Some(pinyin_select_response::Outcome::Result(r)) => {
             assert_eq!(r.code, PinyinOutcome::Committed as i32);
-            assert_eq!(r.commit_text, "尼", "下标 1 对应当前页第二个候选");
-            assert!(r.preedit.is_empty(), "上屏后预编辑为空");
+            assert_eq!(r.commit_text, "尼", "index 1 is the second candidate on the current page");
+            assert!(r.preedit.is_empty(), "pre-edit is empty after commit");
         }
-        other => panic!("期望选词结果,实际 {other:?}"),
+        other => panic!("expected selection result, actual {other:?}"),
     }
 
-    // 后端不可用:返回能力不可用的错误分支,而不是中断会话。
+    // Backend unavailable: returns the capability-unavailable error branch rather than breaking the session.
     let down = client
         .pinyin_key(PinyinKeyRequest {
             session_id: "sess-down".to_string(),
@@ -1056,17 +1056,17 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             ..Default::default()
         })
         .await
-        .expect("PinyinKey 后端不可用")
+        .expect("PinyinKey backend unavailable")
         .into_inner();
     match down.outcome {
         Some(pinyin_key_response::Outcome::Error(e)) => {
             assert_eq!(e.code, ClientErrorCode::CapabilityUnavailable as i32);
             assert!(!e.message.is_empty());
         }
-        other => panic!("期望能力不可用错误,实际 {other:?}"),
+        other => panic!("expected capability-unavailable error, actual {other:?}"),
     }
 
-    // 一次语音按下和松开:两次调用都返回结果分支。
+    // One voice press and release: both calls return the result branch.
     let press = client
         .speech_press(SpeechPressRequest {
             session_id: session.session_id.clone(),
@@ -1077,7 +1077,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     assert!(
         matches!(press.outcome, Some(speech_press_response::Outcome::Result(_))),
-        "按下成功应返回结果分支"
+        "a successful press should return the result branch"
     );
     let release = client
         .speech_release(SpeechReleaseRequest {
@@ -1088,66 +1088,66 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     assert!(
         matches!(release.outcome, Some(speech_release_response::Outcome::Result(_))),
-        "松开成功应返回结果分支"
+        "a successful release should return the result branch"
     );
 
-    // 事件流:按顺序收到状态全量、录音中、识别中、草稿、最终结果。seq 从 1 连续递增。
+    // Event stream: in order, receives the full status, recording, recognizing, draft, and final result. seq increments continuously from 1.
     let mut received: Vec<SessionEvent> = Vec::new();
     for _ in 0..6 {
         let event = events
             .next()
             .await
-            .expect("事件流未结束")
-            .expect("事件没有错误");
+            .expect("event stream did not end")
+            .expect("event had no error");
         received.push(event);
     }
     let seqs: Vec<u64> = received.iter().map(|e| e.seq).collect();
-    assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6], "事件序号连续递增");
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6], "event sequence numbers increase continuously");
 
     match received[0].event.as_ref() {
         Some(session_event::Event::Status(s)) => {
             assert_eq!(s.capability, Capability::Pinyin as i32);
             assert_eq!(s.state, ServiceState::Available as i32);
-            assert!(s.usable, "可用时 usable 为真");
+            assert!(s.usable, "usable is true when available");
         }
-        other => panic!("第 1 个事件应为拼音状态,实际 {other:?}"),
+        other => panic!("event 1 should be the pinyin status, actual {other:?}"),
     }
     match received[1].event.as_ref() {
         Some(session_event::Event::Status(s)) => {
-            assert_eq!(s.capability, Capability::Speech as i32, "状态按能力分开报告");
+            assert_eq!(s.capability, Capability::Speech as i32, "status is reported separately per capability");
             assert_eq!(s.state, ServiceState::Degraded as i32);
             assert_eq!(s.reason, StatusReason::SlowResponse as i32);
             assert_eq!(s.detail, "响应变慢");
-            assert!(s.usable, "降级仍可用");
+            assert!(s.usable, "degraded is still usable");
         }
-        other => panic!("第 2 个事件应为语音状态,实际 {other:?}"),
+        other => panic!("event 2 should be the voice status, actual {other:?}"),
     }
     assert!(
         matches!(
             received[2].event,
             Some(session_event::Event::SpeechPhase(p)) if p == SpeechPhase::Listening as i32
         ),
-        "第 3 个事件应为录音中"
+        "event 3 should be recording"
     );
     assert!(
         matches!(
             received[3].event,
             Some(session_event::Event::SpeechPhase(p)) if p == SpeechPhase::Recognizing as i32
         ),
-        "第 4 个事件应为识别中"
+        "event 4 should be recognizing"
     );
     match received[4].event.as_ref() {
-        Some(session_event::Event::Draft(d)) => assert_eq!(d.text, "你好", "草稿文字无损"),
-        other => panic!("第 5 个事件应为草稿,实际 {other:?}"),
+        Some(session_event::Event::Draft(d)) => assert_eq!(d.text, "你好", "draft text survives losslessly"),
+        other => panic!("event 5 should be the draft, actual {other:?}"),
     }
     match received[5].event.as_ref() {
         Some(session_event::Event::FinalResult(f)) => {
-            assert_eq!(f.text, "你好世界。", "最终文字无损(含中文标点)")
+            assert_eq!(f.text, "你好世界。", "final text survives losslessly (including Chinese punctuation)")
         }
-        other => panic!("第 6 个事件应为最终结果,实际 {other:?}"),
+        other => panic!("event 6 should be the final result, actual {other:?}"),
     }
 
-    // 调用顺序和会话标识无损:整段交互按发出的顺序到达 Gateway。
+    // Call order and session ID survive losslessly: the whole interaction arrives at the Gateway in the order sent.
     assert_eq!(
         log.calls.lock().unwrap().as_slice(),
         [
@@ -1159,7 +1159,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             "press:sess-1",
             "release:sess-1",
         ],
-        "Gateway 收到的调用顺序与会话标识无损"
+        "call order and session ID received by the Gateway survive losslessly"
     );
 
     server.abort();

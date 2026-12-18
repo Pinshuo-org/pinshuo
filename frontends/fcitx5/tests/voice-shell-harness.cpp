@@ -1,8 +1,8 @@
-// 语音的壳集成测试:进程内 fcitx5 + 真插件(C++ 壳)+ 真 Rust 核心(里面是核心的 VoiceController)+ 假 Gateway 子进程。
-// 语音状态机本身(按下、松开、点按、草稿、没听清、多引擎选择卡……)在 frontends/core 的 Rust 测试里(voice_core.rs 等);
-// 这里只测壳和核心接起来之后:热键从按键事件到 SpeechPress/Release、结果回到主线程上屏、热键配置、生命周期。
+// Shell integration tests for voice: in-process fcitx5 + the real plugin (C++ shell) + the real Rust core (which holds the core's VoiceController) + a fake Gateway child process.
+// The voice state machine itself (press, release, tap, draft, not heard, multi-engine choice card, ...) is tested in the Rust tests of frontends/core (voice_core.rs etc.);
+// this only tests the shell and the core once connected: the hotkey from key event to SpeechPress/Release, results committed back on the main thread, hotkey configuration, and lifecycle.
 //
-// 用法:voice-shell-harness <场景> <构建目录> [--installed]
+// Usage: voice-shell-harness <scenario> <build-dir> [--installed]
 #include "harness.h"
 
 namespace {
@@ -104,7 +104,7 @@ std::vector<Step> focusOut() {
 
 std::vector<Step> destroyedBeforeEvent() {
     return {{0, [](Ctx &c) { c.keyRaw(kAltR); }},
-            {60, [](Ctx &c) { c.ic.reset(); }}, // 输入框销毁;200 ms 的草稿事件还在路上
+            {60, [](Ctx &c) { c.ic.reset(); }}, // input field destroyed; the 200 ms draft event is still on its way
             {500, [](Ctx &c) {
                  check(c.rec.commits.empty(), "the late event of a destroyed input context is dropped");
                  check(has(c.gwlog(), "CloseSession s1"), "the session was closed when the input context went away");
@@ -121,7 +121,7 @@ std::vector<Step> modifiers() {
     }}};
 }
 
-// 热键来自环境变量 PINSHUO_VOICE_KEY(main 里按场景设置)。
+// The hotkey comes from the environment variable PINSHUO_VOICE_KEY (set per scenario in main).
 std::vector<Step> hotkeyEnv() {
     return {{0, [](Ctx &c) {
         check(!c.keyRaw(kAltR), "with PINSHUO_VOICE_KEY=Pause the default Alt_R no longer starts a dictation");
@@ -135,7 +135,7 @@ std::vector<Step> hotkeyInvalid() {
     return {{0, [](Ctx &c) { check(c.keyRaw(kAltR), "an unknown key name falls back to Alt_R"); }}};
 }
 
-// 设置面板改了 voice-key 文件:隔一秒内生效,不用重启。
+// The settings panel changed the voice-key file: it takes effect within one second, without a restart.
 std::vector<Step> hotkeyLiveChange() {
     return {{0, [](Ctx &c) {
                  check(c.keyRaw(kAltR) && c.keyRaw(kAltR, true), "Alt_R is the voice key at first");
@@ -150,7 +150,7 @@ std::vector<Step> hotkeyLiveChange() {
              }}};
 }
 
-std::vector<Step> privacy() { // 听写文字(草稿和最终结果)不进日志:检查放在 main 里,这里只负责走一遍完整的听写
+std::vector<Step> privacy() { // dictated text (draft and final result) must not enter the log: the check is in main, this only runs one complete dictation
     return {{0, [](Ctx &c) { c.keyRaw(kAltR); }},
             {250, [](Ctx &c) { c.keyRaw(kAltR, true); }},
             {400, [](Ctx &c) { check(c.rec.commits == std::vector<std::string>{"你好"}, "the dictation completed"); }}};
@@ -159,7 +159,7 @@ std::vector<Step> privacy() { // 听写文字(草稿和最终结果)不进日志
 struct Scenario {
     const char *name;
     std::vector<Step> (*steps)();
-    const char *voiceKeyEnv; // nullptr: 不设
+    const char *voiceKeyEnv; // nullptr: not set
 };
 const std::vector<Scenario> kScenarios = {
     {"hold-release", holdRelease, nullptr},   {"tap", tap, nullptr},
@@ -199,7 +199,7 @@ int main(int argc, char **argv) {
     check(has(fcitxLog, "pinshuo-voice: loaded"), "the voice addon loaded");
     check(!has(fcitxLog, "internal error"), "no panic was caught in the core");
     check(!has(fcitxLog, "not wired"), "the log does not say the voice side is unwired");
-    // 日志隐私:听写文字(草稿"你"、最终"你好")和输入框里显示过的任何文字都不进日志。
+    // Log privacy: dictated text (draft "你", final "你好") and any text shown in the input field must not enter the log.
     check(!has(fcitxLog, "你好") && !has(fcitxLog, "你"), "the log holds no dictated text (neither draft nor final result)");
     if (std::string(scenario->name) == "hotkey-invalid") check(has(fcitxLog, "invalid voice key 'NoSuchKeyName'"), "the invalid key name is warned about in the log");
     if (failures > 0) std::cout << "--- fcitx5 log ---\n" << fcitxLog << "--- gateway log ---\n" << gateway.log() << "--- end ---\n";

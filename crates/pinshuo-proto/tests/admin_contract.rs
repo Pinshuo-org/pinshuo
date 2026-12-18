@@ -1,5 +1,5 @@
-//! 管理协议 `protocol/admin/admin.proto` 的冻结清单(决策 0041):服务、RPC、消息字段号和类型、错误码。
-//! 删除、改名、改号、改类型都会让它失败;新增字段、RPC、枚举值不会(演进规则见 .proto 头部)。
+//! Frozen list of the admin protocol `protocol/admin/admin.proto` (decision 0041): services, RPCs, message field numbers and types, error codes.
+//! Deleting, renaming, renumbering or retyping makes it fail; adding fields, RPCs or enum values does not (see the header of the .proto for the evolution rules).
 
 use std::collections::HashMap;
 
@@ -45,11 +45,11 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
 
 fn file() -> FileDescriptorProto {
     FileDescriptorSet::decode(FILE_DESCRIPTOR_SET)
-        .expect("FileDescriptorSet 可以解码")
+        .expect("FileDescriptorSet can be decoded")
         .file
         .into_iter()
         .find(|f| f.package.as_deref() == Some("pinshuo.admin.v1"))
-        .expect("描述符中有 pinshuo.admin.v1 文件")
+        .expect("the descriptor has the pinshuo.admin.v1 file")
 }
 
 fn short(full: &str) -> &str {
@@ -60,7 +60,7 @@ fn describe(field: &prost_types::FieldDescriptorProto) -> String {
     let ty = match field.type_name.as_deref() {
         Some(name) => short(name).to_string(),
         None => field_descriptor_proto::Type::try_from(field.r#type.unwrap_or(0))
-            .expect("标量类型已知")
+            .expect("scalar type is known")
             .as_str_name()
             .trim_start_matches("TYPE_")
             .to_lowercase(),
@@ -79,14 +79,14 @@ fn the_service_has_its_rpcs_as_unary_calls() {
         .service
         .iter()
         .find(|s| s.name.as_deref() == Some("AdminService"))
-        .expect("服务 AdminService 存在");
+        .expect("service AdminService exists");
     for name in RPCS {
         let m = service
             .method
             .iter()
             .find(|m| m.name.as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("RPC {name} 存在"));
-        assert!(!m.client_streaming.unwrap_or(false) && !m.server_streaming.unwrap_or(false), "{name} 是一元 RPC");
+            .unwrap_or_else(|| panic!("RPC {name} exists"));
+        assert!(!m.client_streaming.unwrap_or(false) && !m.server_streaming.unwrap_or(false), "{name} is a unary RPC");
         assert_eq!(m.input_type.as_deref().map(short), Some(format!("{name}Request").as_str()));
         assert_eq!(m.output_type.as_deref().map(short), Some(format!("{name}Response").as_str()));
     }
@@ -99,19 +99,19 @@ fn message_fields_are_frozen() {
     let mut problems = Vec::new();
     for (msg, fields) in FROZEN_MESSAGES {
         let Some(desc) = by_name.get(msg) else {
-            problems.push(format!("消息 {msg} 不见了"));
+            problems.push(format!("message {msg} is missing"));
             continue;
         };
         for (name, number, ty) in *fields {
             match desc.field.iter().find(|f| f.name.as_deref() == Some(name)) {
-                None => problems.push(format!("{msg}.{name} 不见了")),
-                Some(f) if f.number != Some(*number) => problems.push(format!("{msg}.{name} 的字段号变了:{:?}", f.number)),
-                Some(f) if describe(f) != *ty => problems.push(format!("{msg}.{name} 的类型变了:{}", describe(f))),
+                None => problems.push(format!("{msg}.{name} is missing")),
+                Some(f) if f.number != Some(*number) => problems.push(format!("{msg}.{name} field number changed:{:?}", f.number)),
+                Some(f) if describe(f) != *ty => problems.push(format!("{msg}.{name} type changed:{}", describe(f))),
                 Some(_) => {}
             }
         }
     }
-    assert!(problems.is_empty(), "与冻结清单不一致:\n{}", problems.join("\n"));
+    assert!(problems.is_empty(), "does not match the frozen list:\n{}", problems.join("\n"));
 }
 
 #[test]

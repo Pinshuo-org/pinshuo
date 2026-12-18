@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-records"
-description = "拼说记录中心(参考实现):读收集服务写下的决策事件,按天统计输入输出,提供只读的 HTTP API 和统计页面(决策 0050)。"
+description = "Pinshuo records center (reference implementation): reads the decision events written by the collector, counts input and output per day, and serves a read-only HTTP API and statistics page (decision 0050)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

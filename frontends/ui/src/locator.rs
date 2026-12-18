@@ -1,12 +1,12 @@
-//! Wayland 下找光标:经 KWin 脚本拿到系统候选窗(输入法框架弹出的那个)的位置,卡片摆在那里。
+//! On Wayland, find the caret: get the position of the system candidate window (the popup the input method framework shows) through a KWin script; cards are placed there.
 //!
-//! 为什么这样:Wayland 下输入法框架给前端的光标矩形是相对应用窗口的,换算不出全局位置;但合成器(KWin)自己
-//! 把输入法的弹出窗摆在光标旁边,并跟着光标移动。`kwin/pinshuo-caret.js` 盯着这个窗口,把几何经 D-Bus
-//! 报告给本进程(服务 `org.pinshuo.Ui`,路径 `/caret`,方法 `Locate`)。本进程回 true 表示"卡片已经画在那里了",
-//! 脚本才把系统候选窗变透明(见脚本里的安全规则)。
+//! Why: on Wayland the input method framework gives the frontend a caret rectangle relative to the app window, which cannot be converted to a global position; but the compositor (KWin) itself
+//! places the input method's popup beside the caret and moves it with the caret. `kwin/pinshuo-caret.js` watches that window and reports its geometry over D-Bus
+//! to this process (service `org.pinshuo.Ui`, path `/caret`, method `Locate`). This process returns true to mean "the card is already drawn there",
+//! and only then does the script make the system candidate window transparent (see the safety rules in the script).
 //!
-//! 本文件分两层:`State` 是不依赖 D-Bus 和 Qt 的纯逻辑(最近一次位置、有没有卡片在等、等不到时超时),
-//! `start` 是 D-Bus 一侧(占服务名、导出方法、给 KWin 装载脚本)。契约见 `protocol/ui/ui.proto` 的 `locates_system_popup`。
+//! This file has two layers: `State` is pure logic that does not depend on D-Bus or Qt (the latest position, whether a card is waiting, timeout when it does not arrive),
+//! `start` is the D-Bus side (claims the service name, exports the method, loads the script into KWin). Contract: `locates_system_popup` in `protocol/ui/ui.proto`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// 脚本的源码,随二进制发行;启动时写到运行时目录再交给 KWin 装载。
+/// Script source, shipped with the binary; written to the runtime directory at startup and then handed to KWin to load.
 const SCRIPT: &str = include_str!("../kwin/pinshuo-caret.js");
 const BUS_NAME: &str = "org.pinshuo.Ui";
 const SCRIPT_NAME: &str = "pinshuo-caret";
-/// 一次性脚本:报告此刻的鼠标位置(托盘面板用,见 `State::cursor`)。
+/// One-shot script: reports the mouse position at this moment (used by the tray panel, see `State::cursor`).
 const CURSOR_SCRIPT: &str = include_str!("../kwin/pinshuo-cursor.js");
 const CURSOR_SCRIPT_NAME: &str = "pinshuo-cursor";
 
@@ -31,7 +31,7 @@ pub struct Output {
     pub h: f64,
 }
 
-/// 系统候选窗的几何(全局逻辑坐标)和它所在的屏幕。
+/// Geometry of the system candidate window (global logical coordinates) and the screen it is on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Located {
     pub x: f64,
@@ -43,7 +43,7 @@ pub struct Located {
 }
 
 impl Located {
-    /// 解析脚本报告的 JSON。数值缺失、不是有限数、宽高非正,一律当作没有报告。
+    /// Parses the JSON the script reports. Missing numbers, non-finite numbers, or non-positive width or height are all treated as no report.
     pub fn parse(json: &str) -> Option<Located> {
         let l: Located = serde_json::from_str(json).ok()?;
         let finite = [l.x, l.y, l.w, l.h].iter().all(|v| v.is_finite());
@@ -51,7 +51,7 @@ impl Located {
     }
 }
 
-/// 鼠标指针的全局逻辑坐标。
+/// Global logical coordinates of the mouse pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct CursorAt {
     pub x: f64,
@@ -59,7 +59,7 @@ pub struct CursorAt {
 }
 
 impl CursorAt {
-    /// 解析 `pinshuo-cursor.js` 报告的 JSON。不是有限数一律当作没有报告。
+    /// Parses the JSON reported by `pinshuo-cursor.js`. Non-finite numbers are all treated as no report.
     pub fn parse(json: &str) -> Option<CursorAt> {
         let c: CursorAt = serde_json::from_str(json).ok()?;
         (c.x.is_finite() && c.y.is_finite()).then_some(c)
@@ -73,21 +73,21 @@ type Rescan = Box<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Inner {
     last: Option<Located>,
-    /// 此刻有卡片靠这个位置显示:Locate 回 true(让脚本隐藏系统候选窗)。
+    /// A card is currently shown at this position: Locate returns true (so the script hides the system candidate window).
     wanted: bool,
     waiting: Option<(u64, Waiter)>,
     ticket: u64,
 }
 
-/// 位置的共享状态。D-Bus 线程(报告)和界面协议的服务线程(要位置)都用它。
+/// Shared state of the position. Both the D-Bus thread (reports) and the service thread of the interface protocol (asks for the position) use it.
 #[derive(Default)]
 pub struct State {
     inner: Mutex<Inner>,
     listener: OnceLock<Listener>,
     rescan: OnceLock<Rescan>,
-    /// 叫 KWin 跑一次鼠标位置脚本的回调,只设一次。
+    /// Callback that makes KWin run the mouse-position script once; set only once.
     cursor_probe: OnceLock<Rescan>,
-    /// 此刻有人在等鼠标位置:脚本的报告送给它。
+    /// Someone is currently waiting for the mouse position: the script's report is delivered to them.
     cursor_wait: Mutex<Option<std::sync::mpsc::Sender<CursorAt>>>,
 }
 
@@ -96,24 +96,24 @@ impl State {
         Arc::new(State::default())
     }
 
-    /// 位置变了(窗口动了)时调用的回调,只设一次。
+    /// Callback for when the position changes (the window moved); set only once.
     pub fn on_moved(&self, f: impl Fn(Located) + Send + Sync + 'static) {
         let _ = self.listener.set(Box::new(f));
     }
 
-    /// 让脚本重新报告所有候选窗的回调,只设一次。脚本只在窗口几何变化时报告;卡片用已知位置立刻显示时,
-    /// 候选窗可能已经报告过(当时没有卡片,回了 false),之后几何不再变,它就一直可见。此时要叫脚本再报告一次。
+    /// Callback that makes the script report all candidate windows again; set only once. The script reports only when the window geometry changes; when a card is shown at a known position right away,
+    /// the candidate window may already have reported (when no card existed it answered false), and its geometry does not change afterwards, so it stays visible. Then the script must be asked to report again.
     pub fn on_rescan(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.rescan.set(Box::new(f));
     }
 
-    /// 设置"叫 KWin 报告一次鼠标位置"的回调,只设一次。
+    /// Sets the callback that makes KWin report the mouse position once; set only once.
     pub fn on_cursor_probe(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.cursor_probe.set(Box::new(f));
     }
 
-    /// 问 KWin 此刻的鼠标位置,最多等 `timeout`。会阻塞调用线程,所以只在不是 D-Bus 线程的地方调用(托盘面板显示前,在 Qt 主线程上)。
-    /// 没有 KWin 脚本能力或超时返回 `None`。
+    /// Asks KWin for the current mouse position, waiting at most `timeout`. Blocks the calling thread, so call it only where you are not on the D-Bus thread (before the tray panel shows, on the Qt main thread).
+    /// Returns `None` if there is no KWin script capability or on timeout.
     pub fn cursor(&self, timeout: Duration) -> Option<CursorAt> {
         let probe = self.cursor_probe.get()?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -124,7 +124,7 @@ impl State {
         got
     }
 
-    /// 脚本报告了鼠标位置。没人在等(超时之后才到)就丢掉。
+    /// The script reported the mouse position. If nobody is waiting (it arrived after the timeout), drop it.
     pub fn report_cursor(&self, cursor: CursorAt) -> bool {
         match self.cursor_wait.lock().unwrap().take() {
             Some(tx) => tx.send(cursor).is_ok(),
@@ -132,7 +132,7 @@ impl State {
         }
     }
 
-    /// 此刻是否有卡片靠系统候选窗的位置显示。
+    /// Whether a card is currently shown at the system candidate window's position.
     pub fn set_wanted(&self, wanted: bool) {
         self.inner.lock().unwrap().wanted = wanted;
     }
@@ -142,13 +142,13 @@ impl State {
         self.inner.lock().unwrap().wanted
     }
 
-    /// 要一个位置。已经有就立刻调用 `f(Some(..))`;没有就等脚本报告,等不到(`timeout`)调用 `f(None)`。
-    /// 新的请求会顶掉还在等的旧请求(旧的以 `None` 结束:它对应的 Scene 已经过期)。
+    /// Asks for a position. If one is already known, calls `f(Some(..))` immediately; otherwise waits for the script's report, and if none arrives (`timeout`) calls `f(None)`.
+    /// A new request replaces an older one still waiting (the old one ends with `None`: its Scene has expired).
     pub fn locate(self: &Arc<Self>, runtime: &tokio::runtime::Handle, timeout: Duration, f: impl FnOnce(Option<Located>) + Send + 'static) {
         let (superseded, ticket) = {
             let mut inner = self.inner.lock().unwrap();
             if let Some(l) = inner.last.clone() {
-                // 卡片从没靠这个位置显示过(wanted 为假):脚本上一次的回答是 false,候选窗还可见。显示卡片之后叫脚本再报告。
+                // The card was never shown at this position (wanted is false): the script's last answer was false and the candidate window is still visible. After showing the card, ask the script to report again.
                 let needs_rescan = !inner.wanted;
                 drop(inner);
                 f(Some(l));
@@ -175,7 +175,7 @@ impl State {
                 match inner.waiting.take() {
                     Some((t, w)) if t == ticket => Some(w),
                     other => {
-                        inner.waiting = other; // 已经换成了更新的请求,别动它
+                        inner.waiting = other; // already replaced by a newer request; leave it alone
                         None
                     }
                 }
@@ -186,7 +186,7 @@ impl State {
         });
     }
 
-    /// 脚本报告了系统候选窗的位置。返回 true 表示"卡片已在这个位置显示",脚本可以隐藏系统候选窗。
+    /// The script reported the system candidate window's position. Returns true to mean "the card is already shown at this position", so the script may hide the system candidate window.
     pub fn report(&self, located: Located) -> bool {
         let (waiter, wanted) = {
             let mut inner = self.inner.lock().unwrap();
@@ -194,7 +194,7 @@ impl State {
             (inner.waiting.take().map(|(_, w)| w), inner.wanted)
         };
         if let Some(w) = waiter {
-            // 在等的 Scene 随这次位置一起显示;它显示出来之后候选窗才该被隐藏,所以这一次回 true。
+            // The Scene waiting for this position is shown along with it; the candidate window should be hidden only after it shows, so this time it returns true.
             w(Some(located.clone()));
             self.inner.lock().unwrap().wanted = true;
             return true;
@@ -214,7 +214,7 @@ struct Endpoint {
 
 #[zbus::interface(name = "org.pinshuo.Ui")]
 impl Endpoint {
-    /// KWin 脚本报告系统候选窗的位置(一个 JSON 字符串)。
+    /// The KWin script reports the system candidate window's position (a JSON string).
     async fn locate(&self, json: String) -> bool {
         match Located::parse(&json) {
             Some(l) => self.state.report(l),
@@ -222,54 +222,54 @@ impl Endpoint {
         }
     }
 
-    /// 脚本报告了鼠标位置(一个 JSON 字符串)。返回是否有人在等。
+    /// The script reported the mouse position (a JSON string). Returns whether someone is waiting.
     async fn cursor(&self, json: String) -> bool {
         CursorAt::parse(&json).is_some_and(|c| self.state.report_cursor(c))
     }
 }
 
-/// 在会话总线上占服务名、导出 `Locate`,并让 KWin 装载脚本。成功时返回连接(丢掉它就断开),失败返回原因
-/// (不是 KDE、没有 KWin、没有会话总线等),调用方此时不声明 `locates_system_popup`。
+/// Claims the service name on the session bus, exports `Locate`, and has KWin load the script. On success returns the connection (dropping it disconnects); on failure returns the reason
+/// (not KDE, no KWin, no session bus, etc.), and the caller then does not declare `locates_system_popup`.
 pub async fn start(state: Arc<State>) -> Result<zbus::Connection, String> {
     let script = write_script("pinshuo-ui-caret.js", SCRIPT)?;
     let cursor_script = write_script("pinshuo-ui-cursor.js", CURSOR_SCRIPT)?;
     let conn = zbus::connection::Builder::session()
-        .map_err(|e| format!("没有会话总线：{e}"))?
+        .map_err(|e| format!("no session bus: {e}"))?
         .name(BUS_NAME)
-        .map_err(|e| format!("无法占用 {BUS_NAME}: {e}"))?
+        .map_err(|e| format!("cannot claim {BUS_NAME}: {e}"))?
         .serve_at("/caret", Endpoint { state: state.clone() })
-        .map_err(|e| format!("无法导出 /caret: {e}"))?
+        .map_err(|e| format!("cannot export /caret: {e}"))?
         .build()
         .await
-        .map_err(|e| format!("无法连接会话总线或占用 {BUS_NAME}: {e}"))?;
+        .map_err(|e| format!("cannot connect to the session bus or claim {BUS_NAME}: {e}"))?;
     let kwin = zbus::Proxy::new(&conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting")
         .await
-        .map_err(|e| format!("没有 KWin: {e}"))?;
-    // 上一个没有正常退出的进程可能留下了同名脚本。
+        .map_err(|e| format!("no KWin: {e}"))?;
+    // A previous process that did not exit cleanly may have left a script of the same name.
     let _: Result<bool, _> = kwin.call("unloadScript", &(SCRIPT_NAME,)).await;
     let id: i32 = kwin
         .call("loadScript", &(script.to_string_lossy().as_ref(), SCRIPT_NAME))
         .await
-        .map_err(|e| format!("KWin 拒绝装载脚本：{e}"))?;
+        .map_err(|e| format!("KWin refused to load the script: {e}"))?;
     if id < 0 {
-        return Err("KWin 装载脚本失败".into());
+        return Err("failed to load the KWin script".into());
     }
-    kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin 无法运行脚本：{e}"))?;
+    kwin.call_noreply("start", &()).await.map_err(|e| format!("KWin cannot run the script: {e}"))?;
     install_rescan(&state, &conn, script);
     install_cursor_probe(&state, &conn, cursor_script);
     let _ = GLOBAL.set(state);
     Ok(conn)
 }
 
-/// 本进程的位置状态,托盘面板(在 Qt 主线程上)用它问鼠标位置。只有装载 KWin 脚本成功时才有。
+/// This process's position state; the tray panel (on the Qt main thread) uses it to ask for the mouse position. Only present when the KWin script loaded successfully.
 static GLOBAL: OnceLock<Arc<State>> = OnceLock::new();
 
-/// 问 KWin 此刻的鼠标位置(托盘图标被点的那一刻,指针就在图标上)。没有 KWin 脚本或超时返回 `None`。会阻塞,不要在 D-Bus 线程上调用。
+/// Asks KWin for the current mouse position (when the tray icon is clicked, the pointer is on the icon). Returns `None` with no KWin script or on timeout. Blocks; do not call it on the D-Bus thread.
 pub fn cursor_now(timeout: Duration) -> Option<CursorAt> {
     GLOBAL.get()?.cursor(timeout)
 }
 
-/// 每次要鼠标位置时重装一次一次性脚本(它一启动就报告一次)。同一时刻只装一次。
+/// Reloads the one-shot script each time a mouse position is needed (it reports once on startup). Only loaded once at a time.
 fn install_cursor_probe(state: &Arc<State>, conn: &zbus::Connection, script: std::path::PathBuf) {
     let busy = Arc::new(AtomicBool::new(false));
     let conn = conn.clone();
@@ -286,8 +286,8 @@ fn install_cursor_probe(state: &Arc<State>, conn: &zbus::Connection, script: std
     });
 }
 
-/// 重新装载脚本:它启动时会对每个已有的窗口报告一次,此时 `wanted` 已经是真,候选窗随即被隐藏。
-/// 同一时刻只重装一次(重装期间又来的请求并进去)。
+/// Reloads the script: on startup it reports once for every existing window; `wanted` is already true now, so the candidate window is hidden right away.
+/// Only reloaded once at a time (requests arriving during a reload are merged in).
 fn install_rescan(state: &Arc<State>, conn: &zbus::Connection, script: std::path::PathBuf) {
     let busy = Arc::new(AtomicBool::new(false));
     let conn = conn.clone();
@@ -314,7 +314,7 @@ async fn reload(conn: &zbus::Connection, script: &std::path::Path, name: &str) -
     Ok(())
 }
 
-/// 退出前让 KWin 卸载脚本(之后新的系统候选窗不再被隐藏)。
+/// Before exiting, have KWin unload the script (afterwards new system candidate windows are no longer hidden).
 pub async fn stop(conn: &zbus::Connection) {
     if let Ok(kwin) = zbus::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting").await {
         let _: Result<bool, _> = kwin.call("unloadScript", &(SCRIPT_NAME,)).await;
@@ -323,9 +323,9 @@ pub async fn stop(conn: &zbus::Connection) {
 }
 
 fn write_script(file: &str, source: &str) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 XDG_RUNTIME_DIR")?;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("no XDG_RUNTIME_DIR")?;
     let path = std::path::PathBuf::from(dir).join(file);
-    std::fs::write(&path, source).map_err(|e| format!("无法写 {}: {e}", path.display()))?;
+    std::fs::write(&path, source).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -359,8 +359,8 @@ mod tests {
         let got = Arc::new(Mutex::new(None));
         let g = got.clone();
         state.locate(&tokio::runtime::Handle::current(), Duration::from_secs(5), move |l| *g.lock().unwrap() = Some(l));
-        assert!(got.lock().unwrap().is_none(), "还没有报告，不能先显示");
-        assert!(state.report(located(1.0)), "有 Scene 在等：显示它，所以脚本可以隐藏系统候选窗");
+        assert!(got.lock().unwrap().is_none(), "no report yet, must not show first");
+        assert!(state.report(located(1.0)), "a Scene is waiting: show it, so the script can hide the system candidate window");
         assert_eq!(got.lock().unwrap().clone().unwrap().unwrap().x, 1.0);
         assert!(state.wanted());
     }
@@ -368,7 +368,7 @@ mod tests {
     #[tokio::test]
     async fn locate_answers_at_once_when_a_position_is_known() {
         let state = State::new();
-        state.report(located(7.0)); // 没有卡片在等:不隐藏
+        state.report(located(7.0)); // no card is waiting: do not hide
         let got = Arc::new(Mutex::new(None));
         let g = got.clone();
         state.locate(&tokio::runtime::Handle::current(), Duration::from_secs(5), move |l| *g.lock().unwrap() = Some(l));
@@ -382,7 +382,7 @@ mod tests {
         state.set_wanted(true);
         assert!(state.report(located(2.0)));
         state.set_wanted(false);
-        assert!(!state.report(located(3.0)), "卡片收起后，脚本必须让系统候选窗恢复");
+        assert!(!state.report(located(3.0)), "after the card collapses, the script must restore the system candidate window");
     }
 
     #[tokio::test]
@@ -407,8 +407,8 @@ mod tests {
         let g = got.clone();
         state.locate(&tokio::runtime::Handle::current(), Duration::from_millis(150), move |l| *g.lock().unwrap() = Some(l));
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(got.lock().unwrap().clone(), Some(None), "超时后以 None 结束，Scene 回 FAILED");
-        // 迟到的报告不会再触发已经结束的请求。
+        assert_eq!(got.lock().unwrap().clone(), Some(None), "after timeout, end with None; the Scene becomes FAILED");
+        // A late report does not trigger an already finished request.
         assert!(!state.report(located(1.0)));
     }
 
@@ -420,16 +420,16 @@ mod tests {
         state.on_rescan(move || {
             r.fetch_add(1, Ordering::SeqCst);
         });
-        state.report(located(7.0)); // 候选窗报告过位置,当时没有卡片:脚本得到的回答是 false
+        state.report(located(7.0)); // the candidate window reported a position, but no card existed then: the script's answer was false
         let rt = tokio::runtime::Handle::current();
         let wanted = state.clone();
         state.locate(&rt, Duration::from_secs(5), move |l| {
             assert!(l.is_some());
             wanted.set_wanted(true);
         });
-        assert_eq!(rescans.load(Ordering::SeqCst), 1, "位置是缓存的，脚本不会自己再报告，必须叫它报告");
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "the position is cached; the script will not report on its own, so it must be asked to report");
         state.locate(&rt, Duration::from_secs(5), |_| {});
-        assert_eq!(rescans.load(Ordering::SeqCst), 1, "卡片已经靠这个位置显示着：脚本的每次报告都会回 true，不用再叫");
+        assert_eq!(rescans.load(Ordering::SeqCst), 1, "a card is already shown at this position: each script report returns true, no need to ask again");
     }
 
     #[tokio::test]
@@ -441,7 +441,7 @@ mod tests {
             r.fetch_add(1, Ordering::SeqCst);
         });
         state.locate(&tokio::runtime::Handle::current(), Duration::from_secs(5), |_| {});
-        assert!(state.report(located(1.0)), "这次报告本身就回 true");
+        assert!(state.report(located(1.0)), "this report itself returns true");
         assert_eq!(rescans.load(Ordering::SeqCst), 0);
     }
 
@@ -453,10 +453,10 @@ mod tests {
         let (f, s) = (first.clone(), second.clone());
         state.locate(&tokio::runtime::Handle::current(), Duration::from_millis(150), move |l| *f.lock().unwrap() = Some(l));
         state.locate(&tokio::runtime::Handle::current(), Duration::from_millis(150), move |l| *s.lock().unwrap() = Some(l));
-        assert_eq!(first.lock().unwrap().clone(), Some(None), "旧请求被顶掉");
+        assert_eq!(first.lock().unwrap().clone(), Some(None), "old request replaced");
         state.report(located(4.0));
         assert_eq!(second.lock().unwrap().clone().unwrap().unwrap().x, 4.0);
-        // 第一个请求的定时器到点时不能碰第二个请求(它已经完成了)。
+        // When the first request's timer fires, it must not touch the second request (it has already finished).
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
@@ -472,14 +472,14 @@ mod tests {
     fn cursor_is_unavailable_without_a_script_probe() {
         let state = State::new();
         assert_eq!(state.cursor(Duration::from_millis(20)), None);
-        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "没人在等");
+        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "nobody is waiting");
     }
 
     #[test]
     fn cursor_returns_what_the_script_reports() {
         let state = State::new();
         let reporter = state.clone();
-        // 扮演 KWin 脚本:被叫到后在另一个线程里报告位置。
+        // Acts as the KWin script: when called, reports the position from another thread.
         state.on_cursor_probe(move || {
             let reporter = reporter.clone();
             std::thread::spawn(move || {
@@ -494,6 +494,6 @@ mod tests {
         let state = State::new();
         state.on_cursor_probe(|| {});
         assert_eq!(state.cursor(Duration::from_millis(30)), None);
-        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "超时后才到的报告被丢掉");
+        assert!(!state.report_cursor(CursorAt { x: 1.0, y: 2.0 }), "a report arriving after the timeout is dropped");
     }
 }

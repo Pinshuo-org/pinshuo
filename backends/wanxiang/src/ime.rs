@@ -1,44 +1,44 @@
-//! 输入法引擎的抽象。协议层([`crate::engine`])只依赖它,不知道背后是 librime 还是测试替身。
+//! Abstraction of the input-method engine. The protocol layer ([`crate::engine`]) depends only on it and does not know whether librime or a test double is behind it.
 //!
-//! 约定(与 librime 的行为一致):
-//! - 会话用不透明的 `u64` 标识,由 [`Ime::create_session`] 分配。
-//! - 选词([`Ime::select`])用全表下标。选中的候选可能立刻上屏,也可能留在组合里等剩余部分:
-//!   librime 的部分选词是后者(预编辑变成"已选文字加剩余拼音",退格可以撤销),上屏只有最后一次选词才出现。
-//!   已选的文字在预编辑开头,长度见 [`ImeContext::sel_start`];协议层据此把它取出来,按协议当场上屏。
-//! - 上屏文字由 [`Ime::take_commit`] 取走,取走后清空。
+//! Conventions (consistent with librime's behavior):
+//! - Sessions are identified by an opaque `u64`, allocated by [`Ime::create_session`].
+//! - Selection ([`Ime::select`]) uses an index into the full table. A selected candidate may commit immediately, or stay in the composition waiting for the remaining part:
+//!   librime's partial selection is the latter (the preedit becomes "chosen text plus remaining pinyin", and backspace can undo it); the commit appears only on the last selection.
+//!   The chosen text is at the start of the preedit; its length is given by [`ImeContext::sel_start`]. The protocol layer takes it out and commits it on the spot, as the protocol requires.
+//! - Committed text is taken with [`Ime::take_commit`], and cleared once taken.
 
-/// 一次查询得到的组合状态。字段里的文字都是用户输入的内容,不得写入日志。
+/// Composition state from one query. The text in these fields is user input and must not be written to logs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImeContext {
-    /// 预编辑:拼音,部分选词之后还包含已选的文字。
+    /// Preedit: pinyin; after a partial selection it also contains the chosen text.
     pub preedit: String,
-    /// 预编辑里的光标位置,UTF-8 字节偏移。
+    /// Cursor position within the preedit, as a UTF-8 byte offset.
     pub cursor: u32,
-    /// 预编辑开头已经选定的文字的字节数(部分选词之后)。没有已选文字时为 0。
+    /// Byte length of the text already chosen at the start of the preedit (after a partial selection). 0 when there is no chosen text.
     pub sel_start: u32,
-    /// 方案里的页大小。
+    /// Page size from the scheme.
     pub page_size: u32,
-    /// 组合是否非空。
+    /// Whether the composition is non-empty.
     pub composing: bool,
-    /// 全表候选(数量有上限)。
+    /// Candidates from the full table (count is capped).
     pub candidates: Vec<String>,
 }
 
 pub trait Ime: Send + Sync {
-    /// 新建会话。失败返回 `None`。
+    /// Creates a session. Returns `None` on failure.
     fn create_session(&self) -> Option<u64>;
     fn destroy_session(&self, id: u64);
-    /// 处理一个按键。返回引擎是否处理了它。
+    /// Handles one key press. Returns whether the engine handled it.
     fn process_key(&self, id: u64, keycode: u32, mask: u32) -> bool;
-    /// 取走已上屏的文字。没有则 `None`。
+    /// Takes the committed text. `None` if there is none.
     fn take_commit(&self, id: u64) -> Option<String>;
-    /// 当前组合和候选。会话不存在时返回 `None`;没有组合时 `composing` 为假。
+    /// The current composition and candidates. Returns `None` if the session does not exist; when there is no composition, `composing` is false.
     fn context(&self, id: u64) -> Option<ImeContext>;
-    /// 选全表里的第 `index` 个候选。下标无效返回 `false`。
+    /// Selects candidate number `index` in the full table. Returns `false` if the index is invalid.
     fn select(&self, id: u64, index: usize) -> bool;
-    /// 清空组合,不上屏。
+    /// Clears the composition without committing.
     fn clear(&self, id: u64);
-    /// 输入法软件自己的信息(版本、数据版本),写进能力声明的 `software.pinshuo.dev/*`。取不到的字段留空。
+    /// Information about the IME software itself (version, data version), written into the capability declaration's `software.pinshuo.dev/*`. Fields that cannot be obtained are left empty.
     fn software_info(&self) -> crate::software::SoftwareInfo {
         crate::software::SoftwareInfo::default()
     }

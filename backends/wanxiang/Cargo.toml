@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-backend-wanxiang"
-description = "拼说万象后端:librime 驱动万象拼音方案,只声明拼音能力。"
+description = "Pinshuo Wanxiang backend: drives the Wanxiang pinyin scheme with librime; declares pinyin capability only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

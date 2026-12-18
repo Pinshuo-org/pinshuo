@@ -1,4 +1,4 @@
-//! 假后端的配置:能力、健康、语音脚本和故障注入。库 API 与命令行共用这一份结构体。
+//! Configuration of the fake backend: capabilities, health, speech script and fault injection. The library API and the command line share this one struct.
 
 use std::fmt;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use pinshuo_proto::Capability;
 
 use crate::error::FakeError;
 
-/// 健康状态。原因由状态推出:就绪为 NONE,降级为 SLOW_RESPONSE,不可用为 FAILED。
+/// Health state. The reason follows from the state: ready is NONE, degraded is SLOW_RESPONSE, unavailable is FAILED.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthState {
     Ready,
@@ -18,7 +18,7 @@ pub enum HealthState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthConfig {
     pub state: HealthState,
-    /// 给人看的简短说明,不含识别文字。
+    /// Short description for humans; contains no recognized text.
     pub detail: String,
 }
 
@@ -31,19 +31,19 @@ impl Default for HealthConfig {
     }
 }
 
-/// 语音脚本:按住说话、松开后依次返回的内容。
+/// Speech script: what is returned in turn while the key is held and after release.
 ///
-/// 一次会话的轮询顺序:松开前和松开后的前 `pending_polls` 次返回 pending;
-/// 之后返回 `draft_count` 次草稿(逐步变长的前缀);再之后返回 final。
-/// `no_speech` 为真时,pending 之后直接返回 no_speech,不出草稿和最终结果。
+/// Poll order for one session: before and after release, the first `pending_polls` polls return pending;
+/// then `draft_count` drafts are returned (prefixes that grow step by step); after that, final.
+/// When `no_speech` is true, no_speech is returned directly after pending, with no drafts or final result.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SpeechConfig {
-    /// 松开后最终返回的文字。固定不变,且不写入日志。
+    /// Final text returned after release. Fixed, and never written to logs.
     pub final_text: String,
     pub no_speech: bool,
     pub pending_polls: u32,
     pub draft_count: u32,
-    /// 声明并提供输入电平(SpeechLevel):录音中依次返回 0.2、0.4、0.6、0.8,再从 0.2 重新开始。
+    /// Declares and provides the input level (SpeechLevel): while recording, returns 0.2, 0.4, 0.6, 0.8 in turn, then restarts from 0.2.
     pub level: bool,
 }
 
@@ -60,7 +60,7 @@ impl Default for SpeechConfig {
 }
 
 impl fmt::Debug for SpeechConfig {
-    // 调试输出不带文字内容,只给字数,避免识别文字进入日志。
+    // Debug output carries no text, only the character count, so recognized text never enters logs.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SpeechConfig")
             .field("final_text_chars", &self.final_text.chars().count())
@@ -72,50 +72,50 @@ impl fmt::Debug for SpeechConfig {
     }
 }
 
-/// 故障注入。计数针对所有 RPC,从 1 开始。
+/// Fault injection. Counting covers all RPCs, starting at 1.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Faults {
-    /// 每个 RPC 在处理前固定等待的时长。
+    /// Fixed time each RPC waits before it is processed.
     pub delay: Duration,
-    /// 第 N 次调用(含)之后的每次调用返回 gRPC UNAVAILABLE。前 N 次正常。
+    /// Each call from the Nth call onward (inclusive) returns gRPC UNAVAILABLE. The first N calls succeed.
     pub fail_after_calls: Option<u64>,
-    /// 引擎不可用:会话类 RPC 返回 ENGINE_UNAVAILABLE 业务错误,健康状态也报告不可用。
+    /// Engine unavailable: session RPCs return the ENGINE_UNAVAILABLE business error, and health also reports unavailable.
     pub engine_unavailable: bool,
-    /// 服务启动后经过这段时间就断开:关闭监听和全部连接。
+    /// Disconnect this long after the service starts: close the listener and all connections.
     pub disconnect_after: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeConfig {
-    /// 引擎标识,用于配置和日志,例如 "fake"。
+    /// Engine identifier, used in configuration and logs, for example "fake".
     pub engine_id: String,
-    /// 声明的能力。至少一项;未声明的能力调用返回 gRPC UNIMPLEMENTED。
+    /// Declared capabilities. At least one; calling an undeclared capability returns gRPC UNIMPLEMENTED.
     pub capabilities: Vec<Capability>,
     pub health: HealthConfig,
     pub speech: SpeechConfig,
     pub faults: Faults,
-    /// 声明接受词表(SetVocabulary)。为假时 SetVocabulary 返回 gRPC UNIMPLEMENTED。
+    /// Declares that the vocabulary (SetVocabulary) is accepted. When false, SetVocabulary returns gRPC UNIMPLEMENTED.
     pub supports_vocabulary: bool,
-    /// 自定义拼音词条(拼音, 候选文字),替换内置词表里同一拼音的词条。缺省为空。
-    /// 测试用:让几台假后端对同一串拼音给出不同候选(决策 0009)。
+    /// Custom pinyin entries (pinyin, candidate text), replacing built-in entries for the same pinyin. Empty by default.
+    /// For tests: lets several fake backends give different candidates for the same pinyin (decision 0009).
     pub pinyin_lexicon: Vec<(String, Vec<String>)>,
-    /// 预编辑用撇号分音节(`ni'hao`),像真实的豆包引擎那样;`consumed_lens` 也按带撇号的预编辑计数。
-    /// 缺省为假:预编辑就是输入的字母。测试用:让几台假后端的预编辑写法不同(决策 0009)。
+    /// Preedit separates syllables with apostrophes (`ni'hao`), as the real Doubao engine does; `consumed_lens` also counts the apostrophe preedit.
+    /// Off by default: the preedit is the typed letters. For tests: lets several fake backends use different preedit styles (decision 0009).
     pub apostrophe_preedit: bool,
-    /// 声明接受读深(PinyinCandidates,决策 0018),值是读深时返回的候选页数上限;0 为不声明。
-    /// 声明后:按键只返回第一页候选,读深才返回后面的页。测试用。
+    /// Declares candidate-depth support (PinyinCandidates, decision 0018); the value is the maximum number of candidate pages a depth read returns. 0 means not declared.
+    /// When declared, key presses return only the first page of candidates; deeper pages come only from a depth read. For tests.
     pub candidate_depth_pages: u32,
-    /// 声明特性 `resource-usage` 并在健康检查里报告这份占用(决策 0026)。`None` 为不声明。测试用。
+    /// Declares the `resource-usage` feature and reports this usage in health checks (decision 0026). `None` means not declared. For tests.
     pub resource_usage: Option<FakeResources>,
-    /// 声明各能力的优先级参数(`param.pinshuo.dev/<能力>-priority`,决策 0028)。缺省为空:不声明。测试用。
+    /// Declares priority parameters for each capability (`param.pinshuo.dev/<capability>-priority`, decision 0028). Empty by default, so nothing is declared. For tests.
     pub priorities: Vec<(Capability, u32)>,
-    /// 声明特性 `self-learning`(后端自己会学习,决策 0037)。测试用。
+    /// Declares the `self-learning` feature (the backend learns on its own, decision 0037). For tests.
     pub self_learning: bool,
-    /// 声明特性 `key-batch` 并处理 `PinyinKeyRequest.more_keys`(决策 0033)。测试用。
+    /// Declares the `key-batch` feature and handles `PinyinKeyRequest.more_keys` (decision 0033). For tests.
     pub key_batch: bool,
 }
 
-/// 假后端报告的资源占用。CPU 累计时间随墙钟走,恒为 50% 的单核占用,好让折算结果可预期。
+/// Resource usage reported by the fake backend. CPU time accumulates with wall-clock time and is always 50% of one core, so converted results are predictable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeResources {
     pub memory_bytes: u64,
@@ -145,16 +145,16 @@ impl Default for FakeConfig {
 }
 
 impl FakeConfig {
-    /// 检查取值。无效取值直接报错,不静默改成默认值。
+    /// Checks the values. Invalid values are reported as errors, never silently replaced with defaults.
     pub fn validate(&self) -> Result<(), FakeError> {
         if self.engine_id.trim().is_empty() {
-            return Err(FakeError::Config("engine_id 不能为空".to_string()));
+            return Err(FakeError::Config("engine_id must not be empty".to_string()));
         }
         if self.capabilities.is_empty() {
-            return Err(FakeError::Config("至少要声明一项能力".to_string()));
+            return Err(FakeError::Config("at least one capability must be declared".to_string()));
         }
         if self.speech.final_text.is_empty() {
-            return Err(FakeError::Config("语音最终文字不能为空".to_string()));
+            return Err(FakeError::Config("final speech text must not be empty".to_string()));
         }
         Ok(())
     }

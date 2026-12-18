@@ -1,11 +1,11 @@
-# Windows 上的 Gateway 镜像:在 Linux 版 Gateway 镜像上加一个回环转发,让 Docker Desktop 能把端口发布到宿主机。
-# Gateway 只允许监听回环地址(tcp:127.0.0.1:50151),容器里的回环发布不出去;转发把容器内 0.0.0.0:50152 转到它。
-# 这样 Windows 上的容器数量和 Linux 一样(不额外起 relay 容器)。
+# Gateway image for Windows: adds a loopback forwarder on top of the Linux Gateway image, so Docker Desktop can publish the port to the host.
+# Gateway may only listen on a loopback address (tcp:127.0.0.1:50151), and loopback inside a container cannot be published. The forwarder turns container 0.0.0.0:50152 into that address.
+# This keeps the number of containers on Windows the same as on Linux (no extra relay container).
 ARG BASE=pinshuo-gateway:context-clean
 ARG TOOLS_IMAGE=registry.fedoraproject.org/fedora:45
 
-# gateway 镜像是从 scratch 起的,没有 dnf 和 shell。socat 和给入口脚本用的 busybox(静态,提供 sh)在这一阶段装好,
-# 只把 socat、busybox 和 socat 额外依赖的库复制过去;glibc、libgcc 用镜像里自己的,不混版本,/etc 里的用户和配置也不动。
+# The gateway image is built from scratch, with no dnf and no shell. socat and busybox (static, provides sh) for the entrypoint script are installed in this stage.
+# Only socat, busybox and the libraries socat needs are copied over. glibc and libgcc come from the image itself, so versions do not mix, and users and config in /etc are left alone.
 FROM ${TOOLS_IMAGE} AS tools
 RUN dnf -y --setopt=retries=10 --setopt=install_weak_deps=False --setopt=tsflags=nodocs install socat busybox \
     && mkdir -p /out/usr/bin /out/usr/lib64 \

@@ -1,8 +1,8 @@
-//! IBus 引擎进程 `ibus-engine-pinshuo`(决策 0004、0020)。
+//! IBus engine process `ibus-engine-pinshuo` (decisions 0004, 0020).
 //!
-//! 用法:`ibus-engine-pinshuo --engine pinshuo|pinshuo-voice [--ibus]`
-//! - `--ibus`  由 `ibus-daemon` 按组件文件的 `<exec>` 启动(安装后的方式):只请求总线名,组件已由守护进程读过。
-//! - 不带     自己向守护进程注册组件(开发时手动运行)。
+//! Usage: `ibus-engine-pinshuo --engine pinshuo|pinshuo-voice [--ibus]`
+//! - `--ibus`  started by `ibus-daemon` from the component file's `<exec>` (the installed way): only requests the bus name; the daemon has already read the component.
+//! - without it: registers the component with the daemon itself (manual run during development).
 
 use std::ffi::CString;
 use std::process::ExitCode;
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     }
     let with_pinyin = engine_name == "pinshuo";
 
-    // 没有 Gateway 地址的前端要明确报错,不用默认地址凑合运行(与 fcitx5 插件一致)。
+    // A frontend with no Gateway address must fail with a clear error rather than run on a default address (consistent with the fcitx5 plugin).
     let address = match GatewayAddress::from_env() {
         Ok(address) => address,
         Err(error) => {
@@ -60,17 +60,17 @@ fn main() -> ExitCode {
     };
     let client = Rc::new(Client::new(connection, CALL_TIMEOUT, "ibus").with_speech_timeout(SPEECH_CALL_TIMEOUT));
     if let Err(error) = client.connection().get_capabilities(CAPABILITY_TIMEOUT) {
-        // 能力未知不是启动失败:输入照常进行,按键时再经 Gateway 判断。
+        // Unknown capabilities are not a startup failure: input continues, and the Gateway is asked when a key is pressed.
         log_warn(&format!("pinshuo: gateway capabilities unknown: {error}"));
     }
-    // 常驻读 Gateway 状态,转给界面辅助进程的托盘。Gateway 此刻连不上也没关系:监视会报"连不上"并重连。
+    // Keeps reading the Gateway status and forwards it to the UI helper's tray. It is fine if the Gateway is unreachable right now: the watcher reports "cannot connect" and reconnects.
     StatusWatcher::start_shared("ibus");
     engine::configure(Config { with_pinyin, client });
 
-    // SAFETY: 以下是 libibus 的初始化和注册,都在主线程上,参数是有效的 C 字符串。
+    // SAFETY: the following is libibus initialization and registration, all on the main thread; the arguments are valid C strings.
     unsafe {
         ffi::ibus_init();
-        // 手写 FFI 的运行时核对:libibus 的 IBusEngine 布局和这里不一致就不启动(见 ffi.rs)。
+        // Runtime check of the hand-written FFI: if libibus's IBusEngine layout does not match here, do not start (see ffi.rs).
         if let Err(message) = ffi::verify_layout() {
             eprintln!("ibus-engine-pinshuo: {message}");
             return ExitCode::from(1);
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
         let main_loop = glib::MainLoop::new(None, false);
-        // 守护进程断开(退出、重启)时引擎也退出,由守护进程按需重新拉起。
+        // When the daemon disconnects (exits or restarts), the engine exits too; the daemon starts it again when needed.
         let bus_object: glib::Object = from_glib_none(bus as *mut glib::gobject_ffi::GObject);
         let quit_loop = main_loop.clone();
         bus_object.connect_local("disconnected", false, move |_| {

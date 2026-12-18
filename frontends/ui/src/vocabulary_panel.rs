@@ -1,29 +1,29 @@
-//! 设置面板的"词表"页:语音热词和语音术语的列出、添加、删除、批量添加。
+//! The "vocabulary" page of the settings panel: list, add, remove and batch-add voice hotwords and voice terms.
 //!
-//! 读写规则都在 `pinshuo-config` 的 `vocabulary` 模块(决策 0038):命令行 `pinshuo voice-hotword`、`voice-term` 和这一页写的是
-//! 同一批文件(词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`),Gateway 按修改时间重读,改了下一段语音就生效。
-//! 这个文件只做面板自己的事:把列表整理成 QML 要的 JSON,把输入框里的文字拆成库认的参数,把结果说成一句话。
-//! 不依赖 Qt,有单元测试。
+//! The read/write rules all live in the `vocabulary` module of `pinshuo-config` (decision 0038): the command-line `pinshuo voice-hotword`, `voice-term` and this page write
+//! the same files (`hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory), and the Gateway rereads them by modification time, so a change takes effect on the next utterance.
+//! This file only does the panel's own work: it arranges the lists into the JSON QML needs, splits the text typed into the input box into the arguments the library accepts, and states the result in one sentence.
+//! No Qt dependency; has unit tests.
 //!
-//! 约定(同命令行):
-//! - 添加只写各自子目录里的 `cli.txt`,已经在任何文件里的不重复;删除可以改任何 `*.txt`,只删匹配的行。
-//! - 批量添加**整体校验,有错就一条都不写**,错误按行号列出。
-//! - 词表是用户的数据:错误信息里只写行号和原因,不写进日志。
+//! Conventions (same as the command line):
+//! - Adding writes only the `cli.txt` in each sub-directory, and skips anything already in any file; removing can change any `*.txt` and removes only the matching lines.
+//! - Batch add is **validated as a whole: if there is any error, nothing is written**; errors are listed by line number.
+//! - Vocabulary is the user's data: error messages carry only line numbers and reasons, and are not written to the log.
 
 use pinshuo_config::vocabulary::{HotwordAdded, Vocabulary, CLI_FILE};
 use pinshuo_config::ConfigError;
 use serde_json::{json, Value};
 
-/// 面板上两份词表的键(也是 QML 里 `list` 行的 `entry.key`)。
+/// The two vocabulary keys shown on the panel (also `entry.key` of the `list` row in QML).
 pub const HOTWORDS: &str = "hotwords";
 pub const TERMS: &str = "terms";
 
-/// 一次操作的结果,由 `Model` 说成状态条上的一句话。
+/// Result of one operation; `Model` turns it into one sentence on the status bar.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
-    /// 写了文件(状态条闪"已保存"、工具栏等照常)。
+    /// Wrote the file (the status bar flashes "saved"; the toolbar and others carry on as usual).
     pub saved: bool,
-    /// 要对用户说的话。`None` 就是普通的"已保存";有话说时状态条是红的,即使 `saved` 为真(比如写了但有歧义)。
+    /// What to say to the user. `None` is a plain "saved"; when there is something to say, the status bar is red even if `saved` is true (for example, written but ambiguous).
     pub message: Option<String>,
 }
 
@@ -42,15 +42,15 @@ impl Outcome {
     }
 }
 
-/// 面板上显示的两份列表(JSON,交给 QML):热词 `[{id,text,sub,file}]`、术语 `[{id,text,wrongs,file}]`。
-/// 最近添加的在前:命令行和面板都往 `cli.txt` 末尾追加,所以别的文件(台阶的等)的条目排在前面、`cli.txt` 的排在最后,再整个反过来。
-/// 术语按正确写法合并,同一个正确写法散在几行里也只列一条。
-/// 读不了(权限等)返回空列表和错误文字。
+/// The two lists shown on the panel (JSON, for QML): hotwords `[{id,text,sub,file}]`, terms `[{id,text,wrongs,file}]`.
+/// Most recently added first: the command line and the panel both append to the end of `cli.txt`, so entries from other files (Taijie's and so on) come first and `cli.txt` last, and then the whole thing is reversed.
+/// Terms are merged by their correct spelling; one correct spelling spread over several lines is listed once.
+/// If it cannot be read (permissions etc.), returns an empty list and an error text.
 pub fn lists_json(vocab: &Vocabulary) -> (Value, Value, Option<String>) {
     let mut error = None;
     let hotwords = match vocab.voice_hotwords() {
         Ok(mut list) => {
-            list.sort_by_key(|h| h.file == CLI_FILE); // 稳定排序:别的文件里的先后不变
+            list.sort_by_key(|h| h.file == CLI_FILE); // stable sort: the order within other files is unchanged
             list.into_iter()
                 .rev()
                 .map(|h| json!({"id": h.word, "text": h.word, "sub": h.pinyin.unwrap_or_default(), "file": h.file}))
@@ -88,7 +88,7 @@ pub fn lists_json(vocab: &Vocabulary) -> (Value, Value, Option<String>) {
     (Value::Array(hotwords), Value::Array(terms), error)
 }
 
-/// 输入框里的"误识别写法":逗号、顿号、分号、`|` 分隔,去掉两端空白和空项。
+/// Misrecognized spellings typed in the input box: separated by commas, enumeration commas, semicolons or `|`; surrounding whitespace and empty items are removed.
 pub fn split_wrongs(text: &str) -> Vec<String> {
     text.split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '|' | '\n' | '\r'))
         .map(str::trim)
@@ -133,7 +133,7 @@ pub fn remove_hotword(vocab: &Vocabulary, word: &str) -> Outcome {
     }
 }
 
-/// 删一条术语(`wrong` 为 `None`)或其中的一个误识别写法。
+/// Removes one term (`wrong` is `None`) or one of its misrecognized spellings.
 pub fn remove_term(vocab: &Vocabulary, correct: &str, wrong: Option<&str>) -> Outcome {
     match vocab.remove_term(correct, wrong) {
         Ok(files) if files.is_empty() => Outcome::nothing(format!("术语里没有「{correct}」(可能已被别处删掉)")),
@@ -142,8 +142,8 @@ pub fn remove_term(vocab: &Vocabulary, correct: &str, wrong: Option<&str>) -> Ou
     }
 }
 
-/// 批量添加:一行一条。热词的行是 `词 [拼音]`(拼音不读,`#` 之后是注释),术语的行是 `正确写法 | 误识别写法 [| 另一种]`。
-/// 先把每一行都检查一遍,有任何一行不合法就一条都不写。
+/// Batch add: one per line. A hotword line is `word [pinyin]` (the pinyin is not read; `#` starts a comment); a term line is `correct spelling | misrecognized spelling [| another]`.
+/// Every line is checked first; if any line is invalid, nothing is written.
 pub fn import(vocab: &Vocabulary, key: &str, text: &str) -> Outcome {
     match key {
         HOTWORDS => import_hotwords(vocab, text),
@@ -152,7 +152,7 @@ pub fn import(vocab: &Vocabulary, key: &str, text: &str) -> Outcome {
     }
 }
 
-/// 最多列几条错误,其余用"还有 N 处"带过。
+/// Lists at most this many errors; the rest are summed up as "N more".
 const SHOWN_ERRORS: usize = 3;
 
 fn report(problems: &[String]) -> Outcome {
@@ -274,15 +274,15 @@ mod tests {
         let (hot, terms, err) = lists_json(&v);
         assert_eq!(err, None);
         let words: Vec<&str> = hot.as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap()).collect();
-        assert_eq!(words, ["台阶", "万象", "拼说"], "同一个词只列一次,最近的文件在前");
-        assert_eq!(hot[2]["sub"], "pin shuo", "台阶写的拼音照列");
+        assert_eq!(words, ["台阶", "万象", "拼说"], "each word is listed once; the most recent file first");
+        assert_eq!(hot[2]["sub"], "pin shuo", "the pinyin written by Taijie is listed as-is");
         let t: Vec<(&str, Vec<&str>)> = terms
             .as_array()
             .unwrap()
             .iter()
             .map(|t| (t["id"].as_str().unwrap(), t["wrongs"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect()))
             .collect();
-        assert_eq!(t, [("Gateway", vec!["盖特维"]), ("HagiCode", vec!["哈基code", "hagi code"])], "按正确写法合并,误识别写法不分大小写去重");
+        assert_eq!(t, [("Gateway", vec!["盖特维"]), ("HagiCode", vec!["哈基code", "hagi code"])], "merged by correct spelling; misrecognized spellings deduplicated case-insensitively");
     }
 
     #[test]
@@ -316,7 +316,7 @@ mod tests {
         let spaced = add_hotword(&v, "拼 说");
         assert!(!spaced.saved && spaced.message.unwrap().contains("空白"));
         assert!(!add_hotword(&v, "   ").saved);
-        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n", "失败的不改文件");
+        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n", "a failed add does not change the file");
     }
 
     #[test]
@@ -335,8 +335,8 @@ mod tests {
         assert_eq!(add_term(&v, "HagiCode", "哈基code，hagi code"), Outcome::saved());
         assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\n");
         let part = add_term(&v, "HagiCode", "Hagi Code, 哈给扣");
-        assert!(part.saved && part.message.is_none(), "有一个是新的就算保存");
-        assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\nHagiCode | 哈给扣\n", "和已有的只差大小写的不重复写");
+        assert!(part.saved && part.message.is_none(), "saved if at least one entry is new");
+        assert_eq!(read(&v, "voice-terms/cli.txt"), "HagiCode | 哈基code | hagi code\nHagiCode | 哈给扣\n", "not written twice when it differs only in case from an existing entry");
         let none = add_term(&v, "HagiCode", "hagi code");
         assert!(!none.saved && none.message.unwrap().contains("已经都有了"));
         let ambiguous = add_term(&v, "Hagicode", "hagi code");
@@ -353,7 +353,7 @@ mod tests {
     fn removing_one_wrong_spelling_or_the_whole_term() {
         let (_d, v) = vocab();
         put(&v, "voice-terms/a.txt", "# 头\nHagiCode | 哈基code | hagi code\nGateway | 盖特维\n");
-        assert_eq!(remove_term(&v, "HagiCode", Some("HAGI CODE")), Outcome::saved(), "误识别写法不分大小写");
+        assert_eq!(remove_term(&v, "HagiCode", Some("HAGI CODE")), Outcome::saved(), "misrecognized spellings are case-insensitive");
         assert_eq!(read(&v, "voice-terms/a.txt"), "# 头\nHagiCode | 哈基code\nGateway | 盖特维\n");
         assert_eq!(remove_term(&v, "HagiCode", None), Outcome::saved());
         assert_eq!(read(&v, "voice-terms/a.txt"), "# 头\nGateway | 盖特维\n");
@@ -366,7 +366,7 @@ mod tests {
         put(&v, "hotwords/a.txt", "万象\n");
         let text = "# 我的词\n拼说 pin shuo\n万象\n台阶 # 旁注\n\n拼说\n";
         assert_eq!(import(&v, HOTWORDS, text), Outcome::saved());
-        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n台阶\n", "万象已有,重复的拼说只写一次");
+        assert_eq!(read(&v, "hotwords/cli.txt"), "拼说\n台阶\n", "existing words are skipped and a duplicate is written once");
         let again = import(&v, HOTWORDS, text);
         assert!(!again.saved && again.message.unwrap().contains("已经都有了"));
         assert!(import(&v, HOTWORDS, "# 只有注释\n\n").message.unwrap().contains("没有可添加"));
@@ -381,7 +381,7 @@ mod tests {
         let message = out.message.unwrap();
         assert!(message.contains("第 2 行") && message.contains("第 3 行") && message.contains("第 4 行"), "{message}");
         assert!(message.contains("一条都没有写入"), "{message}");
-        assert!(!v.dir().join("voice-terms/cli.txt").exists(), "有错就一个文件都不建");
+        assert!(!v.dir().join("voice-terms/cli.txt").exists(), "with any error, no file is created");
         let many: String = (1..=6).map(|i| format!("坏{i}\n")).collect();
         assert!(import(&v, TERMS, &many).message.unwrap().contains("还有 3 处"));
 

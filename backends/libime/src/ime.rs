@@ -1,12 +1,12 @@
-//! 把 libime 的 `PinyinContext` 接到拼说的 [`Ime`] 接口上。
+//! Connects libime's `PinyinContext` to the Pinshuo [`Ime`] interface.
 //!
-//! - 一个进程里一份 `PinyinIME`(系统词库、语言模型和内存里的输入历史),每个拼说会话一个 `PinyinContext`。
-//!   libime 不是线程安全的,所有访问放在一把锁里。
-//! - 部分选词:libime 把已选文字留在预编辑开头(和 librime 一样),所以 `ImeContext::sel_start` 报已选文字的字节数,
-//!   协议层据此"当场上屏已选文字、清空、重放剩余拼音"。整段选完时本层学习、清空并把整句交给 `take_commit`。
-//! - 预编辑用拼音分词形式(`ni hao`),协议层把空格换成撇号。
-//! - 学习只在进程内存里(`learn()`),不落盘:没有用户词库持久化(见 README 的已知缺口)。
-//! - 隐私:预编辑、候选、上屏文字不写日志。
+//! - One `PinyinIME` per process (the system dictionary, language model and in-memory input history), and one `PinyinContext` per Pinshuo session.
+//!   libime is not thread-safe, so all access is under one lock.
+//! - Partial selection: libime keeps the selected text at the start of the preedit (as librime does), so `ImeContext::sel_start` reports the byte length of the selected text,
+//!   and the protocol layer uses it to "commit the selected text on the spot, clear, and replay the remaining pinyin". When the whole text is selected, this layer learns, clears, and hands the sentence to `take_commit`.
+//! - The preedit uses the pinyin-segmented form (`ni hao`); the protocol layer turns the spaces into apostrophes.
+//! - Learning happens only in process memory (`learn()`) and is not written to disk: there is no persistence of a user dictionary (see the known gaps in the README).
+//! - Privacy: the preedit, candidates and committed text are not written to logs.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -16,19 +16,19 @@ use pinshuo_backend_wanxiang::{Ime, ImeContext, SoftwareInfo};
 
 use crate::ffi::{Context, Shim};
 
-/// 每次最多交给协议层的候选数。
+/// Maximum number of candidates handed to the protocol layer each time.
 const MAX_CANDIDATES: usize = 100;
-/// libime 没有"页大小"概念,按拼说协议的默认值报。
+/// libime has no "page size" concept, so the protocol's default value is reported.
 const PAGE_SIZE: u32 = 5;
 
 struct Slot {
     ctx: Context,
-    /// 已上屏、还没被 `take_commit` 取走的文字。
+    /// Committed text not yet taken by `take_commit`.
     commit: Option<String>,
 }
 
 struct Inner {
-    // 字段顺序即释放顺序:会话(上下文)先于 `Shim`(PinyinIME)释放。
+    // Field order is drop order: the session (context) is freed before `Shim` (PinyinIME).
     sessions: HashMap<u64, Slot>,
     next_id: u64,
     shim: Shim,
@@ -36,12 +36,12 @@ struct Inner {
 
 pub struct LibimeIme {
     inner: Mutex<Inner>,
-    /// 输入法软件的信息(镜像构建时写下的发行版包版本),写进能力声明。
+    /// Software information for the input method package (the distribution package version written at image build time), written into the capability declaration.
     software: SoftwareInfo,
 }
 
 impl LibimeIme {
-    /// 载入系统词库(`sc.dict`)和语言模型(`zh_CN.lm`)。
+    /// Loads the system dictionary (`sc.dict`) and language model (`zh_CN.lm`).
     pub fn open(dict_path: &str, lm_path: &str) -> Result<Self, String> {
         Ok(Self {
             inner: Mutex::new(Inner {
@@ -53,7 +53,7 @@ impl LibimeIme {
         })
     }
 
-    /// 带上输入法软件的信息,写进能力声明的 `software.pinshuo.dev/*`。
+    /// Attaches software information, written into the capability declaration as `software.pinshuo.dev/*`.
     pub fn with_software(mut self, software: SoftwareInfo) -> Self {
         self.software = software;
         self
@@ -88,14 +88,14 @@ impl Ime for LibimeIme {
             return false;
         };
         match keycode {
-            // 小写字母和音节分隔符(撇号)进组合。拼说的后端协议只发这些。
+            // Lowercase letters and the syllable separator (apostrophe) enter the composition. The Pinshuo backend protocol sends only these.
             0x61..=0x7a | 0x27 => slot.ctx.type_text(&(keycode as u8 as char).to_string()),
             XK_BACKSPACE if !slot.ctx.is_empty() => slot.ctx.backspace(),
             XK_ESCAPE if !slot.ctx.is_empty() => {
                 slot.ctx.clear();
                 true
             }
-            // 回车:原样上屏拼音(和 librime 的行为一致)。撇号和空格不留。
+            // Enter: commits the raw pinyin as is (consistent with librime). Apostrophes and spaces are not kept.
             XK_RETURN if !slot.ctx.is_empty() => {
                 let (preedit, _) = slot.ctx.preedit();
                 slot.commit = Some(preedit.chars().filter(|c| c.is_ascii_alphabetic()).collect());

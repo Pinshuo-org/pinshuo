@@ -1,22 +1,22 @@
-//! 监听地址。只接受两种写法:`unix:/绝对路径` 与 `tcp:127.0.0.1:端口`(只允许回环地址)。
-//! 其他写法直接报错,不回退到别的传输。
+//! Listen address. Only two forms are accepted: `unix:/absolute/path` and `tcp:127.0.0.1:port` (loopback addresses only).
+//! Any other form is an error; there is no fallback to another transport.
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-/// 服务的监听地址。
+/// The service's listen address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListenAddr {
-    /// Unix socket 路径。必须是绝对路径,父目录必须存在,路径本身必须不存在(不覆盖已有文件)。
+    /// Unix socket path. Must be absolute; the parent directory must exist; the path itself must not exist (existing files are never overwritten).
     Unix(PathBuf),
-    /// 回环 TCP 地址。
+    /// Loopback TCP address.
     Tcp(SocketAddr),
 }
 
 impl ListenAddr {
-    /// 运行前检查 Unix socket 路径:绝对路径、父目录存在、路径本身不存在。TCP 地址不需要检查。
+    /// Check the Unix socket path before running: absolute path, parent directory exists, path itself does not exist. TCP addresses need no check.
     pub fn check_available(&self) -> Result<(), String> {
         match self {
             ListenAddr::Unix(path) => check_unix_path(path),
@@ -27,26 +27,26 @@ impl ListenAddr {
 
 fn check_unix_path(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
-        return Err("unix 监听路径必须是绝对路径(unix:/路径)".to_string());
+        return Err("unix listen path must be absolute (unix:/path)".to_string());
     }
     let parent = path
         .parent()
-        .ok_or_else(|| "unix 监听路径没有父目录".to_string())?;
+        .ok_or_else(|| "unix listen path has no parent directory".to_string())?;
     if !parent.is_dir() {
-        return Err(format!("unix 监听路径的父目录不存在: {}", parent.display()));
+        return Err(format!("parent directory of the unix listen path does not exist: {}", parent.display()));
     }
-    // 残留的套接字(上次被强杀来不及删,没有进程在听)不算占用,这里清掉;活着的监听者和别的文件一律不覆盖。
+    // A leftover socket (last process was killed before it could delete it; nothing is listening) does not count as in use and is removed here; a live listener or any other file is never overwritten.
     if is_stale_socket(path) {
-        eprintln!("清掉没人在听的残留套接字 {}", path.display());
-        std::fs::remove_file(path).map_err(|e| format!("清掉残留套接字失败 {}: {e}", path.display()))?;
+        eprintln!("removing stale socket with no listener {}", path.display());
+        std::fs::remove_file(path).map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
     }
     if path.exists() {
-        return Err(format!("unix 监听路径已存在,不会覆盖: {}", path.display()));
+        return Err(format!("unix listen path already exists and will not be overwritten: {}", path.display()));
     }
     Ok(())
 }
 
-/// 残留的套接字:是套接字文件,但连不上(没有进程在听)。连得上、不是套接字、查不到,都返回假,调用方不会去删它。
+/// A stale socket: a socket file that cannot be connected to (nothing is listening). Returns false if it can be connected to, is not a socket, or cannot be inspected; the caller never deletes it then.
 pub fn is_stale_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     let is_socket = std::fs::symlink_metadata(path).map(|m| m.file_type().is_socket()).unwrap_or(false);
@@ -66,19 +66,19 @@ impl FromStr for ListenAddr {
         } else if let Some(socket) = text.strip_prefix("tcp:") {
             let addr: SocketAddr = socket
                 .parse()
-                .map_err(|_| format!("tcp 地址无效(需要 tcp:127.0.0.1:端口): {text}"))?;
+                .map_err(|_| format!("invalid tcp address (need tcp:127.0.0.1:port): {text}"))?;
             if !addr.ip().is_loopback() {
-                return Err(format!("tcp 监听只允许回环地址,收到 {}", addr.ip()));
+                return Err(format!("tcp listen only allows loopback addresses, got {}", addr.ip()));
             }
             ListenAddr::Tcp(addr)
         } else {
             return Err(format!(
-                "监听地址无效,只接受 unix:/路径 或 tcp:127.0.0.1:端口,收到: {text}"
+                "invalid listen address, only unix:/path or tcp:127.0.0.1:port is accepted, got: {text}"
             ));
         };
         if let ListenAddr::Unix(path) = &addr {
             if !path.is_absolute() {
-                return Err("unix 监听路径必须是绝对路径(unix:/路径)".to_string());
+                return Err("unix listen path must be absolute (unix:/path)".to_string());
             }
         }
         Ok(addr)

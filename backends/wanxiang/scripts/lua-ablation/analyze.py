@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""汇总消融实验。
+"""Summarizes the ablation experiment.
 
-  analyze.py latency <raw 目录>                    每个变体的逐键耗时分位数、各轮 p50 的离散程度、相对 v0 和 nolua 的差
-  analyze.py quality <collect 输出 jsonl> <基准变体> [变体 ...]
-                                                    每个变体与基准变体的候选逐项对比(预编辑、首选、前 5、前 30)
+  analyze.py latency <raw dir>                    per-variant per-key latency percentiles, spread of per-round p50, difference vs v0 and nolua
+  analyze.py quality <collect output jsonl> <baseline variant> [variant ...]
+                                                    per-variant item-by-item candidate comparison against the baseline (preedit, first, top 5, top 30)
 """
 import collections, glob, json, os, re, sys
 import statistics
 
 
-class np:  # 只用标准库,脚本能在 python3 -I 下跑
+class np:  # standard library only, so the script runs under python3 -I
     @staticmethod
     def array(x):
         return Arr(x)
@@ -39,7 +39,7 @@ class Arr(list):
 
 
 def load_latency(d):
-    runs = collections.defaultdict(lambda: collections.defaultdict(list))  # 变体 -> 轮 -> [毫秒]
+    runs = collections.defaultdict(lambda: collections.defaultdict(list))  # variant -> round -> [ms]
     first = collections.defaultdict(list)
     for fn in sorted(glob.glob(os.path.join(d, "lat-*-r*.jsonl"))):
         m = re.match(r"lat-(.+)-r(\d+)\.jsonl", os.path.basename(fn))
@@ -64,7 +64,7 @@ def latency(d):
                        first=np.median(first[v]) if first[v] else float("nan"))
     v0 = rows.get("v0", {}).get("p50")
     nl = rows.get("nolua", {}).get("p50")
-    print("| 变体 | 键数 | 轮数 | p50 | 各轮 p50 范围 | 平均 | p90 | p99 | 最大 | 首键 p50 | p50 − nolua | p50 − v0 |")
+    print("| variant | keys | rounds | p50 | per-round p50 range | mean | p90 | p99 | max | first-key p50 | p50 − nolua | p50 − v0 |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for v, r in sorted(rows.items(), key=lambda kv: kv[1]["p50"]):
         dn = "" if nl is None else "%+.2f" % (r["p50"] - nl)
@@ -81,8 +81,8 @@ def quality(path, base, others):
             by[x["e"]][x["id"]] = x
     names = others or [v for v in by if v != base]
     b = by[base]
-    print("基准 %s,%d 个输入" % (base, len(b)))
-    print("| 变体 | 输入数 | 预编辑一致 | 首选一致 | 前 5 项一致(含顺序) | 前 5 项同集合 | 前 30 项完全一致 | 前 30 项集合重合(Jaccard) | 首个不同名次(中位) |")
+    print("baseline %s, %d inputs" % (base, len(b)))
+    print("| variant | inputs | preedit match | top match | top 5 match (order included) | top 5 same set | top 30 identical | top 30 set overlap (Jaccard) | first differing rank (median) |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for v in names:
         c = by.get(v, {})

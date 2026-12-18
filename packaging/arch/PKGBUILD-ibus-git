@@ -1,7 +1,7 @@
 # Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
-# 拼说的 IBus 前端(拼音和语音两个引擎),跟 main 走(AUR 包 pinshuo-ibus-git)。
-# 上传到 AUR 时把这个文件改名为 PKGBUILD。
-# 与 RPM、DEB 的差异:这里一个包装下该前端的 common、pinyin、voice 三个组件,不再细拆(Arch 的习惯)。
+# Pinshuo IBus frontend (the pinyin and voice engines), follows main (AUR package pinshuo-ibus-git).
+# When uploading to AUR, rename this file to PKGBUILD.
+# Difference from RPM and DEB: here one package holds the frontend's common, pinyin and voice components, not split further (the Arch convention).
 pkgname=pinshuo-ibus-git
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
@@ -19,7 +19,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd pinshuo
-  # 最近的标签 vX.Y.Z 加上之后的提交数和哈希;还没有标签时用 0.1.0 加总提交数。
+  # The latest tag vX.Y.Z plus the commit count since then and the hash; with no tag yet, 0.1.0 plus the total commit count.
   if tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null); then
     git describe --tags --match 'v[0-9]*' --long | sed -E 's/^v//; s/-([0-9]+)-g/.r\1.g/'
   else
@@ -29,14 +29,14 @@ pkgver() {
 
 prepare() {
   cd pinshuo
-  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  # Dependencies are fixed by Cargo.lock; network access is used only in this step, and build runs offline.
   cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd pinshuo
   export CARGO_NET_OFFLINE=true
-  # 引擎是纯 Rust,cargo 步骤在 CMake 里(--locked)。Arch 不用 /usr/libexec,引擎放 /usr/lib/ibus-pinshuo(组件文件里的路径随之变)。
+  # The engine is pure Rust; the cargo step is in CMake (--locked). Arch does not use /usr/libexec, so the engine goes in /usr/lib/ibus-pinshuo (the paths in the component files change accordingly).
   cmake -S frontends/ibus -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
@@ -47,7 +47,7 @@ build() {
 package() {
   cd pinshuo
   DESTDIR="$pkgdir" cmake --install build
-  # 图标:CMake 已把它装成 ibus-pinshuo.svg(fcitx5 包拥有 pinshuo.svg,两个包不能拥有同一个路径),组件文件里的路径跟着是它。
+  # Icon: CMake installs it as ibus-pinshuo.svg (the fcitx5 package owns pinshuo.svg, and two packages cannot own the same path), so the paths in the component files follow it.
   grep -q "/apps/ibus-pinshuo.svg" "$pkgdir"/usr/share/ibus/component/pinshuo.xml "$pkgdir"/usr/share/ibus/component/pinshuo-voice.xml
   install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

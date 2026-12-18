@@ -1,7 +1,7 @@
-//! 音频输入契约测试(决策 0045):`cargo test -p pinshuo-backend-asr --test audio`。
+//! Audio input contract test (decision 0045): `cargo test -p pinshuo-backend-asr --test audio`.
 //!
-//! 经 gRPC 客户端对真的后端调用(回环 TCP),客户端扮演 Gateway:按下、打开 `SpeechAudio` 流、推音频、松开;
-//! 识别服务换成假的(同样的 JSON 行接口),记下收到的 `speech.audio` 字节和事件顺序。
+//! Calls the real backend through a gRPC client (loopback TCP); the client plays the Gateway: press, open the `SpeechAudio` stream, push audio, release;
+//! the recognition service is replaced by a fake (same JSON-line interface), which records the `speech.audio` bytes received and the event order.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,10 +23,10 @@ use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::transport::{Channel, Server};
 use tonic::Code;
 
-/// 假识别服务收到的东西。
+/// What the fake recognition service received.
 #[derive(Default)]
 struct Seen {
-    /// 按到达顺序的事件:"audio" 或 "release"。
+    /// Events in arrival order: "audio" or "release".
     events: Vec<&'static str>,
     pcm: Vec<u8>,
 }
@@ -70,7 +70,7 @@ fn start_fake(dir: &Path) -> Arc<Mutex<Seen>> {
                         "speech.press" => "{\"ok\":true,\"result\":{\"session\":7}}".to_string(),
                         "speech.audio" => {
                             assert_eq!(value["session"], 7);
-                            assert!(line.len() < 4096, "单行不能超过服务的上限");
+                            assert!(line.len() < 4096, "a single line must not exceed the service's limit");
                             let data = unbase64(value["params"]["data"].as_str().unwrap());
                             let mut s = seen.lock().unwrap();
                             s.events.push("audio");
@@ -158,7 +158,7 @@ async fn declares_audio_input_only_when_enabled_and_never_with_level() {
     let has = |c: &pinshuo_proto::engine::GetCapabilitiesResponse, key: &str| c.annotations.contains_key(key);
     assert!(has(&caps, feature::AUDIO_INPUT), "{caps:?}");
     assert!(has(&caps, Capability::Speech.feature_key()), "{caps:?}");
-    assert!(!has(&caps, feature::SPEECH_LEVEL), "电平由 Gateway 算");
+    assert!(!has(&caps, feature::SPEECH_LEVEL), "the level is computed by the Gateway");
     let status = on
         .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "a".into() })
         .await
@@ -169,7 +169,7 @@ async fn declares_audio_input_only_when_enabled_and_never_with_level() {
     let (mut off, _) = backend(dir2.path(), false).await;
     let caps = off.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
     assert!(!has(&caps, feature::AUDIO_INPUT));
-    // 没有 --level-command 就没声明电平:SpeechLevel 是 UNIMPLEMENTED(与 features.md 一致)。
+    // No --level-command means no level declared: SpeechLevel is UNIMPLEMENTED (consistent with features.md).
     let status = off
         .speech_level(pinshuo_proto::engine::SpeechLevelRequest { session_id: "a".into() })
         .await
@@ -198,18 +198,18 @@ async fn pushed_audio_reaches_the_service_in_order_and_before_the_release() {
     let (tx, rx) = mpsc::channel(16);
     let mut out = client.speech_audio(ReceiverStream::new(rx)).await.unwrap().into_inner();
     tx.send(open("s1", 0)).await.unwrap();
-    // 乱序到达 + 一块重复:服务只应按序收到一份。
+    // Out-of-order arrival plus one repeated chunk: the service should receive each part once, in order.
     tx.send(chunk(4, vec![5, 6, 7, 8])).await.unwrap();
     tx.send(chunk(0, vec![1, 2, 3, 4])).await.unwrap();
     tx.send(chunk(4, vec![5, 6, 7, 8])).await.unwrap();
-    // 一块比单条上限大:要被拆开送。
+    // One chunk larger than the per-message limit: it must be split.
     let big: Vec<u8> = (0..7000u32).map(|i| (i % 251) as u8).collect();
     tx.send(chunk(8, big.clone())).await.unwrap();
     tx.send(end(8 + 7000)).await.unwrap();
 
     release(&mut client, "s1").await;
     drop(tx);
-    assert!(out.message().await.unwrap().is_none(), "后端没有要求重发,流应当正常结束");
+    assert!(out.message().await.unwrap().is_none(), "the backend did not ask for a resend, so the stream should end normally");
 
     let s = seen.lock().unwrap();
     let mut want = vec![1, 2, 3, 4, 5, 6, 7, 8];
@@ -217,7 +217,7 @@ async fn pushed_audio_reaches_the_service_in_order_and_before_the_release() {
     assert_eq!(s.pcm, want);
     assert_eq!(s.events.last(), Some(&"release"));
     assert_eq!(s.events.iter().filter(|e| **e == "release").count(), 1);
-    assert!(s.events.iter().filter(|e| **e == "audio").count() >= 3, "大块应被拆成多条");
+    assert!(s.events.iter().filter(|e| **e == "audio").count() >= 3, "a large chunk should be split into several messages");
 }
 
 #[tokio::test]
@@ -230,7 +230,7 @@ async fn release_waits_for_audio_that_arrives_after_it() {
     tx.send(open("s2", 0)).await.unwrap();
     tx.send(chunk(0, vec![9; 640])).await.unwrap();
 
-    // 松开先到,音频的 end 晚 300 ms 才到:松开要等到音频送完。
+    // Release arrives first; the audio's end arrives 300 ms later: release must wait until the audio has been sent.
     let late = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         tx.send(chunk(640, vec![8; 640])).await.unwrap();
@@ -239,12 +239,12 @@ async fn release_waits_for_audio_that_arrives_after_it() {
     });
     let started = Instant::now();
     release(&mut client, "s2").await;
-    assert!(started.elapsed() >= Duration::from_millis(250), "松开没有等音频");
+    assert!(started.elapsed() >= Duration::from_millis(250), "release did not wait for the audio");
     let _tx = late.await.unwrap();
 
     let s = seen.lock().unwrap();
     assert_eq!(s.pcm.len(), 1280);
-    assert_eq!(s.events.last(), Some(&"release"), "松开必须在全部音频之后: {:?}", s.events);
+    assert_eq!(s.events.last(), Some(&"release"), "release must come after all audio: {:?}", s.events);
 }
 
 #[tokio::test]
@@ -264,19 +264,19 @@ async fn bad_streams_are_rejected() {
     let (mut client, _) = backend(dir.path(), true).await;
     press(&mut client, "s4").await;
 
-    // 会话不对。
+    // Wrong session.
     let (tx, rx) = mpsc::channel(4);
     let mut out = client.speech_audio(ReceiverStream::new(rx)).await.unwrap().into_inner();
     tx.send(open("other", 0)).await.unwrap();
     assert_eq!(out.message().await.unwrap_err().code(), Code::FailedPrecondition);
 
-    // 第一条不是 open。
+    // The first message is not open.
     let (tx, rx) = mpsc::channel(4);
     let mut out = client.speech_audio(ReceiverStream::new(rx)).await.unwrap().into_inner();
     tx.send(chunk(0, vec![0, 0])).await.unwrap();
     assert_eq!(out.message().await.unwrap_err().code(), Code::InvalidArgument);
 
-    // 偏移没按样本对齐。
+    // Offset not aligned to a sample.
     let (tx, rx) = mpsc::channel(4);
     let mut out = client.speech_audio(ReceiverStream::new(rx)).await.unwrap().into_inner();
     tx.send(open("s4", 0)).await.unwrap();

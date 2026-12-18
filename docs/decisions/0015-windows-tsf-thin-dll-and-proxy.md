@@ -1,42 +1,42 @@
-# 0015 Windows 前端:薄 TSF DLL 加代理进程
+# 0015 Windows Frontend: Thin TSF DLL Plus a Proxy Process
 
-状态:已接受(2026-12-08)。第一版只含拼音;语音、界面辅助进程和 32 位 DLL 是已知的后续(见"后续")。验证记录在文末。
+Status: Accepted (2026-12-08). The first version contains only pinyin; voice, the UI helper process, and the 32-bit DLL are known follow-ups (see "Follow-ups"). The verification record is at the end.
 
-实现语言由 [0016](0016-windows-frontend-in-rust.md) 改为 Rust:下文的架构和行为仍然有效,但提到的 C++ 文件(`ipc.h`、`pipe-io.h`、`pinshuo_core`、`vcpkg`、`pipe-harness`)指的是已删除的 C++ 实现,在 git 历史里;现在对应的是 `frontends/tsf/` 里的 `ipc`、`proxy`、`dll` 三个 crate。
+The implementation language is changed to Rust by [ADR 0016](0016-windows-frontend-in-rust.md). The architecture and behavior below still hold. However, the C++ files mentioned (`ipc.h`, `pipe-io.h`, `pinshuo_core`, `vcpkg`, `pipe-harness`) refer to the deleted C++ implementation, which is in git history; the current equivalents are the three crates `ipc`, `proxy`, and `dll` in `frontends/tsf/`.
 
-## 背景
+## Context
 
-0002 把"Windows 的 TSF 前端能不能直接带 gRPC"留作待验证,倾向"TSF 部分做薄,经本机进程间通信连到一个独立的代理进程"。0005 把"输入法插件不链接 Qt"定为硬要求,理由是 TSF 的 DLL 会被加载进每个用 TSF 的应用。0004 已经把框架无关的核心放在 `frontends/common/`(`PinyinController`、`GatewaySession` 等),fcitx5 和 IBus 都只写适配层。
+ADR 0002 left open whether the Windows TSF frontend could carry gRPC directly, with a leaning towards "keep the TSF part thin and connect over local inter-process communication to a separate proxy process." ADR 0005 made "input-method plugins do not link Qt" a hard requirement, because the TSF DLL is loaded into every application that uses TSF. ADR 0004 placed the framework-independent core in `frontends/common/` (`PinyinController`, `GatewaySession`, and so on), and fcitx5 and IBus each write only an adapter layer.
 
-TSF 的特点:文本服务(TIP)是进程内 COM 组件,在宿主应用的 UI 线程上被调用;按键走 `ITfKeyEventSink`,先 `OnTestKeyDown` 问吃不吃,再 `OnKeyDown`;改文本必须在编辑会话里;系统不提供候选窗,输入法自己画。
+Characteristics of TSF: a text service (TIP) is an in-process COM component, called on the UI thread of the host application; keys arrive through `ITfKeyEventSink`, first asking `OnTestKeyDown` whether the key will be eaten, then `OnKeyDown`; text changes must happen inside an edit session; the system provides no candidate window, so the input method draws its own.
 
-## 决定
+## Decision
 
-1. **两个进程。** `pinshuo-tsf.dll` 是 TIP,只依赖 Windows SDK(`ole32`、`advapi32`、`user32`、`gdi32`),运行库静态链接,不含 gRPC、protobuf、线程。`pinshuo-proxy.exe` 链接 `pinshuo_core`,在里面跑 `PinyinController`,经 gRPC 连 Gateway。每个用户一个代理。
-2. **DLL 与代理之间是命名管道,协议在 `frontends/tsf/src/ipc.h`。** 字节模式管道 `\\.\pipe\pinshuo-tsf-<用户 SID>`,帧是 u32 小端长度加载荷,载荷是 u8 类型加字段。管道用 DACL 限定当前用户和应用容器(商店应用里的 TSF 线程也要连),拒绝远程客户端,第一个实例带 `FILE_FLAG_FIRST_PIPE_INSTANCE` 防止别的进程抢名字。
-3. **同步请求与应答。** DLL 发 `Key`(带 `probe` 标志时只问吃不吃,不产生效果),代理处理时 `PinyinController` 经 `PinyinHost` 产生的预编辑、候选、上屏先收集,应答 `KeyReply` 之前一并发出,DLL 收齐后在**一个编辑会话**里应用。同一次请求里的多次重画只留最后一次。
-4. **按键翻译在 DLL。** 虚拟键翻成 X11 keysym(`PinyinController::key` 认的那一套),修饰键一并送去;带 Shift、Ctrl、Alt、Super 的键交还应用,规则与 fcitx5、IBus 一致。`OnTestKeyDown` 用 `probe` 问代理,不在 DLL 里复制分流规则;按下时吃掉的键,抬起也吃掉。
-5. **候选窗画在 DLL 里(GDI),直到界面辅助进程移植到 Windows。** 不抢焦点、置顶、点击选词,位置取 `ITfContextView::GetTextExt`。组合文字用 TSF 的组合(`ITfComposition`)放进应用,所以应用看到的预编辑和上屏都是标准的。
-6. **Gateway 地址沿用 `PINSHUO_GATEWAY_ADDR`。** Windows 上只用回环 TCP `127.0.0.1:端口`(0002 的预期)。代理没有环境变量时读 `%APPDATA%\pinshuo\gateway-addr` 的第一行(DLL 拉起的代理继承的是宿主应用的环境,用户级环境变量不一定到得了)。两处都没有就明确报错退出,不用默认地址。
-7. **DLL 拉起代理。** 第一次按键连不上管道时,DLL 从自己所在目录启动 `pinshuo-proxy.exe`(脱离宿主的作业对象,五秒内不重复拉起),最多等两秒。连不上或超时,键交还应用,用户照常打英文。
-8. **注册不等于启用。** `RegisterProfile` 的 `bEnabledByDefault` 为 `FALSE`:传 `TRUE` 时系统会把 DLL 装进该语言下所有正在运行的应用(实测进了别人的 Compass 和 Windows Terminal,直到它们退出都占着 DLL 文件)。用户在系统设置里自己添加;测试用 `TF_IPPMF_ENABLEPROFILE` 启用,但它写进用户账户,所以测试自己撤销,卸载时也清 `HKCU` 里的条目。
-9. **只有 x64 的 DLL。** 注册在 `HKLM`,用 `regsvr32`(需要管理员)。32 位应用里加载不到它,这是已知缺口。
-10. **`pinshuo_core` 在 Windows 上是静态库。** 0004 把它做成共享库,是因为生成的 protobuf 描述符在一个进程里只能注册一份,而 fcitx5 的两个插件在同一进程。Windows 上只有代理进程链接它,由结构保证只有一份,不必给每个类加导出标记。
+1. **Two processes.** `pinshuo-tsf.dll` is the TIP. It depends only on the Windows SDK (`ole32`, `advapi32`, `user32`, `gdi32`), statically links its runtime, and contains no gRPC, protobuf, or threads. `pinshuo-proxy.exe` links `pinshuo_core`, runs `PinyinController` inside, and connects to the Gateway over gRPC. One proxy per user.
+2. **Named pipe between the DLL and the proxy; the protocol is in `frontends/tsf/src/ipc.h`.** A byte-mode pipe `\\.\pipe\pinshuo-tsf-<user SID>`; frames are a little-endian u32 length followed by a payload, which is a u8 type followed by fields. A DACL on the pipe limits access to the current user and to application containers (TSF threads in Store apps also need to connect); remote clients are refused; the first instance carries `FILE_FLAG_FIRST_PIPE_INSTANCE` to prevent other processes from grabbing the name.
+3. **Synchronous request and reply.** The DLL sends `Key` (with the `probe` flag set, it asks only whether the key will be eaten, producing no effect). While handling it, the proxy collects the preedit, candidates, and commits that `PinyinController` produces through `PinyinHost`, and emits them all before replying `KeyReply`; the DLL, once it has everything, applies them in **one edit session**. If the same request causes several redraws, only the last one is kept.
+4. **Key translation is in the DLL.** Virtual keys are translated into X11 keysyms (the set that `PinyinController::key` recognizes), and modifier keys are sent along. Keys with Shift, Ctrl, Alt, or Super are handed back to the application, with rules consistent with fcitx5 and IBus. `OnTestKeyDown` asks the proxy with `probe`, and does not copy the routing rules into the DLL. A key eaten on press is also eaten on release.
+5. **The candidate window is drawn in the DLL (GDI), until the UI helper process is ported to Windows.** It does not steal focus, stays on top, and picks candidates on click; its position comes from `ITfContextView::GetTextExt`. Composition text goes into the application through TSF's composition (`ITfComposition`), so the preedit and commit seen by the application are both standard.
+6. **The Gateway address keeps using `PINSHUO_GATEWAY_ADDR`.** On Windows only loopback TCP `127.0.0.1:port` is used (as ADR 0002 anticipated). If the proxy has no environment variable, it reads the first line of `%APPDATA%\pinshuo\gateway-addr` (a proxy launched by the DLL inherits the host application's environment, and a user-level environment variable may not reach it). If neither is present, it exits with a clear error and does not fall back to a default address.
+7. **The DLL launches the proxy.** When the first key cannot connect to the pipe, the DLL starts `pinshuo-proxy.exe` from its own directory (detached from the host's job object, and not relaunched within five seconds), and waits up to two seconds. If it cannot connect or times out, the key is handed back to the application, and the user keeps typing English as usual.
+8. **Registration is not activation.** `bEnabledByDefault` of `RegisterProfile` is `FALSE`: passing `TRUE` makes the system load the DLL into every running application in that language (observed in practice: it entered other people's Compass and Windows Terminal, which kept the DLL file locked until they exited). The user adds it in system settings. Tests enable it with `TF_IPPMF_ENABLEPROFILE`, but that writes to the user account, so tests revert it themselves, and uninstall also clears the entries under `HKCU`.
+9. **Only an x64 DLL.** Registration is in `HKLM`, using `regsvr32` (requires administrator). It cannot be loaded into 32-bit applications; this is a known gap.
+10. **`pinshuo_core` is a static library on Windows.** ADR 0004 made it a shared library because the generated protobuf descriptors can be registered only once per process, and the two fcitx5 plugins are in the same process. On Windows only the proxy process links it, so the structure guarantees there is only one copy, and no export markers are needed on each class.
 
-## 后果
+## Consequences
 
-- 放弃了:DLL 里直接带 gRPC(进每个应用,体积、依赖和崩溃面都不可接受);每个应用一个代理(会话和语音状态无处共享)。
-- 要付出:每个按键两次管道往返(探测加处理),在本机管道上是亚毫秒级,但代理里所有连接共用一个线程,Gateway 慢(后端超时 700 毫秒)时所有应用的输入一起慢。IBus 引擎进程也是这个模型,先接受,量出问题再拆。
-- 要负责:代理的单实例、代理崩溃后的重连(DLL 下次按键重连并重新拉起)、管道的访问控制。
-- `OnTestKeyDown` 说吃、`OnKeyDown` 实际交还(例如 Gateway 对某个键回未处理)时,键仍到应用,这是 TSF 允许的。
+- Given up: gRPC directly inside the DLL (it would enter every application, and the size, dependencies, and crash surface would be unacceptable); one proxy per application (session and voice state would have nowhere to be shared).
+- Costs: each keystroke makes two pipe round trips (the probe and the handling). On a local pipe this is sub-millisecond, but all connections in the proxy share one thread, so when the Gateway is slow (the backend timeout is 700 ms), input in every application slows down together. The IBus engine process also uses this model; it is accepted for now and will be split if the measured problems warrant it.
+- Responsibilities: the proxy's single-instance property, reconnecting after a proxy crash (the DLL reconnects and relaunches it on the next key), and the access control of the pipe.
+- When `OnTestKeyDown` says it will eat a key but `OnKeyDown` actually hands it back (for example, the Gateway returns "not handled" for that key), the key still reaches the application; TSF allows this.
 
-## 后续
+## Follow-ups
 
-- 语音:需要代理主动推送(`SessionEvents` 的结果、定时器),DLL 要有读线程和隐藏窗口把消息送回 UI 线程,再请求异步编辑会话。协议里 `Msg` 留了空间,`ipc.h` 顶部写明了现在没有推送。
-- 界面辅助进程(0005、0006)在 Windows 上的壳:`UiClient` 在 Windows 上不拉起也不连(`uiConfigFromEnvironment` 返回假),Unix 套接字换成什么传输是待定的。
-- 32 位和 ARM64 的 DLL;显示属性(组合文字的下划线,要实现 `ITfDisplayAttributeProvider`);非美式键盘上的标点;安装包和签名;系统托盘和输入法状态区的"设置…";`ITfLangBarItem` 中英文切换;`ITfThreadMgrEventSink` 之外的布局事件(应用移动光标时候选窗跟随)。
-- 0002 的状态:代理经 gRPC(回环 TCP)到**假** Gateway 的整条路径在 Windows 上跑通了(见验证),但没有对真实 Gateway 测过,"延迟"一项也没有量,所以仍是"提议"。
+- Voice: this requires the proxy to push messages on its own (results from `SessionEvents`, timers). The DLL needs a read thread and a hidden window to deliver messages back to the UI thread, and then to request asynchronous edit sessions. The `Msg` in the protocol leaves room for this; the top of `ipc.h` states that there is no push yet.
+- The shell of the UI helper process (ADR 0005, ADR 0006) on Windows: `UiClient` neither launches nor connects on Windows (`uiConfigFromEnvironment` returns false), and what transport replaces the Unix socket is undecided.
+- 32-bit and ARM64 DLLs; display attributes (the underline of composition text, which requires implementing `ITfDisplayAttributeProvider`); punctuation on non-US keyboards; the installer and signing; "Settings…" in the system tray and the input method status area; Chinese/English switching through `ITfLangBarItem`; layout events other than `ITfThreadMgrEventSink` (the candidate window following the cursor when the application moves it).
+- ADR 0002's status: the full path from the proxy over gRPC (loopback TCP) to a **fake** Gateway has been run on Windows (see the verification), but it has not been tested against the real Gateway, and latency has not been measured, so it stays "Proposed."
 
-## 验证
+## Verification
 
-见 `frontends/tsf/README.md` 的"验证记录"。
+See the "Verification record" section of `frontends/tsf/README.md`.

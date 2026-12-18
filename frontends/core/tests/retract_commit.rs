@@ -1,5 +1,5 @@
-//! 刚上屏就按退格(决策 0037):前端只在"上屏之后的下一个键恰好是退格、且没有组合"时,
-//! 向 Gateway 发一次带撤销标志的 `PinyinReset`;退格本身仍交还应用。敏感字段的只带字段类型的上下文随第一个键发出。
+//! Backspace right after a commit (decision 0037): the frontend sends one `PinyinReset` with an undo flag to the Gateway only when the next key after a commit is exactly backspace and there is no composition;
+//! the backspace itself is still passed back to the application. A context for a sensitive field, carrying only its field type, is sent with the first key.
 
 mod common;
 
@@ -21,15 +21,15 @@ fn retracts(c: &Ctx) -> Vec<bool> {
 
 #[test]
 fn retract_flag_is_sent_only_for_the_immediate_backspace() {
-    // 上屏后马上退格:发一次撤销,退格交还应用。
+    // Backspace right after a commit: send one undo; the backspace is passed back to the application.
     let c = Ctx::new();
     commit_ni(&c);
     c.gw.pinyin_reset.push(reset_ok());
-    assert!(!c.press("BackSpace"), "退格仍交给应用");
+    assert!(!c.press("BackSpace"), "backspace is still handed to the application");
     assert_eq!(retracts(&c), vec![true]);
     assert_eq!(c.gw.calls_of("PinyinReset")[0].session_id, "s-1");
 
-    // 再退一次:窗口已经过去,不再发。
+    // Backspace again: the window has passed, so nothing is sent.
     assert!(!c.press("BackSpace"));
     assert_eq!(c.gw.count("PinyinReset"), 1);
 }
@@ -38,7 +38,7 @@ fn retract_flag_is_sent_only_for_the_immediate_backspace() {
 fn another_key_between_the_commit_and_backspace_closes_the_window() {
     let c = Ctx::new();
     commit_ni(&c);
-    // 中间按了一个交还应用的键(方向键)。
+    // A key that is passed back to the application (arrow key) is pressed in between.
     assert!(!c.press("Left"));
     assert!(!c.press("BackSpace"));
     assert_eq!(c.gw.count("PinyinReset"), 0);
@@ -59,11 +59,11 @@ fn a_failing_retract_does_not_block_the_backspace() {
     let c = Ctx::new();
     commit_ni(&c);
     c.gw.pinyin_reset.push(Scripted::down(tonic::Code::Unavailable, pb::PinyinResetResponse { outcome: None }));
-    assert!(!c.press("BackSpace"), "撤销失败也不吞退格");
+    assert!(!c.press("BackSpace"), "a failed undo also does not swallow the backspace");
     assert_eq!(retracts(&c), vec![true]);
     assert!(
         c.host.warns.borrow().iter().any(|l| l.contains("PinyinReset")),
-        "失败记一条警告"
+        "a failure logs one warning"
     );
 }
 
@@ -76,7 +76,7 @@ fn a_sensitive_kind_only_context_rides_on_the_first_key() {
         ));
     c.type_ni(1);
     let keys = c.gw.calls_of("PinyinKey");
-    let first = keys[0].context.as_ref().expect("敏感字段的类型随第一个键发出");
+    let first = keys[0].context.as_ref().expect("the sensitive field type is sent with the first key");
     assert_eq!(first.field_kind, pb::InputFieldKind::Sensitive as i32);
     assert!(first.app_id.is_empty() && first.before_cursor.is_empty());
     assert!(keys[1].context.is_none());

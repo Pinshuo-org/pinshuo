@@ -1,18 +1,18 @@
-# 拼说 libime 后端容器(backends/libime,原型)。libime(fcitx5 的拼音库)驱动,只声明拼音能力。
+# Pinshuo libime backend container (backends/libime, prototype). Driven by libime (fcitx5's pinyin library); declares only the pinyin capability.
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run in the repository root repos/pinshuo; the context is the repository root; rootless podman):
 #   podman build -f backends/libime/Containerfile -t pinshuo-backend-libime:local .
 #
-# 镜像里是二进制加 Fedora 的 libime、libime-data(系统拼音词库 sc.dict 和语言模型 zh_CN.lm),动态链接。
-# libime 是 LGPL-2.1-or-later,发行版包原样安装,不改、不静态链接,适配代码仍是 Apache-2.0(决策 0031)。
-# 运行镜像不带完整的 Fedora 基础层,只用 dnf --installroot 装 libime 和 libime-data,再从 scratch 起;入口是二进制本身,镜像里没有 shell。
+# The image holds the binary plus Fedora's libime and libime-data (the system pinyin dictionary sc.dict and language model zh_CN.lm), dynamically linked.
+# libime is LGPL-2.1-or-later. The distribution package is installed as-is, not modified or statically linked; the adapter code remains Apache-2.0 (decision 0031).
+# The runtime image has no full Fedora base layer: it installs only libime and libime-data with dnf --installroot, then starts from scratch. The entrypoint is the binary itself; the image has no shell.
 
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
-# ---- 工具链阶段:Rust、C++ 编译器、libime 和 fcitx-utils 的开发包。测试脚本(tests/run-in-container.sh)也用这一阶段 ----
+# ---- Toolchain stage: Rust, a C++ compiler, and the libime and fcitx-utils development packages. The test script (tests/run-in-container.sh) also uses this stage ----
 FROM ${BASE_IMAGE} AS toolchain
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (3-second probe; skipped automatically on the internet and in CI, and no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -20,16 +20,16 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+# zchunk=False: the mirror's zchunk metadata sometimes fails to read (Checksum error ... Unable to read zchunk lead); turning it off uses the full metadata instead.
 RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install rust cargo gcc gcc-c++ libime-devel libime-data fcitx5-devel \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
-# ---- 构建阶段 ----
+# ---- Build stage ----
 FROM toolchain AS build
 WORKDIR /src
 COPY . .
-# 健康检查程序属于根工作区(tools/pinshuo-healthcheck),这里的后端是独立工作区,所以单独构建一次。
+# The health-check program belongs to the root workspace (tools/pinshuo-healthcheck); this backend is an independent workspace, so it is built separately here.
 WORKDIR /src
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-healthcheck,sharing=locked \
@@ -42,10 +42,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     cargo build --profile container --locked \
     && install -D -m 0755 target/container/pinshuo-backend-libime /out/pinshuo-backend-libime
 
-# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+# ---- Minimal root filesystem: install only the packages needed at runtime (no weak dependencies, no docs), then clear the package cache ----
 FROM ${BASE_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (3-second probe; skipped automatically on the internet and in CI, and no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -53,14 +53,14 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
-# releasever 取自基础镜像,--build-arg BASE_IMAGE 换成别的 Fedora 版本时也对得上。
+# zchunk=False: the mirror's zchunk metadata sometimes fails to read (Checksum error ... Unable to read zchunk lead); turning it off uses the full metadata instead.
+# releasever comes from the base image, so it still matches when --build-arg BASE_IMAGE switches to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       install libime libime-data \
     && dnf --installroot=/rootfs --use-host-config clean all \
     && install -d /rootfs/usr/share/pinshuo \
-    && { echo '# 构建镜像时从 rootfs 的 rpm 数据库取的版本;后端启动时读它,写进能力声明的 software.pinshuo.dev/*'; \
+    && { echo '# Version taken from the rootfs rpm database when the image is built; the backend reads it at startup and writes it into the capability declaration as software.pinshuo.dev/*'; \
          echo "version=libime $(rpm --root /rootfs -q libime --qf '%{VERSION}-%{RELEASE}')"; \
          echo "data-version=libime-data $(rpm --root /rootfs -q libime-data --qf '%{VERSION}-%{RELEASE}')"; \
          echo 'source=rpm-at-image-build'; } > /rootfs/usr/share/pinshuo/software.txt \
@@ -70,13 +70,13 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
     && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo
 
-# ---- 运行阶段:最小根文件系统加 libime 运行库和数据,二进制,非 root 运行 ----
+# ---- Runtime stage: minimal root filesystem plus the libime runtime libraries and data, the binary, running as non-root ----
 FROM scratch
 COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-libime /usr/local/bin/pinshuo-backend-libime
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
-# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,Gateway 到点经 <id>.ctl 让它只重启引擎进程。--control auto 从 CMD 的 --listen 推出控制 socket 名。
+# Supervisor (tools/pinshuo-init, decision 0051): runs as PID 1; when Gateway asks through <id>.ctl, it restarts only the engine process. --control auto derives the control socket name from --listen in CMD.
 COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 USER pinshuo
 ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-backend-libime"]

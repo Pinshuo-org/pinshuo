@@ -1,10 +1,10 @@
-# 拼说记录中心容器(records/,决策 0050):Rust 的只读 API 加 React 统计页面,读收集服务写下的事件文件。
+# Pinshuo records center container (records/, decision 0050): the read-only Rust API plus the React statistics page, reading the event files written by the collector.
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run at the repo root repos/pinshuo; the context is the repo root; rootless podman):
 #   podman build -f records/Containerfile -t pinshuo-records:local .
 #
-# 数据目录只读挂 /var/lib/pinshuo-collector(和收集服务的数据目录是同一个),容器里监听 0.0.0.0:8787;
-# 没有认证,所以 compose 只把端口发布到宿主的回环。镜像里没有 shell,入口是二进制本身。基础层的做法与收集服务相同。
+# The data directory is mounted read-only at /var/lib/pinshuo-collector (the same directory the collector uses); inside the container it listens on 0.0.0.0:8787;
+# There is no authentication, so compose publishes the port only to the host's loopback. The image has no shell; the entrypoint is the binary itself. The base layers are built the same way as the collector's.
 
 ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
 ARG WEB_BUILDER_IMAGE=docker.io/library/node:22-bookworm-slim
@@ -27,8 +27,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && install -D -m 0755 target/container/pinshuo-records /out/pinshuo-records
 
 FROM ${RUNTIME_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. Fedora package cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (a 3-second probe; skipped automatically on the internet and in CI, and no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -61,7 +61,7 @@ USER pinshuo
 WORKDIR /home/pinshuo
 EXPOSE 8787
 
-# 收到 SIGINT 或 SIGTERM 会等手头的请求答完再退出。
+# On SIGINT or SIGTERM it finishes the requests in hand before exiting.
 STOPSIGNAL SIGINT
 
 ENTRYPOINT ["/usr/local/bin/pinshuo-records"]

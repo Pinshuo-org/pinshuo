@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# 用真实万象数据在容器里跑万象后端,并经 gRPC 打字验证。结果要人工看,不属于自动门禁。
+# Runs the Wanxiang backend in a container with real Wanxiang data and verifies it by typing over gRPC. Results should be checked by a person; this is not an automatic gate.
 #
-# 用法:
-#   backends/wanxiang/tests/smoke-real-wanxiang.sh <万象数据目录> [方案标识]
+# Usage:
+#   backends/wanxiang/tests/smoke-real-wanxiang.sh <Wanxiang data dir> [scheme id]
 #
-# <万象数据目录> 是一份万象方案(含 wanxiang.schema.yaml、lua/、wanxiang-lts-zh-hans.gram 等)的拷贝。
-# 第二个参数是方案标识,默认 wanxiang;验证雾凇、白霜传 rime_ice、rime_frost(数据用 scripts/prepare-rime-data.sh 准备)。
-# 环境变量 PINSHUO_SMOKE_CARGO_VOLUME、PINSHUO_SMOKE_TARGET_VOLUME 可以换掉 cargo 缓存卷和构建产物卷,
-# 避免和同时在跑的别的测试共用一个卷。
-# 它会被挂成容器里的可写用户目录:部署产物 build/ 和用户词库会写进去,所以请用专用拷贝,不要指向正在用的目录。
-# 首次运行要部署万象方案,可能要十几秒到几分钟。
+# <Wanxiang data dir> is a copy of a Wanxiang scheme (containing wanxiang.schema.yaml, lua/, wanxiang-lts-zh-hans.gram, etc.).
+# The second argument is the scheme id, default wanxiang; to verify Rime Ice and Rime Frost (rime_ice, rime_frost), prepare the data with scripts/prepare-rime-data.sh.
+# The environment variables PINSHUO_SMOKE_CARGO_VOLUME and PINSHUO_SMOKE_TARGET_VOLUME can replace the cargo cache volume and the build output volume,
+# to avoid sharing volumes with other tests running at the same time.
+# It is mounted as the container's writable user directory: deployment output build/ and the user dictionary are written there, so use a dedicated copy and do not point it at a directory in use.
+# The first run deploys the Wanxiang scheme, which can take from over ten seconds to several minutes.
 set -euo pipefail
 
-data=${1:?用法: smoke-real-wanxiang.sh <万象数据目录> [方案标识]}
+data=${1:?usage: smoke-real-wanxiang.sh <Wanxiang data dir> [scheme id]}
 schema=${2:-wanxiang}
-[ -f "$data/$schema.schema.yaml" ] || { echo "$data 里没有 $schema.schema.yaml" >&2; exit 2; }
+[ -f "$data/$schema.schema.yaml" ] || { echo "$data has no $schema.schema.yaml" >&2; exit 2; }
 cargo_volume=${PINSHUO_SMOKE_CARGO_VOLUME:-pinshuo-wanxiang-cargo}
 target_volume=${PINSHUO_SMOKE_TARGET_VOLUME:-pinshuo-wanxiang-target}
 

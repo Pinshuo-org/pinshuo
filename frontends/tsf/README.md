@@ -1,165 +1,165 @@
-# Windows 前端(Rust)
+# Windows frontend (Rust)
 
-拼音输入法在 Windows 上的前端:一个薄 TSF DLL 加一个代理进程。架构见决策 [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md),实现语言改为 Rust 见 [0016](../../docs/decisions/0016-windows-frontend-in-rust.md)。这里没有 C++;原来的 C++ 实现(约 2800 行加 CMake 和 vcpkg 构建)已删除,留在 git 历史里。
+The pinyin input method's frontend on Windows: a thin TSF DLL plus a proxy process. The architecture is in decision [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md), and the switch to Rust is in [0016](../../docs/decisions/0016-windows-frontend-in-rust.md). There is no C++ here: the original C++ implementation (about 2800 lines plus a CMake and vcpkg build) has been deleted and remains in git history.
 
-第一版只含拼音,语音不在这里。候选卡片、悬浮工具栏和托盘由界面辅助进程 `pinshuo-ui.exe`(`frontends/ui`,Rust + Qt Quick)画,代理经命名管道上的 gRPC(`UiService.Session`)与它通信,协议和 Linux 上相同;辅助进程不可用时回到 GDI 候选窗(见下面的“界面辅助进程”)。
+The first version contains only pinyin; voice is not here. The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
 
-## 布局
+## Layout
 
-独立的 Cargo 工作区(和 `frontends/ui` 一样不属根工作区:这些 crate 只在 Windows 上有意义,根工作区的 `cargo build --workspace` 要在 Linux 上通过)。
+A standalone Cargo workspace (like `frontends/ui`, it is not part of the root workspace: these crates only make sense on Windows, and the root workspace's `cargo build --workspace` must pass on Linux).
 
-| 目录 | 产物 | 内容 |
+| Directory | Artifact | Contents |
 | --- | --- | --- |
-| `ipc/` | 库 | DLL 与代理之间的线协议。帧是 u32 小端长度加载荷,载荷是 u8 类型加字段;字节与旧 C++ `ipc.h` 一致,由 C++ 编译出的黄金字节测过 |
-| `proxy/` | `pinshuo-proxy.exe` | 拼音状态机、Gateway 客户端(tonic)、命名管道服务端。逻辑与传输分开:逻辑在 Linux 上用 TCP 回环测,Windows 上才用命名管道 |
-| `dll/` | `pinshuo_tsf.dll` | TSF 文本服务:按键、编辑会话、组合、GDI 候选窗、代理客户端、注册。只依赖系统库,不带 gRPC |
-| `desktop-test/` | `desktop-test.exe`、`fake-gateway.exe` | 端到端测试:假 Gateway 加一个真实窗口里的真 TSF |
-| `scripts/` | | `build.sh`(Linux 上交叉构建)、`register.ps1`(注册和卸载)、`desktop-test.ps1`(端到端测试,`-Ui` 带上辅助进程) |
-| `installer/` | `pinshuo-windows-<架构>-setup.exe` | NSIS 安装器脚本;`scripts/build-installer.sh` 构建,`scripts/sign.sh` 是签名钩子 |
+| `ipc/` | library | Wire protocol between the DLL and the proxy. A frame is a u32 little-endian length plus payload; the payload is a u8 type plus fields. The bytes match the old C++ `ipc.h`, verified by golden bytes produced by the C++ build |
+| `proxy/` | `pinshuo-proxy.exe` | Pinyin state machine, Gateway client (tonic), named pipe server. Logic and transport are separate: the logic is tested on Linux over TCP loopback, and the named pipe is only used on Windows |
+| `dll/` | `pinshuo_tsf.dll` | TSF text service: keys, edit sessions, composition, GDI candidate window, proxy client, registration. Depends only on system libraries; no gRPC |
+| `desktop-test/` | `desktop-test.exe`, `fake-gateway.exe` | End-to-end tests: a fake Gateway plus the real TSF in a real window |
+| `scripts/` | | `build.sh` (cross-build on Linux), `register.ps1` (register and unregister), `desktop-test.ps1` (end-to-end test; `-Ui` brings the helper process) |
+| `installer/` | `pinshuo-windows-<arch>-setup.exe` | NSIS installer script; built by `scripts/build-installer.sh`; `scripts/sign.sh` is the signing hook |
 
-DLL 只依赖系统库、静态链接 C 运行库、不开线程。panic 不能穿出 COM 边界和窗口过程:每个入口都包了 `catch_unwind`,所以 release profile 必须保持 `panic = "unwind"`(在工作区根的 `Cargo.toml`)。
+The DLL depends only on system libraries, statically links the C runtime, and starts no threads. Panics must not cross the COM boundary or the window procedure: every entry point is wrapped in `catch_unwind`, so the release profile must keep `panic = "unwind"` (in the workspace root `Cargo.toml`).
 
-## 构建
+## Build
 
-在 Linux 上交叉编译,需要 `cargo-xwin` 和 Windows 目标(`rustup target add x86_64-pc-windows-msvc` 等),不需要 Windows、Visual Studio、vcpkg。
+Cross-compiling on Linux requires `cargo-xwin` and the Windows targets (`rustup target add x86_64-pc-windows-msvc` etc.). Windows, Visual Studio and vcpkg are not needed.
 
 ```bash
 cd frontends/tsf
-cargo test --workspace            # Linux 上的逻辑和管道级测试
-scripts/build.sh                  # x86_64,产物在 dist/x86_64/
-scripts/build.sh i686 aarch64     # 其他架构
+cargo test --workspace            # logic and pipe-level tests on Linux
+scripts/build.sh                  # x86_64, output in dist/x86_64/
+scripts/build.sh i686 aarch64     # other architectures
 ```
 
-32 位和 ARM64 要多下 SDK 库,脚本里已经设了 `XWIN_ARCH`。`dist/` 已被忽略。
+32-bit and ARM64 need extra SDK libraries; the script already sets `XWIN_ARCH`. `dist/` is ignored.
 
-## 界面辅助进程
+## UI helper process
 
-和 Linux 的 fcitx5、IBus 前端一样,代理复用 `frontends/core` 的 `UiClient`、`CardView`、`StatusWatcher`:
+As with the Linux fcitx5 and IBus frontends, the proxy reuses `UiClient`, `CardView` and `StatusWatcher` from `frontends/core`:
 
-- **候选卡片**:代理在 `conn.rs` 里把拼音状态交给 `CardView`,DLL 用 `ToProxy::Caret` 把光标矩形(`GetTextExt`,换算成屏幕物理像素)告诉代理,辅助进程再换算成 Qt 逻辑坐标并摆在光标旁边。辅助进程确认显示后(`SceneResult` SHOWN),代理在 `RenderState.card` 里告诉 DLL 让位:DLL 隐藏 GDI 候选窗,并改用“虚拟组合”——不再保持 TSF 组合(Win32 的 EDIT 会终止空组合),只记着当前输入上下文轮询推送,上屏在选区处插入。辅助进程没连上、超时或掉线,DLL 回到真实的 TSF 组合和 GDI 候选窗。
-- **悬浮工具栏**:输入框获得焦点(或在已有焦点的输入框里激活拼说)时 DLL 发 `Focus`,代理让辅助进程显示工具栏,失焦收起。
-- **托盘**:代理起来就用 `StatusWatcher` 读 Gateway 的 `WatchStatus` 交给辅助进程(`PINSHUO_UI_TRAY=off` 关)。
-- **拉起**:代理在第一次获得焦点时连管道,连不上就拉起 `pinshuo-ui.exe`(先找代理所在目录,再找 `PATH`;`PINSHUO_UI_BIN` 可改,设成空不拉起;`PINSHUO_UI=off` 整个关掉;`PINSHUO_UI_SOCKET` 改管道名,默认 `\\.\pipe\pinshuo-ui-<用户名>`)。Qt 冷启动要几秒,辅助进程连上时第一次组合已经开始,代理每 400 毫秒看一次(最多 16 秒),连上就把正在进行的组合画成卡片。
-- **打包**:`frontends/ui/scripts/package-windows.ps1` 在 Windows 上构建辅助进程并用 `windeployqt` 收好 Qt 库,把产物目录放到代理旁边即可。
+- **Candidate card**: in `conn.rs` the proxy hands the pinyin state to `CardView`. The DLL tells the proxy the caret rectangle with `ToProxy::Caret` (`GetTextExt`, converted to screen physical pixels), and the helper process converts it to Qt logical coordinates and places the card beside the caret. Once the helper confirms it is shown (`SceneResult` SHOWN), the proxy tells the DLL in `RenderState.card` to yield: the DLL hides the GDI candidate window and switches to a "virtual composition". It no longer keeps a TSF composition (Win32 EDIT would end an empty composition); it only records the current input context and polls for pushes, and commits are inserted at the selection. If the helper is not connected, times out or drops off, the DLL returns to the real TSF composition and the GDI candidate window.
+- **Floating toolbar**: when an input box gets focus (or Pinshuo is activated in an input box that already has focus), the DLL sends `Focus`, and the proxy has the helper show the toolbar; it hides on focus loss.
+- **Tray**: once the proxy starts, it uses `StatusWatcher` to read the Gateway's `WatchStatus` and hand it to the helper process (`PINSHUO_UI_TRAY=off` turns this off).
+- **Launch**: the proxy connects to the pipe on the first focus; if that fails, it launches `pinshuo-ui.exe` (it looks first in the proxy's directory, then `PATH`; `PINSHUO_UI_BIN` changes this, and an empty value does not launch; `PINSHUO_UI=off` turns the whole thing off; `PINSHUO_UI_SOCKET` changes the pipe name, default `\\.\pipe\pinshuo-ui-<user name>`). Qt cold start takes several seconds, and the first composition has already started when the helper connects, so the proxy checks every 400 ms (up to 16 seconds) and draws the ongoing composition as a card once connected.
+- **Packaging**: `frontends/ui/scripts/package-windows.ps1` builds the helper on Windows and collects the Qt libraries with `windeployqt`; put the output directory next to the proxy.
 
-端到端测试加 `-Ui <产物目录>` 就测这一整套(见下)。
+The end-to-end test with `-Ui <output directory>` tests this whole set (see below).
 
-## 测试
+## Tests
 
-Linux(`cargo test --workspace`):
+Linux (`cargo test --workspace`):
 
-| 范围 | 测试数 |
+| Scope | Test count |
 | --- | --- |
-| `ipc`:黄金字节、垃圾输入、帧长度限制、非法 UTF-8 | 5 |
-| `dll` 的纯函数:虚拟键到 keysym、UTF-8 到 UTF-16 偏移 | 8 |
-| `proxy`:3 单元、14 行为(协议错误、效果顺序、`UNKNOWN_SESSION`、`composition_lost`、清理、超时,以及 5 个拼音事件流推送:候选更新、组合丢弃、组合结束后忽略、老 Gateway、断开时放手订阅)、3 二进制、7 个管道场景 | 27 |
-| `desktop-test`:假 Gateway 的应答脚本、能力、写地址文件 | 4 |
+| `ipc`: golden bytes, garbage input, frame length limits, invalid UTF-8 | 5 |
+| `dll` pure functions: virtual key to keysym, UTF-8 to UTF-16 offsets | 8 |
+| `proxy`: 3 unit, 14 behavior (protocol errors, effect order, `UNKNOWN_SESSION`, `composition_lost`, cleanup, timeouts, and 5 pinyin event stream push cases: candidate update, composition drop, ignored after composition ends, old Gateway, releasing the subscription on disconnect), 3 binary, 7 pipe scenarios | 27 |
+| `desktop-test`: fake Gateway answer script, capabilities, writing the address file | 4 |
 
-7 个管道场景逐条移植自旧 C++ 的 `pipe-harness`(`compose`、`modifiers-and-release`、`focus-out`、`pick-row`、`disconnect-cleans-up`、`two-connections`、`gateway-failure`,35 条断言,另加一条"先 Reset 再 CloseSession"的顺序断言)。
+The 7 pipe scenarios are ported one-to-one from the old C++ `pipe-harness` (`compose`, `modifiers-and-release`, `focus-out`, `pick-row`, `disconnect-cleans-up`, `two-connections`, `gateway-failure`; 35 assertions, plus one order assertion that Reset comes before CloseSession).
 
-Windows(交叉编译出 exe,在真实 Windows 上跑):
+Windows (cross-compiled to exe, run on real Windows):
 
-- **代理的管道测试**,`proxy/tests/winpipe.rs`(`cfg(windows)`),13 个。管道名唯一,不碰真实管道。用 `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p pinshuo-tsf-proxy` 编出测试 exe。覆盖:Hello 往返与完整按键往返;同名第二个监听器被拒(`FILE_FLAG_FIRST_PIPE_INSTANCE`);名字被别的管道先占时监听被拒;DACL 只有当前用户和 AppContainer,没有 Everyone、匿名、已验证用户或 Users;低完整性标签;经 `\\主机名\pipe\…` 的回环访问被拒;坏帧、版本不对、方向不对、半截帧只断那一条连接;断开后先 Reset 再 CloseSession 且监听器继续工作;两条并发连接互不串扰;用与 DLL 相同的 `SECURITY_IDENTIFICATION` 打开仍能通信;停服后管道名释放;单实例互斥量(这一个默认 `#[ignore]`,因为互斥量名写死在源码里,会占真实的互斥量,要加 `--include-ignored` 才跑)。
-- **端到端桌面测试**,`scripts/desktop-test.ps1`:真 TSF、真 DLL、DLL 自己拉起的真代理、假 Gateway。9 条断言:窗口在前台、`ActivateProfile` 成功、组合期间缓冲区为空(预编辑是 TSF 组合)、候选窗可见、数字 1 上屏"你好"、候选窗收起、无组合时空格交还应用、测试撤销自己的启用。它只对测试进程激活拼说(`TF_IPPMF_FORPROCESS`),不改用户的默认输入法。必须在交互式桌面会话里跑,窗口会在桌面上出现几秒钟并敲键,期间不要碰键盘。带 45 秒看门狗:超时就截屏、记下最后一步并以 99 退出,不会把窗口永远留在桌面上。
+- **Proxy pipe tests**, `proxy/tests/winpipe.rs` (`cfg(windows)`), 13 tests. Pipe names are unique and do not touch the real pipe. Build the test exe with `cargo xwin test --no-run --target x86_64-pc-windows-msvc -p pinshuo-tsf-proxy`. Coverage: Hello round trip and a full key round trip; a second listener with the same name is refused (`FILE_FLAG_FIRST_PIPE_INSTANCE`); listening is refused when another pipe took the name first; the DACL has only the current user and AppContainer, no Everyone, anonymous, authenticated users or Users; low integrity label; loopback access via `\\hostname\pipe\…` is refused; bad frames, wrong version, wrong direction and half frames disconnect only that connection; after a disconnect, Reset then CloseSession, and the listener keeps working; two concurrent connections do not interfere; communication still works when opened with the same `SECURITY_IDENTIFICATION` as the DLL; the pipe name is released after the service stops; the single-instance mutex (this one is `#[ignore]` by default, because the mutex name is hard-coded in the source and would take the real mutex; run it with `--include-ignored`).
+- **End-to-end desktop test**, `scripts/desktop-test.ps1`: real TSF, real DLL, a real proxy started by the DLL itself, and a fake Gateway. 9 assertions: the window is in the foreground, `ActivateProfile` succeeds, the buffer is empty during composition (the preedit is a TSF composition), the candidate window is visible, digit 1 commits "你好", the candidate window hides, with no composition a space goes back to the application, and the test undoes its own enabling. It activates Pinshuo only for the test process (`TF_IPPMF_FORPROCESS`) and does not change the user's default IME. It must run in an interactive desktop session; the window appears on the desktop for a few seconds and types keys, so do not touch the keyboard meanwhile. It has a 45-second watchdog: on timeout it takes a screenshot, records the last step and exits with 99, so the window is never left on the desktop forever.
 
-加 `-Ui` 后(`desktop-test.ps1 -Dir … -Out … -Ui <package-windows.ps1 的产物目录>`)再多这些断言:代理自己拉起的辅助进程出现了候选卡片(置顶、点击穿透、不激活)、GDI 候选窗让位、悬浮工具栏出现、卡片摆在光标所在输入框附近、数字 1 上屏、空格交还应用、结束后卡片消失。卡片最多等 12 秒(辅助进程冷启动)。
+With `-Ui` (`desktop-test.ps1 -Dir … -Out … -Ui <package-windows.ps1 output directory>`), these assertions are added: the candidate card appears from the helper process the proxy launched (topmost, click-through, non-activating), the GDI candidate window yields, the floating toolbar appears, the card is placed near the input box where the caret is, digit 1 commits, a space goes back to the application, and the card disappears afterwards. The card waits up to 12 seconds (cold start of the helper).
 
-`register.ps1` 是开发用的就地注册(发行用安装器见上)。注册是就地的:COM 类指向 `-Dir` 里的 `pinshuo_tsf.dll`,所以产物目录之后不能移动或删除。`register.ps1` 要管理员,卸载(`-Unregister`)除了 `HKLM` 的 COM 类和 `CTF\TIP`,也清当前用户下的 `HKCU\Software\Microsoft\CTF\TIP\{CLSID}`。注册不等于启用(`bEnabledByDefault` 为 `FALSE`):传 `TRUE` 时系统会把 DLL 装进该语言下所有正在运行的应用,这些应用不退出就一直占着 DLL 文件。用户在"设置 > 时间和语言 > 语言和区域 > 中文 > 键盘"里自己添加。
+`register.ps1` is in-place registration for development (for release use the installer above). Registration is in place: the COM class points to `pinshuo_tsf.dll` in `-Dir`, so the output directory must not be moved or deleted afterwards. `register.ps1` requires administrator rights; unregistering (`-Unregister`) removes the `HKLM` COM class and `CTF\TIP`, as well as the current user's `HKCU\Software\Microsoft\CTF\TIP\{CLSID}`. Registration is not enabling (`bEnabledByDefault` is `FALSE`): with `TRUE`, the system would load the DLL into every running application in that language, and those applications would keep the DLL file locked until they exit. The user adds it under "Settings > Time & language > Language & region > Chinese > Keyboard" themselves.
 
-## 安装器(NSIS)
+## Installer (NSIS)
 
-发行用安装器,不是 MSIX:包外进程加载不了包里的 DLL,包内的注册也进不了真实的 `HKLM`(决策 [0024](../../docs/decisions/0024-windows-installer-nsis-not-msix.md))。
+A release installer, not MSIX: a process outside the package cannot load a DLL inside it, and registration inside the package cannot reach the real `HKLM` (decision [0024](../../docs/decisions/0024-windows-installer-nsis-not-msix.md)).
 
 ```bash
 cd frontends/tsf
-scripts/build.sh                                    # 先备好 dist/x86_64/
-scripts/build-installer.sh x86_64 [--ui <界面辅助进程目录>] [--version 0.1.0] [--out <目录>]
+scripts/build.sh                                    # prepare dist/x86_64/ first
+scripts/build-installer.sh x86_64 [--ui <UI helper directory>] [--version 0.1.0] [--out <dir>]
 ```
 
-产物是 `pinshuo-windows-<架构>-setup.exe`。需要 `makensis`(`apt install nsis`)。CI 的 `windows` 任务在打 zip 之后构建它,一起挂到 Release。
+The output is `pinshuo-windows-<arch>-setup.exe`. It requires `makensis` (`apt install nsis`). The `windows` CI job builds it after zipping and attaches it to the Release.
 
-| 命令 | 作用 |
+| Command | Effect |
 | --- | --- |
-| `setup.exe` | 图形安装(欢迎、目录、进度、完成),中文和英文两个界面语言,跟随系统 |
-| `setup.exe /S` | 静默安装:不弹窗、不要求重启 |
-| `setup.exe /S /D=C:\Pinshuo` | 指定安装目录(`/D=` 必须是最后一个参数,不加引号) |
-| `"%ProgramFiles%\Pinshuo\uninstall.exe" /S` | 静默卸载;也能在"设置 > 应用"里卸载,`QuietUninstallString` 就是这条 |
+| `setup.exe` | Graphical install (welcome, directory, progress, finish), in Chinese and English UI languages, following the system |
+| `setup.exe /S` | Silent install: no dialogs, no restart prompt |
+| `setup.exe /S /D=C:\Pinshuo` | Install to a given directory (`/D=` must be the last argument, unquoted) |
+| `"%ProgramFiles%\Pinshuo\uninstall.exe" /S` | Silent uninstall; it can also be uninstalled from "Settings > Apps", where `QuietUninstallString` is this command |
 
-退出码:0 成功,1 用户取消,2 系统不是 64 位,3 注册文本服务失败,4 安装目录不安全(盘符根目录、`Program Files` 本身、Windows 目录)。
+Exit codes: 0 success, 1 user cancelled, 2 system is not 64-bit, 3 registering the text service failed, 4 unsafe install directory (drive root, `Program Files` itself, the Windows directory).
 
-安装做的事(`installer/pinshuo.nsi`):结束我们自己的 `pinshuo-proxy.exe` 和 `pinshuo-ui.exe`;复制文件到 `Program Files\Pinshuo`;用 64 位 `regsvr32` 注册 DLL(和 `register.ps1` 一样只注册、不启用);在"应用和功能"登记。升级沿用上次的安装目录。
+What the install does (`installer/pinshuo.nsi`): it stops our own `pinshuo-proxy.exe` and `pinshuo-ui.exe`; copies the files to `Program Files\Pinshuo`; registers the DLL with the 64-bit `regsvr32` (it only registers and does not enable, like `register.ps1`); and records the program under "Apps & features". An upgrade keeps the previous install directory.
 
-**DLL 被占用时的升级**:TSF 会把 DLL 装进各个应用,不退出就一直占着。安装器不覆盖它,而是把旧 DLL 改名成 `pinshuo_tsf.dll.old1`(被占用的文件能改名),写入新 DLL 再注册,旧文件登记在重启时删除。输入法不需要重启就能用;已经打开的应用还在用旧 DLL,重新打开才用上新版本。卸载同理:没删掉的文件用 `RMDir /REBOOTOK` 留到重启时删。
+**Upgrading while the DLL is in use**: TSF loads the DLL into each application, and it stays locked until they exit. The installer does not overwrite it. It renames the old DLL to `pinshuo_tsf.dll.old1` (a locked file can still be renamed), writes the new DLL and registers it, and the old file is marked for deletion on reboot. The IME works without a reboot; applications that are already open keep using the old DLL until they are reopened. Uninstall works the same way: files that cannot be deleted are left for reboot with `RMDir /REBOOTOK`.
 
-**签名:目前不签名,发布的是未签名安装器(决定,见决策 0024)。** 什么都不用配,构建会提示"stays unsigned"并照常出包。以后要签时,`scripts/sign.sh` 是现成的钩子,读环境变量 `PINSHUO_SIGN_CMD`(在 bash 里执行,待签文件路径在 `$PINSHUO_SIGN_FILE`,必须原地签名;例子在脚本头部)。`build-installer.sh` 用它签载荷里自己的 PE 文件(DLL、代理、界面辅助进程),NSIS 的 `!finalize` 和 `!uninstfinalize` 再签卸载器和安装器。没设就只提示、不签;设 `PINSHUO_REQUIRE_SIGN=1` 则没签名就失败(发正式版用)。证书和密码不进仓库:CI 里放在密钥 `PINSHUO_SIGN_CMD`,变量 `PINSHUO_REQUIRE_SIGN`。未签名的后果:Windows 的 SmartScreen 会在运行安装器时警告"未知发布者",用户要点"更多信息 > 仍要运行",UAC 提示里发布者显示"未知"。微软的文档要求第三方输入法必须签名;win01(Windows 11 25H2,Smart App Control 关闭)上实测未签名的 DLL 能注册、能被 TSF 加载并通过端到端测试,但开了 Smart App Control 或企业代码完整性策略的机器可能拦截,这一点没有测过。
+**Signing: currently unsigned. The released installer is unsigned (decision, see decision 0024).** Nothing needs configuring; the build prints "stays unsigned" and produces the package as usual. When signing is wanted later, `scripts/sign.sh` is the ready-made hook. It reads the environment variable `PINSHUO_SIGN_CMD` (run in bash; the path of the file to sign is in `$PINSHUO_SIGN_FILE`; it must sign in place; examples are in the script header). `build-installer.sh` uses it to sign the PE files in the payload (DLL, proxy, UI helper), and the NSIS `!finalize` and `!uninstfinalize` then sign the uninstaller and the installer. If it is not set, the build only prints a notice and does not sign; setting `PINSHUO_REQUIRE_SIGN=1` makes an unsigned build fail (for official releases). Certificates and passwords are not kept in the repo: in CI they live in the secret `PINSHUO_SIGN_CMD` and the variable `PINSHUO_REQUIRE_SIGN`. Consequences of being unsigned: Windows SmartScreen warns about an "unknown publisher" when the installer runs, users must click "More info > Run anyway", and the UAC prompt shows the publisher as "Unknown". Microsoft's documentation requires third-party IMEs to be signed. On win01 (Windows 11 25H2, Smart App Control off), an unsigned DLL registered, was loaded by TSF and passed the end-to-end test. Machines with Smart App Control or an enterprise code integrity policy may block it; this has not been tested.
 
-安装器的验证见下面的"安装器验证记录"。
+See the "Installer verification record" below for installer verification.
 
-## 验证记录
+## Verification record
 
-2026-12-08,在 win01(一台 Windows 桌面)上。
+2026-12-08, on win01 (a Windows desktop).
 
-| 项 | 结果 |
+| Item | Result |
 | --- | --- |
-| 管道测试 `winpipe-tests.exe`(13 个,含被忽略的互斥量那个) | 全部通过。输出里管道的 DACL 是 `D:(A;;FA;;;<当前用户 SID>)(A;;0x12019f;;;AC)`,标签是 `S:AI(ML;;NW;;;LW)`。回环访问那条打印了"confirmed":对照用的管道能连,经 UNC 路径访问代理管道得到 Win32 错误 5 |
-| 端到端桌面测试,全 Rust(Rust DLL、Rust 代理、Rust 假 Gateway、Rust `desktop-test`) | 9/9 通过 |
-| 换着用:Rust DLL 配 C++ 代理 | 9/9 通过 |
-| 换着用:C++ DLL 配 Rust 代理 | 9/9 通过 |
-| 每次测完 | 卸载后 `HKLM` 的 CLSID 与 `CTF\TIP`、`HKCU` 的 `CTF\TIP` 都不存在,没有残留的测试进程 |
+| Pipe test `winpipe-tests.exe` (13 tests, including the ignored mutex one) | All passed. In the output, the pipe's DACL is `D:(A;;FA;;;<current user SID>)(A;;0x12019f;;;AC)` and the label is `S:AI(ML;;NW;;;LW)`. The loopback-access check printed "confirmed": the control pipe could be opened, and accessing the proxy pipe via a UNC path returned Win32 error 5 |
+| End-to-end desktop test, all Rust (Rust DLL, Rust proxy, Rust fake Gateway, Rust `desktop-test`) | 9/9 passed |
+| Mixed: Rust DLL with C++ proxy | 9/9 passed |
+| Mixed: C++ DLL with Rust proxy | 9/9 passed |
+| After each test | After uninstall, the CLSID and `CTF\TIP` in `HKLM` and `CTF\TIP` in `HKCU` do not exist, and no test processes remain |
 
-后两行是替换前用 C++ 版做的互换验证,证明线协议兼容;C++ 版现在已经删除,这两行不能再复现。断言能失败:只有一个什么都不做的最小 Rust DLL 时,同一个桌面测试报 4 项失败。管道测试的作者做了几处故意破坏(把 AppContainer 项换成 Everyone、降低用户权限、Hello 版本不符时不关连接、未知消息类型时不关连接),每处都让对应测试失败(在 Wine 里做的)。
+The last two rows are interoperability checks done with the C++ version before it was replaced, proving the wire protocol is compatible. The C++ version is now deleted, so these two rows cannot be reproduced. The assertions can fail: with only a minimal Rust DLL that does nothing, the same desktop test reports 4 failures. The pipe test's author made several deliberate breakages (replacing the AppContainer entry with Everyone, lowering user rights, not closing the connection on a wrong Hello version, not closing it on an unknown message type); each one made the corresponding test fail (done in Wine).
 
-交叉编译:x86_64、i686、ARM64 的 DLL、代理和测试程序都能编译链接。
+Cross-compilation: the DLL, proxy and test programs for x86_64, i686 and ARM64 all compile and link.
 
-## 大小和代码量
+## Size and code amount
 
-| | 旧 C++ | Rust |
+| | Old C++ | Rust |
 | --- | --- | --- |
-| DLL(x86_64) | 188 KB | 325 KB(i686 265 KB,ARM64 308 KB) |
-| 代理(x86_64) | 14.7 MB(静态链接 gRPC) | 1.5 MB(i686 1.2 MB,ARM64 1.4 MB) |
-| 源码(含内嵌测试) | 约 2800 行(含 CMake 和脚本;另有 `frontends/common` 里拼音用到的约 1066 行;该目录已在决策 0020 里被 Rust 的 `frontends/core` 取代并删除) | 约 4160 行(`ipc`、`dll`、`proxy`、`desktop-test` 的 `src`),另有 `tests/` 下约 1570 行 |
+| DLL (x86_64) | 188 KB | 325 KB (i686 265 KB, ARM64 308 KB) |
+| Proxy (x86_64) | 14.7 MB (statically linked gRPC) | 1.5 MB (i686 1.2 MB, ARM64 1.4 MB) |
+| Source (including embedded tests) | About 2800 lines (including CMake and scripts; plus about 1066 lines from `frontends/common` used by pinyin; that directory was replaced by Rust `frontends/core` under decision 0020 and deleted) | About 4160 lines (`src` of `ipc`, `dll`, `proxy`, `desktop-test`), plus about 1570 lines under `tests/` |
 
-口径不完全一样:Rust 的行数包含了内嵌的单元测试,也包含了 C++ 版没有的 Windows 管道安全测试;C++ 的 `common` 是和 fcitx5、IBus 共用的。DLL 比 C++ 大,因为带了标准库的一部分;代理小很多,因为不用静态链接 vcpkg 构建的 gRPC。
+The counts are not exactly comparable: the Rust counts include embedded unit tests and the Windows pipe security tests that the C++ version did not have, and the C++ `common` was shared with fcitx5 and IBus. The DLL is larger than the C++ one because it includes part of the standard library; the proxy is much smaller because it does not statically link the vcpkg-built gRPC.
 
-## 遇到的 Rust 特有的问题
+## Rust-specific problems encountered
 
-- `#[implement]` 要求对象 `Send + Sync`,而单元线程(STA)的 COM 对象自然用 `Rc`/`RefCell`。用了一个 `Sta<T>` 包装(`dll/src/service.rs`),它成立的前提是注册表里 `ThreadingModel=Apartment`、对象不被封送到别的线程。这是 DLL 里唯一手写的 `unsafe impl Send/Sync`。
-- `[profile.release]` 写在非根 crate 里会被 cargo 忽略(只给警告),必须放在工作区根。
-- `windows` crate 0.101:`BOOL` 在 `windows::core`,部分方法要开 feature 才有;32 位上 `SetWindowLongPtrW` 的参数是 `i32` 而不是 `isize`(用 `as _`)。
-- 代理里:`tokio::time::timeout` 必须在运行时内创建;edition 2021 的闭包只捕获用到的字段,会绕过包装类型上的 `unsafe impl Send`;`HANDLE` 不是 `Send`。
-- 调用期限:代理对普通调用等 700 毫秒(`main.rs` 的 `CALL_TIMEOUT`),选词单独等 2000 毫秒(`gateway.rs` 的 `SELECT_TIMEOUT`):后端在剩余拼音很长时单次选词要几百毫秒到一秒,代理放弃等待会丢掉已经上屏的文字。选词期限必须小于 DLL 等代理应答的上限(`dll/src/client.rs` 的 `REPLY_TIMEOUT_MS`,2500 毫秒)。
-- 32 位和 ARM64 要设 `XWIN_ARCH=x86,x86_64,aarch64`,否则缺 SDK 库,链接失败。
+- `#[implement]` requires the object to be `Send + Sync`, while COM objects in a single-threaded apartment (STA) naturally use `Rc`/`RefCell`. A `Sta<T>` wrapper (`dll/src/service.rs`) is used; it holds only under the preconditions that the registry has `ThreadingModel=Apartment` and the object is never marshalled to another thread. This is the only hand-written `unsafe impl Send/Sync` in the DLL.
+- `[profile.release]` written in a non-root crate is ignored by cargo (only a warning); it must be in the workspace root.
+- `windows` crate 0.101: `BOOL` is in `windows::core`, and some methods need a feature enabled; on 32-bit, `SetWindowLongPtrW` takes `i32` rather than `isize` (use `as _`).
+- In the proxy: `tokio::time::timeout` must be created inside the runtime; edition 2021 closures capture only the fields they use, which bypasses the wrapper type's `unsafe impl Send`; `HANDLE` is not `Send`.
+- Call deadlines: the proxy waits 700 ms for ordinary calls (`CALL_TIMEOUT` in `main.rs`) and 2000 ms for select calls alone (`SELECT_TIMEOUT` in `gateway.rs`). When the remaining pinyin is long, a single select takes hundreds of milliseconds to a second in the backend, and if the proxy gives up waiting, text that has already been committed is lost. The select deadline must be less than the limit the DLL waits for the proxy's reply (`REPLY_TIMEOUT_MS` in `dll/src/client.rs`, 2500 ms).
+- 32-bit and ARM64 need `XWIN_ARCH=x86,x86_64,aarch64`; otherwise the SDK libraries are missing and linking fails.
 
-## 没有验证的
+## Not verified
 
-- 点击候选窗选词(`pick_row` 的窗口消息路径):旧 C++ 版的桌面测试也没覆盖,没有测。
-- i686 和 ARM64 只验证了能编译链接,没在对应架构上加载运行。
-- 只在一个测试窗口里测了组合。没有在 Notepad、浏览器、Electron、商店应用(AppContainer)等真实应用里逐个验证;DLL 的 DACL 里有 AppContainer 项,但没有从真正的 AppContainer 进程连过。
-- 管道的 DACL 是读出来核对的,没有用另一个用户或另一个完整性级别的进程实际尝试过被拒绝。
-- 没有用真实 Gateway 联调,只用了假 Gateway。延迟后来用 `tools/pinshuo-latency` 量过一次(真实 Gateway,见它的 README):传输往返不到 1 毫秒,逐键延迟由最慢的拼音后端决定;决策 0002 的"延迟"一项仍未结。
-- 只测了美式键盘上的标点翻译。全角/半角和中文标点(`crates/pinshuo-symbols`)也按美式布局翻译 Shift 符号(`dll/src/keys.rs` 的 `shifted_symbol_keysym`);Windows 上没有悬浮工具栏,要切换就直接改 `symbol-width`(`half`/`full`)和 `punctuation`(`english`/`chinese`)两个配置文件,代理每次按符号键读。设置打开后,没有组合时每个符号键都多一次管道往返。这条路径只有代理一侧的 Linux 测试(`proxy/tests/symbols.rs`)和 Windows 目标的编译检查,没有在真实应用里试过。
-- 没有压力和长时间运行测试,没有查内存泄漏;也没测杀掉代理进程后 DLL 的恢复。DLL 里 `Core` 和组合 sink 之间有一个引用环,在 `Deactivate` 里解开,宿主不调 `Deactivate` 就退出时只会泄漏到进程结束。
-- 没有语音、界面辅助进程、组合文字的下划线、非美式键盘、安装包和签名。
-- 与旧 C++ 版的已知差异:只接受 `127.0.0.1:端口` 形式的 Gateway 地址(拒绝 `unix:`);`frontend_id` 是 `tsf`(旧代理发 `fcitx5`);`Caret` 和定时器没有移植;截断的 Focus 消息不再算失焦。
+- Picking a candidate by clicking the candidate window (the window message path of `pick_row`): the old C++ desktop test did not cover it either, so it is not tested.
+- i686 and ARM64 were only verified to compile and link, not loaded and run on those architectures.
+- Composition was only tested in one test window. It was not verified one by one in real applications such as Notepad, browsers, Electron or Store apps (AppContainer). The DLL's DACL has an AppContainer entry, but it has not been connected from a real AppContainer process.
+- The pipe DACL was checked by reading it back; a refusal was not actually tried from another user or from a process at another integrity level.
+- Joint testing with a real Gateway was not done; only the fake Gateway was used. Latency was later measured once with `tools/pinshuo-latency` (real Gateway, see its README): the transport round trip is under 1 ms, and per-key latency is decided by the slowest pinyin backend. The latency item in decision 0002 is still open.
+- Only punctuation translation on a US keyboard was tested. Full-width/half-width and Chinese punctuation (`crates/pinshuo-symbols`) also translate Shift symbols using the US layout (`shifted_symbol_keysym` in `dll/src/keys.rs`). On Windows there is no floating toolbar, so to switch you edit the two config files `symbol-width` (`half`/`full`) and `punctuation` (`english`/`chinese`) directly; the proxy reads them on every symbol key. When the setting is on, every symbol key adds one pipe round trip when there is no composition. This path has only the proxy-side Linux test (`proxy/tests/symbols.rs`) and a compile check for the Windows target, and it has not been tried in real applications.
+- No stress or long-running tests, and no memory leak check. The DLL's recovery after the proxy process is killed was not tested either. There is a reference cycle between `Core` and the composition sink in the DLL; it is broken in `Deactivate`, so if the host exits without calling `Deactivate`, it only leaks until the process ends.
+- No voice, UI helper, composition underline, non-US keyboards, installation packages or signing.
+- Known differences from the old C++ version: only Gateway addresses of the form `127.0.0.1:port` are accepted (`unix:` is rejected); `frontend_id` is `tsf` (the old proxy sent `fcitx5`); `Caret` and the timer were not ported; a truncated Focus message no longer counts as focus loss.
 
-## 安装器验证记录
+## Installer verification record
 
-2026-12-09,在 win01(Windows 11 build 26200)上,安装器用 Debian 13 容器里的 NSIS 3.11 构建。
+2026-12-09, on win01 (Windows 11 build 26200). The installer was built with NSIS 3.11 in a Debian 13 container.
 
-| 项 | 结果 |
+| Item | Result |
 | --- | --- |
-| `setup.exe /S` 全新安装 | 退出码 0;`C:\Program Files\Pinshuo` 有 DLL、代理、`uninstall.exe`、LICENSE、NOTICE;`HKLM` 的 COM 类(`InprocServer32` 指向安装目录里的 DLL)和 `CTF\TIP` 都在;"应用和功能"有条目,`QuietUninstallString` 正确 |
-| DLL 被另一个进程加载时 `setup.exe /S` 升级 | 先确认直接覆盖会被拒绝;升级退出码 0,不要求重启,旧文件成了 `pinshuo_tsf.dll.old1`,新 DLL 字节与载荷一致且已注册 |
-| `uninstall.exe /S` | 退出码 0;安装目录、`HKLM` 的 COM 类和 `CTF\TIP`、卸载条目、`HKCU` 的 `CTF\TIP` 都没有了 |
-| 端到端桌面测试,DLL 由安装器装在 `Program Files`(`setup.exe /S`) | 9/9 通过,连续两次;DLL 和代理都从 `C:\Program Files\Pinshuo` 加载。同一台机器上较早的几次失败见下面的"没有验证的" |
-| 每次测完 | 清掉测试目录和注册,没有残留进程 |
+| `setup.exe /S` fresh install | Exit code 0. `C:\Program Files\Pinshuo` contains the DLL, the proxy, `uninstall.exe`, LICENSE and NOTICE. The COM class in `HKLM` (`InprocServer32` points to the DLL in the install directory) and `CTF\TIP` both exist. "Apps & features" has an entry, and `QuietUninstallString` is correct |
+| `setup.exe /S` upgrade while the DLL is loaded by another process | First confirmed that a direct overwrite is refused. The upgrade exits 0 and needs no reboot; the old file became `pinshuo_tsf.dll.old1`, and the new DLL bytes match the payload and are registered |
+| `uninstall.exe /S` | Exit code 0. The install directory, the COM class and `CTF\TIP` in `HKLM`, the uninstall entry, and `CTF\TIP` in `HKCU` are all gone |
+| End-to-end desktop test, DLL installed to `Program Files` by the installer (`setup.exe /S`) | 9/9 passed, twice in a row; the DLL and proxy both loaded from `C:\Program Files\Pinshuo`. Several earlier failures on the same machine are described under "Not verified" below |
+| After each test | Test directory and registrations cleaned up; no processes left behind |
 
-**没有验证的**:
-- **端到端桌面测试:先失败,后通过,失败的原因没查出来。**
-  - 失败:当天 win01 装了三个系统更新(`KB5135566`、`KB5135565`、`KB5137282`)并重启后,头几次测试报 4 到 5 项失败。DLL 没有被加载进测试进程,代理也没有启动,`ActivateProfile` 要么返回 `E_FAIL`(`0x80004005`),要么返回成功但按键没被处理。用 `register.ps1` 原来的方式注册、DLL 放在普通目录做对照,同样失败,所以与安装器无关。
-  - 已排除:配置没被识别(`ITfInputProcessorProfileMgr::EnumProfiles(0x0804)` 里有拼说的配置)、用户语言列表(只有 `en-US` 时也通过,加上中文也通过)、`HKCU` 的输入法状态(通过前后一致)、`ctfmon` 被重启(进程没变)、Defender(没有任何记录,云防护关)、CodeIntegrity、未签名(DLL 一直未签名,通过时也是)、刚注册(清掉 `HKCU` 记录并重新注册后立刻测也通过)。
-  - 之后同一份 DLL、同一台机器,连续多次 9/9 通过,包括安装器装到 `Program Files` 的那份(两次)。从失败转为通过发生在我用 TSF 接口做诊断的那一段时间里(枚举配置、两次 `ActivateProfile`),没有一个操作能单独复现它。
-  - 最可能是重启和更新之后一段时间内的系统暂态,没有证据。要查清需要重启 win01 重现,没有得到同意,没有做。**以后在刚更新或刚重启的机器上端到端测试失败,先重跑几次、隔一阵再跑,再怀疑代码。**
-- 卸载时 DLL 仍被应用占用的情况(`RMDir /REBOOTOK`)。
-- i686、ARM64 的安装器,安装到 `/D=` 指定的目录,中文安装界面的实际显示。
-- 签名:不签(决定)。钩子只验证过"没设就放过"、"设了就调用"和"要求签名但没设就失败";开了 Smart App Control 的机器上未签名的 DLL 和安装器是否被拦截没有测。
+**Not verified**:
+- **End-to-end desktop test: failed first, then passed; the cause of the failure was not found.**
+  - Failure: the same day, win01 had three Windows updates installed (`KB5135566`, `KB5135565`, `KB5137282`) and was rebooted. The first few runs reported 4 to 5 failures. The DLL was not loaded into the test process and the proxy did not start; `ActivateProfile` either returned `E_FAIL` (`0x80004005`) or succeeded but the keys were not handled. Registering the way `register.ps1` originally did, with the DLL in an ordinary directory as a control, failed the same way, so it is unrelated to the installer.
+  - Ruled out: the configuration was not recognized (`ITfInputProcessorProfileMgr::EnumProfiles(0x0804)` lists the Pinshuo profile); the user language list (it also passed with only `en-US`, and passed with Chinese added); the `HKCU` IME state (the same before and after passing); `ctfmon` restarted (the process did not change); Defender (no records, cloud protection off); CodeIntegrity; signing (the DLL was always unsigned, and it passed anyway); and fresh registration (after clearing the `HKCU` record and registering again, the test also passed right away).
+  - Afterwards, the same DLL on the same machine passed 9/9 several times in a row, including the copy the installer put in `Program Files` (twice). The change from failing to passing happened during the period when I ran diagnostics through the TSF interface (enumerating profiles, two `ActivateProfile` calls); no single operation reproduced it on its own.
+  - The most likely cause is a transient system state in the period after reboot and updates; there is no evidence. To find out, win01 would need to be rebooted to reproduce; that was not agreed to and was not done. **In future, if the end-to-end test fails on a machine that was just updated or rebooted, rerun it a few times, wait a while and retry before suspecting the code.**
+- The case where the DLL is still held by an application during uninstall (`RMDir /REBOOTOK`).
+- Installers for i686 and ARM64, installing to a directory given by `/D=`, and how the Chinese installer UI actually displays.
+- Signing: not signed (decision). The hook has only been verified for: unset means skip, set means call, and required-but-unset means fail. Whether unsigned DLLs and installers are blocked on machines with Smart App Control enabled has not been tested.

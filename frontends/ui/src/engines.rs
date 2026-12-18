@@ -1,13 +1,13 @@
-//! 输入法/引擎的显示名和颜色。
+//! Display names and colors of input methods and engines.
 //!
-//! 已知引擎的显示名查表（名称取自台阶输入法及拼说各后端），其余标识原样显示。
-//! 每个非空引擎标识都通过确定性哈希从 20 色预设色板中取色，从而初始即自带固定且可区分的颜色；
-//! 空标识使用中性灰。
+//! Lookup table of display names for known engines (names taken from Taijie IME and the Pinshuo backends); other identifiers are shown as-is.
+//! Every non-empty engine identifier takes its color from the 20-color preset palette via a deterministic hash, so colors are fixed and distinguishable from the start;
+//! an empty identifier uses neutral gray.
 
 pub const NEUTRAL: &str = "#9aa0a8";
 
-/// 预设 20 色色板：在 OKLCH 空间按 18° 步进选取并用互质步长排布，
-/// 兼顾深色语音面板（#17191d 及叠加底染上对比度 ≥ 5.0）与浅色候选卡片（压暗后对比度 ≥ 3.0）。
+/// Preset 20-color palette: picked in OKLCH space in 18° steps and arranged with a coprime stride,
+/// balancing contrast on the dark voice panel (#17191d plus the overlay tint, contrast >= 5.0) and on the light candidate card (contrast >= 3.0 after darkening).
 pub const PALETTE: [&str; 20] = [
     "#fb6e94",
     "#7ebf3b",
@@ -45,7 +45,7 @@ const DISPLAY_NAMES: &[(&str, &str)] = &[
     ("wetype", "微信"),
 ];
 
-/// 根据输入法/引擎标识进行确定性哈希，映射到 20 色预设色板中的固定颜色；空标识返回中性灰。
+/// Deterministically hashes an input method or engine identifier to a fixed color in the 20-color preset palette; an empty identifier returns neutral gray.
 pub fn color_for(id: &str) -> &'static str {
     if id.is_empty() {
         return NEUTRAL;
@@ -57,14 +57,14 @@ pub fn color_for(id: &str) -> &'static str {
         h ^= u64::from(b);
         h = h.wrapping_mul(FNV_PRIME);
     }
-    // SplitMix64 终混，打散短串及前缀相近的名称
+    // SplitMix64 finalizer mix, to scatter short strings and names with similar prefixes
     h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     h ^= h >> 31;
     PALETTE[(h as usize) % PALETTE.len()]
 }
 
-/// (显示名, 颜色 `#rrggbb`)。
+/// (display name, color `#rrggbb`).
 pub fn describe(id: &str) -> (&str, &'static str) {
     let name = match DISPLAY_NAMES.iter().find(|(known, _)| *known == id) {
         Some((_, name)) => *name,
@@ -111,9 +111,9 @@ mod tests {
         for (id, want_name) in cases {
             let (name, color) = describe(id);
             assert_eq!(name, want_name);
-            assert!(PALETTE.contains(&color), "{id}: {color} 应在预设 20 色中");
-            assert_eq!(describe(id).1, color, "{id} 每次哈希颜色应固定");
-            assert!(seen.insert(color), "{id} 与其他已知引擎颜色冲突：{color}");
+            assert!(PALETTE.contains(&color), "{id}: {color} should be in the preset 20 colors");
+            assert_eq!(describe(id).1, color, "{id} color should be stable across calls");
+            assert!(seen.insert(color), "{id} collides with another known engine's color: {color}");
         }
     }
 
@@ -124,12 +124,12 @@ mod tests {
         for id in custom {
             let (name, color) = describe(id);
             assert_eq!(name, id);
-            assert!(PALETTE.contains(&color), "{id}: {color} 应在预设 20 色中");
+            assert!(PALETTE.contains(&color), "{id}: {color} should be in the preset 20 colors");
             assert_ne!(color, NEUTRAL);
-            assert_eq!(describe(id).1, color, "{id} 哈希结果应稳定");
+            assert_eq!(describe(id).1, color, "{id} hash result should be stable");
             seen.insert(color);
         }
-        assert!(seen.len() >= 5, "不同名称应分散到不同颜色");
+        assert!(seen.len() >= 5, "different names should spread across different colors");
     }
 
     #[test]

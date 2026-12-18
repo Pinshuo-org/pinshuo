@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 推送前先跑 Windows 前端的锁文件检查(与 CI 同一条命令),过期就不推。
-# 每个克隆启用一次:git config core.hooksPath .githooks
+# Before pushing, run the Windows frontend's lock file check (the same command as CI); refuse to push if it is stale.
+# Enable once per clone: git config core.hooksPath .githooks
 set -euo pipefail
 exec "$(git rev-parse --show-toplevel)/frontends/tsf/scripts/check-lock.sh"

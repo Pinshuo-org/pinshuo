@@ -1,8 +1,8 @@
-//! Gateway 状态监视(`StatusWatcher`)和托盘状态转发(`UiClient::set_service_overview`)的测试,不含任何输入法框架。
-//! 对应 C++ 的 `frontends/common/tests/status-watch-harness.cpp`(8 个场景一一对应)。
+//! Tests for Gateway status watching (`StatusWatcher`) and tray status forwarding (`UiClient::set_service_overview`); no input method framework is involved.
+//! Corresponds to C++ `frontends/common/tests/status-watch-harness.cpp` (8 scenarios, one to one).
 //!
-//! Gateway 是 `tests/common/fake_gateway.rs` 的真 tonic 服务端(`WatchStatus` 流可推、可关、可假装是老的 Gateway),
-//! 界面辅助进程是 `tests/common/fake_helper.rs` 的真 tonic 服务端,所以走的是和插件一样的流。
+//! The Gateway is the real tonic server in `tests/common/fake_gateway.rs` (its `WatchStatus` stream can push, close, and pretend to be an older Gateway);
+//! the UI helper process is the real tonic server in `tests/common/fake_helper.rs`, so the path is the same stream the plugin uses.
 
 #[path = "common/fake_gateway.rs"]
 mod fake_gateway;
@@ -60,7 +60,7 @@ fn healthy() -> pb::StatusOverview {
     status
 }
 
-/// 收集监视的通知。
+/// Collects the watch notifications.
 #[derive(Clone, Default)]
 struct Collector(Arc<Mutex<Vec<ServiceOverview>>>);
 
@@ -99,7 +99,7 @@ fn backend_ids(overview: &ServiceOverview) -> Vec<String> {
     overview.backends.iter().map(|b| b.backend_id.clone()).collect()
 }
 
-/// 状态流里的内容原样变成 CONNECTED 的 ServiceOverview。
+/// Content of the status stream becomes a CONNECTED ServiceOverview unchanged.
 #[test]
 fn forwards_status() {
     let dir = tempfile::tempdir().unwrap();
@@ -114,7 +114,7 @@ fn forwards_status() {
     assert_eq!(backend_ids(&first), ["doubao", "funasr"], "backend ids keep their order");
     assert!(first.detail.is_empty());
 
-    // 变化:funasr 掉了。
+    // Change: funasr went down.
     let mut changed = healthy();
     changed.backends[1].connected = false;
     changed.backends[1].state = pb::ServiceState::Unavailable as i32;
@@ -125,7 +125,7 @@ fn forwards_status() {
     assert!(gateway.count("SessionEvents") == 0 && gateway.count("OpenSession") == 0, "no session is opened for watching");
 }
 
-/// 没有 Gateway:报"连不上",而且重试多次也只报一次。
+/// No Gateway: reports "unreachable", and even after several retries it reports only once.
 #[test]
 fn gateway_down() {
     let dir = tempfile::tempdir().unwrap();
@@ -133,7 +133,7 @@ fn gateway_down() {
     {
         let _watcher = watch(&format!("unix:{}/nobody.sock", dir.path().display()), &got, FAST_RETRY, SLOW_POLL);
         assert!(wait_for(|| got.len() >= 1, WAIT), "an unreachable Gateway is reported");
-        std::thread::sleep(ms(400)); // 约 10 次重试
+        std::thread::sleep(ms(400)); // about 10 retries
     }
     assert_eq!(got.len(), 1, "repeated failures with the same reason are reported once");
     let o = got.at(0);
@@ -142,7 +142,7 @@ fn gateway_down() {
     assert!(!o.detail.is_empty(), "there is a short reason");
 }
 
-/// Gateway 来了又走又回来:CONNECTED、UNREACHABLE、CONNECTED。
+/// The Gateway comes, goes, and comes back: CONNECTED, UNREACHABLE, CONNECTED.
 #[test]
 fn gateway_restarts() {
     let dir = tempfile::tempdir().unwrap();
@@ -151,7 +151,7 @@ fn gateway_restarts() {
     let got = Collector::default();
     let _watcher = watch(gateway.target(), &got, FAST_RETRY, SLOW_POLL);
     assert!(wait_for(|| got.count(GatewayLink::Connected) >= 1, WAIT), "connected at first");
-    gateway.close_status(); // 服务端关流:Gateway 在关闭
+    gateway.close_status(); // server side closes the stream: the Gateway is shutting down
     assert!(wait_for(|| got.count(GatewayLink::Unreachable) >= 1, WAIT), "the stream ending is reported as unreachable");
     let mut after = healthy();
     after.backends[0].connected = false;
@@ -161,7 +161,7 @@ fn gateway_restarts() {
     assert!(last.gateway == GatewayLink::Connected as i32 && !last.backends[0].connected, "and shows the new state, not the old one");
 }
 
-/// 老的 Gateway 没有 WatchStatus:退回轮询 GetCapabilities,能力照样显示。
+/// An older Gateway has no WatchStatus: falls back to polling GetCapabilities, and the capabilities are still shown.
 #[test]
 fn old_gateway() {
     let dir = tempfile::tempdir().unwrap();
@@ -176,7 +176,7 @@ fn old_gateway() {
     assert!(gateway.capability_requests() >= 2, "GetCapabilities was used");
 }
 
-/// 析构时流还堵着也要很快返回。
+/// Even when the stream is still blocked on destruction, it must return quickly.
 #[test]
 fn stops_promptly() {
     let dir = tempfile::tempdir().unwrap();
@@ -205,12 +205,12 @@ fn overview_with(gateway: GatewayLink, backends: Vec<pb::BackendStatus>, detail:
     ServiceOverview { gateway: gateway as i32, backends, detail: detail.into(), ..Default::default() }
 }
 
-/// 监视的通知经 UiClient 到达辅助进程;辅助进程还没连上时先记着,连上就补发。
+/// Watch notifications reach the helper process through UiClient; if the helper is not connected yet they are kept, and sent once it connects.
 #[test]
 fn reaches_the_helper() {
     let mut rig = ui_rig(true);
     let before = overview_with(GatewayLink::Unreachable, vec![], "连不上 Gateway");
-    rig.client().set_service_overview(&before); // 首条状态会主动连接辅助进程
+    rig.client().set_service_overview(&before); // the first status proactively connects to the helper process
     assert!(wait_for(|| rig.client().usable(), WAIT), "the helper connects");
     assert!(wait_for(|| rig.helper().overviews().len() == 1, WAIT), "the remembered overview is sent on connect");
     assert_eq!(rig.helper().overviews()[0].gateway, GatewayLink::Unreachable as i32, "it is the unreachable one");
@@ -235,7 +235,7 @@ fn reaches_the_helper() {
     assert_eq!(restored.last().unwrap().backend_ids, last.backend_ids, "the restarted helper receives the current backends");
 }
 
-/// 辅助进程不报告 tray(老的或关掉了托盘):什么也不发。
+/// The helper process does not report a tray (an old one, or one with the tray turned off): sends nothing.
 #[test]
 fn helper_without_tray() {
     let rig = ui_rig(false);
@@ -249,7 +249,7 @@ fn helper_without_tray() {
     assert!(rig.helper().overviews().is_empty(), "no overview is sent to a helper without the tray feature");
 }
 
-/// 整条链:Gateway -> StatusWatcher -> UiClient -> 辅助进程,Gateway 掉了辅助进程也得知。
+/// The whole chain: Gateway -> StatusWatcher -> UiClient -> helper process; if the Gateway goes down, the helper process also learns of it.
 #[test]
 fn end_to_end() {
     let gateway_dir = tempfile::tempdir().unwrap();

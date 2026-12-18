@@ -1,9 +1,9 @@
-//! 每段拼音组合开始时,前端希望 Gateway 使用的拼音后端(多拼音后端时的"引擎开关",见 `docs/decisions/0025`)。
-//! 照搬 `speech_engines`:来源是环境变量 `PINSHUO_PINYIN_ENGINES`(非空时优先),否则配置目录里的 `pinyin-engines` 文件
-//! (`$XDG_CONFIG_HOME/pinshuo/pinyin-engines`,没有 `XDG_CONFIG_HOME` 时用 `~/.config/pinshuo/pinyin-engines`)。
-//! 内容是后端 id(即 `gateway.toml` 里后端的 id),用 `,`、`+` 或空白分隔,例如 `doubao,wanxiang`。
-//! 每个按键都重新读取(Gateway 只在一段组合的第一个按键上采纳它),设置改了下一段组合就生效。
-//! 没有偏好时返回空表,Gateway 使用全部配置的拼音后端。
+//! The pinyin backend that the frontend asks the Gateway to use at the start of each pinyin composition (the "engine switch" when several pinyin backends exist; see `docs/decisions/0025`).
+//! Modeled on `speech_engines`: the source is the environment variable `PINSHUO_PINYIN_ENGINES` (takes priority when non-empty), otherwise the `pinyin-engines` file in the configuration directory
+//! (`$XDG_CONFIG_HOME/pinshuo/pinyin-engines`, or `~/.config/pinshuo/pinyin-engines` when `XDG_CONFIG_HOME` is not set).
+//! The content is backend ids (i.e. the ids of backends in `gateway.toml`), separated by `,`, `+` or whitespace, e.g. `doubao,wanxiang`.
+//! It is re-read on every key press (the Gateway only adopts it on the first key press of a composition), so a setting change takes effect on the next composition.
+//! With no preference, an empty table is returned and the Gateway uses all configured pinyin backends.
 
 use crate::config_files::read_config_file;
 
@@ -14,7 +14,7 @@ fn is_separator(c: char) -> bool {
     matches!(c, ',' | '+' | ' ' | '\t' | '\n' | '\r' | '\u{0b}' | '\u{0c}')
 }
 
-/// 把一段文字拆成后端 id:按 `,`、`+` 和空白分隔,丢弃空项,按首次出现去重,保持原顺序。不认识的 id 原样保留。
+/// Splits a text into backend ids: separated by `,`, `+` and whitespace, empty items dropped, de-duplicated by first occurrence, original order kept. Unknown ids are kept as is.
 pub fn parse_pinyin_engines(text: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for part in text.split(is_separator).filter(|part| !part.is_empty()) {
@@ -25,7 +25,7 @@ pub fn parse_pinyin_engines(text: &str) -> Vec<String> {
     ids
 }
 
-/// 按给定的来源取偏好(测试用):环境变量解析出非空结果时用它;否则用文件内容;都没有返回空表。
+/// Gets the preference from the given sources (for tests): if the environment variable parses to a non-empty result, use it; otherwise use the file content; if neither, return an empty table.
 pub fn pinyin_engine_preference_from(env: Option<&str>, file: Option<&str>) -> Vec<String> {
     if let Some(env) = env {
         let from_env = parse_pinyin_engines(env);
@@ -36,7 +36,7 @@ pub fn pinyin_engine_preference_from(env: Option<&str>, file: Option<&str>) -> V
     file.map(parse_pinyin_engines).unwrap_or_default()
 }
 
-/// 读取当前的偏好。
+/// Reads the current preference.
 pub fn read_pinyin_engine_preference() -> Vec<String> {
     let env = std::env::var(PINYIN_ENGINES_ENV).ok();
     if let Some(env) = env.as_deref() {
@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn keeps_unknown_ids_as_written() {
         assert_eq!(parse_pinyin_engines("My-Engine_2,sogou"), ["My-Engine_2", "sogou"]);
-        // 与语音不同:没有旧名字要改,local 就是 local。
+        // Unlike voice, there is no old name to migrate here: `local` is just `local`.
         assert_eq!(parse_pinyin_engines("local"), ["local"]);
     }
 

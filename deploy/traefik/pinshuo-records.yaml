@@ -1,16 +1,16 @@
-# 记录中心(records/,决策 0050)经本机 Traefik(localcool 的 Coolify 代理)转发到 pinshuo.n.pro,页面可以装成 PWA。
-# 代理在 docker 容器里运行,到不了宿主的回环,所以用 host.docker.internal(= docker0 网关 172.17.0.1)指回宿主机:
-# `deploy/pinshuo.sh` 起记录中心时会把端口同时发布到 127.0.0.1 和 docker0 的地址(PINSHUO_RECORDS_PROXY_BIND,默认 auto);
-# 端口要和 PINSHUO_RECORDS_PORT 一致(默认 8787)。
-# 软路由的 dnsmasq 已把 *.n.pro 解析到本机;证书用 localcool 的 tls.yaml 里的默认 mkcert 通配证书(只覆盖一级子域名,所以不能叫 records.pinshuo.n.pro),
-# 所以这里不写 certresolver。服务没运行时访问返回 502。
-# 安装:cp deploy/traefik/pinshuo-records.yaml /data/coolify/proxy/dynamic/(Traefik 监视该目录,不用重启)。
-# localcool 仓库的 proxy/ 目录收一份同样的文件(那里是本机代理配置的登记处)。
+# The records center (records/, decision 0050) is forwarded through the local Traefik (localcool's Coolify proxy) to pinshuo.n.pro, and the page can be installed as a PWA.
+# The proxy runs in a docker container and cannot reach the host's loopback, so host.docker.internal (= docker0 gateway 172.17.0.1) points back to the host:
+# `deploy/pinshuo.sh` publishes the port to both 127.0.0.1 and the docker0 address when it starts the records center (PINSHUO_RECORDS_PROXY_BIND, default auto);
+# the port must match PINSHUO_RECORDS_PORT (default 8787).
+# The LAN's dnsmasq on the soft router already resolves *.n.pro to this machine. The certificate is the default mkcert wildcard in localcool's tls.yaml (it only covers one-level subdomains, which is why it cannot be named records.pinshuo.n.pro),
+# so no certresolver is written here. When the service is not running, access returns 502.
+# Install: cp deploy/traefik/pinshuo-records.yaml /data/coolify/proxy/dynamic/ (Traefik watches that directory, no restart needed).
+# The proxy/ directory of the localcool repo keeps a copy of the same file (that is the register for local proxy configuration).
 #
-# 没有认证:*.n.pro 对整个局域网开放,任何能上这个局域网的设备都能打开页面、读到统计数字(只有计数,没有输入的文字)。
-# 要限制访问,在这里给 router 加 Traefik 的 basicAuth 或 ipAllowList 中间件。
+# No authentication: *.n.pro is open to the whole LAN, so any device that can join this LAN can open the page and read the statistics (counts only, no typed text).
+# To restrict access, add a Traefik basicAuth or ipAllowList middleware to the router here.
 #
-# PWA 要 HTTPS:设备要信任 mkcert 的根证书(localcool 的 lan-https-and-ops 说明怎么装),否则 Chrome 不给"安装"。
+# PWA requires HTTPS: devices must trust mkcert's root certificate (see localcool's lan-https-and-ops notes on how to install it), otherwise Chrome does not offer "install".
 http:
   routers:
     pinshuo-records-http:

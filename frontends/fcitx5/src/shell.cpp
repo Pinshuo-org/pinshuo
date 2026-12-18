@@ -1,4 +1,4 @@
-// 壳的回调表:核心 → fcitx5。(拼音和语音两个插件库各编一份。)
+// Callback table of the shell: core -> fcitx5. (Each of the pinyin and voice plugin libraries builds its own copy.)
 #include "shell.h"
 
 #include <algorithm>
@@ -6,7 +6,7 @@
 
 namespace pinshuo {
 namespace {
-struct Candidate : fcitx::CandidateWord { // 点中候选窗的一行:交给核心(与按数字键相同)
+struct Candidate : fcitx::CandidateWord { // a row clicked in the candidate window: passed to the core (same as pressing its number key)
     Candidate(Ic *s, int row, const char *t) : CandidateWord(fcitx::Text(t)), s_(s), row_(row) {}
     void select(fcitx::InputContext *) const override { pinshuo_pinyin_pick(s_->pinyin, row_); }
     Ic *s_;
@@ -15,7 +15,7 @@ struct Candidate : fcitx::CandidateWord { // 点中候选窗的一行:交给核�
 
 struct Poster { fcitx::EventDispatcher *dispatcher; fcitx::TrackableObjectReference<fcitx::InputContext> ic; };
 using Timer = std::unique_ptr<fcitx::EventSourceTime>;
-// 任务交给壳后恰好释放一次;丢弃(输入上下文没了、调度器拆了)时由 shared_ptr 的删除器释放。
+// A task is released exactly once after it is handed to the shell; if it is dropped (the input context is gone or the dispatcher is torn down), the shared_ptr deleter releases it.
 std::shared_ptr<PinshuoTask> own(PinshuoTask *t) { return {t, pinshuo_task_free}; }
 Ic *of(void *u) { return static_cast<Ic *>(u); }
 void render(void *u, const PinshuoView *v) {
@@ -44,11 +44,11 @@ void render(void *u, const PinshuoView *v) {
 int caretRect(void *u, PinshuoRect *out) {
     const fcitx::Rect &r = of(u)->ic->cursorRect();
     *out = {float(r.left()), float(r.top()), float(r.width()), float(r.height())};
-    return !(r.left() == 0 && r.top() == 0 && r.right() == 0 && r.bottom() == 0); // 没设置过时四个边全是 0
+    return !(r.left() == 0 && r.top() == 0 && r.right() == 0 && r.bottom() == 0); // all four edges are 0 when it was never set
 }
 void *startTimer(void *u, uint64_t us, PinshuoTask *t) {
     auto task = own(t);
-    // 精度必须是 1 微秒:给 0 时 fcitx5 把 80 ms 的定时器拖到约 200 ms 才触发。
+    // The precision must be 1 microsecond: with 0, fcitx5 delays an 80 ms timer until about 200 ms.
     return new Timer(of(u)->shell.instance->eventLoop().addTimeEvent(
         CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + us, 1, [task](fcitx::EventSourceTime *, uint64_t) { pinshuo_task_run(task.get()); return false; }));
 }
@@ -70,8 +70,8 @@ const PinshuoHost Shell::hostOps = {
     posterPost,
     [](void *p) { delete static_cast<Poster *>(p); },
     [](int level, const char *msg) { if (level == 0) FCITX_INFO() << msg; else if (level == 1) FCITX_WARN() << msg; else FCITX_ERROR() << msg; },
-    [](const char *name) { return uint32_t(fcitx::Key::keySymFromString(name)); }, // 语音热键的名字(配置里的 X11 键名)转键值
-    [](void *u, char *out, size_t cap) { // 语音后缀黑名单要的程序标识
+    [](const char *name) { return uint32_t(fcitx::Key::keySymFromString(name)); }, // convert the voice hotkey name (the X11 key name in the config) to a key value
+    [](void *u, char *out, size_t cap) { // program ID needed by the voice suffix blocklist
         const std::string &program = of(u)->ic->program();
         if (cap == 0 || program.empty()) return 0;
         const size_t n = std::min(program.size(), cap - 1);

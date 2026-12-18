@@ -1,5 +1,5 @@
-//! 监督程序的行为测试:真的起二进制,单元用 `sh -c` 写的小脚本。
-//! 单元把自己的 pid 写进文件,测试靠它判断"换了没有"。
+//! Behavior tests for the supervisor: it runs the real binary, with units that are small scripts run by `sh -c`.
+//! A unit writes its own pid to a file; the tests use it to tell whether the process was replaced.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -18,7 +18,7 @@ struct Init {
 }
 
 impl Init {
-    /// `script` 是 `sh -c` 的内容,里面用 `$PIDFILE` 写 pid。
+    /// `script` is the content for `sh -c`; it writes the pid to `$PIDFILE`.
     fn start(script: &str, extra: &[&str]) -> Init {
         let dir = tempfile::tempdir().unwrap();
         let control = dir.path().join("x.ctl");
@@ -47,7 +47,7 @@ impl Init {
     }
 
     fn ask(&self, line: &str) -> String {
-        wait_for(|| UnixStream::connect(&self.control).ok()); // socket 就绪
+        wait_for(|| UnixStream::connect(&self.control).ok()); // socket ready
         let mut stream = UnixStream::connect(&self.control).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -64,7 +64,7 @@ impl Init {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
-            assert!(Instant::now() < deadline, "监督程序没有退出");
+            assert!(Instant::now() < deadline, "supervisor did not exit");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -76,7 +76,7 @@ impl Init {
 
 impl Drop for Init {
     fn drop(&mut self) {
-        // 先让监督程序按正常停止收拾单元,免得测试留下孤儿进程;不行再强杀。
+        // First let the supervisor stop the unit normally, so the test leaves no orphan processes; force-kill only if that fails.
         if self.child.try_wait().ok().flatten().is_none() {
             self.signal(libc::SIGINT);
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -95,7 +95,7 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
         if let Some(value) = probe() {
             return value;
         }
-        assert!(Instant::now() < deadline, "等条件超时");
+        assert!(Instant::now() < deadline, "timed out waiting for condition");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -120,7 +120,7 @@ fn is_zombie(pid: i32) -> bool {
         .unwrap_or(true)
 }
 
-/// 单元:写 pid,然后一直睡。`exec` 让写下的 pid 就是睡眠进程本身。
+/// Unit: writes the pid, then sleeps forever. `exec` makes the written pid the sleeping process itself.
 const SLEEPER: &str = r#"echo $$ > "$PIDFILE"; exec sleep 1000"#;
 
 #[test]
@@ -173,7 +173,7 @@ fn restart_replaces_the_unit_and_keeps_running() {
     assert_ne!(first, second);
     assert!(alive(second));
 
-    // 监督程序自己没有退出,状态里重启次数是 1。
+    // The supervisor itself did not exit; the restart count in the status is 1.
     assert!(init.child.try_wait().unwrap().is_none());
     let status = init.ask("status");
     assert!(status.contains(&format!("pid={second}")), "{status}");
@@ -188,7 +188,7 @@ fn restart_kills_a_unit_that_ignores_the_signal_after_the_grace_period() {
     let started = Instant::now();
     let reply = init.ask("restart");
     assert!(reply.starts_with("ok restarted"), "{reply}");
-    assert!(started.elapsed() < Duration::from_secs(5), "KILL 升级太慢");
+    assert!(started.elapsed() < Duration::from_secs(5), "KILL escalation too slow");
     gone(first);
 }
 
@@ -236,7 +236,7 @@ fn unknown_command_is_rejected() {
 
 #[test]
 fn restart_also_stops_children_of_the_unit() {
-    // 单元起一个后台孙进程;重启后孙进程也要没有(同一个进程组)。
+    // The unit starts a background grandchild process; after a restart it must be gone too (same process group).
     let script = r#"sleep 1000 & echo $! > "$PIDFILE.child"; echo $$ > "$PIDFILE"; wait"#;
     let init = Init::start(script, &[]);
     init.unit_pid();
@@ -253,14 +253,14 @@ fn restart_also_stops_children_of_the_unit() {
 
 #[test]
 fn sweep_is_ignored_outside_a_container_and_kills_nothing_else() {
-    // 测试在宿主机上跑:本程序既不是 PID 1,父进程也不是,--sweep 必须忽略,旁边的进程不能被杀。
+    // The test runs on the host: this program is neither PID 1 nor its parent, so --sweep must ignore it and neighboring processes must not be killed.
     let mut bystander = Command::new("sleep").arg("1000").spawn().unwrap();
     let init = Init::start(SLEEPER, &["--sweep"]);
     let first = init.unit_pid();
     let reply = init.ask("restart");
     assert!(reply.starts_with("ok restarted"), "{reply}");
     gone(first);
-    assert!(bystander.try_wait().unwrap().is_none(), "旁观进程被误杀了");
+    assert!(bystander.try_wait().unwrap().is_none(), "bystander process was killed by mistake");
     let _ = bystander.kill();
     let _ = bystander.wait();
 }

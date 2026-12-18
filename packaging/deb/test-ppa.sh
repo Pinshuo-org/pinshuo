@@ -1,12 +1,12 @@
 #!/bin/bash
-# 照 Launchpad 的样子验证 PPA 源码包:在干净的 Ubuntu 容器里解开 build-ppa-source.sh 生成的源码包,装构建依赖,
-# 然后在"没有网络"的条件下构建(CARGO_NET_OFFLINE 让 cargo 一碰网络就失败;依赖只能来自源码包里的 vendor/),
-# 检查文件清单和库,七个包一起装、让真实的 ibus-daemon 认出两个引擎、再卸。宿主只需要 podman;装构建依赖那一步要联网。
+# Verify the PPA source package the way Launchpad does: in a clean Ubuntu container, unpack the source package from build-ppa-source.sh, install the build dependencies,
+# then build with no network access (CARGO_NET_OFFLINE makes cargo fail on any network use; the dependencies can only come from vendor/ in the source package),
+# check the file list and libraries, install the seven packages together, let the real ibus-daemon recognise the two engines, then remove them. The host only needs podman; installing the build dependencies needs the network.
 #
 #   packaging/deb/test-ppa.sh [--series resolute] [--dir DIR]
 #
-# --dir 是 build-ppa-source.sh 的输出目录(默认 packaging/dist/ppa),里面要有 --series 对应的源码包。
-# 默认的容器镜像是 ubuntu:26.04(resolute);别的系列要用 --image 指定对应的镜像。
+# --dir is the output directory of build-ppa-source.sh (default packaging/dist/ppa); it must contain the source package for --series.
+# The default container image is ubuntu:26.04 (resolute); for other series, use --image to name the matching image.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -36,11 +36,11 @@ mkdir /build && cd /build
 cp /ppa/*.orig.tar.xz /ppa/*.debian.tar.xz /ppa/*.dsc . 2>/dev/null || true
 dpkg-source -x "$(basename "$DSC")" src >/dev/null
 cd src
-# 构建依赖照源码包的 debian/control 装(含 cargo (>= 1.92) 和 Qt 6 的开发包)。
+# Build dependencies are installed from the source package's debian/control (including cargo (>= 1.92) and the Qt 6 development packages).
 apt-get build-dep -y -qq . >/dev/null
 cargo --version
 test -d vendor && echo "PASS vendor/ is in the source package"
-# 从这里起不再联网:cargo 要下载任何东西都会失败。
+# No network access from here on: any download by cargo will fail.
 export CARGO_NET_OFFLINE=true
 dpkg-buildpackage -b -uc -us >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; echo "FAIL offline build"; exit 1; }
 echo "PASS built offline"
@@ -52,14 +52,14 @@ for deb in ./*.deb; do
     dpkg-deb -f "$deb" Package Version Depends
     ! dpkg-deb -f "$deb" Depends | grep -Eiq "grpc|protobuf|absl" || { echo "FAIL $deb unexpected dependency"; exit 1; }
 done
-# Launchpad 拒收时间戳早于 1984 年的文件(真实上传里出现过 1970-01-01):包里不能有。
+# Launchpad rejects files with timestamps earlier than 1984 (1970-01-01 has appeared in real uploads): none may be in the package.
 for deb in ./*.deb; do
     old=$(dpkg-deb -c "$deb" | awk "\$4 < \"1990-01-01\"" | head -3)
     [ -z "$old" ] || { echo "FAIL $deb has files with an old time stamp:"; echo "$old"; exit 1; }
 done
 echo "PASS no file time stamps before 1990"
-# 先存下清单再 grep:grep -q 提前退出会让 dpkg-deb 报 Broken pipe。
-has() {  # has <包名> <路径>
+# Save the list first and then grep: grep -q exiting early would make dpkg-deb report Broken pipe.
+has() {  # has <package name> <path>
     local list
     list=$(dpkg-deb -c "$(ls ./$1_*.deb)")
     grep -q "$2" <<<"$list" && echo "PASS $1 has $2" || { echo "FAIL $1 lacks $2"; exit 1; }

@@ -1,27 +1,27 @@
-//! 热键和修饰键的判断。纯函数,不碰 libibus 的状态。
+//! Hotkey and modifier checks. Pure functions that do not touch libibus state.
 
 use std::ffi::CString;
 
 use crate::ffi::*;
 
 
-/// 这个键(按下)不交给拼音控制器,交还应用:带 Ctrl、Alt、Super,或带 Shift 但不是符号。
-/// 只带 Shift 的符号(`!`、`?`、`(`)要交给控制器:全角/半角、中文标点的转换要看到它们。
+/// This key (on press) is not given to the pinyin controller but goes back to the app: it has Ctrl, Alt or Super, or Shift but is not a symbol.
+/// Shift-only symbols (`!`, `?`, `(`) go to the controller: the full-width/half-width and Chinese punctuation conversion needs to see them.
 pub fn blocks_pinyin(keyval: u32, state: u32) -> bool {
     state & CHORD_MASK != 0 || (state & IBUS_SHIFT_MASK != 0 && !pinshuo_frontend_core::pinyin::is_symbol_key(keyval))
 }
 
-/// 面板输入(决策 0046)组合中按段跳转的键:只带 Ctrl 的 ←、→(NumLock、CapsLock 等锁定位不算)。其他带 Ctrl 的键仍交还应用。
+/// Keys that jump between segments in a composition started from the panel (decision 0046): only Ctrl with ← or → (lock bits such as NumLock and CapsLock do not count). Other Ctrl keys still go back to the app.
 pub fn is_segment_jump(keyval: u32, state: u32) -> bool {
     const KEY_LEFT: u32 = 0xff51;
     const KEY_RIGHT: u32 = 0xff53;
     state & (IBUS_SHIFT_MASK | CHORD_MASK) == IBUS_CONTROL_MASK && matches!(keyval, KEY_LEFT | KEY_RIGHT)
 }
 
-/// 选择卡里带这些修饰键的数字和方向键按 Other 处理。
+/// In the choice card, number and arrow keys with these modifiers are handled as Other.
 pub const CHORD_MASK: u32 = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
 
-/// 语音热键本身以外的修饰键按住时,热键不触发(与 fcitx5 一侧一致)。
+/// The voice hotkey does not fire while a modifier other than itself is held (consistent with the fcitx5 side).
 pub fn disallowed_modifiers_for_voice(key: u32) -> u32 {
     let mut mask = 0;
     if key != IBUS_KEY_SHIFT_L && key != IBUS_KEY_SHIFT_R {
@@ -39,8 +39,8 @@ pub fn disallowed_modifiers_for_voice(key: u32) -> u32 {
     mask
 }
 
-/// 键名 → IBus keyval。名字为空用默认的右 Alt;名字不认识时也用右 Alt,并通过 `warn` 说一声。
-/// `lookup` 是名字到 keyval 的函数(真实的是 `ibus_keyval_from_name`,测试里可以换)。
+/// Key name to IBus keyval. An empty name uses the default right Alt; an unrecognized name also uses right Alt and is reported through `warn`.
+/// `lookup` is the name-to-keyval function (the real one is `ibus_keyval_from_name`; tests can substitute it).
 pub fn resolve_voice_key(name: &str, lookup: impl Fn(&str) -> u32, warn: impl Fn(&str)) -> u32 {
     if name.is_empty() {
         return IBUS_KEY_ALT_R;
@@ -57,10 +57,10 @@ pub fn resolve_voice_key(name: &str, lookup: impl Fn(&str) -> u32, warn: impl Fn
     key
 }
 
-/// `ibus_keyval_from_name`。名字里有 NUL 的不可能是键名。
+/// `ibus_keyval_from_name`. A name containing a NUL cannot be a key name.
 pub fn keyval_from_name(name: &str) -> u32 {
     match CString::new(name) {
-        // SAFETY: 参数是有效的 C 字符串。
+        // SAFETY: the argument is a valid C string.
         Ok(c) => unsafe { ibus_keyval_from_name(c.as_ptr()) },
         Err(_) => IBUS_KEY_VOID_SYMBOL,
     }
@@ -84,15 +84,15 @@ mod tests {
 
     #[test]
     fn shift_alone_lets_symbols_through_to_the_controller() {
-        // Shift+1 = '!'、Shift+/ = '?'、Shift+9 = '(':符号,放行
+        // Shift+1 = '!', Shift+/ = '?', Shift+9 = '(': symbols, let through to the controller
         for sym in [0x21u32, 0x3f, 0x28, 0x5f, 0x7e] {
             assert!(!blocks_pinyin(sym, IBUS_SHIFT_MASK), "{sym:#x}");
         }
-        // Shift+n = 'N'、Shift+Tab、Shift+方向键:不是符号,交还应用(与原来一致)
+        // Shift+n = 'N', Shift+Tab, Shift+arrow: not symbols, handed back to the app (as before)
         for sym in [0x4eu32, 0x6e, 0xff09, 0xff51, 0xff0d, 0x31] {
             assert!(blocks_pinyin(sym, IBUS_SHIFT_MASK), "{sym:#x}");
         }
-        // 没有修饰键:都交给控制器
+        // No modifier keys: all go to the controller
         for sym in [0x21u32, 0x6e, 0xff0d] {
             assert!(!blocks_pinyin(sym, 0), "{sym:#x}");
         }

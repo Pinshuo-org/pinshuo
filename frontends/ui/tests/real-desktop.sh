@@ -1,20 +1,20 @@
 #!/bin/bash
-# 在你正在用的 KDE Plasma(Wayland)会话里验证覆盖层:容器里只构建,测试在宿主上直接跑,
-# 辅助进程用真的 KWin。会在屏幕上短暂弹出卡片和语音面板,约一分钟。不改任何设置、不点击、不输入。
+# Verifies the overlay in your running KDE Plasma (Wayland) session: only the build runs in the container; the tests run directly on the host,
+# with the real KWin. It briefly shows the card and voice panel on screen, for about one minute. It changes no settings and does not click or type.
 #
-# 用法:frontends/ui/tests/real-desktop.sh [输出目录]
-#   输出目录默认 /tmp/pinshuo-real(放构建出的两个可执行文件和日志)。
-# 需要:宿主上的 Qt 6 运行库和 layer-shell-qt(KDE 桌面自带)、kscreen-doctor、busctl、dbus-monitor。
-# 另外:WAYLAND_DEBUG=client 的日志写在 <输出目录>/wayland.log(量输入区域请求和提交时间用)。
+# Usage: frontends/ui/tests/real-desktop.sh [output directory]
+#   The output directory defaults to /tmp/pinshuo-real (it holds the two built executables and the logs).
+# Needs: on the host, the Qt 6 runtime and layer-shell-qt (shipped with the KDE desktop), kscreen-doctor, busctl, dbus-monitor.
+# Also: the WAYLAND_DEBUG=client log is written to <output directory>/wayland.log (used to measure input region requests and commit times).
 #
-# 会干扰正在用的界面,所以默认拒绝运行;UI 测试以容器为准(run-in-container.sh)。
-# 用户明确同意后,设 PINSHUO_ALLOW_REAL_DESKTOP=1 才会跑。
+# It disturbs the UI you are using, so it refuses to run by default; UI tests are run in the container (run-in-container.sh).
+# It runs only after the user explicitly agrees, with PINSHUO_ALLOW_REAL_DESKTOP=1 set.
 set -euo pipefail
 
 [ "${PINSHUO_ALLOW_REAL_DESKTOP:-}" = 1 ] || {
-    echo "拒绝运行:这个脚本会在你正在用的桌面上弹出卡片和面板,干扰当前界面。" >&2
-    echo "UI 测试请用 frontends/ui/tests/run-in-container.sh test|shots|overlay。" >&2
-    echo "用户明确同意后再运行:PINSHUO_ALLOW_REAL_DESKTOP=1 $0" >&2
+    echo "Refusing to run: this script shows cards and panels on the desktop you are using, and disturbs the current UI." >&2
+    echo "Run UI tests with frontends/ui/tests/run-in-container.sh test|shots|overlay." >&2
+    echo "Run it only after the user explicitly agrees: PINSHUO_ALLOW_REAL_DESKTOP=1 $0" >&2
     exit 2
 }
 
@@ -22,9 +22,9 @@ UI=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-/tmp/pinshuo-real}
 mkdir -p "$OUT/debug"
 
-[ "${XDG_SESSION_TYPE:-}" = wayland ] && [ "${XDG_CURRENT_DESKTOP:-}" = KDE ] || { echo "需要 KDE Wayland 会话(XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-} XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-})"; exit 2; }
+[ "${XDG_SESSION_TYPE:-}" = wayland ] && [ "${XDG_CURRENT_DESKTOP:-}" = KDE ] || { echo "Needs a KDE Wayland session (XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-} XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-})"; exit 2; }
 
-# 先在容器里构建(沿用 run-in-container.sh 的卷),再把两个可执行文件取出来。
+# Build in the container first (reusing run-in-container.sh's volumes), then copy the two executables out.
 "$UI/tests/run-in-container.sh" build
 timeout 1800 podman run --rm --security-opt label=disable \
     -v "$UI/../..:/src:ro" -v "$UI/Cargo.lock:/src/frontends/ui/Cargo.lock" \
@@ -42,6 +42,6 @@ export CARGO_TARGET_DIR="$OUT" PINSHUO_REAL_SENT_LOG=1 WAYLAND_DEBUG=client PINS
 unset QT_QPA_PLATFORM
 status=0
 ./tests-bin --ignored --test-threads=1 --nocapture ${PINSHUO_REAL_FILTER:-real_tests::} >"$OUT/real.log" 2>"$OUT/wayland.log" || status=$?
-echo "测试退出码 $status;摘要:"
+echo "test exit code $status; summary:"
 grep -E "^test |^outputs:|: (below|flip|clamp) ->|window \(|test result" "$OUT/real.log" || true
 exit $status

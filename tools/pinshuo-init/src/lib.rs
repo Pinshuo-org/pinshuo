@@ -1,25 +1,25 @@
-//! 容器里的监督程序(决策 0051)。做 PID 1:拉起一个"单元"(引擎二进制,或识别服务的入口脚本),看管它,
-//! 并在控制 socket 上响应 `restart` 和 `status`,让 Gateway 能只重启引擎进程、不重建容器。
+//! Supervisor inside the container (decision 0051). Runs as PID 1: starts one "unit" (an engine binary, or a recognition service's entry script) and watches it,
+//! answers `restart` and `status` on a control socket, so the Gateway can restart just the engine process without rebuilding the container.
 //!
-//! 用法:`pinshuo-init [--control <路径>|auto] [--grace-ms N] [--signal INT|TERM] [--sweep] -- <命令> [参数…]`
-//! `--sweep`:计划重启时,单元停下后把容器里残留的其他进程也清掉(Wine 的 wineserver 会脱离进程组、留在容器里,
-//! 新进程会接上旧的)。只在本程序是容器的 PID 1,或父进程是 PID 1(`podman run --init`)时生效,否则忽略并警告,免得误杀宿主机进程。
-//! `--control auto` 从命令里的 `--listen unix:/…/<id>.sock` 推出 `/…/<id>.ctl`。
+//! Usage: `pinshuo-init [--control <path>|auto] [--grace-ms N] [--signal INT|TERM] [--sweep] -- <command> [args…]`
+//! `--sweep`: on a planned restart, after the unit stops, also clears other leftover processes in the container (Wine's wineserver leaves the process group and stays in the container,
+//! and new processes attach to the old one). It only takes effect when this program is the container's PID 1, or its parent is PID 1 (`podman run --init`); otherwise it is ignored with a warning, so host processes are not killed by mistake.
+//! `--control auto` derives `/…/<id>.ctl` from the `--listen unix:/…/<id>.sock` in the command.
 //!
-//! - **非计划退出照旧:** 单元自己退出,本程序带着同样的退出码退出(被信号杀死按 128+信号),
-//!   容器随之退出,由 `--restart on-failure` 和健康检查处理。
-//! - **停止:** 收到 INT 或 TERM(`podman stop`,编排用的是 SIGINT)就把同一个信号转给单元的领头进程,
-//!   等它退出后以 0 退出。超过宽限时间还没退就 KILL 整个进程组。单元退出后组里的残留进程也一并清掉。
-//! - **计划重启:** 控制 socket 收到 `restart`,先给领头进程发 `--signal`(缺省 INT,与编排的 `--stop-signal SIGINT` 一致,
-//!   后端靠它清理 socket),`--grace-ms`(缺省 10000)后还没退就 KILL,再重新拉起。容器不退出。
-//! - **回收僵尸进程:** 作为 PID 1,孤儿进程都会挂到本程序下,每个循环都 `waitpid(-1)` 回收。
+//! - **Unplanned exit is unchanged:** when the unit exits by itself, this program exits with the same exit code (killed by a signal → 128+signal),
+//!   and the container exits with it, handled by `--restart on-failure` and the health check.
+//! - **Stop:** on INT or TERM (`podman stop`; the orchestration uses SIGINT), the same signal is forwarded to the unit's leader process,
+//!   and this program exits 0 after it exits. If it has not exited after the grace period, the whole process group is KILLed. Leftover processes in the group are also cleared once the unit exits.
+//! - **Planned restart:** on `restart` from the control socket, first sends `--signal` to the leader process (default INT, matching the orchestration's `--stop-signal SIGINT`;
+//!   backends rely on it to clean up their socket), KILLs it if it has not exited after `--grace-ms` (default 10000), then starts it again. The container does not exit.
+//! - **Reaping zombies:** as PID 1, orphaned processes are re-parented to this program, and every loop reaps them with `waitpid(-1)`.
 //!
-//! 控制 socket:Unix socket,权限 0600,一行一条指令,一次连接一问一答。
-//! - `restart` → `ok restarted pid=<N> count=<K>` 或 `err <原因>`。新单元拉起后就回复,不等它就绪。
+//! Control socket: a Unix socket with mode 0600; one command per line; one question and answer per connection.
+//! - `restart` → `ok restarted pid=<N> count=<K>` or `err <reason>`. Replies as soon as the new unit is started; does not wait for it to become ready.
 //! - `status`  → `ok running pid=<N> restarts=<K> uptime_s=<S>`。
-//! - 其他 → `err unknown command`。
+//! - anything else → `err unknown command`.
 //!
-//! 只做拉起、停止、转发、回收和这个 socket。不记用户输入,日志只有拉起、退出和重启。
+//! It only starts, stops, forwards signals, reaps, and serves this socket. It records no user input; the log only has starts, exits and restarts.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -31,24 +31,24 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "用法: pinshuo-init [--control <路径>|auto] [--grace-ms 毫秒] [--signal INT|TERM] [--sweep] -- <命令> [参数…]";
+const USAGE: &str = "Usage: pinshuo-init [--control <path>|auto] [--grace-ms MS] [--signal INT|TERM] [--sweep] -- <command> [args…]";
 const DEFAULT_GRACE: Duration = Duration::from_millis(10_000);
 const TICK: Duration = Duration::from_millis(50);
-/// 一次控制连接里等指令的最长时间,免得一个不说话的连接卡住看管循环。
+/// Longest time to wait for a command on one control connection, so a silent connection cannot stall the supervision loop.
 const CONTROL_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub control: Option<PathBuf>,
     pub grace: Duration,
-    /// 停止和重启时先发的信号。
+    /// Signal sent first on stop and restart.
     pub signal: i32,
-    /// 计划重启时,把容器里除了自己、PID 1 和自己的父进程以外的进程都清掉(见 [`sweep`])。
+    /// On a planned restart, clears all processes in the container except itself, PID 1 and its own parent (see [`sweep`]).
     pub sweep: bool,
     pub command: Vec<OsString>,
 }
 
-/// 解析命令行(不含程序名)。
+/// Parses the command line (excluding the program name).
 pub fn parse_args(args: Vec<OsString>) -> Result<Options, String> {
     let mut control: Option<OsString> = None;
     let mut grace = DEFAULT_GRACE;
@@ -60,7 +60,7 @@ pub fn parse_args(args: Vec<OsString>) -> Result<Options, String> {
             Some("--") => {
                 let command: Vec<OsString> = iter.collect();
                 if command.is_empty() {
-                    return Err("-- 后面缺少命令".into());
+                    return Err("missing command after --".into());
                 }
                 let control = match control {
                     Some(value) if value == "auto" => control_beside_socket(&command),
@@ -76,14 +76,14 @@ pub fn parse_args(args: Vec<OsString>) -> Result<Options, String> {
                 });
             }
             Some("--control") => {
-                control = Some(iter.next().ok_or("--control 后面要跟路径或 auto")?);
+                control = Some(iter.next().ok_or("--control must be followed by a path or auto")?);
             }
             Some("--grace-ms") => {
                 let ms = iter
                     .next()
                     .and_then(|v| v.into_string().ok())
                     .and_then(|v| v.parse::<u64>().ok())
-                    .ok_or("--grace-ms 后面要跟毫秒数")?;
+                    .ok_or("--grace-ms must be followed by a number of milliseconds")?;
                 grace = Duration::from_millis(ms);
             }
             Some("--sweep") => sweep = true,
@@ -91,19 +91,19 @@ pub fn parse_args(args: Vec<OsString>) -> Result<Options, String> {
                 signal = match iter.next().as_deref().and_then(|v| v.to_str()) {
                     Some("INT") => libc::SIGINT,
                     Some("TERM") => libc::SIGTERM,
-                    _ => return Err("--signal 只能是 INT 或 TERM".into()),
+                    _ => return Err("--signal must be INT or TERM".into()),
                 };
             }
             Some("-h") | Some("--help") => return Err(String::new()),
-            _ => return Err(format!("不认识的参数 {}", arg.to_string_lossy())),
+            _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
         }
     }
-    Err("缺少 -- 和命令".into())
+    Err("missing -- and command".into())
 }
 
-/// `--control auto`:引擎的 `--listen unix:/…/<id>.sock` 旁边放 `<id>.ctl`。
-/// 同一个镜像(例如万象镜像也跑 rime-ice、rime-frost)只靠编排给的 `--listen` 区分身份,所以控制 socket 的名字从它推出来。
-/// 命令里没有 `--listen` 或不是 `.sock` 的 Unix 地址,就不开控制 socket(引擎照常运行,只是不参与计划重启)。
+/// `--control auto`: `<id>.ctl` is placed next to the engine's `--listen unix:/…/<id>.sock`.
+/// The same image (for example the Wanxiang image also runs rime-ice and rime-frost) is told apart only by the `--listen` given by the orchestration, so the control socket name is derived from it.
+/// If the command has no `--listen`, or the Unix address is not a `.sock`, no control socket is opened (the engine still runs, but does not take part in planned restarts).
 fn control_beside_socket(command: &[OsString]) -> Option<PathBuf> {
     let mut iter = command.iter().skip(1);
     while let Some(arg) = iter.next() {
@@ -145,7 +145,7 @@ extern "C" fn on_signal(signal: libc::c_int) {
 
 fn install_handlers() {
     for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: 只设置一个只写原子变量的信号处理函数,sigaction 结构先清零再填。
+        // SAFETY: only sets a signal handler that writes an atomic variable; the sigaction struct is zeroed first, then filled in.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
@@ -155,7 +155,7 @@ fn install_handlers() {
     }
 }
 
-/// 把 waitpid 的状态折成退出码:正常退出用它的码,被信号杀死是 128+信号。
+/// Folds the waitpid status into an exit code: a normal exit uses its code; killed by a signal is 128+signal.
 fn exit_code(status: libc::c_int) -> u8 {
     if libc::WIFEXITED(status) {
         libc::WEXITSTATUS(status) as u8
@@ -181,11 +181,11 @@ impl Supervisor {
     fn spawn(options: &Options) -> std::io::Result<Unit> {
         let mut command = Command::new(&options.command[0]);
         command.args(&options.command[1..]);
-        // 单元自己一个进程组:信号发给整个组,脚本起的子进程也一起停。
+        // The unit has its own process group: signals go to the whole group, so child processes started by the script stop too.
         command.process_group(0);
         let child = command.spawn()?;
         let pid = child.id() as libc::pid_t;
-        // 不用 Child 等它:waitpid(-1) 要同时回收孤儿进程,状态由本程序统一收。
+        // Does not wait on a Child: waitpid(-1) must also reap orphan processes, so this program collects all statuses.
         drop(child);
         Ok(Unit {
             pid,
@@ -193,12 +193,12 @@ impl Supervisor {
         })
     }
 
-    /// 回收所有已退出的子进程;单元退出了就返回它的状态。
+    /// Reaps all exited child processes; returns the unit's status if the unit has exited.
     fn reap(&mut self) -> Option<libc::c_int> {
         let mut unit_status = None;
         loop {
             let mut status: libc::c_int = 0;
-            // SAFETY: status 是有效的栈变量。
+            // SAFETY: status is a valid stack variable.
             let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
             if pid <= 0 {
                 return unit_status;
@@ -209,24 +209,24 @@ impl Supervisor {
         }
     }
 
-    /// 只发给单元的领头进程:停止信号由它转给自己的子进程(识别服务的入口脚本就是这样收拾两个子进程的),
-    /// 和以前 `podman run --init` 只转给 PID 1 的行为一致。
+    /// Sent only to the unit's leader process, which forwards the stop signal to its own children (the recognition service's entry script cleans up its two child processes this way),
+    /// consistent with the earlier `podman run --init` behavior of sending only to PID 1.
     fn signal_leader(&self, signal: libc::c_int) {
-        // SAFETY: 向一个 pid 发信号;进程已经没了返回 ESRCH,忽略。
+        // SAFETY: sends a signal to one pid; if the process is already gone it returns ESRCH, which is ignored.
         unsafe {
             libc::kill(self.unit.pid, signal);
         }
     }
 
     fn kill_group(&self, signal: libc::c_int) {
-        // SAFETY: 向进程组发信号;进程组不存在时返回 ESRCH,忽略。
+        // SAFETY: sends a signal to a process group; returns ESRCH if the group does not exist, which is ignored.
         unsafe {
             libc::kill(-self.unit.pid, signal);
         }
     }
 
-    /// 停掉单元:先给领头进程发 `signal`,宽限时间内没退就 KILL 整个进程组;单元退出后再清一遍组里的残留。
-    /// 返回单元的退出状态(拿不到时是 None)。
+    /// Stops the unit: first sends `signal` to the leader process; if it has not exited within the grace period, KILLs the whole process group; after the unit exits, clears leftovers in the group again.
+    /// Returns the unit's exit status (None if unavailable).
     fn stop_unit(&mut self, signal: libc::c_int) -> Option<libc::c_int> {
         self.signal_leader(signal);
         let deadline = Instant::now() + self.options.grace;
@@ -240,20 +240,20 @@ impl Supervisor {
         }
         if status.is_none() {
             self.kill_group(libc::SIGKILL);
-            // 刚杀死的进程很快就能回收;最多再等 5 秒,避免极端情况卡死。
+            // A process just killed is reaped quickly; wait at most another 5 seconds to avoid a hang in extreme cases.
             let hard = Instant::now() + Duration::from_secs(5);
             while status.is_none() && Instant::now() < hard {
                 status = self.reap();
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        // 单元退了,组里可能还有它起的残留进程。
+        // The unit has exited; the group may still contain processes it started.
         self.kill_group(libc::SIGKILL);
         status
     }
 
     fn restart(&mut self) -> Result<String, String> {
-        eprintln!("pinshuo-init: 计划重启,停止 pid={}", self.unit.pid);
+        eprintln!("pinshuo-init: planned restart, stopping pid={}", self.unit.pid);
         self.stop_unit(self.options.signal);
         if self.options.sweep {
             sweep(self);
@@ -263,7 +263,7 @@ impl Supervisor {
                 self.unit = unit;
                 self.restarts += 1;
                 eprintln!(
-                    "pinshuo-init: 已重新拉起 pid={} count={}",
+                    "pinshuo-init: restarted pid={} count={}",
                     self.unit.pid, self.restarts
                 );
                 Ok(format!(
@@ -286,7 +286,7 @@ impl Supervisor {
             "restart" => match self.restart() {
                 Ok(reply) => reply,
                 Err(reply) => {
-                    // 重启失败时没有单元可看管:退出,让容器按失败处理并被编排拉起。
+                    // If the restart fails there is no unit to watch: exit, so the container is treated as failed and restarted by the orchestration.
                     let _ = writeln!(stream, "{reply}");
                     std::process::exit(127);
                 }
@@ -303,21 +303,21 @@ impl Supervisor {
     }
 }
 
-/// 本程序在容器的 PID namespace 里"当家"吗:自己是 PID 1,或者父进程是 PID 1(`--init` 的 catatonit)。
+/// Is this program in charge of the container's PID namespace: is it PID 1, or is its parent PID 1 (`--init`'s catatonit)?
 fn owns_namespace() -> bool {
-    // SAFETY: getpid、getppid 没有参数,不会失败。
+    // SAFETY: getpid and getppid take no arguments and cannot fail.
     unsafe { libc::getpid() == 1 || libc::getppid() == 1 }
 }
 
-/// 清掉容器里残留的进程:除了自己、PID 1、自己的父进程,所有进程发 KILL,再回收。只在 [`owns_namespace`] 时做。
+/// Clears leftover processes in the container: sends KILL to all processes except itself, PID 1 and its own parent, then reaps them. Only done when [`owns_namespace`] holds.
 fn sweep(supervisor: &mut Supervisor) {
     if !owns_namespace() {
         eprintln!(
-            "pinshuo-init: --sweep 只在容器里生效(本程序是 PID 1 或 PID 1 的子进程),这里忽略"
+            "pinshuo-init: --sweep only takes effect in a container (this program is PID 1 or a child of PID 1); ignored here"
         );
         return;
     }
-    // SAFETY: 同上。
+    // SAFETY: as above.
     let (me, parent) = unsafe { (libc::getpid(), libc::getppid()) };
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return;
@@ -334,19 +334,19 @@ fn sweep(supervisor: &mut Supervisor) {
         if pid == me || pid == 1 || pid == parent {
             continue;
         }
-        // SAFETY: 向一个 pid 发信号。
+        // SAFETY: sends a signal to one pid.
         if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
             killed += 1;
         }
     }
     if killed > 0 {
-        eprintln!("pinshuo-init: 清掉了 {killed} 个残留进程");
+        eprintln!("pinshuo-init: cleared {killed} leftover processes");
         std::thread::sleep(Duration::from_millis(100));
         supervisor.reap();
     }
 }
 
-/// 读一行,最多 256 字节,免得对端不断发数据。
+/// Reads one line, at most 256 bytes, so the peer cannot keep sending data forever.
 trait TakeLine {
     fn take_line(&mut self, line: &mut String) -> std::io::Result<usize>;
 }
@@ -361,8 +361,8 @@ impl<R: BufRead> TakeLine for R {
 
 fn bind_control(path: &PathBuf) -> std::io::Result<UnixListener> {
     let _ = std::fs::remove_file(path);
-    // 先收紧 umask 再 bind,socket 一出现就是 0600;之后再显式改一次权限兜底。
-    // SAFETY: umask 只改本进程的文件创建掩码。
+    // Tighten the umask before bind so the socket is 0600 as soon as it appears; the permissions are then set explicitly once more as a fallback.
+    // SAFETY: umask only changes this process's file creation mask.
     let old = unsafe { libc::umask(0o177) };
     let bound = UnixListener::bind(path);
     unsafe {
@@ -374,13 +374,13 @@ fn bind_control(path: &PathBuf) -> std::io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// 运行到单元退出或收到停止信号,返回进程退出码。
+/// Runs until the unit exits or a stop signal arrives, then returns the process exit code.
 pub fn run(options: Options) -> u8 {
     install_handlers();
     let listener = match options.control.as_ref().map(bind_control) {
         Some(Ok(listener)) => Some(listener),
         Some(Err(err)) => {
-            eprintln!("pinshuo-init: 控制 socket 建不起来: {err}");
+            eprintln!("pinshuo-init: cannot create the control socket: {err}");
             return 1;
         }
         None => None,
@@ -389,7 +389,7 @@ pub fn run(options: Options) -> u8 {
         Ok(unit) => unit,
         Err(err) => {
             eprintln!(
-                "pinshuo-init: 起不来 {}: {err}",
+                "pinshuo-init: cannot start {}: {err}",
                 options.command[0].to_string_lossy()
             );
             return 127;
@@ -411,21 +411,21 @@ fn supervise(supervisor: &mut Supervisor, listener: Option<&UnixListener>) -> u8
     loop {
         let signal = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
         if signal != 0 {
-            // 停止:把收到的同一个信号转给单元,正常停止退出码 0。
+            // Stop: forward the same signal received to the unit; a normal stop exits with code 0.
             supervisor.stop_unit(signal);
             return 0;
         }
         if let Some(status) = supervisor.reap() {
             supervisor.kill_group(libc::SIGKILL);
             let code = exit_code(status);
-            eprintln!("pinshuo-init: 单元退出,退出码 {code}");
+            eprintln!("pinshuo-init: unit exited with code {code}");
             return code;
         }
         if let Some(listener) = listener {
             match listener.accept() {
                 Ok((stream, _)) => supervisor.handle(stream),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(err) => eprintln!("pinshuo-init: 接受控制连接失败: {err}"),
+                Err(err) => eprintln!("pinshuo-init: failed to accept control connection: {err}"),
             }
         }
         std::thread::sleep(TICK);

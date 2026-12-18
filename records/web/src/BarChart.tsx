@@ -5,7 +5,7 @@ import { formatCount, shortDate } from "./format";
 export interface Series {
   key: string;
   label: string;
-  /** CSS 变量名,颜色在 styles.css 里按明暗主题定义。 */
+  /** CSS variable name; the colors are defined in styles.css for the light and dark themes. */
   color: string;
   value: (day: Day) => number;
 }
@@ -15,14 +15,14 @@ interface Props {
   unit: string;
   days: Day[];
   series: Series[];
-  /** 画布宽度(viewBox 单位)。并排的两张半宽图用 360,字号才不会被缩得太小。 */
+  /** Canvas width (viewBox units). Two half-width charts side by side use 360 so the text is not scaled down too much. */
   width?: number;
 }
 
 const H = 220;
 const PAD = { top: 14, right: 8, bottom: 28, left: 48 };
 
-/** 取一个"整齐"的纵轴上限,刻度落在 1、2、5 的倍数上。 */
+/** Picks a "neat" top for the vertical axis, with ticks on multiples of 1, 2 and 5. */
 export function niceMax(value: number): number {
   if (value <= 0) return 1;
   const exp = Math.pow(10, Math.floor(Math.log10(value)));
@@ -30,7 +30,7 @@ export function niceMax(value: number): number {
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * exp;
 }
 
-/** 堆叠柱状图,每天一根。支持悬停/聚焦单日柱体查看明细读数。 */
+/** Stacked bar chart, one bar per day. Hover or focus a day's bar to see its detailed readout. */
 export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const totals = days.map((d) => series.reduce((sum, s) => sum + s.value(d), 0));
@@ -56,11 +56,11 @@ export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
             <span className="chart-readout">
               {shortDate(activeDay.date)} ·{" "}
               {series.length > 1
-                ? `${series.map((s) => `${s.label} ${formatCount(s.value(activeDay))}`).join(" · ")}（共 ${formatCount(activeTotal)} ${unit}）`
+                ? `${series.map((s) => `${s.label} ${formatCount(s.value(activeDay))}`).join(" · ")} (total ${formatCount(activeTotal)} ${unit})`
                 : `${formatCount(activeTotal)} ${unit}`}
             </span>
           ) : (
-            <span className="chart-readout">合计 {formatCount(sum)} {unit}</span>
+            <span className="chart-readout">Total {formatCount(sum)} {unit}</span>
           )}
         </div>
         <span className="legend">
@@ -72,7 +72,7 @@ export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
           ))}
         </span>
       </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${title},共 ${days.length} 天,合计 ${formatCount(sum)} ${unit}`}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${title}, ${days.length} days, total ${formatCount(sum)} ${unit}`}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} className={t === 0 ? "grid-base" : "grid"} />

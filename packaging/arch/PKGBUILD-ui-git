@@ -1,12 +1,12 @@
 # Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
-# 拼说的界面辅助进程 pinshuo-ui(候选卡片、语音面板、悬浮工具栏、设置面板;可选),跟 main 走(AUR 包 pinshuo-ui-git)。
-# 上传到 AUR 时把这个文件改名为 PKGBUILD。
+# Pinshuo UI helper process pinshuo-ui (candidate cards, voice panel, floating toolbar, settings panel; optional), follows main (AUR package pinshuo-ui-git).
+# When uploading to AUR, rename this file to PKGBUILD.
 pkgname=pinshuo-ui-git
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
 pkgdesc='Pinshuo UI helper: candidate card, voice panel, toolbar and settings (Qt Quick, optional), git version'
 arch=('x86_64')
-# makepkg 默认开 LTO,cc crate 会读 CXXFLAGS,cxx-qt 的 C++ 静态库因此成了 LTO 字节码,Rust 链接时报 undefined symbol: cxxbridge1$...;关掉。
+# makepkg enables LTO by default; the cc crate reads CXXFLAGS, so cxx-qt's C++ static library became LTO bytecode and the Rust link failed with undefined symbol: cxxbridge1$...; LTO is turned off here.
 options=('!lto')
 url='https://github.com/Pinshuo-org/pinshuo'
 license=('Apache-2.0')
@@ -19,7 +19,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd pinshuo
-  # 最近的标签 vX.Y.Z 加上之后的提交数和哈希;还没有标签时用 0.1.0 加总提交数。
+  # The latest tag vX.Y.Z plus the commit count since then and the hash; with no tag yet, 0.1.0 plus the total commit count.
   if tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null); then
     git describe --tags --match 'v[0-9]*' --long | sed -E 's/^v//; s/-([0-9]+)-g/.r\1.g/'
   else
@@ -29,14 +29,14 @@ pkgver() {
 
 prepare() {
   cd pinshuo
-  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  # Dependencies are fixed by Cargo.lock; network access is used only in this step, and build runs offline.
   cargo fetch --locked --manifest-path frontends/ui/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd pinshuo
   export CARGO_NET_OFFLINE=true
-  # cxx-qt + Qt Quick,cargo 步骤在 CMake 里(--locked);Qt 由系统提供(动态链接)。
+  # cxx-qt + Qt Quick; the cargo step is in CMake (--locked); Qt is provided by the system (dynamically linked).
   cmake -S frontends/ui -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr

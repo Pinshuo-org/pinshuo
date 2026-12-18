@@ -1,10 +1,10 @@
-# 拼说的输入法前端和界面辅助进程:一个源码包出七个 RPM(Fedora COPR 用)。
-#   pinshuo-fcitx5-common / -pinyin / -voice   fcitx5 前端,按组件拆(决策 0004)
-#   pinshuo-ibus-common / -pinyin / -voice     IBus 前端,同样拆法
-#   pinshuo-ui                                 界面辅助进程(候选卡片、语音面板、工具栏),两个前端共用,Qt Quick
-# 名字、文件清单和依赖与各前端 cmake/PinshuoPackaging.cmake、frontends/ui/CMakeLists.txt 里 CPack 出的包一致
-# (GitHub 发布里挂的 RPM 是 CPack 出的那些;这里给 COPR 用,构建环境没有网络,依赖从 vendor 包来)。
-# 版本号和发布号由 .copr/Makefile 或 packaging/rpm/build-rpm.sh 经 --define 传入;下面的默认值只在直接 rpmbuild 时用。
+# Input method frontends and UI helper process for Pinshuo: one source package produces seven RPMs (for Fedora COPR).
+#   pinshuo-fcitx5-common / -pinyin / -voice   fcitx5 frontend, split by component (decision 0004)
+#   pinshuo-ibus-common / -pinyin / -voice     IBus frontend, split the same way
+#   pinshuo-ui                                 UI helper process (candidate cards, voice panel, toolbar), shared by both frontends, Qt Quick
+# The names, file lists and dependencies match the packages CPack produces from each frontend's cmake/PinshuoPackaging.cmake and frontends/ui/CMakeLists.txt.
+# (The RPMs attached to the GitHub release are the CPack ones; this spec is for COPR, whose build environment has no network, so dependencies come from the vendor package.)
+# The version and release numbers are passed in by .copr/Makefile or packaging/rpm/build-rpm.sh through --define; the defaults below are only used with a direct rpmbuild.
 %{!?pkgversion: %global pkgversion 0.1.0}
 %{!?pkgrelease: %global pkgrelease 1}
 
@@ -15,7 +15,7 @@ Summary:        Pinshuo input method frontends and UI helper
 License:        Apache-2.0
 URL:            https://github.com/Pinshuo-org/pinshuo
 Source0:        pinshuo-%{version}.tar.gz
-# cargo vendor --locked 的结果,同时覆盖根工作区和 frontends/ui。COPR 的 rpm 构建环境没有网络,依赖只能从这里来。
+# The result of cargo vendor --locked, covering both the root workspace and frontends/ui. COPR's rpm build environment has no network, so dependencies can only come from here.
 Source1:        pinshuo-%{version}-vendor.tar.xz
 
 ExclusiveArch:  x86_64 aarch64
@@ -27,7 +27,7 @@ BuildRequires:  rust
 BuildRequires:  pkgconfig(Fcitx5Core)
 BuildRequires:  pkgconfig(ibus-1.0)
 BuildRequires:  pkgconfig(glib-2.0)
-# 界面辅助进程(cxx-qt + Qt Quick,动态链接 Qt)。
+# The UI helper process (cxx-qt + Qt Quick, dynamically linked to Qt).
 BuildRequires:  qt6-qtbase-devel
 BuildRequires:  qt6-qtdeclarative-devel
 BuildRequires:  qt6-qtshadertools-devel
@@ -105,7 +105,7 @@ pinyin package. Talks to the Pinshuo Gateway.
 # ---- UI helper ----
 %package -n pinshuo-ui
 Summary:        Pinshuo UI helper: candidate card and voice panel
-# ELF 看不出来的运行时依赖:Qt 的 Wayland 平台插件和 layer-shell 的平台插件(同 frontends/ui/CMakeLists.txt)。
+# Runtime dependencies that ELF cannot show: Qt's Wayland platform plugin and the layer-shell platform plugin (same as frontends/ui/CMakeLists.txt).
 Requires:       qt6-qtwayland
 Requires:       layer-shell-qt
 
@@ -119,7 +119,7 @@ the fcitx5 and IBus frontends.
 %prep
 %autosetup -n pinshuo-%{version}
 tar -xJf %{SOURCE1}
-# 根目录的配置对 frontends/ui 也生效(cargo 从当前目录往上找 .cargo/config.toml),vendor/ 是相对这个文件的。
+# The configuration at the root also applies to frontends/ui (cargo searches upward from the current directory for .cargo/config.toml); vendor/ is relative to this file.
 mkdir -p .cargo
 cat > .cargo/config.toml <<'CARGO'
 [source.crates-io]
@@ -131,8 +131,8 @@ CARGO
 
 %build
 export CARGO_NET_OFFLINE=true
-# 三个前端各用一个构建目录。cargo 步骤在各自的 CMake 里(--locked),版本来自 Cargo.lock;不带测试程序和测试钩子。
-# 插件库靠 RUNPATH $ORIGIN 找同目录的核心库(fcitx5/CMakeLists.txt 的 INSTALL_RPATH):build-rpm.sh 会核对装好的库都能解析。
+# Each of the three frontends uses its own build directory. The cargo steps are in each CMake (--locked), and the versions come from Cargo.lock; test programs and test hooks are not included.
+# Plugin libraries find the core library in the same directory through RUNPATH $ORIGIN (INSTALL_RPATH in fcitx5/CMakeLists.txt): build-rpm.sh checks that all installed libraries resolve.
 %global __cmake_builddir %{_vpath_builddir}-fcitx5
 %cmake -S frontends/fcitx5 -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -160,11 +160,11 @@ export CARGO_NET_OFFLINE=true
 %cmake_install
 %global __cmake_builddir %{_vpath_builddir}-ui
 %cmake_install
-# 许可证交给 %%license;ui 的 CMake 把它们也装进了文档目录,留一份就够。
+# The license is handed to %%license; ui's CMake also installs them into the documentation directory, so keeping one copy is enough.
 rm -f %{buildroot}%{_docdir}/pinshuo-ui/LICENSE %{buildroot}%{_docdir}/pinshuo-ui/NOTICE
 
-# 主包没有文件,不会生成;各前端自己成包。图标不共用路径:fcitx5-common 装 pinshuo.svg,ibus-common 装 ibus-pinshuo.svg
-# (frontends/ibus/CMakeLists.txt 改的名),所以两个前端可以同时装,DEB 也一样。
+# The main package has no files and is not generated; each frontend forms its own package. The icon paths are not shared: fcitx5-common installs pinshuo.svg and ibus-common installs ibus-pinshuo.svg
+# (renamed in frontends/ibus/CMakeLists.txt), so the two frontends can be installed together, and so can the DEBs.
 %files -n pinshuo-fcitx5-common
 %license LICENSE
 %license NOTICE

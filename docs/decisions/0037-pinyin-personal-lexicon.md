@@ -1,139 +1,139 @@
-# 0037 个人拼音词库:Gateway 学习用户明确选过的词,给多拼音后端的候选重排和补词
+# 0037 Personal pinyin lexicon: the Gateway learns words the user explicitly chose, and uses them to re-rank candidates and inject words for multi-pinyin backends
 
-状态:已接受(2026-12-14),默认开关 2026-12-15 由 0042 改为打开。第 1、2 档实现;第 3 档只记选项和进入条件,不实现。不推翻前面的决定;细化 0022 的"敏感输入框什么也不带",给客户端协议加一个可选字段,给引擎特性登记表加一个可选特性。
+Status: Accepted (2026-12-14). The default switch was changed to on by ADR 0042 on 2026-12-15. Tiers 1 and 2 are implemented; tier 3 only records the options and entry conditions and is not implemented. This does not overturn the earlier decisions; it refines the "sensitive input fields carry nothing" rule of ADR 0022 and adds an optional field to the client protocol and an optional feature to the engine feature registry.
 
-## 背景
+## Context
 
-用户教不会输入法一个"个人偏好"。上游引擎接不住 Gateway 的词表:万象对 `set_vocabulary` 回 `UNIMPLEMENTED`,libime 和青简把学到的东西放在进程内存里,搜狗、百度、QQ、微信、豆包等闭源引擎没有写词的接口。Gateway 已经融合多个后端(`pinyin_multi::fuse`)并按光标上下文重排(`context::rerank`,决策 0022),但 0022 明确把词频和个人词库排除在外。能让每个引擎一视同仁的只有 Gateway 自己持有的词库。
+The user cannot teach the input method a "personal preference". Upstream engines do not accept the Gateway's lexicon: wanxiang returns `UNIMPLEMENTED` to `set_vocabulary`; libime and qingjian keep what they learn in process memory; the closed-source engines (Sogou, Baidu, QQ, WeChat, Doubao, and others) have no interface for writing words. The Gateway already fuses multiple backends (`pinyin_multi::fuse`) and re-ranks by the text before the cursor (`context::rerank`, ADR 0022), but ADR 0022 explicitly excluded word frequency and the personal lexicon. The only thing that treats every engine the same is a lexicon the Gateway itself holds.
 
-约束:便宜(不拖慢候选返回)、可关、不外泄输入内容、不破坏 0018 里覆盖度优先和首位锚定的可预期性,证据少的时候不能让候选变差。
+Constraints: cheap (it must not slow candidate return), can be switched off, does not leak input content, does not break the predictability of ADR 0018's coverage-first and first-place anchoring, and when there is little evidence it must not make candidates worse.
 
-## 决定
+## Decision
 
-### 学什么、怎么记(第 1 档)
+### What to learn and how to record it (tier 1)
 
-1. **键和值。** 键是 `(letters, text)`:`letters` 是候选消耗的那段规范化字母(用 `pinyin_multi::letters()`,撇号和大小写不产生新条目),`text` 是上屏的文字。值是 `{count, last_used}`。不分词,不做模糊键。放弃了"只按文字记"(一个读音学到的词会抬高无关读音)和"按整个预编辑记"(预编辑继续变长时前缀永远匹配不上)。
-2. **只在明确选词时学。** 空格、数字键、选词请求。不从自动、定时、倒计时选择,不从上屏原始字母,不从单后端路径,不从流式分段(`PinyinResolve`)学。`Lexicon::consider` 是唯一写入口,调用点只有 `select_on_lanes` 里选词确认之后的成功分支(引擎候选和补入候选都走它)。门:非明确、会话标了不学、纯 ASCII、少于 2 个字、等于字母回显、超过最大长度、字母为空,都拒绝。
-3. **第一次选词只记录,不起作用。** `count < 2` 的条目没有加分,也不补入;从第二次起才影响排序和补词。
-4. **长词不整体存。** 没有分词器,Gateway 切不开一个长候选。一句长话是用户分几次选出来的,每次选词各是一个条目;单个超过最大长度(默认 8 个字)的候选不存。
-5. **得分和衰减。** `score = count × 0.5^(距上次使用的天数 / 半衰期)`,半衰期默认 30 天。个人加分 = `count < 2` 时 0,否则 `min(1.0, 0.1 × score)`,所以 `score = 2` 正好等于 0022 的最小加分 0.2,弱信号规则原样适用。默认值(容量 5000、半衰期 30 天、最大长度 8、首位阈值 5.0、补词上限每次组合 3 个)是起点,由重放评测校准(见"校准")。
-6. **容量。** 超过容量时先淘汰得分最低的条目。
+1. **Key and value.** The key is `(letters, text)`: `letters` is the normalised run of letters that the candidate consumed (using `pinyin_multi::letters()`, so apostrophes and case do not create new entries), and `text` is the committed text. The value is `{count, last_used}`. No word segmentation and no fuzzy keys. Given up: recording only by text (a word learned for one pronunciation would boost unrelated pronunciations), and recording by the whole preedit (once the preedit keeps growing, the prefix would never match).
+2. **Learn only on explicit selection.** Space, digit keys, and selection requests. Nothing is learned from automatic, timed, or countdown choices, nothing from raw committed letters, nothing from the single-backend path, and nothing from streaming segments (`PinyinResolve`). `Lexicon::consider` is the only write entry point; its only call site is the successful branch after a candidate selection in `select_on_lanes` (both engine candidates and injected candidates go through it). Gates: non-explicit selection, a session marked as not learning, pure ASCII, fewer than 2 characters, equal to the echo of the letters, longer than the maximum length, or empty letters are all rejected.
+3. **The first selection is recorded but has no effect.** Entries with `count < 2` add no score and are not injected. Only from the second time onward do they affect ordering and injection.
+4. **Long words are not stored whole.** There is no word segmenter, so the Gateway cannot split a long candidate. A long sentence is selected by the user in several parts, and each selection is one entry. A single candidate longer than the maximum length (8 characters by default) is not stored.
+5. **Score and decay.** `score = count × 0.5^(days since last use / half-life)`, with a default half-life of 30 days. Personal boost = 0 when `count < 2`, otherwise `min(1.0, 0.1 × score)`. So `score = 2` is exactly ADR 0022's minimum boost of 0.2, and the weak-signal rule applies unchanged. The defaults (capacity 5000, half-life 30 days, maximum length 8, first-place threshold 5.0, at most 3 injections per composition) are starting points, to be calibrated by the replay evaluation (see "Calibration").
+6. **Capacity.** When the capacity is exceeded, the entry with the lowest score is evicted first.
 
-### 重排(第 1 档)
+### Re-ranking (tier 1)
 
-7. `rerank(merged, context, personal)` 多一个可选的个人视图:`fuse` 每次调用建一次快照(当前预编辑字母匹配的条目),`rerank` 保持纯函数。总加分 = 上下文加分 + 个人加分,组内换序的代码不变;组的定义不变(消耗字母数相同、同为 ASCII 或同为非 ASCII、相邻)。`personal = None` 与以前完全一致,0022 的测试原样通过。
-8. **首位规则。** 首组里排在后面的候选要取代首项,只有两条路:上下文加分本身满足 0022 的规则,或者它的个人得分不低于首位阈值(默认 5.0,约最近选过五次)。低于阈值,个人信号只能调换后面的位置,不能改变"空格上屏什么"。这是个人信号唯一能改变首选的地方。放弃了"在上下文重排之后再加一遍个人重排":两遍可能互相抵消,组的遍历要写两份。
-9. **自学习后端不重复加分。** 配置 `lexicon_self_learning = ["wanxiang", ...]`(后端 id)和 `lexicon_self_learning_factor`(默认 0.0)。后端也可以声明可选特性 `feature.pinshuo.dev/self-learning=1`,登记在 `protocol/engine/features.md`,没有任何后端必须声明;不按 `engine_id` 推断(0023 的规则)。只有当一个候选的每一路来源都是自学习后端时才乘系数,有一路不学习的来源就拿全额。默认列表为空:没配置的后端按"不学习"处理。默认系数 0 的原因:万象的 userdb 已经在排用户选过的词,Gateway 又把每个引擎候选的选词转发给它,两边都抬同一个词就重复了;补入的候选永远不会转发给引擎,所以不缩放。`GetCapabilitiesResponse` 不加字段。
-10. **覆盖范围。** 只有两个及以上后端参与的 `pinyin_multi::fuse` 路径。单后端路径和 `PinyinResolve` 与以前完全相同。
+7. `rerank(merged, context, personal)` takes an optional personal view. `fuse` builds a snapshot once per call (the entries matching the current preedit letters), and `rerank` stays a pure function. Total boost = context boost + personal boost; the code that reorders within a group is unchanged, and so is the definition of a group (the same number of consumed letters, both ASCII or both non-ASCII, adjacent). `personal = None` behaves exactly as before, and ADR 0022's tests pass unchanged.
+8. **First-place rule.** A later candidate in the first group may replace the first item only by one of two routes: its context boost satisfies ADR 0022's rule on its own, or its personal score is at least the first-place threshold (default 5.0, roughly "chosen five times recently"). Below the threshold, the personal signal can only swap positions behind the first item; it cannot change what a space commits. This is the only place where a personal signal can change the first choice. Given up: "re-ranking again by the personal signal after the context re-rank", because two passes could cancel each other, and the group traversal would have to be written twice.
+9. **Self-learning backends do not double-count.** Configuration `lexicon_self_learning = ["wanxiang", ...]` (backend ids) and `lexicon_self_learning_factor` (default 0.0). A backend may also declare the optional feature `feature.pinshuo.dev/self-learning=1`, registered in `protocol/engine/features.md`; no backend is required to declare it, and it is not inferred from `engine_id` (ADR 0023's rule). The factor is applied only when every source of a candidate is a self-learning backend; if any source does not learn, the full boost is kept. The default list is empty, so backends that are not configured are treated as not learning. The default factor is 0 because wanxiang's userdb already ranks the words the user chose, and the Gateway also forwards each engine candidate's selection to it; boosting the same word twice would be redundant. Injected candidates are never forwarded to an engine, so they are not scaled. `GetCapabilitiesResponse` gains no field.
+10. **Scope.** Only the `pinyin_multi::fuse` path with two or more backends taking part. The single-backend path and `PinyinResolve` are exactly as before.
 
-### 补入(第 2 档)
+### Injection (tier 2)
 
-11. **补入。** `count ≥ 2`、字母是当前预编辑字母的前缀、而且没有引擎给出同样的 `(text, consumed)` 的条目,在 `fuse` 里 `merge` 之后、`rerank` 之前作为候选加入,消耗的字母数正好是条目的字母数。放在它的组的末尾(组按消耗字母数从长到短排;整段那一组改为第一页的最后一格,见 0044),只有在首组、且得分不低于首位阈值时才会成为首项。每次组合最多补 `3` 个,取得分最高的。`lexicon_inject = "off" | "full" | "prefix"`:`full` 只补消耗整个预编辑的,`prefix` 也补只消耗前缀的。重放不能证明正确时,回到 `full`。
-12. **`Merged` 带显式来源。** `Merged` 加 `origin: Origin { Engines, Lexicon }`,`primary()` 改成返回 `Option<Source>`(补入的候选为 `None`),而不是让调用方记住"空向量"这个约定。`select_on_lanes`、`note_of`、`preferred_reason` 都改成先看 `origin`。补入的候选的来源列表是空的,前端显示没有引擎名(协议不变);`preferred_reason` 对补入的首项给"无缘由"。
-13. **选补入的候选。** 先把所有路放进 `lane_dirty`(与引擎候选一样),只有确认状态才移出。整个预编辑:重置所有路,Gateway 自己上屏,不叫任何后端选词。前缀:重置各路,把剩余字母逐个重放成 `PinyinKey`(声明了 `key-batch` 的后端用 `more_keys` 批量,决策 0033),达到"剩余字母"状态的路装回组合,其余路留在 `lane_dirty`。没有任何路重放成功时,文字照样上屏,组合结束并给"组合丢失"提示,所有路都留在 `lane_dirty`,下一次组合开始前重置:用户保住了词,损失的只是剩余字母。已接受的损失:重放开一个新的引擎组合,引擎对已上屏前缀的语法和用户历史上下文没有了。`lexicon_inject` 默认 `"full"`;`"prefix"` 只在集成测试和真机打字都通过之后才改为默认,否则保持 `"full"` 并在本文记原因。
-14. 选补入的候选同样算一次明确选词,计数加一,门和回滚与引擎候选相同。
+11. **Injection.** An entry with `count ≥ 2`, whose letters are a prefix of the current preedit, and for which no engine gives the same `(text, consumed)`, is added as a candidate after `merge` and before `rerank` in `fuse`. Its consumed letter count is exactly the entry's letter count. It is placed at the end of its group (groups are ordered from longest to shortest consumed letters; the whole-preedit group instead gets the last slot of the first page, see 0044). It becomes the first item only if it is in the first group and its score is at least the first-place threshold. At most `3` injections per composition, keeping the highest scores. `lexicon_inject = "off" | "full" | "prefix"`: `full` injects only entries that consume the whole preedit; `prefix` also injects entries that consume only a prefix. If replay cannot prove correctness, fall back to `full`.
+12. **`Merged` carries an explicit origin.** `Merged` gains `origin: Origin { Engines, Lexicon }`, and `primary()` becomes `Option<Source>` (`None` for injected candidates), instead of having callers remember the convention "an empty vector". `select_on_lanes`, `note_of`, and `preferred_reason` all check `origin` first. An injected candidate's source list is empty, so the frontend shows no engine name (no protocol change); `preferred_reason` gives "no reason" for an injected first item.
+13. **Selecting an injected candidate.** First, every lane is put into `lane_dirty` (as for engine candidates), and a lane is removed from it only when its state is confirmed. For a whole-preedit candidate: all lanes are reset, the Gateway commits the text itself, and no backend is asked to select. For a prefix candidate: lanes are reset, the remaining letters are replayed one `PinyinKey` at a time (lanes that declare `key-batch` use `more_keys` in one batch, ADR 0033), and lanes that reach the "remaining letters" state are put back into the composition; the other lanes stay in `lane_dirty`. If no lane could be replayed, the text is still committed, the composition ends and a "composition lost" notice is given, and all lanes stay in `lane_dirty`, to be reset before the next composition starts. The user keeps the word, and what is lost is only the remaining letters. Accepted loss: the replay starts a new engine composition, so the engine's grammar and the user's history context for the already-committed prefix are gone. `lexicon_inject` defaults to `"full"`. `"prefix"` becomes the default only after integration tests and real typing both pass; otherwise it stays `"full"`, with the reason recorded in this document.
+14. Selecting an injected candidate also counts as one explicit selection: the count goes up by one, and the gates and rollback are the same as for engine candidates.
 
-### 回滚和删除
+### Rollback and deletion
 
-15. **回滚。** 会话记最近一次写入 `last_write{key, was_new, at}`。只有它仍是最近一次写入、而且不到 5 秒时才接受撤销:`was_new` 就删条目,否则计数减一。传输方式:`PinyinResetRequest` 加可选 `bool retract_last_commit`(不新增 RPC,假 Gateway 不用改)。前端核心在上屏之后紧接着的下一个键是退格、而且没有组合时,发带这个标记的重置,然后照常把退格还给应用。**这是启发式:** 上屏后的第一个退格就当作用户否定了这个词,即使应用里光标已经挪走。放弃了新 RPC(会破坏所有假 Gateway 的实现)和给下一个 `PinyinKeyRequest` 加标记(之后什么都不打就漏掉)。
-16. **删除。** 进程内 `Lexicon::forget(text)` 和 `clear()`;离线命令 `pinshuo-gateway --lexicon-forget <文字>`、`--lexicon-clear`,与 `--eval-corpus` 同风格。直接改文件,Gateway 持有文件旁边的锁文件时拒绝并提示先停 Gateway。命令只打印数量,不打印文字。
+15. **Rollback.** The session records the most recent write as `last_write{key, was_new, at}`. Undo is accepted only while it is still the most recent write and less than 5 seconds have passed: if `was_new`, the entry is deleted; otherwise its count is decreased by one. Transport: `PinyinResetRequest` gains an optional `bool retract_last_commit` (no new RPC, so fake Gateways need no change). When the frontend core receives a backspace as the next key after a commit, with no composition in progress, it sends a reset carrying this flag, and then gives the backspace back to the application as usual. **This is a heuristic:** the first backspace after a commit is taken as the user rejecting the word, even if the cursor has already moved away in the application. Given up: a new RPC (it would break every fake Gateway implementation) and a flag on the next `PinyinKeyRequest` (nothing typed afterwards would then drop the flag).
+16. **Deletion.** In-process `Lexicon::forget(text)` and `clear()`; offline commands `pinshuo-gateway --lexicon-forget <text>` and `--lexicon-clear`, in the same style as `--eval-corpus`. These edit the file directly, and they refuse when the Gateway holds the lock file next to the file, telling the user to stop the Gateway first. The commands print only counts, never the text.
 
-### 存储和隐私
+### Storage and privacy
 
-17. **存储。** `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`(配置 `lexicon_path`,`"off"` 只放内存),目录 0700、文件 0600,首行是版本头。启动时读进 `RwLock<HashMap>`;写入只标脏,后台任务最多每 2 秒刷一次、退出时再刷一次,先写临时文件再改名。文件损坏就改名成 `.bak`,从空词库开始。`fuse` 查词库只拿读锁、只复制匹配的条目,不等磁盘。
-18. **隐私。** 日志只记数量和状态,不记学到的文字,也不记为它打的字母。词库只在本机:不发给任何后端、不进外发出口(`protocol/ingest/`)、不上云。明文落盘,不做静态加密;靠 0600、本机、可删除、可清空兜底。
-19. **敏感输入。** Gateway 在一次组合的第一个键带 `field_kind = SENSITIVE` 时,给会话打 `no_learn`,整个组合都不学。`bind_context` 拆开,先读这个标记再判断 `context_rerank`:所以 `context_rerank = false` 也不会学。前端一侧:共享的前端核心在敏感输入框里发只有 `field_kind` 的 `InputContext`(没有程序标识,没有文字),不管 `PINSHUO_CONTEXT` 开没开。这把 0022 的"什么也不带"改成"只带类型":不泄露任何内容。
+17. **Storage.** `$XDG_DATA_HOME/pinshuo/lexicon.jsonl` (configuration `lexicon_path`; `"off"` keeps it in memory only). The directory is 0700 and the file is 0600, with a version header as the first line. At startup it is read into an `RwLock<HashMap>`. Writes only mark the store dirty; a background task flushes at most every 2 seconds and once more on exit, writing to a temporary file first and then renaming. If the file is corrupt, it is renamed to `.bak` and the lexicon starts empty. `fuse` takes only a read lock to query the lexicon and copies only the matching entries, so it never waits on the disk.
+18. **Privacy.** Logs record only counts and states, not the learned text and not the letters typed for it. The lexicon stays on this machine: it is not sent to any backend, not into the outbound channel (`protocol/ingest/`), and not to the cloud. It is stored in plaintext, with no encryption at rest; the safeguards are 0600, the local machine, the ability to delete, and the ability to clear.
+19. **Sensitive input.** When the first key of a composition carries `field_kind = SENSITIVE` (password fields and so on), the session is marked `no_learn`, and nothing in that composition is learned. `bind_context` is split so that this flag is read before `context_rerank` is considered, so with `context_rerank = false` nothing is learned either. On the frontend side, the shared frontend core sends an `InputContext` that carries only `field_kind` (no application identifier, no text) in sensitive fields, whether or not `PINSHUO_CONTEXT` is on. This changes ADR 0022's "send nothing" into "send only the type": no content is revealed.
 
-### 第 3 档:不实现,只记选项
+### Tier 3: not implemented, only the options recorded
 
-进入任何一项的条件相同:重放评测(`gateway/examples/pinyin_eval.rs`,词库开、词库关、只用万象)量出的差距,以及真实打字的结果,见"校准"。
+Entry into any one of these requires the same thing: a gap measured by the replay evaluation (`gateway/examples/pinyin_eval.rs`, with the lexicon on, with it off, and wanxiang only), and real typing results; see "Calibration".
 
-- **分词器。** 按拼音把一个长候选切成词再记。需要一个能离线分词、不依赖引擎的拼音切分器;没有它,长词只能靠分几次选词累积。
-- **整句造句和 `词 拼音` 导入。** 从词库组出整句候选,以及把 0008 的 `hotwords/*.txt`(每行 `词 拼音`)导进词库。导入复用 0008 的文件格式和目录,不另立格式。导入的条目要有自己的初始计数,不能一次导入就越过首位阈值。
-- **一元、二元上下文记忆。** 记"前一个词之后选了哪个词",配合万象的 `context_reorder`。要先量出个人词库之外还有可观的错排,否则只是复杂度。
-- **整句候选。** 从剩余字母重新询问后端得到整句。代价是重放延迟(和第 13 条一样要重置再重放),只有评测说明值得时才做。
+- **Word segmenter.** Split a long candidate into words by pinyin before recording. It needs an offline pinyin segmenter that does not depend on the engines; without one, long words can only be built up by selecting in several parts.
+- **Building whole sentences and importing `word pinyin`.** Composing whole-sentence candidates from the lexicon, and importing ADR 0008's `hotwords/*.txt` (each line `word pinyin`) into the lexicon. Import reuses ADR 0008's file format and directory, with no new format. Imported entries need their own initial count, so that one import cannot cross the first-place threshold.
+- **Unigram and bigram context memory.** Record "which word was chosen after the previous word", to work with wanxiang's `context_reorder`. First measure how much misordering remains beyond the personal lexicon; otherwise this is just complexity.
+- **Whole-sentence candidates.** Ask the backend for a whole sentence from the remaining letters. The cost is replay latency (as in item 13, reset and then replay), and it is done only if an evaluation shows it is worth it.
 
-### 敏感输入框审计(2026-12-14,代码检索,没有真机)
+### Audit of sensitive input fields (2026-12-14, by code search, no real device)
 
-| 前端 | 报告输入框类型 | 密码框的键到不到输入法 | 结论 |
+| Frontend | Reports the input field type | Do password-field keys reach the IME | Conclusion |
 | --- | --- | --- | --- |
-| fcitx5 | **已验证(代码):** `pinyin.cpp::fieldKind` 读 `CapabilityFlag::Password`、`Sensitive`,返回 6。**改前:** 只有 `PINSHUO_CONTEXT` 开着才发,发的时候也被 `input_context::build` 丢成 `None`。**改后:** 无论 `PINSHUO_CONTEXT`,敏感框都发只有类型的上下文。 | **已验证(0022 的容器场景):** fcitx5 默认不把密码框的键交给输入法,场景里一个键都没到。**没有验证:** 真实应用(尤其 Wayland text-input)有没有如实给出 Password 标志。 | 类型可以报告。最后一道保障是 fcitx5 自己不送键。 |
-| IBus | **没有:** `ffi.rs` 的 `IBusEngineClass` 里有 `set_content_type` 槽位,但 `ibus/src` 里没有给它赋值的处理函数,没有地方接 `IBUS_INPUT_PURPOSE_PASSWORD`。 | **没有验证:** 没有读 IBus 的实现,没有在真实 IBus 上试密码框。 | **不能独立报告。** 残余风险见下。 |
-| TSF | **没有:** `frontends/tsf` 的 DLL、代理、IPC 里没有读输入范围(`GUID_PROP_INPUTSCOPE`)的代码。 | **没有验证:** 没有在 Windows 上试密码框;TSF 对密码框通常会关闭输入法,但这是常识,不是本仓库测过的。 | **不能独立报告。** 残余风险见下。 |
+| fcitx5 | **Verified (code):** `pinyin.cpp::fieldKind` reads `CapabilityFlag::Password` and `Sensitive` and returns 6. **Before the change:** sent only when `PINSHUO_CONTEXT` was on, and even then `input_context::build` turned it into `None`. **After the change:** sensitive fields send a type-only context whether or not `PINSHUO_CONTEXT` is on. | **Verified (ADR 0022's container scenario):** fcitx5 does not hand password-field keys to the IME by default; no key reached it in the scenario. **Not verified:** whether real applications (especially Wayland text-input) honestly provide the Password flag. | The type can be reported. The last line of defence is that fcitx5 itself does not send the keys. |
+| IBus | **No:** `IBusEngineClass` in `ffi.rs` has a `set_content_type` slot, but there is no handler in `ibus/src` that assigns it, and nothing hooks `IBUS_INPUT_PURPOSE_PASSWORD`. | **Not verified:** the IBus implementation was not read, and no password field was tried on real IBus. | **Cannot report independently.** Residual risk below. |
+| TSF | **No:** the DLL, proxy, and IPC of `frontends/tsf` contain no code that reads the input scope (`GUID_PROP_INPUTSCOPE`). | **Not verified:** no password field was tried on Windows. TSF usually turns off the IME for password fields, but that is common knowledge, not something this repository has tested. | **Cannot report independently.** Residual risk below. |
 
-**残余风险:** IBus 和 TSF 前端在没有审计前不能报告敏感输入框,所以在这两个前端的密码框里敲出的中文词(两个字以上、非 ASCII)可能被学进词库。学习门挡住 ASCII 和单字,文件 0600、只在本机,有 `--lexicon-forget` 和 `--lexicon-clear`;这不是封闭,只是缩小。补上这两个前端的类型报告是后续工作。
+**Residual risk:** until they are audited, the IBus and TSF frontends cannot report sensitive input fields, so Chinese words typed in password fields of those two frontends (two or more characters, non-ASCII) may be learned into the lexicon. The learning gates block ASCII and single characters; the file is 0600 and local, and `--lexicon-forget` and `--lexicon-clear` exist. This does not close the gap, it narrows it. Adding type reporting to those two frontends is follow-up work.
 
-### select_on_lanes 重放安全性
+### Safety of replay in `select_on_lanes`
 
-结论(2026-12-14,读 `select_on_lanes`、`select_injected`、`call_realign`、`sync_needs_reset`、`clean_dirty` 的最终代码得出;**已验证(代码阅读加 5.5 的集成测试)**):**重放是安全的,补入前缀候选不必退回"只补整个预编辑"。**
+Conclusion (2026-12-14, reached by reading the final code of `select_on_lanes`, `select_injected`, `call_realign`, `sync_needs_reset`, and `clean_dirty` plus the 5.5 integration tests; **verified (code reading plus integration tests)**): **replay is safe; a prefix injected candidate does not have to fall back to "inject only the whole preedit".**
 
-1. **`lane_dirty` 先记后清。** `select_on_lanes` 在做任何后端调用之前,把组合里每一路都记进 `lane_dirty`;`select_injected` 沿用这个顺序,不自己再记。一路只在"确认状态"之后才移出:整段候选是该路的重置成功(`Aligned::Clean`),前缀候选是重放后该路的预编辑字母与剩余拼音一致(`Aligned::Composing` 且 `letters(preedit) == remaining`)。超时、失败、不一致的路都留在 `lane_dirty` 里,`sync_needs_reset` 据此让下一段组合开始前的 `clean_dirty` 重置它们。所以重放走到一半被打断,最坏是某一路"晚一段"加入,不会带着半截状态进入下一段组合。
-2. **`call_realign` 本身幂等。** 它先 `call_reset` 再发字母,不依赖这一路之前的状态;重复调用结果相同。它只发字母(撇号是分隔,引擎自己重新分音节),剩余拼音里有字母和撇号以外的字符时直接返回 `None`(不重放)。
-3. **没有引擎来源的候选。** `Merged.origin == Lexicon` 时 `sources` 为空、`primary()` 返回 `None`,`select_on_lanes` 据此走 `select_injected`,不会去引擎里选一个并不存在的下标。别的读 `sources` 的地方(`preferred_reason`、融合、前端的来源标签)都按"没有来源"处理;前端协议里这样的候选 `engine_ids` 为空(`protocol/client/README.md`)。
-4. **重放用的字母取自预编辑,不取自候选。** 剩余拼音是锚定后端预编辑的字母去掉被消耗的前缀:`consumed` 按字母数计(各后端的消耗长度在 `install` 里已用 `letters_before` 换算成字母),词库的键也是字母,所以单位一致。
-5. **次要后端的限制照旧。** `max_letters` 估计在 `pinyin_lane_wait_ms` 内放不完剩余拼音的路不重放,留在 `lane_dirty`;声明了 `key-batch` 的路整批重放(Gateway 现在读这个声明,`pinyin_key_batch_declared_by`),省下逐字母的往返。
-6. **一路也没对齐不丢字。** 上屏的文字照常提交,组合结束并告知"组合丢失",前端自己清掉预编辑;丢的只有没上屏的那几个字母,各路留在 `lane_dirty` 里。
+1. **`lane_dirty` is recorded before clearing.** Before making any backend call, `select_on_lanes` records every lane in the composition into `lane_dirty`; `select_injected` follows the same order and does not record again. A lane is removed only after its state is confirmed: for a whole-preedit candidate, a successful reset of that lane (`Aligned::Clean`); for a prefix candidate, after replay, the lane's preedit letters match the remaining pinyin (`Aligned::Composing` and `letters(preedit) == remaining`). Lanes that time out, fail, or disagree stay in `lane_dirty`, and `sync_needs_reset` makes `clean_dirty` reset them before the next composition starts. So if a replay is interrupted partway, the worst case is that a lane is added "one segment late"; no lane carries a half-finished state into the next composition.
+2. **`call_realign` is idempotent.** It calls `call_reset` and then sends the letters, and does not depend on the lane's earlier state; repeated calls give the same result. It sends only letters (the apostrophe is a separator, and the engine re-splits syllables by itself). If the remaining pinyin contains characters other than letters and the apostrophe, it returns `None` directly (no replay).
+3. **Candidates with no engine source.** When `Merged.origin == Lexicon`, `sources` is empty and `primary()` returns `None`, so `select_on_lanes` goes to `select_injected` and never looks for an index in an engine that does not exist. Other places that read `sources` (`preferred_reason`, fusion, the frontend's source labels) all treat it as "no source"; in the frontend protocol such a candidate has an empty `engine_ids` (`protocol/client/README.md`).
+4. **Replay letters come from the preedit, not from the candidate.** The remaining pinyin is the letters of the anchor backend's preedit with the consumed prefix removed. `consumed` is counted in letters (each backend's consumed length has already been converted to letters with `letters_before` in `install`), and the lexicon's keys are letters too, so the units match.
+5. **The existing limits on secondary backends still apply.** A lane whose `max_letters` estimate says it cannot replay the remaining pinyin within `pinyin_lane_wait_ms` is not replayed and stays in `lane_dirty`. A lane that declares `key-batch` is replayed in one batch (the Gateway now reads this declaration through `pinyin_key_batch_declared_by`), saving the round trip for each letter.
+6. **If no lane aligns, nothing is lost.** The text that was shown is committed as usual; the composition ends and "composition lost" is reported; the frontend clears its own preedit. Only the letters that were not committed are lost; the lanes stay in `lane_dirty`.
 
-**会逼回"只补整个预编辑"的条件**(出现任何一条,就把 `lexicon_inject` 的缺省留在 `full`、不要默认打开 `prefix`;现在缺省就是 `full`):
-- 某个后端在重放里把撇号、汉字等放进预编辑,使字母不一致,导致经常没有一路能对齐(第 6 条的路径会被频繁走到);
-- 后端的重置或逐字母重放慢到 `max_letters < 剩余字母数`,多数路被跳过,补入前缀候选后剩下的组合只有锚定一路;
-- 来源后端被"提升"(`promoted`,最快的一路取代慢的来源后端)的情形与前缀补入同时出现:这时重放会和被丢下的来源后端交错,已有的引擎路径为此不重放任何一路;补入分支没有来源后端,不受这个限制,但没有在真实慢后端上验证。
+**Conditions that would send us back to "inject only the whole preedit"** (if any one holds, leave the `lexicon_inject` default at `full` and do not turn `prefix` on by default; currently the default is `full`):
+- A backend puts apostrophes, Chinese characters, or similar into the preedit during replay, so the letters disagree and often no lane can be aligned (the path of item 6 is hit frequently);
+- A backend's reset or per-letter replay is slow enough that `max_letters < number of remaining letters`, so most lanes are skipped and after prefix injection only the anchor lane is left to compose the rest;
+- The "promotion" case (`promoted`, where the fastest lane replaces a slow source backend) happens at the same time as prefix injection: replay would then interleave with the source backend that was dropped. The existing engine path replays no lane in this case. The injection branch has no source backend and is not limited this way, but it has not been verified on a real slow backend.
 
-**没有验证:** 没有用真实的万象、搜狗后端试补入前缀候选,只用 fake 后端(含慢路、失败路、`key-batch` 路)。所以前缀补入默认关闭是有意的。
+**Not verified:** prefix injected candidates were never tried with the real wanxiang or Sogou backends; only fake backends were used (including a slow lane, a failing lane, and a `key-batch` lane). That is why prefix injection is deliberately off by default.
 
-### 校准
+### Calibration
 
-**怎么量的(2026-12-14,`pinyin_eval replay`):** 用 `gateway/examples/pinyin_eval.rs` 的 `replay` 子命令,把一份选词记录按时间顺序交给生产的融合、个人视图、首位规则和学习门(`replay_selections`),比较被选的词在三种排法里的名次:只用第一路(万象)、融合但词库关、融合加词库开。原始候选取自一份已有的采集结果(语料 `Pinshuo.Docs/experiments/fusion-eval/corpus/corpus.jsonl`,后端 wanxiang、libime、rime-ice,三者都有回答、2 到 8 个字的 536 条里按需抽取)。**选词记录是合成的:** 没有真实的选词日志(决策 0032 之后也不应该有),所以用 `--synth` 从语料按 Zipf 分布造:先取 `pool` 个"常用词",再按 1/名次抽 3000 次,每次都选语料里的标准答案。这只能量"词库能不能把用户反复选的词排上来",量不出"用户改主意"这一面。
+**How it was measured (2026-12-14, `pinyin_eval replay`):** the `replay` subcommand of `gateway/examples/pinyin_eval.rs` feeds a log of selections, in time order, through production fusion, the personal view, the first-place rule, and the learning gates (`replay_selections`). It compares the rank of the chosen word under three orderings: the first lane only (wanxiang), fusion with the lexicon off, and fusion with the lexicon on. The raw candidates come from an existing collection result (corpus `Pinshuo.Docs/experiments/fusion-eval/corpus/corpus.jsonl`, backends wanxiang, libime, and rime-ice, all of which answered; 536 inputs of 2 to 8 characters, sampled as needed). **The selection log is synthetic:** there is no real selection log (and there should not be one under ADR 0032). So `--synth` builds it from the corpus with a Zipf distribution: take a pool of `pool` "common words", then draw 3000 times with probability 1/rank, each time selecting the gold answer in the corpus. This can measure whether "the lexicon can bring words that users repeatedly choose up to the top", but it cannot measure the "user changes their mind" side.
 
-命令:`cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <语料> --raw <collect 的原始结果> --backends wanxiang,libime,rime-ice --synth 3000 --pool 400 --gap-secs 600 [--set '配置行']`;有真实记录时用 `--log <JSONL>` 代替 `--synth`。
+Command: `cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <corpus> --raw <raw collect result> --backends wanxiang,libime,rime-ice --synth 3000 --pool 400 --gap-secs 600 [--set '<config line>']`. When there is a real log, use `--log <JSONL>` instead of `--synth`.
 
-**实测差距(3000 次选择,400 个词的池,默认配置:首位阈值 5.0、半衰期 30 天、容量 5000、补入 `full`,记录间隔 600 秒):**
+**Measured gap (3000 selections, a pool of 400 words, default configuration: first-place threshold 5.0, half-life 30 days, capacity 5000, injection `full`, 600 seconds between records):**
 
 | | top-1 | top-5 |
 | --- | --- | --- |
-| 只用万象(全部) | 50.7% | 54.1% |
-| 融合,词库关(全部) | 55.8% | 57.6% |
-| 融合,词库开(全部) | 80.7% | 82.2% |
-| 融合,词库关(此前选过 3 次以上,n=2207) | 58.0% | 58.9% |
-| 融合,词库开(此前选过 3 次以上,n=2207) | 91.8% | 92.3% |
-| 融合,词库开(第一次见,n=341) | 51.0% | 55.1%(与词库关相同) |
+| Wanxiang only (all) | 50.7% | 54.1% |
+| Fusion, lexicon off (all) | 55.8% | 57.6% |
+| Fusion, lexicon on (all) | 80.7% | 82.2% |
+| Fusion, lexicon off (chosen 3 or more times before, n=2207) | 58.0% | 58.9% |
+| Fusion, lexicon on (chosen 3 or more times before, n=2207) | 91.8% | 92.3% |
+| Fusion, lexicon on (first time seen, n=341) | 51.0% | 55.1% (same as lexicon off) |
 
-要读懂的几点:
-- **第一次见的词一点不变**(词库关开相同),这是设计:`count < 2` 没有任何作用。
-- **差距主要来自补入。** `lexicon_inject = "off"` 时词库开只有 56.6% / 58.1%,比词库关(55.8% / 57.6%)高不到一个点:这份样本里标准答案经常根本不在各引擎的候选里(只用万象 top-5 只有 54%),只有补入能把它放回候选。所以上表是**上限**,不是预期收益:真实用户选的词多半在引擎候选里,只是排得靠后,那种情况只靠重排,收益小得多。**这一点没有量过。**
-- 半衰期、阈值、容量的扫描(全部条目 top-1,其余同上):首位阈值 2.0 → 86.8%,3.0 → 84.2%,**5.0 → 80.7%**,8.0 → 77.6%;半衰期(记录间隔 1 小时,约 125 天)7 天 → 77.4%,**30 天 → 80.1%**,90 天 → 80.7%;容量 50 → 76.7%,**5000 → 80.7%**。最大长度没有扫(样本只含 2 到 8 个字)。
-- 阈值越低数字越好,是因为合成记录里"用户永远选同一个词"。真实使用里,低阈值让一个词更容易盖过引擎的首选,代价(把对的首选换错)在合成记录里是零,**没法从这里量出来**。
+Points to read carefully:
+- **First-time words do not change at all** (the same with the lexicon on or off). This is by design: `count < 2` has no effect.
+- **Most of the gap comes from injection.** With `lexicon_inject = "off"`, the lexicon-on figures are only 56.6% / 58.1%, less than one point above lexicon-off (55.8% / 57.6%). In this sample, the gold answer often is not among the engines' candidates at all (wanxiang alone has only 54% in its top 5), and only injection can put it back into the candidates. So the table above is an **upper bound**, not an expected benefit. In real use, the words users choose are mostly among the engine candidates but ranked low; for those, only re-ranking applies, and the benefit is much smaller. **This has not been measured.**
+- Sweeps of the half-life, the threshold, and the capacity (top-1 for all entries, everything else the same): first-place threshold 2.0 → 86.8%, 3.0 → 84.2%, **5.0 → 80.7%**, 8.0 → 77.6%; half-life (record interval of 1 hour, about 125 days) 7 days → 77.4%, **30 days → 80.1%**, 90 days → 80.7%; capacity 50 → 76.7%, **5000 → 80.7%**. Maximum length was not swept (the sample has only 2 to 8 characters).
+- That lower thresholds give better numbers is because in the synthetic log "the user always chooses the same word". In real use, a low threshold lets a word override the engine's first choice more easily, and the cost (wrongly replacing a correct first choice) is zero in the synthetic log, **so it cannot be measured from here**.
 
-**默认值的校准结果(2026-12-14):不改。** 首位阈值 5.0、半衰期 30 天、容量 5000、最大长度 8 都保持。理由:数字上低阈值更好,但这份评测看不到代价,而"空格上屏什么"是整个输入法最可预期的部分(决策 0018),证据少时不让它变;半衰期 30 天和 90 天只差 0.6 个点,取较短的,词库会更快忘掉不再用的词;容量 5000 比 50 好约 4 个点,没有理由放大。等有真实打字的记录(第 6.5 步,没有做)再回头看阈值。
+**Calibration result for the defaults (2026-12-14): unchanged.** The first-place threshold 5.0, half-life 30 days, capacity 5000, and maximum length 8 all stay. Reasons: the numbers favour a lower threshold, but this evaluation cannot see its cost, and "what a space commits" is the most predictable part of the input method (ADR 0018), so it should not change without evidence; a half-life of 30 days and one of 90 days differ by only 0.6 points, so the shorter one is taken, so the lexicon forgets unused words sooner; capacity 5000 is about 4 points better than 50, and there is no reason to enlarge it. The thresholds will be revisited when there is a record of real typing (step 6.5, not done).
 
-**第 3 档每一项的进入或不进入(2026-12-14,依据上面的评测):全部不进入。**
-- 分词器:不进入。样本里的差距靠第 2 档补入已经补上(重复的词 top-5 92.3%);剩下的 7.7% 里没有证据表明是长词切不开。
-- 整句造句和导入:不进入。评测里没有"词库里有、但没被选过"的情形,量不出导入的收益,也没有需求。
-- 一元、二元上下文记忆:不进入。合成记录里每次选择互相独立,量不出"前一个词之后选哪个"的收益;要先有真实的、有顺序的选词记录。
-- 整句候选:不进入。它的代价是重放延迟,而重放评测没有测延迟,也没有证据说明值得。
+**Per-item decisions for tier 3 (2026-12-14, based on the evaluation above): none is entered.**
+- Word segmenter: not entered. The gap in the sample is already closed by tier-2 injection (top-5 of 92.3% for repeated words); no evidence says the remaining 7.7% are long words that cannot be split.
+- Building sentences and importing: not entered. The evaluation has no case of "in the lexicon but never chosen", so the gain from importing cannot be measured, and there is no demand.
+- Unigram and bigram context memory: not entered. In the synthetic log each choice is independent of the others, so the gain from "which word after the previous one" cannot be measured; real, ordered selection records are needed first.
+- Whole-sentence candidates: not entered. Their cost is replay latency, and the replay evaluation did not measure latency and there is no evidence that it is worth it.
 
-**没有验证的:** 真实的选词日志(上面是合成的)、真实用户改主意的代价、`prefix` 补入模式的收益(样本里的选择都是整段)、慢后端和真实商业输入法上的补入。
+**Not verified:** real selection logs (the figures above are synthetic); the real cost to users who change their minds; the benefit of `prefix` injection mode (all selections in the sample are whole-preedit); injection on slow backends and on real commercial IMEs.
 
-- **真实打字(fcitx5、KDE Wayland):** 没有做。这一步要在真实桌面里打字并看状态日志里的计数,当前的非交互环境做不了;没有声称验证过。fcitx5 壳在容器里的 `pinyin` 集成场景通过(2026-12-14),但那里 fcitx5 不把密码框的键交给输入法,所以"只带类型的上下文"只在 Rust 核心的测试里验证过,壳里只验证了没有泄露程序标识和文字。
+- **Real typing (fcitx5, KDE Wayland):** not done. This step needs real typing on a real desktop and checking the counts in the status log; the current non-interactive environment cannot do that, so nothing is claimed as verified. The fcitx5 shell's `pinyin` integration scenario in the container passed (2026-12-14), but there fcitx5 does not hand password-field keys to the IME, so "type-only context" was verified only in the Rust core's tests; in the shell, only "no application identifier or surrounding text leaks" was verified.
 
-### 实现中的偏差和观察(2026-12-14)
+### Deviations and observations during implementation (2026-12-14)
 
-- **`lexicon` 默认关闭。**(2026-12-15 起改为默认打开,见 0042。)词库把用户选过的词写到本机文件,所以要显式打开(`lexicon = true`)。关闭时不建文件、不改任何顺序。
-- **第 2 次选择在实际里不起作用,第 3 次才开始。** 得分是连续衰减的:`count = 2` 的条目一过一瞬间得分就略小于 2,个人加分(`0.1 × score`)略小于 0.2,被最小加分(0.2)归零。所以第 3 次选择之后才有排序效果和补入。第 5 条里"`score = 2` 正好等于最小加分"只在刚选完的那一瞬间成立。规格的场景本身用的是 `count = 3`,测试一律选 3 到 4 次。没有改规则:改成按次数而不是得分判断,是另一个决定。
-- **补词上限 3 是常量,不是配置键。** 九个配置键里没有它(`DEFAULT_INJECT_LIMIT`)。
-- **配置结构不再派生 `Eq`。** 首位阈值和自学习系数是 `f64`,`GatewaySection`、`GatewayConfig` 只能是 `PartialEq`。
-- **引擎特性 `self-learning` 已登记,引擎协议小版本 2 → 3。** 没有任何后端必须声明;Gateway 读它(`Declaration.self_learning`)与配置列表取并集。
-- **Gateway 现在读 `key-batch` 声明**(`pinyin_key_batch_declared_by`),前缀补入的重放用它整批发字母;以前这个特性只有后端一侧声明。
-- **撤销已经实现并接通两端。** `PinyinResetRequest.retract_last_commit`(字段 2,冻结字段表已加),Gateway 在 `pinyin::reset` 里撤销,前端核心在"上屏之后紧接着的退格、没有组合"时发;流式分段输入不发。
-- **fcitx5 壳:** 改前,敏感框的类型只在 `PINSHUO_CONTEXT` 开着时才进核心、进了核心也被丢掉。改后,`activate` 总是推一次上下文,`PINSHUO_CONTEXT` 关着时只带类型、不读程序标识和周围文字(`pinyin.cpp`、`fcitx5/core` 的 `set_context`)。**局限:** 没有加输入框能力变化(`CapabilityChanged`)的监听,所以激活之后才被应用改成密码框的输入框,类型要等下一次激活或周围文字更新才更新;没有处理。
-- **IBus、TSF:** 没有改,也没有验证(见上面的审计)。TSF 的两个 `PinyinResetRequest` 字面量补了 `..Default::default()`,但 TSF 工作区在这台机器上编译不了(缺 `windows` crate),所以**没有编译验证**。
-- **引擎协议小版本升到 1.3 之后,`pinshuo-probe` 的测试里写死的 `"1.2"` 改成了 `"1.3"`。**
-- **5.5 的集成测试抓到一个真错误:** 各路都没能对齐时,`select_injected` 先 `clear_composition` 再 `discard`,`discard` 看不到组合,就没有记下"组合丢失"的待告知,前端不会清预编辑。已改成直接 `discard`,测试 `lexicon_replay_failing_everywhere_commits_and_ends_the_composition` 守着。
+- **`lexicon` is off by default.** (Changed to on by default on 2026-12-15; see ADR 0042.) The lexicon writes the words the user chose to a local file, so it had to be turned on explicitly (`lexicon = true`). When it is off, no file is created and no order changes.
+- **The second selection has no effect in practice; the effect starts at the third.** The score decays continuously: an entry with `count = 2` already has a score slightly below 2 a moment after it is recorded, so the personal boost (`0.1 × score`) is slightly below 0.2 and is zeroed by the minimum boost (0.2). So the ordering effect and injection start only after the third selection. In item 5, "`score = 2` is exactly the minimum boost" holds only at the instant of the selection. The specification's scenarios use `count = 3`, and the tests always select 3 to 4 times. The rule was not changed; deciding by count instead of score would be another decision.
+- **The injection limit of 3 is a constant, not a configuration key.** It is not one of the nine configuration keys (`DEFAULT_INJECT_LIMIT`).
+- **The configuration struct no longer derives `Eq`.** The first-place threshold and the self-learning factor are `f64`, so `GatewaySection` and `GatewayConfig` can only be `PartialEq`.
+- **The engine feature `self-learning` is registered, and the engine protocol minor goes from 2 to 3.** No backend is required to declare it. The Gateway reads it (`Declaration.self_learning`) and takes the union with the configured list.
+- **The Gateway now reads the `key-batch` declaration** (`pinyin_key_batch_declared_by`). Prefix-injection replay uses it to send letters in one batch; before, this feature was declared only on the backend side.
+- **Undo is implemented and wired at both ends.** `PinyinResetRequest.retract_last_commit` (field 2, added to the frozen field table). The Gateway undoes in `pinyin::reset`; the frontend core sends it on a backspace right after a commit with no composition in progress. Streaming segmented input does not send it.
+- **fcitx5 shell:** before the change, a sensitive field's type reached the core only when `PINSHUO_CONTEXT` was on, and even then the core dropped it. After the change, `activate` always pushes a context once; when `PINSHUO_CONTEXT` is off, only the type is sent, with no application identifier and no surrounding text read (`pinyin.cpp`, `set_context` in `fcitx5/core`). **Limitation:** there is no listener for input-capability changes (`CapabilityChanged`), so for an input box that an application turns into a password field after activation, the type is updated only at the next activation or the next surrounding-text update; this was not handled.
+- **IBus and TSF:** not changed and not verified (see the audit above). The two `PinyinResetRequest` literals in TSF gained `..Default::default()`, but the TSF workspace cannot be compiled on this machine (the `windows` crate is missing), so there is **no compile verification**.
+- **After the engine protocol minor went to 1.3, the hard-coded `"1.2"` in the `pinshuo-probe` tests was changed to `"1.3"`.**
+- **A real error found by the 5.5 integration tests:** when no lane could be aligned, `select_injected` called `clear_composition` before `discard`, and `discard` could not see the composition, so it did not record the pending "composition lost" notice and the frontend did not clear the preedit. It was changed to call `discard` directly; the test `lexicon_replay_failing_everywhere_commits_and_ends_the_composition` guards it.
 
-## 后果
+## Consequences
 
-- 放弃了:云同步、给后端下发词库、静态加密、拼音分词、n 元记忆、整句造句(都在第 3 档或不做)。
-- 要付出:Gateway 多一个 `lexicon.rs`、九个配置键、一个本机文件(默认 `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`);`PinyinResetRequest` 多一个可选字段;前端核心在敏感输入框里多发一个只有类型的上下文;`Merged.sources` 可能为空,所有读它的地方要处理。
-- 退路:`lexicon = false` 关掉后 Gateway 的行为与以前一致;词库文件可以直接删除,没有副作用。
-- 已知局限:退格回滚是启发式;补入前缀候选丢失引擎对前缀的上下文;IBus 和 TSF 不能报告敏感输入框;自学习后端靠配置识别,没配置就可能重复加分。
-- 验证情况(2026-12-14):Gateway 的单元测试、`client_multi_pinyin` 端到端、`lexicon_cli`、前端核心、`pinshuo-proto`、假后端的测试都通过(`cargo test --workspace --exclude pinshuo-ui --exclude pinshuo-ibus`:74 个测试套件,1091 个测试通过,0 失败;界面辅助进程和 IBus 需要 glib 开发库,这台机器上没有,没有跑);fcitx5 壳的 `pinyin` 容器场景通过。**没有验证:** 真实打字(6.5)、IBus、TSF 的编译和行为、真实商业后端上的补入、真实选词日志上的校准。
+- Given up: cloud sync, pushing the lexicon to backends, static encryption, pinyin segmentation, n-gram memory, and sentence building (all in tier 3 or not done).
+- Costs: the Gateway gains one `lexicon.rs`, nine configuration keys, and one local file (by default `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`). `PinyinResetRequest` gains one optional field. The frontend core sends one extra type-only context in sensitive fields. `Merged.sources` can now be empty, so every place that reads it must handle that.
+- Way out: `lexicon = false` turns the Gateway back to its previous behaviour; the lexicon file can simply be deleted, with no side effects.
+- Known limits: undo on backspace is a heuristic; prefix injection loses the engine's context for the prefix; IBus and TSF cannot report sensitive input fields; self-learning backends are identified by configuration, so without configuration they can double-count.
+- Verification status (2026-12-14): the Gateway unit tests, the end-to-end `client_multi_pinyin`, `lexicon_cli`, the frontend core, `pinshuo-proto`, and the fake-backend tests all pass (`cargo test --workspace --exclude pinshuo-ui --exclude pinshuo-ibus`: 74 test suites, 1091 tests passed, 0 failed; the UI helper process and IBus need the glib development libraries, which are not on this machine, so they were not run). The fcitx5 shell's `pinyin` container scenario passed. **Not verified:** real typing (6.5), IBus, TSF's compilation and behaviour, injection with real commercial backends, and calibration on a real selection log.

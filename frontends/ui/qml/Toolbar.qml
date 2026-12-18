@@ -1,12 +1,12 @@
 import QtQuick
 import pinshuo.ui
 
-// 悬浮工具栏的窗口。输入法活动(前端发来 Toolbar.active)且用户设置为开(设置里的"显示悬浮工具栏")时显示,可拖动。
-// 取自台阶 taijie-toolbar;胶囊本身在 ToolbarPill.qml。
+// The floating toolbar window. Shown while an input method is active (the frontend sends Toolbar.active) and the user has it on (the "显示悬浮工具栏" (Show floating toolbar) setting); draggable.
+// Taken from Taijie's taijie-toolbar; the capsule itself is in ToolbarPill.qml.
 //
-// layer-shell(KDE、wlroots 系):Top 层、锚在左上、边距就是位置、没有排他区和键盘焦点;窗口只盖住胶囊,
-// 所以胶囊外的点击落到下面的窗口。X11:绕过窗口管理器的置顶窗口,按全局坐标摆。没有覆盖层能力时是普通工具窗口,
-// 用系统的移动来拖,位置不存。
+// layer-shell (KDE, wlroots family): Top layer, anchored top left, the margins are the position, no exclusive zone and no keyboard focus; the window covers only the capsule,
+// so clicks outside the capsule fall through to the window below. X11: an always-on-top window that bypasses the window manager, placed by global coordinates. Without overlay capability it is an ordinary tool window,
+// dragged with the system's move, and the position is not stored.
 Window {
     id: win
     objectName: "pinshuoToolbar"
@@ -18,25 +18,25 @@ Window {
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
            | (ToolbarBridge.mode === 2 ? Qt.X11BypassWindowManagerHint : (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0))
 
-    // 该不该显示;窗口本身只在显示或淡出时可见。
-    // 输入法停用后等一会儿再收起(去抖):fcitx5 每次切换焦点都是先停用再启用,不等的话工具栏会闪一下,
-    // 点设置窗口时也会消失。用户在设置里关掉、或前端断开时同样等这一会儿,没关系。
+    // Whether it should be shown; the window itself is visible only while shown or fading out.
+    // After the input method is deactivated, wait a moment before hiding (debounce): fcitx5 deactivates and then reactivates on every focus switch, so without the wait the toolbar would flash,
+    // and it would also vanish when the settings window is clicked. When the user turns it off in settings, or the frontend disconnects, the same wait applies; that is fine.
     readonly property bool want: ToolbarBridge.active && ToolbarBridge.enabled
     property bool shown: false
-    property int hides: 0           // 收起过几次(测试用)
+    property int hides: 0           // Number of times it has hidden (for tests)
     property real appear: 0
     readonly property int graceMs: 800
     onWantChanged: {
         if (want) { hideTimer.stop(); shown = true }
-        else if (!ToolbarBridge.enabled) { hideTimer.stop(); shown = false }   // 用户关掉:立刻收起
+        else if (!ToolbarBridge.enabled) { hideTimer.stop(); shown = false }   // The user turned it off: hide at once
         else hideTimer.restart()
     }
     Timer { id: hideTimer; interval: win.graceMs; onTriggered: win.shown = false }
     readonly property real k: pill.k
     readonly property bool calm: pill.calm
 
-    // layer-shell 表面在第一次显示时落在合成器挑的输出上,不一定是显示前窗口自己报告的主屏。
-    // 所以摆放用窗口自己的屏幕,它变了就重做。
+    // The layer-shell surface lands on the output the compositor picks at first show, which is not necessarily the primary screen the window reported before showing.
+    // So placement uses the window's own screen, and is redone when that changes.
     function placeOnScreen() {
         if (win.screen) ToolbarBridge.setOutput(win.screen.name, win.screen.width, win.screen.height, pill.width, pill.height, pill.screensJson())
     }
@@ -55,7 +55,7 @@ Window {
         snapshotSoon()
     }
 
-    // 测试用:设了快照目录(PINSHUO_UI_SNAPSHOT_DIR)时,动画落定后把界面渲染成 toolbar.png,并写下 toolbar-state.json。
+    // For tests: when the snapshot directory (PINSHUO_UI_SNAPSHOT_DIR) is set, after the animation settles the UI is rendered to toolbar.png and toolbar-state.json is written.
     function writeSnapshot() {
         if (ToolbarBridge.snapshotDir === "") return
         ToolbarBridge.writeState(JSON.stringify({
@@ -84,8 +84,8 @@ Window {
         function onVoiceSuffixChanged() { win.snapshotSoon() }
     }
 
-    // 看不见、大小为零:它的透明度随 tick 翻转,边距变化之后场景是脏的,Qt 会画一帧。
-    // 这一帧才会把新的边距提交给 layer 表面;静止的场景什么也不提交。
+    // Invisible, zero size: its opacity flips with tick, so after a margin change the scene is dirty and Qt draws a frame.
+    // That frame is what commits the new margins to the layer surface; a static scene commits nothing.
     Rectangle {
         width: 0
         height: 0

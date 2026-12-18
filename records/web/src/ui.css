@@ -1,8 +1,8 @@
 /*
- * shadcn/ui 的入口样式。
- * 只引入 Tailwind 的主题和工具类,不引入 preflight:页面原有的 styles.css 自己管元素重置,
- * 再叠一层 preflight 会改掉表格、按钮、标题的现有样式。
- * 这个文件先于 styles.css 加载,styles.css 里同名的变量以它为准。
+ * Entry styles for shadcn/ui.
+ * Imports only Tailwind's theme and utility classes, not preflight: the page's own styles.css manages element resets,
+ * since a second preflight layer would change the existing table, button and heading styles.
+ * This file loads before styles.css; same-named variables in styles.css take precedence.
  */
 @layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
@@ -10,9 +10,9 @@
 @import "tw-animate-css";
 
 /*
- * 只给 shadcn 渲染出来的子树套一份等价于 preflight 的重置(列表符号、链接下划线、按钮外观、边框样式)。
- * 重置在 base 层,styles.css 是未分层样式,优先级更高,所以页面原有的样式不受影响。
- * 新增 shadcn 组件如果长得不对(带圆点、下划线、原生按钮),先看它的 data-slot 在不在下面的范围里。
+ * Applies a preflight-equivalent reset only to the subtree rendered by shadcn (list markers, link underlines, button appearance, border styles).
+ * The reset sits in the base layer; styles.css is unlayered and so takes precedence, leaving the page's existing styles unaffected.
+ * If a new shadcn component looks wrong (with dots, underlines or native buttons), first check whether its data-slot is in the scope below.
  */
 @layer base {
   :is(
@@ -61,7 +61,7 @@
   }
 }
 
-/* 页面按系统配色切换深浅,不用 .dark 类。 */
+/* The page switches between light and dark with the system colors, not the .dark class. */
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
 @theme inline {
@@ -98,8 +98,8 @@
 }
 
 /*
- * shadcn 的语义色映射到页面已有的色板(styles.css 的 --surface、--text、--accent 等),
- * 菜单跟页面其余部分同色,深浅色随系统。--border 沿用 styles.css 的值,这里不重复定义。
+ * shadcn's semantic colors map to the page's existing palette (styles.css's --surface, --text, --accent, etc.),
+ * the menu uses the same colors as the rest of the page, with light and dark following the system. --border keeps styles.css's value and is not redefined here.
  */
 :root {
   --radius: 0.625rem;

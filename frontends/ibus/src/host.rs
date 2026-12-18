@@ -1,5 +1,5 @@
-//! IBus 一侧给核心的适配:定时器和回主线程用 GLib,预编辑、候选表、上屏用 `IBusEngine` 的方法。
-//! 一个引擎实例一个 [`IbusHost`]。
+//! The IBus side's adapter for the core: timers and returning to the main thread use GLib; preedit, the candidate table and commit use `IBusEngine` methods.
+//! One [`IbusHost`] per engine instance.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use pinshuo_frontend_core::voice::VoiceHost;
 
 use crate::engine_base::IBusEngine;
 
-/// 核心的定时器:一次性,句柄销毁即取消。已经触发过的定时器不再 `remove`(GLib 会为不存在的 source 报 critical)。
+/// Core timer: one-shot; destroying the handle cancels it. A timer that has already fired is not `remove`d again (GLib reports a critical for a source that does not exist).
 pub fn glib_start_timer(delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
     let fired = Rc::new(Cell::new(false));
     let fired_in_callback = fired.clone();
@@ -30,8 +30,8 @@ pub fn glib_start_timer(delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
     })
 }
 
-/// 回主线程:`g_idle_add`,线程安全,总是异步(不会在调用者的栈上重入)。引擎已经销毁后才到的任务由核心自己丢弃
-/// (闭包只带控制器的编号,到了主线程再查表,查不到就算了)。
+/// Back to the main thread: `g_idle_add`, thread-safe, always asynchronous (never re-enters on the caller's stack). Tasks that arrive after the engine is destroyed are dropped by the core itself
+/// (the closure carries only the controller's id and looks it up on the main thread; if it is not found, the task is dropped).
 pub fn glib_main_poster() -> MainPoster {
     Arc::new(|f: Box<dyn FnOnce() + Send>| {
         glib::idle_add_once(f);
@@ -47,7 +47,7 @@ pub fn log_warn(message: &str) {
 }
 
 pub struct IbusHost {
-    /// 弱引用:引擎拥有状态,状态拥有适配器,强引用会成环。
+    /// Weak reference: the engine owns the state and the state owns the adapter, so a strong reference would form a cycle.
     engine: glib::WeakRef<IBusEngine>,
     caret: Cell<Option<CaretRect>>,
 }
@@ -57,7 +57,7 @@ impl IbusHost {
         Self { engine: engine.downgrade(), caret: Cell::new(None) }
     }
 
-    /// IBus 的 `set_cursor_location` 给的矩形。四个值全是 0 视为未知(X11 下是屏幕坐标;是不是全局坐标由 `CardView` 按平台判断)。
+    /// Rectangle given by IBus's `set_cursor_location`. All four values being 0 means unknown (on X11 these are screen coordinates; whether they are global coordinates is decided per platform by `CardView`).
     pub fn set_caret(&self, x: i32, y: i32, width: i32, height: i32) {
         if x == 0 && y == 0 && width == 0 && height == 0 {
             self.caret.set(None);
@@ -70,7 +70,7 @@ impl IbusHost {
         self.engine.upgrade()
     }
 
-    /// 预编辑,语音和拼音共用(同一时间只有一方在画,互斥由会话保证)。`byte_cursor` 是字节偏移。
+    /// Preedit, shared by voice and pinyin (only one side draws at a time; the session guarantees the exclusion). `byte_cursor` is a byte offset.
     pub fn draw_preedit(&self, text: &str, byte_cursor: usize) {
         let Some(engine) = self.engine() else { return };
         if text.is_empty() {
@@ -103,14 +103,14 @@ impl UiHost for IbusHost {
 impl PinyinHost for IbusHost {
     fn render(&self, view: &PinyinView) {
         let Some(engine) = self.engine() else { return };
-        // system_ui 为假:界面辅助进程的候选卡片在画预编辑和候选,这里全部收起。
+        // system_ui is false: the UI helper's candidate card draws the preedit and candidates, so everything here is hidden.
         if !view.composing || !view.system_ui {
             engine.hide_preedit();
             engine.hide_lookup();
             return;
         }
         self.draw_preedit(&view.preedit, (view.cursor as usize).min(view.preedit.len()));
-        // 候选表只放 Gateway 给的这一页;翻页和高亮都由 Gateway 决定。
+        // The candidate table holds only the page the Gateway sent; paging and highlighting are both decided by the Gateway.
         engine.update_lookup(&view.page.texts, view.page.highlight_in_page);
     }
 
@@ -125,8 +125,8 @@ impl PinyinHost for IbusHost {
     }
 }
 
-/// 语音一侧的适配器。预编辑和上屏经同一个 [`IbusHost`](同一个引擎实例),另外要读写会话的"拼音是否在组合"和面板代数。
-/// 单独成一个类型:`PinyinHost` 和 `VoiceHost` 都有 `commit`,分开后调用不会歧义。
+/// Adapter for the voice side. Preedit and commit go through the same [`IbusHost`] (the same engine instance); it also reads and writes the session's "pinyin is composing" flag and the panel generation.
+/// A separate type: `PinyinHost` and `VoiceHost` both have `commit`, so keeping them apart avoids ambiguous calls.
 pub struct IbusVoiceHost {
     base: Rc<IbusHost>,
     session: Rc<GatewaySession>,

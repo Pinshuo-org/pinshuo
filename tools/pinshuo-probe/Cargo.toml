@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-probe"
-description = "拼说后端校验程序:连上一个拼音或语音后端,检查它的声明和行为是否符合引擎协议(protocol/engine)。"
+description = "Pinshuo backend checker: connects to a pinyin or voice backend and checks whether its declarations and behavior conform to the engine protocol (protocol/engine)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

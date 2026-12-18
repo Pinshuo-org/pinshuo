@@ -1,73 +1,73 @@
-# 0018 多拼音后端的排序:覆盖度优先、多数一致,逐页异步整合
+# 0018 Multi-Pinyin Backend Ranking: Coverage First, Majority Agreement, Progressive Asynchronous Merging Page by Page
 
-状态:部分实现(2026-12-08)。**排序规则和前 3 页截断已实现**(第 1 到 4 条);**Gateway 一侧的读深和后台逐路整合已实现**(第 5、6 条,见下面的"实现情况"),但**没有任何真实后端声明读深能力,也没有向前端推送更新**(第 6、7 条的其余部分)。修订 0009 的第 3、4 条(融合与首位锚定),并推翻 0009"后果"里放弃的一项:晚到的次要引擎结果现在要并入已显示的候选(第 6 条,未实现)。
+Status: Partially implemented (2026-12-08). **The ranking rules and the truncation to the first 3 pages are implemented** (items 1 to 4). **On the Gateway side, deeper reading and background per-lane merging are implemented** (items 5 and 6; see "Implementation status" below), but **no real backend declares the deeper-reading capability, and no updates are pushed to the frontend** (the remainder of items 6 and 7). It revises items 3 and 4 of ADR 0009 (fusion and first-place anchoring), and reverses one item that ADR 0009 gave up in its consequences: late results from secondary engines are now to be merged into the candidates already shown (item 6, not implemented).
 
-## 背景
+## Context
 
-0009 的融合只看每个候选在各引擎里的名次(RRF),再把锚定引擎的第一项提到最前。实际使用中出现过这样的排序:搜狗给出了四个字的整句并排第一,主引擎的第一项只吃了前两个字("你好")。两边的 RRF 几乎同分,于是锚定引擎的第一项排第一,整句只排第二。预编辑是 `nihaoshijie` 时:
+The fusion in ADR 0009 looked only at each candidate's rank within each engine (RRF), and then moved the anchor engine's first item to the top. In real use, the following ordering appeared: Sogou gave a four-character whole sentence ranked first alongside others, while the main engine's first item consumed only the first two characters ("你好", "hello"). The RRF scores of the two were almost tied, so the anchor engine's first item took first place, and the whole sentence came second. With the preedit `nihaoshijie`:
 
-| 引擎 | 前几项(括号里是消耗的字母数) |
+| Engine | Top items (the number in parentheses is letters consumed) |
 | --- | --- |
-| 豆包(主) | 你好(5)、你好世界(11)、拟好(5)、你(2)、尼好(5) |
-| 搜狗 | 你好世界(11)、你好视界(11)、你好(5)、你(2) |
-| 万象 | 你好(5)、你好世界(11)、你(2)、泥好(5) |
+| Doubao (main) | 你好 (5), 你好世界 (11), 拟好 (5), 你 (2), 尼好 (5) |
+| Sogou | 你好世界 (11), 你好视界 (11), 你好 (5), 你 (2) |
+| Wanxiang | 你好 (5), 你好世界 (11), 你 (2), 泥好 (5) |
 
-旧结果:你好、你好世界、你好视界、拟好 ……整句被挤到第 2。
+The old result: 你好, 你好世界, 你好视界, 拟好 ... the whole sentence was pushed to second place.
 
-另外,各引擎只读到很少的页(搜狗和讯飞默认 2 页)。想让多引擎一致的候选从深页升到首页,需要每个引擎读得更深,但读深的代价不能拖慢首页。
+Also, each engine reads only a few pages (Sogou and Xunfei default to 2 pages). To let candidates that multiple engines agree on rise from deep pages to the first page, each engine would have to read deeper, but the cost of deeper reading must not slow the first page.
 
-## 决定
+## Decision
 
-1. **排序键:`(覆盖等级, 多数一致, 消耗字母数, RRF 分数, 引擎优先级, 名次)`。** 全表只用这一个键,第 4 位起没有特殊规则,也没有轮换。
-   - **覆盖等级:** 覆盖度是消耗字母数除以当前预编辑的字母数。整段的是 A 级,其余是 B 级,A 在 B 之前。
-   - **A 级资格:** 整段候选要算 A 级,须含非 ASCII 字符(拼音回显、英文、符号不算),并且在某个引擎的第 1 页(名次前 5)内,或至少有两个引擎给出。这是为了防止只有一个引擎在深页里给出的整段候选越过首页。
-   - **多数一致:** 给出该候选的引擎数严格多于参与引擎(有候选的)的一半。同一覆盖等级内,多数一致的在前。
-   - **消耗字母数:** 在同一档内,消耗多的在前("命中词数更多")。
-   - **其余:** RRF 分数、引擎优先级、名次,与 0009 相同。
-2. **首位锚定的修订。**
-   - 锚定引擎的第一项与表里最高的覆盖等级相同时,仍是第一项;严格过半的引擎一致排第一的另一个候选(同一覆盖等级内)仍可取代它。
-   - 锚定引擎的第一项覆盖等级低于表里最高的覆盖等级时,第一项是排序后的第一个。
-   - 只有一个引擎有候选时(其他路退出,或本来只有一路),保持它自己的顺序,只去重,不分级。
-3. **只保留融合后的前 3 页。** 融合结果截到 `MERGED_PAGES × PAGE_SIZE` = 15 项(`pinyin_multi.rs`),候选在各引擎全表里的下标不变,所以选词仍然对得上。第 4 页起的候选不再展示;要更后面的,继续输入字母。融合函数的 `limit` 参数为 0 表示不限。
-4. **预编辑里的覆盖度只在引擎给出 `consumed_lens` 时有用。** 没给的引擎,所有候选都按整段处理,于是它的部分候选也会被当成 A 级。豆包只在预编辑带撇号时才推断(0009 补充),其他情况就是这样;这个缺口会让豆包的前缀候选被高估。
-5. **(未实现)读深:新增只读的 `PinyinCandidates`。** 按键时各引擎只读第 1 页。按键停顿 `settle_delay_ms`(约 150ms)后,对每个引擎并发读到第 5 页。这样快速连打时,只有最后一键付出深度读取的代价。没有实现这个接口的后端,退回现在的做法(按键时读它自己的默认页数)。
-6. **(未实现)逐页异步整合。** 第 1 页先整合并显示;第 2、3、4、5 页到了,依次重新整合,每次用各引擎已经读到的前 d 页。融合函数本身与深度无关,调用方先把各引擎的列表截到前 d 页即可(单元测试 `depth_prefixes_can_be_merged_progressively`)。
-   - **最快的最优先:** 页的请求按页码顺序发出,先到的页先整合。主引擎通常最快,它的第 1 页让首页立刻出现;慢引擎的页晚到时才并入,不阻塞已经显示的结果。
-   - **稳定性:** 前 3 位和用户已经看到的行在 `first_lock_ms`(约 300ms,从最后一键算起)之后冻结,更新只作用于其后;新键取消尚未完成的整合。
-   - **事件:** 事件流新增 `PinyinCandidatesUpdated`(带完整 `CandidatePage`、新快照号和阶段),前端和界面辅助进程要处理它并重画。Gateway 保留上一份快照约 1 秒,选词按用户当时看到的那份解析,避免更新和数字键竞争时返回 `STALE_CANDIDATES`。
-   - **次要引擎不再因为晚到而退出组合:** `pinyin_lane_wait_ms` 只管首页等不等,另设更长的硬上限(约 600ms)。
-7. **优选缘由。** 第一项是锚定引擎自己的第一项时是 `ANCHOR`;否则给出它的引擎严格过半时是 `CONSENSUS`;再否则是覆盖度优先取代了锚定引擎的第一项,此时标 `UNSPECIFIED`,界面不显示优选标签。协议里还没有"覆盖度"这个缘由,等第 6 条的契约改动时一起加。
+1. **Sort key: `(coverage level, majority agreement, letters consumed, RRF score, engine priority, rank)`.** The full table uses only this one key; from the fourth position onward there are no special rules and no rotation.
+   - **Coverage level:** coverage is letters consumed divided by the number of letters in the current preedit. A whole-preedit candidate is level A, everything else is level B, and A comes before B.
+   - **Eligibility for level A:** a whole-preedit candidate counts as A only if it contains a non-ASCII character (pinyin echoes, English, and symbols do not count), and either sits within the first page of some engine (rank 5 or higher) or is given by at least two engines. This prevents a whole-preedit candidate given by only one engine in a deep page from jumping over the first page.
+   - **Majority agreement:** the number of engines giving the candidate is strictly more than half of the participating engines (those that have candidates). Within the same coverage level, majority-agreed candidates come first.
+   - **Letters consumed:** within the same tier, the one that consumes more comes first ("more words matched").
+   - **The rest:** RRF score, engine priority, and rank, as in ADR 0009.
+2. **Revision of first-place anchoring.**
+   - If the anchor engine's first item has the same coverage level as the highest coverage level in the table, it is still the first item; another candidate that a strict majority of engines agree on for first place (within the same coverage level) can still replace it.
+   - If the anchor engine's first item has a lower coverage level than the highest in the table, the first item is the first one after sorting.
+   - When only one engine has candidates (the others dropped out, or there was only one lane to begin with), its own order is kept; only deduplication happens, with no tiers.
+3. **Keep only the first 3 pages after fusion.** The fused result is truncated to `MERGED_PAGES × PAGE_SIZE` = 15 items (`pinyin_multi.rs`). The indices of candidates in each engine's full table are unchanged, so selection still lines up. Candidates from page 4 onward are not shown; to get further, keep typing letters. A `limit` argument of 0 in the fusion function means no limit.
+4. **Coverage in the preedit is useful only when the engine gives `consumed_lens`.** For an engine that does not give it, every candidate is treated as the whole preedit, so its partial candidates are also treated as level A. Doubao infers only when the preedit has apostrophes (see the addendum of ADR 0009), and otherwise it is like this; this gap leads to Doubao's prefix candidates being overestimated.
+5. **(Not implemented) Deeper reading: add the read-only `PinyinCandidates`.** On a keystroke, each engine reads only its first page. After the keystroke pauses for `settle_delay_ms` (about 150 ms), each engine is read concurrently up to page 5. This way, during fast typing, only the last keystroke pays the cost of deep reading. A backend that does not implement this interface falls back to the current approach (reading its own default number of pages on each keystroke).
+6. **(Not implemented) Progressive asynchronous merging, page by page.** The first page is merged and displayed first; when pages 2, 3, 4, and 5 arrive, they are merged again in turn, each time using the first d pages that each engine has read so far. The fusion function itself is independent of depth; the caller truncates each engine's list to its first d pages (unit test `depth_prefixes_can_be_merged_progressively`).
+   - **The fastest is first served:** page requests are sent in page order, and pages that arrive first are merged first. The main engine is usually the fastest, and its first page makes the first page appear at once; a slow engine's pages are merged only when they arrive late, without blocking results already shown.
+   - **Stability:** the top three positions and the rows the user has already seen are frozen after `first_lock_ms` (about 300 ms, counted from the last keystroke); updates apply only after that; a new keystroke cancels any merge still in progress.
+   - **Events:** the event stream gains `PinyinCandidatesUpdated` (carrying the full `CandidatePage`, a new snapshot number, and a stage); the frontend and the UI helper process must handle it and redraw. The Gateway keeps the previous snapshot for about one second, and a selection is resolved against the snapshot the user was looking at, to avoid `STALE_CANDIDATES` when an update races with a digit key.
+   - **Secondary engines no longer leave the composition because they are late:** `pinyin_lane_wait_ms` governs only whether the first page waits; a separate, longer hard limit (about 600 ms) is set.
+7. **Reason for the preferred item.** The first item is `ANCHOR` when it is the anchor engine's own first item; `CONSENSUS` when a strict majority of the engines giving it put it first; otherwise, coverage priority replaced the anchor engine's first item, and it is marked `UNSPECIFIED`, so the interface shows no preferred label. The protocol does not yet have a "coverage" reason; it will be added together with the contract change of item 6.
 
-## 实现情况(第 5、6 条)
+## Implementation status (items 5 and 6)
 
-已实现(`gateway/src/frontend/pinyin_multi.rs`,契约在 `protocol/engine/engine.proto`):
+Implemented (`gateway/src/frontend/pinyin_multi.rs`; the contract is in `protocol/engine/engine.proto`):
 
-- **契约:** 新增可选的 `PinyinCandidates`(只读读深)和能力位 `supports_candidate_depth`。所有后端和测试桩都补了 `UNIMPLEMENTED` 的空实现;只有 `backends/fake` 真正实现,用 `candidate_depth_pages` 配置:声明后按键只带第一页,读深才带后面的页。
-- **配置:** `pinyin_depth_pages`(默认 5,小于 2 关闭)、`pinyin_settle_delay_ms`(默认 200)、`pinyin_depth_wait_ms`(默认 800)。
-- **流程:** 按键或选词成功后,若组合里有后端声明了读深,后台等停顿 `pinyin_settle_delay_ms`,再并发向这些后端要最多 `pinyin_depth_pages` 页。**先答的先整合**(最快的最优先),不等其余的;每一路并入都重新融合并换新快照号。新的按键、选词、重置会中止这次读深。读深失败、超时或快照过期的那一路保持原来较浅的候选,不退出组合。
-- **第 1 页不变:** 读深整合只改第 2 页起的候选。第 1 页保持用户已看到的样子,只把来源换成新融合里的(可能多了深页里给出它的引擎)。这样没有"推送更新"也不会出现用户按下数字键却选中另一个候选。更早的快照号记在 `Composition.earlier`,在第 1 页上用它们选词仍然有效。
-- **用户已经翻页时不再整合:** 高亮已经离开第 1 页之后,读深的结果不再并入,用户看到的第 2 页保持原样。
-- **与"逐页"的差别:** 没有按第 2、3、4、5 页依次读。每次读深对引擎是一次读 `pinyin_depth_pages` 页(再分页读会重复读前面的页),整合的粒度是"每路引擎",不是"每页"。
-- 测试:`gateway/tests/client_multi_pinyin.rs` 新增三个(读深整合后第 2 页最前是两路都有的候选、第 1 页不变;旧快照在第 1 页上选词仍有效、别的快照仍过期;新按键取消读深)。
+- **Contract:** adds the optional `PinyinCandidates` (read-only deeper reading) and the capability flag `supports_candidate_depth`. All backends and test stubs gained empty `UNIMPLEMENTED` implementations; only `backends/fake` really implements it, configured with `candidate_depth_pages`: when declared, a keystroke carries only the first page, and deeper pages are carried only when deeper reading is requested.
+- **Configuration:** `pinyin_depth_pages` (default 5; less than 2 turns it off), `pinyin_settle_delay_ms` (default 200), `pinyin_depth_wait_ms` (default 800).
+- **Flow:** after a keystroke or a successful selection, if any backend in the composition declares deeper reading, the background waits for the pause `pinyin_settle_delay_ms`, and then requests up to `pinyin_depth_pages` pages from those backends concurrently. **The first to answer is merged first** (the fastest first), without waiting for the rest; each merge re-fuses and issues a new snapshot number. A new keystroke, selection, or reset aborts this deeper reading. A lane whose deeper reading fails, times out, or has an expired snapshot keeps its earlier, shallower candidates and does not leave the composition.
+- **The first page is unchanged:** deeper-reading merges change only the candidates from page 2 onward. The first page stays as the user has already seen it, with only its sources swapped to those of the new fusion (which may include more engines that gave it in deeper pages). This way, without a "push update," the user never presses a digit and selects a different candidate. Earlier snapshot numbers are recorded in `Composition.earlier`, so selecting on the first page with them remains valid.
+- **No merging once the user has paged:** once the highlight has left the first page, deeper-reading results are no longer merged, and the page 2 the user sees stays as it was.
+- **Difference from "page by page":** the pages are not read one after another as 2, 3, 4, 5. Each deeper read asks the engine for `pinyin_depth_pages` pages at once (reading pages separately would repeat the earlier ones), and the granularity of merging is "per engine," not "per page."
+- Tests: three new ones in `gateway/tests/client_multi_pinyin.rs` (after deeper merging, the first candidate on page 2 is one that both engines have, and the first page is unchanged; an old snapshot is still valid for selection on the first page and other snapshots remain expired; a new keystroke cancels deeper reading).
 
-没有实现:
+Not implemented:
 
-- **前端订阅。** 谁持有事件流的问题已经定了:**拼音和语音各用一条流,不共用。** 新增 `PinyinEvents`(服务端流,`protocol/client/client.proto`),只推拼音自己的两件事:读深整合后的 `candidates_updated`(带当前页的完整 `CandidatePage` 和新快照号),以及 `composition_lost`;未知会话推一条 `error` 后结束。同一会话再开一条会替换旧流。`SessionEvents` 里不再有拼音事件:`SessionEvent` 的第 8 号字段(`pinyin_composition_lost`)已删除并保留(`reserved 8`),语音一侧也不再中转组合丢失。**不考虑兼容**:组合丢弃只经 `PinyinEvents` 送达,或随下一次 `PinyinKey`/`PinyinSelect` 结果的 `composition_lost` 送达(只送达一次);没有老 Gateway、老前端的退路。Gateway 一侧已实现并有测试(`client_pinyin.rs` 三个、`client_multi_pinyin.rs` 一个)。**fcitx5 和 ibus 已订阅**:它们共用的 `PinyinController`(`frontends/common`)在会话打开后开一条 `PinyinEventStream`(同一会话只开一次,换会话重开),事件经 `UiHost::mainThreadPoster` 回到主线程;`composition_lost` 清空组合,`candidates_updated` 只在组合中、且快照号比正显示的更新时替换当前页(快照只增不减,所以晚到的旧更新被忽略)。Gateway 开流时不推初始事件,所以不等流就绪;流结束时只记一条日志,组合丢弃由下一次按键的结果带回。测试:`voice-harness` 新增 `pinyin-events-candidates`、`pinyin-events-lost` 两个场景(原 `composition-lost-event` 随语音中转一起删除),它有事件循环,也加载了拼音插件。fcitx5 的 pinyin、voice、core 和 ibus 的 engine 全部通过。**TSF 也已接上**(`frontends/tsf`):代理的控制器在会话打开后订阅 `PinyinEvents`(`Gateway::subscribe_pinyin_events`,订阅句柄丢弃即中止读流任务),事件在 gRPC 线程上只做投递(`Job::Push`),回到主循环后由控制器处理,再把由此产生的画面作为没有请求在等的 `Render` 帧发给 DLL。管道协议**没有新消息类型,版本不变**:推送复用 `Render`。DLL 在 UI 线程上,没有请求时不读管道,所以组合期间开一个 80 毫秒的线程定时器(`SetTimer`,无窗口),到点用 `PeekNamedPipe` 非阻塞地取走推来的帧,异步编辑会话应用到当前组合;组合结束、被应用终止、失焦或停用时停掉定时器。测试:代理 4 个新增测试(推送候选更新且旧快照被忽略、组合丢弃清空、组合结束后的更新被忽略、断开时订阅随之放手)和全部原有测试通过;DLL 只做了 `cargo check --target x86_64-pc-windows-msvc`,**没有在真实的 Windows 上运行**,定时器轮询和异步编辑会话的行为还需要在 Windows 上实测。fcitx5 的候选窗只画当前页的文字,看不到页数,所以在那里只有深页上的候选变化才看得见。推送带的是当前页,第 1 页的内容仍然不变(用户可能正要选),变的是页数、总数和快照号。
-- **真实后端的读深。** 搜狗、讯飞、万象已实现 `PinyinCandidates`(`--depth-pages`),豆包没有:
-  - **搜狗、讯飞(默认开,3 页):** 桥接读候选要翻页,每多一页多花约 25 到 50 毫秒,所以按键只读第 1 页(搜狗约 50 毫秒,原来读 2 页约 135 毫秒,在 `pinyin_lane_wait_ms` 的边界上),更深的由读深经桥接已有的 `STATE\t页数` 命令读,读完翻回第一页,选词的翻页数不变。读深核对预编辑一致、此前返回的是新表的前缀,否则返回 `STALE_SNAPSHOT`。
-  - **万象(默认关,`--depth-pages` 可开):** librime 在进程内,取全表几乎不花时间。开了读深,第 1 次融合就只看到每路的第 1 页,而覆盖度优先要看到深处的共识才排得准(第 1 页之后内容固定),所以对便宜的引擎不开更好。
-  - **豆包(没有实现):** 豆包引擎每次按键的应答已经带着全表(选词用翻页键到全表下标),读深没有东西可读,声明了只会把已有的候选先压住再放出来,第 1 页更差。
-  - 以上只在脚本化的桥接、`MockIme` 上用测试验证过(各后端的契约测试),**没有在真实的搜狗、讯飞和 librime 上跑过**,桥接脚本的 `STATE` 读深要用用户自己构建的运行时镜像实测。
+- **Frontend subscription.** The question of who holds the event stream has been settled: **pinyin and voice each use their own stream, not a shared one.** A new `PinyinEvents` (a server stream, in `protocol/client/client.proto`) pushes only two pinyin events: `candidates_updated` after deeper-reading merges (carrying the full `CandidatePage` of the current page and a new snapshot number), and `composition_lost`; for an unknown session it pushes one `error` and then ends. Opening another stream for the same session replaces the old one. `SessionEvents` no longer carries pinyin events: field 8 of `SessionEvent` (`pinyin_composition_lost`) has been deleted and reserved (`reserved 8`), and voice no longer relays composition loss either. **No compatibility is considered**: composition loss is delivered only through `PinyinEvents`, or through the `composition_lost` in the result of the next `PinyinKey`/`PinyinSelect` (delivered only once); there is no fallback for an old Gateway or an old frontend. The Gateway side is implemented and tested (three in `client_pinyin.rs`, one in `client_multi_pinyin.rs`). **fcitx5 and IBus have subscribed**: the `PinyinController` they share (`frontends/common`) opens one `PinyinEventStream` after the session opens (opened once per session, reopened when the session changes), and events return to the main thread through `UiHost::mainThreadPoster`. `composition_lost` clears the composition; `candidates_updated` replaces the current page only while composing, and only when its snapshot number is newer than the one on display (snapshots only increase, so late, stale updates are ignored). The Gateway does not push an initial event when a stream opens, so the frontend does not wait for the stream to be ready; when a stream ends, only one log line is written, and composition loss is conveyed by the result of the next keystroke. Tests: the `voice-harness` gains two scenarios, `pinyin-events-candidates` and `pinyin-events-lost` (the original `composition-lost-event` was deleted along with the voice relay); it has an event loop and also loads the pinyin plugin. The pinyin, voice, and core tests for fcitx5 and the `engine` test for IBus all pass. **TSF is also connected** (`frontends/tsf`): the proxy's controller subscribes to `PinyinEvents` after the session opens (`Gateway::subscribe_pinyin_events`; dropping the subscription handle aborts the read task), events are only delivered on the gRPC thread (`Job::Push`), and after returning to the main loop the controller handles them and sends the resulting screen to the DLL as a `Render` frame with no request waiting. **The pipe protocol gains no new message type and its version does not change**: pushes reuse `Render`. The DLL is on the UI thread and does not read the pipe when no request is pending, so during composition it starts an 80 ms thread timer (`SetTimer`, no window); when it fires, it uses `PeekNamedPipe` to take pushed frames non-blockingly, and the asynchronous edit session applies them to the current composition; the timer is stopped when composition ends, when the application terminates it, on focus loss, or on deactivation. Tests: four new proxy tests (a candidate update is pushed and the old snapshot is ignored; composition loss clears; updates after composition ends are ignored; the subscription is released on disconnect) and all existing tests pass; the DLL was only checked with `cargo check --target x86_64-pc-windows-msvc`, **and was not run on a real Windows machine**, so the timer polling and the asynchronous edit session behavior still need testing on Windows. The fcitx5 candidate window draws only the text of the current page and cannot show the page count, so there only changes to candidates on deep pages are visible. The push carries the current page; the content of page 1 stays the same (the user may be about to select), and what changes is the page count, the total, and the snapshot number.
+- **Deeper reading in real backends.** Sogou, Xunfei, and Wanxiang have implemented `PinyinCandidates` (`--depth-pages`); Doubao has not:
+  - **Sogou and Xunfei (on by default, 3 pages):** reading candidates through the bridge requires paging, and each extra page costs about 25 to 50 ms, so a keystroke reads only page 1 (Sogou about 50 ms, where reading 2 pages used to take about 135 ms, at the boundary of `pinyin_lane_wait_ms`), and deeper pages are read by deeper reading through the bridge's existing `STATE\t<pages>` command; after reading, it pages back to the first page, so the number of paging steps for a selection is unchanged. Deeper reading checks that the preedit matches, and that the previously returned items are a prefix of the new table; otherwise it returns `STALE_SNAPSHOT`.
+  - **Wanxiang (off by default; `--depth-pages` can turn it on):** librime runs in-process, and fetching the full table takes almost no time. With deeper reading on, the first fusion sees only the first page from each lane, while coverage-first ordering needs to see deep consensus to rank correctly (the content after page 1 is fixed), so for cheap engines it is better left off.
+  - **Doubao (not implemented):** the Doubao engine's reply to each keystroke already carries the full table (selection uses paging keys to reach indices in the full table), so there is nothing extra to read; declaring the capability would only hold back the existing candidates and release them later, which would be worse for the first page.
+  - The above has been verified by tests only on the scripted bridge and on `MockIme` (the contract tests of each backend); it **has not been run on real Sogou, Xunfei, or librime**. The `STATE` deeper reading of the bridge script must be tested on the runtime image the user builds.
 
-## 后果
+## Consequences
 
-- 放弃了:
-  - 0009 里被放弃的候选尾部轮流交错,这次仍不做(曾提过,已撤回):尾部同样按多数一致排。
-  - 把覆盖度当成连续分数相加:只分 A、B 两级,B 级内再按消耗字母数,规则简单,也不需要校准。
-- 要付出:
-  - 候选最多 15 项,更深的候选在第 4 页以后看不到了。
-  - 豆包的覆盖度在预编辑没有撇号时不可靠,可能让它的前缀候选排在别的引擎的前缀候选之前。
-  - 第 5 到 7 条还没有实现:现在各引擎读到多少页就融合多少页,首页和深页是同一次融合。
-- 验证情况:
-  - `gateway/src/frontend/pinyin_merge.rs` 的单元测试(覆盖上面的例子、A 级资格、多数一致、前缀不越过整句、只剩一路、截断、逐页融合)和 `gateway/tests/client_multi_pinyin.rs` 全部通过。后者里两个断言按新规则改过:整段候选(尼豪、你号)排在两个引擎都有的前缀候选(你、尼)之前,总数截到 15。
-  - 没有用真实的多个拼音引擎测过;覆盖度排序在真实引擎上的效果,尤其是豆包的 `consumed_lens`,还需要离线对比。
+- Given up:
+  - Round-robin interleaving of the candidate tail that ADR 0009 gave up: it is still not done this time (it was proposed and then withdrawn); the tail is also ranked by majority agreement.
+  - Adding coverage as a continuous score: only the two levels A and B are used, and within level B letters consumed decides; the rules are simple, and no calibration is needed.
+- Costs:
+  - At most 15 candidates; deeper candidates beyond page 4 are not visible.
+  - Doubao's coverage is unreliable when the preedit has no apostrophes, and may put its prefix candidates ahead of other engines' prefix candidates.
+  - Items 5 to 7 are not yet implemented: currently the fusion covers however many pages each engine has read, and the first page and deep pages come from the same fusion.
+- Verification:
+  - The unit tests in `gateway/src/frontend/pinyin_merge.rs` (covering the examples above, eligibility for level A, majority agreement, prefixes not jumping over whole sentences, a single lane remaining, truncation, and page-by-page fusion) and all of `gateway/tests/client_multi_pinyin.rs` pass. Two assertions in the latter were changed to follow the new rules: whole-preedit candidates (尼豪, 你号) come before the prefix candidates that both engines have (你, 尼), and the total is truncated to 15.
+  - Not tested with multiple real pinyin engines; the effect of coverage-based ordering on real engines, especially Doubao's `consumed_lens`, still needs offline comparison.

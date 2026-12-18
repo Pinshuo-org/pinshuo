@@ -13,6 +13,6 @@ License: Apache-2.0
  On Debian systems, the complete text of the Apache License, Version 2.0 can
  be found in "/usr/share/common-licenses/Apache-2.0".
 
-# 核心库和 IBus 引擎静态链接了 Cargo.lock 里的 Rust 依赖(tonic、prost、tokio 等),它们各自的许可证
-# (多为 MIT 或 Apache-2.0)见源码包里的 Cargo.lock 和各 crate 的发布。
-# pinshuo-ui 动态链接发行版的 Qt 6(LGPL-3.0);包里不含 Qt,说明见它的 THIRD-PARTY-NOTICES.md。
+# The core library and the IBus engine statically link the Rust dependencies in Cargo.lock (tonic, prost, tokio and so on); their own licenses
+# (mostly MIT or Apache-2.0) are in the Cargo.lock of the source package and in each crate's release.
+# pinshuo-ui dynamically links the distribution's Qt 6 (LGPL-3.0); Qt is not in the package; see THIRD-PARTY-NOTICES.md there.

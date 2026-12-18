@@ -23,14 +23,14 @@ const RANGES = [7, 30, 90] as const;
 const REFRESH_MS = 30_000;
 
 const OUTPUT_SERIES: Series[] = [
-  { key: "pinyin", label: "拼音", color: "--series-pinyin", value: (d) => d.pinyin.chars },
-  { key: "speech", label: "语音", color: "--series-speech", value: (d) => d.speech.chars },
+  { key: "pinyin", label: "Pinyin", color: "--series-pinyin", value: (d) => d.pinyin.chars },
+  { key: "speech", label: "Speech", color: "--series-speech", value: (d) => d.speech.chars },
 ];
 const INPUT_SERIES: Series[] = [
-  { key: "letters", label: "拼音输入的字母", color: "--series-pinyin", value: (d) => d.pinyin.letters },
+  { key: "letters", label: "Pinyin input letters", color: "--series-pinyin", value: (d) => d.pinyin.letters },
 ];
 const SPEECH_SERIES: Series[] = [
-  { key: "segments", label: "语音段数", color: "--series-speech", value: (d) => d.speech.decisions },
+  { key: "segments", label: "Speech segments", color: "--series-speech", value: (d) => d.speech.decisions },
 ];
 
 type Load = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: Snapshot };
@@ -51,7 +51,7 @@ export function App() {
         (data) => setLoad({ state: "ok", data }),
         (error: unknown) => {
           if (signal.aborted) return;
-          // 刷新失败时保留旧数据,只有第一次就失败才显示错误页。
+          // Keep the old data when a refresh fails; show the error page only if the first load fails.
           setLoad((prev) => (prev.state === "ok" ? prev : { state: "error", message: String(error) }));
         },
       );
@@ -64,9 +64,9 @@ export function App() {
     };
   }, [range]);
 
-  // 页面切换时回到顶部,并把标题带到浏览器标签上。
+  // Scroll to the top on page change and put the title on the browser tab.
   useEffect(() => {
-    document.title = `${page.title} · 拼说记录中心`;
+    document.title = `${page.title} · Pinshuo Records`;
     window.scrollTo?.({ top: 0 });
   }, [page]);
 
@@ -77,7 +77,7 @@ export function App() {
         <SidebarInset>
           <header className="top">
             <div className="top-nav">
-              <SidebarTrigger aria-label="展开或收起菜单" />
+              <SidebarTrigger aria-label="Expand or collapse menu" />
               <Separator orientation="vertical" className="top-sep" />
               <Breadcrumb>
                 <BreadcrumbList>
@@ -97,16 +97,16 @@ export function App() {
             </div>
             <div className="top-actions">
               {load.state === "ok" && (
-                <span className="live-pill" aria-label="实时统计状态">
+                <span className="live-pill" aria-label="Live statistics status">
                   <span className="live-dot" aria-hidden="true" />
-                  {formatCount(load.data.status.decisions)} 次决策
+                  {formatCount(load.data.status.decisions)} decisions
                 </span>
               )}
               {page.usesRange && (
-                <div className="range" role="group" aria-label="统计范围">
+                <div className="range" role="group" aria-label="Statistics range">
                   {RANGES.map((n) => (
                     <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>
-                      近 {n} 天
+                      Last {n} days
                     </button>
                   ))}
                 </div>
@@ -118,13 +118,13 @@ export function App() {
             {load.state === "loading" && (
               <p role="status" className="loading-card">
                 <PulseIcon />
-                正在读取事件统计…
+                Loading event statistics…
               </p>
             )}
             {load.state === "error" && (
               <p role="alert" className="notice error">
                 <AlertIcon />
-                <span>读不到统计数据({load.message})。记录中心服务在运行吗?</span>
+                <span>Could not load statistics ({load.message}). Is the records center service running?</span>
               </p>
             )}
             {load.state === "ok" && <PageView page={page} data={load.data} />}
@@ -137,14 +137,14 @@ export function App() {
 
 function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
   const { days, summary, status } = data;
-  // 数据状态页在没有数据时也要能看:那正是用户要查原因的时候。
+  // The data status page must stay viewable even with no data: that is when the user needs to find out why.
   if (status.decisions === 0 && page.id !== "status") {
     return (
       <p className="notice">
         <InfoIcon />
         <span>
-          还没有数据。在 <code>gateway.toml</code> 里写 <code>export_listen</code> 开启导出,并启动收集服务(<code>--profile collector</code>),
-          输入几次之后这里就会有统计。
+          No data yet. Set <code>export_listen</code> in <code>gateway.toml</code> to turn on export, and start the collector (<code>--profile collector</code>),
+          statistics will appear here after a few inputs.
         </span>
       </p>
     );
@@ -155,14 +155,14 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Overview data={data} />
-          <BarChart title="每日输出" unit="字" days={days} series={OUTPUT_SERIES} />
+          <BarChart title="Daily output" unit="chars" days={days} series={OUTPUT_SERIES} />
           <Footer status={status} />
         </>
       );
     case "stats-output":
       return (
         <>
-          <BarChart title="每日输出" unit="字" days={days} series={OUTPUT_SERIES} />
+          <BarChart title="Daily output" unit="chars" days={days} series={OUTPUT_SERIES} />
           <Footer status={status} />
         </>
       );
@@ -170,8 +170,8 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <div className="pair">
-            <BarChart title="每日拼音输入" unit="个字母" days={days} series={INPUT_SERIES} width={360} />
-            <BarChart title="每日语音段数" unit="段" days={days} series={SPEECH_SERIES} width={360} />
+            <BarChart title="Daily pinyin input" unit="letters" days={days} series={INPUT_SERIES} width={360} />
+            <BarChart title="Daily speech segments" unit="segments" days={days} series={SPEECH_SERIES} width={360} />
           </div>
           <Footer status={status} />
         </>
@@ -187,11 +187,11 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="拼音候选来源后端"
+            title="Pinyin candidate source backends"
             tone="cobalt"
-            badge="拼音引擎"
+            badge="Pinyin engine"
             counts={summary.pinyin_sources}
-            empty="没有记到来源(个人词库补入的没有来源)"
+            empty="No sources recorded (candidates added from the personal lexicon have no source)"
           />
           <Footer status={status} />
         </>
@@ -200,11 +200,11 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="语音被选中的引擎"
+            title="Chosen speech engines"
             tone="tangerine"
-            badge="语音引擎"
+            badge="Speech engine"
             counts={summary.speech_engines}
-            empty="还没有语音决策"
+            empty="No speech decisions yet"
           />
           <Footer status={status} />
         </>
@@ -213,17 +213,17 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="语音选定方式"
+            title="Speech selection modes"
             tone="mint"
-            badge="交互方式"
+            badge="Interaction"
             counts={{
-              人工确认: t.speech.human_confirm,
-              各路一致: t.speech.auto_agreed,
-              倒计时自动: t.speech.auto_countdown,
-              点选通道: t.speech.pick_lane,
-              单引擎: t.speech.single_engine,
+              "Manual confirm": t.speech.human_confirm,
+              "All lanes agree": t.speech.auto_agreed,
+              "Auto after countdown": t.speech.auto_countdown,
+              "Lane picked": t.speech.pick_lane,
+              "Single engine": t.speech.single_engine,
             }}
-            empty="还没有语音决策"
+            empty="No speech decisions yet"
           />
           <Footer status={status} />
         </>
@@ -231,7 +231,7 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
     case "vocab-all":
     case "vocab-zh":
     case "vocab-en":
-      // 换语言页时重新挂载,让页内的筛选回到该页的初始语言。
+      // Remount when switching language pages, so the filter returns to that page's initial language.
       return <VocabularySection key={page.id} decisions={status.decisions} initialLang={page.lang ?? "all"} />;
     case "status":
       return <Footer status={status} />;
@@ -244,60 +244,60 @@ function Overview({ data }: { data: Snapshot }) {
   const t = summary.totals;
   const avgOutput = summary.active_days > 0 ? Math.round(t.output_chars / summary.active_days) : 0;
   return (
-    <section className="tiles" aria-label="概览">
+    <section className="tiles" aria-label="Overview">
       <Tile
-        label="今日输出"
-        badge="今日 · 输出"
+        label="Today's output"
+        badge="Today · output"
         tone="cobalt"
         focus
         icon={<SparkIcon />}
         value={today?.output_chars ?? 0}
-        unit="字"
-        note={`拼音 ${formatCount(today?.pinyin.chars ?? 0)} · 语音 ${formatCount(today?.speech.chars ?? 0)}`}
+        unit="chars"
+        note={`pinyin ${formatCount(today?.pinyin.chars ?? 0)} · speech ${formatCount(today?.speech.chars ?? 0)}`}
       />
       <Tile
-        label="今日输入"
-        badge="今日 · 输入"
+        label="Today's input"
+        badge="Today · input"
         tone="berry"
         focus
         icon={<PulseIcon />}
         value={today?.input_letters ?? 0}
-        unit="个字母"
-        note={`语音 ${formatCount(today?.speech_segments ?? 0)} 段`}
+        unit="letters"
+        note={`speech ${formatCount(today?.speech_segments ?? 0)} segments`}
       />
       <Tile
-        label={`近 ${summary.days} 天输出`}
-        badge="周期 · 输出"
+        label={`Last ${summary.days} days output`}
+        badge="Period · output"
         tone="indigo"
         icon={<LayersIcon />}
         value={t.output_chars}
-        unit="字"
-        note={`活跃 ${summary.active_days} 天,日均 ${formatCount(avgOutput)} 字`}
+        unit="chars"
+        note={`${summary.active_days} active days, ${formatCount(avgOutput)} chars per day on average`}
       />
       <Tile
-        label={`近 ${summary.days} 天输入`}
-        badge="周期 · 输入"
+        label={`Last ${summary.days} days input`}
+        badge="Period · input"
         tone="amber"
         icon={<KeyboardIcon />}
         value={t.input_letters}
-        unit="个字母"
-        note={`语音 ${formatCount(t.speech_segments)} 段`}
+        unit="letters"
+        note={`speech ${formatCount(t.speech_segments)} segments`}
       />
       <TextTile
-        label="拼音首选命中率"
-        badge="拼音 · 准确率"
+        label="Pinyin first-choice hit rate"
+        badge="Pinyin · accuracy"
         tone="mint"
         icon={<TargetIcon />}
         value={formatRate(t.pinyin.first_choice, t.pinyin.decisions)}
-        note={`选词 ${formatCount(t.pinyin.decisions)} 次,被撤销 ${formatCount(t.pinyin.undone)} 次`}
+        note={`${formatCount(t.pinyin.decisions)} selections, ${formatCount(t.pinyin.undone)} undone`}
       />
       <TextTile
-        label="语音人工确认用时"
-        badge="语音 · 确认"
+        label="Speech confirmation time"
+        badge="Speech · confirm"
         tone="tangerine"
         icon={<ClockIcon />}
         value={formatSeconds(t.speech.deliberation_ms_total, t.speech.human_confirm)}
-        note={`人工确认 ${formatCount(t.speech.human_confirm)} · 自动 ${formatCount(autoCount(t))} 段`}
+        note={`manual ${formatCount(t.speech.human_confirm)} · auto ${formatCount(autoCount(t))} segments`}
       />
     </section>
   );
@@ -306,25 +306,25 @@ function Overview({ data }: { data: Snapshot }) {
 function DailyTable({ days }: { days: Snapshot["days"] }) {
   return (
     <section className="table-section" aria-labelledby="table-title">
-      <h2 id="table-title">按天明细</h2>
+      <h2 id="table-title">Daily breakdown</h2>
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              <th scope="col">日期</th>
-              <th scope="col">输入字母</th>
-              <th scope="col">语音段</th>
-              <th scope="col">输出字</th>
+              <th scope="col">Date</th>
+              <th scope="col">Input letters</th>
+              <th scope="col">Speech segments</th>
+              <th scope="col">Output chars</th>
               <th scope="col">
                 <span className="col-dot" style={{ background: "var(--series-pinyin)" }} aria-hidden="true" />
-                拼音字
+                Pinyin chars
               </th>
               <th scope="col">
                 <span className="col-dot" style={{ background: "var(--series-speech)" }} aria-hidden="true" />
-                语音字
+                Speech chars
               </th>
-              <th scope="col">首选命中</th>
-              <th scope="col">撤销</th>
+              <th scope="col">First-choice hit</th>
+              <th scope="col">Undone</th>
             </tr>
           </thead>
           <tbody>
@@ -454,20 +454,20 @@ function Footer({ status }: { status: Snapshot["status"] }) {
   return (
     <footer>
       <p className="muted">
-        数据:{formatCount(status.files)} 个文件,{formatCount(status.decisions)} 次决策
-        {status.last_ms !== null && <>,最近一次 {formatTime(status.last_ms)}</>}
-        。每 30 秒刷新。
+        Data: {formatCount(status.files)} files, {formatCount(status.decisions)} decisions
+        {status.last_ms !== null && <>, latest at {formatTime(status.last_ms)}</>}
+        . Refreshes every 30 seconds.
       </p>
       {gaps && (
         <p className="notice warn">
           <AlertIcon />
           <span>
-            数据有断档:Gateway 重启 {formatCount(status.boot_changes)} 次,缓冲被覆盖 {formatCount(status.gaps)} 次(丢了 {formatCount(status.missed_events)} 条事件),
-            这些时段的统计偏低。
+            Data has gaps: the Gateway restarted {formatCount(status.boot_changes)} times, the buffer was overwritten {formatCount(status.gaps)} times (lost {formatCount(status.missed_events)} events),
+            statistics for those periods are low.
           </span>
         </p>
       )}
-      {status.skipped_lines > 0 && <p className="muted">有 {formatCount(status.skipped_lines)} 行读不懂,已跳过。</p>}
+      {status.skipped_lines > 0 && <p className="muted">{formatCount(status.skipped_lines)} lines could not be read and were skipped.</p>}
     </footer>
   );
 }

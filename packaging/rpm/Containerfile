@@ -1,8 +1,8 @@
-# RPM 构建和测试镜像:Fedora 45,装好 spec 的构建依赖(fcitx5、IBus、Qt 6 和 layer-shell-qt 的开发包,Rust),
-# 再加上运行检查用的 ibus、dbus。构建:packaging/rpm/build-rpm.sh 自动完成。
+# RPM build and test image: Fedora 45, with the spec's build dependencies installed (development packages for fcitx5, IBus, Qt 6 and layer-shell-qt, and Rust),
+# plus ibus and dbus for the install checks. Build with packaging/rpm/build-rpm.sh, which does it all.
 FROM registry.fedoraproject.org/fedora:45
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# defaults to auto, which enables it only when the NAS is reachable (3-second probe; skipped automatically outside the LAN and in CI, and no LAN address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \

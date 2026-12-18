@@ -1,10 +1,10 @@
-# 拼说决策事件收集服务容器(tools/pinshuo-collector,决策 0049)。从 Gateway 的导出服务拉取事件,写成按天分文件的 JSON Lines。
+# Container for the Pinshuo decision-event collector (tools/pinshuo-collector, decision 0049). Pulls events from the Gateway's export service and writes them as per-day JSON Lines files.
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run at the repo root repos/pinshuo; the context is the repo root; rootless podman):
 #   podman build -f tools/pinshuo-collector/Containerfile -t pinshuo-collector:local .
 #
-# 和 Gateway 在同一台机器:挂载同一个 /run/pinshuo(Gateway 的 gateway.toml 里 export_listen = "unix:/run/pinshuo/export.sock"),
-# 数据目录挂 /var/lib/pinshuo-collector。镜像里没有 shell,入口是二进制本身。基础层的做法与 gateway/Containerfile 相同。
+# Same machine as the Gateway: mount the same /run/pinshuo (the Gateway's gateway.toml has export_listen = "unix:/run/pinshuo/export.sock"),
+# Mount the data directory at /var/lib/pinshuo-collector. The image has no shell; the entrypoint is the binary itself. The base layer is set up the same way as in gateway/Containerfile.
 
 ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
 ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
@@ -18,8 +18,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && install -D -m 0755 target/container/pinshuo-collector /out/pinshuo-collector
 
 FROM ${RUNTIME_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only when the NAS is reachable (3-second probe; skipped automatically on the public internet and in CI, and no intranet address is left in the image). --build-arg FEDORA_CACHE=on forces it on; off disables it.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -50,7 +50,7 @@ COPY --from=build /out/pinshuo-collector /usr/local/bin/pinshuo-collector
 USER pinshuo
 WORKDIR /home/pinshuo
 
-# 收到 SIGINT 或 SIGTERM 会做完手头的一批再退出。
+# On SIGINT or SIGTERM it finishes the current batch before exiting.
 STOPSIGNAL SIGINT
 
 ENTRYPOINT ["/usr/local/bin/pinshuo-collector"]

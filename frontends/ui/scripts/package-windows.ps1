@@ -1,8 +1,8 @@
-# 构建 Windows 版界面辅助进程(pinshuo-ui.exe),并用 windeployqt 把它要的 Qt 库收进一个目录,供 TSF 发行包放在代理旁边。
-# 要在 Windows 上跑:需要 MSVC(vcvars64 已加载的 PowerShell)、Rust(MSVC 目标)和 Qt 6.10 的 msvc2022_64 套件(QMAKE 或 -Qt 指向它)。
+# Builds the Windows version of the UI helper (pinshuo-ui.exe), and uses windeployqt to collect the Qt libraries it needs into one directory, for the TSF package to place next to the proxy.
+# Run on Windows: needs MSVC (a PowerShell with vcvars64 loaded), Rust (MSVC target), and the Qt 6.10 msvc2022_64 kit (QMAKE or -Qt points to it).
 #   .\scripts\package-windows.ps1 -Qt C:\Qt\6.10.3\msvc2022_64 -Out .\dist\ui
-# 目录里是 pinshuo-ui.exe 加 Qt 的 DLL、platforms\qwindows.dll、QML 模块等;整个目录复制到 pinshuo-proxy.exe 所在目录即可
-# (代理找辅助进程时先找自己所在的目录)。体积和许可证见 docs/compliance/。
+# The directory holds pinshuo-ui.exe plus Qt's DLLs, platforms\qwindows.dll, the QML modules, etc.; copy the whole directory next to pinshuo-proxy.exe
+# (the proxy looks for the helper in its own directory first). For size and licenses, see docs/compliance/.
 param(
     [Parameter(Mandatory = $true)][string]$Qt,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -30,7 +30,7 @@ if (-not (Test-Path $exe)) { throw "$exe not found" }
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Out
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exe $Out
-# 界面是 Qt Quick 加 Qt.labs.platform(托盘);--qmldir 让它按 QML 文件里的 import 收模块。不要翻译、软件 OpenGL、D3D 编译器(体积大,用不到)。
+# The UI is Qt Quick plus Qt.labs.platform (tray); --qmldir lets it collect modules by the imports in the QML files. No translations, software OpenGL or D3D compiler (large, not needed).
 & (Join-Path $Qt "bin\windeployqt.exe") --release --qmldir (Join-Path $ui "qml") --no-translations --no-opengl-sw --no-system-d3d-compiler (Join-Path $Out "pinshuo-ui.exe")
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
 $size = (Get-ChildItem -Recurse $Out | Measure-Object Length -Sum).Sum / 1MB

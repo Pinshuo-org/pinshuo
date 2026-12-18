@@ -1,9 +1,9 @@
-//! Gateway 地址:`PINSHUO_GATEWAY_ADDR` 的解析,和配置文件 `gateway-addr` 的读取。
-//! 对应 C++ 的 gateway-address.cpp 与 config-files.cpp。
+//! Gateway address: parsing of `PINSHUO_GATEWAY_ADDR` and reading of the config file `gateway-addr`.
+//! Corresponds to the C++ gateway-address.cpp and config-files.cpp.
 
 pub const GATEWAY_ADDR_ENV: &str = "PINSHUO_GATEWAY_ADDR";
 
-/// 合法的 Gateway 地址:`unix:/绝对路径` 或 `127.0.0.1:端口`,其他写法一律报错,不回退到默认地址。
+/// A valid Gateway address: `unix:/absolute path` or `127.0.0.1:port`; any other form is an error, and it does not fall back to the default address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewayAddress {
     pub target: String,
@@ -11,7 +11,7 @@ pub struct GatewayAddress {
 
 const UNIX_PREFIX: &str = "unix:";
 const LOOPBACK_PREFIX: &str = "127.0.0.1:";
-// sockaddr_un.sun_path 为 108 字节,含结尾的 NUL。
+// sockaddr_un.sun_path is 108 bytes, including the trailing NUL.
 const MAX_UNIX_PATH: usize = 107;
 
 fn parse_port(text: &str) -> Option<u16> {
@@ -26,7 +26,7 @@ fn parse_port(text: &str) -> Option<u16> {
     }
 }
 
-/// `raw` 是环境变量的值(或配置文件首行),没有时为 `None`。
+/// `raw` is the environment variable's value (or the config file's first line); `None` if absent.
 pub fn parse_gateway_address(raw: Option<&str>) -> Result<GatewayAddress, String> {
     let expected = "expected unix:/absolute/socket/path or 127.0.0.1:port";
     let value = match raw {
@@ -49,8 +49,8 @@ pub fn parse_gateway_address(raw: Option<&str>) -> Result<GatewayAddress, String
     Err(invalid())
 }
 
-/// 配置目录:Windows 是 `%APPDATA%\pinshuo`,其他平台是 `$XDG_CONFIG_HOME/pinshuo` 或 `$HOME/.config/pinshuo`。
-/// 取不到时返回 `None`。`get` 注入环境变量读取,方便测试。
+/// Config directory: on Windows `%APPDATA%\pinshuo`, on other platforms `$XDG_CONFIG_HOME/pinshuo` or `$HOME/.config/pinshuo`.
+/// Returns `None` if it cannot be determined. `get` injects the environment variable reader, for testing.
 pub fn config_directory(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let non_empty = |name: &str| get(name).filter(|v| !v.is_empty());
     if cfg!(windows) {
@@ -62,7 +62,7 @@ pub fn config_directory(get: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     non_empty("HOME").map(|h| format!("{h}/.config/pinshuo"))
 }
 
-/// 环境变量优先;没有就读配置文件 `gateway-addr` 的第一行。两处都没有时是 `None`。
+/// The environment variable takes precedence; otherwise read the first line of the config file `gateway-addr`. `None` if neither is present.
 pub fn raw_gateway_address(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if let Some(v) = get(GATEWAY_ADDR_ENV).filter(|v| !v.is_empty()) {
         return Some(v);
@@ -74,7 +74,7 @@ pub fn raw_gateway_address(get: &dyn Fn(&str) -> Option<String>) -> Option<Strin
     Some(text.split(['\r', '\n']).next().unwrap_or("").to_string())
 }
 
-/// 解析最终的 Gateway 地址:环境变量,没有就配置文件;都没有或不合法则报错。
+/// Resolves the final Gateway address: the environment variable, otherwise the config file; if neither is present or the value is invalid, return an error.
 pub fn resolve_gateway_address(get: &dyn Fn(&str) -> Option<String>) -> Result<GatewayAddress, String> {
     let raw = raw_gateway_address(get);
     parse_gateway_address(raw.as_deref())
@@ -111,16 +111,16 @@ mod tests {
         let dir_s = dir.to_string_lossy().to_string();
         let key = if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" };
 
-        // 环境变量优先
+        // Environment variable takes precedence
         let g = env(&[(GATEWAY_ADDR_ENV, "127.0.0.1:7002"), (key, &dir_s)]);
         assert_eq!(resolve_gateway_address(&g).unwrap().target, "127.0.0.1:7002");
-        // 没有环境变量:读配置文件第一行(去掉换行)
+        // No environment variable: read the first line of the config file (strip the newline)
         let g = env(&[(key, &dir_s)]);
         assert_eq!(resolve_gateway_address(&g).unwrap().target, "127.0.0.1:7001");
-        // 配置文件不存在:明确报错,不用默认地址
+        // Config file does not exist: report an error explicitly, do not use the default address
         let g = env(&[(key, &dir.join("nope").to_string_lossy())]);
         assert!(resolve_gateway_address(&g).is_err());
-        // 什么都没有
+        // Nothing at all
         assert!(resolve_gateway_address(&env(&[])).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,14 +1,14 @@
-//! `--engine`:直连一个后端引擎(`protocol/engine`),绕过 Gateway,量引擎自己的逐键耗时。
+//! `--engine`: connects directly to one backend engine (`protocol/engine`), bypassing the Gateway, and measures the engine's own per-key timing.
 //!
-//! 用来回答"这一路到底慢不慢":Gateway 多路时每个键要等最慢的参与后端,逐键数字混着传输、融合和别的后端,
-//! 看不出是哪一路。直连后端的套接字就只剩这一路的往返和引擎的计算。
+//! Used to answer "is this lane actually slow": with several lanes, the Gateway makes each key wait for the slowest participating backend, so per-key numbers mix transport, fusion and other backends,
+//! and you cannot tell which lane is slow. A direct backend socket leaves only this lane's round trip and the engine's computation.
 //!
-//! 量两件事:
-//! 1. `rtt(GetHealth)`:一次空请求的往返,不进输入法,是下限。
-//! 2. `key <拼音>`:每个字母键从发出 `PinyinKey` 到收到应答。分每个键、首键、末键三行。
+//! It measures two things:
+//! 1. `rtt(GetHealth)`: the round trip of an empty request; it does not go through the input method, and is the lower bound.
+//! 2. `key <pinyin>`: each letter key from sending `PinyinKey` to receiving the reply. Reported in three rows: each key, first key and last key.
 //!
-//! 另外输出每个键应答里的候选数平均值和健康状态。不输出候选文字,只有耗时、数量和状态。
-//! 会占用后端一个会话(`latency-engine`),结束时重置。只发字母键,不选词、不上屏,不会写用户词库。
+//! It also prints the average candidate count in the per-key replies and the health status. Candidate text is never printed, only timings, counts and status.
+//! It occupies one backend session (`latency-engine`) and resets it at the end. Only letter keys are sent: no word selection, no commit, and the user lexicon is never written.
 
 use std::time::Instant;
 
@@ -29,14 +29,14 @@ async fn reset(client: &mut EngineServiceClient<Channel>, t: u64) -> Result<(), 
         .map_err(|e| format!("PinyinReset: {e}"))?
         .into_inner();
     match r.outcome {
-        Some(pinyin_reset_response::Outcome::Error(e)) => Err(format!("PinyinReset 错误 {}", e.message)),
+        Some(pinyin_reset_response::Outcome::Error(e)) => Err(format!("PinyinReset error {}", e.message)),
         _ => Ok(()),
     }
 }
 
 pub async fn run(args: Args, pinyin: Vec<String>) -> Result<(), String> {
     let t = args.timeout_ms;
-    let channel = connect(&args.addr).await.map_err(|e| format!("连接 {}: {e}", args.addr))?;
+    let channel = connect(&args.addr).await.map_err(|e| format!("connect {}: {e}", args.addr))?;
     let mut client = EngineServiceClient::new(channel);
 
     let health = within(t, "GetHealth", client.get_health(GetHealthRequest {}))
@@ -45,7 +45,7 @@ pub async fn run(args: Args, pinyin: Vec<String>) -> Result<(), String> {
         .into_inner();
     let state = HealthState::try_from(health.state).map(|s| s.as_str_name()).unwrap_or("UNKNOWN");
     if health.state != HealthState::Ready as i32 {
-        return Err(format!("后端还没就绪:{state}(原因 {},说明 {})", health.reason, health.detail));
+        return Err(format!("backend is not ready yet: {state} (reason {}, detail {})", health.reason, health.detail));
     }
 
     let mut report = Report { rows: Vec::new() };
@@ -61,9 +61,9 @@ pub async fn run(args: Args, pinyin: Vec<String>) -> Result<(), String> {
     }
     report.add("rtt(GetHealth)", rtt);
 
-    // 先清掉可能残留的同名会话,让每串拼音从空组合开始。
+    // First clear any leftover session with the same name, so each pinyin string starts from an empty composition.
     reset(&mut client, t).await?;
-    let mut candidates = (0usize, 0usize); // (候选总数, 应答数)
+    let mut candidates = (0usize, 0usize); // (total candidates, replies)
     for p in &pinyin {
         let mut per_key = Samples::default();
         let mut first = Samples::default();
@@ -92,9 +92,9 @@ pub async fn run(args: Args, pinyin: Vec<String>) -> Result<(), String> {
                         }
                     }
                     Some(pinyin_key_response::Outcome::Error(e)) => {
-                        return Err(format!("PinyinKey 返回错误 code={} {}", e.code, e.message));
+                        return Err(format!("PinyinKey returned error code={} {}", e.code, e.message));
                     }
-                    None => return Err("PinyinKey 应答为空".into()),
+                    None => return Err("PinyinKey reply is empty".into()),
                 }
                 if round >= args.warmup {
                     per_key.push(dt);
@@ -108,16 +108,16 @@ pub async fn run(args: Args, pinyin: Vec<String>) -> Result<(), String> {
             }
             reset(&mut client, t).await?;
         }
-        report.add(format!("key {p} (每个键)"), per_key);
-        report.add(format!("key {p} (首键)"), first);
-        report.add(format!("key {p} (末键)"), last);
+        report.add(format!("key {p} (each key)"), per_key);
+        report.add(format!("key {p} (first key)"), first);
+        report.add(format!("key {p} (last key)"), last);
     }
 
     report.print(&args.addr, args.json);
     if !args.json {
-        println!("引擎直连(绕过 Gateway),健康状态 {state}");
+        println!("engine direct (bypassing the Gateway), health status {state}");
         if candidates.1 > 0 {
-            println!("每个键应答的候选数平均 {:.0}", candidates.0 as f64 / candidates.1 as f64);
+            println!("average candidates per key reply {:.0}", candidates.0 as f64 / candidates.1 as f64);
         }
     }
     Ok(())

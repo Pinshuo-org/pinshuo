@@ -1,12 +1,12 @@
-//! 拼音和语音的 gRPC 调用,以及两条服务端事件流。对应 C++ 的 `pinyin-client.*`。
+//! gRPC calls for pinyin and voice, and the two server event streams. Corresponds to the C++ `pinyin-client.*`.
 //!
-//! 覆盖 `client.proto` 的 `OpenSession`、`CloseSession`、`PinyinKey`、`PinyinSelect`、`PinyinReset`、`SpeechPress`、
-//! `SpeechRelease`、`SpeechCancel`、`SpeechChoose`。翻页不调用 `PinyinPage`:PgUp、PgDn 按 Gateway 的键路径作为
-//! `PinyinKey`(0x21、0x22)发送。
+//! Covers `OpenSession`, `CloseSession`, `PinyinKey`, `PinyinSelect`, `PinyinReset`, `SpeechPress`,
+//! `SpeechRelease`, `SpeechCancel`, `SpeechChoose` of `client.proto`. Paging does not call `PinyinPage`: PgUp and PgDn are sent as
+//! `PinyinKey` (0x21, 0x22) through the Gateway's key path.
 //!
-//! 每次调用都有截止时间(超时即返回 `Transport` 失败)。这是主线程不会卡死的保证:框架的事件循环最多等一个超时长度。
+//! Every call has a deadline (a timeout returns a `Transport` failure). This is the guarantee that the main thread never hangs: the framework's event loop waits at most one timeout length.
 //!
-//! 方法的错误值是 [`CallResult`]:`kind` 只会是 `Transport` 或 `Business`(成功走 `Ok`)。
+//! The method's error value is [`CallResult`]: `kind` is only ever `Transport` or `Business` (success returns `Ok`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -23,13 +23,13 @@ use tonic::Status;
 use crate::connection::{call_with_deadline, runtime, Connection};
 use crate::types::{CallKind, CallResult, CandidatePageView, Lane, PinyinReply};
 
-/// 拼音和普通调用的默认超时(适配层按框架选择,fcitx5 用 700 ms)。
+/// Default timeout for pinyin and ordinary calls (the adapter chooses per framework; fcitx5 uses 700 ms).
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_millis(700);
-/// 语音调用的默认超时。
+/// Default timeout for voice calls.
 pub const DEFAULT_SPEECH_TIMEOUT: Duration = Duration::from_millis(1500);
-/// 选词调用的默认超时(至少是普通调用的超时)。选词是唯一会让文字上屏的调用:Gateway 已经选定、后端已经提交时,
-/// 前端若因等不及而放弃,上屏文字就丢了,按键还会漏给应用。后端在剩余拼音很长时单次选词要几百毫秒,
-/// 所以比普通调用宽。
+/// Default timeout for selection calls (at least the ordinary call timeout). Selection is the only call that commits text: once the Gateway has chosen and the backend has committed,
+/// if the frontend gives up because it waited too long, the committed text is lost and the key would also leak to the application. When much pinyin remains, one selection takes several hundred milliseconds in the backend,
+/// so the timeout is wider than the ordinary call's.
 pub const DEFAULT_SELECT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 fn transport_failure(method: &str, status: &Status) -> CallResult {
@@ -56,8 +56,8 @@ fn no_outcome(method: &str) -> CallResult {
     }
 }
 
-/// 把协议里的 `CandidatePage` 转成前端副本(拼音结果和 `PinyinEvents` 的更新共用)。
-/// `sources` 与 `texts` 等长才有效,长度不符当作没有。
+/// Converts the `CandidatePage` in the protocol into a frontend copy (shared by pinyin results and `PinyinEvents` updates).
+/// `sources` is valid only if its length equals `texts`; a length mismatch is treated as absent.
 pub fn candidate_page_view(page: &pb::CandidatePage) -> CandidatePageView {
     let sources = if page.sources.len() == page.texts.len() {
         page.sources
@@ -114,7 +114,7 @@ pub struct Client {
 }
 
 impl Client {
-    /// `frontend_id` 写进 `OpenSession`(只用于日志和状态展示),例如 `"fcitx5"`、`"ibus"`。
+    /// `frontend_id` is written into `OpenSession` (used only for logs and status display), e.g. `"fcitx5"`, `"ibus"`.
     pub fn new(connection: Connection, timeout: Duration, frontend_id: &str) -> Self {
         Self {
             connection,
@@ -143,7 +143,7 @@ impl Client {
         self.timeout
     }
 
-    /// 成功返回会话 id。
+    /// On success, returns the session id.
     pub fn open_session(&self) -> Result<String, CallResult> {
         let request = tonic::Request::new(pb::OpenSessionRequest {
             frontend_id: self.frontend_id.clone(),
@@ -183,7 +183,7 @@ impl Client {
         self.pinyin_key_with_context(session_id, virtual_key, None)
     }
 
-    /// 带输入上下文的按键(决策 0022)。`context` 只在一次组合的第一个按键里给。
+    /// A key press with an input context (decision 0022 / ADR 0022). `context` is given only with the first key press of a composition.
     pub fn pinyin_key_with_context(
         &self,
         session_id: &str,
@@ -197,7 +197,7 @@ impl Client {
                 modifiers: None,
             }),
             context,
-            // 每段组合第一个按键上生效;设置面板改了开关,下一段组合就用新的。
+            // Takes effect on the first key press of each composition; if the setting panel changes the switch, the next composition uses the new one.
             pinyin_engines: crate::pinyin_engines::read_pinyin_engine_preference(),
         };
         let response = call_with_deadline(
@@ -216,7 +216,7 @@ impl Client {
         }
     }
 
-    /// 数字键选词:`index_in_page` 是页内下标,`snapshot` 为 0 时 Gateway 不校验快照。
+    /// Number-key selection: `index_in_page` is the index within the page; when `snapshot` is 0 the Gateway does not verify the snapshot.
     pub fn pinyin_select(
         &self,
         session_id: &str,
@@ -248,8 +248,8 @@ impl Client {
         self.pinyin_reset_with(session_id, false)
     }
 
-    /// 刚上屏一个词、紧接着的退格键:让 Gateway 撤销这次上屏对个人词库的计数(决策 0037)。
-    /// 没有组合可重置,所以这是一次只带撤销标志的 `PinyinReset`。
+    /// Backspace right after a word was just committed: asks the Gateway to undo the count this commit added to the personal lexicon (decision 0037 / ADR 0037).
+    /// There is no composition to reset, so this is a `PinyinReset` carrying only the undo flag.
     pub fn pinyin_retract_last_commit(&self, session_id: &str) -> Result<(), CallResult> {
         self.pinyin_reset_with(session_id, true)
     }
@@ -274,7 +274,7 @@ impl Client {
         }
     }
 
-    /// `engines` 是这次按下的引擎偏好(见 `speech_engines`),空表示没有偏好。
+    /// `engines` is the engine preference for this press (see `speech_engines`); empty means no preference.
     pub fn speech_press(&self, session_id: &str, engines: &[String]) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
@@ -314,8 +314,8 @@ impl Client {
         }
     }
 
-    /// 重新打开上一次的选择卡(录音键双击)。成功后 Gateway 经事件流推来一份新的 `SpeechChoice`(没有倒计时);
-    /// 没有可打开的返回业务错误 `NoPreviousChoice`,出错时进行中的语音不受影响。
+    /// Reopens the previous choice card (double tap on the record key). On success the Gateway pushes a new `SpeechChoice` through the event stream (with no countdown);
+    /// if there is none to reopen, it returns the business error `NoPreviousChoice`; an in-progress voice input is not affected on error.
     pub fn speech_reopen_choice(&self, session_id: &str) -> Result<(), CallResult> {
         let message = pb::SpeechReopenChoiceRequest {
             session_id: session_id.to_string(),
@@ -354,8 +354,8 @@ impl Client {
         }
     }
 
-    /// 多引擎选择卡:`Move` 移动高亮到 `index`(停止倒计时),`Confirm` 确认 `index`。
-    /// `choice_id` 必须是 `SpeechChoice` 给的那个。
+    /// Multi-engine choice card: `Move` moves the highlight to `index` (stops the countdown), `Confirm` confirms `index`.
+    /// `choice_id` must be the one given by `SpeechChoice`.
     pub fn speech_choose(
         &self,
         session_id: &str,
@@ -372,7 +372,7 @@ impl Client {
         })
     }
 
-    /// 识别还在进行时点了某一路通道:立即选用 `engine_id` 这一路此刻的文字,Gateway 推 `SpeechFinal` 并结束这一段。
+    /// While recognition is still in progress, a channel was tapped: immediately uses that channel's current text from `engine_id`; the Gateway pushes `SpeechFinal` and ends this segment.
     pub fn speech_pick_lane(&self, session_id: &str, engine_id: &str) -> Result<(), CallResult> {
         self.speech_choose_request(pb::SpeechChooseRequest {
             session_id: session_id.to_string(),
@@ -401,14 +401,14 @@ impl Client {
 }
 
 // ---------------------------------------------------------------------------
-// 事件流
+// Event streams
 // ---------------------------------------------------------------------------
 
-/// 流任务和持有者之间共享的状态。
+/// State shared between the stream task and its holder.
 struct StreamShared {
     stopped: AtomicBool,
     cancel: Notify,
-    /// `None`:还没有结论;`Some(true)`:收到了第一条事件;`Some(false)`:流在第一条事件之前就结束了。
+    /// `None`: no conclusion yet; `Some(true)`: the first event was received; `Some(false)`: the stream ended before the first event.
     ready: Mutex<Option<bool>>,
     ready_changed: Condvar,
 }
@@ -423,7 +423,7 @@ impl StreamShared {
     }
 }
 
-/// 事件流的持有者:`stop()` 或销毁时取消后台任务并等它结束(有上限)。
+/// Holder of an event stream: `stop()` or drop cancels the background task and waits for it to finish (with a limit).
 struct StreamCore {
     shared: Arc<StreamShared>,
     done: Mutex<Option<mpsc::Receiver<()>>>,
@@ -451,7 +451,7 @@ impl StreamCore {
         let task_shared = shared.clone();
         runtime().spawn(async move {
             let ok = Self::run(&task_shared, open, on_event).await;
-            task_shared.mark_ready(false); // 没等到第一条事件就结束:等待者不要再等
+            task_shared.mark_ready(false); // ended without receiving the first event: waiters should not keep waiting
             if let Some(ok) = ok {
                 if !task_shared.stopped.load(Ordering::SeqCst) {
                     on_end(ok);
@@ -465,7 +465,7 @@ impl StreamCore {
         }
     }
 
-    /// 返回 `None` 表示被取消(不报告结束);`Some(ok)`:流自己结束,`ok` 为真表示正常结束。
+    /// Returns `None` if cancelled (no end reported); `Some(ok)`: the stream ended by itself, and `ok` true means it ended normally.
     async fn run<E, Fut>(shared: &StreamShared, open: Fut, on_event: impl Fn(E)) -> Option<bool>
     where
         Fut: std::future::Future<Output = Result<tonic::Response<tonic::Streaming<E>>, Status>>,
@@ -513,7 +513,7 @@ impl StreamCore {
         self.shared.cancel.notify_one();
         let receiver = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(receiver) = receiver {
-            // 在运行时自己的线程上(例如事件回调里)调用 stop 时不能等:任务就在这个线程上,等只会白等到超时。
+            // When stop is called on the runtime's own thread (e.g. inside an event callback) it must not wait: the task runs on this thread, so waiting would only run into the timeout.
             if tokio::runtime::Handle::try_current().is_err() {
                 let _ = receiver.recv_timeout(Duration::from_secs(2));
             }
@@ -527,14 +527,14 @@ impl Drop for StreamCore {
     }
 }
 
-/// 会话事件服务端流(`SessionEvents`):在后台任务里持续读取事件并回调。回调在运行时的线程上执行,
-/// 要自己把事件交回框架的主线程(见 `host::MainPoster`)。销毁或 `stop()` 时取消并等任务结束。
+/// The session event server stream (`SessionEvents`): reads events continuously in a background task and calls back. Callbacks run on the runtime's thread,
+/// so they must hand events back to the framework's main thread themselves (see `host::MainPoster`). On drop or `stop()` it is cancelled and the task is waited for.
 pub struct SessionEventStream {
     core: StreamCore,
 }
 
 impl SessionEventStream {
-    /// `on_end(ok)`:流自己结束时调用一次(`stop()` 之后不再调用);`ok` 为真表示服务端正常结束。
+    /// `on_end(ok)`: called once when the stream ends by itself (not called after `stop()`); `ok` true means the server ended it normally.
     pub fn start(
         connection: &Connection,
         session_id: &str,
@@ -551,8 +551,8 @@ impl SessionEventStream {
         }
     }
 
-    /// 等第一条事件到达(Gateway 开流时推一条初始状态),确保 Gateway 已登记事件流后再发 `SpeechPress`。
-    /// 流在第一条事件之前结束或超时返回 `false`。
+    /// Waits for the first event to arrive (the Gateway pushes an initial status when a stream opens), to ensure the Gateway has registered the event stream before `SpeechPress` is sent.
+    /// If the stream ends or times out before the first event, returns `false`.
     pub fn wait_ready(&self, timeout: Duration) -> bool {
         self.core.wait_ready(timeout)
     }
@@ -562,10 +562,10 @@ impl SessionEventStream {
     }
 }
 
-/// 拼音事件服务端流(`PinyinEvents`):与语音的 `SessionEvents` 分开,只推拼音自己的事件(候选在后台整合后的更新、
-/// 组合丢弃)。Gateway 开流时不推初始事件,所以没有 `wait_ready`:流登记得晚一点也不丢事件(组合丢弃在登记前发生时,
-/// 会留到下一次按键或选词的结果里告知)。Gateway 不认识这个 RPC(老版本)时流直接结束,`on_end(false)`,
-/// 此时组合丢弃仍走语音的 `SessionEvents`。
+/// The pinyin event server stream (`PinyinEvents`): separate from the voice `SessionEvents`, it pushes only pinyin's own events (candidate updates after background merging,
+/// composition drop). The Gateway does not push an initial event when a stream opens, so there is no `wait_ready`: a late stream registration does not lose events (if a composition drop happens before registration,
+/// it is reported in the result of the next key press or selection). If the Gateway does not recognize this RPC (an old version), the stream ends at once with `on_end(false)`,
+/// and composition drop still goes through voice's `SessionEvents` in that case.
 pub struct PinyinEventStream {
     core: StreamCore,
 }

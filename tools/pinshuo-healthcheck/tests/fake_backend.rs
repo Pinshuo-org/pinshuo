@@ -1,4 +1,4 @@
-//! 对着真实的 gRPC 服务(假后端,Unix socket)检查健康检查程序。
+//! Checks the health-check program against a real gRPC service (a fake backend on a Unix socket).
 
 use std::time::Duration;
 
@@ -9,9 +9,9 @@ async fn verdict_for(state: HealthState, mode: Mode) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("fake.sock");
     let config = FakeConfig { health: HealthConfig { state, detail: String::new() }, ..FakeConfig::default() };
-    let server = start(ListenAddr::Unix(sock.clone()), config).await.expect("启动假后端");
+    let server = start(ListenAddr::Unix(sock.clone()), config).await.expect("start fake backend");
     let verdict = check(&sock, mode, Duration::from_secs(3)).await;
-    server.shutdown().await.expect("关闭");
+    server.shutdown().await.expect("shutdown");
     (verdict.healthy, verdict.line)
 }
 

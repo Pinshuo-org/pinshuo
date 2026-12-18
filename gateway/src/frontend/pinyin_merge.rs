@@ -1,78 +1,78 @@
-//! 多个拼音后端的候选聚合(决策 0009,排序规则由决策 0018 修订):覆盖度分级、多数一致、RRF 和首位锚定。
-//! 纯函数,不碰会话和后端。
+//! Candidate merging across several pinyin backends (decision 0009; the ordering rules are revised by decision 0018): coverage tiers, majority agreement, RRF and first-place anchoring.
+//! Pure functions; they do not touch sessions or backends.
 //!
-//! 为什么是排名融合:引擎返回的候选只有文字和顺序,没有可比的分数(`protocol/engine/engine.proto`),
-//! 所以不做分数相加,只用每个候选在各引擎里的名次。
+//! Why rank fusion: engine candidates carry only text and order, with no comparable score (`protocol/engine/engine.proto`),
+//! so scores are not added; only each candidate's rank in each engine is used.
 //!
-//! 规则:
-//! 1. 去重的键是(文字, 消耗的拼音长度)。同样的字、消耗长度不同(整段 / 只吃一个前缀)是两个不同的候选:
-//!    选它们之后剩下的拼音不一样。同一个引擎里重复出现的候选只算第一次(名次最靠前)。
-//! 2. 分数 = Σ 引擎权重 / (K + 名次),名次从 1 起,`K` = 60。只有一个引擎给出的候选也保留。
-//! 3. 排序键依次是:覆盖等级(整段的 A 级在部分的 B 级之前)、多数一致(给出它的引擎数严格多于参与引擎的一半)优先、
-//!    消耗的字母数多的在前、RRF 分数高的在前、有更高优先级引擎给出的在前、那个引擎里的名次。
-//!    整段候选要算 A 级,须含非 ASCII 字符(拼音回显、英文、符号不算),并且在某个引擎的第 1 页内,或至少两个引擎给出;
-//!    否则只在一个引擎的深页里冒出来的整段候选,会越过首页的候选。
-//! 4. 首位锚定:第一项默认是优先级最高的引擎(锚定引擎,下标最小的有候选的引擎)的第一项,
-//!    这样"打字后直接按空格"的结果可预期。例外有两个:另一个候选在**严格多于一半**的参与引擎里排第一,
-//!    它取代锚定引擎的第一项(两个引擎时不会触发);锚定引擎的第一项覆盖等级低于表里最高的覆盖等级时,
-//!    第一项是排序后的第一个(覆盖度优先:搜狗给出的四字整句不能因为主引擎的第一项只有两个字就排在第二)。
-//!    锚定只管第一项,其余按排序键。
-//! 5. 只有一个引擎有候选时,保持它自己的顺序(只去重):这和单后端路径一致,覆盖度和多数一致都无从比较。
-//! 6. 结果最多保留 `limit` 项(0 为不限)。调用方可以把各引擎的列表先截到前 d 页再融合,
-//!    所以本函数同时适用于"逐页异步整合"(决策 0018):先用第 1 页融合,后面的页到了再重新融合。
+//! Rules:
+//! 1. The de-duplication key is (text, pinyin length consumed). The same text with a different consumed length (the whole pre-edit vs. only a prefix) is two different candidates:
+//!    the pinyin left after choosing them differs. A candidate repeated within one engine counts only once (its best rank).
+//! 2. Score = sum of engine weight / (K + rank), rank starting at 1, `K` = 60. A candidate given by only one engine is kept too.
+//! 3. Sort keys, in order: coverage tier (a whole-pre-edit A-tier candidate before a partial B-tier one), majority agreement (given by more than half of the participating engines, strictly) first,
+//!    more consumed letters first, higher RRF score first, given by a higher-priority engine first, then the rank in that engine.
+//!    A whole-pre-edit candidate counts as A-tier only if it contains non-ASCII characters (pinyin echoes, English and symbols do not count), and it is on page 1 of some engine or given by at least two engines;
+//!    otherwise a whole-pre-edit candidate that surfaces only on one engine's deep page would jump ahead of the first-page candidates.
+//! 4. First-place anchoring: the first item is by default the first item of the highest-priority engine (the anchor engine, the one with the smallest index that has candidates),
+//!    so the result of typing and then pressing space is predictable. There are two exceptions: if another candidate is ranked first by a **strict majority** of the participating engines,
+//!    it replaces the anchor engine's first item (this cannot trigger with two engines); and if the anchor engine's first item has a lower coverage tier than the highest tier in the table,
+//!    the first item is the first one after sorting (coverage first: Sogou's four-character full sentence must not drop to second place because the main engine's first item covers only two characters).
+//!    Anchoring governs only the first item; the rest follow the sort keys.
+//! 5. When only one engine has candidates, its own order is kept (only de-duplicated), which matches the single-backend path; coverage and agreement have nothing to compare against.
+//! 6. At most `limit` items are kept (0 means no limit). A caller may truncate each engine's list to its first d pages before merging,
+//!    so this function also serves "page-by-page asynchronous consolidation" (decision 0018): merge with page 1 first, and merge again when later pages arrive.
 
 use std::collections::HashMap;
 
-/// RRF 的平滑常数。
+/// Smoothing constant for RRF.
 const RRF_K: f64 = 60.0;
 
-/// 某个引擎在这一轮给出的候选。
+/// A candidate given by one engine in this round.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LaneList {
-    /// 引擎在配置里的顺序,也是优先级:0 最高。
+    /// The engine's order in the configuration, which is also its priority: 0 is highest.
     pub lane: usize,
-    /// 引擎权重,正数。缺省 1.0。
+    /// Engine weight, positive. Defaults to 1.0.
     pub weight: f64,
     pub texts: Vec<String>,
-    /// 与 `texts` 等长,每项是选中后消耗的拼音字母数(1 到预编辑长度)。见 [`normalize_consumed`]。
+    /// Same length as `texts`; each item is the number of pinyin letters consumed by that choice (1 to the pre-edit length). See [`normalize_consumed`].
     pub consumed: Vec<u32>,
 }
 
-/// 合并候选的来源:哪个引擎、在它的全表里的下标。
+/// Source of a merged candidate: which engine, and its index in that engine's full table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Source {
     pub lane: usize,
     pub index: usize,
 }
 
-/// 合并候选从哪里来。
+/// Where a merged candidate comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// 至少一个引擎给出的候选。
+    /// At least one engine gave this candidate.
     Engines,
-    /// 个人词库补入的候选(决策 0037):没有引擎来源,选它由 Gateway 自己上屏。
+    /// A candidate added from the personal lexicon (decision 0037): no engine source, so choosing it is committed by the Gateway itself.
     Lexicon,
 }
 
-/// 合并后的一个候选。
+/// One merged candidate.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Merged {
     pub text: String,
     pub consumed: u32,
-    /// 给出这个候选的引擎,按引擎优先级排列(下标小的在前)。`origin` 为 [`Origin::Engines`] 时至少有一项,
-    /// 为 [`Origin::Lexicon`] 时为空。读它的地方都要先看 `origin`,不要直接按下标取。
+    /// The engines that gave this candidate, in engine priority order (smaller index first). When `origin` is [`Origin::Engines`] there is at least one entry;
+    /// for [`Origin::Lexicon`] it is empty. Code that reads it must check `origin` first and must not index it directly.
     pub sources: Vec<Source>,
     pub score: f64,
     pub origin: Origin,
 }
 
 impl Merged {
-    /// 优先级最高的来源:选词时先在它上面执行。补入的候选没有引擎来源,返回 `None`。
+    /// The highest-priority source: selection is tried on it first. A lexicon-added candidate has no engine source, so this returns `None`.
     pub fn primary(&self) -> Option<Source> {
         self.sources.first().copied()
     }
 
-    /// 个人词库补入的候选。
+    /// A candidate added from the personal lexicon.
     pub fn lexicon(text: String, consumed: u32, score: f64) -> Self {
         Self {
             text,
@@ -88,8 +88,8 @@ impl Merged {
     }
 }
 
-/// 把引擎给的 `consumed_lens` 整理成与 `texts` 等长的列表:长度不符(含没有提供)时每项都是整段预编辑;
-/// 单项为 0 或超过预编辑长度也按整段处理。
+/// Normalize the engine's `consumed_lens` into a list the same length as `texts`. If the length does not match (including when it is not supplied), every item is the whole pre-edit;
+/// an item that is 0 or longer than the pre-edit is also treated as the whole pre-edit.
 pub(crate) fn normalize_consumed(consumed: &[u32], texts: usize, preedit_len: u32) -> Vec<u32> {
     if consumed.len() != texts {
         return vec![preedit_len; texts];
@@ -106,19 +106,19 @@ pub(crate) fn normalize_consumed(consumed: &[u32], texts: usize, preedit_len: u3
         .collect()
 }
 
-/// 一个引擎的第 1 页是几个候选(名次小于它的算在第 1 页内)。与 `pinyin::PAGE_SIZE` 相同。
+/// How many candidates are on one engine's page 1 (ranks below this count as page 1). Same as `pinyin::PAGE_SIZE`.
 const FIRST_PAGE: usize = 5;
 
-/// 合并多个引擎的候选。`lists` 里每个引擎只出现一次;没有候选的引擎可以出现,不影响结果。
+/// Merge candidates from several engines. Each engine appears at most once in `lists`; engines with no candidates may appear and do not affect the result.
 ///
-/// `total` 是当前预编辑的字母数,`LaneList::consumed` 等于它的候选就是整段;`limit` 是最多保留几项(0 为不限)。
+/// `total` is the number of pinyin letters in the current pre-edit; a candidate whose `LaneList::consumed` equals it is a whole-pre-edit candidate. `limit` is the maximum number kept (0 means no limit).
 pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
     struct Entry {
         text: String,
         consumed: u32,
         sources: Vec<Source>,
         score: f64,
-        /// 最好的来源的 (引擎优先级, 名次),用于同分时排序。
+        /// The best source's (engine priority, rank), used to order ties.
         best: (usize, usize),
         seen: usize,
     }
@@ -126,7 +126,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
     let mut index: HashMap<(&str, u32), usize> = HashMap::new();
     let mut entries: Vec<Entry> = Vec::new();
     for list in lists {
-        // 同一个引擎里重复的候选只算第一次。
+        // A candidate repeated within one engine counts only once.
         let mut own: HashMap<(&str, u32), ()> = HashMap::new();
         for (rank, text) in list.texts.iter().enumerate() {
             let consumed = list.consumed.get(rank).copied().unwrap_or(0);
@@ -161,7 +161,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
         }
     }
 
-    // 参与的引擎:有候选的。
+    // Participating engines: those with candidates.
     let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
     let full_of = |e: &Entry| {
         e.consumed >= total
@@ -171,7 +171,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
     let majority_of = |e: &Entry| e.sources.len() * 2 > participating;
 
     if participating < 2 {
-        // 只有一路:保持它自己的顺序。
+        // Only one lane: keep its own order.
         entries.sort_by_key(|e| e.seen);
     } else {
         entries.sort_by(|a, b| {
@@ -211,8 +211,8 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
     merged
 }
 
-/// 第一项应该是哪一个(在 `merged` 里的下标)。没有候选时为 `None`。
-/// `classes` 与 `merged` 等长,是每一项是否 A 级(整段且合格)。
+/// Which item should be first (its index in `merged`). `None` when there are no candidates.
+/// `classes` has the same length as `merged` and says for each item whether it is A-tier (whole pre-edit and qualifying).
 fn anchored_first(
     lists: &[LaneList],
     merged: &[Merged],
@@ -228,26 +228,26 @@ fn anchored_first(
         Some((text.clone(), list.consumed.first().copied().unwrap_or(0)))
     };
 
-    // 参与的引擎:有候选的。锚定引擎是其中优先级最高的。
+    // Participating engines: those with candidates. The anchor engine is the one with the highest priority among them.
     let tops: Vec<(usize, (String, u32))> = lists
         .iter()
         .filter_map(|list| top_of(list).map(|top| (list.lane, top)))
         .collect();
     let (_, anchor_top) = tops.iter().min_by_key(|(lane, _)| *lane)?;
 
-    // 表里最高的覆盖等级:排序后的第一项所在的等级。
+    // The highest coverage tier in the table: the tier of the first item after sorting.
     let best_class = *classes.first()?;
     let class_of = |candidate: &(String, u32)| {
         position(&candidate.0, candidate.1)
             .and_then(|at| classes.get(at).copied())
             .unwrap_or(false)
     };
-    // 锚定引擎的第一项覆盖等级不够(例如主引擎的第一项只吃了前几个字,另一个引擎给出了整句):取排序后的第一项。
+    // The anchor engine's first item does not have enough coverage (for example, the main engine's first item covers only the first few characters and another engine gave the full sentence): take the first item after sorting.
     if class_of(anchor_top) != best_class {
         return Some(0);
     }
 
-    // 严格多于一半的引擎都把同一个候选排第一(且覆盖等级不低于锚定引擎的):取代锚定引擎的第一项。
+    // More than half of the engines strictly rank the same candidate first (and its coverage tier is not lower than the anchor engine's): it replaces the anchor engine's first item.
     for (_, candidate) in &tops {
         if candidate == anchor_top || class_of(candidate) != best_class {
             continue;
@@ -273,7 +273,7 @@ mod tests {
         }
     }
 
-    /// 预编辑 5 个字母、不截断。
+    /// Pre-edit of 5 letters, not truncated.
     fn merge5(lists: &[LaneList]) -> Vec<Merged> {
         merge(lists, 5, 0)
     }
@@ -304,13 +304,13 @@ mod tests {
             [Source { lane: 0, index: 1 }, Source { lane: 1, index: 1 }]
         );
         assert_eq!(b.primary(), Some(Source { lane: 0, index: 1 }));
-        // 三个不同的候选,不是四个。
+        // Three distinct candidates, not four.
         assert_eq!(merged.len(), 3);
     }
 
     #[test]
     fn consensus_beats_a_single_high_rank() {
-        // 乙 在两个引擎里都排第 2;丙 只在引擎 1 排第 1(但引擎 0 是锚定引擎,首位是它的 甲)。
+        // 乙 is ranked 2nd by both engines; 丙 is ranked 1st only by engine 1 (but engine 0 is the anchor engine, so the first item is its 甲).
         let merged = merge5(&[list(0, &["甲", "乙"]), list(1, &["丙", "乙"])]);
         assert_eq!(texts(&merged), ["甲", "乙", "丙"]);
     }
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn ties_go_to_the_higher_priority_lane() {
         let merged = merge5(&[list(0, &["甲", "乙"]), list(1, &["乙", "甲"])]);
-        // 分数相同;甲 在优先级高的引擎里排第一。
+        // Tied scores; 甲 is ranked first by the higher-priority engine.
         assert_eq!(texts(&merged), ["甲", "乙"]);
     }
 
@@ -342,8 +342,8 @@ mod tests {
 
     #[test]
     fn anchor_lane_top_stays_first_even_when_rrf_prefers_another() {
-        // 乙 的分数最高(两个引擎的第 2 和第 1),但锚定引擎(0)的第一项是 甲。
-        // 三个引擎里只有一个把 乙 排第一,不够多数。
+        // 乙 has the highest score (2nd and 1st across two engines), but the anchor engine (0)'s first item is 甲.
+        // Only one of the three engines ranks 乙 first, which is not a majority.
         let merged = merge5(&[
             list(0, &["甲", "乙"]),
             list(1, &["乙", "丙"]),
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn lane_without_candidates_does_not_vote_or_anchor() {
-        // 引擎 0 没有候选:锚定引擎变成引擎 1;引擎 0 不计入"参与"。
+        // Engine 0 has no candidates: the anchor engine becomes engine 1; engine 0 is not counted as participating.
         let merged = merge5(&[list(0, &[]), list(1, &["乙", "甲"]), list(2, &["丙", "乙"])]);
         assert_eq!(merged[0].text, "乙");
     }
@@ -393,7 +393,7 @@ mod tests {
         let mut heavy = list(1, &["丙", "丁"]);
         heavy.weight = 5.0;
         let merged = merge5(&[list(0, &["甲", "乙", "丁"]), heavy]);
-        // 首位仍是锚定引擎的 甲;之后按分数:丁(5/62 + 1/63)、丙(5/61)、乙(1/62)。
+        // The first item is still the anchor engine's 甲; after that by score: 丁 (5/62 + 1/63), 丙 (5/61), 乙 (1/62).
         assert_eq!(texts(&merged), ["甲", "丁", "丙", "乙"]);
     }
 
@@ -409,16 +409,16 @@ mod tests {
 
     #[test]
     fn normalize_consumed_rules() {
-        // 没有提供或长度不符:整段。
+        // Not supplied or wrong length: whole pre-edit.
         assert_eq!(normalize_consumed(&[], 3, 4), [4, 4, 4]);
         assert_eq!(normalize_consumed(&[1, 2], 3, 4), [4, 4, 4]);
-        // 0 和超出预编辑长度:整段;其余照用。
+        // 0 and beyond the pre-edit length: whole pre-edit; the rest are used as given.
         assert_eq!(normalize_consumed(&[0, 2, 9], 3, 4), [4, 2, 4]);
     }
 
-    // ---- 决策 0018:覆盖度、多数一致、截断 ----
+    // ---- Decision 0018: coverage, majority agreement, truncation ----
 
-    /// 带各自消耗长度的列表。
+    /// Lists with their own consumed lengths.
     fn covered(lane: usize, items: &[(&str, u32)]) -> LaneList {
         LaneList {
             lane,
@@ -428,7 +428,7 @@ mod tests {
         }
     }
 
-    /// 预编辑 `nihaoshijie`(11 个字母),三路引擎,见决策 0018 的例子。
+    /// Pre-edit `nihaoshijie` (11 letters), three engines; see the example in decision 0018.
     fn nihaoshijie() -> Vec<LaneList> {
         vec![
             covered(0, &[("你好", 5), ("你好世界", 11), ("拟好", 5), ("你", 2), ("尼好", 5)]),
@@ -440,13 +440,13 @@ mod tests {
     #[test]
     fn full_coverage_beats_the_anchor_top_that_only_covers_a_prefix() {
         let merged = merge(&nihaoshijie(), 11, 0);
-        // 旧算法里 你好 与 你好世界 几乎同分,主引擎的第一项 你好 锚定在最前,整句排第二。
+        // Under the old algorithm 你好 and 你好世界 scored almost the same, and the main engine's first item 你好 anchored at the front, so the full sentence came second.
         assert_eq!(texts(&merged), ["你好世界", "你好视界", "你好", "你", "拟好", "泥好", "尼好"]);
     }
 
     #[test]
     fn a_full_candidate_found_only_deep_in_one_lane_does_not_jump_the_first_page() {
-        // 引擎 1 只在第 8 名给出整段的 甲乙丙丁;不合格,按 B 级排。
+        // Engine 1 gives the whole-pre-edit 甲乙丙丁 only at rank 8; it does not qualify, so it is ranked as B-tier.
         let mut deep: Vec<(&str, u32)> = vec![("甲", 2); 7];
         deep.push(("甲乙丙丁", 8));
         let lists = [
@@ -470,7 +470,7 @@ mod tests {
 
     #[test]
     fn ascii_echo_is_never_full_coverage() {
-        // 引擎 1 把拼音原样回显在第一位:不能因为"整段"越过汉字候选。
+        // Engine 1 echoes the pinyin unchanged in first place: it must not beat the Chinese candidates just because it is a "whole pre-edit".
         let lists = [
             covered(0, &[("你好", 5), ("尼好", 5)]),
             covered(1, &[("nihao", 5), ("你好", 5)]),
@@ -481,14 +481,14 @@ mod tests {
 
     #[test]
     fn majority_comes_before_a_single_lane_candidate_of_the_same_coverage() {
-        // 三个引擎:乙 两路给出(多数),丙 只有一路但排第 1;同为部分覆盖。
+        // Three engines: 乙 is given by two lanes (majority), 丙 by only one lane but ranked first; both are partial coverage.
         let lists = [
             covered(0, &[("甲", 2), ("乙", 2)]),
             covered(1, &[("丙", 2), ("乙", 2)]),
             covered(2, &[("丁", 2), ("戊", 2)]),
         ];
         let merged = merge(&lists, 4, 0);
-        // 首位仍是锚定引擎的 甲;乙 是多数,排在 丙 之前。
+        // The first item is still the anchor engine's 甲; 乙 is a majority, so it ranks before 丙.
         assert_eq!(texts(&merged)[..3], ["甲", "乙", "丙"]);
     }
 
@@ -501,13 +501,13 @@ mod tests {
         ];
         let merged = merge(&lists, 8, 0);
         let at = |t: &str| merged.iter().position(|m| m.text == t).unwrap();
-        // 丁戊、庚辛 都是单路、消耗 4;丙、己 单路、消耗 2:消耗多的在前。
+        // 丁戊 and 庚辛 are single-lane with consumed 4; 丙 and 己 are single-lane with consumed 2: more consumed first.
         assert!(at("丁戊") < at("丙") && at("庚辛") < at("己"), "{:?}", texts(&merged));
     }
 
     #[test]
     fn strict_majority_for_a_lower_coverage_top_does_not_override_full_coverage() {
-        // 三个引擎里两个把 你好(部分)排第一,一个把 你好世界(整句)排第一:整句覆盖更全,第一项是它。
+        // Three engines: two rank 你好 (partial) first and one ranks 你好世界 (full sentence) first. The full sentence covers more, so it is the first item.
         let lists = [
             covered(0, &[("你好", 5), ("你好世界", 11)]),
             covered(1, &[("你好", 5)]),
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_lone_lane_keeps_its_own_order_even_if_a_prefix_comes_first() {
-        // 其他路都退出后,只剩一路:按它自己的顺序,不重新分级。
+        // After the other lanes exit, only one is left: its own order is used, with no re-tiering.
         let merged = merge(&[covered(1, &[("你", 2), ("你好世界", 11)])], 11, 0);
         assert_eq!(texts(&merged), ["你", "你好世界"]);
     }
@@ -531,14 +531,14 @@ mod tests {
         let cut = merge(&lists, 5, 3);
         assert_eq!(cut.len(), 3);
         assert_eq!(texts(&cut), texts(&all)[..3]);
-        // 截断不影响来源下标:保留项仍指向各引擎全表里的原位置。
+        // Truncation does not affect the source index: kept items still point to their original positions in each engine's full table.
         assert_eq!(cut[1].sources, all[1].sources);
     }
 
     #[test]
     fn depth_prefixes_can_be_merged_progressively() {
-        // 逐页整合:先用各引擎靠前的候选融合,深页到了再重新融合。
-        // 验证:后一次包含前一次的全部候选,两次的第一项都是整句。
+        // Page-by-page consolidation: merge first with each engine's leading candidates; when the deeper pages arrive, merge again.
+        // Check: the later merge contains all the candidates of the earlier one, and the first item of both is the full sentence.
         let full = nihaoshijie();
         let first: Vec<LaneList> = full
             .iter()
@@ -560,12 +560,12 @@ mod tests {
 
     #[test]
     fn a_lexicon_candidate_has_no_primary_source() {
-        // 词库补入的候选没有引擎来源:没有"优先级最高的来源",选词不能去引擎里找它。
+        // Candidates added from the personal lexicon have no engine source: there is no "highest-priority source", so selection must not look for them in an engine.
         let injected = Merged::lexicon("西游记".to_string(), 5, 3.0);
         assert!(injected.is_injected());
         assert_eq!(injected.primary(), None);
         assert!(injected.sources.is_empty());
-        // 融合出来的候选都有来源,也都不是补入的。
+        // Merged candidates all have sources, and none is a lexicon addition.
         let merged = merge5(&[list(0, &["甲", "乙"]), list(1, &["丙", "乙"])]);
         assert!(merged.iter().all(|m| !m.is_injected() && m.primary().is_some()));
     }

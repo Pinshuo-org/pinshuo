@@ -1,9 +1,9 @@
-//! `UiClient` 的测试:握手、能力、Scene 的发送和 SceneResult 的归属、取消和选择卡的转发、断流、拉起辅助进程。
-//! 不含任何输入法框架;辅助进程是 `tests/common/fake_helper.rs` 的真 tonic 服务端(说同一份 `protocol/ui/ui.proto`)。
+//! Tests for `UiClient`: handshake, capabilities, Scene sending and SceneResult attribution, forwarding of cancel and choice cards, stream drops, and launching the helper process.
+//! No input method framework is involved; the helper process is the real tonic server in `tests/common/fake_helper.rs` (speaking the same `protocol/ui/ui.proto`).
 //!
-//! 对应 C++ `voice-core-harness.cpp` 里不依赖语音控制器的 ui-* 场景(ui-no-overlay、ui-preview、ui-version-mismatch、
-//! ui-absent、ui-link-lost、ui-cancel 的转发那一半、ui-owner-hide、ui-launch)和 toolbar-*、settings-* 里 `UiClient` 一侧的部分。
-//! 语音面板自己的行为(草稿、电平、提示、最终文字)属于 `VoiceView`,不在这里。
+//! Corresponds to the C++ `voice-core-harness.cpp` ui-* scenarios that do not depend on the voice controller (ui-no-overlay, ui-preview, ui-version-mismatch,
+//! ui-absent, ui-link-lost, the forwarding half of ui-cancel, ui-owner-hide, ui-launch), and the `UiClient` side of toolbar-* and settings-*.
+//! The voice panel's own behavior (drafts, levels, hints, final text) belongs to `VoiceView`, not here.
 
 #[path = "common/fake_helper.rs"]
 mod fake_helper;
@@ -31,7 +31,7 @@ enum Event {
     LinkLost(String),
 }
 
-/// 一个订阅者:把收到的事件记下来。
+/// A subscriber: records the events it receives.
 struct Sub {
     id: u64,
     events: Rc<RefCell<Vec<Event>>>,
@@ -225,8 +225,8 @@ fn cancel_and_choice_go_to_the_subscriber_that_owns_the_panel() {
     assert!(a.events().is_empty() && b.events().is_empty(), "nobody owns a panel: a cancel goes nowhere");
 
     rig.client().show(a.id, voice_scene(), None);
-    rig.client().show(b.id, voice_scene(), None); // b 拿到面板
-    assert!(host.pump_until(|| a.events().len() == 1 && b.events().len() == 1, WAIT)); // 两个 SceneResult
+    rig.client().show(b.id, voice_scene(), None); // b gets the panel
+    assert!(host.pump_until(|| a.events().len() == 1 && b.events().len() == 1, WAIT)); // two SceneResults
     assert!(rig.helper().push_cancel());
     assert!(rig.helper().push_choice_picked(2, 1));
     assert!(host.pump_until(|| b.events().contains(&Event::Cancel) && b.events().contains(&Event::Choice(2, 1)), WAIT));
@@ -244,7 +244,7 @@ fn segment_and_candidate_picks_go_to_the_owner_and_the_feature_is_reported() {
     let a = Sub::new(rig.client(), &host);
     let b = Sub::new(rig.client(), &host);
     rig.client().show(a.id, card_scene("a"), None);
-    rig.client().show(b.id, card_scene("b"), None); // b 拿到面板
+    rig.client().show(b.id, card_scene("b"), None); // b gets the panel
     assert!(host.pump_until(|| a.events().len() == 1 && b.events().len() == 1, WAIT));
     assert!(rig.helper().push_segment_picked(2, 3));
     assert!(rig.helper().push_candidate_picked(2, 1, 77));
@@ -270,10 +270,10 @@ fn hide_and_place_from_a_subscriber_that_does_not_own_the_panel_are_ignored() {
     let a = Sub::new(rig.client(), &host);
     let b = Sub::new(rig.client(), &host);
     rig.client().show(a.id, card_scene("a"), None);
-    rig.client().show(b.id, card_scene("b"), None); // b 后到,拥有面板
+    rig.client().show(b.id, card_scene("b"), None); // b comes later and owns the panel
     assert!(host.pump_until(|| rig.helper().scene_count() == 2, WAIT));
     let before = rig.helper().scene_count();
-    rig.client().hide(a.id, ExitStyle::Immediate); // a 失焦
+    rig.client().hide(a.id, ExitStyle::Immediate); // a loses focus
     rig.client().place(a.id, &Placement { caret_known: true, ..Default::default() });
     host.pump_for(ms(300));
     assert_eq!(rig.helper().scene_count(), before, "A hiding sends nothing while B owns the panel");
@@ -401,7 +401,7 @@ fn a_new_stream_starts_its_seq_at_1_again() {
     assert!(host.pump_until(|| rig.helper().scene_count() == 2, WAIT), "both scenes reach the first stream");
     rig.helper().drop_stream();
     assert!(host.pump_until(|| !rig.client().usable(), WAIT));
-    host.pump_for(ms(3300)); // 重试间隔 3 秒
+    host.pump_for(ms(3300)); // retry interval: 3 seconds
     rig.client().warm_up();
     assert!(host.pump_until(|| rig.helper().hello_count() >= 2 && rig.client().usable(), WAIT), "the client connects again");
     assert_eq!(rig.client().show(sub.id, voice_scene(), None), 1, "the helper counts seq per stream, so a new stream starts from 1");
@@ -415,7 +415,7 @@ fn a_failed_attempt_is_not_retried_inside_the_retry_delay() {
     let sub = Sub::new(rig.client(), &host);
     rig.client().warm_up();
     assert!(host.pump_until(|| sub.lost().len() == 1, WAIT));
-    // 辅助进程此刻起来了,但重试间隔内的 warm_up 不会去连。
+    // The helper process is up now, but a warm_up within the retry interval does not try to connect.
     let helper = fake_helper::FakeHelper::start(&rig.socket).expect("helper starts late");
     rig.client().warm_up();
     host.pump_for(ms(600));
@@ -426,7 +426,7 @@ fn a_failed_attempt_is_not_retried_inside_the_retry_delay() {
 }
 
 // ---------------------------------------------------------------------------
-// 悬浮工具栏、设置入口、托盘状态(UiClient 一侧)
+// Floating toolbar, settings entry, tray status (UiClient side)
 // ---------------------------------------------------------------------------
 
 fn last_toolbar(rig: &UiRig, active: bool) -> bool {
@@ -452,7 +452,7 @@ fn the_toolbar_is_active_while_any_subscriber_is_and_the_state_is_sent_only_on_c
     rig.client().set_toolbar_active(a.id, false);
     host.pump_for(ms(200));
     assert_eq!(rig.helper().toolbars().len(), 1, "the overall state stays active while any context is active");
-    rig.client().unsubscribe(b.id); // 输入上下文销毁:它的状态撤销
+    rig.client().unsubscribe(b.id); // the input context is destroyed: its status is revoked
     assert!(host.pump_until(|| last_toolbar(&rig, false), WAIT), "when the last active subscriber goes away the toolbar goes inactive");
     assert_eq!(rig.helper().toolbars().len(), 2);
     let toolbar = &rig.helper().toolbars()[0];
@@ -465,7 +465,7 @@ fn toolbar_state_set_before_connecting_is_sent_once_connected() {
     let rig = UiRig::new();
     let host = TestHost::new();
     let a = Sub::new(rig.client(), &host);
-    rig.client().set_toolbar_active(a.id, true); // 还没连上:只记下
+    rig.client().set_toolbar_active(a.id, true); // not connected yet: only recorded
     assert!(rig.helper().toolbars().is_empty());
     connect(&rig, &host);
     assert!(host.pump_until(|| last_toolbar(&rig, true), WAIT), "the current state is sent on the new connection");
@@ -487,7 +487,7 @@ fn the_toolbar_state_is_resent_after_a_reconnect_but_inactive_is_not() {
     rig.client().warm_up();
     assert!(host.pump_until(|| rig.helper().hello_count() >= 2, WAIT), "the client connects again");
     assert!(host.pump_until(|| rig.helper().toolbars().len() >= 2 && rig.helper().toolbars().last().unwrap().active, WAIT), "the current state (active) is sent again");
-    // 重连时什么都没有活动:不必发(辅助进程的工具栏默认收起)。
+    // On reconnect nothing is active, so nothing needs sending (the helper process toolbar starts collapsed).
     rig.client().set_toolbar_active(a.id, false);
     assert!(host.pump_until(|| last_toolbar(&rig, false), WAIT));
     let before = rig.helper().toolbars().len();
@@ -543,10 +543,10 @@ fn open_settings_while_offline_connects_first_and_delivers_once() {
 fn open_settings_is_dropped_when_the_helper_is_unreachable() {
     let rig = UiRig::absent();
     rig.client().open_settings("voice");
-    std::thread::sleep(ms(800)); // 探测连接失败
+    std::thread::sleep(ms(800)); // probe the connection failure
     assert!(!rig.client().usable(), "the helper is unreachable");
     let helper = fake_helper::FakeHelper::start(&rig.socket).expect("the helper starts later");
-    std::thread::sleep(ms(3500)); // 过了重试间隔
+    std::thread::sleep(ms(3500)); // past the retry interval
     rig.client().warm_up();
     assert!(wait_for(|| helper.hello_count() == 1, WAIT), "the client connects to the late helper");
     std::thread::sleep(ms(200));
@@ -559,7 +559,7 @@ fn a_service_overview_is_remembered_sent_on_connect_resent_on_reconnect_and_only
     let rig = UiRig::new();
     let host = TestHost::new();
     let overview = ServiceOverview { gateway: GatewayLink::Unreachable as i32, detail: "x".into(), ..Default::default() };
-    rig.client().set_service_overview(&overview); // 首条状态会主动连接辅助进程
+    rig.client().set_service_overview(&overview); // the first status proactively connects to the helper process
     assert!(host.pump_until(|| rig.client().usable(), WAIT), "the first overview makes the client connect by itself");
     assert!(wait_for(|| rig.helper().overviews().len() == 1, WAIT), "the remembered overview is sent on connect");
     assert_eq!(rig.helper().overviews()[0].gateway, GatewayLink::Unreachable as i32);
@@ -567,18 +567,18 @@ fn a_service_overview_is_remembered_sent_on_connect_resent_on_reconnect_and_only
 }
 
 // ---------------------------------------------------------------------------
-// 拉起辅助进程
+// Launching the helper process
 // ---------------------------------------------------------------------------
 
 fn fake_helper_exe() -> String {
     env!("CARGO_BIN_EXE_pinshuo-fake-ui-helper").to_string()
 }
 
-/// 前端拉起辅助进程:socket 上没人时,按 helper_path 拉起(脱离本进程,不留僵尸,不带着输入法的描述符),连上后照常使用。
+/// The frontend launches the helper process: when no one is on the socket, it launches one from helper_path (detached from this process, leaves no zombie, and does not carry the input method's descriptors), and uses it normally once connected.
 #[test]
 fn the_helper_is_launched_detached_without_zombies_or_inherited_descriptors() {
-    // 故意留一个不带 CLOEXEC 的描述符,模拟输入法进程里别的组件开着的连接:它不能漏进辅助进程。
-    // SAFETY: 打开 /dev/null 得到一个新描述符,测试结束时关掉。
+    // Deliberately leave a descriptor without CLOEXEC, simulating a connection that another component in the input method process left open: it must not leak into the helper process.
+    // SAFETY: opening /dev/null gives a new descriptor, which is closed when the test ends.
     let leaked = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
     assert!(leaked > 2, "got a plain descriptor to leak");
 
@@ -586,13 +586,13 @@ fn the_helper_is_launched_detached_without_zombies_or_inherited_descriptors() {
     let host = TestHost::new();
     assert!(!rig.client().usable(), "nothing listens before the first use");
     let sub = Sub::new(rig.client(), &host);
-    rig.client().warm_up(); // 不阻塞
+    rig.client().warm_up(); // does not block
     assert!(host.pump_until(|| rig.client().usable(), Duration::from_secs(10)), "the client launched the helper and connected to it");
     assert_eq!(sub.lost(), Vec::<String>::new());
     assert_eq!(rig.client().show(sub.id, voice_scene(), None), 1, "the launched helper is used like any other");
     assert!(host.pump_until(|| sub.events().len() == 1, WAIT), "and it answers");
 
-    // 辅助进程脱离了本进程:它不是我们的子进程,也没有留下僵尸。
+    // The helper process is detached from this process: it is not our child, and it leaves no zombie.
     assert_eq!(ui_rig::zombie_children(), 0, "no zombie is left behind");
     assert!(wait_for(|| rig.info_file().exists() && rig.pid_file().exists(), WAIT), "the helper wrote its start-up report");
     let info = std::fs::read_to_string(rig.info_file()).unwrap();
@@ -602,7 +602,7 @@ fn the_helper_is_launched_detached_without_zombies_or_inherited_descriptors() {
     let (pid, ppid, sid) = (field("pid"), field("ppid"), field("sid"));
     let me = std::process::id() as i64;
     assert!(pid != me && ppid != me, "the helper is not our child (parent {ppid}, we are {me})");
-    // SAFETY: getsid(0) 没有前置条件。
+    // SAFETY: getsid(0) has no preconditions.
     let my_sid = unsafe { libc::getsid(0) } as i64;
     assert_ne!(sid, my_sid, "the helper is in a session of its own");
     for line in info.lines().filter_map(|l| l.strip_prefix("fd=")) {
@@ -611,11 +611,11 @@ fn the_helper_is_launched_detached_without_zombies_or_inherited_descriptors() {
         if fd <= 2 {
             assert_eq!(target, "/dev/null", "stdin, stdout and stderr are /dev/null (fd {fd})");
         } else {
-            // 只允许枚举目录时自己开的那一个(指向 /proc/<pid>/fd)。
+            // When enumerating the directory, only the one this test opened itself is allowed (pointing at /proc/<pid>/fd).
             assert!(target.ends_with("/fd") && target.starts_with("/proc/"), "fd {fd} -> {target} was inherited from the launching process");
         }
     }
-    // SAFETY: 关掉上面打开的描述符。
+    // SAFETY: closes the descriptor opened above.
     unsafe { libc::close(leaked) };
 }
 
@@ -632,7 +632,7 @@ fn launching_a_helper_that_does_not_exist_fails_cleanly() {
 
 #[test]
 fn a_helper_that_cannot_be_executed_fails_cleanly_without_a_zombie() {
-    // 存在、有可执行位,但解释器不存在:exec 失败要被前端看到(不能当作拉起成功然后干等 4 秒)。
+    // Exists and is executable, but the interpreter does not: the exec failure must be visible to the frontend (it must not count as launched and then wait 4 seconds).
     let dir = tempfile::tempdir().unwrap();
     let bad = dir.path().join("not-a-program");
     std::fs::write(&bad, "#!/nonexistent/interpreter\n").unwrap();

@@ -1,22 +1,22 @@
-//! 延迟探针:对运行中的 Gateway 量拼音按键的往返时间,比较"Gateway 在本机"和"Gateway 在别的机器(NAS)"。
+//! Latency probe: measures the round-trip time of pinyin key presses against a running Gateway, comparing "Gateway on this machine" with "Gateway on another machine (NAS)".
 //!
 //! ```text
-//! # 本机 Unix socket
+//! # Local Unix socket
 //! cargo run --release -p pinshuo-gateway --example latency_probe -- \
 //!     --addr unix:/run/user/1000/pinshuo/gateway.sock --label local
-//! # 经隧道或转发的 TCP(Gateway 自己只监听回环,别的机器要靠 SSH 隧道或转发)
+//! # TCP through a tunnel or forward (the Gateway itself only listens on loopback, so other machines need an SSH tunnel or forward)
 //! cargo run --release -p pinshuo-gateway --example latency_probe -- \
 //!     --addr tcp:127.0.0.1:50151 --label nas-tunnel --json out.json
 //! ```
 //!
-//! 量三样东西(都是前端能感觉到的):
-//! - `transport`:`GetCapabilities` 往返。只走传输和 Gateway 的内存快照,不问任何后端,等于"这条通路本身有多慢"。
-//! - `key_first`:一次组合的第一个按键(`PinyinKey`)往返。
-//! - `key_next`:组合里后续按键的往返。后端的时间主要体现在这两项。
-//! - `settle`(`--settle-ms` 大于 0 才测):最后一个按键之后,到最后一次"候选更新"事件到达的时间。
+//! It measures three things (all of them are things the frontend can feel):
+//! - `transport`: `GetCapabilities` round trip. Only goes through the transport and the Gateway's in-memory snapshot without asking any backend, so it equals "how slow this path itself is".
+//! - `key_first`: round trip of the first key (`PinyinKey`) of a composition.
+//! - `key_next`: round trip of the following keys in the composition. The backend's time shows up mainly in these two items.
+//! - `settle` (measured only when `--settle-ms` is greater than 0): time from the last key until the last "candidate update" event arrives.
 //!
-//! 每轮对每个词:重置,逐个字母按键,计时。所有计时用单调时钟,在探针这一端量,所以包含网络来回,不依赖两台机器的时钟。
-//! 输出里不含候选文字,只有时间。退出码:0 完成;1 失败;2 参数无效。
+//! Each round, for each word: reset, press the letters one by one, and time it. All timing uses a monotonic clock measured on the probe side, so it includes network round trips and does not depend on the clocks of the two machines.
+//! The output contains no candidate text, only times. Exit codes: 0 done; 1 failure; 2 invalid arguments.
 
 use std::time::{Duration, Instant};
 
@@ -34,37 +34,37 @@ use tower::service_fn;
 
 #[derive(Debug, Parser)]
 struct Cli {
-    /// Gateway 地址:unix:/绝对路径 或 tcp:主机:端口
+    /// Gateway address: unix:/absolute/path or tcp:host:port
     #[arg(long)]
     addr: String,
-    /// 这次测量的名字,写进输出,比如 local、nas-lan、nas-wifi
+    /// Name of this measurement, written to the output, e.g. local, nas-lan, nas-wifi
     #[arg(long, default_value = "run")]
     label: String,
-    /// 轮数:每轮把所有词各输一遍
+    /// Number of rounds: each round types every word once
     #[arg(long, default_value_t = 100)]
     rounds: u32,
-    /// 要输入的拼音词,逗号分隔
+    /// Pinyin words to type, comma-separated
     #[arg(long, default_value = "nihao,zhongguo,shurufa,women,jintiantianqihenhao", value_delimiter = ',')]
     words: Vec<String>,
-    /// 每次 RPC 的超时(毫秒)。超时的按键记为失败,不进统计
+    /// Timeout of each RPC (milliseconds). Keys that time out count as failures and are not in the statistics
     #[arg(long, default_value_t = 3000)]
     timeout_ms: u64,
-    /// 每个词之间停多久(毫秒),避免后端的慢路淘汰被突发请求触发
+    /// Pause between words (milliseconds), so that bursts do not trigger the backend's slow-path eviction
     #[arg(long, default_value_t = 300)]
     gap_ms: u64,
-    /// 预热的词数(不计入统计),让连接、后端缓存先热起来
+    /// Number of warm-up words (not counted in statistics), to warm up connections and backend caches first
     #[arg(long, default_value_t = 5)]
     warmup: u32,
-    /// 大于 0 时测"最后一个按键到最后一次候选更新事件"(毫秒窗口)
+    /// When greater than 0, measure "last key to last candidate-update event" (millisecond window)
     #[arg(long, default_value_t = 0)]
     settle_ms: u64,
-    /// 传输基线的次数(GetCapabilities)
+    /// Number of transport baseline calls (GetCapabilities)
     #[arg(long, default_value_t = 300)]
     transport_samples: u32,
-    /// 只打印 Gateway 报告的能力和后端状态(原因、说明),然后退出;部署后查"为什么按键失败"用
+    /// Only print the capabilities and backend status reported by the Gateway (reason, detail), then exit; used after deployment to check "why key presses fail"
     #[arg(long)]
     status: bool,
-    /// 把结果写成 JSON 文件
+    /// Write the results to a JSON file
     #[arg(long)]
     json: Option<std::path::PathBuf>,
 }
@@ -107,13 +107,13 @@ impl Samples {
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     if cli.rounds == 0 || cli.words.is_empty() || cli.words.iter().any(|w| w.is_empty() || !w.chars().all(|c| c.is_ascii_lowercase())) {
-        eprintln!("--rounds 要大于 0,--words 只能是小写字母组成的词");
+        eprintln!("--rounds must be greater than 0, and --words may only contain lowercase letters");
         return std::process::ExitCode::from(2);
     }
     match run(&cli).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("失败:{message}");
+            eprintln!("failed: {message}");
             std::process::ExitCode::from(1)
         }
     }
@@ -129,16 +129,16 @@ async fn connect(addr: &str) -> Result<Channel, String> {
                 async move { UnixStream::connect(path).await.map(TokioIo::new) }
             }))
             .await
-            .map_err(|e| format!("连接 Gateway:{e}"))
+            .map_err(|e| format!("connect to Gateway: {e}"))
     } else if let Some(hostport) = addr.strip_prefix("tcp:") {
         Endpoint::from_shared(format!("http://{hostport}"))
             .map_err(|e| e.to_string())?
             .tcp_nodelay(true)
             .connect()
             .await
-            .map_err(|e| format!("连接 Gateway:{e}"))
+            .map_err(|e| format!("connect to Gateway: {e}"))
     } else {
-        Err("--addr 只支持 unix:/绝对路径 和 tcp:主机:端口".into())
+        Err("--addr only supports unix:/absolute/path and tcp:host:port".into())
     }
 }
 
@@ -153,11 +153,11 @@ async fn run(cli: &Cli) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .into_inner();
         for c in &caps.capabilities {
-            println!("能力 {:?} state={:?} reason={:?} usable={} {}", c.capability(), c.state(), c.reason(), c.usable, c.detail);
+            println!("capability {:?} state={:?} reason={:?} usable={} {}", c.capability(), c.state(), c.reason(), c.usable, c.detail);
         }
         for b in &caps.backends {
             println!(
-                "后端 {} engine={} connected={} state={:?} reason={:?} location={:?} {}",
+                "backend {} engine={} connected={} state={:?} reason={:?} location={:?} {}",
                 b.backend_id, b.engine_id, b.connected, b.state(), b.reason(), b.location(), b.detail
             );
         }
@@ -174,7 +174,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
         other => return Err(format!("OpenSession:{other:?}")),
     };
 
-    // 传输基线:不问后端的最小 RPC。
+    // Transport baseline: the minimal RPC that does not ask the backend.
     let mut transport = Samples::default();
     for _ in 0..cli.transport_samples {
         let t = Instant::now();
@@ -203,7 +203,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
     let started = Instant::now();
     let total_rounds = cli.warmup as usize + cli.rounds as usize;
     for round in 0..total_rounds {
-        // 预热:前 warmup 轮每轮只输一个词,不计入统计。
+        // Warm-up: the first warmup rounds type only one word each, not counted in statistics.
         let warm = round < cli.warmup as usize;
         let words: Vec<&String> = if warm { vec![&cli.words[round % cli.words.len()]] } else { cli.words.iter().collect() };
         for word in words {
@@ -228,7 +228,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
                 );
                 if !ok && first_error.is_none() {
                     first_error = Some(match &result {
-                        Err(_) => "超时".to_string(),
+                        Err(_) => "timeout".to_string(),
                         Ok(Err(status)) => format!("{status}"),
                         Ok(Ok(r)) => format!("{:?}", r.get_ref().outcome),
                     });
@@ -248,7 +248,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
                         last_update = Some(Instant::now());
                     }
                 }
-                // 窗口内没有更新事件:这个词没有后台读深,记为失败计数,不进统计。
+                // No update event within the window: this word got no background deep read, so it is counted as a failure and not in statistics.
                 match last_update {
                     Some(at) => settle.push(at.duration_since(last_key_at)),
                     None => settle.failures += 1,
@@ -279,21 +279,21 @@ async fn run(cli: &Cli) -> Result<(), String> {
         }
         let v = s.stats();
         if v["n"] == 0 {
-            println!("{name:<10} 没有有效样本(失败 {})", s.failures);
+            println!("{name:<10} no valid samples (failures {})", s.failures);
             continue;
         }
         println!(
-            "{name:<10} n={:<5} 失败={:<3} min {:>7.2}  p50 {:>7.2}  p95 {:>7.2}  p99 {:>7.2}  max {:>7.2}  (ms)",
+            "{name:<10} n={:<5} failed={:<3} min {:>7.2}  p50 {:>7.2}  p95 {:>7.2}  p99 {:>7.2}  max {:>7.2}  (ms)",
             v["n"], v["failures"],
             v["min_ms"].as_f64().unwrap(), v["p50_ms"].as_f64().unwrap(), v["p95_ms"].as_f64().unwrap(),
             v["p99_ms"].as_f64().unwrap(), v["max_ms"].as_f64().unwrap(),
         );
     }
     if let Some(e) = &first_error {
-        println!("第一个按键失败的原因:{e}");
+        println!("reason the first key failed: {e}");
     }
     if let Some(path) = &cli.json {
-        std::fs::write(path, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("写 {}:{e}", path.display()))?;
+        std::fs::write(path, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     let _ = client.close_session(pinshuo_proto::client::CloseSessionRequest { session_id }).await;
     Ok(())

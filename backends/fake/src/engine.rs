@@ -1,7 +1,7 @@
-//! 假引擎的状态机:拼音组合与语音会话。同步、确定,不做任何 I/O。
+//! State machine of the fake engine: pinyin compositions and speech sessions. Synchronous and deterministic, with no I/O.
 //!
-//! 引擎互斥(声明 exclusive 特性):同一时间只有一个拼音组合或一个语音会话占用引擎。
-//! 占用冲突返回协议里的业务错误码,不排队、不等待。
+//! Engine exclusivity (when the exclusive feature is declared): only one pinyin composition or one speech session holds the engine at a time.
+//! Conflicts return the protocol's business error codes; nothing is queued or waited for.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -17,10 +17,10 @@ use pinshuo_proto::{feature, label, Capability};
 use crate::config::{FakeConfig, HealthState};
 use crate::lexicon::{candidates_with, syllables, Candidate, Extra};
 
-/// 候选页大小的默认值(协议:0 表示默认 5)。
+/// Default candidate page size (protocol: 0 means the default, 5).
 pub const DEFAULT_PAGE_SIZE: u32 = 5;
 
-/// 一次业务拒绝:错误码加固定的说明文字。说明文字不含识别文字。
+/// One business rejection: an error code plus a fixed explanation. The explanation contains no recognized text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rejection {
     pub code: ErrorCode,
@@ -42,27 +42,27 @@ impl From<Rejection> for EngineError {
     }
 }
 
-/// 拼音组合。同一时间最多一个。
+/// Pinyin composition. At most one at a time.
 #[derive(Debug)]
 struct Composition {
     session_id: String,
     buffer: String,
-    /// 预编辑用撇号分音节显示。
+    /// Preedit is shown with apostrophes between syllables.
     apostrophes: bool,
     snapshot: u64,
     candidates: Vec<Candidate>,
     page_size: u32,
-    /// 声明了读深(决策 0018):按键和选词结果只带第一页候选,更深的页要用 PinyinCandidates 读。
+    /// Candidate depth declared (decision 0018): key and select results carry only the first page of candidates; deeper pages must be read with PinyinCandidates.
     first_page_only: bool,
 }
 
 #[derive(Debug)]
 enum Phase {
-    /// 按住录音中。
+    /// Held down, recording.
     Recording,
-    /// 已松开,等待识别。polls 是松开后已返回的轮询次数。
+    /// Released, waiting for recognition. polls is the number of polls returned since release.
     Awaiting { polls: u32 },
-    /// 最终结果已返回,等待 ack。
+    /// Final result returned, waiting for ack.
     Final,
 }
 
@@ -70,39 +70,39 @@ enum Phase {
 struct Speech {
     session_id: String,
     phase: Phase,
-    /// 已经回答过的输入电平次数,决定下一个电平值。
+    /// Number of input-level answers given so far, which determines the next level value.
     level_calls: u32,
 }
 
 #[derive(Debug)]
 struct State {
-    /// 下一个快照号。从 1 开始,0 不是有效快照。
+    /// Next snapshot number. Starts at 1; 0 is not a valid snapshot.
     next_snapshot: u64,
     pinyin: Option<Composition>,
     speech: Option<Speech>,
-    /// 最近一次收到的词表,和收到的次数。
+    /// The most recently received vocabulary, and how many times it was received.
     vocabulary: Vec<String>,
     vocabulary_calls: u32,
-    /// 收到的拼音按键和重置的次数(测试用,见 [`PinyinStats`])。
+    /// Number of pinyin keys received and resets (for tests; see [`PinyinStats`]).
     key_calls: u64,
     reset_calls: u64,
     batch_calls: u64,
 }
 
-/// 拼音调用的统计,测试用:看 Gateway 到底向后端发了多少个键、重置了几次、后端里现在放着什么。
+/// Statistics of pinyin calls, for tests: how many keys Gateway sent to the backend, how many resets happened, and what the backend currently holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinyinStats {
-    /// 收到的 `PinyinKey` 次数(含被拒绝的)。
+    /// Number of `PinyinKey` calls received (including rejected ones).
     pub keys: u64,
-    /// 收到的 `PinyinReset` 次数。
+    /// Number of `PinyinReset` calls received.
     pub resets: u64,
-    /// 带了 `more_keys` 的 `PinyinKey` 请求次数(只有声明了 key-batch 才处理,才计数)。
+    /// Number of `PinyinKey` requests carrying `more_keys` (counted only when key-batch is declared and processed).
     pub batches: u64,
-    /// 后端里现在的组合:(会话 id, 已放的字母)。
+    /// The composition currently held by the backend: (session id, letters entered).
     pub composing: Option<(String, String)>,
 }
 
-/// 语音轮询的一步结果。在持锁期间算好,之后再修改状态。
+/// Result of one speech poll step. Computed while the lock is held; state is changed afterwards.
 enum SpeechStep {
     Pending,
     Draft(String),
@@ -150,7 +150,7 @@ impl Engine {
         for (capability, priority) in &self.config.priorities {
             declaration = declaration.with_priority(*capability, *priority);
         }
-        // 拼音与语音同时声明时共用一个引擎;只声明一项时互斥没有意义,不声明。
+        // When pinyin and speech are both declared they share one engine; with only one declared, exclusivity has no meaning, so it is not declared.
         let both = Capability::ALL.iter().all(|c| self.config.declares(*c));
         declaration
             .with_feature_if(both, feature::EXCLUSIVE)
@@ -162,18 +162,18 @@ impl Engine {
             .with_feature_if(self.config.key_batch, feature::KEY_BATCH)
     }
 
-    /// 声明了批量按键并处理 `more_keys`。
+    /// Declares batch keys and processes `more_keys`.
     pub fn key_batch(&self) -> bool {
         self.config.key_batch
     }
 
-    /// 记一次批量按键请求。
+    /// Records one batch key request.
     pub fn note_batch(&self) {
         self.lock().batch_calls += 1;
     }
 
-    /// 整表替换词表,返回采用的条数(假后端全部采用)。没有声明词表能力时不保存,返回 `None`;
-    /// 调用次数照样计数,所以测试能发现"没有声明却被调用"。
+    /// Replaces the whole vocabulary and returns the number of entries accepted (the fake backend accepts all). Not stored when vocabulary is not declared; returns `None`;
+    /// the call count is still incremented, so tests can detect "called without being declared".
     pub fn set_vocabulary(&self, phrases: Vec<String>) -> Option<u32> {
         let mut state = self.lock();
         state.vocabulary_calls += 1;
@@ -184,13 +184,13 @@ impl Engine {
         Some(state.vocabulary.len() as u32)
     }
 
-    /// 最近一次收到的词表,和 SetVocabulary 被调用的次数(包括被拒绝的,测试用)。
+    /// The most recently received vocabulary, and the number of SetVocabulary calls (including rejected ones; for tests).
     pub fn vocabulary(&self) -> (Vec<String>, u32) {
         let state = self.lock();
         (state.vocabulary.clone(), state.vocabulary_calls)
     }
 
-    /// 拼音调用的统计(测试用)。
+    /// Pinyin call statistics (for tests).
     pub fn pinyin_stats(&self) -> PinyinStats {
         let state = self.lock();
         PinyinStats {
@@ -205,12 +205,12 @@ impl Engine {
     }
 
     pub fn health(&self) -> GetHealthResponse {
-        // 引擎不可用时健康状态也报告不可用,两处保持一致。
+        // When the engine is unavailable, health also reports unavailable; the two places stay consistent.
         if self.config.faults.engine_unavailable {
             return GetHealthResponse {
                 state: PbHealthState::Unavailable as i32,
                 reason: HealthReason::Failed as i32,
-                detail: "注入的故障:引擎不可用".to_string(),
+                detail: "injected fault: engine unavailable".to_string(),
                 resources: None,
             };
         }
@@ -234,7 +234,7 @@ impl Engine {
             .map_or(0, |d| d.as_millis() as u64);
         Some(ResourceUsage {
             sampled_at_unix_ms: now_ms,
-            // 每个墙钟毫秒用 500 微秒 CPU:50%。
+            // 500 microseconds of CPU per wall-clock millisecond: 50%.
             cpu_usage_usec: now_ms.saturating_mul(500),
             memory_bytes: fake.memory_bytes,
             memory_limit_bytes: fake.memory_limit_bytes,
@@ -244,7 +244,7 @@ impl Engine {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // 持锁期间不会 panic,中毒时仍取出状态,避免一次 panic 拖垮整个假引擎。
+        // Nothing panics while the lock is held; if it is poisoned, the state is still taken out, so one panic does not take down the whole fake engine.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -252,18 +252,18 @@ impl Engine {
         if self.config.faults.engine_unavailable {
             return Err(Rejection::new(
                 ErrorCode::EngineUnavailable,
-                "引擎不可用(注入的故障)",
+                "engine unavailable (injected fault)",
             ));
         }
         Ok(())
     }
 
     // -----------------------------------------------------------------------
-    // 拼音
+    // Pinyin
     // -----------------------------------------------------------------------
 
-    /// 按键。字母追加到组合;退格删除最后一个字母;Esc 清空组合。
-    /// 空格、数字键和翻页键交还前端,由 PinyinSelect 或 Gateway 处理(见 README)。
+    /// Key press. Letters are appended to the composition; Backspace deletes the last letter; Esc clears the composition.
+    /// Space, digit keys and paging keys are handed back to the front end, to be handled by PinyinSelect or Gateway (see README).
     pub fn pinyin_key(
         &self,
         session_id: &str,
@@ -272,11 +272,11 @@ impl Engine {
     ) -> Result<PinyinResult, Rejection> {
         self.available()?;
         require_session(session_id)?;
-        let key = key.ok_or(Rejection::new(ErrorCode::InvalidRequest, "缺少按键"))?;
+        let key = key.ok_or(Rejection::new(ErrorCode::InvalidRequest, "missing key"))?;
         if !(1..=254).contains(&key.virtual_key) {
             return Err(Rejection::new(
                 ErrorCode::InvalidKey,
-                "virtual_key 不在 1 到 254",
+                "virtual_key must be between 1 and 254",
             ));
         }
         let page_size = match page_size {
@@ -285,7 +285,7 @@ impl Engine {
             _ => {
                 return Err(Rejection::new(
                     ErrorCode::InvalidRequest,
-                    "候选页大小须在 0 到 9 之间",
+                    "candidate page size must be between 0 and 9",
                 ))
             }
         };
@@ -296,17 +296,17 @@ impl Engine {
             return Err(if speech.session_id == session_id {
                 Rejection::new(
                     ErrorCode::SessionSpeechInProgress,
-                    "同一会话的语音尚未结束,拼音请求被拒绝",
+                    "speech in the same session has not ended; pinyin request rejected",
                 )
             } else {
-                Rejection::new(ErrorCode::EngineHeldBySpeech, "引擎正被语音会话占用")
+                Rejection::new(ErrorCode::EngineHeldBySpeech, "engine is held by a speech session")
             });
         }
         if let Some(comp) = &st.pinyin {
             if comp.session_id != session_id {
                 return Err(Rejection::new(
                     ErrorCode::EngineHeldByPinyin,
-                    "引擎正被另一个拼音会话占用",
+                    "engine is held by another pinyin session",
                 ));
             }
         }
@@ -322,7 +322,7 @@ impl Engine {
             ..
         } = &mut *st;
         match key.virtual_key {
-            // 字母 A 到 Z:追加小写字母。
+            // Letters A to Z: append lowercase letters.
             0x41..=0x5A => {
                 let letter = (key.virtual_key as u8 + 0x20) as char;
                 let comp = pinyin.get_or_insert_with(|| Composition {
@@ -339,7 +339,7 @@ impl Engine {
                 refresh(next_snapshot, comp, &self.config.pinyin_lexicon);
                 Ok(composing(comp))
             }
-            // 退格:删除最后一个字母;删空后组合结束,不提交文本。
+            // Backspace: delete the last letter; when the composition is empty, it ends without committing text.
             0x08 => {
                 let Some(comp) = pinyin.as_mut() else {
                     return Ok(unhandled());
@@ -352,17 +352,17 @@ impl Engine {
                 refresh(next_snapshot, comp, &self.config.pinyin_lexicon);
                 Ok(composing(comp))
             }
-            // Esc:清空组合,不提交文本。
+            // Esc: clear the composition without committing text.
             0x1B => match pinyin.take() {
                 None => Ok(unhandled()),
                 Some(_) => Ok(cancelled()),
             },
-            // 其余按键(空格、数字 1 到 9、PgUp、PgDn 等)交还前端。
+            // Other keys (space, digits 1 to 9, PgUp, PgDn, etc.) are handed back to the front end.
             _ => Ok(unhandled()),
         }
     }
 
-    /// 选词。index 是快照 texts 里的下标(从 0 开始),与页无关。
+    /// Select a candidate. index is the index into the snapshot's texts (starting at 0), independent of pages.
     pub fn pinyin_select(
         &self,
         session_id: &str,
@@ -375,7 +375,7 @@ impl Engine {
         if select_key != SelectKey::Space as i32 && select_key != SelectKey::Digit as i32 {
             return Err(Rejection::new(
                 ErrorCode::InvalidRequest,
-                "select_key 未设置或取值无效",
+                "select_key is not set or has an invalid value",
             ));
         }
 
@@ -390,14 +390,14 @@ impl Engine {
             _ => {
                 return Err(Rejection::new(
                     ErrorCode::StaleSnapshot,
-                    "快照不属于该会话,或组合已结束",
+                    "snapshot does not belong to this session, or the composition has ended",
                 ))
             }
         };
         if comp.snapshot != snapshot {
             return Err(Rejection::new(
                 ErrorCode::StaleSnapshot,
-                "快照已被替换",
+                "snapshot has been replaced",
             ));
         }
         let candidate = comp
@@ -406,11 +406,11 @@ impl Engine {
             .cloned()
             .ok_or(Rejection::new(
                 ErrorCode::InvalidCandidate,
-                "index 超出候选范围",
+                "index is outside the candidate range",
             ))?;
 
-        // 上屏 candidate.consumed 字节,剩余拼音留在预编辑。
-        let comp = pinyin.take().expect("上面已确认组合存在");
+        // Commit candidate.consumed bytes; the remaining pinyin stays in the preedit.
+        let comp = pinyin.take().expect("composition was confirmed above");
         let remaining = comp.buffer[candidate.consumed..].to_string();
         if remaining.is_empty() {
             return Ok(PinyinResult {
@@ -446,7 +446,7 @@ impl Engine {
         self.config.candidate_depth_pages > 0
     }
 
-    /// 读深(决策 0018):只读。快照必须是当前的;返回前 `pages` 页(不超过声明的上限)。
+    /// Candidate depth read (decision 0018): read-only. The snapshot must be current; returns the first `pages` pages (not more than the declared limit).
     pub fn pinyin_candidates(
         &self,
         session_id: &str,
@@ -461,7 +461,7 @@ impl Engine {
             _ => {
                 return Err(Rejection::new(
                     ErrorCode::StaleSnapshot,
-                    "快照不属于该会话、已被替换,或组合已结束",
+                    "snapshot does not belong to this session, has been replaced, or the composition has ended",
                 ))
             }
         };
@@ -470,7 +470,7 @@ impl Engine {
         Ok(candidate_list_of(comp, pages as usize * comp.page_size as usize))
     }
 
-    /// 重置:清空该会话的组合,候选快照随之失效。其他会话的组合不受影响。
+    /// Reset: clears this session's composition; its candidate snapshot becomes invalid. Other sessions' compositions are not affected.
     pub fn pinyin_reset(&self, session_id: &str) -> Result<(), Rejection> {
         self.available()?;
         require_session(session_id)?;
@@ -483,7 +483,7 @@ impl Engine {
     }
 
     // -----------------------------------------------------------------------
-    // 语音
+    // Speech
     // -----------------------------------------------------------------------
 
     pub fn speech_press(&self, session_id: &str) -> Result<(), Rejection> {
@@ -494,13 +494,13 @@ impl Engine {
             Some(s) if s.session_id == session_id => {
                 return Err(Rejection::new(
                     ErrorCode::InvalidRequest,
-                    "语音会话已在进行中",
+                    "speech session is already in progress",
                 ))
             }
             Some(_) => {
                 return Err(Rejection::new(
                     ErrorCode::EngineHeldBySpeech,
-                    "引擎正被另一个语音会话占用",
+                    "engine is held by another speech session",
                 ))
             }
             None => {}
@@ -509,10 +509,10 @@ impl Engine {
             Some(c) if c.session_id != session_id => {
                 return Err(Rejection::new(
                     ErrorCode::EngineHeldByPinyin,
-                    "引擎正被拼音会话占用",
+                    "engine is held by a pinyin session",
                 ))
             }
-            // 同一会话的拼音组合被清空,然后开始录音。
+            // The same session's pinyin composition is cleared, then recording starts.
             Some(_) => st.pinyin = None,
             None => {}
         }
@@ -536,12 +536,12 @@ impl Engine {
             }
             _ => Err(Rejection::new(
                 ErrorCode::InvalidRequest,
-                "语音会话已松开",
+                "speech session has been released",
             )),
         }
     }
 
-    /// 输入电平:只在录音中(已按下、尚未松开)有,按调用次数循环 0.2、0.4、0.6、0.8。
+    /// Input level: only available while recording (pressed, not yet released); cycles 0.2, 0.4, 0.6, 0.8 by call count.
     pub fn speech_level(&self, session_id: &str) -> Result<f32, Rejection> {
         self.available()?;
         require_session(session_id)?;
@@ -550,7 +550,7 @@ impl Engine {
         if !matches!(speech.phase, Phase::Recording) {
             return Err(Rejection::new(
                 ErrorCode::UnknownSession,
-                "语音会话不存在,或属于别的会话",
+                "speech session does not exist, or belongs to another session",
             ));
         }
         let level = 0.2 * ((speech.level_calls % 4) + 1) as f32;
@@ -603,7 +603,7 @@ impl Engine {
                 })))
             }
             SpeechStep::NoSpeech => {
-                // 无语音:会话在这次轮询后结束。
+            // No speech: the session ends after this poll.
                 st.speech = None;
                 Ok(speech_result(SpeechState::NoSpeech(SpeechNoSpeech {})))
             }
@@ -622,7 +622,7 @@ impl Engine {
             }
             _ => Err(Rejection::new(
                 ErrorCode::FinalNotReady,
-                "尚无最终结果,或还未松键",
+                "no final result yet, or the key has not been released",
             )),
         }
     }
@@ -641,24 +641,24 @@ fn require_session(session_id: &str) -> Result<(), Rejection> {
     if session_id.is_empty() {
         return Err(Rejection::new(
             ErrorCode::InvalidRequest,
-            "session_id 不能为空",
+            "session_id must not be empty",
         ));
     }
     Ok(())
 }
 
-/// 取出属于该会话的语音会话;不存在或属于别的会话时返回 UNKNOWN_SESSION。
+/// Takes out the speech session belonging to this session; returns UNKNOWN_SESSION if it does not exist or belongs to another session.
 fn speech_for<'a>(st: &'a mut State, session_id: &str) -> Result<&'a mut Speech, Rejection> {
     match st.speech.as_mut() {
         Some(s) if s.session_id == session_id => Ok(s),
         _ => Err(Rejection::new(
             ErrorCode::UnknownSession,
-            "语音会话不存在,或属于别的会话",
+            "speech session does not exist, or belongs to another session",
         )),
     }
 }
 
-/// 第 `k` 个草稿:最终文字的前 `n * k / total` 个字(至少 1 个字)。
+/// Draft number `k`: the first `n * k / total` characters of the final text (at least 1 character).
 fn draft_prefix(final_text: &str, k: u32, total: u32) -> String {
     let chars: Vec<char> = final_text.chars().collect();
     let n = chars.len();
@@ -670,14 +670,14 @@ fn speech_result(state: SpeechState) -> SpeechPollResult {
     SpeechPollResult { state: Some(state) }
 }
 
-/// 重新生成候选并分配新快照号。快照号全局递增,旧快照随之失效。
+/// Regenerates candidates and assigns a new snapshot number. Snapshot numbers increase globally, and older snapshots become invalid.
 fn refresh(next_snapshot: &mut u64, comp: &mut Composition, extra: &[Extra]) {
     comp.candidates = candidates_with(&comp.buffer, extra);
     comp.snapshot = *next_snapshot;
     *next_snapshot += 1;
 }
 
-/// 预编辑的显示:输入的字母,或(`apostrophe_preedit`)用撇号分音节的写法。
+/// Preedit display: the typed letters, or (with `apostrophe_preedit`) the apostrophe-separated syllable form.
 fn display(comp: &Composition) -> String {
     if comp.apostrophes {
         syllables(&comp.buffer).join("'")
@@ -686,8 +686,8 @@ fn display(comp: &Composition) -> String {
     }
 }
 
-/// 消耗了 `letters` 个字母时,在显示的预编辑里从开头数过去的字节数。
-/// 带撇号时算到被消耗的最后一个音节之后的撇号为止(整段时没有撇号可算);音节被切在中间时算到那个字母。
+/// When `letters` letters have been consumed, the number of bytes counted from the start of the displayed preedit.
+/// With apostrophes, counts up to the apostrophe after the last consumed syllable (for the whole string there is no apostrophe to count); if a syllable is cut in the middle, counts up to that letter.
 fn display_len(comp: &Composition, letters: usize) -> usize {
     if !comp.apostrophes {
         return letters;
@@ -715,13 +715,13 @@ fn candidate_list(comp: &Composition) -> CandidateList {
     candidate_list_of(comp, limit)
 }
 
-/// 前 `limit` 个候选。
+/// The first `limit` candidates.
 fn candidate_list_of(comp: &Composition, limit: usize) -> CandidateList {
     CandidateList {
         snapshot: comp.snapshot,
         texts: comp.candidates.iter().take(limit).map(|c| c.text.clone()).collect(),
         page_size: comp.page_size,
-        // 假后端总是给出消耗长度:词条整段匹配时是整段预编辑,前缀匹配时是前缀长度。
+        // The fake backend always gives the consumed length: the whole preedit for a whole-entry match, or the prefix length for a prefix match.
         consumed_lens: comp
             .candidates
             .iter()

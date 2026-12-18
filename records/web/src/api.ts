@@ -1,4 +1,4 @@
-// 与 records/src/api.rs 的响应一一对应。口径见 records/src/stats.rs 开头。
+// Matches the responses of records/src/api.rs one to one. For the definitions see the top of records/src/stats.rs.
 
 export interface PinyinCounts {
   decisions: number;
@@ -82,7 +82,7 @@ export interface VocabPage {
   items: VocabEntry[];
 }
 
-/** 本地时间相对 UTC 的分钟数(东八区是 480)。 */
+/** The local time's offset from UTC in minutes (480 for UTC+8). */
 export function localOffsetMinutes(now: Date = new Date()): number {
   return -now.getTimezoneOffset();
 }

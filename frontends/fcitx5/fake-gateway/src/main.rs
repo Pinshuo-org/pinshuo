@@ -1,17 +1,17 @@
-//! 假 Gateway:fcitx5 壳集成测试的对端。一个独立进程,真的 tonic `ClientService` 服务端,模型很小但有状态。
+//! Fake Gateway: the peer for the fcitx5 shell integration tests. A standalone process, a real tonic `ClientService` server, with a very small but stateful model.
 //!
-//! 用法:`pinshuo-fcitx5-fake-gateway --listen unix:/绝对路径 | 127.0.0.1:端口 --log <调用日志文件>`
-//! 监听之后在标准输出写一行 `ready`。收到 SIGTERM(默认动作)退出。
+//! Usage: `pinshuo-fcitx5-fake-gateway --listen unix:/absolute/path | 127.0.0.1:port --log <call log file>`
+//! After listening it writes one line `ready` to standard output. It exits on SIGTERM (default action).
 //!
-//! 模型(每个会话一个拼音缓冲):
-//! - 字母追加并回 COMPOSING:预编辑 = 缓冲,候选固定 7 个(你 泥 尼 拟 逆 呢 妮),每页 5 个,快照号 = 缓冲变化次数。
-//! - Space 上屏高亮项;Down/Up 移动高亮,PageDown/PageUp 翻页(高亮 ±5);BackSpace 删一个,Esc 取消,Return 上屏缓冲里的字母。
-//! - 数字选词走 `PinyinSelect`,上屏该页对应项。
-//! - 魔法字母(给壳测试制造异步和慢响应):`z` 之后 150 ms 经 `PinyinEvents` 推 composition_lost 并清缓冲;
-//!   `q` 的应答延迟 1200 ms(超过前端 700 ms 的截止时间)。
-//! - 语音:`SpeechPress` 在缓冲非空时回 PINYIN_COMPOSING,否则经 `SessionEvents` 推 LISTENING 和 200 ms 后的草稿"你";
-//!   `SpeechRelease` 推 RECOGNIZING 和最终结果"你好";`SpeechCancel` 取消。
-//! - 调用日志每行 `<方法> <会话> [细节]`:只有方法名、会话号、下标、快照、虚拟键码和 frontend_id,没有候选文字之外的内容。
+//! Model (one pinyin buffer per session):
+//! - Letters are appended and COMPOSING is returned: preedit = buffer, always 7 candidates (你 泥 尼 拟 逆 呢 妮), 5 per page, snapshot number = number of buffer changes.
+//! - Space commits the highlighted item; Down/Up move the highlight, PageDown/PageUp turn the page (highlight ±5); BackSpace deletes one, Esc cancels, Return commits the letters in the buffer.
+//! - Digit selection uses `PinyinSelect` and commits the matching item on that page.
+//! - Magic letters (to create asynchrony and slow responses for the shell tests): after `z`, 150 ms later `PinyinEvents` pushes composition_lost and clears the buffer;
+//!   the reply to `q` is delayed 1200 ms (longer than the frontend's 700 ms deadline).
+//! - Voice: `SpeechPress` returns PINYIN_COMPOSING when the buffer is not empty, otherwise pushes LISTENING via `SessionEvents` and a draft "你" 200 ms later;
+//!   `SpeechRelease` pushes RECOGNIZING and the final result "你好"; `SpeechCancel` cancels.
+//! - Each line of the call log is `<method> <session> [details]`: only the method name, session number, index, snapshot, virtual key code and frontend_id, nothing beyond candidate text.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -205,7 +205,7 @@ impl ClientService for Svc {
         use pb::PinyinOutcome as P;
         let req = request.into_inner();
         let vk = req.key.map(|k| k.virtual_key).unwrap_or(0);
-        // 输入上下文(决策 0022):只记有没有程序标识和光标前的字数,不记内容。没有上下文时日志与以前相同。
+        // Input context (decision 0022): only records whether a program identifier is present and the number of characters before the cursor, not the content. Without context the log is the same as before.
         let ctx = req
             .context
             .as_ref()
@@ -214,7 +214,7 @@ impl ClientService for Svc {
         self.0
             .rec(format!("PinyinKey {} vk={vk:#x}{ctx}", req.session_id));
         if vk == 'Q' as u32 {
-            // 慢响应:比前端的 700 ms 截止时间晚。
+            // Slow response: later than the frontend's 700 ms deadline.
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
         let (result, lost) = {
@@ -400,7 +400,7 @@ impl ClientService for Svc {
         let me = self.0.clone();
         let draft_id = id.clone();
         tokio::spawn(async move {
-            // 草稿在按下之后 200 ms 到:晚于前端 150 ms 的"点按不闪"定时器。
+            // The draft arrives 200 ms after the press: later than the frontend's 150 ms "tap does not flash" timer.
             tokio::time::sleep(Duration::from_millis(200)).await;
             me.push_session_event(
                 &draft_id,
@@ -432,7 +432,7 @@ impl ClientService for Svc {
                 text: "你好".into(),
             }),
         );
-        // 语音段到此结束(真的 Gateway 在最终结果之后推 ENDED):之后拼音才能继续用这个会话。
+        // The voice segment ends here (the real Gateway pushes ENDED after the final result): only then can pinyin continue using this session.
         self.0.push_session_event(
             &id,
             pb::session_event::Event::SpeechPhase(pb::SpeechPhase::Ended as i32),
@@ -483,7 +483,7 @@ impl ClientService for Svc {
         let Some(receiver) = receiver else {
             return Err(Status::not_found("no such session"));
         };
-        // 真的 Gateway 开流时先全量推送能力状态;前端把第一条事件当作"流已就绪"(500 ms 内没有就放弃)。
+        // The real Gateway pushes the full capability state first when the stream opens; the frontend treats the first event as "stream ready" (gives up if none arrives within 500 ms).
         self.0.push_session_event(
             &id,
             pb::session_event::Event::Status(pb::CapabilityStatus {

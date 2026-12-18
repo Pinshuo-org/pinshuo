@@ -1,38 +1,38 @@
-//! 语音提示音:按住说话开始时一声短促的"开始音",最终文字上屏时一声"完成音"。
+//! Voice prompt sounds: a short "start" tone when press-to-talk begins, and a "done" tone when the final text lands on screen.
 //!
-//! 取自台阶输入法(`taijie-voice-hud`、`scripts/lib/prompt_sounds.py`)的做法和默认值:
-//! - 九种音色(木鱼 woodblock 是默认,另有 sine、drop、bell、bubble、marimba、tick、glass、soft-fifth),每种有开始音和完成音:
-//!   开始音偏高或上行,完成音偏低或下行。开始音必须短(不超过 200 毫秒):这时麦克风是开着的,太长会被录进去。
-//! - 三档音量(low 0.15、medium 0.30、high 0.50,峰值占满量程的比例)。
-//! - 首次使用时合成 WAV 缓存到 `$XDG_CACHE_HOME/pinshuo/sounds`(文件名带音色、配方的校验和和音量),
-//!   同一个音色、音量不重复合成。
-//! - 依次找 `pw-play`、`paplay`、`aplay -q`,子进程不等待(另起线程回收);都没有或失败就保持沉默,界面照常。
-//! - 失败、取消、没听到都不出声(什么也没有输入)。
-//! - 开关:环境变量 `PINSHUO_VOICE_SOUND`,`off` 全关,`start` 只开始音,`done` 只完成音,其他(含未设置)全开;
-//!   没设环境变量时看 `~/.config/pinshuo/voice-sound-start`、`voice-sound-done`(内容为 `off` 就关,见 `settings.rs`)。
-//!   音色和音量来自 `voice-sound-style`、`voice-sound-volume`(设置面板写),每次播放前重读,改了马上生效。
-//! - 试听(设置面板里点音色或音量):`Preview` 按所选音量先放开始音、停一会儿再放完成音,不看开关,新的试听打断旧的。
+//! Approach and defaults taken from Taijie IME (`taijie-voice-hud`, `scripts/lib/prompt_sounds.py`):
+//! - Nine timbres (woodblock is the default; also sine, drop, bell, bubble, marimba, tick, glass, soft-fifth), each with a start tone and a done tone:
+//!   the start tone is higher or rising, the done tone lower or falling. The start tone must be short (at most 200 ms), because the microphone is open then and a longer tone would be recorded.
+//! - Three volume levels (low 0.15, medium 0.30, high 0.50, as the fraction of full scale at the peak).
+//! - On first use the WAV is synthesized and cached in `$XDG_CACHE_HOME/pinshuo/sounds` (the file name carries the timbre, a checksum of the recipe, and the volume);
+//!   the same timbre and volume are not synthesized twice.
+//! - Tries `pw-play`, `paplay`, `aplay -q` in turn; the child process is not waited for (a separate thread reaps it). If none exists or it fails, stay silent and carry on.
+//! - On failure, cancel, or nothing heard, no sound plays (no input was made).
+//! - Switches: the environment variable `PINSHUO_VOICE_SOUND`: `off` turns all off, `start` only the start tone, `done` only the done tone, anything else (including unset) turns all on;
+//!   when the variable is unset, `~/.config/pinshuo/voice-sound-start` and `voice-sound-done` are checked (content `off` turns that one off; see `settings.rs`).
+//!   The timbre and volume come from `voice-sound-style` and `voice-sound-volume` (written by the settings panel) and are reread before each playback, so a change takes effect at once.
+//! - Preview (clicking a timbre or volume in the settings panel): `Preview` plays the start tone at the chosen volume, pauses briefly, then plays the done tone; it ignores the switches, and a new preview interrupts the old one.
 //!
-//! 为什么放在辅助进程:收到 Scene 的那一刻就是该响的时刻,不必再让前端多一条消息。代价是辅助进程不可用时没有声音
-//! (此时语音面板也没有)。这条取舍在 `docs/ui-parity-taijie.md` 的 S8。
+//! Why the helper process plays it: the moment a Scene arrives is the moment the sound should play, so the frontend does not need one more message. The cost is that there is no sound when the helper process is unavailable
+//! (the voice panel is not there either). This trade-off is recorded as S8 in `docs/ui-parity-taijie.md`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const SAMPLE_RATE: u32 = 44_100;
-/// 默认音量(台阶的 medium):峰值占满量程的比例。
+/// Default volume (Taijie's medium): the fraction of full scale at the peak.
 pub const VOLUME: f64 = 0.30;
-/// 默认音色。
+/// Default timbre.
 pub const DEFAULT_STYLE: &str = "woodblock";
-/// 默认音量档。
+/// Default volume level.
 pub const DEFAULT_VOLUME: &str = "medium";
-/// 音量档名和对应的峰值比例。
+/// Volume level names and their peak fractions.
 pub const VOLUMES: [(&str, f64); 3] = [("low", 0.15), ("medium", 0.30), ("high", 0.50)];
-/// 开始音的时长上限(秒)。
+/// Upper limit on the length of the start tone (seconds).
 #[cfg(test)]
 pub const START_MAX_SECONDS: f64 = 0.2;
-/// 试听里两个声音之间的静默。
+/// Silence between the two sounds in a preview.
 const PREVIEW_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ impl Kind {
     }
 }
 
-/// 泛音:(基频的倍数, 电平)。
+/// Overtones: (multiple of the fundamental, level).
 type Partials = &'static [(f64, f64)];
 const SINE: Partials = &[(1.0, 1.0)];
 const SOFT: Partials = &[(1.0, 1.0), (2.0, 0.12)];
@@ -59,14 +59,14 @@ const MARIMBA: Partials = &[(1.0, 1.0), (4.0, 0.35), (10.0, 0.08)];
 const GLASS: Partials = &[(1.0, 1.0), (2.4, 0.3)];
 const FIFTH: Partials = &[(1.0, 1.0), (3.0, 0.11), (5.0, 0.04)];
 
-/// 一个声音由几段依次播放的部分组成,整体缩放到最响的采样等于音量。
+/// A sound is made of several parts played in sequence; the whole is scaled so the loudest sample equals the volume.
 #[derive(Debug, Clone, Copy)]
 enum Part {
-    /// 音调:频率 Hz、秒、衰减时间常数(0 表示不衰减)、泛音、音高滑动(起点 Hz、终点 Hz,滑动时忽略频率)。
+    /// Tone: frequency in Hz, seconds, decay time constant (0 means no decay), overtones, pitch glide (start Hz, end Hz; frequency is ignored when gliding).
     Tone { freq: f64, secs: f64, decay: f64, partials: Partials, sweep: Option<(f64, f64)> },
-    /// 敲击:阻尼正弦加一阵噪声(种子固定,每次听起来一样)。
+    /// Tap: a damped sine plus a burst of noise (fixed seed, so it sounds the same each time).
     Click { freq: f64, secs: f64, decay: f64, noise: f64, seed: u64 },
-    /// 静默。
+    /// Silence.
     Gap(f64),
 }
 
@@ -80,7 +80,7 @@ const fn click(freq: f64, secs: f64, decay: f64, noise: f64, seed: u64) -> Part 
     Part::Click { freq, secs, decay, noise, seed }
 }
 
-/// 音色名、显示名、开始音、完成音。顺序就是设置面板里的顺序。
+/// Timbre name, display name, start tone, done tone. The order is the order in the settings panel.
 const STYLES: [(&str, &str, &[Part], &[Part]); 9] = [
     ("woodblock", "木鱼", &[click(900.0, 0.07, 0.014, 0.35, 1)], &[click(620.0, 0.09, 0.018, 0.35, 2)]),
     ("sine", "正弦", &[tone(660.0, 0.07, 0.0, SINE), tone(880.0, 0.09, 0.0, SINE)], &[tone(880.0, 0.07, 0.0, SINE), tone(587.0, 0.11, 0.0, SINE)]),
@@ -113,12 +113,12 @@ const STYLES: [(&str, &str, &[Part], &[Part]); 9] = [
     ),
 ];
 
-/// 全部音色:(名字, 显示名)。
+/// All timbres: (name, display name).
 pub fn styles() -> impl Iterator<Item = (&'static str, &'static str)> {
     STYLES.iter().map(|(name, label, _, _)| (*name, *label))
 }
 
-/// 音量档名对应的峰值比例;认不出是 None。
+/// Peak fraction for a volume level name; None if unrecognized.
 pub fn volume_level(name: &str) -> Option<f64> {
     VOLUMES.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
 }
@@ -127,7 +127,7 @@ fn recipe(style: &str, kind: Kind) -> Option<&'static [Part]> {
     STYLES.iter().find(|(name, ..)| *name == style).map(|(_, _, start, done)| if kind == Kind::Start { *start } else { *done })
 }
 
-/// 一个确定的伪随机数(同样的种子每次听起来一样)。
+/// A deterministic pseudo-random number (the same seed sounds the same each time).
 fn noise_source(seed: u64) -> impl FnMut() -> f64 {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     move || {
@@ -138,7 +138,7 @@ fn noise_source(seed: u64) -> impl FnMut() -> f64 {
     }
 }
 
-/// 一部分的未缩放采样(约 -1 到 1),两头淡入淡出:音调 6 毫秒,敲击 2 毫秒(保持尖锐的攻击),不爆音。
+/// Unscaled samples of one part (about -1 to 1), faded in and out at both ends: tone 6 ms, tap 2 ms (keeps the attack sharp), no clicks.
 fn part_samples(part: &Part) -> Vec<f64> {
     let rate = SAMPLE_RATE as f64;
     let (n, is_click) = match part {
@@ -180,9 +180,9 @@ fn part_samples(part: &Part) -> Vec<f64> {
     out
 }
 
-/// 16 位单声道采样,最响的一个等于 `volume` 倍满量程。`style` 认不出时回到默认音色。
+/// 16-bit mono samples, the loudest one equal to `volume` times full scale. If `style` is unrecognized, the default timbre is used.
 pub fn samples(kind: Kind, style: &str, volume: f64) -> Vec<i16> {
-    let parts = recipe(style, kind).or_else(|| recipe(DEFAULT_STYLE, kind)).expect("默认音色存在");
+    let parts = recipe(style, kind).or_else(|| recipe(DEFAULT_STYLE, kind)).expect("default timbre must exist");
     let raw: Vec<f64> = parts.iter().flat_map(part_samples).collect();
     let peak = raw.iter().fold(0.0f64, |m, x| m.max(x.abs()));
     if peak == 0.0 {
@@ -192,7 +192,7 @@ pub fn samples(kind: Kind, style: &str, volume: f64) -> Vec<i16> {
     raw.iter().map(|x| (x * scale) as i16).collect()
 }
 
-/// 配方的校验和(FNV-1a):配方变了文件名就变,缓存里的旧文件不会被误用。
+/// Checksum of the recipe (FNV-1a): if the recipe changes, the file name changes, so an old cached file is never used by mistake.
 fn recipe_tag(kind: Kind, style: &str) -> String {
     let parts = recipe(style, kind).unwrap_or(&[]);
     let mut hash: u32 = 0x811c_9dc5;
@@ -202,7 +202,7 @@ fn recipe_tag(kind: Kind, style: &str) -> String {
     format!("{hash:08x}")
 }
 
-/// 16 位单声道 WAV 文件的字节。
+/// Bytes of a 16-bit mono WAV file.
 pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -211,7 +211,7 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
     out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
     out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
     out.extend_from_slice(&2u16.to_le_bytes());
@@ -224,7 +224,7 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     out
 }
 
-/// `PINSHUO_VOICE_SOUND` 的值是否允许这一种声音。
+/// Whether the value of `PINSHUO_VOICE_SOUND` allows this kind of sound.
 pub fn enabled(kind: Kind, setting: Option<&str>) -> bool {
     match setting.map(str::trim) {
         Some("off") => false,
@@ -234,8 +234,8 @@ pub fn enabled(kind: Kind, setting: Option<&str>) -> bool {
     }
 }
 
-/// 语音面板从上一个状态变到这一个状态时,该不该响,响哪一声。状态是 (phase, outcome),没有语音面板为 None。
-/// phase:1 录音中,2 识别中,3 结束;outcome:1 有最终文字,其余没有输入。
+/// Whether to play a sound, and which, when the voice panel changes from the previous state to this one. The state is (phase, outcome); None when there is no voice panel.
+/// phase: 1 recording, 2 recognizing, 3 finished; outcome: 1 has final text, anything else means no input.
 pub fn cue(previous: Option<(i32, i32)>, next: Option<(i32, i32)>) -> Option<Kind> {
     let (phase, outcome) = next?;
     let was_phase = previous.map(|p| p.0);
@@ -246,7 +246,7 @@ pub fn cue(previous: Option<(i32, i32)>, next: Option<(i32, i32)>) -> Option<Kin
     }
 }
 
-/// 找播放器:依次 `pw-play`、`paplay`、`aplay -q`。`which` 把名字换成可执行文件的路径。
+/// Finds the player: `pw-play`, `paplay`, `aplay -q` in turn. `which` turns the name into the executable's path.
 pub fn player_argv(wav: &Path, which: impl Fn(&str) -> Option<PathBuf>) -> Option<Vec<OsString>> {
     for (name, extra) in [("pw-play", None), ("paplay", None), ("aplay", Some("-q"))] {
         if let Some(exe) = which(name) {
@@ -282,7 +282,7 @@ fn cache_dir_xdg() -> Option<PathBuf> {
     Some(base.join("pinshuo").join("sounds"))
 }
 
-/// 缓存里的 WAV 文件,没有就合成并写入(先写临时文件再改名)。文件名带音色、配方校验和和音量。
+/// The WAV file in the cache: synthesized and written if missing (a temp file first, then renamed). The file name carries the timbre, recipe checksum and volume.
 fn wav_file(dir: &Path, kind: Kind, style: &str, volume: f64) -> std::io::Result<PathBuf> {
     let style = if recipe(style, kind).is_some() { style } else { DEFAULT_STYLE };
     let path = dir.join(format!("{}-{}-{}-v{}.wav", kind.name(), style, recipe_tag(kind, style), (volume * 100.0).round() as u32));
@@ -307,9 +307,9 @@ fn spawn_player(argv: &[OsString]) -> Option<std::process::Child> {
 
 type Which = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
-/// 播放提示音。`play` 从不阻塞、从不报错:没有播放器、缓存目录写不了、播放器失败,都是沉默。
+/// Plays the prompt sound. `play` never blocks and never fails: no player, an unwritable cache dir, or a failing player all mean silence.
 pub struct Player {
-    /// 环境变量 `PINSHUO_VOICE_SOUND` 的值;没设时看配置目录里的两个开关文件(每次播放前重读,改了马上生效)。
+    /// Value of the environment variable `PINSHUO_VOICE_SOUND`; if unset, the two switch files in the config directory are checked (reread before each playback, so a change takes effect at once).
     setting: Option<String>,
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
@@ -332,7 +332,7 @@ impl Player {
         self
     }
 
-    /// 当前的音色和音量(每次重读配置文件)。
+    /// Current timbre and volume (the config files are reread each time).
     fn style_and_volume(&self) -> (String, f64) {
         let names: Vec<&str> = STYLES.iter().map(|(n, ..)| *n).collect();
         let style = crate::settings::choice_word(self.config.as_deref(), "voice-sound-style", &names, DEFAULT_STYLE);
@@ -350,20 +350,20 @@ impl Player {
         let Ok(wav) = wav_file(&dir, kind, &style, volume) else { return };
         let Some(argv) = player_argv(&wav, &*self.which) else { return };
         if let Some(mut child) = spawn_player(&argv) {
-            // 不等它:另起一个线程回收,免得留下僵尸进程。
+            // Do not wait for it: a separate thread reaps it, so no zombie process is left behind.
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
         }
     }
 
-    /// 试听用的播放器:共用缓存和播放器查找,不看开关。
+    /// Player for previews: shares the cache and the player lookup, and ignores the switches.
     pub fn preview(&self) -> Preview {
         Preview { cache: self.cache.clone(), which: self.which.clone(), generation: Arc::new(Mutex::new(0)) }
     }
 }
 
-/// 试听:按给定的音色和音量档先放开始音、停一会儿再放完成音。新的试听打断旧的(旧的不再放第二声)。
+/// Preview: plays the start tone at the given timbre and volume level, pauses briefly, then plays the done tone. A new preview interrupts the old one (the old one no longer plays its second tone).
 #[derive(Clone)]
 pub struct Preview {
     cache: Option<PathBuf>,
@@ -372,7 +372,7 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// 在另一个线程里试听,立刻返回。`style`、`volume` 认不出时用默认值。
+    /// Runs the preview on another thread and returns at once. `style` and `volume` fall back to the defaults if unrecognized.
     pub fn play(&self, style: &str, volume: &str) {
         let Some(dir) = self.cache.clone() else { return };
         let level = volume_level(volume).unwrap_or(VOLUME);
@@ -394,7 +394,7 @@ impl Preview {
                 let Ok(wav) = wav_file(&dir, kind, &style, level) else { return };
                 let Some(argv) = player_argv(&wav, &*which) else { return };
                 if let Some(mut child) = spawn_player(&argv) {
-                    // 等它放完:这样第二声不会压在第一声上,新的试听也能在两声之间打断。
+                    // Wait for it to finish, so the second tone does not sit on top of the first and a new preview can still interrupt between the two.
                     let _ = child.wait();
                 }
             }
@@ -410,30 +410,30 @@ mod tests {
     fn start_is_short_and_done_is_lower_and_longer() {
         let start = samples(Kind::Start, DEFAULT_STYLE, VOLUME);
         let done = samples(Kind::Done, DEFAULT_STYLE, VOLUME);
-        assert!((start.len() as f64 / SAMPLE_RATE as f64) <= START_MAX_SECONDS + 1e-9, "开始音必须 ≤ 200 毫秒：麦克风开着");
-        assert!(done.len() > start.len(), "完成音比开始音长");
-        // 峰值 ≈ 0.30 满量程。
+        assert!((start.len() as f64 / SAMPLE_RATE as f64) <= START_MAX_SECONDS + 1e-9, "start tone must be at most 200 ms: the microphone is open");
+        assert!(done.len() > start.len(), "done tone is longer than the start tone");
+        // Peak ≈ 0.30 of full scale.
         for s in [&start, &done] {
             let peak = s.iter().map(|x| x.unsigned_abs() as f64).fold(0.0, f64::max);
-            assert!((peak / 32767.0 - VOLUME).abs() < 0.01, "峰值 {}", peak / 32767.0);
+            assert!((peak / 32767.0 - VOLUME).abs() < 0.01, "peak {}", peak / 32767.0);
         }
-        // 开始音更高:过零次数更多(单位时间)。
+        // The start tone is higher: more zero crossings (per unit time).
         let crossings = |s: &[i16]| s.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count() as f64 / s.len() as f64;
-        assert!(crossings(&start) > crossings(&done), "开始音音高比完成音高");
+        assert!(crossings(&start) > crossings(&done), "start tone pitch is higher than the done tone");
     }
 
     #[test]
     fn every_style_has_a_short_start_and_a_done_and_both_are_audible() {
         assert_eq!(styles().count(), 9);
-        assert_eq!(styles().next(), Some(("woodblock", "木鱼")), "木鱼排第一，也是默认");
+        assert_eq!(styles().next(), Some(("woodblock", "木鱼")), "woodblock is first, and is the default");
         for (name, _) in styles() {
             let start = samples(Kind::Start, name, 0.5);
             let done = samples(Kind::Done, name, 0.5);
-            assert!(start.len() as f64 / SAMPLE_RATE as f64 <= START_MAX_SECONDS + 1e-9, "{name}：开始音 {} 秒", start.len() as f64 / SAMPLE_RATE as f64);
+            assert!(start.len() as f64 / SAMPLE_RATE as f64 <= START_MAX_SECONDS + 1e-9, "{name}: start tone {} s", start.len() as f64 / SAMPLE_RATE as f64);
             assert!(!done.is_empty(), "{name}");
             for s in [&start, &done] {
                 let peak = s.iter().map(|x| x.unsigned_abs() as f64).fold(0.0, f64::max) / 32767.0;
-                assert!((peak - 0.5).abs() < 0.01, "{name}：峰值 {peak}");
+                assert!((peak - 0.5).abs() < 0.01, "{name}: peak {peak}");
             }
         }
     }
@@ -442,7 +442,7 @@ mod tests {
     fn styles_sound_different_and_unknown_style_falls_back_to_default() {
         let mut seen = std::collections::HashSet::new();
         for (name, _) in styles() {
-            assert!(seen.insert(samples(Kind::Start, name, VOLUME)), "{name} 的开始音和别的音色相同");
+            assert!(seen.insert(samples(Kind::Start, name, VOLUME)), "{name}'s start tone matches another timbre");
         }
         assert_eq!(samples(Kind::Done, "no-such-style", VOLUME), samples(Kind::Done, DEFAULT_STYLE, VOLUME));
     }
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(samples(Kind::Start, "bubble", VOLUME), samples(Kind::Start, "bubble", VOLUME));
         let s = samples(Kind::Done, DEFAULT_STYLE, VOLUME);
         assert_eq!(s[0], 0);
-        assert!(s[s.len() - 1].unsigned_abs() < 200, "结尾淡出");
+        assert!(s[s.len() - 1].unsigned_abs() < 200, "ends with a fade-out");
     }
 
     #[test]
@@ -472,7 +472,7 @@ mod tests {
         let w = wav_bytes(&s);
         assert_eq!(&w[0..4], b"RIFF");
         assert_eq!(&w[8..16], b"WAVEfmt ");
-        assert_eq!(u16::from_le_bytes([w[22], w[23]]), 1, "单声道");
+        assert_eq!(u16::from_le_bytes([w[22], w[23]]), 1, "mono");
         assert_eq!(u32::from_le_bytes([w[24], w[25], w[26], w[27]]), 44_100);
         assert_eq!(u16::from_le_bytes([w[34], w[35]]), 16);
         assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]) as usize, s.len() * 2);
@@ -488,16 +488,16 @@ mod tests {
 
     #[test]
     fn cue_fires_once_per_event_and_never_for_failures() {
-        assert_eq!(cue(None, Some((1, 0))), Some(Kind::Start), "开始录音");
-        assert_eq!(cue(Some((1, 0)), Some((1, 0))), None, "音量更新重发 Scene，不能再响");
-        assert_eq!(cue(Some((1, 0)), Some((2, 0))), None, "进入识别不响");
-        assert_eq!(cue(Some((2, 0)), Some((3, 1))), Some(Kind::Done), "最终文字上屏");
-        assert_eq!(cue(Some((3, 1)), Some((3, 1))), None, "同一个结果只响一次");
+        assert_eq!(cue(None, Some((1, 0))), Some(Kind::Start), "start recording");
+        assert_eq!(cue(Some((1, 0)), Some((1, 0))), None, "a volume update resends the Scene; it must not sound again");
+        assert_eq!(cue(Some((1, 0)), Some((2, 0))), None, "entering recognition does not sound");
+        assert_eq!(cue(Some((2, 0)), Some((3, 1))), Some(Kind::Done), "final text lands on screen");
+        assert_eq!(cue(Some((3, 1)), Some((3, 1))), None, "the same result sounds only once");
         for outcome in [2, 3, 4] {
-            assert_eq!(cue(Some((2, 0)), Some((3, outcome))), None, "没听到、取消、失败都不出声（{outcome}）");
+            assert_eq!(cue(Some((2, 0)), Some((3, outcome))), None, "no input, cancel or failure is silent ({outcome})");
         }
-        assert_eq!(cue(Some((3, 1)), None), None, "面板收起不响");
-        assert_eq!(cue(Some((3, 1)), Some((1, 0))), Some(Kind::Start), "下一次按住又响");
+        assert_eq!(cue(Some((3, 1)), None), None, "collapsing the panel does not sound");
+        assert_eq!(cue(Some((3, 1)), Some((1, 0))), Some(Kind::Start), "the next press sounds again");
     }
 
     #[test]
@@ -512,7 +512,7 @@ mod tests {
         assert!(player_argv(wav, |_| None).is_none());
     }
 
-    /// 一个假播放器:把收到的参数追加进日志文件。
+    /// A fake player: appends the arguments it receives to the log file.
     #[cfg(unix)]
     fn fake_player(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -547,7 +547,7 @@ mod tests {
         let cache = dir.path().join("cache");
         let player = Player::with(None, cache.clone(), move |n| (n == "pw-play").then(|| exe.clone()));
         player.play(Kind::Start);
-        assert!(wait_for(|| calls(&log) == 1), "播放器被调用一次");
+        assert!(wait_for(|| calls(&log) == 1), "player called once");
         let wav = wav_file(&cache, Kind::Start, DEFAULT_STYLE, VOLUME).unwrap();
         assert!(wav.file_name().unwrap().to_str().unwrap().starts_with("start-woodblock-"), "{wav:?}");
         assert!(wav.file_name().unwrap().to_str().unwrap().ends_with("-v30.wav"));
@@ -555,7 +555,7 @@ mod tests {
         let before = std::fs::metadata(&wav).unwrap().modified().unwrap();
         player.play(Kind::Start);
         assert!(wait_for(|| calls(&log) == 2));
-        assert_eq!(std::fs::metadata(&wav).unwrap().modified().unwrap(), before, "第二次不重新合成");
+        assert_eq!(std::fs::metadata(&wav).unwrap().modified().unwrap(), before, "a second call does not re-synthesize");
         player.play(Kind::Done);
         assert!(wait_for(|| calls(&log) == 3 && wav_file(&cache, Kind::Done, DEFAULT_STYLE, VOLUME).unwrap().exists()));
     }
@@ -575,7 +575,7 @@ mod tests {
         assert!(wait_for(|| calls(&log) == 1));
         assert!(wav_file(&cache, Kind::Start, "bell", 0.50).unwrap().exists());
         assert!(std::fs::read_to_string(&log).unwrap().contains("start-bell-"));
-        // 改了配置下一次就用新的;写了不认识的值回到默认。
+        // A changed config is used next time; an unrecognized value falls back to the default.
         std::fs::write(config.join("voice-sound-style"), "nonsense\n").unwrap();
         std::fs::write(config.join("voice-sound-volume"), "low\n").unwrap();
         player.play(Kind::Done);
@@ -590,25 +590,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (exe, log) = fake_player(dir.path(), "");
         let e = exe.clone();
-        // 开关是 off 也要能试听。
+        // Previews must work even when the switch is off.
         let player = Player::with(Some("off"), dir.path().join("cache"), move |_| Some(e.clone()));
         let preview = player.preview();
         preview.play("glass", "high");
-        assert!(wait_for(|| calls(&log) == 2), "先开始音再完成音");
+        assert!(wait_for(|| calls(&log) == 2), "start tone first, then the done tone");
         let text = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("start-glass-") && lines[0].contains("-v50.wav"), "{text}");
         assert!(lines[1].contains("done-glass-"), "{text}");
-        // 打断:第一声放完后马上又来一个新的试听,旧的第二声不再放。
-        let (slow, _) = fake_player(dir.path(), "sleep 0.4"); // 同一个日志,换成慢播放器
+        // Interrupt: right after the first tone, a new preview arrives; the old second tone must not play.
+        let (slow, _) = fake_player(dir.path(), "sleep 0.4"); // same log, swap in a slow player
         let preview2 = Player::with(None, dir.path().join("cache2"), move |_| Some(slow.clone())).preview();
         preview2.play("sine", "low");
         std::thread::sleep(std::time::Duration::from_millis(100));
         preview2.play("drop", "low");
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let text = std::fs::read_to_string(&log).unwrap();
-        assert!(!text.contains("done-sine-"), "旧试听的第二声被打断：{text}");
-        assert!(text.contains("done-drop-"), "新的试听完整放完：{text}");
+        assert!(!text.contains("done-sine-"), "the old preview's second tone was interrupted: {text}");
+        assert!(text.contains("done-drop-"), "the new preview played through fully: {text}");
     }
 
     #[cfg(unix)]
@@ -619,10 +619,10 @@ mod tests {
         let e = exe.clone();
         Player::with(Some("off"), dir.path().join("c1"), move |_| Some(e.clone())).play(Kind::Start);
         Player::with(Some("done"), dir.path().join("c2"), move |_| Some(exe.clone())).play(Kind::Start);
-        Player::with(None, dir.path().join("c3"), |_| None).play(Kind::Start); // 没有播放器
+        Player::with(None, dir.path().join("c3"), |_| None).play(Kind::Start); // no player
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(calls(&log), 0);
-        // 缓存目录写不了(它的父路径是个文件):静音,不崩。
+        // The cache dir cannot be written (its parent path is a file): silent, no crash.
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
         Player::with(None, blocker.join("sub"), |_| Some(PathBuf::from("/bin/true"))).play(Kind::Start);
@@ -637,6 +637,6 @@ mod tests {
         let started = std::time::Instant::now();
         player.play(Kind::Start);
         player.play(Kind::Done);
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "play 不能等播放器：{:?}", started.elapsed());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "play must not wait for the player: {:?}", started.elapsed());
     }
 }

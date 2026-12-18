@@ -1,33 +1,33 @@
-# 拼说 Gateway 配置:Windows(Docker Desktop)。与 deploy/gateway.toml 相同的后端清单,只有前端监听改成回环 TCP(Windows 前端只接受 127.0.0.1:端口)。
-# 后端仍走共享卷 pinshuo-run 里的 Unix socket,和 Linux 的编排一致。
+# Pinshuo Gateway config: Windows (Docker Desktop). The same backend list as deploy/gateway.toml; only the frontend listen address changes to loopback TCP (the Windows frontend only accepts 127.0.0.1:port).
+# Backends still use Unix sockets in the shared volume pinshuo-run, the same as the Linux orchestration.
 #
 [gateway]
 listen = "tcp:127.0.0.1:50151"
 speech_final_timeout_ms = 10000
-# 多引擎语音:这几个后端同时识别,结果一致就合并上屏,不一致就出选择卡(决策 0007)。顺序即优先级:
-# 倒计时到点自动选第一个。后端 id 必须在下面的 [[backend]] 里。只写一个就只用那一个引擎;不写则按后端声明自动选。
-# 引擎的识别服务没有运行时,对应后端不可用,那一路显示失败,其余照常。
+# Multi-engine speech: these backends recognize at the same time. If the results agree they are merged and committed; if not, a selection card is shown (decision 0007). Order is priority:
+# when the countdown ends, the first one is picked automatically. Backend ids must appear in the [[backend]] entries below. If only one is listed, only that engine is used; if none is listed, it is chosen automatically from what each backend declares.
+# If an engine's recognition service is not running, its backend is unavailable, that path shows as failed, and the others carry on.
 speech_engines = ["doubao", "xunfei", "qwen", "funasr", "sensevoice", "azure"]
-# 多拼音后端(决策 0009、0010):同时询问这些后端并融合候选,顺序即优先级(第一个锚定首选)。
+# Multiple pinyin backends (decisions 0009 and 0010): these are all queried and their candidates merged; order is priority (the first one anchors the preferred choice).
 pinyin_engines = ["doubao", "wanxiang", "sogou", "xunfei"]
-# 多引擎选择记录("选中率 近 90 天"条的数据),放在宿主机挂载进来的目录里,容器重建后还在。只有次数,没有识别出的文字。
+# Multi-engine selection records (the data for the "selection rate (last 90 days)" bar), kept in the host directory mounted in; they survive container rebuilds. Only counts, no recognized text.
 speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
-# 词表(决策 0008):热词和语音术语。编排把宿主机的词表目录只读挂到 /vocabulary;没挂时就是空词表。
-# Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地),并把词表下发给声明了词表能力的后端(azure)。
+# Vocabulary (decision 0008): hot words and voice terms. The orchestration mounts the host vocabulary directory read-only at /vocabulary; if not mounted, the vocabulary is empty.
+# After recognition results come in, Gateway replaces misrecognized forms with the correct forms (locally only), and distributes the vocabulary to backends that declare vocabulary support (azure).
 vocabulary_dir = "/vocabulary"
 
 [[backend]]
 id = "doubao"
 address = "unix:/run/pinshuo/doubao.sock"
 hosting = "container"
-# 豆包后端的健康检查和每次请求都排在同一把引擎锁后面,多引擎录音时轮询更密,500 毫秒会偶尔超时、把它标成不可用。
+# Doubao's health checks and every request queue behind the same engine lock. During multi-engine recording polling is more frequent, so 500 ms would occasionally time out and mark it unavailable.
 request_timeout_ms = 2000
 connect_timeout_ms = 1000
 health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 搜狗拼音后端(决策 0012):本机专用;延迟约 135 ms。
+# Sogou pinyin backend (decision 0012): local only; latency about 135 ms.
 [[backend]]
 id = "sogou"
 address = "unix:/run/pinshuo/sogou.sock"
@@ -38,7 +38,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音引擎 sensevoice:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
+# Speech engine sensevoice: the recognition service and the adapter backend both run in the container (deploy/pinshuo.sh up starts it when the model is complete).
 [[backend]]
 id = "sensevoice"
 address = "unix:/run/pinshuo/sensevoice.sock"
@@ -49,7 +49,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音引擎 funasr:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
+# Speech engine funasr: the recognition service and the adapter backend both run in the container (deploy/pinshuo.sh up starts it when the model is complete).
 [[backend]]
 id = "funasr"
 address = "unix:/run/pinshuo/funasr.sock"
@@ -60,7 +60,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音引擎 azure:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
+# Speech engine azure: the recognition service and the adapter backend both run in the container (deploy/pinshuo.sh up starts it when the model is complete).
 [[backend]]
 id = "azure"
 address = "unix:/run/pinshuo/azure.sock"
@@ -71,8 +71,8 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 讯飞(决策 0013):一个容器同时提供语音和拼音(deploy/pinshuo.sh up 在镜像齐全时启动)。
-# 拼音部分选词要重放剩余拼音,最慢约 170 ms,所以超时给 2000。
+# Xunfei (decision 0013): one container provides both speech and pinyin (deploy/pinshuo.sh up starts it when the image is complete).
+# Partial selection in pinyin replays the remaining pinyin, which takes up to about 170 ms, so the timeout is 2000.
 [[backend]]
 id = "xunfei"
 address = "unix:/run/pinshuo/xunfei.sock"
@@ -83,7 +83,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 语音引擎 qwen:容器里同时有识别服务和适配后端(deploy/pinshuo.sh up 在模型齐全时启动)。
+# Speech engine qwen: the recognition service and the adapter backend both run in the container (deploy/pinshuo.sh up starts it when the model is complete).
 [[backend]]
 id = "qwen"
 address = "unix:/run/pinshuo/qwen.sock"
@@ -94,12 +94,12 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 
-# 万象拼音后端(决策 0010,可选):librime 加万象方案,和豆包并存时作为第二个拼音提供者。
-# 启用要同时做两件事:登记后端,并在 [gateway] 里写 pinyin_engines(顺序即优先级,第一个锚定首选);
-# 只登记不写 pinyin_engines,两个后端都声明拼音,启动会报冲突。
-# 前提:宿主机上有万象数据目录(deploy/pinshuo.sh 默认 ~/.local/share/pinshuo/wanxiang,里面有 wanxiang.schema.yaml),
-# 并且已 `bash deploy/pinshuo.sh build wanxiang`。首次启动要部署方案,十几秒,期间这一路显示启动中,不影响其他后端。
-# 万象的候选更新很快(几毫秒到十几毫秒),request_timeout_ms 留 1000 毫秒给首次建会话和偶发的重新部署。
+# Wanxiang pinyin backend (decision 0010, optional): librime with the Wanxiang scheme. Alongside Doubao it serves as a second pinyin provider.
+# Enabling it takes two steps: register the backend, and set pinyin_engines in [gateway] (order is priority; the first one anchors the preferred choice).
+# Registering without pinyin_engines while both backends declare pinyin causes a conflict at startup.
+# Prerequisite: the Wanxiang data directory exists on the host (deploy/pinshuo.sh defaults to ~/.local/share/pinshuo/wanxiang, which contains wanxiang.schema.yaml),
+# and `bash deploy/pinshuo.sh build wanxiang` has been run. The first start deploys the scheme, which takes about ten seconds; during that time this path shows as starting, without affecting the other backends.
+# Wanxiang candidates update very quickly (a few to about ten milliseconds), so request_timeout_ms is 1000 ms to allow for the first session setup and occasional redeployment.
 [[backend]]
 id = "wanxiang"
 address = "unix:/run/pinshuo/wanxiang.sock"

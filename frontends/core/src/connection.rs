@@ -1,8 +1,8 @@
-//! 前端到 Gateway 的唯一连接:一个惰性的 tonic `Channel`,加上"带截止时间的同步调用"。对应 C++ 的 `gateway-connection.*`。
+//! The only connection from the frontend to the Gateway: a lazy tonic `Channel`, plus "synchronous calls with a deadline". Corresponds to the C++ `gateway-connection.*`.
 //!
-//! 线程模型:进程里有一个共享的 tokio 多线程运行时(`runtime()`),主线程用 `block_on(timeout(..))` 同步等待,
-//! 所以主线程最多等一个超时长度(与 C++ 版 gRPC 截止时间同一个保证)。事件流任务也跑在这个运行时上。
-//! 不能在这个运行时的线程上调用同步方法(`block_on` 会 panic):适配层只在框架主线程上调用。
+//! Threading model: the process has one shared tokio multi-threaded runtime (`runtime()`); the main thread waits synchronously with `block_on(timeout(..))`,
+//! so the main thread waits at most one timeout length (the same guarantee as the gRPC deadline in the C++ version). Event-stream tasks also run on this runtime.
+//! Synchronous methods must not be called on this runtime's threads (`block_on` would panic): the adapter layer calls them only on the framework's main thread.
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -16,7 +16,7 @@ use tonic::{Request, Response, Status};
 
 use crate::address::GatewayAddress;
 
-/// 进程内共享的运行时。第一次用到时才创建。
+/// Process-wide shared runtime. Created the first time it is used.
 pub fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -29,12 +29,12 @@ pub fn runtime() -> &'static Runtime {
     })
 }
 
-/// 在主线程上同步等一次 gRPC 调用,最多 `timeout`。超时返回 `DeadlineExceeded`(与 gRPC 状态码 4 同值)。
+/// Synchronously waits on the main thread for one gRPC call, at most `timeout`. On timeout returns `DeadlineExceeded` (same value as gRPC status code 4).
 pub(crate) fn call_with_deadline<T>(
     timeout: Duration,
     fut: impl Future<Output = Result<Response<T>, Status>>,
 ) -> Result<T, Status> {
-    // timeout() 要在运行时上下文里创建(它建一个定时器),所以包进 async 块再 block_on。
+    // timeout() must be created inside the runtime context (it creates a timer), so it is wrapped in an async block before block_on.
     match runtime().block_on(async move { tokio::time::timeout(timeout, fut).await }) {
         Ok(Ok(response)) => Ok(response.into_inner()),
         Ok(Err(status)) => Err(status),
@@ -42,9 +42,9 @@ pub(crate) fn call_with_deadline<T>(
     }
 }
 
-/// 给请求带上截止时间头(`grpc-timeout`),Gateway 可据此放弃已经没人等的工作。
-/// 注意:tonic 服务端在到期时会自己回 `CANCELLED`(1),与客户端的 `DEADLINE_EXCEEDED`(4)谁先到不确定,
-/// 所以 [`Client`](crate::client::Client) 的调用不用它(日志里的状态码要确定);长连接的流式调用和轮询可以用。
+/// Attaches a deadline header (`grpc-timeout`) to the request, so the Gateway can abandon work that nobody is waiting for.
+/// Note: the tonic server itself returns `CANCELLED` (1) when the deadline expires, and which of that and the client's `DEADLINE_EXCEEDED` (4) arrives first is not certain,
+/// so [`Client`](crate::client::Client) calls do not use it (the status code in logs must be certain); long-lived streaming calls and polling can use it.
 pub(crate) fn request_with_deadline<T>(message: T, timeout: Duration) -> Request<T> {
     let mut request = Request::new(message);
     request.set_timeout(timeout);
@@ -57,7 +57,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// 创建惰性 channel。连接不会在这里建立:Gateway 还没起来也不会失败,按键时再连。
+    /// Creates a lazy channel. No connection is made here: it does not fail if the Gateway is not running yet; the connection is made on the next key press.
     pub fn new(address: &GatewayAddress) -> Result<Self, String> {
         let _guard = runtime().enter();
         let channel = if let Some(path) = address.target.strip_prefix("unix:") {
@@ -75,7 +75,7 @@ impl Connection {
         ClientServiceClient::new(self.channel.clone())
     }
 
-    /// 发起一次 `GetCapabilities`,超时为 `timeout`。失败给出一句说明(不含识别文字)。
+    /// Issues one `GetCapabilities` call with timeout `timeout`. On failure, gives a one-line explanation (contains no recognized text).
     pub fn get_capabilities(&self, timeout: Duration) -> Result<GetCapabilitiesResponse, String> {
         let mut stub = self.stub();
         call_with_deadline(
@@ -98,7 +98,7 @@ fn unix_channel(path: &str) -> Result<Channel, String> {
     use tonic::codegen::http::Uri;
 
     let path = std::path::PathBuf::from(path);
-    // Endpoint 只是占位,真正的连接由 connector 完成。
+    // The Endpoint is only a placeholder; the real connection is made by the connector.
     Ok(
         Endpoint::from_static("http://pinshuo.local").connect_with_connector_lazy(
             tower::service_fn(move |_: Uri| {

@@ -1,12 +1,12 @@
-//! 托盘显示的服务状态模型:把前端发来的 `ServiceOverview`(协议见 `protocol/ui/ui.proto`)整理成
-//! 图标级别、悬停提示和菜单行。不依赖 Qt,有单元测试。
+//! Service-status model shown by the tray: turns the `ServiceOverview` sent by the frontend (protocol in `protocol/ui/ui.proto`) into
+//! icon level, hover tooltip and menu rows. No Qt dependency; has unit tests.
 //!
-//! 三种互相独立的"不在线":
-//! - 前端不在线:辅助进程没有会话(前端没拉起它、已退出或崩溃)。辅助进程自己知道,此时它也不知道 Gateway 的情况。
-//! - Gateway 不在线:前端连不上 Gateway(`GatewayLink::Unreachable`)。能力和后端数据此时一律当未知,不显示旧数据。
-//! - 后端不在线:Gateway 在线,但某个引擎没连上或不可用,逐个后端列出。
+//! Three independent kinds of "offline":
+//! - Frontend offline: the helper process has no session (the frontend did not start it, has exited, or crashed). The helper knows this itself, and then it knows nothing of the Gateway's state.
+//! - Gateway offline: the frontend cannot reach the Gateway (`GatewayLink::Unreachable`). Capabilities and backend data are then all treated as unknown; old data is not shown.
+//! - Backend offline: the Gateway is online, but an engine is not connected or not available; backends are listed one by one.
 //!
-//! 隐私:状态里只有能力、后端标识和 Gateway 给的简短说明,没有识别文字或拼音内容。
+//! Privacy: the status holds only capabilities, backend identifiers and the Gateway's brief explanations; no recognized text or pinyin content.
 
 use pinshuo_proto::client::{BackendResources, BackendStatus, BackendTraffic, ExportStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
 use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
@@ -14,17 +14,17 @@ use serde::Serialize;
 
 use crate::engines;
 
-/// 状态级别,决定托盘图标和菜单项图标的颜色。
+/// Status level, which sets the color of the tray icon and the menu item icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    /// 不知道(前端不在线、还没检查过)。
+    /// Unknown (frontend offline, or not checked yet).
     Unknown,
-    /// 一切正常。
+    /// All normal.
     Ok,
-    /// 能用,但有降级或有后端没运行。
+    /// Usable, but degraded or a backend is not running.
     Warn,
-    /// 不可用:Gateway 连不上,或某种能力不可用。
+    /// Unavailable: the Gateway cannot be reached, or a capability is unavailable.
     Down,
 }
 
@@ -39,16 +39,16 @@ impl Level {
     }
 }
 
-/// 辅助进程眼里的前端。
+/// The frontend as seen by the helper process.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Presence {
-    /// 没有前端的会话。
+    /// No frontend session.
     NoFrontend,
-    /// 前端连着。里面是它最近一次发来的状态;还没发过时是默认值(`gateway` 为 UNSPECIFIED)。
+    /// Frontend connected. Holds its latest state; the default when it has not sent one yet (`gateway` is UNSPECIFIED).
     Frontend(ServiceOverview),
 }
 
-/// 一行状态属于哪一环:面板据此把它画在链路的什么位置。
+/// Which link of the chain a status row belongs to: the panel uses it to draw the row at the right place in the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -58,56 +58,56 @@ pub enum Kind {
     Backend,
 }
 
-/// 面板里的一行状态。`text` 和 `level` 是整行文字和颜色(托盘提示、辅助技术、测试都读它们);
-/// 其余是同一行拆开的结构,给面板画链路用,只增不改。
+/// One status row in the panel. `text` and `level` are the whole row's text and color (the tray tooltip, assistive tech and tests read them);
+/// the rest is the same row split into structure, used by the panel to draw the chain; only added to, never changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub text: String,
     pub level: Level,
     pub kind: Kind,
-    /// 这一环的名字:"前端"、"Gateway"、"拼音"、"豆包"。
+    /// Name of this link, e.g. "前端" (frontend), "Gateway", "拼音" (pinyin), "豆包" (Doubao).
     pub name: String,
-    /// 一个词的状态:"在线"、"降级"、"未运行"。
+    /// One word's state, e.g. "在线" (online), "降级" (degraded), "未运行" (not running).
     pub state: String,
-    /// 原因和说明,可能为空:"连不上:拒绝连接"。
+    /// Reason and explanation, may be empty, e.g. "连不上:拒绝连接" (unreachable: connection refused).
     pub detail: String,
-    /// 能力的标识("pinyin"、"speech"),或后端的标识。
+    /// Capability identifier ("pinyin", "speech"), or the backend identifier.
     pub key: String,
-    /// 后端的引擎色 `#rrggbb`,其他行为空。
+    /// Backend engine color `#rrggbb`; empty for other rows.
     pub color: String,
-    /// 后端声明的能力标识,面板据此把它挂在对应能力下面。
+    /// Capabilities the backend declares; the panel hangs it under those capabilities.
     pub caps: Vec<&'static str>,
-    /// 后端的托管方式:"容器"、"进程"、"未知"(Gateway 没声明或太旧)。其他行为空。
+    /// Backend hosting mode: "容器" (container), "进程" (process), "未知" (unknown; the Gateway did not declare it or is too old). Empty for other rows.
     pub hosting: &'static str,
-    /// 后端的位置:"本地"、"远程"、"未知"。其他行为空。
+    /// Backend location: "本地" (local), "远程" (remote), "未知" (unknown). Empty for other rows.
     pub location: &'static str,
-    /// 后端自报的资源占用,已排成一行字:"CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"。
-    /// 后端没声明(或还没有读数)时为空。只有后端行可能非空。内存、磁盘是后端容器里量得到的,不含镜像。
+    /// Resource usage self-reported by the backend, already formatted as one line: "CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程".
+    /// Empty when the backend does not declare it (or has no reading yet). Only backend rows can be non-empty. Memory and disk are measured inside the backend's container and do not include the image.
     pub usage: String,
-    /// 同一份资源占用拆成数字,给面板画计量条用(`usage` 是它排成的一行字)。后端没报告任何一项时为空。
+    /// The same resource usage split into numbers, for the panel's meter bars (`usage` is the one-line form). Empty when the backend reports none of the items.
     pub meters: Option<Meters>,
-    /// Gateway 量到的调用统计,排成一行字:"吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"。
-    /// 后端还没被调用过时为空。只有后端行可能非空。这是 Gateway 自己量的(含排队),不是后端自报的。
+    /// Call statistics measured by the Gateway, formatted as one line: "吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2".
+    /// Empty when the backend has not been called yet. Only backend rows can be non-empty. These are measured by the Gateway itself (including queueing), not self-reported by the backend.
     pub traffic: String,
-    /// 决策事件导出的缓冲占用,排成一行字:"缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线"。
-    /// 只有 Gateway 行可能非空:Gateway 没开导出(或太旧)时为空。数字取自 Gateway 的状态,最多滞后几秒(决策 0049)。
+    /// Buffer usage of the decision-event export, formatted as one line: "缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 丢弃 3 条 · 收集服务在线".
+    /// Only the Gateway row can be non-empty: empty when the Gateway has no export (or is too old). The numbers come from the Gateway's status and may lag by a few seconds (decision 0049).
     pub export: String,
 }
 
-/// 后端资源占用的结构化形式。读不到的项是 `None`,不是 0:面板按有没有值决定画不画那一行。
+/// Structured form of backend resource usage. Unreadable items are `None`, not 0: the panel decides whether to draw a row by whether a value exists.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Meters {
-    /// CPU 占用,以单个核为 100(两个核满载是 200)。
+    /// CPU usage, with one core as 100 (two cores fully loaded is 200).
     pub cpu: Option<u32>,
-    /// 当前内存占用(字节)。
+    /// Current memory usage (bytes).
     pub memory: Option<u64>,
-    /// 内存上限(字节),0 表示没有上限。
+    /// Memory limit (bytes); 0 means no limit.
     pub memory_limit: u64,
-    /// 内存那一格的字:"180 MiB / 512 MiB",没有上限时是 "180 MiB";没有读数时为空。
+    /// The memory cell text: "180 MiB / 512 MiB", or "180 MiB" with no limit; empty with no reading.
     pub memory_text: String,
-    /// 数据目录那一项的字:"8 MiB";没有读数时为空。
+    /// The data-directory item text: "8 MiB"; empty with no reading.
     pub disk_text: String,
-    /// 进程和线程数,0 表示未知。
+    /// Process and thread counts; 0 means unknown.
     pub pids: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -123,7 +123,7 @@ impl Model {
     }
 }
 
-/// 说明文字的长度上限(字符数)。Gateway 的 detail 是它自己写的简短说明,这里再兜一层,免得撑宽菜单。
+/// Length limit of the explanation text (in characters). The Gateway's detail is its own brief explanation; a second cap here keeps it from widening the menu.
 const DETAIL_LIMIT: usize = 48;
 
 fn capability_name(value: i32) -> &'static str {
@@ -172,8 +172,8 @@ fn location_name(value: i32) -> &'static str {
     }
 }
 
-/// 整行文字末尾的一段:"容器 · 本地";没声明的写成"托管方式未知"、"位置未知",不留含糊的"未知 · 未知"。
-/// 字节数写成人看的样子:1 MiB 以下写 KiB,1 GiB 以上保留一位小数。
+/// The trailing part of the whole row's text: "容器 · 本地"; unspecified ones are written as "托管方式未知" / "位置未知", so there is no vague "未知 · 未知".
+/// Byte counts are written the way people read them: below 1 MiB in KiB, from 1 GiB up with one decimal place.
 fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     let value = bytes as f64;
@@ -186,7 +186,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// 决策导出的缓冲占用排成一行字。丢弃数为 0 时不写;收集服务的三种情况各一句。
+/// The decision-export buffer usage formatted as one line. The drop count is not written when 0; the collector service's three states each get one phrase.
 fn export_text(export: &ExportStatus) -> String {
     let mut parts = vec![
         format!("缓冲 {} / {} 条", export.buffered_events, export.capacity_events),
@@ -207,7 +207,7 @@ fn export_text(export: &ExportStatus) -> String {
     parts.join(" · ")
 }
 
-/// 资源占用排成一行字。读不到的项不写,不写成 0。一项都没有就是空字符串。
+/// Resource usage formatted as one line. Unreadable items are not written, and not written as 0. If none, an empty string.
 fn usage_text(resources: &BackendResources) -> String {
     let mut parts = Vec::new();
     if resources.has_cpu {
@@ -229,7 +229,7 @@ fn usage_text(resources: &BackendResources) -> String {
     parts.join(" · ")
 }
 
-/// 资源占用的结构化形式;一项都没有报告时是 `None`。
+/// Structured form of resource usage; `None` when no item was reported.
 fn meters_of(resources: &BackendResources) -> Option<Meters> {
     let memory = resources.has_memory.then_some(resources.memory_bytes);
     let meters = Meters {
@@ -248,8 +248,8 @@ fn meters_of(resources: &BackendResources) -> Option<Meters> {
     (!empty).then_some(meters)
 }
 
-/// 调用统计排成一行字。吞吐总写;延迟只在有成功的调用时写;出错、超时、放弃、在途为 0 时不写。
-/// 一次调用都没有的后端没有统计,返回空字符串(不写成 0)。窗口里没有调用但以前有过,写"吞吐 0 次/秒 · 累计 N 次"。
+/// Call statistics formatted as one line. Throughput is always written; latency only when there are successful calls; errors, timeouts, abandoned and in-flight are not written when 0.
+/// A backend with no calls at all has no statistics and returns an empty string (not 0). If there were no calls in the window but there were earlier, write "吞吐 0 次/秒 · 累计 N 次".
 fn traffic_text(traffic: &BackendTraffic) -> String {
     let mut parts = vec![format!("吞吐 {} 次/秒", rate_text(traffic.requests_per_second_tenths))];
     if traffic.has_latency {
@@ -277,7 +277,7 @@ fn traffic_text(traffic: &BackendTraffic) -> String {
     parts.join(" · ")
 }
 
-/// 十倍的整数写成一位小数,整数时不带小数点:12 → "1.2",30 → "3",0 → "0"。
+/// Ten times the integer, written with one decimal place; no decimal point for whole numbers: 12 → "1.2", 30 → "3", 0 → "0".
 fn rate_text(tenths: u32) -> String {
     tenths_text(tenths)
 }
@@ -290,7 +290,7 @@ fn tenths_text(tenths: u32) -> String {
     }
 }
 
-/// 千倍的整数写成两位小数:350 → "0.35",1200 → "1.2",2000 → "2"。去掉末尾的 0。
+/// A thousand times the integer, written with two decimal places: 350 → "0.35", 1200 → "1.2", 2000 → "2". Trailing zeros removed.
 fn milli_text(milli: u32) -> String {
     let text = format!("{}.{:02}", milli / 1000, (milli % 1000 + 5) / 10 % 100);
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -312,7 +312,7 @@ fn clip(text: &str) -> String {
     format!("{head}…")
 }
 
-/// 原因和说明合成一小段:"响应变慢"、"连不上:拒绝连接"。两者都没有时是空串。
+/// The reason and explanation combined into a short phrase: "响应变慢", "连不上:拒绝连接". Empty string if neither exists.
 fn why(reason: i32, detail: &str) -> String {
     let reason = reason_text(reason);
     let detail = clip(detail);
@@ -354,7 +354,7 @@ fn capability_row(status: &CapabilityStatus) -> Row {
     Row { key: capability_key(status.capability).to_string(), ..node(Kind::Capability, level, name, state, detail, text) }
 }
 
-/// 后端是否在运行:连着,并且它自己没报不可用。
+/// Whether a backend is running: connected, and it does not itself report unavailable.
 fn backend_running(backend: &BackendStatus) -> bool {
     backend.connected && state_of(backend.state) != ServiceState::Unavailable
 }
@@ -390,12 +390,12 @@ fn backend_row(backend: &BackendStatus) -> Row {
     Row { key: id.to_string(), color: color.to_string(), caps: keys, hosting, location, usage, meters, traffic, ..node(Kind::Backend, level, name, state, detail, text) }
 }
 
-/// 一行状态的公共部分;能力和后端再补上自己的标识、颜色。
+/// The common part of a status row; capabilities and backends add their own identifier and color.
 fn node(kind: Kind, level: Level, name: &str, state: &str, detail: String, text: String) -> Row {
     Row { text, level, kind, name: name.to_string(), state: state.to_string(), detail, key: String::new(), color: String::new(), caps: Vec::new(), hosting: "", location: "", usage: String::new(), meters: None, traffic: String::new(), export: String::new() }
 }
 
-/// 把辅助进程眼里的状态整理成托盘内容。
+/// Arranges the status as seen by the helper process into tray content.
 pub fn build(presence: &Presence) -> Model {
     let overview = match presence {
         Presence::NoFrontend => {
@@ -435,7 +435,7 @@ pub fn build(presence: &Presence) -> Model {
     let running = overview.backends.iter().filter(|b| backend_running(b)).count();
     let total = overview.backends.len();
 
-    // 某种能力不可用才是 Down;降级、后端没运行只是 Warn(别的后端可能还在顶着)。
+    // Only an unavailable capability is Down; a degraded capability or a backend not running is only Warn (another backend may still be carrying it).
     let capability_down = capabilities.iter().any(|r| r.level == Level::Down);
     let any_trouble = capabilities.iter().chain(backends.iter()).any(|r| matches!(r.level, Level::Warn | Level::Down));
     let level = if capabilities.is_empty() && backends.is_empty() {
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(model.level, Level::Unknown);
         assert_eq!(model.tooltip, "拼说：前端未连接");
         assert!(texts(&model)[0].contains("前端：未连接"));
-        assert!(texts(&model)[1].contains("Gateway：未知"), "前端不在线时不知道 Gateway 的情况，不能说在线或不在线");
+        assert!(texts(&model)[1].contains("Gateway：未知"), "with the frontend offline the Gateway's state is unknown; it must be neither online nor offline");
     }
 
     #[test]
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn export_occupancy_shows_on_the_gateway_row_only_when_the_gateway_reports_it() {
         let plain = build(&Presence::Frontend(healthy()));
-        assert_eq!(plain.rows[1].export, "", "没开导出就没有这一项");
+        assert_eq!(plain.rows[1].export, "", "no export means no such item");
 
         let mut overview = healthy();
         overview.export = Some(ExportStatus {
@@ -571,10 +571,10 @@ mod tests {
         let gateway = &model.rows[1];
         assert_eq!(gateway.export, "缓冲 123 / 5000 条 · 212 KiB / 16 MiB · 累计 480 条 · 收集服务在线");
         assert_eq!(gateway.text, format!("Gateway：在线 · 决策导出 {}", gateway.export));
-        assert_eq!(gateway.level, Level::Ok, "展示用,不影响整体状态");
+        assert_eq!(gateway.level, Level::Ok, "display only; does not affect the overall status");
         assert_eq!(model.level, Level::Ok);
 
-        // 丢了数据、收集服务不在:都如实写出来。
+        // Data was lost and the collector is absent: write both honestly.
         let export = overview.export.as_mut().unwrap();
         export.dropped_total = 3;
         export.collector_active = false;
@@ -587,7 +587,7 @@ mod tests {
 
     #[test]
     fn gateway_unreachable_hides_stale_data_and_is_down() {
-        // 前端在重连时,协议规定 capabilities 和 backends 当未知:即使里面还带着旧数据也不能显示。
+        // While the frontend is reconnecting, the protocol says capabilities and backends are unknown: even if old data is still inside, it must not be shown.
         let mut overview = healthy();
         overview.gateway = GatewayLink::Unreachable as i32;
         overview.detail = "连接被拒绝".into();
@@ -609,7 +609,7 @@ mod tests {
         let mut overview = healthy();
         overview.backends[1] = backend("funasr", &[Capability::Speech], false, ServiceState::Unavailable, StatusReason::Unreachable, "拒绝连接");
         let model = build(&Presence::Frontend(overview));
-        assert_eq!(model.level, Level::Warn, "语音仍有别的后端可用，整体只是警告");
+        assert_eq!(model.level, Level::Warn, "speech still has another backend available; overall only a warning");
         assert_eq!(model.tooltip, "拼说：1/2 个后端在运行");
         assert!(texts(&model).contains(&"Fun-ASR：未运行（连不上：拒绝连接） · 容器 · 本地"), "{:?}", texts(&model));
         assert!(texts(&model).contains(&"语音：可用"));
@@ -632,7 +632,7 @@ mod tests {
         overview.capabilities[1] = cap(Capability::Speech, ServiceState::Degraded, StatusReason::SlowResponse, "响应变慢");
         let model = build(&Presence::Frontend(overview));
         assert_eq!(model.level, Level::Warn);
-        // 说明里已经带了原因文字时不重复。
+        // When the explanation already carries the reason text, do not repeat it.
         assert!(texts(&model).contains(&"语音：降级（响应变慢）"), "{:?}", texts(&model));
     }
 
@@ -651,8 +651,8 @@ mod tests {
         let mut overview = healthy();
         overview.backends = vec![backend("mystery", &[Capability::Speech], false, ServiceState::Unavailable, StatusReason::Other, &"很长".repeat(60))];
         let model = build(&Presence::Frontend(overview));
-        let line = model.rows.iter().find(|r| r.text.contains("mystery")).expect("不认识的引擎原样显示标识");
-        assert!(line.text.chars().count() < 90, "说明被截断：{}", line.text);
+        let line = model.rows.iter().find(|r| r.text.contains("mystery")).expect("an unknown engine shows its identifier as-is");
+        assert!(line.text.chars().count() < 90, "detail was truncated: {}", line.text);
         assert!(line.text.contains('…'));
     }
 
@@ -672,17 +672,17 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         let rows = json["rows"].as_array().unwrap();
         let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["frontend", "gateway", "capability", "capability", "backend", "backend"], "顺序固定：前端、Gateway、能力、后端");
+        assert_eq!(kinds, ["frontend", "gateway", "capability", "capability", "backend", "backend"], "fixed order: frontend, Gateway, capabilities, backends");
         assert_eq!((rows[2]["key"].as_str(), rows[2]["name"].as_str(), rows[2]["state"].as_str()), (Some("pinyin"), Some("拼音"), Some("可用")));
         let doubao = &rows[4];
         assert_eq!((doubao["name"].as_str(), doubao["color"].as_str(), doubao["state"].as_str()), (Some("豆包"), Some(engines::describe("doubao").1), Some("运行中")));
-        assert_eq!(doubao["caps"], serde_json::json!(["pinyin", "speech"]), "一个后端可以挂在不止一种能力下面");
+        assert_eq!(doubao["caps"], serde_json::json!(["pinyin", "speech"]), "one backend can hang under more than one capability");
         let funasr = &rows[5];
         assert_eq!((funasr["state"].as_str(), funasr["level"].as_str(), funasr["detail"].as_str()), (Some("未运行"), Some("down"), Some("连不上：拒绝连接")));
-        assert_eq!(funasr["text"], "Fun-ASR：未运行（连不上：拒绝连接） · 容器 · 本地", "整行文字末尾带托管方式和位置，托盘提示和测试照读");
-        assert_eq!((doubao["hosting"].as_str(), doubao["location"].as_str()), (Some("容器"), Some("本地")), "面板的胶囊读这两个字段");
-        assert_eq!((rows[2]["hosting"].as_str(), rows[2]["location"].as_str()), (Some(""), Some("")), "只有后端行带托管方式和位置");
-        assert_eq!(doubao["usage"], "", "后端没有报告资源占用就是空的，不写成 0");
+        assert_eq!(funasr["text"], "Fun-ASR：未运行（连不上：拒绝连接） · 容器 · 本地", "the row text ends with hosting and location; the tray tooltip and tests read it");
+        assert_eq!((doubao["hosting"].as_str(), doubao["location"].as_str()), (Some("容器"), Some("本地")), "the panel's capsule reads these two fields");
+        assert_eq!((rows[2]["hosting"].as_str(), rows[2]["location"].as_str()), (Some(""), Some("")), "only backend rows carry hosting and location");
+        assert_eq!(doubao["usage"], "", "a backend that reports no resource usage is empty, not 0");
     }
 
     #[test]
@@ -699,15 +699,15 @@ mod tests {
             has_disk: true,
             disk_bytes: 8 * MIB,
         });
-        // 没有上限、没有 CPU 读数、磁盘未知:只写读得到的项。
+        // No limit, no CPU reading, unknown disk: only write the items that can be read.
         overview.backends[1].resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
         let model = build(&Presence::Frontend(overview));
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         let rows = json["rows"].as_array().unwrap();
         assert_eq!(rows[4]["usage"], "CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程");
         assert_eq!(rows[5]["usage"], "内存 1.5 GiB");
-        assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "整行文字末尾带资源占用，托盘提示照读");
-        assert_eq!(rows[2]["usage"], "", "只有后端行带资源占用");
+        assert!(rows[4]["text"].as_str().unwrap().ends_with("容器 · 本地 · CPU 12% · 内存 180 MiB / 512 MiB · 数据 8 MiB · 4 个进程"), "the row text ends with resource usage; the tray tooltip reads it");
+        assert_eq!(rows[2]["usage"], "", "only backend rows carry resource usage");
     }
 
     #[test]
@@ -727,10 +727,10 @@ mod tests {
         });
         let json: serde_json::Value = serde_json::from_str(&build(&Presence::Frontend(overview)).to_json()).unwrap();
         let rows = &json["rows"];
-        let row = rows.as_array().unwrap().iter().find(|row| row["traffic"] != "").expect("有统计的后端行");
+        let row = rows.as_array().unwrap().iter().find(|row| row["traffic"] != "").expect("a backend row with statistics");
         assert_eq!(row["traffic"], "吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2");
-        assert!(row["text"].as_str().unwrap().ends_with("吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"), "整行文字末尾带统计,托盘提示照读");
-        assert_eq!(rows.as_array().unwrap().iter().filter(|row| row["traffic"] != "").count(), 1, "没统计的行是空的,不写成 0");
+        assert!(row["text"].as_str().unwrap().ends_with("吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 超时 1 · 在途 2"), "the row text ends with the statistics; the tray tooltip reads it");
+        assert_eq!(rows.as_array().unwrap().iter().filter(|row| row["traffic"] != "").count(), 1, "rows without statistics are empty, not 0");
     }
 
     #[test]
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(
             traffic_text(&BackendTraffic { speech_segments: 1, final_wait_p50_ms: 400, ..Default::default() }),
             "吞吐 0 次/秒 · 语音 1 段 · 出字等待 400 ms",
-            "音频时长为 0 时没有实时率,不写成 0"
+            "no realtime factor when the audio length is 0; not written as 0"
         );
         assert_eq!((milli_text(2000), milli_text(1200), milli_text(350), milli_text(5)), ("2".into(), "1.2".into(), "0.35".into(), "0.01".into()));
         assert_eq!(traffic_text(&BackendTraffic { total_requests: 42, ..Default::default() }), "吞吐 0 次/秒 · 累计 42 次");
@@ -779,24 +779,24 @@ mod tests {
             has_disk: true,
             disk_bytes: 8 * MIB,
         });
-        // 只有内存读数、没有上限:CPU 和数据是 null,不是 0。
+        // Only the memory reading and no limit: CPU and data are null, not 0.
         overview.backends[1].resources = Some(BackendResources { has_memory: true, memory_bytes: 3 * 1024 * MIB / 2, ..Default::default() });
         let model = build(&Presence::Frontend(overview));
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         let rows = json["rows"].as_array().unwrap();
         let full = &rows[4]["meters"];
-        assert_eq!(full["cpu"], 230, "CPU 以单核为 100,多核可以超过 100");
+        assert_eq!(full["cpu"], 230, "CPU is 100 per core; multiple cores can exceed 100");
         assert_eq!(full["memory"], 180 * MIB);
         assert_eq!(full["memory_limit"], 512 * MIB);
         assert_eq!(full["memory_text"], "180 MiB / 512 MiB");
         assert_eq!(full["disk_text"], "8 MiB");
         assert_eq!(full["pids"], 4);
         let partial = &rows[5]["meters"];
-        assert!(partial["cpu"].is_null(), "没有读数的 CPU 是 null");
-        assert_eq!(partial["memory_text"], "1.5 GiB", "没有上限就只写占用");
+        assert!(partial["cpu"].is_null(), "CPU without a reading is null");
+        assert_eq!(partial["memory_text"], "1.5 GiB", "with no limit only the usage is written");
         assert_eq!(partial["memory_limit"], 0);
         assert_eq!(partial["disk_text"], "");
-        assert!(rows[2]["meters"].is_null(), "非后端行没有计量");
+        assert!(rows[2]["meters"].is_null(), "non-backend rows have no meters");
     }
 
     #[test]
@@ -805,7 +805,7 @@ mod tests {
         overview.backends[0].resources = Some(BackendResources::default());
         let model = build(&Presence::Frontend(overview));
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
-        assert!(json["rows"][4]["meters"].is_null(), "空的资源消息和没有消息一样，面板不画计量");
+        assert!(json["rows"][4]["meters"].is_null(), "an empty resource message is the same as none; the panel draws no meters");
         assert!(json["rows"][5]["meters"].is_null());
     }
 
@@ -824,7 +824,7 @@ mod tests {
         let mut overview = healthy();
         overview.backends[0].hosting = HostingMode::Process as i32;
         overview.backends[0].location = HostLocation::Remote as i32;
-        // 没声明(或 Gateway 太旧、不带这两个字段):写"未知",不当成容器或本地。
+        // Not declared (or the Gateway is too old and lacks these two fields): write "未知" (unknown); do not treat it as container or local.
         overview.backends[1].hosting = HostingMode::Unspecified as i32;
         overview.backends[1].location = HostLocation::Unspecified as i32;
         let model = build(&Presence::Frontend(overview));
@@ -834,7 +834,7 @@ mod tests {
         assert_eq!(rows[4]["text"], "豆包：运行中（用于拼音、语音） · 进程 · 远程");
         assert_eq!((rows[5]["hosting"].as_str(), rows[5]["location"].as_str()), (Some("未知"), Some("未知")));
         assert_eq!(rows[5]["text"], "Fun-ASR：运行中（用于语音） · 托管方式未知 · 位置未知");
-        // 状态不受影响:托管方式和位置只是标注。
+        // Status is unaffected: hosting mode and location are only annotations.
         assert_eq!(model.level, Level::Ok);
     }
 

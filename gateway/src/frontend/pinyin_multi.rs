@@ -1,35 +1,35 @@
-//! 多拼音后端(决策 0009):一次按键同时交给每个拼音后端,候选按名次融合后给前端。
+//! Multi-pinyin backend (decision 0009): each keypress is sent to every pinyin backend at once, and the candidates are merged by rank before going to the frontend.
 //!
-//! 单后端的路径(`pinyin.rs`)不变;配置了两个以上 `gateway.pinyin_engines` 时,`pinyin.rs` 的入口转到这里。
+//! The single-backend path (`pinyin.rs`) is unchanged; when two or more `gateway.pinyin_engines` are configured, the entry points in `pinyin.rs` hand over to this module.
 //!
-//! 状态:
-//! - 每个后端在自己那里持有这个会话的组合(预编辑、候选快照)。Gateway 记下每一路的连接、快照和全表候选
-//!   (`Lane`),以及融合后的候选(`Multi::merged`)。前端看到的是融合后的候选;`Composition` 是它的视图
-//!   (`link` 为空,快照号由 Gateway 分配)。
-//! - 融合在 `pinyin_merge.rs`(RRF 加首位锚定)。锚定后端是还在组合里的、配置里排得最前的那个。
+//! State:
+//! - Each backend holds this session's composition (pre-edit, candidate snapshot) on its own side. The Gateway records each lane's connection, snapshot and full-table candidates
+//!   (`Lane`), plus the merged candidates (`Multi::merged`). The frontend sees the merged candidates; `Composition` is their view
+//!   (`link` is empty; snapshot numbers are assigned by the Gateway).
+//! - Merging is in `pinyin_merge.rs` (RRF plus first-place anchoring). The anchor backend is the first in the configured order that is still in the composition.
 //!
-//! 按键:
-//! - 字母、退格、Esc 等转发给引擎的键,并发发给组合里的每一路。锚定后端等到它自己的请求超时;
-//!   其余后端超过 `pinyin_lane_wait_ms` 还没回答,这一路就退出本段组合(它的状态已不可信,记为"待重置"),
-//!   下一段组合开始前重置并重新加入。结果码或预编辑与锚定后端不一致的,同样退出。
-//! - 空格、数字、翻页、上下键只在 Gateway 里处理,规则与单后端完全相同。
+//! Keys:
+//! - Letters, backspace, Esc and other keys that are forwarded to the engine are sent to every lane in the composition at once. The anchor backend waits until its own request timeout;
+//!   any other backend that has not answered within `pinyin_lane_wait_ms` drops out of this segment's composition (its state is no longer trusted, and it is marked "to reset"),
+//!   and is reset and rejoins before the next segment's composition starts. A lane whose result code or pre-edit disagrees with the anchor backend drops out in the same way.
+//! - Space, digits, paging and the arrow keys are handled only in the Gateway, with the same rules as the single-backend path.
 //!
-//! 选词(空格、数字键、PinyinSelect):
-//! - 在融合候选的来源后端上选词(优先级最高的先),也在其他给出同一个候选(同样的字、同样的消耗长度)的后端上选词,
-//!   让它们各自的引擎也学到这次选择。
-//! - 没有这个候选的后端,以及选词结果与来源后端不一致的后端,重置后把剩余拼音逐个字母重放进去,
-//!   这样部分选词之后各路的预编辑仍然一致。重放失败或超时的后端退出本段组合;按它自己的耗时估计在
-//!   `pinyin_lane_wait_ms` 内放不完的,不重放、直接退出。
-//! - 来源后端比 `pinyin_lane_wait_ms` 还慢、而别的后端已经选定同一个候选时,改用其中最快的一路作来源,
-//!   不再等慢的那一路(它退出本段组合,不做重放)。前端对选词的等待有上限,等下去上屏文字会丢。
-//! - 选词超过 250 毫秒时记一行分段耗时(来源后端选词、各路选词、重放),只有后端 id、字母数和毫秒数。
+//! Selection (space, digit keys, PinyinSelect):
+//! - Selection is made on the source backend of the merged candidate (highest priority first), and also on other backends that give the same candidate (same characters, same consumed length),
+//!   so that their engines learn the choice too.
+//! - Backends that do not have this candidate, and backends whose selection result disagrees with the source backend, are reset and have the remaining pinyin replayed letter by letter,
+//!   so the pre-edits of all lanes stay consistent after a partial selection. A backend whose replay fails or times out drops out of this segment's composition; a backend whose own time estimate says
+//!   it cannot finish the replay within `pinyin_lane_wait_ms` is not replayed and drops out directly.
+//! - If the source backend is slower than `pinyin_lane_wait_ms` while another backend has already selected the same candidate, the fastest lane is used as the source instead,
+//!   and the slow one is not waited for (it drops out of this segment's composition and is not replayed). The frontend's wait for selection has a limit; waiting longer would lose the committed text.
+//! - When a selection takes more than 250 milliseconds, one line of per-stage timing is logged (source selection, each lane's selection, replay), with only the backend id, letter count and milliseconds.
 //!
-//! 失败:
-//! - 只有一路出问题(断开、超时、不一致):这一路退出,组合在其余后端上继续,候选按剩余后端重新融合,
-//!   快照号加一(前端旧快照上的选词返回 STALE_CANDIDATES)。
-//! - 一路也不剩:与单后端一样,丢弃组合,返回 CAPABILITY_UNAVAILABLE,并告知前端组合已丢失。
-//! - 后端在两次按键之间重启:每次调用先对组合里的每一路做一次 `GetHealth` 探测,再比较连接,
-//!   所以不依赖健康检查的周期。事件流不检查多拼音的连接,组合丢失在下一次调用时发现。
+//! Failures:
+//! - When only one lane has a problem (disconnect, timeout, inconsistency): that lane drops out, the composition continues on the remaining backends, the candidates are merged again from the remaining backends,
+//!   and the snapshot number goes up by one (a selection on an old snapshot in the frontend returns STALE_CANDIDATES).
+//! - When no lane is left: as with a single backend, the composition is discarded, CAPABILITY_UNAVAILABLE is returned, and the frontend is told the composition was lost.
+//! - A backend restarts between two keypresses: each call first makes one `GetHealth` probe on every lane in the composition, then compares connections,
+//!   so it does not depend on the health-check period. The event stream does not check multi-pinyin connections; a lost composition is noticed on the next call.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -59,50 +59,50 @@ use crate::lexicon::{bonus_of, Lexicon, Personal, PersonalView};
 use super::pinyin::MultiNote;
 use super::session::{Core, Orphan, Session, SessionState};
 
-/// 融合结果保留几页(决策 0018)。各引擎读到的更深的候选融合之后,只保留前几页。
+/// How many pages the merged result keeps (decision 0018). After the deeper candidates read by the engines are merged, only the first few pages are kept.
 pub(super) const MERGED_PAGES: usize = 3;
 
-/// 组合里的一路:一个拼音后端和它这一段组合的状态。
+/// One lane in the composition: a pinyin backend and its state for this segment's composition.
 #[derive(Debug, Clone)]
 pub(crate) struct Lane {
-    /// 在 `pinyin_engines` 里的下标,也是优先级。
+    /// Index in `pinyin_engines`, which is also its priority.
     pub index: usize,
     pub id: String,
-    /// 这一路的组合所属的连接。连接变化后这一路退出。
+    /// The connection this lane's composition belongs to. When the connection changes, this lane drops out.
     pub link: Link,
-    /// 这一路引擎的候选快照号。选词时回传给它。
+    /// This lane's engine candidate snapshot number. Echoed back on selection.
     pub snapshot: u64,
-    /// 这一路引擎的全表候选和每个候选消耗的拼音字母数。
+    /// This lane's engine full-table candidates and the number of pinyin letters each candidate consumes.
     pub texts: Vec<String>,
     pub consumed: Vec<u32>,
-    /// 这一路引擎自己的预编辑(写法可能带撇号)。读深拿到的 `consumed_lens` 按它换算成字母数。
+    /// This lane's own pre-edit (its notation may include apostrophes). The `consumed_lens` from a deep read are converted to letter counts using it.
     pub preedit: String,
 }
 
-/// 多拼音后端的组合状态。
+/// Composition state of the multi-pinyin backend.
 #[derive(Debug, Clone)]
 pub(crate) struct Multi {
-    /// 配置里的全部拼音后端(`pinyin_engines`),按优先级;不在 `lanes` 里的就是这一段组合已退出的。
+    /// All configured pinyin backends (`pinyin_engines`), in priority order; those not in `lanes` have already dropped out of this segment's composition.
     pub all_ids: Vec<String>,
-    /// 与 `all_ids` 等长:这一路要不要画给前端(见 `drawn_mask`)。被偏好关掉的后端不画。
+    /// Same length as `all_ids`: whether this lane is drawn to the frontend (see `drawn_mask`). Backends turned off in preferences are not drawn.
     pub drawn: Vec<bool>,
     pub lanes: Vec<Lane>,
-    /// 融合后的候选,与 `Composition::texts` 一一对应。
+    /// Merged candidates, one-to-one with `Composition::texts`.
     pub merged: Vec<Merged>,
-    /// 个人词库(决策 0037)。没开词库时为 `None`;组合开始时从 `Core` 取得。
+    /// Personal lexicon (decision 0037). `None` when the lexicon is not enabled; taken from `Core` when the composition starts.
     pub lexicon: Option<Arc<Lexicon>>,
-    /// 按 `pinyin_engines` 下标:这一路的后端是否自己会学习(配置列表或特性 `self-learning`)。
+    /// By `pinyin_engines` index: whether this lane's backend learns on its own (from the configured list or the `self-learning` feature).
     pub learning: Vec<bool>,
 }
 
-/// 拼音列表(写的或自动推导的)有两个以上后端。
+/// The pinyin list (written or derived automatically) has two or more backends.
 pub(super) fn enabled(core: &Core) -> bool {
     core.gateway.multi_pinyin()
 }
 
-/// 一段组合参与的后端下标(`configured` 里的下标,保持配置顺序):配置里与偏好 `prefer` 的交集中连得上(`usable`)的。
-/// 规则与语音(`speech_multi::select`)相同:偏好为空,用全部连得上的;偏好与配置没有交集时忽略偏好;
-/// 交集里的后端一个都连不上时也忽略偏好,用全部连得上的(输入不能因为偏好而打不出字)。
+/// Indices of the backends taking part in a composition (indices into `configured`, keeping configuration order): those in both the configuration and the preference `prefer` that are connected (`usable`).
+/// The rules are the same as for speech (`speech_multi::select`): with no preference, use all connected backends; if the preference does not intersect the configuration, ignore it;
+/// if none of the intersecting backends can be connected, ignore the preference too and use all connected backends (input must not fail because of a preference).
 pub(super) fn choose_lanes(
     configured: &[String],
     prefer: &[String],
@@ -122,9 +122,9 @@ pub(super) fn choose_lanes(
     }
 }
 
-/// 前端要画的路,与 `configured` 等长:偏好选出的后端(`speech_multi::select`,没有交集时是全部),
-/// 加上这一段实际参与的(偏好被忽略、用了偏好之外的后端时)。被偏好关掉又没参与的不画,免得占着列和芯片;
-/// 偏好选中的后端连不上或中途退出时照样画,画成"已退出"。语音的通道本来就只含选出的引擎,这里与它一致。
+/// Lanes the frontend draws, same length as `configured`: the backends chosen by the preference (`speech_multi::select`; all of them if there is no intersection),
+/// plus those actually taking part in this segment (when the preference was ignored and a backend outside it was used). A backend turned off by preference and not taking part is not drawn, so it does not take up a column or chip;
+/// a backend chosen by preference is drawn even if it cannot connect or drops out midway, shown as "exited". Speech channels also contain only the selected engines, so this is consistent with it.
 pub(super) fn drawn_mask(configured: &[String], prefer: &[String], participants: &[usize]) -> Vec<bool> {
     let (chosen, _) = super::speech_multi::select(configured, prefer);
     configured
@@ -134,20 +134,20 @@ pub(super) fn drawn_mask(configured: &[String], prefer: &[String], participants:
         .collect()
 }
 
-/// 新组合的锚定后端:偏好里排在配置前面的那个(和 `choose_lanes` 同样的规则,但不看健康状态)。
-/// 真正的锚定要等重置结果出来才定,所以 `clean_dirty` 用它决定哪一路的重置失败不记入淘汰。
+/// The anchor backend of a new composition: the one that comes first in the configuration among those preferred (same rule as `choose_lanes`, but health status is not considered).
+/// The real anchoring is decided only once the reset results are in, so `clean_dirty` uses this to decide which lane's reset failure is not counted toward eviction.
 pub(super) fn anchor_candidate(configured: &[String], prefer: &[String]) -> Option<String> {
     choose_lanes(configured, prefer, |_| true)
         .first()
         .map(|&i| configured[i].clone())
 }
 
-/// 当前的拼音后端列表,按优先级。每次调用都读登记表,所以要在一个函数里用多次时先存进局部变量。
+/// The current pinyin backend list, in priority order. It reads the registry on every call, so when using it several times in one function, store it in a local variable first.
 pub(super) fn ids(core: &Core) -> Vec<String> {
     core.gateway.engine_list(crate::status::Capability::Pinyin)
 }
 
-/// 释放会话时需要重置的后端:组合里的和待重置的。
+/// Backends to reset when the session is released: those in the composition and those marked to reset.
 pub(super) fn held_lanes(st: &SessionState) -> Vec<String> {
     let mut held: BTreeSet<String> = st.lane_dirty.clone();
     if let Some(multi) = &st.multi {
@@ -157,10 +157,10 @@ pub(super) fn held_lanes(st: &SessionState) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// 对外入口(由 pinyin.rs 在多后端时转来)
+// Public entry point (handed over from pinyin.rs when there are multiple backends)
 // ---------------------------------------------------------------------------
 
-/// 按键的主体,在会话的状态锁下执行。规则与 `pinyin::key_locked` 相同,区别在发给引擎的那几步。
+/// Body of the key handler, executed under the session's state lock. The rules are the same as `pinyin::key_locked`; the difference is in the steps that send to the engine.
 pub(super) async fn key_locked(
     core: &Core,
     session: &Session,
@@ -172,7 +172,7 @@ pub(super) async fn key_locked(
     if m.shift || m.control || m.alt || m.meta {
         return Ok(unhandled(st));
     }
-    // 新的按键:正在后台读深的任务作废(它读的是上一个按键的候选)。
+    // A new key: any background deep-read task is void (it reads the candidates of the previous key).
     cancel_deepen(st);
 
     if st.composition.is_none() {
@@ -205,7 +205,7 @@ pub(super) async fn key_locked(
     }
 }
 
-/// 选词的主体:按页内下标,快照非零时必须与当前合并快照一致。
+/// Body of selection: by in-page index. When the snapshot is non-zero it must match the current merged snapshot.
 pub(super) async fn select_locked(
     core: &Core,
     session: &Session,
@@ -223,7 +223,7 @@ pub(super) async fn select_locked(
     composition(st)?
         .index_in_page(index_in_page as usize)
         .ok_or_else(Failure::invalid_candidate)?;
-    // 准备时可能有一路退出,候选随之重新融合、快照号加一:再校验一次。
+    // During preparation a lane may have dropped out; the candidates are merged again and the snapshot number goes up by one: check once more.
     prepare(core, session, st).await?;
     let comp = composition(st)?;
     if !snapshot_accepted(comp, snapshot) {
@@ -235,7 +235,7 @@ pub(super) async fn select_locked(
     select_on_lanes(core, session, st, index, SelectKey::Digit).await
 }
 
-/// 重置:清空组合,并在组合里的和待重置的每一路后端上 reset。失败的留在待重置里,下次组合开始前重试。
+/// Reset: clear the composition, and reset every lane in the composition and every lane marked to reset. Failures stay marked to reset and are retried before the next composition starts.
 pub(super) async fn reset_locked(core: &Core, session: &Session, st: &mut SessionState) {
     cancel_deepen(st);
     let mut held = held_lanes(st);
@@ -252,7 +252,7 @@ pub(super) async fn reset_locked(core: &Core, session: &Session, st: &mut Sessio
     sync_needs_reset(st);
 }
 
-/// 释放会话时重置这些后端(`lanes` 为空时重置全部配置的拼音后端)。返回没有成功的后端 id。
+/// Reset these backends when the session is released (when `lanes` is empty, reset all configured pinyin backends). Returns the ids of backends that did not succeed.
 pub(super) async fn release_lanes(core: &Core, session_id: &str, lanes: &[String]) -> Vec<String> {
     let targets: Vec<String> = if lanes.is_empty() {
         ids(core).to_vec()
@@ -267,14 +267,14 @@ pub(super) async fn release_lanes(core: &Core, session_id: &str, lanes: &[String
         .collect()
 }
 
-/// 补做一条记录里还没成功的拼音 reset。成功的后端从记录里移除;全部成功时 `pinyin` 清零。
+/// Retry the reset of records still not successful in a record. Successful backends are removed from the record; when all succeed, `pinyin` is cleared.
 pub(super) async fn retry_orphan(core: &Core, orphan: &mut Orphan) {
     let pending = release_lanes(core, &orphan.id, &orphan.pinyin_lanes).await;
     orphan.pinyin_lanes = pending;
     orphan.pinyin = !orphan.pinyin_lanes.is_empty();
 }
 
-/// 每次调用前的准备:补做 orphans;组合在时,对每一路探测并检查连接,不再属于当前连接的退出。
+/// Preparation before each call: retry orphans; while a composition exists, probe and check each lane's connection, and drop out any lane that no longer belongs to the current connection.
 pub(super) async fn prepare(
     core: &Core,
     _session: &Session,
@@ -284,7 +284,7 @@ pub(super) async fn prepare(
     if st.multi.is_none() {
         return Ok(());
     }
-    // 探测:让传输连接在比较之前完成重建(后端在两次调用之间重启时,tonic 在这里透明重连,代数加一)。
+    // Probe: let the transport connection finish rebuilding before the comparison (if the backend restarted between two calls, tonic reconnects transparently here and the generation goes up by one).
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
     let lane_ids: Vec<String> = st
         .multi
@@ -301,10 +301,10 @@ pub(super) async fn prepare(
 }
 
 // ---------------------------------------------------------------------------
-// 按键与选词
+// Keys and selection
 // ---------------------------------------------------------------------------
 
-/// 只在组合里移动高亮或翻页,不调用引擎。
+/// Only moves the highlight or pages within the composition; does not call the engine.
 async fn navigate(
     core: &Core,
     session: &Session,
@@ -316,7 +316,7 @@ async fn navigate(
     composing(st)
 }
 
-/// 把一个要转发给引擎的键并发发给组合里的每一路,再融合。
+/// Sends a key that is to be forwarded to the engine to every lane in the composition at once, then merges.
 async fn engine_key(
     core: &Core,
     session: &Session,
@@ -324,17 +324,17 @@ async fn engine_key(
     vk: u32,
 ) -> Result<pb::PinyinResult, Failure> {
     prepare(core, session, st).await?;
-    // 组合进行中,下标和 `Lane.index` 都指向组合开始时的列表(`Multi::all_ids`),登记表之后的变化不影响它。
-    // 只有新组合才读当前的列表。
+    // While a composition is in progress, the index and `Lane.index` both point to the list at the time the composition started (`Multi::all_ids`); changes to the registry after that do not affect them.
+    // Only a new composition reads the current list.
     let ids = composition_ids(core, st);
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
 
     let (participants, in_composition): (Vec<usize>, bool) = match &st.multi {
         Some(multi) => (multi.lanes.iter().map(|lane| lane.index).collect(), true),
         None => {
-            // 新的一段组合:先把待重置的后端重置掉,重置成功的加入。
+            // A new segment of composition: first reset the backends marked to reset; the ones that reset successfully are added.
             clean_dirty(core, session, st, wait).await;
-            // 前端这一段组合的偏好(设置面板里关掉的后端不参与):没有偏好、没有交集或选中的都连不上时用全部。
+            // The frontend's preference for this composition (backends turned off in the settings panel do not take part): when there is no preference, no intersection, or none of the chosen ones can be connected, use all of them.
             let fresh = choose_lanes(&ids, &st.pinyin_prefer, |id| {
                 !st.lane_dirty.contains(id) && core.gateway.pinyin_link_of(id).is_some()
             });
@@ -346,8 +346,8 @@ async fn engine_key(
     }
     let anchor = participants[0];
 
-    // 慢路淘汰(决策 0021 第 10 条):次要路预计赶不上、或被淘汰冷却中的,这次不问。
-    // 锚定后端永远问。组合里已有的路这次不问就跟不上后面的键,所以它退出本段组合(留在待重置里)。
+    // Slow-lane eviction (decision 0021, item 10): a secondary lane expected to miss the deadline, or one in eviction cooldown, is not asked this time.
+    // The anchor backend is always asked. A lane already in the composition that is not asked this time would fall behind the following keys, so it drops out of this segment's composition (and stays marked to reset).
     let now = Instant::now();
     let asked: Vec<usize> = {
         let mut health = core.health();
@@ -363,20 +363,20 @@ async fn engine_key(
                 match admission {
                     Admission::SkipTooSlow => note_lane(
                         &ids[i],
-                        "跳过:预计赶不上",
-                        &format!("每字母估计 {} ms,期限 {} ms", est.unwrap_or(0), ms(wait)),
+                        "skip: expected to miss the deadline",
+                        &format!("estimated {} ms per letter, deadline {} ms", est.unwrap_or(0), ms(wait)),
                     ),
-                    Admission::SkipBenched => note_lane(&ids[i], "跳过:淘汰冷却中", ""),
-                    Admission::Probe => note_lane(&ids[i], "试探", "冷却结束,放一个请求出去"),
+                    Admission::SkipBenched => note_lane(&ids[i], "skip: evicted, in cooldown", ""),
+                    Admission::Probe => note_lane(&ids[i], "probe", "cooldown over, sending one request"),
                     Admission::Send => {}
                 }
                 admission.sends()
             })
             .collect()
     };
-    // 先把参与的后端记为待重置,成功处理之后再清掉:前端在后端回答前取消请求(future 被丢弃)时,
-    // 后端可能已经开始组合,留着标记才能在下次清理它(与单后端的 needs_reset 同理)。
-    // 组合里已有而这次没问的路,状态已经落后,同样记为待重置。
+    // Lanes taking part are first marked to reset, and cleared only after the result is handled: if the frontend cancels the request before a backend answers (the future is dropped),
+    // the backend may already have started a composition; keeping the mark lets the next cleanup handle it (same reasoning as needs_reset in the single-backend path).
+    // A lane that is in the composition but was not asked this time has fallen behind, and is likewise marked to reset.
     let marked = if in_composition { &participants } else { &asked };
     for &i in marked {
         st.lane_dirty.insert(ids[i].clone());
@@ -398,8 +398,8 @@ async fn engine_key(
     apply_key_replies(core, st, &ids, replies)
 }
 
-/// 这一次操作用的拼音后端列表(下标的含义):组合进行中用组合自己的快照,否则用登记表当前的列表。
-/// 调用方在一个函数里只调用一次,之后都用这份副本,所以函数里看到的列表前后一致。
+/// The pinyin backend list for this operation (what the indices mean): during a composition, the composition's own snapshot; otherwise the registry's current list.
+/// The caller calls this once per function and uses this copy afterwards, so the list seen within a function is consistent.
 fn composition_ids(core: &Core, st: &SessionState) -> Vec<String> {
     match &st.multi {
         Some(multi) => multi.all_ids.clone(),
@@ -407,7 +407,7 @@ fn composition_ids(core: &Core, st: &SessionState) -> Vec<String> {
     }
 }
 
-/// 在一路后端上选词,并量耗时。`limit` 为空表示一直等(来源后端)。
+/// Select on one lane and time it. `limit` empty means wait indefinitely (source backend).
 async fn timed_select(
     core: &Core,
     lane: &Lane,
@@ -425,11 +425,11 @@ async fn timed_select(
     (lane.index, reply, started.elapsed())
 }
 
-/// 选词超过这个时间就记一行分段耗时(只有后端 id、字母数和毫秒数,没有任何文字)。
+/// When a selection takes longer than this, one line of per-stage timing is logged (only the backend id, letter count and milliseconds, no text at all).
 const SLOW_SELECT_LOG: Duration = Duration::from_millis(250);
 
-/// 选词慢时记一行分段耗时:来源后端选词、各路选词、重放剩余拼音各花了多少。前端的调用期限只有 700 毫秒,
-/// 选词总耗时靠近它时,前端会放弃等待而丢掉上屏文字,所以这条日志用来看时间花在哪一段。
+/// When a selection is slow, log one line of per-stage timing: how long source selection, each lane's selection and the replay of remaining pinyin took. The frontend's call deadline is only 700 milliseconds,
+/// and when the total selection time approaches it the frontend gives up waiting and drops the committed text, so this log shows where the time goes.
 fn log_slow_select(
     ids: &[String],
     origin: usize,
@@ -447,7 +447,7 @@ fn log_slow_select(
     let selects: Vec<String> = select
         .1
         .iter()
-        .map(|(i, took)| format!("{}{}={}ms", ids[*i], if *i == origin { "(来源)" } else { "" }, ms(*took)))
+        .map(|(i, took)| format!("{}{}={}ms", ids[*i], if *i == origin { "(source)" } else { "" }, ms(*took)))
         .collect();
     let mut realigns: Vec<String> = realign
         .1
@@ -456,17 +456,17 @@ fn log_slow_select(
             format!(
                 "{}{}={}ms{}",
                 ids[*i],
-                if *i == origin { "(来源)" } else { "" },
+                if *i == origin { "(source)" } else { "" },
                 ms(*took),
-                if *ok { "" } else { "(未完成)" }
+                if *ok { "" } else { "(unfinished)" }
             )
         })
         .collect();
-    realigns.extend(skipped.iter().map(|i| format!("{}=跳过(估计放不完)", ids[*i])));
+    realigns.extend(skipped.iter().map(|i| format!("{}=skipped (estimated not to finish)", ids[*i])));
     eprintln!(
-        "多拼音选词偏慢:共 {} ms,{}剩余拼音 {} 个字母;选词 {} ms [{}];重放 {} ms [{}]",
+        "multi-pinyin selection slow: {} ms total, {}{} letters left; select {} ms [{}]; replay {} ms [{}]",
         ms(total),
-        if promoted { "来源后端太慢,改用最快的一路;" } else { "" },
+        if promoted { "the source backend is too slow, using the fastest lane instead;" } else { "" },
         remaining_letters,
         ms(select.0),
         selects.join(" "),
@@ -475,11 +475,11 @@ fn log_slow_select(
     );
 }
 
-/// 一路这一轮的结果:后端下标、回答(`None` 为没答上)、耗时。
+/// One lane's result for this round: backend index, the answer (`None` if no answer), and the time taken.
 type TimedReply = (usize, Option<(Link, eng::PinyinResult)>, Duration);
 
-/// 把这一轮各路的结果记进健康记录。没回答的次要路:等满了期限的算超时(说明至少这么慢),否则算出错。
-/// 锚定后端只记数、不淘汰。一路刚被淘汰时打一行日志(只有后端 id)。
+/// Record each lane's result for this round in the health record. A secondary lane that did not answer: if it ran out its deadline, count it as a timeout (so it was at least this slow), otherwise as an error.
+/// The anchor backend only has its count recorded and is never evicted. When a lane has just been evicted, log one line (backend id only).
 fn record_health(
     core: &Core,
     ids: &[String],
@@ -503,23 +503,23 @@ fn record_health(
                 };
                 health.record_miss(id, now, 1, miss, protected);
                 let kind = match miss {
-                    Miss::Timeout { .. } => "按键超时",
-                    Miss::Error => "按键出错",
+                    Miss::Timeout { .. } => "key timed out",
+                    Miss::Error => "key error",
                 };
                 note_lane(
                     id,
                     kind,
                     &format!(
-                        "用时 {} ms,等待上限 {} ms{}",
+                        "took {} ms, wait limit {} ms{}",
                         ms(*elapsed),
                         ms(wait),
-                        if protected { ",锚定后端不淘汰" } else { "" }
+                        if protected { ", anchor backend is never evicted" } else { "" }
                     ),
                 );
                 if matches!(before, LaneStatus::Active | LaneStatus::Probing)
                     && matches!(health.status(id), LaneStatus::Benched { .. })
                 {
-                    eprintln!("多拼音后端:{id} 连续没有赶上,淘汰出队(第 {} 次)", health.evictions(id));
+                    eprintln!("multi-pinyin backend: {id} missed its deadline repeatedly, evicted from the queue (count {})", health.evictions(id));
                 }
             }
         }
@@ -530,8 +530,8 @@ fn ms(d: Duration) -> u128 {
     d.as_millis()
 }
 
-/// 一路没有参与本次按键时的日志。只写后端 id、原因、耗时,不含拼音和候选。
-/// 打字时同一原因每个键都会来一次,所以同一个(后端, 原因)至少隔 `NOTE_EVERY` 才写一行,期间的次数合并到下一行。
+/// Log for a lane that did not take part in this keypress. Only the backend id, the reason and the time are written, with no pinyin and no candidates.
+/// While typing, the same reason comes up on every key, so the same (backend, reason) is written at most once per `NOTE_EVERY`; the counts in between are merged into the next line.
 fn note_lane(id: &str, kind: &'static str, detail: &str) {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -553,13 +553,13 @@ fn note_lane(id: &str, kind: &'static str, detail: &str) {
     drop(last);
     let sep = if detail.is_empty() { "" } else { "," };
     if merged > 0 {
-        eprintln!("多拼音后端:{id} {kind}{sep}{detail}(此前 10 秒内另有 {merged} 次)");
+        eprintln!("multi-pinyin backend: {id} {kind}{sep}{detail} (another {merged} in the last 10 s)");
     } else {
-        eprintln!("多拼音后端:{id} {kind}{sep}{detail}");
+        eprintln!("multi-pinyin backend: {id} {kind}{sep}{detail}");
     }
 }
 
-/// 各路的按键结果 → 会话状态和前端结果。
+/// Turn each lane's key result into session state and the frontend result.
 fn apply_key_replies(
     core: &Core,
     st: &mut SessionState,
@@ -571,7 +571,7 @@ fn apply_key_replies(
     };
     let (anchor_code, anchor_preedit) = {
         let (_, Some((_, result))) = &replies[first] else {
-            unreachable!("上面已确认这一路有结果")
+            unreachable!("confirmed above that this lane has a result")
         };
         (result.code, result.preedit.clone())
     };
@@ -580,8 +580,8 @@ fn apply_key_replies(
         return Err(fail(st, Failure::internal("后端返回了未指定的拼音结果")));
     }
 
-    // 与锚定后端结果码和拼音字母都一致的才算数;其余的保持"待重置",退出这段组合。
-    // 只比字母:各后端的预编辑写法可以不同(有的用撇号分音节,有的不用)。
+    // Only results whose result code and pinyin letters both agree with the anchor backend count; the rest stay "to reset" and drop out of this segment's composition.
+    // Only the letters are compared: each backend's pre-edit notation may differ (some use apostrophes to separate syllables, some do not).
     let anchor_letters = letters(&anchor_preedit);
     let mut good: Vec<(usize, Link, eng::PinyinResult)> = Vec::new();
     for (i, reply) in replies {
@@ -590,7 +590,7 @@ fn apply_key_replies(
                 st.lane_dirty.remove(&ids[i]);
                 good.push((i, link, result));
             } else {
-                note_lane(&ids[i], "结果与锚定后端不一致,退出本段组合", "");
+                note_lane(&ids[i], "result differs from the anchor backend; leaving this segment's composition", "");
             }
         }
     }
@@ -609,7 +609,7 @@ fn apply_key_replies(
             }
         }
         eng::PinyinCode::Cancelled => clear_composition(st),
-        // 引擎没有处理这个键:组合不变。(只有按键路径会到这里。)
+        // The engine did not handle this key: the composition is unchanged. (Only the key path reaches here.)
         eng::PinyinCode::Unhandled | eng::PinyinCode::Unspecified => {}
     }
     sync_needs_reset(st);
@@ -622,7 +622,7 @@ fn apply_key_replies(
     Ok(result_of(outcome, commit_text, st.composition.as_ref()))
 }
 
-/// 在融合候选的来源后端上选词,并让其余各路的预编辑对齐到选词之后的剩余拼音。`index` 是融合候选的全表下标。
+/// Select on the source backend of the merged candidate, and align the other lanes' pre-edits to the remaining pinyin after the selection. `index` is the full-table index of the merged candidate.
 async fn select_on_lanes(
     core: &Core,
     session: &Session,
@@ -630,7 +630,7 @@ async fn select_on_lanes(
     index: usize,
     select_key: SelectKey,
 ) -> Result<pb::PinyinResult, Failure> {
-    // 决策事件导出(决策 0049):选词前拍快照,上屏成功后记一条。没开导出时快照是 None,什么也不做。
+    // Decision event export (decision 0049): take a snapshot before selection and record one after the commit succeeds. When export is off the snapshot is None and nothing is done.
     let snapshot = st.multi.as_ref().zip(st.composition.as_ref()).and_then(|(multi, comp)| {
         super::decision_log::PinyinSnapshot::multi(
             core,
@@ -667,29 +667,29 @@ async fn select_on_lanes_inner(
             .ok_or_else(Failure::invalid_candidate)?;
         (merged, multi.lanes.clone())
     };
-    // 选词之前的预编辑字母:学习用它截出这个候选消耗的那一段。
+    // The pre-edit letters before selection: learning uses them to cut out the part this candidate consumes.
     let preedit_letters = st
         .composition
         .as_ref()
         .map(|comp| letters(&comp.preedit))
         .unwrap_or_default();
 
-    // 先把组合里的各路记为待重置(同按键)。
+    // First mark each lane in the composition as to reset (as for the key).
     for lane in &lanes {
         st.lane_dirty.insert(lane.id.clone());
     }
     sync_needs_reset(st);
 
-    // 词库补入的候选没有引擎来源,引擎里选不了它(决策 0037):走自己的分支。
+    // A candidate added from the personal lexicon has no engine source, so no engine can select it (decision 0037): it takes its own branch.
     let Some(primary) = merged.primary() else {
         return select_injected(core, session, st, &merged, &preedit_letters, &ids, &lanes).await;
     };
     let origin = primary.lane;
 
-    // 第一步:在给出这个候选的每一路上选词。来源后端(优先级最高的)可以一直等,其余的限时 `wait`。
-    // 但来源后端比 `wait` 还慢、而别的后端已经带着同一个候选选完了(上屏文字一致,见下面的对齐检查)时,
-    // 不再等来源后端:前端的调用期限只有几百毫秒,等下去上屏文字就会因前端放弃而丢掉(实测搜狗在剩余拼音
-    // 很长时单次选词要 0.3 到 1 秒)。来源后端那一路不对齐,按下面的规则退出本段组合,下一段组合再加入。
+    // Step one: select on each lane that gives this candidate. The source backend (highest priority) may wait indefinitely; the others are limited to `wait`.
+    // But when the source backend is slower than `wait` while other backends have already selected the same candidate (the committed text matches, see the alignment check below),
+    // the source backend is not waited for: the frontend's call deadline is only a few hundred milliseconds, and waiting longer would lose the committed text when the frontend gives up (measured: Sogou takes
+    // 0.3 to 1 second for a single selection when the remaining pinyin is long). The source lane, not aligned, drops out of this segment's composition by the rules below; the next segment's composition adds it back.
     let select_started = Instant::now();
     let mut origin_call = None;
     let mut secondary_calls = Vec::new();
@@ -723,7 +723,7 @@ async fn select_on_lanes_inner(
             match first {
                 Ok(reply) => selected_timed.push(reply),
                 Err(_) => {
-                    // 来源后端超过 `wait` 还没答:有别的后端已选定同一个候选就改用最快的那一个,否则只能继续等它。
+                    // The source backend has not answered after `wait`: if another backend has already selected the same candidate, use the fastest one instead; otherwise keep waiting for it.
                     let fastest = selected_timed
                         .iter()
                         .filter(|(_, reply, _)| {
@@ -769,7 +769,7 @@ async fn select_on_lanes_inner(
     let remaining = origin_result.preedit.clone();
     let remaining_letters = letters(&remaining);
 
-    // 与来源后端结果一致的(同样上屏、同样的剩余拼音)已经对齐;其余的要重放。
+    // Lanes whose result matches the source backend's (same commit, same remaining pinyin) are aligned; the others must be replayed.
     let mut good: Vec<(usize, Link, eng::PinyinResult)> = Vec::new();
     let mut realign: Vec<usize> = Vec::new();
     for lane in &lanes {
@@ -788,10 +788,10 @@ async fn select_on_lanes_inner(
             None => realign.push(lane.index),
         }
     }
-    // 次要后端重放剩余拼音要一个字母一个请求。按它自己的耗时估计,在 `wait` 内肯定放不完的,不必白等满 `wait`:
-    // 这一路直接退出本段组合(仍在待重置里),下一段组合重新加入。来源后端不会在这里:它一定已经对齐。
-    // 改用了更快的一路时(`promoted`)不重放任何一路:被丢下的来源后端还在处理它的选词,这时往同一个会话重放
-    // 会和它交错;实测重放回来的一路在紧接着的下一次选词里会返回"组词中"而不是上屏。
+    // A secondary backend replays the remaining pinyin one letter per request. By its own time estimate, if it certainly cannot finish within `wait`, do not waste the full `wait`:
+    // this lane drops out of this segment's composition directly (it stays marked to reset), and rejoins with the next segment's composition. The source backend never gets here: it is always aligned.
+    // When a faster lane was promoted (`promoted`), no lane is replayed: the abandoned source backend is still processing its selection, and replaying into the same session now
+    // would interleave with it; in testing, a lane replayed this way returns "composing words" instead of committing on the next selection.
     let skipped: Vec<usize> = {
         let health = core.health();
         realign
@@ -841,7 +841,7 @@ async fn select_on_lanes_inner(
             {
                 good.push((i, link, result));
             }
-            // 剩余拼音为空:重置成功就算对齐,没有候选要融合。
+            // Remaining pinyin is empty: a successful reset counts as aligned, and there are no candidates to merge.
             Some(Aligned::Clean) if remaining_letters.is_empty() => {
                 st.lane_dirty.remove(&ids[i]);
             }
@@ -861,7 +861,7 @@ async fn select_on_lanes_inner(
         install(core, st, &ids, good)?;
     }
     sync_needs_reset(st);
-    // 引擎候选的选词已经确认:学习这一次(决策 0037)。上面任何一处失败返回都不会走到这里,所以没上屏的不学。
+    // The engine candidate's selection is confirmed: learn this time (decision 0037). Any early failure return above never reaches here, so a selection that was not committed is not learned.
     learn(core, st, &preedit_letters, merged.consumed, &commit_text);
     Ok(result_of(
         PinyinOutcome::Committed,
@@ -870,8 +870,8 @@ async fn select_on_lanes_inner(
     ))
 }
 
-/// 学习一次已经确认上屏的选词,并记下回执(留给下一个退格撤销用)。词库没开时什么也不做。
-/// 被学习门拒绝的也要把回执清掉:退格撤销只认"最近一次写入",不能让它撤到更早的一次。
+/// Learn one selection that has been confirmed as committed, and record its receipt (kept for the next backspace undo). When the lexicon is off, does nothing.
+/// A selection rejected by the learning gate also clears the receipt: backspace undo only recognises "the most recent write", so it must not undo an earlier one.
 fn learn(core: &Core, st: &mut SessionState, preedit_letters: &str, consumed: u32, text: &str) {
     let Some(lexicon) = core.lexicon.as_ref() else {
         return;
@@ -880,14 +880,14 @@ fn learn(core: &Core, st: &mut SessionState, preedit_letters: &str, consumed: u3
     st.last_write = lexicon.consider(&preedit_letters[..end], text, st.no_learn);
 }
 
-/// 选词补入的候选(决策 0037 D6):各路引擎里没有这个候选,所以由 Gateway 自己上屏,再让各路对齐到剩余拼音。
+/// Selection of a candidate added by the lexicon (decision 0037 D6): no lane has this candidate, so the Gateway commits it itself, and then each lane is aligned to the remaining pinyin.
 ///
-/// 调用方已经把组合里的各路记为待重置。一路只在确认状态之后才从待重置里移出:
-/// - 整段候选:每一路重置,重置成功的移出,组合结束。
-/// - 前缀候选:每一路重置并重放剩余拼音(声明了 `key-batch` 的整批发,否则逐个字母),预编辑与剩余拼音一致的才装进新组合,
-///   其余留在待重置里,按下一段组合的规则重新加入。按健康记录估计在 `pinyin_lane_wait_ms` 内放不完的路不重放。
-/// - 一路也没有对齐:上屏的文字保留,组合结束并告知组合丢失(前端自己清预编辑),各路留在待重置里。
-///   丢的只有没上屏的那几个字母。
+/// The caller has already marked each lane in the composition as to reset. A lane is taken out of the to-reset set only after its state is confirmed:
+/// - Whole-pre-edit candidate: each lane is reset; the ones that reset successfully are removed, and the composition ends.
+/// - Prefix candidate: each lane is reset and the remaining pinyin is replayed (sent as one batch if the backend declares `key-batch`, otherwise letter by letter); only those whose pre-edit matches the remaining pinyin are loaded into the new composition,
+///   the rest stay marked to reset and rejoin under the next segment's rules. A lane that the health record estimates cannot finish within `pinyin_lane_wait_ms` is not replayed.
+/// - No lane aligned: the committed text is kept, the composition ends and the loss is reported (the frontend clears its own pre-edit), and the lanes stay marked to reset.
+///   Only the letters that were not committed are lost.
 async fn select_injected(
     core: &Core,
     session: &Session,
@@ -952,9 +952,9 @@ async fn select_injected(
     if remaining.is_empty() {
         clear_composition(st);
     } else if good.is_empty() {
-        // 没有一路能对齐:文字照常上屏,组合结束。剩余的拼音由前端随组合丢失的告知一起清掉。
-        note_lane("词库补入的候选", "各路都没能对齐到剩余拼音,组合结束", "");
-        pinyin::discard(st); // 要在组合还在时调用:它记下"待告知",前端据此清掉预编辑
+        // No lane could align: the text is committed as usual and the composition ends. The frontend clears the remaining pinyin along with the loss notice.
+        note_lane("lexicon-added candidate", "no lane could align to the remaining pinyin; the composition ends", "");
+        pinyin::discard(st); //         pinyin::discard(st); // Call this while the composition still exists: it records a "notice pending", and the frontend uses it to clear the pre-edit
     } else {
         install(core, st, ids, good)?;
     }
@@ -968,11 +968,11 @@ async fn select_injected(
 }
 
 // ---------------------------------------------------------------------------
-// 组合状态
+// Composition state
 // ---------------------------------------------------------------------------
 
-/// 用各路的结果建立(或替换)组合。每路必须带候选且页大小一致,否则这一路退出;一路也不剩是内部错误。
-/// 预编辑和光标取自第一路(锚定后端)。
+/// Build (or replace) the composition from each lane's result. Every lane must carry candidates and the same page size, otherwise that lane drops out; no lanes left is an internal error.
+/// The pre-edit and cursor are taken from the first lane (the anchor backend).
 fn install(
     core: &Core,
     st: &mut SessionState,
@@ -983,16 +983,16 @@ fn install(
     let mut lanes = Vec::new();
     for (i, link, result) in good {
         let Some(list) = result.candidates else {
-            note_lane(&ids[i], "有预编辑却没有候选,退出本段组合", "");
+            note_lane(&ids[i], "has a pre-edit but no candidates; leaving this segment's composition", "");
             st.lane_dirty.insert(ids[i].clone());
             continue;
         };
         if list.page_size as usize != PAGE_SIZE {
-            note_lane(&ids[i], "候选页大小不一致,退出本段组合", &format!("页大小 {}", list.page_size));
+            note_lane(&ids[i], "candidate page size mismatch; leaving this segment's composition", &format!("page size {}", list.page_size));
             st.lane_dirty.insert(ids[i].clone());
             continue;
         }
-        // 引擎的消耗长度按它自己的预编辑计(含撇号);换算成字母数,各后端才可比。
+        // The engine's consumed length is counted against its own pre-edit (including apostrophes); converted to letter counts so the backends can be compared.
         let plen = result.preedit.len() as u32;
         let consumed: Vec<u32> = normalize_consumed(&list.consumed_lens, list.texts.len(), plen)
             .into_iter()
@@ -1025,7 +1025,7 @@ fn install(
     Ok(())
 }
 
-/// 按组合里现有各路的候选重新融合,换新快照号、高亮回到第一项。
+/// Merge the existing candidates of each lane in the composition again, with a new snapshot number and the highlight back on the first item.
 fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
     let Some(multi) = st.multi.as_mut() else {
         return;
@@ -1046,7 +1046,7 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
     });
 }
 
-/// 把组合里各路现有的候选融合起来,只保留前 `MERGED_PAGES` 页。`preedit` 取字母数作为整段的长度。
+/// Merge the existing candidates of the lanes in the composition, keeping only the first `MERGED_PAGES` pages. `preedit` gives the letter count as the length of the whole segment.
 fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> {
     let lists: Vec<LaneList> = multi
         .lanes
@@ -1061,13 +1061,13 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
     let total = preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
     let limit = MERGED_PAGES * PAGE_SIZE;
     let mut merged = merge(&lists, total, limit);
-    // 个人词库(决策 0037):在融合之后、重排之前补入引擎没给出的词,并算出每个候选的个人信号。
+    // Personal lexicon (decision 0037): after merging and before reranking, add words the engines did not give, and work out each candidate's personal signal.
     let personal = personal_view(multi, preedit, &mut merged);
-    // 输入上下文(决策 0022)和个人信号:只在同一组内调整顺序;两者都没有时与以前完全一样。
+    // Input context (decision 0022) and personal signal: they only reorder within the same group; when neither is present, the result is exactly as before.
     if context.is_some() || personal.is_some() {
         rerank_with(&mut merged, context, personal.as_ref());
     }
-    // 句内修正(决策 0044):在重排之后、截断之前,给第 1 页的整句候选加上词库写法的版本。
+    // In-sentence correction (decision 0044): after reranking and before truncation, add the lexicon-spelling version of the whole-sentence candidates on page 1.
     if let Some(lexicon) = multi.lexicon.as_ref() {
         super::lexicon_correct::apply(lexicon, preedit, &mut merged, crate::lexicon::unix_now());
     }
@@ -1075,9 +1075,9 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
     merged
 }
 
-/// 截到 `limit` 个,但不丢词库补入、修正的候选(决策 0044):引擎候选多到把列表填满时(大多数真实后端不报
-/// `consumed_lens`,所有候选都按整个预编辑算),补入的词排在整组末尾,会正好落在截断线之外。
-/// 这里把线外的词库候选留下,代价是去掉线内最后几个引擎候选(不动首项),其余顺序不变。
+/// Truncate to `limit` items, but do not drop the candidates added or corrected by the lexicon (decision 0044): when engine candidates fill the list (most real backends do not report
+/// `consumed_lens`, so every candidate is counted as the whole pre-edit), the added words sit at the end of their group and fall just beyond the truncation line.
+/// Here the lexicon candidates beyond the line are kept, at the cost of dropping the last few engine candidates inside the line (the first item is not touched); the rest of the order is unchanged.
 fn truncate_keeping_injected(merged: &mut Vec<Merged>, limit: usize) {
     if merged.len() <= limit {
         return;
@@ -1096,7 +1096,7 @@ fn truncate_keeping_injected(merged: &mut Vec<Merged>, limit: usize) {
             dropped += 1;
         }
     }
-    // 线内全是词库候选时腾不出位置,只留得下的那几个。
+    // If the inside of the line is all lexicon candidates there is no room; keep only as many as fit.
     for &i in outside.iter().take(dropped) {
         keep[i] = true;
     }
@@ -1107,8 +1107,8 @@ fn truncate_keeping_injected(merged: &mut Vec<Merged>, limit: usize) {
     });
 }
 
-/// 各路后端是否自己会学习,按 `ids` 的下标。配置里的 `lexicon_self_learning` 或后端声明的特性 `self-learning`
-/// 任一成立就算;都没有就是不学习,不从后端 id 推断。
+/// Whether each lane's backend learns on its own, by index into `ids`. It counts if `lexicon_self_learning` in the configuration or the backend's declared `self-learning` feature
+/// holds; if neither, it does not learn. It is not inferred from the backend id.
 fn self_learning_of(core: &Core, ids: &[String]) -> Vec<bool> {
     if core.lexicon.is_none() {
         return Vec::new();
@@ -1119,15 +1119,15 @@ fn self_learning_of(core: &Core, ids: &[String]) -> Vec<bool> {
         .collect()
 }
 
-/// 用个人词库给融合候选算个人信号,并按模式补入引擎没给出的词。没有词库或没有匹配的条目时返回 `None`。
+/// Compute personal signals for merged candidates from the personal lexicon, and add words the engines did not give according to the mode. Returns `None` when there is no lexicon or no matching entry.
 ///
-/// 引擎候选的得分按自学习后端缩放:它的每个来源后端都自己会学习时乘 `self_learning_factor`,
-/// 有一个来源不学习就是原值。补入的候选没有引擎来源,不缩放(引擎不会学到它们)。
+/// Engine candidate scores are scaled by whether the backend learns: when every source backend of a candidate learns on its own, it is multiplied by `self_learning_factor`;
+/// if any source does not learn, the original value is used. Added candidates have no engine source and are not scaled (the engines will not learn them).
 fn personal_view(multi: &Multi, preedit: &str, merged: &mut Vec<Merged>) -> Option<PersonalView> {
     personal_view_with(multi.lexicon.as_ref()?, &multi.learning, preedit, merged, crate::lexicon::unix_now())
 }
 
-/// [`personal_view`] 的本体:词库、各路是否自学习、"现在"都由调用方给(离线重放用模拟的时间)。
+/// The body of [`personal_view`]: the lexicon, whether each lane learns on its own, and "now" are all supplied by the caller (offline replay uses simulated time).
 pub(super) fn personal_view_with(
     lexicon: &Lexicon,
     learning: &[bool],
@@ -1182,7 +1182,7 @@ pub(super) fn personal_view_with(
         {
             continue;
         }
-        // 衰减到没有加分的旧词不补:补入它没有任何作用,只会多一个候选。
+        // Old words whose boost has decayed to nothing are not added: adding one has no effect and only adds a candidate.
         let bonus = bonus_of(hit.score);
         if bonus <= 0.0 {
             continue;
@@ -1202,13 +1202,13 @@ pub(super) fn personal_view_with(
     (!view.is_empty()).then_some(view)
 }
 
-/// 把补入的候选放进融合列表。
+/// Put the added candidates into the merged list.
 ///
-/// 已有同一组(消耗的字母数相同、同为非 ASCII)的:排在最前的那一组放在第一页的最后一格(第 `PAGE_SIZE` 位,决策 0044),组不够长就放组末尾;其余组放组末尾。
-/// 用户反复选过的词因此一眼能看到,又不挤掉引擎投票出来的前几项。同一组里已经补入的排在它前面(分数高的先补)。
-/// 不按"多数一致"定位:真实后端大多不报消耗的字母数,十来路引擎的单字候选也都过半,多数一致块会一直排到末尾。
-/// 没有同组候选时放在第一个消耗更少、或消耗相同但是 ASCII 的候选之前(从第二项起找,第一项归首位规则管);都没有就放最后。
-/// 要到首位只能经 `rerank_with` 的首位规则。
+/// If there are already candidates of the same group (same consumed letter count, both non-ASCII): the group that comes first is placed in the last slot of page 1 (position `PAGE_SIZE`, decision 0044); if the group is not long enough it goes to the end of the group; other groups go to the end of their group.
+/// Words the user has picked repeatedly therefore show up at a glance, without pushing out the first few items the engines voted for. Words already added in the same group come before it (higher score is added first).
+/// Placement is not by "majority agreement": real backends mostly do not report consumed letter counts, and single-character candidates from a dozen-odd engines are also more than half, so the majority block would always sort to the end.
+/// With no same-group candidate, it goes before the first candidate that consumes fewer letters, or consumes the same count but is ASCII (searching from the second item; the first item is governed by the first-place rules); if none, it goes last.
+/// Reaching first place is possible only through the first-place rules of `rerank_with`.
 fn place_injected(merged: &mut Vec<Merged>, candidate: Merged) {
     let same_group = |m: &Merged| m.consumed == candidate.consumed && !m.text.is_ascii();
     let at = match (
@@ -1216,7 +1216,7 @@ fn place_injected(merged: &mut Vec<Merged>, candidate: Merged) {
         merged.iter().rposition(same_group),
     ) {
         (Some(first), Some(last)) => {
-            // 只有排在最前的那一组(整段的)用第一页的最后一格;其余组(只消耗前缀的)放组末尾。
+            // Only the first group in the list (the whole-segment one) uses the last slot of page 1; other groups (consuming only a prefix) go to the end of their group.
             let mut at = if first == 0 { (PAGE_SIZE - 1).clamp(1, last + 1) } else { last + 1 };
             while merged.get(at).is_some_and(|m| same_group(m) && m.is_injected()) {
                 at += 1;
@@ -1236,7 +1236,7 @@ fn place_injected(merged: &mut Vec<Merged>, candidate: Merged) {
     merged.insert(at, candidate);
 }
 
-/// 融合结果的来源信息:每个候选由哪些引擎给出、各路是否还在参与、首项为什么是它。
+/// Source information for the merged result: which engines gave each candidate, whether each lane still takes part, and why the first item is what it is.
 fn note_of(multi: &Multi) -> MultiNote {
     let name = |lane: usize| {
         multi
@@ -1248,7 +1248,7 @@ fn note_of(multi: &Multi) -> MultiNote {
     let sources = multi
         .merged
         .iter()
-        // 补入的候选没有引擎来源:来源列表为空,协议不变。
+        // Added candidates have no engine source: the source list is empty, and the protocol is unchanged.
         .map(|m| m.sources.iter().map(|s| name(s.lane)).collect())
         .collect();
     let lanes = multi
@@ -1265,9 +1265,9 @@ fn note_of(multi: &Multi) -> MultiNote {
     }
 }
 
-/// 首项的缘由。只剩一路时没有"优选"可言:未指定。
-/// 首项是锚定引擎(组合里优先级最高的一路)自己的第一项就是 ANCHOR;否则给出它的引擎严格过半是多数一致(CONSENSUS);
-/// 再否则是覆盖度优先取代了锚定引擎的第一项,不标。
+/// The reason for the first item. When only one lane is left there is no "preferred" to speak of: unspecified.
+/// The first item is ANCHOR when it is the anchor engine's (the highest-priority lane in the composition's own first item); otherwise CONSENSUS when the engines giving it are strictly more than half (majority agreement);
+/// otherwise coverage-first replaced the anchor engine's first item, and nothing is marked.
 fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
     let (Some(first), Some(anchor)) = (multi.merged.first(), multi.lanes.iter().min_by_key(|l| l.index)) else {
         return pb::PreferredReason::Unspecified;
@@ -1282,13 +1282,13 @@ fn preferred_reason(multi: &Multi) -> pb::PreferredReason {
     } else if first.sources.len() * 2 > multi.lanes.len() {
         pb::PreferredReason::Consensus
     } else {
-        // 覆盖度优先(决策 0018):锚定引擎的第一项只吃了前几个字,第一项是别的引擎给出的整句。
-        // 协议里还没有对应的缘由,不标。
+        // Coverage first (decision 0018): the anchor engine's first item only covers the first few characters, and the first item is a whole sentence given by another engine.
+        // The protocol has no matching reason for this yet, so nothing is marked.
         pb::PreferredReason::Unspecified
     }
 }
 
-/// 检查组合里每一路:连接不是当初那一条、或被标为待重置的,退出。有路退出时重新融合;一路也不剩时丢弃组合。
+/// Check each lane in the composition: a lane whose connection is no longer the one it started on, or that is marked to reset, drops out. If a lane drops out, merge again; if none is left, discard the composition.
 fn sync_lanes(core: &Core, st: &mut SessionState) -> Result<(), Failure> {
     let Some(multi) = st.multi.as_mut() else {
         return Ok(());
@@ -1322,13 +1322,13 @@ fn sync_lanes(core: &Core, st: &mut SessionState) -> Result<(), Failure> {
     Ok(())
 }
 
-/// 组合结束(上屏完、取消、清空):没有组合,也没有各路状态。
+/// Composition ends (committed, cancelled, or cleared): no composition and no per-lane state.
 fn clear_composition(st: &mut SessionState) {
     st.composition = None;
     st.multi = None;
 }
 
-/// 失败时的状态处理:会失效的失败丢弃组合,把组合里的各路记为待重置。
+/// Handling state on failure: a failure that invalidates the composition discards it and marks every lane in it as to reset.
 fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     if failure.invalidates {
         if let Some(multi) = st.multi.take() {
@@ -1340,15 +1340,15 @@ fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     failure
 }
 
-/// `needs_reset` 在多后端时的含义:还有后端可能持有本会话的组合。
+/// The meaning of `needs_reset` with multiple backends: some backend may still hold this session's composition.
 fn sync_needs_reset(st: &mut SessionState) {
     st.needs_reset = !st.lane_dirty.is_empty();
 }
 
-/// 新一段组合开始前,把待重置的后端重置掉。成功的从待重置里移除;不可用的留着。
+/// Before a new segment of composition starts, reset the backends marked to reset. Successful ones are removed from the to-reset set; unavailable ones stay.
 async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait: Duration) {
-    // 淘汰冷却中的路不重置:它多半就是慢,重置一次又是一次等待;冷却到期后才重置并试探。
-    // 只在新组合开始前调用(见 `engine_key`),所以这里的列表就是新组合将要用的列表,读一次。
+    // A lane in eviction cooldown is not reset: it is probably slow, and a reset would be one more wait; it is reset and probed only once the cooldown ends.
+    // Called only before a new composition starts (see `engine_key`), so the list here is the one the new composition will use; read once.
     let all = ids(core);
     let anchor = anchor_candidate(&all, &st.pinyin_prefer);
     let now = Instant::now();
@@ -1370,8 +1370,8 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
         (ok, started.elapsed())
     }))
     .await;
-    // 重置也占着新组合开头的等待:一路连重置都赶不上,和按键落空一样要记账,否则它永远不会被淘汰,
-    // 每个组合开头都白等一个期限。锚定(第一个)后端和唯一的一路不淘汰。
+    // The reset also occupies the wait at the start of the new composition: a lane that cannot even keep up with a reset is recorded just like a missed key, otherwise it would never be evicted
+    // and would wait a full deadline at the start of every composition. The anchor (first) backend and the only remaining lane are never evicted.
     let now = Instant::now();
     let mut health = core.health();
     for (id, (ok, elapsed)) in dirty.iter().zip(results) {
@@ -1384,19 +1384,19 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
         } else {
             Miss::Error
         };
-        // 锚定的是新组合的第一个后端(偏好排在前的那个,见 `anchor_candidate`),唯一的一路不淘汰。
+        // The anchor is the new composition's first backend (the one that comes first in the preference, see `anchor_candidate`); a sole remaining lane is never evicted.
         let protected = all.len() == 1 || anchor.as_deref() == Some(id.as_str());
         let before = health.status(id);
         health.record_miss(id, now, 1, miss, protected);
         note_lane(
             id,
-            "新组合前重置没赶上",
-            &format!("用时 {} ms,等待上限 {} ms", ms(elapsed), ms(wait)),
+            "reset before the new composition was not in time",
+            &format!("took {} ms, wait limit {} ms", ms(elapsed), ms(wait)),
         );
         if matches!(before, LaneStatus::Active | LaneStatus::Probing)
             && matches!(health.status(id), LaneStatus::Benched { .. })
         {
-            eprintln!("多拼音后端:{id} 连续没有赶上,淘汰出队(第 {} 次)", health.evictions(id));
+            eprintln!("multi-pinyin backend: {id} missed its deadline repeatedly, evicted from the queue (count {})", health.evictions(id));
         }
     }
     drop(health);
@@ -1404,10 +1404,10 @@ async fn clean_dirty(core: &Core, session: &Session, st: &mut SessionState, wait
 }
 
 // ---------------------------------------------------------------------------
-// 对单个后端的调用。失败(含超时、连接变化、业务错误)一律返回 `None` / `false`,由调用方记为待重置。
+// Calls to a single backend. A failure (including timeout, connection change, or business error) always returns `None` / `false`, and the caller marks the lane as to reset.
 // ---------------------------------------------------------------------------
 
-/// 带时限地等一个调用。`limit` 为 `None` 时只受调用自己的请求超时约束。
+/// Wait for one call with a time limit. When `limit` is `None` it is bounded only by the call's own request timeout.
 pub(super) async fn within<T>(limit: Option<Duration>, call: impl Future<Output = Option<T>>) -> Option<T> {
     match limit {
         None => call.await,
@@ -1424,7 +1424,7 @@ pub(super) async fn call_key(
     call_keys(core, id, session_id, vk, &[]).await
 }
 
-/// 先按 `vk`,再依次按 `more`(批量按键,决策 0033;只有声明了 `key-batch` 的后端才可以传非空的 `more`)。
+/// First `vk`, then each of `more` in turn (batch keys, decision 0033; only a backend that declares `key-batch` may be given a non-empty `more`).
 async fn call_keys(
     core: &Core,
     id: &str,
@@ -1512,7 +1512,7 @@ pub(super) async fn call_reset(core: &Core, id: &str, session_id: &str) -> bool 
     }
 }
 
-/// 探测一路的连接(GetHealth)。结果不用,作用见 [`prepare`]。
+/// Probe a lane's connection (GetHealth). The result is not used; its purpose is described at [`prepare`].
 async fn probe(core: &Core, id: &str) -> Option<()> {
     let handle = core.gateway.pinyin_backend(id).ok()?;
     let mut client = handle.client();
@@ -1523,22 +1523,22 @@ async fn probe(core: &Core, id: &str) -> Option<()> {
     Some(())
 }
 
-/// 重放的结果。
+/// Result of a replay.
 enum Aligned {
-    /// 已重置,没有组合(剩余拼音为空)。
+    /// Reset, with no composition (the remaining pinyin is empty).
     Clean,
-    /// 已重置并重放了剩余拼音。
+    /// Reset and the remaining pinyin replayed.
     Composing(Link, eng::PinyinResult),
 }
 
-/// 预编辑里的一个字符是不是拼音字母。`ü` 算字母(按键 `v`):libime 等后端把"女、律"写成 `nü`、`lü`,
-/// 只认 ASCII 会让字母数比输入少,这一路被当成丢了字母。
+/// Whether a character in the pre-edit is a pinyin letter. `ü` counts as a letter (the key `v`): libime and other backends write "女, 律" as `nü`, `lü`,
+/// and an ASCII-only check would make the letter count smaller than the input, so this lane would be treated as having lost letters.
 pub(crate) fn is_pinyin_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, 'ü' | 'Ü')
 }
 
-/// 预编辑里的拼音字母(小写)。撇号是引擎自己加的音节分隔,不算字母;各后端的分隔写法不同,比较时都去掉。
-/// `ü` 还原成输入时的按键 `v`,这样才能和用户敲的字母比较。
+/// The pinyin letters (lowercase) in the pre-edit. Apostrophes are syllable separators added by the engine itself, not letters; each backend's separator notation differs, so they are removed for comparison.
+/// `ü` is restored to the key `v` it was typed as, so that it can be compared with the letters the user typed.
 pub(crate) fn letters(preedit: &str) -> String {
     preedit
         .chars()
@@ -1547,7 +1547,7 @@ pub(crate) fn letters(preedit: &str) -> String {
         .collect()
 }
 
-/// 预编辑开头 `len` 个字节里的拼音字母数(`ü` 占两个字节,算一个字母)。
+/// The number of pinyin letters in the first `len` bytes of the pre-edit (`ü` takes two bytes and counts as one letter).
 pub(super) fn letters_before(preedit: &str, len: u32) -> u32 {
     preedit
         .char_indices()
@@ -1556,10 +1556,10 @@ pub(super) fn letters_before(preedit: &str, len: u32) -> u32 {
         .count() as u32
 }
 
-/// 让一路对齐到剩余拼音:重置,再把剩余拼音的字母逐个发进去(撇号是分隔,不发,引擎自己重新分音节)。
-/// 拼音里有字母和撇号以外的字符(例如已选的汉字)时不能重放,返回 `None`。
+/// Align a lane to the remaining pinyin: reset, then send the remaining pinyin's letters one by one (apostrophes are separators and are not sent; the engine re-splits syllables itself).
+/// When the pinyin contains characters other than letters and apostrophes (for example a Chinese character already chosen), it cannot be replayed, and `None` is returned.
 ///
-/// `batch` 为真(后端声明了 `key-batch`)时把剩余拼音整批发出,否则逐个字母发。
+/// When `batch` is true (the backend declares `key-batch`), the remaining pinyin is sent as one batch; otherwise letter by letter.
 async fn call_realign(
     core: &Core,
     id: &str,
@@ -1596,24 +1596,24 @@ async fn call_realign(
 }
 
 // ---------------------------------------------------------------------------
-// 读深:按键停顿后在后台逐路整合(决策 0018)
+// Deep read: after a pause in typing, each lane is consolidated in the background (decision 0018)
 // ---------------------------------------------------------------------------
 
-/// 选词用的快照号是否有效:等于当前的;或是同一段候选更早的快照,且当前在第 1 页(读深整合不改第 1 页)。0 不校验。
+/// Whether the snapshot number used for selection is valid: equal to the current one; or an earlier snapshot of the same candidate run, while the current one is on page 1 (a deep-read consolidation does not change page 1). 0 is not checked.
 fn snapshot_accepted(comp: &Composition, snapshot: u64) -> bool {
     snapshot == 0
         || snapshot == comp.snapshot
         || (comp.page_index() == 0 && comp.earlier.contains(&snapshot))
 }
 
-/// 中止正在后台读深的任务(如果有)。
+/// Abort the background deep-read task that is running, if any.
 pub(super) fn cancel_deepen(st: &mut SessionState) {
     if let Some(task) = st.deepen.take() {
         task.abort();
     }
 }
 
-/// 按键或选词成功之后调用:有组合,且组合里有后端声明了读深,就在后台安排一次读深。按键、选词、重置或释放会中止它。
+/// Called after a successful key or selection: if there is a composition and a backend in it declares deep read, schedule one deep read in the background. A key, selection, reset or release aborts it.
 pub(super) fn schedule_deepen(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState) {
     cancel_deepen(st);
     if core.gateway.config().gateway.pinyin_depth_pages < 2 {
@@ -1633,8 +1633,8 @@ pub(super) fn schedule_deepen(core: &Arc<Core>, session: &Arc<Session>, st: &mut
     st.deepen = Some(task.abort_handle());
 }
 
-/// 等用户停下来,再向每个声明了读深的后端要更深的候选。先答的先整合(最快的最优先),不等其余的。
-/// 读深失败、超时或过期的那一路保持原来较浅的候选,不退出组合。
+/// After the user stops typing, ask each backend that declares deep read for deeper candidates. The ones that answer first are consolidated first (fastest first), without waiting for the others.
+/// A lane whose deep read fails, times out or expires keeps its earlier, shallower candidates and does not drop out of the composition.
 async fn deepen(core: Arc<Core>, session: Arc<Session>, snapshot: u64) {
     let gateway = &core.gateway.config().gateway;
     tokio::time::sleep(gateway.pinyin_settle_delay()).await;
@@ -1688,9 +1688,9 @@ async fn deepen(core: Arc<Core>, session: Arc<Session>, snapshot: u64) {
     }
 }
 
-/// 把一路读深的结果并入融合候选:第 1 页保持不变(用户可能已经看到、正要选),第 2 页起按新的融合顺序重排。
-/// 快照号加一,更早的快照记入 `earlier`,第 1 页上的选词仍然有效。
-/// 用户已经翻页(高亮不在第 1 页)、组合已变化或这一路的候选表已不是原来的前缀时,什么也不做。
+/// Merge one lane's deep-read result into the merged candidates: page 1 stays the same (the user may have already seen it and be about to select), and from page 2 onward it is reordered under the new merge order.
+/// The snapshot number goes up by one; the earlier snapshot is recorded in `earlier`, and selections on page 1 remain valid.
+/// If the user has already paged (the highlight is not on page 1), the composition has changed, or this lane's candidate table is no longer the original prefix, nothing is done.
 fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: eng::CandidateList) {
     let Some(comp) = st.composition.as_ref() else {
         return;
@@ -1705,7 +1705,7 @@ fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: 
     let Some(lane) = multi.lanes.iter_mut().find(|lane| lane.index == lane_index) else {
         return;
     };
-    // 同一张表、更深:前面的候选必须与此前的完全一致,只在后面追加。
+    // Same table, deeper: the earlier candidates must match exactly and the new ones are only appended.
     let shallow = lane.texts.len();
     if list.snapshot != lane.snapshot
         || list.texts.len() <= shallow
@@ -1723,7 +1723,7 @@ fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: 
     let fresh = fuse(multi, &preedit, st.context.as_ref());
     let old = std::mem::take(&mut multi.merged);
     let same = |a: &Merged, b: &Merged| a.text == b.text && a.consumed == b.consumed;
-    // 第 1 页:原来的顺序,来源换成新融合里的(可能多了深页里的引擎)。
+    // Page 1: the original order, with sources replaced by the new merge's (it may now include engines from deeper pages).
     let mut merged: Vec<Merged> = old
         .iter()
         .take(PAGE_SIZE)
@@ -1748,7 +1748,7 @@ fn integrate_deeper(st: &mut SessionState, guard: u64, lane_index: usize, list: 
         comp.texts = texts;
         comp.note = Some(note);
     }
-    // 前端开着拼音事件流时,把更新后的当前页推给它(第 1 页内容不变,变的是页数、总数和快照号)。
+    // When the frontend has the pinyin event stream open, push the updated current page to it (page 1 contents are unchanged; the page count, total and snapshot number change).
     if let (Some(tx), Some(comp)) = (&st.pinyin_events, &st.composition) {
         let _ = tx.send(pinyin_event::Event::CandidatesUpdated(
             pb::PinyinCandidatesUpdated {
@@ -1799,7 +1799,7 @@ mod prefer_tests {
     fn the_anchor_is_the_first_preferred_backend_in_configured_order() {
         let configured = names(&["a", "b", "c"]);
         assert_eq!(anchor_candidate(&configured, &[]).as_deref(), Some("a"));
-        // 偏好的顺序不影响锚定,配置的顺序才影响:b 排在 c 前面。
+        // The order of the preference does not affect anchoring; the configured order does: b comes before c.
         assert_eq!(anchor_candidate(&configured, &names(&["c", "b"])).as_deref(), Some("b"));
         assert_eq!(anchor_candidate(&[], &[]), None);
     }
@@ -1839,7 +1839,7 @@ mod letter_tests {
     fn umlaut_counts_as_a_letter_and_maps_back_to_v() {
         assert!(is_pinyin_letter('ü') && is_pinyin_letter('Ü'));
         assert!(!is_pinyin_letter('\'') && !is_pinyin_letter('女'));
-        // 用户敲的是 `nvzi`,libime 的预编辑是 `nü'zi`。
+        // User typed `nvzi`; libime's pre-edit is `nü'zi`.
         assert_eq!(letters("nü'zi"), "nvzi");
         assert_eq!(letters("lü'shi"), "lvshi");
         assert_eq!(letters("xian'zai"), "xianzai");
@@ -1847,7 +1847,7 @@ mod letter_tests {
 
     #[test]
     fn letters_before_counts_umlaut_as_one_letter_despite_two_bytes() {
-        // `nü'zi`:n(1 字节) ü(2 字节) '(1) z i;前 4 个字节是 `nü'`,有 2 个字母。
+        // `nü'zi`: n (1 byte), ü (2 bytes), ' (1), z, i; the first 4 bytes are `nü'`, which has 2 letters.
         assert_eq!(letters_before("nü'zi", 4), 2);
         assert_eq!(letters_before("nü'zi", 7), 4);
         assert_eq!(letters_before("nü'zi", 0), 0);
@@ -1856,7 +1856,7 @@ mod letter_tests {
 
 #[cfg(test)]
 mod personal_tests {
-    //! 个人词库(决策 0037)在融合里的行为:补入、位置、自学习缩放。不连后端,直接造 `Multi`。
+    //! Behaviour of the personal lexicon (decision 0037) in merging: additions, position, and self-learning scaling. Does not connect to backends; builds `Multi` directly.
     use std::sync::Arc;
 
     use super::*;
@@ -1875,7 +1875,7 @@ mod personal_tests {
         }
     }
 
-    /// 每一路:(候选文字, 每个候选消耗的字母数)。
+    /// Each lane: (candidate text, letters consumed by each candidate).
     fn multi(
         lanes: &[(&[&str], &[u32])],
         lexicon: Option<Arc<Lexicon>>,
@@ -1905,7 +1905,7 @@ mod personal_tests {
 
     fn learn(lex: &Lexicon, letters: &str, text: &str, times: usize) {
         for _ in 0..times {
-            lex.consider(letters, text, false).expect("应学到");
+            lex.consider(letters, text, false).expect("should learn");
         }
     }
 
@@ -1982,7 +1982,7 @@ mod personal_tests {
     fn a_correction_survives_when_the_list_is_already_full() {
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "dongbei", "东北", 3);
-        // 同一个整句组里有 20 个候选:列表在截断线上已满。
+        // The same whole-sentence group has 20 candidates: the list is full at the truncation line.
         let many: Vec<String> = std::iter::once("冬北欢迎你".to_string())
             .chain("动栋洞冻懂董抖斗陡豆逗都兜蔸痘窦读堵赌".chars().map(|c| format!("{c}北欢迎你")))
             .collect();
@@ -1991,13 +1991,13 @@ mod personal_tests {
         let consumed = vec![DONGBEI_LEN; refs.len()];
         let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), DONGBEI, None);
-        assert_eq!(merged.len(), MERGED_PAGES * PAGE_SIZE, "仍然截到上限");
+        assert_eq!(merged.len(), MERGED_PAGES * PAGE_SIZE, "still truncated to the limit");
         assert_eq!(merged[1].text, "东北欢迎你", "{:?}", texts_of(&merged));
     }
 
     const MANY_CHARS: &str = "西喜细洗习系戏稀吸析锡溪膝熙牺夕昔惜晰犀";
 
-    /// 一路给出 `n` 个同长的候选(消耗整个预编辑,字母 `xiyou`),把融合列表填满。
+    /// Gives `n` candidates of the same length (consuming the whole pre-edit, letters `xiyou`), filling the merged list.
     fn full_xiyou_lane(n: usize) -> Vec<String> {
         MANY_CHARS.chars().take(n).map(|c| format!("{c}游")).collect()
     }
@@ -2012,10 +2012,10 @@ mod personal_tests {
         let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
         assert_eq!(merged.len(), MERGED_PAGES * PAGE_SIZE);
-        assert_eq!(merged[0].text, many[0], "首项不变");
-        let at = merged.iter().position(|m| m.text == "西游记").expect("补入的词在列表里");
+        assert_eq!(merged[0].text, many[0], "first item unchanged");
+        let at = merged.iter().position(|m| m.text == "西游记").expect("the added word is in the list");
         assert!(merged[at].is_injected());
-        // 引擎候选的相对顺序不变,被去掉的是线内最后几个。
+        // The relative order of engine candidates is unchanged; the ones removed are the last few inside the line.
         let engine: Vec<&str> = merged.iter().filter(|m| !m.is_injected()).map(|m| m.text.as_str()).collect();
         let expect: Vec<&str> = many.iter().take(engine.len()).map(String::as_str).collect();
         assert_eq!(engine, expect);
@@ -2091,22 +2091,22 @@ mod personal_tests {
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
         assert_eq!(merged.iter().filter(|m| m.text == "洗油").count(), 1);
         assert!(merged.iter().all(|m| !m.is_injected()));
-        // 引擎候选有来源,得到了个人加分:排到首项之后。
+        // An engine candidate with a source got a personal boost: it ranks after the first item.
         assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
     }
 
     #[test]
     fn injected_candidates_sit_at_the_end_of_their_group() {
         let lex = Lexicon::in_memory(settings(InjectMode::Prefix, 0.0));
-        learn(&lex, "xiyou", "西游记", 3); // 整段,5 个字母
-        learn(&lex, "xi", "西门", 3); // 前缀,2 个字母
-        // 引擎给的:整段 4 个、前缀 2 个字母的 2 个,最后一个 ASCII 回显。
+        learn(&lex, "xiyou", "西游记", 3); // whole pre-edit, 5 letters
+        learn(&lex, "xi", "西门", 3); // prefix, 2 letters
+        // Given by the engine: the 2 whole-pre-edit (4 letters) and prefix (2 letters) candidates; the last one is an ASCII echo.
         let lanes: [(&[&str], &[u32]); 1] = [(
             &["西游", "喜悠", "细游", "洗油", "习", "细", "xiyou"],
             &[5, 5, 5, 5, 2, 2, 5],
         )];
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
-        // 整段那组的末尾,前缀那组的末尾。(融合把 ASCII 回显排在所有中文候选之后,补入的不去动它。)
+        // The end of the whole-pre-edit group and the end of the prefix group. (Merging puts ASCII echoes after all Chinese candidates; the added one does not move it.)
         assert_eq!(
             texts(&merged),
             ["西游", "喜悠", "细游", "洗油", "西游记", "习", "细", "西门", "xiyou"]
@@ -2123,7 +2123,7 @@ mod personal_tests {
         let consumed = vec![5; refs.len()];
         let lanes: [(&[&str], &[u32]); 1] = [(&refs, &consumed)];
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
-        // 前四项是引擎的,补入的排第五、第六(同分按文字),其后是引擎的其余候选。
+        // The first four items are the engine's; the added ones are fifth and sixth (tied on score, sorted by text), followed by the engine's other candidates.
         assert_eq!(texts(&merged)[..4], many[..4].iter().map(String::as_str).collect::<Vec<_>>()[..]);
         assert!(merged[4].is_injected() && merged[5].is_injected(), "{:?}", texts(&merged));
         assert_eq!(texts(&merged)[6], many[4]);
@@ -2142,13 +2142,13 @@ mod personal_tests {
     #[test]
     fn injected_head_needs_the_threshold() {
         let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
-        // 得分 3:补入了,但首项不变。
+        // Score 3: added, but the first item is unchanged.
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "xiyou", "西游记", 3);
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
         assert_eq!(merged[0].text, "西游");
         assert_eq!(merged.last().unwrap().text, "西游记");
-        // 得分 5:取代首项。
+        // Score 5: replaces the first item.
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "xiyou", "西游记", 5);
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
@@ -2166,7 +2166,7 @@ mod personal_tests {
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
         let injected: Vec<&str> = merged.iter().filter(|m| m.is_injected()).map(|m| m.text.as_str()).collect();
         assert_eq!(injected.len(), DEFAULT_INJECT_LIMIT);
-        // 取得分最高的三个;得分最高的(词戊,7 次)够首位阈值,排首项。
+        // Take the three highest scores; the highest (词戊, 7 times) is above the first-place threshold, so it takes first place.
         assert!(injected.contains(&"词戊") && injected.contains(&"词丁") && injected.contains(&"词丙"), "{injected:?}");
     }
 
@@ -2182,11 +2182,11 @@ mod personal_tests {
         let injected = |m: &[Merged]| -> Vec<String> {
             m.iter().filter(|m| m.is_injected()).map(|m| m.text.clone()).collect()
         };
-        assert!(injected(&build(InjectMode::Off)).is_empty(), "off 不补");
-        assert_eq!(injected(&build(InjectMode::Full)), ["西游记"], "full 只补整段");
+        assert!(injected(&build(InjectMode::Off)).is_empty(), "off adds nothing");
+        assert_eq!(injected(&build(InjectMode::Full)), ["西游记"], "full adds only the whole-pre-edit word");
         let both = injected(&build(InjectMode::Prefix));
         assert!(both.contains(&"西游记".to_string()) && both.contains(&"西门".to_string()), "{both:?}");
-        // off 时个人加分对引擎候选照常生效,只是不补入。
+        // With off, personal boost still applies to engine candidates; it only does not add words.
         let lex = Lexicon::in_memory(settings(InjectMode::Off, 0.0));
         learn(&lex, "xiyou", "洗油", 3);
         let merged = fuse(&multi(&lanes, Some(lex), vec![false]), "xiyou", None);
@@ -2198,10 +2198,10 @@ mod personal_tests {
         let lanes: [(&[&str], &[u32]); 2] = [(&XIYOU, &[5, 5, 5, 5]), (&XIYOU, &[5, 5, 5, 5])];
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "xiyou", "洗油", 4);
-        // 两路都自学习,系数 0:没有加分,顺序不变。
+        // Both lanes learn on their own, coefficient 0: no boost, order unchanged.
         let merged = fuse(&multi(&lanes, Some(lex.clone()), vec![true, true]), "xiyou", None);
         assert_eq!(texts(&merged), ["西游", "喜悠", "细游", "洗油"]);
-        // 系数 0.5:得分 4 × 0.5 = 2,刚好够最小加分,排到首项之后。
+        // Coefficient 0.5: score 4 × 0.5 = 2, just enough for the minimum boost, so it goes after the first item.
         let half = Lexicon::in_memory(settings(InjectMode::Full, 0.5));
         learn(&half, "xiyou", "洗油", 4);
         let merged = fuse(&multi(&lanes, Some(half), vec![true, true]), "xiyou", None);
@@ -2213,14 +2213,14 @@ mod personal_tests {
         let lanes: [(&[&str], &[u32]); 2] = [(&XIYOU, &[5, 5, 5, 5]), (&XIYOU, &[5, 5, 5, 5])];
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "xiyou", "洗油", 4);
-        // 只有第一路自学习:这个候选还有一个不学习的来源,拿全额加分。
+        // Only the first lane learns on its own: this candidate still has a source that does not learn, so it gets the full boost.
         let merged = fuse(&multi(&lanes, Some(lex), vec![true, false]), "xiyou", None);
         assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
     }
 
     #[test]
     fn unknown_backend_is_non_learning() {
-        // `learning` 比后端少(后端是组合开始后登记的,或者表是空的):没有记录的一路按不学习处理。
+        // `learning` has fewer entries than the backends (backends registered after the composition started, or the table is empty): a lane with no record is treated as not learning.
         let lanes: [(&[&str], &[u32]); 1] = [(&XIYOU, &[5, 5, 5, 5])];
         let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
         learn(&lex, "xiyou", "洗油", 4);

@@ -1,4 +1,4 @@
-//! gRPC 服务层:把 `Engine` 接到 `EngineService` 上,并在每个 RPC 前执行故障注入。
+//! gRPC service layer: connects `Engine` to `EngineService` and runs fault injection before each RPC.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use tonic::{Request, Response, Status};
 use crate::config::Faults;
 use crate::engine::Engine;
 
-/// 故障注入的执行点。每个 RPC 进入时调用一次:计数、等待固定延迟、判断是否按 N 次失败。
+/// Fault injection point. Called once when each RPC arrives: counts the call, waits for the fixed delay, and decides whether to fail after N calls.
 pub struct Gate {
     calls: AtomicU64,
     delay: Duration,
@@ -38,7 +38,7 @@ impl Gate {
         }
     }
 
-    /// 返回这次调用的序号(从 1 开始),供测试和日志核对。
+    /// Returns the sequence number of this call (starting at 1), for tests and log checks.
     pub async fn enter(&self) -> Result<u64, Status> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if !self.delay.is_zero() {
@@ -47,7 +47,7 @@ impl Gate {
         if let Some(limit) = self.fail_after_calls {
             if n > limit {
                 return Err(Status::unavailable(format!(
-                    "注入的故障:第 {n} 次调用超过配置的 {limit} 次后失败"
+                    "injected fault: call {n} is past the configured limit of {limit} calls"
                 )));
             }
         }
@@ -68,12 +68,12 @@ impl Service {
         }
     }
 
-    /// 未声明的能力返回 gRPC UNIMPLEMENTED(协议层面的失败,不是业务错误)。
+    /// An undeclared capability returns gRPC UNIMPLEMENTED (a protocol-level failure, not a business error).
     fn require(&self, capability: Capability) -> Result<(), Status> {
         if self.engine.declares(capability) {
             Ok(())
         } else {
-            Err(Status::unimplemented("后端未声明该能力"))
+            Err(Status::unimplemented("backend does not declare this capability"))
         }
     }
 }
@@ -106,7 +106,7 @@ impl EngineService for Service {
         let mut reply = self
             .engine
             .pinyin_key(&req.session_id, req.key.as_ref(), req.candidate_page_size);
-        // 批量按键(声明了 key-batch 才处理;没声明的后端忽略 more_keys):依次按下,只返回最后一次的结果。
+        // Batch keys (only processed when key-batch is declared; a backend that does not declare it ignores more_keys): press them in order and return only the last result.
         if self.engine.key_batch() {
             if !req.more_keys.is_empty() {
                 self.engine.note_batch();
@@ -230,7 +230,7 @@ impl EngineService for Service {
         self.gate.enter().await?;
         self.require(Capability::Speech)?;
         if !self.engine.speech_level_declared() {
-            return Err(Status::unimplemented("后端未声明输入电平"));
+            return Err(Status::unimplemented("backend does not declare input level"));
         }
         let req = request.into_inner();
         let outcome = match self.engine.speech_level(&req.session_id) {
@@ -249,7 +249,7 @@ impl EngineService for Service {
         self.gate.enter().await?;
         self.require(Capability::Pinyin)?;
         if !self.engine.supports_candidate_depth() {
-            return Err(Status::unimplemented("后端未声明读深能力"));
+            return Err(Status::unimplemented("backend does not declare candidate depth"));
         }
         let req = request.into_inner();
         let outcome = match self
@@ -270,7 +270,7 @@ impl EngineService for Service {
     ) -> Result<Response<SetVocabularyResponse>, Status> {
         self.gate.enter().await?;
         let Some(accepted) = self.engine.set_vocabulary(request.into_inner().phrases) else {
-            return Err(Status::unimplemented("后端未声明词表能力"));
+            return Err(Status::unimplemented("backend does not declare vocabulary"));
         };
         Ok(Response::new(SetVocabularyResponse {
             outcome: Some(set_vocabulary_response::Outcome::Result(

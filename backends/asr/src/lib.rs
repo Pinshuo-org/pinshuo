@@ -1,12 +1,12 @@
-//! 拼说语音适配后端(backends/asr)。
+//! Pinshuo speech adapter backend (backends/asr).
 //!
-//! taijie-ime 一族的语音识别服务(讯飞、本地 SenseVoice、Azure、Qwen3-ASR、Fun-ASR,豆包也有同样的接口)
-//! 在用户运行时目录里各开一个 Unix socket,讲同一套 JSON 行接口:`status`、`speech.press`、`speech.release`、
-//! `speech.poll`、`speech.ack`、`speech.cancel`(见 `doubao-input-service/doubao-input-service/references/socket-api.md`)。
-//! 本后端把其中一个服务按 `protocol/engine/engine.proto` 暴露为只有语音能力的后端。一个服务一个进程,
-//! 用 `--engine-id` 区分,Gateway 配置里各登记一项。
+//! The speech recognition services of the taijie-ime family (iFlytek, local SenseVoice, Azure, Qwen3-ASR, Fun-ASR; Doubao has the same interface)
+//! each open a Unix socket in the user's runtime directory and speak the same JSON-line interface: `status`, `speech.press`, `speech.release`,
+//! `speech.poll`, `speech.ack`, `speech.cancel` (see `doubao-input-service/doubao-input-service/references/socket-api.md`).
+//! This backend exposes one of these services, as a speech-only backend, through `protocol/engine/engine.proto`. One service per process,
+//! told apart by `--engine-id`; each is registered as one entry in the Gateway configuration.
 //!
-//! 与服务的约定:会话属于连接,所以每段语音单独开一条连接,直到确认、取消或失败;连接断开等于取消。
+//! Convention with the service: a session belongs to its connection, so each utterance opens its own connection, kept until it is confirmed, cancelled or fails; a dropped connection counts as a cancel.
 
 mod audio;
 pub mod config;

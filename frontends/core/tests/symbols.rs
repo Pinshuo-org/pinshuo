@@ -1,5 +1,5 @@
-//! 全角/半角、中文/英文标点(`pinshuo-symbols`)接进拼音控制器:没有组合时的符号键按设置转换并由控制器上屏,
-//! 组合中的标点仍归后端,字母和数字不受影响。设置的来源换成测试里的 `Cell`,不碰配置目录。
+//! Full-width/half-width and Chinese/English punctuation (`pinshuo-symbols`) wired into the pinyin controller: with no composition, symbol keys are converted per the setting and committed by the controller;
+//! punctuation during composition still belongs to the backend, and letters and digits are unaffected. The setting source is a `Cell` in the test, so the config directory is not touched.
 
 mod common;
 
@@ -20,7 +20,7 @@ fn mode(width: SymbolWidth, punct: PunctStyle) -> SymbolMode {
     SymbolMode { width, punct }
 }
 
-/// 控制器的符号模式来自返回的 `Cell`:改它等于在悬浮栏上点了按钮。
+/// The controller's symbol mode comes from the returned `Cell`: changing it is the same as clicking the button on the floating bar.
 fn with_mode(c: &Ctx, initial: SymbolMode) -> Rc<Cell<SymbolMode>> {
     let cell = Rc::new(Cell::new(initial));
     let source = cell.clone();
@@ -40,7 +40,7 @@ fn the_default_hands_every_symbol_back_to_the_application() {
         assert!(!c.ctl.key(sym), "{sym:#x}");
     }
     assert!(commits(&c).is_empty());
-    assert_eq!(c.gw.count("PinyinKey"), 0, "没有组合时符号键不发请求");
+    assert_eq!(c.gw.count("PinyinKey"), 0, "no request is sent for symbol keys without a composition");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn full_width_commits_the_fullwidth_form_including_shifted_symbols() {
     let c = Ctx::new();
     with_mode(&c, mode(SymbolWidth::Full, PunctStyle::English));
     for sym in [COMMA, PERIOD, BANG, LPAREN] {
-        assert!(c.ctl.key(sym), "{sym:#x} 被消费");
+        assert!(c.ctl.key(sym), "{sym:#x} consumed");
     }
     assert_eq!(commits(&c), ["，", "．", "！", "（"]);
     assert_eq!(c.gw.count("PinyinKey"), 0);
@@ -103,11 +103,11 @@ fn symbols_during_a_composition_still_go_to_the_backend() {
     with_mode(&c, mode(SymbolWidth::Full, PunctStyle::Chinese));
     c.type_ni(1);
     c.gw.pinyin_key.push(key_ok(result(Out::Unhandled, "", "ni", &NI, 0, 1)));
-    assert!(!c.ctl.key(COMMA), "后端说未处理,键交还应用");
-    assert_eq!(c.keys_sent().last(), Some(&0xBC), "逗号照常发给 Gateway");
-    assert!(commits(&c).is_empty(), "组合中不由控制器上屏符号");
-    assert!(!c.ctl.key(BANG), "没有虚拟键的符号不发请求");
-    assert_eq!(c.preedit(), "ni", "组合不变");
+    assert!(!c.ctl.key(COMMA), "backend says unhandled, key passed back to the application");
+    assert_eq!(c.keys_sent().last(), Some(&0xBC), "the comma is sent to the Gateway as usual");
+    assert!(commits(&c).is_empty(), "the controller does not commit symbols during composition");
+    assert!(!c.ctl.key(BANG), "symbols without a virtual key send no request");
+    assert_eq!(c.preedit(), "ni", "composition unchanged");
 }
 
 #[test]
@@ -131,10 +131,10 @@ fn streaming_commits_the_composition_then_the_converted_symbol() {
     assert!(c.ctl.key('n' as u32));
     assert!(c.ctl.key('i' as u32));
     assert!(c.ctl.composing() || c.ctl.streaming());
-    assert!(c.ctl.key(COMMA), "转换后的符号由控制器上屏,键被消费");
+    assert!(c.ctl.key(COMMA), "the converted symbol is committed by the controller, key consumed");
     let done = commits(&c);
     assert_eq!(done.last().map(String::as_str), Some("，"), "{done:?}");
-    assert!(done.len() >= 2, "组合先上屏,符号在后: {done:?}");
+    assert!(done.len() >= 2, "composition commits first, symbol after: {done:?}");
     assert!(!c.ctl.composing());
 }
 

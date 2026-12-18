@@ -1,4 +1,4 @@
-//! 集成测试共用的东西:假 Gateway、测试用适配层。每个测试文件只用其中一部分。
+//! Shared utilities for integration tests: a fake Gateway and a test adapter layer. Each test file uses only part of them.
 #![allow(dead_code)]
 
 pub mod fake_gateway;

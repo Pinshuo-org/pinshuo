@@ -1,10 +1,10 @@
-//! Windows 虚拟键码到 librime 键码(X11 keysym)的映射。
+//! Mapping from Windows virtual-key codes to librime key codes (X11 keysyms).
 //!
-//! Gateway 自己处理空格、数字 1 到 5、翻页和上下键,只把字母、退格、Esc、回车等转发给后端
-//! (见 `gateway/src/frontend/pinyin.rs`)。这里仍把它们都映射出来:后端不依赖 Gateway 的取舍。
-//! 没有映射的键返回 `None`,对应协议里的 UNHANDLED。
+//! The Gateway handles space, digits 1 to 5, paging and the arrow keys itself, and forwards only letters, backspace, Esc, Enter and similar keys to the backend
+//! (see `gateway/src/frontend/pinyin.rs`). All of them are still mapped here: the backend does not depend on the Gateway's choices.
+//! Keys without a mapping return `None`, corresponding to UNHANDLED in the protocol.
 
-/// librime 的修饰键掩码:Shift。
+/// librime modifier mask: Shift.
 pub const MASK_SHIFT: u32 = 1 << 0;
 
 pub const XK_BACKSPACE: u32 = 0xff08;
@@ -21,11 +21,11 @@ pub const XK_PAGE_DOWN: u32 = 0xff56;
 pub const XK_END: u32 = 0xff57;
 pub const XK_DELETE: u32 = 0xffff;
 
-/// 一个按键映射成 (librime 键码, 修饰键掩码)。Shift 加字母得到大写字母。
+/// Maps one key to (librime key code, modifier mask). Shift plus a letter gives the uppercase letter.
 pub fn rime_key(virtual_key: u32, shift: bool) -> Option<(u32, u32)> {
     let mask = if shift { MASK_SHIFT } else { 0 };
     let code = match virtual_key {
-        // 字母 A 到 Z:不带 Shift 是小写;带 Shift 是大写,掩码也带上(与 librime 前端的惯例一致)。
+        // Letters A to Z: without Shift they are lowercase; with Shift they are uppercase, and the mask is set too (consistent with librime frontend convention).
         0x41..=0x5A => {
             return Some(if shift {
                 (virtual_key, MASK_SHIFT)
@@ -33,7 +33,7 @@ pub fn rime_key(virtual_key: u32, shift: bool) -> Option<(u32, u32)> {
                 (virtual_key + 0x20, 0)
             })
         }
-        // 数字键:只在没有 Shift 时映射(Shift 加数字的符号随键盘布局变,不替前端猜)。
+        // Digit keys: mapped only without Shift (Shift plus a digit gives a symbol that depends on the keyboard layout, so it is not guessed on the frontend's behalf).
         0x30..=0x39 => {
             return if shift { None } else { Some((virtual_key, 0)) };
         }
@@ -51,14 +51,14 @@ pub fn rime_key(virtual_key: u32, shift: bool) -> Option<(u32, u32)> {
         0x27 => XK_RIGHT,
         0x28 => XK_DOWN,
         0x2E => XK_DELETE,
-        // VK_OEM_7(美式键盘的撇号):拼音里用来隔开音节,例如 xi'an。
+        // VK_OEM_7 (the apostrophe key on US keyboards): used in pinyin to separate syllables, e.g. xi'an.
         0xDE if !shift => 0x27,
         _ => return None,
     };
     Some((code, mask))
 }
 
-/// 这个键能不能开始一段组合。只有字母可以;其余键在没有组合时交还前端。
+/// Whether this key can start a composition. Only letters can; other keys are returned to the frontend when there is no composition.
 pub fn starts_composition(virtual_key: u32) -> bool {
     (0x41..=0x5A).contains(&virtual_key)
 }

@@ -1,14 +1,14 @@
-//! 测试用假界面辅助进程:一个 tonic `UiService` 服务端,监听 Unix socket,行为可调。对应 C++ 的 `frontends/common/tests/fake-helper.*`。
+//! Fake UI helper process for tests: a tonic `UiService` server listening on a Unix socket, with adjustable behavior. Corresponds to C++ `frontends/common/tests/fake-helper.*`.
 //!
-//! 它和真辅助进程(`frontends/ui`)说同一份契约 `protocol/ui/ui.proto`,所以前端走的是真实的流、Hello 和 SceneResult。
+//! It speaks the same contract, `protocol/ui/ui.proto`, as the real helper process (`frontends/ui`), so the frontend goes through the real stream, Hello and SceneResult.
 //!
-//! 可调:Hello 里的协议版本和各项能力;对每个带面板的 Scene 回 SHOWN、回 FAILED、或不回(用来测 200 毫秒规则);
-//! 主动推 CancelRequested 和 ChoicePicked;从服务端关流。记录收到的 Hello 和 Scene(只记测试要看的字段)。
+//! Adjustable: the protocol version and capabilities in Hello; for each Scene with a panel it replies SHOWN, replies FAILED, or does not reply (used to test the 200 ms rule);
+//! it actively pushes CancelRequested and ChoicePicked, and closes the stream from the server side. Records the Hello and Scene it receives (only the fields the tests check).
 //!
-//! 服务端跑在自己的 tokio 运行时里,测试本身是普通的 `#[test]`(前端核心的同步调用不能在运行时线程上调)。
+//! The server runs in its own tokio runtime, and the test itself is an ordinary `#[test]` (the frontend core's synchronous calls cannot be made on a runtime thread).
 //!
-//! 这个文件被两处用 `#[path]` 引入:各个集成测试,以及 `src/bin/pinshuo-fake-ui-helper.rs`
-//! (可执行版,用来测"前端拉起辅助进程"这一步)。所以它只用库的正常依赖,不用 dev 依赖。
+//! This file is included in two places with `#[path]`: each integration test, and `src/bin/pinshuo-fake-ui-helper.rs`
+//! (the executable version, used to test the step where the frontend launches the helper process). So it uses only the library's normal dependencies, not dev-dependencies.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 对带面板的 Scene 怎么回。
+/// How to reply to a Scene with a panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperReply {
     Shown,
@@ -42,7 +42,7 @@ pub enum HelperReply {
     Silent,
 }
 
-/// 多引擎通道(`VoicePanel.lanes`)的一项。
+/// One entry of the multi-engine lanes (`VoicePanel.lanes`).
 #[derive(Debug, Clone, Default)]
 pub struct SeenLane {
     pub engine_id: String,
@@ -51,10 +51,10 @@ pub struct SeenLane {
     pub level: f32,
 }
 
-/// 多引擎选择卡(`VoicePanel.choice`)。
+/// Multi-engine choice card (`VoicePanel.choice`).
 #[derive(Debug, Clone, Default)]
 pub struct SeenChoice {
-    /// 每项的引擎,用 `+` 连接。
+    /// Engines of each item, joined with `+`.
     pub engine_ids: Vec<String>,
     pub texts: Vec<String>,
     pub highlight: u32,
@@ -64,7 +64,7 @@ pub struct SeenChoice {
     pub differences: u32,
 }
 
-/// 选中率条的一项(`VoicePanel.record`)。
+/// One item of the selection rate bar (`VoicePanel.record`).
 #[derive(Debug, Clone, Default)]
 pub struct SeenRecord {
     pub engine_id: String,
@@ -87,21 +87,21 @@ pub struct SeenScene {
     pub outcome: i32,
     pub final_text: String,
     pub exit: i32,
-    // 候选卡片(has_card 时有效)。
+    // Candidate card (valid when has_card).
     pub card_preedit: String,
     pub card_run: String,
     pub card_texts: Vec<String>,
-    /// 每个候选的来源引擎,逗号连接。
+    /// Source engine of each candidate, joined with commas.
     pub card_sources: Vec<String>,
-    /// 每个拼音后端:"id" 在参与,"id!" 已退出。
+    /// Each pinyin backend: "id" means it takes part, "id!" means it has exited.
     pub card_lanes: Vec<String>,
     pub card_preferred: i32,
     pub card_highlight: u32,
-    /// 分段条(流式分段输入):每段 "文字" + 状态后缀:"?" 还在等结果,"*" 光标所在的段。
+    /// Segment bar (streaming segmented input): each segment is "text" plus a status suffix: "?" still waiting for a result, "*" the segment the cursor is on.
     pub card_segments: Vec<String>,
 }
 
-/// 收到的 Placement,以及它之前已经收到几个 Scene(用来检查"先位置后 Scene")。
+/// The Placement received, and how many Scenes had been received before it (used to check "position before Scene").
 #[derive(Debug, Clone, Default)]
 pub struct SeenPlacement {
     pub known: bool,
@@ -112,7 +112,7 @@ pub struct SeenPlacement {
     pub scenes_before: usize,
 }
 
-/// 收到的 ServiceOverview(托盘状态):gateway 的取值(`ui::GatewayLink`),以及能力、后端的数量和后端标识。
+/// The ServiceOverview (tray status) received: the gateway value (`ui::GatewayLink`), plus the number of capabilities and backends and the backend identifiers.
 #[derive(Debug, Clone, Default)]
 pub struct SeenOverview {
     pub gateway: i32,
@@ -121,7 +121,7 @@ pub struct SeenOverview {
     pub detail: String,
 }
 
-/// 收到的 Toolbar。
+/// The Toolbar received.
 #[derive(Debug, Clone, Default)]
 pub struct SeenToolbar {
     pub active: bool,
@@ -139,30 +139,30 @@ struct Record {
     frontend_id: String,
 }
 
-/// 当前流的出口:推消息、让流结束。
+/// Output of the current stream: pushes messages and ends the stream.
 struct StreamHandle {
     id: u64,
     out: mpsc::UnboundedSender<Result<HelperMessage, Status>>,
     cancel: Arc<Notify>,
 }
 
-/// 假辅助进程的共享状态。可调的开关是公开的原子量,测试里直接 `helper.tray.store(false, SeqCst)`。
+/// Shared state of the fake helper process. The adjustable switches are public atomics; tests set them directly, e.g. `helper.tray.store(false, SeqCst)`.
 pub struct State {
-    /// Hello 里的协议版本(影响之后的新连接)。
+    /// Protocol version in Hello (affects later new connections).
     pub version: AtomicU32,
     pub overlay: AtomicBool,
     pub caret_follow: AtomicBool,
-    /// Hello 里的 `locates_system_popup`(Wayland + KWin)。
+    /// `locates_system_popup` in Hello (Wayland + KWin).
     pub locates_popup: AtomicBool,
-    /// Hello 里的 `toolbar`(能显示悬浮工具栏)。
+    /// `toolbar` in Hello (can show the floating toolbar).
     pub toolbar: AtomicBool,
-    /// Hello 里的 `settings_panel`。
+    /// `settings_panel` in Hello.
     pub settings_panel: AtomicBool,
-    /// Hello 里的 `tray`(能在托盘显示服务状态)。
+    /// `tray` in Hello (can show service status in the tray).
     pub tray: AtomicBool,
-    /// Hello 里的 `segment_pick`(带分段条的候选卡能被鼠标点选)。
+    /// `segment_pick` in Hello (a candidate card with a segment bar can be picked with the mouse).
     pub segment_pick: AtomicBool,
-    /// 为真时收到 Hello 不回 HelperHello(模拟卡住的辅助进程;前端等 1 秒后放弃)。
+    /// When true, a Hello received gets no HelperHello back (simulates a stuck helper process; the frontend gives up after 1 second).
     pub no_hello: AtomicBool,
     reply: AtomicU8,
     record: Mutex<Record>,
@@ -193,7 +193,7 @@ impl State {
         }
     }
 
-    /// 对之后每个带面板的 Scene 的回法。
+    /// How to reply to each later Scene with a panel.
     pub fn set_reply(&self, reply: HelperReply) {
         self.reply.store(reply as u8, Ordering::SeqCst);
     }
@@ -206,32 +206,32 @@ impl State {
         }
     }
 
-    /// 给当前流推一个 `CancelRequested`。返回是否有流可推。
+    /// Pushes a `CancelRequested` on the current stream. Returns whether there is a stream to push to.
     pub fn push_cancel(&self) -> bool {
         self.push(HelperBody::CancelRequested(CancelRequested {}))
     }
 
-    /// 给当前流推一个 `LanePicked`(模拟识别中鼠标点了对比面板的第 `index` 路通道)。返回是否有流可推。
+    /// Pushes a `LanePicked` on the current stream (simulates a mouse click on lane `index` of the comparison panel during recognition). Returns whether there is a stream to push to.
     pub fn push_lane_picked(&self, scene_seq: u64, index: u32) -> bool {
         self.push(HelperBody::LanePicked(LanePicked { scene_seq, index }))
     }
 
-    /// 给当前流推一个 `ChoicePicked`(模拟鼠标点了选择卡的第 `index` 项)。`scene_seq` 是 Scene 的 seq。返回是否有流可推。
+    /// Pushes a `ChoicePicked` on the current stream (simulates a mouse click on item `index` of the choice card). `scene_seq` is the Scene seq. Returns whether there is a stream to push to.
     pub fn push_choice_picked(&self, scene_seq: u64, index: u32) -> bool {
         self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index }))
     }
 
-    /// 给当前流推一个 `SegmentPicked`(模拟鼠标点了分段条的第 `index` 段)。返回是否有流可推。
+    /// Pushes a `SegmentPicked` on the current stream (simulates a mouse click on segment `index` of the segment bar). Returns whether there is a stream to push to.
     pub fn push_segment_picked(&self, scene_seq: u64, index: u32) -> bool {
         self.push(HelperBody::SegmentPicked(SegmentPicked { scene_seq, index }))
     }
 
-    /// 给当前流推一个 `CandidatePicked`(模拟鼠标点了候选页的一行)。返回是否有流可推。
+    /// Pushes a `CandidatePicked` on the current stream (simulates a mouse click on a row of the candidate page). Returns whether there is a stream to push to.
     pub fn push_candidate_picked(&self, scene_seq: u64, index_in_page: u32, snapshot: u64) -> bool {
         self.push(HelperBody::CandidatePicked(CandidatePicked { scene_seq, index_in_page, snapshot }))
     }
 
-    /// 给当前流推一个 `SceneResult`(`HelperReply::Silent` 时用来补一个迟到的回话)。返回是否有流可推。
+    /// Pushes a `SceneResult` on the current stream (used with `HelperReply::Silent` to send a late reply). Returns whether there is a stream to push to.
     pub fn push_scene_result(&self, seq: u64, state: DisplayState, failure: DisplayFailure) -> bool {
         self.push(HelperBody::SceneResult(SceneResult { seq, state: state as i32, failure: failure as i32 }))
     }
@@ -243,19 +243,19 @@ impl State {
         }
     }
 
-    /// 服务端关掉当前流(模拟辅助进程崩溃或退出)。
+    /// Server closes the current stream (simulates the helper process crashing or exiting).
     pub fn drop_stream(&self) {
         if let Some(handle) = lock(&self.current).as_ref() {
             handle.cancel.notify_one();
         }
     }
 
-    /// 到目前为止开过几条流(握手成功的)。
+    /// Number of streams opened so far (that completed the handshake).
     pub fn streams(&self) -> i32 {
         self.streams.load(Ordering::SeqCst)
     }
 
-    /// 收到过几个 `FrontendHello`。
+    /// Number of `FrontendHello` messages received.
     pub fn hello_count(&self) -> i32 {
         self.hellos.load(Ordering::SeqCst)
     }
@@ -276,7 +276,7 @@ impl State {
         lock(&self.record).toolbars.clone()
     }
 
-    /// 收到的 `OpenSettings`,每条是它的 page。
+    /// `OpenSettings` received; each entry is its page.
     pub fn opened_settings(&self) -> Vec<String> {
         lock(&self.record).opened_settings.clone()
     }
@@ -289,7 +289,7 @@ impl State {
         lock(&self.record).frontend_id.clone()
     }
 
-    /// 记录里是否出现过 `needle`(隐私检查用:草稿、预编辑、累计行)。
+    /// Whether `needle` appeared in the record (privacy check: drafts, preedit, cumulative lines).
     pub fn any_content_in(&self, needle: &str) -> bool {
         lock(&self.record)
             .scenes
@@ -371,7 +371,7 @@ impl UiService for Service {
         let mut inbound = request.into_inner();
         let (out, rx) = mpsc::unbounded_channel::<Result<HelperMessage, Status>>();
         tokio::spawn(async move {
-            // 第一条必须是 Hello。
+            // The first message must be Hello.
             let hello = match inbound.message().await {
                 Ok(Some(FrontendMessage { message: Some(FrontendBody::Hello(hello)) })) => hello,
                 _ => {
@@ -403,7 +403,7 @@ impl UiService for Service {
                 })),
             }));
             }
-            // 版本不同时不主动关流:一个不管版本的辅助进程,前端必须自己关。
+            // When versions differ, do not close the stream proactively: a helper that ignores the version must be closed by the frontend itself.
             loop {
                 let message = tokio::select! {
                     message = inbound.message() => message,
@@ -467,7 +467,7 @@ impl UiService for Service {
                             break;
                         }
                     }
-                    // Hello 重复、Appearance:假辅助进程不关心。
+                    // Repeated Hello and Appearance: the fake helper process does not care.
                     _ => {}
                 }
             }
@@ -480,7 +480,7 @@ impl UiService for Service {
     }
 }
 
-/// 一个正在监听的假辅助进程。销毁时关掉服务、删掉 socket 文件。
+/// A listening fake helper process. On drop, it shuts down the service and deletes the socket file.
 pub struct FakeHelper {
     state: Arc<State>,
     socket: PathBuf,
@@ -496,7 +496,7 @@ impl std::ops::Deref for FakeHelper {
 }
 
 impl FakeHelper {
-    /// 监听 `socket_path`(绝对路径)。失败返回 `None`。路径上已有的旧 socket 文件会被换掉(与 gRPC 的 Unix 监听一致)。
+    /// Listens on `socket_path` (absolute path). Returns `None` on failure. An old socket file already at the path is replaced (consistent with gRPC Unix listening).
     pub fn start(socket_path: &Path) -> Option<FakeHelper> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -534,13 +534,13 @@ impl FakeHelper {
 
 impl Drop for FakeHelper {
     fn drop(&mut self) {
-        // 先结束所有流(模拟进程退出),否则优雅关闭会一直等它们。
+        // End all streams first (simulates process exit), otherwise graceful shutdown waits for them.
         self.state.drop_stream();
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
         if let Some(runtime) = self.runtime.take() {
-            // 有截止时间:不再等就直接丢掉运行时,连接随之断开。
+            // Has a deadline: when waiting stops, drop the runtime directly; the connection is cut with it.
             runtime.shutdown_timeout(Duration::from_millis(500));
         }
         let _ = std::fs::remove_file(&self.socket);

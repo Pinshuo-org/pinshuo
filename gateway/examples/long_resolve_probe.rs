@@ -1,13 +1,13 @@
-//! 经 Gateway 量"整段解析"的端到端效果:一段 n 个字母(流式分段,`PinyinResolve`)要多久出第一个结果、多久全部返回,
-//! 各后端哪些赶上了(`lanes` 里的状态),首选候选有多长。和 `long_input_probe`(直连后端)互补:这里看的是 Gateway 的限时、排队和融合。
+//! End-to-end effect of whole-buffer resolution through the Gateway: for a run of n letters (streamed in segments, `PinyinResolve`), how long until the first result and how long until everything returns,
+//! which backends kept up (the states in `lanes`), and how long the top candidate is. Complements `long_input_probe` (direct to backends): this one shows the Gateway's deadlines, queueing and fusion.
 //!
 //! ```text
 //! cargo run --release -p pinshuo-gateway --example long_resolve_probe -- \
 //!     --addr unix:/run/user/1000/pinshuo/gateway.sock --rounds 3
 //! ```
 //!
-//! 输入是一句固定的测试拼音(`--text` 可改),按 `--lengths` 取前 n 个字母(上限 64,Gateway 拒绝更长的)。
-//! 每个长度每轮发一次请求,等到 `done` 或超时。输出只含时间、状态和测试句的候选。
+//! The input is a fixed test pinyin sentence (`--text` can change it); `--lengths` takes the first n letters (cap 64; the Gateway rejects longer ones).
+//! Each length sends one request per round and waits for `done` or a timeout. Output only has times, status and candidates for the test sentence.
 
 use std::time::{Duration, Instant};
 
@@ -35,14 +35,14 @@ struct Cli {
     text: String,
     #[arg(long, default_value = "8,16,24,32,40,48,56,64", value_delimiter = ',')]
     lengths: Vec<usize>,
-    /// 每个请求等多久(毫秒)
+    /// How long to wait for each request (milliseconds)
     #[arg(long, default_value_t = 6000)]
     wait_ms: u64,
-    /// 像打字那样逐个字母追加:同一段、修订递增、字母从 1 个长到 `--lengths` 里最大的那个,每次等到 `done` 再发下一个。
-    /// 只打印 `--lengths` 里的长度。不加这个参数时每个长度是独立的一段(各自从头解析)。
+    /// Appends letters one at a time as if typing: same segment, revision increasing, letters growing from 1 up to the largest in `--lengths`, waiting for `done` before sending the next.
+    /// Only prints the lengths in `--lengths`. Without this flag each length is independent (each parses from scratch).
     #[arg(long)]
     typing: bool,
-    /// 请求之间停多久(毫秒)
+    /// How long to pause between requests (milliseconds)
     #[arg(long, default_value_t = 800)]
     gap_ms: u64,
 }
@@ -50,7 +50,7 @@ struct Cli {
 async fn connect(addr: &str) -> Result<Channel, String> {
     let path = addr
         .strip_prefix("unix:")
-        .ok_or("只支持 unix:/绝对路径")?
+        .ok_or("only unix:/absolute paths are supported")?
         .to_string();
     Endpoint::try_from("http://[::]:50051")
         .map_err(|e| e.to_string())?
@@ -86,8 +86,8 @@ async fn main() -> Result<(), String> {
         .into_inner();
 
     println!(
-        "{:>5} {:>3} {:>9} {:>9} {:>5} {:>5}  各路状态(.=到 x=被放弃 ?=其他)",
-        "字母", "轮", "首结果ms", "全部ms", "候选", "首选字"
+        "{:>5} {:>3} {:>9} {:>9} {:>5} {:>5}  lane states (.=done x=dropped ?=other)",
+        "letters", "round", "first_ms", "all_ms", "cands", "top"
     );
     let mut revision = 0u64;
     for round in 1..=cli.rounds {
@@ -127,7 +127,7 @@ async fn main() -> Result<(), String> {
                 reply.outcome,
                 Some(pinyin_resolve_response::Outcome::Accepted(_))
             ) {
-                println!("{n:>5} {round:>3}  被拒绝:{:?}", reply.outcome);
+                println!("{n:>5} {round:>3}  rejected: {:?}", reply.outcome);
                 continue;
             }
             previous = revision;
@@ -181,7 +181,7 @@ async fn main() -> Result<(), String> {
                         lanes.join(" "),
                     )
                 }
-                None => (0, 0, "无事件".to_string()),
+                None => (0, 0, "no events".to_string()),
             };
             if show {
                 println!(

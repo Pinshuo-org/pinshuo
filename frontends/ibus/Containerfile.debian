@@ -1,8 +1,8 @@
-# DEB 打包检查的镜像:Debian 13 上构建纯 Rust 的 IBus 引擎、出 DEB、装进系统跑真实的 ibus-daemon。
-# 要在 Debian 系环境里才能用 dpkg-shlibdeps 算出共享库依赖,所以 DEB 单独用这个镜像,与 Fedora 的镜像分开。
-# 不再有 gRPC、protobuf、C++ 编译器;要的是 Rust 工具链、cmake(只当安装和打包驱动)和 libibus 的开发包。
-# Rust 用 rustup 装:glib-rs 0.22 要 rustc 1.92 以上,Debian 13 自带的 1.85 不够。
-# 构建:frontends/ibus/tests/package-deb.sh(脚本会调用 podman build)。
+# DEB packaging check image: builds the pure-Rust IBus engine on Debian 13, produces the DEB, installs it into the system and runs a real ibus-daemon.
+# Shared-library dependencies are computed with dpkg-shlibdeps, which needs a Debian-family environment, so DEB uses this image separately from the Fedora image.
+# No gRPC, protobuf or C++ compiler any more; it needs the Rust toolchain, cmake (only as the install and packaging driver) and the libibus development package.
+# Rust is installed with rustup: glib-rs 0.22 needs rustc 1.92 or newer, and the 1.85 that ships with Debian 13 is not enough.
+# Build: frontends/ibus/tests/package-deb.sh (the script calls podman build).
 FROM docker.io/library/debian:stable-slim
 
 RUN apt-get update \

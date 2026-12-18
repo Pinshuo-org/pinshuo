@@ -1,31 +1,31 @@
-# 0014 多拼音后端的前端呈现:谁给出了候选、谁在参与、优选为什么是它
+# 0014 Frontend Presentation of Multiple Pinyin Backends: Who Gave the Candidate, Who Is Participating, and Why the Preferred Item Is Preferred
 
-状态:已接受(2026-12-08)。补充 0009(多拼音后端),与 0007 的多引擎语音界面(引擎配色、引擎条)对应。
+Status: Accepted (2026-12-08). Supplements ADR 0009 (multiple pinyin backends), and corresponds to the multi-engine voice interface of ADR 0007 (engine colors, engine bar).
 
-## 背景
+## Context
 
-0009 让 Gateway 同时问几个拼音后端并融合候选,但前端收到的 `CandidatePage` 只有文字。多路并行在界面上看不出来:哪个引擎给出了哪个候选、谁中途退出了、第一项为什么是第一项,用户和测试都看不到。多路并行带来的信息(多个引擎一致 = 更可信;某个引擎掉线 = 候选变少)没有用上。
+ADR 0009 has the Gateway ask several pinyin backends at once and fuse their candidates, but the `CandidatePage` the frontend receives carries only text. The parallel lanes are invisible on the interface: which engine gave which candidate, who dropped out partway, and why the first item is first are not visible to either the user or the tests. The information that parallelism brings (several engines agreeing = more trustworthy; one engine dropping = fewer candidates) goes unused.
 
-候选卡片是每个键都会重画的界面,所以呈现只能是常驻、安静、对得齐的;动效只留给"参与状态变了"的那一刻。
+The candidate card is a UI that is redrawn on every keystroke, so the presentation can only be persistent, quiet, and aligned; motion is reserved for the moment that "participation changes."
 
-## 决定
+## Decision
 
-1. **契约:`CandidatePage` 新增三个可选字段(都是新字段号,单后端时为空)。**
-   - `sources`(8,`repeated CandidateSources`):与 `texts` 等长,每项是给出该候选的引擎 id,按引擎优先级排列。长度与 `texts` 不符一律当作没有。
-   - `lanes`(9,`repeated PinyinLane`):每个配置的拼音后端一项,按配置顺序。状态 `ACTIVE`(这一段组合里在参与)或 `DROPPED`(退出:太慢、结果不一致、断开、不可用)。**已退出的后端也在里面**,界面才能把"谁退出了"画出来。
-   - `preferred`(10,`PreferredReason`):第一项(优选)的缘由。`ANCHOR` 是锚定引擎自己的第一项;`CONSENSUS` 是严格多于一半的引擎都把另一个候选排第一、取代了锚定引擎的第一项(决策 0009 第 4 条的例外)。只剩一路时是 `UNSPECIFIED`:没有"优选"可言。
-   界面协议 `protocol/ui` 复用 `CandidatePage`,所以不需要改它。字段里只有引擎 id,没有拼音和候选以外的内容。
-2. **Gateway:`Composition.note`。** 每次融合(`pinyin_multi::rebuild`)同时算出来源、各路状态和优选缘由,`candidate_page()` 带上。翻页、选词后的结果、重新融合都带着同一份。单后端路径的 `note` 恒为 `None`,发出去的页与以前一字节不差。
-3. **界面(辅助进程)只在 `lanes` 至少两项时画多后端的样子。** 来源数与候选数对不上时不画圆点,宁可缺也不标错。
-   - **圆点矩阵**:每个候选行右侧,每个配置的引擎固定一列。实心 = 它给出了这个候选,空心 = 它在参与但没给出,短横 = 它已退出。顺序和底部引擎条一致,所以同一个引擎在每一行都在同一列,一眼可以竖着读。所有参与的引擎都给出的候选,圆点后面有一圈淡淡的强调色托底(共识)。颜色沿用语音多引擎的引擎配色,加上搜狗、万象、讯飞拼音;浅色卡片上把亮色压暗,保证对比度。
-   - **优选标签**:只在第一页的第一项上,"优选 · 主引擎"(中性)或"优选 · 多数一致"(强调色)。
-   - **引擎条**:卡片底部,每路一个芯片。高亮哪一行,给出它的引擎的芯片就亮,其余变暗;已退出的写"退出"。这是唯一和按键联动的地方,高亮上下移动时可以看到每个候选的支持者。
-   - **一次动效**:引擎中途退出时,它的芯片抖一下;重新加入时弹一下。只在同一段连续输入里、已有旧名单可比时才播,每个键不播。"减弱动效"时不播。
-   - 读屏:卡片的 `Accessible.description` 带"多路并行:A、B 参与;C 已退出"。
-4. **不做**:候选行的文字不变色、不重排、不加快捷键;不把单个引擎的原始排序展示出来(协议里没有它,0009 也没有保存);不在界面里让用户选"信哪个引擎"(权重配置见 0009 的后果)。
+1. **Contract: `CandidatePage` gains three optional fields (all new field numbers; empty with a single backend).**
+   - `sources` (8, `repeated CandidateSources`): the same length as `texts`; each entry is the IDs of the engines that gave that candidate, ordered by engine priority. A length that does not match `texts` is treated as absent.
+   - `lanes` (9, `repeated PinyinLane`): one entry per configured pinyin backend, in configuration order. The state is `ACTIVE` (participating in this composition segment) or `DROPPED` (left: too slow, inconsistent results, disconnected, or unavailable). **Dropped backends are included**, so the interface can show who left.
+   - `preferred` (10, `PreferredReason`): the reason for the first item (the preferred item). `ANCHOR` means it is the anchor engine's own first item; `CONSENSUS` means that more than half of the engines strictly ranked another candidate first, replacing the anchor engine's first item (the exception in item 4 of ADR 0009). When only one lane remains it is `UNSPECIFIED`: there is no "preferred" to speak of.
+   The interface protocol `protocol/ui` reuses `CandidatePage`, so it does not need to change. The fields carry only engine IDs, with no content beyond pinyin and candidates.
+2. **Gateway: `Composition.note`.** Each fusion (`pinyin_multi::rebuild`) also computes the sources, the lane states, and the reason for the preferred item, and `candidate_page()` carries them. Paging, results after a selection, and re-fusion all carry the same data. For the single-backend path, `note` is always `None`, and the page sent out is byte-for-byte identical to before.
+3. **Interface (helper process): draw the multi-backend form only when `lanes` has at least two entries.** When the number of sources does not match the number of candidates, no dots are drawn; it is better to omit than to mislabel.
+   - **Dot matrix**: to the right of each candidate row, each configured engine has a fixed column. Filled = this engine gave this candidate; hollow = it is participating but did not give it; a dash = it has dropped out. The order matches the engine bar at the bottom, so the same engine sits in the same column on every row and can be read vertically at a glance. A candidate that all participating engines gave gets a faint accent-color backing behind its dots (consensus). Colors follow the voice multi-engine palette, with Sogou, Wanxiang, and Xunfei pinyin added; on light cards the bright colors are darkened to keep contrast.
+   - **Preferred label**: only on the first item of the first page, reading "Preferred · main engine" (neutral) or "Preferred · majority agreement" (accent color).
+   - **Engine bar**: at the bottom of the card, one chip per lane. When a row is highlighted, the chips of the engines that gave it light up and the others dim; a dropped engine is marked "dropped." This is the only place linked to key presses: as the highlight moves up and down, you can see each candidate's supporters.
+   - **One motion**: when an engine drops out partway, its chip shakes once; when it rejoins, it pops once. It plays only within the same continuous input segment, when an earlier roster exists to compare against, and not on every keystroke. Nothing plays when "reduce motion" is set.
+   - Screen readers: the card's `Accessible.description` includes "multiple lanes: A and B participating; C dropped."
+4. **Not done**: candidate text is not recolored, reordered, or given shortcuts; the raw ranking of an individual engine is not displayed (the protocol does not carry it, and ADR 0009 did not save it); the interface does not let the user choose "which engine to trust" (weight configuration is in the consequences of ADR 0009).
 
-## 后果
+## Consequences
 
-- 要付出:`CandidatePage` 每页多几十字节;候选行右侧多出一块固定宽度(每路约 14 像素,外加给"空格"标签留的位置),卡片在多后端时更宽;底部多一行引擎条,卡片比单后端高一行(单后端只有一页时本来没有这一行)。
-- 这一行引擎条在卡片宽度上会参与计算,三路引擎时不超过 `cardMaxW`(560)。引擎名很长或很多(超过 6 路)时界面只取前 6 路。
-- 验证情况:`gateway/tests/client_multi_pinyin.rs` 四个新测试(来源、多数一致、退出标记、单后端不带);`frontends/common/tests/voice-core-harness.cpp` 的 `card-pinyin-sources`(经 C++ 前端原样进 Scene);`frontends/ui` 的会话测试截图和 `view.rs` 单元测试。**没有在真实的多个拼音引擎和真实桌面上看过**:截图来自 Qt offscreen 软件渲染,动效(抖动、弹出)只验证了触发条件,没有逐帧看过。
+- Costs: `CandidatePage` grows by a few dozen bytes per page; a fixed-width block appears to the right of each candidate row (about 14 pixels per lane, plus space for the "space" label), and the card is wider with multiple backends; a row for the engine bar is added at the bottom, making the card one row taller than with a single backend (with a single backend and a single page, that row did not exist before).
+- The engine bar row takes part in the card width calculation and does not exceed `cardMaxW` (560) with three engines. If engine names are very long or there are many (more than six lanes), the interface takes only the first six.
+- Verification: four new tests in `gateway/tests/client_multi_pinyin.rs` (sources, majority agreement, dropped markers, single backend not carrying them); `card-pinyin-sources` in `frontends/common/tests/voice-core-harness.cpp` (passed through unchanged into the Scene via the C++ frontend); the session test screenshots of `frontends/ui` and the unit tests of `view.rs`. **Not seen with real multiple pinyin engines or on a real desktop**: the screenshots come from Qt offscreen software rendering, and the motion (shake, pop) was verified only for its trigger conditions, not checked frame by frame.

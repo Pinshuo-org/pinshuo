@@ -1,47 +1,47 @@
 #!/usr/bin/env bash
 #
-# 本机(KDE Wayland + fcitx5)上稳定地安装和重启拼说 fcitx5 插件。
+# Installs and restarts the Pinshuo fcitx5 plugins reliably on this machine (KDE Wayland + fcitx5).
 #
-# 用法: frontends/fcitx5/scripts/pinshuo-fcitx5.sh <子命令> [选项]
+# Usage: frontends/fcitx5/scripts/pinshuo-fcitx5.sh <subcommand> [options]
 #
 #   install [--force] [--no-restart]
-#       在 Fedora 容器里构建三个插件库,备份并替换本机生效的库,检查依赖,最后重启 fcitx5。
-#       --force       库没有变化也照样替换
-#       --no-restart  只安装,不重启
+#       Builds the three plugin libraries in a Fedora container, backs up and replaces the libraries in effect locally, checks dependencies, and finally restarts fcitx5.
+#       --force       replace even if the libraries have not changed
+#       --no-restart  install only, do not restart
 #   restart
-#       稳定地重启 fcitx5:确认 Gateway 在、环境变量在,用 DBus 激活启动,
-#       再让 KWin 重新拉起 fcitx5-wayland-launcher,最后检查插件加载。
+#       Restarts fcitx5 reliably: checks that the Gateway is up and the environment variable is set, starts it via DBus activation,
+#       then has KWin relaunch fcitx5-wayland-launcher, and finally checks that the plugins load.
 #   install-ui [--force] [--no-restart]
-#       在容器里构建界面辅助进程 pinshuo-ui(Rust + Qt),备份并替换本机生效的二进制,
-#       把 PINSHUO_UI_BIN 写进 systemd 用户环境,重启辅助进程并确认套接字由这个二进制持有。
+#       Builds the UI helper process pinshuo-ui (Rust + Qt) in a container, backs up and replaces the binary in effect locally,
+#       writes PINSHUO_UI_BIN into the systemd user environment, restarts the helper process, and confirms the socket is held by this binary.
 #   restart-ui
-#       只重启界面辅助进程(不动 fcitx5)。
+#       Restarts only the UI helper process (fcitx5 is untouched).
 #   status
-#       只读:显示进程、启动器、环境、已安装的库和二进制、语音键。
-#   rollback [备份目录]
-#       把库换回上一次 install 前的备份(默认最近一个 bak-YYYYmmdd-HHMMSS),然后重启。
-#   rollback-ui [备份文件]
-#       把 pinshuo-ui 换回上一次 install-ui 前的备份(默认最近一个 pinshuo-ui.bak-YYYYmmdd-HHMMSS),然后重启辅助进程。
+#       Read-only: shows processes, launcher, environment, installed libraries and binaries, and the voice key.
+#   rollback [backup dir]
+#       Switches the libraries back to the backup from before the last install (default: the latest bak-YYYYmmdd-HHMMSS), then restarts.
+#   rollback-ui [backup file]
+#       Switches pinshuo-ui back to the backup from before the last install-ui (default: the latest pinshuo-ui.bak-YYYYmmdd-HHMMSS), then restarts the helper process.
 #
-# 为什么要有这个脚本(都是实际踩过的):
-#   1. 本机生效的是 ~/.local/share/pinshuo/fcitx5/ 里的库(addon 配置里 Library= 是绝对路径),
-#      装 RPM 到 /usr/lib64/fcitx5 不会让新代码生效。
-#   2. 不能手动 `fcitx5 -d`、`fcitx5 -r`:手动起的进程没有 PINSHUO_GATEWAY_ADDR,拼说插件加载失败,
-#      fcitx5 保存时还会把拼说从 ~/.config/fcitx5/profile 里删掉。要让 DBus 激活成 systemd 服务,环境来自 systemd 用户环境。
-#   3. 杀掉 fcitx5 会让 fcitx5-wayland-launcher 退出,KWin 不会自己拉起它,Wayland 应用里就打不出字。
-#      重新拉起要改 kwinrc 的 InputMethod 并让 KWin 收到配置变更通知(kwriteconfig6 --notify)。
-#   4. 界面辅助进程由 fcitx5 按需拉起(`pinshuo-ui --listen $XDG_RUNTIME_DIR/pinshuo-ui.sock`),默认走 PATH,
-#      会找到 /usr/bin 里的 RPM 版;套接字被旧进程占着时,装了新二进制也不会生效。
+# Why this script exists (all of these were real pitfalls):
+#   1. The libraries in effect locally are in ~/.local/share/pinshuo/fcitx5/ (Library= in the addon configuration is an absolute path),
+#      so installing the RPM into /usr/lib64/fcitx5 does not make new code take effect.
+#   2. Do not start fcitx5 by hand with `fcitx5 -d` or `fcitx5 -r`: a hand-started process has no PINSHUO_GATEWAY_ADDR, so the Pinshuo plugin fails to load,
+#      and fcitx5 also removes Pinshuo from ~/.config/fcitx5/profile when it saves. For DBus activation to run as a systemd service, the environment must come from the systemd user environment.
+#   3. Killing fcitx5 makes fcitx5-wayland-launcher exit, and KWin does not relaunch it by itself, so no text can be typed into Wayland applications.
+#      Relaunching requires changing InputMethod in kwinrc and having KWin receive the configuration change notification (kwriteconfig6 --notify).
+#   4. fcitx5 starts the UI helper process on demand (`pinshuo-ui --listen $XDG_RUNTIME_DIR/pinshuo-ui.sock`); by default it is found via PATH,
+#      which finds the RPM version in /usr/bin; while an old process holds the socket, installing a new binary has no effect.
 #
-# 环境变量(都有默认值):
-#   PINSHUO_FCITX5_DIR      本机插件目录,默认 $XDG_DATA_HOME/pinshuo/fcitx5
-#   PINSHUO_RUN_DIR         Gateway 套接字目录,默认 $XDG_RUNTIME_DIR/pinshuo
-#   PINSHUO_GATEWAY_ADDR    Gateway 地址,默认 unix:$PINSHUO_RUN_DIR/gateway.sock
-#   PINSHUO_FCITX5_IMAGE    构建镜像,默认 pinshuo-fcitx5-test
-#   PINSHUO_FCITX5_CARGO_VOLUME  cargo 下载缓存的命名卷,默认 pinshuo-fcitx5-cargo(构建 Rust 核心要联网下载 crate,缓存后可离线)
-#   PINSHUO_UI_DIR          辅助进程目录,默认 $XDG_DATA_HOME/pinshuo/ui(二进制 pinshuo-ui 放这里)
-#   PINSHUO_UI_IMAGE        辅助进程构建镜像,默认 pinshuo-ui-probe
-#   PINSHUO_UI_TARGET_VOLUME  cargo 目标目录的命名卷,默认 pinshuo-ui-target-rpm(与 frontends/ui/tests/run-in-container.sh package 共用 release 缓存)
+# Environment variables (all have defaults):
+#   PINSHUO_FCITX5_DIR      local plugin directory, default $XDG_DATA_HOME/pinshuo/fcitx5
+#   PINSHUO_RUN_DIR         Gateway socket directory, default $XDG_RUNTIME_DIR/pinshuo
+#   PINSHUO_GATEWAY_ADDR    Gateway address, default unix:$PINSHUO_RUN_DIR/gateway.sock
+#   PINSHUO_FCITX5_IMAGE    build image, default pinshuo-fcitx5-test
+#   PINSHUO_FCITX5_CARGO_VOLUME  named volume for the cargo download cache, default pinshuo-fcitx5-cargo (building the Rust core downloads crates over the network; once cached, it works offline)
+#   PINSHUO_UI_DIR          helper process directory, default $XDG_DATA_HOME/pinshuo/ui (the pinshuo-ui binary goes here)
+#   PINSHUO_UI_IMAGE        helper process build image, default pinshuo-ui-probe
+#   PINSHUO_UI_TARGET_VOLUME  named volume for the cargo target directory, default pinshuo-ui-target-rpm (shares the release cache with frontends/ui/tests/run-in-container.sh package)
 
 set -euo pipefail
 
@@ -71,25 +71,25 @@ UI_IMAGE=${PINSHUO_UI_IMAGE:-pinshuo-ui-probe}
 UI_TARGET_VOLUME=${PINSHUO_UI_TARGET_VOLUME:-pinshuo-ui-target-rpm}
 UI_KEEP_BACKUPS=3
 
-# libpinshuo_fcitx5_core.so 是 Rust 核心(决策 0020),两个插件共用;旧的 libpinshuo_core.so(C++ 核心)不再使用,留在目录里无害。
+# libpinshuo_fcitx5_core.so is the Rust core (decision 0020), shared by both plugins; the old libpinshuo_core.so (the C++ core) is no longer used, and leaving it in the directory is harmless.
 LIBS=(libpinshuo_fcitx5_core.so libpinshuo.so libpinshuo-voice.so)
 CARGO_VOLUME=${PINSHUO_FCITX5_CARGO_VOLUME:-pinshuo-fcitx5-cargo}
 KEEP_BACKUPS=5
 
 say() { printf '%s\n' "$*"; }
 step() { printf '==> %s\n' "$*"; }
-warn() { printf '警告: %s\n' "$*" >&2; }
-die() { printf '错误: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令 $1"; }
+need() { command -v "$1" >/dev/null 2>&1 || die "missing command $1"; }
 
-sock_path() { # unix:/path → /path;其他地址类型返回空
+sock_path() { # unix:/path → /path; other address types return empty
     case $GATEWAY_ADDR in unix:*) printf '%s' "${GATEWAY_ADDR#unix:}" ;; esac
 }
 
 fcitx5_pid() { pgrep -x fcitx5 | head -1 || true; }
 
-launcher_ok() { # 启动器在运行,且是 kwin_wayland 的子进程
+launcher_ok() { # launcher is running and is a child of kwin_wayland
     local pid ppid
     for pid in $(pgrep -f '^/usr/libexec/fcitx5-wayland-launcher' || true); do
         ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
@@ -105,11 +105,11 @@ is_wayland_kde() {
 # ---------------------------------------------------------------- restart
 
 ensure_systemd_env() {
-    # DBus 激活的 fcitx5 服务环境来自 systemd 用户环境;缺了或不对就补上(下次登录前有效)。
+    # The environment of the DBus-activated fcitx5 service comes from the systemd user environment; if it is missing or wrong, fill it in (effective before the next login).
     local cur
     cur=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_GATEWAY_ADDR=//p')
     if [ "$cur" != "$GATEWAY_ADDR" ]; then
-        step "写入 systemd 用户环境 PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR(原值:${cur:-无})"
+        step "write PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR into the systemd user environment (previous value: ${cur:-none})"
         systemctl --user set-environment "PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR"
     fi
 }
@@ -117,38 +117,38 @@ ensure_systemd_env() {
 stop_fcitx5() {
     local i
     [ -n "$(fcitx5_pid)" ] || return 0
-    step "停止 fcitx5"
+    step "stop fcitx5"
     fcitx5-remote -e >/dev/null 2>&1 || true
     for i in $(seq 1 20); do
         [ -z "$(fcitx5_pid)" ] && return 0
         sleep 0.5
     done
-    warn "fcitx5 没有在 10 秒内退出,强制结束"
+    warn "fcitx5 did not exit within 10 seconds, forcing it to stop"
     pkill -x fcitx5 || true
     for i in $(seq 1 10); do
         [ -z "$(fcitx5_pid)" ] && return 0
         sleep 0.5
     done
-    die "fcitx5 停不下来"
+    die "fcitx5 would not stop"
 }
 
 start_fcitx5() {
     local i pid
-    step "用 DBus 激活启动 fcitx5"
+    step "start fcitx5 via DBus activation"
     for i in $(seq 1 20); do
-        fcitx5-remote >/dev/null 2>&1 || true # 查询状态会触发 DBus 激活
+        fcitx5-remote >/dev/null 2>&1 || true # querying the status triggers DBus activation
         pid=$(fcitx5_pid)
         [ -n "$pid" ] && break
         sleep 0.5
     done
-    [ -n "${pid:-}" ] || die "fcitx5 没有启动"
-    # 环境检查:必须带着 Gateway 地址,否则插件会加载失败。
+    [ -n "${pid:-}" ] || die "fcitx5 did not start"
+    # Environment check: it must carry the Gateway address, otherwise the plugin fails to load.
     if ! tr '\0' '\n' <"/proc/$pid/environ" | grep -qx "PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR"; then
-        die "fcitx5 (pid $pid) 的环境里没有 PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR。它不是由 systemd 用户环境启动的,请不要手动起 fcitx5"
+        die "fcitx5 (pid $pid) has no PINSHUO_GATEWAY_ADDR=$GATEWAY_ADDR in its environment. It was not started from the systemd user environment; do not start fcitx5 by hand"
     fi
 }
 
-kwin_notify_signal() { # 兜底:直接发 KDE 的配置变更通知
+kwin_notify_signal() { # fallback: send KDE's configuration change notification directly
     python3 -I - <<'PY' 2>/dev/null || true
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -158,7 +158,7 @@ bus.flush_sync(None)
 PY
 }
 
-wait_launcher() { # wait_launcher <秒>
+wait_launcher() { # wait_launcher <seconds>
     local i
     for i in $(seq 1 $(($1 * 2))); do
         launcher_ok && return 0
@@ -168,46 +168,46 @@ wait_launcher() { # wait_launcher <秒>
 }
 
 ensure_launcher() {
-    is_wayland_kde || { say "不是 KDE Wayland 会话,跳过启动器"; return 0; }
-    if launcher_ok; then say "fcitx5-wayland-launcher 在运行"; return 0; fi
-    step "fcitx5-wayland-launcher 没有运行,让 KWin 重新拉起"
+    is_wayland_kde || { say "not a KDE Wayland session, skipping the launcher"; return 0; }
+    if launcher_ok; then say "fcitx5-wayland-launcher is running"; return 0; fi
+    step "fcitx5-wayland-launcher is not running; asking KWin to relaunch it"
     kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod ""
     sleep 1
     kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$LAUNCHER_DESKTOP"
     if wait_launcher 6; then return 0; fi
-    warn "kwriteconfig6 --notify 没有拉起启动器,改发配置变更信号"
+    warn "kwriteconfig6 --notify did not relaunch the launcher; sending the configuration change signal instead"
     kwriteconfig6 --file kwinrc --group Wayland --key InputMethod ""
     kwin_notify_signal
     sleep 1
     kwriteconfig6 --file kwinrc --group Wayland --key InputMethod "$LAUNCHER_DESKTOP"
     kwin_notify_signal
-    wait_launcher 8 || die "KWin 没有拉起 fcitx5-wayland-launcher。请注销再登录一次;在那之前 Wayland 应用里打不出字"
+    wait_launcher 8 || die "KWin did not relaunch fcitx5-wayland-launcher. Log out and back in; until then no text can be typed into Wayland applications"
 }
 
 journal_of() { journalctl --user "_PID=$1" --no-pager 2>/dev/null || true; }
 
 verify_plugins() {
     local pid=$1 i log
-    step "检查插件加载"
+    step "check plugin loading"
     for i in $(seq 1 20); do
         log=$(journal_of "$pid")
         grep -q 'pinshuo-voice: loaded' <<<"$log" && break
         sleep 0.5
     done
-    grep -q 'pinshuo-voice: loaded' <<<"$log" || die "语音插件没有加载。看日志:journalctl --user _PID=$pid"
-    grep -o 'voiceKey=[A-Za-z_0-9]*' <<<"$log" | tail -1 | sed 's/^/语音键: /'
+    grep -q 'pinshuo-voice: loaded' <<<"$log" || die "the voice plugin did not load. Check the log: journalctl --user _PID=$pid"
+    grep -o 'voiceKey=[A-Za-z_0-9]*' <<<"$log" | tail -1 | sed 's/^/voice key: /'
     if grep -q 'pinshuo: loaded' <<<"$log"; then
         grep -o 'gateway capabilities .*' <<<"$log" | tail -1 | sed 's/^/Gateway: /' || true
     else
-        warn "拼音插件没有加载"
+        warn "the pinyin plugin did not load"
     fi
 }
 
 check_profile() {
-    # fcitx5 在拼说加载失败时会把它从 profile 里删掉:启动后少了就还原。
+    # fcitx5 removes Pinshuo from profile when its load fails: if it is missing after startup, restore it.
     [ -f "$STATE_DIR/profile.bak" ] || return 0
     if grep -q '^Name=pinshuo$' "$STATE_DIR/profile.bak" && ! grep -q '^Name=pinshuo$' "$PROFILE" 2>/dev/null; then
-        warn "profile 里的拼说条目丢了,还原备份"
+        warn "the Pinshuo entry in profile is gone; restoring the backup"
         cp -p "$STATE_DIR/profile.bak" "$PROFILE"
         fcitx5-remote -r >/dev/null 2>&1 || true
     fi
@@ -218,7 +218,7 @@ cmd_restart() {
     local s
     s=$(sock_path)
     if [ -n "$s" ] && [ ! -S "$s" ]; then
-        die "Gateway 套接字不存在:$s。先 bash deploy/pinshuo.sh up(只验证连接可加 --gateway-only)"
+        die "Gateway socket does not exist: $s. Run bash deploy/pinshuo.sh up first (to only verify the connection, add --gateway-only)"
     fi
     ensure_systemd_env
     ensure_ui_env
@@ -231,19 +231,19 @@ cmd_restart() {
     pid=$(fcitx5_pid)
     verify_plugins "$pid"
     check_profile
-    say "完成。fcitx5 pid $pid"
+    say "done. fcitx5 pid $pid"
 }
 
 # ---------------------------------------------------------------- install
 
 sha_of() { [ -f "$1" ] && sha256sum "$1" | cut -d' ' -f1 || printf 'none'; }
 
-build_libs() { # build_libs <输出目录>:容器里构建,DESTDIR 安装到 <输出目录>/stage
+build_libs() { # build_libs <output dir>: builds in a container, DESTDIR-installs into <output dir>/stage
     local out=$1
     need podman
-    step "构建镜像 $IMAGE(有缓存时很快)"
+    step "build image $IMAGE (fast when cached)"
     timeout 900 podman build -q -t "$IMAGE" -f "$FRONTEND/Containerfile" "$FRONTEND" </dev/null >/dev/null
-    step "在容器里构建插件(Release)"
+    step "build the plugins in the container (Release)"
     timeout 1800 podman run --rm --security-opt label=disable \
         -v "$ROOT:/src:ro" -v "$out:/out" -v "$CARGO_VOLUME:/cargo" -e CARGO_HOME=/cargo -w /src "$IMAGE" bash -c '
 set -euo pipefail
@@ -253,7 +253,7 @@ DESTDIR=/out/stage cmake --install /work/pkg >/dev/null
 ' </dev/null
     local l
     for l in "${LIBS[@]}"; do
-        [ -f "$out/stage/usr/lib64/fcitx5/$l" ] || die "构建结果里没有 $l"
+        [ -f "$out/stage/usr/lib64/fcitx5/$l" ] || die "build output has no $l"
     done
 }
 
@@ -267,7 +267,7 @@ prune_backups() {
     done
 }
 
-libs_resolve() { # 依赖都能解析返回 0;缺的库放进 MISSING 数组
+libs_resolve() { # returns 0 if all dependencies resolve; missing libraries go into the MISSING array
     MISSING=()
     local l line
     for l in "${LIBS[@]}"; do
@@ -278,19 +278,19 @@ libs_resolve() { # 依赖都能解析返回 0;缺的库放进 MISSING 数组
     [ ${#MISSING[@]} -eq 0 ]
 }
 
-fix_missing_libs() { # 缺的库从系统里补(Rust 核心不再依赖 gRPC、protobuf;这一步现在通常什么也不做)
+fix_missing_libs() { # fills in missing libraries from the system (the Rust core no longer depends on gRPC or protobuf; this step usually does nothing now)
     local m
     libs_resolve && return 0
     for m in $(printf '%s\n' "${MISSING[@]}" | sort -u); do
         if [ -f "/usr/lib64/$m" ]; then
-            step "补库 $m(来自 /usr/lib64)"
+            step "fill in library $m (from /usr/lib64)"
             cp -L "/usr/lib64/$m" "$LOCAL_DIR/$m.new" && chmod 755 "$LOCAL_DIR/$m.new" && mv -f "$LOCAL_DIR/$m.new" "$LOCAL_DIR/$m"
         fi
     done
     libs_resolve
 }
 
-write_confs() { # 本机 addon 配置:不存在,或 Library= 不指向本机目录时才写
+write_confs() { # local addon configuration: written only if missing, or if Library= does not point at the local directory
     local stage=$1 name src dst want
     mkdir -p "$ADDON_DIR" "$IM_DIR"
     for name in pinshuo pinshuo-voice; do
@@ -299,22 +299,22 @@ write_confs() { # 本机 addon 配置:不存在,或 Library= 不指向本机目�
         [ -f "$src" ] || continue
         want=$LOCAL_DIR/lib$name
         if ! grep -qx "Library=$want" "$dst" 2>/dev/null; then
-            step "写入 $dst(Library=$want)"
+            step "write $dst (Library=$want)"
             [ -f "$dst" ] && cp -p "$dst" "$dst.bak"
             sed "s#^Library=.*#Library=$want#" "$src" >"$dst"
         fi
     done
     src=$stage/usr/share/fcitx5/inputmethod/pinshuo.conf
     if [ -f "$src" ] && [ ! -f "$IM_DIR/pinshuo.conf" ]; then
-        step "写入 $IM_DIR/pinshuo.conf"
+        step "write $IM_DIR/pinshuo.conf"
         cp "$src" "$IM_DIR/pinshuo.conf"
     fi
 }
 
-restore_from() { # restore_from <备份目录>
+restore_from() { # restore_from <backup dir>
     local l
     for l in "${LIBS[@]}"; do
-        [ -f "$1/$l" ] || die "备份里没有 $l:$1"
+        [ -f "$1/$l" ] || die "backup has no $l: $1"
         cp -p "$1/$l" "$LOCAL_DIR/$l.new" && mv -f "$LOCAL_DIR/$l.new" "$LOCAL_DIR/$l"
     done
 }
@@ -325,7 +325,7 @@ cmd_install() {
         case $arg in
         --force) force=1 ;;
         --no-restart) restart=0 ;;
-        *) die "未知选项 $arg" ;;
+        *) die "unknown option $arg" ;;
         esac
     done
     [ -d "$LOCAL_DIR" ] || mkdir -p "$LOCAL_DIR"
@@ -339,47 +339,47 @@ cmd_install() {
         [ "$(sha_of "$stage/usr/lib64/fcitx5/$l")" = "$(sha_of "$LOCAL_DIR/$l")" ] || changed=1
     done
     if [ $changed -eq 0 ] && [ $force -eq 0 ]; then
-        say "本机的库已经是最新(用 --force 可强制替换)"
+        say "the local libraries are already up to date (use --force to replace them anyway)"
         write_confs "$stage"
-        [ $restart -eq 1 ] && { say "没有变化,不重启。需要重启请运行 restart"; }
+        [ $restart -eq 1 ] && { say "no changes, not restarting. To restart, run restart"; }
         return 0
     fi
     local bak
     bak=$LOCAL_DIR/bak-$(date +%Y%m%d-%H%M%S)
-    step "备份当前的库到 $bak"
+    step "back up the current libraries to $bak"
     mkdir -p "$bak"
     for l in "${LIBS[@]}"; do [ -f "$LOCAL_DIR/$l" ] && cp -p "$LOCAL_DIR/$l" "$bak/$l"; done
-    step "替换库(先写 .new 再改名,不会破坏运行中的进程)"
+    step "replace the libraries (write .new, then rename, so running processes are not disturbed)"
     for l in "${LIBS[@]}"; do
         cp "$stage/usr/lib64/fcitx5/$l" "$LOCAL_DIR/$l.new"
         chmod 755 "$LOCAL_DIR/$l.new"
         mv -f "$LOCAL_DIR/$l.new" "$LOCAL_DIR/$l"
     done
     if ! fix_missing_libs; then
-        warn "依赖库缺失:$(printf '%s ' "${MISSING[@]}"),回滚"
+        warn "missing dependency libraries: $(printf '%s ' "${MISSING[@]}"), rolling back"
         restore_from "$bak"
-        die "安装失败,已回滚。上面列出了缺的库(Rust 核心已把 gRPC 静态链进去,通常只会缺 libstdc++、libfcitx5 这类系统库)"
+        die "install failed, rolled back. The missing libraries are listed above (the Rust core links gRPC statically, so usually only system libraries such as libstdc++ and libfcitx5 are missing)"
     fi
     write_confs "$stage"
     prune_backups
-    say "库已替换。备份:$bak"
+    say "libraries replaced. Backup: $bak"
     if [ $restart -eq 1 ]; then
         cmd_restart
     else
-        say "没有重启。运行 restart 让新库生效"
+        say "not restarted. Run restart to make the new libraries take effect"
     fi
 }
 
-# ---------------------------------------------------------------- 界面辅助进程(pinshuo-ui)
+# ---------------------------------------------------------------- UI helper process (pinshuo-ui)
 
 ensure_ui_env() {
-    # fcitx5 按需拉起辅助进程时读 PINSHUO_UI_BIN(默认 pinshuo-ui,走 PATH 会找到 /usr/bin 的 RPM 版)。
-    # 写进 systemd 用户环境,fcitx5 下次由 DBus 激活启动时就用本机这个二进制。
+    # When fcitx5 starts the helper process on demand it reads PINSHUO_UI_BIN (default pinshuo-ui; via PATH this finds the RPM version in /usr/bin).
+    # Written into the systemd user environment, so the next DBus-activated start of fcitx5 uses this local binary.
     [ -x "$UI_BIN" ] || return 0
     local cur
     cur=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_UI_BIN=//p')
     if [ "$cur" != "$UI_BIN" ]; then
-        step "写入 systemd 用户环境 PINSHUO_UI_BIN=$UI_BIN(原值:${cur:-无})"
+        step "write PINSHUO_UI_BIN=$UI_BIN into the systemd user environment (previous value: ${cur:-none})"
         systemctl --user set-environment "PINSHUO_UI_BIN=$UI_BIN"
     fi
 }
@@ -391,20 +391,20 @@ ui_exe_sha() { sha256sum "/proc/$1/exe" 2>/dev/null | cut -d' ' -f1; }
 stop_ui() {
     local pid i
     [ -n "$(ui_pids)" ] || return 0
-    step "停止界面辅助进程"
+    step "stop the UI helper process"
     for pid in $(ui_pids); do kill "$pid" 2>/dev/null || true; done
     for i in $(seq 1 20); do
         [ -z "$(ui_pids)" ] && return 0
         sleep 0.5
     done
-    warn "辅助进程没有在 10 秒内退出,强制结束"
+    warn "the helper process did not exit within 10 seconds; forcing it to stop"
     for pid in $(ui_pids); do kill -9 "$pid" 2>/dev/null || true; done
     sleep 1
 }
 
 start_ui() {
-    # 与 fcitx5 自己拉起的方式一致:脱离本进程,继承 systemd 用户环境里的 Wayland 等变量。
-    [ -x "$UI_BIN" ] || die "没有 $UI_BIN。先运行 install-ui"
+    # Same way fcitx5 starts it: detached from this process, inheriting Wayland and other variables from the systemd user environment.
+    [ -x "$UI_BIN" ] || die "no $UI_BIN. Run install-ui first"
     local env_args=() v
     for v in WAYLAND_DISPLAY QT_WAYLAND_RECONNECT XDG_SESSION_TYPE; do
         env_args+=("$v=$(systemctl --user show-environment 2>/dev/null | sed -n "s/^$v=//p")")
@@ -413,43 +413,43 @@ start_ui() {
     env "${env_args[@]}" setsid -f "$UI_BIN" --listen "$UI_SOCK" >/dev/null 2>&1 </dev/null
 }
 
-# 重启并确认套接字由本机这个二进制持有:fcitx5 的重连逻辑可能抢先用 PATH 里的 RPM 版拉起一个。
+# Restarts and confirms the socket is held by this local binary: fcitx5's reconnect logic may start an RPM version from PATH first.
 cmd_restart_ui() {
-    [ -x "$UI_BIN" ] || die "没有 $UI_BIN。先运行 install-ui"
+    [ -x "$UI_BIN" ] || die "no $UI_BIN. Run install-ui first"
     ensure_ui_env
     local want attempt i pid ok
     want=$(sha256sum "$UI_BIN" | cut -d' ' -f1)
     for attempt in 1 2 3; do
         stop_ui
-        step "启动 $UI_BIN(第 $attempt 次)"
+        step "start $UI_BIN (attempt $attempt)"
         start_ui
         for i in $(seq 1 20); do
             [ -S "$UI_SOCK" ] && [ -n "$(ui_pids)" ] && break
             sleep 0.5
         done
-        sleep 1 # 给 fcitx5 的重连逻辑一个机会,看它会不会再拉起一个
+        sleep 1 # give fcitx5's reconnect logic a chance to start another one
         ok=1
         for pid in $(ui_pids); do
             [ "$(ui_exe_sha "$pid")" = "$want" ] || ok=0
         done
         if [ "$ok" -eq 1 ] && [ -n "$(ui_pids)" ] && [ "$(ui_pids | wc -l)" -eq 1 ]; then
-            say "界面辅助进程在运行:pid $(ui_pids),二进制 ${want:0:12}"
+            say "UI helper process running: pid $(ui_pids), binary ${want:0:12}"
             return 0
         fi
-        warn "套接字不是由 $UI_BIN 持有(或起了多个),重试"
+        warn "socket is not held by $UI_BIN (or more than one was started); retrying"
     done
-    die "界面辅助进程重启失败。看 pgrep -af 'pinshuo-ui --listen'"
+    die "UI helper process restart failed. See pgrep -af 'pinshuo-ui --listen'"
 }
 
-build_ui() { # build_ui <输出目录>:容器里构建,DESTDIR 安装到 <输出目录>/stage
+build_ui() { # build_ui <output dir>: builds in a container, DESTDIR-installs into <output dir>/stage
     local out=$1 ui=$FRONTEND/../ui
     need podman
     ui=$(cd -- "$ui" && pwd)
-    # cxx-qt-build 会往源码目录写 .qmlls.ini,Cargo.lock 要以可写方式单独挂载:宿主上先建空文件(都已被 .gitignore 忽略或已跟踪)。
+    # cxx-qt-build writes .qmlls.ini into the source directory, so Cargo.lock is mounted separately as writable: create empty files on the host first (they are all either gitignored or tracked).
     touch "$ui/Cargo.lock" "$ui/.qmlls.ini"
-    step "构建镜像 $UI_IMAGE(有缓存时很快)"
+    step "build image $UI_IMAGE (fast when cached)"
     timeout 1800 podman build -q -t "$UI_IMAGE" -f "$ui/Containerfile" "$ui" </dev/null >/dev/null
-    step "在容器里构建 pinshuo-ui(Release;首次要下载 crates 并编译,可能要十几分钟)"
+    step "build pinshuo-ui in the container (Release; the first run downloads crates and compiles, which can take more than ten minutes)"
     timeout 2400 podman run --rm --security-opt label=disable \
         -v "$ROOT:/src:ro" -v "$ui/Cargo.lock:/src/frontends/ui/Cargo.lock" -v "$out:/out" \
         -v "$UI_TARGET_VOLUME:/work/target" -v pinshuo-ui-cargo:/work/cargo \
@@ -460,7 +460,7 @@ cmake -S /src/frontends/ui -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCM
 cmake --build /work/pkg >/work/build.log 2>&1 || { grep -Ev "Wsfinae-incomplete|^warning: pinshuo-ui@" /work/build.log | tail -40; exit 1; }
 DESTDIR=/out/stage cmake --install /work/pkg >/dev/null
 ' </dev/null
-    [ -f "$out/stage/usr/bin/pinshuo-ui" ] || die "构建结果里没有 pinshuo-ui"
+    [ -f "$out/stage/usr/bin/pinshuo-ui" ] || die "build output has no pinshuo-ui"
 }
 
 latest_ui_backup() { ls "$UI_DIR"/pinshuo-ui.bak-2* 2>/dev/null | sort | tail -1 || true; }
@@ -473,7 +473,7 @@ prune_ui_backups() {
     done
 }
 
-install_ui_binary() { # install_ui_binary <源文件>:先写 .new 再改名,运行中的进程不受影响
+install_ui_binary() { # install_ui_binary <source file>: writes .new then renames, so running processes are not affected
     cp "$1" "$UI_BIN.new"
     chmod 755 "$UI_BIN.new"
     mv -f "$UI_BIN.new" "$UI_BIN"
@@ -485,7 +485,7 @@ cmd_install_ui() {
         case $arg in
         --force) force=1 ;;
         --no-restart) restart=0 ;;
-        *) die "未知选项 $arg" ;;
+        *) die "unknown option $arg" ;;
         esac
     done
     mkdir -p "$UI_DIR"
@@ -496,44 +496,44 @@ cmd_install_ui() {
     build_ui "$work"
     local new=$work/stage/usr/bin/pinshuo-ui
     if [ "$(sha_of "$new")" = "$(sha_of "$UI_BIN")" ] && [ $force -eq 0 ]; then
-        say "本机的 pinshuo-ui 已经是最新(用 --force 可强制替换)"
+        say "the local pinshuo-ui is already up to date (use --force to replace it anyway)"
         ensure_ui_env
-        # 二进制是最新的,但进程可能还是旧的(例如上次没重启):对不上就重启。
+        # The binary is current, but the process may still be old (for example, the last run did not restart): restart if they do not match.
         local pid stale=0
         for pid in $(ui_pids); do [ "$(ui_exe_sha "$pid")" = "$(sha_of "$UI_BIN")" ] || stale=1; done
         if [ -z "$(ui_pids)" ] || [ $stale -eq 1 ]; then
-            if [ $restart -eq 1 ]; then cmd_restart_ui; else say "正在运行的辅助进程不是这个二进制,运行 restart-ui"; fi
+            if [ $restart -eq 1 ]; then cmd_restart_ui; else say "the running helper process is not this binary; run restart-ui"; fi
         fi
         return 0
     fi
     local bak=""
     if [ -f "$UI_BIN" ]; then
         bak=$UI_BIN.bak-$(date +%Y%m%d-%H%M%S)
-        step "备份当前的二进制到 $bak"
+        step "back up the current binary to $bak"
         cp -p "$UI_BIN" "$bak"
     fi
-    step "替换 $UI_BIN"
+    step "replace $UI_BIN"
     install_ui_binary "$new"
-    # 依赖检查:Qt 等库要能解析。
+    # Dependency check: Qt and other libraries must resolve.
     if ldd "$UI_BIN" 2>/dev/null | grep -q 'not found'; then
-        warn "依赖库缺失:$(ldd "$UI_BIN" | grep 'not found' | awk '{print $1}' | tr '\n' ' ')"
+        warn "missing dependency libraries: $(ldd "$UI_BIN" | grep 'not found' | awk '{print $1}' | tr '\n' ' ')"
         [ -n "$bak" ] && install_ui_binary "$bak"
-        die "安装失败,已回滚。缺的库要用 dnf 装(参考 pinshuo-ui 的 RPM 依赖:rpm -qpR)"
+        die "install failed, rolled back. Install missing libraries with dnf (see the pinshuo-ui RPM dependencies: rpm -qpR)"
     fi
     prune_ui_backups
     ensure_ui_env
-    say "二进制已替换。备份:${bak:-无(第一次安装)}"
+    say "binary replaced. Backup: ${bak:-none (first install)}"
     if [ $restart -eq 1 ]; then
         cmd_restart_ui
     else
-        say "没有重启。运行 restart-ui 让新二进制生效"
+        say "not restarted. Run restart-ui to make the new binary take effect"
     fi
 }
 
 cmd_rollback_ui() {
     local bak=${1:-$(latest_ui_backup)}
-    [ -n "$bak" ] && [ -f "$bak" ] || die "没有可用的备份"
-    step "从 $bak 还原"
+    [ -n "$bak" ] && [ -f "$bak" ] || die "no usable backup"
+    step "restore from $bak"
     install_ui_binary "$bak"
     cmd_restart_ui
 }
@@ -543,41 +543,41 @@ cmd_rollback_ui() {
 cmd_status() {
     local pid l
     pid=$(fcitx5_pid)
-    say "本机插件目录: $LOCAL_DIR"
+    say "local plugin directory: $LOCAL_DIR"
     for l in "${LIBS[@]}"; do
         printf '  %-22s %s\n' "$l" "$(sha_of "$LOCAL_DIR/$l" | cut -c1-12)"
     done
-    say "Gateway 地址: $GATEWAY_ADDR"
+    say "Gateway address: $GATEWAY_ADDR"
     s=$(sock_path)
-    [ -n "$s" ] && { [ -S "$s" ] && say "Gateway 套接字: 存在" || say "Gateway 套接字: 不存在"; }
-    say "systemd 用户环境: $(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_GATEWAY_ADDR=//p' | grep . || echo 没有 PINSHUO_GATEWAY_ADDR)"
+    [ -n "$s" ] && { [ -S "$s" ] && say "Gateway socket: present" || say "Gateway socket: missing"; }
+    say "systemd user environment: $(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_GATEWAY_ADDR=//p' | grep . || echo none)"
     if [ -n "$pid" ]; then
         say "fcitx5: pid $pid"
-        tr '\0' '\n' <"/proc/$pid/environ" | grep -q '^PINSHUO_GATEWAY_ADDR=' && say "  环境里有 PINSHUO_GATEWAY_ADDR" || say "  环境里没有 PINSHUO_GATEWAY_ADDR(手动起的?)"
-        grep -o "$LOCAL_DIR/libpinshuo[a-z_-]*\.so" "/proc/$pid/maps" 2>/dev/null | sort -u | sed 's/^/  加载: /'
-        journal_of "$pid" | grep -o 'voiceKey=[A-Za-z_0-9]*' | tail -1 | sed 's/^/  语音键: /' || true
+        tr '\0' '\n' <"/proc/$pid/environ" | grep -q '^PINSHUO_GATEWAY_ADDR=' && say "  environment has PINSHUO_GATEWAY_ADDR" || say "  environment has no PINSHUO_GATEWAY_ADDR (started by hand?)"
+        grep -o "$LOCAL_DIR/libpinshuo[a-z_-]*\.so" "/proc/$pid/maps" 2>/dev/null | sort -u | sed 's/^/  loaded: /'
+        journal_of "$pid" | grep -o 'voiceKey=[A-Za-z_0-9]*' | tail -1 | sed 's/^/  voice key: /' || true
     else
-        say "fcitx5: 没有运行"
+        say "fcitx5: not running"
     fi
     if is_wayland_kde; then
-        launcher_ok && say "fcitx5-wayland-launcher: 在运行" || say "fcitx5-wayland-launcher: 没有运行(Wayland 应用里打不出字)"
+        launcher_ok && say "fcitx5-wayland-launcher: running" || say "fcitx5-wayland-launcher: not running (no text can be typed into Wayland applications)"
     fi
-    say "备份: $(ls -d "$LOCAL_DIR"/bak-* 2>/dev/null | wc -l) 个,最近的自动备份 $(latest_backup)"
-    say "界面辅助进程: $UI_BIN $(sha_of "$UI_BIN" | cut -c1-12)"
-    say "  systemd 用户环境 PINSHUO_UI_BIN: $(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_UI_BIN=//p' | grep . || echo 没有)"
+    say "backups: $(ls -d "$LOCAL_DIR"/bak-* 2>/dev/null | wc -l), latest automatic backup: $(latest_backup)"
+    say "UI helper process: $UI_BIN $(sha_of "$UI_BIN" | cut -c1-12)"
+    say "  systemd user environment PINSHUO_UI_BIN: $(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_UI_BIN=//p' | grep . || echo none)"
     local up
     for up in $(ui_pids); do
-        printf '  运行中: pid %s 二进制 %s %s\n' "$up" "$(ui_exe_sha "$up" | cut -c1-12)" \
-            "$([ "$(ui_exe_sha "$up")" = "$(sha_of "$UI_BIN")" ] && echo '(是本机这个)' || echo '(不是本机这个!)')"
+        printf '  running: pid %s binary %s %s\n' "$up" "$(ui_exe_sha "$up" | cut -c1-12)" \
+            "$([ "$(ui_exe_sha "$up")" = "$(sha_of "$UI_BIN")" ] && echo '(this local binary)' || echo '(NOT this local binary!)')"
     done
-    [ -n "$(ui_pids)" ] || say "  没有运行(fcitx5 按需拉起)"
-    say "  最近的自动备份: $(latest_ui_backup || true)"
+    [ -n "$(ui_pids)" ] || say "  not running (fcitx5 starts it on demand)"
+    say "  latest automatic backup: $(latest_ui_backup || true)"
 }
 
 cmd_rollback() {
     local bak=${1:-$(latest_backup)}
-    [ -n "$bak" ] && [ -d "$bak" ] || die "没有可用的备份"
-    step "从 $bak 还原"
+    [ -n "$bak" ] && [ -d "$bak" ] || die "no usable backup"
+    step "restore from $bak"
     restore_from "$bak"
     cmd_restart
 }
@@ -591,5 +591,5 @@ install-ui) shift; cmd_install_ui "$@" ;;
 restart-ui) cmd_restart_ui ;;
 rollback-ui) shift; cmd_rollback_ui "$@" ;;
 -h | --help | help | '') sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-*) echo "未知子命令 $1(见 --help)" >&2; exit 2 ;;
+*) echo "unknown subcommand $1 (see --help)" >&2; exit 2 ;;
 esac

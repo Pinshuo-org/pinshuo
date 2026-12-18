@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Pinshuo Records",
   "short_name": "Pinshuo",
-  "description": "拼说每日输入输出统计",
+  "description": "Pinshuo daily input and output statistics",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

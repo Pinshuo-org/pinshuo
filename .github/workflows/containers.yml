@@ -1,16 +1,16 @@
-# 构建服务容器:Gateway 和各后端。主分支推送时构建并发布到 GHCR(latest 和提交标签);
-# 拉取请求只构建、不推送,用来在合并前发现构建失败。
-# 带版本号的发布镜像由 release.yml 的 images 任务经 pinshuo-release-kit 构建和推送(清单 .release/images.conf),这里不处理标签。
+# Build the service containers: the Gateway and each backend. Pushes to the main branch build and publish to GHCR (latest and commit tags);
+# pull requests only build and do not push, to catch build failures before merging.
+# Versioned release images are built and pushed by the images task of release.yml through pinshuo-release-kit (manifest .release/images.conf); tags are not handled here.
 #
-# 不在 CI 里构建、也不发布的后端:商业授权的输入法,sogou(搜狗)、xunfei(讯飞)、doubao(豆包)。
-# 它们的镜像要用专有安装包或引擎,授权不允许构建和分发;代码在私有仓库 pinshuo-ime-adapters,只在本机构建(bash deploy/pinshuo.sh build ...)。
-# 新增后端镜像前先确认它不含商业授权的输入法,是的话不要加进下面的矩阵。
+# Backends not built or published in CI: commercially licensed input methods, sogou (Sogou), xunfei (iFlytek) and doubao (Doubao).
+# Their images need proprietary installers or engines, and the license does not allow building or distributing them; the code is in the private repository pinshuo-ime-adapters, and they are built only on the local machine (bash deploy/pinshuo.sh build ...).
+# Before adding a backend image, confirm it does not contain a commercially licensed input method; if it does, do not add it to the matrix below.
 name: containers
 
 on:
   push:
     branches: [main]
-    # 文档、界面辅助进程和 Windows 前端不进任何服务镜像;其余(包括根工作区里的 frontends/core 等 Rust crate)改了都要重建。
+    # Docs, the UI helper process and the Windows frontend are not in any service image; everything else (including Rust crates such as frontends/core in the root workspace) requires a rebuild when changed.
     paths:
       - "**"
       - "!docs/**"
@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   images:
-    # 只在 GitHub 上跑:仓库的中转库(Gitea)读同一个目录,但没有 GHCR。
+    # Runs on GitHub only: the repository's relay (Gitea) reads the same directory, but has no GHCR.
     if: github.server_url == 'https://github.com'
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -81,11 +81,11 @@ jobs:
       - name: Compute image name
         id: name
         run: |
-          # GHCR 的镜像名必须全小写,组织名 Pinshuo-org 不是。
+          # GHCR image names must be all lowercase; the organisation name Pinshuo-org is not.
           owner=${GITHUB_REPOSITORY_OWNER,,}
           echo "image=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
 
-      # 仓库用 .containerignore(podman 读它),docker buildx 只认 .dockerignore。内容相同,构建前复制一份。
+      # The repository uses .containerignore (podman reads it); docker buildx only reads .dockerignore. The contents are the same, so a copy is made before the build.
       - name: Use the repository ignore file for docker
         run: cp .containerignore .dockerignore
 

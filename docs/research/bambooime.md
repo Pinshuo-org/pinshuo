@@ -1,75 +1,75 @@
-# 调研:BambooIME(苍竹输入法)可借鉴之处
+# Research: what Pinshuo can learn from BambooIME
 
-调研日期:2026-12-13。状态:调研记录,不是决策。没有任何一项已经决定要做;要做时先写决策记录(`docs/decisions/`),编号接最大的一个。
+Research date: 2026-12-13. Status: research note, not a decision. Nothing here has been decided yet. Before doing any of it, write a decision record (`docs/decisions/`), numbered after the highest existing one.
 
-## 来源与范围
+## Source and scope
 
-- 仓库:<https://github.com/renwei0416-maker/BambooIME>(Kotlin 为主,约 27 个星标,调研当天仍有推送)。
-- 是什么:Android 上的 Rime 输入法,是同文输入法 Trime 的衍生,宿主分支为 LyraIME,引擎是 librime,方案内置万象拼音。在 Rime 之上加了回退、AI 调用、语音发 AI、自动标点、长句重排、自定义短语、剪贴板增强、外接键盘、方案工具等。
-- 读过的内容:`README.md`、`AGENTS.md`、`LICENSE`、完整文件树,以及 `RevertLedger.kt`、`VoiceAi.kt`、`NnlmContext.kt`、`SchemeSyncPlanner.kt` 四个源文件。
-- 没做的事:没有通读全部代码,没有构建或运行它,没有验证它的功能是否像 README 描述的那样工作。下面的"做法"都是按 README 和上述源码的描述整理的。
+- Repository: <https://github.com/renwei0416-maker/BambooIME> (mainly Kotlin, about 27 stars, still receiving pushes on the research date).
+- What it is: a Rime input method for Android. It is a derivative of the Trime input method, with LyraIME as the host branch and librime as the engine, and it bundles Wanxiang pinyin as its scheme. On top of Rime it adds fallback, AI calls, sending voice to AI, automatic punctuation, long-sentence reordering, custom phrases, clipboard enhancements, external keyboard support, and scheme tools.
+- What was read: `README.md`, `AGENTS.md`, `LICENSE`, the full file tree, and four source files: `RevertLedger.kt`, `VoiceAi.kt`, `NnlmContext.kt` and `SchemeSyncPlanner.kt`.
+- Not done: the code was not read in full, the project was not built or run, and its features were not checked against the README. The "how it works" points below are based on the README and the source files above.
 
-## 许可证:只学思路,不抄代码
+## License: learn the ideas only, do not copy code
 
-- BambooIME 按 GPL-3.0-or-later 发布(`LICENSE` 开头和 README 的"上游与许可"一节都这么写;GitHub 的元数据显示 "Other",以文件为准)。
-- 本仓库是 Apache-2.0。复制 BambooIME 的代码、主题、词包或资源进来会带来许可冲突。
-- 因此:只借鉴设计思路,自己重写;不复制代码、提示词、主题文件和数据。要复用任何实现之前,先做合规评估(`docs/compliance/`)。
+- BambooIME is released under GPL-3.0-or-later (the start of `LICENSE` and the "Upstream and license" section of the README both say so; GitHub's metadata shows "Other", so the file is authoritative).
+- This repository is Apache-2.0. Copying BambooIME code, themes, word packs or resources into it would create a license conflict.
+- So: borrow only the design ideas and rewrite them ourselves. Do not copy code, prompts, theme files or data. Before reusing any implementation, do a compliance assessment (`docs/compliance/`).
 
-## 借鉴点(按优先级)
+## Points to borrow (by priority)
 
-### 1. 上屏账本与连续回退
+### 1. Commit ledger and continuous revert
 
-- **BambooIME 的做法**:`RevertLedger` 只记"上了什么字"和码点数,最多 50 条,不记位置。回退时从最新一条往前扣,扣多少由编辑器实际删掉的码点数决定。密码框不记账。语音上屏、剪贴板上屏也都记账;只有上屏真的成功才记账,否则账本会多出屏幕上不存在的文字。触发方式是编码 `qq/` 或退格右滑。
-- **已知限制(它自己也承认)**:用户在别处手动改了文本,账本会和屏幕不一致。
-- **对我们的意义**:决策 0030 第 5 条写明前端只有 `commit`,没有"删除光标前 N 个字符"的能力,所以重新选择只能插入、不能替换,备选方案"在应用支持且光标没动时替换"被留作以后。账本加 surrounding-text 删除接口是这个备选方案的可行路径。
-- **要先查清的事**:IBus、fcitx5 以及 Windows TSF 各自能不能读 surrounding-text、能不能删除光标前 N 个字符,哪些应用不支持。
+- **How BambooIME does it**: `RevertLedger` records only what text was committed and its code-point count, up to 50 entries, with no positions. A revert deducts from the newest entry backwards, and the amount deducted is the number of code points the editor actually deleted. Password fields are not recorded. Voice commits and clipboard commits are also recorded; an entry is written only when the commit actually succeeds, otherwise the ledger would hold text that is not on screen. It is triggered by the code `qq/` or a swipe-right on backspace.
+- **Known limitation (acknowledged by the project)**: if the user edits the text elsewhere by hand, the ledger no longer matches the screen.
+- **What it means for us**: decision 0030, item 5, states that the frontend only has `commit` and cannot "delete N characters before the cursor", so re-selection can only insert, not replace. The alternative "replace when the application supports it and the cursor has not moved" was deferred. A ledger plus a surrounding-text deletion interface is a feasible path to that alternative.
+- **To find out first**: whether IBus, fcitx5 and Windows TSF can each read surrounding text and delete N characters before the cursor, and which applications do not support it.
 
-### 2. 语音结果的唯一收口
+### 2. A single exit for voice results
 
-- **BambooIME 的做法**:`VoiceAi.handleFinal` 是语音最终文本的唯一出口。两条语音链路(内置 sherpa、外部服务)拿到最终文本后一律交给它,调用方自己不再上屏。顺序是先决定要不要处理,再决定要不要上屏(反过来会在未进模式时吞掉原文);没发出去就原样上屏并记账;发出去后按设置决定要不要同时上屏原文,不上屏就清掉识别过程中的组合文本。
-- **对我们的意义**:我们有多引擎语音(决策 0007、0028、0030、0032)和词表修正(0008)。应检查前端和 Gateway 之间语音最终文本是否只有一个出口,有了它,词表修正、回退账本和以后的后处理才有统一的挂载点。
+- **How BambooIME does it**: `VoiceAi.handleFinal` is the only exit for final voice text. Both voice paths (the built-in sherpa and an external service) hand the final text to it, and callers no longer commit anything themselves. The order is: first decide whether to process the text, then decide whether to commit it (the reverse would swallow the original text when the mode is not entered). If it is not sent, the original text is committed as-is and recorded in the ledger. If it is sent, the settings decide whether the original text is also committed; if not, the composition text from recognition is cleared.
+- **What it means for us**: we have multi-engine voice (decisions 0007, 0028, 0030, 0032) and vocabulary correction (0008). We should check whether there is only one exit for final voice text between the frontend and the Gateway. With one exit, vocabulary correction, the revert ledger and any later post-processing have one common attachment point.
 
-### 3. 语音后处理链(纠错、润色、标点)
+### 3. Voice post-processing chain (correction, polishing, punctuation)
 
-- **BambooIME 的做法**:语音结果可以交给 AI 处理。有发送时机(只在进入 AI 模式时发、始终发、从不发)、叠加一段"这是语音识别出来的,先纠正明显识别错误"的提示词、太短不发、太长截断、超时、失败时把原文补上屏。另有本地标点模型:句末触发,只处理"上一个句号到光标"之间的一段,约 10–40 毫秒,英文段落跳过,目标应用不允许改写时自动跳过;模型约 72 MB,与语音输入共用同一份。
-- **对我们的意义**:对应预留的 `protocol/ingest/` 和 Reducer(本期不建)。可以先在 Gateway 做一个可选、异步、可关的后处理环节,并按 `protocol/engine/features.md` 的约定登记为特性,不新增 `GetCapabilitiesResponse` 字段。注意 AI 处理意味着文字外发,必须沿用我们"日志和记录里不出现识别文字"的约束,默认关闭。
+- **How BambooIME does it**: voice results can be passed to AI. There are send-timing options (send only when AI mode is entered, always send, never send), a prompt added on top saying "this is speech recognition output, first fix obvious recognition errors", no sending when the text is too short, truncation when it is too long, timeouts, and on failure the original text is committed. There is also a local punctuation model: it triggers at the end of a sentence and processes only the span between the previous full stop and the cursor, about 10–40 ms; English paragraphs are skipped, and it is skipped automatically when the target application does not allow rewriting. The model is about 72 MB and shared with voice input.
+- **What it means for us**: this maps to the reserved `protocol/ingest/` and the Reducer (not built in this phase). We could first add an optional, asynchronous, switchable post-processing step in the Gateway, registered as a feature under the convention in `protocol/engine/features.md`, without adding `GetCapabilitiesResponse` fields. Note that AI processing sends text off the device, so it must keep our constraint that recognized text does not appear in logs or records, and it must be off by default.
 
-### 4. 候选重排(长句重排)
+### 4. Candidate reordering (long-sentence reordering)
 
-- **BambooIME 的做法**:用神经语言模型对输入方案已经产生的候选重新排序,不生成候选;延迟约增加 20 毫秒,取决于候选数量和长度;内存和 CPU 占用增加。模型需要用户自己下载或导入。它还把光标前最多 64 个字的真实上文推给引擎层。
-- **注意**:它的 README 要求用户从自己安装的微信输入法里提取 `nlrgpt2_nnlm.bin` 再导入。这个来源有授权风险,我们不要在流程或文档里照做。
-- **对我们的意义**:这正是决策 0022 里"暂不做"的第 3 档(本地语言模型)。触发条件不变:第 1 档上线后,除"该候选在上下文里出现过"之外的错排仍然常见。BambooIME 说明了这类做法的成本和效果边界,可作评估参考。
+- **How BambooIME does it**: a neural language model re-sorts the candidates the input scheme has already produced; it does not generate candidates. Latency rises by about 20 ms, depending on the number and length of candidates; memory and CPU use go up. The model must be downloaded or imported by the user. It also passes up to 64 characters of real preceding text before the cursor to the engine layer.
+- **Caution**: its README asks the user to extract `nlrgpt2_nnlm.bin` from a WeChat input method that they have installed, then import it. That source carries a licensing risk, and we must not follow this in our process or docs.
+- **What it means for us**: this is exactly tier 3 (local language model) that decision 0022 defers. The trigger condition is unchanged: after tier 1 ships, mis-ordering beyond "this candidate has appeared in the context before" is still common. BambooIME shows the cost and the effect limits of this kind of approach, which can serve as a reference for evaluation.
 
-### 5. 自定义短语
+### 5. Custom phrases
 
-- **BambooIME 的做法**:一条短语 = 内容 + 编码 + 权重;导入导出用 TAB 分隔的文本(`内容<TAB>编码<TAB>权重`)。敲完整编码时排第一,没有候选也照样出;只敲前两个字母且候选为空时,列出以它开头的短语,最多 9 条,完整匹配排最前;关掉开关就完全回到原来的输入。
-- **对我们的意义**:决策 0008 的词表只管语音。拼音侧可以考虑做一个"短语后端",通过引擎协议接入 Gateway,不用改前端。
+- **How BambooIME does it**: a phrase = content + code + weight; import and export use TAB-separated text (`content<TAB>code<TAB>weight`). When the full code is typed, the phrase ranks first, even with no other candidates. When only the first two letters are typed and there are no candidates, phrases starting with them are listed, up to 9, with full matches first. Turning off the switch returns input exactly to how it was.
+- **What it means for us**: decision 0008's vocabulary covers voice only. On the pinyin side we could consider a "phrase backend" that connects to the Gateway through the engine protocol, without changing the frontend.
 
-### 6. 方案数据运维:增量同步、备份、检测修复
+### 6. Scheme data operations: incremental sync, backup, detect and repair
 
-- **BambooIME 的做法**:`SchemeSyncPlanner` 用 sha 和大小比较远端快照与本地快照,分出新增、修改、未变化、远端已无四类;增量模式只写变化的文件,覆盖模式先备份再全量重写;"远端已无"的文件默认不删除。覆盖前把整个目录备份为 `.backup-时间戳`,恢复前再备一次;同步历史最多 30 条;两份快照的 sha 算法必须一致才能比较。另有"方案检测修复":缺 `default.yaml` 时按 `*.schema.yaml` 生成,修复 `schema_list` 的缺项和失效项,检查 BOM、缺词典等,写入前给逐文件预览。
-- **对我们的意义**:对应 `backends/wanxiang/scripts/prepare-rime-data.sh` 取数据的流程,以及 `pinshuo-mini` 的一键脚本。可以补上校验、备份和回滚;万象数据的校验和已经在 Containerfile 里固定,这里补的是"本地已有数据的增量更新"。
+- **How BambooIME does it**: `SchemeSyncPlanner` compares the remote snapshot with the local snapshot by sha and size, and sorts files into four classes: added, modified, unchanged, and no longer on the remote. Incremental mode writes only the changed files; overwrite mode backs up first and then rewrites everything. Files "no longer on the remote" are not deleted by default. Before an overwrite, the whole directory is backed up as `.backup-<timestamp>`, and a backup is made again before any restore. Sync history keeps up to 30 entries. The two snapshots must use the same sha algorithm to be compared. There is also "scheme detect and repair": if `default.yaml` is missing it is generated from `*.schema.yaml`; missing and invalid entries in `schema_list` are repaired; BOM and missing dictionaries are checked; and a per-file preview is shown before writing.
+- **What it means for us**: this maps to the data-fetch flow in `backends/wanxiang/scripts/prepare-rime-data.sh`, and to the one-click script in `pinshuo-mini`. We could add validation, backup and rollback; the Wanxiang data checksum is already pinned in the Containerfile, so what is missing is "incremental update of data already on disk".
 
-### 7. 外接键盘形态与输入上下文
+### 7. External keyboard layout and input context
 
-- 外接键盘时输入法让出屏幕,候选条跟着光标走,每个候选带 1–9 的序号,状态条可拖动、位置记住。对应我们的候选卡片和悬浮工具栏。
-- 输入上下文:它把光标前的文字交给引擎层重排,与决策 0022 同类。我们的隐私约束更严(敏感输入框整个丢弃、默认关闭),这一点应保持。
+- With an external keyboard, the input method gives up screen space, the candidate bar follows the cursor, each candidate carries a number from 1 to 9, and the status bar is draggable with its position remembered. This maps to our candidate card and floating toolbar.
+- Input context: it passes the text before the cursor to the engine layer for reordering, which is the same kind of thing as decision 0022. Our privacy constraints are stricter (secure input fields are dropped entirely, and it is off by default); we should keep that.
 
-## 不建议借鉴
+## Not recommended for borrowing
 
-- 截图、拍照识字、手写板、文曲星(诗词查询)、外语学习、打字练习:属于 Android 端或功能杂糅,偏离"拼音和语音共用一个会话、后端可替换"的定位。
-- 微信输入法 NNLM 模型的提取与导入:授权风险。
-- 豆包"免 Key 实验模式":依赖未公开的使用方式,合规和稳定性都不可靠。
+- Screenshots, photo text recognition, handwriting pad, Wenqu poetry lookup, foreign-language learning, typing practice: these are Android-specific or feature sprawl, and they drift from the positioning of "pinyin and voice share one session, with replaceable backends".
+- Extracting and importing the WeChat input method NNLM model: licensing risk.
+- Doubao's "no-key experimental mode": depends on an undisclosed way of use, so neither compliance nor stability is reliable.
 
-## 建议的后续顺序
+## Suggested order of follow-up
 
-1. 回退账本的可行性评估:先查各前端的 surrounding-text 读写和删除能力,再写决策记录。不依赖任何模型,且能补上决策 0030 的缺口。
-2. 梳理语音最终文本的出口,再考虑标点补全、AI 润色作为可选特性挂上去,先登记 `features.md`。
-3. 方案数据的增量同步与备份:给 `prepare-rime-data.sh` 补 sha 比对、备份和恢复。
-4. 自定义短语和长句重排:收益取决于真机数据,与决策 0022 的触发条件一致,先收集"错排是否仍然常见"的数据再定。
+1. Feasibility assessment of the revert ledger: first check each frontend's surrounding-text read, write and delete abilities, then write a decision record. It depends on no model, and it closes the gap left by decision 0030.
+2. Map out the exit for final voice text, then attach punctuation completion and AI polishing as optional features, registering them in `features.md` first.
+3. Incremental sync and backup of scheme data: add sha comparison, backup and restore to `prepare-rime-data.sh`.
+4. Custom phrases and long-sentence reordering: the benefit depends on real-device data, consistent with the trigger conditions of decision 0022. Collect data on whether mis-ordering remains common before deciding.
 
-## 未决问题
+## Open questions
 
-- 各前端(IBus、fcitx5、TSF)能否可靠删除光标前文字,在 Wayland 下是否一致。
-- 语音后处理放在 Gateway 的哪一环,才不拖慢候选返回,也不破坏"日志里没有识别文字"的约束。
-- "短语后端"的数据放在哪里、怎么和词表(0008)共用导入导出格式。
+- Whether each frontend (IBus, fcitx5, TSF) can reliably delete text before the cursor, and whether this is consistent under Wayland.
+- Where in the Gateway voice post-processing should sit so that it does not slow candidate return, and does not break the constraint that logs contain no recognized text.
+- Where the data for the "phrase backend" should live, and how its import and export format can be shared with the vocabulary (0008).

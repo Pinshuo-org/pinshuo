@@ -1,17 +1,17 @@
-# Wine 精简运行时基础镜像:需要在容器里跑 Windows 程序的后端共用这一份基底,只有运行用到的包,关闭弱依赖。
-# 镜像里只有 Wine、Xvfb、xdotool、xmodmap、python3、pgrep(procps-ng)、parec(pulseaudio-utils)、音频驱动和中文字体;
-# 不含 wine-mono、wine-gecko、dxvk、mesa 的 Vulkan 驱动、soundfont,也不含调试用的 tesseract、ImageMagick、xwd,
-# 以及只在建前缀时用的 winetricks、cabextract(建前缀不在本镜像里做)。
-# 不含任何应用本体:应用和它的数据放在挂载进来的 Wine 前缀里,不进镜像。
+# Slim Wine runtime base image: backends that need to run Windows programs in a container share this one base, with only the packages the runtime needs and weak dependencies turned off.
+# The image contains only Wine, Xvfb, xdotool, xmodmap, python3, pgrep (procps-ng), parec (pulseaudio-utils), audio drivers and Chinese fonts;
+# it does not include wine-mono, wine-gecko, dxvk, mesa's Vulkan drivers or soundfonts, nor the debugging tools tesseract, ImageMagick and xwd,
+# nor winetricks and cabextract, which are only used when creating a prefix (prefix creation is not done in this image).
+# It contains no application itself: applications and their data live in the Wine prefix mounted in, not in the image.
 #
-# 构建(上下文用本目录即可,不需要仓库根;下载慢时加 --network=host):
+# Build (the context can be this directory alone; the repository root is not needed; add --network=host if downloads are slow):
 #   podman build --network=host -f backends/wine-base/Containerfile -t localhost/pinshuo-wine-slim:1 backends/wine-base
-# 各后端的 Containerfile 默认 FROM localhost/pinshuo-wine-slim:1,所以先建这一份,再建各后端。
-# 这是本机构建的基底,不在 CI 里构建,也不发布。
+# Each backend's Containerfile defaults to FROM localhost/pinshuo-wine-slim:1, so build this one first, then the backends.
+# This is a base built locally; it is not built in CI and is not published.
 
 FROM registry.fedoraproject.org/fedora:45
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. Fedora package cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only when the NAS is reachable (3-second probe; skipped automatically on the internet and in CI, so no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -19,9 +19,9 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# 去调试符号:Fedora 的 wine-core 把 Wine 自己的 Windows DLL(PE 文件)连调试段一起装,占 1.4 GB 以上,去掉后约剩一半
-# (整个基底从 2.7 GB 降到 1.7 GB)。只去调试段(--strip-debug),保留导出表、重定位和 Wine 的内置 DLL 标记,运行不受影响。
-# 必须和 dnf install 在同一条 RUN 里完成,删除才会真正减小层;mingw 的 binutils 装完用完就卸掉。
+# Strip debug symbols: Fedora's wine-core installs Wine's own Windows DLLs (PE files) together with their debug sections, taking more than 1.4 GB; stripping them leaves about half
+# (the whole base goes from 2.7 GB to 1.7 GB). Only the debug sections are stripped (--strip-debug); export tables, relocations and Wine's built-in DLL markers are kept, so running is unaffected.
+# Must be done in the same RUN as dnf install for the deletion to actually shrink the layer; the mingw binutils are removed as soon as they are used.
 RUN dnf -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 --disable-repo=fedora-cisco-openh264 --setopt=max_parallel_downloads=3 install \
         wine-core wine-pulseaudio wine-alsa wine-system-winefonts wine-tahoma-winefonts wine-ms-sans-serif-winefonts \
         xorg-x11-server-Xvfb xdotool xmodmap procps-ng python3 pulseaudio-utils unzip \

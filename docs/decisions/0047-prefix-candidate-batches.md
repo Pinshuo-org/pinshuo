@@ -1,50 +1,50 @@
-# 0047 面板输入:选中只吃前缀的候选,剩下的字母另起一段,逐批确认
+# 0047 Panel input: choosing a candidate that consumes only a prefix splits the segment by letters consumed, and the rest is confirmed batch by batch
 
-状态:提议(2026-12-16)。补充 0021 和 0046,不推翻它们:分段状态机、按修订号收结果、本地回显、整句精修都照用;这里补的是"选中候选之后,没被这个候选吃掉的字母怎么办",以及"确认过的段后面再打字怎么办"。**已实现并通过测试:** 协议字段 `consumed`、Gateway 带上它、前端核心的拆段和后备推断;**没有验证:** 真机和真实后端上的手感,见"实现情况"。
+Status: Proposed (2026-12-16). Supplements ADR 0021 and ADR 0046 and does not overturn them: the segment state machine, matching results by revision, local echo, and sentence refinement all still apply. What this adds is "what happens to the letters that a chosen candidate does not consume" and "what happens when you type after a confirmed segment". **Implemented and passing tests:** the protocol field `consumed`, the Gateway sending it, and the frontend core's splitting and fallback inference. **Not verified:** the feel on a real machine and with real backends; see "Implementation status".
 
-## 背景
+## Context
 
-用户在面板输入里一口气打完整句(比如四个字的拼音),候选里有整句,也有只对上前面几个字的(`你好`)。想要的是整句输入、逐批确认:选中前两个字,接着打字时,只判断后面的字母怎么组成,前面已经选好的不再被动。
+A user types a whole sentence in panel input, for example four characters of pinyin. The candidates include the whole sentence, and also ones that match only the first few characters (`你好`). What the user wants: integrated sentence input, confirmed batch by batch. Choose the first two characters; then, as they keep typing, only the letters after them are judged, and what was already chosen is left alone.
 
-之前的行为(0021、0046)有两个缺口:
+The earlier behaviour (ADR 0021 and ADR 0046) had two gaps:
 
-1. **选中候选只给这一段打个"已选"的标记,光标跳到段末。** 接着打字,字母追加进同一段,`Segment::edited` 作废选择、整段重新解析。前面选好的被淘汰,整串又一起判断。
-2. **前端分不清整段候选和只吃前缀的候选。** `segment_resolved` 只有 `texts`。Gateway 的分段路径本来只放整段候选(`consumed` 等于字母数),但后端不报 `consumed_lens` 时 `normalize_consumed` 把所有候选都当整段,前缀候选就混进来了(0046 第 4 条在运行中的 Gateway 上看到的正是这个)。前端把"你好"当成 `nihaoshijie` 整段的文字,上屏时 `shijie` 凭空消失。
+1. **Choosing a candidate only marked the segment as "chosen" and moved the cursor to the end of the segment.** Typing continued by appending letters to the same segment, and `Segment::edited` cleared the selection and re-parsed the whole segment. What had been chosen was discarded, and the whole string was judged again together.
+2. **The frontend could not distinguish a whole-string candidate from a candidate that consumes only a prefix.** `segment_resolved` had only `texts`. The Gateway's segment path originally kept only whole-string candidates (where `consumed` equals the letter count), but when a backend does not report `consumed_lens`, `normalize_consumed` treats every candidate as whole-string, so prefix candidates got mixed in. (ADR 0046 item 4 saw exactly this on the running Gateway.) The frontend treated `你好` as the text for the whole `nihaoshijie`, so `shijie` vanished on commit.
 
-## 决定
+## Decision
 
-1. **协议:`PinyinSegmentResolved` 加可选字段 `repeated uint32 consumed = 7`。** 与 `texts` 等长,每项是选中该候选后消耗的字母数,等于这一段字母数的是整段候选,小于的只吃前缀。长度不符、缺失、某项为 0 或超过字母数,一律当整段。新增字段、不复用字段号,旧前端忽略它,旧 Gateway 不发它。
-2. **Gateway 放开分段路径的整段过滤。** 原先 `pinyin_segments.rs` 只留消耗等于整段的候选;现在只丢空文字,前缀候选也推,带着 `consumed`。融合排序不变:整段的 A 级在前,前缀的在后(0018、0009)。所以首页候选不会被前缀候选挤掉,前端要的"逐批"候选在后面几页。
-3. **前端后备推断(后端没报消耗字数时)。** 字母能干净切成 `m` 个音节(没有打了一半的尾巴)、候选全是汉字、只有 `n < m` 个字时,它不可能拼出全部字母(一个字一个音节,`m` 是最少的音节数),按前 `n` 个音节算它的消耗。含英文、标点、更长的词(预测)、没打完的音节(`nihaosh`)和简拼(`nhsj`)一律不动。这是对"一字一音节"的启发式,与 0046 第 4 条的对齐同一个前提,不依赖后端。
-4. **选中只吃前缀的候选:拆成左右两段。** 左段是原字母的前 `k` 个,带着选中的文字,状态"锁定",之后不再被重新判断;它的候选页是原候选里同样吃 `k` 个字母的那些(它们整段对得上左段的字母),不用再向后端要。右段是剩下的字母,新建,向后端要候选,光标落在它的末尾。接着打字或再选词只影响右段,可以一批一批确认。旧段的未回结果请求被取消,迟到的结果因段号不存在被丢弃。这条在流式模式和面板输入里都生效(原来前缀候选会丢字母,是缺陷,不是 0021 的设计)。
-5. **选中整段候选后,面板输入里接着打字另起一段。** 自动切块开着、光标在已确认(选中过或空格确认过)的段末,新字母开新段,不追加进去。前面的选择不会被作废。没开自动切块的流式模式仍是 0021 的行为:追加进同一段,选择作废,这条不动。要回头改已确认的段,用退格(段首并入前一段并重新解析)或点格子,和 0046 一致。
-6. **高亮一个前缀候选还没确认时,字母不丢。** `Segment::display()` 在选中项只吃前缀时,在文字后面接上没吃掉的字母(`你好shijie`),预编辑、空格上屏、回车上屏都用它,所以任何路径上屏都不会让字母消失。吃前缀的段不按字分格(对不上字数)、不作为整句精修的上下文。
-7. **整句精修照旧。** 拆段之后右段的左邻是锁定段,0046 第 8 条会用整句候选里能接上左边文字的那一截,把右段的候选排到最前(例如左边选了"你好",右段"shijie"的候选里"世界"排第一)。
+1. **Protocol: `PinyinSegmentResolved` gains an optional field `repeated uint32 consumed = 7`.** It has the same length as `texts`. Each entry is the number of letters consumed when that candidate is chosen. A candidate that consumes exactly the segment's letter count is a whole-string candidate; a smaller count consumes only a prefix. If the length does not match, the field is missing, an entry is 0, or an entry exceeds the letter count, every candidate is treated as whole-string. This is a new optional field with no field number reused: old frontends ignore it, and old Gateways do not send it.
+2. **The Gateway lifts the whole-string filter on the segment path.** Previously `pinyin_segments.rs` kept only candidates whose consumption equalled the whole segment. Now it drops only empty text, and prefix candidates are sent too, with `consumed`. Fusion ordering is unchanged: whole-string A-level candidates come first and prefix ones later (ADR 0018, ADR 0009). So the first page is not crowded out by prefix candidates, and the candidates the frontend needs for "batches" are on later pages.
+3. **Frontend fallback inference (when the backend does not report the consumed count).** If the letters can be cleanly split into `m` syllables (with no half-typed tail), the candidate is all Chinese characters, and it has only `n < m` characters, then it cannot spell all the letters (one character to one syllable, and `m` is the minimum number of syllables). So its consumption is taken as the first `n` syllables. Anything with English, punctuation, a longer word (prediction), an unfinished syllable (`nihaosh`), or initials (`nhsj`) is left unchanged. This is a heuristic based on "one character, one syllable", with the same premise as ADR 0046 item 4's alignment, and it does not depend on the backend.
+4. **Choosing a prefix-only candidate splits it into left and right segments.** The left segment is the first `k` letters of the original, with the chosen text, state "locked", and it is not judged again. Its candidate page is the candidates from the original list that consume exactly `k` letters (they match the left segment's letters in full), so nothing new is requested from the backend. The right segment is the remaining letters; it is newly created and requests candidates from the backend, and the cursor is placed at its end. Further typing or choosing affects only the right segment, which can be confirmed batch by batch. The unfinished result requests of the old segment are cancelled, and late results are discarded because their segment number no longer exists. This applies both in streaming mode and in panel input. (Previously, a prefix candidate dropped letters; that was a defect, not a design of ADR 0021.)
+5. **After choosing a whole-string candidate, typing in panel input starts a new segment.** When automatic chunking is on and the cursor is at the end of an already confirmed segment (one that was chosen or confirmed by space), new letters start a new segment and are not appended to it. The earlier choice is not discarded. Streaming mode without automatic chunking keeps ADR 0021's behaviour: letters are appended to the same segment and the choice is discarded. This item does not change that. To go back and change a confirmed segment, use backspace (which merges the segment into the previous one at its start and parses again) or click a cell, as in ADR 0046.
+6. **If a prefix candidate is highlighted and not yet confirmed, the letters are not lost.** `Segment::display()`, when the selected item consumes only a prefix, appends the letters it has not consumed after the text (`你好shijie`). The preedit, committing by space, and committing by Enter all use it, so no path loses letters when committing. A segment that consumes a prefix is not drawn by character (the character count does not match), and it is not used as context for sentence refinement.
+7. **Sentence refinement is unchanged.** After splitting, the left neighbour of the right segment is a locked segment, so ADR 0046 item 8 uses the part of the whole-sentence candidates that connects to the text on its left to move the right segment's candidates to the front (for example, if `你好` was chosen on the left, the candidate `世界` ranks first among the candidates for `shijie` on the right).
 
-## 放弃了什么
+## Alternatives given up
 
-- **左段不重新向后端要候选。** 只有原候选里恰好吃 `k` 个字母的那些;如果用户回头想换左段的词,候选比一次全新解析少。要更多可以删掉左段的文字重打。以后需要时,在拆段时另发一次请求(`Segment::seeded`)即可,不改协议。
-- **前缀候选的分页不单独排序。** 完全沿用 Gateway 融合后的顺序。
-- **没有给前缀候选加视觉区分。** 卡片上整段候选和前缀候选看起来一样,选中后才看出分段;是否需要标出"只对上前几个字"留到真机试用后。
+- **The left segment does not request new candidates from the backend.** It uses only the original candidates that consume exactly `k` letters. If the user wants to change the word on the left, they get fewer candidates than a fresh parse would give; to get more, they can delete the text on the left and type again. If needed later, a request can be sent at split time (`Segment::seeded`) without changing the protocol.
+- **Prefix candidates are not sorted separately on their pages.** They keep the order from the Gateway's fused list exactly.
+- **Prefix candidates are not visually distinguished.** On the card, whole-string and prefix candidates look the same; the split only becomes visible after choosing. Whether to mark "matches only the first few characters" is deferred until after real-machine trials.
 
-## 后果
+## Consequences
 
-- 要付出:协议多一个可选字段;Gateway 分段路径的候选变多(整段在前,单次最多 `MAX_TEXTS` 个不变);前端核心多一个后备推断和一个拆段动作。`Segment::display()` 返回 `Cow<str>`。
-- 没有改变:`classic` 路径、同步组合(`PinyinKey`、`PinyinSelect`)、整段候选的行为、后端协议。
-- 隐私:推断和拆段全在前端内存里,不记日志;Gateway 的日志仍不含拼音和候选文字。
+- Costs: the protocol gains one optional field; the Gateway's segment-path candidates grow (whole-string ones first, and the maximum `MAX_TEXTS` per response is unchanged); the frontend core gains a fallback inference and a split action. `Segment::display()` returns `Cow<str>`.
+- No change: the `classic` path, synchronous composition (`PinyinKey`, `PinyinSelect`), the behaviour of whole-string candidates, and the backend protocol.
+- Privacy: inference and splitting all happen in the frontend's memory and are not logged; the Gateway's logs still contain no pinyin or candidate text.
 
-## 实现情况
+## Implementation status
 
-2026-12-16。
+2026-12-16.
 
-- 协议:`protocol/client/client.proto` 的 `PinyinSegmentResolved.consumed`,冻结清单 `crates/pinshuo-proto/tests/client_contract.rs`,`protocol/client/README.md`。
-- Gateway:`gateway/src/frontend/pinyin_segments.rs`(去掉整段过滤,`emit` 带 `consumed`)。测试 `segment_results_say_how_many_letters_each_candidate_consumes`(`gateway/tests/client_multi_pinyin.rs`)。
-- 前端核心:`frontends/core/src/segments.rs`(`Resolution::consumed`、`normalize` 里的后备推断、`select_in_page` 返回要执行的事并按前缀拆段、`type_letter` 在已确认段末另起一段、`display` 带上没吃掉的字母),`syllables::all_han`,`segment_input.rs`、`pinyin.rs` 接线。单元测试 10 个(`segments.rs` 末尾,含坏的 `consumed`、后备推断、不猜没打完的音节和简拼);按键层 2 个(`segmented_keys.rs` 的 `panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest`、`panel_can_pick_batch_after_batch`)。
-- `cargo test -p pinshuo-frontend-core -p pinshuo-gateway -p pinshuo-proto -p pinshuo-config -p pinshuo-fcitx5-core` 通过。
+- Protocol: `consumed` on `PinyinSegmentResolved` in `protocol/client/client.proto`; frozen-list test `crates/pinshuo-proto/tests/client_contract.rs`; `protocol/client/README.md`.
+- Gateway: `gateway/src/frontend/pinyin_segments.rs` (whole-string filter removed; `emit` carries `consumed`). Test `segment_results_say_how_many_letters_each_candidate_consumes` (`gateway/tests/client_multi_pinyin.rs`).
+- Frontend core: `frontends/core/src/segments.rs` (`Resolution::consumed`, the fallback inference in `normalize`, `select_in_page` returning the actions to run and splitting by prefix, `type_letter` starting a new segment after a confirmed segment, `display` including the unconsumed letters), `syllables::all_han`, and wiring in `segment_input.rs` and `pinyin.rs`. 10 unit tests (at the end of `segments.rs`, including bad `consumed` values, the fallback inference, and not guessing unfinished syllables or initials); 2 key-level tests (`panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest` and `panel_can_pick_batch_after_batch` in `segmented_keys.rs`).
+- `cargo test -p pinshuo-frontend-core -p pinshuo-gateway -p pinshuo-proto -p pinshuo-config -p pinshuo-fcitx5-core` passes.
 
-**没有实现、没有验证:**
+**Not implemented and not verified:**
 
-- 真机上的手感:选前两个字、接着打字、再选、空格上屏,在 KDE Wayland 的真实应用里走一遍(`frontends/ui/tests/real-desktop.sh`,按 `AGENTS.md` 只在用户同意时跑);fcitx5 容器集成场景(`frontends/fcitx5/tests/run-in-container.sh pinyin`)和 IBus 容器单元测试这次没有跑。
-- 2026-12-16 用 `long_input_probe` 在运行中的万象上查 `nihaoyanizhidaoma`:100 个候选,前三个是 `你好呀你知道吗`、`你好呀你知道`、`你好呀`,后两个字数少于 7 个音节,会被当作只吃前缀;核心里用同样的句子复现并通过(`panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest`)。本机当时装的 fcitx5 插件和 Gateway 容器都早于这次改动,要重装后才生效。
-- 真实后端(万象、搜狗等)报的 `consumed_lens` 与后备推断的出入:推断只在字数少于最少音节数时介入,与后端报的不冲突,但没有在真实数据上统计过误判。
-- TSF(Windows)前端没有接面板输入,所以不受影响,也没有验证。
+- Feel on a real machine: choose the first two characters, keep typing, choose again, and commit with space in a real application on KDE Wayland (`frontends/ui/tests/real-desktop.sh`; per `AGENTS.md`, only with the user's consent). The fcitx5 container integration scenario (`frontends/fcitx5/tests/run-in-container.sh pinyin`) and the IBus container unit tests were not run this time.
+- 2026-12-16: `long_input_probe` on the running wanxiang with `nihaoyanizhidaoma` gave 100 candidates; the first three are `你好呀你知道吗`, `你好呀你知道`, and `你好呀`. The last two consume fewer than 7 syllables and are treated as prefixes. The same sentence was reproduced in the core and passes (`panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest`). The fcitx5 plugin and Gateway container installed on this machine at the time both predate this change, so they must be reinstalled before it takes effect.
+- Differences between the `consumed_lens` reported by real backends (wanxiang, Sogou, and others) and the fallback inference: the inference intervenes only when the character count is less than the minimum number of syllables, so it does not conflict with what backends report, but no statistics on misjudgements have been gathered from real data.
+- The TSF (Windows) frontend does not use panel input, so it is not affected, and has not been verified.

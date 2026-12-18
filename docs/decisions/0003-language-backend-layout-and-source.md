@@ -1,94 +1,94 @@
-# 0003 语言、后端布局与代码来源
+# 0003 Language, Backend Layout, and Source of Code
 
-状态:已接受(2026-12-06)
+Status: Accepted (2026-12-06)
 
-系统托盘的范围由 [0011](0011-system-tray-status.md) 更新。
+The scope of the system tray is updated by [ADR 0011](0011-system-tray-status.md).
 
-Windows 前端的实现语言由 [0016](0016-windows-frontend-in-rust.md) 改为 Rust;下面"前端是 C++"对 Windows 不再成立。
+The implementation language of the Windows frontend is changed to Rust by [ADR 0016](0016-windows-frontend-in-rust.md); "the frontend is C++" below no longer holds for Windows.
 
-## 背景
+## Context
 
-0001 定下了原生前端、Gateway 和容器后端,并写明"实现语言还没选定,等第一份代码到位时另写一份决策记录"。0002 选定了 gRPC 作为传输,契约用 `.proto` 描述。现在要开始写代码,需要定下四件事:实现语言、后端目录怎么排、拼音和语音在豆包后端里怎么放、代码从哪里来。
+ADR 0001 set the native frontend, the Gateway, and container backends, and stated that "the implementation language has not been chosen; a separate decision record will be written when the first code is in place." ADR 0002 chose gRPC as the transport, with contracts described in `.proto`. Now code is about to be written, and four things need to be settled: the implementation language, how the backend directories are laid out, where pinyin and voice sit in the Doubao backend, and where the code comes from.
 
-这一期做 Linux 端到端的最小切片:fcitx5 前端经 gRPC 连 Gateway,Gateway 经引擎协议连后端容器。代码不是整体搬家,而是从台阶输入法(`newbe-mono/repos/taijie-ime`)和豆包输入服务(`newbe-mono/repos/doubao-input-service`)精选复制后演化。
+This phase delivers the smallest Linux end-to-end slice: the fcitx5 frontend connects to the Gateway over gRPC, and the Gateway connects to backend containers over the engine protocol. The code is not moved over wholesale; selected files are copied from Taijie IME (`newbe-mono/repos/taijie-ime`) and the Doubao input service (`newbe-mono/repos/doubao-input-service`) and then evolved.
 
-## 决定
+## Decision
 
-### 1. 实现语言:Rust;前端是 C++
+### 1. Implementation language: Rust; the frontend is C++
 
-- Gateway、假后端、豆包后端、探测工具都用 Rust,放在 `repos/pinshuo` 根的一个 Cargo 工作区里。RPC 用 tonic 和 prost。
-- 工作区用 `protoc-bin-vendored` 提供 protoc,本机和容器里都不需要单独安装 protoc。
-- `frontends/fcitx5/` 是原生 fcitx5 插件,用 C++ 和 CMake 构建,链接 gRPC C++。它是独立目录,不进 Cargo 工作区。构建和测试在 podman 容器里进行。
+- The Gateway, the fake backend, the Doubao backend, and the probe tool are all Rust, in one Cargo workspace at the root of `repos/pinshuo`. RPC uses tonic and prost.
+- The workspace uses `protoc-bin-vendored` to supply protoc, so neither the host nor the container needs protoc installed separately.
+- `frontends/fcitx5/` is a native fcitx5 plugin built with C++ and CMake, linking gRPC C++. It is a separate directory and is not part of the Cargo workspace. Builds and tests run inside a podman container.
 
-### 2. 后端目录布局:按引擎一个目录,能力以声明为准
+### 2. Backend directory layout: one directory per engine; capabilities follow the declaration
 
-`repos/pinshuo` 下的目录:
+Directories under `repos/pinshuo`:
 
-| 目录 | 内容 |
+| Directory | Contents |
 | --- | --- |
-| `crates/pinshuo-proto` | 由 `protocol/` 生成的 Rust 代码 |
-| `gateway/` | Gateway:后端登记、能力发现、健康检查、降级、前端 gRPC 服务 |
-| `backends/fake/` | 假后端(拼音和语音,可注入延迟与失败),供全部自动测试使用 |
-| `backends/doubao/` | 豆包后端:一个容器,同时声明拼音和语音能力 |
-| `tools/probe/` | 延迟探测工具 |
-| `deploy/` | Gateway 与假后端的容器镜像、编排示例、Gateway 配置示例 |
-| `tests/e2e/` | 容器级端到端脚本 |
-| `frontends/fcitx5/` | fcitx5 插件(C++,独立 CMake) |
+| `crates/pinshuo-proto` | Rust code generated from `protocol/` |
+| `gateway/` | Gateway: backend registration, capability discovery, health checks, degradation, the frontend gRPC service |
+| `backends/fake/` | Fake backend (pinyin and voice, with injectable latency and failures), used by all automated tests |
+| `backends/doubao/` | Doubao backend: one container that declares both pinyin and voice capabilities |
+| `tools/probe/` | Latency probe tool |
+| `deploy/` | Container images for the Gateway and the fake backend, orchestration examples, Gateway configuration examples |
+| `tests/e2e/` | Container-level end-to-end scripts |
+| `frontends/fcitx5/` | fcitx5 plugin (C++, separate CMake project) |
 
-规则:
+Rules:
 
-- **按引擎一个目录。** 一个引擎一个目录,一个目录一个容器。
-- **能力以声明为准。** 后端在引擎协议的能力声明里说明自己提供哪些能力(拼音、语音)。Gateway 只按声明路由,不按目录名或容器名推断能力。
-- **豆包是一个容器、两种能力。** `backends/doubao/` 同时声明拼音和语音。两种能力共用同一个豆包引擎,引擎互斥:同一时间只有一个会话占用引擎(拼音和语音不能同时进行)。Gateway 不因此拆成两个容器。
-- **这一期每种能力只路由到一个后端。** 多后端聚合、优选、排序不在本期。
+- **One directory per engine.** One engine, one directory, one container.
+- **Capabilities follow the declaration.** A backend states which capabilities it provides (pinyin, voice) in its capability declaration in the engine protocol. The Gateway routes only by that declaration; it does not infer capabilities from directory or container names.
+- **Doubao is one container with two capabilities.** `backends/doubao/` declares both pinyin and voice. The two capabilities share one Doubao engine, and the engine is mutually exclusive: only one session occupies it at a time (pinyin and voice cannot run at the same time). The Gateway is not split into two containers because of this.
+- **In this phase each capability routes to only one backend.** Aggregation, preference, and ranking across multiple backends are not part of this phase.
 
-### 3. 代码来源与精选清单
+### 3. Source of code and the curated list
 
-来源仓库(只读,不修改、不删除):
+Source repositories (read-only; not modified or deleted):
 
-- `newbe-mono/repos/taijie-ime`,提交 `c748d01`。来源一,Linux 台阶输入法的 fcitx5 插件。
-- `newbe-mono/repos/doubao-input-service`,提交 `86b8fb1`。来源二,豆包输入服务的 Rust 实现。
+- `newbe-mono/repos/taijie-ime`, commit `c748d01`. Source 1: the fcitx5 plugin of the Linux Taijie input method.
+- `newbe-mono/repos/doubao-input-service`, commit `86b8fb1`. Source 2: the Rust implementation of the Doubao input service.
 
-复制进本仓库的文件(精选):
+Files copied into this repository (selected):
 
-来源二(`rust/src/`,进 `backends/doubao/`):
+From source 2 (`rust/src/`, into `backends/doubao/`):
 
-- `engine.rs`:豆包引擎的适配层和按键辅助。
-- `service/mod.rs`:拼音组合和语音会话状态机。改为按引擎协议暴露,不沿用原来的 Unix socket 接口。
-- `pinyin.rs`:拼音码和候选处理。
-- `lines.rs`、`error.rs`、`paths.rs`:适配层的行协议、错误类型、运行时路径。
+- `engine.rs`: the adapter layer for the Doubao engine and key helpers.
+- `service/mod.rs`: the pinyin composition and voice session state machine. Changed to be exposed through the engine protocol instead of the original Unix socket interface.
+- `pinyin.rs`: pinyin codes and candidate handling.
+- `lines.rs`, `error.rs`, `paths.rs`: the line protocol, error types, and runtime paths of the adapter layer.
 
-来源一(`src/fcitx5/`,进 `frontends/fcitx5/`):
+From source 1 (`src/fcitx5/`, into `frontends/fcitx5/`):
 
-- `candidate-paging.h`、`candidate-rules.h`:候选窗每页 5 个、翻页和选词规则。
-- `speech-sessions.h`、`voice-hotkey.h`:语音会话和按住右 Alt 的热键。
-- 测试底座参考 `tests/run-in-container.sh`、`tests/plugin-entry-harness.cpp`、`tests/plugin_entry_fixture.py`(真实插件在进程内 fcitx5 里,用假输入框测试)、`tests/candidate-paging-harness.cpp`、`tests/candidate-rules-harness.cpp`。
+- `candidate-paging.h`, `candidate-rules.h`: the candidate window's 5 candidates per page, paging, and selection rules.
+- `speech-sessions.h`, `voice-hotkey.h`: voice sessions and the hold-right-Alt hotkey.
+- Test scaffolding is adapted from `tests/run-in-container.sh`, `tests/plugin-entry-harness.cpp`, `tests/plugin_entry_fixture.py` (the real plugin runs inside an in-process fcitx5, tested against a fake input field), `tests/candidate-paging-harness.cpp`, and `tests/candidate-rules-harness.cpp`.
 
-这些文件是复制后改写的,不是原样保留。各文件改动在提交说明里写明。
+These files were copied and then rewritten; they are not kept as-is. Each file's changes are described in the commit messages.
 
-不迁移(本期不做):
+Not migrated (out of scope for this phase):
 
-- 来源二:`server.rs`(旧的 Unix socket 服务,由 gRPC 替代)、`cli.rs`、`usage.rs`、`events/`、`vocab/`(词表、输入事件、统计和命令行)。
-- 来源一:`doubao-service-client.h` 和 `doubao-pinyin-transport.h`(旧 socket 客户端,由 gRPC 替代)、`rime-pinyin-backend.h`(Rime 后端)、`english-*`(英语练习)、`stats-events.h`、`doubao-stats-adapter.h`、`homophones.h`、`speech-correction.h`、`speech-metrics.h`、`speech-replay-backend.h`、`toolbar-visibility.h`(工具栏)、`fake-input-service.py`(由 `backends/fake/` 代替)。
-- 候选卡片、语音浮窗、设置面板、KDE 托盘、讯飞、Azure、本地、Qwen、Fun-ASR 等引擎。
+- From source 2: `server.rs` (the old Unix socket server, replaced by gRPC), `cli.rs`, `usage.rs`, `events/`, `vocab/` (vocabulary, input events, statistics, and the command line).
+- From source 1: `doubao-service-client.h` and `doubao-pinyin-transport.h` (the old socket clients, replaced by gRPC), `rime-pinyin-backend.h` (the Rime backend), `english-*` (English practice), `stats-events.h`, `doubao-stats-adapter.h`, `homophones.h`, `speech-correction.h`, `speech-metrics.h`, `speech-replay-backend.h`, `toolbar-visibility.h` (toolbar), and `fake-input-service.py` (replaced by `backends/fake/`).
+- Candidate cards, the voice floating window, the settings panel, the KDE tray, and the Xunfei, Azure, local, Qwen, and Fun-ASR engines.
 
-约定:
+Conventions:
 
-- 复制进来的代码必须能在本仓库独立构建和测试,不依赖来源仓库的路径。
-- 日志不记录识别文字。
-- 豆包安装包、运行时前缀、登录状态、`target/` 和 `build/` 不进仓库。
-- 后来(2026-12-08)整个 `backends/doubao/` 也移出版本库,只在本机,见 `AGENTS.md` 的"约定"和决策 0012 的"范围";本记录里关于它的文件清单只说明当时的来源,不再对应版本库里的内容。
+- Copied code must build and test independently in this repository, without depending on paths in the source repositories.
+- Logs do not record recognized text.
+- The Doubao installer package, runtime prefix, login state, `target/`, and `build/` do not go into the repository.
+- Later (2026-12-08) the whole `backends/doubao/` was also removed from version control and kept only on the local machine; see the "Conventions" section of `AGENTS.md` and the "Scope" of ADR 0012. The file list about it in this record describes only the original source at that time and no longer corresponds to the contents of the repository.
 
-### 4. 与 0001、0002 的关系
+### 4. Relationship to ADR 0001 and ADR 0002
 
-- **0001 的"实现语言还没选定"由本记录补全。** 0001 的其他决定不变:前端原生、中间一个 Gateway、后端都是容器、三份契约、外发出口独立、本期不做 Reducer。本记录只补语言和布局,不改 0001 的正文。
-- **0002 的 gRPC 传输是本记录的前提。** Rust 侧的 tonic/prost 与 C++ 侧的 gRPC 都来自 0002 选定的 gRPC。0002 的状态由 DOC2 在延迟原型通过后改为已接受,本记录不改它。
-- **契约目录不变。** `protocol/client/` 和 `protocol/engine/` 仍由 0002 管,`.proto` 遵守不复用字段号、新增字段可选的规则。
+- **The "implementation language not yet chosen" in ADR 0001 is filled in by this record.** The other decisions of ADR 0001 stand: native frontends, one Gateway in the middle, all backends as containers, three contracts, an independent outbound exit, and no Reducer in this phase. This record only fills in the language and layout, and does not change the text of ADR 0001.
+- **The gRPC transport of ADR 0002 is a precondition of this record.** The tonic/prost on the Rust side and the gRPC on the C++ side both come from gRPC as chosen in ADR 0002. The status of ADR 0002 is changed to Accepted by DOC2 after the latency prototype passes; this record does not change it.
+- **The contract directories are unchanged.** `protocol/client/` and `protocol/engine/` are still governed by ADR 0002, and `.proto` files follow the rules of not reusing field numbers and keeping new fields optional.
 
-## 后果
+## Consequences
 
-- 语言统一为 Rust,后端和 Gateway 共用一个工作区、一个 `Cargo.lock`。代价是 C++ 前端要单独维护构建(CMake 与容器)。
-- 豆包后端的一个容器同时服务拼音和语音。代价是两种能力互斥,拼音与语音不能并行;好处是只有一份引擎和一套适配代码。
-- 能力以声明为准,新增引擎只需要一个目录和一份声明,Gateway 不用改。
-- 精选复制意味着两份来源代码会分叉,来源提交号写在本记录里,以便以后对照。
-- 放弃了:整体搬迁来源仓库、在本期支持 Rime 和其他语音引擎、Windows 和 macOS 前端。
+- The language is unified as Rust. The backends and the Gateway share one workspace and one `Cargo.lock`. The cost is that the C++ frontend's build (CMake and the container) must be maintained separately.
+- One Doubao container serves both pinyin and voice. The cost is that the two capabilities are mutually exclusive, so pinyin and voice cannot run in parallel. The benefit is that there is only one engine and one set of adapter code.
+- Capabilities follow the declaration. Adding a new engine needs only a directory and one declaration; the Gateway does not change.
+- Selective copying means the two copies of the source will diverge. The source commit hashes are recorded in this record so that they can be compared later.
+- Given up: moving the source repositories wholesale, supporting Rime and other voice engines in this phase, and the Windows and macOS frontends.

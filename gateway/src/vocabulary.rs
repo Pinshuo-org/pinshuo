@@ -1,18 +1,18 @@
-//! 词表:热词和语音术语(决策 0008,对应台阶输入法的 `speech-correction.h`)。
+//! Vocabulary: hotwords and speech terms (decision 0008, corresponding to the Taijie input method's `speech-correction.h`).
 //!
-//! 两类文件,放在词表目录下的两个子目录里,每个子目录读全部 `*.txt`(按文件名排序):
-//! - `voice-terms/`:每行 `正确写法 | 误识别写法 [| 另一种误识别]`。`#` 开头是注释。误识别写法在本地被替换成正确写法,
-//!   正确写法也是识别时要偏向的词。
-//! - `hotwords/`:每行 `词 [拼音]`,`#` 之后是注释。词是识别时要偏向的词;拼音只给打字教词用,这里不读。
+//! Two kinds of file, in two subdirectories of the vocabulary directory; every `*.txt` in each subdirectory is read (sorted by file name):
+//! - `voice-terms/`: each line is `correct spelling | misrecognized spelling [| another misrecognized spelling]`. A `#` at the start is a comment. Misrecognized spellings are replaced locally with the correct spelling,
+//!   and the correct spelling is also a word to bias recognition toward.
+//! - `hotwords/`: each line is `word [pinyin]`, and a `#` starts a comment after it. The word is one to bias recognition toward; the pinyin is only for typing teaching and is not read here.
 //!
-//! 替换只发生在 Gateway 本地,不向任何引擎提交,也不改词表文件。原文由调用方保留,所以可以逆转。
-//! 一种误识别写法被两行映射到不同的正确写法时有歧义,整条丢弃,不替换。ASCII 字母不分大小写;ASCII 单词的边缘
-//! 不能落在更长的 ASCII 单词里面(误识别写法 `HG Code` 不会命中 `XHG Codex`)。
+//! Replacement only happens locally in the Gateway; nothing is submitted to any engine, and the vocabulary files are not changed. The original text is kept by the caller, so it can be reversed.
+//! When one misrecognized spelling maps to different correct spellings on two lines, it is ambiguous and the whole entry is dropped, not replaced. ASCII letters are case-insensitive; the edges of an ASCII word
+//! must not fall inside a longer ASCII word (misrecognized spelling `HG Code` does not match `XHG Codex`).
 //!
-//! 词表目录会被读到的文件只在修改时间或大小变化时重新读,所以改了词表下一段语音就生效,不用重启。读不了的文件
-//! 跳过,目录不存在就是空词表;词表问题不会让识别失败。
+//! Files read from the vocabulary directory are re-read only when their modification time or size changes, so editing the vocabulary takes effect on the next voice segment without a restart. Files that cannot be read
+//! are skipped; a missing directory means an empty vocabulary; vocabulary problems never make recognition fail.
 //!
-//! 识别文字和词表内容只在内存里处理,不写日志;日志只记数量。
+//! Recognized text and vocabulary contents are only processed in memory and are not logged; logs record only counts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,12 +22,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::vocabulary_fuzzy::Fuzzy;
 
-/// 同一个词表目录,检查文件是否变化的最短间隔。语音每一段、每个后端的健康检查都会问,不必每次都 stat。
+/// Shortest interval between checks of whether files in the same vocabulary directory changed. Every voice segment and every backend health check asks, so there is no need to stat each time.
 const RECHECK: Duration = Duration::from_millis(500);
-/// 下发给引擎的词数上限。后端自己的上限可能更小,它从前面取。
+/// Upper limit on the number of words sent to an engine. A backend's own limit may be smaller; it takes from the front.
 pub(crate) const MAX_PHRASES: usize = 1000;
 
-/// 比较用的折叠:只把 ASCII 大写字母转小写,别的字符不动(与台阶一致,不碰汉字)。
+/// Folding for comparison: only ASCII uppercase letters are lowercased; other characters are untouched (consistent with Taijie, does not touch Chinese characters).
 fn fold(c: char) -> char {
     c.to_ascii_lowercase()
 }
@@ -40,11 +40,11 @@ fn folded(text: &str) -> String {
     text.chars().map(fold).collect()
 }
 
-/// 替换的结果。
+/// Result of a replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub text: String,
-    /// 被改写的处数(只是大小写不同也算一处)。
+    /// Number of places rewritten (a difference only in case also counts as one place).
     pub replaced: usize,
 }
 
@@ -54,19 +54,19 @@ struct Rule {
     wrong: Vec<char>,
 }
 
-/// 语音术语表:替换规则加正确写法。
+/// Speech glossary: replacement rules plus correct spellings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Glossary {
-    /// 误识别写法长的在前:同一位置最具体的先命中。
+    /// Longer misrecognized spellings first: at the same position, the most specific one matches first.
     rules: Vec<Rule>,
-    /// 正确写法(去重,长的在前),匹配用。
+    /// Correct spellings (deduplicated, longer first), for matching.
     targets: Vec<Vec<char>>,
-    /// 正确写法(去重),按文件里出现的先后,下发给引擎用。
+    /// Correct spellings (deduplicated), in the order they appear in the file, for sending to the engine.
     ordered: Vec<String>,
 }
 
 impl Glossary {
-    /// 解析 `voice-terms` 的文本。格式不对的行跳过。
+    /// Parses the text of `voice-terms`. Lines in the wrong format are skipped.
     pub(crate) fn parse(text: &str) -> Self {
         let mut pairs: Vec<(String, String)> = Vec::new();
         let mut targets_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -100,7 +100,7 @@ impl Glossary {
             }
             let key = folded(wrong);
             if targets_of.get(&key).is_some_and(|set| set.len() > 1) {
-                continue; // 有歧义
+                continue; // ambiguous
             }
             if !seen_wrong.insert(key) {
                 continue;
@@ -110,7 +110,7 @@ impl Glossary {
                 wrong: wrong.chars().collect(),
             });
         }
-        // 稳定排序:同长度保持文件里的顺序。
+        // Stable sort: same length keeps the order from the file.
         glossary
             .rules
             .sort_by(|a, b| b.wrong.len().cmp(&a.wrong.len()));
@@ -124,8 +124,8 @@ impl Glossary {
         self.rules.is_empty() && self.targets.is_empty()
     }
 
-    /// 改写全部已知的误识别写法。文字里已经有的正确写法保留(用词表里的写法),即使某个误识别写法是它的一部分:
-    /// 误识别写法 `Hagi` 不会把 `HagiCode` 变成 `HagiCodeCode`。
+    /// Rewrites all known misrecognized spellings. Correct spellings already in the text are kept (using the spelling from the vocabulary), even if a misrecognized spelling is part of them:
+    /// the misrecognized spelling `Hagi` does not turn `HagiCode` into `HagiCodeCode`.
     pub(crate) fn apply(&self, text: &str) -> Applied {
         if self.is_empty() {
             return Applied {
@@ -147,7 +147,7 @@ impl Glossary {
             match (target, rule) {
                 (Some(target), _) if target.len() >= wrong_len => {
                     if chars[i..i + target.len()] != target[..] {
-                        replaced += 1; // 只有大小写不同
+                        replaced += 1; // only the case differs
                     }
                     out.extend(target.iter());
                     i += target.len();
@@ -169,7 +169,7 @@ impl Glossary {
         }
     }
 
-    /// 文字里出现了几个不同的正确写法。
+    /// How many different correct spellings appear in the text.
     pub(crate) fn count_targets(&self, text: &str) -> usize {
         let chars: Vec<char> = text.chars().collect();
         self.targets
@@ -179,7 +179,7 @@ impl Glossary {
     }
 }
 
-/// `pat` 是否出现在 `text[i..]`(ASCII 字母不分大小写)。ASCII 单词的边缘不能落在更长的 ASCII 单词里面。
+/// Whether `pat` appears in `text[i..]` (ASCII letters are case-insensitive). The edges of an ASCII word must not fall inside a longer ASCII word.
 fn matches_at(text: &[char], i: usize, pat: &[char]) -> bool {
     if pat.is_empty() || i + pat.len() > text.len() {
         return false;
@@ -201,28 +201,28 @@ fn matches_at(text: &[char], i: usize, pat: &[char]) -> bool {
     true
 }
 
-/// 热词表加术语表:一次读取得到的全部内容。
+/// Hotword table plus glossary: all content from one read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Vocabulary {
     glossary: Glossary,
-    /// 热词,按文件里出现的先后,去重。
+    /// Hotwords, in the order they appear in the file, deduplicated.
     hotwords: Vec<String>,
-    /// 读音模糊匹配(决策 0036),由术语和热词建出。
+    /// Pronunciation fuzzy matching (decision 0036), built from terms and hotwords.
     fuzzy: Fuzzy,
 }
 
-/// 引擎打分用的加分:引擎自己说对了术语,比被词表改对的得分更高。
+/// Engine scoring bonus: when the engine itself got a term right, it scores higher than one the vocabulary corrected.
 const NATIVE_TERM_BONUS: u32 = 300;
 const FIXED_TERM_BONUS: u32 = 100;
-/// 读音模糊匹配改对的比精确替换改对的更不确定,加分更低。
+/// A fuzzy-matched correction is less certain than an exact-replacement correction, so its bonus is lower.
 const FUZZY_TERM_BONUS: u32 = 60;
 
-/// 一路识别结果经过词表之后的样子。
+/// What one recognition path looks like after the vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Corrected {
     pub text: String,
     pub replaced: usize,
-    /// 排序用的分:文字里的术语数乘加分。引擎自己说对的术语分高,靠词表改对的分低。
+    /// Score for sorting: number of terms in the text times the bonus. Terms the engine got right score high; terms corrected by the vocabulary score low.
     pub score: u32,
 }
 
@@ -251,8 +251,8 @@ impl Vocabulary {
         self.glossary.is_empty() && self.hotwords.is_empty()
     }
 
-    /// 对一路识别结果做替换并算分。词表里没有可用规则时原样返回。
-    /// `fuzzy` 为真时,精确替换之后再按读音把"像热词的片段"改成热词(决策 0036)。
+    /// Performs replacement on one recognition path and computes its score. Returns it unchanged when the vocabulary has no usable rules.
+    /// When `fuzzy` is true, after exact replacement, fragments that sound like hotwords are changed into hotwords by pronunciation (decision 0036).
     pub(crate) fn correct(&self, raw: &str, fuzzy: bool) -> Corrected {
         let native = self.glossary.count_targets(raw);
         let applied = self.glossary.apply(raw);
@@ -272,8 +272,8 @@ impl Vocabulary {
         }
     }
 
-    /// 只做读音模糊匹配(不做精确替换),`peers` 是同一段语音其他通道的文字,用来做共识保护(决策 0036)。
-    /// 返回改写后的文字、处数和排序分的增量。多引擎在各路都拿到最终结果之后才调,所以和 [`Vocabulary::correct`] 分开。
+    /// Only does pronunciation fuzzy matching (no exact replacement); `peers` is the text of the other channels for the same segment, used for consensus protection (decision 0036).
+    /// Returns the rewritten text, the count and the increment of the sort score. Multi-engine calls it only after every path has its final result, so it is separate from [`Vocabulary::correct`].
     pub(crate) fn fuzzy_with_peers(&self, text: &str, peers: &[&str]) -> Corrected {
         let (text, fixed) = self.fuzzy.apply_with_peers(text, peers);
         Corrected {
@@ -283,7 +283,7 @@ impl Vocabulary {
         }
     }
 
-    /// 下发给引擎的词:术语的正确写法在前,热词在后,去重,最多 [`MAX_PHRASES`] 条。
+    /// Words sent to the engine: the correct spellings of terms first, then hotwords; deduplicated; at most [`MAX_PHRASES`] entries.
     pub(crate) fn phrases(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
@@ -305,9 +305,9 @@ impl Vocabulary {
     }
 }
 
-/// 词表来源:一个目录,按文件变化重新读取。
+/// Vocabulary source: a directory, re-read when files change.
 ///
-/// `directory` 为 `None` 表示关闭词表(配置 `"off"`):永远是空词表。
+/// `directory` being `None` means the vocabulary is off (config `"off"`): always an empty vocabulary.
 #[derive(Debug)]
 pub(crate) struct VocabularySource {
     directory: Option<PathBuf>,
@@ -317,15 +317,15 @@ pub(crate) struct VocabularySource {
 #[derive(Debug)]
 struct State {
     vocabulary: Arc<Vocabulary>,
-    /// 当前内容对应的文件签名;`None` 表示还没读过。
+    /// File signature corresponding to the current content; `None` means not read yet.
     signature: Option<Vec<(PathBuf, SystemTime, u64)>>,
     checked: Option<Instant>,
-    /// 内容变化一次加一,下发给引擎时用来判断要不要再发。
+    /// Incremented by one each time the content changes; used when sending to the engine to decide whether to send again.
     generation: u64,
 }
 
 impl VocabularySource {
-    /// `setting` 是配置里的 `vocabulary_dir`:`None` 用默认位置,`"off"` 关闭,其余是目录。
+    /// `setting` is `vocabulary_dir` from the config: `None` uses the default location, `"off"` turns it off, anything else is a directory.
     pub(crate) fn from_setting(setting: Option<&str>) -> Self {
         let directory = match setting {
             Some("off") => None,
@@ -347,7 +347,7 @@ impl VocabularySource {
         }
     }
 
-    /// 当前词表和它的代号。文件变了就重新读;代号只在内容真的变化时加一。
+    /// The current vocabulary and its generation number. Re-read when files change; the number is only incremented when the content really changes.
     pub(crate) fn current(&self) -> (Arc<Vocabulary>, u64) {
         let mut state = self
             .state
@@ -381,8 +381,8 @@ impl VocabularySource {
     }
 }
 
-/// 默认位置:`$XDG_DATA_HOME/pinshuo/vocabulary`(没有就用 `$HOME/.local/share/pinshuo/vocabulary`);
-/// 它不存在、但台阶输入法的词表目录 `…/taijie-ime/vocabulary` 存在时,读台阶的(两个输入法共用词表)。
+/// Default location: `$XDG_DATA_HOME/pinshuo/vocabulary` (or `$HOME/.local/share/pinshuo/vocabulary` if unset);
+/// if it does not exist but the Taijie input method's vocabulary directory `…/taijie-ime/vocabulary` exists, reads Taijie's (the two input methods share the vocabulary).
 fn default_directory() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
@@ -401,7 +401,7 @@ fn default_directory() -> Option<PathBuf> {
     }
 }
 
-/// (类别, 文件路径),按类别和文件名排序。
+/// (category, file path), sorted by category and file name.
 fn list_files(directory: &Path) -> Vec<(&'static str, PathBuf)> {
     let mut files = Vec::new();
     for kind in ["voice-terms", "hotwords"] {
@@ -469,8 +469,8 @@ mod tests {
     fn ascii_matching_ignores_case_but_respects_word_edges() {
         let g = glossary("HagiCode | HG Code\n");
         assert_eq!(g.apply("hg code").text, "HagiCode");
-        assert_eq!(g.apply("XHG Codex").text, "XHG Codex", "不在更长的 ASCII 单词里面替换");
-        assert_eq!(g.apply("用HG Code吧").text, "用HagiCode吧", "汉字旁边算边缘");
+        assert_eq!(g.apply("XHG Codex").text, "XHG Codex", "does not replace inside a longer ASCII word");
+        assert_eq!(g.apply("用HG Code吧").text, "用HagiCode吧", "a Chinese character next to it counts as an edge");
     }
 
     #[test]
@@ -478,7 +478,7 @@ mod tests {
         let g = glossary("HagiCode | Hagi\n");
         let r = g.apply("HagiCode 和 Hagi");
         assert_eq!(r.text, "HagiCode 和 HagiCode");
-        assert_eq!(r.replaced, 1, "已经正确的 HagiCode 不算被改写");
+        assert_eq!(r.replaced, 1, "an already-correct HagiCode does not count as rewritten");
     }
 
     #[test]
@@ -549,10 +549,10 @@ mod tests {
         let (v1, g1) = source.current();
         assert_eq!(v1.phrases(), vec!["HagiCode", "热词"]);
         assert_eq!(g1, 1);
-        // 没有变化:代号不变。
+        // No change: the number stays the same.
         let (_, g2) = source.current();
         assert_eq!(g2, g1);
-        // 内容变化:下一次检查(RECHECK 过后)读到。
+        // Content changed: read on the next check (after RECHECK).
         std::thread::sleep(RECHECK + Duration::from_millis(50));
         fs::write(dir.join("hotwords/b.txt"), "热词 reci\n新词 xinci\n").unwrap();
         let (v3, g3) = source.current();
@@ -561,7 +561,7 @@ mod tests {
         fs::remove_dir_all(dir).ok();
     }
 
-    /// 命令行(`pinshuo-config`)写的词表,Gateway 读得到。
+    /// Vocabulary written by the command line (`pinshuo-config`), readable by the Gateway.
     #[test]
     fn files_written_by_the_cli_library_are_read_as_written() {
         use pinshuo_config::vocabulary::Vocabulary as Written;
@@ -575,7 +575,7 @@ mod tests {
         let (v, _) = source.current();
         assert_eq!(v.phrases(), vec!["HagiCode", "拼说"]);
         assert_eq!(v.correct("哈基扣 hegic code", false).text, "HagiCode HagiCode");
-        // 删掉之后也读不到了。
+        // Also unreadable after deleting it.
         std::thread::sleep(RECHECK + Duration::from_millis(50));
         written.remove_voice_hotword("拼说").unwrap();
         written.remove_term("HagiCode", None).unwrap();

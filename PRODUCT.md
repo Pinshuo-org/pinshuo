@@ -8,49 +8,49 @@ web
 
 ## Users
 
-- **主要用户**：拼说（Pinshuo）输入法的个人自托管用户，在本机或局域网设备（桌面浏览器或已安装的 PWA）上查看自己的日常输入统计。
-- **核心场景**：日常快速查看今日拼音与语音输入量、输出字数、拼音首选命中率及各引擎表现，并在需要时核对多天趋势与按天明细。
+- **Primary users**: personal, self-hosted users of the Pinshuo (拼说) input method, who view their daily input statistics on this machine or on LAN devices (a desktop browser or an installed PWA).
+- **Core scenario**: at a glance, check today's pinyin and voice input volume, output character count, pinyin first-candidate hit rate and how each engine performed; when needed, check multi-day trends and per-day details.
 
 ## Product Purpose
 
-将 `tools/pinshuo-collector` 按天采集落盘的决策事件（`events-YYYY-MM-DD.jsonl`）转化为直观、可随时打开的统计面板，回答“每天输入了多少、输出了多少、拼音与语音各表现如何”。成功意味着用户在几秒内看清当日输入状态与长期变化，并在数据不完整时明确感知原因。
+Turn the per-day decision events (`events-YYYY-MM-DD.jsonl`) that `tools/pinshuo-collector` writes to disk into a clear statistics panel that can be opened at any time, answering "how much was input each day, how much was output, and how did pinyin and voice each perform". Success means the user can see the day's input status and long-term changes within seconds, and clearly sees the reason when the data is incomplete.
 
 ## Positioning
 
-- **只读直算的个人输入法记录中心**：直接读取本地采集事件目录按需计算（以 `(boot_id, seq)` 去重并合并撤销/重选更正），不另建外部数据库，不反向写入采集或 Gateway 状态。
-- **面向本人的统计视图**：当前版本 API 仅提供计数统计；在产品边界上，后续允许面向用户本人扩展展示输入高频词、常用短语等内容（仅供本人查看）。
+- **A read-only, on-demand personal input-method records centre**: it reads the local collected event directory and computes results on request (de-duplicating by `(boot_id, seq)` and merging undo/re-selection corrections). It does not build a separate external database and does not write back into collection or Gateway state.
+- **A statistics view for the user alone**: the current API provides only counts; within the product boundary, it may later be extended to show the user's own frequent input words and common phrases (for the user's own viewing only).
 
 ## Operating Context
 
-- **运行形态**：由 Rust（axum）服务托管 `records/web` 静态资源并提供只读 HTTP API（`/api/health`、`/api/status`、`/api/stats/daily`、`/api/stats/summary`），每 30 秒自动刷新；经本地反向代理（如 `https://pinshuo.n.pro`）可安装为独立 PWA。
-- **时间与日界线**：采集文件按 UTC 日期切分，前端传入浏览器时区偏移（`tz_offset_minutes`），确保“今日”与按天统计符合用户所在时区。
-- **离线与缓存策略**：`/api/*` 永远走网络不缓存（避免过期数字误导），页面外壳与带哈希的静态资源支持 PWA 离线外壳提示。
+- **How it runs**: a Rust (axum) service hosts the static assets of `records/web` and provides a read-only HTTP API (`/api/health`, `/api/status`, `/api/stats/daily`, `/api/stats/summary`), refreshing automatically every 30 seconds. Behind a local reverse proxy (such as `https://pinshuo.n.pro`), it can be installed as a standalone PWA.
+- **Time and day boundary**: collected files are split by UTC date; the frontend sends the browser's timezone offset (`tz_offset_minutes`), so that "today" and per-day statistics match the user's timezone.
+- **Offline and cache policy**: `/api/*` always goes to the network and is never cached (to avoid stale numbers misleading the user); the page shell and hashed static assets support a PWA offline shell hint.
 
 ## Capabilities and Constraints
 
-- **统计范围与口径**：支持 `7 / 30 / 90` 天快捷切换（API 窗口上限 366 天）；区分拼音输入字母数（`input_letters`）、语音段数（`speech_segments`）与上屏输出字数（`output_chars`）；统计拼音首选命中率、撤销次数、人工确认耗时、拼音候选来源后端分布及语音引擎/选定方式分布。
-- **诚实透明约束**：Gateway 重启（`boot_changed`）、缓冲覆盖造成的断档（`gaps`、`missed_events`）及无法解析的跳过行（`skipped_lines`）必须在界面上如实提示，不粉饰偏低统计。
-- **技术与安全边界**：无认证设计，默认仅监听回环或局域网受控代理；不引入重型外部数据库或冗余后端依赖；中文界面为主。
+- **Statistics scope and definitions**: quick switching between `7 / 30 / 90` days (the API window limit is 366 days); distinguishes pinyin input letter count (`input_letters`), voice segment count (`speech_segments`) and output character count committed to the application (`output_chars`); reports the pinyin first-candidate hit rate, undo count, manual confirmation time, the distribution of pinyin candidate source backends, and the distribution of voice engines and selection methods.
+- **Honest and transparent constraints**: when the Gateway restarts (`boot_changed`), when gaps caused by buffer overflow appear (`gaps`, `missed_events`), and when lines that cannot be parsed are skipped (`skipped_lines`), the interface must state this truthfully and must not dress up numbers that are lower than they should be.
+- **Technical and security boundaries**: the design has no authentication; by default it listens only on loopback or on a controlled LAN proxy. No heavy external database or redundant backend dependencies are introduced. The interface is mainly Chinese.
 
 ## Brand Commitments
 
-- **产品名称**：拼说记录中心（Pinshuo Records），隶属 Pinshuo（拼说）生态（*One session for pinyin and voice. Swap the engines behind it.*）。
-- **现有资产**：`records/web/public/icon.svg`、`records/web/public/icon-maskable.svg`、`records/web/public/manifest.webmanifest` 与 `records/web/public/sw.js` 构成 PWA 壳与图标资产基础。
+- **Product name**: Pinshuo Records Centre (拼说记录中心; Pinshuo Records), part of the Pinshuo (拼说) ecosystem (*One session for pinyin and voice. Swap the engines behind it.*).
+- **Existing assets**: `records/web/public/icon.svg`, `records/web/public/icon-maskable.svg`, `records/web/public/manifest.webmanifest` and `records/web/public/sw.js` form the basis of the PWA shell and icon assets.
 
 ## Evidence on Hand
 
-- `repos/pinshuo/docs/decisions/0050-records-center.md`：记录中心架构、口径、PWA 策略与验证方式。
-- `repos/pinshuo/records/README.md`：运行、部署、API 路由与口径说明。
-- `repos/pinshuo/records/web/src/App.tsx`、`repos/pinshuo/records/web/src/BarChart.tsx`、`repos/pinshuo/records/web/src/api.ts`：现有仪表盘、柱状图与接口客户端实现。
-- 当前暂无真实生产事件样本截图；开发与测试使用单元测试及合成多天数据验证。
+- `repos/pinshuo/docs/decisions/0050-records-center.md`: records centre architecture, definitions, PWA policy and verification method.
+- `repos/pinshuo/records/README.md`: running, deployment, API routes and definitions.
+- `repos/pinshuo/records/web/src/App.tsx`, `repos/pinshuo/records/web/src/BarChart.tsx`, `repos/pinshuo/records/web/src/api.ts`: the existing dashboard, bar chart and API client implementation.
+- There are no real production event sample screenshots yet; development and testing use unit tests and synthetic multi-day data for verification.
 
 ## Product Principles
 
-1. **本人视角与可控透明**：统计服务于用户本人回顾自身输入习惯，数字口径清晰，断档与异常永不隐瞒。
-2. **轻量直达**：打开即看今日焦点与近期趋势，无需复杂配置或额外存储基础设施。
-3. **跨环境可用**：桌面与移动端浏览器、浅色与深色模式、在线与离线 PWA 外壳均保持清晰可读。
+1. **The user's own perspective, with controlled transparency**: statistics serve the user reviewing their own input habits; the numbers' definitions are clear, and gaps and anomalies are never hidden.
+2. **Lightweight and direct**: open it and see today's focus and recent trends, with no complex configuration or extra storage infrastructure.
+3. **Usable across environments**: desktop and mobile browsers, light and dark modes, and online and offline PWA shells all stay clear and readable.
 
 ## Accessibility & Inclusion
 
-- 完整支持浅色（Light）与深色（Dark）系统配色模式。
-- 满足键盘可访问性（焦点态可见、语义化地标与表格结构）及 WCAG 文本/控件对比度要求，尊重 `prefers-reduced-motion`。
+- Fully supports the light (Light) and dark (Dark) system colour schemes.
+- Meets keyboard accessibility (visible focus states, semantic landmarks and table structure) and WCAG text and control contrast requirements, and respects `prefers-reduced-motion`.

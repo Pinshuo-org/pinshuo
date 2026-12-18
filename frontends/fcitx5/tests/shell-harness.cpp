@@ -1,13 +1,13 @@
-// 壳回调表的直接测试:不经 Gateway,直接调壳的 PinshuoHost 回调(src/shell.cpp 编进本可执行文件),任务用核心的测试钩子 pinshuo_test_task_new 造,
-// 看壳有没有把"定时器、回到主线程、任务所有权"翻对。需要核心用 test-hooks 特性构建(发行包不带这个特性)。
+// Direct tests of the shell's callback table: without the Gateway, calls the shell's PinshuoHost callbacks directly (src/shell.cpp is compiled into this executable); tasks are made with the core's test hook pinshuo_test_task_new.
+// Checks that the shell translates timers, returning to the main thread, and task ownership correctly. Needs the core built with the test-hooks feature (the release package does not include this feature).
 //
-// 用法:shell-harness <场景> <构建目录>
-//   timer-fires        80 ms 的定时器大约 80 ms 触发(精度参数 1 微秒;给 0 时 fcitx5 要拖到约 200 ms),任务运行一次,取消时才释放
-//   timer-cancel       触发前取消:任务不运行,恰好释放一次
-//   poster-thread      别的线程投递:不在投递线程上运行,在 fcitx5 主线程上运行一次,运行后释放一次
-//   poster-many        8 个线程各投递 50 个:全部在主线程上运行一次、释放一次
-//   poster-ic-gone     输入上下文销毁后再投递:任务不运行,释放一次
-//   poster-detached    调度器拆除后再投递:任务不运行,调度器销毁时释放一次
+// Usage: shell-harness <scenario> <build-dir>
+//   timer-fires        an 80 ms timer fires after about 80 ms (precision argument 1 microsecond; with 0 fcitx5 delays it to about 200 ms); the task runs once, and is released only on cancel
+//   timer-cancel       cancelled before it fires: the task does not run and is released exactly once
+//   poster-thread      posted from another thread: does not run on the posting thread, runs once on the fcitx5 main thread, and is released once after running
+//   poster-many        8 threads each post 50: all run once on the main thread and are released once
+//   poster-ic-gone     posted after the input context is destroyed: the task does not run and is released once
+//   poster-detached    posted after the dispatcher is torn down: the task does not run and is released when the dispatcher is destroyed
 #include <atomic>
 #include <deque>
 
@@ -44,7 +44,7 @@ struct World {
     Probe probe;
     std::deque<Probe> many{400};
     long long startedAt = 0;
-    void *handle = nullptr; // timer 或 poster
+    void *handle = nullptr; // timer or poster
 } world;
 
 void setup(Ctx &c) {
@@ -140,7 +140,7 @@ std::vector<Step> posterIcGone() {
     return {{0, [](Ctx &c) {
                  setup(c);
                  world.handle = world.host.poster_new(world.ic.get());
-                 c.ic.reset(); // 输入上下文销毁
+                 c.ic.reset(); // input context destroyed
                  std::thread([] { world.host.poster_post(world.handle, task(world.probe)); }).join();
              }},
             {150, [](Ctx &) {
@@ -162,7 +162,7 @@ std::vector<Step> posterDetached() {
                  check(world.probe.runs == 0, "a post after the dispatcher was detached is not run");
                  world.host.poster_free(world.handle);
                  world.ic.reset();
-                 world.shell.reset(); // 调度器销毁:排队的闭包连同任务一起释放
+                 world.shell.reset(); // dispatcher destroyed: queued closures are released together with their tasks
                  check(world.probe.drops == 1, "its task was freed exactly once when the dispatcher went away");
              }}};
 }

@@ -1,8 +1,8 @@
-//! gRPC 服务层:把 [`Engine`] 接到 `EngineService` 上。
+//! gRPC service layer: connects [`Engine`] to `EngineService`.
 //!
-//! 只有拼音相关的 RPC 有实现。语音和词表返回 gRPC UNIMPLEMENTED:能力声明里没有它们,
-//! Gateway 不会调用(协议层面的失败,不是业务错误)。
-//! librime 的调用是同步的,可能要几十毫秒(万象带 Lua),所以放进 `spawn_blocking`,不占住异步运行时。
+//! Only pinyin-related RPCs are implemented. Voice and vocabulary return gRPC UNIMPLEMENTED: they are absent from the capability declaration,
+//! so the Gateway never calls them (a protocol-level failure, not a business error).
+//! librime calls are synchronous and can take tens of milliseconds (Wanxiang uses Lua), so they run in `spawn_blocking` and do not block the async runtime.
 
 use std::sync::Arc;
 
@@ -31,14 +31,14 @@ impl Service {
 }
 
 fn not_speech() -> Status {
-    Status::unimplemented("万象后端只提供拼音")
+    Status::unimplemented("The Wanxiang backend only provides pinyin")
 }
 
-/// 在阻塞线程里跑一段同步代码。线程异常结束算内部错误。
+/// Runs a block of synchronous code on a blocking thread. A thread that ends abnormally counts as an internal error.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Status> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|_| Status::internal("后端内部错误"))
+        .map_err(|_| Status::internal("backend internal error"))
 }
 
 #[tonic::async_trait]
@@ -167,7 +167,7 @@ impl EngineService for Service {
         request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
     ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
         if !self.engine.supports_candidate_depth() {
-            return Err(Status::unimplemented("后端未声明读深能力"));
+            return Err(Status::unimplemented("backend does not declare the deep-read capability"));
         }
         let req = request.into_inner();
         let engine = self.engine.clone();
@@ -187,6 +187,6 @@ impl EngineService for Service {
         &self,
         _request: Request<SetVocabularyRequest>,
     ) -> Result<Response<SetVocabularyResponse>, Status> {
-        Err(Status::unimplemented("万象后端未声明词表能力"))
+        Err(Status::unimplemented("the Wanxiang backend does not declare the vocabulary capability"))
     }
 }

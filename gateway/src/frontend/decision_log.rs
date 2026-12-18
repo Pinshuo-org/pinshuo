@@ -1,14 +1,14 @@
-//! 决策事件的采集点(决策 0049):把"一次决策"记进导出缓冲(`crate::export`)。
+//! Collection points for decision events (decision 0049): records "one decision" into the export buffer (`crate::export`).
 //!
-//! 各处理路径只调用这里的函数,不直接拼协议消息。没开导出(配置里没有 `export_listen`)时,每个函数第一步就返回,
-//! 连载荷也不构造。写缓冲不阻塞、不失败,所以不会影响候选返回。
+//! Each handling path calls only the functions here and never builds protocol messages directly. When export is off (no `export_listen` in the config), each function returns at its first step,
+//! without building the payload. Writing to the buffer neither blocks nor fails, so it never affects candidate returns.
 //!
-//! - 拼音:选词前拍一张快照(预编辑字母、候选列表、各候选的来源),选词成功上屏后才记;失败、取消的不记。
-//!   输入框类型为敏感(`st.no_learn`)的组合不记。
-//! - 语音:每种选定方式一个函数入口,`SpeechSelection` 标明是人确认的、各路一致、倒计时自动选用、点了某一路,还是单引擎。
-//! - 更正:上屏后紧接着的退格撤销了选词,记一条 `Correction` 指向那次决策的 `seq`。
+//! - Pinyin: take a snapshot before choosing (pre-edit letters, candidate list, each candidate's source); record it only after the commit succeeds. Failed or cancelled choices are not recorded.
+//!   Compositions in an input box of a sensitive type (`st.no_learn`) are not recorded.
+//! - Speech: one function entry per kind of selection; `SpeechSelection` marks whether a person confirmed it, whether all lanes agreed, whether it was auto-picked when the countdown ended, whether a specific lane was tapped, or a single engine.
+//! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`.
 //!
-//! 记下的内容是用户的输入记录:这里不写日志;调用方的日志只含数量和状态。
+//! What is recorded is the user's input record: nothing is logged here; the caller's logs contain only counts and status.
 
 use std::time::Duration;
 
@@ -21,10 +21,10 @@ use pinshuo_proto::ingest::{
 use super::pinyin_merge::{Merged, Origin};
 use super::session::{Core, SessionState};
 
-/// 一次拼音选词的快照里最多带多少个候选(含被选中的)。
+/// Maximum number of candidates carried in a pinyin choice snapshot (including the selected one).
 const SHOWN_MAX: usize = 10;
 
-/// 选词之前拍下的快照。上屏成功后用 [`PinyinSnapshot::commit`] 补上结果并记入缓冲。
+/// Snapshot taken before a choice. After a successful commit, [`PinyinSnapshot::commit`] fills in the result and records it into the buffer.
 pub(super) struct PinyinSnapshot {
     letters: String,
     rank: u32,
@@ -36,8 +36,8 @@ pub(super) struct PinyinSnapshot {
 }
 
 impl PinyinSnapshot {
-    /// 多拼音后端的选词:`merged` 是融合后的全表,`index` 是被选中的下标,`ids` 是组合开始时的后端列表(`Source.lane` 的下标)。
-    /// 没开导出或输入框敏感时返回 `None`。
+    /// Multi-pinyin-backend choice: `merged` is the fused full table, `index` is the selected index, `ids` is the backend list when the composition started (indices of `Source.lane`).
+    /// Returns `None` when export is off or the input box is sensitive.
     pub fn multi(
         core: &Core,
         st: &SessionState,
@@ -54,7 +54,7 @@ impl PinyinSnapshot {
         let names = |m: &Merged| -> Vec<String> {
             m.sources.iter().filter_map(|s| ids.get(s.lane).cloned()).collect()
         };
-        // 被选中的一项一定要在 shown 里:选在 SHOWN_MAX 之后时,把前 SHOWN_MAX - 1 项和它放在一起。
+        // The selected item must be in `shown`: when it was chosen after SHOWN_MAX, put the first SHOWN_MAX - 1 items together with it.
         let mut shown: Vec<PinyinCandidate> = merged
             .iter()
             .take(SHOWN_MAX)
@@ -75,8 +75,8 @@ impl PinyinSnapshot {
         })
     }
 
-    /// 单拼音后端的选词:`texts` 是引擎的全表候选,`index` 是被选中的下标,`engine` 是这个后端的 id(取不到就是空)。
-    /// 引擎不报消耗的字母数,上屏后由预编辑剩余的字母数反推,见 [`PinyinSnapshot::commit`]。
+    /// Single-pinyin-backend choice: `texts` is the engine's full candidate table, `index` is the selected index, `engine` is this backend's id (empty if unavailable).
+    /// The engine does not report the number of letters consumed; it is inferred from the letters remaining in the pre-edit after commit, see [`PinyinSnapshot::commit`].
     pub fn single(core: &Core, st: &SessionState, letters: &str, texts: &[String], index: usize, engine: &str) -> Option<Self> {
         if !recording(core, st) {
             return None;
@@ -104,13 +104,13 @@ impl PinyinSnapshot {
         })
     }
 
-    /// 选词的结果出来了。只有上屏了(`COMMITTED`)才记;记下后把 `seq` 留在会话里,给紧接着的退格撤销用。
+    /// The choice result is in. It is recorded only if committed (`COMMITTED`); after recording, `seq` is kept in the session for a backspace that undoes right after.
     pub fn commit(self, core: &Core, st: &mut SessionState, result: &pb::PinyinResult) {
         st.last_decision_seq = None;
         if result.code != pb::PinyinOutcome::Committed as i32 {
             return;
         }
-        // 引擎没报消耗字母数(consumed 为 0)时,由"预编辑原有字母数 减 剩余字母数"反推。
+        // When the engine did not report consumed letters (consumed is 0), infer them as "letters originally in the pre-edit minus letters remaining".
         let consumed = if self.consumed != 0 {
             self.consumed
         } else {
@@ -131,7 +131,7 @@ impl PinyinSnapshot {
     }
 }
 
-/// 上屏后紧接着的退格撤销了选词:记一条更正,指向最近那次拼音决策。取走 `last_decision_seq`,同一次决策不会被更正两次。
+/// A backspace right after commit undid the choice: records a correction pointing at the most recent pinyin decision. Takes `last_decision_seq`, so the same decision is never corrected twice.
 pub(super) fn undone_by_backspace(core: &Core, st: &mut SessionState) {
     if let Some(target_seq) = st.last_decision_seq.take() {
         core.record_decision(|| {
@@ -145,7 +145,7 @@ pub(super) fn undone_by_backspace(core: &Core, st: &mut SessionState) {
     }
 }
 
-/// 一段语音的最终选定。`lanes` 是各引擎自己的结果(引擎 id,文字),只在开了导出时才构造。
+/// The final selection of one speech utterance. `lanes` are each engine's own results (engine id, text); only built when export is on.
 pub(super) fn speech(
     core: &Core,
     selection: SpeechSelection,
@@ -163,15 +163,15 @@ pub(super) fn speech(
             deliberation_ms: deliberation.map_or(0, |d| d.as_millis().min(u128::from(u32::MAX)) as u32),
         })
     });
-    // 记在最近一次选择上,重新打开选择卡后改选时,更正事件靠它指回这条决策。
+    // Recorded on the latest choice; when the choice card is reopened and a different item is picked, the correction event uses it to point back at this decision.
     if let Some(last) = core.last_choice().as_mut() {
         last.decision_seq = seq;
     }
     seq
 }
 
-/// 重新打开的选择卡上人改选了一项:记一条更正,指向这段语音原来的决策,带上新选的文字和引擎。
-/// 原来的决策没有记下来(导出当时没开、或被取消)时不记,因为更正没有可指的对象。
+/// On a reopened choice card, a person picked a different item: records a correction pointing at this speech's original decision, carrying the newly chosen text and engine.
+/// Not recorded when the original decision was not recorded (export was off at the time, or it was cancelled), since the correction then has nothing to point to.
 pub(super) fn rechosen(core: &Core, target_seq: Option<u64>, text: &str, chosen_engines: &[String]) {
     let Some(target_seq) = target_seq else { return };
     core.record_decision(|| {

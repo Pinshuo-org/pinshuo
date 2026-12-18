@@ -1,35 +1,35 @@
-# 拼说容器编排(Compose 规格)。
+# Pinshuo container orchestration (Compose spec).
 #
-# 注意:若使用 rootless podman 运行 `podman compose`,需先启用用户态 podman.socket:
+# Note: to run `podman compose` with rootless podman, first enable the user-level podman.socket:
 #   systemctl --user enable --now podman.socket
-# 如果不想开启 podman.socket,请直接使用同目录的 `bash deploy/pinshuo.sh`。
+# If you do not want to enable podman.socket, use `bash deploy/pinshuo.sh` in the same directory instead.
 #
-# 语音引擎 asr-*:每个引擎一个容器,识别服务和适配后端在同一个容器里,宿主机上不需要任何识别服务;
-# 模型或密钥缺失时该容器起不来或不可用,Gateway 里那一路显示失败,其余照常。
+# Speech engines asr-*: one container per engine. The recognition service and the adapter backend run in the same container, so no recognition service is needed on the host.
+# If the model or key is missing, that container fails to start or is unavailable. Gateway shows that path as failed, and the others carry on.
 #
-# 宿主机目录通过环境变量覆盖(未设置时使用当前用户的常规默认路径):
-#   PINSHUO_RUN_DIR       共享 Unix socket 目录(默认 /run/user/1000/pinshuo,完整路径需短于 90 字节)
-#   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire 套接字(默认 /run/user/1000/pulse/native)
+# Host directories can be overridden with environment variables (if unset, the usual default paths of the current user are used):
+#   PINSHUO_RUN_DIR       shared Unix socket directory (default /run/user/1000/pinshuo; the full path must be shorter than 90 bytes)
+#   PINSHUO_PULSE_SOCKET  PulseAudio/PipeWire socket (default /run/user/1000/pulse/native)
 #
-# 音频由 Gateway 推来(决策 0045):本地识别容器(asr-*)可以改用 --audio-input:去掉 PULSE_SERVER、Pulse 挂载和 --level-command,
-# 在 command 里加一行 --audio-input。要先把 Gateway 升到支持 audio-input 的版本(协议 1.4)。pinshuo.sh 用 PINSHUO_AUDIO_INPUT=1 做同样的事。
-#   PINSHUO_GATEWAY_CONFIG Gateway 配置路径(默认 ./gateway.toml)
-#   PINSHUO_SENSEVOICE_MODEL_DIR  sensevoice 引擎的 SenseVoice 模型目录(默认 ~/.local/share/local-asr-service/models/sense-voice)
-#   PINSHUO_FUNASR_MODEL_DIR funasr 引擎的 Fun-ASR-Nano 模型目录(默认 ~/.local/share/funasr-asr-service/models/funasr-nano-int8)
-#   PINSHUO_QWEN_MODEL_DIR   qwen 引擎的 Qwen3-ASR 模型目录(默认 ~/.local/share/qwen-asr-service/models/qwen3-asr-0.6b)
-#   PINSHUO_AZURE_CONFIG_DIR azure 引擎的密钥目录,里面要有 credentials.env(默认 ~/.config/azure-speech-service)
-#   PINSHUO_VOCABULARY_DIR   词表目录:Gateway 本地替换并下发,azure 做短语提示(默认 ~/.local/share/taijie-ime/vocabulary;
-#                            要用拼说自己的目录,设成 ~/.local/share/pinshuo/vocabulary)
-#   PINSHUO_HISTORY_DIR   多引擎选择记录目录(默认 ~/.local/share/pinshuo/history;要先建好)
-#   PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR  雾凇、白霜的数据目录(默认 ~/.local/share/pinshuo/rime-ice、rime-frost),可写;见 backends/wanxiang/README.md
-#   PINSHUO_WANXIANG_DIR  万象拼音后端的数据目录,可写(默认 ~/.local/share/pinshuo/wanxiang):一份万象方案的专用拷贝,
-#                         部署产物和用户词库写在里面;准备方法见 backends/wanxiang/README.md
-#   PINSHUO_WANXIANG_AUTO_PHRASE  保留万象无感造词过滤器,true/false,默认 false
+# Audio is pushed by Gateway (decision 0045): local recognition containers (asr-*) can switch to --audio-input. Remove PULSE_SERVER, the Pulse mount and --level-command,
+# and add one line --audio-input in command. First upgrade Gateway to a version that supports audio-input (protocol 1.4). pinshuo.sh does the same with PINSHUO_AUDIO_INPUT=1.
+#   PINSHUO_GATEWAY_CONFIG Gateway config path (default ./gateway.toml)
+#   PINSHUO_SENSEVOICE_MODEL_DIR  SenseVoice model directory for the sensevoice engine (default ~/.local/share/local-asr-service/models/sense-voice)
+#   PINSHUO_FUNASR_MODEL_DIR Fun-ASR-Nano model directory for the funasr engine (default ~/.local/share/funasr-asr-service/models/funasr-nano-int8)
+#   PINSHUO_QWEN_MODEL_DIR   Qwen3-ASR model directory for the qwen engine (default ~/.local/share/qwen-asr-service/models/qwen3-asr-0.6b)
+#   PINSHUO_AZURE_CONFIG_DIR key directory for the azure engine; it must contain credentials.env (default ~/.config/azure-speech-service)
+#   PINSHUO_VOCABULARY_DIR   vocabulary directory: Gateway replaces locally and distributes it, and azure uses it as phrase hints (default ~/.local/share/taijie-ime/vocabulary;
+#                            to use Pinshuo's own directory, set it to ~/.local/share/pinshuo/vocabulary)
+#   PINSHUO_HISTORY_DIR   multi-engine selection record directory (default ~/.local/share/pinshuo/history; must be created first)
+#   PINSHUO_RIME_ICE_DIR, PINSHUO_RIME_FROST_DIR  data directories for rime-ice and rime-frost (default ~/.local/share/pinshuo/rime-ice, rime-frost), writable; see backends/wanxiang/README.md
+#   PINSHUO_WANXIANG_DIR  data directory for the Wanxiang pinyin backend, writable (default ~/.local/share/pinshuo/wanxiang): a dedicated copy of one Wanxiang scheme;
+#                         deployment output and the user lexicon are written there; for how to prepare it, see backends/wanxiang/README.md
+#   PINSHUO_WANXIANG_AUTO_PHRASE  keeps the Wanxiang auto-phrase filter; true/false, default false
 
-# 长时间运行的自清洁(与 pinshuo.sh 的 runtime_opts 一致):失败重启、日志大小上限、每个服务的内存上限。
-#  - 内存上限(memswap_limit 与它相等,不拿交换空间兜底)按实测的 cgroup 峰值定,只在 limits.env 里维护;这里每个服务写
-#    `${PINSHUO_MEM_<角色>:-<默认值>}`,默认值与 limits.env 一致(`bash deploy/tests/check-limits.sh` 检查)。后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
-#  - 日志用 k8s-file 驱动并设 max-size(journald 驱动不认它,所有容器共用一份全局额度);看日志用 `podman logs`。
+# Self-cleaning for long runs (matches runtime_opts in pinshuo.sh): restart on failure, a log size limit, and a memory limit per service.
+#  - Memory limit (memswap_limit equals it, no swap fallback) is set from measured cgroup peaks and maintained only in limits.env. Each service here writes
+#    `${PINSHUO_MEM_<role>:-<default>}`, and the defaults match limits.env (checked by `bash deploy/tests/check-limits.sh`). If a backend leaks, only that one container is killed and restarted, and Gateway reconnects by itself.
+#  - Logs use the k8s-file driver with max-size set (the journald driver does not honor it, and all containers share one global quota); read logs with `podman logs`.
 x-runtime: &runtime
   restart: on-failure
   logging:
@@ -37,10 +37,10 @@ x-runtime: &runtime
     options:
       max-size: 10mb
 
-# 健康检查(决策见 deploy/README.md 的"健康检查"):镜像里的 pinshuo-healthcheck 调后端的 GetHealth,就绪或降级算健康。
-# 用 exec 形式(["CMD", ...]),不经 shell:万象、Gateway 的镜像是 FROM scratch,没有 shell。
-# start_period 内的失败不计入重试;连续 3 次失败(约 90 秒)才标为 unhealthy。compose 只标记状态,不自动重启:
-# 要让 podman 在 unhealthy 时重启容器,用 deploy/pinshuo.sh(--health-on-failure restart)。
+# Health checks (see the Health checks section of deploy/README.md): the pinshuo-healthcheck in the image calls the backend's GetHealth; ready or degraded counts as healthy.
+# Uses exec form (["CMD", ...]) and does not go through a shell: the Wanxiang and Gateway images are FROM scratch and have no shell.
+# Failures inside start_period do not count toward retries; only 3 consecutive failures (about 90 seconds) mark it unhealthy. Compose only marks the status and does not restart automatically:
+# to have podman restart the container when unhealthy, use deploy/pinshuo.sh (--health-on-failure restart).
 x-health: &health
   interval: 30s
   timeout: 5s
@@ -48,9 +48,9 @@ x-health: &health
   start_period: 60s
 
 services:
-  # 万象拼音后端(librime + 万象方案,决策 0010):可选的第二个拼音提供者,默认不启动,用 `--profile wanxiang` 带上。
-  # 启用还要在 gateway.toml 里登记它并写 pinyin_engines(见 gateway.example.toml);只登记不写 pinyin_engines,
-  # 会和已登记的其他拼音后端的拼音能力冲突。数据目录里没有 wanxiang.schema.yaml 时,容器照常运行但健康检查报"依赖缺失"。
+  # Wanxiang pinyin backend (librime + Wanxiang scheme, decision 0010): an optional second pinyin provider. Not started by default; include it with `--profile wanxiang`.
+  # Enabling it also needs registration in gateway.toml and pinyin_engines (see gateway.example.toml). Registering without pinyin_engines
+  # conflicts with the pinyin capability of the other registered pinyin backends. If there is no wanxiang.schema.yaml in the data directory, the container still runs, but the health check reports "dependency missing".
   wanxiang:
     profiles:
       - wanxiang
@@ -76,10 +76,10 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_WANXIANG_DIR:-${HOME}/.local/share/pinshuo/wanxiang}:/var/lib/pinshuo/wanxiang
 
-  # 雾凇(rime-ice)、白霜(rime-frost):和万象同一个镜像,只换数据目录、方案、引擎标识和排位。默认不启动,
-  # 用 `--profile rime-ice` 或 `--profile rime-frost` 带上。数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备
-  # (PINSHUO_RIME_ICE_DIR、PINSHUO_RIME_FROST_DIR,默认 ~/.local/share/pinshuo/rime-ice、rime-frost);
-  # 没有 Gateway 的 discover 时同样要在 gateway.toml 里登记并写 pinyin_engines(后端 id 是 rime-ice、rime-frost)。
+  # rime-ice and rime-frost: the same image as Wanxiang; only the data directory, scheme, engine id and priority differ. Not started by default;
+  # include them with `--profile rime-ice` or `--profile rime-frost`. Prepare the data with backends/wanxiang/scripts/prepare-rime-data.sh
+  # (PINSHUO_RIME_ICE_DIR, PINSHUO_RIME_FROST_DIR; default ~/.local/share/pinshuo/rime-ice and rime-frost).
+  # Without Gateway's discover, they also need registration in gateway.toml and pinyin_engines (backend ids are rime-ice and rime-frost).
   rime-ice:
     profiles:
       - rime-ice
@@ -142,8 +142,8 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_RIME_FROST_DIR:-${HOME}/.local/share/pinshuo/rime-frost}:/var/lib/pinshuo/wanxiang
 
-  # 青简(backends/qingjian,原型):qingjian-core 驱动,只声明拼音。默认不启动,`--profile qingjian` 带上。
-  # 镜像按 GPL-3.0-or-later 分发(链接了青简 Core)。自带青简仓库的样例词库;真词库只读挂进 /data,再用 --dict /data/dict.qj。
+  # Qingjian (backends/qingjian, prototype): driven by qingjian-core, declares pinyin only. Not started by default; include it with `--profile qingjian`.
+  # The image is distributed under GPL-3.0-or-later (it links Qingjian Core). It ships with Qingjian's sample lexicon; mount the real lexicon read-only at /data, then use --dict /data/dict.qj.
   qingjian:
     profiles:
       - qingjian
@@ -167,8 +167,8 @@ services:
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
 
-  # libime(backends/libime,原型):fcitx5 的拼音库驱动,只声明拼音。默认不启动,`--profile libime` 带上。
-  # 镜像里是 Fedora 的 libime、libime-data(系统词库和语言模型),动态链接;不需要挂载数据。
+  # libime (backends/libime, prototype): driven by fcitx5's pinyin library, declares pinyin only. Not started by default; include it with `--profile libime`.
+  # The image contains Fedora's libime and libime-data (system lexicon and language model), dynamically linked; no data needs mounting.
   libime:
     profiles:
       - libime
@@ -192,8 +192,8 @@ services:
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
 
-  # sensevoice、funasr、qwen、azure 都已容器化:识别服务和适配后端在同一个容器里(backends/asr/services/Containerfile,
-  # ENGINE 选引擎),不依赖宿主机上对应的 systemd 用户服务。模型只读挂进来,不进镜像。
+  # sensevoice, funasr, qwen and azure are all containerized: the recognition service and the adapter backend run in the same container (backends/asr/services/Containerfile,
+  # ENGINE selects the engine), with no dependency on the matching host systemd user services. Models are mounted read-only and are not in the image.
   asr-sensevoice:
     image: ${PINSHUO_ASR_SENSEVOICE_IMAGE:-pinshuo-backend-asr-sensevoice:local}
     build:
@@ -293,7 +293,7 @@ services:
       - parec --raw --format=s16le --rate=8000 --channels=1 --latency-msec=40
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
-      # 密钥目录(里面要有 credentials.env)和词表目录(可选,不存在时 compose 会建一个空目录)只读挂进来,不进镜像。
+      # The key directory (must contain credentials.env) and the vocabulary directory (optional; if it does not exist, compose creates an empty one) are mounted read-only and are not in the image.
       - ${PINSHUO_AZURE_CONFIG_DIR:-${HOME}/.config/azure-speech-service}:/config/azure-speech-service:ro
       - ${PINSHUO_VOCABULARY_DIR:-${HOME}/.local/share/taijie-ime/vocabulary}:/vocabulary:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
@@ -332,10 +332,10 @@ services:
       - ${PINSHUO_QWEN_MODEL_DIR:-${HOME}/.local/share/qwen-asr-service/models/qwen3-asr-0.6b}:/models:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
-  # 决策事件收集服务(tools/pinshuo-collector,决策 0049):从 Gateway 的导出服务拉事件,写成按天分文件的 JSON Lines。
-  # 默认不启动,`--profile collector` 带上。Gateway 要先在 gateway.toml 里开 export_listen = "unix:/run/pinshuo/export.sock"
-  # (见 gateway.example.toml);开启即视为用户同意收集全部内容。socket 在 PINSHUO_RUN_DIR 里,收集服务和 Gateway 必须在同一台机器上。
-  #   PINSHUO_COLLECTOR_DIR  事件文件和游标目录(默认 ~/.local/share/pinshuo/collector;要先建好,容器内用户是 uid 1000)
+  # Decision event collector service (tools/pinshuo-collector, decision 0049): pulls events from Gateway's export service and writes them as JSON Lines, one file per day.
+  # Not started by default; include it with `--profile collector`. Gateway must first set export_listen = "unix:/run/pinshuo/export.sock" in gateway.toml
+  # (see gateway.example.toml); turning export on is treated as the user consenting to collect everything. The socket lives in PINSHUO_RUN_DIR, so the collector and Gateway must be on the same machine.
+  #   PINSHUO_COLLECTOR_DIR  event file and cursor directory (default ~/.local/share/pinshuo/collector; must be created first, the user inside the container is uid 1000)
   collector:
     profiles:
       - collector
@@ -356,10 +356,10 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_COLLECTOR_DIR:-${HOME}/.local/share/pinshuo/collector}:/var/lib/pinshuo-collector
 
-  # 记录中心(records/,决策 0050):只读读收集服务的数据目录,按天统计输入输出,给一个统计页面和 API。
-  # 默认不启动,`--profile records` 带上。没有认证,端口只发布到宿主的回环。
-  #   PINSHUO_COLLECTOR_DIR  和收集服务同一个目录(只读挂载)
-  #   PINSHUO_RECORDS_PORT   宿主上的端口(默认 8787),浏览器打开 http://127.0.0.1:8787
+  # Records center (records/, decision 0050): reads the collector's data directory read-only, counts input and output by day, and serves a statistics page and API.
+  # Not started by default; include it with `--profile records`. It has no authentication, and the port is published only on the host's loopback.
+  #   PINSHUO_COLLECTOR_DIR  the same directory as the collector (mounted read-only)
+  #   PINSHUO_RECORDS_PORT   port on the host (default 8787); open http://127.0.0.1:8787 in a browser
   records:
     profiles:
       - records
@@ -406,9 +406,9 @@ services:
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_HISTORY_DIR:-${HOME}/.local/share/pinshuo/history}:/var/lib/pinshuo/history
-      # 词表目录只读挂进来(gateway.toml 里 vocabulary_dir 指向 /vocabulary);不存在时 compose 会建一个空目录。
+      # The vocabulary directory is mounted read-only (vocabulary_dir in gateway.toml points to /vocabulary); if it does not exist, compose creates an empty one.
       - ${PINSHUO_VOCABULARY_DIR:-${HOME}/.local/share/taijie-ime/vocabulary}:/vocabulary:ro
-      # 定时重启引擎(决策 0051):设置目录只读挂进来(gateway.toml 里 settings_dir 指向 /settings),本地时区靠 /etc/localtime。
+      # Scheduled engine restart (decision 0051): the settings directory is mounted read-only (settings_dir in gateway.toml points to /settings); local time zone comes from /etc/localtime.
       - ${PINSHUO_SETTINGS_DIR:-${HOME}/.config/pinshuo}:/settings:ro
       - /etc/localtime:/etc/localtime:ro
       - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro

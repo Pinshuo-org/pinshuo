@@ -1,6 +1,6 @@
-# 原生 fcitx5 前端:Rust cdylib(core/,pinshuo-fcitx5-core)加最薄的 C++ 壳(src/,两个插件库)。决策 0020。
-# 不依赖 gRPC、protobuf、frontends/common:这些都在 Rust 一侧(静态链进 cdylib)。
-# 在容器里构建和测试:tests/run-in-container.sh load(见 README.md)。
+# Native fcitx5 frontend: a Rust cdylib (core/, pinshuo-fcitx5-core) plus the thinnest C++ shell (src/, two plugin libraries). Decision 0020.
+# No dependency on gRPC, protobuf or frontends/common: those live on the Rust side (statically linked into the cdylib).
+# Build and test in a container: tests/run-in-container.sh load (see README.md).
 cmake_minimum_required(VERSION 3.18)
 project(pinshuo_fcitx5 VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -8,8 +8,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-# 壳的符号不导出(只有 FCITX_ADDON_FACTORY 的入口例外):两个插件库各有一份 Shell::hostOps,
-# 导出的话先加载的那份会顶替后加载的,拼音插件卸载后语音插件会调进已卸载的代码。
+# The shell's symbols are not exported (except the FCITX_ADDON_FACTORY entry point): each of the two plugin libraries has its own Shell::hostOps,
+# if exported, whichever loads first would override the other, and after the pinyin plugin unloads the voice plugin would call into unloaded code.
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 

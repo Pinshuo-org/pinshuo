@@ -1,28 +1,28 @@
-# 0027 多引擎语音:多数一致时默认选多数,选择卡折叠成一行
+# 0027 Multi-engine speech: default to the majority when it agrees, and fold the choice card into one line
 
-状态:已接受(2026-12-10)。修改 0007 的第 5、6 条里"自动选用优先级最高的引擎"和"倒计时 3 到 10 秒",其余不动。
+Status: Accepted (2026-12-10). Changes the "automatically select the highest-priority engine" and "countdown of 3 to 10 seconds" in items 5 and 6 of ADR 0007; everything else is unchanged.
 
-## 背景
+## Context
 
-0007 的选择卡按"说出这种文字的引擎数"从多到少排序,但倒计时到点自动选的是配置顺序里最靠前的引擎所在的那一项。两三个引擎时这差别不大。引擎到十个时,可能七个引擎一致,默认选中的却是剩下三个里的一个;而用户每次按住说话,大多数时候大多数引擎是一致的,却仍要读一张列出全部引擎的卡片再等 3 秒以上。目标是引擎在十个以内时,选择仍然很快。
+The ADR 0007 choice card sorts items by the number of engines that said that text, from most to fewest, but when the countdown ends, the automatic choice is the item containing the engine that comes first in the configuration order. With two or three engines this makes little difference. With ten engines, seven may agree while the default is one of the other three; and most of the time, when the user holds the key to speak, most engines agree, yet the user still has to read a card listing every engine and wait more than 3 seconds. The goal is for the choice to stay fast when there are fewer than ten engines.
 
-## 决定
+## Decision
 
-1. **自动选用票数最多的那一项(`speech_merge::auto_index`)。** 票数最多的有几项并列(含两个引擎各一票)时,取并列各项里配置顺序最靠前、且有结果的引擎所在的项,即 0007 原来的规则。词表分只影响排序,不影响自动选用(决策 0008 不变)。
-2. **多数一致(`speech_merge::has_majority`):** 最多的一项至少占全部有结果的引擎的 60%,并且严格多于第二项。
-3. **多数一致时倒计时封顶 1.5 秒(`MAJORITY_WAIT`)。** 原来按差异字数浮动的 3 到 10 秒只在没有多数时用。配置了 `speech_choice_wait_ms` 时仍以配置为准(0 不倒计时,其余固定值),这一条不起作用。动过高亮就停住倒计时,与 0007 一致。
-4. **协议不变。** `SpeechChoice` 没有新字段:界面辅助进程自己按第 2 条的规则从各项的引擎数算出"多数一致"(`frontends/ui/src/view.rs` 的 `tally`),规则改动时两处一起改。
-5. **界面:多数一致时选择卡折叠。**
-   - 只画票数最多的那一项的全文(不对齐成差异列),左边写"N 路一致",标题写"票数/总数 路一致",隐藏选中率条和"差异聚焦/完整全文"开关。
-   - 卡下方一条票数条:每一项一段,段宽按引擎数,首段亮、其余淡,右侧写"另 N 种";页脚只提示 `Enter 确认` 和 `↓ 看另外 N 种`。
-   - **展开:** 方向键移动高亮(高亮不在默认项上)、或点票数条,选择卡展开成 0007 的各项卡片,之后不再折回。数字键、点击某一项、`Esc` 的行为不变。没有多数时一开始就是展开的。
-   - 不用新按键:前端核心的按键映射(`ChoiceKey`)不变。
-6. **名字列过长时缩写。** 一项里引擎多于三个时,名字列只写前两个加"等 N 路",否则十个引擎说同一句时名字会把行撑得很高。
+1. **Automatically select the item with the most votes (`speech_merge::auto_index`).** If several items tie for the most votes (including two engines each with one vote), take, among the tied items, the one whose engine comes first in the configuration order and has a result. This is the original ADR 0007 rule. The vocabulary score affects only the ordering, not automatic selection (ADR 0008 unchanged).
+2. **Majority agreement (`speech_merge::has_majority`):** the leading item has at least 60% of all engines that returned a result, and is strictly more than the second item.
+3. **When there is a majority, the countdown is capped at 1.5 seconds (`MAJORITY_WAIT`).** The 3-to-10-second range that varied with the number of differing characters applies only when there is no majority. If `speech_choice_wait_ms` is configured, the configuration still wins (0 means no countdown, any other value is fixed), so this rule has no effect in that case. Highlighting an item stops the countdown, as in ADR 0007.
+4. **The protocol does not change.** `SpeechChoice` gains no new field: the UI helper process itself works out "majority agreement" from the per-item engine counts using the rule in item 2 (`tally` in `frontends/ui/src/view.rs`). When the rule changes, both places change together.
+5. **UI: the choice card folds when there is a majority.**
+   - Only the full text of the item with the most votes is drawn (not aligned into diff columns). On the left it says `N 路一致` ("N lanes agree"); the title says `票数/总数 路一致` ("votes/total lanes agree"); the selection-rate bar and the "focus differences / full text" toggle are hidden.
+   - Below the card, a vote bar: one segment per item, with segment width proportional to its engine count. The first segment is bright and the others faded; on the right it says `另 N 种` ("N others"). The footer only shows the hints `Enter 确认` ("Enter to confirm") and `↓ 看另外 N 种` ("↓ to see the other N").
+   - **Expanding:** the arrow keys move the highlight (the highlight is not on the default item), or clicking the vote bar expands the card into the ADR 0007 per-item cards, and it does not fold back afterwards. Digit keys, clicking an item, and `Esc` behave as before. When there is no majority, the card starts expanded.
+   - No new keys: the frontend core's key mapping (`ChoiceKey`) does not change.
+6. **Abbreviate long engine names.** When an item has more than three engines, the name column shows only the first two followed by `等 N 路` ("and N more"); otherwise, if ten engines say the same sentence, the names would make the row very tall.
 
-## 后果
+## Consequences
 
-- 放弃了:"首选引擎总是默认"。用户若特别信任某个引擎,只在票数并列时它才有优先权。
-- 风险:多数引擎一起错时会默认选错;1.5 秒内要按方向键才能停住。选中率统计不受影响(倒计时到点的自动选用仍不计入,0007 第 7、8 条)。
-- 展开靠方向键或鼠标;折叠状态下数字键仍直接选对应的项(1 是多数那一项)。
-- 引擎显示名和颜色表(`frontends/ui/src/engines.rs`)目前只有十一个已知的 id,更多的引擎会显示成原样的 id 和中性灰,票数条里分不开颜色;引擎超过十个前要补表。
-- 验证:`gateway/src/frontend/speech_merge.rs` 的单元测试和 `gateway/tests/client_multi_speech.rs`(多数在少数引擎之外时自动选多数、默认倒计时缩短);界面辅助进程的 `view.rs` 单元测试和 `session_tests.rs` 的 `a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves`。没有用真实的十个引擎测过。
+- Given up: "the preferred engine is always the default". If the user especially trusts one engine, it only takes precedence when the votes tie.
+- Risk: when most engines are wrong together, the default is wrong; the user has to press an arrow key within 1.5 seconds to stop it. Selection-rate statistics are not affected (automatic selection when the countdown ends is still not counted, ADR 0007 items 7 and 8).
+- Expanding is by arrow keys or mouse; in the folded state, the digit keys still select the matching item directly (1 is the majority item).
+- The engine display-name and colour table (`frontends/ui/src/engines.rs`) has only eleven known ids for now; more engines are shown as their raw id in neutral grey, and the vote bar cannot tell them apart by colour. The table must be extended before there are more than ten engines.
+- Verification: the unit tests in `gateway/src/frontend/speech_merge.rs` and `gateway/tests/client_multi_speech.rs` (a majority outside the minority engines selects the majority automatically; the default countdown is shortened); the unit tests in `view.rs` of the UI helper process and `a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves` in `session_tests.rs`. Not tested with ten real engines.

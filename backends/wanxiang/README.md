@@ -1,60 +1,60 @@
-# 万象后端(backends/wanxiang)
+# Wanxiang backend (backends/wanxiang)
 
-拼说的万象拼音后端。用 `librime` 驱动万象拼音方案(`rime_wanxiang`),只声明拼音能力(`feature.pinshuo.dev/pinyin`),不声明独占(没有 `feature.pinshuo.dev/exclusive`):多个会话可以同时组合。语音与 `SetVocabulary` RPC 一律返回 `UNIMPLEMENTED`。
+The Pinshuo Wanxiang pinyin backend. It drives the Wanxiang pinyin scheme (`rime_wanxiang`) with `librime`, declares only pinyin capability (`feature.pinshuo.dev/pinyin`), and does not declare exclusivity (no `feature.pinshuo.dev/exclusive`): several sessions can compose at the same time. Voice and the `SetVocabulary` RPC always return `UNIMPLEMENTED`.
 
-- 对外:按 `protocol/engine/engine.proto` 提供 gRPC 服务 `pinshuo.engine.v1.EngineService`。
-- 对内:直接用 Rust 调 `librime` 的 C API(`rime_get_api()` 返回的函数表,`src/rime.rs`),没有 C 代码(决策 0017);协议层(`src/engine.rs`)把部分选词转换成"当场上屏 + 清空重放剩余拼音",并将预编辑里的音节空格换成撇号(`'`),与 Gateway 多拼音重放约定一致(决策 0010)。
+- External: serves the gRPC service `pinshuo.engine.v1.EngineService` defined in `protocol/engine/engine.proto`.
+- Internal: calls the librime C API directly from Rust (the function table returned by `rime_get_api()`, `src/rime.rs`), with no C code (decision 0017). The protocol layer (`src/engine.rs`) turns a partial selection into "commit on the spot, then clear and replay the remaining pinyin", and replaces the syllable spaces in the preedit with apostrophes (`'`), matching the Gateway's multi-pinyin replay convention (decision 0010).
 
-## 自动测试覆盖什么,没有覆盖什么
+## What the automatic tests cover and what they do not
 
-**已覆盖**(宿主机与 Fedora 45 工具链容器):
+**Covered** (host and the Fedora 45 toolchain container):
 
-- 宿主机无 `librime-devel` 时的编译与降级:`build.rs` 找不到 `rime_api.h` 时不链接 librime、以占位构建,启动后健康状态报告 `DependencyMissing`。
-- 协议层单元测试(`src/engine.rs`、`src/keymap.rs`)与 gRPC 契约测试(`tests/contract.rs`,使用确定性替身 `MockIme`):能力声明、健康状态转换、按键映射、全表候选、快照递增与失效、部分选词当场上屏、回车上屏原始拼音、Esc/退格取消、多会话独立、空闲会话淘汰(上限 32)、业务错误码、语音/词表 `UNIMPLEMENTED`。
-- 真实 `librime` 集成测试(`tests/real_rime.rs`、`tests/real_rime_cap.rs`,在 Fedora 45 容器里使用最小方案 `tests/data/mini.schema.yaml`):部署、打字、全表与 `max_candidates` 上限、部分选词拆出上屏与剩余拼音重放、退格、回车、Esc、会话独立与重置。
-- 容器构建与编排入口:`Containerfile` 构建 `pinshuo-backend-wanxiang:local`,`deploy/pinshuo.sh` 的启动与缺失数据跳过检查。
+- Building and degrading without `librime-devel` on the host: when `build.rs` cannot find `rime_api.h`, it does not link librime, builds with a placeholder, and after startup health reports `DependencyMissing`.
+- Protocol-layer unit tests (`src/engine.rs`, `src/keymap.rs`) and gRPC contract tests (`tests/contract.rs`, using the deterministic test double `MockIme`): capability declaration, health state transitions, key mapping, full-table candidates, snapshot increment and invalidation, partial selection committing on the spot, Enter committing raw pinyin, Esc/backspace cancellation, independent sessions, eviction of idle sessions (limit 32), business error codes, and `UNIMPLEMENTED` for voice and vocabulary.
+- Real `librime` integration tests (`tests/real_rime.rs`, `tests/real_rime_cap.rs`, using the minimal scheme `tests/data/mini.schema.yaml` in the Fedora 45 container): deployment, typing, the full table and the `max_candidates` limit, partial selection splitting into a commit plus replay of the remaining pinyin, backspace, Enter, Esc, session independence and reset.
+- Container build and orchestration entry points: `Containerfile` builds `pinshuo-backend-wanxiang:local`, and `deploy/pinshuo.sh` startup with the check that skips when data is missing.
 
-**没有覆盖**(依赖用户自备的真实万象数据):
+**Not covered** (requires real Wanxiang data supplied by the user):
 
-- 真实万象方案的 Lua 插件、`wanxiang-lts-zh-hans.gram` 语法模型与个人 `.custom.yaml` 补丁在容器内的首次部署耗时、选词排序与延迟,需要用真实万象数据运行手工冒烟脚本 `tests/smoke-real-wanxiang.sh`。
-- 与 Gateway在真实容器编排下与其他拼音后端组成 `pinyin_engines` 的端到端多引擎聚合输入。
+- The first-deployment time in the container, the Lua plugins, the `wanxiang-lts-zh-hans.gram` grammar model, personal `.custom.yaml` patches, candidate ordering and latency with the real Wanxiang scheme need the manual smoke script `tests/smoke-real-wanxiang.sh`, run with real Wanxiang data.
+- End-to-end multi-engine aggregation: `pinyin_engines` with the Gateway in the real container orchestration, together with the other pinyin backends.
 
-## 构建与测试
+## Build and test
 
-在仓库根 `repos/pinshuo` 运行:
+Run from the repository root `repos/pinshuo`:
 
 ```bash
-# 宿主机(不需要 librime-devel,跑单元测试与 MockIme gRPC 契约测试)
+# Host (no librime-devel needed; runs the unit tests and the MockIme gRPC contract tests)
 cargo test -p pinshuo-backend-wanxiang --locked
 
-# Fedora 45 工具链容器(含真实 librime 集成测试)
+# Fedora 45 toolchain container (includes the real librime integration tests)
 backends/wanxiang/tests/run-in-container.sh test
 backends/wanxiang/tests/run-in-container.sh build
 
-# 直接构建运行时镜像(或通过编排脚本:bash deploy/pinshuo.sh build wanxiang)
+# Build the runtime image directly (or via the orchestration script: bash deploy/pinshuo.sh build wanxiang)
 podman build -f backends/wanxiang/Containerfile -t pinshuo-backend-wanxiang:local .
 podman run --rm pinshuo-backend-wanxiang:local --help
 ```
 
-- 构建和包的来源是 `registry.fedoraproject.org/fedora:45`(自带 `librime`、`librime-lua`、`librime-octagram`),可用 `--build-arg BASE_IMAGE=...` 覆盖。运行镜像从 `scratch` 起:`dnf --installroot` 只装 `librime` 及两个插件,不带完整的 Fedora 基础层,也没有 shell(入口是二进制本身)。二进制用 `--profile container` 构建(去符号、LTO,见根 `Cargo.toml`)。
-- 镜像以非 root 用户 `pinshuo`(uid 1000)运行,只包含二进制和 `librime` 运行时库,不包含万象方案数据或词库。
+- The build and package source is `registry.fedoraproject.org/fedora:45` (it ships `librime`, `librime-lua` and `librime-octagram`); override it with `--build-arg BASE_IMAGE=...`. The runtime image starts from `scratch`: `dnf --installroot` installs only `librime` and its two plugins, without the full Fedora base layer, and there is no shell (the entry point is the binary itself). The binary is built with `--profile container` (stripped symbols, LTO; see the root `Cargo.toml`).
+- The image runs as the non-root user `pinshuo` (uid 1000). It contains only the binary and the `librime` runtime libraries, not Wanxiang scheme data or dictionaries.
 
-### 升级 librime 之后:重新量一次布局
+### After upgrading librime: measure the layout again
 
-`src/rime.rs` 里 librime 的 C 结构体和 `RimeApi` 函数表是手写的(决策 0017)。换了 librime 版本或基础镜像之后,用 C 的 `offsetof`、`sizeof` 在新的 `rime_api.h` 上量一遍,和 `rime::real::layout` 测试里的数比对。在工具链容器里(`run-in-container.sh shell`)写一个临时的 C 文件(不要提交),`#include <rime_api.h>` 和 `<stddef.h>`,对 `RimeTraits`、`RimeCommit`、`RimeContext`、`RimeCandidateListIterator` 打印 `sizeof`,对测试里列出的字段打印 `offsetof(类型, 字段)`,`gcc` 编译运行即可。数不一致就改 Rust 的声明和测试,再跑 `run-in-container.sh test`。
+The librime C structs and the `RimeApi` function table in `src/rime.rs` are hand-written (decision 0017). After changing the librime version or the base image, measure them with C's `offsetof` and `sizeof` against the new `rime_api.h`, and compare with the numbers in the `rime::real::layout` test. In the toolchain container (`run-in-container.sh shell`), write a temporary C file (do not commit it) with `#include <rime_api.h>` and `<stddef.h>`, print `sizeof` for `RimeTraits`, `RimeCommit`, `RimeContext` and `RimeCandidateListIterator`, print `offsetof(type, field)` for the fields listed in the test, and compile and run it with `gcc`. If the numbers differ, change the Rust declarations and the test, then run `run-in-container.sh test` again.
 
-## 准备万象数据
+## Prepare the Wanxiang data
 
-万象方案数据、语法模型和用户词库在运行时以**可写**方式挂载到容器的 `/var/lib/pinshuo/wanxiang`。**请准备一份专用拷贝,不要直接指向正在使用的桌面 `~/.local/share/fcitx5/rime`**,以免两者同时读写 `*.userdb` 或 `build/` 造成锁冲突或词库互相污染。
+The Wanxiang scheme data, grammar model and user dictionary are mounted at runtime **writable** at the container's `/var/lib/pinshuo/wanxiang`. **Prepare a dedicated copy; do not point it directly at the desktop `~/.local/share/fcitx5/rime` that is in use**, so the two do not read and write `*.userdb` or `build/` at the same time, which would cause lock conflicts or dictionary cross-contamination.
 
-数据目录(默认 `~/.local/share/pinshuo/wanxiang`,可用环境变量 `PINSHUO_WANXIANG_DIR` 覆盖)里需要有:
+The data directory (default `~/.local/share/pinshuo/wanxiang`; override with the `PINSHUO_WANXIANG_DIR` environment variable) must contain:
 
-- `wanxiang.schema.yaml` 及方案依赖的字典/配置文件
-- `lua/` 目录(万象 Lua 插件)
-- `wanxiang-lts-zh-hans.gram`(octagram 语法模型,如有使用)
-- 你自己的 `*.custom.yaml` 补丁(如有)
+- `wanxiang.schema.yaml` and the dictionary/config files the scheme depends on
+- the `lua/` directory (Wanxiang Lua plugins)
+- `wanxiang-lts-zh-hans.gram` (octagram grammar model, if used)
+- your own `*.custom.yaml` patches (if any)
 
-建议从现有可用的万象目录复制一份并清理旧部署与用户词库(首次启动容器时会自动重新部署):
+It is recommended to copy an existing working Wanxiang directory and clear the old deployment and user dictionary (the container redeploys automatically on first start):
 
 ```bash
 mkdir -p ~/.local/share/pinshuo/wanxiang
@@ -62,100 +62,100 @@ cp -a ~/.local/share/fcitx5/rime/* ~/.local/share/pinshuo/wanxiang/
 rm -rf ~/.local/share/pinshuo/wanxiang/*.userdb ~/.local/share/pinshuo/wanxiang/build
 ```
 
-## 关闭"无感造词"(建议)
+## Turn off "silent phrase creation" (recommended)
 
-镜像默认 `PINSHUO_WANXIANG_AUTO_PHRASE=false`:启动时只从万象的 `engine/filters` 移除
-`lua_filter@*wanxiang.auto_phrase`,其余过滤器和配置保留。雾凇、白霜不受影响。
-设置容器环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE=true` 后重建容器,即可还原镜像生成的覆盖;
-`deploy/pinshuo.sh` 和 `deploy/compose.yaml` 都支持传入这个变量。直接运行二进制默认保留,
-也可用 `--auto-phrase false|true` 显式覆盖环境变量。无效值会导致参数错误。
+The image defaults to `PINSHUO_WANXIANG_AUTO_PHRASE=false`: at startup it removes only
+`lua_filter@*wanxiang.auto_phrase` from Wanxiang's `engine/filters`; other filters and configuration are kept. Rime Ice and Rime Frost are not affected.
+Setting the container environment variable `PINSHUO_WANXIANG_AUTO_PHRASE=true` and rebuilding the container restores the override the image generated;
+both `deploy/pinshuo.sh` and `deploy/compose.yaml` accept this variable. Running the binary directly keeps the filter by default,
+and `--auto-phrase false|true` can override the environment variable explicitly. An invalid value is an argument error.
 
-关闭时会原子写入 `wanxiang.custom.yaml`,YAML 排版和注释会被规范化;原文件的完整内容保存在同目录
-`.pinshuo-auto-phrase-backup.json`,开启时原样还原。不要在覆盖生效期间直接编辑 custom:
-请先开启并重建容器,再修改配置。检测到外部编辑时启动失败并报告冲突,不会覆盖修改。
-用户自定义的完整 `engine/filters` 列表会保留其他项;列表增删或嵌套补丁须先合并成完整列表。
-以前手动运行下面脚本生成的覆盖不属于镜像备份,需要先用脚本的 `--restore` 还原。
+Turning it off writes `wanxiang.custom.yaml` atomically; YAML layout and comments are normalized. The full original file is saved in the same directory
+as `.pinshuo-auto-phrase-backup.json`, and is restored unchanged when turned on. Do not edit custom directly while the override is in effect:
+turn it on and rebuild the container first, then change the configuration. If an external edit is detected, startup fails and reports the conflict; it does not overwrite the change.
+A user-defined complete `engine/filters` list keeps its other entries; add/remove or nested patches to the list must first be merged into a complete list.
+Overrides generated by running the script below by hand before are not part of the image backup; restore them first with the script's `--restore` option.
 
-万象方案的 `engine/filters` 里有 `lua_filter@*wanxiang.auto_phrase`。它在每个候选上都过一遍 Lua,即使没有开启造词(`add_user_dict/enable_auto_phrase` 默认关闭)也一样。
-实测同一台机器、同一份数据、前 20 个输入共 447 键:每键耗时 p50 从 353 毫秒降到 12 毫秒,p99 从 552 毫秒降到 50 毫秒;
-前 100 个输入的 30 个候选 99 条完全一致,首选 100% 一致(详见 `Pinshuo.Docs` 的 `experiments/fusion-eval/results/latency.md`)。
+Wanxiang's `engine/filters` contains `lua_filter@*wanxiang.auto_phrase`. It runs Lua on every candidate, even when phrase creation is not enabled (`add_user_dict/enable_auto_phrase` is off by default).
+Measured on the same machine with the same data, over the first 20 inputs (447 keys in total): per-key latency p50 dropped from 353 ms to 12 ms, and p99 from 552 ms to 50 ms;
+for the first 100 inputs, the 30-candidate lists were identical in 99 cases, and the first candidate matched 100% (see `experiments/fusion-eval/results/latency.md` in `Pinshuo.Docs`).
 
 ```bash
-backends/wanxiang/scripts/disable-auto-phrase.sh            # 写入 wanxiang.custom.yaml,然后重启万象容器
-backends/wanxiang/scripts/disable-auto-phrase.sh --restore  # 还原
+backends/wanxiang/scripts/disable-auto-phrase.sh            # writes wanxiang.custom.yaml, then restarts the Wanxiang container
+backends/wanxiang/scripts/disable-auto-phrase.sh --restore  # restore
 ```
 
-Rime 的补丁不能删列表中的一项,所以脚本读用户目录里的 `wanxiang.schema.yaml`,把去掉 `auto_phrase` 的 `engine/filters` 整体写进 `wanxiang.custom.yaml`(带标记,可重复运行)。升级万象后重新运行一次即可。
-代价:万象自带的英文造词(输入以 `\` 结尾再上屏时记入英文词库)不再工作;中文造词本来就是关的。只影响 `wanxiang` 方案,不影响 rime-ice、rime-frost。
+Rime patches cannot remove one item from a list, so the script reads `wanxiang.schema.yaml` in the user directory and writes the whole `engine/filters` without `auto_phrase` into `wanxiang.custom.yaml` (marked; can be run repeatedly). After upgrading Wanxiang, just run it again.
+Cost: Wanxiang's built-in English phrase creation (input ending in `\` and committed is recorded in the English dictionary) no longer works; Chinese phrase creation was already off. It affects only the `wanxiang` scheme, not rime-ice or rime-frost.
 
-## 运行与参数
+## Running and parameters
 
-容器默认入口为 `pinshuo-backend-wanxiang`,主要命令行参数如下:
+The container's default entry point is `pinshuo-backend-wanxiang`; the main command-line arguments are:
 
-| 参数 | 默认值 | 说明 |
+| Argument | Default | Description |
 | --- | --- | --- |
-| `--listen` | `unix:/run/pinshuo/wanxiang.sock` | `unix:/绝对路径` 或 `tcp:127.0.0.1:端口`(只允许回环地址) |
-| `--engine-id` | `wanxiang` | 写在能力声明里的引擎标识 |
-| `--pinyin-priority` | `20` | 拼音优先级(`param.pinshuo.dev/pinyin-priority`),越小越优先,`0..=10000`(决策 0029) |
-| `--user-data-dir` | `/var/lib/pinshuo/wanxiang` | 读写的用户数据目录:方案文件、部署产物 `build/` 与用户词库都在这里 |
-| `--shared-data-dir` | 同 `--user-data-dir` | 可选只读共享数据目录 |
-| `--schema` | `wanxiang` | 要加载的 Rime 方案标识 |
-| `--max-candidates` | `100` | 每次按键最多返回的候选数(`1..=1000`) |
-| `--depth-pages` | `0` | 读深最多读几页(`0..=20`,一页 5 个)。大于 0 时按键只返回第 1 页,更深的候选由 Gateway 在停顿后经 `PinyinCandidates` 读;默认关:librime 在进程内,取全表几乎不花时间,让 Gateway 第一次融合就看到全表,多路优选的第 1 页更准 |
-| `--rime-log-level` | `2` | librime 日志级别(`0` 信息、`1` 警告、`2` 错误、`3` 致命),只输出到 stderr,不写磁盘日志文件 |
-| `--full-check` | 假 | 部署时强制完整检查并重编全部方案 |
-| `--auto-phrase` | 镜像 `false`,二进制 `true` | 是否保留万象无感造词过滤器;环境变量 `PINSHUO_WANXIANG_AUTO_PHRASE`,命令行优先 |
+| `--listen` | `unix:/run/pinshuo/wanxiang.sock` | `unix:/absolute/path` or `tcp:127.0.0.1:port` (loopback addresses only) |
+| `--engine-id` | `wanxiang` | Engine identifier written into the capability declaration |
+| `--pinyin-priority` | `20` | Pinyin priority (`param.pinshuo.dev/pinyin-priority`); lower wins, `0..=10000` (decision 0029) |
+| `--user-data-dir` | `/var/lib/pinshuo/wanxiang` | Read-write user data directory: scheme files, deployment output `build/` and the user dictionary all live here |
+| `--shared-data-dir` | same as `--user-data-dir` | Optional read-only shared data directory |
+| `--schema` | `wanxiang` | Rime scheme identifier to load |
+| `--max-candidates` | `100` | Maximum number of candidates returned per key press (`1..=1000`) |
+| `--depth-pages` | `0` | Maximum number of pages to read deep (`0..=20`, 5 per page). When greater than 0, a key press returns only page 1, and deeper candidates are read by the Gateway after a pause via `PinyinCandidates`. Off by default: librime runs in-process, so fetching the full table costs almost nothing, which lets the Gateway see the full table on its first merge and makes page 1 of multi-engine ranking more accurate |
+| `--rime-log-level` | `2` | librime log level (`0` info, `1` warning, `2` error, `3` fatal); written to stderr only, no log file on disk |
+| `--full-check` | false | Forces a full check at deployment and recompiles all schemes |
+| `--auto-phrase` | image `false`, binary `true` | Whether to keep Wanxiang's silent phrase-creation filter; environment variable `PINSHUO_WANXIANG_AUTO_PHRASE`, command line takes precedence |
 
-退出码:`0` 正常结束;`1` 启动或运行失败;`2` 参数或取值无效(未启动)。
+Exit codes: `0` normal exit; `1` startup or run failure; `2` invalid argument or value (not started).
 
-## 接入 Gateway 与编排
+## Connecting to the Gateway and orchestration
 
-1. 构建镜像并准备上文的 `PINSHUO_WANXIANG_DIR`:
+1. Build the image and prepare `PINSHUO_WANXIANG_DIR` as described above:
    ```bash
    bash deploy/pinshuo.sh build wanxiang
    ```
-2. 在 `deploy/gateway.toml` 中同时启用两处(只登记后端而不写 `pinyin_engines` 会与其他后端的拼音能力冲突):
-   - 在 `[gateway]` 下设置 `pinyin_engines = ["<其他拼音后端 id>", "wanxiang"]`(若只用万象则写 `["wanxiang"]`)。
-   - 取消文件末尾 `[[backend]] id = "wanxiang"` 一节的注释。
-3. 启动编排(`deploy/pinshuo.sh up` 检测到 `$PINSHUO_WANXIANG_DIR/wanxiang.schema.yaml` 存在时会自动拉起 `pinshuo-wanxiang`;使用 `deploy/compose.yaml` 时加上 `--profile wanxiang`)。
+2. In `deploy/gateway.toml`, enable both places (registering the backend without `pinyin_engines` conflicts with the pinyin capability of other backends):
+   - Under `[gateway]`, set `pinyin_engines = ["<other pinyin backend id>", "wanxiang"]` (if only Wanxiang is used, write `["wanxiang"]`).
+   - Uncomment the `[[backend]] id = "wanxiang"` section at the end of the file.
+3. Start the orchestration (`deploy/pinshuo.sh up` automatically starts `pinshuo-wanxiang` when `$PINSHUO_WANXIANG_DIR/wanxiang.schema.yaml` exists; with `deploy/compose.yaml`, add `--profile wanxiang`).
 
-## 其他 Rime 方案样例:雾凇、白霜(决策 0031)
+## Other Rime scheme examples: Rime Ice and Rime Frost (decision 0031)
 
-万象后端其实是"librime 加一份方案数据"。换数据目录、`--schema`、`--engine-id` 和 `--pinyin-priority`,同一个镜像就能跑雾凇 `rime-ice`、白霜 `rime-frost`,各是一个容器、一个套接字,可以和万象同时参与多拼音融合(决策 0009)。
+The Wanxiang backend is really "librime plus one scheme's data". By changing the data directory, `--schema`, `--engine-id` and `--pinyin-priority`, the same image runs Rime Ice (`rime-ice`) and Rime Frost (`rime-frost`); each is one container and one socket, and they can join multi-pinyin fusion alongside Wanxiang (decision 0009).
 
 ```bash
-# 1. 取数据(浅克隆到 ~/.local/share/pinshuo/rime-ice、rime-frost;可写的专用拷贝,不进镜像)
-backends/wanxiang/scripts/prepare-rime-data.sh all        # 或 ice、frost
+# 1. Fetch the data (shallow clones into ~/.local/share/pinshuo/rime-ice and rime-frost; writable dedicated copies, not in the image)
+backends/wanxiang/scripts/prepare-rime-data.sh all        # or ice, frost
 
-# 2. 起来:deploy/pinshuo.sh up 在数据目录里有 rime_ice.schema.yaml、rime_frost.schema.yaml 时自动启动它们
+# 2. Start them: deploy/pinshuo.sh up starts them automatically when rime_ice.schema.yaml and rime_frost.schema.yaml are in the data directories
 bash deploy/pinshuo.sh build wanxiang
 bash deploy/pinshuo.sh up
-# 用 compose:podman compose --profile rime-ice --profile rime-frost up -d
+# with compose: podman compose --profile rime-ice --profile rime-frost up -d
 
-# 3. 验证真实数据(默认 wanxiang;其他方案传方案标识)
+# 3. Verify with real data (default wanxiang; pass the scheme identifier for other schemes)
 backends/wanxiang/tests/smoke-real-wanxiang.sh ~/.local/share/pinshuo/rime-ice rime_ice
 backends/wanxiang/tests/smoke-real-wanxiang.sh ~/.local/share/pinshuo/rime-frost rime_frost
 ```
 
-| 实例 | 引擎标识 | 方案 | 数据目录变量 | 优先级 | 首次部署 |
+| Instance | Engine id | Scheme | Data directory variable | Priority | First deployment |
 | --- | --- | --- | --- | --- | --- |
-| 万象 | `wanxiang` | `wanxiang` | `PINSHUO_WANXIANG_DIR` | 20 | 约十几秒 |
-| 白霜 | `rime-frost` | `rime_frost` | `PINSHUO_RIME_FROST_DIR` | 22 | 约 29 秒(实测) |
-| 雾凇 | `rime-ice` | `rime_ice` | `PINSHUO_RIME_ICE_DIR` | 24 | 约 15 秒(实测) |
+| Wanxiang | `wanxiang` | `wanxiang` | `PINSHUO_WANXIANG_DIR` | 20 | about ten-plus seconds |
+| Rime Frost | `rime-frost` | `rime_frost` | `PINSHUO_RIME_FROST_DIR` | 22 | about 29 s (measured) |
+| Rime Ice | `rime-ice` | `rime_ice` | `PINSHUO_RIME_ICE_DIR` | 24 | about 15 s (measured) |
 
-注意:三个实例都是 librime 的整句,候选高度相似,融合时"多数一致"的信号会被放大;它们的价值在验证多实例配置,不在融合质量。许可证不同(万象 CC-BY-4.0,雾凇、白霜 GPL-3.0),见 `docs/compliance/open-source-pinyin-samples.md`。
+Note: all three instances are librime whole-sentence engines with highly similar candidates, so the "majority agrees" signal in fusion is amplified; their value lies in verifying a multi-instance setup, not in fusion quality. The licenses differ (Wanxiang CC-BY-4.0; Rime Ice and Rime Frost GPL-3.0); see `docs/compliance/open-source-pinyin-samples.md`.
 
-## 手工冒烟脚本
+## Manual smoke script
 
-用真实万象数据在独立临时容器里跑完整 gRPC 打字冒烟测试(默认忽略,不进自动门禁):
+Runs the full gRPC typing smoke test with real Wanxiang data in a separate temporary container (ignored by default; not part of the automatic gate):
 
 ```bash
 backends/wanxiang/tests/smoke-real-wanxiang.sh /path/to/wanxiang-data-copy
 ```
 
-脚本会构建运行时与工具链镜像,挂载 `<万象数据目录>` 启动临时容器,等待方案部署就绪后执行 `cargo test -p pinshuo-backend-wanxiang --locked --test smoke_live -- --ignored --nocapture`,验证中文打字、整句上屏、部分选词当场上屏、预编辑格式、回车上屏原始拼音和单次按键延迟(< 500 ms)。
+The script builds the runtime and toolchain images, mounts `<Wanxiang data dir>` into a temporary container, waits for the scheme to be deployed and ready, then runs `cargo test -p pinshuo-backend-wanxiang --locked --test smoke_live -- --ignored --nocapture`. It verifies Chinese typing, whole-sentence commit, partial selection committing on the spot, the preedit format, Enter committing raw pinyin, and single-key-press latency (< 500 ms).
 
-## 隐私
+## Privacy
 
-- 后端代码不将拼音、预编辑、候选或上屏文字写入日志,只打印启动状态、数量与文件路径。
-- librime 最小日志级别默认为 `2`(仅错误),且日志目录传空串,不向用户目录落日志文件。
+- The backend code does not write pinyin, preedit, candidates or committed text to logs; it prints only startup state, counts and file paths.
+- librime's minimum log level defaults to `2` (errors only), and the log directory is passed as an empty string, so no log file is written to the user directory.

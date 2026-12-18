@@ -1,17 +1,17 @@
-//! 拼说 Gateway 核心(库)。
+//! Pinshuo Gateway core (library).
 //!
-//! G1 做后端登记、能力发现、健康检查、超时与降级。G2 在其上加前端 gRPC 服务(`frontend` 模块),
-//! G3 的语音会话同样直接使用这里的句柄。
+//! G1 does backend registration, capability discovery, health checks, timeouts and degradation. G2 adds the frontend gRPC service on top (`frontend` module),
+//! and the G3 speech sessions use the handles here directly as well.
 //!
-//! 主要入口:
-//! - [`GatewayConfig`]:读取和校验 TOML 配置。
-//! - [`Gateway::start`]:登记后端、启动后台任务,并返回句柄。
-//! - [`Gateway::snapshot`] 与 [`Gateway::subscribe`]:查询能力状态和路由,订阅变化。
-//! - [`Gateway::backend_for`]:取得某能力对应后端的客户端句柄;[`BackendHandle::call`] 带超时调用。
-//! - [`FrontendListener::bind`] 与 [`FrontendListener::serve`]:绑定前端地址并提供 ClientService;
-//!   [`FrontendServer::shutdown`] 释放全部会话并停止服务。
+//! Main entry points:
+//! - [`GatewayConfig`]: reads and validates the TOML configuration.
+//! - [`Gateway::start`]: registers backends, starts background tasks, and returns a handle.
+//! - [`Gateway::snapshot`] and [`Gateway::subscribe`]: query capability states and routes, and subscribe to changes.
+//! - [`Gateway::backend_for`]: gets the client handle for a capability's backend; [`BackendHandle::call`] calls with a timeout.
+//! - [`FrontendListener::bind`] and [`FrontendListener::serve`]: bind the frontend address and serve ClientService;
+//!   [`FrontendServer::shutdown`] releases all sessions and stops the service.
 //!
-//! 日志与错误信息只包含状态、地址、能力名和错误码,不包含识别文字或拼音内容。
+//! Logs and error messages contain only status, address, capability name and error code, never recognized text or pinyin content.
 
 mod audio;
 mod backend;

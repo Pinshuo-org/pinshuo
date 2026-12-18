@@ -1,6 +1,6 @@
-//! 全部检查。检查按后端自己的声明展开:声明了什么就查什么,没声明的只查"没有乱用"。
+//! All checks. Checks are expanded from the backend's own declarations: what it declares is checked; what it does not declare is only checked for "no misuse".
 //!
-//! 检查编号:D 声明,H 健康,P 拼音,S 语音,X 互斥。编号稳定,CI 和 `--require` 的输出按它引用。
+//! Check IDs: D declarations, H health, P pinyin, S speech, X mutual exclusion. The IDs are stable; CI and the `--require` output refer to them.
 
 use std::time::{Duration, Instant};
 
@@ -27,10 +27,10 @@ type Client = EngineServiceClient<Channel>;
 const VK_A: u32 = 0x41;
 const MAX_COMMIT_STEPS: usize = 8;
 
-/// 内置的内容检查:输入 nihao,候选里应有"你好"。
+/// Built-in content check: input nihao; the candidates should include "你好".
 const DEFAULT_CONTENT: (&str, &str) = ("nihao", "你好");
 
-/// 一次会话里推给后端的音频流:发送端和后端回来的流都要保持到会话结束。
+/// The audio stream pushed to the backend in one session: both the sending side and the stream coming back from the backend must stay open until the session ends.
 struct AudioPush {
     tx: tokio::sync::mpsc::Sender<SpeechAudioIn>,
     _inbound: tonic::Streaming<pinshuo_proto::engine::SpeechAudioOut>,
@@ -69,7 +69,7 @@ pub async fn run(channel: Channel, target: &str, options: &Options) -> Report {
                 probe.exclusive(&declaration).await;
             }
         } else if pinyin || speech {
-            probe.skip("P0", Requirement::Must, "行为检查", "后端不是就绪状态,跳过拼音、语音和互斥检查");
+            probe.skip("P0", Requirement::Must, "behavior checks", "backend is not ready; skipping pinyin, speech and mutual exclusion checks");
         }
     }
     report.checks = probe.checks;
@@ -84,7 +84,7 @@ struct Probe {
 }
 
 impl Probe {
-    // ---- 记录结果 ----
+    // ---- record results ----
 
     fn push(&mut self, id: &'static str, requirement: Requirement, status: Status, title: &'static str, detail: String) {
         self.checks.push(Check { id, requirement, status, title, detail });
@@ -98,7 +98,7 @@ impl Probe {
         self.push(id, requirement, Status::Skip, title, detail.to_string());
     }
 
-    /// 条件成立记通过;不成立时,MUST 记失败,其余记警告。
+    /// Records a pass when the condition holds. When it does not, MUST records a failure and the rest record a warning.
     fn expect(&mut self, id: &'static str, requirement: Requirement, title: &'static str, ok: bool, detail: impl Into<String>) {
         let status = match (ok, requirement) {
             (true, _) => Status::Pass,
@@ -109,12 +109,12 @@ impl Probe {
         self.push(id, requirement, status, title, detail);
     }
 
-    /// 内容数据(候选、上屏文字)的显示:默认只给字数。
+    /// Display of content data (candidates, committed text): by default only the character count is shown.
     fn text(&self, text: &str) -> String {
         if self.options.show_text {
             format!("{text:?}")
         } else {
-            format!("{} 字", text.chars().count())
+            format!("{} chars", text.chars().count())
         }
     }
 
@@ -126,25 +126,25 @@ impl Probe {
         self.options.timeout
     }
 
-    /// 这一项能力要不要检查:按 profile 和声明。
+    /// Whether this capability is checked: by profile and declarations.
     fn wanted(&mut self, declaration: &GetCapabilitiesResponse, capability: Capability) -> bool {
         let declared = declaration.feature_enabled(capability.feature_key());
         let (id, title) = match capability {
-            Capability::Pinyin => ("D5", "声明了拼音"),
-            Capability::Speech => ("D6", "声明了语音"),
+            Capability::Pinyin => ("D5", "pinyin declared"),
+            Capability::Speech => ("D6", "speech declared"),
         };
         match (self.options.profile, capability) {
             (Profile::Declaration, _) => false,
             (Profile::Auto, _) => declared,
             (Profile::Pinyin, Capability::Pinyin) | (Profile::Speech, Capability::Speech) | (Profile::Full, _) => {
-                self.expect(id, Requirement::Must, title, declared, "profile 要求这项能力,后端没有声明");
+                self.expect(id, Requirement::Must, title, declared, "profile requires this capability; the backend does not declare it");
                 declared
             }
             _ => false,
         }
     }
 
-    // ---- 声明与健康 ----
+    // ---- declarations and health ----
 
     async fn declaration(&mut self, report: &mut Report) -> Option<GetCapabilitiesResponse> {
         let mut client = self.client.clone();
@@ -152,16 +152,16 @@ impl Probe {
         let response = tokio::time::timeout(limit, client.get_capabilities(GetCapabilitiesRequest {})).await;
         let declaration = match response {
             Err(_) => {
-                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities 有应答", format!("超过 {} 毫秒没有应答", limit.as_millis()));
+                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities replies", format!("no reply within {} ms", limit.as_millis()));
                 return None;
             }
             Ok(Err(status)) => {
-                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities 有应答", crate::reply::describe_status(&status));
+                self.push("D1", Requirement::Must, Status::Fail, "GetCapabilities replies", crate::reply::describe_status(&status));
                 return None;
             }
             Ok(Ok(r)) => r.into_inner(),
         };
-        self.pass("D1", Requirement::Must, "GetCapabilities 有应答");
+        self.pass("D1", Requirement::Must, "GetCapabilities replies");
 
         report.engine_id = declaration.engine_id.clone();
         report.engine_version = declaration.engine_version.clone();
@@ -171,22 +171,22 @@ impl Probe {
         self.expect(
             "D2",
             Requirement::Must,
-            "协议主版本相同",
+            "protocol major version matches",
             major == ENGINE_PROTOCOL_MAJOR,
-            format!("后端主版本 {major},本程序校验主版本 {ENGINE_PROTOCOL_MAJOR}"),
+            format!("backend major version {major}, this program checks major version {ENGINE_PROTOCOL_MAJOR}"),
         );
 
         let issues = declaration.validate();
         let errors: Vec<_> = issues.iter().filter(|i| i.level == Level::Error).collect();
         let warnings: Vec<_> = issues.iter().filter(|i| i.level == Level::Warn).collect();
-        self.expect("D3", Requirement::Must, "声明符合规范", errors.is_empty(), join_issues(&errors));
-        self.expect("D4", Requirement::Should, "声明没有可疑之处", warnings.is_empty(), join_issues(&warnings));
+        self.expect("D3", Requirement::Must, "declarations conform to the spec", errors.is_empty(), join_issues(&errors));
+        self.expect("D4", Requirement::Should, "declarations have nothing suspicious", warnings.is_empty(), join_issues(&warnings));
 
         self.expectations(&declaration);
         Some(declaration)
     }
 
-    /// `--require`:声明里必须有的注解或标签。
+    /// `--require`: annotations or labels that must be present in the declaration.
     fn expectations(&mut self, declaration: &GetCapabilitiesResponse) {
         let wanted: Vec<Expectation> = self.options.require.clone();
         for Expectation { key, value } in wanted {
@@ -196,27 +196,27 @@ impl Probe {
                 (None, Some(_)) => true,
                 (Some(v), Some(a)) => v == a,
             };
-            let title = "声明满足 --require";
+            let title = "declarations satisfy --require";
             let detail = match (&value, actual) {
-                (_, None) => format!("没有声明 {key}"),
-                (Some(v), Some(a)) => format!("{key} 应为 {v:?},实际 {a:?}"),
+                (_, None) => format!("{key} not declared"),
+                (Some(v), Some(a)) => format!("{key} should be {v:?}, actual {a:?}"),
                 _ => String::new(),
             };
             self.expect("D7", Requirement::Must, title, ok, detail);
         }
     }
 
-    /// 健康。返回后端是否可以接收会话。
+    /// Health. Returns whether the backend can accept sessions.
     async fn health(&mut self, declaration: &GetCapabilitiesResponse) -> bool {
         let mut client = self.client.clone();
         let limit = self.limit();
         let response = match tokio::time::timeout(limit, client.get_health(GetHealthRequest {})).await {
             Err(_) => {
-                self.push("H1", Requirement::Must, Status::Fail, "GetHealth 返回合法状态", format!("超过 {} 毫秒没有应答", limit.as_millis()));
+                self.push("H1", Requirement::Must, Status::Fail, "GetHealth returns a valid state", format!("no reply within {} ms", limit.as_millis()));
                 return false;
             }
             Ok(Err(status)) => {
-                self.push("H1", Requirement::Must, Status::Fail, "GetHealth 返回合法状态", format!("gRPC {:?}", status.code()));
+                self.push("H1", Requirement::Must, Status::Fail, "GetHealth returns a valid state", format!("gRPC {:?}", status.code()));
                 return false;
             }
             Ok(Ok(r)) => r.into_inner(),
@@ -224,21 +224,21 @@ impl Probe {
         let state = HealthState::try_from(response.state).unwrap_or(HealthState::Unspecified);
         let reason = HealthReason::try_from(response.reason).unwrap_or(HealthReason::Unspecified);
         let valid = state != HealthState::Unspecified && reason != HealthReason::Unspecified;
-        self.expect("H1", Requirement::Must, "GetHealth 返回合法状态", valid, "state 或 reason 是 UNSPECIFIED");
+        self.expect("H1", Requirement::Must, "GetHealth returns a valid state", valid, "state or reason is UNSPECIFIED");
         if state == HealthState::Ready {
-            self.expect("H2", Requirement::Should, "就绪时原因是 NONE", reason == HealthReason::None, format!("就绪时原因是 {}", reason.as_str_name()));
+            self.expect("H2", Requirement::Should, "reason is NONE when ready", reason == HealthReason::None, format!("reason when ready is {}", reason.as_str_name()));
         } else {
-            self.push("H2", Requirement::Should, Status::Warn, "后端就绪", format!("状态 {},原因 {}", state.as_str_name(), reason.as_str_name()));
+            self.push("H2", Requirement::Should, Status::Warn, "backend ready", format!("state {}, reason {}", state.as_str_name(), reason.as_str_name()));
         }
         if declaration.feature_enabled(feature::RESOURCE_USAGE) {
-            // 声明了就要带读数:至少内存读得到(读 cgroup,容器里一定有);读不到时还在启动之类的状态下也可以不带,所以只是 SHOULD。
+            // If declared, readings must be included: at least memory must be readable (from cgroup, always present in a container). When it cannot be read, e.g. while still starting, it may be omitted, so this is only SHOULD.
             let readable = response.resources.as_ref().is_some_and(|r| r.sampled_at_unix_ms > 0 && r.memory_bytes > 0);
-            self.expect("H3", Requirement::Should, "声明了 resource-usage 就带资源读数(读数时刻和内存)", readable, "GetHealth 没有带 resources,或读数时刻、内存为 0");
+            self.expect("H3", Requirement::Should, "if resource-usage is declared, resource readings are included (reading time and memory)", readable, "GetHealth did not include resources, or the reading time or memory is 0");
         }
         valid && state != HealthState::Unavailable
     }
 
-    /// 没声明的可选 rpc 应该返回 UNIMPLEMENTED(Gateway 不会调用它们)。
+    /// Optional RPCs that are not declared should return UNIMPLEMENTED (the Gateway never calls them).
     async fn undeclared(&mut self, declaration: &GetCapabilitiesResponse) {
         if self.options.profile == Profile::Declaration {
             return;
@@ -248,16 +248,16 @@ impl Probe {
         if !declaration.feature_enabled(feature::VOCABULARY) {
             let mut c = self.client.clone();
             let r = call(limit, c.set_vocabulary(SetVocabularyRequest { phrases: vec![] })).await;
-            self.expect("D8", Requirement::Should, "没声明词表时 SetVocabulary 是 UNIMPLEMENTED", matches!(r, Reply::Unimplemented), r.describe());
+            self.expect("D8", Requirement::Should, "SetVocabulary is UNIMPLEMENTED when no vocabulary is declared", matches!(r, Reply::Unimplemented), r.describe());
         }
         if !declaration.feature_enabled(feature::CANDIDATE_DEPTH) {
             let mut c = self.client.clone();
             let r = call(limit, c.pinyin_candidates(PinyinCandidatesRequest { session_id: session, snapshot: 1, pages: 1 })).await;
-            self.expect("D9", Requirement::Should, "没声明读深时 PinyinCandidates 是 UNIMPLEMENTED", matches!(r, Reply::Unimplemented), r.describe());
+            self.expect("D9", Requirement::Should, "PinyinCandidates is UNIMPLEMENTED when read depth is not declared", matches!(r, Reply::Unimplemented), r.describe());
         }
     }
 
-    // ---- 拼音 ----
+    // ---- pinyin ----
 
     async fn key(&mut self, session: &str, vk: u32, page_size: u32) -> Reply<PinyinResult> {
         let mut c = self.client.clone();
@@ -292,9 +292,9 @@ impl Probe {
         .await
     }
 
-    /// 逐个字母输入,返回最后一次的结果;中途任何一步不是成功就返回那一步。
+    /// Types letter by letter and returns the last result; if any step in the middle is not a success, returns that step.
     async fn type_word(&mut self, session: &str, word: &str, page_size: u32) -> Reply<PinyinResult> {
-        let mut last = Reply::Failed("没有输入".to_string());
+        let mut last = Reply::Failed("no input".to_string());
         for ch in word.chars() {
             let vk = VK_A + (ch.to_ascii_lowercase() as u32 - 'a' as u32);
             last = self.key(session, vk, page_size).await;
@@ -310,99 +310,99 @@ impl Probe {
         let depth = declaration.feature_enabled(feature::CANDIDATE_DEPTH);
         let _ = self.reset(&a).await;
 
-        // P1 / P2:参数校验。
+        // P1 / P2: argument validation.
         let r = self.key("", VK_A, 0).await;
-        self.expect("P1", Requirement::Must, "空 session_id 返回 INVALID_REQUEST", r.is_business(ErrorCode::InvalidRequest), r.describe());
+        self.expect("P1", Requirement::Must, "empty session_id returns INVALID_REQUEST", r.is_business(ErrorCode::InvalidRequest), r.describe());
         for vk in [0u32, 255] {
             let r = self.key(&a, vk, 0).await;
             if !r.is_business(ErrorCode::InvalidKey) {
-                self.expect("P2", Requirement::Must, "virtual_key 越界返回 INVALID_KEY", false, format!("virtual_key {vk}:{}", r.describe()));
+                self.expect("P2", Requirement::Must, "virtual_key out of range returns INVALID_KEY", false, format!("virtual_key {vk}:{}", r.describe()));
                 let _ = self.reset(&a).await;
                 break;
             }
             if vk == 255 {
-                self.pass("P2", Requirement::Must, "virtual_key 越界返回 INVALID_KEY");
+                self.pass("P2", Requirement::Must, "virtual_key out of range returns INVALID_KEY");
             }
         }
 
-        // P3:输入一串拼音,得到预编辑和候选。
+        // P3: type a pinyin string and get the pre-edit and candidates.
         let word = "nihao";
         let result = match self.type_word(&a, word, 0).await {
             Reply::Ok(result) => result,
             other => {
-                self.expect("P3", Requirement::Must, "输入拼音得到组词结果", false, other.describe());
+                self.expect("P3", Requirement::Must, "typing pinyin yields a composition result", false, other.describe());
                 let _ = self.reset(&a).await;
-                self.skip("P4", Requirement::Must, "候选", "没有组词结果");
+                self.skip("P4", Requirement::Must, "candidates", "no composition result");
                 return;
             }
         };
         let code = PinyinCode::try_from(result.code).unwrap_or(PinyinCode::Unspecified);
-        self.expect("P3", Requirement::Must, "输入拼音得到组词结果", code == PinyinCode::Composing, format!("返回 {}", code.as_str_name()));
+        self.expect("P3", Requirement::Must, "typing pinyin yields a composition result", code == PinyinCode::Composing, format!("returned {}", code.as_str_name()));
         let preedit_plain: String = result.preedit.chars().filter(|c| *c != '\'').collect();
         self.expect(
             "P4",
             Requirement::Should,
-            "预编辑就是输入的拼音(撇号除外)",
+            "pre-edit is the typed pinyin (apostrophes excepted)",
             preedit_plain.eq_ignore_ascii_case(word),
-            if self.options.show_text { format!("预编辑 {:?}", result.preedit) } else { format!("预编辑 {} 字符", result.preedit.chars().count()) },
+            if self.options.show_text { format!("pre-edit {:?}", result.preedit) } else { format!("pre-edit {} chars", result.preedit.chars().count()) },
         );
         let Some(list) = result.candidates.clone().filter(|l| !l.texts.is_empty()) else {
-            self.expect("P5", Requirement::Must, "有候选和快照", false, "组词中没有候选");
+            self.expect("P5", Requirement::Must, "has candidates and a snapshot", false, "no candidates while composing");
             let _ = self.reset(&a).await;
             return;
         };
         self.candidate_list(&list, "P5");
 
-        // P6:页大小按请求生效。
+        // P6: page size takes effect as requested.
         let _ = self.reset(&a).await;
         let page = match self.type_word(&a, "ni", 3).await {
             Reply::Ok(res) => Ok(res.candidates.map_or(0, |l| l.page_size)),
             other => Err(other.describe()),
         };
         match page {
-            Ok(page) => self.expect("P6", Requirement::Should, "候选页大小按请求生效", page == 3, format!("请求 3,返回 {page}")),
-            Err(detail) => self.expect("P6", Requirement::Should, "候选页大小按请求生效", false, detail),
+            Ok(page) => self.expect("P6", Requirement::Should, "candidate page size takes effect as requested", page == 3, format!("requested 3, returned {page}")),
+            Err(detail) => self.expect("P6", Requirement::Should, "candidate page size takes effect as requested", false, detail),
         }
         let _ = self.reset(&a).await;
 
-        // P7 / P8:无效候选和过期快照。
+        // P7 / P8: invalid candidate and stale snapshot.
         let result = self.type_word(&a, word, 0).await.ok();
         if let Some(list) = result.and_then(|r| r.candidates) {
             let bad_index = list.texts.len() as u32 + 100;
             let r = self.select(&a, list.snapshot, bad_index).await;
-            self.expect("P7", Requirement::Must, "候选下标越界返回 INVALID_CANDIDATE", r.is_business(ErrorCode::InvalidCandidate), r.describe());
+            self.expect("P7", Requirement::Must, "candidate index out of range returns INVALID_CANDIDATE", r.is_business(ErrorCode::InvalidCandidate), r.describe());
             let r = self.select(&a, list.snapshot + 1_000_000, 0).await;
-            self.expect("P8", Requirement::Must, "未知快照返回 STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
+            self.expect("P8", Requirement::Must, "unknown snapshot returns STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
         } else {
-            self.skip("P7", Requirement::Must, "候选下标越界返回 INVALID_CANDIDATE", "没有候选");
-            self.skip("P8", Requirement::Must, "未知快照返回 STALE_SNAPSHOT", "没有候选");
+            self.skip("P7", Requirement::Must, "candidate index out of range returns INVALID_CANDIDATE", "no candidates");
+            self.skip("P8", Requirement::Must, "unknown snapshot returns STALE_SNAPSHOT", "no candidates");
         }
 
-        // P9:选词直到上屏。
+        // P9: select words until committed.
         self.commit_flow(&a).await;
 
-        // P10:重置后旧快照失效。
+        // P10: old snapshot is invalid after reset.
         let list = self.type_word(&a, "ni", 0).await.ok().and_then(|r| r.candidates);
         let reset = self.reset(&a).await;
-        self.expect("P10", Requirement::Must, "PinyinReset 成功", matches!(reset, Reply::Ok(())), reset.describe());
+        self.expect("P10", Requirement::Must, "PinyinReset succeeds", matches!(reset, Reply::Ok(())), reset.describe());
         if let Some(list) = list {
             let r = self.select(&a, list.snapshot, 0).await;
-            self.expect("P11", Requirement::Must, "重置后旧快照返回 STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
+            self.expect("P11", Requirement::Must, "old snapshot after reset returns STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
         } else {
-            self.skip("P11", Requirement::Must, "重置后旧快照返回 STALE_SNAPSHOT", "没有候选");
+            self.skip("P11", Requirement::Must, "old snapshot after reset returns STALE_SNAPSHOT", "no candidates");
         }
 
-        // P12:读深。
+        // P12: read depth.
         if depth {
             self.depth(&a).await;
         }
 
-        // P13:内容。
+        // P13: content.
         self.content(&a, depth).await;
         let _ = self.reset(&a).await;
     }
 
-    /// 候选表的结构检查。
+    /// Structural check of the candidate table.
     fn candidate_list(&mut self, list: &CandidateList, id: &'static str) {
         let ok = list.snapshot > 0
             && (1..=9).contains(&list.page_size)
@@ -410,10 +410,10 @@ impl Probe {
         self.expect(
             id,
             Requirement::Must,
-            "候选表:快照号大于 0、页大小 1 到 9、consumed_lens 为空或与 texts 等长",
+            "candidate table: snapshot number greater than 0, page size 1 to 9, consumed_lens empty or the same length as texts",
             ok,
             format!(
-                "快照 {},页大小 {},候选 {} 项,consumed_lens {} 项",
+                "snapshot {}, page size {}, {} candidates, {} consumed_lens entries",
                 list.snapshot,
                 list.page_size,
                 list.texts.len(),
@@ -426,7 +426,7 @@ impl Probe {
         let mut current = self.type_word(session, "nihao", 0).await.ok().and_then(|r| r.candidates);
         for _ in 0..MAX_COMMIT_STEPS {
             let Some(list) = current.take() else {
-                self.expect("P9", Requirement::Must, "选首选词直到上屏", false, "选词前没有候选");
+                self.expect("P9", Requirement::Must, "select the first candidate until committed", false, "no candidates before selecting");
                 return;
             };
             match self.select(session, list.snapshot, 0).await {
@@ -435,30 +435,30 @@ impl Probe {
                     match code {
                         PinyinCode::Committed => {
                             let ok = !result.commit_text.is_empty();
-                            let detail = format!("上屏 {}", self.text(&result.commit_text));
-                            self.expect("P9", Requirement::Must, "选首选词直到上屏", ok, format!("COMMITTED 没有 commit_text({detail})"));
+                            let detail = format!("committed {}", self.text(&result.commit_text));
+                            self.expect("P9", Requirement::Must, "select the first candidate until committed", ok, format!("COMMITTED has no commit_text({detail})"));
                             return;
                         }
                         PinyinCode::Composing => current = result.candidates,
                         other => {
-                            self.expect("P9", Requirement::Must, "选首选词直到上屏", false, format!("选词返回 {}", other.as_str_name()));
+                            self.expect("P9", Requirement::Must, "select the first candidate until committed", false, format!("select returned {}", other.as_str_name()));
                             return;
                         }
                     }
                 }
                 other => {
-                    self.expect("P9", Requirement::Must, "选首选词直到上屏", false, other.describe());
+                    self.expect("P9", Requirement::Must, "select the first candidate until committed", false, other.describe());
                     return;
                 }
             }
         }
-        self.expect("P9", Requirement::Must, "选首选词直到上屏", false, format!("选了 {MAX_COMMIT_STEPS} 次仍没有上屏"));
+        self.expect("P9", Requirement::Must, "select the first candidate until committed", false, format!("selected {MAX_COMMIT_STEPS} times without committing"));
     }
 
     async fn depth(&mut self, session: &str) {
         let _ = self.reset(session).await;
         let Some(list) = self.type_word(session, "shi", 0).await.ok().and_then(|r| r.candidates) else {
-            self.skip("P12", Requirement::Must, "读深:只在后面追加", "没有候选");
+            self.skip("P12", Requirement::Must, "read depth: only appended at the end", "no candidates");
             return;
         };
         let mut c = self.client.clone();
@@ -471,16 +471,16 @@ impl Probe {
                 self.expect(
                     "P12",
                     Requirement::Must,
-                    "读深:快照号不变,候选表只在后面追加",
+                    "read depth: snapshot number unchanged, candidate table only appended at the end",
                     same && prefix && lens_ok,
-                    format!("快照相同 {same},前缀一致 {prefix},consumed_lens 合法 {lens_ok}"),
+                    format!("same snapshot {same}, prefix consistent {prefix}, consumed_lens valid {lens_ok}"),
                 );
             }
-            other => self.expect("P12", Requirement::Must, "读深:快照号不变,候选表只在后面追加", false, other.describe()),
+            other => self.expect("P12", Requirement::Must, "read depth: snapshot number unchanged, candidate table only appended at the end", false, other.describe()),
         }
         let mut c = self.client.clone();
         let r = call(self.limit(), c.pinyin_candidates(PinyinCandidatesRequest { session_id: session.to_string(), snapshot: list.snapshot + 1_000_000, pages: 1 })).await;
-        self.expect("P13", Requirement::Must, "读深:未知快照返回 STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
+        self.expect("P13", Requirement::Must, "read depth: unknown snapshot returns STALE_SNAPSHOT", r.is_business(ErrorCode::StaleSnapshot), r.describe());
         let _ = self.reset(session).await;
     }
 
@@ -503,12 +503,12 @@ impl Probe {
                 }
             }
             let found = texts.as_ref().is_some_and(|(_, t)| t.contains(&expected));
-            let shown = if self.options.show_text { format!("{pinyin} → {expected}") } else { format!("{} 个字母 → {} 字", pinyin.len(), expected.chars().count()) };
-            self.expect("P14", Requirement::Should, "内容:候选里有预期的词", found, format!("候选里没有预期的词({shown})"));
+            let shown = if self.options.show_text { format!("{pinyin} → {expected}") } else { format!("{} letters → {} chars", pinyin.len(), expected.chars().count()) };
+            self.expect("P14", Requirement::Should, "content: expected word among the candidates", found, format!("no expected word among the candidates ({shown})"));
         }
     }
 
-    // ---- 语音 ----
+    // ---- speech ----
 
     async fn speech(&mut self, declaration: &GetCapabilitiesResponse) {
         let limit = self.limit();
@@ -517,43 +517,43 @@ impl Probe {
 
         let mut c = self.client.clone();
         let r = call(limit, c.speech_press(SpeechPressRequest { session_id: String::new() })).await;
-        self.expect("S1", Requirement::Must, "空 session_id 返回 INVALID_REQUEST", r.is_business(ErrorCode::InvalidRequest), r.describe());
+        self.expect("S1", Requirement::Must, "empty session_id returns INVALID_REQUEST", r.is_business(ErrorCode::InvalidRequest), r.describe());
 
-        // S2:按下。
+        // S2: press.
         let mut c = self.client.clone();
         let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
         if !matches!(r, Reply::Ok(())) {
-            self.expect("S2", Requirement::Must, "SpeechPress 成功", false, r.describe());
+            self.expect("S2", Requirement::Must, "SpeechPress succeeds", false, r.describe());
             return;
         }
-        self.pass("S2", Requirement::Must, "SpeechPress 成功");
+        self.pass("S2", Requirement::Must, "SpeechPress succeeds");
 
-        // 声明了 audio-input 的后端自己不录音:按下之后由本程序当 Gateway 推一小段静音(按住的时间),否则引擎没有音频可识别,
-        // 会在松开后报没有音频(S6 失败)。流在松开前收尾(end),整个会话结束前保持打开。
+        // A backend that declares audio-input does not record by itself: after the press, this program acts as the Gateway and pushes a short stretch of silence (for the hold time); otherwise the engine has no audio to recognize,
+        // and it would report no audio after release (S6 fails). The stream is closed (end) before release and stays open until the whole session ends.
         let audio = if declaration.feature_enabled(feature::AUDIO_INPUT) {
             self.push_silence(&a).await
         } else {
             None
         };
 
-        // S3:电平。
+        // S3: level.
         let mut c = self.client.clone();
         let level = call(limit, c.speech_level(SpeechLevelRequest { session_id: a.clone() })).await;
         if declaration.feature_enabled(feature::SPEECH_LEVEL) {
             match level {
-                Reply::Ok(l) => self.expect("S3", Requirement::Must, "录音中 SpeechLevel 在 0 到 1 之间", (0.0..=1.0).contains(&l.level), format!("电平 {}", l.level)),
-                other => self.expect("S3", Requirement::Must, "录音中 SpeechLevel 在 0 到 1 之间", false, other.describe()),
+                Reply::Ok(l) => self.expect("S3", Requirement::Must, "SpeechLevel is between 0 and 1 while recording", (0.0..=1.0).contains(&l.level), format!("level {}", l.level)),
+                other => self.expect("S3", Requirement::Must, "SpeechLevel is between 0 and 1 while recording", false, other.describe()),
             }
         } else {
-            self.expect("S3", Requirement::Should, "没声明电平时 SpeechLevel 是 UNIMPLEMENTED", matches!(level, Reply::Unimplemented), level.describe());
+            self.expect("S3", Requirement::Should, "SpeechLevel is UNIMPLEMENTED when level is not declared", matches!(level, Reply::Unimplemented), level.describe());
         }
 
-        // S4:没松键就确认,不能成功。
+        // S4: acknowledging before release must not succeed.
         let mut c = self.client.clone();
         let r = call(limit, c.speech_ack(SpeechAckRequest { session_id: a.clone() })).await;
-        self.expect("S4", Requirement::Should, "未松键就 SpeechAck 返回 FINAL_NOT_READY", r.is_business(ErrorCode::FinalNotReady), r.describe());
+        self.expect("S4", Requirement::Should, "SpeechAck before release returns FINAL_NOT_READY", r.is_business(ErrorCode::FinalNotReady), r.describe());
 
-        // S5:按住一会儿(给真实引擎连上麦克风的时间),再松开并轮询到结束。
+        // S5: hold for a while (time for a real engine to open the microphone), then release and poll until it ends.
         tokio::time::sleep(self.options.speech_hold).await;
         if let Some(audio) = &audio {
             let _ = audio.tx.send(SpeechAudioIn { msg: Some(speech_audio_in::Msg::End(SpeechAudioEnd { total: audio.total })) }).await;
@@ -561,30 +561,30 @@ impl Probe {
         let mut c = self.client.clone();
         let r = call(limit, c.speech_release(SpeechReleaseRequest { session_id: a.clone() })).await;
         if !matches!(r, Reply::Ok(())) {
-            self.expect("S5", Requirement::Must, "SpeechRelease 成功", false, r.describe());
+            self.expect("S5", Requirement::Must, "SpeechRelease succeeds", false, r.describe());
             self.cancel_speech(&a).await;
             return;
         }
-        self.pass("S5", Requirement::Must, "SpeechRelease 成功");
+        self.pass("S5", Requirement::Must, "SpeechRelease succeeds");
         self.poll_to_end(&a).await;
         drop(audio);
         self.cancel_speech(&a).await;
 
-        // S9:取消后会话不存在。
+        // S9: session does not exist after cancel.
         let mut c = self.client.clone();
         let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
         if matches!(r, Reply::Ok(())) {
             let mut c = self.client.clone();
             let cancel = call(limit, c.speech_cancel(SpeechCancelRequest { session_id: a.clone() })).await;
-            self.expect("S9", Requirement::Must, "SpeechCancel 成功", matches!(cancel, Reply::Ok(())), cancel.describe());
+            self.expect("S9", Requirement::Must, "SpeechCancel succeeds", matches!(cancel, Reply::Ok(())), cancel.describe());
             let mut c = self.client.clone();
             let poll = call(limit, c.speech_poll(SpeechPollRequest { session_id: a.clone() })).await;
-            self.expect("S10", Requirement::Should, "取消后 SpeechPoll 返回 UNKNOWN_SESSION", poll.is_business(ErrorCode::UnknownSession), poll.describe());
+            self.expect("S10", Requirement::Should, "SpeechPoll after cancel returns UNKNOWN_SESSION", poll.is_business(ErrorCode::UnknownSession), poll.describe());
         } else {
-            self.expect("S9", Requirement::Must, "SpeechCancel 成功", false, format!("取消前的 SpeechPress 失败:{}", r.describe()));
+            self.expect("S9", Requirement::Must, "SpeechCancel succeeds", false, format!("SpeechPress before cancel failed: {}", r.describe()));
         }
 
-        // S11:词表。
+        // S11: vocabulary.
         let mut c = self.client.clone();
         let vocabulary = vec!["probe-term".to_string()];
         let sent = vocabulary.len() as u32;
@@ -592,23 +592,23 @@ impl Probe {
         if declaration.feature_enabled(feature::VOCABULARY) {
             match r {
                 Reply::Ok(result) => {
-                    self.expect("S11", Requirement::Must, "SetVocabulary 采用的条数不超过下发的条数", result.accepted <= sent, format!("下发 {sent},采用 {}", result.accepted));
+                    self.expect("S11", Requirement::Must, "SetVocabulary accepts no more entries than were sent", result.accepted <= sent, format!("sent {sent}, accepted {}", result.accepted));
                     let mut c = self.client.clone();
                     let clear = call(limit, c.set_vocabulary(SetVocabularyRequest { phrases: vec![] })).await;
-                    self.expect("S12", Requirement::Must, "空词表清空成功", matches!(clear, Reply::Ok(_)), clear.describe());
+                    self.expect("S12", Requirement::Must, "clearing with an empty vocabulary succeeds", matches!(clear, Reply::Ok(_)), clear.describe());
                 }
-                other => self.expect("S11", Requirement::Must, "SetVocabulary 采用的条数不超过下发的条数", false, other.describe()),
+                other => self.expect("S11", Requirement::Must, "SetVocabulary accepts no more entries than were sent", false, other.describe()),
             }
         }
 
         self.audio_input(declaration).await;
     }
 
-    /// 打开 SpeechAudio 流并推一小段静音(模拟 Gateway)。打不开就返回 None,后面的检查会如实失败。
-    /// 返回的句柄在会话期间保持流打开,调用方在松开前发 `end`。
+    /// Opens the SpeechAudio stream and pushes a short stretch of silence (simulating the Gateway). If it cannot be opened, returns None; the checks after it fail honestly.
+    /// The returned handle keeps the stream open for the session; the caller sends `end` before release.
     async fn push_silence(&mut self, session: &str) -> Option<AudioPush> {
         const CHUNK: usize = 3200;
-        // 按住时长对应的静音(16 kHz、16 位、单声道:每毫秒 32 字节),至少一块。
+        // Silence for the hold time (16 kHz, 16-bit, mono: 32 bytes per millisecond), at least one chunk.
         let chunks = ((self.options.speech_hold.as_millis() as usize * 32) / CHUNK).max(1);
         let (tx, rx) = tokio::sync::mpsc::channel::<SpeechAudioIn>(chunks + 4);
         let open = SpeechAudioIn {
@@ -624,8 +624,8 @@ impl Probe {
         Some(AudioPush { tx, _inbound: response.into_inner(), total: (chunks * CHUNK) as u64 })
     }
 
-    /// S13、S14:音频输入(决策 0045)。声明了 `audio-input` 就按下、推一小段静音再收尾,流不应报错;没声明就应该是 UNIMPLEMENTED。
-    /// 只检查流本身被接受,不检查识别结果(推的是静音)。
+    /// S13, S14: audio input (decision 0045). If `audio-input` is declared, press, push a short stretch of silence and then finish; the stream must not report an error. If not declared, it should be UNIMPLEMENTED.
+    /// Only checks that the stream itself is accepted; does not check the recognition result (the input is silence).
     async fn audio_input(&mut self, declaration: &GetCapabilitiesResponse) {
         let limit = self.limit();
         let a = self.session("a");
@@ -635,7 +635,7 @@ impl Probe {
             let mut c = self.client.clone();
             let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
             if !matches!(r, Reply::Ok(())) {
-                self.expect("S13", Requirement::Must, "SpeechAudio 接受 open、chunk、end,流不报错", false, format!("按下失败:{}", r.describe()));
+                self.expect("S13", Requirement::Must, "SpeechAudio accepts open, chunk and end without stream errors", false, format!("press failed: {}", r.describe()));
                 return;
             }
         }
@@ -654,27 +654,27 @@ impl Probe {
         if declared {
             let (ok, detail) = match opened {
                 Ok(Ok(response)) => {
-                    // 流应保持打开或正常结束;立刻报错(例如不认识格式)算失败。
+                    // The stream should stay open or end normally; an immediate error (e.g. unrecognized format) counts as a failure.
                     let mut inbound = response.into_inner();
                     match tokio::time::timeout(Duration::from_millis(300), inbound.message()).await {
-                        Ok(Err(status)) => (false, format!("流报错 {:?}", status.code())),
-                        _ => (true, "流被接受".to_string()),
+                        Ok(Err(status)) => (false, format!("stream error {:?}", status.code())),
+                        _ => (true, "stream accepted".to_string()),
                     }
                 }
-                Ok(Err(status)) => (false, format!("打不开流 {:?}", status.code())),
-                Err(_) => (false, "打开流超时".to_string()),
+                Ok(Err(status)) => (false, format!("cannot open stream {:?}", status.code())),
+                Err(_) => (false, "opening the stream timed out".to_string()),
             };
-            self.expect("S13", Requirement::Must, "SpeechAudio 接受 open、chunk、end,流不报错", ok, detail);
+            self.expect("S13", Requirement::Must, "SpeechAudio accepts open, chunk and end without stream errors", ok, detail);
             drop(tx);
             self.cancel_speech(&a).await;
         } else {
             let unimplemented = matches!(&opened, Ok(Err(status)) if status.code() == Code::Unimplemented);
             let detail = match &opened {
-                Ok(Ok(_)) => "流被接受".to_string(),
+                Ok(Ok(_)) => "stream accepted".to_string(),
                 Ok(Err(status)) => format!("{:?}", status.code()),
-                Err(_) => "超时".to_string(),
+                Err(_) => "timed out".to_string(),
             };
-            self.expect("S14", Requirement::Should, "没声明 audio-input 时 SpeechAudio 是 UNIMPLEMENTED", unimplemented, detail);
+            self.expect("S14", Requirement::Should, "SpeechAudio is UNIMPLEMENTED when audio-input is not declared", unimplemented, detail);
         }
     }
 
@@ -692,33 +692,33 @@ impl Probe {
             let mut c = self.client.clone();
             match call(limit, c.speech_poll(SpeechPollRequest { session_id: session.to_string() })).await {
                 Reply::Ok(result) => match result.state {
-                    Some(SpeechState::Pending(_)) => seen.push("待定"),
-                    Some(SpeechState::Draft(_)) => seen.push("草稿"),
+                    Some(SpeechState::Pending(_)) => seen.push("pending"),
+                    Some(SpeechState::Draft(_)) => seen.push("draft"),
                     Some(SpeechState::FinalResult(f)) => {
                         let nonempty = !f.text.is_empty();
-                        self.expect("S6", Requirement::Must, "SpeechPoll 到达 final 且文字非空", nonempty, "final 的文字为空");
+                        self.expect("S6", Requirement::Must, "SpeechPoll reaches final with non-empty text", nonempty, "final text is empty");
                         let mut c = self.client.clone();
                         let ack = call(limit, c.speech_ack(SpeechAckRequest { session_id: session.to_string() })).await;
-                        self.expect("S7", Requirement::Must, "读到 final 后 SpeechAck 成功", matches!(ack, Reply::Ok(())), ack.describe());
+                        self.expect("S7", Requirement::Must, "SpeechAck succeeds after reading final", matches!(ack, Reply::Ok(())), ack.describe());
                         let mut c = self.client.clone();
                         let after = call(limit, c.speech_poll(SpeechPollRequest { session_id: session.to_string() })).await;
-                        self.expect("S8", Requirement::Should, "确认后会话结束(SpeechPoll 返回 UNKNOWN_SESSION)", after.is_business(ErrorCode::UnknownSession), after.describe());
+                        self.expect("S8", Requirement::Should, "session ends after acknowledgement (SpeechPoll returns UNKNOWN_SESSION)", after.is_business(ErrorCode::UnknownSession), after.describe());
                         finished = true;
                         break;
                     }
                     Some(SpeechState::NoSpeech(_)) => {
-                        self.pass("S6", Requirement::Must, "SpeechPoll 到达 final 或 no_speech");
-                        self.push("S7", Requirement::Must, Status::Skip, "读到 final 后 SpeechAck 成功", "引擎判定无语音,会话已结束,不需要确认".to_string());
+                        self.pass("S6", Requirement::Must, "SpeechPoll reaches final or no_speech");
+                        self.push("S7", Requirement::Must, Status::Skip, "SpeechAck succeeds after reading final", "engine judged no speech; the session has ended and no acknowledgement is needed".to_string());
                         finished = true;
                         break;
                     }
                     None => {
-                        self.expect("S6", Requirement::Must, "SpeechPoll 返回了状态", false, "result 里没有状态");
+                        self.expect("S6", Requirement::Must, "SpeechPoll returned a state", false, "no state in result");
                         return;
                     }
                 },
                 other => {
-                    self.expect("S6", Requirement::Must, "SpeechPoll 成功", false, other.describe());
+                    self.expect("S6", Requirement::Must, "SpeechPoll succeeds", false, other.describe());
                     return;
                 }
             }
@@ -729,13 +729,13 @@ impl Probe {
                 "S6",
                 Requirement::Should,
                 Status::Warn,
-                "松开后在时限内到达 final 或 no_speech",
-                format!("{} 秒内一直是 {}(没有声音输入时真实引擎可能一直待定;可用 --speech-timeout 调长)", self.options.speech_timeout.as_secs(), seen.last().copied().unwrap_or("无应答")),
+                "final or no_speech reached within the time limit after release",
+                format!("{} s it stayed {} (with no audio input a real engine may stay pending; lengthen with --speech-timeout)", self.options.speech_timeout.as_secs(), seen.last().copied().unwrap_or("no reply")),
             );
         }
     }
 
-    // ---- 互斥 ----
+    // ---- mutual exclusion ----
 
     async fn exclusive(&mut self, declaration: &GetCapabilitiesResponse) {
         let limit = self.limit();
@@ -745,8 +745,8 @@ impl Probe {
         let _ = self.reset(&a).await;
         self.cancel_speech(&a).await;
 
-        // 拼音占着引擎时,另一个会话的语音。
-        // 有的引擎在刚用完语音之后的一小段时间里不收拼音键(返回 UNHANDLED),最多等 3 秒再试。
+        // Speech in another session while pinyin holds the engine.
+        // Some engines do not accept pinyin keys (they return UNHANDLED) for a short time right after speech was used; wait up to 3 seconds and retry.
         let mut started = self.key(&a, VK_A + ('n' as u32 - 'a' as u32), 0).await;
         for _ in 0..6 {
             if started.ok_ref().is_some_and(|r| r.code == PinyinCode::Composing as i32) {
@@ -757,34 +757,34 @@ impl Probe {
         }
         let composing = started.ok_ref().map(|r| PinyinCode::try_from(r.code).unwrap_or(PinyinCode::Unspecified));
         if composing != Some(PinyinCode::Composing) {
-            let why = composing.map_or_else(|| started.describe(), |c| format!("返回 {}", c.as_str_name()));
-            self.skip("X1", Requirement::Must, "互斥:拼音占用时别的会话按下语音", &format!("拼音没有进入组词:{why}"));
+            let why = composing.map_or_else(|| started.describe(), |c| format!("returned {}", c.as_str_name()));
+            self.skip("X1", Requirement::Must, "mutual exclusion: another session presses speech while pinyin is held", &format!("pinyin did not enter composition: {why}"));
         } else {
             let mut c = self.client.clone();
             let r = call(limit, c.speech_press(SpeechPressRequest { session_id: b.clone() })).await;
             if exclusive {
-                self.expect("X1", Requirement::Must, "互斥:拼音占用时别的会话按下语音返回 ENGINE_HELD_BY_PINYIN", r.is_business(ErrorCode::EngineHeldByPinyin), r.describe());
+                self.expect("X1", Requirement::Must, "mutual exclusion: another session presses speech while pinyin is held returns ENGINE_HELD_BY_PINYIN", r.is_business(ErrorCode::EngineHeldByPinyin), r.describe());
             } else {
-                self.expect("X1", Requirement::Should, "不互斥:拼音和别的会话的语音可以并存", matches!(r, Reply::Ok(())), r.describe());
+                self.expect("X1", Requirement::Should, "not mutually exclusive: pinyin and speech in other sessions can coexist", matches!(r, Reply::Ok(())), r.describe());
             }
             self.cancel_speech(&b).await;
         }
         let _ = self.reset(&a).await;
 
-        // 语音占着引擎时的拼音。
+        // Pinyin while speech holds the engine.
         let mut c = self.client.clone();
         let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
         if !matches!(r, Reply::Ok(())) {
-            self.skip("X2", Requirement::Must, "互斥:语音占用时拼音按键", &format!("语音没有按下:{}", r.describe()));
+            self.skip("X2", Requirement::Must, "mutual exclusion: pinyin key while speech is held", &format!("speech was not pressed: {}", r.describe()));
             return;
         }
         let same = self.key(&a, VK_A, 0).await;
-        self.expect("X2", Requirement::Must, "同一会话语音未结束时拼音按键返回 SESSION_SPEECH_IN_PROGRESS", same.is_business(ErrorCode::SessionSpeechInProgress), same.describe());
+        self.expect("X2", Requirement::Must, "pinyin key in the same session while speech is not finished returns SESSION_SPEECH_IN_PROGRESS", same.is_business(ErrorCode::SessionSpeechInProgress), same.describe());
         let other = self.key(&b, VK_A, 0).await;
         if exclusive {
-            self.expect("X3", Requirement::Must, "互斥:语音占用时别的会话拼音按键返回 ENGINE_HELD_BY_SPEECH", other.is_business(ErrorCode::EngineHeldBySpeech), other.describe());
+            self.expect("X3", Requirement::Must, "mutual exclusion: pinyin key in another session while speech is held returns ENGINE_HELD_BY_SPEECH", other.is_business(ErrorCode::EngineHeldBySpeech), other.describe());
         } else {
-            self.expect("X3", Requirement::Should, "不互斥:语音和别的会话的拼音可以并存", other.ok_ref().is_some(), other.describe());
+            self.expect("X3", Requirement::Should, "not mutually exclusive: speech and pinyin in other sessions can coexist", other.ok_ref().is_some(), other.describe());
         }
         let _ = self.reset(&b).await;
         self.cancel_speech(&a).await;

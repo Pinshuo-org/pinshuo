@@ -1,9 +1,9 @@
-// fcitx5 壳集成测试的共用部分:进程内的 fcitx5(真插件、真 Rust 核心)、一个会记录的假输入框、假 Gateway 子进程、
-// 沙盒目录和环境、断言。每个场景一个进程(每个进程一个 fcitx5 实例)。
+// Shared part of the fcitx5 shell integration tests: an in-process fcitx5 (real plugins, real Rust core), a recording fake input field, a fake Gateway child process,
+// the sandbox directory and environment, and assertions. One process per scenario (each process has one fcitx5 instance).
 //
-// 对端是 Rust 写的独立可执行文件 pinshuo-fcitx5-fake-gateway(见 ../fake-gateway):调用日志每行 `<方法> <会话> [细节]`。
-// 这里的断言只看两样东西:输入框里用户看到的状态(预编辑、候选窗、上屏、按键有没有被吃掉),和假 Gateway 的调用日志。
-// 退出码 0:断言全过;1:有断言失败(或看门狗超时);2:用法错误。
+// The peer is the standalone Rust executable pinshuo-fcitx5-fake-gateway (see ../fake-gateway): each line of its call log is `<method> <session> [details]`.
+// The assertions here look at only two things: the state the user sees in the input field (preedit, candidate window, commit, whether a key was swallowed), and the fake Gateway's call log.
+// Exit code 0: all assertions passed; 1: an assertion failed (or the watchdog timed out); 2: usage error.
 #pragma once
 
 #include <fcitx-utils/event.h>
@@ -46,7 +46,7 @@ inline void check(bool ok, const std::string &what) {
     if (!ok) ++failures;
 }
 
-// 看门狗:事件循环卡住时报 FAIL 并退出(场景自己的时间上限)。
+// Watchdog: reports FAIL and exits when the event loop hangs (the scenario's own time limit).
 inline void armWatchdog(unsigned seconds) {
     signal(SIGALRM, [](int) {
         const char msg[] = "FAIL watchdog: the scenario hung\n";
@@ -70,7 +70,7 @@ inline size_t count(const std::string &text, const std::string &needle) {
 }
 inline size_t at(const std::string &text, const std::string &needle) { return text.find(needle); }
 
-// word 是否作为一个完整的字母串出现在 text 里(前后都不是 ASCII 字母)。fcitx5 自己的日志里偶然含有的 "ni"(如 "unicode")不算泄漏。
+// Whether word appears in text as a complete run of letters (neither neighbour is an ASCII letter). An "ni" that happens to occur in fcitx5's own log (such as in "unicode") is not a leak.
 inline bool containsWord(const std::string &text, const std::string &word) {
     auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
     if (word.empty()) return false;
@@ -85,10 +85,10 @@ inline long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// 假 Gateway 子进程。析构时终止它。
+// Fake Gateway child process. Terminated in the destructor.
 class Gateway {
 public:
-    // tcp 为真时监听 127.0.0.1:<端口>,否则监听目录里的 unix socket。
+    // When tcp is true, listen on 127.0.0.1:<port>; otherwise listen on a unix socket in the directory.
     Gateway(const fs::path &dir, bool tcp = false, int port = 0) : log_(dir / "gateway.log") {
         target_ = tcp ? "127.0.0.1:" + std::to_string(port) : "unix:" + (dir / "gateway.sock").string();
         int out[2];
@@ -114,7 +114,7 @@ public:
         }
     }
     bool ready() const { return ready_; }
-    // PINSHUO_GATEWAY_ADDR 的值。
+    // The value of PINSHUO_GATEWAY_ADDR.
     const std::string &target() const { return target_; }
     std::string log() const { return slurp(log_); }
 
@@ -125,11 +125,11 @@ private:
     std::string target_;
 };
 
-// 记录的东西:上屏、转发,以及调用输入框回调的线程(核心的渲染和上屏必须在 fcitx5 主线程上)。
+// What is recorded: commits, forwarded keys, and the threads that call the input field's callbacks (the core's rendering and commits must run on the fcitx5 main thread).
 struct Rec {
     std::vector<std::string> commits;
     std::set<std::thread::id> threads;
-    std::set<std::string> shownPreedits, shownCandidates; // 日志隐私检查用
+    std::set<std::string> shownPreedits, shownCandidates; // used by the log privacy check
 };
 
 class Field : public fcitx::InputContext {
@@ -157,7 +157,7 @@ private:
     Rec *rec_;
 };
 
-// 一个场景的运行环境:输入框、假 Gateway、用户看到的状态。
+// The run environment of one scenario: the input field, the fake Gateway, and the state the user sees.
 struct Ctx {
     fcitx::Instance *instance = nullptr;
     std::unique_ptr<Field> ic;
@@ -165,13 +165,13 @@ struct Ctx {
     Gateway *gw = nullptr;
     std::thread::id mainThread = std::this_thread::get_id();
 
-    // 返回按键有没有被输入法吃掉(没吃掉的键交还应用)。
+    // Returns whether the input method swallowed the key (a key not swallowed goes back to the application).
     bool key(const char *name, bool release = false) {
         fcitx::KeyEvent event(ic.get(), fcitx::Key(name), release);
         ic->keyEvent(event);
         return event.filtered();
     }
-    // 任意的键(键符号加修饰键),语音热键用。
+    // Any key (key symbol plus modifiers), used for the voice hotkey.
     bool keyRaw(fcitx::Key k, bool release = false) {
         fcitx::KeyEvent event(ic.get(), k, release);
         ic->keyEvent(event);
@@ -184,7 +184,7 @@ struct Ctx {
             for (int i = 0; i < list->size(); ++i) out.push_back(list->candidate(i).text().toString());
         return out;
     }
-    int highlight() { // 候选窗里的高亮行;没有候选窗为 -1
+    int highlight() { // highlighted row in the candidate window; -1 when there is no candidate window
         auto list = ic->inputPanel().candidateList();
         return list && list->size() > 0 ? list->cursorIndex() : -1;
     }
@@ -194,13 +194,13 @@ struct Ctx {
     }
 };
 
-// 事件循环里的分步脚本:每步在上一步之后 delayMs 执行。等待期间事件循环在跑,所以定时器和 Rust 后台线程 → 主线程的投递都被处理。
+// Step script run in the event loop: each step runs delayMs after the previous one. The event loop keeps running while waiting, so timers and posts from Rust background threads to the main thread are all handled.
 struct Step {
     int delayMs;
     std::function<void(Ctx &)> fn;
 };
 
-// 沙盒:临时目录、XDG 环境、只让 fcitx5 看到本次测试的插件和输入法条目。
+// Sandbox: temporary directory, XDG environment, and only the plugins and input method entries of this test are visible to fcitx5.
 class Sandbox {
 public:
     Sandbox(const fs::path &buildDir, bool installed) {
@@ -210,19 +210,19 @@ public:
         const fs::path data = dir / "data" / "fcitx5";
         for (const auto &d : {dir / "home", data / "addon", data / "inputmethod", dir / "config", dir / "cache", dir / "run"}) fs::create_directories(d);
         fs::permissions(dir / "run", fs::perms::owner_all);
-        // installed:用安装好的文件(buildDir/install 里的 conf 按 fcitx5 自己的库目录找库);否则用构建树里的(库用绝对路径)。
+        // installed: use the installed files (the confs in buildDir/install find the libraries in fcitx5's own library directory); otherwise use the ones in the build tree (libraries by absolute path).
         const fs::path conf = installed ? buildDir / "install" : buildDir;
         fs::copy_file(conf / "pinshuo.conf", data / "addon" / "pinshuo.conf");
         fs::copy_file(conf / "pinshuo-voice.conf", data / "addon" / "pinshuo-voice.conf");
         fs::copy_file(buildDir / "inputmethod" / "pinshuo.conf", data / "inputmethod" / "pinshuo.conf");
-        // 测试专用的第二个输入法条目:同一个插件,名字不同,给"切换输入法"当"另一个输入法"。只写进临时目录,不进安装包。
+        // A second input method entry used only by tests: the same plugin under a different name, serving as the "other input method" for switching. Written only to the temporary directory, never into the package.
         std::ofstream(data / "inputmethod" / "pinshuo-alt.conf") << "[InputMethod]\nName=PinshuoAlt\nLangCode=zh_CN\nAddon=pinshuo\nConfigurable=False\n";
         setenv("HOME", (dir / "home").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (dir / "config").c_str(), 1);
         setenv("XDG_DATA_HOME", (dir / "data").c_str(), 1);
         setenv("XDG_CACHE_HOME", (dir / "cache").c_str(), 1);
         setenv("XDG_RUNTIME_DIR", (dir / "run").c_str(), 1);
-        setenv("PINSHUO_UI", "off", 1); // 没有界面辅助进程:预编辑和候选窗一直画在系统界面里
+        setenv("PINSHUO_UI", "off", 1); // no UI helper process: preedit and candidate window are always drawn by the system UI
         unsetenv("PINSHUO_VOICE_KEY");
     }
     ~Sandbox() {
@@ -232,7 +232,7 @@ public:
     fs::path dir;
 };
 
-// fcitx5 把日志写到 stderr。运行期间把 fd 2 指向文件,之后由本进程读取检查。
+// fcitx5 writes its log to stderr. While running, fd 2 points to a file, which this process reads back to check.
 class StderrCapture {
 public:
     explicit StderrCapture(const fs::path &path) {
@@ -267,7 +267,7 @@ inline void setInputMethodGroup(fcitx::Instance &instance) {
     instance.inputMethodManager().setCurrentGroup("Default");
 }
 
-// 在进程内 fcitx5 里跑一组步骤。返回 fcitx5 的日志。withIc 为假时不创建输入框(加载类测试用)。
+// Runs a set of steps in the in-process fcitx5. Returns fcitx5's log. When withIc is false, no input field is created (for load tests).
 inline std::string runSteps(Ctx &ctx, const fs::path &sandbox, std::vector<Step> steps, std::function<void(Ctx &)> afterLoad = nullptr, bool withIc = true) {
     const fs::path logPath = sandbox / "fcitx.log";
     {
@@ -277,11 +277,11 @@ inline std::string runSteps(Ctx &ctx, const fs::path &sandbox, std::vector<Step>
         char *args[] = {program, daemon, nullptr};
         fcitx::Instance instance(2, args);
         ctx.instance = &instance;
-        instance.addonManager().registerDefaultLoader(nullptr); // 宿主必须先注册默认加载器,插件才会被加载
+        instance.addonManager().registerDefaultLoader(nullptr); // the host must register the default loader first, or the plugins are not loaded
         std::vector<std::unique_ptr<fcitx::EventSourceTime>> timers;
         std::function<void(size_t)> run = [&](size_t i) {
             if (i >= steps.size()) {
-                ctx.ic.reset(); // 销毁输入框:会话在这里关闭(若还开着)
+                ctx.ic.reset(); // destroy the input field: the session closes here (if still open)
                 instance.exit();
                 return;
             }

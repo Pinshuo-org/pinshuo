@@ -1,6 +1,6 @@
-//! 测试用的假 Gateway(真 tonic 服务端,脚本应答)和 DLL 一侧的客户端。
-//! 假 Gateway 的思路与 C++ 的 frontends/common/tests/fake-gateway.* 相同:每个方法一个应答队列,队列空就回 UNIMPLEMENTED;
-//! 每次调用都按到达顺序记录(seq),让测试能断言"先 Reset 再 Close"。
+//! Fake Gateway for tests (real tonic server, scripted replies) and the DLL-side client.
+//! The fake Gateway follows the same approach as the C++ frontends/common/tests/fake-gateway.*: one answer queue per method; an empty queue returns UNIMPLEMENTED;
+//! every call is recorded in arrival order (seq), so tests can assert that "Reset comes before Close".
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -19,7 +19,7 @@ use pinshuo_tsf_proxy::transport::tcp::TcpTransport;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status};
 
-// ---------------------------------------------------------------- 假 Gateway
+// ---------------------------------------------------------------- Fake Gateway
 
 #[derive(Clone, Debug, Default)]
 pub struct Call {
@@ -41,7 +41,7 @@ struct State {
     select: Mutex<VecDeque<Result<cpb::PinyinSelectResponse, Status>>>,
     reset: Mutex<VecDeque<Result<cpb::PinyinResetResponse, Status>>>,
     capability_requests: AtomicU64,
-    /// PinyinEvents 的推送队列:测试往里放事件,开着的流把它们写出去。
+    /// Push queue for PinyinEvents: tests put events here, and open streams write them out.
     events: Mutex<VecDeque<cpb::PinyinEvent>>,
 }
 
@@ -235,14 +235,14 @@ impl FakeGateway {
         self.push_key_result(composing_result(preedit, texts));
     }
 
-    /// 推一个候选更新事件(当前页、新快照号)。
+    /// Pushes one candidate-update event (current page, new snapshot number).
     pub fn push_candidates_updated(&self, seq: u64, snapshot: u64, texts: &[&str]) {
         let page = cpb::CandidatePage { snapshot, page_size: 5, page_count: 3, total: 15, texts: texts.iter().map(|t| t.to_string()).collect(), ..Default::default() };
         let event = cpb::PinyinEvent { seq, event: Some(cpb::pinyin_event::Event::CandidatesUpdated(cpb::PinyinCandidatesUpdated { page: Some(page) })) };
         self.state.events.lock().unwrap().push_back(event);
     }
 
-    /// 推一个组合丢弃事件。
+    /// Pushes one composition-drop event.
     pub fn push_composition_lost(&self, seq: u64) {
         let error = cpb::ClientError { code: cpb::ClientErrorCode::CapabilityUnavailable as i32, message: String::new() };
         self.state.events.lock().unwrap().push_back(cpb::PinyinEvent { seq, event: Some(cpb::pinyin_event::Event::CompositionLost(error)) });
@@ -283,9 +283,9 @@ pub fn composing_result(preedit: &str, texts: &[&str]) -> cpb::PinyinResult {
     }
 }
 
-// ---------------------------------------------------------------- 一个测试环境
+// ---------------------------------------------------------------- One test environment
 
-/// 假 Gateway + 真的代理服务端(TCP 回环传输)。每个场景自己一份。
+/// Fake Gateway + real proxy server (TCP loopback transport). Each scenario has its own.
 pub struct Env {
     pub gw: FakeGateway,
     pub server: Option<Server>,
@@ -297,7 +297,7 @@ impl Env {
         Env::with_symbols(Arc::new(pinshuo_symbols::SymbolMode::default))
     }
 
-    /// 同 `new`,符号模式(全角/半角、中英文标点)由测试给,不读本机的设置文件。
+    /// Same as `new`, but the symbol mode (full-width/half-width, Chinese/English punctuation) is given by the test and the machine's settings file is not read.
     pub fn with_symbols(symbols: pinshuo_tsf_proxy::controller::SymbolSource) -> Env {
         let gw = FakeGateway::start();
         let gateway = TonicGateway::connect(&gw.target(), Duration::from_millis(700)).expect("connect gateway");
@@ -331,7 +331,7 @@ pub fn wait_for(mut pred: impl FnMut() -> bool, ms: u64) -> bool {
     pred()
 }
 
-// ---------------------------------------------------------------- DLL 一侧的客户端
+// ---------------------------------------------------------------- DLL-side client
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -359,7 +359,7 @@ pub struct DllClient {
 }
 
 impl DllClient {
-    /// 连上并完成 Hello/HelloAck。
+    /// Connects and completes Hello/HelloAck.
     pub fn connect(addr: std::net::SocketAddr) -> DllClient {
         let stream = TcpStream::connect(addr).expect("connect proxy");
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -379,13 +379,13 @@ impl DllClient {
         self.stream.write_all(bytes).expect("write to proxy");
     }
 
-    /// 读一帧并解码;超时、断开或解不出来返回 `None`。
+    /// Reads and decodes one frame; returns `None` on timeout, disconnect or decode failure.
     pub fn read(&mut self) -> Option<FromProxy> {
         let payload = read_frame(&mut self.stream).ok()?;
         FromProxy::decode(&payload)
     }
 
-    /// 等代理主动推来的下一帧(没有请求在等)。超时或断开返回 `None`。
+    /// Waits for the next frame the proxy pushes unprompted (no request waiting). Returns `None` on timeout or disconnect.
     pub fn next_push(&mut self, ms: u64) -> Option<FromProxy> {
         self.stream.set_read_timeout(Some(Duration::from_millis(ms))).unwrap();
         let frame = self.read();
@@ -393,7 +393,7 @@ impl DllClient {
         frame
     }
 
-    /// 发一个要回 KeyReply 的请求,收齐 KeyReply 之前的所有效果。
+    /// Sends a request that expects KeyReply, and collects all effects before KeyReply.
     pub fn request(&mut self, m: &ToProxy) -> Option<Reply> {
         self.send(m);
         let mut effects = Vec::new();

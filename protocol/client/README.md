@@ -1,96 +1,95 @@
-# 客户端协议
+# Client protocol
 
-原生前端与 Gateway 之间的契约。
+The contract between the native frontend and the Gateway.
 
-## 要解决的事
+## Problems it solves
 
-- 拼音:按键流进入,候选列表返回,选词与上屏。
-- 语音:按住说话开始,音频流进入,中间结果和最终结果返回。
-- 混用:拼音和语音在同一个会话里,可以合并上屏。
-- 多路结果:Gateway 聚合后只给前端一份排好序的结果;结果有明显差异时,附带备选供用户选择。
-- 状态:Gateway 或某个后端不可用时,前端能知道并降级,输入不中断。
+- Pinyin: a key stream comes in, a candidate list goes back, and candidates are selected and committed.
+- Voice: press and hold to start speaking, an audio stream comes in, and interim and final results go back.
+- Mixed: pinyin and voice in the same session, which can be committed together.
+- Multiple results: after aggregation the Gateway gives the frontend a single sorted result; when results differ noticeably, alternatives are attached for the user to choose from.
+- Status: when the Gateway or a backend is unavailable, the frontend can know this and degrade, without interrupting input.
 
-## 语音引擎偏好
+## Speech engine preference
 
-`SpeechPressRequest.speech_engines`(字段 2,新增、可选)是这次按下想用的语音引擎 id(即 `gateway.toml` 里 `speech_engines` 的 id)。
-空表示没有偏好,Gateway 用全部配置的引擎。只在多引擎配置时生效:取配置与偏好的交集,保持配置顺序;交集为空时忽略偏好。
-单引擎配置忽略它。偏好的来源和写法见 `docs/decisions/0007-multi-engine-speech.md` 的补充一节。
+`SpeechPressRequest.speech_engines` (field 2, new, optional) is the speech engine ids this press wants to use (that is, the ids of `speech_engines` in `gateway.toml`).
+An empty list means no preference, and the Gateway uses all configured engines. It only takes effect with a multi-engine configuration: the intersection of configuration and preference is taken, keeping the configuration order; if the intersection is empty, the preference is ignored.
+It is ignored with a single-engine configuration. For where the preference comes from and how it is written, see the supplementary section of `docs/decisions/0007-multi-engine-speech.md`.
 
-## 拼音后端偏好
+## Pinyin backend preference
 
-`PinyinKeyRequest.pinyin_engines`(字段 4)和 `PinyinResolveRequest.pinyin_engines`(字段 6),新增、可选,是这一段组合想用的拼音后端 id(即 `gateway.toml` 里 `pinyin_engines` 的 id)。
-规则与上面的语音偏好相同:空表示没有偏好;只在多拼音后端配置时生效,取配置与偏好的交集并保持配置顺序;交集为空时忽略偏好。
-另有一条:交集里的后端都连不上、别的后端连得上时也忽略偏好,输入不能因为偏好而中断。同步组合只在一段组合的第一个按键上采纳偏好,下一段组合才用新的。见 `docs/decisions/0025-pinyin-engine-preference.md`。
+`PinyinKeyRequest.pinyin_engines` (field 4) and `PinyinResolveRequest.pinyin_engines` (field 6), new and optional, are the pinyin backend ids this composition wants to use (that is, the ids of `pinyin_engines` in `gateway.toml`).
+The rules are the same as the speech preference above: an empty list means no preference; it only takes effect with multiple pinyin backends configured, the intersection of configuration and preference is taken and the configuration order is kept; if the intersection is empty, the preference is ignored.
+There is one more rule: if all the backends in the intersection fail to connect while others can, the preference is also ignored, so that input is never interrupted by a preference. Synchronous composition only adopts the preference on the first key of a composition; the next composition uses the new one. See `docs/decisions/0025-pinyin-engine-preference.md`.
 
-## 多拼音后端的来源信息(`CandidatePage.sources`、`lanes`、`preferred`)
+## Source information for multiple pinyin backends (`CandidatePage.sources`, `lanes`, `preferred`)
 
-配置了两个以上拼音后端(`pinyin_engines`,决策 0009)时,每页候选带上来源,给界面画"谁给出了哪个候选、谁在参与、优选为什么是它"(决策 0014)。
-都是新增的可选字段;单后端时全部为空,页与以前相同。
+When two or more pinyin backends are configured (`pinyin_engines`, decision 0009), each candidate page carries sources, so the interface can show "which engine gave which candidate, who is taking part, and why the preferred one is preferred" (decision 0014).
+All are new optional fields; with a single backend they are all empty, and the page is the same as before.
 
-- `sources`(字段 8):与 `texts` 等长,每项 `engine_ids` 是给出该候选的引擎 id,按引擎优先级排列。长度不符一律当作没有。
-- `lanes`(字段 9):每个配置的拼音后端一项,按配置顺序。`ACTIVE` 是这一段组合里在参与,`DROPPED` 是退出了(太慢、结果不一致、断开、不可用,下一段组合开始前重试)。已退出的也在列表里。
-- `preferred`(字段 10):第一项的缘由。`ANCHOR` 是锚定引擎自己的第一项,`CONSENSUS` 是多数引擎一致推翻了它;只剩一路是 `UNSPECIFIED`。只在第一页有意义。
-- 只含引擎 id,不含拼音和候选以外的内容;日志里不要打印候选文字。
+- `sources` (field 8): same length as `texts`; each item's `engine_ids` is the engine ids that gave that candidate, ordered by engine priority. A length mismatch is always treated as absent.
+- `lanes` (field 9): one item per configured pinyin backend, in configuration order. `ACTIVE` means it is taking part in this composition; `DROPPED` means it has dropped out (too slow, inconsistent results, disconnected, unavailable; retried before the next composition starts). Dropped ones are also in the list.
+- `preferred` (field 10): the reason for the first item. `ANCHOR` means the anchor engine's own first item; `CONSENSUS` means most engines agreed to overturn it; with only one lane it is `UNSPECIFIED`. Only meaningful on the first page.
+- Only engine ids are included, with no pinyin or content other than candidates; do not print candidate text in logs.
 
-## 个人词库(`PinyinResetRequest.retract_last_commit`、敏感输入框、补入的候选,决策 0037)
+## Personal lexicon (`PinyinResetRequest.retract_last_commit`, sensitive input fields, supplemented candidates, decision 0037)
 
-Gateway 在多拼音后端(`pinyin_engines` 两个以上)时可以学习用户明确选过的词(`lexicon = true`,缺省关),给候选重排,也可能补入一个引擎没给出的学过的词。协议上有三处和前端有关:
+With multiple pinyin backends (two or more `pinyin_engines`), the Gateway can learn words the user explicitly chose (`lexicon = true`, off by default), rerank candidates, and possibly add a learned word that no engine gave. The protocol has three points related to the frontend:
 
-- `PinyinResetRequest.retract_last_commit`(字段 2),新增、可选。前端在"上屏之后紧接着的下一个键是退格、而且没有组合"时发一次带它的重置,然后照常把退格还给应用,Gateway 据此撤销刚学的那一条。这是启发式:上屏后的第一个退格就当作用户否定了这个词。Gateway 只在它仍是这个会话最近一次学习、而且不到 5 秒时才撤销,有组合时忽略;没开词库、没带或为假时与以前完全一样。
-- 敏感输入框(密码等):前端在这一段组合的第一个按键里带 `InputContext{field_kind: SENSITIVE}`,**只带类型**,不带 `app_id` 和 `before_cursor`,不论是否收集上下文。Gateway 看到它,这一整段组合都不学习(`context_rerank = false` 时也认)。决策 0022 原来的"敏感输入框什么都不发"据此改成"只发类型"。
-- 补入的候选:`CandidatePage.sources` 里它的 `engine_ids` 为空(没有引擎给出它)。前端画来源时不要假定每个候选都有来源;选它和选别的候选一样用 `PinyinSelect` 或数字键,Gateway 自己上屏并让各路引擎对齐到剩余拼音。
+- `PinyinResetRequest.retract_last_commit` (field 2), new and optional. When the next key right after a commit is Backspace and there is no composition, the frontend sends one reset carrying it, then hands the Backspace back to the application as usual; the Gateway uses this to undo the entry it just learned. This is a heuristic: the first Backspace after a commit is taken as the user rejecting the word. The Gateway only undoes it if it is still the most recent learning in this session and less than 5 seconds have passed; it is ignored when there is a composition. With the lexicon off, or the field absent or false, behavior is exactly as before.
+- Sensitive input fields (passwords, etc.): on the first key of the composition the frontend sends `InputContext{field_kind: SENSITIVE}`, **with only the type**, without `app_id` and `before_cursor`, whether or not context is collected. When the Gateway sees it, the whole composition is not learned (also honored when `context_rerank = false`). Decision 0022's original "send nothing for sensitive input fields" was changed on this basis to "send only the type".
+- Supplemented candidates: in `CandidatePage.sources`, their `engine_ids` is empty (no engine gave them). The frontend must not assume every candidate has a source when drawing sources; selecting one works like any other candidate with `PinyinSelect` or a number key, and the Gateway commits it itself and has each engine align to the remaining pinyin.
 
-## 流式分段输入(`PinyinResolve`、`PinyinResolveCancel`、`PinyinEvents.segment_resolved`,决策 0021)
+## Streaming segmented input (`PinyinResolve`, `PinyinResolveCancel`, `PinyinEvents.segment_resolved`, decision 0021)
 
-前端自己保管分段、光标和选择,Gateway 只回答"这串字母有哪些候选"。流程:
+The frontend itself keeps the segments, cursor and selection; the Gateway only answers "which candidates does this string of letters have". The flow:
 
-1. 先开 `PinyinEvents`(没开时 `PinyinResolve` 返回 `INVALID_REQUEST`;流在 Gateway 一侧登记有延迟,前端对这个错误稍等再试)。
-2. `PinyinResolve(session_id, segment_id, revision, letters, supersedes)`:`letters` 只含 a 到 z,长度 1 到 64。立刻返回"已收到",不等后端。同一段更高的修订会中止还在处理的旧修订;`PinyinResolveCancel` 取消一个修订。
-3. 结果经 `PinyinEvents` 的 `segment_resolved` 到达,同一个 (段, 修订) 可能推送多次:先答的后端先给出候选,其余后端到了再融合出更好的,`done` 为真的是最后一次。`snapshot` 在整个 Gateway 内单调递增,前端对同一修订只采用快照更高的结果。`texts` 里整段对上这串字母的候选排在只吃一个前缀的候选之前,两种都会出现;`consumed`(字段 7,可选)与 `texts` 等长,每项是选中该候选后消耗的字母数,小于这一段的字母数的就是只吃前缀,剩下的字母前端要接着解析(决策 0047);长度不符、缺失或某项为 0、超过字母数,一律当整段。`lanes` 说明谁给出了结果、谁没赶上。
-4. 与同步组合(`PinyinKey`、`PinyinSelect` 等)互不相干,同一会话不要混用。
+1. First open `PinyinEvents` (without it, `PinyinResolve` returns `INVALID_REQUEST`; the stream has a registration delay on the Gateway side, so the frontend waits a little and retries on this error).
+2. `PinyinResolve(session_id, segment_id, revision, letters, supersedes)`: `letters` contains only a to z, length 1 to 64. It returns "received" immediately and does not wait for the backend. A higher revision for the same segment aborts the old revision still in progress; `PinyinResolveCancel` cancels a revision.
+3. Results arrive via `segment_resolved` on `PinyinEvents`; the same (segment, revision) may be pushed several times: the backend that answers first gives candidates first, and the others, when they arrive, merge into a better result; the one with `done` true is the last. `snapshot` increases monotonically across the whole Gateway, and for the same revision the frontend only adopts the result with the higher snapshot. Candidates in `texts` that match the whole string of letters come before candidates that consume only a prefix; both kinds may appear. `consumed` (field 7, optional) is the same length as `texts`; each item is the number of letters consumed when that candidate is selected. Those less than the letter count of this segment consume only a prefix, and the frontend must parse the remaining letters next (decision 0047). If the length mismatches, it is missing, or an item is 0 or exceeds the letter count, the whole thing is treated as a whole segment. `lanes` shows who gave results and who did not catch up.
+4. Synchronous composition (`PinyinKey`, `PinyinSelect`, etc.) is unrelated; do not mix them in the same session.
 
-Gateway 对每个后端排队、一次只做一个任务,次要后端按 `pinyin_segment_deadline_ms` 限时,连续赶不上的被淘汰出队(`pinyin_evict_*`,见 `deploy/gateway.example.toml`)。日志不含拼音和候选文字。
+The Gateway queues work per backend and runs only one task at a time; secondary backends are time-limited by `pinyin_segment_deadline_ms`, and those that keep falling behind are evicted from the queue (`pinyin_evict_*`, see `deploy/gateway.example.toml`). Logs contain no pinyin or candidate text.
 
-## 选中率记录(`EngineRecord`)
+## Selection rate records (`EngineRecord`)
 
-多引擎配置下,`SpeechLanes.record`(字段 2)和 `SpeechChoice.record`(字段 8)带近 90 天每个引擎的文字在选择卡上被人选中的情况,
-给界面画"选中率"条:每个已启动的引擎一项(`engine_id`、`picks`、`won`),顺序与配置里的 `speech_engines` 相同;这一段里没连上、不可用或按下失败的引擎不列。
+With a multi-engine configuration, `SpeechLanes.record` (field 2) and `SpeechChoice.record` (field 8) carry, for each engine, how often its text was picked by a person on the choice card over the last 90 days,
+for the interface to draw "pick rate" bars: one item per started engine (`engine_id`, `picks`, `won`), in the same order as `speech_engines` in the configuration; engines that did not connect, were unavailable, or failed to press during this segment are not listed.
 
-- 只算人工选择:停在选择卡上、用 `SpeechChoose` 的 `CONFIRM` 确认并上屏。倒计时自动选用不算,取消不算。
-- `picks` 是这个引擎有最终文字、并出现在被人回答过的选择卡上的次数;`won` 是其中它的文字被选中(合并的一项里每个引擎都算)的次数。
-  `picks` 为 0 表示还没有记录,界面写"无记录",不写 0%。一次记录都没有时 `record` 整个为空。
-- 只有次数,没有识别出的文字。数据由 Gateway 记在 `gateway.speech_history` 指定的文件里(见 `gateway/README.md`),前端不记、不改。
-- 一段语音开始时读一次,这一段的 `SpeechLanes` 和 `SpeechChoice` 都带同一份;下一段才反映这一段的选择。
+- Only manual choices count: staying on the choice card and confirming with `CONFIRM` in `SpeechChoose` to commit. Auto-selection after the countdown does not count, and cancellation does not count.
+- `picks` is the number of times this engine had a final text and appeared on a choice card that a person answered; `won` is the number of those times its text was selected (in a merged item every engine counts). `picks` of 0 means there is no record yet; the interface shows "no record", not 0%. When there are no records at all, `record` is entirely empty.
+- Only counts, no recognized text. The data is recorded by the Gateway in the file specified by `gateway.speech_history` (see `gateway/README.md`); the frontend does not record or change it.
+- It is read once when a voice segment starts; the `SpeechLanes` and `SpeechChoice` of this segment both carry the same copy; the next segment reflects the choices of this one.
 
-## 重新打开上一次的选择卡(`SpeechReopenChoice`,决策 0030)
+## Reopening the previous choice card (`SpeechReopenChoice`, decision 0030)
 
-前端在录音键**双击**时不录音,而是请 Gateway 把上一次的对比再推一遍,从里面再选一次。
+When the frontend receives a **double-click** on the record key, it does not record; instead it asks the Gateway to push the previous comparison again, so the user can choose again from it.
 
-- Gateway 保存最近一次出现的选择(跨会话,只存在内存里)(各引擎的原始结果,一路一项、不合并,即使当时各路一致没有弹选择卡也保存;另有"N 处不同"、选中率记录、当时选用的那一路)。只有一路有结果时清除;无语音、失败和取消不动它。Gateway 重启就没有了。
-- 成功时结果经 `SessionEvents` 推来,仍是 `SpeechChoice`:`choice_id` 比之前的都大,`highlight` 在上次选用的那一项,`countdown_ms`、`countdown_total_ms` 为 0。若有进行中的语音段(双击的第一下点按开的),Gateway 先结束它并推 `ENDED`,所以 `ENDED` 总在这条 `SpeechChoice` 之前。
-- 之后同选择卡:`SpeechChoose` 的 `MOVE`、`CONFIRM` 带新的 `choice_id`;`CONFIRM` 推 `SpeechFinal` 再推 `ENDED`;Esc 用 `SpeechCancel`。前端只把选中的文字上屏,**不删除**上一次已经上屏的文字。
-- 不计入选中率记录(同一段语音的第一次选择可能已经记过)。
-- 错误:`NO_PREVIOUS_CHOICE`(没有可打开的,前端按普通按下处理);`PINYIN_COMPOSING`;`INVALID_REQUEST`(没有开事件流);`UNKNOWN_SESSION`。出错时进行中的语音段不受影响。
+- The Gateway keeps the most recent choice that appeared (across sessions, in memory only) (the raw results of each engine, one item per lane, not merged, saved even if at the time no choice card was shown because all lanes agreed; plus "N places differ", the selection rate record, and the lane that was used at the time). It is cleared only when just one lane has a result; no speech, failure and cancellation leave it untouched. It is gone when the Gateway restarts.
+- On success the result is pushed via `SessionEvents` and is still a `SpeechChoice`: `choice_id` is larger than all before, `highlight` is on the item used last time, and `countdown_ms` and `countdown_total_ms` are 0. If there is an ongoing voice segment (started by the first click of the double-click), the Gateway first ends it and pushes `ENDED`, so `ENDED` always comes before this `SpeechChoice`.
+- Afterwards it works like the choice card: `MOVE` and `CONFIRM` in `SpeechChoose` carry the new `choice_id`; `CONFIRM` pushes `SpeechFinal` and then `ENDED`; Esc uses `SpeechCancel`. The frontend only commits the selected text, and **does not delete** text that the previous choice already committed.
+- Not counted in the selection rate record (the first choice of the same voice segment may already have been recorded).
+- Errors: `NO_PREVIOUS_CHOICE` (nothing to open; the frontend treats it as a normal press); `PINYIN_COMPOSING`; `INVALID_REQUEST` (no event stream open); `UNKNOWN_SESSION`. On error, the ongoing voice segment is unaffected.
 
-## 后端状态与状态监视(`BackendStatus`、`WatchStatus`)
+## Backend status and status watch (`BackendStatus`, `WatchStatus`)
 
-能力状态(`CapabilityStatus`)只说"拼音、语音能不能用",不说哪个后端在跑。托盘等状态展示需要后者:
+Capability status (`CapabilityStatus`) only says "whether pinyin and voice can be used", not which backend is running. Status displays such as the tray need the latter:
 
-- `BackendStatus`:Gateway 登记表里每个后端一条(`backend_id`、`engine_id`、`capabilities`、`connected`、`state`、`reason`、`detail`、`hosting`、`location`)。
-  只用于展示,前端不据此路由。`resources`(字段 10,`BackendResources`,决策 0026)是后端自报的资源占用,Gateway 已折算并取整、每 5 秒才更新一次;每项带 `has_*`,没读到的项不要当成 0。`traffic`(字段 11,`BackendTraffic`,决策 0034)是 Gateway 自己量的调用统计(最近 30 秒的吞吐、延迟中位数和 P95、出错、超时、放弃、在途数,以及累计调用数),每 5 秒才更新一次;后端还没被调用过时不带,延迟没有成功的调用时 `has_latency` 为假,不要当成 0。同一条消息里还有拼音每键平均耗时(`has_per_key`、`per_key_micros`)和语音实时率(`speech_segments`、`has_realtime_factor`、`realtime_factor_milli` 是实时率的一千倍,`final_wait_p50_ms` 是松开到拿到最终文字的等待中位数),语音这一组统计最近 10 分钟的语音段,`speech_segments` 为 0 时后两项无效。`hosting`(字段 8,容器或进程)和 `location`(字段 9,本地或远程)是新增的可选字段,只来自 Gateway 配置里的声明:
-  托管方式从地址推不出来(容器与 Gateway 共享挂载目录时也是 unix 地址),所以没声明就是 `UNSPECIFIED`,展示为"未知",不猜;
-  位置没声明时,unix 地址和回环地址推为本地,其余也是 `UNSPECIFIED`。旧的 Gateway 不带这两个字段,按 `UNSPECIFIED` 处理。
-  `GetCapabilitiesResponse.backends`(字段 3,新增、可选)带它;旧的 Gateway 不带,前端按"没有后端信息"处理。
-- `WatchStatus`:服务端流,**不需要会话**。开流先推一次完整的 `StatusOverview`(全部能力加全部后端),之后每次有变化再推一次完整的,不推增量。
-  `SessionEvents` 只在有输入会话时才开,空闲时看不到状态;`WatchStatus` 让前端常驻一条流就够。
-  `StatusOverview.export`(字段 4,`ExportStatus`,决策 0049,新增的可选字段)只在 Gateway 开了决策事件导出时带:缓冲占用、累计条数、累计丢弃数、收集服务是否在拉,每 5 秒才更新一次,字节数取整到 1 KiB;不含事件内容。没开导出和旧的 Gateway 不带,前端按"没有这一项"处理。
-- Gateway 是否在线由流本身说明:连不上或流断开就是不在线,前端自己重连。Gateway 不会"报告自己不在线"。
-- 日志只记数量和状态,`detail` 不含识别文字和拼音内容。
+- `BackendStatus`: one entry per backend in the Gateway registry (`backend_id`, `engine_id`, `capabilities`, `connected`, `state`, `reason`, `detail`, `hosting`, `location`).
+  It is for display only; the frontend does not route based on it. `resources` (field 10, `BackendResources`, decision 0026) is the resource usage the backend reports about itself; the Gateway has converted and rounded it, and it only updates every 5 seconds; each item carries `has_*`, and a value that was not read must not be taken as 0. `traffic` (field 11, `BackendTraffic`, decision 0034) is the call statistics that the Gateway measures itself (throughput over the last 30 seconds, median and P95 latency, errors, timeouts, abandonments, in-flight count, and the cumulative call count); it only updates every 5 seconds; it is absent until the backend has been called; when no call has succeeded for latency, `has_latency` is false, and it must not be taken as 0. The same message also carries pinyin's average time per key (`has_per_key`, `per_key_micros`) and the speech real-time factor (`speech_segments`, `has_realtime_factor`, `realtime_factor_milli` is one thousand times the real-time factor, and `final_wait_p50_ms` is the median wait from release to the final text); this speech group of statistics covers the voice segments of the last 10 minutes, and when `speech_segments` is 0 the last two items are invalid. `hosting` (field 8, container or process) and `location` (field 9, local or remote) are new optional fields that only come from the declarations in the Gateway configuration:
+  The hosting method cannot be inferred from the address (a container sharing a mounted directory with the Gateway also uses a unix address), so if not declared it is `UNSPECIFIED`, shown as "unknown", and not guessed;
+  if the location is not declared, unix addresses and loopback addresses are inferred as local, and others are also `UNSPECIFIED`. An old Gateway does not carry these two fields and they are treated as `UNSPECIFIED`.
+  `GetCapabilitiesResponse.backends` (field 3, new, optional) carries it; an old Gateway does not, and the frontend treats it as "no backend information".
+- `WatchStatus`: a server stream that **does not need a session**. On open it first pushes one complete `StatusOverview` (all capabilities plus all backends); afterwards, each time something changes, it pushes a complete one again, not deltas.
+  `SessionEvents` is only open when there is an input session, so status is not visible when idle; `WatchStatus` lets the frontend keep one stream open all the time.
+  `StatusOverview.export` (field 4, `ExportStatus`, decision 0049, new optional field) is only carried when the Gateway has decision-event export on: buffer usage, cumulative count, cumulative drop count, and whether the collection service is pulling; it only updates every 5 seconds, byte counts are rounded to 1 KiB, and it contains no event content. Without export, and for an old Gateway, it is absent, and the frontend treats it as "no such item".
+- Whether the Gateway is online is shown by the stream itself: if it cannot be connected or the stream breaks, it is offline, and the frontend reconnects by itself. The Gateway never "reports that it is offline".
+- Logs only record counts and states; `detail` contains no recognized text or pinyin content.
 
-## 待定
+## To be decided
 
-- 传输方式提议用 gRPC(见决策 0002),`.proto` 待写。
-- 会话、取消和超时的语义。
-- 前端需要多少原生能力,例如预编辑区、候选窗位置。
+- The transport is proposed to be gRPC (see decision 0002); the `.proto` is still to be written.
+- The semantics of sessions, cancellation and timeouts.
+- How much native capability the frontend needs, for example the pre-edit area and candidate window position.
 
-这里只是范围说明,契约正文在 `.proto` 写好后补。
+This is only a scope description; the contract body will be filled in once the `.proto` is written.

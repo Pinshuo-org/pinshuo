@@ -1,20 +1,20 @@
-//! 虚拟麦克风写入(pinshuo 决策 0045):Gateway 统一采集麦克风,经 `SpeechAudio` 把一次语音会话的音频推给后端。
+//! Virtual microphone writer (pinshuo decision 0045): the Gateway captures the microphone once and pushes the audio of one speech session to the backend over `SpeechAudio`.
 //!
-//! 搜狗、豆包的语音助手只会读系统麦克风,收不了流。所以容器里起一个私有的 PulseAudio:一个 null-sink 当"虚拟麦克风",
-//! 语音助手的 `PULSE_SOURCE` 指向它的 monitor(见各自的 `launch.py`);本模块把 Gateway 推来的音频按偏移整理好,
-//! 用 `pacat` 以实时速度写进这个 null-sink。这样做的好处是:语音助手连不上云端、热键重新录音之后,后端可以要求 Gateway
-//! 把按下以来的音频重发一遍([`AudioInput::replay`]),再灌进虚拟麦克风,重试前说的那一段不会丢。
+//! The voice assistants for Sogou and Doubao only read the system microphone and cannot take a stream. So a private PulseAudio runs in the container: a null-sink serves as the "virtual microphone",
+//! and the voice assistant's `PULSE_SOURCE` points to its monitor (see each `launch.py`). This module assembles the audio pushed by the Gateway by offset,
+//! and writes it into this null-sink at real-time speed with `pacat`. The benefit: if the voice assistant cannot reach the cloud, or the hotkey restarts recording, the backend can ask the Gateway
+//! to resend the audio since the key was pressed ([`AudioInput::replay`]) and feed it into the virtual microphone again, so the speech before the retry is not lost.
 //!
-//! 几个要点:
-//! - **偏移为准。** chunk 带会话里的字节偏移;重发之后会有重复和提前到达的块,[`Assembler`] 按偏移去重、重排,只往外给连续的字节。
-//!   偏移对不上(Gateway 的缓存已经丢掉了更早的音频)时,等一小会儿([`AudioConfig::gap_wait`])就跳过空洞。
-//! - **实时速度。** null-sink 本来就按实时消耗;这里自己按实时速度写([`AudioConfig::bytes_per_sec`]),所以管道里不会积几秒的音频,
-//!   "音频已经放完"是能算出来的([`AudioInput::drained`])。松开热键要等它放完,否则语音助手会少收一截。代价是重发之后整体延后一个重发长度。
-//!   云端能不能接受比实时更快的音频没有验证过,所以不抢跑。
-//! - **保活。** 私有 PulseAudio 的 null-sink 没有任何输入时会进入 IDLE;下一次有流连上、它回到 RUNNING 的时候,会先往前渲染一大块静音
-//!   (实测 0.5 到 2 秒,取决于唤醒的时机),这段时间里它不消耗我们写入的音频,写入端于是一直落后实时,松开热键要等这段落后放完。
-//!   所以会话之间常驻一个往 null-sink 播静音的低延迟流([`KeepaliveCommand`]),让它一直是 RUNNING,按下时 `pacat` 连上就没有这段停顿。
-//! - **音频只在内存里。** 不落盘,不写日志(日志只有字节数和事件名),`pacat` 的标准输出丢弃。
+//! Key points:
+//! - **Offsets are authoritative.** Chunks carry byte offsets within the session; after a resend there are duplicates and early arrivals, and [`Assembler`] de-duplicates and reorders by offset, emitting only contiguous bytes.
+//!   If the offset does not line up (the Gateway's cache has already dropped earlier audio), wait a short time ([`AudioConfig::gap_wait`]) and then skip the gap.
+//! - **Real-time speed.** The null-sink already consumes at real-time speed; here we write at real-time speed ourselves ([`AudioConfig::bytes_per_sec`]), so no seconds of audio pile up in the pipeline,
+//!   and "the audio has finished playing" can be computed ([`AudioInput::drained`]). Releasing the hotkey waits for it to finish playing, otherwise the voice assistant would miss the tail. The cost is that a resend delays everything by the length of the resend.
+//!   Whether the cloud accepts audio faster than real time has not been verified, so we do not run ahead.
+//! - **Keepalive.** The private PulseAudio null-sink goes to IDLE when it has no input; when a stream connects again and it returns to RUNNING, it first renders a large block of silence ahead
+//!   (measured 0.5 to 2 seconds, depending on when it wakes). During that time it does not consume the audio we write, so the writer falls behind real time, and releasing the hotkey waits for that backlog to play out.
+//!   So a low-latency stream that plays silence into the null-sink ([`KeepaliveCommand`]) stays resident between sessions, keeping it RUNNING, and `pacat` connects without this pause when a key is pressed.
+//! - **Audio stays in memory.** Not written to disk, not logged (logs only contain byte counts and event names). `pacat`'s standard output is discarded.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
@@ -28,22 +28,22 @@ use pinshuo_proto::engine::{SpeechAudioOut, SpeechAudioReplay};
 use crate::serve::ReplayTx;
 
 
-/// 协议里的音频格式:16 kHz、16 位、单声道,每秒 32000 字节。
+/// Audio format used by the protocol: 16 kHz, 16-bit, mono, 32000 bytes per second.
 pub const BYTES_PER_SEC: u64 = 32_000;
 
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
-    /// 写进虚拟麦克风的速度(字节每秒)。测试里调大。
+    /// Speed at which audio is written to the virtual microphone (bytes per second). Raised in tests.
     pub bytes_per_sec: u64,
-    /// 管道里最多提前放多久的音频(再多就等)。太大则"放完"的判断晚,太小则容易欠载。
+    /// Maximum amount of audio that may be written ahead into the pipeline (wait beyond that). Too large makes the "finished" judgment late; too small risks underruns.
     pub lead: Duration,
-    /// 按下或重新开始录音之后,等多久再写第一块:语音助手开始录音有个启动时间,太早写的音频会被 null-sink 白白消耗掉。
+    /// After a key press or restart of recording, how long to wait before writing the first chunk: the voice assistant has a start-up delay before recording, and audio written too early is wasted by the null-sink.
     pub start_delay: Duration,
-    /// 偏移出现空洞时最多等多久,再跳过去。
+    /// Maximum time to wait when the offset has a gap before skipping past it.
     pub gap_wait: Duration,
-    /// 等不到的块最多暂存多少字节;超过就直接跳过空洞。
+    /// Maximum number of bytes to hold for chunks that cannot be placed yet; beyond that, skip the gap directly.
     pub max_pending: usize,
-    /// 松开之后等音频放完的上限;到了就不等,直接松开热键。
+    /// Upper limit for waiting for audio to finish playing after release; when reached, stop waiting and release the hotkey.
     pub drain_max: Duration,
 }
 
@@ -61,20 +61,20 @@ impl Default for AudioConfig {
 }
 
 // ---------------------------------------------------------------------------
-// 按偏移整理
+// Reassembly by offset
 // ---------------------------------------------------------------------------
 
-/// 一段连续的、可以往外写的音频。
+/// A contiguous run of audio that can be written out.
 pub type Piece = (u64, Vec<u8>);
 
-/// 按偏移把到达的块整理成连续的字节:去重、重排,空洞等不到时跳过。纯逻辑,时间由调用方传入。
+/// Assembles arriving chunks into contiguous bytes by offset: de-duplicates, reorders, and skips gaps that do not fill in time. Pure logic; time is passed in by the caller.
 pub struct Assembler {
-    /// 下一个要往外给的偏移。
+    /// The next offset to emit.
     expected: u64,
-    /// 比 `expected` 靠后、等着前面补齐的块(键是偏移)。
+    /// Chunks after `expected` waiting for the earlier ones to fill in (keyed by offset).
     pending: BTreeMap<u64, Vec<u8>>,
     pending_bytes: usize,
-    /// 空洞开始的时间:有暂存的块、但最靠前的那块不接在 `expected` 上。
+    /// Start time of a gap: there are held chunks, but the earliest one does not connect to `expected`.
     gap_since: Option<Instant>,
     gap_wait: Duration,
     max_pending: usize,
@@ -96,7 +96,7 @@ impl Assembler {
         self.expected
     }
 
-    /// 从 `from` 重新开始:丢掉暂存的块。
+    /// Restart from `from`: drop held chunks.
     pub fn reset(&mut self, from: u64) {
         self.expected = from;
         self.pending.clear();
@@ -104,7 +104,7 @@ impl Assembler {
         self.gap_since = None;
     }
 
-    /// 收一块,返回现在能按序往外写的部分。
+    /// Accepts a chunk, and returns the part that can now be emitted in order.
     pub fn push(&mut self, offset: u64, pcm: &[u8], now: Instant) -> Vec<Piece> {
         let end = offset + pcm.len() as u64;
         if !pcm.is_empty() && end > self.expected {
@@ -132,7 +132,7 @@ impl Assembler {
         out
     }
 
-    /// 时间推进:空洞等得够久就跳过去。
+    /// Time advances: skip past the gap if it has been waited on long enough.
     pub fn tick(&mut self, now: Instant) -> Vec<Piece> {
         match self.gap_since {
             Some(since) if now.saturating_duration_since(since) >= self.gap_wait => self.skip_gap(now),
@@ -140,7 +140,7 @@ impl Assembler {
         }
     }
 
-    /// 暂存的块里有没有在等空洞的。
+    /// Whether any held chunk is waiting on a gap.
     pub fn has_gap(&self) -> bool {
         self.gap_since.is_some()
     }
@@ -164,13 +164,13 @@ impl Assembler {
             self.pending_bytes -= data.len();
             let end = at + data.len() as u64;
             if end <= self.expected {
-                continue; // 整块都已经给过了
+                continue; // already fully emitted
             }
             let skip = (self.expected - at) as usize;
             out.push((self.expected, data[skip..].to_vec()));
             self.expected = end;
         }
-        // 有进展就重新计空洞的时间;没有暂存的块就没有空洞。
+        // Progress resets the gap timer; with no held chunks there is no gap.
         self.gap_since = if self.pending.is_empty() {
             None
         } else if !out.is_empty() || self.gap_since.is_none() {
@@ -183,18 +183,18 @@ impl Assembler {
 }
 
 // ---------------------------------------------------------------------------
-// 写进虚拟麦克风
+// Writing to the virtual microphone
 // ---------------------------------------------------------------------------
 
-/// 虚拟麦克风的写入端。丢弃时结束它(未放完的音频随之丢掉)。
+/// Writer end for the virtual microphone. Dropping it ends it (unplayed audio is discarded with it).
 pub trait AudioSink: Send {
     fn write(&mut self, pcm: &[u8]) -> io::Result<()>;
 }
 
-/// 每次需要写时创建一个新的写入端(重新开始录音时会重建)。
+/// A new writer end is created each time one is needed (rebuilt when recording restarts).
 pub type SinkFactory = Box<dyn Fn() -> io::Result<Box<dyn AudioSink>> + Send + Sync>;
 
-/// 用子进程(缺省是 `pacat`)当写入端:标准输入收原始 s16le 单声道 16 kHz。
+/// Writer end backed by a child process (`pacat` by default): standard input takes raw s16le mono 16 kHz.
 pub struct CommandSink {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -204,7 +204,7 @@ impl CommandSink {
     pub fn spawn(argv: &[String], env: &[(String, String)]) -> io::Result<Self> {
         let (program, args) = argv
             .split_first()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "音频写入命令为空"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "audio writer command is empty"))?;
         let mut child = Command::new(program)
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -221,7 +221,7 @@ impl AudioSink for CommandSink {
         let stdin = self
             .stdin
             .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "写入端已关闭"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "writer end is closed"))?;
         stdin.write_all(pcm)?;
         stdin.flush()
     }
@@ -235,34 +235,34 @@ impl Drop for CommandSink {
     }
 }
 
-/// 缺省的写入端工厂:起 `argv` 子进程,带上 `env`(例如 `PULSE_SERVER`)。
+/// Default writer-end factory: starts the `argv` child process with `env` (for example `PULSE_SERVER`).
 pub fn command_factory(argv: Vec<String>, env: Vec<(String, String)>) -> SinkFactory {
     Box::new(move || Ok(Box::new(CommandSink::spawn(&argv, &env)?) as Box<dyn AudioSink>))
 }
 
 // ---------------------------------------------------------------------------
-// 保活流
+// Keepalive stream
 // ---------------------------------------------------------------------------
 
-/// 保活流的命令:往虚拟麦克风持续播静音的 `pacat`(标准输入接 `/dev/zero`),让 null-sink 会话之间也保持 RUNNING。
-/// 参数和写入命令一样,只是流名字不同,而且是低延迟的(`--latency-msec`)。
+/// Keepalive stream command: a `pacat` that continuously plays silence into the virtual microphone (standard input from `/dev/zero`), so the null-sink stays RUNNING between sessions too.
+/// Same arguments as the write command, except the stream name differs and it is low-latency (`--latency-msec`).
 #[derive(Debug, Clone)]
 pub struct KeepaliveCommand {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
 }
 
-/// 保活进程的看护:没有就起,死了过一会儿再起。丢弃时杀掉。
+/// Supervisor for the keepalive process: starts it if absent, restarts it after a while if it died. Killed on drop.
 struct Keepalive {
     cmd: KeepaliveCommand,
     child: Option<Child>,
-    /// 在这之前不再尝试起(进程刚退出或起不来时退避)。
+    /// Do not try to start again before this time (back-off after the process exits or fails to start).
     next_try: Instant,
-    /// 退出或起不来的次数,只用来限制日志。
+    /// Number of exits or failed starts, only used to limit logging.
     failures: u32,
 }
 
-/// 保活进程退出或起不来之后,隔多久再起。
+/// How long to wait before restarting after the keepalive process exits or fails to start.
 const KEEPALIVE_RETRY: Duration = Duration::from_secs(2);
 
 impl Keepalive {
@@ -280,7 +280,7 @@ impl Keepalive {
             .cmd
             .argv
             .split_first()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "保活命令为空"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "keepalive command is empty"))?;
         Command::new(program)
             .args(args)
             .envs(self.cmd.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -290,7 +290,7 @@ impl Keepalive {
             .spawn()
     }
 
-    /// 保证它在跑。便宜(只有一次 `try_wait`),写入线程每次醒来都调用。
+    /// Ensures it is running. Cheap (a single `try_wait`); the writer thread calls it every time it wakes.
     fn ensure(&mut self) {
         if let Some(child) = &mut self.child {
             match child.try_wait() {
@@ -314,7 +314,7 @@ impl Keepalive {
                     eprintln!("pinshuo-audio-input: AUDIO event=keepalive_started");
                 }
                 self.child = Some(child);
-                // 刚起来可能马上因为 PulseAudio 还没就绪而退出;下一次醒来发现了再按退避重起。
+                // It may exit right after starting because PulseAudio is not ready yet; the next wake-up detects that and restarts it after back-off.
                 self.next_try = Instant::now() + KEEPALIVE_RETRY;
             }
             Err(e) => {
@@ -338,7 +338,7 @@ impl Drop for Keepalive {
 }
 
 // ---------------------------------------------------------------------------
-// 共享状态和写入线程
+// Shared state and writer thread
 // ---------------------------------------------------------------------------
 
 struct Stream {
@@ -347,20 +347,20 @@ struct Stream {
 }
 
 struct State {
-    /// 当前语音会话(引擎按下之后、结束之前)。
+    /// The current speech session (from key press to end).
     session: Option<String>,
-    /// 每次会话开始、重发、结束加一;写入线程只在 epoch 一致时回写进度,免得旧的进度盖掉新的。
+    /// Incremented on each session start, resend, and end; the writer thread only writes progress back when the epoch matches, so old progress does not overwrite new progress.
     epoch: u64,
     stream: Option<Stream>,
     next_stream: u64,
-    /// Gateway 至少打开过一次流:这个会话的音频走这里。
+    /// The Gateway has opened the stream at least once: this session's audio goes through here.
     seen_stream: bool,
     ended_total: Option<u64>,
-    /// 已经写进虚拟麦克风的最后一个偏移之后的位置。
+    /// Position just after the last offset written to the virtual microphone.
     written_to: u64,
-    /// 写出去的音频预计放完的时间。
+    /// Expected time at which the written audio will finish playing.
     play_end: Instant,
-    /// 写不进虚拟麦克风(起不来或管道断了):不再等它放完。
+    /// Cannot write to the virtual microphone (fails to start or the pipe breaks): stop waiting for it to finish playing.
     broken: bool,
 }
 
@@ -377,26 +377,26 @@ enum Cmd {
     Begin { epoch: u64 },
     Open { start: u64 },
     Chunk { offset: u64, pcm: Vec<u8> },
-    /// 重新开始:丢掉没写的,从 `from` 起重新整理,写入端重建,等 `Resume` 再写。
+    /// Restart: drop what has not been written, reassemble from `from`, rebuild the writer end, and wait for `Resume` before writing again.
     Rewind { epoch: u64, from: u64 },
     Resume,
     Stop { epoch: u64 },
 }
 
-/// Gateway 推来的音频的入口:每个后端进程一个,语音引擎和 gRPC 服务共用。
+/// Entry point for audio pushed by the Gateway: one per backend process, shared by the speech engine and the gRPC service.
 pub struct AudioInput {
     inner: Arc<Inner>,
     tx: Mutex<mpsc::Sender<Cmd>>,
 }
 
 impl AudioInput {
-    /// 起写入线程。`factory` 在需要写的时候创建写入端。没有保活流。
+    /// Starts the writer thread. `factory` creates the writer end when a write is needed. No keepalive stream.
     pub fn new(cfg: AudioConfig, factory: SinkFactory) -> Self {
         Self::with_keepalive(cfg, factory, None)
     }
 
-    /// 同 [`new`](Self::new),另外在会话之间常驻一个保活流,让虚拟麦克风的 null-sink 一直是 RUNNING(见模块说明)。
-    /// 保活进程挂了会自动重起;起不起得来都不影响写音频。
+    /// Same as [`new`](Self::new), but also keeps a keepalive stream resident between sessions so the virtual microphone's null-sink stays RUNNING (see the module notes).
+    /// If the keepalive process dies it is restarted automatically; whether it can start or not does not affect writing audio.
     pub fn with_keepalive(cfg: AudioConfig, factory: SinkFactory, keepalive: Option<KeepaliveCommand>) -> Self {
         let inner = Arc::new(Inner {
             cfg,
@@ -417,7 +417,7 @@ impl AudioInput {
         std::thread::Builder::new()
             .name("pinshuo-audio-writer".to_string())
             .spawn(move || writer.run())
-            .expect("起不来音频写入线程");
+            .expect("failed to start the audio writer thread");
         Self {
             inner,
             tx: Mutex::new(tx),
@@ -432,7 +432,7 @@ impl AudioInput {
         let _ = lock(&self.tx).send(cmd);
     }
 
-    /// 语音会话按下成功:准备接收这个会话的音频,上一个会话遗留的全部清掉。
+    /// Speech session key press succeeded: prepare to receive this session's audio, clearing everything left by the previous session.
     pub fn begin(&self, session: &str) {
         let epoch = {
             let mut st = lock(&self.inner.state);
@@ -449,7 +449,7 @@ impl AudioInput {
         self.send(Cmd::Begin { epoch });
     }
 
-    /// 会话结束(确认、取消、无语音、失败):丢掉没放完的音频,结束写入端。
+    /// Session ends (confirmed, cancelled, no speech, or failed): discard audio that has not finished playing, and end the writer end.
     pub fn finish(&self, session: &str) {
         let epoch = {
             let mut st = lock(&self.inner.state);
@@ -466,13 +466,13 @@ impl AudioInput {
         self.send(Cmd::Stop { epoch });
     }
 
-    /// Gateway 打开了这个会话的音频流。返回流的编号(之后的 chunk、end、关闭都带它,旧流的迟到消息不影响新流)。
-    /// 会话不是当前会话时出错。同一个会话重新打开时保留已有的进度,按偏移去重。
+    /// The Gateway opened the audio stream for this session. Returns the stream number (later chunk, end and close messages carry it, so late messages from the old stream do not affect the new one).
+    /// Returns an error when the session is not the current one. When the same session is reopened, existing progress is kept and de-duplicated by offset.
     pub fn open(&self, session: &str, start_offset: u64, replay: ReplayTx) -> Result<u64, &'static str> {
         let (id, first) = {
             let mut st = lock(&self.inner.state);
             if st.session.as_deref() != Some(session) {
-                return Err("语音会话不存在,或已经结束");
+                return Err("speech session does not exist or has already ended");
             }
             st.next_stream += 1;
             let id = st.next_stream;
@@ -487,7 +487,7 @@ impl AudioInput {
         Ok(id)
     }
 
-    /// 一块音频。会话已经换了、流已经被新流取代时丢弃。
+    /// One chunk of audio. Dropped when the session has changed or the stream has been replaced by a new one.
     pub fn chunk(&self, session: &str, stream: u64, offset: u64, pcm: Vec<u8>) {
         {
             let st = lock(&self.inner.state);
@@ -498,7 +498,7 @@ impl AudioInput {
         self.send(Cmd::Chunk { offset, pcm });
     }
 
-    /// Gateway 松开了:之后没有新音频,总共 `total` 字节。
+    /// The Gateway released the key: no new audio after this, `total` bytes in all.
     pub fn end(&self, session: &str, stream: u64, total: u64) {
         let mut st = lock(&self.inner.state);
         if st.session.as_deref() == Some(session) && st.stream.as_ref().map(|s| s.id) == Some(stream) {
@@ -506,7 +506,7 @@ impl AudioInput {
         }
     }
 
-    /// 流结束了(任何一方关闭):音频不再增加,已经收到的照常放完。会话不取消。
+    /// The stream has ended (closed by either side): no more audio is added; what has been received plays out as usual. The session is not cancelled.
     pub fn close_stream(&self, session: &str, stream: u64) {
         let mut st = lock(&self.inner.state);
         if st.session.as_deref() == Some(session) && st.stream.as_ref().map(|s| s.id) == Some(stream) {
@@ -514,14 +514,14 @@ impl AudioInput {
         }
     }
 
-    /// 这个会话的音频是否走这里(Gateway 打开过流)。
+    /// Whether this session's audio goes through here (the Gateway has opened a stream).
     pub fn active(&self, session: &str) -> bool {
         let st = lock(&self.inner.state);
         st.session.as_deref() == Some(session) && st.seen_stream
     }
 
-    /// 要求 Gateway 把按下以来的音频重发一遍,并让写入端从头来过(暂停写,直到 [`resume`](Self::resume))。
-    /// 返回真表示重发请求已经发给 Gateway;没有打开的流时返回假(这时写入端仍然重置,等流打开后会从头收到)。
+    /// Asks the Gateway to resend the audio since the key was pressed, and has the writer end start over (pauses writing until [`resume`](Self::resume)).
+    /// Returns true if the resend request was sent to the Gateway; false if there is no open stream (the writer end is still reset in this case, and will receive everything from the start once a stream opens).
     pub fn replay(&self, session: &str) -> bool {
         let (epoch, sent) = {
             let mut st = lock(&self.inner.state);
@@ -549,15 +549,15 @@ impl AudioInput {
         sent
     }
 
-    /// 语音助手重新开始录音之后:开始写(稍等一会儿,让它先开始读麦克风)。
+    /// After the voice assistant restarts recording: start writing (after a short wait, so it has begun reading the microphone).
     pub fn resume(&self, session: &str) {
         if lock(&self.inner.state).session.as_deref() == Some(session) {
             self.send(Cmd::Resume);
         }
     }
 
-    /// 这个会话的音频是不是都放完了:Gateway 发了 `end`、总字节数都写出去了、写出去的也放完了。
-    /// 没有音频流、写入端坏了时返回真(没什么可等的)。
+    /// Whether all audio of this session has finished playing: the Gateway sent `end`, all bytes have been written out, and the written audio has finished playing.
+    /// Returns true when there is no audio stream or the writer end is broken (nothing to wait for).
     pub fn drained(&self, session: &str) -> bool {
         let st = lock(&self.inner.state);
         if st.session.as_deref() != Some(session) || !st.seen_stream || st.broken {
@@ -579,18 +579,18 @@ struct Writer {
     ready: VecDeque<Piece>,
     epoch: u64,
     active: bool,
-    /// 收到过音频:之后的 `Open` 不再重设起点。
+    /// Audio has been received: later `Open` calls no longer reset the starting point.
     touched: bool,
     held: bool,
     hold_until: Instant,
-    /// 已经写出去的音频放完的时间。
+    /// Time at which the already-written audio finishes playing.
     head: Instant,
     written_to: u64,
     broken: bool,
     keepalive: Option<Keepalive>,
 }
 
-/// 写入端连续失败多少次算坏了。
+/// How many consecutive write failures before the writer end is considered broken.
 const SINK_FAILURES: u32 = 3;
 
 impl Writer {
@@ -626,7 +626,7 @@ impl Writer {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            // 把已经排队的命令一次处理完,再推进写入。
+            // Process all queued commands at once, then advance writing.
             while let Ok(cmd) = self.rx.try_recv() {
                 self.handle(cmd);
             }
@@ -693,7 +693,7 @@ impl Writer {
         self.epoch = epoch;
         self.asm.reset(from);
         self.ready.clear();
-        self.sink = None; // 丢弃写入端,没放完的音频随之丢掉
+        self.sink = None; // drop the writer end; unplayed audio is discarded with it
         self.held = false;
         self.hold_until = now;
         self.head = now;
@@ -714,7 +714,7 @@ impl Writer {
                 let Some((offset, data)) = self.ready.pop_front() else {
                     break;
                 };
-                // 写不进去时这一块丢掉(`write` 里已经标记 broken,之后不再等它放完)。
+                // If the write fails this chunk is dropped (`write` has already marked it broken, and no longer waits for it to finish playing).
                 if !self.broken {
                     self.write(&data);
                 }
@@ -726,7 +726,7 @@ impl Writer {
         self.publish();
     }
 
-    /// 写一块到写入端;写入端没有就创建。失败返回假(连续失败几次就标记坏了)。
+    /// Writes a chunk to the writer end; creates the writer end if there is none. Returns false on failure (after several consecutive failures it is marked broken).
     fn write(&mut self, data: &[u8]) -> bool {
         for attempt in 0..SINK_FAILURES {
             if self.sink.is_none() {
@@ -792,10 +792,10 @@ mod tests {
     fn keepalive_starts_once_and_is_left_alone_while_it_runs() {
         let mut k = Keepalive::new(sleeper());
         k.ensure();
-        let pid = k.child.as_ref().expect("起来了").id();
+        let pid = k.child.as_ref().expect("started").id();
         k.ensure();
         k.ensure();
-        assert_eq!(k.child.as_ref().map(|c| c.id()), Some(pid), "活着的不重起");
+        assert_eq!(k.child.as_ref().map(|c| c.id()), Some(pid), "a live process is not restarted");
         assert_eq!(k.failures, 0);
     }
 
@@ -810,11 +810,11 @@ mod tests {
             child.wait().unwrap();
         }
         k.ensure();
-        assert!(k.child.is_none(), "刚发现它死了:先退避,不马上重起");
+        assert!(k.child.is_none(), "it was just found dead: back off first, do not restart immediately");
         assert_eq!(k.failures, 1);
         k.next_try = Instant::now();
         k.ensure();
-        let new = k.child.as_ref().expect("退避之后重起").id();
+        let new = k.child.as_ref().expect("restarted after back-off").id();
         assert_ne!(new, old);
     }
 
@@ -825,7 +825,7 @@ mod tests {
         let pid = k.child.as_ref().unwrap().id();
         assert!(alive(pid));
         drop(k);
-        assert!(!alive(pid), "丢弃时杀掉并收尸");
+        assert!(!alive(pid), "killed and reaped on drop");
     }
 
     #[test]
@@ -835,7 +835,7 @@ mod tests {
         assert!(k.child.is_none());
         assert_eq!(k.failures, 1);
         k.ensure();
-        assert_eq!(k.failures, 1, "退避期间不重试");
+        assert_eq!(k.failures, 1, "no retry during back-off");
         let empty = Keepalive::new(KeepaliveCommand { argv: Vec::new(), env: Vec::new() });
         let mut empty = empty;
         empty.ensure();
@@ -900,8 +900,8 @@ mod tests {
         let mut a = asm();
         let now = t0();
         assert_eq!(bytes(&a.push(0, &[1, 2, 3, 4], now)), vec![1, 2, 3, 4]);
-        assert!(a.push(0, &[1, 2, 3, 4], now).is_empty(), "整块重复");
-        assert_eq!(bytes(&a.push(2, &[3, 4, 5, 6], now)), vec![5, 6], "只取没给过的后半");
+        assert!(a.push(0, &[1, 2, 3, 4], now).is_empty(), "entire chunk is a duplicate");
+        assert_eq!(bytes(&a.push(2, &[3, 4, 5, 6], now)), vec![5, 6], "only the second half that has not been given out");
         assert_eq!(a.expected(), 6);
     }
 
@@ -910,7 +910,7 @@ mod tests {
         let mut a = asm();
         let start = t0();
         assert!(a.push(6, &[7, 8], start).is_empty());
-        assert!(a.tick(start + Duration::from_millis(400)).is_empty(), "还没等够");
+        assert!(a.tick(start + Duration::from_millis(400)).is_empty(), "not waited long enough yet");
         let out = a.tick(start + Duration::from_millis(500));
         assert_eq!(out, vec![(6, vec![7, 8])]);
         assert_eq!(a.expected(), 8);
@@ -921,7 +921,7 @@ mod tests {
         let mut a = asm();
         let start = t0();
         assert!(a.push(10, &[9, 9], start).is_empty());
-        // 400 ms 时前面补上一块,但仍差一截:计时重来。
+        // At 400 ms the front block is filled in, but there is still a gap: the timer restarts.
         let out = a.push(0, &[1, 1], start + Duration::from_millis(400));
         assert_eq!(bytes(&out), vec![1, 1]);
         assert!(a.tick(start + Duration::from_millis(700)).is_empty());
@@ -948,11 +948,11 @@ mod tests {
         assert!(a.tick(now + Duration::from_secs(5)).is_empty());
     }
 
-    // ---- 写入线程:假的写入端,速度调快 ----
+    // ---- Writer thread: fake writer end, speed raised ----
 
     #[derive(Default)]
     struct Played {
-        /// 每个写入端实例(重建一次换一个)收到的全部字节。
+        /// All bytes received by each writer end instance (one instance per rebuild).
         sinks: Mutex<Vec<Vec<u8>>>,
     }
 
@@ -966,7 +966,7 @@ mod tests {
 
     fn fast() -> AudioConfig {
         AudioConfig {
-            bytes_per_sec: 32_000_000, // 千倍速
+            bytes_per_sec: 32_000_000, // 1000x speed
             lead: Duration::from_millis(5),
             start_delay: Duration::from_millis(5),
             gap_wait: Duration::from_millis(60),
@@ -989,7 +989,7 @@ mod tests {
     fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ok() {
-            assert!(Instant::now() < deadline, "等不到:{what}");
+            assert!(Instant::now() < deadline, "timed out waiting: {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1000,7 +1000,7 @@ mod tests {
 
     fn open(a: &AudioInput, session: &str) -> (u64, tokio_mpsc::Receiver<Result<SpeechAudioOut, Status>>) {
         let (tx, rx) = tokio_mpsc::channel(8);
-        let id = a.open(session, 0, tx).expect("打开流");
+        let id = a.open(session, 0, tx).expect("open stream");
         (id, rx)
     }
 
@@ -1010,13 +1010,13 @@ mod tests {
         a.begin("s");
         let (id, _rx) = open(&a, "s");
         assert!(a.active("s"));
-        assert!(!a.drained("s"), "还没有 end,不算放完");
-        // 乱序到达:第二块先到。
+        assert!(!a.drained("s"), "no end yet, so not finished playing");
+        // Out-of-order arrival: the second chunk arrives first.
         a.chunk("s", id, 3200, pcm(2, 3200));
         a.chunk("s", id, 0, pcm(1, 3200));
         a.chunk("s", id, 6400, pcm(3, 1600));
         a.end("s", id, 8000);
-        wait_for("放完", || a.drained("s"));
+        wait_for("finished playing", || a.drained("s"));
         let sinks = lock(&played.sinks);
         assert_eq!(sinks.len(), 1);
         let mut want = pcm(1, 3200);
@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn drain_follows_real_time_pacing() {
-        // 真实速度:3200 字节(100 ms)的块,放完要等一会儿,不能一收到 end 就算放完。
+        // Real speed: a 3200-byte (100 ms) chunk takes a while to play; it must not be counted as finished as soon as end is received.
         let cfg = AudioConfig {
             bytes_per_sec: BYTES_PER_SEC,
             lead: Duration::from_millis(20),
@@ -1042,8 +1042,8 @@ mod tests {
             a.chunk("s", id, i * 3200, pcm(1, 3200));
         }
         a.end("s", id, 4 * 3200);
-        wait_for("放完", || a.drained("s"));
-        assert!(started.elapsed() >= Duration::from_millis(380), "400 ms 的音频不应更快放完:{:?}", started.elapsed());
+        wait_for("finished playing", || a.drained("s"));
+        assert!(started.elapsed() >= Duration::from_millis(380), "400 ms of audio must not finish faster: {:?}", started.elapsed());
     }
 
     #[test]
@@ -1052,27 +1052,27 @@ mod tests {
         a.begin("s");
         let (id, mut rx) = open(&a, "s");
         a.chunk("s", id, 0, pcm(1, 3200));
-        wait_for("第一块写出", || lock(&played.sinks).first().is_some_and(|s| s.len() == 3200));
+        wait_for("first chunk written", || lock(&played.sinks).first().is_some_and(|s| s.len() == 3200));
 
-        assert!(a.replay("s"), "有流,重发请求发出去了");
-        let asked = rx.try_recv().expect("反向流里有 replay").expect("不是错误");
+        assert!(a.replay("s"), "there is a stream, so the resend request was sent");
+        let asked = rx.try_recv().expect("the reverse stream has replay").expect("not an error");
         assert_eq!(asked.msg, Some(OutMsg::Replay(SpeechAudioReplay { from_offset: 0 })));
-        assert!(!a.drained("s"), "重发之后要重新放");
+        assert!(!a.drained("s"), "after a resend, it must play again");
 
-        // 暂停写,直到 resume。迟到的实时块(偏移 3200)比重发的 0 号块先到。
+        // Pause writing until resume. The late real-time chunk (offset 3200) arrives before the resent block 0.
         a.chunk("s", id, 3200, pcm(2, 3200));
         a.chunk("s", id, 0, pcm(1, 3200));
         a.chunk("s", id, 3200, pcm(2, 3200));
         std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(lock(&played.sinks).len(), 1, "resume 之前不写新的写入端");
+        assert_eq!(lock(&played.sinks).len(), 1, "do not write a new writer end before resume");
         a.resume("s");
         a.end("s", id, 6400);
-        wait_for("重放完", || a.drained("s"));
+        wait_for("resend finished playing", || a.drained("s"));
         let sinks = lock(&played.sinks);
-        assert_eq!(sinks.len(), 2, "重发时写入端重建了一次");
+        assert_eq!(sinks.len(), 2, "writer end was rebuilt once during resend");
         let mut want = pcm(1, 3200);
         want.extend(pcm(2, 3200));
-        assert_eq!(sinks[1], want, "新的写入端从头收到整段,各块只有一份");
+        assert_eq!(sinks[1], want, "the new writer end receives the whole run from the start, each chunk only once");
     }
 
     #[test]
@@ -1091,18 +1091,18 @@ mod tests {
         assert!(a.open("other", 0, tx).is_err());
         let (old, _rx1) = open(&a, "s");
         let (new, _rx2) = open(&a, "s");
-        a.chunk("s", old, 0, pcm(9, 3200)); // 旧流迟到的块
+        a.chunk("s", old, 0, pcm(9, 3200)); // late chunk from the old stream
         a.chunk("s", new, 0, pcm(1, 3200));
-        a.end("s", old, 1); // 旧流的 end 也不算
+        a.end("s", old, 1); // end from the old stream does not count either
         a.end("s", new, 3200);
-        wait_for("放完", || a.drained("s"));
+        wait_for("finished playing", || a.drained("s"));
         assert_eq!(lock(&played.sinks)[0], pcm(1, 3200));
     }
 
     #[test]
     fn finish_drops_unplayed_audio_and_later_chunks_are_ignored() {
         let cfg = AudioConfig {
-            start_delay: Duration::from_secs(10), // 一直不写
+            start_delay: Duration::from_secs(10), // never writes
             ..fast()
         };
         let (a, played) = input(cfg);
@@ -1114,18 +1114,18 @@ mod tests {
         a.chunk("s", id, 3200, pcm(1, 3200));
         std::thread::sleep(Duration::from_millis(50));
         assert!(lock(&played.sinks).is_empty());
-        assert!(a.drained("s"), "会话不在了,没什么可等的");
+        assert!(a.drained("s"), "session is gone, nothing to wait for");
     }
 
     #[test]
     fn a_broken_sink_does_not_make_the_release_wait() {
-        let factory: SinkFactory = Box::new(|| Err(io::Error::new(io::ErrorKind::NotFound, "没有 pacat")));
+        let factory: SinkFactory = Box::new(|| Err(io::Error::new(io::ErrorKind::NotFound, "no pacat")));
         let a = AudioInput::new(fast(), factory);
         a.begin("s");
         let (id, _rx) = open(&a, "s");
         a.chunk("s", id, 0, pcm(1, 3200));
         a.end("s", id, 3200);
-        wait_for("判定写入端坏了并且不再等", || a.drained("s"));
+        wait_for("writer end judged broken, and no longer waiting", || a.drained("s"));
     }
 
     #[test]
@@ -1143,11 +1143,11 @@ mod tests {
         let (id, _rx) = open(&a, "s");
         a.chunk("s", id, 0, pcm(1, 3200));
         assert!(a.replay("s"));
-        // Gateway 的缓存只剩 6400 之后:从 6400 开始重发。
+        // The Gateway's cache only has what's after 6400: resend from 6400.
         a.chunk("s", id, 6400, pcm(2, 3200));
         a.resume("s");
         a.end("s", id, 9600);
-        wait_for("空洞等够后跳过并放完", || a.drained("s"));
+        wait_for("gap skipped after waiting and finished playing", || a.drained("s"));
         let sinks = lock(&played.sinks);
         assert_eq!(sinks.last().unwrap(), &pcm(2, 3200));
     }

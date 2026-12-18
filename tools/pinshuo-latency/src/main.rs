@@ -1,15 +1,15 @@
-//! 拼说延迟测量程序。
+//! Pinshuo latency measurement program.
 //!
-//! 经客户端协议(`protocol/client`)连上 Gateway,量三件事,每件重复多轮后输出 p50、p95、最大值:
+//! Connects to the Gateway over the client protocol (`protocol/client`), measures three things, repeats each for several rounds, then prints p50, p95 and the maximum:
 //!
-//! 1. `rtt`:`GetCapabilities` 的往返,只含传输和 Gateway 的最小处理,是下限。
-//! 2. `key`:同步组合里,每个字母键从发出 `PinyinKey` 到收到应答的耗时(前端等它才能画预编辑和候选)。
-//! 3. `resolve`:分段流式输入里,从 `PinyinResolve` 发出到 `PinyinEvents` 推来第一次结果、最后一次结果(`done`)的耗时。
+//! 1. `rtt`: the round trip of `GetCapabilities`; it covers only transport and the Gateway's minimal processing, so it is the lower bound.
+//! 2. `key`: in synchronous composition, the time for each letter key from sending `PinyinKey` to receiving the reply (the frontend waits for it before drawing the pre-edit and candidates).
+//! 3. `resolve`: in segmented streaming input, the time from sending `PinyinResolve` until `PinyinEvents` delivers the first result and the last result (`done`).
 //!
-//! `--engine` 直连一个后端引擎(`protocol/engine`),绕过 Gateway,只量 `rtt(GetHealth)` 和逐键(`engine.rs`)。
-//! 用来分清"这一路自己慢"还是"组合里别的路或融合慢"。
+//! `--engine` connects directly to one backend engine (`protocol/engine`), bypassing the Gateway, and measures only `rtt(GetHealth)` and per-key timing (`engine.rs`).
+//! Use it to tell whether "this lane itself is slow" or "other lanes or fusion in the composition are slow".
 //!
-//! 不输出候选文字,只输出耗时和数量(协议的隐私约定)。拼音是固定的几串,不涉及用户输入。
+//! Candidate text is never printed, only timings and counts (the protocol's privacy rule). The pinyin strings are a fixed set and involve no user input.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -29,28 +29,28 @@ use serde_json::json;
 use tonic::transport::Channel;
 
 #[derive(Parser)]
-#[command(name = "pinshuo-latency", about = "拼说 Gateway 的延迟测量")]
+#[command(name = "pinshuo-latency", about = "Pinshuo Gateway latency measurement")]
 struct Args {
-    /// Gateway 地址(加 `--engine` 时是后端引擎的地址):`unix:/绝对路径` 或 `tcp:主机:端口`
+    /// Gateway address (with `--engine`, the backend engine's address): `unix:/absolute/path` or `tcp:host:port`
     #[arg(value_name = "ADDR")]
     addr: Target,
-    /// 直连后端引擎而不是 Gateway:地址是后端的套接字(如 `unix:/run/user/1000/pinshuo/wanxiang.sock`),
-    /// 只量 GetHealth 往返和逐键,不量分段解析
+    /// Connect directly to a backend engine instead of the Gateway: the address is the backend's socket (e.g. `unix:/run/user/1000/pinshuo/wanxiang.sock`),
+    /// measure only the GetHealth round trip and per-key timing, not segmented parsing
     #[arg(long)]
     engine: bool,
-    /// 每串拼音重复的轮数
+    /// Number of rounds for each pinyin string
     #[arg(long, default_value_t = 30)]
     rounds: usize,
-    /// 丢弃的预热轮数(不计入统计)
+    /// Number of warm-up rounds to discard (not counted in the statistics)
     #[arg(long, default_value_t = 5)]
     warmup: usize,
-    /// 测量用的拼音串,可重复;缺省是 nihao、zhongwenshuru、jintiantianqihenhao
+    /// Pinyin strings to measure; may be repeated. Default: nihao, zhongwenshuru, jintiantianqihenhao
     #[arg(long = "pinyin", value_name = "LETTERS")]
     pinyin: Vec<String>,
-    /// 单个请求的等待上限(毫秒)
+    /// Wait limit for a single request (milliseconds)
     #[arg(long, default_value_t = 15000)]
     timeout_ms: u64,
-    /// 输出 json 而不是文本
+    /// Output JSON instead of text
     #[arg(long)]
     json: bool,
 }
@@ -93,8 +93,8 @@ impl Report {
             println!("{}", json!({"addr": addr.to_string(), "results": rows}));
             return;
         }
-        println!("目标 {addr}");
-        println!("{:<34}{:>6}{:>10}{:>10}{:>10}", "项目", "n", "p50 ms", "p95 ms", "max ms");
+        println!("target {addr}");
+        println!("{:<34}{:>6}{:>10}{:>10}{:>10}", "item", "n", "p50 ms", "p95 ms", "max ms");
         for (n, s) in &self.rows {
             println!("{:<34}{:>6}{:>10.2}{:>10.2}{:>10.2}", n, s.0.len(), s.pct(0.5), s.pct(0.95), s.pct(1.0));
         }
@@ -108,7 +108,7 @@ fn vk(c: char) -> u32 {
 async fn within<T>(ms: u64, what: &str, f: impl std::future::Future<Output = T>) -> Result<T, String> {
     tokio::time::timeout(Duration::from_millis(ms), f)
         .await
-        .map_err(|_| format!("{what} 超时 {ms} ms"))
+        .map_err(|_| format!("{what} timed out after {ms} ms"))
 }
 
 async fn open(client: &mut ClientServiceClient<Channel>) -> Result<String, String> {
@@ -119,7 +119,7 @@ async fn open(client: &mut ClientServiceClient<Channel>) -> Result<String, Strin
         .into_inner();
     match r.outcome {
         Some(open_session_response::Outcome::Result(r)) => Ok(r.session_id),
-        other => Err(format!("OpenSession 失败: {other:?}")),
+        other => Err(format!("OpenSession failed: {other:?}")),
     }
 }
 
@@ -131,18 +131,18 @@ async fn run(args: Args) -> Result<(), String> {
     };
     for p in &pinyin {
         if p.is_empty() || p.len() > 64 || !p.chars().all(|c| c.is_ascii_alphabetic()) {
-            return Err(format!("拼音串只能含 a 到 z,长度 1 到 64: {p}"));
+            return Err(format!("pinyin string must contain only a to z, length 1 to 64: {p}"));
         }
     }
     if args.engine {
         return engine::run(args, pinyin).await;
     }
     let t = args.timeout_ms;
-    let channel = connect(&args.addr).await.map_err(|e| format!("连接 {}: {e}", args.addr))?;
+    let channel = connect(&args.addr).await.map_err(|e| format!("connect {}: {e}", args.addr))?;
     let mut client = ClientServiceClient::new(channel);
     let mut report = Report { rows: Vec::new() };
 
-    // 1. 往返下限
+    // 1. Round-trip lower bound
     let mut rtt = Samples::default();
     for i in 0..(args.warmup + args.rounds * 3) {
         let t0 = Instant::now();
@@ -156,10 +156,10 @@ async fn run(args: Args) -> Result<(), String> {
     report.add("rtt(GetCapabilities)", rtt);
 
     let session = open(&mut client).await?;
-    // 每个拼音后端在逐键应答里"参与"的次数(ACTIVE / 出现次数)。只含引擎 id,不含内容。
+    // How often each pinyin backend "took part" in the per-key replies (ACTIVE / appearances). Only engine ids, no content.
     let mut lanes: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
 
-    // 2. 同步组合:逐键
+    // 2. Synchronous composition: per key
     for p in &pinyin {
         let mut per_key = Samples::default();
         let mut first_page = Samples::default();
@@ -195,9 +195,9 @@ async fn run(args: Args) -> Result<(), String> {
                         }
                     }
                     Some(pinyin_key_response::Outcome::Error(e)) => {
-                        return Err(format!("PinyinKey 返回错误 code={} {}", e.code, e.message));
+                        return Err(format!("PinyinKey returned error code={} {}", e.code, e.message));
                     }
-                    None => return Err("PinyinKey 应答为空".into()),
+                    None => return Err("PinyinKey reply is empty".into()),
                 }
                 if round >= args.warmup {
                     per_key.push(dt);
@@ -214,15 +214,15 @@ async fn run(args: Args) -> Result<(), String> {
                 .map_err(|e| format!("PinyinReset: {e}"))?
                 .into_inner();
             if let Some(pinyin_reset_response::Outcome::Error(e)) = r.outcome {
-                return Err(format!("PinyinReset 错误 {}", e.message));
+                return Err(format!("PinyinReset error {}", e.message));
             }
         }
-        report.add(format!("key {p} (每个键)"), per_key);
-        report.add(format!("key {p} (首键)"), first_page);
-        report.add(format!("key {p} (末键)"), last_key);
+        report.add(format!("key {p} (each key)"), per_key);
+        report.add(format!("key {p} (first key)"), first_page);
+        report.add(format!("key {p} (last key)"), last_key);
     }
 
-    // 3. 分段解析:PinyinResolve → PinyinEvents
+    // 3. Segmented parsing: PinyinResolve → PinyinEvents
     let mut events = client
         .pinyin_events(PinyinEventsRequest { session_id: session.clone() })
         .await
@@ -236,7 +236,7 @@ async fn run(args: Args) -> Result<(), String> {
             revision += 1;
             let rev = revision;
             let t0 = Instant::now();
-            // 流在 Gateway 一侧登记有延迟,没开好时返回 INVALID_REQUEST,稍等再试(协议说明)。
+            // Stream registration on the Gateway side is delayed; until it is ready, INVALID_REQUEST is returned, so wait and retry (protocol note).
             let mut attempts = 0;
             loop {
                 let r = within(
@@ -261,15 +261,15 @@ async fn run(args: Args) -> Result<(), String> {
                         let _ = e;
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
-                    other => return Err(format!("PinyinResolve 失败: {other:?}")),
+                    other => return Err(format!("PinyinResolve failed: {other:?}")),
                 }
             }
-            let t_sent = t0; // 含重试等待也算,但正常时只有一次
+            let t_sent = t0; // Retry waits are included, but normally there is only one attempt
             let mut t_first = None;
             loop {
                 let ev = within(t, "PinyinEvents", tokio_stream::StreamExt::next(&mut events))
                     .await?
-                    .ok_or("PinyinEvents 流已结束")?
+                    .ok_or("PinyinEvents stream ended")?
                     .map_err(|e| format!("PinyinEvents: {e}"))?;
                 match ev.event {
                     Some(pinyin_event::Event::SegmentResolved(s)) if s.revision == rev => {
@@ -285,21 +285,21 @@ async fn run(args: Args) -> Result<(), String> {
                             break;
                         }
                     }
-                    Some(pinyin_event::Event::Error(e)) => return Err(format!("PinyinEvents 错误 {}", e.message)),
+                    Some(pinyin_event::Event::Error(e)) => return Err(format!("PinyinEvents error {}", e.message)),
                     _ => {}
                 }
             }
         }
-        report.add(format!("resolve {p} (首个结果)"), first);
+        report.add(format!("resolve {p} (first result)"), first);
         report.add(format!("resolve {p} (done)"), done);
     }
 
     let _ = client.close_session(CloseSessionRequest { session_id: session }).await;
     report.print(&args.addr, args.json);
     if !args.json {
-        println!("逐键应答里各拼音后端的参与率(ACTIVE/出现):");
+        println!("Participation of each pinyin backend in the per-key replies (ACTIVE/appearances):");
         if lanes.is_empty() {
-            println!("  (应答没有带 lanes,单后端配置)");
+            println!("  (replies carry no lanes; single-backend configuration)");
         }
         for (id, (a, n)) in &lanes {
             println!("  {id:<12}{a}/{n}");
@@ -313,7 +313,7 @@ async fn main() -> ExitCode {
     match run(Args::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("错误: {e}");
+            eprintln!("error: {e}");
             ExitCode::from(1)
         }
     }

@@ -1,6 +1,6 @@
-//! C++ 的 frontends/tsf/tests/pipe-harness.cpp 的 Rust 版:7 个场景、35 条断言,逐条对应。
-//! 真的代理服务端(含拼音控制器)+ DLL 一侧的客户端(走真的线协议)+ 假 Gateway(真 tonic,脚本应答)。
-//! 传输用 TCP 回环代替命名管道(管道本身只能在 Windows 上测)。
+//! Rust version of the C++ frontends/tsf/tests/pipe-harness.cpp: 7 scenarios and 35 assertions, one-to-one with the C++ version.
+//! Real proxy server (including the pinyin controller) + DLL-side client (over the real wire protocol) + fake Gateway (real tonic, scripted replies).
+//! The transport uses TCP loopback in place of the named pipe (the pipe itself can only be tested on Windows).
 mod common;
 
 use common::*;
@@ -10,7 +10,7 @@ const KEY_N: u32 = 'n' as u32;
 const KEY_2: u32 = '2' as u32;
 const KEY_SPACE: u32 = ' ' as u32;
 
-/// 一条断言:失败就 panic,信息里带上说明。
+/// One assertion: panics on failure, with the explanation in the message.
 fn check(ok: bool, what: &str) {
     assert!(ok, "FAIL {what}");
     println!("PASS {what}");
@@ -20,7 +20,7 @@ fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// 字母开始组合,数字选词上屏。13 条。
+/// Letters start a composition; digits select a candidate and commit it. 13 assertions.
 #[test]
 fn compose() {
     let env = Env::new();
@@ -57,12 +57,12 @@ fn compose() {
     let r = dll.key(KEY_2, 0, false, false);
     check(r.as_ref().is_some_and(|r| !r.eaten), "with no composition, a digit goes to the application");
 
-    // 额外(不在 C++ 的 35 条里):选的是第二个候选,下标和快照要真的到达 Gateway
+    // Extra (not among the C++ 35 assertions): selects the second candidate; the index and snapshot must really reach the Gateway
     let sel = gw.calls().into_iter().find(|c| c.method == "PinyinSelect").unwrap();
     assert_eq!((sel.index_in_page, sel.snapshot, sel.session_id.as_str()), (1, 1, "tsf-py"));
 }
 
-/// 带 Ctrl、Alt、Shift、Super 的键和抬起事件交还应用,不发请求。6 条。
+/// Keys with Ctrl, Alt, Shift or Super, and key-up events, are handed back to the application with no request sent. 6 assertions.
 #[test]
 fn modifiers_and_release() {
     let env = Env::new();
@@ -80,7 +80,7 @@ fn modifiers_and_release() {
     check(env.gw.count("OpenSession") == 0 && env.gw.count("PinyinKey") == 0, "none of them reaches the Gateway");
 }
 
-/// 失焦:组合先 PinyinReset,再 CloseSession(按到达先后)。3 条。
+/// Focus loss: the composition gets PinyinReset first, then CloseSession (in arrival order). 3 assertions.
 #[test]
 fn focus_out() {
     let env = Env::new();
@@ -104,11 +104,11 @@ fn focus_out() {
         }
     }
     check(reset_seq != 0 && close_seq != 0 && reset_seq < close_seq, "PinyinReset comes before CloseSession");
-    // 额外:失焦的回复里带着"清空预编辑"的重画,DLL 才会把预编辑撤掉
+    // Extra: the reply to the focus loss carries a redraw that "clears the preedit", so the DLL actually removes the preedit
     assert!(r.unwrap().last_render().is_some_and(|s| !s.composing), "focus out clears the preedit on the DLL side");
 }
 
-/// 鼠标点候选:与按数字键相同。4 条。
+/// Mouse click on a candidate: same as pressing the digit key. 4 assertions.
 #[test]
 fn pick_row() {
     let env = Env::new();
@@ -127,7 +127,7 @@ fn pick_row() {
     check(index == 2, "the in-page index reaches the Gateway");
 }
 
-/// DLL 一侧突然断开(应用崩溃):代理替它清理,组合先 PinyinReset 再 CloseSession。3 条。
+/// The DLL side disconnects abruptly (application crash): the proxy cleans up for it; the composition gets PinyinReset, then CloseSession. 3 assertions.
 #[test]
 fn disconnect_cleans_up() {
     let env = Env::new();
@@ -140,7 +140,7 @@ fn disconnect_cleans_up() {
         let mut dll = env.client();
         let r = dll.key(KEY_N, 0, false, false);
         check(r.as_ref().is_some_and(|r| r.eaten), "a composition is open");
-        // 不发 Bye:丢掉连接就是断开
+        // No Bye: dropping the connection is a disconnect
     }
     check(wait_for(|| gw.count("CloseSession") == 1, 3000), "the proxy closes the session after the connection drops");
     let (mut reset_seq, mut close_seq) = (0, 0);
@@ -152,11 +152,11 @@ fn disconnect_cleans_up() {
             close_seq = c.seq;
         }
     }
-    // C++ 版只数了 Reset 的次数;这里连顺序一起断言(Reset 先于 Close)
+    // The C++ version only counted Reset calls; here the order is asserted too (Reset before Close)
     check(gw.count("PinyinReset") == 1 && reset_seq < close_seq, "the open composition is reset first");
 }
 
-/// 两条连接各有各的会话,互不干扰。4 条。
+/// Two connections each have their own session and do not interfere with each other. 4 assertions.
 #[test]
 fn two_connections() {
     let env = Env::new();
@@ -177,7 +177,7 @@ fn two_connections() {
     check(gw.count("OpenSession") == 2, "two sessions are opened");
 }
 
-/// Gateway 不认识这个调用(队列空):键交还应用,代理不崩,下一次照常。2 条。
+/// The Gateway does not recognize this call (queue empty): the key is handed back to the application, the proxy does not crash, and the next call proceeds as usual. 2 assertions.
 #[test]
 fn gateway_failure() {
     let env = Env::new();

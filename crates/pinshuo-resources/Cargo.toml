@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-resources"
-description = "后端读自己的资源占用(cgroup v2 的 CPU、内存、进程数,加数据目录大小),填进健康检查的 resources(决策 0026)。"
+description = "The backend reads its own resource usage (cgroup v2 CPU, memory, process count, plus data directory size), filling the health check's resources (decision 0026)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

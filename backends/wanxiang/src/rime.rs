@@ -1,45 +1,45 @@
-//! librime 的真实实现:直接调用 librime 的 C API(`rime_get_api()` 返回的函数表),没有 C 代码。
+//! The real librime implementation: calls librime's C API directly (the function table returned by `rime_get_api()`); there is no C code.
 //!
-//! 构建时找不到 librime 头文件(没有 `pinshuo_rime` 这个 cfg)就只有一个会报错的占位:
-//! [`RimeIme::start`] 返回 [`RimeStartError::NotCompiledIn`],服务据此报告缺少依赖。
+//! If the librime header is not found at build time (so the `pinshuo_rime` cfg is absent), only a placeholder is built, and it reports an error:
+//! [`RimeIme::start`] returns [`RimeStartError::NotCompiledIn`], and the service reports the missing dependency based on it.
 //!
-//! librime 在一个进程里只能启动一次(它有全局状态),所以 [`RimeIme::start`] 第二次调用会失败。
-//! 会话接口不保证并发安全,所有调用经同一把锁串行。
+//! librime can only be started once per process (it has global state), so a second call to [`RimeIme::start`] fails.
+//! The session interface is not guaranteed to be concurrency-safe, so all calls are serialized through the same lock.
 //!
-//! 隐私:librime 自己的日志级别默认只留错误(`log_level` 2),并写到标准错误,不落盘。
-//! 本文件不记录拼音、预编辑或候选。
+//! Privacy: librime's own log level defaults to errors only (`log_level` 2), written to standard error, not to disk.
+//! This file does not record pinyin, preedit or candidates.
 
 use std::fmt;
 use std::path::PathBuf;
 
-/// 启动选项。
+/// Startup options.
 #[derive(Debug, Clone)]
 pub struct RimeOptions {
-    /// 共享数据目录(只读也行)。librime 先找用户目录,再找这里。
+    /// Shared data directory (read-only is fine). librime looks in the user directory first, then here.
     pub shared_data_dir: PathBuf,
-    /// 用户数据目录,必须可写:部署产物(`build/`)、用户词库(`*.userdb`)都在这里。
+    /// User data directory; must be writable: deployment output (`build/`) and the user dictionary (`*.userdb`) live here.
     pub user_data_dir: PathBuf,
-    /// 方案标识,例如 `wanxiang`。
+    /// Scheme identifier, e.g. `wanxiang`.
     pub schema: String,
-    /// 每次查询最多取多少个候选。
+    /// Maximum number of candidates taken per query.
     pub max_candidates: usize,
-    /// librime 的日志级别:0 信息、1 警告、2 错误、3 致命。
+    /// librime log level: 0 info, 1 warning, 2 error, 3 fatal.
     pub log_level: i32,
-    /// 部署时做完整检查(重新编译全部方案),而不是只在配置有变化时重编。
+    /// Full check at deploy time (recompile all schemes), rather than recompiling only when the configuration has changed.
     pub full_check: bool,
 }
 
 #[derive(Debug)]
 pub enum RimeStartError {
-    /// 构建时没有 librime 头文件。
+    /// No librime header at build time.
     NotCompiledIn,
-    /// 进程里已经启动过一次。
+    /// Already started once in this process.
     AlreadyStarted,
-    /// 路径含有 NUL 字符。
+    /// Path contains a NUL character.
     BadPath,
-    /// librime 初始化失败。
+    /// librime initialization failed.
     Init,
-    /// 选不上方案(没有部署成功,或方案标识不对)。
+    /// Cannot select the scheme (deployment did not succeed, or the scheme identifier is wrong).
     Schema(String),
 }
 
@@ -47,13 +47,13 @@ impl fmt::Display for RimeStartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RimeStartError::NotCompiledIn => {
-                write!(f, "构建时没有 librime(需要 librime-devel),这个后端不带输入法引擎")
+                write!(f, "built without librime (librime-devel is required); this backend does not include an IME engine")
             }
-            RimeStartError::AlreadyStarted => write!(f, "librime 在一个进程里只能启动一次"),
-            RimeStartError::BadPath => write!(f, "目录路径含有无效字符"),
-            RimeStartError::Init => write!(f, "librime 初始化失败"),
+            RimeStartError::AlreadyStarted => write!(f, "librime can only be started once per process"),
+            RimeStartError::BadPath => write!(f, "the directory path contains invalid characters"),
+            RimeStartError::Init => write!(f, "librime initialization failed"),
             RimeStartError::Schema(id) => {
-                write!(f, "选不上方案 {id}(部署可能失败了,或方案标识不对)")
+                write!(f, "cannot select scheme {id} (deployment may have failed, or the scheme identifier is wrong)")
             }
         }
     }
@@ -71,18 +71,18 @@ mod real {
     use super::{RimeOptions, RimeStartError};
     use crate::ime::{Ime, ImeContext};
 
-    // ---- librime 的 C 结构体(`rime_api.h`,librime 1.x 非 stdbool 变体)----
+    // ---- librime's C structs (`rime_api.h`, the librime 1.x non-stdbool variant) ----
     //
-    // 布局是手写的,没有 bindgen,也没有 C 垫片。正确性靠三道防线:
-    // 1. 运行时:`rime_get_api()` 返回的表自带 `data_size`,不够长就拒绝启动(见 `api()`);
-    // 2. 容器测试(`tests/real_rime*.rs`)真的调用了这里用到的每一个函数;
-    // 3. 对照 C 头文件的 `offsetof` 核对过一次,做法记在 `backends/wanxiang/README.md`。
-    // 只声明到最后一个用到的字段:librime 自己按 `data_size` 做版本协商,表后面还有更多字段。
+    // The layout is hand-written; there is no bindgen and no C shim. Correctness rests on three lines of defense:
+    // 1. Runtime: the table returned by `rime_get_api()` carries its own `data_size`; if it is too short, startup is refused (see `api()`);
+    // 2. Container tests (`tests/real_rime*.rs`) really call every function used here;
+    // 3. Checked once against the C header's `offsetof`; the method is recorded in `backends/wanxiang/README.md`.
+    // Only fields up to the last one used are declared: librime itself negotiates the version by `data_size`, and the table has more fields after that.
 
-    /// librime 的 `Bool`(`int`)。
+    /// librime's `Bool` (`int`).
     type Bool = c_int;
     type SessionId = usize;
-    /// 不用的函数指针槽,只为占位。
+    /// Unused function-pointer slot, a placeholder only.
     type Unused = Option<unsafe extern "C" fn()>;
 
     #[repr(C)]
@@ -150,7 +150,7 @@ mod real {
         candidate: Candidate,
     }
 
-    /// `RimeApi` 的前缀:到 `candidate_list_end` 为止。没用到的槽用 `Unused` 占位,个数由 C 头文件核对。
+    /// Prefix of `RimeApi`: up to `candidate_list_end`. Unused slots are filled with `Unused` placeholders; the count is checked against the C header.
     #[repr(C)]
     struct RimeApi {
         data_size: c_int,
@@ -179,7 +179,7 @@ mod real {
         // get_schema_list、free_schema_list、get_current_schema
         _status_and_options: [Unused; 9],
         select_schema: unsafe extern "C" fn(SessionId, *const c_char) -> Bool,
-        // schema_open 到 get_item/list 系列、get_input、get_caret_pos(配置、模块、目录)
+        // From schema_open through the get_item/list family, get_input and get_caret_pos (config, module and directory functions)
         _config_and_misc: [Unused; 36],
         select_candidate: unsafe extern "C" fn(SessionId, usize) -> Bool,
         // get_version、set_caret_pos、select_candidate_on_current_page
@@ -194,17 +194,17 @@ mod real {
         fn rime_get_api() -> *const RimeApi;
     }
 
-    /// 取 librime 的函数表。表比我们声明的前缀短(librime 太旧)时返回 `None`。
+    /// Gets librime's function table. Returns `None` if the table is shorter than the prefix we declare (librime too old).
     fn api() -> Option<&'static RimeApi> {
-        // SAFETY: rime_get_api 返回指向 librime 内部静态表的指针(或空),整个进程期间有效。
+        // SAFETY: rime_get_api returns a pointer to librime's internal static table (or null), valid for the whole process.
         let ptr = unsafe { rime_get_api() };
-        // SAFETY: 非空时指向至少含 `data_size` 的表;先只读这一个字段,够长再当整表用。
+        // SAFETY: when non-null it points to a table containing at least `data_size`; read only that field first, and use the whole table only if it is long enough.
         let size = unsafe { ptr.cast::<c_int>().as_ref() }?;
         let needed = offset_of!(RimeApi, candidate_list_end) + size_of::<usize>();
         if (*size as usize).saturating_add(size_of::<c_int>()) < needed {
             return None;
         }
-        // SAFETY: 表至少有 `needed` 字节,字段布局与 rime_api.h 的前缀一致,函数指针非空。
+        // SAFETY: the table has at least `needed` bytes, the field layout matches the prefix of rime_api.h, and the function pointers are non-null.
         unsafe { ptr.as_ref() }
     }
 
@@ -214,16 +214,16 @@ mod real {
         api: &'static RimeApi,
         schema: CString,
         max_candidates: usize,
-        /// 方案和词库的版本,启动时读一次(见 `software::rime_data_version`)。
+        /// Scheme and dictionary versions, read once at startup (see `software::rime_data_version`).
         data_version: Option<String>,
-        /// librime 的会话接口不保证并发安全,所有调用都先拿这把锁。
+        /// librime's session interface is not guaranteed to be concurrency-safe, so all calls take this lock first.
         lock: Mutex<()>,
     }
 
-    /// 把 librime 返回的 C 字符串复制成 `String`;空指针得 `None`。
+    /// Copies a C string returned by librime into a `String`; a null pointer gives `None`.
     ///
     /// # Safety
-    /// `ptr` 为空,或指向以 NUL 结尾、在本次调用期间有效的字符串。
+    /// `ptr` is null, or points to a NUL-terminated string valid for the duration of this call.
     unsafe fn copy_string(ptr: *const c_char) -> Option<String> {
         if ptr.is_null() {
             return None;
@@ -232,7 +232,7 @@ mod real {
     }
 
     impl RimeIme {
-        /// 初始化 librime、部署(编译方案和词典,可能要十几秒),并确认能选上方案。阻塞调用。
+        /// Initializes librime and deploys it (compiles the scheme and dictionaries, which can take over ten seconds), and confirms the scheme can be selected. Blocking call.
         pub fn start(options: &RimeOptions) -> Result<Self, RimeStartError> {
             if STARTED.swap(true, Ordering::SeqCst) {
                 return Err(RimeStartError::AlreadyStarted);
@@ -243,7 +243,7 @@ mod real {
             let shared = as_c(&options.shared_data_dir)?;
             let user = as_c(&options.user_data_dir)?;
             let schema = CString::new(options.schema.as_bytes()).map_err(|_| RimeStartError::BadPath)?;
-            // 日志目录给空串:只写标准错误,不在用户目录里落日志文件。
+            // Empty log directory: write to standard error only; no log file is written in the user directory.
             let log_dir = CString::default();
             let api = api().ok_or(RimeStartError::Init)?;
             let mut traits = Traits {
@@ -260,13 +260,13 @@ mod real {
                 prebuilt_data_dir: std::ptr::null(),
                 staging_dir: std::ptr::null(),
             };
-            // 与 RIME_STRUCT_INIT 一致:data_size 是结构体大小减去 data_size 自己。
+            // Consistent with RIME_STRUCT_INIT: data_size is the struct size minus data_size itself.
             traits.data_size = (size_of::<Traits>() - size_of::<c_int>()) as c_int;
-            // SAFETY: traits 的字符串都以 NUL 结尾并活到本函数结束,librime 在 setup 和 initialize 里复制它们。
+            // SAFETY: the traits strings are NUL-terminated and live until the end of this function; librime copies them in setup and initialize.
             unsafe {
                 (api.setup)(&mut traits);
                 (api.initialize)(&mut traits);
-                // 部署:需要时阻塞到完成。返回值(是否真的部署了)这里用不上。
+                // Deploy: blocks until done when needed. The return value (whether a deploy actually happened) is not used here.
                 if (api.start_maintenance)(Bool::from(options.full_check)) != 0 {
                     (api.join_maintenance_thread)();
                 }
@@ -282,7 +282,7 @@ mod real {
                 ),
                 lock: Mutex::new(()),
             };
-            // 试建一个会话再销毁:部署失败时这里选不上方案,启动阶段就能发现。
+            // Create a trial session and destroy it: if deployment failed, the scheme cannot be selected here, so the failure is caught at startup.
             match ime.create_session() {
                 Some(id) => {
                     ime.destroy_session(id);
@@ -296,7 +296,7 @@ mod real {
             self.lock.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        /// 取全表候选的文字,最多 `max_candidates` 个。调用方持有锁。
+        /// Gets the text of candidates from the full table, up to `max_candidates`. The caller holds the lock.
         fn candidates(&self, id: SessionId) -> Vec<String> {
             let api = self.api;
             let mut it = CandidateListIterator {
@@ -309,7 +309,7 @@ mod real {
                 },
             };
             let mut out = Vec::new();
-            // SAFETY: it 是有效的迭代器结构体;begin 成功后必须用 end 收尾,下面保证了这一点。
+            // SAFETY: it is a valid iterator struct; after a successful begin it must be finished with end, which the code below guarantees.
             unsafe {
                 if (api.candidate_list_begin)(id, &mut it) == 0 {
                     return out;
@@ -325,7 +325,7 @@ mod real {
 
     impl Ime for RimeIme {
         fn software_info(&self) -> crate::software::SoftwareInfo {
-            // SAFETY: get_version 在表的前缀里(表至少到 candidate_list_end);返回 librime 内部的静态字符串,可能为空。
+            // SAFETY: get_version is in the table's prefix (the table reaches at least candidate_list_end); it returns librime's internal static string, which may be empty.
             let version = self
                 .api
                 .get_version
@@ -349,7 +349,7 @@ mod real {
 
         fn create_session(&self) -> Option<u64> {
             let _g = self.guard();
-            // SAFETY: schema 是有效的 C 字符串;选不上方案时销毁刚建的会话。
+            // SAFETY: schema is a valid C string; if the scheme cannot be selected, destroy the session just created.
             unsafe {
                 let id = (self.api.create_session)();
                 if id == 0 {
@@ -365,13 +365,13 @@ mod real {
 
         fn destroy_session(&self, id: u64) {
             let _g = self.guard();
-            // SAFETY: 销毁不存在的会话在 librime 里是无害的。
+            // SAFETY: destroying a nonexistent session is harmless in librime.
             unsafe { (self.api.destroy_session)(id as SessionId) };
         }
 
         fn process_key(&self, id: u64, keycode: u32, mask: u32) -> bool {
             let _g = self.guard();
-            // SAFETY: 纯值参数。
+            // SAFETY: plain value arguments.
             unsafe { (self.api.process_key)(id as SessionId, keycode as c_int, mask as c_int) != 0 }
         }
 
@@ -379,7 +379,7 @@ mod real {
             let _g = self.guard();
             let mut commit = Commit { data_size: 0, text: std::ptr::null_mut() };
             commit.data_size = (size_of::<Commit>() - size_of::<c_int>()) as c_int;
-            // SAFETY: commit 是有效的输出结构体;成功时先复制文字再交还给 librime 释放。
+            // SAFETY: commit is a valid output struct; on success the text is copied first, then handed back to librime to free.
             unsafe {
                 if (self.api.get_commit)(id as SessionId, &mut commit) == 0 {
                     return None;
@@ -415,7 +415,7 @@ mod real {
                 select_labels: std::ptr::null_mut(),
             };
             ctx.data_size = (size_of::<Context>() - size_of::<c_int>()) as c_int;
-            // SAFETY: ctx 是有效的输出结构体;成功时先复制要用的字段再交还给 librime 释放。
+            // SAFETY: ctx is a valid output struct; on success the needed fields are copied first, then handed back to librime to free.
             let (preedit, cursor, sel_start, page_size, composing) = unsafe {
                 if (self.api.get_context)(id, &mut ctx) == 0 {
                     return None;
@@ -443,13 +443,13 @@ mod real {
 
         fn select(&self, id: u64, index: usize) -> bool {
             let _g = self.guard();
-            // SAFETY: 纯值参数。
+            // SAFETY: plain value arguments.
             unsafe { (self.api.select_candidate)(id as SessionId, index) != 0 }
         }
 
         fn clear(&self, id: u64) {
             let _g = self.guard();
-            // SAFETY: 纯值参数。
+            // SAFETY: plain value arguments.
             unsafe { (self.api.clear_composition)(id as SessionId) };
         }
     }
@@ -457,14 +457,14 @@ mod real {
     impl Drop for RimeIme {
         fn drop(&mut self) {
             let _g = self.guard();
-            // SAFETY: 进程里只有这一个实例;调用方已经销毁了自己的会话。
+            // SAFETY: there is only this one instance in the process; the caller has already destroyed its own session.
             unsafe { (self.api.finalize)() };
             STARTED.store(false, Ordering::SeqCst);
         }
     }
 
-    /// 把手写布局对照 C 头文件量出来的数(x86_64,librime 1.16 的 `rime_api.h`,用 `offsetof` 和 `sizeof` 得到)。
-    /// 头文件改了字段顺序或类型,这里不会自动发现:要重新量一次(做法见 README)。
+    /// Numbers obtained by checking the hand-written layout against the C header (x86_64, librime 1.16's `rime_api.h`, using `offsetof` and `sizeof`).
+    /// If the header changes field order or types, this will not be detected automatically: measure again (see README for the method).
     #[cfg(all(test, target_pointer_width = "64"))]
     mod layout {
         use super::*;
@@ -515,7 +515,7 @@ mod real {
 #[cfg(pinshuo_rime)]
 pub use real::RimeIme;
 
-/// 没有 librime 时的占位:不能启动。
+/// Placeholder used when there is no librime: cannot start.
 #[cfg(not(pinshuo_rime))]
 pub struct RimeIme {
     _private: (),

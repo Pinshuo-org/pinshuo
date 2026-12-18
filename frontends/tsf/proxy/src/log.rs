@@ -1,9 +1,9 @@
-//! 日志:只写方法名、状态码、错误码一类的短说明,不含拼音和候选。
+//! Logging: writes only short descriptions such as method names, status codes and error codes; no pinyin or candidates.
 
 pub fn line(level: &str, message: &str) {
     let text = format!("pinshuo-proxy: {level}: {message}\n");
     eprint!("{text}");
-    // 代理由 DLL 在后台拉起,没有控制台:设了 PINSHUO_PROXY_LOG 就把日志追加到这个文件(排查用)。
+    // The proxy is started by the DLL in the background and has no console: if PINSHUO_PROXY_LOG is set, logs are appended to this file (for troubleshooting).
     if let Some(path) = std::env::var_os("PINSHUO_PROXY_LOG") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -16,7 +16,7 @@ pub fn line(level: &str, message: &str) {
         use windows::Win32::System::Diagnostics::Debug::OutputDebugStringA;
         let mut bytes = text.into_bytes();
         bytes.push(0);
-        // SAFETY: bytes 以 NUL 结尾,调用期间有效。
+        // SAFETY: bytes ends with NUL, valid during the call.
         unsafe { OutputDebugStringA(PCSTR(bytes.as_ptr())) };
     }
 }

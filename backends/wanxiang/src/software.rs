@@ -1,22 +1,22 @@
-//! 后端驱动的输入法软件自己的信息:版本、数据版本和取得方式。
+//! Information about the input-method software driven by the backend: version, data version and how they were obtained.
 //!
-//! 它写进能力声明的 `software.pinshuo.dev/*` 注解(见 `protocol/engine/features.md`),和适配程序自己的
-//! `engine_version` 分开。取不到的字段留空,声明里就不写,不写猜的值。
+//! It is written into the capability declaration's `software.pinshuo.dev/*` annotations (see `protocol/engine/features.md`), separate from the adapter program's own
+//! `engine_version`. Fields that cannot be obtained are left empty and omitted from the declaration; no guessed values are written.
 //!
-//! 隐私:这里只读版本号和方案文件头,不读用户词库,不记录输入。
+//! Privacy: this reads only version numbers and scheme file headers; it does not read the user dictionary and does not record input.
 
 use std::path::Path;
 
 use pinshuo_proto::engine::GetCapabilitiesResponse;
 
-/// 输入法软件的信息。三个字段都可以为空。
+/// Information about the input-method software. All three fields may be empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SoftwareInfo {
-    /// 输入法软件的版本。
+    /// Version of the input-method software.
     pub version: Option<String>,
-    /// 输入法所用数据(方案、词库)的版本或指纹。
+    /// Version or fingerprint of the data the IME uses (scheme, dictionary).
     pub data_version: Option<String>,
-    /// 版本是怎么取得的,例如 `librime-api`、`build-time`、`schema-yaml`。
+    /// How the version was obtained, e.g. `librime-api`, `build-time`, `schema-yaml`.
     pub source: Option<String>,
 }
 
@@ -25,7 +25,7 @@ impl SoftwareInfo {
         self.version.is_none() && self.data_version.is_none() && self.source.is_none()
     }
 
-    /// 写进能力声明。空字段不写。
+    /// Written into the capability declaration. Empty fields are not written.
     pub fn apply(&self, caps: GetCapabilitiesResponse) -> GetCapabilitiesResponse {
         caps.with_software_version(self.version.clone().unwrap_or_default())
             .with_software_data_version(self.data_version.clone().unwrap_or_default())
@@ -33,8 +33,8 @@ impl SoftwareInfo {
     }
 }
 
-/// 取 YAML 文本里的 `version`。`indented` 为真取缩进的(方案文件 `schema:` 下的),否则取顶格的(词库文件头的)。
-/// 只看文件开头的 20000 字节,读不到返回 `None`。不是完整的 YAML 解析:方案文件的这一行写法固定。
+/// Takes `version` from YAML text. When `indented` is true, takes the indented one (under the scheme file's `schema:`); otherwise takes the top-level one (in the dictionary file header).
+/// Only looks at the first 20000 bytes of the file; returns `None` if not found. This is not a full YAML parser: the scheme file writes this line in a fixed form.
 pub fn yaml_version(text: &str, indented: bool) -> Option<String> {
     let head = text.get(..text.len().min(20_000)).unwrap_or(text);
     for line in head.lines() {
@@ -45,7 +45,7 @@ pub fn yaml_version(text: &str, indented: bool) -> Option<String> {
         let Some(rest) = line.trim_start().strip_prefix("version:") else {
             continue;
         };
-        // 去掉行尾注释和引号。
+        // Strip the trailing comment and quotes.
         let value = rest.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').trim();
         if !value.is_empty() {
             return Some(value.to_string());
@@ -54,7 +54,7 @@ pub fn yaml_version(text: &str, indented: bool) -> Option<String> {
     None
 }
 
-/// 方案文件里 `dictionary:` 指向的词库名。
+/// Dictionary name that `dictionary:` in the scheme file points to.
 fn dictionary_name(text: &str) -> Option<String> {
     let head = text.get(..text.len().min(200_000)).unwrap_or(text);
     head.lines().find_map(|line| {
@@ -68,9 +68,9 @@ fn read_in(dirs: &[&Path], name: &str) -> Option<String> {
     dirs.iter().find_map(|d| std::fs::read_to_string(d.join(name)).ok())
 }
 
-/// 从 Rime 的用户目录和共享目录里读方案的版本(`<方案>.schema.yaml` 的 `schema/version`)和词库的版本
-/// (方案里 `dictionary:` 指向的 `<词库>.dict.yaml` 的文件头 `version`)。用户目录优先,和 librime 的查找顺序一致。
-/// `data_version` 写成 `方案版本` 或 `方案版本 / 词库版本`;两者读不到都为空。
+/// Reads the scheme version (`schema/version` in `<scheme>.schema.yaml`) and the dictionary version from Rime's user directory and shared directory
+/// (the file-header `version` of the `<dictionary>.dict.yaml` that `dictionary:` in the scheme points to). The user directory takes precedence, matching librime's lookup order.
+/// `data_version` is written as `scheme version` or `scheme version / dictionary version`; both are empty if neither can be read.
 pub fn rime_data_version(user_data_dir: &Path, shared_data_dir: &Path, schema: &str) -> Option<String> {
     let dirs = [user_data_dir, shared_data_dir];
     let schema_text = read_in(&dirs, &format!("{schema}.schema.yaml"))?;
@@ -86,8 +86,8 @@ pub fn rime_data_version(user_data_dir: &Path, shared_data_dir: &Path, schema: &
     }
 }
 
-/// 读一个 `键=值` 的文本文件,键是 `version`、`data-version`、`source`,`#` 开头的行是注释。文件不存在或没有可用的键得 `None`。
-/// 镜像构建时把包管理器里的版本写进这个文件(例如 libime 镜像用 `rpm -q`),运行时读出来;镜像里没有 shell 和 rpm 数据库的读取工具。
+/// Reads a `key=value` text file with keys `version`, `data-version` and `source`; lines starting with `#` are comments. A missing file or no usable keys gives `None`.
+/// At image build time the package-manager version is written into this file (e.g. the libime image uses `rpm -q`) and read at runtime; the image has no shell or rpm database query tools.
 pub fn read_software_file(path: &Path) -> Option<SoftwareInfo> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut info = SoftwareInfo::default();
@@ -111,8 +111,8 @@ pub fn read_software_file(path: &Path) -> Option<SoftwareInfo> {
     (!info.is_empty()).then_some(info)
 }
 
-/// 文件的大小和修改日期(UTC),写成 `dict.qj 41234567 bytes, modified 2026-12-11`。
-/// 它不是内容指纹,只能回答「是不是同一个文件」的大致问题;取不到返回 `None`。
+/// The file's size and modification date (UTC), written as `dict.qj 41234567 bytes, modified 2026-12-11`.
+/// This is not a content fingerprint; it can only roughly answer "is it the same file"; returns `None` if unavailable.
 pub fn file_stamp(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
@@ -121,7 +121,7 @@ pub fn file_stamp(path: &Path) -> Option<String> {
     Some(format!("{name} {} bytes, modified {y:04}-{m:02}-{d:02}", meta.len()))
 }
 
-/// 自 1970-01-01 起的天数转公历年月日(Howard Hinnant 的 civil_from_days)。
+/// Converts days since 1970-01-01 to a Gregorian year, month and day (Howard Hinnant's civil_from_days).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);

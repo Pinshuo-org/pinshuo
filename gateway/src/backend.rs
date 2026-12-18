@@ -1,7 +1,7 @@
-//! 单个后端的连接、能力发现、健康检查和重连。每个后端一个后台任务。
+//! Connection, capability discovery, health checks and reconnection for a single backend. One background task per backend.
 //!
-//! 每一步都有超时:连接、GetCapabilities、GetHealth 超时即视为失败,不无限等待。
-//! 失败后按退避时间重连,直到后端恢复;恢复后重新发现能力并回到可用。
+//! Every step has a timeout: connect, GetCapabilities and GetHealth are treated as failed when they time out, and never wait indefinitely.
+//! After a failure, reconnects with a backoff until the backend recovers; after recovery, capabilities are rediscovered and it returns to available.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,7 +28,7 @@ use crate::route::{Declaration, Observed};
 use crate::status::{Capability, ServiceState, StatusReason};
 use crate::traffic::TrafficSampler;
 
-/// 一次失败的原因和说明。说明不含识别文字或拼音内容。
+/// The reason for one failure, and its explanation. The explanation contains no recognized text or pinyin content.
 #[derive(Debug, Clone)]
 pub(crate) struct Failure {
     pub reason: StatusReason,
@@ -46,26 +46,26 @@ impl Failure {
     pub(crate) fn timeout(limit: Duration) -> Self {
         Self::new(
             StatusReason::Timeout,
-            format!("请求超过 {} 毫秒未返回", limit.as_millis()),
+            format!("request did not return within {} ms", limit.as_millis()),
         )
     }
 
-    /// 把 gRPC 状态转成失败。只记录状态码,不记录后端返回的文字。
+    /// Converts a gRPC status into a failure. Records only the status code, not the text the backend returned.
     pub(crate) fn from_status(status: &Status) -> Self {
         match status.code() {
             Code::DeadlineExceeded => {
-                Self::new(StatusReason::Timeout, "后端返回 DEADLINE_EXCEEDED")
+                Self::new(StatusReason::Timeout, "backend returned DEADLINE_EXCEEDED")
             }
             code if is_transport_code(code) => Self::new(
                 StatusReason::Unreachable,
-                format!("后端连接中断(gRPC {code:?})"),
+                format!("backend connection lost (gRPC {code:?})"),
             ),
-            code => Self::new(StatusReason::Failed, format!("后端返回错误(gRPC {code:?})")),
+            code => Self::new(StatusReason::Failed, format!("backend returned error (gRPC {code:?})")),
         }
     }
 }
 
-/// 这些状态码表示传输层失败:需要断开并重连。
+/// These status codes mean a transport-layer failure: the connection must be dropped and reconnected.
 pub(crate) fn is_transport_code(code: Code) -> bool {
     matches!(
         code,
@@ -73,14 +73,14 @@ pub(crate) fn is_transport_code(code: Code) -> bool {
     )
 }
 
-/// 发现并健康检查都通过后得到的结果。
+/// The result of successful discovery and health check.
 pub(crate) struct Established {
     pub client: EngineServiceClient<Channel>,
     pub declaration: Declaration,
     pub health: Observed,
 }
 
-/// 后端任务主循环。`ready` 在第一次尝试结束时发出(成功或失败),Gateway 启动时等它。
+/// Main loop of the backend task. `ready` is sent when the first attempt ends (success or failure); the Gateway waits for it at startup.
 pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::Sender<()>) {
     let config = inner.config(index);
     let epoch = inner.epoch_counter(index);
@@ -101,13 +101,13 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
                     established.health,
                 );
                 signal(&mut ready);
-                // 健康检查循环:返回时已经记录了断开的原因。
+                // Health-check loop: when it returns, the reason for the disconnect has already been recorded.
                 monitor(&inner, index, &config, client, &wake, supports_vocabulary, supports_resource_usage).await;
             }
             Ok(established) => {
-                // 协议版本不兼容:记录声明和原因,不路由,稍后再试(后端可能被升级)。
+                // Protocol version incompatible: record the declaration and the reason, do not route, and try again later (the backend may have been upgraded).
                 let detail = format!(
-                    "后端 {} 使用引擎协议主版本 {},Gateway 只支持主版本 {}",
+                    "backend {} uses engine protocol major version {}, the Gateway only supports major version {}",
                     established.declaration.engine_id,
                     established.declaration.protocol_version,
                     ENGINE_PROTOCOL_MAJOR
@@ -121,8 +121,8 @@ pub(crate) async fn supervise(inner: Arc<Inner>, index: usize, ready: oneshot::S
     }
 }
 
-/// 连上后在日志里记下后端的声明:引擎、版本、协议、标签、特性,以及声明里不合规范或可疑的地方。
-/// 只有标识、版本和键,没有识别文字和输入内容。Gateway 对声明宽松,有问题只记录,不拒绝后端。
+/// After connecting, records the backend's declaration in the log: engine, version, protocol, labels, features, and anything in the declaration that is non-compliant or suspicious.
+/// Only identifiers, versions and keys; no recognized text or input content. The Gateway is lenient about declarations: problems are only logged, and the backend is not rejected.
 fn log_declaration(id: &str, declaration: &Declaration) {
     let labels = join_pairs(declaration.labels.iter(), "=");
     let features = declaration
@@ -135,10 +135,10 @@ fn log_declaration(id: &str, declaration: &Declaration) {
         .collect::<Vec<_>>()
         .join(",");
     eprintln!(
-        "后端 {id} 已连接:引擎 {},版本 {},协议 {}.{},标签 [{labels}],特性 [{features}]",
+        "backend {id} connected: engine {}, version {}, protocol {}.{}, labels [{labels}], features [{features}]",
         declaration.engine_id,
         if declaration.engine_version.is_empty() {
-            "未报告"
+            "not reported"
         } else {
             &declaration.engine_version
         },
@@ -147,12 +147,12 @@ fn log_declaration(id: &str, declaration: &Declaration) {
     );
     for issue in declaration.issues() {
         let level = match issue.level {
-            Level::Error => "不合规",
-            Level::Warn => "可疑",
+            Level::Error => "non-compliant",
+            Level::Warn => "suspicious",
         };
         match &issue.key {
-            Some(key) => eprintln!("后端 {id} 的声明{level}:{key}:{}", issue.message),
-            None => eprintln!("后端 {id} 的声明{level}:{}", issue.message),
+            Some(key) => eprintln!("backend {id} declaration {level}: {key}: {}", issue.message),
+            None => eprintln!("backend {id} declaration {level}: {}", issue.message),
         }
     }
 }
@@ -166,12 +166,12 @@ fn join_pairs<'a>(pairs: impl Iterator<Item = (&'a String, &'a String)>, sep: &s
 
 fn signal(ready: &mut Option<oneshot::Sender<()>>) {
     if let Some(tx) = ready.take() {
-        // 接收端已经放弃等待时发送失败是正常的,忽略。
+        // The receiver has already given up waiting, so a failed send is normal; ignore it.
         let _ = tx.send(());
     }
 }
 
-/// 周期性健康检查。返回表示连接已不可用(失败已记录),或被调用方报告的断开唤醒。
+/// Periodic health check. Returns when the connection is no longer available (the failure has been recorded), or when woken by a disconnect reported by the caller.
 async fn monitor(
     inner: &Inner,
     index: usize,
@@ -187,10 +187,10 @@ async fn monitor(
     let mut sampler = ResourceSampler::new(supports_resource_usage);
     let mut traffic = TrafficSampler::new(inner.traffic_meter(index));
     loop {
-        // 新连接上先下发一次;之后词表文件变了,下一轮检查时再发。失败不影响连接,稍后重试。
+        // On a new connection, push once first; if the vocabulary file changes later, it is pushed at the next check round. A failure does not affect the connection; try again later.
         vocabulary.sync(inner, &config.id, &mut client, limit).await;
         tokio::select! {
-            // 调用方已经在请求中发现断开,并记录了原因;这里直接退出去重连。
+            // The caller already found the disconnect during a request and recorded the reason; exit here to reconnect.
             _ = wake.notified() => return,
             _ = tokio::time::sleep(interval) => {}
         }
@@ -209,13 +209,13 @@ async fn monitor(
     }
 }
 
-/// 下发失败后,同一份词表再试的最短间隔。
+/// Minimum interval before the same vocabulary is retried after a failed push.
 const VOCABULARY_RETRY: Duration = Duration::from_secs(10);
 
-/// 一条连接上的词表下发状态。连接重建就重新开始(新连接上的后端没有收到过词表)。
+/// Vocabulary push state on one connection. Restarts when the connection is rebuilt (a backend on a new connection has not received the vocabulary yet).
 struct VocabularyPush {
     supported: bool,
-    /// 已经下发成功的词表代号。
+    /// Code of the vocabulary that was pushed successfully.
     pushed: Option<u64>,
     tried: Option<Instant>,
 }
@@ -229,8 +229,8 @@ impl VocabularyPush {
         }
     }
 
-    /// 词表有变化(或这条连接上还没发过)就整表下发。后端没有声明词表能力时什么也不做。
-    /// 日志只记数量和状态,不记词表内容。
+    /// If the vocabulary changed (or was never pushed on this connection), pushes the whole table. Does nothing if the backend did not declare vocabulary support.
+    /// The log records only counts and status, never the vocabulary content.
     async fn sync(
         &mut self,
         inner: &Inner,
@@ -246,7 +246,7 @@ impl VocabularyPush {
             return;
         }
         let phrases = vocabulary.phrases();
-        // 新连接上的后端本来就没有词表:空表不用发。以后变成空表才需要发,让它清掉旧的。
+        // A backend on a new connection has no vocabulary anyway, so an empty table need not be pushed. It only needs pushing when it becomes empty later, so that it clears the old one.
         if phrases.is_empty() && self.pushed.is_none() {
             self.pushed = Some(generation);
             return;
@@ -260,42 +260,42 @@ impl VocabularyPush {
         match reply.map(|reply| reply.outcome) {
             Ok(Some(set_vocabulary_response::Outcome::Result(result))) => {
                 self.pushed = Some(generation);
-                // 成功了:下一次词表变化立刻再发。重试间隔只管失败之后。
+                // Succeeded: the next vocabulary change is pushed right away. The retry interval applies only after failures.
                 self.tried = None;
                 eprintln!(
-                    "后端 {id} 词表已下发:{count} 条,后端采用 {} 条",
+                    "backend {id} vocabulary pushed: {count} entries, backend adopted {}",
                     result.accepted
                 );
             }
             Ok(Some(set_vocabulary_response::Outcome::Error(error))) => {
-                eprintln!("后端 {id} 拒绝了词表(错误码 {})", error.code);
+                eprintln!("backend {id} rejected the vocabulary (error code {})", error.code);
             }
-            Ok(None) => eprintln!("后端 {id} 词表下发没有返回结果"),
-            Err(failure) => eprintln!("后端 {id} 词表下发失败:{}", failure.detail),
+            Ok(None) => eprintln!("backend {id} vocabulary push returned no result"),
+            Err(failure) => eprintln!("backend {id} vocabulary push failed: {}", failure.detail),
         }
     }
 }
 
-/// 只做一次能力发现:连上、读声明、断开。自动登记(`gateway.discover`,决策 0029)用它在启动时看一眼
-/// 一个后端声明了什么。不做健康检查,不保留连接;连接和读取共用 `limit` 作为各自的超时。
+/// Discovery only, once: connect, read the declaration, disconnect. Automatic registration (`gateway.discover`, decision 0029) uses it at startup to look at
+/// what a backend declares. No health check, and no connection is kept; connecting and reading share `limit` as each one's timeout.
 pub(crate) async fn probe(
     address: &BackendAddress,
     limit: Duration,
 ) -> Result<GetCapabilitiesResponse, Failure> {
-    // 探测用的连接不计入任何后端的代数。
+    // Connections used for probing are not counted in any backend's generation.
     let epoch = Arc::new(AtomicU64::new(0));
     let channel = match tokio::time::timeout(limit, connect(address, epoch)).await {
         Ok(Ok(channel)) => channel,
         Ok(Err(detail)) => {
             return Err(Failure::new(
                 StatusReason::Unreachable,
-                format!("无法连接后端:{detail}"),
+                format!("cannot connect to backend: {detail}"),
             ))
         }
         Err(_) => {
             return Err(Failure::new(
                 StatusReason::Timeout,
-                format!("连接后端超过 {} 毫秒", limit.as_millis()),
+                format!("connecting to backend took over {} ms", limit.as_millis()),
             ))
         }
     };
@@ -303,7 +303,7 @@ pub(crate) async fn probe(
     bounded(limit, client.get_capabilities(GetCapabilitiesRequest {})).await
 }
 
-/// 建立连接、发现能力、做一次健康检查。每一步都有超时。
+/// Establishes the connection, discovers capabilities, and does one health check. Every step has a timeout.
 async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Established, Failure> {
     let channel = match tokio::time::timeout(
         config.connect_timeout(),
@@ -315,13 +315,13 @@ async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Est
         Ok(Err(detail)) => {
             return Err(Failure::new(
                 StatusReason::Unreachable,
-                format!("无法连接后端:{detail}"),
+                format!("cannot connect to backend: {detail}"),
             ))
         }
         Err(_) => {
             return Err(Failure::new(
                 StatusReason::Timeout,
-                format!("连接后端超过 {} 毫秒", config.connect_timeout_ms),
+                format!("connecting to backend took over {} ms", config.connect_timeout_ms),
             ))
         }
     };
@@ -337,7 +337,7 @@ async fn establish(config: &BackendConfig, epoch: &Arc<AtomicU64>) -> Result<Est
     })
 }
 
-/// 一次健康检查的结果:映射后的状态,加上后端带回的原始资源读数(没有就是 `None`)。
+/// The result of one health check: the mapped state, plus the raw resource reading the backend returned (`None` if there is none).
 struct Checked {
     observed: Observed,
     usage: Option<ResourceUsage>,
@@ -355,7 +355,7 @@ async fn check_health(
     })
 }
 
-/// 等待一次 gRPC 调用,最多 `limit`。超时和状态错误都转成失败。
+/// Waits for one gRPC call, up to `limit`. Timeouts and status errors are both converted into failures.
 async fn bounded<T>(
     limit: Duration,
     call: impl Future<Output = Result<Response<T>, Status>>,
@@ -367,8 +367,8 @@ async fn bounded<T>(
     }
 }
 
-/// 从声明读出 Gateway 用得到的部分。宽松:不认识的键、不认识的修订号都忽略,
-/// 只有协议主版本不同才会在之后被判为不兼容(见 `Declaration::compatible`)。
+/// Reads out the parts the Gateway needs from a declaration. Lenient: unknown keys and unknown revision numbers are ignored,
+/// and only a different protocol major version makes it later judged incompatible (see `Declaration::compatible`).
 fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Failure> {
     let capabilities = response
         .capabilities()
@@ -394,7 +394,7 @@ fn declaration_from(response: GetCapabilitiesResponse) -> Result<Declaration, Fa
     })
 }
 
-/// 把健康响应映射成对外状态。无法识别的取值按不可用处理,不假定就绪。
+/// Maps a health response into the status shown externally. Unrecognized values are treated as unavailable, not assumed ready.
 fn observe_health(response: GetHealthResponse) -> Observed {
     let reason = reason_of(response.reason);
     match HealthState::try_from(response.state) {
@@ -422,7 +422,7 @@ fn observe_health(response: GetHealthResponse) -> Observed {
         _ => Observed {
             state: ServiceState::Unavailable,
             reason: StatusReason::Other,
-            detail: "后端返回了未知的健康状态".to_string(),
+            detail: "backend returned an unknown health state".to_string(),
             resources: None,
             traffic: None,
         },
@@ -440,11 +440,11 @@ fn reason_of(raw: i32) -> StatusReason {
     }
 }
 
-/// 建立传输连接。错误信息只说明原因,不含后端返回的内容。
+/// Establishes the transport connection. Error messages state only the cause, not content returned by the backend.
 ///
-/// 连接器自己建立 TCP 或 Unix socket 连接(而不是交给 tonic 的默认连接器),每成功建立一条新连接,
-/// `epoch` 加一(见 `Link::epoch`)。tonic 在连接断开后会再次调用连接器,所以每次透明重连都会被计数。
-/// TCP 连接与 tonic 默认行为一致:关闭 Nagle(`TCP_NODELAY`)。
+/// The connector itself establishes the TCP or Unix socket connection (rather than handing it to tonic's default connector); each time a new connection is successfully established,
+/// `epoch` increases by one (see `Link::epoch`). tonic calls the connector again after a connection drops, so every transparent reconnect is counted.
+/// TCP connections behave the same as tonic's default: Nagle is turned off (`TCP_NODELAY`).
 async fn connect(address: &BackendAddress, epoch: Arc<AtomicU64>) -> Result<Channel, String> {
     match address {
         BackendAddress::Tcp { host, port } => {
@@ -488,7 +488,7 @@ async fn connect(address: &BackendAddress, epoch: Arc<AtomicU64>) -> Result<Chan
     }
 }
 
-/// 指数退避:首次等待 `initial`,之后翻倍,上限 `max`。连接成功后重置。
+/// Exponential backoff: the first wait is `initial`, then it doubles, capped at `max`. Reset after a successful connection.
 struct Backoff {
     initial: Duration,
     max: Duration,

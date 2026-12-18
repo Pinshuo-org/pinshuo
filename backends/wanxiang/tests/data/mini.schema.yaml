@@ -1,4 +1,4 @@
-# 测试用的最小拼音方案:只够验证后端对 librime 的用法,不是万象。
+# A minimal test pinyin scheme: just enough to verify the backend's use of librime, not Wanxiang.
 schema:
   schema_id: mini
   name: 测试拼音

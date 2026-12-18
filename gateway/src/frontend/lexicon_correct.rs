@@ -1,13 +1,13 @@
-//! 句内修正(决策 0044):融合出来的整句候选里,字母和个人词库条目一致、写法不同的一段,换成词库的写法。
+//! In-sentence correction (decision 0044): within a whole-sentence candidate produced by fusion, a span whose letters match a personal lexicon entry but whose written form differs is replaced by the lexicon's written form.
 //!
-//! 例:预编辑 `dongbeihuanyingni`,引擎投票的结果是 `冬北欢迎你`,词库里 `dongbei → 东北` 选过几次。
-//! 修正得到 `东北欢迎你`,作为**新候选**放在 `冬北欢迎你` 之后;词库得分不低于首位阈值时才取代它。
+//! Example: pre-edit `dongbeihuanyingni`, the engine vote gives `冬北欢迎你`, and the lexicon has `dongbei → 东北` chosen several times.
+//! The correction gives `东北欢迎你`, placed **as a new candidate** after `冬北欢迎你`; it replaces it only when the lexicon score is not below the top-position threshold.
 //!
-//! 判定看用户**敲过的字母**:词库条目的字母必须原样出现在当前预编辑里,而且前后都落在候选的字边界上、
-//! 覆盖的字数等于条目文字的字数。所以是"同样的字母上,你以前选的是另一个写法",不是按读音相近去猜(语音那边的
-//! 0036 才需要近音匹配)。候选文字按无声调拼音换算字边界,多音字取 crate 的第一个读音:读错只会不修正,不会改错。
+//! The decision looks at the **letters the user typed**: the lexicon entry's letters must appear verbatim in the current pre-edit, with both ends on character boundaries of the candidate,
+//! and the number of characters covered must equal the number of characters in the entry. So it means "on the same letters, you chose a different written form before", not a guess from similar sounds (near-sound matching is for the speech side, see
+//! 0036). Candidate text is mapped to character boundaries using toneless pinyin; a polyphonic character takes the crate's first reading. A misreading only causes no correction, never a wrong one.
 //!
-//! 纯逻辑,不碰会话和后端;只改文字,不改投票结果的顺序。日志里不出现词库的文字。
+//! Pure logic: does not touch sessions or backends, and only changes text, not the order of the vote result. The lexicon's text never appears in logs.
 
 use pinyin::ToPinyin;
 
@@ -16,23 +16,23 @@ use super::pinyin_merge::Merged;
 use super::pinyin_multi::letters;
 use crate::lexicon::{Lexicon, Span};
 
-/// 每次组合最多加几个修正候选。
+/// At most this many correction candidates are added per composition.
 pub(super) const CORRECTION_LIMIT: usize = 3;
 
-/// 一个修正的结果:新文字,和用到的条目里最低的得分。
+/// Result of a correction: the new text, and the lowest score among the entries used.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Corrected {
     pub text: String,
     pub score: f64,
 }
 
-/// 候选文字和预编辑字母的对齐:每个字从第几个字母开始(最后多一项,等于字母总数)。
+/// Alignment of candidate text with pre-edit letters: the letter index where each character starts (one extra item at the end, equal to the total letter count).
 struct Aligned {
     chars: Vec<char>,
     starts: Vec<usize>,
 }
 
-/// 候选里每个字都要有拼音,而且拼音连起来正好是预编辑的字母;否则不对齐(含英文、符号、多音字读错),不修正。
+/// Every character in the candidate must have a pinyin, and the pinyins joined together must exactly equal the pre-edit letters; otherwise it is not aligned (this covers English, symbols and misread polyphones) and no correction is made.
 fn align(candidate: &str, wanted: &str) -> Option<Aligned> {
     let mut chars = Vec::new();
     let mut starts = Vec::new();
@@ -50,8 +50,8 @@ fn align(candidate: &str, wanted: &str) -> Option<Aligned> {
     (joined == wanted).then_some(Aligned { chars, starts })
 }
 
-/// 用 `spans`(得分从高到低)修正一个整句候选。没有可改的返回 `None`。
-/// 高分条目先占位;已经是词库写法的一段也占位,不让低分条目改它。
+/// Corrects a whole-sentence candidate using `spans` (sorted by score, high to low). Returns `None` if nothing can be changed.
+/// High-scoring entries claim their positions first; a span already in the lexicon's written form also claims its position, so a low-scoring entry cannot change it.
 pub(super) fn correct(candidate: &str, wanted: &str, spans: &[Span]) -> Option<Corrected> {
     let aligned = align(candidate, wanted)?;
     let mut used = vec![false; aligned.chars.len()];
@@ -99,9 +99,9 @@ pub(super) fn correct(candidate: &str, wanted: &str, spans: &[Span]) -> Option<C
     Some(Corrected { text, score })
 }
 
-/// 在融合并重排之后、截断之前调用:给第 1 页里的整句候选各加一个修正候选。
-/// 修正候选放在原候选之后;只有原候选是第一项、并且修正用到的条目得分都不低于首位阈值时,才排到它前面。
-/// 补入的候选(没有引擎来源)不再被修正;引擎已经给出同样文字的不重复加。
+/// Called after fusion and reranking, before truncation: adds one correction candidate to each whole-sentence candidate on page 1.
+/// Correction candidates go after the original candidates; one is ranked ahead only when the original candidate is first and every entry the correction uses has a score not below the top-position threshold.
+/// Injected candidates (no engine source) are no longer corrected; a text the engine already gave is not added again.
 pub(super) fn apply(lexicon: &Lexicon, preedit: &str, merged: &mut Vec<Merged>, now: u64) {
     let settings = lexicon.settings();
     if !settings.correct {
@@ -136,7 +136,7 @@ pub(super) fn apply(lexicon: &Lexicon, preedit: &str, merged: &mut Vec<Merged>, 
             break;
         }
     }
-    // 从后往前插,前面的下标不受影响。
+    // Insert from back to front, so the earlier indexes are unaffected.
     for (i, candidate) in made.into_iter().rev() {
         let at = if i == 0 && candidate.score >= settings.first_threshold {
             0
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn replaces_the_same_letters_written_another_way() {
         let spans = [span("dongbei", "东北", 3.0)];
-        let done = correct("冬北欢迎你", "dongbeihuanyingni", &spans).expect("应修正");
+        let done = correct("冬北欢迎你", "dongbeihuanyingni", &spans).expect("should correct");
         assert_eq!(done.text, "东北欢迎你");
         assert_eq!(done.score, 3.0);
     }
@@ -170,15 +170,15 @@ mod tests {
     #[test]
     fn works_in_the_middle_and_at_the_end() {
         let spans = [span("huanying", "欢迎", 3.0), span("ni", "你们", 3.0)];
-        // `ni` 只覆盖一个字,条目是两个字,字数对不上,不改;`huanying` 在中间,改。
-        let done = correct("东北换影你", "dongbeihuanyingni", &spans).expect("应修正");
+        // `ni` covers only one character but the entry has two, so the counts do not match and it is not changed; `huanying` is in the middle and is changed.
+        let done = correct("东北换影你", "dongbeihuanyingni", &spans).expect("should correct");
         assert_eq!(done.text, "东北欢迎你");
         let tail = correct(
             "北京欢迎泥们",
             "beijinghuanyingnimen",
             &[span("nimen", "你们", 3.0)],
         )
-        .expect("应修正");
+        .expect("should correct");
         assert_eq!(tail.text, "北京欢迎你们");
     }
 
@@ -190,14 +190,14 @@ mod tests {
 
     #[test]
     fn letters_must_sit_on_character_boundaries() {
-        // `ongbei` 在字母上出现,但不在字的边界上。
+        // `ongbei` appears in the letters, but not on a character boundary.
         let spans = [span("ongbei", "东北", 3.0)];
         assert_eq!(correct("冬北欢迎你", "dongbeihuanyingni", &spans), None);
     }
 
     #[test]
     fn character_count_must_match_the_entry() {
-        // 条目是三个字,而这段字母在候选里只有两个字。
+        // The entry has three characters, but this run of letters covers only two characters in the candidate.
         let spans = [span("dongbei", "东北大", 3.0)];
         assert_eq!(correct("冬北欢迎你", "dongbeihuanyingni", &spans), None);
     }
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn candidates_that_do_not_line_up_are_skipped() {
         let spans = [span("dongbei", "东北", 3.0)];
-        // 含英文;读音和预编辑对不上(这里候选是别的字母的句子)。
+        // Contains English; the pronunciation does not match the pre-edit (here the candidate is a sentence of different letters).
         assert_eq!(correct("冬北ok", "dongbeiok", &spans), None);
         assert_eq!(correct("冬北欢迎你", "dongbeihuanyingma", &spans), None);
         assert_eq!(correct("", "dongbei", &spans), None);
@@ -218,8 +218,8 @@ mod tests {
             span("beihuan", "背欢", 2.0),
             span("ni", "尼", 2.5),
         ];
-        // `ni` 是一个字,条目也是一个字:可以改。`beihuan` 和已占位的 `东北欢迎` 重叠,不改。
-        let done = correct("冬北欢迎你", "dongbeihuanyingni", &spans).expect("应修正");
+        // `ni` is one character and the entry is one character: can change. `beihuan` overlaps the already-claimed `东北欢迎`, so it is not changed.
+        let done = correct("冬北欢迎你", "dongbeihuanyingni", &spans).expect("should correct");
         assert_eq!(done.text, "东北欢迎尼");
         assert_eq!(done.score, 2.5);
     }
@@ -228,9 +228,9 @@ mod tests {
     fn umlaut_letters_line_up() {
         let spans = [span("lvse", "绿色", 3.0)];
         let done = correct("旅社好", "lvsehao", &spans);
-        // 旅社 读 lv she,不是 lv se:对不齐,不修正。
+        // 旅社 is read lv she, not lv se: misaligned, not corrected.
         assert_eq!(done, None);
-        let done = correct("虑色好", "lvsehao", &spans).expect("应修正");
+        let done = correct("虑色好", "lvsehao", &spans).expect("should correct");
         assert_eq!(done.text, "绿色好");
     }
 }

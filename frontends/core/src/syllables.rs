@@ -1,8 +1,8 @@
-//! 拼音音节表和本地切分(决策 0046):把一串字母切成音节,并在选中的中文文字和字母之间按"一个汉字一个音节"对齐。
+//! Pinyin syllable table and local segmentation (decision 0046 / ADR 0046): splits a string of letters into syllables, and aligns the selected Chinese text with the letters, one character to one syllable.
 //!
-//! 纯逻辑,没有 I/O,不依赖输入法框架和后端。切分只用来**画块和定位**(点哪个字、改哪几个字母);候选从哪里来、
-//! 排哪个在前仍由后端和 Gateway 决定。音节表是不带声调的标准拼音音节(`ü` 写成 `v`,`lue`、`nue` 两种写法都收),
-//! 去掉了几个极罕见、只会造成误切的音节(`din`、`fiao`、`wong`)。
+//! Pure logic, no I/O, does not depend on the input framework or backends. Segmentation is used only for **drawing blocks and locating** (which character was clicked, which letters to change); where candidates come from and which comes first
+//! is still decided by the backend and the Gateway. The syllable table is the standard toneless pinyin syllables (`ü` written as `v`; both `lue` and `nue` spellings are accepted),
+//! with a few extremely rare syllables that only cause wrong splits removed (`din`, `fiao`, `wong`).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -48,23 +48,23 @@ fn prefixes() -> &'static HashSet<&'static str> {
     })
 }
 
-/// 最长的音节有 6 个字母(`chuang`、`shuang`、`zhuang`)。
+/// The longest syllable has 6 letters (`chuang`, `shuang`, `zhuang`).
 const MAX_SYLLABLE: usize = 6;
 
 pub fn is_syllable(s: &str) -> bool {
     table().contains(s)
 }
 
-/// `s` 是某个音节的前缀(含完整音节本身):用户还在打这个音节。
+/// `s` is a prefix of some syllable (including the complete syllable itself): the user is still typing this syllable.
 pub fn is_syllable_prefix(s: &str) -> bool {
     prefixes().contains(s)
 }
 
-/// 切分结果:完整音节的字节范围(按顺序,首尾相接),加一个还没打完的尾巴(可能为空)。
+/// Segmentation result: byte ranges of the complete syllables (in order, back to back), plus an unfinished tail (possibly empty).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Split {
     pub syllables: Vec<Range<usize>>,
-    /// 不属于任何完整音节的结尾:打了一半的音节(`sh`),或根本不是拼音。空范围表示没有。
+    /// The ending that is part of no complete syllable: a half-typed syllable (`sh`), or not pinyin at all. An empty range means none.
     pub tail: Range<usize>,
 }
 
@@ -78,7 +78,7 @@ fn all_lowercase(letters: &str) -> bool {
     letters.bytes().all(|b| b.is_ascii_lowercase())
 }
 
-/// 可达表:`reach[pos][k]` 为真,当且仅当从 `pos` 起恰好用 `k` 个音节能走到 `letters` 的末尾。
+/// Reachability table: `reach[pos][k]` is true if and only if, starting at `pos`, exactly `k` syllables reach the end of `letters`.
 fn reach_table(letters: &str, max_k: usize) -> Vec<Vec<bool>> {
     let n = letters.len();
     let mut reach = vec![vec![false; max_k + 1]; n + 1];
@@ -98,8 +98,8 @@ fn reach_table(letters: &str, max_k: usize) -> Vec<Vec<bool>> {
     reach
 }
 
-/// 在可达表上走一条路径:每一步取最长的、还能走通的音节(与常见输入法"最长优先"的习惯一致)。
-/// 调用方保证 `reach[0][k]` 为真。
+/// Walks one path over the reachability table: at each step takes the longest syllable that still leads to the end (consistent with the common "longest first" habit of input methods).
+/// The caller guarantees that `reach[0][k]` is true.
 fn walk(letters: &str, reach: &[Vec<bool>], mut k: usize) -> Vec<Range<usize>> {
     let n = letters.len();
     let mut pos = 0;
@@ -116,7 +116,7 @@ fn walk(letters: &str, reach: &[Vec<bool>], mut k: usize) -> Vec<Range<usize>> {
     out
 }
 
-/// 恰好切成 `count` 个音节;没有这样的切法返回 `None`。`letters` 只能含小写字母。
+/// Splits into exactly `count` syllables; returns `None` if there is no such split. `letters` may only contain lowercase letters.
 pub fn split_exact(letters: &str, count: usize) -> Option<Vec<Range<usize>>> {
     if count == 0 || letters.is_empty() || !all_lowercase(letters) {
         return None;
@@ -125,9 +125,9 @@ pub fn split_exact(letters: &str, count: usize) -> Option<Vec<Range<usize>>> {
     reach[0][count].then(|| walk(letters, &reach, count))
 }
 
-/// 最佳切分:整串能切成音节时,取音节最少的切法(`xian` 是一个音节而不是 `xi an`),同样少时最长优先;
-/// 整串切不完时,把结尾的 1 到 6 个字母当作没打完的音节(`nihaosh` 的 `sh`),前面照切;都不行,整串是尾巴。
-/// 输入含 a 到 z 以外的字符时整串是尾巴。
+/// Best segmentation: when the whole string can be split into syllables, takes the split with the fewest syllables (`xian` is one syllable, not `xi an`), and the longest-first split when tied;
+/// when the whole string cannot be split, the trailing 1 to 6 letters are treated as an unfinished syllable (the `sh` of `nihaosh`) and the rest is split as usual; if neither works, the whole string is the tail.
+/// If the input contains characters outside a to z, the whole string is the tail.
 pub fn split(letters: &str) -> Split {
     let n = letters.len();
     if n == 0 {
@@ -165,7 +165,7 @@ pub fn split(letters: &str) -> Split {
     }
 }
 
-/// 文字非空且全是汉字。
+/// The text is non-empty and consists only of Chinese characters.
 pub fn all_han(text: &str) -> bool {
     !text.is_empty() && text.chars().all(is_han)
 }
@@ -174,17 +174,17 @@ fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2a6df)
 }
 
-/// 一个汉字和它对应的字母。
+/// A Chinese character and its corresponding letters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
-    /// 在候选文字里的字节范围(正好一个汉字)。
+    /// Byte range within the candidate text (exactly one character).
     pub text: Range<usize>,
-    /// 在字母串里的字节范围(正好一个音节)。
+    /// Byte range within the letter string (exactly one syllable).
     pub letters: Range<usize>,
 }
 
-/// 把选中的候选文字和字母对齐:`text` 全是汉字、有 N 个字,`letters` 恰好能切成 N 个音节时,一个字对一个音节。
-/// 否则(含标点、英文、预测补全出来的更长的词、儿化等音节数对不上的情况)返回 `None`,调用方把这一段当整块。
+/// Aligns the selected candidate text with the letters: when `text` is all Chinese characters, N of them, and `letters` splits into exactly N syllables, one character corresponds to one syllable.
+/// Otherwise (including punctuation, English, a longer word from prediction completion, erhua, or any case where the syllable count does not match) returns `None`, and the caller treats the segment as one block.
 pub fn align(letters: &str, text: &str) -> Option<Vec<Chunk>> {
     let count = text.chars().count();
     if count == 0 || !text.chars().all(is_han) {
@@ -244,7 +244,7 @@ mod tests {
     fn prefers_fewer_syllables_then_longest_first() {
         let l = "xian";
         assert_eq!(pieces(l, &split(l).syllables), ["xian"]);
-        let l = "fangan"; // fang an 和 fan gan 一样多,最长优先取 fang an
+        let l = "fangan"; // fang an and fan gan have the same count; the longest-first rule picks fang an
         assert_eq!(pieces(l, &split(l).syllables), ["fang", "an"]);
     }
 
@@ -334,7 +334,7 @@ mod tests {
         assert!(align("nihao", "你好a").is_none());
         assert!(align("nihao", "你好!").is_none());
         assert!(align("nihao", "").is_none());
-        assert!(align("nihao", "你好吗啊").is_none()); // 预测补全:字比音节多(nihao 最多切成 ni ha o 三个)
+        assert!(align("nihao", "你好吗啊").is_none()); // prediction completion: more characters than syllables (nihao splits into at most ni ha o, three)
         assert!(align("nihao", "你").is_none());
         assert!(align("ni3", "你").is_none());
     }

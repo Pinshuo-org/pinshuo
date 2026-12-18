@@ -1,11 +1,11 @@
-# 拼说青简后端(原型)。独立的 Cargo 工作区,不属根工作区:
-# 它链接青简的 Core(qingjian-core,GPL-3.0-or-later),整个二进制按 GPL-3.0-or-later 分发,
-# 不能和根工作区(Apache-2.0)的成员混在同一个可执行文件的发行里。见 README.md 的"许可证"。
+# Pinshuo Qingjian backend (prototype). An independent Cargo workspace, not part of the root workspace:
+# it links Qingjian's Core (qingjian-core, GPL-3.0-or-later), so the whole binary is distributed under GPL-3.0-or-later,
+# and it cannot ship in the same executable as the root workspace's members (Apache-2.0). See "License" in README.md.
 [workspace]
 
 [package]
 name = "pinshuo-backend-qingjian"
-description = "拼说青简后端:qingjian-core 驱动,只声明拼音能力,协议层复用万象后端。"
+description = "Pinshuo Qingjian backend: driven by qingjian-core, declares only the pinyin capability; the protocol layer reuses the wanxiang backend."
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -20,10 +20,10 @@ name = "pinshuo-backend-qingjian"
 path = "src/main.rs"
 
 [dependencies]
-# 协议层(gRPC 服务、会话、候选快照)直接复用万象后端的库,这里只实现它的 `Ime` 接口。
+# The protocol layer (gRPC service, sessions, candidate snapshots) reuses the wanxiang backend library directly; this crate only implements its `Ime` interface.
 pinshuo-backend-wanxiang = { path = "../wanxiang" }
-# 青简 Core:源码由 Containerfile 或 scripts/fetch-qingjian.sh 按 QINGJIAN_REF 检出到 backends/qingjian-src(已忽略,不提交)。
-# 不能放在本目录下面:路径依赖落在工作区目录里会被当成本工作区的成员,青简 Core 就继承不到它自己工作区的 [workspace.package]。
+# Qingjian Core: the source is checked out to backends/qingjian-src (ignored, not committed) at QINGJIAN_REF by the Containerfile or scripts/fetch-qingjian.sh.
+# It cannot live below this directory: a path dependency inside the workspace directory would be treated as a member of this workspace, and Qingjian Core would not inherit its own workspace's [workspace.package].
 qingjian-core = { path = "../qingjian-src/crates/qingjian-core" }
 qingjian-dictionary = { path = "../qingjian-src/crates/qingjian-dictionary" }
 clap = { version = "4", features = ["derive"] }
@@ -32,8 +32,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time",
 [dev-dependencies]
 tempfile = "3"
 
-# 容器镜像用的构建配置(Containerfile 用 --profile container)。独立工作区不继承根的 profile,所以这里也要写。
-# 只用于镜像:去掉符号、链接时优化,二进制明显变小。不改 release。
+# Build profile for the container image (the Containerfile uses --profile container). An independent workspace does not inherit the root's profile, so it is written here too.
+# For the image only: strip symbols and enable link-time optimization, so the binary is noticeably smaller. release is unchanged.
 [profile.container]
 inherits = "release"
 strip = true

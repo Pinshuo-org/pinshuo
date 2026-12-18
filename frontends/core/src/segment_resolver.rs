@@ -1,15 +1,15 @@
-//! 流式分段输入的解析器:把 [`SegmentedInput`](crate::segment_input::SegmentedInput) 的解析请求发给 Gateway
-//! (`PinyinResolve`、`PinyinResolveCancel`,决策 0021 第 9 条)。结果不经这里:它们是 `PinyinEvents` 里的
-//! `segment_resolved` 事件,由拼音控制器收到后交给 `SegmentedInput::resolved`。
+//! Resolver for streaming segmented input: sends the [`SegmentedInput`](crate::segment_input::SegmentedInput) resolve requests to the Gateway
+//! (`PinyinResolve`, `PinyinResolveCancel`; decision 0021 / ADR 0021, item 9). Results do not pass through here: they are the `segment_resolved` events in `PinyinEvents`, which the pinyin controller receives and hands to
+//! `SegmentedInput::resolved`.
 //!
-//! 按键不等任何往返(决策 0021 第 1 条):`resolve`、`cancel` 只把请求放进队列就返回,由运行时上的一个后台任务
-//! 按放入的顺序逐个发出(顺序保证同一段的新修订总在旧修订之后到达)。发送失败不影响输入,只记数([`ResolverStats`]),
-//! 那一段会一直显示字母,直到用户再编辑它。
+//! Key presses wait for no round trip (decision 0021 / ADR 0021, item 1): `resolve` and `cancel` only put the request in a queue and return; a background task on the runtime sends them one by one
+//! in the order they were queued (this guarantees that a new revision of a segment always arrives after the old one). A send failure does not affect input; it is only counted ([`ResolverStats`]),
+//! and that segment keeps showing letters until the user edits it again.
 //!
-//! 一个特例:Gateway 在会话的 `PinyinEvents` 流还没登记好时拒绝请求(`INVALID_REQUEST`)。流是第一个字母时才在后台开的,
-//! 登记晚几毫秒是常态,所以对这个错误稍等再试几次(最多约 1 秒),其余错误不重试。
+//! One special case: the Gateway rejects requests (`INVALID_REQUEST`) while the session's `PinyinEvents` stream is not yet registered. The stream is opened in the background on the first letter,
+//! so registering a few milliseconds late is normal. For this error the resolver waits briefly and retries a few times (about 1 second at most); other errors are not retried.
 //!
-//! 线程:`SegmentResolver` 的方法在主线程上调用;后台任务跑在 [`runtime`](crate::connection::runtime) 上。
+//! Threading: `SegmentResolver`'s methods are called on the main thread; the background task runs on [`runtime`](crate::connection::runtime).
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,12 +24,12 @@ use crate::segment_input::SegmentResolver;
 use crate::segments::SegmentId;
 use crate::session::GatewaySession;
 
-/// Gateway 一段最多接受的字母数(`gateway/src/frontend/pinyin_segments.rs` 的 `MAX_LETTERS`,协议文档写 1 到 64)。
-/// 更长的段 Gateway 一定回 `INVALID_REQUEST`,而下面的重试把这个错误当成"流还没登记好",
-/// 一个请求会白白堵住后台队列约 1 秒,所以超长的段不发请求:它保持显示字母,字母一个不少,删回上限以内会重新解析。
+/// Maximum number of letters the Gateway accepts for one segment (`MAX_LETTERS` in `gateway/src/frontend/pinyin_segments.rs`; the protocol document says 1 to 64).
+/// For a longer segment the Gateway always returns `INVALID_REQUEST`, and the retry below treats that error as "the stream is not registered yet";
+/// one request would then block the background queue for about 1 second for nothing. So an over-long segment sends no request: it keeps showing letters (none lost), and is resolved again when deleted back within the limit.
 pub const MAX_RESOLVE_LETTERS: usize = 64;
 
-/// 流还没登记好时的重试:次数和间隔。
+/// Retry for when the stream is not yet registered: count and interval.
 const NOT_READY_RETRIES: u32 = 20;
 const NOT_READY_WAIT: Duration = Duration::from_millis(50);
 
@@ -38,7 +38,7 @@ enum Command {
     Cancel(pb::PinyinResolveCancelRequest),
 }
 
-/// 发送情况的计数(测试和诊断用)。
+/// Send counts (for tests and diagnostics).
 #[derive(Default)]
 pub struct ResolverStats {
     sent: AtomicUsize,
@@ -46,12 +46,12 @@ pub struct ResolverStats {
 }
 
 impl ResolverStats {
-    /// Gateway 已确认收到的请求数(解析和取消)。
+    /// Number of requests the Gateway has confirmed received (resolve and cancel).
     pub fn sent(&self) -> usize {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// 没有送达或被拒绝的请求数。
+    /// Number of requests not delivered or rejected.
     pub fn failed(&self) -> usize {
         self.failed.load(Ordering::SeqCst)
     }
@@ -87,11 +87,11 @@ impl SegmentResolver for GatewayResolver {
         let session_id = self.session.id();
         if session_id.is_empty() {
             self.stats.failed.fetch_add(1, Ordering::SeqCst);
-            return; // 没有会话:控制器应当先打开它,这里不猜
+            return; // No session: the controller should open it first; nothing is guessed here
         }
         if letters.len() > MAX_RESOLVE_LETTERS {
             self.stats.failed.fetch_add(1, Ordering::SeqCst);
-            return; // 超长:见 MAX_RESOLVE_LETTERS
+            return; // Too long: see MAX_RESOLVE_LETTERS
         }
         let _ = self.queue.send(Command::Resolve(pb::PinyinResolveRequest {
             session_id,

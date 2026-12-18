@@ -165,7 +165,7 @@ code {
   font-size: 0.92rem;
 }
 
-/* 顶部实验室横幅与范围切换 */
+/* Top lab banner and range switch */
 .top {
   display: flex;
   flex-wrap: wrap;
@@ -263,7 +263,7 @@ code {
   outline-offset: 2px;
 }
 
-/* 状态提示 */
+/* Status notices */
 .notice {
   display: flex;
   align-items: flex-start;
@@ -306,7 +306,7 @@ code {
   color: var(--muted);
 }
 
-/* 指标卡片网格 */
+/* Metric card grid */
 .tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
@@ -408,7 +408,7 @@ code {
   font-size: 0.84rem;
 }
 
-/* 图表区 */
+/* Chart area */
 .chart {
   margin: 0;
   background: var(--surface);
@@ -516,7 +516,7 @@ code {
   opacity: 0.85;
 }
 
-/* 分布统计 */
+/* Distribution stats */
 .pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
@@ -600,7 +600,7 @@ code {
   margin-left: 4px;
 }
 
-/* 按天明细表 */
+/* Daily breakdown table */
 .table-section h2 {
   margin-bottom: 10px;
 }
@@ -659,7 +659,7 @@ tr.idle {
   color: var(--muted);
 }
 
-/* 全量词汇统计 */
+/* All-time vocabulary stats */
 .vocab-section {
   display: grid;
   gap: 12px;
@@ -829,7 +829,7 @@ footer {
   }
 }
 
-/* 侧栏菜单(shadcn Sidebar)与顶栏 */
+/* Sidebar menu (shadcn Sidebar) and top bar */
 .top {
   position: sticky;
   top: 12px;

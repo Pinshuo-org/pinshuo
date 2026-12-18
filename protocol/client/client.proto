@@ -1,38 +1,38 @@
-// 客户端协议 v1:原生前端(fcitx5、TSF 代理、macOS)与 Gateway 之间的契约。
-// 传输见决策 0002(gRPC),分层与目录见决策 0003。
+// Client protocol v1: the contract between native frontends (fcitx5, TSF proxy, macOS) and Gateway.
+// Transport is in decision 0002 (gRPC); layering and directory layout are in decision 0003.
 //
-// 设计要点
-// - 会话:前端用 OpenSession 打开一个输入会话,用 CloseSession 关闭。会话 ID 由 Gateway 分配,
-//   前端只原样回传,不解释其内容。拼音和语音共用这一个会话。
-// - 拼音:PinyinKey 按键,PinyinPage 翻页,PinyinSelect 选词,PinyinReset 清空。
-//   候选每页的大小由 Gateway 决定,在 CandidatePage.page_size 里回显;前端按它分页显示,不假定固定值。
-//   选词用页内下标 index_in_page(从 0 开始)。候选状态由 Gateway 保存,前端不接触引擎快照。
-// - 语音:SpeechPress 按住,SpeechRelease 松开,SpeechCancel 取消。三者都是一元 RPC,只返回能否接受。
-//   草稿、最终结果、无语音、阶段变化和能力状态变化,全部经 SessionEvents 这一条服务端流推给前端。
-//   流内每个事件带单调递增的 seq,前端据此排序和去重。
-// - 合并上屏:同一时间只有一段组合。语音开始前拼音组合必须为空,否则返回 PINYIN_COMPOSING,
-//   前端应先选词或重置。拼音的上屏文字在 PinyinResult.commit_text 里;语音的最终文字经事件流
-//   SpeechFinal 送达。两条路径都回到同一个会话,前端只需要一个上屏出口。
-// - 状态:CapabilityStatus 按能力分开报告(拼音、语音各一条),取值 AVAILABLE、DEGRADED、UNAVAILABLE。
-//   GetCapabilities 给出当前快照;SessionEvents 开流时先推一次全量,之后只推变化。
-//   后端不可用时,按键和语音请求返回 CAPABILITY_UNAVAILABLE,会话仍然有效,
-//   前端应把按键原样交还给应用,输入不中断。拼音组合随之丢弃:前端经 PinyinEvents 收到 composition_lost
-//   (或下一次按键结果里的 composition_lost)后清空预编辑。
-// - 事件流有两条,互不相干:SessionEvents 只管语音和能力状态;PinyinEvents 只管拼音(候选在后台整合后的更新、
-//   组合丢弃)。只用拼音的前端只开 PinyinEvents,只用语音的前端只开 SessionEvents。
-// - 业务错误放在响应的 error 分支里(ClientError)。gRPC 状态码只用于传输和协议层面的失败。
+// Design points
+// - Session: the frontend opens an input session with OpenSession and closes it with CloseSession. The session ID is assigned by Gateway,
+//   and the frontend echoes it back unchanged without interpreting it. Pinyin and voice share this one session.
+// - Pinyin: PinyinKey for key presses, PinyinPage for page turns, PinyinSelect for choosing a candidate, PinyinReset to clear.
+//   The page size of candidates is decided by Gateway and echoed in CandidatePage.page_size; the frontend paginates by it and does not assume a fixed value.
+//   Candidates are selected by in-page index index_in_page (starting at 0). Candidate state is kept by Gateway; the frontend never touches engine snapshots.
+// - Voice: SpeechPress for press-and-hold, SpeechRelease for release, SpeechCancel for cancel. All three are unary RPCs that return only whether they were accepted.
+//   Drafts, final results, no-speech, stage changes and capability status changes are all pushed to the frontend through the single server stream SessionEvents.
+//   Each event in the stream carries a monotonically increasing seq, which the frontend uses to order and deduplicate.
+// - Merged commit: only one composition exists at a time. Voice cannot start while the pinyin composition is non-empty; otherwise it returns PINYIN_COMPOSING,
+//   and the frontend should select a candidate or reset first. Pinyin committed text is in PinyinResult.commit_text; voice final text is delivered
+//   through the event stream as SpeechFinal. Both paths return to the same session, so the frontend needs only one commit exit.
+// - Status: CapabilityStatus reports each capability separately (one entry each for pinyin and voice), with values AVAILABLE, DEGRADED, UNAVAILABLE.
+//   GetCapabilities gives the current snapshot; when SessionEvents opens, it first pushes a full snapshot, then only changes.
+//   When a backend is unavailable, key and voice requests return CAPABILITY_UNAVAILABLE, but the session remains valid,
+//   and the frontend should hand the key back to the application as is so input is not interrupted. The pinyin composition is dropped with it: the frontend receives composition_lost
+//   (through PinyinEvents, or in the result of the next key press) and then clears the preedit.
+// - There are two independent event streams: SessionEvents handles only voice and capability status; PinyinEvents handles only pinyin (background candidate updates after merging,
+//   composition drops). A pinyin-only frontend opens only PinyinEvents, and a voice-only frontend opens only SessionEvents.
+// - Business errors go in the error branch of the response (ClientError). gRPC status codes are used only for transport and protocol-level failures.
 //
-// 演进规则(protobuf)
-// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
-// - 新增字段一律可选(proto3 的默认语义),调用方不得依赖某个新字段一定存在。
-// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置;Gateway 不得返回它。
-// - 不兼容的改动新建 v2 包(pinshuo.client.v2),不在 v1 里改。protocol_version 与包名的主版本对应。
+// Evolution rules (protobuf)
+// - Do not reuse field numbers. When a field is removed, reserve its number and name with reserved.
+// - New fields are always optional (proto3's default semantics); callers must not depend on a new field always being present.
+// - The 0 value of every enum is *_UNSPECIFIED, meaning not set; Gateway must never return it.
+// - Incompatible changes go into a new v2 package (pinshuo.client.v2), not into v1. protocol_version corresponds to the major version in the package name.
 //
-// 隐私约定
-// - 识别文字和拼音输入内容不得写入日志。日志只记录数量、状态码、错误码、能力名和会话标识。
-//   本文件中的 text、commit_text、preedit、texts 字段都属于这类内容。detail 说明不得包含识别文字。
-// - 输入上下文(决策 0022)同样属于这类内容:InputContext 里的 app_id 和 before_cursor 不得写入日志,
-//   只记"有没有、多长"。密码类输入框不得发送它,Gateway 收到也丢弃。
+// Privacy policy
+// - Recognized text and pinyin input content must not be written to logs. Logs record only counts, status codes, error codes, capability names and session identifiers.
+//   The text, commit_text, preedit, and texts fields in this file all fall into this category. The detail description must not contain recognized text.
+// - The input context (decision 0022) falls under the same rule: app_id and before_cursor in InputContext must not be written to logs;
+//   only record whether they are present and how long they are. Password-type input fields must not send it, and Gateway drops it if received.
 
 syntax = "proto3";
 
@@ -41,220 +41,220 @@ package pinshuo.client.v1;
 import "google/protobuf/empty.proto";
 
 service ClientService {
-  // 会话:打开一个输入会话并返回会话 ID 和协议版本;关闭会话,释放它占用的组合和语音状态。
+  // Session: opens an input session and returns the session ID and protocol version; closes the session and releases the composition and voice state it holds.
   rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
 
-  // 能力与状态:当前每种能力的可用性快照。
+  // Capabilities and status: a snapshot of the availability of each capability at present.
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
-  // 状态监视(服务端流,不需要会话):开流时推一次全部能力和全部后端的状态,之后每次有变化推一次完整的状态。
-  // 给托盘和状态展示用:输入空闲、没有会话时也能知道各后端是否在跑。流断开就说明 Gateway 连不上,由前端自己重连。
+  // Status watch (server stream, no session needed): on open, pushes the status of all capabilities and all backends once; afterwards pushes the full status on every change.
+  // For tray and status display: lets the frontend know whether each backend is running even when input is idle and there is no session. If the stream breaks, Gateway cannot be reached, and the frontend reconnects on its own.
   rpc WatchStatus(WatchStatusRequest) returns (stream StatusOverview);
 
-  // 拼音:按键、翻页、选词、重置。第一次按键即开始组合。
+  // Pinyin: key press, page turn, select, reset. The first key press starts composition.
   rpc PinyinKey(PinyinKeyRequest) returns (PinyinKeyResponse);
   rpc PinyinPage(PinyinPageRequest) returns (PinyinPageResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
-  // 流式分段输入(决策 0021):请求解析一段拼音字母,立刻确认收到,候选随后经 PinyinEvents 的 segment_resolved 推来。
-  // 前端自己保管分段、光标和选择;这两个 RPC 与上面的同步组合(PinyinKey 等)互不相干,同一会话不要混用。
+  // Streaming segmented input (decision 0021): requests resolution of one segment of pinyin letters and acknowledges receipt immediately; candidates arrive later through segment_resolved on PinyinEvents.
+  // The frontend keeps the segments, cursor and selection itself. These two RPCs are independent of the synchronous composition above (PinyinKey etc.); do not mix them in the same session.
   rpc PinyinResolve(PinyinResolveRequest) returns (PinyinResolveResponse);
   rpc PinyinResolveCancel(PinyinResolveCancelRequest) returns (PinyinResolveCancelResponse);
 
-  // 语音:按住开始录音,松开开始识别,取消丢弃草稿。结果经 SessionEvents 推送。
+  // Voice: press to start recording, release to start recognition, cancel discards the draft. Results are pushed via SessionEvents.
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
   rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
-  // 多引擎语音:结果不一致时 Gateway 推出 SpeechChoice,前端用它移动高亮(停止倒计时)或确认一项。
+  // Multi-engine voice: when results disagree, Gateway pushes SpeechChoice, and the frontend uses it to move the highlight (which stops the countdown) or confirm an item.
   rpc SpeechChoose(SpeechChooseRequest) returns (SpeechChooseResponse);
-  // 多引擎语音:重新打开上一次的选择卡(前端在录音键双击时调用)。Gateway 结束进行中的语音段(如有),
-  // 把保存的上一次选择作为新的 SpeechChoice 经 SessionEvents 推来(新的 choice_id,没有倒计时),之后同 SpeechChoose。
+  // Multi-engine voice: reopens the previous choice card (the frontend calls this on a double-press of the record key). Gateway ends the in-progress voice segment (if any),
+  // and pushes the saved previous choice through SessionEvents as a new SpeechChoice (with a new choice_id, no countdown); after that it works the same as SpeechChoose.
   rpc SpeechReopenChoice(SpeechReopenChoiceRequest) returns (SpeechReopenChoiceResponse);
 
-  // 事件流(服务端流):语音阶段、草稿、最终结果、无语音、语音错误,以及能力状态。
-  // 开流时先推一次全部能力的状态。会话关闭时流结束。
+  // Event stream (server stream): voice stages, drafts, final results, no-speech, voice errors, and capability status.
+  // On open, pushes the status of all capabilities once. The stream ends when the session closes.
   rpc SessionEvents(SessionEventsRequest) returns (stream SessionEvent);
 
-  // 拼音事件流(服务端流):拼音自己的推送,与语音的 SessionEvents 分开。语音和拼音不必共用一条流,
-  // 只用拼音的前端(fcitx5、ibus、TSF 代理)只开这一条。推送两种:候选在后台整合后更新(PinyinCandidatesUpdated),
-  // 以及组合丢弃(composition_lost)。同一会话再次调用时,新流替换旧流,旧流随之结束。会话关闭时流结束。
-  // 组合丢弃只经这条流(或下一次按键、选词结果里的 composition_lost)送达,只送达一次;SessionEvents 不推拼音事件。
+  // Pinyin event stream (server stream): pinyin's own pushes, separate from voice's SessionEvents. Voice and pinyin need not share one stream;
+  // a pinyin-only frontend (fcitx5, ibus, TSF proxy) opens only this one. Two kinds of push: candidate updates after background merging (PinyinCandidatesUpdated),
+  // and composition drops (composition_lost). If the same session calls this again, the new stream replaces the old one, and the old stream ends. The stream ends when the session closes.
+  // composition_lost is delivered only through this stream (or as composition_lost in the result of the next key press or selection), exactly once; SessionEvents does not push pinyin events.
   rpc PinyinEvents(PinyinEventsRequest) returns (stream PinyinEvent);
 }
 
 // ---------------------------------------------------------------------------
-// 通用
+// Common
 // ---------------------------------------------------------------------------
 
 enum ClientErrorCode {
   CLIENT_ERROR_CODE_UNSPECIFIED = 0;
-  CLIENT_ERROR_CODE_INVALID_REQUEST = 1;        // 字段缺失、取值越界或 session_id 为空
-  CLIENT_ERROR_CODE_UNKNOWN_SESSION = 2;        // 会话不存在或已关闭
-  CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE = 3; // 所需能力不可用(后端降级或不可用)。前端应把按键交还应用
-  CLIENT_ERROR_CODE_PINYIN_COMPOSING = 4;       // 拼音组合未空,不能开始语音。先选词或重置
-  CLIENT_ERROR_CODE_SPEECH_IN_PROGRESS = 5;     // 同一会话的语音仍在进行,拼音请求被拒绝或重复按下
-  CLIENT_ERROR_CODE_ENGINE_BUSY = 6;            // 后端引擎正被另一个会话占用
-  CLIENT_ERROR_CODE_NOT_IN_SPEECH = 7;          // 没有进行中的语音,不能松开或确认
-  CLIENT_ERROR_CODE_STALE_CANDIDATES = 8;       // 候选快照已过期(组合已变化)
-  CLIENT_ERROR_CODE_INVALID_CANDIDATE = 9;      // index_in_page 超出当前页
-  CLIENT_ERROR_CODE_INTERNAL = 10;              // Gateway 内部错误,message 给出简短说明
-  CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE = 11;    // 没有可重新打开的上一次选择(还没出现过,或上一次的结果已经一致、没有选择卡)
+  CLIENT_ERROR_CODE_INVALID_REQUEST = 1;        // a field is missing, a value is out of range, or session_id is empty
+  CLIENT_ERROR_CODE_UNKNOWN_SESSION = 2;        // session does not exist or is closed
+  CLIENT_ERROR_CODE_CAPABILITY_UNAVAILABLE = 3; // the required capability is unavailable (backend degraded or unavailable). The frontend should hand the key back to the application
+  CLIENT_ERROR_CODE_PINYIN_COMPOSING = 4;       // the pinyin composition is not empty, so voice cannot start. Select a candidate or reset first
+  CLIENT_ERROR_CODE_SPEECH_IN_PROGRESS = 5;     // voice for the same session is still in progress; the pinyin request is rejected or the key was pressed again
+  CLIENT_ERROR_CODE_ENGINE_BUSY = 6;            // the backend engine is occupied by another session
+  CLIENT_ERROR_CODE_NOT_IN_SPEECH = 7;          // there is no voice in progress, so it cannot be released or confirmed
+  CLIENT_ERROR_CODE_STALE_CANDIDATES = 8;       // the candidate snapshot has expired (the composition has changed)
+  CLIENT_ERROR_CODE_INVALID_CANDIDATE = 9;      // index_in_page is beyond the current page
+  CLIENT_ERROR_CODE_INTERNAL = 10;              // internal Gateway error; message gives a short explanation
+  CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE = 11;    // there is no previous choice to reopen (none has appeared yet, or the last result was consistent and had no choice card)
 }
 
 message ClientError {
   ClientErrorCode code = 1;
-  string message = 2; // 给人看的简短说明,不含识别文字和拼音内容
+  string message = 2; // short explanation for people; contains no recognized text or pinyin content
 }
 
 // ---------------------------------------------------------------------------
-// 能力与状态
+// Capabilities and status
 // ---------------------------------------------------------------------------
 
 enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
-  CAPABILITY_PINYIN = 1; // 拼音输入
-  CAPABILITY_SPEECH = 2; // 语音输入(按住说话)
+  CAPABILITY_PINYIN = 1; // pinyin input
+  CAPABILITY_SPEECH = 2; // voice input (press to talk)
 }
 
 enum ServiceState {
   SERVICE_STATE_UNSPECIFIED = 0;
-  SERVICE_STATE_AVAILABLE = 1;   // 可用
-  SERVICE_STATE_DEGRADED = 2;    // 降级:仍可用,但变慢或部分受限,见 reason
-  SERVICE_STATE_UNAVAILABLE = 3; // 不可用:暂时不接收该能力的请求,见 reason
+  SERVICE_STATE_AVAILABLE = 1;   // available
+  SERVICE_STATE_DEGRADED = 2;    // degraded: still usable, but slow or partly limited; see reason
+  SERVICE_STATE_UNAVAILABLE = 3; // unavailable: temporarily not accepting requests for this capability; see reason
 }
 
 enum StatusReason {
   STATUS_REASON_UNSPECIFIED = 0;
-  STATUS_REASON_NONE = 1;               // 可用时使用
-  STATUS_REASON_STARTING = 2;           // 后端启动中
-  STATUS_REASON_RESTARTING = 3;         // 后端重启中
-  STATUS_REASON_FAILED = 4;             // 后端失败,需要修复或重启服务
-  STATUS_REASON_DEPENDENCY_MISSING = 5; // 缺少依赖,detail 说明缺什么
-  STATUS_REASON_SLOW_RESPONSE = 6;      // 响应变慢
-  STATUS_REASON_UNREACHABLE = 7;        // Gateway 连不上后端
-  STATUS_REASON_NOT_CONFIGURED = 8;     // Gateway 没有登记该能力的后端
-  STATUS_REASON_OTHER = 9;              // 其他原因,见 detail
+  STATUS_REASON_NONE = 1;               // used when available
+  STATUS_REASON_STARTING = 2;           // backend is starting
+  STATUS_REASON_RESTARTING = 3;         // backend is restarting
+  STATUS_REASON_FAILED = 4;             // backend failed; needs repair or a service restart
+  STATUS_REASON_DEPENDENCY_MISSING = 5; // a dependency is missing; detail says what is missing
+  STATUS_REASON_SLOW_RESPONSE = 6;      // slow responses
+  STATUS_REASON_UNREACHABLE = 7;        // Gateway cannot reach the backend
+  STATUS_REASON_NOT_CONFIGURED = 8;     // Gateway has no backend registered for this capability
+  STATUS_REASON_OTHER = 9;              // other cause; see detail
 }
 
 message CapabilityStatus {
   Capability capability = 1;
   ServiceState state = 2;
   StatusReason reason = 3;
-  string detail = 4; // 给人看的简短说明,不含识别文字
-  bool usable = 5;   // 为真:前端可以发送该能力的请求(AVAILABLE 或 DEGRADED)。由 state 推出,便于前端直接判断
+  string detail = 4; // short explanation for people; contains no recognized text
+  bool usable = 5;   // true: the frontend may send requests for this capability (AVAILABLE or DEGRADED). Derived from state, so the frontend can check it directly
 }
 
-// 一个后端(引擎)在 Gateway 登记表里的当前情况。只用于展示,前端不据此路由。
+// The current status of one backend (engine) in Gateway's registry. For display only; the frontend does not route based on it.
 message BackendStatus {
-  string backend_id = 1;                // Gateway 配置里的后端标识,例如 "doubao"、"funasr"
-  string engine_id = 2;                 // 后端自报的引擎标识;还没连上过时为空
-  repeated Capability capabilities = 3; // 后端声明的能力(最近一次成功发现的结果,断开后仍保留)
-  bool connected = 4;                   // 传输已连上并完成能力发现
-  ServiceState state = 5;               // 后端自己的状态;没连上时是 UNAVAILABLE
+  string backend_id = 1;                // backend identifier in the Gateway configuration, for example "doubao" or "funasr"
+  string engine_id = 2;                 // engine identifier self-reported by the backend; empty if it has never connected
+  repeated Capability capabilities = 3; // capabilities declared by the backend (result of the most recent successful discovery; kept after disconnect)
+  bool connected = 4;                   // the transport is connected and capability discovery is complete
+  ServiceState state = 5;               // the backend's own state; UNAVAILABLE when not connected
   StatusReason reason = 6;
-  string detail = 7;                    // 给人看的简短说明,不含识别文字和拼音内容
-  HostingMode hosting = 8;              // 后端以容器还是进程运行(新增,只来自 Gateway 配置,旧的 Gateway 不带,按 UNSPECIFIED 处理)
-  HostLocation location = 9;            // 后端在运行 Gateway 的这台机器上,还是在别的机器上(新增,同上)
-  BackendResources resources = 10;      // 后端自报的资源占用(新增,决策 0026);后端没声明特性 resource-usage、没连上或还没有读数时不带
-  BackendTraffic traffic = 11;          // Gateway 对这个后端的调用统计(新增,决策 0034);没连上或还没有调用过时不带
+  string detail = 7;                    // short explanation for people; contains no recognized text or pinyin content
+  HostingMode hosting = 8;              // whether the backend runs in a container or as a process (new; comes only from Gateway configuration; older Gateways do not send it, treated as UNSPECIFIED)
+  HostLocation location = 9;            // whether the backend is on the same machine as Gateway or on another machine (new; same as above)
+  BackendResources resources = 10;      // resource usage self-reported by the backend (new, decision 0026); not sent if the backend has not declared the resource-usage feature, is not connected, or has no reading yet
+  BackendTraffic traffic = 11;          // Gateway's call statistics for this backend (new, decision 0034); not sent if not connected or no calls have been made yet
 }
 
-// 后端的资源占用,由 Gateway 把后端自报的原始读数折算而成,只用于展示。
-// 数值已按展示粒度取整(CPU 取整到 1%、内存和磁盘取整到 1 MiB),变化不大时不会引起状态重发。
-// 读不到的项是 0,表示"未知",不是真的 0:显示时按有没有值区分(has_* 为假就不显示该项)。
+// Resource usage of a backend. Gateway converts the raw readings the backend self-reports into this, for display only.
+// Values are rounded to display granularity (CPU to 1%, memory and disk to 1 MiB), so status is not resent when changes are small.
+// An item that cannot be read is 0, meaning "unknown", not a real 0: display distinguishes by presence (when has_* is false, the item is not shown).
 message BackendResources {
-  bool has_cpu = 1;                // cpu_percent 有效(需要连续两次读数才能折算,刚连上时没有)
-  uint32 cpu_percent = 2;          // CPU 占用,百分比,以单个核为 100(两个核满载是 200)
-  bool has_memory = 3;             // memory_bytes 有效
-  uint64 memory_bytes = 4;         // 当前内存占用(字节)
-  uint64 memory_limit_bytes = 5;   // 内存上限(字节);0 表示没有上限
-  uint32 pids = 6;                 // 进程和线程数;0 表示未知
-  bool has_disk = 7;               // disk_bytes 有效
-  uint64 disk_bytes = 8;           // 后端自己数据目录的大小(字节),不含镜像
+  bool has_cpu = 1;                // cpu_percent is valid (two consecutive readings are needed to convert, so this is absent right after connecting)
+  uint32 cpu_percent = 2;          // CPU usage as a percentage, with a single core as 100 (two fully loaded cores are 200)
+  bool has_memory = 3;             // memory_bytes is valid
+  uint64 memory_bytes = 4;         // current memory use (bytes)
+  uint64 memory_limit_bytes = 5;   // memory limit (bytes); 0 means no limit
+  uint32 pids = 6;                 // number of processes and threads; 0 means unknown
+  bool has_disk = 7;               // disk_bytes is valid
+  uint64 disk_bytes = 8;           // size of the backend's own data directory (bytes), excluding the image
 }
 
-// Gateway 对一个后端的调用统计(决策 0034),只用于展示。由 Gateway 自己量:每次经 `BackendHandle::call` 发出的
-// 后端调用都计一次,所以包含排队时间;调用方中途放弃(Future 被丢弃)的也单独计数。后端不用实现任何东西。
-// 统计的是最近 `window_seconds` 秒内已经结束的调用,每 5 秒才更新一次。不含拼音、识别文字和音频。
-// 延迟只用成功的调用算;读不到的项用 `has_*` 区分,不要当成 0。
+// Gateway's call statistics for a backend (decision 0034), for display only. Gateway measures them itself: every backend call made through `BackendHandle::call`
+// counts once, so queueing time is included; calls the caller abandons midway (Future dropped) are also counted separately. The backend does not need to implement anything.
+// Statistics cover calls that finished in the last `window_seconds` seconds, and are updated only every 5 seconds. They contain no pinyin, recognized text or audio.
+// Latency uses successful calls only; items that cannot be read are distinguished by `has_*`, and must not be treated as 0.
 message BackendTraffic {
-  uint32 window_seconds = 1;                // 统计窗口长度(秒)
-  uint32 requests = 2;                      // 窗口内结束的调用数(成功、出错、超时都算)
-  uint32 requests_per_second_tenths = 3;    // 吞吐:每秒调用数的十倍(12 表示 1.2 次/秒),避免用浮点数
-  uint32 errors = 4;                        // 窗口内出错(含传输层失败)的调用数,不含超时
-  uint32 timeouts = 5;                      // 窗口内超时的调用数
-  bool has_latency = 6;                     // latency_* 有效(窗口内至少有一次成功的调用)
-  uint32 latency_p50_ms = 7;                // 成功调用的耗时中位数(毫秒)
-  uint32 latency_p95_ms = 8;                // 成功调用的耗时第 95 百分位(毫秒)
-  uint32 in_flight = 9;                     // 此刻还没返回的调用数(排队深度的近似)
-  uint64 total_requests = 10;               // 自 Gateway 启动累计的调用数
-  uint32 abandoned = 11;                    // 窗口内被调用方中途放弃(没等到结果)的调用数,不计入 requests 和延迟
-  bool has_per_key = 12;                    // per_key_micros 有效(窗口内至少有一次成功的拼音按键)
-  uint32 per_key_micros = 13;               // 拼音每个按键的平均耗时(微秒):成功的按键调用耗时总和 ÷ 键数;不含选词、重置、读候选
-  uint32 speech_segments = 14;              // 最近 10 分钟内完成的语音段数;0 表示没有,下面两项无效
-  bool has_realtime_factor = 15;            // realtime_factor_milli 有效(有语音段且音频总时长大于 0)
-  uint32 realtime_factor_milli = 16;        // 语音实时率的一千倍:松开到拿到最终文字的等待总和 ÷ 按下到松开的总时长(350 表示 0.35 倍;音频不经过 Gateway,按键时长是它的近似)
-  uint32 final_wait_p50_ms = 17;            // 松开到拿到最终文字的等待中位数(毫秒),用户感到的"说完到出字"的延迟;speech_segments 为 0 时无效
+  uint32 window_seconds = 1;                // length of the statistics window (seconds)
+  uint32 requests = 2;                      // number of calls finished in the window (success, error and timeout all count)
+  uint32 requests_per_second_tenths = 3;    // throughput: ten times calls per second (12 means 1.2 calls/s), to avoid floats
+  uint32 errors = 4;                        // number of calls in the window that errored (including transport failures), excluding timeouts
+  uint32 timeouts = 5;                      // number of calls in the window that timed out
+  bool has_latency = 6;                     // latency_* is valid (at least one successful call in the window)
+  uint32 latency_p50_ms = 7;                // median latency of successful calls (milliseconds)
+  uint32 latency_p95_ms = 8;                // 95th percentile latency of successful calls (milliseconds)
+  uint32 in_flight = 9;                     // number of calls not yet returned right now (an approximation of queue depth)
+  uint64 total_requests = 10;               // total calls since Gateway started
+  uint32 abandoned = 11;                    // calls in the window abandoned by the caller midway (no result received); not counted in requests or latency
+  bool has_per_key = 12;                    // per_key_micros is valid (at least one successful pinyin key press in the window)
+  uint32 per_key_micros = 13;               // average time per pinyin key press (microseconds): sum of successful key call durations divided by key count; excludes selection, reset, and reading candidates
+  uint32 speech_segments = 14;              // number of voice segments completed in the last 10 minutes; 0 means none, and the two items below are invalid
+  bool has_realtime_factor = 15;            // realtime_factor_milli is valid (there are voice segments and the total audio duration is greater than 0)
+  uint32 realtime_factor_milli = 16;        // voice real-time factor times one thousand: total wait from release to final text divided by total press-to-release duration (350 means 0.35x; audio does not pass through Gateway, so key-hold duration is the approximation)
+  uint32 final_wait_p50_ms = 17;            // median wait from release to final text (milliseconds), the "speaking to text output" delay the user perceives; invalid when speech_segments is 0
 }
 
-// 后端的托管方式。只来自 Gateway 配置里的声明,Gateway 不探测:从地址推不出来
-// (容器和 Gateway 共享挂载目录时也是 unix 地址)。
+// How a backend is hosted. It comes only from the declaration in the Gateway configuration; Gateway does not probe it, because it cannot be inferred from the address
+// (a container sharing a mounted directory with Gateway also uses a unix address).
 enum HostingMode {
-  HOSTING_MODE_UNSPECIFIED = 0; // 未声明,展示为"未知"
-  HOSTING_MODE_CONTAINER = 1;   // 容器
-  HOSTING_MODE_PROCESS = 2;     // 进程(宿主机上直接运行)
+  HOSTING_MODE_UNSPECIFIED = 0; // not declared; displayed as "unknown"
+  HOSTING_MODE_CONTAINER = 1;   // container
+  HOSTING_MODE_PROCESS = 2;     // process (run directly on the host machine)
 }
 
-// 后端相对 Gateway 所在机器的位置。同一台机器上的容器算本地。
+// Location of a backend relative to the machine Gateway runs on. A container on the same machine counts as local.
 enum HostLocation {
-  HOST_LOCATION_UNSPECIFIED = 0; // 未声明且推不出来,展示为"未知"
-  HOST_LOCATION_LOCAL = 1;       // 本地:声明为本地,或地址是 unix 套接字、回环地址(Gateway 据此推出)
-  HOST_LOCATION_REMOTE = 2;      // 远程:只会来自配置里的声明
+  HOST_LOCATION_UNSPECIFIED = 0; // not declared and cannot be inferred; displayed as "unknown"
+  HOST_LOCATION_LOCAL = 1;       // local: declared as local, or the address is a unix socket or loopback address (Gateway infers this)
+  HOST_LOCATION_REMOTE = 2;      // remote: only comes from a declaration in the configuration
 }
 
 message GetCapabilitiesRequest {}
 
 message GetCapabilitiesResponse {
-  uint32 protocol_version = 1;                 // 客户端协议版本,v1 为 1
-  repeated CapabilityStatus capabilities = 2;  // 每种能力一条
-  repeated BackendStatus backends = 3;         // 每个登记的后端一条(新增,旧的 Gateway 不带)
+  uint32 protocol_version = 1;                 // client protocol version, v1 is 1
+  repeated CapabilityStatus capabilities = 2;  // one entry per capability
+  repeated BackendStatus backends = 3;         // one entry per registered backend (new; older Gateways do not send it)
 }
 
 message WatchStatusRequest {}
 
-// Gateway 此刻的完整状态。每次变化推全量,不推增量:丢一条不会让展示错位。
+// Gateway's complete status at this moment. Sent in full on every change, never as increments: losing one message does not misalign the display.
 message StatusOverview {
   uint32 protocol_version = 1;
   repeated CapabilityStatus capabilities = 2;
   repeated BackendStatus backends = 3;
-  // 决策事件导出的缓冲占用(新增,决策 0049)。只在 Gateway 配了 export_listen 时带;旧的 Gateway 和没开导出时不带。
+  // Buffer usage of decision-event export (new, decision 0049). Sent only when Gateway has export_listen configured; older Gateways and those without export enabled do not send it.
   ExportStatus export = 4;
 }
 
-// 决策事件导出缓冲的占用情况,只用于展示。不含任何事件内容。字节数已取整到 1 KiB,变化不大时不会引起状态重发;
-// Gateway 每 5 秒刷新一次,所以数字最多滞后几秒。
+// Buffer usage of the decision-event export, for display only. Contains no event content. Byte counts are rounded to 1 KiB, so status is not resent when changes are small;
+// Gateway refreshes every 5 seconds, so the numbers may lag by a few seconds at most.
 message ExportStatus {
-  uint32 buffered_events = 1;   // 缓冲里现存的事件数
-  uint32 capacity_events = 2;   // 条数上限(export_buffer_events)
-  uint64 buffered_bytes = 3;    // 现存事件的编码字节数(取整到 1 KiB)
-  uint64 capacity_bytes = 4;    // 字节上限(export_buffer_bytes)
-  uint64 total_events = 5;      // 自 Gateway 启动记下的事件总数(含已被覆盖的)
-  uint64 dropped_total = 6;     // 因缓冲写满被覆盖、没来得及取走的累计条数;大于 0 说明收集服务跟不上或不在线过
-  bool collector_seen = 7;      // 自启动以来收到过收集服务的拉取
-  bool collector_active = 8;    // 最近 90 秒内收到过拉取,视为收集服务在线
+  uint32 buffered_events = 1;   // number of events currently in the buffer
+  uint32 capacity_events = 2;   // upper limit in events (export_buffer_events)
+  uint64 buffered_bytes = 3;    // encoded bytes of events currently present (rounded to 1 KiB)
+  uint64 capacity_bytes = 4;    // byte upper limit (export_buffer_bytes)
+  uint64 total_events = 5;      // total events recorded since Gateway started (including those already overwritten)
+  uint64 dropped_total = 6;     // cumulative count of events overwritten before they were collected because the buffer was full; greater than 0 means the collector is falling behind or was offline too long
+  bool collector_seen = 7;      // the collector has pulled at least once since startup
+  bool collector_active = 8;    // pulled within the last 90 seconds, treated as the collector being online
 }
 
 // ---------------------------------------------------------------------------
-// 会话
+// Session
 // ---------------------------------------------------------------------------
 
 message OpenSessionRequest {
-  string frontend_id = 1; // 前端标识,例如 "fcitx5",只用于日志和状态展示
+  string frontend_id = 1; // frontend identifier, for example "fcitx5"; used only for logs and status display
 }
 
 message OpenSessionResult {
-  string session_id = 1;      // Gateway 分配的不透明会话 ID
-  uint32 protocol_version = 2; // 客户端协议版本,前端据此判断兼容性
+  string session_id = 1;      // opaque session ID assigned by Gateway
+  uint32 protocol_version = 2; // client protocol version; the frontend uses it to judge compatibility
 }
 
 message OpenSessionResponse {
@@ -276,65 +276,65 @@ message CloseSessionResponse {
 }
 
 // ---------------------------------------------------------------------------
-// 拼音
+// Pinyin
 // ---------------------------------------------------------------------------
 
 enum PinyinOutcome {
   PINYIN_OUTCOME_UNSPECIFIED = 0;
-  PINYIN_OUTCOME_UNHANDLED = 1; // 未处理:按键应原样交还应用
-  PINYIN_OUTCOME_COMPOSING = 2; // 组词中:预编辑和候选已更新
-  PINYIN_OUTCOME_CANCELLED = 3; // 取消:组合已清空,不上屏
-  PINYIN_OUTCOME_COMMITTED = 4; // 已上屏:commit_text 是要上屏的文字
+  PINYIN_OUTCOME_UNHANDLED = 1; // unhandled: the key should be handed back to the application as is
+  PINYIN_OUTCOME_COMPOSING = 2; // composing: preedit and candidates have been updated
+  PINYIN_OUTCOME_CANCELLED = 3; // cancelled: the composition is cleared; nothing is committed
+  PINYIN_OUTCOME_COMMITTED = 4; // committed: commit_text is the text to commit
 }
 
 enum PageDirection {
   PAGE_DIRECTION_UNSPECIFIED = 0;
-  PAGE_DIRECTION_PREVIOUS = 1; // 上一页(PgUp)
-  PAGE_DIRECTION_NEXT = 2;     // 下一页(PgDn)
+  PAGE_DIRECTION_PREVIOUS = 1; // previous page (PgUp)
+  PAGE_DIRECTION_NEXT = 2;     // next page (PgDn)
 }
 
 message Modifiers {
   bool shift = 1;
   bool control = 2;
   bool alt = 3;
-  bool meta = 4; // Windows 键 / Meta
+  bool meta = 4; // Windows key / Meta
 }
 
 message KeyEvent {
-  // Windows 虚拟键码,取值 1 到 254。字母 A 到 Z 为 0x41 到 0x5A,空格 0x20,数字 0x30 到 0x39。
+  // Windows virtual key code, values 1 to 254. Letters A to Z are 0x41 to 0x5A, space 0x20, digits 0x30 to 0x39.
   uint32 virtual_key = 1;
   Modifiers modifiers = 2;
 }
 
 message CandidatePage {
-  uint64 snapshot = 1;       // 候选快照号。组合变化时更新;选词时可回传以校验
-  uint32 page_index = 2;     // 当前页,从 0 开始
-  uint32 page_count = 3;     // 总页数
-  uint32 page_size = 4;      // 每页候选数,由 Gateway 决定并回显(默认 5)
-  uint32 total = 5;          // 候选总数
-  repeated string texts = 6; // 当前页的候选文字,长度不超过 page_size
-  // 高亮项在当前页内的下标,从 0 开始。前端据此画出高亮;空格上屏的就是它。页为空时为 0。
-  // G2 新增(master 授权),字段号 7 为新分配,不复用旧号。
+  uint64 snapshot = 1;       // candidate snapshot number. Updated when the composition changes; echoed back on selection for verification
+  uint32 page_index = 2;     // current page, starting at 0
+  uint32 page_count = 3;     // total number of pages
+  uint32 page_size = 4;      // candidates per page; decided by Gateway and echoed (default 5)
+  uint32 total = 5;          // total number of candidates
+  repeated string texts = 6; // candidate texts on the current page; length does not exceed page_size
+  // Index of the highlighted item within the current page, starting at 0. The frontend uses it to draw the highlight; space commits this item. 0 when the page is empty.
+  // G2 addition (approved by master); field number 7 is newly assigned and does not reuse an old number.
   uint32 highlight_in_page = 7;
 
-  // 多拼音后端(决策 0009、0014)的来源信息。只配置了两个以上拼音后端时才有;单后端时全部为空,界面画原来的样子。
-  // 与 texts 等长,逐项对应:给出该候选的引擎(按引擎优先级排列)。长度不符一律当作没有。
+  // Source information for multi-pinyin backends (decisions 0009, 0014). Present only when two or more pinyin backends are configured; with a single backend everything is empty and the UI draws the original look.
+  // Same length as texts, one-to-one: gives the engine for each candidate (ordered by engine priority). A length mismatch is always treated as absent.
   repeated CandidateSources sources = 8;
-  // 每个配置的拼音后端一项,按配置顺序(优先级)。让界面画出"谁在参与、谁中途退出了"。
+  // One entry per configured pinyin backend, in configuration order (priority). Lets the UI show "who is participating and who dropped out midway".
   repeated PinyinLane lanes = 9;
-  // 全部候选里第一项(优选)为什么是它。只在第一页(page_index 为 0)、且至少两路参与时有意义。
+  // Why the first item (the preferred one) among all candidates is what it is. Meaningful only on the first page (page_index 0) and when at least two lanes participate.
   PreferredReason preferred = 10;
 }
 
-// 给出某个候选的引擎。
+// The engine that gives a candidate.
 message CandidateSources {
   repeated string engine_ids = 1;
 }
 
 enum PinyinLaneState {
   PINYIN_LANE_STATE_UNSPECIFIED = 0;
-  PINYIN_LANE_STATE_ACTIVE = 1;  // 这一段组合里在参与,候选里有它的结果
-  PINYIN_LANE_STATE_DROPPED = 2; // 这一段组合里退出了(太慢、结果不一致、断开、不可用);下一段组合开始前会重试
+  PINYIN_LANE_STATE_ACTIVE = 1;  // participating in this composition; candidates include its results
+  PINYIN_LANE_STATE_DROPPED = 2; // dropped out of this composition (too slow, inconsistent results, disconnected, or unavailable); retried before the next composition starts
 }
 
 message PinyinLane {
@@ -343,54 +343,54 @@ message PinyinLane {
 }
 
 enum PreferredReason {
-  PREFERRED_REASON_UNSPECIFIED = 0; // 没有信息(单后端,或只剩一路)
-  PREFERRED_REASON_ANCHOR = 1;      // 首项是锚定引擎(优先级最高、还在组合里的那个)自己的第一项
-  PREFERRED_REASON_CONSENSUS = 2;   // 另一个候选在严格多于一半的引擎里排第一,取代了锚定引擎的第一项
+  PREFERRED_REASON_UNSPECIFIED = 0; // no information (single backend, or only one lane left)
+  PREFERRED_REASON_ANCHOR = 1;      // the first item is the first item of the anchor engine (highest priority, still in the composition)
+  PREFERRED_REASON_CONSENSUS = 2;   // another candidate ranked first among strictly more than half of the engines, replacing the anchor engine's first item
 }
 
 message PinyinResult {
   PinyinOutcome code = 1;
-  string commit_text = 2; // 仅 COMMITTED 时有效:要上屏的文字
-  string preedit = 3;     // 预编辑:尚未上屏的拼音字母。部分选词后即为剩余拼音
-  uint32 cursor = 4;      // 预编辑中的光标位置,由 Gateway 给出,前端原样使用
-  CandidatePage page = 5; // 仍有候选时带上
-  // 组合已丢失:Gateway 在上一次拼音结果之后丢弃了该会话的组合(拼音后端断开、重连或不可用)。
-  // 为真时前端应先清空预编辑,再应用本次结果。只在丢失后的第一个按键或选词结果里出现一次;
-  // 同一次丢失也可能已经经 PinyinEvents 推送,二者只出现其一。
-  // G2 新增(master 授权),字段号 6 为新分配,不复用旧号。
+  string commit_text = 2; // valid only for COMMITTED: the text to commit
+  string preedit = 3;     // preedit: pinyin letters not yet committed. After a partial selection, this is the remaining pinyin
+  uint32 cursor = 4;      // cursor position within the preedit, given by Gateway; the frontend uses it as is
+  CandidatePage page = 5; // included while candidates remain
+  // The composition was lost: Gateway dropped the session's composition after the previous pinyin result (the pinyin backend disconnected, reconnected, or became unavailable).
+  // When true, the frontend should clear the preedit first, then apply this result. It appears only once, in the first key press or selection result after the loss;
+  // the same loss may also already have been pushed through PinyinEvents, but only one of the two appears.
+  // G2 addition (approved by master); field number 6 is newly assigned and does not reuse an old number.
   bool composition_lost = 6;
 }
 
 message PinyinKeyRequest {
   string session_id = 1;
   KeyEvent key = 2;
-  // 输入上下文(决策 0022),可选。前端只在一次组合的第一个按键里带它;没有或为空时 Gateway 的行为与以前完全一样。
+  // Input context (decision 0022), optional. The frontend includes it only in the first key press of a composition; when absent or empty, Gateway behaves exactly as before.
   InputContext context = 3;
-  // 这一段组合希望使用的拼音后端(gateway.toml 里 pinyin_engines 的 id),可选,与 SpeechPressRequest.speech_engines 同一规则。
-  // 前端每次组合的第一个按键都带上当前偏好;组合中的按键不改它。空表示没有偏好,用全部配置的后端。
-  // 只在多拼音后端时生效:Gateway 取配置里与它的交集,保持配置顺序(即优先级);交集为空,或交集里的后端都连不上时忽略偏好。
-  // 单后端配置忽略它。未知 id 不报错,只是不参与交集。新增字段,字段号 4 为新分配,不复用旧号。
+  // The pinyin backend this composition prefers (the id of pinyin_engines in gateway.toml), optional; the same rule as SpeechPressRequest.speech_engines.
+  // The frontend includes the current preference on the first key press of each composition; key presses within the composition do not change it. Empty means no preference: use all configured backends.
+  // Effective only with multiple pinyin backends: Gateway takes the intersection with the configuration, keeping configuration order (that is, priority); if the intersection is empty, or every backend in it is unreachable, the preference is ignored.
+  // Ignored with a single backend configured. Unknown ids do not cause an error; they just do not take part in the intersection. New field; field number 4 is newly assigned and does not reuse an old number.
   repeated string pinyin_engines = 4;
 }
 
-// 输入框所在的程序和位置,给候选重排用(决策 0022)。全部字段可选;前端拿不到的就留空。
-// 它只影响候选的顺序,不改变候选集合,也不会被转发给任何后端。
+// The program and position of the input field, used to reorder candidates (decision 0022). All fields are optional; leave empty what the frontend cannot get.
+// It only affects candidate order, does not change the candidate set, and is never forwarded to any backend.
 message InputContext {
-  // 程序标识:Wayland 的 app_id、X11 的 WM_CLASS、Windows 的进程名。不透明字符串,Gateway 只拿它查应用档案。
+  // Program identifier: Wayland's app_id, X11's WM_CLASS, Windows' process name. An opaque string; Gateway uses it only to look up the application profile.
   string app_id = 1;
   InputFieldKind field_kind = 2;
-  // 光标前的文字,前端已截断到最近的一段(Gateway 还会再截一次,上限见决策 0022)。
+  // Text before the cursor; the frontend has already truncated it to the nearest segment (Gateway truncates again, with the limit in decision 0022).
   string before_cursor = 3;
 }
 
 enum InputFieldKind {
-  INPUT_FIELD_KIND_UNSPECIFIED = 0; // 未知:按普通输入框处理
+  INPUT_FIELD_KIND_UNSPECIFIED = 0; // unknown: treated as an ordinary input field
   INPUT_FIELD_KIND_NORMAL = 1;
   INPUT_FIELD_KIND_URL = 2;
   INPUT_FIELD_KIND_EMAIL = 3;
   INPUT_FIELD_KIND_NUMBER = 4;
   INPUT_FIELD_KIND_TERMINAL = 5;
-  // 密码或其他敏感输入框:前端不应发送上下文;Gateway 收到这个取值时整个上下文都丢弃。
+  // Password or other sensitive input field: the frontend should not send context; when Gateway receives this value, it drops the whole context.
   INPUT_FIELD_KIND_SENSITIVE = 6;
 }
 
@@ -415,8 +415,8 @@ message PinyinPageResponse {
 
 message PinyinSelectRequest {
   string session_id = 1;
-  uint32 index_in_page = 2; // 当前页内的下标,从 0 开始。空格选中高亮项,数字 1 到 9 对应 0 到 8
-  uint64 snapshot = 3;      // 可选。非 0 时必须与当前快照一致,否则返回 STALE_CANDIDATES;0 表示不校验
+  uint32 index_in_page = 2; // index within the current page, starting at 0. Space selects the highlighted item; digits 1 to 9 correspond to 0 to 8
+  uint64 snapshot = 3;      // optional. If non-zero it must match the current snapshot, otherwise returns STALE_CANDIDATES; 0 means no check
 }
 
 message PinyinSelectResponse {
@@ -427,11 +427,11 @@ message PinyinSelectResponse {
 }
 
 message PinyinResetRequest {
-  string session_id = 1; // 清空预编辑和候选,让当前快照失效
-  // 撤销最近一次个人词库学习(决策 0037),可选。前端在"上屏之后紧接着的下一个键是退格、而且没有组合"时带它,
-  // 然后照常把退格还给应用。这是启发式:上屏后的第一个退格就当作用户否定了刚上屏的词。
-  // Gateway 只在最近一次学习仍是该会话的最近一次写入、而且不到 5 秒时才撤销,否则忽略;有组合时也忽略。
-  // 没开个人词库、没带或为假时,行为与以前完全一样。新增字段,字段号 2 为新分配,不复用旧号。
+  string session_id = 1; // clears the preedit and candidates, and invalidates the current snapshot
+  // Undo the most recent personal-vocabulary learning (decision 0037), optional. The frontend sends it when "the next key right after a commit is Backspace, and there is no composition",
+  // and then hands Backspace to the application as usual. This is a heuristic: the first Backspace after a commit is taken as the user rejecting the word just committed.
+  // Gateway undoes it only if the most recent learning is still the session's most recent write and is less than 5 seconds old; otherwise it is ignored; it is also ignored when there is a composition.
+  // When the personal vocabulary is not enabled, or this is absent or false, behavior is exactly as before. New field; field number 2 is newly assigned and does not reuse an old number.
   bool retract_last_commit = 2;
 }
 
@@ -442,21 +442,21 @@ message PinyinResetResponse {
   }
 }
 
-// 流式分段输入(决策 0021)。段、光标和选择由前端保管;Gateway 只负责"这串字母有哪些候选"。
+// Streaming segmented input (decision 0021). Segments, cursor and selection are kept by the frontend; Gateway only handles "which candidates exist for this string of letters".
 message PinyinResolveRequest {
   string session_id = 1;
-  uint64 segment_id = 2; // 前端分配的段号,在一次组合里唯一。Gateway 原样回传,不解释
-  uint64 revision = 3;   // 这一段的修订号,每次编辑加一。结果带着它回来,前端据此丢弃过期的结果
-  string letters = 4;    // 这一段的拼音字母,只含 a 到 z(大小写不分),不含空格和撇号;长度 1 到 64
-  // 非 0:这一段还没回来的旧请求的修订号,Gateway 可以丢掉它。0 表示没有。
+  uint64 segment_id = 2; // segment number assigned by the frontend, unique within one composition. Gateway echoes it unchanged and does not interpret it
+  uint64 revision = 3;   // revision number of this segment, incremented on each edit. Results return with it, and the frontend uses it to discard stale results
+  string letters = 4;    // pinyin letters of this segment, only a to z (case-insensitive), without spaces or apostrophes; length 1 to 64
+  // Non-zero: the revision of an old request for this segment that has not returned; Gateway may drop it. 0 means none.
   uint64 supersedes = 5;
-  // 希望使用的拼音后端,规则同 PinyinKeyRequest.pinyin_engines;每个请求各自带上,按这一段生效。新增字段,字段号 6。
+  // Preferred pinyin backends; same rule as PinyinKeyRequest.pinyin_engines. Each request carries its own, applied to this segment. New field, field number 6.
   repeated string pinyin_engines = 6;
 }
 
 message PinyinResolveResponse {
   oneof outcome {
-    // 已收到,开始处理(不代表有结果)。结果和失败都经 PinyinEvents 的 segment_resolved 送达。
+    // Received and processing has started (does not mean there is a result). Results and failures are both delivered through segment_resolved on PinyinEvents.
     google.protobuf.Empty accepted = 1;
     ClientError error = 2;
   }
@@ -465,29 +465,29 @@ message PinyinResolveResponse {
 message PinyinResolveCancelRequest {
   string session_id = 1;
   uint64 segment_id = 2;
-  uint64 revision = 3; // 要取消的请求的修订号;更新的请求不受影响
+  uint64 revision = 3; // revision number of the request to cancel; newer requests are not affected
 }
 
 message PinyinResolveCancelResponse {
   oneof outcome {
-    google.protobuf.Empty result = 1; // 没有这个请求也算成功
+    google.protobuf.Empty result = 1; // succeeds even if there is no such request
     ClientError error = 2;
   }
 }
 
 // ---------------------------------------------------------------------------
-// 语音
+// Voice
 //
-// 约定:同一会话同一时间只有一段语音。SpeechPress 开始录音,SpeechRelease 松开并开始识别。
-// 识别中的草稿、最终结果和无语音都经 SessionEvents 推送。前端收到 SpeechFinal 后上屏,
-// Gateway 自行确认引擎结果并释放引擎。SpeechCancel 随时可以发起,丢弃草稿并释放引擎。
+// Convention: within one session, only one voice segment at a time. SpeechPress starts recording; SpeechRelease releases and starts recognition.
+// Drafts, final results and no-speech during recognition are pushed through SessionEvents. On receiving SpeechFinal, the frontend commits the text;
+// Gateway confirms the engine result itself and releases the engine. SpeechCancel may be started at any time, discarding the draft and releasing the engine.
 // ---------------------------------------------------------------------------
 
 message SpeechPressRequest {
-  string session_id = 1; // 按住说话键。若拼音组合非空,返回 PINYIN_COMPOSING
-  // 本次按下希望使用的语音引擎(gateway.toml 里 speech_engines 的 id),顺序不影响结果。空表示没有偏好,用全部配置的引擎。
-  // 只在多引擎时生效:Gateway 取配置里与它的交集,保持配置顺序(即优先级);交集为空时忽略偏好,用全部配置的引擎。
-  // 单引擎配置忽略它。未知 id 不报错,只是不参与交集。新增字段,字段号 2 为新分配,不复用旧号。
+  string session_id = 1; // press-and-hold the speak key. If the pinyin composition is non-empty, returns PINYIN_COMPOSING
+  // The voice engine preferred for this press (the id of speech_engines in gateway.toml); order does not affect the result. Empty means no preference: use all configured engines.
+  // Effective only with multiple engines: Gateway takes the intersection with the configuration, keeping configuration order (that is, priority); if the intersection is empty, the preference is ignored and all configured engines are used.
+  // Ignored with a single engine configured. Unknown ids do not cause an error; they just do not take part in the intersection. New field; field number 2 is newly assigned and does not reuse an old number.
   repeated string speech_engines = 2;
 }
 
@@ -499,7 +499,7 @@ message SpeechPressResponse {
 }
 
 message SpeechReleaseRequest {
-  string session_id = 1; // 松开说话键,开始识别
+  string session_id = 1; // release the speak key and start recognition
 }
 
 message SpeechReleaseResponse {
@@ -510,7 +510,7 @@ message SpeechReleaseResponse {
 }
 
 message SpeechCancelRequest {
-  string session_id = 1; // 丢弃草稿和结果,释放引擎
+  string session_id = 1; // discard the draft and result and release the engine
 }
 
 message SpeechCancelResponse {
@@ -521,101 +521,101 @@ message SpeechCancelResponse {
 }
 
 // ---------------------------------------------------------------------------
-// 事件流
+// Event stream
 // ---------------------------------------------------------------------------
 
 enum SpeechPhase {
   SPEECH_PHASE_UNSPECIFIED = 0;
-  SPEECH_PHASE_LISTENING = 1;   // 录音中(SpeechPress 已接受)
-  SPEECH_PHASE_RECOGNIZING = 2; // 识别中(SpeechRelease 已接受)
-  SPEECH_PHASE_ENDED = 3;       // 本段语音结束:已确认、已取消或无语音
+  SPEECH_PHASE_LISTENING = 1;   // recording (SpeechPress accepted)
+  SPEECH_PHASE_RECOGNIZING = 2; // recognizing (SpeechRelease accepted)
+  SPEECH_PHASE_ENDED = 3;       // this voice segment ended: confirmed, cancelled, or no speech
 }
 
 message SpeechDraft {
-  string text = 1; // 草稿:中间结果,之后可能改变
+  string text = 1; // draft: an interim result, may change later
 }
 
 message SpeechFinal {
-  string text = 1; // 最终:前端应上屏。Gateway 保证同一段语音只推送一次
+  string text = 1; // final: the frontend should commit it. Gateway guarantees that a voice segment is pushed only once
 }
 
-message SpeechNoSpeech {} // 无语音:本段结束,没有可上屏的文字
+message SpeechNoSpeech {} // no speech: this segment ends with no text to commit
 
-// 录音中的输入电平,大约每 100 毫秒一条,只在数值明显变化时推送。只有后端能提供时才会有;
-// 没有这类事件不是错误,前端不画音量条即可。只是一个数,不含音频内容。
+// Input level during recording, roughly one event every 100 milliseconds, pushed only when the value changes noticeably. Present only when the backend can provide it;
+// the absence of such events is not an error, and the frontend simply does not draw a volume bar. It is only a number and contains no audio content.
 message SpeechLevel {
-  float level = 1; // 0 到 1,0 为静音
+  float level = 1; // 0 to 1, 0 is silence
 }
 
 // ---------------------------------------------------------------------------
-// 多引擎语音
+// Multi-engine voice
 //
-// Gateway 配置了两个以上语音引擎(gateway.toml 的 speech_engines)时,一段语音同时交给每个引擎识别,
-// 引擎各占一条"通道"(lane)。只配一个引擎时没有这些事件,行为与以前完全一样。
-// - SpeechLanes:各通道此刻的状态和文字(草稿或最终),每次有变化推一份全量。
-// - 全部通道结束后:没有文字 -> 无语音或错误;只有一种文字(标点、空白、大小写、同音字不同不算不同,
-//   见决策 0007)-> 直接 SpeechFinal(合并);有两种以上 -> SpeechChoice,等用户选择。
-// - SpeechChoice 之后:前端用 SpeechChoose 移动高亮(MOVE,Gateway 停止倒计时并回推 SpeechChoice)、
-//   确认一项(CONFIRM,Gateway 推 SpeechFinal)。没有操作且倒计时到点,Gateway 自动选用 auto_index 那一项
-//   并推 SpeechFinal(自动选择与人的选择无法从事件区分,记录学习数据的前端不得把它当作人的判断)。
-//   Esc 仍用 SpeechCancel:丢弃,不上屏。
+// When Gateway has two or more voice engines configured (speech_engines in gateway.toml), one voice segment is sent to every engine for recognition,
+// and each engine takes a "lane". With only one engine configured these events do not occur, and behavior is exactly as before.
+// - SpeechLanes: the state and text (draft or final) of each lane at this moment, a full snapshot pushed on every change.
+// - After all lanes end: no text -> no speech or error; only one kind of text (punctuation, whitespace, case and homophones of different characters are not counted as different,
+//   see decision 0007) -> SpeechFinal directly (merged); two or more kinds -> SpeechChoice, waiting for the user to choose.
+// - After SpeechChoice: the frontend uses SpeechChoose to move the highlight (MOVE; Gateway stops the countdown and pushes SpeechChoice back),
+//   or confirm an item (CONFIRM; Gateway pushes SpeechFinal). If there is no action and the countdown reaches zero, Gateway automatically selects the auto_index item
+//   and pushes SpeechFinal (automatic selection cannot be told apart from a human choice in events, so a frontend that records learning data must not treat it as a human judgment).
+//   Esc still uses SpeechCancel: discards, does not commit.
 // ---------------------------------------------------------------------------
 
 enum LaneState {
   LANE_STATE_UNSPECIFIED = 0;
-  LANE_STATE_LISTENING = 1;   // 录音中(可能已有草稿)
-  LANE_STATE_RECOGNIZING = 2; // 已松开,等待最终结果(可能已有草稿)
-  LANE_STATE_READY = 3;       // 已有最终文字
-  LANE_STATE_NO_SPEECH = 4;   // 这一路没有听到
-  LANE_STATE_FAILED = 5;      // 这一路失败或不可用,其余通道照常
+  LANE_STATE_LISTENING = 1;   // recording (a draft may already exist)
+  LANE_STATE_RECOGNIZING = 2; // released, waiting for the final result (a draft may already exist)
+  LANE_STATE_READY = 3;       // has final text
+  LANE_STATE_NO_SPEECH = 4;   // this lane heard nothing
+  LANE_STATE_FAILED = 5;      // this lane failed or is unavailable; the other lanes continue as usual
 }
 
 message SpeechLane {
-  string engine_id = 1; // 引擎标识,同 gateway.toml 里的后端 id
+  string engine_id = 1; // engine identifier, same as the backend id in gateway.toml
   LaneState state = 2;
-  string text = 3;      // 草稿或最终文字,LISTENING/RECOGNIZING 时可能为空
+  string text = 3;      // draft or final text; may be empty in LISTENING/RECOGNIZING
 }
 
-// 近 90 天里,某个引擎的文字在选择卡上被人选中的情况(界面的"选中率"条)。
-// 只算人工选择:数字键、回车、点击;倒计时自动选用不算。只含次数,不含任何识别出的文字。
+// Over the past 90 days, how often a given engine's text was picked by a person on the choice card (the UI's "selection rate" bar).
+// Counts only human picks: number keys, Enter, and clicks; automatic countdown selection does not count. Contains only counts, no recognized text.
 message EngineRecord {
   string engine_id = 1;
-  uint32 picks = 2; // 这个引擎有最终文字、并出现在被人回答过的选择卡上的次数(分母)。0 表示还没有记录,界面写"无记录",不写 0%
-  uint32 won = 3;   // 其中被选中的次数(它的文字与最终上屏的文字相同)
+  uint32 picks = 2; // number of times this engine had final text and appeared on a choice card that a person answered (the denominator). 0 means no record yet; the UI shows "no record", not 0%
+  uint32 won = 3;   // of those, the number of times it was selected (its text is the same as the final committed text)
 }
 
-// 全部通道的全量快照,按配置里的引擎顺序排列。
+// Full snapshot of all lanes, in the engine order of the configuration.
 message SpeechLanes {
   repeated SpeechLane lanes = 1;
-  repeated EngineRecord record = 2; // 每个配置的引擎一项,按引擎顺序;没有历史记录时为空
+  repeated EngineRecord record = 2; // one entry per configured engine, in engine order; empty when there is no history
 }
 
-// 选择卡的一项:一种文字,以及说出这种文字的所有引擎(合并)。
+// One item on the choice card: one text, and all engines that said this text (merged).
 message SpeechChoiceItem {
   repeated string engine_ids = 1;
   string text = 2;
 }
 
 message SpeechChoice {
-  uint64 choice_id = 1;                // 每次出现选择递增;SpeechChooseRequest 回传以校验
-  repeated SpeechChoiceItem items = 2; // 按评分排序,第 0 项是首选
-  uint32 highlight = 3;                // 当前高亮的项
-  uint32 auto_index = 4;               // 倒计时到点自动选用的项
-  // 倒计时:剩余毫秒数(推送这一刻的值)和总长。0 表示没有倒计时(已被用户停止,或配置关闭)。
+  uint64 choice_id = 1;                // incremented each time a choice appears; echoed in SpeechChooseRequest for verification
+  repeated SpeechChoiceItem items = 2; // sorted by score; item 0 is the preferred one
+  uint32 highlight = 3;                // the item currently highlighted
+  uint32 auto_index = 4;               // the item automatically selected when the countdown reaches zero
+  // Countdown: remaining milliseconds (value at the moment of push) and total length. 0 means no countdown (stopped by the user, or disabled in configuration).
   uint32 countdown_ms = 5;
   uint32 countdown_total_ms = 6;
-  uint32 differences = 7;              // 各项之间不同的处数(连续不同的一段算一处),供界面显示"N 处不同"
-  repeated EngineRecord record = 8;    // 同 SpeechLanes.record
+  uint32 differences = 7;              // number of places where items differ (a consecutive differing run counts as one place), for the UI to show "N differences"
+  repeated EngineRecord record = 8;    // same as SpeechLanes.record
 }
 
 enum ChooseAction {
   CHOOSE_ACTION_UNSPECIFIED = 0;
-  CHOOSE_ACTION_MOVE = 1;    // 移动高亮到 index,停止倒计时
-  CHOOSE_ACTION_CONFIRM = 2; // 确认 index
-  // 识别还在进行时(录音中或等待结果,选择卡还没出现)点了某一路通道:立即选用该引擎此刻的文字
-  // (草稿或最终),停掉其余通道,推 SpeechFinal 并结束这一段。用 engine_id 指明通道;choice_id、index 忽略。
-  // 该通道没有文字或已失败:INVALID_REQUEST;不在识别中(包括选择卡已出现):UNKNOWN_SESSION。
-  // 不计入选中率记录:草稿不是最终文字,不能和选择卡上的人工选择放在一起算。
+  CHOOSE_ACTION_MOVE = 1;    // move the highlight to index and stop the countdown
+  CHOOSE_ACTION_CONFIRM = 2; // confirm index
+  // While recognition is still in progress (recording or waiting for a result, and the choice card has not appeared yet), a lane was clicked: immediately use that engine's text at this moment
+  // (draft or final), stop the other lanes, push SpeechFinal, and end this segment. engine_id identifies the lane; choice_id and index are ignored.
+  // If that lane has no text or has failed: INVALID_REQUEST; if not in recognition (including when the choice card has already appeared): UNKNOWN_SESSION.
+  // Not counted in the selection-rate record: a draft is not final text and cannot be counted together with human picks on the choice card.
   CHOOSE_ACTION_PICK_LANE = 3;
 }
 
@@ -624,27 +624,27 @@ message SpeechChooseRequest {
   uint64 choice_id = 2;
   ChooseAction action = 3;
   uint32 index = 4;
-  string engine_id = 5; // 只用于 PICK_LANE:被点的通道的引擎标识
+  string engine_id = 5; // used only for PICK_LANE: the engine identifier of the clicked lane
 }
 
 message SpeechChooseResponse {
   oneof outcome {
     google.protobuf.Empty result = 1;
-    ClientError error = 2; // UNKNOWN_SESSION:没有这次选择(已结束或 choice_id 过期);INVALID_REQUEST:index 越界
+    ClientError error = 2; // UNKNOWN_SESSION: no such choice (ended, or choice_id expired); INVALID_REQUEST: index out of range
   }
 }
 
-// 重新打开上一次的选择卡(决策 0030)。Gateway 保存最近一次各引擎的原始结果:一路一项、按引擎顺序、文字相同的也不合并,
-// 各路一致、当时直接上屏没有弹选择卡的那一段也保存;另有"N 处不同"、选中率记录和当时选用的那一路。保存跨会话
-// (换输入框、失焦关了会话,新会话里照样能打开)。只有一路有结果的一段会清除它;无语音和失败不动它。
-// - 成功:结果经 SessionEvents 推来,同样是 SpeechChoice,choice_id 比之前的都大,highlight 是上次选用的那一路,
-//   countdown_ms 和 countdown_total_ms 为 0(不自动选用)。若有进行中的语音段(双击的第一下点按开始的),Gateway 先结束它
-//   (推 ENDED),所以 ENDED 总在这条 SpeechChoice 之前。
-// - 之后同选择卡:SpeechChoose 的 MOVE 和 CONFIRM 用这个 choice_id;CONFIRM 推 SpeechFinal,再推 ENDED。Esc 用 SpeechCancel。
-//   前端只是把选中的文字上屏,不删除上一次已经上屏的文字。
-// - 重新选择不计入选中率记录:同一段语音的第一次选择可能已经记过了。
-// - 错误:NO_PREVIOUS_CHOICE(没有可打开的);PINYIN_COMPOSING(拼音组合未空);INVALID_REQUEST(没有开事件流);UNKNOWN_SESSION。
-//   出错时不动进行中的语音段。
+// Reopen the previous choice card (decision 0030). Gateway keeps the most recent raw results of each engine: one entry per lane, in engine order; identical texts are not merged;
+// a segment whose lanes agreed and which committed directly without showing a choice card is also kept; it also keeps "N differences", the selection-rate record, and which lane was used. The saved result persists across sessions
+// (it can be reopened after switching input fields or losing focus closed the session, in a new session). Only a segment with one lane having a result clears it; no-speech and failures leave it untouched.
+// - Success: the result is delivered through SessionEvents, again as SpeechChoice, with a choice_id larger than all earlier ones; highlight is the lane used last time;
+//   countdown_ms and countdown_total_ms are 0 (no automatic selection). If there is an in-progress voice segment (started by the first click of a double-press), Gateway ends it first
+//   (pushes ENDED), so ENDED always comes before this SpeechChoice.
+// - Afterwards it works like the choice card: SpeechChoose MOVE and CONFIRM use this choice_id; CONFIRM pushes SpeechFinal, then ENDED. Esc uses SpeechCancel.
+//   The frontend only commits the selected text and does not delete text that was already committed earlier.
+// - Re-selection is not counted in the selection-rate record: the first pick of the same voice segment may already have been recorded.
+// - Errors: NO_PREVIOUS_CHOICE (nothing to open); PINYIN_COMPOSING (pinyin composition is not empty); INVALID_REQUEST (event stream not opened); UNKNOWN_SESSION.
+//   On error, the voice segment in progress is left untouched.
 message SpeechReopenChoiceRequest {
   string session_id = 1;
 }
@@ -664,59 +664,59 @@ message PinyinEventsRequest {
   string session_id = 1;
 }
 
-// 候选在后台整合后更新(多拼音后端读深,决策 0018)。携带前端当前所在页的完整页面和新的快照号:
-// 前端用它替换正在显示的候选页(page_count、total 可能变大),此后的选词回传新快照。
-// 第 1 页的内容不变(用户可能已经看到、正要选),所以前端画着第 1 页时只是页数和总数变了。
+// Candidates updated after background merging (multi-pinyin backends reading deeper, decision 0018). Carries the complete page the frontend is currently on and a new snapshot number:
+// the frontend uses it to replace the candidate page being displayed (page_count and total may grow), and later selections echo the new snapshot.
+// The content of page 1 does not change (the user may already have seen it and be about to select), so when the frontend is drawing page 1, only the page count and total change.
 message PinyinCandidatesUpdated {
   CandidatePage page = 1;
 }
 
-// 一段的解析结果(决策 0021)。同一个 (segment_id, revision) 可能推送多次:先到的后端先给出候选,
-// 其余后端到了再融合出更好的;每次 snapshot 都比上一次大(整个会话内单调递增,跨段、跨修订也是)。
-// 前端对同一修订只采用 snapshot 更高的结果。texts 按融合后的顺序,整段对上这串字母的候选排在只吃一个前缀的候选之前,
-// 两种都会出现:一个候选吃了几个字母看 consumed(决策 0047)。
+// Resolution result of a segment (decision 0021). The same (segment_id, revision) may be pushed multiple times: the backend that answers first gives candidates first,
+// and when the others arrive they merge into a better result; each snapshot is larger than the last (monotonically increasing across the whole session, across segments and revisions).
+// The frontend adopts, for the same revision, only the result with the higher snapshot. texts are in merged order; candidates that match the whole letter string come before candidates that consume only a prefix,
+// and both kinds appear: how many letters a candidate consumed is shown by consumed (decision 0047).
 message PinyinSegmentResolved {
   uint64 segment_id = 1;
   uint64 revision = 2;
   uint64 snapshot = 3;
   repeated string texts = 4;
-  // 每个配置的拼音后端一项:谁给出了结果、谁没赶上(DROPPED)。
+  // One entry per configured pinyin backend: who gave a result and who missed it (DROPPED).
   repeated PinyinLane lanes = 5;
-  // 为真:这是这次请求的最后一次推送(所有参与的后端都答了或被放弃)。没有一个后端给出候选时 texts 为空。
+  // True: this is the last push for this request (all participating backends have answered or been abandoned). texts is empty when no backend gave a candidate.
   bool done = 6;
-  // 与 texts 等长,每项是选中这个候选后消耗的字母数(1 到这一段的字母数);等于字母数的是整段候选,小于的只吃前缀,
-  // 剩下的字母要接着解析。长度不符、没有提供,或某项为 0、超过字母数,一律当作整段。
+  // Same length as texts; each entry is the number of letters consumed after selecting this candidate (1 to the number of letters in this segment). Equal to the letter count means a whole-segment candidate; less means it consumes only a prefix,
+  // and the remaining letters are resolved next. A length mismatch, absent, or an entry of 0 or greater than the letter count is always treated as whole-segment.
   repeated uint32 consumed = 7;
 }
 
 message PinyinEvent {
-  uint64 seq = 1; // 同一流内单调递增,从 1 开始
+  uint64 seq = 1; // monotonically increasing within the same stream, starting at 1
   oneof event {
-    // 拼音组合已丢弃(后端断开、重连或不可用)。前端应清空预编辑。与 PinyinResult.composition_lost
-    // 同一次丢失只送达一次。
+    // Pinyin composition dropped (backend disconnected, reconnected, or became unavailable). The frontend should clear the preedit. Same as PinyinResult.composition_lost:
+    // one loss is delivered only once.
     ClientError composition_lost = 2;
     PinyinCandidatesUpdated candidates_updated = 3;
-    // 一段的解析结果(决策 0021),见 PinyinSegmentResolved。
+    // Resolution result of a segment (decision 0021); see PinyinSegmentResolved.
     PinyinSegmentResolved segment_resolved = 5;
-    // 会话错误:未知或已关闭的会话(UNKNOWN_SESSION),推送这一条之后流结束。
+    // Session error: unknown or closed session (UNKNOWN_SESSION); the stream ends after this is pushed.
     ClientError error = 4;
   }
 }
 
 message SessionEvent {
-  uint64 seq = 1; // 同一流内单调递增,从 1 开始
-  // 8 曾是 pinyin_composition_lost,已移到 PinyinEvents.composition_lost;号和名字保留,不复用。
+  uint64 seq = 1; // monotonically increasing within the same stream, starting at 1
+  // 8 used to be pinyin_composition_lost, moved to PinyinEvents.composition_lost; the number and name are reserved and not reused.
   reserved 8;
   reserved "pinyin_composition_lost";
   oneof event {
-    CapabilityStatus status = 2;      // 能力状态:开流时全量推送,之后只推变化
-    SpeechPhase speech_phase = 3;     // 语音阶段变化
-    SpeechDraft draft = 4;            // 语音草稿
-    SpeechFinal final_result = 5;     // 语音最终结果
-    SpeechNoSpeech no_speech = 6;     // 无语音
-    ClientError speech_error = 7;     // 语音段内的错误,例如后端在识别中途失败
-    SpeechLevel speech_level = 9;     // 录音中的输入电平(可选;后端不能提供时没有)
-    SpeechLanes speech_lanes = 10;    // 多引擎:各通道的全量状态(只在配置了多个语音引擎时出现)
-    SpeechChoice speech_choice = 11;  // 多引擎:结果不一致,等用户选择;highlight/倒计时变化时再推一次
+    CapabilityStatus status = 2;      // capability status: full push on open, then only changes
+    SpeechPhase speech_phase = 3;     // voice stage change
+    SpeechDraft draft = 4;            // voice draft
+    SpeechFinal final_result = 5;     // voice final result
+    SpeechNoSpeech no_speech = 6;     // no speech
+    ClientError speech_error = 7;     // error within a voice segment, for example a backend failure mid-recognition
+    SpeechLevel speech_level = 9;     // input level during recording (optional; absent when the backend cannot provide it)
+    SpeechLanes speech_lanes = 10;    // multi-engine: full status of each lane (appears only when multiple voice engines are configured)
+    SpeechChoice speech_choice = 11;  // multi-engine: results disagree, waiting for the user to choose; pushed again when highlight or countdown changes
   }
 }

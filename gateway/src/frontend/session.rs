@@ -1,16 +1,16 @@
-//! 会话:Gateway 分配的会话 id、会话表、与前端连接的关系、释放。
+//! Session: the session id allocated by the Gateway, the session table, its relation to frontend connections, and release.
 //!
-//! - 会话 id 是 16 字节随机数的十六进制(来自 `/dev/urandom`),不可猜测。它同时作为后端的会话 id,
-//!   后端据此判断拼音组合和语音会话的归属,所以两个前端会话互不相同、互不可见。
-//! - 每个会话有自己的拼音组合和事件流,互相隔离。
-//! - 释放的唯一入口是 [`release`]。CloseSession、前端连接断开(经 [`connection_closed`])、服务关闭
-//!   都走它:先把会话移出会话表(之后无法再查到),再在后端 reset 它的拼音组合。
-//! - reset 或语音取消失败(后端不可用或超时)时,会话 id 记入 `orphans`(标明是拼音、语音或两者);
-//!   之后任一拼音或语音调用前先重试,保证后端不会一直持有已经关闭的会话的组合或语音
-//!   (否则会挡住其他会话,返回 ENGINE_BUSY)。
-//! - 语音(G3):释放时若有进行中的语音段,或有待补做的后端取消,一并取消后端的语音会话。
+//! - The session id is 16 random bytes in hex (from `/dev/urandom`), not guessable. It is also used as the backend's session id,
+//!   so backends can tell which session a pinyin composition or speech session belongs to; two frontend sessions are never equal or visible to each other.
+//! - Each session has its own pinyin composition and event streams, isolated from each other.
+//! - The only entry point for release is [`release`]. CloseSession, frontend connection drop (via [`connection_closed`]) and service shutdown
+//!   all go through it: first move the session out of the session table (after which it can no longer be found), then reset its pinyin composition on the backend.
+//! - If a reset or speech cancel fails (backend unavailable or timed out), the session id is recorded in `orphans` (marking whether pinyin, speech or both);
+//!   before any later pinyin or speech call, it is retried first, so a backend does not keep a composition or speech of a closed session indefinitely
+//!   (otherwise it would block other sessions and return ENGINE_BUSY).
+//! - Speech (G3): on release, if a speech segment is in progress, or a backend cancel is pending a retry, the backend speech session is cancelled too.
 //!
-//! 连接与会话:会话记下打开它的前端连接。连接断开即释放它的全部会话(前端断开时释放后端占用)。
+//! Connections and sessions: a session records the frontend connection that opened it. When that connection drops, all its sessions are released (the backend claims are released on frontend disconnect).
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
@@ -33,32 +33,32 @@ use super::speech::{self, Segment};
 use super::speech_corpus::SpeechCorpus;
 use super::speech_history::SpeechHistory;
 
-/// 一个前端连接的编号。由传输层在接受连接时分配,从 1 开始。
+/// Number of one frontend connection. Assigned by the transport layer when the connection is accepted, starting from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ConnId(pub u64);
 
-/// 服务的共享状态:Gateway、会话表、待重试的 reset、连接编号。
+/// The service's shared state: the Gateway, the session table, resets pending retry, connection numbering.
 pub(crate) struct Core {
     pub gateway: Arc<Gateway>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     orphans: Mutex<Vec<Orphan>>,
     next_connection: AtomicU64,
-    /// 多引擎选择卡的人工选择记录(选中率条)。
+    /// Manual choice records of the multi-engine choice card (the selection-rate bar).
     pub history: SpeechHistory,
-    /// 评测语料(决策 0032):默认关闭,开了也只记人确认过的选择卡,只写本机文件。
+    /// Evaluation corpus (decision 0032): off by default; even when on, it records only choice cards a person confirmed, and writes only to a local file.
     pub corpus: SpeechCorpus,
-    /// 最近一次出现的选择,供 `SpeechReopenChoice` 重新打开。跨会话:前端失去焦点就关会话、下一次录音开新会话,
-    /// 放在会话里就留不住。新的一段得出一致的结果时清除;无语音和失败不动它。短持有,不跨 await。
+    /// The most recent choice shown, for `SpeechReopenChoice` to reopen. Cross-session: when the frontend loses focus the session is closed and the next recording opens a new one,
+    /// so keeping it inside the session would not survive. Cleared when a new segment gives a consistent result; no-speech and failures leave it alone. Held briefly, never across an await.
     last_choice: Mutex<Option<super::speech_multi::LastChoice>>,
-    /// 决策事件的导出缓冲(决策 0049)。`None`:配置里没有 `export_listen`,不记任何事件,行为与没有这个功能时相同。
+    /// Decision-event export buffer (decision 0049). `None`: no `export_listen` in the config, no events are recorded, and behavior is the same as without this feature.
     pub export: Option<Arc<ExportBuffer>>,
-    /// 个人拼音词库(决策 0037)。`None`:`[gateway] lexicon` 没开,不读、不写、不应用,行为与没有这个功能时相同。
+    /// Personal pinyin lexicon (decision 0037). `None`: `[gateway] lexicon` is off, so nothing is read, written or applied; behavior is the same as without this feature.
     pub lexicon: Option<Arc<Lexicon>>,
-    /// 拼音后端各路的健康记录(决策 0021 第 10 条):跨会话、跨组合,慢路被淘汰出队。
+    /// Health records of each pinyin backend lane (decision 0021, item 10): across sessions and compositions; slow lanes are evicted from the queue.
     health: Mutex<LaneTracker>,
-    /// 流式分段输入(决策 0021)的各后端队列和快照号。
+    /// Per-backend queues and snapshot numbers for streaming segmented input (decision 0021).
     pub(super) segments: SegmentHub,
-    /// 服务关闭时置为 true,让常驻的状态监视流(WatchStatus)结束。
+    /// Set to true when the service shuts down, so the long-lived status watch stream (WatchStatus) ends.
     closing: tokio::sync::watch::Sender<bool>,
 }
 
@@ -68,7 +68,7 @@ impl Core {
         let corpus = SpeechCorpus::from_setting(gateway.config().gateway.speech_corpus.as_deref());
         let section = &gateway.config().gateway;
         let health = LaneTracker::new(HealthConfig {
-            // 0 为关闭淘汰:门槛设成取不到的值。
+            // 0 turns eviction off: the threshold is set to a value that cannot be reached.
             evict_after_misses: if section.pinyin_evict_after_misses == 0 {
                 u32::MAX
             } else {
@@ -106,8 +106,8 @@ impl Core {
         })
     }
 
-    /// 记一条决策事件(决策 0049)。没开导出时什么也不做,连载荷也不构造。返回分配的 `seq`。
-    /// 不阻塞、不失败。内容是用户的输入记录:调用方不得把它写进日志。
+    /// Records one decision event (decision 0049). Does nothing when export is off, and does not even build the payload. Returns the assigned `seq`.
+    /// Does not block and does not fail. The content is the user's input record: callers must not write it to logs.
     pub(super) fn record_decision(
         &self,
         payload: impl FnOnce() -> pinshuo_proto::ingest::decision_event::Payload,
@@ -115,22 +115,22 @@ impl Core {
         self.export.as_ref().map(|buffer| buffer.record(payload()))
     }
 
-    /// 拼音后端各路的健康记录(决策 0021 第 10 条)。
+    /// Health records of each pinyin backend lane (decision 0021, item 10).
     pub(super) fn health(&self) -> MutexGuard<'_, LaneTracker> {
         locked(&self.health)
     }
 
-    /// 最近一次出现的选择(跨会话)。
+    /// The most recent choice shown (across sessions).
     pub(super) fn last_choice(&self) -> MutexGuard<'_, Option<super::speech_multi::LastChoice>> {
         locked(&self.last_choice)
     }
 
-    /// 订阅"服务正在关闭"。
+    /// Subscribes to "service is shutting down".
     pub fn closing(&self) -> tokio::sync::watch::Receiver<bool> {
         self.closing.subscribe()
     }
 
-    /// 服务开始关闭:状态监视流随之结束。
+    /// The service starts shutting down: the status watch stream ends with it.
     pub fn begin_close(&self) {
         self.closing.send_replace(true);
     }
@@ -147,17 +147,17 @@ impl Core {
         locked(&self.sessions).get(id).cloned()
     }
 
-    /// 把会话移出会话表。之后任何查找都找不到它。
+    /// Moves a session out of the session table. Any lookup afterwards cannot find it.
     pub fn remove(&self, id: &str) -> Option<Arc<Session>> {
         locked(&self.sessions).remove(id)
     }
 
-    /// 移出全部会话(服务关闭时用)。
+    /// Moves out all sessions (used at service shutdown).
     pub fn take_all(&self) -> Vec<Arc<Session>> {
         locked(&self.sessions).drain().map(|(_, s)| s).collect()
     }
 
-    /// 移出属于某个连接的全部会话。
+    /// Moves out all sessions belonging to one connection.
     fn take_connection(&self, conn: ConnId) -> Vec<Arc<Session>> {
         let mut sessions = locked(&self.sessions);
         let ids: Vec<String> = sessions
@@ -181,83 +181,83 @@ impl Core {
     }
 }
 
-/// 后端上可能仍残留的会话:释放时拼音重置或语音取消失败。`pinyin` 为真:还要重置拼音组合;
-/// `speech` 为真:还要取消语音会话。两者都做完才移出。
+/// Sessions that may still remain on the backend: a pinyin reset or speech cancel failed at release. `pinyin` true: the pinyin composition still needs a reset;
+/// `speech` true: the speech session still needs cancelling. Removed only once both are done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Orphan {
     pub id: String,
     pub pinyin: bool,
-    /// 多拼音后端(决策 0009):还没有重置成功的拼音后端。`pinyin` 为真且它非空时按后端重置;
-    /// 为空时按单后端重置。
+    /// Multi-pinyin-backend (decision 0009): backends whose reset has not succeeded yet. When `pinyin` is true and this is non-empty, reset per backend;
+    /// when empty, reset as a single backend.
     pub pinyin_lanes: Vec<String>,
     pub speech: bool,
-    /// 多引擎语音:还没取消成功的引擎。`speech` 为真且它非空时按引擎取消,为空时按单引擎取消。
+    /// Multi-engine speech: engines whose cancel has not succeeded yet. When `speech` is true and this is non-empty, cancel per engine; when empty, cancel as a single engine.
     pub lanes: Vec<String>,
 }
 
-/// 一个前端会话。
+/// One frontend session.
 pub(crate) struct Session {
-    /// Gateway 分配的会话 id,也是后端的会话 id。
+    /// Session id allocated by the Gateway; also the backend's session id.
     pub id: String,
-    /// 打开会话的连接。该连接断开时释放会话。
+    /// The connection that opened the session. The session is released when this connection drops.
     pub connection: ConnId,
-    /// 会话状态。拼音和语音的调用都在这把锁下进行,所以同一会话的请求按顺序处理。
+    /// Session state. Pinyin and speech calls both run under this lock, so requests in the same session are processed in order.
     pub state: AsyncMutex<SessionState>,
 }
 
 pub(crate) struct SessionState {
-    /// 已释放。释放之后的请求返回 UNKNOWN_SESSION。
+    /// Released. Requests after release return UNKNOWN_SESSION.
     pub closed: bool,
-    /// 拼音组合。None 表示没有组合。
+    /// Pinyin composition. None means there is no composition.
     pub composition: Option<Composition>,
-    /// 多拼音后端(决策 0009):组合在各后端上的状态和合并结果。只在配置了两个以上拼音后端时使用;
-    /// 有它时 `composition` 是合并后的候选视图(`link` 为空)。
+    /// Multi-pinyin-backend (decision 0009): the composition's state on each backend and the merged result. Used only when two or more pinyin backends are configured;
+    /// when present, `composition` is the merged candidate view (`link` is empty).
     pub multi: Option<Multi>,
-    /// 多拼音后端:可能仍持有本会话组合的后端(调用失败、超时或被丢出组合的),下次组合开始前先重置。
+    /// Multi-pinyin-backend: backends that may still hold this session's composition (call failed, timed out, or it was dropped from the composition); reset them before the next composition starts.
     pub lane_dirty: BTreeSet<String>,
-    /// 多拼音后端:合并候选的快照号,每次重新合并加一。Gateway 自己分配,从 1 开始。
+    /// Multi-pinyin-backend: snapshot number of the merged candidates, incremented on each re-merge. Assigned by the Gateway itself, starting from 1.
     pub multi_snapshot: u64,
-    /// 多拼音后端(决策 0018):按键停顿后在后台读深并整合的任务。新按键、选词、重置或释放时中止它。
+    /// Multi-pinyin-backend (decision 0018): the task that reads deeper and merges in the background after a pause in keystrokes. Aborted on a new keystroke, a selection, a reset or release.
     pub deepen: Option<tokio::task::AbortHandle>,
-    /// 流式分段输入(决策 0021):进行中的逐段解析任务,按段号。释放时全部中止。
+    /// Streaming segmented input (decision 0021): per-segment parse tasks in progress, keyed by segment number. All aborted on release.
     pub(super) segment_jobs: HashMap<u64, Job>,
-    /// 这一次组合的输入上下文(决策 0022)。组合开始时由第一个按键带来,换成新的或清空;只用来给融合候选重排。
-    /// 不写日志,不转发给后端。
+    /// Input context of this composition (decision 0022). Brought by the first keystroke when the composition starts, then replaced by a new one or cleared; used only to rerank fused candidates.
+    /// Not logged and not forwarded to the backend.
     pub context: Option<super::context::Context>,
-    /// 这一次组合不学习(决策 0037):第一个按键带来的输入框类型是敏感的。整段组合都不学,下一段组合重新判断。
+    /// This composition does not learn (decision 0037): the input box type carried by the first keystroke is sensitive. No learning for the whole composition; the next composition decides again.
     pub no_learn: bool,
-    /// 最近一次学习写入的回执,给退格撤销用(`PinyinResetRequest.retract_last_commit`)。新一段组合的第一个字母键清掉它。
+    /// Receipt of the most recent learning write, for backspace undo (`PinyinResetRequest.retract_last_commit`). The first letter key of a new composition clears it.
     pub last_write: Option<crate::lexicon::Receipt>,
-    /// 最近一次拼音决策事件(决策 0049)的 `seq`,给退格撤销记更正用。每次拼音选词都覆盖它(没记的是 `None`)。
+    /// `seq` of the most recent pinyin decision event (decision 0049), for recording a correction on backspace undo. Every pinyin choice overwrites it (`None` if not recorded).
     pub last_decision_seq: Option<u64>,
-    /// 这一次组合前端希望使用的拼音后端(`PinyinKeyRequest.pinyin_engines`)。组合开始时由第一个按键带来,换成新的或清空。
-    /// 只在多拼音后端时用,见 `pinyin_multi::choose_lanes`。
+    /// The pinyin backends this composition's frontend wants to use (`PinyinKeyRequest.pinyin_engines`). Brought by the first keystroke when the composition starts; replaced by a new one or cleared.
+    /// Used only with multiple pinyin backends; see `pinyin_multi::choose_lanes`.
     pub pinyin_prefer: Vec<String>,
-    /// 为真:后端可能仍持有本会话的组合(调用失败、超时或组合被丢弃过),下次使用拼音前先 reset。
+    /// True: a backend may still hold this session's composition (call failed, timed out, or the composition was discarded); reset before pinyin is used next.
     pub needs_reset: bool,
-    /// 为真:Gateway 丢弃过一个组合,前端还没有被告知。由拼音事件流(`PinyinEvents.composition_lost`)或
-    /// 下一次按键、选词的结果(`composition_lost`)送达,送达后清零,所以只告知一次。翻页不带它;
-    /// 前端主动重置时也清零。
+    /// True: the Gateway discarded a composition and the frontend has not been told. Delivered by the pinyin event stream (`PinyinEvents.composition_lost`) or
+    /// by the result of the next keystroke or selection (`composition_lost`); cleared once delivered, so it is reported only once. Paging does not carry it;
+    /// also cleared when the frontend resets on its own.
     pub lost_notice: bool,
-    /// 事件流的发送端。能力状态由事件流直接从 Gateway 订阅;语音事件经这里送入同一条流。
-    /// 无界:发送不等待,语音在持有状态锁时也能送出事件。释放或替换流时清空或替换,旧流随之结束。
+    /// Sender of the event stream. Capability state is subscribed to directly from the Gateway by the event stream; speech events are sent into the same stream through here.
+    /// Unbounded: sending does not wait, so speech can send events even while holding the state lock. Cleared or replaced when the stream is released or replaced; the old stream then ends.
     pub events: Option<mpsc::UnboundedSender<session_event::Event>>,
-    /// 拼音事件流的发送端(与语音的 `events` 分开)。开着它时,组合丢弃只经它送达,候选整合后的更新也经它推出。
-    /// 前端没开它(或流已断开)时为 None 或已关闭,组合丢弃随下一次按键/选词的结果送达。
+    /// Sender of the pinyin event stream (separate from speech's `events`). While it is open, composition discards are delivered only through it, and updates after candidate merging are pushed out through it too.
+    /// When the frontend has not opened it (or the stream has disconnected) this is None or closed; composition discards are then delivered with the result of the next keystroke or selection.
     pub pinyin_events: Option<mpsc::UnboundedSender<pinyin_event::Event>>,
-    /// 进行中的语音段(按住到结束)。None 表示没有语音。见 `speech` 模块。
+    /// The speech segment in progress (from press to end). None means no speech. See the `speech` module.
     pub speech: Option<Segment>,
-    /// 语音段的计数,每开始一段加一。识别任务据此判断自己是否已过期。
+    /// Count of speech segments, incremented each time one starts. The recognition task uses it to tell whether it has expired.
     pub speech_gen: u64,
-    /// 为真:后端可能仍持有本会话的语音(调用失败、超时、段丢失或最终结果未确认)。
-    /// 下次语音、取消、释放或拼音调用前先取消后端的语音会话。
+    /// True: a backend may still hold this session's speech (call failed, timed out, segment lost, or final result unconfirmed).
+    /// Before the next speech, cancel, release or pinyin call, the backend's speech session is cancelled first.
     pub speech_needs_cancel: bool,
-    /// 多引擎语音:可能仍持有本会话语音的引擎(后端 id)。收尾和补做取消按它逐个取消;
-    /// 非空时 `speech_needs_cancel` 为真。单引擎语音不用它。
+    /// Multi-engine speech: engines (backend ids) that may still hold this session's speech. Cleanup and deferred cancel go through them one by one;
+    /// when non-empty, `speech_needs_cancel` is true. Single-engine speech does not use it.
     pub lane_cancel: BTreeSet<String>,
-    /// 多引擎语音选择的计数,每出现一次选择加一(重新打开上一次的选择也算一次)。
+    /// Count of multi-engine speech choices, incremented each time a choice appears (reopening the previous choice also counts).
     pub choice_seq: u64,
-    /// 重新打开的选择卡,等 `SpeechChoose`。没有语音段时才有;新的语音、取消、确认都会清掉它。
+    /// Reopened choice card, waiting for `SpeechChoose`. Exists only when there is no speech segment; a new speech, cancel or confirm clears it.
     pub reopened: Option<super::speech_multi::Choice>,
 }
 
@@ -294,20 +294,20 @@ impl Session {
     }
 }
 
-/// 生成会话 id:16 字节随机数的十六进制。读取随机源失败时返回内部错误,不退回到可预测的 id。
+/// Generates a session id: 16 random bytes in hex. If the random source cannot be read, returns an internal error rather than falling back to a predictable id.
 pub(crate) fn new_session_id() -> Result<String, Failure> {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|_| Failure::internal("无法读取随机源,会话未打开"))?;
+        .map_err(|_| Failure::internal("cannot read random source, session not opened"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 释放一个会话:结束事件流,结束进行中的语音段,并在后端重置拼音组合、取消语音会话。
-/// 调用方应已把它移出会话表。
+/// Releases a session: ends the event stream, ends any speech segment in progress, and resets the pinyin composition and cancels the speech session on the backend.
+/// The caller should already have removed it from the session table.
 ///
-/// 持有会话的状态锁,所以正在进行的请求会先完成(它们的后端调用都有超时,等待有上限)。
-/// 后端调用失败时记入 orphans,之后重试。语音识别任务看到 `closed` 后自行退出。
+/// Holds the session's state lock, so requests in progress finish first (their backend calls have timeouts, so the wait is bounded).
+/// A failed backend call is recorded in orphans and retried later. The speech recognition task exits on its own after seeing `closed`.
 pub(crate) async fn release(core: &Core, session: &Session) {
     let mut st = session.state.lock().await;
     if st.closed {
@@ -315,11 +315,11 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     }
     st.closed = true;
     pinyin_segments::cancel_all(&mut st.segment_jobs);
-    // 这个会话在各后端里保留的分段组合一并放掉(中止的任务不会再用到它们)。
+    // Also release the segmented compositions this session holds on each backend (aborted tasks will never use them again).
     pinyin_segments::free_session(core, &session.id, None).await;
     st.events = None;
     st.pinyin_events = None;
-    // 两条路径各自在清掉状态之前取得它走的是哪一条:清掉之后只剩当前的列表可问,可能已经不同了。
+    // Each of the two paths records, before clearing state, which one it took: after clearing, only the current list can be asked, which may already differ.
     let pinyin_on_multi = pinyin::multi_path(core, &st);
     let speech_on_multi = speech::multi_path(core, &st);
     let speech_link = st.speech.as_ref().map(|segment| segment.link);
@@ -337,7 +337,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     } else {
         (pinyin::release_engine(core, &session.id).await.is_err(), Vec::new())
     };
-    // 与收尾(`speech::end_segment`)共用同一个后端步骤;标记仍在,说明取消失败,记入 orphans。
+    // Shares the backend step with the cleanup (`speech::end_segment`); if the marker is still set, the cancel failed, so it is recorded in orphans.
     let speech_failed = if speech_held {
         speech::release_on_engine(core, &session.id, &mut st, speech_on_multi, speech_link).await;
         std::mem::take(&mut st.speech_needs_cancel)
@@ -359,13 +359,13 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     }
 }
 
-/// 前端连接断开:释放这个连接打开的全部会话。释放在后台进行,不阻塞连接的关闭。
+/// Frontend connection dropped: releases all sessions opened on this connection. Release happens in the background and does not block closing the connection.
 pub(crate) fn connection_closed(core: &Arc<Core>, conn: ConnId) {
     let sessions = core.take_connection(conn);
     if sessions.is_empty() {
         return;
     }
-    // 连接的关闭发生在运行时里;没有运行时时(进程正在退出)只能放弃释放,后端随进程一起结束。
+    // Connection closing happens inside the runtime; without a runtime (the process is exiting) release can only be abandoned, and the backend ends with the process.
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -376,7 +376,7 @@ pub(crate) fn connection_closed(core: &Arc<Core>, conn: ConnId) {
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // 持锁的代码都不会 panic;即使中毒,表的内容仍然有效,直接取出。
+    // Code holding the lock never panics; even if it were poisoned, the table's contents are still valid, so take them out directly.
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -1,15 +1,15 @@
 #!/bin/bash
-# 在 Debian 13 容器里构建七个 deb(fcitx5、IBus 各三个:common、pinyin、voice,加 pinshuo-ui),检查,并装、卸一遍。
-# 宿主只需要 podman;容器要联网(rustup、cargo 依赖)。
+# Build the seven debs in a Debian 13 container (fcitx5 and IBus each have three: common, pinyin, voice; plus pinshuo-ui), check them, then install and remove them.
+# The host only needs podman; the container needs the network (rustup, cargo dependencies).
 #
 #   packaging/deb/build-deb.sh [--version X.Y.Z] [--revision N]
 #
-# 版本默认取自最近的标签 vX.Y.Z,没有标签时是 0.1.0。产物:packaging/dist/deb/*.deb。
-# 为什么在 Debian 13 上构建:fcitx5 要 5.1.9 以上(Ubuntu 24.04 只有 5.1.7,编不过),Debian 13 是 5.1.12;
-# 它的 glibc(2.41)也决定了 deb 装得上 Debian 13 及以后、Ubuntu 25.04 及以后。
-# 这些包和 CMake/CPack 出的 deb(frontends/*/tests/package-deb.sh 检查的那些)是同一套名字,
-# 区别是这里走 debian/ 源码包的流程(dpkg-buildpackage),和 PPA 的构建同源。
-# 同一个脚本在 CI 里跑(.github/workflows/release.yml)。
+# The version defaults to the latest tag vX.Y.Z, or 0.1.0 when there is no tag. Output: packaging/dist/deb/*.deb.
+# Why build on Debian 13: fcitx5 needs 5.1.9 or newer (Ubuntu 24.04 only has 5.1.7, which does not compile); Debian 13 has 5.1.12;
+# its glibc (2.41) also decides that the debs install on Debian 13 and later, and on Ubuntu 25.04 and later.
+# These packages use the same names as the CMake/CPack debs (the ones checked by frontends/*/tests/package-deb.sh),
+# but here they go through the debian/ source package flow (dpkg-buildpackage), the same as the PPA build.
+# The same script runs in CI (.github/workflows/release.yml).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -39,15 +39,15 @@ apt-get install -y -qq --no-install-recommends build-essential debhelper cmake n
     libfcitx5core-dev libibus-1.0-dev libglib2.0-dev \
     qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-wayland-dev libgl-dev libxkbcommon-dev liblayershellqtinterface-dev libwayland-dev \
     fakeroot ca-certificates curl fcitx5 ibus dbus dbus-daemon >/dev/null
-# 稳定版 Rust:发行版自带的太旧(tonic 的依赖要新编译器,glib-rs 要 1.92 以上)。
-# 下载偶尔超时:重试几次,失败时留下原因。
+# Stable Rust: the distribution's own is too old (tonic's dependencies need a newer compiler; glib-rs needs 1.92 or newer).
+# Downloads occasionally time out: retry a few times, and leave the reason when it fails.
 for try in 1 2 3 4; do
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/tmp/rustup.log 2>&1 && break
     tail -5 /tmp/rustup.log; [ "$try" = 4 ] && { echo "FAIL rustup install"; exit 1; }
     sleep 5
 done
 . /root/.cargo/env
-# dpkg-buildpackage 和 debhelper 的子进程不一定带着 HOME:把 rustup 和 cargo 的位置写死。
+# The child processes of dpkg-buildpackage and debhelper do not always carry HOME: the rustup and cargo locations are fixed explicitly.
 export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo
 rustc --version
 
@@ -55,7 +55,7 @@ mkdir /build && cd /build
 tar -xzf /dist/pinshuo-$VERSION.tar.gz
 cd pinshuo-$VERSION
 cp -r /debian debian
-# changelog 的第一行换成这次的版本;日期取现在。
+# Replace the first line of the changelog with this version; the date is now.
 sed -i "1s/.*/pinshuo ($VERSION-$REVISION) unstable; urgency=medium/; \$s/^ -- .*/ -- Pinshuo-org <noreply@pinshuo.hagicode.com>  $(date -R)/" debian/changelog
 dpkg-buildpackage -b -uc -us >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
 grep -E "dpkg-shlibdeps|warning" /tmp/build.log | head -10 || true
@@ -71,8 +71,8 @@ FDATA=/usr/share/fcitx5
 IBUS_COMP=/usr/share/ibus/component
 ICONS=/usr/share/icons/hicolor/scalable/apps
 
-# 检查一个包:文件清单恰好是期望的(.gz 后缀不计,大文档会被 dh_compress 压缩)、没有 gRPC/protobuf 依赖。
-check_deb() {  # <包名> <期望的文件...>
+# Check one package: the file list is exactly the expected one (the .gz suffix does not count, since dh_compress compresses large documents), and there is no gRPC/protobuf dependency.
+check_deb() {  # <package name> <expected files...>
     local pkg=$1; shift
     local deb have want
     deb=$(ls /build/${pkg}_*.deb)
@@ -102,18 +102,18 @@ done
 dpkg-deb -f pinshuo-ibus-common_*.deb Depends | grep -Eq "(^|, )ibus(,|$)" && echo "PASS pinshuo-ibus-common depends on ibus"
 dpkg-deb -f pinshuo-ui_*.deb Depends | grep -q "layer-shell-qt" && echo "PASS pinshuo-ui depends on layer-shell-qt"
 
-# 缺依赖要被拒绝:单装 voice 而不装 common(apt 的模拟安装,不改系统)。
+# A missing dependency must be rejected: install voice alone without common (apt's simulated install, does not change the system).
 if apt-get -s install /build/pinshuo-fcitx5-voice_*.deb >/tmp/dry.log 2>&1; then echo "FAIL voice alone was accepted"; exit 1; fi
 grep -q pinshuo-fcitx5-common /tmp/dry.log && echo "PASS voice alone without common is refused"
 
-# 只装语音:只有语音的文件在系统里。
+# Voice only: only the voice files are on the system.
 apt-get install -y -qq /build/pinshuo-fcitx5-common_*.deb /build/pinshuo-fcitx5-voice_*.deb >/dev/null
 [ -e $LIB/libpinshuo-voice.so ] && [ ! -e $LIB/libpinshuo.so ] && echo "PASS voice only"
 apt-get install -y -qq /build/pinshuo-fcitx5-pinyin_*.deb >/dev/null
 apt-get remove -y -qq pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-fcitx5-common >/dev/null
 ! ls $LIB/libpinshuo* >/dev/null 2>&1 && echo "PASS fcitx5 packages removed cleanly"
 
-# 七个包一起装(同时装不能冲突;pinshuo.svg 只有 fcitx5 的 common 拥有)。
+# All seven packages installed together (they must not conflict; pinshuo.svg is owned only by fcitx5's common).
 apt-get install -y -qq /build/pinshuo-*.deb >/dev/null
 core=$LIB/libpinshuo_fcitx5_core.so
 nm -D --defined-only $core | grep -q " pinshuo_core_acquire\$" && echo "PASS core exports the C ABI"
@@ -128,7 +128,7 @@ grep -q "<exec>$eng --engine pinshuo --ibus</exec>" $IBUS_COMP/pinshuo.xml && ec
 icon=$(sed -n 's#.*<icon>\(.*\)</icon>.*#\1#p' $IBUS_COMP/pinshuo.xml)
 [ -f "$icon" ] && echo "PASS component icon exists: $icon" || { echo "FAIL component icon '$icon' missing"; exit 1; }
 
-# 真实的 ibus-daemon 按装好的组件文件认出两个引擎。
+# The real ibus-daemon recognises the two engines from the installed component files.
 export HOME=/root XDG_RUNTIME_DIR=/run/user-test
 mkdir -p $XDG_RUNTIME_DIR && chmod 700 $XDG_RUNTIME_DIR
 dbus-uuidgen --ensure
@@ -139,7 +139,7 @@ engines=$(timeout 60 dbus-run-session -- bash -c '
 ' || true)
 [ "$engines" = "pinshuo pinshuo-voice " ] && echo "PASS ibus-daemon lists both engines" || { echo "FAIL ibus engines: '$engines'"; cat /tmp/ibus-daemon.log; exit 1; }
 
-# 界面辅助进程能起来(没有显示器:用 offscreen 平台只打印版本);这一项没有在真实桌面上验证过,失败只警告。
+# The UI helper process starts (no display: the offscreen platform only prints the version); this item has not been verified on a real desktop, so failure only warns.
 QT_QPA_PLATFORM=offscreen timeout 20 pinshuo-ui --version && echo "PASS pinshuo-ui --version" || echo "WARN pinshuo-ui --version failed (not fatal)"
 
 apt-get remove -y -qq 'pinshuo-*' >/dev/null

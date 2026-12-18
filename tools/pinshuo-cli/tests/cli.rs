@@ -1,4 +1,4 @@
-//! 命令行的端到端测试:真的跑 `pinshuo` 二进制,配置目录和词表目录都在临时目录里,不碰真实的。
+//! End-to-end tests of the command line: they run the real `pinshuo` binary, with the config and vocabulary directories in temporary directories, never touching the real ones.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -33,11 +33,11 @@ impl Env {
             .arg("--lexicon-file")
             .arg(&self.lexicon)
             .args(args)
-            // 不让环境里真实的目录漏进来。
+            // Keep the real directories from the environment from leaking in.
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("PINSHUO_VOCABULARY_DIR")
             .env_remove("XDG_DATA_HOME")
-            // 绝不能连到本机真实运行的 Gateway:没有 --gateway 时词库命令会按这些变量找它。
+            // Must never connect to a real Gateway running on this machine: without --gateway, lexicon commands look for it through these variables.
             .env_remove("PINSHUO_GATEWAY_ADDR")
             .env_remove("PINSHUO_RUN_DIR")
             .env_remove("XDG_RUNTIME_DIR")
@@ -89,14 +89,14 @@ fn config_set_refuses_bad_values_and_unknown_keys_with_exit_1() {
     let e = Env::new();
     let o = e.run(&["config", "set", "symbol-width", "wide"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("不合法"), "{}", err(&o));
-    assert!(!e.config.exists(), "拒绝时不建目录");
+    assert!(err(&o).contains("is invalid"), "{}", err(&o));
+    assert!(!e.config.exists(), "do not create the directory when refused");
 
     let o = e.run(&["config", "set", "no-such-key", "x"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("没有这个设置项"));
+    assert!(err(&o).contains("no such setting"));
 
-    // --json 时错误也是 JSON。
+    // With --json, errors are JSON too.
     let o = e.run(&["--json", "config", "set", "voice-size", "huge"]);
     assert_eq!(o.status.code(), Some(1));
     let v: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
@@ -186,7 +186,7 @@ fn term_add_warns_about_ambiguity_and_removes() {
     let o = e.run(&["--json", "voice-term", "add", "哈基码", "哈基扣"]);
     assert!(o.status.success());
     assert_eq!(json(&o)["ambiguous"][0]["also_maps_to"], "HagiCode");
-    assert!(out(&e.run(&["voice-term", "add", "哈基码", "哈基扣x"])).contains("已添加"));
+    assert!(out(&e.run(&["voice-term", "add", "哈基码", "哈基扣x"])).contains("added"));
 
     let list = json(&e.run(&["--json", "voice-term", "list"]));
     assert_eq!(list.as_array().unwrap().len(), 3);
@@ -226,7 +226,7 @@ fn lexicon_add_list_adjust_remove() {
     assert_eq!(v["count"], 5);
     assert_eq!(v["created"], true);
 
-    // 同一条再添加:调整次数。
+    // Adding the same entry again adjusts its count.
     let v = json(&e.run(&[
         "--json", "lexicon", "add", "pinshuo", "拼说", "--count", "9",
     ]));
@@ -241,7 +241,7 @@ fn lexicon_add_list_adjust_remove() {
     assert_eq!(rows[1]["text"], "拼说");
     assert_eq!(rows[1]["count"], 9);
     assert!(out(&e.run(&["lexicon", "list"])).contains("pinshuo\t拼说\t9\t"));
-    // 文件头是 Gateway 认的版本行。
+    // The file header is the version line the Gateway recognizes.
     assert!(read(e.lexicon.parent().unwrap(), "lexicon.jsonl").starts_with("{\"v\":1}\n"));
 
     let o = e.run(&["lexicon", "remove", "拼说", "--letters", "pinsuo"]);
@@ -265,7 +265,7 @@ fn lexicon_import_adds_new_raises_low_and_keeps_higher_counts() {
     std::fs::write(&file, "# 来自仓库\n拼说 pin shuo\n测试 ce'shi\n热词 reci\n").unwrap();
     let f = file.to_str().unwrap();
 
-    // 试运行不写。
+    // A dry run writes nothing.
     let v = json(&e.run(&["--json", "lexicon", "import", f, "--dry-run"]));
     assert_eq!(
         (
@@ -300,7 +300,7 @@ fn lexicon_import_adds_new_raises_low_and_keeps_higher_counts() {
     assert_eq!(count("测试"), Some(3));
     assert_eq!(count("热词"), Some(3));
 
-    // 再导一次:什么都不变。
+    // Import again: nothing changes.
     let v = json(&e.run(&["--json", "lexicon", "import", f]));
     assert_eq!(
         (
@@ -320,7 +320,7 @@ fn lexicon_import_refuses_the_whole_file_on_a_bad_line_or_count() {
     let f = file.to_str().unwrap();
     let o = e.run(&["lexicon", "import", f]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("第 2 行"), "{}", err(&o));
+    assert!(err(&o).contains("line 2"), "{}", err(&o));
     assert!(!e.lexicon.exists(), "一条都不写");
     for count in ["0", "5"] {
         let o = e.run(&["lexicon", "import", f, "--count", count]);
@@ -379,7 +379,7 @@ fn lexicon_writes_are_refused_while_the_gateway_holds_the_lock() {
         assert_eq!(o.status.code(), Some(1), "{args:?}");
         assert!(err(&o).contains("Gateway"), "{}", err(&o));
     }
-    // 读不受影响,文件没变。
+    // Reads are unaffected; the file did not change.
     assert!(out(&e.run(&["lexicon", "list"])).contains("拼说"));
     assert_eq!(std::fs::read_to_string(&e.lexicon).unwrap(), before);
     drop(gateway);
@@ -400,8 +400,8 @@ fn without_any_directory_the_error_says_what_to_set() {
 }
 
 // ---------------------------------------------------------------------------
-// 个人拼音词库经管理服务交给 Gateway(决策 0041)。Gateway 一侧的行为由 gateway 的测试覆盖,
-// 这里用一个假的管理服务检查命令行这一侧:走不走 Gateway、怎么回退、输出里写了什么。
+// The personal pinyin lexicon is handed to the Gateway through the management service (decision 0041). The Gateway side is covered by the gateway tests,
+// here a fake management service checks the command-line side: whether it goes through the Gateway, how it falls back, and what it prints.
 // ---------------------------------------------------------------------------
 
 mod gateway {
@@ -533,7 +533,7 @@ mod gateway {
             }))
         }
 
-        // 引擎:wanxiang 接入了监督程序,qingjian 登记了但没接入。
+        // Engines: wanxiang is wired to the supervisor; qingjian is registered but not wired.
         async fn engine_list(
             &self,
             _: Request<EngineListRequest>,
@@ -593,7 +593,7 @@ mod gateway {
         }
     }
 
-    /// 在临时目录的 Unix socket 上起假管理服务,返回 `--gateway` 要的地址。服务在后台线程里一直跑到进程结束。
+    /// Starts a fake management service on a Unix socket in a temporary directory and returns the address `--gateway` needs. The service runs on a background thread until the process ends.
     fn serve(e: &Env, enabled: bool) -> (String, Rows) {
         let socket = e._tmp.path().join("gateway.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -637,10 +637,10 @@ mod gateway {
         assert!(o.status.success(), "{}", err(&o));
         let text = out(&o);
         assert!(
-            text.contains("wanxiang\t是\t是\t是\t2\t3 小时 5 分"),
+            text.contains("wanxiang\tyes\tyes\tyes\t2\t3 h 5 min"),
             "{text}"
         );
-        assert!(text.contains("qingjian\t是\t是\t否\t-\t-"), "{text}");
+        assert!(text.contains("qingjian\tyes\tyes\tno\t-\t-"), "{text}");
     }
 
     #[test]
@@ -660,7 +660,7 @@ mod gateway {
         let o = run(&["engine", "restart", "qingjian"]);
         assert_eq!(o.status.code(), Some(1));
         assert!(err(&o).contains("没有接入监督程序"), "{}", err(&o));
-        assert!(err(&o).contains("重建镜像"), "{}", err(&o));
+        assert!(err(&o).contains("image rebuilt"), "{}", err(&o));
         let o = run(&["engine", "restart", "nope"]);
         assert_eq!(o.status.code(), Some(1));
         assert!(err(&o).contains("没有这个引擎"), "{}", err(&o));
@@ -672,14 +672,14 @@ mod gateway {
         let dead = format!("unix:{}", e._tmp.path().join("nobody.sock").display());
         let o = e.run(&["--gateway", &dead, "engine", "list"]);
         assert_eq!(o.status.code(), Some(1));
-        assert!(err(&o).contains("连不上 Gateway"), "{}", err(&o));
+        assert!(err(&o).contains("cannot connect to the Gateway"), "{}", err(&o));
         let o = e.run(&["--offline", "engine", "restart", "wanxiang"]);
         assert_eq!(o.status.code(), Some(1));
         assert!(err(&o).contains("--offline"), "{}", err(&o));
-        // 没有地址可找时也说清楚,不退回去改文件。
+        // Also say so clearly when there is no address to find, rather than falling back to editing the file.
         let o = e.run(&["engine", "list"]);
         assert_eq!(o.status.code(), Some(1));
-        assert!(err(&o).contains("找不到 Gateway 的地址"), "{}", err(&o));
+        assert!(err(&o).contains("cannot find the Gateway address"), "{}", err(&o));
     }
 
     #[test]
@@ -713,7 +713,7 @@ mod gateway {
         assert_eq!(json(&run(&["lexicon", "remove", "拼说"]))["removed"], 1);
         run(&["lexicon", "add", "ceshi", "测试"]);
         assert_eq!(json(&run(&["lexicon", "clear", "--yes"]))["removed"], 1);
-        // 全程没有碰词库文件。
+        // The lexicon file was never touched throughout.
         assert!(!e.lexicon.exists());
     }
 
@@ -735,7 +735,7 @@ mod gateway {
         assert!(rows.lock().unwrap().is_empty());
         assert!(read(e.lexicon.parent().unwrap(), "lexicon.jsonl").contains("拼说"));
         let text = out(&e.run(&["--gateway", &addr, "lexicon", "remove", "拼说"]));
-        assert!(text.contains("用的是词库文件"), "{text}");
+        assert!(text.contains("using the lexicon file"), "{text}");
     }
 
     #[test]

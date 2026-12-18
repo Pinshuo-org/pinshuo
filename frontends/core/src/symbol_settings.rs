@@ -1,12 +1,12 @@
-//! 符号转换的用户设置:全角/半角、中文/英文标点。对应的文件由界面辅助进程的悬浮工具栏写
-//! (`frontends/ui/src/toolbar.rs`),前端在每次要转换符号时读,所以在工具栏上切换后下一个键就生效。
-//! 转换规则和文件内容见 `crates/pinshuo-symbols`。
+//! User settings for symbol conversion: full-width/half-width, Chinese/English punctuation. The matching file is written by the floating toolbar of the UI helper process
+//! (`frontends/ui/src/toolbar.rs`). The frontend reads it on every symbol conversion, so a switch on the toolbar takes effect on the next key.
+//! Conversion rules and file contents: see `crates/pinshuo-symbols`.
 
 use pinshuo_symbols::{SymbolMode, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
 
 use crate::config_files::read_config_file;
 
-/// 此刻生效的符号模式;没有文件、读不了都是默认(半角、英文标点,即不转换)。
+/// The symbol mode in effect now. With no file, or if it cannot be read, the default applies (half-width, English punctuation, i.e. no conversion).
 pub fn current_symbol_mode() -> SymbolMode {
     SymbolMode::from_files(
         read_config_file(SYMBOL_WIDTH_FILE).as_deref(),

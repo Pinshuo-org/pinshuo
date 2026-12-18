@@ -1,4 +1,4 @@
-//! COM 入口:DllMain、类工厂、注册与反注册。
+//! COM entry points: DllMain, class factory, registration and unregistration.
 use std::ffi::c_void;
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
@@ -13,8 +13,8 @@ use windows::Win32::UI::TextServices::*;
 
 use crate::service::TextService;
 
-// 拼说 TSF 文本服务的标识。CLSID 与语言配置 GUID 一旦发布就不能改(用户的输入法列表按它们记)。
-// 与 C++ 版相同,所以现有的 desktop-test.exe 不用改就能验证这个 DLL。
+// Identifiers of the Pinshuo TSF text service. Once published, the CLSID and language profile GUID cannot change (users' input method lists are keyed by them).
+// Same as the C++ version, so the existing desktop-test.exe can verify this DLL without changes.
 const CLSID_PINSHUO: GUID = GUID::from_u128(0x6142a2be_64f5_45be_a3cd_5fecf13b9457);
 const GUID_PROFILE: GUID = GUID::from_u128(0x93b0acec_5730_439b_b33b_4b218947f429);
 const LANG_ZH_CN: u16 = 0x0804;
@@ -117,7 +117,7 @@ fn set_string(key: &str, name: PCWSTR, value: &[u16]) -> bool {
 const DISPLAY_NAME: &str = "拼说";
 const CATEGORIES: [GUID; 3] = [GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT];
 
-/// 注册:COM 类(HKLM,需要管理员)、输入法语言配置、TSF 类别。
+/// Registration: COM class (HKLM, requires administrator), input method language profile, TSF categories.
 fn register() -> Result<()> {
     let key = format!("SOFTWARE\\Classes\\CLSID\\{}", clsid_string());
     let name = wide(DISPLAY_NAME);
@@ -132,8 +132,8 @@ fn register() -> Result<()> {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let r = (|| -> Result<()> {
             let profiles: ITfInputProcessorProfileMgr = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-            // bEnabledByDefault = FALSE:注册不等于启用。TRUE 会让系统把它装进该语言下所有正在运行的应用;
-            // 用户在"设置 > 语言"里自己添加,测试则用 TF_IPPMF_ENABLEPROFILE 只对本进程启用(决策 0015)。
+            // bEnabledByDefault = FALSE: registering does not mean enabling. TRUE would make the system load it into every running application in that language;
+            // the user adds it themselves in Settings > Language, and tests use TF_IPPMF_ENABLEPROFILE to enable it only for this process (decision 0015).
             profiles.RegisterProfile(&CLSID_PINSHUO, LANG_ZH_CN, &GUID_PROFILE, &name[..name.len() - 1], &[], 0, HKL::default(), 0, false, 0)?;
             let cats: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             for c in CATEGORIES {
@@ -154,8 +154,8 @@ fn unregister() {
         if let Ok(p) = CoCreateInstance::<_, ITfInputProcessorProfileMgr>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) {
             let _ = p.UnregisterProfile(&CLSID_PINSHUO, LANG_ZH_CN, &GUID_PROFILE, 0);
         }
-        // UnregisterProfile 只去掉一个语言配置;整个 HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID} 要靠 Unregister 删,
-        // 否则系统里会留下一个指向已删除 DLL 的输入法条目。
+        // UnregisterProfile only removes one language profile; the whole HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID} must be deleted by Unregister,
+        // otherwise the system is left with an input method entry pointing to the deleted DLL.
         if let Ok(p) = CoCreateInstance::<_, ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) {
             let _ = p.Unregister(&CLSID_PINSHUO);
         }

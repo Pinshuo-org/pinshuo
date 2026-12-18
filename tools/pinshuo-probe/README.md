@@ -1,8 +1,8 @@
 # pinshuo-probe
 
-后端校验程序。连上一个拼音或语音后端,按它自己的声明检查声明和行为是否符合引擎协议
-([`protocol/engine/`](../../protocol/engine/README.md) 和 [`features.md`](../../protocol/engine/features.md))。
-不需要 Gateway,不需要麦克风。新写一个后端、升级一个后端之后,先用它量一遍。
+Backend checker. Connects to a pinyin or voice backend and checks, against its own declarations, whether the declarations and behavior conform to the engine protocol
+([`protocol/engine/`](../../protocol/engine/README.md) and [`features.md`](../../protocol/engine/features.md))。
+No Gateway or microphone is needed. Run it on a new backend, or after upgrading one, before anything else.
 
 ```sh
 cargo run -p pinshuo-probe -- unix:/run/pinshuo/wanxiang.sock
@@ -11,61 +11,61 @@ cargo run -p pinshuo-probe -- tcp:127.0.0.1:50051 --format json \
   --require feature.pinshuo.dev/candidate-depth=1 --expect-candidate nihao=你好
 ```
 
-## 对部署里的所有后端跑
+## Run against all backends in the deployment
 
-`bash deploy/pinshuo.sh probe [后端 id ...] [-- 校验程序选项]`:读 Gateway 配置里 `[[backend]]` 登记的后端,把容器内的 `/run/pinshuo/*.sock`
-换成宿主机的 `PINSHUO_RUN_DIR`,逐个校验;socket 不存在的跳过。按后端类型带上期望的特性(同时声明拼音和语音并互斥的后端:拼音、语音、`exclusive`;wanxiang:拼音;
-sensevoice、funasr、qwen:语音;azure:语音和词表)。语音检查会按下并松开录音键,真实引擎会开一下麦克风,请在没人用输入法时跑。
-退出码:0 全部通过,1 有失败,2 参数无效。校验程序的选项写在 `--` 之后,例如 `-- --strict --format json`。
+`bash deploy/pinshuo.sh probe [backend id ...] [-- probe options]`: reads the backends registered as `[[backend]]` in the Gateway configuration, maps the container's `/run/pinshuo/*.sock` to the host's `PINSHUO_RUN_DIR`,
+and checks each one; sockets that do not exist are skipped. The expected features are passed according to the backend type (a backend that declares both pinyin and speech and makes them mutually exclusive: pinyin, speech, `exclusive`; wanxiang: pinyin;
+sensevoice, funasr, qwen: speech; azure: speech and vocabulary). The speech checks press and release the record key, and a real engine opens the microphone briefly, so run it when no one is using the input method.
+Exit codes: 0 all passed, 1 failures, 2 invalid arguments. Options for the checker go after `--`, e.g. `-- --strict --format json`.
 
-## 检查什么
+## What it checks
 
-按后端声明的能力展开:声明了什么就查什么,没声明的只查“没有乱用”。每项检查有稳定的编号。
+Checks are expanded from the capabilities the backend declares: what it declares is checked, and what it does not declare is only checked for "no misuse". Each check has a stable ID.
 
-| 编号 | 等级 | 内容 |
+| ID | Level | Content |
 | --- | --- | --- |
-| D1 到 D4 | MUST、SHOULD | `GetCapabilities` 有应答;协议主版本相同;声明符合规范(键值写法、修订号、特性依赖);没有可疑之处(保留域名下的拼写、缺 `engine_version`) |
-| D5、D6 | MUST | `--profile` 要求的能力确实声明了 |
-| D7 | MUST | `--require` 的每一项:声明里有这个注解或标签(给了值还要相等) |
-| D8、D9 | SHOULD | 没声明词表、读深时,对应 rpc 返回 `UNIMPLEMENTED` |
-| H1、H2 | MUST、SHOULD | `GetHealth` 返回合法状态;就绪时原因是 `NONE`。后端不可用时跳过后面的行为检查(P0) |
-| H3 | SHOULD | 声明了 `resource-usage`:`GetHealth` 带 `resources`,读数时刻和内存都不是 0 |
-| P1 到 P11 | MUST、SHOULD | 拼音:空 `session_id`、越界按键、组词、预编辑、候选表结构、页大小、越界下标、过期快照、选词到上屏、重置 |
-| P12、P13 | MUST | 读深(声明了才查):快照号不变、候选表只在后面追加、未知快照返回 `STALE_SNAPSHOT` |
-| P14 | SHOULD | 内容:输入拼音后,候选里有预期的词(缺省 `nihao` → `你好`,可用 `--expect-candidate` 增加) |
-| S1 到 S12 | MUST、SHOULD | 语音状态机:按下、电平、未松键确认、松开、轮询到 final 或 no_speech、确认、取消、词表 |
-| S13、S14 | MUST、SHOULD | 音频输入(决策 0045):声明了 `audio-input` 就推一段静音(open、chunk、end),流不报错;没声明则 `SpeechAudio` 应是 UNIMPLEMENTED |
-| X1 到 X3 | MUST、SHOULD | 声明了拼音和语音:声明了 `exclusive` 就查 `ENGINE_HELD_BY_*` 和 `SESSION_SPEECH_IN_PROGRESS`;没声明就查两者可以并存 |
+| D1 to D4 | MUST, SHOULD | `GetCapabilities` replies; the protocol major version matches; the declaration conforms to the spec (key-value syntax, revision numbers, feature dependencies); nothing suspicious (reserved-domain spelling, missing `engine_version`) |
+| D5, D6 | MUST | The capabilities required by `--profile` are declared |
+| D7 | MUST | Each `--require` item: the declaration has this annotation or label (if a value is given, it must also match) |
+| D8, D9 | SHOULD | When the vocabulary or read depth is not declared, the matching RPC returns `UNIMPLEMENTED` |
+| H1, H2 | MUST, SHOULD | `GetHealth` returns a valid state; the reason is `NONE` when ready. If the backend is unavailable, the behavior checks after it are skipped (P0) |
+| H3 | SHOULD | If `resource-usage` is declared: `GetHealth` carries `resources`, and the reading time and memory are both non-zero |
+| P1 to P11 | MUST, SHOULD | Pinyin: empty `session_id`, out-of-range key, composition, pre-edit, candidate table structure, page size, out-of-range index, stale snapshot, selection up to commit, reset |
+| P12, P13 | MUST | Read depth (checked only if declared): snapshot number unchanged, candidate table only appended at the end, unknown snapshot returns `STALE_SNAPSHOT` |
+| P14 | SHOULD | Content: after typing the pinyin, the candidates include the expected word (default `nihao` → `你好`; add more with `--expect-candidate`) |
+| S1 to S12 | MUST, SHOULD | Speech state machine: press, level, acknowledging before release, release, polling until final or no_speech, acknowledgement, cancel, vocabulary |
+| S13, S14 | MUST, SHOULD | Audio input (decision 0045): if `audio-input` is declared, push a short stretch of silence (open, chunk, end) and the stream reports no error; if not declared, `SpeechAudio` should be UNIMPLEMENTED |
+| X1 to X3 | MUST, SHOULD | Pinyin and speech both declared: if `exclusive` is declared, check `ENGINE_HELD_BY_*` and `SESSION_SPEECH_IN_PROGRESS`; if not, check that the two can coexist |
 
-等级:MUST 不满足记失败;SHOULD 不满足记警告,加 `--strict` 算失败。内容检查(P14)是 SHOULD,因为不同引擎的候选本来就不同。
+Levels: an unmet MUST is recorded as a failure; an unmet SHOULD is recorded as a warning, and counts as a failure with `--strict`. The content check (P14) is SHOULD, because different engines naturally produce different candidates.
 
-语音只查协议和状态机,不喂音频。没有声音输入时,真实引擎松开后可能一直待定,这是 S6 的警告(可用 `--speech-timeout-ms` 调长),
-不是失败。真实识别质量要靠对着麦克风的冒烟测试,不在这里。
+Speech checks only the protocol and state machine; no audio is fed in. With no voice input, a real engine may stay pending after release; this is a warning from S6 (lengthen it with `--speech-timeout-ms`),
+not a failure. Real recognition quality needs a smoke test at the microphone; it is not covered here.
 
-## 选项
+## Options
 
-| 选项 | 含义 |
+| Option | Meaning |
 | --- | --- |
-| `ADDR` | `unix:/绝对路径` 或 `tcp:主机:端口` |
-| `--profile` | `auto`(缺省,按声明)、`declaration`(只查声明和健康)、`pinyin`、`speech`、`full`(后三者要求后端声明了对应能力) |
-| `--require KEY[=VALUE]` | 声明里必须有的注解或标签,可重复。用来断言“我们期望它具备这些特性” |
-| `--expect-candidate PINYIN=TEXT` | 内容检查,可重复 |
-| `--strict` | 警告也算失败 |
-| `--format text\|json` | 输出格式。json 每项检查有 `id`、`requirement`、`status`、`title`、`detail` |
-| `--timeout-ms`、`--speech-timeout-ms` | 单个 rpc 和语音等待的上限 |
-| `--speech-hold-ms` | 语音按下后按住多久再松开,缺省 400。真实引擎连上麦克风要一百多毫秒,按得太短录不到音频,会返回 `ENGINE_UNAVAILABLE` |
-| `--show-text` | 输出里带候选、上屏文字的明文 |
+| `ADDR` | `unix:/absolute/path` or `tcp:host:port` |
+| `--profile` | `auto` (default, by declaration), `declaration` (declarations and health only), `pinyin`, `speech`, `full` (the last three require the backend to declare the matching capabilities) |
+| `--require KEY[=VALUE]` | An annotation or label that must be in the declaration; repeatable. Used to assert "we expect it to have these features" |
+| `--expect-candidate PINYIN=TEXT` | Content check; repeatable |
+| `--strict` | Treat warnings as failures |
+| `--format text\|json` | Output format. Each check in json has `id`, `requirement`, `status`, `title`, `detail` |
+| `--timeout-ms`, `--speech-timeout-ms` | Limits for a single RPC and for waiting on speech |
+| `--speech-hold-ms` | How long to hold after pressing speech before release; default 400. A real engine needs over a hundred milliseconds to open the microphone; holding too briefly records no audio and returns `ENGINE_UNAVAILABLE` |
+| `--show-text` | Include the plain text of candidates and committed text in the output |
 
-退出码:0 没有失败;1 有失败(`--strict` 时有警告也算);2 参数无效或连不上后端。
+Exit codes: 0 no failures; 1 failures (with `--strict`, warnings count too); 2 invalid arguments or the backend cannot be reached.
 
-## 隐私
+## Privacy
 
-识别文字和拼音输入内容不得写入日志(协议的隐私约定)。校验程序默认只输出数量,不输出候选、上屏文字、识别文字和预期的词。
-要看明文必须显式加 `--show-text`。
+Recognized text and pinyin input content must not be written to logs (the protocol's privacy rule). By default the checker prints only counts, not candidates, committed text, recognized text or expected words.
+To see plain text, `--show-text` must be given explicitly.
 
-## 测试
+## Tests
 
-`cargo test -p pinshuo-probe`:对进程内的假后端(合规)和几个故意不合规的桩(主版本不同、声明无效、声明了却没实现)跑一遍,
-断言每项检查的具体结果,并断言默认输出不含任何文字内容。
+`cargo test -p pinshuo-probe` runs against an in-process fake backend (compliant) and a few deliberately non-compliant stubs (different major version, invalid declaration, declared but not implemented),
+asserting the specific result of each check and that the default output contains no text content.
 
-需要真实引擎的后端只在本机用:起来之后对它的监听地址运行本程序;不进 CI。
+Backends that need a real engine are used only on the local machine: once it is running, run this program against its listen address; it is not run in CI.

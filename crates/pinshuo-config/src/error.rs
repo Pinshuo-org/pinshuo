@@ -1,34 +1,34 @@
 use std::path::PathBuf;
 
-/// 读写设置和词表时的错误。
+/// Error when reading or writing settings and vocabularies.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    /// 设置项的名字不在表里。
-    #[error("没有这个设置项:{0}")]
+    /// The setting name is not in the table.
+    #[error("no such setting: {0}")]
     UnknownKey(String),
-    /// 值不合法,`expected` 说明合法的写法。
-    #[error("设置项 {key} 的值 {value:?} 不合法:{expected}")]
+    /// The value is invalid; `expected` describes a valid form.
+    #[error("value {value:?} for setting {key} is invalid: {expected}")]
     InvalidValue {
         key: &'static str,
         value: String,
         expected: String,
     },
-    /// 词表里的词不能这样写(会破坏行格式)。
-    #[error("{what}不合法:{reason}")]
+    /// A word in the vocabulary cannot be written this way (it would break the line format).
+    #[error("{what} is invalid: {reason}")]
     InvalidEntry { what: &'static str, reason: String },
-    /// 环境里找不到目录,需要明确指定。
-    #[error("找不到{what}:{hint}")]
+    /// The directory cannot be found in the environment; it must be specified explicitly.
+    #[error("cannot find {what}: {hint}")]
     NoDirectory {
         what: &'static str,
         hint: &'static str,
     },
-    /// Gateway 正拿着词库文件的锁。它会定时把内存里的词库写回文件,这时改文件会被覆盖。
-    #[error("词库文件 {} 正被 Gateway 使用,请先停掉 Gateway 再改", .0.display())]
+    /// The Gateway is holding the lock on the lexicon file. It periodically writes its in-memory lexicon back to the file, so changing the file now would be overwritten.
+    #[error("lexicon file {} is in use by the Gateway; stop the Gateway before changing it", .0.display())]
     InUse(PathBuf),
-    /// 词库文件存在但格式不对。命令行不改它(Gateway 启动时会把它改名成 .bak 再从空开始)。
-    #[error("词库文件 {} 无法解析,没有动它", path.display())]
+    /// The lexicon file exists but its format is wrong. The command line does not change it (the Gateway renames it to .bak at startup and starts from empty).
+    #[error("lexicon file {} cannot be parsed; it was left untouched", path.display())]
     Unreadable { path: PathBuf },
-    #[error("读写 {} 失败:{source}", path.display())]
+    #[error("failed to read or write {}: {source}", path.display())]
     Io {
         path: PathBuf,
         source: std::io::Error,

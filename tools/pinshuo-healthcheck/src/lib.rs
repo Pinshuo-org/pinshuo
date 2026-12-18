@@ -1,15 +1,15 @@
-//! 容器健康检查(`HEALTHCHECK` / compose 的 `healthcheck`)。
+//! Container health check (`HEALTHCHECK` / compose's `healthcheck`).
 //!
-//! 镜像里不一定有 shell(Gateway、万象是 `FROM scratch`),所以检查做成一个小二进制,放进每个镜像。
-//! 它不起运行时以外的任何东西:连 Unix socket,调一次 `GetHealth`,按状态给退出码,
-//! 不带识别文字或输入内容,输出一行给 `podman healthcheck` 的日志看。
+//! Images do not always have a shell (the Gateway and Wanxiang are `FROM scratch`), so the check is a small binary placed in every image.
+//! It starts nothing beyond the runtime: it connects to a Unix socket, calls `GetHealth` once, and exits with a code based on the status,
+//! and prints one line for the `podman healthcheck` log, with no recognized text or input content.
 //!
-//! 退出码:0 健康;1 不健康(不可用、启动中、连不上、超时);2 参数无效。
-//! 这里的"健康"回答的是"重启这个容器有没有用",不是"能不能出候选":
-//! - 就绪、降级(仍可用)是健康。
-//! - 缺依赖(`DEPENDENCY_MISSING`,例如没挂前缀或方案数据)也算 0:后端在如实报告,重启不会补上缺的东西,
-//!   算不健康只会让 `--health-on-failure restart` 无限重启。这个状态 Gateway 和托盘面板里看得到,输出里也写明。
-//! - 启动中也算 1:podman 的 `--health-start-period` 内的失败不计入重试次数,所以启动慢的后端不会被误杀。
+//! Exit codes: 0 healthy; 1 unhealthy (unavailable, starting, cannot connect, timed out); 2 invalid arguments.
+//! "Healthy" here answers "does restarting this container help", not "can it produce candidates":
+//! - Ready and degraded (still usable) count as healthy.
+//! - A missing dependency (`DEPENDENCY_MISSING`, e.g. no prefix or scheme data mounted) also counts as 0: the backend is reporting honestly, and a restart will not supply what is missing,
+//!   so counting it as unhealthy would only make `--health-on-failure restart` restart forever. The Gateway and the tray panel show this state, and the output says so too.
+//! - Starting also counts as 1: failures within podman's `--health-start-period` do not count toward the retry limit, so a slow-starting backend is not killed by mistake.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,26 +21,26 @@ use tokio::net::UnixStream;
 use tonic::transport::{Endpoint, Uri};
 use tower::service_fn;
 
-/// 默认超时。Gateway 每秒调一次 `GetHealth`,正常应答远小于这个值。
+/// Default timeout. The Gateway calls `GetHealth` once a second; a normal reply is far below this value.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 检查方式。
+/// How to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// 调 `GetHealth`(引擎后端)。
+    /// Call `GetHealth` (engine backends).
     Health,
-    /// 只确认 socket 能连上(Gateway:它说的是客户端协议,不是引擎协议)。
+    /// Only confirm that the socket can be connected to (Gateway: it speaks the client protocol, not the engine protocol).
     ConnectOnly,
 }
 
-/// 检查结果:是否健康,加给人看的一行说明。
+/// Check result: whether it is healthy, plus a one-line description for humans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub healthy: bool,
     pub line: String,
 }
 
-/// 把 `GetHealth` 的状态折成结论。降级仍可用,算健康;其余都不算。
+/// Folds the `GetHealth` status into a verdict. Degraded but still usable counts as healthy; everything else does not.
 pub fn judge(state: i32, reason: i32, detail: &str) -> Verdict {
     let state = HealthState::try_from(state).unwrap_or(HealthState::Unspecified);
     let reason = HealthReason::try_from(reason).unwrap_or(HealthReason::Unspecified);
@@ -54,28 +54,28 @@ pub fn judge(state: i32, reason: i32, detail: &str) -> Verdict {
     Verdict { healthy, line }
 }
 
-/// 去掉可选的 `unix:` 前缀,要求绝对路径。
+/// Strips the optional `unix:` prefix and requires an absolute path.
 pub fn parse_socket(text: &str) -> Result<PathBuf, String> {
     let path = text.strip_prefix("unix:").unwrap_or(text);
     if !path.starts_with('/') {
-        return Err(format!("socket 要写成绝对路径或 unix:/绝对路径,收到: {text}"));
+        return Err(format!("socket must be an absolute path or unix:/absolute/path, got: {text}"));
     }
     Ok(PathBuf::from(path))
 }
 
-/// 检查一个 socket。整个过程(连接加调用)受 `timeout` 限制。
+/// Checks one socket. The whole process (connect plus call) is limited by `timeout`.
 pub async fn check(socket: &Path, mode: Mode, timeout: Duration) -> Verdict {
     match tokio::time::timeout(timeout, check_inner(socket, mode)).await {
         Ok(verdict) => verdict,
-        Err(_) => Verdict { healthy: false, line: format!("超过 {} 毫秒没有应答", timeout.as_millis()) },
+        Err(_) => Verdict { healthy: false, line: format!("no reply within {} ms", timeout.as_millis()) },
     }
 }
 
 async fn check_inner(socket: &Path, mode: Mode) -> Verdict {
     if mode == Mode::ConnectOnly {
         return match UnixStream::connect(socket).await {
-            Ok(_) => Verdict { healthy: true, line: "socket 可连".to_string() },
-            Err(err) => Verdict { healthy: false, line: format!("连不上 {}: {err}", socket.display()) },
+            Ok(_) => Verdict { healthy: true, line: "socket is connectable".to_string() },
+            Err(err) => Verdict { healthy: false, line: format!("cannot connect to {}: {err}", socket.display()) },
         };
     }
     let path = socket.to_path_buf();
@@ -87,7 +87,7 @@ async fn check_inner(socket: &Path, mode: Mode) -> Verdict {
         .await
     {
         Ok(channel) => channel,
-        Err(err) => return Verdict { healthy: false, line: format!("连不上 {}: {err}", socket.display()) },
+        Err(err) => return Verdict { healthy: false, line: format!("cannot connect to {}: {err}", socket.display()) },
     };
     let mut client = EngineServiceClient::new(channel);
     match client.get_health(GetHealthRequest {}).await {
@@ -95,7 +95,7 @@ async fn check_inner(socket: &Path, mode: Mode) -> Verdict {
             let r = response.into_inner();
             judge(r.state, r.reason, &r.detail)
         }
-        Err(status) => Verdict { healthy: false, line: format!("GetHealth 失败: gRPC {:?}", status.code()) },
+        Err(status) => Verdict { healthy: false, line: format!("GetHealth failed: gRPC {:?}", status.code()) },
     }
 }
 

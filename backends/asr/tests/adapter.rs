@@ -1,4 +1,4 @@
-//! 适配后端对一个假的识别服务(同样的 JSON 行接口)的行为。不需要真实识别引擎和麦克风。
+//! Behaviour of the adapter backend against a fake recognition service (same JSON-line interface). No real recognition engine or microphone is needed.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tonic::Request;
 
-/// 假服务的脚本:每次 `speech.poll` 依次取下一条;取完后一直返回最后一条。
+/// Script of the fake service: each `speech.poll` takes the next entry; after the last one it keeps returning that.
 #[derive(Clone)]
 struct Fake {
     state: Arc<Mutex<FakeState>>,
@@ -34,9 +34,9 @@ struct FakeState {
     connections: u32,
     cancels: u32,
     dropped: u32,
-    /// 收到的每一张词表(vocabulary.set 的 params.phrases)。
+    /// Every vocabulary received (params.phrases of vocabulary.set).
     vocabulary: Vec<Vec<String>>,
-    /// 服务拒绝词表。
+    /// The service refuses the vocabulary.
     vocabulary_refuse: bool,
 }
 
@@ -130,7 +130,7 @@ impl Fake {
                         if s.vocabulary_refuse {
                             "{\"ok\":false,\"error\":\"invalid_vocabulary\"}".to_string()
                         } else {
-                            // 服务最多采用两条,好让测试看出"采用的条数"来自服务的回答。
+        // The service adopts at most two entries, so the test can tell that the "adopted count" comes from the service's reply.
                             let accepted = phrases.len().min(2);
                             s.vocabulary.push(phrases);
                             format!("{{\"ok\":true,\"result\":{{\"accepted\":{accepted}}}}}")
@@ -149,7 +149,7 @@ impl Fake {
                 .await
                 .unwrap();
         }
-        // 连接断开:持有者随之放弃(与真实服务的 drop_owner 一致)。
+        // Connection dropped: the holder gives up with it (consistent with the real service's drop_owner).
         let mut s = self.state.lock().unwrap();
         if s.holder == Some(id) {
             s.holder = None;
@@ -253,7 +253,7 @@ async fn declares_speech_only_with_its_engine_id() {
     assert!(!caps.feature_enabled(feature::EXCLUSIVE));
     assert!(!caps.feature_enabled(feature::SPEECH_LEVEL));
     let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
-    assert!(errors.is_empty(), "声明不合规:{errors:?}");
+    assert!(errors.is_empty(), "capability declaration is non-compliant:{errors:?}");
 }
 
 #[tokio::test]
@@ -284,7 +284,7 @@ async fn a_full_session_goes_pending_draft_final_ack() {
         other => panic!("{other:?}"),
     }
     ack(&svc, "s1").await.unwrap();
-    // 会话结束:同一个会话号再轮询是未知会话。
+    // Session ended: polling the same session id again is an unknown session.
     assert_eq!(
         poll(&svc, "s1").await.unwrap_err(),
         ErrorCode::UnknownSession as i32
@@ -417,7 +417,7 @@ async fn cancel_tells_the_service_and_unknown_sessions_are_reported() {
 async fn health_follows_the_service_state() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(dir.path());
-    // 没有服务在监听。
+    // No service is listening.
     let h = svc
         .get_health(Request::new(GetHealthRequest {}))
         .await
@@ -509,7 +509,7 @@ async fn declares_vocabulary_only_when_configured_to() {
         .into_inner();
     assert!(with.feature_enabled(feature::VOCABULARY));
     let errors: Vec<_> = with.validate().into_iter().filter(|i| i.level == Level::Error).collect();
-    assert!(errors.is_empty(), "声明不合规:{errors:?}");
+    assert!(errors.is_empty(), "capability declaration is non-compliant:{errors:?}");
 }
 
 #[tokio::test]
@@ -532,7 +532,7 @@ async fn declares_a_speech_priority_only_when_configured_to() {
         .into_inner();
     assert_eq!(ranked.priority(Capability::Speech), Some(40));
     let issues: Vec<_> = ranked.validate();
-    assert!(issues.is_empty(), "声明不合规:{issues:?}");
+    assert!(issues.is_empty(), "capability declaration is non-compliant:{issues:?}");
 }
 
 #[tokio::test]
@@ -545,7 +545,7 @@ async fn the_vocabulary_is_forwarded_and_the_accepted_count_comes_from_the_servi
         fake.state.lock().unwrap().vocabulary,
         vec![vec!["HagiCode".to_string(), "热词".to_string(), "第三个".to_string()]]
     );
-    // 空表也照样转发:让服务忘掉之前的词表。
+        // An empty table is forwarded too: it makes the service forget the previous vocabulary.
     assert_eq!(set_vocabulary(&svc, &[]).await, Ok(0));
     assert_eq!(fake.state.lock().unwrap().vocabulary.len(), 2);
 }

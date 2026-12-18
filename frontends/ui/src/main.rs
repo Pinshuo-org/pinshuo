@@ -1,11 +1,11 @@
-//! 拼说界面辅助进程。
+//! Pinshuo UI helper process.
 //!
-//! 用法:`pinshuo-ui [--listen <套接字路径>] [--list-screens]`
-//! - `--list-screens`:列出 Qt 看到的屏幕(序号、输出名、大小),然后退出。序号和输出名可以写进屏幕偏好(见 `settings.rs`)。
-//! - 默认监听 `$XDG_RUNTIME_DIR/pinshuo-ui.sock`(Windows:命名管道 `\\.\pipe\pinshuo-ui-<用户名>`)。
-//! - 环境变量 `PINSHUO_UI_SNAPSHOT_DIR`:设置后,每个 Scene 应用完把界面渲染成 PNG 存进去;`PINSHUO_UI_SNAPSHOT_MS` 是截图前等多久(默认 650)。
+//! Usage: `pinshuo-ui [--listen <socket path>] [--list-screens]`
+//! - `--list-screens`: list the screens Qt sees (index, output name, size), then exit. The index and output name can be written into the screen preference (see `settings.rs`).
+//! - Listens on `$XDG_RUNTIME_DIR/pinshuo-ui.sock` by default (Windows: named pipe `\\.\pipe\pinshuo-ui-<username>`).
+//! - Environment variable `PINSHUO_UI_SNAPSHOT_DIR`: when set, each Scene renders the UI as a PNG into it after it is applied; `PINSHUO_UI_SNAPSHOT_MS` is how long to wait before taking the snapshot (default 650).
 //!
-//! Qt 的平台由 Qt 自己的环境变量决定(`QT_QPA_PLATFORM`,测试用 `offscreen`)。
+//! The Qt platform is chosen by Qt's own environment variable (`QT_QPA_PLATFORM`; tests use `offscreen`).
 
 mod bridge;
 mod diff;
@@ -55,13 +55,13 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
     let mut list_screens = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--listen" => listen = Some(PathBuf::from(args.next().ok_or("--listen 需要一个路径")?)),
+            "--listen" => listen = Some(PathBuf::from(args.next().ok_or("--listen needs a path")?)),
             "--list-screens" => list_screens = true,
             "--version" => {
                 println!("pinshuo-ui {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            // Qt 自己的参数(例如 -platform)交给 Qt。
+            // Qt's own arguments (e.g. -platform) are passed through to Qt.
             _ => {}
         }
     }
@@ -69,27 +69,27 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
         return Ok((path, list_screens));
     }
     if list_screens {
-        return Ok((PathBuf::new(), true)); // 列屏幕不监听,不要求运行时目录
+        return Ok((PathBuf::new(), true)); // list-screens does not listen and does not need a runtime dir
     }
-    // 设置面板的快照模式只是渲染图片,不能顺手占用真的辅助进程 socket:要求显式给一个临时 socket。
+    // Settings panel snapshot mode only renders an image and must not take the real helper socket: require an explicit temporary socket.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if settings_panel::snapshot_dir_from(&args, std::env::var("PINSHUO_UI_SETTINGS_SNAPSHOT").ok().as_deref()).is_some() {
-        return Err("设置快照模式必须同时给 --listen <临时 socket>，否则会占用真实的辅助进程 socket".into());
+        return Err("settings snapshot mode requires --listen <temporary socket> too, otherwise it would take the real helper socket".into());
     }
     default_listen().map(|path| (path, false))
 }
 
 #[cfg(unix)]
 fn default_listen() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("没有 --listen，也没有 XDG_RUNTIME_DIR")?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("neither --listen nor XDG_RUNTIME_DIR is set")?;
     Ok(PathBuf::from(runtime).join("pinshuo-ui.sock"))
 }
 
-/// Windows 上默认监听命名管道 `\\.\pipe\pinshuo-ui-<用户名>`。命名规则与前端一侧一致
-/// (`frontends/core/src/ui_client.rs` 的 `windows_default_pipe_name`):两边都不带版本号,改一边要改另一边。
+/// On Windows the default is the named pipe `\\.\pipe\pinshuo-ui-<username>`. The naming rule matches the frontend side
+/// (`windows_default_pipe_name` in `frontends/core/src/ui_client.rs`): neither side carries a version number; changing one means changing the other.
 #[cfg(windows)]
 fn default_listen() -> Result<PathBuf, String> {
-    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).ok_or("没有 --listen，也没有 USERNAME")?;
+    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).ok_or("neither --listen nor USERNAME is set")?;
     let clean: String = user.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
     Ok(PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-{clean}")))
 }
@@ -104,7 +104,7 @@ fn main() {
     };
     let snapshot_dir = std::env::var_os("PINSHUO_UI_SNAPSHOT_DIR").map(PathBuf::from);
     let snapshot_delay_ms = std::env::var("PINSHUO_UI_SNAPSHOT_MS").ok().and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| (0..=10_000).contains(v)).unwrap_or(650);
-    // 覆盖层模式要在创建 Qt 应用之前探测(看环境和合成器)。
+    // Overlay mode must be probed before creating the Qt application (looks at the environment and the compositor).
     let overlay = overlay::prepare();
     eprintln!("pinshuo-ui: 覆盖层模式 {overlay:?}");
     let _ = bridge::CONFIG.set(bridge::Config { listen, list_screens, snapshot_dir, snapshot_delay_ms, overlay });
@@ -120,13 +120,13 @@ fn main() {
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/main.qml"));
-        // 悬浮工具栏和设置面板是各自独立的窗口(各有一个桥对象),与候选卡片、语音面板的覆盖层窗口互不影响。
-        // --list-screens 只列屏幕就退出,不需要它们。
+        // The floating toolbar and the settings panel are separate windows (each has its own bridge object) and do not affect the overlay windows of the candidate card and voice panel.
+        // --list-screens only lists screens and exits, so it does not need them.
         if !list_screens {
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/Toolbar.qml"));
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/ToolbarGhost.qml"));
             engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/SettingsPanel.qml"));
-            // 托盘图标不是窗口,没有可见的窗口时它也让进程留着。关掉托盘(PINSHUO_UI_TRAY=off)就不加载。
+            // The tray icon is not a window; it also keeps the process alive when no window is visible. Turning the tray off (PINSHUO_UI_TRAY=off) skips loading it.
             if tray::enabled() {
                 engine.as_mut().load(&QUrl::from("qrc:/qt/qml/pinshuo/ui/qml/Tray.qml"));
             }

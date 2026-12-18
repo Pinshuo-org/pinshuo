@@ -1,2 +1,2 @@
-//! 桌面测试用的假 Gateway。桌面测试程序本身在 `bin/desktop-test.rs`(只在 Windows 上有内容)。
+//! Fake Gateway for the desktop test. The desktop test program itself is in `bin/desktop-test.rs` (only has content on Windows).
 pub mod fake_gateway;

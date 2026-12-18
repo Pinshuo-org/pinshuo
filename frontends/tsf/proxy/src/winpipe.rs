@@ -1,10 +1,10 @@
-//! Windows 命名管道传输(对应 C++ 的 pipe-io.h 和 ProxyServer 里的 CreateNamedPipe/ConnectNamedPipe 部分)。
+//! Windows named pipe transport (corresponds to the C++ pipe-io.h and the CreateNamedPipe/ConnectNamedPipe parts of ProxyServer).
 //!
-//! 为什么用重叠 I/O:同步句柄上的 ReadFile 会挡住同一句柄上的 WriteFile(I/O 管理器串行化),
-//! 读线程阻塞时写就发不出去。重叠句柄上读和写各用自己的事件,互不影响。
+//! Why overlapped I/O: a ReadFile on a synchronous handle blocks a WriteFile on the same handle (the I/O manager serializes them),
+//! so while the reader thread is blocked, writes cannot be sent. On an overlapped handle, reads and writes each use their own event and do not interfere.
 //!
-//! 管道安全:只允许当前用户和应用容器(UWP、商店应用里的 TSF 线程)读写;低完整性级别的进程也能写;
-//! 拒绝远程客户端;第一个实例带 FILE_FLAG_FIRST_PIPE_INSTANCE,名字被别人占了就启动失败。
+//! Pipe security: only the current user and app containers (UWP and Store-app TSF threads) may read and write; low-integrity-level processes may also write;
+//! remote clients are refused; the first instance carries FILE_FLAG_FIRST_PIPE_INSTANCE, so if the name is already taken by someone else, startup fails.
 
 use std::ffi::c_void;
 use std::io::{self, Read};
@@ -35,14 +35,14 @@ use crate::transport::{Accepted, FrameWriter, Listener};
 
 const WRITE_TIMEOUT_MS: u32 = 2000;
 
-/// HANDLE 本身只是一个数;跨线程用的句柄(事件、管道)包一层,明确说明可以 Send 和 Sync。
+/// A HANDLE is just a number; handles used across threads (events, pipes) are wrapped, with an explicit statement that they may be Send and Sync.
 #[derive(Clone, Copy)]
 struct SendHandle(HANDLE);
 unsafe impl Send for SendHandle {}
 unsafe impl Sync for SendHandle {}
 
 impl SendHandle {
-    // 闭包里用方法取句柄:Rust 2021 的闭包只捕获用到的字段(`stop.0`),会绕开这个包装,让闭包不再是 Send。
+    // Take the handle via a method inside the closure: Rust 2021 closures capture only the fields used (`stop.0`), which would bypass this wrapper and make the closure no longer Send.
     fn get(&self) -> HANDLE {
         self.0
     }
@@ -56,7 +56,7 @@ fn win_err(what: &str, e: windows::core::Error) -> io::Error {
     io::Error::other(format!("{what}: {e}"))
 }
 
-/// 当前用户的 SID 字符串(取不到时是 "unknown")。
+/// The current user's SID string ("unknown" if it cannot be obtained).
 pub fn current_user_sid() -> String {
     let mut sid = String::from("unknown");
     unsafe {
@@ -65,7 +65,7 @@ pub fn current_user_sid() -> String {
             let mut size = 0u32;
             let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
             if size > 0 {
-                // 用 u64 对齐的缓冲区放 TOKEN_USER
+                // Buffer aligned to u64 to hold TOKEN_USER
                 let mut buf = vec![0u64; (size as usize).div_ceil(8)];
                 if GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut c_void), size, &mut size).is_ok() {
                     let user = &*(buf.as_ptr() as *const TOKEN_USER);
@@ -84,7 +84,7 @@ pub fn current_user_sid() -> String {
     sid
 }
 
-/// 当前用户的管道名:`\\.\pipe\pinshuo-tsf-<用户 SID>`。环境变量 PINSHUO_TSF_PIPE 非空时用它。
+/// The current user's pipe name: `\\.\pipe\pinshuo-tsf-<user SID>`. If the environment variable PINSHUO_TSF_PIPE is non-empty, it is used.
 pub fn pipe_name_for_current_user() -> String {
     match std::env::var("PINSHUO_TSF_PIPE") {
         Ok(v) if !v.is_empty() => v,
@@ -92,11 +92,11 @@ pub fn pipe_name_for_current_user() -> String {
     }
 }
 
-/// 同一登录会话里只有一个代理:`Local\pinshuo-tsf-proxy-<SID>` 互斥量。拿到的守卫活着就占着它。
+/// Only one proxy per logon session: the `Local\pinshuo-tsf-proxy-<SID>` mutex. The guard holds it for as long as it lives.
 pub struct SingleInstance(SendHandle);
 
 impl SingleInstance {
-    /// 已经有代理在跑时返回 `None`。
+    /// Returns `None` if a proxy is already running.
     pub fn acquire() -> Option<SingleInstance> {
         let name = wide(&format!(r"Local\pinshuo-tsf-proxy-{}", current_user_sid()));
         unsafe {
@@ -118,12 +118,12 @@ impl Drop for SingleInstance {
     }
 }
 
-/// 创建一个管道实例。`first` 为真时带 FILE_FLAG_FIRST_PIPE_INSTANCE。
+/// Creates one pipe instance. When `first` is true, FILE_FLAG_FIRST_PIPE_INSTANCE is set.
 fn create_pipe(name: &[u16], first: bool) -> io::Result<HANDLE> {
     let sddl = wide(&format!("D:(A;;GA;;;{})(A;;GRGW;;;AC)S:(ML;;NW;;;LW)", current_user_sid()));
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
-        // 转换失败时 sd 保持空:用默认安全描述符(与 C++ 版一致)
+        // If the conversion fails, sd stays empty: use the default security descriptor (same as the C++ version)
         let converted = ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None).is_ok();
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -156,7 +156,7 @@ fn create_pipe(name: &[u16], first: bool) -> io::Result<HANDLE> {
     }
 }
 
-/// 一个已连接的管道句柄:读写各有自己的事件。读线程和主循环线程共享它。
+/// A connected pipe handle: reads and writes each have their own event. Shared by the reader thread and the main loop thread.
 struct PipeIo {
     h: SendHandle,
     read_event: SendHandle,
@@ -173,7 +173,7 @@ impl PipeIo {
         }
     }
 
-    /// 唤醒并让阻塞中的读返回错误(另一线程调用)。
+    /// Wakes a blocked read and makes it return an error (called from another thread).
     fn shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
         unsafe {
@@ -204,7 +204,7 @@ impl PipeIo {
         Ok(())
     }
 
-    /// 读一次(最多 buf.len() 字节),一直等。对端关闭或 `shutdown` 后返回错误。
+    /// Reads once (up to buf.len() bytes), waiting indefinitely. Returns an error after the peer closes or after `shutdown`.
     fn read_some(&self, buf: &mut [u8]) -> io::Result<usize> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
@@ -225,7 +225,7 @@ impl PipeIo {
                 GetOverlappedResult(self.h.0, &ov, &mut n, false).map_err(|e| win_err("GetOverlappedResult", e))?;
             }
         }
-        Ok(n as usize) // 0 表示对端关闭:read_exact 会把它变成 UnexpectedEof
+        Ok(n as usize) // 0 means the peer closed: read_exact turns this into UnexpectedEof
     }
 }
 
@@ -258,7 +258,7 @@ impl FrameWriter for PipeWriter {
     }
 }
 
-/// 命名管道服务端:总是预先留一个等待连接的实例。
+/// Named pipe server: always keeps one instance pre-created, waiting for a connection.
 pub struct PipeListener {
     name: Vec<u16>,
     next: Option<SendHandle>,
@@ -268,7 +268,7 @@ pub struct PipeListener {
 }
 
 impl PipeListener {
-    /// `name` 为空时用当前用户的默认管道。名字已被占用时失败。
+    /// If `name` is empty, uses the current user's default pipe. Fails if the name is already taken.
     pub fn create(name: &str) -> Result<PipeListener, String> {
         let name = if name.is_empty() { pipe_name_for_current_user() } else { name.to_string() };
         let wname = wide(&name);
@@ -339,7 +339,7 @@ impl Listener for PipeListener {
                 }
                 continue;
             }
-            let io = PipeIo::new(pipe)?; // 所有权交给 PipeIo
+            let io = PipeIo::new(pipe)?; // Ownership passes to PipeIo
             return Ok(Some(Accepted { reader: Box::new(PipeReader(io.clone())), writer: Box::new(PipeWriter(io)) }));
         }
     }
@@ -377,7 +377,7 @@ unsafe extern "system" fn on_console_event(_ctrl: u32) -> BOOL {
     BOOL(1)
 }
 
-/// Ctrl+C、关闭控制台等事件让主循环退出。
+/// Ctrl+C, console close and similar events make the main loop exit.
 pub fn install_ctrl_handler(quit: Sender<Job>) {
     let _ = QUIT.set(quit);
     unsafe {

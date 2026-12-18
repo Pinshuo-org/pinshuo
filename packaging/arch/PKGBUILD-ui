@@ -1,14 +1,14 @@
 # Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
-# 拼说的界面辅助进程 pinshuo-ui(候选卡片、语音面板、悬浮工具栏、设置面板;可选),发布版(AUR 包 pinshuo-ui)。
-# 跟 main 走的版本见 PKGBUILD-ui-git(AUR 包 pinshuo-ui-git)。
-# 上传到 AUR 时把这个文件改名为 PKGBUILD;发布工具的 publish-aur 会做这件事(写入 pkgver、校验和)。
-# 手动发布时:pkgver 改成新标签的版本、pkgrel 归 1、运行 updpkgsums、再 makepkg --printsrcinfo > .SRCINFO。
+# Pinshuo UI helper process pinshuo-ui (candidate cards, voice panel, floating toolbar, settings panel; optional), release version (AUR package pinshuo-ui).
+# The version that follows main is PKGBUILD-ui-git (AUR package pinshuo-ui-git).
+# When uploading to AUR, rename this file to PKGBUILD; the publish-aur step of the release tool does this (it writes pkgver and the checksums).
+# Manual release: set pkgver to the new tag's version, set pkgrel to 1, run updpkgsums, then makepkg --printsrcinfo > .SRCINFO.
 pkgname=pinshuo-ui
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Pinshuo UI helper: candidate card, voice panel, toolbar and settings (Qt Quick, optional)'
 arch=('x86_64')
-# makepkg 默认开 LTO,cc crate 会读 CXXFLAGS,cxx-qt 的 C++ 静态库因此成了 LTO 字节码,Rust 链接时报 undefined symbol: cxxbridge1$...;关掉。
+# makepkg enables LTO by default; the cc crate reads CXXFLAGS, so cxx-qt's C++ static library became LTO bytecode and the Rust link failed with undefined symbol: cxxbridge1$...; LTO is turned off here.
 options=('!lto')
 url='https://github.com/Pinshuo-org/pinshuo'
 license=('Apache-2.0')
@@ -19,14 +19,14 @@ sha256sums=('SKIP')
 
 prepare() {
   cd "pinshuo-$pkgver"
-  # 依赖由 Cargo.lock 决定;只在这一步联网,build 里离线。
+  # Dependencies are fixed by Cargo.lock; network access is used only in this step, and build runs offline.
   cargo fetch --locked --manifest-path frontends/ui/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd "pinshuo-$pkgver"
   export CARGO_NET_OFFLINE=true
-  # cxx-qt + Qt Quick,cargo 步骤在 CMake 里(--locked);Qt 由系统提供(动态链接)。
+  # cxx-qt + Qt Quick; the cargo step is in CMake (--locked); Qt is provided by the system (dynamically linked).
   cmake -S frontends/ui -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr

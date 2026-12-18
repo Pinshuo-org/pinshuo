@@ -1,4 +1,4 @@
-//! 对真的路由(不开端口)和真的数据目录:口径、缓存重读、参数校验、静态文件的路径安全。
+//! Tests the real routes (no port opened) against a real data directory: definitions, cache re-reads, parameter checks, and path safety of static files.
 
 use std::fs;
 use std::path::Path;
@@ -11,7 +11,7 @@ use pinshuo_records::{router, AppState};
 use serde_json::Value;
 use tower::ServiceExt;
 
-// 2023-11-14 22:13:20 UTC;东八区是 11 月 15 日 06:13。
+// 2023-11-14 22:13:20 UTC; in UTC+8 it is 15 November 06:13.
 const NOW: u64 = 1_700_000_000_000;
 
 fn state(data: &Path, web: Option<&Path>) -> AppState {
@@ -55,7 +55,7 @@ fn line(kind: &str, seq: u64, time: u64, extra: &str) -> String {
 
 fn write_events(dir: &Path) {
     let mut text = String::new();
-    // 14 日 22:00 UTC(东八区是 15 日 06:00)
+    // 14th 22:00 UTC (15th 06:00 in UTC+8)
     let t = NOW - 13 * 60_000;
     text += &line(
         "pinyin",
@@ -81,8 +81,8 @@ fn write_events(dir: &Path) {
         1,
         t,
         ",\"text\":\"你好\",\"consumed\":5,\"rank\":0",
-    ); // 崩溃后重复的一行
-       // 前一天
+    ); // a line repeated after a crash
+       // the previous day
     text += &line(
         "pinyin",
         9,
@@ -102,8 +102,8 @@ async fn daily_counts_input_and_output_net_of_undone_and_duplicates() {
     let days = v["days"].as_array().unwrap();
     assert_eq!(days.len(), 2);
     assert_eq!(days[1]["date"], "2023-11-14");
-    assert_eq!(days[1]["input_letters"], 5); // 被撤销的 6 个字母不算
-    assert_eq!(days[1]["output_chars"], 2 + 6); // 你好 + 今天天气不错
+    assert_eq!(days[1]["input_letters"], 5); // the 6 undone letters are not counted
+    assert_eq!(days[1]["output_chars"], 2 + 6); // the sample texts 你好 and 今天天气不错
     assert_eq!(days[1]["speech_segments"], 1);
     assert_eq!(days[1]["pinyin"]["undone"], 1);
     assert_eq!(days[1]["speech"]["deliberation_ms_total"], 1200);
@@ -135,7 +135,7 @@ async fn summary_and_status_report_totals_breakdowns_and_data_health() {
     let s = json(&app, "/api/stats/summary?days=7").await;
     assert_eq!(s["totals"]["output_chars"], 10);
     assert_eq!(s["active_days"], 2);
-    assert_eq!(s["pinyin_sources"]["wanxiang"], 2 - 1); // 你好;重复行不再数;前一天那条没有来源
+    assert_eq!(s["pinyin_sources"]["wanxiang"], 2 - 1); // 你好; the duplicate line is no longer counted; the previous day's entry has no source
     assert_eq!(s["speech_engines"]["azure"], 1);
     assert_eq!(s["to"], "2023-11-14");
 
@@ -166,7 +166,7 @@ async fn an_empty_or_missing_data_directory_is_zeroes_not_an_error() {
 
 #[tokio::test]
 async fn new_data_shows_up_after_the_recheck_interval_is_bypassed_by_a_fresh_state() {
-    // 缓存按文件指纹重读;这里用两个 AppState 模拟"过了检查间隔后文件变了"。
+    // The cache re-reads by file fingerprint; here two AppStates simulate "the files changed after the check interval passed".
     let dir = tempfile::tempdir().unwrap();
     write_events(dir.path());
     let before = json(&router(state(dir.path(), None)), "/api/status").await["decisions"]
@@ -202,7 +202,7 @@ async fn bad_parameters_are_400_and_responses_carry_no_text() {
     }
     let (_, body, _) = get(&app, "/api/stats/summary?days=30").await;
     for word in ["你好", "世界", "今天"] {
-        assert!(!body.contains(word), "响应里不该有用户输入的文字");
+        assert!(!body.contains(word), "the response must not contain user-typed text");
     }
 }
 
@@ -225,7 +225,7 @@ async fn static_files_serve_the_spa_and_refuse_traversal() {
             Some("text/html; charset=utf-8")
         )
     );
-    assert_eq!(get(&app, "/trend").await.1, "<html>home</html>"); // 页面内路由
+    assert_eq!(get(&app, "/trend").await.1, "<html>home</html>"); // a route inside the page
     let (status, _, ct) = get(&app, "/assets/app.js").await;
     assert_eq!(
         (status, ct.as_deref()),
@@ -235,7 +235,7 @@ async fn static_files_serve_the_spa_and_refuse_traversal() {
         get(&app, "/assets/missing.js").await.0,
         StatusCode::NOT_FOUND
     );
-    // PWA:清单有自己的类型;service worker 不在 /assets 下,不能被浏览器长期缓存,否则更新推不下去。
+    // PWA: the manifest has its own type; the service worker is not under /assets and must not be cached by the browser for long, or updates would never reach it.
     fs::write(web.path().join("manifest.webmanifest"), "{}").unwrap();
     fs::write(web.path().join("sw.js"), "//").unwrap();
     assert_eq!(
@@ -283,7 +283,7 @@ async fn without_a_web_dir_only_the_api_answers() {
 async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging() {
     let dir = tempfile::tempdir().unwrap();
     write_events(dir.path());
-    // 写入一条远古日期(超过 366 天前)的记录,验证词汇统计不受时间窗口限制
+    // Write a record from a very old date (over 366 days ago) to check that vocabulary counts ignore the time window
     let ancient = NOW - 500 * 86_400_000;
     let mut old_text = String::new();
     old_text += &line(
@@ -302,7 +302,7 @@ async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging()
         "pinyin",
         12,
         ancient + 2000,
-        ",\"text\":\"的\",\"consumed\":2,\"rank\":0", // 单字不统计
+        ",\"text\":\"的\",\"consumed\":2,\"rank\":0", // single character, not counted
     );
     fs::write(dir.path().join("events-2022-01-01.jsonl"), old_text).unwrap();
 
@@ -311,24 +311,24 @@ async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging()
     assert_eq!(v["limit"], 2);
     assert_eq!(v["offset"], 0);
     assert!(v["total_words"].as_u64().unwrap() >= 3);
-    // "你好" 在 2023-11-14 和 2022-01-01 各出现一次,总计 2 次(崩溃重复行已去重)
+    // "你好" appears once on 2023-11-14 and once on 2022-01-01: 2 in total (the line repeated after a crash is de-duplicated)
     let items = v["items"].as_array().unwrap();
     assert_eq!(items[0]["word"], "你好");
     assert_eq!(items[0]["count"], 2);
     assert_eq!(items[0]["pinyin"], 2);
 
-    // 搜索 + 语言筛选 + 翻页
+    // search + language filter + paging
     let en = json(&app, "/api/stats/vocabulary?lang=en&q=ru").await;
     assert_eq!(en["matched_words"], 1);
     assert_eq!(en["items"][0]["word"], "rust");
 
-    // 被撤销的 "世界" 和单字 "的" 不应出现
+    // the undone "世界" and the single character "的" must not appear
     let undone = json(&app, "/api/stats/vocabulary?q=世界").await;
     assert_eq!(undone["matched_words"], 0);
     let single = json(&app, "/api/stats/vocabulary?q=的").await;
     assert_eq!(single["matched_words"], 0);
 
-    // 参数校验
+    // parameter checks
     assert_eq!(
         get(&app, "/api/stats/vocabulary?limit=0").await.0,
         StatusCode::BAD_REQUEST

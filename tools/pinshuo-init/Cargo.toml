@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-init"
-description = "容器里的监督程序(PID 1,决策 0051):拉起并看管引擎进程,经控制 socket 响应 restart 和 status;不依赖异步运行时,静态链接后很小。"
+description = "Supervisor program inside the container (PID 1, decision 0051): starts and watches the engine process and answers restart and status requests over a control socket. It does not depend on an async runtime, so it stays small when statically linked."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

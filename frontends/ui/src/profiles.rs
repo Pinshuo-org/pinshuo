@@ -1,42 +1,42 @@
-//! 拼音引擎的内置方案(Profile):一键把"拼音引擎"开关换成一组实验里比较过的组合(决策 0039)。
+//! Built-in profiles of the pinyin engine: one click swaps the "pinyin engine" switches for a combination that was compared in an experiment (decision 0039).
 //!
-//! 方案不是新的设置项:选一个方案就是把它的引擎列表写进 `pinyin-engines` 文件(同逐个开关写的是同一个文件),
-//! 前端每个按键都重读,下一段拼音组合生效。当前列表和某个方案的引擎集合相同,面板就显示这个方案被选中,否则显示"自定义"。
+//! A profile is not a new setting: choosing one writes its engine list into the `pinyin-engines` file (the same file the per-engine switches write),
+//! and the frontend rereads it on every key press, so the next pinyin composition uses it. If the current list has the same engine set as a profile, the panel shows that profile as selected; otherwise it shows "custom".
 //!
-//! 数字抄自文档站仓库 `Pinshuo.Docs` 的 `experiments/fusion-eval/results/cost_subset.md` 和 `src/data/fusion-eval.ts` 的 `CHOICES`:
-//! 公开语料 35000 条、10 个引擎上的**理想融合**(简单多数投票,所有引擎按时回答),延迟取自另一次单键测量(1620 键)。
-//! 它们不是线上实测。实验重跑后两处一起改,并改 `tests` 里对数字的核对。
+//! The numbers are copied from the docs site repo `Pinshuo.Docs`: `experiments/fusion-eval/results/cost_subset.md` and `CHOICES` in `src/data/fusion-eval.ts`:
+//! ideal fusion (simple majority vote, all engines answer in time) over 10 engines on 35000 public corpus entries; latency comes from a separate single-key measurement (1620 keys).
+//! These are not live measurements. When the experiment is rerun, change both places together and update the numeric checks in `tests`.
 //!
-//! 方案里的引擎在 Gateway 里没有登记(或还没起来)时照样可以选:Gateway 只用偏好与已登记后端的交集,交集为空或全连不上时
-//! 忽略偏好、用全部可用的后端(`gateway/src/frontend/pinyin_multi.rs` 的 `choose_lanes`),所以输入不会因此失效。面板在方案卡片上写明缺哪几路。
+//! An engine in a profile that the Gateway has not registered (or that is not running yet) can still be chosen: the Gateway uses only the intersection of the preference and the registered backends. If the intersection is empty or none connect,
+//! it ignores the preference and uses all available backends (`choose_lanes` in `gateway/src/frontend/pinyin_multi.rs`), so input does not break. The panel states on the profile card which lanes are missing.
 
 use serde_json::{json, Value};
 
 use crate::engines;
 
-/// 线上并发问各引擎时,次要引擎超过这个毫秒数就退出本段组合(Gateway 的 `pinyin_lane_wait_ms`)。
+/// On the live path, when the engines are asked concurrently, secondary engines that exceed this many milliseconds drop out of this composition (the Gateway's `pinyin_lane_wait_ms`).
 pub const LATENCY_LIMIT_MS: f64 = 150.0;
 
-/// 文档站的地址和方案说明页(中文在根路由,英文在 `en-US/`)。
+/// Address of the docs site and of the profile description page (Chinese at the root route, English under `en-US/`).
 const DOCS_SITE: &str = "https://pinshuo.hagicode.com";
 const DOCS_PAGE: &str = "research/pinyin-profiles/";
 
-/// 一个内置方案。
+/// One built-in profile.
 #[derive(Debug, PartialEq)]
 pub struct Profile {
     pub id: &'static str,
     pub name: &'static str,
-    /// 一句话:适合什么情况。
+    /// One sentence: when it suits.
     pub summary: &'static str,
-    /// 引擎的后端 id,按显示顺序。
+    /// Engine backend ids, in display order.
     pub engines: &'static [&'static str],
-    /// 首选整句命中率(Top 1)、前三名加权分(Top 3 加权)、首页 5 项命中率(Top 5),单位是百分点。
+    /// Top-1 whole-sentence hit rate, top-3 weighted score and top-5 first-page hit rate, in percentage points.
     pub top1: f64,
     pub weighted: f64,
     pub top5: f64,
-    /// 组合里最慢一路的单键 p99(毫秒)。
+    /// Single-key p99 (ms) of the slowest lane in the combination.
     pub p99_ms: f64,
-    /// 经外部桥接(Wine、fcitx、Windows 输入法)的引擎个数。
+    /// Number of engines bridged through an external path (Wine, fcitx, Windows IMEs).
     pub bridges: u8,
 }
 
@@ -100,7 +100,7 @@ pub const PROFILES: [Profile; 5] = [
     },
 ];
 
-/// 当前列表不是任何方案时,面板显示的值。
+/// The value the panel shows when the current list is not any profile.
 pub const CUSTOM: &str = "custom";
 
 pub fn find(id: &str) -> Option<&'static Profile> {
@@ -108,28 +108,28 @@ pub fn find(id: &str) -> Option<&'static Profile> {
 }
 
 impl Profile {
-    /// 要写进 `pinyin-engines` 的列表。
+    /// The list to write into `pinyin-engines`.
     pub fn engine_list(&self) -> Vec<String> {
         self.engines.iter().map(|s| s.to_string()).collect()
     }
 
-    /// 方案里 `available`(Gateway 登记的拼音后端)没有的引擎,按方案里的顺序。
+    /// Engines of the profile that `available` (the pinyin backends registered with the Gateway) does not have, in profile order.
     pub fn missing(&self, available: &[String]) -> Vec<&'static str> {
         self.engines.iter().copied().filter(|id| !available.iter().any(|a| a == id)).collect()
     }
 
-    /// 最慢一路是否超过线上的限时。
+    /// Whether the slowest lane exceeds the online time limit.
     pub fn over_limit(&self) -> bool {
         self.p99_ms > LATENCY_LIMIT_MS
     }
 }
 
-/// 列表(`pinyin-engines` 的内容)的引擎集合和哪个方案相同(不看顺序);都不相同是 None。
+/// Whether the engine set of the list (the content of `pinyin-engines`) is the same as a profile's (order ignored); None if none match.
 pub fn matching(list: &[String]) -> Option<&'static Profile> {
     PROFILES.iter().find(|p| p.engines.len() == list.len() && p.engines.iter().all(|id| list.iter().any(|x| x == id)))
 }
 
-/// 方案里引擎的中文名。拼说的显示名表(`engines::describe`)里没有这几个开源引擎,这里补上,不改候选卡片上用的显示名。
+/// Chinese display names of the engines in the profiles. The display-name table of Pinshuo (`engines::describe`) does not include these open-source engines, so they are added here; the display names used on candidate cards are not changed.
 fn engine_name(id: &str) -> String {
     match id {
         "rime-frost" => "白霜".into(),
@@ -140,14 +140,14 @@ fn engine_name(id: &str) -> String {
     }
 }
 
-/// 文档的两个地址(中文、英文),设置面板按系统语言选一个打开。
+/// The two docs addresses (Chinese, English); the settings panel opens one of them depending on the system language.
 pub fn docs_urls() -> (String, String) {
     (format!("{DOCS_SITE}/{DOCS_PAGE}"), format!("{DOCS_SITE}/en-US/{DOCS_PAGE}"))
 }
 
-/// 给 QML 的方案卡片。`available` 是面板上拼音后端的列表,`known` 是它是否来自 Gateway
-/// (没连上过 Gateway 时只是固定的几个常见后端,不能据此说某个引擎"缺"):
-/// `status` 是 `missing`(缺引擎)、`ready`(都在)或 `unknown`(还没连上 Gateway,不知道)。
+/// Card for QML. `available` is the list of pinyin backends on the panel; `known` says whether it came from the Gateway
+/// (if the Gateway has never been connected, it is just a fixed set of common backends, so no engine can be called "missing" from it):
+/// `status` is `missing` (an engine is missing), `ready` (all present) or `unknown` (not connected to the Gateway yet, so unknown).
 pub fn cards_json(available: &[String], known: bool) -> Value {
     Value::Array(
         PROFILES
@@ -180,7 +180,7 @@ pub fn cards_json(available: &[String], known: bool) -> Value {
                     "overLimit": p.over_limit(),
                     "status": status,
                     "missing": missing.iter().map(|id| engine_name(id)).collect::<Vec<_>>(),
-                    // 方案里的引擎 Gateway 一个都没有:偏好与已登记后端没有交集,Gateway 会忽略偏好、用全部可用的后端。
+                    // None of the profile's engines is registered with the Gateway: the preference has no intersection with the registered backends, so the Gateway ignores it and uses all available backends.
                     "noneAvailable": known && missing.len() == p.engines.len(),
                 })
             })
@@ -199,26 +199,26 @@ mod tests {
     #[test]
     fn ids_are_unique_and_lists_are_valid_file_tokens() {
         for (i, p) in PROFILES.iter().enumerate() {
-            assert!(PROFILES[i + 1..].iter().all(|q| q.id != p.id), "{} 重复", p.id);
+            assert!(PROFILES[i + 1..].iter().all(|q| q.id != p.id), "{} is duplicated", p.id);
             assert!(!p.engines.is_empty());
             for id in p.engines {
-                // 能原样写进 `pinyin-engines`:只有字母、数字、`_`、`-`。
+                // Must be writable verbatim into `pinyin-engines`: only letters, digits, `_` and `-`.
                 assert!(id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "{id}");
             }
             let mut sorted = p.engines.to_vec();
             sorted.sort_unstable();
             sorted.dedup();
-            assert_eq!(sorted.len(), p.engines.len(), "{} 里有重复的引擎", p.id);
+            assert_eq!(sorted.len(), p.engines.len(), "{} has duplicate engines", p.id);
         }
         assert!(find(RECOMMENDED).is_some());
     }
 
     #[test]
     fn every_profile_is_found_by_its_own_engine_list_and_by_no_other() {
-        // 否则 `matching` 分不出选中的是哪一个。
+        // Otherwise `matching` cannot tell which one is selected.
         for p in &PROFILES {
             let same: Vec<_> = PROFILES.iter().filter(|q| matching(&q.engine_list()).map(|m| m.id) == Some(p.id)).collect();
-            assert_eq!(same.len(), 1, "{} 的引擎集合和别的方案相同", p.id);
+            assert_eq!(same.len(), 1, "{}'s engine set matches another profile", p.id);
             assert_eq!(matching(&p.engine_list()), Some(p));
         }
     }
@@ -227,8 +227,8 @@ mod tests {
     fn matching_ignores_order_and_needs_the_same_set() {
         assert_eq!(matching(&ids(&["qqpinyin", "libime", "rime-frost"])).map(|p| p.id), Some("balanced"));
         assert_eq!(matching(&ids(&["wanxiang"])).map(|p| p.id), Some("single"));
-        assert_eq!(matching(&ids(&["libime", "rime-frost"])), None, "少一路不算");
-        assert_eq!(matching(&ids(&["rime-frost", "libime", "qqpinyin", "sogou"])), None, "多一路不算");
+        assert_eq!(matching(&ids(&["libime", "rime-frost"])), None, "one fewer lane does not count");
+        assert_eq!(matching(&ids(&["rime-frost", "libime", "qqpinyin", "sogou"])), None, "one extra lane does not count");
         assert_eq!(matching(&[]), None);
     }
 
@@ -246,7 +246,7 @@ mod tests {
         }
     }
 
-    /// 抄自 `cost_subset.md`(全样本)。改数字要和文档站一起改。
+    /// Copied from `cost_subset.md` (full sample). Change the numbers together with the docs site.
     #[test]
     fn numbers_match_the_experiment_report() {
         let row = |id: &str| {
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(card("balanced")["status"], "missing");
         assert_eq!(card("balanced")["missing"], json!(["QQ拼音"]));
         assert_eq!(card("balanced")["noneAvailable"], false);
-        assert_eq!(card("fast")["noneAvailable"], false, "libime 和白霜在,豆包不在");
+        assert_eq!(card("fast")["noneAvailable"], false, "libime and rime-frost are present, doubao is not");
         let bare = cards_json(&ids(&["sogou"]), true);
         assert!(bare.as_array().unwrap().iter().all(|c| c["noneAvailable"] == true && c["status"] == "missing"));
         assert_eq!(card("single")["status"], "ready");
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(card("quality")["overLimit"], true);
         assert_eq!(card("balanced")["recommended"], true);
 
-        // 没连上过 Gateway:列表只是固定的常见后端,不能说缺。
+        // Never connected to the Gateway: the list is just fixed common backends, so nothing can be called missing.
         let guess = cards_json(&have, false);
         assert!(guess.as_array().unwrap().iter().all(|c| c["status"] == "unknown" && c["missing"] == json!([])));
     }

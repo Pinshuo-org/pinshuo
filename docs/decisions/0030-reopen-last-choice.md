@@ -1,28 +1,28 @@
-# 0030 多引擎语音:双击录音键,重新打开上一次的对比面板再选一次
+# 0030 Multi-engine speech: double-tap the record key to reopen the last comparison panel and choose again
 
-状态:已接受(2026-12-11)。补充 0007、0028:选择卡上选过之后,还能回来再选。
+Status: Accepted (2026-12-11). Supplements ADR 0007 and ADR 0028: after a choice has been made on the choice card, the user can come back and choose again.
 
-## 背景
+## Context
 
-多引擎语音的结果不一致时出选择卡,用户选一项(或倒计时自动选首选),文字上屏,卡片收起。选错了、或事后觉得另一路更对时,原来没有办法回到那张对比:只能重新说一遍。
+When multi-engine speech results disagree, a choice card appears. The user picks one item (or the countdown automatically selects the preferred one), the text is committed, and the card closes. If the user chose wrongly, or later thinks another lane was more accurate, there was previously no way back to that comparison: they had to say it again.
 
-用户希望在键盘上**双击录音键**时不开始录音,而是直接把上一次的对比面板再展示出来,从里面再选一次。
+The user wants to double-tap the **record key** on the keyboard so that, instead of starting a recording, the last comparison panel is shown again and they can choose again from it.
 
-## 决定
+## Decision
 
-1. **双击的判定在前端核心(`VoiceController`)。** 点按是:按住不超过 `TAP_MAX_HOLD`(350 ms)、松开时还没有任何识别内容(草稿、通道文字)。不看浮层有没有画出:按下时 `SpeechPress` 要等引擎起来,它阻塞主线程,松开事件排在后面,150 ms 的浮层定时器可能先触发,按"浮层没画出"判点按会漏掉真实的双击。点按之后 `DOUBLE_TAP_WINDOW`(400 ms)内再次按下,算双击。点按那一下仍照常发 `SpeechPress`(前端无法事先知道会不会有第二下),所以重新打开时 Gateway 要把它结束。每次双击都问 Gateway,有没有上一次的选择由它回答(`NO_PREVIOUS_CHOICE` 时第二下按普通按下处理),前端不另存"出现过选择卡"的标记。fcitx5 和 IBus 共用这段核心逻辑,壳不用改。核心会在日志里写 `double tap, asking for the previous choice` 和 `no previous choice to reopen`,不含任何文字。
-2. **Gateway 保存上一次的选择(`Core::last_choice`,整个 Gateway 一份)。** 存的是**各引擎的原始结果**:一路一项、按引擎顺序,文字相同的也不合并(重新打开是为了在各引擎的结果里重选,不是看合并后的同义状态),再加"N 处不同"、选中率记录和当时选用的是哪一路。各路一致、当时直接上屏没有弹选择卡的那一段也保存。只有一路有结果时没有可比的,清除更早的那一次,免得翻出不相干的对比;无语音、失败、取消不动它(双击的第一下点按自己就是一段无语音的语音)。它不放在会话里:前端失焦就关会话、下一次录音开新会话,会话级的存放会让上一次的对比刚好在需要时丢掉(真机上见过)。所以是跨会话的,只存内存,Gateway 重启就没有了;多个输入框/前端同时用时,"上一次"是最近出现的那一次,与会话无关。
-3. **新增 RPC `SpeechReopenChoice`(`client.proto`)和错误码 `NO_PREVIOUS_CHOICE = 11`。** 先检查再动手:没有事件流(`INVALID_REQUEST`)、拼音组合未空(`PINYIN_COMPOSING`)、没有保存的选择(`NO_PREVIOUS_CHOICE`)都直接报错,不碰进行中的语音段。通过之后结束进行中的段(推 `ENDED`),再推一份新的 `SpeechChoice`:`choice_id` 比之前的都大,`highlight` 在上次选用的那一项,没有倒计时。所以前端看到的顺序总是先 `ENDED` 后 `SpeechChoice`。
-4. **重新打开的选择卡用原来的 `SpeechChoose`。** `MOVE` 移动高亮,`CONFIRM` 推 `SpeechFinal` 再推 `ENDED`;Esc 用 `SpeechCancel`,不上屏,也不丢掉保存的选择。Gateway 里它是 `SessionState::reopened`,不是语音段:没有后端连接,不碰引擎。新的 `SpeechPress` 会取代它。
-5. **只插入新文字,不删除上一次已经上屏的文字。** 前端只有 `commit`,没有"删除光标前 N 个字符"的能力,应用也不一定支持。用户需要的话自己删掉旧的那一段。(备选:在应用支持且光标没动时替换,留作以后。)
-6. **不计入选中率记录。** 同一段语音的第一次选择可能已经记过,再记一次会让一个引擎在同一段话上被算两次。
-7. **前端忽略迟到的旧事件。** 重新打开成功后到选择卡到达之前(`awaiting_reopen`,上限 `REOPEN_WAIT` 1.5 s),除能力状态和 `SpeechChoice` 外的事件一律丢弃:它们来自刚被结束的点按那一段,迟到的 `ENDED`、无语音会把马上要出现的卡片收掉。
+1. **Double-tap detection lives in the frontend core (`VoiceController`).** A tap is a press held for no more than `TAP_MAX_HOLD` (350 ms) and released before any recognition content has appeared (no draft, no lane text). Whether the overlay has been drawn is not checked: on press, `SpeechPress` waits for the engine to start and blocks the main thread, so the release event queues behind it, and the 150 ms overlay timer can fire first. Judging a tap by "overlay not drawn" would miss real double taps. After a tap, a press within `DOUBLE_TAP_WINDOW` (400 ms) counts as a double tap. The first press of the tap still sends `SpeechPress` as usual (the frontend cannot know in advance whether a second press will come), so when reopening, the Gateway must end that segment. Each double tap asks the Gateway whether a previous choice exists; the Gateway answers (`NO_PREVIOUS_CHOICE` means the second press is handled as an ordinary press). The frontend keeps no separate "a choice card was shown" flag. The fcitx5 and IBus frontends share this core logic, so their shells need no change. The core writes `double tap, asking for the previous choice` and `no previous choice to reopen` to the log, with no text.
+2. **The Gateway keeps the last choice (`Core::last_choice`, one for the whole Gateway).** It stores **each engine's raw result**: one item per lane, in engine order. Identical texts are not merged, because reopening is for choosing among each engine's results, not for looking at the merged synonym state. It also stores "N differences", the selection-rate record, and which lane was used at the time. A segment where all lanes agreed and the text was committed directly, without a choice card, is also stored. When only one lane has a result there is nothing to compare, so an earlier saved choice is cleared, to avoid bringing up an unrelated comparison. No-speech, failed, and cancelled segments do not change it (the first tap of a double tap is itself a no-speech voice segment). It is not stored in the session: the frontend closes the session when it loses focus, and the next recording opens a new session. Session-level storage would make the last comparison disappear exactly when it is needed (seen on a real machine). So it spans sessions and is kept in memory only; a Gateway restart clears it. When several input boxes or frontends are in use at once, "the last one" is the most recently shown choice, regardless of session.
+3. **New RPC `SpeechReopenChoice` (`client.proto`) and error code `NO_PREVIOUS_CHOICE = 11`.** Check first, then act: no event stream (`INVALID_REQUEST`), a pinyin composition in progress (`PINYIN_COMPOSING`), and no saved choice (`NO_PREVIOUS_CHOICE`) are all rejected without touching a running speech segment. After the checks pass, the running segment is ended (`ENDED` is pushed), and then a new `SpeechChoice` is pushed. Its `choice_id` is larger than all earlier ones, its `highlight` is on the item used last time, and it has no countdown. So the frontend always sees `ENDED` first and `SpeechChoice` second.
+4. **The reopened choice card uses the existing `SpeechChoose`.** `MOVE` moves the highlight; `CONFIRM` pushes `SpeechFinal` and then `ENDED`; Esc uses `SpeechCancel`, which does not commit and does not discard the saved choice. In the Gateway it is `SessionState::reopened`, not a speech segment: there is no backend connection and no engine is touched. A new `SpeechPress` replaces it.
+5. **Only the new text is inserted; the previously committed text is not deleted.** The frontend has only `commit`, with no ability to delete N characters before the cursor, and the application may not support it either. If the user needs it, they delete the old segment themselves. (Alternative, left for later: replace it when the application supports that and the cursor has not moved.)
+6. **Not counted in the selection-rate records.** The first choice for the same speech segment may already have been counted; counting again would count one engine twice for the same utterance.
+7. **The frontend ignores late, stale events.** After a reopen succeeds and before the choice card arrives (`awaiting_reopen`, up to `REOPEN_WAIT` of 1.5 s), all events except capability status and `SpeechChoice` are dropped. They come from the segment that the tap just ended, and a late `ENDED` or no-speech event would close the card that is about to appear.
 
-## 后果
+## Consequences
 
-- 双击录音键(400 ms 内)在出现过选择卡之后不再录音;偶然的双击右 Alt 也会打开上一次的对比。没有设置项关掉它。
-- 点按那一下仍会短暂开始录音再被结束(麦克风占用一瞬)。
-- 重新选择之后输入框里有两段文字(旧的和新的)。
-- 失焦、换输入框、换会话都不影响;只有 Gateway 重启后第一次(还没出现过选择卡)双击才回到普通行为。
-- 验证:`gateway/tests/client_multi_speech.rs`(重新打开并重选、一路一项不合并、各路一致时也能重新打开、关掉会话后在新会话里重新打开、没有上一次、没有事件流、先 `ENDED` 后 `SpeechChoice`、Esc 关卡后仍可再打开);`frontends/core/tests/voice_choice.rs` 的 `double_tap_*`、`esc_closes_a_reopened_card_*`、`a_slow_second_press_*`、`a_refused_reopen_*`(去掉对迟到事件的忽略后第一个会失败);`crates/pinshuo-proto/tests/client_contract.rs` 冻结新的 RPC、消息和错误码。
-- **没验证:** 真实桌面(KDE Wayland 的 fcitx5)里双击的手感和 400 ms 窗口是否合适;界面辅助进程里重新打开的卡片(没有倒计时)的显示;IBus 的集成场景(`frontends/ibus/tests/run-in-container.sh`)和 fcitx5 的 C++ 壳场景没有跑,只跑了共用的核心测试。
+- A double tap of the record key (within 400 ms), after a choice card has appeared, no longer records; an accidental double tap of the right Alt also opens the last comparison. There is no setting to turn this off.
+- The first tap still starts a recording briefly and then ends it (the microphone is busy for a moment).
+- After choosing again, the input box contains two segments (the old one and the new one).
+- Losing focus, switching input boxes, and switching sessions do not affect it. Only the first double tap after a Gateway restart (before any choice card has appeared) falls back to ordinary behaviour.
+- Verification: `gateway/tests/client_multi_speech.rs` (reopen and choose again; lanes kept one per item, not merged; reopen works when all lanes agreed; reopen works in a new session after the session was closed; no previous choice; no event stream; `ENDED` before `SpeechChoice`; the reopened card can still be reopened after Esc closes it); `double_tap_*`, `esc_closes_a_reopened_card_*`, `a_slow_second_press_*`, and `a_refused_reopen_*` in `frontends/core/tests/voice_choice.rs` (without the stale-event filter the first one fails); `crates/pinshuo-proto/tests/client_contract.rs` freezes the new RPC, messages, and error code.
+- **Not verified:** how double-tapping feels on a real desktop (KDE Wayland with fcitx5) and whether the 400 ms window is right; how the reopened card (which has no countdown) is displayed in the UI helper process; the IBus integration scenario (`frontends/ibus/tests/run-in-container.sh`) and the fcitx5 C++ shell scenarios were not run; only the shared core tests were run.

@@ -1,71 +1,46 @@
-# 0032 多引擎语音:同音归并、按槽位对齐和投票、倒计时按不确定度
+# 0032 Multi-engine speech: merge homophones, align by slot and vote, and set the countdown by uncertainty
 
-状态:已接受(2026-12-11)。补充 0007、0027:落实 0007 第 4 条里一直没实现的"同音字归并",并在不动协议的前提下,
-把平票的破平和倒计时从"配置顺序、差异字数"换成"引擎权重、槽位不确定度"。逐槽选择的界面和语言模型**没有做**,见最后一节。
+Status: Accepted (2026-12-11). Supplements ADR 0007 and ADR 0027. It implements the "homophone merging" that ADR 0007 item 4 described but that was never implemented, and, without changing the protocol, it replaces tie-breaking and the countdown (which used "configuration order" and "number of differing characters") with "engine weights" and "slot uncertainty". The per-slot selection UI and the language model are **not** implemented; see the last section.
 
-## 背景
+## Context
 
-五个引擎同时识别时,选择卡上常是五行几乎一样的句子,人眼要逐字找不同,再判断哪个对。三个具体问题:
+When five engines recognise at once, the choice card often shows five nearly identical sentences, and a person must look for the differences character by character and then judge which one is right. There are three concrete problems:
 
-1. 0007 第 4 条写了"同音字归并",代码里的 `normalize` 只处理标点、大小写、`他/她/它` 和汉字数字,同音字没有归并(`gateway/src` 里没有任何读音处理)。`在/再` 这类只差同音字的结果被当成两种。
-2. 所有引擎等权。平票时只看配置顺序,历史上谁常被选中用不上。
-3. 倒计时按"不同字数的对数"浮动,和人真正要做的决定(几处、每处几个选项、多不确定)只有间接关系。
+1. ADR 0007 item 4 says "homophone merging", but the code's `normalize` only handles punctuation, case, `他/她/它`, and Chinese numerals. Homophones are not merged (there is no pronunciation handling anywhere in `gateway/src`). Results that differ only by a homophone, such as `在/再`, are treated as two different results.
+2. All engines have equal weight. For ties, only the configuration order matters; the history of which engine is usually chosen is not used.
+3. The countdown varies with "the logarithm of the number of differing characters", which relates only indirectly to the decision a person actually has to make (how many places there are, how many options each place has, and how uncertain each one is).
 
-## 决定
+## Decision
 
-1. **读音归并(`frontend/speech_phonetic.rs`、`speech_merge::group_scored`)。** 归一后的文字转成无声调拼音再比较。
-   读音相同、写法不同的几项,**只有某种写法的引擎数严格多于其他写法时才并进它**;平票不并。
-   原因:`北京/背景`、`做/作` 这类同音不同义的词,一比一时人必须看到差异。被并掉的少数写法仍在"上一次的各路原始结果"(0030)里。
-   多音字取 crate 的第一个读音:读错最多让本来同音的两项没归并(和以前一样),不会把不同音的归并在一起。
-2. **多序列对齐和槽位(`frontend/speech_align.rs`)。** ROVER / 混淆网络的做法:选与其他各路最像的一路做起点,其余按相似度由近到远逐路对齐进剖面;
-   代价按读音算(同音 0,近音 0.4 / 0.7,不同 1,空缺 1)。连续的不一致列合成槽位,每路在槽位里给一个候选(可以是空,即这一路漏了这一段)。
-   不再依赖某一路做锚。
-3. **槽位投票。** 候选的票权是说它的引擎的权重之和。权重来自 0007 第 8 条已有的选中率历史:`0.5 + (won+5)/(picks+10)`,
-   先验相当于 10 次、一半被选中,所以样本很少时几乎不动;没有历史时全是 1。槽位的不确定度是候选分布的熵(比特)。
-   领先者占六成以上并严格多于第二名的槽位算"有把握"(与 0027 的多数一致同一个门槛)。
-4. **自动选用的破平(`speech_merge::auto_index_weighted`)。** 票数仍然第一:票数最多的几项并列时,先比说它的引擎的权重之和,
-   还并列才取配置顺序最靠前的引擎所在的项(0027)。**权重只破平,不能越过票数**,所以界面按票数折叠的规则(`view.rs` 的 `tally`)不用改。
-5. **倒计时(`speech_align::wait_for_bits`)。** 没有多数一致、也没有配置 `speech_choice_wait_ms` 时,按未定槽位的熵之和浮动:
-   1 比特(两个等票的候选)3 秒,每多 1 比特加 1.4 秒,封顶 10 秒;和 0007 第 6 条同一条曲线,只是把"不同字数的对数"换成"熵"。
-   多数一致时仍封顶 1.5 秒(0027)。对齐不出槽位时回到按差异字数。
-6. **综合结果(`Alignment::composite`)。** 取赢下槽位最多的那一路做底稿,把它没赢的槽位换成赢家的原文,保留底稿的标点。
-   它可能是没有任何一路说过的句子,所以**目前只用于离线评测**,没有放进选择卡。
-7. **评测语料(`frontend/speech_corpus.rs`),默认关闭。** 这是 0007 第 8 条"记录里没有识别出的文字"的例外,所以边界卡得很死:
-   - 只有配置 `gateway.speech_corpus` 写了文件路径才记;不写、空串、`"off"` 都不记。
-   - 只记**人在选择卡上 `CONFIRM` 过的段**。倒计时自动选用、取消、没出现选择卡的段都不记(0007 第 7 条:语料里的"选了哪个"必须是人的判断)。
-   - 只写本机文件,权限 0600(已存在的文件每次写入时也收紧),不进日志(日志只有"多了 1 条")、不进外发出口、不进仓库。
-   - 文件超过 4 MiB 时丢掉较早的一半。想清空就删文件。写失败只记不含内容的日志,不影响语音。
-   - 一行一次选择卡:各引擎自己的原始文字、被选中的引擎、上屏文字。
-   - 重放:`pinshuo-gateway --eval-corpus <文件>`,打印老规则、新规则、加权规则与人当时选择的一致率,综合结果的一致率,
-     "系统自己定下的样本里自动选对的比例"(最要紧的安全指标),倒计时对比,以及对齐耗时的分位数。引擎权重在重放里用留一法,不偷看自己的答案。
+1. **Pronunciation merging (`frontend/speech_phonetic.rs`, `speech_merge::group_scored`).** After normalisation, texts are converted to toneless pinyin before comparison. Several items with the same pronunciation but different spellings are merged **only if one spelling has strictly more engines than the others**; ties are not merged. Reason: `北京/背景` and `做/作` are homophones with different meanings, and with a tie a person must see the difference. The minority spellings that are merged away still appear in the "previous raw results of each lane" (ADR 0030).
+   For polyphonic characters the crate's first reading is taken. At worst, this fails to merge two items that are homophones (as before), and it never merges items with different pronunciations.
+2. **Multi-sequence alignment and slots (`frontend/speech_align.rs`).** This follows the ROVER / confusion-network approach: the lane most similar to the others is chosen as the starting point; the remaining lanes are aligned into the profile in order of decreasing similarity. Costs are computed on pronunciation (same 0, near-sound 0.4 or 0.7, different 1, gap 1). A run of consecutive disagreeing columns becomes a slot, and each lane gives one candidate in the slot (it may be empty, meaning that lane missed that part). It no longer depends on any one lane as anchor.
+3. **Slot voting.** A candidate's vote weight is the sum of the weights of the engines that say it. The weights come from the selection-rate history that ADR 0007 item 8 already keeps: `0.5 + (won+5)/(picks+10)`. The prior is equivalent to 10 trials with half selected, so with few samples the weights barely move; with no history all weights are 1. A slot's uncertainty is the entropy (in bits) of its candidate distribution. A slot whose leader holds more than 60% and is strictly ahead of the runner-up counts as "confident" (the same threshold as the majority agreement in ADR 0027).
+4. **Tie-breaking for automatic selection (`speech_merge::auto_index_weighted`).** Vote count still comes first: when several items tie for the most votes, the sum of the weights of the engines that say each one is compared first. Only if they are still tied is the item containing the engine that comes first in the configuration order taken (ADR 0027). **Weights only break ties and cannot override votes**, so the folding rule for the card (based on vote count, `tally` in `view.rs`) does not need to change.
+5. **Countdown (`speech_align::wait_for_bits`).** When there is no majority agreement and `speech_choice_wait_ms` is not configured, the countdown varies with the sum of the entropies of the undecided slots: 1 bit (two equally voted candidates) gives 3 seconds, and each further bit adds 1.4 seconds, capped at 10 seconds. It is the same curve as ADR 0007 item 6, with "the logarithm of the number of differing characters" replaced by "entropy". When there is a majority, it is still capped at 1.5 seconds (ADR 0027). When alignment produces no slots, it falls back to the count of differing characters.
+6. **Composite result (`Alignment::composite`).** Take the lane that wins the most slots as the base, and replace its losing slots with the winners' original text, keeping the base's punctuation. It may be a sentence that no lane actually said, so **it is currently used only for offline evaluation** and is not put on the choice card.
+7. **Evaluation corpus (`frontend/speech_corpus.rs`), off by default.** This is the exception to ADR 0007 item 8 ("the record contains no unrecognised text"), so its boundary is drawn tightly:
+   - It records only if the configuration `gateway.speech_corpus` gives a file path. It records nothing if the value is unset, an empty string, or `"off"`.
+   - It records only segments that a person confirmed with `CONFIRM` on the choice card. Automatic selection when the countdown ends, cancellations, and segments where no choice card appeared are not recorded (ADR 0007 item 7: "which one was chosen" in the corpus must be a person's judgement).
+   - It writes only to a local file with permission 0600 (an existing file's permissions are tightened on every write). It does not go into logs (the log says only "1 more recorded"), into any outbound channel, or into the repository.
+   - When the file exceeds 4 MiB, the earlier half is dropped. To clear it, delete the file. A write failure is logged without content and does not affect speech.
+   - One line per choice card: each engine's own raw text, the engine that was selected, and the committed text.
+   - Replay: `pinshuo-gateway --eval-corpus <file>` prints the agreement rate with the person's choice for the old rule, the new rule, and the weighted rule; the agreement rate of the composite result; the proportion of "samples that the system itself chose automatically and got right" (the most important safety metric); a countdown comparison; and the quantiles of alignment time. In replay, engine weights use leave-one-out, so the replay does not peek at its own answers.
 
-## 合规
+## Compliance
 
-新增依赖 `pinyin` 0.11(MIT,汉字到拼音;拼音数据来自 `mozillazg/pinyin-data`,同为 MIT),只启用 `plain` 特性。与本仓库的 Apache-2.0 兼容。
-`Cargo.lock` 里只多了这一个包。
+A new dependency `pinyin` 0.11 (MIT; Chinese characters to pinyin; its data comes from `mozillazg/pinyin-data`, also MIT) is added, with only the `plain` feature enabled. It is compatible with this repository's Apache-2.0. `Cargo.lock` gains only this one package.
 
-## 验证
+## Verification
 
-- 单元测试:`speech_phonetic.rs`(同音键、音节边界、近音代价)、`speech_merge.rs`(同音归并只并进严格领先的写法、平票不并、近音不并、带权重的破平不越过票数)、
-  `speech_align.rs`(无差异、一路异议、平票是 1 比特、权重改变领先者、漏掉结尾、非锚点各路的差异落在同一列、同音折叠、近音和异音的区别、综合结果、标点保留、五路各约 50 字、权重曲线)、
-  `speech_corpus.rs`(默认关、0600、读回、收紧权限、截半、坏行跳过、重放)。
-- 集成测试 `gateway/tests/client_multi_speech.rs`:人确认才记、自动选用不记、默认不记。
-  已有的几条用 `气/汽`、`好/号`、`也/页` 当"不同"的夹具,它们其实同音,按新规则会被归并,已换成读音不同的字(`空`、`坏`、`点`)。
-- 对齐耗时:5 路各约 50 字的**合成**语料,release 版中位约 120 µs,p95 约 275 µs(`--eval-corpus`)。远低于 0007 第 6 条等落后引擎的 4 秒,和选择卡的倒计时。
-  这是合成数据的计时,**不是真实对话的一致率**,真实效果要等语料。Gateway 每次汇总还会在日志里打一行对齐用时,可以在真机上核对。
+- Unit tests: `speech_phonetic.rs` (homophone keys, syllable boundaries, near-sound cost); `speech_merge.rs` (homophone merging merges only into a strictly leading spelling, ties are not merged, near-sounds are not merged, and weighted tie-breaking does not override votes); `speech_align.rs` (no difference; one lane dissents; a tie is 1 bit; a weight change changes the leader; a missing ending; the differences of non-anchor lanes fall in the same column; homophone folding; the difference between near-sounds and different sounds; the composite result; punctuation is kept; five lanes of about 50 characters each; the weight curve); `speech_corpus.rs` (off by default, 0600, read back, permissions tightened, halving, bad lines skipped, replay).
+- Integration test `gateway/tests/client_multi_speech.rs`: recorded only when a person confirms; automatic selection not recorded; off by default. Several existing fixtures used `气/汽`, `好/号`, and `也/页` as "different" items. They are in fact homophones, which the new rule would merge, so they were replaced with characters of different pronunciation (`空`, `坏`, `点`).
+- Alignment time: for a **synthetic** corpus of 5 lanes of about 50 characters each, the release-build median is about 120 µs and the p95 about 275 µs (`--eval-corpus`). That is far below the 4 seconds that ADR 0007 item 6 allows for a lagging engine, and below the choice card's countdown. These are timings on synthetic data, **not the agreement rate on real conversation**; real effectiveness has to wait for a real corpus. The Gateway also logs one line of alignment time per summary, which can be checked on a real machine.
 
-## 没有做的,以及为什么
+## Not done, and why
 
-- **`frontends/ui/src/diff.rs` 没有改成渐进式 MSA。** 读了它的实现:以"最像其他的那一段"为锚,每个有改动的区域是一列,各行的格子取各自在这一列里的原文,
-  锚的未改动区域折叠。这个版本的列划分本身是对的(各行的差异并集),所以换成 MSA 不会让现在的卡片多出信息;
-  它真正的局限是**一个格子里多个字的差异不在字上对齐**,但这需要的是槽位和候选,不是另一个对齐器。
-  而且该文件和 `view.rs`、`speech_multi.rs` 当时有别人未提交的改动,不适合在上面改一个算法。
-  槽位已经在 Gateway 算出来了(`Alignment`),等协议和界面决定怎么用它,再删掉界面里这一套。
-- **语言模型打分没有做。** 理由是现在没有数据判断它值不值得:先用评测语料看加权后仍然平票或不确定的比例。
-  经验门槛:如果重放显示"新规则需要人来定"的样本占比仍然高、且这些样本里词表、权重都定不下来,再评估小型字 n-gram(单次打分 2 到 5 ms 的预算,超时降级为只投票)。
-  万象数据里如果带了语法模型,可以复用,但要先确认文件和许可证。词表命中(0008)已经能在术语上破平。
-- **逐槽选择的界面没有做。** 它要在 `SpeechChoice` 上加槽位结构(新增可选字段即可,未发布,不必保留旧兼容)、在前端核心加新的按键(`ChoiceKey` 现在没有"下一个槽位"),
-  并改界面辅助进程,而且要和 0027 的折叠卡、0030 的重新打开一起设计。建议先跑一阵评测语料,看"每张卡平均几个未定槽位":
-  大多数卡只有 0 或 1 个未定槽位时,现在的整句选择就够了,逐槽选择只在有 2 个以上未定槽位的卡上有意义。
-- **没有按内容类别(数字、英文、术语)分引擎权重。** 选中率历史里没有类别。要做的话,类别可以在写语料时由 Gateway 从文字里判断(只存类别,不存文字),留给语料有了之后。
-- **没有用 LLM 或再做一遍识别来重打分。** 都是百毫秒到秒级,放在热路径上会拖慢选择卡;只适合放在以后的异步外发出口(下游的学习和统计)。
+- **`frontends/ui/src/diff.rs` was not changed to progressive MSA.** I read its implementation: it uses "the segment most similar to the others" as an anchor; each changed region is one column; each row's cell takes its own original text in that column; the unchanged regions of the anchor are folded. This version's column division is itself correct (the union of each row's differences), so switching to MSA would not give the current card any more information. Its real limitation is that **the differences of several characters within one cell are not aligned character by character**, but fixing that needs slots and candidates, not another aligner. Also, that file and `view.rs` and `speech_multi.rs` had uncommitted changes from others at the time, so it was not suitable for changing an algorithm on top of them. The slots are already computed in the Gateway (`Alignment`); once the protocol and the UI decide how to use them, the UI's own version of this can be removed.
+- **Language-model scoring was not done.** There is no data yet to judge whether it is worth it. First use the evaluation corpus to see the proportion that is still tied or uncertain after weighting. The rule of thumb: if replay shows that the share of samples where "the new rule still needs a person to decide" stays high, and in those samples neither the vocabulary nor the weights can settle it, then evaluate a small character n-gram (budget of 2 to 5 ms per scoring; on timeout, degrade to voting only). If wanxiang's data includes a grammar model, it may be reused, but the file and its licence must be confirmed first. Vocabulary hits (ADR 0008) can already break ties on terms.
+- **The per-slot selection UI was not done.** It needs slot structure added to `SpeechChoice` (a new optional field is enough; the protocol is unreleased, so old compatibility need not be kept), new keys in the frontend core (`ChoiceKey` currently has no "next slot"), and changes to the UI helper process. It must be designed together with ADR 0027's folded card and ADR 0030's reopening. Suggested first step: run the evaluation corpus for a while and look at "the average number of undecided slots per card". When most cards have 0 or 1 undecided slots, the current whole-sentence choice is enough; per-slot choice only matters on cards with 2 or more undecided slots.
+- **No per-category weights (numbers, English, terms).** The selection history has no category. If it is added later, the category could be determined by the Gateway from the text when the corpus is written (storing only the category, not the text). This waits until the corpus exists.
+- **No LLM and no re-recognition to re-score.** Both take hundreds of milliseconds to seconds, and putting them on the hot path would slow the choice card. They are suitable only for a future asynchronous outbound channel (downstream learning and statistics).

@@ -1,10 +1,10 @@
-//! 前端传输层:绑定监听地址(回环 TCP 或 Unix socket),接受连接,把每条连接标上连接编号。
+//! Frontend transport layer: binds the listen address (loopback TCP or Unix socket), accepts connections, and tags each connection with a connection number.
 //!
-//! - 连接编号(`ConnId`)通过 tonic 的 `Connected` 机制放进每个请求的扩展里,OpenSession 用它记下会话属于哪条连接。
-//! - 连接关闭(`TrackedIo` 被丢弃)时,该连接上打开的全部会话随之释放(`session::connection_closed`)。
-//! - Unix socket 文件的权限设为 0600,只有本用户可以连接;路径已存在时不覆盖。
-//! - 关闭服务:先释放全部会话(拼音组合在后端 reset),再停止接受连接;
-//!   有宽限期等待在途请求,超时后中止。socket 文件在关闭时删除。
+//! - The connection number (`ConnId`) is put into each request's extensions via tonic's `Connected` mechanism; OpenSession uses it to record which connection a session belongs to.
+//! - When a connection closes (`TrackedIo` is dropped), all sessions opened on it are released (`session::connection_closed`).
+//! - The Unix socket file's permissions are set to 0600 so only this user can connect; an existing path is not overwritten.
+//! - Shutting down the service: first release all sessions (pinyin compositions are reset on the backend), then stop accepting connections;
+//!   there is a grace period for in-flight requests, after which they are aborted. The socket file is deleted at shutdown.
 
 use std::io;
 use std::net::SocketAddr;
@@ -34,13 +34,13 @@ use crate::export::ExportBuffer;
 use super::service::ClientServiceImpl;
 use super::session::{self, ConnId, Core};
 
-/// 关闭时等待在途请求和连接结束的时间。超过后中止服务任务。
+/// Time allowed at shutdown for in-flight requests and connections to finish. After it, the service task is aborted.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// 已绑定的前端监听。绑定与服务分开,使启动失败可以在 Gateway 启动之前报告。
+/// A bound frontend listener. Binding is separate from serving, so a startup failure can be reported before the Gateway starts.
 pub struct FrontendListener {
     listener: Listener,
-    /// 决策事件导出服务(决策 0049)的监听,单独一个地址,只在配置了 `export_listen` 时有。
+    /// Listener for the decision-event export service (decision 0049): its own address, present only when `export_listen` is configured.
     export: Option<Listener>,
 }
 
@@ -56,7 +56,7 @@ enum Listener {
 }
 
 impl FrontendListener {
-    /// 按配置绑定。地址被占用、路径已存在、父目录缺失时直接返回错误,不换地址、不删除已有文件。
+    /// Binds per the config. If the address is in use, the path already exists, or the parent directory is missing, returns an error directly, without picking another address or deleting existing files.
     pub async fn bind(address: &ListenAddress) -> Result<Self, FrontendError> {
         Ok(Self {
             listener: bind_listener(address).await?,
@@ -64,9 +64,9 @@ impl FrontendListener {
         })
     }
 
-    /// 再绑定导出服务的监听(决策 0049)。规则同 [`FrontendListener::bind`]:被占用、路径已存在、父目录缺失都直接返回错误。
-    /// 失败时撤销已绑定的前端 socket 文件,不留下没有服务的入口。只有 Gateway 配置里有 `export_listen`
-    /// (导出缓冲存在)时,[`FrontendListener::serve`] 才会启动这个服务。
+    /// Binds the export service's listener (decision 0049). Same rules as [`FrontendListener::bind`]: in use, path already exists, or parent directory missing all return an error directly.
+    /// On failure, the frontend socket file already bound is removed, so no entry without a service is left behind. The export service is started by [`FrontendListener::serve`]
+    /// only when the Gateway config has `export_listen` (the export buffer exists).
     pub async fn with_export(mut self, address: &ListenAddress) -> Result<Self, FrontendError> {
         match bind_listener(address).await {
             Ok(listener) => {
@@ -82,7 +82,7 @@ impl FrontendListener {
         }
     }
 
-    /// TCP 时返回实际绑定的地址(端口为 0 时可得到系统分配的端口)。Unix socket 返回 None。
+    /// For TCP, returns the actual bound address (when the port is 0, the system-assigned port is obtained). Unix socket returns None.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         match &self.listener {
             Listener::Tcp { address, .. } => Some(*address),
@@ -90,7 +90,7 @@ impl FrontendListener {
         }
     }
 
-    /// Unix socket 的路径。TCP 返回 None。
+    /// The Unix socket path. TCP returns None.
     pub fn socket_path(&self) -> Option<&Path> {
         match &self.listener {
             Listener::Unix { path, .. } => Some(path),
@@ -98,7 +98,7 @@ impl FrontendListener {
         }
     }
 
-    /// 导出服务的 TCP 地址;没绑定导出服务或它是 Unix socket 时返回 None。
+    /// The export service's TCP address; None when the export service is not bound or is a Unix socket.
     pub fn export_local_addr(&self) -> Option<SocketAddr> {
         match &self.export {
             Some(Listener::Tcp { address, .. }) => Some(*address),
@@ -106,7 +106,7 @@ impl FrontendListener {
         }
     }
 
-    /// 导出服务的 Unix socket 路径;没绑定导出服务或它是 TCP 时返回 None。
+    /// The export service's Unix socket path; None when the export service is not bound or is TCP.
     pub fn export_socket_path(&self) -> Option<&Path> {
         match &self.export {
             Some(Listener::Unix { path, .. }) => Some(path),
@@ -114,11 +114,11 @@ impl FrontendListener {
         }
     }
 
-    /// 开始服务。Gateway 的所有权交给服务;关闭服务时由 [`FrontendServer::shutdown`] 释放会话。
+    /// Starts serving. Ownership of the Gateway passes to the service; on shutdown, [`FrontendServer::shutdown`] releases the sessions.
     pub fn serve(self, gateway: Arc<Gateway>) -> FrontendServer {
         let core = Core::new(gateway);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        // 管理服务(决策 0041)和客户端服务挂在同一个监听上,连接的权限也一样。
+        // The management service (decision 0041) and the client service are mounted on the same listener, so connection permissions are the same for both.
         let service = Services {
             client: ClientServiceServer::new(ClientServiceImpl::new(core.clone())),
             admin: AdminServiceServer::new(AdminServiceImpl::new(core.lexicon.clone(), core.gateway.clone())),
@@ -127,8 +127,8 @@ impl FrontendListener {
         let local_addr = self.local_addr();
         let export_socket_path = self.export_socket_path().map(Path::to_path_buf);
         let export_local_addr = self.export_local_addr();
-        // 导出服务(决策 0049):配置了地址、缓冲也存在才启动。地址绑了但缓冲不在(没写 export_listen)时不服务,
-        // 监听随之关闭;socket 文件仍由 FrontendServer 删除。
+        // Export service (decision 0049): started only when an address is configured and the buffer exists. If the address is bound but the buffer is absent (no export_listen), it is not served,
+        // and the listener is closed; the socket file is still removed by FrontendServer.
         let export = match (self.export, core.export.clone()) {
             (Some(listener), Some(buffer)) => Some(spawn_export(listener, buffer)),
             _ => None,
@@ -140,8 +140,8 @@ impl FrontendListener {
                 spawn_server(service, incoming, shutdown_rx)
             }
             Listener::Tcp { listener, .. } => {
-                // 关闭 Nagle(TCP_NODELAY):tonic 的 serve_with_incoming 不替我们设。不关的话,一个应答的头、数据、尾
-                // 分成几个小段发出,后一段要等前一段的 ACK,碰上对端的延迟确认就多出约 40 毫秒,每个按键都如此。
+                // Turn off Nagle (TCP_NODELAY): tonic's serve_with_incoming does not set it for us. Without it, a reply's header, data and trailer
+                // go out in several small segments; the later one waits for the ACK of the earlier, and with the peer's delayed ACK that adds about 40 ms per keystroke.
                 let incoming = tracked(
                     TcpListenerStream::new(listener).map(|accepted| {
                         accepted.and_then(|stream| {
@@ -176,7 +176,7 @@ async fn bind_listener(address: &ListenAddress) -> Result<Listener, FrontendErro
 }
 
 async fn bind_unix(path: &Path) -> Result<Listener, FrontendError> {
-    // symlink_metadata 也能发现悬空的符号链接,它们同样算作"已存在"。
+    // symlink_metadata also finds dangling symbolic links; they likewise count as "already exists".
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(FrontendError::SocketPathExists {
             path: path.to_path_buf(),
@@ -193,7 +193,7 @@ async fn bind_unix(path: &Path) -> Result<Listener, FrontendError> {
         address: path.display().to_string(),
         source,
     })?;
-    // 只有本用户可以连接。失败时撤销刚建的 socket,不留下权限不明的文件。
+    // Only this user can connect. If it fails, the just-created socket is removed, so no file with unknown permissions is left behind.
     if let Err(source) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         let _ = std::fs::remove_file(path);
         return Err(FrontendError::Bind {
@@ -229,52 +229,52 @@ async fn bind_tcp(addr: SocketAddr) -> Result<Listener, FrontendError> {
     Ok(Listener::Tcp { listener, address })
 }
 
-/// 运行中的前端服务。
+/// A running frontend service.
 pub struct FrontendServer {
     core: Arc<Core>,
     shutdown: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), tonic::transport::Error>>>,
     socket_path: Option<PathBuf>,
     local_addr: Option<SocketAddr>,
-    /// 导出服务(决策 0049)的关闭信号和任务。
+    /// Shutdown signal and task for the export service (decision 0049).
     export: Option<(oneshot::Sender<()>, JoinHandle<Result<(), tonic::transport::Error>>)>,
     export_socket_path: Option<PathBuf>,
     export_local_addr: Option<SocketAddr>,
 }
 
 impl FrontendServer {
-    /// TCP 时返回实际地址。Unix socket 返回 None。
+    /// For TCP, returns the actual address. Unix socket returns None.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local_addr
     }
 
-    /// Unix socket 的路径。TCP 返回 None。
+    /// The Unix socket path. TCP returns None.
     pub fn socket_path(&self) -> Option<&Path> {
         self.socket_path.as_deref()
     }
 
-    /// 导出服务的 TCP 地址;没开导出或它是 Unix socket 时返回 None。
+    /// The export service's TCP address; None when export is off or it is a Unix socket.
     pub fn export_local_addr(&self) -> Option<SocketAddr> {
         self.export_local_addr
     }
 
-    /// 导出服务的 Unix socket 路径;没开导出或它是 TCP 时返回 None。
+    /// The export service's Unix socket path; None when export is off or it is TCP.
     pub fn export_socket_path(&self) -> Option<&Path> {
         self.export_socket_path.as_deref()
     }
 
-    /// 服务所用的 Gateway。
+    /// The Gateway the service uses.
     pub fn gateway(&self) -> &Arc<Gateway> {
         &self.core.gateway
     }
 
-    /// 关闭服务:释放全部会话,停止接受连接,等待在途请求(有宽限期),删除 socket 文件。
+    /// Shuts down the service: releases all sessions, stops accepting connections, waits for in-flight requests (with a grace period), and deletes the socket file.
     pub async fn shutdown(mut self) -> Result<(), FrontendError> {
         self.core.begin_close();
         for session in self.core.take_all() {
             session::release(&self.core, &session).await;
         }
-        // 个人词库(决策 0037):退出前把还没落盘的改动写掉。写文件不占运行时线程;失败只是状态,不挡关闭。
+        // Personal lexicon (decision 0037): before exiting, write out changes not yet flushed to disk. Writing the file does not occupy a runtime thread; a failure is only status and does not block shutdown.
         if let Some(lexicon) = self.core.lexicon.clone() {
             let _ = tokio::task::spawn_blocking(move || lexicon.flush()).await;
         }
@@ -296,7 +296,7 @@ impl FrontendServer {
                         Err(err) => Err(FrontendError::Serve(err)),
                     };
                 }
-                // 宽限期内在途连接没有结束(例如事件流还开着),中止服务任务。
+                // Within the grace period, in-flight connections have not finished (e.g. an event stream is still open), so abort the service task.
                 Err(_) => task.abort(),
             }
         }
@@ -306,14 +306,14 @@ impl FrontendServer {
 
     fn remove_socket(&self) {
         for path in self.socket_path.iter().chain(self.export_socket_path.iter()) {
-            // 文件已不存在(例如被外部删除)时忽略;socket 只是本进程创建的临时文件。
+            // Ignore if the file is already gone (e.g. deleted externally); the socket is only a temporary file this process created.
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
 impl Drop for FrontendServer {
-    /// 没有调用 shutdown 就丢弃时:停止服务并删除 socket 文件。会话由连接断开路径释放。
+    /// Dropped without calling shutdown: stops the service and deletes the socket file. Sessions are released by the connection-drop path.
     fn drop(&mut self) {
         self.core.begin_close();
         if let Some(tx) = self.shutdown.take() {
@@ -330,7 +330,7 @@ impl Drop for FrontendServer {
     }
 }
 
-/// 在后台运行导出服务(决策 0049)。它不属于任何会话,连接用普通的流,不记连接编号。
+/// Runs the export service in the background (decision 0049). It belongs to no session; its connections use plain streams and do not record a connection number.
 fn spawn_export(
     listener: Listener,
     buffer: Arc<ExportBuffer>,
@@ -363,13 +363,13 @@ fn spawn_export(
     (tx, task)
 }
 
-/// 一个监听上挂的两个服务。
+/// The two services mounted on one listener.
 struct Services {
     client: ClientServiceServer<ClientServiceImpl>,
     admin: AdminServiceServer<AdminServiceImpl>,
 }
 
-/// 在后台运行 tonic 服务,直到 `shutdown` 被触发。
+/// Runs the tonic services in the background until `shutdown` is triggered.
 fn spawn_server<T, I>(
     service: Services,
     incoming: I,
@@ -390,7 +390,7 @@ where
     })
 }
 
-/// 把接受到的连接包成 `TrackedIo`,每条连接分到一个新的连接编号。
+/// Wraps each accepted connection in `TrackedIo`, giving each connection a new connection number.
 fn tracked<S, T>(incoming: S, core: Arc<Core>) -> impl Stream<Item = io::Result<TrackedIo<T>>>
 where
     S: Stream<Item = io::Result<T>>,
@@ -405,7 +405,7 @@ where
     })
 }
 
-/// 包装一条连接:记下连接编号,连接被丢弃时释放它打开的会话。
+/// Wraps one connection: records its connection number, and releases the sessions it opened when the connection is dropped.
 pub(crate) struct TrackedIo<T> {
     inner: T,
     conn: ConnId,

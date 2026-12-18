@@ -1,8 +1,8 @@
-//! 悬浮工具栏的端到端测试:拉起真正的辅助进程(Qt offscreen + 软件渲染),经界面协议发 `Toolbar`,
-//! 检查界面状态(`toolbar-state.json`)和渲染出的 `toolbar.png`。位置、拖动、跨屏的纯逻辑在 `toolbar.rs` 的单元测试里;
-//! layer-shell 下的真实摆放在 `overlay_tests.rs`(无头 sway)。
+//! End-to-end tests for the floating toolbar: start the real helper process (Qt offscreen with software rendering), send `Toolbar` over the interface protocol,
+//! and check the UI state (`toolbar-state.json`) and the rendered `toolbar.png`. The pure logic of position, dragging and cross-screen moves is in the unit tests in `toolbar.rs`;
+//! the real placement under layer-shell is in `overlay_tests.rs` (headless sway).
 //!
-//! 设置 PINSHUO_UI_TEST_SHOTS=<目录> 可把 PNG 留下来肉眼检查。需要 Qt 运行库,所以在容器里跑。
+//! Set PINSHUO_UI_TEST_SHOTS=<dir> to keep the PNGs for a visual check. Needs the Qt runtime libraries, so run it in a container.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -38,7 +38,7 @@ impl Drop for Helper {
 }
 
 impl Helper {
-    /// `files` 是预先放进配置目录(`<XDG_CONFIG_HOME>/pinshuo/`)的设置文件。
+    /// `files` are settings files placed in advance in the config directory (`<XDG_CONFIG_HOME>/pinshuo/`).
     async fn spawn(name: &str, files: &[(&str, &str)]) -> Helper {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("ui.sock");
@@ -63,11 +63,11 @@ impl Helper {
             .env_remove("PINSHUO_VOICE_SIZE")
             .stdin(Stdio::null())
             .spawn()
-            .expect("无法启动 pinshuo-ui");
+            .expect("failed to start pinshuo-ui");
         let helper = Helper { child, socket, shots, config, _dir: dir };
         let deadline = Instant::now() + Duration::from_secs(20);
         while !helper.socket.exists() {
-            assert!(Instant::now() < deadline, "辅助进程 20 秒内没有开始监听");
+            assert!(Instant::now() < deadline, "helper process did not start listening within 20 seconds");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         helper
@@ -82,7 +82,7 @@ impl Helper {
                 async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
             }))
             .await
-            .expect("连不上辅助进程")
+            .expect("could not connect to helper process")
     }
 
     async fn open(&self) -> (mpsc::Sender<FrontendMessage>, Streaming<HelperMessage>) {
@@ -97,13 +97,13 @@ impl Helper {
         .await
         .unwrap();
         let mut client = UiServiceClient::new(self.channel().await);
-        let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("Session 打不开").into_inner();
+        let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("could not open Session").into_inner();
         match inbound.message().await.unwrap().unwrap().message.unwrap() {
             helper_message::Message::Hello(h) => {
-                let f = h.features.expect("Hello 缺 features");
-                assert!(f.toolbar && f.settings_panel, "辅助进程必须报告工具栏和设置面板能力");
+                let f = h.features.expect("Hello is missing features");
+                assert!(f.toolbar && f.settings_panel, "helper process must report toolbar and settings panel capabilities");
             }
-            other => panic!("期望 HelperHello，收到 {other:?}"),
+            other => panic!("expected HelperHello, got {other:?}"),
         }
         (tx, inbound)
     }
@@ -112,7 +112,7 @@ impl Helper {
 fn app_binary() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
     let path = target.join("debug").join("pinshuo-ui");
-    assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
+    assert!(path.exists(), "cannot find {}; run cargo build first", path.display());
     path
 }
 
@@ -122,7 +122,7 @@ fn toolbar_message(active: bool, badge: &str, busy: &str) -> FrontendMessage {
     }
 }
 
-/// 等界面状态满足条件(状态文件在界面落定后重写)。
+/// Waits until the UI state meets the condition (the state file is rewritten after the UI settles).
 async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
     let path = dir.join("toolbar-state.json");
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -132,24 +132,24 @@ async fn wait_state(dir: &Path, what: &str, ok: impl Fn(&Value) -> bool) -> Valu
                 return v;
             }
         }
-        assert!(Instant::now() < deadline, "12 秒内状态没有变成「{what}」：{}", std::fs::read_to_string(&path).unwrap_or_default());
+        assert!(Instant::now() < deadline, "state did not become '{what}' within 12 seconds: {}", std::fs::read_to_string(&path).unwrap_or_default());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-/// 主题 JSON 里 `#rrggbb` 形式的颜色。
+/// `#rrggbb` colors in the theme JSON.
 fn parse_hex(hex: &str) -> [u8; 3] {
     let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap();
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
-/// 候选卡片在这份设置下的底色:工具栏跟它用同一套计算(`theme::compute`),没有系统配色文件时系统配色是 Breeze 深色。
+/// The card's surface color under this setting: the toolbar uses the same calculation (`theme::compute`); with no system color file, the system colors are Breeze dark.
 fn card_surface(theme: Option<&str>, scheme: i32) -> [u8; 3] {
     let overrides = theme::Overrides { card_theme: theme.and_then(theme::card_theme), card_scheme: scheme, ..theme::Overrides::default() };
     parse_hex(&theme::compute(&theme::System::default(), &overrides).surface)
 }
 
-/// toolbar.png 里指定颜色的像素数、以及不透明像素数。
+/// Number of pixels of the given color in toolbar.png, and the number of opaque pixels.
 fn ink_pixels(path: &Path, ink_color: [u8; 3]) -> (usize, usize) {
     let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
     let mut reader = decoder.read_info().unwrap();
@@ -177,7 +177,7 @@ async fn wait_for_png(dir: &Path) -> PathBuf {
         if std::fs::read(&path).is_ok_and(|b| b.len() > 8 && &b[..8] == b"\x89PNG\r\n\x1a\n") {
             return path;
         }
-        assert!(Instant::now() < deadline, "没有渲染出 {}", path.display());
+        assert!(Instant::now() < deadline, "nothing rendered to {}", path.display());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -188,22 +188,22 @@ async fn toolbar_is_shown_rendered_and_hidden_with_the_input_method() {
     let (tx, _inbound) = helper.open().await;
 
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    let state = wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
-    assert_eq!(state["height"], 52, "胶囊高 52 像素");
-    assert!(state["width"].as_i64().unwrap() > 150, "胶囊宽度含抓手、标志、名称、齿轮和关闭钮：{state}");
-    assert_eq!(state["enabled"], true, "没有设置文件时默认显示");
+    let state = wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
+    assert_eq!(state["height"], 52, "capsule is 52 px high");
+    assert!(state["width"].as_i64().unwrap() > 150, "capsule width includes the grip, logo, name, gear and close button: {state}");
+    assert_eq!(state["enabled"], true, "shown by default when there is no settings file");
     let png = wait_for_png(&helper.shots).await;
     let (ink, opaque) = ink_pixels(&png, card_surface(None, 0));
-    assert!(ink > 2000, "胶囊应当画成卡片的底色并占满大部分画面，底色像素 {ink}");
-    assert!(opaque > ink, "标志和文字不是底色");
+    assert!(ink > 2000, "the capsule should be painted in the card's surface color and fill most of the frame; surface pixels {ink}");
+    assert!(opaque > ink, "the logo and text are not the surface color");
 
-    // 输入法不再活动:去抖之后收起
+    // input method no longer active: hidden after the debounce
     tx.send(toolbar_message(false, "", "")).await.unwrap();
-    let state = wait_state(&helper.shots, "收起", |v| v["shown"] == false && v["visible"] == false).await;
+    let state = wait_state(&helper.shots, "hidden", |v| v["shown"] == false && v["visible"] == false).await;
     assert_eq!(state["hides"], 1);
 }
 
-/// 工具栏的主题跟候选卡片(主输入框)一致:设置里选的卡片主题和明暗,工具栏也用。
+/// The toolbar's theme matches the candidate card (main input box): the card theme and light/dark chosen in settings are used by the toolbar too.
 #[tokio::test]
 async fn the_toolbar_follows_the_card_theme_and_scheme() {
     for (theme, scheme_word, scheme) in [("amber", "light", 1), ("amber", "dark", 2), ("indigo", "light", 1), ("rouge", "dark", 2)] {
@@ -211,44 +211,44 @@ async fn the_toolbar_follows_the_card_theme_and_scheme() {
         let helper = Helper::spawn(&name, &[("candidate-theme", &format!("{theme}\n")), ("candidate-scheme", &format!("{scheme_word}\n"))]).await;
         let (tx, _inbound) = helper.open().await;
         tx.send(toolbar_message(true, "", "")).await.unwrap();
-        wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
+        wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
         let png = wait_for_png(&helper.shots).await;
         let want = card_surface(Some(theme), scheme);
         let (ink, _) = ink_pixels(&png, want);
-        assert!(ink > 2000, "{theme}/{scheme_word}：胶囊应当是卡片的底色 {want:?}，底色像素 {ink}");
+        assert!(ink > 2000, "{theme}/{scheme_word}: capsule should be the card's surface color {want:?}, surface pixels {ink}");
         let default_surface = card_surface(None, 0);
-        assert_ne!(want, default_surface, "{theme}/{scheme_word} 的底色必须和默认的不同，否则这个测试什么也证明不了");
-        assert!(ink_pixels(&png, default_surface).0 < 2000, "{theme}/{scheme_word}：不该还是默认的底色");
+        assert_ne!(want, default_surface, "the surface of {theme}/{scheme_word} must differ from the default, otherwise this test proves nothing");
+        assert!(ink_pixels(&png, default_surface).0 < 2000, "{theme}/{scheme_word}: should not still be the default surface color");
     }
 }
 
 #[tokio::test]
 async fn a_focus_switch_does_not_make_the_toolbar_flash() {
-    // fcitx5 每次切换焦点都是先停用再启用:这一小段空档里工具栏不能收起,否则会闪,点设置窗口时也会消失。
+    // fcitx5 switches focus by deactivating and then activating each time: the toolbar must not collapse during this short gap, or it would flicker and vanish when the settings window is clicked.
     let helper = Helper::spawn("a_focus_switch_does_not_make_the_toolbar_flash", &[]).await;
     let (tx, _inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true).await;
+    wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
     for _ in 0..3 {
         tx.send(toolbar_message(false, "", "")).await.unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;
         tx.send(toolbar_message(true, "", "")).await.unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
-    // 比去抖时间(0.8 秒)久得多:要是收起过,状态里的 hides 会是 1,shown 会变回 true 之前的 false
+    // Much longer than the debounce (0.8 s): had it collapsed, hides in the state would be 1, and shown would change back from the false it had before to true
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    tx.send(toolbar_message(true, "EN", "")).await.unwrap(); // 触发一次状态重写
-    let state = wait_state(&helper.shots, "标记到达", |v| v["badge"] == "EN").await;
+    tx.send(toolbar_message(true, "EN", "")).await.unwrap(); // trigger one state rewrite
+    let state = wait_state(&helper.shots, "badge arrives", |v| v["badge"] == "EN").await;
     assert_eq!((state["shown"].clone(), state["visible"].clone(), state["hides"].clone()), (Value::Bool(true), Value::Bool(true), Value::from(0)), "{state}");
 }
 
 #[tokio::test]
 async fn turning_the_setting_off_hides_at_once_not_after_the_grace() {
-    // 在 QML 里直接验证太绕:这里确认用户设置关掉时从没显示过(hides 为 0 且 shown 为 false)。
+    // Verifying in QML directly is too roundabout: here we confirm that when the user setting is off it was never shown (hides is 0 and shown is false).
     let helper = Helper::spawn("turning_the_setting_off_hides_at_once_not_after_the_grace", &[("toolbar", "off\n")]).await;
     let (tx, _inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    let state = wait_state(&helper.shots, "活动", |v| v["active"] == true).await;
+    let state = wait_state(&helper.shots, "active", |v| v["active"] == true).await;
     assert_eq!((state["shown"].clone(), state["hides"].clone()), (Value::Bool(false), Value::from(0)));
 }
 
@@ -257,9 +257,9 @@ async fn the_user_setting_off_keeps_the_toolbar_hidden_even_when_the_input_metho
     let helper = Helper::spawn("the_user_setting_off_keeps_the_toolbar_hidden", &[("toolbar", "off\n")]).await;
     let (tx, _inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    let state = wait_state(&helper.shots, "活动但被设置关掉", |v| v["active"] == true).await;
+    let state = wait_state(&helper.shots, "active but turned off in settings", |v| v["active"] == true).await;
     assert_eq!((&state["enabled"], &state["shown"], &state["visible"]), (&Value::Bool(false), &Value::Bool(false), &Value::Bool(false)));
-    assert!(!helper.shots.join("toolbar.png").exists(), "关掉时不渲染");
+    assert!(!helper.shots.join("toolbar.png").exists(), "do not render when turned off");
 }
 
 #[tokio::test]
@@ -267,20 +267,20 @@ async fn badge_and_busy_label_never_change_the_size_of_the_pill() {
     let helper = Helper::spawn("badge_and_busy_label_never_change_the_size_of_the_pill", &[]).await;
     let (tx, _inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    let plain = wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true).await;
+    let plain = wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
 
     tx.send(toolbar_message(true, "EN", "")).await.unwrap();
-    let with_badge = wait_state(&helper.shots, "有标记", |v| v["badge"] == "EN").await;
+    let with_badge = wait_state(&helper.shots, "with badge", |v| v["badge"] == "EN").await;
     assert_eq!((with_badge["width"].clone(), with_badge["height"].clone()), (plain["width"].clone(), plain["height"].clone()));
 
-    // 标记最多 4 个字符
+    // badge at most 4 characters
     tx.send(toolbar_message(true, "ABCDEFG", "正在识别很长很长很长的文字")).await.unwrap();
-    let busy = wait_state(&helper.shots, "忙碌", |v| v["busy"] == "正在识别很长很长很长的文字").await;
+    let busy = wait_state(&helper.shots, "busy", |v| v["busy"] == "正在识别很长很长很长的文字").await;
     assert_eq!(busy["badge"], "ABCD");
-    assert_eq!((busy["width"].clone(), busy["height"].clone()), (plain["width"].clone(), plain["height"].clone()), "忙碌文字不改变胶囊大小");
+    assert_eq!((busy["width"].clone(), busy["height"].clone()), (plain["width"].clone(), plain["height"].clone()), "busy text does not change the capsule size");
 
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    let back = wait_state(&helper.shots, "恢复", |v| v["busy"] == "" && v["badge"] == "").await;
+    let back = wait_state(&helper.shots, "restored", |v| v["busy"] == "" && v["badge"] == "").await;
     assert_eq!(back["width"], plain["width"]);
 }
 
@@ -289,11 +289,11 @@ async fn the_toolbar_goes_away_with_the_frontend() {
     let helper = Helper::spawn("the_toolbar_goes_away_with_the_frontend", &[]).await;
     let (tx, inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true).await;
-    // 前端关流(输入法退出或崩溃):工具栏不能留在屏幕上
+    wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
+    // Frontend closes the stream (input method exits or crashes): the toolbar must not stay on screen
     drop(tx);
     drop(inbound);
-    wait_state(&helper.shots, "收起", |v| v["shown"] == false && v["visible"] == false).await;
+    wait_state(&helper.shots, "hidden", |v| v["shown"] == false && v["visible"] == false).await;
 }
 
 #[tokio::test]
@@ -301,22 +301,22 @@ async fn a_frontend_can_reconnect_and_get_the_toolbar_back() {
     let helper = Helper::spawn("a_frontend_can_reconnect_and_get_the_toolbar_back", &[]).await;
     let (tx, inbound) = helper.open().await;
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true).await;
+    wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
     drop(tx);
     drop(inbound);
-    wait_state(&helper.shots, "收起", |v| v["shown"] == false).await;
+    wait_state(&helper.shots, "hidden", |v| v["shown"] == false).await;
     let (tx2, _inbound2) = helper.open().await;
     tx2.send(toolbar_message(true, "", "")).await.unwrap();
-    wait_state(&helper.shots, "再次显示", |v| v["shown"] == true && v["visible"] == true).await;
+    wait_state(&helper.shots, "shown again", |v| v["shown"] == true && v["visible"] == true).await;
 }
 
 #[tokio::test]
 async fn open_settings_is_accepted_without_a_scene_result() {
-    // OpenSettings 不是 Scene:不回话,也不会让流出错。这里只验证流还活着、之后的 Toolbar 照常处理。
+    // OpenSettings is not a Scene: it gets no reply and does not make the stream fail. Here we only check that the stream is still alive and later Toolbar messages are still handled.
     let helper = Helper::spawn("open_settings_is_accepted_without_a_scene_result", &[]).await;
     let (tx, _inbound) = helper.open().await;
     tx.send(FrontendMessage { message: Some(frontend_message::Message::OpenSettings(OpenSettings { page: "voice".into() })) }).await.unwrap();
     tx.send(toolbar_message(true, "", "")).await.unwrap();
-    wait_state(&helper.shots, "显示", |v| v["shown"] == true && v["visible"] == true).await;
+    wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
     let _ = &helper.config;
 }

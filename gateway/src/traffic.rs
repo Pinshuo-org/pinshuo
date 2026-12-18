@@ -1,17 +1,17 @@
-//! Gateway 对每个后端的调用统计(决策 0034):吞吐、延迟、出错、超时、放弃和在途数。
+//! Per-backend call statistics for the Gateway (decision 0034): throughput, latency, errors, timeouts, abandonments and in-flight counts.
 //!
-//! 为什么在 Gateway 量,不让后端自报:吞吐和延迟是请求层面的量。后端看不到排队时间,也看不到 Gateway 放弃的
-//! 请求;Gateway 在 [`crate::gateway::BackendHandle::call`] 这一个出口就能量到每次调用,商业后端不用改。
+//! Why the Gateway measures this rather than letting backends self-report: throughput and latency are request-level quantities. Backends cannot see queueing time, nor requests the Gateway abandoned;
+//! the Gateway can measure every call at the single exit [`crate::gateway::BackendHandle::call`], so commercial backends need no change.
 //!
-//! - 每个后端一个 [`TrafficMeter`],连接重建不清零(统计的是 Gateway 与这个后端之间的往来,不是某条连接)。
-//! - 只保留最近 [`WINDOW`] 内结束的调用(最多 [`MAX_EVENTS`] 条),窗口外的丢掉;累计数另记。
-//! - [`TrafficSampler`] 控制发布频率:每 [`PUBLISH_EVERY`] 才算一次,免得状态每秒变化一次。
-//! - 每键耗时:拼音按键(一次调用一个键)单独算 [`Call`] 的单位数,耗时总和 ÷ 单位数,不被选词、重置、读候选这些调用的耗时混在一起。
-//! - 语音实时率:每一段语音记"按下到松开"(近似音频时长,音频不经过 Gateway)和"松开到拿到最终文字"(用户感到的等待),
-//!   实时率 = 等待总和 ÷ 音频总和。语音段稀疏,用比调用窗口长得多的 [`SEGMENT_WINDOW`]。
-//! - 只记次数和时长,不记拼音、识别文字和音频。健康检查和词表下发不算调用。
+//! - One [`TrafficMeter`] per backend; reconnection does not reset it (it measures traffic between the Gateway and this backend, not one connection).
+//! - Only calls that finished within the last [`WINDOW`] are kept (at most [`MAX_EVENTS`] entries); those outside the window are dropped; cumulative counts are recorded separately.
+//! - [`TrafficSampler`] controls the publishing rate: it recomputes only every [`PUBLISH_EVERY`], so the status does not change every second.
+//! - Per-key latency: pinyin keystrokes (one key per call) count [`Call`] units separately; total latency divided by units is not mixed with the latency of selection, reset or candidate-read calls.
+//! - Speech real-time factor: each speech segment records "press to release" (approximate audio duration; audio does not pass through the Gateway) and "release to final text received" (the wait the user feels);
+//!   real-time factor = total wait / total audio. Speech segments are sparse, so they use [`SEGMENT_WINDOW`], much longer than the call window.
+//! - Only counts and durations are recorded; no pinyin, recognized text or audio. Health checks and vocabulary pushes do not count as calls.
 //!
-//! 时间由调用方传入,统计是纯逻辑,可以不等时钟直接测。
+//! Time is passed in by the caller, and the statistics are pure logic that can be tested without a clock.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,24 +20,24 @@ use std::time::{Duration, Instant};
 
 use crate::status::Traffic;
 
-/// 统计窗口:只看最近这么久结束的调用。
+/// Statistics window: only calls that finished within this long ago are considered.
 pub(crate) const WINDOW: Duration = Duration::from_secs(30);
-/// 两次发布之间的最短间隔。
+/// Minimum interval between two publishes.
 pub(crate) const PUBLISH_EVERY: Duration = Duration::from_secs(5);
-/// 窗口内最多保留的调用条数。超过时丢最老的:极端高频下窗口会比 [`WINDOW`] 短,速率按实际跨度折算。
+/// Maximum number of call entries kept in the window. When exceeded, the oldest is dropped; under extreme frequency the window becomes shorter than [`WINDOW`], and rates are computed over the actual span.
 const MAX_EVENTS: usize = 4096;
-/// 语音段的统计窗口:一分钟说不了几段,窗口比调用窗口长得多。
+/// Statistics window for speech segments: few segments are spoken in a minute, so this window is much longer than the call window.
 pub(crate) const SEGMENT_WINDOW: Duration = Duration::from_secs(600);
 const MAX_SEGMENTS: usize = 256;
 
-/// 一次调用的结果。
+/// Outcome of one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Ok,
-    /// gRPC 状态错误(含传输层失败),不含超时。
+    /// gRPC status error (including transport-layer failure), not including timeouts.
     Error,
     Timeout,
-    /// 调用方没等到结果就丢掉了这次调用(例如多路里超过等待时间的那一路)。
+    /// The caller dropped this call without waiting for its result (for example, a lane in a multi-lane call that exceeded its wait time).
     Abandoned,
 }
 
@@ -46,11 +46,11 @@ struct Event {
     at: Instant,
     outcome: Outcome,
     elapsed: Duration,
-    /// 这次调用承载的单位数(拼音按键是 1);0 表示不按单位算。
+    /// Number of units this call carries (a pinyin keystroke is 1); 0 means not counted by unit.
     units: u32,
 }
 
-/// 一段语音:近似的音频时长(按下到松开)和松开之后等到最终文字的时间。
+/// One speech segment: approximate audio duration (press to release) and the time from release until the final text arrives.
 #[derive(Debug, Clone, Copy)]
 struct Segment {
     at: Instant,
@@ -62,11 +62,11 @@ struct Segment {
 struct State {
     events: VecDeque<Event>,
     segments: VecDeque<Segment>,
-    /// 自启动累计,不含放弃的。
+    /// Cumulative since startup, not including abandoned calls.
     total: u64,
 }
 
-/// 一个后端的调用记录。
+/// One backend's call record.
 #[derive(Debug)]
 pub(crate) struct TrafficMeter {
     created: Instant,
@@ -84,11 +84,11 @@ impl TrafficMeter {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // 持锁的代码不会 panic;即使中毒,记录仍然有效。
+        // Code holding the lock does not panic; even if it were poisoned, the records remain valid.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 开始一次调用。返回的 [`Call`] 要用 [`Call::finish`] 结束;没结束就被丢掉,记为放弃。
+    /// Starts a call. The returned [`Call`] must be finished with [`Call::finish`]; if it is dropped unfinished, it is recorded as abandoned.
     pub(crate) fn begin(self: &Arc<Self>, units: u32) -> Call {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         Call {
@@ -116,7 +116,7 @@ impl TrafficMeter {
         prune(&mut state, at);
     }
 
-    /// 记一段语音:`audio` 是按下到松开的时长,`wait` 是松开到拿到最终文字的时长。
+    /// Records one speech segment: `audio` is the press-to-release duration, `wait` is the time from release until the final text is received.
     pub(crate) fn record_segment(&self, at: Instant, audio: Duration, wait: Duration) {
         let mut state = self.lock();
         state.segments.push_back(Segment { at, audio, wait });
@@ -126,7 +126,7 @@ impl TrafficMeter {
         prune(&mut state, at);
     }
 
-    /// 此刻的统计。从没有过调用(累计为 0,也没有放弃)时是 `None`:没有东西可展示。
+    /// The statistics at this moment. None when there has never been a call (cumulative 0, and no abandonments): there is nothing to show.
     pub(crate) fn summary(&self, now: Instant) -> Option<Traffic> {
         let mut state = self.lock();
         prune(&mut state, now);
@@ -159,7 +159,7 @@ impl TrafficMeter {
                 Outcome::Abandoned => abandoned += 1,
             }
         }
-        // 速率按实际有数据的跨度折算:刚启动不满一个窗口时不被低估;最短按 1 秒,免得刚有第一次调用就虚高。
+        // Rates are computed over the actual span of data: right after startup, before a full window has passed, they are not underestimated; the minimum span is 1 second, so the first call does not make them spike.
         let span = WINDOW.min(now.saturating_duration_since(self.created)).max(Duration::from_secs(1));
         let rate_tenths = ((requests as f64) * 10.0 / span.as_secs_f64()).round() as u32;
         latencies.sort_unstable();
@@ -190,7 +190,7 @@ impl TrafficMeter {
     }
 }
 
-/// 语音段的实时率(等待总和 ÷ 音频总和,千分数)和等待的中位数(毫秒)。音频总和为 0 时没有实时率。
+/// Real-time factor of speech segments (total wait / total audio, per mille) and the median wait (milliseconds). No real-time factor when total audio is 0.
 fn speech_stats(segments: &VecDeque<Segment>) -> (Option<u32>, Option<u32>) {
     if segments.is_empty() {
         return (None, None);
@@ -221,13 +221,13 @@ fn prune(state: &mut State, now: Instant) {
     }
 }
 
-/// 最近邻法的百分位。`sorted` 不能为空。
+/// Nearest-neighbour percentile. `sorted` must not be empty.
 fn percentile(sorted: &[u64], pct: usize) -> u64 {
     let rank = (pct * sorted.len()).div_ceil(100).max(1);
     sorted[rank - 1]
 }
 
-/// 一次进行中的调用。丢掉而没结束就记为放弃,所以调用方的 Future 被取消时在途数也会减回去。
+/// One call in progress. If dropped without finishing, it is recorded as abandoned, so the in-flight count decreases even when the caller's Future is cancelled.
 pub(crate) struct Call {
     units: u32,
     meter: Arc<TrafficMeter>,
@@ -255,7 +255,7 @@ impl Drop for Call {
     }
 }
 
-/// 一条连接上的统计发布:每 [`PUBLISH_EVERY`] 才重算一次,其余时候沿用上一次发布的值。
+/// Statistics publishing for one connection: recomputed only every [`PUBLISH_EVERY`]; at other times the previously published value is reused.
 #[derive(Debug)]
 pub(crate) struct TrafficSampler {
     meter: Arc<TrafficMeter>,
@@ -307,7 +307,7 @@ mod tests {
         for i in 0..20 {
             meter.record(start + Duration::from_millis(i * 100), Outcome::Ok, MS(10));
         }
-        // 刚启动 10 秒,20 次调用:2.0 次/秒(不是除以 30 秒的 0.7)。
+        // Just started 10 seconds ago, 20 calls: 2.0 calls/s (not 0.7 from dividing by 30 seconds).
         let traffic = meter.summary(start + Duration::from_secs(10)).unwrap();
         assert_eq!((traffic.requests, traffic.rate_tenths, traffic.total), (20, 20, 20));
     }
@@ -317,7 +317,7 @@ mod tests {
         let (meter, start) = meter();
         meter.record(start + MS(100), Outcome::Ok, MS(5));
         let traffic = meter.summary(start + MS(200)).unwrap();
-        // 跨度最短按 1 秒:1 次调用是 1.0 次/秒,不是 5.0。
+        // Span is at least 1 second: 1 call is 1.0 calls/s, not 5.0.
         assert_eq!(traffic.rate_tenths, 10);
     }
 
@@ -396,7 +396,7 @@ mod tests {
         let mut sampler = TrafficSampler::new(meter.clone());
         assert_eq!(sampler.observe(start), None);
         meter.record(start + MS(100), Outcome::Ok, MS(10));
-        // 间隔没到,沿用上一次发布的值(还是没有)。
+        // Interval not reached: reuse the previous published value (still none).
         assert_eq!(sampler.observe(start + Duration::from_secs(2)), None);
         let published = sampler.observe(start + PUBLISH_EVERY).unwrap();
         assert_eq!(published.requests, 1);
@@ -408,7 +408,7 @@ mod tests {
     fn per_key_time_ignores_calls_without_units_and_failed_ones() {
         let (meter, start) = meter();
         let at = start + Duration::from_secs(1);
-        // 三个按键 10、20、30 毫秒;一次读候选 500 毫秒(没有单位,不混进来);一次按键超时(不算)。
+        // Three keystrokes 10, 20, 30 ms; one candidate read 500 ms (no units, not mixed in); one keystroke timed out (not counted).
         for ms in [10, 20, 30] {
             meter.record_units(at, Outcome::Ok, MS(ms), 1);
         }
@@ -416,14 +416,14 @@ mod tests {
         meter.record_units(at, Outcome::Timeout, MS(600), 1);
         let traffic = meter.summary(start + Duration::from_secs(2)).unwrap();
         assert_eq!(traffic.per_key_micros, Some(20_000));
-        // 整体延迟仍然包含所有成功的调用。
+        // Overall latency still includes all successful calls.
         assert_eq!(traffic.latency_ms.map(|(p50, _)| p50), Some(20));
     }
 
     #[test]
     fn per_key_time_averages_over_the_units_not_the_calls() {
         let (meter, start) = meter();
-        // 一次批量按键:4 个键共 40 毫秒,每键 10 毫秒。
+        // A batch of keystrokes: 4 keys total 40 ms, 10 ms per key.
         meter.record_units(start, Outcome::Ok, MS(40), 4);
         meter.record_units(start, Outcome::Ok, MS(20), 1);
         let traffic = meter.summary(start + Duration::from_secs(1)).unwrap();
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn realtime_factor_is_total_wait_over_total_audio() {
         let (meter, start) = meter();
-        // 说 4 秒等 1 秒,说 6 秒等 2 秒:3 秒 / 10 秒 = 0.3 倍。
+        // Speech 4 s, wait 1 s; speech 6 s, wait 2 s: 3 s / 10 s = 0.3x.
         meter.record_segment(start, Duration::from_secs(4), Duration::from_secs(1));
         meter.record_segment(start, Duration::from_secs(6), Duration::from_secs(2));
         let traffic = meter.summary(start + Duration::from_secs(1)).unwrap();
@@ -464,7 +464,7 @@ mod tests {
         meter.record_segment(start, Duration::from_secs(2), Duration::from_secs(1));
         let later = start + WINDOW * 3;
         meter.record(later, Outcome::Ok, MS(5));
-        assert_eq!(meter.summary(later).unwrap().speech_segments, 1, "三个调用窗口之后语音段还在");
+        assert_eq!(meter.summary(later).unwrap().speech_segments, 1, "speech segment still there after three call windows");
         let much_later = start + SEGMENT_WINDOW + Duration::from_secs(1);
         meter.record(much_later, Outcome::Ok, MS(5));
         let traffic = meter.summary(much_later).unwrap();

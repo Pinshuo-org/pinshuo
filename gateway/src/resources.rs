@@ -1,29 +1,29 @@
-//! 后端资源占用的折算(决策 0026)。
+//! Conversion of backend resource usage (decision 0026).
 //!
-//! 后端在 `GetHealthResponse.resources` 里报告原始读数(CPU 累计时间、内存、进程数、数据目录大小)。
-//! 这里把它折算成展示用的 [`Resources`],并控制发布频率:
+//! The backend reports raw readings in `GetHealthResponse.resources` (cumulative CPU time, memory, process count, data directory size).
+//! Here they are converted into the display-ready [`Resources`], and publishing frequency is controlled:
 //!
-//! - CPU 占用用两次读数的差折算,窗口至少 [`WINDOW_MS`],比逐秒的值平稳。
-//! - 读数每个窗口只发布一次。健康检查是一秒一次,但状态每次变化都会推给前端,
-//!   不限频的话托盘每秒都会收到一条状态。
-//! - 数值按展示粒度取整(内存和磁盘 1 MiB),不在窗口内抖动。
+//! - CPU usage is computed from the difference of two readings, over a window of at least [`WINDOW_MS`], which is steadier than per-second values.
+//! - Readings are published only once per window. The health check runs once a second, but the status is pushed to the frontend on every change,
+//!   so without rate-limiting the tray would receive a status every second.
+//! - Values are rounded to the display granularity (memory and disk 1 MiB), so they do not jitter within a window.
 //!
-//! 每条连接一个 [`ResourceSampler`]。连接重建就重新开始,旧读数不带到新连接上。
+//! One [`ResourceSampler`] per connection. A reconnection starts over, and old readings are not carried onto the new connection.
 
 use pinshuo_proto::engine::ResourceUsage;
 
 use crate::status::Resources;
 
-/// 两次发布之间的最短间隔,也是折算 CPU 速率的最短窗口(毫秒,按后端报告的读数时刻算)。
+/// Minimum interval between two publishes, and also the minimum window for computing the CPU rate (milliseconds, measured by the backend's reported reading times).
 pub(crate) const WINDOW_MS: u64 = 5_000;
 
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct ResourceSampler {
-    /// 后端是否声明了特性 `resource-usage`。没声明就忽略 `resources`。
+    /// Whether the backend declared the feature `resource-usage`. If not declared, `resources` is ignored.
     enabled: bool,
-    /// 上一次发布时的读数时刻和 CPU 累计时间。
+    /// The reading time and CPU cumulative time at the last publish.
     base: Option<(u64, u64)>,
     published: Option<Resources>,
 }
@@ -37,8 +37,8 @@ impl ResourceSampler {
         }
     }
 
-    /// 喂入一次健康检查带回的读数,返回此刻应该展示的资源占用。
-    /// 没声明特性或这次没有读数时是 `None`;窗口没到时沿用上一次发布的值。
+    /// Feeds in one reading returned by a health check, and returns the resource usage that should be shown now.
+    /// None when the feature is not declared or there is no reading this time; while the window has not elapsed, the value published last time is kept.
     pub(crate) fn observe(&mut self, usage: Option<&ResourceUsage>) -> Option<Resources> {
         let usage = match (self.enabled, usage) {
             (true, Some(usage)) => usage,
@@ -60,12 +60,12 @@ impl ResourceSampler {
             Some((at, cpu)) if usage.cpu_usage_usec >= cpu && usage.cpu_usage_usec > 0 => {
                 let wall_usec = (now - at).saturating_mul(1000);
                 let used = usage.cpu_usage_usec - cpu;
-                // 四舍五入;以单个核为 100。
+                // Round half up; one core counts as 100.
                 Some(((used.saturating_mul(100) + wall_usec / 2) / wall_usec) as u32)
             }
             _ => None,
         };
-        // cpu_usage_usec 为 0 表示后端读不到,不当作基准,免得下一次折算出虚高的速率。
+        // cpu_usage_usec of 0 means the backend could not read it: do not use it as a baseline, to avoid computing an inflated rate next time.
         self.base = (usage.cpu_usage_usec > 0).then_some((now, usage.cpu_usage_usec));
         let resources = Resources {
             cpu_percent,
@@ -118,10 +118,10 @@ mod tests {
     fn cpu_rate_over_the_window_and_one_core_is_one_hundred() {
         let mut sampler = ResourceSampler::new(true);
         sampler.observe(Some(&usage(0, 1_000_000, MIB)));
-        // 5 秒墙钟时间里用了 2.5 秒 CPU:50%。
+        // 2.5 seconds of CPU in 5 seconds of wall-clock time: 50%.
         let resources = sampler.observe(Some(&usage(5_000, 3_500_000, MIB))).unwrap();
         assert_eq!(resources.cpu_percent, Some(50));
-        // 两个核满载:200%。
+        // Two cores fully loaded: 200%.
         let resources = sampler.observe(Some(&usage(10_000, 13_500_000, MIB))).unwrap();
         assert_eq!(resources.cpu_percent, Some(200));
     }
@@ -130,7 +130,7 @@ mod tests {
     fn publishes_once_per_window() {
         let mut sampler = ResourceSampler::new(true);
         let first = sampler.observe(Some(&usage(0, 1_000_000, 10 * MIB)));
-        // 窗口内读数变了也不发布新值。
+        // A reading that changes within the window does not publish a new value.
         let within = sampler.observe(Some(&usage(2_000, 9_000_000, 90 * MIB)));
         assert_eq!(first, within);
         let after = sampler.observe(Some(&usage(5_000, 3_000_000, 90 * MIB))).unwrap();
@@ -143,7 +143,7 @@ mod tests {
         sampler.observe(Some(&usage(0, 9_000_000, MIB)));
         let resources = sampler.observe(Some(&usage(5_000, 100_000, MIB))).unwrap();
         assert_eq!(resources.cpu_percent, None);
-        // 下一个窗口以重启后的读数为基准,恢复折算。
+        // The next window uses the post-restart reading as its baseline, and conversion resumes.
         let resources = sampler.observe(Some(&usage(10_000, 2_600_000, MIB))).unwrap();
         assert_eq!(resources.cpu_percent, Some(50));
     }
@@ -161,7 +161,7 @@ mod tests {
         let mut sampler = ResourceSampler::new(true);
         sampler.observe(Some(&usage(0, 1_000_000, MIB)));
         assert_eq!(sampler.observe(None), None);
-        // 之后重新开始,不用清掉之前的基准折算出长窗口的速率。
+        // Afterwards it starts over, rather than using the earlier baseline to compute a long-window rate.
         let resources = sampler.observe(Some(&usage(60_000, 90_000_000, MIB))).unwrap();
         assert_eq!(resources.cpu_percent, None);
     }

@@ -1,87 +1,87 @@
-# Qt 与 PySide6 许可证:模块核对与合规清单
+# Qt and PySide6 licensing: module review and compliance checklist
 
-状态:草案(2026-12-07)。不是法律意见;正式分发前需要熟悉开源合规的人审阅。
+Status: draft (2026-12-07). This is not legal advice; someone familiar with open-source compliance must review it before formal distribution.
 
-## 范围
+## Scope
 
-拼说前端的候选卡片和语音面板,计划沿用台阶输入法(`newbe-mono/repos/taijie-ime`)的做法:一个独立的 Qt Quick 辅助进程负责绘制,输入法插件本身不链接 Qt。本文只管这个辅助进程。仓库本身是 Apache-2.0(`LICENSE`),Qt 走 LGPL v3 选项,动态链接。
+The candidate card and voice panel of the Pinshuo front end. The plan follows the approach of the Taijie input method (`newbe-mono/repos/taijie-ime`): a separate Qt Quick helper process does the drawing, and the input method plugin itself does not link Qt. This document covers only that helper process. The repository itself is Apache-2.0 (`LICENSE`); Qt is used under the LGPL v3 option, dynamically linked.
 
-## 1. 辅助进程实际用到的 Qt 模块
+## 1. Qt modules actually used by the helper process
 
-来源:读台阶 `scripts/taijie-candidates`、`taijie-voice-hud`、`taijie-toolbar` 的 `import`,再用 PySide6 6.12.1 运行一张最小 QML 卡片(`QtQuick`、`QtQuick.Effects`),记录进程真正加载的文件(测量方法见 `qt-bundle-size.md`)。
+Source: the `import` lines of Taijie's `scripts/taijie-candidates`, `taijie-voice-hud` and `taijie-toolbar`, then a minimal QML card (`QtQuick`, `QtQuick.Effects`) run on PySide6 6.12.1, recording the files the process actually loads (measurement method in `qt-bundle-size.md`).
 
-| 模块或组件 | 用在哪里 | 许可证 | 依据 |
+| Module or component | Used for | License | Basis |
 | --- | --- | --- | --- |
-| Qt Core、Gui | 全部 | LGPL-3.0-only 或 GPL-3.0-only | Qt 6.12 官方许可证页未将其列入仅 GPL 的模块;本机 `qt6-qtbase` 6.11.2 的 RPM 许可字段 |
-| Qt Qml、Quick | 全部 | 同上 | 官方页未列入;本机 `qt6-qtdeclarative` 6.11.2 的 RPM 许可字段 |
-| Qt Quick Effects(`QtQuick.Effects`,`MultiEffect` 阴影) | 台阶的 QML 用;**拼说的原型不用**(软件渲染下 MultiEffect 整块内容消失,阴影改用叠加的半透明圆角矩形) | 同上 | 属 `qtdeclarative`,同一份 RPM 许可字段 |
-| QmlModels、QmlMeta、QmlWorkerScript、OpenGL | Quick 的内部依赖,运行时被加载 | 同上 | 测量时确实被加载 |
-| Qt Network | 仅悬浮工具栏(`QLocalSocket`) | 同上 | 官方页未列入;候选卡片和语音面板不需要 |
-| Qt DBus | 仅 Linux,KDE 光标定位与设置同步 | 同上 | 属 `qtbase` |
-| Qt Wayland **Client**(`libQt6WaylandClient` 与平台插件) | 仅 Linux Wayland | 同上 | 本机 `qt6-qtwayland` 6.11.2 的 RPM 许可字段;注意它不是 Wayland Compositor |
-| LayerShellQt | 仅 Linux,屏幕边缘覆盖层 | LGPL-3.0-or-later、BSD-3-Clause、MIT、CC0-1.0 | 本机 `layer-shell-qt` 6.8.3 的 RPM 许可字段(KDE 项目,非 Qt 公司)。辅助进程的覆盖层薄壳(`frontends/ui/cpp/overlay.cpp`)已**动态链接** `LayerShellQtInterface`(容器里实测 6.8.4);许可字段以实际发行版的包为准,发布前重核 |
-| libwayland-client | 仅 Linux,覆盖层薄壳探测合成器是否有 `zwlr_layer_shell_v1`(`wl_registry`) | MIT | 发行版 `libwayland-client` 的许可字段;动态链接 |
-| PySide6、Shiboken6(Qt for Python) | 仅当沿用 Python 实现;决策 0006 选了 Rust,所以**不使用** | LGPL-3.0-only 或 GPL-2.0-only 或 GPL-3.0-only | PyPI 上 PySide6-Essentials 6.12.1 的许可表达式 |
-| cxx-qt、cxx-qt-lib、cxx-qt-build(KDAB,Rust 与 Qt 的桥) | 辅助进程的实现语言选 Rust(决策 0006),Rust 代码经它们接 Qt | MIT OR Apache-2.0 | crates.io 上 cxx-qt 0.10 的许可表达式;与本仓库 Apache-2.0 兼容 |
-| `qmlcachegen`、`qmltyperegistrar`、`moc` 等构建期工具(经 cxx-qt-build 调用) | 只在构建机上运行,产物是编译后的 QML 和元对象代码 | GPL-3.0 加 Qt GPL 例外 1.0(工具);其输出不受工具许可证约束的范围见例外条款 | 本机 `qt6-qtdeclarative-devel` 的 RPM 许可字段;覆盖范围要在合规审阅时确认(第 3 节) |
+| Qt Core, Gui | Everything | LGPL-3.0-only or GPL-3.0-only | The official Qt 6.12 license page does not list them among the GPL-only modules; the License field of the local `qt6-qtbase` 6.11.2 RPM |
+| Qt Qml, Quick | Everything | Same as above | Not listed on the official page; the License field of the local `qt6-qtdeclarative` 6.11.2 RPM |
+| Qt Quick Effects (`QtQuick.Effects`, `MultiEffect` shadow) | Used by Taijie's QML; **not used by the Pinshuo prototype** (under software rendering MultiEffect makes the whole content disappear, so the shadow uses overlaid semi-transparent rounded rectangles) | Same as above | Belongs to `qtdeclarative`; same RPM License field |
+| QmlModels, QmlMeta, QmlWorkerScript, OpenGL | Internal dependencies of Quick, loaded at runtime | Same as above | Confirmed loaded during measurement |
+| Qt Network | Only the floating toolbar (`QLocalSocket`) | Same as above | Not listed on the official page; candidate card and voice panel do not need it |
+| Qt DBus | Linux only, KDE cursor positioning and settings sync | Same as above | Belongs to `qtbase` |
+| Qt Wayland **Client** (`libQt6WaylandClient` and the platform plugin) | Linux Wayland only | Same as above | The License field of the local `qt6-qtwayland` 6.11.2 RPM; note that this is not a Wayland Compositor |
+| LayerShellQt | Linux only, screen-edge overlay | LGPL-3.0-or-later, BSD-3-Clause, MIT, CC0-1.0 | The License field of the local `layer-shell-qt` 6.8.3 RPM (a KDE project, not the Qt company). The overlay shim of the helper process (`frontends/ui/cpp/overlay.cpp`) **dynamically links** `LayerShellQtInterface` (6.8.4 tested in the container). The license field should follow the actual distribution package; re-check before release |
+| libwayland-client | Linux only; the overlay shim probes whether the compositor has `zwlr_layer_shell_v1` (`wl_registry`) | MIT | The License field of the distribution's `libwayland-client`; dynamically linked |
+| PySide6, Shiboken6 (Qt for Python) | Only if the Python implementation were used; decision 0006 chose Rust, so they are **not used** | LGPL-3.0-only or GPL-2.0-only or GPL-3.0-only | License expression of PySide6-Essentials 6.12.1 on PyPI |
+| cxx-qt, cxx-qt-lib, cxx-qt-build (KDAB, the Rust-to-Qt bridge) | The helper process is implemented in Rust (decision 0006); the Rust code reaches Qt through them | MIT OR Apache-2.0 | License expression of cxx-qt 0.10 on crates.io; compatible with this repository's Apache-2.0 |
+| `qmlcachegen`, `qmltyperegistrar`, `moc` and other build-time tools (called through cxx-qt-build) | Run only on the build machine; the output is compiled QML and meta-object code | GPL-3.0 with the Qt GPL Exception 1.0 (for the tools); the scope of the exception covering their output is in the exception terms | The License field of the local `qt6-qtdeclarative-devel` RPM; the coverage must be confirmed in the compliance review (section 3) |
 
-结论:这些模块都在 LGPL 选项之内,没有一个出现在官方的"仅 GPL 模块"名单里。
+Conclusion: these modules all fall within the LGPL option; none of them appears on the official "GPL-only modules" list.
 
-### 官方"仅 GPL"模块名单(Qt 6.12 许可证页)
+### Official "GPL-only" module list (Qt 6.12 license page)
 
-Qt Canvas Painter、CoAP、Graphs、GRPC、HTTP Server、Lottie Animation、MQTT、Network Authorization、**Qml Compiler**、Quick 3D、Quick 3D Physics、**Quick Timeline**、**Virtual Keyboard**、**Wayland Compositor**。
+Qt Canvas Painter, CoAP, Graphs, GRPC, HTTP Server, Lottie Animation, MQTT, Network Authorization, **Qml Compiler**, Quick 3D, Quick 3D Physics, **Quick Timeline**, **Virtual Keyboard**, **Wayland Compositor**.
 
-这些模块不得进入发行包。几个容易误带的地方:
+These modules must not enter the distribution package. Some easy-to-miss cases:
 
-- **Qt Wayland Compositor**:PySide6 的 Linux wheel 里有 `libQt6WaylandCompositor.so.6`。辅助进程只需要 Wayland **Client**,打包时要按文件白名单取,不能整个目录拷贝。
-- **Qt Qml Compiler**:本机用 `ldd` 查过,`libQt6Quick.so.6` 和 `libQt6Qml.so.6` 都不依赖 `libQt6QmlCompiler`,运行时不需要它。构建期的编译工具(`qmlcachegen` 等)属于工具,适用 GPL 加 Qt GPL 例外 1.0;例外条款的实际覆盖范围要在审阅时确认。
-- **Quick Timeline**:台阶的 QML 没有用到。写新 QML 时不要 `import QtQuick.Timeline`。
-- 每次升级 Qt 或换成其他分发(例如发行版自带的 Qt),要重新对一遍官方页面,名单会变。
+- **Qt Wayland Compositor**: the PySide6 Linux wheel contains `libQt6WaylandCompositor.so.6`. The helper process only needs Wayland **Client**, so packaging must pick files from an allowlist, not copy the whole directory.
+- **Qt Qml Compiler**: checked with `ldd` locally; `libQt6Quick.so.6` and `libQt6Qml.so.6` do not depend on `libQt6QmlCompiler`, so it is not needed at runtime. The build-time compiler tools (`qmlcachegen` etc.) are tools under GPL with the Qt GPL Exception 1.0; the actual coverage of the exception terms must be confirmed during review.
+- **Quick Timeline**: not used by Taijie's QML. Do not `import QtQuick.Timeline` in new QML.
+- Every time Qt is upgraded, or the distribution changes (for example to Qt shipped by the OS), re-check the official page; the list changes.
 
-## 2. 合规清单
+## 2. Compliance checklist
 
-每一条在发布前都要有对应的证据(文件路径、打包脚本的检查或截图)。
+Each item needs matching evidence before release (a file path, a packaging script check, or a screenshot).
 
-### 2.1 链接方式与进程边界
+### 2.1 Linking method and process boundary
 
-- [x] Qt 以动态库形式分发,不静态链接。Qt 官方明确提示静态链接可能改变"使用库的作品"的认定。证据:`frontends/ui/tests/package-check.sh` 对包内可执行文件跑 `ldd`,`libQt6Core.so` 必须是共享库依赖(RPM、DEB 各跑一遍)。
-- [x] 辅助进程是独立的可执行文件,与输入法插件通过 gRPC 通信;输入法插件不链接 Qt。证据:`pinshuo-ui` 是单独的包,前端包只 Suggests 它;前端包的检查脚本核对文件清单和依赖,前端包不依赖 Qt。
-- [x] 打包脚本只取白名单文件;发布前用脚本列出包内所有 `libQt6*`,与第 1 节的仅 GPL 名单比对,命中即失败。证据:`package-check.sh` 按库名把 `ldd` 里的 `libQt6*` 与仅 GPL 名单(Qt 6.12 页面,写在脚本里,名单变了要同步)比对。Linux 包不带 Qt 库,Qt 来自发行版。
+- [x] Qt is distributed as dynamic libraries, not statically linked. The Qt official documentation explicitly warns that static linking may change whether the work counts as one "that uses the library". Evidence: `frontends/ui/tests/package-check.sh` runs `ldd` on the executable in the package, and `libQt6Core.so` must be a shared-library dependency (run for both RPM and DEB).
+- [x] The helper process is a separate executable and talks to the input method plugin over gRPC; the input method plugin does not link Qt. Evidence: `pinshuo-ui` is a separate package, and the front-end package only Suggests it; the front-end package's check script verifies the file list and dependencies, and the front-end package does not depend on Qt.
+- [x] The packaging script takes only allowlisted files. Before release, a script lists every `libQt6*` in the package and compares it with the GPL-only list in section 1; any hit fails. Evidence: `package-check.sh` compares the `libQt6*` entries from `ldd` by library name against the GPL-only list (from the Qt 6.12 page, written into the script; update the script when the list changes). The Linux package does not ship Qt libraries; Qt comes from the distribution.
 
-### 2.2 声明与许可文本
+### 2.2 Notices and license texts
 
-- [ ] 随包带 LGPL-3.0 全文和它所引用的 GPL-3.0 全文。
-- [~] 软件的"关于"页或随包的 `THIRD-PARTY-NOTICES` 明确写出:使用 Qt,按 LGPL v3 许可,附 Qt 的版本号与版权声明。已随包带 `THIRD-PARTY-NOTICES.md`(`frontends/ui/packaging/`),写了 Qt 与 LayerShellQt;**Rust 依赖的许可证还没有扫描,文件里如实写了不完整**,所以本项未完成。
-- [ ] 随包带 Qt 内置第三方代码的声明(FreeType、HarfBuzz、libpng、PCRE2、ICU 等)。Qt 6.8 起提供 SPDX 格式的 SBOM,可以直接引用。
-- [ ] LayerShellQt(BSD、MIT、CC0、LGPL-3.0-or-later)、PySide6 与 Shiboken6、Python 运行时(PSF 许可)各自的声明一并带上;若用到 `jieba`(MIT,仅台阶语音面板的纠错)也要写。
-- [ ] 仓库的 `NOTICE` 在第一次随包分发 Qt 时同步更新。
+- [ ] Ship the full LGPL-3.0 text and the full GPL-3.0 text it refers to.
+- [~] The "About" page of the software or the bundled `THIRD-PARTY-NOTICES` clearly states: Qt is used, under LGPL v3, with the Qt version number and copyright notice. `THIRD-PARTY-NOTICES.md` is already bundled (`frontends/ui/packaging/`) and covers Qt and LayerShellQt. **The license scan of the Rust dependencies has not been done, and the file honestly says it is incomplete**, so this item is not finished.
+- [ ] Ship the notices for third-party code bundled inside Qt (FreeType, HarfBuzz, libpng, PCRE2, ICU, etc.). Qt 6.8 and later provide an SPDX-format SBOM that can be referenced directly.
+- [ ] Include the notices for LayerShellQt (BSD, MIT, CC0, LGPL-3.0-or-later), PySide6 and Shiboken6, and the Python runtime (PSF license) together; if `jieba` (MIT, used only for the Taijie voice panel's correction) is used, it must be listed too.
+- [ ] Update the repository's `NOTICE` when Qt is first distributed with a package.
 
-### 2.3 源码与可替换性
+### 2.3 Source code and replaceability
 
-- [ ] 提供所用 Qt 版本的源码获取方式(链接到 Qt 官方源码包,并写明确切版本),保留至少三年。若修改过 Qt,则公开修改部分。
-- [ ] 用户可以用自己构建的、接口兼容的 Qt 库替换包内的 Qt 库,辅助进程仍能启动。发布前做一次替换演练并记录。
-- [ ] 终端用户许可条款不得禁止对 Qt 相关部分的修改或为调试这些修改而做的逆向工程。
-- [ ] 代码签名:Windows 和 macOS 的签名包替换库后签名会失效。需要确认的是"允许替换"与"签名、公证"如何同时满足(例如把 Qt 库放在可替换的独立目录并说明重签名方式)。**待审阅确认。**
+- [ ] Provide a way to obtain the source of the Qt version used (a link to the official Qt source package, with the exact version stated), kept for at least three years. If Qt is modified, publish the modified parts.
+- [ ] Users can replace the Qt libraries in the package with their own built, interface-compatible Qt libraries, and the helper process still starts. Run and record a replacement drill before release.
+- [ ] The end-user license terms must not prohibit modifying the Qt-related parts, or reverse engineering done to debug such modifications.
+- [ ] Code signing: on Windows and macOS, signed packages lose their signature after the Qt libraries are replaced. Confirm how "allow replacement" and "signing and notarization" can both be satisfied (for example, put the Qt libraries in a replaceable separate directory and explain how to re-sign). **Pending review.**
 
-### 2.4 分发渠道
+### 2.4 Distribution channels
 
-- [ ] Microsoft Store、Mac App Store 等渠道的条款可能与 LGPL 冲突(Qt 官方页有同样提示)。上架前逐个确认;确认前只用自有站点或包管理器分发。
-- [x] Linux 发行版包直接依赖系统的 Qt 6 时,Qt 由发行版负责分发,拼说只需声明依赖并保留上述声明。`pinshuo-ui` 的 RPM、DEB 就是这样:不带 Qt 库,只声明依赖(见 `frontends/ui/README.md`)。声明与许可文本的缺口见 2.2。
+- [ ] The terms of channels such as the Microsoft Store and the Mac App Store may conflict with the LGPL (the Qt official page gives the same warning). Confirm each one before listing; until then, distribute only through our own site or package managers.
+- [x] When the Linux distribution package depends directly on the system's Qt 6, Qt is distributed by the distribution, and Pinshuo only declares the dependency and keeps the notices above. The `pinshuo-ui` RPM and DEB work this way: they do not ship Qt libraries and only declare the dependency (see `frontends/ui/README.md`). Gaps in the notices and license texts are covered in 2.2.
 
-### 2.5 变更触发复审
+### 2.5 Changes that trigger a re-review
 
-- [ ] 引入任何新的 Qt 模块或 QML `import`。
-- [ ] 升级 Qt 或 PySide6 的大版本。
-- [ ] 出现闭源版本、带数字版权保护的版本,或面向消费类设备(LGPL v3 对"用户产品"另有安装信息的要求)。这几种情况下直接评估 Qt 商业许可。
-- [ ] 换用其他界面库(例如 Slint)时,同样要做一份对应的许可核对。
+- [ ] Introducing any new Qt module or QML `import`.
+- [ ] Upgrading the major version of Qt or PySide6.
+- [ ] A closed-source version, a version with digital rights management, or a version for consumer devices appears (the LGPL v3 has extra installation-information requirements for "User Products"). In these cases, evaluate a Qt commercial license directly.
+- [ ] Switching to another UI library (for example Slint) requires a matching license review.
 
-## 3. 证据和未核实项
+## 3. Evidence and unverified items
 
-- 官方许可证页:`https://doc.qt.io/qt-6/licensing.html`(2026-12-07 取回,页面版本为 Qt 6.12)。
-- 本机包的许可字段:`rpm -qi qt6-qtbase qt6-qtdeclarative qt6-qtwayland qt6-qtsvg layer-shell-qt`。
-- PySide6 许可表达式:`https://pypi.org/pypi/PySide6-Essentials/json`。
-- **没有逐个读取每个模块源码文件头**,也没有核对 PySide6 wheel 内部各 `.so` 的实际来源;以上是按官方页面和包元数据得出的结论。
-- Windows 与 macOS 的 Qt 官方安装包里各模块的许可证,没有逐项核对;预期与 Linux 相同,发布前要确认。
-- Rust 辅助进程(`frontends/ui/`)在 Fedora 45 的 Qt 6.11.2 上构建并运行,动态链接 `libQt6Core`、`Gui`、`Qml`(cxx-qt 的链接参数列表里是这三个,加上 Qt 自己的依赖);构建期的 QML 预编译(`qmlcachegen`)由 cxx-qt-build 调用。工具输出是否落在 Qt GPL 例外 1.0 的覆盖内,和上面其他项一样没有逐字核对。
-- 发行包(2026-12-07):RPM 在 Fedora 45(Qt 6.11)、DEB 在 Debian 13 上构建,并在干净容器里启动过。**没验证**:Debian 13 的 Qt 与 layer-shell-qt 6.3.4 的许可字段(没有核对发行版包的许可元数据);包签名;2.3 的替换演练;Ubuntu 等其他发行版。
-- 没有用 `cargo deny` 或同类工具扫描 `frontends/ui/Cargo.lock` 里全部 Rust 依赖的许可证,发布前要做。
+- Official license page: `https://doc.qt.io/qt-6/licensing.html` (retrieved 2026-12-07, page version Qt 6.12).
+- License fields of local packages: `rpm -qi qt6-qtbase qt6-qtdeclarative qt6-qtwayland qt6-qtsvg layer-shell-qt`.
+- PySide6 license expression: `https://pypi.org/pypi/PySide6-Essentials/json`.
+- **The source header of each module file was not read one by one**, and the origin of each `.so` inside the PySide6 wheel was not checked; the conclusions above come from the official page and the package metadata.
+- The licenses of each module in the Qt official installers for Windows and macOS were not checked item by item; they are expected to match Linux, and must be confirmed before release.
+- The Rust helper process (`frontends/ui/`) is built and run on Qt 6.11.2 on Fedora 45, dynamically linking `libQt6Core`, `Gui` and `Qml` (the cxx-qt link argument list has these three, plus Qt's own dependencies); the build-time QML precompilation (`qmlcachegen`) is called by cxx-qt-build. Whether the tool output falls within the Qt GPL Exception 1.0 has not been checked word by word, the same as the other items above.
+- Distribution packages (2026-12-07): the RPM was built on Fedora 45 (Qt 6.11) and the DEB on Debian 13, and both were started in clean containers. **Not verified**: the License fields of Debian 13's Qt and layer-shell-qt 6.3.4 (the distribution package license metadata was not checked); package signing; the replacement drill in 2.3; other distributions such as Ubuntu.
+- `cargo deny` or a similar tool has not been used to scan the license of all Rust dependencies in `frontends/ui/Cargo.lock`; this must be done before release.

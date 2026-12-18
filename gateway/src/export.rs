@@ -1,12 +1,12 @@
-//! 决策事件的导出缓冲(决策 0049,契约 `protocol/ingest/ingest.proto`)。
+//! Decision-event export buffer (decision 0049, contract `protocol/ingest/ingest.proto`).
 //!
-//! Gateway 把"一次决策"(拼音选词、语音选定)记进一个内存里的有界环形缓冲,下游的收集服务自己来拉。
-//! - **写入永不阻塞、不失败**:一把短持有的互斥锁加一次 `VecDeque` 追加;写满了(条数或字节数任一超限)就从最旧的一端覆盖,
-//!   累计覆盖数记在 `dropped`。没人来拉、拉得慢,都只是多覆盖几条,不影响输入。
-//! - **读取非破坏性**:`pull` 不删除事件,Gateway 不等确认;收集服务自己保存游标(`boot_id` 加 `seq`)。
-//! - **boot_id 加 seq 是事件的唯一键**:`boot_id` 每次进程启动随机生成,`seq` 在其内从 1 起单调递增。
-//!   请求带来的 `boot_id` 与当前不同,说明 Gateway 重启过,从缓冲最旧的一条开始给并标记 `boot_changed`。
-//! - 缓冲里的内容是用户的输入记录:不写日志。日志(调用方)只记条数和状态。
+//! The Gateway records each "decision" (pinyin choice, speech selection) into a bounded in-memory ring buffer; the downstream collection service pulls them itself.
+//! - **Writes never block or fail**: one briefly held mutex plus one `VecDeque` append. When full (either the count or the byte limit exceeded), the oldest end is overwritten,
+//!   and the cumulative overwrite count is recorded in `dropped`. If nobody pulls, or pulls slowly, it only overwrites more entries and does not affect input.
+//! - **Reads are non-destructive**: `pull` does not delete events, and the Gateway does not wait for acknowledgement; the collection service keeps its own cursor (`boot_id` plus `seq`).
+//! - **boot_id plus seq is the unique key of an event**: `boot_id` is randomly generated at each process start, and `seq` increases monotonically from 1 within it.
+//!   If a request's `boot_id` differs from the current one, the Gateway has restarted: it starts from the oldest entry in the buffer and sets `boot_changed`.
+//! - The buffer's content is the user's input record: never logged. Logs (at the caller) record only counts and status.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -19,9 +19,9 @@ use pinshuo_proto::INGEST_PROTOCOL_VERSION;
 use prost::Message;
 use tokio::sync::Notify;
 
-/// 一次 `Pull` 最多返回的事件条数。
+/// Maximum number of events one `Pull` returns.
 pub(crate) const MAX_PULL_EVENTS: u32 = 1000;
-/// `Pull` 最多等待多久(毫秒)。
+/// Maximum time `Pull` waits (milliseconds).
 pub(crate) const MAX_PULL_WAIT_MS: u32 = 30_000;
 
 struct Entry {
@@ -36,22 +36,22 @@ struct Inner {
     dropped: u64,
 }
 
-/// 距离上一次 `Pull` 不超过这么久,状态里算"收集服务在线"。收集服务长轮询最多等 30 秒就会再来,留三倍余量。
+/// If the last `Pull` was no more than this long ago, the status counts the collection service as online. The collection service long-polls and comes back within 30 seconds at most, so this leaves a threefold margin.
 pub(crate) const COLLECTOR_ACTIVE_WITHIN: Duration = Duration::from_secs(90);
 
-/// 缓冲的占用情况,给状态面板用(`ExportStatus`)。不含事件内容。
+/// Occupancy of the buffer, for the status panel (`ExportStatus`). Contains no event content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExportStats {
     pub buffered_events: usize,
     pub capacity_events: usize,
     pub buffered_bytes: usize,
     pub capacity_bytes: usize,
-    /// 自 Gateway 启动记过的事件总数(含已被覆盖的)。
+    /// Total number of events recorded since the Gateway started (including those already overwritten).
     pub total_events: u64,
     pub dropped_total: u64,
-    /// 启动以来有没有收到过 `Pull`。
+    /// Whether any `Pull` has been received since startup.
     pub collector_seen: bool,
-    /// 最近 [`COLLECTOR_ACTIVE_WITHIN`] 内收到过 `Pull`。
+    /// A `Pull` was received within the last [`COLLECTOR_ACTIVE_WITHIN`].
     pub collector_active: bool,
 }
 
@@ -61,7 +61,7 @@ pub(crate) struct ExportBuffer {
     max_bytes: usize,
     inner: Mutex<Inner>,
     arrived: Notify,
-    /// 最近一次收到 `Pull` 的时刻。
+    /// The time of the most recent `Pull`.
     last_pull: Mutex<Option<Instant>>,
 }
 
@@ -92,11 +92,11 @@ impl ExportBuffer {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // 持锁时没有会 panic 的代码;万一中毒,缓冲里的数据仍然一致,继续用。
+        // No code that can panic runs while holding the lock; even if it were poisoned, the buffer's data is still consistent, so keep using it.
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 记一条决策,返回分配的 `seq`。不阻塞,不失败:放不下就覆盖最旧的。
+    /// Records one decision, returns the assigned `seq`. Does not block and does not fail: if it does not fit, the oldest is overwritten.
     pub fn record(&self, payload: Payload) -> u64 {
         self.record_at(payload, unix_ms())
     }
@@ -115,7 +115,7 @@ impl ExportBuffer {
             let size = event.encoded_len();
             inner.bytes += size;
             inner.events.push_back(Entry { event, size });
-            // 一条事件自己就超过字节上限时,它也会被覆盖掉(算作丢弃),缓冲不会为它破例。
+            // If a single event is itself over the byte limit, it is overwritten too (counted as dropped); the buffer makes no exception for it.
             while inner.events.len() > self.max_events || inner.bytes > self.max_bytes {
                 let Some(old) = inner.events.pop_front() else { break };
                 inner.bytes -= old.size;
@@ -126,7 +126,7 @@ impl ExportBuffer {
         seq
     }
 
-    /// 占用情况,状态面板用。`now` 由调用方给,测试里可以控制。
+    /// Occupancy, for the status panel. `now` is supplied by the caller, so tests can control it.
     pub fn status(&self, now: Instant) -> ExportStats {
         let (buffered_events, buffered_bytes, dropped_total, total_events) = {
             let inner = self.lock();
@@ -149,20 +149,20 @@ impl ExportBuffer {
         *self.last_pull.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
     }
 
-    /// 缓冲当前的状态:(现存条数, 现存字节, 累计覆盖数)。
+    /// The buffer's current state: (entries present, bytes present, cumulative overwrite count).
     #[cfg(test)]
     pub fn stats(&self) -> (usize, usize, u64) {
         let inner = self.lock();
         (inner.events.len(), inner.bytes, inner.dropped)
     }
 
-    /// 拉取。`after_seq` 之后最多 `max_events` 条;没有新事件时最多等 `wait`。
-    /// 请求的 `boot_id` 与当前不同时立即按"重启过"返回(即使缓冲是空的),让收集服务尽快拿到新的 `boot_id`。
+    /// Pull. Up to `max_events` after `after_seq`; when there are no new events, waits at most `wait`.
+    /// If the requested `boot_id` differs from the current one, returns immediately as "restarted" (even if the buffer is empty), so the collection service gets the new `boot_id` as soon as possible.
     pub async fn pull(&self, boot_id: &str, after_seq: u64, max_events: u32, wait: Duration) -> PullResult {
         self.touch_pull();
         let deadline = Instant::now() + wait;
         loop {
-            // 先登记"有新事件"的通知,再看缓冲:登记之后到达的事件不会被漏掉。
+            // Register the "new event" notification first, then look at the buffer: events arriving after registration are not missed.
             let notified = self.arrived.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -173,7 +173,7 @@ impl ExportBuffer {
                 return result;
             }
             if tokio::time::timeout(remaining, notified).await.is_err() {
-                self.touch_pull(); // 长轮询等满了:这段时间收集服务一直在连着
+                self.touch_pull(); // The long poll ran its full course: the collection service has been connected all this time
                 return self.snapshot(boot_id, after_seq, max_events);
             }
         }
@@ -193,7 +193,7 @@ impl ExportBuffer {
                 (wanted, 0)
             }
         };
-        // 缓冲里的 seq 是连续的:第 i 个的 seq 是 oldest_seq + i。
+        // The seq values in the buffer are contiguous: the seq of the i-th is oldest_seq + i.
         let skip = start.saturating_sub(oldest_seq) as usize;
         let events = inner
             .events
@@ -223,7 +223,7 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 16 字节随机数的十六进制。随机源读不到时退回"启动时刻加进程号",只要求不同的启动得到不同的值。
+/// 16 random bytes in hex. If the random source cannot be read, falls back to "start time plus process id"; it only needs different starts to get different values.
 fn new_boot_id() -> String {
     let mut bytes = [0u8; 16];
     let ok = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
@@ -264,12 +264,12 @@ mod tests {
         assert!(!first.boot_changed);
         assert_eq!(seqs(&first), [1, 2, 3, 4, 5]);
         assert_eq!((first.oldest_seq, first.next_seq, first.dropped_total, first.gap), (1, 6, 0, 0));
-        // 读不删:同一游标再读,内容一样。
+        // Read without deleting: reading the same cursor again gives the same content.
         assert_eq!(seqs(&buffer.pull(buffer.boot_id(), 0, 10, NO_WAIT).await), [1, 2, 3, 4, 5]);
-        // 从游标之后读,并受 max_events 限制。
+        // Read after the cursor, limited by max_events.
         let page = buffer.pull(buffer.boot_id(), 2, 2, NO_WAIT).await;
         assert_eq!(seqs(&page), [3, 4]);
-        // 追平:没有新事件,返回空。
+        // Caught up: no new events, return empty.
         let caught_up = buffer.pull(buffer.boot_id(), 5, 10, NO_WAIT).await;
         assert!(caught_up.events.is_empty());
         assert_eq!(caught_up.next_seq, 6);
@@ -280,12 +280,12 @@ mod tests {
         let buffer = ExportBuffer::new(100, 1 << 20);
         buffer.record(payload(1));
         buffer.record(payload(2));
-        // 第一次拉取(boot_id 空)也算 boot_changed,after_seq 被忽略。
+        // The first pull (empty boot_id) also counts as boot_changed, and after_seq is ignored.
         let first = buffer.pull("", 99, 10, NO_WAIT).await;
         assert!(first.boot_changed);
         assert_eq!(seqs(&first), [1, 2]);
         assert_eq!(first.gap, 0);
-        // 缓冲为空时也立即返回,让收集服务拿到新的 boot_id。
+        // Also returns immediately when the buffer is empty, so the collection service gets the new boot_id.
         let empty = ExportBuffer::new(100, 1 << 20);
         let result = empty.pull("old-boot", 7, 10, Duration::from_secs(5)).await;
         assert!(result.boot_changed && result.events.is_empty());
@@ -300,24 +300,24 @@ mod tests {
         }
         let (len, _, dropped) = buffer.stats();
         assert_eq!((len, dropped), (100, 30));
-        // 游标停在 10,缓冲最旧是 31:漏了 11..=30 共 20 条。
+        // The cursor stopped at 10 while the oldest in the buffer is 31: entries 11..=30, 20 in all, were missed.
         let result = buffer.pull(buffer.boot_id(), 10, 5, NO_WAIT).await;
         assert_eq!(seqs(&result), [31, 32, 33, 34, 35]);
         assert_eq!((result.oldest_seq, result.next_seq, result.dropped_total, result.gap), (31, 131, 30, 20));
-        // 游标正好在最旧的前一条:没有漏。
+        // The cursor is exactly at the entry before the oldest: nothing was missed.
         let exact = buffer.pull(buffer.boot_id(), 30, 1, NO_WAIT).await;
         assert_eq!((seqs(&exact), exact.gap), (vec![31], 0));
     }
 
     #[tokio::test]
     async fn the_byte_limit_also_overwrites() {
-        // 每条约十几个字节;上限只够放几条。
+        // Each entry is about a dozen bytes; the limit fits only a few.
         let buffer = ExportBuffer::new(1000, 64);
         for n in 0..50 {
             buffer.record(payload(n));
         }
         let (len, bytes, dropped) = buffer.stats();
-        assert!(bytes <= 64, "字节数 {bytes} 不应超过上限");
+        assert!(bytes <= 64, "byte count {bytes} must not exceed the limit");
         assert!(len < 50 && dropped == 50 - len as u64, "len={len} dropped={dropped}");
         let result = buffer.pull(buffer.boot_id(), 0, 1000, NO_WAIT).await;
         assert_eq!(result.events.len(), len);
@@ -345,9 +345,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let started = Instant::now();
         buffer.record(payload(1));
-        let result = tokio::time::timeout(Duration::from_secs(2), waiter).await.expect("没有超时").unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), waiter).await.expect("did not time out").unwrap();
         assert_eq!(seqs(&result), [1]);
-        assert!(started.elapsed() < Duration::from_secs(2), "不用等满 10 秒");
+        assert!(started.elapsed() < Duration::from_secs(2), "should not wait the full 10 seconds");
     }
 
     #[tokio::test]
@@ -372,12 +372,12 @@ mod tests {
         let full = buffer.status(Instant::now());
         assert_eq!((full.buffered_events, full.total_events, full.dropped_total), (2, 3, 1));
         assert!(full.buffered_bytes > 0 && full.capacity_bytes == 1 << 20);
-        assert!(!full.collector_seen, "还没有人来拉");
+        assert!(!full.collector_seen, "nobody has pulled yet");
 
         buffer.pull(buffer.boot_id(), 0, 10, NO_WAIT).await;
         let pulled = buffer.status(Instant::now());
         assert!(pulled.collector_seen && pulled.collector_active);
-        // 很久没来拉:见过,但不再算在线。
+        // Has not pulled for a long time: seen before, but no longer counted as online.
         let later = Instant::now() + COLLECTOR_ACTIVE_WITHIN + Duration::from_secs(1);
         let stale = buffer.status(later);
         assert!(stale.collector_seen && !stale.collector_active);

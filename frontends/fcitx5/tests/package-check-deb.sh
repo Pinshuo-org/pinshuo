@@ -1,15 +1,15 @@
 #!/bin/bash
-# 在 Debian 容器里运行(由 package-deb.sh 调用两次):
-#   build   (联网)  cmake 配置 Release、不带测试钩子,cmake --build(cargo 下载 crate 构建 Rust 核心),cpack -G DEB 出三个 DEB。
-#   check   (无网络) 检查每个包装了什么、依赖什么,再按"只装语音""只装拼音""都装"装进系统,用装好的文件跑测试程序
-#                   (load-harness、pinyin-harness、voice-shell-harness,--installed),最后卸载并确认什么都没留下。
-# 源码在 /src(只读),构建在 /work/pkg,crate 缓存在 /cache/cargo。
-# 和 RPM 的检查(tests/package-check.sh)逐项对应。测试包没有签名(发行的包要签名)。
-# 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
+# Runs in a Debian container (package-deb.sh calls it twice):
+#   build   (network)  cmake configure Release without test hooks, cmake --build (cargo downloads crates to build the Rust core), cpack -G DEB produces three DEBs.
+#   check   (no network) checks what each package contains and depends on, installs the packages into the system as "voice only", "pinyin only" and "both",
+#                   runs the test programs against the installed files (load-harness, pinyin-harness, voice-shell-harness, --installed), and finally uninstalls and confirms nothing is left.
+# Source is at /src (read-only), the build is at /work/pkg, and the crate cache is at /cache/cargo.
+# Matches the RPM checks (tests/package-check.sh) item by item. Test packages are unsigned (released packages must be signed).
+# Does not use set -e: each failing check is recorded and execution continues, with a summary at the end.
 set -uo pipefail
 
 if [ "${1:-}" = build ]; then
-    # 测试钩子关掉:发行的核心库不导出 pinshuo_test_*。测试程序照常构建,用来加载装好的文件。
+    # Test hooks off: the released core library does not export pinshuo_test_*. The test programs are still built, to load the installed files.
     cmake -S /src/frontends/fcitx5 -B /work/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
         -DPINSHUO_BUILD_TESTS=ON -DPINSHUO_TEST_HOOKS=OFF \
         -DPINSHUO_PACKAGE_MAINTAINER="Pinshuo test build <test@invalid>" >/work/cmake.log 2>&1 || { tail -30 /work/cmake.log; echo "FAIL cmake"; exit 1; }
@@ -22,13 +22,13 @@ fi
 [ "${1:-}" = check ] || { echo "usage: package-check-deb.sh build|check" >&2; exit 2; }
 
 failed=0
-check() { # check <0 表示通过> <说明>
+check() { # check <0 means pass> <description>
     if [ "$1" -eq 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=$((failed + 1)); fi
 }
-files_of() { # files_of <deb>:包里的文件(不含目录),绝对路径
+files_of() { # files_of <deb>: files in the package (not directories), absolute paths
     dpkg-deb --fsys-tarfile "$1" | tar -t | sed 's#^\./#/#' | grep -v '/$' | sort
 }
-same_list() { # same_list <deb> <期望的文件列表(换行分隔)>
+same_list() { # same_list <deb> <expected file list (newline-separated)>
     local actual expected
     actual=$(files_of "$1")
     expected=$(printf '%s\n' "$2" | sort)
@@ -36,11 +36,11 @@ same_list() { # same_list <deb> <期望的文件列表(换行分隔)>
     echo "--- expected"; echo "$expected"; echo "--- actual"; echo "$actual"
     return 1
 }
-field() { dpkg-deb -f "$1" "$2"; } # field <deb> <字段>
+field() { dpkg-deb -f "$1" "$2"; } # field <deb> <field>
 no_missing_libs() {
     local bad=0 missing
     for f in "$@"; do
-        # 先取输出再判断:管道里 grep -q 提前退出会让 ldd 收到 SIGPIPE,pipefail 下判断就反了。
+        # Capture the output first, then test it: with grep -q in a pipe, an early exit makes ldd get SIGPIPE, and under pipefail the test result would be inverted.
         missing=$(ldd "$f" | grep "not found" || true)
         if [ -n "$missing" ]; then echo "$missing"; bad=1; fi
     done
@@ -87,12 +87,12 @@ $DATA/inputmethod/pinshuo.conf"; check $? "pinyin holds the pinyin addon and its
 same_list "$VOICE" "$LIB/libpinshuo-voice.so
 $DATA/addon/pinshuo-voice.conf"; check $? "voice holds the voice addon and its conf file, nothing of pinyin"
 
-# 缺依赖要被拒绝:单装 voice 而不装 common。dpkg 不查依赖,所以用 apt 的模拟安装(对本地包求解依赖,不改系统)。
+# Missing dependencies must be rejected: voice installed without common. dpkg does not check dependencies, so use apt's simulated install (it resolves dependencies for local packages without changing the system).
 apt-get -s install "./$VOICE" >/work/dry.log 2>&1; rc=$?
 check $([ $rc -ne 0 ]; echo $?) "voice alone without common is refused (apt cannot satisfy its dependency)"
 grep "$P-common" /work/dry.log >/dev/null; check $? "and the refusal names the missing common package"
 
-run_harness() { # run_harness <二进制> <场景>
+run_harness() { # run_harness <binary> <scenario>
     echo "== $1 $2 (against the installed files)"
     timeout 120 "/work/pkg/$1" "$2" /work/pkg --installed
 }
@@ -129,7 +129,7 @@ dpkg -r "$P-pinyin" "$P-common" >/dev/null 2>&1; check $? "pinyin and common are
 left=$(dpkg -l "$P-*" 2>/dev/null | grep '^ii' || true)
 [ -z "$left" ] && ! ls $LIB/libpinshuo* $DATA/addon/pinshuo* $DATA/inputmethod/pinshuo* $ICON 2>/dev/null; check $? "nothing of pinshuo is left after the pinyin-only round"
 
-# 构建时没给维护者:cpack 必须失败并说明原因(Maintainer 是必填字段,仓库里不替发行者写)。在同一个构建树里重新配置,不带维护者。
+# Built without a maintainer: cpack must fail and explain why (Maintainer is a required field; the repository does not fill it in for the publisher). Reconfigure in the same build tree, without a maintainer.
 (cd /work/pkg && cmake -DPINSHUO_PACKAGE_MAINTAINER= . >/work/cmake-nomaint.log 2>&1 && rm -f ./*.deb && cpack -G DEB >/work/cpack-nomaint.log 2>&1); rc=$?
 nomaint=1; [ $rc -ne 0 ] && grep -qi maintainer /work/cpack-nomaint.log && nomaint=0
 check $nomaint "cpack -G DEB without a configured maintainer fails and says why, instead of inventing one"

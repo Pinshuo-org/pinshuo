@@ -1,6 +1,6 @@
-//! 拼说 libime 后端:libime 驱动,只声明拼音能力。
-//! 协议层(gRPC 服务、会话、候选快照)是万象后端的库,这里只负责装配 libime。
-//! 许可证:适配代码 Apache-2.0;动态链接 libime(LGPL-2.1-or-later)。
+//! Pinshuo libime backend: driven by libime, declares only the pinyin capability.
+//! The protocol layer (gRPC service, sessions, candidate snapshots) is the wanxiang backend library; this file only wires up libime.
+//! License: adapter code Apache-2.0; libime is dynamically linked (LGPL-2.1-or-later).
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -13,29 +13,29 @@ use pinshuo_backend_wanxiang::software::read_software_file;
 use pinshuo_backend_libime::ime::LibimeIme;
 
 #[derive(Debug, Parser)]
-#[command(name = "pinshuo-backend-libime", version, about = "拼说 libime 后端:libime 驱动,只提供拼音")]
+#[command(name = "pinshuo-backend-libime", version, about = "Pinshuo libime backend: driven by libime, provides pinyin only")]
 struct Cli {
-    /// 监听地址:unix:/绝对路径,或 tcp:127.0.0.1:端口(只允许回环地址)
+    /// Listen address: unix:/absolute/path, or tcp:127.0.0.1:port (loopback addresses only)
     #[arg(long, value_name = "ADDR")]
     listen: ListenAddr,
 
-    /// 引擎标识,写在能力声明里
+    /// Engine identifier, written into the capability declaration
     #[arg(long, value_name = "ID", default_value = "libime")]
     engine_id: String,
 
-    /// 拼音优先级(`param.pinshuo.dev/pinyin-priority`),数字越小越优先
+    /// Pinyin priority (`param.pinshuo.dev/pinyin-priority`); the lower the number, the higher the priority
     #[arg(long, value_name = "N", default_value_t = 28)]
     pinyin_priority: u32,
 
-    /// libime 的系统拼音词库(二进制 .dict),Fedora 的 libime-data 装在这里
+    /// libime's system pinyin dictionary (binary .dict); Fedora's libime-data installs it here
     #[arg(long, value_name = "FILE", default_value = "/usr/share/libime/sc.dict")]
     dict: String,
 
-    /// libime 的语言模型(.lm),同一个包里的 zh_CN.lm
+    /// libime's language model (.lm); zh_CN.lm in the same package
     #[arg(long, value_name = "FILE", default_value = "/usr/lib64/libime/zh_CN.lm")]
     lm: String,
 
-    /// 镜像构建时写下的 libime 发行版包版本(`键=值` 文本,键 `version`、`data-version`、`source`);文件不存在就不报告版本
+    /// Version of the libime distribution package written at image build time (`key=value` text, keys `version`, `data-version`, `source`); if the file does not exist, no version is reported
     #[arg(long, value_name = "FILE", default_value = "/usr/share/pinshuo/software.txt")]
     software_file: String,
 }
@@ -44,7 +44,7 @@ struct Cli {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     if cli.pinyin_priority > 10_000 {
-        eprintln!("pinshuo-backend-libime: pinyin_priority 须在 0 到 10000 之间");
+        eprintln!("pinshuo-backend-libime: pinyin_priority must be between 0 and 10000");
         return ExitCode::from(2);
     }
 
@@ -56,13 +56,13 @@ async fn main() -> ExitCode {
     let mut server = match start(cli.listen.clone(), proto.clone()).await {
         Ok(server) => server,
         Err(e) => {
-            eprintln!("pinshuo-backend-libime: 启动失败: {e}");
+            eprintln!("pinshuo-backend-libime: failed to start: {e}");
             return ExitCode::FAILURE;
         }
     };
-    eprintln!("pinshuo-backend-libime: 监听 {} 引擎 {} 能力 pinyin", server.addr(), cli.engine_id);
+    eprintln!("pinshuo-backend-libime: listening on {} engine {} capability pinyin", server.addr(), cli.engine_id);
 
-    // 词库和语言模型的载入放到阻塞线程,期间健康状态是"启动中"。
+    // Loading the dictionary and language model runs on a blocking thread; meanwhile health is "starting".
     let boot = proto.clone();
     let (dict, lm) = (cli.dict.clone(), cli.lm.clone());
     let software_file = cli.software_file.clone();
@@ -70,12 +70,12 @@ async fn main() -> ExitCode {
         Ok(ime) => {
             let software = read_software_file(std::path::Path::new(&software_file)).unwrap_or_default();
             let ime = ime.with_software(software);
-            eprintln!("pinshuo-backend-libime: 词库和语言模型已载入");
+            eprintln!("pinshuo-backend-libime: dictionary and language model loaded");
             boot.attach(Arc::new(ime));
         }
         Err(e) => {
             eprintln!("pinshuo-backend-libime: {e}");
-            boot.set_health(Health::DependencyMissing(format!("libime 未就绪: {e}")));
+            boot.set_health(Health::DependencyMissing(format!("libime not ready: {e}")));
         }
     });
 
@@ -91,7 +91,7 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("pinshuo-backend-libime: 运行失败: {e}");
+            eprintln!("pinshuo-backend-libime: run failed: {e}");
             ExitCode::FAILURE
         }
     }

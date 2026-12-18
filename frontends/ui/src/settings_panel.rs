@@ -1,47 +1,47 @@
-//! 设置面板:一个窗口装输入法的全部设置,界面在 `qml/SettingsPanel.qml`,这个文件是它的注册表、读写逻辑和桥(`SettingsBridge`)。
-//! 移植自台阶的 `scripts/taijie-settings`:左边是页面列表和搜索,右边是当前页的若干组、每组一张卡片、每行一项设置;
-//! 改动立即生效、立即写文件,右下角说一声"已保存"。
+//! Settings panel: one window holds all of the input method's settings. The UI is in `qml/SettingsPanel.qml`; this file is its registry, read/write logic and bridge (`SettingsBridge`).
+//! Ported from Taijie's `scripts/taijie-settings`: the left side is the page list and search; the right side holds the current page's groups, one card per group, one setting per row;
+//! changes take effect and are written to file at once; a "已保存" (saved) note appears at the bottom right.
 //!
-//! 对外接口(别的模块只用这一个):
-//! - `request_open(page)`:打开设置面板(来自前端的 `OpenSettings`,或工具栏的齿轮)。可从任意线程调用。页面 id 不认识就打开第一页。
+//! External interface (other modules use only this one):
+//! - `request_open(page)`: opens the settings panel (from the frontend's `OpenSettings`, or the toolbar's gear). Can be called from any thread. An unknown page id opens the first page.
 //!
-//! ## 页面和设置项(`pages()`)
+//! ## Pages and settings (`pages()`)
 //!
-//! | 页面 | 设置项 | 存在哪里 |
+//! | Page | Settings | Where it is stored |
 //! | --- | --- | --- |
-//! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、上屏后缀开关和内容、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的设置文件,见 `settings.rs` 的表;环境变量优先 |
-//! | `pinyin` 拼音输入 | 引擎方案(五个内置方案,一键换一组拼音引擎,卡片上写实验里的命中率、延迟和缺哪几路,链接到文档;决策 0039) | 写 `pinyin-engines` 文件(同下面的逐个开关),`profiles.rs` 是方案表 |
-//! | | 拼音引擎(Gateway 里有拼音能力的后端各一个开关,至少留一个;改了下一段组合生效,决策 0025) | `pinyin-engines` 文件或 `PINSHUO_PINYIN_ENGINES`,写法同 `speech-engines` |
-//! | | 输入方式:原位输入(默认)或面板输入(拼音自动切块,在卡片上点字修改,决策 0046) | `pinyin-input` 文件(`classic`/`panel`),前端每段组合开始前重读,下一段输入生效 |
-//! | | 候选窗样式:拼说自己的候选卡片(默认)或系统自带的候选窗 | `candidate-ui` 文件(`custom`/`system`),前端每次发卡片前重读,下一次按键生效 |
-//! | | 候选卡片配色:主题(跟随系统,或黛青、靛蓝、琥珀、胭脂、苔绿五套,每套深浅成对,样张点选)、明暗(跟随系统、浅色、深色) | `candidate-theme`、`candidate-scheme` 文件;辅助进程自己读(`theme.rs`),卡片每次出现时重读,下一次按键生效 |
-//! | `vocabulary` 词表 | 语音热词(标签,可增删、批量添加、筛选)、语音术语(正确写法加几个误识别写法,可整条删或逐个删)、词表文件夹(只读) | 词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`(`PINSHUO_VOCABULARY_DIR` 或 `$XDG_DATA_HOME/pinshuo/vocabulary`,同 Gateway 和命令行);读写规则在 `pinshuo-config`,面板自己的整理在 `vocabulary_panel.rs`;不连 Gateway,Gateway 按修改时间重读,下一段语音生效(决策 0043) |
-//! | `maintenance` 引擎维护 | 定时重启:重启时刻(本机时间 `HH:MM`,逗号分隔,最多四个,留空 = 不定时重启)、参与的引擎(留空 = 全部接入了监督程序的)。决策 0051 | `engine-restart-times`、`engine-restart-engines` 文件;Gateway 只读挂载配置目录,约十秒内重读,到点逐个重启 |
-//! | `toolbar` 悬浮工具栏 | 显示悬浮工具栏 | `toolbar` 文件,改了立刻通知工具栏(`toolbar::set_enabled`) |
-//! | `shortcuts` 快捷键 | "按住说话"的键可以从一组键里选(`VOICE_KEY_CHOICES`);Esc、多路识别选择卡的键、拼音的键、工具栏、设置窗口自己的键只读 | 按住说话的键写 `voice-key` 文件(前端每次按键最多隔一秒再读一次,改了不用重启);环境变量优先;其余不存 |
-//! | `general` 通用 | 只读:配置文件夹、正在生效的环境变量覆盖 | 不存 |
+//! | `voice` Voice input | Panel size; speech engines (one switch per backend with speech capability in the Gateway; when the Gateway is unreachable, the six common ones are shown first, see below); position; which screen (click the screen map to set the priority order); commit-suffix switch and content; start/done sound switches; sound timbre (nine kinds); volume (three levels); changing timbre or volume plays a preview | Settings files in `~/.config/pinshuo/`, see the table in `settings.rs`; environment variables take precedence |
+//! | `pinyin` Pinyin input | Engine profiles (five built-in profiles; one click swaps in a whole set of pinyin engines; cards show the hit rate and latency from experiments, which engines are missing, and a link to the docs; decision 0039) | Writes the `pinyin-engines` file (same as the per-engine switches below); `profiles.rs` is the profile table |
+//! | | Pinyin engines (one switch per backend with pinyin capability in the Gateway; at least one must stay on; changes take effect at the next composition, decision 0025) | `pinyin-engines` file or `PINSHUO_PINYIN_ENGINES`, same format as `speech-engines` |
+//! | | Input mode: in-place input (default) or panel input (pinyin is split into blocks automatically; characters are edited by clicking on the card, decision 0046) | `pinyin-input` file (`classic`/`panel`); the frontend rereads it before each composition, taking effect at the next input |
+//! | | Candidate window style: Pinshuo's own candidate card (default) or the system's candidate window | `candidate-ui` file (`custom`/`system`); the frontend rereads it before each card is sent, taking effect at the next keypress |
+//! | | Candidate card colors: theme (follow system, or one of the five themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, each with a light and dark pair, picked from swatches) and light/dark mode (follow system, light, dark) | `candidate-theme` and `candidate-scheme` files; the helper process reads them itself (`theme.rs`), rereading each time a card appears, taking effect at the next keypress |
+//! | `vocabulary` Vocabulary | Voice hotwords (tags; add, remove, batch add, filter), voice terms (a correct spelling plus several misrecognized spellings; delete a whole entry or one spelling at a time), vocabulary folder (read-only) | `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory (`PINSHUO_VOCABULARY_DIR` or `$XDG_DATA_HOME/pinshuo/vocabulary`, same as the Gateway and command line); read/write rules are in `pinshuo-config`, the panel's own tidying is in `vocabulary_panel.rs`; does not connect to the Gateway, which rereads on modification time, taking effect at the next voice input (decision 0043) |
+//! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
+//! | `toolbar` Floating toolbar | Show the floating toolbar | `toolbar` file; the toolbar is notified at once on change (`toolbar::set_enabled`) |
+//! | `shortcuts` Shortcuts | The "hold to talk" key can be chosen from a set of keys (`VOICE_KEY_CHOICES`); Esc, the multi-engine choice card's keys, the pinyin keys, the toolbar and the settings window's own keys are read-only | The hold-to-talk key is written to the `voice-key` file (the frontend rereads it at most one second after each keypress, so no restart is needed); environment variables take precedence; the rest are not stored |
+//! | `general` General | Read-only: config folder, environment variable overrides currently in effect | Not stored |
 //!
-//! 识别引擎开关(`speech-engines` 文件或 `PINSHUO_SPEECH_ENGINES`)是拼说的写法:没有偏好时 Gateway 用它配置的全部引擎,
-//! 关掉几个就只用剩下的,至少留一个;Gateway 的 `speech_engines` 里没写的引擎打开了也不会出现。
-//! 开关列表来自前端发给辅助进程的 `ServiceOverview`(`apply_overview`):Gateway 在线时取其中声明了语音能力的后端,按 Gateway 的顺序;
-//! Gateway 断开不会让开关消失(保留最后一次的列表),一次也没收到过就用固定的六个(`settings::SPEECH_ENGINE_IDS`)。
-//! 文件里面板上没有的 id 保留在后面。注意:`ServiceOverview` 只发给报告了托盘功能的辅助进程(`HelperFeatures.tray`)。
-//! 台阶有而这里没有的:English Practice、使用统计(拼说没有这两项功能)。见 `docs/ui-parity-taijie.md`。
+//! Speech engine switches (the `speech-engines` file or `PINSHUO_SPEECH_ENGINES`) follow Pinshuo's convention: with no preference, the Gateway uses all the engines it is configured with,
+//! turning some off leaves only the rest, and at least one must stay on; an engine not listed in the Gateway's `speech_engines` will not appear even if turned on.
+//! The switch list comes from the `ServiceOverview` the frontend sends the helper process (`apply_overview`): while the Gateway is online, it takes the backends that declare speech capability, in the Gateway's order;
+//! a Gateway disconnect does not make the switches disappear (the last list is kept); if none has ever been received, the fixed six (`settings::SPEECH_ENGINE_IDS`) are used.
+//! IDs in the file that are not on the panel are kept at the end. Note: `ServiceOverview` is only sent to helper processes that report the tray feature (`HelperFeatures.tray`).
+//! Features Taijie has but this panel does not: English Practice and usage statistics (Pinshuo has neither). See `docs/ui-parity-taijie.md`.
 //!
-//! ## 结构
+//! ## Structure
 //!
-//! - `pages()`:注册表(页面 → 组 → 项,控件种类 `choice` 分段选择、`switch` 开关、`screens` 屏幕图、`info` 只读文字、`shortcut` 键帽行),
-//!   用 JSON 交给 QML。纯数据。
-//! - `Model`:当前值、环境变量覆盖、屏幕列表、提示文字;读文件、校验、写文件。**不依赖 Qt**,有单元测试。
-//!   写入以外的副作用(通知工具栏、试听、"已保存"闪一下)不在 `Model` 里做,而是作为 `Effect` 返回,桥来执行。
-//! - `SettingsBridge`:把 `Model` 的状态以 JSON 属性交给 QML,把 QML 的操作(`setValue`、`toggleScreen`……)交给 `Model`。
+//! - `pages()`: the registry (page → group → item; control kinds `choice` segmented choice, `switch` toggle, `screens` screen map, `info` read-only text, `shortcut` key-cap row),
+//!   handed to QML as JSON. Pure data.
+//! - `Model`: current values, environment variable overrides, screen list, hint text; reads files, validates, writes files. **Does not depend on Qt**; has unit tests.
+//!   Side effects other than writing (notifying the toolbar, previewing a sound, flashing "已保存") are not done in `Model`; they are returned as `Effect` values for the bridge to run.
+//! - `SettingsBridge`: passes `Model`'s state to QML as JSON properties, and passes QML's actions (`setValue`, `toggleScreen`, ...) to `Model`.
 //!
-//! ## 快照模式(给测试和肉眼检查)
+//! ## Snapshot mode (for tests and visual checks)
 //!
-//! `--settings-snapshot <目录>`(或环境变量 `PINSHUO_UI_SETTINGS_SNAPSHOT`):设置窗口自己显示出来,依次渲染每一页、搜索、一次改动,
-//! 把 PNG 和每张图对应的状态(JSON)写进目录,最后写一个 `done` 文件。这个模式**不碰真实配置**:读写 `<目录>/config/`,不试听;
-//! 环境变量覆盖照常看(可以测"来自环境变量"的提示)。`--sample-screens`(或 `PINSHUO_UI_SAMPLE_SCREENS`)用三块虚构的屏幕,
-//! 在只有一块屏幕的机器上也能看到屏幕图。注意:没有 `--listen` 时辅助进程会占用真实的套接字,快照要和 `--listen <临时路径>` 一起用。
+//! `--settings-snapshot <dir>` (or the environment variable `PINSHUO_UI_SETTINGS_SNAPSHOT`): the settings window shows itself, rendering each page, a search and one change in turn,
+//! writing the PNGs and the state for each image (JSON) into the directory, and finally a `done` file. This mode **does not touch the real config**: it reads and writes `<dir>/config/` and does not preview sounds;
+//! environment variable overrides still show (so the "from environment variable" hint can be tested). `--sample-screens` (or `PINSHUO_UI_SAMPLE_SCREENS`) uses three made-up screens,
+//! so the screen map can be seen on a machine with only one screen. Note: without `--listen` the helper process takes over the real socket, so snapshots must be used together with `--listen <temp path>`.
 
 use core::pin::Pin;
 use std::collections::{BTreeMap, HashMap};
@@ -86,50 +86,50 @@ pub mod qobject {
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
         type SettingsBridge = super::SettingsBridgeRust;
 
-        /// QML 根对象创建完成后调用一次。
+        /// Called once after the QML root object is created.
         #[qinvokable]
         fn start(self: Pin<&mut SettingsBridge>);
 
-        /// 重新读文件、屏幕和提示(窗口每次打开时调用)。`screens` 是 QML 看到的屏幕:`[{name,x,y,width,height}]`。
+        /// Rereads files, screens and hints (called each time the window opens). `screens` is the screens as QML sees them: `[{name,x,y,width,height}]`.
         #[qinvokable]
         fn reload(self: Pin<&mut SettingsBridge>, screens: &QString);
 
-        /// 用户改了一个开关或分段选择。
+        /// The user changed a switch or segmented choice.
         #[qinvokable]
         #[cxx_name = "setValue"]
         fn set_value(self: Pin<&mut SettingsBridge>, key: &QString, value: &QString);
 
-        /// 屏幕图上点了一块屏幕:加进优先顺序或拿出来。
+        /// A screen was clicked on the screen map: add it to the priority order, or remove it.
         #[qinvokable]
         #[cxx_name = "toggleScreen"]
         fn toggle_screen(self: Pin<&mut SettingsBridge>, number: i32);
 
-        /// 优先顺序里某一项上的 ✕。
+        /// The ✕ on one item in the priority order.
         #[qinvokable]
         #[cxx_name = "removeScreenToken"]
         fn remove_screen_token(self: Pin<&mut SettingsBridge>, index: i32);
 
-        /// 恢复默认:空的优先顺序,由系统决定。
+        /// Restore the default: an empty priority order, left to the system.
         #[qinvokable]
         #[cxx_name = "clearScreens"]
         fn clear_screens(self: Pin<&mut SettingsBridge>);
 
-        /// 词表页:往热词(`hotwords`)或术语(`terms`)里加一条。术语的 `first` 是正确写法、`second` 是误识别写法(几个用逗号或 | 分隔);热词只用 `first`。
+        /// Vocabulary page: add an entry to hotwords (`hotwords`) or terms (`terms`). For a term, `first` is the correct spelling and `second` the misrecognized spellings (several, separated by commas or |); a hotword uses only `first`.
         #[qinvokable]
         #[cxx_name = "vocabAdd"]
         fn vocab_add(self: Pin<&mut SettingsBridge>, key: &QString, first: &QString, second: &QString);
 
-        /// 词表页:删一条。术语的 `sub` 非空时只删这个误识别写法,空就整条删。
+        /// Vocabulary page: delete an entry. For a term, if `sub` is non-empty only that misrecognized spelling is deleted; if empty, the whole entry is deleted.
         #[qinvokable]
         #[cxx_name = "vocabRemove"]
         fn vocab_remove(self: Pin<&mut SettingsBridge>, key: &QString, id: &QString, sub: &QString);
 
-        /// 词表页:批量添加,一行一条;整体校验,有错就一条都不写。
+        /// Vocabulary page: batch add, one entry per line; validated as a whole, and if any line is wrong, nothing is written.
         #[qinvokable]
         #[cxx_name = "vocabImport"]
         fn vocab_import(self: Pin<&mut SettingsBridge>, key: &QString, text: &QString);
 
-        /// 快照模式:往快照目录写一个文件(名字不能带路径)。
+        /// Snapshot mode: writes a file into the snapshot directory (the name must not contain a path).
         #[qinvokable]
         #[cxx_name = "writeSnapshotFile"]
         fn write_snapshot_file(self: &SettingsBridge, name: &QString, text: &QString);
@@ -139,7 +139,7 @@ pub mod qobject {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 注册表
+// Registry
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,13 +150,13 @@ pub enum Control {
     Screens,
     Info,
     Shortcut,
-    /// 候选卡片的主题:一排样张(每套主题深浅各一张),点一张就选它。值是 `theme::CARD_THEMES` 的 id 或 `system`。
+    /// Candidate card theme: a row of swatches (one light and one dark per theme); click one to pick it. The value is an id from `theme::CARD_THEMES` or `system`.
     Themes,
-    /// 拼音引擎方案:一排卡片(名字、引擎、实验里测到的指标、缺哪几路),点一张就换成这一组引擎(`profiles.rs`)。
-    /// 值是方案的 id,当前列表不是任何方案时是 `custom`;卡片数据在 `Entry::extra`。
+    /// Pinyin engine profile: a row of cards (name, engines, metrics measured in experiments, which are missing); click one to switch to that set of engines (`profiles.rs`).
+    /// The value is the profile's id; when the current list matches no profile it is `custom`; card data is in `Entry::extra`.
     Profiles,
-    /// 可增删的列表(词表页的热词和术语):输入框、添加、批量添加、筛选、每条带删除。值是 JSON 文本(`vocabulary_panel::lists_json`),
-    /// 控件自己的文案在 `Entry::extra`。
+    /// Add/remove list (the hotwords and terms on the vocabulary page): input box, add, batch add, filter, and a delete on each row. The value is JSON text (`vocabulary_panel::lists_json`),
+    /// the control's own text is in `Entry::extra`.
     List,
 }
 
@@ -181,24 +181,24 @@ pub struct Entry {
     pub key: String,
     pub label: String,
     pub control: Control,
-    /// 环境变量名(会覆盖文件里的值);空表示没有。
+    /// Environment variable name (overrides the value in the file); empty means none.
     pub env: &'static str,
     pub desc: String,
-    /// 搜索用的关键词(中英文、同义词)。
+    /// Search keywords (Chinese and English, synonyms).
     pub keywords: String,
-    /// 选择下面的示意图:`voice-size`、`voice-position`,或空。
+    /// Which diagram to show below the choice: `voice-size`, `voice-position`, or empty.
     pub preview: &'static str,
     pub choices: Vec<(String, String)>,
-    /// 开关前的小圆点颜色(空表示没有)。
+    /// Color of the small dot before the switch (empty means none).
     pub color: &'static str,
-    /// 控件自己的数据(JSON,`Null` 表示没有),原样交给 QML:`Profiles` 的方案卡片和文档链接。
+    /// The control's own data (JSON; `Null` means none), passed to QML as-is: the `Profiles` profile cards and documentation links.
     pub extra: Value,
 }
 
 #[derive(Clone, Debug)]
 pub struct Group {
     pub title: String,
-    /// 组名下面的说明(空表示没有)。
+    /// Note under the group name (empty means none).
     pub note: String,
     pub entries: Vec<Entry>,
 }
@@ -223,8 +223,8 @@ fn entry(key: &str, label: &str, control: Control, env: &'static str, desc: &str
     Entry { key: key.into(), label: label.into(), control, env, desc: desc.into(), keywords: keywords.into(), preview: "", choices: Vec::new(), color: "", extra: Value::Null }
 }
 
-/// 已知识别引擎的开关文案:(id, 名字, 搜索词, 说明)。固定列表(`settings::SPEECH_ENGINE_IDS`)里的 id 都在这里;
-/// 其余能从 Gateway 的后端里认出的引擎(例如 sogou)也可以在这里写文案,没写的用 `engine_copy` 兜底。
+/// Switch text for known speech engines: (id, name, search terms, description). Every id in the fixed list (`settings::SPEECH_ENGINE_IDS`) is here;
+/// other engines recognized among the Gateway's backends (e.g. sogou) may also have text here; those without fall back to `engine_copy`.
 const ENGINE_SWITCHES: [(&str, &str, &str, &str); 7] = [
     ("doubao", "豆包识别", "豆包 doubao", "语音识别用豆包。"),
     ("xunfei", "讯飞识别", "讯飞 xunfei", "语音识别用讯飞。"),
@@ -235,7 +235,7 @@ const ENGINE_SWITCHES: [(&str, &str, &str, &str); 7] = [
     ("sogou", "搜狗识别", "搜狗 sogou 语音助手 云端 联网", "语音识别用搜狗语音助手，要联网做云端识别。"),
 ];
 
-/// 一路引擎开关的文案:已知的用表里的,Gateway 里新登记的、表里没有的用 id 兜底(显示名和颜色同 `engines::describe`)。
+/// Text for one engine switch: known ones use the table; ones newly registered in the Gateway and not in the table fall back to the id (display name and color as in `engines::describe`).
 fn engine_copy(id: &str) -> (String, String, String) {
     match ENGINE_SWITCHES.iter().find(|(known, ..)| *known == id) {
         Some((_, label, words, desc)) => (label.to_string(), words.to_string(), desc.to_string()),
@@ -243,12 +243,12 @@ fn engine_copy(id: &str) -> (String, String, String) {
     }
 }
 
-/// 没拿到 Gateway 的后端时面板显示的引擎:固定的六个。
+/// Engines the panel shows when no Gateway backends have been received: the fixed six.
 fn fallback_engines() -> Vec<String> {
     settings::SPEECH_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
 }
 
-/// 已知拼音后端的开关文案:(id, 名字, 搜索词, 说明)。没写的后端用 `pinyin_engine_copy` 兜底。
+/// Switch text for known pinyin backends: (id, name, search terms, description). Backends not written here fall back to `pinyin_engine_copy`.
 const PINYIN_ENGINE_SWITCHES: [(&str, &str, &str, &str); 4] = [
     ("doubao", "豆包拼音", "豆包 doubao", "拼音候选里用豆包。"),
     ("sogou", "搜狗拼音", "搜狗 sogou", "拼音候选里用搜狗。"),
@@ -263,7 +263,7 @@ fn pinyin_engine_copy(id: &str) -> (String, String, String) {
     }
 }
 
-/// 没拿到 Gateway 的后端时面板显示的拼音后端。
+/// Pinyin backends the panel shows when no Gateway backends have been received.
 fn fallback_pinyin_engines() -> Vec<String> {
     settings::PINYIN_ENGINE_IDS.iter().map(|s| s.to_string()).collect()
 }
@@ -273,7 +273,7 @@ const PROFILE_GROUP_NOTE: &str = "每个方案是一组引擎，同时问它们�
 const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一个，改了下一段拼音组合就生效。Gateway 只配了一个后端、或没列出的后端，这里的开关不起作用；连不上 Gateway 时先显示常见的几个。";
 
 const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同一份。拼音写在行尾也认得,但识别时只用词本身。";
-/// 找不到词表目录时词表文件夹那一行写的话,以及添加、删除被拒绝时的原因。
+/// Text the vocabulary folder row shows when the vocabulary directory cannot be found, and the reasons adds and deletes are refused.
 const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";
 const TERMS_GROUP_NOTE: &str = "同一个误识别写法对应了两个不同的正确写法时,Gateway 对它不做替换,添加时会提醒。";
 
@@ -281,17 +281,17 @@ const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个�
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
-/// 拼音输入方式:第一项是默认值。值与 `frontends/core/src/pinyin_input.rs` 认的一致(决策 0046)。
+/// Pinyin input modes: the first item is the default. Values match those recognized by `frontends/core/src/pinyin_input.rs` (decision 0046).
 const PINYIN_INPUT_CHOICES: [(&str, &str); 2] = [("classic", "原位输入"), ("panel", "面板输入")];
-/// 候选窗样式:第一项是默认值。值与 `frontends/core/src/candidate_ui.rs` 认的一致。
+/// Candidate window styles: the first item is the default. Values match those recognized by `frontends/core/src/candidate_ui.rs`.
 const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
-/// 候选卡片配色的明暗:第一项是默认值。
+/// Light/dark for candidate card colors: the first item is the default.
 const CARD_SCHEME_CHOICES: [(&str, &str); 3] = [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")];
 const VOLUME_LABELS: [(&str, &str); 3] = [("low", "低"), ("medium", "中"), ("high", "高")];
 
-/// "按住说话"键能选的键:(X11 键名,显示的名字)。键名就是写进 `voice-key` 文件、前端(fcitx5 的 `keySymFromString`、
-/// IBus 的 `ibus_keyval_from_name`)认的名字;第一项是默认值。都是平时不单独用的键,不会和打字冲突;
-/// 文件里手写别的有效键名也行,面板里显示原样的名字、不选中任何一项。
+/// Keys selectable for the "hold to talk" key: (X11 key name, displayed name). The key name is what is written to the `voice-key` file and recognized by the frontend (fcitx5's `keySymFromString`,
+/// IBus's `ibus_keyval_from_name`); the first item is the default. These are keys not normally used alone, so they will not conflict with typing;
+/// other valid key names written by hand in the file also work; the panel shows the name as-is and selects no item.
 const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
     ("Alt_R", "右 Alt"),
     ("Control_R", "右 Ctrl"),
@@ -303,8 +303,8 @@ const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
     ("F13", "F13"),
 ];
 
-/// 快捷键页:(组名, [(键 id, 键帽文字, 名称, 说明)])。键帽文字里 `+` 连接组合键,` / ` 分隔可以互换的几个键。
-/// 内容取自 `frontends/core` 的实际按键处理(`voice.rs`、`pinyin.rs`)。
+/// Shortcuts page: (group name, [(key id, key-cap text, name, description)]). In key-cap text `+` joins a key combination, and ` / ` separates interchangeable keys.
+/// Content is taken from the actual key handling in `frontends/core` (`voice.rs`, `pinyin.rs`).
 type ShortcutRow = (&'static str, &'static str, &'static str, &'static str);
 const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
@@ -351,23 +351,23 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     ),
 ];
 
-/// 主题选择能选的值:`system` 在前,后面是五套主题的 id。
+/// Values the theme choice can take: `system` first, followed by the ids of the five themes.
 fn theme_ids() -> Vec<&'static str> {
     std::iter::once(theme::THEME_SYSTEM).chain(theme::CARD_THEMES.iter().map(|t| t.id)).collect()
 }
 
-/// 全部页面。顺序就是左边页面列表的顺序。
+/// All pages. The order is the order of the page list on the left.
 pub fn pages() -> Vec<Page> {
     pages_for(&fallback_engines())
 }
 
-/// 注册表,识别引擎开关按 `engines` 生成(Gateway 里有语音能力的后端,或固定列表)。
+/// The registry; speech engine switches are generated from `engines` (backends with speech capability in the Gateway, or the fixed list).
 pub fn pages_for(engines: &[String]) -> Vec<Page> {
     pages_with(engines, &fallback_pinyin_engines(), false)
 }
 
-/// 同上,拼音后端的开关也按 `pinyin_engines` 生成(Gateway 里有拼音能力的后端,或固定列表)。
-/// `gateway_known` 是这份列表是否来自 Gateway:不是的话方案卡片不说"缺哪几路"(固定列表只是常见后端)。
+/// Likewise, pinyin backend switches are generated from `pinyin_engines` (backends with pinyin capability in the Gateway, or the fixed list).
+/// `gateway_known` says whether this list comes from the Gateway; if not, profile cards do not say "which are missing" (the fixed list is only common backends).
 pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: bool) -> Vec<Page> {
     let mut voice_size = entry(
         "size",
@@ -554,7 +554,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         .map(|id| {
             let (label, words, desc) = engine_copy(id);
             let mut e = entry(&format!("engine_{id}"), &label, Control::Switch, settings::SPEECH_ENGINES_ENV, &desc, &format!("语音 识别 引擎 开关 多路 对比 {words} engine switch"));
-            e.color = engines::describe(id).1; // 和多路识别的通道同一套颜色
+            e.color = engines::describe(id).1; // same colors as the multi-engine channels
             e
         })
         .collect();
@@ -566,7 +566,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         .map(|id| {
             let (label, words, desc) = pinyin_engine_copy(id);
             let mut e = entry(&format!("pinyin_engine_{id}"), &label, Control::Switch, settings::PINYIN_ENGINES_ENV, &desc, &format!("拼音 引擎 后端 开关 启用 禁用 多路 {words} pinyin engine switch"));
-            e.color = engines::describe(id).1; // 和候选卡片里各路的颜色同一套
+            e.color = engines::describe(id).1; // same colors as each channel on the candidate card
             e
         })
         .collect();
@@ -677,7 +677,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     ]
 }
 
-/// 注册表的 JSON(QML 用)。
+/// The registry as JSON (for QML).
 pub fn pages_json() -> Value {
     pages_json_for(&fallback_engines())
 }
@@ -718,10 +718,10 @@ fn all_entries_with(engines: &[String], pinyin_engines: &[String], gateway_known
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 屏幕偏好
+// Screen preference
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// 一块已连接的屏幕,编号从 1 起(与 `--list-screens` 同一套)。
+/// A connected screen, numbered from 1 (same numbering as `--list-screens`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenRow {
     pub number: usize,
@@ -742,13 +742,13 @@ struct RawScreen {
     height: i32,
 }
 
-/// QML 报来的屏幕(JSON),编号按给出的顺序,第一块是主屏。读不懂是空列表。
+/// Screens reported by QML (JSON), numbered in the order given; the first is the primary screen. Unreadable input gives an empty list.
 pub fn screens_from_json(text: &str) -> Vec<ScreenRow> {
     let raw: Vec<RawScreen> = serde_json::from_str(text).unwrap_or_default();
     raw.into_iter().enumerate().map(|(i, s)| ScreenRow { number: i + 1, name: s.name, x: s.x, y: s.y, width: s.width, height: s.height, primary: i == 0 }).collect()
 }
 
-/// 三块虚构的屏幕(与台阶的 `--sample-screens` 相同),在只有一块屏幕的机器上看屏幕图。
+/// Three made-up screens (same as Taijie's `--sample-screens`), for viewing the screen map on a machine with only one screen.
 pub fn sample_screens() -> Vec<ScreenRow> {
     let mk = |number, name: &str, x, y, width, height| ScreenRow { number, name: name.into(), x, y, width, height, primary: number == 1 };
     vec![mk(1, "DP-1", 0, 0, 2560, 1440), mk(2, "HDMI-A-1", 2560, 180, 1920, 1080), mk(3, "eDP-1", -1920, 360, 1920, 1080)]
@@ -758,7 +758,7 @@ fn token_matches(token: &str, row: &ScreenRow) -> bool {
     token == row.name || (!token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) && token.parse::<usize>().ok() == Some(row.number))
 }
 
-/// {屏幕编号: 第一个点到它的偏好项的位置(从 1 起)};没人点到的屏幕不在里面。
+/// {screen number: position (from 1) of the first preference item that points to it}; screens nobody has clicked are not included.
 pub fn screen_ranks(tokens: &[String], rows: &[ScreenRow]) -> HashMap<usize, usize> {
     let mut ranks = HashMap::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -771,7 +771,7 @@ pub fn screen_ranks(tokens: &[String], rows: &[ScreenRow]) -> HashMap<usize, usi
     ranks
 }
 
-/// 偏好里的每一项:下标、原文、有没有连着的屏幕对得上、显示的文字(对得上的显示屏幕名,所以数字读作 DP-1)。
+/// Each item in the preference: index, original text, whether it matches a connected screen, and the displayed text (a match shows the screen name, so a number reads as DP-1).
 pub fn preference_chips(tokens: &[String], rows: &[ScreenRow]) -> Vec<Value> {
     tokens
         .iter()
@@ -788,8 +788,8 @@ pub fn preference_chips(tokens: &[String], rows: &[ScreenRow]) -> Vec<Value> {
         .collect()
 }
 
-/// 点了第 `number` 块屏幕之后的偏好文字:偏好里点到它的就拿出来(所有对得上的项),否则按名字加在最后(换了接口位置还是同一块)。
-/// 对不上任何已连接屏幕的项原样保留。
+/// The preference text after screen `number` was clicked: if the preference already points at it, remove those (all matching items); otherwise add it by name at the end (still the same screen after the port changes).
+/// Items matching no connected screen are kept as-is.
 pub fn toggle_screen(text: &str, rows: &[ScreenRow], number: usize) -> String {
     let Some(row) = rows.iter().find(|r| r.number == number) else { return text.to_owned() };
     let mut tokens = settings::parse_preference(text);
@@ -801,7 +801,7 @@ pub fn toggle_screen(text: &str, rows: &[ScreenRow], number: usize) -> String {
     tokens.join(",")
 }
 
-/// 去掉偏好里第 `index` 项后的文字(没有这一项就不变)。
+/// The text with preference item `index` removed (unchanged if there is no such item).
 pub fn remove_token(text: &str, index: usize) -> String {
     let mut tokens = settings::parse_preference(text);
     if index < tokens.len() {
@@ -811,24 +811,24 @@ pub fn remove_token(text: &str, index: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 模型
+// Model
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// 环境变量(只取 `PINSHUO_` 开头的)。测试里传一张表,不碰进程环境。
+/// Environment variables (only those starting with `PINSHUO_`). Tests pass a table and do not touch the process environment.
 pub type Env = HashMap<String, String>;
 
 pub fn process_env() -> Env {
     std::env::vars().filter(|(k, _)| k.starts_with("PINSHUO_")).collect()
 }
 
-/// 改动之后要由调用方做的事。
+/// Things the caller must do after a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// 闪一下"已保存"。
+    /// Flash "已保存" (saved).
     Applied,
-    /// 悬浮工具栏的开关变了。
+    /// The floating toolbar switch changed.
     Toolbar(bool),
-    /// 按当前的音色和音量试听。
+    /// Preview with the current timbre and volume.
     Preview,
 }
 
@@ -842,28 +842,28 @@ fn display_path(path: &Path) -> String {
 
 pub struct Model {
     base: Option<PathBuf>,
-    /// 词表目录(热词、语音术语);`None` 是找不到(Windows 上没设 `PINSHUO_VOCABULARY_DIR`),词表页只读。
+    /// Vocabulary directory (hotwords, voice terms); `None` means not found (on Windows, `PINSHUO_VOCABULARY_DIR` is not set), and the vocabulary page is read-only.
     vocabulary: Option<PathBuf>,
     env: Env,
-    /// 用虚构的屏幕(`--sample-screens`);这时 QML 报来的屏幕被忽略。
+    /// Use made-up screens (`--sample-screens`); in this case screens reported by QML are ignored.
     sample: bool,
     entries: Vec<Entry>,
-    /// 面板上显示开关的识别引擎,按显示顺序:Gateway 里有语音能力的后端,或固定列表。
+    /// Speech engines whose switches the panel shows, in display order: backends with speech capability in the Gateway, or the fixed list.
     engines: Vec<String>,
-    /// 面板上显示开关的拼音后端,按显示顺序:Gateway 里有拼音能力的后端,或固定列表。
+    /// Pinyin backends whose switches the panel shows, in display order: backends with pinyin capability in the Gateway, or the fixed list.
     pinyin_engines: Vec<String>,
-    /// `pinyin_engines` 是不是来自 Gateway(false 是固定列表,方案卡片不据此说缺哪几路)。
+    /// Whether `pinyin_engines` comes from the Gateway (false means the fixed list; profile cards then do not say which are missing).
     pinyin_known: bool,
     values: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     connected: Vec<ScreenRow>,
     notice: String,
-    /// 上一次改动失败或被拒绝(决定状态条是红的,直到下一次改动成功)。
+    /// The last change failed or was refused (this makes the status bar red until the next successful change).
     failed: bool,
 }
 
 impl Model {
-    /// 没有词表目录的模型(测试用;词表页的测试用 `with_vocabulary`)。
+    /// A model without a vocabulary directory (for tests; vocabulary page tests use `with_vocabulary`).
     #[cfg(test)]
     pub fn new(base: Option<PathBuf>, env: Env, sample: bool) -> Model {
         Model::with_vocabulary(base, None, env, sample)
@@ -889,7 +889,7 @@ impl Model {
         model
     }
 
-    /// 换一份识别引擎列表(Gateway 的后端变了)。列表没变返回 false;变了就重建设置项、重读值,返回 true。
+    /// Replace the speech engine list (the Gateway's backends changed). Returns false if the list is unchanged; if it changed, rebuilds the settings items, rereads the values, and returns true.
     pub fn set_engines(&mut self, engines: Vec<String>) -> bool {
         if engines.is_empty() || engines == self.engines {
             return false;
@@ -900,7 +900,7 @@ impl Model {
         true
     }
 
-    /// 换一份拼音后端列表(Gateway 的后端变了),规则同 `set_engines`。
+    /// Replace the pinyin backend list (the Gateway's backends changed); same rules as `set_engines`.
     pub fn set_pinyin_engines(&mut self, pinyin_engines: Vec<String>) -> bool {
         if pinyin_engines.is_empty() || (self.pinyin_known && pinyin_engines == self.pinyin_engines) {
             return false;
@@ -912,12 +912,12 @@ impl Model {
         true
     }
 
-    /// 面板的页面注册表(识别引擎和拼音后端的开关都按当前列表)。
+    /// The panel's page registry (the speech engine and pinyin backend switches both follow the current lists).
     pub fn pages_json(&self) -> Value {
         pages_json_with(&self.engines, &self.pinyin_engines, self.pinyin_known)
     }
 
-    /// 拼音后端的偏好,规则同 `engine_preference`(环境变量 `PINSHUO_PINYIN_ENGINES` 优先,否则 `pinyin-engines` 文件)。
+    /// Pinyin backend preference; same rules as `engine_preference` (the environment variable `PINSHUO_PINYIN_ENGINES` takes precedence, otherwise the `pinyin-engines` file).
     fn pinyin_preference(&self) -> (Option<Vec<String>>, bool) {
         match self.env_var(settings::PINYIN_ENGINES_ENV).map(settings::parse_pinyin_engines).filter(|list| !list.is_empty()) {
             Some(list) => (Some(list), true),
@@ -925,8 +925,8 @@ impl Model {
         }
     }
 
-    /// 识别引擎的偏好:环境变量(解析后不空才算)优先,否则文件;都没有是 None(= Gateway 配置的全部引擎)。
-    /// 第二项是它是不是来自环境变量。
+    /// Speech engine preference: the environment variable takes precedence (only if non-empty after parsing), otherwise the file; if neither exists, None (= all engines the Gateway is configured with).
+    /// The second item says whether it comes from the environment variable.
     fn engine_preference(&self) -> (Option<Vec<String>>, bool) {
         match self.env_var(settings::SPEECH_ENGINES_ENV).map(settings::parse_speech_engines).filter(|list| !list.is_empty()) {
             Some(list) => (Some(list), true),
@@ -938,7 +938,7 @@ impl Model {
         self.env.get(name).map(String::as_str)
     }
 
-    /// 一项的当前值和它是不是被环境变量覆盖着。
+    /// An item's current value and whether it is overridden by an environment variable.
     fn load(&self, entry: &Entry) -> (String, bool) {
         let base = self.base.as_deref();
         let env_set = !entry.env.is_empty() && self.env_var(entry.env).is_some_and(|v| !v.trim().is_empty());
@@ -1019,14 +1019,14 @@ impl Model {
         }
     }
 
-    /// 环境变量覆盖着的项,一行一个 `名字=值`(同一个变量只列一次);一个也没有是"没有"。
+    /// Items overridden by environment variables, one `name=value` per line (each variable listed once); if there are none, the value is "没有" (none).
     fn overrides_text(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         for entry in &self.entries {
             if entry.env.is_empty() || entry.key == "overrides" {
                 continue;
             }
-            // "是否覆盖着"和各项自己的 load 一致:无效的值(比如大小写成 huge)不算覆盖。
+            // "Is it overridden" must match each item's own load: an invalid value (e.g. the case changed to huge) does not count as an override.
             let active = self.load(entry).1;
             if active {
                 let line = format!("{}={}", entry.env, self.env_var(entry.env).unwrap_or("").trim());
@@ -1042,7 +1042,7 @@ impl Model {
         }
     }
 
-    /// 重新读文件和屏幕,清掉提示。
+    /// Rereads files and screens, and clears the hint.
     pub fn reload(&mut self) {
         self.notice.clear();
         self.failed = false;
@@ -1051,7 +1051,7 @@ impl Model {
         }
         let mut values = BTreeMap::new();
         let mut overrides = BTreeMap::new();
-        // "overrides" 要看别的项的覆盖情况,所以放在最后算。
+        // "overrides" depends on the other items' override state, so it is computed last.
         let entries = self.entries.clone();
         for entry in entries.iter().filter(|e| e.key != "overrides") {
             let (value, from_env) = self.load(entry);
@@ -1065,7 +1065,7 @@ impl Model {
         self.overrides = overrides;
     }
 
-    /// QML 看到的屏幕变了(或第一次报来)。用虚构屏幕时忽略。
+    /// The screens QML sees changed (or were reported for the first time). Ignored when made-up screens are in use.
     pub fn set_connected_screens(&mut self, rows: Vec<ScreenRow>) {
         if !self.sample {
             self.connected = rows;
@@ -1089,7 +1089,7 @@ impl Model {
         self.failed
     }
 
-    /// 当前屏幕的优先顺序文字。
+    /// The current screen priority order text.
     fn preference_text(&self) -> String {
         self.values.get("screens").cloned().unwrap_or_default()
     }
@@ -1126,19 +1126,19 @@ impl Model {
     fn fail(&mut self, key: &str, e: impl std::fmt::Display) -> Vec<Effect> {
         self.notice = format!("保存失败：{e}");
         self.failed = true;
-        eprintln!("pinshuo-ui: 设置 {key} 保存失败: {e}");
+        eprintln!("pinshuo-ui: failed to save setting {key}: {e}");
         Vec::new()
     }
 
-    /// 这次改动不能做(不是写文件失败):什么也不写,状态条说明原因。
+    /// This change cannot be made (not a file write failure): nothing is written, and the status bar explains why.
     fn refuse(&mut self, why: &str) -> Vec<Effect> {
         self.notice = why.to_owned();
         self.failed = true;
         Vec::new()
     }
 
-    /// 一路识别引擎的开关。文件里的列表(没有文件就是面板上显示的全部引擎)加上或去掉这一路,按固定顺序写回去,未知 id 保留在后面。
-    /// 环境变量设着时不写(开关显示环境变量的值);去掉以后一路都不剩就拒绝。
+    /// Switch for one speech engine. Adds or removes this engine in the file's list (with no file, it is all engines shown on the panel), writes back in fixed order, and keeps unknown ids at the end.
+    /// Not written while the environment variable is set (the switch shows the variable's value); removing the last engine is refused.
     fn set_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
         if self.engine_preference().1 {
             return self.refuse("识别引擎由环境变量 PINSHUO_SPEECH_ENGINES 决定，这里改不了；去掉环境变量后再改");
@@ -1166,7 +1166,7 @@ impl Model {
         }
     }
 
-    /// 一路拼音后端的开关:规则同 `set_engine`,写的是 `pinyin-engines`。下一段拼音组合就生效(前端每个按键都重读)。
+    /// Switch for one pinyin backend: same rules as `set_engine`, writes `pinyin-engines`. Takes effect at the next pinyin composition (the frontend rereads on every keypress).
     fn set_pinyin_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
         if self.pinyin_preference().1 {
             return self.refuse("拼音后端由环境变量 PINSHUO_PINYIN_ENGINES 决定，这里改不了；去掉环境变量后再改");
@@ -1182,7 +1182,7 @@ impl Model {
         self.save_pinyin_engines(&list)
     }
 
-    /// 把拼音后端列表写进文件,再同步各开关和方案卡片的当前值。
+    /// Writes the pinyin backend list to the file, then syncs the current values of the switches and profile cards.
     fn save_pinyin_engines(&mut self, list: &[String]) -> Vec<Effect> {
         let text = settings::format_pinyin_engines(list, &self.pinyin_engines);
         match self.write_file(settings::PINYIN_ENGINES_FILE, &format!("{text}\n")) {
@@ -1201,9 +1201,9 @@ impl Model {
         }
     }
 
-    /// 选一个内置方案:把方案的引擎列表整个写进 `pinyin-engines`(原来的列表不保留)。方案里的引擎 Gateway 没有登记也照写:
-    /// Gateway 只用偏好与已登记后端的交集,交集为空或全连不上时忽略偏好,所以不会打不出字;缺哪几路卡片上写明。
-    /// 环境变量设着时不写。
+    /// Select a built-in profile: writes the profile's whole engine list into `pinyin-engines` (the original list is not kept). Engines in the profile are written even if the Gateway has not registered them:
+    /// the Gateway only uses the intersection of the preference and registered backends, and ignores the preference when the intersection is empty or none can connect, so input is never blocked; the card states which are missing.
+    /// Not written while the environment variable is set.
     fn set_pinyin_profile(&mut self, id: &str) -> Vec<Effect> {
         let Some(profile) = profiles::find(id) else { return Vec::new() };
         if self.pinyin_preference().1 {
@@ -1212,21 +1212,21 @@ impl Model {
         self.save_pinyin_engines(&profile.engine_list())
     }
 
-    /// 词表页的两份列表(JSON)。没有词表目录或读不了是两份空的(读不了的原因写进标准错误,不进界面:名字是用户的数据,错误里没有词)。
+    /// The two vocabulary page lists (JSON). With no vocabulary directory, or when it cannot be read, both are empty (the reason for a read failure goes to stderr, not the UI: the names are user data, and the error contains no words).
     fn vocabulary_lists(&self) -> (Value, Value) {
         let Some(dir) = &self.vocabulary else { return (json!([]), json!([])) };
         let (hotwords, terms, error) = vocabulary_panel::lists_json(&pinshuo_config::vocabulary::Vocabulary::new(dir));
         if let Some(error) = error {
-            eprintln!("pinshuo-ui: 读词表失败: {error}");
+            eprintln!("pinshuo-ui: failed to read the vocabulary: {error}");
         }
         (hotwords, terms)
     }
 
-    /// 词表页上的一次写操作:没有词表目录就拒绝,否则交给 `vocabulary_panel`,再按结果更新状态条和两份列表。
+    /// One write operation on the vocabulary page: refused if there is no vocabulary directory; otherwise handed to `vocabulary_panel`, then the status bar and both lists are updated according to the result.
     fn vocabulary_edit(&mut self, op: impl FnOnce(&pinshuo_config::vocabulary::Vocabulary) -> vocabulary_panel::Outcome) -> Vec<Effect> {
         let Some(dir) = self.vocabulary.clone() else { return self.refuse(VOCAB_DIR_MISSING) };
         let outcome = op(&pinshuo_config::vocabulary::Vocabulary::new(dir));
-        // 不管成没成功都重读:删除时别处已经改过、批量添加写了一半,面板都该显示文件里现在的样子。
+        // Reread regardless of success: something elsewhere may have changed it during a delete, or a batch add may have half-written; the panel should show what is in the file now.
         let (hotwords, terms) = self.vocabulary_lists();
         self.values.insert(vocabulary_panel::HOTWORDS.into(), hotwords.to_string());
         self.values.insert(vocabulary_panel::TERMS.into(), terms.to_string());
@@ -1247,7 +1247,7 @@ impl Model {
         }
     }
 
-    /// 词表页添加一条:热词用 `first`;术语 `first` 是正确写法、`second` 是误识别写法。不认识的键什么也不做。
+    /// Vocabulary page: add an entry. Hotwords use `first`; for terms `first` is the correct spelling and `second` the misrecognized spellings. An unknown key does nothing.
     pub fn vocab_add(&mut self, key: &str, first: &str, second: &str) -> Vec<Effect> {
         match key {
             vocabulary_panel::HOTWORDS => self.vocabulary_edit(|v| vocabulary_panel::add_hotword(v, first)),
@@ -1256,7 +1256,7 @@ impl Model {
         }
     }
 
-    /// 词表页删一条:热词按词;术语按正确写法,`sub` 非空只删这个误识别写法。
+    /// Vocabulary page: delete an entry: hotwords by word; terms by correct spelling; if `sub` is non-empty, only that misrecognized spelling is deleted.
     pub fn vocab_remove(&mut self, key: &str, id: &str, sub: &str) -> Vec<Effect> {
         match key {
             vocabulary_panel::HOTWORDS => self.vocabulary_edit(|v| vocabulary_panel::remove_hotword(v, id)),
@@ -1265,7 +1265,7 @@ impl Model {
         }
     }
 
-    /// 词表页批量添加:整体校验,有错就一条都不写。
+    /// Vocabulary page: batch add: validated as a whole; if any line is wrong, nothing is written.
     pub fn vocab_import(&mut self, key: &str, text: &str) -> Vec<Effect> {
         if key != vocabulary_panel::HOTWORDS && key != vocabulary_panel::TERMS {
             return Vec::new();
@@ -1278,14 +1278,14 @@ impl Model {
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
     }
 
-    /// 用户改了一个设置。不认识的键、选项里没有的值都不处理(什么也不写)。
+    /// The user changed a setting. Unknown keys and values not among the options are not processed (nothing is written).
     pub fn set_value(&mut self, key: &str, value: &str) -> Vec<Effect> {
         let Some(entry) = self.entries.iter().find(|e| e.key == key) else { return Vec::new() };
         let valid = match entry.control {
             Control::Choice | Control::Themes | Control::Profiles => entry.choices.iter().any(|(v, _)| v == value),
             Control::Switch => value == "on" || value == "off",
             Control::Text => true,
-            // 快捷键行只有带选项的(按住说话)才能改。
+            // Only shortcut rows with options (hold to talk) can be changed.
             Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
             _ => false,
         };
@@ -1360,7 +1360,7 @@ impl Model {
             "sc_voice_key" => {
                 let result = self.write_file(settings::VOICE_KEY_FILE, &format!("{value}\n"));
                 if result.is_ok() {
-                    // 前端每次按键最多隔一秒再读这个键,所以要说清什么时候生效。
+                    // The frontend rereads this key at most one second after each keypress, so the message must say when it takes effect.
                     voice_key_notice = true;
                 }
                 result
@@ -1377,7 +1377,7 @@ impl Model {
                 self.notice = if voice_key_notice { "已保存，下一次按键就生效".into() } else { "已保存".into() };
                 self.failed = false;
                 if !self.overrides.contains_key(key) {
-                    // 环境变量覆盖着的项,生效的值还是环境变量的。
+                    // For items overridden by an environment variable, the effective value is still the variable's.
                     self.values.insert(key.to_owned(), value.to_owned());
                 }
                 let mut all = vec![Effect::Applied];
@@ -1387,7 +1387,7 @@ impl Model {
         }
     }
 
-    /// 屏幕偏好存成 `text`;环境变量覆盖着时生效的值不变。空文字就删掉文件(回到由系统决定)。
+    /// The screen preference is stored as `text`; while an environment variable overrides it, the effective value is unchanged. Empty text deletes the file (back to system-decided).
     fn save_screens(&mut self, text: &str) -> Vec<Effect> {
         let result = match self.base.as_deref() {
             None => Err("没有配置文件夹".to_owned()),
@@ -1411,7 +1411,7 @@ impl Model {
         }
     }
 
-    /// 屏幕图上点了一块屏幕。环境变量覆盖着时忽略。
+    /// A screen was clicked on the screen map. Ignored while an environment variable overrides it.
     pub fn toggle_screen(&mut self, number: usize) -> Vec<Effect> {
         if self.overrides.contains_key("screens") {
             return Vec::new();
@@ -1437,10 +1437,10 @@ impl Model {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 快照模式的参数
+// Snapshot mode arguments
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `--settings-snapshot <目录>`、`--settings-snapshot=<目录>`,或环境变量 `PINSHUO_UI_SETTINGS_SNAPSHOT`(参数优先);空串不算。
+/// `--settings-snapshot <dir>`, `--settings-snapshot=<dir>`, or the environment variable `PINSHUO_UI_SETTINGS_SNAPSHOT` (the argument takes precedence); an empty string does not count.
 pub fn snapshot_dir_from(args: &[String], env: Option<&str>) -> Option<PathBuf> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -1454,13 +1454,13 @@ pub fn snapshot_dir_from(args: &[String], env: Option<&str>) -> Option<PathBuf> 
     env.filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
-/// `--sample-screens` 或环境变量 `PINSHUO_UI_SAMPLE_SCREENS` 非空。
+/// `--sample-screens`, or the environment variable `PINSHUO_UI_SAMPLE_SCREENS` is non-empty.
 pub fn sample_screens_from(args: &[String], env: Option<&str>) -> bool {
     args.iter().any(|a| a == "--sample-screens") || env.is_some_and(|v| !v.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 桥
+// Bridge
 // ---------------------------------------------------------------------------------------------------------------------
 
 pub struct SettingsBridgeRust {
@@ -1486,7 +1486,7 @@ impl Default for SettingsBridgeRust {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let snapshot = snapshot_dir_from(&args, std::env::var("PINSHUO_UI_SETTINGS_SNAPSHOT").ok().as_deref());
         let sample = sample_screens_from(&args, std::env::var("PINSHUO_UI_SAMPLE_SCREENS").ok().as_deref());
-        // 快照模式不碰真实配置:读写快照目录里的 config/,也不试听。
+        // Snapshot mode does not touch the real config: it reads and writes config/ in the snapshot directory, and does not preview sounds.
         let base = match &snapshot {
             Some(dir) => {
                 let base = dir.join("config");
@@ -1495,20 +1495,20 @@ impl Default for SettingsBridgeRust {
             }
             None => settings::config_dir(),
         };
-        // 词表目录:快照模式读写快照目录里的 vocabulary/,否则同 Gateway 和命令行(`PINSHUO_VOCABULARY_DIR`、XDG 数据目录)。
+        // Vocabulary directory: snapshot mode reads and writes vocabulary/ in the snapshot directory; otherwise the same as the Gateway and command line (`PINSHUO_VOCABULARY_DIR`, XDG data directory).
         let vocabulary = match &snapshot {
             Some(dir) => Some(dir.join("vocabulary")),
             None => pinshuo_config::paths::vocabulary_dir(),
         };
         let mut model = Model::with_vocabulary(base, vocabulary, process_env(), sample);
-        // 辅助进程先收到过 Gateway 的状态、面板后创建:直接用已知的后端。
+        // The helper process received the Gateway state before the panel was created: use the known backends directly.
         if let Some(engines) = gateway_engines() {
             model.set_engines(engines);
         }
         if let Some(engines) = gateway_pinyin_engines() {
             model.set_pinyin_engines(engines);
         }
-        // 快照模式没有 Gateway:用环境变量给一份虚构的拼音后端列表,方案卡片才能画出"缺哪几路"。
+        // Snapshot mode has no Gateway: a made-up pinyin backend list is given via environment variable, so profile cards can show "which are missing".
         if snapshot.is_some() {
             if let Some(list) = std::env::var(SAMPLE_PINYIN_BACKENDS_ENV).ok().map(|v| settings::parse_pinyin_engines(&v)).filter(|l| !l.is_empty()) {
                 model.set_pinyin_engines(list);
@@ -1540,20 +1540,20 @@ static HANDLE: OnceLock<Mutex<CxxQtThread<qobject::SettingsBridge>>> = OnceLock:
 impl qobject::SettingsBridge {
     pub fn start(mut self: Pin<&mut Self>) {
         let _ = HANDLE.set(Mutex::new(self.qt_thread()));
-        // 补上"对象已创建、HANDLE 还没设"这段时间里到的 Gateway 状态:辅助进程刚启动时前端马上推状态,
-        // 那一次 `apply_overview` 只记进静态变量、没有句柄可排队,之后列表不变就不会再通知,面板会一直停在固定列表上。
-        // 先设句柄、后读静态变量,与 `apply_overview` 的"先写静态变量、后取句柄"配对,两种先后都不会漏。
+        // Catch Gateway state that arrived in the window between "object created" and "HANDLE not yet set": when the helper process has just started, the frontend pushes state right away,
+        // that `apply_overview` only records it in a static and has no handle to queue to; if the list then does not change, no notification is sent, and the panel would stay on the fixed list.
+        // Set the handle first, then read the static; this pairs with `apply_overview`'s "write the static first, then take the handle", so neither order loses an update.
         if let Some(engines) = gateway_engines() {
             self.as_mut().set_engines(engines);
         }
         if let Some(engines) = gateway_pinyin_engines() {
             self.as_mut().set_pinyin_engines(engines);
         }
-        // 面板还没起来时到的请求(辅助进程刚启动、前端马上发了 OpenSettings)留在 PENDING 里,现在补上。
+        // Requests arriving before the panel is up (the helper process just started and the frontend sent OpenSettings right away) stay in PENDING; they are picked up now.
         deliver_pending();
     }
 
-    /// 把模型的状态交给 QML。
+    /// Passes the model's state to QML.
     fn publish(mut self: Pin<&mut Self>) {
         let q = |v: Value| QString::from(v.to_string().as_str());
         let (values, overrides, screens, order, notice, failed) = {
@@ -1568,7 +1568,7 @@ impl qobject::SettingsBridge {
         self.as_mut().set_failed(failed);
     }
 
-    /// 执行 `Model` 返回的副作用,然后把状态交给 QML。
+    /// Runs the side effects `Model` returned, then passes the state to QML.
     fn apply(mut self: Pin<&mut Self>, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
@@ -1588,7 +1588,7 @@ impl qobject::SettingsBridge {
         self.publish();
     }
 
-    /// Gateway 的语音后端变了:重建识别引擎开关(列表真变了才动),把页面和值交给 QML。
+    /// The Gateway's speech backends changed: rebuild the speech engine switches (only if the list really changed), and pass the pages and values to QML.
     fn set_engines(mut self: Pin<&mut Self>, engines: Vec<String>) {
         let changed = self.as_mut().rust_mut().model.set_engines(engines);
         if changed {
@@ -1598,7 +1598,7 @@ impl qobject::SettingsBridge {
         }
     }
 
-    /// Gateway 的拼音后端变了:重建拼音引擎开关,规则同 `set_engines`。
+    /// The Gateway's pinyin backends changed: rebuild the pinyin engine switches; same rules as `set_engines`.
     fn set_pinyin_engines(mut self: Pin<&mut Self>, engines: Vec<String>) {
         let changed = self.as_mut().rust_mut().model.set_pinyin_engines(engines);
         if changed {
@@ -1663,28 +1663,28 @@ impl qobject::SettingsBridge {
     }
 }
 
-/// 最近一次从 Gateway 得到的、有语音能力的后端(按 Gateway 配置的顺序)。没有收到过就是 None,面板用固定列表。
-/// 只在 Gateway 在线且报了至少一个语音后端时更新:Gateway 暂时断开不会让开关消失。
+/// The most recent speech-capable backends received from the Gateway (in the Gateway's configured order). None if none has been received; the panel then uses the fixed list.
+/// Updated only when the Gateway is online and reports at least one speech backend: a temporary Gateway disconnect does not make the switches disappear.
 static GATEWAY_ENGINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 fn gateway_engines() -> Option<Vec<String>> {
     GATEWAY_ENGINES.lock().unwrap().clone()
 }
 
-/// 同上,有拼音能力的后端。
+/// Likewise, for pinyin-capable backends.
 static GATEWAY_PINYIN_ENGINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 fn gateway_pinyin_engines() -> Option<Vec<String>> {
     GATEWAY_PINYIN_ENGINES.lock().unwrap().clone()
 }
 
-/// 从 `ServiceOverview` 里取有语音能力的后端 id,Gateway 的顺序,去重。Gateway 不在线、没有后端列表(老的 Gateway)
-/// 或没有语音后端时返回 None,表示"这份状态说明不了什么,保持原样"。
+/// Takes the speech-capable backend ids from `ServiceOverview`, in the Gateway's order, de-duplicated. If the Gateway is offline, has no backend list (an old Gateway),
+/// or has no speech backends, returns None, meaning "this state says nothing; keep as is".
 pub fn speech_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<Vec<String>> {
     backends_with(overview, pinshuo_proto::client::Capability::Speech)
 }
 
-/// 同上,有拼音能力的后端。
+/// Likewise, for pinyin-capable backends.
 pub fn pinyin_backends(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<Vec<String>> {
     backends_with(overview, pinshuo_proto::client::Capability::Pinyin)
 }
@@ -1697,7 +1697,7 @@ fn backends_with(overview: &pinshuo_proto::ui::ServiceOverview, capability: pins
     let mut ids: Vec<String> = Vec::new();
     for backend in overview.backends.iter().filter(|b| b.capabilities.contains(&(capability as i32))) {
         let id = if backend.backend_id.is_empty() { backend.engine_id.as_str() } else { backend.backend_id.as_str() };
-        // 与 `speech-engines` 文件认的写法一致:只有字母、数字、`_`、`-` 的 id 才能写进去。
+        // Matches the format the `speech-engines` file accepts: only ids of letters, digits, `_` and `-` may be written.
         let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if valid && !ids.iter().any(|x| x == id) {
             ids.push(id.to_owned());
@@ -1706,10 +1706,10 @@ fn backends_with(overview: &pinshuo_proto::ui::ServiceOverview, capability: pins
     (!ids.is_empty()).then_some(ids)
 }
 
-/// 快照模式用的虚构拼音后端列表(逗号分隔),写法同 `PINSHUO_PINYIN_ENGINES`。只在 `--settings-snapshot` 时读。
+/// Made-up pinyin backend list for snapshot mode (comma-separated), same format as `PINSHUO_PINYIN_ENGINES`. Read only with `--settings-snapshot`.
 const SAMPLE_PINYIN_BACKENDS_ENV: &str = "PINSHUO_UI_SAMPLE_PINYIN_BACKENDS";
 
-/// 前端发来的 Gateway 状态:语音后端有变化就让设置面板重建识别引擎开关。可从任意线程调用。
+/// Gateway state sent by the frontend: if the speech backends changed, tell the settings panel to rebuild the speech engine switches. Can be called from any thread.
 pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
     if let Some(engines) = speech_backends(overview) {
         let changed = {
@@ -1720,7 +1720,7 @@ pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
             }
             changed
         };
-        // 面板还没起来:创建时从 GATEWAY_ENGINES 取
+        // Panel not up yet: take from GATEWAY_ENGINES when it is created
         if let (true, Some(handle)) = (changed, HANDLE.get()) {
             let _ = handle.lock().unwrap().queue(move |obj| obj.set_engines(engines));
         }
@@ -1740,13 +1740,13 @@ pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
     }
 }
 
-/// 打开设置面板;`page` 是页面 id,空表示上次的或第一页。面板已开则带到前面。
+/// Opens the settings panel; `page` is a page id; empty means the last page or the first. If the panel is already open, bring it to the front.
 pub fn request_open(page: String) {
     *PENDING.lock().unwrap() = Some(page);
     deliver_pending();
 }
 
-/// 还没交出去的打开请求(最后一个有效)。`start` 和 `request_open` 谁先看到谁交,`take` 保证只交一次。
+/// Open request not yet handed over (the last valid one). Whichever of `start` and `request_open` sees it first hands it over; `take` guarantees it is handed over only once.
 static PENDING: Mutex<Option<String>> = Mutex::new(None);
 
 fn deliver_pending() {
@@ -1755,7 +1755,7 @@ fn deliver_pending() {
     let _ = handle.lock().unwrap().queue(move |mut obj| {
         obj.as_mut().set_page(QString::from(page.as_str()));
         let n = *obj.open_count() + 1;
-        obj.as_mut().set_open_count(n); // 每次请求加一:QML 监听它,面板已开时也能再次带到前面
+        obj.as_mut().set_open_count(n); // add one per request: QML watches it, so the panel can be brought to the front again even when already open
         obj.as_mut().set_requested(true);
     });
 }
@@ -1779,26 +1779,26 @@ mod tests {
     #[test]
     fn registry_has_the_seven_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "maintenance", "toolbar", "shortcuts", "general"], "与 protocol/ui 里 OpenSettings 的页面 id 一致");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
         let entries = all_entries(&fallback_engines());
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
         let n = keys.len();
         keys.dedup();
-        assert_eq!(keys.len(), n, "键不能重复");
+        assert_eq!(keys.len(), n, "keys must not repeat");
         for e in &entries {
             assert!(!e.label.is_empty() && !e.desc.is_empty() && !e.keywords.is_empty(), "{}", e.key);
             match e.control {
-                Control::Choice => assert!(e.choices.len() >= 2, "{}：分段选择至少两项", e.key),
-                Control::Themes => assert_eq!(e.choices.len(), 6, "{}：跟随系统加五套主题", e.key),
-                Control::Profiles => assert_eq!(e.choices.len(), profiles::PROFILES.len(), "{}：每个内置方案一项", e.key),
-                // 快捷键行只有"按住说话"带选项(换键用)。
+                Control::Choice => assert!(e.choices.len() >= 2, "{}: a segmented choice needs at least two items", e.key),
+                Control::Themes => assert_eq!(e.choices.len(), 6, "{}: follow-system plus five themes", e.key),
+                Control::Profiles => assert_eq!(e.choices.len(), profiles::PROFILES.len(), "{}: one item per built-in profile", e.key),
+                // Only the "hold to talk" shortcut row has options (for changing the key).
                 Control::Shortcut if e.key == "sc_voice_key" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
             }
             assert!(matches!(e.preview, "" | "voice-size" | "voice-position"));
         }
-        // 大小、位置各三档,音色九种,音量三档。
+        // Size and position have three levels each, nine timbres, three volume levels.
         let find = |k: &str| entries.iter().find(|e| e.key == k).unwrap();
         assert_eq!(find("size").choices.len(), 3);
         assert_eq!(find("position").choices.len(), 3);
@@ -1808,7 +1808,7 @@ mod tests {
         assert_eq!(find("position").preview, "voice-position");
     }
 
-    // ---- 词表页 ----
+    // ---- Vocabulary page ----
 
     fn vocab_model(dir: &Path, pairs: &[(&str, &str)]) -> Model {
         Model::with_vocabulary(Some(dir.join("config")), Some(dir.join("vocabulary")), env(pairs), true)
@@ -1835,13 +1835,13 @@ mod tests {
         let hot = &json[2]["groups"][0]["entries"][0];
         assert_eq!((hot["control"].as_str(), hot["extra"]["kind"].as_str()), (Some("list"), Some("hotwords")));
         for key in ["placeholder", "bulkHint", "bulkExample", "empty"] {
-            assert!(!hot["extra"][key].as_str().unwrap_or("").is_empty(), "热词：{key}");
+            assert!(!hot["extra"][key].as_str().unwrap_or("").is_empty(), "hotword: {key}");
         }
         let terms = &json[2]["groups"][1]["entries"][0];
         for key in ["placeholder", "placeholderSecond", "bulkHint", "bulkExample", "empty"] {
-            assert!(!terms["extra"][key].as_str().unwrap_or("").is_empty(), "术语：{key}");
+            assert!(!terms["extra"][key].as_str().unwrap_or("").is_empty(), "term: {key}");
         }
-        // 搜得到:热词、术语、词表文件夹各有搜索词。
+        // Searchable: hotwords, terms and the vocabulary folder each have search terms.
         for word in ["热词", "术语", "词表"] {
             assert!(all_entries(&fallback_engines()).iter().any(|e| e.control == Control::List && format!("{} {} {}", e.label, e.desc, e.keywords).contains(word)), "{word}");
         }
@@ -1851,7 +1851,7 @@ mod tests {
     fn the_lists_start_empty_and_read_what_the_files_hold() {
         let dir = tempfile::tempdir().unwrap();
         let m = vocab_model(dir.path(), &[]);
-        assert_eq!((m.value("hotwords"), m.value("terms")), (Some("[]"), Some("[]")), "文件夹还没有:两份空列表");
+        assert_eq!((m.value("hotwords"), m.value("terms")), (Some("[]"), Some("[]")), "the folder does not exist yet: two empty lists");
         assert!(m.value("vocab_dir").unwrap().ends_with("vocabulary"));
         let vocab = dir.path().join("vocabulary");
         std::fs::create_dir_all(vocab.join("hotwords")).unwrap();
@@ -1871,19 +1871,19 @@ mod tests {
         let vocab = dir.path().join("vocabulary");
         assert_eq!(m.vocab_add("hotwords", " 拼说 ", ""), [Effect::Applied]);
         assert_eq!((m.notice(), m.failed()), ("已保存", false));
-        assert_eq!(texts(&m, "hotwords"), ["拼说"], "加完列表就是新的");
+        assert_eq!(texts(&m, "hotwords"), ["拼说"], "the list is new after the add");
         assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "拼说\n");
         assert_eq!(m.vocab_add("terms", "HagiCode", "哈基code，hagi code"), [Effect::Applied]);
         assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code", "hagi code"]));
         assert_eq!(m.vocab_remove("terms", "HagiCode", "hagi code"), [Effect::Applied]);
-        assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code"]), "只删了一个误识别写法");
+        assert_eq!(items(&m, "terms")[0]["wrongs"], json!(["哈基code"]), "only one misrecognized spelling was deleted");
         assert_eq!(m.vocab_remove("terms", "HagiCode", ""), [Effect::Applied]);
-        assert!(items(&m, "terms").is_empty(), "整条删掉");
+        assert!(items(&m, "terms").is_empty(), "whole entry deleted");
         assert_eq!(m.vocab_remove("hotwords", "拼说", ""), [Effect::Applied]);
         assert!(items(&m, "hotwords").is_empty());
-        // 命令行用的是同一个库:面板写的文件它读得到,别的行没被动过。
+        // The command line uses the same library: it can read files the panel wrote, and other lines are untouched.
         assert_eq!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap(), "");
-        assert!(!dir.path().join("config").join("hotwords").exists(), "词表不写进配置目录");
+        assert!(!dir.path().join("config").join("hotwords").exists(), "vocabulary is not written to the config directory");
     }
 
     #[test]
@@ -1891,7 +1891,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = vocab_model(dir.path(), &[]);
         assert_eq!(m.vocab_add("hotwords", "拼说", ""), [Effect::Applied]);
-        // 每一次都在下一次之前检查:状态条只留最近一次的话。
+        // Each check happens before the next one: the status bar keeps only the latest message.
         macro_rules! refused {
             ($why:expr, $call:expr) => {
                 assert!($call.is_empty(), "{}", $why);
@@ -1904,10 +1904,10 @@ mod tests {
         refused!("没有「没有的词」", m.vocab_remove("hotwords", "没有的词", ""));
         refused!("第 1 行", m.vocab_import("terms", "坏的一行\n"));
         assert_eq!(texts(&m, "hotwords"), ["拼说"]);
-        // 下一次成功就把红色的状态条换回"已保存"。
+        // The next success turns the red status bar back to "已保存".
         assert_eq!(m.vocab_add("hotwords", "万象", ""), [Effect::Applied]);
         assert_eq!((m.notice(), m.failed()), ("已保存", false));
-        // 别处(命令行)改了文件:失败的那次也会让面板显示文件现在的样子。
+        // If the file was changed elsewhere (command line), even a failed attempt makes the panel show what the file looks like now.
         std::fs::write(dir.path().join("vocabulary/hotwords/cli.txt"), "拼说\n万象\n台阶\n").unwrap();
         assert!(m.vocab_add("hotwords", "台阶", "").is_empty());
         assert_eq!(texts(&m, "hotwords"), ["台阶", "万象", "拼说"]);
@@ -1918,7 +1918,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = vocab_model(dir.path(), &[]);
         assert_eq!(m.vocab_add("terms", "HagiCode", "hagi code"), [Effect::Applied]);
-        assert_eq!(m.vocab_add("terms", "Hagicode", "hagi code"), [Effect::Applied], "写了");
+        assert_eq!(m.vocab_add("terms", "Hagicode", "hagi code"), [Effect::Applied], "written");
         assert!(m.failed() && m.notice().contains("也对应「HagiCode」"), "{}", m.notice());
         assert_eq!(texts(&m, "terms"), ["Hagicode", "HagiCode"]);
     }
@@ -1946,7 +1946,7 @@ mod tests {
             assert!(effects.is_empty());
             assert!(m.failed() && m.notice().contains("PINSHUO_VOCABULARY_DIR"));
         }
-        assert!(m.vocab_add("lexicon", "x", "y").is_empty(), "不认识的词表什么也不做");
+        assert!(m.vocab_add("lexicon", "x", "y").is_empty(), "an unknown vocabulary does nothing");
     }
 
     #[test]
@@ -1960,7 +1960,7 @@ mod tests {
 
     #[test]
     fn panel_choices_and_defaults_agree_with_the_shared_settings_table() {
-        // 取值表在 pinshuo-config 里是命令行和前端核心用的那份;面板的选项和读取的默认值要和它一致,不然面板能写出命令行拒绝的值。
+        // The value table in pinshuo-config is the one the command line and frontend core use; the panel's options and read defaults must match it, or the panel could write values the command line rejects.
         use pinshuo_config::settings::{find, Kind};
         let entries = all_entries(&fallback_engines());
         let panel_values = |key: &str| entries.iter().find(|e| e.key == key).unwrap().choices.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
@@ -1974,14 +1974,14 @@ mod tests {
             ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
         ] {
-            let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key} 不是选择项") };
+            let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key} is not a choice item") };
             let mut shared: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
             let mut shown = panel_values(panel_key);
             shared.sort();
             shown.sort();
             assert_eq!(shown, shared, "{panel_key} ↔ {setting_key}");
         }
-        // 默认值:什么文件都没有时面板读出来的,就是共用表里的默认值。
+        // Defaults: what the panel reads when no file exists is the default in the shared table.
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
         for (panel_key, setting_key) in [
@@ -2000,15 +2000,15 @@ mod tests {
             ("sound_start", "voice-sound-start"),
             ("sound_done", "voice-sound-done"),
         ] {
-            assert_eq!(m.value(panel_key), Some(find(setting_key).unwrap().default_value()), "{panel_key} 的默认值");
+            assert_eq!(m.value(panel_key), Some(find(setting_key).unwrap().default_value()), "default value of {panel_key}");
         }
         assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
-        // 开关写的文件名、值也在共用表里:面板写 voice-sound-start 的 on/off,命令行认。
+        // The switch file names and values are also in the shared table: the panel writes on/off to voice-sound-start, which the command line accepts.
         for setting_key in ["voice-sound-start", "voice-sound-done", "voice-suffix-enabled", "toolbar"] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
             assert_eq!(choices, ["on", "off"], "{setting_key}");
         }
-        // 引擎偏好的文件名和环境变量。
+        // File name and environment variable for engine preferences.
         assert_eq!(find("speech-engines").unwrap().key, settings::SPEECH_ENGINES_FILE);
         assert_eq!(find("speech-engines").unwrap().env, Some(settings::SPEECH_ENGINES_ENV));
         assert_eq!(find("pinyin-engines").unwrap().key, settings::PINYIN_ENGINES_FILE);
@@ -2019,14 +2019,14 @@ mod tests {
         assert_eq!(find("candidate-ui").unwrap().key, settings::CANDIDATE_UI_FILE);
         assert_eq!(find("candidate-theme").unwrap().key, settings::CARD_THEME_FILE);
         assert_eq!(find("candidate-scheme").unwrap().key, settings::CARD_SCHEME_FILE);
-        // 面板写的引擎列表,命令行也认:固定顺序的已知 id 和面板写的格式一样。
+        // The engine list the panel writes is also accepted by the command line: known ids in fixed order use the same format as the panel.
         let written = settings::format_speech_engines(&["funasr".into(), "doubao".into()], &fallback_engines());
         assert_eq!(find("speech-engines").unwrap().normalize(&written).unwrap(), written);
     }
 
     #[test]
     fn every_registry_choice_is_understood_by_the_readers() {
-        // 设置面板写下的每个选项,settings.rs 和 sound.rs 都认得。
+        // Every option the settings panel writes is recognized by settings.rs and sound.rs.
         for (value, _) in &find_choices("size") {
             assert!(settings::size_index(value).is_some(), "{value}");
         }
@@ -2060,7 +2060,7 @@ mod tests {
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
         assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
-        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "豆包的颜色，和多路识别的通道一致");
+        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "Doubao's color matches its multi-engine channel");
         assert_eq!(groups[2]["entries"][1]["control"], "screens");
         assert_eq!(groups[3]["entries"][0]["control"], "switch");
         assert_eq!(groups[3]["entries"][1]["control"], "text");
@@ -2118,16 +2118,16 @@ mod tests {
         std::fs::write(dir.path().join("voice-position"), "middle\n").unwrap();
         let m = model_in(dir.path(), &[("PINSHUO_VOICE_SIZE", "large"), ("PINSHUO_VOICE_POSITION", "lower-middle"), ("PINSHUO_VOICE_SCREENS", "DP-1"), ("PINSHUO_VOICE_SOUND", "done"), ("PINSHUO_VOICE_KEY", "Shift_R")]);
         assert_eq!((m.value("size"), m.value("position"), m.value("screens")), (Some("large"), Some("lower-middle"), Some("DP-1")));
-        assert_eq!((m.value("sound_start"), m.value("sound_done")), (Some("off"), Some("on")), "PINSHUO_VOICE_SOUND=done 只留完成音");
+        assert_eq!((m.value("sound_start"), m.value("sound_done")), (Some("off"), Some("on")), "PINSHUO_VOICE_SOUND=done keeps only the done sound");
         assert_eq!(m.value("sc_voice_key"), Some("Shift_R"));
         for key in ["size", "position", "screens", "sound_start", "sound_done", "sc_voice_key"] {
             assert!(m.is_overridden(key), "{key}");
         }
         assert!(!m.is_overridden("sound_style"));
         let listed: Vec<&str> = m.value("overrides").unwrap().lines().collect();
-        assert_eq!(listed.len(), 5, "PINSHUO_VOICE_SOUND 只列一次：{listed:?}");
+        assert_eq!(listed.len(), 5, "PINSHUO_VOICE_SOUND is listed only once: {listed:?}");
         for line in ["PINSHUO_VOICE_SIZE=large", "PINSHUO_VOICE_POSITION=lower-middle", "PINSHUO_VOICE_SCREENS=DP-1", "PINSHUO_VOICE_SOUND=done", "PINSHUO_VOICE_KEY=Shift_R"] {
-            assert!(listed.contains(&line), "{line} 不在 {listed:?}");
+            assert!(listed.contains(&line), "{line} is not in {listed:?}");
         }
     }
 
@@ -2177,21 +2177,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
         assert_eq!((m.value("restart_times"), m.value("restart_engines")), (Some(""), Some("")));
-        // 写进文件的是共用设置库的规范写法:补零、升序、去重。
+        // What is written to the file is the canonical form from the shared settings library: zero-padded, ascending, de-duplicated.
         assert_eq!(m.set_value("restart_times", " 16:30, 4:00 ,04:00"), [Effect::Applied]);
         assert_eq!(file(dir.path(), "engine-restart-times").as_deref(), Some("04:00,16:30\n"));
         assert_eq!(m.set_value("restart_engines", "wanxiang + sensevoice"), [Effect::Applied]);
         assert_eq!(file(dir.path(), "engine-restart-engines").as_deref(), Some("wanxiang,sensevoice\n"));
         let mut again = model_in(dir.path(), &[]);
         assert_eq!((again.value("restart_times"), again.value("restart_engines")), (Some("04:00,16:30"), Some("wanxiang,sensevoice")));
-        // 不合法的值拒绝、不动文件。
+        // Invalid values are refused and the file is not touched.
         for bad in ["25:00", "noon", "01:00,02:00,03:00,04:00,05:00"] {
             assert!(again.set_value("restart_times", bad).is_empty(), "{bad}");
             assert!(again.failed());
         }
         assert!(again.set_value("restart_engines", "bad!").is_empty());
         assert_eq!(file(dir.path(), "engine-restart-times").as_deref(), Some("04:00,16:30\n"));
-        // 留空 = 关闭:删文件。
+        // Empty = off: delete the file.
         assert_eq!(again.set_value("restart_times", "  "), [Effect::Applied]);
         assert!(file(dir.path(), "engine-restart-times").is_none());
     }
@@ -2211,7 +2211,7 @@ mod tests {
         assert_eq!(file(dir.path(), "voice-position").as_deref(), Some("middle\n"));
         assert_eq!(file(dir.path(), "voice-sound-start").as_deref(), Some("off\n"));
         assert_eq!(file(dir.path(), "voice-sound-done").as_deref(), Some("off\n"));
-        // 下一次读(新的模型)和 sound.rs 的读法一致。
+        // The next read (the new model) matches how sound.rs reads it.
         let again = model_in(dir.path(), &[]);
         assert_eq!((again.value("size"), again.value("position"), again.value("sound_start"), again.value("sound_done")), (Some("large"), Some("middle"), Some("off"), Some("off")));
         assert_eq!(settings::sound_setting(None, Some(dir.path())).as_deref(), Some("off"));
@@ -2228,7 +2228,7 @@ mod tests {
         assert_eq!(settings::choice_word(Some(dir.path()), "voice-sound-style", &["glass"], "woodblock"), "glass");
         assert_eq!(m.value("sound_style"), Some("glass"));
         assert_eq!(m.value("sound_volume"), Some("low"));
-        // 开关和别的选项不试听。
+        // Switches and other options are not previewed.
         assert_eq!(m.set_value("sound_start", "off"), vec![Effect::Applied]);
         assert_eq!(m.set_value("size", "medium"), vec![Effect::Applied]);
     }
@@ -2245,12 +2245,12 @@ mod tests {
         for id in theme::CARD_THEMES.iter().map(|t| t.id).chain([theme::THEME_SYSTEM]) {
             assert_eq!(m.set_value("candidate_theme", id), vec![Effect::Applied], "{id}");
         }
-        assert!(m.set_value("candidate_theme", "neon").is_empty(), "不认识的主题什么也不写");
+        assert!(m.set_value("candidate_theme", "neon").is_empty(), "an unknown theme writes nothing");
         assert!(m.set_value("candidate_scheme", "sepia").is_empty());
         assert_eq!(file(dir.path(), "candidate-theme").as_deref(), Some("system\n"));
         assert_eq!(file(dir.path(), "candidate-scheme").as_deref(), Some("dark\n"));
         std::fs::write(dir.path().join("candidate-theme"), "garbage\n").unwrap();
-        assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("system"), "认不出按跟随系统");
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("system"), "unrecognized falls back to follow-system");
         std::fs::write(dir.path().join("candidate-theme"), "moss\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("moss"));
     }
@@ -2259,14 +2259,14 @@ mod tests {
     fn theme_entry_carries_swatches_for_every_theme_in_the_json() {
         let v = pages_json();
         let groups = v[1]["groups"].as_array().unwrap();
-        let group = groups.iter().find(|g| g["title"] == "候选卡片配色").expect("拼音页有配色组");
+        let group = groups.iter().find(|g| g["title"] == "候选卡片配色").expect("pinyin page has the color group");
         let e = &group["entries"][0];
         assert_eq!((e["key"].as_str(), e["control"].as_str()), (Some("candidate_theme"), Some("themes")));
         let sw = e["swatches"].as_array().unwrap();
         assert_eq!(sw.len(), 6);
         assert_eq!(sw.iter().map(|x| x["value"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "dai", "indigo", "amber", "rouge", "moss"]);
-        let other = groups.iter().find(|g| g["title"] == "候选窗").expect("拼音页有候选窗组");
-        assert!(other["entries"][0]["swatches"].is_null(), "别的项没有样张");
+        let other = groups.iter().find(|g| g["title"] == "候选窗").expect("pinyin page has the candidate window group");
+        assert!(other["entries"][0]["swatches"].is_null(), "other items have no swatches");
         assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
     }
 
@@ -2274,13 +2274,13 @@ mod tests {
     fn pinyin_input_defaults_to_classic_and_writes_the_file_the_frontend_reads() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert_eq!(m.value("pinyin_input"), Some("classic"), "没有文件:原位输入");
+        assert_eq!(m.value("pinyin_input"), Some("classic"), "no file: in-place input");
         assert_eq!(m.set_value("pinyin_input", "panel"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("panel\n"));
         assert_eq!(m.value("pinyin_input"), Some("panel"));
         assert_eq!(m.set_value("pinyin_input", "classic"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("classic\n"));
-        assert!(m.set_value("pinyin_input", "streaming").is_empty(), "不认识的值什么也不写");
+        assert!(m.set_value("pinyin_input", "streaming").is_empty(), "an unknown value writes nothing");
         assert_eq!(file(dir.path(), "pinyin-input").as_deref(), Some("classic\n"));
         std::fs::write(dir.path().join("pinyin-input"), "garbage\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("pinyin_input"), Some("classic"));
@@ -2292,15 +2292,15 @@ mod tests {
     fn candidate_ui_defaults_to_custom_and_writes_the_file_the_frontend_reads() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert_eq!(m.value("candidate_ui"), Some("custom"), "没有文件：拼说自己的候选卡片");
+        assert_eq!(m.value("candidate_ui"), Some("custom"), "no file: Pinshuo's own candidate card");
         assert_eq!(m.set_value("candidate_ui", "system"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("system\n"));
         assert_eq!(m.value("candidate_ui"), Some("system"));
         assert_eq!(m.set_value("candidate_ui", "custom"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("custom\n"));
-        assert!(m.set_value("candidate_ui", "native").is_empty(), "不认识的值什么也不写");
+        assert!(m.set_value("candidate_ui", "native").is_empty(), "an unknown value writes nothing");
         assert_eq!(file(dir.path(), "candidate-ui").as_deref(), Some("custom\n"));
-        // 文件里是认不出的内容:按默认。
+        // The file contains unrecognized content: use the default.
         std::fs::write(dir.path().join("candidate-ui"), "garbage\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("candidate_ui"), Some("custom"));
         std::fs::write(dir.path().join("candidate-ui"), "system\n").unwrap();
@@ -2313,21 +2313,21 @@ mod tests {
         let mut m = model_in(dir.path(), &[]);
         assert_eq!(m.value("sc_voice_key"), Some("Alt_R"));
         assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
-        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "前端读的文件");
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "the file the frontend reads");
         assert_eq!(m.value("sc_voice_key"), Some("Pause"));
-        assert_eq!(m.notice(), "已保存，下一次按键就生效", "前端隔一秒再读键，要说清楚");
+        assert_eq!(m.notice(), "已保存，下一次按键就生效", "the frontend rereads the key a second later; say so");
         assert!(!m.failed());
-        assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("Pause"), "重新打开面板还是它");
-        // 每个可选的键都能存,而且都是前端认得的写法(无空白)。
+        assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("Pause"), "reopening the panel still shows it");
+        // Every selectable key can be stored, and each is in a form the frontend recognizes (no whitespace).
         for (name, label) in VOICE_KEY_CHOICES {
             assert!(!name.contains(char::is_whitespace) && !label.is_empty());
             assert_eq!(m.set_value("sc_voice_key", name), vec![Effect::Applied], "{name}");
             assert_eq!(file(dir.path(), "voice-key"), Some(format!("{name}\n")));
         }
-        // 文件里手写的别的键:原样显示,选了一项就换掉。
+        // Other keys written by hand in the file: shown as-is, replaced when an item is chosen.
         std::fs::write(dir.path().join("voice-key"), "F14\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("F14"));
-        // 其余快捷键只读。
+        // Other shortcuts are read-only.
         assert!(m.set_value("sc_voice_cancel", "Esc").is_empty());
     }
 
@@ -2336,8 +2336,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[("PINSHUO_VOICE_KEY", "Shift_R")]);
         assert_eq!(m.set_value("sc_voice_key", "Pause"), vec![Effect::Applied]);
-        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "文件照写");
-        assert_eq!(m.value("sc_voice_key"), Some("Shift_R"), "生效的还是环境变量");
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "file still written");
+        assert_eq!(m.value("sc_voice_key"), Some("Shift_R"), "the environment variable is still the effective one");
         assert!(m.is_overridden("sc_voice_key"));
     }
 
@@ -2365,16 +2365,16 @@ mod tests {
             ("sound_start", "maybe"),
             ("toolbar", "1"),
             ("nope", "on"),
-            ("config_dir", "/tmp"),   // 只读
-            ("overrides", "x"),       // 只读
-            ("sc_voice_key", "Esc"),  // 不在可选的键里
+            ("config_dir", "/tmp"),   // read-only
+            ("overrides", "x"),       // read-only
+            ("sc_voice_key", "Esc"),  // not among the selectable keys
             ("sc_voice_key", "../x"),
-            ("sc_voice_cancel", "Esc"),   // 别的快捷键只读
-            ("screens", "DP-1"),      // 屏幕走自己的接口
+            ("sc_voice_cancel", "Esc"),   // other shortcuts are read-only
+            ("screens", "DP-1"),      // screens use their own interface
         ] {
             assert_eq!(m.set_value(key, value), Vec::<Effect>::new(), "{key}={value}");
         }
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "什么也没写");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was written");
         assert_eq!(m.notice(), "");
     }
 
@@ -2383,8 +2383,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[("PINSHUO_VOICE_SIZE", "large")]);
         assert_eq!(m.set_value("size", "small"), vec![Effect::Applied]);
-        assert_eq!(file(dir.path(), "voice-size").as_deref(), Some("small\n"), "文件照写");
-        assert_eq!(m.value("size"), Some("large"), "生效的还是环境变量");
+        assert_eq!(file(dir.path(), "voice-size").as_deref(), Some("small\n"), "file still written");
+        assert_eq!(m.value("size"), Some("large"), "the environment variable is still the effective one");
         assert!(m.is_overridden("size"));
     }
 
@@ -2393,16 +2393,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
-        let mut m = Model::new(Some(blocker.join("sub")), Env::new(), true); // 配置文件夹的父路径是个文件:建不了
+        let mut m = Model::new(Some(blocker.join("sub")), Env::new(), true); // the parent of the config folder is a file: cannot be created
         assert_eq!(m.set_value("size", "large"), Vec::<Effect>::new());
         assert!(m.failed());
         assert!(m.notice().starts_with("保存失败："), "{}", m.notice());
-        assert_eq!(m.value("size"), Some("small"), "值不变");
-        // 没有配置文件夹同样如此。
+        assert_eq!(m.value("size"), Some("small"), "value unchanged");
+        // Same when there is no config folder.
         let mut none = Model::new(None, Env::new(), true);
         assert!(none.set_value("position", "middle").is_empty());
         assert!(none.failed());
-        // 下一次成功,提示恢复。
+        // The next success restores the hint.
         let ok = tempfile::tempdir().unwrap();
         let mut good = Model::new(Some(ok.path().to_path_buf()), Env::new(), true);
         good.set_value("size", "medium");
@@ -2415,7 +2415,7 @@ mod tests {
         let mut m = model_in(dir.path(), &[]);
         m.set_value("size", "large");
         assert_eq!(m.notice(), "已保存");
-        std::fs::write(dir.path().join("voice-size"), "medium\n").unwrap(); // 别的地方改了
+        std::fs::write(dir.path().join("voice-size"), "medium\n").unwrap(); // changed elsewhere
         m.reload();
         assert_eq!(m.notice(), "");
         assert_eq!(m.value("size"), Some("medium"));
@@ -2430,12 +2430,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
         let page = pages().into_iter().find(|p| p.id == "pinyin").unwrap();
-        let group = page.groups.iter().find(|g| g.title == "拼音引擎").expect("拼音页有\"拼音引擎\"组");
+        let group = page.groups.iter().find(|g| g.title == "拼音引擎").expect("pinyin page has the \"拼音引擎\" group");
         let keys: Vec<&str> = group.entries.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(keys, ["pinyin_engine_doubao", "pinyin_engine_sogou", "pinyin_engine_wanxiang", "pinyin_engine_xunfei"]);
         assert!(group.entries.iter().all(|e| e.control == Control::Switch && e.env == "PINSHUO_PINYIN_ENGINES"));
         assert_eq!(pinyin_on(&m), settings::PINYIN_ENGINE_IDS);
-        // 语音的开关不受影响:键不同,文件不同。
+        // The speech switches are unaffected: different key, different file.
         assert_eq!(engines_on(&m), settings::SPEECH_ENGINE_IDS);
     }
 
@@ -2447,7 +2447,7 @@ mod tests {
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,wanxiang,xunfei\n"));
         assert!(file(dir.path(), "speech-engines").is_none());
         assert_eq!(pinyin_on(&m), ["doubao", "wanxiang", "xunfei"]);
-        assert_eq!(pinyin_on(&model_in(dir.path(), &[])), ["doubao", "wanxiang", "xunfei"], "读回来一样");
+        assert_eq!(pinyin_on(&model_in(dir.path(), &[])), ["doubao", "wanxiang", "xunfei"], "reads back the same");
         assert_eq!(m.set_value("pinyin_engine_sogou", "on"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,sogou,wanxiang,xunfei\n"));
     }
@@ -2457,17 +2457,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("pinyin-engines"), "wanxiang\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(m.set_value("pinyin_engine_wanxiang", "off").is_empty(), "一路都不剩，拒绝");
+        assert!(m.set_value("pinyin_engine_wanxiang", "off").is_empty(), "no engine left; refused");
         assert!(m.failed());
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("wanxiang\n"));
         let mut env = model_in(dir.path(), &[("PINSHUO_PINYIN_ENGINES", "doubao+sogou")]);
         assert_eq!(pinyin_on(&env), ["doubao", "sogou"]);
         assert!(env.is_overridden("pinyin_engine_doubao"));
-        assert!(env.set_value("pinyin_engine_xunfei", "on").is_empty(), "环境变量设着时不写");
+        assert!(env.set_value("pinyin_engine_xunfei", "on").is_empty(), "not written while the environment variable is set");
         assert!(env.notice().contains("PINSHUO_PINYIN_ENGINES"));
     }
 
-    /// 拼音页里方案卡片的 JSON(`pages_json` 里的 `pinyin_profile` 项)。
+    /// JSON for the profile cards on the pinyin page (the `pinyin_profile` item in `pages_json`).
     fn profile_cards(m: &Model) -> Vec<Value> {
         let pages = m.pages_json();
         let entry = pages
@@ -2477,7 +2477,7 @@ mod tests {
             .flat_map(|p| p["groups"].as_array().unwrap())
             .flat_map(|g| g["entries"].as_array().unwrap())
             .find(|e| e["key"] == "pinyin_profile")
-            .expect("拼音页有方案项")
+            .expect("pinyin page has a profile item")
             .clone();
         assert_eq!(entry["control"], "profiles");
         entry["extra"]["profiles"].as_array().unwrap().clone()
@@ -2490,10 +2490,10 @@ mod tests {
         let page = pages().into_iter().find(|p| p.id == "pinyin").unwrap();
         assert_eq!(page.groups[0].title, "方案");
         assert_eq!(page.groups[0].entries[0].key, "pinyin_profile");
-        assert_eq!(page.groups[1].title, "拼音引擎", "方案在引擎开关上面");
+        assert_eq!(page.groups[1].title, "拼音引擎", "profiles are above the engine switches");
         let choices: Vec<&str> = page.groups[0].entries[0].choices.iter().map(|(v, _)| v.as_str()).collect();
         assert_eq!(choices, ["balanced", "quality", "page", "fast", "single"]);
-        // 没有偏好(= Gateway 用全部引擎):不是任何方案。
+        // No preference (= the Gateway uses all engines): not any profile.
         assert_eq!(m.value("pinyin_profile"), Some("custom"));
     }
 
@@ -2501,7 +2501,7 @@ mod tests {
     fn choosing_a_profile_writes_its_engines_and_moves_the_switches_even_when_gateway_lacks_some() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        // Gateway 只登记了豆包和万象:均衡方案里的三路一路都没有,照样允许选。
+        // The Gateway registers only Doubao and Wanxiang: none of the three engines in the balanced profile is present, but it can still be chosen.
         assert!(m.set_pinyin_engines(ids(&["doubao", "wanxiang"])));
         assert_eq!(m.set_value("pinyin_profile", "balanced"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("rime-frost,libime,qqpinyin\n"));
@@ -2510,9 +2510,9 @@ mod tests {
         assert_eq!(m.value("pinyin_engine_wanxiang"), Some("off"));
         assert_eq!(m.notice(), "已保存");
         assert!(!m.failed());
-        assert_eq!(model_in(dir.path(), &[]).value("pinyin_profile"), Some("balanced"), "读回来一样");
+        assert_eq!(model_in(dir.path(), &[]).value("pinyin_profile"), Some("balanced"), "reads back the same");
 
-        // 换一个:整个列表换掉,原来的不保留。
+        // Switching replaces the whole list; the original is not kept.
         assert_eq!(m.set_value("pinyin_profile", "single"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("wanxiang\n"));
         assert_eq!(m.value("pinyin_engine_wanxiang"), Some("on"));
@@ -2526,7 +2526,7 @@ mod tests {
         assert!(m.set_pinyin_engines(ids(&["rime-frost", "libime", "qqpinyin", "wanxiang"])));
         m.set_value("pinyin_profile", "balanced");
         assert_eq!(m.set_value("pinyin_engine_wanxiang", "on"), vec![Effect::Applied]);
-        assert_eq!(m.value("pinyin_profile"), Some("quality"), "加上万象正好是效果优先");
+        assert_eq!(m.value("pinyin_profile"), Some("quality"), "adding Wanxiang gives exactly the quality profile");
         m.set_value("pinyin_engine_libime", "off");
         assert_eq!(m.value("pinyin_profile"), Some("custom"));
         m.set_value("pinyin_engine_libime", "on");
@@ -2537,7 +2537,7 @@ mod tests {
     fn the_environment_decides_over_a_profile_and_unknown_profiles_write_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = model_in(dir.path(), &[("PINSHUO_PINYIN_ENGINES", "libime+rime-frost+qqpinyin")]);
-        assert_eq!(env.value("pinyin_profile"), Some("balanced"), "环境变量的列表也认");
+        assert_eq!(env.value("pinyin_profile"), Some("balanced"), "the environment variable list is accepted too");
         assert!(env.is_overridden("pinyin_profile"));
         assert!(env.set_value("pinyin_profile", "fast").is_empty());
         assert!(env.failed());
@@ -2546,7 +2546,7 @@ mod tests {
 
         let mut m = model_in(dir.path(), &[]);
         assert!(m.set_value("pinyin_profile", "nonexistent").is_empty());
-        assert!(m.set_value("pinyin_profile", "custom").is_empty(), "custom 只是显示值，不能选");
+        assert!(m.set_value("pinyin_profile", "custom").is_empty(), "custom is only a display value and cannot be chosen");
         assert!(file(dir.path(), "pinyin-engines").is_none());
     }
 
@@ -2555,7 +2555,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
         let before = profile_cards(&m);
-        assert!(before.iter().all(|c| c["status"] == "unknown"), "还没连上 Gateway:不知道缺不缺");
+        assert!(before.iter().all(|c| c["status"] == "unknown"), "Gateway not connected yet: not known whether anything is missing");
 
         m.set_pinyin_engines(ids(&["rime-frost", "libime", "wanxiang"]));
         let after = profile_cards(&m);
@@ -2565,7 +2565,7 @@ mod tests {
         assert_eq!(card("single")["status"], "ready");
         assert_eq!(card("quality")["overLimit"], true);
 
-        // Gateway 报来的列表碰巧和固定列表一样,也要把"已连上"记下来。
+        // If the list the Gateway reports happens to match the fixed list, still record that it is connected.
         let mut fresh = model_in(dir.path(), &[]);
         assert!(fresh.set_pinyin_engines(fallback_pinyin_engines()));
         assert!(profile_cards(&fresh).iter().all(|c| c["status"] == "missing" || c["status"] == "ready"));
@@ -2583,17 +2583,17 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(!m.set_pinyin_engines(vec![]), "空列表不换");
+        assert!(!m.set_pinyin_engines(vec![]), "an empty list changes nothing");
         assert!(m.set_pinyin_engines(ids(&["doubao", "mystery"])));
-        assert!(!m.set_pinyin_engines(ids(&["doubao", "mystery"])), "没变就不重建");
+        assert!(!m.set_pinyin_engines(ids(&["doubao", "mystery"])), "unchanged, so no rebuild");
         let keys: Vec<&str> = m.entries.iter().filter(|e| e.key.starts_with("pinyin_engine_")).map(|e| e.key.as_str()).collect();
         assert_eq!(keys, ["pinyin_engine_doubao", "pinyin_engine_mystery"]);
-        assert_eq!(m.value("pinyin_engine_sogou"), None, "Gateway 里没有的后端没有开关");
-        assert_eq!(m.value("engine_sensevoice"), Some("on"), "语音的开关还在");
+        assert_eq!(m.value("pinyin_engine_sogou"), None, "a backend not in the Gateway has no switch");
+        assert_eq!(m.value("engine_sensevoice"), Some("on"), "the speech switches are still there");
         std::fs::write(dir.path().join("pinyin-engines"), "doubao,ghost\n").unwrap();
         m.reload();
         m.set_value("pinyin_engine_mystery", "on");
-        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,mystery,ghost\n"), "不认识的 id 留在后面");
+        assert_eq!(file(dir.path(), "pinyin-engines").as_deref(), Some("doubao,mystery,ghost\n"), "unknown ids stay at the end");
         let json = m.pages_json();
         let text = json.to_string();
         assert!(text.contains("pinyin_engine_mystery") && text.contains("mystery 拼音"), "{text}");
@@ -2610,22 +2610,22 @@ mod tests {
     #[test]
     fn screen_toggle_remove_and_ranks() {
         let rows = rows();
-        assert_eq!(toggle_screen("", &rows, 2), "HDMI-A-1", "按名字加，换了接口位置还是同一块");
+        assert_eq!(toggle_screen("", &rows, 2), "HDMI-A-1", "added by name; still the same screen after the port changes");
         assert_eq!(toggle_screen("HDMI-A-1", &rows, 1), "HDMI-A-1,DP-1");
-        assert_eq!(toggle_screen("HDMI-A-1,DP-1", &rows, 2), "DP-1", "点已选的就拿出来");
-        assert_eq!(toggle_screen("2,3", &rows, 2), "3", "数字写法也算点到它");
-        assert_eq!(toggle_screen("gone,DP-1", &rows, 3), "gone,DP-1,eDP-1", "对不上的项保留");
-        assert_eq!(toggle_screen("DP-1", &rows, 9), "DP-1", "没有这块屏幕：不变");
+        assert_eq!(toggle_screen("HDMI-A-1,DP-1", &rows, 2), "DP-1", "clicking a selected one removes it");
+        assert_eq!(toggle_screen("2,3", &rows, 2), "3", "a number also counts as clicking it");
+        assert_eq!(toggle_screen("gone,DP-1", &rows, 3), "gone,DP-1,eDP-1", "unmatched items are kept");
+        assert_eq!(toggle_screen("DP-1", &rows, 9), "DP-1", "no such screen: unchanged");
         assert_eq!(remove_token("a,b,c", 1), "a,c");
         assert_eq!(remove_token("a,b", 5), "a,b");
         let ranks = screen_ranks(&tokens("HDMI-A-1, 1, HDMI-A-1"), &rows);
-        assert_eq!((ranks.get(&2), ranks.get(&1), ranks.get(&3)), (Some(&1), Some(&2), None), "取第一个点到它的位置");
+        assert_eq!((ranks.get(&2), ranks.get(&1), ranks.get(&3)), (Some(&1), Some(&2), None), "takes the position of the first click on it");
     }
 
     #[test]
     fn preference_chips_show_names_and_mark_missing_screens() {
         let chips = preference_chips(&tokens("2, ghost, DP-1"), &rows());
-        assert_eq!(chips[0], json!({"index": 0, "token": "2", "connected": true, "label": "HDMI-A-1"}), "数字读作屏幕名");
+        assert_eq!(chips[0], json!({"index": 0, "token": "2", "connected": true, "label": "HDMI-A-1"}), "a number reads as the screen name");
         assert_eq!(chips[1], json!({"index": 1, "token": "ghost", "connected": false, "label": "ghost"}));
         assert_eq!(chips[2]["connected"], true);
     }
@@ -2646,9 +2646,9 @@ mod tests {
         assert_eq!(m.value("screens"), Some("DP-1"));
         assert_eq!(file(dir.path(), "voice-screen").as_deref(), Some("DP-1\n"));
         assert_eq!(m.clear_screens(), vec![Effect::Applied]);
-        assert!(!dir.path().join("voice-screen").exists(), "恢复默认：删掉文件");
+        assert!(!dir.path().join("voice-screen").exists(), "restore default: delete the file");
         assert_eq!(m.value("screens"), Some(""));
-        // 语音面板读到的是同一份。
+        // The speech panel reads the same thing.
         m.toggle_screen(3);
         assert_eq!(settings::voice_screens(None, Some(dir.path())), "eDP-1");
         assert_eq!(settings::choose_screen(&tokens("eDP-1"), &["DP-1".into(), "HDMI-A-1".into(), "eDP-1".into()]), Some(2));
@@ -2674,14 +2674,14 @@ mod tests {
         assert!(screens_from_json("not json").is_empty());
         let dir = tempfile::tempdir().unwrap();
         let mut real = Model::new(Some(dir.path().to_path_buf()), Env::new(), false);
-        assert_eq!(real.screens_json(), json!([]), "还没报来：没有屏幕");
+        assert_eq!(real.screens_json(), json!([]), "not reported yet: no screens");
         real.set_connected_screens(rows.clone());
         assert_eq!(real.screens_json().as_array().unwrap().len(), 2);
         assert_eq!(real.screens_json()[1]["label"], "2  DP-2  2560×1440");
         assert_eq!(real.screens_json()[0]["label"], "1  eDP-1  1920×1080  （主屏）");
         let mut sample = Model::new(Some(dir.path().to_path_buf()), Env::new(), true);
         sample.set_connected_screens(rows);
-        assert_eq!(sample.screens_json().as_array().unwrap().len(), 3, "虚构的三块屏");
+        assert_eq!(sample.screens_json().as_array().unwrap().len(), 3, "three made-up screens");
     }
 
     fn backend(id: &str, caps: &[pinshuo_proto::client::Capability]) -> pinshuo_proto::client::BackendStatus {
@@ -2701,30 +2701,30 @@ mod tests {
         use pinshuo_proto::client::Capability::{Pinyin, Speech};
         use pinshuo_proto::ui::GatewayLink::{Connected, Unreachable};
         let backends = vec![backend("doubao", &[Pinyin, Speech]), backend("wanxiang", &[Pinyin]), backend("sogou", &[Pinyin, Speech]), backend("doubao", &[Speech]), backend("bad id", &[Speech])];
-        assert_eq!(speech_backends(&overview(Connected, backends.clone())), Some(ids(&["doubao", "sogou"])), "只要有语音能力的，去重，不合格的 id 丢掉");
-        assert_eq!(speech_backends(&overview(Unreachable, backends)), None, "Gateway 不在线：说明不了什么");
-        assert_eq!(speech_backends(&overview(Connected, vec![])), None, "老的 Gateway 没有后端列表");
-        assert_eq!(speech_backends(&overview(Connected, vec![backend("wanxiang", &[Pinyin])])), None, "没有语音后端");
+        assert_eq!(speech_backends(&overview(Connected, backends.clone())), Some(ids(&["doubao", "sogou"])), "only speech-capable ones, de-duplicated; invalid ids dropped");
+        assert_eq!(speech_backends(&overview(Unreachable, backends)), None, "Gateway offline: says nothing");
+        assert_eq!(speech_backends(&overview(Connected, vec![])), None, "an old Gateway has no backend list");
+        assert_eq!(speech_backends(&overview(Connected, vec![backend("wanxiang", &[Pinyin])])), None, "no speech backends");
         let mut by_engine = backend("", &[Speech]);
         by_engine.engine_id = "qwen".into();
-        assert_eq!(speech_backends(&overview(Connected, vec![by_engine])), Some(ids(&["qwen"])), "没有后端 id 就用引擎标识");
+        assert_eq!(speech_backends(&overview(Connected, vec![by_engine])), Some(ids(&["qwen"])), "without a backend id, the engine identifier is used");
     }
 
     #[test]
     fn the_engine_switches_follow_the_gateway_and_keep_the_preference_file_intact() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(!m.set_engines(vec![]), "空列表不换");
+        assert!(!m.set_engines(vec![]), "an empty list changes nothing");
         assert!(m.set_engines(ids(&["doubao", "sogou", "mystery"])));
-        assert!(!m.set_engines(ids(&["doubao", "sogou", "mystery"])), "没变就不重建");
+        assert!(!m.set_engines(ids(&["doubao", "sogou", "mystery"])), "unchanged, so no rebuild");
         let keys: Vec<&str> = m.entries.iter().filter(|e| e.key.starts_with("engine_")).map(|e| e.key.as_str()).collect();
         assert_eq!(keys, ["engine_doubao", "engine_sogou", "engine_mystery"]);
-        assert_eq!(m.value("engine_sogou"), Some("on"), "没有偏好：都开着");
-        assert_eq!(m.value("engine_xunfei"), None, "Gateway 里没有的引擎没有开关");
-        assert!(m.set_value("engine_xunfei", "on").is_empty(), "没有的开关不处理");
+        assert_eq!(m.value("engine_sogou"), Some("on"), "no preference: all on");
+        assert_eq!(m.value("engine_xunfei"), None, "an engine not in the Gateway has no switch");
+        assert!(m.set_value("engine_xunfei", "on").is_empty(), "a nonexistent switch is not processed");
         assert!(file(dir.path(), "speech-engines").is_none());
 
-        // 用户已有的偏好文件(旧名字 local = sensevoice)里没有 sogou:面板上 sogou 是关的,打开后写回去,别的 id 原样保留。
+        // The user's existing preference file (old name local = sensevoice) has no sogou: sogou is off on the panel; when turned on it is written back, and other ids are kept as-is.
         std::fs::write(dir.path().join("speech-engines"), "doubao,local,azure,funasr\n").unwrap();
         assert!(m.set_engines(ids(&["doubao", "sensevoice", "sogou"])));
         assert_eq!(m.value("engine_sogou"), Some("off"));
@@ -2742,7 +2742,7 @@ mod tests {
         assert_eq!(entries[0]["label"], "搜狗识别");
         assert_eq!(entries[0]["color"], engines::describe("sogou").1);
         assert_eq!(entries[1]["label"], "mystery 识别");
-        assert_eq!(entries[1]["color"], engines::describe("mystery").1, "新登记的引擎也按名称哈希从 20 色色板取色");
+        assert_eq!(entries[1]["color"], engines::describe("mystery").1, "newly registered engines also take a color from the 20-color palette by name hash");
         assert!(engines::PALETTE.contains(&entries[1]["color"].as_str().unwrap()));
     }
 
@@ -2760,9 +2760,9 @@ mod tests {
         }
         assert_eq!(m.value("sc_voice_cancel"), Some("Esc"));
         assert_eq!(m.value("sc_choice_digit"), Some("1–9"));
-        assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "拼音选词是 1 到 5（页大小 5）");
+        assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "pinyin word choice is 1 to 5 (page size 5)");
         assert_eq!(m.value("sc_settings_search"), Some("Ctrl+F / /"));
-        // 只有"按住说话"能换键:别的行没有选项。
+        // Only "hold to talk" can change its key: other rows have no options.
         let with_choices: Vec<&str> = page.groups.iter().flat_map(|g| &g.entries).filter(|e| !e.choices.is_empty()).map(|e| e.key.as_str()).collect();
         assert_eq!(with_choices, ["sc_voice_key"]);
     }
@@ -2785,10 +2785,10 @@ mod tests {
     fn snapshot_arguments() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(snapshot_dir_from(&args(&["--listen", "/s", "--settings-snapshot", "/out"]), None), Some(PathBuf::from("/out")));
-        assert_eq!(snapshot_dir_from(&args(&["--settings-snapshot=/out2"]), Some("/env")), Some(PathBuf::from("/out2")), "参数优先");
+        assert_eq!(snapshot_dir_from(&args(&["--settings-snapshot=/out2"]), Some("/env")), Some(PathBuf::from("/out2")), "the argument takes precedence");
         assert_eq!(snapshot_dir_from(&args(&[]), Some("/env")), Some(PathBuf::from("/env")));
         assert_eq!(snapshot_dir_from(&args(&[]), Some("")), None);
-        assert_eq!(snapshot_dir_from(&args(&["--settings-snapshot"]), None), None, "缺目录不算");
+        assert_eq!(snapshot_dir_from(&args(&["--settings-snapshot"]), None), None, "a missing directory does not count");
         assert_eq!(snapshot_dir_from(&args(&["--list-screens"]), None), None);
         assert!(sample_screens_from(&args(&["--sample-screens"]), None));
         assert!(sample_screens_from(&args(&[]), Some("1")));
@@ -2796,9 +2796,9 @@ mod tests {
         assert!(!sample_screens_from(&args(&[]), None));
     }
 
-    // ---- 识别引擎开关 ----
+    // ---- Speech engine switches ----
 
-    /// 当前打开的引擎开关(按固定顺序)。
+    /// The engine switches currently open (in fixed order).
     fn engines_on(m: &Model) -> Vec<&'static str> {
         settings::SPEECH_ENGINE_IDS.iter().copied().filter(|id| m.value(&format!("engine_{id}")) == Some("on")).collect()
     }
@@ -2810,16 +2810,16 @@ mod tests {
     #[test]
     fn engine_switches_sit_in_their_own_group_with_the_engine_colors() {
         let voice = pages().into_iter().find(|p| p.id == "voice").unwrap();
-        let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("语音页有 识别引擎 组");
+        let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("voice page has the 识别引擎 group");
         assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
         assert!(group.note.contains("至少留一个") && group.note.contains("没列出的引擎，打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
         let ids: Vec<&str> = group.entries.iter().map(|e| e.key.strip_prefix("engine_").unwrap()).collect();
-        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "没有 Gateway 的后端时：六个开关，固定顺序");
+        assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "no Gateway backends: six switches in fixed order");
         for e in &group.entries {
             let id = e.key.strip_prefix("engine_").unwrap();
             assert_eq!((e.control, e.env), (Control::Switch, "PINSHUO_SPEECH_ENGINES"), "{}", e.key);
-            assert_eq!(e.color, engines::describe(id).1, "{id}：颜色取自 engines.rs（多路识别的通道）");
-            assert_ne!(e.color, engines::NEUTRAL, "{id} 应有预设色板颜色，不是中性灰");
+            assert_eq!(e.color, engines::describe(id).1, "{id}: color comes from engines.rs (its multi-engine channel)");
+            assert_ne!(e.color, engines::NEUTRAL, "{id} should have a preset palette color, not neutral gray");
         }
     }
 
@@ -2838,7 +2838,7 @@ mod tests {
         std::fs::write(dir.path().join("speech-engines"), "doubao+sensevoice, ghost\n").unwrap();
         let m = model_in(dir.path(), &[]);
         assert_eq!(engines_on(&m), ["doubao", "sensevoice"]);
-        assert_eq!(m.value("engine_ghost"), None, "未知的 id 没有开关");
+        assert_eq!(m.value("engine_ghost"), None, "an unknown id has no switch");
         assert!(!m.is_overridden("engine_doubao"));
     }
 
@@ -2851,8 +2851,8 @@ mod tests {
         assert_eq!(engines_on(&m), ["doubao", "sensevoice", "azure", "qwen", "funasr"]);
         assert_eq!((m.notice(), m.failed()), ("已保存", false));
         assert_eq!(m.set_value("engine_xunfei", "on"), vec![Effect::Applied]);
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,sensevoice,azure,qwen,funasr\n"), "全部打开也写下来，和没有偏好等价");
-        assert_eq!(engines_on(&model_in(dir.path(), &[])), settings::SPEECH_ENGINE_IDS, "读回来一样");
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,xunfei,sensevoice,azure,qwen,funasr\n"), "all on is written too, equivalent to no preference");
+        assert_eq!(engines_on(&model_in(dir.path(), &[])), settings::SPEECH_ENGINE_IDS, "reads back the same");
     }
 
     #[test]
@@ -2861,7 +2861,7 @@ mod tests {
         std::fs::write(dir.path().join("speech-engines"), "funasr\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
         m.set_value("engine_doubao", "on");
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,funasr\n"), "写的时候按固定顺序排");
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao,funasr\n"), "written in fixed order");
         m.set_value("engine_funasr", "off");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"));
         assert_eq!(engines_on(&m), ["doubao"]);
@@ -2872,12 +2872,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert!(m.set_value("engine_doubao", "off").is_empty(), "一路都不剩，拒绝");
+        assert!(m.set_value("engine_doubao", "off").is_empty(), "no engine left; refused");
         assert!(m.failed());
         assert_eq!(m.notice(), "至少留一路识别引擎；要关掉这一路，先打开别的");
-        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"), "文件不变");
-        assert_eq!(engines_on(&m), ["doubao"], "开关还是开着");
-        // 先打开别的,就能关它;拒绝之后的成功改动清掉红色状态
+        assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"), "file unchanged");
+        assert_eq!(engines_on(&m), ["doubao"], "the switch is still on");
+        // Turn another one on first, then this one can be turned off; a successful change after a refusal clears the red status
         assert_eq!(m.set_value("engine_sensevoice", "on"), vec![Effect::Applied]);
         assert!(!m.failed());
         assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied]);
@@ -2916,9 +2916,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao,ghost\n").unwrap();
         let mut m = model_in(dir.path(), &[]);
-        assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied], "ghost 还在，列表不空");
+        assert_eq!(m.set_value("engine_doubao", "off"), vec![Effect::Applied], "ghost still there, list not empty");
         assert_eq!(engine_file(dir.path()).as_deref(), Some("ghost\n"));
-        assert!(engines_on(&m).is_empty(), "没有已知的开关是开着的");
+        assert!(engines_on(&m).is_empty(), "no known switch is on");
     }
 
     #[test]
@@ -2926,12 +2926,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao\n").unwrap();
         let mut m = model_in(dir.path(), &[("PINSHUO_SPEECH_ENGINES", " sensevoice+azure ")]);
-        assert_eq!(engines_on(&m), ["sensevoice", "azure"], "文件被环境变量盖住");
+        assert_eq!(engines_on(&m), ["sensevoice", "azure"], "the file is overridden by the environment variable");
         for id in settings::SPEECH_ENGINE_IDS {
-            assert!(m.is_overridden(&format!("engine_{id}")), "{id} 显示来自环境变量");
+            assert!(m.is_overridden(&format!("engine_{id}")), "{id} shows it comes from an environment variable");
         }
-        assert_eq!(m.value("overrides"), Some("PINSHUO_SPEECH_ENGINES=sensevoice+azure"), "同一个变量只列一行");
-        assert!(m.set_value("engine_qwen", "on").is_empty(), "环境变量设着时不写");
+        assert_eq!(m.value("overrides"), Some("PINSHUO_SPEECH_ENGINES=sensevoice+azure"), "the same variable is listed on one line");
+        assert!(m.set_value("engine_qwen", "on").is_empty(), "not written while the environment variable is set");
         assert!(m.failed());
         assert!(m.notice().contains("PINSHUO_SPEECH_ENGINES"), "{}", m.notice());
         assert_eq!(engine_file(dir.path()).as_deref(), Some("doubao\n"));
@@ -2961,7 +2961,7 @@ mod tests {
         let mut m = Model::new(Some(base.clone()), Env::new(), true);
         m.set_value("engine_funasr", "off");
         assert_eq!(std::fs::read_to_string(base.join("speech-engines")).unwrap(), "doubao,xunfei,sensevoice,azure,qwen\n");
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "没有留下临时文件");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "no temporary file left behind");
     }
 
     #[test]
@@ -2973,20 +2973,20 @@ mod tests {
         assert!(m.set_value("engine_xunfei", "off").is_empty());
         assert!(m.failed());
         assert!(m.notice().starts_with("保存失败："), "{}", m.notice());
-        assert_eq!(m.value("engine_xunfei"), Some("on"), "值不变");
+        assert_eq!(m.value("engine_xunfei"), Some("on"), "value unchanged");
     }
 }
 
-/// 快照模式的端到端测试:真的启动辅助进程(offscreen、软件渲染),`--settings-snapshot` 让设置窗口渲染每一页、搜索和一次改动,
-/// 检查写出的状态(JSON)、PNG 和落到文件里的设置。设置 PINSHUO_UI_TEST_SHOTS 时 PNG 留在 `$PINSHUO_UI_TEST_SHOTS/settings/`(`run-in-container.sh shots`)。
-/// 被测的可执行文件是 target/debug/pinshuo-ui,所以先 cargo build 再 cargo test。
+/// End-to-end test of snapshot mode: really starts the helper process (offscreen, software rendering); `--settings-snapshot` makes the settings window render each page, a search and one change,
+/// checks the written state (JSON), the PNGs and the settings that landed in files. When PINSHUO_UI_TEST_SHOTS is set, the PNGs are kept in `$PINSHUO_UI_TEST_SHOTS/settings/` (`run-in-container.sh shots`).
+/// The executable under test is target/debug/pinshuo-ui, so run cargo build before cargo test.
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    /// 辅助进程的监听地址:Unix 上是临时目录里的 socket 文件;Windows 上是带进程号的命名管道名。
+    /// The helper process's listen address: on Unix, a socket file in the temp directory; on Windows, a named pipe name with the process id.
     fn listen_address(dir: &Path) -> PathBuf {
         if cfg!(windows) {
             PathBuf::from(format!(r"\\.\pipe\pinshuo-ui-settings-test-{}", std::process::id()))
@@ -2998,11 +2998,11 @@ mod snapshot_tests {
     fn app_binary() -> PathBuf {
         let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
         let path = target.join("debug").join(if cfg!(windows) { "pinshuo-ui.exe" } else { "pinshuo-ui" });
-        assert!(path.exists(), "找不到 {}；请先 cargo build", path.display());
+        assert!(path.exists(), "cannot find {}; run cargo build first", path.display());
         path
     }
 
-    /// (宽, 高, 每像素字节数, 像素)。
+    /// (width, height, bytes per pixel, pixels).
     fn decode(path: &Path) -> (usize, usize, usize, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
         let mut reader = decoder.read_info().unwrap();
@@ -3016,7 +3016,7 @@ mod snapshot_tests {
         px[0].abs_diff(rgb.0) < 4 && px[1].abs_diff(rgb.1) < 4 && px[2].abs_diff(rgb.2) < 4
     }
 
-    /// 图里符合某个颜色的像素数,限定在 x < x_max 的区域。
+    /// Number of pixels in the image matching a color, limited to the area x < x_max.
     fn count(path: &Path, rgb: (u8, u8, u8), x_max: usize) -> usize {
         let (w, _h, ch, bytes) = decode(path);
         bytes.chunks(ch).enumerate().filter(|(i, px)| i % w < x_max && near(px, rgb)).count()
@@ -3033,7 +3033,7 @@ mod snapshot_tests {
     const CARD: (u8, u8, u8) = (0xff, 0xfd, 0xf8);
 
     fn state(dir: &Path, name: &str) -> Value {
-        let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap_or_else(|e| panic!("没有 {name}.json:{e}"));
+        let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap_or_else(|e| panic!("no {name}.json: {e}"));
         serde_json::from_str(&text).unwrap()
     }
 
@@ -3052,15 +3052,15 @@ mod snapshot_tests {
             Some(d) => PathBuf::from(d).join("settings"),
             None => tmp.path().join("shots"),
         };
-        // 先清空:留着上次的图会让"已渲染"的检查不等本次渲染就通过。
+        // Clear first: leaving the last image would let the "rendered" check pass without waiting for this render.
         let _ = std::fs::remove_dir_all(&out);
         let cfg = out.join("config");
         std::fs::create_dir_all(&cfg).unwrap();
-        // 引擎:豆包和 Azure 开着,讯飞等关着,文件里还有一个 Gateway 配的未知 id(只保留,不给开关)
+        // Engines: Doubao and Azure on, Xunfei etc. off; the file also has one unknown id configured in the Gateway (kept, but gets no switch)
         for (name, text) in [("voice-position", "lower-middle\n"), ("voice-screen", "HDMI-A-1,ghost\n"), ("voice-sound-style", "bell\n"), ("voice-sound-volume", "high\n"), ("voice-sound-done", "off\n"), ("speech-engines", "doubao,azure,ghost\n")] {
             std::fs::write(cfg.join(name), text).unwrap();
         }
-        // 词表:快照模式读写 <快照目录>/vocabulary/。台阶写的热词(带拼音)、两个文件里的术语,面板都要读出来。
+        // Vocabulary: snapshot mode reads and writes <snapshot dir>/vocabulary/. Taijie's hotwords (with pinyin) and terms in two files must all be read by the panel.
         let vocab = out.join("vocabulary");
         for (name, text) in [
             ("hotwords/taijie.txt", "# 台阶\n拼说 pin shuo\n万象 wan xiang\n"),
@@ -3071,7 +3071,7 @@ mod snapshot_tests {
             std::fs::create_dir_all(vocab.join(name).parent().unwrap()).unwrap();
             std::fs::write(vocab.join(name), text).unwrap();
         }
-        let xdg = tmp.path().join("xdg"); // 辅助进程的其他部分(工具栏)读的配置目录,与真实的隔开
+        let xdg = tmp.path().join("xdg"); // config directory read by the other parts of the helper process (toolbar), kept separate from the real one
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
             .arg("--listen")
@@ -3081,7 +3081,7 @@ mod snapshot_tests {
             .arg("--sample-screens")
             .env("XDG_CONFIG_HOME", &xdg)
             .env("APPDATA", &xdg)
-            .env("PINSHUO_VOICE_SIZE", "medium") // 一个环境变量覆盖:"来自环境变量"的提示
+            .env("PINSHUO_VOICE_SIZE", "medium") // one environment variable override: the "from environment variable" hint
             .env_remove("PINSHUO_VOICE_SOUND")
             .env_remove("PINSHUO_VOICE_POSITION")
             .env_remove("PINSHUO_VOICE_SCREENS")
@@ -3089,44 +3089,44 @@ mod snapshot_tests {
             .env_remove("PINSHUO_SPEECH_ENGINES")
             .env_remove("PINSHUO_PINYIN_ENGINES")
             .env_remove("PINSHUO_VOCABULARY_DIR")
-            .env("PINSHUO_UI_SAMPLE_PINYIN_BACKENDS", "doubao,wanxiang,rime-frost,libime") // Gateway 只登记了这四路,缺 QQ拼音
+            .env("PINSHUO_UI_SAMPLE_PINYIN_BACKENDS", "doubao,wanxiang,rime-frost,libime") // the Gateway registers only these four engines; QQ拼音 is missing
             .stdin(Stdio::null())
             .stderr(log)
             .spawn()
-            .expect("无法启动 pinshuo-ui");
+            .expect("cannot start pinshuo-ui");
         let deadline = Instant::now() + Duration::from_secs(90);
         let done = out.join("done");
         while !done.exists() {
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("辅助进程提前退出了（{status}）：{}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
+                panic!("helper process exited early ({status}): {}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
             }
-            assert!(Instant::now() < deadline, "90 秒内快照没有做完：{:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
+            assert!(Instant::now() < deadline, "snapshot did not finish within 90 seconds: {:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = child.kill();
         let _ = child.wait();
 
-        // QML 没有出错:绑定循环、类型错误、未定义的名字……都会以文件名和行号出现在日志里。
+        // QML had no errors: binding loops, type errors, undefined names... would all appear in the log with file name and line number.
         let stderr = std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default();
         let bad: Vec<&str> = stderr.lines().filter(|l| l.contains("SettingsPanel.qml")).collect();
-        assert!(bad.is_empty(), "设置面板的 QML 有警告或错误：\n{}", bad.join("\n"));
+        assert!(bad.is_empty(), "the settings panel's QML has warnings or errors:\n{}", bad.join("\n"));
 
-        // 每一步都有 PNG 和状态。
+        // Every step has a PNG and state.
         let steps = ["settings", "settings-pinyin", "settings-vocabulary", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-pinyin-full", "settings-pinyin-profile", "settings-search", "settings-empty", "settings-edited", "settings-vocabulary-full", "settings-vocabulary-edited", "settings-vocabulary-refused", "settings-vocabulary-bulk"];
         for name in steps {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
             let st = state(&out, name);
-            assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}：图的大小就是窗口的大小");
+            assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}: image size equals the window size");
             assert!(w >= 780 && h >= 620, "{name}:{w}x{h}");
-            // 左边是侧栏的颜色,右边卡片外的空白是页面底色,不是一张空白或全黑的图。
-            assert!(near(&pixel(&png, 4, 4), SIDE), "{name}：侧栏底色 {:?}", pixel(&png, 4, 4));
-            assert!(near(&pixel(&png, w - 16, 4), PAPER), "{name}：页面底色（卡片右边的空白） {:?}", pixel(&png, w - 16, 4));
+            // The left is the sidebar color; the blank area outside the card on the right is the page background, not a blank or all-black image.
+            assert!(near(&pixel(&png, 4, 4), SIDE), "{name}: sidebar background {:?}", pixel(&png, 4, 4));
+            assert!(near(&pixel(&png, w - 16, 4), PAPER), "{name}: page background (the space right of the card) {:?}", pixel(&png, w - 16, 4));
             let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
-            assert!(distinct.len() > 20, "{name}：颜色太少，像是空白图（{}）", distinct.len());
+            assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
         }
 
-        // 第一页:语音输入。
+        // First page: voice input.
         let first = state(&out, "settings");
         assert_eq!(first["page"], "voice");
         assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
@@ -3135,58 +3135,58 @@ mod snapshot_tests {
             ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "suffix_enabled", "suffix_text", "suffix_blacklist", "sound_start", "sound_done", "sound_style", "sound_volume"]
         );
         let v = &first["values"];
-        assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "文件和环境变量读出来的值");
+        assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "values read from the file and the environment variable");
         assert_eq!((v["sound_start"].as_str(), v["sound_done"].as_str()), (Some("on"), Some("off")));
         let engines_on: Vec<&str> = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"].into_iter().filter(|id| v[format!("engine_{id}")] == "on").collect();
-        assert_eq!(engines_on, ["doubao", "azure"], "speech-engines 文件：豆包和 Azure 开着，ghost 没有开关");
-        assert!(first["overrides"].get("engine_doubao").is_none(), "文件设的，不是环境变量");
-        assert!(first["overrides"].get("size").is_some() && first["overrides"].get("position").is_none(), "只有环境变量设了的才是覆盖");
+        assert_eq!(engines_on, ["doubao", "azure"], "speech-engines file: Doubao and Azure on, ghost has no switch");
+        assert!(first["overrides"].get("engine_doubao").is_none(), "set by the file, not the environment variable");
+        assert!(first["overrides"].get("size").is_some() && first["overrides"].get("position").is_none(), "only values set by the environment variable count as overrides");
         let screens = first["screens"].as_array().unwrap();
-        assert_eq!(screens.iter().map(|s| s["name"].as_str().unwrap()).collect::<Vec<_>>(), ["DP-1", "HDMI-A-1", "eDP-1"], "虚构的三块屏");
-        assert_eq!(screens.iter().map(|s| s["rank"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 0], "HDMI-A-1 在优先顺序里排第一");
+        assert_eq!(screens.iter().map(|s| s["name"].as_str().unwrap()).collect::<Vec<_>>(), ["DP-1", "HDMI-A-1", "eDP-1"], "three made-up screens");
+        assert_eq!(screens.iter().map(|s| s["rank"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 0], "HDMI-A-1 ranks first in the priority order");
         assert_eq!(first["screenOrder"][0]["label"], "HDMI-A-1");
-        assert_eq!(first["screenOrder"][1]["connected"], false, "没连着的项还留着，可以移出");
-        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "语音页比窗口高，要滚动");
-        // 选中的页面在侧栏里是一块墨色;搜索时没有选中的页面。
+        assert_eq!(first["screenOrder"][1]["connected"], false, "unconnected items are kept and can be removed");
+        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "the voice page is taller than the window; it scrolls");
+        // The selected page is an ink-colored block in the sidebar; while searching no page is selected.
         let ink_selected = count(&out.join("settings.png"), INK, 188);
         let ink_searching = count(&out.join("settings-search.png"), INK, 188);
-        assert!(ink_selected > ink_searching + 4000, "侧栏墨色像素：选中 {ink_selected}，搜索 {ink_searching}");
-        // 页面里有卡片(白底)。
-        assert!(count(&out.join("settings.png"), CARD, 100_000) > 20_000, "卡片的底色");
+        assert!(ink_selected > ink_searching + 4000, "sidebar ink pixels: selected {ink_selected}, searching {ink_searching}");
+        // The page has cards (white background).
+        assert!(count(&out.join("settings.png"), CARD, 100_000) > 20_000, "card background");
 
-        // 滚动:位置页和提示音页看到的内容不同。
+        // Scrolling: the position and sound pages show different content.
         let (a, b) = (state(&out, "settings-voice-position"), state(&out, "settings-voice-sound"));
-        assert!(a["contentY"].as_f64().unwrap() > 50.0 && b["contentY"].as_f64().unwrap() > a["contentY"].as_f64().unwrap(), "两张滚到不同位置");
-        // 高窗口里整页可见:不用滚动。
+        assert!(a["contentY"].as_f64().unwrap() > 50.0 && b["contentY"].as_f64().unwrap() > a["contentY"].as_f64().unwrap(), "the two scroll to different positions");
+        // The whole page is visible in a tall window: no scrolling needed.
         let full = state(&out, "settings-voice-full");
-        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "整页在高窗口里放得下：{full}");
+        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "the whole page fits in a tall window: {full}");
 
-        // 拼音页:方案在最上面,没有偏好时是"自定义";缺 QQ拼音的均衡方案照样选得上,文件写的是方案的整个列表。
+        // Pinyin page: profiles are at the top; with no preference it is "custom"; the balanced profile missing QQ拼音 can still be chosen, and the file holds the profile's whole list.
         let pinyin = state(&out, "settings-pinyin-full");
         assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "输入方式", "候选窗", "候选卡片配色"]);
         assert_eq!(rows(&pinyin)[0], "pinyin_profile");
         assert_eq!(pinyin["values"]["pinyin_profile"], "custom");
-        assert!(pinyin["contentHeight"].as_f64().unwrap() <= pinyin["viewHeight"].as_f64().unwrap() + 1.0, "拼音页整页放得下：{pinyin}");
+        assert!(pinyin["contentHeight"].as_f64().unwrap() <= pinyin["viewHeight"].as_f64().unwrap() + 1.0, "the whole pinyin page fits: {pinyin}");
         let chosen = state(&out, "settings-pinyin-profile");
         assert_eq!(chosen["values"]["pinyin_profile"], "balanced");
         assert_eq!(chosen["values"]["pinyin_engine_doubao"], "off");
         assert_eq!(chosen["notice"], "已保存");
         assert_eq!(std::fs::read_to_string(cfg.join("pinyin-engines")).unwrap(), "rime-frost,libime,qqpinyin\n");
 
-        // 其他页面。
+        // Other pages.
         let toolbar = state(&out, "settings-toolbar");
         assert_eq!((toolbar["page"].as_str(), group_titles(&toolbar), rows(&toolbar)), (Some("toolbar"), vec!["显示".to_owned()], vec!["toolbar".to_owned()]));
         assert_eq!(toolbar["values"]["toolbar"], "on");
         let shortcuts = state(&out, "settings-shortcuts-full");
         assert_eq!(group_titles(&shortcuts), ["语音输入", "多路识别的选择卡", "拼音输入", "悬浮工具栏", "设置窗口"]);
         assert_eq!(rows(&shortcuts).len(), 17);
-        assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "快捷键页整页放得下：{shortcuts}");
+        assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "the whole shortcuts page fits: {shortcuts}");
         let general = state(&out, "settings-general");
         assert_eq!(rows(&general), ["config_dir", "overrides"]);
         assert_eq!(general["values"]["overrides"], "PINSHUO_VOICE_SIZE=medium");
-        assert!(general["values"]["config_dir"].as_str().unwrap().replace('\\', "/").ends_with("/config"), "快照模式用快照目录里的 config:{}", general["values"]["config_dir"]);
+        assert!(general["values"]["config_dir"].as_str().unwrap().replace('\\', "/").ends_with("/config"), "snapshot mode uses config in the snapshot directory: {}", general["values"]["config_dir"]);
 
-        // 搜索:"屏幕" 命中屏幕和位置等,组名带页名;没有结果的搜索显示空状态。
+        // Search: "屏幕" (screen) matches screen and position etc.; group names carry the page name; a search with no results shows the empty state.
         let search = state(&out, "settings-search");
         assert_eq!((search["searching"].as_bool(), search["query"].as_str()), (Some(true), Some("屏幕")));
         let found = rows(&search);
@@ -3195,80 +3195,80 @@ mod snapshot_tests {
         let empty = state(&out, "settings-empty");
         assert!(empty["groups"].as_array().unwrap().is_empty());
         let empty_png = out.join("settings-empty.png");
-        let page_cards = count(&empty_png, CARD, 100_000) - count(&empty_png, CARD, 188); // 侧栏里的搜索框也是卡片色
-        assert!(page_cards < 200, "没有结果时页面里没有卡片：{page_cards}");
+        let page_cards = count(&empty_png, CARD, 100_000) - count(&empty_png, CARD, 188); // the search box in the sidebar is also card-colored
+        assert!(page_cards < 200, "no cards on the page when there are no results: {page_cards}");
 
-        // 改动:音色换成玻璃、点了第三块屏幕、大小改成大(环境变量覆盖着,所以生效的还是中)。
+        // Changes: timbre changed to 玻璃, clicked the third screen, size changed to 大 (overridden by the environment variable, so the effective value stays 中).
         let edited = state(&out, "settings-edited");
         assert_eq!(edited["values"]["sound_style"], "glass");
-        assert_eq!(edited["values"]["size"], "medium", "环境变量仍然覆盖");
+        assert_eq!(edited["values"]["size"], "medium", "the environment variable still overrides");
         assert_eq!(edited["notice"], "已保存");
         assert_eq!(edited["failed"], false);
-        assert!(edited["applied"].as_u64().unwrap() >= 6, "六次改动：{}", edited["applied"]);
+        assert!(edited["applied"].as_u64().unwrap() >= 6, "six changes: {}", edited["applied"]);
         assert_eq!(edited["values"]["suffix_enabled"], "on");
         assert_eq!(edited["values"]["suffix_text"], "这段信息来自于语音识别");
-        assert_eq!(edited["values"]["engine_qwen"], "on", "打开 Qwen3 识别");
-        assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "固定顺序，ghost 留在后面");
-        assert_eq!(edited["screens"][2]["rank"], 3, "eDP-1 加在优先顺序的最后");
+        assert_eq!(edited["values"]["engine_qwen"], "on", "turn on Qwen3 recognition");
+        assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "fixed order, ghost stays at the end");
+        assert_eq!(edited["screens"][2]["rank"], 3, "eDP-1 is added at the end of the priority order");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-sound-style")).unwrap(), "glass\n");
-        assert_eq!(std::fs::read_to_string(cfg.join("voice-size")).unwrap(), "large\n", "文件照写");
+        assert_eq!(std::fs::read_to_string(cfg.join("voice-size")).unwrap(), "large\n", "file still written");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-screen")).unwrap(), "HDMI-A-1,ghost,eDP-1\n");
-        assert!(!xdg.join("pinshuo").join("voice-sound-style").exists(), "快照模式不碰真实的配置目录");
+        assert!(!xdg.join("pinshuo").join("voice-sound-style").exists(), "snapshot mode does not touch the real config directory");
 
-        // 词表页:两组加文件夹,热词和术语从快照目录的词表文件夹里读出来(最近的在前,术语按正确写法合并)。
+        // Vocabulary page: two groups plus the folder; hotwords and terms are read from the vocabulary folder in the snapshot directory (newest first; terms merged by correct spelling).
         let vocabulary = state(&out, "settings-vocabulary-full");
         assert_eq!(vocabulary["page"], "vocabulary");
         assert_eq!(group_titles(&vocabulary), ["语音热词", "语音术语", "文件"]);
         assert_eq!(rows(&vocabulary), ["hotwords", "terms", "vocab_dir"]);
-        assert!(vocabulary["contentHeight"].as_f64().unwrap() <= vocabulary["viewHeight"].as_f64().unwrap() + 1.0, "词表页整页放得下：{vocabulary}");
+        assert!(vocabulary["contentHeight"].as_f64().unwrap() <= vocabulary["viewHeight"].as_f64().unwrap() + 1.0, "the whole vocabulary page fits: {vocabulary}");
         let list = |st: &Value, key: &str| -> Vec<Value> { serde_json::from_str(st["values"][key].as_str().unwrap()).unwrap() };
         let texts = |items: &[Value]| items.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(texts(&list(&vocabulary, "hotwords")), ["雾凇", "台阶", "万象", "拼说"]);
         assert_eq!(texts(&list(&vocabulary, "terms")), ["HagiCode", "拼说"]);
-        assert!(vocabulary["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "快照模式用快照目录里的 vocabulary:{}", vocabulary["values"]["vocab_dir"]);
+        assert!(vocabulary["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "snapshot mode uses vocabulary in the snapshot directory: {}", vocabulary["values"]["vocab_dir"]);
         assert!(vocabulary["overrides"].get("vocab_dir").is_none());
-        // 页面里有可见的内容:卡片、墨色的"添加"按钮(每组一个,至少几百像素)。
-        assert!(count(&out.join("settings-vocabulary-full.png"), CARD, 100_000) > 20_000, "卡片的底色");
-        assert!(count(&out.join("settings-vocabulary-full.png"), INK, 100_000) - count(&out.join("settings-vocabulary-full.png"), INK, 188) > 1500, "两个添加按钮是墨色的");
+        // The page has visible content: cards and ink-colored "添加" (add) buttons (one per group, at least a few hundred pixels).
+        assert!(count(&out.join("settings-vocabulary-full.png"), CARD, 100_000) > 20_000, "card background");
+        assert!(count(&out.join("settings-vocabulary-full.png"), INK, 100_000) - count(&out.join("settings-vocabulary-full.png"), INK, 188) > 1500, "the two add buttons are ink-colored");
 
-        // 添加和删除:写的是词表目录里的文件,别的行原样保留;成功是"已保存"。
+        // Add and delete: they write the files in the vocabulary directory and other lines are kept as-is; success shows "已保存".
         let edited = state(&out, "settings-vocabulary-edited");
         assert_eq!((edited["notice"].as_str(), edited["failed"].as_bool()), (Some("已保存"), Some(false)), "{edited}");
-        assert_eq!(texts(&list(&edited, "hotwords")), ["HagiCode", "雾凇", "台阶", "拼说"], "加了 HagiCode、删了万象");
-        // (后面的"很长的列表"步骤还会往 cli.txt 里追加,所以这两处只比开头)
+        assert_eq!(texts(&list(&edited, "hotwords")), ["HagiCode", "雾凇", "台阶", "拼说"], "added HagiCode, removed 万象");
+        // (the later "very long list" step appends to cli.txt, so these two checks compare only the start)
         assert!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap().starts_with("台阶\n雾凇\nHagiCode\n"));
-        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/taijie.txt")).unwrap(), "# 台阶\n拼说 pin shuo\n", "删万象只删它那一行");
+        assert_eq!(std::fs::read_to_string(vocab.join("hotwords/taijie.txt")).unwrap(), "# 台阶\n拼说 pin shuo\n", "removing 万象 deletes only its line");
         let terms = list(&edited, "terms");
-        assert_eq!(texts(&terms), ["Gateway", "HagiCode", "拼说"], "加了 Gateway;拼说两个误识别写法删了一个,条目还在");
+        assert_eq!(texts(&terms), ["Gateway", "HagiCode", "拼说"], "added Gateway; one of the two misrecognized spellings of 拼说 was removed, the entry remains");
         assert_eq!(terms[0]["wrongs"], json!(["盖特维", "盖特威"]));
         assert!(std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap().starts_with("HagiCode | 哈基code | hagi code\nGateway | 盖特维 | 盖特威\n"));
         assert_eq!(std::fs::read_to_string(vocab.join("voice-terms/taijie.txt")).unwrap(), "拼说 | 拼硕\n");
-        // 批量添加里有一行不对:一条都不写,状态条是红的,列表和文件都没变。
+        // One line in the batch add is wrong: nothing is written, the status bar is red, and the list and files are unchanged.
         let refused = state(&out, "settings-vocabulary-refused");
         assert_eq!(refused["failed"], true);
         assert!(refused["notice"].as_str().unwrap().contains("第 2 行") && refused["notice"].as_str().unwrap().contains("一条都没有写入"), "{}", refused["notice"]);
         assert_eq!(texts(&list(&refused, "terms")), ["Gateway", "HagiCode", "拼说"]);
         assert!(!std::fs::read_to_string(vocab.join("voice-terms/cli.txt")).unwrap().contains("好的"));
-        assert!(!cfg.join("hotwords").exists() && !cfg.join("voice-terms").exists(), "词表不写进配置目录");
-        // 批量添加区展开的那张图比没展开的高亮处更多(多了一个输入框和按钮):内容更高。
+        assert!(!cfg.join("hotwords").exists() && !cfg.join("voice-terms").exists(), "vocabulary is not written to the config directory");
+        // The image with the batch add area expanded has more highlighted areas than the collapsed one (an extra input box and button): more content, so it is taller.
         let bulk = state(&out, "settings-vocabulary-bulk");
-        assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "展开批量添加后页面变高：{} → {}", refused["contentHeight"], bulk["contentHeight"]);
+        assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "the page gets taller after expanding batch add: {} → {}", refused["contentHeight"], bulk["contentHeight"]);
 
-        // 很长的列表(300 条热词、80 条术语):页面不跟着变长,每个列表在自己固定高度的框里滚;滚到底再显示下一批。
+        // Very long lists (300 hotwords, 80 terms): the page does not grow; each list scrolls in its own fixed-height box; scrolling to the bottom shows the next batch.
         let many = state(&out, "settings-vocabulary-many");
-        assert_eq!(list(&many, "hotwords").len(), 300 + 4, "300 条都写进了文件和列表");
+        assert_eq!(list(&many, "hotwords").len(), 300 + 4, "all 300 are written to the file and the list");
         assert_eq!(list(&many, "terms").len(), 80 + 3);
         let f = |v: &Value| v.as_f64().unwrap();
-        assert!(f(&many["contentHeight"]) < 1500.0, "列表很长,页面高度仍有上限:{}", many["contentHeight"]);
+        assert!(f(&many["contentHeight"]) < 1500.0, "the list is long, but the page height is still capped: {}", many["contentHeight"]);
         for key in ["hotwords", "terms"] {
             let l = &many["lists"][key];
-            assert!(f(&l["height"]) <= 240.0 + 1.0, "{key} 的列表框最高 240 像素:{l}");
-            assert!(f(&l["contentHeight"]) > f(&l["height"]) + 50.0, "{key} 在框里滚动:{l}");
+            assert!(f(&l["height"]) <= 240.0 + 1.0, "{key}'s list box is at most 240 pixels tall: {l}");
+            assert!(f(&l["contentHeight"]) > f(&l["height"]) + 50.0, "{key} scrolls inside its box: {l}");
         }
         let scrolled = state(&out, "settings-vocabulary-many-scrolled");
-        assert!(f(&scrolled["lists"]["hotwords"]["contentY"]) > 0.0, "热词列表滚到了底:{}", scrolled["lists"]["hotwords"]);
-        assert!(f(&scrolled["lists"]["hotwords"]["contentHeight"]) > f(&many["lists"]["hotwords"]["contentHeight"]) + 100.0, "滚到底后显示了下一批:{} → {}", many["lists"]["hotwords"], scrolled["lists"]["hotwords"]);
-        assert!(f(&scrolled["lists"]["terms"]["contentY"]) > 100.0, "术语列表滚到了中间:{}", scrolled["lists"]["terms"]);
-        assert!((f(&scrolled["contentHeight"]) - f(&many["contentHeight"])).abs() < 60.0, "列表里滚动不改变页面高度:{} → {}", many["contentHeight"], scrolled["contentHeight"]);
+        assert!(f(&scrolled["lists"]["hotwords"]["contentY"]) > 0.0, "the hotword list scrolled to the bottom: {}", scrolled["lists"]["hotwords"]);
+        assert!(f(&scrolled["lists"]["hotwords"]["contentHeight"]) > f(&many["lists"]["hotwords"]["contentHeight"]) + 100.0, "after scrolling to the bottom, the next batch shows: {} → {}", many["lists"]["hotwords"], scrolled["lists"]["hotwords"]);
+        assert!(f(&scrolled["lists"]["terms"]["contentY"]) > 100.0, "the term list scrolled to the middle: {}", scrolled["lists"]["terms"]);
+        assert!((f(&scrolled["contentHeight"]) - f(&many["contentHeight"])).abs() < 60.0, "scrolling inside the lists does not change the page height: {} → {}", many["contentHeight"], scrolled["contentHeight"]);
     }
 }

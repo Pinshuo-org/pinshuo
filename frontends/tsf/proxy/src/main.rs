@@ -1,12 +1,12 @@
-//! pinshuo-proxy:Windows 前端的代理进程(决策 0015)的 Rust 版。
+//! pinshuo-proxy: the Rust version of the Windows frontend's proxy process (decision 0015).
 //!
-//! TSF 的 DLL 会被加载进每个应用,不能带 gRPC;它只通过命名管道把按键交给这个进程,
-//! 这里用同一套拼音状态机连 Gateway。每个用户一个代理(单实例)。
+//! The TSF DLL is loaded into every application and cannot carry gRPC; it only hands keypresses to this process through a named pipe,
+//! and here the same pinyin state machine connects to the Gateway. One proxy per user (single instance).
 //!
-//! Gateway 地址:环境变量 PINSHUO_GATEWAY_ADDR,没有就读配置文件 %APPDATA%\pinshuo\gateway-addr 的第一行。
-//! 都没有时明确报错退出,不用默认地址凑合(决策 0002 的阻塞条件)。
+//! Gateway address: environment variable PINSHUO_GATEWAY_ADDR; if absent, read the first line of the config file %APPDATA%\pinshuo\gateway-addr.
+//! If neither is present, exit with an explicit error and do not fall back to the default address (decision 0002's blocking condition).
 //!
-//! 参数:`--pipe <名字>` 或环境变量 PINSHUO_TSF_PIPE 指定管道名(测试用,不占单实例互斥量)。
+//! Arguments: `--pipe <name>` or the environment variable PINSHUO_TSF_PIPE specifies the pipe name (for tests; does not take the single-instance mutex).
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -22,7 +22,7 @@ fn env_get(name: &str) -> Option<String> {
 }
 
 fn main() -> ExitCode {
-    // 管道名:空 = 当前用户的默认管道。
+    // Pipe name: empty = the current user's default pipe.
     let mut pipe_name = env_get("PINSHUO_TSF_PIPE").unwrap_or_default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -33,12 +33,12 @@ fn main() -> ExitCode {
         }
     }
 
-    // 单实例:同一登录会话里只有一个代理。测试用管道名时跳过(它用自己的管道名)。
+    // Single instance: only one proxy per logon session. When a test pipe name is used, skip this (it uses its own pipe name).
     #[cfg(windows)]
     let _instance = if pipe_name.is_empty() {
         match pinshuo_tsf_proxy::winpipe::SingleInstance::acquire() {
             Some(guard) => Some(guard),
-            None => return ExitCode::SUCCESS, // 已有一个代理在跑
+            None => return ExitCode::SUCCESS, // A proxy is already running
         }
     } else {
         None
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         }
     };
     if let Err(e) = gateway.probe_capabilities(CAPABILITY_TIMEOUT) {
-        // 能力未知不是启动失败:输入照常进行,按键时再经 Gateway 判断。
+        // Unknown capabilities are not a startup failure: input proceeds as usual, and the Gateway is consulted on keypress.
         eprintln!("pinshuo-proxy: gateway capabilities unknown: {e}");
     }
     run(gateway, pipe_name, address.target)
@@ -81,14 +81,14 @@ fn run(gateway: TonicGateway, pipe_name: String, gateway_target: String) -> Exit
             return ExitCode::from(1);
         }
     };
-    // 界面辅助进程(pinshuo-ui):候选卡片、悬浮工具栏、托盘。PINSHUO_UI=off 或找不到时是 None,一切回到系统自带的候选窗。
+    // UI helper process (pinshuo-ui): candidate card, floating toolbar, tray. If PINSHUO_UI=off or it is not found, this is None, and everything falls back to the system candidate window.
     let ui = UiClient::shared("tsf");
     pinshuo_tsf_proxy::log::info(if ui.is_some() { "ui helper client: enabled" } else { "ui helper client: disabled (PINSHUO_UI=off or no user name)" });
-    // 代理一起来就开始连(必要时拉起)辅助进程:Qt 冷启动要几秒,等到第一个按键才拉起,第一次组合就只能用系统候选窗。
+    // Start connecting (launching it if needed) to the helper process as soon as the proxy starts: Qt cold start takes several seconds, so waiting for the first keypress would make the first composition use only the system candidate window.
     if let Some(ui) = &ui {
         ui.warm_up();
     }
-    // 托盘要的服务状态:常驻读 Gateway 的 WatchStatus,交给辅助进程。随进程存活,PINSHUO_UI_TRAY=off 时不起。
+    // The service status needed by the tray: continuously reads the Gateway's WatchStatus and hands it to the helper process. Lives as long as the process; not started when PINSHUO_UI_TRAY=off.
     let _watcher = ui.as_ref().filter(|_| !matches!(std::env::var("PINSHUO_UI_TRAY").ok().as_deref(), Some("off" | "0" | "false" | "no"))).and_then(|ui| {
         let ui = ui.clone();
         StatusWatcher::new(&GatewayAddress { target: gateway_target }, move |overview| ui.set_service_overview(&overview), DEFAULT_RETRY_DELAY, DEFAULT_POLL_INTERVAL).ok()

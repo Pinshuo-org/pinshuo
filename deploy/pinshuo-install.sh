@@ -1,80 +1,80 @@
 #!/usr/bin/env bash
-# 拼说一键部署脚本(Linux,rootless podman 或 docker;不需要 podman.socket、podman compose 和 docker compose)。
+# Pinshuo one-step install script (Linux, rootless podman or docker; does not need podman.socket, podman compose or docker compose).
 #
-# 一条命令装好(拼音输入法前端 + Gateway + 万象后端;万象数据由脚本下载并校验):
+# One command installs everything (pinyin input method frontend + Gateway + Wanxiang backend; the script downloads and verifies the Wanxiang data):
 #   curl -fsSL https://github.com/Pinshuo-org/pinshuo/releases/latest/download/pinshuo-install.sh | bash -s -- install
-# 或者先下载、核对校验和(SHA256SUMS 在同一个发布里)、再运行:
+# Or download first, verify the checksum (SHA256SUMS is in the same release), then run:
 #   bash pinshuo-install.sh install
 #
-# 用法: pinshuo-install.sh <命令> [选项]
+# Usage: pinshuo-install.sh <command> [options]
 #
-# 命令:
-#   install     检查环境 → 下载万象数据 → 拉镜像并启动 Gateway 和万象后端 → 装输入法前端 → 把本脚本装到 ~/.local/bin/pinshuo-install
-#   frontend    只装输入法前端(选项 --frontend、--with-voice、--with-ui;用于已有后端,或重装前端)
-#   data        只下载万象数据到数据目录(已有就什么也不做;--refresh-data 重新下载)
-#   up          启动两个容器(已在运行就什么也不做)
-#   down        停止并删除两个容器,保留万象数据和用户词库
-#   restart     down 再 up
-#   status      容器和 Gateway 的状态;两个容器都健康时退出码 0
-#   logs [gateway|wanxiang] [容器运行时 logs 的选项,例如 -f]
-#   doctor      逐项检查环境、容器、Gateway、前端,并给出处理办法
-#   update      拉新镜像并重建容器(万象数据版本变了就重新下载;前端用发行版的包管理器更新)
-#   build       从源码构建镜像(要在仓库里运行,标签 :local);之后用 --local 启动
-#   autostart on|off|status   登录后自动启动(systemd 用户服务)
-#   uninstall   停容器、去掉自启动、删脚本和配置;--purge 还会删万象数据和用户词库、镜像
-#   version     脚本和镜像的版本
+# Commands:
+#   install     check environment → download Wanxiang data → pull images and start Gateway and Wanxiang backend → install the input method frontend → install this script as ~/.local/bin/pinshuo-install
+#   frontend    install only the input method frontend (options --frontend, --with-voice, --with-ui; for an existing backend, or to reinstall the frontend)
+#   data        download only the Wanxiang data into the data directory (does nothing if it is already there; --refresh-data downloads again)
+#   up          start the two containers (does nothing if they are already running)
+#   down        stop and remove the two containers; keeps the Wanxiang data and user lexicon
+#   restart     down, then up
+#   status      state of the containers and Gateway; exit code 0 when both containers are healthy
+#   logs [gateway|wanxiang] [container runtime logs options, e.g. -f]
+#   doctor      check environment, containers, Gateway and frontend item by item, and suggest fixes
+#   update      pull new images and recreate the containers (re-downloads the Wanxiang data if its version changed; the frontend is updated by the distro's package manager)
+#   build       build images from source (run inside the repo; tag :local); then start with --local
+#   autostart on|off|status   start at login (systemd user service)
+#   uninstall   stop containers, remove autostart, delete the script and config; --purge also deletes the Wanxiang data, user lexicon and images
+#   version     versions of the script and images
 #
-# 选项:
-#   --runtime podman|docker       用哪个容器运行时。默认:有 podman 就用它,没有再用 docker;两个都装了想用 docker 就指定
-#   --frontend fcitx5|ibus|none   装哪个前端。默认:本机有 fcitx5 就用它,否则有 IBus 就用 IBus,都没有就只装后端
-#   --with-voice                  前端同时装语音包(pinshuo-<前端>-voice)。语音后端不在本脚本里,见 deploy/README.md
-#   --with-ui                     同时装界面辅助进程 pinshuo-ui(候选卡片、语音面板、悬浮工具栏;带 Qt,体积较大)
-#   --version X.Y.Z|latest        镜像标签(默认见 DEFAULT_VERSION;发布里的脚本已经写成发布的版本号)
-#   --wanxiang-dir DIR            万象数据目录(可写,默认 ~/.local/share/pinshuo/wanxiang,和 deploy/pinshuo.sh 共用)。
-#                                 里面有 <方案>.schema.yaml 就直接用,不再下载
-#   --schema ID                   方案标识(默认 wanxiang)。不是 wanxiang 时不下载数据,数据目录要自己准备
-#   --gateway-config FILE         用自己的 Gateway 配置(只读挂载),代替脚本生成的
-#   --no-data                     不下载万象数据(数据目录要自己准备好,没有方案文件时后端起不来)
-#   --refresh-data                data 和 update 时重新下载万象数据,即使已经有
-#   --local                       用本机构建的镜像(pinshuo-gateway:local、pinshuo-backend-wanxiang:local),不拉取
-#   --autostart                   install 时同时开启登录后自动启动
-#   --purge                       uninstall 时同时删万象数据(只删本脚本下载的)、用户词库和镜像
-#   --save                        把 --runtime、--version、--wanxiang-dir、--schema、--gateway-config、--local 记进配置
-#                                 (install 和 update 总会记)
-#   --no-wait                     up 之后不等 Gateway 就绪
-#   --dry-run                     只打印会执行的改动命令(下载、拉镜像、起容器、装包、写文件),不执行
-#   -h, --help                    显示本说明
+# Options:
+#   --runtime podman|docker       which container runtime to use. Default: podman if present, otherwise docker; specify it if both are installed and you want docker
+#   --frontend fcitx5|ibus|none   which frontend to install. Default: fcitx5 if present on this machine, otherwise IBus if present, otherwise only the backend
+#   --with-voice                  also install the voice package for the frontend (pinshuo-<frontend>-voice). The voice backend is not in this script; see deploy/README.md
+#   --with-ui                     also install the UI helper process pinshuo-ui (candidate card, voice panel, floating toolbar; includes Qt, so it is large)
+#   --version X.Y.Z|latest        image tag (default: see DEFAULT_VERSION; the script in a release already has the release version written in)
+#   --wanxiang-dir DIR            Wanxiang data directory (writable, default ~/.local/share/pinshuo/wanxiang, shared with deploy/pinshuo.sh).
+#                                 If it contains <schema>.schema.yaml it is used as is and nothing is downloaded
+#   --schema ID                   schema id (default wanxiang). If it is not wanxiang, no data is downloaded; you must prepare the data directory yourself
+#   --gateway-config FILE         use your own Gateway config (mounted read-only) instead of the generated one
+#   --no-data                     do not download Wanxiang data (the data directory must be prepared; without the schema file the backend will not start)
+#   --refresh-data                data and update download the Wanxiang data again, even if it is already there
+#   --local                       use the locally built images (pinshuo-gateway:local, pinshuo-backend-wanxiang:local), no pull
+#   --autostart                   also enable start at login during install
+#   --purge                       with uninstall, also delete the Wanxiang data (only data this script downloaded), the user lexicon and the images
+#   --save                        record --runtime, --version, --wanxiang-dir, --schema, --gateway-config and --local in the config
+#                                 (install and update always record them)
+#   --no-wait                     do not wait for Gateway to be ready after up
+#   --dry-run                     only print the commands that would change the system (download, pull, start containers, install packages, write files); do not run them
+#   -h, --help                    show this help
 #
-# 环境变量(都有默认值):
-#   PINSHUO_RUNTIME(podman 或 docker)  PINSHUO_VERSION  PINSHUO_REGISTRY(默认 ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
-#   PINSHUO_RUN_DIR(socket 目录,默认 $XDG_RUNTIME_DIR/pinshuo,前端读的地址也是它)  PINSHUO_WAIT_SECONDS(等就绪,默认 240)
-#   PINSHUO_MEM_GATEWAY(默认 256m)  PINSHUO_MEM_WANXIANG(默认 1536m)  PINSHUO_WANXIANG_AUTO_PHRASE(默认 false,改后重建容器)
+# Environment variables (all have defaults):
+#   PINSHUO_RUNTIME (podman or docker)  PINSHUO_VERSION  PINSHUO_REGISTRY (default ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
+#   PINSHUO_RUN_DIR (socket directory, default $XDG_RUNTIME_DIR/pinshuo; the frontend reads its address from here too)  PINSHUO_WAIT_SECONDS (wait for readiness, default 240)
+#   PINSHUO_MEM_GATEWAY (default 256m)  PINSHUO_MEM_WANXIANG (default 1536m)  PINSHUO_WANXIANG_AUTO_PHRASE (default false; recreate the container after changing it)
 #   PINSHUO_COPR_PROJECT  PINSHUO_APT_URL  PINSHUO_BIN_DIR
 #
-# 它做什么、不做什么:
-#   - 不碰输入法进程。装好前端后,要你自己重启 fcitx5 或 IBus 并添加输入法(见最后打印的提示)。
-#   - 只用 sudo 装/卸发行版的包(Fedora 的 COPR、Debian/Ubuntu 的 APT 源),每条命令执行前都会打印。
-#   - 前端要环境变量 PINSHUO_GATEWAY_ADDR 才知道 Gateway 在哪:脚本写 ~/.config/environment.d/60-pinshuo.conf,并设进当前的 systemd 用户环境;
-#     已经在运行的 fcitx5 或 IBus 读不到它,注销再登录最稳妥。
-#   - 容器名(pinshuo-gateway、pinshuo-wanxiang)、socket 目录和万象数据目录与 deploy/pinshuo.sh 相同:两个脚本管的是同一套服务,
-#     不能同时运行。容器带标签 io.pinshuo.installer=1;遇到不带这个标签的同名容器,本脚本不动它,让你先用 deploy/pinshuo.sh down。
-#   - 只部署拼音(Gateway + 万象后端)。语音识别后端不在这里,见 deploy/README.md 的"一键部署"。
-#   - podman 和 docker 各有自己的容器,互不相通:换运行时之前先用旧的 down。
-#   - docker 要求当前用户能直接用(在 docker 组里,或用 rootless docker),不要 sudo 运行本脚本。
-#   - Windows 不用这个脚本:用发布里的安装包。
+# What it does and does not do:
+#   - It does not touch input method processes. After installing the frontend, you must restart fcitx5 or IBus yourself and add the input method (see the hints printed at the end).
+#   - It uses sudo only to install and remove distro packages (Fedora COPR, Debian/Ubuntu APT source); every command is printed before it runs.
+#   - The frontend needs the environment variable PINSHUO_GATEWAY_ADDR to know where Gateway is: the script writes ~/.config/environment.d/60-pinshuo.conf and sets it in the current systemd user environment;
+#     fcitx5 or IBus that are already running cannot read it, so logging out and back in is the safest.
+#   - The container names (pinshuo-gateway, pinshuo-wanxiang), socket directory and Wanxiang data directory are the same as in deploy/pinshuo.sh: the two scripts manage the same set of services and cannot run at the same time.
+#     Containers carry the label io.pinshuo.installer=1. If a container with the same name lacks this label, this script leaves it alone and asks you to run deploy/pinshuo.sh down first.
+#   - Pinyin only (Gateway + Wanxiang backend). Speech recognition backends are not here; see the "One-step install" section of deploy/README.md.
+#   - podman and docker each have their own containers and cannot see each other: run down with the old one before switching runtimes.
+#   - docker requires the current user to be able to use it directly (in the docker group, or with rootless docker); do not run this script with sudo.
+#   - Windows does not use this script: use the installer from the release.
 
 set -euo pipefail
 
-DEFAULT_VERSION="latest" # release-stamp: 发布时由 release.yml 改成发布的版本号
+DEFAULT_VERSION="latest" # release-stamp: release.yml rewrites this to the release version when publishing
 
 REPO_URL="https://github.com/Pinshuo-org/pinshuo"
 APT_URL="${PINSHUO_APT_URL:-https://pinshuo-org.github.io/pinshuo}"
 COPR_PROJECT="${PINSHUO_COPR_PROJECT:-newbe36524/pinshuo}"
-# 和 pinshuo-mini 的 APT 源分开命名:两个产品的源可以同时存在,密钥文件和源文件不互相覆盖。
+# Named apart from the pinshuo-mini APT source: the two products' sources can coexist, and their key and source files do not overwrite each other.
 APT_KEYRING="/usr/share/keyrings/pinshuo-full-archive-keyring.gpg"
 APT_LIST="/etc/apt/sources.list.d/pinshuo-full.list"
 
-# 容器名、镜像名、数据目录与 deploy/pinshuo.sh 一致(同一套服务的两种启动方式)。
+# Container names, image names and the data directory match deploy/pinshuo.sh (two ways to start the same services).
 GATEWAY_CONTAINER=pinshuo-gateway
 BACKEND_CONTAINER=pinshuo-wanxiang
 GATEWAY_IMAGE_NAME=pinshuo-gateway
@@ -84,9 +84,9 @@ BACKEND_SOCKET_IN_CONTAINER=/run/pinshuo/wanxiang.sock
 HEALTH_BIN=/usr/local/bin/pinshuo-healthcheck
 LABEL_KEY=io.pinshuo.installer
 
-# 万象数据:和 pinshuo-mini 的镜像用同一份上游发布。升级时同时改版本和两个 SHA-256(上游发布页的 digest 字段);
-# 校验和对不上就报错退出,不会悄悄换掉数据。LTS 语法模型是滚动更新的发布,上游重传后这里的校验和会过期:
-# 可以用 PINSHUO_WANXIANG_GRAM_SHA256(方案包是 PINSHUO_WANXIANG_ZIP_SHA256)临时指定新的值,或改用 --wanxiang-dir 自己准备数据。
+# Wanxiang data: same upstream release as the pinshuo-mini images. When upgrading, change the version and both SHA-256 values (the digest field on the upstream release page);
+# on a checksum mismatch the script exits with an error and never swaps the data silently. The LTS grammar model is a rolling release: if upstream re-uploads it, the checksum here goes stale.
+# You can then set PINSHUO_WANXIANG_GRAM_SHA256 (the schema package uses PINSHUO_WANXIANG_ZIP_SHA256) as a temporary override, or prepare the data yourself with --wanxiang-dir.
 WANXIANG_VERSION="v18.3.0"
 WANXIANG_ZIP_SHA256="${PINSHUO_WANXIANG_ZIP_SHA256:-b27218b5f5a417c5f18324d0a02f94e9b51aa9069564c400f435e07077febf9a}"
 WANXIANG_GRAM_SHA256="${PINSHUO_WANXIANG_GRAM_SHA256:-8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e}"
@@ -108,16 +108,16 @@ UNIT_FILE="$UNIT_DIR/pinshuo-install.service"
 UNIT_NAME=pinshuo-install.service
 SOCK_PATH_MAX=107
 
-# ---------- 输出 ----------
+# ---------- output ----------
 
 QUIET=0
 say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 step() { [ "$QUIET" = 1 ] || printf '\n== %s\n' "$*"; }
-warn() { printf '警告: %s\n' "$*" >&2; }
-die() { printf '错误: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'Warning: %s\n' "$*" >&2; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 DRY_RUN=0
-# 所有会改动系统的命令都经过它:--dry-run 时只打印。
+# Every command that changes the system goes through here: with --dry-run it only prints.
 act() {
   if [ "$DRY_RUN" = 1 ]; then
     printf '[dry-run]'
@@ -127,18 +127,18 @@ act() {
     "$@"
   fi
 }
-# 同 act,但执行时丢掉标准输出(podman run 会打印容器 ID);--dry-run 时照常打印命令。
+# Like act, but drops stdout when running (podman run prints the container ID); with --dry-run the command is still printed.
 act_q() {
   if [ "$DRY_RUN" = 1 ]; then act "$@"; else "$@" >/dev/null; fi
 }
-# 要 root 的命令:打印出来再用 sudo 执行。
+# Commands that need root: print them, then run them with sudo.
 priv() {
   if [ "$DRY_RUN" = 1 ]; then
     printf '[dry-run] sudo'
     printf ' %q' "$@"
     printf '\n'
   elif [ "$(id -u)" = 0 ]; then
-    # root(例如在容器里装前端)不需要 sudo。
+    # root (for example when installing the frontend inside a container) does not need sudo.
     printf '+'
     printf ' %q' "$@"
     printf '\n'
@@ -151,7 +151,7 @@ priv() {
   fi
 }
 
-# ---------- 配置 ----------
+# ---------- configuration ----------
 
 CFG_VERSION="" CFG_WANXIANG_DIR="" CFG_GATEWAY_CONFIG="" CFG_SCHEMA="" CFG_LOCAL="" CFG_RUNTIME=""
 
@@ -166,10 +166,10 @@ load_config() {
 }
 
 save_config() {
-  [ "$DRY_RUN" = 1 ] && { say "[dry-run] 写 $CONFIG_FILE"; return 0; }
+  [ "$DRY_RUN" = 1 ] && { say "[dry-run] write $CONFIG_FILE"; return 0; }
   mkdir -p "$CONFIG_DIR"
   {
-    echo "# 拼说一键部署配置,由 pinshuo-install 写入;只认这几个键。"
+    echo "# Pinshuo one-step install config, written by pinshuo-install; only these keys are read."
     echo "VERSION=$VERSION"
     echo "WANXIANG_DIR=$WANXIANG_DIR"
     echo "GATEWAY_CONFIG=$USER_GATEWAY_CONFIG"
@@ -179,10 +179,10 @@ save_config() {
   } >"$CONFIG_FILE"
 }
 
-# 优先级:命令行 > 环境变量 > 配置文件 > 默认值。命令行在 parse_args 之后再覆盖。
+# Priority: command line > environment variables > config file > defaults. Command-line options are applied again after parse_args.
 resolve_settings() {
   RUNTIME_SETTING="${OPT_RUNTIME:-${PINSHUO_RUNTIME:-$CFG_RUNTIME}}"
-  case "$RUNTIME_SETTING" in ""|podman|docker) ;; *) die "容器运行时只能是 podman 或 docker,收到: $RUNTIME_SETTING" ;; esac
+  case "$RUNTIME_SETTING" in ""|podman|docker) ;; *) die "the container runtime must be podman or docker, got: $RUNTIME_SETTING" ;; esac
   VERSION="${OPT_VERSION:-${PINSHUO_VERSION:-${CFG_VERSION:-$DEFAULT_VERSION}}}"
   WANXIANG_DIR="${OPT_WANXIANG_DIR:-${PINSHUO_WANXIANG_DIR:-${CFG_WANXIANG_DIR:-$DATA_HOME/pinshuo/wanxiang}}}"
   USER_GATEWAY_CONFIG="${OPT_GATEWAY_CONFIG:-${PINSHUO_GATEWAY_CONFIG:-$CFG_GATEWAY_CONFIG}}"
@@ -193,7 +193,7 @@ resolve_settings() {
   WAIT_SECONDS="${PINSHUO_WAIT_SECONDS:-240}"
   GATEWAY_MEMORY="${PINSHUO_MEM_GATEWAY:-256m}"
   BACKEND_MEMORY="${PINSHUO_MEM_WANXIANG:-1536m}"
-  case "$GATEWAY_MEMORY$BACKEND_MEMORY" in *[!0-9kKmMgG]*) die "内存上限写法不对(要写成 512m、1g 这样): PINSHUO_MEM_GATEWAY=$GATEWAY_MEMORY PINSHUO_MEM_WANXIANG=$BACKEND_MEMORY" ;; esac
+  case "$GATEWAY_MEMORY$BACKEND_MEMORY" in *[!0-9kKmMgG]*) die "invalid memory limit format (use values like 512m or 1g): PINSHUO_MEM_GATEWAY=$GATEWAY_MEMORY PINSHUO_MEM_WANXIANG=$BACKEND_MEMORY" ;; esac
   if [ "$LOCAL" = 1 ]; then
     GATEWAY_IMAGE="${PINSHUO_GATEWAY_IMAGE:-$GATEWAY_IMAGE_NAME:local}"
     BACKEND_IMAGE="${PINSHUO_WANXIANG_IMAGE:-$BACKEND_IMAGE_NAME:local}"
@@ -203,7 +203,7 @@ resolve_settings() {
   fi
   case "$WANXIANG_DIR" in /*) ;; *) WANXIANG_DIR="$PWD/$WANXIANG_DIR" ;; esac
   if [ -n "$USER_GATEWAY_CONFIG" ]; then
-    [ -f "$USER_GATEWAY_CONFIG" ] || die "--gateway-config 不是文件: $USER_GATEWAY_CONFIG"
+    [ -f "$USER_GATEWAY_CONFIG" ] || die "--gateway-config is not a file: $USER_GATEWAY_CONFIG"
     USER_GATEWAY_CONFIG=$(cd -- "$(dirname -- "$USER_GATEWAY_CONFIG")" && pwd)/$(basename -- "$USER_GATEWAY_CONFIG")
     GATEWAY_CONFIG="$USER_GATEWAY_CONFIG"
   else
@@ -211,13 +211,13 @@ resolve_settings() {
   fi
 }
 
-# ---------- 环境检查 ----------
+# ---------- environment checks ----------
 
 need_linux() {
-  [ "$(uname -s)" = Linux ] || die "这个脚本只支持 Linux。Windows 请用发布里的安装包。"
+  [ "$(uname -s)" = Linux ] || die "this script only supports Linux. On Windows, use the installer from the release."
 }
 
-# 容器运行时:RT 是命令名(podman 或 docker),RT_ROOTLESS 是 1 表示 rootless,0 表示守护进程以 root 运行(只有 docker 会)。
+# Container runtime: RT is the command name (podman or docker); RT_ROOTLESS is 1 for rootless, 0 when the daemon runs as root (only docker can).
 RT="" RT_ROOTLESS=1
 
 detect_runtime() {
@@ -226,7 +226,7 @@ detect_runtime() {
     *)
       if command -v podman >/dev/null 2>&1; then RT=podman
       elif command -v docker >/dev/null 2>&1; then RT=docker
-      else die "没有找到 podman 或 docker。Fedora: sudo dnf install podman;Debian/Ubuntu: sudo apt install podman。"
+      else die "podman or docker not found. Fedora: sudo dnf install podman; Debian/Ubuntu: sudo apt install podman."
       fi
       ;;
   esac
@@ -235,30 +235,30 @@ detect_runtime() {
 runtime_install_hint() {
   case "$RT" in
     podman) echo "Fedora: sudo dnf install podman;Debian/Ubuntu: sudo apt install podman" ;;
-    *) echo "安装方法见 https://docs.docker.com/engine/install/ ;装好后要让当前用户能用,或改用 rootless docker" ;;
+    *) echo "For installation see https://docs.docker.com/engine/install/ ; after installing, let the current user use it, or switch to rootless docker" ;;
   esac
 }
 
 need_runtime() {
   need_linux
-  [ "$(id -u)" != 0 ] || die "不要用 root 运行:容器用 rootless podman 或当前用户的 docker,前端需要 sudo 的地方脚本会自己调用。"
+  [ "$(id -u)" != 0 ] || die "do not run as root: containers use rootless podman or the current user's docker, and the script calls sudo itself where the frontend needs it."
   detect_runtime
-  command -v "$RT" >/dev/null 2>&1 || die "没有找到 $RT。$(runtime_install_hint)。"
+  command -v "$RT" >/dev/null 2>&1 || die "$RT not found. $(runtime_install_hint)."
   case "$RT" in
     podman)
       local major
       major=$(podman --version | sed -n 's/^podman version \([0-9]*\)\..*/\1/p')
-      [ "${major:-0}" -ge 4 ] || die "podman 版本太旧($(podman --version)),需要 4.x 以上。"
+      [ "${major:-0}" -ge 4 ] || die "podman is too old ($(podman --version)); 4.x or newer is required."
       [ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = true ] \
-        || die "podman 不是 rootless 模式。请用普通用户运行,并确认 /etc/subuid、/etc/subgid 里有这个用户。"
+        || die "podman is not in rootless mode. Run as a normal user, and make sure this user is listed in /etc/subuid and /etc/subgid."
       RT_ROOTLESS=1
       ;;
     docker)
       if docker --version 2>/dev/null | grep -qi podman; then
-        die "这里的 docker 命令是 podman 的兼容外壳(podman-docker)。用 --runtime podman。"
+        die "this docker command is podman's compatibility shim (podman-docker). Use --runtime podman."
       fi
       docker info >/dev/null 2>&1 \
-        || die "连不上 docker:守护进程没有运行,或当前用户没有权限(加入 docker 组后重新登录,或改用 rootless docker)。"
+        || die "cannot connect to docker: the daemon is not running, or the current user has no permission (join the docker group and log in again, or switch to rootless docker)."
       case "$(docker info --format '{{.SecurityOptions}}' 2>/dev/null)" in
         *rootless*) RT_ROOTLESS=1 ;;
         *) RT_ROOTLESS=0 ;;
@@ -274,17 +274,17 @@ container_ours() { [ "$("$RT" inspect -f "{{index .Config.Labels \"$LABEL_KEY\"}
 
 check_sock_len() {
   local path=$1
-  [ "${#path}" -le "$SOCK_PATH_MAX" ] || die "Unix socket 路径过长(${#path} > $SOCK_PATH_MAX 字节): $path,请缩短 PINSHUO_RUN_DIR"
+  [ "${#path}" -le "$SOCK_PATH_MAX" ] || die "Unix socket path too long (${#path} > $SOCK_PATH_MAX bytes): $path; shorten PINSHUO_RUN_DIR"
 }
 
-# ---------- 万象数据 ----------
+# ---------- Wanxiang data ----------
 
-# 数据目录里有没有方案文件;有标记文件说明是本脚本下载的。
+# Is there a schema file in the data directory; a marker file means this script downloaded it.
 data_ready() { [ -f "$WANXIANG_DIR/$SCHEMA.schema.yaml" ]; }
 data_ours() { [ -f "$WANXIANG_DIR/$DATA_MARKER" ]; }
 data_marker_version() { sed -n 's/^version=//p' "$WANXIANG_DIR/$DATA_MARKER" 2>/dev/null | head -n 1; }
 
-unzip_to() { # unzip_to <zip> <目录>
+unzip_to() { # unzip_to <zip> <directory>
   if command -v unzip >/dev/null 2>&1; then unzip -q -o "$1" -d "$2"
   elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$1" -C "$2"
   elif command -v python3 >/dev/null 2>&1; then python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
@@ -297,27 +297,27 @@ cmd_data() {
   local refresh=0
   [ "${1:-}" = refresh ] && refresh=1
   if data_ready && [ "$refresh" = 0 ]; then
-    say "万象数据已经在 $WANXIANG_DIR($SCHEMA.schema.yaml),不下载。"
+    say "Wanxiang data is already in $WANXIANG_DIR ($SCHEMA.schema.yaml), not downloading."
     return 0
   fi
-  [ "$OPT_NO_DATA" = 1 ] && { say "按 --no-data,不下载万象数据。"; return 0; }
-  [ "$SCHEMA" = wanxiang ] || die "方案是 $SCHEMA:脚本只会下载万象(wanxiang)的数据。请把 $SCHEMA.schema.yaml 等数据放进 $WANXIANG_DIR,或用 --wanxiang-dir 指向别处。"
+  [ "$OPT_NO_DATA" = 1 ] && { say "--no-data given, not downloading Wanxiang data."; return 0; }
+  [ "$SCHEMA" = wanxiang ] || die "the schema is $SCHEMA: the script only downloads Wanxiang (wanxiang) data. Put $SCHEMA.schema.yaml and the other data files into $WANXIANG_DIR, or point --wanxiang-dir somewhere else."
   if data_ready && ! data_ours; then
-    die "$WANXIANG_DIR 里的万象数据不是本脚本下载的(没有 $DATA_MARKER),不覆盖。要用它就不加 --refresh-data;要换成脚本的版本,先删掉它或用 --wanxiang-dir 指向别处。"
+    die "the Wanxiang data in $WANXIANG_DIR was not downloaded by this script (no $DATA_MARKER), so it is not overwritten. To use it, drop --refresh-data; to switch to the script's version, delete it first or point --wanxiang-dir somewhere else."
   fi
   if ! data_ready && [ -d "$WANXIANG_DIR" ] && [ -n "$(ls -A "$WANXIANG_DIR" 2>/dev/null)" ] && ! data_ours; then
-    die "$WANXIANG_DIR 不是空目录,里面也没有 $SCHEMA.schema.yaml,脚本不往里放数据。清空它,或用 --wanxiang-dir 指向别处。"
+    die "$WANXIANG_DIR is not empty and has no $SCHEMA.schema.yaml, so the script will not put data in it. Empty it, or point --wanxiang-dir somewhere else."
   fi
-  step "下载万象数据(rime_wanxiang $WANXIANG_VERSION,约 400 MB)"
-  command -v curl >/dev/null 2>&1 || die "需要 curl: sudo dnf install curl(Debian/Ubuntu: sudo apt install curl ca-certificates)"
-  command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum(coreutils)"
+  step "Downloading Wanxiang data (rime_wanxiang $WANXIANG_VERSION, about 400 MB)"
+  command -v curl >/dev/null 2>&1 || die "curl is required: sudo dnf install curl (Debian/Ubuntu: sudo apt install curl ca-certificates)"
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum (coreutils) is required"
   if ! command -v unzip >/dev/null 2>&1 && ! command -v bsdtar >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
-    die "需要 unzip(或 bsdtar、python3)来解压: sudo dnf install unzip(Debian/Ubuntu: sudo apt install unzip)"
+    die "unzip (or bsdtar or python3) is required to extract: sudo dnf install unzip (Debian/Ubuntu: sudo apt install unzip)"
   fi
   if [ "$DRY_RUN" = 1 ]; then
     say "[dry-run] curl $WANXIANG_ZIP_URL"
     say "[dry-run] curl $WANXIANG_GRAM_URL"
-    say "[dry-run] sha256sum -c 两个文件;解压到 $WANXIANG_DIR,写入 $DATA_MARKER 和署名说明"
+    say "[dry-run] sha256sum -c both files; extract to $WANXIANG_DIR, write $DATA_MARKER and the notice file"
     return 0
   fi
   local tmp progress=(--progress-bar)
@@ -326,19 +326,19 @@ cmd_data() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
   curl -fL --retry 5 --retry-delay 3 "${progress[@]}" -o "$tmp/wanxiang.zip" "$WANXIANG_ZIP_URL" \
-    || die "下载失败: $WANXIANG_ZIP_URL(没有网络,或上游发布换了地址)。也可以自己准备数据,用 --wanxiang-dir 指过去。"
+    || die "download failed: $WANXIANG_ZIP_URL (no network, or the upstream release moved). You can also prepare the data yourself and point --wanxiang-dir at it."
   echo "$WANXIANG_ZIP_SHA256  $tmp/wanxiang.zip" | sha256sum -c --status - \
-    || die "方案包的 SHA-256 对不上(期望 $WANXIANG_ZIP_SHA256),不使用。上游可能重传了发布:换新版脚本,或用 --wanxiang-dir 自己准备数据。"
+    || die "SHA-256 mismatch for the schema package (expected $WANXIANG_ZIP_SHA256), not using it. Upstream may have re-uploaded the release: use a newer script, or prepare the data yourself with --wanxiang-dir."
   curl -fL --retry 5 --retry-delay 3 "${progress[@]}" -o "$tmp/wanxiang.gram" "$WANXIANG_GRAM_URL" \
-    || die "下载失败: $WANXIANG_GRAM_URL"
+    || die "download failed: $WANXIANG_GRAM_URL"
   echo "$WANXIANG_GRAM_SHA256  $tmp/wanxiang.gram" | sha256sum -c --status - \
-    || die "语法模型的 SHA-256 对不上(期望 $WANXIANG_GRAM_SHA256),不使用。上游的 LTS 发布是滚动更新的,可能已经重传:换新版脚本,或用 PINSHUO_WANXIANG_GRAM_SHA256 指定新的值(自己核对过上游发布页的 digest 之后),或用 --wanxiang-dir 自己准备数据。"
+    || die "SHA-256 mismatch for the grammar model (expected $WANXIANG_GRAM_SHA256), not using it. The upstream LTS release is a rolling release and may have been re-uploaded: use a newer script, or set PINSHUO_WANXIANG_GRAM_SHA256 to the new value (after checking the digest on the upstream release page yourself), or prepare the data yourself with --wanxiang-dir."
   mkdir -p "$tmp/data" "$WANXIANG_DIR"
-  unzip_to "$tmp/wanxiang.zip" "$tmp/data" || die "解压方案包失败"
-  [ -f "$tmp/data/wanxiang.schema.yaml" ] || die "方案包里没有 wanxiang.schema.yaml,上游目录结构变了?"
+  unzip_to "$tmp/wanxiang.zip" "$tmp/data" || die "failed to extract the schema package"
+  [ -f "$tmp/data/wanxiang.schema.yaml" ] || die "the schema package has no wanxiang.schema.yaml; did the upstream directory layout change?"
   rm -f "$tmp"/data/custom/*.jpg
   mv -f "$tmp/wanxiang.gram" "$tmp/data/wanxiang-lts-zh-hans.gram"
-  # 换新版时旧的部署产物要作废,librime 会重新部署;用户词库(*.userdb)留着。
+  # When replacing with a new version, the old build output must be discarded; librime will redeploy. The user lexicon (*.userdb) is kept.
   rm -rf "$WANXIANG_DIR/build"
   cp -a "$tmp/data/." "$WANXIANG_DIR/"
   {
@@ -346,27 +346,27 @@ cmd_data() {
     echo "gram_sha256=$WANXIANG_GRAM_SHA256"
   } >"$WANXIANG_DIR/$DATA_MARKER"
   cat >"$WANXIANG_DIR/PINSHUO-DATA-NOTICE.txt" <<EOF
-万象拼音(rime_wanxiang)方案数据和语法模型,由 pinshuo-install 从上游下载,没有随拼说分发。
+Wanxiang Pinyin (rime_wanxiang) schema data and grammar model, downloaded from upstream by pinshuo-install; not distributed with Pinshuo.
 
-作者:amzxyz 等,https://github.com/amzxyz/rime_wanxiang
-方案包:$WANXIANG_VERSION 的 rime-wanxiang-base.zip
-语法模型:https://github.com/amzxyz/rime-wanxiang-data(LTS 发布的 wanxiang-lts-zh-hans.gram)
-许可证:CC BY 4.0,https://creativecommons.org/licenses/by/4.0/legalcode
-修改:没有改动内容。为减小体积,删掉了方案包 custom/ 目录里的图片(*.jpg)。
+Authors: amzxyz and others, https://github.com/amzxyz/rime_wanxiang
+Schema package: rime-wanxiang-base.zip, $WANXIANG_VERSION
+Grammar model: https://github.com/amzxyz/rime-wanxiang-data (wanxiang-lts-zh-hans.gram from the LTS release)
+License: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/legalcode
+Changes: none to the content. To reduce the size, the images (*.jpg) in the custom/ directory of the schema package were deleted.
 
-这个目录是万象后端的可写目录:部署产物 build/ 和用户词库(*.userdb)也写在这里。
+This directory is writable by the Wanxiang backend: the deployment output build/ and the user lexicon (*.userdb) are also written here.
 EOF
-  say "万象数据就绪: $WANXIANG_DIR"
+  say "Wanxiang data ready: $WANXIANG_DIR"
 }
 
-# ---------- 镜像 ----------
+# ---------- images ----------
 
 cmd_pull() {
-  [ "$LOCAL" = 1 ] && { say "用本机构建的镜像,不拉取。"; return 0; }
-  step "拉取镜像(版本 $VERSION)"
+  [ "$LOCAL" = 1 ] && { say "using locally built images, not pulling."; return 0; }
+  step "Pulling images (version $VERSION)"
   local img
   for img in "$BACKEND_IMAGE" "$GATEWAY_IMAGE"; do
-    act "$RT" pull "$img" || die "拉取 $img 失败:没有网络、版本不存在,或这个包还没有公开。可以在仓库里 deploy/pinshuo-install.sh build,再加 --local 使用本机镜像。"
+    act "$RT" pull "$img" || die "failed to pull $img: no network, the version does not exist, or this package is not public yet. You can run deploy/pinshuo-install.sh build in the repo and then use --local for the local images."
   done
 }
 
@@ -376,19 +376,19 @@ have_images() {
 
 cmd_build() {
   need_runtime
-  if [ -z "$SELF" ] || [ ! -f "$SELF" ]; then die "build 要从仓库里的 deploy/pinshuo-install.sh 运行。"; fi
+  if [ -z "$SELF" ] || [ ! -f "$SELF" ]; then die "build must run from deploy/pinshuo-install.sh in the repo."; fi
   local repo
   repo=$(cd -- "$(dirname -- "$SELF")/.." && pwd)
   if [ ! -f "$repo/gateway/Containerfile" ] || [ ! -f "$repo/backends/wanxiang/Containerfile" ]; then
-    die "$repo 不是拼说的仓库根。"
+    die "$repo is not the root of the Pinshuo repo."
   fi
-  step "构建镜像"
+  step "Building images"
   act "$RT" build -f "$repo/backends/wanxiang/Containerfile" -t "$BACKEND_IMAGE_NAME:local" "$repo"
   act "$RT" build -f "$repo/gateway/Containerfile" -t "$GATEWAY_IMAGE_NAME:local" "$repo"
-  say "构建完成。用本机镜像启动: pinshuo-install.sh up --local"
+  say "Build complete. Start with the local images: pinshuo-install.sh up --local"
 }
 
-# ---------- 容器 ----------
+# ---------- containers ----------
 
 NO_WAIT=0
 
@@ -396,80 +396,80 @@ stop_and_remove() {
   local c
   for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do
     if container_exists "$c"; then
-      container_ours "$c" || die "容器 $c 不是本脚本启动的(没有标签 $LABEL_KEY)。如果是 deploy/pinshuo.sh 起的,先在仓库里运行 bash deploy/pinshuo.sh down。"
+      container_ours "$c" || die "container $c was not started by this script (no label $LABEL_KEY). If deploy/pinshuo.sh started it, first run bash deploy/pinshuo.sh down in the repo."
       act "$RT" stop -t 10 "$c" >/dev/null 2>&1 || true
       act_q "$RT" rm -f "$c"
     fi
   done
 }
 
-# 容器之外的东西不归本脚本管:同名容器带别人的标签(或没有标签)时,up 前就报错,不动它。
+# Anything outside the containers is not managed by this script: if a same-named container carries someone else's label (or none), error out before up and leave it alone.
 refuse_foreign_containers() {
   local c
   for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do
     if container_exists "$c" && ! container_ours "$c"; then
-      die "容器 $c 已经存在,但不是本脚本启动的(没有标签 $LABEL_KEY)。如果是 deploy/pinshuo.sh 起的,先在仓库里运行 bash deploy/pinshuo.sh down;两个脚本管的是同一套服务,不能同时运行。"
+      die "container $c already exists but was not started by this script (no label $LABEL_KEY). If deploy/pinshuo.sh started it, first run bash deploy/pinshuo.sh down in the repo; the two scripts manage the same set of services and cannot run at the same time."
     fi
   done
 }
 
 cmd_down() {
   need_runtime
-  step "停止容器"
+  step "Stopping containers"
   stop_and_remove
-  # 容器正常停止会删 socket;被强杀时会留下,留着会让下次启动失败。
+  # A container that stops normally removes its socket; if it was killed, the socket is left behind and would make the next start fail.
   act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
-  say "已停止。万象数据和用户词库保留在 $WANXIANG_DIR。"
+  say "Stopped. Wanxiang data and user lexicon are kept in $WANXIANG_DIR."
 }
 
-# 容器里没有 shell,也没有命令行客户端:用镜像里的健康检查程序。Gateway 只检查 socket 能连(它说的是客户端协议),后端调 GetHealth。
+# The containers have no shell and no command-line client: use the health check program in the image. Gateway is only checked for a connectable socket (it speaks the client protocol); the backend is asked with GetHealth.
 gateway_ok() { "$RT" exec "$GATEWAY_CONTAINER" "$HEALTH_BIN" --connect-only "$GATEWAY_SOCKET_IN_CONTAINER" 2>&1; }
 backend_ok() { "$RT" exec "$BACKEND_CONTAINER" "$HEALTH_BIN" "$BACKEND_SOCKET_IN_CONTAINER" 2>&1; }
 
 wait_ready() {
   [ "$DRY_RUN" = 1 ] && return 0
   [ "$NO_WAIT" = 1 ] && return 0
-  say "等 Gateway 和万象后端就绪(第一次要部署万象方案,可能要一两分钟;最多等 ${WAIT_SECONDS} 秒)..."
+  say "Waiting for Gateway and the Wanxiang backend to be ready (the first run deploys the Wanxiang scheme, which can take a minute or two; waiting up to ${WAIT_SECONDS} seconds)..."
   local waited=0 c
   while [ "$waited" -lt "$WAIT_SECONDS" ]; do
     for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER"; do
       if ! container_running "$c"; then
-        warn "容器 $c 没有在运行。最近的日志:"
+        warn "container $c is not running. Recent logs:"
         "$RT" logs --tail 20 "$c" >&2 2>&1 || true
         return 1
       fi
     done
     if gateway_ok >/dev/null && backend_ok >/dev/null; then
-      say "已就绪(用了 ${waited} 秒)。Gateway 每 5 秒扫描一次后端,几秒内会把万象登记进拼音列表。"
+      say "Ready (took ${waited} seconds). Gateway scans the backends every 5 seconds, so Wanxiang will be added to the pinyin list within a few seconds."
       return 0
     fi
     sleep 2
     waited=$((waited + 2))
   done
-  warn "等了 ${WAIT_SECONDS} 秒,还没有就绪。看日志: pinshuo-install logs wanxiang"
-  # 超时时把后端最近的日志直接打出来:后端失败的原因(例如数据目录不可写)只写在它的 stderr 里。
-  warn "后端最近的日志:"
+  warn "waited ${WAIT_SECONDS} seconds, still not ready. See the logs: pinshuo-install logs wanxiang"
+  # On timeout, print the backend's recent logs: the reason for a backend failure (for example a data directory that is not writable) is only written to its stderr.
+  warn "recent backend logs:"
   "$RT" logs --tail 40 "$BACKEND_CONTAINER" >&2 2>&1 || true
   backend_ok >&2 || true
   return 1
 }
 
-# 脚本生成的 Gateway 配置:自动登记 socket 目录里的后端(语音后端以后放进同一个目录就会被登记,不用改配置),万象给长一点的超时。
+# Generated Gateway config: auto-registers the backends in the socket directory (voice backends placed in the same directory later are registered without changing the config), and gives Wanxiang a longer timeout.
 write_gateway_config() {
   [ "$GATEWAY_CONFIG" = "$GENERATED_GATEWAY_CONFIG" ] || return 0
-  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] 写 $GENERATED_GATEWAY_CONFIG"; return 0; fi
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] write $GENERATED_GATEWAY_CONFIG"; return 0; fi
   mkdir -p "$CONFIG_DIR"
   cat >"$GENERATED_GATEWAY_CONFIG" <<'EOF'
-# 由 pinshuo-install 生成,每次 up 都会覆盖。要用自己的配置,用 --gateway-config 指定(参考 deploy/gateway.example.toml)。
+# Generated by pinshuo-install; overwritten on every up. To use your own config, pass --gateway-config (see deploy/gateway.example.toml).
 [gateway]
 listen = "unix:/run/pinshuo/gateway.sock"
-# 自动登记:扫描 /run/pinshuo 里的 <后端 id>.sock,每 5 秒再扫一次,后端晚起也没关系。
+# Auto-register: scans /run/pinshuo for <backend id>.sock every 5 seconds, so a backend that starts late is fine.
 discover = "/run/pinshuo"
 discover_hosting = "container"
 discover_interval_ms = 5000
 speech_final_timeout_ms = 10000
 
-# 万象的候选更新很快,超时留 1000 毫秒给首次建会话和偶发的重新部署。
+# Wanxiang candidates update quickly; the 1000 ms timeout leaves room for the first session setup and occasional redeployments.
 [[backend]]
 id = "wanxiang"
 address = "unix:/run/pinshuo/wanxiang.sock"
@@ -483,8 +483,8 @@ EOF
   chmod 0644 "$GENERATED_GATEWAY_CONFIG"
 }
 
-# podman 的健康检查:镜像里没有 shell,用 exec 形式调 pinshuo-healthcheck;连续 3 次不健康就重启容器(和 deploy/pinshuo.sh 一致)。
-health_opts() { # health_opts <socket> <启动宽限> [--connect-only]
+# podman health check: the image has no shell, so pinshuo-healthcheck is called in exec form; 3 consecutive failures restart the container (same as deploy/pinshuo.sh).
+health_opts() { # health_opts <socket> <start period> [--connect-only]
   local check
   if [ "${3:-}" = --connect-only ]; then
     check="[\"CMD\",\"$HEALTH_BIN\",\"--connect-only\",\"$1\"]"
@@ -497,31 +497,31 @@ health_opts() { # health_opts <socket> <启动宽限> [--connect-only]
 
 cmd_up() {
   need_runtime
-  step "启动 Gateway 和万象后端"
+  step "Starting Gateway and the Wanxiang backend"
   refuse_foreign_containers
   if container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER"; then
-    say "两个容器已经在运行。"
+    say "Both containers are already running."
     return 0
   fi
   if ! have_images; then
     if [ "$LOCAL" = 1 ]; then
-      die "本机没有 $GATEWAY_IMAGE_NAME:local 和 $BACKEND_IMAGE_NAME:local。先运行: pinshuo-install.sh build"
+      die "$GATEWAY_IMAGE_NAME:local and $BACKEND_IMAGE_NAME:local are not on this machine. First run: pinshuo-install.sh build"
     fi
     cmd_pull
   fi
-  data_ready || [ "$OPT_NO_DATA" = 1 ] || [ "$DRY_RUN" = 1 ] || die "$WANXIANG_DIR 里没有 $SCHEMA.schema.yaml,后端起不来。先运行 pinshuo-install.sh data(下载万象数据),或用 --wanxiang-dir 指向准备好的数据。"
+  data_ready || [ "$OPT_NO_DATA" = 1 ] || [ "$DRY_RUN" = 1 ] || die "$WANXIANG_DIR has no $SCHEMA.schema.yaml; the backend cannot start. First run pinshuo-install.sh data (downloads the Wanxiang data), or use --wanxiang-dir to point at prepared data."
   check_sock_len "$RUN_DIR/gateway.sock"
   stop_and_remove
   act mkdir -p -m 0700 "$RUN_DIR"
   act mkdir -p "$WANXIANG_DIR"
-  # 启动前删掉上次留下的 socket:崩溃或强杀时进程不会删它,留着会让下次启动失败。
+  # Delete the socket left over from the last run before starting: a crash or kill does not remove it, and leaving it makes the next start fail.
   act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
   write_gateway_config
 
-  # 两个运行时的差别都在这里:
-  # - podman(rootless)用 keep-id 把你的用户映射成容器里的 uid 1000,socket 和数据目录的属主因此对得上。
-  # - docker 没有 keep-id:守护进程以 root 运行时让容器直接以你的 uid:gid 运行;rootless docker 里容器的 root 就是你,所以用 0:0。
-  # 镜像里没有 shell,入口就是二进制本身:不覆盖入口,参数直接跟在镜像名后面。
+  # The two runtimes differ only here:
+  # - podman (rootless) uses keep-id to map your user to uid 1000 in the container, so the ownership of the socket and data directories matches.
+  # - docker has no keep-id: when the daemon runs as root, the container runs directly as your uid:gid; in rootless docker the container's root is you, so 0:0 is used.
+  # The image has no shell and its entrypoint is the binary itself: the entrypoint is not overridden, and arguments follow the image name directly.
   local common=(--detach --restart on-failure --security-opt label=disable --stop-signal SIGINT --label "$LABEL_KEY=1" -v "$RUN_DIR:/run/pinshuo")
   case "$RT" in
     podman) common+=(--userns 'keep-id:uid=1000,gid=1000' --log-driver k8s-file --log-opt max-size=10mb) ;;
@@ -548,15 +548,15 @@ cmd_up() {
 
   act_q "$RT" run "${backend[@]}"
   act_q "$RT" run "${gateway[@]}"
-  [ "$DRY_RUN" = 1 ] || say "容器已启动。"
+  [ "$DRY_RUN" = 1 ] || say "Containers started."
   wait_ready
 }
 
 cmd_restart() {
   need_runtime
-  # 先确认镜像拿得到,再停容器:拉不到时不要把正在运行的容器停掉。
+  # Confirm the images are available before stopping the containers: if the pull fails, do not stop the running containers.
   if ! have_images; then
-    [ "$LOCAL" = 1 ] && die "本机没有 $GATEWAY_IMAGE_NAME:local 和 $BACKEND_IMAGE_NAME:local。先运行: pinshuo-install.sh build"
+    [ "$LOCAL" = 1 ] && die "$GATEWAY_IMAGE_NAME:local and $BACKEND_IMAGE_NAME:local are not on this machine. First run: pinshuo-install.sh build"
     cmd_pull
   fi
   cmd_down
@@ -568,17 +568,17 @@ cmd_status() {
   local c ok=1
   for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER"; do
     if container_running "$c"; then
-      printf '%-18s 运行中  %s\n' "$c" "$("$RT" inspect -f '{{.Config.Image}}' "$c")"
+      printf '%-18s running  %s\n' "$c" "$("$RT" inspect -f '{{.Config.Image}}' "$c")"
     elif container_exists "$c"; then
-      printf '%-18s 已停止(%s)\n' "$c" "$("$RT" inspect -f '{{.State.Status}}' "$c")"
+      printf '%-18s stopped (%s)\n' "$c" "$("$RT" inspect -f '{{.State.Status}}' "$c")"
       ok=0
     else
-      printf '%-18s 不存在\n' "$c"
+      printf '%-18s missing\n' "$c"
       ok=0
     fi
   done
-  printf 'socket 目录        %s\n' "$RUN_DIR"
-  printf '万象数据目录       %s\n' "$WANXIANG_DIR"
+  printf 'socket directory   %s\n' "$RUN_DIR"
+  printf 'Wanxiang data dir  %s\n' "$WANXIANG_DIR"
   local out
   if container_running "$GATEWAY_CONTAINER"; then
     out=$(gateway_ok) || ok=0
@@ -603,20 +603,20 @@ cmd_logs() {
 
 cmd_update() {
   need_runtime
-  [ "$LOCAL" = 1 ] && die "本机构建的镜像用 build 更新,不用 update。"
-  # 万象数据是本脚本下载的,而且这版脚本要的版本和已有的不同(或 --refresh-data)时,换成新的;自己准备的数据不动。
+  [ "$LOCAL" = 1 ] && die "locally built images are updated with build, not update."
+  # The Wanxiang data was downloaded by this script and this version of the script wants a different version (or --refresh-data): replace it. Data you prepared yourself is not touched.
   if [ "$OPT_REFRESH_DATA" = 1 ] || { data_ours && [ "$(data_marker_version)" != "$WANXIANG_VERSION" ]; }; then
     cmd_data refresh
   fi
   cmd_pull
-  step "用新镜像重建容器"
+  step "Recreating containers with the new images"
   stop_and_remove
   cmd_up
   save_config
-  say "前端不在这里更新:Fedora 用 sudo dnf upgrade 'pinshuo-*',Debian/Ubuntu 用 sudo apt install --only-upgrade 'pinshuo-*'。"
+  say "The frontend is not updated here: on Fedora use sudo dnf upgrade 'pinshuo-*', on Debian/Ubuntu use sudo apt install --only-upgrade 'pinshuo-*'."
 }
 
-# ---------- 前端 ----------
+# ---------- frontend ----------
 
 OPT_FRONTEND=""
 OPT_WITH_VOICE=0
@@ -627,7 +627,7 @@ OPT_REFRESH_DATA=0
 # shellcheck disable=SC1090
 os_field() { ( . "${PINSHUO_OS_RELEASE:-/etc/os-release}" 2>/dev/null && eval "printf '%s' \"\${$1:-}\"" ); }
 
-# 打印 fedora、debian、arch 或 unsupported。
+# Prints fedora, debian, arch or unsupported.
 os_family() {
   local id like
   id=$(os_field ID); like=$(os_field ID_LIKE)
@@ -647,7 +647,7 @@ choose_frontend() {
   case "$OPT_FRONTEND" in
     fcitx5|ibus|none) echo "$OPT_FRONTEND"; return ;;
     "") ;;
-    *) die "--frontend 只能是 fcitx5、ibus 或 none,收到: $OPT_FRONTEND" ;;
+    *) die "--frontend must be fcitx5, ibus or none, got: $OPT_FRONTEND" ;;
   esac
   local hint="${GTK_IM_MODULE:-}${QT_IM_MODULE:-}${XMODIFIERS:-}"
   if command -v fcitx5 >/dev/null 2>&1 && ! { [[ "$hint" == *ibus* ]] && command -v ibus-daemon >/dev/null 2>&1; }; then
@@ -659,8 +659,8 @@ choose_frontend() {
   fi
 }
 
-# 要装的包:拼音包(common 由它依赖带进来),可选语音包和界面辅助进程。
-frontend_packages() { # frontend_packages <前端>
+# Packages to install: the pinyin package (common is pulled in as a dependency), plus the optional voice package and UI helper.
+frontend_packages() { # frontend_packages <frontend>
   PACKAGES=("pinshuo-$1-pinyin")
   [ "$OPT_WITH_VOICE" = 1 ] && PACKAGES+=("pinshuo-$1-voice")
   [ "$OPT_WITH_UI" = 1 ] && PACKAGES+=(pinshuo-ui)
@@ -669,25 +669,25 @@ frontend_packages() { # frontend_packages <前端>
 
 systemd_user_ok() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
 
-# 前端不回退到默认地址:没有 PINSHUO_GATEWAY_ADDR,插件和引擎都拒绝加载。写进 environment.d(下次登录生效),
-# 也设进当前的 systemd 用户环境(之后由 systemd 或 DBus 激活启动的 fcitx5、IBus 能读到)。
+# The frontend does not fall back to a default address: without PINSHUO_GATEWAY_ADDR the plugin and engine refuse to load. Write it to environment.d (effective at the next login),
+# and also set it in the current systemd user environment (so fcitx5 and IBus started later by systemd or DBus activation can read it).
 setup_gateway_env() {
   local addr="unix:$RUN_DIR/gateway.sock"
-  step "设置 PINSHUO_GATEWAY_ADDR"
+  step "Setting PINSHUO_GATEWAY_ADDR"
   check_sock_len "$RUN_DIR/gateway.sock"
   if [ "$DRY_RUN" = 1 ]; then
-    say "[dry-run] 写 $ENV_FILE: PINSHUO_GATEWAY_ADDR=$addr"
+    say "[dry-run] write $ENV_FILE: PINSHUO_GATEWAY_ADDR=$addr"
     say "[dry-run] systemctl --user set-environment PINSHUO_GATEWAY_ADDR=$addr"
     return 0
   fi
   mkdir -p "$(dirname "$ENV_FILE")"
   {
-    echo "# 由 pinshuo-install 写入:前端(fcitx5、IBus 的拼说插件)连接 Gateway 的地址。下次登录生效。"
+    echo "# Written by pinshuo-install: the address the frontend (the Pinshuo plugin for fcitx5 and IBus) uses to connect to Gateway. Takes effect at the next login."
     echo "PINSHUO_GATEWAY_ADDR=$addr"
   } >"$ENV_FILE"
-  say "已写 $ENV_FILE(下次登录生效)。"
+  say "Wrote $ENV_FILE (takes effect at the next login)."
   if systemd_user_ok; then
-    systemctl --user set-environment "PINSHUO_GATEWAY_ADDR=$addr" && say "已设进当前的 systemd 用户环境。"
+    systemctl --user set-environment "PINSHUO_GATEWAY_ADDR=$addr" && say "Also set in the current systemd user environment."
   fi
 }
 
@@ -696,25 +696,25 @@ install_frontend() {
   fe=$(choose_frontend)
   if [ "$fe" = none ]; then
     if [ "$OPT_FRONTEND" = none ]; then
-      say "按 --frontend none,不装前端。"
+      say "--frontend none given, not installing the frontend."
     else
-      say "没有选前端(本机没找到 fcitx5 或 IBus)。只装了后端。"
-      say "要装前端:先装 fcitx5(或 IBus),再运行 pinshuo-install frontend --frontend fcitx5。"
+      say "No frontend selected (neither fcitx5 nor IBus found on this machine). Only the backend was installed."
+      say "To install a frontend: install fcitx5 (or IBus) first, then run pinshuo-install frontend --frontend fcitx5."
     fi
     return 0
   fi
   family=$(os_family)
   arch=$(uname -m)
   frontend_packages "$fe"
-  step "安装前端 ${PACKAGES[*]}($family)"
-  case "$arch" in x86_64|amd64) ;; *) warn "前端包只有 x86_64。当前是 $arch,跳过前端。"; return 0 ;; esac
+  step "Installing frontend ${PACKAGES[*]} ($family)"
+  case "$arch" in x86_64|amd64) ;; *) warn "frontend packages are only built for x86_64. The current arch is $arch; skipping the frontend."; return 0 ;; esac
   case "$family" in
     fedora)
       priv dnf -y copr enable "$COPR_PROJECT"
       priv dnf -y install "${PACKAGES[@]}"
       ;;
     debian)
-      command -v curl >/dev/null 2>&1 || die "需要 curl 来取 APT 源的签名密钥: sudo apt install curl ca-certificates"
+      command -v curl >/dev/null 2>&1 || die "curl is needed to fetch the APT source signing key: sudo apt install curl ca-certificates"
       local tmp
       tmp=$(mktemp -d)
       if [ "$DRY_RUN" = 1 ]; then
@@ -730,11 +730,11 @@ install_frontend() {
       rm -rf "$tmp"
       ;;
     arch)
-      warn "Arch/Manjaro 的包在 AUR(pinshuo-$fe$([ "$OPT_WITH_UI" = 1 ] && echo '、pinshuo-ui')),本脚本不调用 AUR 助手,跳过前端。后端已装好:用 AUR 助手装,例如 yay -S pinshuo-$fe。"
+      warn "Arch/Manjaro packages are in the AUR (pinshuo-$fe$([ "$OPT_WITH_UI" = 1 ] && echo ', pinshuo-ui')). This script does not call an AUR helper, so the frontend is skipped. The backend is installed: use an AUR helper, e.g. yay -S pinshuo-$fe."
       return 0
       ;;
     *)
-      warn "不认识的发行版($(os_field ID)),跳过前端。后端已装好。支持:Fedora 44+、Debian 13+、Ubuntu 25.04+。"
+      warn "unrecognized distribution ($(os_field ID)); skipping the frontend. The backend is installed. Supported: Fedora 44+, Debian 13+, Ubuntu 25.04+."
       return 0
       ;;
   esac
@@ -746,44 +746,44 @@ FRONTEND_INSTALLED=""
 frontend_next_steps() {
   case "$1" in
     fcitx5) cat <<'EOF'
-下一步(前端):
-  1. 注销再登录:让 fcitx5 重新加载插件,并读到 PINSHUO_GATEWAY_ADDR(KDE Wayland 上不要直接 kill fcitx5,会丢失输入)
-  2. 在 fcitx5 配置里把「拼说」加进输入法列表,切过去在任意文本框输入 nihao,应该出现「你好」
-  3. 打不出候选:pinshuo-install doctor;重启后要自动起后端:pinshuo-install autostart on
+Next steps (frontend):
+  1. Log out and back in: this makes fcitx5 reload the plugin and read PINSHUO_GATEWAY_ADDR (on KDE Wayland do not kill fcitx5 directly, input would be lost)
+  2. In the fcitx5 settings, add "Pinshuo" (拼说) to the input method list; switch to it and type nihao in any text box; 你好 should appear
+  3. No candidates: pinshuo-install doctor; to start the backend automatically after a reboot: pinshuo-install autostart on
 EOF
       ;;
     ibus) cat <<'EOF'
-下一步(前端):
-  1. 注销再登录(或在读得到 PINSHUO_GATEWAY_ADDR 的环境里运行 ibus restart)
-  2. 在系统的输入法设置里添加「拼说」,切过去在任意文本框输入 nihao,应该出现「你好」
-  3. 打不出候选:pinshuo-install doctor;重启后要自动起后端:pinshuo-install autostart on
+Next steps (frontend):
+  1. Log out and back in (or run ibus restart in an environment that can read PINSHUO_GATEWAY_ADDR)
+  2. In the system input source settings, add "Pinshuo" (拼说); switch to it and type nihao in any text box; 你好 should appear
+  3. No candidates: pinshuo-install doctor; to start the backend automatically after a reboot: pinshuo-install autostart on
 EOF
       ;;
   esac
 }
 
-# ---------- 脚本本身、自启动 ----------
+# ---------- the script itself, autostart ----------
 
 install_self() {
-  step "安装命令 pinshuo-install"
-  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] 安装脚本到 $BIN"; return 0; fi
+  step "Installing the pinshuo-install command"
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] install the script to $BIN"; return 0; fi
   mkdir -p "$BIN_DIR"
   if [ -n "$SELF" ] && [ -f "$SELF" ]; then
     [ "$(readlink -f "$SELF")" = "$(readlink -f "$BIN" 2>/dev/null || true)" ] || install -m 0755 "$SELF" "$BIN"
   else
-    # 经 curl | bash 运行时没有脚本文件,从发布里再取一份(同一个版本)。
+    # Run through curl | bash there is no script file, so fetch a copy from the release (same version).
     local url="$REPO_URL/releases/latest/download/pinshuo-install.sh"
     [ "$DEFAULT_VERSION" = latest ] || url="$REPO_URL/releases/download/v$DEFAULT_VERSION/pinshuo-install.sh"
     if curl -fsSL "$url" -o "$BIN.tmp"; then
       chmod 0755 "$BIN.tmp" && mv -f "$BIN.tmp" "$BIN"
     else
       rm -f "$BIN.tmp"
-      warn "没能下载脚本($url),没有安装 pinshuo-install 命令。重新下载后运行 bash pinshuo-install.sh install 即可。"
+      warn "could not download the script ($url), so the pinshuo-install command was not installed. Download it again and run bash pinshuo-install.sh install."
       return 0
     fi
   fi
-  say "已装到 $BIN"
-  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "注意: $BIN_DIR 不在 PATH 里,需要时用完整路径,或把它加进 PATH。" ;; esac
+  say "Installed to $BIN"
+  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "Note: $BIN_DIR is not in PATH; use the full path when needed, or add it to PATH." ;; esac
 }
 
 installed_command() {
@@ -799,13 +799,13 @@ cmd_autostart() {
   case "$action" in
     on)
       local cmd
-      cmd=$(installed_command) || die "没有找到已安装的 pinshuo-install 命令。先运行 install。"
-      systemd_user_ok || die "这台机器没有可用的 systemd 用户会话,不能自启动。"
-      if [ "$DRY_RUN" = 1 ]; then say "[dry-run] 写 $UNIT_FILE 并 systemctl --user enable"; return 0; fi
+      cmd=$(installed_command) || die "the installed pinshuo-install command was not found. Run install first."
+      systemd_user_ok || die "this machine has no usable systemd user session, so autostart cannot be enabled."
+      if [ "$DRY_RUN" = 1 ]; then say "[dry-run] write $UNIT_FILE and systemctl --user enable"; return 0; fi
       mkdir -p "$UNIT_DIR"
       cat >"$UNIT_FILE" <<EOF
 [Unit]
-Description=拼说:Gateway 和万象后端(podman 或 docker 容器)
+Description=Pinshuo: Gateway and Wanxiang backend (podman or docker containers)
 Documentation=$REPO_URL
 
 [Service]
@@ -820,25 +820,25 @@ WantedBy=default.target
 EOF
       systemctl --user daemon-reload
       systemctl --user enable "$UNIT_NAME"
-      say "已开启:登录后自动启动。关闭用 pinshuo-install autostart off。"
+      say "Enabled: starts at login. To turn it off, use pinshuo-install autostart off."
       ;;
     off)
       if [ -f "$UNIT_FILE" ]; then
-        if [ "$DRY_RUN" = 1 ]; then say "[dry-run] systemctl --user disable $UNIT_NAME 并删 $UNIT_FILE"; return 0; fi
+        if [ "$DRY_RUN" = 1 ]; then say "[dry-run] systemctl --user disable $UNIT_NAME and delete $UNIT_FILE"; return 0; fi
         systemctl --user disable "$UNIT_NAME" >/dev/null 2>&1 || true
         rm -f "$UNIT_FILE"
         systemctl --user daemon-reload 2>/dev/null || true
       fi
-      say "已关闭自动启动。"
+      say "Autostart disabled."
       ;;
     status)
       if [ -f "$UNIT_FILE" ]; then
-        say "自启动:已配置($UNIT_FILE),$(systemctl --user is-enabled "$UNIT_NAME" 2>/dev/null || echo 未启用)"
+        say "Autostart: configured ($UNIT_FILE), $(systemctl --user is-enabled "$UNIT_NAME" 2>/dev/null || echo "not enabled")"
       else
-        say "自启动:未开启(pinshuo-install autostart on)"
+        say "Autostart: off (pinshuo-install autostart on)"
       fi
       ;;
-    *) die "autostart 的参数是 on、off 或 status" ;;
+    *) die "autostart takes on, off or status" ;;
   esac
 }
 
@@ -850,9 +850,9 @@ OPT_SAVE=0
 
 cmd_install() {
   need_runtime
-  [ "$DRY_RUN" = 1 ] && say "(--dry-run:下面只打印命令,不执行)"
-  step "环境"
-  say "$RT: $("$RT" --version)$([ "$RT_ROOTLESS" = 1 ] && echo ',rootless');镜像版本: $([ "$LOCAL" = 1 ] && echo 本机构建 || echo "$VERSION")"
+  [ "$DRY_RUN" = 1 ] && say "(--dry-run: the commands below are only printed, not run)"
+  step "Environment"
+  say "$RT: $("$RT" --version)$([ "$RT_ROOTLESS" = 1 ] && echo ',rootless'); image version: $([ "$LOCAL" = 1 ] && echo 'local build' || echo "$VERSION")"
   install_self
   cmd_data
   cmd_up
@@ -860,17 +860,17 @@ cmd_install() {
   setup_gateway_env
   install_frontend
   [ "$OPT_AUTOSTART" = 1 ] && cmd_autostart on
-  step "完成"
-  [ "$DRY_RUN" = 1 ] || say "Gateway 和万象后端: $(container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER" && echo 运行中 || echo 未运行)"
+  step "Done"
+  [ "$DRY_RUN" = 1 ] || say "Gateway and Wanxiang backend: $(container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER" && echo running || echo 'not running')"
   [ -n "$FRONTEND_INSTALLED" ] && frontend_next_steps "$FRONTEND_INSTALLED"
-  say "常用命令: pinshuo-install status | doctor | logs wanxiang -f | down | update | autostart on"
-  say "想用自己的万象数据: pinshuo-install restart --wanxiang-dir <目录>(加 --save 就记住,以后 up、update 和自启动都用它)"
-  say "语音识别后端不在这里,见 $REPO_URL/blob/main/deploy/README.md 的「一键部署」一节。"
+  say "Common commands: pinshuo-install status | doctor | logs wanxiang -f | down | update | autostart on"
+  say "To use your own Wanxiang data: pinshuo-install restart --wanxiang-dir <dir> (add --save to remember it; up, update and autostart will then use it)"
+  say "The speech recognition backends are not here; see the \"One-step install\" section of $REPO_URL/blob/main/deploy/README.md."
 }
 
 cmd_uninstall() {
   need_runtime
-  step "卸载"
+  step "Uninstalling"
   stop_and_remove
   act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
   cmd_autostart off
@@ -880,25 +880,25 @@ cmd_uninstall() {
   if [ "$OPT_PURGE" = 1 ]; then
     if data_ours; then
       act rm -rf "$WANXIANG_DIR"
-      say "已删除万象数据和用户词库: $WANXIANG_DIR"
+      say "Deleted the Wanxiang data and user lexicon: $WANXIANG_DIR"
     elif [ -d "$WANXIANG_DIR" ]; then
-      say "没有删 $WANXIANG_DIR:里面的数据不是本脚本下载的(没有 $DATA_MARKER),请自己处理。"
+      say "Did not delete $WANXIANG_DIR: the data in it was not downloaded by this script (no $DATA_MARKER); please handle it yourself."
     fi
     act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" >/dev/null 2>&1 || true
-    say "已删除镜像。"
+    say "Deleted the images."
   else
-    say "保留了万象数据和用户词库 $WANXIANG_DIR 和镜像。要一起删: pinshuo-install uninstall --purge"
+    say "Kept the Wanxiang data, the user lexicon in $WANXIANG_DIR, and the images. To delete them too: pinshuo-install uninstall --purge"
   fi
   case "$(os_family)" in
-    fedora) say "前端要自己卸: sudo dnf remove 'pinshuo-*'" ;;
-    debian) say "前端要自己卸: sudo apt remove 'pinshuo-*'" ;;
+    fedora) say "Remove the frontend yourself: sudo dnf remove 'pinshuo-*'" ;;
+    debian) say "Remove the frontend yourself: sudo apt remove 'pinshuo-*'" ;;
   esac
 }
 
 cmd_frontend() {
   need_linux
-  [ "$DRY_RUN" = 1 ] && say "(--dry-run:下面只打印命令,不执行)"
-  # 前端装在本机,Gateway 在不在都不影响;但前端要的地址要先定下来。
+  [ "$DRY_RUN" = 1 ] && say "(--dry-run: the commands below are only printed, not run)"
+  # The frontend is installed on this machine; whether Gateway runs or not does not matter, but the address the frontend needs has to be decided first.
   setup_gateway_env
   install_frontend
   [ -z "$FRONTEND_INSTALLED" ] || frontend_next_steps "$FRONTEND_INSTALLED"
@@ -906,16 +906,16 @@ cmd_frontend() {
 }
 
 cmd_version() {
-  say "脚本默认版本: $DEFAULT_VERSION"
-  say "后端镜像: $BACKEND_IMAGE"
-  say "Gateway 镜像: $GATEWAY_IMAGE"
-  say "万象数据: rime_wanxiang $WANXIANG_VERSION($WANXIANG_DIR)"
+  say "Default script version: $DEFAULT_VERSION"
+  say "Backend image: $BACKEND_IMAGE"
+  say "Gateway image: $GATEWAY_IMAGE"
+  say "Wanxiang data: rime_wanxiang $WANXIANG_VERSION($WANXIANG_DIR)"
 }
 
 DOCTOR_FAIL=0
-check() { # check <名称> <命令...>:命令成功就是通过
+check() { # check <name> <command...>: the command succeeding means pass
   local name="$1"; shift
-  if "$@" >/dev/null 2>&1; then printf '  [通过] %s\n' "$name"; else printf '  [失败] %s\n' "$name"; DOCTOR_FAIL=1; return 1; fi
+  if "$@" >/dev/null 2>&1; then printf '  [ok] %s\n' "$name"; else printf '  [fail] %s\n' "$name"; DOCTOR_FAIL=1; return 1; fi
 }
 hint() { printf '         → %s\n' "$*"; }
 
@@ -926,64 +926,64 @@ pkg_installed() {
 
 cmd_doctor() {
   need_linux
-  echo "环境"
-  # 两个都没装时 detect_runtime 会退出;doctor 要报告而不是退出。
+  echo "Environment"
+  # detect_runtime exits when neither is installed; doctor must report that instead of exiting.
   if [ -n "$RUNTIME_SETTING" ] || command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then detect_runtime; else RT=podman; fi
-  check "容器运行时已安装($RT)" command -v "$RT" || hint "$(runtime_install_hint);要用另一个运行时就加 --runtime podman 或 --runtime docker"
+  check "container runtime installed ($RT)" command -v "$RT" || hint "$(runtime_install_hint); to use the other runtime, add --runtime podman or --runtime docker"
   if command -v "$RT" >/dev/null 2>&1; then
     case "$RT" in
       podman)
-        check "podman 是 rootless" test "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = true \
-          || hint "用普通用户运行,并确认 /etc/subuid、/etc/subgid 里有这个用户"
+        check "podman is rootless" test "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = true \
+          || hint "run as a normal user, and make sure this user is listed in /etc/subuid and /etc/subgid"
         ;;
       docker)
-        check "能连上 docker 守护进程" docker info || hint "守护进程没有运行,或当前用户没有权限(加入 docker 组后重新登录,或改用 rootless docker)"
+        check "can connect to the docker daemon" docker info || hint "the daemon is not running, or the current user has no permission (join the docker group and log in again, or switch to rootless docker)"
         ;;
     esac
   fi
-  check "不是 root 用户" test "$(id -u)" != 0 || hint "用普通用户运行"
-  check "socket 目录存在($RUN_DIR)" test -d "$RUN_DIR" || hint "pinshuo-install up 会创建它;重启后它会消失,需要重新 up(autostart on 可以自动做)"
-  check "万象数据在($WANXIANG_DIR/$SCHEMA.schema.yaml)" test -f "$WANXIANG_DIR/$SCHEMA.schema.yaml" || hint "pinshuo-install data 下载万象数据,或用 --wanxiang-dir 指向自己的"
+  check "not the root user" test "$(id -u)" != 0 || hint "run as a normal user"
+  check "socket directory exists ($RUN_DIR)" test -d "$RUN_DIR" || hint "pinshuo-install up creates it; it disappears after a reboot and must be brought up again (autostart on does this automatically)"
+  check "Wanxiang data present ($WANXIANG_DIR/$SCHEMA.schema.yaml)" test -f "$WANXIANG_DIR/$SCHEMA.schema.yaml" || hint "pinshuo-install data downloads the Wanxiang data, or use --wanxiang-dir to point at your own"
 
-  echo "容器"
+  echo "Containers"
   local c
   for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER"; do
-    check "$c 在运行" container_running "$c" || hint "pinshuo-install up;已经 up 的话看日志: pinshuo-install logs"
+    check "$c is running" container_running "$c" || hint "pinshuo-install up; if it is already up, see the logs: pinshuo-install logs"
   done
-  check "gateway.sock 存在" test -S "$RUN_DIR/gateway.sock" || hint "Gateway 没起来,或 socket 目录不是默认的(PINSHUO_RUN_DIR)"
+  check "gateway.sock exists" test -S "$RUN_DIR/gateway.sock" || hint "Gateway is not up, or the socket directory is not the default (PINSHUO_RUN_DIR)"
   if container_running "$GATEWAY_CONTAINER"; then
-    check "Gateway 可连" gateway_ok || hint "pinshuo-install logs gateway"
+    check "Gateway is reachable" gateway_ok || hint "pinshuo-install logs gateway"
   fi
   if container_running "$BACKEND_CONTAINER"; then
-    check "万象后端健康" backend_ok || {
-      hint "刚启动的话,第一次要部署万象方案,等一两分钟再试"
-      hint "一直不行:pinshuo-install logs wanxiang"
+    check "Wanxiang backend is healthy" backend_ok || {
+      hint "if it just started, the first run deploys the Wanxiang scheme: wait a minute or two and try again"
+      hint "still failing: pinshuo-install logs wanxiang"
     }
   fi
 
-  echo "前端"
+  echo "Frontend"
   local found=0 fe
   for fe in fcitx5 ibus; do
-    if pkg_installed "pinshuo-$fe-pinyin"; then found=1; echo "  [通过] 已装 pinshuo-$fe-pinyin"; fi
+    if pkg_installed "pinshuo-$fe-pinyin"; then found=1; echo "  [ok] pinshuo-$fe-pinyin installed"; fi
   done
   if [ "$found" = 0 ]; then
-    echo "  [失败] 没有找到前端包"
-    hint "pinshuo-install frontend --frontend fcitx5(或 ibus)"
+    echo "  [fail] no frontend package found"
+    hint "pinshuo-install frontend --frontend fcitx5 (or ibus)"
     DOCTOR_FAIL=1
   fi
-  check "写了 PINSHUO_GATEWAY_ADDR($ENV_FILE)" grep -q "^PINSHUO_GATEWAY_ADDR=unix:$RUN_DIR/gateway.sock\$" "$ENV_FILE" \
-    || hint "pinshuo-install frontend 会写它;写完要注销再登录,正在运行的 fcitx5、IBus 读不到新环境"
+  check "PINSHUO_GATEWAY_ADDR is written ($ENV_FILE)" grep -q "^PINSHUO_GATEWAY_ADDR=unix:$RUN_DIR/gateway.sock\$" "$ENV_FILE" \
+    || hint "pinshuo-install frontend writes it; after writing, log out and back in: running fcitx5 and IBus cannot read the new environment"
   if [ -n "${PINSHUO_GATEWAY_ADDR:-}" ]; then
-    echo "  当前 shell 里 PINSHUO_GATEWAY_ADDR=$PINSHUO_GATEWAY_ADDR"
+    echo "  PINSHUO_GATEWAY_ADDR in the current shell=$PINSHUO_GATEWAY_ADDR"
   fi
 
-  echo "其他"
+  echo "Other"
   cmd_autostart status | sed 's/^/  /'
-  if [ "$DOCTOR_FAIL" = 0 ]; then echo "一切正常。"; else echo "有问题,按上面的提示处理。"; fi
+  if [ "$DOCTOR_FAIL" = 0 ]; then echo "All good."; else echo "Problems found; see the hints above."; fi
   return "$DOCTOR_FAIL"
 }
 
-# ---------- 参数 ----------
+# ---------- arguments ----------
 
 OPT_RUNTIME="" OPT_VERSION="" OPT_WANXIANG_DIR="" OPT_GATEWAY_CONFIG="" OPT_SCHEMA="" OPT_LOCAL=""
 CMD="" ARGS=()
@@ -992,30 +992,30 @@ usage() {
   if [ -n "$SELF" ] && [ -f "$SELF" ]; then
     sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'
   else
-    echo "用法: pinshuo-install.sh <install|frontend|data|up|down|restart|status|logs|doctor|update|build|autostart|uninstall|version> [选项]"
-    echo "完整说明: $REPO_URL/blob/main/deploy/README.md"
+    echo "Usage: pinshuo-install.sh <install|frontend|data|up|down|restart|status|logs|doctor|update|build|autostart|uninstall|version> [options]"
+    echo "Full documentation: $REPO_URL/blob/main/deploy/README.md"
   fi
 }
 
 parse_args() {
   while [ "$#" -gt 0 ]; do
-    # logs 后面的参数原样交给容器运行时的 logs(例如 -f、--tail 50)。
+    # Arguments after logs are passed unchanged to the container runtime's logs (for example -f, --tail 50).
     if [ "$CMD" = logs ]; then ARGS+=("$@"); break; fi
     case "$1" in
       -h|--help) usage; exit 0 ;;
-      --runtime) [ "$#" -ge 2 ] || die "--runtime 缺少参数"; OPT_RUNTIME="$2"; shift 2 ;;
+      --runtime) [ "$#" -ge 2 ] || die "--runtime needs an argument"; OPT_RUNTIME="$2"; shift 2 ;;
       --runtime=*) OPT_RUNTIME="${1#*=}"; shift ;;
-      --frontend) [ "$#" -ge 2 ] || die "--frontend 缺少参数"; OPT_FRONTEND="$2"; shift 2 ;;
+      --frontend) [ "$#" -ge 2 ] || die "--frontend needs an argument"; OPT_FRONTEND="$2"; shift 2 ;;
       --frontend=*) OPT_FRONTEND="${1#*=}"; shift ;;
       --with-voice) OPT_WITH_VOICE=1; shift ;;
       --with-ui) OPT_WITH_UI=1; shift ;;
-      --version) [ "$#" -ge 2 ] || die "--version 缺少参数"; OPT_VERSION="${2#v}"; shift 2 ;;
+      --version) [ "$#" -ge 2 ] || die "--version needs an argument"; OPT_VERSION="${2#v}"; shift 2 ;;
       --version=*) OPT_VERSION="${1#*=}"; OPT_VERSION="${OPT_VERSION#v}"; shift ;;
-      --wanxiang-dir) [ "$#" -ge 2 ] || die "--wanxiang-dir 缺少参数"; OPT_WANXIANG_DIR="$2"; shift 2 ;;
+      --wanxiang-dir) [ "$#" -ge 2 ] || die "--wanxiang-dir needs an argument"; OPT_WANXIANG_DIR="$2"; shift 2 ;;
       --wanxiang-dir=*) OPT_WANXIANG_DIR="${1#*=}"; shift ;;
-      --schema) [ "$#" -ge 2 ] || die "--schema 缺少参数"; OPT_SCHEMA="$2"; shift 2 ;;
+      --schema) [ "$#" -ge 2 ] || die "--schema needs an argument"; OPT_SCHEMA="$2"; shift 2 ;;
       --schema=*) OPT_SCHEMA="${1#*=}"; shift ;;
-      --gateway-config) [ "$#" -ge 2 ] || die "--gateway-config 缺少参数"; OPT_GATEWAY_CONFIG="$2"; shift 2 ;;
+      --gateway-config) [ "$#" -ge 2 ] || die "--gateway-config needs an argument"; OPT_GATEWAY_CONFIG="$2"; shift 2 ;;
       --gateway-config=*) OPT_GATEWAY_CONFIG="${1#*=}"; shift ;;
       --no-data) OPT_NO_DATA=1; shift ;;
       --refresh-data) OPT_REFRESH_DATA=1; shift ;;
@@ -1027,7 +1027,7 @@ parse_args() {
       --quiet) QUIET=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
       --) shift; ARGS+=("$@"); break ;;
-      -*) die "不认识的选项: $1(--help 看用法)" ;;
+      -*) die "unknown option: $1 (see --help)" ;;
       *) if [ -z "$CMD" ]; then CMD="$1"; else ARGS+=("$1"); fi; shift ;;
     esac
   done
@@ -1054,7 +1054,7 @@ main() {
     uninstall) cmd_uninstall ;;
     version) cmd_version ;;
     help) usage ;;
-    *) die "不认识的命令: $CMD(--help 看用法)" ;;
+    *) die "unknown command: $CMD (see --help)" ;;
   esac
   case "$CMD" in up|restart) [ "$OPT_SAVE" = 1 ] && save_config ;; esac
   return 0

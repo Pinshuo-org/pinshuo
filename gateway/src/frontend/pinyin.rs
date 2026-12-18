@@ -1,46 +1,46 @@
-//! 拼音会话:Gateway 保存的组合状态、候选分页与高亮,以及与拼音后端的调用和结果映射。
+//! Pinyin session: composition state kept by the Gateway, candidate paging and highlight, and calls to the pinyin backends and mapping of their results.
 //!
-//! 与 `protocol/client/client.proto` 的约定:
-//! - 候选每页 [`PAGE_SIZE`](5)个,由 Gateway 决定,在 `CandidatePage.page_size` 里回显。引擎返回全表,分页在这里做。
-//! - 候选状态(快照、全表、高亮)由 Gateway 保存,前端不接触引擎快照。选词用页内下标 `index_in_page`,
-//!   Gateway 换算成全表下标后交给引擎的 `PinyinSelect`(连同快照)。
-//! - 高亮:Gateway 记录全表下标。上下移动不循环;越过页末就翻到下一页(与 taijie 的 `CandidatePaging` 一致)。
-//!   翻页(PgUp、PgDn 或 `PinyinPage`)把高亮移到新页的第一项。空格上屏高亮项。
-//! - 数字 1 到 5 上屏当前页的第几项。该页没有对应候选时,数字被吞掉:组合不变,返回 COMPOSING
-//!   (taijie 的行为)。数字 0、6 到 9 在组合中返回 UNHANDLED,交还应用(见下面的差别)。
-//! - 空格、数字键、PgUp、PgDn、上、下只在组合中由 Gateway 处理,不发给引擎(与 doubao 后端的 D2 行为一致:
-//!   引擎不接收空格、数字 1 到 9 和翻页键)。没有组合时它们返回 UNHANDLED,也不调用后端。
-//! - Shift、Ctrl、Alt、Meta 任一按下:返回 UNHANDLED,组合不变(taijie 的行为:由应用处理)。
-//! - 字母在没有组合时开始组合,转发给引擎。退格、Esc 和其他键在组合中转发给引擎;没有组合时返回 UNHANDLED。
+//! Conventions with `protocol/client/client.proto`:
+//! - Candidates per page: [`PAGE_SIZE`](5), set by the Gateway and echoed in `CandidatePage.page_size`. The engine returns the full table; paging is done here.
+//! - Candidate state (snapshot, full table, highlight) is kept by the Gateway; the frontend never touches the engine snapshot. Selection uses the in-page index `index_in_page`,
+//!   which the Gateway converts to a full-table index before passing it to the engine's `PinyinSelect` (together with the snapshot).
+//! - Highlight: the Gateway records the full-table index. Up/down do not wrap; moving past the end of a page turns to the next page (as taijie's `CandidatePaging` does).
+//!   Paging (PgUp, PgDn or `PinyinPage`) moves the highlight to the first item of the new page. Space commits the highlighted item.
+//! - Digits 1 to 5 commit the item at that position on the current page. If the page has no such candidate, the digit is swallowed: the composition is unchanged and COMPOSING is returned
+//!   (taijie's behaviour). Digits 0 and 6 to 9 return UNHANDLED during a composition, handing the key back to the application (see the differences below).
+//! - Space, digit keys, PgUp, PgDn, Up and Down are handled by the Gateway only during a composition and are not sent to the engine (matching the doubao backend's D2 behaviour:
+//!   the engine receives no space, digits 1 to 9 or paging keys). Without a composition they return UNHANDLED and no backend is called.
+//! - Shift, Ctrl, Alt or Meta held down: returns UNHANDLED, composition unchanged (taijie's behaviour: left to the application).
+//! - A letter starts a composition when there is none and is forwarded to the engine. Backspace, Esc and other keys are forwarded to the engine during a composition; without one they return UNHANDLED.
 //!
-//! 与 taijie 的差别(均在此声明,并有测试):
-//! - 数字 6 到 9 和 0:taijie 把它们作为普通按键处理;这里直接 UNHANDLED,不发给引擎。
-//! - 候选规则(置顶、隐藏、降频)和统计不在本期范围,不实现。
+//! Differences from taijie (all declared here and covered by tests):
+//! - Digits 6 to 9 and 0: taijie handles them as ordinary keys; here they return UNHANDLED directly and are not sent to the engine.
+//! - Candidate rules (pin, hide, demote) and statistics are out of scope for this period and are not implemented.
 //!
-//! 与语音(G3)的合并上屏:同一会话里拼音和语音互斥,顺序交替。
-//! - 语音段进行中(按住到最终结果确认或取消之前),拼音按键、翻页、选词返回 SPEECH_IN_PROGRESS,
-//!   组合不变、不发给引擎。重置允许(语音开始前组合已为空,重置是空操作)。
-//! - 语音开始时组合必须为空(由语音模块检查,返回 PINYIN_COMPOSING,组合不动)。
-//! - 语音段结束之后拼音恢复正常。
+//! Merged commit with speech (G3): pinyin and speech are mutually exclusive in one session and take turns.
+//! - While a speech segment is in progress (from press until the final result is confirmed or cancelled), pinyin keys, paging and selection return SPEECH_IN_PROGRESS,
+//!   and the composition is unchanged and nothing is sent to the engine. Reset is allowed (the composition was already empty when speech started, so reset is a no-op).
+//! - When speech starts the composition must be empty (checked by the speech module, which returns PINYIN_COMPOSING and leaves the composition untouched).
+//! - Pinyin returns to normal after the speech segment ends.
 //!
-//! 失败与状态:
-//! - 后端不可用、超时或断开:返回 CAPABILITY_UNAVAILABLE,会话的组合被丢弃。前端应清空预编辑并交还按键。
-//!   也就是说,拼音返回 CAPABILITY_UNAVAILABLE 之后,Gateway 上这个会话的组合一定为空。
-//! - 会话的组合被丢弃后,后端可能仍持有它(例如调用超时但引擎已经处理)。下次使用前先 reset 后端
-//!   (`needs_reset`)。如果 reset 也失败,会话 id 记入 orphans,之后任一拼音调用前重试。
-//! - 组合属于一条后端连接(`Link`:登记序号、监督代数与后端代数)。连接断开、换代、传输连接重建、
-//!   后端被观察为不可用、或能力不可用时,组合即已丢失:它与当前连接不一致。每次 RPC 进入会话时(`live`)、取得后端句柄后
-//!   (`prepare`)、引擎回复之后(`still_linked`)、以及事件流被唤醒时都会比较(`sync_link`)。
-//! - 后端在两次前端调用之间重启、且快于健康检查周期(或健康检查根本没有观察到)时,Gateway 没有记录断开,
-//!   只有传输连接被 tonic 透明重建。为此 `live` 在组合所在的连接当前可用时先做一次 `GetHealth` 探测:
-//!   探测经过的连接若已重建,后端代数已加一,比较即能发现。这样下一次 PinyinPage、PinyinKey(空格)、
-//!   PinyinKey(字母)都不会在旧组合上继续,前端被告知组合已丢失。
-//! - 探测之后、引擎回复之后再各比较一次:回复的连接必须就是组合记录的那一条,否则这次回复不能记入组合。
-//!   探测的代价是每次拼音调用多一次本地 RPC。
-//! - 每次丢弃组合都记下"待告知"(`lost_notice`)。告知有两条路,同一次丢失只送达一次:事件流的
-//!   PinyinEvents 的 `composition_lost`(立即),或下一次成功的按键、选词结果里的 `composition_lost`。
-//!   前端收到后清空预编辑。
-//! - 引擎返回的错误文字不转发,只用这里的固定说明,避免把内容带进日志或前端。
+//! Failure and state:
+//! - Backend unavailable, timed out or disconnected: returns CAPABILITY_UNAVAILABLE and the session's composition is discarded. The frontend should clear the pre-edit and hand the keys back.
+//!   In other words, after pinyin returns CAPABILITY_UNAVAILABLE, the Gateway's composition for this session is certainly empty.
+//! - After a composition is discarded the backend may still hold it (for example, the call timed out but the engine had already processed it). Reset the backend before next use
+//!   (`needs_reset`). If the reset also fails, the session id is recorded in orphans and retried before any later pinyin call.
+//! - A composition belongs to one backend connection (`Link`: registration sequence, supervisor generation and backend generation). Disconnection, a generation change, a transport rebuild,
+//!   the backend being observed as unavailable, or capability unavailable means the composition is already lost: it no longer matches the current connection. Comparisons happen when each RPC enters the session (`live`), after the backend handle is obtained
+//!   (`prepare`), after an engine reply (`still_linked`), and when the event stream wakes up (`sync_link`).
+//! - If the backend restarts between two frontend calls, faster than the health-check period (or the health check never observed it), the Gateway records no disconnect;
+//!   only the transport connection is transparently rebuilt by tonic. To catch this, `live` makes one `GetHealth` probe first when the composition's connection is currently available:
+//!   if the connection the probe went through has been rebuilt, the backend generation has gone up by one and the comparison detects it. This way the next PinyinPage, PinyinKey (space)
+//!   or PinyinKey (letter) does not continue on the old composition, and the frontend is told the composition was lost.
+//! - After the probe and again after the engine reply, a comparison is made: the reply's connection must be the one the composition was recorded on, otherwise the reply cannot be recorded into it.
+//!   The probe costs one extra local RPC per pinyin call.
+//! - Each discarded composition records a "pending notice" (`lost_notice`). The notice has two paths, and one loss is delivered only once: the `composition_lost` event on the
+//!   PinyinEvents stream (immediately), or `composition_lost` in the next successful key or selection result.
+//!   On receipt the frontend clears the pre-edit.
+//! - Error text returned by the engine is not forwarded; only the fixed description here is used, so content does not leak into logs or the frontend.
 
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech;
 
-/// 候选页大小。Gateway 的常量,随每次键请求传给引擎,并在 `CandidatePage.page_size` 里回显。
+/// Candidate page size. A Gateway constant, passed to the engine with each key request and echoed in `CandidatePage.page_size`.
 pub(crate) const PAGE_SIZE: usize = 5;
 
 pub(super) const VK_SPACE: u32 = 0x20;
@@ -70,37 +70,37 @@ pub(super) const VK_DIGIT_5: u32 = 0x35;
 pub(super) const VK_LETTER_A: u32 = 0x41;
 pub(super) const VK_LETTER_Z: u32 = 0x5A;
 
-/// 拼音组合:Gateway 视角下的一段组合。与引擎的组合一一对应(由 `needs_reset` 管理偏差)。
+/// Pinyin composition: a composition as seen from the Gateway. It corresponds one-to-one with the engine's composition (drift is managed by `needs_reset`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Composition {
-    /// 引擎的候选快照号。选词时回传。
+    /// The engine's candidate snapshot number. Echoed back on selection.
     pub snapshot: u64,
-    /// 预编辑:尚未上屏的拼音字母。
+    /// Pre-edit: pinyin letters not yet committed.
     pub preedit: String,
-    /// 预编辑里的光标位置,由引擎给出,原样回给前端。
+    /// Cursor position within the pre-edit, given by the engine and returned to the frontend as-is.
     pub cursor: u32,
-    /// 全表候选。
+    /// Full-table candidates.
     pub texts: Vec<String>,
-    /// 高亮项在全表里的下标。它所在的页就是当前页;空表时为 0。
+    /// Full-table index of the highlighted item. Its page is the current page; 0 for an empty table.
     pub highlight: usize,
-    /// 组合产生时所用的后端连接。连接变化后,组合即已丢失(见 `sync_link`)。
-    /// 多拼音后端(决策 0009)的组合由多个连接合成,没有单一连接:为 `None`,由 `pinyin_multi` 自己按各路连接检查。
+    /// The backend connection the composition was produced on. Once the connection changes, the composition is lost (see `sync_link`).
+    /// A composition of a multi-pinyin backend (decision 0009) is built from several connections and has no single connection: `None`; `pinyin_multi` checks it per lane's connection.
     pub link: Option<Link>,
-    /// 多拼音后端(决策 0014)的来源信息,只在 `pinyin_multi` 融合时设置;单后端为 `None`。
+    /// Source information of a multi-pinyin backend (decision 0014), set only when `pinyin_multi` merges; `None` for a single backend.
     pub note: Option<MultiNote>,
-    /// 多拼音后端的读深整合(决策 0018):同一段候选的更早的快照号。读深整合只改第 1 页之后的候选,
-    /// 所以用这些快照号选第 1 页的候选仍然有效。单后端和没有读深整合时为空。
+    /// Deep-read consolidation of a multi-pinyin backend (decision 0018): earlier snapshot numbers for the same candidate run. Deep-read consolidation only changes candidates after page 1,
+    /// so selections on page 1 that use these snapshot numbers remain valid. Empty for a single backend or when no deep-read consolidation has happened.
     pub earlier: Vec<u64>,
 }
 
-/// 融合结果的来源信息,随候选页发给前端,让界面画出"谁给出了哪个候选、谁在参与"。
+/// Source information of a merged result, sent with the candidate page to the frontend so the UI can show which engine gave which candidate and which lanes still take part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MultiNote {
-    /// 与全表 `texts` 一一对应:给出该候选的引擎 id,按引擎优先级排列。
+    /// Parallel to the full-table `texts`: the engine ids that gave each candidate, in engine priority order.
     pub sources: Vec<Vec<String>>,
-    /// 每个配置的拼音后端一项,按配置顺序;`true` 为这一段组合里仍在参与。
+    /// One entry per configured pinyin backend, in configuration order; `true` means it still takes part in this composition.
     pub lanes: Vec<(String, bool)>,
-    /// 第一项(优选)的缘由。
+    /// The reason for the first item (preferred).
     pub preferred: pb::PreferredReason,
 }
 
@@ -113,13 +113,13 @@ impl Composition {
         self.highlight / PAGE_SIZE
     }
 
-    /// 全表下标 = 当前页起点 + 页内下标。页内下标超出当前页的候选时返回 None。
+    /// Full-table index = start of the current page + in-page index. Returns None for an in-page index beyond the current page.
     pub(super) fn index_in_page(&self, row: usize) -> Option<usize> {
         let index = self.page_index() * PAGE_SIZE + row;
         (index < self.texts.len()).then_some(index)
     }
 
-    /// 上移高亮,不循环。越过页首就翻到上一页。返回状态是否改变。
+    /// Move the highlight up, no wrap. Past the first item of a page it turns to the previous page. Returns whether the state changed.
     pub(super) fn move_up(&mut self) -> bool {
         if self.highlight == 0 {
             return false;
@@ -128,7 +128,7 @@ impl Composition {
         true
     }
 
-    /// 下移高亮,不循环。越过页末就翻到下一页。返回状态是否改变。
+    /// Move the highlight down, no wrap. Past the last item of a page it turns to the next page. Returns whether the state changed.
     pub(super) fn move_down(&mut self) -> bool {
         if self.highlight + 1 >= self.texts.len() {
             return false;
@@ -137,7 +137,7 @@ impl Composition {
         true
     }
 
-    /// 上一页:高亮到上一页的第一项。已经是第一页时不变。
+    /// Previous page: highlight to the first item of the previous page. Unchanged when already on the first page.
     pub(super) fn page_up(&mut self) -> bool {
         let page = self.page_index();
         if page == 0 {
@@ -147,7 +147,7 @@ impl Composition {
         true
     }
 
-    /// 下一页:高亮到下一页的第一项。已经是最后一页时不变。
+    /// Next page: highlight to the first item of the next page. Unchanged when already on the last page.
     pub(super) fn page_down(&mut self) -> bool {
         let page = self.page_index();
         if page + 1 >= self.page_count() {
@@ -157,7 +157,7 @@ impl Composition {
         true
     }
 
-    /// 当前页每个候选的来源。没有来源信息(单后端),或与候选数对不上时为空。
+    /// Source of each candidate on the current page. Empty when there is no source information (single backend) or the count does not match the candidates.
     fn page_sources(&self, start: usize, end: usize) -> Vec<pb::CandidateSources> {
         match &self.note {
             Some(note) if note.sources.len() == self.texts.len() => note.sources[start..end]
@@ -186,7 +186,7 @@ impl Composition {
         })
     }
 
-    /// 当前页的候选页,给 `CandidatePage` 用。
+    /// The candidate page for the current page, for `CandidatePage`.
     pub(super) fn candidate_page(&self) -> pb::CandidatePage {
         let start = (self.page_index() * PAGE_SIZE).min(self.texts.len());
         let end = (start + PAGE_SIZE).min(self.texts.len());
@@ -206,10 +206,10 @@ impl Composition {
 }
 
 // ---------------------------------------------------------------------------
-// 对外入口:每个 RPC 一个函数。会话的状态锁在函数里取得并持有到返回。
+// Public entry points: one function per RPC. The session's state lock is taken inside the function and held until it returns.
 // ---------------------------------------------------------------------------
 
-/// 拼音按键。
+/// Pinyin key.
 pub(crate) async fn key(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -217,7 +217,7 @@ pub(crate) async fn key(
     context: Option<pb::InputContext>,
     prefer: Vec<String>,
 ) -> Result<pb::PinyinResult, Failure> {
-    // 缺失按键是请求错误;先于状态检查,不占用会话的状态锁。
+    // A missing key is a request error; it is checked before the state and does not take the session's state lock.
     let key = key.ok_or_else(|| Failure::invalid_request("缺少按键"))?;
     let vk = key.virtual_key;
     if !(1..=254).contains(&vk) {
@@ -225,14 +225,14 @@ pub(crate) async fn key(
     }
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
-    // 输入上下文跟着一次组合:没有组合时的这个按键是第一个按键,换成它带来的上下文(没带就清空);组合中的按键不改它。
+    // The input context follows a composition: a key with no composition is the first key, so it takes the context it carries (cleared if none); keys within a composition do not change it.
     if st.composition.is_none() {
-        // 敏感输入框的标记先于 `context_rerank` 读(关了上下文重排也要认,决策 0037):这一段组合都不学习。
+        // The sensitive-input-field marker is read before `context_rerank` (checked even when context rerank is off, decision 0037): nothing in this composition is learned.
         st.no_learn = context
             .as_ref()
             .is_some_and(|c| c.field_kind == pb::InputFieldKind::Sensitive as i32);
         if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
-            // 新的一段组合:之前那次写入不再能被退格撤销。
+            // A new composition: a previous write can no longer be undone by backspace.
             st.last_write = None;
         }
         st.context = bind_context(core, context);
@@ -245,12 +245,12 @@ pub(crate) async fn key(
     } else {
         key_locked(core, session, &mut st, key).await?
     };
-    // 组合丢失的告知随第一次成功的按键结果送达(只送达一次)。
+    // The composition-lost notice is delivered with the first successful key result (only once).
     result.composition_lost = take_notice(&mut st);
     Ok(result)
 }
 
-/// 按键的主体,在会话的状态锁下执行。
+/// Body of the key handler, executed under the session's state lock.
 async fn key_locked(
     core: &Core,
     session: &Session,
@@ -264,7 +264,7 @@ async fn key_locked(
     }
 
     if st.composition.is_none() {
-        // 没有组合:只有字母开始组合,交给引擎;其他键不需要后端。
+        // No composition: only letters start one and go to the engine; other keys need no backend.
         if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
             return engine_key(core, session, &mut st, vk).await;
         }
@@ -286,11 +286,11 @@ async fn key_locked(
                     select_on_engine(core, prepared, session, &mut st, index, SelectKey::Digit)
                         .await
                 }
-                // 该页没有这个候选:数字被吞掉,组合不变。
+                // The page has no such candidate: the digit is swallowed, composition unchanged.
                 None => composing(&st),
             }
         }
-        // 数字 0 和 6 到 9 不发给引擎,交还应用。
+        // Digits 0 and 6 to 9 are not sent to the engine; they are handed back to the application.
         0x30 | 0x36..=0x39 => Ok(unhandled(&st)),
         VK_UP => navigate(core, session, &mut st, Composition::move_up).await,
         VK_DOWN => navigate(core, session, &mut st, Composition::move_down).await,
@@ -300,7 +300,7 @@ async fn key_locked(
     }
 }
 
-/// 翻页。没有组合时返回 STALE_CANDIDATES。
+/// Paging. Returns STALE_CANDIDATES when there is no composition.
 pub(crate) async fn page(
     core: &Core,
     session: &Session,
@@ -327,8 +327,8 @@ pub(crate) async fn page(
     Ok(comp.candidate_page())
 }
 
-/// 这一次按键、翻页、选词或重置走多后端路径吗。组合进行中,看它开始时走的路径(多后端组合才有 `st.multi`),
-/// 不随之后登记的后端改变:单后端的组合不会因为第二个后端上线就转到多后端路径。没有组合时看当前的列表。
+/// Whether this key, paging, selection or reset takes the multi-backend path. During a composition, it looks at the path the composition started on (only multi-backend compositions have `st.multi`),
+/// and does not change with backends registered later: a single-backend composition does not switch to the multi-backend path when a second backend comes online. With no composition, it looks at the current list.
 pub(super) fn multi_path(core: &Core, st: &SessionState) -> bool {
     match st.composition {
         Some(_) => st.multi.is_some(),
@@ -336,7 +336,7 @@ pub(super) fn multi_path(core: &Core, st: &SessionState) -> bool {
     }
 }
 
-/// 选词:按页内下标。快照非零时必须与当前快照一致。
+/// Selection by in-page index. When the snapshot is non-zero it must match the current snapshot.
 pub(crate) async fn select(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -357,7 +357,7 @@ pub(crate) async fn select(
     Ok(result)
 }
 
-/// 选词的主体,在会话的状态锁下执行。
+/// Body of selection, executed under the session's state lock.
 async fn select_locked(
     core: &Core,
     session: &Session,
@@ -379,19 +379,19 @@ async fn select_locked(
     select_on_engine(core, prepared, session, &mut st, index, SelectKey::Digit).await
 }
 
-/// 重置:清空组合。后端不可用时,Gateway 上的组合照样清空,后端的 reset 留待下次使用前补做。
+/// Reset: clear the composition. When the backend is unavailable the Gateway's composition is still cleared; the backend's reset is left for the next time it is used.
 ///
-/// `retract` 为真(前端报告上屏之后的下一个键是退格,决策 0037)且没有组合时,撤销最近一次词库学习。
-/// 回执取走就用掉:不论撤没撤成,同一次上屏不会被撤两次。
+/// When `retract` is true (the frontend reports that the key after a commit is backspace, decision 0037) and there is no composition, the most recent lexicon learning is undone.
+/// The receipt is consumed once taken: whether or not the undo succeeds, the same commit cannot be undone twice.
 pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Result<(), Failure> {
     let mut st = live(core, session).await?;
-    // 前端主动重置:它已经清空了预编辑,不再需要告知组合丢失。
+    // The frontend reset it explicitly: it has already cleared the pre-edit and no longer needs the composition-lost notice.
     st.lost_notice = false;
     if retract && st.composition.is_none() {
         if let (Some(receipt), Some(lexicon)) = (st.last_write.take(), core.lexicon.as_ref()) {
             lexicon.rollback(&receipt);
         }
-        // 导出(决策 0049):同一个判断,记一条更正。取走就用掉,不论有没有词库。
+        // Export (decision 0049): the same check, record one correction. Consumed when taken, regardless of whether there is a lexicon.
         super::decision_log::undone_by_backspace(core, &mut st);
     }
     if st.composition.is_none() && !st.needs_reset {
@@ -401,7 +401,7 @@ pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Resu
         super::pinyin_multi::reset_locked(core, session, &mut st).await;
         return Ok(());
     }
-    // 先取得句柄:清掉组合之后就不知道它在哪个后端上了。
+    // Take the handle first: after clearing the composition we no longer know which backend it was on.
     let handle = pinyin_handle_for(core, &st);
     st.composition = None;
     st.needs_reset = true;
@@ -413,14 +413,14 @@ pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Resu
     Ok(())
 }
 
-/// 释放会话时在后端 reset 它的组合。失败由调用方记入 orphans。
+/// On session release, reset its composition in the backend. On failure the caller records it in orphans.
 pub(crate) async fn release_engine(core: &Core, session_id: &str) -> Result<(), Failure> {
     let handle = pinyin_handle(core)?;
     engine_reset(&handle, session_id).await
 }
 
-/// 每个调用后端之前执行的重试 orphans(拼音重置和语音取消)。按记录的顺序做;遇到第一次失败就停,
-/// 其余的(包括失败的这一条)留到下次。
+/// Retry the orphans (pinyin reset and speech cancel) before each backend call. Done in recorded order; stops at the first failure,
+/// the rest (including the failed one) are left for next time.
 pub(crate) async fn retry_orphans(core: &Core) {
     let pending = core.take_orphans();
     if pending.is_empty() {
@@ -434,8 +434,8 @@ pub(crate) async fn retry_orphans(core: &Core) {
             continue;
         }
         if orphan.pinyin && super::pinyin_multi::enabled(core) {
-            // 多拼音后端:按后端逐个补做 reset。没成功的留在记录里,但不挡住其余记录
-            // (一个一直离线的后端不应该让别的会话的清理一直排队)。
+            // Multi-backend: reset each backend in turn. Those not successful stay in the record, but do not block the other records
+            // (a backend that stays offline should not make other sessions' cleanup queue up forever).
             super::pinyin_multi::retry_orphan(core, &mut orphan).await;
         } else if orphan.pinyin {
             let reset = match pinyin_handle(core) {
@@ -468,18 +468,18 @@ pub(crate) async fn retry_orphans(core: &Core) {
 }
 
 // ---------------------------------------------------------------------------
-// 后端调用
+// Backend calls
 // ---------------------------------------------------------------------------
 
-/// 取得拼音后端的句柄。每次调用都重新取,不跨状态变化缓存。
+/// Get the pinyin backend handle. Obtained fresh on each call; not cached across state changes.
 fn pinyin_handle(core: &Core) -> Result<BackendHandle, Failure> {
     core.gateway
         .backend_for(Capability::Pinyin)
         .map_err(|_| Failure::unavailable())
 }
 
-/// 单后端路径用的后端。进行中的组合用它开始时所在的后端:登记了第二个后端、路由变成多后端之后,组合仍在原来的后端上
-/// (决策 0035);没有组合时用当前的路由。
+/// The backend used by the single-backend path. A composition in progress uses the backend it started on: after a second backend is registered and routing becomes multi-backend, the composition stays on its original backend
+/// (decision 0035); with no composition, the current routing is used.
 fn pinyin_handle_for(core: &Core, st: &SessionState) -> Result<BackendHandle, Failure> {
     let handle = match st.composition.as_ref().and_then(|comp| comp.link) {
         Some(held) => core.gateway.backend_at(held, Capability::Pinyin),
@@ -488,9 +488,9 @@ fn pinyin_handle_for(core: &Core, st: &SessionState) -> Result<BackendHandle, Fa
     handle.map_err(|_| Failure::unavailable())
 }
 
-/// 调用前的准备:先重试 orphans,确认拼音可用,会话需要时先 reset 自己的组合。
+/// Preparation before a call: retry orphans first, confirm pinyin is available, and reset the session's own composition first if needed.
 ///
-/// 任何一步失败,组合都被丢弃(之后的按键由前端交还应用)。
+/// If any step fails, the composition is discarded (subsequent keys are handed back to the application by the frontend).
 async fn prepare(
     core: &Core,
     session: &Session,
@@ -501,7 +501,7 @@ async fn prepare(
         Ok(handle) => handle,
         Err(failure) => return Err(fail(st, failure)),
     };
-    // 重试 orphans 时可能等待了后端,连接已经换代:组合不属于新连接,丢弃并告知前端。
+    // Retrying orphans may have waited on the backend, and the connection may have changed generation: the composition does not belong to the new connection, so discard it and tell the frontend.
     if sync_link(st, Some(handle.link())) {
         return Err(Failure::unavailable());
     }
@@ -532,8 +532,8 @@ async fn engine_key(
         candidate_page_size: PAGE_SIZE as u32,
         more_keys: Vec::new(),
     };
-    // 在 await 之前先记下 needs_reset:若前端在后端回答前取消请求(future 被丢弃),
-    // 后端可能已开始组合;保留 needs_reset=true 才能在下次调用或释放会话时清理引擎。
+    // Record needs_reset before the await: if the frontend cancels the request before the backend answers (future dropped),
+    // the backend may already have started a composition; keeping needs_reset=true lets the next call or session release clean it up in the engine.
     let prev_needs_reset = st.needs_reset;
     st.needs_reset = true;
     let reply = match handle.call_units(1, client.pinyin_key(request)).await {
@@ -554,7 +554,7 @@ async fn engine_key(
     }
 }
 
-/// 在引擎上选词(空格、数字键或 PinyinSelect),`index` 是全表下标。
+/// Select on the engine (space, digit key or PinyinSelect); `index` is the full-table index.
 async fn select_on_engine(
     core: &Core,
     handle: BackendHandle,
@@ -563,7 +563,7 @@ async fn select_on_engine(
     index: usize,
     select_key: SelectKey,
 ) -> Result<pb::PinyinResult, Failure> {
-    // 决策事件导出(决策 0049):选词前拍快照,上屏成功后记一条。空格、回车、数字键选词都经过这里。
+    // Decision event export (decision 0049): take a snapshot before selection and record one after the commit succeeds. Space, Enter and digit selection all pass through here.
     let engine = core.gateway.engine_list(crate::Capability::Pinyin).into_iter().next().unwrap_or_default();
     let snapshot = st.composition.as_ref().and_then(|comp| {
         super::decision_log::PinyinSnapshot::single(
@@ -599,7 +599,7 @@ async fn select_on_engine_inner(
         index: index as u32,
         select_key: select_key as i32,
     };
-    // 同 engine_key:先记 needs_reset,防止客户端中途取消导致引擎侧残留组合无法释放。
+    // Same as engine_key: record needs_reset first, so that if the client cancels midway, an orphaned composition in the engine can still be released.
     let prev_needs_reset = st.needs_reset;
     st.needs_reset = true;
     let reply = match handle.call(client.pinyin_select(request)).await {
@@ -622,7 +622,7 @@ async fn select_on_engine_inner(
     }
 }
 
-/// 向引擎发出 PinyinReset。
+/// Send PinyinReset to the engine.
 async fn engine_reset(handle: &BackendHandle, session_id: &str) -> Result<(), Failure> {
     let mut client = handle.client();
     let request = eng::PinyinResetRequest {
@@ -640,7 +640,7 @@ async fn engine_reset(handle: &BackendHandle, session_id: &str) -> Result<(), Fa
     }
 }
 
-/// 只在组合里移动高亮或翻页,不调用引擎。仍然检查后端可用,保证"组合存在时拼音可用"的约定。
+/// Only moves the highlight or pages within the composition; does not call the engine. It still checks that the backend is available, to keep the rule "pinyin is available while a composition exists".
 async fn navigate(
     core: &Core,
     session: &Session,
@@ -654,10 +654,10 @@ async fn navigate(
 }
 
 // ---------------------------------------------------------------------------
-// 引擎结果到客户端结果
+// Engine result to client result
 // ---------------------------------------------------------------------------
 
-/// 把引擎的结果写进会话状态,并返回给前端的结果。
+/// Write the engine's result into the session state, and return the result to the frontend.
 fn apply_engine_result(
     st: &mut SessionState,
     result: eng::PinyinResult,
@@ -752,10 +752,10 @@ pub(super) fn composing(st: &SessionState) -> Result<pb::PinyinResult, Failure> 
 }
 
 // ---------------------------------------------------------------------------
-// 错误映射与会话状态
+// Error mapping and session state
 // ---------------------------------------------------------------------------
 
-/// 引擎的业务错误 → 客户端错误。引擎的说明文字不转发。
+/// Engine business error to client error. The engine's explanation text is not forwarded.
 fn engine_failure(code: i32) -> Failure {
     match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
         ErrorCode::InvalidRequest | ErrorCode::InvalidKey => {
@@ -782,12 +782,12 @@ fn engine_failure(code: i32) -> Failure {
     }
 }
 
-/// 传输层失败(超时、断开、连接中断,或后端返回 gRPC 错误)→ 能力不可用。
+/// Transport failure (timeout, disconnect, connection broken, or the backend returned a gRPC error) to capability unavailable.
 fn call_failure(_: CallError) -> Failure {
     Failure::unavailable()
 }
 
-/// 失败时的状态处理:会失效的失败丢弃组合,并标记需要 reset。
+/// Failure handling: a failure that invalidates the composition discards it and marks reset as needed.
 fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     if failure.invalidates {
         discard(st);
@@ -795,7 +795,7 @@ fn fail(st: &mut SessionState, failure: Failure) -> Failure {
     failure
 }
 
-/// 在已预先置位 `needs_reset` 的调用中,若业务错误不会使组合失效(例如参数错误),恢复调用前的 `needs_reset`。
+/// In a call that has already set `needs_reset`, if a business error does not invalidate the composition (for example a bad parameter), restore the `needs_reset` from before the call.
 fn fail_with_prev_reset(
     st: &mut SessionState,
     prev_needs_reset: bool,
@@ -809,7 +809,7 @@ fn fail_with_prev_reset(
     failure
 }
 
-/// 丢弃组合。后端可能仍持有它,所以标记需要 reset;确实丢弃了组合时记下待告知前端。
+/// Discard the composition. The backend may still hold it, so mark reset as needed; when the composition is actually discarded, record a pending notice for the frontend.
 pub(super) fn discard(st: &mut SessionState) {
     if st.composition.take().is_some() {
         st.lost_notice = true;
@@ -818,8 +818,8 @@ pub(super) fn discard(st: &mut SessionState) {
     st.needs_reset = true;
 }
 
-/// 会话的拼音组合当前所属的连接,用来 `sync_link`。进行中的组合看它自己的后端:单后端组合开始之后登记了
-/// 第二个后端,路由变成多后端,组合仍在原来的后端上进行,不能因此丢弃(决策 0035)。没有组合时看当前的路由。
+/// The connection the session's pinyin composition currently belongs to, used by `sync_link`. A composition in progress looks at its own backend: after a single-backend composition started, a second backend was registered
+/// and routing became multi-backend; the composition continues on its original backend and must not be discarded because of that (decision 0035). With no composition, the current routing is used.
 pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
     match st.composition.as_ref().and_then(|comp| comp.link) {
         Some(link) => core.gateway.current_link_of(link),
@@ -827,10 +827,10 @@ pub(crate) fn current_link(core: &Core, st: &SessionState) -> Option<Link> {
     }
 }
 
-/// 组合所属的连接不是 `current` 时丢弃组合:连接断开、换代,或能力不可用(`current` 为 `None`)。
-/// 返回是否丢弃了组合。没有组合时什么也不做。
+/// Discard the composition when the connection it belongs to is not `current`: the connection disconnected, changed generation, or capability is unavailable (`current` is `None`).
+/// Returns whether the composition was discarded. With no composition, does nothing.
 ///
-/// 事件流和每次 RPC 都调用它,所以组合丢失不依赖前端的下一次调用。
+/// Both the event stream and every RPC call this, so composition loss does not depend on the frontend's next call.
 pub(crate) fn sync_link(st: &mut SessionState, current: Option<Link>) -> bool {
     let moved = matches!(
         &st.composition,
@@ -842,15 +842,15 @@ pub(crate) fn sync_link(st: &mut SessionState, current: Option<Link>) -> bool {
     moved
 }
 
-/// 取得并清零待告知的组合丢失。
+/// Take and clear the pending composition-lost notice.
 pub(crate) fn take_notice(st: &mut SessionState) -> bool {
     std::mem::take(&mut st.lost_notice)
 }
 
-/// 取得会话的状态锁。会话已释放时返回 UNKNOWN_SESSION。
+/// Obtain the session's state lock. Returns UNKNOWN_SESSION if the session has been released.
 ///
-/// 把前端带来的输入上下文清理成这一次组合用的上下文(决策 0022)。关闭(`context_rerank = false`)、没带、为空或来自敏感输入框
-/// 时没有上下文。这里不写日志:上下文的内容属于隐私,数量也没有排查价值。
+/// Clean the input context the frontend sent into the context used for this composition (decision 0022). When closed (`context_rerank = false`), absent, empty, or from a sensitive input field,
+/// there is no context. Nothing is logged here: context content is private and the count has no diagnostic value.
 fn bind_context(core: &Core, raw: Option<pb::InputContext>) -> Option<super::context::Context> {
     let section = &core.gateway.config().gateway;
     if !section.context_rerank {
@@ -860,8 +860,8 @@ fn bind_context(core: &Core, raw: Option<pb::InputContext>) -> Option<super::con
     super::context::Context::from_proto(raw?, profiles.as_deref())
 }
 
-/// 取得之后,若拼音当前可用,先经当前连接做一次探测(见 [`confirm_transport`]),再与当前拼音连接比较,
-/// 组合已经不属于当前连接时丢弃它。
+/// After obtaining it, if pinyin is currently available, first make a probe over the current connection (see [`confirm_transport`]), then compare with the current pinyin connection,
+/// and discard the composition if it no longer belongs to the current connection.
 pub(crate) async fn live<'a>(
     core: &Core,
     session: &'a Session,
@@ -875,14 +875,14 @@ pub(crate) async fn live<'a>(
     }
     let current = current_link(core, &st);
     sync_link(&mut st, current);
-    // 拼音调用前补做待取消的语音会话(收尾或释放时取消失败留下的),不等待后端重连。
+    // Before a pinyin call, first finish any pending speech cancel (left over from a failed cancel at wrap-up or release), without waiting for the backend to reconnect.
     speech::settle(core, &mut st, &session.id).await;
     Ok(st)
 }
 
-/// 经当前拼音连接做一次健康探测(GetHealth),调用有超时上限。结果不用:它的作用是让传输连接在
-/// 读取组合之前完成重建(若后端已在两次调用之间重启,tonic 在这里透明重连并使后端代数加一)。
-/// 探测失败时,句柄的 `call` 已经把拼音标为不可用,随后的 `sync_link` 会丢弃组合。
+/// Make one health probe (GetHealth) over the current pinyin connection; the call has a timeout cap. The result is unused: its purpose is to let the transport connection
+/// finish rebuilding before the composition is read (if the backend restarted between two calls, tonic transparently reconnects here and the backend generation goes up by one).
+/// If the probe fails, the handle's `call` has already marked pinyin unavailable, and the following `sync_link` discards the composition.
 async fn confirm_transport(core: &Core) {
     let Ok(handle) = pinyin_handle(core) else {
         return;
@@ -893,14 +893,14 @@ async fn confirm_transport(core: &Core) {
         .await;
 }
 
-/// 引擎回复之后:拼音连接仍是调用前取得的那一条。不是时,回复不能确定来自组合所在的连接,
-/// 调用方应按传输失败处理(丢弃组合,不记入结果)。
+/// After the engine replies: pinyin's connection is still the one obtained before the call. If not, the reply cannot be determined to come from the composition's connection,
+/// so the caller treats it as a transport failure (discard the composition, do not record the result).
 fn still_linked(core: &Core, link: Link) -> bool {
-    // 看的是这一路自己的后端,不是拼音的路由:登记了第二个后端之后路由变成多后端,单后端的组合仍在原来的后端上。
+    // Checks this lane's own backend, not pinyin's routing: after a second backend is registered, routing becomes multi-backend, and a single-backend composition stays on its original backend.
     core.gateway.current_link_of(link) == Some(link)
 }
 
-/// 语音段进行中时拼音按键、翻页和选词被拒绝:返回 SPEECH_IN_PROGRESS,组合和引擎都不动。
+/// While a speech segment is in progress, pinyin keys, paging and selection are rejected: returns SPEECH_IN_PROGRESS; neither the composition nor the engine changes.
 pub(super) fn reject_during_speech(st: &SessionState) -> Result<(), Failure> {
     if st.speech.is_some() {
         return Err(Failure::speech_in_progress());

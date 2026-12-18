@@ -1,9 +1,9 @@
 target/
 build/
-# 发行打包的产物(源码包、vendor、各包管理器的构建结果)。
+# Release packaging output (source tarballs, vendor directories, build results of each package manager).
 /packaging/dist/
 
-# 外部适配后端的代码在别的仓库,不放进本仓库。
+# Source code of externally adapted backends lives in other repositories, not in this one.
 /backends/sogou/
 /backends/xunfei/
 /backends/doubao/
@@ -13,7 +13,7 @@ build/
 /backends/wetype/
 /deploy/compose.override.yaml
 
-# 厂商安装包、Wine 前缀、运行数据和密钥:不进版本库。
+# Vendor installers, Wine prefixes, runtime data and secrets: not committed.
 *.deb
 *.rpm
 *.msi
@@ -26,8 +26,8 @@ runtime/
 .env
 credentials.env
 
-# 青简后端(backends/qingjian)的源码检出和构建产物。
+# Source checkout and build output of the Qingjian backend (backends/qingjian).
 /backends/qingjian-src/
 /backends/qingjian/target/
-# libime 后端(backends/libime)的构建产物。
+# Build output of the libime backend (backends/libime).
 /backends/libime/target/

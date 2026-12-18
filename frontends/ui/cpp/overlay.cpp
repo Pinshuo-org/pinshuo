@@ -12,7 +12,7 @@
 #include <QWindow>
 #include <QCursor>
 
-// layer-shell 和 Wayland 客户端库只在 Linux 上有。Windows 和其他平台只有模式 0(普通窗口)和 3(Windows 覆盖层)。
+// layer-shell and the Wayland client library exist only on Linux. Windows and other platforms have only mode 0 (normal window) and mode 3 (Windows overlay).
 #ifdef Q_OS_LINUX
 #define PINSHUO_LAYER_SHELL 1
 #include <LayerShellQt/Window>
@@ -27,7 +27,7 @@ std::int32_t g_mode = 0;
 QWindow *g_window = nullptr;
 
 #if PINSHUO_LAYER_SHELL
-// 合成器是否提供 wlr-layer-shell。先连一次 Wayland 看全局对象清单,不创建任何窗口。
+// Whether the compositor provides wlr-layer-shell. Connects to Wayland once and reads the global object list; creates no window.
 bool compositorHasLayerShell() {
     wl_display *display = wl_display_connect(nullptr);
     if (!display) return false;
@@ -53,8 +53,8 @@ bool startsWith(const std::string &s, const char *prefix) { return s.rfind(prefi
 
 extern "C" std::int32_t pinshuo_overlay_prepare() {
 #ifdef Q_OS_WIN
-    // Windows:Qt 的 Tool + 置顶 + WindowDoesNotAcceptFocus 标志就给出 WS_EX_TOOLWINDOW、WS_EX_TOPMOST、WS_EX_NOACTIVATE
-    // (在真实桌面上验证过),窗口按全局坐标摆放,和 X11 一样。
+    // Windows: Qt's Tool + always-on-top + WindowDoesNotAcceptFocus flags give WS_EX_TOOLWINDOW, WS_EX_TOPMOST and WS_EX_NOACTIVATE
+    // (verified on a real desktop). The window is placed by global coordinates, as on X11.
     g_mode = 3;
     return g_mode;
 #else
@@ -64,7 +64,7 @@ extern "C" std::int32_t pinshuo_overlay_prepare() {
     const bool hasX11 = std::getenv("DISPLAY") != nullptr;
     g_mode = 0;
     if (platform.empty() ? hasWayland : startsWith(platform, "wayland")) {
-        // Wayland:只有合成器给 layer-shell 才有覆盖层。GNOME 没有,这时走普通窗口并如实报告。
+        // Wayland: an overlay exists only if the compositor provides layer-shell. GNOME does not, and then it uses a normal window and reports that honestly.
 #if PINSHUO_LAYER_SHELL
         if (compositorHasLayerShell()) g_mode = 1;
 #endif
@@ -86,7 +86,7 @@ QWindow *findWindow(const char *name) {
 } // namespace
 
 extern "C" void pinshuo_overlay_attach() {
-    // 候选卡片和语音面板的窗口在 QML 里叫 pinshuoOverlay;没有名字(旧的 QML)就取第一个。
+    // The candidate card and voice panel windows are named pinshuoOverlay in the QML; with no name (old QML), take the first window.
     g_window = findWindow("pinshuoOverlay");
     if (!g_window) {
         const auto windows = QGuiApplication::allWindows();
@@ -98,16 +98,16 @@ extern "C" void pinshuo_overlay_attach() {
     auto *layer = LayerShellQt::Window::get(g_window);
     layer->setLayer(LayerShellQt::Window::LayerOverlay);
     layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
-    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone); // 永远拿不到键盘焦点
-    layer->setExclusiveZone(-1);                                                      // 不让别的窗口给它让位
+    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone); // never gets keyboard focus
+    layer->setExclusiveZone(-1);                                                      // does not let other windows make room for it
     layer->setScope(QStringLiteral("pinshuo-ui"));
 #endif
 }
 
-// 明确指定输出:不指定时合成器按"当前活动的输出"放,边距就对不上屏幕了。
-// layer-shell-qt 6.4 起有 setWantsToBeOnActiveScreen 和 setScreen;更早的版本(例如 Debian 13 的 6.3.4)没有,输出跟着 QWindow 的
-// 屏幕走(ScreenFromQWindow),上面已经用 QWindow::setScreen 设过了。按库实际有的接口在编译期选:
-//   0 号重载:新接口;1 号:旧接口里有 setScreenConfiguration 就显式选 ScreenFromQWindow;2 号:什么都不用做。
+// Specify the output explicitly: if not specified, the compositor places the surface on the "currently active output", and the margins no longer match the screen.
+// layer-shell-qt 6.4 and later have setWantsToBeOnActiveScreen and setScreen. Older versions (for example Debian 13's 6.3.4) do not; there the output follows the QWindow's
+// screen (ScreenFromQWindow), which was already set above with QWindow::setScreen. The overload is chosen at compile time from the interfaces the library actually has:
+//   overload 0: the new interface; overload 1: if the old interface has setScreenConfiguration, explicitly choose ScreenFromQWindow; overload 2: nothing to do.
 template <class W>
 auto layerSelectScreen(W *w, QScreen *screen, int) -> decltype(w->setWantsToBeOnActiveScreen(false), w->setScreen(screen), void()) {
     w->setWantsToBeOnActiveScreen(false);
@@ -127,12 +127,12 @@ extern "C" void pinshuo_overlay_move(std::int32_t x, std::int32_t y) {
         return;
     }
 #if PINSHUO_LAYER_SHELL
-    // layer-shell 没有全局坐标:锚在所在屏幕的左上,用边距摆放。目标点在哪个屏幕上就放到哪个屏幕。
+    // layer-shell has no global coordinates: anchor at the top left of the screen it is on, and place it with margins. Put it on whichever screen contains the target point.
     QScreen *target = QGuiApplication::screenAt(QPoint(x, y));
     if (!target) target = QGuiApplication::primaryScreen();
     if (!target) return;
     if (g_window->screen() != target) {
-        // 换屏幕要在窗口没映射时做:先收起再换,由调用方(QML 的 visible 绑定)之后重新显示。
+        // Switching screens must happen while the window is unmapped: hide it first, switch, and the caller (the QML visible binding) shows it again afterwards.
         const bool wasVisible = g_window->isVisible();
         if (wasVisible) g_window->hide();
         g_window->setScreen(target);
@@ -145,9 +145,9 @@ extern "C" void pinshuo_overlay_move(std::int32_t x, std::int32_t y) {
 #endif
 }
 
-// ---- 面板窗口(悬浮工具栏和幽灵) ----
+// ---- Panel windows (floating toolbar and ghost) ----
 
-// 老版本的 layer-shell-qt 没有 setActivateOnShow:有就关掉(显示时不要求激活),没有就算了(没有键盘交互本来也拿不到焦点)。
+// Older layer-shell-qt has no setActivateOnShow: if it exists, turn it off (no activation required when shown); if not, skip it (without keyboard interactivity the window could not get focus anyway).
 template <class W>
 auto layerNoActivate(W *w, int) -> decltype(w->setActivateOnShow(false), void()) {
     w->setActivateOnShow(false);
@@ -163,8 +163,8 @@ extern "C" void pinshuo_panel_attach(const char *name) {
     layer->setLayer(LayerShellQt::Window::LayerTop);
     layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
     layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-    // -1:不占排他区,也不让别的表面(KDE 的面板)的排他区把它推开。0 是“避开别人的排他区”,边距就从面板边缘起算,
-    // 位置和夹取用的整块输出对不上(真实 KDE 桌面上测出来:顶部面板把工具栏整体推下 70 像素)。
+    // -1: takes no exclusive zone, and is not pushed aside by the exclusive zones of other surfaces (KDE's panels). 0 would mean "avoid others' exclusive zones", so margins count from the panel edge,
+    // and would not match the whole output used for position and clamping (measured on a real KDE desktop: a top panel pushed the toolbar down 70 pixels as a whole).
     layer->setExclusiveZone(-1);
     layer->setScope(QStringLiteral("pinshuo-toolbar"));
     layerNoActivate(layer, 0);
@@ -188,7 +188,7 @@ extern "C" void pinshuo_panel_place(const char *name, const char *screenName, st
     }
 #if PINSHUO_LAYER_SHELL
     if (window->screen() != target) {
-        // 输出在表面创建时确定:显示着的先收起,换了屏幕再显示;边距在显示前设好。
+        // The output is fixed when the surface is created: if it is shown, hide it first; after switching screens, show it again; margins are set before showing.
         const bool wasVisible = window->isVisible();
         if (wasVisible) window->hide();
         window->setScreen(target);
@@ -215,10 +215,10 @@ extern "C" void pinshuo_panel_request_update(const char *name) {
     if (window && window->isVisible()) window->requestUpdate();
 }
 
-// ---- 弹出面板(托盘状态面板) ----
+// ---- Popup panel (tray status panel) ----
 
 namespace {
-// 没有锚点时让面板出现在用户正在用的输出上:layer-shell-qt 6.4 起有 setWantsToBeOnActiveScreen,更早的版本没有就算了。
+// With no anchor, make the panel appear on the output the user is working on: layer-shell-qt 6.4 and later have setWantsToBeOnActiveScreen; older versions without it just skip it.
 template <class W>
 auto layerActiveScreen(W *w, int) -> decltype(w->setWantsToBeOnActiveScreen(true), void()) {
     w->setWantsToBeOnActiveScreen(true);
@@ -226,8 +226,8 @@ auto layerActiveScreen(W *w, int) -> decltype(w->setWantsToBeOnActiveScreen(true
 template <class W>
 void layerActiveScreen(W *, long) {}
 
-constexpr int kPopupGap = 8;      // 面板与图标、屏幕边的间距
-constexpr int kCornerMargin = 12; // 没有锚点时与输出右下角的间距
+constexpr int kPopupGap = 8;      // gap between the panel and the icon, and the screen edge
+constexpr int kCornerMargin = 12; // gap to the output's bottom-right corner when there is no anchor
 } // namespace
 
 extern "C" void pinshuo_popup_attach(const char *name) {
@@ -236,7 +236,7 @@ extern "C" void pinshuo_popup_attach(const char *name) {
 #if PINSHUO_LAYER_SHELL
     auto *layer = LayerShellQt::Window::get(window);
     layer->setLayer(LayerShellQt::Window::LayerTop);
-    // OnDemand:用户点面板时才拿键盘焦点(Esc、点别处收起都靠它),不会在显示时抢走正在打字的应用的焦点。
+    // OnDemand: the panel takes keyboard focus only when the user clicks it (Esc and clicking elsewhere to hide both depend on it), and it does not steal focus from the application being typed in when shown.
     layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
     layer->setScope(QStringLiteral("pinshuo-status"));
 #endif
@@ -244,10 +244,10 @@ extern "C" void pinshuo_popup_attach(const char *name) {
 
 extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int32_t ay, std::int32_t aw, std::int32_t ah) {
     QWindow *window = findWindow(name);
-    if (!window || g_mode == 0) return; // 普通窗口:位置交给窗口系统(Wayland 上本来也不能指定)
+    if (!window || g_mode == 0) return; // Normal window: position is left to the window system (on Wayland it could not be set anyway)
     if (g_mode == 2 || g_mode == 3) {
-        // 摆放时窗口的尺寸可能还没定(内容在显示后才排好版,真实 Windows 桌面上测出来:高了 11 像素,底边伸出屏幕 6 像素)。
-        // 记下锚点,尺寸一变就用同一个锚点重新摆(只 setPosition,不会引起尺寸变化,不会循环)。
+        // The window size may not be settled yet when placing (content is laid out after it is shown; measured on a real Windows desktop: 11 pixels too tall, the bottom edge stuck 6 pixels out of the screen).
+        // Record the anchor; when the size changes, place it again with the same anchor (only setPosition, which does not change the size, so there is no loop).
         static const char *kWatched = "pinshuoPopupWatched";
         window->setProperty("pinshuoPopupAnchor", QRect(ax, ay, aw, ah));
         if (!window->property(kWatched).toBool()) {
@@ -272,7 +272,7 @@ extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int3
     if (!anchored) {
         if (g_mode == 1) {
 #if PINSHUO_LAYER_SHELL
-            // 贴输出右下角:排他区 0 表示避开 KDE 面板等的排他区,边距从可用区边缘算起,面板不会盖在任务栏上。
+            // Stick to the output's bottom-right corner: exclusive zone 0 means avoid the exclusive zones of KDE panels and the like; margins count from the usable-area edge, so the panel does not cover the taskbar.
             layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorBottom | LayerShellQt::Window::AnchorRight));
             layer->setExclusiveZone(0);
             layer->setMargins(QMargins(0, 0, kCornerMargin, kCornerMargin));
@@ -291,7 +291,7 @@ extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int3
     if (!target) return;
     const QRect screen = target->geometry();
     int x = center.x() - w / 2;
-    int y = center.y() > screen.center().y() ? ay - h - kPopupGap : ay + ah + kPopupGap; // 图标在下半屏:面板在上方
+    int y = center.y() > screen.center().y() ? ay - h - kPopupGap : ay + ah + kPopupGap; // icon in the lower half of the screen: panel goes above it
     x = std::max(screen.left() + kPopupGap, std::min(x, screen.right() - w - kPopupGap + 1));
     y = std::max(screen.top() + kPopupGap, std::min(y, screen.bottom() - h - kPopupGap + 1));
     if (g_mode == 2 || g_mode == 3) {
@@ -299,7 +299,7 @@ extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int3
         return;
     }
 #if PINSHUO_LAYER_SHELL
-    if (window->screen() != target) window->setScreen(target); // 面板这时没显示:输出在表面创建时确定
+    if (window->screen() != target) window->setScreen(target); // the panel is not shown now: the output is fixed at surface creation
     layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
     layer->setExclusiveZone(-1);
     layerSelectScreen(layer, target, 0);
@@ -307,17 +307,17 @@ extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int3
 #endif
 }
 
-// 鼠标指针的全局逻辑坐标。Windows 上托盘图标的位置不可靠(图标在溢出菜单里时 Qt 报的是"显示隐藏图标"那个箭头),
-// 而右键的那一刻指针就在图标上,所以托盘面板以它为锚点。
+// Global logical coordinates of the mouse pointer. On Windows the tray icon position is unreliable (when the icon is in the overflow menu, Qt reports the "show hidden icons" arrow),
+// but at the moment of a right click the pointer is on the icon, so the tray panel uses it as its anchor.
 extern "C" void pinshuo_cursor_pos(std::int32_t *x, std::int32_t *y) {
     const QPoint p = QCursor::pos();
     *x = p.x();
     *y = p.y();
 }
 
-// 屏幕物理像素 → Qt 的逻辑坐标。Windows 的前端(TSF)给的光标矩形是屏幕物理像素;Qt 的窗口位置和 QML 的屏幕范围是
-// 逻辑坐标:每块屏幕的左上角是原生坐标,大小是逻辑(物理 / devicePixelRatio)。落在哪块屏幕就用哪块的缩放。
-// 其他平台不需要换算,原样返回。只能在 Qt 主线程上调用。
+// Screen physical pixels to Qt logical coordinates. The cursor rectangle given by the Windows frontend (TSF) is in screen physical pixels; Qt window positions and QML screen geometry
+// are logical coordinates: each screen's top-left is in native coordinates, and its size is logical (physical / devicePixelRatio). Whichever screen it falls on, that screen's scale is used.
+// Other platforms need no conversion and return the input unchanged. Call only on the Qt main thread.
 extern "C" void pinshuo_native_to_logical(float x, float y, float w, float h, float *out) {
     out[0] = x; out[1] = y; out[2] = w; out[3] = h;
 #ifdef Q_OS_WIN

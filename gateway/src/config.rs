@@ -1,10 +1,10 @@
-//! Gateway 配置:TOML 解析、字段校验和默认值。
+//! Gateway configuration: TOML parsing, field validation and defaults.
 //!
-//! 规则:
-//! - 必填项(`gateway.listen`、每个后端的 `id` 和 `address`)缺失,报错。
-//! - 调节项(超时、间隔、重试)缺省时使用这里定义的默认值,并在 `deploy/gateway.example.toml` 里全部列出。
-//! - 取值无效(地址格式、范围、重复 id、没有后端)一律报明确错误,不静默改用默认值或其他传输。
-//! - 未知字段报错,防止拼错字段名后被忽略。
+//! Rules:
+//! - Missing required items (`gateway.listen`, and each backend's `id` and `address`) are an error.
+//! - Tuning items (timeouts, intervals, retries) that are omitted use the defaults defined here, and are all listed in `deploy/gateway.example.toml`.
+//! - Invalid values (address format, range, duplicate id, no backend) always produce a clear error; they never silently fall back to a default or another transport.
+//! - Unknown fields are an error, so a misspelled field name is not silently ignored.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,34 +16,34 @@ use serde::Deserialize;
 
 use crate::status::{Hosting, Location};
 
-/// 单次请求超时的默认值(毫秒)。
+/// Default timeout of a single request (milliseconds).
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 500;
-/// 建立连接超时的默认值(毫秒)。
+/// Default timeout for establishing a connection (milliseconds).
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 1000;
-/// 健康检查间隔的默认值(毫秒)。
+/// Default health-check interval (milliseconds).
 pub const DEFAULT_HEALTH_INTERVAL_MS: u64 = 1000;
-/// 重连首次等待的默认值(毫秒),之后每次翻倍。
+/// Default wait before the first reconnect (milliseconds); it doubles each time afterwards.
 pub const DEFAULT_RETRY_INITIAL_MS: u64 = 200;
-/// 重连等待上限的默认值(毫秒)。
+/// Default upper limit of the reconnect wait (milliseconds).
 pub const DEFAULT_RETRY_MAX_MS: u64 = 5000;
-/// 松开语音后等待最终结果的上限的默认值(毫秒)。超过即结束本段语音并告知前端(G3)。
+/// Default upper limit for waiting for the final result after the voice key is released (milliseconds). When exceeded, this voice segment ends and the frontend is told (G3).
 pub const DEFAULT_SPEECH_FINAL_TIMEOUT_MS: u64 = 10_000;
-/// 多引擎语音:第一个最终结果之后再等其余引擎的默认时间。
+/// Multi-engine voice: default time to wait for the remaining engines after the first final result.
 pub const DEFAULT_SPEECH_STRAGGLER_WAIT_MS: u64 = 4_000;
 
-/// 自动登记时探测每个后端的超时的默认值(毫秒),连接和读声明各算一次。
+/// Default timeout for probing each backend during auto-registration (milliseconds); connecting and reading the declaration each count once.
 pub const DEFAULT_DISCOVER_TIMEOUT_MS: u64 = 2_000;
 
-/// 自动登记的周期重扫间隔的默认值(毫秒)。0 表示关闭周期重扫(决策 0035)。
+/// Default interval of the periodic rescan for auto-registration (milliseconds). 0 turns off the periodic rescan (decision 0035).
 pub const DEFAULT_DISCOVER_INTERVAL_MS: u64 = 5_000;
 
-/// 任一时长配置项的上限(毫秒):一小时。
+/// Upper limit for any duration config item (milliseconds): one hour.
 pub const MAX_DURATION_MS: u64 = 3_600_000;
 
-/// 后端标识的最大长度。
+/// Maximum length of a backend identifier.
 const MAX_ID_LEN: usize = 32;
 
-/// Gateway 的完整配置。对应 TOML 的 `[gateway]` 表和若干 `[[backend]]` 表。
+/// Full Gateway configuration. Corresponds to the TOML `[gateway]` table and several `[[backend]]` tables.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
@@ -52,213 +52,213 @@ pub struct GatewayConfig {
     pub backend: Vec<BackendConfig>,
 }
 
-/// `[gateway]` 表。
+/// The `[gateway]` table.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewaySection {
-    /// 前端监听地址。G1 只登记和校验,不监听;G2 起使用。
+    /// Frontend listen address. G1 only registers and validates it, without listening; used from G2 on.
     #[serde(deserialize_with = "de_listen_address")]
     pub listen: ListenAddress,
-    /// 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误(G3 起使用)。
+    /// Upper limit (milliseconds) for waiting for the engine to give the final result after the voice key is released. When exceeded, this voice segment ends and the frontend gets a clear error (used from G3 on).
     #[serde(default = "default_speech_final_timeout_ms")]
     pub speech_final_timeout_ms: u64,
-    /// 同时使用的语音引擎(后端 id,按优先级排列)。缺省为空:语音由唯一声明了语音能力的后端提供,
-    /// 两个后端都声明就报冲突(原有行为)。
-    /// - 一项:只用这一个后端的语音,不看别的后端的语音声明(用来在几个语音后端里选一个)。
-    /// - 两项以上:多引擎语音。一段语音同时交给每个引擎识别,结果相同就合并上屏,不同就让用户选择
-    ///   (决策 0007)。第一项是自动选择的首选。
+    /// Voice engines used at the same time (backend ids, in priority order). Default empty: voice is provided by the only backend that declares voice capability;
+    /// two backends both declaring it is a conflict (the original behavior).
+    /// - One item: only that backend's voice is used, and other backends' voice declarations are not checked (used to pick one among several voice backends).
+    /// - Two or more items: multi-engine voice. Each voice segment is recognized by every engine at the same time; identical results are merged on commit, and different ones let the user choose
+    ///   (decision 0007). The first item is the preferred one for automatic selection.
     #[serde(default)]
     pub speech_engines: Vec<String>,
-    /// 同时使用的拼音后端(后端 id,按优先级排列;决策 0009)。缺省为空:拼音由唯一声明了拼音能力的后端提供。
-    /// - 一项:只用这一个后端的拼音(用来在几个拼音后端里选一个)。
-    /// - 两项以上:多拼音后端。每次按键同时交给每个后端,候选按名次融合(RRF),第一项由第一个有候选的后端锚定。
+    /// Pinyin backends used at the same time (backend ids, in priority order; decision 0009). Default empty: pinyin is provided by the only backend that declares pinyin capability.
+    /// - One item: only that backend's pinyin is used (used to pick one among several pinyin backends).
+    /// - Two or more items: multi-backend pinyin. Every keystroke goes to every backend at once, candidates are fused by rank (RRF), and the first item anchors on the first backend that has candidates.
     #[serde(default)]
     pub pinyin_engines: Vec<String>,
-    /// 自动登记(决策 0029):一个目录。Gateway 启动时扫描里面的 `<后端 id>.sock`,连上每个套接字读它的声明,
-    /// 把答复了的后端登记进来(文件名就是后端 id,地址就是这个套接字),不用逐个写 `[[backend]]`。
-    /// `speech_engines`、`pinyin_engines` 没写时,按声明的能力和优先级(`param.pinshuo.dev/*-priority`)自动生成。
-    /// - `[[backend]]` 仍然可写,同 id 的以它为准(用来改超时、托管方式、地址),也不再需要至少写一个。
-    /// - 写了 `speech_engines` 或 `pinyin_engines` 的,以写的为准,不自动生成。
-    /// - 启动后按 `discover_interval_ms` 周期重扫(决策 0035):新出现的套接字被探测并登记,没有答复的下次再试。
-    ///   已登记的后端不会被移除或换位置;套接字消失后后端保持登记、显示为不可用。没有答复的套接字(没有后端在听)被跳过。
-    /// 不写则关闭,行为与以前完全相同。必须是绝对路径。
+    /// Auto-registration (decision 0029): a directory. At Gateway startup it scans for `<backend id>.sock` inside it, connects to each socket and reads its declaration,
+    /// and registers the backends that answer (the file name is the backend id, the address is that socket), so `[[backend]]` need not be written one by one.
+    /// When `speech_engines` and `pinyin_engines` are not written, they are generated from the declared capabilities and priority (`param.pinshuo.dev/*-priority`).
+    /// - `[[backend]]` may still be written; for the same id it takes precedence (used to change timeouts, hosting and address), and at least one does not need to be written.
+    /// - If `speech_engines` or `pinyin_engines` is written, the written list takes precedence and nothing is generated.
+    /// - After startup, rescan periodically every `discover_interval_ms` (decision 0035): newly appearing sockets are probed and registered; sockets that do not answer are retried next time.
+    ///   Registered backends are not removed or repositioned; after a socket disappears the backend stays registered and shows as unavailable. Sockets that do not answer (no backend listening) are skipped.
+    /// Off if not written; behavior is then exactly as before. Must be an absolute path.
     #[serde(default)]
     pub discover: Option<String>,
-    /// 自动登记的后端的托管方式声明,给托盘显示用。不写就是未知。
+    /// Declared hosting mode of auto-registered backends, for the tray display. If not written, it is unknown.
     #[serde(default)]
     pub discover_hosting: Option<Hosting>,
-    /// 自动登记时探测每个后端的超时(毫秒)。连接和读声明各算一次。
+    /// Timeout (milliseconds) for probing each backend during auto-registration. Connecting and reading the declaration each count once.
     #[serde(default = "default_discover_timeout_ms")]
     pub discover_timeout_ms: u64,
-    /// 启动后周期重扫 `discover` 目录的间隔(毫秒),缺省 5000。每次扫描结束后等这么久再扫,扫描不会重叠。
-    /// 设为 0 关闭周期重扫:只在启动时扫一次,之后出现的套接字不再登记(与决策 0029 相同)。
-    /// 没有写 `discover` 时这个值不起作用。
+    /// Interval (milliseconds) between periodic rescans of the `discover` directory after startup; default 5000. After each scan finishes it waits this long before scanning again, so scans never overlap.
+    /// Set to 0 to turn off periodic rescans: scan only once at startup; sockets that appear later are not registered (same as decision 0029).
+    /// This value has no effect when `discover` is not written.
     #[serde(default = "default_discover_interval_ms")]
     pub discover_interval_ms: u64,
-    /// 多拼音后端:一次按键里,等次要后端的时间(毫秒)。第一个后端(锚定)等到它自己的请求超时;
-    /// 其余后端超过这个时间还没回答,本次组合里不再使用它,下一段组合开始时重新加入。缺省 150。
+    /// Multi-pinyin backends: within one keystroke, how long (milliseconds) to wait for the secondary backends. The first backend (the anchor) waits until its own request timeout;
+    /// other backends that have not answered after this time are not used in this composition, and are added back when the next composition starts. Default 150.
     #[serde(default = "default_pinyin_lane_wait_ms")]
     pub pinyin_lane_wait_ms: u64,
-    /// 多拼音后端的慢路淘汰(决策 0021 第 10 条):次要后端连续这么多次没赶上(超时或出错)就淘汰出队,
-    /// 冷却期内不再被询问。0 为关闭淘汰(只保留 0009 的"这一段组合里退出")。缺省 3。
+    /// Slow-path eviction for multi-pinyin backends (decision 0021, item 10): a secondary backend that misses this many times in a row (timeout or error) is evicted from the queue,
+    /// and is not asked again during its cooldown. 0 turns eviction off (only decision 0009's "drop out for this composition" remains). Default 3.
     #[serde(default = "default_pinyin_evict_after_misses")]
     pub pinyin_evict_after_misses: u32,
-    /// 被淘汰后第一次的冷却时间(毫秒);冷却到期放一个试探请求,没成功冷却翻倍,最长 `pinyin_evict_cooldown_max_ms`。缺省 5000。
+    /// Cooldown (milliseconds) after the first eviction; when the cooldown expires a probe request is sent, and if it fails the cooldown doubles, up to `pinyin_evict_cooldown_max_ms`. Default 5000.
     #[serde(default = "default_pinyin_evict_cooldown_ms")]
     pub pinyin_evict_cooldown_ms: u64,
-    /// 淘汰冷却时间的上限(毫秒)。缺省 60000。
+    /// Upper limit (milliseconds) of the eviction cooldown. Default 60000.
     #[serde(default = "default_pinyin_evict_cooldown_max_ms")]
     pub pinyin_evict_cooldown_max_ms: u64,
-    /// 按段解析(决策 0021)里等一个次要后端的时间(毫秒)。按段解析不阻塞按键,所以比 `pinyin_lane_wait_ms` 宽松。缺省 600。
+    /// Time (milliseconds) to wait for one secondary backend in per-segment parsing (decision 0021). Per-segment parsing does not block keystrokes, so it is looser than `pinyin_lane_wait_ms`. Default 600.
     #[serde(default = "default_pinyin_segment_deadline_ms")]
     pub pinyin_segment_deadline_ms: u64,
-    /// 多拼音后端的读深(决策 0018):按键停顿后,向声明了读深能力的后端要的候选页数,在后台逐路整合进候选的第 2 页起。
-    /// 小于 2 为关闭读深。缺省 5。融合结果只保留前 3 页,读得更深只是让更多引擎一致的候选有机会升上来。
+    /// Deep read for multi-pinyin backends (decision 0018): after a keystroke pause, the number of candidate pages requested from backends that declare the deep-read capability, merged lane by lane in the background starting from page 2 of the candidates.
+    /// Less than 2 turns deep read off. Default 5. The fused result keeps only the first 3 pages; reading deeper only gives candidates agreed by more engines a chance to rise.
     #[serde(default = "default_pinyin_depth_pages")]
     pub pinyin_depth_pages: u32,
-    /// 多拼音后端的读深:最后一个按键之后停顿多久(毫秒)才开始读深。读深会占用引擎,所以要等用户停下来。缺省 200。
+    /// Deep read for multi-pinyin backends: how long (milliseconds) to pause after the last keystroke before starting the deep read. Deep reads occupy the engine, so wait until the user stops. Default 200.
     #[serde(default = "default_pinyin_settle_delay_ms")]
     pub pinyin_settle_delay_ms: u64,
-    /// 多拼音后端的读深:等一个后端读深的最长时间(毫秒)。到点没回答的那一路保持原来的(较浅的)候选。缺省 800。
+    /// Deep read for multi-pinyin backends: the longest time (milliseconds) to wait for one backend's deep read. A path that has not answered by then keeps its previous (shallower) candidates. Default 800.
     #[serde(default = "default_pinyin_depth_wait_ms")]
     pub pinyin_depth_wait_ms: u64,
-    /// 多引擎结果不一致时,选择卡的倒计时(毫秒)。缺省时按差异多少在 3 到 10 秒之间浮动
-    /// (1 个字 3 秒,按对数增长,32 个字以上 10 秒);设为 0 则没有倒计时,一直等用户选择。
+    /// Countdown (milliseconds) of the choice card when multi-engine results disagree. When omitted, it floats between 3 and 10 seconds depending on the size of the difference;
+    /// (1 character 3 seconds, growing logarithmically, 10 seconds for 32 characters or more). Set to 0 for no countdown: wait for the user to choose indefinitely.
     #[serde(default)]
     pub speech_choice_wait_ms: Option<u64>,
-    /// 多引擎语音:已经有一个引擎给出最终结果后,再等其余还没出结果的引擎的时间(毫秒)。到点还没出结果的
-    /// 那一路记为失败,其余照常汇总,免得一个卡住的引擎把选择卡拖到 `speech_final_timeout_ms`。
-    /// 缺省 4000;设为 0 则一直等到所有引擎都有结果或总超时。
+    /// Multi-engine voice: after one engine has given a final result, how long (milliseconds) to wait for the other engines that have not yet produced a result. A path that has not produced one by then
+    /// is recorded as failed and the rest are summarized as usual, so one stuck engine does not drag the choice card out to `speech_final_timeout_ms`.
+    /// Default 4000; set to 0 to wait until all engines have results or the overall timeout.
     #[serde(default = "default_speech_straggler_wait_ms")]
     pub speech_straggler_wait_ms: u64,
-    /// 多引擎选择记录(界面的"选中率"条)的文件。不写:`$XDG_DATA_HOME/pinshuo/speech-history.jsonl`
-    /// (没有就用 `$HOME/.local/share/pinshuo/...`);写 `"off"` 关闭,不读不写。
-    /// 文件里只有次数和类别,没有识别出的文字;只统计最近 90 天。
+    /// File of multi-engine selection records (the "selection rate" bar in the UI). If not written: `$XDG_DATA_HOME/pinshuo/speech-history.jsonl`
+    /// (if that is not set, `$HOME/.local/share/pinshuo/...` is used); write `"off"` to turn it off, neither read nor write.
+    /// The file only has counts and categories, no recognized text; only the last 90 days are counted.
     #[serde(default)]
     pub speech_history: Option<String>,
-    /// 语音音频的采集命令(决策 0045):"程序 参数…",标准输出是 16 kHz、s16le、单声道的原始音频,读哪个麦克风由命令自己决定。
-    /// 只有声明了 `audio-input` 的语音后端在场时才会起它,每段语音一个子进程,松开或取消时结束。
-    /// 缺省是 `parec --raw --format=s16le --rate=16000 --channels=1 --latency-msec=20`(经 `PULSE_SERVER` 或默认的 PulseAudio、PipeWire 套接字读麦克风)。
-    /// 命令起不来时,声明了 `audio-input` 的引擎这一段不可用,Gateway 不会让它去读别的麦克风。
+    /// Capture command for voice audio (decision 0045): "program args...". Standard output is raw 16 kHz, s16le, mono audio; which microphone is read is decided by the command itself.
+    /// It is only started when a voice backend that declares `audio-input` is present: one child process per voice segment, ended on release or cancel.
+    /// Default is `parec --raw --format=s16le --rate=16000 --channels=1 --latency-msec=20` (reads the microphone via `PULSE_SERVER` or the default PulseAudio or PipeWire socket).
+    /// If the command fails to start, the engine declaring `audio-input` is unavailable for this segment; the Gateway never lets it read a different microphone.
     #[serde(default = "default_speech_audio_command")]
     pub speech_audio_command: Vec<String>,
-    /// 每段语音在内存里缓存的音频秒数上限(决策 0045)。后端重试时可以要回按下以来的音频;超出上限丢最早的。缺省 60,范围 1 到 600。
+    /// Upper limit of seconds of audio cached in memory per voice segment (decision 0045). Backend retries can take back the audio since the press; beyond the limit the earliest is dropped. Default 60, range 1 to 600.
     #[serde(default = "default_speech_audio_max_secs")]
     pub speech_audio_max_secs: u32,
-    /// 评测语料文件(决策 0032),**默认关闭**:不写、写空串或 `"off"` 都不记。写了路径才记:人在选择卡上确认过的段,
-    /// 各引擎自己的识别文字和最终上屏的文字,一行一次,只写这个本机文件(权限 0600),不进日志、不外发。
-    /// 这是"记录里没有识别出的文字"(决策 0007 第 8 条)的例外,用来离线重放合并和投票算法;
-    /// 重放:`pinshuo-gateway --eval-corpus <文件>`。想清空就删文件。
+    /// Evaluation corpus file (decision 0032), **off by default**: not written, an empty string or `"off"` all record nothing. Only when a path is written are the segments confirmed by the user on the choice card recorded,
+    /// each engine's own recognized text and the final committed text, one line per time, written only to this local file (permission 0600), not to logs, not sent out.
+    /// This is the exception to "records have no recognized text" (decision 0007, item 8), used to replay the merge and voting algorithms offline;
+    /// replay: `pinshuo-gateway --eval-corpus <file>`. To clear it, delete the file.
     #[serde(default)]
     pub speech_corpus: Option<String>,
-    /// 词表目录(决策 0008):里面的 `voice-terms/*.txt`(`正确写法 | 误识别写法`)和 `hotwords/*.txt`(`词 拼音`)。
-    /// 不写:`$XDG_DATA_HOME/pinshuo/vocabulary`,它不存在而台阶输入法的 `…/taijie-ime/vocabulary` 存在时读台阶的;
-    /// 写 `"off"` 关闭词表(不替换、不下发)。文件改了下一段语音就生效,不用重启。
+    /// Vocabulary directory (decision 0008): inside it, `voice-terms/*.txt` (`correct spelling | misrecognized spelling`) and `hotwords/*.txt` (`word pinyin`).
+    /// If not written: `$XDG_DATA_HOME/pinshuo/vocabulary`; if that does not exist but the Taijie input method's `…/taijie-ime/vocabulary` does, that one is read;
+    /// write `"off"` to turn the vocabulary off (no replacement, nothing sent). Edits take effect on the next voice segment without a restart.
     #[serde(default)]
     pub vocabulary_dir: Option<String>,
-    /// 识别结果出来后,按词表把误识别写法替换成正确写法,并让含术语的结果在选择卡上靠前。
-    /// 替换只在本地,不向引擎提交。设为 false 只关闭这一项,词表仍会下发给声明了词表能力的后端。
+    /// After a recognition result comes out, misrecognized spellings are replaced with correct spellings from the vocabulary, and results containing terms are moved up on the choice card.
+    /// Replacement is local only and is not submitted to engines. Setting it to false turns off just this item; the vocabulary is still sent to backends that declare vocabulary capability.
     #[serde(default = "default_voice_correction")]
     pub voice_correction: bool,
-    /// 在精确替换之后,按读音把识别结果里"读起来像热词"的片段改成热词(决策 0036):不要求词表里写明误识别写法。
-    /// 默认 false:门槛是窄的(2 个字只收同音,3 个字及以上最多一半是近音),但还没有真人语音的数据验证,先关着。
-    /// 只在 `voice_correction = true` 时有效;只在本地改,不向引擎提交。
+    /// After exact replacement, fragments of the recognition result that "sound like a hotword" are changed into the hotword by pronunciation (decision 0036): misrecognized spellings do not need to be written in the vocabulary.
+    /// Default false: the threshold is narrow (2 characters accept only same-sound matches; 3 or more characters allow at most half near-sounds), but it is not yet validated with real speech data, so it stays off.
+    /// Effective only when `voice_correction = true`; changes are made locally only, not submitted to engines.
     #[serde(default)]
     pub voice_fuzzy_correction: bool,
-    /// 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里
-    /// 把"刚在这里出现过"的候选排前一点。只在本地重排,不转发给任何后端。默认 true;设为 false 则收到也丢弃。
+    /// Input-context reranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor; the Gateway uses it to
+    /// move candidates that "appeared here just now" a little higher among the fused candidates. Reranking happens locally only and is not forwarded to any backend. Default true; false drops what it receives.
     #[serde(default = "default_voice_correction")]
     pub context_rerank: bool,
-    /// 应用档案目录(决策 0022):里面的 `<程序标识>.txt` 每行一个词,这个程序里命中的候选排前。
-    /// 不写:`$XDG_DATA_HOME/pinshuo/context/apps`;写 `"off"` 不读应用档案(光标前文字的信号仍然有效)。
+    /// App profile directory (decision 0022): inside it, `<program identifier>.txt` with one word per line; candidates matching in that program are moved up.
+    /// If not written: `$XDG_DATA_HOME/pinshuo/context/apps`; write `"off"` to not read app profiles (the signal from the text before the cursor still works).
     #[serde(default)]
     pub context_dir: Option<String>,
-    /// 个人拼音词库(决策 0037)的总开关。**默认 true**(决策 0042):词库只在多拼音后端的融合路径里学习和应用,
-    /// 单后端时不学、不改候选,所以没有第二个拼音后端就什么也不会写进词库文件;有了第二个后端,学到的词自动记到本机文件。
-    /// 写 `false` 关闭:Gateway 不读、不写、不应用词库,行为与没有这个功能时完全相同。
+    /// Master switch for the personal pinyin lexicon (decision 0037). **Default true** (decision 0042): the lexicon only learns and applies in the fusion path of multi-pinyin backends;
+    /// with a single backend it neither learns nor changes candidates, so without a second pinyin backend nothing is written to the lexicon file; with a second backend, learned words are recorded automatically to a local file.
+    /// Write `false` to turn it off: the Gateway does not read, write or apply the lexicon, and behavior is exactly as if the feature did not exist.
     #[serde(default = "default_lexicon")]
     pub lexicon: bool,
-    /// 词库文件。不写:`$XDG_DATA_HOME/pinshuo/lexicon.jsonl`(没有就用 `$HOME/.local/share/pinshuo/...`);
-    /// 写 `"off"` 只放内存、不落盘。目录 0700,文件 0600。
+    /// Lexicon file. If not written: `$XDG_DATA_HOME/pinshuo/lexicon.jsonl` (or `$HOME/.local/share/pinshuo/...` if that is not set);
+    /// write `"off"` to keep it in memory only, not on disk. Directory 0700, file 0600.
     #[serde(default)]
     pub lexicon_path: Option<String>,
-    /// 决策事件导出(决策 0049),**默认关闭**:不写就不绑定导出服务,也不往缓冲里记任何事件。写了地址就开启,
-    /// 并视为用户同意收集决策事件里的全部内容(拼音字母、候选和选中的文字、语音各引擎的识别文字)。
-    /// 写法同 `listen`:`unix:/绝对路径` 或 `tcp:127.0.0.1:端口`,不能和 `listen` 相同。
-    /// Gateway 只提供拉取服务(`protocol/ingest/ingest.proto`),不主动连任何下游;事件先进内存里的有界缓冲。
+    /// Decision event export (decision 0049), **off by default**: if not written, no export service is bound and no events are buffered. Writing an address turns it on,
+    /// and counts as user consent to collect everything in the decision events (pinyin letters, candidates and selected text, each engine's recognized voice text).
+    /// Same form as `listen`: `unix:/absolute/path` or `tcp:127.0.0.1:port`; it must not be the same as `listen`.
+    /// The Gateway only provides a pull service (`protocol/ingest/ingest.proto`) and never connects to any downstream; events first go into a bounded in-memory buffer.
     #[serde(default, deserialize_with = "de_optional_listen_address")]
     pub export_listen: Option<ListenAddress>,
-    /// 导出缓冲最多放多少条事件。写满覆盖最旧的。缺省 5000,范围 100 到 1000000。
+    /// Maximum number of events the export buffer holds. When full, the oldest are overwritten. Default 5000, range 100 to 1000000.
     #[serde(default = "default_export_buffer_events")]
     pub export_buffer_events: u32,
-    /// 导出缓冲占用的内存上限(字节,按事件的编码长度算)。缺省 16 MiB,范围 1 MiB 到 1 GiB。
+    /// Memory upper limit used by the export buffer (bytes, counted by encoded event length). Default 16 MiB, range 1 MiB to 1 GiB.
     #[serde(default = "default_export_buffer_bytes")]
     pub export_buffer_bytes: u64,
-    /// 设置目录(决策 0051):Gateway 只读它里面的 `engine-restart-times`、`engine-restart-engines`,到点让引擎容器里的监督程序
-    /// 重启引擎进程。编排把用户的配置目录只读挂到 `/settings`。不写或写 `"off"`:没有定时重启(管理服务里的手动重启不受影响)。
-    /// 需要同时写了 `discover`:控制 socket `<id>.ctl` 放在自动登记扫的那个目录里。要按本地时间触发,容器要有 `/etc/localtime`(`--tz=local`)。
+    /// Settings directory (decision 0051): the Gateway only reads `engine-restart-times` and `engine-restart-engines` in it, and at the scheduled times makes the supervisor in the engine container
+    /// restart the engine process. Orchestration mounts the user's config directory read-only at `/settings`. Not written or `"off"`: no scheduled restarts (manual restarts in the management service are not affected).
+    /// Requires `discover` to be written as well: the control socket `<id>.ctl` is placed in the directory that auto-registration scans. Triggers by local time; the container needs `/etc/localtime` (`--tz=local`).
     #[serde(default)]
     pub settings_dir: Option<String>,
-    /// 词库最多多少条;满了淘汰得分最低的。缺省 5000。
+    /// Maximum number of lexicon entries; when full, the lowest-scoring entry is evicted. Default 5000.
     #[serde(default = "default_lexicon_capacity")]
     pub lexicon_capacity: u32,
-    /// 得分的半衰期(天):`得分 = 次数 × 0.5^(距上次使用的天数 / 半衰期)`。缺省 30。
+    /// Half-life of the score (days): `score = count × 0.5^(days since last use / half-life)`. Default 30.
     #[serde(default = "default_lexicon_half_life_days")]
     pub lexicon_half_life_days: u32,
-    /// 学习的最大词长(字)。更长的候选不存,长句靠分几次选词累积。缺省 8。
+    /// Maximum word length (characters) to learn. Longer candidates are not stored; long sentences accumulate across several word selections. Default 8.
     #[serde(default = "default_lexicon_max_chars")]
     pub lexicon_max_chars: u32,
-    /// 个人得分不低于它,词库里的词才可能取代首选(约等于最近选过这么多次)。缺省 5.0。
+    /// The personal score must be at least this for a lexicon word to be able to replace the top candidate (roughly: chosen this many times recently). Default 5.0.
     #[serde(default = "default_lexicon_first_threshold")]
     pub lexicon_first_threshold: f64,
-    /// 补入词库里引擎没给出的词:`"off"` 不补;`"full"` 只补消耗整个预编辑的;`"prefix"` 也补只消耗前缀的
-    /// (选中后上屏、再把剩余字母重放给各后端)。缺省 `"full"`。
+    /// Injects lexicon words that the engine did not give: `"off"` injects none; `"full"` only injects those consuming the whole preedit; `"prefix"` also injects those consuming only a prefix
+    /// (selected, committed, and the remaining letters replayed to the backends). Default `"full"`.
     #[serde(default)]
     pub lexicon_inject: InjectMode,
-    /// 句内修正(决策 0044):整句候选里读音(字母)和词库条目一致、写法不同的一段,换成词库的写法,作为新候选
-    /// 放在原候选之后;词库得分不低于首位阈值时取代原候选。`false` 关闭。缺省 `true`。
+    /// In-sentence correction (decision 0044): within a whole-sentence candidate, a span whose reading (letters) matches a lexicon entry but whose spelling differs is replaced with the lexicon spelling, as a new candidate
+    /// placed after the original candidate; when the lexicon score is not lower than the top-position threshold, it replaces the original candidate. `false` turns it off. Default `true`.
     #[serde(default = "default_lexicon_correct")]
     pub lexicon_correct: bool,
-    /// 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词。
-    /// 后端也可以自己声明可选特性 `feature.pinshuo.dev/self-learning`。缺省为空:没配置的后端按"不学习"处理。
+    /// Pinyin backends that learn by themselves (backend ids). The candidates they give only get a reduced personal bonus, so the engine and the Gateway do not both boost the same word.
+    /// A backend may also declare the optional feature `feature.pinshuo.dev/self-learning` itself. Default empty: backends not configured here are treated as "not learning".
     #[serde(default)]
     pub lexicon_self_learning: Vec<String>,
-    /// 自学习后端的个人加分系数,0 到 1;0 为不加。缺省 0。
+    /// Personal bonus factor for self-learning backends, 0 to 1; 0 adds nothing. Default 0.
     #[serde(default)]
     pub lexicon_self_learning_factor: f64,
 }
 
-/// 词库补入的模式(决策 0037)。
+/// Lexicon injection mode (decision 0037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InjectMode {
-    /// 不补。
+    /// Do not inject.
     Off,
-    /// 只补消耗整个预编辑的词。
+    /// Only inject words that consume the whole preedit.
     #[default]
     Full,
-    /// 也补只消耗前缀的词。
+    /// Also inject words that consume only a prefix.
     Prefix,
 }
 
 impl GatewaySection {
-    /// 松开后等待最终结果的上限。
+    /// Upper limit to wait for the final result after release.
     pub fn speech_final_timeout(&self) -> Duration {
         Duration::from_millis(self.speech_final_timeout_ms)
     }
 
-    /// 有引擎出结果后等其余引擎的时间。None:不单独设限,等到总超时。
+    /// Time to wait for the other engines after one engine has given a result. None: no separate limit; wait until the overall timeout.
     pub fn speech_straggler_wait(&self) -> Option<Duration> {
         (self.speech_straggler_wait_ms > 0)
             .then(|| Duration::from_millis(self.speech_straggler_wait_ms))
     }
 
-    /// 多拼音后端里次要后端的等待时间。
+    /// Wait time for secondary backends among multi-pinyin backends.
     pub fn pinyin_lane_wait(&self) -> Duration {
         Duration::from_millis(self.pinyin_lane_wait_ms)
     }
 
-    /// 慢路淘汰的参数(决策 0021)。
+    /// Slow-path eviction parameters (decision 0021).
     pub fn pinyin_evict_cooldown(&self) -> Duration {
         Duration::from_millis(self.pinyin_evict_cooldown_ms)
     }
@@ -267,35 +267,35 @@ impl GatewaySection {
         Duration::from_millis(self.pinyin_evict_cooldown_max_ms.max(self.pinyin_evict_cooldown_ms))
     }
 
-    /// 按段解析里等次要后端的时间。
+    /// Wait time for secondary backends in per-segment parsing.
     pub fn pinyin_segment_deadline(&self) -> Duration {
         Duration::from_millis(self.pinyin_segment_deadline_ms)
     }
 
-    /// 读深前的停顿。
+    /// Pause before deep read.
     pub fn pinyin_settle_delay(&self) -> Duration {
         Duration::from_millis(self.pinyin_settle_delay_ms)
     }
 
-    /// 等一个后端读深的最长时间。
+    /// Longest time to wait for one backend's deep read.
     pub fn pinyin_depth_wait(&self) -> Duration {
         Duration::from_millis(self.pinyin_depth_wait_ms)
     }
 }
 
-/// 一个 `[[backend]]` 登记项。
+/// One `[[backend]]` registration entry.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendConfig {
-    /// 后端标识,在配置内唯一。
+    /// Backend identifier, unique within the config.
     pub id: String,
-    /// 后端地址:`unix:/绝对路径` 或 `tcp:主机:端口`。
+    /// Backend address: `unix:/absolute/path` or `tcp:host:port`.
     #[serde(deserialize_with = "de_backend_address")]
     pub address: BackendAddress,
-    /// 托管方式声明:`container` 或 `process`。不写就是未知,托盘显示"未知"。Gateway 不探测。
+    /// Declared hosting mode: `container` or `process`. If not written, it is unknown and the tray shows "unknown". The Gateway does not probe.
     #[serde(default)]
     pub hosting: Option<Hosting>,
-    /// 位置声明:`local` 或 `remote`。不写时,`unix:` 和回环 `tcp:` 推为本地,其余未知。
+    /// Declared location: `local` or `remote`. If not written, `unix:` and loopback `tcp:` are inferred as local; others are unknown.
     #[serde(default)]
     pub location: Option<Location>,
     #[serde(default = "default_request_timeout_ms")]
@@ -310,7 +310,7 @@ pub struct BackendConfig {
     pub retry_max_ms: u64,
 }
 
-/// 地址字段的反序列化:先取字符串,再用同一套解析规则校验。错误信息原样进入配置错误。
+/// Deserialization of an address field: first takes the string, then validates it with the same parsing rules. Error messages go into the config error unchanged.
 fn de_listen_address<'de, D>(deserializer: D) -> Result<ListenAddress, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -365,7 +365,7 @@ fn default_discover_interval_ms() -> u64 {
     DEFAULT_DISCOVER_INTERVAL_MS
 }
 
-/// 缺省的音频采集命令。16 kHz 单声道 s16le 是引擎协议 `AUDIO_FORMAT_PCM_S16LE_16K_MONO` 的格式。
+/// Default audio capture command. 16 kHz mono s16le is the format of the engine protocol's `AUDIO_FORMAT_PCM_S16LE_16K_MONO`.
 pub const DEFAULT_SPEECH_AUDIO_COMMAND: &[&str] = &[
     "parec",
     "--raw",
@@ -375,7 +375,7 @@ pub const DEFAULT_SPEECH_AUDIO_COMMAND: &[&str] = &[
     "--latency-msec=20",
 ];
 
-/// 音频缓存秒数的缺省值和上限。
+/// Default and upper limit for the audio cache seconds.
 pub const DEFAULT_SPEECH_AUDIO_MAX_SECS: u32 = 60;
 pub const MAX_SPEECH_AUDIO_MAX_SECS: u32 = 600;
 
@@ -435,7 +435,7 @@ fn default_lexicon_correct() -> bool {
     true
 }
 
-/// 导出缓冲的取值范围(决策 0049)。
+/// Range of values for the export buffer (decision 0049).
 pub const MIN_EXPORT_BUFFER_EVENTS: u32 = 100;
 pub const MAX_EXPORT_BUFFER_EVENTS: u32 = 1_000_000;
 pub const MIN_EXPORT_BUFFER_BYTES: u64 = 1 << 20;
@@ -470,7 +470,7 @@ fn default_speech_final_timeout_ms() -> u64 {
 }
 
 impl BackendConfig {
-    /// 自动登记出来的后端:地址是它的套接字,调节项都用默认值。
+    /// Backend auto-registered: the address is its socket; tuning items use defaults.
     pub(crate) fn discovered(id: String, socket: PathBuf, hosting: Option<Hosting>) -> Self {
         Self {
             id,
@@ -485,12 +485,12 @@ impl BackendConfig {
         }
     }
 
-    /// 托管方式:只看声明,没声明是未知。
+    /// Hosting mode: only the declaration is looked at; not declared means unknown.
     pub fn hosting(&self) -> Hosting {
         self.hosting.unwrap_or_default()
     }
 
-    /// 位置:声明优先;没声明时 unix 套接字和回环地址推为本地,其余(包括容器服务名)未知。
+    /// Location: the declaration takes precedence; if not declared, unix sockets and loopback addresses are inferred as local; the rest (including container service names) are unknown.
     pub fn location(&self) -> Location {
         self.location
             .unwrap_or_else(|| self.address.inferred_location())
@@ -517,14 +517,14 @@ impl BackendConfig {
     }
 }
 
-/// 前端监听地址。只接受 `unix:/绝对路径` 和 `tcp:127.0.0.1:端口`(回环地址,端口不为 0)。
+/// Frontend listen address. Only accepts `unix:/absolute/path` and `tcp:127.0.0.1:port` (a loopback address, port not 0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListenAddress {
     Unix(PathBuf),
     Tcp(SocketAddr),
 }
 
-/// 后端地址。`unix:/绝对路径`,或 `tcp:主机:端口`。主机可以是容器服务名,不限于回环地址。
+/// Backend address. `unix:/absolute/path`, or `tcp:host:port`. The host may be a container service name, not limited to a loopback address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendAddress {
     Unix(PathBuf),
@@ -532,8 +532,8 @@ pub enum BackendAddress {
 }
 
 impl BackendAddress {
-    /// 只凭地址能确定的位置:unix 套接字一定在本机;tcp 主机是回环地址或 `localhost` 也在本机。
-    /// 其余(容器服务名、局域网地址、域名)可能是同机容器也可能是远程,不猜,返回未知。
+    /// Location that can be determined from the address alone: a unix socket is always on this machine; a tcp host that is a loopback address or `localhost` is also on this machine.
+    /// Others (container service names, LAN addresses, domain names) may be a same-machine container or a remote one, so we do not guess and return unknown.
     pub fn inferred_location(&self) -> Location {
         match self {
             BackendAddress::Unix(_) => Location::Local,
@@ -559,18 +559,18 @@ impl TryFrom<String> for ListenAddress {
         }
         if let Some(sock) = text.strip_prefix("tcp:") {
             let addr: SocketAddr = sock.parse().map_err(|_| {
-                format!("监听地址无效,tcp 需要写成 tcp:127.0.0.1:端口,收到: {text}")
+                format!("invalid listen address, tcp must be written as tcp:127.0.0.1:port, got: {text}")
             })?;
             if !addr.ip().is_loopback() {
-                return Err(format!("监听地址只允许回环地址,收到 {}: {text}", addr.ip()));
+                return Err(format!("listen address may only be a loopback address, got {}: {text}", addr.ip()));
             }
             if addr.port() == 0 {
-                return Err(format!("监听端口不能为 0: {text}"));
+                return Err(format!("listen port must not be 0: {text}"));
             }
             return Ok(ListenAddress::Tcp(addr));
         }
         Err(format!(
-            "监听地址无效,只接受 unix:/绝对路径 或 tcp:127.0.0.1:端口,收到: {text}"
+            "invalid listen address, only accepts unix:/absolute/path or tcp:127.0.0.1:port, got: {text}"
         ))
     }
 }
@@ -584,7 +584,7 @@ impl TryFrom<String> for BackendAddress {
         }
         if let Some(sock) = text.strip_prefix("tcp:") {
             let invalid = || {
-                format!("后端地址无效,tcp 需要写成 tcp:主机:端口(IPv6 写成 tcp:[地址]:端口),收到: {text}")
+                format!("invalid backend address, tcp must be written as tcp:host:port (IPv6 is written as tcp:[address]:port), got: {text}")
             };
             let (host, port) = sock.rsplit_once(':').ok_or_else(invalid)?;
             let host = match host.strip_prefix('[') {
@@ -596,7 +596,7 @@ impl TryFrom<String> for BackendAddress {
             }
             let port: u16 = port.parse().map_err(|_| invalid())?;
             if port == 0 {
-                return Err(format!("后端端口不能为 0: {text}"));
+                return Err(format!("backend port must not be 0: {text}"));
             }
             return Ok(BackendAddress::Tcp {
                 host: host.to_string(),
@@ -604,7 +604,7 @@ impl TryFrom<String> for BackendAddress {
             });
         }
         Err(format!(
-            "后端地址无效,只接受 unix:/绝对路径 或 tcp:主机:端口,收到: {text}"
+            "invalid backend address, only accepts unix:/absolute/path or tcp:host:port, got: {text}"
         ))
     }
 }
@@ -614,7 +614,7 @@ fn absolute_unix_path(path: &str, text: &str) -> Result<PathBuf, String> {
     if path.is_absolute() {
         Ok(path)
     } else {
-        Err(format!("unix 地址必须是绝对路径(unix:/路径): {text}"))
+        Err(format!("unix address must be an absolute path (unix:/path): {text}"))
     }
 }
 
@@ -630,27 +630,27 @@ impl fmt::Display for BackendAddress {
     }
 }
 
-/// 配置错误。信息只说明原因和配置项,不含识别文字或拼音内容。
+/// Config error. The message only states the reason and the config item; it contains no recognized text or pinyin content.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("读取配置文件失败 {path}: {source}")]
+    #[error("failed to read config file {path}: {source}")]
     Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("配置文件解析失败: {0}")]
+    #[error("failed to parse config file: {0}")]
     Parse(#[from] toml::de::Error),
-    #[error("配置项 {field} 无效:{message}")]
+    #[error("config item {field} is invalid: {message}")]
     Invalid { field: String, message: String },
-    #[error("后端 id 重复: {0}")]
+    #[error("duplicate backend id: {0}")]
     DuplicateBackend(String),
-    #[error("至少要登记一个后端(需要 [[backend]] 表)")]
+    #[error("at least one backend must be registered (requires a [[backend]] table)")]
     NoBackends,
 }
 
 impl GatewayConfig {
-    /// 读取并校验配置文件。
+    /// Reads and validates the config file.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
@@ -659,26 +659,26 @@ impl GatewayConfig {
         Self::from_toml_str(&text)
     }
 
-    /// 解析并校验 TOML 文本。
+    /// Parses and validates TOML text.
     pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
         let config: GatewayConfig = toml::from_str(text)?;
         config.validate_with(false)?;
         Ok(config)
     }
 
-    /// 校验。`after_discovery` 为真是自动登记之后的第二遍:这时登记表才完整,后端引用和"至少一个后端"按完整的表查。
+    /// Validation. When `after_discovery` is true, this is the second pass after auto-registration: the registry is complete by then, so backend references and "at least one backend" are checked against the full table.
     pub(crate) fn validate_with(&self, after_discovery: bool) -> Result<(), ConfigError> {
         let discovering = self.gateway.discover.is_some() && !after_discovery;
         if let Some(dir) = &self.gateway.discover {
             if !Path::new(dir).is_absolute() {
                 return Err(invalid(
                     "gateway.discover".to_string(),
-                    format!("必须是绝对路径,收到 {dir:?}"),
+                    format!("must be an absolute path, got {dir:?}"),
                 ));
             }
         }
         check_duration("gateway", "discover_timeout_ms", self.gateway.discover_timeout_ms)?;
-        // 0 表示关闭周期重扫(决策 0035);其他值和其他时长项一样受上限约束。
+        // 0 turns off the periodic rescan (decision 0035); other values are bound by the upper limit like the other duration items.
         if self.gateway.discover_interval_ms != 0 {
             check_duration(
                 "gateway",
@@ -698,7 +698,7 @@ impl GatewayConfig {
             if wait > MAX_DURATION_MS {
                 return Err(invalid(
                     "gateway.speech_choice_wait_ms".to_string(),
-                    format!("必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {wait}"),
+                    format!("must be between 0 and {MAX_DURATION_MS} milliseconds, got {wait}"),
                 ));
             }
         }
@@ -706,7 +706,7 @@ impl GatewayConfig {
             return Err(invalid(
                 "gateway.speech_audio_max_secs".to_string(),
                 format!(
-                    "必须在 1 到 {MAX_SPEECH_AUDIO_MAX_SECS} 之间,收到 {}",
+                    "must be between 1 and {MAX_SPEECH_AUDIO_MAX_SECS}, got {}",
                     self.gateway.speech_audio_max_secs
                 ),
             ));
@@ -714,14 +714,14 @@ impl GatewayConfig {
         if self.gateway.speech_audio_command.first().map_or(true, |program| program.is_empty()) {
             return Err(invalid(
                 "gateway.speech_audio_command".to_string(),
-                "不能为空,第一项是程序".to_string(),
+                "must not be empty, the first item is the program".to_string(),
             ));
         }
         if self.gateway.speech_straggler_wait_ms > MAX_DURATION_MS {
             return Err(invalid(
                 "gateway.speech_straggler_wait_ms".to_string(),
                 format!(
-                    "必须在 0 到 {MAX_DURATION_MS} 毫秒之间,收到 {}",
+                    "must be between 0 and {MAX_DURATION_MS} milliseconds, got {}",
                     self.gateway.speech_straggler_wait_ms
                 ),
             ));
@@ -733,7 +733,7 @@ impl GatewayConfig {
                 return Err(invalid(
                     format!("{label}.id"),
                     format!(
-                        "后端标识必须是 1 到 {MAX_ID_LEN} 个字母、数字、短横线或下划线,收到 {:?}",
+                        "backend identifier must be 1 to {MAX_ID_LEN} letters, digits, hyphens or underscores, got {:?}",
                         backend.id
                     ),
                 ));
@@ -747,7 +747,7 @@ impl GatewayConfig {
                 return Err(invalid(
                     format!("{label}.location"),
                     format!(
-                        "地址 {} 在本机,不能声明为 remote;远程后端请用 tcp:主机:端口",
+                        "address {} is on this machine and cannot be declared as remote; for a remote backend use tcp:host:port",
                         backend.address
                     ),
                 ));
@@ -761,7 +761,7 @@ impl GatewayConfig {
                 return Err(invalid(
                     format!("{label}.retry_initial_ms"),
                     format!(
-                        "不能大于 retry_max_ms({} > {})",
+                        "must not be greater than retry_max_ms({} > {})",
                         backend.retry_initial_ms, backend.retry_max_ms
                     ),
                 ));
@@ -776,13 +776,13 @@ impl GatewayConfig {
                 if !discovering && !self.backend.iter().any(|backend| &backend.id == id) {
                     return Err(invalid(
                         field.to_string(),
-                        format!("引用了没有登记的后端 {id:?}"),
+                        format!("references a backend that is not registered: {id:?}"),
                     ));
                 }
                 if !engines.insert(id.as_str()) {
                     return Err(invalid(
                         field.to_string(),
-                        format!("后端 {id:?} 重复出现"),
+                        format!("backend {id:?} appears more than once"),
                     ));
                 }
             }
@@ -796,7 +796,7 @@ impl GatewayConfig {
         if self.gateway.pinyin_depth_pages > 20 {
             return Err(invalid(
                 "gateway.pinyin_depth_pages".to_string(),
-                format!("必须在 0 到 20 之间,收到 {}", self.gateway.pinyin_depth_pages),
+                format!("must be between 0 and 20, got {}", self.gateway.pinyin_depth_pages),
             ));
         }
         self.validate_lexicon()?;
@@ -806,14 +806,14 @@ impl GatewayConfig {
 }
 
 impl GatewayConfig {
-    /// 导出缓冲的取值范围和地址(决策 0049)。关着的时候也检查缓冲大小。
+    /// Range of values and address of the export buffer (decision 0049). The buffer size is also checked when turned off.
     fn validate_export(&self) -> Result<(), ConfigError> {
         let g = &self.gateway;
         if !(MIN_EXPORT_BUFFER_EVENTS..=MAX_EXPORT_BUFFER_EVENTS).contains(&g.export_buffer_events) {
             return Err(invalid(
                 "gateway.export_buffer_events".to_string(),
                 format!(
-                    "必须在 {MIN_EXPORT_BUFFER_EVENTS} 到 {MAX_EXPORT_BUFFER_EVENTS} 之间,收到 {}",
+                    "must be between {MIN_EXPORT_BUFFER_EVENTS} and {MAX_EXPORT_BUFFER_EVENTS}, got {}",
                     g.export_buffer_events
                 ),
             ));
@@ -822,7 +822,7 @@ impl GatewayConfig {
             return Err(invalid(
                 "gateway.export_buffer_bytes".to_string(),
                 format!(
-                    "必须在 {MIN_EXPORT_BUFFER_BYTES} 到 {MAX_EXPORT_BUFFER_BYTES} 字节之间,收到 {}",
+                    "must be between {MIN_EXPORT_BUFFER_BYTES} and {MAX_EXPORT_BUFFER_BYTES} bytes, got {}",
                     g.export_buffer_bytes
                 ),
             ));
@@ -830,13 +830,13 @@ impl GatewayConfig {
         if g.export_listen.as_ref() == Some(&g.listen) {
             return Err(invalid(
                 "gateway.export_listen".to_string(),
-                "不能和 listen 相同:导出服务单独监听".to_string(),
+                "must not be the same as listen: the export service listens separately".to_string(),
             ));
         }
         Ok(())
     }
 
-    /// 个人词库的取值范围(决策 0037)。关着的时候也检查:写错的值不该等到打开才发现。
+    /// Range of values for the personal lexicon (decision 0037). Checked even when off: a wrong value should not wait until it is turned on to be noticed.
     fn validate_lexicon(&self) -> Result<(), ConfigError> {
         let g = &self.gateway;
         let range = |field: &str, ok: bool, message: &str| -> Result<(), ConfigError> {
@@ -849,40 +849,40 @@ impl GatewayConfig {
         range(
             "lexicon_capacity",
             (1..=100_000).contains(&g.lexicon_capacity),
-            &format!("必须在 1 到 100000 之间,收到 {}", g.lexicon_capacity),
+            &format!("must be between 1 and 100000, got {}", g.lexicon_capacity),
         )?;
         range(
             "lexicon_half_life_days",
             (1..=3650).contains(&g.lexicon_half_life_days),
-            &format!("必须在 1 到 3650 天之间,收到 {}", g.lexicon_half_life_days),
+            &format!("must be between 1 and 3650 days, got {}", g.lexicon_half_life_days),
         )?;
         range(
             "lexicon_max_chars",
             (2..=32).contains(&g.lexicon_max_chars),
-            &format!("必须在 2 到 32 个字之间(单字不学),收到 {}", g.lexicon_max_chars),
+            &format!("must be between 2 and 32 characters (single characters are not learned), got {}", g.lexicon_max_chars),
         )?;
         range(
             "lexicon_first_threshold",
             g.lexicon_first_threshold.is_finite() && g.lexicon_first_threshold > 0.0,
-            &format!("必须是大于 0 的数,收到 {}", g.lexicon_first_threshold),
+            &format!("must be a number greater than 0, got {}", g.lexicon_first_threshold),
         )?;
         range(
             "lexicon_self_learning_factor",
             (0.0..=1.0).contains(&g.lexicon_self_learning_factor),
-            &format!("必须在 0 到 1 之间,收到 {}", g.lexicon_self_learning_factor),
+            &format!("must be between 0 and 1, got {}", g.lexicon_self_learning_factor),
         )?;
         let mut seen = HashSet::new();
         for id in &g.lexicon_self_learning {
             if !valid_id(id) {
                 return Err(invalid(
                     "gateway.lexicon_self_learning".to_string(),
-                    format!("后端标识必须是 1 到 {MAX_ID_LEN} 个字母、数字、短横线或下划线,收到 {id:?}"),
+                    format!("backend identifier must be 1 to {MAX_ID_LEN} letters, digits, hyphens or underscores, got {id:?}"),
                 ));
             }
             if !seen.insert(id.as_str()) {
                 return Err(invalid(
                     "gateway.lexicon_self_learning".to_string(),
-                    format!("后端 {id:?} 重复出现"),
+                    format!("backend {id:?} appears more than once"),
                 ));
             }
         }
@@ -906,7 +906,7 @@ fn check_duration(label: &str, name: &str, value: u64) -> Result<(), ConfigError
     if value == 0 || value > MAX_DURATION_MS {
         return Err(invalid(
             format!("{label}.{name}"),
-            format!("必须在 1 到 {MAX_DURATION_MS} 毫秒之间,收到 {value}"),
+            format!("must be between 1 and {MAX_DURATION_MS} milliseconds, got {value}"),
         ));
     }
     Ok(())
@@ -932,7 +932,7 @@ address = "unix:/tmp/a.sock"
     #[test]
     fn lexicon_defaults() {
         let g = parse("").unwrap().gateway;
-        assert!(g.lexicon, "词库默认打开(决策 0042):只在多拼音后端的融合路径里学习");
+        assert!(g.lexicon, "the lexicon is on by default (decision 0042): it only learns in the fusion path of multi-pinyin backends");
         assert_eq!(g.lexicon_path, None);
         assert_eq!(g.lexicon_capacity, 5000);
         assert_eq!(g.lexicon_half_life_days, 30);
@@ -970,12 +970,12 @@ export_buffer_bytes = 2097152"#,
             ("export_buffer_events = 1000001", "export_buffer_events"),
             ("export_buffer_bytes = 1048575", "export_buffer_bytes"),
             ("export_buffer_bytes = 1073741825", "export_buffer_bytes"),
-            // 和前端监听相同(测试夹具里 listen 是 unix:/tmp/pinshuo-test.sock)。
+            // Same as the frontend listen (in the test fixture, listen is unix:/tmp/pinshuo-test.sock).
             (r#"export_listen = "unix:/tmp/pinshuo-test.sock""#, "export_listen"),
         ] {
             match parse(extra) {
                 Err(ConfigError::Invalid { field: got, .. }) => assert_eq!(got, format!("gateway.{field}"), "{extra}"),
-                other => panic!("{extra} 应该无效,得到 {other:?}"),
+                other => panic!("{extra} should be invalid, got {other:?}"),
             }
         }
         assert!(parse(r#"export_listen = "http://x""#).is_err());
@@ -1032,10 +1032,10 @@ lexicon_self_learning_factor = 0.25"#,
                 Err(ConfigError::Invalid { field: got, .. }) => {
                     assert_eq!(got, format!("gateway.{field}"), "{extra}");
                 }
-                other => panic!("{extra} 应被拒绝,实际 {other:?}"),
+                other => panic!("{extra} should be rejected, got {other:?}"),
             }
         }
-        // 未知的补入模式是解析错误,不是静默改用默认值。
+        // An unknown injection mode is a parse error, not a silent fall back to the default.
         assert!(parse(r#"lexicon_inject = "everything""#).is_err());
     }
 

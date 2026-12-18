@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 构建 Windows 安装器(NSIS),在 Linux 上跑,不需要 Windows。
-#   scripts/build-installer.sh [x86_64|aarch64|i686] [--ui <界面辅助进程目录>] [--version <x.y.z>] [--out <目录>]
-# 先 scripts/build.sh <架构> 备好 dist/<架构>/。--ui 是 frontends/ui/scripts/package-windows.ps1 的产物目录
-# (pinshuo-ui.exe 和它的 Qt 库,会放在代理旁边);不给就只装 DLL 和代理(拼音走系统候选窗)。
-# 版本:--version,否则环境变量 PINSHUO_VERSION,否则 GITHUB_REF_NAME 是 v* 标签时用它,否则 Cargo.toml 里的版本。
-# 输出 <目录>/pinshuo-windows-<架构>-setup.exe(默认目录 frontends/tsf/)。
-# 签名:设了 PINSHUO_SIGN_CMD 就签载荷里自己的 PE 文件(DLL、代理、界面辅助进程)、卸载器和安装器,见 scripts/sign.sh;
-# 发行构建加 PINSHUO_REQUIRE_SIGN=1,没签名就失败。
-# 需要 makensis(Debian/Ubuntu: apt install nsis;MAKENSIS 可指定路径)。
+# Builds the Windows installer (NSIS). Runs on Linux; Windows is not needed.
+#   scripts/build-installer.sh [x86_64|aarch64|i686] [--ui <UI helper directory>] [--version <x.y.z>] [--out <dir>]
+# First run scripts/build.sh <arch> to prepare dist/<arch>/. --ui is the output directory of frontends/ui/scripts/package-windows.ps1
+# (pinshuo-ui.exe and its Qt libraries are placed next to the proxy); without it only the DLL and proxy are installed (pinyin uses the system candidate window).
+# Version: --version, otherwise PINSHUO_VERSION, otherwise GITHUB_REF_NAME when it is a v* tag, otherwise the version in Cargo.toml.
+# Output: <dir>/pinshuo-windows-<arch>-setup.exe (default dir frontends/tsf/).
+# Signing: if PINSHUO_SIGN_CMD is set, the PE files in the payload (DLL, proxy, UI helper), the uninstaller and the installer are signed; see scripts/sign.sh;
+# release builds add PINSHUO_REQUIRE_SIGN=1, which fails if nothing is signed.
+# Requires makensis (Debian/Ubuntu: apt install nsis; MAKENSIS can give the path).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=x86_64; ui=""; version="${PINSHUO_VERSION:-}"; out="."
@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$version" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then version=${GITHUB_REF_NAME#v}; fi
 [ -n "$version" ] || version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
-# VIProductVersion 要 x.y.z.w 四段数字:取开头的数字段,不足补 0;后缀(-rc1、-dev)只进显示版本。
+# VIProductVersion needs four numeric parts x.y.z.w: take the leading numeric parts and pad with 0; suffixes (-rc1, -dev) only go into the display version.
 nums=$(printf '%s' "$version" | grep -oE '^[0-9]+(\.[0-9]+){0,3}' || true)
 [ -n "$nums" ] || { echo "version '$version' does not start with a number" >&2; exit 2; }
 version4=$nums; while [ "$(printf '%s' "$version4" | tr -cd . | wc -c)" -lt 3 ]; do version4="$version4.0"; done
@@ -34,7 +34,7 @@ command -v "$makensis" >/dev/null || { echo "makensis not found (apt install nsi
 
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/payload"
-# 载荷:DLL、代理、(界面辅助进程和 Qt 库)、LICENSE、NOTICE。测试程序(desktop-test.exe、fake-gateway.exe)和脚本不放进去。
+# Payload: DLL, proxy, (UI helper and Qt libraries), LICENSE, NOTICE. Test programs (desktop-test.exe, fake-gateway.exe) and scripts are not included.
 cp "$src/pinshuo_tsf.dll" "$src/pinshuo-proxy.exe" "$stage/payload/"
 if [ -n "$ui" ]; then
   [ -f "$ui/pinshuo-ui.exe" ] || { echo "$ui/pinshuo-ui.exe missing" >&2; exit 1; }

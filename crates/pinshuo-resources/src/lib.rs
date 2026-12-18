@@ -1,12 +1,12 @@
-//! 后端读自己的资源占用,供健康检查的 `resources` 使用(决策 0026,特性 `resource-usage`)。
+//! The backend reads its own resource usage for the health check's `resources` (decision 0026, feature `resource-usage`).
 //!
-//! 读的是容器自己的 cgroup(v2):容器里 `/sys/fs/cgroup` 就是它自己的那一层,不需要 podman socket,
-//! 也不需要任何权限。cgroup v1、读不到文件或不在容器里时,对应的项填 0,表示"未知"。
+//! It reads the container's own cgroup (v2): inside the container `/sys/fs/cgroup` is its own level, so no podman socket is needed,
+//! and no privileges either. For cgroup v1, when the file cannot be read, or when not running in a container, the corresponding fields are filled with 0, meaning "unknown".
 //!
-//! 数据目录的大小由后台线程每 [`DISK_REFRESH`] 量一次,健康检查只读缓存:目录大的时候遍历要几百毫秒,
-//! 不能放在每秒一次的健康检查里,更不能卡住异步运行时。
+//! The size of the data directory is measured by a background thread every [`DISK_REFRESH`]; the health check only reads the cache. Walking a large directory takes hundreds of milliseconds,
+//! so it must not run in the health check that runs once a second, let alone block the async runtime.
 //!
-//! 环境变量 `PINSHUO_RESOURCE_DISK_DIRS`:要统计大小的目录,冒号分隔;不设就不统计,`disk_bytes` 为 0。
+//! Environment variable `PINSHUO_RESOURCE_DISK_DIRS`: directories whose size to measure, separated by colons. If unset, nothing is measured and `disk_bytes` is 0.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,16 +17,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use pinshuo_proto::engine::ResourceUsage;
 
-/// 数据目录大小的刷新间隔。
+/// Refresh interval for the data directory size.
 pub const DISK_REFRESH: Duration = Duration::from_secs(60);
 
-/// 一次遍历最多看的条目数,防止指到巨大的目录树时线程长时间忙。超过就停,给出已统计的部分。
+/// Maximum number of entries one walk looks at, to stop a walk over a huge directory tree from keeping the thread busy for long. Beyond that it stops and reports the part measured so far.
 const MAX_ENTRIES: u64 = 500_000;
 
 const ENV_DISK_DIRS: &str = "PINSHUO_RESOURCE_DISK_DIRS";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
-/// 读资源占用的句柄。克隆很便宜,后台线程由第一个创建它的实例启动,进程退出时结束。
+/// Handle for reading resource usage. Cloning is cheap; the background thread is started by the first instance created and ends when the process exits.
 #[derive(Clone)]
 pub struct ResourceReader {
     cgroup: PathBuf,
@@ -34,7 +34,7 @@ pub struct ResourceReader {
 }
 
 impl ResourceReader {
-    /// 读本容器的 cgroup,数据目录取自环境变量 `PINSHUO_RESOURCE_DISK_DIRS`。
+    /// Reads this container's cgroup; data directories come from the environment variable `PINSHUO_RESOURCE_DISK_DIRS`.
     pub fn from_env() -> Self {
         let dirs = std::env::var(ENV_DISK_DIRS)
             .map(|value| parse_dirs(&value))
@@ -42,12 +42,12 @@ impl ResourceReader {
         Self::new(CGROUP_ROOT, dirs)
     }
 
-    /// 指定 cgroup 目录和要统计的数据目录。目录非空时启动后台线程。
+    /// Specifies the cgroup directory and the data directories to measure. A background thread starts if the directories are non-empty.
     pub fn new(cgroup: impl Into<PathBuf>, disk_dirs: Vec<PathBuf>) -> Self {
         let disk = Arc::new(AtomicU64::new(0));
         if !disk_dirs.is_empty() {
             let cell = disk.clone();
-            // 线程起不来就不统计,不影响后端。
+            // If the thread cannot start, nothing is measured; the backend is not affected.
             let _ = thread::Builder::new()
                 .name("resource-disk".into())
                 .spawn(move || loop {
@@ -62,13 +62,13 @@ impl ResourceReader {
         }
     }
 
-    /// 此刻的读数。读不到的项是 0。不阻塞:只读几个很小的 cgroup 文件和缓存的目录大小。
+    /// The current reading. Fields that cannot be read are 0. Non-blocking: it only reads a few very small cgroup files and the cached directory size.
     pub fn read(&self) -> ResourceUsage {
         ResourceUsage {
             sampled_at_unix_ms: now_ms(),
             cpu_usage_usec: read_cpu_usec(&self.cgroup),
             memory_bytes: read_u64(&self.cgroup.join("memory.current")),
-            // "max" 表示没有上限,读不成数就是 0,正好是"没有上限"。
+            // "max" means no limit; if it cannot be parsed as a number it is 0, which is exactly "no limit".
             memory_limit_bytes: read_u64(&self.cgroup.join("memory.max")),
             pids: read_u64(&self.cgroup.join("pids.current")).min(u32::MAX as u64) as u32,
             disk_bytes: self.disk.load(Ordering::Relaxed),
@@ -98,7 +98,7 @@ fn read_u64(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// `cpu.stat` 里的 `usage_usec <数>` 行。
+/// The `usage_usec <number>` line in `cpu.stat`.
 fn read_cpu_usec(cgroup: &Path) -> u64 {
     let Ok(text) = fs::read_to_string(cgroup.join("cpu.stat")) else {
         return 0;
@@ -109,7 +109,7 @@ fn read_cpu_usec(cgroup: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// 目录下全部普通文件的大小之和。不跟符号链接,不跨出目录,读不了的条目跳过。
+/// Sum of the sizes of all regular files under the directory. Does not follow symbolic links, does not cross out of the directory, and skips entries that cannot be read.
 fn dir_size(root: &Path) -> u64 {
     let mut total = 0u64;
     let mut seen = 0u64;
@@ -159,7 +159,7 @@ mod tests {
         let usage = ResourceReader::new(dir.path(), vec![]).read();
         assert_eq!(usage.cpu_usage_usec, 1_234_567);
         assert_eq!(usage.memory_bytes, 104_857_600);
-        assert_eq!(usage.memory_limit_bytes, 0, "max 是没有上限");
+        assert_eq!(usage.memory_limit_bytes, 0, "max means no limit");
         assert_eq!(usage.pids, 17);
         assert_eq!(usage.disk_bytes, 0);
         assert!(usage.sampled_at_unix_ms > 0);

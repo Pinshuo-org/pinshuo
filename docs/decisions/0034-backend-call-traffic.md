@@ -1,36 +1,36 @@
-# 0034 Gateway 量后端的调用统计(吞吐、延迟、失败),托盘面板显示
+# 0034 The Gateway measures each backend's call statistics (throughput, latency, failures), shown in the tray panel
 
-状态:已接受(2026-12-13)。补充 0026(后端自报资源占用),不推翻它。
+Status: Accepted (2026-12-13). Supplements ADR 0026 (backends self-report resource usage); does not overturn it.
 
-## 背景
+## Context
 
-0026 让托盘面板能看到每个后端的 CPU 和内存,但那是容器的瞬时读数。想知道"每个引擎处理得怎么样"——每秒处理多少请求、多慢、有没有超时——后端自己答不了:
+ADR 0026 lets the tray panel show each backend's CPU and memory, but those are instantaneous container readings. To know how each engine is handling its work (how many requests per second it processes, how slow it is, whether it times out), the backend cannot answer by itself:
 
-- 吞吐和延迟是请求层面的量。后端看不到请求在 Gateway 这一侧排了多久,也看不到 Gateway 放弃的请求。
-- 商业后端在私有仓库里,让每个后端各自实现、各自算,口径会不一致。
-- 多拼音后端里,慢的那一路会被放弃或淘汰(0021、`lane_health.rs`),这些信息只有 Gateway 知道。
+- Throughput and latency are request-level quantities. The backend cannot see how long a request queued on the Gateway side, nor requests the Gateway gave up on.
+- Commercial backends are in private repositories. If each backend implemented its own measurement, the definitions would be inconsistent.
+- In multi-pinyin backends, a slow lane is abandoned or eliminated (ADR 0021, `lane_health.rs`). Only the Gateway knows this information.
 
-所以由 Gateway 量,不新增引擎协议的字段、rpc 和特性,后端不用改。
+So the Gateway does the measuring. No new field, rpc, or feature is added to the engine protocol, and backends do not change.
 
-## 决定
+## Decision
 
-1. **量的位置:`BackendHandle::call`。** 前端请求发往后端的调用都经过它,在这里计一笔:结果(成功、出错、超时)和耗时。调用方中途丢掉这个 Future(例如多路里超过等待时间的一路)记为"放弃",单独计数,不计入请求数和延迟。健康检查和词表下发不经它,不算调用。
-2. **统计窗口 30 秒。** 只保留最近 30 秒内结束的调用(最多 4096 条);累计数另记。吞吐 = 窗口内结束的调用数 ÷ 实际有数据的跨度(刚启动不满 30 秒按已过的时间算,最短 1 秒),不会因为刚启动而被低估。
-3. **指标。** 窗口内的请求数、吞吐(次/秒,按十倍整数存)、出错数、超时数、放弃数;成功调用耗时的中位数和第 95 百分位(最近邻法);此刻在途的调用数;自启动累计的调用数。延迟只用成功的调用算,窗口里没有成功的调用就没有延迟(`has_latency` 为假,不写成 0)。
-   - **每键耗时。** 拼音按键经 `BackendHandle::call_units(1, …)` 发出,统计把"成功的按键调用耗时总和 ÷ 键数"单独算成 `per_key_micros`,不被选词、重置、读候选这些调用的耗时拉高。批量按键(0033)按键数记单位。
-   - **语音实时率。** 每一段语音记两个时长:按下到松开(近似音频时长:音频不经过 Gateway,所以按键时长就是它的近似),和松开到拿到最终文字(用户感到的"说完到出字"的等待)。实时率 = 等待总和 ÷ 音频总和,以千分数给出(350 表示 0.35 倍,越小越好;大于 1 表示识别比说话还慢)。另给等待的中位数。多引擎语音每一路各记各的,所以各引擎的实时率可以直接比。语音段很稀疏,这一项的窗口是最近 10 分钟(最多 256 段),不是 30 秒。无语音、失败、取消和超时的段不记。
-4. **限频。** 每个后端每 5 秒才重算并发布一次(`TrafficSampler`,同 0026 的资源读数),状态不会每秒变化一次。一次都没调用过的后端没有统计,不带该字段,面板不画。
-5. **每个后端一份,连接重建不清零。** 统计的是 Gateway 与这个后端之间的往来,不是某条连接;窗口自然把旧数据挤出去。
-6. **客户端协议:`BackendStatus.traffic`(字段 11,`BackendTraffic`)。** 新增、可选。吞吐用十倍整数(`requests_per_second_tenths`),不用浮点数。
-7. **面板:`Row.traffic`。** 辅助进程排成一行字("吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 每键 18.4 ms · 语音 3 段 · 实时率 0.35× · 出字等待 820 ms · 超时 1 · 在途 2"):吞吐总写,延迟有成功调用才写,每键和语音只在有数据时写,没有实时率(音频时长为 0)就不写它,出错、超时、放弃、在途为 0 时不写;窗口里没有调用但以前有过,写"吞吐 0 次/秒 · 累计 N 次"。整行文字 `Row.text` 末尾也带上,托盘提示照读。面板在资源占用下面一行画它,和资源一样只在后端的第一张卡里画。
-8. **日志和状态不含内容。** 只有次数和时长,不含拼音、识别文字和音频。
+1. **Where it is measured: `BackendHandle::call`.** Calls that frontend requests make to a backend all pass through it, and each one is counted here: its outcome (success, error, timeout) and its duration. If a caller drops this Future partway through (for example a lane that exceeded the wait among several lanes), the call is counted as "abandoned", separately, and is not counted in requests or latency. Health checks and vocabulary pushes do not go through it and are not counted as calls.
+2. **A 30-second statistics window.** Only calls that finished in the last 30 seconds are kept (at most 4096 entries); cumulative totals are kept separately. Throughput = calls finished in the window ÷ the span over which there is data (just after startup, when less than 30 seconds have passed, the elapsed time is used, with a minimum of 1 second), so it is not underestimated right after startup.
+3. **Metrics.** For the window: request count, throughput (calls per second, stored as tenths), error count, timeout count, abandoned count; for successful calls, the median and 95th percentile latency (nearest-rank method); calls currently in flight; and the cumulative count since startup. Latency uses only successful calls; if the window has no successful calls, there is no latency (`has_latency` is false, and it is not written as 0).
+   - **Per-key time.** Pinyin keys are sent through `BackendHandle::call_units(1, …)`. The statistics compute "sum of durations of successful key calls ÷ number of keys" separately as `per_key_micros`, so it is not inflated by the durations of candidate selection, reset, and reading candidates. Batched keys (ADR 0033) count their number of keys as units.
+   - **Speech real-time factor.** For each speech segment, two durations are recorded: press to release (an approximation of the audio duration, since audio does not pass through the Gateway, so the key-hold time is its stand-in), and release to receiving the final text (the wait the user feels between finishing speaking and seeing the text). The real-time factor = total wait ÷ total audio, given in thousandths (350 means 0.35 times; lower is better; above 1 means recognition is slower than speaking). The median wait is also given. In multi-engine speech each lane records its own, so the real-time factors of different engines can be compared directly. Speech segments are sparse, so this item's window is the last 10 minutes (at most 256 segments), not 30 seconds. Segments with no speech, failures, cancellations, and timeouts are not recorded.
+4. **Rate limiting.** Each backend recomputes and publishes at most once every 5 seconds (`TrafficSampler`, the same as the resource readings in ADR 0026), so the status does not change every second. A backend that has never been called has no statistics; it carries no such field, and the panel does not draw one.
+5. **One set per backend; reconnecting does not reset it.** The statistics track the traffic between the Gateway and this backend, not a particular connection. The window pushes old data out naturally.
+6. **Client protocol: `BackendStatus.traffic` (field 11, `BackendTraffic`).** Added, optional. Throughput uses integer tenths (`requests_per_second_tenths`), not a float.
+7. **Panel: `Row.traffic`.** The helper process formats it as one line of text, for example `吞吐 1.2 次/秒 · 延迟 中位 18 ms / P95 40 ms · 每键 18.4 ms · 语音 3 段 · 实时率 0.35× · 出字等待 820 ms · 超时 1 · 在途 2` (throughput 1.2 per second, latency median 18 ms and P95 40 ms, 18.4 ms per key, 3 speech segments, real-time factor 0.35×, 820 ms wait to produce text, 1 timeout, 2 in flight). Throughput is always written. Latency is written only when there are successful calls. The per-key and speech items appear only when there is data. The real-time factor is not written when the audio duration is 0. Errors, timeouts, abandoned calls, and in-flight calls are not written when they are 0. When the window has no calls but there were calls earlier, it writes `吞吐 0 次/秒 · 累计 N 次` (throughput 0 per second, N calls in total). The full line `Row.text` also ends with it, so the tray tooltip reads it too. The panel draws it on the line under resource usage, and, as with the resources, only on the first card of each backend.
+8. **Logs and status contain no content.** Only counts and durations: no pinyin, no recognised text, no audio.
 
-## 后果
+## Consequences
 
-- 延迟含 Gateway 这一侧的排队,比后端自己看到的处理时间长;这正是前端感受到的。要单独看后端处理时间,得由后端自报,是另一个决定。
-- "吞吐"仍然是请求数,不是字母数或音频秒数;每键耗时和语音实时率是另外两个量纲更准的指标。
-- 每键耗时量的是"一次按键调用"的耗时。当前每次调用只发一个键,所以它和按键调用的平均延迟一致,区别只是排除了选词、重置、读候选;整段重放(`call_realign`)也是逐键发的,同样计入。
-- 实时率是按键时长的近似:按住时间包含说话前后的停顿,所以音频时长可能偏长、实时率偏低;各引擎用同一个口径,横向比较仍然公平。流式引擎在说话时就在识别,松开后的等待很短,实时率会很小。
-- 一条语音要按下、轮询多次、释放,所以语音后端的"请求数"比"段数"大得多;比较引擎时看延迟和失败数,不要拿请求数当段数。
-- 只统计经 `BackendHandle::call` 的调用。`speech_level` 直接用 `tokio::time::timeout`,不在其中。
-- 验证:`gateway/src/traffic.rs` 的单元测试(窗口、速率、百分位、放弃、限频)、`gateway/tests/backends.rs` 的 `call_traffic_is_measured_by_the_gateway_and_reaches_the_client_status`、界面 `overview.rs` 的单元测试。`gateway/tests/client_voice.rs` 的 `a_finished_segment_shows_up_as_speech_traffic_in_the_backend_status`(一段语音完成后,后端状态带上语音段数、实时率和等待)。没有在真实后端上长时间量过。
+- Latency includes queuing on the Gateway side, so it is longer than the processing time the backend sees itself; this is what the frontend feels. To look at the backend's own processing time separately, the backend must self-report, which is another decision.
+- "Throughput" is still a request count, not a count of letters or seconds of audio. Per-key time and the speech real-time factor are two other metrics with more suitable units.
+- Per-key time measures the duration of one key call. Each call currently sends one key, so it matches the average latency of key calls; the only difference is that candidate selection, reset, and candidate reads are excluded. A full replay (`call_realign`) also sends keys one at a time, and it is counted too.
+- The real-time factor is an approximation based on key-hold time. The hold time includes the pauses before and after speaking, so the audio duration may be overestimated and the factor underestimated. All engines use the same measure, so horizontal comparison is still fair. A streaming engine recognises while the person is still speaking, so its wait after release is short and its factor will be very small.
+- A voice segment involves a press, several polls, and a release, so the "request count" of a speech backend is much larger than its "segment count". When comparing engines, look at latency and failure counts, not at request counts as if they were segment counts.
+- Only calls that go through `BackendHandle::call` are counted. `speech_level` uses `tokio::time::timeout` directly and is not included.
+- Verification: the unit tests in `gateway/src/traffic.rs` (window, rate, percentiles, abandonment, rate limiting); `call_traffic_is_measured_by_the_gateway_and_reaches_the_client_status` in `gateway/tests/backends.rs`; the unit tests of `overview.rs` in the UI; and `a_finished_segment_shows_up_as_speech_traffic_in_the_backend_status` in `gateway/tests/client_voice.rs` (after a speech segment completes, the backend status carries the segment count, real-time factor, and wait). Not measured over long periods on real backends.

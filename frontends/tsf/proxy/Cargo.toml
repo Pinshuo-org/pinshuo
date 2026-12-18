@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-tsf-proxy"
-description = "pinshuo-tsf 的 Rust 代理进程:管道服务端加拼音状态机,经 gRPC 连 Gateway(决策 0015 的代理一侧)。"
+description = "Rust proxy process for pinshuo-tsf: pipe server plus pinyin state machine, connects to the Gateway via gRPC (the proxy side of decision 0015)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,9 +18,9 @@ path = "src/main.rs"
 pinshuo-tsf-ipc = { path = "../ipc" }
 pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
 pinshuo-symbols = { path = "../../../crates/pinshuo-symbols" }
-# 界面辅助进程客户端和候选卡片视图与 Linux 前端共用(决策 0020)。
+# The UI helper process client and the candidate card view are shared with the Linux frontend (decision 0020).
 pinshuo-frontend-core = { path = "../../core" }
-# 版本与根工作区的 [workspace.dependencies] 一致;不启用 TLS,只连 127.0.0.1 明文。
+# Version matches the root workspace's [workspace.dependencies]; TLS not enabled, connects to 127.0.0.1 in plain text only.
 tonic = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }

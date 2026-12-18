@@ -1,6 +1,6 @@
-//! 一条连接的状态和协议处理。对应 C++ proxy-server.cpp 里的 `Connection`。
+//! State and protocol handling for one connection. Corresponds to `Connection` in the C++ proxy-server.cpp.
 //!
-//! 所有方法都只在主循环的线程上调用(读线程只负责把帧投递过去)。
+//! All methods are only called on the main loop thread (the reader thread only hands frames over).
 
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
@@ -22,23 +22,23 @@ use crate::server::Job;
 use crate::transport::FrameWriter;
 use crate::ui::LoopHost;
 
-/// 一个请求处理期间收集的效果,在回 `KeyReply` 之前一并发出。
+/// Effects collected while handling one request, sent together before replying with `KeyReply`.
 struct Effect {
     is_render: bool,
     frame: Vec<u8>,
 }
 
-/// 把控制器的 `render`、`commit` 收集成待发的帧,并把同样的状态交给候选卡片(界面辅助进程)。
+/// Collects the controller's `render` and `commit` into frames to send, and hands the same state to the candidate card (UI helper process).
 ///
-/// 候选卡片的规则在前端核心的 `CardView` 里(与 Linux 前端共用):辅助进程确认显示了卡片之后,
-/// 系统自带的预编辑和候选窗才让位(`helper_showing`);没确认、超时、失败、断流都回到系统界面。
-/// 让位和回退都经 `Render` 帧里的 `card` 标志告诉 DLL。
+/// The candidate card rules live in the frontend core's `CardView` (shared with the Linux frontend): only after the helper process confirms the card is shown
+/// does the system's own preedit and candidate window yield (`helper_showing`); if not confirmed, on timeout, failure or stream loss, it falls back to the system UI.
+/// Both yielding and falling back are reported to the DLL through the `card` flag in the `Render` frame.
 pub struct EffectBuffer {
     effects: Vec<Effect>,
     card: Option<CardView>,
-    /// DLL 最近一次报告的光标矩形(屏幕物理像素)。
+    /// The caret rectangle (screen physical pixels) last reported by the DLL.
     caret: Option<CaretRect>,
-    /// 这一次请求里上屏的文字,交给卡片接到累计行后面。
+    /// Text committed during this request, handed to the card to append to the running line.
     pending_commit: String,
     last_view: PinyinView,
 }
@@ -58,7 +58,7 @@ impl EffectBuffer {
         EffectBuffer { card: Some(card), ..Self::default() }
     }
 
-    /// 一次请求处理完:上屏了文字却没有重画(例如符号键直接上屏)就结束这一轮连续输入,累计行清空。
+    /// Request handling finished: if text was committed without a redraw (e.g. a symbol key committed directly), this ends the current run of continuous input and clears the running line.
     fn finish_request(&mut self) {
         if !self.pending_commit.is_empty() {
             self.pending_commit.clear();
@@ -68,7 +68,7 @@ impl EffectBuffer {
         }
     }
 
-    /// 卡片的显示状态变了:按当前状态重画系统界面(让位或回退)。
+    /// The card's display state changed: redraw the system UI according to the current state (yield or fall back).
     fn redraw(&mut self) {
         let view = self.last_view.clone();
         self.draw_system(&view);
@@ -78,7 +78,7 @@ impl EffectBuffer {
         self.last_view.composing
     }
 
-    /// 辅助进程在组合开始之后才连上:把当前组合再交给卡片一次(不改变累计行),并按结果重画系统界面。
+    /// The helper process connected after composition had started: hand the current composition to the card once more (the running line is unchanged), and redraw the system UI according to the result.
     fn reshow_card(&mut self) {
         let view = self.last_view.clone();
         if let Some(card) = &self.card {
@@ -117,7 +117,7 @@ impl EffectBuffer {
         };
         let frame = encode_render(&state);
         match self.effects.last_mut() {
-            // 同一次请求里连续的多次重画只留最后一次
+            // Of several redraws in one request, only the last is kept
             Some(last) if last.is_render => last.frame = frame,
             _ => self.effects.push(Effect { is_render: true, frame }),
         }
@@ -130,7 +130,7 @@ impl PinyinHost for EffectBuffer {
         self.last_view = view.clone();
         if let Some(card) = &self.card {
             if first {
-                card.warm_up(); // 第一次组合:让辅助进程开始连接,不阻塞
+                card.warm_up(); // First composition: have the helper process start connecting, without blocking
             }
             let committed = std::mem::take(&mut self.pending_commit);
             let core = CoreView { composing: view.composing, preedit: view.preedit.clone(), cursor: view.cursor, page: view.page.clone(), system_ui: true, segments: Vec::new() };
@@ -162,29 +162,29 @@ pub struct Connection {
     symbols: SymbolSource,
     ui: Option<(Rc<LoopHost>, Arc<UiClient>)>,
     caret_logged: bool,
-    /// 辅助进程还没连上时,每隔一会儿看一次:连上了就把正在进行的组合再画成卡片。
+    /// While the helper process has not connected yet, check every so often: once connected, redraw the ongoing composition as a card.
     helper_wait: Option<(pinshuo_frontend_core::host::TimerHandle, u32)>,
     closed: bool,
 }
 
 impl Connection {
-    /// `jobs` 是主循环的投递口:拼音事件流在后台线程收到事件后,经它把事件交回主循环(`handle_push`)。
+    /// `jobs` is the main loop's submission port: after the pinyin event stream's background thread receives an event, it hands the event back to the main loop through this (`handle_push`).
     pub fn new(id: u64, writer: Box<dyn FrameWriter>, gateway: Arc<dyn Gateway>, jobs: Sender<Job>) -> Self {
         Connection { id, jobs, writer, gateway, pinyin: None, symbols: default_symbol_source(), ui: None, caret_logged: false, helper_wait: None, closed: false }
     }
 
-    /// 换掉符号模式的来源(默认读配置目录里的设置文件)。要在连接收到 Hello 之前调用。
+    /// Replaces the source of symbol mode (by default reads the settings file in the config directory). Must be called before the connection receives Hello.
     pub fn set_symbol_source(&mut self, source: SymbolSource) {
         self.symbols = source;
     }
 
-    /// 接上界面辅助进程(候选卡片、悬浮工具栏)。要在收到 Hello 之前调用。
+    /// Attaches the UI helper process (candidate card, floating toolbar). Must be called before receiving Hello.
     pub fn set_ui(&mut self, host: Rc<LoopHost>, ui: Arc<UiClient>) {
         self.ui = Some((host, ui));
     }
 
-    /// 第一次组合时辅助进程可能还在启动(Qt 冷启动要几秒):没连上就每 400 毫秒看一次,最多 40 次,
-    /// 连上而组合还在,就把它画成卡片。
+    /// On the first composition the helper process may still be starting (Qt cold start takes several seconds): if not connected, check every 400 ms, up to 40 times,
+    /// and if connected while composing, draw the composition as a card.
     fn watch_helper(&mut self, tries: u32) {
         let Some((host, ui)) = self.ui.clone() else { return };
         let composing = self.pinyin.as_ref().is_some_and(|p| p.host().composing());
@@ -199,7 +199,7 @@ impl Connection {
         self.helper_wait = Some((handle, tries));
     }
 
-    /// 主循环的定时到了(见 `watch_helper`)。
+    /// The main loop's timer fired (see `watch_helper`).
     pub fn helper_poll(&mut self, tries: u32) {
         if self.closed {
             return;
@@ -217,7 +217,7 @@ impl Connection {
         }
     }
 
-    /// 候选卡片的显示状态变了(确认显示、超时、失败、断流):按新状态重画系统界面,推给 DLL。
+    /// The candidate card's display state changed (display confirmed, timed out, failed, stream lost): redraw the system UI according to the new state and push it to the DLL.
     pub fn redraw(&mut self) {
         if self.closed {
             return;
@@ -227,8 +227,8 @@ impl Connection {
         self.flush_effects();
     }
 
-    /// 主循环收到拼音事件流推来的事件:交给控制器,把由此产生的画面(预编辑和候选)主动发给 DLL。
-    /// 这是没有请求在等的推送:只发 Render,不发 KeyReply。
+    /// The main loop received an event pushed by the pinyin event stream: hand it to the controller and proactively send the resulting screen (preedit and candidates) to the DLL.
+    /// This is a push with no request waiting: send only Render, not KeyReply.
     pub fn handle_push(&mut self, session_id: &str, push: PinyinPush) {
         if self.closed {
             return;
@@ -254,7 +254,7 @@ impl Connection {
         match msg {
             Msg::Hello => {
                 let version = r.u32();
-                r.u64(); // 实例号:只给日志用,这里不记
+                r.u64(); // Instance number: for logs only, not recorded here
                 r.u32();
                 if !r.ok() || version != PROTOCOL_VERSION {
                     self.warn("hello: protocol mismatch");
@@ -277,7 +277,7 @@ impl Connection {
             Msg::Focus => {
                 let focus_in = r.u8() != 0;
                 if let Some(p) = self.pinyin.as_mut() {
-                    // 焦点进来:拼说成为当前输入法,悬浮工具栏显示;出去:放手会话,工具栏收起(去抖在辅助进程里)。
+                    // Focus came in: Pinshuo becomes the current IME and the floating toolbar shows; focus went out: release the session and the toolbar hides (debouncing is done in the helper process).
                     p.host_mut().set_toolbar_active(focus_in);
                     if !focus_in {
                         p.release();
@@ -294,12 +294,12 @@ impl Connection {
             Msg::PickRow => {
                 let row = r.u32();
                 if let (Some(p), true) = (self.pinyin.as_mut(), r.ok()) {
-                    p.pick_row(row as i32 as i64); // C++ 是 static_cast<int>:超大的值变负数,同样被忽略
+                    p.pick_row(row as i32 as i64); // C++ uses static_cast<int>: huge values become negative and are likewise ignored
                 }
                 self.reply_and_flush(true);
             }
             Msg::Caret => {
-                // 光标矩形(屏幕物理像素)给候选卡片摆位置用;按协议不回应。
+                // Caret rectangle (screen physical pixels) for the candidate card to position itself; the protocol does not reply to it.
                 let (x, y, w, h) = (r.i32(), r.i32(), r.i32(), r.i32());
                 let first_caret = !std::mem::replace(&mut self.caret_logged, true);
                 if let (Some(p), true) = (self.pinyin.as_mut(), r.ok()) {
@@ -310,7 +310,7 @@ impl Connection {
                 }
             }
             Msg::Bye => self.close_now(),
-            // 代理方向的消息类型从 DLL 一侧发来:协议错误
+            // A proxy-direction message type arrived from the DLL side: protocol error
             Msg::HelloAck | Msg::Render | Msg::Commit | Msg::KeyReply => {
                 self.warn("unknown message type");
                 self.close_now();
@@ -318,13 +318,13 @@ impl Connection {
         }
     }
 
-    /// 先放手拼音一侧(组合中先 PinyinReset,再 CloseSession),再关管道。可重复调用。
+    /// Releases the pinyin side first (during composition: PinyinReset, then CloseSession), then closes the pipe. Can be called repeatedly.
     pub fn close_now(&mut self) {
         if self.closed {
             return;
         }
         self.closed = true;
-        self.pinyin = None; // PinyinController 的 Drop:Reset(若在组合)然后 CloseSession
+        self.pinyin = None; // PinyinController's Drop: Reset (if composing), then CloseSession
         self.writer.shutdown();
     }
 
@@ -356,7 +356,7 @@ impl Connection {
 
     fn would_eat(&self, keysym: u32) -> bool {
         let composing = self.pinyin.as_ref().is_some_and(|p| p.composing());
-        // 没有组合时,符号键按设置会被转换(没有虚拟键也行:`!`、`?` 要 Shift)。
+        // With no composition, symbol keys are converted according to the settings (works without a virtual key too: `!` and `?` need Shift).
         if !composing && self.pinyin.as_ref().is_some_and(|p| p.would_convert_symbol(keysym)) {
             return true;
         }
@@ -367,14 +367,14 @@ impl Connection {
         if self.pinyin.as_ref().is_some_and(|p| p.composing()) {
             return true;
         }
-        (b'A' as u32..=b'Z' as u32).contains(&vk) // 没有组合时只有字母开始组合
+        (b'A' as u32..=b'Z' as u32).contains(&vk) // Without a composition, only letters start one
     }
 
     fn on_key(&mut self, keysym: u32, mods: u32, release: bool, probe: bool) -> bool {
         if release {
             return false;
         }
-        // 带 Ctrl、Alt、Super 的键交还应用;带 Shift 的键也交还,除非是符号(`!`、`?`、`(`:全角/半角、中文标点的转换要看到它们)。
+        // Keys with Ctrl, Alt or Super are handed back to the application; keys with Shift are too, unless they are symbols (`!`, `?`, `(`: full-width/half-width and Chinese punctuation conversion must see them).
         if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
         }

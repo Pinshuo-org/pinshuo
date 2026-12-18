@@ -1,31 +1,31 @@
-# 构建上下文排除项(podman build 优先读取本文件,其次 .dockerignore)。
-# 构建产物、版本库、运行数据和用户个人文件不进上下文,避免把 target/ 或 Wine 前缀送进构建。
+# Build context exclusions (podman build reads this file first, then .dockerignore).
+# Build output, the version repository, runtime data and users' personal files stay out of the context, so target/ or Wine prefixes are never sent to the build.
 
-# 版本库与 Saga/monospec 记录
+# Version repository and Saga/monospec records
 .git
 .hagicode
 
-# Cargo 构建产物(构建在容器里做,宿主机的 target/ 不能进上下文)
+# Cargo build output (the build runs in the container; the host target/ must not enter the context)
 target
 **/target
 
-# 构建输出
+# Build output
 build
 **/build
 
-# 运行数据(前缀、socket、日志、词库等不属于仓库)
+# Runtime data (prefixes, sockets, logs, vocabularies and so on are not part of the repository)
 runtime
-# Wine 前缀(backends/baidu、qqpinyin、wetype 各约 2 GB):它们被 .gitignore 忽略,但不在上面几项里,
-# 不排除的话 `podman build` 会把它们整个复制进构建上下文,把磁盘写满(2026-12-10 就这样失败过)。
-# 只匹配名字正好是 prefix 的目录;`install-prefix.sh` 这类脚本不受影响。
+# Wine prefixes (backends/baidu, qqpinyin and wetype are about 2 GB each): they are ignored by .gitignore but not covered by the entries above,
+# so without this exclusion `podman build` would copy them whole into the build context and fill the disk (this failed that way on 2026-12-10).
+# Matches only directories named exactly prefix; scripts such as `install-prefix.sh` are not affected.
 **/prefix
 **/*.sock
 **/*.log
 **/.DS_Store
 
-# 前端原生代码不进上下文(fcitx5 插件、ibus 引擎在各自的 podman 测试容器里构建)。
-# 但根 Cargo.toml 的工作区成员里有 frontends 下的 Rust crate,cargo 加载工作区时要读到它们的清单和源码,
-# 所以这几个目录要放行,否则 Gateway 和各后端镜像的 `cargo build` 在加载工作区时就失败。
+# Frontend native code stays out of the context (the fcitx5 plugin and ibus engine are built in their own podman test containers).
+# But the Rust crates under frontends are members of the root Cargo.toml workspace; cargo reads their manifests and sources when it loads the workspace,
+# so these directories are kept, otherwise `cargo build` in the Gateway and backend images fails while loading the workspace.
 frontends/*
 !frontends/core
 !frontends/ibus
@@ -34,6 +34,6 @@ frontends/fcitx5/*
 !frontends/fcitx5/core
 !frontends/fcitx5/fake-gateway
 
-# 记录中心的页面依赖和构建产物(容器里自己装、自己建,宿主的不能进上下文)
+# Page dependencies and build output of the records center (installed and built inside the container; host copies must not enter the context)
 **/node_modules
 records/web/dist

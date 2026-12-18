@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-healthcheck"
-description = "容器健康检查程序:连上后端的 Unix socket 调 GetHealth,按状态给出退出码;也能只检查 socket 是否可连(Gateway 用)。"
+description = "Container health-check program: connects to the backend's Unix socket, calls GetHealth, and exits with a code based on the status; it can also only check whether the socket is connectable (used by the Gateway)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

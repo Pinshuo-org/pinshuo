@@ -1,15 +1,15 @@
-//! 自动登记(决策 0029、0035):扫描一个目录里的后端套接字,读各自的声明,把答复了的后端登记进登记表。
+//! Automatic registration (decisions 0029, 0035): scans the backend sockets in a directory, reads each one's declaration, and registers the backends that answered into the registry.
 //!
-//! 候选规则:目录里的 `<id>.sock`(必须是套接字、id 合法、不是 Gateway 自己监听的那个)。同 id 的 `[[backend]]`
-//! 已经写了,以它为准,这个套接字不再登记。每个候选探测一次:连上、读声明、断开。没有答复或没有声明能力的被跳过
-//! 并记下原因;答复了的登记,包括协议不兼容的(托盘显示不兼容,而不是装作不存在)。
+//! Candidate rule: `<id>.sock` in the directory (it must be a socket, have a valid id, and not be the one the Gateway itself listens on). If a `[[backend]]` with the same id
+//! is already written, it takes precedence and this socket is not registered. Each candidate is probed once: connect, read the declaration, disconnect. Candidates that do not answer, or declare no capability, are skipped
+//! with the reason recorded. Those that answered are registered, including protocol-incompatible ones (the tray shows them as incompatible rather than pretending they do not exist).
 //!
-//! 两个时机:
-//! - 启动时 [`expand`] 扫一次,把答复了的登记进配置。它不再把引擎列表写进配置:列表由
-//!   [`crate::route::engine_list`] 按登记表推导(决策 0035)。
-//! - 启动后 [`rescan`] 按 `gateway.discover_interval_ms` 周期重扫。只探测还没登记的候选;答复且声明了能力的追加登记,
-//!   并启动它的监督任务。已登记的后端不移除、不换位置;套接字消失后后端保留,显示不可用。
-//!   只在状态变化时记日志,所以一个一直不答复的旧套接字文件只记一行。
+//! Two moments:
+//! - At startup, [`expand`] scans once and registers the ones that answered into the config. It no longer writes engine lists into the config: the lists are
+//!   derived from the registry by [`crate::route::engine_list`] (decision 0035).
+//! - After startup, [`rescan`] rescans periodically per `gateway.discover_interval_ms`. It probes only candidates not yet registered; those that answer and declare a capability are added to the registry,
+//!   and their supervision task is started. Registered backends are not removed or moved; when a socket disappears, the backend is kept and shown as unavailable.
+//!   The log is written only on state changes, so an old socket file that never answers logs just one line.
 
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::FileTypeExt;
@@ -26,47 +26,47 @@ use crate::config::{BackendAddress, BackendConfig, ConfigError, GatewayConfig, v
 use crate::gateway::{spawn_into, Inner, TaskList};
 use crate::status::Hosting;
 
-/// 自动登记做了什么。启动时用来写日志,和测试用。里面只有后端 id、地址和原因,没有输入内容。
+/// What automatic registration did. Used to write the log at startup, and by tests. It holds only backend ids, addresses and reasons, never input content.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoveryReport {
-    /// 扫描的目录。没开自动登记时为空。
+    /// The directory scanned. Empty when automatic registration is off.
     pub directory: Option<PathBuf>,
-    /// 启动时新登记的后端 id(不含 `[[backend]]` 里手写的)。
+    /// Backend ids newly registered at startup (not including those written by hand in `[[backend]]`).
     pub registered: Vec<String>,
-    /// 目录里被跳过的套接字和原因(没有答复、没声明任何能力)。
+    /// Sockets in the directory that were skipped, and the reasons (no answer, or no declared capabilities).
     pub skipped: Vec<(String, String)>,
-    /// 启动那一刻推导出的 `speech_engines`。开了自动登记且没写列表时为 `Some`;写了列表或没开自动登记时为 `None`。
-    /// 之后登记的后端不改这里,此刻的列表用 `Gateway::engine_list`。
+    /// The `speech_engines` derived at the moment of startup. `Some` when automatic registration is on and no list is written; `None` when a list is written or automatic registration is off.
+    /// Backends registered later do not change this; the current list comes from `Gateway::engine_list`.
     pub speech_engines: Option<Vec<String>>,
-    /// 启动那一刻推导出的 `pinyin_engines`。规则同 `speech_engines`。
+    /// The `pinyin_engines` derived at the moment of startup. Same rules as `speech_engines`.
     pub pinyin_engines: Option<Vec<String>>,
 }
 
-/// 一个探测对象。
+/// One probe target.
 struct Target {
     id: String,
     address: BackendAddress,
 }
 
-/// 探测的结果。
+/// Result of a probe.
 struct Probed {
     id: String,
     address: BackendAddress,
     answer: Result<GetCapabilitiesResponse, String>,
 }
 
-/// 周期重扫的设置。只有写了 `discover` 且 `discover_interval_ms > 0` 时才有,见 [`rescan_settings`]。
+/// Settings for periodic rescan. Present only when `discover` is written and `discover_interval_ms > 0`; see [`rescan_settings`].
 #[derive(Debug, Clone)]
 pub(crate) struct RescanSettings {
     pub directory: PathBuf,
-    /// Gateway 自己监听的套接字(前端服务和决策导出),扫描时跳过。
+    /// The sockets the Gateway itself listens on (the frontend service and decision export); skipped when scanning.
     pub own_sockets: Vec<PathBuf>,
     pub hosting: Option<Hosting>,
     pub probe_timeout: Duration,
     pub interval: Duration,
 }
 
-/// 从配置取周期重扫的设置。没开自动登记,或间隔为 0(关闭周期重扫)时为 `None`。
+/// Reads the periodic-rescan settings from the config. `None` when automatic registration is off, or when the interval is 0 (periodic rescan disabled).
 pub(crate) fn rescan_settings(config: &GatewayConfig) -> Option<RescanSettings> {
     let directory = config.gateway.discover.as_ref()?;
     if config.gateway.discover_interval_ms == 0 {
@@ -81,7 +81,7 @@ pub(crate) fn rescan_settings(config: &GatewayConfig) -> Option<RescanSettings> 
     })
 }
 
-/// Gateway 自己监听的 Unix 套接字(扫描时要跳过):前端服务,以及放在同一目录里的决策导出(决策 0049)。监听 TCP 的没有。
+/// The Unix sockets the Gateway itself listens on (to be skipped when scanning): the frontend service, and the decision export placed in the same directory (decision 0049). TCP listeners are not included.
 fn own_sockets(config: &GatewayConfig) -> Vec<PathBuf> {
     [Some(&config.gateway.listen), config.gateway.export_listen.as_ref()]
         .into_iter()
@@ -93,7 +93,7 @@ fn own_sockets(config: &GatewayConfig) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 启动时的自动登记:返回登记了答复的后端的配置和报告。
+/// Automatic registration at startup: returns the config and report of the backends that answered and were registered.
 pub(crate) async fn expand(
     mut config: GatewayConfig,
 ) -> Result<(GatewayConfig, DiscoveryReport), ConfigError> {
@@ -104,7 +104,7 @@ pub(crate) async fn expand(
     let limit = Duration::from_millis(config.gateway.discover_timeout_ms);
     let hosting = config.gateway.discover_hosting;
 
-    // 只探测还没有手写登记的候选;手写的不需要知道它声明了什么,列表由登记表推导。
+    // Probe only candidates not yet written by hand; hand-written ones need not be probed for what they declare, since the list is derived from the registry.
     let configured: HashSet<String> = config.backend.iter().map(|b| b.id.clone()).collect();
     let targets: Vec<Target> = scan(&directory, &own_sockets(&config))?
         .into_iter()
@@ -125,12 +125,12 @@ pub(crate) async fn expand(
             Err(reason) => report.skipped.push((probed.id.clone(), reason.clone())),
             Ok(response) if !declares_anything(response) => report
                 .skipped
-                .push((probed.id.clone(), "声明里没有拼音或语音能力".to_string())),
+                .push((probed.id.clone(), "declaration has no pinyin or speech capability".to_string())),
             Ok(_) => {}
         }
     }
 
-    // 登记答复了的候选。探测结果按 id 排过序,保证登记顺序稳定。
+    // Register the candidates that answered. Probe results are sorted by id, so the registration order is stable.
     for probed in &answered {
         let Ok(response) = &probed.answer else { continue };
         if !declares_anything(response) {
@@ -149,7 +149,7 @@ pub(crate) async fn expand(
         return Err(ConfigError::Invalid {
             field: "gateway.discover".to_string(),
             message: format!(
-                "目录 {} 里没有后端答复,也没有写 [[backend]]({})",
+                "directory {} has no answering backend, and no [[backend]] is written ({})",
                 directory.display(),
                 describe_skipped(&report.skipped)
             ),
@@ -159,10 +159,10 @@ pub(crate) async fn expand(
     Ok((config, report))
 }
 
-/// 周期重扫循环(决策 0035)。每次扫描结束后等 `interval` 再扫,所以扫描不会重叠。
+/// Periodic rescan loop (decision 0035). After each scan ends it waits `interval` before scanning again, so scans never overlap.
 ///
-/// 每个候选的状态记在 `seen` 里,只在状态变化时记日志(见 [`note`] 和 [`after_scan`])。
-/// 登记的后端保留在登记表里,套接字消失时只是显示不可用,套接字回来时不会再登记一次。
+/// The state of each candidate is kept in `seen`, and the log is written only on state changes (see [`note`] and [`after_scan`]).
+/// Registered backends stay in the registry; when a socket disappears the backend merely shows as unavailable, and when the socket comes back it is not registered again.
 pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanSettings) {
     let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
     let mut scan_failure: Option<String> = None;
@@ -175,31 +175,31 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                 found
             }
             Err(error) => {
-                // 运行中目录读不了不致命,下次再试;同样的原因只记一次。
+                // Failing to read the directory while running is not fatal: try again next time; the same reason is logged only once.
                 let text = error.to_string();
                 if scan_failure.as_deref() != Some(text.as_str()) {
-                    eprintln!("周期重扫失败,下次再试:{text}");
+                    eprintln!("periodic rescan failed, will retry: {text}");
                     scan_failure = Some(text);
                 }
                 continue;
             }
         };
 
-        // 自己登记过的后端:套接字消失或回来时记一次。
+        // Backends it registered itself: log once when the socket disappears or comes back.
         let present: HashSet<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
         for (id, state) in seen.iter_mut() {
             if let Some(next) = after_scan(*state, present.contains(id.as_str())) {
                 *state = next;
                 match next {
                     Seen::SocketGone => eprintln!(
-                        "后端 {id} 的套接字不见了:登记保留,显示为不可用,会继续重连"
+                        "backend {id}'s socket is gone: registration kept, shown as unavailable, will keep reconnecting"
                     ),
-                    _ => eprintln!("后端 {id} 的套接字回来了"),
+                    _ => eprintln!("backend {id}'s socket came back"),
                 }
             }
         }
 
-        // 还没登记的候选:探测。已登记的不再探测(它们的监督任务自己重连)。
+        // Candidates not yet registered: probe. Registered ones are not probed again (their supervision tasks reconnect on their own).
         let registered: HashSet<String> = inner.lock().iter().map(|slot| slot.id.clone()).collect();
         let targets: Vec<Target> = found
             .iter()
@@ -214,7 +214,7 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                 Err(reason) => {
                     if note(&mut seen, &probed.id, Seen::Unanswered) {
                         eprintln!(
-                            "自动登记:套接字 {} 还没有答复,之后的扫描会再试:{reason}",
+                            "auto-registration: socket {} has not answered yet, later scans will try again: {reason}",
                             probed.id
                         );
                     }
@@ -222,7 +222,7 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                 Ok(response) if !declares_anything(response) => {
                     if note(&mut seen, &probed.id, Seen::NoCapability) {
                         eprintln!(
-                            "自动登记:套接字 {} 答复了,但没有声明拼音或语音能力,之后的扫描会再试",
+                            "auto-registration: socket {} answered but declares no pinyin or speech capability; later scans will try again",
                             probed.id
                         );
                     }
@@ -236,8 +236,8 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
                         continue;
                     };
                     note(&mut seen, &probed.id, Seen::Registered);
-                    eprintln!("自动登记:后端 {} 已登记,开始连接", probed.id);
-                    // 没人等它的第一次尝试结果,所以接收端直接丢掉。
+                    eprintln!("auto-registration: backend {} registered, connecting", probed.id);
+                    // Nobody is waiting for the result of its first attempt, so the receiver is simply dropped.
                     let (ready, _) = oneshot::channel();
                     spawn_into(&inner, &tasks, backend::supervise(inner.clone(), index, ready));
                 }
@@ -246,26 +246,26 @@ pub(crate) async fn rescan(inner: Arc<Inner>, tasks: TaskList, settings: RescanS
     }
 }
 
-/// 周期重扫记住的一个候选的状态。
+/// The state of one candidate, remembered by the periodic rescan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seen {
-    /// 有套接字,但探测没有答复。
+    /// Has a socket, but the probe got no answer.
     Unanswered,
-    /// 答复了,但没有声明任何能力。
+    /// Answered, but declared no capability at all.
     NoCapability,
-    /// 已登记,套接字在。
+    /// Registered; socket present.
     Registered,
-    /// 已登记,套接字文件不见了。登记保留。
+    /// Registered; socket file gone. Registration kept.
     SocketGone,
 }
 
-/// 记下一个候选的新状态。状态变了返回 `true`(要记日志),没变返回 `false`。
+/// Records the new state of one candidate. Returns `true` if the state changed (a log line is due), `false` if it did not change.
 pub(crate) fn note(seen: &mut BTreeMap<String, Seen>, id: &str, now: Seen) -> bool {
     seen.insert(id.to_string(), now) != Some(now)
 }
 
-/// 一次扫描之后,已登记的候选的状态变化:套接字不见了记为 `SocketGone`,回来了记回 `Registered`。
-/// 其他情况不变,返回 `None`。
+/// After a scan, the state changes of registered candidates: a missing socket is recorded as `SocketGone`, and a returning one as `Registered` again.
+/// Other cases do not change and return `None`.
 pub(crate) fn after_scan(state: Seen, present: bool) -> Option<Seen> {
     match (state, present) {
         (Seen::Registered, false) => Some(Seen::SocketGone),
@@ -276,7 +276,7 @@ pub(crate) fn after_scan(state: Seen, present: bool) -> Option<Seen> {
 
 fn describe_skipped(skipped: &[(String, String)]) -> String {
     if skipped.is_empty() {
-        "目录里没有 <id>.sock 套接字".to_string()
+        "no <id>.sock socket in the directory".to_string()
     } else {
         skipped
             .iter()
@@ -286,12 +286,12 @@ fn describe_skipped(skipped: &[(String, String)]) -> String {
     }
 }
 
-/// 扫描目录,返回 `(id, 套接字路径)`,按 id 排序。
-/// 只收文件类型是套接字、扩展名是 `.sock`、文件名主干是合法后端 id 的条目;`skip` 是 Gateway 自己监听的那些。
+/// Scans the directory and returns `(id, socket path)`, sorted by id.
+/// Accepts only entries whose file type is socket, whose extension is `.sock`, and whose stem is a valid backend id; `skip` holds those the Gateway itself listens on.
 fn scan(directory: &Path, skip: &[PathBuf]) -> Result<Vec<(String, PathBuf)>, ConfigError> {
     let entries = std::fs::read_dir(directory).map_err(|source| ConfigError::Invalid {
         field: "gateway.discover".to_string(),
-        message: format!("读取目录 {} 失败:{source}", directory.display()),
+        message: format!("failed to read directory {}: {source}", directory.display()),
     })?;
     let mut found = Vec::new();
     for entry in entries.flatten() {
@@ -317,7 +317,7 @@ fn scan(directory: &Path, skip: &[PathBuf]) -> Result<Vec<(String, PathBuf)>, Co
     Ok(found)
 }
 
-/// 并发探测。结果按 id 排序,和探测完成的先后无关。
+/// Probes concurrently. Results are sorted by id, regardless of the order in which the probes complete.
 async fn probe_all(targets: Vec<Target>, limit: Duration) -> Vec<Probed> {
     let mut set = JoinSet::new();
     for target in targets {
@@ -334,7 +334,7 @@ async fn probe_all(targets: Vec<Target>, limit: Duration) -> Vec<Probed> {
     }
     let mut results = Vec::new();
     while let Some(joined) = set.join_next().await {
-        // 探测任务只会因为被取消或 panic 而失败;那样这个后端就当作没有答复,不拖垮启动。
+        // A probe task can only fail by being cancelled or panicking; then that backend is treated as not having answered, so it does not block startup.
         if let Ok(probed) = joined {
             results.push(probed);
         }
@@ -385,13 +385,13 @@ mod tests {
     fn the_state_table_logs_only_when_a_candidate_changes_state() {
         let mut seen = BTreeMap::new();
         let mut logged = Vec::new();
-        // 一个套接字文件一直不答复:第一次记,之后每次扫描都不记。
+        // A socket file that never answers: logged the first time, not on every scan after.
         for _ in 0..3 {
             logged.push(note(&mut seen, "stale", Seen::Unanswered));
         }
-        // 后来它答复了:记一次登记。
+        // It answered later: log the registration once.
         logged.push(note(&mut seen, "stale", Seen::Registered));
-        // 登记之后套接字不见了、又回来:只在变化时记。
+        // Registered, then the socket disappeared and came back: log only on changes.
         for present in [true, false, false, true, true] {
             let next = after_scan(seen["stale"], present);
             if let Some(next) = next {
@@ -401,11 +401,11 @@ mod tests {
                 logged.push(false);
             }
         }
-        // 前三次未答复:1 次记。登记:记。之后套接字在、不见、不见、回来、回来:只有"不见"和"回来"记。
+        // First three unanswered: logged once. Registration: logged. Afterwards socket present, gone, gone, back, back: only "gone" and "back" are logged.
         assert_eq!(
             logged,
             [true, false, false, true, false, true, false, true, false],
-            "只有状态变化那几步记日志"
+            "only the steps where the state changes log"
         );
         assert_eq!(seen["stale"], Seen::Registered);
     }

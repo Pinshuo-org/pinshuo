@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-backend-asr"
-description = "拼说语音适配后端:把 taijie-ime 一族的语音识别服务(讯飞、本地 SenseVoice、Azure、Qwen3、Fun-ASR 等,socket 上的 JSON 行接口)按引擎协议暴露为只有语音能力的后端。"
+description = "Pinshuo speech adapter backend: exposes the taijie-ime family of speech recognition services (iFlytek, local SenseVoice, Azure, Qwen3, Fun-ASR, etc., with a JSON-line socket interface) as speech-only backends over the engine protocol."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

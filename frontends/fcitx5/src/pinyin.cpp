@@ -1,4 +1,4 @@
-// 拼音插件 pinshuo:fcitx5 的 InputMethodEngineV2(Category=InputMethod 的插件必须是它,否则 fcitx5 5.1.23 在 listInputMethods 上段错误)。
+// Pinyin plugin pinshuo: the InputMethodEngineV2 of fcitx5 (a plugin with Category=InputMethod must be this type, otherwise fcitx5 5.1.23 segfaults in listInputMethods).
 #include <fcitx/action.h>
 #include <fcitx/event.h>
 #include <fcitx/addonfactory.h>
@@ -22,7 +22,7 @@ public:
             pinshuo_pinyin_caret_moved(pinyin(static_cast<fcitx::InputContextEvent &>(e).inputContext()));
         });
         if (pinshuo_context_enabled()) {
-            // 输入上下文(决策 0022):周围文字变了就更新。内容不进日志。
+            // Input context (decision 0022): update when the surrounding text changes. Content is not logged.
             contextWatcher_ = i->watchEvent(fcitx::EventType::InputContextSurroundingTextUpdated, fcitx::EventWatcherPhase::Default, [this](fcitx::Event &e) {
                 pushContext(static_cast<fcitx::InputContextEvent &>(e).inputContext());
             });
@@ -31,24 +31,24 @@ public:
         FCITX_INFO() << "pinshuo: loaded";
         char caps[512] = {};
         if (pinshuo_core_capabilities(core, caps, sizeof caps)) FCITX_INFO() << "pinshuo: gateway capabilities " << caps;
-        else FCITX_WARN() << "pinshuo: gateway capabilities unknown: " << caps; // 能力未知不是加载失败
+        else FCITX_WARN() << "pinshuo: gateway capabilities unknown: " << caps; // unknown capabilities are not a load failure
     }
     ~PinyinAddon() override { shell_.instance->userInterfaceManager().unregisterAction(&settings_); }
 
-    // 键事件交给核心:抬起、带 Ctrl/Alt/Super 的键、带 Shift 的非符号键、没有组合时不会被转换的非字母键由它判断(看 rawKey 的修饰键:key() 已归一化,去掉了字母的 Shift)。
+    // Key events go to the core, which decides on key release, keys with Ctrl/Alt/Super, non-symbol keys with Shift, and non-letter keys that are not converted without a composition (it reads the modifiers from rawKey: key() is normalized and drops the Shift of letters).
     void keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &e) override {
         if (pinshuo_pinyin_key(pinyin(e.inputContext()), e.key().sym(), e.rawKey().states(), e.isRelease())) e.filterAndAccept();
     }
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override {
-        e.inputContext()->statusArea().addAction(fcitx::StatusGroup::InputMethod, &settings_); // fcitx5 失焦时清空状态区,每次激活再加
+        e.inputContext()->statusArea().addAction(fcitx::StatusGroup::InputMethod, &settings_); // fcitx5 clears the status area on focus out, so add it again on each activation
         pinshuo_pinyin_set_active(pinyin(e.inputContext()), 1);
-        // 没开采集时也要推:敏感输入框要把"只有类型"的上下文交给核心(决策 0037),核心在没开采集时只认这一种。
+        // Push even when collection is off: a sensitive field must hand the "type only" context to the core (decision 0037), which accepts only that kind when collection is off.
         pushContext(e.inputContext());
     }
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_reset(pinyin(e.inputContext())); }
     void deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_set_active(pinyin(e.inputContext()), 0); }
 private:
-    // 输入框类型:密码和敏感优先(核心收到 6 只带类型,不带程序标识和文字),再看网址、邮箱、数字、终端。
+    // Field kind: password and sensitive first (the core receives 6 with the type only, no program ID and no text), then URL, email, number, terminal.
     static int fieldKind(const fcitx::InputContext *ic) {
         const auto flags = ic->capabilityFlags();
         if (flags.test(fcitx::CapabilityFlag::Password) || flags.test(fcitx::CapabilityFlag::Sensitive)) return 6;
@@ -60,17 +60,17 @@ private:
     }
     void pushContext(fcitx::InputContext *ic) {
         const int kind = fieldKind(ic);
-        // 没开采集(PINSHUO_CONTEXT)时不读程序标识和周围文字:核心只看类型。敏感输入框也不读它们。
+        // When collection (PINSHUO_CONTEXT) is off, do not read the program ID or the surrounding text: the core only looks at the type. Sensitive fields are not read either.
         const bool collect = pinshuo_context_enabled() != 0 && kind != 6;
         const auto &st = ic->surroundingText();
-        // 应用没有提供周围文字时只带程序标识。
+        // When the application provides no surrounding text, only the program ID is sent.
         const bool haveText = collect && st.isValid();
         const std::string program = collect ? ic->program() : std::string();
         pinshuo_pinyin_set_context(pinyin(ic), program.empty() ? nullptr : program.c_str(), kind, haveText ? st.text().c_str() : nullptr, haveText ? st.cursor() : 0);
     }
     PinshuoPinyin *pinyin(fcitx::InputContext *ic) { return ic->propertyFor(&factory_)->pinyin; }
 
-    Shell shell_; // 最先构造、最后销毁
+    Shell shell_; // constructed first, destroyed last
     fcitx::FactoryFor<Ic> factory_;
     fcitx::SimpleAction settings_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> watcher_;

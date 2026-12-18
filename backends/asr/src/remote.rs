@@ -1,6 +1,6 @@
-//! 与识别服务 socket 的一条连接:每条请求一行 JSON,每条应答一行 JSON。
+//! One connection to the recognition service socket: one JSON line per request, one JSON line per reply.
 //!
-//! 应答形如 `{"ok":true,"result":{...}}` 或 `{"ok":false,"error":"原因"}`。识别文字只在返回值里传递,不写日志。
+//! A reply looks like `{"ok":true,"result":{...}}` or `{"ok":false,"error":"reason"}`. Recognized text is passed only in the return value and is never logged.
 
 use std::path::Path;
 use std::time::Duration;
@@ -9,15 +9,15 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-/// 一次调用的结果。
+/// Result of one call.
 #[derive(Debug)]
 pub enum Reply {
     Ok(Value),
-    /// 服务拒绝:`error` 是服务给出的短原因,如 `speech_busy`、`unknown_session`。
+    /// Service refusal: `error` is the short reason the service gives, e.g. `speech_busy` or `unknown_session`.
     Refused(String),
 }
 
-/// 传输层的失败:连不上、断开、超时、应答不是约定的 JSON。
+/// Transport failure: cannot connect, disconnected, timed out, or the reply is not the agreed JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Broken {
     Connect,
@@ -43,12 +43,12 @@ impl Conn {
         })
     }
 
-    /// 发一条请求并读一行应答。
+    /// Send one request and read one line of reply.
     pub async fn call(&mut self, method: &str, session: Option<u64>) -> Result<Reply, Broken> {
         self.call_with(method, session, None).await
     }
 
-    /// 同 [`Conn::call`],另外带一个 `params` 字段(例如词表)。
+    /// Same as [`Conn::call`], but also carries a `params` field (e.g. a vocabulary).
     pub async fn call_with(
         &mut self,
         method: &str,

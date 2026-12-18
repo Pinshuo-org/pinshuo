@@ -1,7 +1,7 @@
-# 构建镜像:Debian 13 上的 pinshuo-ui DEB 打包。要在 Debian 系环境里才能用 dpkg-shlibdeps 算出共享库依赖。
-# 构建:frontends/ui/tests/run-in-container.sh package-deb(脚本会调用 podman build -t pinshuo-ui-deb)。
-# 基础镜像是官方 Rust 镜像(Debian 13 "trixie"):Debian 13 自带的 rustc 是 1.85,而 Cargo.lock 里的 cxx、tonic 要 1.88 以上。
-# 所以编译器不是发行版的;Qt、layer-shell-qt 和其余库仍然是 Debian 13 的包,与目标系统一致。
+# Build image: pinshuo-ui DEB packaging on Debian 13. dpkg-shlibdeps must run in a Debian-based environment to compute the shared library dependencies.
+# Build: frontends/ui/tests/run-in-container.sh package-deb (the script calls podman build -t pinshuo-ui-deb).
+# The base image is the official Rust image (Debian 13 "trixie"). The rustc shipped with Debian 13 is 1.85, but cxx and tonic in Cargo.lock need 1.88 or later.
+# So the compiler is not the distribution's; Qt, layer-shell-qt and the other libraries are still Debian 13 packages, matching the target system.
 FROM docker.io/library/rust:1-trixie
 
 RUN apt-get update \

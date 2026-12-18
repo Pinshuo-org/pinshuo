@@ -1,10 +1,10 @@
-//! C++ 薄壳(`cpp/shim.cpp`)的 FFI 声明和安全封装。
-//! 没有 libime 开发包时(`build.rs` 没打开 `pinshuo_libime`),这里只有占位:[`AVAILABLE`] 为假,
-//! [`Shim::open`] 返回错误,其余函数不会被调用。
+//! FFI declarations and safe wrapper for the C++ shim (`cpp/shim.cpp`).
+//! Without the libime development package (when `build.rs` does not enable `pinshuo_libime`), this file only has placeholders: [`AVAILABLE`] is false,
+//! and [`Shim::open`] returns an error; the other functions are never called.
 
 use std::ffi::{c_char, c_void};
 
-/// 本次构建是否链接了 libime。
+/// Whether this build links libime.
 pub const AVAILABLE: bool = cfg!(pinshuo_libime);
 
 #[cfg(pinshuo_libime)]
@@ -24,7 +24,7 @@ extern "C" {
     fn pshm_ctx_select(ctx: *mut c_void, index: usize, commit: *mut c_char, cap: usize) -> usize;
 }
 
-// 没有 libime 时的占位,让上层代码不用到处写 cfg。它们永远不会被调用到(`Shim::open` 先失败)。
+// Placeholders for builds without libime, so callers do not need cfg checks everywhere. They are never called (`Shim::open` fails first).
 #[cfg(not(pinshuo_libime))]
 mod stub {
     use std::ffi::{c_char, c_void};
@@ -45,7 +45,7 @@ mod stub {
 #[cfg(not(pinshuo_libime))]
 use stub::*;
 
-/// 读一个由 C 函数写进缓冲区的字符串。先用小缓冲区,不够按返回的长度重试。
+/// Reads a string that a C function wrote into a buffer. Tries a small buffer first, and retries with the returned length if it is too small.
 fn read_string(mut call: impl FnMut(*mut c_char, usize) -> usize) -> String {
     let mut buf = vec![0u8; 256];
     let mut need = call(buf.as_mut_ptr() as *mut c_char, buf.len());
@@ -57,31 +57,31 @@ fn read_string(mut call: impl FnMut(*mut c_char, usize) -> usize) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// 共享的 `PinyinIME`(词库和语言模型)。
+/// The shared `PinyinIME` (dictionary and language model).
 pub struct Shim {
     ime: *mut c_void,
 }
 
-// libime 不是线程安全的;使用方(`LibimeIme`)用一把锁把所有访问串行化,所以只需要能跨线程移动。
+// libime is not thread-safe; its user (`LibimeIme`) serializes all access with one lock, so it only needs to be movable across threads.
 unsafe impl Send for Shim {}
 
 impl Shim {
     pub fn open(dict_path: &str, lm_path: &str) -> Result<Self, String> {
         if !AVAILABLE {
-            return Err("本次构建没有链接 libime(缺 libime-devel、fcitx5-devel)".into());
+            return Err("this build was not linked with libime (libime-devel and fcitx5-devel are missing)".into());
         }
-        let dict = std::ffi::CString::new(dict_path).map_err(|_| "词库路径含空字符".to_string())?;
-        let lm = std::ffi::CString::new(lm_path).map_err(|_| "语言模型路径含空字符".to_string())?;
-        // SAFETY: 两个指针都是有效的、以 0 结尾的 C 字符串,调用期间存活。
+        let dict = std::ffi::CString::new(dict_path).map_err(|_| "dictionary path contains a NUL character".to_string())?;
+        let lm = std::ffi::CString::new(lm_path).map_err(|_| "language model path contains a NUL character".to_string())?;
+        // SAFETY: both pointers are valid NUL-terminated C strings that stay alive for the duration of the call.
         let ime = unsafe { pshm_ime_new(dict.as_ptr(), lm.as_ptr()) };
         if ime.is_null() {
-            return Err(format!("libime 载入失败(词库 {dict_path},语言模型 {lm_path})"));
+            return Err(format!("failed to load libime (dictionary {dict_path}, language model {lm_path})"));
         }
         Ok(Self { ime })
     }
 
     pub fn new_context(&self) -> Option<Context> {
-        // SAFETY: `self.ime` 在 `Shim` 存活期间有效。
+        // SAFETY: `self.ime` is valid for as long as the `Shim` lives.
         let ctx = unsafe { pshm_ctx_new(self.ime) };
         (!ctx.is_null()).then_some(Context { ctx })
     }
@@ -89,12 +89,12 @@ impl Shim {
 
 impl Drop for Shim {
     fn drop(&mut self) {
-        // SAFETY: 只在这里释放一次;上下文必须已先于它释放(`LibimeIme` 的字段顺序保证)。
+        // SAFETY: freed exactly once, here; contexts must already have been freed first (guaranteed by the field order of `LibimeIme`).
         unsafe { pshm_ime_free(self.ime) }
     }
 }
 
-/// 一个会话的 `PinyinContext`。必须先于创建它的 [`Shim`] 释放。
+/// One session's `PinyinContext`. Must be freed before the [`Shim`] that created it.
 pub struct Context {
     ctx: *mut c_void,
 }
@@ -103,7 +103,7 @@ unsafe impl Send for Context {}
 
 impl Context {
     pub fn type_text(&mut self, s: &str) -> bool {
-        // SAFETY: 指针和长度来自同一个 `&str`。
+        // SAFETY: the pointer and length come from the same `&str`.
         unsafe { pshm_ctx_type(self.ctx, s.as_ptr() as *const c_char, s.len()) }
     }
     pub fn backspace(&mut self) -> bool {
@@ -115,7 +115,7 @@ impl Context {
     pub fn is_empty(&mut self) -> bool {
         unsafe { pshm_ctx_empty(self.ctx) }
     }
-    /// 预编辑(已选文字加剩余拼音,音节以空格分开)和光标(UTF-8 字节偏移)。
+    /// Preedit (selected text plus remaining pinyin, syllables separated by spaces) and cursor (UTF-8 byte offset).
     pub fn preedit(&mut self) -> (String, usize) {
         let mut cursor = 0usize;
         let ctx = self.ctx;
@@ -125,7 +125,7 @@ impl Context {
     pub fn selected_len(&mut self) -> usize {
         unsafe { pshm_ctx_selected_len(self.ctx) }
     }
-    /// 最多 `limit` 个候选的文字。
+    /// Text of up to `limit` candidates.
     pub fn candidates(&mut self, limit: usize) -> Vec<String> {
         let ctx = self.ctx;
         let count = unsafe { pshm_ctx_candidate_count(ctx) }.min(limit);
@@ -133,8 +133,8 @@ impl Context {
             .map(|i| read_string(|buf, cap| unsafe { pshm_ctx_candidate(ctx, i, buf, cap) }))
             .collect()
     }
-    /// 选第 `index` 个候选。`None` 表示下标无效;`Some(None)` 是部分选词(已选部分留在上下文里);
-    /// `Some(Some(text))` 是整段选完,`text` 是上屏文字(已学习并清空)。
+    /// Selects candidate `index`. `None` means the index is invalid; `Some(None)` is a partial selection (the selected part stays in the context);
+    /// `Some(Some(text))` means the whole text is selected, and `text` is the committed text (already learned and cleared).
     pub fn select(&mut self, index: usize) -> Option<Option<String>> {
         let ctx = self.ctx;
         let mut buf = vec![0u8; 256];
@@ -146,8 +146,8 @@ impl Context {
             return Some(None);
         }
         if need > buf.len() {
-            // 整段已经选完并清空,没法重读:缓冲区按"够用"设计(256 字节放得下 80 个汉字),超出时只能截断。
-            // 实际上一次整段选词的文字不会这么长(libime 的句子长度上限默认 20 个词)。
+            // Once the whole text is selected it is cleared and cannot be read again: the buffer is sized to be enough (256 bytes hold 80 CJK characters); beyond that it can only be truncated.
+            // In practice the text of one whole-text selection is never this long (libime's default sentence length limit is 20 words).
             need = buf.len();
         }
         buf.truncate(need);

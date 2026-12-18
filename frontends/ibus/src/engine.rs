@@ -1,11 +1,11 @@
-//! 引擎本身:`PinshuoEngine`,`IBusEngine` 的 Rust 子类。
+//! The engine itself: `PinshuoEngine`, a Rust subclass of `IBusEngine`.
 //!
-//! IBus 的引擎是 `ibus-daemon` 启动的独立进程,同一时间只有一个当前引擎,所以拼音和语音在同一个进程里、共用一个会话。
-//! 一个可执行文件提供两个引擎,用 `--engine` 选一个,各有自己的组件文件(可以分开安装):
-//! - `pinshuo`:拼音加语音
-//! - `pinshuo-voice`:只有语音;其余按键全部放行(返回 false),不影响用户的正常输入
+//! An IBus engine is a separate process started by `ibus-daemon`, and only one engine is current at a time, so pinyin and voice share one process and one session.
+//! One executable provides two engines, selected with `--engine`, each with its own component file (they can be installed separately):
+//! - `pinshuo`: pinyin plus voice
+//! - `pinshuo-voice`: voice only; all other keys pass through (return false), so normal typing is unaffected
 //!
-//! 引擎实例对应一个"输入上下文"(会话键 = 引擎对象的地址)。状态在第一次回调时创建,引擎销毁时随之销毁。
+//! Each engine instance corresponds to one "input context" (session key = the address of the engine object). State is created on the first callback and destroyed together with the engine.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,26 +28,26 @@ use crate::ffi;
 use crate::host::{log_warn, IbusHost, IbusVoiceHost};
 use crate::keys::{blocks_pinyin, disallowed_modifiers_for_voice, is_segment_jump, keyval_from_name, resolve_voice_key, CHORD_MASK};
 
-// 与 fcitx5 插件同值:截止时间覆盖 Gateway 的后端超时。
+// Same value as the fcitx5 plugin: the deadline covers the Gateway's backend timeout.
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(700);
 pub const SPEECH_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const CAPABILITY_TIMEOUT: Duration = Duration::from_millis(2000);
 
-/// 引擎属性里"设置…"按钮的键。
+/// Key of the "设置…" (Settings) button in the engine properties.
 pub const SETTINGS_PROPERTY: &str = "pinshuo-settings";
 
-/// 进程范围的配置,启动时设一次。只在主线程上读(`Rc<Client>` 不是 `Send`)。
+/// Process-wide configuration, set once at startup. Only read on the main thread (`Rc<Client>` is not `Send`).
 pub struct Config {
-    /// `--engine pinshuo` 为真,`pinshuo-voice` 为假。
+    /// True for `--engine pinshuo`, false for `pinshuo-voice`.
     pub with_pinyin: bool,
     pub client: Rc<Client>,
 }
 
-/// 语音热键:启动时读一次,之后按键时由 `VoiceKeyWatcher` 隔一秒再看,所以设置面板里改了键不用重启引擎。
-/// 整个进程一份(所有引擎实例共用,与 C++ 版相同)。
+/// Voice hotkey: read once at startup; `VoiceKeyWatcher` then re-checks it once a second, so changing the key in the settings panel does not require an engine restart.
+/// One per process, shared by all engine instances (as in the C++ version).
 struct VoiceKeyState {
     key: u32,
-    /// 热键正按着(按下被处理、还没松开)。按着时不换键,免得松开的键对不上。
+    /// The hotkey is held down (the press was handled, not yet released). The key is not swapped while held, so the release cannot mismatch.
     held: bool,
     watcher: VoiceKeyWatcher,
 }
@@ -65,8 +65,8 @@ pub fn configure(config: Config) {
     VOICE_KEY.with(|v| *v.borrow_mut() = Some(VoiceKeyState { key, held: false, watcher }));
 }
 
-/// 此刻的语音热键和是否按着。`active` 是语音是否在进行:按着却没有语音在进行,说明松开事件丢了,把"按着"清掉。
-/// 热键没按着时顺便检查配置有没有改。
+/// The current voice hotkey and whether it is held. `active` is whether voice is in progress: held with no voice in progress means the release event was lost, so the "held" state is cleared.
+/// When the hotkey is not held, also check whether the configuration has changed.
 fn current_voice_key(active: bool) -> (u32, bool) {
     VOICE_KEY.with(|v| {
         let mut v = v.borrow_mut();
@@ -95,7 +95,7 @@ fn config() -> Rc<Config> {
     CONFIG.with(|c| c.borrow().clone()).expect("engine::configure must run before the first engine is created")
 }
 
-/// 候选卡片:核心的 `CardView` 接到控制器的 `CardSink` 上。
+/// Candidate card: the core's `CardView` connected to the controller's `CardSink`.
 struct IbusCard(CardView);
 
 impl CardSink for IbusCard {
@@ -125,7 +125,7 @@ impl CardSink for IbusCard {
     }
 }
 
-/// 一个引擎实例的状态。字段顺序有意义:先放手拼音(组合中先 `PinyinReset`),会话最后放手(最后一个放手的 `CloseSession`)。
+/// State of one engine instance. Field order matters: pinyin is released first (`PinyinReset` if composing), and the session is released last (`CloseSession`).
 pub struct EngineState {
     pub pinyin: Option<PinyinController>,
     pub voice: VoiceController,
@@ -174,7 +174,7 @@ mod imp {
     impl ObjectImpl for PinshuoEngine {}
 
     impl PinshuoEngine {
-        /// 第一次回调时创建。返回副本,调用期间不持有 `RefCell` 的借用(控制器的回调里可能再进入引擎)。
+        /// Created on the first callback. Returns a copy and holds no `RefCell` borrow during the call (controller callbacks may re-enter the engine).
         fn state(&self) -> Rc<EngineState> {
             if let Some(state) = self.state.borrow().as_ref() {
                 return state.clone();
@@ -186,8 +186,8 @@ mod imp {
             state
         }
 
-        /// 悬浮工具栏的活动状态:引擎成为(不再是)当前输入法。没有界面辅助进程时什么也不做。
-        /// 用 enable/disable 而不是 focus_in/out:工具栏表示"当前输入法是拼说",在窗口之间切焦点(包括点到设置面板)时它应该留着。
+        /// Active state of the floating toolbar: the engine became (or stopped being) the current input method. Does nothing when there is no UI helper process.
+        /// Uses enable/disable rather than focus_in/out: the toolbar means "the current input method is Pinshuo", so it should stay visible when focus moves between windows (including clicks on the settings panel).
         fn set_toolbar_active(&self, state: &EngineState, active: bool) {
             if let Some(pinyin) = &state.pinyin {
                 pinyin.set_engine_active(active);
@@ -196,13 +196,13 @@ mod imp {
             }
         }
 
-        /// 引擎属性里的"设置…"按钮(IBus 面板里引擎名旁边的菜单)。点击触发 `property_activate`。
+        /// The "设置…" (Settings) button in the engine properties (the menu next to the engine name in the IBus panel). Clicking triggers `property_activate`.
         fn register_settings_property(&self) {
             let engine: IBusEngine = self.obj().clone().upcast();
             engine.register_button(SETTINGS_PROPERTY, "设置…", "preferences-system", "拼说设置");
         }
 
-        /// 失焦或停用:拼音重置组合并放手,语音停掉事件流并放手。下一次输入时重新打开会话。
+        /// On focus-out or disable: pinyin resets its composition and releases, voice stops its event stream and releases. The session is reopened on the next input.
         fn release_all(&self, state: &EngineState) {
             if let Some(pinyin) = &state.pinyin {
                 pinyin.release();
@@ -212,11 +212,11 @@ mod imp {
     }
 
     impl IBusEngineImpl for PinshuoEngine {
-        /// 按键的去向:
-        /// - 多引擎选择卡打开时键盘归语音:单独的修饰键交还应用,其余键按下时处理、抬起时都吞掉。
-        /// - 语音热键(默认右 Alt):按下 `SpeechPress`,松开 `SpeechRelease`,结果经 `SessionEvents` 上屏。
-        /// - 语音进行中按 Esc:取消。
-        /// - 其余:`pinshuo` 引擎交给拼音(`PinyinController` 分流);`pinshuo-voice` 引擎一律放行(返回 false)。
+        /// Where a key goes:
+        /// - While the multi-engine choice card is open, the keyboard belongs to voice: lone modifier keys go back to the app; other keys are handled on press and swallowed on release.
+        /// - Voice hotkey (default right Alt): press sends `SpeechPress`, release sends `SpeechRelease`; the result is committed through `SessionEvents`.
+        /// - Esc while voice is in progress: cancel.
+        /// - Everything else: the `pinshuo` engine hands it to pinyin (`PinyinController` dispatches); the `pinshuo-voice` engine always passes it through (returns false).
         fn process_key_event(&self, keyval: u32, _keycode: u32, state: u32) -> bool {
             let s = self.state();
             let release = state & ffi::IBUS_RELEASE_MASK != 0;
@@ -250,10 +250,10 @@ mod imp {
             }
             let Some(pinyin) = &s.pinyin else { return false };
             if is_segment_jump(keyval, state) {
-                return pinyin.key_with_ctrl(keyval); // 只在面板输入的组合中有用,否则交还应用
+                return pinyin.key_with_ctrl(keyval); // Only useful inside a composition started from the panel; otherwise hand back to the app
             }
             if blocks_pinyin(keyval, state) {
-                return false; // 带 Ctrl、Alt、Super 的键,和带 Shift 的非符号键,交还应用
+                return false; // Keys with Ctrl, Alt or Super, and non-symbol keys with Shift, go back to the app
             }
             pinyin.key(keyval)
         }
@@ -289,7 +289,7 @@ mod imp {
             }
         }
 
-        /// 鼠标点中候选表的一行:`index` 是页内下标,与按数字键相同。
+        /// Mouse click on a row of the candidate table: `index` is the index within the page, the same as pressing a number key.
         fn candidate_clicked(&self, index: u32, _button: u32, _state: u32) {
             let s = self.state();
             if let Some(pinyin) = &s.pinyin {
@@ -297,7 +297,7 @@ mod imp {
             }
         }
 
-        /// 应用报告光标位置:拼音的候选卡片跟着走。语音面板在固定位置,不用它。
+        /// The app reports the cursor position: the pinyin candidate card follows it. The voice panel stays at a fixed position and does not use it.
         fn set_cursor_location(&self, x: i32, y: i32, width: i32, height: i32) {
             let s = self.state();
             let Some(pinyin) = &s.pinyin else { return };
@@ -310,7 +310,7 @@ mod imp {
                 return;
             }
             let s = self.state();
-            // 有拼音的引擎打开第一页(上次的页),只有语音的引擎打开语音页。
+            // The engine with pinyin opens the first page (the page used last time); the voice-only engine opens the voice page.
             if let Some(pinyin) = &s.pinyin {
                 pinyin.open_settings("");
             } else {

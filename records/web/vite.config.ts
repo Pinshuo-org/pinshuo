@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import path from "node:path";
 import { defineConfig } from "vite";
 
-// 开发时把 /api 转给本机跑着的 pinshuo-records(默认监听 127.0.0.1:8787)。
+// In development, forward /api to the locally running pinshuo-records (listens on 127.0.0.1:8787 by default).
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },

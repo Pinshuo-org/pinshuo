@@ -1,16 +1,16 @@
-//! 个人拼音词库 `lexicon.jsonl` 的列出、添加、调整、删除(决策 0037、0038)。格式和规则以 Gateway 为准
+//! List, add, adjust and delete entries in the personal pinyin lexicon `lexicon.jsonl` (decisions 0037, 0038). The format and rules follow the Gateway
 //! (`gateway/src/lexicon.rs`):
 //!
-//! - 第一行 `{"v":1}`,之后每行一条 `{"l":字母,"t":文字,"c":次数,"u":最近使用的 Unix 秒}`;
-//!   `l` 是非空的小写 `a-z`,`t` 非空,`c > 0`;行按 (字母, 文字) 排序;文件不超过 64 MiB。
-//! - 词库是"本机用户选过什么词"的记录,属于隐私:这个库不写日志,只在调用方明确要列出时才把内容交出去。
-//! - 排名只用 `c >= 2` 的条目;得分是 `c × 0.5^(距今天数 / 半衰期)`。所以"调整"就是改次数和最近使用时间。
+//! - First line `{"v":1}`, then one entry per line `{"l":letters,"t":text,"c":count,"u":last-used Unix seconds}`;
+//!   `l` is non-empty lowercase `a-z`, `t` is non-empty, `c > 0`; lines are sorted by (letters, text); the file is at most 64 MiB.
+//! - The lexicon is a record of "which words this machine's user has picked", so it is private: this library writes no logs, and only hands out the contents when the caller explicitly asks to list them.
+//! - Ranking only uses entries with `c >= 2`; the score is `c × 0.5^(days since now / half-life)`. So "adjust" means changing the count and last-used time.
 //!
-//! 写文件要拿 `<文件>.lock` 的建议锁,和 Gateway 用的同一把。Gateway 运行时一直拿着它(它会定时把内存里的
-//! 词库写回文件,这时改文件会被覆盖),所以拿不到锁就拒绝([`ConfigError::InUse`]),不硬写。读(列出)不要锁:
-//! 文件总是整体改名替换,读到的要么是旧的、要么是新的。
+//! Writing the file takes the advisory lock `<file>.lock`, the same one the Gateway uses. The Gateway holds it while running (it periodically writes its in-memory lexicon
+//! back to the file, so changes to the file would be overwritten), so if the lock cannot be taken, refuse ([`ConfigError::InUse`]) rather than force the write. Reading (listing) does not lock:
+//! the file is always replaced whole by rename, so a reader sees either the old or the new version.
 //!
-//! 文件存在但格式不对时一律不动([`ConfigError::Unreadable`]);Gateway 启动时会把它改名成 `.bak`,命令行不替它做这个决定。
+//! If the file exists but its format is wrong, never touch it ([`ConfigError::Unreadable`]); the Gateway renames it to `.bak` at startup, and the command line does not make that decision for it.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -21,37 +21,37 @@ use serde_json::{json, Value};
 
 use crate::error::ConfigError;
 
-/// 文件格式版本,和 Gateway 的 `VERSION` 一致。
+/// File format version, matching the Gateway's `VERSION`.
 const VERSION: u64 = 1;
-/// 文件上限,和 Gateway 一致:更大的当作格式不对。
+/// File size limit, matching the Gateway: anything larger counts as a format error.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// 默认文件名(在数据目录 `pinshuo/` 下)。
+/// Default file name (under the data directory `pinshuo/`).
 pub const FILE_NAME: &str = "lexicon.jsonl";
-/// 命令行添加条目时的默认次数:大于 Gateway 开始排名的门槛 2,又刚好是"首选"得分门槛的缺省值 5.0;
-/// 之后随时间衰减,所以不是永久置顶。
+/// Default count when adding an entry from the command line: above the Gateway's ranking threshold of 2, and exactly the default for the "preferred" score threshold of 5.0;
+/// it decays over time afterwards, so it is not a permanent top entry.
 pub const DEFAULT_COUNT: u32 = 5;
-/// 批量导入的默认次数。比首位阈值(得分 5.0)低,所以导入的词能参与排序和补词,但一次导入不会让它们直接成为首选;
-/// 用户之后真的选它,次数会继续涨。
+/// Default count for batch import. It is below the top-position threshold (score 5.0), so imported words can take part in sorting and word completion, but a single import does not make them preferred directly;
+/// when the user actually picks the word later, the count keeps rising.
 pub const IMPORT_COUNT: u32 = 3;
-/// 批量导入允许的最大次数:再大就越过首位阈值了(决策 0037),要那样请用单条添加。
+/// Maximum count allowed for batch import: any higher would cross the top-position threshold (decision 0037), so use single-entry add for that.
 pub const IMPORT_MAX_COUNT: u32 = 4;
 
-/// 一条词库条目。
+/// One lexicon entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// 消耗的拼音字母(小写,没有撇号)。
+    /// Pinyin letters consumed (lowercase, no apostrophes).
     pub letters: String,
     pub text: String,
     pub count: u32,
-    /// 最近使用的时间,Unix 秒。
+    /// Last-used time, Unix seconds.
     pub last_used: u64,
 }
 
-/// 添加(或调整)的结果。
+/// Result of an add (or adjust).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
     Created,
-    /// 已有同一条目,次数和时间被改成了新的;这里是改之前的。
+    /// An entry with the same key already existed; its count and time were replaced with the new ones. This is the state before the change.
     Updated {
         count: u32,
         last_used: u64,
@@ -61,8 +61,8 @@ pub enum Added {
 type Key = (String, String);
 type Entries = HashMap<Key, (u32, u64)>;
 
-/// 默认词库路径,与 Gateway 的 `path_from_setting(None)` 一致:`$XDG_DATA_HOME/pinshuo/lexicon.jsonl`,
-/// 没有就 `$HOME/.local/share/pinshuo/lexicon.jsonl`。
+/// Default lexicon path, matching the Gateway's `path_from_setting(None)`: `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`,
+/// or `$HOME/.local/share/pinshuo/lexicon.jsonl` if that is unset.
 pub fn default_path_from(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     let base = match xdg_data_home.filter(|v| !v.is_empty()) {
         Some(xdg) => PathBuf::from(xdg),
@@ -71,14 +71,14 @@ pub fn default_path_from(xdg_data_home: Option<&str>, home: Option<&str>) -> Opt
     Some(base.join("pinshuo").join(FILE_NAME))
 }
 
-/// 按进程环境算默认路径。
+/// Computes the default path from the process environment.
 pub fn default_path() -> Option<PathBuf> {
     let var = |name: &str| std::env::var(name).ok();
     default_path_from(var("XDG_DATA_HOME").as_deref(), var("HOME").as_deref())
 }
 
-/// 把用户写的拼音字母化成词库里的写法:去掉空白和撇号,大写变小写,`ü` 还原成按键 `v`
-/// (与 Gateway 比较预编辑字母的写法一致,否则同一个词会成为两条)。别的字符拒绝。
+/// Turns the pinyin letters typed by the user into the lexicon's form: strips whitespace and apostrophes, uppercase becomes lowercase, and `ü` is restored to the key `v`
+/// (matching how the Gateway compares pre-edit letters, otherwise the same word would become two entries). Other characters are rejected.
 pub fn normalize_letters(input: &str) -> Result<String, ConfigError> {
     let mut out = String::new();
     for c in input.chars() {
@@ -89,50 +89,50 @@ pub fn normalize_letters(input: &str) -> Result<String, ConfigError> {
             c if c.is_whitespace() => {}
             other => {
                 return Err(invalid(
-                    "拼音字母",
-                    format!("只能是 a-z(可带撇号、空格),不能有 {other:?}"),
+                    "pinyin letters",
+                    format!("must be a-z (apostrophes and spaces allowed), not {other:?}"),
                 ))
             }
         }
     }
     if out.is_empty() {
-        return Err(invalid("拼音字母", "不能为空".into()));
+        return Err(invalid("pinyin letters", "must not be empty".into()));
     }
     Ok(out)
 }
 
-/// 检查文字能不能进词库。规则取自 Gateway 的学习门槛里"与具体配置无关"的部分:
-/// 至少两个字(单字引擎自己有)、不是纯 ASCII(那是在打英文)、不含空白和控制字符。
-/// 字数上限 `lexicon_max_chars` 是 Gateway 配置,命令行不替它拦;超过它的条目照样排名,只是学不到这样长的新词。
+/// Checks whether a text can go into the lexicon. The rules come from the parts of the Gateway's learning threshold that do not depend on specific configuration:
+/// at least two characters (single-character entries are handled by the engine itself), not pure ASCII (that is typing English), and no whitespace or control characters.
+/// The character limit `lexicon_max_chars` is a Gateway setting, and the command line does not enforce it; entries longer than that still rank, they just cannot learn such long new words.
 pub fn check_text(text: &str) -> Result<(), ConfigError> {
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(invalid("词库里的文字", "不能含空白和控制字符".into()));
+        return Err(invalid("lexicon text", "must not contain whitespace or control characters".into()));
     }
     if text.chars().count() < 2 {
-        return Err(invalid("词库里的文字", "至少两个字".into()));
+        return Err(invalid("lexicon text", "must be at least two characters".into()));
     }
     if text.is_ascii() {
-        return Err(invalid("词库里的文字", "不能全是 ASCII 字符".into()));
+        return Err(invalid("lexicon text", "must not be all ASCII characters".into()));
     }
     Ok(())
 }
 
-/// 批量导入文件里的一条:已规范化的拼音字母和词。
+/// One entry from a batch import file: normalized pinyin letters and the word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportItem {
     pub letters: String,
     pub text: String,
 }
 
-/// 一行不合法的原因。`line` 从 1 算起。
+/// Reason a line is invalid. `line` counts from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProblem {
     pub line: usize,
     pub reason: String,
 }
 
-/// 解析导入文件(格式同决策 0008 的热词文件):每行 `词 拼音`,词和拼音之间用空白隔开,拼音可以含空格和撇号;
-/// 空行和 `#` 开头的行跳过。同一个 (拼音, 词) 只留第一条。有任何一行不合法就整体不收,返回全部问题,不写任何东西。
+/// Parses an import file (same format as the hotword file of decision 0008): each line is `word pinyin`, separated by whitespace; pinyin may contain spaces and apostrophes;
+/// blank lines and lines starting with `#` are skipped. Only the first occurrence of the same (pinyin, word) is kept. If any line is invalid, nothing is accepted: all problems are returned and nothing is written.
 pub fn parse_import(input: &str) -> Result<Vec<ImportItem>, Vec<ImportProblem>> {
     let mut items: Vec<ImportItem> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -147,7 +147,7 @@ pub fn parse_import(input: &str) -> Result<Vec<ImportItem>, Vec<ImportProblem>> 
         let pinyin = parts.next().unwrap_or_default().trim();
         let parsed = (|| {
             if pinyin.is_empty() {
-                return Err("缺拼音,每行要写成 `词 拼音`".to_string());
+                return Err("missing pinyin: each line must be written as `word pinyin`".to_string());
             }
             check_text(text).map_err(|e| e.to_string())?;
             let letters = normalize_letters(pinyin).map_err(|e| e.to_string())?;
@@ -179,7 +179,7 @@ fn invalid(what: &'static str, reason: String) -> ConfigError {
     ConfigError::InvalidEntry { what, reason }
 }
 
-/// 一份词库文件。
+/// One lexicon file.
 #[derive(Debug, Clone)]
 pub struct Lexicon {
     path: PathBuf,
@@ -190,13 +190,13 @@ impl Lexicon {
         Self { path: path.into() }
     }
 
-    /// 默认路径;环境里没有 `XDG_DATA_HOME` 和 `HOME` 时报错,要明确指定。
+    /// Default path; errors if neither `XDG_DATA_HOME` nor `HOME` is set in the environment; it must be specified explicitly.
     pub fn from_env() -> Result<Self, ConfigError> {
         default_path()
             .map(Self::new)
             .ok_or(ConfigError::NoDirectory {
-                what: "个人拼音词库的位置",
-                hint: "设置 XDG_DATA_HOME 或 HOME,或用 --lexicon-file 指定",
+                what: "location of the personal pinyin lexicon",
+                hint: "set XDG_DATA_HOME or HOME, or specify with --lexicon-file",
             })
     }
 
@@ -204,12 +204,12 @@ impl Lexicon {
         &self.path
     }
 
-    /// 全部条目,按 (字母, 文字) 排序。文件不存在是空。不要锁。
+    /// All entries, sorted by (letters, text). A missing file is empty. No lock.
     pub fn list(&self) -> Result<Vec<Row>, ConfigError> {
         Ok(into_rows(self.read()?))
     }
 
-    /// 添加或调整一条:没有就新建,有就把次数改成 `count`;两种情况最近使用时间都记成 `now`(Unix 秒)。
+    /// Adds or adjusts one entry: creates it if absent, otherwise sets the count to `count`; in both cases the last-used time is recorded as `now` (Unix seconds).
     pub fn add(
         &self,
         letters: &str,
@@ -220,7 +220,7 @@ impl Lexicon {
         let letters = normalize_letters(letters)?;
         check_text(text)?;
         if count == 0 {
-            return Err(invalid("次数", "必须大于 0(要删除用 remove)".into()));
+            return Err(invalid("count", "must be greater than 0 (use remove to delete)".into()));
         }
         self.modify(true, |entries| {
             let old = entries.insert((letters, text.to_string()), (count, now));
@@ -232,7 +232,7 @@ impl Lexicon {
         })
     }
 
-    /// 删掉文字等于 `text` 的条目;给了 `letters` 就只删字母也相同的那一条。返回删了几条(0 不写文件)。
+    /// Deletes the entries whose text equals `text`; if `letters` is given, only the one whose letters also match is deleted. Returns how many were deleted (0 writes no file).
     pub fn remove(&self, text: &str, letters: Option<&str>) -> Result<usize, ConfigError> {
         let letters = letters.map(normalize_letters).transpose()?;
         if !self.path.exists() {
@@ -247,7 +247,7 @@ impl Lexicon {
         })
     }
 
-    /// 清空,返回清掉几条(文件本来没有条目就不写)。
+    /// Clears everything, returning how many were removed (if the file had no entries, nothing is written).
     pub fn clear(&self) -> Result<usize, ConfigError> {
         if !self.path.exists() {
             return Ok(0);
@@ -274,7 +274,7 @@ impl Lexicon {
         }
     }
 
-    /// 读文件;不存在是空,格式不对是 `Unreadable`。规则和 Gateway 的 `read_file` 一致。
+    /// Reads the file; missing is empty, a format error is `Unreadable`. The rules match the Gateway's `read_file`.
     fn read(&self) -> Result<Entries, ConfigError> {
         let meta = match fs::metadata(&self.path) {
             Ok(meta) => meta,
@@ -291,7 +291,7 @@ impl Lexicon {
         parse(&text).ok_or_else(|| self.unreadable())
     }
 
-    /// 拿锁、读、改、写回。`f` 返回 (结果, 有没有改动),没改动不写文件。`create` 为真时目录和锁文件不存在就建。
+    /// Takes the lock, reads, changes, and writes back. `f` returns (result, whether it changed); no change means no file write. If `create` is true, the directory and lock file are created when missing.
     fn modify<T>(
         &self,
         create: bool,
@@ -311,7 +311,7 @@ impl Lexicon {
         Ok(result)
     }
 
-    /// `<文件>.lock` 的建议锁。已被别人(Gateway)拿着是 `InUse`。放开靠 `File` 被丢掉。
+    /// Advisory lock `<file>.lock`. If someone else (the Gateway) holds it, this is `InUse`. Released by dropping the `File`.
     fn lock(&self) -> Result<File, ConfigError> {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".lock");
@@ -330,7 +330,7 @@ impl Lexicon {
         Ok(file)
     }
 
-    /// 先写同目录的 `<文件>.tmp`(0600),再改名替换。和 Gateway 的 `write_file` 一样,所以字节上等价。
+    /// First writes a temporary `<file>.tmp` in the same directory (0600), then renames it over the target. Same as the Gateway's `write_file`, so the bytes are equivalent.
     fn write(&self, entries: &Entries) -> io::Result<()> {
         let mut tmp_name = self.path.as_os_str().to_owned();
         tmp_name.push(".tmp");
@@ -377,7 +377,7 @@ fn into_rows(entries: Entries) -> Vec<Row> {
     rows
 }
 
-/// 解析整个文件;任何一处不合规就是 `None`(和 Gateway 一样,不挑着读)。
+/// Parses the whole file; any non-conforming line makes it `None` (matching the Gateway, which does not skip bad lines).
 fn parse(text: &str) -> Option<Entries> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let header: Value = serde_json::from_str(lines.next()?).ok()?;
@@ -450,7 +450,7 @@ mod tests {
         assert!(check_text("拼 说").is_err());
         assert!(check_text("拼\n说").is_err());
         assert!(check_text("").is_err());
-        // 中英混合不算纯 ASCII。
+        // Mixed Chinese and English is not pure ASCII.
         assert!(check_text("拼说IME").is_ok());
     }
 
@@ -516,7 +516,7 @@ mod tests {
             assert_eq!(mode(lexicon.path()), 0o600);
             assert_eq!(mode(lexicon.path().parent().unwrap()), 0o700);
         }
-        // 没有临时文件残留。
+        // No temporary file left behind.
         assert!(!lexicon.path().with_extension("jsonl.tmp").exists());
     }
 
@@ -604,7 +604,7 @@ mod tests {
                     text: "测试".into()
                 },
             ],
-            "同一条只留一次,拼音按词库的写法规范化"
+            "same entry kept only once; pinyin is normalized to the lexicon's form"
         );
     }
 
@@ -614,6 +614,6 @@ mod tests {
         let problems = parse_import(input).unwrap_err();
         let lines: Vec<usize> = problems.iter().map(|p| p.line).collect();
         assert_eq!(lines, vec![2, 3, 4, 5]);
-        assert!(problems[0].reason.contains("缺拼音"));
+        assert!(problems[0].reason.contains("missing pinyin"));
     }
 }

@@ -1,30 +1,30 @@
 # pinshuo-collector
 
-决策事件的参考收集服务(决策 0049,协议 `protocol/ingest/ingest.proto`)。从 Gateway 的导出服务拉事件,写成按天分文件的 JSON Lines,并记住拉到哪里。
+Reference collector for decision events (decision 0049; protocol `protocol/ingest/ingest.proto`). It pulls events from the Gateway's export service, writes them as per-day JSON Lines files, and remembers how far it has read.
 
-## 用法
+## Usage
 
 ```sh
-# Gateway 先在 gateway.toml 里开导出(开启即视为用户同意收集):export_listen = "unix:/run/pinshuo/export.sock"
+# Enable the export in gateway.toml first (turning it on counts as the user's consent to collection): export_listen = "unix:/run/pinshuo/export.sock"
 pinshuo-collector --gateway unix:/run/pinshuo/export.sock --data-dir ~/.local/share/pinshuo/collector
 ```
 
-容器:`podman build -f tools/pinshuo-collector/Containerfile -t pinshuo-collector:local .`,或 `podman compose -f deploy/compose.yaml --profile collector up -d collector`(挂同一个 `PINSHUO_RUN_DIR`,数据目录 `PINSHUO_COLLECTOR_DIR` 要先建好)。
+Container: `podman build -f tools/pinshuo-collector/Containerfile -t pinshuo-collector:local .`, or `podman compose -f deploy/compose.yaml --profile collector up -d collector` (mounts the same `PINSHUO_RUN_DIR`; the data directory `PINSHUO_COLLECTOR_DIR` must be created first).
 
-## 输出
+## Output
 
-数据目录里:
+In the data directory:
 
-- `events-YYYY-MM-DD.jsonl`:一行一个事件,按事件时间的 UTC 日期分文件(0600)。`type` 为 `pinyin`、`speech`、`correction`,字段名同 `ingest.proto`,枚举写成小写名字(如 `selection: "human_confirm"`、`kind: "rechosen"`)。每行都有 `boot_id` 和 `seq`,二者合起来是唯一键。
-- 断档标记(同一个文件里):`type: "boot_changed"`(Gateway 重启过,重启前没取走的事件已丢)、`type: "gap"`(缓冲写满覆盖了没取走的事件,`missed` 是条数)。
-- `cursor.json`:`{"boot_id", "after_seq"}`,原子写入。
+- `events-YYYY-MM-DD.jsonl`: one event per line, split into files by the UTC date of the event time (0600). `type` is `pinyin`, `speech` or `correction`; field names match `ingest.proto`; enums are written as lowercase names (e.g. `selection: "human_confirm"`, `kind: "rechosen"`). Every line has `boot_id` and `seq`; together they form the unique key.
+- Break markers (in the same file): `type: "boot_changed"` (the Gateway restarted; events not yet pulled before the restart are lost) and `type: "gap"` (the buffer filled up and overwrote events not yet pulled; `missed` is the count).
+- `cursor.json`: `{"boot_id", "after_seq"}`, written atomically.
 
-## 语义
+## Semantics
 
-- **至少一次。** 先写事件并落盘,再写游标;两步之间崩溃,重启后最后一批会重复,下游按 `(boot_id, seq)` 去重。
-- **更正不改原行。** `correction` 行的 `target_seq` 指向同一个 `boot_id` 里更早的决策;下游自己合并。
-- 连不上 Gateway 就退避重试(1 秒起,最多 30 秒);游标损坏或数据目录写不了则退出。日志只记条数和状态,不记事件内容。
+- **At least once.** Events are written and flushed first, then the cursor. A crash between the two steps repeats the last batch after restart; downstream deduplicates by `(boot_id, seq)`.
+- **Corrections do not change earlier lines.** The `target_seq` of a `correction` line points to an earlier decision with the same `boot_id`; downstream merges them itself.
+- If the Gateway cannot be reached, it retries with backoff (starting at 1 second, up to 30 seconds); a corrupt cursor or an unwritable data directory makes it exit. Logs record only counts and status, never event content.
 
-## 测试
+## Tests
 
-`cargo test -p pinshuo-collector`(对进程内的假导出服务)。
+`cargo test -p pinshuo-collector` (against an in-process fake export service).

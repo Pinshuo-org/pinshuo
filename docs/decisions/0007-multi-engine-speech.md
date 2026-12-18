@@ -1,43 +1,43 @@
-# 0007 多引擎语音:同时识别,一致就合并,不一致让用户选
+# 0007 Multi-Engine Speech: Recognize Simultaneously, Merge When They Agree, Let the User Choose When They Differ
 
-状态:已接受(2026-12-07)。补充 0001 的"每种能力一个后端",不推翻它。第 5、6 条里的自动选用和倒计时时长被 0027 修改:多数一致时默认选多数、倒计时缩短。第 4 条的同音字归并到 0032 才真正实现(只并进严格领先的写法);平票的破平和倒计时又被 0032 改成按引擎权重和槽位不确定度。
+Status: Accepted (2026-12-07). Supplements ADR 0001's "one backend per capability," without overturning it. Items 5 and 6 are modified by ADR 0027: when a majority agrees, the majority is selected by default, and the countdown is shortened. The homophone merging in item 4 was only actually implemented by ADR 0032 (merging only in the strictly leading case). ADR 0032 in turn changed the tie-breaking and countdown of item 5 and 6 to use per-engine weights and slot uncertainty.
 
-## 背景
+## Context
 
-台阶输入法可以同时跑几个识别引擎(豆包、讯飞、本地 SenseVoice、Azure、Qwen3、Fun-ASR),按住说话时每个引擎各出一路结果。结果一致就直接上屏;不一致就出选择卡,让用户用数字键或方向键挑,倒计时到点自动选第一个。拼说原来每种能力只有一个后端,一次只有一个引擎在听,选择卡也无从谈起。
+Taijie IME can run several recognition engines at once (Doubao, Xunfei, local SenseVoice, Azure, Qwen3, Fun-ASR). While the key is held, each engine produces its own result. If the results agree, the text is committed directly; if they disagree, a choice card appears, and the user picks with the number keys or arrow keys; when the countdown ends, the first item is selected automatically. Pinshuo originally had one backend per capability, so only one engine was listening at a time, and a choice card had no meaning.
 
-## 决定
+## Decision
 
-1. **配置:`[gateway] speech_engines = [...]`。** 列出要同时识别的语音后端 id,顺序就是优先级。两个以上是多引擎;一个是只用它;不写按能力声明自动选,行为和以前完全一样。列出的后端不要求有拼音,所以豆包后端(拼音加语音)和只有语音的适配后端可以并存。启动时的"同一能力两个后端"冲突检查在写了 `speech_engines` 时对语音跳过。
-2. **适配后端 `backends/asr`。** 台阶那一族的识别服务(讯飞、sensevoice、azure、qwen、funasr)说同一种 JSON 行 socket 协议。一个适配后端进程接一个识别服务,把它暴露成只有语音能力的 `EngineService`,`engine_exclusive=false`(各识别服务各管各的麦克风读取)。每次语音会话占一条到识别服务的连接,断开即取消。拼音 RPC 返回 UNIMPLEMENTED。豆包仍走原来的 `backends/doubao`,不动。
-3. **Gateway 同时按下、同时松开,每路各有一个轮询任务。** 一路失败只把那一路标为失败,其余照常;全部没有声音是 `no_speech`;全部失败是语音不可用。取消和收尾对每一路各发一次取消。多引擎走独立的一条路径(`frontend/speech_multi.rs`),单引擎代码不变。
-4. **合并规则(`frontend/speech_merge.rs`)。** 比较前去掉标点和空白,英文转小写,他/她/它统一,汉字数字(零到九)和阿拉伯数字统一(三点 = 3点),同音字归并;归并后相同的算同一种结果,直接作为一个最终结果上屏(文字取优先级最高的那路的原文)。有两种以上就出选择卡。
-5. **选择卡的协议。** `SessionEvent` 新增 `speech_lanes`(各路状态和文字的全量快照)和 `speech_choice`(各项文字、说出它的引擎、高亮、倒计时、不同处数量)。前端用新的 `SpeechChoose` RPC:`MOVE` 移动高亮并停止倒计时,`CONFIRM` 确认一项。Esc 仍是 `SpeechCancel`(都不使用)。倒计时到点,Gateway 自动选 `auto_index`(优先级最高的引擎),推 `SpeechFinal`。
-6. **倒计时。** 3 秒加 1.4·log2(不同字数),最多 10 秒(与台阶一致);用户动过高亮就停。`speech_choice_wait_ms` 可以改成固定值,0 表示不倒计时。
-   **落后的引擎。** 第一个引擎给出最终结果后,其余引擎再等 `speech_straggler_wait_ms`(默认 4 秒);到点还没出结果的那一路记为失败,其余汇总。实测讯飞的识别端偶尔在松开后既不给结果也不报无语音,没有这个限时,选择卡会被拖到 10 秒的总超时。
-7. **自动选择和人的选择在事件上区分不开。** 记录学习数据的前端不得把倒计时到点的选择当作人的判断。
-8. **选中率记录(选中率条的数据)。** Gateway 把"人在选择卡上确认了哪一项"记成 jsonl(`gateway.speech_history`,默认 `$XDG_DATA_HOME/pinshuo/speech-history.jsonl`,`"off"` 关闭),规则取自台阶的 `speech_history.py`:只有停在选择卡上、被人 `CONFIRM`、并上屏的段才算;卡上每个有最终文字的引擎 `picks`+1,文字与上屏文字相同的(合并的一项里每个引擎都算)`won`+1;倒计时自动选用和取消不算。**记录里只有次数和类别,没有任何识别出的文字**,读的时候只数最近 90 天,损坏的行和别的版本的行跳过,写失败只记一句不含内容的日志、不挡语音。结果以 `EngineRecord` 放进每份 `SpeechLanes` 和 `SpeechChoice`(每个配置的引擎一项,没有历史时为空),前端透传给界面的 `VoicePanel.record`。这一条与第 7 条不矛盾:Gateway 自己知道哪次是人确认的,事件的接收方不知道,所以统计放在 Gateway。
-9. **能力状态。** 多引擎时语音能力没有单一路由:列出的引擎全部可用是 AVAILABLE,部分可用是 DEGRADED,没有可用的是 UNAVAILABLE。
+1. **Configuration: `[gateway] speech_engines = [...]`.** It lists the IDs of the voice backends to recognize simultaneously; the order is the priority. Two or more means multi-engine; one means use only that one; leaving it unset selects automatically by capability declaration, with behavior identical to before. The backends listed do not need to have pinyin, so the Doubao backend (pinyin plus voice) and voice-only adapter backends can coexist. The startup conflict check "two backends for the same capability" is skipped for voice when `speech_engines` is set.
+2. **Adapter backend `backends/asr`.** The recognition services of the Taijie family (Xunfei, sensevoice, azure, qwen, funasr) speak the same JSON-line socket protocol. One adapter backend process connects to one recognition service and exposes it as an `EngineService` with only the voice capability, with `engine_exclusive=false` (each recognition service manages its own microphone reading). Each voice session occupies one connection to the recognition service, and disconnecting cancels it. Pinyin RPCs return UNIMPLEMENTED. Doubao still uses the original `backends/doubao`, unchanged.
+3. **The Gateway presses and releases simultaneously, with one polling task per lane.** A failure marks only that lane as failed; the others continue. No sound from any lane is `no_speech`; all failing is voice unavailable. Cancel and wind-down are sent once to each lane. The multi-engine path runs in its own code path (`frontend/speech_multi.rs`); the single-engine code is unchanged.
+4. **Merge rules (`frontend/speech_merge.rs`).** Before comparison, punctuation and whitespace are removed, English is lowercased, 他/她/它 are unified, Chinese numerals (zero to nine) and Arabic numerals are unified (三点 = 3点), and homophones are merged. After merging, results that are identical count as the same result and are committed as one final result (the text is the original text from the highest-priority lane). If there are two or more, a choice card is shown.
+5. **Protocol for the choice card.** `SessionEvent` gains `speech_lanes` (a full snapshot of each lane's state and text) and `speech_choice` (the text of each item, the engine that said it, the highlight, the countdown, and the number of differing parts). The frontend uses the new `SpeechChoose` RPC: `MOVE` moves the highlight and stops the countdown; `CONFIRM` confirms one item. Esc is still `SpeechCancel` (neither is used). When the countdown ends, the Gateway selects `auto_index` (the highest-priority engine) automatically and pushes `SpeechFinal`.
+6. **Countdown.** 3 seconds plus 1.4·log2(number of differing characters), capped at 10 seconds (consistent with Taijie); it stops once the user has moved the highlight. `speech_choice_wait_ms` can be set to a fixed value; 0 means no countdown.
+   **Lagging engines.** After the first engine gives a final result, the other engines get a further `speech_straggler_wait_ms` (default 4 seconds); any lane that has not produced a result by then is marked as failed, and the rest are aggregated. In practice the Xunfei recognition side occasionally gives neither a result nor a no-speech report after release; without this time limit the choice card would be dragged out to the 10-second total timeout.
+7. **Automatic selection and human choice cannot be told apart in events.** A frontend that records learning data must not treat a selection made by the countdown as a human judgment.
+8. **Selection-rate records (data for the selection-rate bar).** The Gateway records, as jsonl, "which item the person confirmed on the choice card" (`gateway.speech_history`, default `$XDG_DATA_HOME/pinshuo/speech-history.jsonl`, `"off"` disables it). The rules are taken from Taijie's `speech_history.py`: only segments that stopped at the choice card, were `CONFIRM`ed by a person, and were committed count; each engine on the card that has a final text gets `picks`+1; those whose text matches the committed text (in a merged item, every engine counts) get `won`+1; automatic selection by countdown and cancellation do not count. **The record contains only counts and categories, never any recognized text.** When reading, only the last 90 days are counted; damaged lines and lines from other versions are skipped; a write failure logs one line with no content and does not block speech. The results are carried as `EngineRecord` in each `SpeechLanes` and `SpeechChoice` (one entry per configured engine; empty with no history), and the frontend passes them through to the interface's `VoicePanel.record`. This does not conflict with item 7: the Gateway itself knows which choice was confirmed by a person, while the recipient of events does not, so the statistics live in the Gateway.
+9. **Capability state.** With multiple engines there is no single route for the voice capability: if all listed engines are available it is AVAILABLE; if some are available it is DEGRADED; if none are, UNAVAILABLE.
 
-## 补充:识别服务容器化(已完成)
+## Addendum: recognition services containerized (done)
 
-决定 2 里"识别服务在宿主机上、适配后端只接它的 socket"是起点,不是终点:五个引擎(`sensevoice`、`funasr`、`qwen`、`azure`、`xunfei`)都已经改成一个容器里同时跑识别服务(脚本复制自台阶输入法)和适配后端,模型(azure 是密钥目录和词表目录)只读挂载、不进镜像,socket 在容器私有目录(`backends/asr/services/`)。讯飞的基础镜像是用户自己用专有安装包构建的讯飞运行时,所以它的容器直接建在这个镜像上(不嵌套 podman,以 root 运行),仓库只负责在它上面加适配后端和桥接外壳。适配后端仍能用 `--socket` 接宿主机上的识别服务。协议、Gateway 配置和后端 id 都不变,Gateway 看到的仍是同一个后端。
+Item 2's "the recognition service on the host, with the adapter backend connecting only to its socket" was the starting point, not the end state. The five engines (`sensevoice`, `funasr`, `qwen`, `azure`, `xunfei`) have all been changed so that one container runs both the recognition service (the script copied from Taijie IME) and the adapter backend. Models (for azure, the key directory and the vocabulary directory) are mounted read-only and are not in the image; the socket lives in a private container directory (`backends/asr/services/`). The Xunfei base image is a Xunfei runtime built by the user from a proprietary installer, so its container is built directly on that image (no nested podman; runs as root); the repository only adds the adapter backend and the bridge shell on top of it. The adapter backend can still use `--socket` to reach a recognition service on the host. The protocol, Gateway configuration, and backend IDs are all unchanged; the Gateway still sees the same backend.
 
-## 后果
+## Consequences
 
-- 放弃了:台阶的"学习排序"(记住用户常选哪个引擎、据此调整优先级)。优先级只来自配置顺序。
-- 要付出:语音的 Gateway 路径多了一条;每次按住同时占用所有引擎,识别服务里没有互斥,所以适配后端不声明独占。多个引擎同时读麦克风,CPU 和费用(Azure、讯飞等云服务)都按引擎数乘。
-- 验证情况:五个引擎容器化后都在测试机上运行过。sensevoice、funasr、qwen、azure 用合成语音做过识别;讯飞只自动验证了就绪状态和无语音流程,真实语音由用户实测。Azure 的 `transcribe` 偶尔返回空结果(宿主机和容器里都出现过,服务端日志里是有文字的),原因没查清。
+- Given up: Taijie's "learned ordering" (remembering which engine the user often picks and adjusting priority accordingly). Priority comes only from the configuration order.
+- Costs: the Gateway's voice path gets one more route; each press occupies all engines at once, and there is no mutual exclusion in the recognition services, so the adapter backends do not declare exclusivity. Several engines read the microphone simultaneously, so CPU and cost (for cloud services such as Azure and Xunfei) multiply by the number of engines.
+- Verification: all five engines have run on the test machine after containerization. sensevoice, funasr, qwen, and azure recognized synthesized speech; Xunfei was verified automatically only for readiness and the no-speech flow, with real speech tested by the user. Azure's `transcribe` occasionally returns an empty result (seen on both the host and in the container, while the text was present in the server log); the cause has not been identified.
 
-## 补充:每次按下选择引擎(偏好)
+## Addendum: choosing engines on each press (preference)
 
-这一节不改上面的决定,只补充"按下时用哪几个引擎"。配置里列出的引擎仍是唯一来源,偏好只能从中挑,不能增加引擎。
+This section does not change the decisions above; it adds only "which engines to use on each press." The engines listed in the configuration remain the only source; the preference can only pick from them and cannot add engines.
 
-- **来源。** 环境变量 `PINSHUO_SPEECH_ENGINES`(非空且解析出 id 时优先),否则文件 `$XDG_CONFIG_HOME/pinshuo/speech-engines`(没有 `XDG_CONFIG_HOME` 时是 `~/.config/pinshuo/speech-engines`)。内容是引擎 id,用 `,`、`+` 或空白分隔,例如 `doubao,local`。没有文件、文件为空或读不了,都是没有偏好。
-- **前端。** `frontends/common` 在每次按住语音键时重读偏好,随 `SpeechPress` 发出。设置改了,下一次按下生效。设置界面写这个文件,由 `frontends/ui` 负责。
-- **协议。** `SpeechPressRequest.speech_engines`(字段 2,新增、可选),空表示没有偏好。
-- **Gateway 规则(多引擎路径,`frontend/speech_multi.rs`)。** 取 `speech_engines` 配置与偏好的交集,保持配置顺序(即优先级)。本段只用这些引擎:它们的按下、释放、轮询、取消、选择与自动选用都只看这些通道。能力状态仍按配置的全部引擎汇总,不随每次按下变化。
-- **回退。** 偏好为空,不算回退,用全部配置的引擎。偏好非空但交集为空(偏好里的 id 都不在配置里)时忽略偏好,用全部配置的引擎,并在 stderr 记一行不含识别文字的警告。偏好里的未知 id 不报错,只是不参与交集。
-- **单引擎配置忽略偏好。** 只有一个引擎时没有多引擎路径,偏好不起作用。
-- **只选中一个引擎。** 仍走多引擎路径,但只有一路:它的结果直接上屏,不出选择卡,段正常结束。
-- 测试:`gateway/tests/client_multi_speech.rs`(收窄、保持配置顺序、单个引擎不出选择卡、交集为空回退、无偏好不变、自动选用取选中的引擎里优先级最高的)。前端:`frontends/common/tests/voice-core-harness.cpp` 的 `speech-engines-file`、`speech-engines-env`、`speech-engines-parse` 场景。
+- **Source.** The environment variable `PINSHUO_SPEECH_ENGINES` (takes priority when non-empty and it parses to IDs); otherwise the file `$XDG_CONFIG_HOME/pinshuo/speech-engines` (or `~/.config/pinshuo/speech-engines` when `XDG_CONFIG_HOME` is not set). Its content is engine IDs separated by `,`, `+`, or whitespace, for example `doubao,local`. A missing file, an empty file, or an unreadable file all mean no preference.
+- **Frontend.** `frontends/common` rereads the preference on every voice key press and sends it with `SpeechPress`. If the setting changes, it takes effect on the next press. The settings interface writes this file; `frontends/ui` is responsible for it.
+- **Protocol.** `SpeechPressRequest.speech_engines` (field 2; new and optional); empty means no preference.
+- **Gateway rules (multi-engine path, `frontend/speech_multi.rs`).** Take the intersection of the `speech_engines` configuration and the preference, keeping the configuration order (that is, the priority). Only these engines are used in this section: their press, release, polling, cancel, choice, and automatic selection look only at these lanes. Capability state is still aggregated over all configured engines and does not change with each press.
+- **Fallback.** An empty preference is not a fallback; all configured engines are used. If the preference is non-empty but the intersection is empty (none of the IDs in the preference are in the configuration), the preference is ignored, all configured engines are used, and a warning line with no recognized text is written to stderr. Unknown IDs in the preference are not an error; they just do not take part in the intersection.
+- **Single-engine configuration ignores the preference.** With only one engine there is no multi-engine path, and the preference has no effect.
+- **Only one engine selected.** It still goes through the multi-engine path, but with only one lane: its result is committed directly, no choice card is shown, and the segment ends normally.
+- Tests: `gateway/tests/client_multi_speech.rs` (narrowing, preserving the configuration order, a single engine shows no choice card, fallback on an empty intersection, no change without a preference, and automatic selection taking the highest-priority selected engine). Frontend: the `speech-engines-file`, `speech-engines-env`, and `speech-engines-parse` scenarios in `frontends/common/tests/voice-core-harness.cpp`.

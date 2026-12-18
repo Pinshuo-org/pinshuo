@@ -1,4 +1,4 @@
-//! `Connection` 和 `Client` 对真的 tonic 服务端(假 Gateway)的行为:请求字段、应答转换、错误分类、截止时间、事件流。
+//! Behavior of `Connection` and `Client` against a real tonic server (the fake Gateway): request fields, reply conversion, error classification, deadlines, and event streams.
 
 mod common;
 
@@ -46,7 +46,7 @@ where
     Scripted::ok(T::default()).with_code(code)
 }
 
-// 小工具:给各种 Response 装上 Error 分支。
+// Helper: attaches the Error branch to each kind of Response.
 trait WithCode {
     fn with_code(self, code: Code) -> Self;
 }
@@ -101,7 +101,7 @@ fn transport_errors_carry_the_grpc_status_number() {
     assert_eq!(e.kind, CallKind::Transport);
     assert_eq!(e.error_code, Code::Unspecified);
     assert_eq!(e.detail, "OpenSession failed with gRPC status 14");
-    // 队列空了:UNIMPLEMENTED = 12,多余的调用会失败而不是悄悄通过。
+    // Queue empty: UNIMPLEMENTED = 12, so an extra call fails instead of passing silently.
     let e = r.client.open_session().unwrap_err();
     assert_eq!(e.detail, "OpenSession failed with gRPC status 12");
 }
@@ -286,7 +286,7 @@ fn sources_with_the_wrong_length_are_treated_as_absent() {
     let mut page = page_of(&NI, 0, 1);
     page.sources = vec![pb::CandidateSources {
         engine_ids: vec!["a".into()],
-    }]; // 5 个候选只有 1 条来源
+    }]; // 5 candidates, but only 1 source
     let mut res = result(pb::PinyinOutcome::Composing, "", "ni", &NI, 0, 1);
     res.page = Some(page);
     r.gw.pinyin_key.push(key_ok(res));
@@ -336,7 +336,7 @@ fn select_sends_index_and_snapshot() {
     );
 }
 
-/// 选词的期限比普通调用宽:后端在剩余拼音很长时选词要几百毫秒,前端放弃等待会丢掉已经上屏的文字。
+/// The deadline for selecting a candidate is wider than for an ordinary call: when much pinyin remains, the backend takes several hundred milliseconds to select, and if the frontend gave up waiting it would lose text already committed.
 #[test]
 fn a_slow_select_still_lands_within_its_own_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -349,13 +349,13 @@ fn a_slow_select_still_lands_within_its_own_deadline() {
         Duration::from_millis(200),
         "t",
     );
-    // 600 ms 的选词应答:普通调用的 200 ms 等不到,选词自己的期限等得到。
+    // A 600 ms selection reply: the ordinary call's 200 ms cannot wait for it, but the selection's own deadline can.
     gw.pinyin_select.push(
         select_ok(result(pb::PinyinOutcome::Committed, "今天", "", &[], 0, 1))
             .delayed(Duration::from_millis(600)),
     );
     assert_eq!(client.pinyin_select("s", 0, 0).unwrap().commit_text, "今天");
-    // 同样慢的按键仍按普通调用的期限失败。
+    // The same slow key press still fails under the ordinary call deadline.
     gw.pinyin_key.push(
         key_ok(result(pb::PinyinOutcome::Composing, "", "n", &["你"], 0, 1))
             .delayed(Duration::from_millis(600)),
@@ -376,7 +376,7 @@ fn the_deadline_is_per_call_kind() {
         "t",
     )
     .with_speech_timeout(Duration::from_millis(900));
-    // 普通调用 200 ms 超时。
+    // Ordinary call times out at 200 ms.
     gw.pinyin_reset
         .push(reset_ok().delayed(Duration::from_millis(600)));
     let start = Instant::now();
@@ -390,7 +390,7 @@ fn the_deadline_is_per_call_kind() {
         "{:?}",
         start.elapsed()
     );
-    // 语音调用用自己的(更长的)超时:600 ms 的应答在 900 ms 内到达。
+    // A voice call uses its own (longer) timeout: a 600 ms reply arrives within 900 ms.
     gw.speech_press
         .push(Scripted::ok(pb::SpeechPressResponse::default()).delayed(Duration::from_millis(600)));
     assert!(client.speech_press("s", &[]).is_ok());
@@ -452,7 +452,7 @@ fn loopback_tcp_works_too() {
     assert_eq!(client.open_session().unwrap(), "tcp-1");
 }
 
-/// 连接是惰性的:Gateway 还没起来时调用失败;起来之后同一个 Client 的下一次调用就成功(不用重建)。
+/// The connection is lazy: the call fails while the Gateway is not up yet; after it comes up, the next call on the same Client succeeds (no rebuild needed).
 #[test]
 fn the_channel_is_lazy_and_reconnects_when_the_gateway_appears() {
     let dir = tempfile::tempdir().unwrap();
@@ -472,7 +472,7 @@ fn the_channel_is_lazy_and_reconnects_when_the_gateway_appears() {
     assert_eq!(client.open_session().unwrap(), "late");
 }
 
-/// 服务端重启(同一个路径换了一个新的假 Gateway):旧连接断了,下一次调用重连。
+/// The server restarts (a new fake Gateway at the same path): the old connection breaks, and the next call reconnects.
 #[test]
 fn a_restarted_gateway_is_reached_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -493,7 +493,7 @@ fn a_restarted_gateway_is_reached_again() {
     let _ = std::fs::remove_file(&path);
     let gw = FakeGateway::start_unix(&path).unwrap();
     gw.open_session.push(open_ok("two"));
-    // 第一次调用可能撞上旧连接的断开;最多重试几次,必须能恢复。
+    // The first call may hit the old connection being dropped; retry a few times at most, it must recover.
     let mut got = None;
     for _ in 0..5 {
         if let Ok(id) = client.open_session() {
@@ -506,7 +506,7 @@ fn a_restarted_gateway_is_reached_again() {
 }
 
 // ---------------------------------------------------------------------------
-// 事件流
+// Event stream
 // ---------------------------------------------------------------------------
 
 fn pinyin_event(seq: u64, event: pb::pinyin_event::Event) -> pb::PinyinEvent {
@@ -556,7 +556,7 @@ fn the_session_event_stream_waits_for_the_first_event_and_delivers_in_order() {
     assert_eq!(texts, ["草稿一", "草稿二"]);
     assert_eq!(r.gw.calls_of("SessionEvents")[0].session_id, "s-1");
 
-    // 服务端正常结束 → on_end(true)。
+    // Server ends normally: on_end(true).
     r.gw.close_events();
     assert!(end_rx.recv_timeout(Duration::from_secs(3)).unwrap());
 }
@@ -581,7 +581,7 @@ fn stopping_a_stream_ends_the_callbacks_and_does_not_report_an_end() {
         "stop() returns promptly: {:?}",
         start.elapsed()
     );
-    stream.stop(); // 幂等
+    stream.stop(); // idempotent
     r.gw.push_event(pb::SessionEvent {
         seq: 0,
         event: Some(pb::session_event::Event::Draft(pb::SpeechDraft {
@@ -617,7 +617,7 @@ fn dropping_a_stream_stops_it() {
         })),
     });
     while rx.recv_timeout(Duration::from_millis(300)).is_ok() {
-        // 排掉 drop 之前已经到达的初始事件。
+        // Drain the initial events that arrived before drop.
     }
     r.gw.push_event(pb::SessionEvent {
         seq: 0,

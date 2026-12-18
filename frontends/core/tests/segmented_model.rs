@@ -1,23 +1,23 @@
-//! 分段组合状态机(`SegmentedComposition`)的模型测试:随机按键序列对拍一个简单的参考模型,
-//! 并检查"暂存区"(用户看到的预编辑、候选、将要上屏的文字)的不变量。
+//! Model tests for the segmented composition state machine (`SegmentedComposition`): random key sequences are checked against a simple reference model,
+//! and the invariants of the "staging area" (the preedit the user sees, the candidates, and the text about to be committed) are checked.
 //!
-//! # 参考模型
+//! # Reference model
 //!
-//! 组合 = 一个只含 a-z 和单个空格的字符串 `s`(段与段之间一个空格,最后可以有一个尾部空格)加一个光标 `p`(0..=len)。
-//! 真实状态机的光标是"段号加段内偏移",展平以后正好是 `p`:段首再左移跨过空格,到前一段的段末,就是 `p - 1`。
-//! 所以每个键对模型的效果可以用字符串操作写出来(见 `Model` 的方法),与状态机的实现方式无关。
+//! A composition = a string `s` containing only a-z and single spaces (one space between segments, and optionally one trailing space), plus a cursor `p` (0..=len).
+//! The real state machine's cursor is "segment number plus offset within the segment"; flattened, it is exactly `p`: moving left from the start of a segment crosses the space to the end of the previous segment, which is `p - 1`.
+//! So each key's effect on the model can be written as string operations (see the methods of `Model`), independent of how the state machine is implemented.
 //!
-//! # 暂存区的要求(`docs/testing/pinyin-input-requirements.md` 的 S 系列)
+//! # Staging area requirements (the S series in `docs/testing/pinyin-input-requirements.md`)
 //!
-//! - S1 预编辑里的字母永远等于用户敲下、没删掉的字母,一个不多一个不少;没有解析结果的段显示原始字母。
-//! - S2 一段只要字母变了,旧的解析结果和用户选择立刻作废:界面上不会出现属于别的字母的候选。
-//! - S3 迟到、乱序、重复的解析结果不能改变画面:修订号不是当前的、快照号不更高的都丢弃。
-//! - S4 回车上屏的文字 = 逐段"选中的候选,没有就是字母";上屏之后组合是空的,没有残留请求。
-//! - S5 用户挑过的候选不会因为后到的更新消失。
-//! - S6 请求纪律:字母变了的段恰好发一个新修订请求,取代还没回来的旧请求;没变的段不重发;段没了就取消它还没回来的请求。
-//! - S7 窗口策略只上屏最前面、已有解析、光标不在其中的段,上屏的文字等于它们显示的文字。
+//! - S1 The letters in the preedit always equal the letters the user typed and did not delete: none extra, none missing; a segment with no resolve result shows its raw letters.
+//! - S2 As soon as a segment's letters change, its old resolve result and user choice are invalidated: no candidate belonging to other letters appears on screen.
+//! - S3 Late, out-of-order and duplicate resolve results must not change the screen: those whose revision is not current, or whose snapshot number is not higher, are dropped.
+//! - S4 The text committed on Enter = per segment, "the chosen candidate, or the letters if there is none"; after the commit the composition is empty, with no leftover requests.
+//! - S5 A candidate the user has picked does not disappear because of a later update.
+//! - S6 Request discipline: a segment whose letters changed sends exactly one new revision request, superseding the old request not yet returned; an unchanged segment is not resent; a segment that is gone cancels its request not yet returned.
+//! - S7 The window policy commits only the leading segments that already have a resolve result and are not under the cursor, and the committed text equals the text they show.
 //!
-//! 随机序列的种子固定;失败信息里带种子和到失败为止的全部操作,可以直接复现。
+//! The random sequence seed is fixed; failure messages include the seed and all operations up to the failure, so they can be reproduced directly.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +27,7 @@ use pinshuo_frontend_core::segments::{
 };
 
 // ---------------------------------------------------------------------------
-// 伪随机数(xorshift64*):不引入依赖,结果与平台无关。
+// Pseudo-random number (xorshift64*): no dependency is introduced, and the result does not depend on the platform.
 // ---------------------------------------------------------------------------
 
 struct Rng(u64);
@@ -53,7 +53,7 @@ impl Rng {
 }
 
 // ---------------------------------------------------------------------------
-// 参考模型
+// Reference model
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -80,20 +80,20 @@ impl Model {
 
     fn space(&mut self) {
         if self.s.is_empty() || (self.p == self.s.len() && self.byte(self.p - 1) == b' ') {
-            return; // 空组合,或已经在尾部空格之后
+            return; // empty composition, or already past the trailing space
         }
         if self.left_is_letter() && self.right_is_letter() {
-            self.s.insert(self.p, ' '); // 在段内拆开
+            self.s.insert(self.p, ' '); // split inside a segment
             self.p += 1;
         } else if self.p == self.s.len() && self.left_is_letter() {
-            self.s.push(' '); // 关闭最后一段
+            self.s.push(' '); // close the last segment
             self.p = self.s.len();
         } else {
-            self.p = self.s.len(); // 确认这一段:文字不变,光标到末尾
+            self.p = self.s.len(); // confirm this segment: text unchanged, cursor to the end
         }
     }
 
-    /// 删掉的字母若让一段变空,这一段连同它后面的一个空格一起消失(没有后面的空格就留下前面的,成为尾部空格)。
+    /// If deleting a letter empties a segment, that segment disappears together with the space after it (if there is no space after it, the one before is kept and becomes a trailing space).
     fn collapse_if_segment_emptied(&mut self) {
         let at_start = self.p == 0 || self.byte(self.p - 1) == b' ';
         let at_end = self.p == self.s.len() || self.byte(self.p) == b' ';
@@ -114,7 +114,7 @@ impl Model {
             self.p -= 1;
             self.collapse_if_segment_emptied();
         } else if self.p > 0 {
-            self.s.remove(self.p - 1); // 段首:删掉前面的空格,并入前一段
+            self.s.remove(self.p - 1); // at a segment start: delete the space before, merging into the previous segment
             self.p -= 1;
         }
     }
@@ -127,7 +127,7 @@ impl Model {
             self.s.remove(self.p);
             self.collapse_if_segment_emptied();
         } else {
-            self.s.remove(self.p); // 段末:删掉后面的空格,下一段并入
+            self.s.remove(self.p); // at a segment end: delete the space after, the next segment merges in
         }
     }
 
@@ -148,21 +148,21 @@ impl Model {
 }
 
 // ---------------------------------------------------------------------------
-// 被测状态机 + 暂存区账本
+// State machine under test + staging area ledger
 // ---------------------------------------------------------------------------
 
-/// 一个请求的账:它是为哪些字母发的。
+/// The ledger entry for one request: which letters it was sent for.
 type RequestBook = HashMap<(SegmentId, u64), String>;
 
 struct Run {
     seed: u64,
     c: SegmentedComposition,
     m: Model,
-    /// 发出过的全部解析请求(含已经过时的),用来制造迟到、乱序、重复的应答。
+    /// All resolve requests sent (including outdated ones), used to produce late, out-of-order and duplicate replies.
     requests: RequestBook,
-    /// 每个段还没回来的最新请求的修订号。
+    /// The revision number of the newest request each segment is still waiting for.
     unanswered: HashMap<SegmentId, u64>,
-    /// 见过的段 id 和它们的最高修订号:id 不复用,修订号只增。
+    /// Segment ids seen and their highest revision numbers: ids are never reused, and revision numbers only increase.
     top_revision: HashMap<SegmentId, u64>,
     snapshot: u64,
     history: Vec<String>,
@@ -171,7 +171,7 @@ struct Run {
 }
 
 fn candidates_for(letters: &str) -> Vec<String> {
-    // 12 个候选:跨三页,翻页和选词都有东西可选。每一项都带上字母,检查时能认出它属于哪一段。
+    // 12 candidates across three pages, so paging and picking both have something to choose. Each item carries its letters, so a check can tell which segment it belongs to.
     (1..=12).map(|n| format!("{letters}#{n}")).collect()
 }
 
@@ -193,7 +193,7 @@ impl Run {
 
     fn fail(&self, what: &str) -> ! {
         panic!(
-            "种子 {}:{what}\n模型 {:?}\n到失败为止的操作({} 个):{}",
+            "seed {}: {what}\nmodel {:?}\noperations up to the failure ({} total): {}",
             self.seed,
             self.m,
             self.history.len(),
@@ -209,7 +209,7 @@ impl Run {
             .collect()
     }
 
-    /// 对一个会产生 effect 的操作做 S6 的账:effect 与前后状态对得上。
+    /// Applies the S6 ledger to an operation that produces effects: the effects must match the state before and after.
     fn account(&mut self, op: &str, before: &HashMap<SegmentId, (String, u64)>, effects: &[Effect]) {
         let after = self.snapshot_of_segments();
         let mut resolved_ids = HashSet::new();
@@ -217,28 +217,28 @@ impl Run {
             match e {
                 Effect::Resolve { id, revision, letters, supersedes } => {
                     let Some((now_letters, now_revision)) = after.get(id) else {
-                        self.fail(&format!("{op}:给不存在的段 {id} 发了解析请求"));
+                        self.fail(&format!("{op}:sent a resolve request for nonexistent segment {id}"));
                     };
                     if now_letters != letters || now_revision != revision {
                         self.fail(&format!(
-                            "{op}:请求({id},{revision},{letters:?}) 与段现在的 ({now_revision},{now_letters:?}) 不一致"
+                            "{op}:request ({id},{revision},{letters:?}) does not match the segment's current ({now_revision},{now_letters:?})"
                         ));
                     }
                     if !resolved_ids.insert(*id) {
-                        self.fail(&format!("{op}:同一个操作里给段 {id} 发了两个请求"));
+                        self.fail(&format!("{op}:two requests sent for segment {id} in one operation"));
                     }
                     let top = self.top_revision.get(id).copied().unwrap_or(0);
                     if *revision <= top {
-                        self.fail(&format!("{op}:段 {id} 的修订号 {revision} 没有比 {top} 大"));
+                        self.fail(&format!("{op}:segment {id}'s revision {revision} is not greater than {top}"));
                     }
                     if *supersedes != self.unanswered.get(id).copied() {
                         self.fail(&format!(
-                            "{op}:段 {id} 取代的旧请求应是 {:?},实际 {supersedes:?}",
+                            "{op}:the old request segment {id} supersedes should be {:?}, actually {supersedes:?}",
                             self.unanswered.get(id)
                         ));
                     }
                     if !letters.bytes().all(|b| b.is_ascii_lowercase()) || letters.is_empty() {
-                        self.fail(&format!("{op}:请求的字母不合法 {letters:?}"));
+                        self.fail(&format!("{op}:request letters invalid {letters:?}"));
                     }
                     self.top_revision.insert(*id, *revision);
                     self.unanswered.insert(*id, *revision);
@@ -246,31 +246,31 @@ impl Run {
                 }
                 Effect::Cancel { id, revision } => {
                     if after.contains_key(id) {
-                        self.fail(&format!("{op}:取消了仍然存在的段 {id}"));
+                        self.fail(&format!("{op}:cancelled a request for segment {id}, which still exists"));
                     }
                     if self.unanswered.remove(id) != Some(*revision) {
-                        self.fail(&format!("{op}:取消的修订号 {revision} 不是段 {id} 还没回来的那个"));
+                        self.fail(&format!("{op}:cancelled revision {revision} is not the one segment {id} is still waiting for"));
                     }
                 }
                 Effect::Commit(_) => {}
             }
         }
-        // 字母变了(或新建)的段必须恰好发了一个请求;没变的不能发。
+        // A segment whose letters changed (or was newly created) must have sent exactly one request; an unchanged one must not send any.
         for (id, (letters, _)) in &after {
             let changed = before.get(id).is_none_or(|(old, _)| old != letters);
             if changed != resolved_ids.contains(id) {
                 self.fail(&format!(
-                    "{op}:段 {id} 字母{}变化,但{}发请求",
-                    if changed { "有" } else { "没有" },
-                    if resolved_ids.contains(id) { "" } else { "没有" }
+                    "{op}:segment {id} letters {}changed, but {}sent a request",
+                    if changed { "" } else { "not " },
+                    if resolved_ids.contains(id) { "" } else { "not " }
                 ));
             }
         }
-        // 消失的段:还有没回来的请求就必须取消过。
+        // Segments that disappeared: if they still had requests not yet returned, those must have been cancelled.
         for id in before.keys() {
             if !after.contains_key(id) {
                 if self.unanswered.contains_key(id) {
-                    self.fail(&format!("{op}:段 {id} 没了,它还没回来的请求没有被取消"));
+                    self.fail(&format!("{op}:segment {id} is gone, but its unreturned request was not cancelled"));
                 }
                 self.top_revision.remove(id);
             }
@@ -284,7 +284,7 @@ impl Run {
             .collect()
     }
 
-    /// 窗口策略:状态机自己拿掉最前面的若干段;模型跟着丢掉同样多的词,并核对上屏的文字(S7)。
+    /// Window policy: the state machine itself removes the leading segments; the model drops the same number of words and checks the committed text (S7).
     fn drain(&mut self) {
         let before_segments: Vec<(String, Option<String>)> = self
             .c
@@ -299,42 +299,42 @@ impl Run {
         let committed = Self::texts_of_commits(&effects);
         if removed == 0 {
             if !effects.is_empty() {
-                self.fail("窗口策略没拿走任何段却产生了 effect");
+                self.fail("the window policy removed no segment but produced an effect");
             }
             return;
         }
-        // 只上屏有解析结果的前缀,文字就是它们选中的候选。
+        // Only the prefix that has resolve results is committed; the text is the candidates they chose.
         let expected: String = before_segments[..removed]
             .iter()
             .map(|(letters, text)| {
                 text.clone().unwrap_or_else(|| {
-                    self.fail(&format!("窗口策略上屏了没有解析结果的段 {letters:?}"))
+                    self.fail(&format!("the window policy committed segment {letters:?} with no resolve result"))
                 })
             })
             .collect();
         if committed != [expected.clone()] {
-            self.fail(&format!("窗口策略上屏 {committed:?},应为 {expected:?}"));
+            self.fail(&format!("the window policy committed {committed:?}, expected {expected:?}"));
         }
         if cursor_before.segment < removed {
-            self.fail("窗口策略把光标所在或之后的段上屏了");
+            self.fail("the window policy committed a segment at or after the cursor");
         }
-        // 模型:丢掉前缀的词。
+        // Model: drop the words of the prefix.
         let words: Vec<String> = self.m.words().iter().map(|w| w.to_string()).collect();
         let prefix_len: usize = words[..removed].iter().map(|w| w.len() + 1).sum();
         self.m.s = self.m.s[prefix_len..].to_string();
         self.m.p -= prefix_len;
         self.commits.extend(committed);
-        // 被上屏的段没有未回来的请求要取消(只上屏有解析结果的段,它们的最新请求一定回来过)。
+        // The committed segments must have no unreturned request to cancel (only segments with resolve results are committed, and their newest request must have returned).
         for id in before.keys() {
             if !self.snapshot_of_segments().contains_key(id) {
                 self.unanswered.remove(id);
                 self.top_revision.remove(id);
             }
         }
-        self.check("窗口上屏之后");
+        self.check("after window commit");
     }
 
-    // -- 不变量 -------------------------------------------------------------
+    // -- Invariants -------------------------------------------------------------
 
     fn flat_cursor(&self) -> usize {
         let Cursor { segment, offset } = self.c.cursor();
@@ -347,47 +347,47 @@ impl Run {
 
     fn check(&self, op: &str) {
         let segments = self.c.segments();
-        // S1:字母和光标与模型一致。
+        // S1: letters and cursor agree with the model.
         let mut joined = segments.iter().map(|s| s.letters()).collect::<Vec<_>>().join(" ");
         if self.c.has_trailing_space() {
             joined.push(' ');
         }
         if joined != self.m.s {
-            self.fail(&format!("{op}:字母 {joined:?} 与模型 {:?} 不一致", self.m.s));
+            self.fail(&format!("{op}:letters {joined:?} do not match the model {:?}", self.m.s));
         }
         if self.flat_cursor() != self.m.p {
-            self.fail(&format!("{op}:光标 {:?}(展平 {})与模型 {} 不一致", self.c.cursor(), self.flat_cursor(), self.m.p));
+            self.fail(&format!("{op}:cursor {:?} (flattened {}) does not match the model {}", self.c.cursor(), self.flat_cursor(), self.m.p));
         }
         if self.c.is_empty() != self.m.s.is_empty() {
-            self.fail(&format!("{op}:is_empty 与模型不一致"));
+            self.fail(&format!("{op}:is_empty does not match the model"));
         }
         let mut ids = HashSet::new();
         for s in segments {
             if s.letters().is_empty() || !s.letters().bytes().all(|b| b.is_ascii_lowercase()) {
-                self.fail(&format!("{op}:段 {} 的字母不合法 {:?}", s.id(), s.letters()));
+                self.fail(&format!("{op}:segment {} has invalid letters {:?}", s.id(), s.letters()));
             }
             if !ids.insert(s.id()) {
-                self.fail(&format!("{op}:段 id {} 重复", s.id()));
+                self.fail(&format!("{op}:segment id {} is duplicated", s.id()));
             }
-            // S2:有解析结果的段,结果里每一项都是为它现在的字母生成的。
+            // S2: for a segment with a resolve result, every item in the result was generated for its current letters.
             if let Some(r) = s.resolution() {
                 let tag = format!("{}#", s.letters());
                 if let Some(bad) = r.texts.iter().find(|t| !t.starts_with(&tag)) {
-                    self.fail(&format!("{op}:段 {:?} 带着别的字母的候选 {bad:?}", s.letters()));
+                    self.fail(&format!("{op}:segment {:?} carries a candidate for other letters {bad:?}", s.letters()));
                 }
                 if s.chosen() >= r.texts.len() {
-                    self.fail(&format!("{op}:段 {:?} 的选中项越界", s.letters()));
+                    self.fail(&format!("{op}:segment {:?}'s selected item is out of range", s.letters()));
                 }
             } else if s.state() != SegmentState::Pending || s.text().is_some() {
-                self.fail(&format!("{op}:没有解析结果的段 {:?} 不应有选中文字", s.letters()));
+                self.fail(&format!("{op}:segment {:?} with no resolve result must not have selected text", s.letters()));
             }
-            // 没有解析结果就显示原始字母。
+            // Without a resolve result, the raw letters are shown.
             let shown = s.text().unwrap_or(s.letters());
             if s.display() != shown {
-                self.fail(&format!("{op}:显示文字不对"));
+                self.fail(&format!("{op}:displayed text is wrong"));
             }
         }
-        // 画面:预编辑逐段对应;光标所在段显示字母,其余显示选中的文字;候选页是光标所在段的。
+        // Screen: the preedit corresponds segment by segment; the segment under the cursor shows its letters, the others show their chosen text; the candidate page is the one of the segment under the cursor.
         let view = self.c.view();
         let cursor_seg = self.c.cursor().segment;
         let mut expect = String::new();
@@ -405,27 +405,27 @@ impl Run {
             expect.push(' ');
         }
         if view.preedit != expect {
-            self.fail(&format!("{op}:预编辑 {:?},应为 {expect:?}", view.preedit));
+            self.fail(&format!("{op}:preedit {:?}, expected {expect:?}", view.preedit));
         }
         if view.cursor_byte > view.preedit.len() {
-            self.fail(&format!("{op}:光标字节偏移越界"));
+            self.fail(&format!("{op}:cursor byte offset out of range"));
         }
         match (segments.get(cursor_seg).and_then(|s| s.resolution()), &view.candidates) {
             (Some(r), Some(page)) if !r.texts.is_empty() => {
                 if page.texts.is_empty() || page.texts.len() > PAGE_SIZE || page.highlight_in_page >= page.texts.len() {
-                    self.fail(&format!("{op}:候选页不合法 {page:?}"));
+                    self.fail(&format!("{op}:candidate page invalid {page:?}"));
                 }
                 if page.total != r.texts.len() || page.snapshot != r.snapshot {
-                    self.fail(&format!("{op}:候选页的总数或快照号不对"));
+                    self.fail(&format!("{op}:candidate page total or snapshot number is wrong"));
                 }
             }
             (Some(r), None) if r.texts.is_empty() => {}
             (None, None) => {}
-            (r, v) => self.fail(&format!("{op}:候选页与光标所在段的解析结果对不上 {r:?} / {v:?}")),
+            (r, v) => self.fail(&format!("{op}:candidate page does not match the cursor segment's resolve result {r:?} / {v:?}")),
         }
     }
 
-    // -- 操作 ---------------------------------------------------------------
+    // -- Operations ---------------------------------------------------------------
 
     fn step(&mut self, rng: &mut Rng) {
         let roll = rng.below(100);
@@ -433,17 +433,17 @@ impl Run {
         match roll {
             0..=37 => {
                 let c = (b'a' + rng.below(26) as u8) as char;
-                // 偶尔打大写:状态机内部转小写。
+                // Occasionally type uppercase: the state machine lowercases it internally.
                 let typed = if rng.chance(10) { c.to_ascii_uppercase() } else { c };
-                self.op(&format!("字母{typed}"), &before, |c| c.type_letter(typed));
+                self.op(&format!("letter {typed}"), &before, |c| c.type_letter(typed));
                 self.m.letter(typed);
             }
             38..=45 => {
-                self.op("空格", &before, |c| c.space());
+                self.op("space", &before, |c| c.space());
                 self.m.space();
             }
             46..=57 => {
-                self.op("退格", &before, |c| c.backspace());
+                self.op("backspace", &before, |c| c.backspace());
                 self.m.backspace();
             }
             58..=62 => {
@@ -497,8 +497,8 @@ impl Run {
                 self.c.page_up();
             }
             86..=88 => {
-                let row = rng.below(7); // 6、7 超出页大小:必须被拒绝
-                self.history.push(format!("选第{row}项"));
+                let row = rng.below(7); // 6 and 7 are beyond the page size: they must be rejected
+                self.history.push(format!("pick row {row}"));
                 let cursor_seg = self.c.cursor().segment;
                 let seg = self.c.segments().get(cursor_seg);
                 let expect_ok = seg.is_some_and(|s| {
@@ -507,10 +507,10 @@ impl Run {
                 });
                 let ok = self.c.select_in_page(row).is_some();
                 if ok != expect_ok {
-                    self.fail(&format!("选第{row}项:返回 {ok},应为 {expect_ok}"));
+                    self.fail(&format!("pick row {row}: returned {ok}, expected {expect_ok}"));
                 }
                 if ok {
-                    self.m.p = self.m.s.len(); // 选中即确认,光标到末尾
+                    self.m.p = self.m.s.len(); // selecting confirms at once: cursor to the end
                 }
             }
             89..=97 => self.answer(rng),
@@ -528,7 +528,7 @@ impl Run {
         self.history.push(label.to_string());
         let effects = f(&mut self.c);
         if effects.iter().any(|e| matches!(e, Effect::Commit(_))) {
-            self.fail(&format!("{label}:这个键不应上屏"));
+            self.fail(&format!("{label}:this key must not commit"));
         }
         self.account(label, before, &effects);
     }
@@ -537,7 +537,7 @@ impl Run {
         if self.requests.is_empty() {
             return;
         }
-        // 从发出过的全部请求里随机挑一个:可能是当前的、过时的、已经回答过的、段已经没了的。
+        // Pick one at random from all requests ever sent: it may be the current one, a stale one, one already answered, or one whose segment is gone.
         let keys: Vec<(SegmentId, u64)> = {
             let mut k: Vec<_> = self.requests.keys().copied().collect();
             k.sort();
@@ -545,14 +545,14 @@ impl Run {
         };
         let (id, revision) = keys[rng.below(keys.len())];
         let letters = self.requests[&(id, revision)].clone();
-        // 多数时候快照号递增;偶尔用旧的(1),模拟乱序到达。
+        // Usually the snapshot number increases; occasionally an old one (1) is used, simulating out-of-order arrival.
         let snapshot = if rng.chance(20) {
             1
         } else {
             self.snapshot += 1;
             self.snapshot
         };
-        self.history.push(format!("答复(段{id},修订{revision},快照{snapshot})"));
+        self.history.push(format!("reply(segment {id}, revision {revision}, snapshot {snapshot})"));
 
         let seg_before = self.c.segments().iter().find(|s| s.id() == id).map(|s| {
             (s.revision(), s.resolution().map(|r| r.snapshot), s.state(), s.text().map(str::to_owned))
@@ -564,51 +564,51 @@ impl Run {
         let before_view = self.c.view();
         let used = self.c.resolved(id, revision, Resolution { snapshot, texts: candidates_for(&letters), ..Default::default() });
         if used != expect_used {
-            self.fail(&format!("答复被{}采用,应{}", if used { "" } else { "不" }, if expect_used { "采用" } else { "丢弃" }));
+            self.fail(&format!("reply {}adopted, expected {}", if used { "" } else { "not " }, if expect_used { "adopted" } else { "dropped" }));
         }
-        // 账:只要这段还在、修订号对得上,请求就算回来了(与实现同口径)。
+        // Ledger: as long as the segment still exists and the revision matches, the request counts as returned (same rule as the implementation).
         if let Some((rev, ..)) = &seg_before {
             if *rev == revision && self.unanswered.get(&id) == Some(&revision) {
                 self.unanswered.remove(&id);
             }
         }
-        // S3:没被采用就不能改变画面。
+        // S3: a reply that is not adopted must not change the screen.
         if !used && self.c.view() != before_view {
-            self.fail("被丢弃的答复改变了画面");
+            self.fail("a dropped reply changed the screen");
         }
-        // S5:挑过的候选不会消失。
+        // S5: a candidate the user picked does not disappear.
         if used {
             if let Some((_, _, SegmentState::Locked, Some(text))) = &seg_before {
                 let now = self.c.segments().iter().find(|s| s.id() == id).and_then(|s| s.text().map(str::to_owned));
                 if now.as_ref() != Some(text) {
-                    self.fail(&format!("用户锁定的候选 {text:?} 在新答复之后变成了 {now:?}"));
+                    self.fail(&format!("the user-picked candidate {text:?} became {now:?} after a new reply"));
                 }
             }
         }
     }
 
     fn enter(&mut self, before: &HashMap<SegmentId, (String, u64)>) {
-        self.history.push("回车".into());
+        self.history.push("enter".into());
         let expected: String = self.c.segments().iter().map(|s| s.display()).collect();
         let words: Vec<String> = self.m.words().iter().map(|w| w.to_string()).collect();
         let effects = self.c.commit_all();
         let committed = Self::texts_of_commits(&effects);
         if self.m.s.is_empty() {
             if !effects.is_empty() {
-                self.fail("空组合按回车不应有任何 effect");
+                self.fail("an empty composition must produce no effect on Enter");
             }
         } else {
             if committed != [expected.clone()] {
-                self.fail(&format!("回车上屏 {committed:?},应为 {expected:?}(S4)"));
+                self.fail(&format!("Enter committed {committed:?}, expected {expected:?} (S4)"));
             }
-            // 每个没有解析结果的词,原样出现在上屏文字里。
+            // Every segment with no resolve result appears raw in the committed text.
             for (w, s) in words.iter().zip(self.c.segments()) {
                 debug_assert!(s.letters() == w);
             }
         }
-        self.account("回车", before, &effects);
+        self.account("enter", before, &effects);
         if !self.c.is_empty() || !self.unanswered.is_empty() {
-            self.fail("回车之后组合应为空且没有未取消的请求");
+            self.fail("after Enter the composition must be empty with no uncancelled request");
         }
         self.commits.extend(committed);
         self.m = Model::default();
@@ -618,11 +618,11 @@ impl Run {
         self.history.push("Esc".into());
         let effects = self.c.clear();
         if !Self::texts_of_commits(&effects).is_empty() {
-            self.fail("Esc 不应上屏");
+            self.fail("Esc must not commit");
         }
         self.account("Esc", before, &effects);
         if !self.c.is_empty() || !self.unanswered.is_empty() {
-            self.fail("Esc 之后组合应为空且没有未取消的请求");
+            self.fail("after Esc the composition must be empty with no uncancelled request");
         }
         self.m = Model::default();
     }
@@ -638,7 +638,7 @@ fn run_seed(seed: u64, ops: usize) {
     for _ in 0..ops {
         run.step(&mut rng);
     }
-    // 收尾:回车必须把剩下的全部上屏,没有残留。
+    // Wrap-up: Enter must commit everything left, with nothing remaining.
     let before = run.snapshot_of_segments();
     run.enter(&before);
 }
@@ -652,7 +652,7 @@ fn random_key_sequences_agree_with_the_flat_model() {
 
 #[test]
 fn long_random_sessions_stay_consistent() {
-    // 少量种子、很长的序列:一直不回车,组合越来越长。
+    // A few seeds, long sequences: never press Enter, so the composition keeps growing.
     for seed in 10_001..=10_012 {
         run_seed(seed, 4000);
     }
@@ -660,7 +660,7 @@ fn long_random_sessions_stay_consistent() {
 
 #[test]
 fn the_model_itself_matches_hand_checked_cases() {
-    // 模型本身也要有人验:这几个例子是手算的。
+    // The model itself also needs checking: these examples were worked out by hand.
     let mut m = Model::default();
     for c in "ni hao".chars() {
         if c == ' ' {
@@ -672,22 +672,22 @@ fn the_model_itself_matches_hand_checked_cases() {
     assert_eq!((m.s.as_str(), m.p), ("ni hao", 6));
     for _ in 0..2 {
         m.left();
-    } // 在 hao 的 'h' 之后
-    m.backspace(); // 删 h
+    } // after the 'h' of hao
+    m.backspace(); // delete h
     assert_eq!((m.s.as_str(), m.p), ("ni ao", 3));
-    // 单字母段删空:连同后面的空格一起消失。
+    // A single-letter segment emptied by deletion: it disappears together with the space after it.
     let mut m = Model { s: "ni h ao".into(), p: 4 };
     m.backspace();
     assert_eq!((m.s.as_str(), m.p), ("ni ao", 3));
-    // 最后一段删空:留下尾部空格。
+    // The last segment emptied by deletion: leaves a trailing space.
     let mut m = Model { s: "ni h".into(), p: 4 };
     m.backspace();
     assert_eq!((m.s.as_str(), m.p), ("ni ", 3));
-    // 段首退格并入前一段。
+    // Backspace at a segment start merges into the previous segment.
     let mut m = Model { s: "ni hao".into(), p: 3 };
     m.backspace();
     assert_eq!((m.s.as_str(), m.p), ("nihao", 2));
-    // 段内空格拆开;段首空格是确认,光标到末尾。
+    // A space inside a segment splits it; a space at a segment start confirms, cursor to the end.
     let mut m = Model { s: "nihao".into(), p: 2 };
     m.space();
     assert_eq!((m.s.as_str(), m.p), ("ni hao", 3));

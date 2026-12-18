@@ -1,8 +1,8 @@
-//! 对真后端的冒烟测试(决策 0045):`#[ignore]`,手动跑。
+//! Smoke test against a real backend (decision 0045): `#[ignore]`, run by hand.
 //!
-//! 环境变量:`PINSHUO_AT_BACKEND` 是一个声明了 `audio-input` 的真后端的 unix socket(例如带 `--audio-input` 的本地识别容器),
-//! `PINSHUO_AT_RAW` 是 16 kHz s16le 单声道的原始音频文件。采集命令用 `cat` 代替麦克风,于是 Gateway 把这个文件当作"麦克风内容"推给后端,
-//! 再按下、等一会、松开,打印并检查最终识别文字(`PINSHUO_AT_EXPECT` 里以逗号分隔的词至少出现一个,不分大小写)。
+//! Environment variables: `PINSHUO_AT_BACKEND` is the unix socket of a real backend that declares `audio-input` (for example a local recognition container started with `--audio-input`),
+//! `PINSHUO_AT_RAW` is a raw 16 kHz s16le mono audio file. The capture command uses `cat` in place of the microphone, so the Gateway pushes this file to the backend as "microphone content",
+//! then presses, waits a moment, releases, and prints and checks the final recognized text (`PINSHUO_AT_EXPECT` lists comma-separated words, at least one of which must appear, case-insensitive).
 //!
 //! `PINSHUO_AT_BACKEND=/run/user/1000/pinshuo-at/sensevoice.sock PINSHUO_AT_RAW=/path/speech.raw PINSHUO_AT_EXPECT=hello,weather \
 //!  cargo test -p pinshuo-gateway --test real_engine_audio -- --ignored --nocapture`
@@ -31,18 +31,18 @@ async fn real_backend_recognises_audio_pushed_by_the_gateway() {
          [[backend]]\nid = \"real\"\naddress = \"unix:{backend}\"\nrequest_timeout_ms = 5000\nconnect_timeout_ms = 2000\n\
          health_interval_ms = 500\nretry_initial_ms = 100\nretry_max_ms = 500\n"
     );
-    let gateway = Gateway::start(GatewayConfig::from_toml_str(&text).expect("配置有效"))
+    let gateway = Gateway::start(GatewayConfig::from_toml_str(&text).expect("config is valid"))
         .await
-        .expect("Gateway 启动");
+        .expect("Gateway start");
     let listener = FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))))
         .await
-        .expect("绑定前端");
+        .expect("bind frontend");
     let addr = listener.local_addr().unwrap();
     let server = listener.serve(Arc::new(gateway));
     let channel = Endpoint::from_shared(format!("http://{addr}")).unwrap().connect().await.unwrap();
     let mut client = ClientServiceClient::new(channel);
 
-    // 等语音能力可用(后端要先就绪)。
+    // Wait until the speech capability is usable (the backend must be ready first).
     for _ in 0..200 {
         let caps = client.get_capabilities(pb::GetCapabilitiesRequest {}).await.unwrap().into_inner();
         if caps.capabilities.iter().any(|c| c.capability == pb::Capability::Speech as i32 && c.usable) {
@@ -70,7 +70,7 @@ async fn real_backend_recognises_audio_pushed_by_the_gateway() {
         .speech_press(SpeechPressRequest { session_id: session.clone(), speech_engines: Vec::new() })
         .await
         .unwrap();
-    // 让 cat 把文件灌完(Gateway 缓存起来、推给后端),再松开。
+    // Let cat finish feeding the file (the Gateway buffers it and pushes it to the backend), then release.
     tokio::time::sleep(Duration::from_secs(2)).await;
     client.speech_release(SpeechReleaseRequest { session_id: session.clone() }).await.unwrap();
 
@@ -79,20 +79,20 @@ async fn real_backend_recognises_audio_pushed_by_the_gateway() {
     while tokio::time::Instant::now() < deadline {
         let message = tokio::time::timeout(Duration::from_secs(40), events.message())
             .await
-            .expect("事件超时")
+            .expect("event timed out")
             .unwrap()
-            .expect("事件流结束");
+            .expect("event stream ended");
         match message.event {
             Some(session_event::Event::FinalResult(f)) => final_text = Some(f.text),
             Some(session_event::Event::SpeechPhase(p)) if p == SpeechPhase::Ended as i32 => break,
             _ => {}
         }
     }
-    let final_text = final_text.expect("没有最终结果");
-    println!("最终识别文字: {final_text}");
+    let final_text = final_text.expect("no final result");
+    println!("final recognized text: {final_text}");
     if !expect.is_empty() {
         let lower = final_text.to_lowercase();
-        assert!(expect.split(',').any(|w| lower.contains(w.trim())), "识别文字里没有期望的词: {final_text}");
+        assert!(expect.split(',').any(|w| lower.contains(w.trim())), "no expected word in the recognized text: {final_text}");
     }
     let _ = server.shutdown().await;
 }

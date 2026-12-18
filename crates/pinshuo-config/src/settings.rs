@@ -1,8 +1,8 @@
-//! 设置项表和读写。每个设置项对应配置目录里的一个文件(格式见 `frontends/ui/src/settings.rs` 开头的表)。
+//! Setting table, reading and writing. Each setting corresponds to one file in the config directory (the format is described in the table at the top of `frontends/ui/src/settings.rs`).
 //!
-//! - 读:宽松,和前端一致。没有文件、是空的、认不出的内容都按默认值,只是 [`Source`] 会说明是哪一种。
-//! - 写:严格。值不在合法范围就拒绝,不写文件;写进去的永远是规范写法加换行。
-//! - 默认值不写文件:`unset` 删除文件,效果等于默认。
+//! - Reading: lenient, matching the frontend. A missing file, an empty file, or unrecognized content all fall back to the default; only [`Source`] says which case applies.
+//! - Writing: strict. Values outside the valid range are rejected and no file is written; what gets written is always the canonical form plus a newline.
+//! - Default values are not written to a file: `unset` deletes the file, which has the same effect as the default.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,42 +10,42 @@ use std::path::{Path, PathBuf};
 use crate::error::ConfigError;
 use crate::paths;
 
-/// 设置项的取值种类。
+/// Kind of values a setting takes.
 #[derive(Debug, Clone, Copy)]
 pub enum Kind {
-    /// 几个固定的词里选一个。`ignore_case`:读文件时不分大小写(前端对这几项就是不分的)。
+    /// Pick one of a few fixed words. `ignore_case`: case is ignored when reading the file (the frontend ignores case for these).
     Choice {
         choices: &'static [&'static str],
         default: &'static str,
         ignore_case: bool,
     },
-    /// 一个不含空白的词,如 X11 键名。没有文件就是默认值。
+    /// A word without whitespace, such as an X11 key name. No file means the default value.
     Word { default: &'static str },
-    /// 逗号分隔的自由文字,如屏幕偏好。没有文件就是空。
+    /// Free text separated by commas, such as screen preferences. No file means empty.
     Text,
-    /// 单行文字。保留内部的空格和标点。
+    /// Single-line text. Internal spaces and punctuation are kept.
     Line,
-    /// 程序标识的列表:逗号分隔的一行文字(规范写法同 `Text`),匹配时不分大小写。
+    /// A list of program identifiers: one line of comma-separated text (canonical form same as `Text`), matched case-insensitively.
     Apps,
-    /// 引擎 id 的列表(逗号、加号或空白分隔,id 只含 ASCII 字母、数字、`_`、`-`)。空列表 = 没有偏好,Gateway 用全部引擎。
-    /// `speech`:语音引擎,旧名字 `local` 按 `sensevoice` 算。
+    /// A list of engine IDs (separated by commas, plus signs, or whitespace; an ID contains only ASCII letters, digits, `_` and `-`). An empty list means no preference; the Gateway uses all engines.
+    /// `speech`: speech engine; the old name `local` is treated as `sensevoice`.
     Engines { speech: bool },
-    /// 一天里的固定时刻列表:逗号分隔的 `HH:MM`(本地时间),最多 [`MAX_TIMES`] 个,规范写法升序、去重、补零。空 = 关闭。
+    /// A list of fixed times in the day: comma-separated `HH:MM` (local time), up to [`MAX_TIMES`]; the canonical form is ascending, de-duplicated and zero-padded. Empty means off.
     Times,
 }
 
-/// `Kind::Times` 最多几个时刻。Gateway 读时也按这个数截断(`gateway/src/restart.rs`)。
+/// Maximum number of times for `Kind::Times`. The Gateway also truncates to this number when reading (`gateway/src/restart.rs`).
 pub const MAX_TIMES: usize = 4;
 
-/// 一个设置项。
+/// One setting.
 #[derive(Debug, Clone, Copy)]
 pub struct Setting {
-    /// 命令行里的名字,同时是配置目录里的文件名。
+    /// Name on the command line, also the file name in the config directory.
     pub key: &'static str,
-    /// 环境变量(非空时前端优先用它,不写文件)。只做说明,本库不读。
+    /// Environment variable (when non-empty the frontend prefers it and no file is written). Documentation only; this library does not read it.
     pub env: Option<&'static str>,
     pub kind: Kind,
-    /// 一句话说明。
+    /// One-line description.
     pub summary: &'static str,
 }
 
@@ -59,44 +59,44 @@ pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
         default: "off",
         ignore_case: true,
     },
-    summary: "语音上屏时追加括号后缀(on、off)",
+    summary: "Append a bracketed suffix when a voice result is committed (on, off)",
 };
 
 pub const VOICE_SUFFIX_TEXT: Setting = Setting {
     key: "voice-suffix-text",
     env: None,
     kind: Kind::Line,
-    summary: "语音后缀内容,不用写括号,留空不追加",
+    summary: "Voice suffix content; no brackets needed. Leave empty to append nothing",
 };
 
 pub const VOICE_SUFFIX_BLACKLIST: Setting = Setting {
     key: "voice-suffix-blacklist",
     env: None,
     kind: Kind::Apps,
-    summary: "不追加语音后缀的程序:逗号分隔的程序标识(如 qq,不分大小写);空 = 所有程序都追加",
+    summary: "Programs that do not get the voice suffix: comma-separated program identifiers (e.g. qq, case-insensitive); empty means all programs get it",
 };
 
 pub const ENGINE_RESTART_TIMES: Setting = Setting {
     key: "engine-restart-times",
     env: None,
     kind: Kind::Times,
-    summary: "上游引擎定时重启的时刻,本地时间 HH:MM,逗号分隔,最多 4 个,如 04:00;空 = 不定时重启(决策 0051)",
+    summary: "Times at which upstream engines restart on a schedule: local time HH:MM, comma-separated, up to 4, e.g. 04:00; empty means no scheduled restart (decision 0051)",
 };
 
 pub const ENGINE_RESTART_ENGINES: Setting = Setting {
     key: "engine-restart-engines",
     env: None,
     kind: Kind::Engines { speech: false },
-    summary: "参与定时重启的引擎 id,如 wanxiang,sensevoice;空 = 所有接入了监督程序的引擎(决策 0051)",
+    summary: "Engine IDs taking part in scheduled restarts, e.g. wanxiang,sensevoice; empty means all engines attached to a supervisor (decision 0051)",
 };
 
-/// 全部设置项,按设置面板的分组排列。
+/// All settings, in the grouping of the settings panel.
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "voice-key",
         env: Some("PINSHUO_VOICE_KEY"),
         kind: Kind::Word { default: "Alt_R" },
-        summary: "按住说话的键(X11 键名,如 Alt_R、Shift_R、Pause)",
+        summary: "Push-to-talk key (X11 key name, e.g. Alt_R, Shift_R, Pause)",
     },
     Setting {
         key: "voice-size",
@@ -106,7 +106,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "small",
             ignore_case: true,
         },
-        summary: "语音面板的大小",
+        summary: "Size of the voice panel",
     },
     Setting {
         key: "voice-position",
@@ -116,13 +116,13 @@ pub const SETTINGS: &[Setting] = &[
             default: "upper-middle",
             ignore_case: false,
         },
-        summary: "语音面板在屏幕上的位置",
+        summary: "Position of the voice panel on screen",
     },
     Setting {
         key: "voice-screen",
         env: Some("PINSHUO_VOICE_SCREENS"),
         kind: Kind::Text,
-        summary: "语音面板放在哪块屏:逗号分隔,数字是第几块(从 1 起),其他是输出名,取第一个连着的;空 = 主屏",
+        summary: "Which screen the voice panel goes on: comma-separated; a number is the screen's index (starting from 1), anything else is an output name, and the first one connected is used; empty means the primary screen",
     },
     VOICE_SUFFIX_ENABLED,
     VOICE_SUFFIX_TEXT,
@@ -135,7 +135,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "on",
             ignore_case: true,
         },
-        summary: "开始录音时的提示音(on、off)",
+        summary: "Sound played when recording starts (on, off)",
     },
     Setting {
         key: "voice-sound-done",
@@ -145,7 +145,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "on",
             ignore_case: true,
         },
-        summary: "录音结束时的提示音(on、off)",
+        summary: "Sound played when recording ends (on, off)",
     },
     Setting {
         key: "voice-sound-style",
@@ -165,7 +165,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "woodblock",
             ignore_case: false,
         },
-        summary: "提示音的音色",
+        summary: "Timbre of the notification sound",
     },
     Setting {
         key: "voice-sound-volume",
@@ -175,7 +175,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "medium",
             ignore_case: false,
         },
-        summary: "提示音的音量",
+        summary: "Volume of the notification sound",
     },
     Setting {
         key: "toolbar",
@@ -185,7 +185,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "on",
             ignore_case: true,
         },
-        summary: "悬浮工具栏(on、off)",
+        summary: "Floating toolbar (on, off)",
     },
     Setting {
         key: "symbol-width",
@@ -195,7 +195,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "half",
             ignore_case: true,
         },
-        summary: "符号的宽度:half 半角、full 全角",
+        summary: "Symbol width: half (half-width) or full (full-width)",
     },
     Setting {
         key: "punctuation",
@@ -205,7 +205,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "english",
             ignore_case: true,
         },
-        summary: "标点的样式:english 英文标点、chinese 中文标点",
+        summary: "Punctuation style: english (English punctuation) or chinese (Chinese punctuation)",
     },
     Setting {
         key: "pinyin-input",
@@ -215,7 +215,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "classic",
             ignore_case: false,
         },
-        summary: "拼音输入方式:classic 逐键同步、预编辑在应用里;panel 面板输入(本地回显、自动切块、点字修改,要候选卡片)",
+        summary: "Pinyin input mode: classic (key-by-key sync, pre-edit in the application); panel (panel input: local echo, automatic segmentation, click a character to edit it; needs the candidate card)",
     },
     Setting {
         key: "candidate-ui",
@@ -225,7 +225,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "custom",
             ignore_case: false,
         },
-        summary: "拼音候选窗:custom 用拼说自己的候选卡片、system 只用输入法框架自带的",
+        summary: "Pinyin candidate window: custom uses Pinshuo's own candidate card; system uses only the one built into the IME framework",
     },
     Setting {
         key: "candidate-theme",
@@ -235,7 +235,7 @@ pub const SETTINGS: &[Setting] = &[
             default: "system",
             ignore_case: false,
         },
-        summary: "候选卡片的配色主题:system 跟随系统,或五套之一",
+        summary: "Colour theme of the candidate card: system follows the OS, or one of five themes",
     },
     Setting {
         key: "candidate-scheme",
@@ -245,49 +245,49 @@ pub const SETTINGS: &[Setting] = &[
             default: "auto",
             ignore_case: false,
         },
-        summary: "候选卡片的明暗:auto 跟随系统",
+        summary: "Light or dark mode of the candidate card: auto follows the system",
     },
     Setting {
         key: "speech-engines",
         env: Some("PINSHUO_SPEECH_ENGINES"),
         kind: Kind::Engines { speech: true },
-        summary: "语音识别引擎的偏好,如 doubao,sensevoice;空 = 用 Gateway 配置的全部引擎",
+        summary: "Preference for speech recognition engines, e.g. doubao,sensevoice; empty means all engines configured in the Gateway",
     },
     Setting {
         key: "pinyin-engines",
         env: Some("PINSHUO_PINYIN_ENGINES"),
         kind: Kind::Engines { speech: false },
-        summary: "拼音后端的偏好,如 doubao,wanxiang;空 = 用 Gateway 配置的全部拼音后端",
+        summary: "Preference for pinyin backends, e.g. doubao,wanxiang; empty means all pinyin backends configured in the Gateway",
     },
     ENGINE_RESTART_TIMES,
     ENGINE_RESTART_ENGINES,
 ];
 
-/// 按名字找设置项。
+/// Finds a setting by name.
 pub fn find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.key == key)
 }
 
-/// 生效的值是从哪来的。
+/// Where the effective value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// 文件里写了合法的值。
+    /// The file has a valid value.
     File,
-    /// 没有文件,或文件是空的。
+    /// No file, or the file is empty.
     Default,
-    /// 文件里有内容但认不出,前端按默认值处理。
+    /// The file has content that is not recognized; the frontend uses the default.
     InvalidFile,
 }
 
-/// 一个设置项此刻的值。
+/// The current value of a setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effective {
-    /// 生效的值(规范写法;列表用逗号连接,空列表是空串)。
+    /// Effective value (canonical form; lists are joined with commas, and an empty list is an empty string).
     pub value: String,
     pub source: Source,
 }
 
-/// 引擎 id 的分隔符,与前端 `speech_engines`/`pinyin_engines` 一致。
+/// Separator for engine IDs, matching the frontend's `speech_engines`/`pinyin_engines`.
 fn is_engine_separator(c: char) -> bool {
     c == ',' || c == '+' || c.is_whitespace()
 }
@@ -299,7 +299,7 @@ fn valid_engine_id(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// 拆引擎列表:返回合法 id(去重、保持顺序)和被丢掉的非法词。
+/// Splits an engine list: returns valid IDs (de-duplicated, order kept) and the invalid words that were dropped.
 fn split_engines(text: &str, speech: bool) -> (Vec<String>, Vec<String>) {
     let mut ids: Vec<String> = Vec::new();
     let mut bad = Vec::new();
@@ -325,7 +325,7 @@ fn first_word(text: &str) -> Option<&str> {
 }
 
 impl Setting {
-    /// 默认值的文字(列表和自由文字的默认是空串)。
+    /// Text of the default value (for lists and free text the default is an empty string).
     pub fn default_value(&self) -> &'static str {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
@@ -333,22 +333,22 @@ impl Setting {
         }
     }
 
-    /// 合法写法的说明,出错信息和 `config list` 用。
+    /// Description of valid forms, used in error messages and by `config list`.
     pub fn expected(&self) -> String {
         match self.kind {
-            Kind::Choice { choices, .. } => format!("取 {} 之一", choices.join("、")),
-            Kind::Word { .. } => "一个不含空白的词".to_string(),
-            Kind::Text => "逗号分隔的屏幕序号或输出名(一行)".to_string(),
-            Kind::Apps => "逗号分隔的程序标识(一行),不分大小写".to_string(),
-            Kind::Line => "单行文字".to_string(),
+            Kind::Choice { choices, .. } => format!("one of {}", choices.join(", ")),
+            Kind::Word { .. } => "a word without whitespace".to_string(),
+            Kind::Text => "comma-separated screen numbers or output names (one line)".to_string(),
+            Kind::Apps => "comma-separated program identifiers (one line), case-insensitive".to_string(),
+            Kind::Line => "single-line text".to_string(),
             Kind::Engines { .. } => {
-                "引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、-".to_string()
+                "engine ID list, separated by commas, plus signs or whitespace; IDs contain only letters, digits, _ and -".to_string()
             }
-            Kind::Times => format!("本地时间 HH:MM,逗号分隔,最多 {MAX_TIMES} 个(如 04:00,16:30)"),
+            Kind::Times => format!("local time HH:MM, comma-separated, up to {MAX_TIMES} (e.g. 04:00,16:30)"),
         }
     }
 
-    /// 文件内容 → 此刻的值。`None` 是没有文件。
+    /// File contents → current value. `None` means no file.
     pub fn effective(&self, file_text: Option<&str>) -> Effective {
         let default = |source| Effective {
             value: self.default_value().to_string(),
@@ -409,7 +409,7 @@ impl Setting {
             }
             Kind::Times => {
                 let (times, bad) = split_times(text);
-                // 读时宽松:认得出的时刻照用,一个都认不出才按默认(并标成坏文件)。
+                // Lenient on read: recognized times are used; only if none are recognized is the default used (and the file is marked bad).
                 if times.is_empty() {
                     default(if bad.is_empty() {
                         Source::Default
@@ -441,7 +441,7 @@ impl Setting {
         }
     }
 
-    /// 校验用户给的值,返回要写进文件的规范写法(不含换行)。
+    /// Validates the user's value and returns the canonical form to write to the file (without the newline).
     pub fn normalize(&self, input: &str) -> Result<String, ConfigError> {
         let bad = |this: &Setting| ConfigError::InvalidValue {
             key: this.key,
@@ -512,8 +512,8 @@ impl Setting {
     }
 }
 
-/// 时刻列表:逗号或空白分隔的 `H:MM` / `HH:MM`。返回(规范写法 `HH:MM` 的升序去重列表,不合法的项)。
-/// 合法的超过 [`MAX_TIMES`] 个时,多出来的算不合法(写入时拒绝;读时 Gateway 只取前几个)。
+/// Time list: comma- or whitespace-separated `H:MM` / `HH:MM`. Returns (the ascending, de-duplicated list in canonical `HH:MM` form, and the invalid items).
+/// Valid times beyond [`MAX_TIMES`] count as invalid (rejected on write; on read the Gateway only takes the first few).
 fn split_times(text: &str) -> (Vec<String>, Vec<String>) {
     let mut minutes: Vec<u16> = Vec::new();
     let mut invalid = Vec::new();
@@ -550,7 +550,7 @@ fn split_times(text: &str) -> (Vec<String>, Vec<String>) {
     (times, invalid)
 }
 
-/// 逗号分隔的自由文字:去两端空白,丢掉空项,用逗号连接。
+/// Comma-separated free text: trims the ends, drops empty items, and joins with commas.
 fn normalize_text(text: &str) -> String {
     text.split(',')
         .map(str::trim)
@@ -559,7 +559,7 @@ fn normalize_text(text: &str) -> String {
         .join(",")
 }
 
-/// 配置目录里的设置文件。
+/// A settings file in the config directory.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
@@ -570,13 +570,13 @@ impl Store {
         Self { dir: dir.into() }
     }
 
-    /// 用进程环境里的配置目录(见 [`paths::config_dir`])。
+    /// Uses the config directory from the process environment (see [`paths::config_dir`]).
     pub fn from_env() -> Result<Self, ConfigError> {
         paths::config_dir()
             .map(Self::new)
             .ok_or(ConfigError::NoDirectory {
-                what: "配置目录",
-                hint: "设置 XDG_CONFIG_HOME 或 HOME(Windows 是 APPDATA),或用 --config-dir 指定",
+                what: "config directory",
+                hint: "set XDG_CONFIG_HOME or HOME (APPDATA on Windows), or specify with --config-dir",
             })
     }
 
@@ -588,7 +588,7 @@ impl Store {
         self.dir.join(setting.key)
     }
 
-    /// 文件的内容;没有文件返回 `None`。非法 UTF-8 按替换字符读(设置文件是文本)。
+    /// File contents; returns `None` if there is no file. Invalid UTF-8 is read with replacement characters (settings files are text).
     pub fn read_raw(&self, setting: &Setting) -> Result<Option<String>, ConfigError> {
         match fs::read(self.path(setting)) {
             Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
@@ -600,19 +600,19 @@ impl Store {
         }
     }
 
-    /// 此刻的值。
+    /// Current value.
     pub fn get(&self, setting: &Setting) -> Result<Effective, ConfigError> {
         Ok(setting.effective(self.read_raw(setting)?.as_deref()))
     }
 
-    /// 校验后写入,返回写进去的规范写法。
+    /// Validates, writes, and returns the canonical form written.
     pub fn set(&self, setting: &Setting, input: &str) -> Result<String, ConfigError> {
         let value = setting.normalize(input)?;
         crate::write_atomic(&self.path(setting), &format!("{value}\n"))?;
         Ok(value)
     }
 
-    /// 删除文件,回到默认。原来有文件返回 `true`。
+    /// Deletes the file, returning to the default. Returns `true` if there was a file.
     pub fn unset(&self, setting: &Setting) -> Result<bool, ConfigError> {
         match fs::remove_file(self.path(setting)) {
             Ok(()) => Ok(true),
@@ -643,7 +643,7 @@ mod tests {
                 choices, default, ..
             } = a.kind
             {
-                assert!(choices.contains(&default), "{} 的默认值不在选项里", a.key);
+                assert!(choices.contains(&default), "the default of {} is not one of the choices", a.key);
             }
         }
     }
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(w.normalize(" Full ").unwrap(), "full");
         assert!(w.normalize("wide").is_err());
         assert!(w.normalize("").is_err());
-        // candidate-ui 区分大小写,与前端一致。
+        // candidate-ui is case-sensitive, matching the frontend.
         let ui = s("candidate-ui");
         assert_eq!(ui.effective(Some("System")).source, Source::InvalidFile);
         assert!(ui.normalize("System").is_err());
@@ -678,7 +678,7 @@ mod tests {
             "doubao,sensevoice"
         );
         assert_eq!(s("pinyin-engines").normalize("local").unwrap(), "local");
-        assert!(sp.normalize("").is_err(), "清空用 unset");
+        assert!(sp.normalize("").is_err(), "to clear, use unset");
         assert!(sp.normalize("a,b/c").is_err());
         assert_eq!(sp.effective(Some("a b,,a")).value, "a,b");
         assert_eq!(sp.effective(Some("a/b")).source, Source::InvalidFile);
@@ -742,7 +742,7 @@ mod tests {
         ] {
             assert!(times.normalize(bad).is_err(), "{bad:?}");
         }
-        // 读时宽松:认得出的照用,一个都认不出按默认。
+        // Lenient on read: recognized values are used; if none are recognized, the default is used.
         assert_eq!(
             times.effective(Some("16:30,xx,4:00\n")).value,
             "04:00,16:30"
@@ -776,16 +776,16 @@ mod tests {
         );
         assert_eq!(store.get(w).unwrap().value, "chinese");
         assert!(store.set(w, "klingon").is_err());
-        assert_eq!(store.get(w).unwrap().value, "chinese", "拒绝的值不改文件");
+        assert_eq!(store.get(w).unwrap().value, "chinese", "a rejected value does not change the file");
         assert!(store.unset(w).unwrap());
         assert!(!store.unset(w).unwrap());
         assert_eq!(store.get(w).unwrap().source, Source::Default);
-        // 临时文件不留下。
+        // No temporary file is left behind.
         let left: Vec<_> = std::fs::read_dir(store.dir()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
     }
 
-    /// 取值表和 pinshuo-symbols 的解析、写出对得上:两边的词不能各写各的。
+    /// The value tables agree with pinshuo-symbols' parsing and output: the words on both sides must not be defined separately.
     #[test]
     fn symbol_settings_agree_with_the_symbols_crate() {
         use pinshuo_symbols::{PunctStyle, SymbolWidth};

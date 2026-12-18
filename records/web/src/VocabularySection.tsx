@@ -4,9 +4,9 @@ import { formatCount } from "./format";
 
 const PAGE_SIZE = 100;
 const LANG_OPTIONS: Array<{ value: LangFilter; label: string }> = [
-  { value: "all", label: "全部" },
-  { value: "zh", label: "中文" },
-  { value: "en", label: "英文" },
+  { value: "all", label: "All" },
+  { value: "zh", label: "Chinese" },
+  { value: "en", label: "English" },
 ];
 
 type VocabLoad =
@@ -56,11 +56,11 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
     <section className="vocab-section" aria-labelledby="vocab-title">
       <div className="vocab-head">
         <div>
-          <h2 id="vocab-title">全量词汇统计</h2>
+          <h2 id="vocab-title">All-time vocabulary stats</h2>
           <p className="muted">
             {data
-              ? `不限时间，覆盖全部未删除数据 · 共 ${formatCount(data.total_words)} 个词，累计 ${formatCount(data.total_occurrences)} 次`
-              : "不限时间，覆盖全部未删除数据 · 初始展示 Top 100，支持搜索与全量翻页"}
+              ? `No time limit, covers all undeleted data · ${formatCount(data.total_words)} words, ${formatCount(data.total_occurrences)} occurrences in total`
+              : "No time limit, covers all undeleted data · shows the top 100 first, with search and paging through all words"}
           </p>
         </div>
         <div className="vocab-controls">
@@ -69,10 +69,10 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
             className="vocab-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索词汇..."
-            aria-label="搜索词汇"
+            placeholder="Search words..."
+            aria-label="Search words"
           />
-          <div className="range" role="group" aria-label="语言筛选">
+          <div className="range" role="group" aria-label="Language filter">
             {LANG_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
@@ -92,13 +92,13 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
 
       {load.state === "error" && (
         <p role="alert" className="notice error">
-          <span>词汇统计加载失败({load.message})。</span>
+          <span>Failed to load vocabulary stats ({load.message}).</span>
         </p>
       )}
 
       {data && data.items.length === 0 ? (
         <p className="muted vocab-empty">
-          {debouncedQuery.trim() || lang !== "all" ? "没有匹配的词汇。" : "还没有可统计的词汇（单字与已撤销内容不计入）。"}
+          {debouncedQuery.trim() || lang !== "all" ? "No matching words." : "No words to count yet (single characters and undone content are not counted)."}
         </p>
       ) : (
         data && (
@@ -107,12 +107,12 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">排名</th>
-                    <th scope="col">词汇</th>
-                    <th scope="col">语言</th>
-                    <th scope="col">频次</th>
-                    <th scope="col">拼音</th>
-                    <th scope="col">语音</th>
+                    <th scope="col">Rank</th>
+                    <th scope="col">Word</th>
+                    <th scope="col">Language</th>
+                    <th scope="col">Count</th>
+                    <th scope="col">Pinyin</th>
+                    <th scope="col">Speech</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -124,7 +124,7 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
                         <th scope="row">{item.word}</th>
                         <td>
                           <span className={`lang-tag lang-tag--${item.lang}`}>
-                            {item.lang === "zh" ? "中文" : "英文"}
+                            {item.lang === "zh" ? "Chinese" : "English"}
                           </span>
                         </td>
                         <td>
@@ -146,8 +146,8 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
             </div>
             <div className="vocab-pager">
               <span className="muted">
-                第 {formatCount(startRank)}–{formatCount(startRank + data.items.length - 1)} 项，共{" "}
-                {formatCount(data.matched_words)} 项
+                Items {formatCount(startRank)}–{formatCount(startRank + data.items.length - 1)} of{" "}
+                {formatCount(data.matched_words)} items
               </span>
               <div className="vocab-pager-btns">
                 <button
@@ -155,17 +155,17 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
                   disabled={pageIndex === 0}
                   onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
                 >
-                  上一页
+                  Previous
                 </button>
                 <span className="muted">
-                  第 {pageIndex + 1} / {totalPages} 页
+                  Page {pageIndex + 1} / {totalPages}
                 </span>
                 <button
                   type="button"
                   disabled={pageIndex + 1 >= totalPages}
                   onClick={() => setPageIndex((p) => p + 1)}
                 >
-                  下一页
+                  Next
                 </button>
               </div>
             </div>

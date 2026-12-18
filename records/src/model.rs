@@ -1,5 +1,5 @@
-//! 把收集服务写的一行 JSON 解析成内存里的紧凑记录。字段名见 `tools/pinshuo-collector/README.md`。
-//! 候选列表 `shown` 和各路原文 `lanes` 不读;上屏文字 `text` 用于全量词汇统计。
+//! Parses one line of JSON written by the collector into a compact in-memory record. For field names see `tools/pinshuo-collector/README.md`.
+//! The candidate list `shown` and the per-lane raw texts `lanes` are not read; the committed text `text` is used for the all-time vocabulary counts.
 
 use serde_json::Value;
 
@@ -29,17 +29,17 @@ impl Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Pinyin {
-        /// 这次选词消耗的字母数:拼音的"输入量"。
+        /// Letters consumed by this selection: the pinyin "input amount".
         letters: u32,
-        /// 选中项在融合后候选里的名次,从 0 起。
+        /// Rank of the chosen item among the merged candidates, starting from 0.
         rank: u32,
         from_personal_lexicon: bool,
-        /// 给出这个候选的拼音后端。
+        /// The pinyin backend that produced this candidate.
         sources: Vec<String>,
     },
     Speech {
         selection: Selection,
-        /// 被选中的那一项来自哪些引擎。
+        /// Which engines the chosen item came from.
         engines: Vec<String>,
         deliberation_ms: u32,
     },
@@ -50,14 +50,14 @@ pub struct Decision {
     pub boot_id: String,
     pub seq: u64,
     pub time_ms: u64,
-    /// 上屏文字的字符数(Unicode 标量值,汉字、字母、标点各算一个)。
+    /// Number of characters committed (Unicode scalar values; each Chinese character, letter and punctuation mark counts as one).
     pub chars: u32,
-    /// 最终上屏文字(用于全量词汇统计)。
+    /// Final committed text (used for the all-time vocabulary counts).
     pub text: String,
     pub kind: Kind,
-    /// 上屏后紧接着被退格撤销:不计入输出。
+    /// Immediately undone by Backspace after committing: not counted as output.
     pub undone: bool,
-    /// 语音在选择卡上被重新选过:`chars` 和引擎已换成改选后的。
+    /// Speech was re-chosen on the selection card: `chars` and the engines are now those of the new choice.
     pub rechosen: bool,
 }
 
@@ -75,11 +75,11 @@ pub enum Row {
         text: String,
         engines: Vec<String>,
     },
-    /// Gateway 重启过:重启前没取走的事件丢了。
+    /// The Gateway restarted: events not collected before the restart were lost.
     BootChanged {
         time_ms: u64,
     },
-    /// 缓冲写满覆盖了没取走的事件。
+    /// The buffer filled up and overwrote events that were not collected.
     Gap {
         time_ms: u64,
         missed: u64,
@@ -116,7 +116,7 @@ fn text_and_chars(value: &Value, key: &str) -> (String, u32) {
     (text, chars)
 }
 
-/// 解析一行。看不懂的行(未知类型、缺字段)返回 `None`:记录中心不因为一行坏数据停下。
+/// Parses one line. A line that cannot be understood (unknown type, missing field) returns `None`: the records center does not stop because of one bad line.
 pub fn parse_row(value: &Value) -> Option<Row> {
     let kind = value.get("type")?.as_str()?;
     let time_ms = value
@@ -202,7 +202,7 @@ mod tests {
         }))
         .unwrap();
         let Row::Decision(d) = row else {
-            panic!("应当是决策")
+            panic!("expected a decision")
         };
         assert_eq!((d.seq, d.chars, d.text.as_str(), d.time_ms), (3, 2, "你好", 10));
         assert_eq!(

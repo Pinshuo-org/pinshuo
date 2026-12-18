@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-backend-fake"
-description = "拼说假后端:确定性的拼音和语音引擎,可注入延迟与失败,供自动测试使用。"
+description = "Pinshuo fake backend: deterministic pinyin and speech engines with injectable latency and failures, for automated tests."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

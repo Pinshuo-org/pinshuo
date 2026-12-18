@@ -1,59 +1,59 @@
-# 0038 命令行 `pinshuo`:改设置、语音热词、语音术语和个人拼音词库的文件,不新增管理协议;引擎启停暂不做
+# 0038 Command line `pinshuo`: edit the settings, voice hotword, voice term, and personal pinyin lexicon files, with no new management protocol; engine start/stop is not done for now
 
-状态:已接受(2026-12-14),同日补充个人拼音词库(Gateway 运行时改词库的办法见 0041:经管理服务,这里的"先停 Gateway"只在回退到文件时适用)(第 3 条末尾和后果里的"个人拼音词库")。第一期做设置、语音热词、语音术语和个人拼音词库。不推翻前面的决定;`docs/` 里谈到"设置面板写文件"的地方(0025 等)仍然成立,命令行是同一批文件的另一个写入口。
+Status: Accepted (2026-12-14). Supplemented the same day with the personal pinyin lexicon (for how the Gateway is changed at runtime, see ADR 0041: through the management service; "stop the Gateway first" applies only when falling back to the file). Phase 1 covers settings, voice hotwords, voice terms, and the personal pinyin lexicon. It does not overturn the earlier decisions. Places in `docs/` that discuss "the settings panel writes files" (for example ADR 0025) still hold: the command line is another write entry point to the same files.
 
-## 背景
+## Context
 
-想要一个全功能的命令行,管热词、设置、引擎启停,并且让 AI 代理能用它。现状是:
+The desire was for a full-featured command line that manages hotwords, settings, and engine start/stop, and that AI agents can use. The current situation:
 
-- **设置**是配置目录(`$XDG_CONFIG_HOME/pinshuo/`,Windows 是 `%APPDATA%\pinshuo`)里的单词文件,界面辅助进程的设置面板和悬浮工具栏写,前端每次按键或每次出面板时重读。没有设置服务,没有协议消息。
-- **热词和语音术语**是词表目录里的 `hotwords/*.txt`、`voice-terms/*.txt`,Gateway 按修改时间重读(决策 0008)。容器里只读挂载,所以在宿主机上写。`hotwords/` 每行是 `词 拼音`,但 Gateway 只拿词去偏向语音识别,拼音没人读;台阶输入法共用这个目录。
-- **引擎启停**靠 `deploy/pinshuo.sh`(podman,Linux 容器),Windows 上另有一套。Gateway 没有管理接口,`ClientService` 只有会话和状态。
+- **Settings** are single-word files in the configuration directory (`$XDG_CONFIG_HOME/pinshuo/`, `%APPDATA%\pinshuo` on Windows). The settings panel and the floating toolbar of the UI helper process write them, and the frontend re-reads them on every keystroke or every time the panel opens. There is no settings service and no protocol message.
+- **Hotwords and voice terms** are `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory, which the Gateway re-reads based on modification time (ADR 0008). The container mounts them read-only, so they are written on the host. Each line of `hotwords/` is `word pinyin`, but the Gateway only takes the words to bias speech recognition; nobody reads the pinyin. The Taijie input method shares this directory.
+- **Engine start/stop** is handled by `deploy/pinshuo.sh` (podman, Linux containers), and there is a separate setup on Windows. The Gateway has no management interface; `ClientService` only has sessions and status.
 
-## 决定
+## Decision
 
-1. **第一期的通道是文件。** 命令行直接读写前端和 Gateway 读的那些文件,不连 Gateway,Gateway 不在运行也能用;改了下一次按键或下一段语音就生效。不新增 `protocol/admin/`,不动任何 `.proto`。放弃了"先加管理 RPC 再让命令行去调":它要改契约和 Gateway,而设置本来就是文件;热词写文件和写 RPC 的效果一样,Gateway 已经会重读。
-2. **引擎启停这一期不做。** 它需要先决定包装 `deploy/pinshuo.sh` 还是给 Gateway 加管理 RPC,Windows 上怎么办也没定,到时另写一份决策。命令行里没有 `engine start/stop` 的占位。`speech-engines`、`pinyin-engines` 两个设置项是"偏好哪几个引擎",已有,不是启停。
-3. **把读写规则收成一个库 `crates/pinshuo-config`**(纯逻辑,只依赖 `thiserror`、`serde_json`):
-   - `paths`:配置目录和词表目录。配置目录的规则从 `frontends/core/src/config_files.rs` 搬来,前端核心改成调它;词表目录和 Gateway 的 `default_directory` 一致(`PINSHUO_VOCABULARY_DIR`,否则 `$XDG_DATA_HOME/pinshuo/vocabulary`,自己的不存在而台阶的存在就用台阶的)。Windows 没有默认词表目录(Gateway 只在容器里跑),要用 `--vocabulary-dir` 指定。
-   - `settings`:16 个设置项的表(文件名、合法取值、默认值、环境变量)。**读宽松、写严格**:读时认不出按默认(与前端一致,`Source::InvalidFile` 会说明),写时不合法的值拒绝且不改文件;写进去的永远是规范写法加换行;`unset` 删文件等于默认。写走临时文件加改名,读的一方不会读到半个文件。
-   - `vocabulary`:**两份词表**的列出、添加、删除:
+1. **Phase 1 channel is files.** The command line reads and writes the files that the frontend and the Gateway read, without connecting to the Gateway, so it works even when the Gateway is not running. Changes take effect at the next keystroke or the next speech segment. No `protocol/admin/` is added and no `.proto` changes. Rejected: "first add a management RPC, then have the command line call it", because that would change the contract and the Gateway, while settings already are files; writing a hotword to a file and writing it through an RPC have the same effect, and the Gateway already re-reads the files.
+2. **Engine start/stop is not done in this phase.** It needs a decision first on whether to wrap `deploy/pinshuo.sh` or to add a management RPC to the Gateway, and how Windows should work has not been settled either; that will be a separate decision later. There is no `engine start/stop` placeholder in the command line. The two settings `speech-engines` and `pinyin-engines` express "which engines are preferred", which already exists; they are not start/stop.
+3. **The read/write rules are collected in one library, `crates/pinshuo-config`** (pure logic, depending only on `thiserror` and `serde_json`):
+   - `paths`: the configuration directory and the vocabulary directory. The rules for the configuration directory are moved here from `frontends/core/src/config_files.rs`, and the frontend core is changed to call them. The vocabulary directory matches the Gateway's `default_directory`: `PINSHUO_VOCABULARY_DIR`, otherwise `$XDG_DATA_HOME/pinshuo/vocabulary`; if that does not exist but the Taijie one does, the Taijie one is used. Windows has no default vocabulary directory (the Gateway runs only in containers), so `--vocabulary-dir` must be given.
+   - `settings`: a table of 16 settings (file name, legal values, defaults, environment variable). **Lenient on read, strict on write**: when reading, an unrecognised value falls back to the default (as in the frontend; `Source::InvalidFile` shows this); when writing, an invalid value is rejected and the file is not changed; what gets written is always the canonical form plus a newline; `unset` deletes the file, which is equivalent to the default. Writes go through a temporary file and a rename, so a reader never sees a half-written file.
+   - `vocabulary`: listing, adding, and removing for **two vocabularies**:
 
-     | 词表 | 目录 | 每行 | 谁读 |
+     | Vocabulary | Directory | Each line | Who reads it |
      | --- | --- | --- | --- |
-     | 语音热词 | `hotwords/*.txt` | `词 [拼音]` | Gateway:识别时偏向的词(决策 0008)。拼音它不读;台阶共用 |
-     | 语音术语 | `voice-terms/*.txt` | `正确写法 \| 误识别写法 [\| …]` | Gateway:把误识别写法替换成正确写法 |
+     | Voice hotwords | `hotwords/*.txt` | `word [pinyin]` | The Gateway: words that bias recognition (ADR 0008). It does not read the pinyin; Taijie shares it |
+     | Voice terms | `voice-terms/*.txt` | `correct \| misrecognised [\| …]` | The Gateway: replaces misrecognised spellings with the correct spelling |
 
-     添加只写各自子目录里的 `cli.txt`,已经在任何文件里的不重复;删除可以改任何 `*.txt`,但只删匹配的行,别的行(含注释和 CRLF)原样保留。术语的误识别写法不分 ASCII 大小写,和 Gateway 一致;新写的误识别写法如果也映射到别的正确写法,照写但报告歧义(Gateway 对有歧义的写法整条丢弃)。
-   - `lexicon`:**个人拼音词库** `lexicon.jsonl`(决策 0037,Gateway 从用户选过的词里学到的 (拼音字母, 文字, 次数, 最近使用时间))的列出、添加、调整、删除。它**不是拼音热词**:没人手写它,是 Gateway 学出来的;命令行是让用户直接看、补、改、删的入口。规则:
-     - 格式和 Gateway 一致(第一行 `{"v":1}`,每行 `{"l","t","c","u"}`,行按键排序,文件 0600、目录 0700,临时文件加改名)。文件存在但格式不对时命令行不动它(Gateway 启动时才会改名成 `.bak`)。
-     - **Gateway 运行时命令行只读不写。** Gateway 启动后一直拿着 `<文件>.lock`,并每隔约 2 秒把内存里的词库写回文件,这时改文件会被覆盖;所以命令行写之前先拿同一把锁,拿不到就拒绝(退出码 1,提示先停 Gateway),列出不要锁。这和 `pinshuo-gateway --lexicon-forget`、`--lexicon-clear` 一致。
-     - `add 拼音 词 [--count N]` 是添加,已有同一条就把次数改成 N(调整);最近使用时间记成现在。默认次数 5:Gateway 只让次数不少于 2 的条目参与排名,首选得分门槛缺省 5.0,得分随时间按半衰期(缺省 30 天)减半,所以手动加的词不会永久置顶。拼音字母按 Gateway 比较预编辑的写法规范化(小写、去撇号和空格、`ü` 写成 `v`)。词至少两个字、不能全是 ASCII、不含空白(取自 Gateway 的学习门槛里与配置无关的部分;字数上限 `lexicon_max_chars` 是 Gateway 配置,命令行不拦)。
-     - `remove 词 [--letters 拼音]` 删这个词的全部条目或指定的一条;`clear` 要 `--yes`。
-     - 路径默认 `$XDG_DATA_HOME/pinshuo/lexicon.jsonl`(没有就 `~/.local/share/…`),和 Gateway 的 `path_from_setting(None)` 一致;`gateway.toml` 里配了 `lexicon_path` 就要用 `--lexicon-file` 指过去。写 `lexicon_path = "off"`(只用内存)时没有文件可改。
-     - 词库是用户输入的记录,属于隐私:命令只在用户要求 `list` 时打印内容;错误信息和日志里不带词。
-4. **命令行叫 `pinshuo`**(`tools/pinshuo-cli`,二进制名 `pinshuo`,Rust、clap),只有 `config list|get|set|unset`、`voice-hotword list|add|remove`、`voice-term list|add|remove`、`lexicon list|add|remove|clear|path`、`paths`。`--json` 时标准输出是一个 JSON 值、错误是标准错误上的 `{"error": "..."}`,给脚本和代理用。退出码:0 成功,1 操作被拒绝,2 用法错误。`--config-dir`、`--vocabulary-dir`、`--lexicon-file` 覆盖默认位置(测试和多实例用)。
-5. **Skill 放在本仓库的 `skills/pinshuo/`,不随命令行或安装包发布。** 格式照 `local-cat` 的 `skills/local-cat/`:一个文件夹,`SKILL.md`(前置信息 `name`、`description`)加 `references/`、`scripts/`;别的项目用符号链接引用,不复制,改动只在本仓库做。`SKILL.md` 里的命令清单要与命令行一致,命令行改了同步改。
+     Adding writes only to `cli.txt` in each vocabulary's own subdirectory, and does not duplicate an entry that already appears in any file. Removing may change any `*.txt`, but it removes only matching lines; other lines (including comments and CRLF) are kept as they are. Misrecognised spellings of terms are not case-sensitive for ASCII, consistent with the Gateway. If a newly written misrecognised spelling also maps to a different correct spelling, it is written but the ambiguity is reported (the Gateway discards an ambiguous spelling entirely).
+   - `lexicon`: listing, adding, adjusting, and deleting the **personal pinyin lexicon** `lexicon.jsonl` (ADR 0037; the (pinyin letters, text, count, last-used time) that the Gateway has learned from words the user chose). It is **not a pinyin hotword list**: nobody writes it by hand; the Gateway learns it, and the command line is the entry through which the user can view, add, edit, and delete it directly. Rules:
+     - The format matches the Gateway's (first line `{"v":1}`, each line `{"l","t","c","u"}`, lines sorted by key, file 0600, directory 0700, temporary file then rename). If the file exists but its format is wrong, the command line does not touch it (the Gateway renames it to `.bak` when it starts).
+     - **While the Gateway is running, the command line only reads and does not write.** The Gateway holds `<file>.lock` after startup and writes its in-memory lexicon back to the file about every 2 seconds, so a file change made now would be overwritten. So before writing, the command line takes the same lock; if it cannot get it, it refuses (exit code 1, telling the user to stop the Gateway first). Listing does not take the lock. This matches `pinshuo-gateway --lexicon-forget` and `--lexicon-clear`.
+     - `add pinyin word [--count N]` adds an entry; if the same entry already exists, its count is changed to N (adjusting). The last-used time is recorded as now. The default count is 5: the Gateway includes only entries with a count of at least 2 in ranking, the first-place score threshold defaults to 5.0, and the score halves over time with the half-life (default 30 days), so a manually added word does not stay at the top forever. Pinyin letters are normalised the same way the Gateway normalises the preedit for comparison (lowercase, apostrophes and spaces removed, `ü` written as `v`). A word must have at least two characters, must not be all ASCII, and must not contain whitespace (taken from the configuration-independent part of the Gateway's learning gate; the command line does not enforce the upper length limit `lexicon_max_chars`, which is a Gateway configuration).
+     - `remove word [--letters pinyin]` deletes all entries for that word, or one specified entry; `clear` requires `--yes`.
+     - The default path is `$XDG_DATA_HOME/pinshuo/lexicon.jsonl` (or `~/.local/share/…` if that is not set), consistent with the Gateway's `path_from_setting(None)`. If `gateway.toml` sets `lexicon_path`, use `--lexicon-file` to point to it. With `lexicon_path = "off"` (memory only), there is no file to change.
+     - The lexicon is a record of user input and therefore private: the command prints its contents only when the user asks for `list`; error messages and logs do not include words.
+4. **The command is called `pinshuo`** (`tools/pinshuo-cli`, binary name `pinshuo`, Rust with clap). It has only: `config list|get|set|unset`, `voice-hotword list|add|remove`, `voice-term list|add|remove`, `lexicon list|add|remove|clear|path`, and `paths`. With `--json`, standard output is one JSON value, and errors are `{"error": "..."}` on standard error, for scripts and agents. Exit codes: 0 success, 1 operation refused, 2 usage error. `--config-dir`, `--vocabulary-dir`, and `--lexicon-file` override the default locations (for tests and multiple instances).
+5. **The skill lives in this repository at `skills/pinshuo/`, and is not published with the command line or the installer.** Its format follows `skills/local-cat/` in `local-cat`: one folder, with `SKILL.md` (front matter `name` and `description`) plus `references/` and `scripts/`. Other projects reference it with symbolic links rather than copies, and changes are made only in this repository. The command list in `SKILL.md` must match the command line; when the command line changes, update it too.
 
-## 后果
+## Consequences
 
-- **界面辅助进程还没有用这个库(0043 起已经用了:配置目录规则和词表页的读写;取值表仍各有一份,靠面板的对照测试盯住)。** `frontends/ui` 是独立的 Cargo 工作区(cxx-qt),它的 `settings.rs` 仍有一份自己的取值表。现在两边靠测试对齐的只有符号设置(`pinshuo-config` 的测试对照 `pinshuo-symbols`),其余设置项的合法取值在两处各写一份。后续:让 `frontends/ui` 依赖 `pinshuo-config`(路径依赖,在容器里构建要确认 `crates/` 在构建上下文里),删掉重复的表。
-- **个人拼音词库的读写也有两份。** `gateway/src/lexicon.rs` 的 `read_file`、`write_file`、锁和库里的 `lexicon` 模块各写了一份(Gateway 的是私有的);`gateway` 的测试 `files_and_lock_agree_with_the_cli_library` 保证互相读得懂、认同一把锁。以后可以把文件的读写抽进库里让 Gateway 用。
-- **直接改个人拼音词库文件要先停 Gateway。** 这是 Gateway 把词库放内存、定时写回的结果。运行时改词库的办法是经管理服务(决策 0041),命令行先走它,连不上才改文件。
-- **Gateway 的词表解析也是单独一份,靠一个测试对齐。** 库里的行解析按 `gateway/src/vocabulary.rs` 的规则另写了一份;`gateway` 把 `pinshuo-config` 作为开发依赖,`files_written_by_the_cli_library_are_read_as_written` 用库写语音热词和术语再让 Gateway 读,确认读得到、删掉后读不到。只覆盖这个用例,以后可以把行解析抽进库里让 Gateway 直接用。
-- **没有拼音热词,个人拼音词库不是它。** 做过一版(`pinyin-hotwords/`,每行 `词 拼音`,给拼音输入用),查代码发现没有任何程序读它:Gateway 的 `list_files` 只认 `voice-terms` 和 `hotwords`,拼音候选路径不碰词表,`vocabulary` 特性限定在语音范围、万象等拼音后端不接收词表。是死数据,所以删掉了。要做,得先决定谁来消费:Gateway 把它导入个人拼音词库(决策 0037 的"`词 拼音` 导入"后续,导入的条目要有自己的初始计数)是最小的路;下发给拼音后端要新增能力、改契约。到那时另写决策,命令行再加。
-- **命令行不装进安装包。** 这一期只有可构建、可测试的程序和 Skill。装进 Windows NSIS 安装器和 Linux 的 RPM、DEB(需要 `PATH` 处理和 `package-check*` 里的检查)是单独的工作。
-- **词表和设置的并发写不加锁**(个人拼音词库加锁,见上)。同时跑两个 `pinshuo` 改同一个文件,后写的会覆盖先写的那一行追加;单文件写本身是原子的,不会留下半个文件。命令行和设置面板同时写同一个设置项同理,后写的生效。
-- **词表目录可能是台阶输入法的。** 自己的目录不存在、台阶的存在时,默认指向台阶的,改它也影响台阶。`pinshuo paths` 会显示实际用的目录。
-- **令牌、密钥不经过这里。** 设置项里没有密钥;azure 的密钥在它自己的目录里,命令行不碰。
+- **The UI helper process does not use this library yet (it does from ADR 0043 on, for the configuration-directory rules and the read/write of the vocabulary page; the table of legal values still exists in two copies).** `frontends/ui` is a separate Cargo workspace (cxx-qt), and its `settings.rs` still has its own table of values. For now, only the symbol settings are kept in step between the two by tests (the `pinshuo-config` tests compare with `pinshuo-symbols`); the legal values of the other settings are written out in two places. Follow-up: make `frontends/ui` depend on `pinshuo-config` (a path dependency; confirm that `crates/` is in the build context when building in a container), and delete the duplicate table.
+- **The read/write logic for the personal pinyin lexicon also exists in two copies.** `read_file`, `write_file`, the lock, and the `lexicon` module in the library each exist in `gateway/src/lexicon.rs` (private in the Gateway). The Gateway's test `files_and_lock_agree_with_the_cli_library` makes sure the two can read each other's files and agree on one lock. Later, the file reading and writing could be moved into the library for the Gateway to use.
+- **Editing the personal pinyin lexicon file directly requires stopping the Gateway first.** This is because the Gateway holds the lexicon in memory and writes it back periodically. The way to change the lexicon at runtime is through the management service (ADR 0041); the command line tries that first and falls back to the file only when it cannot connect.
+- **The Gateway's parsing of the vocabulary is a separate copy, kept in step by a test.** The library's line parsing follows the rules of `gateway/src/vocabulary.rs` but is written separately. `gateway` uses `pinshuo-config` as a development dependency, and `files_written_by_the_cli_library_are_read_as_written` writes voice hotwords and terms with the library and checks that the Gateway reads them, and that they are not read after removal. It covers only this case; later the line parsing could be moved into the library for the Gateway to use directly.
+- **There is no pinyin hotword list; the personal pinyin lexicon is not one.** A version was built (`pinyin-hotwords/`, each line `word pinyin`, for pinyin input), but checking the code showed that no program reads it: the Gateway's `list_files` only recognises `voice-terms` and `hotwords`, the pinyin candidate path does not touch the vocabulary, and the `vocabulary` feature is limited to speech; pinyin backends such as wanxiang do not receive the vocabulary. It was dead data, so it was deleted. To do it, first decide who consumes it: the smallest path is for the Gateway to import it into the personal pinyin lexicon (the "`word pinyin` import" follow-up of ADR 0037; imported entries need their own initial count). Pushing it down to pinyin backends would need a new capability and a contract change. At that point, a new decision will be written, and the command line will be extended.
+- **The command line is not in the installer package.** This phase delivers only a program that can be built and tested, and a skill. Adding it to the Windows NSIS installer and to the Linux RPM and DEB packages (which needs `PATH` handling and the checks in `package-check*`) is separate work.
+- **Settings and vocabulary writes are not locked against concurrency** (the personal pinyin lexicon is locked, see above). If two `pinshuo` processes change the same file at once, the later write overwrites the earlier one's appended line; a single file write is itself atomic, so no half-written file is left. The same applies if the command line and the settings panel write the same setting at once: the later write takes effect.
+- **The vocabulary directory may belong to Taijie.** When the program's own directory does not exist and Taijie's does, it points to Taijie's, so changing it also affects Taijie. `pinshuo paths` shows the directory actually in use.
+- **Tokens and keys do not go through this.** The settings contain no secrets; azure's key is in its own directory, which the command line never touches.
 
-## 补充:`lexicon import`(批量导入个人拼音词库)
+## Addendum: `lexicon import` (bulk import into the personal pinyin lexicon)
 
-决策 0037 把"`词 拼音` 导入"列为后续,这里落地了命令行一侧,Gateway 不改:
+ADR 0037 listed "importing `word pinyin`" as a follow-up. This section implements the command-line side; the Gateway is not changed:
 
-- `pinshuo lexicon import <文件|-> [--count N] [--dry-run]`。文件格式与决策 0008 的 `hotwords/*.txt` 一样,每行 `词 拼音`,`#` 和空行跳过,拼音可含空格和撇号。
-- **整体校验,有错就一条都不写**:任何一行不合法,按行号全部列出后退出(退出码 1)。同一 (拼音, 词) 只取第一条。
-- **次数默认 3,最大 4**。0037 要求导入的条目不能一次越过首位阈值(得分 5.0);3 让词参与排序和补词(≥2 且衰减后仍有加分),又低于首位。要更高的次数用 `add --count`。
-- **不压低用户的记录**:已有条目次数不低于导入次数就不动;低于则调高到导入次数。再导一次同一个文件不产生变化。
-- 走和其他词库命令同一条路:先经管理服务交给运行中的 Gateway,连不上或没开词库才改文件。Gateway 一侧还是一条条 `LexiconUpsert`,没有新增 RPC,`AdminService` 的冻结清单不变。
-- 没做:每行带次数、从语音热词文件自动同步、给拼音后端下发词表(要改引擎契约,另写决策)。
+- `pinshuo lexicon import <file|-> [--count N] [--dry-run]`. The file format is the same as ADR 0008's `hotwords/*.txt`: each line `word pinyin`, with `#` and blank lines skipped; the pinyin may contain spaces and apostrophes.
+- **Validated as a whole; if any line is wrong, nothing is written.** If any line is invalid, all of them are listed with their line numbers and the command exits (exit code 1). For the same (pinyin, word) pair, only the first line is used.
+- **Default count 3, maximum 4.** ADR 0037 requires that imported entries cannot cross the first-place threshold (score 5.0). A count of 3 lets the word take part in ranking and injection (at least 2, and still with a positive boost after decay), while staying below first place. For a higher count, use `add --count`.
+- **The user's record is not lowered.** If an existing entry's count is already at least the import count, it is left alone; if lower, it is raised to the import count. Importing the same file again makes no change.
+- It takes the same route as the other lexicon commands: it first hands the entries to the running Gateway through the management service, and changes the file only if it cannot connect or the lexicon is off. On the Gateway side, it is still one `LexiconUpsert` per entry; no new RPC is added, and the frozen list of `AdminService` is unchanged.
+- Not done: a per-line count, automatic syncing from the voice hotword file, and pushing the vocabulary down to pinyin backends (which would change the engine contract and needs its own decision).

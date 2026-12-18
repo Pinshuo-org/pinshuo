@@ -1,6 +1,6 @@
-"""推送音频模式(决策 0045)的测试:`python3 -B common/test_push_audio.py`(在 services 目录里)。
+"""Tests for push-audio mode (decision 0045):`python3 -B common/test_push_audio.py`(run from the services directory).
 
-不需要识别模型和麦克风:引擎换成假的,只看 speech.audio 送进来的音频能不能被整段识别。
+No recognition model or microphone needed: the engine is replaced by a fake, and it only checks whether the audio sent through speech.audio can be recognized as a whole.
 """
 import base64
 import os
@@ -45,11 +45,11 @@ class PushAudioTest(unittest.TestCase):
             if result["kind"] in ("final", "no_speech"):
                 return result
             time.sleep(0.02)
-        self.fail("没有等到最终结果")
+        self.fail("no final result received")
 
     def test_pushed_audio_is_recognised_as_one_utterance(self):
         sid = self.press()
-        # 音频由另一条连接(owner 不同)送来。
+        # The audio is sent over another connection (a different owner).
         for _ in range(5):
             self.service.handle(pcm_request(sid, 4000), owner=2)
         self.service.handle({"method": "speech.release", "session": sid}, 1)
@@ -73,7 +73,7 @@ class PushAudioTest(unittest.TestCase):
         bad_requests = (
             {"method": "speech.audio", "session": sid},
             {"method": "speech.audio", "session": sid, "params": {"data": "not base64!"}},
-            pcm_request(sid, 3),  # 奇数字节
+            pcm_request(sid, 3),  # odd number of bytes
             pcm_request(sid, base.MAX_AUDIO_PART + 2),
         )
         for request in bad_requests:
@@ -92,7 +92,7 @@ class PushAudioTest(unittest.TestCase):
                 self.assertEqual(error.reason, "recognition_failed")
                 return
             time.sleep(0.02)
-        self.fail("没有失败")
+        self.fail("did not fail")
 
     def test_default_recorder_follows_the_environment(self):
         os.environ["ASR_AUDIO_INPUT"] = "1"

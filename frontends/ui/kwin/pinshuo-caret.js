@@ -1,15 +1,15 @@
-// KWin 脚本:告诉 pinshuo-ui 系统候选窗(输入法框架弹出的那个)在屏幕上的位置。
+// KWin script: tells pinshuo-ui where the system candidate window (the popup the input method framework shows) is on screen.
 //
-// Wayland 下输入法拿不到光标的全局坐标,但 KWin 把输入法的弹出窗(fcitx5 的候选窗)摆在光标下方,
-// 光标移动它就跟着移动。本脚本盯着这个窗口(Window.inputMethod),把它的几何经 D-Bus
-// (org.pinshuo.Ui /caret Locate,一个 JSON 字符串)报告给 pinshuo-ui。pinshuo-ui 回 true 时,
-// 说明它已经在这个位置画出自己的卡片,脚本就把系统候选窗变成全透明,用户只看到卡片。
+// Under Wayland, the input method cannot get the global coordinates of the cursor. But KWin places the input method's popup window (fcitx5's candidate window) below the cursor,
+// and it moves with the cursor. This script watches that window (Window.inputMethod) and reports its geometry to pinshuo-ui over D-Bus
+// (org.pinshuo.Ui /caret Locate, one JSON string). When pinshuo-ui answers true,
+// it has drawn its own card at this position, so the script makes the system candidate window fully transparent, and the user sees only the card.
 //
-// 安全:只有收到 true 才隐藏。pinshuo-ui 回 false(此刻没有要显示的卡片或显示失败),候选窗立刻恢复;
-// pinshuo-ui 不在了,上一次报告没有回音,下一次几何变化时候选窗恢复。所以辅助进程崩溃不会让用户没有候选。
-// 由 pinshuo-ui 自己加载和卸载(它把本文件写到 $XDG_RUNTIME_DIR 再 loadScript),不需要手工安装到 KWin。
+// Safety: it hides the window only after receiving true. If pinshuo-ui answers false (no card to show now, or showing failed), the candidate window is restored at once.
+// If pinshuo-ui is gone, the last report gets no reply, and the candidate window is restored on the next geometry change. So a crash of the helper does not leave the user without candidates.
+// pinshuo-ui loads and unloads this file itself (it writes this file to $XDG_RUNTIME_DIR and then calls loadScript). It does not need to be installed into KWin by hand.
 //
-// 思路取自台阶输入法的 doubao-caret.js,服务名和接口名换成拼说自己的。
+// The approach is taken from the doubao-caret.js of the Taijie input method, with the service and interface names changed to Pinshuo's own.
 var SERVICE = "org.pinshuo.Ui";
 var PATH = "/caret";
 var IFACE = "org.pinshuo.Ui";
@@ -24,7 +24,7 @@ function track(w) {
             var o = w.output.geometry;
             out = { name: w.output.name, x: o.x, y: o.y, w: o.width, h: o.height };
         }
-        if (pending) w.opacity = 1;   // 上一次报告没有回音:辅助进程不在了,不再隐藏
+        if (pending) w.opacity = 1;   // No reply to the last report: the helper is gone, stop hiding
         pending = true;
         callDBus(SERVICE, PATH, IFACE, "Locate",
                  JSON.stringify({ x: g.x, y: g.y, w: g.width, h: g.height, out: out }),

@@ -1,49 +1,49 @@
-# 延迟对比测试:Gateway 在本机还是在 NAS
+# Latency comparison test: Gateway on this machine vs on the NAS
 
-比较"本机输入法连本机 Gateway"和"本机输入法连 NAS 上的 Gateway"的按键延迟。两边用同一套容器:Gateway(带 `socat` 转发)加万象拼音后端,同一份 `gateway.toml`,同一份万象数据(不含用户词库)。
+Compares the keystroke latency of "the local input method connecting to the local Gateway" and "the local input method connecting to the Gateway on the NAS". Both sides use the same containers: Gateway (with `socat` forwarding) plus the Wanxiang pinyin backend, the same `gateway.toml`, and the same Wanxiang data (without user lexicon).
 
-## 文件
+## Files
 
-| 文件 | 用途 |
+| File | Purpose |
 | --- | --- |
-| `gateway.toml` | 最小 Gateway 配置,只登记 `wanxiang` |
-| `compose.yaml` | 本机版编排,变量 `PINSHUO_LT_DIR`、`PINSHUO_LT_PORT` |
-| `compose.nas.yaml` | NAS 版(Coolify 服务),路径和端口 `30601` 写死 |
-| `gateway-lt.Containerfile`、`gateway-lt-entrypoint.sh` | Gateway 镜像加 `socat` 转发,两头 `nodelay` |
-| `results/2026-12-09/` | 本次测量的 JSON |
+| `gateway.toml` | Minimal Gateway config, registering only `wanxiang` |
+| `compose.yaml` | Local-machine version of the compose file, variables `PINSHUO_LT_DIR`, `PINSHUO_LT_PORT` |
+| `compose.nas.yaml` | NAS version (Coolify service), path and port `30601` are fixed |
+| `gateway-lt.Containerfile`, `gateway-lt-entrypoint.sh` | Gateway image plus `socat` forwarding, `nodelay` on both ends |
+| `results/2026-12-09/` | JSON from this measurement |
 
-探针是 `gateway/examples/latency_probe.rs`:
+The probe is `gateway/examples/latency_probe.rs`:
 
 ```text
 cargo build --release -p pinshuo-gateway --example latency_probe
-./target/release/examples/latency_probe --addr tcp:主机:端口 --label 名字 --rounds 60 --json out.json
-./target/release/examples/latency_probe --addr tcp:主机:端口 --status     # 查后端为什么不可用
+./target/release/examples/latency_probe --addr tcp:host:port --label name --rounds 60 --json out.json
+./target/release/examples/latency_probe --addr tcp:host:port --status     # check why the backend is unavailable
 ```
 
-## 结果(2026-12-09,控制机有线连 NAS,`ping` 往返平均 0.35 ms)
+## Results (2026-12-09, control machine on wired connection to the NAS, `ping` round trip average 0.35 ms)
 
-每个词 60 轮,`key_first` 300 个样本,`key_next` 2340 个样本,单位毫秒,A、B 交替各跑两次:
+60 rounds per word, `key_first` 300 samples, `key_next` 2340 samples, units in milliseconds, A and B alternated, each run twice:
 
-| 项目 | 本机 p50 | NAS p50 | 本机 p95 | NAS p95 | 本机 p99 | NAS p99 |
+| Item | Local p50 | NAS p50 | Local p95 | NAS p95 | Local p99 | NAS p99 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `transport`(最小 RPC) | 0.1 | 0.8 到 0.9 | 0.2 | 1.0 到 1.1 | 0.2 到 0.3 | 1.1 到 1.3 |
-| `key_first` | 13.5 到 15.2 | 17.0 到 18.1 | 23.3 到 26.4 | 21.2 到 22.1 | 37.3 到 57.2 | 23.0 到 23.9 |
-| `key_next` | 16.0 到 17.6 | 17.2 到 18.9 | 25.2 到 30.2 | 25.4 到 26.2 | 39.6 到 63.4 | 28.5 到 29.5 |
+| `transport` (minimal RPC) | 0.1 | 0.8 to 0.9 | 0.2 | 1.0 to 1.1 | 0.2 to 0.3 | 1.1 to 1.3 |
+| `key_first` | 13.5 to 15.2 | 17.0 to 18.1 | 23.3 to 26.4 | 21.2 to 22.1 | 37.3 to 57.2 | 23.0 to 23.9 |
+| `key_next` | 16.0 to 17.6 | 17.2 to 18.9 | 25.2 to 30.2 | 25.4 to 26.2 | 39.6 to 63.4 | 28.5 to 29.5 |
 
-读法:
+How to read it:
 
-- 中位数 NAS 慢约 1 到 3 ms,其中传输只占约 0.7 ms,其余是 NAS 的 CPU(2014 年的 i7-4712MQ)跑 `wanxiang` 比本机慢一点。
-- 尾部本机反而更差:测试时控制机上同时跑着十多个别的容器,本机的 p99 被它们的争用拉高;NAS 上只有这两个容器,尾部更稳。
-- 只覆盖拼音按键和有线网络。语音(音频由本机引擎读麦克风)和 Wi-Fi 没有测。
+- At the median the NAS is about 1 to 3 ms slower. Transport accounts for only about 0.7 ms of that. The rest is the NAS CPU (2014 i7-4712MQ) running `wanxiang` somewhat slower than the local machine.
+- The tail is actually worse locally: during the test the control machine was running more than ten other containers, and their contention pushed the local p99 up. The NAS had only these two containers, so its tail was steadier.
+- Only covers pinyin keystrokes and wired networking. Voice (where audio is read from the microphone by a local engine) and Wi-Fi were not measured.
 
-## 踩到的坑
+## Pitfalls encountered
 
-1. **`socat` 转发要 `nodelay`。** 不加时,经容器端口发布的 TCP 每个请求多出约 41 ms(Nagle 加延迟确认),`transport` 的 p50 从 0.1 变成 41。`deploy/windows/gateway-win-entrypoint.sh` 的转发没有 `nodelay`,Docker Desktop 的端口转发下可能同样受影响,没有验证。
-2. **`podman save` 把两个镜像存进同一个 docker-archive,`docker load` 后两个标签指向同一个镜像。** 本次 NAS 上的 `wanxiang` 容器因此跑成了 Gateway。要一个镜像存一个文件。
-3. **`pinshuo-gateway:win` 和 `pinshuo-backend-wanxiang:local` 版本不一致时,后端返回 `Internal`。** 用 `gateway-lt.Containerfile` 基于当前的 `pinshuo-gateway:local` 重建。
-4. **万象首次启动要部署方案,NAS 上要一两分钟。** `--status` 里 Pinyin 变成 `usable=true` 再测。
-5. **Coolify 会给容器改名。** 容器名是 `<服务名>-<服务 uuid>`,按名字过滤会找不到。
+1. **`socat` forwarding needs `nodelay`.** Without it, TCP through container port publishing adds about 41 ms per request (Nagle plus delayed ACK), and the `transport` p50 goes from 0.1 to 41. The forwarding in `deploy/windows/gateway-win-entrypoint.sh` has no `nodelay`. Docker Desktop's port forwarding may be affected the same way, but this was not verified.
+2. **`podman save` put two images into the same docker-archive, and after `docker load` both tags pointed to the same image.** As a result, the `wanxiang` container on the NAS ran as Gateway this time. Save one image per file.
+3. **When `pinshuo-gateway:win` and `pinshuo-backend-wanxiang:local` versions do not match, the backend returns `Internal`.** Rebuild with `gateway-lt.Containerfile` based on the current `pinshuo-gateway:local`.
+4. **On first start, Wanxiang deploys its scheme, which takes a minute or two on the NAS.** Test only after Pinyin shows `usable=true` in `--status`.
+5. **Coolify renames containers.** Container names are `<service name>-<service uuid>`, so filtering by name finds nothing.
 
-## NAS 上的清理
+## Cleanup on the NAS
 
-2026-12-09 测完后已经清理:Coolify 服务 `pinshuo-lt` 和 `pinshuo-lt-loader` 已删除,目录 `/mnt/default/downloads/pinshuo-lt/` 已删除,NAS 上的两个测试镜像已删除,端口 `30601` 已关闭。重新测的话,按本文件的"踩到的坑"重做:镜像一个一个 `docker save`、`docker load`,再用 `compose.nas.yaml` 建 Coolify 服务。
+Cleaned up after the 2026-12-09 test: the Coolify services `pinshuo-lt` and `pinshuo-lt-loader` were deleted, the directory `/mnt/default/downloads/pinshuo-lt/` was deleted, the two test images on the NAS were deleted, and port `30601` was closed. To test again, follow the "Pitfalls encountered" section in this file: `docker save` and `docker load` each image one at a time, then create the Coolify service with `compose.nas.yaml`.

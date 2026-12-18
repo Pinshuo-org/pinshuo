@@ -1,34 +1,34 @@
 [package]
 name = "pinshuo-ibus"
-description = "拼说的 IBus 前端:引擎进程 ibus-engine-pinshuo(纯 Rust,glib-rs 子类化 IBusEngine + 手写的 libibus FFI),用 pinshuo-frontend-core。"
+description = "Pinshuo IBus frontend: engine process ibus-engine-pinshuo (pure Rust, glib-rs subclassing of IBusEngine plus hand-written libibus FFI), uses pinshuo-frontend-core."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-# tests/ 下只有端到端测试的客户端(example ibus-harness)和脚本,不让 cargo 把 tests/harness/main.rs 当成集成测试。
+# Under tests/ there is only the end-to-end test client (example ibus-harness) and scripts; keep cargo from treating tests/harness/main.rs as an integration test.
 autotests = false
 
 [lib]
 name = "pinshuo_ibus"
 path = "src/lib.rs"
 
-# 引擎进程。ibus-daemon 按组件文件的 <exec> 拉起它(--engine pinshuo|pinshuo-voice --ibus)。
+# Engine process. ibus-daemon starts it per the component file <exec> (--engine pinshuo|pinshuo-voice --ibus).
 [[bin]]
 name = "ibus-engine-pinshuo"
 path = "src/main.rs"
 
-# 端到端测试的客户端:扮演应用,连真实 ibus-daemon,进程内带假 Gateway 和假界面辅助进程(tests/run-in-container.sh 用它)。
+# End-to-end test client: plays the application, connects to a real ibus-daemon, with an in-process fake Gateway and fake UI helper process (used by tests/run-in-container.sh).
 [[example]]
 name = "ibus-harness"
 path = "tests/harness/main.rs"
 
 [dependencies]
 pinshuo-frontend-core = { path = "../core" }
-# GObject 子类化(IBusEngine)和 GLib 主循环、定时器、回主线程。libibus 的函数和结构体在 src/ffi.rs 里手写。
+# GObject subclassing (IBusEngine), the GLib main loop, timers, and handing work back to the main thread. The libibus functions and structs are hand-written in src/ffi.rs.
 glib = "0.22"
 
 [dev-dependencies]
-# 假 Gateway 和假辅助进程直接取自核心的 tests/common(#[path]),它们要这些依赖。
+# The fake Gateway and fake helper process come directly from the core tests/common (#[path]); they need these dependencies.
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 tonic.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 对已起好的变体容器做逐键延迟(多轮、变体交错)和候选质量采集。先 run.sh up。
+# Measures per-key latency (multi-round, variants interleaved) and collects candidate quality for variant containers that are already running. Run run.sh up first.
 #
-#   measure.sh latency <输出目录> <轮数> <输入数> <变体 ...>   每轮按变体顺序各测一遍(交错抵消机器负载漂移)
-#   measure.sh collect <输出文件> <输入数> <变体 ...>          采每个输入的预编辑和前 30 个候选,比质量
+#   measure.sh latency <output dir> <rounds> <inputs> <variant ...>   each round runs every variant in order (interleaved to cancel machine load drift)
+#   measure.sh collect <output file> <inputs> <variant ...>          collects the preedit and top 30 candidates for each input, for quality comparison
 #
-# 逐键延迟用 gateway 的评测程序 pinyin_eval latency(直连后端套接字,每个输入逐字母发 PinyinKey);
-# 语料是 Pinshuo.Docs 的 fusion-eval 语料(各场景交错排列,前 n 条在各场景里是均衡的)。
+# Per-key latency uses the gateway's evaluation program pinyin_eval latency (connects directly to the backend socket and sends one PinyinKey per letter of each input);
+# the corpus is the fusion-eval corpus from Pinshuo.Docs (scenes interleaved; the first n entries are balanced across scenes).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
@@ -20,9 +20,9 @@ case $mode in
     for r in $(seq 1 "$rounds"); do
       for v in "$@"; do
         lim=$limit
-        [ "$v" = auto ] && lim=$((limit / 8 > 4 ? limit / 8 : 4))   # auto 每键 300+ 毫秒,少测几条
+        [ "$v" = auto ] && lim=$((limit / 8 > 4 ? limit / 8 : 4))   # auto takes 300+ ms per key, so fewer are measured
         "$EVAL" latency --corpus "$CORPUS" --out "$out/lat-$v-r$r.jsonl" --run-dir "$RUN" --backends "$v" --limit "$lim" 2>/dev/null
-        echo "轮 $r $v 完成 load=$(cut -d' ' -f1 /proc/loadavg)"
+        echo "round $r $v done load=$(cut -d' ' -f1 /proc/loadavg)"
       done
     done
     ;;
@@ -33,7 +33,7 @@ case $mode in
       lim=$limit
       [ "$v" = auto ] && lim=$((limit / 8 > 4 ? limit / 8 : 4))
       "$EVAL" collect --corpus "$CORPUS" --out "$out" --run-dir "$RUN" --backends "$v" --limit "$lim" 2>/dev/null
-      echo "采集 $v 完成"
+      echo "collected $v done"
     done
     ;;
   *) sed -n 2,9p "$0"; exit 2 ;;

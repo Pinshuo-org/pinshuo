@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""把 corpus.jsonl 里每个句子的每种念法合成成语音,存成 16 kHz 单声道 wav。两种合成器:
-- `melo`:sherpa-onnx 的 MeloTTS 中英双语模型(本地、CPU)。词典里没有的英文词会逐字母拼读,英文专名的音频不自然。
-  模型:https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2
-- `edge`:edge-tts(微软 Edge 的在线朗读,需要联网;句子是合成的,不含隐私),中文音色念中英混合的句子,英文词按词读。
-  `--voices` 默认 zh-CN-XiaoxiaoNeural 和 zh-CN-YunxiNeural(女声、男声)。
+"""Synthesizes every pronunciation of every sentence in corpus.jsonl into speech, saved as 16 kHz mono wav. Two synthesizers:
+- `melo`: sherpa-onnx's MeloTTS bilingual Chinese/English model (local, CPU). English words missing from the lexicon are spelled out letter by letter, so audio for English proper names sounds unnatural.
+  Model: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2
+- `edge`: edge-tts (Microsoft Edge's online read-aloud; needs a network connection; the sentences are synthetic and contain no private data). A Chinese voice reads the mixed Chinese/English sentences, and English words are read word by word.
+  `--voices` defaults to zh-CN-XiaoxiaoNeural and zh-CN-YunxiNeural (a female and a male voice).
 
-依赖:numpy、ffmpeg(重采样);melo 要 sherpa-onnx,edge 要 edge-tts。
-用法:
-  python3 synth.py --tts melo --corpus corpus.jsonl --model-dir <解压后的目录> --out <输出目录> [--speeds 0.95,1.1]
-  python3 synth.py --tts edge --corpus corpus.jsonl --out <输出目录> [--voices zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural]
-输出目录里有 `wav/*.wav` 和 `clips.jsonl`(一行一个音频:clip、id、说的文字、音色或语速)。
-合成语音音色有限、发音干净,**不能代表真人**;见 README 的局限。
+Dependencies: numpy, ffmpeg (resampling); melo needs sherpa-onnx, edge needs edge-tts.
+Usage:
+  python3 synth.py --tts melo --corpus corpus.jsonl --model-dir <extracted directory> --out <output directory> [--speeds 0.95,1.1]
+  python3 synth.py --tts edge --corpus corpus.jsonl --out <output directory> [--voices zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural]
+The output directory holds `wav/*.wav` and `clips.jsonl` (one clip per line: clip, id, spoken text, voice or speed).
+The synthetic voices are limited and clean-sounding, and **do not represent real people**; see the limitations in the README.
 """
 import argparse
 import asyncio
@@ -21,7 +21,7 @@ from pathlib import Path
 
 
 def to_16k(src: Path, dst: Path):
-    """重采样到 16 kHz 单声道,前后各补 0.3 秒静音(识别服务拿到的就是按下到松开之间的录音)。"""
+    """Resamples to 16 kHz mono and pads 0.3 seconds of silence at each end (the recognition service receives just the recording between press and release)."""
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-af",
                     "adelay=300:all=1,apad=pad_dur=0.3", "-ar", "16000", "-ac", "1", str(dst)], check=True)
 
@@ -52,7 +52,7 @@ def melo_synth(args, jobs):
         to_16k(raw, wav)
         raw.unlink()
         if n % 100 == 0:
-            print("合成", n, "/", len(jobs), flush=True)
+            print("synthesized", n, "/", len(jobs), flush=True)
 
 
 def edge_synth(args, jobs):
@@ -69,9 +69,9 @@ def edge_synth(args, jobs):
                     to_16k(mp3, wav)
                     mp3.unlink()
                     return
-                except Exception as error:  # 网络偶发失败,重试
+                except Exception as error:  # occasional network failure; retry
                     if attempt == 3:
-                        print("放弃", clip, error, flush=True)
+                        print("giving up", clip, error, flush=True)
                     await asyncio.sleep(1 + attempt)
 
     async def run():
@@ -85,10 +85,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tts", choices=["melo", "edge"], default="melo")
     ap.add_argument("--corpus", required=True)
-    ap.add_argument("--model-dir", help="melo 的模型目录")
+    ap.add_argument("--model-dir", help="melo model directory")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--speeds", default="0.95,1.1", help="melo 的语速")
-    ap.add_argument("--voices", default="zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural", help="edge 的音色")
+    ap.add_argument("--speeds", default="0.95,1.1", help="melo speaking speed")
+    ap.add_argument("--voices", default="zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural", help="edge voices")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--concurrency", type=int, default=6)
     args = ap.parse_args()
@@ -110,7 +110,7 @@ def main():
     with open(out / "clips.jsonl", "w", encoding="utf-8") as f:
         for c in clips:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    print("共", len(clips), "个音频,缺", len(missing))
+    print("total", len(clips), "clips, missing", len(missing))
 
 
 if __name__ == "__main__":

@@ -1,45 +1,45 @@
-//! 热词的读音模糊匹配(决策 0036):识别结果里"读起来像热词、写出来不是"的片段,改成热词。
+//! Pronunciation fuzzy matching for hotwords (decision 0036): fragments of the recognition result that "sound like a hotword but are not written as one" are changed into the hotword.
 //!
-//! 精确替换(决策 0008)只认词表里写明的误识别写法,引擎换一种错法就漏掉。这里不要求事先写明误识别写法:
-//! 把热词和识别文字都转成无声调拼音,用 [`speech_phonetic`](crate::frontend::speech_phonetic) 已有的读音代价
-//! (同音 0、口音混淆 0.4 / 0.7、不同 1)在文字上滑窗比较,代价够低就当作同一个词。
+//! Exact replacement (decision 0008) only recognizes misrecognized spellings written down in the vocabulary; if the engine makes a different mistake, it is missed. Here, misrecognized spellings do not need to be written in advance:
+//! hotwords and recognized text are both converted to toneless pinyin, and the reading cost already in [`speech_phonetic`](crate::frontend::speech_phonetic)
+//! (same sound 0, accent confusion 0.4 / 0.7, different 1) is compared with a sliding window over the text; if the cost is low enough, they are treated as the same word.
 //!
-//! 为了不把正常的话改坏,门槛很窄:
-//! - 只比等长的窗口(不处理多字、少字)。窗口里不能有标点、英文、数字(没有拼音的字符会打断窗口)。
-//! - 只处理至少 3 个字的热词(2 个字同音撞上普通词的概率太高,实测见决策 0036);总代价不超过 `0.2 × 字数`
-//!   (3 个字最多一个近音,也就是最多一半的字是近音),并且每个字都是同音或近音,不允许有读音完全不同的字。
-//! - 窗口已经是某个热词的原样时不动,也不与它重叠;同一个窗口有两个热词代价并列时有歧义,不改。
-//! - 重叠的候选按代价小、长度长、位置靠前取,取了就不再取与它重叠的。
+//! To avoid corrupting normal speech, the threshold is narrow:
+//! - Only windows of equal length are compared (no handling of added or missing characters). A window cannot contain punctuation, English or digits (characters without pinyin break the window).
+//! - Only hotwords of at least 3 characters are handled (two-character words collide with ordinary words by sound too often; measured in decision 0036); the total cost must not exceed `0.2 × character count`
+//!   (3 characters allow at most one near-sound, i.e. at most half the characters are near-sounds), and every character must be the same sound or a near-sound; no character with a completely different reading is allowed.
+//! - If a window is already a hotword exactly, it is left alone and does not overlap it; if two hotwords tie on cost for the same window, it is ambiguous and not changed.
+//! - Overlapping candidates are taken by lower cost, longer length, and earlier position; once one is taken, candidates overlapping it are not taken.
 //!
-//! 英文热词另有一条路:`DS Py`、`hagi-code` 这类"拆开写"的,去掉空格和连字符、不分大小写后与热词相同就改成热词。
-//! 只处理由 ASCII 字母数字组成、长度至少 4 的热词,且至少拆成两个词(单词只差大小写由精确替换处理)。
+//! English hotwords have another path: "split" spellings such as `DS Py` and `hagi-code`, which equal the hotword after removing spaces and hyphens and ignoring case, are changed into the hotword.
+//! Only hotwords made of ASCII letters and digits with length at least 4 are handled, and they must split into at least two words (words differing only in case are handled by exact replacement).
 //!
-//! **多引擎共识保护**:同音撞词(`压缩文件` 和热词 `锁文件`)靠读音分不出,但多引擎时有现成的信号:这个窗口里的写法,
-//! 如果在**过半数**的通道里都是一样的(含本路),就当作引擎们一致认为它是对的,不按读音改。只有各路写法不一、
-//! 或只有少数路这么写时才允许改。没有别的通道的文字(单引擎、其余通道失败)时没有这个保护。代价:几路引擎犯同一个错时,
-//! 这个错也被保护下来(`peers` 的写法一致就不动)。
+//! **Multi-engine consensus protection**: same-sound collisions (`压缩文件` vs hotword `锁文件`) cannot be separated by pronunciation, but with multiple engines there is a ready signal: if the spelling in this window
+//! is the same in **a majority** of the channels (including this one), it is treated as the engines agreeing it is right and is not changed by pronunciation. Only when the paths write it differently,
+//! or only a minority of paths write it this way, is a change allowed. Without text from other channels (single engine, other channels failed) there is no protection. Cost: when several engines make the same mistake,
+//! that mistake is also protected (if the `peers` spellings agree, it is not changed).
 //!
-//! 纯函数,不碰网络和文件;识别文字只在内存里处理,不写日志。
+//! Pure functions, no network or files; recognized text is only processed in memory and not logged.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::frontend::speech_phonetic::{substitution_cost, Unit};
 
-/// 英文热词去掉空格、连字符之后至少这么长才做拆开写的匹配(更短的太容易撞上普通词组)。
+/// English hotwords must be at least this long, after removing spaces and hyphens, before "split" matching is done (shorter ones collide too easily with common phrases).
 const MIN_ASCII_SKELETON: usize = 4;
-/// 近似匹配最多允许的字母差(见 `edits_allowed`),只用来给拼接长度留余量。
+/// The largest letter difference allowed for approximate matching (see `edits_allowed`); used only to leave margin for the concatenated length.
 const MAX_FUZZY_EDITS: usize = 2;
-/// 近似匹配最多把相邻的几个词拼起来比(三个词的 `hag is code` 是正常的英文,不能当 `HagiCode`)。
+/// The most adjacent words approximate matching may join together (three words such as `hag is code` are normal English and must not count as `HagiCode`).
 const MAX_FUZZY_TOKENS: usize = 2;
 const EPS: f32 = 1e-4;
-/// 单个字的替换代价达到这个值就是读音完全不同(见 `speech_phonetic::kind_of`)。
+/// A single character's replacement cost reaching this value means the readings are completely different (see `speech_phonetic::kind_of`).
 const DISTINCT: f32 = 0.8;
 
-/// 读音匹配的热词至少这么多字。2 个字的汉字词在普通文字里太容易"同音撞上"(用真实词表扫仓库文档,2 字同音规则
-/// 把 `话交` 改成 `花椒`、`键只` 改成 `剑指`,见决策 0036),所以 2 个字的热词只走精确替换。
+/// Pronunciation-matched hotwords must have at least this many characters. Two-character Chinese words collide with same-sound text too easily in ordinary text (scanning the repo docs with a real vocabulary, the two-character same-sound rule
+/// turned `话交` into `花椒` and `键只` into `剑指`, see decision 0036), so two-character hotwords only go through exact replacement.
 const MIN_PHONETIC_CHARS: usize = 3;
 
-/// 近似匹配允许的编辑距离:骨架 5~7 个字母差 1,8 个以上差 2,更短的不近似。
+/// Edit distance allowed for approximate matching: a skeleton of 5 to 7 letters differs by 1, 8 or more by 2; shorter ones are not approximated.
 fn edits_allowed(skeleton_len: usize) -> usize {
     match skeleton_len {
         0..=4 => 0,
@@ -48,12 +48,12 @@ fn edits_allowed(skeleton_len: usize) -> usize {
     }
 }
 
-/// 带内部大写字母或数字的英文热词(`HagiCode`、`SQLite`、`DSPy`、`Base64`):写法本身就不像普通单词,近似匹配撞词的风险小。
+/// English hotwords with internal capitals or digits (`HagiCode`, `SQLite`, `DSPy`, `Base64`): the spelling itself does not look like an ordinary word, so approximate matches collide less.
 fn is_special(term: &str) -> bool {
     term.chars().skip(1).any(|c| c.is_ascii_uppercase()) || term.chars().any(|c| c.is_ascii_digit())
 }
 
-/// 编辑距离(插入、删除、替换、相邻互换各算 1)。
+/// Edit distance (insertion, deletion, substitution, adjacent swap each count 1).
 fn edit_distance(a: &[u8], b: &[u8]) -> usize {
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in d.iter_mut().enumerate() {
@@ -77,7 +77,7 @@ fn edit_distance(a: &[u8], b: &[u8]) -> usize {
     d[a.len()][b.len()]
 }
 
-/// 窗口允许的总代价:每个字平均 0.2(3 个字最多一个近音,5 个字最多两个)。
+/// Total cost allowed for a window: on average 0.2 per character (3 characters: at most one near-sound; 5 characters: at most two).
 fn budget(len: usize) -> f32 {
     0.2 * len as f32
 }
@@ -88,7 +88,7 @@ struct Target {
     units: Vec<Unit>,
 }
 
-/// 一处改写:`[start, end)` 是字符下标,`to` 是热词的写法,`cost` 是读音代价(拆开写的英文为 0)。
+/// One rewrite: `[start, end)` are character indices, `to` is the hotword's spelling, `cost` is the reading cost (0 for split English).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fix {
     pub start: usize,
@@ -97,21 +97,21 @@ pub(crate) struct Fix {
     pub cost: f32,
 }
 
-/// 从热词建出来的模糊匹配器。空的匹配器什么都不改。
+/// Fuzzy matcher built from hotwords. An empty matcher changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Fuzzy {
-    /// 全部是汉字、至少两个字的热词。
+    /// Hotwords made entirely of Chinese characters, at least two characters.
     phonetic: Vec<Target>,
-    /// 英文热词:去掉分隔、转小写之后的骨架 → 热词写法。骨架重复且写法不同的丢弃。
+    /// English hotwords: skeleton after removing separators and lowercasing -> hotword spelling. Skeletons that repeat with a different spelling are dropped.
     ascii: BTreeMap<String, String>,
     ascii_max: usize,
-    /// 英文热词里"带内部大写或数字"的(`MkDocs`、`SQLite`、`NuGet`):允许骨架差 1~2 个字母的近似匹配。
-    /// 全小写的普通词(`docker`、`cache`)不做近似,否则会撞上 `docket`、`cash` 这类真实单词。
+    /// English hotwords with internal uppercase or digits (`MkDocs`, `SQLite`, `NuGet`): approximate matches allowed with a skeleton difference of 1 to 2 letters.
+    /// All-lowercase ordinary words (`docker`, `cache`) get no approximation, otherwise they would collide with real words like `docket` and `cash`.
     special: Vec<(String, String)>,
 }
 
 impl Fuzzy {
-    /// `terms` 是术语的正确写法和热词(见 `Vocabulary::phrases`)。不适用的词(混写、单字、过短的英文)跳过。
+    /// `terms` are the correct spellings of terms and hotwords (see `Vocabulary::phrases`). Unsuitable words (mixed, single characters, too-short English) are skipped.
     pub(crate) fn build(terms: &[String]) -> Self {
         let mut phonetic: Vec<Target> = Vec::new();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -161,7 +161,7 @@ impl Fuzzy {
         self.phonetic.is_empty() && self.ascii.is_empty()
     }
 
-    /// 找出要改的地方,按位置从前往后,互不重叠。`peers` 是同一段语音其他通道的文字:窗口的写法在过半数的通道里一致就不改(共识保护)。
+    /// Finds the places to change, front to back by position, non-overlapping. `peers` is the text of other channels for the same segment: if the window's spelling agrees in a majority of channels, it is not changed (consensus protection).
     pub(crate) fn find_with_peers(&self, text: &str, peers: &[&str]) -> Vec<Fix> {
         if self.is_empty() {
             return Vec::new();
@@ -173,7 +173,7 @@ impl Fuzzy {
         self.phonetic_candidates(&chars, &units, &mut protected, &mut candidates);
         self.ascii_candidates(&chars, &mut protected, &mut candidates);
         if !peers.is_empty() {
-            // 窗口的原文在过半数通道里一致:整窗受保护,也不让别的候选改它的一部分。
+            // The window's original text agrees in a majority of channels: the whole window is protected, and no other candidate may change part of it.
             let total = peers.len() + 1;
             for c in &candidates {
                 let window: String = chars[c.start..c.end].iter().collect();
@@ -187,12 +187,12 @@ impl Fuzzy {
         pick(candidates)
     }
 
-    /// 改写并返回处数。
+    /// Rewrites and returns the count.
     pub(crate) fn apply(&self, text: &str) -> (String, usize) {
         self.apply_with_peers(text, &[])
     }
 
-    /// 同 [`Fuzzy::apply`],带其他通道的文字做共识保护。
+    /// Same as [`Fuzzy::apply`], with consensus protection from other channels' text.
     pub(crate) fn apply_with_peers(&self, text: &str, peers: &[&str]) -> (String, usize) {
         let fixes = self.find_with_peers(text, peers);
         if fixes.is_empty() {
@@ -228,7 +228,7 @@ impl Fuzzy {
                     continue;
                 }
                 if chars[i..i + n] == target.chars[..] {
-                    protected.push((i, i + n)); // 已经是这个热词
+                    protected.push((i, i + n)); // already this hotword
                     continue;
                 }
                 let costs: Vec<f32> = window
@@ -237,7 +237,7 @@ impl Fuzzy {
                     .map(|(a, b)| substitution_cost(a, b))
                     .collect();
                 let cost: f32 = costs.iter().sum();
-                // 每个字至少要是同音或近音;预算够大时也不允许有一个字读音完全不同(`豆包输入服务` 不能改成 `豆包输入法`)。
+                // Each character must be the same sound or a near-sound; when the budget is large, also do not allow a character with a completely different reading (`豆包输入服务` must not change into `豆包输入法`).
                 if cost <= budget(n) + EPS && costs.iter().all(|c| *c < DISTINCT) {
                     out.push(Fix {
                         start: i,
@@ -277,7 +277,7 @@ impl Fuzzy {
             for b in a..tokens.len() {
                 if b > a {
                     let gap_start = tokens[b - 1].1;
-                    // 两个词之间只隔一个空格或连字符。
+                    // Only one space or hyphen between two words.
                     if tokens[b].0 != gap_start + 1 || !matches!(chars[gap_start], ' ' | '-') {
                         break;
                     }
@@ -292,7 +292,7 @@ impl Fuzzy {
                 }
                 let window: String = chars[tokens[a].0..tokens[b].1].iter().collect();
                 let (start, end) = (tokens[a].0, tokens[b].1);
-                // 精确骨架:拆开写(多个词)或只差大小写(单个词,只对 `HagiCode` 这类内部有大写或数字的热词;`Gateway`、`token` 这样的普通词不动)。
+                // Exact skeleton: split (multiple words) or only differs in case (single word, only for hotwords with internal capitals or digits such as `HagiCode`; ordinary words such as `Gateway` and `token` are not changed).
                 if let Some(to) = self.ascii.get(&joined) {
                     if window == *to {
                         protected.push((start, end));
@@ -306,7 +306,7 @@ impl Fuzzy {
                     }
                     continue;
                 }
-                // 近似骨架:只对"特殊写法"的热词,首字母相同,编辑距离在允许范围内。
+                // Approximate skeleton: only for "special spelling" hotwords, same first letter, edit distance within the allowed range.
                 if b - a < MAX_FUZZY_TOKENS {
                     for (key, to) in &self.special {
                         let allowed = edits_allowed(key.len());
@@ -331,9 +331,9 @@ impl Fuzzy {
     }
 }
 
-/// 在候选里取互不重叠的:同一个窗口有两个热词并列最低代价时整窗丢弃;再按代价小、长度长、位置靠前贪心取。
+/// From the candidates, takes the non-overlapping ones: when two hotwords tie for the lowest cost on the same window, the whole window is dropped; then greedily takes by lower cost, longer length, earlier position.
 fn pick(mut candidates: Vec<Fix>) -> Vec<Fix> {
-    // 同一窗口:只留代价最低的;最低并列且写法不同就丢弃。
+    // Same window: keep only the lowest cost; if the lowest cost ties and the spellings differ, drop it.
     candidates.sort_by(|a, b| {
         (a.start, a.end)
             .cmp(&(b.start, b.end))
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn two_character_terms_are_not_phonetic_targets() {
-        // 2 个字的热词连同音也不改:`话交` 不能变成 `花椒`(真实词表扫文档时撞出来的)。
+        // Two-character hotwords are not changed even with the same sound: `话交` must not become `花椒` (found when scanning docs with the real vocabulary).
         let f = fuzzy(&["花椒", "拼说"]);
         assert!(f.is_empty());
         assert_eq!(f.apply("两个会话交错输入").1, 0);
@@ -409,11 +409,11 @@ mod tests {
 
     #[test]
     fn two_near_substitutions_in_three_characters_are_too_many() {
-        // 3 个字预算 0.6:一个近音(0.4)可以,两个(0.8)不行。xin→xing、ci→chi 各是一个近音。
+        // 3-character budget 0.6: one near-sound (0.4) is fine, two (0.8) are not. xin->xing and ci->chi are each one near-sound.
         let f = fuzzy(&["新词表"]);
         assert_eq!(f.apply("星词表").1, 1);
         assert_eq!(f.apply("星尺表").1, 0);
-        // 5 个字预算 1.0:shu→su、ru→lu、fa→ha 各 0.4,两个(0.8)可以,三个(1.2)不行。
+        // 5-character budget 1.0: shu->su, ru->lu, fa->ha are 0.4 each; two (0.8) are fine, three (1.2) are not.
         let g = fuzzy(&["台阶输入法"]);
         assert_eq!(g.apply("台阶苏路法").1, 1);
         assert_eq!(g.apply("台阶苏路哈").1, 0);
@@ -423,19 +423,19 @@ mod tests {
     fn peers_that_agree_on_a_window_protect_it() {
         let f = fuzzy(&["锁文件"]);
         let text = "打开压缩文件";
-        // 单引擎:没有保护,同音撞词被改。
+        // Single engine: no protection, the same-sound collision gets changed.
         assert_eq!(f.apply(text).0, "打开压锁文件");
-        // 另一路写得一样:2 路里 2 路一致,不改。
+        // Another path writes it the same way: 2 of 2 paths agree, not changed.
         assert_eq!(f.apply_with_peers(text, &["打开压缩文件"]).1, 0);
-        // 另一路写成了热词:本路的窗口只有 1/2,允许改。
+        // Another path wrote the hotword: this path's window is only 1/2, change allowed.
         assert_eq!(
             f.apply_with_peers(text, &["打开压锁文件"]).0,
             "打开压锁文件"
         );
-        // 3 路:本路加一路一致(2/3 过半)受保护;只有本路这么写(1/3)不过半,可以改。
+        // 3 paths: this path plus one agreeing path (2/3, a majority) is protected; only this path writing it (1/3, not a majority) may change.
         assert_eq!(f.apply_with_peers(text, &["压缩文件", "别的话"]).1, 0);
         assert_eq!(f.apply_with_peers(text, &["别的话", "别的话"]).1, 1);
-        // 恰好一半不算过半(4 路里 2 路一致)。
+        // Exactly half is not a majority (2 of 4 paths agree).
         assert_eq!(
             f.apply_with_peers(text, &["压缩文件", "别的话", "别的话"])
                 .1,
@@ -456,17 +456,17 @@ mod tests {
 
     #[test]
     fn one_completely_different_character_is_never_allowed() {
-        // 5 个字的预算是 1.0,但 `服`(fu)和 `法`(fa)读音不近,整窗不改。
+        // 5-character budget is 1.0, but `服` (fu) and `法` (fa) do not sound alike, so the whole window is not changed.
         let f = fuzzy(&["豆包输入法"]);
         assert_eq!(f.apply("豆包输入服务").1, 0);
-        assert_eq!(f.apply("豆包输入发").1, 1, "同音仍然改");
+        assert_eq!(f.apply("豆包输入发").1, 1, "same sound is still changed");
     }
 
     #[test]
     fn existing_exact_term_is_left_alone_and_protects_its_span() {
         let f = fuzzy(&["拼说输入法"]);
         assert_eq!(f.apply("拼说输入法").1, 0);
-        // 精确出现的长词不被更短的热词的近似窗口改写。
+        // A long word that appears exactly is not rewritten by a shorter hotword's approximate window.
         let g = fuzzy(&["万象方案", "象方向"]);
         assert_eq!(g.apply("万象方案").1, 0);
     }
@@ -480,10 +480,10 @@ mod tests {
 
     #[test]
     fn ties_between_different_terms_are_ambiguous() {
-        // 两个热词读音相同、写法不同:同一个窗口无法判断,不改。
+        // Two hotwords with the same reading but different spellings: the same window cannot be judged, not changed.
         let f = fuzzy(&["实验室", "试验室"]);
         assert_eq!(f.apply("时验室").1, 0);
-        // 窗口本身是其中一个时仍受保护。
+        // Still protected when the window itself is one of them.
         assert_eq!(f.apply("实验室").1, 0);
     }
 
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(f.apply("用 hagi code 写").0, "用 HagiCode 写");
         assert_eq!(f.apply("D S Py").0, "DSPy");
         assert_eq!(f.apply("hagi-code").0, "HagiCode");
-        // 只差大小写:热词带大写时也改成热词的写法;两个空格不算拆开写。
+        // Differs only in case: when the hotword has capitals it is also changed to the hotword spelling; two spaces do not count as split.
         assert_eq!(f.apply("hagicode").0, "HagiCode");
         assert_eq!(f.apply("hagi  code").1, 0);
     }
@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn short_or_ambiguous_english_terms_are_ignored() {
         assert!(fuzzy(&["Go", "AI"]).is_empty());
-        // 骨架相同、写法不同:丢弃。
+        // Same skeleton, different spelling: dropped.
         assert!(fuzzy(&["HagiCode", "Hagicode"]).is_empty());
     }
 
@@ -517,8 +517,8 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------------
-    // 评测集:`gateway/testdata/vocab-eval.tsv`。合成的样例(不是真实引擎的输出),用来在改门槛或读音代价时
-    // 看召回有没有掉、有没有改坏不该改的话。`cargo test -p pinshuo-gateway vocab_eval -- --nocapture` 打印指标。
+    // Evaluation set: `gateway/testdata/vocab-eval.tsv`. Synthetic samples (not real engine output), used when changing thresholds or reading costs to
+    // check whether recall dropped and whether text that should not change was changed. `cargo test -p pinshuo-gateway vocab_eval -- --nocapture` prints the metrics.
     // ------------------------------------------------------------------------------------------
 
     const EVAL: &str = include_str!("../testdata/vocab-eval.tsv");
@@ -535,7 +535,7 @@ mod tests {
         known_misses_now_fixed: usize,
         lane_cases: usize,
         lane_wrong: usize,
-        /// 单路会被误改、有了其他通道的对照之后被保护下来的通道数。
+        /// Number of paths that a single path would falsely change but that are protected once other channels are compared.
         protected: usize,
     }
 
@@ -567,9 +567,9 @@ mod tests {
                         tally.fuzzy_hits += 1;
                     } else if got != *input {
                         tally.wrong_fix += 1;
-                        problems.push(format!("改错 {input} → {got}(期望 {expected})"));
+                        problems.push(format!("wrong fix {input} -> {got} (expected {expected})"));
                     } else {
-                        problems.push(format!("漏改 {input}(期望 {expected})"));
+                        problems.push(format!("missed fix {input} (expected {expected})"));
                     }
                 }
                 ["=", input] => {
@@ -577,7 +577,7 @@ mod tests {
                     let got = vocab.correct(input, true).text;
                     if got != *input {
                         tally.false_fix += 1;
-                        problems.push(format!("误改 {input} → {got}"));
+                        problems.push(format!("false fix {input} -> {got}"));
                     }
                 }
                 ["~", input, expected] => {
@@ -589,7 +589,7 @@ mod tests {
                 ["M", lanes, expected] => {
                     let inputs: Vec<&str> = lanes.split("||").collect();
                     let wanted: Vec<&str> = expected.split("||").collect();
-                    // 每路先做精确替换(与 `Gateway::correct_speech_exact` 一致),再带着其他路的文字做模糊匹配。
+                    // Each path first does exact replacement (consistent with `Gateway::correct_speech_exact`), then does fuzzy matching with the other paths' text.
                     let texts: Vec<String> = inputs
                         .iter()
                         .map(|t| vocab.correct(t, false).text)
@@ -607,7 +607,7 @@ mod tests {
                         if got != wanted[i] {
                             tally.lane_wrong += 1;
                             problems.push(format!(
-                                "共识 第 {} 路 {} → {got}(期望 {})",
+                                "consensus path {} {} -> {got} (expected {})",
                                 i + 1,
                                 inputs[i],
                                 wanted[i]
@@ -635,9 +635,9 @@ mod tests {
             }
         };
         println!(
-            "词表评测:应改 {} 条,只靠精确替换改对 {}({:.0}%),加模糊匹配改对 {}({:.0}%),改错 {};\
-             不该改 {} 条,误改 {};已知漏掉 {} 条,其中现在改对了 {};\
-             多引擎共识 {} 路,不符 {},共识拦下的改动 {}",
+            "vocabulary eval: should fix {} items, exact replacement alone fixes {} ({:.0}%), with fuzzy matching {} ({:.0}%), wrong fixes {};\
+             should not fix {} items, false fixes {}; known misses {} items, of which now fixed {};\
+             multi-engine consensus {} paths, mismatches {}, edits blocked by consensus {}",
             t.positives,
             t.exact_hits,
             pct(t.exact_hits, t.positives),
@@ -655,33 +655,33 @@ mod tests {
         for p in &problems {
             println!("  {p}");
         }
-        assert!(t.positives >= 20 && t.negatives >= 20, "评测集太小");
-        assert_eq!(t.false_fix, 0, "不该改的话被改了:{problems:?}");
-        assert_eq!(t.wrong_fix, 0, "改成了别的词:{problems:?}");
+        assert!(t.positives >= 20 && t.negatives >= 20, "evaluation set too small");
+        assert_eq!(t.false_fix, 0, "text that should not change was changed: {problems:?}");
+        assert_eq!(t.wrong_fix, 0, "changed into a different word: {problems:?}");
         assert!(
             pct(t.fuzzy_hits, t.positives) >= 90.0,
-            "模糊匹配召回掉到 90% 以下:{problems:?}"
+            "fuzzy-match recall dropped below 90%: {problems:?}"
         );
-        assert!(t.fuzzy_hits > t.exact_hits, "模糊匹配没有比精确替换多改对");
-        assert_eq!(t.lane_wrong, 0, "多引擎共识的结果与期望不符:{problems:?}");
+        assert!(t.fuzzy_hits > t.exact_hits, "fuzzy matching did not fix more than exact replacement");
+        assert_eq!(t.lane_wrong, 0, "multi-engine consensus result does not match expectations: {problems:?}");
         assert!(
             t.protected >= 3,
-            "共识保护应当拦下几处单路会误改的地方:{problems:?}"
+            "consensus protection should block some places that a single path would falsely change: {problems:?}"
         );
         assert_eq!(
             t.known_misses_now_fixed, 0,
-            "已知漏掉的样例现在改对了,把它从 ~ 挪到 +"
+            "a known-miss sample is now fixed; move it from ~ to +"
         );
     }
 
-    /// 压力测试(默认不跑):用真实词表扫一批中文文本,看模糊匹配会改哪些地方。普通文字里读音撞上热词的地方就是误改的候选。
-    /// `PINSHUO_VOCAB_DIR=词表目录 PINSHUO_SCAN_DIR=文本目录 cargo test -p pinshuo-gateway vocab_scan -- --ignored --nocapture`
-    /// 只扫 `.md`、`.txt`;会把命中的片段打印到终端(不写文件、不进日志)。
+    /// Stress test (not run by default): scans a batch of Chinese text with the real vocabulary to see where fuzzy matching would change things. Places where pronunciation collides with a hotword in ordinary text are candidates for false changes.
+    /// `PINSHUO_VOCAB_DIR=<vocab dir> PINSHUO_SCAN_DIR=<text dir> cargo test -p pinshuo-gateway vocab_scan -- --ignored --nocapture`
+    /// Scans only `.md` and `.txt`; prints the matched fragments to the terminal (no file written, not logged).
     #[test]
     fn camel_case_hotword_fixes_case_only_difference() {
         let f = fuzzy(&["HagiCode", "token"]);
         assert_eq!(f.apply("open hagicode now").0, "open HagiCode now");
-        // 全小写的热词不改大小写:句首的 `Token` 本来就该大写。
+        // Lowercase hotwords do not change case: a sentence-initial `Token` should be capitalized anyway.
         assert_eq!(f.apply("Token is here").0, "Token is here");
     }
 
@@ -698,7 +698,7 @@ mod tests {
         );
         assert_eq!(f.apply("train in pytoch").0, "train in PyTorch");
         assert_eq!(f.apply("by hash crop").0, "by HashiCorp");
-        // 差得太多不改。
+        // Too different, not changed.
         assert_eq!(f.apply("the sequel light db").0, "the sequel light db");
     }
 
@@ -751,7 +751,7 @@ mod tests {
             std::env::var("PINSHUO_VOCAB_DIR"),
             std::env::var("PINSHUO_SCAN_DIR"),
         ) else {
-            println!("没设 PINSHUO_VOCAB_DIR / PINSHUO_SCAN_DIR");
+            println!("PINSHUO_VOCAB_DIR / PINSHUO_SCAN_DIR is not set");
             return;
         };
         let source =
@@ -777,6 +777,6 @@ mod tests {
                 }
             }
         }
-        println!("扫描 {lines} 行含汉字的文字,模糊匹配改了 {fixed_lines} 行");
+        println!("scanned {lines} lines of text containing Chinese; fuzzy matching changed {fixed_lines} lines");
     }
 }

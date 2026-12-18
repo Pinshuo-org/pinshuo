@@ -1,16 +1,16 @@
-//! 拼说决策事件收集服务(决策 0049,协议见 `protocol/ingest/ingest.proto`)。
+//! Pinshuo decision-event collector (decision 0049; protocol in `protocol/ingest/ingest.proto`).
 //!
-//! 这是参考实现,刻意做得最小:它是 Gateway 导出服务的客户端,长轮询 `Pull`,把事件原样转成 JSON、
-//! 按 UTC 日期追加进 `events-YYYY-MM-DD.jsonl`,再把"拉到哪里"记进 `cursor.json`。后续的数据处理、页面
-//! 读这些文件,或者换成自己的收集服务(协议是公开的),都不需要改 Gateway。
+//! This is a reference implementation, deliberately kept minimal: it is a client of the Gateway export service, long-polls `Pull`, turns events into JSON as-is,
+//! appends them by UTC date to `events-YYYY-MM-DD.jsonl`, then records "how far it has read" in `cursor.json`. Later data processing, pages
+//! that read these files, or swapping in your own collector (the protocol is public), need no change to the Gateway.
 //!
-//! 语义
-//! - 至少一次:先写事件、落盘,再写游标。进程在两步之间崩溃,重启后会重复拉到最后一批,下游按
-//!   `(boot_id, seq)` 去重。
-//! - Gateway 重启(boot_id 变了)或缓冲写满覆盖了没取走的事件(gap),都往文件里写一行标记(`type` 为
-//!   `boot_changed`、`gap`),让下游知道这里有断档,而不是悄悄少了数据。
-//! - 日志只记条数和状态,不记事件内容。
-//! - 文件权限:目录 0700,文件 0600。
+//! Semantics
+//! - At least once: events are written and flushed first, then the cursor. If the process crashes between the two steps, it re-pulls the last batch after restart; downstream deduplicates by
+//!   `(boot_id, seq)`.
+//! - When the Gateway restarts (boot_id changes) or its buffer fills and overwrites events not yet pulled (a gap), a marker line is written to the file (`type` set to
+//!   `boot_changed` or `gap`), so downstream knows there is a break instead of silently missing data.
+//! - Logs record only counts and status, never event content.
+//! - File permissions: directories 0700, files 0600.
 
 mod addr;
 mod json;

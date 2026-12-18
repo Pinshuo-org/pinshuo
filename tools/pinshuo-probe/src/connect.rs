@@ -1,4 +1,4 @@
-//! 连接后端:`unix:/绝对路径` 或 `tcp:主机:端口`(和 Gateway、假后端的地址写法一致)。
+//! Connects to a backend: `unix:/absolute/path` or `tcp:host:port` (the same syntax as the Gateway and the fake backend).
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -22,7 +22,7 @@ impl FromStr for Target {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if let Some(path) = s.strip_prefix("unix:") {
             if !path.starts_with('/') {
-                return Err("unix: 后面要跟绝对路径".to_string());
+                return Err("unix: must be followed by an absolute path".to_string());
             }
             Ok(Target::Unix(PathBuf::from(path)))
         } else if let Some(addr) = s.strip_prefix("tcp:") {
@@ -30,10 +30,10 @@ impl FromStr for Target {
                 Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => {
                     Ok(Target::Tcp(addr.to_string()))
                 }
-                _ => Err("tcp: 后面要跟 主机:端口".to_string()),
+                _ => Err("tcp: must be followed by host:port".to_string()),
             }
         } else {
-            Err("地址写成 unix:/绝对路径 或 tcp:主机:端口".to_string())
+            Err("address must be written as unix:/absolute/path or tcp:host:port".to_string())
         }
     }
 }
@@ -50,7 +50,7 @@ impl std::fmt::Display for Target {
 pub async fn connect(target: &Target) -> Result<Channel, ProbeError> {
     let result = match target {
         Target::Tcp(addr) => {
-            // IPv6 的方括号写法已经在 addr 里;http:// 只是 tonic 要的占位。
+            // The IPv6 bracket form is already handled in addr; http:// is only a placeholder that tonic requires.
             let uri = format!("http://{addr}");
             let addr = addr.clone();
             Endpoint::from_shared(uri)

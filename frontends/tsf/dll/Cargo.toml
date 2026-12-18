@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-tsf-dll"
-description = "pinshuo-tsf 的 Rust 实现:TSF 文本服务 DLL(薄,只依赖系统库),经命名管道连代理。"
+description = "Rust implementation of pinshuo-tsf: TSF text service DLL (thin, depends only on system libraries), connects to the proxy via a named pipe."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pinshuo-tsf-ipc = { path = "../ipc" }
-# 只用它的 is_symbol_keysym(纯 std,没有别的依赖)
+# Only uses its is_symbol_keysym (pure std, no other dependencies)
 pinshuo-symbols = { path = "../../../crates/pinshuo-symbols" }
 
 [target.'cfg(windows)'.dependencies]

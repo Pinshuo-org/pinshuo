@@ -1,62 +1,62 @@
-// 管理协议 v1:命令行 pinshuo(以后也可能是别的管理工具)与运行中的 Gateway 之间的契约。决策 0041。
+// Admin protocol v1: the contract between the command line `pinshuo` (and possibly other management tools later) and the running Gateway. Decision 0041.
 //
-// 设计要点
-// - 管理服务和客户端服务(pinshuo.client.v1)挂在 Gateway 的同一个监听上,不另开 socket:前端用的 Unix socket
-//   权限是 0600(只有本用户能连),管理请求同样只有本用户能发。监听是回环 TCP 时,本机任何进程都能连,和客户端协议
-//   一样没有额外认证;那种部署里管理接口的暴露面也一样。
-// - 第一批是个人拼音词库(决策 0037):列出、添加或调整、删除、清空。Gateway 把词库放在内存里并定时写回文件,
-//   经这个接口改,改动立刻生效,不用停 Gateway,也不会被写回覆盖。
-// - 第二批是引擎重启(决策 0051):列出引擎和它们的监督状态、立即重启一个引擎。Gateway 经引擎容器里的监督程序
-//   (`pinshuo-init`)的控制 socket 做;定时重启走同一段代码,但时刻来自设置文件,不经这个接口。
-// - 业务错误放在响应的 error 分支里(AdminError)。gRPC 状态码只用于传输和协议层面的失败。
+// Design points
+// - The admin service and the client service (pinshuo.client.v1) share the Gateway's one listener, with no separate socket. The Unix socket used by the frontend
+//   has permissions 0600 (only this user can connect), and admin requests are likewise only sent by this user. When the listener is loopback TCP, any local process can connect, as with the client protocol,
+//   with no extra authentication; the exposure of the admin interface in that deployment is the same.
+// - The first batch is the personal pinyin lexicon (decision 0037): list, add or adjust, delete, clear. The Gateway keeps the lexicon in memory and writes it back to the file periodically,
+//   so changes made through this interface take effect immediately, without stopping the Gateway, and are not overwritten by the write-back.
+// - The second batch is engine restart (decision 0051): list engines and their supervision status, and restart an engine immediately. The Gateway does this through the control socket
+//   of the supervisor (`pinshuo-init`) in the engine container; scheduled restarts use the same code, but their times come from the settings file and not through this interface.
+// - Business errors go in the error branch of the response (AdminError). gRPC status codes are only for transport and protocol-level failures.
 //
-// 演进规则(protobuf):同 client.proto。不复用字段号,新增字段一律可选,enum 的 0 值是 *_UNSPECIFIED,
-// 不兼容的改动新建 v2 包。
+// Evolution rules (protobuf): same as client.proto. Field numbers are not reused, new fields are always optional, the 0 value of enums is *_UNSPECIFIED,
+// incompatible changes create a new v2 package.
 //
-// 隐私约定
-// - LexiconEntry 的 letters 和 text 是用户的输入记录,不得写入日志,也不得出现在 AdminError.message 里。
-//   日志只记 RPC 名、条数和错误码。
+// Privacy
+// - LexiconEntry's letters and text are the user's input record; they must not be written to logs, nor appear in AdminError.message.
+//   Logs only record the RPC name, the count and the error code.
 
 syntax = "proto3";
 
 package pinshuo.admin.v1;
 
 service AdminService {
-  // 列出个人拼音词库的全部条目:返回 Gateway 内存里的当前内容。
+  // Lists all entries of the personal pinyin lexicon: returns the current contents in the Gateway's memory.
   rpc LexiconList(LexiconListRequest) returns (LexiconListResponse);
-  // 添加一条;已有同一条(字母和文字都相同)就把次数改成新值。最近使用时间记成 Gateway 收到请求的时刻。
+  // Adds one entry; if the same entry already exists (letters and text both equal), its count is changed to the new value. The last-used time is recorded as the moment the Gateway receives the request.
   rpc LexiconUpsert(LexiconUpsertRequest) returns (LexiconUpsertResponse);
-  // 删除:文字等于 text 的全部条目;给了 letters 就只删字母也相同的那一条。
+  // Deletes all entries whose text equals text; if letters is given, only the one whose letters also match is deleted.
   rpc LexiconRemove(LexiconRemoveRequest) returns (LexiconRemoveResponse);
-  // 清空。
+  // Clears.
   rpc LexiconClear(LexiconClearRequest) returns (LexiconClearResponse);
-  // 列出引擎:登记在 Gateway 里的后端,加上有控制 socket 的容器。每个说明有没有接入监督程序、现在是否可用。
+  // Lists engines: backends registered in the Gateway, plus containers that have a control socket. Each entry says whether it is attached to the supervisor and whether it is currently available.
   rpc EngineList(EngineListRequest) returns (EngineListResponse);
-  // 立即重启一个引擎的进程(容器不重建)。要引擎接入了监督程序;返回时新进程已经拉起,但不等它就绪。
+  // Restarts one engine's process immediately (the container is not recreated). The engine must be attached to the supervisor; on return the new process has been started, but it is not waited on to become ready.
   rpc EngineRestart(EngineRestartRequest) returns (EngineRestartResponse);
 }
 
 enum AdminErrorCode {
   ADMIN_ERROR_CODE_UNSPECIFIED = 0;
-  ADMIN_ERROR_CODE_INVALID_REQUEST = 1;   // 字段为空或不合法(拼音含非字母、文字不满足词库的收录条件、次数为 0)
-  ADMIN_ERROR_CODE_LEXICON_DISABLED = 2;  // Gateway 配置里没有开个人拼音词库(`[gateway] lexicon = false`)
-  ADMIN_ERROR_CODE_NOT_FOUND = 3;         // 删除时没有匹配的条目
+  ADMIN_ERROR_CODE_INVALID_REQUEST = 1;   // Field is empty or invalid (pinyin contains non-letters, text does not meet the lexicon's inclusion conditions, count is 0)
+  ADMIN_ERROR_CODE_LEXICON_DISABLED = 2;  // The personal pinyin lexicon is not enabled in the Gateway configuration (`[gateway] lexicon = false`)
+  ADMIN_ERROR_CODE_NOT_FOUND = 3;         // No matching entry when deleting
   ADMIN_ERROR_CODE_INTERNAL = 4;
-  ADMIN_ERROR_CODE_ENGINE_NOT_FOUND = 5;     // 没有这个引擎(没登记,也没有控制 socket)
-  ADMIN_ERROR_CODE_ENGINE_UNSUPERVISED = 6;  // 引擎没有接入监督程序(旧镜像、还没接入的适配后端),或容器没在运行
-  ADMIN_ERROR_CODE_RESTART_FAILED = 7;       // 监督程序回了错误、超时或读不到回复
+  ADMIN_ERROR_CODE_ENGINE_NOT_FOUND = 5;     // No such engine (not registered, and no control socket)
+  ADMIN_ERROR_CODE_ENGINE_UNSUPERVISED = 6;  // The engine is not attached to a supervisor (old image, or an adapter backend not yet attached), or the container is not running
+  ADMIN_ERROR_CODE_RESTART_FAILED = 7;       // The supervisor returned an error, timed out, or no reply could be read
 }
 
 message AdminError {
   AdminErrorCode code = 1;
-  string message = 2; // 给人看的简短说明,不含词库里的拼音和文字
+  string message = 2; // Short description for people; does not contain the pinyin and text in the lexicon
 }
 
 message LexiconEntry {
-  string letters = 1;     // 消耗的拼音字母:小写 a-z,没有撇号,ü 写成 v
+  string letters = 1;     // Pinyin letters consumed: lowercase a-z, no apostrophes, ü written as v
   string text = 2;
   uint32 count = 3;
-  uint64 last_used = 4;   // 最近使用,Unix 秒
+  uint64 last_used = 4;   // Last used, Unix seconds
 }
 
 message LexiconListRequest {}
@@ -67,15 +67,15 @@ message LexiconListResponse {
   }
 }
 message LexiconEntries {
-  repeated LexiconEntry entries = 1; // 按 (letters, text) 排序
-  // 词库有没有文件。false 表示配置成只用内存(`lexicon_path = "off"`),Gateway 退出后内容就没了。
+  repeated LexiconEntry entries = 1; // Sorted by (letters, text)
+  // Whether the lexicon has a file. false means it is configured to be memory-only (`lexicon_path = "off"`); its contents are gone once the Gateway exits.
   bool persisted = 2;
 }
 
 message LexiconUpsertRequest {
-  string letters = 1; // Gateway 会规范化(去撇号和空格、转小写、ü 当 v)
+  string letters = 1; // The Gateway normalizes it (strips apostrophes and spaces, lowercases, treats ü as v)
   string text = 2;
-  uint32 count = 3;   // 必须大于 0
+  uint32 count = 3;   // Must be greater than 0
 }
 message LexiconUpsertResponse {
   oneof outcome {
@@ -84,9 +84,9 @@ message LexiconUpsertResponse {
   }
 }
 message LexiconUpserted {
-  string letters = 1;        // 规范化之后的字母
-  bool created = 2;          // true 新建;false 调整了已有的一条
-  uint32 previous_count = 3; // created 为 false 时,改之前的次数
+  string letters = 1;        // Letters after normalization
+  bool created = 2;          // true: newly created; false: an existing one was adjusted
+  uint32 previous_count = 3; // When created is false, the count before the change
 }
 
 message LexiconRemoveRequest {
@@ -119,15 +119,15 @@ message EngineListResponse {
   }
 }
 message EngineEntries {
-  repeated EngineEntry engines = 1; // 按 id 排序
+  repeated EngineEntry engines = 1; // Sorted by id
 }
 message EngineEntry {
   string id = 1;
-  bool registered = 2;   // 登记在 Gateway 里(自动登记或配置里写了)
-  bool healthy = 3;      // 连着且健康检查可用
-  bool supervised = 4;   // 有控制 socket 且监督程序答复了 status
-  uint64 restarts = 5;   // 监督程序自启动以来的计划重启次数;supervised 为 false 时是 0
-  uint64 uptime_s = 6;   // 当前引擎进程已运行的秒数;supervised 为 false 时是 0
+  bool registered = 2;   // Registered in the Gateway (auto-registered, or written in the configuration)
+  bool healthy = 3;      // Connected, and the health check is available
+  bool supervised = 4;   // Has a control socket, and the supervisor replied to status
+  uint64 restarts = 5;   // Number of scheduled restarts since the supervisor started; 0 when supervised is false
+  uint64 uptime_s = 6;   // Seconds the current engine process has been running; 0 when supervised is false
 }
 
 message EngineRestartRequest {
@@ -140,5 +140,5 @@ message EngineRestartResponse {
   }
 }
 message EngineRestarted {
-  uint64 restarts = 1; // 重启之后的累计次数
+  uint64 restarts = 1; // Cumulative count after the restart
 }

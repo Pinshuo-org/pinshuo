@@ -1,149 +1,148 @@
-# 假后端(`pinshuo-backend-fake`)
+# Fake backend (`pinshuo-backend-fake`)
 
-实现 `protocol/engine/engine.proto` 的 `EngineService`。拼音和语音都是确定性的假引擎,
-可注入延迟、失败和断开。供 Gateway、探测工具、容器端到端测试和 fcitx5 测试使用。
+Implements `EngineService` from `protocol/engine/engine.proto`. Both pinyin and speech are deterministic fake engines
+with injectable latency, failures and disconnects. Used by Gateway, probe tools, container end-to-end tests and fcitx5 tests.
 
-它不连接真实输入法,也不做任何识别。所有结果由固定词表和配置决定,同样的输入永远得到同样的输出。
+It does not connect to a real input method and does no recognition. All results are determined by a fixed lexicon and the configuration; the same input always gives the same output.
 
-## 构建和测试
+## Build and test
 
 ```bash
 cd repos/pinshuo
-cargo test -p pinshuo-backend-fake --test contract   # 契约测试(门禁)
-cargo build -p pinshuo-backend-fake --bins           # 命令行二进制
+cargo test -p pinshuo-backend-fake --test contract   # contract tests (gate)
+cargo build -p pinshuo-backend-fake --bins           # command-line binary
 ```
 
-契约测试通过进程内 gRPC 客户端对真的服务调用,经回环 TCP 和 Unix socket 两种传输,
-并且通过二进制的命令行运行。
+The contract tests call the real service through an in-process gRPC client, over both loopback TCP and Unix socket transports,
+and also run the binary through its command line.
 
-## 库 API
+## Library API
 
 ```rust
 use pinshuo_backend_fake::{start, FakeConfig, Faults, ListenAddr};
 
-let mut config = FakeConfig::default();          // 拼音和语音都声明,健康就绪
+let mut config = FakeConfig::default();          // pinyin and speech both declared, health ready
 config.faults = Faults {
-    delay: std::time::Duration::from_millis(30), // 每个 RPC 先等 30 毫秒
+    delay: std::time::Duration::from_millis(30), // wait 30 ms before each RPC
     ..Faults::default()
 };
 let server = start("tcp:127.0.0.1:0".parse::<ListenAddr>()?, config).await?;
-let actual = server.addr().clone();              // 端口 0 时这里是系统分配的端口
-server.shutdown().await?;                        // 关闭并等待结束;Unix socket 文件被删除
+let actual = server.addr().clone();              // with port 0, the system-assigned port
+server.shutdown().await?;                        // shut down and wait; the Unix socket file is deleted
 ```
 
-- `start` 只在当前 tokio 运行时里启动服务,返回 `FakeServer`。丢弃句柄会请求关闭。
-- `wait_closed` 等服务自行结束,例如故障注入的断开时间到了。
-- 配置无效(没有能力、最终文字为空、监听地址不合法、Unix socket 路径已存在)时 `start` 直接返回错误。
+- `start` only starts the service on the current tokio runtime and returns a `FakeServer`. Dropping the handle requests shutdown.
+- `wait_closed` waits for the service to end on its own, for example when a fault-injected disconnect time arrives.
+- `start` returns an error right away if the configuration is invalid (no capabilities, empty final text, invalid listen address, Unix socket path already exists).
 
-## 命令行
+## Command line
 
 ```bash
 pinshuo-backend-fake --listen unix:/run/pinshuo/fake.sock
 pinshuo-backend-fake --listen tcp:127.0.0.1:50051 --capability speech --delay-ms 20
 ```
 
-| 参数 | 含义 | 缺省 |
+| Option | Meaning | Default |
 | --- | --- | --- |
-| `--listen ADDR` | 必填。`unix:/绝对路径` 或 `tcp:127.0.0.1:端口`(只允许回环地址) | 无 |
-| `--engine-id ID` | 引擎标识 | `fake` |
-| `--capability CAP` | `pinyin`、`speech`,逗号分隔或重复给出 | 两项都声明 |
-| `--health STATE` | `ready`、`degraded`、`unavailable` | `ready` |
-| `--health-detail TEXT` | 健康状态的简短说明 | 空 |
-| `--delay-ms MS` | 每个 RPC 固定延迟 | 0 |
-| `--fail-after-calls N` | 第 N 次调用之后的调用返回 gRPC `UNAVAILABLE` | 不失败 |
-| `--engine-unavailable` | 会话类 RPC 返回 `ENGINE_UNAVAILABLE`,健康报告不可用 | 关 |
-| `--disconnect-after-ms MS` | 启动后经过这么久就关闭监听和全部连接 | 不断开 |
-| `--speech-final-text TEXT` | 松开后最终返回的文字(固定不变) | `你好` |
-| `--speech-no-speech` | 无语音:松开后直接返回 `no_speech` | 关 |
-| `--speech-pending-polls N` | 松开前后先返回 pending 的轮询次数 | 1 |
-| `--speech-draft-count N` | pending 之后返回的草稿次数 | 2 |
+| `--listen ADDR` | Required. `unix:/absolute/path` or `tcp:127.0.0.1:port` (loopback addresses only) | none |
+| `--engine-id ID` | Engine identifier | `fake` |
+| `--capability CAP` | `pinyin` or `speech`, comma-separated or repeated | both declared |
+| `--health STATE` | `ready`, `degraded` or `unavailable` | `ready` |
+| `--health-detail TEXT` | Short health status description | empty |
+| `--delay-ms MS` | Fixed delay for each RPC | 0 |
+| `--fail-after-calls N` | Calls after the Nth call return gRPC `UNAVAILABLE` | never fails |
+| `--engine-unavailable` | Session RPCs return `ENGINE_UNAVAILABLE`; health reports unavailable | off |
+| `--disconnect-after-ms MS` | Close the listener and all connections this long after startup | never disconnects |
+| `--speech-final-text TEXT` | Final text returned after release (fixed) | `你好` |
+| `--speech-no-speech` | No speech: return `no_speech` directly after release | off |
+| `--speech-pending-polls N` | Number of polls that return pending before and after release | 1 |
+| `--speech-draft-count N` | Number of drafts returned after the pending polls | 2 |
 
-退出码:`0` 正常结束(Ctrl-C,或按配置断开);`2` 参数或取值无效,未启动;`1` 启动或运行失败。
-取值无效时直接报错,不静默改用默认值,也不回退到别的传输。
+Exit codes: `0` normal end (Ctrl-C, or disconnected as configured); `2` invalid arguments or values, not started; `1` startup or run failure.
+Invalid values are reported as errors. They are never silently replaced with defaults or another transport.
 
-## 监听地址
+## Listen addresses
 
-- `unix:/路径`:路径必须是绝对路径,父目录必须存在,路径本身必须不存在。
-  关闭时删除 socket 文件。已存在的路径不会被覆盖。
-- `tcp:127.0.0.1:端口`:只接受回环地址。端口 0 由系统分配。
+- `unix:/path`: the path must be absolute, its parent directory must exist, and the path itself must not exist.
+  The socket file is deleted on shutdown. An existing path is never overwritten.
+- `tcp:127.0.0.1:port`: only loopback addresses are accepted. Port 0 is assigned by the system.
 
-## 能力与互斥
+## Capabilities and exclusivity
 
-- 能力声明含所选的能力(`feature.pinshuo.dev/pinyin`、`feature.pinshuo.dev/speech`);两项都声明时再声明 `feature.pinshuo.dev/exclusive`;`--speech-level`、`--vocabulary`、读深分别对应 `speech-level`、`vocabulary`、`candidate-depth`;标签 `pinshuo.dev/kind` 为 `fake`;`protocol.major` 为 1。
-- 拼音和语音共用一个引擎:同一时间只有一个拼音组合或一个语音会话。
-  冲突返回协议里的业务错误码(`ENGINE_HELD_BY_PINYIN`、`ENGINE_HELD_BY_SPEECH`、
-  `SESSION_SPEECH_IN_PROGRESS`),不是 gRPC 传输错误。
-- 未声明的能力被调用时返回 gRPC `UNIMPLEMENTED`。
+- The capability declaration includes the selected capabilities (`feature.pinshuo.dev/pinyin`, `feature.pinshuo.dev/speech`). When both are declared, `feature.pinshuo.dev/exclusive` is declared too. `--speech-level`, `--vocabulary` and candidate depth map to `speech-level`, `vocabulary` and `candidate-depth`. The label `pinshuo.dev/kind` is `fake`, and `protocol.major` is 1.
+- Pinyin and speech share one engine: only one pinyin composition or one speech session at a time.
+  Conflicts return protocol business error codes (`ENGINE_HELD_BY_PINYIN`, `ENGINE_HELD_BY_SPEECH`,
+  `SESSION_SPEECH_IN_PROGRESS`), not gRPC transport errors.
+- Calling an undeclared capability returns gRPC `UNIMPLEMENTED`.
 
-## 拼音
+## Pinyin
 
-固定词表在 `src/lexicon.rs`。`shi` 有 14 个候选,用于测试每页 5 个的翻页;`nihao` 等多音节词条和
-前缀词条(`ni`)让部分上屏可测。
+The fixed lexicon is in `src/lexicon.rs`. `shi` has 14 candidates, which tests paging at 5 per page. Multi-syllable entries such as `nihao`, and prefix entries such as `ni`, make partial commits testable.
 
-按键(Windows 虚拟键码):
+Keys (Windows virtual key codes):
 
-| 按键 | 结果 |
+| Key | Result |
 | --- | --- |
-| 字母 `A`–`Z`(`0x41`–`0x5A`) | 追加小写字母到组合,重新生成候选,返回 `COMPOSING` |
-| 退格 `0x08` | 删除最后一个字母;删空后组合结束,返回 `CANCELLED` |
-| Esc `0x1B` | 清空组合,返回 `CANCELLED`,不提交文本 |
-| 空格 `0x20`、数字 `0x31`–`0x39`、PgUp `0x21`、PgDn `0x22` | 组合中返回 `UNHANDLED`:选词走 `PinyinSelect`,翻页由 Gateway 做 |
-| 其他键,或带 Ctrl、Alt、Meta 修饰的键 | `UNHANDLED` |
+| Letters `A`–`Z` (`0x41`–`0x5A`) | Append a lowercase letter to the composition, regenerate candidates, return `COMPOSING` |
+| Backspace `0x08` | Delete the last letter; when the composition is empty it ends, returns `CANCELLED` |
+| Esc `0x1B` | Clear the composition, return `CANCELLED`, commit no text |
+| Space `0x20`, digits `0x31`–`0x39`, PgUp `0x21`, PgDn `0x22` | During a composition return `UNHANDLED`: selection goes through `PinyinSelect`, paging is done by Gateway |
+| Other keys, or keys with Ctrl, Alt or Meta | `UNHANDLED` |
 
-约定(Gateway 必须遵守):
+Conventions (Gateway must follow them):
 
-- 候选是全表(`CandidateList.texts`),`page_size` 默认 5。引擎不记页,第二页的第一个候选下标是 5。
-- 选词用 `PinyinSelect`:`snapshot` 取最近一次候选的快照,`index` 是全表下标,`select_key` 说明是空格还是数字。
-  快照过期返回 `STALE_SNAPSHOT`,下标越界返回 `INVALID_CANDIDATE`。
-- 部分上屏:`code` 为 `COMMITTED`,`commit_text` 是上屏的文字,`preedit` 是剩余拼音,
-  候选按剩余拼音重新生成,并带新的快照。整段上屏后 `preedit` 为空,没有候选。
-- `PinyinReset` 清空该会话的组合并使其快照失效。其他会话的组合不受影响。
-- 候选页大小只允许 0(默认 5)到 9,其他值返回 `INVALID_REQUEST`。键码不在 1 到 254 返回 `INVALID_KEY`。
+- The candidates are the full list (`CandidateList.texts`), and `page_size` defaults to 5. The engine does not track pages, so the first candidate of the second page has index 5.
+- Selection uses `PinyinSelect`: `snapshot` is the snapshot of the most recent candidates, `index` is the index into the full list, and `select_key` says whether it was space or a digit.
+  An expired snapshot returns `STALE_SNAPSHOT`; an out-of-range index returns `INVALID_CANDIDATE`.
+- Partial commit: `code` is `COMMITTED`, `commit_text` is the committed text, and `preedit` is the remaining pinyin.
+  Candidates are regenerated from the remaining pinyin and come with a new snapshot. After the whole text is committed, `preedit` is empty and there are no candidates.
+- `PinyinReset` clears the session's composition and invalidates its snapshot. Other sessions' compositions are not affected.
+- The candidate page size must be 0 (default 5) to 9; other values return `INVALID_REQUEST`. A key code outside 1 to 254 returns `INVALID_KEY`.
 
-## 语音
+## Speech
 
-按住说话的状态机:
+A press-and-hold state machine:
 
-1. `SpeechPress`:开始录音。同一会话的拼音组合被清空;其他会话的拼音组合返回 `ENGINE_HELD_BY_PINYIN`。
-2. `SpeechPoll`(录音中):返回 `pending`。
-3. `SpeechRelease`:松开,开始等待识别。
-4. `SpeechPoll`(松开后):先返回 `pending_polls` 次 `pending`;之后返回 `draft_count` 次草稿,
-   每次是最终文字更长的前缀;之后返回 `final`,可以重复返回。
-5. `SpeechAck`:只有在 `final` 之后才能确认(否则 `FINAL_NOT_READY`),确认后会话结束,引擎释放。
+1. `SpeechPress`: start recording. The same session's pinyin composition is cleared; pinyin compositions in other sessions return `ENGINE_HELD_BY_PINYIN`.
+2. `SpeechPoll` (while recording): returns `pending`.
+3. `SpeechRelease`: release, and start waiting for recognition.
+4. `SpeechPoll` (after release): first returns `pending` `pending_polls` times; then returns `draft_count` drafts,
+   each a longer prefix of the final text; then returns `final`, which can be returned repeatedly.
+5. `SpeechAck`: only allowed after `final` (otherwise `FINAL_NOT_READY`). After the ack the session ends and the engine is released.
 
-其他情形:
+Other cases:
 
-- `no_speech`(`--speech-no-speech`):pending 之后直接返回 `no_speech`,会话在这次轮询后结束,不需要 ack。
-- `SpeechCancel`:随时可以取消,丢弃草稿和结果,引擎释放。会话不存在时返回 `UNKNOWN_SESSION`。
-- 不属于该会话的请求一律返回 `UNKNOWN_SESSION`。
+- `no_speech` (`--speech-no-speech`): returns `no_speech` directly after pending. The session ends after that poll and no ack is needed.
+- `SpeechCancel`: can be called at any time; it discards drafts and results and releases the engine. If the session does not exist it returns `UNKNOWN_SESSION`.
+- A request that does not belong to the session always returns `UNKNOWN_SESSION`.
 
-识别文字不写入日志。引擎不打日志;`SpeechConfig` 的调试输出只给出字数,不给出文字。
+Recognized text is not written to logs. The engine does not log; the debug output of `SpeechConfig` shows only the character count, not the text.
 
-## 健康
+## Health
 
-- `--health ready`:`READY`,原因 `NONE`。
-- `--health degraded`:`DEGRADED`,原因 `SLOW_RESPONSE`。
-- `--health unavailable`:`UNAVAILABLE`,原因 `FAILED`。
-- `--engine-unavailable` 时健康也报告 `UNAVAILABLE`(原因 `FAILED`),与会话类 RPC 的行为一致。
-- 说明文字来自 `--health-detail`,不含识别文字。
+- `--health ready`: `READY`, reason `NONE`.
+- `--health degraded`: `DEGRADED`, reason `SLOW_RESPONSE`.
+- `--health unavailable`: `UNAVAILABLE`, reason `FAILED`.
+- With `--engine-unavailable`, health also reports `UNAVAILABLE` (reason `FAILED`), consistent with the session RPCs.
+- The detail text comes from `--health-detail` and contains no recognized text.
 
-## 故障注入
+## Fault injection
 
-| 注入 | 行为 | 测试 |
+| Injection | Behavior | Test |
 | --- | --- | --- |
-| 固定延迟 | 每个 RPC 处理前等待 `delay`,测得延迟不小于注入值 | `fixed_delay_is_applied_to_every_rpc` |
-| 第 N 次后失败 | 计数针对**所有** RPC,从 1 开始。第 1 到 N 次正常,之后的每次返回 gRPC `UNAVAILABLE` | `failure_after_n_calls_returns_unavailable_from_call_n_plus_one` |
-| 引擎不可用 | 会话类 RPC 返回业务错误 `ENGINE_UNAVAILABLE`,能力声明和健康检查仍可调用 | `engine_unavailable_is_a_business_error_and_health_reports_unavailable` |
-| 启动后断开 | 到时间后关闭监听和全部连接,之后新连接失败 | `service_disconnects_after_configured_time` |
+| Fixed delay | Each RPC waits `delay` before processing; the measured latency is at least the injected value | `fixed_delay_is_applied_to_every_rpc` |
+| Fail after N calls | Counting covers **all** RPCs, starting at 1. Calls 1 to N succeed; every later call returns gRPC `UNAVAILABLE` | `failure_after_n_calls_returns_unavailable_from_call_n_plus_one` |
+| Engine unavailable | Session RPCs return the business error `ENGINE_UNAVAILABLE`; capability declaration and health check can still be called | `engine_unavailable_is_a_business_error_and_health_reports_unavailable` |
+| Disconnect after startup | After the configured time, close the listener and all connections; new connections then fail | `service_disconnects_after_configured_time` |
 
-库 API 用 `Faults` 结构体设置,命令行用上面的参数设置,两者等价。
+The library API sets these through the `Faults` struct, and the command line sets them through the options above; the two are equivalent.
 
-## 目录
+## Layout
 
-- `src/config.rs`:配置结构体和校验。
-- `src/engine.rs`:拼音组合和语音会话的状态机(同步、确定,不做 I/O)。
-- `src/lexicon.rs`:固定词表和候选生成。
-- `src/service.rs`:gRPC 服务层和故障注入的执行点。
-- `src/server.rs`:监听地址、启动、关闭和断开。
-- `src/main.rs`:命令行。
-- `tests/contract.rs`:契约测试。
+- `src/config.rs`: configuration struct and validation.
+- `src/engine.rs`: state machines for pinyin compositions and speech sessions (synchronous and deterministic, no I/O).
+- `src/lexicon.rs`: fixed lexicon and candidate generation.
+- `src/service.rs`: gRPC service layer and the fault-injection point.
+- `src/server.rs`: listen addresses, startup, shutdown and disconnect.
+- `src/main.rs`: command line.
+- `tests/contract.rs`: contract tests.

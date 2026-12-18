@@ -1,24 +1,24 @@
-# 0039 拼音引擎方案:设置面板里一键换一组引擎
+# 0039 Pinyin engine profiles: switch to a whole group of engines in one click from the settings panel
 
-状态:已接受(2026-12-15)。补充 0025(拼音后端的偏好),不改它的契约和 Gateway 的选取规则。
+Status: Accepted (2026-12-15). Supplements ADR 0025 (pinyin backend preferences); does not change its contract or the Gateway's selection rule.
 
-## 背景
+## Context
 
-0025 让设置面板能逐个开关拼音后端。多引擎融合实验(`Pinshuo.Docs` 的 `experiments/fusion-eval/`,35000 条语料、10 个引擎)之后,哪几个引擎一起投票好,已经有数据可依:3 到 4 个最强的引擎好于全部引擎,万象的单键 p99 超过 150 毫秒限时,等等。但用户要自己对着十来个开关去凑,而且看不到每种组合的效果和代价。
+ADR 0025 lets the settings panel turn pinyin backends on and off one at a time. After the multi-engine fusion experiment (`Pinshuo.Docs`'s `experiments/fusion-eval/`, 35000 corpus entries, 10 engines), there is data on which engines work well voting together: three or four of the strongest engines are better than all engines; the wanxiang per-key p99 exceeds a 150 ms limit; and so on. But the user would have to work out the combination by hand from a dozen switches, and could not see the effect and cost of each combination.
 
-## 决定
+## Decision
 
-1. **内置五个方案,放在设置面板拼音页最上面的"方案"组。** 均衡(`rime-frost`、`libime`、`qqpinyin`,实验报告里"我们的选择")、效果优先(加万象)、首页优先(`rime-frost`、`rime-ice`、`qingjian`、`libime`、`qqpinyin`)、极速(`doubao`、`rime-frost`、`rime-ice`、`libime`)、单引擎(只有万象,对照)。方案表是 `frontends/ui/src/profiles.rs`,引擎 id 用后端 id。
-2. **方案不是新的设置项,也不改契约。** 选一个方案就是把它的引擎列表整个写进 `pinyin-engines`(原来的列表不保留),和逐个开关写的是同一个文件。当前列表的引擎集合(不看顺序)等于某个方案,面板显示它被选中,否则显示"自定义"。逐个开关改动后同样重算。环境变量 `PINSHUO_PINYIN_ENGINES` 设着时不写,和逐个开关一致。
-3. **方案里的引擎 Gateway 没有登记也允许选。** 卡片标出缺哪几路(`status`:`ready`、`missing`、`unknown`),说明"可以先选,现在只用已有的,它们登记后自动参与"。依据是 0025 第 3 条:Gateway 只用偏好与已登记后端的交集,交集为空或全连不上时忽略偏好、用全部可用的后端,输入不会因此失效。面板还没收到过 Gateway 的后端列表时(只有固定的四个常见后端),不据此说缺哪几路(`unknown`)。
-4. **卡片上写实验里的数字,并写明它们是什么。** 首选(Top 1)、前三名加权、首页(Top 5)、最慢一路 p99、外部桥接数,抄自 `cost_subset.md` 的全样本表。它们是公开语料上的理想融合,延迟取自另一次单键测量,不是线上实测,不是对新数据的预测;万象的组合 p99 超过 150 毫秒限时,卡片用红字说明线上会丢键、实际效果低于数字。"均衡"是对默认组合的选择,不是已上线的默认:没有选方案时仍是 Gateway 配置的全部拼音后端。
-5. **数字有两份,要一起改。** 一份在 `profiles.rs`(单元测试 `numbers_match_the_experiment_report` 固定它),一份在文档站的 `src/data/fusion-eval.ts` 和方案说明页 `research/pinyin-profiles`。实验重跑后先改文档站的数据,再改 `profiles.rs` 和这页正文。不做跨仓库的自动生成。
-6. **"查看说明"链接按系统语言选文档。** QML 用 `Qt.locale().name`,`zh` 开头走 `https://pinshuo.hagicode.com/research/pinyin-profiles/`,其余走 `/en-US/research/pinyin-profiles/`(文档站只有这两种语言)。用 `Qt.openUrlExternally` 在系统浏览器里打开。设置面板其余文案仍是中文,不做界面本地化。
-7. **引擎中文名放在 `profiles.rs` 里。** 白霜、雾凇、青简、libime 不加进 `engines.rs` 的 `DISPLAY_NAMES`,免得改变候选卡片上的显示名(`engines.rs` 的测试要求这几个 id 原样显示)。
+1. **Five built-in profiles, placed in a "Profiles" group at the very top of the pinyin page in the settings panel.** Balanced (`rime-frost`, `libime`, `qqpinyin`; "our choice" in the experiment report), accuracy first (adds wanxiang), homepage first (`rime-frost`, `rime-ice`, `qingjian`, `libime`, `qqpinyin`), speed (`doubao`, `rime-frost`, `rime-ice`, `libime`), and single engine (wanxiang only, as a control). The profile table is `frontends/ui/src/profiles.rs`, and engine ids are the backend ids. (In the UI the profile names are 均衡, 效果优先, 首页优先, 极速, and 单引擎.)
+2. **A profile is not a new setting and does not change the contract.** Choosing a profile writes its whole engine list into `pinyin-engines` (the previous list is not kept). This is the same file as switching engines one at a time. When the current list's set of engines (ignoring order) equals a profile, the panel shows that profile as selected; otherwise it shows "custom" (`自定义`). Changing a switch one at a time recalculates in the same way. When the environment variable `PINSHUO_PINYIN_ENGINES` is set, nothing is written, consistent with the one-at-a-time switches.
+3. **A profile may select engines that the Gateway has not registered.** The card marks which lanes are missing (`status`: `ready`, `missing`, or `unknown`) and explains that "you may select them now; for the moment only the existing ones are used, and they join automatically once registered". The basis is item 3 of ADR 0025: the Gateway uses only the intersection of the preference with the registered backends. If the intersection is empty, or every one fails to connect, the preference is ignored and all available backends are used, so input does not stop working. Until the panel has received a backend list from the Gateway (it has only the fixed four common backends), it does not say which lanes are missing (`unknown`).
+4. **The card shows the numbers from the experiment, and says what they are.** Top 1, weighted top 3, top 5 (homepage), slowest-lane p99, and the number of external bridges are taken from the full-sample table in `cost_subset.md`. They are the idealised fusion on a public corpus; the latency comes from a separate single-key measurement. They are not measured online and are not a prediction for new data. For wanxiang's combination, whose p99 exceeds the 150 ms limit, the card warns in red that keys may be dropped online and the real effect is lower than the numbers. "Balanced" is a choice of the default combination, not a shipped default: when no profile is selected, the configured full set of pinyin backends is still used.
+5. **The numbers exist in two copies and must be changed together.** One copy is in `profiles.rs` (the unit test `numbers_match_the_experiment_report` pins it); the other is in the docs site's `src/data/fusion-eval.ts` and the explanation page `research/pinyin-profiles`. After a rerun of the experiment, change the docs site's data first, then `profiles.rs` and the text of this page. No automatic generation across repositories.
+6. **The "see details" link follows the system language.** In QML, `Qt.locale().name` is used: if it starts with `zh`, it goes to `https://pinshuo.hagicode.com/research/pinyin-profiles/`; otherwise to `/en-US/research/pinyin-profiles/` (the docs site has only these two languages). It opens in the system browser via `Qt.openUrlExternally`. The rest of the settings panel's text is still Chinese; the panel is not localised.
+7. **Chinese display names of engines are in `profiles.rs`.** 白霜, 雾凇, 青简, and libime are not added to `DISPLAY_NAMES` in `engines.rs`, so the display names on candidate cards do not change (the tests in `engines.rs` require these ids to be shown as they are).
 
-## 后果
+## Consequences
 
-- 放弃了:把方案做成可编辑、可保存的用户自定义方案;命令行 `pinshuo` 里的方案(0038 说引擎启停暂不做)。
-- 固定列表(`PINYIN_ENGINE_IDS`)没有改,没连上 Gateway 时方案卡片不判断缺不缺。
-- 方案在同一批数据上挑出,引擎版本或语料变了要重跑实验并更新方案表;"均衡"在对话和问答场景低于十路全集,卡片上没有逐场景展开,文档里有。
-- 验证:`profiles.rs` 和 `settings_panel.rs` 的单元测试;设置面板快照测试(`settings-pinyin-full`、`settings-pinyin-profile`,用 `PINSHUO_UI_SAMPLE_PINYIN_BACKENDS` 给一份缺 QQ拼音的虚构后端列表,PNG 肉眼检查过)。没有在真实 KDE 桌面上点过,也没有用真实的多个拼音引擎验证选方案后的候选。
+- Given up: making profiles editable and savable as user-defined profiles; profiles in the `pinshuo` command line (ADR 0038 says engine start/stop is not done for now).
+- The fixed list (`PINYIN_ENGINE_IDS`) is unchanged, so when not connected to the Gateway the profile cards do not judge whether lanes are missing.
+- The profiles were picked on one batch of data; when the engine versions or the corpus change, the experiment must be rerun and the profile table updated. "Balanced" is lower than the full ten-lane set in conversational and question-answer scenarios; the card does not break this down per scenario, but the documents do.
+- Verification: unit tests in `profiles.rs` and `settings_panel.rs`; settings panel snapshot tests (`settings-pinyin-full` and `settings-pinyin-profile`, which use `PINSHUO_UI_SAMPLE_PINYIN_BACKENDS` to supply a fictional backend list that lacks QQ pinyin; PNGs checked by eye). Not tried on a real KDE desktop, and the candidates after selecting a profile were not verified with several real pinyin engines.

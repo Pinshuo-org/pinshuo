@@ -1,13 +1,13 @@
 //! `pinshuo-healthcheck [--connect-only] [--timeout-ms N] <socket>`
 //!
-//! 退出码:0 健康;1 不健康;2 参数无效。用法见 lib.rs 和 deploy/README.md 的"健康检查"。
+//! Exit codes: 0 healthy; 1 unhealthy; 2 invalid arguments. Usage is described in lib.rs and in the health check section of deploy/README.md.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use pinshuo_healthcheck::{check, parse_socket, Mode, DEFAULT_TIMEOUT};
 
-const USAGE: &str = "用法: pinshuo-healthcheck [--connect-only] [--timeout-ms 毫秒] <socket>\n  socket: /绝对路径 或 unix:/绝对路径\n  --connect-only  只检查能否连上(Gateway),不调 GetHealth";
+const USAGE: &str = "Usage: pinshuo-healthcheck [--connect-only] [--timeout-ms MS] <socket>\n  socket: /absolute/path or unix:/absolute/path\n  --connect-only  only check whether the socket can be connected to (Gateway); do not call GetHealth";
 
 fn main() -> ExitCode {
     let mut mode = Mode::Health;
@@ -19,18 +19,18 @@ fn main() -> ExitCode {
             "--connect-only" => mode = Mode::ConnectOnly,
             "--timeout-ms" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
                 Some(ms) if ms > 0 => timeout = Duration::from_millis(ms),
-                _ => return usage("--timeout-ms 后面要跟正整数"),
+                _ => return usage("--timeout-ms must be followed by a positive integer"),
             },
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
-            other if other.starts_with("--") => return usage(&format!("不认识的选项 {other}")),
+            other if other.starts_with("--") => return usage(&format!("unknown option {other}")),
             other if socket.is_none() => socket = Some(other.to_string()),
-            _ => return usage("只能给一个 socket"),
+            _ => return usage("only one socket may be given"),
         }
     }
-    let Some(socket) = socket else { return usage("缺少 socket") };
+    let Some(socket) = socket else { return usage("missing socket") };
     let path = match parse_socket(&socket) {
         Ok(path) => path,
         Err(message) => return usage(&message),
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(err) => {
-            eprintln!("healthcheck: 起不了运行时: {err}");
+            eprintln!("healthcheck: cannot start the runtime: {err}");
             return ExitCode::from(1);
         }
     };

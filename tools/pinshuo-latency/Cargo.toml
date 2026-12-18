@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-latency"
-description = "拼说延迟测量程序:经客户端协议连上 Gateway,量传输往返、逐键拼音和分段解析的耗时,输出分位数。"
+description = "Pinshuo latency measurement program: connects to the Gateway over the client protocol and measures transport round trips, per-keystroke pinyin and segment-parsing time, printing percentiles."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-# 容器类测试的公共准备:腾出磁盘,放开 Ubuntu 24.04 对非特权用户命名空间的限制(rootless podman 需要),打印 podman 版本。
+# Shared setup for container tests: free disk space, lift the Ubuntu 24.04 restriction on unprivileged user namespaces (rootless podman needs it), print the podman version.
 name: podman-setup
 description: Prepare an ubuntu-24.04 runner for the rootless podman based test scripts
 inputs:

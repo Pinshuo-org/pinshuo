@@ -1,16 +1,16 @@
 #!/bin/bash
-# 在构建容器里运行:构建 pinshuo-ui 的发行包(RPM 或 DEB),检查包里装了什么、依赖什么、Qt 链接得对不对,
-# 再把它装进这个容器、卸载、确认什么都没留下;最后把包复制到 /out,交给干净容器做安装检查(package-install-check.sh)。
-# 由 run-in-container.sh package 和 package-deb 调用。源码在 /src(只读),构建在 /work/pkg,产物目录 /out。
-# 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
+# Runs in the build container: builds the pinshuo-ui release package (RPM or DEB) and checks what it installs, what it depends on, and whether Qt is linked correctly,
+# then installs it into this container, removes it, and confirms nothing is left behind. Finally, it copies the package to /out for the clean-container install check (package-install-check.sh).
+# Called by run-in-container.sh package and package-deb. Source is in /src (read-only), the build is in /work/pkg, and the output directory is /out.
+# No set -e: each failed check is recorded and the script carries on, with a summary at the end.
 set -uo pipefail
 
 KIND=${1:?usage: package-check.sh <rpm|deb>}
 failed=0
-check() { # check <0 表示通过> <说明>
+check() { # check <0 means pass> <description>
     if [ "$1" -eq 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=$((failed + 1)); fi
 }
-files_of() { # files_of <包>:包里的文件(不含目录),绝对路径
+files_of() { # files_of <pkg>: the files in the package (no directories), as absolute paths
     case $KIND in
     rpm) rpm -qlp "$1" | sort ;;
     deb) dpkg-deb --fsys-tarfile "$1" | tar -t | sed 's#^\./#/#' | grep -v '/$' | sort ;;
@@ -27,21 +27,21 @@ cd /work/pkg
 PKG=$(ls pinshuo-ui*."$KIND")
 check $([ "$(ls -1 pinshuo-ui*."$KIND" | wc -l)" -eq 1 ]; echo $?) "exactly one package: $PKG"
 
-# --- 里面有什么 ---
+# --- What is inside ---
 EXPECTED="/usr/bin/pinshuo-ui
 /usr/share/doc/pinshuo-ui/LICENSE
 /usr/share/doc/pinshuo-ui/NOTICE
 /usr/share/doc/pinshuo-ui/THIRD-PARTY-NOTICES.md
 /usr/share/applications/pinshuo-ui.desktop
 /usr/share/icons/hicolor/scalable/apps/pinshuo-ui.svg"
-# RPM 的清单里还有它拥有的目录(/usr/share/doc/pinshuo-ui):它是这个包独有的,算进期望;DEB 的清单已经去掉了目录。
+# The RPM file list also has the directory it owns (/usr/share/doc/pinshuo-ui). That directory belongs to this package alone, so it counts as expected; the DEB list has already dropped directories.
 [ "$KIND" = rpm ] && EXPECTED="$EXPECTED
 /usr/share/doc/pinshuo-ui"
 actual=$(files_of "$PKG")
 if [ "$actual" = "$(printf '%s\n' "$EXPECTED" | sort)" ]; then check 0 "the package holds the executable, the license, the notices, the desktop entry and the icon, nothing else"
 else echo "--- expected"; echo "$EXPECTED"; echo "--- actual"; echo "$actual"; check 1 "the package file list"; fi
 
-# --- 依赖 ---
+# --- Dependencies ---
 case $KIND in
 rpm)
     reqs=$(rpm -qp --requires "$PKG")
@@ -70,8 +70,8 @@ deb)
 esac
 ! echo "$reqs" | grep -qi "fcitx\|ibus\|pinshuo" ; check $? "the helper depends on no input method framework and no other pinshuo package"
 
-# --- Qt 的链接方式(合规清单 2.1)---
-# 取包里的可执行文件本身(已 strip),不是构建目录里的。
+# --- How Qt is linked (compliance checklist 2.1) ---
+# Take the executable from inside the package (already stripped), not the one in the build directory.
 mkdir -p /work/x && cd /work/x
 case $KIND in
 rpm) rpm2cpio "/work/pkg/$PKG" | cpio -idm --quiet ;;
@@ -85,26 +85,26 @@ missing=$(echo "$libs" | grep "not found" || true)
 echo "$libs" | grep -q "libQt6Core\.so"; check $? "Qt Core is linked as a shared library"
 qtlibs=$(echo "$libs" | awk '{print $1}' | grep "^libQt6" || true)
 echo "--- Qt libraries linked:"; echo "$qtlibs"
-# Qt 6.12 官方许可证页的"仅 GPL"模块(docs/compliance/qt-lgpl.md 第 1 节),按库名比对,命中即失败。
+# The "GPL-only" modules on the official Qt 6.12 license page (docs/compliance/qt-lgpl.md, section 1), matched by library name; a match fails the check.
 gpl_only='Qt6(CanvasPainter|Coap|Graphs|Grpc|HttpServer|Lottie|Mqtt|NetworkAuth|QmlCompiler|Quick3D|QuickTimeline|VirtualKeyboard|WaylandCompositor)'
 ! echo "$qtlibs" | grep -E "$gpl_only" ; check $? "no GPL-only Qt module is linked"
 ! strings "$EXE" | grep -qE "libQt6(WaylandCompositor|QuickTimeline|VirtualKeyboard)" ; check $? "the executable names no GPL-only Qt module"
-# 静态链接的 Qt 会让 libQt6Core 不出现在 ldd 里,上面已经查过;再确认可执行文件里没有内嵌 Qt 的版本串以外的整库(体积粗查)。
+# A statically linked Qt would keep libQt6Core out of ldd (already checked above). This also confirms the executable does not embed a whole Qt library beyond version strings (a rough size check).
 size=$(stat -c %s "$EXE")
 echo "executable size: $size bytes"
 check $([ "$size" -lt 60000000 ]; echo $?) "the executable is far too small to contain a static Qt (under 60 MB)"
 "$EXE" --version | grep -qx "pinshuo-ui 0.1.0"; check $? "--version prints the package version"
 
-# --- 安装、卸载、什么都不留 ---
+# --- Install, remove, leave nothing behind ---
 cd /work/pkg
 before=$(find /usr /etc -type f 2>/dev/null | sort | md5sum)
 case $KIND in
-rpm) rpm -i --nosignature --nodeps "$PKG" >/work/install.log 2>&1 ;; # 构建容器里依赖的开发包已经装了;依赖是否够用由干净容器检查
+rpm) rpm -i --nosignature --nodeps "$PKG" >/work/install.log 2>&1 ;; # The development packages the package needs are already installed in the build container; whether the dependencies are enough is checked in the clean container
 deb) dpkg -i --force-depends "$PKG" >/work/install.log 2>&1 ;;
 esac
 check $? "the package installs"
 check $([ -x /usr/bin/pinshuo-ui ]; echo $?) "the installed executable is where the package says"
-# 桌面条目的 Icon 要指向包里装的那个图标,Exec 要指向装好的程序;文件格式合法(有 desktop-file-validate 时才查)。
+# The desktop entry's Icon must point to the icon the package installs, and Exec to the installed program; the file format must be valid (checked only when desktop-file-validate is available).
 ENTRY=/usr/share/applications/pinshuo-ui.desktop
 grep -qx "Icon=pinshuo-ui" "$ENTRY" && [ -f /usr/share/icons/hicolor/scalable/apps/pinshuo-ui.svg ]; check $? "the desktop entry names the icon the package installs"
 grep -qx "Exec=pinshuo-ui" "$ENTRY"; check $? "the desktop entry starts the installed executable"

@@ -1,31 +1,31 @@
-# 0041 管理服务:命令行经 Gateway 的 `AdminService` 改运行中的个人拼音词库,连不上再改文件
+# 0041 Management service: the command line changes the running personal pinyin lexicon through the Gateway's `AdminService`, and edits the file only if it cannot connect
 
-状态:已接受(2026-12-15)。补充 0038:个人拼音词库不再要求"先停 Gateway 才能改"。不推翻 0038 的其余部分(设置、语音热词、语音术语仍然直接读写文件)。
+Status: Accepted (2026-12-15). Supplements ADR 0038: the personal pinyin lexicon no longer has to be "stopped first before it can be changed". The rest of ADR 0038 is not overturned (settings, voice hotwords, and voice terms still read and write files directly).
 
-## 背景
+## Context
 
-0038 让命令行直接读写前端和 Gateway 读的文件。这对设置和两份词表成立,因为它们每次按键或每段语音都重读。个人拼音词库(0037)不同:Gateway 把它放在内存里,每约 2 秒把内存整份写回 `lexicon.jsonl`,并一直拿着 `<文件>.lock`。命令行此时改文件会被下一次写回覆盖,所以 0038 里的做法是拿不到锁就拒绝,用户得先停 Gateway。这对"改一个词"来说太重。
+ADR 0038 let the command line read and write the files that the frontend and the Gateway read. That works for settings and for the two vocabularies, because those are re-read on every keystroke or every speech segment. The personal pinyin lexicon (ADR 0037) is different: the Gateway keeps it in memory, writes the whole thing back to `lexicon.jsonl` about every 2 seconds, and holds `<file>.lock` throughout. If the command line changed the file now, the next write-back would overwrite it. So ADR 0038 refuses when the lock cannot be taken, and the user has to stop the Gateway first. For changing one word, that is too heavy.
 
-Gateway 没有管理接口:`ClientService` 只有会话、拼音、语音和状态,且是给输入法前端用的,不该放能读写用户数据的 RPC。
+The Gateway has no management interface: `ClientService` covers sessions, pinyin, speech, and status, and it is meant for input-method frontends. It should not carry RPCs that read and write user data.
 
-## 决定
+## Decision
 
-1. **新增管理协议 `protocol/admin/admin.proto`(包 `pinshuo.admin.v1`,服务 `AdminService`)。** 第一批 4 个一元 RPC,都是个人拼音词库的:`LexiconList`、`LexiconUpsert`(添加,已有同一条就调整次数)、`LexiconRemove`(按词,可加拼音)、`LexiconClear`。业务错误放在响应的 `error` 分支(`AdminError`:`INVALID_REQUEST`、`LEXICON_DISABLED`、`NOT_FOUND`、`INTERNAL`),与客户端协议一致。引擎启停以后在这个服务里追加 RPC,到时另写决策。演进规则同 `client.proto`,并有冻结清单测试 `crates/pinshuo-proto/tests/admin_contract.rs`。
-2. **挂在 Gateway 前端的同一个监听上,不另开 socket。** 前端用的 Unix socket 权限是 0600,只有本用户能连,管理请求继承这一点;监听是回环 TCP 时,本机任何进程都能连,和客户端协议一样没有额外认证。放弃了"另开管理 socket":多一个要配置、挂载、清理的路径,而权限模型没有区别。放弃了"放进 `ClientService`":前端不需要这些 RPC,也不该拿到。
-3. **Gateway 一侧(`gateway/src/frontend/admin.rs`)** 直接操作内存里的词库,所以改动对下一次组合立刻生效,落盘走原有的延迟写回,不拿第二次锁。`Lexicon` 新增 `snapshot`、`upsert`、`forget_entry`、`is_persisted`。添加的校验与自动学习的门槛里和配置无关的部分一致(字母只能是拼音字母,可带撇号和空白;文字至少两个字、不是纯 ASCII、不含空白和控制字符;次数大于 0),不受 `lexicon_max_chars` 限制(它只限制自动学习)。词库没开(`[gateway] lexicon = false`)时每个 RPC 回 `LEXICON_DISABLED`。
-4. **命令行(`pinshuo lexicon ...`)先走 Gateway,走不通再改文件。**
-   - 地址按先到先得:`--gateway`,环境变量 `PINSHUO_GATEWAY_ADDR`(前端用的同一个),`$PINSHUO_RUN_DIR/gateway.sock`,`$XDG_RUNTIME_DIR/pinshuo/gateway.sock`(`deploy/pinshuo.sh` 的默认位置)。写法 `unix:/绝对路径` 或 `127.0.0.1:端口`;写错了是错误,不悄悄回退。
-   - 连不上(没有 Gateway、socket 不在、1 秒超时)、Gateway 没开词库、或 Gateway 太旧没有管理服务(`UNIMPLEMENTED`),改走 0038 的文件路径(拿文件锁,Gateway 占着就拒绝)。回退时输出里带 `note` 说明用的是文件、Gateway 开启词库后才读它。
-   - `--offline` 强制走文件,不连 Gateway。
-   - 结果里有 `via`(`gateway` 或 `file`),让人和脚本知道改的是哪里。`list` 的 JSON 仍是数组,不带 `via`。
-   - 设置、语音热词、语音术语不变,仍然直接读写文件。
-5. **隐私:** `LexiconEntry` 的字母和文字是用户的输入记录,不进日志、不进 `AdminError.message`(Gateway 的测试检查错误信息不含词)。日志只记"经管理接口添加或调整了 1 条""词库删除了 N 条"这类数量。`list` 会把全部记录经 socket 交给调用方,所以只在用户要求时用。
+1. **A new management protocol `protocol/admin/admin.proto` (package `pinshuo.admin.v1`, service `AdminService`).** The first batch has four unary RPCs, all for the personal pinyin lexicon: `LexiconList`, `LexiconUpsert` (add; if the same entry exists, adjust its count), `LexiconRemove` (by word, optionally with pinyin), and `LexiconClear`. Business errors go in the response's `error` branch (`AdminError`: `INVALID_REQUEST`, `LEXICON_DISABLED`, `NOT_FOUND`, `INTERNAL`), consistent with the client protocol. Engine start/stop will be added to this service later, in a separate decision. The evolution rules are the same as for `client.proto`, with a frozen-list test `crates/pinshuo-proto/tests/admin_contract.rs`.
+2. **It is mounted on the same listener as the Gateway's frontend, not on a separate socket.** The frontend's Unix socket has permission 0600, so only the local user can connect, and management requests inherit that. If the listener is a loopback TCP address, any process on the machine can connect, the same as the client protocol, with no extra authentication. Rejected: "a separate management socket", which adds another path to configure, mount, and clean up, with no difference in the permission model. Rejected: "put it in `ClientService`", because frontends do not need these RPCs and should not get them.
+3. **The Gateway side (`gateway/src/frontend/admin.rs`)** works directly on the in-memory lexicon, so a change takes effect for the next composition immediately; persistence uses the existing deferred write-back and does not take a second lock. `Lexicon` gains `snapshot`, `upsert`, `forget_entry`, and `is_persisted`. The validation for adding follows the part of the learning gate that does not depend on configuration: letters may only be pinyin letters, optionally with apostrophes and whitespace; the text must have at least two characters, must not be pure ASCII, and must not contain whitespace or control characters; the count must be greater than 0. It is not limited by `lexicon_max_chars` (that limit applies only to automatic learning). When the lexicon is off (`[gateway] lexicon = false`), every RPC returns `LEXICON_DISABLED`.
+4. **The command line (`pinshuo lexicon ...`) tries the Gateway first, and falls back to the file.**
+   - The address is chosen first-come first-served from: `--gateway`; the environment variable `PINSHUO_GATEWAY_ADDR` (the same one the frontend uses); `$PINSHUO_RUN_DIR/gateway.sock`; `$XDG_RUNTIME_DIR/pinshuo/gateway.sock` (the default location of `deploy/pinshuo.sh`). The form is `unix:/absolute/path` or `127.0.0.1:port`. A malformed value is an error and is not silently ignored.
+   - If it cannot connect (no Gateway, the socket is absent, a 1-second timeout), or the Gateway has the lexicon off, or the Gateway is too old to have the management service (`UNIMPLEMENTED`), it falls back to the file path of ADR 0038 (taking the file lock; refused if the Gateway holds it). In the fallback case the output includes a `note` explaining that the file was used and that the Gateway reads it only after the lexicon is enabled.
+   - `--offline` forces the file path and does not connect to the Gateway.
+   - The result includes `via` (`gateway` or `file`), so that people and scripts know where the change went. The output of `list` is still an array and does not include `via`.
+   - Settings, voice hotwords, and voice terms are unchanged; they still read and write files directly.
+5. **Privacy.** The letters and text of `LexiconEntry` are the user's input records. They do not go into logs or into `AdminError.message` (the Gateway's tests check that error messages contain no words). Logs record only counts, such as "1 entry added or adjusted through the management interface" or "the lexicon deleted N entries". `list` hands all records to the caller over the socket, so it is used only when the user asks for it.
 
-## 后果
+## Consequences
 
-- **命令行多了 tokio、tonic 和 `pinshuo-proto` 依赖**(单线程运行时,只在词库命令里用)。设置和词表命令不碰网络。
-- **词库的文件读写仍然有两份**(Gateway 的 `read_file`/`write_file` 和 `pinshuo-config` 的 `lexicon` 模块),由 Gateway 的测试 `files_and_lock_agree_with_the_cli_library` 对齐;文件路径只在 Gateway 没运行或没开词库时用。
-- **命令行的测试绝不能连到本机真实运行的 Gateway。** 词库命令按环境变量和默认 socket 找 Gateway,测试里这些变量全部清掉,并用一个假的管理服务(`tools/pinshuo-cli/tests/cli.rs` 的 `gateway` 模块)检查命令行一侧的行为;Gateway 一侧由 `gateway/tests/client_multi_pinyin.rs` 的 `admin_rpc` 模块用真 Gateway 和真监听检查。
-- **容器里的 Gateway:** 前端和命令行连的是宿主机上共享目录里的 `gateway.sock`(`PINSHUO_RUN_DIR`),Gateway 的 `lexicon_path` 是容器里的路径。经管理服务改,不受路径差异影响;回退到文件时要用 `--lexicon-file` 指向挂载到宿主机的那个文件。
-- **管理服务没有认证。** 够用的前提是 Unix socket 的 0600;以后如果支持非本机部署,要先加认证再开放。
-- **引擎启停仍没做**,它会是这个服务里的下一批 RPC。
+- **The command line gains dependencies on tokio, tonic, and `pinshuo-proto`** (a single-threaded runtime, used only by the lexicon commands). Settings and vocabulary commands do not touch the network.
+- **The file read/write logic for the lexicon still exists in two copies** (the Gateway's `read_file`/`write_file` and the `lexicon` module of `pinshuo-config`), kept in step by the Gateway's test `files_and_lock_agree_with_the_cli_library`. The file path is used only when the Gateway is not running or has the lexicon off.
+- **The command line's tests must never connect to a real Gateway running on this machine.** The lexicon commands find the Gateway through environment variables and the default socket, so the tests clear all of those variables and use a fake management service (the `gateway` module of `tools/pinshuo-cli/tests/cli.rs`) to check the command line's behaviour. The Gateway side is checked with a real Gateway and a real listener by the `admin_rpc` module of `gateway/tests/client_multi_pinyin.rs`.
+- **A Gateway in a container:** the frontend and the command line connect to the `gateway.sock` in the shared directory on the host (`PINSHUO_RUN_DIR`), while the Gateway's `lexicon_path` is the path inside the container. Changes made through the management service are not affected by this path difference. When falling back to the file, use `--lexicon-file` to point to the file mounted on the host.
+- **The management service has no authentication.** It is enough as long as the Unix socket is 0600. If non-local deployment is supported later, authentication must be added before opening it up.
+- **Engine start/stop is still not done**; it will be the next batch of RPCs in this service.

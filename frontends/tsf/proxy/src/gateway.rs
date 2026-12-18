@@ -1,8 +1,8 @@
-//! Gateway 客户端:拼音需要的 gRPC 调用(OpenSession、CloseSession、PinyinKey、PinyinSelect、PinyinReset)。
-//! 对应 C++ 的 pinyin-client.* 与 gateway-connection.*。语音不移植。
+//! Gateway client: the gRPC calls pinyin needs (OpenSession, CloseSession, PinyinKey, PinyinSelect, PinyinReset). Voice is not ported.
+//! Corresponds to the C++ pinyin-client.* and gateway-connection.*.
 //!
-//! 接口是同步的:控制器全部在主循环的一个线程上顺序调用,每次调用都带截止时间,
-//! 所以主循环最多卡一个超时长度(与 C++ 版同一个保证)。
+//! The interface is synchronous: the controller calls it sequentially on the main loop's single thread, and every call carries a deadline,
+//! so the main loop stalls for at most one timeout length (the same guarantee as the C++ version).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use pinshuo_proto::client as cpb;
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use tonic::transport::{Channel, Endpoint};
 
-/// 候选页:与前端核心共用同一个类型,候选卡片要页码、来源、通道这些字段。
+/// Candidate page: the same type as the frontend core uses; the candidate card needs fields such as page number, source and channel.
 pub use pinshuo_frontend_core::types::CandidatePageView;
 
-/// `PinyinResult` 的副本。
+/// Copy of `PinyinResult`.
 #[derive(Clone, Debug)]
 pub struct PinyinReply {
     pub outcome: i32,
@@ -32,14 +32,14 @@ impl PinyinReply {
     pub const COMMITTED: i32 = cpb::PinyinOutcome::Committed as i32;
 }
 
-/// 失败的种类:Transport 是 gRPC 层失败(连不上、超时),Business 是 Gateway 返回了 `ClientError`。
+/// Kind of failure: Transport is a gRPC-layer failure (cannot connect, timeout), Business means the Gateway returned a `ClientError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallErrorKind {
     Transport,
     Business(i32),
 }
 
-/// `detail` 只含方法名与状态码或错误码,不含拼音和 Gateway 的错误说明(日志用)。
+/// `detail` contains only the method name and status or error code, not pinyin or the Gateway's error description (for logs).
 #[derive(Clone, Debug)]
 pub struct CallError {
     pub kind: CallErrorKind,
@@ -52,30 +52,30 @@ impl CallError {
     }
 }
 
-/// PinyinEvents 流推来的事件(与语音的 SessionEvents 分开)。
+/// Events pushed by the PinyinEvents stream (separate from voice's SessionEvents).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PinyinPush {
-    /// Gateway 丢弃了组合(后端断开、重连或不可用)。
+    /// The Gateway dropped the composition (backend disconnected, reconnected or unavailable).
     CompositionLost,
-    /// 候选在后台整合后更新:当前页和新快照号。
+    /// Candidates updated after background merging: the current page and the new snapshot number.
     CandidatesUpdated(CandidatePageView),
 }
 
-/// 事件到达时的回调。在 gRPC 运行时的线程上调用,所以只做投递,不碰控制器。
+/// Callback when an event arrives. Called on the gRPC runtime's thread, so it only hands the event over and does not touch the controller.
 pub type PushSink = Arc<dyn Fn(PinyinPush) + Send + Sync>;
 
-/// 订阅的句柄:丢弃即取消订阅(中止读流的任务)。
+/// Subscription handle: dropping it cancels the subscription (aborts the task reading the stream).
 pub trait Subscription: Send {}
 
 pub trait Gateway: Send + Sync {
     fn open_session(&self) -> Result<String, CallError>;
     fn close_session(&self, session_id: &str) -> Result<(), CallError>;
     fn pinyin_key(&self, session_id: &str, virtual_key: u32) -> Result<PinyinReply, CallError>;
-    /// `snapshot` 为 0 时 Gateway 不校验快照。
+    /// When `snapshot` is 0 the Gateway does not validate the snapshot.
     fn pinyin_select(&self, session_id: &str, index_in_page: u32, snapshot: u64) -> Result<PinyinReply, CallError>;
     fn pinyin_reset(&self, session_id: &str) -> Result<(), CallError>;
-    /// 订阅这个会话的拼音事件流(PinyinEvents)。不支持推送的实现(默认)返回 None,
-    /// 此时候选不会被推送刷新,组合丢弃仍由下一次按键的结果告知。
+    /// Subscribes to the pinyin event stream (PinyinEvents) for this session. Implementations that do not support push (the default) return None,
+    /// in which case candidates are not refreshed by push, and composition drops are still reported by the result of the next keypress.
     fn subscribe_pinyin_events(&self, _session_id: &str, _sink: PushSink) -> Option<Box<dyn Subscription>> {
         None
     }
@@ -101,12 +101,12 @@ fn push_of(event: cpb::PinyinEvent) -> Option<PinyinPush> {
     match event.event? {
         cpb::pinyin_event::Event::CompositionLost(_) => Some(PinyinPush::CompositionLost),
         cpb::pinyin_event::Event::CandidatesUpdated(u) => u.page.map(|p| PinyinPush::CandidatesUpdated(page_of(p))),
-        cpb::pinyin_event::Event::SegmentResolved(_) => None, // 流式分段输入的结果:TSF 代理不用它
-        cpb::pinyin_event::Event::Error(_) => None, // 未知会话:流随后结束,没有可推的状态
+        cpb::pinyin_event::Event::SegmentResolved(_) => None, // Results of streaming segment input: the TSF proxy does not use it
+        cpb::pinyin_event::Event::Error(_) => None, // Unknown session: the stream ends afterwards, with no state to push
     }
 }
 
-/// 读流的任务;丢弃时中止。
+/// The task reading the stream; aborted when dropped.
 struct EventTask(tokio::task::JoinHandle<()>);
 
 impl Drop for EventTask {
@@ -125,12 +125,12 @@ fn reply_of(r: cpb::PinyinResult) -> PinyinReply {
     PinyinReply { outcome: r.code, commit_text: r.commit_text, preedit: r.preedit, cursor: r.cursor, has_page, page, composition_lost: r.composition_lost }
 }
 
-/// 选词调用的期限(至少是普通调用的期限)。选词是唯一会让文字上屏的调用:Gateway 已经选定、后端已经提交时,
-/// 代理若因等不及而放弃,上屏文字就丢了。后端在剩余拼音很长时单次选词要几百毫秒,所以比普通调用宽。
-/// 必须小于 DLL 等代理应答的上限(`dll/src/client.rs` 的 `REPLY_TIMEOUT_MS`,2500 毫秒),否则 DLL 先放弃。
+/// Deadline for a select call (at least that of an ordinary call). Select is the only call that commits text: once the Gateway has chosen and the backend has committed,
+/// if the proxy gives up because it waited too long, the committed text is lost. For a long remaining pinyin, a single select can take hundreds of milliseconds, so it is wider than ordinary calls.
+/// It must be less than the limit the DLL waits for the proxy's reply (`REPLY_TIMEOUT_MS` in `dll/src/client.rs`, 2500 ms), otherwise the DLL gives up first.
 pub const SELECT_TIMEOUT: Duration = Duration::from_millis(2000);
 
-/// tonic 实现。自带一个单工作线程的 tokio 运行时,调用方用 `block_on` 同步等待。
+/// tonic implementation. Has its own single-worker tokio runtime; callers wait synchronously with `block_on`.
 pub struct TonicGateway {
     rt: tokio::runtime::Runtime,
     client: ClientServiceClient<Channel>,
@@ -139,8 +139,8 @@ pub struct TonicGateway {
 }
 
 impl TonicGateway {
-    /// `target` 是 `127.0.0.1:端口`。连接是惰性的:Gateway 还没起来也不会失败,按键时再连。
-    /// `unix:` 地址在这一版里不支持(Windows 前端只连回环 TCP)。
+    /// `target` is `127.0.0.1:port`. The connection is lazy: it does not fail if the Gateway is not up yet; it connects at keypress time.
+    /// `unix:` addresses are not supported in this version (the Windows frontend only connects over loopback TCP).
     pub fn connect(target: &str, timeout: Duration) -> Result<Self, String> {
         if target.starts_with("unix:") {
             return Err(format!("unix: gateway addresses are not supported by this proxy (got '{target}'); use 127.0.0.1:port"));
@@ -162,7 +162,7 @@ impl TonicGateway {
     }
 
     fn call<T>(&self, method: &str, timeout: Duration, fut: impl Future<Output = Result<tonic::Response<T>, tonic::Status>>) -> Result<T, CallError> {
-        // timeout() 要在运行时上下文里创建(它建一个定时器),所以包进 async 块再 block_on。
+        // timeout() must be created inside a runtime context (it creates a timer), so wrap it in an async block and block_on.
         match self.rt.block_on(async move { tokio::time::timeout(timeout, fut).await }) {
             Err(_elapsed) => Err(transport(method, tonic::Code::DeadlineExceeded as i32)),
             Ok(Err(status)) => Err(transport(method, status.code() as i32)),
@@ -170,7 +170,7 @@ impl TonicGateway {
         }
     }
 
-    /// 启动时探一下能力:失败不致命,调用方只记一行日志。
+    /// Probes capabilities at startup: failure is not fatal; the caller only logs one line.
     pub fn probe_capabilities(&self, timeout: Duration) -> Result<(), String> {
         let mut c = self.client.clone();
         let out = self.rt.block_on(async move { tokio::time::timeout(timeout, c.get_capabilities(cpb::GetCapabilitiesRequest {})).await });
@@ -227,8 +227,8 @@ impl Gateway for TonicGateway {
     fn subscribe_pinyin_events(&self, session_id: &str, sink: PushSink) -> Option<Box<dyn Subscription>> {
         let mut c = self.client.clone();
         let request = cpb::PinyinEventsRequest { session_id: session_id.into() };
-        // 流没有超时:它一直开着,直到会话结束或订阅被丢弃。Gateway 不认识这个 RPC(老版本)或流断开时任务结束,
-        // 候选不再被推送,组合丢弃仍由下一次按键的结果告知。
+        // The stream has no timeout: it stays open until the session ends or the subscription is dropped. If the Gateway does not recognize this RPC (older version) or the stream breaks, the task ends,
+        // candidates are no longer pushed, and composition drops are still reported by the result of the next keypress.
         let task = self.rt.spawn(async move {
             let Ok(response) = c.pinyin_events(request).await else { return };
             let mut stream = response.into_inner();

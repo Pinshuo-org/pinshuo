@@ -1,26 +1,26 @@
-//! 分段流式输入的键盘路径和画面(决策 0021):把 [`SegmentedComposition`](crate::segments::SegmentedComposition)
-//! 接到适配层(`PinyinHost`)上。原型:不连 Gateway,解析请求交给 [`SegmentResolver`],结果以后经
-//! [`SegmentedInput::resolved`] 交回来。真正的解析器(向 Gateway 要一段的候选)要等协议改动后再写。
+//! Keyboard path and screen for segmented streaming input (decision 0021 / ADR 0021): connects [`SegmentedComposition`](crate::segments::SegmentedComposition)
+//! to the adapter layer (`PinyinHost`). Prototype: does not connect to the Gateway; resolve requests are handed to [`SegmentResolver`], and results come back later through
+//! [`SegmentedInput::resolved`]. The real resolver (asking the Gateway for a segment's candidates) is to be written after the protocol changes.
 //!
-//! 与现有的 `PinyinController` 并行存在,互不影响:现有的同步往返路径一行没改。
+//! It exists in parallel with the current `PinyinController` and does not affect it: the current synchronous round-trip path is not changed at all.
 //!
-//! 按键(组合中):
+//! Keys (during a composition):
 //!
-//! | 键 | 作用 |
+//! | Key | Action |
 //! | --- | --- |
-//! | 字母 | 在光标处插入,本地回显,请求解析这一段 |
-//! | 空格 | 见 [`SegmentedComposition::space`](crate::segments::SegmentedComposition::space):关闭、拆开或确认,**不上屏**。开了自动切块(面板输入)时改为“全部确认”:与回车一样整个上屏;还有段在等结果就等它们到齐再上屏 |
-//! | 1 到 5 | 选光标所在段当前页的第 n 项,确认并跳到末尾;没有第 n 项时吞掉 |
-//! | 回车 | 整个组合上屏。开了自动切块(面板输入)时改为把打的原始字母当英文原样上屏 |
-//! | Esc | 丢弃整个组合 |
-//! | 退格、Delete | 删字母;段首退格并入前一段 |
-//! | ← → | 逐字母移动,跨过段边界 |
-//! | Ctrl+← Ctrl+→ | 按段跳转(适配层要把带 Ctrl 的方向键交给这里,见 [`SegmentedInput::key`]) |
-//! | Home、End | 到首尾 |
-//! | ↑ ↓、PageUp PageDown | 光标所在段的候选高亮和翻页 |
-//! | 标点和符号 | 先把整个组合上屏,再把这个键交还应用(返回 `false`);控制器随后按全角/半角、中英文标点设置转换(`pinyin.rs`) |
+//! | Letters | Inserted at the cursor, echoed locally, and resolve this segment |
+//! | Space | See [`SegmentedComposition::space`](crate::segments::SegmentedComposition::space): closes, splits or confirms; **does not commit**. When automatic block splitting (panel input) is on, it becomes "confirm all": like Enter, the whole text is committed; if segments are still waiting for results, it waits for all of them before committing |
+//! | 1 to 5 | Picks the nth item on the current page of the segment under the cursor, confirms it and jumps to the end; swallowed if there is no nth item |
+//! | Enter | Commits the whole composition. When automatic block splitting (panel input) is on, the typed raw letters are committed as they are, as English, instead |
+//! | Esc | Discards the whole composition |
+//! | Backspace, Delete | Deletes letters; backspace at the start of a segment merges it into the previous one |
+//! | ← → | Moves letter by letter, crossing segment boundaries |
+//! | Ctrl+← Ctrl+→ | Jumps by segment (the adapter must pass direction keys with Ctrl here; see [`SegmentedInput::key`]) |
+//! | Home, End | To the start and end |
+//! | ↑ ↓, PageUp PageDown | Candidate highlight and paging for the segment under the cursor |
+//! | Punctuation and symbols | Commits the whole composition first, then passes this key back to the application (returns `false`); the controller then converts it per the full/half-width and Chinese/English punctuation settings (`pinyin.rs`) |
 //!
-//! 线程:全部在框架的主线程上调用,与 `PinyinController` 相同。
+//! Threading: everything is called on the framework's main thread, the same as `PinyinController`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -32,7 +32,7 @@ use crate::segments::{
 };
 use crate::types::{CandidatePageView, PinyinView, SegmentChip};
 
-// X11 keysym(与 fcitx5 的 FcitxKey_* 和 IBus 的 IBUS_KEY_* 同值)。
+// X11 keysym (same values as fcitx5's FcitxKey_* and IBus's IBUS_KEY_*).
 const KEY_BACKSPACE: u32 = 0xff08;
 const KEY_RETURN: u32 = 0xff0d;
 const KEY_ESCAPE: u32 = 0xff1b;
@@ -48,12 +48,12 @@ const KEY_KP_ENTER: u32 = 0xff8d;
 const KEY_DELETE: u32 = 0xffff;
 const KEY_SPACE: u32 = 0x20;
 
-/// 解析一段字母(向 Gateway 要候选)。实现不得阻塞按键(决策 0021 第 1 条);结果以后经
-/// [`SegmentedInput::resolved`] 在主线程上交回。
+/// Resolves one segment of letters (asks the Gateway for candidates). The implementation must not block key presses (decision 0021, item 1); the result comes back later
+/// through [`SegmentedInput::resolved`] on the main thread.
 pub trait SegmentResolver {
-    /// `supersedes`:这一段还没回来的旧请求的修订号,实现可以取消它。
+    /// `supersedes`: the revision number of an old request for this segment that has not come back yet; the implementation may cancel it.
     fn resolve(&self, id: SegmentId, revision: u64, letters: &str, supersedes: Option<u64>);
-    /// 这一段没了,它还没回来的请求不用等了。
+    /// The segment is gone; its request that has not come back does not need to be waited for.
     fn cancel(&self, id: SegmentId, revision: u64);
 }
 
@@ -62,10 +62,10 @@ pub struct SegmentedInput {
     resolver: Rc<dyn SegmentResolver>,
     composition: RefCell<SegmentedComposition>,
     policy: Cell<CommitPolicy>,
-    /// 上一次画出去的候选页:光标所在的段在等新结果时继续画它(见 `hold_page`)。
+    /// The candidate page last drawn: while the segment under the cursor waits for a new result, this page keeps being drawn (see `hold_page`).
     held_page: RefCell<Option<CandidatePageView>>,
-    /// 面板输入下按了空格,但还有段在等解析结果:等最后一段到了再整个上屏(见 `space_commits_all`)。
-    /// 再输入、编辑、移动、Esc、重置都会取消它。
+    /// Space was pressed in panel input, but segments are still waiting for resolve results: once the last one arrives, the whole text is committed (see `space_commits_all`).
+    /// Typing, editing, moving, Esc and reset all cancel it.
     commit_when_ready: Cell<bool>,
 }
 
@@ -85,7 +85,7 @@ impl SegmentedInput {
         self.policy.set(policy);
     }
 
-    /// 自动切块(决策 0046):已解析的段按字分格,点一个字把它隔出来改。默认关;组合进行中切换会立刻重画。
+    /// Automatic block splitting (decision 0046 / ADR 0046): resolved segments are split into per-character blocks, and clicking one character isolates it for editing. Off by default; switching during a composition redraws at once.
     pub fn set_auto_chunk(&self, on: bool) {
         self.composition.borrow_mut().set_auto_chunk(on);
         if self.composing() {
@@ -97,17 +97,17 @@ impl SegmentedInput {
         !self.composition.borrow().is_empty()
     }
 
-    /// 当前画面的副本。
+    /// A copy of the current screen.
     pub fn view(&self) -> SegmentedView {
         self.composition.borrow().view()
     }
 
-    /// 一个按下的键。`ctrl` 为真时只认 Ctrl+←、Ctrl+→(按段跳转);带 Ctrl 的其他键不处理,交还应用。
-    /// Shift、Alt、Super 由适配层先过滤(与 `PinyinController::key` 相同)。返回是否消费;为假时键交还应用。
+    /// A key pressed. When `ctrl` is true, only Ctrl+←, Ctrl+→ (jump by segment) are recognized; other keys with Ctrl are not handled and are passed back to the application.
+    /// Shift, Alt and Super are filtered by the adapter first (same as `PinyinController::key`). Returns whether it was consumed; if false, the key is passed back to the application.
     pub fn key(&self, keysym: u32, ctrl: bool) -> bool {
         let composing = self.composing();
         if self.commit_when_ready.get() && !(keysym == KEY_SPACE && !ctrl) {
-            self.commit_when_ready.set(false); // 等待期间做了别的事:空格的“全部确认”作废
+            self.commit_when_ready.set(false); // something else happened while waiting: the space "confirm all" is cancelled
         }
         if ctrl {
             if !composing || !matches!(keysym, KEY_LEFT | KEY_RIGHT) {
@@ -137,15 +137,15 @@ impl SegmentedInput {
             return true;
         }
         if !composing {
-            return false; // 没有组合时只有字母开始组合
+            return false; // without a composition, only letters start one
         }
 
-        // 光标移动、高亮、翻页和选词不产生要执行的事,只需要重画。
+        // Cursor movement, highlighting, paging and selection produce nothing to execute; only a redraw is needed.
         let effects = {
             let mut c = self.composition.borrow_mut();
             match keysym {
                 KEY_SPACE if c.auto_chunk() => {
-                    // 面板输入:空格 = 全部确认上屏。还有段在等结果时先记下,等它们到齐再上屏。
+                    // Panel input: space = confirm all and commit. If segments are still waiting for results, note it first and commit once they have all arrived.
                     if c.segments().iter().any(|s| s.state() == SegmentState::Pending) {
                         self.commit_when_ready.set(true);
                         Vec::new()
@@ -156,7 +156,7 @@ impl SegmentedInput {
                 KEY_SPACE => c.space(),
                 KEY_BACKSPACE => c.backspace(),
                 KEY_DELETE => c.delete(),
-                // 面板输入:回车 = 把打的字母当英文原样上屏(空格才是确认汉字);其余模式回车上屏当前显示的内容。
+                // Panel input: Enter = commit the typed letters as English as they are (space is what confirms Chinese characters); otherwise Enter commits what is currently displayed.
                 KEY_RETURN | KEY_KP_ENTER if c.auto_chunk() => c.commit_raw(),
                 KEY_RETURN | KEY_KP_ENTER => c.commit_all(),
                 KEY_ESCAPE => c.clear(),
@@ -193,8 +193,8 @@ impl SegmentedInput {
                     Vec::new()
                 }
                 0x31..=0x35 => {
-                    // 没有第 n 项时被吞掉;选中只吃前缀的候选时,剩下的字母另起一段去解析(决策 0047)。
-                    // 面板输入下选中的候选吃完了全部拼音,直接上屏,不用再按空格。
+                    // If there is no nth item it is swallowed; when the selected candidate consumes only a prefix, the remaining letters become a new segment to be resolved (decision 0047).
+                    // In panel input, when the selected candidate consumes all the pinyin, it is committed directly without needing a space.
                     match c.select_in_page((keysym - 0x31) as usize) {
                         Some(mut effects) => {
                             effects.extend(c.commit_if_complete());
@@ -203,22 +203,22 @@ impl SegmentedInput {
                         None => Vec::new(),
                     }
                 }
-                0x30 | 0x36..=0x39 => Vec::new(), // 0 和 6 到 9 不是选词键:吞掉,组合不变(与现有路径一致)
+                0x30 | 0x36..=0x39 => Vec::new(), // 0 and 6 to 9 are not selection keys: swallowed, the composition is unchanged (consistent with the existing path)
                 _ if is_punctuation(keysym) => {
-                    // 标点:先把整个组合上屏,再把这个键交还应用。
+                    // Punctuation: commits the whole composition first, then passes this key back to the application.
                     let effects = c.commit_all();
                     drop(c);
                     self.finish(effects);
                     return false;
                 }
-                _ => return false, // Tab 和没有处理的键:交还应用,组合不变
+                _ => return false, // Tab and unhandled keys: passed back to the application, the composition unchanged
             }
         };
         self.finish(effects);
         true
     }
 
-    /// 鼠标点中候选窗的第 `row` 行(页内下标),与按数字键相同。
+    /// Mouse click on row `row` of the candidate window (index within the page), same as pressing the digit key.
     pub fn pick_row(&self, row: usize) {
         let picked = {
             let mut c = self.composition.borrow_mut();
@@ -233,8 +233,8 @@ impl SegmentedInput {
         }
     }
 
-    /// 鼠标点中分段条的第 `index` 格(或键盘按段跳转到它):聚焦它,光标落在段末。
-    /// 开了自动切块时,一格可能是一段里的一个字:点它会把这个字隔出来(见 [`SegmentedComposition::isolate`])。
+    /// Mouse click on cell `index` of the segment bar (or keyboard jump to it by segment): focuses it, and the cursor lands at the end of the segment.
+    /// With automatic block splitting on, a cell may be one character within a segment: clicking it isolates that character (see [`SegmentedComposition::isolate`]).
     pub fn pick_segment(&self, index: usize) {
         self.commit_when_ready.set(false);
         let (changed, effects) = self.composition.borrow_mut().pick_chip(index);
@@ -243,7 +243,7 @@ impl SegmentedInput {
         }
     }
 
-    /// 一段的解析结果到了(迟到、乱序都可以,见 [`SegmentedComposition::resolved`])。
+    /// A segment's resolve result has arrived (late or out-of-order arrivals are fine; see [`SegmentedComposition::resolved`]).
     pub fn resolved(&self, id: SegmentId, revision: u64, resolution: Resolution) {
         let used = self
             .composition
@@ -269,14 +269,14 @@ impl SegmentedInput {
             .any(|s| s.state() == SegmentState::Pending)
     }
 
-    /// 应用重置了输入框、失焦、切换输入法:丢弃组合并取消还没回来的请求。
+    /// The application reset the input field, lost focus, or switched the input method: discards the composition and cancels requests that have not come back.
     pub fn reset(&self) {
         self.commit_when_ready.set(false);
         let effects = self.composition.borrow_mut().clear();
         self.finish(effects);
     }
 
-    /// 执行状态机要求的事,按窗口策略上屏,然后重画。
+    /// Does what the state machine requires, commits according to the window policy, then redraws.
     fn finish(&self, effects: Vec<Effect>) {
         self.run(effects);
         let drained = self
@@ -310,15 +310,15 @@ impl SegmentedInput {
     }
 }
 
-/// 可打印的 ASCII 符号(含要 Shift 的 `!`、`?`、`(`):组合中按下它,先把整个组合上屏。
+/// Printable ASCII symbols (including `!`, `?`, `(`, which need Shift): pressing one during a composition commits the whole composition first.
 fn is_punctuation(keysym: u32) -> bool {
     pinshuo_symbols::is_symbol_keysym(keysym)
 }
 
-/// 光标所在的段刚改过、新结果还没回来时,它没有候选,候选页是空的:系统候选窗和卡片会缩成一行,结果一到又长回来,
-/// 每个键都在上下跳(面板输入里,卡片摆在系统候选窗的位置上,候选窗被 KWin 在光标上下翻来翻去,卡片跟着翻)。
-/// 所以这段时间继续画上一次画出去的候选页。段在等结果时数字键、翻页和鼠标点候选都不起作用(`focused_resolved`),
-/// 画旧页只是为了版面不动;卡片会把这页调暗。已经解析完却确实没有候选的段,如实画成空的。
+/// While the segment under the cursor has just been edited and the new result has not come back yet, it has no candidates and the candidate page is empty: the system candidate window and the card would shrink to one line, and grow back once the result arrives,
+/// so every key press makes them jump up and down (in panel input, the card sits at the system candidate window's position, and KWin flips the candidate window up and down at the caret; the card follows it).
+/// So during this time the last candidate page drawn keeps being drawn. While the segment is waiting for a result, digit keys, paging and mouse clicks on candidates do nothing (`focused_resolved`);
+/// the old page is drawn only to keep the layout still, and the card dims it. A segment that has already resolved but truly has no candidates is drawn as empty, honestly.
 fn hold_page(held: &mut Option<CandidatePageView>, view: &SegmentedView, pinyin: &mut PinyinView) {
     if !pinyin.composing {
         *held = None;
@@ -338,8 +338,8 @@ fn hold_page(held: &mut Option<CandidatePageView>, view: &SegmentedView, pinyin:
     }
 }
 
-/// 分段画面 → 现有的 `PinyinView`:适配层和候选卡片不用改就能画出来(预编辑里光标所在的段显示拼音,
-/// 其余段显示选中的文字;候选页是光标所在段的)。多拼音后端的来源信息(`sources`、`lanes`)这一层没有。
+/// Segmented screen → the existing `PinyinView`: the adapter and candidate card can draw it without changes (in the preedit, the segment under the cursor shows its pinyin,
+/// and the other segments show their selected text; the candidate page is the one of the segment under the cursor). The source information of multi-pinyin-backend setups (`sources`, `lanes`) is not carried by this layer.
 pub fn to_pinyin_view(view: &SegmentedView) -> PinyinView {
     if view.segments.is_empty() {
         return PinyinView::default();
@@ -419,12 +419,12 @@ mod tests {
         let mut held = None;
         let mut first = pinyin(&["你", "尼"], 1);
         hold_page(&mut held, &view(SegmentState::Stable), &mut first);
-        // 又打了一个字母:光标那一段在等结果,候选页是空的。
+        // Typed one more letter: the segment under the cursor is waiting for a result, and its candidate page is empty.
         let mut waiting = pinyin(&[], 2);
         hold_page(&mut held, &view(SegmentState::Pending), &mut waiting);
-        assert_eq!(waiting.page.texts, ["你", "尼"], "等结果时画上一页,版面不缩");
+        assert_eq!(waiting.page.texts, ["你", "尼"], "while waiting for a result, the previous page is drawn so the layout does not shrink");
         assert_eq!(waiting.page.snapshot, 1);
-        // 新结果到了:画新的,并记住它。
+        // The new result arrived: draw it, and remember it.
         let mut fresh = pinyin(&["拟"], 3);
         hold_page(&mut held, &view(SegmentState::Stable), &mut fresh);
         assert_eq!(fresh.page.texts, ["拟"]);
@@ -440,10 +440,10 @@ mod tests {
         hold_page(&mut held, &view(SegmentState::Stable), &mut first);
         let mut none = pinyin(&[], 2);
         hold_page(&mut held, &view(SegmentState::Stable), &mut none);
-        assert!(none.page.texts.is_empty(), "已经解析完却没有候选:如实画成空的");
+        assert!(none.page.texts.is_empty(), "already resolved but no candidates: drawn as empty, honestly");
         let mut later = pinyin(&[], 3);
         hold_page(&mut held, &view(SegmentState::Pending), &mut later);
-        assert!(later.page.texts.is_empty(), "空过之后不再倒回更早的一页");
+        assert!(later.page.texts.is_empty(), "after an empty result, an earlier page is not restored");
     }
 
     #[test]
@@ -455,6 +455,6 @@ mod tests {
         hold_page(&mut held, &empty_view(), &mut over);
         let mut next = pinyin(&[], 2);
         hold_page(&mut held, &view(SegmentState::Pending), &mut next);
-        assert!(next.page.texts.is_empty(), "上一段组合的候选不能带到下一段组合");
+        assert!(next.page.texts.is_empty(), "candidates of the previous composition must not carry over to the next one");
     }
 }

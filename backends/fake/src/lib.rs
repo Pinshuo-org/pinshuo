@@ -1,10 +1,10 @@
-//! 拼说假后端(`pinshuo-backend-fake`)。
+//! Pinshuo fake backend (`pinshuo-backend-fake`).
 //!
-//! 实现 `protocol/engine/engine.proto` 的 `EngineService`:确定性的拼音和语音,
-//! 可注入延迟、失败和断开。供 Gateway、探测工具、容器端到端和 fcitx5 测试使用。
+//! Implements `EngineService` from `protocol/engine/engine.proto`: deterministic pinyin and speech,
+//! with injectable latency, failures and disconnects. Used by Gateway, probe tools, container end-to-end tests and fcitx5 tests.
 //!
-//! 库 API:[`start`] 在当前 tokio 运行时里启动服务,返回 [`FakeServer`] 句柄。
-//! 命令行:`pinshuo-backend-fake`(见 `src/main.rs` 和 `README.md`)。
+//! Library API: [`start`] starts the service on the current tokio runtime and returns a [`FakeServer`] handle.
+//! Command line: `pinshuo-backend-fake` (see `src/main.rs` and `README.md`).
 
 pub mod config;
 pub mod engine;

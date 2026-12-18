@@ -1,23 +1,23 @@
 import QtQuick
 import pinshuo.ui
 
-// 候选卡片、语音胶囊和状态提示。内容全部来自 UiBridge 的属性(Rust 一侧由界面协议的 Scene 算出)。
+// Candidate card, voice capsule and status notices. All content comes from the UiBridge properties (computed on the Rust side from the protocol's Scene).
 //
-// 视觉和动效取自台阶输入法(taijie-candidates、taijie-voice-hud),对照清单见 docs/ui-parity-taijie.md:
-//   - 配色、字体、动画速度跟随系统(ui.theme,Rust 一侧 theme.rs 从 kdeglobals 和 fcitx5 的 classicui.conf 算出);
-//   - 候选卡片:弹簧入场、行逐个错开出现、数字徽标和"空格"标签、预编辑字母逐个升入、累计行里待确认的词加下划线、高亮方块弹簧移动;
-//   - 语音:深色胶囊(圆点、两圈光环、7 根条随音量跳动)、入场弹簧、完成时绿色对勾和扩散环、没听清时抖动;
-//   - 多拼音后端(决策 0009、0014):候选行右侧的圆点矩阵(每个引擎固定一列:实心给出、空心没给出、短横已退出)、第一项的"优选"标签
-//     (主引擎的第一项,或多数一致)、底部的引擎条(高亮哪一行,给出它的引擎就亮;引擎中途退出时芯片抖一下)。单后端时不出现;
-//   - 多引擎(决策 0007):每个引擎一条通道,结果不一致时是选择卡(编号、差异标注、折叠、倒计时细条、按键提示),
-//     视觉取自台阶 taijie-voice-hud 的 DUAL_* 通道和挑选窗。只有一个引擎时不出现,胶囊照旧。
-// 窗口:覆盖层模式下(ui.overlayMode 非 0)不抢焦点、置顶、点击穿透,并按光标、系统候选窗(Wayland)或回退位置摆放。
-// 窗口大小只随"哪块面板在显示"变,不随动画变:动画只在窗口里面发生,免得每一帧都让合成器改一次窗口大小。
+// Visuals and motion are taken from the Taijie input method (taijie-candidates, taijie-voice-hud); the comparison checklist is in docs/ui-parity-taijie.md:
+//   - Colors, fonts and animation speed follow the system (ui.theme; computed on the Rust side by theme.rs from kdeglobals and fcitx5's classicui.conf);
+//   - Candidate card: spring entry, rows appear one by one with a stagger, number badges and the "空格" label, preedit letters rise in one by one, words pending confirmation in the cumulative line are underlined, the highlight block moves with a spring;
+//   - Voice: dark capsule (dot, two halo rings, 7 bars that jump with the volume), spring entry, a green tick and spreading ring on completion, a shake when it did not hear clearly;
+//   - Multi-backend pinyin (decisions 0009, 0014): a dot matrix on the right of each candidate row (one fixed column per engine: filled = gave it, hollow = did not give it, dash = dropped out), and the "优选" label on the first item;
+//     (the main engine's first item, or majority agreement), and at the bottom the engine strip (the row that is highlighted lights the engines that gave it; a chip shakes when an engine drops out midway). Not shown with a single backend;
+//   - Multi-engine (decision 0007): one channel per engine; when the results disagree, a choice card (numbers, diff marks, folding, countdown bar, key hints),
+//     visuals taken from the DUAL_* channels and the picker window of Taijie's taijie-voice-hud. Not shown with a single engine; the capsule stays as it is.
+// Window: in overlay mode (ui.overlayMode is not 0) it does not take focus, stays on top and is click-through, and is placed by the caret, the system candidate window (Wayland) or the fallback position.
+// The window size changes only with "which panel is showing", not with the animation: animation happens only inside the window, so the compositor does not resize the window on every frame.
 Window {
     id: root
     objectName: "pinshuoOverlay"
 
-    // ---- 外观 ----
+    // ---- Appearance ----
     readonly property var defaultPal: ({
         dark: true, surface: "#2b2d31", text: "#f2f3f5", mute: "#a6abb3", accent: "#3daee9", onAccent: "#101214",
         hl: "#34476b", hlText: "#ffffff", capBg: "#3b4252", capText: "#cfd4dc", fresh: "#6cc0ee", pending: "#6cc0ee",
@@ -32,7 +32,7 @@ Window {
     function dur(ms) { return calm ? 1 : Math.max(1, Math.round(ms * k)) }
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(v, hi)) }
 
-    // ---- 候选卡片的尺寸(随字号) ----
+    // ---- Candidate card size (scales with font size) ----
     readonly property real fs: pal.fontPx
     readonly property real pad: 8
     readonly property real rowH: Math.round(fs * 2)
@@ -44,25 +44,25 @@ Window {
     readonly property int accMaxLines: 2
     readonly property real accLineH: Math.round(fs * 1.5)
     readonly property real accGap: 8
-    readonly property real shadowPad: 14          // 窗口比卡片四周各大这么多,留给阴影
+    readonly property real shadowPad: 14          // The window is this much larger than the card on each side, for the shadow
     readonly property real cardMaxW: 560
-    // 候选文字太长一行放不下时换行,把全部内容显示出来。每个多出来的行加一个 candLineH。
-    // 窗口按最大高度开(摆放和上下翻转只看 cardMaxH):cardMaxH 只在真有换行时才加高(layExtra 行,带保持,快打字时不抖),
-    // 没有换行时和以前一样,短候选不会因为预留了换行的高度而被翻到光标上方。
-    // 所有行加起来最多多出 extraLinesMax 行,单个候选最多 rowMaxLines 行(再长才用省略号);多出来的行先给高亮的候选,再按顺序给其余的。
+    // When candidate text is too long for one line, it wraps and shows all of its content. Each extra line adds one candLineH.
+    // The window opens at its maximum height (placement and flipping look only at cardMaxH): cardMaxH grows only when a wrap really happens (layExtra rows, with hold, so it does not jitter during fast typing),
+    // and without a wrap it is as before, so a short candidate is not flipped above the caret because of reserved wrap height.
+    // All rows together can add at most extraLinesMax lines, and a single candidate at most rowMaxLines lines (only longer than that gets an ellipsis); the extra lines go first to the highlighted candidate, then to the others in order.
     readonly property real candLineH: Math.round(fs * 1.35)
     readonly property int extraLinesMax: 8
     readonly property int rowMaxLines: 9
     readonly property real cardMaxH: pad * 2 + accMaxLines * accLineH + accGap + preH + gap + maxRows * rowH + (maxRows - 1) * rowGap + layExtra * candLineH + footH
 
-    // ---- 候选卡片的状态 ----
-    property bool cardShown: false              // 卡片还在屏幕上(含离场前的停留)
+    // ---- Candidate card state ----
+    property bool cardShown: false              // The card is still on screen (including the pause before it leaves)
     property var cands: []
-    // 面板输入(分段条)里,光标所在段刚被改过、新结果还没回来时,前端继续画上一页候选(核心里的 hold_page),
-    // 免得卡片和系统候选窗缩成一行再长回五行、每个键晃一次;旧页立即禁点,新结果一到原地换(决策 0046)。
-    // 前端没替我们留(候选页是空的)时,卡片自己也留一页。
+    // In panel input (the segment bar), when the segment under the cursor has just changed and the new result has not come back yet, the frontend keeps drawing the previous candidate page (hold_page in the core),
+    // so the card and the system candidate window do not shrink to one line and grow back to five on every key; the old page cannot be clicked, and when the new result arrives it is replaced in place (decision 0046).
+    // When the frontend did not keep a page for us (the candidate page is empty), the card keeps a page itself.
     property bool candsStale: false
-    // 只在连续等待超过一小段时间后调暗,避免每个键都让整页忽明忽暗。
+    // It dims only after a short wait has gone on for a while, so the whole page does not flicker on every key.
     property bool dimStaleCands: false
     onCandsStaleChanged: {
         if (candsStale) staleDelay.start()
@@ -72,25 +72,25 @@ Window {
     property int hlIdx: 0
     property int pageNo: 1
     property int pageTotal: 1
-    property bool strip: false                  // 词与词之间:只剩累计行
-    property string acc: ""                     // 本轮已上屏的文字
-    property string lastCommit: ""              // 最新上屏的一段:从强调色落回文字色
-    property real fresh: 0                      // 刚上屏时为 1,降到 0
+    property bool strip: false                  // Between words: only the cumulative line is left
+    property string acc: ""                     // Text committed in this round
+    property string lastCommit: ""              // The most recently committed segment: falls from the accent color back to the text color
+    property real fresh: 0                      // 1 just after a commit, falling to 0
     property int pickIdx: -1
-    property bool entering: false               // 一轮输入的头半秒:入场动画
-    property real appear: 0                     // 0 隐藏 .. 1 显示(入场时弹簧会超过 1)
-    property real lift: 0                       // 离场位移:确认上浮,取消下沉
+    property bool entering: false               // The first half second of a round of input: the entry animation
+    property real appear: 0                     // 0 hidden .. 1 shown (the spring overshoots 1 on entry)
+    property real lift: 0                       // Exit offset: confirming floats up, cancelling sinks down
     property bool leaveConfirmed: false
     property var widths: [0, 0, 0, 0, 0]
     property real maxRowW: 0
-    property var natLines: [1, 1, 1, 1, 1]      // 每行的候选文字按自己的宽度排,需要几行(各行自己量好报上来)
-    property var rowHs: [0, 0, 0, 0, 0]         // 每行此刻的高度(各行报上来;不在场的行是 0)
+    property var natLines: [1, 1, 1, 1, 1]      // Each row's candidate text is laid out at its own width, and counts how many lines it needs (each row measures itself and reports it)
+    property var rowHs: [0, 0, 0, 0, 0]         // The current height of each row (rows report it; a row not present is 0)
     function setNatLines(i, n) { if (natLines[i] === n) return; var a = natLines.slice(); a[i] = n; natLines = a }
     function setRowH(i, h) { if (rowHs[i] === h) return; var a = rowHs.slice(); a[i] = h; rowHs = a }
-    // 每行分到几行:高亮的先拿,再按顺序;多出来的行总数不超过 extraLinesMax。
+    // Lines given to each row: the highlighted one first, then in order; the total of extra lines never exceeds extraLinesMax.
     readonly property var rowAlloc: {
         var out = [1, 1, 1, 1, 1]
-        if (segMode) return out                 // 面板输入:卡片大小固定,长候选用省略号,不换行加高
+        if (segMode) return out                 // Panel input: the card size is fixed, long candidates use an ellipsis, and do not wrap to grow taller
         var left = extraLinesMax
         var order = [hlRow]
         for (var i = 0; i < Math.min(maxRows, cands.length); ++i) if (i !== hlRow) order.push(i)
@@ -108,18 +108,18 @@ Window {
     property int peakExtra: 0
     readonly property int layExtra: layStrip ? extraNow : Math.max(extraNow, holdExtra)
     function rowHeightOf(i) { return i < cands.length && rowHs[i] > 0 ? rowHs[i] : rowH }
-    // 每行上沿相对第一行上沿的距离
+    // Distance of each row's top edge from the top edge of the first row
     readonly property var rowTops: {
         var out = [], y = 0
         for (var i = 0; i < maxRows; ++i) { out.push(y); y += rowHeightOf(i) + rowGap }
         return out
     }
 
-    // ---- 流式分段输入的分段条(决策 0021) ----
-    // 每段 { text, resolved, focused }。非空时预编辑那一行换成一排段,点一段把光标移过去,点候选行选它;窗口因此接收鼠标。
+    // ---- Segment bar for streaming segmented input (decision 0021) ----
+    // Each segment is { text, resolved, focused }. When non-empty, the preedit line becomes a row of segments: clicking a segment moves the cursor there, and clicking a candidate row selects it; the window therefore receives mouse input.
     property var cardSegs: []
-    property string segsRaw: ""                 // 上一次解析的原文:没变就不重建
-    // 鼠标模式:卡片出现时带着分段条就为真,直到卡片收起才复位。不跟着 segs 走,免得词间停留时窗口标志在显示中翻转(会闪)。
+    property string segsRaw: ""                 // The raw text parsed last time: not rebuilt if unchanged
+    // Mouse mode: true when the card appears with a segment bar, and reset only when the card hides. It does not follow segs, so the window flags do not flip while showing during a pause between words (which would flicker).
     property bool segMode: false
     function noteSegs() {
         const raw = ui.segments
@@ -131,7 +131,7 @@ Window {
         syncSegModel(next)
         if (next.length > 0) segMode = true
     }
-    // 分段条的格子原地更新:每个键只改变了的格子,不重建整排(重建会让整条闪一下)。
+    // Segment cells are updated in place: each key changes only the cells that changed, without rebuilding the whole row (a rebuild would flash the whole bar).
     ListModel { id: segModel }
     function syncSegModel(next) {
         while (segModel.count > next.length) segModel.remove(segModel.count - 1)
@@ -145,42 +145,42 @@ Window {
         }
     }
 
-    // ---- 多拼音后端(决策 0009、0014):谁给出了哪个候选、谁在参与、首项为什么是它 ----
-    // 只有 Gateway 带了至少两路时才有;单后端时这些全是空,卡片和以前一样。
-    // 每路固定一列:候选行右侧的圆点矩阵和底部的引擎条用同一个顺序,所以同一个引擎在每一行都在同一列。
-    property var cSrc: []                       // 与 cands 对齐,每项 { ids: [...] }
-    property var pLanes: []                     // 每路一项 { id, name, color, on }
-    property string lanesRaw: ""                // 上一次解析的原文:没变就不重建,免得每个键都重放动画
+    // ---- Multi-backend pinyin (decisions 0009, 0014): who gave which candidate, who is taking part, and why the first item is what it is ----
+    // Present only when the Gateway carries at least two lanes; with a single backend these are all empty, and the card is as before.
+    // Each lane has a fixed column: the dot matrix on the right of the candidate rows and the engine strip at the bottom use the same order, so the same engine is in the same column on every row.
+    property var cSrc: []                       // Aligned with cands; each item is { ids: [...] }
+    property var pLanes: []                     // One item per lane: { id, name, color, on }
+    property string lanesRaw: ""                // The raw text parsed last time: not rebuilt if unchanged, so the animation is not replayed on every key
     property string srcRaw: ""
-    property int pPref: 0                       // 0 没有,1 主引擎的第一项,2 多数一致
-    property int dropSeq: 0                     // 有引擎中途退出时加一;引擎条据此抖一下
+    property int pPref: 0                       // 0 none, 1 the main engine's first item, 2 majority agreement
+    property int dropSeq: 0                     // Incremented when an engine drops out midway; the engine strip shakes in response
     property var dropIds: []
     property int joinSeq: 0
     property var joinIds: []
     readonly property bool multiPinyin: pLanes.length >= 2
-    // 来源数与候选数对不上时 cSrc 是空的:引擎条照常画,但行里不画圆点(空心圆会被读成"没给出",那是在说谎)。
+    // When the source count does not match the candidate count, cSrc is empty: the engine strip is still drawn, but the rows draw no dots (a hollow circle would be read as "did not give it", which would be a lie).
     readonly property bool hasSrc: multiPinyin && cSrc.length > 0
-    readonly property real footGap: multiPinyin ? 6 : 0   // 引擎条和最后一行之间多留一点
+    readonly property real footGap: multiPinyin ? 6 : 0   // A little extra space between the engine strip and the last row
     readonly property int activeLanes: { var n = 0; for (var i = 0; i < pLanes.length; ++i) if (pLanes[i].on) n++; return n }
     readonly property real dotD: Math.round(fs * 0.42)
-    // 圆点矩阵的列宽:引擎多、字号大时,列宽先收窄(最窄 dotD + 2),保证候选文字至少还剩 minTextW,
-    // 不让矩阵把文字挤成一个省略号,也不让它顶出卡片右边。
+    // Dot matrix column width: with many engines or a large font, the columns narrow first (to dotD + 2 at minimum), so the candidate text keeps at least minTextW,
+    // so the matrix does not squeeze the text into an ellipsis, nor push past the card's right edge.
     readonly property real minTextW: Math.round(fs * 6)
-    readonly property real prefReserve: 112                 // 第一行的"优选"标签最多占这么宽(定值:标签出没时列宽不跟着变)
-    readonly property real rowFixedW: 12 + 24 + 10 + 14 + 12 + spaceCapW + 4 + 6   // 行里除了文字、优选标签、圆点矩阵之外固定占的宽
+    readonly property real prefReserve: 112                 // The "优选" label on the first row takes at most this width (a fixed value: the column width does not change when the label appears or disappears)
+    readonly property real rowFixedW: 12 + 24 + 10 + 14 + 12 + spaceCapW + 4 + 6   // Fixed width in a row besides the text, the preferred label and the dot matrix
     readonly property real matrixBudget: cardMaxW - pad * 2 - rowFixedW - minTextW - prefReserve
     readonly property real slotW: Math.max(dotD + 2, Math.min(dotD + 8, (matrixBudget - 12) / Math.max(1, pLanes.length)))
     readonly property real matrixW: hasSrc ? pLanes.length * slotW + 12 : 0
     readonly property real spaceCapW: spaceMeasure.implicitWidth + 14
     readonly property real prefW: prefMeasure.implicitWidth + 16
     readonly property string prefLabel: pPref === 2 ? "优选 · 多数一致" : (pPref === 1 ? "优选 · 主引擎" : "")
-    // 浅色卡片上,引擎的亮色(取自深色语音面板)太淡:压暗一点才有足够的对比。
+    // On a light card the engines' bright colors (taken from the dark voice panel) are too pale: darken them a little to get enough contrast.
     function dotTone(c) { return pal.dark ? Qt.color(c) : Qt.darker(Qt.color(c), 1.45) }
     function supports(i, id) {
         const e = i >= 0 && i < cSrc.length ? cSrc[i] : null
         return e !== null && e.ids.indexOf(id) >= 0
     }
-    // 给读屏软件和快照:谁参与、谁退出。
+    // For screen readers and snapshots: who is taking part and who has dropped out.
     readonly property string laneSummary: {
         if (!multiPinyin) return ""
         var on = [], off = []
@@ -193,7 +193,7 @@ Window {
         if (raw === lanesRaw && srcNow === srcRaw) return
         var next = []
         if (raw !== "") { try { next = JSON.parse(raw) } catch (e) { next = [] } }
-        // 退出和重新加入:只在已经有一份旧的名单(同一段连续输入里)时才算,第一次出现不算。
+        // Dropping out and rejoining count only when there is already an earlier list (within the same continuous input); the first appearance does not count.
         if (pLanes.length > 0 && next.length > 0) {
             var was = {}, drop = [], join = []
             for (var i = 0; i < pLanes.length; ++i) was[pLanes[i].id] = pLanes[i].on
@@ -215,17 +215,17 @@ Window {
     }
     function clearLanes() { lanesRaw = ""; srcRaw = ""; pLanes = []; cSrc = []; pPref = 0; chipFullWs = [] }
 
-    // ---- 引擎条的版式:引擎多到一行放不下时,芯片收成只剩圆点,只给"高亮候选的提供者"留名字 ----
-    // 引擎条和页码共用卡片底部一行,宽度不能超过卡片(封顶 cardMaxW)。芯片的名字宽度在这里量好(不依赖卡片宽度,免得绑定成环)。
+    // ---- Engine strip layout: when there are too many engines for one row, the chips shrink to dots only, and only the provider of the highlighted candidate keeps its name ----
+    // The engine strip and the page number share one row at the bottom of the card, and its width cannot exceed the card (capped at cardMaxW). The chip name widths are measured here (independent of the card width, to avoid a binding loop).
     readonly property real chipGap: 6
-    readonly property real chipDotW: dotD + 16              // 只有圆点的芯片:左右各 8
-    property var chipFullWs: []                             // 每路带名字时的芯片宽度,与 pLanes 对齐
+    readonly property real chipDotW: dotD + 16              // Dot-only chip: 8 on each side
+    property var chipFullWs: []                             // Chip width with the name for each lane, aligned with pLanes
     TextMetrics {
         id: chipMetrics
         font.family: root.pal.family
         font.pixelSize: Math.round(root.fs * 0.55)
-        font.weight: Font.Medium                            // 按最宽的字重量,亮起时字重变大也放得下
-        onFontChanged: root.noteChipWidths()                // 字体、字号换了(主题刷新)就重量
+        font.weight: Font.Medium                            // Measured at the widest weight, so it still fits when the weight increases on highlight
+        onFontChanged: root.noteChipWidths()                // When the font or size changes (theme refresh), measure again
     }
     function noteChipWidths() {
         var ws = []
@@ -246,7 +246,7 @@ Window {
         return sum + Math.max(0, pLanes.length - 1) * chipGap
     }
     readonly property bool chipsCompact: multiPinyin && chipsFullSum > chipsAvail
-    // 紧凑时哪些芯片带名字:给出高亮候选的引擎,按列的顺序,放得下为止;其余只留圆点(退出的是空心虚线圆)。
+    // In compact mode, which chips keep their names: the engines that gave the highlighted candidate, in column order, as far as they fit; the rest keep only dots (a dropped-out engine is a hollow dashed circle).
     readonly property var chipNamed: {
         var out = []
         var budget = chipsAvail - (pLanes.length * chipDotW + Math.max(0, pLanes.length - 1) * chipGap)
@@ -261,12 +261,12 @@ Window {
         return out
     }
 
-    // ---- 版式的保持:快速打字时候选数、页数、宽度每个键都在变,卡片的外形不跟着跳 ----
-    // 取"最近约一秒内的最大需求":要变大立即到位,要变小等一等(窗口翻一页才放下),
-    // 所以一串快键里高度和宽度恒定,停手之后才慢慢收。词与词之间只剩累计行时同样晚一拍才收起。
-    readonly property int relaxMs: 900          // 保持窗口:要变小的需求至少存活这么久
-    readonly property int stripHoldMs: 700      // 词间只剩累计行:卡片晚这么久才收起
-    readonly property int enterDelayMs: calm ? 0 : 80     // 第一个键到卡片开始入场之间的停留,把一串连击合成一次出场
+    // ---- Layout hold: while typing fast, the candidate count, page count and width change on every key; the card's shape should not jump along ----
+    // Take "the largest demand in roughly the last second": growing applies at once, shrinking waits (it fits only after the window flips a page),
+    // so during a run of fast keys the height and width stay constant, and shrink slowly only after typing stops. When only the cumulative line remains between words, it also hides one beat late.
+    readonly property int relaxMs: 900          // Hold window: a demand to shrink lasts at least this long
+    readonly property int stripHoldMs: 700      // Only the cumulative line between words: the card hides this much later
+    readonly property int enterDelayMs: calm ? 0 : 80     // The pause between the first key and the card starting to enter, which merges a run of quick keys into one appearance
     property int holdRows: 0
     property real holdRowsH: 0
     property real peakRowsH: 0
@@ -275,7 +275,7 @@ Window {
     property int peakRows: 0
     property real peakFoot: 0
     property real peakW: 0
-    property bool layStrip: false               // strip 持续够久之后才为真:只管几何,内容仍按 strip 立即收起
+    property bool layStrip: false               // layStrip becomes true only after strip has lasted long enough: it governs geometry only; the content still hides immediately per strip
     readonly property real footRaw: (pageTotal > 1 || multiPinyin) && !strip ? footH + footGap : 0
     function noteLayout() {
         holdRows = Math.max(holdRows, cands.length); peakRows = Math.max(peakRows, cands.length)
@@ -296,20 +296,20 @@ Window {
     Timer {
         interval: root.relaxMs; repeat: true; running: root.cardShown
         onTriggered: {
-            if (root.strip && !root.layStrip) return        // 词间的停留里不放松,免得先缩一截再收起
+            if (root.strip && !root.layStrip) return        // Do not relax during the pause between words, so it does not shrink a bit before hiding
             root.holdRows = root.peakRows; root.holdFoot = root.peakFoot; root.holdW = root.peakW; root.holdRowsH = root.peakRowsH; root.holdExtra = root.peakExtra
             root.peakRows = root.cands.length; root.peakFoot = root.footRaw; root.peakW = root.rawPanelW; root.peakRowsH = root.rowsHNow; root.peakExtra = root.extraNow
         }
     }
 
     readonly property int hlRow: Math.min(Math.max(0, hlIdx), Math.max(0, cands.length - 1))
-    // 面板输入:候选区永远留满 maxRows 行、宽度固定 cardMaxW、底栏高度固定,卡片大小一个键都不变(决策 0046)。
+    // Panel input: the candidate area always keeps maxRows rows, the width is fixed at cardMaxW, and the footer height is fixed, so the card size never changes on any key (decision 0046).
     readonly property bool fixedCard: segMode && !strip
     readonly property int layRows: fixedCard ? maxRows : Math.min(maxRows, Math.max(cands.length, holdRows))
-    // 候选行占的高度:在场的行按自己的高度(换行的更高),为保持数量而留的空行按单行算。
+    // Height taken by candidate rows: rows present use their own height (wrapped ones are taller); empty rows kept to hold the count are counted as one line.
     readonly property real rowsHNow: layRows > 0 ? rowTops[layRows - 1] + rowHeightOf(layRows - 1) : 0
     readonly property real rowsH: layStrip ? rowsHNow : Math.max(rowsHNow, holdRowsH)
-    // 待确认的词:高亮候选,空格会把它接到累计行后面。累计行里有字之后才显示(第一个词有自己的行)。
+    // Words pending confirmation: the highlighted candidate; space appends it after the cumulative line. Shown only once the cumulative line has text (the first word has its own row).
     readonly property string pendingText: (acc.length > 0 && !strip && pickIdx < 0 && cands.length > 0) ? cands[hlRow] : ""
     readonly property real accVpH: acc.length > 0 ? accLineH * Math.min(Math.max(accText.lineCount, 1), accMaxLines) : 0
     property real accBlock: acc.length > 0 ? accVpH + (layStrip ? 0 : accGap) : 0
@@ -318,7 +318,7 @@ Window {
     readonly property real footTop: pad + accBlock + preBlock
     readonly property real preW: (cardSegs.length > 0 ? segRow.width : preRow.width) + 30
     readonly property real accW: acc.length > 0 ? accMeasure.implicitWidth + 24 : 0
-    // 紧凑时引擎条占满一行(宽度定值,高亮换了、名字换了位置,卡片也不跟着伸缩)
+    // In compact mode the engine strip fills one row (fixed width: when the highlight or names move, the card does not stretch or shrink)
     readonly property real footW: multiPinyin && !strip ? (chipsCompact ? cardMaxW - pad * 2 : chipsFullSum + 24 + pageReserve) : 0
     readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
     readonly property real panelW: fixedCard ? cardMaxW : Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
@@ -338,8 +338,8 @@ Window {
         maxRowW = Math.max.apply(null, a)
     }
 
-    // 卡片宽度:变宽时立即到位。动画中的卡片比目标窄,候选行的省略号会短暂出现再消失,看上去就是闪;
-    // 另外弹簧会冲过头再回来,每次按键都抖一下。变窄时用不过冲的缓出,文字本来就比卡片短,不会被截。
+    // Card width: grows at once. An animating card is narrower than its target, so the candidate rows' ellipses would briefly appear and vanish, which looks like a flicker;
+    // also a spring overshoots and comes back, so every key would jitter. When narrowing, use an ease-out without overshoot; the text is already shorter than the card, so nothing gets cut off.
     onPanelWChanged: {
         widthAnim.stop()
         if (cardShown && !calm && !entering && panelW < panel.width) { widthAnim.to = panelW; widthAnim.restart() }
@@ -364,8 +364,8 @@ Window {
         }
     }
 
-    // ---- 候选卡片的流程(与台阶的 update/apply/leave 对应) ----
-    // 一个带卡片的 Scene:取消离场,换内容;第一次出现时播入场。
+    // ---- Candidate card flow (corresponds to Taijie's update/apply/leave) ----
+    // A Scene with a card: cancel any exit, swap the content; on first appearance play the entry.
     function applyCard() {
         lingerTimer.stop(); exitAnim.stop(); pickIdx = -1; lift = 0
         const opening = !cardShown
@@ -376,7 +376,7 @@ Window {
         }
         syncPreedit(ui.preedit)
         const incoming = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
-        // 只有光标所在的那一格还在等结果才留旧页;结果回来了但确实没有候选,就如实空着。
+        // The old page is kept only while the cell under the cursor is still waiting for a result; if the result came back with genuinely no candidates, it is honestly left empty.
         var focusedPending = false
         if (ui.segments !== "") {
             try { const chips = JSON.parse(ui.segments); for (var k = 0; k < chips.length; ++k) if (chips[k].focused === true && chips[k].resolved !== true) focusedPending = true } catch (e) {}
@@ -386,14 +386,14 @@ Window {
             cands = incoming
             hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
         }
-        // 前端在等结果时继续画上一页(核心里的 hold_page),这里按"光标那一格在等结果"调暗它,不让点。
+        // While the frontend waits for a result it keeps drawing the previous page (hold_page in the core); here it dims the page when "the cell under the cursor is waiting", so it cannot be clicked.
         candsStale = focusedPending && cands.length > 0
         pPref = ui.pinyinPreferred
         noteLanes()
         noteSegs()
         strip = ui.preedit === "" && cands.length === 0 && ui.runText !== ""
         if (ui.picked >= 0) pickIdx = ui.picked
-        // 累计行变长且以旧的开头:新增的一段是刚上屏的,染强调色再落回去。
+        // The cumulative line grew and still starts with the old text: the new segment was just committed, so tint it with the accent color and let it fall back.
         var next = ui.runText
         if (next.length > acc.length && next.indexOf(acc) === 0) {
             lastCommit = next.slice(acc.length)
@@ -404,10 +404,10 @@ Window {
         acc = next
         noteLayout()
         if (calm) { enterAnim.stop(); appear = 1 }
-        else if (opening) enterDelay.restart()          // 第一个键:停一拍再入场,一串连击只出一次场
-        else if (appear < 0.999 && !enterDelay.running) enterAnim.restart()   // 已经落定:打字不重播入场;离场到一半被打断:立刻回来
+        else if (opening) enterDelay.restart()          // First key: pause a beat before entering, so a run of quick keys appears only once
+        else if (appear < 0.999 && !enterDelay.running) enterAnim.restart()   // Already settled: typing does not replay the entry; if an exit was interrupted halfway, come back at once
     }
-    // 一个没有卡片的 Scene:按离场方式离开。
+    // A Scene without a card: leave using the exit method.
     function cardGone() {
         if (!cardShown) return
         if (ui.exitImmediate) { closeNow(); return }
@@ -415,7 +415,7 @@ Window {
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
         if (acc.length > 0) { cands = []; candsStale = false; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; syncSegModel([]); segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
-        else lingerTimer.interval = 480      // 取消或单字上屏:多停一拍,下一个键来得及接住
+        else lingerTimer.interval = 480      // Cancel or single-character commit: pause one beat longer so the next key can catch it
         lingerTimer.restart()
     }
     function exitNow(confirmed) {
@@ -450,25 +450,25 @@ Window {
         onStopped: if (root.appear <= 0.001) root.closeNow()
     }
 
-    // ---- 语音胶囊 ----
+    // ---- Voice capsule ----
     readonly property color ink: "#17191d"
     readonly property color paper: "#f2f0ea"
     readonly property color vmute: "#a9a79f"
     readonly property color live: "#ffffff"
     readonly property color good: "#6ee0a0"
-    readonly property color warn: "#ffc266"       // 校验时被替换的草稿字
+    readonly property color warn: "#ffc266"       // Draft characters replaced during verification
 
     property bool voiceShown: false
     property string vPhase: "idle"              // idle | listen | release | verify | done | fail
     property string heard: ""
     property string failLabel: "没听清"
     property real vAppear: 0
-    property real energy: 0                     // 识别文字更新时踢到 1,再衰减
-    property real t: 0                          // 秒,驱动条形
+    property real energy: 0                     // Kicked to 1 when the recognized text updates, then decays
+    property real t: 0                          // Seconds; drives the bars
     property real shake: 0
     property real checkProgress: 0
     readonly property int sizeIdx: Math.max(0, Math.min(2, ui.voiceSize))
-    // 语音面板的位置:设置里选的(1 上中、2 居中、3 下中,0 是没选);没选就用前端 Appearance 的回退位置。
+    // Voice panel position: as chosen in settings (1 upper-middle, 2 middle, 3 lower-middle, 0 = not chosen); if not chosen, use the frontend Appearance fallback position.
     readonly property int voicePlace: ui.voicePosition !== 0 ? ui.voicePosition : ui.fallbackPosition
     readonly property bool big: sizeIdx > 0
     readonly property real txtPx: [15, 22, 30][sizeIdx]
@@ -478,18 +478,18 @@ Window {
     readonly property real cardPad: 24
     readonly property real headH: 52
     readonly property real cardFoot: 22
-    readonly property real vpad: 24             // 语音窗口四周留给阴影的边
+    readonly property real vpad: 24             // Margin around the voice window reserved for the shadow
     readonly property bool recording: vPhase === "listen"
     readonly property bool working: vPhase === "release"
     readonly property bool finished: vPhase === "done"
-    // 校验:说话时的草稿拿去和引擎最终给出的文字对比。segs: [["eq"|"chg", 草稿部分, 最终部分], ...]。vp 从 0 走到 1:
-    //   0 到 sweepEnd  一束光扫过草稿(没有改动时占满全程)
-    //   到 0.62        被改的草稿字变琥珀色并加删除线
-    //   0.62 到 1      换成最终文字,新字先发绿再落回文字色
+    // Verification: the draft spoken is compared with the engine's final text. segs: [["eq"|"chg", draft part, final part], ...]. vp goes from 0 to 1:
+    //   0 to sweepEnd  a beam of light sweeps over the draft (fills the whole run when nothing changed)
+    //   to 0.62        the changed draft characters turn amber and get a strikethrough
+    //   0.62 to 1      replaced by the final text; new characters first turn green and then fall back to the text color
     property var segs: []
     property int changes: 0
     property string finalText: ""
-    property bool verified: false               // 屏幕上这段文字做过校验
+    property bool verified: false               // This text on screen has been verified
     property real vp: 0
     readonly property bool verifying: vPhase === "verify"
     readonly property real sweepEnd: changes > 0 ? 0.28 : 1
@@ -500,18 +500,18 @@ Window {
     readonly property string stateLabel: vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
                                          : vPhase === "verify" ? (swapped ? verdict : "校验中")
                                          : vPhase === "done" ? (verified ? verdict : "已输入") : vPhase === "fail" ? failLabel : ""
-    // 卡片在宣布结果时还开着,让人读得到改过的文字;小胶囊回到标签
+    // The card is still open when the result is announced, so people can read the corrected text; the small capsule returns to its label
     readonly property bool showText: heard.length > 0 && (vPhase === "listen" || vPhase === "release" || vPhase === "verify" || (vPhase === "done" && verified && big))
     readonly property bool bigText: big && showText
     readonly property string shownPlain: verifying && swapped ? finalText : heard
     readonly property string labelText: showText && !big ? shownPlain : stateLabel
     function tint(c, f) { return Qt.rgba(paper.r + (c.r - paper.r) * f, paper.g + (c.g - paper.g) * f, paper.b + (c.b - paper.b) * f, 1) }
-    // 当前校验阶段的文字(样式文本)
+    // Text for the current verification stage (styled text)
     readonly property string verifyHtml: {
         if (!verifying) return ""
         var out = "", p = vp
-        var struck = Math.min(1, Math.max(0, (p - sweepEnd) / 0.08))                  // 琥珀色淡入
-        var glow = Math.pow(1 - Math.min(1, Math.max(0, (p - 0.62) / 0.38)), 2)       // 绿色落回文字色
+        var struck = Math.min(1, Math.max(0, (p - sweepEnd) / 0.08))                  // Amber fades in
+        var glow = Math.pow(1 - Math.min(1, Math.max(0, (p - 0.62) / 0.38)), 2)       // Green falls back to the text color
         for (var i = 0; i < segs.length; ++i) {
             var sg = segs[i]
             if (sg[0] === "eq") { out += esc(sg[2]); continue }
@@ -534,7 +534,7 @@ Window {
     readonly property int shownLines: Math.min(Math.max(ttext.lineCount, 1), maxLines)
     readonly property real vpH: lineH * shownLines
     readonly property real capH: bigText ? headH - 4 + vpH + cardFoot : headH
-    // 窗口按"这个档位最大的样子"定大小,胶囊在里面生长。
+    // The window is sized to "the largest this tier gets", and the capsule grows inside it.
     readonly property real voiceBoxW: big ? cardW : 560
     readonly property real voiceBoxH: big ? headH - 4 + lineH * maxLines + cardFoot : headH
 
@@ -559,13 +559,13 @@ Window {
         verifyAnim.restart()
     }
     function finishVerify() {
-        heard = finalText                      // 卡片里现在是改好的文字
+        heard = finalText                      // The card now shows the corrected text
         vPhase = "done"; checkAnim.restart(); burst.restart()
         holdTimer.interval = dur(changes > 0 ? 1300 : 800); holdTimer.restart()
     }
     function applyVoice() {
         var phase = ui.voicePhase
-        if (phase === 3 && ui.voiceOutcome === 3) { closeVoiceOrExit(true); return }   // 取消:直接离场,不显示文字
+        if (phase === 3 && ui.voiceOutcome === 3) { closeVoiceOrExit(true); return }   // Cancel: leave at once, without showing text
         if (phase === 1 || phase === 2) {
             if (vPhase === "verify" || vPhase === "done") resetVerify()
             vPhase = phase === 1 ? "listen" : "release"
@@ -573,7 +573,7 @@ Window {
             showVoice()
         } else if (phase === 3) {
             if (ui.voiceOutcome === 1) {
-                if (vPhase === "verify" || vPhase === "done") return      // 已经在校验或已经完成:不重播
+                if (vPhase === "verify" || vPhase === "done") return      // Already verifying or already done: do not replay
                 if (ui.voiceVerify !== "" && heard.length > 0) { startVerify(); return }
                 {
                     vPhase = "done"
@@ -591,11 +591,11 @@ Window {
             }
         }
     }
-    // 语音面板从 Scene 里消失:完成和失败的提示停留一会儿(定时器管),其余的离场。
+    // The voice panel has disappeared from the Scene: completed and failed notices stay a while (managed by a timer), the rest leave.
     function voiceGone() {
         if (!voiceShown) return
         if (ui.exitImmediate) { closeVoice(); return }
-        if (vPhase === "verify") return                       // 校验动画自己走完(finishVerify 起停留定时器)
+        if (vPhase === "verify") return                       // The verification animation finishes by itself (finishVerify starts the hold timer)
         if ((vPhase === "done" || vPhase === "fail") && holdTimer.running) return
         leaveVoice()
     }
@@ -621,9 +621,9 @@ Window {
     NumberAnimation { id: checkAnim; target: root; property: "checkProgress"; from: 0; to: 1; duration: root.dur(300); easing.type: Easing.OutCubic }
     FrameAnimation { running: root.voiceShown && !root.calm; onTriggered: root.t += frameTime }
 
-    // ---- 窗口 ----
+    // ---- Window ----
     readonly property bool noticeShown: ui.noticeVisible
-    // 窗口晚一拍再映射:显示的那一刻窗口大小和位置的绑定还没全部更新,按旧大小映射的 layer-shell 表面会被截成一条。
+    // The window maps one beat late: at the moment of showing, the size and position bindings are not all updated yet, and a layer-shell surface mapped at the old size would be cut into a strip.
     property bool mapped: false
     readonly property bool wantVisible: cardShown || voiceShown || noticeShown || multiShown
     onWantVisibleChanged: Qt.callLater(function () { root.mapped = root.wantVisible })
@@ -633,17 +633,17 @@ Window {
           : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
-    // 覆盖层模式(0 普通窗口,1 layer-shell,2 X11):不抢焦点、点击穿透。选择卡出现、对比面板里有通道已有文字、候选卡带分段条时例外:窗口接收鼠标,可以点选。
-    // X11 上再绕过窗口管理器,否则它会给窗口加边框、焦点和位置策略。layer-shell 的层和键盘交互在 C++ 薄壳里设。
+    // Overlay mode (0 normal window, 1 layer-shell, 2 X11): does not take focus, click-through. Exceptions: when the choice card appears, when a channel in the comparison panel already has text, or when the candidate card has a segment bar: the window receives mouse input so items can be clicked.
+    // On X11 it also bypasses the window manager, which would otherwise add borders, focus and placement policy. The layer-shell layer and keyboard interactivity are set in the C++ shell.
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
            | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !(root.multiShown && root.lanePickable) && !root.segMode ? Qt.WindowTransparentForInput : 0)
            | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode === 3 ? Qt.Tool : 0))
 
-    // ---- 摆放 ----
-    // 返回窗口左上角的全局逻辑坐标。
-    //   候选卡片:有光标,内容左缘在光标左缘左 6 像素,放在光标下方,放不下翻到上方;
-    //             没有光标但知道系统候选窗的位置(Wayland + KWin),跟着它;都夹进所在屏幕(留 8 像素边)。
-    //   语音胶囊:水平居中;垂直按回退位置:上中(默认,距顶 12% 屏高、至少 36 像素,向下生长)、中、下中(距底 36 像素,向上生长)。
+    // ---- Placement ----
+    // Returns the global logical coordinates of the window's top-left corner.
+    //   Candidate card: with a caret, the content's left edge is 6 px left of the caret's left edge, placed below the caret, and flipped above if it does not fit;
+    //             without a caret but knowing the system candidate window's position (Wayland + KWin), follow it; everything is clamped into the screen (8 px margin).
+    //   Voice capsule: horizontally centered; vertically by the fallback position: upper-middle (default, 12% of the screen height from the top and at least 36 px, grows downward), middle, lower-middle (36 px from the bottom, grows upward).
     function screenNamed(name) {
         const screens = Qt.application.screens
         for (let i = 0; i < screens.length; i++)
@@ -658,7 +658,7 @@ Window {
         }
         return null
     }
-    // 语音面板偏好的屏幕(设置里的屏幕偏好,选第一个连着的);没有偏好或都没连着是 null。
+    // The preferred screen for the voice panel (the screen preference in settings; the first connected one is chosen); null when there is no preference or none is connected.
     function preferredScreen() {
         if (ui.voiceScreens === "") return null
         const screens = Qt.application.screens
@@ -683,12 +683,12 @@ Window {
         const p = cardPlan()
         return Qt.point(Math.round(p.x) - shadowPad, Math.round(p.y) - shadowPad)
     }
-    // ---- 面板输入(分段条)时卡片不跟光标(决策 0046) ----
-    // 卡片本来摆在系统候选窗的位置上,候选窗又跟着应用里预编辑的光标走。面板输入的预编辑是汉字和字母混排,每个键光标都往右挪、
-    // 结果回来候选窗高度又变,KWin 就在光标上方和下方来回翻它(实测:每个键 y 在光标下方和上方之间翻两三次),卡片跟着翻。
-    // 面板输入时卡片是一块独立的输入区域,不读候选窗的位置,只取它在哪块屏幕上:放在这块屏的下半部分,左缘固定在按最大宽度居中的位置,
-    // 一段组合里不动。系统候选窗仍然画着、被透明化,只是不再决定卡片的位置。
-    // 试验:面板输入的卡片也跟光标(卡片大小已固定,看抖不抖)。为真时 cardPlan 不走 fixedPlan。
+    // ---- In panel input (segment bar) the card does not follow the caret (decision 0046) ----
+    // The card used to sit at the system candidate window's position, and that window follows the preedit caret in the application. Panel-input preedit mixes Chinese characters and letters, so the caret moves right on every key,
+    // and when the result returns the candidate window's height changes, so KWin flips it back and forth above and below the caret (measured: y flipped two or three times between below and above on each key), and the card flipped with it.
+    // In panel input the card is a separate input region: it does not read the candidate window's position, only which screen it is on. It goes in the lower half of that screen, with its left edge fixed at the position centered for the maximum width,
+    // and stays still within one composition. The system candidate window is still drawn, made transparent, but it no longer decides the card's position.
+    // Experiment: the panel-input card also follows the caret (the card size is now fixed, to see whether it jitters). When true, cardPlan does not use fixedPlan.
     readonly property bool panelFollowsCaret: true
     function fixedPlan(s) {
         const edge = 8
@@ -697,12 +697,12 @@ Window {
         return { x: x, y: Math.max(s.virtualY + edge, y), above: false }
     }
 
-    // 候选卡片的摆放:返回卡片(不含阴影边)左上角的全局坐标,以及卡片是不是在光标上方。
-    // 窗口是按整张卡片的最大高度开的,所以摆放只看 cardMaxH,不看当前有几行:
-    //   - 上下翻转的判断不随候选数、预编辑长短抖动(否则贴近屏幕下沿时每次按键都可能在光标上下跳一次);
-    //   - 卡片在光标上方时,卡片贴着窗口下沿(panel.y 里按动画中的高度算),窗口本身不动,只有卡片在窗口里长高或缩短。
-    // 面板输入跟光标,但一段组合里只在开头(入场的头半秒、系统候选窗的位置报到之前)跟,之后定住(锁定位置 latch):
-    // 实测内容一多,系统候选窗每个键都在光标上下翻、被屏幕边缘挤得横向跳,卡片跟着它每个键跳一次(靠屏幕边缘时最明显)。
+    // Candidate card placement: returns the global coordinates of the card's top-left corner (excluding the shadow margin), and whether the card is above the caret.
+    // The window is opened at the card's maximum height, so placement looks only at cardMaxH, not at the current number of rows:
+    //   - The flip decision does not jitter with the candidate count or preedit length (otherwise near the bottom edge of the screen it could jump above and below the caret on every key);
+    //   - When the card is above the caret, it sticks to the window's bottom edge (panel.y computes it from the animating height); the window itself does not move, only the card grows or shrinks inside it.
+    // Panel input follows the caret, but within one composition it follows only at the start (the first half second of entry, before the system candidate window's position is reported), and then holds still (position latch):
+    // Measured: with more content, the system candidate window flips above and below the caret on every key and jumps sideways when squeezed by the screen edge, and the card jumps with it on every key (most noticeable near the screen edge).
     property var latch: null
     property bool latchFrozen: false
     function updateLatch() {
@@ -711,7 +711,7 @@ Window {
         latch = livePlan
         if ((ui.caretKnown || ui.popupKnown) && !latchSettle.running) latchSettle.start()
     }
-    // 第一份位置报告到了之后再多跟 220 毫秒(头一两个键,候选窗还小、没被挤到翻来翻去;旧位置也来得及被新位置换掉),然后定住。
+    // After the first position report arrives, keep following for another 220 ms (the first one or two keys, while the candidate window is still small and not squeezed into flipping; the old position also has time to be replaced by the new one), then hold.
     Timer { id: latchSettle; interval: 220; onTriggered: root.latchFrozen = true }
     readonly property var livePlan: livePlanCalc()
     onLivePlanChanged: updateLatch()
@@ -725,7 +725,7 @@ Window {
         const ch = cardMaxH
         let px, py, s, above = false
         if (segMode && !panelFollowsCaret) {
-            // 面板输入:不跟光标(见 fixedPlan)。
+            // Panel input: does not follow the caret (see fixedPlan).
             const fs = screenNamed(ui.popupOutput) || screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screenAt(ui.popupX, ui.popupY) || screens[0]
             const f = fixedPlan(fs)
             return { x: clamp(f.x, fs.virtualX + edge, fs.virtualX + fs.width - cw - edge), y: clamp(f.y, fs.virtualY + edge, fs.virtualY + fs.height - ch - edge), above: false }
@@ -736,8 +736,8 @@ Window {
             py = ui.caretY + ui.caretH + 6
             if (py + ch > s.virtualY + s.height - edge) { py = ui.caretY - 6 - ch; above = true }
         } else if (ui.popupKnown) {
-            // KWin 把系统候选窗放在光标下方;下方放不下时放在上方。卡片比候选窗高(累计行、页脚),
-            // 所以先试 KWin 选的那一侧,放不下再试另一侧(光标高度没有报告,按 24 估计),最后夹进屏幕。
+            // KWin places the system candidate window below the caret; when there is no room below, above. The card is taller than the candidate window (cumulative line, footer),
+            // so try the side KWin chose first, then the other side if it does not fit (the caret height is not reported, so estimate 24), and finally clamp into the screen.
             s = screenNamed(ui.popupOutput) || screenAt(ui.popupX, ui.popupY) || screens[0]
             const popupBottom = ui.popupY + ui.popupH
             const flipped = popupBottom > s.virtualY + s.height - 56
@@ -754,7 +754,7 @@ Window {
             px = s.virtualX + (s.width - cw) / 2
             py = s.virtualY + s.height * 0.75 - ch / 2
         }
-        // 内容左缘在光标左缘左 6 像素(只在有光标或候选窗位置时),夹进屏幕。
+        // The content's left edge is 6 px left of the caret's left edge (only when there is a caret or candidate window position), clamped into the screen.
         if (ui.caretKnown || ui.popupKnown) px -= 6
         px = clamp(px, s.virtualX + edge, s.virtualX + s.width - cw - edge)
         py = clamp(py, s.virtualY + edge, s.virtualY + s.height - ch - edge)
@@ -762,11 +762,11 @@ Window {
     }
     readonly property bool placeAbove: cardShown && !voiceShown && cardPlan().above
     readonly property point target: targetPosition()
-    // 光标移动时窗口滑行(入场时不滑,减弱动效时不滑);语音胶囊不滑。
-    // 用赋值而不是绑定:绑定一旦被动画或赋值打断就不再跟随,所以每次 target 变了都显式写入。
+    // The window slides when the caret moves (no sliding on entry or with reduced motion); the voice capsule does not slide.
+    // Assign instead of binding: a binding stops following once an animation or assignment interrupts it, so write the value explicitly each time the target changes.
     property real wx: 0
     property real wy: 0
-    // 换屏幕时不滑行:滑行的中间位置会反复跨过屏幕边界,layer-shell 每次都要把表面收起再换输出,最后一次位置会丢。
+    // No sliding when changing screens: the intermediate positions would cross the screen boundary repeatedly, and layer-shell has to hide the surface and switch the output each time, so the final position would be lost.
     property bool slideOk: true
     function sameScreen(a, b) {
         const sa = screenAt(a.x + 1, a.y + 1), sb = screenAt(b.x + 1, b.y + 1)
@@ -775,8 +775,8 @@ Window {
     Behavior on wx { enabled: root.visible && root.slideOk && !root.calm && !root.entering && !root.voiceShown; NumberAnimation { duration: 150; easing.type: Easing.OutExpo } }
     Behavior on wy { enabled: root.visible && root.slideOk && !root.calm && !root.entering && !root.voiceShown; NumberAnimation { duration: 150; easing.type: Easing.OutExpo } }
     onTargetChanged: { slideOk = sameScreen(Qt.point(wx, wy), target); wx = target.x; wy = target.y }
-    // x 和 y 总是一起变:合并成一次 placeWindow,否则会出现"新 x、旧 y"的中间位置,
-    // 那个位置可能落在另一块屏幕上,layer-shell 先换输出,真正的位置就被盖掉了。
+    // x and y always change together: merge them into one placeWindow, otherwise there would be an intermediate position with "new x, old y",
+    // which may fall on another screen; layer-shell would switch the output first, and the real position would be overwritten.
     function place() { if (visible) ui.placeWindow(Math.round(wx), Math.round(wy)) }
     onWxChanged: Qt.callLater(place)
     onWyChanged: Qt.callLater(place)
@@ -806,7 +806,7 @@ Window {
         }
     }
 
-    // 快照:等动画基本落定再截图(语音的"完成"只停留 0.9 秒,不能等更久)。
+    // Snapshot: wait for the animations to mostly settle before capturing (the voice "done" state only stays 0.9 seconds, so it cannot wait longer).
     Timer {
         id: snapshotTimer
         interval: ui.snapshotDelay
@@ -818,12 +818,12 @@ Window {
         }
     }
 
-    // 软阴影:几层半透明圆角矩形叠出来。不用 MultiEffect,因为它需要着色器,
-    // 软件渲染(远程桌面、虚拟机、没有 GPU)下整块内容会消失。
+    // Soft shadow: built from several stacked semi-transparent rounded rectangles. Not MultiEffect, because it needs shaders,
+    // and under software rendering (remote desktop, virtual machines, no GPU) the whole content would disappear.
     component Shadow: Item {
         property real radiusOf: 16
         property real alphaEach: 0.05
-        property int layers: 5          // 层数和每层外扩的像素:语音面板用更多更薄的层,边缘落得更柔
+        property int layers: 5          // Layer count and per-layer outset in pixels: the voice panel uses more, thinner layers, so the edge falls off more softly
         property real step: 2
         anchors.fill: parent
         z: -1
@@ -840,13 +840,13 @@ Window {
         }
     }
 
-    // ================= 候选卡片 =================
+    // ================= Candidate card =================
     Rectangle {
         id: panel
         visible: root.cardShown && !root.voiceShown
         x: root.shadowPad
         y: root.shadowPad + (root.placeAbove ? root.cardMaxH - height : 0) + (1 - root.appear) * 14 + root.lift
-        width: root.panelW          // 初始绑定;之后由 onPanelWChanged 接管(变宽立即到位,变窄才缓动)
+        width: root.panelW          // Initial binding; afterwards onPanelWChanged takes over (widening applies at once, narrowing eases)
         height: root.panelH
         radius: 16
         color: root.pal.surface
@@ -862,7 +862,7 @@ Window {
 
         Shadow { radiusOf: 16; alphaEach: root.pal.dark ? 0.1 : 0.05 }
 
-        // 累计行:本轮已上屏的文字,然后是高亮候选加下划线(还没确认的部分);超过 2 行时最旧的一行向上滚出
+        // Cumulative line: text committed in this round, then the highlighted candidate with an underline (the part not yet confirmed); when there are more than 2 lines, the oldest one scrolls up and out
         Item {
             id: accView
             x: root.pad + 12
@@ -886,14 +886,14 @@ Window {
                 Behavior on y { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
             }
         }
-        Text {   // 量累计行的单行宽度:卡片按累计行要的宽度,封顶
+        Text {   // Measure the single-line width of the cumulative line: the card takes the width the cumulative line needs, capped
             id: accMeasure
             visible: false
             text: root.acc + root.pendingText
             font.family: root.pal.family
             font.pixelSize: Math.round(root.fs)
         }
-        Text {   // 量"空格"标签和"优选"标签的宽度:多后端时每行都给它们留位置,圆点的列才对得齐
+        Text {   // Measure the widths of the "空格" and "优选" labels: with multiple backends every row reserves room for them, so the dot columns line up
             id: spaceMeasure
             visible: false
             text: "空格"
@@ -910,7 +910,7 @@ Window {
             font.pixelSize: Math.round(root.fs * 0.52)
             font.weight: Font.Medium
         }
-        Rectangle {   // 这条线上方读累计行,下方是正在输入的
+        Rectangle {   // Above this line is the cumulative line; below is what is being typed
             x: root.pad + 12
             y: root.pad + root.accVpH + root.accGap / 2 - 0.5
             width: panel.width - (root.pad + 12) * 2
@@ -919,7 +919,7 @@ Window {
             visible: root.acc.length > 0 && !root.strip
         }
 
-        // 预编辑字母:每个新字母从下方升入,先染强调色再落回文字色
+        // Preedit letters: each new letter rises from below, first tinted with the accent color and then falling back to the text color
         Item {
             x: root.pad + 12
             y: root.pad + root.accBlock
@@ -956,7 +956,7 @@ Window {
                     }
                 }
             }
-            Rectangle {   // 光标:呼吸闪烁
+            Rectangle {   // Caret: breathing blink
                 x: preRow.width + 2
                 width: 2; height: Math.round(root.fs * 0.8) + 2
                 radius: 1
@@ -971,8 +971,8 @@ Window {
             }
         }
 
-        // 分段条:每一段一个小块,光标所在的高亮。已有结果的段显示选中的文字,还在等结果的显示拼音(淡一点、斜体)。
-        // 点一块把光标移到那一段,候选行换成它的。放不下时横向滚动,光标所在的段始终可见。
+        // Segment bar: one small block per segment, with the cursor's segment highlighted. Segments with a result show the selected text; segments still waiting show the pinyin (paler, italic).
+        // Clicking a block moves the cursor to that segment, and the candidate rows switch to its candidates. When it does not fit it scrolls horizontally; the segment under the cursor always stays visible.
         Item {
             id: segStrip
             x: root.pad + 12
@@ -1040,7 +1040,7 @@ Window {
             }
         }
 
-        // 高亮方块:一块在行间移动,所以移动有动画,下面的行不动
+        // Highlight block: one block that moves between rows, so the movement is animated while the rows below stay still
         Rectangle {
             id: hlBox
             objectName: "hlBox"
@@ -1055,7 +1055,7 @@ Window {
             Behavior on color { ColorAnimation { duration: root.dur(100) } }
         }
 
-        // 候选行:五个常驻的行,变了的候选原地换
+        // Candidate rows: five permanent rows; changed candidates are replaced in place
         Repeater {
             model: root.maxRows
             delegate: Item {
@@ -1065,20 +1065,20 @@ Window {
                 readonly property string label: active ? root.cands[index] : ""
                 readonly property bool hl: index === root.hlRow
                 readonly property bool picked: root.pickIdx === index
-                // 多后端:右侧依次是"优选"标签(只有第一页的第一项)、圆点矩阵、"空格"标签的位置(每行都留,矩阵的列才对齐)
+                // Multi-backend: on the right, in order, the "优选" label (only the first item of the first page), the dot matrix, and the position of the "空格" label (reserved on every row, so the matrix columns line up)
                 readonly property bool multi: root.hasSrc
-                // 候选文字很长时,尾部的控件按"优选标签 → 圆点矩阵 → 空格标签"的顺序依次让位,把宽度还给文字。
-                // 判断用卡片的最大行宽(定值),不用此刻的卡片宽度:卡片宽度在动画中,拿它判断会让控件随动画闪。
+                // When the candidate text is very long, the trailing controls give way in the order "优选 label → dot matrix → 空格 label", returning the width to the text.
+                // The decision uses the card's maximum row width (a fixed value), not the current card width: the card width is animating, and using it would make the controls flicker with the animation.
                 readonly property real availW: root.cardMaxW - root.pad * 2
-                readonly property real natW: Math.ceil(nat.advanceWidth)                          // 文字排成一行的宽度
-                readonly property real coreW: 12 + 24 + 10 + natW + 14                              // 数字徽标、文字和两侧留白
-                readonly property bool wrapped: coreW > availW                                      // 控件全收了一行还是放不下:换行
-                readonly property real wrapW: availW - 12 - 24 - 10 - 14                            // 换行时文字的宽度(定值,不随卡片宽度动画重排)
+                readonly property real natW: Math.ceil(nat.advanceWidth)                          // Width of the text laid out on one line
+                readonly property real coreW: 12 + 24 + 10 + natW + 14                              // Number badge, text and the margins on both sides
+                readonly property bool wrapped: coreW > availW                                      // Even with all controls gone the row does not fit: wrap
+                readonly property real wrapW: availW - 12 - 24 - 10 - 14                            // Text width when wrapped (a fixed value; does not re-layout with the card width animation)
                 readonly property real txtW: wrapped ? wrapW : Math.max(0, (matrixShown ? matrixX - 6 - (prefShown ? root.prefW + 8 : 0) : width - 14 - capReserve) - 46)
                 readonly property int lines: root.rowAlloc[index]
                 readonly property real capFullW: multi ? 12 + root.spaceCapW : (hl ? 12 + spaceCap.width : 0)
                 readonly property real matFullW: multi ? root.matrixW + 4 + 6 : 0
-                readonly property bool capShown: capFullW > 0 && coreW + capFullW <= availW        // 文字再长,"空格"提示也让出来
+                readonly property bool capShown: capFullW > 0 && coreW + capFullW <= availW        // However long the text, the "空格" hint also gives way
                 readonly property bool matrixShown: multi && capShown && coreW + capFullW + matFullW <= availW
                 readonly property bool prefShown: showPref && matrixShown && coreW + capFullW + matFullW + root.prefW + 8 <= availW
                 readonly property bool showPref: multi && index === 0 && root.pPref !== 0
@@ -1100,18 +1100,18 @@ Window {
                 onActiveChanged: { root.setWidth(index, active ? want : 0); root.setRowH(index, active ? height : 0); root.setNatLines(index, active ? Math.max(1, meas.lineCount) : 1) }
                 onHeightChanged: root.setRowH(index, active ? height : 0)
                 TextMetrics { id: nat; font: txt.font; text: row.label }
-                Text {   // 只用来量:同样的字、同样的宽,不限行数,看要排几行(不可见但照常排版)
+                Text {   // Used only for measuring: same text and width, no line limit, to see how many lines it needs (invisible but laid out as usual)
                     id: meas
                     opacity: 0
                     enabled: false
-                    width: row.wrapped ? row.wrapW : 100000      // 没换行的行一行就够,不跟着卡片宽度的动画量
+                    width: row.wrapped ? row.wrapW : 100000      // A row that does not wrap needs only one line; do not measure it along with the card width animation
                     text: row.label
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     font: txt.font
                     onLineCountChanged: root.setNatLines(row.index, row.active ? Math.max(1, lineCount) : 1)
                 }
-                // 只有原本是空的行(新一轮,或列表变长)播错开的入场;只是候选变了的行原地换,不淡出也不位移:
-                // 每次按键整张列表的文字都会换,任何淡入淡出叠在一起就是一次闪。
+                // Only rows that were empty before (a new round, or the list grew) play a staggered entry; rows whose candidates merely changed are replaced in place, with no fade-out or shift:
+                // On every key the text of the whole list changes, and any fade stacked on top would be one flash.
                 property bool hadLabel: false
                 onLabelChanged: {
                     var had = hadLabel
@@ -1135,20 +1135,20 @@ Window {
                     scale: row.picked ? 1.025 : 1
                     Behavior on scale { NumberAnimation { duration: root.dur(190); easing.type: Easing.OutBack } }
 
-                    MouseArea {   // 流式分段输入:点一行选它(同步组合的卡片点击穿透,收不到)
+                    MouseArea {   // Streaming segmented input: click a row to select it (a card in a synchronous composition is click-through and does not receive the click)
                         anchors.fill: parent
                         enabled: root.segMode && row.active && !root.candsStale
                         cursorShape: Qt.PointingHandCursor
                         onClicked: ui.candidatePick(row.index)
                     }
 
-                    Rectangle {   // 选中的行变实心
+                    Rectangle {   // The selected row becomes solid
                         anchors.fill: parent
                         radius: 11
                         visible: row.picked
                         color: root.pal.accent
                     }
-                    Rectangle {   // 数字徽标:高亮行是实心强调色,其他行只有数字
+                    Rectangle {   // Number badge: the highlighted row is a solid accent color; other rows show only the number
                         x: 12; width: 24; height: 24; radius: 8
                         y: (root.rowH - height) / 2
                         color: row.picked ? Qt.alpha(root.pal.onAccent, 0.22) : (row.hl ? root.pal.accent : "transparent")
@@ -1179,7 +1179,7 @@ Window {
                         color: row.picked ? root.pal.onAccent : (row.hl ? root.pal.hlText : root.pal.text)
                         Behavior on color { ColorAnimation { duration: root.dur(100) } }
                     }
-                    Rectangle {   // 优选:第一项为什么是它。主引擎的第一项是中性标签;多数引擎一致推翻了主引擎的第一项时用强调色
+                    Rectangle {   // Preferred: why the first item is the first item. The main engine's first item gets a neutral label; when a majority of engines disagree with the main engine's first item, the accent color is used
                         id: prefChip
                         visible: row.prefShown
                         x: txt.x + Math.min(row.natW, txt.width) + 8
@@ -1201,12 +1201,12 @@ Window {
                                  : (row.hl ? root.pal.hlText : root.pal.mute)
                         }
                     }
-                    Item {   // 圆点矩阵:每个配置的引擎一列。实心 = 它给出了这个候选;空心 = 它参与了但没有给出;短横 = 这一段里已退出
+                    Item {   // Dot matrix: one column per configured engine. Filled = it gave this candidate; hollow = it took part but did not give it; dash = it dropped out during this segment
                         id: matrix
                         visible: row.matrixShown
                         x: row.matrixX
                         width: root.matrixW; height: root.rowH
-                        Rectangle {   // 所有参与的引擎都给出了这个候选:一圈淡淡的强调色托底
+                        Rectangle {   // All participating engines gave this candidate: a faint accent-colored ring as the background
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width; height: root.dotD + 10; radius: height / 2
                             color: Qt.alpha(row.picked ? root.pal.onAccent : root.pal.accent, row.picked ? 0.22 : (row.hl ? 0.34 : 0.16))
@@ -1238,7 +1238,7 @@ Window {
                             }
                         }
                     }
-                    Rectangle {   // 空格会确认高亮的候选:在那一行上说明
+                    Rectangle {   // Space confirms the highlighted candidate: explained on that row
                         id: spaceCap
                         visible: row.hl && row.capShown
                         width: spaceText.implicitWidth + 14; height: 20; radius: 6
@@ -1261,8 +1261,8 @@ Window {
             }
         }
 
-        // 引擎条(多后端):每路一个芯片,顺序和圆点矩阵的列一致。高亮的候选由谁给出,谁的芯片就亮;
-        // 参与了但没给出它的变暗;这一段里已退出的画成虚线、标"退出"。引擎中途退出时,它的芯片抖一下。
+        // Engine strip (multi-backend): one chip per lane, in the same order as the dot matrix columns. Whichever engine gave the highlighted candidate has its chip lit;
+        // engines that took part but did not give it are dimmed; those that dropped out during this segment are drawn dashed and labelled "退出" (dropped out). When an engine drops out midway, its chip shakes.
         Row {
             id: chipsRow
             x: root.pad + 12
@@ -1278,8 +1278,8 @@ Window {
                     readonly property var lane: index < root.pLanes.length ? root.pLanes[index] : ({ id: "", name: "", color: "#9aa0a8", on: false })
                     readonly property bool lit: lane.on && root.supports(root.hlRow, lane.id)
                     readonly property color tone: root.dotTone(lane.color)
-                    property real shake: 0          // 退出时 1 降到 0
-                    property real pop: 1            // 重新加入时从 1.25 落回 1
+                    property real shake: 0          // On dropping out, goes from 1 down to 0
+                    property real pop: 1            // On rejoining, falls from 1.25 back to 1
                     readonly property bool named: index < root.chipNamed.length && root.chipNamed[index]
                     width: named ? root.chipFullW(index) : root.chipDotW
                     height: 20
@@ -1296,7 +1296,7 @@ Window {
                     }
                     NumberAnimation { id: shakeAnim; target: chip; property: "shake"; from: 1; to: 0; duration: 460; easing.type: Easing.OutCubic }
                     NumberAnimation { id: popAnim; target: chip; property: "pop"; from: 1.25; to: 1; duration: 360; easing.type: Easing.OutBack }
-                    Rectangle {   // 亮的芯片带一层这个引擎颜色的托底;退出的是虚线框
+                    Rectangle {   // A lit chip has a background tint in the engine's color; a dropped-out one has a dashed frame
                         anchors.fill: parent
                         radius: height / 2
                         color: Qt.alpha(chip.tone, chip.lit ? 0.2 : 0)
@@ -1311,7 +1311,7 @@ Window {
                         color: chip.lane.on ? chip.tone : "transparent"
                         border.width: chip.lane.on ? 0 : 1.5
                         border.color: Qt.alpha(root.pal.mute, 0.7)
-                        opacity: !chip.lane.on || chip.lit ? 1 : 0.55     // 只淡化圆点;文字保持对比度
+                        opacity: !chip.lane.on || chip.lit ? 1 : 0.55     // Only the dot is faded; the text keeps its contrast
                         Behavior on opacity { NumberAnimation { duration: root.dur(140); easing.type: Easing.OutCubic } }
                     }
                     Text {
@@ -1330,7 +1330,7 @@ Window {
                 }
             }
         }
-        // 页码,只有多页时显示
+        // Page number, shown only when there are multiple pages
         Text {
             id: pageLabel
             visible: root.pageTotal > 1 && !root.strip
@@ -1346,7 +1346,7 @@ Window {
         }
     }
 
-    // ================= 语音胶囊 =================
+    // ================= Voice capsule =================
     Rectangle {
         id: capsule
         visible: root.voiceShown && !root.multiShown
@@ -1354,7 +1354,7 @@ Window {
         height: root.capH
         radius: Math.min(height / 2, root.big ? 28 : 26)
         color: root.ink
-        // 上中:窗口里贴着上沿(阴影边之下),向下生长;中:居中;下中:贴着下沿,向上生长。
+        // Upper-middle: sits against the top edge inside the window (below the shadow margin), grows downward; middle: centered; lower-middle: sits against the bottom edge, grows upward.
         x: (root.width - width) / 2 + Math.sin(root.shake * 28) * 7 * root.shake
         y: root.voicePlace === 2 ? (root.voiceBoxH + 2 * root.vpad - height) / 2
          : root.voicePlace === 3 ? root.voiceBoxH + root.vpad - height + (1 - Math.min(root.vAppear, 1)) * 18
@@ -1369,7 +1369,7 @@ Window {
         Behavior on width { enabled: root.voiceShown && !root.calm; SpringAnimation { spring: 4.2; damping: 0.36; epsilon: 0.4 } }
         Behavior on height { enabled: root.voiceShown && !root.calm; NumberAnimation { duration: root.dur(260); easing.type: Easing.OutCubic } }
 
-        // 录音圆点:两圈光环向外扩散;识别时变淡呼吸;成功时被对勾取代
+        // Recording dot: two halo rings spread outward; while recognizing it fades and breathes; on success it is replaced by a check mark
         Item {
             id: orb
             x: 20; width: 20; height: 20
@@ -1407,7 +1407,7 @@ Window {
                 Behavior on color { ColorAnimation { duration: root.dur(200) } }
                 Behavior on scale { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutBack } }
             }
-            // 完成:描边画出的对勾,加一圈离开圆点的环
+            // Done: a check mark drawn as a stroke, plus a ring leaving the dot
             Canvas {
                 id: check
                 objectName: "check"
@@ -1441,7 +1441,7 @@ Window {
             }
         }
 
-        // 条形:录音时随音量(和识别文字的更新)跳动,识别时一束光从左到右扫过
+        // Bars: while recording they jump with the volume (and updates to the recognized text); while recognizing, a beam of light sweeps from left to right
         Item {
             id: bars
             x: 20 + 20 + 12
@@ -1469,15 +1469,15 @@ Window {
             }
         }
 
-        // 状态文字,或说话时的实时文字(最新的字留在视野里)
+        // Status text, or live text while speaking (the newest characters stay in view)
         Text {
             id: label
             x: 20 + 20 + 12 + (root.barsW + 14) * root.barsShown
             width: root.labelW + 2
             y: (root.headH - height) / 2
             text: root.verifying && root.showText && !root.big ? root.verifyHtml : root.labelText
-            // 小胶囊要从左省略,所以用样式文本:它能染色但画不出删除线(富文本能画删除线却不能省略)。
-            // 台阶的小胶囊也是这条路;被替换的草稿字在这里只有琥珀色,卡片(medium、large)里有删除线。
+            // The small capsule needs to elide from the left, so it uses styled text: it can tint but cannot draw a strikethrough (rich text can draw strikethrough but cannot elide).
+            // Taijie's small capsule also takes this path; replaced draft characters here are only amber, while the card (medium, large) has the strikethrough.
             textFormat: root.verifying && root.showText && !root.big ? Text.StyledText : Text.PlainText
             elide: Text.ElideLeft
             maximumLineCount: 1
@@ -1489,7 +1489,7 @@ Window {
             Behavior on color { ColorAnimation { duration: root.dur(180) } }
         }
 
-        // 大档位:文字展开成卡片,最多 maxLines 行,更早的行向上滚出
+        // Large tier: the text expands into the card, at most maxLines lines; earlier lines scroll up and out
         Item {
             x: root.cardPad
             y: root.headH - 4
@@ -1513,7 +1513,7 @@ Window {
             }
         }
 
-        // 校验:一束柔光扫过草稿,然后改动落下(减弱动效时不画)
+        // Verification: a soft beam sweeps over the draft, then the changes land (not drawn with reduced motion)
         Item {
             id: scan
             objectName: "scan"
@@ -1525,7 +1525,7 @@ Window {
             visible: root.verifying && !root.calm && root.vp < root.sweepEnd
             Rectangle {
                 width: 84; height: parent.height
-                opacity: Math.min(1, root.sweepP / 0.2) * Math.min(1, (1 - root.sweepP) / 0.3)   // 两端都不出现硬边
+                opacity: Math.min(1, root.sweepP / 0.2) * Math.min(1, (1 - root.sweepP) / 0.3)   // No hard edge appears at either end
                 x: -width + (parent.width + width) * (1 - Math.pow(1 - root.sweepP, 2))
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -1548,10 +1548,10 @@ Window {
         transformOrigin: capsule.transformOrigin
     }
 
-    // ================= 多引擎:每个引擎一条通道,或结果不一致时的选择卡 =================
-    // 版式、尺寸、配色、动效照台阶 taijie-voice-hud 的双引擎卡片(HUD 的 dualCol、RECORD_STRIP、CHOICE_QML)移植。
-    // 数据来自 ui.voiceLanes(通道,JSON 数组)、ui.voiceChoice(选择卡,JSON 对象)、ui.voiceRecord(选中率条,JSON 数组),
-    // 由 Rust 一侧从 Scene 算出(view.rs)。单引擎时三者都是空的:这一段不出现,胶囊照旧。选择卡取代通道视图。
+    // ================= Multi-engine: one channel per engine, or the choice card when results disagree =================
+    // Layout, size, colors and animation are ported from Taijie's taijie-voice-hud two-engine cards (the HUD's dualCol, RECORD_STRIP, CHOICE_QML).
+    // Data comes from ui.voiceLanes (channels, JSON array), ui.voiceChoice (choice card, JSON object) and ui.voiceRecord (selection rate strip, JSON array),
+    // computed on the Rust side from the Scene (view.rs). With a single engine all three are empty: this section does not appear and the capsule stays as it is. The choice card replaces the channel view.
     function parseList(s) { if (s === "") return []; try { return JSON.parse(s) } catch (e) { return [] } }
     readonly property var laneList: parseList(ui.voiceLanes)
     readonly property var recordList: parseList(ui.voiceRecord)
@@ -1562,8 +1562,8 @@ Window {
     readonly property bool choiceOn: choiceData !== null
     readonly property var litIds: (choiceOn && choiceData.rows.length > 0) ? choiceData.rows[clampHl(choiceData.highlight)].ids : []
     readonly property bool laneOn: !choiceOn && laneList.length >= 2
-    // 识别还在进行时,对比面板里有一路已经有文字:这一路能点,点了立即选用它此刻的文字(前端转成 SpeechChoose PICK_LANE)。
-    // 这时窗口要接收鼠标,否则点击会穿到下面的应用,应用重置输入框,整句语音被取消。没有文字的通道点不了,所以全都没有文字时仍然穿透。
+    // While recognition is still going on, when a lane in the comparison panel already has text: that lane is clickable, and clicking it selects its current text at once (the frontend turns it into SpeechChoose PICK_LANE).
+    // Then the window must receive mouse input, otherwise the click would pass through to the app below, the app would reset its input box, and the whole voice utterance would be cancelled. A lane without text cannot be clicked, so when none has text it still passes through.
     function laneCanPick(l) { return l.state !== "failed" && l.state !== "no_speech" && cellsText(laneMarks(l.marks)).length > 0 }
     readonly property bool lanePickable: {
         if (!laneOn) return false
@@ -1571,21 +1571,21 @@ Window {
         return false
     }
     readonly property bool multiWanted: ui.voiceVisible && (choiceOn || laneOn)
-    property bool multiShown: false             // 面板还在屏幕上(含离场动画)
-    property real mAppear: 0                    // 入场弹簧 / 离场淡出
-    property real mEnergy: 0                    // 通道的文字一动就踢到 1,再衰减:驱动标题行的条形
-    property real emph: 1                       // 选择卡上改动的字亮到几成(卡片出来后才亮起)
-    // 多数一致时选择卡折叠成一行(决策 0027):用户一动方向键、或点了票数条,就展开成各项;展开后不再折回去。
+    property bool multiShown: false             // The panel is still on screen (including the exit animation)
+    property real mAppear: 0                    // Entry spring / exit fade
+    property real mEnergy: 0                    // Kicked to 1 whenever a channel's text changes, then decays; drives the bars in the title row
+    property real emph: 1                       // How bright the changed characters on the choice card get (they light up after the card appears)
+    // When the majority agree, the choice card folds into one line (decision 0027): as soon as the user presses an arrow key or clicks the vote bar, it expands into the items; once expanded it does not fold back.
     property bool engaged: false
     readonly property bool compact: choiceOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
     readonly property real compactBarH: compact ? 26 : 0
-    property bool focusDiffs: true              // 选择卡:先看改动周围(折叠),还是全文
-    property var rowOverrides: ({})             // 每一行自己的覆盖
-    property real cdLeft: 0                     // 倒计时剩余毫秒(界面自己的时钟)
-    property real cdAt: 0                       // 收到这个选择 Scene 的本地时刻(Date.now)
+    property bool focusDiffs: true              // Choice card: show the surroundings of the changes first (folded), or the full text
+    property var rowOverrides: ({})             // Each row's own override
+    property real cdLeft: 0                     // Countdown remaining in milliseconds (the UI's own clock)
+    property real cdAt: 0                       // Local time when this choice Scene was received (Date.now)
     readonly property bool counting: multiShown && choiceOn && choiceData.cdTotal > 0
 
-    // ---- 尺寸(随档位,台阶的数) ----
+    // ---- Sizes (per tier, Taijie's numbers) ----
     readonly property real laneTxtPx: [16, 22, 28][sizeIdx]
     readonly property real laneNamePx: [13, 15, 17][sizeIdx]
     readonly property real laneBadgePx: [12, 13, 14][sizeIdx]
@@ -1603,19 +1603,19 @@ Window {
         for (var i = 0; i < choiceData.rows.length; ++i) if (choiceData.rows[i].ids.length > 1) return true
         return false
     }
-    // 选择卡按对齐的差异列取宽:每处改动和它周围留下的字并排放,宽度从档位的宽度长到 maxCardW。放不下的行改成换行的全文。
-    property bool isLong: false                 // 文字太长,没有对齐的列
-    property var slotLevels: []                 // 每一档折叠的列宽(recomputeSlots 量;档位见 diff.rs 的 FOLD_LEVELS,从宽到紧)
-    property var cellKinds: []                  // 每行每列:改动的格子在各路里是多数(0)、持平(1)还是个别(2)
+    // The choice card takes its width from the aligned diff columns: each change sits beside the characters left around it, and the width grows from the tier width to maxCardW. Rows that do not fit switch to wrapped full text.
+    property bool isLong: false                 // Text too long; no aligned columns
+    property var slotLevels: []                 // Column widths for each folding level (measured by recomputeSlots; the levels are FOLD_LEVELS in diff.rs, from wide to tight)
+    property var cellKinds: []                  // Per row and column: whether the changed cell is the majority (0), tied (1) or an outlier (2) among the lanes
     function chromeW(folded) { return 2 * cardPad + 24 + laneLeftW + 12 + (folded ? 48 : 0) }
-    // 挑第一个放得下的折叠档:各路始终是一行,改动竖着对齐。都放不下才用第 0 档,那时各行退回换行的全文。
+    // Pick the first folding level that fits: each lane stays on one line and the changes line up vertically. Only if none fits is level 0 used, and then the rows fall back to wrapped full text.
     readonly property int foldLevel: {
         for (var l = 0; l < slotLevels.length; ++l)
             if (slotLevels[l].total <= maxCardW - chromeW(slotLevels[l].folded)) return l
         return 0
     }
     readonly property var slotInfo: slotLevels.length > foldLevel ? slotLevels[foldLevel] : ({ w: [], off: [], total: 0, diff: [], folded: false })
-    readonly property bool hasFolded: slotInfo.folded === true   // 有行折叠了没改动的部分
+    readonly property bool hasFolded: slotInfo.folded === true   // Some row has folded away its unchanged parts
     readonly property bool aligned: choiceOn && choiceData.aligned && slotInfo.w.length > 0
     readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
     readonly property real alignedTextW: Math.max(80, multiW - 2 * cardPad - 24 - laneLeftW - 12 - (hasFolded ? 48 : 0))
@@ -1625,7 +1625,7 @@ Window {
         : baseCardW
     readonly property real maxBodyH: Math.max(220, Math.min(Screen.height - 2 * vpad - 24, Math.round(Screen.height * 0.78)) - headH - 48 - recordBlockH)
     readonly property real perRowMaxH: choiceOn ? Math.max(56, Math.floor((maxBodyH - (choiceData.rows.length - 1) * laneGap) / choiceData.rows.length)) : 56
-    // 阅读条:折叠的差异列只剩碎片,当前高亮的那一路整句写在各行下面(那一行自己展开成全文时不重复)
+    // Reading bar: the folded diff columns are only fragments, so the full sentence of the currently highlighted lane is written under the rows (not repeated for a row that is itself expanded to full text)
     readonly property int pickRow: choiceOn ? clampHl(choiceData.highlight) : 0
     readonly property bool readOn: choiceOn && !compact && alignedFits && hasFolded && !isRowFull(pickRow)
     readonly property real readBlockH: readOn ? readStrip.height + laneGap : 0
@@ -1649,17 +1649,17 @@ Window {
         return s === "listen" ? "聆听" : s === "recognizing" ? "识别" : s === "ready" ? "就绪"
              : s === "no_speech" ? "没听清" : s === "failed" ? "不可用" : s
     }
-    // 琥珀留给"这几路读得不同",所以还在工作的通道用纸色
+    // Amber is reserved for "these lanes read differently", so channels still working use the paper color
     function laneBadgeColor(s) { return s === "ready" ? good : s === "listen" ? live : (s === "failed" || s === "no_speech") ? vmute : paper }
     function laneHint(s) { return s === "no_speech" ? "没听清" : s === "failed" ? "这一路暂不可用" : "…" }
     function surfaceTint(c, a) { return Qt.rgba(ink.r + (c.r - ink.r) * a, ink.g + (c.g - ink.g) * a, ink.b + (c.b - ink.b) * a, 1) }
-    // 向纸色退后一步,让眼睛落在改动上(台阶的 dimmed)
+    // Step back toward the paper color so the eye lands on the changes (Taijie's dimmed)
     function dimmed(f) { return Qt.rgba(paper.r + (ink.r - paper.r) * 0.4 * f, paper.g + (ink.g - paper.g) * 0.4 * f, paper.b + (ink.b - paper.b) * 0.4 * f, 1) }
     function cellsText(cells) { var o = ""; for (var i = 0; i < cells.length; ++i) o += cells[i][1]; return o }
     function cellsHaveDiff(cells) { for (var i = 0; i < cells.length; ++i) if (cells[i][0] === "d") return true; return false }
-    // 一段文字的标注:marks 是 [[文字, "s"|"d"], ...];改动的字琥珀色加下划线。dim 为 0 到 1:没改动的字退后几成。
-    // 选择卡再传 kinds(每个格子是多数 0、持平 1、个别 2):多数的改动字淡一档不划线,个别的最亮,
-    // bg 为真时改动的字还垫一层底色(换行的全文里没有格子的底,靠它一眼找到)。
+    // Annotation for a piece of text: marks is [["text", "s"|"d"], ...]; changed characters are amber with an underline. dim goes from 0 to 1: unchanged characters step back by that amount.
+    // The choice card also passes kinds (each cell is majority 0, tied 1, or outlier 2): majority changed characters are one step paler and not underlined; outliers are the brightest,
+    // and when bg is true, changed characters also get a background tint (wrapped full text has no cell backgrounds, so this makes them easy to spot).
     function diffSpan(body, e, kind, bg) {
         var css = "color:" + tint(warn, e * (kind === 0 ? 0.6 : (kind === 1 ? 0.88 : 1))) + ";font-weight:" + (kind === 0 ? 500 : 600)
         if (kind !== 0) css += ";text-decoration:underline"
@@ -1677,9 +1677,9 @@ Window {
         }
         return out
     }
-    // 通道的标注是 [文字, "s"|"d"],选择卡的格子是 ["s"|"d", 文字]:统一成后者
+    // A channel's annotation is [text, "s"|"d"], while a choice card cell is ["s"|"d", text]: normalize to the latter
     function laneMarks(segs) { var o = []; for (var i = 0; i < segs.length; ++i) o.push([segs[i][1], segs[i][0]]); return o }
-    // 合并的项把几个引擎的颜色按列铺开:每个引擎占一列,列与列之间平滑过渡(台阶的 columnPos 和 columnColor)
+    // A merged item spreads several engines' colors across columns: each engine takes one column, with smooth transitions between columns (Taijie's columnPos and columnColor)
     function columnPos(n0, idx) {
         var n = Math.min(n0, 5)
         if (n <= 1) return idx === 0 ? 0 : 1
@@ -1697,7 +1697,7 @@ Window {
     }
     function namesHtml(names, colors) {
         var parts = []
-        var shown = names.length > 3 ? 2 : names.length     // 十个引擎说同一句时,名字列放不下:前两个加"等 N 路"
+        var shown = names.length > 3 ? 2 : names.length     // With ten engines saying the same sentence, the name column does not fit: the first two get "等 N 路" (N more lanes) appended
         for (var i = 0; i < shown; ++i)
             parts.push('<span style="color:' + (colors[i] || "#9aa0a8") + '">' + esc(names[i]) + '</span>')
         var out = parts.join('<span style="color:' + vmute + '"> + </span>')
@@ -1707,14 +1707,14 @@ Window {
     function isRowFull(i) { var ov = rowOverrides[i]; return ov === undefined ? !focusDiffs : !!ov }
     function toggleRowFull(i) { var f = Object.assign({}, rowOverrides); f[i] = !isRowFull(i); rowOverrides = f }
     function resetFull() { focusDiffs = true; rowOverrides = ({}); engaged = false }
-    // 用户动了高亮(不在 Gateway 默认选的那一项上):说明他想看别的,选择卡展开
+    // The user moved the highlight (off the item the Gateway picked by default): they want to see something else, so the choice card expands
     function noteEngaged() { if (choiceOn && choiceData.highlight !== choiceData.autoIndex) engaged = true }
     TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
     function foldOf(row) { var f = row.folds; return (f && f.length > foldLevel) ? f[foldLevel] : row.fold }
     function rowKinds(r) { return cellKinds[r] || [] }
     function kindAt(r, c) { var k = cellKinds[r]; return (k && k[c] !== undefined) ? k[c] : 2 }
     function normCell(t) { return t.toLowerCase().replace(/[\s,.;:!?，。、；：！？]/g, "") }
-    // 某一档折叠:每一列的宽度(取各行里最宽的)、列的起点、总宽;哪些列是改动列
+    // One folding level: each column's width (the widest across rows), the column start positions, the total width; which columns are change columns
     function measureLevel(d, level, nCols) {
         var folded = false, widths = [], diffs = []
         for (var r = 0; r < d.rows.length; ++r) {
@@ -1742,7 +1742,7 @@ Window {
         for (var j = 0; j < widths.length; ++j) { offsets.push(cur); cur += widths[j] + (j + 1 < widths.length ? 4 : 0) }
         return { w: widths, off: offsets, total: cur, diff: diffs, folded: folded }
     }
-    // 每个改动的格子在各路里是多数、持平还是个别:两路时两个都是个别;三路以上,最多人一致的是多数,和它平手的是持平,其余是个别
+    // Whether each changed cell is the majority, tied or an outlier among the lanes: with two lanes both are outliers; with three or more, the most common reading is the majority, one tied with it is tied, and the rest are outliers
     function computeKinds(d, nCols) {
         var kinds = []
         for (var r = 0; r < d.rows.length; ++r) kinds.push([])
@@ -1795,7 +1795,7 @@ Window {
     SpringAnimation { id: mEnter; target: root; property: "mAppear"; to: 1; spring: 3.4; damping: 0.26; epsilon: 0.002; modulus: 0 }
     NumberAnimation { id: mExit; target: root; property: "mAppear"; to: 0; duration: root.dur(220); easing.type: Easing.InCubic; onStopped: if (root.mAppear <= 0.001) root.closeMulti() }
     NumberAnimation { id: mEnergyAnim; target: root; property: "mEnergy"; to: 0; duration: root.dur(900); easing.type: Easing.OutCubic }
-    // 选择卡出来时,字先在原处,改动过 140 毫秒后才亮起
+    // When the choice card appears, the text stays in place first, and the changes light up only after 140 ms
     SequentialAnimation {
         id: emphAnim
         PauseAnimation { duration: 140 }
@@ -1808,7 +1808,7 @@ Window {
             if (!calm) emphAnim.restart()
         } else { emphAnim.stop(); emph = 1 }
     }
-    // 有通道或选择卡的 Scene 到了:面板入场(已在屏上就不重播),并按这个 Scene 更新倒计时。
+    // A Scene with channels or a choice card arrives: the panel enters (not replayed if already on screen), and the countdown is updated from this Scene.
     function applyMulti() {
         mExit.stop()
         if (!multiShown) { multiShown = true; mAppear = 0 }
@@ -1816,7 +1816,7 @@ Window {
         else if (mAppear < 0.999 && !mEnter.running) mEnter.restart()
         syncChoiceClock()
     }
-    // 没有通道也没有选择卡了:取消、没听到、或已经选定。取消和完成立刻收起(完成后语音胶囊接着显示结果)。
+    // No channels and no choice card any more: cancelled, nothing heard, or already chosen. Cancel and completion hide at once (after completion the voice capsule goes on showing the result).
     function leaveMulti() {
         if (!multiShown) return
         if (ui.exitImmediate || ui.voicePhase === 3) { closeMulti(); return }
@@ -1825,7 +1825,7 @@ Window {
     }
     function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; resetFull(); cdLeft = 0 }
 
-    // 沿着通道边框跑的一段光:只在边上,不进表面,中间的字保持安静的底色(台阶的 EdgeLight)
+    // A light running along the channel border: only on the edge, not into the surface; the characters in the middle keep a quiet background (Taijie's EdgeLight)
     component EdgeLight: Canvas {
         id: el
         property color hue: "white"
@@ -1860,13 +1860,13 @@ Window {
         }
     }
 
-    // 选中率条:标题行和通道之间,每个引擎一格,近 90 天它的文字被你选中的比例(数字和各自的 0 到 100% 的条)和次数。
-    // 没有记录的引擎写"无记录",不写 0%。选择卡上,高亮那一行的引擎读得最亮、带选中的绿色,别的退后,
-    // 卡上没有文字的引擎变暗:移动高亮就看得出是谁的记录。
+    // Selection rate strip: between the title row and the channels, one cell per engine, showing the share of its text you picked over the last 90 days (the number and a 0 to 100% bar) and the count.
+    // An engine without records reads "无记录" (no records), not 0%. On the choice card, the engine of the highlighted row reads brightest with the selected green, and the others step back,
+    // and engines without text on the card are dimmed: moving the highlight shows whose record it is.
     component RecordStrip: Item {
         id: strip
-        property var lit: null            // 选择卡:高亮那一行的引擎 id 列表;通道视图为 null
-        property bool fillAnim: true      // 条从 0 长到位(只在通道视图)
+        property var lit: null            // Choice card: the list of engine ids for the highlighted row; null in the channel view
+        property bool fillAnim: true      // The bar grows from 0 into place (only in the channel view)
         readonly property var cells: root.recordList
         readonly property int n: cells.length
         readonly property real capW: 52
@@ -1929,7 +1929,7 @@ Window {
                     color: cell.hue
                     font.family: root.pal.family; font.pixelSize: root.laneBadgePx; font.weight: Font.Medium
                 }
-                Text {   // 被选中的次数:名字旁边放得下才显示
+                Text {   // Times picked: shown only when it fits beside the name
                     id: cellCount
                     objectName: "recordCount"
                     anchors.right: parent.right
@@ -1999,8 +1999,8 @@ Window {
         Accessible.role: Accessible.StaticText
         Accessible.name: root.choiceOn ? "选择更合适的语音结果，" + root.diffLabel : "语音输入：" + root.laneStatusText
 
-        // ---------- 标题行:通道视图 ----------
-        // 录音圆点:两圈光环向外扩散;识别时变淡呼吸
+        // ---------- Title row: channel view ----------
+        // Recording dot: two halo rings spread outward; while recognizing it fades and breathes
         Item {
             id: mOrb
             visible: !root.choiceOn
@@ -2040,7 +2040,7 @@ Window {
                 Behavior on scale { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutBack } }
             }
         }
-        // 条形:聆听时随文字更新和音量跳动,识别时一束光从左到右扫过
+        // Bars: while listening they jump with text updates and volume; while recognizing, a beam of light sweeps from left to right
         Item {
             id: mBars
             visible: !root.choiceOn
@@ -2076,7 +2076,7 @@ Window {
             color: root.vmute
             font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium; font.letterSpacing: 0.6
         }
-        Text {   // 有的通道已就绪、别的还在工作:进度
+        Text {   // Some channels are ready and others still working: progress
             visible: root.laneOn && root.readyLanes > 0 && root.readyLanes < root.laneList.length
             x: multi.width - 24 - width
             y: (root.headH - height) / 2
@@ -2085,8 +2085,8 @@ Window {
             font.family: root.pal.family; font.pixelSize: 12
         }
 
-        // ---------- 标题行:选择卡 ----------
-        Rectangle {   // 圆点还在聆听的位置,现在在等一个回答
+        // ---------- Title row: choice card ----------
+        Rectangle {   // The dot is where listening was, now waiting for an answer
             visible: root.choiceOn
             x: 20 + 5; y: (root.headH - height) / 2
             width: 10; height: 10; radius: 5
@@ -2111,7 +2111,7 @@ Window {
             color: root.warn
             font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Medium
         }
-        Rectangle {   // 剩余时间:标题行下面一条细条,向右缩短
+        Rectangle {   // Time left: a thin bar below the title row, shrinking to the right
             objectName: "choiceAutoBar"
             x: root.cardPad
             y: root.headH - 3
@@ -2127,7 +2127,7 @@ Window {
             anchors.rightMargin: root.cardPad
             y: (root.headH - height) / 2
             spacing: 10
-            Rectangle {   // 行里显示哪种文字:两态开关,两个态都写出来,当前的亮着
+            Rectangle {   // Which text the rows show: a two-state switch; both states are written out, and the current one is lit
                 objectName: "choiceFocusToggle"
                 visible: root.hasFolded && !root.compact
                 width: segFocus.implicitWidth + segFull.implicitWidth + 2 * 14 + 6
@@ -2140,7 +2140,7 @@ Window {
                 Behavior on color { ColorAnimation { duration: root.dur(120) } }
                 Accessible.role: Accessible.Button
                 Accessible.name: root.focusDiffs ? "当前为差异聚焦，点击展开完整全文" : "当前为完整全文，点击切换差异聚焦"
-                Rectangle {   // 亮着的那一半
+                Rectangle {   // The lit half
                     x: 3 + (root.focusDiffs ? 0 : segFocus.implicitWidth + 14)
                     y: 3
                     width: (root.focusDiffs ? segFocus.implicitWidth : segFull.implicitWidth) + 14
@@ -2183,7 +2183,7 @@ Window {
             }
         }
 
-        // ---------- 选中率条(通道视图和选择卡各有一条,位置相同) ----------
+        // ---------- Selection rate strip (one each in the channel view and the choice card, same position) ----------
         RecordStrip {
             id: mRecord
             x: root.cardPad
@@ -2193,7 +2193,7 @@ Window {
             fillAnim: !root.choiceOn
         }
 
-        // ---------- 通道视图:每个引擎一条横向的行 ----------
+        // ---------- Channel view: one horizontal row per engine ----------
         Column {
             id: liveCol
             visible: root.laneOn
@@ -2216,12 +2216,12 @@ Window {
                     readonly property bool dormant: st === "failed" || st === "no_speech"
                     readonly property string plain: root.cellsText(marks)
                     readonly property real textW: width - 2 * 12 - root.laneLeftW - 12
-                    // 富文本的高度比行数乘行高多一点点(几个像素):按行数算,免得总比视口高一截、顶上白白多一道渐隐
+                    // The rich text is a few pixels taller than lines times line height: compute by line count, so it is not always taller than the viewport and a useless fade appears at the top
                     readonly property real textH: Math.max(1, Math.min(root.laneMaxLines, Math.round(ltxt.contentHeight / root.laneLineH))) * root.laneLineH
                     readonly property real tintAlpha: ready ? 0.17 : (dormant ? 0.045 : 0.13)
                     readonly property color surfaceTone: root.surfaceTint(laneColor, tintAlpha)
-                    // 颜色只在边框上活着:引擎在听时一段光沿着边跑(识别时更快),每来一个字胀一下,就绪时跑一遍然后歇着。
-                    property real en: 0               // 这条通道的文字一动就踢到 1,再衰减
+                    // The color lives only on the border: while the engine listens, a light runs along the edge (faster when recognizing), each new character makes it swell, and when ready it runs once and rests.
+                    property real en: 0               // This channel's text: kicked to 1 whenever it changes, then decays
                     property real phase: index * 0.6
                     property real settle: 1
                     readonly property real sweep: ready ? (settle < 1 ? -0.45 + 1.9 * settle : 3) : (phase % 1.9) - 0.45
@@ -2256,7 +2256,7 @@ Window {
                     Accessible.name: modelData.name + root.laneBadge(st) + (plain.length ? "：" + plain : "")
                     Accessible.onPressAction: if (pickable) ui.lanePick(index)
 
-                    // 整行可点:点击即选用这一路此刻的文字(识别还在进行时;前端转成 SpeechChoose PICK_LANE)。没有文字的通道点不了。
+                    // The whole row is clickable: a click selects this lane's current text (while recognition is still going; the frontend turns it into SpeechChoose PICK_LANE). A channel with no text cannot be clicked.
                     Rectangle {
                         anchors.fill: parent
                         radius: parent.radius
@@ -2319,7 +2319,7 @@ Window {
                                         opacity: root.calm ? 0.7 : 0.25 + 0.75 * Math.max(0, Math.sin(root.t * 4.5 - index * 0.9))
                                     }
                                 }
-                                Canvas {   // 就绪:描边画出的对勾
+                                Canvas {   // Ready: a check mark drawn as a stroke
                                     visible: lane.st === "ready"
                                     width: 14; height: 14
                                     anchors.verticalCenter: parent.verticalCenter
@@ -2354,7 +2354,7 @@ Window {
                         }
                     }
 
-                    // 通道的文字:最新的几行留在视野里,更早的行滚出去时顶上有一道柔和的渐隐
+                    // Channel text: the newest lines stay in view; when older lines scroll out, a soft fade appears at the top
                     Item {
                         id: lvp
                         x: 12 + root.laneLeftW + 12
@@ -2389,7 +2389,7 @@ Window {
             }
         }
 
-        // ---------- 选择卡:每个文字一行 ----------
+        // ---------- Choice card: one row per text ----------
         Column {
             id: choiceCol
             visible: root.choiceOn
@@ -2417,7 +2417,7 @@ Window {
                     readonly property bool isMerged: whos.length > 1
                     readonly property color firstColor: Qt.color(modelData.colors[0] || "#9aa0a8")
                     readonly property color lastColor: Qt.color(modelData.colors[modelData.colors.length - 1] || "#9aa0a8")
-                    property real lift: selected ? 1 : 0       // 将要选用的那一行读得最亮
+                    property real lift: selected ? 1 : 0       // The row about to be picked reads brightest
                     Behavior on lift { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
                     readonly property string diffBadge: (root.compact || root.choiceData.rows.length < 3) ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
                     readonly property real tintAlpha: ma.containsMouse ? 0.18 : (selected ? 0.17 : 0.13)
@@ -2451,7 +2451,7 @@ Window {
                     Accessible.role: Accessible.Button
                     Accessible.name: modelData.name + (selected ? "，已选中" : "") + "：" + plain
 
-                    // 合并的项:从左到右的渐变边框
+                    // Merged item: a gradient border from left to right
                     Canvas {
                         visible: crow.isMerged
                         anchors.fill: parent
@@ -2490,7 +2490,7 @@ Window {
                         }
                     }
 
-                    // 每个改动列后面一道竖轨:同一处改动在各个引擎之间竖着读下来
+                    // A vertical rail after each change column: the same change is read down vertically across the engines
                     Repeater {
                         model: crow.useAligned ? root.slotInfo.w.length : 0
                         delegate: Rectangle {
@@ -2507,7 +2507,7 @@ Window {
                         }
                     }
 
-                    // 左边一列:引擎名(合并的用各自的颜色连起来)、编号、处数或字数
+                    // The left column: engine name (merged items joined by their own colors), number, count of differences or characters
                     Column {
                         id: leftCol
                         x: 12
@@ -2545,7 +2545,7 @@ Window {
                         }
                     }
 
-                    // 对齐的差异列(这一行没有展开成全文时)
+                    // Aligned diff columns (when this row is not expanded to full text)
                     Item {
                         visible: crow.useAligned
                         x: 12 + root.laneLeftW + 12
@@ -2601,7 +2601,7 @@ Window {
                         }
                     }
 
-                    // 全文(这一行展开了、或放不下对齐的列):可滚动,放不下时上下有渐隐和细滚动条
+                    // Full text (this row is expanded, or the aligned columns do not fit): scrollable; when it does not fit, fades and a thin scrollbar appear at top and bottom
                     Item {
                         visible: !crow.useAligned
                         x: 12 + root.laneLeftW + 12
@@ -2662,7 +2662,7 @@ Window {
                         }
                     }
 
-                    // 整行可点:点击即确认这一项(前端转成 SpeechChoose 确认)
+                    // The whole row is clickable: a click confirms this item (the frontend turns it into a SpeechChoose confirm)
                     MouseArea {
                         id: ma
                         anchors.fill: parent
@@ -2677,7 +2677,7 @@ Window {
                         }
                     }
 
-                    // 这一行有折叠的部分时:一个小药丸"全文 / 聚焦"
+                    // When this row has folded parts: a small pill "全文 / 聚焦" (full text / focus)
                     Rectangle {
                         visible: crow.hasFoldedText && !root.compact
                         anchors.right: parent.right
@@ -2707,7 +2707,7 @@ Window {
             }
         }
 
-        // 阅读条:折叠的差异列只剩碎片,这里把当前高亮的那一路整句写出来,改动照样标出,免得只看碎片丢了语境
+        // Reading bar: the folded diff columns are only fragments, so here the full sentence of the currently highlighted lane is written out, with changes still marked, so the fragments do not lose their context
         Rectangle {
             id: readStrip
             objectName: "readStrip"
@@ -2717,7 +2717,7 @@ Window {
             x: root.cardPad
             y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.laneGap
             width: multi.width - 2 * root.cardPad
-            // 整句再长也只占最多 readMaxLines 行:富文本不认 maximumLineCount 和 elide,所以靠视口裁切,放不下的在底部渐隐。
+            // However long the sentence, it takes at most readMaxLines lines: rich text does not honor maximumLineCount or elide, so the viewport clips it, and what does not fit fades out at the bottom.
             readonly property int readMaxLines: 4
             readonly property real readTextH: Math.max(1, Math.min(readMaxLines, Math.round(rtxt.contentHeight / root.laneLineH))) * root.laneLineH
             readonly property bool readOverflow: rtxt.contentHeight > readTextH + 6
@@ -2776,7 +2776,7 @@ Window {
             }
         }
 
-        // 多数一致时的票数条:每一项一段,段宽按引擎数;点它展开(键盘是 ↓)。展开后消失
+        // The vote bar when the majority agree: one segment per item, segment width by engine count; click to expand (keyboard: ↓). It disappears once expanded
         Item {
             id: voteBar
             objectName: "voteBar"
@@ -2823,7 +2823,7 @@ Window {
             }
         }
 
-        // 页脚:按键提示(按键由前端处理,这里只是告诉人怎么按)和"都不使用 Esc"
+        // Footer: key hints (keys are handled by the frontend; this only tells the user how to press them) and "都不使用 Esc" (none, Esc)
         Item {
             id: mFoot
             visible: root.choiceOn
@@ -2873,7 +2873,7 @@ Window {
             }
         }
 
-        // 一个选择框滑过各行:高亮换行时平滑地移过去
+        // A selection frame slides across the rows: smoothly moves when the highlight changes row
         Rectangle {
             id: sel
             property var target: null
@@ -2896,7 +2896,7 @@ Window {
     }
     function clampHl(h) { var n = choiceOn ? choiceData.rows.length : 0; return Math.max(0, Math.min(isNaN(h) ? 0 : h, n - 1)) }
 
-    // ================= 能力状态提示 =================
+    // ================= Capability status notices =================
     Rectangle {
         visible: root.noticeShown
         x: root.voiceShown || root.multiShown ? (root.width - width) / 2 : root.shadowPad

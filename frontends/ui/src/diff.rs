@@ -1,42 +1,42 @@
-//! 多引擎语音的文字差异(纯逻辑,不依赖 Qt,可以单独测试)。
+//! Text diff for multi-engine speech (pure logic, does not depend on Qt, can be tested on its own).
 //!
-//! 比较的单位是"键":英文和数字的一段是一个键(小写),其他有意义的字符(汉字、假名等)各是一个键。
-//! 标点、空白和符号不参与比较,所以只差标点、空白或大小写的两段文字不算不同。
-//! 对应关系用最长公共子序列(LCS)求出,改动换算回字符位置后用于显示。
+//! The unit of comparison is the "key": a run of English letters and digits is one key (lowercased); every other meaningful character (Han characters, kana, etc.) is one key each.
+//! Punctuation, whitespace and symbols do not take part in the comparison, so two texts that differ only in punctuation, whitespace or case are not treated as different.
+//! The correspondence is found with a longest common subsequence (LCS); changes are converted back to character positions for display.
 //!
-//! 选择卡的差异按列对齐(移植台阶的 align_choice_slots 的思路):以"最像其他的那一段"为锚,
-//! 每段文字切成一串区域,未改动的区域和有改动的区域在各行的同一个列号上。有改动的区域每行一个格子,
-//! 格子的列宽取各行的最大值,所以改动的字在各行的同一列对齐。
-//! 未改动的部分折叠成"…",只保留每处改动两边各 `CONTEXT` 个字;"全文"时不折叠。
-//! 折叠有几档(`FOLD_LEVELS`):第 0 档保留 `CONTEXT` 个字,往后越来越紧,最后一档只留改动、其余全是"…"。
-//! 界面按卡片宽度挑第一个放得下的档,所以长句、多处不同时各路也还是一行、改动仍然竖着对齐,不必退回换行的全文。
+//! Choice-card diffs are column-aligned (following the approach of `align_choice_slots` in Taijie): using "the segment most like the others" as the anchor,
+//! each text is split into a series of regions; unchanged regions and changed regions sit at the same column index in every row. Each changed region has one cell per row,
+//! and the column width is the maximum across rows, so changed characters line up in the same column in every row.
+//! Unchanged parts fold into "…", keeping only `CONTEXT` characters on each side of each change; the full-text view does not fold.
+//! There are several fold levels (`FOLD_LEVELS`): level 0 keeps `CONTEXT` characters, later levels get tighter, and the last level keeps only the changes, with everything else "…".
+//! The UI picks the first level that fits the card width, so long sentences with several differences still keep one line per lane with changes vertically aligned, without falling back to wrapped full text.
 //!
-//! 重复的差异只展示一次:大语言模型识别完会按自己的语言环境整体校正,同一个词在一次识别里被改成什么样通常前后一致
-//! (比如每个引擎都把"哈基"读成自己的那一种)。某一列的改动在各行的读法与前面已经出现过的一列完全相同(按键比较,
-//! 忽略标点、空白和大小写),它就是重复:只有第一处标成改动,后面的各档折叠里是"…",全文里是普通文字,
-//! 不再占一个改动格子,"N 处不同"也按不同的读法数,不按出现的次数数。
+//! Repeated differences are shown only once: after recognition the large language model corrects the whole text according to its own locale, so what a word becomes within one recognition is usually consistent
+//! (for example, every engine reads the same word in its own consistent way). A column's change whose reading in each row is exactly the same as that of an earlier column (compared by key,
+//! ignoring punctuation, whitespace and case) is a repeat: only the first occurrence is marked as a change; in the fold levels it is "…", and in the full text it is plain text,
+//! it no longer takes a change cell, and the "N differences" count counts distinct readings, not occurrences.
 
-/// 差异两边保留的字符数(按键计)。
+/// Characters kept on each side of a difference (counted in keys).
 pub const CONTEXT: usize = 3;
-/// 折叠的未改动部分至少这么多个字(按键计)才折叠。
+/// An unchanged stretch is folded only if it is at least this many characters long (counted in keys).
 pub const MIN_FOLD: usize = 4;
-/// 折叠的档位:(差异两边保留的字符数, 至少折叠几个字)。从宽到紧;第 0 档就是 `CONTEXT` 和 `MIN_FOLD`。
+/// Fold levels: (characters kept on each side of a difference, minimum number of characters to fold). From loose to tight; level 0 is `CONTEXT` and `MIN_FOLD`.
 pub const FOLD_LEVELS: [(usize, usize); 3] = [(CONTEXT, MIN_FOLD), (1, 2), (0, 2)];
-/// 文字不超过这么长(按键计)就不折叠。
+/// Texts this long (counted in keys) are not folded.
 pub const MIN_TOTAL: usize = 14;
-/// 两段文字共有的字不到较短那段的这个比例,就不标差异(说的根本不是同一句,标出来只是噪声)。
+/// If the two texts share fewer than this fraction of the shorter one's characters, no differences are marked (they are not the same sentence at all; marking would only be noise).
 const MIN_SHARE: f64 = 0.4;
-/// 超过这么长的文字不比(界面不做差异,只显示原文)。
+/// Texts longer than this are not compared (the UI does no diffing and shows only the original text).
 const MAX_CHARS: usize = 1500;
-/// LCS 表的最大格数,超过就不比。
+/// Maximum number of cells in the LCS table; above this, no comparison.
 const MAX_CELLS: usize = 4_000_000;
 
-/// 一段文字拆成的键。
+/// The keys a text is split into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toks {
     pub chars: Vec<char>,
     pub keys: Vec<String>,
-    /// 每个键在 `chars` 里的起止位置(字符下标)。
+    /// Start and end positions of each key in `chars` (character indices).
     pub starts: Vec<usize>,
     pub ends: Vec<usize>,
 }
@@ -68,17 +68,17 @@ impl Toks {
         Toks { chars, keys, starts, ends }
     }
 
-    /// 第 k 个键的起点;k 等于键数时是文字末尾。
+    /// Start of key k; when k equals the number of keys, the end of the text.
     pub fn start(&self, k: usize) -> usize {
         self.starts.get(k).copied().unwrap_or(self.chars.len())
     }
 
-    /// 比较用的字符数(键的字符数之和),用于"共有太少"的判断。
+    /// Number of characters used for comparison (sum of the keys' character counts), used to judge "too few in common".
     pub fn size(&self) -> usize {
         self.keys.iter().map(|k| k.chars().count()).sum()
     }
 
-    /// 字符区间 [a, b) 的文字(越界部分截掉)。
+    /// Text of the character range [a, b) (out-of-range parts are cut off).
     pub fn text(&self, a: usize, b: usize) -> String {
         let n = self.chars.len();
         let (a, b) = (a.min(n), b.min(n).max(a.min(n)));
@@ -86,7 +86,7 @@ impl Toks {
     }
 }
 
-/// 两段键序列的匹配:(a 的下标, b 的下标),按顺序。文字太大时为 None。
+/// Matching of two key sequences: (index in a, index in b), in order. None when the text is too large.
 pub fn matches(a: &Toks, b: &Toks) -> Option<Vec<(usize, usize)>> {
     let (n, m) = (a.keys.len(), b.keys.len());
     if n == 0 || m == 0 {
@@ -118,7 +118,7 @@ pub fn matches(a: &Toks, b: &Toks) -> Option<Vec<(usize, usize)>> {
     Some(out)
 }
 
-/// 匹配的键的字符数之和(两段文字共有的字)是否够多。
+/// Whether the sum of the characters of matched keys (the characters the two texts share) is large enough.
 fn share_enough(a: &Toks, b: &Toks, pairs: &[(usize, usize)]) -> bool {
     let shared: usize = pairs.iter().map(|&(i, _)| a.keys[i].chars().count()).sum();
     shared as f64 >= MIN_SHARE * a.size().min(b.size()) as f64
@@ -132,7 +132,7 @@ pub enum Tag {
     Delete,
 }
 
-/// 一步改动:a 的 [i1, i2) 对应 b 的 [j1, j2)。Equal 每次只含一个键。
+/// One change step: a's [i1, i2) corresponds to b's [j1, j2). Equal contains only one key at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Op {
     pub tag: Tag,
@@ -142,7 +142,7 @@ pub struct Op {
     pub j2: usize,
 }
 
-/// 由匹配对得到完整的操作序列(相等的和改动的交替)。
+/// The full sequence of operations from the matched pairs (equal and changed, alternating).
 pub fn ops(pairs: &[(usize, usize)], n: usize, m: usize) -> Vec<Op> {
     let mut out = Vec::new();
     let (mut pi, mut pj) = (0, 0);
@@ -164,7 +164,7 @@ pub fn ops(pairs: &[(usize, usize)], n: usize, m: usize) -> Vec<Op> {
     out
 }
 
-/// 改动的数量:不相等的操作里,两边读法不同的有几种。同一对读法(如"哈基"→"哈吉")出现多次只算一处。
+/// Number of changes: among the unequal operations, how many distinct reading pairs differ on the two sides. The same pair of readings appearing several times counts as one (for example, one word read as X in one lane and Y in another).
 fn change_count(list: &[Op], a: &Toks, b: &Toks) -> usize {
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     for op in list.iter().filter(|op| op.tag != Tag::Equal) {
@@ -173,7 +173,7 @@ fn change_count(list: &[Op], a: &Toks, b: &Toks) -> usize {
     seen.len()
 }
 
-/// 锚的每个键边界(0..=n)对应到另一段的键位置:left 是边界左边内容结束的位置,right 是右边内容开始的位置。
+/// Each key boundary (0..=n) of the anchor mapped to a key position in the other text: left is where the content left of the boundary ends, right is where the content right of it starts.
 struct Bounds {
     left: Vec<usize>,
     right: Vec<usize>,
@@ -202,7 +202,7 @@ fn identity(n: usize) -> Bounds {
     Bounds { left: (0..=n).collect(), right: (0..=n).collect() }
 }
 
-/// 一列:未改动的一段(锚的键区间 [s, e)),或有改动的一段(从第一个原子到最后一个原子)。
+/// A column: an unchanged stretch (the anchor's key range [s, e)), or a changed stretch (from the first atom to the last atom).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Atom {
     Gap(usize),
@@ -215,7 +215,7 @@ enum Kind {
     Diff { first: Atom, last: Atom },
 }
 
-/// 一列在每段文字里的键区间和字符区间。
+/// Key range and character range of a column in each text.
 struct Resolved {
     kind: Kind,
     spans: Vec<(usize, usize)>,
@@ -239,16 +239,16 @@ fn span(kind: Kind, bd: &Bounds) -> (usize, usize) {
     }
 }
 
-/// 折叠方案(相对未改动区域的起点的键数)。
+/// Fold plan (number of keys relative to the start of the unchanged region).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
-    /// 只保留末尾:区域在第一列(前面没有改动)。
+    /// Keep only the tail: the region is in the first column (no change before it).
     Suffix(usize),
-    /// 只保留开头:区域在最后一列(后面没有改动)。
+    /// Keep only the head: the region is in the last column (no change after it).
     Prefix(usize),
-    /// 两头保留,中间折叠。
+    /// Keep both ends, fold the middle.
     Middle(usize, usize),
-    /// 整段折成"…"(最紧的一档,两边不留字)。
+    /// Fold the whole stretch into "…" (the tightest level; no characters kept at either end).
     All,
 }
 
@@ -270,7 +270,7 @@ fn prefix_end(a: &Toks, s: usize, e: usize, ctx: usize) -> usize {
     k
 }
 
-/// 锚的未改动区域怎么折叠。与台阶 align_choice_slots 的 focus 条件一致;`ctx` 和 `min_fold` 是档位(`FOLD_LEVELS`)。
+/// How the anchor's unchanged regions are folded. Consistent with the focus condition of Taijie's `align_choice_slots`; `ctx` and `min_fold` are the level (`FOLD_LEVELS`).
 fn plan(a: &Toks, kind: Kind, first: bool, last: bool, cs: usize, ce: usize, focus: bool, (ctx, min_fold): (usize, usize)) -> Option<Plan> {
     let Kind::Same { s, e } = kind else { return None };
     if !focus {
@@ -303,32 +303,32 @@ fn plan(a: &Toks, kind: Kind, first: bool, last: bool, cs: usize, ce: usize, foc
     None
 }
 
-/// 一个格子:有改动的(diff)或未改动的(同一列在各行文字一样)。文字可能含"…"(折叠)。
+/// A cell: changed (diff) or unchanged (the same column has the same text in every row). The text may contain "…" (folded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub diff: bool,
     pub text: String,
 }
 
-/// 选择卡的一行。fold 是折叠后的格子,full 是全文的格子;两者列数相同。
-/// folds 是各档折叠(`FOLD_LEVELS`,第 0 档等于 fold,越往后越紧),列数同样相同。
+/// One row of the choice card. `fold` is the folded cells and `full` the full-text cells; both have the same number of columns.
+/// `folds` are the fold levels (`FOLD_LEVELS`; level 0 equals `fold`, and later ones are tighter); the column count is the same too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceRow {
     pub fold: Vec<Cell>,
     pub folds: Vec<Vec<Cell>>,
     pub full: Vec<Cell>,
-    /// 这一行与其他行相比,改动的处数(取与各行比较的最大值)。
+    /// Number of changes in this row compared with the other rows (the maximum over comparisons with each row).
     pub diffs: usize,
 }
 
-/// 选择卡的布局。`aligned` 为假时(文字太不一样、完全相同、或太长)每行只有一个未改动的格子,没有差异标注。
+/// Layout of the choice card. When `aligned` is false (the texts are too different, identical, or too long), each row has only one unchanged cell, with no difference marks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceLayout {
     pub rows: Vec<ChoiceRow>,
-    /// 每一列的列宽(字数):有改动的列取各行的最大字数,未改动的列为 0。
+    /// Width of each column (in characters): changed columns take the maximum over the rows; unchanged columns are 0.
     pub cols: Vec<usize>,
     pub aligned: bool,
-    /// 因为重复而没有再标成改动的列数(0 为没有重复)。
+    /// Number of columns not marked as changes again because they repeat (0 means no repeats).
     pub repeats: usize,
 }
 
@@ -343,7 +343,7 @@ fn plain(texts: &[&str]) -> ChoiceLayout {
     ChoiceLayout { rows, cols: Vec::new(), aligned: false, repeats: 0 }
 }
 
-/// 选择卡的布局:各段文字(按界面顺序)的差异、对齐和折叠。
+/// Layout of the choice card: the differences, alignment and folding of the texts (in UI order).
 pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     let n = texts.len();
     if n < 2 || texts.iter().any(|t| t.chars().count() > MAX_CHARS) {
@@ -353,7 +353,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     if toks.iter().any(|t| t.keys.is_empty()) {
         return plain(texts);
     }
-    // 两两匹配。任一对共有的字太少,整体不标差异。
+    // Pairwise matching. If any pair shares too few characters, no differences are marked at all.
     let mut pairs: Vec<Vec<Vec<(usize, usize)>>> = vec![vec![Vec::new(); n]; n];
     for i in 0..n {
         for j in (i + 1)..n {
@@ -367,7 +367,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
             pairs[j][i] = back;
         }
     }
-    // 每对的改动数(每行的"N 处不同"用)。
+    // Number of changes per pair (used for the "N differences" of each row).
     let mut pair_changes = vec![vec![0usize; n]; n];
     for i in 0..n {
         for j in 0..n {
@@ -379,7 +379,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     if pair_changes.iter().all(|r| r.iter().all(|&c| c == 0)) {
         return plain(texts);
     }
-    // 锚:与其他各段最像的那一段(同台阶的 consensus anchor,n 为 2 时取第一段)。
+    // Anchor: the segment most like the other segments (as in Taijie's consensus anchor; with n = 2 the first segment is taken).
     let anchor = (0..n)
         .max_by(|&x, &y| {
             let score = |k: usize| -> f64 {
@@ -418,7 +418,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         return plain(texts);
     }
 
-    // 原子序列 gap0, tok0, gap1, ..., tok(la-1), gap(la),按改动与否分成区域。
+    // Atom sequence gap0, tok0, gap1, ..., tok(la-1), gap(la), split into regions by whether they changed.
     let mut atoms: Vec<(Atom, bool)> = Vec::with_capacity(2 * la + 1);
     for p in 0..la {
         atoms.push((Atom::Gap(p), gap_diff[p]));
@@ -436,7 +436,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         let group = &atoms[idx..=end];
         if flag {
             let (first, last) = (group[0].0, group[group.len() - 1].0);
-            // 相邻的两个改动之间如果只有未改动的 gap(没有插入),它们在文字上紧挨着,合并成一个改动列。
+            // Two adjacent changes with only an unchanged gap between them (no insertion) sit right next to each other in the text, so merge them into one change column.
             if let Some(Kind::Diff { last: prev_last, .. }) = kinds.last_mut() {
                 *prev_last = last;
             } else {
@@ -454,7 +454,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         return plain(texts);
     }
 
-    // 每列在每段文字里的键区间与字符区间。字符区间首尾相接、覆盖整段文字,所以各列拼起来就是原文。
+    // Key range and character range of each column in each text. The character ranges join end to end and cover the whole text, so the columns together are the original text.
     let mut cursor = vec![0usize; n];
     let mut resolved: Vec<Resolved> = Vec::with_capacity(kinds.len());
     for (r, &kind) in kinds.iter().enumerate() {
@@ -474,7 +474,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         resolved.push(Resolved { kind, spans, chars });
     }
 
-    // 重复的差异:这一列各行的读法与前面某一列完全相同,只留第一处。
+    // Repeated difference: the reading of this column in each row is exactly the same as some earlier column; only the first is kept.
     let mut seen_reads: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
     let repeated: Vec<bool> = resolved
         .iter()
@@ -533,7 +533,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
                     .map(|(r, res)| {
                         let diff = matches!(res.kind, Kind::Diff { .. }) && !repeated[r];
                         let p = plans.and_then(|ps| ps[r]);
-                        // 重复的差异在折叠档里只剩"…"(各行相同,列对齐不受影响);全文里是普通文字。
+                        // A repeated difference in the fold levels is only "…" (the rows are identical, so column alignment is unaffected); in the full text it is plain text.
                         let text = match (repeated[r] && plans.is_some(), cell_text(i, res, p)) {
                             (true, t) if !t.is_empty() => "…".to_string(),
                             (_, t) => t,
@@ -550,15 +550,15 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     ChoiceLayout { rows, cols, aligned: true, repeats }
 }
 
-/// 一条通道的标注:(文字, 是否有改动) 的段落,以及它与其他通道的改动数(None 表示有一对共有的字太少)。
+/// Annotation for one lane: the segments of (text, changed?), plus its number of changes against the other lanes (None means one pair shares too few characters).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneMarks {
     pub segs: Vec<(String, bool)>,
     pub diffs: Option<usize>,
 }
 
-/// 每条通道标出自己的文字里,被其他通道读成不同的字。
-/// `live` 为真时(有通道还在识别),各通道的末尾可能只是还没说完,末尾的改动不标,空的通道不参与比较。
+/// Marks, in each lane's own text, the characters that other lanes read differently.
+/// When `live` is true (some lanes are still recognizing), a lane's tail may not be finished yet, so tail changes are not marked, and empty lanes do not take part in the comparison.
 pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
     let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
     (0..texts.len())
@@ -575,7 +575,7 @@ pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
                     if live {
                         continue;
                     }
-                    continue; // 另一条是空的:没有可比的,不计改动
+                    continue; // the other one is empty: nothing to compare, no change counted
                 }
                 let Some(pairs) = matches(t, u) else {
                     diffs = None;
@@ -591,9 +591,9 @@ pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
                 let mut reads: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
                 for op in list.iter().filter(|op| op.tag != Tag::Equal) {
                     if live && (op.i2 == t.keys.len() || op.j2 == u.keys.len()) {
-                        continue; // 末尾还在说
+                        continue; // the tail is still being spoken
                     }
-                    // 同一对读法出现多次只算一处;文字里每一处仍然都标出来。
+                    // The same pair of readings appearing several times counts as one; each occurrence in the text is still marked.
                     reads.insert((t.keys[op.i1..op.i2].join("\u{1}"), u.keys[op.j1..op.j2].join("\u{1}")));
                     for p in op.i1..op.i2 {
                         for k in t.starts[p]..t.ends[p] {
@@ -619,7 +619,7 @@ pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
 mod tests {
     use super::*;
 
-    /// 一行的全文拼起来必须等于原文(列没有丢字、没有重复)。
+    /// The full text of a row, joined, must equal the original text (no characters lost from the columns, no duplicates).
     fn joined(cells: &[Cell]) -> String {
         cells.iter().map(|c| c.text.as_str()).collect()
     }
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn insertion_and_deletion_are_marked_in_the_longer_text_only() {
-        // 通道一多了"豆包",通道二没有它:多出来的字在通道一里标出,通道二没有要标的字。
+        // Lane one has an extra word that lane two lacks: the extra characters are marked in lane one; lane two has nothing to mark.
         let marks = lane_marks(&["我想用豆包输入", "我想用输入"], false);
         assert_eq!(marks[0].segs, vec![("我想用".into(), false), ("豆包".into(), true), ("输入".into(), false)]);
         assert!(marks[1].segs.iter().all(|(_, d)| !d));
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(l3.rows.len(), 3);
         let cols3 = l3.rows[0].full.len();
         assert!(l3.rows.iter().all(|r| r.full.len() == cols3 && r.fold.len() == cols3));
-        // 同一列的改动字在各行的位置相同:第 k 个改动格子在每行都是同一个列号。
+        // Changed characters in the same column sit at the same position in every row: the k-th change cell is the same column number in every row.
         let positions = |cells: &[Cell]| cells.iter().enumerate().filter(|(_, c)| c.diff).map(|(i, _)| i).collect::<Vec<_>>();
         assert_eq!(positions(&l3.rows[0].full), positions(&l3.rows[1].full));
         assert_eq!(l3.rows[1].diffs, 1);
@@ -699,7 +699,7 @@ mod tests {
 
     #[test]
     fn fold_keeps_three_characters_around_each_difference() {
-        // 40 个字,中间一个不同:前面留 3 个字(接在 "…" 后面),后面留 3 个字。
+        // 40 characters, one different in the middle: keep 3 characters before it (after "…") and 3 after it.
         let base: Vec<char> = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄宇宙洪荒日月盈昃辰宿列".chars().take(40).collect();
         let mut other = base.clone();
         other[20] = '鬼';
@@ -712,14 +712,14 @@ mod tests {
         assert_eq!(fold[0], Cell { diff: false, text: format!("…{}", base[17..20].iter().collect::<String>()) });
         assert_eq!(fold[1], Cell { diff: true, text: base[20].to_string() });
         assert_eq!(fold[2], Cell { diff: false, text: format!("{}…", base[21..24].iter().collect::<String>()) });
-        // 全文不折叠。
+        // The full text does not fold.
         assert_eq!(joined(&layout.rows[0].full), a);
         assert_eq!(joined(&layout.rows[1].full), b);
     }
 
     #[test]
     fn tighter_levels_only_shrink_the_unchanged_cells() {
-        // 长句里有好几处不同:折叠越紧,未改动的格子越短,改动的格子和列数不变,第 0 档就是 fold。
+        // A long sentence with several differences: the tighter the fold, the shorter the unchanged cells; changed cells and the column count stay the same, and level 0 is fold.
         let texts = [
             "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态也就是说是配套的",
             "但是自进化技能库和特定的技能库通常可能来说我们希望设计的是绑定的状态也就是说是配套的",
@@ -736,20 +736,20 @@ mod tests {
             }
             for c in 0..row.full.len() {
                 let widths: Vec<usize> = row.folds.iter().map(|l| l[c].text.chars().count()).collect();
-                assert!(widths.windows(2).all(|w| w[1] <= w[0]), "列 {c} 越折越长：{widths:?}");
+                assert!(widths.windows(2).all(|w| w[1] <= w[0]), "column {c} gets longer as it folds tighter: {widths:?}");
                 for level in &row.folds {
                     assert_eq!(level[c].diff, row.full[c].diff);
                     if row.full[c].diff {
-                        assert_eq!(level[c].text, row.full[c].text, "改动的格子不能被折叠");
+                        assert_eq!(level[c].text, row.full[c].text, "a changed cell must not be folded");
                     }
                 }
             }
         }
-        // 最紧的一档:未改动的格子只剩 "…"(够长的)或原样(只有一个字)。
+        // The tightest level: unchanged cells are only "…" (if long enough) or the original (if only one character).
         for cell in layout.rows[0].folds.last().unwrap().iter().filter(|c| !c.diff) {
             assert!(cell.text == "…" || cell.text.chars().count() < 2, "{cell:?}");
         }
-        // 最紧的一档比第 0 档短得多。
+        // The tightest level is much shorter than level 0.
         let total = |cells: &[Cell]| cells.iter().map(|c| c.text.chars().count()).sum::<usize>();
         assert!(total(layout.rows[0].folds.last().unwrap()) < total(&layout.rows[0].folds[0]));
     }
@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn live_lane_tail_still_being_spoken_is_not_marked() {
-        // 通道一只说到"汽",通道二已经说到"气很好":末尾的不同还不算,中间的"汽"与"气"(前面已经定下)才标。
+        // Lane one has only reached the first character of the word, lane two has gone further: a difference at the tail does not count yet, but a difference in the middle (already settled) is marked.
         let marks = lane_marks(&["今天天汽", "今天天气很好"], true);
         assert!(marks[0].segs.iter().all(|(_, d)| !d), "{:?}", marks[0].segs);
         let marks = lane_marks(&["今天天汽很好", "今天天气很好"], true);
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_difference_read_the_same_way_every_time_is_shown_once() {
-        // 两个引擎各自把"哈基"读成固定的样子,整段里出现三次:只有第一处是改动格子。
+        // Two engines each read one word in a fixed way, appearing three times in the text: only the first is a change cell.
         let a = "哈基说今天哈基要上线然后哈基发布新版本";
         let b = "哈吉说今天哈吉要上线然后哈吉发布新版本";
         let layout = choice_layout(&[a, b]);
@@ -820,10 +820,10 @@ mod tests {
         assert_eq!(diff_texts(&layout.rows[0].full), vec!["基"]);
         assert_eq!(diff_texts(&layout.rows[1].full), vec!["吉"]);
         assert_eq!(layout.cols.iter().filter(|&&w| w > 0).count(), 1);
-        // 折叠档里重复的那些列只剩"…"。
+        // Repeated columns in the fold levels are only "…".
         let fold = &layout.rows[0].fold;
         assert_eq!(fold.iter().filter(|c| !c.diff && c.text == "…").count(), 2, "{fold:?}");
-        // 通道标注:文字里每一处都标,处数只算一种读法。
+        // Lane annotation: every occurrence in the text is marked, but the count is per reading.
         let marks = lane_marks(&[a, b], false);
         assert_eq!(marks[0].diffs, Some(1));
         assert_eq!(marks[0].segs.iter().filter(|(_, d)| *d).count(), 3);
@@ -831,14 +831,14 @@ mod tests {
 
     #[test]
     fn different_readings_of_the_same_word_are_all_shown() {
-        // 第二个引擎前两次读成"哈吉"、第三次读成"哈鸡":读法不同,不是重复。
+        // The second engine reads it one way twice and differently the third time: the readings differ, so this is not a repeat.
         let a = "哈基说今天哈基要上线然后哈基发布新版本";
         let b = "哈吉说今天哈吉要上线然后哈鸡发布新版本";
         let layout = choice_layout(&[a, b]);
         assert_eq!(layout.repeats, 1);
         assert_eq!(layout.rows[0].full.iter().filter(|c| c.diff).count(), 2);
         assert_eq!(layout.rows[1].diffs, 2);
-        // 三路里,同一处在各路的读法组合不同(第一处是 基/吉/鸡,第二处是 基/吉/基),也不算重复。
+        // Across three lanes the same spot has different reading combinations per lane (the first spot reads three different ways, the second only two), so it is not a repeat either.
         let layout = choice_layout(&[a, "哈吉说今天哈吉要上线然后哈基发布新版本", "哈鸡说今天哈基要上线然后哈基发布新版本"]);
         assert_eq!(layout.repeats, 0);
         assert_eq!(layout.rows[0].full.iter().filter(|c| c.diff).count(), 2);
@@ -871,14 +871,14 @@ mod tests {
         assert_eq!(diff_texts(&layout.rows[1].full), vec!["米饭"]);
         assert_eq!(layout.rows[0].full.len(), 3);
 
-        // 三路里相邻位置各自不同,也合并成同一个差异格子。
+        // Adjacent positions that each differ across three lanes are also merged into one difference cell.
         let layout3 = choice_layout(&["我想用豆包", "我想用豆腐", "我想用面包"]);
         assert!(layout3.aligned);
         assert_eq!(diff_texts(&layout3.rows[0].full), vec!["豆包"]);
         assert_eq!(diff_texts(&layout3.rows[1].full), vec!["豆腐"]);
         assert_eq!(diff_texts(&layout3.rows[2].full), vec!["面包"]);
 
-        // 中间隔着相同字的差异仍然分开。
+        // Differences separated by identical characters stay separate.
         let separated = choice_layout(&["我想用豆子包", "我想用面子报"]);
         assert!(separated.aligned);
         assert_eq!(diff_texts(&separated.rows[0].full), vec!["豆", "包"]);

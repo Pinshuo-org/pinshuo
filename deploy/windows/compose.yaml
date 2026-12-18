@@ -1,22 +1,22 @@
-# 拼说容器编排:Windows(Docker Desktop)。服务和 Linux 本机(deploy/compose.yaml 加被忽略的 compose.override.yaml)一一对应,共 9 个容器:
-# gateway、wanxiang、sogou、doubao、asr-sensevoice、asr-funasr、asr-azure、asr-xunfei、asr-qwen。
+# Pinshuo container orchestration: Windows (Docker Desktop). Services map one-to-one to the Linux local setup (deploy/compose.yaml plus the ignored compose.override.yaml), 9 containers in total:
+# gateway, wanxiang, sogou, doubao, asr-sensevoice, asr-funasr, asr-azure, asr-xunfei, asr-qwen.
 #
-# 和 Linux 编排的差别:
-#   - 套接字目录是命名卷 pinshuo-run(外部卷,先建好并 chmod 1777),不是宿主机的 /run/user/1000/pinshuo。
-#   - Docker 的容器 root 是真 root,sogou 和 xunfei 以 root 建的套接字 uid 1000 连不上,所以 gateway 以 root 运行。
-#   - Gateway 只允许监听回环地址,容器里的回环发布不出去:gateway 镜像(gateway-win.Containerfile)里多一个转发,
-#     把容器内 0.0.0.0:50152 转到 127.0.0.1:50151;宿主机上是 127.0.0.1:50151,Windows 前端读它。
-#   - 豆包的 Wine 前缀放在命名卷 pinshuo-prefix(Windows 目录挂进 Linux 虚拟机太慢,权限也不对)。
-#   - 没有 userns_mode: keep-id(那是 podman 的);镜像里的用户本来就是 uid 1000。
-#   - 麦克风:Docker Desktop 的虚拟机里没有 PulseAudio 套接字,PINSHUO_PULSE_SOCKET 默认指向 WSLg 的 /mnt/wslg/PulseServer,
-#     没有时语音录不了,但容器照常运行。Windows 前端第一版也没有语音。
+# Differences from the Linux orchestration:
+#   - The socket directory is the named volume pinshuo-run (external volume, create it first and chmod 1777), not the host's /run/user/1000/pinshuo.
+#   - Docker's container root is real root. Sockets created by sogou and xunfei as root cannot be reached by uid 1000, so gateway runs as root.
+#   - Gateway may only listen on a loopback address, and loopback inside a container cannot be published. The gateway image (gateway-win.Containerfile) adds a forwarder
+#     that turns container 0.0.0.0:50152 into 127.0.0.1:50151. On the host it is 127.0.0.1:50151, which the Windows frontend reads.
+#   - Doubao's Wine prefix is on the named volume pinshuo-prefix (a Windows directory mounted into the Linux VM is too slow, and the permissions are wrong).
+#   - No userns_mode: keep-id (that is podman's); the user in the image is already uid 1000.
+#   - Microphone: the Docker Desktop VM has no PulseAudio socket. PINSHUO_PULSE_SOCKET defaults to WSLg's /mnt/wslg/PulseServer.
+#     Without it speech cannot record, but the containers still run. The first version of the Windows frontend has no speech either.
 #
-# 环境变量(都有默认值,指向本目录旁边的子目录):
-#   PINSHUO_WIN_DATA  数据根目录,默认本目录(里面有 models/、vocabulary/、wanxiang/、secrets/、data/;data/ 是豆包后端的辅助程序目录,整个目录只读挂进容器)
-#   PINSHUO_PULSE_SOCKET  PulseAudio 套接字,默认 /mnt/wslg/PulseServer
-#   PINSHUO_WANXIANG_AUTO_PHRASE  保留万象无感造词过滤器,true/false,默认 false
+# Environment variables (all have defaults pointing to subdirectories next to this directory):
+#   PINSHUO_WIN_DATA  data root, default this directory (contains models/, vocabulary/, wanxiang/, secrets/, data/; data/ is the Doubao backend's helper directory, mounted read-only as a whole)
+#   PINSHUO_PULSE_SOCKET  PulseAudio socket, default /mnt/wslg/PulseServer
+#   PINSHUO_WANXIANG_AUTO_PHRASE  keeps the Wanxiang auto-phrase filter; true/false, default false
 #
-# 用法(在本目录):docker compose up -d | ps | logs <服务> | down
+# Usage (in this directory): docker compose up -d | ps | logs <service> | down
 
 name: pinshuo
 

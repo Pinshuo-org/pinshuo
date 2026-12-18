@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-frontend-core"
-description = "拼说前端核心(框架无关):Gateway 连接、会话、拼音和语音状态机、界面辅助进程客户端。fcitx5 和 IBus 共用,取代 C++ 的 frontends/common。"
+description = "Pinshuo frontend core (framework-independent): Gateway connection, sessions, pinyin and voice state machines, UI helper process client. Shared by fcitx5 and IBus; replaces the C++ frontends/common."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

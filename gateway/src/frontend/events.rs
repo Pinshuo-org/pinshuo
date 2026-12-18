@@ -1,24 +1,24 @@
-//! 事件流:每个会话有两条互相独立的服务端流。
+//! Event streams: each session has two mutually independent server-side streams.
 //!
-//! - SessionEvents(本文件前半):语音和能力状态。不带任何拼音事件。
-//! - PinyinEvents(本文件后半,`attach_pinyin`):拼音自己的推送,即候选后台整合后的更新和组合丢弃。
-//!   只用拼音的前端只开 PinyinEvents,只用语音的前端只开 SessionEvents。
+//! - SessionEvents (first half of this file): speech and capability state. Carries no pinyin events at all.
+//! - PinyinEvents (second half of this file, `attach_pinyin`): pinyin's own pushes, i.e. updates after background candidate merging and composition-discard notices.
+//!   A pinyin-only frontend opens only PinyinEvents; a speech-only frontend opens only SessionEvents.
 //!
 //! SessionEvents:
-//! - 开流时先推一次全部能力的状态(拼音、语音各一条);之后只推与上一次推送不同的状态。
-//! - 每个事件带单调递增的 `seq`,同一条流内从 1 开始。
-//! - 会话释放(CloseSession、前端连接断开、服务关闭)时流结束。
-//! - 同一会话再次调用 SessionEvents 时,新流替换旧流,旧流随之结束。
-//! - 未知或已关闭的会话:流里只推一个 `speech_error`(UNKNOWN_SESSION),然后结束(这条流没有通用错误分支)。
+//! - When a stream opens, the state of all capabilities is pushed once first (one pinyin, one speech); afterwards only states that differ from the previous push are pushed.
+//! - Every event carries a monotonically increasing `seq`, starting from 1 within the same stream.
+//! - The stream ends when the session is released (CloseSession, frontend connection dropped, service shutdown).
+//! - When SessionEvents is called again for the same session, the new stream replaces the old one, and the old one ends.
+//! - Unknown or closed session: the stream pushes only one `speech_error` (UNKNOWN_SESSION), then ends (this stream has no general error branch).
 //!
-//! 语音(G3):语音阶段、草稿、最终结果、无语音和语音错误经会话的事件通道(`SessionState.events`)送入,
-//! 由这里原样加上 seq 推出。语音段的连接丢失同样由这里检查:每次能力快照变化时调用
-//! [`speech::sync_link`],段丢失时它经收尾结束段,把 speech_error 和 ENDED 送入通道,随后按序推出。
-//! 客户端断开事件流(不是释放会话)时,[`speech::stream_closed`] 结束进行中的段并取消后端会话
-//! (没有接收方的段无法完成)。
+//! Speech (G3): speech phases, drafts, final results, no-speech and speech errors come in through the session's event channel (`SessionState.events`),
+//! and are pushed out here with `seq` added unchanged. Connection loss of a speech segment is also checked here: on every capability-snapshot change, [`speech::sync_link`] is called;
+//! if the segment has been lost, it ends the segment through its cleanup and sends speech_error and ENDED into the channel, which are then pushed out in order.
+//! When the client disconnects the stream (not releasing the session), [`speech::stream_closed`] ends the segment in progress and cancels the backend session
+//! (a segment with no receiver cannot be completed).
 //!
-//! PinyinEvents 的约定:每个事件带 `seq`;开流不推初始事件;拼音组合因后端断开、换代或不可用而丢弃时推送
-//! `composition_lost`(同一次丢失只推一次,见 `pinyin` 模块);未知会话推一个 `error` 后结束。
+//! PinyinEvents conventions: each event carries `seq`; no initial event is pushed on open; when the pinyin composition is discarded because the backend disconnected, changed generation or became unavailable, `composition_lost` is pushed
+//! (the same loss is pushed only once, see the `pinyin` module); for an unknown session, one `error` is pushed and then the stream ends.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,18 +39,18 @@ use super::pinyin::{sync_link, take_notice};
 use super::session::{Core, Session};
 use super::speech;
 
-/// 事件流的输出缓冲。
+/// Output buffer of the event stream.
 const OUT_QUEUE: usize = 32;
 
-/// 导出缓冲占用的刷新间隔。
+/// Refresh interval for the export buffer's occupancy.
 const EXPORT_REFRESH: Duration = Duration::from_secs(5);
 
 pub(crate) type EventStream = ReceiverStream<Result<SessionEvent, Status>>;
 pub(crate) type PinyinEventStream = ReceiverStream<Result<PinyinEvent, Status>>;
 pub(crate) type StatusStream = ReceiverStream<Result<StatusOverview, Status>>;
 
-/// 状态监视流(WatchStatus):不需要会话。开流先推一次完整状态,之后每次与上一次推送不同时再推一次完整状态。
-/// 客户端离开(接收端已丢弃)或 Gateway 已不存在时结束。快照的变化可能被 watch 合并,所以只保证最终状态一致。
+/// Status watch stream (WatchStatus): needs no session. On open, a full status is pushed once first; afterwards a full status is pushed again each time it differs from the previous push.
+/// Ends when the client leaves (the receiver was dropped) or the Gateway no longer exists. Changes in the snapshot may be merged by the watch, so only the final state is guaranteed consistent.
 pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
     let mut watch = core.gateway.subscribe();
@@ -58,7 +58,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
     let core = core.clone();
     tokio::spawn(async move {
         let mut sent: Option<StatusOverview> = None;
-        // 开了导出才有定时刷新:缓冲占用不经过后端状态的 watch,要自己隔一段时间看一次;和后端调用统计同一个节拍。
+        // Periodic refresh exists only when export is on: the buffer's occupancy does not go through the backend status watch, so it must be looked at on its own at intervals; same tick as the backend call statistics.
         let mut refresh = core.export.is_some().then(|| {
             let mut tick = tokio::time::interval(EXPORT_REFRESH);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -79,7 +79,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
                         return;
                     }
                 }
-                _ = async { refresh.as_mut().expect("只在开了导出时轮到").tick().await }, if refresh.is_some() => {}
+                _ = async { refresh.as_mut().expect("only reached when export is on").tick().await }, if refresh.is_some() => {}
                 _ = closing.wait_for(|closing| *closing) => return,
                 _ = out_tx.closed() => return,
             }
@@ -88,7 +88,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
     ReceiverStream::new(out_rx)
 }
 
-/// 导出缓冲的占用转成状态里的 `ExportStatus`。字节数取整到 1 KiB,省得每条事件都让状态变一次。
+/// Converts the export buffer's occupancy into `ExportStatus` in the status. Bytes are rounded up to 1 KiB so that every event does not change the status.
 fn export_status(stats: &ExportStats) -> ExportStatus {
     let kib = |bytes: usize| (bytes as u64).div_ceil(1024) * 1024;
     ExportStatus {
@@ -103,7 +103,7 @@ fn export_status(stats: &ExportStats) -> ExportStatus {
     }
 }
 
-/// 为会话开一条事件流。调用方已确认会话存在且未释放。
+/// Opens an event stream for the session. The caller has confirmed that the session exists and is not released.
 pub(crate) async fn attach(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -114,7 +114,7 @@ pub(crate) async fn attach(
         if st.closed {
             return Err(Failure::unknown_session());
         }
-        // 替换旧流:旧的发送端被丢弃,旧流的接收端得到 None 并结束。
+        // Replace the old stream: the old sender is dropped, so the old stream's receiver gets None and ends.
         st.events = Some(event_tx);
     }
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
@@ -128,25 +128,25 @@ pub(crate) async fn attach(
     Ok(ReceiverStream::new(out_rx))
 }
 
-/// 未知或已关闭的会话:只推一个 UNKNOWN_SESSION 的 speech_error 然后结束。
+/// Unknown or closed session: pushes only one UNKNOWN_SESSION speech_error, then ends.
 pub(crate) fn rejected(failure: Failure) -> EventStream {
     let (tx, rx) = mpsc::channel(1);
     let event = SessionEvent {
         seq: 1,
         event: Some(session_event::Event::SpeechError(failure.to_proto())),
     };
-    // 缓冲为 1 且只发一条,不会满;发送端随后丢弃,流结束。
+    // The buffer is 1 and only one message is sent, so it never fills; the sender is dropped afterwards and the stream ends.
     let _ = tx.try_send(Ok(event));
     ReceiverStream::new(rx)
 }
 
-/// 把状态变化和语音事件合成一条有序的流。
+/// Merges state changes and speech events into one ordered stream.
 ///
-/// 每次状态快照变化(以及开流时)都会检查语音段是否已经不属于当前连接。快照的变化可能被 watch 合并,
-/// 所以这里比较的是语音段记下的连接,而不是依赖看到了哪一次中间状态。
+/// Each time the state snapshot changes (and when the stream opens), checks whether the speech segment no longer belongs to the current connection. Changes in the snapshot may be merged by the watch,
+/// so what is compared here is the connection the speech segment recorded, not whether an intermediate state was seen.
 ///
-/// 客户端离开(它的接收端已丢弃)时,语音段随之结束(见 [`speech::stream_closed`])。
-/// 会话释放或事件流被新流替换时不做这件事:前者已经释放了语音,后者的新流接管段。
+/// When the client leaves (its receiver was dropped), the speech segment ends with it (see [`speech::stream_closed`]).
+/// This is not done when the session is released or the event stream is replaced: the former has already released the speech, and the new stream takes over the segment.
 async fn pump(
     core: Arc<Core>,
     session: Arc<Session>,
@@ -160,7 +160,7 @@ async fn pump(
     }
 }
 
-/// 流的主循环。返回 true 表示客户端已经离开。`events` 在返回时丢弃,之后会话的 `events` 不再是开着的。
+/// The stream's main loop. Returns true if the client has left. `events` is dropped on return, after which the session's `events` is no longer open.
 async fn run(
     core: &Core,
     session: &Session,
@@ -169,7 +169,7 @@ async fn run(
     out: &mpsc::Sender<Result<SessionEvent, Status>>,
 ) -> bool {
     let mut seq: u64 = 0;
-    // 上一次推送的每种能力的状态。初始为空,所以开流时全部能力都会推送一次。
+    // The last pushed state of each capability. Starts empty, so every capability is pushed once when the stream opens.
     let mut sent: BTreeMap<i32, CapabilityStatus> = BTreeMap::new();
 
     let snapshot = watch.borrow_and_update().clone();
@@ -180,7 +180,7 @@ async fn run(
     loop {
         tokio::select! {
             changed = watch.changed() => {
-                // 发送端已丢弃:Gateway 已经不存在,流结束。
+                // Sender dropped: the Gateway no longer exists, so the stream ends.
                 if changed.is_err() {
                     return false;
                 }
@@ -191,21 +191,21 @@ async fn run(
                 sync_speech(core, session).await;
             }
             event = events.recv() => {
-                // 会话释放时发送端被丢弃,或被新流替换:流结束,不是客户端离开。
+                // Session released (sender dropped) or replaced by a new stream: the stream ends; this is not the client leaving.
                 let Some(event) = event else { return false };
                 seq += 1;
                 if out.send(Ok(SessionEvent { seq, event: Some(event) })).await.is_err() {
                     return true;
                 }
             }
-            // 客户端断开了这条流(接收端已丢弃)。
+            // The client disconnected this stream (receiver dropped).
             _ = out.closed() => return true,
         }
     }
 }
 
-/// 检查语音段是否已丢失(与当前连接不一致)。语音段丢失经收尾结束,其 speech_error 和 ENDED
-/// 经事件通道送出(由 pump 的事件分支加序号)。会话已释放时什么也不做。拼音组合的丢失不在这里:那是 PinyinEvents 的事。
+/// Checks whether the speech segment has been lost (inconsistent with the current connection). A lost segment is ended through cleanup, and its speech_error and ENDED
+/// are sent through the event channel (the pump's event branch adds the sequence number). Does nothing if the session has been released. Loss of pinyin composition is not handled here; that belongs to PinyinEvents.
 async fn sync_speech(core: &Core, session: &Session) {
     let mut st = session.state.lock().await;
     if st.closed {
@@ -215,7 +215,7 @@ async fn sync_speech(core: &Core, session: &Session) {
     speech::sync_link(core, session, &mut st, current).await;
 }
 
-/// 推送与上一次不同的能力状态。返回 false 表示客户端已经离开。
+/// Pushes capability states that differ from the previous push. Returns false if the client has left.
 async fn send_changed_statuses(
     snapshot: &Snapshot,
     sent: &mut BTreeMap<i32, CapabilityStatus>,
@@ -241,13 +241,13 @@ async fn send_changed_statuses(
 }
 
 // ---------------------------------------------------------------------------
-// 拼音事件流 PinyinEvents:与语音的 SessionEvents 分开
+// Pinyin event stream PinyinEvents: kept separate from speech's SessionEvents
 // ---------------------------------------------------------------------------
 
-/// 为会话开一条拼音事件流。调用方已确认会话存在且未释放。新流替换旧流。
+/// Opens a pinyin event stream for the session. The caller has confirmed that the session exists and is not released. The new stream replaces the old one.
 ///
-/// 流里只有拼音的推送:组合丢弃(`composition_lost`)和候选后台整合后的更新(`candidates_updated`)。
-/// 不推能力状态(那是 SessionEvents 和 WatchStatus 的事),也不涉及语音,所以只用拼音的前端不必开语音流。
+/// The stream carries only pinyin pushes: composition discards (`composition_lost`) and updates after background candidate merging (`candidates_updated`).
+/// It does not push capability states (that is the job of SessionEvents and WatchStatus) and does not involve speech, so a pinyin-only frontend need not open the speech stream.
 pub(crate) async fn attach_pinyin(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -271,7 +271,7 @@ pub(crate) async fn attach_pinyin(
     Ok(ReceiverStream::new(out_rx))
 }
 
-/// 未知或已关闭的会话:只推一个 UNKNOWN_SESSION 的 `error` 然后结束。
+/// Unknown or closed session: pushes only one UNKNOWN_SESSION `error`, then ends.
 pub(crate) fn rejected_pinyin(failure: Failure) -> PinyinEventStream {
     let (tx, rx) = mpsc::channel(1);
     let event = PinyinEvent {
@@ -282,8 +282,8 @@ pub(crate) fn rejected_pinyin(failure: Failure) -> PinyinEventStream {
     ReceiverStream::new(rx)
 }
 
-/// 拼音事件流的主循环:开流时和每次状态快照变化时检查组合是否已丢失(与 SessionEvents 的检查同一套),
-/// 其余事件经会话的拼音事件通道送入,这里只加序号。
+/// The pinyin event stream's main loop: on open and on every state-snapshot change, checks whether the composition has been lost (same check as SessionEvents);
+/// other events come in through the session's pinyin event channel and only get sequence numbers here.
 async fn pinyin_run(
     core: Arc<Core>,
     session: Arc<Session>,
@@ -308,7 +308,7 @@ async fn pinyin_run(
                 }
             }
             event = events.recv() => {
-                // 会话释放或被新流替换:流结束。
+                // Session released or replaced by a new stream: the stream ends.
                 let Some(event) = event else { return };
                 seq += 1;
                 if out.send(Ok(PinyinEvent { seq, event: Some(event) })).await.is_err() {
@@ -320,8 +320,8 @@ async fn pinyin_run(
     }
 }
 
-/// 检查拼音组合是否已不属于当前连接;已丢弃且还没告知的,推送 `composition_lost`。
-/// 返回 false 表示客户端已经离开。
+/// Checks whether the pinyin composition no longer belongs to the current connection; if it was discarded and not yet reported, pushes `composition_lost`.
+/// Returns false if the client has left.
 async fn send_pinyin_lost(
     core: &Core,
     session: &Session,

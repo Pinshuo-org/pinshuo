@@ -1,4 +1,4 @@
-// 语音插件 pinshuo-voice:普通的 AddonInstance(Category=Module),在输入法之前拦截语音热键,所以不要求拼说是当前输入法。
+// Voice plugin pinshuo-voice: a regular AddonInstance (Category=Module) that intercepts the voice hotkey before the input method, so Pinshuo does not have to be the current input method.
 #include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
@@ -12,17 +12,17 @@ public:
     VoiceAddon(fcitx::Instance *i, PinshuoCore *core)
         : shell_(i, core), factory_([this](fcitx::InputContext &ic) { return new Ic(shell_, &ic, true); }) {
         i->inputContextManager().registerProperty("pinshuo-voice", &factory_);
-        if (pinshuo_core_ui_enabled(core)) { // 没有界面辅助进程时没有设置面板,也就不加这一项
+        if (pinshuo_core_ui_enabled(core)) { // without the UI helper process there is no settings panel, so this entry is not added
             settings_.setShortText("语音设置…");
             settings_.setLongText("拼说语音设置");
             settings_.setIcon("configure");
             settings_.connect<fcitx::SimpleAction::Activated>([this](fcitx::InputContext *ic) { pinshuo_voice_open_settings(voice(ic)); });
             i->userInterfaceManager().registerAction("pinshuo-voice-settings", &settings_);
             watch(fcitx::EventType::InputContextFocusIn, fcitx::EventWatcherPhase::Default, [this](fcitx::InputContextEvent &e) {
-                e.inputContext()->statusArea().addAction(fcitx::StatusGroup::AfterInputMethod, &settings_); // 失焦时状态区被清空,每次获得焦点再加
+                e.inputContext()->statusArea().addAction(fcitx::StatusGroup::AfterInputMethod, &settings_); // the status area is cleared on focus out, so add it again on each focus in
             });
         }
-        // 输入法之前:不管当前输入法是不是拼说,语音热键都先到这里。
+        // Before the input method: the voice hotkey arrives here first, whether or not Pinshuo is the current input method.
         watch(fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::InputContextEvent &e) {
             auto &k = static_cast<fcitx::KeyEvent &>(e);
             if (pinshuo_voice_key(voice(k.inputContext()), k.key().sym(), k.rawKey().sym(), k.rawKey().states(), k.isRelease())) k.filterAndAccept();
@@ -40,7 +40,7 @@ private:
         watchers_.push_back(shell_.instance->watchEvent(type, phase, [f](fcitx::Event &e) { f(static_cast<fcitx::InputContextEvent &>(e)); }));
     }
 
-    Shell shell_; // 最先构造、最后销毁
+    Shell shell_; // constructed first, destroyed last
     fcitx::FactoryFor<Ic> factory_;
     fcitx::SimpleAction settings_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;

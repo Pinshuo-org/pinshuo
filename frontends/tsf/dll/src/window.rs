@@ -1,4 +1,4 @@
-//! 候选窗:一个不抢焦点的置顶弹出窗口,GDI 绘制,横排候选,点击选词。
+//! Candidate window: a non-focus-stealing topmost pop-up window, drawn with GDI, horizontal candidate layout, click to pick.
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::Once;
@@ -31,7 +31,7 @@ struct Inner {
 }
 
 pub struct CandidateWindow {
-    // Box:窗口过程通过 GWLP_USERDATA 拿裸指针,地址必须稳定。
+    // Box: the window procedure gets a raw pointer via GWLP_USERDATA, so the address must be stable.
     inner: Box<Inner>,
 }
 
@@ -69,7 +69,7 @@ impl CandidateWindow {
             RegisterClassExW(&wc);
         });
         unsafe {
-            // 每个显示器各自缩放:窗口按每显示器 DPI 感知创建,坐标直接用 TSF 给的屏幕像素。
+            // Each monitor scales separately: the window is created DPI-aware per monitor, and coordinates use the screen pixels given by TSF directly.
             let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -118,7 +118,7 @@ impl CandidateWindow {
         let hwnd = inner.hwnd.get();
         unsafe {
             let dpi = GetDpiForWindow(hwnd) as i32;
-            let font_px = -(18 * dpi + 48) / 96; // MulDiv(18, dpi, 96) 的四舍五入
+            let font_px = -(18 * dpi + 48) / 96; // Rounded value of MulDiv(18, dpi, 96)
             let old_font = inner.font.replace(CreateFontW(
                 font_px,
                 0,
@@ -142,7 +142,7 @@ impl CandidateWindow {
             inner.layout_and_paint(dc, false);
             ReleaseDC(Some(hwnd), dc);
 
-            // 放不下就往回收:不超出光标所在显示器的工作区。
+            // If it does not fit, pull it back: do not exceed the work area of the monitor the caret is on.
             let size = inner.size.get();
             let mut x = x;
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -186,7 +186,7 @@ impl Drop for CandidateWindow {
 }
 
 impl Inner {
-    /// 排版(paint 为假时只算尺寸和各格矩形)。
+    /// Layout (when paint is false, only computes the size and each cell's rectangle).
     unsafe fn layout_and_paint(&self, dc: HDC, paint: bool) {
         let old = SelectObject(dc, self.font.get().into());
         let labels = self.labels.borrow();
@@ -226,7 +226,7 @@ impl Inner {
 
     unsafe fn handle(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
-            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize), // 点候选不能抢走应用的焦点
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize), // Clicking a candidate must not steal the application's focus
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -237,7 +237,7 @@ impl Inner {
             }
             WM_LBUTTONDOWN => {
                 let pt = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
-                // 先算出点中哪格再放手借用:on_pick 会回到文本服务,里面可能再次 show。
+                // First compute which cell was hit, then release the borrow: on_pick comes back into the text service, which may call show again.
                 let hit = self.cells.borrow().iter().position(|c| PtInRect(c, pt).as_bool());
                 if let Some(i) = hit {
                     (self.on_pick)(i as u32);
@@ -253,9 +253,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     let mut inner = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize as *const Inner;
     if msg == WM_NCCREATE {
         inner = (*(lp.0 as *const CREATESTRUCTW)).lpCreateParams as *const Inner;
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as usize as _); // 32 位上是 i32,64 位上是 isize
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as usize as _); // On 32-bit this is i32, on 64-bit isize
         if let Some(i) = inner.as_ref() {
-            i.hwnd.set(hwnd); // CreateWindowEx 还没返回,窗口过程里先要用
+            i.hwnd.set(hwnd); // CreateWindowEx has not returned yet, but the window procedure needs it first
         }
     }
     if let Some(i) = inner.as_ref() {
@@ -263,7 +263,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             i.hwnd.set(HWND::default());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         } else {
-            // panic 不能穿出窗口过程。
+            // A panic must not cross the window procedure.
             return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| i.handle(hwnd, msg, wp, lp))).unwrap_or(LRESULT(0));
         }
     }

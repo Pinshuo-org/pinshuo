@@ -1,8 +1,8 @@
-# 每天太平洋时间 00:00(America/Los_Angeles,含夏令时)把最新的 Release 草稿发布,并启动 release.yml 构建这个标签。
-# 草稿由 release-draft.yml 起草;本工作流只把最新的一份改成已发布。
-# 这里用默认的 GITHUB_TOKEN,它发布的 Release 和创建的标签不会触发别的工作流,
-# 但 workflow_dispatch 不受此限,所以本工作流显式派发 release.yml(需要 actions: write),带上标签。不需要个人访问令牌。
-# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+# Publish the latest Release draft every day at 00:00 Pacific time (America/Los_Angeles, daylight saving included) and start release.yml to build that tag.
+# Drafts are created by release-draft.yml; this workflow only changes the newest one to published.
+# It uses the default GITHUB_TOKEN; a Release it publishes and a tag it creates do not trigger other workflows,
+# but workflow_dispatch is not affected by this, so this workflow dispatches release.yml explicitly (needs actions: write), passing the tag. No personal access token is needed.
+# The workflow runs on GitHub only (decided by github.server_url); the relay repository does not run it.
 name: release-publish-scheduled
 
 on:
@@ -33,7 +33,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # 按创建时间取最新的草稿;未打标签的草稿也有可用的 API id。
+          # Take the newest draft by creation time; an untagged draft still has a usable API id.
           id="$(gh api "repos/${GH_REPO}/releases?per_page=100" \
             --jq '[.[] | select(.draft)] | sort_by(.created_at) | reverse | .[0].id // empty')"
           if [ -z "$id" ]; then
@@ -42,6 +42,6 @@ jobs:
           fi
           tag="$(gh api -X PATCH "repos/${GH_REPO}/releases/${id}" -F draft=false --jq .tag_name)"
           echo "Published release: $tag"
-          # GITHUB_TOKEN 创建的标签不触发 push 事件,所以显式 dispatch;release.yml 从 tag 输入取版本。
+          # A tag created by GITHUB_TOKEN does not trigger a push event, so dispatch explicitly; release.yml takes the version from the tag input.
           gh workflow run release.yml --ref "${GITHUB_REF_NAME}" -f tag="$tag"
           echo "Dispatched release.yml for $tag"

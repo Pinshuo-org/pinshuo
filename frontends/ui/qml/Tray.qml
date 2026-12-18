@@ -2,11 +2,11 @@ import QtQuick
 import Qt.labs.platform
 import pinshuo.ui
 
-// 系统托盘图标:一个状态色的圆点(绿:正常,黄:降级或有后端没运行,红:不可用或 Gateway 连不上,灰:未知),
-// 悬停显示一句话。右键点图标打开或关闭拼说自己画的状态面板(StatusPanel.qml,内容在 StatusPanelView.qml),
-// 面板里列出前端、Gateway、拼音和语音能力、每个后端的状态,并有"打开设置…"。左键点图标没有任何效果。
-// 托盘不再有原生菜单(原先的状态行菜单由面板取代);内容全部来自 TrayBridge(Rust 一侧见 src/tray.rs 和 src/overview.rs)。
-// 桌面没有系统托盘(没有 StatusNotifierWatcher)时 Qt 什么也不画,`available` 为假,不影响输入。
+// System tray icon: a dot in a status color (green: normal, yellow: degraded or a backend is not running, red: unavailable or the Gateway cannot be reached, grey: unknown),
+// a one-line tooltip on hover. Right-clicking the icon opens or closes the status panel that Pinshuo draws itself (StatusPanel.qml, content in StatusPanelView.qml),
+// the panel lists the frontend, the Gateway, the pinyin and voice capabilities and the status of each backend, and has "打开设置…" (a UI label, kept in Chinese). Left-clicking the icon does nothing.
+// The tray no longer has a native menu (the old status-line menu is replaced by the panel). All content comes from TrayBridge (the Rust side is in src/tray.rs and src/overview.rs).
+// When the desktop has no system tray (no StatusNotifierWatcher), Qt draws nothing and `available` is false; input is not affected.
 QtObject {
     id: root
 
@@ -34,10 +34,10 @@ QtObject {
         tooltip: TrayBridge.tooltip
 
         onActivated: function (reason) {
-            // 右键(Context)打开或关闭状态面板;左键(Trigger)和其他点击不做任何事。
-            // 托盘没有原生菜单:Plasma 对没有菜单的图标会在右键时调用 ContextMenu,Qt 把它报告成 Context。
-            // Windows 一次右键会送两次 Context(鼠标抬起和上下文菜单消息,在真实桌面上测出来),
-            // 第二次会把刚打开的面板又关掉。同一次点击里的重复不算。
+            // Right-click (Context) opens or closes the status panel; left-click (Trigger) and other clicks do nothing.
+            // The tray has no native menu: Plasma calls ContextMenu on right-click for an icon without a menu, and Qt reports it as Context.
+            // On Windows one right-click sends Context twice (mouse-up and the context menu message, measured on a real desktop),
+            // and the second one closes the panel that was just opened. Repeats within the same click do not count.
             const now = Date.now()
             if (reason === SystemTrayIcon.Context && now - root.lastContextAt >= root.contextDebounceMs) {
                 root.lastContextAt = now
@@ -46,7 +46,7 @@ QtObject {
         }
     }
 
-    // 测试用:设了快照目录(PINSHUO_UI_SNAPSHOT_DIR)时,状态落定后写下 tray-state.json。
+    // For tests: when the snapshot directory (PINSHUO_UI_SNAPSHOT_DIR) is set, writes tray-state.json once the state has settled.
     function writeSnapshot() {
         if (TrayBridge.snapshotDir === "") return
         TrayBridge.writeState(JSON.stringify({

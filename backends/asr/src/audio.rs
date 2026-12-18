@@ -1,13 +1,13 @@
-//! 音频输入(决策 0045):Gateway 把一段语音的音频经 `SpeechAudio` 推来,这里按偏移整理好,
-//! 用识别服务的 `speech.audio` 方法按序交给它(服务不再自己用 `parec` 录麦克风)。
+//! Audio input (decision 0045): the Gateway pushes one utterance's audio through `SpeechAudio`; here it is put in order by offset,
+//! and handed to the recognition service in order through its `speech.audio` method (the service no longer records the microphone itself with `parec`).
 //!
-//! - 每段语音一个转发任务,自己持有一条到服务的连接(不占语音会话的那条连接,轮询和松开不被音频堵住)。
-//! - 偏移为准:重复、重叠的块只送一次;偏移空洞等 [`GAP_WAIT`] 之后跳过。
-//! - 松开要等音频送完:`speech.release` 之后服务立刻停止录音并识别,所以 [`AudioLink::wait_done`] 等到 `end` 之后的
-//!   音频全部送进服务(或超过 `audio_drain_max`)才让松开继续。
-//! - 音频只在内存里,不落盘,不写日志。
+//! - One forwarding task per utterance, holding its own connection to the service (not the connection that carries the speech session, so polling and release are not blocked by audio).
+//! - The offset is authoritative: repeated or overlapping chunks are sent only once; an offset gap is skipped after [`GAP_WAIT`].
+//! - Release waits for the audio to finish: after `speech.release` the service stops recording and recognizes at once, so [`AudioLink::wait_done`] waits until the audio after `end`
+//!   has all been sent to the service (or `audio_drain_max` is exceeded) before release proceeds.
+//! - Audio stays in memory only; it is never written to disk or logged.
 //!
-//! 数据在 JSON 行里用 base64 传:每条最多 [`PART`] 字节原始音频,编码后不超过服务的单行上限。
+//! Data travels in the JSON lines as base64: each message carries at most [`PART`] bytes of raw audio, so the encoded line stays within the service's single-line limit.
 
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -19,17 +19,17 @@ use tokio::task::JoinHandle;
 
 use crate::remote::{Conn, Reply};
 
-/// 一条 `speech.audio` 带的原始音频上限(字节,偶数)。base64 之后约 4000 字符,低于服务的单行上限。
+/// Upper bound on the raw audio in one `speech.audio` message (bytes, even). After base64 it is about 4000 characters, below the service's single-line limit.
 const PART: usize = 3000;
-/// 偏移空洞最多等多久。
+/// How long to wait at most for an offset gap.
 pub const GAP_WAIT: Duration = Duration::from_millis(500);
-/// 等不到的块最多暂存多少字节。
+/// How many bytes of out-of-order chunks may be held back at most.
 const MAX_PENDING: usize = 4 << 20;
-/// 没有新消息时,多久检查一次空洞。
+/// How often to check for gaps when no new message arrives.
 const TICK: Duration = Duration::from_millis(50);
 
 enum Cmd {
-    /// 流打开:从这个偏移开始(Gateway 的缓存可能不是从 0 开始)。
+    /// Stream opened: start from this offset (the Gateway's buffer may not start at 0).
     Open { start: u64 },
     Chunk { offset: u64, pcm: Vec<u8> },
     End,
@@ -42,7 +42,7 @@ struct Streams {
     current: Option<u64>,
 }
 
-/// 一段语音的音频通道。随 `Active` 一起丢弃时,转发任务结束。
+/// The audio channel of one utterance. Dropping it together with `Active` ends the forwarding task.
 pub(crate) struct AudioLink {
     pub(crate) session_id: String,
     tx: mpsc::UnboundedSender<Cmd>,
@@ -53,7 +53,7 @@ pub(crate) struct AudioLink {
 }
 
 impl AudioLink {
-    /// 开始转发。`conn` 是专用于音频的连接,`remote` 是服务给的会话号。
+    /// Start forwarding. `conn` is the connection dedicated to audio; `remote` is the session id given by the service.
     pub(crate) fn start(session_id: String, remote: u64, conn: Conn) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (done_tx, done) = watch::channel(false);
@@ -68,18 +68,18 @@ impl AudioLink {
         })
     }
 
-    /// Gateway 开过音频流了吗。没开过(旧 Gateway)就没有什么可等的。
+    /// Has the Gateway opened an audio stream? If not (an older Gateway), there is nothing to wait for.
     pub(crate) fn was_opened(&self) -> bool {
         self.opened.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 等到音频送完(`end` 之后没有空洞),最多等 `max`。返回是否送完。
+    /// Wait until the audio has been sent (no gap after `end`), for at most `max`. Returns whether it was all sent.
     pub(crate) async fn wait_done(&self, max: Duration) -> bool {
         let mut done = self.done.clone();
         tokio::time::timeout(max, async move {
             while !*done.borrow_and_update() {
                 if done.changed().await.is_err() {
-                    break; // 转发任务已经结束
+                    break; // the forwarding task has already ended
                 }
             }
         })
@@ -87,7 +87,7 @@ impl AudioLink {
         .is_ok()
     }
 
-    /// 让转发任务收尾并等它结束(最多 `max`)。
+    /// Let the forwarding task wrap up and wait for it to finish (at most `max`).
     pub(crate) async fn stop(&self, max: Duration) {
         let _ = self.tx.send(Cmd::Stop);
         let task = self.task.lock().ok().and_then(|mut t| t.take());
@@ -103,12 +103,12 @@ impl AudioLink {
 
 impl Drop for AudioLink {
     fn drop(&mut self) {
-        // 通道随发送端一起关闭,转发任务看到后退出;没来得及收尾的任务直接放弃。
+        // The channel closes together with the sender; the forwarding task exits when it sees that. A task that has not wrapped up in time is simply abandoned.
         let _ = self.tx.send(Cmd::Stop);
     }
 }
 
-/// 转发任务:收命令,整理偏移,按序送进服务。
+/// Forwarding task: receives commands, orders the offsets, and sends them in order to the service.
 async fn forward(
     mut conn: Conn,
     remote: u64,
@@ -142,7 +142,7 @@ async fn forward(
                 let params = json!({ "data": base64(part) });
                 match conn.call_with("speech.audio", Some(remote), Some(params)).await {
                     Ok(Reply::Ok(_)) => {}
-                    // 服务拒绝(会话已结束)或连接断了:不再转发,松开时不必再等。
+                    // The service refused (session ended) or the connection dropped: stop forwarding; release need not wait again.
                     _ => break 'outer,
                 }
             }
@@ -156,9 +156,9 @@ async fn forward(
 
 impl AudioStreamHandler for crate::Service {
     fn open(&self, session: &str, start_offset: u64, _replay: ReplayTx) -> Result<u64, &'static str> {
-        let link = self.audio_link().ok_or("没有进行中的语音会话")?;
+        let link = self.audio_link().ok_or("no speech session in progress")?;
         if link.session_id != session {
-            return Err("没有这个语音会话");
+            return Err("no such speech session");
         }
         let mut streams = link.streams();
         streams.next += 1;
@@ -201,7 +201,7 @@ impl crate::Service {
     }
 }
 
-/// 标准 base64(带填充)。音频块很小,自己写一个比多引入一个依赖省事。
+/// Standard base64 (with padding). Audio chunks are small, so writing one ourselves is simpler than adding a dependency.
 pub(crate) fn base64(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);

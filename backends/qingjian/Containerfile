@@ -1,20 +1,20 @@
-# 拼说青简后端容器(backends/qingjian,原型)。qingjian-core 驱动,只声明拼音能力。
+# Pinshuo Qingjian backend container (backends/qingjian, prototype). Driven by qingjian-core; declares only the pinyin capability.
 #
-# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+# Build (run in the repository root repos/pinshuo; the context is the repository root; rootless podman):
 #   podman build -f backends/qingjian/Containerfile -t pinshuo-backend-qingjian:local .
 #
-# 青简源码在构建阶段按 backends/qingjian/QINGJIAN_REF 检出(要联网),不进本仓库。
-# 许可证:链接了青简 Core(GPL-3.0-or-later),这个镜像按 GPL-3.0-or-later 分发,见 backends/qingjian/README.md。
-# 镜像里只带一份青简仓库的样例词库(很小,只够演示和测试);真词库运行时只读挂载到 /data,用 --dict /data/dict.qj 指定。
-# Fedora 45 自带 Rust 1.100,和青简的 rust-toolchain 一致。
-# 运行镜像不带完整的 Fedora 基础层,只用 dnf --installroot 装 glibc、libgcc,再从 scratch 起;入口是二进制本身,镜像里没有 shell。
+# The Qingjian source is checked out in the build stage at the ref in backends/qingjian/QINGJIAN_REF (needs network access) and is not kept in this repository.
+# License: links Qingjian Core (GPL-3.0-or-later), so this image is distributed under GPL-3.0-or-later; see backends/qingjian/README.md.
+# The image carries only one sample dictionary from the Qingjian repository (very small, only enough for a demo and tests); the real dictionary is mounted read-only at /data at runtime and selected with --dict /data/dict.qj.
+# Fedora 45 ships Rust 1.100, which matches Qingjian's rust-toolchain.
+# The runtime image has no full Fedora base layer: it installs only glibc and libgcc with dnf --installroot, then starts from scratch. The entrypoint is the binary itself; the image has no shell.
 
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 
-# ---- 工具链阶段:Rust、git。没有 librime-devel:万象后端的库在这里以"无引擎"方式构建(build.rs 找不到头文件就不链接),不会把 librime 带进二进制 ----
+# ---- Toolchain stage: Rust and git. No librime-devel: the wanxiang backend library is built here as "no engine" (build.rs does not link when the headers are not found), so librime never gets into the binary ----
 FROM ${BASE_IMAGE} AS toolchain
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (3-second probe; skipped automatically on the internet and in CI, and no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -22,17 +22,17 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
+# zchunk=False: the mirror's zchunk metadata sometimes fails to read (Checksum error ... Unable to read zchunk lead); turning it off uses the full metadata instead.
 RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install rust cargo gcc git \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
-# ---- 构建阶段 ----
+# ---- Build stage ----
 FROM toolchain AS build
 WORKDIR /src
 COPY . .
 RUN backends/qingjian/scripts/fetch-qingjian.sh
-# 健康检查程序属于根工作区(tools/pinshuo-healthcheck),这里的后端是独立工作区,所以单独构建一次。
+# The health-check program belongs to the root workspace (tools/pinshuo-healthcheck); this backend is an independent workspace, so it is built separately here.
 WORKDIR /src
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-healthcheck,sharing=locked \
@@ -47,10 +47,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     && install -D -m 0644 ../qingjian-src/assets/sample/dict.tsv /out/dict.tsv \
     && install -D -m 0644 ../qingjian-src/LICENSE /out/LICENSE
 
-# ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
+# ---- Minimal root filesystem: install only the packages needed at runtime (no weak dependencies, no docs), then clear the package cache ----
 FROM ${BASE_IMAGE} AS rootfs
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# Default auto: enabled only if the NAS is reachable (3-second probe; skipped automatically on the internet and in CI, and no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \
@@ -58,10 +58,10 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-# 只用 glibc 和 libgcc_s。Rust 程序不用 iconv、locale 源文件、glibc 自带的命令行工具和 libmvec:删掉。
-# 解析主机名用的 libnss_files、libnss_dns 留着。包数据库(rpmdb)也删了,代价是镜像扫描工具认不出里面的 Fedora 包版本。
-# zchunk=False:镜像站的 zchunk 元数据偶尔读不出来(Checksum error ... Unable to read zchunk lead),关掉后改用完整元数据。
-# releasever 取自基础镜像,--build-arg BASE_IMAGE 换成别的 Fedora 版本时也对得上。
+# Only glibc and libgcc_s are used. A Rust program needs no iconv, locale source files, glibc's command-line tools or libmvec, so those are removed.
+# libnss_files and libnss_dns, used to resolve host names, are kept. The package database (rpmdb) is also removed; the cost is that image scanners cannot identify the Fedora package versions inside.
+# zchunk=False: the mirror's zchunk metadata sometimes fails to read (Checksum error ... Unable to read zchunk lead); turning it off uses the full metadata instead.
+# releasever comes from the base image, so it still matches when --build-arg BASE_IMAGE switches to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       install glibc libgcc \
@@ -76,13 +76,13 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
     && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo
 
-# ---- 运行阶段 ----
+# ---- Runtime stage ----
 FROM scratch
 COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-qingjian /usr/local/bin/pinshuo-backend-qingjian
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
-# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,Gateway 到点经 <id>.ctl 让它只重启引擎进程。--control auto 从 CMD 的 --listen 推出控制 socket 名。
+# Supervisor (tools/pinshuo-init, decision 0051): runs as PID 1; when Gateway asks through <id>.ctl, it restarts only the engine process. --control auto derives the control socket name from the --listen in CMD.
 COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 COPY --from=build /out/dict.tsv /usr/share/pinshuo/qingjian/dict.tsv
 COPY --from=build /out/LICENSE /usr/share/licenses/pinshuo-backend-qingjian/LICENSE

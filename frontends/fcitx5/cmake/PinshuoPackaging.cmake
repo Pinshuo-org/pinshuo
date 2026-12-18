@@ -1,28 +1,28 @@
-# RPM 和 DEB 打包:按安装组件拆成三个包(决策 0004)。
-# 原来是 frontends/common/cmake/PinshuoPackaging.cmake 的副本;现在 fcitx5 自己拥有这份(不再依赖 frontends/common 这个 C++ 目录,决策 0020);
-# 与原件的差别只有说明文字:核心库现在是 Rust cdylib(libpinshuo_fcitx5_core.so),不再链接 gRPC 和 protobuf。
-#   pinshuo-<frontend>-common   框架无关的核心库(fcitx5 是 libpinshuo_fcitx5_core.so)
-#   pinshuo-<frontend>-pinyin   拼音输入法
-#   pinshuo-<frontend>-voice    语音输入(不依赖拼音包,也不要求拼说是当前输入法)
-# pinyin 和 voice 各自依赖同版本的 common,所以可以只装其中一个,也可以两个都装。
-# 共享库依赖(fcitx5 的库、libc 等;Rust 核心把 gRPC 静态链进库里,不再有 grpc、protobuf 依赖)由 rpmbuild(RPM)或 dpkg-shlibdeps(DEB)按 ELF 自动算出,这里不手写;
-# 只有包与包之间的依赖(pinyin、voice 依赖同版本的 common)和建议(voice 建议 pinshuo-ui)是写明的。
-# 辅助进程 pinshuo-ui(界面:语音面板、候选卡片)是另一个包,由 frontends/ui 打包,两个前端共用同一个;
-# 这里的 voice 和 pinyin 包只把它列为建议(Suggests),不是依赖:它要带进 Qt,而没有它输入照常。
+# RPM and DEB packaging: split into three packages by install component (decision 0004).
+# This was a copy of frontends/common/cmake/PinshuoPackaging.cmake; fcitx5 now owns its own copy (it no longer depends on the frontends/common C++ directory, decision 0020);
+# the only difference from the original is the explanatory text: the core library is now a Rust cdylib (libpinshuo_fcitx5_core.so) and no longer links gRPC or protobuf.
+#   pinshuo-<frontend>-common   framework-independent core library (for fcitx5, libpinshuo_fcitx5_core.so)
+#   pinshuo-<frontend>-pinyin   pinyin input method
+#   pinshuo-<frontend>-voice    voice input (does not depend on the pinyin package, and does not require Pinshuo to be the current input method)
+# pinyin and voice each depend on the same version of common, so either one can be installed alone, or both.
+# Shared-library dependencies (fcitx5's libraries, libc, etc.; the Rust core statically links gRPC into the library, so there are no grpc or protobuf dependencies) are computed automatically from ELF by rpmbuild (RPM) or dpkg-shlibdeps (DEB), and are not written by hand here;
+# only the dependencies between packages (pinyin and voice depend on the same version of common) and the recommendation (voice suggests pinshuo-ui) are spelled out.
+# The UI helper process pinshuo-ui (voice panel, candidate card) is a separate package built by frontends/ui, shared by both frontends;
+# the voice and pinyin packages here only list it as a suggestion (Suggests), not a dependency: it pulls in Qt, and input works without it.
 #
-# 用法(在各前端的 CMakeLists.txt 末尾,所有 install() 之后):
+# Usage (at the end of each frontend's CMakeLists.txt, after all install() calls):
 #   include(cmake/PinshuoPackaging.cmake)
 #   pinshuo_packaging(FRONTEND fcitx5 FRAMEWORK fcitx5)
-# 构建:cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release ...,然后在构建目录里:
+# Build: cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release ..., then in the build directory:
 #   cpack -G RPM
-#   cpack -G DEB     需要在配置时给 -DPINSHUO_PACKAGE_MAINTAINER="名字 <邮箱>":DEB 的 Maintainer 字段必填,仓库里不替发行者写。
+#   cpack -G DEB     requires -DPINSHUO_PACKAGE_MAINTAINER="Name <email>" at configure time: the Maintainer field of the DEB is mandatory, and the repository does not fill it in for the publisher.
 function(pinshuo_packaging)
     cmake_parse_arguments(P "" "FRONTEND;FRAMEWORK;CORE_LIBSUBDIR" "EXCLUDE_DIRS" ${ARGN})
     if(NOT P_FRONTEND OR NOT P_FRAMEWORK)
         message(FATAL_ERROR "pinshuo_packaging needs FRONTEND and FRAMEWORK")
     endif()
 
-    # 发行构建用 -DPINSHUO_RELEASE_VERSION=x.y.z 覆盖包版本(取自发布标签);不设则用 project() 里的占位版本。
+    # Release builds override the package version with -DPINSHUO_RELEASE_VERSION=x.y.z (taken from the release tag); if unset, the placeholder version from project() is used.
     set(PINSHUO_RELEASE_VERSION "" CACHE STRING "Version of the packages; empty means the project version")
     set(version "${PROJECT_VERSION}")
     if(PINSHUO_RELEASE_VERSION)
@@ -40,11 +40,11 @@ function(pinshuo_packaging)
     set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
     set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
     set(CPACK_COMPONENTS_ALL common pinyin voice)
-    # 包不拥有别的包的目录(/usr/lib64、框架自己的插件目录等):否则卸载时会试图删它们,也可能和那些包冲突。
-    # EXCLUDE_DIRS 是各前端装进的、属于框架包的目录;自己独有的目录(例如 ibus 的 lib64/pinshuo)不排除,由 common 包拥有。
+    # A package must not own directories that belong to other packages (/usr/lib64, the framework's own plugin directories, etc.): uninstall would try to delete them, and they could conflict with those packages.
+    # EXCLUDE_DIRS are the directories the frontend installs that belong to the framework package; directories it owns alone (e.g. ibus's lib64/pinshuo) are not excluded and are owned by the common package.
     set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
         "${CMAKE_INSTALL_FULL_LIBDIR}" "${CMAKE_INSTALL_FULL_LIBEXECDIR}" "${CMAKE_INSTALL_FULL_DATADIR}" ${P_EXCLUDE_DIRS}
-        # 图标主题的目录归 hicolor-icon-theme 所有,我们的包只往里放一个文件。
+        # The icon theme directory belongs to hicolor-icon-theme; our package only puts one file in it.
         "${CMAKE_INSTALL_FULL_DATADIR}/icons" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor"
         "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable" "${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor/scalable/apps")
 
@@ -57,7 +57,7 @@ function(pinshuo_packaging)
 
     foreach(comp common pinyin voice)
         string(TOUPPER "${comp}" upper)
-        # CPack 的变量名里组件名用小写还是大写随版本而异,两种都设。
+        # The component name in CPack variable names is lowercase or uppercase depending on the version, so both are set.
         foreach(name "${comp}" "${upper}")
             set(CPACK_RPM_${name}_PACKAGE_NAME "${prefix}-${comp}")
             set(CPACK_RPM_${name}_PACKAGE_SUMMARY "${summary_${comp}}")
@@ -67,13 +67,13 @@ function(pinshuo_packaging)
             endif()
         endforeach()
     endforeach()
-    # 界面辅助进程是可选的:有它时语音面板和候选卡片独立显示,没有就画在预编辑和系统候选窗里。
+    # The UI helper process is optional: when present, the voice panel and candidate card are shown separately; without it they are drawn in the preedit and the system candidate window.
     foreach(comp voice VOICE pinyin PINYIN)
         set(CPACK_RPM_${comp}_PACKAGE_SUGGESTS "pinshuo-ui")
     endforeach()
 
     # --- DEB ---
-    # 发行者在配置时给 PINSHUO_PACKAGE_MAINTAINER;不给就不设,cpack -G DEB 会因缺 Maintainer 而失败(这是想要的)。
+    # The publisher gives PINSHUO_PACKAGE_MAINTAINER at configure time; if not given it stays unset, and cpack -G DEB fails for lack of a Maintainer (this is intended).
     set(CPACK_DEB_COMPONENT_INSTALL ON)
     set(CPACK_DEBIAN_PACKAGE_RELEASE "${release}")
     set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
@@ -81,7 +81,7 @@ function(pinshuo_packaging)
     if(PINSHUO_PACKAGE_MAINTAINER)
         set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${PINSHUO_PACKAGE_MAINTAINER}")
     endif()
-    # pinyin、voice 依赖 common:common 里的核心库(libpinshuo_fcitx5_core.so)不在系统的库路径里,dpkg-shlibdeps 要被告知去哪里找它。
+    # pinyin and voice depend on common: the core library (libpinshuo_fcitx5_core.so) from common is not on the system library path, so dpkg-shlibdeps must be told where to find it.
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${CMAKE_INSTALL_FULL_LIBDIR}/${P_CORE_LIBSUBDIR}")
     foreach(comp common pinyin voice)
         string(TOUPPER "${comp}" upper)
@@ -98,6 +98,6 @@ function(pinshuo_packaging)
         set(CPACK_DEBIAN_${comp}_PACKAGE_SUGGESTS "pinshuo-ui")
     endforeach()
 
-    # 把变量交给 CPack(函数里 set 的变量在 include(CPack) 前对它可见即可,但 include 必须在同一作用域)。
+    # Pass the variables to CPack (variables set in the function are visible before include(CPack), but include must be in the same scope).
     include(CPack)
 endfunction()

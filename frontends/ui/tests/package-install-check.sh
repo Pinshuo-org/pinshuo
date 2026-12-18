@@ -1,12 +1,12 @@
 #!/bin/bash
-# 在干净的容器里运行(只有发行版的基础系统,没有开发包、没有 Rust、没有 Qt):装好 /out 里的发行包,让包管理器按包声明的
-# 依赖补齐运行时,然后真的启动辅助进程,确认依赖够用。由 run-in-container.sh package 和 package-deb 调用。
-# 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
+# Runs in a clean container (only the distribution's base system; no development packages, no Rust, no Qt): installs the release package in /out and lets the package manager fill in the runtime from the dependencies the package declares,
+# then really starts the helper to confirm the dependencies are enough. Called by run-in-container.sh package and package-deb.
+# No set -e: each failed check is recorded and the script carries on, with a summary at the end.
 set -uo pipefail
 
 KIND=${1:?usage: package-install-check.sh <rpm|deb>}
 failed=0
-check() { # check <0 表示通过> <说明>
+check() { # check <0 means pass> <description>
     if [ "$1" -eq 0 ]; then echo "PASS $2"; else echo "FAIL $2"; failed=$((failed + 1)); fi
 }
 
@@ -28,8 +28,8 @@ missing=$(ldd /usr/bin/pinshuo-ui | grep "not found" || true)
 export XDG_RUNTIME_DIR=/tmp/xdg
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 
-# 起来:offscreen 平台(没有显示服务器也能启动)。socket 出现、进程活着、日志里没有 QML 加载错误。
-start_helper() { # start_helper <日志> [环境变量...]
+# Start it: offscreen platform (starts without a display server). The socket appears, the process stays alive, and the log has no QML loading error.
+start_helper() { # start_helper <log> [environment variables...]
     local log=$1; shift
     rm -f "$XDG_RUNTIME_DIR/pinshuo-ui.sock"
     env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$@" /usr/bin/pinshuo-ui >"$log" 2>&1 &
@@ -45,15 +45,15 @@ test -s /work/tray-state.json; check $? "the installed helper renders the tray s
 grep -q "覆盖层模式" /work/run.log; check $? "it reports the overlay mode it chose"
 kill "$HELPER" 2>/dev/null; wait "$HELPER" 2>/dev/null
 
-# Wayland 平台插件装上了:没有合成器,所以连接会失败,但失败信息必须是"连不上显示服务器",不是"找不到平台插件"。
+# The Wayland platform plugin is installed: there is no compositor, so the connection fails, but the message must be "cannot connect to the display server", not "cannot find the platform plugin".
 rm -f "$XDG_RUNTIME_DIR/pinshuo-ui.sock"
 env QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=none-here timeout 10 /usr/bin/pinshuo-ui >/work/wayland.log 2>&1
-# 装了:Qt 说"找到了但没法初始化"(没有合成器);没装:Qt 说"找不到"。
+# If installed, Qt says it found the plugin but cannot initialize it (no compositor); if not, Qt says it cannot find it.
 ! grep -q "Could not find the Qt platform plugin" /work/wayland.log; check $? "the Qt Wayland platform plugin is installed (Qt finds it)"
 grep -q "Failed to create wl_display" /work/wayland.log; check $? "and it got as far as looking for a compositor"
 
-# 负对照:拿掉 ELF 看不到的运行时依赖,辅助进程的日志必须报告缺 QtQuick(证明 qml6-module-qtquick 这条依赖是真需要的,
-# 也证明上面"日志里没有 QML 加载错误"的检查能失败)。辅助进程在 QML 加载失败后不会退出,所以看日志,不看进程。
+# Negative control: remove a runtime dependency that ELF cannot see; the helper's log must then report that QtQuick is missing (this proves the qml6-module-qtquick dependency is really needed,
+# and also proves that the "no QML loading error in the log" check above can fail). The helper does not exit after a QML loading failure, so the log is checked, not the process.
 if [ "$KIND" = deb ]; then
     dpkg -r --force-depends qml6-module-qtquick >/work/neg.log 2>&1
     start_helper /work/neg-run.log

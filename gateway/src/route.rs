@@ -1,18 +1,18 @@
-//! 路由表与能力状态的计算。
+//! Calculation of the routing table and capability states.
 //!
-//! [`compute`] 和 [`capability_status`] 是纯函数:输入是每个后端最近一次的登记和观测,
-//! 输出是对外的状态。规则如下:
-//! - 某能力恰好有一个后端声明它,且协议版本兼容:路由到它。状态取该后端的健康;
-//!   传输未连上时为不可用,原因是断开的原因。
-//! - 两个以上后端声明了同一能力:两者都不路由,状态为不可用(声明冲突)。不静默选一个。
-//! - 配置了 `speech_engines` 时,语音只看列表里的后端:一项就路由到它;两项以上是多引擎语音,
-//!   没有单一路由(`route` 为空),状态按各引擎汇总:都可用为可用,部分可用为降级,都不可用为不可用。
-//! - 拼音同理(`pinyin_engines`,决策 0009):一项就路由到它;两项以上是多拼音后端,没有单一路由,
-//!   状态按各后端汇总(规则与多引擎语音相同)。
-//! - 没有写列表、开了自动登记(`gateway.discover`)时,列表由当前登记表推导([`engine_list`],决策 0035):
-//!   声明了该能力、协议兼容的后端,按优先级排。推导出的列表随登记变化,所以两个以上声明者是多引擎,不是冲突。
-//! - 没有后端声明它:若有协议版本不兼容的后端声明了它,原因是协议不兼容;若还有后端未确认能力,
-//!   原因取那个后端的连接情况;否则为未登记。
+//! [`compute`] and [`capability_status`] are pure functions: the input is each backend's most recent registration and observation,
+//! and the output is the externally visible status. Rules:
+//! - If exactly one backend declares a capability and its protocol version is compatible: route to it. The state is that backend's health;
+//!   when the transport is not connected, it is unavailable, and the reason is the disconnect reason.
+//! - If two or more backends declare the same capability: neither is routed, and the state is unavailable (declaration conflict). It never silently picks one.
+//! - When `speech_engines` is configured, speech looks only at the backends in the list: one item routes to it; two or more is multi-engine speech,
+//!   with no single route (`route` is empty), and the state is summarized over the engines: all available is available, some available is degraded, none available is unavailable.
+//! - Pinyin is the same (`pinyin_engines`, decision 0009): one item routes to it; two or more is multi-pinyin-backend, with no single route,
+//!   and the state is summarized over the backends (same rules as multi-engine speech).
+//! - When no list is written and automatic registration (`gateway.discover`) is on, the list is derived from the current registry ([`engine_list`], decision 0035):
+//!   protocol-compatible backends that declare the capability, ordered by priority. Since the derived list changes with registrations, two or more declarers mean multi-engine, not a conflict.
+//! - If no backend declares it: if a protocol-incompatible backend declares it, the reason is protocol incompatibility; if some backend has not yet confirmed its capabilities,
+//!   the reason is that backend's connection state; otherwise it is "not registered".
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -30,19 +30,19 @@ use crate::status::{
     StatusReason, Traffic,
 };
 
-/// 某种能力的引擎列表从哪里来(决策 0035)。
+/// Where a capability's engine list comes from (decision 0035).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// 配置里写了列表:原样使用,之后的登记不改变它。
+    /// A list is written in the config: used as is, and later registrations do not change it.
     Explicit(Vec<String>),
-    /// 没写列表且开了自动登记:由当前登记表推导,每次读取都重算。
+    /// No list written and automatic registration on: derived from the current registry, recomputed on each read.
     Auto,
-    /// 没写列表且没开自动登记:列表为空,沿用原来的语义(一个声明者提供能力,两个就冲突)。
+    /// No list written and automatic registration off: the list is empty, keeping the original semantics (one declarer provides the capability; two conflict).
     #[default]
     Unscoped,
 }
 
-/// 配置指定的引擎范围:语音和拼音各自的 [`Mode`]。
+/// Engine scope set by the config: the [`Mode`] for speech and for pinyin, each separately.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub speech: Mode,
@@ -50,7 +50,7 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    /// 某种能力的列表来源。
+    /// The list source of a capability.
     pub fn mode(&self, capability: Capability) -> &Mode {
         match capability {
             Capability::Speech => &self.speech,
@@ -59,12 +59,12 @@ impl Scope {
     }
 }
 
-/// 某种能力当前的引擎列表(有序的后端 id)。
+/// The current engine list of a capability (ordered backend ids).
 ///
-/// 只读 `slots` 和 `scope`,不看到达顺序,所以同一批后端不论以什么顺序登记,结果都一样:
-/// - `Explicit`:配置里的列表,原样返回。
-/// - `Auto`:声明了该能力、协议兼容的后端,按 [`ordered`] 排(优先级小的在前,并列按 id)。
-/// - `Unscoped`:空。
+/// Reads only `slots` and `scope`, not the arrival order, so the same set of backends yields the same result whatever order they registered in:
+/// - `Explicit`: the list from the config, returned as is.
+/// - `Auto`: protocol-compatible backends that declare the capability, ordered by [`ordered`] (lower priority value first; ties by id).
+/// - `Unscoped`: empty.
 pub(crate) fn engine_list(capability: Capability, slots: &[Slot], scope: &Scope) -> Vec<String> {
     match scope.mode(capability) {
         Mode::Explicit(list) => list.clone(),
@@ -85,7 +85,7 @@ pub(crate) fn engine_list(capability: Capability, slots: &[Slot], scope: &Scope)
     }
 }
 
-/// 按优先级排:数值小的在前,没写按 [`param::DEFAULT_PRIORITY`],并列按 id 的字母序。
+/// Orders by priority: smaller values first; unset uses [`param::DEFAULT_PRIORITY`]; ties by id in alphabetical order.
 pub(crate) fn ordered(mut candidates: Vec<(String, Option<u32>)>) -> Vec<String> {
     candidates.sort_by(|(a_id, a), (b_id, b)| {
         let a = a.unwrap_or(param::DEFAULT_PRIORITY);
@@ -95,37 +95,37 @@ pub(crate) fn ordered(mut candidates: Vec<(String, Option<u32>)>) -> Vec<String>
     candidates.into_iter().map(|(id, _)| id).collect()
 }
 
-/// 后端在能力发现时声明的内容。
+/// What a backend declares at capability discovery.
 #[derive(Debug, Clone)]
 pub(crate) struct Declaration {
     pub engine_id: String,
-    /// 后端自报的版本(自由格式),只用于显示和排查。
+    /// The backend's self-reported version (free format), used only for display and troubleshooting.
     pub engine_version: String,
     pub protocol_version: u32,
     pub protocol_minor: u32,
-    /// 后端声明的标签和注解,原样保留(包括 Gateway 不认识的键)。
+    /// The backend's declared labels and annotations, kept as is (including keys the Gateway does not recognize).
     pub labels: BTreeMap<String, String>,
     pub annotations: BTreeMap<String, String>,
     pub capabilities: BTreeSet<Capability>,
     pub engine_exclusive: bool,
-    /// 后端声明能在录音中报告输入电平(SpeechLevel)。
+    /// The backend declares it can report the input level during recording (SpeechLevel).
     pub speech_level: bool,
-    /// 后端声明接收 Gateway 推来的音频(`SpeechAudio`,决策 0045),自己不再读麦克风。
+    /// The backend declares it accepts audio pushed by the Gateway (`SpeechAudio`, decision 0045), and no longer reads the microphone itself.
     pub audio_input: bool,
-    /// 后端声明接受词表(SetVocabulary)。
+    /// The backend declares it accepts vocabulary (SetVocabulary).
     pub supports_vocabulary: bool,
-    /// 后端声明接受读深(PinyinCandidates,决策 0018)。
+    /// The backend declares it accepts a whole-buffer read (PinyinCandidates, decision 0018).
     pub supports_candidate_depth: bool,
-    /// 后端声明在健康检查里带资源占用(`GetHealthResponse.resources`,决策 0026)。
+    /// The backend declares it reports resource usage in its health check (`GetHealthResponse.resources`, decision 0026).
     pub supports_resource_usage: bool,
-    /// 后端声明接受批量按键(`PinyinKeyRequest.more_keys`,决策 0033)。
+    /// The backend declares it accepts batched keystrokes (`PinyinKeyRequest.more_keys`, decision 0033).
     pub supports_key_batch: bool,
-    /// 后端声明自己会从用户的选词里学习(决策 0037)。
+    /// The backend declares it learns from the user's candidate choices itself (decision 0037).
     pub self_learning: bool,
 }
 
 impl Declaration {
-    /// 按规范检查声明,返回问题(只用于日志)。
+    /// Checks the declaration against the spec and returns the problems (for logs only).
     pub fn issues(&self) -> Vec<Issue> {
         let mut response = GetCapabilitiesResponse::new(self.engine_id.clone());
         response.protocol = Some(ProtocolVersion {
@@ -146,8 +146,8 @@ impl Declaration {
         self.capabilities.contains(&capability)
     }
 
-    /// 声明的优先级(越小越优先),规则与 `GetCapabilitiesResponse::priority` 相同:没写、不是 0 到
-    /// [`param::MAX_PRIORITY`] 的整数都是 `None`,读的一方按 [`param::DEFAULT_PRIORITY`] 处理。
+    /// The declared priority (lower is higher priority), with the same rule as `GetCapabilitiesResponse::priority`: unset, or not an integer from 0 to
+    /// [`param::MAX_PRIORITY`], is `None`, and the reader treats it as [`param::DEFAULT_PRIORITY`].
     pub fn priority(&self, capability: Capability) -> Option<u32> {
         let key = match capability {
             Capability::Pinyin => param::PINYIN_PRIORITY,
@@ -158,36 +158,36 @@ impl Declaration {
     }
 }
 
-/// 后端最近一次健康检查的结果(已映射成对外的状态)。
+/// The backend's most recent health-check result (already mapped to the external state).
 #[derive(Debug, Clone)]
 pub(crate) struct Observed {
     pub state: ServiceState,
     pub reason: StatusReason,
     pub detail: String,
-    /// 折算后的资源占用(见 `resources.rs`)。没声明特性或没有读数时为 `None`。
+    /// Folded resource usage (see `resources.rs`). None if the feature is not declared or there is no reading.
     pub resources: Option<Resources>,
-    /// Gateway 自己量的调用统计(见 `traffic.rs`),由健康检查循环按 5 秒一次填入。从没调用过时为 `None`。
+    /// Call statistics the Gateway itself measures (see `traffic.rs`), filled in by the health-check loop every 5 seconds. None if never called.
     pub traffic: Option<Traffic>,
 }
 
-/// 登记表里的一个后端。
+/// One backend in the registry.
 pub(crate) struct Slot {
     pub id: String,
     pub address: String,
     pub hosting: Hosting,
     pub location: Location,
-    /// 已连上并完成能力发现时为 `Some`;断开后为 `None`。
+    /// `Some` once connected and capability discovery is complete; `None` after disconnecting.
     pub client: Option<EngineServiceClient<Channel>>,
-    /// 连接代数:每建立一次新连接加一。句柄只对创建时的那一代生效,
-    /// 避免旧句柄的失败误伤已经重连的后端。
+    /// Connection generation: incremented each time a new connection is made. A handle only applies to the generation it was created for,
+    /// so a failure of an old handle does not hurt a backend that has already reconnected.
     pub generation: u64,
-    /// 本次连接专用的唤醒信号。断开后换新的,旧连接遗留的唤醒不会影响下一次连接。
+    /// Wake-up signal dedicated to this connection. Replaced with a new one after a disconnect, so wake-ups left over from the old connection do not affect the next one.
     pub wake: Arc<Notify>,
-    /// 最近一次成功发现的声明。断开后保留。
+    /// The declaration from the most recent successful discovery. Kept after a disconnect.
     pub declaration: Option<Declaration>,
-    /// 连上后最近一次健康检查的结果。
+    /// The result of the most recent health check after connecting.
     pub health: Option<Observed>,
-    /// 没有连上时的原因。
+    /// The reason for not being connected.
     pub down: Failure,
 }
 
@@ -203,11 +203,11 @@ impl Slot {
             wake: Arc::new(Notify::new()),
             declaration: None,
             health: None,
-            down: Failure::new(StatusReason::Starting, "正在连接后端"),
+            down: Failure::new(StatusReason::Starting, "connecting to backend"),
         }
     }
 
-    /// 声明了该能力、协议版本兼容:参与路由和冲突判断。
+    /// Declares the capability with a compatible protocol version: takes part in routing and conflict checks.
     pub fn declares_usable(&self, capability: Capability) -> bool {
         self.declaration
             .as_ref()
@@ -221,7 +221,7 @@ impl Slot {
     }
 }
 
-/// 计算全部状态。
+/// Computes all states.
 pub(crate) fn compute(slots: &[Slot], scope: &Scope) -> Snapshot {
     Snapshot {
         capabilities: Capability::ALL
@@ -232,14 +232,14 @@ pub(crate) fn compute(slots: &[Slot], scope: &Scope) -> Snapshot {
     }
 }
 
-/// 计算某一种能力的状态和路由。
+/// Computes the state and route of one capability.
 pub(crate) fn capability_status(
     capability: Capability,
     slots: &[Slot],
     scope: &Scope,
 ) -> CapabilityStatus {
-    // 写了列表时语音只看 speech_engines、拼音只看 pinyin_engines 里的后端;否则看全部。
-    // 自动推导的列表就是全部声明者,所以两个以上是多引擎,不会走到下面的冲突分支。
+    // When a list is written, speech looks only at the backends in speech_engines and pinyin only at those in pinyin_engines; otherwise all of them.
+    // The automatically derived list is all declarers, so two or more is multi-engine and never reaches the conflict branch below.
     let list = engine_list(capability, slots, scope);
     let explicit = matches!(scope.mode(capability), Mode::Explicit(_));
     let in_scope = |slot: &&Slot| !explicit || list.contains(&slot.id);
@@ -270,14 +270,14 @@ pub(crate) fn capability_status(
                 (
                     ServiceState::Unavailable,
                     slot.down.reason,
-                    format!("后端 {} 尚未确认能力:{}", slot.id, slot.down.detail),
+                    format!("backend {} has not yet confirmed capabilities: {}", slot.id, slot.down.detail),
                     None,
                 )
             } else {
                 (
                     ServiceState::Unavailable,
                     StatusReason::NotConfigured,
-                    "没有登记声明该能力的后端".to_string(),
+                    "no registered backend declares this capability".to_string(),
                     None,
                 )
             }
@@ -300,7 +300,7 @@ pub(crate) fn capability_status(
                 ServiceState::Unavailable,
                 StatusReason::Conflict,
                 format!(
-                    "后端 {} 都声明了该能力,每种能力只能由一个后端提供",
+                    "backends {} all declare this capability; each capability can be provided by only one backend",
                     ids.join("、")
                 ),
                 None,
@@ -317,11 +317,11 @@ pub(crate) fn capability_status(
     }
 }
 
-/// 多引擎(语音或拼音)的汇总状态:没有单一路由。`configured` 是配置列表的项数。
+/// Summary state of a multi-engine capability (speech or pinyin): no single route. `configured` is the number of items in the configured list.
 fn multi_status(capability: Capability, declarers: &[&Slot], configured: usize) -> CapabilityStatus {
     let what = match capability {
-        Capability::Speech => "多引擎语音",
-        Capability::Pinyin => "多拼音后端",
+        Capability::Speech => "multi-engine speech",
+        Capability::Pinyin => "multi-pinyin backends",
     };
     let health = |slot: &Slot| {
         if slot.client.is_none() {
@@ -362,12 +362,12 @@ fn multi_status(capability: Capability, declarers: &[&Slot], configured: usize) 
             ServiceState::Degraded,
             StatusReason::Other,
             format!(
-                "{what}:{}/{} 路可用(不可用或降级:{}{})",
+                "{what}: {}/{} lanes available (unavailable or degraded: {}{})",
                 usable,
                 configured,
                 down.join("、"),
                 if missing > 0 {
-                    format!(";另有 {missing} 路尚未确认能力")
+                    format!(";{missing} more lanes have not yet confirmed capabilities")
                 } else {
                     String::new()
                 }
@@ -432,7 +432,7 @@ fn observed_or_starting(health: &Option<Observed>) -> (ServiceState, StatusReaso
         None => (
             ServiceState::Unavailable,
             StatusReason::Starting,
-            "正在检查健康状态".to_string(),
+            "checking health".to_string(),
         ),
     }
 }
@@ -444,7 +444,7 @@ mod tests {
 
     use super::*;
 
-    /// 一个只有声明、没有连接的登记项。`priority` 是 `(能力, 注解里的值)`。
+    /// A registry entry with a declaration only, no connection. `priority` is `(capability, value from annotation)`.
     fn declared(id: &str, capabilities: &[Capability], priority: Option<(Capability, &str)>) -> Slot {
         let config = BackendConfig::discovered(
             id.to_string(),
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn a_missing_priority_counts_as_the_default() {
-        // 默认 100:比它小的排前面,比它大的排后面,恰好 100 的和没写的并列,按 id。
+        // Default 100: lower ones sort first, higher ones after; exactly 100 ties with unset ones and sorts by id.
         assert_eq!(
             ordered(vec![
                 ("z".into(), None),
@@ -524,12 +524,12 @@ mod tests {
         assert_eq!(declaration.priority(Capability::Pinyin), Some(7));
         assert_eq!(declaration.priority(Capability::Speech), None);
         let bad = declared("y", &[Capability::Pinyin], Some((Capability::Pinyin, "70000")));
-        assert_eq!(bad.declaration.unwrap().priority(Capability::Pinyin), None, "超过上限按没写");
+        assert_eq!(bad.declaration.unwrap().priority(Capability::Pinyin), None, "above the limit counts as unset");
     }
 
     #[test]
     fn the_list_is_the_same_for_every_arrival_order() {
-        // 优先级 10、30、没写(默认 100):不论登记顺序,列表都一样。
+        // Priorities 10, 30, and unset (default 100): the list is the same regardless of registration order.
         let backends: [(&str, Option<&str>); 3] = [("doubao", Some("10")), ("sogou", Some("30")), ("qqpinyin", None)];
         let expected = ids(&["doubao", "sogou", "qqpinyin"]);
         let permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
@@ -569,7 +569,7 @@ mod tests {
             declared("b", &[Capability::Pinyin], None),
         ];
         let status = capability_status(Capability::Pinyin, &slots, &auto());
-        assert_eq!(status.route, None, "多后端没有单一路由");
+        assert_eq!(status.route, None, "multiple backends have no single route");
         assert!(!matches!(status.reason, StatusReason::Conflict), "{status:?}");
         assert_eq!(engine_list(Capability::Pinyin, &slots, &auto()), ids(&["a", "b"]));
     }
@@ -587,7 +587,7 @@ mod tests {
         ];
         assert_eq!(engine_list(Capability::Pinyin, &slots, &scope), ids(&["a", "b"]));
         let status = capability_status(Capability::Pinyin, &slots, &scope);
-        assert_eq!(status.route, None, "两项列表是多后端");
+        assert_eq!(status.route, None, "a two-item list is multiple backends");
         assert!(!matches!(status.reason, StatusReason::Conflict));
     }
 

@@ -1,4 +1,4 @@
-//! `GatewaySession`、`SessionLease`、`SessionTable`:会话的打开和关闭、使用者计数、两个控制器共享的标志。
+//! `GatewaySession`, `SessionLease`, `SessionTable`: opening and closing sessions, user counts, and the flags shared by the two controllers.
 
 mod common;
 
@@ -109,7 +109,7 @@ fn close_warns_about_failures_and_still_forgets_the_id() {
     let s = session(&r);
     r.gw.open_session.push(open_ok("s-1"));
     s.ensure_open();
-    // 没有给 PinyinReset 和 CloseSession 的应答:都是 UNIMPLEMENTED(12)。
+    // No replies given for PinyinReset and CloseSession: both are UNIMPLEMENTED(12).
     s.close(true);
     assert!(!s.is_open());
     assert_eq!(
@@ -128,19 +128,19 @@ fn the_last_lease_to_let_go_closes_the_session_without_a_pinyin_reset() {
     let (a, b) = (SessionLease::new(s.clone()), SessionLease::new(s.clone()));
     r.gw.open_session.push(open_ok("s-1"));
     a.acquire();
-    a.acquire(); // 幂等
+    a.acquire(); // idempotent
     b.acquire();
     assert_eq!(s.users(), 2);
     s.ensure_open();
 
     a.reset();
-    a.reset(); // 幂等
+    a.reset(); // idempotent
     assert_eq!(s.users(), 1);
     assert!(s.is_open(), "one user is left: the session stays");
     assert_eq!(r.gw.count("CloseSession"), 0);
 
     r.gw.close_session.push(close_ok());
-    drop(b); // 最后一个放手:销毁也算
+    drop(b); // releasing the last one counts as destruction too
     assert_eq!(s.users(), 0);
     assert!(!s.is_open());
     assert_eq!(r.gw.count("CloseSession"), 1);
@@ -169,7 +169,7 @@ fn the_table_gives_the_same_session_to_the_same_key() {
     let c = SessionTable::acquire(0x2000, &r.client, &r.warn);
     assert!(Rc::ptr_eq(&a, &b));
     assert!(!Rc::ptr_eq(&a, &c));
-    // 两个使用者共用一个会话:一边写的标志另一边读得到。
+    // Two users share one session: a flag written on one side is read on the other.
     a.set_pinyin_composing(true);
     assert!(b.pinyin_composing());
     b.set_voice_active(true);

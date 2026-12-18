@@ -1,6 +1,6 @@
-//! 设置项"候选窗样式"(`candidate-ui` 文件)对候选卡片的影响。对应 C++ `voice-core-harness.cpp` 的 card-system-setting。
+//! The effect of the "candidate window style" setting (`candidate-ui` file) on the candidate card. Corresponds to card-system-setting in C++ `voice-core-harness.cpp`.
 //!
-//! 单独一个测试文件:要改进程环境(`XDG_CONFIG_HOME`),不能和别的测试并行。文件里只有一个 `#[test]`,按顺序走完各种设置值。
+//! A separate test file: it changes the process environment (`XDG_CONFIG_HOME`), so it cannot run in parallel with other tests. The file has one `#[test]` that goes through the setting values in order.
 
 #[path = "common/fake_helper.rs"]
 mod fake_helper;
@@ -41,19 +41,19 @@ fn the_system_setting_turns_the_card_off_and_is_reread_on_every_send() {
     rig.client().warm_up();
     assert!(host.pump_until(|| rig.client().usable(), WAIT), "the helper connects");
 
-    // 设置为 system:不发卡片,也不发位置。
+    // Set to system: no card is sent, and no position either.
     std::fs::write(&setting, "system\n").unwrap();
     card.show(&composing(), "", Some(CARET));
     host.pump_for(ms(300));
     assert!(rig.helper().scene_count() == 0 && rig.helper().placements().is_empty(), "with candidate-ui=system no card and no placement is sent");
     assert!(!card.helper_showing(), "the system candidates are drawn");
 
-    // 改回 custom:不用重启,下一次按键就发。
+    // Changed back to custom: no restart needed, the next key press sends it.
     std::fs::write(&setting, "custom\n").unwrap();
     card.show(&composing(), "", Some(CARET));
     assert!(host.pump_until(|| rig.helper().scene_count() >= 1 && card.helper_showing(), WAIT), "changing the setting back takes effect on the next key");
 
-    // 认不出的值、空文件、没有文件:都当 custom;只有第一个词恰好是 system 才算系统。
+    // Unrecognized values, empty files and no file all count as custom; only when the first word is exactly system does it count as system.
     for (text, custom) in [("", true), ("garbage\n", true), ("System\n", true), ("\n system\n", true), ("system extra\n", false)] {
         std::fs::write(&setting, text).unwrap();
         let before = rig.helper().scene_count();
@@ -63,7 +63,7 @@ fn the_system_setting_turns_the_card_off_and_is_reread_on_every_send() {
         card.show(&composing(), "", Some(CARET));
         host.pump_for(ms(300));
         let sent = rig.helper().scene_count() > after_end;
-        // "\n system\n":第一行是空的,C++ 也只看第一行,所以按 custom 处理。
+        // "\n system\n": the first line is empty; C++ also looks only at the first line, so it is treated as custom.
         assert_eq!(sent, custom, "candidate-ui={text:?}: card sent = {custom} (scenes before {before})");
     }
     std::fs::remove_file(&setting).unwrap();

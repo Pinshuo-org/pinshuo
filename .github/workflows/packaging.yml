@@ -1,7 +1,7 @@
-# 发行版打包的检查:按和 COPR、PPA、APT、AUR 同一套文件(packaging/、.copr/)在容器里构建、装、卸一遍。
-# 这些文件平时只在发布时才被用到,所以改了它们(或手动触发)就在这里跑一遍,不用等到发布才发现坏了。
-# 不上传任何东西,不需要机密。构建要联网、要几十分钟(Rust 和 Qt),所以只在 packaging/、.copr/ 和这个文件改动时跑。
-# 工作流只在 GitHub 上跑(github.server_url 判断),中转库不跑。
+# Packaging checks: build, install and remove the distribution packages in a container, using the same files as COPR, PPA, APT and AUR (packaging/, .copr/).
+# These files are only used at release time, so changing them (or triggering manually) runs this check, rather than finding out at release that they are broken.
+# Uploads nothing and needs no secrets. The build needs the network and takes tens of minutes (Rust and Qt), so it runs only when packaging/, .copr/ or this file changes.
+# The workflow runs on GitHub only (decided by github.server_url); the relay repository does not run it.
 name: packaging
 
 on:
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  # 与 release.yml 用同一个发布工具提交(APT 仓库的测试要用它的 apt-repo)。
+  # Submitted with the same release tool as release.yml (the APT repository test needs its apt-repo).
   RELEASE_KIT_REF: a769a5b6cc719dc08ed6dc88195f55e5c33b180b
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/podman-setup
-      - name: 构建、检查、装、卸
+      - name: Build, check, install, remove
         run: packaging/rpm/build-rpm.sh --version 0.0.0
 
   deb:
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: 取发布工具
+      - name: Get the release tool
         uses: actions/checkout@v6
         with:
           repository: Pinshuo-org/pinshuo-release-kit
@@ -61,9 +61,9 @@ jobs:
           path: .release-kit
           persist-credentials: false
       - uses: ./.github/actions/podman-setup
-      - name: 构建、检查、装、卸
+      - name: Build, check, install, remove
         run: packaging/deb/build-deb.sh --version 0.0.0
-      - name: APT 仓库(一次性密钥签名,未签名和被改过的都要被拒绝)
+      - name: APT repository (one-time key signing; unsigned and tampered packages must both be rejected)
         run: |
           sudo apt-get install -y -qq --no-install-recommends apt-utils gnupg >/dev/null
           RELEASE_KIT_DIR="$PWD/.release-kit" packaging/apt/test-in-container.sh
@@ -78,9 +78,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/podman-setup
-      - name: 生成源码包
+      - name: Generate source package
         run: packaging/deb/build-ppa-source.sh --version 0.0.0 --series resolute
-      - name: 离线构建、装、冒烟、卸
+      - name: Offline build, install, smoke test, remove
         run: packaging/deb/test-ppa.sh --series resolute
 
   arch:
@@ -97,5 +97,5 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/podman-setup
-      - name: makepkg、namcap、装、卸
+      - name: makepkg, namcap, install, remove
         run: packaging/arch/test-in-container.sh ${{ matrix.mode }}

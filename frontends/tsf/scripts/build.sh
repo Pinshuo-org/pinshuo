@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 在 Linux 上交叉构建 Windows 前端(DLL、代理、测试程序),产物放进 dist/<架构>/。
+# Cross-builds the Windows frontend (DLL, proxy, test programs) on Linux; artifacts go into dist/<arch>/.
 #   scripts/build.sh                 x86_64
-#   scripts/build.sh i686 aarch64    指定架构(x86_64、i686、aarch64)
-# 需要 cargo-xwin 和对应的 Rust 目标(rustup target add x86_64-pc-windows-msvc 等);不需要 Windows、Visual Studio、vcpkg。
+#   scripts/build.sh i686 aarch64    specify architectures (x86_64, i686, aarch64)
+# Requires cargo-xwin and the matching Rust targets (rustup target add x86_64-pc-windows-msvc etc.); no Windows, Visual Studio or vcpkg needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export XWIN_ARCH=x86,x86_64,aarch64   # 32 位和 ARM64 要多下这些 SDK 库
+export XWIN_ARCH=x86,x86_64,aarch64   # 32-bit and ARM64 also need these SDK libraries
 archs=("$@")
 [ ${#archs[@]} -gt 0 ] || archs=(x86_64)
 for arch in "${archs[@]}"; do

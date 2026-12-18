@@ -39,7 +39,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 }
 
 fn parse(text: &str) -> Result<Value, String> {
-    serde_yaml_ng::from_str(text).map_err(|e| format!("无效的 YAML: {e}"))
+    serde_yaml_ng::from_str(text).map_err(|e| format!("invalid YAML: {e}"))
 }
 
 fn filtered_custom(schema: &str, original: Option<&str>) -> Result<Option<String>, String> {
@@ -48,26 +48,26 @@ fn filtered_custom(schema: &str, original: Option<&str>) -> Result<Option<String
     if custom.is_null() {
         custom = Value::Mapping(Mapping::new());
     }
-    let root = custom.as_mapping_mut().ok_or("custom 必须是 YAML 映射")?;
+    let root = custom.as_mapping_mut().ok_or("custom must be a YAML mapping")?;
     let patch = root
         .entry(Value::from("patch"))
         .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let patch = patch.as_mapping_mut().ok_or("patch 必须是 YAML 映射")?;
-    // 不能用原始方案的列表覆盖用户的增删补丁,否则会丢掉其他过滤器。
+    let patch = patch.as_mapping_mut().ok_or("patch must be a YAML mapping")?;
+    // Do not overwrite the user's add/remove patches with the original scheme's list, or other filters would be lost.
     if patch.keys().any(|key| {
         key.as_str()
             .is_some_and(|key| key.starts_with("engine/filters/") || key == "engine")
     }) {
-        return Err("请先将 engine/filters 的增删或嵌套补丁合并为完整列表".into());
+        return Err("first merge the add/remove or nested patches for engine/filters into a complete list".into());
     }
     let filters = patch
         .get(Value::from("engine/filters"))
         .unwrap_or(&schema["engine"]["filters"])
         .as_sequence()
-        .ok_or("找不到 engine/filters 列表")?;
+        .ok_or("engine/filters list not found")?;
     let mut keep = Vec::new();
     for item in filters {
-        let name = item.as_str().ok_or("engine/filters 的元素必须是字符串")?;
+        let name = item.as_str().ok_or("engine/filters entries must be strings")?;
         if name != "lua_filter@*wanxiang.auto_phrase" {
             keep.push(item.clone());
         }
@@ -78,7 +78,7 @@ fn filtered_custom(schema: &str, original: Option<&str>) -> Result<Option<String
     patch.insert(Value::from("engine/filters"), Value::Sequence(keep));
     serde_yaml_ng::to_string(&custom)
         .map(Some)
-        .map_err(|e| format!("无法生成 custom: {e}"))
+        .map_err(|e| format!("cannot generate custom: {e}"))
 }
 
 pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), String> {
@@ -93,12 +93,12 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
     let mut original = current.clone();
     if let Some(text) = read_optional(&backup)? {
         let state: Backup =
-            serde_json::from_str(&text).map_err(|e| format!("无效的 auto_phrase 备份: {e}"))?;
+            serde_json::from_str(&text).map_err(|e| format!("invalid auto_phrase backup: {e}"))?;
         if current.as_deref() != Some(&state.applied)
             && current != state.original
             && (state.previous.is_none() || current != state.previous)
         {
-            return Err("wanxiang.custom.yaml 在默认补丁应用后被修改;请先依据 .pinshuo-auto-phrase-backup.json 还原或合并,不自动覆盖".into());
+            return Err("wanxiang.custom.yaml was modified after the default patch was applied; restore or merge it first using .pinshuo-auto-phrase-backup.json; it is not overwritten automatically".into());
         }
         if enabled {
             match state.original {
@@ -109,7 +109,7 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
                 None => {}
             }
             fs::remove_file(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
-            eprintln!("pinshuo-backend-wanxiang: 已还原镜像应用的 auto_phrase 补丁");
+            eprintln!("pinshuo-backend-wanxiang: restored the auto_phrase patch applied by the image");
             return Ok(());
         }
         original = state.original;
@@ -121,13 +121,13 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
     let schema = match read_optional(&schema)? {
         Some(text) => text,
         None => fs::read_to_string(options.shared_data_dir.join("wanxiang.schema.yaml"))
-            .map_err(|e| format!("无法读取 wanxiang.schema.yaml: {e}"))?,
+            .map_err(|e| format!("cannot read wanxiang.schema.yaml: {e}"))?,
     };
     let Some(applied) = filtered_custom(&schema, original.as_deref())? else {
         if backup.exists() {
             return configure(options, true);
         }
-        eprintln!("pinshuo-backend-wanxiang: engine/filters 已不含 auto_phrase");
+        eprintln!("pinshuo-backend-wanxiang: engine/filters no longer contains auto_phrase");
         return Ok(());
     };
     if current.as_deref() == Some(&applied) {
@@ -138,13 +138,13 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
         applied,
         previous: current,
     };
-    // 先备份:若在替换 custom 前中断,下一次启动仍可安全恢复。
+    // Back up first: if interrupted before custom is replaced, the next start can still recover safely.
     write_atomic(
         &backup,
         &serde_json::to_string(&state).map_err(|e| e.to_string())?,
     )?;
     write_atomic(&custom, &state.applied)?;
-    eprintln!("pinshuo-backend-wanxiang: 已移除 auto_phrase,其余过滤器保留");
+    eprintln!("pinshuo-backend-wanxiang: removed auto_phrase; other filters kept");
     Ok(())
 }
 
@@ -208,7 +208,7 @@ mod tests {
         let custom = dir.path().join("wanxiang.custom.yaml");
         fs::write(&custom, "patch:\n  menu/page_size: 7\n").unwrap();
         for enabled in [false, true] {
-            assert!(configure(&opts, enabled).unwrap_err().contains("被修改"));
+            assert!(configure(&opts, enabled).unwrap_err().contains("was modified"));
         }
         assert_eq!(
             fs::read_to_string(&custom).unwrap(),

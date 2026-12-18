@@ -1,13 +1,13 @@
-//! 只读的 HTTP API 和静态页面。
+//! Read-only HTTP API and static pages.
 //!
 //! - `GET /api/health`:`{"ok":true}`。
-//! - `GET /api/status`:数据目录里有什么(文件数、决策数、最早和最近的时间、断档次数、读不懂的行数)。
-//! - `GET /api/stats/daily?days=30&tz_offset_minutes=480`:结束于"今天"的最近 `days` 天,每天一项,没有决策的天补零。
-//! - `GET /api/stats/summary?days=30&tz_offset_minutes=480`:同一窗口的合计,加拼音来源后端和语音引擎的分布。
-//! - `GET /api/stats/vocabulary?q=&lang=all&limit=100&offset=0`:全量(不限时间)中英文词汇频率统计,支持搜索与分页。
+//! - `GET /api/status`:what the data directory holds (file count, decision count, earliest and latest times, gap count, restart count, unreadable lines).
+//! - `GET /api/stats/daily?days=30&tz_offset_minutes=480`: the last `days` days ending today, one item per day, days without decisions zero-filled.
+//! - `GET /api/stats/summary?days=30&tz_offset_minutes=480`: totals for the same window, plus the distribution by pinyin source backend and speech engine.
+//! - `GET /api/stats/vocabulary?q=&lang=all&limit=100&offset=0`: all-time Chinese and English vocabulary frequency counts (no time limit), with search and paging.
 //!
-//! `tz_offset_minutes` 是本地时间相对 UTC 的分钟数(东八区是 480,浏览器的 `-new Date().getTimezoneOffset()`),缺省 0。
-//! 没有认证:监听地址默认只在回环上,容器里由 compose 只发布到宿主的回环。
+//! `tz_offset_minutes` is the local time's offset from UTC in minutes (480 for UTC+8, from the browser's `-new Date().getTimezoneOffset()`), default 0.
+//! No authentication: the listen address defaults to loopback only; in the container, compose publishes the port only to the host's loopback.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::dataset::{fingerprint, Dataset, Fingerprint};
 use crate::stats::{daily, local_day, summary, Day, Summary, MAX_DAYS};
 use crate::vocab::{LangFilter, VocabIndex};
 
-/// 数据目录两次检查之间至少隔多久:页面每次刷新不用都去列目录。
+/// Minimum interval between two data-directory checks, so each page refresh does not list the directory.
 const RECHECK: Duration = Duration::from_secs(2);
 const DEFAULT_DAYS: u32 = 30;
 const MAX_OFFSET_MINUTES: i32 = 14 * 60;
@@ -61,7 +61,7 @@ impl AppState {
         Self::with_clock(data_dir, web_dir, clock)
     }
 
-    /// 测试用:固定"现在",日期才不随运行时间变。
+    /// For tests: fixes "now" so the dates do not change with run time.
     pub fn with_clock(data_dir: PathBuf, web_dir: Option<PathBuf>, clock: Clock) -> Self {
         Self(Arc::new(Inner {
             data_dir,
@@ -76,7 +76,7 @@ impl AppState {
         }))
     }
 
-    /// 目录里的文件变了才重读;没变就用缓存。读取放到阻塞线程里,不占着异步的工作线程。
+    /// Re-read only when the files in the directory change; otherwise use the cache. Reads run on a blocking thread so they do not tie up an async worker thread.
     async fn snapshot(&self) -> Result<(Arc<Dataset>, Arc<VocabIndex>), ApiError> {
         let mut cache = self.0.cache.lock().await;
         if cache.checked.is_some_and(|at| at.elapsed() < RECHECK) {
@@ -125,10 +125,10 @@ pub struct ApiError {
 
 impl ApiError {
     fn internal() -> Self {
-        // 不把路径和系统错误原文给页面:里面可能有本机目录。
+        // Do not pass the raw path or system error to the page: it may contain local directories.
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "读不了数据目录",
+            message: "Cannot read the data directory",
         }
     }
     fn bad(message: &'static str) -> Self {
@@ -164,11 +164,11 @@ impl Window {
     fn parse(&self) -> Result<(u32, i32), ApiError> {
         let days = self.days.unwrap_or(DEFAULT_DAYS);
         if !(1..=MAX_DAYS).contains(&days) {
-            return Err(ApiError::bad("days 要在 1 到 366 之间"));
+            return Err(ApiError::bad("days must be between 1 and 366"));
         }
         let offset = self.tz_offset_minutes.unwrap_or(0);
         if !(-MAX_OFFSET_MINUTES..=MAX_OFFSET_MINUTES).contains(&offset) {
-            return Err(ApiError::bad("tz_offset_minutes 要在 -840 到 840 之间"));
+            return Err(ApiError::bad("tz_offset_minutes must be between -840 and 840"));
         }
         Ok((days, offset))
     }
@@ -250,10 +250,10 @@ struct VocabQuery {
 impl VocabQuery {
     fn parse(&self) -> Result<(&str, LangFilter, usize, usize), ApiError> {
         let lang = LangFilter::parse(self.lang.as_deref())
-            .ok_or_else(|| ApiError::bad("lang 只能是 all、zh 或 en"))?;
+            .ok_or_else(|| ApiError::bad("lang must be all, zh or en"))?;
         let limit = self.limit.unwrap_or(DEFAULT_VOCAB_LIMIT);
         if !(1..=MAX_VOCAB_LIMIT).contains(&limit) {
-            return Err(ApiError::bad("limit 要在 1 到 500 之间"));
+            return Err(ApiError::bad("limit must be between 1 and 500"));
         }
         let offset = self.offset.unwrap_or(0);
         let q = self.q.as_deref().unwrap_or("");
@@ -297,7 +297,7 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// 请求路径换成 `web_dir` 下的相对路径;出现 `..`、绝对路径、反斜杠或空字节的一律拒绝。
+/// Maps the request path to a relative path under `web_dir`; paths containing `..`, absolute paths, backslashes or NUL bytes are always rejected.
 fn safe_relative(uri_path: &str) -> Option<PathBuf> {
     if uri_path.contains('\\') || uri_path.contains('\0') || uri_path.contains('%') {
         return None;
@@ -315,7 +315,7 @@ fn safe_relative(uri_path: &str) -> Option<PathBuf> {
 
 async fn static_file(State(state): State<AppState>, method: Method, uri: Uri) -> Response {
     let Some(root) = state.0.web_dir.as_deref() else {
-        return (StatusCode::NOT_FOUND, "没有配置页面目录(--web-dir)").into_response();
+        return (StatusCode::NOT_FOUND, "No web directory configured (--web-dir)").into_response();
     };
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -333,7 +333,7 @@ async fn static_file(State(state): State<AppState>, method: Method, uri: Uri) ->
             .await
             .map_or(true, |m| !m.is_file())
     {
-        // 没有扩展名的路径是页面内的路由,回 index.html;缺的资源文件才是 404。
+        // A path without an extension is a route inside the page: serve index.html. Only a missing asset file is a 404.
         if is_asset && !relative.as_os_str().is_empty() {
             return StatusCode::NOT_FOUND.into_response();
         }

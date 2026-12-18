@@ -1,37 +1,37 @@
-# 导出协议(`pinshuo.ingest.v1`)
+# Export protocol (`pinshuo.ingest.v1`)
 
-收集服务从 Gateway 拉取"决策事件"的契约。契约正文是 `ingest.proto`,决策见 `docs/decisions/0049-ingest-pull-export.md`。
+The contract by which the collection service pulls "decision events" from the Gateway. The contract body is `ingest.proto`; the decision is in `docs/decisions/0049-ingest-pull-export.md`.
 
-## 要点
+## Key points
 
-- **拉取,不推送。** Gateway 只提供 `ExportService.Pull`,不主动连任何下游。事件先进 Gateway 内存里的有界环形缓冲(条数和字节数双限,写满覆盖最旧的),收集服务自己记游标来取。下游慢、不在线,不影响候选返回,也不需要 Gateway 重试。
-- **粒度是一次决策。** `PinyinDecision`(选词)、`SpeechDecision`(语音选定,带选定方式)、`Correction`(对更早决策的更正,事件本身不改;撤销、或重开选择卡后改选)。没有逐键事件。
-- **默认关闭。** Gateway 配置里没有 `export_listen` 就不绑定、不记任何事件。写了就视为用户同意收集事件里的全部内容。输入框类型为敏感(密码框等)的拼音组合不产生事件。
-- **唯一键是 `(boot_id, seq)`。** `boot_id` 每次 Gateway 启动随机生成,`seq` 在其内从 1 起单调递增。收集服务按它去重(至少一次即可);`boot_id` 变了说明 Gateway 重启过,从缓冲最旧的一条重新给。
-- **丢失可见。** `PullResult` 里有 `oldest_seq`、`next_seq`、累计 `dropped_total`,以及本次请求漏掉的 `gap`。
-- **传输。** 单独的监听:Unix socket(0600)或回环 TCP,不和前端、管理服务共用。这一期收集服务与 Gateway 同机,共享目录里的 `unix:/run/pinshuo/export.sock`。没有认证。
+- **Pull, not push.** The Gateway only provides `ExportService.Pull`; it never actively connects to any downstream. Events first enter a bounded ring buffer in the Gateway's memory (bounded by both count and bytes; when full, the oldest is overwritten), and the collection service keeps its own cursor to fetch them. If downstream is slow or offline, candidate return is unaffected and the Gateway does not need to retry.
+- **Granularity is one decision.** `PinyinDecision` (word selection), `SpeechDecision` (speech selection, with the selection method), `Correction` (a correction to an earlier decision; the event itself is not changed; for undo, or changing the selection after reopening the choice card). There are no per-key events.
+- **Off by default.** If there is no `export_listen` in the Gateway configuration, nothing is bound and no events are recorded. If it is written, the user is taken to have consented to collecting everything in the events. Pinyin compositions in sensitive input fields (password boxes, etc.) produce no events.
+- **The unique key is `(boot_id, seq)`.** `boot_id` is randomly generated each time the Gateway starts, and `seq` increases monotonically from 1 within it. The collection service deduplicates by it (at-least-once is enough); if `boot_id` changes, the Gateway has restarted, and the oldest entry in the buffer is given again.
+- **Loss is visible.** `PullResult` contains `oldest_seq`, `next_seq`, the cumulative `dropped_total`, and the `gap` missed by this request.
+- **Transport.** A separate listener: a Unix socket (0600) or loopback TCP, not shared with the frontend or the management service. In this phase the collection service is on the same machine as the Gateway and uses `unix:/run/pinshuo/export.sock` in the shared directory. There is no authentication.
 
-## 配置(`[gateway]`)
+## Configuration (`[gateway]`)
 
-| 项 | 缺省 | 说明 |
+| Item | Default | Description |
 | --- | --- | --- |
-| `export_listen` | 不写(关闭) | `unix:/绝对路径` 或 `tcp:127.0.0.1:端口`,不能和 `listen` 相同 |
-| `export_buffer_events` | 5000 | 缓冲最多条数,100 到 1000000 |
-| `export_buffer_bytes` | 16 MiB | 缓冲最多字节数(按事件编码长度算),1 MiB 到 1 GiB |
+| `export_listen` | Not written (off) | `unix:/absolute/path` or `tcp:127.0.0.1:port`; cannot be the same as `listen` |
+| `export_buffer_events` | 5000 | Maximum number of entries in the buffer, 100 to 1000000 |
+| `export_buffer_bytes` | 16 MiB | Maximum number of bytes in the buffer (counted by encoded event length), 1 MiB to 1 GiB |
 
-## 状态面板
+## Status panel
 
-开了导出,Gateway 的 `WatchStatus`(`protocol/client`)多带可选的 `export`(`ExportStatus`):缓冲占用、累计条数、累计丢弃数、收集服务是否在拉。数据取自缓冲本身,不含事件内容,见决策 0049 的"状态面板"。
+When export is on, the Gateway's `WatchStatus` (`protocol/client`) also carries an optional `export` (`ExportStatus`): buffer usage, cumulative count, cumulative drop count, and whether the collection service is pulling. The data comes from the buffer itself and contains no event content; see the "Status panel" section of decision 0049.
 
-## 不在事件里的内容
+## Content not in events
 
-输入上下文(应用标识、光标前文字)、音频、个人词库的内容、会话 id。
+Input context (application id, text before the cursor), audio, personal lexicon content, and session ids.
 
-## 收集服务和不在本仓库的内容
+## Collection service and content not in this repository
 
-最小的参考收集服务在 `tools/pinshuo-collector/`(按天写 JSON Lines、记游标,见决策 0049 的"收集服务")。处理流程(Reducer)和页面在另一个容器里实现,不在本仓库,也不建 `reducer/` 目录。
+The smallest reference collection service is in `tools/pinshuo-collector/` (writes JSON Lines by day, keeps a cursor; see the "Collection service" section of decision 0049). The processing pipeline (Reducer) and the page are implemented in another container, not in this repository, and no `reducer/` directory is created.
 
-## 测试
+## Tests
 
-冻结清单:`cargo test -p pinshuo-proto --test ingest_contract`。缓冲和拉取行为:`cargo test -p pinshuo-gateway --lib export`;
-集成:`cargo test -p pinshuo-gateway --test client_multi_pinyin export_rpc`、`--test client_multi_speech export_rpc`。
+Frozen list: `cargo test -p pinshuo-proto --test ingest_contract`. Buffer and pull behavior: `cargo test -p pinshuo-gateway --lib export`;
+integration: `cargo test -p pinshuo-gateway --test client_multi_pinyin export_rpc`, `--test client_multi_speech export_rpc`.

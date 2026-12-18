@@ -1,6 +1,6 @@
-//! 语音和拼音共用一个会话、互相排斥(决策 0007):真的 `PinyinController` 和真的 `VoiceController` 接在同一个 `GatewaySession` 上。
-//! 对应 C++ `voice-harness.cpp` 里与框架无关的"拼音与语音互斥、共用会话、组合丢失"部分;
-//! 单独一侧的行为分别在 `voice_core.rs` 和 `pinyin_scenarios.rs`。
+//! Voice and pinyin share one session and are mutually exclusive (decision 0007): the real `PinyinController` and the real `VoiceController` are attached to the same `GatewaySession`.
+//! Corresponds to the framework-independent part of C++ `voice-harness.cpp`: "pinyin and voice are mutually exclusive, share the session, and the composition is lost";
+//! the behavior of each side alone is in `voice_core.rs` and `pinyin_scenarios.rs`.
 
 mod common;
 #[path = "common/voice_rig.rs"]
@@ -25,7 +25,7 @@ fn isolate_config() {
     });
 }
 
-/// 语音核心加上同一个会话上的拼音控制器。拼音控制器后声明,先销毁。
+/// The voice core plus a pinyin controller on the same session. The pinyin controller is declared later, so it is destroyed first.
 struct Both {
     pinyin: PinyinController,
     rig: Rig,
@@ -42,7 +42,7 @@ fn lost_event(seq: u64) -> pb::PinyinEvent {
     pb::PinyinEvent { seq, event: Some(pb::pinyin_event::Event::CompositionLost(pb::ClientError::default())) }
 }
 
-/// 语音走完一段(按下、松开、没有声音、结束),等控制器空闲。
+/// Runs one voice pass (press, release, no sound, end), then waits for the controller to become idle.
 fn finish_a_silent_segment(b: &Both) {
     assert!(b.rig.voice.pressed(), "press starts voice");
     assert!(b.rig.voice.released(), "release is consumed");
@@ -51,7 +51,7 @@ fn finish_a_silent_segment(b: &Both) {
     assert!(b.rig.pump_until(|| !b.rig.voice.active()), "the segment ends");
 }
 
-// 语音用过会话之后拼音接着用同一个:只开一次会话,拼音按键带的是语音开的那个会话号。
+// After voice has used the session, pinyin keeps using the same one: the session is opened only once, and pinyin key presses carry the session number voice opened.
 #[test]
 fn pinyin_after_voice_uses_the_same_session() {
     let b = both();
@@ -70,7 +70,7 @@ fn pinyin_after_voice_uses_the_same_session() {
     assert!(b.rig.session.pinyin_composing(), "the session knows pinyin is composing");
 }
 
-// 拼音在组合:语音键原样交还应用,不发 SpeechPress;拼音收尾之后语音又能用。
+// Pinyin is composing: the voice key is passed back to the application unchanged and no SpeechPress is sent; after pinyin finishes, voice works again.
 #[test]
 fn pinyin_composing_hands_the_voice_key_back() {
     let b = both();
@@ -93,7 +93,7 @@ fn pinyin_composing_hands_the_voice_key_back() {
     assert_eq!(gw.count("SpeechPress"), 1, "SpeechPress is sent now");
 }
 
-// 语音进行中:拼音键不处理,也不发 PinyinKey;语音取消后拼音又能用。
+// Voice in progress: pinyin keys are not handled and no PinyinKey is sent; after voice is cancelled, pinyin works again.
 #[test]
 fn voice_in_progress_blocks_the_pinyin_keys() {
     let b = both();
@@ -114,7 +114,7 @@ fn voice_in_progress_blocks_the_pinyin_keys() {
     assert_eq!(gw.count("PinyinKey"), 1, "one PinyinKey now");
 }
 
-// 语音的短提示还在的时候拼音开始了组合:提示的到点清除不能把拼音画的预编辑清掉。
+// A short voice hint is still showing when pinyin starts a composition: the hint's timed clear must not clear the preedit that pinyin drew.
 #[test]
 fn a_hint_timer_does_not_clear_what_pinyin_drew() {
     let b = both();
@@ -137,7 +137,7 @@ fn a_hint_timer_does_not_clear_what_pinyin_drew() {
     assert_eq!(b.rig.host.preedit(), "ni", "the stale hint timer leaves pinyin's preedit alone");
 }
 
-// Gateway 在拼音事件流里告知组合丢弃(语音用过会话之后):拼音的预编辑被清掉,语音没有参与。
+// The Gateway reports on the pinyin event stream that the composition was dropped (after voice has used the session): the pinyin preedit is cleared, and voice took no part.
 #[test]
 fn composition_lost_after_voice_clears_the_pinyin_preedit() {
     let b = both();
@@ -157,7 +157,7 @@ fn composition_lost_after_voice_clears_the_pinyin_preedit() {
     assert!(!b.pinyin.composing() && !b.rig.session.pinyin_composing(), "the composition is gone on both sides");
 }
 
-// 日志里没有拼音、候选和识别结果(两侧一起用的一段话)。
+// No pinyin, candidates or recognition results in the log (a passage used by both sides).
 #[test]
 fn logs_hold_no_pinyin_no_candidates_and_no_recognized_text() {
     let b = both();

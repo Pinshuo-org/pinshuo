@@ -1,12 +1,12 @@
 import QtQuick
 import pinshuo.ui
 
-// 设置面板:左边页面列表和搜索,右边当前页的若干组,每组一张卡片、每行一项设置。改动立即生效、立即写文件。
-// 移植自台阶的 taijie-settings 的 QML(调色、版式、各种行的做法都沿用),差别只有这几处:
-//   - 数据来自 SettingsBridge(src/settings_panel.rs),以 JSON 属性交过来,下面的 `backend` 把它们解开,其余代码照台阶的写法读 backend.*。
-//   - 不用 QtQuick.Layouts:布局用 Column / Row / Flow 和显式宽度。Layouts 是单独的 QML 模块(Debian 上是另一个包),用了就得多一条
-//     包依赖;这里只靠 QtQuick。台阶的 English Practice 表单和统计页拼说没有对应功能,没有搬。
-//   - 快照模式(--settings-snapshot):窗口自己显示、依次渲染各页和一次改动,PNG 和状态写进快照目录。
+// Settings panel: page list and search on the left, the groups of the current page on the right, one card per group and one setting per row. Changes take effect and are written to the file immediately.
+// Ported from the QML of Taijie's taijie-settings (the colors, layout and row styles are kept); the differences are only these:
+//   - The data comes from SettingsBridge (src/settings_panel.rs) as JSON properties; `backend` below unpacks them, and the rest of the code reads backend.* the way Taijie's does.
+//   - No QtQuick.Layouts: layout uses Column / Row / Flow and explicit widths. Layouts is a separate QML module (another package on Debian), and using it would add one more
+//     package dependency; here only QtQuick is used. Taijie's English Practice form and statistics page have no counterpart in Pinshuo, so they were not carried over.
+//   - Snapshot mode (--settings-snapshot): the window shows itself, renders each page and one change in turn, and the PNGs and state are written to the snapshot directory.
 Window {
     id: win
     width: 780
@@ -190,7 +190,7 @@ Window {
 
     property string pageId: backend.pages.length > 0 ? backend.pages[0].id : ""
     property string query: ""
-    property bool flash: false         // 已保存 is showing
+    property bool flash: false         // "已保存" (Saved) is showing
     readonly property bool searching: win.query.trim() !== ""
     readonly property var shown: win.computeShown(win.pageId, win.query)
     readonly property var current: win.pageById(win.pageId)
@@ -585,7 +585,7 @@ Window {
             color: win.line
         }
 
-        // 已保存 for a moment after a change; a failed save stays until the next one works
+                // "已保存" (Saved) shows for a moment after a change; a failed save stays until the next one works
         Rectangle {
             id: status
             readonly property bool failed: backend.failed
@@ -861,7 +861,7 @@ Window {
     }
 
     // The candidate card's theme: one tile per theme, each showing its dark and light variant side by side (they come as a pair).
-    // "跟随系统" has one variant, the system's own colours. The selected tile has a full border and a filled name; arrow keys move.
+        // "跟随系统" (Follow system) has one variant, the system's own colours. The selected tile has a full border and a filled name; arrow keys move.
     Component {
         id: themeRow
         Item {

@@ -1,5 +1,5 @@
-//! 连接 Gateway:`unix:/绝对路径`(只在 Unix 上)或 `tcp:主机:端口`。地址写法与 Gateway、校验程序一致。
-//! TCP 连接开 TCP_NODELAY,和前端一样,否则测出来的是 Nagle 的延迟。
+//! Connects to the Gateway: `unix:/absolute/path` (Unix only) or `tcp:host:port`. The address syntax matches the Gateway and the probe tool.
+//! TCP connections set TCP_NODELAY, as the frontend does; otherwise the measurement would include Nagle delay.
 
 use std::str::FromStr;
 
@@ -22,19 +22,19 @@ impl FromStr for Target {
             #[cfg(unix)]
             {
                 if !path.starts_with('/') {
-                    return Err("unix: 后面要跟绝对路径".to_string());
+                    return Err("unix: must be followed by an absolute path".to_string());
                 }
                 return Ok(Target::Unix(path.into()));
             }
             #[cfg(not(unix))]
             {
                 let _ = path;
-                return Err("这个平台不支持 unix: 地址".to_string());
+                return Err("unix: addresses are not supported on this platform".to_string());
             }
         }
         match s.strip_prefix("tcp:").and_then(|a| a.rsplit_once(':').map(|(h, p)| (a, h, p))) {
             Some((addr, host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => Ok(Target::Tcp(addr.to_string())),
-            _ => Err("地址写成 unix:/绝对路径 或 tcp:主机:端口".to_string()),
+            _ => Err("address must be written as unix:/absolute/path or tcp:host:port".to_string()),
         }
     }
 }

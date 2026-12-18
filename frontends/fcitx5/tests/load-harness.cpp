@@ -1,13 +1,13 @@
-// 插件加载测试:两个插件(pinshuo 和 pinshuo-voice)在进程内 fcitx5 里加载,共用 Rust 核心里的一个实例。
-// 地址解析本身(unix:/绝对路径、127.0.0.1:端口、拒绝别的写法)在核心的 Rust 测试里(frontends/core,GatewayAddress),这里测壳和核心接起来之后的行为。
+// Plugin load test: both plugins (pinshuo and pinshuo-voice) load in an in-process fcitx5 and share one instance of the Rust core.
+// Address parsing itself (unix:/absolute path, 127.0.0.1:port, rejection of other forms) is tested in the core's Rust tests (frontends/core, GatewayAddress); this tests the behaviour once the shell and the core are connected.
 //
-// 用法:load-harness <模式> <构建目录> [--installed]
-//   unix     PINSHUO_GATEWAY_ADDR=unix:<假 Gateway 的 socket>:两个插件都加载,拼音插件的一次能力查询到达假 Gateway,进程里只有一份核心
-//   tcp      同上,地址是 127.0.0.1:<端口>
-//   missing  PINSHUO_GATEWAY_ADDR 未设置:两个插件都拒绝加载,错误写进日志,假 Gateway 不收到任何请求
-//   invalid  PINSHUO_GATEWAY_ADDR=localhost:50051(不是可接受的写法):同 missing
-//   voice-only / pinyin-only  只装了一个插件的包(安装检查用):该加载的加载,另一个不在;语音单装不查能力,拼音单装查一次
-//   down     地址合法但没有 Gateway 在听:插件照常加载(能力未知只是警告),加载在期限内完成
+// Usage: load-harness <mode> <build-dir> [--installed]
+//   unix     PINSHUO_GATEWAY_ADDR=unix:<fake Gateway socket>: both plugins load, one capability query from the pinyin plugin reaches the fake Gateway, and the process holds only one core
+//   tcp      same, with the address 127.0.0.1:<port>
+//   missing  PINSHUO_GATEWAY_ADDR not set: both plugins refuse to load, the errors are written to the log, and the fake Gateway receives no request
+//   invalid  PINSHUO_GATEWAY_ADDR=localhost:50051 (not an accepted form): same as missing
+//   voice-only / pinyin-only  a package with only one plugin installed (for the install check): the present one loads and the other is absent; voice alone sends no capability query, pinyin alone queries once
+//   down     the address is valid but no Gateway is listening: the plugins load as usual (unknown capabilities are only a warning) and loading completes within the deadline
 #include "harness.h"
 
 #include <arpa/inet.h>
@@ -30,7 +30,7 @@ int freePort() {
     return ntohs(a.sin_port);
 }
 
-// 进程里映射了几份核心库(按路径去重)。
+// How many copies of the core library are mapped in the process (de-duplicated by path).
 std::set<std::string> mappedCores() {
     std::set<std::string> paths;
     std::istringstream maps(slurp("/proc/self/maps"));
@@ -41,7 +41,7 @@ std::set<std::string> mappedCores() {
     return paths;
 }
 
-// 两个插件拿到的是不是同一个核心:库只映射一份,再从已加载的那份里取两次,编号相同。
+// Whether both plugins get the same core: the library is mapped once, then acquired twice from the loaded copy, and the instance IDs match.
 void checkOneCore() {
     const auto paths = mappedCores();
     check(paths.size() == 1, "exactly one copy of the Rust core is mapped in the process (both addons link the same file)");

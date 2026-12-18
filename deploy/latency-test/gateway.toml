@@ -1,5 +1,5 @@
-# 延迟对比测试用的最小 Gateway 配置:只登记万象拼音后端,本机和 NAS 两边用同一份。
-# Gateway 只允许监听回环;镜像 pinshuo-gateway:win 里的 socat 把容器内 0.0.0.0:50152 转到下面这个回环端口。
+# Minimal Gateway config for the latency test: registers only the Wanxiang pinyin backend, the same file on both the local machine and the NAS.
+# Gateway may only listen on loopback. The socat in image pinshuo-gateway:win forwards container 0.0.0.0:50152 to the loopback port below.
 [gateway]
 listen = "tcp:127.0.0.1:50151"
 pinyin_engines = ["wanxiang"]

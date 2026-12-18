@@ -1,12 +1,12 @@
-//! `pinshuo`:拼说的命令行(决策 0038)。管理语音热词、语音术语、设置和个人拼音词库,读写的就是前端和 Gateway 读的
-//! 那些文件,所以改了下一次按键或下一段语音就生效,不用重启,也不需要 Gateway 在运行。
-//! 例外是个人拼音词库(决策 0041):Gateway 把它放在内存里并定时写回文件,所以命令行先经管理服务交给运行中的 Gateway,
-//! 连不上(或它没开词库)才直接改文件,那时要拿文件锁,Gateway 占着就拒绝。
+//! `pinshuo`: the Pinshuo command-line tool (decision 0038). Manages voice hotwords, voice terms, settings and the personal pinyin lexicon. It reads and writes the same files the frontend and Gateway read,
+//! so a change takes effect on the next keystroke or voice input, with no restart, and the Gateway does not need to be running.
+//! The exception is the personal pinyin lexicon (decision 0041): the Gateway keeps it in memory and writes it back to the file periodically, so the command line first hands changes to the running Gateway through the management service,
+//! and edits the file directly only when the Gateway cannot be reached (or has the lexicon disabled). That path takes the file lock and is refused while the Gateway holds it.
 //!
-//! 引擎命令(决策 0051)只经管理服务做,没有改文件的退路:连不上 Gateway 就报连不上。
+//! Engine commands (decision 0051) go only through the management service, with no file fallback: if the Gateway cannot be reached, the command says so.
 //!
-//! 退出码:0 成功;1 操作被拒绝(值不合法、没有这个词、目录不可用、词库被 Gateway 占用);2 命令行用法错误(clap)。
-//! `--json` 时标准输出只有一个 JSON 值,错误以 `{"error": "..."}` 写到标准错误。
+//! Exit codes: 0 success; 1 operation refused (invalid value, no such word, directory unavailable, lexicon held by the Gateway); 2 command-line usage error (clap).
+//! With `--json`, standard output holds a single JSON value; errors go to standard error as `{"error": "..."}`.
 
 mod engine;
 mod lexicon_store;
@@ -29,25 +29,25 @@ use serde_json::{json, Value};
 #[command(
     name = "pinshuo",
     version,
-    about = "拼说命令行:管理语音热词、语音术语、设置和个人拼音词库"
+    about = "Pinshuo command line: manages voice hotwords, voice terms, settings and the personal pinyin lexicon"
 )]
 struct Cli {
-    /// 配置目录(默认 $XDG_CONFIG_HOME/pinshuo,Windows 是 %APPDATA%\pinshuo)
+    /// Config directory (default $XDG_CONFIG_HOME/pinshuo; on Windows %APPDATA%\pinshuo)
     #[arg(long, global = true, value_name = "DIR")]
     config_dir: Option<PathBuf>,
-    /// 词表目录(默认同 Gateway:环境变量 PINSHUO_VOCABULARY_DIR,否则 $XDG_DATA_HOME/pinshuo/vocabulary)
+    /// Vocabulary directory (default same as the Gateway: the PINSHUO_VOCABULARY_DIR environment variable, otherwise $XDG_DATA_HOME/pinshuo/vocabulary)
     #[arg(long, global = true, value_name = "DIR")]
     vocabulary_dir: Option<PathBuf>,
-    /// 个人拼音词库文件(默认 $XDG_DATA_HOME/pinshuo/lexicon.jsonl;Gateway 配置了 lexicon_path 时要指向同一个文件)
+    /// Personal pinyin lexicon file (default $XDG_DATA_HOME/pinshuo/lexicon.jsonl; if the Gateway sets lexicon_path, point this at the same file)
     #[arg(long, global = true, value_name = "FILE")]
     lexicon_file: Option<PathBuf>,
-    /// Gateway 的地址,`unix:/绝对路径` 或 `127.0.0.1:端口`(默认读 PINSHUO_GATEWAY_ADDR,再找 deploy/pinshuo.sh 的默认 socket)
+    /// Gateway address, `unix:/absolute/path` or `127.0.0.1:port` (default: read PINSHUO_GATEWAY_ADDR, then the default socket used by deploy/pinshuo.sh)
     #[arg(long, global = true, value_name = "ADDR")]
     gateway: Option<String>,
-    /// 个人拼音词库不连 Gateway,直接改文件(Gateway 在运行时会被文件锁拒绝)
+    /// Do not connect to the Gateway for the personal pinyin lexicon; edit the file directly (refused by the file lock while the Gateway runs)
     #[arg(long, global = true)]
     offline: bool,
-    /// 输出 JSON(给脚本和 agent 用)
+    /// Output JSON (for scripts and agents)
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -56,60 +56,60 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 设置项:前端和界面辅助进程读的单词文件
+    /// Settings: the settings file read by the frontend and the UI helper processes
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// 语音热词(hotwords/*.txt):语音识别时偏向的词
+    /// Voice hotwords (hotwords/*.txt): words that voice recognition is biased toward
     #[command(subcommand)]
     VoiceHotword(VoiceHotwordCommand),
-    /// 语音术语(voice-terms/*.txt):把常见的误识别写法替换成正确写法
+    /// Voice terms (voice-terms/*.txt): replace common misrecognized spellings with the correct form
     #[command(subcommand)]
     VoiceTerm(TermCommand),
-    /// 个人拼音词库(lexicon.jsonl):Gateway 从你选过的词里学到的记录,影响拼音候选的排序和补词
+    /// Personal pinyin lexicon (lexicon.jsonl): records the Gateway learns from the words you have picked; they affect the ranking and completion of pinyin candidates
     #[command(subcommand)]
     Lexicon(LexiconCommand),
-    /// 引擎:列出、立即重启一个引擎的进程(要连运行中的 Gateway,决策 0051)
+    /// Engines: list them, or restart one engine's process immediately (needs the running Gateway; decision 0051)
     #[command(subcommand)]
     Engine(EngineCommand),
-    /// 显示配置目录、词表目录和个人拼音词库文件
+    /// Show the config directory, vocabulary directory and personal pinyin lexicon file
     Paths,
 }
 
 #[derive(Subcommand)]
 enum EngineCommand {
-    /// 列出引擎:是否登记、健康、接入了监督程序,以及重启次数和当前进程已运行多久
+    /// List engines: whether each is registered, healthy and wired to the supervisor, plus its restart count and how long the current process has run
     List,
-    /// 立即重启一个引擎的进程(容器不重建)。要引擎接入了监督程序;返回时新进程已拉起,但不等它就绪
+    /// Restart one engine's process immediately (the container is not rebuilt). The engine must be wired to the supervisor. On return the new process has started, but this does not wait for it to become ready
     Restart {
-        /// 引擎 id,见 `engine list`
+        /// Engine id; see `engine list`
         id: String,
     },
 }
 
 #[derive(Subcommand)]
 enum ConfigCommand {
-    /// 列出全部设置项和此刻的值
+    /// List all settings and their current values
     List,
-    /// 显示一个设置项
+    /// Show one setting
     Get { key: String },
-    /// 设置一个值(不合法就拒绝,不改文件)。列表类的值可以分开写,如 `config set speech-engines doubao sensevoice`
+    /// Set a value (an invalid value is refused and the file is not changed). List values can be given as separate arguments, e.g. `config set speech-engines doubao sensevoice`
     Set {
         key: String,
         #[arg(required = true, num_args = 1..)]
         value: Vec<String>,
     },
-    /// 删除设置文件,回到默认值
+    /// Delete the settings file and return to the defaults
     Unset { key: String },
 }
 
 #[derive(Subcommand)]
 enum VoiceHotwordCommand {
     List,
-    /// 添加语音热词;已经有了不重复添加
+    /// Add a voice hotword; if it is already present, it is not added again
     Add {
         word: String,
     },
-    /// 删除语音热词(精确匹配,可能改多个文件,别的行原样保留)
+    /// Remove a voice hotword (exact match; may change several files; other lines are kept as they are)
     Remove {
         word: String,
     },
@@ -118,13 +118,13 @@ enum VoiceHotwordCommand {
 #[derive(Subcommand)]
 enum TermCommand {
     List,
-    /// 添加术语:正确写法,和一个或多个误识别写法
+    /// Add a term: the correct form, and one or more misrecognized forms
     Add {
         correct: String,
         #[arg(required = true, num_args = 1..)]
         wrong: Vec<String>,
     },
-    /// 删除术语:只给正确写法删掉它的全部行,再给误识别写法只去掉那一个
+    /// Remove a term: given only the correct form, removes all its lines; if a misrecognized form is also given, removes only that one
     Remove {
         correct: String,
         wrong: Option<String>,
@@ -133,45 +133,45 @@ enum TermCommand {
 
 #[derive(Subcommand)]
 enum LexiconCommand {
-    /// 列出全部条目(这是你的输入记录,只在你要看的时候才打印)
+    /// List all entries (these are your input records; they are printed only when you ask to see them)
     List,
-    /// 添加一条;已有同一条就把次数改成新值。两种情况最近使用时间都记成现在
+    /// Add an entry; if the same entry exists, its count is changed to the new value. In both cases the last-used time is recorded as now
     Add {
-        /// 消耗的拼音,如 pinshuo 或 pin'shuo(大小写、撇号、空格不影响)
+        /// The pinyin consumed, e.g. pinshuo or pin'shuo (case, apostrophes and spaces do not matter)
         letters: String,
-        /// 词,至少两个字,不能全是 ASCII
+        /// The word; at least two characters, not all ASCII
         text: String,
-        /// 次数。Gateway 只让次数不少于 2 的条目参与排名;得分随时间减半衰减
+        /// Count. The Gateway only ranks entries whose count is at least 2; the score halves over time
         #[arg(long, default_value_t = lexicon::DEFAULT_COUNT, value_name = "N")]
         count: u32,
     },
-    /// 批量导入:读一个文件(`-` 是标准输入),每行 `词 拼音`,和语音热词文件同一个写法;`#` 开头和空行跳过。
-    /// 有一行不合法就整个文件都不导入。已有且次数不低于导入次数的条目不动,不会把用户选出来的次数改低
+    /// Bulk import: reads a file (`-` is standard input), one `word pinyin` per line, the same format as the voice hotword files; lines starting with `#` and blank lines are skipped.
+    /// If any line is invalid, nothing from the file is imported. Existing entries whose count is not below the import count are left alone, so a count you chose is never lowered
     Import {
         file: PathBuf,
-        /// 导入条目的次数。默认 3,最大 4:不越过首位阈值,导入的词能参与排序和补词,但不会一次就排到第一
+        /// Count for imported entries. Default 3, maximum 4: they stay below the top-rank threshold, so imported words take part in ranking and completion but do not jump straight to first place
         #[arg(long, default_value_t = lexicon::IMPORT_COUNT, value_name = "N")]
         count: u32,
-        /// 只报告会做什么,不写入
+        /// Only report what would be done; do not write
         #[arg(long)]
         dry_run: bool,
     },
-    /// 删掉这个词的条目;给了拼音就只删那一条
+    /// Delete this word's entries; if a pinyin is given, delete only that entry
     Remove {
         text: String,
         #[arg(long, value_name = "LETTERS")]
         letters: Option<String>,
     },
-    /// 清空词库(不能撤销,要加 --yes)
+    /// Clear the lexicon (cannot be undone; requires --yes)
     Clear {
         #[arg(long)]
         yes: bool,
     },
-    /// 显示词库文件的位置
+    /// Show the location of the lexicon file
     Path,
 }
 
-/// 一次运行要的上下文。
+/// Context needed for one run.
 struct Ctx {
     config_dir: Option<PathBuf>,
     vocabulary_dir: Option<PathBuf>,
@@ -203,7 +203,7 @@ impl Ctx {
     }
 }
 
-/// 失败:消息和退出码 1。
+/// Failure: a message and exit code 1.
 struct Failure(String);
 
 impl From<ConfigError> for Failure {
@@ -225,7 +225,7 @@ fn source_word(s: Source) -> &'static str {
 fn setting(key: &str) -> Result<&'static settings::Setting, Failure> {
     settings::find(key).ok_or_else(|| {
         let keys: Vec<&str> = settings::SETTINGS.iter().map(|s| s.key).collect();
-        Failure(format!("没有这个设置项:{key}。可用:{}", keys.join("、")))
+        Failure(format!("no such setting: {key}. Available: {}", keys.join(", ")))
     })
 }
 
@@ -251,13 +251,13 @@ fn config(ctx: &Ctx, cmd: ConfigCommand) -> Output {
             for s in settings::SETTINGS {
                 let v = setting_json(&store, s)?;
                 let shown = match v["value"].as_str() {
-                    Some("") => "(空)",
+                    Some("") => "(empty)",
                     Some(x) => x,
                     None => "",
                 };
                 let note = match v["source"].as_str() {
-                    Some("default") => " [默认]",
-                    Some("invalid-file") => " [文件内容认不出,按默认]",
+                    Some("default") => " [default]",
+                    Some("invalid-file") => " [file contents not recognized; using default]",
                     _ => "",
                 };
                 text.push_str(&format!("{:<20} {shown}{note}\n", s.key));
@@ -281,9 +281,9 @@ fn config(ctx: &Ctx, cmd: ConfigCommand) -> Output {
             let s = setting(&key)?;
             let removed = store.unset(s)?;
             let text = if removed {
-                format!("{key} 已恢复默认({})", s.default_value())
+                format!("{key} restored to default ({})", s.default_value())
             } else {
-                format!("{key} 本来就是默认")
+                format!("{key} is already the default")
             };
             Ok((json!({"key": key, "changed": removed}), text))
         }
@@ -314,11 +314,11 @@ fn added(word: &str, outcome: HotwordAdded) -> (Value, String) {
     match outcome {
         HotwordAdded::Added => (
             json!({"word": word, "changed": true}),
-            format!("已添加语音热词 {word}"),
+            format!("added voice hotword {word}"),
         ),
         HotwordAdded::AlreadyPresent { file } => (
             json!({"word": word, "changed": false, "file": file}),
-            format!("语音热词 {word} 已经在 {file} 里,没有改动"),
+            format!("voice hotword {word} is already in {file}; nothing changed"),
         ),
     }
 }
@@ -334,11 +334,11 @@ fn voice_hotword(ctx: &Ctx, cmd: VoiceHotwordCommand) -> Output {
         VoiceHotwordCommand::Remove { word } => {
             let files = vocab.remove_voice_hotword(&word)?;
             if files.is_empty() {
-                return Err(Failure(format!("没有语音热词 {word}")));
+                return Err(Failure(format!("no voice hotword {word}")));
             }
             Ok((
                 json!({"word": word, "changed": true, "files": files}),
-                format!("已删除语音热词 {word}({})", files.join("、")),
+                format!("removed voice hotword {word} ({})", files.join(", ")),
             ))
         }
     }
@@ -363,13 +363,13 @@ fn term(ctx: &Ctx, cmd: TermCommand) -> Output {
         TermCommand::Add { correct, wrong } => {
             let out = vocab.add_term(&correct, &wrong)?;
             let mut text = if out.added.is_empty() {
-                format!("{correct} 的这些误识别写法已经有了,没有改动")
+                format!("these misrecognized forms of {correct} already exist; nothing changed")
             } else {
-                format!("已添加术语 {correct} ← {}", out.added.join("、"))
+                format!("added term {correct} ← {}", out.added.join(", "))
             };
             for (w, other) in &out.ambiguous {
                 text.push_str(&format!(
-                    "\n注意:{w} 也映射到 {other},有歧义的写法 Gateway 不会替换"
+                    "\nNote: {w} also maps to {other}; the Gateway does not replace ambiguous forms"
                 ));
             }
             let ambiguous: Vec<Value> = out
@@ -392,13 +392,13 @@ fn term(ctx: &Ctx, cmd: TermCommand) -> Output {
             let files = vocab.remove_term(&correct, wrong.as_deref())?;
             if files.is_empty() {
                 return Err(Failure(match &wrong {
-                    Some(w) => format!("没有术语 {correct} ← {w}"),
-                    None => format!("没有术语 {correct}"),
+                    Some(w) => format!("no term {correct} ← {w}"),
+                    None => format!("no term {correct}"),
                 }));
             }
             Ok((
                 json!({"correct": correct, "wrong": wrong, "changed": true, "files": files}),
-                format!("已删除术语 {correct}({})", files.join("、")),
+                format!("removed term {correct} ({})", files.join(", ")),
             ))
         }
     }
@@ -419,17 +419,17 @@ impl From<StoreError> for Failure {
     }
 }
 
-/// 个人拼音词库的命令。先经管理服务交给运行中的 Gateway(决策 0041),连不上或它没开词库再直接改文件(决策 0038)。
+/// Personal pinyin lexicon commands. They are handed to the running Gateway through the management service first (decision 0041); if that fails or the lexicon is disabled, the file is edited directly (decision 0038).
 fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
     if let LexiconCommand::Path = cmd {
         let lex = ctx.lexicon()?;
         let path = lex.path().display().to_string();
         return Ok((json!({"path": path, "exists": lex.path().exists()}), path));
     }
-    // 不用连 Gateway 就能拒绝的,先拒绝。
+    // Refuse first whatever can be refused without connecting to the Gateway.
     match &cmd {
         LexiconCommand::Clear { yes: false } => {
-            return Err(Failure("清空词库不能撤销,确认要清空请加 --yes".into()))
+            return Err(Failure("clearing the lexicon cannot be undone; add --yes to confirm".into()))
         }
         LexiconCommand::Add {
             letters,
@@ -439,12 +439,12 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
             lexicon::normalize_letters(letters)?;
             lexicon::check_text(text)?;
             if *count == 0 {
-                return Err(Failure("次数必须大于 0(要删除用 remove)".into()));
+                return Err(Failure("count must be greater than 0 (use remove to delete)".into()));
             }
         }
         _ => {}
     }
-    // 导入:先读完、解析完、检查完,什么都不写。
+    // Import: read, parse and check everything first; write nothing.
     let import = match &cmd {
         LexiconCommand::Import { file, count, .. } => Some((read_import(file, *count)?, *count)),
         _ => None,
@@ -475,13 +475,13 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
     };
     if let Some(why) = note {
         text.push_str(&format!(
-            "\n注意:{why},用的是词库文件;Gateway 重启并开启词库后才读它"
+            "\nNote: {why}, using the lexicon file; the Gateway reads it only after it restarts with the lexicon enabled"
         ));
     }
     Ok((value, text))
 }
 
-/// 在一条路上执行命令。`via` 是这条路的名字(`gateway` 或 `file`),写进结果里让人和脚本知道改的是哪里。
+/// Runs the command on one path. `via` is the name of the path (`gateway` or `file`), recorded in the result so people and scripts know where the change was made.
 fn apply(
     store: &dyn LexiconStore,
     via: &str,
@@ -496,7 +496,7 @@ fn apply(
                 .iter()
                 .map(|r| {
                     format!(
-                        "{}\t{}\t{}\t{:.0} 天前",
+                        "{}\t{}\t{}\t{:.0} days ago",
                         r.letters,
                         r.text,
                         r.count,
@@ -506,7 +506,7 @@ fn apply(
                 .collect::<Vec<_>>()
                 .join("\n");
             if !persisted {
-                text.push_str("\n注意:Gateway 配置成只用内存(lexicon_path = off),退出后这些就没了");
+                text.push_str("\nNote: the Gateway is configured to use memory only (lexicon_path = off); these are lost on exit");
             }
             let json_rows = rows
                 .iter()
@@ -532,41 +532,41 @@ fn apply(
             Ok(match outcome {
                 Added::Created => (
                     json!({"letters": letters, "text": text, "count": count, "created": true, "via": via}),
-                    format!("已添加 {letters} → {text}(次数 {count})"),
+                    format!("added {letters} → {text} (count {count})"),
                 ),
                 Added::Updated { count: old, .. } => (
                     json!({"letters": letters, "text": text, "count": count, "created": false, "previous_count": old, "via": via}),
-                    format!("已调整 {letters} → {text}:次数 {old} → {count}"),
+                    format!("adjusted {letters} → {text}: count {old} → {count}"),
                 ),
             })
         }
         LexiconCommand::Remove { text, letters } => {
             let removed = store.remove(text, letters.as_deref())?;
             if removed == 0 {
-                return Err(StoreError::Failed(format!("词库里没有 {text}")));
+                return Err(StoreError::Failed(format!("no {text} in the lexicon")));
             }
             Ok((
                 json!({"text": text, "removed": removed, "via": via}),
-                format!("已删除 {text}({removed} 条)"),
+                format!("removed {text} ({removed} entries)"),
             ))
         }
         LexiconCommand::Clear { .. } => {
             let removed = store.clear()?;
             Ok((
                 json!({"removed": removed, "via": via}),
-                format!("已清空词库({removed} 条)"),
+                format!("cleared the lexicon ({removed} entries)"),
             ))
         }
-        LexiconCommand::Path => unreachable!("path 在 lexicon() 里先处理了"),
-        LexiconCommand::Import { .. } => unreachable!("import 在 lexicon() 里单独处理"),
+        LexiconCommand::Path => unreachable!("path is handled first in lexicon()"),
+        LexiconCommand::Import { .. } => unreachable!("import is handled separately in lexicon()"),
     }
 }
 
-/// 读导入文件(`-` 是标准输入)并解析。有不合法的行就整体拒绝,把所有问题行一次列出来。
+/// Reads the import file (`-` is standard input) and parses it. If any line is invalid, the whole import is refused and all problem lines are listed at once.
 fn read_import(file: &std::path::Path, count: u32) -> Result<Vec<lexicon::ImportItem>, Failure> {
     if count == 0 || count > lexicon::IMPORT_MAX_COUNT {
         return Err(Failure(format!(
-            "导入的次数要在 1 到 {} 之间(再大就越过首位阈值了,要那样请用 add --count)",
+            "import count must be between 1 and {} (a larger count would cross the top-rank threshold; for that, use add --count)",
             lexicon::IMPORT_MAX_COUNT
         )));
     }
@@ -575,20 +575,20 @@ fn read_import(file: &std::path::Path, count: u32) -> Result<Vec<lexicon::Import
     } else {
         std::fs::read_to_string(file)
     }
-    .map_err(|e| Failure(format!("读不了 {}:{e}", file.display())))?;
+    .map_err(|e| Failure(format!("cannot read {}: {e}", file.display())))?;
     lexicon::parse_import(&text).map_err(|problems| {
         let lines: Vec<String> = problems
             .iter()
-            .map(|p| format!("第 {} 行:{}", p.line, p.reason))
+            .map(|p| format!("line {}: {}", p.line, p.reason))
             .collect();
         Failure(format!(
-            "导入文件有不合法的行,一条都没导入:\n{}",
+            "the import file has invalid lines; nothing was imported:\n{}",
             lines.join("\n")
         ))
     })
 }
 
-/// 导入:新条目添加;已有的只在次数低于导入次数时调高,不把用户选出来的次数改低。
+/// Import: new entries are added; existing ones are raised only when their count is below the import count, so a count you chose is never lowered.
 fn import_items(
     store: &dyn LexiconStore,
     via: &str,
@@ -620,15 +620,15 @@ fn import_items(
         }
     }
     let head = if dry_run {
-        "试运行,没有写入:"
+        "Dry run, nothing written:"
     } else {
-        "已导入:"
+        "Imported:"
     };
     Ok((
         json!({"created": created, "raised": raised, "unchanged": unchanged,
                "count": count, "dry_run": dry_run, "via": via}),
         format!(
-            "{head}新增 {created} 条,调高 {raised} 条,已有且不低于 {count} 次的 {unchanged} 条没动"
+            "{head}{created} added, {raised} raised, {unchanged} already at or above {count} left unchanged"
         ),
     ))
 }
@@ -652,7 +652,7 @@ fn show_paths(ctx: &Ctx) -> Output {
     let line = |name: &str, p: &Option<String>| {
         format!(
             "{name}\t{}",
-            p.as_deref().unwrap_or("(找不到,需要用参数指定)")
+            p.as_deref().unwrap_or("(not found; specify it with a parameter)")
         )
     };
     let text = format!(

@@ -1,12 +1,12 @@
-//! 界面辅助进程一侧的测试装置:假适配层(`TestHost`:手动触发的定时器、测试自己的"主线程"队列)和
-//! 一对"假辅助进程 + 连着它的 `UiClient`"(`UiRig`)。对应 C++ `voice-core-harness.cpp` 里的 `FakeHost` 和 `UiRig`。
+//! Test rig on the UI helper process side: a fake adapter layer (`TestHost`: timers triggered by hand, the test's own "main thread" queue) and
+//! a pair of "fake helper process + the `UiClient` connected to it" (`UiRig`). Corresponds to `FakeHost` and `UiRig` in C++ `voice-core-harness.cpp`.
 //!
-//! 用法:测试文件顶部
+//! Usage: at the top of the test file
 //! ```ignore
 //! #[path = "common/fake_helper.rs"] mod fake_helper;
 //! #[path = "common/ui_rig.rs"] mod ui_rig;
 //! ```
-//! (这个文件通过 `crate::fake_helper` 引用假辅助进程。)
+//! (This file refers to the fake helper process through `crate::fake_helper`.)
 #![allow(dead_code)]
 
 use std::cell::{Cell, RefCell};
@@ -31,11 +31,11 @@ struct TimerState {
 
 type Task = Box<dyn FnOnce() + Send>;
 
-/// 假的框架适配层:定时器由测试手动触发,"主线程"是测试自己的队列(`drain` / `pump_until` 执行)。
+/// Fake framework adapter layer: timers are triggered by the test, and the "main thread" is the test's own queue (run by `drain` / `pump_until`).
 pub struct TestHost {
     timers: RefCell<Vec<Rc<TimerState>>>,
     queue: Arc<(Mutex<VecDeque<Task>>, Condvar)>,
-    /// 日志里的警告和信息(检查不含输入内容)。
+    /// Warnings and info in the log (the check does not include input content).
     pub warnings: RefCell<Vec<String>>,
     pub infos: RefCell<Vec<String>>,
 }
@@ -50,9 +50,9 @@ impl TestHost {
         })
     }
 
-    /// 触发所有还没取消、延迟不超过 `up_to` 的定时器(按创建顺序),每个只触发一次。返回触发了几个。
+    /// Triggers every timer that is not yet cancelled and whose delay is at most `up_to` (in creation order), each only once. Returns how many were triggered.
     pub fn fire_timers(&self, up_to: Duration) -> usize {
-        let current: Vec<Rc<TimerState>> = self.timers.borrow().clone(); // 回调里可能再创建定时器
+        let current: Vec<Rc<TimerState>> = self.timers.borrow().clone(); // a callback may create new timers
         let mut fired = 0;
         for timer in current {
             if timer.cancelled.get() || timer.fired.get() || timer.delay > up_to {
@@ -68,12 +68,12 @@ impl TestHost {
         fired
     }
 
-    /// 还在等待触发的定时器数。
+    /// Number of timers still waiting to fire.
     pub fn pending_timers(&self) -> usize {
         self.timers.borrow().iter().filter(|t| !t.cancelled.get() && !t.fired.get()).count()
     }
 
-    /// 执行"主线程"队列里已有的任务。返回执行了几个。
+    /// Runs the tasks already in the "main thread" queue. Returns how many were run.
     pub fn drain(&self) -> usize {
         let work: Vec<Task> = {
             let mut queue = self.queue.0.lock().unwrap();
@@ -86,7 +86,7 @@ impl TestHost {
         count
     }
 
-    /// 一直 `drain`,直到 `pred` 为真或超时。返回 `pred` 是否成立。
+    /// Keeps `drain`ing until `pred` is true or the timeout expires. Returns whether `pred` holds.
     pub fn pump_until(&self, mut pred: impl FnMut() -> bool, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
         loop {
@@ -102,7 +102,7 @@ impl TestHost {
         }
     }
 
-    /// 只是泵一会儿(处理到达的消息),不等条件。
+    /// Just pumps for a while (handles arriving messages) without waiting for a condition.
     pub fn pump_for(&self, duration: Duration) {
         self.pump_until(|| false, duration);
     }
@@ -145,7 +145,7 @@ impl UiHost for TestHost {
     }
 }
 
-/// 不用适配层的测试里等条件成立(轮询,有上限)。
+/// In tests that do not use the adapter layer, waits for a condition to hold (polling, with a cap).
 pub fn wait_for(mut condition: impl FnMut() -> bool, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -164,7 +164,7 @@ pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-/// 假界面辅助进程加连着它的 `UiClient`。临时目录放 socket。
+/// Fake UI helper process plus the `UiClient` connected to it. The temp directory holds the socket.
 pub struct UiRig {
     pub dir: tempfile::TempDir,
     pub socket: PathBuf,
@@ -172,12 +172,12 @@ pub struct UiRig {
     pub client: Option<Arc<UiClient>>,
 }
 
-/// `UiRig` 的构造选项。
+/// Construction options for `UiRig`.
 pub struct RigOptions {
-    /// 为假时只配好客户端(socket 上没人),用来测辅助进程缺席。
+    /// When false, only the client is configured (no one is on the socket), to test the helper process being absent.
     pub start_helper: bool,
     pub preview: bool,
-    /// 空:不拉起,只连已有的。
+    /// Empty: do not launch; only connect to an existing one.
     pub helper_path: String,
     pub platform: Platform,
 }
@@ -235,11 +235,11 @@ impl UiRig {
 impl Drop for UiRig {
     fn drop(&mut self) {
         self.client = None;
-        // 拉起的辅助进程(ui-launch)留着一个 pid 文件:收拾掉。
+        // The launched helper process (ui-launch) leaves a pid file behind: clean it up.
         if let Ok(text) = std::fs::read_to_string(self.pid_file()) {
             if let Ok(pid) = text.trim().parse::<i32>() {
                 if pid > 1 {
-                    // SAFETY: 向测试自己拉起的进程发 SIGTERM。
+                    // SAFETY: sends SIGTERM to the process the test itself launched.
                     unsafe { libc::kill(pid, libc::SIGTERM) };
                 }
             }
@@ -251,7 +251,7 @@ impl Drop for UiRig {
     }
 }
 
-/// 当前进程的子进程里处于僵尸状态的数目(读 /proc)。
+/// Number of zombie child processes of the current process (reads /proc).
 pub fn zombie_children() -> usize {
     let me = std::process::id();
     let mut count = 0;
@@ -262,7 +262,7 @@ pub fn zombie_children() -> usize {
                 continue;
             }
             let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            // 格式:pid (comm) state ppid ...;comm 里可能有空格和括号,从最后一个 ')' 起算。
+            // Format: pid (comm) state ppid ...; comm may contain spaces and parentheses, so count from the last ')'.
             let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r.trim_start().to_string()) else { continue };
             let mut fields = rest.split_whitespace();
             let (state, ppid) = (fields.next(), fields.next().and_then(|p| p.parse::<u32>().ok()));

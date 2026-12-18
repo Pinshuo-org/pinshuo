@@ -1,7 +1,7 @@
-//! 引擎偏好(决策 0007 的引擎切换)随每次按下重读:来源是环境变量 `PINSHUO_SPEECH_ENGINES` 或配置文件 `speech-engines`。
-//! 对应 C++ `voice-core-harness.cpp` 的 speech-engines-file、speech-engines-env、speech-engines-parse、voice-key-name。
+//! The engine preference (the engine switch from decision 0007) is re-read on every press. The source is the environment variable `PINSHUO_SPEECH_ENGINES` or the config file `speech-engines`.
+//! Corresponds to C++ `voice-core-harness.cpp`: speech-engines-file, speech-engines-env, speech-engines-parse, voice-key-name.
 //!
-//! 环境变量是整个进程共用的,所以这几个场景放在一个 `#[test]` 里顺序执行,这个测试二进制里也不放别的会读它们的测试。
+//! The environment variable is shared by the whole process, so these scenarios run in order inside one `#[test]`, and no other test in this binary that reads them is included.
 
 mod common;
 #[path = "common/voice_rig.rs"]
@@ -28,7 +28,7 @@ fn remove(dir: &Path, name: &str) {
     let _ = fs::remove_file(dir.join(name));
 }
 
-/// 第 index 次 SpeechPress 带来的引擎偏好。
+/// The engine preference carried by the index-th SpeechPress.
 fn engines_of_press(r: &Rig, index: usize) -> Vec<String> {
     let presses = r.calls_named("SpeechPress");
     match presses.get(index) {
@@ -37,7 +37,7 @@ fn engines_of_press(r: &Rig, index: usize) -> Vec<String> {
     }
 }
 
-/// 按下失败也会送出 SpeechPress,所以用失败的按下来观察每次带的偏好;松开后再按才是新的一次按下。
+/// A failed press still sends a SpeechPress, so the preference each one carries is observed through failed presses; a new press only starts after release.
 fn press_and_release(r: &Rig) {
     r.voice.pressed();
     r.voice.released();
@@ -51,7 +51,7 @@ fn push_three_failed_presses(r: &Rig, session: &str) {
     push_close_session(&r.gw);
 }
 
-// 文件:每次按下重读,改了下一次就生效;没有文件时不带偏好。
+// File: re-read on every press; a change takes effect on the next press. With no file, no preference is sent.
 fn speech_engines_file(config: &Path) {
     let dir = config.join("pinshuo");
     let r = Rig::new();
@@ -68,7 +68,7 @@ fn speech_engines_file(config: &Path) {
     assert!(engines_of_press(&r, 2).is_empty(), "without a file the press carries no preference");
 }
 
-// 环境变量非空时优先于文件;环境变量只有分隔符时当作没有,回到文件。
+// A non-empty environment variable takes precedence over the file; an environment variable with only separators counts as absent and falls back to the file.
 fn speech_engines_env(config: &Path) {
     let dir = config.join("pinshuo");
     let r = Rig::new();
@@ -85,7 +85,7 @@ fn speech_engines_env(config: &Path) {
     remove(&dir, "speech-engines");
 }
 
-// 解析:逗号、加号、空白分隔,去两端空白,丢空项,按首次出现去重;不认识的 id 原样保留。
+// Parsing: separated by commas, plus signs, or whitespace; trims both ends, drops empty items, de-duplicates by first occurrence; unknown ids are kept as they are.
 fn speech_engines_parse() {
     assert_eq!(
         parse_speech_engines("doubao, sensevoice+doubao\txunfei\n,, +"),
@@ -101,7 +101,7 @@ fn speech_engines_parse() {
     assert_eq!(parse_speech_engines("my-custom_backend"), strings(&["my-custom_backend"]), "an unknown id is kept as written");
 }
 
-// "按住说话"的键名:环境变量非空时只看它(哪怕无效,由前端回退),否则读配置文件 voice-key 的第一个词,都没有是空串。
+// The key name for "hold to speak": when the environment variable is non-empty only it is read (even if invalid, the frontend falls back); otherwise the first word of the config file voice-key is read; if neither, an empty string.
 fn voice_key_name(config: &Path) {
     let dir = config.join("pinshuo");
     std::env::remove_var("PINSHUO_VOICE_KEY");
@@ -117,7 +117,7 @@ fn voice_key_name(config: &Path) {
     std::env::remove_var("PINSHUO_VOICE_KEY");
     remove(&dir, "voice-key");
 
-    // 长期运行时的变化:隔一个间隔才重读,名字变了才报告。
+    // Changes during long-running use: re-read only after an interval, and reported only when the name changes.
     let mut watcher = VoiceKeyWatcher::new();
     let t0 = Instant::now();
     let read = || read_voice_key_name();
@@ -134,7 +134,7 @@ fn voice_key_name(config: &Path) {
     );
 }
 
-// 同一会话里改后缀,下一次上屏就生效。草稿和空结果不能带出后缀。
+// Changing the suffix within the same session takes effect on the next commit. Drafts and empty results must not carry the suffix.
 fn voice_suffix(config: &Path) {
     let dir = config.join("pinshuo");
     let r = Rig::new();
@@ -168,7 +168,7 @@ fn voice_suffix(config: &Path) {
     assert_eq!(&r.host.commits()[1..], ["关闭", "空白", "缺失"]);
 }
 
-// 后缀黑名单:当前程序在名单里就不追加,不分大小写、整串相等;拿不到程序标识或名单为空照常追加;压过开关和临时覆盖。
+// Suffix blocklist: if the current program is on the list no suffix is appended (matching is case-insensitive and whole-string equal); if the program identifier cannot be obtained or the list is empty, the suffix is appended as usual; it overrides the switch and the temporary override.
 fn voice_suffix_blacklist(config: &Path) {
     let dir = config.join("pinshuo");
     let r = Rig::new();
@@ -181,19 +181,19 @@ fn voice_suffix_blacklist(config: &Path) {
     write(&dir, "voice-suffix-text", "语音");
     write(&dir, "voice-suffix-blacklist", "telegram, QQ\n");
 
-    // 在名单里(不分大小写):不带后缀。
+    // On the list (case-insensitive): no suffix.
     *r.host.program.borrow_mut() = Some("qq".to_string());
     r.gw.push_event(ev_final("甲"));
     assert!(r.pump_until(|| r.host.commits().len() == 1));
-    // 不在名单里:带。
+    // Not on the list: suffix added.
     *r.host.program.borrow_mut() = Some("org.kde.kate".to_string());
     r.gw.push_event(ev_final("乙"));
     assert!(r.pump_until(|| r.host.commits().len() == 2));
-    // 拿不到程序标识:带。
+    // Program identifier unavailable: suffix added.
     *r.host.program.borrow_mut() = None;
     r.gw.push_event(ev_final("丙"));
     assert!(r.pump_until(|| r.host.commits().len() == 3));
-    // 名单删掉:原先在名单里的程序也带。
+    // Removed from the list: a program that was on it gets the suffix too.
     remove(&dir, "voice-suffix-blacklist");
     *r.host.program.borrow_mut() = Some("qq".to_string());
     r.gw.push_event(ev_final("丁"));
@@ -203,7 +203,7 @@ fn voice_suffix_blacklist(config: &Path) {
     assert!(!r.host.log_contains("qq"));
 }
 
-// 工具栏"尾"钮写的临时覆盖:盖过设置里的开关,删掉就回到设置。覆盖文件在运行时目录里。
+// The temporary override written by the toolbar "tail" button: overrides the switch in settings; deleting it returns to settings. The override file lives in the runtime directory.
 fn voice_suffix_override(config: &Path, runtime: &Path) {
     let dir = config.join("pinshuo");
     let override_dir = runtime.join("pinshuo");
@@ -217,17 +217,17 @@ fn voice_suffix_override(config: &Path, runtime: &Path) {
     assert!(r.voice.pressed());
     write(&dir, "voice-suffix-text", "语音");
 
-    // 设置关、临时开:带后缀。
+    // Setting off, temporarily on: suffix added.
     write(&dir, "voice-suffix-enabled", "off");
     write(&override_dir, "voice-suffix-override", "on\n");
     r.gw.push_event(ev_final("甲"));
     assert!(r.pump_until(|| r.host.commits().len() == 1));
-    // 设置开、临时关:不带。
+    // Setting on, temporarily off: no suffix.
     write(&dir, "voice-suffix-enabled", "on");
     write(&override_dir, "voice-suffix-override", "off\n");
     r.gw.push_event(ev_final("乙"));
     assert!(r.pump_until(|| r.host.commits().len() == 2));
-    // 覆盖删掉:回到设置(开)。
+    // Override removed: back to settings (on).
     std::fs::remove_file(&override_file).unwrap();
     r.gw.push_event(ev_final("丙"));
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
@@ -240,7 +240,7 @@ fn speech_engine_preference_voice_key_and_suffix() {
     let config = tempfile::tempdir().unwrap();
     fs::create_dir_all(config.path().join("pinshuo")).unwrap();
     std::env::set_var("XDG_CONFIG_HOME", config.path());
-    // 运行时目录也指到临时目录:后缀的临时覆盖在那里,不能读到开发机上真的那一个。
+    // The runtime directory also points at a temp directory: the temporary suffix override lives there, and must not read the one that really exists on the developer machine.
     let runtime = tempfile::tempdir().unwrap();
     std::env::set_var("XDG_RUNTIME_DIR", runtime.path());
     std::env::remove_var("PINSHUO_SPEECH_ENGINES");

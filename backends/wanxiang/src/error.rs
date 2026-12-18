@@ -1,10 +1,10 @@
-//! 启动和配置的错误。错误信息只说明原因,不含拼音或候选文字。
+//! Startup and configuration errors. Error messages state only the cause, and contain no pinyin or candidate text.
 
 use std::fmt;
 
 #[derive(Debug)]
 pub enum WanxiangError {
-    /// 取值无效或缺依赖(例如 Unix socket 的父目录不存在)。
+    /// Invalid value or missing dependency (for example, the parent directory of a Unix socket does not exist).
     Config(String),
     Io(std::io::Error),
     Transport(tonic::transport::Error),
@@ -14,10 +14,10 @@ pub enum WanxiangError {
 impl fmt::Display for WanxiangError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WanxiangError::Config(msg) => write!(f, "配置无效: {msg}"),
-            WanxiangError::Io(e) => write!(f, "I/O 错误: {e}"),
-            WanxiangError::Transport(e) => write!(f, "传输错误: {e}"),
-            WanxiangError::Join(e) => write!(f, "服务任务异常结束: {e}"),
+            WanxiangError::Config(msg) => write!(f, "invalid configuration: {msg}"),
+            WanxiangError::Io(e) => write!(f, "I/O error: {e}"),
+            WanxiangError::Transport(e) => write!(f, "transport error: {e}"),
+            WanxiangError::Join(e) => write!(f, "service task ended abnormally: {e}"),
         }
     }
 }

@@ -1,19 +1,19 @@
-//! 多拼音后端融合评测(单引擎 vs 多引擎融合)。两步:
+//! Multi-pinyin-backend fusion evaluation (single engine vs multi-engine fusion). Two steps:
 //!
-//! 1. `collect`:直连各拼音后端,把语料里每个输入(只含 a 到 z)逐键打进去,记下最后一次的预编辑、候选表和 `consumed_lens`,
-//!    追加写进原始结果文件(JSONL)。可以中断后重跑,已有的 (后端, 输入) 会跳过。
-//!    开始前还会读各后端自己报告的输入法软件版本(能力声明的 `software.pinshuo.dev/*`),追加写进 `<原始结果文件>.software.jsonl`,
-//!    每次采集每个引擎一行,没报告的字段是 null。
-//! 2. `fuse`:读原始结果,用**生产代码** `pinyin_merge::merge`(用 `#[path]` 直接引入同一个源文件)离线融合任意后端子集,
-//!    对每个输入记下标准答案在融合结果里的名次、首选的字错误率和首字是否正确,写成 JSON,统计在 `tools/pinyin-eval/analyze.py`。
+//! 1. `collect`: connects directly to each pinyin backend, types every input in the corpus (only a to z) key by key, and records the last preedit, candidate table and `consumed_lens`,
+//!    appending them to the raw results file (JSONL). It can be interrupted and rerun; existing (backend, input) pairs are skipped.
+//!    Before starting, it also reads each backend's own reported input-method software version (capability declaration `software.pinshuo.dev/*`) and appends it to `<raw results file>.software.jsonl`,
+//!    one line per engine per collection; fields not reported are null.
+//! 2. `fuse`: reads the raw results and, using the **production code** `pinyin_merge::merge` (the same source file pulled in via `#[path]`), offline-fuses any subset of backends,
+//!    records for each input the rank of the reference answer in the fused result, the character error rate of the top candidate and whether the first character is right, writes JSON, and statistics are in `tools/pinyin-eval/analyze.py`.
 //!
-//! 3. `replay`(决策 0037):把一份选词记录按时间顺序交给 Gateway 的个人词库,比较被选的词在三种排法里排第几:
-//!    只用第一路后端(`--backends` 的第一个)、融合但不用词库、融合加词库。用的是生产代码(`replay_selections`),
-//!    只读 `collect` 的原始结果,不连后端。记录每行 `{"letters":"xiyou","text":"洗油"}`(可选 `"consumed":5`,缺省是整段),
-//!    letters 必须在语料里有;没有记录时用 `--synth <条数>` 从语料里按 Zipf 分布造一份(只用来跑通和粗调,不是真实使用)。
+//! 3. `replay` (decision 0037): hands a file of selection records to the Gateway's personal lexicon in time order, and compares where the chosen word ranks under three orderings:
+//!    only the first backend (the first of `--backends`), fusion without the lexicon, and fusion with the lexicon. It uses production code (`replay_selections`),
+//!    reads only the raw results of `collect` and does not connect to backends. Each record line is `{"letters":"xiyou","text":"洗油"}` (optional `"consumed":5`, default is the whole segment),
+//!    letters must be in the corpus; if there are no records, `--synth <count>` generates one from the corpus with a Zipf distribution (only for trial runs and rough tuning, not real use).
 //!
-//! 为什么离线融合:直连每个后端一次,所有子集(每个单引擎、每个组合、逐个去掉一路)共用同一份后端回答,
-//! 比较是成对的(同一个输入、同一批回答),也不受 Gateway 的限时丢路影响,量的是排序算法本身的质量。
+//! Why offline fusion: each backend is connected to once, and all subsets (each single engine, each combination, each with one path removed) share the same backend answers,
+//! so comparisons are paired (same input, same answers), and they are not affected by the Gateway's timed path dropping; what is measured is the quality of the ranking algorithm itself.
 //!
 //! ```text
 //! cargo run --release -p pinshuo-gateway --example pinyin_eval -- collect \
@@ -27,8 +27,8 @@
 //!     --corpus corpus.jsonl --raw raw.jsonl --backends wanxiang,libime,rime-ice --log selections.jsonl
 //! ```
 //!
-//! 语料行:`{"id":"chat-00001","scenario":"chat","text":"你好吗","letters":"nihaoma"}`。
-//! 请在没人使用输入法时跑:单实例后端(搜狗、豆包)运行期间会被占着,会话号是 `eval-<后端>-<序号>`。
+//! Corpus line: `{"id":"chat-00001","scenario":"chat","text":"你好吗","letters":"nihaoma"}`.
+//! Run it when nobody is using the input method: single-instance backends (Sogou, Doubao) are held while it runs, and the session id is `eval-<backend>-<sequence>`.
 
 #![allow(dead_code)]
 
@@ -56,10 +56,10 @@ use tower::service_fn;
 
 use pinyin_merge::{merge, normalize_consumed, LaneList};
 
-/// 与 `pinyin::PAGE_SIZE`、`pinyin_multi::MERGED_PAGES` 相同。
+/// Same as `pinyin::PAGE_SIZE` and `pinyin_multi::MERGED_PAGES`.
 const PAGE_SIZE: usize = 5;
 const MERGED_PAGES: usize = 3;
-/// 每个后端每个输入最多保存的候选数(融合只看前 15 项,留一些深页给覆盖等级判断)。
+/// Maximum number of candidates kept per backend per input (fusion only looks at the first 15 items; the rest is kept for deep pages used in coverage-level judgment).
 const KEEP: usize = 30;
 
 #[derive(Debug, Parser)]
@@ -79,23 +79,23 @@ enum Command {
         run_dir: String,
         #[arg(long, value_delimiter = ',')]
         backends: Vec<String>,
-        /// 每个后端的并发会话数,写成 `wanxiang=4,doubao=1`;没写的是 1。
+        /// Concurrent sessions per backend, written as `wanxiang=4,doubao=1`; default is 1.
         #[arg(long, value_delimiter = ',')]
         workers: Vec<String>,
-        /// 只处理前 n 个输入(试跑用)。
+        /// Only process the first n inputs (for a trial run).
         #[arg(long)]
         limit: Option<usize>,
         #[arg(long, default_value_t = 3000)]
         timeout_ms: u64,
-        /// 一个输入只发一次请求(`more_keys`,决策 0033)。只对声明了 key-batch 的后端生效,其余照旧逐键。
+        /// Send one request per input (`more_keys`, decision 0033). Only applies to backends that declare key-batch; the rest still go key by key.
         #[arg(long)]
         batch: bool,
-        /// 这些后端的预编辑必须等于输入的字母(忽略撇号和大小写),否则这一条算失败并重试。
-        /// 商业输入法的桥接偶尔会丢键(预编辑缺开头或只剩结尾),丢了键的候选不是引擎对这个输入的回答,不能入库。
+        /// The preedit of these backends must equal the input letters (ignoring apostrophes and case), otherwise this item counts as a failure and is retried.
+        /// Bridges to commercial input methods sometimes drop keys (preedit missing the start or only keeping the end); candidates with dropped keys are not the engine's answer to this input and must not be stored.
         #[arg(long, value_delimiter = ',')]
         strict: Vec<String>,
     },
-    /// 对照逐键和批量:每个后端取前 `limit` 个输入各打两遍,比较预编辑和首页候选是否一致,并报两种方式的平均耗时。
+    /// Compare key-by-key and batch: for each backend, type the first `limit` inputs twice each, compare whether preedit and first-page candidates match, and report the average time of both methods.
     BatchCheck {
         #[arg(long)]
         corpus: std::path::PathBuf,
@@ -108,7 +108,7 @@ enum Command {
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
     },
-    /// 逐键量延迟:每个后端依次打前 `limit` 个输入,记录每一键 RPC 的耗时(只用来定位慢在哪)。
+    /// Measure latency key by key: for each backend, type the first `limit` inputs in turn and record the RPC time of every key (only used to locate where the slowness is).
     Latency {
         #[arg(long)]
         corpus: std::path::PathBuf,
@@ -123,33 +123,33 @@ enum Command {
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
     },
-    /// 个人词库重放(决策 0037):见文件头。
+    /// Personal lexicon replay (decision 0037): see the file header.
     Replay {
         #[arg(long)]
         corpus: std::path::PathBuf,
         #[arg(long)]
         raw: std::path::PathBuf,
-        /// 参与融合的后端,顺序就是优先级,第一个是"只用它"那一行的后端。
+        /// Backends taking part in fusion; the order is the priority, and the first one is the backend of the "use only it" row.
         #[arg(long, value_delimiter = ',')]
         backends: Vec<String>,
-        /// 选词记录(JSONL)。不给就必须给 `--synth`。
+        /// Selection records (JSONL). Without this, `--synth` must be given.
         #[arg(long)]
         log: Option<std::path::PathBuf>,
-        /// 从语料里造这么多条选词记录(2 到 8 个字、第一路有回答的条目,按 Zipf 分布重复)。
+        /// Generate this many selection records from the corpus (entries of 2 to 8 characters whose first path answered, repeated by a Zipf distribution).
         #[arg(long)]
         synth: Option<usize>,
-        /// 造记录时不同词的个数。
+        /// Number of distinct words when generating records.
         #[arg(long, default_value_t = 60)]
         pool: usize,
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// 相邻两条记录的模拟间隔(秒),词库的衰减按它算。
+        /// Simulated interval between two adjacent records (seconds); lexicon decay is computed from it.
         #[arg(long, default_value_t = 120)]
         gap_secs: u64,
-        /// 追加到 `[gateway]` 表里的配置行,例如 `--set 'lexicon_first_threshold = 3.0'`,可以重复。
+        /// Config line appended to the `[gateway]` table, e.g. `--set 'lexicon_first_threshold = 3.0'`; may be repeated.
         #[arg(long = "set")]
         set: Vec<String>,
-        /// 自学习的后端(它们的候选只拿缩小的个人加分)。
+        /// Self-learning backends (their candidates only get a reduced personal bonus).
         #[arg(long, value_delimiter = ',')]
         self_learning: Vec<String>,
     },
@@ -158,16 +158,16 @@ enum Command {
         corpus: std::path::PathBuf,
         #[arg(long)]
         raw: std::path::PathBuf,
-        /// 子集文件:每行一个子集,后端用逗号分隔,顺序就是优先级(第一个是锚定引擎)。
+        /// Subset file: one subset per line, backends separated by commas; the order is the priority (the first is the anchor engine).
         #[arg(long)]
         subsets: std::path::PathBuf,
         #[arg(long)]
         out: std::path::PathBuf,
-        /// 只用语料的前 n 个输入。语料是各场景交错排列的,前 n 个在各场景里是均衡的。
+        /// Only use the first n inputs of the corpus. The corpus interleaves scenarios, so the first n are balanced across scenarios.
         #[arg(long)]
         limit: Option<usize>,
-        /// 把融合结果的前 `--dump-top` 项(文字、消耗字母数、给出它的后端)写进这个 JSONL,供以后分析别的问题。
-        /// 只写单引擎子集和最大的那个子集(全集),每个输入每个子集一行。
+        /// Write the first `--dump-top` items of the fusion result (text, letters consumed, the backend that gave it) into this JSONL, for analyzing other questions later.
+        /// Only write the single-engine subsets and the largest subset (the full set), one line per input per subset.
         #[arg(long)]
         dump: Option<std::path::PathBuf>,
         #[arg(long, default_value_t = 3)]
@@ -204,10 +204,10 @@ struct Raw {
 
 fn read_corpus(path: &std::path::Path) -> Vec<Item> {
     std::fs::read_to_string(path)
-        .expect("读语料")
+        .expect("read corpus")
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).expect("语料行"))
+        .map(|l| serde_json::from_str(l).expect("corpus line"))
         .collect()
 }
 
@@ -260,7 +260,7 @@ async fn type_one(
         modifiers: None,
     };
     let letters: Vec<char> = item.letters.chars().collect();
-    // 批量:第一个字母放 `key`,其余放 `more_keys`,一次请求只读一次候选(决策 0033)。
+    // Batch: the first letter goes in `key`, the rest in `more_keys`; one request reads the candidates only once (decision 0033).
     let groups: Vec<&[char]> = if batch {
         vec![&letters[..]]
     } else {
@@ -278,14 +278,14 @@ async fn type_one(
             Ok(Err(status)) => {
                 reset(client, session, timeout).await;
                 return failed(
-                    format!("第 {} 键 RPC 失败:{}", i + 1, status.message()),
+                    format!("key {} RPC failed: {}", i + 1, status.message()),
                     started.elapsed().as_secs_f64() * 1000.0,
                 );
             }
             Err(_) => {
                 reset(client, session, timeout).await;
                 return failed(
-                    format!("第 {} 键超时", i + 1),
+                    format!("key {} timed out", i + 1),
                     started.elapsed().as_secs_f64() * 1000.0,
                 );
             }
@@ -295,13 +295,13 @@ async fn type_one(
             Some(pinyin_key_response::Outcome::Error(e)) => {
                 reset(client, session, timeout).await;
                 return failed(
-                    format!("第 {} 键后端错误:{:?}", i + 1, e.code()),
+                    format!("key {} backend error: {:?}", i + 1, e.code()),
                     started.elapsed().as_secs_f64() * 1000.0,
                 );
             }
             None => {
                 return failed(
-                    format!("第 {} 键没有结果", i + 1),
+                    format!("no result for key {}", i + 1),
                     started.elapsed().as_secs_f64() * 1000.0,
                 )
             }
@@ -310,7 +310,7 @@ async fn type_one(
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     reset(client, session, timeout).await;
     let Some(result) = last else {
-        return failed("空输入".into(), ms);
+        return failed("empty input".into(), ms);
     };
     let list = result.candidates.unwrap_or_default();
     Raw {
@@ -347,13 +347,13 @@ async fn batch_check(
     let items = read_corpus(&corpus);
     let timeout = Duration::from_millis(timeout_ms);
     for engine in &backends {
-        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("连接后端");
+        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("connect to backend");
         if !supports_batch(&mut client).await {
-            println!("{engine}: 没声明 key-batch,跳过");
+            println!("{engine}: did not declare key-batch, skipping");
             continue;
         }
         let (mut n, mut same_pre, mut same_page, mut same_top1) = (0, 0, 0, 0);
-        // 对照组:逐键再打一遍,看引擎自己两次之间有多不稳(云候选、时序都会让它不稳)。
+        // Control group: type key by key once more, to see how unstable the engine is between its two runs (cloud candidates and timing both make it unstable).
         let (mut ctl_pre, mut ctl_page, mut ctl_top1) = (0, 0, 0);
         let (mut ms_seq, mut ms_batch) = (0.0, 0.0);
         let mut failed = 0;
@@ -377,7 +377,7 @@ async fn batch_check(
             ctl_top1 += (a.texts.first() == c.texts.first()) as u32;
             if a.preedit != b.preedit || a.texts.first() != b.texts.first() {
                 println!(
-                    "  差异 {}: 逐键 {:?} {:?} | 批量 {:?} {:?} | 逐键再打 {:?} {:?}",
+                    "  diff {}: key-by-key {:?} {:?} | batch {:?} {:?} | key-by-key again {:?} {:?}",
                     item.id,
                     a.preedit,
                     a.texts.first(),
@@ -390,7 +390,7 @@ async fn batch_check(
         }
         let pct = |x: u32| 100.0 * x as f64 / n.max(1) as f64;
         println!(
-            "{engine}: 有效 {n} 条(失败 {failed});预编辑一致 {:.1}%,首选一致 {:.1}%,首页 5 项一致 {:.1}%;平均耗时 逐键 {:.0} 毫秒 → 批量 {:.0} 毫秒",
+            "{engine}: valid {n} (failed {failed}); preedit match {:.1}%, top match {:.1}%, first-page 5 match {:.1}%; average time key-by-key {:.0} ms -> batch {:.0} ms",
             pct(same_pre),
             pct(same_top1),
             pct(same_page),
@@ -398,7 +398,7 @@ async fn batch_check(
             ms_batch / n.max(1) as f64
         );
         println!(
-            "{engine}: 对照(逐键 vs 再逐键一遍)预编辑一致 {:.1}%,首选一致 {:.1}%,首页 5 项一致 {:.1}%",
+            "{engine}: control (key-by-key vs key-by-key again) preedit match {:.1}%, top match {:.1}%, first-page 5 match {:.1}%",
             pct(ctl_pre),
             pct(ctl_top1),
             pct(ctl_page)
@@ -406,15 +406,15 @@ async fn batch_check(
     }
 }
 
-/// 把各后端自己报告的输入法软件信息记下来,追加写到 `<out>.software.jsonl`,每次采集每个引擎一行。
-/// 版本是后端启动时从安装的程序、包数据库或方案文件里读的(`software.pinshuo.dev/*`),不是评测程序猜的;
-/// 后端没报告的字段就是 null,不补。只有采集时的值才算数,事后再查得到的版本不能证明当时用的是哪个。
+/// Records the input-method software info each backend reports about itself, appended to `<out>.software.jsonl`, one line per engine per collection.
+/// The versions are read by the backend at startup from the installed program, package database or scheme files (`software.pinshuo.dev/*`), not guessed by the evaluation program;
+/// fields a backend did not report are null and are not filled in. Only values taken at collection time count; a version looked up afterwards cannot prove which one was in use at the time.
 async fn record_software(out: &std::path::Path, run_dir: &str, backends: &[String]) {
     let mut name = out.as_os_str().to_owned();
     name.push(".software.jsonl");
     let path = std::path::PathBuf::from(name);
     let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
-        eprintln!("打不开 {},不记录软件版本", path.display());
+        eprintln!("cannot open {}, software version not recorded", path.display());
         return;
     };
     let recorded_unix = std::time::SystemTime::now()
@@ -427,10 +427,10 @@ async fn record_software(out: &std::path::Path, run_dir: &str, backends: &[Strin
                 Ok(r) => {
                     let caps = r.into_inner();
                     eprintln!(
-                        "[{engine}] 软件版本:{}(数据 {},来源 {})",
-                        caps.software_version().unwrap_or("未报告"),
-                        caps.software_data_version().unwrap_or("未报告"),
-                        caps.software_source().unwrap_or("未报告"),
+                        "[{engine}] software version: {} (data {}, source {})",
+                        caps.software_version().unwrap_or("not reported"),
+                        caps.software_data_version().unwrap_or("not reported"),
+                        caps.software_source().unwrap_or("not reported"),
                     );
                     json!({
                         "recorded_unix": recorded_unix,
@@ -442,9 +442,9 @@ async fn record_software(out: &std::path::Path, run_dir: &str, backends: &[Strin
                         "software_source": caps.software_source(),
                     })
                 }
-                Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("读声明失败:{}", e.code()) }),
+                Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("failed to read declaration: {}", e.code()) }),
             },
-            Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("连不上:{e}") }),
+            Err(e) => json!({ "recorded_unix": recorded_unix, "engine": engine, "error": format!("cannot connect: {e}") }),
         };
         let _ = writeln!(file, "{line}");
     }
@@ -474,7 +474,7 @@ async fn collect(
     let mut done: HashSet<(String, String)> = HashSet::new();
     if let Ok(text) = std::fs::read_to_string(&out) {
         for line in text.lines() {
-            // 只有成功的算已完成;失败的(后端暂时不可用、超时)重跑时再试一次,`fuse` 读到的是同一个输入最后一条记录。
+            // Only successes count as done; failures (backend temporarily unavailable, timeouts) are retried on rerun, and `fuse` reads the last record for the same input.
             if let Ok(r) = serde_json::from_str::<Raw>(line) {
                 if r.ok {
                     done.insert((r.e, r.id));
@@ -487,7 +487,7 @@ async fn collect(
             .create(true)
             .append(true)
             .open(&out)
-            .expect("打开输出"),
+            .expect("open output"),
     ));
     record_software(&out, &run_dir, &backends).await;
     let started = Instant::now();
@@ -498,7 +498,7 @@ async fn collect(
             .filter(|i| !done.contains(&(engine.clone(), i.id.clone())))
             .cloned()
             .collect();
-        eprintln!("[{engine}] 待处理 {} / {}", todo.len(), items.len());
+        eprintln!("[{engine}] to process {} / {}", todo.len(), items.len());
         let queue = Arc::new(Mutex::new(todo.into_iter().rev().collect::<Vec<_>>()));
         let n = worker_count.get(&engine).copied().unwrap_or(1).max(1);
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -513,29 +513,29 @@ async fn collect(
                 let mut client = match connect(path).await {
                     Ok(c) => c,
                     Err(e) => {
-                        eprintln!("[{engine}] 连不上:{e}");
+                        eprintln!("[{engine}] cannot connect: {e}");
                         return;
                     }
                 };
                 let session = format!("eval-{engine}-{w}");
                 let use_batch = batch && supports_batch(&mut client).await;
                 if batch && !use_batch {
-                    eprintln!("[{engine}] 没声明 key-batch,逐键采集");
+                    eprintln!("[{engine}] did not declare key-batch, collecting key by key");
                 }
                 let mut consecutive_failures = 0u32;
                 loop {
                     let item = { queue.lock().await.pop() };
                     let Some(item) = item else { break };
-                    // 后端暂时不可用(重启桥接等)时等一会儿再试,最多试 3 次;仍失败就记一条失败,下次重跑会补。
-                    // 严格模式:预编辑和输入对不上就是丢了键,当失败处理(同样重试)。
+                    // When the backend is temporarily unavailable (e.g. restarting the bridge), wait a while and retry, up to 3 times; if it still fails, record one failure, and the next rerun fills it in.
+                    // Strict mode: a preedit that does not match the input means keys were dropped; treat it as a failure (also retried).
                     let check = |mut raw: Raw| {
                         if strict_engine && raw.ok {
                             let got = raw.preedit.replace('\'', "").to_lowercase();
                             let want = item.letters.to_lowercase();
-                            // 讯飞的组合串最长约 60 个字母,再长的输入输入法只收前 60 个,这是引擎自己的行为,不是丢键。
+                            // iFlytek's composition string is at most about 60 letters; longer inputs only accept the first 60. This is the engine's own behavior, not dropped keys.
                             let capped = want.starts_with(&got) && got.len() >= 55;
                             if got != want && !capped {
-                                raw.err = format!("预编辑与输入不符:{got}");
+                                raw.err = format!("preedit does not match input: {got}");
                                 raw.ok = false;
                             }
                         }
@@ -546,12 +546,12 @@ async fn collect(
                         if raw.ok {
                             break;
                         }
-                        // 批量打出来的预编辑对不上(长输入时讯飞会少读最后几个键):这一条改用逐键重打。
-                        let mismatch = raw.err.starts_with("预编辑");
+                        // The preedit from the batch does not match (for long inputs iFlytek drops the last few keys): this item is retyped key by key instead.
+                        let mismatch = raw.err.starts_with("preedit");
                         tokio::time::sleep(Duration::from_secs(if mismatch { 1 } else { 3 })).await;
                         raw = check(type_one(&mut client, &session, &engine, &item, timeout, use_batch && !mismatch).await);
                         if mismatch && !raw.ok {
-                            // 逐键也对不上才算真失败,之后的重试继续逐键。
+                            // Only a key-by-key mismatch counts as a real failure; later retries continue key by key.
                             raw = check(type_one(&mut client, &session, &engine, &item, timeout, false).await);
                         }
                     }
@@ -567,12 +567,12 @@ async fn collect(
                     let c = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if c % 500 == 0 {
                         eprintln!(
-                            "[{engine}] 已完成 {c},用时 {:.0}s",
+                            "[{engine}] done {c}, took {:.0}s",
                             started.elapsed().as_secs_f64()
                         );
                     }
                     if consecutive_failures >= 30 {
-                        eprintln!("[{engine}] 连续 30 个输入失败(每个已试 3 次),停止这个会话;后端恢复后重跑同一条命令即可续上");
+                        eprintln!("[{engine}] 30 inputs failed in a row (each tried 3 times), stopping this session; after the backend recovers, rerun the same command to resume");
                         break;
                     }
                 }
@@ -582,15 +582,15 @@ async fn collect(
     for h in handles {
         let _ = h.await;
     }
-    eprintln!("完成,用时 {:.0}s", started.elapsed().as_secs_f64());
+    eprintln!("done, took {:.0}s", started.elapsed().as_secs_f64());
 }
 
-/// 与 `pinyin_multi::is_pinyin_letter` 相同:`ü` 算字母(按键 `v`)。
+/// Same as `pinyin_multi::is_pinyin_letter`: `ü` counts as a letter (key `v`).
 fn is_pinyin_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, 'ü' | 'Ü')
 }
 
-/// 与 `pinyin_multi::letters_before` 相同。
+/// Same as `pinyin_multi::letters_before`.
 fn letters_before(preedit: &str, len: u32) -> u32 {
     preedit
         .char_indices()
@@ -612,7 +612,7 @@ fn edit_distance(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-/// 一条后端的原始回答转成融合用的一路;不够格的(失败、没有候选、页大小不对、预编辑字母数与输入不符)返回 `None`,与 `fuse` 一致。
+/// Converts one backend's raw answer into a fusion path; ones that do not qualify (failed, no candidates, wrong page size, preedit letter count not matching the input) return `None`, consistent with `fuse`.
 fn lane_of(r: &Raw, total: u32) -> Option<pinshuo_gateway::ReplayLane> {
     if !r.ok || r.texts.is_empty() || r.page_size as usize != PAGE_SIZE {
         return None;
@@ -641,10 +641,10 @@ fn replay(
     set: Vec<String>,
     self_learning: Vec<String>,
 ) {
-    assert!(!backends.is_empty(), "--backends 至少一个");
+    assert!(!backends.is_empty(), "at least one --backends is required");
     let items = read_corpus(&corpus);
     let mut by_engine: HashMap<String, HashMap<String, Raw>> = HashMap::new();
-    for line in std::fs::read_to_string(&raw).expect("读原始结果").lines() {
+    for line in std::fs::read_to_string(&raw).expect("read raw results").lines() {
         if let Ok(r) = serde_json::from_str::<Raw>(line) {
             if backends.contains(&r.e) {
                 by_engine.entry(r.e.clone()).or_default().insert(r.id.clone(), r);
@@ -658,7 +658,7 @@ fn replay(
             .filter_map(|e| by_engine.get(e).and_then(|m| m.get(&item.id)).and_then(|r| lane_of(r, total)))
             .collect()
     };
-    // 第一路没有回答的条目没法比"只用第一路",不进记录。
+    // Entries the first path did not answer cannot be compared with "first path only", so they are not recorded.
     let first_answers = |item: &Item| {
         by_engine
             .get(&backends[0])
@@ -667,13 +667,13 @@ fn replay(
             .is_some()
     };
 
-    // 选词记录:(letters, text, consumed)。
+    // Selection records: (letters, text, consumed).
     let mut chosen: Vec<(Item, u32)> = Vec::new();
     if let Some(path) = &log {
         let by_letters: HashMap<&str, &Item> = items.iter().map(|i| (i.letters.as_str(), i)).collect();
         let mut skipped = 0;
-        for line in std::fs::read_to_string(path).expect("读选词记录").lines().filter(|l| !l.trim().is_empty()) {
-            let v: serde_json::Value = serde_json::from_str(line).expect("记录行");
+        for line in std::fs::read_to_string(path).expect("read selection records").lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(line).expect("record line");
             let letters = v["letters"].as_str().expect("letters");
             let text = v["text"].as_str().expect("text");
             let Some(item) = by_letters.get(letters).filter(|i| first_answers(i)) else {
@@ -684,7 +684,7 @@ fn replay(
             chosen.push((Item { text: text.to_string(), ..(*item).clone() }, consumed));
         }
         if skipped > 0 {
-            eprintln!("有 {skipped} 条记录在语料或第一路里找不到,已跳过");
+            eprintln!("{skipped} records not found in the corpus or the first path, skipped");
         }
     } else if let Some(n) = synth {
         let mut candidates: Vec<&Item> = items
@@ -698,7 +698,7 @@ fn replay(
             rng ^= rng << 17;
             rng
         };
-        // 洗牌后取前 pool 个当"常用词",再按 Zipf(1/名次)抽 n 次。
+        // After shuffling, take the first pool as "common words", then draw n times by Zipf (1/rank).
         for i in (1..candidates.len()).rev() {
             candidates.swap(i, (next() % (i as u64 + 1)) as usize);
         }
@@ -716,15 +716,15 @@ fn replay(
             chosen.push((item.clone(), item.letters.len() as u32));
         }
     } else {
-        panic!("要给 --log 或 --synth");
+        panic!("--log or --synth is required");
     }
-    assert!(!chosen.is_empty(), "没有可重放的选词记录");
+    assert!(!chosen.is_empty(), "no selection records to replay");
 
     let extra = set.join("\n");
     let config = pinshuo_gateway::GatewayConfig::from_toml_str(&format!(
         "[gateway]\nlisten = \"unix:/tmp/pinshuo-eval.sock\"\nlexicon = true\nlexicon_path = \"off\"\n{extra}\n[[backend]]\nid = \"eval\"\naddress = \"unix:/tmp/eval.sock\"\n"
     ))
-    .expect("配置");
+    .expect("config");
     let learning: Vec<bool> = backends.iter().map(|b| self_learning.contains(b)).collect();
     let entries: Vec<pinshuo_gateway::ReplayEntry> = chosen
         .iter()
@@ -744,17 +744,17 @@ fn replay(
         let top5 = sel.iter().filter(|r| pick(r).is_some_and(|k| k < 5)).count() as f64;
         println!("  {name:<28} top-1 {:>6.1}%  top-5 {:>6.1}%  (n={})", top1 / n * 100.0, top5 / n * 100.0, sel.len());
     };
-    println!("选词记录 {} 条,后端 {},间隔 {} 秒,配置 {:?}", ranks.len(), backends.join(","), gap_secs, set);
+    println!("selection records {}, backends {}, interval {} s, config {:?}", ranks.len(), backends.join(","), gap_secs, set);
     let groups: [(&str, Box<dyn Fn(&pinshuo_gateway::ReplayRanks) -> bool>); 3] = [
-        ("全部", Box::new(|_| true)),
-        ("第一次见(此前选过 0 次)", Box::new(|r| r.seen_before == 0)),
-        ("重复(此前选过 3 次以上)", Box::new(|r| r.seen_before >= 3)),
+        ("all", Box::new(|_| true)),
+        ("first time seen (chosen 0 times before)", Box::new(|r| r.seen_before == 0)),
+        ("repeated (chosen 3+ times before)", Box::new(|r| r.seen_before >= 3)),
     ];
     for (title, filter) in &groups {
         println!("{title}:");
-        row(&format!("只用 {}", backends[0]), &|r| r.alone, filter.as_ref());
-        row("融合,词库关", &|r| r.off, filter.as_ref());
-        row("融合,词库开", &|r| r.on, filter.as_ref());
+        row(&format!("only {}", backends[0]), &|r| r.alone, filter.as_ref());
+        row("fusion, lexicon off", &|r| r.off, filter.as_ref());
+        row("fusion, lexicon on", &|r| r.on, filter.as_ref());
     }
 }
 
@@ -772,13 +772,13 @@ fn fuse(
         items.truncate(n);
     }
     let mut by_engine: HashMap<String, HashMap<String, Raw>> = HashMap::new();
-    for line in std::fs::read_to_string(&raw).expect("读原始结果").lines() {
+    for line in std::fs::read_to_string(&raw).expect("read raw results").lines() {
         if let Ok(r) = serde_json::from_str::<Raw>(line) {
             by_engine.entry(r.e.clone()).or_default().insert(r.id.clone(), r);
         }
     }
     let subset_list: Vec<Vec<String>> = std::fs::read_to_string(&subsets)
-        .expect("读子集")
+        .expect("read subsets")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -786,7 +786,7 @@ fn fuse(
         .collect();
 
     let largest = subset_list.iter().map(Vec::len).max().unwrap_or(0);
-    let mut dump_file = dump.map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("创建 dump")));
+    let mut dump_file = dump.map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("create dump")));
     let mut results = Vec::new();
     for subset in &subset_list {
         let dump_this = subset.len() == 1 || subset.len() == largest;
@@ -802,7 +802,7 @@ fn fuse(
                 let Some(r) = by_engine.get(engine).and_then(|m| m.get(&item.id)) else {
                     continue;
                 };
-                // 与 `pinyin_multi::install` 一致:没有候选、页大小不是 5、预编辑字母数与输入不符的一路不参与。
+                // Consistent with `pinyin_multi::install`: paths with no candidates, page size not 5, or preedit letter count not matching the input do not take part.
                 if !r.ok || r.texts.is_empty() || r.page_size as usize != PAGE_SIZE {
                     continue;
                 }
@@ -839,7 +839,7 @@ fn fuse(
                     let _ = writeln!(f, "{line}");
                 }
             }
-            // 名次:整段上屏的候选(文字等于答案且消耗全部字母)在融合结果里的位置,1 起,没有为 0。
+            // Rank: position in the fusion result of the candidate committed for the whole segment (text equals the answer and consumes all letters), starting at 1; 0 if absent.
             let rank = merged
                 .iter()
                 .position(|m| m.text == item.text && m.consumed >= total)
@@ -874,7 +874,7 @@ fn fuse(
     let scenarios: Vec<&str> = items.iter().map(|i| i.scenario.as_str()).collect();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     let lens: Vec<usize> = items.iter().map(|i| i.text.chars().count()).collect();
-    // 覆盖:某个后端对某个输入有没有记录(没有 = 没跑到,不是失败)。分析时只比较所有参与后端都跑到的输入。
+    // Coverage: whether a backend has a record for an input (none = not run, not a failure). Analysis only compares inputs that all participating backends ran.
     let mut coverage = serde_json::Map::new();
     let mut engines: Vec<&String> = by_engine.keys().collect();
     engines.sort();
@@ -889,8 +889,8 @@ fn fuse(
         "ids": ids, "scenarios": scenarios, "chars": lens,
         "coverage": coverage, "results": results,
     });
-    std::fs::write(&out, serde_json::to_string(&doc).unwrap()).expect("写结果");
-    eprintln!("已写 {}:{} 个子集,{} 个输入", out.display(), subset_list.len(), items.len());
+    std::fs::write(&out, serde_json::to_string(&doc).unwrap()).expect("write result");
+    eprintln!("wrote {}: {} subsets, {} inputs", out.display(), subset_list.len(), items.len());
 }
 
 async fn latency(
@@ -903,9 +903,9 @@ async fn latency(
 ) {
     let items = read_corpus(&corpus);
     let timeout = Duration::from_millis(timeout_ms);
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&out).expect("创建输出"));
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&out).expect("create output"));
     for engine in &backends {
-        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("连接后端");
+        let mut client = connect(format!("{run_dir}/{engine}.sock")).await.expect("connect to backend");
         for item in items.iter().take(limit) {
             let started = Instant::now();
             reset(&mut client, "lat", timeout).await;
@@ -935,7 +935,7 @@ async fn latency(
             reset(&mut client, "lat", timeout).await;
         }
         let _ = file.flush();
-        eprintln!("{engine} 完成");
+        eprintln!("{engine} done");
     }
 }
 

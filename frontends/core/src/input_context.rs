@@ -1,16 +1,16 @@
-//! 输入上下文的采集(决策 0022):程序标识、输入框类型、光标前的文字,随一次组合的第一个按键发给 Gateway。
+//! Capture of the input context (decision 0022 / ADR 0022): app identifier, input field type, and text before the cursor, sent to the Gateway with the first key press of a composition.
 //!
-//! 默认关闭,环境变量 `PINSHUO_CONTEXT=1`(或 `true`、`on`)才采集。采集的内容只发给本机的 Gateway(它只用来重排候选,
-//! 不转发给后端);日志只记数量,不记程序标识和文字。密码类输入框不采集内容:程序标识和周围文字都不带,
-//! 只带输入框类型(`SENSITIVE`),Gateway 据此不学习这一段组合(决策 0037)。类型不是内容,所以不论是否开了采集,
-//! 敏感输入框都会发它(适配层用 [`kind_only`])。
+//! Off by default; collected only when the environment variable `PINSHUO_CONTEXT=1` (or `true`, `on`) is set. The collected content is sent only to the local Gateway (it uses it only to re-rank candidates,
+//! and does not forward it to backends). The log records only counts, not the app identifier or the text. Password-type fields collect no content: neither the app identifier nor the surrounding text is sent,
+//! only the field type (`SENSITIVE`), so the Gateway does not learn from this composition (decision 0037 / ADR 0037). A type is not content, so sensitive fields send it whether or not collection is on
+//! (the adapter layer uses [`kind_only`]).
 
 use pinshuo_proto::client as pb;
 
-/// 光标前的文字最多带多少字。Gateway 还会再截一次。
+/// Maximum number of characters before the cursor to send. The Gateway truncates it again.
 pub const MAX_BEFORE_CHARS: usize = 256;
 
-/// 是否采集。
+/// Whether to collect.
 pub fn enabled() -> bool {
     parse_switch(std::env::var("PINSHUO_CONTEXT").ok().as_deref())
 }
@@ -22,13 +22,13 @@ fn parse_switch(value: Option<&str>) -> bool {
     )
 }
 
-/// 由适配层给出的原始信息建立上下文。
+/// Builds the context from the raw information given by the adapter layer.
 ///
-/// - `app_id`:程序标识,空串表示拿不到。
-/// - `kind`:输入框类型。`Sensitive` 只返回类型([`kind_only`]),不带程序标识和文字。
-/// - `surrounding`:输入框里的全部文字,`cursor_chars` 是光标前有多少个字符;不知道文字时 `surrounding` 为 `None`。
+/// - `app_id`: app identifier; an empty string means it is unavailable.
+/// - `kind`: input field type. `Sensitive` returns only the type ([`kind_only`]), with no app identifier or text.
+/// - `surrounding`: all the text in the input field; `cursor_chars` is how many characters are before the cursor; `surrounding` is `None` when the text is unknown.
 ///
-/// 什么信息都没有时返回 `None`。
+/// Returns `None` when there is no information at all.
 pub fn build(
     app_id: &str,
     kind: pb::InputFieldKind,
@@ -49,8 +49,8 @@ pub fn build(
     })
 }
 
-/// 只带输入框类型的上下文:敏感输入框用它告诉 Gateway"这一段组合不要学"(决策 0037)。其他类型返回 `None`:
-/// 没有采集时,普通输入框什么也不发。
+/// A context with only the input field type: sensitive fields use it to tell the Gateway "do not learn from this composition" (decision 0037 / ADR 0037). Other types return `None`:
+/// when collection is off, ordinary fields send nothing.
 pub fn kind_only(kind: pb::InputFieldKind) -> Option<pb::InputContext> {
     (kind == pb::InputFieldKind::Sensitive).then(|| pb::InputContext {
         app_id: String::new(),
@@ -59,14 +59,14 @@ pub fn kind_only(kind: pb::InputFieldKind) -> Option<pb::InputContext> {
     })
 }
 
-/// 光标前最近的 [`MAX_BEFORE_CHARS`] 个字符。光标超出文字长度时取到文字末尾。
+/// The last [`MAX_BEFORE_CHARS`] characters before the cursor. If the cursor is beyond the end of the text, takes up to the end of the text.
 fn before_cursor(text: &str, cursor_chars: usize) -> String {
     let upto: Vec<char> = text.chars().take(cursor_chars).collect();
     let skip = upto.len().saturating_sub(MAX_BEFORE_CHARS);
     upto[skip..].iter().collect()
 }
 
-/// 日志用的一行:只有"有没有"和字数,不含内容。
+/// One line for the log: only whether there is any text and its character count, no content.
 pub fn summary(context: &pb::InputContext) -> String {
     format!(
         "pinshuo: input context sent (app={}, before_chars={})",
@@ -90,11 +90,11 @@ mod tests {
 
     #[test]
     fn sensitive_field_sends_the_kind_only() {
-        let ctx = build("firefox", pb::InputFieldKind::Sensitive, Some("hunter2"), 7).expect("只带类型");
+        let ctx = build("firefox", pb::InputFieldKind::Sensitive, Some("hunter2"), 7).expect("type only");
         assert_eq!(ctx.field_kind, pb::InputFieldKind::Sensitive as i32);
-        assert!(ctx.app_id.is_empty(), "不带程序标识");
-        assert!(ctx.before_cursor.is_empty(), "不带周围文字");
-        // 没有程序标识也没有文字时同样只有类型。
+        assert!(ctx.app_id.is_empty(), "no app identifier");
+        assert!(ctx.before_cursor.is_empty(), "no surrounding text");
+        // With neither an app identifier nor text, it is also only the type.
         assert_eq!(build("", pb::InputFieldKind::Sensitive, None, 0), Some(ctx));
     }
 

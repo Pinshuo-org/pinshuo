@@ -1,19 +1,19 @@
-//! 拼说的设置文件和词表文件的读写规则(决策 0038)。
+//! Read/write rules for Pinshuo's settings file and vocabulary files (decision 0038).
 //!
-//! 拼说没有统一的设置服务:设置是配置目录里的单词文件,词表是词表目录里的文本文件,前端和 Gateway 各自按时重读。
-//! 这个库把"怎么读、怎么写、写什么算合法"收在一处,给命令行 `pinshuo`(`tools/pinshuo-cli`)用;
-//! 前端核心复用其中的配置目录规则。
+//! Pinshuo has no unified settings service: settings are one-word files in the config directory, vocabularies are text files in the vocabulary directory, and the frontend and the Gateway each reread them periodically.
+//! This library keeps "how to read, how to write, and what counts as valid" in one place, for the command line `pinshuo` (`tools/pinshuo-cli`);
+//! the frontend core reuses its config directory rules.
 //!
-//! - 模块 `paths`:配置目录和词表目录在哪。
-//! - 模块 `settings`:设置项表和 `settings::Store`,读时宽松(认不出按默认,与前端一致),写时严格(不合法的值拒绝)。
-//! - 模块 `lexicon`:个人拼音词库 `lexicon.jsonl`(Gateway 学到的词)的列出、添加、调整、删除。
-//! - 模块 `vocabulary`:热词(`hotwords/*.txt`)和语音术语(`voice-terms/*.txt`)的列出、添加、删除。
-//! - 模块 `suffix_override`:语音后缀的临时覆盖(运行时目录里的一个文件,工具栏的"尾"钮写,前端上屏前读)。
+//! - Module `paths`: where the config directory and vocabulary directory are.
+//! - Module `settings`: the settings table and `settings::Store`; reading is lenient (unrecognized values fall back to the default, matching the frontend), writing is strict (invalid values are rejected).
+//! - Module `lexicon`: listing, adding, adjusting and deleting the personal pinyin lexicon `lexicon.jsonl` (words learned by the Gateway).
+//! - Module `vocabulary`: listing, adding and deleting hotwords (`hotwords/*.txt`) and voice terms (`voice-terms/*.txt`).
+//! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
 //!
-//! 界面辅助进程 `frontends/ui`(独立工作区)也用这个库(决策 0043):配置目录的规则只在这里写一份,设置面板的"词表"页
-//! 读写词表走 `vocabulary` 模块。面板自己的取值表(`frontends/ui/src/settings.rs`、`settings_panel.rs`)还留着,
-//! 因为面板读设置比这里宽松、还带显示用的文案;它们是否一致由面板的测试
-//! `panel_choices_and_defaults_agree_with_the_shared_settings_table` 对照本库的 `settings::SETTINGS` 盯住,改了一边测试会失败。
+//! The UI helper process `frontends/ui` (a separate workspace) also uses this library (decision 0043): the config directory rules are written only here, and the settings panel's vocabulary page
+//! reads and writes vocabularies through the `vocabulary` module. The panel's own value tables (`frontends/ui/src/settings.rs`, `settings_panel.rs`) still exist,
+//! because the panel reads settings more leniently than here and also carries display text; whether they agree is watched by the panel's test
+//! `panel_choices_and_defaults_agree_with_the_shared_settings_table`, which checks against this library's `settings::SETTINGS`; changing one side makes the test fail.
 
 pub mod error;
 pub mod lexicon;
@@ -27,8 +27,8 @@ pub use error::ConfigError;
 use std::io::Write;
 use std::path::Path;
 
-/// 写一个文本文件:先写同目录下的临时文件再改名,读的一方(前端、Gateway)不会读到写了一半的文件。
-/// 目录不存在就建(类 Unix 上权限 0700 只用于新建的那一层)。临时文件不以 `.txt` 结尾,不会被词表误读。
+/// Writes a text file: first writes a temporary file in the same directory and then renames it, so the reading side (frontend, Gateway) never reads a half-written file.
+/// Creates the directory if it does not exist (on Unix-like systems, permissions 0700 apply only to the newly created level). The temporary file does not end in `.txt`, so the vocabulary will not read it by mistake.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), ConfigError> {
     let io = |source| ConfigError::Io {
         path: path.to_path_buf(),

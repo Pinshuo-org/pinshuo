@@ -1,38 +1,38 @@
-//! 多引擎语音的结果合并(纯函数,不碰网络和会话)。
+//! Merging of results from several speech engines (pure functions; no network or session access).
 //!
-//! 规则(决策 0007,对应 taijie-ime 的多路语音):
-//! - 比较前先归一:去掉空白和标点,字母转小写,"他/她/它"算同一个字,再转成无声调拼音(`speech_phonetic`),
-//!   所以同音字(在/再)也能归并。读音相同、写法不同的几项,只有某种写法的引擎数严格多于其他写法时才并进它
-//!   (决策 0032);平票(例如 北京/背景 一比一)不合并,让人看到差异。
-//! - 各项按"说出这种文字的引擎数"从多到少排序;引擎数相同时,词表分高的在前(含术语的文字靠前,引擎自己说对
-//!   术语比被词表改对的分更高,决策 0008);分数也相同就保持引擎顺序。只调整顺序,不改变自动选用的规则。
-//! - 自动选用票数最多的那一项(决策 0027);票数最多的有几项并列(含只有两个引擎各一票)时,取其中配置里最靠前、
-//!   且有结果的那个引擎所在的项,和决策 0007 原来的规则一致。
-//! - 多数一致(最多的一项占全部有结果的引擎的六成以上、且严格多于第二项)时,倒计时缩到 1.5 秒封顶。
-//! - 差异按归一后的字符做最长公共子序列,不在公共子序列里的连续一段算一处。
-//! - 倒计时按差异字数在 3 到 10 秒之间浮动:1 个字 3 秒,每翻一倍加 1.4 秒,封顶 10 秒。
+//! Rules (decision 0007, matching taijie-ime's multi-lane speech):
+//! - Normalize before comparing: drop whitespace and punctuation, lowercase letters, treat "他/她/它" as one character, then convert to toneless pinyin (`speech_phonetic`),
+//!     so homophones (在/再) can also merge. Items that sound the same but are written differently merge into one only when one spelling is backed by strictly more engines than the others
+//!     (decision 0032); a tie (for example 北京/背景 one to one) is not merged, so the person sees the difference.
+//! - Items are sorted by "number of engines that said this text", most first; when the counts are equal, the higher vocabulary score comes first (terms written correctly rank higher, since an engine that gets a term right on its own
+//!     scores above one corrected by the vocabulary, decision 0008); if the scores are also equal, engine order is kept. This only reorders; it does not change the auto-selection rule.
+//! - Auto-selection picks the item with the most votes (decision 0027); when several items tie for the most votes (including two engines with one vote each), it picks the item of the engine that comes first in the configuration
+//!     among those with results, matching decision 0007's original rule.
+//! - Majority agreement (the top item has at least 60% of all engines with results, and strictly more than the second item): the countdown is capped at 1.5 seconds.
+//! - Differences are computed as the longest common subsequence of the normalized characters; each contiguous run outside the common subsequence counts as one spot.
+//! - The countdown ranges from 3 to 10 seconds by the number of differing characters: 3 seconds for 1 character, plus 1.4 seconds each time it doubles, capped at 10 seconds.
 //!
-//! 识别文字只在内存里处理,不写日志。
+//! Recognized text is handled only in memory and is not logged.
 
 use std::time::Duration;
 
 use super::speech_phonetic;
 
-/// 一种结果,以及说出它的引擎(按引擎顺序)。
+/// One kind of result, and the engines that said it (in engine order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
     pub engine_ids: Vec<String>,
-    /// 排在最前的那个引擎自己的写法;同音归并时是领先的那种写法里排在最前的引擎的原文。
+    /// The text as written by the top-ranked engine; when homophones are merged, the original text of the top-ranked engine among the leading spelling.
     pub text: String,
-    /// 这一项的词表分(成员里最高的),没有词表时为 0。
+    /// The vocabulary score of this item (the highest among its members); 0 when there is no vocabulary.
     pub score: u32,
 }
 
-/// 参与比较的文字太长时不做逐字比较(O(n·m)),直接按"全不同"算。
+/// When the texts being compared are too long, skip the character-by-character comparison (O(n·m)) and count them as fully different.
 const MAX_DIFF_CHARS: usize = 2000;
 
-/// 比较用的归一:一个字符归一成什么,被丢掉(标点、空白)时是 None。`normalize` 和对齐(`speech_align`)共用,
-/// 两边对"同一个字"的看法必须一致。
+/// Normalization used for comparison: what each character becomes, or None when it is dropped (punctuation, whitespace). Shared by `normalize` and alignment (`speech_align`),
+/// so both must agree on what counts as "the same character".
 pub(crate) fn normalize_char(c: char) -> Option<char> {
     if !c.is_alphanumeric() {
         return None;
@@ -40,7 +40,7 @@ pub(crate) fn normalize_char(c: char) -> Option<char> {
     let c = c.to_lowercase().next().unwrap_or(c);
     Some(match c {
         '她' | '它' => '他',
-        // 汉字数字和阿拉伯数字不算不同(三点 / 3点)。只比较用,两边同样处理,不影响上屏的原文。
+        // Chinese numerals and Arabic digits are not different (三点 / 3点). Used for comparison only, on both sides alike; the committed original text is not affected.
         '零' | '〇' => '0',
         '一' => '1',
         '二' | '两' => '2',
@@ -55,12 +55,12 @@ pub(crate) fn normalize_char(c: char) -> Option<char> {
     })
 }
 
-/// 比较用的归一文字。
+/// Normalized text used for comparison.
 pub(crate) fn normalize(text: &str) -> String {
     text.chars().filter_map(normalize_char).collect()
 }
 
-/// 把各引擎的结果(引擎 id、文字,已按引擎顺序)分组合并,并排序。归一后为空(没有文字、只有标点)的结果不参与。
+/// Group and merge each engine's results (engine id, text, already in engine order), then sort. Results that are empty after normalization (only punctuation, or no text) do not take part.
 #[cfg(test)]
 pub(crate) fn group(results: &[(String, String)]) -> Vec<Item> {
     let scored: Vec<(String, String, u32)> = results
@@ -70,9 +70,9 @@ pub(crate) fn group(results: &[(String, String)]) -> Vec<Item> {
     group_scored(&scored)
 }
 
-/// 同 [`group`],每个结果带一个词表分(见 `vocabulary::Corrected::score`),用来在引擎数相同时排序。
+/// Same as [`group`], but each result carries a vocabulary score (see `vocabulary::Corrected::score`), used to sort when the engine counts are equal.
 pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
-    // 第一步:归一后完全相同的算一项(各引擎出现的先后顺序即下标)。
+    // Step 1: results that are identical after normalization form one item (the order in which the engines appear is the index).
     struct Slot {
         key: String,
         sound: String,
@@ -82,7 +82,7 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
     }
     let mut slots: Vec<Slot> = Vec::new();
     for (index, (engine, text, score)) in results.iter().enumerate() {
-        // 只有标点或空白的结果(噪声常见)等于没听到,不参与。
+        // Results with only punctuation or whitespace (common as noise) count as not heard, and do not take part.
         let key = normalize(text);
         if key.is_empty() {
             continue;
@@ -101,8 +101,8 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
             }),
         }
     }
-    // 第二步:读音相同的几项,只有某种写法的引擎数严格多于其他写法时才并进它(北京/背景 这类同音不同义的词,
-    // 一比一时人要看到差异,所以平票不合并;被并掉的少数写法仍在"上一次的各路原始结果"里)。
+    // Step 2: several items with the same pronunciation are merged into one only when one spelling is backed by strictly more engines than the others (for same-sounding words with different meanings, such as 北京/背景,
+    // a tie must show the person the difference, so ties are not merged; the minority spellings that were merged away are still in the "previous raw results of each lane").
     let mut i = 0;
     while i < slots.len() {
         let same: Vec<usize> = (0..slots.len()).filter(|&j| slots[j].sound == slots[i].sound).collect();
@@ -122,7 +122,7 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
                     merged.sort_by_key(|(index, _)| *index);
                     slots[top].engines = merged;
                     slots[top].score = score;
-                    // 被并掉的几项现在没有引擎,下面统一去掉。
+                    // Items merged away now have no engine, and are removed below.
                 }
             }
         }
@@ -137,7 +137,7 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
             score: slot.score,
         })
         .collect();
-    // 稳定排序:引擎数多的在前;同数时词表分高的在前;再同就保持引擎顺序。
+    // Stable sort: more engines first; with equal counts, the higher vocabulary score first; if still equal, keep engine order.
     items.sort_by(|a, b| {
         b.engine_ids
             .len()
@@ -147,14 +147,14 @@ pub(crate) fn group_scored(results: &[(String, String, u32)]) -> Vec<Item> {
     items
 }
 
-/// 自动选用哪一项:票数最多的项;并列时先看票权(说它的引擎的选中率权重之和,见 `speech_align::weights_from_record`),
-/// 还并列就取并列各项里配置顺序最靠前的引擎所在的项(决策 0027、0032)。票权只用来破平,不改变"票数最多"。
+/// Which item is selected automatically: the item with the most votes. On a tie, vote weight decides first (the sum of the selection-rate weights of the engines that said it, see `speech_align::weights_from_record`),
+/// and if still tied, the item of the highest-ranked configured engine among the tied items (decisions 0027, 0032). Vote weight only breaks ties; it does not change "most votes".
 #[cfg(test)]
 pub(crate) fn auto_index(items: &[Item], engine_order: &[String]) -> usize {
     auto_index_weighted(items, engine_order, &[])
 }
 
-/// 同 [`auto_index`],`weights` 与 `engine_order` 一一对应;长度不够或为空时缺的按 1 算。
+/// Same as [`auto_index`]; `weights` corresponds one-to-one with `engine_order`. If it is too short or empty, the missing ones count as 1.
 pub(crate) fn auto_index_weighted(items: &[Item], engine_order: &[String], weights: &[f64]) -> usize {
     let most = items.iter().map(|item| item.engine_ids.len()).max().unwrap_or(0);
     let weight_of = |engine: &String| -> f64 {
@@ -176,8 +176,8 @@ pub(crate) fn auto_index_weighted(items: &[Item], engine_order: &[String], weigh
         .unwrap_or(0)
 }
 
-/// 多数一致:最多的一项至少占全部有结果的引擎的 60%,并且严格多于第二项。只有一项或没有结果时为假。
-/// 界面辅助进程(`frontends/ui/src/view.rs` 的 `majority`)按同一条规则折叠选择卡,改这里要一起改。
+/// Majority agreement: the top item has at least 60% of all engines with results, and strictly more than the second item. False when there is only one item or no results.
+/// The UI helper process (`majority` in `frontends/ui/src/view.rs`) folds the choice cards by the same rule; change it here and there together.
 pub(crate) fn has_majority(items: &[Item]) -> bool {
     let votes: Vec<usize> = items.iter().map(|item| item.engine_ids.len()).collect();
     let total: usize = votes.iter().sum();
@@ -189,7 +189,7 @@ pub(crate) fn has_majority(items: &[Item]) -> bool {
     }
 }
 
-/// 第 0 项与其余各项相比,最大的差异(字数,处数)。只有一项时为 (0, 0)。
+/// The largest difference between item 0 and each of the others, as (characters, spots). (0, 0) when there is only one item.
 pub(crate) fn differences(items: &[Item]) -> (usize, usize) {
     let Some(first) = items.first() else {
         return (0, 0);
@@ -204,7 +204,7 @@ pub(crate) fn differences(items: &[Item]) -> (usize, usize) {
         })
 }
 
-/// 两段归一文字的差异:(不同的字数, 处数)。字数取两边不在公共子序列里的字符数的较大者。
+/// Difference between two normalized texts: (number of differing characters, number of spots). The character count is the larger of the numbers of characters on each side that are not in the common subsequence.
 pub(crate) fn diff(a: &str, b: &str) -> (usize, usize) {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -214,7 +214,7 @@ pub(crate) fn diff(a: &str, b: &str) -> (usize, usize) {
     if a.len() > MAX_DIFF_CHARS || b.len() > MAX_DIFF_CHARS {
         return (a.len().max(b.len()), 1);
     }
-    // 最长公共子序列表。
+    // Longest-common-subsequence table.
     let mut table = vec![vec![0u16; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -226,7 +226,7 @@ pub(crate) fn diff(a: &str, b: &str) -> (usize, usize) {
         }
     }
     let lcs = table[0][0] as usize;
-    // 回溯:统计 a 一侧和 b 一侧各自不在公共子序列里的连续段,取两侧的并集作为"处"。
+    // Backtrack: count the contiguous runs not in the common subsequence on side a and on side b; the union of the two sides is the "spots".
     let (mut i, mut j) = (0, 0);
     let mut spots = 0;
     let mut in_spot = false;
@@ -250,14 +250,14 @@ pub(crate) fn diff(a: &str, b: &str) -> (usize, usize) {
     (a.len().max(b.len()) - lcs, spots)
 }
 
-/// 倒计时时长。`differing_chars` 为 0 当作 1。
+/// Countdown length. A `differing_chars` of 0 counts as 1.
 pub(crate) fn wait_for(differing_chars: usize) -> Duration {
     let d = differing_chars.max(1) as f64;
     let seconds = (3.0 + 1.4 * d.log2()).min(10.0);
     Duration::from_millis((seconds * 1000.0).round() as u64)
 }
 
-/// 多数一致时倒计时的上限:大多数引擎已经同意,不同意的人按方向键就会停住倒计时。
+/// Upper limit of the countdown under majority agreement: most engines already agree, and whoever disagrees can press an arrow key to stop the countdown.
 pub(crate) const MAJORITY_WAIT: Duration = Duration::from_millis(1500);
 
 #[cfg(test)]
@@ -277,8 +277,8 @@ mod tests {
         ];
         let items = super::group_scored(&results);
         let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
-        assert_eq!(texts, vec!["丙", "丁", "乙", "甲"], "同分保持引擎顺序");
-        // 引擎数仍然优先:两个引擎说同一种,分再低也在前。
+        assert_eq!(texts, vec!["丙", "丁", "乙", "甲"], "equal scores keep engine order");
+        // Engine count still comes first: two engines saying the same thing rank above it, however low its score.
         let results = vec![
             ("a".to_string(), "甲".to_string(), 0),
             ("b".to_string(), "甲".to_string(), 0),
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn homophones_merge_only_into_a_strictly_leading_spelling() {
-        // 三路说"再",一路说"在":读音相同,"再"领先,合成一项,引擎仍按顺序。
+        // Three lanes say "再", one says "在": same pronunciation, "再" leads, so they merge into one item, and the engines stay in order.
         let items = group(&r(&[
             ("a", "我在这里"),
             ("b", "我再这里"),
@@ -357,17 +357,17 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].engine_ids, ["a", "b", "c"]);
         assert_eq!(items[0].text, "我再这里");
-        // 一比一平票:同音不同义的词(北京/背景)不合并。
+        // Tie one to one: homophones with different meanings (北京/背景) are not merged.
         let items = group(&r(&[("a", "北京欢迎你"), ("b", "背景欢迎你")]));
         assert_eq!(items.len(), 2);
-        // 二比二也是平票。
+        // Two to two is also a tie.
         let items = group(&r(&[("a", "做饭"), ("b", "作饭"), ("c", "做饭"), ("d", "作饭")]));
         assert_eq!(items.len(), 2);
     }
 
     #[test]
     fn near_sounds_do_not_merge() {
-        // 知 / 资 只是近音,是真正的分歧,仍然是两项。
+        // 知 / 资 are only near-sounding and a real disagreement, so they stay as two items.
         assert_eq!(group(&r(&[("a", "我知道"), ("b", "我资道")])).len(), 2);
     }
 
@@ -389,16 +389,16 @@ mod tests {
             ("sensevoice", "天气很好"),
             ("doubao", "天空很好"),
         ]));
-        // 两票对一票:首选引擎 doubao 在少数那一项,自动选用多数那一项(决策 0027)。
+        // Two votes to one: the preferred engine doubao is in the minority item, so the majority item is selected automatically (decision 0027).
         assert_eq!(auto_index(&items, &order), 0);
-        // 各一票:并列,取配置里最靠前的引擎 xunfei 所在的项(doubao 没有结果)。
+        // One vote each: a tie; take the item of the highest-ranked configured engine, xunfei (doubao has no result).
         let tied = group(&r(&[("sensevoice", "你好"), ("xunfei", "您好")]));
         assert_eq!(
             auto_index(&tied, &order),
             1,
-            "doubao 没有结果,并列时取排序里最靠前的引擎 xunfei"
+            "doubao has no result; on a tie take the top-ranked engine, xunfei"
         );
-        // 并列的两项各两票,第三项一票,而首选引擎恰在一票那项:只在并列的两项里按顺序取。
+        // The two tied items have two votes each and the third has one, with the preferred engine in the one-vote item: pick in order among only the two tied items.
         let order: Vec<String> = ["e", "a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
         let items = group(&r(&[
             ("a", "甲"),
@@ -414,12 +414,12 @@ mod tests {
     fn a_tie_goes_to_the_heavier_engines_and_then_to_the_configured_order() {
         let order: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
         let items = group(&r(&[("a", "甲"), ("b", "乙"), ("c", "乙"), ("d", "甲")]));
-        // 两项各两票:没有权重时取配置里最靠前的 a 所在的项。
+        // Two items with two votes each: with no weights, take the item of the first configured engine, a.
         assert_eq!(items[auto_index_weighted(&items, &order, &[])].engine_ids, ["a", "d"]);
-        // b、c 的选中率更高:同样两票,票权更大的一项赢。
+        // b and c have the higher selection rate: with the same two votes, the item with the larger vote weight wins.
         let w = [0.8, 1.2, 1.2, 0.8];
         assert_eq!(items[auto_index_weighted(&items, &order, &w)].engine_ids, ["b", "c"]);
-        // 票权不能越过票数:三票对一票,哪怕那一票的引擎权重再大。
+        // Vote weight cannot override vote count: three votes to one, even if that one engine's weight is larger.
         let items = group(&r(&[("a", "甲"), ("b", "乙"), ("c", "乙"), ("d", "乙")]));
         assert_eq!(items[auto_index_weighted(&items, &order, &[9.0, 0.5, 0.5, 0.5])].engine_ids, ["b", "c", "d"]);
     }
@@ -435,13 +435,13 @@ mod tests {
             has_majority(&group(&results))
         };
         assert!(m(&["甲", "甲", "甲", "乙", "丙"]), "3/5 = 60%");
-        assert!(!m(&["甲", "甲", "乙", "乙", "丙"]), "2/5,且与第二项并列");
-        assert!(m(&["甲", "甲", "乙"]), "2/3 是多数");
-        assert!(!m(&["甲", "乙"]), "1/2 不是");
-        assert!(!m(&["甲", "甲", "甲", "乙", "乙", "丙", "丁", "戊", "己", "庚"]), "3/10 不是");
+        assert!(!m(&["甲", "甲", "乙", "乙", "丙"]), "2/5, tied with the second item");
+        assert!(m(&["甲", "甲", "乙"]), "2/3 is a majority");
+        assert!(!m(&["甲", "乙"]), "1/2 is not");
+        assert!(!m(&["甲", "甲", "甲", "乙", "乙", "丙", "丁", "戊", "己", "庚"]), "3/10 is not");
         assert!(m(&["甲", "甲", "甲", "甲", "甲", "甲", "乙", "乙", "乙", "丙"]), "6/10");
         assert!(!m(&["甲", "甲", "甲", "甲", "乙", "乙", "乙", "丙", "丁", "戊"]), "4/10");
-        assert!(!has_majority(&[]), "没有结果");
+        assert!(!has_majority(&[]), "no results");
     }
 
     #[test]

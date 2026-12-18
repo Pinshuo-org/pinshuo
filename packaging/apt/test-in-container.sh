@@ -1,9 +1,9 @@
 #!/bin/bash
-# 验证 APT 仓库:用一次性的 GPG 密钥给 packaging/dist/deb 里的 .deb 建仓库,再在干净的 Debian 13 容器里
-# 按安装说明加源、apt update、apt install,并确认没有签名的仓库会被拒绝、被改过的 Release 会被拒绝。宿主只需要 podman。
-#   packaging/apt/test-in-container.sh   (先跑 packaging/deb/build-deb.sh)
-# 建仓库用 pinshuo-release-kit 的 apt-repo;在哪找它:环境变量 RELEASE_KIT_DIR,否则 .release-kit/(工作流的检出位置),
-# 否则和本仓库并排的 ../pinshuo-release-kit。
+# Verify the APT repository: build a repository with a throwaway GPG key from the .deb files in packaging/dist/deb, then in a clean Debian 13 container
+# add the source as the install instructions say, run apt update and apt install, and confirm that an unsigned repository is rejected and a tampered Release file is rejected. The host only needs podman.
+#   packaging/apt/test-in-container.sh   (run packaging/deb/build-deb.sh first)
+# The repository is built with apt-repo from pinshuo-release-kit; to find it: the RELEASE_KIT_DIR environment variable, otherwise .release-kit/ (where the workflow checks it out),
+# otherwise ../pinshuo-release-kit next to this repository.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 kit=${RELEASE_KIT_DIR:-}
@@ -31,7 +31,7 @@ podman run --rm --network=host --security-opt label=disable -v "$work:/w" -e DEB
         grep -q "main/binary-amd64/Packages" /w/repo/dists/stable/Release && echo "PASS Release hashes Packages"
 
         (cd /w/repo && python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &) ; sleep 1
-        # 加源:照 index.html 的说明,不用 apt-key。
+        # Add the source as index.html describes, without apt-key.
         install -d /usr/share/keyrings
         curl -fsSL http://127.0.0.1:8099/pinshuo-archive-keyring.gpg -o /usr/share/keyrings/pinshuo-archive-keyring.gpg 2>/dev/null \
             || python3 -c "import urllib.request;open(\"/usr/share/keyrings/pinshuo-archive-keyring.gpg\",\"wb\").write(urllib.request.urlopen(\"http://127.0.0.1:8099/pinshuo-archive-keyring.gpg\").read())"
@@ -41,12 +41,12 @@ podman run --rm --network=host --security-opt label=disable -v "$work:/w" -e DEB
         dpkg -s pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui | grep -c "^Status: install ok installed" | grep -qx 7 && echo "PASS apt install of all seven packages from the signed repository"
         apt-get remove -y -qq "pinshuo-*" >/dev/null
 
-        # 另一把密钥签的仓库必须被拒绝。
+        # A repository signed with another key must be rejected.
         rm -f /usr/share/keyrings/pinshuo-archive-keyring.gpg
         gpg --batch --quiet --passphrase "" --quick-generate-key "Other <o@example.invalid>" rsa3072 sign never
         other=$(gpg --batch --list-keys --with-colons "Other" | awk -F: "/^fpr/ {print \$10; exit}")
         gpg --batch --export "$other" >/usr/share/keyrings/pinshuo-archive-keyring.gpg
-        # 清掉已验证的列表缓存,否则 apt 会因为 InRelease 没变而不再验签。
+        # Clear the verified list cache, otherwise apt will not verify signatures again because InRelease has not changed.
         rm -rf /var/lib/apt/lists/*
         out=$(apt-get update 2>&1 || true)
         echo "$out" | grep -E "^(Err|W|E):" | head -4

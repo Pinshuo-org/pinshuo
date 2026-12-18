@@ -1,13 +1,13 @@
-//! 传输抽象:代理只关心"读一帧、写一帧、关掉"。
-//! Windows 的实现是命名管道([`crate::winpipe`]);[`tcp`] 是测试用的回环实现,让逻辑测试在 Linux 上就能跑。
+//! Transport abstraction: the proxy only cares about "read a frame, write a frame, close".
+//! The Windows implementation is the named pipe ([`crate::winpipe`]); [`tcp`] is the loopback implementation for tests, so logic tests can run on Linux.
 
 use std::io::{self, Read};
 
-/// 写端:由主循环的线程独占使用(同一时刻一个写者)。
+/// Write end: used exclusively by the main loop thread (one writer at a time).
 pub trait FrameWriter: Send {
-    /// 写出一整帧(帧已带长度前缀)。对端不读时要有上限(超时即失败),不能拖死主循环。
+    /// Writes out a whole frame (the frame already has its length prefix). If the peer does not read, there must be a limit (fail on timeout), so it cannot stall the main loop.
     fn write_frame(&mut self, frame: &[u8]) -> io::Result<()>;
-    /// 关闭连接,并让另一线程上阻塞中的读返回错误。可重复调用。
+    /// Closes the connection, and makes a blocked read on another thread return an error. Can be called repeatedly.
     fn shutdown(&self);
 }
 
@@ -17,13 +17,13 @@ pub struct Accepted {
 }
 
 pub trait Listener: Send + 'static {
-    /// 阻塞到有连接进来,或 `stopper()` 被调用(返回 `Ok(None)`)。
+    /// Blocks until a connection arrives, or `stopper()` is called (returns `Ok(None)`).
     fn accept(&mut self) -> io::Result<Option<Accepted>>;
-    /// 返回一个可以从别的线程叫醒 `accept` 的函数。
+    /// Returns a function that can wake `accept` from another thread.
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
 }
 
-/// 回环 TCP:测试用。
+/// Loopback TCP: for tests.
 pub mod tcp {
     use super::*;
     use std::io::Write;
@@ -39,7 +39,7 @@ pub mod tcp {
     }
 
     impl TcpTransport {
-        /// 监听 `127.0.0.1:0`,端口用 [`TcpTransport::local_addr`] 取。
+        /// Listens on `127.0.0.1:0`; the port is obtained with [`TcpTransport::local_addr`].
         pub fn bind_loopback() -> io::Result<Self> {
             let listener = TcpListener::bind("127.0.0.1:0")?;
             let addr = listener.local_addr()?;
@@ -77,7 +77,7 @@ pub mod tcp {
             let addr = self.addr;
             Box::new(move || {
                 stopping.store(true, Ordering::SeqCst);
-                let _ = TcpStream::connect(addr); // 叫醒阻塞中的 accept
+                let _ = TcpStream::connect(addr); // Wake the blocked accept
             })
         }
     }

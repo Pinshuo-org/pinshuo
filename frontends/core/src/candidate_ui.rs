@@ -1,27 +1,27 @@
-//! 拼音候选窗用谁画:设置项"候选窗样式"(设置面板的"拼音输入"页)。对应 C++ 的 `candidate-ui.*`。
+//! Who draws the pinyin candidate window: the setting "candidate window style" (the "pinyin input" page of the settings panel). Corresponds to the C++ `candidate-ui.*`.
 //!
-//! 来源:配置目录里的 `candidate-ui` 文件(`$XDG_CONFIG_HOME/pinshuo/candidate-ui`,没有 `XDG_CONFIG_HOME` 时用
-//! `~/.config/pinshuo/candidate-ui`),第一个词是:
-//! - `custom`(默认):拼说自己的候选卡片(界面辅助进程),卡片显示时系统自带的候选窗不再显示;
-//! - `system`:不用候选卡片,只用输入法框架自带的预编辑和候选窗。
+//! Source: the `candidate-ui` file in the configuration directory (`$XDG_CONFIG_HOME/pinshuo/candidate-ui`, or `~/.config/pinshuo/candidate-ui` when `XDG_CONFIG_HOME` is not set),
+//! where the first word is:
+//! - `custom` (default): Pinshuo's own candidate card (UI helper process); while the card is shown, the system candidate window is not shown;
+//! - `system`: no candidate card; only the input framework's own preedit and candidate window are used.
 //!
-//! 没有文件、读不了、认不出的内容都是 custom。每次发卡片前重新读取,改了下一次按键就生效。
+//! A missing or unreadable file, or unrecognized content, means custom. It is re-read before every card is shown, so a change takes effect on the next key.
 
 use crate::config_files::read_config_file;
 
-/// 配置目录里的设置文件名。
+/// Name of the settings file in the configuration directory.
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 
-/// 文件内容(第一个词)是不是 "system"(区分大小写,与设置面板一致)。其余一律当作自定义。纯函数,测试用。
+/// Whether the file content (the first word) is "system" (case-sensitive, consistent with the settings panel). Everything else counts as custom. Pure function, for tests.
 pub fn candidate_ui_is_system(file_text: &str) -> bool {
     file_text.split_whitespace().next() == Some("system")
 }
 
-/// 此刻是否用拼说自己的候选卡片(设置不是 system)。
+/// Whether Pinshuo's own candidate card is used right now (the setting is not system).
 pub fn custom_candidates_enabled() -> bool {
     match read_config_file(CANDIDATE_UI_FILE) {
         None => true,
-        // 只看第一行:第一个词在里面。
+        // Only the first line is read: the first word is in it.
         Some(text) => !candidate_ui_is_system(text.lines().next().unwrap_or("")),
     }
 }
@@ -41,6 +41,6 @@ mod tests {
         assert!(!candidate_ui_is_system("custom"));
         assert!(!candidate_ui_is_system("garbage"));
         assert!(!candidate_ui_is_system("systemic"));
-        assert!(!candidate_ui_is_system("my system"), "只看第一个词");
+        assert!(!candidate_ui_is_system("my system"), "only the first word counts");
     }
 }

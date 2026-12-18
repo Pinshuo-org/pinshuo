@@ -1,10 +1,10 @@
-//! 拼说记录中心(参考实现,决策 0050):读收集服务写下的 `events-*.jsonl`,按天统计输入和输出,
-//! 经只读的 HTTP API 交给统计页面。
+//! Pinshuo records center (reference implementation, decision 0050): reads the `events-*.jsonl` written by the collector, counts input and output per day,
+//! and serves them to the statistics page through a read-only HTTP API.
 //!
-//! - 只读:不写数据目录,不连 Gateway。事件里是用户的输入记录,API 只给计数,不给文字。
-//! - 合并更正:撤销(退格)的决策不计入输出,重选(`rechosen`)的决策按改选后的文字算。
-//! - 按 `(boot_id, seq)` 去重:收集服务至少一次的语义会在崩溃后重复最后一批。
-//! - 日界线由请求带来的 UTC 偏移决定(浏览器的时区),文件名里的 UTC 日期只用来分文件。
+//! - Read-only: does not write to the data directory and does not connect to the Gateway. The events are the user's input records; the API gives only counts, never text.
+//! - Merged corrections: decisions undone by Backspace are not counted as output; re-chosen decisions (`rechosen`) count the new text.
+//! - De-duplicated by `(boot_id, seq)`: the collector's at-least-once delivery replays the last batch after a crash.
+//! - The day boundary comes from the UTC offset sent with the request (the browser's time zone); the UTC date in a file name is only used to split files.
 
 pub mod api;
 pub mod dataset;

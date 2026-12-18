@@ -1,10 +1,10 @@
-# 构建和测试镜像:IBus 前端(frontends/ibus)。宿主只需要 podman;Rust 工具链、ibus-devel 都只在镜像里。
-# 前端是纯 Rust(决策 0020),没有 C/C++ 要编;gcc 只当链接器用。CMake 和 ninja 只是安装和打包的驱动(CMakeLists.txt)。
-# protoc 由 protoc-bin-vendored 提供,不需要系统的 protobuf 和 gRPC。
-# ibus-daemon 在容器里临时起,不碰宿主的桌面会话。
+# Build and test image: IBus frontend (frontends/ibus). The host only needs podman; the Rust toolchain and ibus-devel exist only inside the image.
+# The frontend is pure Rust (decision 0020), with no C/C++ to compile; gcc is only the linker. CMake and ninja are just the install and packaging driver (CMakeLists.txt).
+# protoc comes from protoc-bin-vendored; no system protobuf or gRPC is needed.
+# ibus-daemon is started temporarily inside the container and does not touch the host desktop session.
 FROM registry.fedoraproject.org/fedora:45
-# package-cache: nas-fedora。NAS 上的 Fedora 软件源缓存(Nexus fedora-proxy,说明见 localcool/references/intranet-cache.md):
-# 默认 auto,连得上 NAS 才启用(3 秒探测,外网和 CI 里自动跳过,镜像里不留内网地址);--build-arg FEDORA_CACHE=on 强制启用,off 关闭。
+# package-cache: nas-fedora. Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
+# defaults to auto, enabled only if the NAS is reachable (3-second probe; skipped automatically on the internet and in CI; no intranet address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
 ARG FEDORA_CACHE=auto
 RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o /dev/null --max-time 3 http://192.168.50.148:30451/service/rest/v1/status; }; then \
       mkdir -p /etc/dnf/repos.override.d && printf '%s\n' '# package-cache: nas-fedora' '[fedora]' 'metalink=' \

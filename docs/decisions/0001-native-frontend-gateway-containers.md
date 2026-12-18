@@ -1,23 +1,23 @@
-# 0001 原生前端、Gateway 与容器后端
+# 0001 Native Frontends, Gateway, and Container Backends
 
-状态:已接受(2026-12-06)
+Status: Accepted (2026-12-06)
 
-## 背景
+## Context
 
-拼说要把拼音和语音放在同一个输入会话里,并让背后的引擎可以替换。输入法的前端必须贴近系统,后端则要能灵活增减、本机或远端部署。
+Pinshuo puts pinyin and voice in the same input session, and lets the engine behind it be replaced. The input-method frontend has to stay close to the system, while the backends must be able to be added and removed freely and deployed locally or remotely.
 
-## 决定
+## Decision
 
-1. **前端原生。** 前端在用户机器上运行,能用原生方式实现的就用原生方式实现(Linux 用 fcitx5,Windows 用 TSF,macOS 用 InputMethodKit)。
-2. **中间一个 Gateway。** 前端只连 Gateway。Gateway 配置多个拼音和语音后端,负责聚合、优选、排序,把结果交回前端。
-3. **后端都是容器。** Gateway 和每个后端引擎都以容器部署,位置可以是本机、局域网或远端。新增后端 = 一个新容器 + 在 Gateway 配置里登记。
-4. **三份契约。** `protocol/client/`(前端与 Gateway)、`protocol/engine/`(Gateway 与后端)、`protocol/ingest/`(Gateway 向外发数据,预留)。
-5. **外发出口独立。** Gateway 把数据异步、单向发给以后的 Reducer,不等回复。下游慢或不在线,不影响候选返回。
-6. **本期不做 Reducer 和记录中心。** Reducer 以后接收 Gateway 外发的数据,再发布给历史消息汇总、AI 学习、数据统计等记录中心;这一期只在 Gateway 上预留出口,不建 `reducer/` 目录。
+1. **Native frontends.** The frontend runs on the user's machine. Wherever a native mechanism exists, use it (fcitx5 on Linux, TSF on Windows, InputMethodKit on macOS).
+2. **One Gateway in the middle.** The frontend connects only to the Gateway. The Gateway is configured with several pinyin and voice backends, and is responsible for aggregation, preference, and ranking, then returns the results to the frontend.
+3. **All backends are containers.** The Gateway and every backend engine are deployed as containers, located on the local machine, the LAN, or a remote host. Adding a backend = a new container + registering it in the Gateway configuration.
+4. **Three contracts.** `protocol/client/` (frontend and Gateway), `protocol/engine/` (Gateway and backends), and `protocol/ingest/` (data the Gateway sends outward; reserved).
+5. **The outbound exit is independent.** The Gateway sends data asynchronously and one-way to a future Reducer, without waiting for a reply. If downstream is slow or offline, candidate return is not affected.
+6. **No Reducer or records center in this phase.** The Reducer will later receive the data the Gateway sends out, and then publish it to the records center for history summaries, AI learning, data statistics, and so on. In this phase only the exit on the Gateway is reserved; no `reducer/` directory is created.
 
-## 后果
+## Consequences
 
-- 前端到 Gateway 走网络协议,不再只是本机 Unix socket。拼音每敲一键都要往返 Gateway,拼音后端部署在本机时延迟可接受,放远端会明显变慢。具体协议(gRPC、WebSocket 等)另写一份决策记录。
-- 前端要为每个平台各写一套原生实现;换来的是贴近系统的体验。
-- 实现语言还没选定,等第一份代码到位时另写一份决策记录。
-- 个人数据层(词表等)这一期不单独建目录;Gateway 先读本地配置文件。
+- The frontend-to-Gateway link uses a network protocol, not just a local Unix socket. Every pinyin keystroke makes a round trip to the Gateway. With a local pinyin backend the latency is acceptable; with a remote one it becomes noticeably slower. The concrete protocol (gRPC, WebSocket, etc.) will be written up in a separate decision record.
+- The frontend needs a separate native implementation for each platform. The payoff is an experience that is close to the system.
+- The implementation language is not yet chosen. A separate decision record will be written when the first code is in place.
+- The personal data layer (vocabulary, etc.) gets no separate directory in this phase; the Gateway reads local configuration files first.

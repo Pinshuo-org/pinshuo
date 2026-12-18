@@ -2,10 +2,10 @@ Source: pinshuo
 Section: utils
 Priority: optional
 Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
-# Rust 工具链(cargo)不在这里列:发行版自带的版本偏旧,在 Debian 13 上用 rustup 装的稳定版构建(debian/rules 会检查 cargo 在不在)。
-# PPA 的源码包由 packaging/deb/build-ppa-source.sh 在副本里加上 cargo (>= 1.92)。
-# fcitx5 要 5.1.9 以上(源码用到的接口);Debian 13 是 5.1.12。
-# 最后一组是 pinshuo-ui(Rust + cxx-qt + Qt Quick)的构建依赖,和 frontends/ui/Containerfile.debian 一致。
+# The Rust toolchain (cargo) is not listed here: the distribution's version is too old, so the build on Debian 13 uses stable installed by rustup (debian/rules checks that cargo is present).
+# The PPA source package gets cargo (>= 1.92) added to its copy by packaging/deb/build-ppa-source.sh.
+# fcitx5 needs 5.1.9 or newer (the interfaces the source uses); Debian 13 has 5.1.12.
+# The last group is the build dependencies of pinshuo-ui (Rust + cxx-qt + Qt Quick), consistent with frontends/ui/Containerfile.debian.
 Build-Depends: debhelper-compat (= 13),
                cmake,
                ninja-build,

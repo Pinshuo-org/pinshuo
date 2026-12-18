@@ -1,9 +1,9 @@
-// 测试用的常驻虚拟指针:无头 sway 没有输入设备,座位没有指针能力,客户端拿不到 wl_pointer。
-// 这个程序通过 wlr-virtual-pointer 加一个常驻的指针设备,从标准输入读命令:
-//   abs <x> <y>   按布局坐标移动(<w> <h> 是启动参数里给的布局总大小)
-//   down | up     按下、松开左键
+// Resident virtual pointer for tests: headless sway has no input device, the seat has no pointer capability, so clients get no wl_pointer.
+// This program adds a resident pointer device through wlr-virtual-pointer, and reads commands from standard input:
+//   abs <x> <y>   move in layout coordinates (<w> <h> are the total layout size given as startup arguments)
+//   down | up     press and release the left button
 //   quit
-// 启动后在标准输出打印一行 ready。
+// After startup, it prints one line "ready" to standard output.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,11 +32,11 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     unsigned w = (unsigned)atoi(argv[1]), h = (unsigned)atoi(argv[2]);
     struct wl_display *display = wl_display_connect(NULL);
-    if (!display) { fprintf(stderr, "vptr: 连不上合成器\n"); return 1; }
+    if (!display) { fprintf(stderr, "vptr: cannot connect to the compositor\n"); return 1; }
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &listener, NULL);
     wl_display_roundtrip(display);
-    if (!seat || !manager) { fprintf(stderr, "vptr: 合成器没有 wl_seat 或 wlr-virtual-pointer\n"); return 1; }
+    if (!seat || !manager) { fprintf(stderr, "vptr: the compositor has no wl_seat or wlr-virtual-pointer\n"); return 1; }
     struct zwlr_virtual_pointer_v1 *ptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(manager, seat);
     wl_display_roundtrip(display);
     printf("ready\n");

@@ -1,53 +1,52 @@
-# 0050 记录中心:读收集服务的事件文件,按天统计输入输出,给 API 和统计页面
+# 0050 Records centre: reads the collector's event files, counts input and output by day, and serves an API and a statistics page
 
-状态:已接受(2026-12-17)。补充 0049 里"Reducer、页面和下游记录中心在另一个容器里,不在本仓库"和"`reducer/` 这一期不建":
-收集服务稳定之后,最小的页面和统计放进本仓库,作为 0049 收集服务的下游参考实现。0049 的正文不动。
+Status: Accepted (2026-12-17). Supplements the statements in ADR 0049 that "the Reducer, the page, and the downstream records centre are in another container, not in this repository" and that "`reducer/` is not created in this phase". Now that the collector is stable, the minimal page and statistics go into this repository as a reference implementation of the downstream for the ADR 0049 collector. The body of ADR 0049 is not changed.
 
-## 背景
+## Context
 
-0049 把采集链路的前半段做完了:Gateway 记决策事件,收集服务按天写 `events-YYYY-MM-DD.jsonl`。数据有了,但没有人看得到。
-现在要一个基础页面和几项基础统计,先回答"每天输入了多少、输出了多少"。
+ADR 0049 finished the first half of the collection chain: the Gateway records decision events, and the collector writes `events-YYYY-MM-DD.jsonl` by day. The data exists, but nobody can see it.
+What is needed now is a basic page and a few basic statistics, to answer first "how much was typed in each day, and how much came out".
 
-## 决定
+## Decision
 
-1. **新增 `records/`,一个独立的容器。** Rust(axum)提供只读 HTTP API 并托管页面;页面在 `records/web/`,React + Vite + TypeScript。
-   Gateway 和收集服务一行不改:记录中心只读收集服务的数据目录(compose 里 `:ro` 挂载),不连 Gateway,不写任何文件。
-   不叫 `reducer/`:没有"归约成下游存储"这一步,而是读文件现算,名字按它做的事叫记录中心。
-2. **读文件现算,不另建数据库。** 个人使用的量级(一天几千条决策)全部放内存也很小。目录里文件的名字、大小、修改时间变了才重读(两次检查至少隔 2 秒),
-   页面刷新不会每次都扫盘。以后数据大到不合适,再换成增量导入数据库;API 不变。
-3. **口径。** 事件里只有"一次决策",没有逐键事件和语音时长,所以:
-   - **输入**:拼音是选词消耗的字母数(`input_letters`);语音是上屏的语音段数(`speech_segments`)。两者不相加,单位不同。
-   - **输出**:上屏文字的字符数(`output_chars`,拼音加语音,按 Unicode 标量值数,汉字、字母、标点各一个)。
-   - **合并更正**(0049 第 4 条:更正另记一条,下游自己合并):被退格撤销的拼音决策不算输入输出,单独记 `pinyin.undone`;语音重选(`rechosen`)按改选后的文字和引擎算。更正可以在目标所在日期之后的文件里,所以先读全部再合并。
-   - **去重**:按 `(boot_id, seq)`,收集服务崩溃后重复的一批只算一次。
-   - 另外给:拼音首选命中率(`first_choice / decisions`)、个人词库补入被选中的次数、语音各选定方式的次数、人工确认的平均考虑时间、拼音候选来源后端和语音引擎的分布。
-4. **日界线用请求带来的 UTC 偏移。** 收集服务按 UTC 日期分文件,但"今天"应当是用户所在时区的今天。API 收 `tz_offset_minutes`(页面用浏览器的时区),缺省 0。
-5. **API 只给计数,不给用户输入的文字。** `GET /api/stats/daily`、`/api/stats/summary`、`/api/status`、`/api/health`,参数和字段见 `records/src/api.rs` 开头。
-   没有认证,所以监听默认只在回环(`127.0.0.1:8787`);容器里监听 `0.0.0.0` 但 compose 只发布到宿主的回环。要给别的机器看,前面加带认证的反向代理,不在这里加认证。
-   响应不带路径和系统错误原文;静态文件只在 `--web-dir` 下,拒绝 `..`、反斜杠、百分号编码和空字节。
-6. **数据有断档要让人看见。** 收集服务写的 `gap`、`boot_changed` 标记会汇总进 `/api/status`,页面在数据不完整时给出提示:这些时段的统计偏低。读不懂的行(坏 JSON、未知类型)跳过并计数,不让一行坏数据拖垮统计。
-7. **部署。** `records/Containerfile`(三阶段:node 建页面、rust 建二进制、和收集服务同样的最小 rootfs),内存上限在 `deploy/limits.env` 的 `records`。
-   - 本机:`deploy/pinshuo.sh` 管它的生命周期,和收集服务一样(导出开着、镜像在才启动):`build records`、`up`(随收集服务一起起)、`restart-records`(只重启它)、`down`、`status`、`logs records`。
-     端口发布两份:`127.0.0.1:8787`,和 docker0 的地址(`PINSHUO_RECORDS_PROXY_BIND`,缺省 auto:docker0 有地址就用,没有就不发布)。第二份是给本机反向代理的:Traefik 在 docker 容器里,到不了宿主的回环,和 plasma-plugin-host 同一个做法(`host.docker.internal`)。
-   - compose:`--profile records`,只发布回环。
-8. **经本机 Traefik 代理成 `pinshuo.n.pro`,可以装成 PWA。** 路由文件在 `deploy/traefik/pinshuo-records.yaml`,装到 `/data/coolify/proxy/dynamic/`;证书是 localcool 的 `*.n.pro` mkcert 通配证书(HTTPS 是 PWA 的前提,设备要信任 mkcert 根证书)。
-   页面带 `manifest.webmanifest`(standalone,`start_url` 和 `scope` 都是 `/`,192、512 图标加一个 maskable 图标)和 `sw.js`:
-   - `/api/` 不缓存,一律走网络:统计是现算的,过期的数字比报错更糟。
-   - 页面导航网络优先,成功就更新缓存的外壳,断网用缓存的外壳(页面里提示读不到数据)。`/assets/`(文件名带内容哈希)缓存优先。
-   - `sw.js` 和清单不在 `/assets/` 下,服务端给 `no-cache`,更新推得下去;改缓存策略要把 `sw.js` 里 `CACHE` 的版本号加一。
-   - 页面路径都是绝对路径,所以要挂在域名根上,不能放在子路径下。
-   - **代理之后没有认证**:`*.n.pro` 对整个局域网开放,局域网里的设备都能看到统计数字(只有计数)。要限制就在路由上加 Traefik 的 basicAuth 或 ipAllowList。
+1. **Add `records/`, a separate container.** Rust (axum) provides a read-only HTTP API and serves the page; the page is in `records/web/`, built with React, Vite, and TypeScript.
+   Neither the Gateway nor the collector changes at all. The records centre only reads the collector's data directory (mounted `:ro` in compose), does not connect to the Gateway, and writes no files.
+   It is not called `reducer/`: there is no "reduce into downstream storage" step; it reads the files and computes on the fly, so it is named after what it does: a records centre.
+2. **Compute from files on the fly; no separate database.** At the scale of personal use (a few thousand decisions a day), holding everything in memory is small. The files in the directory are re-read only when a file's name, size, or modification time changes (checks are at least 2 seconds apart), so refreshing the page does not scan the disk each time.
+   If the data grows too large later, switch to an incremental import into a database; the API stays the same.
+3. **Definitions.** An event contains only "one decision", with no per-keystroke events and no speech durations, so:
+   - **Input**: for pinyin, the number of letters consumed by the chosen word (`input_letters`); for speech, the number of speech segments committed (`speech_segments`). The two are not added together, because their units differ.
+   - **Output**: the number of characters in the committed text (`output_chars`, pinyin plus speech, counted in Unicode scalar values; Chinese characters, letters, and punctuation each count as one).
+   - **Merging corrections** (ADR 0049 item 4: a correction is recorded separately, and the downstream merges it): a pinyin decision undone by backspace is not counted as input or output, and is recorded separately as `pinyin.undone`; a speech re-choice (`rechosen`) is counted by the text and engines after re-choosing. A correction can be in a file after the target's date, so all files are read first and then merged.
+   - **De-duplication:** by `(boot_id, seq)`, so a batch repeated after a collector crash is counted once.
+   - Also provided: the pinyin first-choice hit rate (`first_choice / decisions`), how often lexicon-injected words were chosen, the counts of each speech selection method, the average time people spent on confirmed choices, and the distribution of pinyin candidate source backends and speech engines.
+4. **The day boundary uses the UTC offset supplied with the request.** The collector splits files by UTC date, but "today" should be today in the user's time zone. The API accepts `tz_offset_minutes` (the page uses the browser's time zone); the default is 0.
+5. **The API gives only counts, never the user's input text.** `GET /api/stats/daily`, `/api/stats/summary`, `/api/status`, `/api/health`; the parameters and fields are documented at the top of `records/src/api.rs`.
+   There is no authentication, so the listener defaults to loopback only (`127.0.0.1:8787`). In the container it listens on `0.0.0.0`, but compose publishes only to the host's loopback. To let other machines see it, put an authenticated reverse proxy in front; authentication is not added here.
+   Responses carry no paths and no raw system error text. Static files are served only from `--web-dir`, and the server rejects `..`, backslashes, percent-encoding, and null bytes.
+6. **Gaps in the data must be visible.** The `gap` and `boot_changed` markers that the collector writes are aggregated into `/api/status`, and the page shows a notice when the data is incomplete: these periods' statistics are low. Lines that cannot be read (bad JSON, unknown types) are skipped and counted, so one bad line cannot break the statistics.
+7. **Deployment.** `records/Containerfile` (three stages: node builds the page, rust builds the binary, and the same minimal rootfs as the collector). The memory limit is in `records` in `deploy/limits.env`.
+   - On this machine: `deploy/pinshuo.sh` manages its lifecycle the same way as the collector (it starts when export is on and the image exists): `build records`, `up` (started together with the collector), `restart-records` (restarts only it), `down`, `status`, and `logs records`.
+     The port is published in two places: `127.0.0.1:8787`, and docker0's address (`PINSHUO_RECORDS_PROXY_BIND`; default `auto`: used if docker0 has an address, otherwise not published). The second is for the local reverse proxy: Traefik runs inside a docker container and cannot reach the host's loopback, using the same approach as plasma-plugin-host (`host.docker.internal`).
+   - compose: `--profile records`, publishing loopback only.
+8. **Proxied through the local Traefik as `pinshuo.n.pro`, and installable as a PWA.** The route file is `deploy/traefik/pinshuo-records.yaml`, installed into `/data/coolify/proxy/dynamic/`. The certificate is localcool's `*.n.pro` mkcert wildcard certificate (HTTPS is a prerequisite for a PWA; devices must trust the mkcert root certificate).
+   The page includes a `manifest.webmanifest` (standalone; `start_url` and `scope` are both `/`; 192 and 512 icons plus a maskable icon) and `sw.js`:
+   - `/api/` is never cached and always goes to the network: the statistics are computed on the fly, and stale numbers are worse than an error.
+   - Page navigation is network-first: on success it updates the cached shell; when offline it uses the cached shell (and the page says that no data can be read). `/assets/` (file names contain content hashes) is cache-first.
+   - `sw.js` and the manifest are not under `/assets/`; the server sends them with `no-cache` so updates get through. To change the caching strategy, bump the version number in `CACHE` in `sw.js`.
+   - All page paths are absolute, so the page must sit at the root of the domain, not under a sub-path.
+   - **There is no authentication behind the proxy**: `*.n.pro` is open to the whole LAN, so any device on the LAN can see the statistics (counts only). To restrict access, add Traefik's basicAuth or ipAllowList to the route.
 
-## 没有做的
+## Not done
 
-- **没有文字类统计**(高频词、常用短语):那会让 API 吐出用户的输入内容,需要单独决定(要不要、本地多大范围、页面要不要登录)。
-- **没有按小时、按应用的分布。** 事件里没有应用标识(0049 第 5 条明确不收),按小时可以做,这一期没做。
-- **面板输入的分段选词没有数据**(0049 的"没有做的"):这部分输入量不在统计里,统计偏低。
-- **CI 只跑 Rust 部分**(`cargo test -p pinshuo-records`);页面的 `pnpm test` 要 node,没进 `rust.yml`。
-- **窗口最多 366 天**,超过要分段取。
+- **No text statistics** (frequent words, common phrases): they would make the API return the user's input text, which needs a separate decision (whether to do it, the local scope, and whether the page needs login).
+- **No breakdown by hour or by application.** The events carry no application identifier (ADR 0049 item 5 explicitly does not collect one). Breakdown by hour could be done, but was not in this phase.
+- **Segmented pinyin selection in panel input has no data** (ADR 0049's "not done"): this part of the input is not in the statistics, so the statistics are low.
+- **CI runs only the Rust part** (`cargo test -p pinshuo-records`); the page's `pnpm test` needs node and is not in `rust.yml`.
+- **A window is at most 366 days**; longer ranges must be fetched in pieces.
 
-## 验证
+## Verification
 
-- `cargo test -p pinshuo-records`:`model`(行解析、未知枚举不失败)、`dataset`(去重、更正合并、断档计数、缺目录)、`stats`(日界线随偏移移动、闰日、零填充、撤销和重选的口径、窗口夹取)、`tests/api.rs`(真路由加真目录:口径、偏移、参数 400、响应里没有输入的文字、静态文件的路径安全、没有页面目录时只有 API)。
-- `records/web`:`pnpm test`(格式化、纵轴取整、页面:今日数字和命中率、无数据提示、断档提示、接口不可用提示)、`pnpm build`(含 `tsc`)。
-- 手工:合成 40 天数据,真二进制加构建好的页面,浏览器(无头 Chrome)截图核对。
+- `cargo test -p pinshuo-records`: `model` (line parsing, unknown enum values do not fail), `dataset` (de-duplication, merging corrections, gap counting, a missing directory), `stats` (the day boundary moves with the offset, leap days, zero-padding, the counting rules for undo and re-choice, clamping the window), and `tests/api.rs` (the real routes with a real directory: counting rules, offset, 400 for bad parameters, no input text in responses, path safety of static files, API only when there is no page directory).
+- `records/web`: `pnpm test` (formatting, rounding of the vertical axis, the page: today's numbers and hit rate, the no-data notice, the gap notice, the API-unavailable notice), and `pnpm build` (including `tsc`).
+- Manual: 40 days of synthetic data, the real binary plus the built page, checked with a screenshot in a headless Chrome browser.

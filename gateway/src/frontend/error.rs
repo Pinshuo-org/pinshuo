@@ -1,8 +1,8 @@
-//! 前端服务的错误:两类。
+//! Errors of the frontend service: two kinds.
 //!
-//! - [`FrontendError`]:启动和运行时的传输层错误(绑定失败、服务异常结束)。对应 Gateway 进程的退出码 1。
-//! - [`Failure`]:业务错误,即 `client.proto` 的 `ClientError`。它进入响应的 error 分支,
-//!   不会变成 gRPC 状态。`invalidates` 表示这次失败之后,会话的拼音组合不再可信,需要丢弃。
+//! - [`FrontendError`]: transport-layer errors at startup and at runtime (bind failure, service ended abnormally). Corresponds to exit code 1 of the Gateway process.
+//! - [`Failure`]: business errors, i.e. `ClientError` in `client.proto`. They go into the error branch of the response,
+//!   and never become gRPC status. `invalidates` means that after this failure the session's pinyin composition is no longer trustworthy and must be discarded.
 
 use std::io;
 use std::path::PathBuf;
@@ -10,44 +10,44 @@ use std::path::PathBuf;
 use pinshuo_proto::client as pb;
 use pinshuo_proto::client::ClientErrorCode;
 
-/// 前端监听和服务的错误。信息只说明地址和原因。
+/// Errors of the frontend listener and service. The message only states the address and the cause.
 #[derive(Debug, thiserror::Error)]
 pub enum FrontendError {
-    /// 监听地址已被占用(端口已被别的进程使用)。
-    #[error("监听地址 {address} 已被占用")]
+    /// The listen address is already in use (the port is taken by another process).
+    #[error("listen address {address} is already in use")]
     AddressInUse { address: String },
 
-    /// Unix socket 路径已存在。Gateway 不覆盖、不删除已有文件,由使用者处理。
-    #[error("unix socket 路径已存在,不会覆盖: {}", path.display())]
+    /// The Unix socket path already exists. The Gateway does not overwrite or delete existing files; the operator must handle it.
+    #[error("unix socket path already exists, not overwriting: {}", path.display())]
     SocketPathExists { path: PathBuf },
 
-    /// Unix socket 路径的父目录不存在。
-    #[error("unix socket 路径的父目录不存在: {}", path.display())]
+    /// The parent directory of the Unix socket path does not exist.
+    #[error("parent directory of unix socket path does not exist: {}", path.display())]
     SocketParentMissing { path: PathBuf },
 
-    /// 其他绑定失败。
-    #[error("监听 {address} 失败: {source}")]
+    /// Other bind failures.
+    #[error("failed to listen on {address}: {source}")]
     Bind {
         address: String,
         #[source]
         source: io::Error,
     },
 
-    /// 服务运行时的传输错误。
-    #[error("前端服务运行失败: {0}")]
+    /// Transport error while the service was running.
+    #[error("frontend service failed while running: {0}")]
     Serve(#[from] tonic::transport::Error),
 
-    /// 服务任务异常结束(例如 panic)。
-    #[error("前端服务任务异常结束: {0}")]
+    /// The service task ended abnormally (for example, a panic).
+    #[error("frontend service task ended abnormally: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
 
-/// 业务失败:对应 `ClientError`。`message` 是固定的简短说明,不含识别文字或拼音内容。
+/// Business failure: corresponds to `ClientError`. `message` is a fixed short explanation and contains no recognized text or pinyin content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub code: ClientErrorCode,
     pub message: &'static str,
-    /// 为真:会话的拼音组合不可信(后端可能仍持有它),需要丢弃,并在下次使用前重置后端。
+    /// True: the session's pinyin composition is not trustworthy (the backend may still hold it); it must be discarded, and the backend reset before the next use.
     pub invalidates: bool,
 }
 
@@ -60,26 +60,26 @@ impl Failure {
         }
     }
 
-    /// 能力不可用:后端不可用、降级到不可用、调用超时或断开。前端应把按键交还应用。
+    /// Capability unavailable: backend unavailable, degraded to unavailable, call timed out, or disconnected. The frontend should hand the keystroke back to the application.
     pub const fn unavailable() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
-            "拼音能力不可用,按键已交还应用",
+            "pinyin capability unavailable, keystroke handed back to the app",
             true,
         )
     }
 
-    /// 组合已丢弃(后端断开、换代或不可用)。用于 PinyinEvents 的 `composition_lost` 事件,告知前端清空预编辑。
+    /// Composition discarded (backend disconnected, changed generation, or became unavailable). Used for the `composition_lost` event of PinyinEvents, telling the frontend to clear the pre-edit.
     pub const fn composition_lost() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
-            "拼音组合已丢弃,请清空预编辑",
+            "pinyin composition discarded, please clear the pre-edit",
             false,
         )
     }
 
     pub const fn unknown_session() -> Self {
-        Self::new(ClientErrorCode::UnknownSession, "会话不存在或已关闭", false)
+        Self::new(ClientErrorCode::UnknownSession, "session does not exist or is closed", false)
     }
 
     pub const fn invalid_request(message: &'static str) -> Self {
@@ -89,7 +89,7 @@ impl Failure {
     pub const fn stale_candidates() -> Self {
         Self::new(
             ClientErrorCode::StaleCandidates,
-            "候选已过期或当前没有候选",
+            "candidate expired or there are no candidates now",
             false,
         )
     }
@@ -97,7 +97,7 @@ impl Failure {
     pub const fn invalid_candidate() -> Self {
         Self::new(
             ClientErrorCode::InvalidCandidate,
-            "候选下标超出当前页",
+            "candidate index is outside the current page",
             false,
         )
     }
@@ -106,86 +106,86 @@ impl Failure {
         Self::new(ClientErrorCode::Internal, message, true)
     }
 
-    // -- 语音(G3)。语音的失败不丢弃拼音组合,所以 invalidates 一律为假。
+    // -- Speech (G3). A speech failure does not discard the pinyin composition, so invalidates is always false.
 
-    /// 语音能力不可用:后端不可用、超时或断开。拼音不受影响。
+    /// Speech capability unavailable: backend unavailable, timed out, or disconnected. Pinyin is not affected.
     pub const fn speech_unavailable() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
-            "语音能力不可用,拼音照常可用",
+            "speech capability unavailable, pinyin still works",
             false,
         )
     }
 
-    /// 语音会话在后端侧已经不存在(后端重启或断开之后)。会话仍然可用,可以重新按下。
+    /// The speech session no longer exists on the backend side (after a backend restart or disconnect). The session remains usable and can be pressed again.
     pub const fn speech_lost() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
-            "语音会话已丢失,请重新按下",
+            "Voice session was lost, please press and hold again",
             false,
         )
     }
 
-    /// 松开后等待最终结果超时。
+    /// Timed out waiting for the final result after release.
     pub const fn speech_timeout() -> Self {
         Self::new(
             ClientErrorCode::CapabilityUnavailable,
-            "语音识别超时,未得到最终结果",
+            "speech recognition timed out, no final result received",
             false,
         )
     }
 
-    /// 同一会话的语音仍在进行中,拼音请求和重复按下都返回这个。
+    /// Speech in the same session is still in progress; both pinyin requests and repeated presses return this.
     pub const fn speech_in_progress() -> Self {
         Self::new(
             ClientErrorCode::SpeechInProgress,
-            "语音仍在进行中,请先松开或取消",
+            "speech still in progress, please release or cancel first",
             false,
         )
     }
 
-    /// 拼音组合非空时不能开始语音。组合不被丢弃,前端应先选词或重置。
+    /// Speech cannot start while the pinyin composition is non-empty. The composition is not discarded; the frontend should choose a candidate or reset first.
     pub const fn pinyin_composing() -> Self {
         Self::new(
             ClientErrorCode::PinyinComposing,
-            "拼音组合未空,不能开始语音,请先选词或重置",
+            "pinyin composition is not empty, cannot start speech; choose a candidate or reset first",
             false,
         )
     }
 
-    /// 没有进行中的语音时松开。
+    /// Release while no speech is in progress.
     pub const fn not_in_speech() -> Self {
-        Self::new(ClientErrorCode::NotInSpeech, "没有进行中的语音", false)
+        Self::new(ClientErrorCode::NotInSpeech, "no speech in progress", false)
     }
 
-    /// 没有可重新打开的上一次选择(`SpeechReopenChoice`)。
+    /// There is no previous choice to reopen (`SpeechReopenChoice`).
     pub const fn no_previous_choice() -> Self {
         Self::new(
             ClientErrorCode::NoPreviousChoice,
-            "没有可重新打开的上一次选择",
+            "no previous choice to reopen",
             false,
         )
     }
 
-    /// 引擎正被另一个会话占用。两个会话互不丢弃对方的组合或语音。
+    /// The engine is occupied by another session. The two sessions do not discard each other's composition or speech.
     pub const fn engine_busy() -> Self {
         Self::new(
             ClientErrorCode::EngineBusy,
-            "引擎正被另一个会话占用,请稍后再试",
+            "engine is occupied by another session, please try again later",
             false,
         )
     }
 
-    /// 语音必须先打开事件流:结果只经 SessionEvents 送达,没有流就无处可送。
+    /// Speech requires the event stream to be opened first: results are delivered only via SessionEvents, and without a stream there is nowhere to send them.
     pub const fn speech_needs_event_stream() -> Self {
         Self::new(
             ClientErrorCode::InvalidRequest,
-            "语音需要先打开 SessionEvents 事件流",
+            "Voice needs the SessionEvents event stream to be opened first",
             false,
         )
     }
 
-    /// 转成协议消息。
+    /// Convert to a protocol message.
     pub fn to_proto(self) -> pb::ClientError {
         pb::ClientError {
             code: self.code as i32,

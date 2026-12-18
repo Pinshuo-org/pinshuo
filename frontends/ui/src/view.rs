@@ -1,4 +1,4 @@
-//! 把界面协议的 `Scene` 变成界面要显示的扁平状态。纯逻辑,不依赖 Qt,可以单独测试。
+//! Turns the interface protocol's `Scene` into the flat state the UI displays. Pure logic, does not depend on Qt, and can be tested on its own.
 
 use pinshuo_proto::client::{Capability, CapabilityStatus, LaneState, ServiceState, StatusReason};
 use pinshuo_proto::ui::{ExitStyle, Scene, VoiceChoice, VoiceLane};
@@ -7,28 +7,28 @@ use serde_json::{json, Value};
 use crate::diff;
 use crate::engines;
 
-/// 候选之间的分隔符(ASCII 单元分隔符)。QML 里用 `split("\u001f")` 拆开。
+/// Separator between candidates (ASCII unit separator). QML splits on `split("\u001f")`.
 pub const CANDIDATE_SEPARATOR: char = '\u{1f}';
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct View {
     pub card_visible: bool,
     pub preedit: String,
-    /// 当前页候选,用 `CANDIDATE_SEPARATOR` 连接。
+    /// Candidates on the current page, joined with `CANDIDATE_SEPARATOR`.
     pub candidates: String,
     pub highlight: i32,
     pub page_index: i32,
     pub page_count: i32,
     pub run_text: String,
-    /// 刚上屏的候选在页内的下标;没有为 -1。
+    /// Index on the page of the candidate just committed; -1 if none.
     pub picked: i32,
-    /// 多拼音后端:与 `candidates` 对齐,每个候选一项(JSON,见 `pinyin_sources_json`);单后端或没有来源信息为空。
+    /// Multiple pinyin backends: aligned with `candidates`, one item per candidate (JSON, see `pinyin_sources_json`); empty for a single backend or when there is no source info.
     pub cand_sources: String,
-    /// 多拼音后端:每个配置的后端一项(JSON,见 `pinyin_lanes_json`);单后端为空。
+    /// Multiple pinyin backends: one item per configured backend (JSON, see `pinyin_lanes_json`); empty for a single backend.
     pub pinyin_lanes: String,
-    /// 多拼音后端:第一项(优选)的缘由,0 没有,1 锚定引擎的第一项,2 多数一致。
+    /// Multiple pinyin backends: the reason for the first (preferred) item: 0 none, 1 the first item of the anchor engine, 2 majority agreement.
     pub pinyin_preferred: i32,
-    /// 流式分段输入的分段条(JSON 数组,见 `segments_json`);没有分段(同步组合)为空。非空时卡片接收鼠标。
+    /// Segment bar for streaming segmented input (JSON array, see `segments_json`); empty when there are no segments (synchronous composition). When non-empty, the card receives mouse input.
     pub segments: String,
 
     pub voice_visible: bool,
@@ -37,13 +37,13 @@ pub struct View {
     pub voice_draft: String,
     pub voice_outcome: i32,
     pub voice_final: String,
-    /// 校验动画要的对比结果(JSON,见 `verify::segments_json`);没有草稿可比或不是"完成"为空。
+    /// Comparison result the verification animation needs (JSON, see `verify::segments_json`); empty when there is no draft to compare or the state is not "finished".
     pub voice_verify: String,
-    /// 多引擎:每条通道一项(JSON,见 `lanes_json`);没有通道视图为空。
+    /// Multiple engines: one item per lane (JSON, see `lanes_json`); empty when there is no lane view.
     pub lanes: String,
-    /// 多引擎:选择卡(JSON,见 `choice_json`);没有选择卡为空。
+    /// Multiple engines: the choice card (JSON, see `choice_json`); empty when there is no choice card.
     pub choice: String,
-    /// 多引擎:选中率条(JSON 数组,见 `record_json`);没有历史记录为空。
+    /// Multiple engines: the pick-rate bar (JSON array, see `record_json`); empty when there is no history.
     pub record: String,
 
     pub notice_visible: bool,
@@ -53,7 +53,7 @@ pub struct View {
 }
 
 impl View {
-    /// 没有任何面板出席。
+    /// No panel is present.
     pub fn is_empty(&self) -> bool {
         !self.card_visible && !self.voice_visible && !self.notice_visible
     }
@@ -68,12 +68,12 @@ impl View {
             if let Some(page) = &card.page {
                 let texts: Vec<&str> = page.texts.iter().map(String::as_str).collect();
                 v.candidates = texts.join(&CANDIDATE_SEPARATOR.to_string());
-                // 高亮越界时落到最后一项,页为空时为 0:界面不能因为协议里的坏值而崩。
+                // An out-of-range highlight falls back to the last item, or 0 when the page is empty: the UI must not crash on a bad value from the protocol.
                 let last = texts.len().saturating_sub(1) as u32;
                 v.highlight = page.highlight_in_page.min(last) as i32;
                 v.page_index = page.page_index as i32;
                 v.page_count = page.page_count as i32;
-                // 至少两路(含已退出的)才是多后端;只有一条通道时不画。
+                // Only two or more lanes (including exited ones) make it multi-backend; with a single lane nothing is drawn.
                 if page.lanes.len() >= 2 {
                     v.pinyin_lanes = pinyin_lanes_json(&page.lanes);
                     v.cand_sources = pinyin_sources_json(&page.sources, page.texts.len());
@@ -89,18 +89,18 @@ impl View {
         if let Some(voice) = &scene.voice {
             v.voice_visible = true;
             v.voice_phase = voice.phase;
-            // 音量限制在 0 到 1;NaN 当作 0。
+            // Volume is clamped to 0 to 1; NaN counts as 0.
             v.voice_level = if voice.level.is_finite() { voice.level.clamp(0.0, 1.0) } else { 0.0 };
             v.voice_draft = voice.draft.clone();
             v.voice_outcome = voice.outcome;
             v.voice_final = voice.final_text.clone();
-            // 完成并且前端给了草稿和最终文字:界面要做校验动画(草稿与最终文字对比)。
+            // Finished and the frontend gave the draft and final text: the UI runs the verification animation (draft vs final text).
             const ENDED: i32 = 3;
             const FINAL: i32 = 1;
             if voice.phase == ENDED && voice.outcome == FINAL && !voice.draft.trim().is_empty() && !voice.final_text.trim().is_empty() {
                 v.voice_verify = crate::verify::segments_json(&crate::verify::verify_segments(voice.draft.trim(), voice.final_text.trim()));
             }
-            // 多引擎:选择卡取代通道视图;通道只有一条时不是多引擎,画原来的面板。
+            // Multiple engines: the choice card replaces the lane view; with one lane it is not multi-engine, so the original panel is drawn.
             if let Some(choice) = &voice.choice {
                 v.choice = choice_json(choice);
             } else if voice.lanes.len() >= 2 {
@@ -124,18 +124,18 @@ impl View {
 }
 
 impl View {
-    /// 前端收起一个还在聆听或识别的语音面板、而且是按 LINGER 收起的:最终文字已经上屏。
-    /// (前端对没听清和出错发的是带结果的 ENDED 面板;取消、失焦、被拼音接管走 IMMEDIATE。
-    /// 所以聆听或识别之后的 LINGER 收起只会出现在"识别完成,文字已提交"时。)
-    /// `previous` 是上一个 Scene 里语音面板的 (阶段, 结果),没有语音面板为 None。
+    /// The frontend collapsed a voice panel that was still listening or recognizing, and it collapsed by LINGER: the final text has already landed on screen.
+    /// (For unheard speech and errors the frontend sends an ENDED panel with a result; cancel, focus loss and takeover by pinyin go through IMMEDIATE.
+    /// So a LINGER collapse after listening or recognizing only happens when "recognition finished and the text was committed".)
+    /// `previous` is the voice panel's (phase, outcome) in the previous Scene; None when there is no voice panel.
     pub fn voice_finished_by_hide(&self, previous: Option<(i32, i32)>) -> bool {
         const LISTENING: i32 = 1;
         const RECOGNIZING: i32 = 2;
         !self.voice_visible && !self.exit_immediate && matches!(previous, Some((p, _)) if p == LISTENING || p == RECOGNIZING)
     }
 
-    /// 把语音面板改成"完成"(ENDED/FINAL)。界面自己在动画结束后收起它。
-    /// 不放最终文字:前端没有在 Scene 里给它,界面也不需要。
+    /// Changes the voice panel to "finished" (ENDED/FINAL). The UI collapses it itself after the animation ends.
+    /// Does not carry the final text: the frontend does not put it in the Scene, and the UI does not need it.
     pub fn mark_voice_done(&mut self) {
         self.voice_visible = true;
         self.voice_phase = 3;
@@ -149,8 +149,8 @@ impl View {
         self.record.clear();
     }
 
-    /// 界面此刻的状态(JSON)。截图目录里每个 Scene 写一份,测试用它检查界面拿到的数据。
-    /// 文字内容属于输入,只给测试目录用,不进日志。
+    /// The UI's current state (JSON). One is written per Scene into the snapshot directory; tests use it to check the data the UI received.
+    /// Text content is input; it goes only to the test directory and is not logged.
     pub fn state_json(&self) -> Value {
         json!({
             "card": self.card_visible,
@@ -179,11 +179,11 @@ fn lane_state_name(state: i32) -> &'static str {
     }
 }
 
-/// 引擎条最多画几路。原来是 6,第 7 个拼音后端(微信输入法)被截掉了,所以放宽到 8;再多的版式要另外量过。
+/// Maximum number of lanes drawn in the engine bar. It was 6, which cut off the 7th pinyin backend (WeChat IME), so it was raised to 8; any larger layout must be measured separately.
 pub const MAX_PINYIN_LANES: usize = 8;
 
-/// 多拼音后端的各路(JSON 数组,按配置顺序):`id`、`name`、`color`、`on`(这一段组合里是否仍在参与)。
-/// 界面的"引擎条"和候选行右侧的圆点矩阵都按这个顺序排列,所以同一个引擎在每一行的同一列。
+/// Lanes of the multiple pinyin backends (JSON array, in configuration order): `id`, `name`, `color`, `on` (whether it still takes part in this composition).
+/// The UI's engine bar and the dot matrix on the right of candidate rows are both ordered this way, so the same engine sits in the same column on every row.
 pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String {
     use pinshuo_proto::client::PinyinLaneState;
     let items: Vec<Value> = lanes
@@ -198,9 +198,9 @@ pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String 
     Value::Array(items).to_string()
 }
 
-/// 分段条(JSON 数组,按输入顺序):`text`、`resolved`(已有解析结果)、`focused`(光标所在的段)。
-/// 没有分段返回空串(界面据此不画分段条,卡片也保持点击穿透)。不截断:点击回传的是数组下标,
-/// 必须与协议里的 `segments` 下标一致;太长由界面横向滚动。至多一段高亮:协议里出现多个 focused 时只认第一个,界面不能因为坏值画出两个光标。
+/// Segment bar (JSON array, in input order): `text`, `resolved` (already has a resolved result), `focused` (the segment the cursor is in).
+/// Returns an empty string when there are no segments (the UI then draws no bar, and the card stays click-through). Not truncated: clicks send back the array index,
+/// which must match the index in the protocol's `segments`; overly long text is scrolled horizontally by the UI. At most one segment is highlighted: if several are `focused` in the protocol, only the first counts, so a bad value cannot draw two cursors.
 pub fn segments_json(segments: &[pinshuo_proto::ui::CardSegment]) -> String {
     if segments.is_empty() {
         return String::new();
@@ -217,8 +217,8 @@ pub fn segments_json(segments: &[pinshuo_proto::ui::CardSegment]) -> String {
     Value::Array(items).to_string()
 }
 
-/// 当前页每个候选的来源(JSON 数组,与候选一一对应):`ids`(给出它的引擎标识)。
-/// 数量与候选数不符时视为没有来源信息,返回空串:界面宁可不画,也不把圆点标在错的候选上。
+/// Source of each candidate on the current page (JSON array, one per candidate): `ids` (the engine identifiers that gave it).
+/// If the count does not match the number of candidates, it is treated as having no source info and an empty string is returned: the UI would rather draw nothing than put the dots on the wrong candidate.
 pub fn pinyin_sources_json(sources: &[pinshuo_proto::client::CandidateSources], texts: usize) -> String {
     if sources.len() != texts {
         return String::new();
@@ -227,16 +227,16 @@ pub fn pinyin_sources_json(sources: &[pinshuo_proto::client::CandidateSources], 
     Value::Array(items).to_string()
 }
 
-/// 这个 Scene 的语音面板里有没有能被鼠标点的东西:选择卡,或识别中的通道视图(至少两路)。
-/// 点击带的 `scene_seq` 取最近一个这样的 Scene 的 seq,前端只认画着选择卡或通道视图的 Scene 的点击,
-/// 所以这里漏掉哪一种,那一种的点击就会被前端当成过期的悄悄丢掉(决策 0028)。
+/// Whether this Scene's voice panel has anything the mouse can click: a choice card, or a lane view while recognizing (at least two lanes).
+/// A click carries the `scene_seq` of the most recent such Scene; the frontend only accepts clicks for Scenes that show a choice card or lane view,
+/// so any kind missed here would have its clicks silently dropped by the frontend as stale (decision 0028).
 pub fn voice_scene_takes_clicks(scene: &Scene) -> bool {
     scene.voice.as_ref().is_some_and(|v| v.choice.is_some() || v.lanes.len() >= 2)
 }
 
-/// 通道视图(JSON 数组,每条通道一项):`id`、`name`、`color`、`state`、`marks`([文字, "s"|"d"] 段落,"d" 为有改动)、
-/// `diffs`(与其他通道的改动数,None 为共有的字太少)。
-/// 有通道还在识别时按"还在说"处理:末尾的改动不标。
+/// Lane view (JSON array, one item per lane): `id`, `name`, `color`, `state`, `marks` ([text, "s"|"d"] segments, "d" for changed),
+/// `diffs` (number of changes against the other lanes; None when they share too few characters).
+/// While any lane is still recognizing it is treated as "still speaking": changes at the tail are not marked.
 pub fn lanes_json(lanes: &[VoiceLane]) -> String {
     let live = lanes.iter().any(|l| matches!(LaneState::try_from(l.state), Ok(LaneState::Listening | LaneState::Recognizing)));
     let texts: Vec<&str> = lanes.iter().map(|l| l.text.as_str()).collect();
@@ -253,8 +253,8 @@ pub fn lanes_json(lanes: &[VoiceLane]) -> String {
     Value::Array(items).to_string()
 }
 
-/// 选中率条(JSON 数组,每个引擎一项):`id`、`name`、`color`、`picks`(分母)、`won`、`pct`(整数百分比;`picks` 为 0 时没有这个键,
-/// 界面写"无记录",不写 0%)。没有一项有记录(Gateway 没给或全是 0)时返回空数组,界面就不画这一条,和台阶没有历史时一样。
+/// Pick-rate bar (JSON array, one item per engine): `id`, `name`, `color`, `picks` (denominator), `won`, `pct` (integer percentage; when `picks` is 0 this key is absent,
+/// the UI shows "no record" rather than 0%). When no item has a record (the Gateway gave none, or all are 0), an empty array is returned and the UI draws nothing for this row, as Taijie does when it has no history.
 pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
     if record.iter().all(|r| r.picks == 0) {
         return "[]".to_string();
@@ -275,7 +275,7 @@ pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
     Value::Array(items).to_string()
 }
 
-/// (最多的一项的引擎数, 全部引擎数, 是否多数一致)。多数一致:最多的一项至少占 60%,并且严格多于第二项。
+/// (engine count of the largest item, total engine count, whether there is a majority). Majority: the largest item has at least 60%, and strictly more than the second item.
 fn tally(items: &[pinshuo_proto::client::SpeechChoiceItem]) -> (usize, usize, bool) {
     let mut votes: Vec<usize> = items.iter().map(|i| i.engine_ids.len()).collect();
     let total: usize = votes.iter().sum();
@@ -285,18 +285,18 @@ fn tally(items: &[pinshuo_proto::client::SpeechChoiceItem]) -> (usize, usize, bo
     (top, total, majority)
 }
 
-/// 选择卡(JSON):`rows`(每项:`name` 为引擎名连起来、`color`、`ids`、`diffs`、`fold` 和 `full` 格子)、
-/// (`folds` 是各档折叠,从宽到紧,界面按卡片宽度挑第一个放得下的;`fold` 是第 0 档。)
-/// `cols`(各列列宽,字数)、`aligned`、`highlight`、`auto`(倒计时到点选用的那一项的名字)、
-/// `cd`/`cdTotal`(倒计时毫秒,0 为没有)、`differences`(总处数,来自 Gateway)。格子是 [kind, text],kind 为 "d" 或 "s"。
-/// 另有 `autoIndex`(倒计时到点选用的项的序号)、`votes`(票数最多的一项有几个引擎)、`total`(全部有结果的引擎数)和
-/// `majority`(多数一致,界面把选择卡折叠成一行,决策 0027;规则同 Gateway 的 `speech_merge::has_majority`,改一处要一起改)。
+/// Choice card (JSON): `rows` (each item: `name` with the engine names joined, `color`, `ids`, `diffs`, and the `fold` and `full` cells),
+/// (`folds` are the fold levels, from loose to tight; the UI picks the first one that fits the card width; `fold` is level 0.)
+/// `cols` (column widths in characters), `aligned`, `highlight`, `auto` (name of the item picked when the countdown ends),
+/// `cd`/`cdTotal` (countdown in milliseconds, 0 for none), `differences` (total number of differences, from the Gateway). Cells are [kind, text], kind "d" or "s".
+/// Also `autoIndex` (index of the item picked when the countdown ends), `votes` (number of engines for the largest item), `total` (number of engines with a result) and
+/// `majority` (majority agreement; the UI collapses the choice card into one line, decision 0027; same rule as the Gateway's `speech_merge::has_majority`, so change both together).
 pub fn choice_json(choice: &VoiceChoice) -> String {
     let texts: Vec<&str> = choice.items.iter().map(|i| i.text.as_str()).collect();
     let layout = diff::choice_layout(&texts);
     let n = choice.items.len();
     let cell = |c: &diff::Cell| json!([if c.diff { "d" } else { "s" }, c.text]);
-    // 多于三个引擎时只写前两个,再加"等 N 路"(十个引擎说同一句时,全写出来会撑坏标题行和名字列)。
+    // With more than three engines only the first two names are written, plus a count of the rest (ten engines saying the same sentence would overflow the title row and the name column).
     let item_name = |ids: &[String]| -> String {
         let shown = if ids.len() > 3 { 2 } else { ids.len() };
         let names = ids.iter().take(shown).map(|id| engines::describe(id).0).collect::<Vec<_>>().join(" + ");
@@ -336,13 +336,13 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
         "auto": auto,
         "cd": choice.countdown_ms,
         "cdTotal": choice.countdown_total_ms,
-        // 重复的差异只算一处:对齐的布局里去过重的,就用它的处数(只会比 Gateway 给的少)。
+        // Repeated differences count once: when the aligned layout has removed repeats, its count is used (it can only be lower than the Gateway's).
         "differences": if layout.aligned && layout.repeats > 0 { layout.rows.iter().map(|r| r.diffs as u32).max().unwrap_or(0).min(choice.differences.max(1)) } else { choice.differences },
     })
     .to_string()
 }
 
-/// 能力状态提示的文字。可用时没有提示。文字里不放任何输入内容。
+/// Text of a capability status notice. No notice when available. The text never includes input content.
 pub fn notice_text(status: &CapabilityStatus) -> Option<String> {
     let what = match Capability::try_from(status.capability).unwrap_or(Capability::Unspecified) {
         Capability::Pinyin => "拼音",
@@ -359,7 +359,7 @@ pub fn notice_text(status: &CapabilityStatus) -> Option<String> {
         StatusReason::Failed => "引擎失败",
         _ => "",
     };
-    // 没有固定文字的原因(如请求超时,Gateway 归为 OTHER)用 detail 说明;detail 不含输入内容。
+    // A reason without fixed text (such as a request timeout, which the Gateway files under OTHER) is explained by detail; detail never contains input content.
     let why = if why.is_empty() { status.detail.trim().to_string() } else { why.to_string() };
     match ServiceState::try_from(status.state).unwrap_or(ServiceState::Unspecified) {
         ServiceState::Degraded => Some(if why.is_empty() { format!("{what}变慢") } else { format!("{what}变慢：{why}") }),
@@ -427,7 +427,7 @@ mod tests {
         segments.extend((0..60).map(|i| seg(&format!("s{i}"), true, false)));
         let parsed: Value = serde_json::from_str(&segments_json(&segments)).unwrap();
         let arr = parsed.as_array().unwrap();
-        assert_eq!(arr.len(), 62, "下标要与协议一致，不截断");
+        assert_eq!(arr.len(), 62, "indices must match the protocol and not be truncated");
         assert_eq!(arr.iter().filter(|s| s["focused"] == true).count(), 1);
         assert_eq!(arr[0]["focused"], true);
     }
@@ -526,11 +526,11 @@ mod tests {
         let immediate = View::from_scene(&Scene { exit: ExitStyle::Immediate as i32, ..Scene::default() });
         assert!(linger.voice_finished_by_hide(Some((1, 0))));
         assert!(linger.voice_finished_by_hide(Some((2, 0))));
-        // 已经结束的面板(提示)、没有语音面板、IMMEDIATE(取消、失焦)都不算完成。
+        // A panel that has already ended (a notice), no voice panel, or IMMEDIATE (cancel, focus loss) do not count as finished.
         assert!(!linger.voice_finished_by_hide(Some((3, 2))));
         assert!(!linger.voice_finished_by_hide(None));
         assert!(!immediate.voice_finished_by_hide(Some((2, 0))));
-        // 还有语音面板的 Scene 不是收起。
+        // A Scene that still has a voice panel is not a collapse.
         let still = View { voice_visible: true, ..View::default() };
         assert!(!still.voice_finished_by_hide(Some((1, 0))));
     }
@@ -545,7 +545,7 @@ mod tests {
         };
         let v = ended("我想用写完输入", "我想用豆包输入", VoiceOutcome::Final);
         assert_eq!(v.voice_verify, r#"[["eq","我想用","我想用"],["chg","写完","豆包"],["eq","输入","输入"]]"#);
-        // 没有草稿(从没出过中间结果)、没有最终文字、不是 FINAL:不做校验动画。
+        // No draft (no interim result ever), no final text, or not FINAL: no verification animation.
         assert!(ended("", "你好", VoiceOutcome::Final).voice_verify.is_empty());
         assert!(ended("你好", "", VoiceOutcome::Final).voice_verify.is_empty());
         assert!(ended("你好", "你好吗", VoiceOutcome::NoSpeech).voice_verify.is_empty());
@@ -596,7 +596,7 @@ mod tests {
         page.preferred = PreferredReason::Anchor as i32;
         let v = View::from_scene(&Scene { card: Some(c), ..Default::default() });
         assert!(v.pinyin_lanes.is_empty() && v.cand_sources.is_empty());
-        assert_eq!(v.pinyin_preferred, 0, "单路没有优选可言");
+        assert_eq!(v.pinyin_preferred, 0, "a single lane has no preferred pick");
         assert!(View::from_scene(&Scene { card: Some(card(&["你好"], 0)), ..Default::default() }).pinyin_lanes.is_empty());
     }
 
@@ -698,7 +698,7 @@ mod multi_tests {
             ..Default::default()
         };
         let v = View::from_scene(&scene);
-        assert!(v.lanes.is_empty(), "选择卡取代通道视图");
+        assert!(v.lanes.is_empty(), "the choice card replaces the lane view");
         let c: Value = serde_json::from_str(&v.choice).unwrap();
         assert_eq!(c["highlight"], 1);
         assert_eq!(c["auto"], "豆包 + SenseVoice");
@@ -708,7 +708,7 @@ mod multi_tests {
         assert_eq!(c["rows"][0]["color"], engines::describe("doubao").1);
         assert_eq!(c["rows"][1]["fold"], c["rows"][1]["full"]);
         assert_eq!(c["rows"][1]["folds"][0], c["rows"][1]["fold"]);
-        assert!(c["rows"][1]["folds"].as_array().is_some_and(|l| l.len() >= 2), "至少有两档折叠");
+        assert!(c["rows"][1]["folds"].as_array().is_some_and(|l| l.len() >= 2), "at least two fold levels");
         assert_eq!(c["aligned"], true);
         assert_eq!(c["cols"], json!([0, 1, 0]));
     }
@@ -727,9 +727,9 @@ mod multi_tests {
         let read = |sizes: &[usize]| -> Value { serde_json::from_str(&choice_json(&make(sizes))).unwrap() };
         let c = read(&[6, 3, 1]);
         assert_eq!((c["votes"].as_u64(), c["total"].as_u64(), c["majority"].as_bool()), (Some(6), Some(10), Some(true)));
-        assert_eq!(read(&[3, 2])["majority"], true, "3/5 正好六成");
+        assert_eq!(read(&[3, 2])["majority"], true, "3/5 is exactly 60%");
         assert_eq!(read(&[4, 3, 3])["majority"], false, "4/10");
-        assert_eq!(read(&[2, 2, 1])["majority"], false, "并列");
+        assert_eq!(read(&[2, 2, 1])["majority"], false, "tie");
         assert_eq!(read(&[1, 1])["majority"], false);
         assert_eq!(read(&[])["majority"], false);
     }
@@ -780,10 +780,10 @@ mod multi_tests {
         assert_eq!(v[0]["pct"], json!(66));
         assert_eq!(v[0]["name"], json!("豆包"));
         assert!(v[1].get("pct").is_none());
-        // 一个引擎都没有记录时整条不画。
+        // With no engine having a record, the whole row is not drawn.
         assert_eq!(record_json(&[r("doubao", 0, 0), r("xunfei", 0, 0)]), "[]");
         assert_eq!(record_json(&[]), "[]");
-        // won 比 picks 大的坏数据不会超过 100%。
+        // Bad data where won exceeds picks never goes above 100%.
         let v: Value = serde_json::from_str(&record_json(&[r("sensevoice", 4, 9)])).unwrap();
         assert_eq!(v[0]["pct"], json!(100));
     }
@@ -798,7 +798,7 @@ mod multi_tests {
             .collect();
         let json: Value = serde_json::from_str(&pinyin_lanes_json(&lanes)).unwrap();
         let got: Vec<&str> = json.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
-        assert_eq!(got, ids, "七路都在，顺序不变");
+        assert_eq!(got, ids, "all seven lanes are present, order unchanged");
         assert_eq!(json[6]["name"], "微信");
     }
 }

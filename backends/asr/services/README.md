@@ -1,42 +1,42 @@
-# 识别服务(backends/asr/services)
+# Recognition services (backends/asr/services)
 
-已容器化的语音引擎。一份 `Containerfile` 加构建参数 `ENGINE` 构建出 `sensevoice`、`funasr`、`qwen`、`azure` 的镜像,镜像里同时有识别服务和适配后端(`backends/asr`),一个容器就是一个完整的语音后端。
+Containerized speech engines. One `Containerfile` with the build argument `ENGINE` builds the images for `sensevoice`, `funasr`, `qwen` and `azure`. Each image contains both the recognition service and the adapter backend (`backends/asr`), so one container is a complete speech backend.
 
 ```text
 services/
-  Containerfile      构建参数 ENGINE 选引擎
-  entrypoint.sh      先起识别服务,再起适配后端
-  common/            共用的识别服务基类 local_asr_service.py
-  sensevoice/        requirements.txt(使用基类自带的 SenseVoice 引擎)
-  funasr/            funasr_asr_service.py、requirements.txt
-  qwen/              qwen_asr_service.py、requirements.txt
-  azure/             azure_service.py、requirements.txt(不用共用基类)
+  Containerfile      build argument ENGINE selects the engine
+  entrypoint.sh      starts the recognition service first, then the adapter backend
+  common/            shared recognition-service base class local_asr_service.py
+  sensevoice/        requirements.txt (uses the SenseVoice engine built into the base class)
+  funasr/            funasr_asr_service.py, requirements.txt
+  qwen/              qwen_asr_service.py, requirements.txt
+  azure/             azure_service.py, requirements.txt (does not use the shared base class)
 ```
 
-| 引擎 | 识别 | 状态 |
+| Engine | Recognition | Status |
 | --- | --- | --- |
-| `sensevoice` | SenseVoice(sherpa-onnx,CPU) | 已容器化 |
-| `funasr` | Fun-ASR-Nano int8(sherpa-onnx,CPU) | 已容器化 |
-| `qwen` | Qwen3-ASR-0.6B(ONNX Runtime,CPU) | 已容器化 |
-| `azure` | Azure Speech SDK(云服务,音频上传) | 已容器化 |
+| `sensevoice` | SenseVoice (sherpa-onnx, CPU) | containerized |
+| `funasr` | Fun-ASR-Nano int8 (sherpa-onnx, CPU) | containerized |
+| `qwen` | Qwen3-ASR-0.6B (ONNX Runtime, CPU) | containerized |
+| `azure` | Azure Speech SDK (cloud service, audio is uploaded) | containerized |
 
-## 来源
+## Origins
 
-脚本复制自台阶输入法的识别服务(安装在 `~/.local/share/<服务名>/`),**不再随上游同步**:改动在本仓库里做。
+The scripts are copied from taijie-ime's recognition services (installed under `~/.local/share/<service name>/`) and are **no longer synced from upstream**: changes are made in this repository.
 
-| 文件 | 来源 | 改动 |
+| File | Origin | Changes |
 | --- | --- | --- |
-| `common/local_asr_service.py` | `funasr-asr-service/local_asr_service.py`(与 `qwen-asr-service` 里的相同,比 `local-asr-service` 里的新:可传入引擎、`serve` 可指定 socket 和标签,草稿间隔为 0 时不做草稿) | 无,原样复制。三个引擎共用这一份 |
-| `funasr/funasr_asr_service.py` | `funasr-asr-service/funasr_asr_service.py` | 无 |
-| `qwen/qwen_asr_service.py` | `qwen-asr-service/qwen_asr_service.py` | 无 |
-| `azure/azure_service.py` | `azure-speech-service/azure_service.py` | 无 |
+| `common/local_asr_service.py` | `funasr-asr-service/local_asr_service.py` (the same as the one in `qwen-asr-service`, and newer than the one in `local-asr-service`: the engine can be passed in, `serve` can specify the socket and label, and no draft is made when the draft interval is 0) | None, copied as is. All three engines share this one file |
+| `funasr/funasr_asr_service.py` | `funasr-asr-service/funasr_asr_service.py` | None |
+| `qwen/qwen_asr_service.py` | `qwen-asr-service/qwen_asr_service.py` | None |
+| `azure/azure_service.py` | `azure-speech-service/azure_service.py` | None |
 
-socket、模型目录、草稿间隔用环境变量指定(`LOCAL_ASR_*`、`FUNASR_ASR_*`、`QWEN_ASR_*`、`AZURE_SPEECH_SOCKET`),由入口脚本设置;azure 的密钥和词表位置用 `XDG_CONFIG_HOME=/config`、`TAIJIE_VOCABULARY_DIR=/vocabulary` 指给脚本(挂载见 `deploy/pinshuo.sh`)。草稿间隔默认 2 秒,和台阶输入法的 systemd 单元一致。
-识别服务可以多支持一个套接字方法 `vocabulary.set`(`params.phrases`,整表替换,空表清空,返回 `accepted`),目前只有 azure 实现;适配后端带 `--vocabulary` 时才会把 Gateway 下发的词表转给它(决策 0008)。
+The socket, model directory and draft interval are given by environment variables (`LOCAL_ASR_*`, `FUNASR_ASR_*`, `QWEN_ASR_*`, `AZURE_SPEECH_SOCKET`), set by the entrypoint script. For azure, the key and vocabulary locations are passed to the script as `XDG_CONFIG_HOME=/config` and `TAIJIE_VOCABULARY_DIR=/vocabulary` (mounts are in `deploy/pinshuo.sh`). The draft interval defaults to 2 seconds, the same as taijie-ime's systemd units.
+The recognition service may additionally support one socket method, `vocabulary.set` (`params.phrases`, replaces the whole table, an empty table clears it, returns `accepted`). Only azure implements it so far. The adapter backend passes the Gateway-pushed vocabulary to it only when started with `--vocabulary` (decision 0008).
 
-## 约定
+## Conventions
 
-- 模型和密钥不进镜像,运行时只读挂载;镜像要能在没有它们的机器上构建(azure 的密钥目录和词表目录同理)。
-- 识别服务的 socket 放在容器私有目录,不挂到宿主机。
-- 入口脚本里识别服务和适配后端任何一个退出,容器就退出,由编排重启。
-- 新增一个引擎 = 加 `services/<引擎>/`(脚本和 `requirements.txt`),在入口脚本、`deploy/pinshuo.sh`、`deploy/compose.yaml` 里登记。
+- Models and keys are not in the image; they are mounted read-only at runtime. The image must be buildable on a machine without them (the same goes for azure's key directory and vocabulary directory).
+- The recognition service's socket lives in a private container directory and is not mounted on the host.
+- In the entrypoint script, if either the recognition service or the adapter backend exits, the container exits and the orchestration restarts it.
+- Adding an engine = add `services/<engine>/` (script and `requirements.txt`), and register it in the entrypoint script, `deploy/pinshuo.sh` and `deploy/compose.yaml`.

@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-tsf-desktop-test"
-description = "Windows 前端的端到端测试程序:假 Gateway(任何平台)和桌面测试(仅 Windows,真 TSF)。"
+description = "End-to-end test program for the Windows frontend: fake Gateway (any platform) and desktop test (Windows only, real TSF)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,7 +20,7 @@ path = "src/bin/desktop-test.rs"
 
 [dependencies]
 pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
-# 版本与根工作区一致;不启用 TLS,只在 127.0.0.1 上明文。
+# Version matches the root workspace; TLS not enabled, plain text on 127.0.0.1 only.
 tonic = "0.14"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
 tokio-stream = { version = "0.1", features = ["net"] }

@@ -1,5 +1,5 @@
-//! 拼说 libime 后端的库:把 libime(fcitx5 的拼音库)接到万象后端库的 [`Ime`](pinshuo_backend_wanxiang::Ime) 接口上。
-//! 协议层(gRPC 服务、会话、候选快照)是万象后端的库,这里只负责 libime 的装配。
+//! Library of the Pinshuo libime backend: connects libime (fcitx5's pinyin library) to the [`Ime`](pinshuo_backend_wanxiang::Ime) interface of the wanxiang backend library.
+//! The protocol layer (gRPC service, sessions, candidate snapshots) is the wanxiang backend library; this crate only wires up libime.
 
 pub mod ffi;
 pub mod ime;

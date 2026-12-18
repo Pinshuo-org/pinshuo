@@ -1,40 +1,40 @@
-// 界面协议 v1:输入法前端(fcitx5、IBus、TSF 代理、macOS)与界面辅助进程之间的契约。
-// 辅助进程用 Qt Quick 绘制候选卡片、语音面板和状态提示(决策 0005、0006)。
+// UI protocol v1: the contract between the IME frontends (fcitx5, IBus, TSF proxy, macOS) and the UI helper process.
+// The helper draws the candidate card, the voice panel and status notices with Qt Quick (decisions 0005, 0006).
 //
-// 谁和谁说话
-// - 辅助进程是服务端,前端是客户端。前端拉起辅助进程,经本机地址(Unix socket 或 Windows 命名管道)
-//   连接,只开一条双向流 UiService.Session。流的生命周期就是辅助进程的存活信号。
-// - 辅助进程不连 Gateway。拼音按键、候选、语音事件仍然是前端与 Gateway 的事(client.proto);
-//   前端把当前要显示的内容整理成 Scene 发给辅助进程。候选页和语音阶段直接复用 client.proto 的类型,
-//   不另造一份。
-// - 辅助进程只显示,不处理按键。按键永远先到前端。鼠标点选和取消是辅助进程发回前端的"请求",
-//   前端决定怎么做(转成 client.proto 的 PinyinSelect、PinyinPage、SpeechCancel)。
+// Who talks to whom
+// - The helper is the server and the frontend is the client. The frontend launches the helper and connects over a local address (Unix socket or Windows named pipe),
+//   opening a single bidirectional stream, UiService.Session. The lifetime of the stream is the helper's liveness signal.
+// - The helper does not connect to Gateway. Pinyin key presses, candidates and voice events remain between the frontend and Gateway (client.proto);
+//   the frontend arranges what is currently shown into a Scene and sends it to the helper. Candidate pages and voice stages reuse the client.proto types directly,
+//   with no separate copy.
+// - The helper only displays and does not handle key presses. Key presses always go to the frontend first. Mouse selection and cancel are "requests" that the helper sends back to the frontend,
+//   and the frontend decides what to do (converting them into client.proto's PinyinSelect, PinyinPage, SpeechCancel).
 //
-// 设计要点
-// - 状态而不是命令:Scene 是"此刻界面应该是什么样"的完整描述。前端每次变化都发整份 Scene,
-//   辅助进程比较后自己决定动画。没有"显示、隐藏、翻页、上屏"这类命令,丢一条消息不会让界面错位。
-//   Scene.seq 单调递增,辅助进程忽略不大于已处理 seq 的 Scene。
-// - 面板缺席就是隐藏:Scene 里没有 card、voice、notice 就表示该面板不显示。离场方式由 Scene.exit 决定。
-// - 位置与外观分开发:Placement 随光标变化高频更新,Appearance 只在用户设置变化时发。
-//   Appearance 只传覆盖项,缺省由辅助进程读系统(配色、强调色、字体、动画速度)。
-// - 辅助进程必须回话:每个 Scene 都要在 200 毫秒内得到一条 SceneResult。前端只有在收到
-//   state = SHOWN 之后,才可以收起系统自带的候选窗;没收到、收到 FAILED、或者流断了,
-//   前端必须立刻显示系统自带的候选窗。这条规则保证辅助进程崩溃或卡住时用户不会没有候选。
-// - 版本:双方的 Hello 里各带 protocol_version。主版本不同,前端关流并退回系统自带候选窗。
+// Design points
+// - State, not commands: a Scene is a complete description of "what the UI should look like right now". The frontend sends the whole Scene on every change,
+//   and the helper compares and decides the animation itself. There are no commands like "show, hide, turn page, commit", so losing one message does not desync the UI.
+//   Scene.seq increases monotonically, and the helper ignores any Scene whose seq is not greater than the last one it processed.
+// - Absence of a panel means hidden: if a Scene has no card, voice or notice, that panel is not shown. How it leaves is decided by Scene.exit.
+// - Placement and appearance are sent separately: Placement is updated frequently as the caret moves, and Appearance is sent only when user settings change.
+//   Appearance carries only override items; anything unset is read by the helper from the system (colors, accent color, font, animation speed).
+// - The helper must reply: every Scene must get a SceneResult within 200 milliseconds. The frontend may hide the system candidate window only after it receives
+//   state = SHOWN; if it receives nothing, receives FAILED, or the stream breaks,
+//   the frontend must immediately show the system candidate window. This rule guarantees the user never loses candidates when the helper crashes or hangs.
+// - Versioning: each side's Hello carries protocol_version. If the major versions differ, the frontend closes the stream and falls back to the system candidate window.
 //
-// 演进规则(protobuf)
-// - 不复用字段号。删除字段时用 reserved 保留它的号和名字。
-// - 新增字段一律可选,调用方不得依赖某个新字段一定存在;需要区分"没设置"的标量用 optional。
-// - 每个 enum 的 0 值都是 *_UNSPECIFIED,表示未设置。
-// - 不兼容的改动新建 v2 包(pinshuo.ui.v2),不在 v1 里改。
+// Evolution rules (protobuf)
+// - Do not reuse field numbers. When a field is removed, reserve its number and name with reserved.
+// - New fields are always optional; callers must not depend on a new field always being present. Scalars that need to tell "not set" apart use optional.
+// - The 0 value of every enum is *_UNSPECIFIED, meaning not set.
+// - Incompatible changes go into a new v2 package (pinshuo.ui.v2), not into v1.
 //
-// 坐标约定
-// - 所有坐标是设备无关像素(逻辑像素),原点在虚拟桌面左上角,y 向下。
-//   各平台前端自己换算:Windows 的 GetTextExt 物理像素要除以缩放,macOS 要翻转 y。
+// Coordinate convention
+// - All coordinates are device-independent pixels (logical pixels), with the origin at the top-left of the virtual desktop and y pointing down.
+//   Each platform frontend converts them itself: Windows divides GetTextExt physical pixels by the scale factor, macOS flips y.
 //
-// 隐私约定
-// - 本文件中的 preedit、run_text、texts、draft、final_text 字段属于输入内容,不得写入日志。
-//   日志只记录数量、状态、序号和错误原因。
+// Privacy policy
+// - The preedit, run_text, texts, draft and final_text fields in this file are input content and must not be written to logs.
+//   Logs record only counts, status, sequence numbers and error reasons.
 
 syntax = "proto3";
 
@@ -43,30 +43,30 @@ package pinshuo.ui.v1;
 import "client/client.proto";
 
 service UiService {
-  // 唯一的会话流。前端先发 FrontendHello,辅助进程回 HelperHello;之后前端发 Scene、Placement、
-  // Appearance,辅助进程回 SceneResult 和用户交互。任一方关闭流,会话结束。
+  // The only session stream. The frontend first sends FrontendHello, the helper replies HelperHello; after that the frontend sends Scene, Placement,
+  // Appearance, and the helper replies with SceneResult and user interactions. When either side closes the stream, the session ends.
   rpc Session(stream FrontendMessage) returns (stream HelperMessage);
 }
 
 // ---------------------------------------------------------------------------
-// 前端 -> 辅助进程
+// Frontend -> helper
 // ---------------------------------------------------------------------------
 
 message FrontendMessage {
   oneof message {
-    FrontendHello hello = 1;       // 流上的第一条消息
-    Scene scene = 2;               // 界面应有的完整状态
-    Placement placement = 3;       // 光标和屏幕位置
-    Appearance appearance = 4;     // 用户的外观设置(覆盖项)
-    Toolbar toolbar = 5;           // 悬浮工具栏的状态(输入法是否处于活动)
-    OpenSettings open_settings = 6; // 打开设置面板
-    ServiceOverview overview = 7;  // 托盘显示的状态:Gateway 是否在线、各能力和各后端
+    FrontendHello hello = 1;       // first message on the stream
+    Scene scene = 2;               // the complete state the UI should be in
+    Placement placement = 3;       // caret and screen position
+    Appearance appearance = 4;     // the user's appearance settings (override items)
+    Toolbar toolbar = 5;           // state of the floating toolbar (whether the IME is active)
+    OpenSettings open_settings = 6; // open the settings panel
+    ServiceOverview overview = 7;  // state shown in the tray: whether Gateway is online, and each capability and backend
   }
 }
 
 message FrontendHello {
-  uint32 protocol_version = 1;  // 界面协议版本,v1 为 1
-  string frontend_id = 2;       // 例如 "fcitx5"、"ibus"、"tsf"、"macos",只用于日志和状态展示
+  uint32 protocol_version = 1;  // UI protocol version, v1 is 1
+  string frontend_id = 2;       // for example "fcitx5", "ibus", "tsf", "macos"; used only for logs and status display
   Platform platform = 3;
 }
 
@@ -78,71 +78,71 @@ enum Platform {
   PLATFORM_MACOS = 4;
 }
 
-// 界面的完整状态。缺席的面板就是隐藏。
+// Complete UI state. An absent panel is hidden.
 message Scene {
-  uint64 seq = 1;  // 单调递增,从 1 开始。辅助进程忽略不大于已处理 seq 的 Scene
-  CandidateCard card = 2;   // 候选卡片
-  VoicePanel voice = 3;     // 语音面板
-  Notice notice = 4;        // 能力状态提示
-  ExitStyle exit = 5;       // 有面板缺席时,它怎么离场
+  uint64 seq = 1;  // increases monotonically, starting at 1. The helper ignores any Scene whose seq is not greater than the last processed one
+  CandidateCard card = 2;   // candidate card
+  VoicePanel voice = 3;     // voice panel
+  Notice notice = 4;        // capability status notice
+  ExitStyle exit = 5;       // when a panel is absent, how it leaves
 }
 
 enum ExitStyle {
-  EXIT_STYLE_UNSPECIFIED = 0;  // 与 LINGER 相同
-  EXIT_STYLE_LINGER = 1;       // 停留片刻再淡出;期间收到新的 card 就取消离场(两个词之间不闪烁)
-  EXIT_STYLE_IMMEDIATE = 2;    // 立刻收起,并清空累计行(失焦、切换输入上下文)
+  EXIT_STYLE_UNSPECIFIED = 0;  // same as LINGER
+  EXIT_STYLE_LINGER = 1;       // stay briefly, then fade out; a new card arriving during this cancels the exit (no flicker between two words)
+  EXIT_STYLE_IMMEDIATE = 2;    // collapse at once and clear the accumulated line (focus lost, input context switched)
 }
 
-// 候选卡片。
-// - preedit 非空或 page 有候选:输入中。
-// - preedit 为空、page 为空、run_text 非空:两个词之间,卡片收成只剩累计行,按 exit 的停留规则决定去留。
+// Candidate card.
+// - preedit non-empty or page has candidates: composing.
+// - preedit empty, page empty, run_text non-empty: between two words; the card collapses to just the accumulated line, and the exit linger rule decides whether it stays.
 message CandidateCard {
-  string preedit = 1;                       // 预编辑:尚未上屏的拼音字母
-  uint32 cursor = 2;                        // 预编辑中的光标位置
-  pinshuo.client.v1.CandidatePage page = 3; // 当前页候选。复用 client.proto,含高亮、页码、页大小
-  string run_text = 4;                      // 本轮连续输入已上屏的文字(累计行)。由前端累计,辅助进程只显示
-  // 刚被选中并上屏的候选在页内的下标。设置后辅助进程播放"确认"动画;之后的 Scene 不再带它。
+  string preedit = 1;                       // preedit: pinyin letters not yet committed
+  uint32 cursor = 2;                        // cursor position within the preedit
+  pinshuo.client.v1.CandidatePage page = 3; // current page of candidates. Reuses client.proto, including highlight, page number and page size
+  string run_text = 4;                      // text committed in this run of continuous input (the accumulated line). Accumulated by the frontend; the helper only displays it
+  // Index within the page of the candidate just selected and committed. When set, the helper plays the "confirm" animation; later Scenes do not carry it.
   optional uint32 picked_in_page = 5;
-  // 流式分段输入(决策 0021):分段条。非空时卡片在预编辑下面画一排段,光标所在的段高亮,点一段就把光标移到那里
-  // (SegmentPicked);候选页是光标所在段的。此时卡片接收鼠标(不再点击穿透),但仍不抢应用的键盘焦点。
-  // 为空时画原来的样子,卡片点击穿透(与同步组合一致)。
+  // Streaming segmented input (decision 0021): the segment bar. When non-empty, the card draws a row of segments below the preedit, the segment at the cursor is highlighted, and clicking a segment moves the cursor there
+  // (SegmentPicked); the candidate page belongs to the segment at the cursor. In this case the card receives the mouse (no click-through) but still does not take the application's keyboard focus.
+  // When empty, the original look is drawn and the card is click-through (consistent with synchronous composition).
   repeated CardSegment segments = 6;
 }
 
-// 分段条里的一段。text 是输入内容(选中的文字或拼音字母),不得写入日志。
+// One segment in the segment bar. text is input content (the selected text or pinyin letters) and must not be written to logs.
 message CardSegment {
-  string text = 1;       // 显示的文字:已选中的候选;还没有解析结果时是拼音字母
-  bool resolved = 2;     // 已有解析结果(选中的文字是候选);假表示还在等结果,界面可以画成"待定"
-  bool focused = 3;      // 光标所在的段,候选页是它的
+  string text = 1;       // text to display: the selected candidate; while there is no resolution yet, the pinyin letters
+  bool resolved = 2;     // has a resolution (the selected text is a candidate); false means still waiting for a result, and the UI may draw it as "pending"
+  bool focused = 3;      // the segment at the cursor; the candidate page belongs to it
 }
 
-// 语音面板。
+// Voice panel.
 message VoicePanel {
-  pinshuo.client.v1.SpeechPhase phase = 1;  // 录音中、识别中、结束
-  float level = 2;                          // 音量 0 到 1,录音中有效。来源见决策 0006 的"待办"
-  string draft = 3;                         // 草稿:中间结果
-  VoiceOutcome outcome = 4;                 // phase 为 ENDED 时有效
-  string final_text = 5;                    // outcome 为 FINAL 时,已上屏的最终文字
-  // 多引擎语音(决策 0007):lanes 至少两条时,界面画成"每个引擎一条通道";单引擎时为空,画原来的面板。
+  pinshuo.client.v1.SpeechPhase phase = 1;  // recording, recognizing, ended
+  float level = 2;                          // volume 0 to 1, valid while recording. For the source see the "to do" in decision 0006
+  string draft = 3;                         // draft: an interim result
+  VoiceOutcome outcome = 4;                 // valid when phase is ENDED
+  string final_text = 5;                    // when outcome is FINAL, the final text that was committed
+  // Multi-engine voice (decision 0007): when there are at least two lanes, the UI draws one lane per engine; for a single engine it is empty and the original panel is drawn.
   repeated VoiceLane lanes = 6;
-  // 设置后画选择卡(取代通道视图):各通道结果不一致,等用户选择。
+  // When set, a choice card is drawn (replacing the lane view): the lanes' results disagree, so the user is asked to choose.
   VoiceChoice choice = 7;
-  // 选中率条(台阶的"选中率 近 90 天"):每个引擎一项,见 client.proto 的 EngineRecord。空则不画这一条。
-  // 通道视图和选择卡都带它;单引擎时为空。
+  // Selection-rate bar (Taijie's "selection rate, last 90 days"): one item per engine, see EngineRecord in client.proto. Empty means this bar is not drawn.
+  // Both the lane view and the choice card carry it; for a single engine it is empty.
   repeated pinshuo.client.v1.EngineRecord record = 8;
 }
 
 message VoiceLane {
-  string engine_id = 1;                   // 引擎标识;界面按它取显示名和颜色,不认识的原样显示
+  string engine_id = 1;                   // engine identifier; the UI uses it to get the display name and color, and shows unknown ones as they are
   pinshuo.client.v1.LaneState state = 2;
-  string text = 3;                        // 草稿或最终文字
-  float level = 4;                        // 录音电平 0 到 1,可选
+  string text = 3;                        // draft or final text
+  float level = 4;                        // recording level 0 to 1, optional
 }
 
 message VoiceChoice {
-  repeated pinshuo.client.v1.SpeechChoiceItem items = 1; // 同 client.proto,界面自己算差异标注
+  repeated pinshuo.client.v1.SpeechChoiceItem items = 1; // same as client.proto; the UI computes the difference marks itself
   uint32 highlight = 2;
-  // 倒计时剩余毫秒(Scene 发出这一刻)和总长;0 表示没有倒计时。界面自己按本地时钟走完剩下的部分。
+  // Remaining countdown in milliseconds (at the moment the Scene is sent) and total length; 0 means no countdown. The UI runs the rest on its local clock.
   uint32 countdown_ms = 3;
   uint32 countdown_total_ms = 4;
   uint32 auto_index = 5;
@@ -151,13 +151,13 @@ message VoiceChoice {
 
 enum VoiceOutcome {
   VOICE_OUTCOME_UNSPECIFIED = 0;
-  VOICE_OUTCOME_FINAL = 1;      // 有最终文字,已上屏
-  VOICE_OUTCOME_NO_SPEECH = 2;  // 没听到
-  VOICE_OUTCOME_CANCELLED = 3;  // 用户取消
-  VOICE_OUTCOME_FAILED = 4;     // 识别失败
+  VOICE_OUTCOME_FINAL = 1;      // has final text, committed
+  VOICE_OUTCOME_NO_SPEECH = 2;  // nothing heard
+  VOICE_OUTCOME_CANCELLED = 3;  // cancelled by the user
+  VOICE_OUTCOME_FAILED = 4;     // recognition failed
 }
 
-// 能力状态提示:拼音或语音降级、不可用时给用户看的一行。
+// Capability status notice: a single line shown to the user when pinyin or voice is degraded or unavailable.
 message Notice {
   pinshuo.client.v1.CapabilityStatus status = 1;
 }
@@ -169,11 +169,11 @@ message Rect {
   float height = 4;
 }
 
-// 位置。Wayland 等拿不到光标的环境 caret_known 为假,辅助进程按 Appearance 的回退位置摆放。
+// Position. In environments such as Wayland where the caret cannot be obtained, caret_known is false, and the helper places the panel at the Appearance fallback position.
 message Placement {
   bool caret_known = 1;
-  Rect caret = 2;          // 光标矩形,caret_known 为真时有效
-  string output_name = 3;  // 光标所在屏幕的名字;空表示由辅助进程按光标位置判断
+  Rect caret = 2;          // caret rectangle, valid when caret_known is true
+  string output_name = 3;  // name of the screen the caret is on; empty means the helper decides from the caret position
 }
 
 enum PanelPosition {
@@ -184,70 +184,70 @@ enum PanelPosition {
 }
 
 enum ColorScheme {
-  COLOR_SCHEME_UNSPECIFIED = 0;  // 跟随系统
+  COLOR_SCHEME_UNSPECIFIED = 0;  // follow the system
   COLOR_SCHEME_LIGHT = 1;
   COLOR_SCHEME_DARK = 2;
 }
 
-// 外观。只传用户明确设置过的项,没设置的由辅助进程读系统。
+// Appearance. Only items the user explicitly set are sent; anything unset is read by the helper from the system.
 message Appearance {
   ColorScheme color_scheme = 1;
   optional string font_family = 2;
   optional uint32 font_pixel_size = 3;
-  optional bool reduce_motion = 4;           // 减弱动效
-  PanelPosition fallback_position = 5;       // 拿不到光标时的位置,也是语音面板的位置
-  optional uint32 accent_rgb = 6;            // 0xRRGGBB;不设置则读系统强调色
+  optional bool reduce_motion = 4;           // reduce motion
+  PanelPosition fallback_position = 5;       // position used when the caret cannot be obtained; also the voice panel position
+  optional uint32 accent_rgb = 6;            // 0xRRGGBB; if unset, the system accent color is read
 }
 
-// 悬浮工具栏:输入法处于活动时留在屏幕上的小胶囊(抓手、标志、名称、设置齿轮、关闭钮),可拖动,位置由辅助进程记住。
-// 与 Scene 不同,它不受 SceneResult 约束:没有它输入照常,所以没有 200 毫秒规则,辅助进程也不回话。
-// 是否真的显示还要看用户的设置(设置面板里的"显示悬浮工具栏",关闭钮也写同一项),这个设置属于辅助进程,前端不管。
-// 前端每次连上辅助进程后都要重发当前状态。
+// Floating toolbar: a small capsule that stays on screen while the input method is active (grip, logo, name, settings gear, close button). It can be dragged, and the helper remembers its position.
+// Unlike Scene, it is not bound by SceneResult: input works without it, so there is no 200 millisecond rule, and the helper does not reply.
+// Whether it is actually shown also depends on the user's setting (the "show floating toolbar" option in the settings panel; the close button writes the same item). That setting belongs to the helper, and the frontend does not manage it.
+// Every time the frontend connects to the helper, it must resend the current state.
 message Toolbar {
-  bool active = 1;          // 台阶式的"当前输入法是拼说":为真时工具栏可以显示,为假时收起
-  string badge = 2;         // 胶囊右上角的小标记(如 "EN"),至多 4 个字符,空表示没有
-  string busy_label = 3;    // 非空时名称位置改成"闪动的蓝点 + 这段文字"(如 "正在识别"),宽度不变;空表示显示名称
+  bool active = 1;          // Taijie-style "the current IME is Taijie (Voice)": when true, the toolbar may show; when false, it collapses
+  string badge = 2;         // small badge at the top-right of the capsule (such as "EN"), at most 4 characters; empty means none
+  string busy_label = 3;    // when non-empty, the name area becomes a "blinking blue dot + this text" (such as "recognizing"), same width; empty means show the name
 }
 
-// 请求打开设置面板(输入法状态区的"设置…")。面板已开则带到前面。页面不认识时打开第一页。
+// Request to open the settings panel (the "Settings..." entry in the IME status area). If the panel is already open, bring it to the front. If the page is unknown, open the first page.
 message OpenSettings {
-  string page = 1;          // 页面 id:voice、pinyin、vocabulary、maintenance、toolbar、shortcuts、general;空表示上次的或第一页
+  string page = 1;          // page id: voice, pinyin, vocabulary, maintenance, toolbar, shortcuts, general; empty means the last page or the first page
 }
 
-// 托盘显示的服务状态。辅助进程不连 Gateway,所以由前端经 Gateway 的 WatchStatus 流取得,整理后发来。
-// 与 Toolbar 一样不受 SceneResult 约束,辅助进程不回话;前端每次连上辅助进程后重发当前状态。
-// 每次发全量。辅助进程在前端流断开时自己把托盘标成"前端未连接",所以前端不必在退出前补发。
+// Service status shown in the tray. The helper does not connect to Gateway, so the frontend obtains it from Gateway's WatchStatus stream, organizes it, and sends it here.
+// Like Toolbar, it is not bound by SceneResult, and the helper does not reply; every time the frontend connects to the helper it resends the current state.
+// Always sent in full. When the frontend stream breaks, the helper marks the tray "frontend not connected" itself, so the frontend does not need to send anything before exiting.
 message ServiceOverview {
   GatewayLink gateway = 1;
-  // gateway 为 CONNECTED 时有效;其余情况下按"未知"处理,不显示旧数据。
+  // Valid only when gateway is CONNECTED; otherwise treat as "unknown" and do not show stale data.
   repeated pinshuo.client.v1.CapabilityStatus capabilities = 2;
   repeated pinshuo.client.v1.BackendStatus backends = 3;
-  string detail = 4;  // gateway 不是 CONNECTED 时的简短原因(固定短语,不含输入内容)
-  // 决策事件导出的缓冲占用(新增,决策 0049),原样取自 Gateway 的 StatusOverview.export。Gateway 没开导出或太旧时不带。
+  string detail = 4;  // short reason when gateway is not CONNECTED (a fixed phrase, no input content)
+  // Buffer usage of decision-event export (new, decision 0049), copied as is from Gateway's StatusOverview.export. Not included when Gateway has no export enabled or is too old.
   pinshuo.client.v1.ExportStatus export = 5;
 }
 
-// 前端与 Gateway 的连接。
+// Connection between the frontend and Gateway.
 enum GatewayLink {
-  GATEWAY_LINK_UNSPECIFIED = 0;  // 前端还没试过(等同未知)
-  GATEWAY_LINK_CONNECTED = 1;    // WatchStatus 流在读,数据新鲜
-  GATEWAY_LINK_UNREACHABLE = 2;  // 连不上或流中断,前端在重连
+  GATEWAY_LINK_UNSPECIFIED = 0;  // the frontend has not tried yet (same as unknown)
+  GATEWAY_LINK_CONNECTED = 1;    // the WatchStatus stream is being read; data is fresh
+  GATEWAY_LINK_UNREACHABLE = 2;  // cannot connect or the stream broke; the frontend is reconnecting
 }
 
 // ---------------------------------------------------------------------------
-// 辅助进程 -> 前端
+// Helper -> frontend
 // ---------------------------------------------------------------------------
 
 message HelperMessage {
   oneof message {
-    HelperHello hello = 1;             // 流上的第一条回话
-    SceneResult scene_result = 2;      // 每个 Scene 一条
+    HelperHello hello = 1;             // first reply on the stream
+    SceneResult scene_result = 2;      // one per Scene
     CandidatePicked candidate_picked = 3;
     PageRequested page_requested = 4;
     CancelRequested cancel_requested = 5;
-    ChoicePicked choice_picked = 6;    // 鼠标点了选择卡的一项
-    SegmentPicked segment_picked = 7;  // 鼠标点了分段条的一段(流式分段输入)
-    LanePicked lane_picked = 8;        // 识别还在进行时,鼠标点了对比面板里的一路通道
+    ChoicePicked choice_picked = 6;    // the mouse picked an item in the choice card
+    SegmentPicked segment_picked = 7;  // the mouse clicked a segment in the segment bar (streaming segmented input)
+    LanePicked lane_picked = 8;        // while recognition is still running, the mouse picked a lane in the comparison panel
   }
 }
 
@@ -257,80 +257,80 @@ message HelperHello {
   HelperFeatures features = 3;
 }
 
-// 辅助进程在这个环境里能做什么。前端据此决定要不要依赖它(例如没有覆盖层能力就别收起系统候选窗)。
+// What the helper can do in this environment. The frontend decides from it whether to depend on it (for example, without overlay capability do not hide the system candidate window).
 message HelperFeatures {
-  bool overlay = 1;          // 能显示不抢焦点、置顶的覆盖层窗口
-  bool caret_follow = 2;     // 能按 Placement.caret 摆放
-  bool mouse_pick = 3;       // 选择卡能被鼠标点选:选择卡弹出期间窗口接收鼠标,点选经 ChoicePicked 送回;对比面板(通道视图)里有文字的通道也能点,经 LanePicked 送回。候选卡仍是点击穿透,不能点
-  bool animation = 4;        // 动画可用(减弱动效时仍为真,只是不播)
-  // 辅助进程自己能找到系统候选窗(输入法框架弹出的那一个)在屏幕上的位置,并把卡片摆在那里;
-  // 之后由它(而不是前端)让系统候选窗不可见。用于 Wayland:前端拿不到全局光标坐标,但合成器知道系统候选窗在哪
-  // (KDE 上辅助进程经 KWin 脚本拿到)。
-  // 为真时前端在 Wayland 下也发候选卡片,Placement 的 caret_known 为假;**前端必须继续照常画系统预编辑和候选窗**
-  // (合成器要看到它才能定位),不得因为 SHOWN 而收起;辅助进程在定位成功后自己把系统候选窗变透明,
-  // 辅助进程消失或停止回话时系统候选窗自动恢复可见。找不到位置时回 FAILED(DISPLAY_FAILURE_CARET_UNKNOWN)。
+  bool overlay = 1;          // can show an always-on-top overlay window that does not take focus
+  bool caret_follow = 2;     // can place the panel according to Placement.caret
+  bool mouse_pick = 3;       // the choice card can be picked by mouse: while it is shown, the window receives the mouse, and picks are sent back via ChoicePicked; lanes with text in the comparison panel (lane view) can also be picked, sent back via LanePicked. The candidate card remains click-through and cannot be picked
+  bool animation = 4;        // animation available (still true when reduce motion is set; it just does not play)
+  // The helper can itself find the position on screen of the system candidate window (the one the input method framework pops up) and place the card there;
+  // afterwards it (not the frontend) makes the system candidate window invisible. Used for Wayland: the frontend cannot get global caret coordinates, but the compositor knows where the system candidate window is
+  // (on KDE the helper gets it via a KWin script).
+  // When true, the frontend also sends candidate cards under Wayland, with Placement.caret_known false; **the frontend must keep drawing the system preedit and candidate window as usual**
+  // (the compositor needs to see it to locate it) and must not hide it because of SHOWN; after locating succeeds, the helper makes the system candidate window transparent itself,
+  // and when the helper disappears or stops replying, the system candidate window automatically becomes visible again. If the position cannot be found, it replies FAILED (DISPLAY_FAILURE_CARET_UNKNOWN).
   bool locates_system_popup = 5;
-  bool toolbar = 6;          // 能显示悬浮工具栏(处理 Toolbar)
-  bool settings_panel = 7;   // 能显示设置面板(处理 OpenSettings)
-  bool tray = 8;             // 能在系统托盘里显示服务状态(处理 ServiceOverview)。被用户关掉(PINSHUO_UI_TRAY=off)时为假;桌面没有托盘时辅助进程不画图标,这里仍为真
-  // 候选卡带分段条时能被鼠标点选:点一段发 SegmentPicked,点一个候选发 CandidatePicked。窗口只在卡片带分段条时接收鼠标,
-  // 并保持"不接受键盘焦点"(与选择卡的点选相同),所以不会把应用的输入焦点抢走。
+  bool toolbar = 6;          // can show the floating toolbar (handles Toolbar)
+  bool settings_panel = 7;   // can show the settings panel (handles OpenSettings)
+  bool tray = 8;             // can show service status in the system tray (handles ServiceOverview). False when the user has turned it off (PINSHUO_UI_TRAY=off); when the desktop has no tray the helper draws no icon, and this still stays true
+  // When the candidate card has a segment bar, it can be picked by mouse: clicking a segment sends SegmentPicked, clicking a candidate sends CandidatePicked. The window receives the mouse only when the card has a segment bar,
+  // and keeps "does not accept keyboard focus" (the same as picking on the choice card), so it does not take the application's input focus.
   bool segment_pick = 9;
 }
 
 message SceneResult {
-  uint64 seq = 1;              // 对应哪个 Scene
+  uint64 seq = 1;              // which Scene this is for
   DisplayState state = 2;
-  DisplayFailure failure = 3;  // state 为 FAILED 时说明原因
+  DisplayFailure failure = 3;  // when state is FAILED, the reason
 }
 
 enum DisplayState {
   DISPLAY_STATE_UNSPECIFIED = 0;
-  DISPLAY_STATE_SHOWN = 1;   // 辅助进程已显示(或正在显示)该 Scene 里所有出席的面板。前端可以收起系统候选窗
-  DISPLAY_STATE_HIDDEN = 2;  // 该 Scene 没有任何面板,辅助进程已收起
-  DISPLAY_STATE_FAILED = 3;  // 没能显示。前端必须显示系统自带候选窗
+  DISPLAY_STATE_SHOWN = 1;   // the helper has shown (or is showing) all present panels in the Scene. The frontend may hide the system candidate window
+  DISPLAY_STATE_HIDDEN = 2;  // the Scene has no panels at all; the helper has collapsed
+  DISPLAY_STATE_FAILED = 3;  // could not display. The frontend must show the system candidate window
 }
 
 enum DisplayFailure {
   DISPLAY_FAILURE_UNSPECIFIED = 0;
-  DISPLAY_FAILURE_NO_DISPLAY = 1;           // 没有可用的显示(没有图形会话)
-  DISPLAY_FAILURE_NO_OVERLAY_SUPPORT = 2;   // 这个桌面环境不支持覆盖层窗口
-  DISPLAY_FAILURE_RENDER_ERROR = 3;         // 渲染失败
-  DISPLAY_FAILURE_UNSUPPORTED_SCENE = 4;    // Scene 里有辅助进程不认识的内容
-  DISPLAY_FAILURE_CARET_UNKNOWN = 5;        // 没有光标位置,也没能找到系统候选窗的位置(locates_system_popup 模式)
+  DISPLAY_FAILURE_NO_DISPLAY = 1;           // no display available (no graphical session)
+  DISPLAY_FAILURE_NO_OVERLAY_SUPPORT = 2;   // this desktop environment does not support overlay windows
+  DISPLAY_FAILURE_RENDER_ERROR = 3;         // rendering failed
+  DISPLAY_FAILURE_UNSUPPORTED_SCENE = 4;    // the Scene contains content the helper does not recognize
+  DISPLAY_FAILURE_CARET_UNKNOWN = 5;        // no caret position, and the system candidate window position could not be found either (locates_system_popup mode)
 }
 
-// 用户用鼠标点选了候选。index_in_page 与 CandidatePage 的页内下标一致,snapshot 回传该 Scene
-// 里 CandidatePage.snapshot,前端转成 PinyinSelect 时原样带上以校验。
+// The user picked a candidate with the mouse. index_in_page matches the in-page index of CandidatePage; snapshot echoes
+// CandidatePage.snapshot from the Scene. The frontend passes it through unchanged when converting to PinyinSelect, for verification.
 message CandidatePicked {
   uint64 scene_seq = 1;
   uint32 index_in_page = 2;
   uint64 snapshot = 3;
 }
 
-// 用户用鼠标点了翻页或滚轮。前端转成 PinyinPage。
+// The user clicked page turn or the scroll wheel with the mouse. The frontend converts it to PinyinPage.
 message PageRequested {
   pinshuo.client.v1.PageDirection direction = 1;
 }
 
-// 用户用鼠标点了分段条的一段(流式分段输入)。index 是 CandidateCard.segments 的下标,scene_seq 是画着它的 Scene 的 seq。
-// 前端转成"把光标移到这一段"。
+// The user clicked a segment in the segment bar with the mouse (streaming segmented input). index is an index into CandidateCard.segments; scene_seq is the seq of the Scene displaying it.
+// The frontend converts it to "move the cursor to this segment".
 message SegmentPicked {
   uint64 scene_seq = 1;
   uint32 index = 2;
 }
 
-// 用户点了语音面板上的取消。前端转成 SpeechCancel。
+// The user clicked cancel on the voice panel. The frontend converts it to SpeechCancel.
 message CancelRequested {}
 
-// 识别还在进行时(选择卡出现之前),用户用鼠标点了对比面板里的第 `index` 路通道(0 起,与 VoicePanel.lanes 同序)。
-// 前端转成 SpeechChoose(PICK_LANE):立即选用那一路此刻的文字。
+// While recognition is still running (before the choice card appears), the user clicked the `index`-th lane in the comparison panel with the mouse (0-based, same order as VoicePanel.lanes).
+// The frontend converts it to SpeechChoose(PICK_LANE): immediately use the text that lane has at this moment.
 message LanePicked {
   uint64 scene_seq = 1;
   uint32 index = 2;
 }
 
-// 用户用鼠标点了选择卡里的一项(点击即确认)。前端转成 SpeechChoose(CONFIRM)。
+// The user picked an item in the choice card with the mouse (clicking confirms). The frontend converts it to SpeechChoose(CONFIRM).
 message ChoicePicked {
   uint64 scene_seq = 1;
   uint32 index = 2;

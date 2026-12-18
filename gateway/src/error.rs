@@ -1,26 +1,26 @@
-//! Gateway 的错误类型。
+//! Error types for the Gateway.
 
 use std::time::Duration;
 
 use crate::config::ConfigError;
 use crate::status::{Capability, StatusReason};
 
-/// 启动和取得后端句柄时的错误。
+/// Errors from starting the Gateway and getting backend handles.
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
-    /// 配置无效。
+    /// Invalid configuration.
     #[error(transparent)]
     Config(#[from] ConfigError),
 
-    /// 两个以上后端声明了同一能力。启动时报告;运行中出现时该能力不路由,状态为冲突。
-    #[error("能力「{capability}」声明冲突:后端 {backends} 都声明了它。每种能力只能由一个后端提供,请在配置里只保留一个")]
+    /// Two or more backends declare the same capability. Reported at startup; if it appears at runtime, the capability is not routed and its state is conflict.
+    #[error("capability '{capability}' conflict: backends {backends} all declare it. Each capability may be provided by only one backend; keep just one in the configuration")]
     Conflict {
         capability: Capability,
         backends: String,
     },
 
-    /// 该能力当前不可用,无法取得后端句柄。
-    #[error("能力「{capability}」不可用({reason:?}):{detail}")]
+    /// The capability is currently unavailable; no backend handle can be obtained.
+    #[error("capability '{capability}' unavailable ({reason:?}): {detail}")]
     Unavailable {
         capability: Capability,
         reason: StatusReason,
@@ -28,14 +28,14 @@ pub enum GatewayError {
     },
 }
 
-/// 带超时调用后端时的错误。
+/// Errors from calling a backend with a timeout.
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
-    /// 请求超过配置的超时仍未返回。该后端的能力已被标为不可用。
-    #[error("后端 {backend} 请求超时(超过 {after:?})")]
+    /// The request did not return within the configured timeout. The backend's capability has been marked unavailable.
+    #[error("backend {backend} request timed out (after {after:?})")]
     Timeout { backend: String, after: Duration },
 
-    /// 后端返回了 gRPC 错误。只保留状态码,不保留后端返回的文字。
-    #[error("后端 {backend} 返回 gRPC 错误 {code:?}")]
+    /// The backend returned a gRPC error. Only the status code is kept, not the text the backend returned.
+    #[error("backend {backend} returned gRPC error {code:?}")]
     Status { backend: String, code: tonic::Code },
 }

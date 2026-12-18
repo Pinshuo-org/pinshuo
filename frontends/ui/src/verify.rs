@@ -1,12 +1,12 @@
-//! 校验动画用的字词级对比:语音结束时把草稿和最终文字比一下,告诉界面哪些字被改了。
-//! 移植自台阶输入法 `scripts/taijie-voice-hud` 的 `verify_segments()`:
-//! 英文按整词比,中文逐字比(台阶装了 jieba 时中文按词比,这里不依赖分词器,逐字);
-//! 夹在两处改动之间的单个相同字当噪声并入改动;两段文字几乎没有共同点时算整段替换。
-//! 纯逻辑,不依赖 Qt。文字只在内存里,不写日志。
+//! Word and character comparison for the proofreading animation: when speech ends, compare the draft with the final text and tell the UI which characters were changed.
+//! Ported from `verify_segments()` in Taijie IME's `scripts/taijie-voice-hud`:
+//! English is compared by whole word, Chinese character by character (when Taijie has jieba installed it compares Chinese by word; this code does not depend on a tokenizer and compares per character);
+//! a single identical character between two changes is treated as noise and merged into the change; when the two texts have almost nothing in common, it counts as a whole-segment replacement.
+//! Pure logic, no Qt dependency. The text stays in memory and is not written to logs.
 
 use serde_json::{json, Value};
 
-/// 一段对比结果:相同,或被改(草稿里的部分、最终文字里的部分,任何一边可以为空)。
+/// One comparison result: unchanged, or changed (the part in the draft and the part in the final text; either side may be empty).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub same: bool,
@@ -14,21 +14,21 @@ pub struct Segment {
     pub fin: String,
 }
 
-/// 草稿和最终文字加起来超过这个字数就不逐字对比(整段替换),免得二次方的对比拖慢界面。
+/// If the draft and final text together exceed this many characters, skip per-character comparison (whole-segment replacement) so the quadratic comparison does not slow the UI.
 const MAX_TOTAL_CHARS: usize = 4000;
-/// 相同的字占两段文字总字数的比例低于它,就算整段替换。
+/// If the share of identical characters in the total of both texts is below this, it counts as a whole-segment replacement.
 const MIN_SHARED_RATIO: f64 = 0.4;
 
 fn is_han(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c) || ('\u{3400}'..='\u{4dbf}').contains(&c)
 }
 
-/// 用词写的文字(拉丁、希腊、西里尔……)里的字母和数字。中日韩和全角字符不算,它们逐字比。
+/// Letters and digits in word-based scripts (Latin, Greek, Cyrillic, ...). CJK and full-width characters do not count; they are compared character by character.
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() && (c as u32) < 0x2E80
 }
 
-/// 切成对比用的单元:一串字母数字是一个词(撇号后面跟字母时并入,如 don't),其余每个字符一个单元。
+/// Split into comparison units: a run of letters and digits is one word (an apostrophe followed by a letter is merged in, e.g. don't); every other character is one unit.
 fn tokens(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
@@ -46,8 +46,8 @@ fn tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// 两个单元序列的相同块 (a 起点, b 起点, 长度),按先后排列。
-/// 做法和 Python difflib 一样:先找最长的相同块(并列取靠前的),再对它左右两边递归。
+/// Matching blocks of two unit sequences (a start, b start, length), in order.
+/// Same approach as Python difflib: find the longest matching block first (ties take the earliest), then recurse on both sides of it.
 fn matching_blocks(a: &[String], b: &[String]) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut stack = vec![(0usize, a.len(), 0usize, b.len())];
@@ -68,10 +68,10 @@ fn matching_blocks(a: &[String], b: &[String]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-/// a[alo..ahi] 与 b[blo..bhi] 里最长的相同块;并列时取在 a 里最靠前、再在 b 里最靠前的。
+/// Longest matching block in a[alo..ahi] and b[blo..bhi]; on ties, take the one earliest in a, then earliest in b.
 fn longest_block(a: &[String], b: &[String], alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
     let (mut best_i, mut best_j, mut best_k) = (alo, blo, 0);
-    // run[j] = 以 a[i-1]、b[j-1] 结尾的相同块长度
+    // run[j] = length of the matching block ending at a[i-1] and b[j-1]
     let mut run = vec![0usize; bhi - blo + 1];
     for i in alo..ahi {
         let mut next = vec![0usize; bhi - blo + 1];
@@ -91,7 +91,7 @@ fn longest_block(a: &[String], b: &[String], alo: usize, ahi: usize, blo: usize,
     (best_i, best_j, best_k)
 }
 
-/// 草稿被校验改了什么:按阅读顺序的片段。草稿或最终文字为空,或太长,就是一整段替换。
+/// What verification changed in the draft: segments in reading order. If the draft or final text is empty, or too long, it is one whole-segment replacement.
 pub fn verify_segments(draft: &str, fin: &str) -> Vec<Segment> {
     let whole = || vec![Segment { same: false, draft: draft.to_string(), fin: fin.to_string() }];
     let total = draft.chars().count() + fin.chars().count();
@@ -106,7 +106,7 @@ pub fn verify_segments(draft: &str, fin: &str) -> Vec<Segment> {
         return whole();
     }
 
-    // 相同块之间的空隙是改动。
+    // Gaps between matching blocks are changes.
     let mut raw: Vec<Segment> = Vec::new();
     let (mut ai, mut bi) = (0, 0);
     let join = |t: &[String]| t.concat();
@@ -121,7 +121,7 @@ pub fn verify_segments(draft: &str, fin: &str) -> Vec<Segment> {
         bi = j + k;
     }
 
-    // 夹在两处改动之间的单个相同字是噪声,并入改动;相邻的改动合成一段。
+    // A single identical character between two changes is noise and is merged into the change; adjacent changes are combined into one segment.
     let mut merged: Vec<Segment> = Vec::new();
     for (idx, seg) in raw.iter().enumerate() {
         let mut seg = seg.clone();
@@ -142,12 +142,12 @@ pub fn verify_segments(draft: &str, fin: &str) -> Vec<Segment> {
     merged
 }
 
-/// 改动的段数(界面的标题"已校正 N 处")。
+/// Number of changed segments, shown as the "corrected N" count in the UI title.
 pub fn change_count(segments: &[Segment]) -> usize {
     segments.iter().filter(|s| !s.same).count()
 }
 
-/// 界面用的 JSON:`[["eq"|"chg", 草稿部分, 最终部分], ...]`,和台阶的格式一样。
+/// JSON for the UI: `[["eq"|"chg", draft part, final part], ...]`, same format as Taijie.
 pub fn segments_json(segments: &[Segment]) -> String {
     let rows: Vec<Value> = segments.iter().map(|s| json!([if s.same { "eq" } else { "chg" }, s.draft, s.fin])).collect();
     Value::Array(rows).to_string()
@@ -161,7 +161,7 @@ mod tests {
         segs.iter().map(|s| (if s.same { "eq" } else { "chg" }, s.draft.as_str(), s.fin.as_str())).collect()
     }
 
-    // 下面两个用例来自台阶的 tests/dual-speech.test.py。
+    // The two cases below come from Taijie's tests/dual-speech.test.py.
     #[test]
     fn english_is_compared_by_word_and_chinese_by_character() {
         let segs = verify_segments("please open the hegic code project", "please open the HagiCode project");
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn a_wrong_trailing_character_is_one_change() {
-        // 台阶装了分词器时整词替换("服物"→"服务");没有分词器就逐字,只换最后一个字。
+        // With a tokenizer installed, Taijie replaces the whole word; without one it compares per character and only replaces the last character.
         let segs = verify_segments("语音识别服物", "语音识别服务");
         assert_eq!(rows(&segs), vec![("eq", "语音识别服", "语音识别服"), ("chg", "物", "务")]);
         assert_eq!(change_count(&segs), 1);
@@ -193,9 +193,9 @@ mod tests {
 
     #[test]
     fn a_lone_matching_character_between_two_edits_is_folded_into_them() {
-        // 我[想]用 -> 我[要]用 之间只隔一个相同的"用"字:改动 想→要 与 末尾改动之间的单字并入。
+        // Only one identical character sits between the first change and the trailing change, so it is merged in.
         let segs = verify_segments("甲乙丙丁戊己庚辛", "甲X丙Y戊Z庚辛");
-        // 乙→X、丁→Y、己→Z 之间夹着单个相同的"丙""戊",都并入同一段改动。
+        // The identical single characters between the changes are merged into one change.
         assert_eq!(rows(&segs), vec![("eq", "甲", "甲"), ("chg", "乙丙丁戊己", "X丙Y戊Z"), ("eq", "庚辛", "庚辛")]);
     }
 

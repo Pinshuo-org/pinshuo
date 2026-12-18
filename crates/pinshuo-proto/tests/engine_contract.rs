@@ -1,11 +1,11 @@
-//! 引擎协议(`pinshuo.engine.v1`)的契约测试。
+//! Contract tests for the engine protocol (`pinshuo.engine.v1`).
 //!
-//! 两部分:
-//! 1. 冻结清单检查:`protocol/engine/engine.proto` 里的服务、RPC、消息字段、枚举值,
-//!    必须与下面写死的清单一致。允许新增;删除、改名、改号、改类型都会失败。
-//!    改动已冻结的条目时,要新建协议版本(v2),不能在 v1 里改。
-//! 2. 进程内往返:起一个假服务,经本机回环 gRPC 调能力声明、一次拼音按键、
-//!    一次语音按下和松开,断言请求和响应的字段无损。
+//! Two parts:
+//! 1. Frozen-list check: the services, RPCs, message fields and enum values in `protocol/engine/engine.proto`,
+//!    must match the list hard-coded below. Additions are allowed; deletions, renames, renumbering and type changes all fail.
+//!    To change a frozen entry, create a new protocol version (v2); do not change v1.
+//! 2. In-process round trip: start a fake service, and over local loopback gRPC call the capability declaration, one pinyin keypress,
+//!    one voice press and release, and assert that the request and response fields survive losslessly.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -34,13 +34,13 @@ use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
 // ---------------------------------------------------------------------------
-// 冻结清单。新增条目允许;这里列出的条目不得删除、改名、改号或改类型。
+// Frozen list. Additions are allowed; entries listed here must not be deleted, renamed, renumbered or retyped.
 // ---------------------------------------------------------------------------
 
 const PACKAGE: &str = "pinshuo.engine.v1";
 const SERVICE: &str = "EngineService";
 
-/// (方法名, 请求消息, 响应消息)
+/// (method name, request message, response message)
 const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("GetCapabilities", "GetCapabilitiesRequest", "GetCapabilitiesResponse"),
     ("GetHealth", "GetHealthRequest", "GetHealthResponse"),
@@ -54,7 +54,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
     ("SpeechLevel", "SpeechLevelRequest", "SpeechLevelResponse"),
     ("SetVocabulary", "SetVocabularyRequest", "SetVocabularyResponse"),
-    // 决策 0045:双向流,请求和响应都是流。
+    // Decision 0045: bidirectional stream; both request and response are streams.
     ("SpeechAudio", "SpeechAudioIn", "SpeechAudioOut"),
 ];
 
@@ -104,7 +104,7 @@ const FROZEN_MESSAGES: &[&str] = &[
     "EngineError",
 ];
 
-/// (消息, 字段名, 字段号, 类型)。类型为标量名、消息或枚举名;repeated 前缀 "repeated "。
+/// (message, field name, field number, type). The type is a scalar name, a message or an enum name; the repeated prefix is "repeated ".
 const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("ProtocolVersion", "major", 1, "uint32"),
     ("ProtocolVersion", "minor", 2, "uint32"),
@@ -188,7 +188,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("EngineError", "message", 2, "string"),
 ];
 
-/// (枚举, 值名, 值号)
+/// (enum, value name, value number)
 const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("HealthState", "HEALTH_STATE_UNSPECIFIED", 0),
     ("HealthState", "HEALTH_STATE_READY", 1),
@@ -226,18 +226,18 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// 描述符辅助函数
+// Descriptor helper functions
 // ---------------------------------------------------------------------------
 
 fn engine_file() -> FileDescriptorProto {
-    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet 可以解码");
+    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("FileDescriptorSet can be decoded");
     set.file
         .into_iter()
         .find(|f| f.package.as_deref() == Some(PACKAGE))
-        .expect("描述符中有 pinshuo.engine.v1 文件")
+        .expect("the descriptor has the pinshuo.engine.v1 file")
 }
 
-/// 取类型名的最后一段,例如 ".pinshuo.engine.v1.Modifiers" -> "Modifiers"。
+/// Takes the last segment of a type name, e.g. ".pinshuo.engine.v1.Modifiers" -> "Modifiers".
 fn short(full: &str) -> &str {
     full.rsplit('.').next().unwrap_or(full)
 }
@@ -247,7 +247,7 @@ fn describe_field(field: &FieldDescriptorProto) -> String {
         Some(name) => short(name).to_string(),
         None => {
             let t = field_descriptor_proto::Type::try_from(field.r#type.unwrap_or(0))
-                .expect("标量类型已知");
+                .expect("scalar type is known");
             t.as_str_name().trim_start_matches("TYPE_").to_lowercase()
         }
     };
@@ -275,13 +275,13 @@ fn enums_by_name(file: &FileDescriptorProto) -> std::collections::HashMap<&str, 
 fn assert_no_problems(problems: Vec<String>, what: &str) {
     assert!(
         problems.is_empty(),
-        "{what} 与冻结清单不一致(删除、改名、改号或改类型都不允许):\n{}",
+        "{what} does not match the frozen list (deleting, renaming, renumbering or changing a type is not allowed):\n{}",
         problems.join("\n")
     );
 }
 
 // ---------------------------------------------------------------------------
-// 契约检查
+// Contract checks
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -291,27 +291,27 @@ fn service_and_rpc_names_are_frozen() {
         .service
         .iter()
         .find(|s| s.name.as_deref() == Some(SERVICE))
-        .expect("服务 EngineService 存在");
+        .expect("service EngineService exists");
 
     let mut problems = Vec::new();
     for (method, input, output) in FROZEN_RPCS {
         match service.method.iter().find(|m| m.name.as_deref() == Some(method)) {
-            None => problems.push(format!("RPC 缺失: {SERVICE}.{method}")),
+            None => problems.push(format!("RPC missing: {SERVICE}.{method}")),
             Some(m) => {
                 let got_in = m.input_type.as_deref().map(short).unwrap_or("");
                 let got_out = m.output_type.as_deref().map(short).unwrap_or("");
                 if got_in != *input || got_out != *output {
                     problems.push(format!(
-                        "RPC 签名改变: {SERVICE}.{method} 应为 ({input}) -> {output},实际 ({got_in}) -> {got_out}"
+                        "RPC signature changed: {SERVICE}.{method} should be ({input}) -> {output}, actual ({got_in}) -> {got_out}"
                     ));
                 }
             }
         }
     }
-    assert_no_problems(problems, "服务与 RPC");
+    assert_no_problems(problems, "service and RPCs");
 }
 
-/// 决策 0045:SpeechAudio 是双向流;其余 RPC 都是一元的。
+/// Decision 0045: SpeechAudio is a bidirectional stream; all other RPCs are unary.
 #[test]
 fn speech_audio_is_the_only_streaming_rpc() {
     let file = engine_file();
@@ -319,12 +319,12 @@ fn speech_audio_is_the_only_streaming_rpc() {
         .service
         .iter()
         .find(|s| s.name.as_deref() == Some(SERVICE))
-        .expect("服务 EngineService 存在");
+        .expect("service EngineService exists");
     for m in &service.method {
         let name = m.name.as_deref().unwrap_or("");
         let streaming = (m.client_streaming(), m.server_streaming());
         let want = if name == "SpeechAudio" { (true, true) } else { (false, false) };
-        assert_eq!(streaming, want, "{name} 的流式属性(客户端流, 服务端流)");
+        assert_eq!(streaming, want, "{name} streaming property (client stream, server stream)");
     }
 }
 
@@ -340,31 +340,31 @@ fn frozen_messages_are_kept() {
     let mut problems: Vec<String> = FROZEN_MESSAGES
         .iter()
         .filter(|name| !messages.contains_key(*name))
-        .map(|name| format!("消息缺失或改名: {name}"))
+        .map(|name| format!("message missing or renamed: {name}"))
         .collect();
 
     for (msg, field, number, ty) in FROZEN_FIELDS {
         let Some(message) = messages.get(msg) else {
-            problems.push(format!("消息缺失: {msg}"));
+            problems.push(format!("message missing: {msg}"));
             continue;
         };
         match message.field.iter().find(|f| f.name.as_deref() == Some(field)) {
-            None => problems.push(format!("字段缺失或改名: {msg}.{field}")),
+            None => problems.push(format!("field missing or renamed: {msg}.{field}")),
             Some(f) => {
                 if f.number != Some(*number) {
                     problems.push(format!(
-                        "字段号改变: {msg}.{field} 应为 {number},实际 {:?}",
+                        "field number changed: {msg}.{field} should be {number}, actual {:?}",
                         f.number
                     ));
                 }
                 let actual = describe_field(f);
                 if actual != *ty {
-                    problems.push(format!("字段类型改变: {msg}.{field} 应为 {ty},实际 {actual}"));
+                    problems.push(format!("field type changed: {msg}.{field} should be {ty}, actual {actual}"));
                 }
             }
         }
     }
-    assert_no_problems(problems, "消息与字段");
+    assert_no_problems(problems, "messages and fields");
 }
 
 #[test]
@@ -374,19 +374,19 @@ fn frozen_enum_values_are_kept() {
     let mut problems = Vec::new();
     for (enum_name, value, number) in FROZEN_ENUM_VALUES {
         let Some(e) = enums.get(enum_name) else {
-            problems.push(format!("枚举缺失: {enum_name}"));
+            problems.push(format!("enum missing: {enum_name}"));
             continue;
         };
         match e.value.iter().find(|v| v.name.as_deref() == Some(value)) {
-            None => problems.push(format!("枚举值缺失或改名: {enum_name}.{value}")),
+            None => problems.push(format!("enum value missing or renamed: {enum_name}.{value}")),
             Some(v) if v.number != Some(*number) => problems.push(format!(
-                "枚举值号改变: {enum_name}.{value} 应为 {number},实际 {:?}",
+                "enum value number changed: {enum_name}.{value} should be {number}, actual {:?}",
                 v.number
             )),
             Some(_) => {}
         }
     }
-    assert_no_problems(problems, "枚举");
+    assert_no_problems(problems, "enums");
 }
 
 #[test]
@@ -396,17 +396,17 @@ fn every_enum_zero_value_is_unspecified() {
     for e in &file.enum_type {
         let name = e.name.as_deref().unwrap_or("?");
         match e.value.iter().find(|v| v.number == Some(0)) {
-            None => problems.push(format!("枚举 {name} 没有 0 值")),
+            None => problems.push(format!("enum {name} has no 0 value")),
             Some(v) => {
                 let value = v.name.as_deref().unwrap_or("");
                 if !value.ends_with("_UNSPECIFIED") {
-                    problems.push(format!("枚举 {name} 的 0 值是 {value},应为 *_UNSPECIFIED"));
+                    problems.push(format!("enum {name}'s 0 value is {value}, should be *_UNSPECIFIED"));
                 }
             }
         }
     }
-    assert!(!file.enum_type.is_empty(), "协议里应有枚举");
-    assert!(problems.is_empty(), "0 值约定被破坏:\n{}", problems.join("\n"));
+    assert!(!file.enum_type.is_empty(), "the protocol should contain enums");
+    assert!(problems.is_empty(), "0-value convention broken:\n{}", problems.join("\n"));
 }
 
 #[test]
@@ -419,15 +419,15 @@ fn no_field_number_is_duplicated_within_a_message() {
         for f in &m.field {
             let number = f.number.unwrap_or(0);
             if !seen.insert(number) {
-                problems.push(format!("消息 {name} 的字段号 {number} 重复"));
+                problems.push(format!("field number {number} of message {name} is duplicated"));
             }
-            // 19000 到 19999 为 protobuf 实现保留。
+            // 19000 to 19999 are reserved for the protobuf implementation.
             if (19000..=19999).contains(&number) || number < 1 {
-                problems.push(format!("消息 {name} 的字段号 {number} 不可用"));
+                problems.push(format!("field number {number} of message {name} is unusable"));
             }
         }
     }
-    assert!(problems.is_empty(), "字段号问题:\n{}", problems.join("\n"));
+    assert!(problems.is_empty(), "field number problems:\n{}", problems.join("\n"));
 }
 
 #[test]
@@ -435,22 +435,22 @@ fn capabilities_are_features_not_an_enum() {
     let file = engine_file();
     assert!(
         !enums_by_name(&file).contains_key("Capability"),
-        "拼音和语音是注解里的特性,不再有能力枚举"
+        "pinyin and voice are features in annotations; there is no capability enumeration anymore"
     );
     let response = messages_by_name(&file)["GetCapabilitiesResponse"].clone();
     let names: HashSet<&str> = response.field.iter().filter_map(|f| f.name.as_deref()).collect();
     assert_eq!(
         names,
         HashSet::from(["protocol", "engine_id", "engine_version", "labels", "annotations"]),
-        "新能力放进注解,不新增 GetCapabilitiesResponse 字段"
+        "new capabilities go into annotations, not new GetCapabilitiesResponse fields"
     );
 }
 
 // ---------------------------------------------------------------------------
-// 进程内 gRPC 往返
+// In-process gRPC round trip
 // ---------------------------------------------------------------------------
 
-/// 测试用假引擎:记录收到的请求,并把请求里的字段回显到响应里。
+/// Fake engine for tests: records the requests it receives, and echoes the request fields back in the response.
 #[derive(Default)]
 struct CallLog {
     pinyin_keys: Mutex<Vec<PinyinKeyRequest>>,
@@ -474,14 +474,14 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<pinshuo_proto::engine::PinyinCandidatesRequest>,
     ) -> Result<Response<pinshuo_proto::engine::PinyinCandidatesResponse>, Status> {
-        Err(Status::unimplemented("后端未声明读深能力"))
+        Err(Status::unimplemented("backend did not declare the candidate depth capability"))
     }
 
     async fn set_vocabulary(
         &self,
         _request: Request<pinshuo_proto::engine::SetVocabularyRequest>,
     ) -> Result<Response<pinshuo_proto::engine::SetVocabularyResponse>, Status> {
-        Err(Status::unimplemented("后端没有声明词表能力"))
+        Err(Status::unimplemented("backend did not declare the vocabulary capability"))
     }
 
     async fn get_capabilities(
@@ -505,7 +505,7 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<GetHealthRequest>,
     ) -> Result<Response<GetHealthResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 GetHealth"))
+        Err(Status::unimplemented("the round-trip test does not call GetHealth"))
     }
 
     async fn pinyin_key(
@@ -515,12 +515,12 @@ impl EngineService for FakeEngine {
         let req = request.into_inner();
         self.log.pinyin_keys.lock().unwrap().push(req.clone());
 
-        // 约定的会话标识,用来触发占用冲突的错误分支。
+        // Agreed session ID, used to trigger the occupancy-conflict error branch.
         if req.session_id == "held-by-speech" {
             return Ok(Response::new(PinyinKeyResponse {
                 outcome: Some(pinyin_key_response::Outcome::Error(engine_error(
                     ErrorCode::EngineHeldBySpeech,
-                    "引擎正被语音会话占用",
+                    "engine is occupied by a voice session",
                 ))),
             }));
         }
@@ -528,7 +528,7 @@ impl EngineService for FakeEngine {
             return Ok(Response::new(PinyinKeyResponse {
                 outcome: Some(pinyin_key_response::Outcome::Error(engine_error(
                     ErrorCode::InvalidRequest,
-                    "缺少按键",
+                    "missing key",
                 ))),
             }));
         };
@@ -561,14 +561,14 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<PinyinSelectRequest>,
     ) -> Result<Response<PinyinSelectResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinSelect"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinSelect"))
     }
 
     async fn pinyin_reset(
         &self,
         _request: Request<PinyinResetRequest>,
     ) -> Result<Response<PinyinResetResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 PinyinReset"))
+        Err(Status::unimplemented("the round-trip test does not call PinyinReset"))
     }
 
     async fn speech_press(
@@ -614,7 +614,7 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<SpeechAckRequest>,
     ) -> Result<Response<SpeechAckResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 SpeechAck"))
+        Err(Status::unimplemented("the round-trip test does not call SpeechAck"))
     }
 
     type SpeechAudioStream = pinshuo_proto::NoSpeechAudio;
@@ -641,15 +641,15 @@ impl EngineService for FakeEngine {
         &self,
         _request: Request<SpeechCancelRequest>,
     ) -> Result<Response<SpeechCancelResponse>, Status> {
-        Err(Status::unimplemented("往返测试不调用 SpeechCancel"))
+        Err(Status::unimplemented("the round-trip test does not call SpeechCancel"))
     }
 }
 
 #[tokio::test]
 async fn loopback_grpc_round_trip_keeps_fields() {
     let log = Arc::new(CallLog::default());
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定回环端口");
-    let addr = listener.local_addr().expect("本地地址");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback port");
+    let addr = listener.local_addr().expect("local address");
     let server = tokio::spawn(
         Server::builder()
             .add_service(EngineServiceServer::new(FakeEngine { log: log.clone() }))
@@ -658,31 +658,31 @@ async fn loopback_grpc_round_trip_keeps_fields() {
 
     let mut client = EngineServiceClient::connect(format!("http://{addr}"))
         .await
-        .expect("连接假引擎");
+        .expect("connect to fake engine");
 
-    // 能力声明
+    // Capability declaration
     let caps = client
         .get_capabilities(GetCapabilitiesRequest {})
         .await
         .expect("GetCapabilities")
         .into_inner();
-    let protocol = caps.protocol.expect("声明带协议版本");
+    let protocol = caps.protocol.expect("declaration carries protocol version");
     assert_eq!((protocol.major, protocol.minor), (ENGINE_PROTOCOL_MAJOR, ENGINE_PROTOCOL_MINOR));
     assert_eq!(
         caps.capabilities(),
         vec![Capability::Pinyin, Capability::Speech],
-        "一个后端同时声明拼音与语音"
+        "one backend declares both pinyin and voice"
     );
-    assert!(caps.feature_enabled(feature::EXCLUSIVE), "拼音与语音共用引擎,必须声明互斥");
-    assert!(caps.feature_enabled(feature::SPEECH_LEVEL), "特性声明无损");
-    assert!(!caps.feature_enabled(feature::CANDIDATE_DEPTH), "没声明的特性读出来是没有");
-    assert_eq!(caps.annotations["vendor.example.com/note"], "kept", "自定义注解无损");
+    assert!(caps.feature_enabled(feature::EXCLUSIVE), "pinyin and voice share the engine, so exclusivity must be declared");
+    assert!(caps.feature_enabled(feature::SPEECH_LEVEL), "feature declaration survives losslessly");
+    assert!(!caps.feature_enabled(feature::CANDIDATE_DEPTH), "a feature that was not declared reads back as absent");
+    assert_eq!(caps.annotations["vendor.example.com/note"], "kept", "custom annotation survives losslessly");
     assert_eq!(caps.labels[label::KIND], "fake");
     assert_eq!(caps.engine_version, "1.2.3");
-    assert_eq!(caps.validate(), vec![], "声明符合规范");
+    assert_eq!(caps.validate(), vec![], "declaration conforms to the spec");
     assert_eq!(caps.engine_id, "fake-engine");
 
-    // 一次拼音按键:请求带修饰键和自定义页大小,响应带候选和快照。
+    // One pinyin keypress: the request carries modifiers and a custom page size; the response carries candidates and a snapshot.
     let sent = PinyinKeyRequest {
         session_id: "front-1".to_string(),
         key: Some(KeyEvent {
@@ -704,23 +704,23 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     let result = match reply.outcome {
         Some(pinyin_key_response::Outcome::Result(r)) => r,
-        other => panic!("期望拼音结果,实际 {other:?}"),
+        other => panic!("expected pinyin result, actual {other:?}"),
     };
     assert_eq!(result.code, PinyinCode::Composing as i32);
     assert_eq!(result.preedit, "n");
     assert_eq!(result.cursor, 1);
-    assert!(result.commit_text.is_empty(), "组词中不带提交文本");
-    let candidates = result.candidates.expect("有候选时必须带 candidates");
+    assert!(result.commit_text.is_empty(), "no commit text while composing");
+    let candidates = result.candidates.expect("candidates must be present when there are candidates");
     assert_eq!(candidates.snapshot, 7);
     assert_eq!(candidates.texts, vec!["你".to_string(), "尼".to_string()]);
-    assert_eq!(candidates.page_size, 3, "页大小按请求回显");
+    assert_eq!(candidates.page_size, 3, "page size is echoed as requested");
     assert_eq!(
         log.pinyin_keys.lock().unwrap().as_slice(),
         std::slice::from_ref(&sent),
-        "假引擎收到的请求与发出的一致"
+        "the request received by the fake engine matches the one sent"
     );
 
-    // 占用冲突:拼音会话遇到语音占用,返回明确的错误码而不是结果。
+    // Occupancy conflict: a pinyin session meets a voice occupancy, and returns an explicit error code rather than a result.
     let busy = client
         .pinyin_key(PinyinKeyRequest {
             session_id: "held-by-speech".to_string(),
@@ -732,17 +732,17 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             more_keys: Vec::new(),
         })
         .await
-        .expect("PinyinKey 占用冲突")
+        .expect("PinyinKey occupancy conflict")
         .into_inner();
     match busy.outcome {
         Some(pinyin_key_response::Outcome::Error(e)) => {
             assert_eq!(e.code, ErrorCode::EngineHeldBySpeech as i32);
             assert!(!e.message.is_empty());
         }
-        other => panic!("期望占用错误,实际 {other:?}"),
+        other => panic!("expected occupancy error, actual {other:?}"),
     }
 
-    // 一次语音按下和松开,再轮询到草稿。
+    // One voice press and release, then poll until the draft.
     let press = client
         .speech_press(SpeechPressRequest {
             session_id: "voice-1".to_string(),
@@ -752,9 +752,9 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     assert!(
         matches!(press.outcome, Some(speech_press_response::Outcome::Result(_))),
-        "按下成功应返回结果分支"
+        "a successful press should return the result branch"
     );
-    // 录音中取输入电平:数值无损。
+    // Get the input level while recording: the value survives losslessly.
     let level = client
         .speech_level(SpeechLevelRequest {
             session_id: "voice-1".to_string(),
@@ -764,7 +764,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .into_inner();
     match level.outcome {
         Some(pinshuo_proto::engine::speech_level_response::Outcome::Result(r)) => assert_eq!(r.level, 0.625),
-        other => panic!("期望电平,实际 {other:?}"),
+        other => panic!("expected level, actual {other:?}"),
     }
     client
         .speech_release(SpeechReleaseRequest {
@@ -783,7 +783,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         Some(speech_poll_response::Outcome::Result(SpeechPollResult {
             state: Some(speech_poll_result::State::Draft(draft)),
         })) => assert_eq!(draft.text, "草稿样例"),
-        other => panic!("期望草稿,实际 {other:?}"),
+        other => panic!("expected draft, actual {other:?}"),
     }
     assert_eq!(
         log.speech.lock().unwrap().as_slice(),
@@ -793,7 +793,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             ("release", "voice-1".to_string()),
             ("poll", "voice-1".to_string()),
         ],
-        "语音调用顺序和会话标识无损"
+        "voice call order and session ID survive losslessly"
     );
 
     server.abort();

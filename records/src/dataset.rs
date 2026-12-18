@@ -1,4 +1,4 @@
-//! 读数据目录里的 `events-*.jsonl`,去重、合并更正,得到一份只读的决策集合。
+//! Reads the `events-*.jsonl` files in the data directory, de-duplicates and merges corrections, and produces a read-only set of decisions.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -11,12 +11,12 @@ use crate::model::{parse_row, Decision, Kind, Row};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Dataset {
-    /// 按时间(再按 boot_id、seq)排序的决策,更正已经合并进去。
+    /// Decisions sorted by time (then by boot_id and seq), with corrections already merged in.
     pub decisions: Vec<Decision>,
     pub files: usize,
-    /// 文件里读懂的行数(去重前,含更正和断档标记)。
+    /// Lines read from the files (before de-duplication; includes corrections and gap markers).
     pub rows: u64,
-    /// 读不懂的行数:坏 JSON、未知类型。收集服务正写着的最后半行也在这里,下次重读就好了。
+    /// Lines that could not be read: bad JSON, unknown types. The last half-written line that the collector is still writing also counts here; the next reload picks it up.
     pub skipped_lines: u64,
     pub boot_changes: u64,
     pub gaps: u64,
@@ -26,7 +26,7 @@ pub struct Dataset {
 }
 
 impl Dataset {
-    /// 从已经解析好的行建集合。先收全部决策,再合并更正(更正可能出现在目标所在文件之后的文件里)。
+    /// Builds the set from already-parsed rows. Collects all decisions first, then merges corrections (a correction may appear in a file after the one holding its target).
     pub fn from_rows(rows: impl IntoIterator<Item = Row>) -> Self {
         let mut set = Dataset::default();
         let mut index: HashMap<(String, u64), usize> = HashMap::new();
@@ -35,7 +35,7 @@ impl Dataset {
             set.rows += 1;
             match row {
                 Row::Decision(decision) => {
-                    // 至少一次:崩溃后最后一批会重复,同一个 (boot_id, seq) 只留第一份。
+                    // At-least-once: after a crash the last batch is replayed, so only the first copy of each (boot_id, seq) is kept.
                     if let Entry::Vacant(slot) =
                         index.entry((decision.boot_id.clone(), decision.seq))
                     {
@@ -70,7 +70,7 @@ impl Dataset {
                 } => {
                     if let Some(&at) = index.get(&(boot_id, target_seq)) {
                         let decision = &mut set.decisions[at];
-                        // 重选只发生在语音;其他类型的决策收到它就忽略,不让坏数据改了拼音的计数。
+                        // Re-choosing only happens for speech; other kinds of decision ignore it, so bad data cannot change the pinyin counts.
                         if let Kind::Speech {
                             engines: current, ..
                         } = &mut decision.kind
@@ -94,7 +94,7 @@ impl Dataset {
         set
     }
 
-    /// 读目录。目录不存在当作还没有数据(收集服务还没写过),不是错误。
+    /// Reads the directory. A missing directory counts as no data yet (the collector has not written anything), not an error.
     pub fn load(dir: &Path) -> io::Result<Self> {
         let mut skipped = 0u64;
         let mut rows = Vec::new();
@@ -102,7 +102,7 @@ impl Dataset {
         for (name, _) in &names {
             let reader = BufReader::new(File::open(dir.join(name))?);
             for line in reader.lines() {
-                // 读到一半被改动的文件按已读到的算;非 UTF-8 的行和坏 JSON 一样跳过。
+                // A file changed while being read counts what was read so far; non-UTF-8 lines are skipped, like bad JSON.
                 let Ok(line) = line else {
                     skipped += 1;
                     continue;
@@ -127,7 +127,7 @@ impl Dataset {
     }
 }
 
-/// 事件文件名和大小加修改时间,按文件名排序。数据变了没有:比较两次的结果就知道。
+/// Event file names, sizes and modification times, sorted by file name. To tell whether the data changed, compare two results.
 pub type Fingerprint = Vec<(String, u64, Option<SystemTime>)>;
 
 pub fn event_files(dir: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {

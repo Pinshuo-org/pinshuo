@@ -1,17 +1,17 @@
-//! 引擎定时重启(决策 0051)。
+//! Scheduled engine restarts (decision 0051).
 //!
-//! 用户在设置面板里定固定时刻,面板只写配置目录里的两个文件(决策 0043);Gateway 只读挂载那个目录(`settings_dir`),
-//! 到点后经各引擎容器里的监督程序(`tools/pinshuo-init`)的控制 socket `<id>.ctl` 让它只重启引擎进程、不重建容器。
+//! The user sets fixed times in the settings panel; the panel only writes two files in the config directory (decision 0043). The Gateway mounts that directory read-only (`settings_dir`),
+//! and at a set time it restarts only the engine process, not the container, through the control socket `<id>.ctl` of the supervisor (`tools/pinshuo-init`) in each engine container.
 //!
-//! - `engine-restart-times`:逗号或空白分隔的 `H:MM` / `HH:MM`(本地时间),最多 4 个;没有文件或是空的 = 关闭。
-//! - `engine-restart-engines`:引擎 id 列表;空 = 所有有控制 socket 的引擎。
+//! - `engine-restart-times`: `H:MM` / `HH:MM` separated by commas or whitespace (local time), up to 4; no file or an empty file = off.
+//! - `engine-restart-engines`: list of engine ids; empty = all engines that have a control socket.
 //!
-//! 约定:
-//! - 文件每个周期重读,读不懂的项跳过,读不了就当关闭;改了不用重启 Gateway。
-//! - 一个时刻一天只触发一次;Gateway 在那一刻不在运行不补跑。
-//! - 逐个重启:一个引擎的健康检查恢复(最多等 60 秒)后才重启下一个,不会让同类引擎同时不可用。
-//! - 没有控制 socket 的引擎(旧镜像、还没接入监督程序)不参与。
-//! - 日志只记引擎 id 和结果。
+//! Conventions:
+//! - The files are re-read every cycle; unreadable items are skipped, and an unreadable file counts as off. Changes take effect without restarting the Gateway.
+//! - A time fires only once per day; if the Gateway is not running at that moment, it is not run later.
+//! - Restarts happen one engine at a time: the next engine is restarted only after the previous one's health check has recovered (waiting up to 60 seconds), so engines of the same kind are never unavailable together.
+//! - Engines without a control socket (old images, not yet attached to a supervisor) do not take part.
+//! - Logs record only engine ids and results.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,11 +20,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 pub(crate) const MAX_TIMES: usize = 4;
-/// 检查是否到点的周期。一个时刻持续一整分钟,10 秒一次不会漏。
+/// Period for checking whether a time has come. A time lasts a whole minute, so checking every 10 seconds never misses it.
 const TICK: Duration = Duration::from_secs(10);
-/// 等一个引擎重启的最长时间:监督程序先等引擎停下(缺省宽限 10 秒),再拉起。
+/// Maximum time to wait for an engine to restart: the supervisor first waits for the engine to stop (default grace 10 seconds), then starts it.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(60);
-/// 重启后等引擎的健康检查恢复的最长时间。
+/// Maximum time to wait, after a restart, for the engine's health check to recover.
 const RECOVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) const TIMES_FILE: &str = "engine-restart-times";
@@ -32,13 +32,13 @@ pub(crate) const ENGINES_FILE: &str = "engine-restart-engines";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Schedule {
-    /// 一天里的第几分钟(0..1440),升序、去重。
+    /// Minute of the day (0..1440), ascending, de-duplicated.
     pub times: Vec<u16>,
-    /// 空 = 全部有控制 socket 的引擎。
+    /// Empty = all engines that have a control socket.
     pub engines: Vec<String>,
 }
 
-/// 读时刻表:`H:MM` 或 `HH:MM`,逗号或空白分隔。读不懂的项跳过;最多 [`MAX_TIMES`] 个。
+/// Reads the time table: `H:MM` or `HH:MM`, separated by commas or whitespace. Unreadable items are skipped; at most [`MAX_TIMES`].
 pub(crate) fn parse_times(text: &str) -> Vec<u16> {
     let mut times: Vec<u16> = text
         .split(|c: char| c == ',' || c.is_whitespace())
@@ -64,7 +64,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// 引擎 id 列表:逗号、加号或空白分隔;不合法的 id 跳过,重复的只留一个。
+/// Engine id list: separated by commas, plus signs or whitespace; invalid ids are skipped, and duplicates are kept once.
 pub(crate) fn parse_engines(text: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for item in text.split(|c: char| c == ',' || c == '+' || c.is_whitespace()) {
@@ -75,7 +75,7 @@ pub(crate) fn parse_engines(text: &str) -> Vec<String> {
     ids
 }
 
-/// 读设置目录里的两个文件。文件不存在或读不了都按"没有设置"。
+/// Reads the two files in the settings directory. A file that does not exist or cannot be read counts as "no setting".
 pub(crate) fn read_schedule(dir: &Path) -> Schedule {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     Schedule {
@@ -84,16 +84,16 @@ pub(crate) fn read_schedule(dir: &Path) -> Schedule {
     }
 }
 
-/// 本地时间里的"哪一天、一天里的第几分钟"。`day` 只用来区分不同的日子。
+/// The local time as "which day, and which minute of the day". `day` is used only to tell different days apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LocalMinute {
     pub day: i64,
     pub minute: u16,
 }
 
-/// 现在的本地时间。时区由容器的 `/etc/localtime` 决定(编排给 Gateway 加 `--tz=local`),夏令时由系统处理。
+/// The current local time. The time zone is decided by the container's `/etc/localtime` (the orchestration passes `--tz=local` to the Gateway); daylight saving is handled by the system.
 pub(crate) fn local_now() -> LocalMinute {
-    // SAFETY: time 的参数可以是空指针;localtime_r 写入我们给的 tm,不用静态缓冲。
+    // SAFETY: time's argument may be a null pointer; localtime_r writes into the tm we pass and uses no static buffer.
     let (year, yday, hour, minute) = unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -111,7 +111,7 @@ pub(crate) fn local_now() -> LocalMinute {
     }
 }
 
-/// 一个时刻一天只触发一次。
+/// A time fires only once per day.
 #[derive(Debug, Default)]
 pub(crate) struct Trigger {
     last: Option<(i64, u16)>,
@@ -131,7 +131,7 @@ pub(crate) fn control_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.ctl"))
 }
 
-/// 目录里有控制 socket 的引擎 id,升序。
+/// Engine ids in the directory that have a control socket, ascending.
 pub(crate) fn supervised_ids(dir: &Path) -> Vec<String> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -152,13 +152,13 @@ pub(crate) fn supervised_ids(dir: &Path) -> Vec<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ControlError {
-    /// 没有控制 socket 或连不上:引擎没有接入监督程序,或容器没在运行。
+    /// No control socket or cannot connect: the engine is not attached to a supervisor, or its container is not running.
     Unsupervised,
-    /// 监督程序回了 `err …`,或超时、读不到回复。
+    /// The supervisor replied `err …`, or timed out, or no reply could be read.
     Failed(String),
 }
 
-/// 向监督程序发一条指令,返回 `ok` 之后的内容。
+/// Sends one command to the supervisor; returns the content after `ok`.
 pub(crate) async fn control(
     path: &Path,
     command: &str,
@@ -171,19 +171,19 @@ pub(crate) async fn control(
         stream
             .write_all(format!("{command}\n").as_bytes())
             .await
-            .map_err(|e| ControlError::Failed(format!("写指令失败: {}", e.kind())))?;
+            .map_err(|e| ControlError::Failed(format!("failed to write command: {}", e.kind())))?;
         let mut reply = String::new();
         BufReader::new(stream)
             .read_line(&mut reply)
             .await
-            .map_err(|e| ControlError::Failed(format!("读回复失败: {}", e.kind())))?;
+            .map_err(|e| ControlError::Failed(format!("failed to read reply: {}", e.kind())))?;
         let reply = reply.trim();
         match reply.strip_prefix("ok") {
             Some(rest) => Ok(rest.trim().to_string()),
             None => Err(ControlError::Failed(
                 reply
                     .strip_prefix("err")
-                    .unwrap_or("没有回复")
+                    .unwrap_or("no reply")
                     .trim()
                     .to_string(),
             )),
@@ -191,15 +191,15 @@ pub(crate) async fn control(
     };
     tokio::time::timeout(timeout, attempt)
         .await
-        .unwrap_or_else(|_| Err(ControlError::Failed("超时".to_string())))
+        .unwrap_or_else(|_| Err(ControlError::Failed("timed out".to_string())))
 }
 
-/// 重启一个引擎(定时和管理服务共用)。
+/// Restarts one engine (shared by the scheduled path and the management service).
 pub(crate) async fn restart_engine(dir: &Path, id: &str) -> Result<String, ControlError> {
     control(&control_path(dir, id), "restart", RESTART_TIMEOUT).await
 }
 
-/// 到点后的一轮:按顺序逐个重启,等每个引擎恢复再下一个。`healthy(id)` 回答该引擎现在是否可用。
+/// One round after a time comes: restarts engines one at a time, in order, waiting for each to recover before the next. `healthy(id)` answers whether that engine is currently available.
 pub(crate) async fn restart_round(
     dir: &Path,
     engines: &[String],
@@ -214,8 +214,8 @@ pub(crate) async fn restart_round(
     for id in targets {
         match restart_engine(dir, &id).await {
             Ok(_) => {
-                eprintln!("定时重启:引擎 {id} 已重启");
-                // 刚重启时健康检查还留着旧结果,先让它有机会发现。
+                eprintln!("scheduled restart: engine {id} restarted");
+                // Right after a restart the health check still holds the old result; give it a chance to notice first.
                 tokio::time::sleep(Duration::from_millis(1500).min(recover_timeout)).await;
                 let deadline = tokio::time::Instant::now() + recover_timeout;
                 while !healthy(&id) && tokio::time::Instant::now() < deadline {
@@ -223,22 +223,22 @@ pub(crate) async fn restart_round(
                 }
                 if !healthy(&id) {
                     eprintln!(
-                        "定时重启:引擎 {id} 重启后 {}秒内没有恢复,继续下一个",
+                        "scheduled restart: engine {id} did not recover within {}s after restart, moving on to the next",
                         recover_timeout.as_secs()
                     );
                 }
             }
             Err(ControlError::Unsupervised) => {
-                eprintln!("定时重启:引擎 {id} 没有接入监督程序,跳过");
+                eprintln!("scheduled restart: engine {id} has no supervisor attached, skipped");
             }
             Err(ControlError::Failed(reason)) => {
-                eprintln!("定时重启:引擎 {id} 重启失败({reason})");
+                eprintln!("scheduled restart: engine {id} restart failed ({reason})");
             }
         }
     }
 }
 
-/// 后台任务:每个周期重读设置,到点就跑一轮。
+/// Background task: re-reads the settings every cycle, and runs a round when a time comes.
 pub(crate) async fn run(
     settings_dir: PathBuf,
     run_dir: PathBuf,
@@ -251,7 +251,7 @@ pub(crate) async fn run(
         if schedule.times.is_empty() || !trigger.due(&schedule, local_now()) {
             continue;
         }
-        eprintln!("定时重启:到点,开始一轮");
+        eprintln!("scheduled restart: time reached, starting a round");
         restart_round(&run_dir, &schedule.engines, &healthy, RECOVER_TIMEOUT).await;
     }
 }
@@ -279,16 +279,16 @@ mod tests {
 
     #[test]
     fn reads_what_the_settings_library_writes() {
-        // 设置面板和命令行按 pinshuo-config 的规则写文件,Gateway 按这里的规则读:两边对同一段文字要得出同一组时刻。
+        // The settings panel and the command line write files by the pinshuo-config rules, and the Gateway reads them by the rules here: for the same text both must produce the same set of times.
         use pinshuo_config::settings::find;
-        let setting = find(TIMES_FILE).expect("设置表里有它");
+        let setting = find(TIMES_FILE).expect("settings table has it");
         for input in ["4:00", "16:30, 04:00", "00:00,23:59", "09:05 21:45"] {
             let written = setting.normalize(input).unwrap();
             let read = parse_times(&written);
             assert_eq!(read, parse_times(input), "{input:?} → {written:?}");
             assert!(!read.is_empty());
         }
-        let engines = find(ENGINES_FILE).expect("设置表里有它");
+        let engines = find(ENGINES_FILE).expect("settings table has it");
         let written = engines.normalize("wanxiang + sensevoice").unwrap();
         assert_eq!(parse_engines(&written), vec!["wanxiang", "sensevoice"]);
     }
@@ -299,7 +299,7 @@ mod tests {
             parse_engines("wanxiang, sensevoice+funasr wanxiang"),
             vec!["wanxiang", "sensevoice", "funasr"]
         );
-        // 不合法的写法(含标点的)跳过,不会被拆开后留下一半。
+        // Invalid forms (containing punctuation) are skipped, so they are not split and left half-read.
         assert_eq!(parse_engines("bad id!,ok_1"), vec!["bad", "ok_1"]);
         assert!(parse_engines("").is_empty());
     }
@@ -325,10 +325,10 @@ mod tests {
         let at = |day, minute| LocalMinute { day, minute };
         assert!(!trigger.due(&schedule, at(1, 239)));
         assert!(trigger.due(&schedule, at(1, 240)));
-        // 同一分钟里的后续检查不再触发。
+        // Later checks within the same minute do not fire again.
         assert!(!trigger.due(&schedule, at(1, 240)));
         assert!(trigger.due(&schedule, at(1, 600)));
-        // 第二天同一时刻再触发;跨午夜按日子区分。
+        // The same time on the next day fires again; across midnight, days are told apart.
         assert!(trigger.due(&schedule, at(2, 240)));
         assert!(!trigger.due(&schedule, at(2, 241)));
         assert!(!trigger.due(&Schedule::default(), at(3, 240)));
@@ -340,7 +340,7 @@ mod tests {
         assert!(now.minute < 1440);
     }
 
-    /// 假监督程序:收到 restart 回 ok,把 id 记进 log;`status` 之外的指令回 err。
+    /// Fake supervisor: replies ok to restart and records the id in the log; replies err to any command other than `status`.
     fn fake_supervisor(dir: &Path, id: &str, log: Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = UnixListener::bind(control_path(dir, id)).unwrap();
@@ -407,11 +407,11 @@ mod tests {
             fake_supervisor(dir.path(), id, log.clone());
         }
         let healthy = |_: &str| true;
-        // 空列表:全部有控制 socket 的引擎,按 id 升序。
+        // Empty list: all engines that have a control socket, by ascending id.
         restart_round(dir.path(), &[], &healthy, Duration::from_millis(50)).await;
         assert_eq!(*log.lock().unwrap(), vec!["a", "b"]);
         log.lock().unwrap().clear();
-        // 指定列表:只重启列出的;没接入的(ghost)跳过,不影响后面的。
+        // Explicit list: restarts only those listed; unattached ones (ghost) are skipped without affecting the rest.
         let list = vec!["ghost".to_string(), "b".to_string()];
         restart_round(dir.path(), &list, &healthy, Duration::from_millis(50)).await;
         assert_eq!(*log.lock().unwrap(), vec!["b"]);
@@ -424,7 +424,7 @@ mod tests {
         for id in ["a", "b"] {
             fake_supervisor(dir.path(), id, log.clone());
         }
-        // a 一直不健康:等满恢复时间后才轮到 b。
+        // a stays unhealthy: only after the full recovery time is b's turn reached.
         let unhealthy = |id: &str| id != "a";
         let started = tokio::time::Instant::now();
         restart_round(dir.path(), &[], &unhealthy, Duration::from_secs(2)).await;

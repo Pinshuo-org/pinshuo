@@ -1,25 +1,25 @@
 #!/bin/bash
-# 生成上传 Launchpad PPA 用的 Debian 源码包(每个 Ubuntu 系列一个),不签名。宿主只需要 podman;容器要联网(cargo vendor)。
+# Generate the Debian source package for upload to the Launchpad PPA (one per Ubuntu series), unsigned. The host only needs podman; the container needs the network (cargo vendor).
 #
 #   packaging/deb/build-ppa-source.sh --version X.Y.Z --series "resolute ..." [--revision N] [--orig FILE]
-#                                     [--changed-by "名字 <邮箱>"] [--outdir DIR]
+#                                     [--changed-by "name <email>"] [--outdir DIR]
 #
-#   --series      目标 Ubuntu 系列的代号,空格分隔,每个系列出一份源码包,版本号是 X.Y.Z-1~<系列>N。
-#   --revision    N,同一个系列同一个版本要重传时加一(Launchpad 不收同名同版本的第二次上传),默认 1。
-#   --orig FILE   用已有的 pinshuo_X.Y.Z.orig.tar.xz,不重新生成。
-#                 同一个上游版本的 orig 必须逐字节相同,否则 Launchpad 拒收;重传(--revision 2)或补一个系列时一定要传。
-#   --changed-by  changelog 末行的维护者,默认和 debian/control 里的 Maintainer 一致。
-#   --outdir DIR  默认 packaging/dist/ppa。
+#   --series      Codenames of the target Ubuntu series, space-separated; each series gets one source package, with version X.Y.Z-1~<series>N.
+#   --revision    N; add one when re-uploading the same version for the same series (Launchpad rejects a second upload with the same name and version). Default 1.
+#   --orig FILE   Use an existing pinshuo_X.Y.Z.orig.tar.xz instead of regenerating it.
+#                 The orig for one upstream version must be byte-identical, or Launchpad rejects it; always pass it on re-upload (--revision 2) or when adding a series.
+#   --changed-by  Maintainer on the last line of the changelog; defaults to the Maintainer in debian/control.
+#   --outdir DIR  Default packaging/dist/ppa.
 #
-# 产物(都在 DIR 里):pinshuo_X.Y.Z.orig.tar.xz(源码加 vendor/),以及每个系列的
-#   pinshuo_X.Y.Z-1~<系列>N.dsc、.debian.tar.xz、_source.changes、_source.buildinfo。
-# 签名和上传用发布工具的 upload-ppa(release.yml 的 ppa 任务);在本机验证用 packaging/deb/test-ppa.sh。
+# Outputs (all in DIR): pinshuo_X.Y.Z.orig.tar.xz (source plus vendor/), and for each series
+#   pinshuo_X.Y.Z-1~<series>N.dsc, .debian.tar.xz, _source.changes, _source.buildinfo.
+# Signing and upload use upload-ppa from the release tool (the ppa job of release.yml); to verify locally, use packaging/deb/test-ppa.sh.
 #
-# 为什么和 build-deb.sh 分开:Launchpad 的构建没有网络,也不能用 rustup,所以依赖要放进源码包(vendor/),
-# Rust 只能用 Ubuntu 自己的 cargo。依赖里最高的 rust-version 是 1.92(glib),所以 Build-Depends 加 cargo (>= 1.92):
-# Ubuntu 26.04(resolute)的 cargo 是 1.93;更早的系列(24.04、25.04、25.10)没有这么新的 cargo,不要选。
-# debian/ 取自 packaging/deb/debian,只在生成的副本里改 Build-Depends 和 changelog,不改仓库里的文件
-# (build-deb.sh 在 Debian 13 上用 rustup 的 cargo,不能依赖 cargo 这个包)。
+# Why this is separate from build-deb.sh: the Launchpad build has no network and cannot use rustup, so the dependencies must be in the source package (vendor/),
+# and Rust must come from Ubuntu's own cargo. The highest rust-version among the dependencies is 1.92 (glib), so Build-Depends adds cargo (>= 1.92):
+# Ubuntu 26.04 (resolute) has cargo 1.93; older series (24.04, 25.04, 25.10) do not have a cargo this new, so do not pick them.
+# debian/ is taken from packaging/deb/debian; only the generated copy has Build-Depends and the changelog changed, the files in the repository are not changed
+# (build-deb.sh uses the cargo from rustup on Debian 13 and cannot depend on the cargo package).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -52,20 +52,20 @@ if [ -n "$orig" ]; then
 fi
 rm -f "$outdir"/pinshuo_"$version"-*
 
-# 容器用 Ubuntu 26.04:新到能用 cargo 1.93 做 cargo vendor,也能照 Launchpad 的样子解包。
+# The container uses Ubuntu 26.04: new enough to run cargo vendor with cargo 1.93, and it matches the way Launchpad unpacks the package.
 podman run --rm --network=host --security-opt label=disable \
     -v "$root:/src:ro" -v "$outdir:/out" \
     -e VERSION="$version" -e SERIES="$series" -e REVISION="$revision" -e HAVE_ORIG="${orig:+1}" -e CHANGED_BY="$changed_by" -e DEBIAN_FRONTEND=noninteractive \
     docker.io/library/ubuntu:26.04 bash -euc '
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends ca-certificates git cargo rustc dpkg-dev debhelper cmake ninja-build xz-utils >/dev/null
-        # 源码目录是只读挂载,所有者和容器里的用户不同:只对这个进程放行 git 的 safe.directory 检查。
+        # The source directory is mounted read-only and its owner differs from the user in the container: only this process is allowed past the git safe.directory check.
         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/src
         work=$(mktemp -d)
         name=pinshuo-$VERSION
 
         if [ -z "$HAVE_ORIG" ]; then
-            # 源码(git 跟踪的文件)加 cargo vendor 的结果,一起做成 orig;排序、时间戳为 0,同样的输入得到同样的 tar。
+            # Source (git-tracked files) plus the cargo vendor result, made into one orig; sorting and timestamps are zeroed, so the same input gives the same tar.
             /src/packaging/make-source.sh --version "$VERSION" --outdir "$work/mk" >/dev/null
             tar -xzf "$work/mk/$name.tar.gz" -C "$work"
             tar -xJf "$work/mk/$name-vendor.tar.xz" -C "$work/$name"
@@ -79,14 +79,14 @@ podman run --rm --network=host --security-opt label=disable \
             ver=$VERSION-1~$s$REVISION
             rm -rf "$work/$name"
             tar -xJf "/out/pinshuo_$VERSION.orig.tar.xz" -C "$work"
-            # dpkg-source 在源码目录的上一级找 orig。
+            # dpkg-source looks for the orig one level above the source directory.
             cp "/out/pinshuo_$VERSION.orig.tar.xz" "$work/"
             cp -r /src/packaging/deb/debian "$work/$name/debian"
             cd "$work/$name"
-            # Launchpad 的构建要用 Ubuntu 的 cargo:只在这份副本里加进 Build-Depends。
+            # The Launchpad build uses the Ubuntu cargo: add it to Build-Depends only in this copy.
             sed -i "s/^Build-Depends: /Build-Depends: cargo (>= 1.92),\n               /" debian/control
             grep -q "cargo (>= 1.92)" debian/control
-            # changelog 只留这一次上传的一条;目标系列写在发行版一栏。
+            # Keep only one changelog entry, the one for this upload; the target series goes in the distribution field.
             {
                 echo "pinshuo ($ver) $s; urgency=medium"
                 echo
@@ -96,7 +96,7 @@ podman run --rm --network=host --security-opt label=disable \
                 echo
                 echo " -- $maint  $(date -R -u)"
             } >debian/changelog
-            # -d:不检查构建依赖(这里只做源码包);-sa:一定带上 orig;-us -uc:不签名,由 upload-ppa 签。
+            # -d: do not check build dependencies (only the source package is made here); -sa: always include the orig; -us -uc: unsigned, signed later by upload-ppa.
             dpkg-buildpackage -S -d -sa -us -uc >"$work/build-$s.log" 2>&1 || { tail -40 "$work/build-$s.log"; exit 1; }
             cd "$work"
             cp pinshuo_"$ver".dsc pinshuo_"$ver".debian.tar.xz pinshuo_"$ver"_source.changes pinshuo_"$ver"_source.buildinfo /out/

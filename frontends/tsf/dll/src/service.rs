@@ -1,7 +1,7 @@
-//! 拼说文本服务(TIP):按键 → 代理 → 预编辑、候选窗、上屏。逻辑与 C++ 版 text-service.cpp 一一对应。
+//! Pinshuo text service (TIP): keys → proxy → preedit, candidate window, commit. The logic maps one-to-one to the C++ version's text-service.cpp.
 //!
-//! 线程模型:ThreadingModel=Apartment,所有回调都在创建它的线程上,所以用 Rc/RefCell。
-//! 借用规则:不在持有 RefCell 借用时调用 COM(编辑会话、代理请求会同步回到本对象)。
+//! Threading model: ThreadingModel=Apartment, all callbacks run on the thread that created it, so Rc/RefCell is used.
+//! Borrowing rule: do not call COM while holding a RefCell borrow (edit sessions and proxy requests synchronously come back into this object).
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -21,11 +21,11 @@ use pinshuo_symbols::is_symbol_keysym;
 use crate::text::{utf16_offset, widen};
 use crate::window::CandidateWindow;
 
-/// 组合期间轮询代理主动推来的帧的间隔。候选在后台整合的更新对延迟不敏感,80 毫秒足够,也不占 CPU。
+/// Interval for polling frames the proxy pushes unprompted during composition. Background merging updates are not latency-sensitive; 80 ms is enough and does not use much CPU.
 const PUSH_POLL_MS: u32 = 80;
 
 thread_local! {
-    /// 定时器 id → 文本服务。定时器过程是裸函数,没有闭包可带,只能按 id 找回 Core。STA:只在创建它的线程上用。
+    /// Timer id → text service. The timer procedure is a bare function with no closure to carry state, so Core can only be found by id. STA: only used on the thread that created it.
     static PUSH_POLLERS: RefCell<Vec<(usize, Weak<Core>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -34,13 +34,13 @@ unsafe extern "system" fn push_poll_proc(_hwnd: HWND, _msg: u32, id: usize, _tim
     match core {
         Some(core) => guard((), || core.poll_proxy()),
         None => {
-            let _ = KillTimer(None, id); // 文本服务已经没了:定时器自己停
+            let _ = KillTimer(None, id); // The text service is already gone: the timer stops itself
             PUSH_POLLERS.with(|p| p.borrow_mut().retain(|(i, _)| *i != id));
         }
     }
 }
 
-/// panic 不能穿出 COM 边界进到宿主应用里:每个入口都包一层。
+/// A panic must not cross the COM boundary into the host application: wrap every entry point.
 fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
 }
@@ -66,16 +66,16 @@ fn current_mods() -> u32 {
     m
 }
 
-// ---- 编辑会话:在 DoEditSession 里执行一个函数 ----
+// ---- Edit session: run a function inside DoEditSession ----
 
 type SessionFn = Box<dyn FnOnce(u32) -> Result<()>>;
 
-/// `#[implement]` 要求对象 Send + Sync,而单元线程(STA)里的对象用 Rc/RefCell 才自然。
-/// 这个包装只在一种前提下成立:对象只在创建它的线程上被调用。注册表里 ThreadingModel=Apartment,
-/// COM 因此保证接口调用都落在那个线程;编辑会话(同步和异步)也由 TSF 在同一线程上回调。
-/// 对象若被塞进别的线程的指针(例如自己 CoMarshal 出去),这个假设就不成立,所以不要那样做。
+/// `#[implement]` requires the object to be Send + Sync, and for an object living in a single-threaded apartment (STA), Rc/RefCell is natural.
+/// This wrapper only holds under one precondition: the object is only called on the thread that created it. The registry has ThreadingModel=Apartment,
+/// so COM guarantees interface calls land on that thread; edit sessions (sync and async) are also called back by TSF on the same thread.
+/// If the object is handed to another thread via a pointer (e.g. marshalled out via CoMarshal), this assumption breaks, so do not do that.
 struct Sta<T>(T);
-// SAFETY: 见上。
+// SAFETY: see above.
 unsafe impl<T> Send for Sta<T> {}
 unsafe impl<T> Sync for Sta<T> {}
 impl<T> std::ops::Deref for Sta<T> {
@@ -108,14 +108,14 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
-// ---- 文本服务的状态与逻辑 ----
+// ---- Text service state and logic ----
 
 struct Core {
     thread_mgr: RefCell<Option<ITfThreadMgr>>,
     client_id: Cell<u32>,
     thread_sink_cookie: Cell<u32>,
     key_sink_advised: Cell<bool>,
-    /// 组合的 sink 就是文本服务自己:Activate 时存下,Deactivate 时放掉(解开引用环)。
+    /// The composition sink is the text service itself: stored on Activate, released on Deactivate (breaks the reference cycle).
     comp_sink: RefCell<Option<ITfCompositionSink>>,
     focus_doc: RefCell<Option<ITfDocumentMgr>>,
     last_context: RefCell<Option<ITfContext>>,
@@ -123,13 +123,13 @@ struct Core {
     composition_ctx: RefCell<Option<ITfContext>>,
     window: RefCell<Option<Rc<CandidateWindow>>>,
     proxy: RefCell<ProxyClient>,
-    /// 轮询代理推送的定时器 id,0 表示没有。只在组合期间开着。
+    /// Timer id for polling proxy-pushed frames; 0 means none. Only running during composition.
     push_timer: Cell<usize>,
-    /// 轮询正在进行,防止重入。
+    /// Polling in progress; prevents re-entry.
     polling: Cell<bool>,
-    /// 按下时吃了的键,抬起也吃掉,免得应用只看到半截按键。
+    /// Key swallowed on press; also swallowed on release, so the application does not see half a keypress.
     eaten_keys: RefCell<HashSet<usize>>,
-    /// 最近一次发给代理的光标矩形(屏幕物理像素:左、上、宽、高),没变就不重发。
+    /// Last caret rectangle sent to the proxy (screen physical pixels: left, top, width, height); not resent if unchanged.
     last_caret: Cell<Option<(i32, i32, i32, i32)>>,
 }
 
@@ -158,7 +158,7 @@ impl Core {
         self.window.borrow().clone()
     }
 
-    /// 开始轮询代理的推送(已经开着就什么也不做)。组合开始时调用。
+    /// Starts polling the proxy's pushes (does nothing if already running). Called when composition starts.
     fn start_poll(self: &Rc<Self>) {
         if self.push_timer.get() != 0 {
             return;
@@ -180,8 +180,8 @@ impl Core {
         }
     }
 
-    /// 定时器到点:取代理主动推来的帧(候选在后台整合后的更新、组合丢弃),异步应用到当前组合所在的输入框。
-    /// 没有组合了就把定时器停掉。代理正被占用(同一线程上有请求在进行)时这一次跳过。
+    /// Timer fired: takes frames the proxy pushed unprompted (background merging updates to candidates, composition drops) and applies them asynchronously to the input box where the current composition is.
+    /// If there is no composition, stops the timer. If the proxy is busy (a request is in progress on the same thread), skips this time.
     fn poll_proxy(self: &Rc<Self>) {
         if self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
             self.stop_poll();
@@ -238,7 +238,7 @@ impl Core {
         *self.window.borrow_mut() = Some(Rc::new(window));
         if let Ok(doc) = unsafe { thread_mgr.GetFocus() } {
             *self.focus_doc.borrow_mut() = Some(doc);
-            // 激活时输入框已经有焦点(切换输入法):和焦点移进来一样,拼说成为当前输入法,悬浮工具栏显示。
+            // On activation the input box already has focus (IME switch): same as when focus moves in, Pinshuo becomes the current IME and the floating toolbar shows.
             let _ = self.proxy.borrow_mut().focus(true);
         }
     }
@@ -273,7 +273,7 @@ impl Core {
         self.client_id.set(0);
     }
 
-    /// 文档焦点换了(切窗口、切输入框):丢掉当前组合,放手会话。
+    /// Document focus changed (switched window or input box): drop the current composition and release the session.
     fn on_doc_focus(self: &Rc<Self>, focus: Option<&ITfDocumentMgr>) {
         let same = {
             let cur = self.focus_doc.borrow();
@@ -288,7 +288,7 @@ impl Core {
             self.release_focus();
             *self.focus_doc.borrow_mut() = focus.cloned();
             self.last_caret.set(None);
-            // 焦点进到一个输入框:拼说成为当前输入法,悬浮工具栏显示(失焦时 release_focus 通知收起)。
+            // Focus moved into an input box: Pinshuo becomes the current IME and the floating toolbar shows (release_focus hides it on focus loss).
             if focus.is_some() {
                 let _ = self.proxy.borrow_mut().focus(true);
             }
@@ -296,7 +296,7 @@ impl Core {
     }
 
     fn on_composition_terminated(self: &Rc<Self>, composition: Option<&ITfComposition>) {
-        // 应用自己结束了组合(例如点了别处):本地状态作废,代理那边的组合也重置。
+        // The application itself ended the composition (e.g. clicked elsewhere): local state is discarded, and the proxy's composition is also reset.
         let same = match (self.composition.borrow().as_ref(), composition) {
             (Some(a), Some(b)) => a.as_raw() == b.as_raw(),
             _ => false,
@@ -312,22 +312,22 @@ impl Core {
 
     fn release_focus(&self) {
         self.hide_window();
-        let _ = self.proxy.borrow_mut().focus(false); // 重置组合并放手会话;失败(代理不在)就算了
+        let _ = self.proxy.borrow_mut().focus(false); // Resets the composition and releases the session; if it fails (proxy not running), ignore it
     }
 
     fn process_key(self: &Rc<Self>, context: &ITfContext, wp: usize, lp: isize, probe: bool) -> bool {
         let mods = current_mods();
         let keysym = keysym_from_key_with_shift(wp as u32, lp, mods & MOD_SHIFT != 0);
         if keysym == 0 || is_modifier_keysym(keysym) {
-            return false; // 不认识的键和单独的修饰键(语音键接入后另议)
+            return false; // Unknown keys and standalone modifier keys (voice key to be decided once voice is wired up)
         }
-        // 这些键代理也会交还应用(见 Connection::on_key),在这里就挡掉,省一次管道往返:
-        // 带 Ctrl、Alt、Super 的键;带 Shift 的非符号键(Shift+符号要让代理看到,全角/半角、中文标点要转换它);
-        // 没有组合时除字母和符号以外的键(字母开始组合,符号可能被转换)。
+        // The proxy also hands these back to the application (see Connection::on_key); they are filtered out here to save one pipe round trip:
+        // keys with Ctrl, Alt or Super; non-symbol keys with Shift (Shift+symbol must reach the proxy so full-width/half-width and Chinese punctuation can convert it);
+        // without a composition, keys other than letters and symbols (a letter starts a composition, a symbol may be converted).
         if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
         }
-        // 虚拟组合(候选卡片在画,应用里没有 TSF 组合)也算在组合中
+        // A virtual composition (the candidate card is drawing and there is no TSF composition in the application) also counts as composing
         let composing = self.composition.borrow().is_some() || self.composition_ctx.borrow().is_some();
         if !composing && !(b'a' as u32..=b'z' as u32).contains(&keysym) && !is_symbol_keysym(keysym) {
             return false;
@@ -351,7 +351,7 @@ impl Core {
     }
 
     fn apply_effects(self: &Rc<Self>, context: &ITfContext, effects: Vec<Effect>, synchronous: bool) -> bool {
-        let core = self.clone(); // 异步会话到来时服务可能已被应用放手:闭包持有 Core
+        let core = self.clone(); // The service may have been released by the application when the async session arrives: the closure holds Core
         let ctx = context.clone();
         let session = EditSession::new(move |ec| core.apply_in_session(ec, &ctx, effects));
         let flags = TF_ES_READWRITE | if synchronous { TF_ES_SYNC } else { TF_ES_ASYNCDONTCARE };
@@ -371,7 +371,7 @@ impl Core {
         Ok(())
     }
 
-    /// 上屏:有组合就把预编辑换成文字并结束组合;没有组合就在选区处插入。光标落在文字之后。
+    /// Commit: if composing, replace the preedit with the text and end the composition; if not, insert at the selection. The caret falls after the text.
     fn commit_text(self: &Rc<Self>, ec: u32, context: &ITfContext, text: &[u16]) -> Result<()> {
         if text.is_empty() {
             return Ok(());
@@ -397,22 +397,22 @@ impl Core {
         Ok(())
     }
 
-    /// 显示或更新组合(预编辑)和候选窗;composing 为假就收掉。
+    /// Shows or updates the composition (preedit) and candidate window; if composing is false, hides them.
     fn show_composition(self: &Rc<Self>, ec: u32, context: &ITfContext, state: &RenderState) -> Result<()> {
         if !state.composing {
             if self.composition.borrow().is_some() {
                 let _ = self.end_composition(ec, true);
             }
-            // 虚拟组合(下面的卡片模式)没有 TSF 组合,只留了上下文和轮询
+            // A virtual composition (card mode below) has no TSF composition; it only keeps the context and polling
             *self.composition_ctx.borrow_mut() = None;
             self.stop_poll();
             self.hide_window();
             return Ok(());
         }
         if state.card {
-            // 界面辅助进程的候选卡片在画:应用里不放任何组合文字(Win32 的编辑框还会立刻结束空组合,
-            // 把代理那边的组合也重置掉)。组合只存在于代理:这里只记着输入框,继续轮询代理的推送,
-            // 上屏时没有组合就在插入点插入。卡片回退到系统界面时(card 变假)再从插入点起一个真的组合。
+            // The UI helper's candidate card is drawing: no composition text is placed in the application (the Win32 edit box would immediately end an empty composition,
+            // which would also reset the proxy's composition). The composition exists only in the proxy: here we only record the input box and keep polling the proxy's pushes,
+            // on commit with no composition, insert at the insertion point. When the card falls back to the system UI (card becomes false), start a real composition from the insertion point.
             if self.composition.borrow().is_some() {
                 let _ = self.end_composition(ec, true);
             }
@@ -434,13 +434,13 @@ impl Core {
                 let comp = cc.StartComposition(ec, &at, &sink)?;
                 *self.composition.borrow_mut() = Some(comp);
                 *self.composition_ctx.borrow_mut() = Some(context.clone());
-                self.start_poll(); // 组合期间轮询代理推来的候选更新和组合丢弃
+                self.start_poll(); // Poll the proxy's pushed candidate updates and composition drops during composition
             }
             let comp = self.composition.borrow().clone().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
             let range = comp.GetRange()?;
             range.SetText(ec, 0, &preedit)?;
 
-            // 编辑光标放在预编辑里 cursor 的位置。
+            // The edit caret is placed at the position of cursor within the preedit.
             if let Ok(caret) = range.Clone() {
                 let mut moved = 0i32;
                 let _ = caret.Collapse(ec, TF_ANCHOR_START);
@@ -449,13 +449,13 @@ impl Core {
                 set_caret(ec, context, &caret);
             }
 
-            // 组合文字的屏幕位置。取不到(应用不支持)就没有候选窗,拼音仍然在预编辑里。
+            // Screen position of the composition text. If unavailable (app does not support it), there is no candidate window; the pinyin is still in the preedit.
             let mut rc = windows::Win32::Foundation::RECT::default();
             let mut clipped = BOOL(0);
             let located = context.GetActiveView().and_then(|view| {
                 let r = view.GetTextExt(ec, &range, &mut rc, &mut clipped);
                 if r.is_err() {
-                    return r; // 空范围有的应用报不出位置:下面退到选区
+                    return r; // Some apps cannot report a position for an empty range: fall back to the selection below
                 }
                 self.report_caret(&view, &rc);
                 Ok(())
@@ -474,8 +474,8 @@ impl Core {
         Ok(())
     }
 
-    /// 把光标矩形(屏幕坐标)转成物理像素发给代理,候选卡片按它摆放。没变就不发。
-    /// 应用不是 DPI 感知的时候,TSF 给的是虚拟化后的坐标,要先转回物理像素。
+    /// Converts the caret rectangle (screen coordinates) to physical pixels and sends it to the proxy for placing the candidate card. Not resent if unchanged.
+    /// When the application is not DPI-aware, TSF gives virtualized coordinates, which must be converted back to physical pixels first.
     unsafe fn report_caret(&self, view: &ITfContextView, rc: &RECT) {
         let hwnd = view.GetWnd().ok();
         let mut top_left = POINT { x: rc.left, y: rc.top };
@@ -494,7 +494,7 @@ impl Core {
         }
     }
 
-    /// 组合范围报不出位置时,用选区(插入点)的位置。
+    /// If the composition range cannot report a position, use the selection (insertion point) position.
     unsafe fn report_selection_caret(&self, ec: u32, context: &ITfContext) {
         let mut sel = [TF_SELECTION::default()];
         let mut fetched = 0u32;
@@ -525,7 +525,7 @@ impl Core {
         }
     }
 
-    /// 失焦或停用时丢弃还在的组合:删掉预编辑文字。此刻不一定在回调里能同步请求会话,所以用异步。
+    /// On focus loss or deactivation, discards any remaining composition: deletes the preedit text. We may not be able to synchronously request a session inside the callback at this point, so use async.
     fn cancel_composition(&self) {
         let comp = self.composition.borrow_mut().take();
         let ctx = self.composition_ctx.borrow_mut().take();
@@ -550,7 +550,7 @@ unsafe fn set_caret(ec: u32, context: &ITfContext, range: &ITfRange) {
     drop(std::mem::ManuallyDrop::into_inner(sel.range));
 }
 
-// ---- COM 对象 ----
+// ---- COM objects ----
 
 #[implement(ITfTextInputProcessorEx, ITfThreadMgrEventSink, ITfKeyEventSink, ITfCompositionSink)]
 pub struct TextService {
@@ -647,7 +647,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         })
         .or(Ok(BOOL(0)))
     }
-    // 抬起:按下时吃了的键,抬起也吃掉,免得应用只看到半截按键。
+    // Release: the key swallowed on press is also swallowed on release, so the application does not see half a keypress.
     fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
         Ok(BOOL(guard(false, || self.core.eaten_keys.borrow().contains(&wparam.0)) as i32))
     }

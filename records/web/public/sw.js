@@ -1,8 +1,8 @@
-// 拼说记录中心的 service worker:只缓存页面外壳,让它能装成 PWA、断网时还能打开。
-// - /api/ 一律走网络,不缓存:统计是现算的,过期的数字比报错更糟。
-// - 页面导航:网络优先,成功就更新缓存的 index.html;断网时用缓存的外壳(页面里会提示读不到数据)。
-// - /assets/ 下的文件名带内容哈希,内容不会变:缓存优先。
-// 改了这里的缓存策略,把 CACHE 的版本号加一,旧缓存会在 activate 时清掉。
+// Service worker of the Pinshuo records center: caches only the page shell, so it can be installed as a PWA and still open offline.
+// - /api/ always goes to the network and is not cached: statistics are computed on request, and stale numbers are worse than an error.
+// - Page navigation: network first; on success the cached index.html is updated. Offline it uses the cached shell (the page then says no data can be read).
+// - File names under /assets/ carry a content hash and never change: cache first.
+// When the caching strategy here changes, bump the CACHE version; old caches are cleared on activate.
 const CACHE = "pinshuo-records-shell-v1";
 const SHELL = "/";
 

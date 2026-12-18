@@ -1,36 +1,36 @@
-# 0005 候选窗与语音面板的界面:Qt Quick 辅助进程
+# 0005 Candidate Window and Voice Panel UI: Qt Quick Helper Process
 
-状态:已接受(2026-12-07)。Windows 与 macOS 一侧有待验证项(见"待验证"),验证结果不改变本决定的方向,只改变具体做法。
+Status: Accepted (2026-12-07). The Windows and macOS sides have items to verify (see "To verify"). The results of that verification do not change the direction of this decision, only the specific approach.
 
-> 注:第 3 点由 [0006](0006-ui-helper-rust-and-ui-protocol.md) 细化,辅助进程不连 Gateway,契约是 `protocol/ui/`(前端到辅助进程)。"实现语言"一项在 0006 里定为 Rust 加 cxx-qt。
+> Note: Item 3 is refined by [ADR 0006](0006-ui-helper-rust-and-ui-protocol.md). The helper does not connect to the Gateway; the contract is `protocol/ui/` (frontend to helper). The "implementation language" item is set to Rust with cxx-qt in ADR 0006.
 
-## 背景
+## Context
 
-0001 定下前端用各平台原生方式实现。候选窗和语音面板要在三个平台上看起来一致,又不能损失台阶输入法已有的效果(弹簧入场、高亮方块移动、累计行渐变、阴影、语音面板的状态和音量)。台阶的做法是:插件拉起一个 PySide6 辅助进程,用 QML 绘制;这只在 KDE Wayland 上成立,定位靠 KWin 脚本,置顶靠 layer-shell。
+ADR 0001 established that the frontend is implemented with each platform's native mechanisms. The candidate window and the voice panel must look the same on three platforms, without losing the effects Taijie IME already had (spring entrance, the moving highlight block, the gradient on the running line, shadows, and the voice panel's state and level). Taijie's approach: the plugin launches a PySide6 helper process that draws with QML. That works only on KDE Wayland; positioning relies on a KWin script, and staying on top relies on layer-shell.
 
-比较过的方案:每个平台全部原生绘制;自写软件渲染核心贴位图;Qt Quick 辅助进程;Slint、Flutter、WebView。资产、效果和成熟度的比较见本次会话的讨论;许可证核对、合规清单和体积测量在 `docs/compliance/`。
+Options compared: fully native drawing on each platform; a self-written software rendering core that paints bitmaps; a Qt Quick helper process; Slint, Flutter, and WebView. The comparison of assets, effects, and maturity is in the discussion of this session; license checks, the compliance checklist, and size measurements are in `docs/compliance/`.
 
-## 决定
+## Decision
 
-1. **界面内容用 Qt Quick(QML)绘制。** 候选卡片和语音面板共用一份 QML,三个平台共享布局、配色、动画和命中区域。起点是台阶的 `taijie-candidates` 和 `taijie-voice-hud` 的 QML。
-2. **绘制放在独立的辅助进程里。** 输入法插件(fcitx5、IBus、TSF、InputMethodKit)不链接 Qt。辅助进程只显示、不处理按键;按键仍在插件里处理。Windows 上 TSF 的 DLL 会进入每个宿主应用,这一条是硬要求。
-3. **辅助进程订阅的是渲染无关的状态。** 状态来自 `protocol/client/` 中的 UI 状态消息(预编辑、候选页、高亮、语音状态、音量),不再用台阶那种 stdin 文本行。具体字段另行在契约里定义。
-4. **每个平台各写一层薄壳,放在各自的前端目录里。** 薄壳负责:不抢焦点、置顶、点击穿透的窗口属性;光标位置获取;屏幕与缩放;系统主题和字体;辅助进程不可用时退回系统自带候选窗。统一的是内容,不统一窗口行为。
-5. **保留退回路径。** 辅助进程启动失败、崩溃、或在某个环境显示不出来时,前端退回系统自带的候选窗和预编辑里的草稿,不能让用户没有候选。
-6. **Qt 走 LGPL v3 选项,动态链接。** 不静态链接,不使用官方"仅 GPL"名单里的模块(见 `docs/compliance/qt-lgpl.md`)。许可证按该文件的清单逐条落实。
+1. **Interface content is drawn with Qt Quick (QML).** The candidate card and the voice panel share one set of QML, so the three platforms share layout, colors, animation, and hit regions. The starting point is the QML of Taijie's `taijie-candidates` and `taijie-voice-hud`.
+2. **Drawing lives in a separate helper process.** The input-method plugins (fcitx5, IBus, TSF, InputMethodKit) do not link Qt. The helper only displays and does not handle keys; keys are still handled in the plugins. On Windows, the TSF DLL enters every host application, so this point is a hard requirement.
+3. **The helper subscribes to render-independent state.** The state comes from the UI state messages in `protocol/client/` (preedit, candidate page, highlight, voice state, level), not from Taijie's stdin text lines. The concrete fields will be defined separately in the contract.
+4. **Each platform has a thin shell in its own frontend directory.** The shell is responsible for: non-focus-stealing, always-on-top, click-through window properties; obtaining the cursor position; screen and scale; system theme and font; and falling back to the system candidate window when the helper is unavailable. Content is unified; window behavior is not.
+5. **Keep a fallback path.** When the helper fails to start, crashes, or cannot be displayed in some environment, the frontend falls back to the system's candidate window and the draft in the preedit, so the user never loses candidates.
+6. **Qt under the LGPL v3 option, dynamically linked.** No static linking, and no modules from the official "GPL-only" list (see `docs/compliance/qt-lgpl.md`). The license obligations are implemented item by item per the checklist in that file.
 
-## 后果
+## Consequences
 
-- 放弃了:像素级统一的自写渲染核心(动画和阴影要自己实现,质量难比);Slint、Flutter、WebView(在覆盖层窗口和中文排版上没有同等的验证记录)。Slint 以后若要对比,另写一份记录。
-- 要付出:每个平台一层窗口薄壳;Windows 和 macOS 的发行包要自带 Qt(Linux 可依赖发行版的 Qt)。Linux 上实测的白名单包约 80 MB,压缩后约 20 到 30 MB;Windows 和 macOS 没有实测。
-- 要负责:许可证合规清单(`docs/compliance/qt-lgpl.md`)成为发布前检查项;每次新增 Qt 模块或 QML `import`、升级 Qt 大版本,都要复审。
-- 辅助进程的实现语言(沿用 Python 加 PySide6、C++、或 Rust 加 cxx-qt)**这份记录不定**。它影响体积(Python 路径再加约 12 MB 绑定和运行时)、依赖和开发速度,在第一个原型之后另写一份决策记录。
-- 辅助进程多一个常驻进程,启动策略沿用台阶的"第一次激活时才拉起",避免没用过拼说的用户登录后多出空闲进程。
+- Given up: a pixel-identical self-written rendering core (animation and shadows would have to be implemented by hand, and the quality would be hard to match); Slint, Flutter, and WebView (no comparable verification record for overlay windows and Chinese typesetting). If Slint is to be compared later, a separate record will be written.
+- Costs: one window shell per platform; the Windows and macOS release packages must bundle Qt (on Linux, the distribution's Qt can be relied on). On Linux, the measured allow-listed package is about 80 MB, roughly 20 to 30 MB compressed. Windows and macOS have not been measured.
+- Responsibilities: the license compliance checklist (`docs/compliance/qt-lgpl.md`) becomes a pre-release check; every new Qt module or QML `import`, and every major Qt upgrade, requires a review.
+- The implementation language of the helper (keeping Python with PySide6, C++, or Rust with cxx-qt) **is not decided in this record**. It affects size (the Python path adds about 12 MB of bindings and runtime), dependencies, and development speed; a separate decision record will be written after the first prototype.
+- The helper is one more resident process. The startup policy follows Taijie's "start it on first activation," so that users who have never used Pinshuo do not get an idle process after login.
 
-## 待验证
+## To verify
 
-- Windows 和 macOS 上,Qt Quick 窗口能否做到透明、不抢焦点、置顶、点击穿透;Windows 管理员窗口、商店应用和锁屏界面上能否显示,显示不出来时退回路径是否生效。
-- Windows 和 macOS 的真实发行包体积、启动时间和内存。
-- Linux 的 GNOME Wayland 上覆盖层是否可用;不可用时的退回规则。GNOME 没有 layer-shell:用同样没有它的 weston 无头合成器验证过,辅助进程探测不到就报 `overlay=false`,前端保留系统候选窗(2026-12-07)。真实的 KDE(KWin)会话已验证(见 0006);**真实的 GNOME 会话还没试过。**
-- 签名包与"允许用户替换 Qt 库"如何同时满足(清单 2.3,待合规审阅)。
-- 关闭 ICU 的精简 Qt 构建对中文显示和排序的影响。
+- On Windows and macOS: whether Qt Quick windows can be transparent, non-focus-stealing, always on top, and click-through; whether they can be displayed on Windows administrator windows, Store apps, and the lock screen, and whether the fallback path works when they cannot.
+- On Windows and macOS: the real release package size, startup time, and memory.
+- On Linux GNOME Wayland: whether the overlay works, and the fallback rules when it does not. GNOME has no layer-shell. It was verified with the headless weston compositor, which also lacks it: the helper's probe finds nothing and reports `overlay=false`, and the frontend keeps the system candidate window (2026-12-07). The real KDE (KWin) session has been verified (see ADR 0006); **the real GNOME session has not been tried yet.**
+- How a signed package and "allowing users to replace the Qt library" can both be satisfied (item 2.3 of the checklist, pending compliance review).
+- The effect of a Qt build with ICU disabled on Chinese display and sorting.

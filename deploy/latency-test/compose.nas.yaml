@@ -1,4 +1,4 @@
-# 延迟对比测试,NAS 版(Coolify 服务):compose.yaml 里的变量换成 NAS 上的路径和端口 30601。镜像已经用 docker load 装进 NAS。
+# Latency comparison test, NAS version (Coolify service): the variables in compose.yaml are replaced with the NAS paths and port 30601. The images have already been loaded onto the NAS with docker load.
 name: pinshuo-lt
 volumes:
   run:

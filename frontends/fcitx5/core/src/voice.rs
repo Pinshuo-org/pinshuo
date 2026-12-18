@@ -1,8 +1,8 @@
-//! 一个输入上下文里的语音:核心的 `VoiceController` 加壳适配,以及语音热键的判断(原来在 C++ 壳里的 `onKey`)。
+//! Voice for one input context: the core's `VoiceController` plus the shell adapter, and the voice hotkey check (previously `onKey` in the C++ shell).
 //!
-//! 壳只把按键的"归一化键、原始键、原始修饰键、是否抬起"交过来;热键是哪个键(`PINSHUO_VOICE_KEY` 或配置文件 `voice-key`,
-//! 设置面板里改了隔一秒生效)、哪些修饰键会让热键失效、选择卡打开时键盘归谁、Esc 取消,都在这里判断。
-//! 键名到键值的转换(`Alt_R` → keysym)是 fcitx5 自己的表,经壳的 `keysym_from_name` 回调取,核心不抄一份。
+//! The shell passes in only the key's "normalized key, raw key, raw modifiers, and whether it is a release". Which key is the hotkey (`PINSHUO_VOICE_KEY` or the `voice-key` config file,
+//! changes made in the settings panel take effect within a second), which modifiers disable the hotkey, who gets the keyboard while the choice card is open, and Esc cancel, are all decided here.
+//! The key-name-to-keysym conversion (`Alt_R` → keysym) is fcitx5's own table, fetched through the shell's `keysym_from_name` callback; the core does not keep a copy.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -35,7 +35,7 @@ const KEY_ALT_R: u32 = 0xffea;
 const KEY_SUPER_L: u32 = 0xffeb;
 const KEY_SUPER_R: u32 = 0xffec;
 
-/// 热键用到的、全进程共用的状态(主线程上用;所有输入上下文看同一个热键)。
+/// State used by the hotkey, shared across the process (used on the main thread; all input contexts see the same hotkey).
 struct HotKey {
     watcher: VoiceKeyWatcher,
     sym: u32,
@@ -47,7 +47,7 @@ thread_local! {
     static HOTKEY: RefCell<HotKey> = RefCell::new(HotKey { watcher: VoiceKeyWatcher::new(), sym: KEY_ALT_R, held: false, read_once: false });
 }
 
-/// 热键键名解析成键值。空名字是默认的右 Alt;壳不认识的名字警告一次并退回右 Alt。
+/// Parses a hotkey name into a keysym. An empty name means the default, right Alt; a name the shell does not recognize warns once and falls back to right Alt.
 fn resolve(plugin: &PluginShared, name: &str) -> u32 {
     if name.is_empty() {
         return KEY_ALT_R;
@@ -61,7 +61,7 @@ fn resolve(plugin: &PluginShared, name: &str) -> u32 {
     }
 }
 
-/// 热键按下时,哪些修饰键在场就不算热键(热键自己是修饰键时,它自己的那个不算)。
+/// When the hotkey is pressed, if any of these modifiers is present it does not count as the hotkey (when the hotkey is itself a modifier, that modifier does not count against it).
 fn disallowed_modifiers(sym: u32) -> u32 {
     let mut disallowed = 0;
     if !matches!(sym, KEY_SHIFT_L | KEY_SHIFT_R) {
@@ -79,7 +79,7 @@ fn disallowed_modifiers(sym: u32) -> u32 {
     disallowed
 }
 
-/// `VoiceHost`:预编辑和上屏经壳,"拼音有没有组合"从共用的会话读。
+/// `VoiceHost`: the preedit and commit go through the shell; "is a pinyin composition in progress" is read from the shared session.
 struct Adapter {
     host: Rc<ShellHost>,
     session: Rc<GatewaySession>,
@@ -119,7 +119,7 @@ impl VoiceHost for Adapter {
 }
 
 pub struct Voice {
-    // 字段顺序即销毁顺序:控制器先于它用到的会话和适配器销毁。
+    // Field order is the drop order: the controller is dropped before the session and adapters it uses.
     controller: VoiceController,
     plugin: Arc<PluginShared>,
     _session: Rc<GatewaySession>,
@@ -149,10 +149,10 @@ impl Voice {
         }
     }
 
-    /// 按键的去向:
-    /// - 选择卡打开时键盘归语音(不论当前是哪个输入法):单独的修饰键交还应用,其余键按下时处理、抬起时吞掉;
-    /// - 语音热键(默认右 Alt):按下 `pressed`,抬起 `released`;带不相干的修饰键时不算;
-    /// - 语音进行中按 Esc:取消。
+    /// Where a key goes:
+    /// - While the choice card is open, the keyboard belongs to voice (whichever input method is active): a lone modifier is handed back to the application, other keys are handled on press and swallowed on release;
+    /// - The voice hotkey (default right Alt): `pressed` on press, `released` on release; does not count when unrelated modifiers are held;
+    /// - Esc while voice is in progress: cancel.
     pub fn key(&self, sym: u32, raw_sym: u32, raw_states: u32, is_release: bool) -> bool {
         let hotkey = self.refresh_hotkey();
         if self.controller.choice_active() {
@@ -183,11 +183,11 @@ impl Voice {
         !is_release && self.controller.active() && sym == KEY_ESCAPE && self.controller.cancel()
     }
 
-    /// 设置面板里改了键:隔一秒看一次,改了就换。热键正按着时不换,免得松开的键对不上(识别还在进行不算按着)。
+    /// The key was changed in the settings panel: checked once a second, and switched if changed. Not switched while the hotkey is held, so the released key does not mismatch (recognition still in progress does not count as held).
     fn refresh_hotkey(&self) -> u32 {
         let held = HOTKEY.with(|h| h.borrow().held);
         if held && !self.controller.active() {
-            HOTKEY.with(|h| h.borrow_mut().held = false); // 按着却没有语音在进行:松开事件丢了
+            HOTKEY.with(|h| h.borrow_mut().held = false); // Held but no voice in progress: the release event was lost
         }
         let changed = HOTKEY.with(|h| {
             let mut h = h.borrow_mut();

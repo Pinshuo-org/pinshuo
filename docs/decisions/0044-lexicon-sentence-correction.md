@@ -1,73 +1,69 @@
-# 0044 个人词库的整句修正:在投票得到的句子上,把词库里的写法替进去,作为紧跟其后的候选
+# 0044 Whole-sentence correction from the personal lexicon: substitute the lexicon's spelling into the voted sentence, as a candidate right after it
 
-状态:已接受(2026-12-15)。不改投票规则(0018)、不改补入(0037 第 6–8 条),在 `fuse` 的补入之后、截断之前加一步。
+Status: Accepted (2026-12-15). Does not change the voting rule (ADR 0018) or the injection (ADR 0037 items 6–8); it adds one step after injection and before truncation in `fuse`.
 
-## 背景
+## Context
 
-多引擎投票选出的整句,有时只错一个词。例:打 `dongbeihuanyingni`,引擎投出 `冬北欢迎你`,而词库里学到过 `dongbei → 东北`。
-0037 的补入只补"整个预编辑等于词库字母"的条目,补不出这句话;词库里的词也只能靠引擎恰好给出整句才有机会。
+A sentence chosen by multi-engine voting is sometimes wrong in only one word. For example, typing `dongbeihuanyingni`, the engines vote for `冬北欢迎你`, while the lexicon has learned `dongbei → 东北`.
+ADR 0037's injection only adds entries whose letters equal the whole preedit, so it cannot produce this sentence; and a word in the lexicon can only come up if an engine happens to give the whole sentence.
 
-## 决定
+## Decision
 
-1. **修正,不是替换。** 对投票结果里前 `PAGE_SIZE`(5)个、消耗整个预编辑、不是补入的候选,逐个看:词库里 `count >= 2` 的条目,
-   其字母出现在这个预编辑里、且候选在这一段上的文字不同,就把这一段换成词库里的文字,得到修正候选。投票结果本身一个字不动。
-2. **位置。** 修正候选紧跟在被修正的候选之后(`冬北欢迎你`、`东北欢迎你`)。只有被用到的条目里最低的分数 `>= lexicon_first_threshold`(0037,缺省 5.0)时,才排到首位。
-   所以一个刚学会的词不会抢走投票结果,常用到阈值之后才会直接成为第一行。
-3. **按字母匹配,不按读音相近匹配。** 对齐方式:把候选逐字转成无声调拼音,拼起来必须等于预编辑,才能在字符边界上找到词库条目的字母位置;
-   对不上(如引擎给了读音不同的 `频数输入法`,预编辑是 `pinshuoshurufa`)就不修正。条目文字的字数必须等于它在候选里占的字数。
-   多音字只认第一读音,没有处理其他读音。已经是正确写法的段落不改,但算作已用。多个条目不重叠才一起用。
-4. **上限。** 一次最多 3 个修正候选;只看第一页的候选;只看消耗整个预编辑的候选(引擎不报 `consumed` 时都按整个预编辑算,见下面的已知缺口)。
-   与已有候选文字相同的不重复补。列表已满时,修正候选先入列再整体截断到 `limit`,不被截掉。
-5. **选中修正候选。** 它是 `Lexicon` 来源的候选,走 0037 的补入选择路径:文字按 `consumed` 上屏、重置各路,计数加一,可被退格撤销回滚。没有来源引擎。
-6. **开关。** `[gateway] lexicon_correct`,缺省 `true`;`false` 时行为与此前完全一致。词库本身关闭或只有一个拼音后端时,这一步不起作用。
+1. **Correction, not replacement.** For each of the first `PAGE_SIZE` (5) candidates in the voting result that consume the whole preedit and are not injected, check each lexicon entry with `count >= 2` whose letters appear in this preedit and whose text differs from the candidate's text on that span: then replace that span with the lexicon's text, producing a corrected candidate. The voting result itself is not touched at all.
+2. **Position.** A corrected candidate is placed immediately after the candidate it corrects (`冬北欢迎你`, then `东北欢迎你`). It goes to the first place only if the lowest score among the entries used is `>= lexicon_first_threshold` (ADR 0037, default 5.0).
+   So a word that has only just been learned does not displace the voting result; it becomes the first line directly only after it has been used up to the threshold.
+3. **Matching is by letters, not by similar pronunciation.** The alignment works like this: each candidate is converted character by character to toneless pinyin, and the result must concatenate to exactly the preedit, so that the lexicon entry's letter positions can be found on character boundaries. If it does not match (for example, an engine gives `频数输入法` with a different reading, while the preedit is `pinshuoshurufa`), there is no correction. The number of characters in the entry's text must equal the number of characters it occupies in the candidate.
+   Polyphonic characters use only the first reading; other readings are not handled. A span that is already the correct spelling is not changed, but it counts as used. Several entries are used together only if they do not overlap.
+4. **Limits.** At most 3 corrected candidates per composition; only the first page of candidates is considered; only candidates that consume the whole preedit are considered (when an engine does not report `consumed`, every candidate counts as consuming the whole preedit; see the known gap below).
+   A correction is not added if its text is the same as an existing candidate. When the list is already full, corrected candidates are added first and then the whole list is truncated to `limit`, so they are not cut off.
+5. **Selecting a corrected candidate.** It is a candidate from the `Lexicon` origin, and it goes through ADR 0037's injected-selection path: its text is committed according to `consumed`, all lanes are reset, the count goes up by one, and it can be rolled back by backspace. It has no source engine.
+6. **Switch.** `[gateway] lexicon_correct`, default `true`. When `false`, behaviour is exactly as before. When the lexicon itself is off, or there is only one pinyin backend, this step has no effect.
 
-## 后果
+## Consequences
 
-- 代码:`gateway/src/frontend/lexicon_correct.rs`(对齐、修正、插入);`lexicon.rs` 的 `Lexicon::spans_in`;`pinyin_multi.rs::fuse` 调用;`config.rs` 的 `lexicon_correct`。
-- 测试:`lexicon_correct.rs` 单元测试 8 个;`pinyin_multi.rs` 的 `personal_tests` 7 个;`client_multi_pinyin.rs` 的 `lexicon_correction_*` 4 个(含选中后真实上屏、关闭开关)。
-- 真机验证(隔离的 Gateway,词库用副本,接真实后端):`qingjianhuanyingni` 投票得 `请见欢迎你`,修正后第 2 位是 `青简欢迎你`;`houxuanchuangmoshi` 投票得 `候选床模式`,第 2 位是 `候选窗模式`;
-  同样的输入在 `lexicon_correct = false` 时这两条都没有。`pinshuoshurufa` 没有修正,因为引擎的读音(`pin shu`)与预编辑(`pin shuo`)对不上。
-- 副作用:词库里混进的泛词条目(例如 `已实现`、`自定义`)也会被用来修正,只要 `count >= 2`。词库需要定期清理,否则会把不需要修的句子多出一个候选(不会抢首位,除非分数过阈值)。
+- Code: `gateway/src/frontend/lexicon_correct.rs` (alignment, correction, insertion); `Lexicon::spans_in` in `lexicon.rs`; the call from `pinyin_multi.rs::fuse`; `lexicon_correct` in `config.rs`.
+- Tests: 8 unit tests in `lexicon_correct.rs`; 7 in `personal_tests` of `pinyin_multi.rs`; 4 `lexicon_correction_*` tests in `client_multi_pinyin.rs` (including committing the selected text for real after selection, and turning the switch off).
+- Verification on a real machine (an isolated Gateway, with a copy of the lexicon, connected to the real backends): `qingjianhuanyingni` voted `请见欢迎你`, and after correction the second place is `青简欢迎你`. `houxuanchuangmoshi` voted `候选床模式`, and the second place is `候选窗模式`. With `lexicon_correct = false`, neither of these appears for the same input. `pinshuoshurufa` was not corrected, because the engine's reading (`pin shu`) does not match the preedit (`pin shuo`).
+- Side effect: general entries that have crept into the lexicon (for example `已实现` or `自定义`) are also used for correction, as long as `count >= 2`. The lexicon needs periodic cleaning, or it will add an extra candidate to sentences that do not need correcting (it will not take first place unless its score passes the threshold).
 
-## 补入不再被截断线丢掉(同一个决定的补充)
+## Injected candidates are no longer cut by the truncation line (a follow-up in the same decision)
 
-大多数真实后端不报 `consumed_lens`,所有候选都按整个预编辑算,`merge` 已经把 15 个位置填满;0037 的补入放在组末尾(第 16 位),
-随后 `truncate(limit)` 把它截掉,真机上 109 条 `count >= 2` 的词条一个也没补进来。
+Most real backends do not report `consumed_lens`, so every candidate counts as consuming the whole preedit, and `merge` already fills all 15 positions. ADR 0037's injection placed the injected word at the end of its group (position 16), and then `truncate(limit)` cut it off. On the real machine, none of the 109 lexicon entries with `count >= 2` was injected.
 
-现在 `fuse` 用 `truncate_keeping_injected`:截断线外的词库候选(补入的、修正的)留下,代价是去掉线内最后几个引擎候选(不动首项),其余顺序不变。
-测试:`an_injected_word_survives_when_engines_fill_the_list`(去掉修补会失败)、`a_full_list_without_injected_words_is_cut_as_before`、`injected_words_beyond_the_line_never_displace_the_first_item`。
+Now `fuse` uses `truncate_keeping_injected`: lexicon candidates beyond the truncation line (injected and corrected ones) are kept, at the cost of dropping the last few engine candidates within the line (the first item is never touched), and the order of the rest is unchanged.
+Tests: `an_injected_word_survives_when_engines_fill_the_list` (fails if this fix is removed), `a_full_list_without_injected_words_is_cut_as_before`, and `injected_words_beyond_the_line_never_displace_the_first_item`.
 
-## 补入的位置:第一页的最后一格(改写 0037 的"放组末尾")
+## Position of injected words: the last slot of the first page (changes ADR 0037's "end of the group")
 
-只修截断,补入的词仍落在第 15 位,几乎看不到。位置改为:
+Fixing only the truncation left injected words at position 15, where they were barely visible. The position is changed as follows:
 
-- 排在最前的那一组(整段的)里,补入的词放在第 `PAGE_SIZE`(5)位,即第一页的最后一格;组不够长就放组末尾。同一组里分数高的先补,依次排在后面。
-- 其余组(只消耗前缀的)仍放组末尾。没有同组候选时的规则不变。
-- 首位规则不变:要到首位仍要分数 `>= lexicon_first_threshold`。
+- In the group that comes first (the whole-preedit group), an injected word is placed at position `PAGE_SIZE` (5), which is the last slot of the first page. If the group is not long enough, it goes to the end of the group. Among the injected words in the same group, those with higher scores are placed first, and the rest follow in order.
+- The other groups (those consuming only a prefix) still place injected words at the end of the group. Where there are no candidates in the same group, the rule is unchanged.
+- The rule for first place is unchanged: to reach first place, the score must still be `>= lexicon_first_threshold`.
 
-没有用"放在多数一致的候选之后":真机上 9 路引擎,所有 15 个候选(包括单字)都有至少 5 路给出,都算"过半",多数一致块一直排到末尾,位置不变(用调试输出确认过)。
-效果(真机,隔离 Gateway):`qingjian` 的 `青简`、`pinshuo` 的 `拼说` 从缺失变成第 5 位;前 4 项仍是引擎投票的结果。
-测试:`an_injected_word_takes_the_last_slot_of_the_first_page`、`a_short_group_gets_the_injected_word_at_its_end`,原有的 `injected_candidates_sit_at_the_end_of_their_group`(前缀组)不变。
-代价:每个整段补入的词会占第一页的一格(每次最多 3 个,常量 `DEFAULT_INJECT_LIMIT`,不可配置),挤掉引擎的第 5 到 7 项;只有 `count >= 2`、字母与预编辑完全相同、引擎没给出的词才会补。
+It was not done by "placing them after the candidates that most lanes agree on": on the real machine with 9 lanes, all 15 candidates (including single characters) were given by at least 5 lanes, so they all counted as a "majority", the majority block ran all the way to the end, and the position did not change (confirmed with debug output).
+Effect (real machine, isolated Gateway): `青简` from `qingjian` and `拼说` from `pinshuo` went from missing to 5th place; the first four positions remained the engines' voted results.
+Tests: `an_injected_word_takes_the_last_slot_of_the_first_page` and `a_short_group_gets_the_injected_word_at_its_end`; the existing `injected_candidates_sit_at_the_end_of_their_group` (for prefix groups) is unchanged.
+Cost: each whole-preedit injected word takes one slot on the first page (at most 3 per composition, the constant `DEFAULT_INJECT_LIMIT`, not configurable), pushing engine candidates 5 to 7 down. Only words with `count >= 2`, whose letters exactly match the preedit and which no engine gave, are injected.
 
-## 真实句子上的测量(2026-12-15)
+## Measurements on real sentences (2026-12-15)
 
-隔离的 Gateway(仓库源码,接真实的 8 路拼音后端,词库用副本),每句把真实文字转成无声调拼音当预编辑,取融合后的 15 个候选。
-语料:A = 拼说文档里随机抽的 200 个 6–14 字的中文片段(词库词条就是从这类文档里来的,偏乐观);B = NEU 的 mono 文档里抽的 200 个(领域外)。
-修正候选用词库词条加同长候选的差异在结果里识别(后端本身每次返回会有细小差别,不能直接拿开关前后的列表相减)。
+An isolated Gateway (built from the repository's source, connected to the real 8 pinyin backends, with a copy of the lexicon). For each sentence, the real text was converted to toneless pinyin as the preedit, and the 15 candidates after fusion were taken.
+Corpus: A = 200 Chinese fragments of 6–14 characters sampled at random from the Pinshuo documents (the lexicon entries come from this kind of document, so this is optimistic); B = 200 sampled from NEU's mono documents (outside the domain).
+Corrected candidates were identified in the results by taking the lexicon entry together with a candidate of the same length that differs (the backend itself returns slightly different results each time, so the lists with the switch on and off cannot be subtracted directly).
 
-| 词库 | 语料 | 有修正候选的句子 | 修正候选就是原句(修对) | 被修的候选本来就是原句(修错) | 两者都不是原句 |
+| Lexicon | Corpus | Sentences with a corrected candidate | Corrected candidate equals the original (corrected right) | Corrected candidate's original was already right (corrected wrongly) | Neither equals the original |
 | --- | --- | --- | --- | --- | --- |
-| 清理后(36 条) | A | 11 / 200 | 5 | 0 | 6 |
-| 清理后 | B | 0 / 200 | 0 | 0 | 0 |
-| 清理前(115 条) | A | 15 / 200 | 5 | 0 | 10 |
-| 清理前 | B | 8 / 200 | 3 | 0 | 5 |
+| After cleaning (36 entries) | A | 11 / 200 | 5 | 0 | 6 |
+| After cleaning | B | 0 / 200 | 0 | 0 | 0 |
+| Before cleaning (115 entries) | A | 15 / 200 | 5 | 0 | 10 |
+| Before cleaning | B | 8 / 200 | 3 | 0 | 5 |
 
-- 修正没有一次把本来对的句子换错;也没有一次改了首位(导入的词条 count 为 3,低于首位阈值 5.0)。
-- 清理前领域外语料里的 8 次全是 `转写`(引擎常给 `撰写`);它在这些文档里恰好常常是对的,但在别的文本里就是多一个候选。通用词条留着没有害处不等于有益,所以按 0044 的规则清理。
-- 引擎首位本身命中原句的只有 A 68/200、B 85/200(整句、无上下文,不是日常输入的水平),开关前后首位命中一致(A 68/68,B 85/86,差的 1 句是后端两次返回不同);修正只是让那几句的原句多了一个候选。
-- 测量用的脚本和原始结果不在仓库里(在本次会话的临时目录),没有做成可重复的验收脚本。
+- Correction never once turned a sentence that was right into a wrong one; nor did it ever change the first place (the imported entries have count 3, below the first-place threshold of 5.0).
+- The 8 corrections before cleaning in the out-of-domain corpus were all `转写` (the engines often give `撰写`); in these documents it is often the right word, but in other text it would just be one more candidate. Keeping a general entry does no harm does not mean it helps, so the cleaning rule of ADR 0044 is applied.
+- The engines' first place alone hits the original sentence only 68/200 for A and 85/200 for B (whole sentences, with no context; this is not the level of everyday input). The first-place hit rate is the same with the switch on and off (A 68/68, B 85/86; the one difference is because the backend returned different results twice). Correction only adds one more candidate that matches the original for those sentences.
+- The script and raw results used for this measurement are not in the repository (they were in this session's temporary directory); it was not made into a repeatable acceptance script.
 
-## 已知缺口
+## Known gap
 
-- 没有推断不报 `consumed` 的后端的消耗长度。
+- The consumed length is not inferred for backends that do not report `consumed`.

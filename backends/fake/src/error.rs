@@ -1,10 +1,10 @@
-//! 启动和配置的错误。错误信息只说明原因,不含识别文字。
+//! Startup and configuration errors. Messages state only the cause and never contain recognized text.
 
 use std::fmt;
 
 #[derive(Debug)]
 pub enum FakeError {
-    /// 取值无效或缺依赖(例如 Unix socket 的父目录不存在)。
+    /// Invalid value or missing dependency (for example, the parent directory of a Unix socket does not exist).
     Config(String),
     Io(std::io::Error),
     Transport(tonic::transport::Error),
@@ -14,10 +14,10 @@ pub enum FakeError {
 impl fmt::Display for FakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FakeError::Config(msg) => write!(f, "配置无效: {msg}"),
-            FakeError::Io(e) => write!(f, "I/O 错误: {e}"),
-            FakeError::Transport(e) => write!(f, "传输错误: {e}"),
-            FakeError::Join(e) => write!(f, "服务任务异常结束: {e}"),
+            FakeError::Config(msg) => write!(f, "invalid configuration: {msg}"),
+            FakeError::Io(e) => write!(f, "I/O error: {e}"),
+            FakeError::Transport(e) => write!(f, "transport error: {e}"),
+            FakeError::Join(e) => write!(f, "service task ended abnormally: {e}"),
         }
     }
 }

@@ -1,23 +1,23 @@
-# 0040 选择卡:重复的差异只展示一次
+# 0040 Choice card: a repeated difference is shown only once
 
-状态:已接受(2026-12-15)。补充 0007、0027:多引擎语音选择卡的差异对齐。
+Status: Accepted (2026-12-15). Supplements ADR 0007 and ADR 0027: the diff alignment of the multi-engine speech choice card.
 
-## 背景
+## Context
 
-现在的语音识别大多是大语言模型,识别完会按自己的语言环境对原文整体校正。同一个词在一次识别里被改成什么样,前后通常一致:一句话里"哈基"出现三次,某个引擎要么三次都读成"哈吉",要么三次都读成"哈基"。每个引擎有自己的语言环境,所以这种一致是常态。
+Today's speech recognition is mostly done by large language models. After recognition, they correct the original text as a whole according to their own language setting. How a word is changed within one recognition is usually consistent: in a sentence where "哈基" appears three times, an engine either reads all three as "哈吉" or reads all three as "哈基". Each engine has its own language setting, so this consistency is the norm.
 
-选择卡的对比把每一处不同都画成一个改动格子。同一个词出现几次就画几个相同的格子,"N 处不同"也按次数数,信息重复、占宽,长句里还会逼选择卡退到更紧的折叠档。
+The comparison on the choice card draws every difference as a changed cell. The same word appearing several times is drawn as several identical cells, and "N differences" counts them by occurrence. This repeats information, takes up width, and in long sentences forces the choice card down to a tighter folding level.
 
-## 决定
+## Decision
 
-1. **重复的判定在 `frontends/ui/src/diff.rs` 的 `choice_layout`。** 某一差异列在各行(每个引擎或每个读法一行)里的读法,与前面已出现的某一差异列完全相同,这一列就是重复。读法按键比较(同一套规则:忽略标点、空白和大小写)。只有各行的组合完全相同才算重复:某一路前后读得不一致、或三路里各路的读法组合不同,都不算,照常展示。
-2. **只保留第一处。** 重复列的列数和位置不变,各行文字拼起来仍是原文。折叠档里重复列的格子是 `…`(各行相同,不影响改动格子的竖向对齐),某一行在这一列没有字(纯插入)时仍然是空;全文里是普通文字,不标改动。`ChoiceLayout.repeats` 记有几列被当作重复。
-3. **"N 处不同"按不同的读法数。** 每行的 `diffs` 和 `lane_marks` 的 `diffs` 都按(本行读法,对方读法)去重。选择卡标题的总处数:有重复时,`view.rs` 的 `choice_json` 用去重后各行的最大值替换 Gateway 给的 `differences`(只会更小);没有重复时原样用 Gateway 的值。
-4. **通道视图不变。** 识别中的通道视图里,文字内每一处差异都照常标出来(那是在原文里标,不是重复展示),只有计数去重。
-5. **Gateway 不动。** `speech_merge::differences` 仍按字符级处数算,它还决定倒计时时长,不在这里改。
+1. **Repetition is judged in `choice_layout` in `frontends/ui/src/diff.rs`.** If a difference column's readings across the rows (one row per engine or per reading) are exactly the same as those of an earlier difference column, this column is a repeat. Readings are compared by key (the same rules: ignoring punctuation, whitespace, and case). Only when the combination of readings across the rows is exactly the same is it a repeat: if one lane reads the text inconsistently before and after, or the combinations of readings differ across the three lanes, it is not a repeat and is shown as usual.
+2. **Only the first occurrence is kept.** A repeated column keeps its number and position; the texts of the rows, concatenated, are still the original text. In the folded level, a repeated column's cell is `…` (the rows are the same there, so the vertical alignment of changed cells is unaffected); if one row has no text in that column (a pure insertion), it remains empty. In the full text, it is ordinary text and is not marked as changed. `ChoiceLayout.repeats` records how many columns were treated as repeats.
+3. **"N differences" counts distinct readings.** Each row's `diffs` and the `diffs` of `lane_marks` are de-duplicated by (this row's reading, the other side's reading). The total difference count in the choice card's title: when there are repeats, `choice_json` in `view.rs` replaces the value from the Gateway's `differences` with the maximum of the de-duplicated per-row counts (which can only be smaller); when there are no repeats, the Gateway's value is used unchanged.
+4. **The lane view is unchanged.** In the lane view during recognition, every difference within the text is still marked (that is marking the differences in the original text, not showing a repeat); only the count is de-duplicated.
+5. **The Gateway is unchanged.** `speech_merge::differences` still counts per character, and it still determines the countdown length, so it is not changed here.
 
-## 后果
+## Consequences
 
-- 全文里重复的差异不再高亮,只有第一处标琥珀色。要整句都高亮需要加一种格子类型并改 QML,没做。
-- 标题的"N 处不同"在有重复时来自界面的计数,与 Gateway 的值口径不同(词级、去重),可能和倒计时所依据的数不一样。
-- 验证:`frontends/ui/src/diff.rs` 的 `a_difference_read_the_same_way_every_time_is_shown_once`、`different_readings_of_the_same_word_are_all_shown`、`repeated_differences_keep_columns_aligned_across_many_lanes`;`session_tests.rs` 的 `a_repeated_difference_is_shown_once_in_the_choice`(标题处数、改动格子数,截图在 `frontends/ui/target-shots/`)。
+- Repeated differences in the full text are no longer highlighted; only the first occurrence is marked amber. To highlight the whole sentence would need a new cell type and QML changes, which were not done.
+- The title's "N differences" comes from the UI's count when there are repeats, which differs in basis from the Gateway's value (word-level, de-duplicated) and may not match the number the countdown is based on.
+- Verification: `a_difference_read_the_same_way_every_time_is_shown_once`, `different_readings_of_the_same_word_are_all_shown`, and `repeated_differences_keep_columns_aligned_across_many_lanes` in `frontends/ui/src/diff.rs`; `a_repeated_difference_is_shown_once_in_the_choice` in `session_tests.rs` (the title's count, the number of changed cells; screenshots in `frontends/ui/target-shots/`).

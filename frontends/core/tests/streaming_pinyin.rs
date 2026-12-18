@@ -1,5 +1,5 @@
-//! 流式分段输入接进拼音控制器(决策 0021):`PinyinController::set_streaming(true)` 之后按键不再走 `PinyinKey`,
-//! 全部在本地回显,解析请求在后台发给假 Gateway(`PinyinResolve`),结果由测试经事件流推回。
+//! Streaming segmented input wired into the pinyin controller (decision 0021): after `PinyinController::set_streaming(true)`, key presses no longer go through `PinyinKey`,
+//! everything is echoed locally, resolve requests go to the fake Gateway in the background (`PinyinResolve`), and the test pushes the results back through the event stream.
 
 mod common;
 
@@ -31,16 +31,16 @@ fn resolved(segment_id: u64, revision: u64, snapshot: u64, texts: &[&str]) -> pb
 fn type_text(c: &Ctx, text: &str) {
     for ch in text.chars() {
         let name = if ch == ' ' { "space".to_string() } else { ch.to_string() };
-        assert!(c.press(&name), "按键 {name} 应被消费");
+        assert!(c.press(&name), "key {name} should be consumed");
     }
 }
 
-/// 等到某段的某个修订的请求到了假 Gateway,返回 (段号, 修订号)。
+/// Waits until a request for some revision of some segment has reached the fake Gateway, and returns (segment number, revision number).
 fn resolve_of(c: &Ctx, letters: &str) -> (u64, u64) {
     assert!(
         c.host
             .pump_until(WAIT, || c.gw.calls_of("PinyinResolve").iter().any(|r| r.letters == letters)),
-        "{letters} 的请求应到达"
+        "{letters} request should arrive"
     );
     let call = c
         .gw
@@ -48,7 +48,7 @@ fn resolve_of(c: &Ctx, letters: &str) -> (u64, u64) {
         .into_iter()
         .rev()
         .find(|r| r.letters == letters)
-        .expect("有请求");
+        .expect("a request exists");
     (call.segment_id, call.revision)
 }
 
@@ -64,11 +64,11 @@ fn streaming_ctx() -> Ctx {
 fn keys_echo_locally_and_requests_go_out_in_the_background() {
     let c = streaming_ctx();
     type_text(&c, "ni hao");
-    assert_eq!(c.preedit(), "ni hao", "没有任何应答也立刻显示字母");
+    assert_eq!(c.preedit(), "ni hao", "letters are shown immediately even with no reply");
     assert!(c.ctl.composing());
     assert!(c.session.pinyin_composing());
-    assert_eq!(c.gw.count("PinyinKey"), 0, "不走同步按键");
-    assert_eq!(c.gw.count("OpenSession"), 1, "第一个字母才打开会话");
+    assert_eq!(c.gw.count("PinyinKey"), 0, "not through the synchronous key path");
+    assert_eq!(c.gw.count("OpenSession"), 1, "only the first letter opens the session");
 
     assert!(c.host.pump_until(WAIT, || c.gw.count("PinyinResolve") == 5));
     let letters: Vec<String> = c
@@ -77,7 +77,7 @@ fn keys_echo_locally_and_requests_go_out_in_the_background() {
         .into_iter()
         .map(|r| r.letters)
         .collect();
-    assert_eq!(letters, ["n", "ni", "h", "ha", "hao"], "按放入的顺序发出");
+    assert_eq!(letters, ["n", "ni", "h", "ha", "hao"], "sent in the order they were entered");
     assert!(c.gw.calls_of("PinyinResolve").iter().all(|r| r.session_id == "s-1"));
     assert!(c.host.pump_until(WAIT, || c.gw.count("PinyinEvents") == 1));
     assert!(c.ctl.events_subscribed());
@@ -91,14 +91,14 @@ fn resolved_events_fill_in_the_text_and_the_candidate_page() {
     let hao = resolve_of(&c, "hao");
     c.gw.push_pinyin_event(resolved(ni.0, ni.1, 1, &["你", "尼", "泥"]));
     c.gw.push_pinyin_event(resolved(hao.0, hao.1, 2, &["好", "号", "浩"]));
-    // 光标在末段,预编辑显示的是拼音,"你 hao"在"hao"的结果到达之前就成立;
-    // 末段的候选页才说明两个事件都已处理(事件按顺序处理)。
+    // The cursor is on the last segment and the preedit shows pinyin: "你 hao" already holds before the result for "hao" arrives;
+    // only the candidate page of the last segment shows that both events have been handled (events are handled in order).
     assert!(c.host.pump_until(WAIT, || c.ctl.view().page.texts == ["好", "号", "浩"]));
     assert_eq!(c.preedit(), "你 hao");
 
-    // 选第二个候选并回车:整个组合一次上屏。
+    // Select the second candidate and press Enter: the whole composition commits at once.
     assert!(c.press("2"));
-    assert_eq!(c.preedit(), "你 hao", "光标所在的段显示拼音");
+    assert_eq!(c.preedit(), "你 hao", "the segment under the cursor shows pinyin");
     assert!(c.press("Return"));
     assert_eq!(*c.host.commits.borrow(), vec!["你号".to_string()]);
     assert!(!c.ctl.composing());
@@ -113,11 +113,11 @@ fn a_stale_revision_is_ignored_and_ctrl_arrows_jump_between_segments() {
     let n = resolve_of(&c, "n");
     let ni = resolve_of(&c, "ni");
     let hao = resolve_of(&c, "hao");
-    // 旧修订("n")的结果迟到:丢弃。
+    // A late result for the old revision ("n") arrives: dropped.
     c.gw.push_pinyin_event(resolved(n.0, n.1, 1, &["那"]));
     c.gw.push_pinyin_event(resolved(ni.0, ni.1, 2, &["你", "尼", "泥"]));
     c.gw.push_pinyin_event(resolved(hao.0, hao.1, 3, &["好"]));
-    // 同上:等末段("hao")的候选页出现,才说明 "ni" 和 "hao" 的结果都已处理,再移动光标。
+    // Same as above: wait for the candidate page of the last segment ("hao") to appear, which shows that the results for "ni" and "hao" have both been handled, then move the cursor.
     assert!(c.host.pump_until(WAIT, || c.ctl.view().page.texts == ["好"]));
     assert_eq!(c.preedit(), "你 hao");
 
@@ -125,10 +125,10 @@ fn a_stale_revision_is_ignored_and_ctrl_arrows_jump_between_segments() {
     assert_eq!(c.preedit(), "ni 好");
     assert_eq!(c.ctl.view().page.texts, ["你", "尼", "泥"]);
     c.ctl.pick_row(1);
-    assert_eq!(c.preedit(), "尼 hao", "选中即确认,光标回到末尾");
+    assert_eq!(c.preedit(), "尼 hao", "selecting confirms at once; the cursor returns to the end");
     c.ctl.pick_segment(0);
     assert_eq!(c.ctl.view().page.texts, ["你", "尼", "泥"]);
-    assert!(!c.ctl.key_with_ctrl(keysym("a")), "其他 Ctrl 键交还应用");
+    assert!(!c.ctl.key_with_ctrl(keysym("a")), "other Ctrl keys are passed back to the application");
 }
 
 #[test]
@@ -145,12 +145,12 @@ fn escape_cancels_the_requests_that_have_not_come_back() {
 fn streaming_cannot_be_switched_in_the_middle_of_a_composition() {
     let c = streaming_ctx();
     type_text(&c, "ni");
-    assert!(!c.ctl.set_streaming(false), "组合中不切换");
+    assert!(!c.ctl.set_streaming(false), "no switching during composition");
     assert!(c.ctl.streaming());
     assert!(c.press("Escape"));
     assert!(c.ctl.set_streaming(false));
     assert!(!c.ctl.streaming());
-    // 关掉之后回到同步路径:字母走 PinyinKey(没有脚本应答,键交还应用)。
+    // After turning it off, back to the synchronous path: letters go through PinyinKey (no scripted reply, so the key is passed back).
     assert!(!c.press("n"));
     assert_eq!(c.gw.count("PinyinKey"), 1);
 }
@@ -175,7 +175,7 @@ fn a_request_refused_because_the_event_stream_is_not_registered_yet_is_retried()
     assert!(c.press("n"));
     assert!(
         c.host.pump_until(WAIT, || c.gw.count("PinyinResolve") == 2),
-        "同一个请求被再发一次"
+        "the same request is sent again"
     );
     let calls = c.gw.calls_of("PinyinResolve");
     assert_eq!((calls[0].segment_id, calls[0].revision), (calls[1].segment_id, calls[1].revision));

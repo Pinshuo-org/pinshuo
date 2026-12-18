@@ -1,8 +1,8 @@
-//! Gateway 统一采集音频并推给后端(决策 0045)的测试:`cargo test -p pinshuo-gateway --test client_audio`。
+//! Tests for Gateway-side audio capture pushed to backends (decision 0045): `cargo test -p pinshuo-gateway --test client_audio`.
 //!
-//! 后端是真的 gRPC 服务(`AudioStub`),声明了 `audio-input`:记录它收到的 `SpeechAudio` 消息和语音调用的顺序,
-//! 可以在收到一定量音频之后要求重发(`replay`)。采集命令用 `sh -c` 造出确定的字节再 `exec sleep`,保持管道开着直到松开。
-//! 前端是真的 Gateway 前端服务,客户端经回环 TCP 连接。所有等待都有上限。
+//! The backend is a real gRPC service (`AudioStub`) declaring `audio-input`: it records the `SpeechAudio` messages it receives and the order of speech calls,
+//! and can ask for a resend (`replay`) after receiving a set amount of audio. The capture command uses `sh -c` to produce fixed bytes and then `exec sleep`, keeping the pipe open until release.
+//! The frontend is the real Gateway frontend service; the client connects over loopback TCP. Every wait has an upper bound.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,31 +36,31 @@ type Client = ClientServiceClient<Channel>;
 async fn bounded<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(WAIT, future)
         .await
-        .unwrap_or_else(|_| panic!("{WAIT:?} 内未完成:{what}"))
+        .unwrap_or_else(|_| panic!("not completed within {WAIT:?}: {what}"))
 }
 
 async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !ready() {
-        assert!(Instant::now() < deadline, "{WAIT:?} 内未满足:{what}");
+        assert!(Instant::now() < deadline, "not met within {WAIT:?}: {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
 // ---------------------------------------------------------------------------
-// 后端桩
+// Backend stub
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct Stub {
-    /// 为真:声明 audio-input。
+    /// When true: declares audio-input.
     declare_audio: AtomicBool,
-    /// 为真:收到总量达到 3200 字节的音频之后,发一次 `replay{from_offset: 0}`。
+    /// When true: after receiving 3200 bytes of audio in total, sends one `replay{from_offset: 0}`.
     replay_once: AtomicBool,
     replayed: AtomicBool,
-    /// 按顺序记录的事件:`press`、`open:<会话>@<起始偏移>`、`chunk@<偏移>+<长度>`、`end@<总数>`、`release`、`poll`、`ack`、`cancel`。
+    /// Events recorded in order: `press`, `open:<session>@<start offset>`, `chunk@<offset>+<length>`, `end@<total>`, `release`, `poll`, `ack`, `cancel`.
     log: Mutex<Vec<String>>,
-    /// 收到的 chunk 内容是否全是 `a`(0x61)。
+    /// Whether all received chunk content is `a` (0x61).
     content_ok: AtomicBool,
     held: Mutex<Option<String>>,
     released: AtomicBool,
@@ -86,7 +86,7 @@ impl Stub {
         self.lines().iter().position(|l| l.starts_with(prefix))
     }
 
-    /// 收到的 chunk 字节总数(含重发)。
+    /// Total number of chunk bytes received (including resends).
     fn chunk_bytes(&self) -> usize {
         self.lines()
             .iter()
@@ -125,22 +125,22 @@ impl EngineService for AudioStub {
     }
 
     async fn pinyin_key(&self, _: Request<eng::PinyinKeyRequest>) -> Result<Response<eng::PinyinKeyResponse>, Status> {
-        Err(Status::unimplemented("桩只做语音"))
+        Err(Status::unimplemented("stub only does speech"))
     }
     async fn pinyin_select(&self, _: Request<eng::PinyinSelectRequest>) -> Result<Response<eng::PinyinSelectResponse>, Status> {
-        Err(Status::unimplemented("桩只做语音"))
+        Err(Status::unimplemented("stub only does speech"))
     }
     async fn pinyin_reset(&self, _: Request<eng::PinyinResetRequest>) -> Result<Response<eng::PinyinResetResponse>, Status> {
-        Err(Status::unimplemented("桩只做语音"))
+        Err(Status::unimplemented("stub only does speech"))
     }
     async fn pinyin_candidates(&self, _: Request<eng::PinyinCandidatesRequest>) -> Result<Response<eng::PinyinCandidatesResponse>, Status> {
-        Err(Status::unimplemented("桩只做语音"))
+        Err(Status::unimplemented("stub only does speech"))
     }
     async fn set_vocabulary(&self, _: Request<eng::SetVocabularyRequest>) -> Result<Response<eng::SetVocabularyResponse>, Status> {
-        Err(Status::unimplemented("桩没有词表"))
+        Err(Status::unimplemented("stub has no vocabulary"))
     }
     async fn speech_level(&self, _: Request<eng::SpeechLevelRequest>) -> Result<Response<eng::SpeechLevelResponse>, Status> {
-        Err(Status::unimplemented("桩没有电平"))
+        Err(Status::unimplemented("stub has no level"))
     }
 
     async fn speech_press(
@@ -205,7 +205,7 @@ impl EngineService for AudioStub {
         } else {
             eng::speech_cancel_response::Outcome::Error(eng::EngineError {
                 code: ErrorCode::UnknownSession as i32,
-                message: "语音会话不存在".to_string(),
+                message: "speech session does not exist".to_string(),
             })
         };
         Ok(Response::new(eng::SpeechCancelResponse { outcome: Some(outcome) }))
@@ -218,7 +218,7 @@ impl EngineService for AudioStub {
         request: Request<Streaming<eng::SpeechAudioIn>>,
     ) -> Result<Response<Self::SpeechAudioStream>, Status> {
         if !self.0.declare_audio.load(Ordering::SeqCst) {
-            return Err(Status::unimplemented("桩没有声明 audio-input"));
+            return Err(Status::unimplemented("stub did not declare audio-input"));
         }
         let stub = self.0.clone();
         let mut inbound = request.into_inner();
@@ -260,7 +260,7 @@ impl EngineService for AudioStub {
 }
 
 // ---------------------------------------------------------------------------
-// 启动
+// Startup
 // ---------------------------------------------------------------------------
 
 struct Rig {
@@ -270,14 +270,14 @@ struct Rig {
     stop: Option<oneshot::Sender<()>>,
 }
 
-/// `command` 是 TOML 里的 `speech_audio_command` 数组的内容(例如 `"sh", "-c", '...'`)。
+/// `command` is the contents of the `speech_audio_command` array in TOML (for example `"sh", "-c", '...'`).
 async fn rig(stub: Arc<Stub>, command: &str) -> Rig {
     rig_many(&[("audio", stub)], command).await
 }
 
-/// 多个后端桩(id 和状态)。两个以上时配成多引擎语音。返回的 `Rig::stub` 是第一个。
+/// Multiple backend stubs (id and state). With two or more, multi-engine speech is configured. The returned `Rig::stub` is the first one.
 async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
-    // 关闭信号:`Rig::finish` 发出后,所有桩服务一起停。
+    // Shutdown signal: after `Rig::finish` sends it, all stub services stop together.
     let stopped = Arc::new(tokio::sync::Notify::new());
     let (stop, stop_rx) = oneshot::channel::<()>();
     let stop_all = stopped.clone();
@@ -288,7 +288,7 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
     let mut backends = String::new();
     let mut ids = Vec::new();
     for (id, stub) in stubs {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("桩端口");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("stub port");
         let stub_addr = listener.local_addr().unwrap();
         let service = EngineServiceServer::new(AudioStub(stub.clone()));
         let stopped = stopped.clone();
@@ -299,7 +299,7 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
                     stopped.notified().await;
                 })
                 .await
-                .expect("桩服务应能运行");
+                .expect("stub service should be able to run");
         });
         backends.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"tcp:{stub_addr}\"\nrequest_timeout_ms = 2000\n\
@@ -317,25 +317,25 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n\
          speech_final_timeout_ms = 5000\nspeech_audio_command = [{command}]\n{engines}{backends}"
     );
-    let gateway = bounded("Gateway 启动", Gateway::start(GatewayConfig::from_toml_str(&text).expect("配置有效")))
+    let gateway = bounded("Gateway start", Gateway::start(GatewayConfig::from_toml_str(&text).expect("config is valid")))
         .await
-        .expect("Gateway 应能启动");
+        .expect("Gateway should start");
     let listener = bounded(
-        "绑定前端",
+        "bind frontend",
         FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
     )
     .await
-    .expect("前端应能绑定");
+    .expect("frontend should be able to bind");
     let addr = listener.local_addr().unwrap();
     let server = listener.serve(Arc::new(gateway));
     let channel = bounded(
-        "连接前端",
+        "connect to frontend",
         Endpoint::from_shared(format!("http://{addr}")).unwrap().connect(),
     )
     .await
-    .expect("前端应可连接");
+    .expect("frontend should be connectable");
     let mut client = ClientServiceClient::new(channel);
-    // 等语音能力可用。
+    // Wait until the speech capability is usable.
     let deadline = Instant::now() + WAIT;
     loop {
         let reply = client
@@ -350,7 +350,7 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
         {
             break;
         }
-        assert!(Instant::now() < deadline, "语音能力 {WAIT:?} 内没有可用");
+        assert!(Instant::now() < deadline, "speech capability not usable within {WAIT:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     Rig {
@@ -363,7 +363,7 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
 
 impl Rig {
     async fn finish(mut self) {
-        bounded("关闭前端", self.server.shutdown()).await.expect("前端应能关闭");
+        bounded("shut down frontend", self.server.shutdown()).await.expect("frontend should be able to shut down");
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -382,7 +382,7 @@ async fn open(client: &mut Client) -> String {
     .into_inner();
     match reply.outcome.expect("outcome") {
         open_session_response::Outcome::Result(r) => r.session_id,
-        open_session_response::Outcome::Error(e) => panic!("打开会话失败:{e:?}"),
+        open_session_response::Outcome::Error(e) => panic!("failed to open session: {e:?}"),
     }
 }
 
@@ -407,7 +407,7 @@ async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
         }),
     )
     .await
-    .expect("SpeechPress 传输")
+    .expect("SpeechPress transport")
     .into_inner();
     match reply.outcome.expect("outcome") {
         speech_press_response::Outcome::Result(()) => Ok(()),
@@ -423,15 +423,15 @@ async fn release(client: &mut Client, session_id: &str) {
         }),
     )
     .await
-    .expect("SpeechRelease 传输")
+    .expect("SpeechRelease transport")
     .into_inner();
     match reply.outcome.expect("outcome") {
         speech_release_response::Outcome::Result(()) => {}
-        speech_release_response::Outcome::Error(e) => panic!("松开失败:{e:?}"),
+        speech_release_response::Outcome::Error(e) => panic!("release failed: {e:?}"),
     }
 }
 
-/// 读事件直到出现满足条件的,返回一路上看到的全部语音事件(不含能力状态)。
+/// Reads events until one meets the condition, and returns all speech events seen along the way (excluding capability status).
 async fn events_until(
     events: &mut Streaming<pb::SessionEvent>,
     what: &str,
@@ -440,12 +440,12 @@ async fn events_until(
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
     loop {
-        assert!(Instant::now() < deadline, "{WAIT:?} 内没有{what},已收到 {} 条", seen.len());
-        let message = bounded("读取事件", events.message())
+        assert!(Instant::now() < deadline, "no {what} within {WAIT:?}; {} events received so far", seen.len());
+        let message = bounded("read events", events.message())
             .await
-            .expect("事件流不应出错")
-            .expect("事件流不应提前结束");
-        let event = message.event.expect("事件有内容");
+            .expect("event stream should not error")
+            .expect("event stream should not end early");
+        let event = message.event.expect("event has content");
         if matches!(event, session_event::Event::Status(_)) {
             continue;
         }
@@ -461,55 +461,55 @@ fn is_ended(event: &session_event::Event) -> bool {
     matches!(event, session_event::Event::SpeechPhase(p) if *p == SpeechPhase::Ended as i32)
 }
 
-/// 输出 6400 字节的 `a`(200 毫秒音频),之后 `exec sleep` 保持管道开着,直到松开时被杀。
+/// Outputs 6400 bytes of `a` (200 milliseconds of audio), then `exec sleep` keeps the pipe open until it is killed on release.
 const SIX_THOUSAND_A: &str = r#""sh", "-c", 'head -c 6400 /dev/zero | tr "\0" "a"; exec sleep 30'"#;
 
 // ---------------------------------------------------------------------------
-// 测试
+// Tests
 // ---------------------------------------------------------------------------
 
-/// 音频按偏移顺序推给后端;松开时 `end` 先于 `SpeechRelease` 到达;识别结果照常经事件流送出,引擎收尾。
+/// Audio is pushed to the backend in offset order; on release `end` arrives before `SpeechRelease`; the recognition result is still delivered through the event stream, and the engine finishes.
 #[tokio::test]
 async fn audio_is_pushed_in_order_and_ended_before_the_release_call() {
     let mut rig = rig(Stub::new(true), SIX_THOUSAND_A).await;
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("按下应成功");
+    press(&mut rig.client, &session).await.expect("press should succeed");
     let stub = rig.stub.clone();
-    wait_until("后端收到按下以来的全部 6400 字节", || stub.chunk_bytes() >= 6400).await;
-    assert!(rig.stub.position("end@").is_none(), "松开之前不应有 end");
+    wait_until("backend received all 6400 bytes since press", || stub.chunk_bytes() >= 6400).await;
+    assert!(rig.stub.position("end@").is_none(), "there should be no end before release");
 
     release(&mut rig.client, &session).await;
-    let segment = events_until(&mut events, "语音段结束", is_ended).await;
+    let segment = events_until(&mut events, "speech segment ended", is_ended).await;
     assert!(
         segment
             .iter()
             .any(|e| matches!(e, session_event::Event::FinalResult(f) if f.text == FINAL_TEXT)),
-        "识别结果照常送达"
+        "recognition result delivered as usual"
     );
 
     let lines = rig.stub.lines();
     assert_eq!(
         lines.iter().filter(|l| l.starts_with("open:")).count(),
         1,
-        "每段语音只开一条流:{lines:?}"
+        "each speech segment opens only one stream: {lines:?}"
     );
-    assert_eq!(lines[1], format!("open:{session}@0"), "先按下,再开流,从偏移 0 起:{lines:?}");
+    assert_eq!(lines[1], format!("open:{session}@0"), "press first, then open the stream, starting from offset 0: {lines:?}");
     assert_eq!(lines[0], "press");
     assert_eq!(
         &lines[2..4],
         ["chunk@0+3200", "chunk@3200+3200"],
-        "音频按 100 毫秒一块、偏移连续:{lines:?}"
+        "audio is in 100-millisecond chunks with contiguous offsets: {lines:?}"
     );
-    let end = rig.stub.position("end@6400").unwrap_or_else(|| panic!("缺少 end@6400:{lines:?}"));
-    let release_call = rig.stub.position("release").expect("应调用 SpeechRelease");
-    assert!(end < release_call, "end 必须先于 SpeechRelease:{lines:?}");
-    assert!(rig.stub.content_ok.load(Ordering::SeqCst), "音频内容无损");
+    let end = rig.stub.position("end@6400").unwrap_or_else(|| panic!("missing end@6400: {lines:?}"));
+    let release_call = rig.stub.position("release").expect("SpeechRelease should be called");
+    assert!(end < release_call, "end must come before SpeechRelease: {lines:?}");
+    assert!(rig.stub.content_ok.load(Ordering::SeqCst), "audio content intact");
     rig.finish().await;
 }
 
-/// 后端要求重发:Gateway 从缓存里从 0 起重新发送,偏移不变,内容相同,总量不变。
+/// Backend asks for a resend: the Gateway resends from 0 out of its cache; offsets, content and total stay the same.
 #[tokio::test]
 async fn replay_resends_the_buffered_audio_from_the_requested_offset() {
     let stub = Stub::new(true);
@@ -518,17 +518,17 @@ async fn replay_resends_the_buffered_audio_from_the_requested_offset() {
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("按下应成功");
+    press(&mut rig.client, &session).await.expect("press should succeed");
     let stub = rig.stub.clone();
-    // 6400 字节发完之后,重发又来一遍:chunk 字节总数至少 12800。
-    wait_until("重发之后后端又收到一遍", || stub.chunk_bytes() >= 12_800).await;
+    // After the 6400 bytes are sent, the resend comes again: total chunk bytes at least 12800.
+    wait_until("backend received everything again after the resend", || stub.chunk_bytes() >= 12_800).await;
 
     release(&mut rig.client, &session).await;
-    events_until(&mut events, "语音段结束", is_ended).await;
+    events_until(&mut events, "speech segment ended", is_ended).await;
 
     let lines = rig.stub.lines();
-    let asked = rig.stub.position("replay-asked").expect("后端应已要求重发");
-    // 要求重发时,已经在途的一块可能先到;之后一定从偏移 0 起整段重来。
+    let asked = rig.stub.position("replay-asked").expect("backend should have asked for a resend");
+    // When a resend is requested, one chunk already in transit may arrive first; after that the whole segment must restart from offset 0.
     let after: Vec<&str> = lines[asked + 1..]
         .iter()
         .filter(|l| l.starts_with("chunk@"))
@@ -537,43 +537,43 @@ async fn replay_resends_the_buffered_audio_from_the_requested_offset() {
     let restart = after
         .iter()
         .position(|l| *l == "chunk@0+3200")
-        .unwrap_or_else(|| panic!("重发应从偏移 0 起:{lines:?}"));
+        .unwrap_or_else(|| panic!("resend should start from offset 0: {lines:?}"));
     assert_eq!(
         &after[restart..],
         ["chunk@0+3200", "chunk@3200+3200"],
-        "重发的整段偏移连续:{lines:?}"
+        "the resent segment has contiguous offsets: {lines:?}"
     );
     assert!(
         lines.contains(&"end@6400".to_string()),
-        "重发不改变总量,仍然以 end@6400 收尾:{lines:?}"
+        "a resend does not change the total; it still ends with end@6400: {lines:?}"
     );
-    assert!(rig.stub.content_ok.load(Ordering::SeqCst), "重发的内容与原来一致");
+    assert!(rig.stub.content_ok.load(Ordering::SeqCst), "resent content matches the original");
     rig.finish().await;
 }
 
-/// 采集命令起不来:声明了 audio-input 的引擎这一段不可用,不会去按下它(它不能去读别的麦克风)。
+/// The capture command fails to start: the engine that declares audio-input is unavailable for this segment, and is not pressed (it must not read another microphone).
 #[tokio::test]
 async fn a_missing_capture_command_makes_the_audio_engine_unavailable_without_pressing_it() {
     let mut rig = rig(Stub::new(true), r#""/nonexistent/pinshuo-capture""#).await;
     let session = open(&mut rig.client).await;
     let _events = subscribe(&mut rig.client, &session).await;
 
-    let error = press(&mut rig.client, &session).await.expect_err("采集不可用时按下应失败");
+    let error = press(&mut rig.client, &session).await.expect_err("press should fail when capture is unavailable");
     assert_eq!(error.code, pb::ClientErrorCode::CapabilityUnavailable as i32, "{error:?}");
-    assert!(rig.stub.lines().is_empty(), "后端没有被按下:{:?}", rig.stub.lines());
+    assert!(rig.stub.lines().is_empty(), "backend was not pressed: {:?}", rig.stub.lines());
     rig.finish().await;
 }
 
-/// 没有声明 audio-input 的引擎不受影响:不起采集(命令坏了也照常语音),不开音频流。
+/// Engines that do not declare audio-input are unaffected: no capture is started (speech works as usual even if the command is broken), and no audio stream is opened.
 #[tokio::test]
 async fn an_engine_without_audio_input_is_untouched_by_the_capture() {
     let mut rig = rig(Stub::new(false), r#""/nonexistent/pinshuo-capture""#).await;
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("没声明 audio-input 的引擎照常按下");
+    press(&mut rig.client, &session).await.expect("engine without audio-input presses as usual");
     release(&mut rig.client, &session).await;
-    let segment = events_until(&mut events, "语音段结束", is_ended).await;
+    let segment = events_until(&mut events, "speech segment ended", is_ended).await;
     assert!(segment
         .iter()
         .any(|e| matches!(e, session_event::Event::FinalResult(f) if f.text == FINAL_TEXT)));
@@ -582,33 +582,33 @@ async fn an_engine_without_audio_input_is_untouched_by_the_capture() {
     rig.finish().await;
 }
 
-/// 电平由 Gateway 从采集算出,经事件流推给前端:满幅的音频是 100%。
+/// The level is computed by the Gateway from the capture and pushed to the frontend through the event stream: full-scale audio is 100%.
 #[tokio::test]
 async fn the_level_comes_from_the_gateway_capture() {
-    // 0x7f7f 是接近满幅的样本。
+    // 0x7f7f is a near-full-scale sample.
     let loud = r#""sh", "-c", 'head -c 6400 /dev/zero | tr "\0" "\177"; exec sleep 30'"#;
     let mut rig = rig(Stub::new(true), loud).await;
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("按下应成功");
+    press(&mut rig.client, &session).await.expect("press should succeed");
     let seen = events_until(
         &mut events,
-        "接近满幅的电平",
+        "near-full-scale level",
         |e| matches!(e, session_event::Event::SpeechLevel(l) if l.level >= 0.95),
     )
     .await;
     assert!(
         seen.iter().all(|e| !matches!(e, session_event::Event::SpeechError(_))),
-        "不应有语音错误"
+        "there should be no speech error"
     );
 
     release(&mut rig.client, &session).await;
-    events_until(&mut events, "语音段结束", is_ended).await;
+    events_until(&mut events, "speech segment ended", is_ended).await;
     rig.finish().await;
 }
 
-/// 多引擎:声明了 audio-input 的通道收到 Gateway 推的音频,没声明的通道不收,两路结果一致时合并为一个最终结果。
+/// Multi-engine: channels declaring audio-input receive the audio the Gateway pushes, channels that do not declare it receive none, and when both results agree they are merged into one final result.
 #[tokio::test]
 async fn in_multi_engine_speech_only_the_audio_input_lane_gets_the_stream() {
     let audio = Stub::new(true);
@@ -617,32 +617,32 @@ async fn in_multi_engine_speech_only_the_audio_input_lane_gets_the_stream() {
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("按下应成功");
+    press(&mut rig.client, &session).await.expect("press should succeed");
     let probe = audio.clone();
-    wait_until("音频通道收到 6400 字节", || probe.chunk_bytes() >= 6400).await;
+    wait_until("audio channel received 6400 bytes", || probe.chunk_bytes() >= 6400).await;
 
     release(&mut rig.client, &session).await;
-    let segment = events_until(&mut events, "语音段结束", is_ended).await;
+    let segment = events_until(&mut events, "speech segment ended", is_ended).await;
     assert!(
         segment
             .iter()
             .any(|e| matches!(e, session_event::Event::FinalResult(f) if f.text == FINAL_TEXT)),
-        "两路都识别出同一句,合并成最终结果"
+        "both channels recognized the same sentence; merged into the final result"
     );
     let lines = audio.lines();
     assert!(
         audio.position("end@6400").unwrap() < audio.position("release").unwrap(),
-        "end 先于 SpeechRelease:{lines:?}"
+        "end before SpeechRelease: {lines:?}"
     );
     assert!(
         !plain.lines().iter().any(|l| l.starts_with("open:") || l.starts_with("chunk@")),
-        "没声明 audio-input 的通道不收音频:{:?}",
+        "channel without audio-input receives no audio: {:?}",
         plain.lines()
     );
     rig.finish().await;
 }
 
-/// 多引擎:采集起不来时,音频通道直接失败(不按下它),另一路照常完成这一段。
+/// Multi-engine: when capture fails to start, the audio channel fails directly (it is not pressed), and the other channel completes this segment as usual.
 #[tokio::test]
 async fn in_multi_engine_speech_a_broken_capture_fails_only_the_audio_lane() {
     let audio = Stub::new(true);
@@ -655,16 +655,16 @@ async fn in_multi_engine_speech_a_broken_capture_fails_only_the_audio_lane() {
     let session = open(&mut rig.client).await;
     let mut events = subscribe(&mut rig.client, &session).await;
 
-    press(&mut rig.client, &session).await.expect("还有一路可用,按下应成功");
+    press(&mut rig.client, &session).await.expect("another channel is available, press should succeed");
     release(&mut rig.client, &session).await;
-    let segment = events_until(&mut events, "语音段结束", is_ended).await;
+    let segment = events_until(&mut events, "speech segment ended", is_ended).await;
     assert!(
         segment
             .iter()
             .any(|e| matches!(e, session_event::Event::FinalResult(f) if f.text == FINAL_TEXT)),
-        "另一路照常出最终结果"
+        "the other channel produces the final result as usual"
     );
-    assert!(audio.lines().is_empty(), "音频通道没有被按下:{:?}", audio.lines());
+    assert!(audio.lines().is_empty(), "audio channel was not pressed: {:?}", audio.lines());
     assert!(plain.position("press").is_some());
     rig.finish().await;
 }

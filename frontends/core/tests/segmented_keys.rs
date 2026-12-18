@@ -1,9 +1,9 @@
-//! 分段输入的按键矩阵和长输入矩阵(`SegmentedInput::key`,即适配层真正调用的入口)。
+//! Key matrix and long-input matrix for segmented input (`SegmentedInput::key`, the entry point the adapter layer actually calls).
 //!
-//! - 按键矩阵:组合的几种状态 × 每个会用到的键 → 是否消费、预编辑、上屏的文字、候选页、请求和取消。
-//!   每一行都是人看得懂的一句话要求(`docs/testing/pinyin-input-requirements.md` 的 K 系列)。
-//! - 长输入矩阵:1、63、64、65、200、1000 个字母,在一段里连续打,和分成很多短段打;
-//!   回车、退格到空、Esc、窗口策略逐一验证:字母守恒、回到空时没有残留请求、没有 O(n²) 的卡顿。
+//! - Key matrix: several states of a composition × each key used → whether it is consumed, the preedit, the committed text, the candidate page, the requests and cancels.
+//!   Each row is a requirement stated as one plain sentence (the K series in `docs/testing/pinyin-input-requirements.md`).
+//! - Long-input matrix: 1, 63, 64, 65, 200 and 1000 letters, typed in a row within one segment, and typed as many short segments;
+//!   Enter, backspace down to empty, Esc and the window policy are each verified: letters are conserved, no request is left over when back to empty, and no O(n²) stalls.
 
 mod common;
 
@@ -35,7 +35,7 @@ fn candidates(letters: &str) -> Vec<String> {
         ("ni", &["你", "尼", "泥"]),
         ("hao", &["好", "号", "浩"]),
         ("ma", &["吗", "妈", "马", "骂", "麻", "码", "蚂"]),
-        // 整句,加两个只对上前缀的候选(后端没报消耗字数:由前端按字数和音节数推断,决策 0047)。
+        // A whole sentence, plus two candidates that match only a prefix (the backend does not report how many letters were consumed; the frontend infers it from the character and syllable counts, decision 0047).
         ("nihaoshijie", &["你好世界", "你好", "你"]),
         ("nihaoyanizhidaoma", &["你好呀你知道吗", "你好呀", "你好"]),
         ("nizhidaoma", &["你知道吗", "你知道"]),
@@ -70,11 +70,11 @@ impl Rig {
     fn type_text(&self, text: &str) {
         for c in text.chars() {
             let name = if c == ' ' { "space".to_string() } else { c.to_string() };
-            assert!(self.press(&name), "按键 {name} 应被消费");
+            assert!(self.press(&name), "key {name} should be consumed");
         }
     }
 
-    /// 答复还没答复过的所有请求(按到达顺序)。
+    /// All requests not yet replied to (in arrival order).
     fn answer_pending(&self) {
         let todo: Vec<_> = {
             let all = self.resolver.requests.borrow();
@@ -101,25 +101,25 @@ impl Rig {
 }
 
 // ---------------------------------------------------------------------------
-// 按键矩阵
+// Key matrix
 // ---------------------------------------------------------------------------
 
-/// 组合的几种起始状态。每个都用"打字加答复"搭出来,不碰内部状态。
+/// Several starting states of a composition. Each is built by "typing plus replying", without touching internal state.
 #[derive(Clone, Copy, Debug)]
 enum State {
-    /// 没有组合。
+    /// No composition.
     Empty,
-    /// 一段 "ni",还没有任何答复。
+    /// One segment "ni", no reply yet.
     PendingNi,
-    /// 一段 "ni",已有候选 你 尼 泥。
+    /// One segment "ni", with candidates 你 尼 泥 already.
     ResolvedNi,
-    /// 一段 "ma",已有 7 个候选(两页)。
+    /// One segment "ma", with 7 candidates already (two pages).
     ResolvedMa,
-    /// 两段 "ni hao",都已答复,光标在 hao。
+    /// Two segments "ni hao", both replied, cursor on hao.
     TwoResolved,
-    /// "ni hao" 之后再打一个空格:光标在尾部空位。
+    /// After "ni hao", another space: cursor in the trailing empty slot.
     TrailingSpace,
-    /// "ni hao",都已答复,光标回到 ni 的段末。
+    /// "ni hao", both replied, cursor back at the end of the ni segment.
     CursorInFirst,
 }
 
@@ -158,15 +158,15 @@ impl State {
 struct Row {
     state: State,
     keys: &'static [&'static str],
-    /// 最后一个键是否被消费(为假就交还应用)。
+    /// Whether the last key was consumed (if false it is passed back to the application).
     consumed: bool,
-    /// 之后画面上的预编辑(没有组合时为空)。
+    /// The preedit on screen afterwards (empty when there is no composition).
     preedit: &'static str,
-    /// 全程上屏的文字,按顺序。
+    /// All text committed throughout, in order.
     commits: &'static [&'static str],
-    /// 之后是否还在组合中。
+    /// Whether still composing afterwards.
     composing: bool,
-    /// 之后候选页的文字。
+    /// The candidate page text afterwards.
     page: &'static [&'static str],
 }
 
@@ -174,7 +174,7 @@ use State::*;
 
 #[rustfmt::skip]
 const MATRIX: &[Row] = &[
-    // ---- 没有组合:只有字母开始组合,其余键全部交还应用,不上屏、不画 ----
+    // ---- No composition: only letters start a composition; all other keys are passed back to the application, nothing committed or drawn ----
     Row { state: Empty, keys: &["BackSpace"], consumed: false, preedit: "", commits: &[], composing: false, page: &[] },
     Row { state: Empty, keys: &["Delete"],    consumed: false, preedit: "", commits: &[], composing: false, page: &[] },
     Row { state: Empty, keys: &["Return"],    consumed: false, preedit: "", commits: &[], composing: false, page: &[] },
@@ -189,7 +189,7 @@ const MATRIX: &[Row] = &[
     Row { state: Empty, keys: &["a"],         consumed: true,  preedit: "a", commits: &[], composing: true,  page: &[] },
     Row { state: Empty, keys: &["A"],         consumed: true,  preedit: "a", commits: &[], composing: true,  page: &[] },
 
-    // ---- 一段字母,没有答复:回车上屏原始字母;退格逐个删;数字没有候选就吞掉 ----
+    // ---- One segment of letters, no reply: Enter commits the raw letters; backspace deletes one at a time; a digit with no candidate is swallowed ----
     Row { state: PendingNi, keys: &["Return"],    consumed: true,  preedit: "",   commits: &["ni"], composing: false, page: &[] },
     Row { state: PendingNi, keys: &["KP_Enter"],  consumed: true,  preedit: "",   commits: &["ni"], composing: false, page: &[] },
     Row { state: PendingNi, keys: &["Escape"],    consumed: true,  preedit: "",   commits: &[],     composing: false, page: &[] },
@@ -207,7 +207,7 @@ const MATRIX: &[Row] = &[
     Row { state: PendingNi, keys: &["Up"],        consumed: true,  preedit: "ni", commits: &[],     composing: true,  page: &[] },
     Row { state: PendingNi, keys: &["Page_Down"], consumed: true,  preedit: "ni", commits: &[],     composing: true,  page: &[] },
 
-    // ---- 一段字母,已有候选:数字选词、↑↓ 高亮、回车上屏选中的候选,不是原始字母 ----
+    // ---- One segment of letters, with candidates: digits pick, ↑↓ highlight, Enter commits the chosen candidate, not the raw letters ----
     Row { state: ResolvedNi, keys: &["Return"],               consumed: true, preedit: "",   commits: &["你"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["2", "Return"],          consumed: true, preedit: "",   commits: &["尼"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["3", "Return"],          consumed: true, preedit: "",   commits: &["泥"], composing: false, page: &[] },
@@ -217,11 +217,11 @@ const MATRIX: &[Row] = &[
     Row { state: ResolvedNi, keys: &["Down", "Down", "Down", "Return"], consumed: true, preedit: "", commits: &["泥"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["Down", "Up", "Return"], consumed: true, preedit: "",   commits: &["你"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["Page_Down"],            consumed: true, preedit: "ni", commits: &[],     composing: true,  page: &["你", "尼", "泥"] },
-    // 退格改了字母,旧候选必须立刻消失(S2),不能留着一个属于 "n" 的 你。
+    // Backspace changed the letters, so the old candidates must vanish at once (S2), not linger as a "你" belonging to "n".
     Row { state: ResolvedNi, keys: &["BackSpace"],            consumed: true, preedit: "n",  commits: &[],     composing: true,  page: &["你", "尼", "泥"] }, // 光标那一段在等结果:继续画上一页,版面不缩
     Row { state: ResolvedNi, keys: &["BackSpace", "Return"],  consumed: true, preedit: "",   commits: &["n"],  composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["x"],                    consumed: true, preedit: "nix", commits: &[],    composing: true,  page: &["你", "尼", "泥"] },
-    // 空格先关闭这一段;之后回车上屏选中的文字,尾部空格只是分隔,不上屏。
+    // Space closes this segment first; afterwards Enter commits the chosen text; the trailing space is only a separator and is not committed.
     Row { state: ResolvedNi, keys: &["space"],                consumed: true, preedit: "你 ", commits: &[],    composing: true,  page: &[] },
     Row { state: ResolvedNi, keys: &["space", "Return"],      consumed: true, preedit: "",   commits: &["你"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["space", "space", "Return"], consumed: true, preedit: "", commits: &["你"], composing: false, page: &[] },
@@ -229,7 +229,7 @@ const MATRIX: &[Row] = &[
     Row { state: ResolvedNi, keys: &["comma"],                consumed: false, preedit: "",  commits: &["你"], composing: false, page: &[] },
     Row { state: ResolvedNi, keys: &["Escape"],               consumed: true, preedit: "",   commits: &[],     composing: false, page: &[] },
 
-    // ---- 两页候选:翻页、跨页数字、↑↓ 跨页 ----
+    // ---- Two pages of candidates: paging, digits across pages, ↑↓ across pages ----
     Row { state: ResolvedMa, keys: &[],                       consumed: true, preedit: "ma", commits: &[], composing: true, page: &["吗", "妈", "马", "骂", "麻"] },
     Row { state: ResolvedMa, keys: &["Page_Down"],            consumed: true, preedit: "ma", commits: &[], composing: true, page: &["码", "蚂"] },
     Row { state: ResolvedMa, keys: &["Page_Down", "Page_Down"], consumed: true, preedit: "ma", commits: &[], composing: true, page: &["码", "蚂"] },
@@ -241,7 +241,7 @@ const MATRIX: &[Row] = &[
     Row { state: ResolvedMa, keys: &["Down", "Down", "Down", "Down", "Down", "Down", "Down", "Down", "Return"], consumed: true, preedit: "", commits: &["蚂"], composing: false, page: &[] },
     Row { state: ResolvedMa, keys: &["5", "Return"],          consumed: true, preedit: "", commits: &["麻"], composing: false, page: &[] },
 
-    // ---- 两段都有答复:回车一次上屏全部;编辑只影响光标所在的段 ----
+    // ---- Two segments both replied: Enter commits all at once; edits only affect the segment under the cursor ----
     Row { state: TwoResolved, keys: &[],                      consumed: true, preedit: "你 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TwoResolved, keys: &["Return"],              consumed: true, preedit: "", commits: &["你好"], composing: false, page: &[] },
     Row { state: TwoResolved, keys: &["Escape"],              consumed: true, preedit: "", commits: &[],       composing: false, page: &[] },
@@ -250,10 +250,10 @@ const MATRIX: &[Row] = &[
     Row { state: TwoResolved, keys: &["2", "Return"],         consumed: true, preedit: "", commits: &["你号"], composing: false, page: &[] },
     Row { state: TwoResolved, keys: &["Home", "BackSpace"],   consumed: true, preedit: "ni 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     Row { state: TwoResolved, keys: &["Home", "Delete"],      consumed: true, preedit: "i 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
-    // 在 hao 的段首退格:并入前一段,变成 nihao,两段的旧候选都作废。
+    // Backspace at the start of hao: merges into the previous segment, becoming nihao; both segments' old candidates are invalidated.
     Row { state: TwoResolved, keys: &["Left", "Left", "Left", "BackSpace"], consumed: true, preedit: "nihao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TwoResolved, keys: &["Left", "Left", "Left", "BackSpace", "Return"], consumed: true, preedit: "", commits: &["nihao"], composing: false, page: &[] },
-    // 在 ni 的段末 Delete:同样并入后一段。
+    // Delete at the end of ni: likewise merges into the following segment.
     Row { state: CursorInFirst, keys: &["Delete"],            consumed: true, preedit: "nihao", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     Row { state: CursorInFirst, keys: &[],                    consumed: true, preedit: "ni 好", commits: &[], composing: true, page: &["你", "尼", "泥"] },
     Row { state: CursorInFirst, keys: &["2"],                 consumed: true, preedit: "尼 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
@@ -262,7 +262,7 @@ const MATRIX: &[Row] = &[
     Row { state: CursorInFirst, keys: &["Right"],             consumed: true, preedit: "你 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: CursorInFirst, keys: &["x", "Return"],       consumed: true, preedit: "", commits: &["nix好"], composing: false, page: &[] },
 
-    // ---- 尾部空格:空格分隔的是段,不是文字 ----
+    // ---- Trailing space: the space separates segments, not text ----
     Row { state: TrailingSpace, keys: &[],                    consumed: true, preedit: "你 好 ", commits: &[], composing: true, page: &[] },
     Row { state: TrailingSpace, keys: &["BackSpace"],         consumed: true, preedit: "你 hao", commits: &[], composing: true, page: &["好", "号", "浩"] },
     Row { state: TrailingSpace, keys: &["Return"],            consumed: true, preedit: "", commits: &["你好"], composing: false, page: &[] },
@@ -281,93 +281,93 @@ fn key_matrix() {
         for key in row.keys {
             consumed = rig.press(key);
         }
-        let what = format!("第 {n} 行 {:?} + {:?}", row.state, row.keys);
+        let what = format!("row {n} {:?} + {:?}", row.state, row.keys);
         if !row.keys.is_empty() {
-            assert_eq!(consumed, row.consumed, "{what}:是否消费");
+            assert_eq!(consumed, row.consumed, "{what}: consumed?");
         }
-        assert_eq!(rig.commits()[before_commits..], *row.commits, "{what}:上屏");
-        assert_eq!(rig.input.composing(), row.composing, "{what}:是否还在组合");
+        assert_eq!(rig.commits()[before_commits..], *row.commits, "{what}: commits");
+        assert_eq!(rig.input.composing(), row.composing, "{what}: still composing?");
         if row.composing {
-            assert_eq!(rig.preedit(), row.preedit, "{what}:预编辑");
-            assert_eq!(rig.page(), row.page, "{what}:候选页");
+            assert_eq!(rig.preedit(), row.preedit, "{what}: preedit");
+            assert_eq!(rig.page(), row.page, "{what}: candidate page");
         } else {
-            assert!(rig.preedit().is_empty(), "{what}:没有组合时画面是空的,实际 {:?}", rig.preedit());
-            assert!(rig.page().is_empty(), "{what}:没有组合时没有候选页");
+            assert!(rig.preedit().is_empty(), "{what}: no composition means an empty screen, actually {:?}", rig.preedit());
+            assert!(rig.page().is_empty(), "{what}: no composition means no candidate page");
         }
     }
 }
 
-/// 没有组合时不画、不上屏、不发请求:一连串的非字母键什么都不产生。
+/// With no composition: nothing is drawn, committed or requested; a run of non-letter keys produces nothing.
 #[test]
 fn keys_without_a_composition_leave_no_trace() {
     let rig = Rig::new();
     for key in ["BackSpace", "Delete", "Return", "KP_Enter", "Escape", "space", "Left", "Right", "Home", "End", "Up", "Down", "Page_Up", "Page_Down", "Tab", "1", "5", "0", "comma"] {
-        assert!(!rig.press(key), "{key} 在没有组合时应交还应用");
+        assert!(!rig.press(key), "{key} must be passed back when there is no composition");
     }
     assert!(rig.commits().is_empty());
-    assert!(rig.host.renders.borrow().is_empty(), "没有组合时不应该画任何东西");
+    assert!(rig.host.renders.borrow().is_empty(), "nothing should be drawn without a composition");
     assert!(rig.resolver.requests.borrow().is_empty());
     assert!(rig.resolver.cancelled.borrow().is_empty());
 }
 
-/// Ctrl 组合键:只有 Ctrl+←、Ctrl+→ 在组合中被接收;其余交还应用,组合和画面都不变。
+/// Ctrl combination keys: only Ctrl+← and Ctrl+→ are accepted during composition; the rest are passed back, and the composition and screen are unchanged.
 #[test]
 fn ctrl_combinations() {
     let rig = State::TwoResolved.build();
     let renders = rig.host.renders.borrow().len();
     for key in ["Return", "BackSpace", "Delete", "space", "a", "Home", "End", "Escape", "1"] {
-        assert!(!rig.input.key(keysym(key), true), "Ctrl+{key} 应交还应用");
+        assert!(!rig.input.key(keysym(key), true), "Ctrl+{key} must be passed back to the application");
     }
-    assert_eq!(rig.host.renders.borrow().len(), renders, "被交还的 Ctrl 键不能重画");
+    assert_eq!(rig.host.renders.borrow().len(), renders, "a passed-back Ctrl key must not redraw");
     assert_eq!(rig.preedit(), "你 hao");
     assert!(rig.commits().is_empty());
 
     assert!(rig.input.key(keysym("Left"), true));
     assert_eq!(rig.preedit(), "ni 好");
-    assert!(rig.input.key(keysym("Left"), true), "已经在第一段:仍被消费(组合中),只是不动");
+    assert!(rig.input.key(keysym("Left"), true), "already in the first segment: still consumed (composing), just does not move");
     assert_eq!(rig.preedit(), "ni 好");
     assert!(rig.input.key(keysym("Right"), true));
     assert_eq!(rig.preedit(), "你 hao");
 
     let empty = Rig::new();
-    assert!(!empty.input.key(keysym("Left"), true), "没有组合时 Ctrl+← 交还应用");
+    assert!(!empty.input.key(keysym("Left"), true), "Ctrl+← with no composition is passed back");
 }
 
-/// 长按退格:自动重复送来成百上千次,在清空的那一次之后,后面的每一次都必须交还应用,不能吃掉应用里的退格。
+/// Holding backspace: auto-repeat sends hundreds or thousands of presses; after the one that empties the composition, every later one must be passed back to the application, not eat the application's backspaces.
 #[test]
 fn held_backspace_stops_consuming_exactly_when_the_composition_is_empty() {
     let rig = Rig::new();
-    let letters = "abcdefghij".repeat(30); // 300 个字母
+    let letters = "abcdefghij".repeat(30); // 300 letters
     rig.type_text(&letters);
     for i in 0..letters.len() {
-        assert!(rig.press("BackSpace"), "第 {} 次退格应删掉一个字母", i + 1);
+        assert!(rig.press("BackSpace"), "backspace number {} should delete one letter", i + 1);
     }
     assert!(!rig.input.composing());
     for _ in 0..50 {
-        assert!(!rig.press("BackSpace"), "组合已空,退格交还应用");
+        assert!(!rig.press("BackSpace"), "composition is empty, backspace is passed back");
     }
-    assert!(rig.commits().is_empty(), "退格不上屏");
+    assert!(rig.commits().is_empty(), "backspace does not commit");
     assert!(rig.preedit().is_empty());
 }
 
-/// 同一个键连按:回车只上屏一次;再按交还应用。
+/// The same key pressed repeatedly: Enter commits only once; after that it is passed back.
 #[test]
 fn a_repeated_enter_commits_once() {
     let rig = State::TwoResolved.build();
     assert!(rig.press("Return"));
-    assert!(!rig.press("Return"), "第二个回车要交给应用(换行、发送),不能被输入法吃掉");
+    assert!(!rig.press("Return"), "the second Enter must go to the application (newline, send), not be eaten by the IME");
     assert!(!rig.press("Return"));
     assert_eq!(rig.commits(), ["你好"]);
 }
 
 // ---------------------------------------------------------------------------
-// 长输入矩阵
+// Long-input matrix
 // ---------------------------------------------------------------------------
 
 const LENGTHS: [usize; 7] = [1, 2, 63, 64, 65, 200, 1000];
 
 fn pattern(n: usize) -> String {
-    // 不用词表里的拼音:答复时 candidates() 给出大写字母,和原始字母区分得开。
+    // Not the pinyin from the word list: when replying, candidates() gives uppercase letters, so they are distinguishable from the raw letters.
     "bcdfg".chars().cycle().take(n).collect()
 }
 
@@ -376,44 +376,44 @@ fn one_long_segment_commits_every_letter_and_leaves_nothing_behind() {
     for n in LENGTHS {
         let letters = pattern(n);
 
-        // 没有答复:回车上屏原始字母。
+        // No replies: Enter commits the raw letters.
         let rig = Rig::new();
         rig.type_text(&letters);
-        assert_eq!(rig.preedit(), letters, "{n}:回显");
-        assert_eq!(rig.resolver.requests.borrow().len(), n, "{n}:每个字母一个请求");
+        assert_eq!(rig.preedit(), letters, "{n}: echo");
+        assert_eq!(rig.resolver.requests.borrow().len(), n, "{n}: one request per letter");
         assert!(rig.press("Return"));
-        assert_eq!(rig.commits(), [letters.clone()], "{n}:没有答复时上屏原始字母");
+        assert_eq!(rig.commits(), [letters.clone()], "{n}: with no replies, commits the raw letters");
         assert!(!rig.input.composing());
         let last = rig.resolver.requests.borrow().last().cloned().unwrap();
-        assert_eq!(rig.resolver.cancelled.borrow().last().copied(), Some((last.0, last.1)), "{n}:上屏后取消还没回来的最新请求");
+        assert_eq!(rig.resolver.cancelled.borrow().last().copied(), Some((last.0, last.1)), "{n}: after commit, cancels the newest request not yet returned");
 
-        // 全部答复:回车上屏选中的候选(这里是大写的字母),长度不变。
+        // All replies: Enter commits the chosen candidate (here the uppercase letters), with the length unchanged.
         let rig = Rig::new();
         rig.type_text(&letters);
         rig.answer_pending();
         assert!(rig.press("Return"));
-        assert_eq!(rig.commits(), [letters.to_uppercase()], "{n}:答复之后上屏候选");
+        assert_eq!(rig.commits(), [letters.to_uppercase()], "{n}: after replies, commits the candidates");
 
-        // 退格删到空:每个字母删一次,最后一次清空,再按交还应用;没有残留请求。
+        // Backspace down to empty: one per letter, the last one empties it, then a key is passed back; no leftover request.
         let rig = Rig::new();
         rig.type_text(&letters);
         for _ in 0..n {
             assert!(rig.press("BackSpace"));
         }
-        assert!(!rig.input.composing(), "{n}:删空");
+        assert!(!rig.input.composing(), "{n}: emptied");
         assert!(!rig.press("BackSpace"));
         assert!(rig.commits().is_empty());
         let requests = rig.resolver.requests.borrow().clone();
         let cancelled = rig.resolver.cancelled.borrow().clone();
-        // 段在删到最后一个字母时消失:只有它当时还没回来的请求(最新一个修订)被取消。
+        // The segment disappears when its last letter is deleted: only the request it still had outstanding (the newest revision) is cancelled.
         if n >= 1 {
             assert!(
                 cancelled.iter().any(|(id, rev)| requests.iter().any(|r| r.0 == *id && r.1 == *rev)),
-                "{n}:删空时没有取消还没回来的请求"
+                "{n}: emptying did not cancel a request not yet returned"
             );
         }
 
-        // Esc:丢弃,不上屏。
+        // Esc: discards, nothing committed.
         let rig = Rig::new();
         rig.type_text(&letters);
         assert!(rig.press("Escape"));
@@ -427,7 +427,7 @@ fn long_input_in_the_middle_of_a_segment_edits_in_place() {
     let rig = Rig::new();
     rig.type_text(&letters);
     rig.answer_pending();
-    // 光标走到中间,插一个、删一个,其余字母不动。
+    // The cursor moves to the middle: insert one, delete one, the other letters do not move.
     for _ in 0..100 {
         assert!(rig.press("Left"));
     }
@@ -440,8 +440,8 @@ fn long_input_in_the_middle_of_a_segment_edits_in_place() {
     expected.remove(101);
     expected.remove(101);
     assert_eq!(rig.preedit(), expected);
-    // 编辑过的段,旧结果作废(不能再选它);新结果回来之前继续画上一页,只是为了版面不缩。
-    assert_eq!(rig.page(), before, "等结果时画上一页");
+    // A segment that was edited: old results are invalid (it can no longer be picked); until new results arrive, keep drawing the previous page so the layout does not shrink.
+    assert_eq!(rig.page(), before, "while waiting for results, the previous page is drawn");
     assert!(rig.press("Return"));
     assert_eq!(rig.commits(), [expected]);
 }
@@ -459,7 +459,7 @@ fn many_short_segments_commit_in_order() {
             expected_raw.push_str(&w);
             expected_resolved.push_str(&w.to_uppercase());
         }
-        // 全部没答复:原始字母按序连起来。
+        // No replies at all: the raw letters are joined in order.
         let raw = {
             let r = Rig::new();
             for i in 0..words {
@@ -469,14 +469,14 @@ fn many_short_segments_commit_in_order() {
             assert!(r.press("Return"));
             r.commits()
         };
-        assert_eq!(raw, [expected_raw.clone()], "{words} 段:没答复时按序上屏原始字母");
+        assert_eq!(raw, [expected_raw.clone()], "{words} segments: with no replies, raw letters commit in order");
         rig.answer_pending();
         assert!(rig.press("Return"));
-        assert_eq!(rig.commits(), [expected_resolved], "{words} 段:答复之后按序上屏候选");
+        assert_eq!(rig.commits(), [expected_resolved], "{words} segments: after replies, candidates commit in order");
     }
 }
 
-/// 窗口策略下一路打下去:已上屏的和还在组合里的合起来,正好是打过的全部内容,一个不丢、不重复。
+/// Window policy with typing on: what has been committed and what is still in composition together are exactly everything typed, none lost or duplicated.
 #[test]
 fn window_policy_conserves_everything_while_typing_a_very_long_text() {
     for window in [1usize, 2, 5] {
@@ -488,18 +488,18 @@ fn window_policy_conserves_everything_while_typing_a_very_long_text() {
             rig.type_text(&w);
             rig.type_text(" ");
             typed.push_str(&w.to_uppercase());
-            rig.answer_pending(); // 一边打一边有答复,窗口策略才会上屏前面的段
+            rig.answer_pending(); // replies come in while typing, so the window policy commits the leading segments
             let view = rig.input.view();
-            assert!(view.segments.len() <= window + 1, "窗口 {window}:组合里最多留 {} 段,实际 {}", window + 1, view.segments.len());
+            assert!(view.segments.len() <= window + 1, "window {window}: at most {} segments kept in composition, actual {}", window + 1, view.segments.len());
         }
         assert!(rig.press("Return"));
         let all: String = rig.commits().concat();
-        assert_eq!(all, typed, "窗口 {window}:边打边上屏加最后回车,合起来应是打过的全部");
-        assert!(rig.commits().len() > 1, "窗口 {window}:前面的段应已经陆续上屏");
+        assert_eq!(all, typed, "window {window}: commit while typing plus the final Enter should together equal everything typed");
+        assert!(rig.commits().len() > 1, "window {window}: earlier segments should have been committed along the way");
     }
 }
 
-/// 不能因为输入长就变慢:5000 个字母在一秒的量级,不是二次方的爆炸。
+/// Must not get slower as input grows: 5000 letters take on the order of a second, not a quadratic blowup.
 #[test]
 fn typing_five_thousand_letters_is_fast() {
     let rig = Rig::new();
@@ -509,10 +509,10 @@ fn typing_five_thousand_letters_is_fast() {
     assert!(rig.press("Return"));
     let took = started.elapsed();
     assert_eq!(rig.commits(), [letters]);
-    assert!(took < Duration::from_secs(10), "5000 个字母(含每键重画)用了 {took:?}");
+    assert!(took < Duration::from_secs(10), "5000 letters (including a redraw per key) took {took:?}");
 }
 
-// -- 面板输入(自动切块)下,空格 = 全部确认 ------------------------------------
+// -- Panel input (auto block-splitting): space = confirm all ------------------------------------
 
 fn panel_rig() -> Rig {
     let rig = Rig::new();
@@ -520,7 +520,7 @@ fn panel_rig() -> Rig {
     rig
 }
 
-/// 结果都到了:空格把整句上屏,与回车一样,不留尾部空格。
+/// All results have arrived: space commits the whole sentence, the same as Enter, leaving no trailing space.
 #[test]
 fn panel_space_commits_everything_when_all_segments_are_resolved() {
     let rig = panel_rig();
@@ -528,23 +528,23 @@ fn panel_space_commits_everything_when_all_segments_are_resolved() {
     rig.answer_pending();
     assert!(rig.press("space"));
     assert_eq!(rig.commits().concat(), "你");
-    assert!(!rig.input.composing(), "上屏后组合应结束");
+    assert!(!rig.input.composing(), "composition should end after commit");
 }
 
-/// 还有段在等结果:空格先不上屏,最后一段到了才整句上屏。
+/// A segment still waits for its result: space does not commit yet; when the last segment arrives, the whole sentence commits.
 #[test]
 fn panel_space_waits_for_pending_segments_then_commits() {
     let rig = panel_rig();
     rig.type_text("ni");
     assert!(rig.press("space"));
-    assert!(rig.commits().is_empty(), "结果没到,不该上屏");
+    assert!(rig.commits().is_empty(), "results not back, must not commit");
     assert!(rig.input.composing());
     rig.answer_pending();
     assert_eq!(rig.commits().concat(), "你");
     assert!(!rig.input.composing());
 }
 
-/// 等待期间继续输入、退格或 Esc:空格的“全部确认”作废,结果到了也不自动上屏。
+/// Typing, backspace or Esc while waiting: the space "confirm all" is void, and results arriving later do not auto-commit.
 #[test]
 fn panel_space_wait_is_cancelled_by_any_other_key() {
     for key in ["a", "BackSpace", "Left", "Down"] {
@@ -553,7 +553,7 @@ fn panel_space_wait_is_cancelled_by_any_other_key() {
         assert!(rig.press("space"));
         assert!(rig.press(key), "{key}");
         rig.answer_pending();
-        assert!(rig.commits().is_empty(), "按了 {key} 之后结果到了不该自动上屏");
+        assert!(rig.commits().is_empty(), "after pressing {key}, results arriving must not auto-commit");
         assert!(rig.input.composing(), "{key}");
     }
     let rig = panel_rig();
@@ -565,7 +565,7 @@ fn panel_space_wait_is_cancelled_by_any_other_key() {
     assert!(!rig.input.composing());
 }
 
-/// 没开自动切块(原位输入、普通流式):空格的含义不变,不上屏。
+/// Not auto block-splitting (in-place input, plain streaming): the meaning of space is unchanged, and nothing is committed.
 #[test]
 fn space_keeps_its_old_meaning_without_auto_chunk() {
     let rig = Rig::new();
@@ -576,7 +576,7 @@ fn space_keeps_its_old_meaning_without_auto_chunk() {
     assert!(rig.input.composing());
 }
 
-/// 面板输入下回车 = 英文:不管结果到没到,上屏的都是打的原始字母,小写原样。
+/// Panel input: Enter = English. Whether or not results have arrived, the committed text is the raw letters typed, lowercase as is.
 #[test]
 fn panel_return_commits_the_typed_letters_as_english() {
     for answered in [false, true] {
@@ -586,12 +586,12 @@ fn panel_return_commits_the_typed_letters_as_english() {
             rig.answer_pending();
         }
         assert!(rig.press("Return"));
-        assert_eq!(rig.commits().concat(), "ni", "答复过={answered}");
+        assert_eq!(rig.commits().concat(), "ni", "answered={answered}");
         assert!(!rig.input.composing());
     }
 }
 
-/// 面板输入下等空格上屏的期间按回车:立刻改为英文上屏。
+/// Panel input: pressing Enter while waiting for space to commit switches to English and commits at once.
 #[test]
 fn panel_return_while_waiting_for_space_commit_sends_english() {
     let rig = panel_rig();
@@ -602,9 +602,9 @@ fn panel_return_while_waiting_for_space_commit_sends_english() {
     assert_eq!(rig.commits().concat(), "ni");
 }
 
-// -- 面板输入:整句打完,逐批选词(决策 0047) ---------------------------------------
+// -- Panel input: whole sentence typed, choose in batches (decision 0047) ---------------------------------------
 
-/// 一口气打完整句,数字键选前两个字,接着打字:选好的不再被重新判断,只有后面的字母重新解析,最后整句上屏。
+/// Type a whole sentence at once, pick the first two characters with digit keys, then keep typing: picked ones are not judged again; only the letters after are re-resolved, and finally the whole sentence commits.
 #[test]
 fn panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest() {
     let rig = panel_rig();
@@ -612,22 +612,22 @@ fn panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest() {
     rig.answer_pending();
     assert_eq!(rig.page(), ["你好世界", "你好", "你"]);
 
-    assert!(rig.press("2")); // 你好,只吃 nihao
+    assert!(rig.press("2")); // 你好 consumes only nihao
     let view = rig.host.last_view().unwrap();
-    assert!(view.preedit.starts_with("你好 "), "前两个字已定下:{}", view.preedit);
+    assert!(view.preedit.starts_with("你好 "), "the first two characters are settled: {}", view.preedit);
     rig.answer_pending();
 
     let before = rig.resolver.requests.borrow().len();
     rig.type_text("x");
     let asked: Vec<String> = rig.resolver.requests.borrow()[before..].iter().map(|r| r.2.clone()).collect();
-    assert_eq!(asked, ["shijiex"], "只判断后面的字母,不带 nihao");
+    assert_eq!(asked, ["shijiex"], "only the letters after are judged, without nihao");
     rig.answer_pending();
 
     assert!(rig.press("space"));
-    assert_eq!(rig.commits().concat(), "你好SHIJIEX", "前面选好的原样上屏,后面的字母一个不丢");
+    assert_eq!(rig.commits().concat(), "你好SHIJIEX", "the earlier selection commits as is; no later letter is lost");
 }
 
-/// 再选一次:剩下的部分也可以继续逐批确认,每一批都不影响已经定下的。
+/// Choose again: the rest can also be confirmed in batches; each batch leaves the already-settled ones untouched.
 #[test]
 fn panel_can_pick_batch_after_batch() {
     let rig = panel_rig();
@@ -635,14 +635,14 @@ fn panel_can_pick_batch_after_batch() {
     rig.answer_pending();
     assert!(rig.press("2"));
     rig.answer_pending();
-    // 光标在剩下的那段上,候选只是它的;整句精修(0046 第 8 条)借左边已选的"你好"把"世界"排到最前。
+    // The cursor is on the remaining segment and its candidates are its own; whole-sentence refinement (rule 8 of 0046) uses the already-picked "你好" on the left to rank "世界" first.
     assert_eq!(rig.page(), ["世界", "SHIJIE"]);
-    assert!(rig.press("1")); // 剩下的也选完了:直接上屏,不用再按空格
+    assert!(rig.press("1")); // the rest is picked too: commits at once, no space needed
     assert_eq!(rig.commits().concat(), "你好世界");
     assert!(!rig.input.composing());
 }
 
-/// 用户报告的整句:选了"你好呀"以后,后面的 nizhidaoma 不能没有。
+/// The sentence the user reported: after picking "你好呀", the following nizhidaoma must not be lost.
 #[test]
 fn panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest() {
     let rig = panel_rig();
@@ -658,20 +658,20 @@ fn panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest() {
     assert_eq!(rig.commits().concat(), "你好呀你知道吗");
 }
 
-// -- 面板输入下,选中的候选吃完全部拼音就直接上屏,不用再按空格 ---------------------
+// -- Panel input: when the chosen candidate uses up all the pinyin, it commits at once, without pressing space ---------------------
 
-/// 数字键选中整段候选:直接上屏,组合结束。
+/// A digit picks a whole-segment candidate: it commits at once and the composition ends.
 #[test]
 fn panel_picking_a_candidate_that_uses_all_letters_commits_without_space() {
     let rig = panel_rig();
     rig.type_text("ni");
     rig.answer_pending();
-    assert!(rig.press("2")); // 尼
+    assert!(rig.press("2")); // picks 尼
     assert_eq!(rig.commits().concat(), "尼");
-    assert!(!rig.input.composing(), "不必再按空格");
+    assert!(!rig.input.composing(), "no space needed");
 }
 
-/// 鼠标点候选与数字键一样。
+/// Clicking a candidate with the mouse is the same as a digit key.
 #[test]
 fn panel_clicking_a_candidate_that_uses_all_letters_commits_without_space() {
     let rig = panel_rig();
@@ -682,22 +682,22 @@ fn panel_clicking_a_candidate_that_uses_all_letters_commits_without_space() {
     assert!(!rig.input.composing());
 }
 
-/// 只吃前缀的候选不上屏;剩下的字母也选完之后,整句上屏。
+/// A candidate that uses only a prefix does not commit; once the remaining letters are also picked, the whole sentence commits.
 #[test]
 fn panel_commits_after_the_last_prefix_pick_uses_the_rest_of_the_letters() {
     let rig = panel_rig();
     rig.type_text("nihaoshijie");
     rig.answer_pending();
-    assert!(rig.press("2")); // 你好,只吃前 5 个字母
-    assert!(rig.commits().is_empty(), "还有字母没用完,不该上屏");
+    assert!(rig.press("2")); // 你好 consumes only the first 5 letters
+    assert!(rig.commits().is_empty(), "letters remain, must not commit");
     assert!(rig.input.composing());
     rig.answer_pending();
-    assert!(rig.press("1")); // 剩下的 shijie 整段(整句精修把"世界"排在最前)
+    assert!(rig.press("1")); // the remaining shijie as a whole (whole-sentence refinement ranks "世界" first)
     assert_eq!(rig.commits().concat(), "你好世界");
     assert!(!rig.input.composing());
 }
 
-/// 没开自动切块(经典流式):选中整段候选仍只是确认这一段,上屏要空格或回车。
+/// Not auto block-splitting (classic streaming): picking a whole-segment candidate still only confirms that segment; committing needs space or Enter.
 #[test]
 fn without_panel_mode_picking_a_whole_candidate_still_waits_for_space() {
     let rig = Rig::new();
@@ -708,13 +708,13 @@ fn without_panel_mode_picking_a_whole_candidate_still_waits_for_space() {
     assert!(rig.input.composing());
 }
 
-/// 没有这一项的数字键被吞掉,不会误上屏。
+/// A digit key with no such item is swallowed and does not commit by mistake.
 #[test]
 fn panel_digit_without_such_candidate_does_not_commit() {
     let rig = panel_rig();
     rig.type_text("ni");
     rig.answer_pending();
-    assert!(rig.press("5")); // 只有 3 项
+    assert!(rig.press("5")); // only 3 items
     assert!(rig.commits().is_empty());
     assert!(rig.input.composing());
 }

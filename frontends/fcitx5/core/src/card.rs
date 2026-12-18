@@ -1,6 +1,6 @@
-//! `CardView`(界面辅助进程里的候选卡片)到拼音控制器的 `CardSink` 的接线。
-//! 核心里 `CardView` 没有直接实现 `CardSink`(`end_run` 多一个 `immediate` 参数),所以这里放一层薄适配;
-//! 控制器说"一轮结束"时要立刻收起,对应 C++ 版 `endRun()` 的默认值 `immediate = true`。
+//! Wiring from `CardView` (the candidate card in the UI helper process) to the pinyin controller's `CardSink`.
+//! In the core, `CardView` does not implement `CardSink` directly (`end_run` takes an extra `immediate` argument), so a thin adapter sits here;
+//! when the controller says a run has ended, the card is hidden at once, matching the C++ version's default `endRun()` with `immediate = true`.
 
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::pinyin::CardSink;

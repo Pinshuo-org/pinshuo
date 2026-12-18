@@ -1,12 +1,12 @@
 #!/bin/bash
-# 在 build-rpm.sh 起的 Fedora 容器里运行(没有网络):按 spec 构建七个 RPM,检查每个包装了什么、依赖什么,
-# 再七个一起装进系统(不带 --nodeps),检查库都能解析、IBus 能认出两个引擎,卸载并确认什么都没留下。
-# 挂载:/dist(源码包、vendor 包,产物写到 /dist/rpm)、/spec(packaging/rpm,只读)。环境变量:VERSION、RELEASE。
-# 不用 set -e:每项检查失败都要记下来、继续往下,最后统一汇总。
+# Runs inside the Fedora container started by build-rpm.sh (no network access): builds the seven RPMs from the spec, checks what each package contains and what it depends on,
+# then installs all seven together (without --nodeps), checks that the libraries all resolve and that IBus recognises the two engines, then removes them and confirms nothing is left behind.
+# Mounts: /dist (the source package and vendor package; output goes to /dist/rpm), /spec (packaging/rpm, read-only). Environment variables: VERSION, RELEASE.
+# No set -e: each check's failure is recorded and the script continues, with a summary at the end.
 set -uo pipefail
 
 failed=0
-t() { # t <说明> <命令...>:命令成功算通过
+t() { # t <description> <command...>: passes if the command succeeds
     local desc=$1
     shift
     if "$@"; then echo "PASS $desc"; else echo "FAIL $desc"; failed=$((failed + 1)); fi
@@ -24,12 +24,12 @@ rpms=$(echo /root/rpmbuild/RPMS/*/)
 declare -A rpm_of
 pkgs="pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui"
 for p in $pkgs; do
-    # 名字后的版本号以数字开头,把 -debuginfo 排除在外。
+    # A version number after the name starts with a digit, which excludes -debuginfo.
     matches=("$rpms"/"$p"-[0-9]*.rpm)
     [ "${#matches[@]}" = 1 ] && [ -f "${matches[0]}" ] || { echo "FAIL expected exactly one rpm for $p: ${matches[*]}"; exit 1; }
     rpm_of[$p]=${matches[0]}
 done
-# 主包 pinshuo 没有文件,不应该生成;七个包之外也不应该有别的二进制包(debuginfo 和 debugsource 不算)。
+# The main package pinshuo has no files and should not be generated; there should be no other binary packages beyond the seven (debuginfo and debugsource do not count).
 extra=""
 for f in "$rpms"/*.rpm; do
     b=${f##*/}
@@ -41,8 +41,8 @@ for f in "$rpms"/*.rpm; do
 done
 t "exactly the seven binary packages (extra:$extra)" test -z "$extra"
 
-# Fedora 自动加的 build-id 链接和各包独有的目录不算多余。
-files_match() { # files_match <包名> <期望的文件...>
+# The build-id links that Fedora adds automatically, and the directories unique to each package, are not extra.
+files_match() { # files_match <package name> <expected files...>
     local pkg=$1 want have
     shift
     want=$(printf '%s\n' "$@" "/usr/share/licenses/$pkg/LICENSE" "/usr/share/licenses/$pkg/NOTICE" | sort)
@@ -65,7 +65,7 @@ t "pinshuo-ibus-voice file list" files_match pinshuo-ibus-voice "$COMP/pinshuo-v
 t "pinshuo-ui file list" files_match pinshuo-ui /usr/bin/pinshuo-ui /usr/share/applications/pinshuo-ui.desktop \
     /usr/share/icons/hicolor/scalable/apps/pinshuo-ui.svg /usr/share/doc/pinshuo-ui /usr/share/doc/pinshuo-ui/THIRD-PARTY-NOTICES.md
 
-# ---- 依赖 ----
+# ---- Dependencies ----
 requires() { rpm -qp --requires "${rpm_of[$1]}"; }
 suggests() { rpm -qp --suggests "${rpm_of[$1]}"; }
 for fw in fcitx5 ibus; do
@@ -89,14 +89,14 @@ done
 t "fcitx5 voice alone without common is refused by rpm" not rpm -i --nosignature --test "${rpm_of[pinshuo-fcitx5-voice]}"
 t "ibus voice alone without common is refused by rpm" not rpm -i --nosignature --test "${rpm_of[pinshuo-ibus-voice]}"
 
-# ---- 七个一起装(不带 --nodeps):同时装不能冲突;两个前端的 common 各带一份内容相同的图标 ----
+# ---- Install all seven together (without --nodeps): they must not conflict; the common package of each frontend carries an identical copy of the icon ----
 echo "=== install all seven"
 files=()
 for p in $pkgs; do files+=("${rpm_of[$p]}"); done
 t "all seven packages install together" rpm -i --nosignature "${files[@]}"
-# shellcheck disable=SC2086 # $pkgs 故意拆成多个参数
+# shellcheck disable=SC2086 # $pkgs is deliberately split into several arguments
 t "rpm -V is clean" test -z "$(rpm -V $pkgs)"
-unresolved() { # 打印装好的库和程序里找不到的依赖,没有就什么也不打印
+unresolved() { # print the libraries and programs that cannot resolve their dependencies once installed; print nothing if there are none
     local f
     for f in $LIB/libpinshuo.so $LIB/libpinshuo-voice.so $LIB/libpinshuo_fcitx5_core.so /usr/libexec/ibus-engine-pinshuo /usr/bin/pinshuo-ui; do
         ldd "$f" | grep 'not found' | sed "s|^|$f: |" || true
@@ -108,16 +108,16 @@ t "the voice addon finds the installed core next to it" bash -c "ldd $LIB/libpin
 t "no test hooks shipped in the core" not bash -c "nm -D --defined-only $LIB/libpinshuo_fcitx5_core.so | grep -q ' pinshuo_test_'"
 t "the core exports the C ABI (pinshuo_core_acquire)" bash -c "nm -D --defined-only $LIB/libpinshuo_fcitx5_core.so | grep -q ' pinshuo_core_acquire\$'"
 t "the IBus engine links no C++ runtime, gRPC or protobuf" not bash -c "ldd /usr/libexec/ibus-engine-pinshuo | grep -Eq 'libgrpc|libprotobuf|libstdc\\+\\+'"
-# 组件文件里的 <exec> 指向装好的引擎,<icon> 是装好的图标。
+# The <exec> in the component file points at the installed engine, and <icon> is the installed icon.
 t "the pinyin component points at the installed engine" grep -q "<exec>/usr/libexec/ibus-engine-pinshuo --engine pinshuo --ibus</exec>" $COMP/pinshuo.xml
 t "the voice component points at the installed engine" grep -q "<exec>/usr/libexec/ibus-engine-pinshuo --engine pinshuo-voice --ibus</exec>" $COMP/pinshuo-voice.xml
 t "the pinyin component names an icon file that exists" bash -c "[ \"\$(sed -n 's#.*<icon>\\(.*\\)</icon>.*#\\1#p' $COMP/pinshuo.xml)\" = '$IBUS_ICON' ] && [ -f '$IBUS_ICON' ]"
-# --version 打印编进二进制的 Cargo 版本(占位的 0.1.0),不是包版本:发布不为版本号去改 Cargo.toml。只检查能运行、格式对。
+# --version prints the Cargo version compiled into the binary (the placeholder 0.1.0), not the package version: releases do not change Cargo.toml for the version number. It only checks that the binary runs and the format is right.
 t "pinshuo-ui --version runs and prints a version" bash -c "QT_QPA_PLATFORM=offscreen /usr/bin/pinshuo-ui --version | grep -Eq '^pinshuo-ui [0-9]+[.][0-9]+[.][0-9]+'"
 
-# 真的 ibus-daemon 按装好的组件文件认出两个引擎。
+# The real ibus-daemon recognises the two engines from the installed component files.
 list_engines() {
-    # shellcheck disable=SC2016 # 引号里的变量是给里面的 bash 展开的
+    # shellcheck disable=SC2016 # the variables inside the quotes are expanded by the bash inside
     timeout 60 dbus-run-session -- bash -c '
         ibus-daemon --replace --panel disable --xim=false >/dev/null 2>&1 &
         for i in $(seq 1 100); do ibus list-engine 2>/dev/null | grep -q pinshuo && break; sleep 0.1; done
@@ -126,7 +126,7 @@ list_engines() {
 engines=$(list_engines)
 t "ibus lists both engines from the installed component files ('$engines')" test "$engines" = "pinshuo pinshuo-voice "
 
-# ---- 卸载 ----
+# ---- Uninstall ----
 echo "=== remove"
 t "fcitx5 common cannot be removed while pinyin or voice needs it" not rpm -e pinshuo-fcitx5-common
 t "the IBus packages remove" rpm -e pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ibus-common

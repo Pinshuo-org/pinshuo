@@ -1,190 +1,188 @@
-# 拼说 Gateway 配置示例。
+# Pinshuo Gateway config example.
 #
-# 使用:复制为自己的配置文件,然后运行 pinshuo-gateway --config <路径>
+# Usage: copy it to your own config file, then run pinshuo-gateway --config <path>
 #
-# 规则:
-# - 必填项缺失(gateway.listen、每个后端的 id 和 address)、取值无效、后端 id 重复、没有后端(开了 discover 时除外),
-#   Gateway 都会报明确错误并退出,不会静默改用默认值。
-# - 调节项(超时、间隔、重试)写在下面,这里列出的就是代码里的默认值。删掉某一行则使用默认值。
-# - 未知的字段名会报错,防止拼错后被忽略。
-# - 时长单位都是毫秒,取值范围 1 到 3600000(`discover_interval_ms` 另可写 0 表示关闭周期重扫)。
+# Rules:
+# - If a required field is missing (gateway.listen, each backend's id and address), a value is invalid, a backend id is duplicated, or there are no backends (except when discover is on),
+#   Gateway reports a clear error and exits. It never silently falls back to defaults.
+# - Tuning fields (timeouts, intervals, retries) are written below, and what is listed here are the defaults in the code. Delete a line to use its default.
+# - Unknown field names are an error, to prevent typos from being silently ignored.
+# - All durations are in milliseconds, range 1 to 3600000 (`discover_interval_ms` may also be 0 to turn off periodic rescanning).
 
 [gateway]
-# 前端监听地址。只接受两种写法:
-#   unix:/绝对路径         本机 Unix socket(Linux、macOS 推荐;路径不能已存在)
-#   tcp:127.0.0.1:端口     回环 TCP,只允许回环地址,端口不能为 0
-# Gateway 在这个地址提供前端 gRPC 服务(pinshuo.client.v1.ClientService)。地址被占用、
-# unix socket 路径已存在或父目录不存在时,启动失败(退出码 1),不会换地址。
-# unix socket 文件权限为 0600,只有本用户可以连接。
+# Frontend listen address. Only two forms are accepted:
+#   unix:/absolute/path    local Unix socket (recommended for Linux and macOS; the path must not already exist)
+#   tcp:127.0.0.1:port     loopback TCP; only loopback addresses are allowed, and the port cannot be 0
+# Gateway serves the frontend gRPC service (pinshuo.client.v1.ClientService) on this address. If the address is in use,
+# the unix socket path already exists, or the parent directory does not exist, startup fails (exit code 1); it does not pick another address.
+# The unix socket file has mode 0600, so only this user can connect.
 listen = "unix:/run/pinshuo/gateway.sock"
-# 自动登记(可选,决策 0029、0035):一个绝对路径的目录。Gateway 启动时扫描里面的 `<后端 id>.sock`,连上每个读它的声明,
-# 把答复了的登记进来(文件名是后端 id,地址是这个套接字),不用逐个写下面的 [[backend]]。
-#   - speech_engines、pinyin_engines 没写时,按声明的能力自动排列,顺序按后端在声明里写的优先级
-#     (param.pinshuo.dev/pinyin-priority、speech-priority,小的在前,没写按 100,并列按 id 的字母序)。写了的以写的为准,之后的登记不会改它。
-#   - 下面的 [[backend]] 仍然可写,同 id 的以它为准(用来改超时、托管方式);开了自动登记,一个都不写也行。
-#   - 启动时扫一次,之后每 discover_interval_ms 毫秒再扫一次(见下面)。没写列表时,新登记的后端会按优先级进入列表,
-#     优先级高的后端晚到,会改变首选(拼音的第一项、语音的第一项),不用重启 Gateway。
-#   - 已登记的后端不会被移除或换位置;套接字消失后它保持登记、显示为不可用,套接字回来后自动恢复。
-#     没有答复的套接字被跳过,状态变化时才写一行日志。
-#   - 只扫 Unix 套接字;TCP 后端继续手写 [[backend]]。不写则关闭。
+# Automatic registration (optional, decisions 0029 and 0035): an absolute directory path. At startup Gateway scans the `<backend id>.sock` files in it, connects to each, reads its declaration,
+# and registers the ones that answer (the file name is the backend id and the address is that socket), without writing the [[backend]] entries below one by one.
+#   - When speech_engines and pinyin_engines are not written, they are ordered automatically by declared capability, following the priority the backend declares
+#     (param.pinshuo.dev/pinyin-priority and speech-priority; lower first, default 100, ties broken alphabetically by id). What is written wins; later registrations do not change it.
+#   - The [[backend]] entries below can still be written; the same id is resolved in their favor (for changing timeouts or hosting). With discover on, you can write none at all.
+#   - Scans once at startup, then rescans every discover_interval_ms milliseconds (see below). When no list is written, a newly registered backend enters the list by priority;
+#     a higher-priority backend arriving late changes the preferred choice (the first pinyin item, the first speech item), with no Gateway restart needed.
+#   - Registered backends are never removed or repositioned. When the socket disappears, the backend stays registered and shows as unavailable, and it recovers automatically when the socket returns.
+#     Sockets that do not answer are skipped, and a log line is written only when the state changes.
+#   - Only Unix sockets are scanned; TCP backends are still written by hand as [[backend]]. Leave it unset to turn this off.
 # discover = "/run/pinshuo"
-# 自动登记出来的后端的托管方式声明(只用于托盘显示)。不写就显示"未知"。
+# Hosting declaration for automatically registered backends (used only for the tray display). If not written, it shows "unknown".
 # discover_hosting = "container"
-# 自动登记时探测每个后端的超时(毫秒),连接和读声明各算一次。默认 2000。
+# Probe timeout per backend during automatic registration (milliseconds); connecting and reading the declaration each count separately. Default 2000.
 # discover_timeout_ms = 2000
-# 启动后周期重扫 discover 目录的间隔(毫秒),只在写了 discover 时有效。默认 5000;写 0 关闭周期重扫,
-# 之后出现的套接字不再登记(即决策 0029 原来的只在启动时扫一次)。每次扫描结束后等这么久再扫,扫描不会重叠。
+# Interval between periodic rescans of the discover directory after startup (milliseconds), effective only when discover is set. Default 5000; writing 0 turns off periodic rescanning,
+# so sockets that appear later are not registered (that is, decision 0029's original scan-only-at-startup behavior). The interval is measured after each scan ends, so scans never overlap.
 # discover_interval_ms = 5000
-# 决策事件导出(可选,决策 0049),默认关闭。写了地址才绑定导出服务、才记事件,并视为用户同意收集事件里的全部内容
-# (拼音字母、候选和选中的文字、语音各引擎的识别文字;密码框的输入不记)。写法同 listen,不能和 listen 相同。
-# Gateway 只提供拉取服务(protocol/ingest/ingest.proto),不主动连任何下游;事件放在内存里的有界缓冲,写满覆盖最旧的,
-# 重启后没取走的事件就没了。收集服务在另一个容器里,挂同一个 socket 目录(这一期与 Gateway 同机)。
+# Decision event export (optional, decision 0049), off by default. Writing an address binds the export service and records events, and is treated as the user consenting to collect everything in the events
+# (pinyin letters, candidates and committed text, each speech engine's recognized text; input in password fields is not recorded). The format is the same as listen, and it cannot equal listen.
+# Gateway only provides a pull service (protocol/ingest/ingest.proto) and does not connect to any downstream on its own. Events are kept in a bounded in-memory buffer; when full, the oldest are overwritten,
+# and events not collected before a restart are lost. The collector runs in another container, mounting the same socket directory (this phase requires it on the same machine as Gateway).
 # export_listen = "unix:/run/pinshuo/export.sock"
-# 缓冲最多多少条事件(默认 5000,范围 100 到 1000000)和多少字节(默认 16777216,范围 1048576 到 1073741824)。
+# Maximum number of events in the buffer (default 5000, range 100 to 1000000) and bytes (default 16777216, range 1048576 to 1073741824).
 # export_buffer_events = 5000
 # export_buffer_bytes = 16777216
-# 松开语音后等待引擎给出最终结果的上限(毫秒)。超过即结束本段语音,前端收到明确错误,拼音照常可用。默认 10000。
+# Upper limit (milliseconds) for waiting for the engine's final result after releasing speech. Beyond this the speech segment ends, the frontend receives a clear error, and pinyin stays available. Default 10000.
 speech_final_timeout_ms = 10000
-# 多引擎语音(可选,决策 0007)。列出要同时识别的语音后端 id,顺序即优先级:
-#   - 写 2 个以上:按住说话时这些引擎同时识别,结果一致(忽略标点、空白、大小写、他她它和同音字)就合并上屏;
-#     不一致就出选择卡,倒计时到点自动选第一个。某一路失败不影响其余。
-#   - 写 1 个:只用这一个后端提供语音。
-#   - 不写:开了 discover 时,按已登记后端的能力声明和优先级自动排列,登记变化后列表跟着变;
-#     没开 discover 时每种能力只能有一个后端。
-# 列出的后端不要求声明拼音;语音适配后端(backends/asr)只有语音能力,可以和豆包后端并存。
+# Multi-engine speech (optional, decision 0007). List the speech backend ids to recognize at the same time; order is priority:
+#   - With 2 or more: while the key is held, these engines recognize at the same time. If the results agree (ignoring punctuation, whitespace, case, he/she/it, and homophones), they are merged and committed;
+#     if they disagree, a selection card appears, and when the countdown ends the first one is picked automatically. One path failing does not affect the others.
+#   - With 1: only that one backend provides speech.
+#   - Not written: with discover on, the list is ordered automatically from registered backends' capability declarations and priorities, and it follows as registrations change;
+#     without discover, each capability can have only one backend.
+# Listed backends need not declare pinyin; speech adapter backends (backends/asr) have only speech capability and can coexist with the Doubao backend.
 # speech_engines = ["doubao", "sensevoice", "funasr", "azure"]
-# 多拼音后端(可选,决策 0009)。列出要同时使用的拼音后端 id,顺序即优先级:
-#   - 写 2 个以上:每次按键同时问这些后端,候选按名次融合(RRF),第一项由第一个后端锚定;
-#     多数后端一致排第一的候选可以取代它。某一路慢、断开或和别的后端对不上,只是这一路退出,其余照常。
-#   - 写 1 个:只用这一个后端提供拼音。
-#   - 不写:开了 discover 时,按已登记后端的能力声明和优先级自动排列,登记变化后列表跟着变;
-#     没开 discover 时每种能力只能有一个后端。
+# Multiple pinyin backends (optional, decision 0009). List the pinyin backend ids to use at the same time; order is priority:
+#   - With 2 or more: every keystroke queries these backends at once, candidates are fused by rank (RRF), and the first item is anchored by the first backend;
+#     a candidate that most backends rank first can replace it. If one path is slow, disconnects, or disagrees with the others, only that path drops out and the others carry on.
+#   - With 1: only that one backend provides pinyin.
+#   - Not written: with discover on, the list is ordered automatically from registered backends' capability declarations and priorities, and it follows as registrations change;
+#     without discover, each capability can have only one backend.
 # pinyin_engines = ["doubao", "sogou"]
-# 这里写的是上限:用户可以在设置面板的拼音输入页(文件 ~/.config/pinshuo/pinyin-engines,或环境变量 PINSHUO_PINYIN_ENGINES)里
-# 临时关掉其中几个,下一段拼音组合生效,不用重启;关掉的后端不会被问,也不能启用这里没列出的后端(决策 0025)。
-# 多拼音后端:次要后端在一次按键里最多等多少毫秒(默认 150);超时的那一路退出本段组合,下一段组合重新加入。
-# 第一个后端不受这个限制,等到它自己的请求超时。
+# What is written here is an upper limit: the user can temporarily turn off some of them in the pinyin input page of the settings panel (file ~/.config/pinshuo/pinyin-engines, or environment variable PINSHUO_PINYIN_ENGINES),
+# taking effect at the next pinyin composition with no restart; a turned-off backend is not queried, and backends not listed here cannot be enabled (decision 0025).
+# Multiple pinyin backends: how many milliseconds a secondary backend may wait within one keystroke (default 150); a path that times out drops out of this composition and rejoins in the next.
+# The first backend is not subject to this limit; it waits until its own request timeout.
 # pinyin_lane_wait_ms = 150
-# 慢路淘汰(决策 0021 第 10 条):次要后端连续这么多次没有赶上 pinyin_lane_wait_ms(默认 3),就被淘汰出队,
-# 之后的组合不再问它,也不再为它重置;冷却 pinyin_evict_cooldown_ms 毫秒(默认 5000)后放一个试探请求,
-# 试探没赶上冷却翻倍,最长 pinyin_evict_cooldown_max_ms(默认 60000)。第一个后端和唯一的后端不会被淘汰。
+# Slow-lane eviction (decision 0021, item 10): if a secondary backend fails to keep up with pinyin_lane_wait_ms this many times in a row (default 3), it is evicted from the queue.
+# Later compositions do not query it or reset for it. After a cooldown of pinyin_evict_cooldown_ms milliseconds (default 5000), one probe request is sent; if the probe misses, the cooldown doubles, up to pinyin_evict_cooldown_max_ms (default 60000). The first backend and a sole backend are never evicted.
 # pinyin_evict_after_misses = 3
 # pinyin_evict_cooldown_ms = 5000
 # pinyin_evict_cooldown_max_ms = 60000
-# 多拼音后端的读深(决策 0018):只对声明了 supports_candidate_depth 的后端有效(目前只有测试用的假后端)。
-# 按键停顿 pinyin_settle_delay_ms 毫秒后,向它们要最多 pinyin_depth_pages 页候选,先答的先整合进第 2 页起的候选;
-# 第 1 页不变。一个后端读深超过 pinyin_depth_wait_ms 毫秒没回答,它保持原来较浅的候选。pinyin_depth_pages 小于 2 为关闭。
+# Candidate depth for multiple pinyin backends (decision 0018): effective only for backends that declare supports_candidate_depth (currently only the test fake backend).
+# After a pause of pinyin_settle_delay_ms milliseconds, up to pinyin_depth_pages pages of candidates are requested from them; whoever answers first is merged into page 2 onward;
+# page 1 is unchanged. A backend that does not answer the deeper read within pinyin_depth_wait_ms milliseconds keeps its earlier, shallower candidates. pinyin_depth_pages less than 2 turns it off.
 # pinyin_depth_pages = 5
 # pinyin_settle_delay_ms = 200
 # pinyin_depth_wait_ms = 800
-# 选择卡的倒计时(毫秒)。不写:3 秒起,按不同字数加长,最多 10 秒(与台阶输入法一致)。写 0 则不倒计时,等用户确认。
+# Countdown of the selection card (milliseconds). If not written: starts at 3 seconds, lengthens with the number of characters, up to 10 seconds (consistent with the Taijie IME). Writing 0 means no countdown; wait for the user to confirm.
 # speech_choice_wait_ms = 5000
-# 多引擎语音:第一个引擎出最终结果后,再等其余引擎的毫秒数(默认 4000);到点还没出结果的那一路记为失败。写 0 则一直等到总超时。
+# Multi-engine speech: after the first engine gives its final result, wait this many milliseconds for the others (default 4000); a path that has not given a result by then is recorded as failed. Writing 0 waits until the overall timeout.
 # speech_straggler_wait_ms = 4000
-# 多引擎选择记录:界面"选中率 近 90 天"条的数据文件。每次人在选择卡上确认一项,就记下卡上每个引擎有没有被选中
-# (倒计时自动选用不算);文件里只有次数和类别,没有识别出的文字。不写:$XDG_DATA_HOME/pinshuo/speech-history.jsonl
-# (没有就用 $HOME/.local/share/pinshuo/...);写 "off" 则不读不写,界面也不画这一条。容器里要保留历史,请把这个路径放在挂载的卷上。
+# Multi-engine selection records: the data file for the "selection rate (last 90 days)" bar in the interface. Each time a person confirms an item on the selection card, it records whether each engine on the card was selected
+# (automatic selection by countdown does not count); the file has only counts and categories, with no recognized text. If not written: $XDG_DATA_HOME/pinshuo/speech-history.jsonl
+# (or $HOME/.local/share/pinshuo/... if there is no XDG_DATA_HOME); "off" means nothing is read or written, and the interface does not draw this bar. In a container, to keep the history, place this path on a mounted volume.
 # speech_history = "/var/lib/pinshuo/speech-history.jsonl"
-# 语音音频的统一采集(决策 0045):后端声明了 audio-input 时,Gateway 起这条命令采集麦克风,把音频推给它们(它们不再自己读麦克风)。
-# 命令的标准输出必须是 16 kHz、s16le、单声道的原始音频;每段语音起一个子进程,松开或取消时结束。没有声明 audio-input 的后端不受影响,
-# 也不会起这条命令。命令起不来时,声明了 audio-input 的引擎这一段不可用(不会去读别的麦克风)。
-# 缺省是 parec(经 PULSE_SERVER 或默认的 PulseAudio、PipeWire 套接字读麦克风);要指定麦克风,加 --device=<源名>。
+# Unified audio capture for speech (decision 0045): when a backend declares audio-input, Gateway runs this command to capture the microphone and pushes the audio to them (they no longer read the microphone themselves).
+# The command's standard output must be raw audio at 16 kHz, s16le, mono; one child process is started per speech segment, and it ends on release or cancel. Backends that do not declare audio-input are unaffected,
+# and this command is not started for them. If the command cannot start, that segment is unavailable for engines that declare audio-input (it does not fall back to reading another microphone).
+# The default is parec (reads the microphone through PULSE_SERVER or the default PulseAudio or PipeWire socket); to pick a specific microphone, add --device=<source name>.
 # speech_audio_command = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"]
-# 每段语音在内存里缓存的音频秒数上限(默认 60,范围 1 到 600)。后端重试时可以要回按下以来的音频,超出上限丢最早的。音频不落盘,不写日志。
+# Upper limit (seconds) of audio cached in memory per speech segment (default 60, range 1 to 600). When a backend retries it can request audio back to the key press, and the oldest is dropped beyond the limit. Audio is not written to disk and not logged.
 # speech_audio_max_secs = 60
-# 评测语料(决策 0032),默认关闭。写了路径才记:人在选择卡上确认过的段,各引擎自己的识别文字和上屏的文字,
-# 只写这个本机文件(权限 0600),不进日志、不外发。想清空就删文件。重放:pinshuo-gateway --eval-corpus <文件>
+# Evaluation corpus (decision 0032), off by default. Recording happens only when a path is written: the segments a person confirmed on the selection card, each engine's own recognized text and the committed text,
+# written only to this local file (mode 0600), not into logs and not sent out. To clear it, delete the file. Replay: pinshuo-gateway --eval-corpus <file>
 # speech_corpus = "/var/lib/pinshuo/speech-corpus.jsonl"
-# 词表(决策 0008):目录里放 voice-terms/*.txt(每行 `正确写法 | 误识别写法 [| 另一种误识别]`)和 hotwords/*.txt(每行 `词 拼音`),
-# `#` 开头是注释。Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地,不向引擎提交),并把词表整表下发给声明了
-# 词表能力的后端(目前是 azure)。文件改了,下一段语音就生效,不用重启。
-# 不写:$XDG_DATA_HOME/pinshuo/vocabulary(没有就用 $HOME/.local/share/pinshuo/vocabulary);它不存在而台阶输入法的
-# .../taijie-ime/vocabulary 存在时读台阶的。写 "off" 关闭词表(不替换、不下发)。容器里要把词表目录挂进来,再把路径写在这里。
+# Vocabulary (decision 0008): the directory holds voice-terms/*.txt (each line `correct form | misrecognized form [| another misrecognized form]`) and hotwords/*.txt (each line `word pinyin`),
+# where lines starting with `#` are comments. After recognition results come in, Gateway replaces misrecognized forms with the correct forms (locally only, never submitted to the engine), and distributes the whole vocabulary to backends that declare
+# vocabulary capability (currently azure). When files change, the next speech segment uses the change, with no restart needed.
+# If not written: $XDG_DATA_HOME/pinshuo/vocabulary (or $HOME/.local/share/pinshuo/vocabulary if there is no XDG_DATA_HOME); if it does not exist and the Taijie IME's
+# .../taijie-ime/vocabulary exists, Taijie's is read. "off" turns the vocabulary off (no replacement, no distribution). In a container, mount the vocabulary directory in, then write its path here.
 # vocabulary_dir = "/vocabulary"
-# 定时重启引擎(决策 0051):设置目录里的 engine-restart-times(本地时间的固定时刻)和 engine-restart-engines。要和 discover 一起用
-# (引擎容器的控制 socket <id>.ctl 在 discover 的目录里),容器要有本地时区(podman --tz=local,compose 挂 /etc/localtime)。
-# 不写或写 "off" 就没有定时重启。
+# Scheduled engine restart (decision 0051): engine-restart-times (fixed times in local time) and engine-restart-engines in the settings directory. Use together with discover
+# (each engine container's control socket <id>.ctl lives in the discover directory), and the container needs the local time zone (podman --tz=local, compose mounts /etc/localtime).
+# If not written or "off", there is no scheduled restart.
 # settings_dir = "/settings"
-# 识别结果出来后是否按词表本地替换,并让含术语的结果在选择卡上靠前(默认 true)。设为 false 只关这一项,词表仍会下发给后端。
+# Whether, after recognition results come in, to apply local vocabulary replacement and move results containing terms higher on the selection card (default true). Setting it to false turns only this off; the vocabulary is still distributed to backends.
 # voice_correction = true
-# 精确替换之后,再按读音把识别结果里"读起来像热词"的片段改成热词(决策 0036),不要求词表里写明误识别写法:
-# 3 个字及以上的热词,最多一半的字是近音;英文热词拆开写(`hagi code`)也改回,`HagiCode` 这类内部有大写的还改大小写、容忍 1~2 个字母的差(`MK dos`→`MkDocs`)。多引擎时,某处写法在过半数的通道里一致就不改
-# (共识保护)。默认 false(还没有真人语音的验证)。
+# After exact replacement, segments that "sound like" a hot word are changed to the hot word by pronunciation (decision 0036), without requiring misrecognized forms to be written in the vocabulary:
+# hot words of 3 characters or more, where at most half the characters are near-homophones; English hot words split apart (`hagi code`) are also restored, and internal-capital ones such as `HagiCode` are also corrected for case and tolerate 1 to 2 letters of difference (`MK dos`→`MkDocs`). With multiple engines, a change is not made if a form agrees in more than half of the channels
+# (consensus protection). Default false (not yet validated with real voice).
 # voice_fuzzy_correction = false
-# 输入上下文重排(决策 0022):前端在一次组合的第一个按键里带来程序标识和光标前的文字,Gateway 用它在融合候选里把"刚在这里
-# 出现过"的候选排前一点。只在本地重排,不转发给任何后端;密码类输入框的上下文整个丢弃。默认 true;设为 false 则收到也丢弃。
+# Input-context re-ranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor, and Gateway uses it to move candidates that "appeared here just now" a little higher in the fused list. Re-ranking happens only locally and is not forwarded to any backend; the context of password-type input boxes is dropped entirely. Default true; false drops it on receipt.
 # context_rerank = true
-# 应用档案目录:里面的 `<程序标识>.txt` 每行一个词(`#` 开头是注释),这个程序里命中的候选排前。
-# 不写:$XDG_DATA_HOME/pinshuo/context/apps;写 "off" 不读应用档案(光标前文字的信号仍然有效)。
+# App profile directory: each `<program identifier>.txt` lists one word per line (`#` starts a comment), and candidates matching in that program move higher.
+# If not written: $XDG_DATA_HOME/pinshuo/context/apps; "off" does not read app profiles (the before-cursor text signal still works).
 # context_dir = "/context/apps"
-# 个人拼音词库(决策 0037):Gateway 记下用户明确选过的词(空格、数字键、选词请求),对每个拼音后端一视同仁地给候选重排,
-# 并补入引擎没给出的词。只作用于两个及以上拼音后端的融合路径;单后端路径和流式分段输入不变。
-# 只记两个字以上的非 ASCII 候选;第一次选词只记录,从第二次起才影响排序和补词;敏感输入框、拼音回显、单字都不记。
-# 词库只在本机:文件 0600、目录 0700,不发给任何后端、不进日志(日志只有条数)。**默认打开**(决策 0042),但只在两个及以上拼音后端时才学、才生成词库文件。
-# 想撤销:上屏后紧接着按退格,会撤销最近一次学习(5 秒内)。想删某个词:停掉 Gateway 后运行
-#   pinshuo-gateway --lexicon-forget <文字> / --lexicon-clear
+# Personal pinyin lexicon (decision 0037): Gateway records words the user explicitly chose (space, number keys, selection requests), re-ranks candidates for every pinyin backend equally,
+# and supplements words the engine did not offer. It acts only on the fused path with two or more pinyin backends; the single-backend path and streaming segmented input are unchanged.
+# Only non-ASCII candidates of two or more characters are recorded; the first selection is only recorded, and from the second on it affects ordering and supplementing; sensitive input boxes, pinyin echo, and single characters are not recorded.
+# The lexicon stays on this machine: file mode 0600, directory 0700; it is not sent to any backend and not logged (logs record only counts). **On by default** (decision 0042), but it learns and creates a lexicon file only when there are two or more pinyin backends.
+# To undo: press backspace right after committing, which undoes the most recent learning (within 5 seconds). To delete a word: stop Gateway, then run
+#   pinshuo-gateway --lexicon-forget <text> / --lexicon-clear
 # lexicon = true
-# 词库文件。不写:$XDG_DATA_HOME/pinshuo/lexicon.jsonl(没有就用 $HOME/.local/share/pinshuo/lexicon.jsonl);写 "off" 只放内存。
-# 容器里要把目录挂进来,再把路径写在这里。
+# Lexicon file. If not written: $XDG_DATA_HOME/pinshuo/lexicon.jsonl (or $HOME/.local/share/pinshuo/lexicon.jsonl if there is no XDG_DATA_HOME); "off" keeps it in memory only.
+# In a container, mount the directory in, then write its path here.
 # lexicon_path = "/data/lexicon.jsonl"
-# 最多多少条(满了淘汰得分最低的),缺省 5000。得分 = 次数 × 0.5^(距上次使用的天数 / 半衰期)。
+# Maximum number of entries (when full, the lowest-scoring is evicted), default 5000. Score = count × 0.5^(days since last use / half-life).
 # lexicon_capacity = 5000
-# 半衰期(天),缺省 30。
+# Half-life (days), default 30.
 # lexicon_half_life_days = 30
-# 学习的最大词长(字),缺省 8。更长的候选不存;长句靠分几次选词累积。
+# Maximum word length learned (characters), default 8. Longer candidates are not stored; long sentences accumulate across several selections.
 # lexicon_max_chars = 8
-# 个人得分不低于它,词库里的词才可能取代首选(约等于最近选过这么多次),缺省 5.0。低于它只能调整后面的位置。
+# A lexicon word can replace the preferred choice only if its personal score is at least this value (roughly equal to this many recent selections), default 5.0. Below it, the word can only adjust later positions.
 # lexicon_first_threshold = 5.0
-# 补入引擎没给出的词:"off" 不补;"full" 只补消耗整个预编辑的(缺省);"prefix" 也补只消耗前缀的
-# (选中后上屏,再把剩余字母重放给各后端;重放不能保证引擎内部的上下文,所以 "prefix" 要自己打开)。
+# Supplement words the engine did not offer: "off" does not supplement; "full" supplements only words that consume the whole pre-edit (default); "prefix" also supplements words that consume only a prefix
+# (commit the selection, then replay the remaining letters to each backend; replay cannot guarantee the engine's internal context, so "prefix" must be turned on deliberately).
 # lexicon_inject = "full"
-# 整句修正(决策 0044):投票得到的句子里,有一段字母与词库条目相同而写法不同,就在它后面补一个换成词库写法的候选;
-# 条目分数达到 lexicon_first_threshold 才排第一。缺省 true;false 关闭。
+# Whole-sentence correction (decision 0044): in a voted sentence, if a stretch of letters matches a lexicon entry but is written differently, a candidate with the lexicon form is added right after it;
+# it ranks first only if the entry's score reaches lexicon_first_threshold. Default true; false turns it off.
 # lexicon_correct = true
-# 自己会学习的拼音后端(后端 id)。它们给出的候选只拿缩小的个人加分,免得引擎和 Gateway 重复抬同一个词(万象的 userdb 就会学)。
-# 后端也可以自己声明可选特性 feature.pinshuo.dev/self-learning。缺省为空:没配置的后端按"不学习"处理,拿全额加分。
+# Pinyin backends that learn on their own (backend ids). The candidates they give are given only a reduced personal boost, so the engine and Gateway do not both raise the same word (Wanxiang's userdb learns).
+# A backend can also declare the optional feature feature.pinshuo.dev/self-learning. Default empty: unconfigured backends are treated as "does not learn" and get the full boost.
 # lexicon_self_learning = ["wanxiang"]
-# 自学习后端的个人加分系数,0 到 1;缺省 0(不加)。
+# Personal boost factor for self-learning backends, 0 to 1; default 0 (no boost).
 # lexicon_self_learning_factor = 0.0
 
-# 每个 [[backend]] 登记一个后端容器。
-# 能力由后端在 GetCapabilities 里声明,Gateway 不按名字推断。
-# 每种能力只能由一个后端提供:两个后端声明同一能力时,启动报冲突错误。
+# Each [[backend]] registers one backend container.
+# Capabilities are declared by the backend in GetCapabilities; Gateway does not infer them from names.
+# Each capability can be provided by only one backend: if two backends declare the same capability, startup reports a conflict error.
 [[backend]]
-# 后端标识:1 到 32 个字母、数字、短横线或下划线,在配置内唯一。
+# Backend identifier: 1 to 32 letters, digits, hyphens or underscores, unique within the config.
 id = "doubao"
-# 后端地址,两种写法:
-#   unix:/绝对路径         后端与 Gateway 同机时使用
-#   tcp:主机:端口          容器之间用服务名,例如 tcp:pinshuo-backend-doubao:50051;IPv6 写成 tcp:[地址]:端口
-# 豆包后端一个容器同时声明拼音和语音,所以这里只登记它一次。
-# 注意:若把假后端(backends/fake)也登记进来,两者都声明拼音和语音,启动会报冲突。测试时请只保留一个。
+# Backend address, two forms:
+#   unix:/absolute/path    used when the backend is on the same machine as Gateway
+#   tcp:host:port          between containers use the service name, for example tcp:pinshuo-backend-doubao:50051; IPv6 is written as tcp:[address]:port
+# The Doubao backend is one container declaring both pinyin and speech, so it is registered here only once.
+# Note: if the fake backend (backends/fake) is also registered, both declare pinyin and speech, and startup reports a conflict. Keep only one during testing.
 address = "tcp:pinshuo-backend-doubao:50051"
-# 托管方式和位置(可选,只用于托盘显示,不影响路由;Gateway 不探测,写错了托盘就显示错的):
-#   hosting = "container" 或 "process"   后端以容器还是宿主机进程运行。不写就显示"未知"。
-#   location = "local" 或 "remote"       后端在运行 Gateway 的这台机器上还是别的机器上;同机的容器算 local。
-#     不写时:unix: 地址和回环 tcp:(127.0.0.1、::1、localhost)推为 local;容器服务名、局域网地址、域名不猜,显示"未知"。
-#     unix: 和回环地址不能写 remote,配置会报错。
+# Hosting and location (optional, for the tray display only; does not affect routing; Gateway does not probe, so a wrong value shows wrong in the tray):
+#   hosting = "container" or "process"   whether the backend runs as a container or a host process. If not written, it shows "unknown".
+#   location = "local" or "remote"       whether the backend is on the machine running Gateway or elsewhere; a container on the same machine counts as local.
+#     If not written: unix: addresses and loopback tcp: (127.0.0.1, ::1, localhost) are inferred as local; container service names, LAN addresses and domain names are not guessed and show "unknown".
+#     unix: addresses and loopback addresses cannot be written as remote; the config reports an error.
 hosting = "container"
 # location = "local"
-# 单次请求超时(毫秒)。包括能力发现、健康检查和会话请求。超时即视为失败,不无限等待。默认 500。
+# Timeout for a single request (milliseconds). Covers capability discovery, health checks and session requests. A timeout counts as failure; it does not wait forever. Default 500.
 request_timeout_ms = 500
-# 建立连接的超时(毫秒)。默认 1000。
+# Timeout for establishing a connection (milliseconds). Default 1000.
 connect_timeout_ms = 1000
-# 健康检查间隔(毫秒)。默认 1000。
+# Health check interval (milliseconds). Default 1000.
 health_interval_ms = 1000
-# 后端不可用或断开后,重连的首次等待(毫秒),之后每次翻倍。默认 200。
-# 后端在启动时缺席也一样:Gateway 照常启动,该后端的能力显示为不可用,后端上线后自动恢复。
+# After a backend becomes unavailable or disconnects, the first reconnect wait (milliseconds), doubling each time after that. Default 200.
+# A backend absent at startup is handled the same way: Gateway starts normally, the backend's capabilities show as unavailable, and it recovers automatically when it comes online.
 retry_initial_ms = 200
-# 重连等待的上限(毫秒),必须不小于 retry_initial_ms。默认 5000。
+# Upper limit of the reconnect wait (milliseconds); must be at least retry_initial_ms. Default 5000.
 retry_max_ms = 5000
 
-# 万象拼音后端(决策 0010,可选):librime 加万象方案,和豆包并存时作为第二个拼音提供者。
-# 启用要同时做两件事:登记后端,并在 [gateway] 里写 pinyin_engines(顺序即优先级,第一个锚定首选);
-# 只登记不写 pinyin_engines,两个后端都声明拼音,启动会报冲突。
-# 前提:宿主机上有万象数据目录(deploy/pinshuo.sh 默认 ~/.local/share/pinshuo/wanxiang,里面有 wanxiang.schema.yaml),
-# 并且已 `bash deploy/pinshuo.sh build wanxiang`。首次启动要部署方案,十几秒,期间这一路显示启动中,不影响其他后端。
-# 万象的候选更新很快(几毫秒到十几毫秒),request_timeout_ms 留 1000 毫秒给首次建会话和偶发的重新部署。
-# [gateway] 里加:  pinyin_engines = ["doubao", "wanxiang"]
+# Wanxiang pinyin backend (decision 0010, optional): librime with the Wanxiang scheme. Alongside Doubao it serves as a second pinyin provider.
+# Enabling it takes two steps: register the backend, and write pinyin_engines in [gateway] (order is priority; the first one anchors the preferred choice);
+# registering without pinyin_engines while both backends declare pinyin causes a conflict at startup.
+# Prerequisite: the Wanxiang data directory exists on the host (deploy/pinshuo.sh defaults to ~/.local/share/pinshuo/wanxiang, which contains wanxiang.schema.yaml),
+# and `bash deploy/pinshuo.sh build wanxiang` has been run. The first start deploys the scheme, which takes about ten seconds; during that time this path shows as starting, without affecting the other backends.
+# Wanxiang candidates update very quickly (a few to about ten milliseconds), so request_timeout_ms is 1000 ms to allow for the first session setup and occasional redeployment.
+# Add to [gateway]:  pinyin_engines = ["doubao", "wanxiang"]
 # [[backend]]
 # id = "wanxiang"
 # address = "unix:/run/pinshuo/wanxiang.sock"
@@ -194,10 +192,10 @@ retry_max_ms = 5000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
 
-# 雾凇 rime-ice、白霜 rime-frost(决策 0031,可选):和万象同一个镜像,只是方案和数据目录不同。
-# 数据用 backends/wanxiang/scripts/prepare-rime-data.sh 准备,deploy/pinshuo.sh up 在数据目录里有方案文件时自动启动。
-# 开了 gateway.discover 就不用写下面这些,它们会按后端声明的优先级自动登记(白霜 22、雾凇 24);手写时 id 与套接字名一致:
-# [gateway] 里加:  pinyin_engines = ["wanxiang", "rime-frost", "rime-ice"]
+# Rime-ice (rime-ice) and rime-frost (rime-frost) (decision 0031, optional): the same image as Wanxiang, with only the scheme and data directory different.
+# Prepare the data with backends/wanxiang/scripts/prepare-rime-data.sh; deploy/pinshuo.sh up starts them automatically when the data directory contains the scheme file.
+# With gateway.discover on, you do not need to write these; they are registered automatically by their declared priority (rime-frost 22, rime-ice 24). When written by hand, the id matches the socket name:
+# Add to [gateway]:  pinyin_engines = ["wanxiang", "rime-frost", "rime-ice"]
 # [[backend]]
 # id = "rime-ice"
 # address = "unix:/run/pinshuo/rime-ice.sock"
@@ -207,12 +205,12 @@ retry_max_ms = 5000
 # address = "unix:/run/pinshuo/rime-frost.sock"
 # request_timeout_ms = 1000
 
-# 搜狗拼音后端(决策 0012,可选):本机专用,只声明拼音。
-# 启用同样要登记后端并写 pinyin_engines;前提是你已在本机自己接好它(商业授权软件,适配代码在私有仓库 pinshuo-ime-adapters),
-# 并以 `podman compose --profile sogou up -d sogou` 起容器。启动要几秒,期间这一路显示启动中。
-# 每个按键的耗时随读的页数增加:只读一页约 50 毫秒,默认读两页约 130 毫秒;部分选词要重放剩余拼音,实测最慢约 350 毫秒,所以超时给 2000。
-# 作为次要后端时,130 毫秒接近 pinyin_lane_wait_ms 的默认 150;这一路若常退出本段组合,调大等待,或给后端加 --pages 1。
-# [gateway] 里加:  pinyin_engines = ["doubao", "sogou"]
+# Sogou pinyin backend (decision 0012, optional): local only, declares pinyin only.
+# Enabling it likewise requires registering the backend and writing pinyin_engines. The prerequisite is that you have connected it on this machine yourself (commercially licensed software; the adapter code is in the private repo pinshuo-ime-adapters),
+# and started the container with `podman compose --profile sogou up -d sogou`. Startup takes a few seconds, and during that time this path shows as starting.
+# Each keystroke's cost grows with the number of pages read: reading one page takes about 50 ms, and the default of reading two pages about 130 ms; partial selection replays the remaining pinyin, measured at up to about 350 ms, so the timeout is 2000.
+# As a secondary backend, 130 ms is close to the default pinyin_lane_wait_ms of 150; if this path often drops out of the composition, raise the wait or give the backend --pages 1.
+# Add to [gateway]:  pinyin_engines = ["doubao", "sogou"]
 # [[backend]]
 # id = "sogou"
 # address = "unix:/run/pinshuo/sogou.sock"
@@ -222,14 +220,14 @@ retry_max_ms = 5000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
 
-# 讯飞(决策 0013):本机专用,一个容器、一个后端,同时提供语音和拼音。
-# 登记一次就够:同一个后端 id 既可以写进 speech_engines,也可以写进 pinyin_engines。
-# [gateway] 里加:  pinyin_engines = ["doubao", "xunfei"]  (语音要用的话 speech_engines 里也写 "xunfei")
-# 前提是你已在本机自己接好它(商业授权软件,适配代码在私有仓库 pinshuo-ime-adapters)并构建后端镜像(`deploy/pinshuo.sh build asr-xunfei`)。
-# 启动要几秒,期间拼音这一路显示启动中。拼音和语音共用一套输入法,同一时间只有一边在用:
-# 拼音正在组合时按下语音键,语音返回"引擎被拼音占用";语音录音时敲拼音,按键当作没有处理。
-# 每个按键的耗时随读的页数增加:只读一页约 25 毫秒,默认读两页约 70 毫秒;部分选词要重放剩余拼音,实测最慢约 170 毫秒,
-# 所以 request_timeout_ms 给 2000。
+# Xunfei (decision 0013): local only, one container and one backend, providing both speech and pinyin.
+# Registering it once is enough: the same backend id can be written in speech_engines and in pinyin_engines.
+# Add to [gateway]:  pinyin_engines = ["doubao", "xunfei"]  (if you want it for speech too, also write "xunfei" in speech_engines)
+# The prerequisite is that you have connected it on this machine yourself (commercially licensed software; the adapter code is in the private repo pinshuo-ime-adapters) and built the backend image (`deploy/pinshuo.sh build asr-xunfei`).
+# Startup takes a few seconds, and during that time this pinyin path shows as starting. Pinyin and speech share one input method, and only one side is used at a time:
+# pressing the speech key while pinyin is composing returns "engine occupied by pinyin"; typing pinyin during voice recording makes the keystroke be treated as unhandled.
+# Each keystroke's cost grows with the number of pages read: reading one page takes about 25 ms, and the default of reading two pages about 70 ms; partial selection replays the remaining pinyin, measured at up to about 170 ms,
+# so request_timeout_ms is 2000.
 # [[backend]]
 # id = "xunfei"
 # address = "unix:/run/pinshuo/xunfei.sock"
@@ -238,4 +236,4 @@ retry_max_ms = 5000
 # health_interval_ms = 1000
 # retry_initial_ms = 200
 # retry_max_ms = 5000
-# 作为次要拼音后端时,70 毫秒在 pinyin_lane_wait_ms 的默认 150 之内;部分选词重放可能超出,那一路只是退出本段组合。
+# As a secondary pinyin backend, 70 ms is within the default pinyin_lane_wait_ms of 150; partial selection replay may exceed it, and that path simply drops out of this composition.

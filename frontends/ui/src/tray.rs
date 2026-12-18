@@ -1,24 +1,24 @@
-//! 系统托盘图标:显示拼说各部分的运行状态(前端、Gateway、拼音和语音能力、每个后端)。界面在 `qml/Tray.qml`。
+//! System tray icon: shows the running state of each part of Pinshuo (frontend, Gateway, pinyin and voice capabilities, each backend). The UI is in `qml/Tray.qml`.
 //!
-//! 数据流:前端从 Gateway 的 `WatchStatus` 流取得状态,整理成 `ServiceOverview` 发给辅助进程(协议见 `protocol/ui/ui.proto`),
-//! 这里记下它、算出托盘内容(`overview.rs`),再交给 QML。辅助进程不连 Gateway。
+//! Data flow: the frontend gets the state from the Gateway's `WatchStatus` stream and arranges it into a `ServiceOverview`, which it sends to the helper process (protocol in `protocol/ui/ui.proto`).
+//! Here it is recorded and the tray content is computed (`overview.rs`), then handed to QML. The helper process does not connect to the Gateway.
 //!
-//! 对外接口(都可从任意线程调用):
-//! - `frontend_connected(session)`:记录新会话。
-//! - `apply(session, overview)`:记录会话最新的状态,优先显示已报告状态的最近会话。
-//! - `frontend_gone(session)`:丢弃离开会话的状态。
+//! External interface (callable from any thread):
+//! - `frontend_connected(session)`: records a new session.
+//! - `apply(session, overview)`: records the session's latest state; prefers the most recent session that has reported its state.
+//! - `frontend_gone(session)`: drops the state of a session that has left.
 //!
-//! 环境变量 `PINSHUO_UI_TRAY=off`(或 `0`、`false`)关闭托盘:不报告 `tray` 能力,也不画图标。
-//! 桌面没有系统托盘(没有 StatusNotifierWatcher)时 Qt 什么也不画,不影响输入。
+//! The environment variable `PINSHUO_UI_TRAY=off` (or `0`, `false`) turns the tray off: it does not report the `tray` capability and does not draw the icon.
+//! With no system tray on the desktop (no StatusNotifierWatcher), Qt draws nothing, and input is not affected.
 //!
-//! 右键点图标打开或关闭拼说自己画的状态面板(`qml/StatusPanel.qml`,内容在可跨平台复用的 `qml/StatusPanelView.qml`);
-//! 左键没有效果,托盘没有原生菜单(Plasma 对没有菜单的图标在右键时调用 ContextMenu)。窗口的摆放见 `overlay.rs`:
-//! 托盘在 Wayland 上不报告图标位置:KDE 下用 KWin 脚本取右键那一刻的鼠标位置,面板摆在它旁边(图标在下半屏就在上方);
-//! 取不到(不是 KDE、没有 KWin)时 layer-shell 下贴输出右下角,X11 贴可用区右下角,其他环境交给窗口系统,总能打开。
+//! Right-clicking the icon opens or closes Pinshuo's own status panel (`qml/StatusPanel.qml`; its content is in the cross-platform reusable `qml/StatusPanelView.qml`).
+//! A left click does nothing, and the tray has no native menu (Plasma calls ContextMenu on a right-click for icons without a menu). Window placement is in `overlay.rs`:
+//! On Wayland the tray does not report the icon position. On KDE the KWin script gets the mouse position at the moment of the right-click, and the panel is placed beside it (above it when the icon is in the lower half of the screen).
+//! If that cannot be obtained (not KDE, no KWin), under layer-shell it sticks to the bottom-right corner of the output, under X11 to the bottom-right corner of the usable area, and in other environments the window system decides, so it can always be opened.
 //!
-//! 图标是编进程序的四张 PNG(`art/tray-<级别>.png`,用 Codex 生成,来历见 `art/README.md`):拼说的橙色气泡,右下角一枚状态徽标,
-//! 勾(正常)、感叹号(降级)、叉(不可用)、问号(未知),颜色与面板里的状态色一致,所以不只靠颜色区分。
-//! 启动时写在运行目录里交给 Qt:不需要图标主题,也不需要 SVG 插件。
+//! The icons are four PNGs compiled into the program (`art/tray-<level>.png`, generated with Codex; origin in `art/README.md`): Pinshuo's orange bubble, with a status badge in the lower-right corner:
+//! a check (normal), exclamation mark (degraded), cross (unavailable) or question mark (unknown), in colors matching the state colors in the panel, so they are not told apart by color alone.
+//! They are written to the runtime directory at startup and handed to Qt, so no icon theme or SVG plugin is needed.
 
 use core::pin::Pin;
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ pub mod qobject {
     }
 
     extern "RustQt" {
-        /// 单例:Tray.qml 读它的属性。
+        /// Singleton: Tray.qml reads its properties.
         #[qobject]
         #[qml_element]
         #[qml_singleton]
@@ -55,26 +55,26 @@ pub mod qobject {
         #[qproperty(i32, snapshot_delay, cxx_name = "snapshotDelay")]
         type TrayBridge = super::TrayBridgeRust;
 
-        /// QML 根对象创建完成后调用一次:写图标文件,取最近一次的状态。
+        /// Called once after the QML root object is created: writes the icon file and fetches the latest state.
         #[qinvokable]
         fn start(self: Pin<&mut TrayBridge>);
 
-        /// 状态面板里的"打开设置…"。
+        /// The "open settings" item in the status panel.
         #[qinvokable]
         #[cxx_name = "openSettings"]
         fn open_settings(self: Pin<&mut TrayBridge>);
 
-        /// 状态面板的窗口在 QML 里创建完后调用一次:按平台配置它(layer-shell 的层和键盘交互等)。
+        /// Called once after the status panel window is created in QML: configures it for the platform (layer-shell layer and keyboard interaction, etc.).
         #[qinvokable]
         #[cxx_name = "attachPanel"]
         fn attach_panel(self: &TrayBridge);
 
-        /// 状态面板显示前调用:按托盘图标的全局坐标摆放(图标位置未知时宽、高传 0)。
+        /// Called before the status panel is shown: places it by the tray icon's global coordinates (width and height passed as 0 when the icon position is unknown).
         #[qinvokable]
         #[cxx_name = "placePanel"]
         fn place_panel(self: &TrayBridge, x: i32, y: i32, width: i32, height: i32);
 
-        /// 测试用:把托盘此刻的状态(JSON)写进快照目录的 `tray-state.json`。没设快照目录时什么也不做。
+        /// For tests: writes the tray's current state (JSON) to `tray-state.json` in the snapshot directory. Does nothing if no snapshot directory is set.
         #[qinvokable]
         #[cxx_name = "writeState"]
         fn write_state(self: &TrayBridge, json: &QString);
@@ -114,10 +114,10 @@ impl Default for TrayBridgeRust {
 }
 
 static HANDLE: OnceLock<Mutex<CxxQtThread<qobject::TrayBridge>>> = OnceLock::new();
-// 辅助进程先开始监听,再加载 QML。记录每条会话的最新状态,托盘加载后就能显示。
+// The helper process starts listening first, then loads QML. It records each session's latest state so the tray can show it once it is loaded.
 static FRONTENDS: Mutex<BTreeMap<u64, Option<ServiceOverview>>> = Mutex::new(BTreeMap::new());
 
-/// 托盘是否开着(环境变量 `PINSHUO_UI_TRAY`)。
+/// Whether the tray is on (environment variable `PINSHUO_UI_TRAY`).
 pub fn enabled() -> bool {
     enabled_from(std::env::var("PINSHUO_UI_TRAY").ok().as_deref())
 }
@@ -126,18 +126,18 @@ fn enabled_from(value: Option<&str>) -> bool {
     !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("off" | "0" | "false" | "no"))
 }
 
-/// 测试开关 `PINSHUO_UI_TRAY_PANEL=open`(只在快照模式下生效)。
+/// Test switch `PINSHUO_UI_TRAY_PANEL=open` (only effective in snapshot mode).
 fn panel_on_start_from(value: Option<&str>) -> bool {
     matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("open"))
 }
 
-/// 等 KWin 报告鼠标位置的上限。超时就贴右下角,面板照样打开。
+/// Upper limit for waiting for KWin to report the mouse position. On timeout it sticks to the bottom-right corner and the panel still opens.
 const CURSOR_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
-/// 用鼠标位置当图标位置时,假想的图标边长(面板离它再留一段间距)。
+/// Side length of the imagined icon when the mouse position is used as the icon position (the panel keeps a gap from it).
 const CURSOR_ANCHOR: i32 = 40;
 
-/// 面板的锚点(托盘图标的全局矩形)。托盘报告了位置就用它;没报告(Wayland 上 StatusNotifier 不报告)时,
-/// 用户刚点过图标,指针就在图标上:问 `cursor`,有位置就以它为中心造一个小矩形当锚点。都没有,返回空矩形(贴右下角)。
+/// The panel's anchor (the tray icon's global rectangle). The tray's reported position is used if it reported one; if it did not (on Wayland StatusNotifier does not report),
+/// the user has just clicked the icon, so the pointer is on it: ask `cursor`, and if there is a position, make a small rectangle centered on it as the anchor. If neither, return an empty rectangle (sticks to the bottom-right corner).
 fn panel_anchor(reported: (i32, i32, i32, i32), cursor: impl FnOnce() -> Option<(i32, i32)>) -> (i32, i32, i32, i32) {
     if reported.2 > 0 && reported.3 > 0 {
         return reported;
@@ -178,7 +178,7 @@ fn update_frontends(update: impl FnOnce(&mut BTreeMap<u64, Option<ServiceOvervie
 }
 
 impl qobject::TrayBridge {
-    /// 把托盘内容写进属性。
+    /// Writes the tray content into the properties.
     fn publish(mut self: Pin<&mut Self>, model: &Model) {
         let rows = serde_json::to_string(&model.rows).unwrap_or_else(|_| "[]".to_string());
         self.as_mut().set_level(QString::from(model.level.name()));
@@ -192,18 +192,18 @@ impl qobject::TrayBridge {
             if let Some(dir) = &config.snapshot_dir {
                 self.as_mut().set_snapshot_dir(QString::from(dir.to_string_lossy().as_ref()));
                 self.as_mut().set_snapshot_delay(config.snapshot_delay_ms);
-                // 测试用:快照模式下可以让面板一启动就开着(离屏平台没有托盘,点不了图标)。
+                // For tests: in snapshot mode the panel can be open from the start (the offscreen platform has no tray, so the icon cannot be clicked).
                 self.as_mut().set_panel_on_start(panel_on_start_from(std::env::var("PINSHUO_UI_TRAY_PANEL").ok().as_deref()));
             }
         }
         let dir = icons_dir();
         if let Err(e) = write_icons(&dir) {
-            eprintln!("pinshuo-ui: 写不出托盘图标: {e}");
+            eprintln!("pinshuo-ui: cannot write the tray icon: {e}");
         } else {
             let url = QUrl::from_local_file(&QString::from(dir.to_string_lossy().as_ref()));
             self.as_mut().set_icon_directory(url.to_qstring());
         }
-        // 先设句柄、再取最近一条:这之间到达的状态要么已被记下(这里补上),要么看得到句柄(自己排队),重复应用无害。
+        // Set the handle first, then take the most recent one: a state arriving between these two steps is either already recorded (filled in here) or visible through the handle (queued by itself); applying twice is harmless.
         let model = overview::build(&presence(&FRONTENDS.lock().unwrap()));
         self.as_mut().publish(&model);
     }
@@ -219,8 +219,8 @@ impl qobject::TrayBridge {
     }
 
     pub fn place_panel(&self, x: i32, y: i32, width: i32, height: i32) {
-        // Windows 上托盘报告的位置不可靠(图标在溢出菜单里时是那个箭头的位置,在真实桌面上测出来),
-        // 而右键的那一刻指针就在图标上:总是用指针位置。其他平台托盘报告了位置就用它。
+        // On Windows the position the tray reports is unreliable (when the icon is in the overflow menu it reports the arrow's position, measured on a real desktop),
+        // but at the moment of a right-click the pointer is on the icon, so always use the pointer position. Other platforms use the tray-reported position.
         let reported = if cfg!(windows) { (0, 0, 0, 0) } else { (x, y, width, height) };
         let anchor = panel_anchor(reported, || {
             if cfg!(windows) {
@@ -242,12 +242,12 @@ impl qobject::TrayBridge {
 }
 
 // ---------------------------------------------------------------------------
-// 图标
+// Icon
 // ---------------------------------------------------------------------------
 
 const LEVELS: [Level; 4] = [Level::Unknown, Level::Ok, Level::Warn, Level::Down];
 
-/// 图标文件放哪:运行目录里的 `pinshuo-ui-tray/`(只有当前用户能进),没有运行目录时用临时目录。
+/// Where the icon files go: `pinshuo-ui-tray/` in the runtime directory (only the current user can enter it); if there is no runtime directory, a temp directory is used.
 fn icons_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("pinshuo-ui-tray")
@@ -265,7 +265,7 @@ fn write_icons(dir: &Path) -> std::io::Result<()> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     for level in LEVELS {
-        // 先写临时文件再改名:Qt 读到的永远是完整的图。
+        // Write a temp file first and then rename it, so Qt always reads a complete image.
         let target = icon_file(dir, level);
         let temp = target.with_extension("png.tmp");
         std::fs::write(&temp, icon_bytes(level))?;
@@ -274,7 +274,7 @@ fn write_icons(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 四个级别的托盘图标:64 像素见方的 RGBA PNG,背景透明。
+/// Tray icons for the four levels: 64-pixel square RGBA PNGs with a transparent background.
 fn icon_bytes(level: Level) -> &'static [u8] {
     match level {
         Level::Ok => include_bytes!("../art/tray-ok.png"),
@@ -288,14 +288,14 @@ fn icon_bytes(level: Level) -> &'static [u8] {
 mod tests {
     use super::*;
 
-    /// 托盘图标的边长(像素)。StatusNotifier 的宿主会按自己的大小缩放。
+    /// Side length of the tray icon in pixels. StatusNotifier hosts scale it to their own size.
     const ICON_SIZE: u32 = 64;
 
     fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        let mut reader = decoder.read_info().expect("应是合法的 PNG");
+        let mut reader = decoder.read_info().expect("expected a valid PNG");
         let mut buf = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut buf).expect("应能解出一帧");
+        let info = reader.next_frame(&mut buf).expect("expected to decode one frame");
         assert_eq!(info.color_type, png::ColorType::Rgba);
         buf.truncate(info.buffer_size());
         (info.width, info.height, buf)
@@ -306,7 +306,7 @@ mod tests {
         [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
     }
 
-    /// 状态徽标的颜色(与 `qml/StatusPanelView.qml` 的 levelColors 一致)。
+    /// Colors of the status badge (matching levelColors in `qml/StatusPanelView.qml`).
     fn level_rgb(level: Level) -> [u8; 3] {
         match level {
             Level::Ok => [0x3f, 0xb9, 0x50],
@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    /// 右下角四分之一里不透明、且颜色接近 `rgb` 的像素数:徽标的底色就在那里。
+    /// Number of opaque pixels in the lower-right quarter whose color is close to `rgb`: the badge's background is there.
     fn badge_pixels(buf: &[u8], width: u32, height: u32, rgb: [u8; 3]) -> usize {
         let mut n = 0;
         for y in height / 2..height {
@@ -337,23 +337,23 @@ mod tests {
         for (level, (w, h, buf)) in &decoded {
             assert_eq!((*w, *h), (ICON_SIZE, ICON_SIZE), "{level:?}");
             for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
-                assert_eq!(pixel(buf, *w, x, y)[3], 0, "{level:?}：角落应当透明");
+                assert_eq!(pixel(buf, *w, x, y)[3], 0, "{level:?}: corner should be transparent");
             }
-            // 图标不能是空的:有足够多的不透明像素。
+            // The icon must not be empty: there must be enough opaque pixels.
             let opaque = buf.chunks(4).filter(|p| p[3] == 255).count();
-            assert!(opaque > (w * h) as usize / 3, "{level:?}：图标主体应当占画面的大部分");
-            // 右下角的徽标底色是这一级的状态色,并且比别的级别的状态色多得多。
+            assert!(opaque > (w * h) as usize / 3, "{level:?}: the icon body should cover most of the image");
+            // The badge's background in the lower-right corner is this level's state color, and far more of it than of other levels' state colors.
             let own = badge_pixels(buf, *w, *h, level_rgb(*level));
-            assert!(own >= 80, "{level:?}：右下角应有这一级状态色的徽标，只数到 {own} 个像素");
+            assert!(own >= 80, "{level:?}: the lower-right corner should have this level's state-colored badge; only {own} pixels counted");
             for other in LEVELS.into_iter().filter(|o| o != level) {
                 let theirs = badge_pixels(buf, *w, *h, level_rgb(other));
-                assert!(own > theirs * 3, "{level:?}：状态色应压过 {other:?}({own} 对 {theirs})");
+                assert!(own > theirs * 3, "{level:?}: state color should outnumber {other:?} ({own} vs {theirs})");
             }
         }
-        // 四张图两两不同:级别不能只靠一张图的颜色区分。
+        // The four images must differ from each other: levels cannot be told apart by color alone.
         for i in 0..decoded.len() {
             for j in i + 1..decoded.len() {
-                assert_ne!(decoded[i].1 .2, decoded[j].1 .2, "{:?} 和 {:?} 的图标相同", decoded[i].0, decoded[j].0);
+                assert_ne!(decoded[i].1 .2, decoded[j].1 .2, "{:?} and {:?} have the same icon", decoded[i].0, decoded[j].0);
             }
         }
     }
@@ -366,9 +366,9 @@ mod tests {
         for level in LEVELS {
             let bytes = std::fs::read(icon_file(&target, level)).unwrap();
             assert_eq!(decode(&bytes).0, ICON_SIZE);
-            assert_eq!(bytes, icon_bytes(level), "写出去的就是编进程序的那张图");
+            assert_eq!(bytes, icon_bytes(level), "the file written is the image compiled into the program");
         }
-        assert!(std::fs::read_dir(&target).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "不留临时文件");
+        assert!(std::fs::read_dir(&target).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temp files left");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -378,11 +378,11 @@ mod tests {
 
     #[test]
     fn the_panel_goes_next_to_the_icon_when_the_tray_reports_it_and_next_to_the_pointer_when_it_does_not() {
-        // 托盘报了位置:照用,不去问指针。
-        assert_eq!(panel_anchor((100, 1040, 24, 24), || panic!("不该问指针")), (100, 1040, 24, 24));
-        // 没报(宽高为 0):用指针位置造一个以它为中心的锚点。
+        // The tray reported a position: use it, do not ask the pointer.
+        assert_eq!(panel_anchor((100, 1040, 24, 24), || panic!("should not ask the pointer")), (100, 1040, 24, 24));
+        // Not reported (width and height 0): build an anchor centered on the pointer position.
         assert_eq!(panel_anchor((0, 0, 0, 0), || Some((1900, 1060))), (1880, 1040, CURSOR_ANCHOR, CURSOR_ANCHOR));
-        // 指针也问不到:原样返回空矩形,落到贴右下角的老行为。
+        // Pointer also unavailable: return the empty rectangle as is, which falls back to the old bottom-right behavior.
         assert_eq!(panel_anchor((0, 0, 0, 0), || None), (0, 0, 0, 0));
     }
 

@@ -1,17 +1,17 @@
-//! 读音:多引擎语音按"听起来像不像"比较文字(纯函数,不碰网络和会话)。
+//! Pronunciation: compares multi-engine speech texts by how alike they sound (pure functions; no network or sessions).
 //!
-//! 两个用途:
-//! - **归并同音字**(决策 0007 第 4 条早就这么写,决策 0032 补上实现):归一后的文字转成无声调拼音再比较,
-//!   `在/再`、`做/作` 这类只差同音字的结果算同一种,不再让人在两张几乎一样的卡之间挑。
-//! - **音近代价**:对齐和投票时,`z/zh`、`an/ang` 这类常见的口音混淆比完全不同的字便宜,
-//!   这样"听成了近音"和"听成了别的词"在界面上能分开颜色。
+//! Two uses:
+//! - **Merging homophones** (decision 0007 item 4 already said so; decision 0032 added the implementation): normalized texts are converted to toneless pinyin before comparison,
+//!   so results that differ only in homophone characters, such as `在/再` and `做/作`, count as the same, and the person is no longer asked to choose between two nearly identical cards.
+//! - **Near-sound cost**: during alignment and voting, common accent confusions such as `z/zh` and `an/ang` cost less than completely different characters,
+//!   so "heard a near sound" and "heard a different word" can be shown in different colors in the UI.
 //!
-//! 只用无声调拼音。多音字取 crate 的第一个读音:读错最多让两个本来同音的结果没有归并(和以前一样),
-//! 不会把不同音的归并在一起。识别文字只在内存里处理,不写日志。
+//! Only toneless pinyin is used. For polyphonic characters the crate's first reading is taken: a misreading at most fails to merge two results that were homophones (as before),
+//! and never merges results with different sounds. Recognized text is handled only in memory and is not logged.
 
 use pinyin::ToPinyin;
 
-/// 一个比较单位:汉字带它的无声调拼音;其他字符(英文、数字、假名等)只有字符本身。
+/// One comparison unit: a Chinese character carries its toneless pinyin; other characters (English, digits, kana, etc.) have only the character itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub ch: char,
@@ -26,7 +26,7 @@ impl Unit {
         }
     }
 
-    /// 同音(拼音相同,或没有拼音时字符相同)。
+    /// Homophones (same pinyin, or the same character when there is no pinyin).
     pub fn same_sound(&self, other: &Unit) -> bool {
         match (self.syllable, other.syllable) {
             (Some(a), Some(b)) => a == b,
@@ -36,12 +36,12 @@ impl Unit {
     }
 }
 
-/// 一段已归一的文字(见 `speech_merge::normalize`)拆成单位。
+/// Splits a piece of normalized text (see `speech_merge::normalize`) into units.
 pub(crate) fn units(normalized: &str) -> Vec<Unit> {
     normalized.chars().map(Unit::of).collect()
 }
 
-/// 读音键:同音的文字键相同。音节之间加空格,避免 `xi an` 和 `xian` 混淆。
+/// Sound key: homophones have the same key. Spaces are added between syllables so that `xi an` and `xian` are not confused.
 pub(crate) fn sound_key(normalized: &str) -> String {
     let mut key = String::with_capacity(normalized.len() * 2);
     for unit in units(normalized) {
@@ -60,9 +60,9 @@ const INITIALS: [&str; 21] = [
     "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z",
     "c", "s",
 ];
-/// 容易互相听混的声母。
+/// Initials that are easily confused with each other when heard.
 const FUZZY_INITIALS: [(&str, &str); 6] = [("zh", "z"), ("ch", "c"), ("sh", "s"), ("l", "n"), ("f", "h"), ("r", "l")];
-/// 容易互相听混的韵母。
+/// Finals that are easily confused with each other when heard.
 const FUZZY_FINALS: [(&str, &str); 5] = [("an", "ang"), ("en", "eng"), ("in", "ing"), ("ian", "iang"), ("uan", "uang")];
 
 fn split(syllable: &str) -> (&str, &str) {
@@ -78,7 +78,7 @@ fn fuzzy(table: &[(&str, &str)], a: &str, b: &str) -> bool {
     table.iter().any(|&(x, y)| (a == x && b == y) || (a == y && b == x))
 }
 
-/// 两个单位的替换代价:0 同音,0.4 一处近音,0.7 声母韵母都是近音,1 完全不同。
+/// Substitution cost of two units: 0 for homophones, 0.4 for one near-sound, 0.7 when both the initial and the final are near-sounds, 1 for completely different.
 pub(crate) fn substitution_cost(a: &Unit, b: &Unit) -> f32 {
     if a.same_sound(b) {
         return 0.0;
@@ -101,18 +101,18 @@ pub(crate) fn substitution_cost(a: &Unit, b: &Unit) -> f32 {
     }
 }
 
-/// 差异的类别:界面用淡色表示同音,用重色表示读音真的不同。
+/// Kind of difference: the UI shows homophones in a light color and real pronunciation differences in a strong color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// 同音(字不同)。
+    /// Homophones (different characters).
     Homophone,
-    /// 近音(口音混淆一类)。
+    /// Near-sound (an accent-confusion kind).
     Near,
-    /// 读音不同。
+    /// Pronunciation differs.
     Distinct,
 }
 
-/// 把替换代价归成类别。
+/// Groups a substitution cost into a category.
 pub(crate) fn kind_of(cost: f32) -> Kind {
     if cost <= 0.0 {
         Kind::Homophone
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn syllable_boundaries_do_not_merge() {
-        // xi an(西安)和 xian(先)不是同一个键。
+        // xi an (西安) and xian (先) are not the same key.
         assert_ne!(sound_key("西安"), sound_key("先"));
     }
 
@@ -150,13 +150,13 @@ mod tests {
     fn substitution_costs_rank_by_how_alike_they_sound() {
         let c = |a: char, b: char| substitution_cost(&Unit::of(a), &Unit::of(b));
         assert_eq!(c('在', '再'), 0.0);
-        // zhi / zi:声母近音。
+        // zhi / zi: the initials are near-sounds.
         assert!((c('知', '资') - 0.4).abs() < 1e-6);
-        // xin / xing:韵母近音。
+        // xin / xing: the finals are near-sounds.
         assert!((c('新', '星') - 0.4).abs() < 1e-6);
-        // 完全不同。
+        // Completely different.
         assert_eq!(c('在', '山'), 1.0);
-        // 汉字和英文字母。
+        // A Chinese character and an English letter.
         assert_eq!(c('在', 'a'), 1.0);
         assert_eq!(c('a', 'a'), 0.0);
     }

@@ -1,11 +1,11 @@
-# 延迟对比测试用的 Gateway 镜像:在 Gateway 镜像上加一个回环转发(Gateway 只监听回环,容器里的回环发布不出去)。
-# 和 deploy/windows/gateway-win.Containerfile 的区别:转发两头都关 Nagle(TCP_NODELAY),见 gateway-lt-entrypoint.sh。
-# 构建:podman build --build-arg BASE=localhost/pinshuo-gateway:local -f gateway-lt.Containerfile -t localhost/pinshuo-gateway:lt .
+# Gateway image for the latency test: adds a loopback forwarder on top of the Gateway image (Gateway only listens on loopback, and loopback inside a container cannot be published).
+# Difference from deploy/windows/gateway-win.Containerfile: the forwarder turns off Nagle (TCP_NODELAY) on both ends. See gateway-lt-entrypoint.sh.
+# Build: podman build --build-arg BASE=localhost/pinshuo-gateway:local -f gateway-lt.Containerfile -t localhost/pinshuo-gateway:lt .
 ARG BASE=localhost/pinshuo-gateway:local
 ARG TOOLS_IMAGE=registry.fedoraproject.org/fedora:45
 
-# gateway 镜像是从 scratch 起的,没有 dnf 和 shell。socat 和给入口脚本用的 busybox(静态,提供 sh)在这一阶段装好,
-# 只把 socat、busybox 和 socat 额外依赖的库复制过去;glibc、libgcc 用镜像里自己的,不混版本,/etc 里的用户和配置也不动。
+# The gateway image is built from scratch, with no dnf and no shell. socat and busybox (static, provides sh) for the entrypoint script are installed in this stage.
+# Only socat, busybox and the libraries socat needs are copied over. glibc and libgcc come from the image itself, so versions do not mix, and users and config in /etc are left alone.
 FROM ${TOOLS_IMAGE} AS tools
 RUN dnf -y --setopt=retries=10 --setopt=install_weak_deps=False --setopt=tsflags=nodocs install socat busybox \
     && mkdir -p /out/usr/bin /out/usr/lib64 \

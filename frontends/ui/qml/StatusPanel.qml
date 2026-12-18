@@ -1,16 +1,16 @@
 import QtQuick
 import pinshuo.ui
 
-// 托盘状态面板的窗口宿主(Linux:KDE Wayland 的 layer-shell、X11、其他 Wayland 的普通窗口)。
-// 内容在 StatusPanelView.qml,可跨平台复用;Windows 和 macOS 的宿主以后另写,不改内容。
+// Window host for the tray status panel (Linux: layer-shell on KDE Wayland, X11, or an ordinary window on other Wayland compositors).
+// The content is in StatusPanelView.qml and is reusable across platforms; the Windows and macOS hosts will be written later, without changing the content.
 //
-// 打开与关闭:`toggle(anchor)` 由托盘的主点击调用。关闭的途径:再点一次托盘图标、面板里的 ✕、Esc、面板拿过焦点后又失去焦点
-// (点了别处)、点"打开设置…"。layer-shell 下面板是 OnDemand 的键盘交互:不抢正在打字的应用的焦点,用户点它之后才拿到焦点。
-// 点托盘图标本身会让面板先失去焦点而收起、随后才收到托盘的点击,所以"刚因失焦收起"的一小段时间里的点击算作那次关闭,不再重开。
+// Open and close: `toggle(anchor)` is called by the tray's primary click. Ways to close: click the tray icon again, the ✕ in the panel, Esc, or after the panel has had focus and then lost it
+// (clicking elsewhere), or clicking "打开设置…" (Open settings). Under layer-shell the panel's keyboard interactivity is OnDemand: it does not take focus from the application being typed in, and gets focus only after the user clicks it.
+// Clicking the tray icon itself makes the panel lose focus and hide first, and only then receive the tray click; so a click during the short time right after a focus-loss hide counts as that close and does not reopen it.
 //
-// 位置:托盘图标位置已知时摆在图标旁;不知道时(StatusNotifier 在 Wayland 上不报告)KDE 下用 KWin 脚本取右键那一刻的鼠标位置,
-// 摆在指针旁(TrayBridge.placePanel);取不到时 layer-shell 贴输出右下角、避开桌面面板,X11 贴可用区右下角,
-// 没有覆盖层能力的合成器交给窗口系统。无论怎样都能打开。
+// Position: next to the tray icon when its position is known; when it is not (StatusNotifier does not report it on Wayland), on KDE a KWin script gets the mouse position at the moment of the right click,
+// and the panel is placed beside the pointer (TrayBridge.placePanel); when that is unavailable, layer-shell puts it at the output's bottom right, avoiding desktop panels, and X11 at the usable area's bottom right,
+// and a compositor without overlay capability leaves it to the window system. It can always be opened.
 Window {
     id: win
     objectName: "pinshuoStatusPanel"
@@ -19,20 +19,20 @@ Window {
     height: view.height
     color: "transparent"
     title: "拼说状态"
-    // layer-shell(mode 1)不看窗口标志;X11(2)和没有覆盖层的环境(0)用无边框置顶的工具窗口(不进任务栏)。
+    // layer-shell (mode 1) ignores the window flags; X11 (2) and environments without overlay (0) use a borderless always-on-top tool window (not in the taskbar).
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | (TrayBridge.mode === 1 ? 0 : Qt.Tool)
 
     property alias rows: view.rows
     property alias level: view.level
     property alias summary: view.summary
     signal settingsRequested()
-    signal panelChanged()               // 开关或次数变了(测试快照用)
+    signal panelChanged()               // The toggle or the count changed (for test snapshots)
 
     property int opens: 0
     property int closes: 0
     property string lastClose: ""       // button、escape、focus、toggle、settings、hidden
     property bool wasActive: false
-    property real focusClosedAt: -1000  // 因失去焦点收起的时刻(毫秒)
+    property real focusClosedAt: -1000  // The moment it was hidden by losing focus (milliseconds)
     readonly property int reclickGuardMs: 300
 
     function openPanel(anchor) {
@@ -51,10 +51,10 @@ Window {
         lastClose = why
         visible = false
     }
-    // 托盘的主点击。anchor 是托盘图标的全局矩形(没有报告时为空矩形)。
+    // The tray's primary click. anchor is the tray icon's global rectangle (an empty rectangle when none was reported).
     function toggle(anchor) {
         if (visible) closePanel("toggle")
-        else if (Date.now() - focusClosedAt < reclickGuardMs) focusClosedAt = -1000    // 这一下点击就是让面板失焦的那一下
+        else if (Date.now() - focusClosedAt < reclickGuardMs) focusClosedAt = -1000    // This click is the one that makes the panel lose focus
         else openPanel(anchor)
     }
 
@@ -72,8 +72,8 @@ Window {
         id: view
         focus: true
         shown: win.visible
-        maxWidth: Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth - 24 : 0    // 小屏上不超出可用区
-        motion: TrayBridge.snapshotDir === ""     // 快照模式(测试)下没有持续动画,截图才稳定
+        maxWidth: Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth - 24 : 0    // On small screens, do not extend beyond the usable area
+        motion: TrayBridge.snapshotDir === ""     // In snapshot mode (tests) there is no continuous animation, so the screenshot is stable
         Keys.onEscapePressed: win.closePanel("escape")
         onSettingsRequested: {
             win.closePanel("settings")
@@ -82,7 +82,7 @@ Window {
         onCloseRequested: win.closePanel("button")
     }
 
-    // 测试用:此刻的状态,和把面板渲染成 PNG。
+    // For tests: the current state, and rendering the panel to PNG.
     function snapshotState() {
         return {
             visible: win.visible, opens: win.opens, closes: win.closes, lastClose: win.lastClose,

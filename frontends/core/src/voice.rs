@@ -1,18 +1,18 @@
-//! 语音输入的状态机,不依赖任何输入法框架(决策 0004)。对应 C++ 的 `voice-controller.*`。
+//! State machine for voice input; independent of any input method framework (decision 0004 / ADR 0004). Corresponds to the C++ `voice-controller.*`.
 //!
-//! 它管:按下、松开、取消;`SessionEvents` 流的开关和事件处理;点按不闪(按下后延迟 [`VOICE_SHOW_DELAY`] 才画浮层);
-//! 草稿、最终结果、"没听清"、"语音不可用"等短提示;多引擎的通道视图和选择卡(含选择卡打开时的键盘接管)。
-//! 它不管:热键从哪里来、预编辑怎么画、文字怎么上屏、定时器和线程怎么调度。这些由框架适配层经 [`VoiceHost`] 提供。
-//! 面板画在哪里(界面辅助进程还是预编辑)由 [`VoiceView`] 决定,控制器只说"此刻面板应是什么"。
-//! 它对会话持有一份使用权([`SessionLease`]):语音第一次用到会话时取得,`shutdown` 时放手。
+//! It handles: press, release, cancel; opening and closing the `SessionEvents` stream and handling its events; tap without flicker (the overlay is drawn only after [`VOICE_SHOW_DELAY`] following the press);
+//! draft, final result, short hints such as "no speech" and "voice unavailable"; the multi-engine lane view and the choice card (including keyboard takeover while the choice card is open).
+//! It does not handle: where the hotkey comes from, how preedit is drawn, how text is committed, or how timers and threads are scheduled. These are provided by the framework adapter through [`VoiceHost`].
+//! Where the panel is drawn (the UI helper process or preedit) is decided by [`VoiceView`]; the controller only says "what the panel should be right now".
+//! It holds one usage of the session ([`SessionLease`]): acquired when voice first uses the session, released on `shutdown`.
 //!
-//! # 线程
-//! 除 `SessionEvents` 的后台读任务外,所有方法都在框架的主线程上调用(`Rc`、`RefCell`,不是 `Send`)。
-//! 后台任务只经 `UiHost::main_thread_poster` 返回的函数把事件交回主线程;闭包里只带控制器的编号,
-//! 到了主线程再从线程局部的登记表里找回控制器,控制器销毁后迟到的事件找不到、被丢弃。
+//! # Threading
+//! Except for the background read task of `SessionEvents`, all methods are called on the framework's main thread (`Rc`, `RefCell`, not `Send`).
+//! The background task hands events back to the main thread only through the function returned by `UiHost::main_thread_poster`; the closure carries only the controller's ID,
+//! and on the main thread the controller is looked up again in the thread-local registry; late events after the controller is destroyed are not found and are dropped.
 //!
-//! # 隐私
-//! 草稿、最终文字、选择卡文字只放进 `VoiceHost` 的调用和面板内容,日志里只有方法名和状态码。
+//! # Privacy
+//! Draft, final text and choice-card text are placed only in `VoiceHost` calls and panel content; the log contains only method names and status codes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -38,27 +38,27 @@ use crate::types::{CallKind, CallResult};
 use crate::ui_client::UiClient;
 use crate::voice_view::{VoiceView, VoiceViewContent};
 
-/// 按下语音键后多久才画"正在聆听"。这之前松开是点按,不画(台阶输入法的 `kTapMaxUs`,同为 150 ms)。
+/// How long after pressing the voice key before "listening" is drawn. A release before this is a tap and draws nothing (the `kTapMaxUs` of the Taijie input method, also 150 ms).
 pub const VOICE_SHOW_DELAY: Duration = Duration::from_millis(150);
-/// 点按录音键之后多久内再按一次算双击:不录音,重新打开上一次的选择卡。
+/// A second press within this time after tapping the record key counts as a double tap: no recording; reopens the previous choice card.
 pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(400);
-/// 按住不超过这个时长、并且还没有任何识别内容(草稿、通道文字)就松开,算点按。不看浮层是否已画出:
-/// 按下时 `SpeechPress` 要等引擎起来,它阻塞主线程,松开事件排在后面,150 ms 的浮层定时器可能先于它触发。
+/// If held no longer than this, and no recognized content (draft, lane text) has arrived yet, a release counts as a tap. It does not check whether the overlay has been drawn:
+/// on press, `SpeechPress` must wait for the engine to start, which blocks the main thread, so the release event queues behind it, and the 150 ms overlay timer may fire before it.
 pub const TAP_MAX_HOLD: Duration = Duration::from_millis(350);
-/// 重新打开选择卡后,等 Gateway 把它推来的上限。到点还没来就放弃(收起面板、解除对旧事件的忽略)。
+/// Upper limit to wait for the Gateway to push the choice card after reopening it. If it has not arrived by then, give up (dismiss the panel and stop ignoring events for the old one).
 pub const REOPEN_WAIT: Duration = Duration::from_millis(1500);
-/// 短提示("没听清"、"语音不可用"……)停留多久。
+/// How long a short hint ("no speech", "voice unavailable", ...) stays.
 pub const HINT_DURATION: Duration = Duration::from_millis(1500);
-/// 打开 `SessionEvents` 流并等待服务端响应头的上限。
+/// Upper limit to open the `SessionEvents` stream and wait for the server's response headers.
 pub const STREAM_READY_TIMEOUT: Duration = Duration::from_millis(500);
 
 const HINT_UNAVAILABLE: &str = "语音不可用";
 const HINT_FAILED: &str = "语音识别失败";
 const HINT_NO_SPEECH: &str = "没听清";
 
-/// 只在最终上屏时读后缀。文件缺失或不可读时仍照常提交识别结果。
-/// 开关先看工具栏"尾"钮写的临时覆盖(运行时目录,登出即清),没有再看设置里的 `voice-suffix-enabled`。
-/// 当前程序(`program`,框架拿不到时为 `None`)在 `voice-suffix-blacklist` 里就不追加,压过上面的开关和覆盖。
+/// The suffix is read only when the final result is committed. If the file is missing or unreadable, the recognition result is still committed as usual.
+/// The switch first looks at the temporary override written by the "tail" button of the toolbar (runtime directory, cleared at logout), and if there is none, at `voice-suffix-enabled` in the settings.
+/// If the current program (`program`, `None` when the framework cannot get it) is in `voice-suffix-blacklist`, no suffix is appended, overriding the switch and override above.
 fn voice_suffix(program: Option<&str>) -> Option<String> {
     let store = Store::from_env().ok()?;
     if let Ok(list) = store.get(&VOICE_SUFFIX_BLACKLIST) {
@@ -75,56 +75,56 @@ fn voice_suffix(program: Option<&str>) -> Option<String> {
     (!suffix.is_empty()).then_some(suffix)
 }
 
-/// 框架适配层。所有方法都在主线程上被调用(`main_thread_poster` 返回的函数除外,它可以从任意线程调用)。
-/// 定时器、回到主线程和日志来自 [`UiHost`],与拼音的适配层共用。
+/// Framework adapter. All methods are called on the main thread (except the function returned by `main_thread_poster`, which may be called from any thread).
+/// Timers, returning to the main thread and logging come from [`UiHost`], shared with the pinyin adapter.
 ///
-/// 一个适配层类型同时实现 `PinyinHost` 和 `VoiceHost` 时两者都有 `commit(&self, &str)`:用 trait 对象
-/// (`Rc<dyn PinyinHost>`、`Rc<dyn VoiceHost>`)调用不会歧义。
+/// An adapter type that implements both `PinyinHost` and `VoiceHost` has `commit(&self, &str)` in both: calling through trait objects
+/// (`Rc<dyn PinyinHost>`, `Rc<dyn VoiceHost>`) is not ambiguous.
 pub trait VoiceHost: UiHost {
-    /// 当前输入上下文里拼音是否有组合。有组合时语音键交还应用(Gateway 也会拒绝:`PINYIN_COMPOSING`)。
+    /// Whether pinyin has a composition in the current input context. When it does, the voice key is passed back to the application (the Gateway also rejects it: `PINYIN_COMPOSING`).
     fn pinyin_composing(&self) -> bool;
-    /// 在预编辑位置显示一行带下划线的文字,光标在末尾。空文字等于清空。
+    /// Shows one line of underlined text at the preedit position, cursor at the end. Empty text equals clearing.
     fn show_preedit(&self, text: &str);
-    /// 清掉语音画出的预编辑(拼音没有组合时才会被调用)。
+    /// Clears the preedit drawn by voice (only called when pinyin has no composition).
     fn clear_preedit(&self);
-    /// 把识别结果上屏到当前输入框。
+    /// Commits the recognition result into the current input field.
     fn commit(&self, text: &str);
-    /// 当前输入框所属程序的标识(Wayland 的 app_id、X11 的 WM_CLASS),语音后缀黑名单用。拿不到返回 `None`
-    /// (缺省就是拿不到:IBus 的接口不提供)。内容不进日志。
+    /// Identifier of the program owning the current input field (app_id on Wayland, WM_CLASS on X11), used by the voice suffix blacklist. Returns `None` when unavailable
+    /// (the default is unavailable: IBus's interface does not provide it). Content does not go to logs.
     fn program(&self) -> Option<String> {
         None
     }
 }
 
-/// 选择卡打开时用户按下的键的种类,与框架无关。
+/// Kind of key pressed while the choice card is open; independent of the framework.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChoiceKeyKind {
-    /// 其余键:打开的选择卡吞掉,不做事。
+    /// Other keys: the open choice card swallows them and does nothing.
     #[default]
     Other,
-    /// 单独的修饰键(Shift、Ctrl、Alt、Super 等):不吞,交还应用。
+    /// A lone modifier key (Shift, Ctrl, Alt, Super, etc.): not swallowed, passed back to the application.
     Modifier,
-    /// 数字 1 到 9(含小键盘),`digit` 为 1 到 9。
+    /// Digits 1 to 9 (including the keypad); `digit` is 1 to 9.
     Digit,
-    /// Down、Right、Tab:高亮下一项。
+    /// Down, Right, Tab: highlights the next item.
     Next,
-    /// Up、Left、Shift+Tab:高亮上一项。
+    /// Up, Left, Shift+Tab: highlights the previous item.
     Previous,
-    /// Enter、KP_Enter:确认高亮项。
+    /// Enter, KP_Enter: confirms the highlighted item.
     Confirm,
-    /// Esc:取消语音(`SpeechCancel`)。
+    /// Esc: cancels voice (`SpeechCancel`).
     Cancel,
 }
 
-/// 选择卡打开时用户按下的键。键值用 X11 keysym(fcitx5 和 IBus 的键值都是它,见 [`choice_key_from_keysym`])。
+/// A key pressed while the choice card is open. The key value is an X11 keysym (fcitx5 and IBus key values both use it; see [`choice_key_from_keysym`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ChoiceKey {
     pub kind: ChoiceKeyKind,
-    /// `kind` 为 `Digit` 时是 1 到 9,否则为 0。
+    /// When `kind` is `Digit` it is 1 to 9, otherwise 0.
     pub digit: i32,
 }
 
-// X11 keysym(fcitx5 的 FcitxKey_* 和 IBus 的 IBUS_KEY_* 与它同值)。
+// X11 keysyms (fcitx5's FcitxKey_* and IBus's IBUS_KEY_* have the same values).
 const KEY_DIGIT_1: u32 = 0x31;
 const KEY_DIGIT_9: u32 = 0x39;
 const KEY_LEFT: u32 = 0xff51;
@@ -146,8 +146,8 @@ fn is_modifier_keysym(sym: u32) -> bool {
     (KEY_SHIFT_L..=KEY_HYPER_R).contains(&sym) || sym == KEY_ISO_LEVEL3_SHIFT
 }
 
-/// 把一个按键(keysym、是否按着 Shift、是否按着 Ctrl/Alt/Super)翻译成 [`ChoiceKey`]。
-/// 带 Ctrl/Alt/Super 的数字和方向键按 `Other` 处理。
+/// Translates one key (keysym, whether Shift is held, whether Ctrl/Alt/Super is held) into a [`ChoiceKey`].
+/// Digits and arrow keys with Ctrl/Alt/Super are treated as `Other`.
 pub fn choice_key_from_keysym(sym: u32, shift: bool, chord: bool) -> ChoiceKey {
     let mut key = ChoiceKey::default();
     if is_modifier_keysym(sym) {
@@ -155,7 +155,7 @@ pub fn choice_key_from_keysym(sym: u32, shift: bool, chord: bool) -> ChoiceKey {
         return key;
     }
     if chord {
-        return key; // Ctrl、Alt、Super 组合键:吞掉,不当作选择
+        return key; // Ctrl, Alt, Super combinations: swallowed, not treated as a choice
     }
     if (KEY_DIGIT_1..=KEY_DIGIT_9).contains(&sym) {
         key.kind = ChoiceKeyKind::Digit;
@@ -180,10 +180,10 @@ pub fn choice_key_from_keysym(sym: u32, shift: bool, chord: bool) -> ChoiceKey {
 }
 
 // ---------------------------------------------------------------------------
-// 预编辑里的文字
+// Text in preedit
 // ---------------------------------------------------------------------------
 
-/// 界面和预编辑里引擎的显示名。不认识的引擎原样显示它的标识。
+/// Display names of engines in the UI and preedit. An unknown engine is displayed as its identifier.
 fn engine_label(id: &str) -> String {
     match id {
         "doubao" => "豆包".to_string(),
@@ -192,12 +192,12 @@ fn engine_label(id: &str) -> String {
     }
 }
 
-/// 一项里说出这种文字的所有引擎,用 `+` 连起来。
+/// All engines that produced this text in an item, joined with `+`.
 fn item_engines(item: &SpeechChoiceItem) -> String {
     item.engine_ids.iter().map(|id| engine_label(id)).collect::<Vec<_>>().join("+")
 }
 
-/// 预编辑里的选择行:`1 豆包:你好  [2 讯飞:你号]`,高亮项用方括号括起来。
+/// Choice line in preedit: `1 豆包:你好  [2 讯飞:你号]` (the example is the on-screen output); the highlighted item is enclosed in square brackets.
 fn choice_line(choice: &SpeechChoice) -> String {
     let mut line = String::new();
     for (i, item) in choice.items.iter().enumerate() {
@@ -216,7 +216,7 @@ fn choice_line(choice: &SpeechChoice) -> String {
     line
 }
 
-/// 预编辑里的通道行:`豆包:你好  讯飞:没听清`。没有文字的通道显示它的状态。
+/// Lane line in preedit: `豆包:你好  讯飞:没听清` (the example is the on-screen output). A lane with no text shows its status.
 fn lane_line(lanes: &[SpeechLane]) -> String {
     let mut line = String::new();
     for lane in lanes {
@@ -238,7 +238,7 @@ fn lane_line(lanes: &[SpeechLane]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 回到主线程的登记表(与 `pinyin` 同样的做法)
+// Registry for returning to the main thread (same approach as `pinyin`)
 // ---------------------------------------------------------------------------
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -263,63 +263,63 @@ struct Inner {
     weak: Weak<Inner>,
     session: Rc<GatewaySession>,
     host: Rc<dyn VoiceHost>,
-    /// 语音面板画在哪里。
+    /// Where the voice panel is drawn.
     view: VoiceView,
     lease: SessionLease,
 
     key_down: Cell<bool>,
     active: Cell<bool>,
-    /// 浮层是否已经画出。按下后延迟 [`VOICE_SHOW_DELAY`] 才画:这之前松开是点按(右 Alt 平时是菜单和组合键的修饰键)。
-    /// Gateway 推来的阶段事件也受它控制。出现草稿(真的有人说话)时也置位。
+    /// Whether the overlay has been drawn. After the press it is drawn only after [`VOICE_SHOW_DELAY`]: a release before this is a tap (the right Alt is usually a modifier for menus and key combinations).
+    /// Phase events pushed by the Gateway are also gated by it. Also set when a draft appears (someone is really speaking).
     shown: Cell<bool>,
-    /// 按下语音键但 `SpeechPress` 失败(键已交还应用):按住期间不再因自动重复反复重试;松开时清除。
+    /// The voice key was pressed but `SpeechPress` failed (the key was passed back to the application): while held, do not retry repeatedly on auto-repeat; cleared on release.
     fail_down: Cell<bool>,
-    /// 短提示正在显示。显示期间 ENDED 不清面板,由 `hint_timer` 到时清除。
+    /// A short hint is being displayed. While it shows, ENDED does not clear the panel; `hint_timer` clears it when due.
     hint_active: Cell<bool>,
-    /// 画短提示时 `GatewaySession::panel_epoch()` 的值。
+    /// The value of `GatewaySession::panel_epoch()` when the short hint was drawn.
     hint_epoch: Cell<u64>,
-    /// 仅在内存中显示,绝不写入日志。
+    /// Shown in memory only, never written to the log.
     draft: RefCell<String>,
-    /// 最近一次录音电平(0 到 1),一段语音结束时归零。
+    /// Most recent recording level (0 to 1); reset to zero when a voice segment ends.
     level: Cell<f32>,
-    /// 多引擎(决策 0007)。单引擎时两者都为空。
+    /// Multi-engine (decision 0007). Both are empty when there is one engine.
     lanes: RefCell<Vec<SpeechLane>>,
-    /// 选中率条的数据(`SpeechLanes.record` / `SpeechChoice.record` 里最近一次带来的)。只有次数,没有文字。
+    /// Data for the selection-rate bar (the latest one from `SpeechLanes.record` / `SpeechChoice.record`). Only counts, no text.
     record: RefCell<Vec<EngineRecord>>,
-    /// 打开的选择卡(高亮、倒计时随 Gateway 的回推更新)。
+    /// The open choice card (highlight and countdown updated by pushes from the Gateway).
     choice: RefCell<Option<SpeechChoice>>,
-    /// 本会话见过的最大 `choice_id`;更小的是旧选择,忽略。
+    /// The largest `choice_id` seen in this session; smaller ones are old choices and are ignored.
     last_choice_id: Cell<u64>,
-    /// 已发 CONFIRM,等 Gateway 推 `SpeechFinal`;这段时间键只吞掉。
+    /// CONFIRM has been sent; waiting for the Gateway to push `SpeechFinal`; keys are only swallowed in the meantime.
     choice_pending: Cell<bool>,
-    /// 已发 PICK_LANE,等 Gateway 推 `SpeechFinal`;这段时间语音键的抬起只吞掉,不再发 `SpeechRelease`。
+    /// PICK_LANE has been sent; waiting for the Gateway to push `SpeechFinal`; during this time the voice key's release is only swallowed, and `SpeechRelease` is no longer sent.
     lane_pending: Cell<bool>,
     last_event_seq: Cell<u64>,
-    /// 这一次按住是什么时候开始的(`SpeechPress` 成功之后)。
+    /// When this press began (after `SpeechPress` succeeded).
     pressed_at: Cell<Option<Instant>>,
-    /// 最近一次点按(按住不超过 [`TAP_MAX_HOLD`] 且没有识别内容)松开的时刻;窗口 [`DOUBLE_TAP_WINDOW`] 内再按一次就是双击。
+    /// The moment of the most recent tap release (held no longer than [`TAP_MAX_HOLD`] and no recognized content); a second press within the window [`DOUBLE_TAP_WINDOW`] is a double tap.
     last_tap: Cell<Option<Instant>>,
-    /// 已让 Gateway 重新打开选择卡,还没等到它的 `SpeechChoice`。这段时间里到达的事件都来自被它结束的那一段(点按开的),
-    /// 除能力状态外一律忽略,免得迟到的 ENDED、无语音把刚要出现的选择卡收掉。
+    /// Asked the Gateway to reopen the choice card and has not yet received its `SpeechChoice`. Events arriving in this time come from the segment it ended (opened by the tap),
+    /// and apart from capability status they are all ignored, so a late ENDED or no-speech does not dismiss the choice card about to appear.
     awaiting_reopen: Cell<bool>,
-    /// 当前事件流属于哪个会话。会话 id 变了(别处遗忘或重开了会话)时旧流作废,重新打开。
+    /// Which session the current event stream belongs to. When the session id changes (the session was forgotten or reopened elsewhere), the old stream is void and is reopened.
     stream_session_id: RefCell<String>,
     stream: RefCell<Option<SessionEventStream>>,
-    /// 延迟画浮层 / 延迟画"语音不可用"。
+    /// Delayed overlay drawing / delayed "voice unavailable" drawing.
     timer: RefCell<Option<TimerHandle>>,
-    /// 短提示到时清除。
+    /// Clears the short hint when due.
     hint_timer: RefCell<Option<TimerHandle>>,
-    /// 重新打开选择卡等不到时的兜底。
+    /// Fallback if the reopened choice card does not arrive.
     reopen_timer: RefCell<Option<TimerHandle>>,
 }
 
-/// 语音输入控制器。每个输入上下文一个,与同一输入上下文的拼音控制器共用 [`GatewaySession`]。
+/// Voice input controller. One per input context; shares [`GatewaySession`] with the pinyin controller of the same input context.
 pub struct VoiceController {
     inner: Rc<Inner>,
 }
 
 impl VoiceController {
-    /// `ui` 不为空时,语音面板优先画在界面辅助进程里([`VoiceView`]);辅助进程不可用时画在预编辑里,与 `ui` 为空一样。
+    /// When `ui` is non-empty, the voice panel is preferably drawn in the UI helper process ([`VoiceView`]); when the helper is unavailable, it is drawn in preedit, the same as when `ui` is empty.
     pub fn new(session: Rc<GatewaySession>, host: Rc<dyn VoiceHost>, ui: Option<Arc<UiClient>>) -> VoiceController {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let inner = Rc::new_cyclic(|weak: &Weak<Inner>| {
@@ -330,7 +330,7 @@ impl VoiceController {
                 host.clone(),
                 ui,
                 move || {
-                    // 面板上的取消(鼠标):和按 Esc 一样取消语音。只在语音进行中有意义。
+                    // Cancel on the panel (mouse): same as pressing Esc. Only meaningful while voice is in progress.
                     if let Some(inner) = on_cancel.upgrade() {
                         if inner.active.get() {
                             inner.cancel();
@@ -384,72 +384,72 @@ impl VoiceController {
         VoiceController { inner }
     }
 
-    /// 语音热键按下(适配层已经确认修饰键合适)。返回是否消费了这个键;为假时键交还应用。
+    /// The voice hotkey was pressed (the adapter has already confirmed the modifier state is right). Returns whether the key was consumed; if false, the key is passed back to the application.
     pub fn pressed(&self) -> bool {
         self.inner.pressed()
     }
 
-    /// 语音热键松开。返回是否消费了这个抬起;为假时抬起交还应用。
+    /// The voice hotkey was released. Returns whether this release was consumed; if false, the release is passed back to the application.
     pub fn released(&self) -> bool {
         self.inner.released()
     }
 
-    /// 识别期间用户按了取消键(Esc)。有会话时发 `SpeechCancel` 并清掉语音界面,返回 `true`;没有会话返回 `false`。
+    /// The user pressed the cancel key (Esc) during recognition. With a session, sends `SpeechCancel` and clears the voice UI, returning `true`; without a session returns `false`.
     pub fn cancel(&self) -> bool {
         self.inner.cancel()
     }
 
-    /// 多引擎选择卡是否打开。打开时键盘归语音:见 [`VoiceController::handle_choice_key`]。
+    /// Whether the multi-engine choice card is open. While open, the keyboard belongs to voice: see [`VoiceController::handle_choice_key`].
     pub fn choice_active(&self) -> bool {
         self.inner.choice.borrow().is_some()
     }
 
-    /// 选择卡打开时的一次按键。返回是否消费(吞掉)这个键;`Modifier` 返回假(交还应用),其余返回真。
-    /// 数字选中该项并确认;`Next`/`Previous` 移动高亮(本地立即变,同时发 `SpeechChoose` MOVE);`Confirm` 确认高亮项;
-    /// `Cancel` 走 [`cancel`](Self::cancel)(`SpeechCancel`,不上屏)。确认之后直到 `SpeechFinal` 到达之前,其余键都只吞掉。
+    /// One key press while the choice card is open. Returns whether it was consumed (swallowed); `Modifier` returns false (passed back to the application), the rest return true.
+    /// A digit selects that item and confirms it; `Next`/`Previous` move the highlight (changed locally at once, and `SpeechChoose` MOVE is sent); `Confirm` confirms the highlighted item;
+    /// `Cancel` goes through [`cancel`](Self::cancel) (`SpeechCancel`, nothing committed). After confirmation, until `SpeechFinal` arrives, all other keys are only swallowed.
     pub fn handle_choice_key(&self, key: ChoiceKey) -> bool {
         self.inner.handle_choice_key(key)
     }
 
-    /// 鼠标点了选择卡的第 `index` 项(0 起)。等同于按下对应数字键。界面的 `ChoicePicked` 经它进来。
+    /// The user mouse-clicked item `index` (0-based) of the choice card. Equivalent to pressing the corresponding digit key. The UI's `ChoicePicked` comes in through here.
     pub fn pick_choice(&self, index: u32) {
         self.inner.pick_choice(index);
     }
 
-    /// 识别还在进行时(选择卡出现之前),鼠标点了对比面板的第 `index` 路通道(0 起,与通道视图同序)。
-    /// 立即选用这一路此刻的文字:发 `SpeechChoose`(PICK_LANE),Gateway 停掉其余通道、推 `SpeechFinal` 上屏。界面的 `LanePicked` 经它进来。
-    /// 这一路还没有文字时什么也不做。
+    /// While recognition is still in progress (before the choice card appears), the user mouse-clicked lane `index` (0-based, same order as the lane view) of the comparison panel.
+    /// Uses that lane's current text at once: sends `SpeechChoose` (PICK_LANE); the Gateway stops the other lanes and pushes `SpeechFinal` to commit. The UI's `LanePicked` comes in through here.
+    /// If that lane has no text yet, does nothing.
     pub fn pick_lane(&self, index: u32) {
         self.inner.pick_lane(index);
     }
 
-    /// 应用重置了输入框:若在语音中则取消语音。
+    /// The application reset the input field: if voice is in progress, cancels voice.
     pub fn reset_by_application(&self) {
         self.inner.reset_by_application();
     }
 
-    /// 所在的输入法成为/不再是当前输入法(只有语音的引擎用;有拼音时由 `PinyinController` 管):
-    /// 悬浮工具栏随之显示或收起。无辅助进程时什么也不做。
+    /// The input method this is became / stopped being the current input method (only used by voice's engine; when pinyin is present, `PinyinController` manages it):
+    /// the floating toolbar shows or hides accordingly. Does nothing without a helper process.
     pub fn set_engine_active(&self, active: bool) {
         self.inner.view.set_toolbar_active(active);
     }
 
-    /// 请求界面辅助进程打开设置面板(`page` 空表示上次的或第一页)。
+    /// Requests the UI helper process to open the settings panel (`page` empty means the last or first page).
     pub fn open_settings(&self, page: &str) {
         self.inner.view.open_settings(page);
     }
 
-    /// 失焦或销毁:停掉事件流和定时器,清掉所有语音状态,放手会话(最后一个使用者放手时会话关闭)。不画任何界面。
+    /// Focus lost or destroyed: stops the event stream and timers, clears all voice state, releases the session (the session closes when the last user releases it). Draws no UI.
     pub fn shutdown(&self) {
         self.inner.shutdown();
     }
 
-    /// 语音段进行中(按住、等待识别或等待结果)。同一个值镜像在 `GatewaySession::voice_active()`,拼音一侧读它。
+    /// A voice segment is in progress (held, waiting for recognition, or waiting for a result). The same value is mirrored in `GatewaySession::voice_active()`, which pinyin reads.
     pub fn active(&self) -> bool {
         self.inner.active.get()
     }
 
-    /// 辅助进程此刻在显示语音面板,并且预编辑已收起(测试和诊断用)。
+    /// The helper is showing the voice panel right now, and the preedit has been hidden (for tests and diagnostics).
     pub fn helper_showing(&self) -> bool {
         self.inner.view.helper_showing()
     }
@@ -482,15 +482,15 @@ impl Inner {
 
     fn pressed(&self) -> bool {
         if self.key_down.get() {
-            return true; // 自动重复:吞掉
+            return true; // auto-repeat: swallowed
         }
         if self.fail_down.get() {
-            return false; // 失败后仍按住:自动重复不再重试,也不再多等一次超时
+            return false; // still held after a failure: auto-repeat does not retry, and does not wait one more timeout
         }
         if self.pinyin_composing() {
             return false;
         }
-        // 双击:不录音,重新打开上一次的选择卡。点按那一下已经开了一段语音(按下就录),Gateway 在重新打开时把它结束。
+        // Double tap: no recording; reopens the previous choice card. The tap's press had already started a voice segment (press records), and the Gateway ends it when reopening.
         if self.double_tap() && self.reopen_choice() {
             return true;
         }
@@ -500,7 +500,7 @@ impl Inner {
         if self.start() {
             return true;
         }
-        // SpeechPress 没成功,键交还应用。按住超过 VOICE_SHOW_DELAY 才提示,点按(打大写)不打扰。
+        // SpeechPress did not succeed, so the key is passed back to the application. Hint only if held longer than VOICE_SHOW_DELAY; a tap (typing a capital) is not disturbed.
         self.fail_down.set(true);
         let weak = self.weak.clone();
         self.schedule_timer(Box::new(move || {
@@ -515,7 +515,7 @@ impl Inner {
 
     fn released(&self) -> bool {
         if self.fail_down.get() {
-            // SpeechPress 没成功,键早已交还应用:松开时只清按住标记,不要再吞它的抬起。
+            // SpeechPress did not succeed and the key was already passed back to the application: on release only clear the held flag; do not swallow its release.
             self.fail_down.set(false);
             self.reset_timer();
             return false;
@@ -524,7 +524,7 @@ impl Inner {
             return false;
         }
         self.key_down.set(false);
-        self.reset_timer(); // 延迟浮层还没到点就松开:点按,永远不画
+        self.reset_timer(); // released before the delayed overlay was due: a tap, never drawn
         let held = self.pressed_at.take().map(|at| at.elapsed());
         let spoke = !self.draft.borrow().is_empty() || self.lanes.borrow().iter().any(|lane| !lane.text.is_empty());
         let tap = !spoke && held.is_some_and(|held| held <= TAP_MAX_HOLD);
@@ -533,7 +533,7 @@ impl Inner {
             return true;
         }
         if self.lane_pending.get() {
-            return true; // 按住时点了一路通道:这一段已经由点选结束,松键不再发 SpeechRelease,只吞掉抬起
+            return true; // a channel was tapped while held: this segment is already ended by the selection; the release no longer sends SpeechRelease, only the release is swallowed
         }
         if let Err(res) = self.session.client().speech_release(&self.session.id()) {
             self.warn(&res);
@@ -546,7 +546,7 @@ impl Inner {
             self.end_without_result_shown(shown, HINT_UNAVAILABLE);
             return true;
         }
-        // 点按(浮层还没画出):不画"正在识别",等 Gateway 回无语音。
+        // Tap (overlay not yet drawn): do not draw "recognizing"; wait for the Gateway to report no speech.
         if !self.pinyin_composing() && self.shown.get() {
             self.render_ui(false, true);
         }
@@ -590,8 +590,8 @@ impl Inner {
         self.reset_hint_timer();
         self.draft.borrow_mut().clear();
         self.clear_choice();
-        self.view.dismiss(); // 辅助进程的面板收起;预编辑不碰(应用自己会处理)
-        self.lease.reset(); // 最后一个使用者放手时,会话在这里关闭
+        self.view.dismiss(); // the helper's panel is dismissed; preedit is not touched (the application handles it itself)
+        self.lease.reset(); // when the last user releases, the session closes here
     }
 
     fn set_active(&self, active: bool) {
@@ -615,29 +615,29 @@ impl Inner {
         drop(old);
     }
 
-    /// 短提示是否仍然有效:拼音重画过面板(面板版本变了)就失效。
+    /// Whether the short hint is still valid: it becomes invalid if pinyin redrew the panel (the panel version changed).
     fn hint_shown(&self) -> bool {
         if self.hint_active.get() && self.hint_epoch.get() != self.session.panel_epoch() {
-            // 拼音重画过面板,提示已经不在了:预编辑归拼音,辅助进程里的提示面板要收起。
+            // Pinyin redrew the panel, so the hint is gone: preedit belongs to pinyin, and the hint panel in the helper must be dismissed.
             self.hint_active.set(false);
             self.view.dismiss();
         }
         self.hint_active.get()
     }
 
-    /// 清掉语音面板(辅助进程的和预编辑里的),同时让短提示失效。
+    /// Clears the voice panel (both the helper's and the one in preedit), and also invalidates the short hint.
     fn clear_panel(&self, immediate: bool) {
         self.hint_active.set(false);
         self.view.clear(immediate);
     }
 
     fn start(&self) -> bool {
-        self.view.warm_up(); // 第一次激活时拉起辅助进程;后台连接,不等它
-        self.lease.acquire(); // 先占用再打开:之后即使拼音一侧放手,会话也不会在语音脚下关闭
+        self.view.warm_up(); // first activation: launches the helper; connects in the background, does not wait
+        self.lease.acquire(); // acquire first, then open: afterwards, even if pinyin releases, the session will not close under voice
         if !self.session.ensure_open() || !self.ensure_event_stream() {
             return false;
         }
-        // 引擎偏好每次按下都重读,设置改了下一次按下就生效。
+        // The engine preference is re-read on every press; if the setting changes, the next press uses it.
         let engines = read_speech_engine_preference();
         let mut result = self.session.client().speech_press(&self.session.id(), &engines);
         if matches!(&result, Err(res) if unknown_session(res)) {
@@ -658,7 +658,7 @@ impl Inner {
         self.shown.set(false);
         self.stop_awaiting_reopen();
         self.draft.borrow_mut().clear();
-        // 录音马上开始(SpeechPress 已发出),但浮层延迟 VOICE_SHOW_DELAY:期间松开就是点按,不闪。
+        // Recording starts right away (SpeechPress has been sent), but the overlay is delayed by VOICE_SHOW_DELAY: a release in this time is a tap and does not flicker.
         let weak = self.weak.clone();
         self.schedule_timer(Box::new(move || {
             let Some(inner) = weak.upgrade() else { return };
@@ -671,14 +671,14 @@ impl Inner {
         true
     }
 
-    /// 这一次按下是不是双击的第二下:上一次点按在窗口内。每次按下只算一次。有没有上一次的选择卡由 Gateway 说了算。
+    /// Whether this press is the second press of a double tap: the previous tap was within the window. Counted once per press. Whether there is a previous choice card is decided by the Gateway.
     fn double_tap(&self) -> bool {
         let Some(tapped) = self.last_tap.take() else { return false };
         tapped.elapsed() <= DOUBLE_TAP_WINDOW
     }
 
-    /// 请 Gateway 重新打开上一次的选择卡。成功返回真:键被消费,不录音;之后选择卡经事件流到达,键盘归它。
-    /// 失败(没有可打开的、会话不认识、调用出错)返回假,按下照常处理。
+    /// Asks the Gateway to reopen the previous choice card. On success returns true: the key is consumed and no recording starts; afterwards the choice card arrives through the event stream, and the keyboard belongs to it.
+    /// On failure (none to reopen, the session does not recognize it, the call errored) returns false, and the press is handled as usual.
     fn reopen_choice(&self) -> bool {
         self.lease.acquire();
         if !self.session.ensure_open() || !self.ensure_event_stream() {
@@ -687,7 +687,7 @@ impl Inner {
         self.host.log_info("pinshuo: double tap, asking for the previous choice");
         if let Err(res) = self.session.client().speech_reopen_choice(&self.session.id()) {
             if res.kind == CallKind::Business && res.error_code == ClientErrorCode::NoPreviousChoice {
-                // 上一次的结果一致、没有选择卡,或会话是新的:按普通按下处理。
+                // The previous result is the same, there is no choice card, or the session is new: handled as a normal press.
                 self.host.log_info("pinshuo: no previous choice to reopen");
             } else {
                 self.warn(&res);
@@ -698,7 +698,7 @@ impl Inner {
             }
             return false;
         }
-        // 点按开的那一段在 Gateway 已经结束:本地的残留也清掉,再等选择卡。键没有按住,放下"按住"标记(见 `handle_choice`)。
+        // The segment started by the tap has already ended on the Gateway: clear the local remainder too, then wait for the choice card. The key is not held, so the "held" flag is released (see `handle_choice`).
         self.end_local();
         self.hint_active.set(false);
         self.set_active(true);
@@ -733,7 +733,7 @@ impl Inner {
         if self.stream.borrow().is_some() && *self.stream_session_id.borrow() == self.session.id() {
             return true;
         }
-        self.close_event_stream(); // 会话已经换过:旧流订阅的是不存在的会话,作废
+        self.close_event_stream(); // the session has changed: the old stream subscribes to a session that no longer exists; void it
         let session_id = self.session.id();
         let post = self.host.main_thread_poster();
         let id = self.id;
@@ -766,7 +766,7 @@ impl Inner {
         drop(stream);
         self.stream_session_id.borrow_mut().clear();
         self.last_event_seq.set(0);
-        self.last_choice_id.set(0); // choice_id 按会话计数:会话换了,旧的编号不再适用
+        self.last_choice_id.set(0); // choice_id counts per session; when the session changes, old numbers no longer apply
     }
 
     fn clear_choice(&self) {
@@ -787,7 +787,7 @@ impl Inner {
 
         let Some(body) = &event.event else { return };
         if self.awaiting_reopen.get() && !matches!(body, Event::Status(_) | Event::SpeechChoice(_)) {
-            return; // 被重新打开结束的那一段的迟到事件
+            return; // late event of a segment ended by the reopen
         }
         match body {
             Event::Status(status) => {
@@ -798,7 +798,7 @@ impl Inner {
             Event::SpeechPhase(phase) => match SpeechPhase::try_from(*phase) {
                 Ok(SpeechPhase::Listening) => {
                     self.set_active(true);
-                    // 浮层是否画由延迟定时器决定:点按时这个事件不能让它闪出来。
+                    // Whether the overlay is drawn is decided by the delay timer: on a tap this event must not make it flash.
                     if !self.pinyin_composing() && self.shown.get() {
                         self.render_ui(true, false);
                     }
@@ -811,7 +811,7 @@ impl Inner {
                 }
                 Ok(SpeechPhase::Ended) => {
                     self.end_local();
-                    // 刚给出的短提示("没听清"等)留着,由 hint_timer 清除。
+                    // A short hint just given ("no speech" etc.) is kept, to be cleared by hint_timer.
                     if !self.pinyin_composing() && !self.hint_shown() {
                         self.clear_panel(false);
                     }
@@ -821,20 +821,20 @@ impl Inner {
             Event::Draft(draft) => {
                 if self.active.get() && !self.pinyin_composing() {
                     *self.draft.borrow_mut() = draft.text.clone();
-                    self.shown.set(true); // 真的有人在说话,不再等延迟
+                    self.shown.set(true); // someone is really speaking; no longer wait for the delay
                     self.reset_timer();
                     self.render_ui(false, !self.key_down.get());
                 }
             }
             Event::SpeechLevel(level) => {
-                // 只在按住、浮层已画出时更新音量条;没有这类事件(后端不能提供)就一直是 0。
+                // Update the volume bar only while held and the overlay is drawn; if there are no such events (the backend cannot provide them) it stays at 0.
                 if self.active.get() && self.key_down.get() && self.shown.get() && !self.pinyin_composing() {
                     self.level.set(level.level);
                     self.view.set_level(level.level);
                 }
             }
             Event::FinalResult(result) => {
-                self.clear_choice(); // 选择的结果已经给出(SpeechFinal),选择卡到此结束
+                self.clear_choice(); // the choice result has been given (SpeechFinal); the choice card ends here
                 let last_draft = std::mem::take(&mut *self.draft.borrow_mut());
                 if !self.pinyin_composing() {
                     self.hint_active.set(false);
@@ -861,7 +861,7 @@ impl Inner {
                     self.session.forget();
                 }
                 if !self.pinyin_composing() {
-                    // 出错总是要让人知道(点按时 Gateway 报无语音而不是错误,所以不会打扰打大写)。
+                    // Errors are always reported (on a tap the Gateway reports no speech rather than an error, so a tap is not disturbed by this).
                     let unavailable = error.code == ClientErrorCode::CapabilityUnavailable as i32;
                     self.show_hint(if unavailable { HINT_UNAVAILABLE } else { HINT_FAILED });
                 }
@@ -889,7 +889,7 @@ impl Inner {
         }
     }
 
-    /// 多引擎:至少两条通道时才是多引擎视图(单引擎的 `SpeechLanes` 不改变任何显示)。
+    /// Multi-engine: the multi-engine view is used only when there are at least two lanes (a single-engine `SpeechLanes` changes no display).
     fn multi_lanes(&self) -> bool {
         self.lanes.borrow().len() >= 2
     }
@@ -903,7 +903,7 @@ impl Inner {
                 shown = "正在识别...".to_string();
             }
         }
-        // 预编辑里的退回文字:选择卡优先,其次通道,最后才是草稿或指示。
+        // The fallback text in preedit: the choice card first, then lanes, and finally the draft or indicator.
         if let Some(choice) = &*self.choice.borrow() {
             shown = choice_line(choice);
         } else if self.multi_lanes() {
@@ -920,7 +920,7 @@ impl Inner {
             text,
             ..Default::default()
         };
-        // 选择卡取代通道视图:打开时只给选择卡。
+        // The choice card replaces the lane view: when it is open, only the choice card is given.
         if let Some(choice) = &*self.choice.borrow() {
             content.choice = Some(choice.clone());
             content.record = self.record.borrow().clone();
@@ -943,7 +943,7 @@ impl Inner {
     }
 
     fn handle_lanes(&self, lanes: &SpeechLanes) {
-        // 选择卡打开时通道已经定了,之后的通道快照不再改变画面;不在语音中的快照(迟到)也忽略。
+        // Once the choice card is open, the lanes are settled and later lane snapshots no longer change the screen; lane snapshots arriving outside voice (late ones) are also ignored.
         if !self.active.get() || self.choice.borrow().is_some() {
             return;
         }
@@ -952,7 +952,7 @@ impl Inner {
         if self.pinyin_composing() {
             return;
         }
-        self.shown.set(true); // 真的有人在说话(通道有文字或状态变化),不再等延迟
+        self.shown.set(true); // someone is really speaking (a lane has text or the state changed); no longer wait for the delay
         self.reset_timer();
         self.render_ui(self.key_down.get(), !self.key_down.get());
     }
@@ -961,7 +961,7 @@ impl Inner {
         if !self.active.get() || choice.items.is_empty() {
             return;
         }
-        // 每次出现选择递增;更小的是旧选择,忽略。相同编号时只接受仍然打开、尚未确认的选择的更新(高亮、倒计时的回推)。
+        // Each appearance increments the number; smaller means an old choice and is ignored. For the same number, only updates to a choice that is still open and not yet confirmed are accepted (pushes of highlight and countdown).
         if choice.choice_id < self.last_choice_id.get() {
             return;
         }
@@ -971,11 +971,11 @@ impl Inner {
         self.last_choice_id.set(choice.choice_id);
         *self.choice.borrow_mut() = Some(choice.clone());
         if !choice.record.is_empty() {
-            *self.record.borrow_mut() = choice.record.clone(); // 没带就沿用通道快照的
+            *self.record.borrow_mut() = choice.record.clone(); // if not carried, keep the lane snapshot's
         }
         self.choice_pending.set(false);
-        // 选择可能在语音键还按着的时候出现(Gateway 在通道全部结束后推来)。之后键盘归选择卡,语音键的抬起不再送到
-        // pressed/released,所以这里先放下"按住"标记:否则下一次按下会被当成自动重复。
+        // The choice may appear while the voice key is still held (the Gateway pushes it after all lanes end). From then on the keyboard belongs to the choice card, and the voice key's release is no longer delivered to
+        // pressed/released, so the "held" flag is cleared here: otherwise the next press would be taken as auto-repeat.
         self.key_down.set(false);
         self.shown.set(true);
         self.reset_timer();
@@ -1009,7 +1009,7 @@ impl Inner {
             ChoiceKeyKind::Cancel => {
                 self.cancel();
             }
-            ChoiceKeyKind::Other | ChoiceKeyKind::Modifier => {} // 其余键吞掉,什么也不做
+            ChoiceKeyKind::Other | ChoiceKeyKind::Modifier => {} // other keys: swallowed, do nothing
         }
         true
     }
@@ -1031,12 +1031,12 @@ impl Inner {
         };
         self.lane_pending.set(true);
         match self.session.client().speech_pick_lane(&self.session.id(), &engine_id) {
-            Ok(()) => {} // 之后 Gateway 推 SpeechFinal,由它结束
+            Ok(()) => {} // the Gateway will push SpeechFinal afterwards, which ends it
             Err(res) => {
                 self.warn(&res);
                 self.lane_pending.set(false);
                 if unknown_session(&res) {
-                    // 这一段已经结束(或会话不认识了):与其余语音调用同样处理,面板直接收起。
+                    // This segment has already ended (or the session does not recognize it): handled like other voice calls; the panel is dismissed directly.
                     self.close_event_stream();
                     self.session.forget();
                     self.end_local();
@@ -1055,14 +1055,14 @@ impl Inner {
             Some(len) if !self.choice_pending.get() && index < len => {}
             _ => return,
         }
-        // 本地立即移动高亮、停止倒计时;Gateway 随后推来的 SpeechChoice 会确认这一状态。
+        // Move the highlight locally at once and stop the countdown; the SpeechChoice the Gateway pushes later confirms this state.
         if let Some(choice) = self.choice.borrow_mut().as_mut() {
             choice.highlight = index;
             choice.countdown_ms = 0;
         }
         self.send_choose(ChooseAction::Move, index);
         if self.choice.borrow().is_some() {
-            self.render_ui(false, true); // 选择已结束时 send_choose 已经清掉了面板
+            self.render_ui(false, true); // the choice has ended; send_choose has already cleared the panel
         }
     }
 
@@ -1073,14 +1073,14 @@ impl Inner {
         }
         self.choice_pending.set(true);
         if self.send_choose(ChooseAction::Confirm, index) {
-            return; // 之后 Gateway 推 SpeechFinal,由它结束
+            return; // the Gateway will push SpeechFinal afterwards, which ends it
         }
         if self.choice.borrow().is_some() {
-            self.choice_pending.set(false); // 调用失败但选择还在:允许再选一次
+            self.choice_pending.set(false); // the call failed but the choice is still there: allow choosing again
         }
     }
 
-    /// 发 `SpeechChoose`。选择已不存在(`UNKNOWN_SESSION`)时清掉选择和语音,返回假。
+    /// Sends `SpeechChoose`. If the choice no longer exists (`UNKNOWN_SESSION`), clears the choice and voice, and returns false.
     fn send_choose(&self, action: ChooseAction, index: u32) -> bool {
         let Some(choice_id) = self.choice.borrow().as_ref().map(|choice| choice.choice_id) else { return false };
         match self.session.client().speech_choose(&self.session.id(), choice_id, action, index) {
@@ -1088,7 +1088,7 @@ impl Inner {
             Err(res) => {
                 self.warn(&res);
                 if unknown_session(&res) {
-                    // 这次选择已经结束(或会话不认识了):与语音的 UNKNOWN_SESSION 同样处理,面板直接收起。
+                    // This choice has ended (or the session does not recognize it): handled like voice's UNKNOWN_SESSION; the panel is dismissed directly.
                     self.close_event_stream();
                     self.session.forget();
                     self.end_local();
@@ -1118,13 +1118,13 @@ impl Inner {
                 if !inner.hint_shown() {
                     return;
                 }
-                // 期间用户已经开始拼音或新的语音时,面板归它们所有,这里只清标记。
+                // During this time the user has started pinyin or new voice; the panel now belongs to them, so here only the flag is cleared.
                 let owns_panel = !inner.pinyin_composing() && !inner.active.get();
                 inner.hint_active.set(false);
                 if owns_panel {
                     inner.view.clear(false);
                 } else if !inner.active.get() {
-                    inner.view.dismiss(); // 拼音接管了:只收辅助进程里的提示
+                    inner.view.dismiss(); // pinyin took over: only dismiss the hint in the helper
                 }
             }),
         );
@@ -1132,7 +1132,7 @@ impl Inner {
         drop(old);
     }
 
-    /// 语音一段没有结果就结束时,按浮层是否画出过决定:画过就给提示,否则(点按)什么都不画。
+    /// When a voice segment ends with no result, what happens depends on whether the overlay was drawn: if it was, a hint is given; otherwise (a tap) nothing is drawn.
     fn end_without_result_shown(&self, shown: bool, hint: &str) {
         if self.pinyin_composing() {
             return;

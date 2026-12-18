@@ -1,12 +1,12 @@
-//! 分段流式输入的"重置加重放"在真实 librime 上是否可靠(决策 0021 第 4 条)。
+//! Whether "reset plus replay" for streaming segmented input is reliable on real librime (decision 0021, item 4).
 //!
-//! 分段输入要在一段中间改字母。后端只接受"追加字母、退格",所以改一段 = `PinyinReset` 再把这一段的字母整段重放。
-//! 这个文件验证:任何脏状态(打错的字母、残留的组合、部分选词留下的状态)之后,重置加重放得到的预编辑和候选,
-//! 与一个全新会话直接输入同样字母得到的完全一致;重置之后旧快照作废,组合不残留;并量一下重放每个字母的耗时。
+//! Segmented input needs to change letters in the middle of a segment. The backend only accepts "append letters, backspace", so changing a segment means `PinyinReset`, then replaying that segment's letters in full.
+//! This file verifies that after any dirty state (mistyped letters, a leftover composition, state left by a partial selection), reset plus replay gives a preedit and candidates
+//! identical to a brand-new session typing the same letters; after reset the old snapshot is invalid and no composition remains; and it measures the time each replayed letter takes.
 //!
-//! 单独一个文件:librime 一个进程里只能启动一次,每个集成测试文件是一个独立进程。需要 librime-devel;
-//! 没有时整个文件不编译。在容器里跑:`backends/wanxiang/tests/run-in-container.sh`(会跑全部测试)。
-//! 要看耗时:在容器里 `cargo test -p pinshuo-backend-wanxiang --test real_rime_replay -- --nocapture`。
+//! A separate file: librime can only be started once per process, and each integration test file is a separate process. Requires librime-devel;
+//! without it the whole file is not compiled. Run in a container: `backends/wanxiang/tests/run-in-container.sh` (runs all tests).
+//! To see timings: in the container, run `cargo test -p pinshuo-backend-wanxiang --test real_rime_replay -- --nocapture`.
 #![cfg(pinshuo_rime)]
 
 use std::path::Path;
@@ -29,7 +29,7 @@ fn key(engine: &Engine, session: &str, vk: u32) -> PinyinResult {
             }),
             0,
         )
-        .expect("按键不应被拒绝")
+        .expect("key should not be rejected")
 }
 
 fn type_text(engine: &Engine, session: &str, text: &str) -> PinyinResult {
@@ -37,10 +37,10 @@ fn type_text(engine: &Engine, session: &str, text: &str) -> PinyinResult {
     for c in text.chars() {
         last = Some(key(engine, session, c.to_ascii_uppercase() as u32));
     }
-    last.expect("至少一个字母")
+    last.expect("at least one letter")
 }
 
-/// 预编辑里的音节分隔符(撇号或空格)各后端写法不同,比较时去掉(0009)。
+/// Separators in the preedit (apostrophe or space) are written differently by each backend; they are removed for comparison (0009).
 fn bare(preedit: &str) -> String {
     preedit.replace(['\'', ' '], "")
 }
@@ -54,18 +54,18 @@ fn texts(result: &PinyinResult) -> Vec<String> {
 }
 
 fn replay(engine: &Engine, session: &str, letters: &str) -> PinyinResult {
-    engine.pinyin_reset(session).expect("重置");
+    engine.pinyin_reset(session).expect("reset");
     type_text(engine, session, letters)
 }
 
 #[test]
 fn reset_and_replay_follow_the_segment_contract() {
-    let user = tempfile::tempdir().expect("临时目录");
+    let user = tempfile::tempdir().expect("temp dir");
     for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"))
-        .expect("读测试数据")
+        .expect("read test data")
     {
-        let entry = entry.expect("目录项");
-        std::fs::copy(entry.path(), user.path().join(entry.file_name())).expect("复制");
+        let entry = entry.expect("dir entry");
+        std::fs::copy(entry.path(), user.path().join(entry.file_name())).expect("copy");
     }
     let ime = RimeIme::start(&RimeOptions {
         shared_data_dir: user.path().to_path_buf(),
@@ -75,12 +75,12 @@ fn reset_and_replay_follow_the_segment_contract() {
         log_level: 2,
         full_check: true,
     })
-    .expect("librime 应能启动并选上方案 mini");
+    .expect("librime should start and select scheme mini");
     let engine = Engine::new(EngineConfig::default());
     engine.attach(Arc::new(ime));
 
-    // 一段脏状态之后重置加重放,与全新会话直接输入一致。
-    // (脏状态:打错的字母、更长的残留组合、已经退格过的组合。)
+    // After a dirty state, reset plus replay matches a brand-new session typing directly.
+    // (Dirty state: mistyped letters, a longer leftover composition, a composition that was already backspaced.)
     let finals = ["ni", "hao", "nihao", "ma", "nihaoma", "nimahao"];
     let dirt: [&str; 3] = ["nihxo", "mamamama", "zzzz"];
     for (round, target) in finals.iter().enumerate() {
@@ -92,7 +92,7 @@ fn reset_and_replay_follow_the_segment_contract() {
             let session = format!("edit-{round}-{n}");
             let dirty = type_text(&engine, &session, junk);
             let stale_snapshot = dirty.candidates.as_ref().map_or(0, |c| c.snapshot);
-            // 再退两格,制造"退格过的组合"。
+            // Backspace two more, creating a "backspaced composition".
             key(&engine, &session, VK_BACKSPACE);
             key(&engine, &session, VK_BACKSPACE);
 
@@ -100,56 +100,56 @@ fn reset_and_replay_follow_the_segment_contract() {
             assert_eq!(
                 bare(&replayed.preedit),
                 bare(&fresh.preedit),
-                "{target}:预编辑一致"
+                "{target}:preedit matches"
             );
             assert_eq!(
                 texts(&replayed),
                 texts(&fresh),
-                "{target}:候选一致(脏状态 {junk})"
+                "{target}:candidates match (dirty state {junk})"
             );
             assert_ne!(
                 replayed.candidates.as_ref().map(|c| c.snapshot),
                 Some(stale_snapshot),
-                "{target}:重放换了新快照"
+                "{target}:replay produced a new snapshot"
             );
             if stale_snapshot != 0 {
                 let stale = engine
                     .pinyin_select(&session, stale_snapshot, 0, SelectKey::Space as i32)
-                    .expect_err("重置之前的快照必须作废");
+                    .expect_err("snapshot before reset must be invalidated");
                 assert_eq!(stale.code, ErrorCode::StaleSnapshot);
             }
         }
     }
 
-    // 重置之后没有组合:退格交还前端,旧快照选词被拒绝。
+    // After reset there is no composition: backspace returns to the frontend, and selection with the old snapshot is rejected.
     let session = "after-reset";
     type_text(&engine, session, "nihao");
-    engine.pinyin_reset(session).expect("重置");
+    engine.pinyin_reset(session).expect("reset");
     let backspace = key(&engine, session, VK_BACKSPACE);
     assert_eq!(
         PinyinCode::try_from(backspace.code),
         Ok(PinyinCode::Unhandled),
-        "重置后没有组合可退"
+        "nothing to backspace after reset"
     );
 
-    // 部分选词之后重置:剩余拼音不残留,重放结果与全新会话一致。
+    // Partial selection then reset: the remaining pinyin does not survive, and the replay matches a brand-new session.
     let partial_session = "after-partial";
     let result = type_text(&engine, partial_session, "nihaoma");
-    let snapshot = result.candidates.as_ref().expect("候选").snapshot;
+    let snapshot = result.candidates.as_ref().expect("candidates").snapshot;
     let index = texts(&result)
         .iter()
         .position(|t| t == "你好")
-        .expect("有 你好") as u32;
+        .expect("你好 should be a candidate") as u32;
     let partial = engine
         .pinyin_select(partial_session, snapshot, index, SelectKey::Digit as i32)
-        .expect("部分选词");
+        .expect("partial selection");
     assert_eq!(bare(&partial.preedit), "ma");
     let replayed = replay(&engine, partial_session, "hao");
     let fresh = type_text(&engine, "fresh-hao", "hao");
-    assert_eq!(bare(&replayed.preedit), "hao", "部分选词留下的 ma 不能残留");
+    assert_eq!(bare(&replayed.preedit), "hao", "the ma left by partial selection must not linger");
     assert_eq!(texts(&replayed), texts(&fresh));
 
-    // 耗时:整段 N 个字母的重放,每个字母一次按键。librime 在进程内,所以只打印,断言一个宽松的上限防止回退。
+    // Timing: replaying N letters, one key press each. librime runs in-process, so this only prints and asserts a loose upper bound to guard against regressions.
     for letters in [
         "ni",
         "nihao",
@@ -165,9 +165,9 @@ fn reset_and_replay_follow_the_segment_contract() {
         }
         samples.sort();
         let median = samples[samples.len() / 2];
-        let worst = *samples.last().expect("有样本");
+        let worst = *samples.last().expect("has samples");
         eprintln!(
-            "重放 {:>2} 个字母:中位数 {:?},最慢 {:?},每个字母约 {:?}",
+            "replaying {:>2} letters: median {:?}, slowest {:?}, about {:?} per letter",
             letters.len(),
             median,
             worst,
@@ -175,7 +175,7 @@ fn reset_and_replay_follow_the_segment_contract() {
         );
         assert!(
             median.as_millis() < 200,
-            "{} 个字母的重放中位数 {median:?} 超过 200 毫秒",
+            "replay of {} letters has a median {median:?}, over 200 ms",
             letters.len()
         );
     }

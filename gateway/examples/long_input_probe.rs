@@ -1,17 +1,17 @@
-//! 长输入探针:对运行中的拼音后端,量"一段拼音越长,逐键重放要多久、首选候选还对不对"。
+//! Long-input probe: for a running pinyin backend, measures "the longer a pinyin segment, the longer per-key replay takes, and whether the top candidate is still right".
 //!
-//! 流式分段解析(`pinyin_segments.rs`)对每个后端的做法是:重置,把这一段的字母逐个发进去,读最后一次的候选,再重置。
-//! 所以一段 n 个字母的解析耗时约等于前 n 个按键的耗时之和;Gateway 对次要后端按 `pinyin_segment_deadline_ms`(默认 600 ms)限时,
-//! 并按"每字母耗时 × 字母数"预判,超了就不问。本探针直接连后端的 Unix socket,不经 Gateway,所以不受 64 字母上限限制。
+//! Streaming segment parsing (`pinyin_segments.rs`) does this for each backend: reset, send the letters of the segment one by one, read the last candidates, then reset again.
+//! So parsing a segment of n letters takes about the sum of the times of the first n key presses. The Gateway limits secondary backends by `pinyin_segment_deadline_ms` (default 600 ms),
+//! and pre-judges with "time per letter × letter count", skipping the backend if it would exceed the limit. This probe connects directly to the backend's Unix socket, bypassing the Gateway, so it is not subject to the 64-letter limit.
 //!
 //! ```text
 //! cargo run --release -p pinshuo-gateway --example long_input_probe -- \
 //!     --run-dir /run/user/1000/pinshuo --backends wanxiang,doubao --rounds 3 --json out.json
 //! ```
 //!
-//! 每个后端:每轮重置,逐键输入同一句话(`--text`,只含 a 到 z),在检查点(`--checkpoints`)记下
-//! 累计耗时、最后一键耗时、首选候选是否覆盖整段(`consumed_lens`)和前 3 个候选。输出只含测试句,不含任何用户内容。
-//! 会话号是 `long-probe-<后端>`,每轮结束都重置。后端是单实例时(搜狗、讯飞、豆包),探针运行期间会占着它,请在没人输入时跑。
+//! For each backend: each round resets, types the same sentence key by key (`--text`, only a to z), and records at the checkpoints (`--checkpoints`)
+//! the cumulative time, the last key's time, whether the top candidate covers the whole segment (`consumed_lens`), and the top 3 candidates. The output contains only the test sentence, no user content.
+//! The session id is `long-probe-<backend>`, reset at the end of each round. When a backend is single-instance (Sogou, iFlytek, Doubao), the probe holds it while running, so run it when nobody is typing.
 
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,12 @@ use tokio::net::UnixStream;
 use tonic::transport::{Endpoint, Uri};
 use tower::service_fn;
 
-/// 测试句(无空格、无声调):约 190 个字母,日常口语。
+/// Test sentence (no spaces, no tones): about 190 letters, everyday spoken language.
 const TEXT: &str = "jintiantianqihenhaowomenyiqiqugongyuanwanerhoudaokafeidianhekafeiranhouhuijiazuofanchiwanfanyihoukanyibuxindedianyingzaishuijiaoqianduyiduanshuhenkuaijiuguoqulejintianshiyigehenyoukuailedeyitianxiwangmingtianyeshi";
 
 #[derive(Debug, Parser)]
 struct Cli {
-    /// 后端 socket 所在目录,里面是 <后端>.sock
+    /// Directory of the backend sockets; it contains <backend>.sock files
     #[arg(long, default_value = "/run/user/1000/pinshuo")]
     run_dir: String,
     #[arg(
@@ -40,7 +40,7 @@ struct Cli {
     backends: Vec<String>,
     #[arg(long, default_value_t = 3)]
     rounds: u32,
-    /// 测试句,只含 a 到 z
+    /// Test sentence, only a to z
     #[arg(long, default_value = TEXT)]
     text: String,
     #[arg(
@@ -49,7 +49,7 @@ struct Cli {
         value_delimiter = ','
     )]
     checkpoints: Vec<usize>,
-    /// 每次 RPC 的超时(毫秒),超时就放弃这个后端
+    /// Timeout of each RPC (milliseconds); on timeout this backend is given up
     #[arg(long, default_value_t = 3000)]
     timeout_ms: u64,
     #[arg(long)]
@@ -60,11 +60,11 @@ struct Checkpoint {
     n: usize,
     cumulative_ms: f64,
     last_key_ms: f64,
-    /// 首选候选消耗的字母数(0 或没有 `consumed_lens` 表示整段;没有 `consumed_lens` 时这一列没有信息量)。
+    /// Number of letters consumed by the top candidate (0 or no `consumed_lens` means the whole segment; without `consumed_lens` this column carries no information).
     top_consumed: usize,
-    /// 后端回报的预编辑里的字母数:比输入的少,说明后端悄悄丢了字母。
+    /// Number of letters in the preedit reported by the backend: fewer than typed means the backend silently dropped letters.
     preedit_letters: usize,
-    /// 首选候选的汉字数。
+    /// Number of Chinese characters in the top candidate.
     top_chars: usize,
     candidates: usize,
     top3: Vec<String>,
@@ -96,7 +96,7 @@ async fn reset(
     .await;
 }
 
-/// 跑一轮:返回各检查点,以及每个键的耗时(毫秒)。中途失败返回已有的部分和原因。
+/// Run one round: returns the checkpoints and the time of each key (milliseconds). If it fails midway, returns the parts so far and the reason.
 async fn one_round(
     client: &mut EngineServiceClient<tonic::transport::Channel>,
     session: &str,
@@ -126,19 +126,19 @@ async fn one_round(
                 return (
                     points,
                     per_key,
-                    Some(format!("第 {n} 键 RPC 失败:{}", status.message())),
+                    Some(format!("key {n} RPC failed: {}", status.message())),
                 )
             }
-            Err(_) => return (points, per_key, Some(format!("第 {n} 键超时"))),
+            Err(_) => return (points, per_key, Some(format!("key {n} timed out"))),
         };
         let last = t.elapsed();
         per_key.push(last.as_secs_f64() * 1000.0);
         let result = match reply.outcome {
             Some(pinyin_key_response::Outcome::Result(r)) => r,
             Some(pinyin_key_response::Outcome::Error(e)) => {
-                return (points, per_key, Some(format!("第 {n} 键后端错误:{e:?}")))
+                return (points, per_key, Some(format!("key {n} backend error: {e:?}")))
             }
-            None => return (points, per_key, Some(format!("第 {n} 键没有结果"))),
+            None => return (points, per_key, Some(format!("no result for key {n}"))),
         };
         if checkpoints.contains(&n) {
             let list = result.candidates.unwrap_or_default();
@@ -177,7 +177,7 @@ fn median(v: &mut [f64]) -> f64 {
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     if cli.text.is_empty() || !cli.text.chars().all(|c| c.is_ascii_lowercase()) {
-        eprintln!("--text 只能是小写字母");
+        eprintln!("--text may only contain lowercase letters");
         return std::process::ExitCode::from(2);
     }
     let timeout = Duration::from_millis(cli.timeout_ms);
@@ -187,7 +187,7 @@ async fn main() -> std::process::ExitCode {
         let mut client = match connect(path).await {
             Ok(c) => c,
             Err(e) => {
-                println!("== {id}:连不上({e})");
+                println!("== {id}: cannot connect ({e})");
                 report.push(json!({"backend": id, "error": e}));
                 continue;
             }
@@ -216,12 +216,12 @@ async fn main() -> std::process::ExitCode {
             "== {id}{}",
             failure
                 .as_ref()
-                .map(|f| format!("  (中断:{f})"))
+                .map(|f| format!("  (interrupted: {f})"))
                 .unwrap_or_default()
         );
         println!(
-            "{:>5} {:>8} {:>7} {:>8} {:>5} {:>5}  首选候选",
-            "字母", "累计ms", "末键ms", "预编辑", "首选字", "候选"
+            "{:>5} {:>8} {:>7} {:>8} {:>5} {:>5}  top candidate",
+            "letters", "cum ms", "last ms", "preedit", "top chars", "cands"
         );
         let mut rows = Vec::new();
         for &n in &cli.checkpoints {
@@ -259,7 +259,7 @@ async fn main() -> std::process::ExitCode {
             all[((all.len() - 1) as f64 * 0.95).round() as usize]
         };
         let max = all.last().copied().unwrap_or(f64::NAN);
-        println!("   每键:p50 {p50:.1} ms,p95 {p95:.1} ms,max {max:.1} ms({keys} 个样本)");
+        println!("   per key: p50 {p50:.1} ms, p95 {p95:.1} ms, max {max:.1} ms ({keys} samples)");
         report.push(json!({
             "backend": id, "failure": failure, "key_p50_ms": p50, "key_p95_ms": p95, "key_max_ms": max, "checkpoints": rows,
         }));

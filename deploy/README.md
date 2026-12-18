@@ -1,137 +1,137 @@
-# 容器编排与部署(`deploy/`)
+# Container orchestration and deployment (`deploy/`)
 
-按决策 0001 与 0003,除原生前端(Fcitx5 插件)外,Gateway 与语言后端都以容器部署。
+Following decisions 0001 and 0003, apart from the native frontends (Fcitx5 plugins), Gateway and the language backends are all deployed as containers.
 
-## 目录内容
+## Contents
 
-- `gateway.toml`:容器编排使用的 Gateway 配置。前端监听 `unix:/run/pinshuo/gateway.sock`,后端由共享目录自动登记(`gateway.discover`,决策 0029、0035):启动时扫描 `/run/pinshuo/*.sock`,之后每 `discover_interval_ms`(缺省 5000 毫秒,写 `0` 关闭)再扫一次;按各后端声明的优先级排列语音和拼音引擎列表。超时比默认长的后端仍写 `[[backend]]`。新起的后端不用重启 Gateway,下一次扫描就会登记并进入列表。
-- `gateway.example.toml`:配置字段全量参考与默认值说明(含测试断言)。跨容器网络使用 `tcp:` 地址时可参照它。
-- `pinshuo.sh`:纯 rootless `podman` 编排脚本(无需开启 `podman.socket` 或安装 `docker-compose`),负责构建、启动、停止、查看状态与日志。
-- `compose.yaml`:标准 Compose 编排文件,适用于已启用 `podman.socket`(`systemctl --user enable --now podman.socket`)或 Docker Compose 的环境。
-- `limits.env`:容器内存上限的唯一来源(`角色=值`),`pinshuo.sh` 和 `compose.yaml` 都按它。商业后端的在私有仓库 `pinshuo-ime-adapters/deploy/limits.env`。
-- `tests/check-limits.sh`:检查 `limits.env`、compose 默认值和 `pinshuo.sh` 解析结果一致(不需要 podman)。
+- `gateway.toml`: the Gateway config used by the container orchestration. The frontend listens on `unix:/run/pinshuo/gateway.sock`. Backends are registered automatically from the shared directory (`gateway.discover`, decisions 0029 and 0035): it scans `/run/pinshuo/*.sock` at startup and again every `discover_interval_ms` (default 5000 ms; write `0` to turn it off), and orders the speech and pinyin engine lists by each backend's declared priority. Backends whose timeout is longer than the default still use `[[backend]]`. A newly started backend does not need a Gateway restart; the next scan registers it and adds it to the list.
+- `gateway.example.toml`: a complete reference of config fields with default values (includes test assertions). Refer to it when using `tcp:` addresses across container networks.
+- `pinshuo.sh`: a rootless `podman` orchestration script (no need to enable `podman.socket` or install `docker-compose`) that handles building, starting, stopping, and checking status and logs.
+- `compose.yaml`: a standard Compose file for environments with `podman.socket` enabled (`systemctl --user enable --now podman.socket`) or Docker Compose.
+- `limits.env`: the single source of container memory limits (`role=value`). Both `pinshuo.sh` and `compose.yaml` use it. The commercial backends' limits are in the private repo `pinshuo-ime-adapters/deploy/limits.env`.
+- `tests/check-limits.sh`: checks that `limits.env`, the compose defaults and the `pinshuo.sh` resolved values agree (does not need podman).
 
-## 通路设计
+## Communication design
 
-1. **前端 → Gateway**:宿主机和 Gateway 容器通过 `--userns=keep-id:uid=1000,gid=1000` 共享 `$PINSHUO_RUN_DIR`(默认 `$XDG_RUNTIME_DIR/pinshuo`)挂载到容器内 `/run/pinshuo`。Gateway 创建权限为 `0600` 的 `gateway.sock`,宿主机 Fcitx5 设置:
+1. **Frontend to Gateway**: the host and the Gateway container share `$PINSHUO_RUN_DIR` (default `$XDG_RUNTIME_DIR/pinshuo`), mounted at `/run/pinshuo` inside the container, with `--userns=keep-id:uid=1000,gid=1000`. Gateway creates `gateway.sock` with mode `0600`. Host Fcitx5 setting:
    ```bash
    export PINSHUO_GATEWAY_ADDR="unix:$XDG_RUNTIME_DIR/pinshuo/gateway.sock"
    ```
-   不使用容器端口映射暴露 `127.0.0.1`,因为 rootless 容器端口映射无法把宿主机流量送进容器回环地址。
-2. **Gateway → 后端**:Gateway 和各后端容器共同挂载 `$PINSHUO_RUN_DIR` 到 `/run/pinshuo`,Gateway 通过 `unix:/run/pinshuo/<后端 id>.sock` 连接后端,避免容器端口暴露。
-3. **前缀隔离**:编排默认指向拼说专用目录 `$XDG_DATA_HOME/pinshuo/prefix`,不与旧服务或 `taijie-ime` 共用前缀。
-- **选择记录**:Gateway 把多引擎选择记录("选中率 近 90 天"条的数据,只有次数,没有识别文字)写到容器内 `/var/lib/pinshuo/history/speech-history.jsonl`,宿主机目录由 `PINSHUO_HISTORY_DIR` 指定(默认 `$XDG_DATA_HOME/pinshuo/history`)。`pinshuo.sh up` 会创建并挂载它;`compose.yaml` 使用同一个变量,但目录要先建好。不挂载的话,容器重建后历史会丢。
+   Container port mapping on `127.0.0.1` is not used, because rootless container port mapping cannot deliver host traffic to the container's loopback address.
+2. **Gateway to backends**: Gateway and each backend container both mount `$PINSHUO_RUN_DIR` at `/run/pinshuo`. Gateway connects to a backend at `unix:/run/pinshuo/<backend id>.sock`, which avoids exposing container ports.
+3. **Prefix isolation**: orchestration points by default to the Pinshuo-only directory `$XDG_DATA_HOME/pinshuo/prefix`, and does not share a prefix with an old service or `taijie-ime`.
+- **Selection records**: Gateway writes multi-engine selection records (the data behind the "selection rate (last 90 days)" bar; counts only, no recognized text) to `/var/lib/pinshuo/history/speech-history.jsonl` inside the container. The host directory is set by `PINSHUO_HISTORY_DIR` (default `$XDG_DATA_HOME/pinshuo/history`). `pinshuo.sh up` creates and mounts it. `compose.yaml` uses the same variable, but the directory must already exist. Without a mount, the history is lost when the container is rebuilt.
 
-## 用法(`pinshuo.sh`)
+## Usage (`pinshuo.sh`)
 
 ```bash
 cd repos/pinshuo
 
-# 1. 构建镜像(或只构建 gateway: bash deploy/pinshuo.sh build gateway)
+# 1. Build the images (or build only gateway: bash deploy/pinshuo.sh build gateway)
 bash deploy/pinshuo.sh build
 
-# 2. 启动完整编排(需要先准备好各后端的运行数据和音频套接字)
+# 2. Start the full stack (the runtime data and audio socket of each backend must be ready first)
 bash deploy/pinshuo.sh up
 
-# 若暂未准备后端,可先只起 Gateway 验证连接通路(后端能力会报不可用,直到后端上线)
+# If backends are not ready yet, start only Gateway to verify the connection path (backend features report unavailable until the backends come up)
 bash deploy/pinshuo.sh up --gateway-only
 
-# 3. 查看状态 / 日志 / 停止清理
+# 3. Check status / logs / stop and clean up
 bash deploy/pinshuo.sh status
 bash deploy/pinshuo.sh logs gateway
 bash deploy/pinshuo.sh down
 ```
 
-- `up` 遇到镜像不存在的后端(豆包、语音引擎、万象、青简、libime)会提示并跳过,其余照常启动;只有 Gateway 镜像不存在才中止。镜像被清理或改了标签时,用 `build` 重建,或用 `PINSHUO_DOUBAO_IMAGE`、`PINSHUO_ASR_<引擎>_IMAGE` 指向现有镜像。单独的 `restart-asr <引擎>` 仍然严格报错。
-- 决策事件收集(决策 0049)是可选的:`gateway.toml` 里写了 `export_listen = "unix:/run/pinshuo/export.sock"`(导出开着,视为用户同意收集事件里的全部内容)并且构建过镜像(`bash deploy/pinshuo.sh build collector`),`up` 才会在 Gateway 之后启动 `pinshuo-collector` 容器,事件写进 `$XDG_DATA_HOME/pinshuo/collector`(权限 0700,可用 `PINSHUO_COLLECTOR_DIR` 改);没有镜像就提示并跳过。收集服务和 Gateway 必须在同一台机器上,它自己会等 Gateway、断了退避重连,所以只重启 Gateway 不用管它。`logs collector` 看它的日志,`down` 先停它再停 Gateway。
-- `gateway` 和各后端容器均配置 `STOPSIGNAL SIGINT`,因此 `down` 会触发优雅退出并删除各自的 `.sock` 文件。
+- If a backend's image is missing (Doubao, speech engines, Wanxiang, Qingjian, libime), `up` prints a notice and skips it, and starts the rest as usual. Only a missing Gateway image aborts. If images were cleaned up or retagged, rebuild with `build`, or point `PINSHUO_DOUBAO_IMAGE` or `PINSHUO_ASR_<engine>_IMAGE` at an existing image. A standalone `restart-asr <engine>` still fails strictly.
+- Decision event collection (decision 0049) is optional. `up` starts the `pinshuo-collector` container after Gateway only if `gateway.toml` sets `export_listen = "unix:/run/pinshuo/export.sock"` (export on, treated as the user consenting to collecting everything in the events) and the image has been built (`bash deploy/pinshuo.sh build collector`). Events are written to `$XDG_DATA_HOME/pinshuo/collector` (mode 0700; change with `PINSHUO_COLLECTOR_DIR`). Without the image it prints a notice and skips. The collector and Gateway must be on the same machine. The collector waits for Gateway itself and reconnects with backoff, so restarting only Gateway needs no action for it. Use `logs collector` for its log; `down` stops it before Gateway.
+- `gateway` and every backend container set `STOPSIGNAL SIGINT`, so `down` triggers a graceful exit and removes each one's `.sock` file.
 
-## 用法(`compose.yaml`)
+## Usage (`compose.yaml`)
 
-若本机已开启用户态 Podman Socket(`systemctl --user enable --now podman.socket`):
+If the user-level Podman socket is enabled on this machine (`systemctl --user enable --now podman.socket`):
 
 ```bash
 cd repos/pinshuo
 PINSHUO_PREFIX="$HOME/.local/share/pinshuo/prefix" \
-PINSHUO_BRIDGE="<本机路径>" \
+PINSHUO_BRIDGE="<local path>" \
 podman compose -f deploy/compose.yaml up -d
 ```
 
-## 内存上限与健康检查
+## Memory limits and health checks
 
-### 内存上限
+### Memory limits
 
-- 数值只在 `limits.env` 里改。`pinshuo.sh` 读它;`compose.yaml` 每个服务写 `${PINSHUO_MEM_<角色>:-<默认值>}`,默认值要一致,改完跑 `bash deploy/tests/check-limits.sh`。
-- 单次覆盖:环境变量 `PINSHUO_MEM_<角色大写,- 换成 _>`,例如 `PINSHUO_MEM_RIME_ICE=2g bash deploy/pinshuo.sh up`。
-- 内存与 swap 相等,不拿交换空间兜底:后端泄漏时只有这一个容器被杀并被拉起,Gateway 会自己重连。
-- 取值依据是 cgroup 的 `memory.peak`(含页缓存)和 `memory.stat` 的 `anon`。2026-12-13 在本机的实测(开源部分):
+- Change values only in `limits.env`. `pinshuo.sh` reads it. Each service in `compose.yaml` uses `${PINSHUO_MEM_<role>:-<default>}`, and the defaults must match. After changing them, run `bash deploy/tests/check-limits.sh`.
+- One-off override: environment variable `PINSHUO_MEM_<role in uppercase, - replaced by _>`, for example `PINSHUO_MEM_RIME_ICE=2g bash deploy/pinshuo.sh up`.
+- Memory and swap are equal, with no swap fallback. If a backend leaks, only that one container is killed and restarted, and Gateway reconnects by itself.
+- The values come from the cgroup `memory.peak` (including page cache) and the `anon` figure from `memory.stat`. Measurements on this machine on 2026-12-13 (open-source parts):
 
-| 角色 | 峰值 | anon | 上限(原 → 现) |
+| Role | Peak | anon | Limit (old → new) |
 | --- | --- | --- | --- |
 | gateway | 27 MB | 14 MB | 512m → 256m |
-| sensevoice | 706 MB | 677 MB | 1g(不变) |
-| rime-ice | 1.00 GB | 862 MB | 1g → 1536m(原上限已用到 92%) |
-| rime-frost | 1.07 GB | 974 MB | 1g → 1536m(原上限已用到 92%) |
-| qingjian | 274 MB | 228 MB | 512m(不变) |
-| libime | 177 MB | 134 MB | 512m(不变) |
+| sensevoice | 706 MB | 677 MB | 1g (unchanged) |
+| rime-ice | 1.00 GB | 862 MB | 1g → 1536m (the old limit was already at 92%) |
+| rime-frost | 1.07 GB | 974 MB | 1g → 1536m (the old limit was already at 92%) |
+| qingjian | 274 MB | 228 MB | 512m (unchanged) |
+| libime | 177 MB | 134 MB | 512m (unchanged) |
 
-- 观察窗口只有容器本次启动以来(几分钟到两天),长时间运行的增长要隔一段时间再复测:
-  `for n in $(podman ps --format '{{.Names}}'); do echo $n $(podman exec $n cat /sys/fs/cgroup/memory.peak); done`。
-- rime-ice、rime-frost 两天后 anon 就到 0.9 GB 左右,而万象刚重启时只有 50 MB。librime 加载词典和语法模型本来就大,但是否随运行时间增长没有查清,建议隔天复测同一个容器。
+- The observation window only covers since the container last started (a few minutes to two days). Growth over long runs needs re-measuring after a while:
+  `for n in $(podman ps --format '{{.Names}}'); do echo $n $(podman exec $n cat /sys/fs/cgroup/memory.peak); done`.
+- rime-ice and rime-frost reach about 0.9 GB anon after two days, while Wanxiang had only 50 MB right after a restart. librime loading the dictionary and grammar model is large by nature, but whether it grows with running time has not been established. Re-measure the same container a day later.
 
-### 健康检查
+### Health checks
 
-- `tools/pinshuo-healthcheck` 是一个小二进制,放进每个镜像的 `/usr/local/bin/`:连后端的 Unix socket,调一次 `GetHealth`(Gateway 用 `--connect-only`,只看 socket 能不能连)。退出码 0 健康、1 不健康、2 参数无效,输出一行状态,不含识别文字或输入内容。
-- "健康"回答的是"重启有没有用":就绪、降级是健康;缺依赖(没挂前缀、没有方案数据)也算健康,免得无谓地反复重启;启动中、不可用、连不上、超时都是不健康。
-- 命令写在编排里,不写在 `Containerfile` 里:`podman build` 默认是 OCI 格式,会丢掉 `HEALTHCHECK` 指令。命令用 exec 形式(`["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/<后端>.sock"]`),因为万象、Gateway 的镜像是 `FROM scratch`,没有 shell。
-- 间隔 30 秒,超时 5 秒,连续 3 次失败(约 90 秒)才算 unhealthy;`start-period`(Gateway 20 秒,青简、libime 30 秒,万象、雾凇、白霜、azure 60 秒,其余 120 秒)内的失败不计。
-- `pinshuo.sh` 默认加 `--health-on-failure restart`:unhealthy 时 podman 重启容器。用 `PINSHUO_HEALTH_ON_FAILURE=none`(只标记)、`kill` 或 `stop` 改。`compose.yaml` 里只标记状态,不自动重启;Gateway 的 `depends_on` 也没有改成等 healthy,因为 Gateway 本来就按"某一路缺了其余照常"设计。
-- 看状态:`podman ps` 的状态列带 `(healthy)` / `(unhealthy)`,`bash deploy/pinshuo.sh status` 同样;原因 `podman healthcheck run <容器>` 或 `podman inspect <容器> --format '{{json .State.Health}}'`。
-- 旧镜像里没有这个程序,`pinshuo.sh up` 会提示并跳过健康检查,重新 `build` 后才有。
+- `tools/pinshuo-healthcheck` is a small binary placed at `/usr/local/bin/` in every image. It connects to the backend's Unix socket and makes one `GetHealth` call (Gateway uses `--connect-only`, which only checks that the socket can be connected). Exit code 0 is healthy, 1 unhealthy, 2 invalid arguments. It prints one status line, with no recognized text or input content.
+- "Healthy" answers "will a restart help": ready and degraded are healthy. A missing dependency (no prefix mounted, no scheme data) also counts as healthy, to avoid pointless repeated restarts. Starting, unavailable, unreachable and timed out are unhealthy.
+- The command is written in the orchestration, not in the `Containerfile`: `podman build` defaults to OCI format, which drops the `HEALTHCHECK` instruction. The command uses exec form (`["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/<backend>.sock"]`), because the Wanxiang and Gateway images are `FROM scratch` and have no shell.
+- Interval 30 seconds, timeout 5 seconds. A container is only marked unhealthy after 3 consecutive failures (about 90 seconds). Failures inside `start-period` do not count: 20 seconds for Gateway, 30 seconds for Qingjian and libime, 60 seconds for Wanxiang, rime-ice, rime-frost and azure, and 120 seconds for the rest.
+- `pinshuo.sh` adds `--health-on-failure restart` by default: when a container is unhealthy, podman restarts it. Change this with `PINSHUO_HEALTH_ON_FAILURE=none` (only mark), `kill` or `stop`. `compose.yaml` only marks the status and does not restart automatically. Gateway's `depends_on` was not changed to wait for healthy, because Gateway is already designed to carry on when one path is missing.
+- Checking status: the status column of `podman ps` shows `(healthy)` or `(unhealthy)`, and so does `bash deploy/pinshuo.sh status`. For the reason, use `podman healthcheck run <container>` or `podman inspect <container> --format '{{json .State.Health}}'`.
+- Old images do not have this program. `pinshuo.sh up` prints a notice and skips the health check. It appears after rebuilding the image.
 
-## 一键部署(`pinshuo-install.sh`)
+## One-step install (`pinshuo-install.sh`)
 
-给只想装好就用的人:不用克隆仓库、不用本地构建。`pinshuo-install.sh` 随每个发布一起发出(资产名 `pinshuo-install.sh`,校验和在同一发布的 `SHA256SUMS` 里),它从 GHCR 拉镜像,起 Gateway 和万象后端,再用发行版的包管理器装输入法前端。Linux 专用,用 rootless podman 或 docker,不需要 `podman.socket`、`podman compose` 和 `docker compose`。
+For people who just want it installed and working: no repo clone and no local build. `pinshuo-install.sh` ships with every release (asset name `pinshuo-install.sh`, checksum in the same release's `SHA256SUMS`). It pulls images from GHCR, starts Gateway and the Wanxiang backend, then installs the input method frontend with the distribution's package manager. Linux only. Uses rootless podman or docker, and needs neither `podman.socket`, `podman compose` nor `docker compose`.
 
 ```bash
-# 一条命令装好
+# One command to install
 curl -fsSL https://github.com/Pinshuo-org/pinshuo/releases/latest/download/pinshuo-install.sh | bash -s -- install
-# 或者先下载、核对校验和、再运行
+# Or download first, verify the checksum, then run
 bash pinshuo-install.sh install --frontend fcitx5 --with-ui
 ```
 
-装好后命令在 `~/.local/bin/pinshuo-install`:`status`、`doctor`、`logs wanxiang -f`、`down`、`update`、`autostart on`、`uninstall [--purge]`。`--help` 看全部命令和选项,`--dry-run` 只打印会执行的改动命令。
+After installing, the command is at `~/.local/bin/pinshuo-install`: `status`, `doctor`, `logs wanxiang -f`, `down`, `update`, `autostart on`, `uninstall [--purge]`. `--help` lists all commands and options. `--dry-run` only prints the changing commands it would run.
 
-**它做什么**
+**What it does**
 
-1. 把万象数据下载到 `~/.local/share/pinshuo/wanxiang`(`rime_wanxiang` 的发布和 LTS 语法模型,约 400 MB,校验 SHA-256,署名说明写在目录里的 `PINSHUO-DATA-NOTICE.txt`)。**拼说的万象镜像不带数据**(与 pinshuo-mini 不同:`backends/wanxiang/Containerfile` 里没有数据阶段),所以数据由脚本下载。目录里已经有 `wanxiang.schema.yaml` 就直接用,不会覆盖;想用自己的数据,`--wanxiang-dir <目录>`(可写,不要指向正在用的 Rime 目录,见 `backends/wanxiang/README.md`)。上游的 LTS 发布是滚动更新的,脚本里的校验和过期时会报 `SHA-256 对不上` 而不是悄悄换数据:换新版脚本,或自己核对上游发布页的 digest 之后用 `PINSHUO_WANXIANG_GRAM_SHA256` 指定。
-2. 拉 `ghcr.io/pinshuo-org/pinshuo-gateway` 和 `pinshuo-backend-wanxiang`(标签是发布的版本号;`--version latest` 取最新),起两个容器。容器里没有 shell 和命令行客户端,状态用镜像里的 `pinshuo-healthcheck` 判断。Gateway 配置由脚本生成(`~/.config/pinshuo-install/gateway.toml`,自动登记 `/run/pinshuo` 里的后端),要自己的配置用 `--gateway-config`。
-3. 装前端:Fedora 启用 COPR 后 `dnf install`,Debian/Ubuntu 加 APT 源后 `apt-get install`,Arch 只提示 AUR 包名。默认装拼音包(`pinshuo-fcitx5-pinyin` 或 `pinshuo-ibus-pinyin`,公共库 `-common` 由依赖带进来);`--with-voice` 加语音包,`--with-ui` 加界面辅助进程 `pinshuo-ui`。
-4. 前端不回退到默认地址,没有 `PINSHUO_GATEWAY_ADDR` 插件就拒绝加载:脚本写 `~/.config/environment.d/60-pinshuo.conf`,并设进当前的 systemd 用户环境。**已经在运行的 fcitx5 或 IBus 读不到,注销再登录。**
+1. Downloads the Wanxiang data to `~/.local/share/pinshuo/wanxiang` (the `rime_wanxiang` release and the LTS grammar model, about 400 MB, verified by SHA-256; the attribution notice is written to `PINSHUO-DATA-NOTICE.txt` in the directory). **The Pinshuo Wanxiang image does not include the data** (unlike pinshuo-mini: `backends/wanxiang/Containerfile` has no data stage), so the script downloads it. If the directory already has `wanxiang.schema.yaml`, it is used as is and not overwritten. To use your own data, pass `--wanxiang-dir <directory>` (writable; do not point it at a Rime directory in use; see `backends/wanxiang/README.md`). Upstream LTS releases update in place, so when the checksum in the script is out of date the script reports `SHA-256 mismatch` instead of silently swapping the data. Either get a newer script, or verify the digest on the upstream release page yourself and specify it with `PINSHUO_WANXIANG_GRAM_SHA256`.
+2. Pulls `ghcr.io/pinshuo-org/pinshuo-gateway` and `pinshuo-backend-wanxiang` (tags are the release version; `--version latest` takes the newest), and starts two containers. The containers have no shell or command-line client, so their state is judged by the `pinshuo-healthcheck` in the image. The Gateway config is generated by the script (`~/.config/pinshuo-install/gateway.toml`, which auto-registers the backends in `/run/pinshuo`). For your own config, use `--gateway-config`.
+3. Installs the frontend: on Fedora, enables the COPR and runs `dnf install`; on Debian/Ubuntu, adds the APT source and runs `apt-get install`; on Arch, only prints the AUR package name. By default it installs the pinyin package (`pinshuo-fcitx5-pinyin` or `pinshuo-ibus-pinyin`, with the shared `-common` pulled in as a dependency). `--with-voice` adds the speech package, and `--with-ui` adds the UI helper process `pinshuo-ui`.
+4. The frontend does not fall back to a default address. It refuses to load without the `PINSHUO_GATEWAY_ADDR` plugin. The script writes `~/.config/environment.d/60-pinshuo.conf` and sets it in the current systemd user environment. **An already running fcitx5 or IBus cannot see it. Log out and back in.**
 
-**和 `pinshuo.sh` 的关系**:两个脚本管的是同一套服务,容器名(`pinshuo-gateway`、`pinshuo-wanxiang`)、socket 目录(`$XDG_RUNTIME_DIR/pinshuo`)和万象数据目录都一样,所以不能同时运行,但数据和词库互通。`pinshuo-install.sh` 起的容器带标签 `io.pinshuo.installer=1`;遇到不带这个标签的同名容器(例如 `pinshuo.sh up` 起的),它不会去动,让你先 `bash deploy/pinshuo.sh down`。反过来,`pinshuo.sh up` 遇到同名的运行中容器也会拒绝。在仓库里开发用 `pinshuo.sh`,装给自己用 `pinshuo-install.sh`。本机构建的镜像(`pinshuo.sh build` 或 `pinshuo-install.sh build`,标签 `:local`)可以用 `pinshuo-install.sh up --local` 启动。
+**Relation to `pinshuo.sh`**: the two scripts manage the same set of services. Container names (`pinshuo-gateway`, `pinshuo-wanxiang`), the socket directory (`$XDG_RUNTIME_DIR/pinshuo`) and the Wanxiang data directory are all the same. So they cannot run at the same time, but the data and the lexicon are shared. Containers started by `pinshuo-install.sh` carry the label `io.pinshuo.installer=1`. When it meets a same-named container without that label (for example one started by `pinshuo.sh up`), it leaves it alone and asks you to run `bash deploy/pinshuo.sh down` first. In reverse, `pinshuo.sh up` also refuses when a same-named container is already running. Develop in the repo with `pinshuo.sh`, and install for personal use with `pinshuo-install.sh`. Images built locally (`pinshuo.sh build` or `pinshuo-install.sh build`, tag `:local`) can be started with `pinshuo-install.sh up --local`.
 
-**语音后端不在一键脚本里。** 语音引擎要模型文件或云端密钥(见 `backends/asr/services/README.md`),不适合一条命令装好。要加语音,两种办法:
+**Speech backends are not in the one-step script.** Speech engines need model files or cloud keys (see `backends/asr/services/README.md`), which do not suit a one-command install. To add speech, there are two options:
 
-- 用 `pinshuo-install.sh down` 停掉两个容器,再在仓库里用 `bash deploy/pinshuo.sh build asr-<引擎>` 和 `up`,它会把拼音、语音一起起来(同一个数据目录)。
-- 保持一键部署的两个容器不动,自己再起一个语音容器,挂同一个 socket 目录。Gateway 每 5 秒扫描一次,新的后端不用重启 Gateway 就会登记,例如本地 sensevoice(模型目录按 `backends/asr/services/README.md` 准备,镜像是 `ghcr.io/pinshuo-org/pinshuo-backend-asr-sensevoice`):
+- Use `pinshuo-install.sh down` to stop the two containers, then in the repo run `bash deploy/pinshuo.sh build asr-<engine>` and `up`. This starts pinyin and speech together (same data directory).
+- Leave the two one-step containers running and start a speech container yourself, mounting the same socket directory. Gateway scans every 5 seconds, so a new backend is registered without restarting Gateway. For example, a local sensevoice (prepare the model directory per `backends/asr/services/README.md`; the image is `ghcr.io/pinshuo-org/pinshuo-backend-asr-sensevoice`):
 
   ```bash
   podman run -d --name pinshuo-asr-sensevoice --init --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
-    -v "$XDG_RUNTIME_DIR/pinshuo:/run/pinshuo" -v <模型目录>:/models:ro \
+    -v "$XDG_RUNTIME_DIR/pinshuo:/run/pinshuo" -v <model directory>:/models:ro \
     ghcr.io/pinshuo-org/pinshuo-backend-asr-sensevoice:latest \
     --listen unix:/run/pinshuo/sensevoice.sock --engine-id sensevoice --speech-priority 50
   ```
 
-**测试**
+**Tests**
 
-- `bash deploy/tests/install-dry-run.sh`:假的 podman、docker、sudo 和 curl,不联网,不需要容器运行时。检查各发行版上打印的命令、docker 与 podman 的参数差别、万象数据的校验与不覆盖、和 `pinshuo.sh` 的同名容器共存时的拒绝、版本标记的格式。
-- `bash deploy/tests/install-smoke.sh [万象数据目录]`:真的起容器。用脚本起两个容器,`pinshuo-probe` 直连后端,`pinshuo-latency` 经 Gateway 走分段拼音,停止后端再恢复。没有给数据目录时用 `backends/wanxiang/tests/data` 的测试方案;已有 `pinshuo-gateway` 或 `pinshuo-wanxiang` 容器在运行时直接退出,不动它们。
+- `bash deploy/tests/install-dry-run.sh`: uses fake podman, docker, sudo and curl. No network, no container runtime needed. Checks the commands printed on each distribution, the differences between docker and podman arguments, the Wanxiang data verification and non-overwrite, the refusal when coexisting with same-named `pinshuo.sh` containers, and the format of the version marker.
+- `bash deploy/tests/install-smoke.sh [Wanxiang data directory]`: starts real containers. The script starts two containers, `pinshuo-probe` connects to the backend directly, `pinshuo-latency` goes through Gateway for segmented pinyin, then stops the backend and restores it. Without a data directory it uses the test scheme in `backends/wanxiang/tests/data`. If a `pinshuo-gateway` or `pinshuo-wanxiang` container is already running, it exits immediately and leaves them alone.
 
-**发布**:`DEFAULT_VERSION="latest" # release-stamp: ...` 那一行由发布流水线的 `release stamp-version` 改成发布的版本号,这样 `curl` 下载的脚本拉的就是同一版本的镜像,而不是 `latest`。
+**Release**: the `DEFAULT_VERSION="latest" # release-stamp: ...` line is rewritten to the release version by the release pipeline's `release stamp-version`, so a script fetched with `curl` pulls images of the same version rather than `latest`.
 
-## 当前未包含的环节
+## Not covered by this directory
 
-本目录只负责 Gateway 与后端的容器编排,以下后续步骤仍需独立完成:
+This directory only handles container orchestration for Gateway and the backends. The following steps still need to be done separately:
 
-- 宿主机安装 Fcitx5 插件与 F2 语音输入实现。
+- Installing the Fcitx5 plugin on the host and the F2 voice input implementation.

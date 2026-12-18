@@ -1,11 +1,11 @@
-//! Windows 命名管道服务端(`winpipe`)的集成测试:真的管道、真的 `Server`、假 Gateway。
-//! 只在 Windows 上编译。Linux 上的逻辑测试(`pipe_harness.rs`)走 TCP 回环,碰不到这里的安全设置和管道语义。
+//! Integration tests for the Windows named pipe server (`winpipe`): real pipe, real `Server`, fake Gateway.
+//! Compiled only on Windows. The logic tests on Linux (`pipe_harness.rs`) go over TCP loopback and cannot reach the security settings and pipe semantics here.
 //!
-//! 每个测试用唯一的管道名(`\\.\pipe\pinshuo-tsf-test-<pid>-<纳秒>-<序号>`),不碰真实的
-//! `\\.\pipe\pinshuo-tsf-<SID>`。唯一的例外是单实例互斥量:它的名字在 `SingleInstance::acquire` 里写死,
-//! 没法隔离,所以那个测试默认 `#[ignore]`,见文件末尾。
+//! Each test uses a unique pipe name (`\\.\pipe\pinshuo-tsf-test-<pid>-<nanos>-<seq>`), and does not touch the real
+//! `\\.\pipe\pinshuo-tsf-<SID>`. The only exception is the single-instance mutex: its name is hard-coded in `SingleInstance::acquire`,
+//! so it cannot be isolated; that test is `#[ignore]` by default, see the end of the file.
 //!
-//! 运行(Windows 上):`winpipe-<hash>.exe --test-threads=4`;加 `--nocapture` 能看到 DACL 的 SDDL 和"验证不了"的说明。
+//! Run (on Windows): `winpipe-<hash>.exe --test-threads=4`; add `--nocapture` to see the DACL's SDDL and the "cannot verify" notes.
 #![cfg(windows)]
 
 mod common;
@@ -36,13 +36,13 @@ const KEY_N: u32 = 'n' as u32;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PIPE_BUSY: u32 = 231;
 
-// ------------------------------------------------------------------ 小工具
+// ------------------------------------------------------------------ Small helpers
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 断言带说明,失败时 panic。
+/// Assertion with a message; panics on failure.
 fn check(ok: bool, what: &str) {
     assert!(ok, "CHECK FAILED: {what}");
 }
@@ -54,7 +54,7 @@ fn unique_pipe_name() -> String {
     format!(r"\\.\pipe\pinshuo-tsf-test-{}-{}-{}", std::process::id(), nanos, COUNTER.fetch_add(1, Ordering::SeqCst))
 }
 
-/// 看门狗:测试挂住时(例如 `Server::stop` 卡死)整个进程以 99 退出并说明,不让 win01 上留一个不动的进程。
+/// Watchdog: if a test hangs (e.g. `Server::stop` gets stuck), the whole process exits with 99 and an explanation, so no stuck process is left behind on win01.
 struct Watchdog(Arc<AtomicBool>);
 
 impl Watchdog {
@@ -83,7 +83,7 @@ impl Drop for Watchdog {
     }
 }
 
-// ------------------------------------------------------------------ 管道客户端(重叠 I/O,带超时)
+// ------------------------------------------------------------------ Pipe client (overlapped I/O, with timeout)
 
 #[derive(Debug, PartialEq, Eq)]
 enum ReadEnd {
@@ -107,8 +107,8 @@ impl Drop for Pipe {
     }
 }
 
-/// 打开管道;`identification` 为真时和 DLL 的 `connect_to_proxy` 一样带 SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION。
-/// 失败返回 Win32 错误码。
+/// Opens the pipe; when `identification` is true, it does the same as the DLL's `connect_to_proxy`: SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION.
+/// On failure returns the Win32 error code.
 fn open_raw(name: &str, identification: bool) -> Result<HANDLE, u32> {
     let w = wide(name);
     let mut flags = FILE_FLAG_OVERLAPPED;
@@ -128,7 +128,7 @@ impl Pipe {
         }
     }
 
-    /// 连接,管道忙(两个实例交接的瞬间)或还没创建时重试几秒。
+    /// Connects; if the pipe is busy (the instant two instances hand over) or not yet created, retries for a few seconds.
     fn connect(name: &str, identification: bool) -> Result<Pipe, u32> {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
@@ -211,7 +211,7 @@ impl Pipe {
         Ok(payload)
     }
 
-    /// 对端关闭了这条连接吗?读到数据算"没关"(协议防线的用例里代理不该再回话)。
+    /// Has the peer closed this connection? Data read counts as "not closed" (in the protocol-defense case the proxy should not reply again).
     fn closed_within(&self, ms: u32) -> bool {
         let mut b = [0u8; 1];
         matches!(self.read_some(&mut b, ms), Err(ReadEnd::Closed))
@@ -225,7 +225,7 @@ struct Reply {
     commits: Vec<String>,
 }
 
-/// 完成了 Hello/HelloAck 的客户端。
+/// A client that has completed Hello/HelloAck.
 struct Client(Pipe);
 
 impl Client {
@@ -271,7 +271,7 @@ impl Client {
     }
 }
 
-// ------------------------------------------------------------------ 测试环境:假 Gateway + 真的代理(命名管道)
+// ------------------------------------------------------------------ Test environment: fake Gateway + real proxy (named pipe)
 
 struct WinEnv {
     gw: FakeGateway,
@@ -298,7 +298,7 @@ impl WinEnv {
         Client::connect(&self.name)
     }
 
-    /// 一个全新的连接仍然能完成 Hello 并回答探测键:代理没被前一个坏连接弄死。
+    /// A fresh connection can still complete Hello and answer the probe key: the proxy was not killed by the previous bad connection.
     fn assert_still_serving(&self, after: &str) {
         let c = self.client();
         let r = c.key(KEY_N, true);
@@ -314,7 +314,7 @@ impl Drop for WinEnv {
     }
 }
 
-// ------------------------------------------------------------------ SDDL 取回与解析
+// ------------------------------------------------------------------ SDDL retrieval and parsing
 
 fn sddl_of(h: HANDLE, info: OBJECT_SECURITY_INFORMATION) -> String {
     unsafe {
@@ -337,11 +337,11 @@ struct Ace {
     sid: String,
 }
 
-/// 取出 `section`("D:" 或 "S:")里的括号 ACE。SDDL 里 ACE 是 `(类型;标志;权限;对象GUID;继承GUID;SID)`。
+/// Extracts the parenthesized ACEs from `section` ("D:" or "S:"). In SDDL an ACE is `(type;flags;rights;object GUID;inherit GUID;SID)`.
 fn parse_aces(sddl: &str, section: &str) -> Vec<Ace> {
     let Some(start) = sddl.find(section) else { return Vec::new() };
     let rest = &sddl[start + section.len()..];
-    // 到下一个节("D:"/"S:",在括号外)为止
+    // Up to the next section ("D:"/"S:", outside the parentheses)
     let mut depth = 0;
     let mut end = rest.len();
     let b = rest.as_bytes();
@@ -380,23 +380,23 @@ fn parse_aces(sddl: &str, section: &str) -> Vec<Ace> {
     aces
 }
 
-// ================================================================== 测试
+// ================================================================== Tests
 
-/// 1. 监听真的起来了:连得上,Hello/HelloAck 往返,一个请求能走完整条链(管道 → 代理 → 假 Gateway → 回管道)。
+/// 1. The listener is really up: connects, Hello/HelloAck round trip, and one request goes through the whole chain (pipe → proxy → fake Gateway → back to the pipe).
 #[test]
 fn listens_and_answers_hello() {
     let env = WinEnv::new("listens_and_answers_hello");
     env.gw.push_open_session("tsf-w1");
     env.gw.push_composing("n", &["那", "哪"]);
-    let c = env.client(); // connect() 内部已断言 HelloAck{version, gateway_ok}
+    let c = env.client(); // connect() already asserts HelloAck{version, gateway_ok} internally
     let r = c.key(KEY_N, false).expect("a reply to the key");
     check(r.eaten, "letter n is eaten");
     check(r.renders.last().is_some_and(|s| s.composing && s.preedit == "n" && s.candidates == ["那", "哪"]), "the Gateway's page comes back through the pipe");
     check(env.gw.count("OpenSession") == 1 && env.gw.count("PinyinKey") == 1, "the request reached the Gateway");
 }
 
-/// 2a. 首实例抢占:同名管道已有监听器时,第二个 `PipeListener::create` 必须失败(FILE_FLAG_FIRST_PIPE_INSTANCE)。
-/// 释放第一个之后同名再创建能成功,说明失败是因为名字被占,不是别的原因。
+/// 2a. First-instance preemption: when a listener with the same name already exists, a second `PipeListener::create` must fail (FILE_FLAG_FIRST_PIPE_INSTANCE).
+/// After releasing the first, creating the same name again succeeds, showing the failure was because the name was taken and not for another reason.
 #[test]
 fn second_listener_on_same_name_is_refused() {
     let _w = Watchdog::new("second_listener_on_same_name_is_refused", 30);
@@ -410,7 +410,7 @@ fn second_listener_on_same_name_is_refused() {
     check(PipeListener::create(&name).is_ok(), "after the first listener is gone the name can be served again");
 }
 
-/// 2b. 名字被别的程序抢先占了(冒充代理):`PipeListener::create` 同样必须失败,不能悄悄加入别人创建的管道。
+/// 2b. The name was taken first by another program (impersonating the proxy): `PipeListener::create` must also fail, and must not quietly join a pipe someone else created.
 #[test]
 fn name_squatted_by_another_pipe_is_refused() {
     let _w = Watchdog::new("name_squatted_by_another_pipe_is_refused", 30);
@@ -428,7 +428,7 @@ fn name_squatted_by_another_pipe_is_refused() {
     check(PipeListener::create(&name).is_ok(), "once the squatter is gone the name can be served");
 }
 
-/// 3. 管道的 DACL:只有当前用户和应用容器(AC)的允许项;没有 Everyone、匿名、已验证用户、Users、网络等。
+/// 3. Pipe DACL: only allow entries for the current user and app containers (AC); no Everyone, anonymous, authenticated users, Users, network, etc.
 #[test]
 fn pipe_dacl_allows_only_current_user_and_app_containers() {
     let env = WinEnv::new("pipe_dacl");
@@ -457,7 +457,7 @@ fn pipe_dacl_allows_only_current_user_and_app_containers() {
     check(allows.len() == 2, &format!("exactly two allow ACEs: {sddl}"));
 }
 
-/// 3b. 低完整性级别标签:低完整性的进程(沙箱里的 TSF 线程)也能写管道;没有这个标签它们被"禁止向上写"挡住。
+/// 3b. Low integrity-level label: low-integrity processes (TSF threads in a sandbox) can also write to the pipe; without this label they are blocked from "writing up".
 #[test]
 fn pipe_has_low_integrity_label() {
     let env = WinEnv::new("pipe_label");
@@ -468,11 +468,11 @@ fn pipe_has_low_integrity_label() {
     check(aces.iter().any(|a| a.kind == "ML" && a.sid == "LW"), &format!("a mandatory-label ACE for Low integrity exists: {sddl}"));
 }
 
-/// 4. 拒绝远程客户端(PIPE_REJECT_REMOTE_CLIENTS)。没有 API 能从客户端一侧读出这个标志位(GetNamedPipeInfo 不含它),
-/// 所以只能间接验证:用 `\\<本机名>\pipe\...` 经 SMB 回环打开。结论分两种:
-///   - 对照管道(同样的打开方式、没有该标志)能经回环打开,而代理的管道打不开 → 确证被拒绝;
-///   - 对照管道也打不开(SMB 服务没开、回环被策略禁用等)→ **验证不了**,本测试打印说明后直接返回(不是通过的证据)。
-/// 代理的管道若经回环能打开,测试失败。
+/// 4. Rejects remote clients (PIPE_REJECT_REMOTE_CLIENTS). No API lets the client side read this flag (GetNamedPipeInfo does not include it),
+/// so it can only be checked indirectly: open via loopback over SMB with `\\<machine name>\pipe\...`. There are two outcomes:
+///   - a control pipe (same way of opening, without that flag) opens over loopback but the proxy's pipe does not → the rejection is confirmed;
+///   - the control pipe also cannot be opened (SMB service off, loopback disabled by policy, etc.) → **cannot verify**; this test prints the explanation and returns (this is not evidence of a pass).
+/// If the proxy's pipe opens over loopback, the test fails.
 #[test]
 fn remote_loopback_open_is_refused_best_effort() {
     let env = WinEnv::new("remote_loopback");
@@ -483,7 +483,7 @@ fn remote_loopback_open_is_refused_best_effort() {
     }
     let local_tail = |n: &str| n.trim_start_matches(r"\\.\pipe\").to_string();
 
-    // 对照:没有 PIPE_REJECT_REMOTE_CLIENTS 的管道,经同样的路径能不能打开
+    // Control: whether a pipe without PIPE_REJECT_REMOTE_CLIENTS can be opened via the same path
     let control_name = unique_pipe_name();
     let cw = wide(&control_name);
     let control = unsafe { CreateNamedPipeW(PCWSTR(cw.as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT, 4, 4096, 4096, 0, None) };
@@ -515,7 +515,7 @@ fn remote_loopback_open_is_refused_best_effort() {
     }
 }
 
-/// 5. 协议防线:坏帧只让那一条连接断开,代理继续服务下一个连接。
+/// 5. Protocol defense: a bad frame disconnects only that one connection; the proxy keeps serving the next connection.
 #[test]
 fn malformed_input_closes_only_that_connection() {
     let env = WinEnv::new("malformed_input");
@@ -525,32 +525,32 @@ fn malformed_input_closes_only_that_connection() {
         p
     };
 
-    // 长度超过上限
+    // Length over the limit
     let p = raw(&(MAX_FRAME_PAYLOAD + 1).to_le_bytes());
     check(p.closed_within(3000), "a frame length above MAX_FRAME_PAYLOAD closes the connection");
     env.assert_still_serving("an oversize frame length");
 
-    // 长度 0
+    // Length 0
     let p = raw(&0u32.to_le_bytes());
     check(p.closed_within(3000), "a zero frame length closes the connection");
     env.assert_still_serving("a zero frame length");
 
-    // 未知消息类型
+    // Unknown message type
     let p = raw(&[1, 0, 0, 0, 0x7f]);
     check(p.closed_within(3000), "an unknown message type closes the connection");
     env.assert_still_serving("an unknown message type");
 
-    // 代理方向的消息类型从 DLL 一侧发来
+    // A proxy-direction message type sent from the DLL side
     let p = raw(&FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true }.encode());
     check(p.closed_within(3000), "a proxy-to-DLL message type sent by the client closes the connection");
     env.assert_still_serving("a wrong-direction message");
 
-    // 协议版本不对的 Hello
+    // Hello with the wrong protocol version
     let p = raw(&ToProxy::Hello { version: PROTOCOL_VERSION + 1, instance: 1, pid: 1 }.encode());
     check(p.closed_within(3000), "a Hello with another protocol version closes the connection");
     env.assert_still_serving("a Hello with a wrong version");
 
-    // 半截帧:声明 100 字节只给 10 字节,然后断开
+    // Half frame: declares 100 bytes but sends only 10, then disconnects
     let mut half = 100u32.to_le_bytes().to_vec();
     half.extend_from_slice(&[0x02; 10]);
     let p = raw(&half);
@@ -560,7 +560,7 @@ fn malformed_input_closes_only_that_connection() {
     check(env.gw.count("OpenSession") == 0, "none of the malformed connections opened a Gateway session");
 }
 
-/// 6. 客户端突然断开(不发 Bye):先 Reset 再 CloseSession,监听器仍然工作。
+/// 6. The client disconnects abruptly (no Bye): Reset first, then CloseSession; the listener still works.
 #[test]
 fn abrupt_disconnect_cleans_up_and_listener_survives() {
     let env = WinEnv::new("abrupt_disconnect");
@@ -573,7 +573,7 @@ fn abrupt_disconnect_cleans_up_and_listener_survives() {
         let c = env.client();
         let r = c.key(KEY_N, false);
         check(r.is_some_and(|r| r.eaten), "a composition is open");
-        // 不发 Bye:丢掉句柄就是断开
+        // No Bye: dropping the handle is a disconnect
     }
     check(wait_for(|| gw.count("CloseSession") == 1, 5000), "the proxy closes the session after the pipe is dropped");
     let (mut reset_seq, mut close_seq) = (0, 0);
@@ -588,7 +588,7 @@ fn abrupt_disconnect_cleans_up_and_listener_survives() {
     env.assert_still_serving("an abrupt disconnect");
 }
 
-/// 7. 两条并发连接互不串扰;一条断开不影响另一条。
+/// 7. Two concurrent connections do not interfere with each other; one disconnecting does not affect the other.
 #[test]
 fn two_concurrent_connections_do_not_interfere() {
     let env = WinEnv::new("two_connections");
@@ -615,8 +615,8 @@ fn two_concurrent_connections_do_not_interfere() {
     check(rb2.is_some_and(|r| r.eaten), "B is unaffected: it is still composing and answers a probe");
 }
 
-/// 9. 和 DLL 一样用 SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION 打开时,完整的按键往返仍然可用。
-/// (别的测试的客户端默认也这样打开;这里单独把它作为被测对象,并确认不带 SQOS 的普通打开同样能通。)
+/// 9. When opened with SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION as the DLL does, a full key round trip still works.
+/// (Other tests' clients also open this way by default; here it is made the object under test on its own, and it is confirmed that a plain open without SQOS also works.)
 #[test]
 fn identification_level_client_works() {
     let env = WinEnv::new("identification_level");
@@ -629,7 +629,7 @@ fn identification_level_client_works() {
     check(plain.key(KEY_N, true).is_some_and(|r| r.eaten), "a client opened without SQOS flags also works");
 }
 
-/// 10. 停止服务后管道名释放:新的客户端连不上,同名可以重新监听。
+/// 10. After the server stops, the pipe name is released: a new client cannot connect, and the same name can be listened on again.
 #[test]
 fn stopping_the_server_releases_the_pipe_name() {
     let _w = Watchdog::new("stopping_the_server", 30);
@@ -647,11 +647,11 @@ fn stopping_the_server_releases_the_pipe_name() {
     check(PipeListener::create(&name).is_ok(), "the name can be listened on again after stop");
 }
 
-/// 8. 单实例互斥量:同一进程内第二次 `acquire` 返回 `None`;释放后可再次获得。
+/// 8. Single-instance mutex: a second `acquire` in the same process returns `None`; it can be acquired again after release.
 ///
-/// **未能隔离测试**:互斥量名 `Local\pinshuo-tsf-proxy-<SID>` 在 `SingleInstance::acquire` 里写死,这个测试会占用真实的互斥量。
-/// 真代理在跑时,`acquire` 本来就返回 `None`,真代理若在测试持有期间启动会静默退出。所以默认忽略;
-/// 要跑:确认没有 pinshuo-proxy 在运行,然后 `winpipe-tests.exe --ignored single_instance`。
+/// **Test not isolated**: the mutex name `Local\pinshuo-tsf-proxy-<SID>` is hard-coded in `SingleInstance::acquire`, so this test takes the real mutex.
+/// While the real proxy is running, `acquire` already returns `None`; if the real proxy starts while the test holds it, it exits silently. So it is ignored by default;
+/// to run: confirm no pinshuo-proxy is running, then `winpipe-tests.exe --ignored single_instance`.
 #[test]
 #[ignore = "uses the hard-coded real mutex name; run explicitly with --ignored when no proxy is running"]
 fn single_instance_mutex_is_exclusive() {
@@ -668,7 +668,7 @@ fn single_instance_mutex_is_exclusive() {
     check(again.is_some(), "after the guard is dropped the mutex can be acquired again");
 }
 
-// ------------------------------------------------------------------ 解析器自检(只依赖字符串,保证上面的断言读得对)
+// ------------------------------------------------------------------ Parser self-checks (depends only on strings, to make sure the assertions above are read correctly)
 
 #[test]
 fn sddl_parser_reads_the_expected_shape() {

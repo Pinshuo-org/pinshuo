@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""浸泡实验汇总:每个变体按累计键数分窗口,看 p50 是否随处理量上升。用法:soak_report.py <soak 目录> [窗口键数]"""
+"""Soak experiment summary: for each variant, buckets by cumulative key count and checks whether p50 rises with the amount processed. Usage: soak_report.py <soak dir> [keys per window]"""
 import glob, json, os, statistics as st, sys
 
 d = sys.argv[1]
@@ -9,8 +9,8 @@ for fn in sorted(glob.glob(os.path.join(d, "soak-*.jsonl"))):
     v = os.path.basename(fn)[5:-6]
     data[v] = [json.loads(l)["ms"] for l in open(fn, encoding="utf-8") if json.loads(l)["ok"]]
 n = max(len(x) for x in data.values())
-print("每个窗口 %d 个键,单元格是窗口内 p50(ms);括号内是该变体已处理的累计键数(千)" % win)
-print("| 变体 | " + " | ".join("%dk–%dk" % (i // 1000, (i + win) // 1000) for i in range(0, n, win)) + " | 末窗/首窗 |")
+print("%d keys per window; each cell is the window's p50 (ms); the figure in brackets is the variant's cumulative keys processed (thousands)" % win)
+print("| variant | " + " | ".join("%dk–%dk" % (i // 1000, (i + win) // 1000) for i in range(0, n, win)) + " | last/first window |")
 print("| --- |" + " --- |" * (len(range(0, n, win)) + 1))
 for v, xs in sorted(data.items(), key=lambda kv: -st.median(kv[1])):
     cells, meds = [], []

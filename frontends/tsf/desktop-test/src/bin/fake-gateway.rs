@@ -1,5 +1,5 @@
-//! 独立的假 Gateway,给桌面测试用:监听 127.0.0.1 的临时端口,把地址写进第一个参数指定的文件,然后一直运行到被结束。
-//! 预置脚本:输入 n i h a o 依次得到预编辑 n、ni、nih、niha、nihao 和一页候选,数字 1 选第一个("你好"上屏)。可重复三轮。
+//! Standalone fake Gateway for the desktop test: listens on a temporary port on 127.0.0.1, writes the address into the file given as the first argument, then runs until killed.
+//! Scripted behavior: typing n i h a o yields the preedits n, ni, nih, niha, nihao and one page of candidates; digit 1 selects the first ("你好" is committed). Repeats for three rounds.
 use pinshuo_tsf_desktop_test::fake_gateway::FakeGateway;
 
 fn main() {
@@ -18,7 +18,7 @@ fn main() {
         }
     }
     println!("listening {}", gw.target());
-    // 一直运行到被结束。
+    // Keep running until killed.
     loop {
         std::thread::park();
     }

@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-collector"
-description = "拼说决策事件收集服务(参考实现):从 Gateway 的导出服务拉取决策事件,追加写成按天分文件的 JSON Lines,并记住拉到哪里(决策 0049)。"
+description = "Pinshuo decision-event collector (reference implementation): pulls decision events from the Gateway's export service, appends them to per-day JSON Lines files, and remembers how far it has read (decision 0049)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,11 +1,11 @@
-//! 按天统计。日界线由 UTC 偏移(分钟)决定:浏览器所在时区的"今天",不是 UTC 的今天。
+//! Per-day statistics. The day boundary is set by the UTC offset (in minutes): "today" is in the browser's time zone, not UTC's today.
 //!
-//! 口径:
-//! - **输入**:拼音是选词消耗的字母数(`input_letters`),语音是上屏的语音段数(`speech_segments`)。
-//!   事件里没有语音时长和逐键事件,所以没有别的输入量。
-//! - **输出**:上屏文字的字符数(`output_chars`),拼音加语音。被退格撤销的拼音决策不算输出,单独记在 `undone`。
-//!   语音重选过的按改选后的文字算。
-//! - 只有计数,没有文字。
+//! Definitions:
+//! - **Input**: for pinyin, the letters consumed by selection (`input_letters`); for speech, the number of committed speech segments (`speech_segments`).
+//!   The events have no speech duration or per-key events, so there is no other input measure.
+//! - **Output**: characters committed (`output_chars`), pinyin plus speech. Pinyin decisions undone by Backspace are not output; they are counted separately in `undone`.
+//!   Speech that was re-chosen counts the new text.
+//! - Counts only, no text.
 
 use std::collections::BTreeMap;
 
@@ -19,16 +19,16 @@ pub const MAX_DAYS: u32 = 366;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct PinyinCounts {
-    /// 选词次数(不含被撤销的)。
+    /// Number of selections (excluding undone ones).
     pub decisions: u64,
-    /// 选词消耗的字母总数。
+    /// Total letters consumed by selections.
     pub letters: u64,
     pub chars: u64,
-    /// 选的是第一候选的次数:`first_choice / decisions` 是首选命中率。
+    /// Number of times the first candidate was chosen: `first_choice / decisions` is the first-choice hit rate.
     pub first_choice: u64,
-    /// 个人词库补入或改写的候选被选中的次数。
+    /// Number of times a candidate added or rewritten by the personal lexicon was chosen.
     pub from_lexicon: u64,
-    /// 上屏后被紧接着的退格撤销的次数。
+    /// Number of times a commit was immediately undone by Backspace.
     pub undone: u64,
 }
 
@@ -42,7 +42,7 @@ pub struct SpeechCounts {
     pub pick_lane: u64,
     pub single_engine: u64,
     pub rechosen: u64,
-    /// 人在选择卡上确认的那些决策,考虑时间的总和;除以 `human_confirm` 是平均值。
+    /// Sum of deliberation time for decisions confirmed by a person on the selection card; divide by `human_confirm` for the average.
     pub deliberation_ms_total: u64,
 }
 
@@ -132,7 +132,7 @@ impl Counts {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Day {
-    /// 本地日期 `YYYY-MM-DD`。
+    /// Local date `YYYY-MM-DD`.
     pub date: String,
     #[serde(flatten)]
     pub counts: Counts,
@@ -143,21 +143,21 @@ pub struct Summary {
     pub from: String,
     pub to: String,
     pub days: u32,
-    /// 有决策的天数。
+    /// Number of days with decisions.
     pub active_days: u32,
     pub totals: Counts,
-    /// 拼音候选的来源后端被选中的次数。个人词库补入的没有来源,不在里面。
+    /// Number of times a pinyin candidate from each source backend was chosen. Candidates added from the personal lexicon have no source and are not included.
     pub pinyin_sources: BTreeMap<String, u64>,
-    /// 语音被选中的引擎的次数(一次决策可以有多个引擎给出同一个结果,各记一次)。
+    /// Number of times each engine was chosen for speech (one decision may have several engines giving the same result; each is counted once).
     pub speech_engines: BTreeMap<String, u64>,
 }
 
-/// 把 UTC 毫秒换成"本地第几天"(从 1970-01-01 起)。
+/// Converts UTC milliseconds to a "local day number" (counted from 1970-01-01).
 pub fn local_day(time_ms: u64, offset_minutes: i32) -> i64 {
     (time_ms as i64 + i64::from(offset_minutes) * 60_000).div_euclid(MS_PER_DAY)
 }
 
-/// 自 1970-01-01 起的天数 → `YYYY-MM-DD`(Howard Hinnant 的 civil_from_days)。
+/// Days since 1970-01-01 → `YYYY-MM-DD` (Howard Hinnant's civil_from_days).
 pub fn date_string(days: i64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -172,7 +172,7 @@ pub fn date_string(days: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// 结束日(含)往前 `days` 天,每天一项,没有决策的天补零。
+/// The `days` days up to and including the end day, one item per day, days without decisions zero-filled.
 pub fn daily(dataset: &Dataset, end_day: i64, days: u32, offset_minutes: i32) -> Vec<Day> {
     let days = days.clamp(1, MAX_DAYS);
     let start = end_day - i64::from(days) + 1;
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_offset_moves_the_day_boundary() {
-        // 2023-11-14 22:13 UTC:东八区已经是 15 日,西八区还是 14 日。
+        // 2023-11-14 22:13 UTC: in UTC+8 it is already the 15th, in UTC-8 it is still the 14th.
         let t = 1_700_000_000_000;
         assert_eq!(date_string(local_day(t, 480)), "2023-11-15");
         assert_eq!(date_string(local_day(t, 0)), "2023-11-14");
@@ -376,7 +376,7 @@ mod tests {
         let set = Dataset::from_rows([
             pinyin(1, HOUR, 2, 5, 0),
             speech(2, DAY + HOUR, 8, Selection::SingleEngine, 0),
-            pinyin(3, 10 * DAY, 9, 9, 0), // 在窗口之外
+            pinyin(3, 10 * DAY, 9, 9, 0), // outside the window
         ]);
         let s = summary(&set, 1, 2, 0);
         assert_eq!(

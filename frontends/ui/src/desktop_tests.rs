@@ -1,8 +1,8 @@
-//! Windows 真实桌面验证(全部 `#[ignore]`):拉起不带 offscreen 的辅助进程,经命名管道发候选卡片、悬浮工具栏和托盘状态,
-//! 然后按 `PINSHUO_DESKTOP_HOLD_SECS`(默认 45)保持连接,让外面的脚本(`tests/desktop-windows.ps1`)检查窗口样式、
-//! 前台窗口有没有被抢、点击是否穿透、托盘右键,并截图。必须在交互式桌面会话里跑,窗口会出现在屏幕上。
+//! Real Windows desktop checks (all `#[ignore]`): start a helper process without offscreen, send candidate cards, the floating toolbar and tray state over the named pipe,
+//! then keep the connection open for `PINSHUO_DESKTOP_HOLD_SECS` (default 45) so the external script (`tests/desktop-windows.ps1`) can check window styles,
+//! whether the foreground window was stolen, whether clicks pass through, the tray right-click, and take screenshots. Must run in an interactive desktop session; the windows appear on screen.
 //!
-//! 运行:`cargo test desktop_ -- --ignored --nocapture`(先 `cargo build`)。
+//! Run: `cargo test desktop_ -- --ignored --nocapture` (run `cargo build` first).
 
 use super::*;
 use pinshuo_proto::client::{BackendStatus, Capability, CapabilityStatus, HostLocation, HostingMode, ServiceState, StatusReason};
@@ -41,13 +41,13 @@ async fn desktop_overlay_toolbar_and_tray_on_a_real_windows_desktop() {
     let mut child = Command::new(app_binary())
         .arg("--listen")
         .arg(&pipe)
-        .env_remove("QT_QPA_PLATFORM") // 真实桌面,不是 offscreen
-        .env("APPDATA", cfg.path()) // 不碰真实的配置目录
+        .env_remove("QT_QPA_PLATFORM") // real desktop, not offscreen
+        .env("APPDATA", cfg.path()) // do not touch the real config directory
         .env("PINSHUO_VOICE_SOUND", "off")
         .stdin(Stdio::null())
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
-        .expect("无法启动 pinshuo-ui");
+        .expect("failed to start pinshuo-ui");
     struct Kill(Child);
     impl Drop for Kill {
         fn drop(&mut self) {
@@ -59,7 +59,7 @@ async fn desktop_overlay_toolbar_and_tray_on_a_real_windows_desktop() {
 
     let deadline = Instant::now() + Duration::from_secs(30);
     while tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe).is_err() {
-        assert!(Instant::now() < deadline, "辅助进程 30 秒内没有开始监听");
+        assert!(Instant::now() < deadline, "helper process did not start listening within 30 seconds");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
@@ -71,7 +71,7 @@ async fn desktop_overlay_toolbar_and_tray_on_a_real_windows_desktop() {
             async move { Ok::<_, std::io::Error>(TokioIo::new(connect_local(&path).await?)) }
         }))
         .await
-        .expect("连不上辅助进程");
+        .expect("could not connect to helper process");
     let (tx, rx) = mpsc::channel(16);
     let mut hello_message = hello(UI_PROTOCOL_VERSION);
     if let Some(frontend_message::Message::Hello(h)) = hello_message.message.as_mut() {
@@ -80,10 +80,10 @@ async fn desktop_overlay_toolbar_and_tray_on_a_real_windows_desktop() {
     }
     tx.send(hello_message).await.unwrap();
     let mut client = UiServiceClient::new(channel);
-    let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("Session 打不开").into_inner();
+    let mut inbound = client.session(ReceiverStream::new(rx)).await.expect("could not open Session").into_inner();
     expect_hello(&mut inbound).await;
 
-    // PINSHUO_DESKTOP_SEND:逗号分隔,默认全发。出问题时用它二分是哪条消息。
+    // PINSHUO_DESKTOP_SEND: comma-separated, all sent by default. When something goes wrong, use it to bisect which message it is.
     let send = std::env::var("PINSHUO_DESKTOP_SEND").unwrap_or_else(|_| "toolbar,overview,placement,scene".into());
     let wants = |name: &str| send.split(',').any(|s| s.trim() == name);
     if wants("toolbar") {
@@ -100,7 +100,7 @@ async fn desktop_overlay_toolbar_and_tray_on_a_real_windows_desktop() {
     }
     println!("DESKTOP_READY");
 
-    // 保持连接(流关闭会让辅助进程收起界面),同时读掉它发来的消息。
+    // Keep the connection open (closing the stream makes the helper process hide its UI), and drain the messages it sends.
     let until = Instant::now() + Duration::from_secs(hold);
     let mut reported = false;
     while Instant::now() < until {

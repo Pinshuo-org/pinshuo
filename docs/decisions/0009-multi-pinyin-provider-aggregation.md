@@ -1,50 +1,50 @@
-# 0009 多拼音后端:同时询问,按名次融合,首位锚定
+# 0009 Multiple Pinyin Backends: Query Simultaneously, Fuse by Rank, Anchor the First Place
 
-状态:已接受(2026-12-07)。第 3、4 条的排序规则由 0018 修订(覆盖度优先、多数一致、只保留前 3 页)。补充 0001 的"每种能力一个后端",与 0007(多引擎语音)对应,不推翻它。
+Status: Accepted (2026-12-07). The ranking rules in items 3 and 4 are revised by ADR 0018 (coverage first, majority agreement, keep only the first 3 pages). Supplements ADR 0001's "one backend per capability," corresponding to ADR 0007 (multi-engine speech), without overturning it.
 
-## 背景
+## Context
 
-拼说原来每种能力只有一个后端:拼音只问一个引擎。现在要同时接入多个拼音输入法后端(豆包、搜狗等),候选要在 Gateway 里聚合后再给前端。聚合有四个难点:
+Pinshuo originally had one backend per capability: pinyin asked just one engine. Now several pinyin input-method backends (Doubao, Sogou, etc.) need to be connected at once, and their candidates must be aggregated in the Gateway before being given to the frontend. Aggregation has four hard parts:
 
-1. 引擎返回的候选只有文字和顺序(`CandidateList.texts`),没有可比的分数。不同引擎的分数口径不同,即使给了也不能直接相加。
-2. 拼音组合是有状态的:预编辑和候选快照在引擎里。部分选词("你好吗"先选"你")之后,剩余拼音留在预编辑里,所有后端都必须对得上,否则下一个按键各说各话。
-3. 一个后端慢或断开,不能把输入拖慢,也不能让整段组合丢失。
-4. 空格直接上屏首选,首选必须可预期。
+1. The candidates an engine returns carry only text and order (`CandidateList.texts`); there are no comparable scores. Different engines use different scoring scales, and even if scores were given, they could not simply be added.
+2. Pinyin composition is stateful: the preedit and the candidate snapshot live inside the engine. After a partial selection ("你好吗" (ni hao ma) with "你" selected first), the remaining pinyin stays in the preedit, and all backends must agree on it, or the next keystroke will be interpreted differently by each.
+3. A slow or disconnected backend must neither slow input down nor cause the whole composition to be lost.
+4. Space commits the first candidate directly, so the first candidate must be predictable.
 
-## 决定
+## Decision
 
-1. **配置:`[gateway] pinyin_engines = [...]`。** 列出要同时使用的拼音后端 id,顺序就是优先级。两个以上是多拼音后端;一个是只用它;不写按能力声明自动选,行为和以前完全一样。启动时的"同一能力两个后端"冲突检查在写了 `pinyin_engines` 时对拼音跳过,与 `speech_engines` 对语音一样。能力状态按各后端汇总:都可用是 AVAILABLE,部分可用是 DEGRADED,都不可用是 UNAVAILABLE;没有单一路由。
-2. **契约:`CandidateList.consumed_lens`(字段 4,新增、可选)。** 与 `texts` 一一对应,选中该候选时从当前预编辑开头消耗的拼音字母数。空,或长度与 `texts` 不符,或某一项为 0 都表示"整段预编辑"(原有行为)。没有它,"你"(只消耗 `ni`)和"你"(消耗整段)无法区分,部分选词之后各后端的剩余拼音就对不上。现有后端不用改;`backends/fake` 总是给出它。
-3. **融合:加权倒数排名融合(RRF)。** 分数 = Σ 权重 / (60 + 名次),名次从 1 起,每个引擎权重目前都是 1。去重的键是(文字,消耗长度)。同一个引擎里重复的候选只算第一次。分数相同时,有更高优先级引擎给出的在前,再看那个引擎里的名次。多个引擎都给出的候选自然靠前,只有一个引擎给出的候选也保留。不做分数相加,因为没有可比的分数;换引擎或升级模型也不用重新校准。实现在 `gateway/src/frontend/pinyin_merge.rs`,是纯函数,有单元测试。
-4. **首位锚定。** 第一项默认是锚定引擎(还在组合里的、优先级最高的那个)的第一项。唯一的例外:另一个候选在**严格多于一半**的参与引擎里排第一,它就取代锚定引擎的第一项。两个引擎时不会触发。锚定只管第一项,其余按分数排。空格上屏的结果因此可预期:要么是主引擎的第一项,要么是多数引擎一致同意的那一项。
-5. **按键:并发发给每一路,限时等待。** 字母、退格、Esc 等转发给引擎的键并发发给组合里的每一路。锚定引擎等到它自己的请求超时;其余引擎超过 `pinyin_lane_wait_ms`(默认 150)还没回答,这一路退出本段组合。结果码或预编辑与锚定引擎不一致的,同样退出。退出的后端记为"待重置",下一段组合开始前重置,成功就重新加入。空格、数字键、翻页、上下键只在 Gateway 里处理,规则与单后端完全相同。
-6. **选词:在来源后端上选,其余对齐。** 融合候选记录它来自哪些后端、在各自全表里的下标。选词时先在优先级最高的来源后端上选,同时也在其他给出同一个候选的后端上选(它们各自的引擎也学到这次选择)。没有这个候选的后端,以及选词结果与来源后端不一致的后端,先重置,再把剩余拼音逐个字母重放进去。剩余拼音为空时,没选到的后端只重置。重放失败或超时的后端退出本段组合。
-7. **快照由 Gateway 分配。** 前端看到的候选是融合结果,快照号是 Gateway 自己递增的(每次重新融合加一),不是任何一个引擎的快照。某一路退出导致候选重新融合时快照也变,前端旧快照上的选词返回 `STALE_CANDIDATES`。每一路引擎自己的快照号只在 Gateway 与那个引擎之间使用。
-8. **失败。** 一路出问题(断开、超时、不一致、重启):这一路退出,组合在其余后端上继续,候选按剩余后端重新融合。一路也不剩:与单后端一样丢弃组合,返回 `CAPABILITY_UNAVAILABLE`,并告知前端组合已丢失。后端在两次按键之间重启:每次调用先对组合里的每一路做一次 `GetHealth` 探测,再比较连接,所以不依赖健康检查的周期。
-9. **单后端路径不变。** 配置了不到两个拼音后端时,`frontend/pinyin.rs` 的原路径一行没改;多后端的逻辑在 `frontend/pinyin_multi.rs`,入口在 `pinyin.rs` 里按配置分流。
+1. **Configuration: `[gateway] pinyin_engines = [...]`.** It lists the IDs of the pinyin backends to use at the same time; the order is the priority. Two or more means multiple pinyin backends; one means use only that one; leaving it unset selects automatically by capability declaration, with behavior identical to before. The startup conflict check "two backends for the same capability" is skipped for pinyin when `pinyin_engines` is set, the same as `speech_engines` for voice. Capability state is aggregated across backends: all available is AVAILABLE, some available is DEGRADED, none available is UNAVAILABLE; there is no single route.
+2. **Contract: `CandidateList.consumed_lens` (field 4, new and optional).** It corresponds one-to-one with `texts` and gives the number of pinyin letters consumed from the start of the current preedit when that candidate is selected. If it is empty, or its length differs from `texts`, or any entry is 0, it means "the whole preedit" (the original behavior). Without it, "你" (consuming only `ni`) and "你" (consuming the whole preedit) cannot be told apart, and after a partial selection the remaining pinyin of each backend would not match. Existing backends need not change; `backends/fake` always provides it.
+3. **Fusion: weighted reciprocal rank fusion (RRF).** Score = Σ weight / (60 + rank), with rank starting at 1; the weight of each engine is currently 1. The deduplication key is (text, consumed length). Within one engine, a repeated candidate counts only once. When scores tie, the candidate given by the higher-priority engine comes first, then the rank within that engine. Candidates given by several engines naturally rise to the top, and a candidate given by only one engine is also kept. Scores are not added, because there are no comparable scores; changing engines or upgrading models does not require recalibration. The implementation is in `gateway/src/frontend/pinyin_merge.rs`; it is a pure function with unit tests.
+4. **Anchoring the first place.** The first item is by default the first item of the anchor engine (the highest-priority engine that is still in composition). The only exception: if another candidate ranks first in **strictly more than half** of the participating engines, it replaces the anchor engine's first item. With two engines this never triggers. Anchoring governs only the first item; the rest are ordered by score. So the result of a space commit is predictable: either the main engine's first item, or the item that a majority of engines agree on.
+5. **Keys: sent to every lane concurrently, with a time limit.** Letters, backspace, Esc, and other keys forwarded to engines are sent concurrently to every lane in the composition. The anchor engine waits until its own request times out; each other engine that has not answered within `pinyin_lane_wait_ms` (default 150) leaves the composition for this segment. A lane whose result code or preedit disagrees with the anchor engine's also leaves. A backend that leaves is marked "to reset," and is reset before the next composition segment begins; on success it rejoins. Space, digit keys, paging, and the up/down arrows are handled only in the Gateway, with rules identical to the single-backend path.
+6. **Selection: select on the source backend, align the rest.** A fused candidate records which backends it came from and its index in each one's full table. When selecting, selection is first done on the highest-priority source backend; it is also done on the other backends that gave the same candidate (their engines learn this selection too). Backends that do not have this candidate, and backends whose resulting text disagrees with the source backend, are first reset, and then the remaining pinyin is replayed into them letter by letter. When the remaining pinyin is empty, the backends that did not select are simply reset. A backend whose replay fails or times out leaves the composition for this segment.
+7. **Snapshots are assigned by the Gateway.** The frontend sees the fused candidates, and the snapshot number is incremented by the Gateway itself (each re-fusion adds one), not taken from any one engine. When one lane leaves and the candidates are re-fused, the snapshot also changes, and a selection made on the old snapshot at the frontend returns `STALE_CANDIDATES`. Each engine's own snapshot number is used only between the Gateway and that engine.
+8. **Failure.** When one lane has a problem (disconnect, timeout, disagreement, restart), that lane leaves; the composition continues on the remaining backends, and the candidates are re-fused across the remaining backends. If none remain, the composition is dropped as in the single-backend case, `CAPABILITY_UNAVAILABLE` is returned, and the frontend is told the composition was lost. If a backend restarts between two keystrokes: each call first performs a `GetHealth` probe on every lane in the composition, and only then compares connections, so it does not depend on the periodic health check.
+9. **The single-backend path is unchanged.** When fewer than two pinyin backends are configured, the original path in `frontend/pinyin.rs` is untouched; the multi-backend logic is in `frontend/pinyin_multi.rs`, with the entry point in `pinyin.rs`, which dispatches by configuration.
 
-## 补充:豆包后端的 `consumed_lens`(已实现)
+## Addendum: `consumed_lens` for the Doubao backend (implemented)
 
-真实的豆包引擎只返回候选文字和预编辑,不报每个候选消耗多少拼音。`backends/doubao` 的做法(`src/pinyin.rs` 的 `consumed_lens`)是只在有把握时推断,没把握就给 0(整段):
+The real Doubao engine returns only candidate text and the preedit; it does not report how much pinyin each candidate consumes. The approach in `backends/doubao` (`consumed_lens` in `src/pinyin.rs`) is to infer only when confident, and to give 0 (the whole preedit) when not:
 
-- 预编辑全是 ASCII 且用撇号分音节(`ni'hao'ma`)时才推断;没有撇号切不出音节,单个音节整段本来就对,都不给。
-- 全是汉字、且字数少于音节数的候选,每个字消耗一个音节(与选词之后 `rest_after` 看到的预编辑一致);长度算到第 k 个音节后的撇号为止。英文、符号、字数不少于音节数的候选是 0。
-- 一个候选都没把握时不发一串 0,直接留空。
+- Inference happens only when the preedit is entirely ASCII and split into syllables with apostrophes (`ni'hao'ma`); without apostrophes the syllables cannot be split, and for a single syllable the whole preedit is correct anyway, so nothing is given.
+- For a candidate made entirely of Chinese characters whose character count is less than the number of syllables, each character consumes one syllable (consistent with the preedit that `rest_after` sees after a selection); the length is counted up to the apostrophe after the k-th syllable. English, symbols, and candidates whose character count is not less than the number of syllables get 0.
+- If no candidate can be inferred with confidence, a run of zeros is not sent; the field is left empty.
 
-推断错了只影响去重和排序,不影响正确性:选词之后 Gateway 会核对各后端的剩余预编辑,对不上的重置并重放。在真实引擎上看过一次预编辑的形状(只看数量和长度,没有打印拼音内容):预编辑确实用撇号分音节,而且分法随输入动态变化;选对的情况下,汉字个数约等于消耗的音节数。但 `consumed_lens` 本身还没有在真实引擎上端到端验证(运行中的镜像是旧版,还不发这个字段)。
+Wrong inference affects only deduplication and ordering, not correctness: after a selection, the Gateway checks the remaining preedit of each backend, and any mismatch is reset and replayed. The shape of the preedit on the real engine was observed once (only the count and length, not the pinyin content were printed): the preedit does use apostrophes to split syllables, and the split changes dynamically with the input; when the choice is right, the number of Chinese characters is about equal to the number of syllables consumed. However, `consumed_lens` itself has not been verified end to end on the real engine (the running image is an older version and does not send the field yet).
 
-**预编辑写法因后端而异**(有的带撇号,有的不带),Gateway 因此只按字母比较:`pinyin_multi.rs` 比对各路预编辑时去掉撇号、忽略大小写;`consumed_lens` 在收到时按各自预编辑换算成字母数,不同写法的后端才能对上同一个候选;部分选词后的重放只发字母,撇号由引擎自己重新分。展示给前端的预编辑仍是锚定后端自己的写法。重放时预编辑里若有字母和撇号以外的字符,那一路退出本段组合。
+**Preedit notation differs by backend** (some use apostrophes, some do not), so the Gateway compares only letters: `pinyin_multi.rs` ignores apostrophes and case when comparing the preedits of the lanes; `consumed_lens` is converted to a letter count against each backend's own preedit when received, so backends with different notations can match the same candidate; replay after a partial selection sends only letters, and the engine re-splits the apostrophes itself. The preedit shown to the frontend is still in the anchor backend's own notation. During replay, if the preedit contains any character other than letters and apostrophes, that lane leaves the composition for this segment.
 
-## 后果
+## Consequences
 
-- 放弃了:
-  - 候选尾部的轮流交错(round-robin)。RRF 本身已经让多引擎一致的候选靠前,再交错没有额外收益,只增加规则。
-  - 晚到的次要引擎结果追加到已显示的候选后面。这需要一个"候选更新"的事件,前端目前没有;现在晚到的引擎本段组合直接退出,下一段重新加入。
-  - 引擎权重的配置项。融合函数已支持权重,Gateway 目前传 1;等有历史数据再自适应(下游记录中心不在本期范围)。
-- 要付出:
-  - 每次按键的后端调用数乘以后端数,CPU 和(云端后端的)费用也是。每次调用前对组合里的每一路多一次 `GetHealth`。
-  - 部分选词时,没有该候选的后端要重置并重放剩余拼音,多出一串调用(每个字母一次)。
-  - 各后端的预编辑必须一致(都是字母、拼写相同)。预编辑里有字母以外的字符(例如分隔符)时不能重放,那一路退出。
-  - 后端的候选快照、选词学习仍然各自独立:只有给出同一候选的后端才会学到这次选择。
-- 事件流不检查多拼音后端的连接。后端断开后,组合丢失在前端下一次调用时才发现(单后端是拼音事件流 `PinyinEvents` 立刻推送 `composition_lost`)。
-- 验证情况:`gateway/tests/client_multi_pinyin.rs` 用几台候选不同的假后端走完整 gRPC 路径,覆盖融合、空格和数字上屏、部分选词的两种对齐方式、快照、Esc、次要后端太慢、后端中途断开、全部断开、释放会话、单项配置、状态汇总和配置校验。没有用真实的多个拼音引擎测过;"退出后下一段组合重新加入"(待重置后端的清理)没有测试覆盖:假后端的故障注入是固定的,构造不出"先慢后快"的后端。
+- Given up:
+  - Round-robin interleaving in the tail of the candidates. RRF already moves the candidates that multiple engines agree on toward the top; interleaving on top of that gives no extra benefit and only adds rules.
+  - Appending late results from secondary engines after the candidates already shown. This would need a "candidate update" event, which the frontend does not have now; instead, a late-arriving engine leaves the composition for this segment and rejoins in the next one.
+  - A configuration item for engine weights. The fusion function already supports weights, and the Gateway currently passes 1; this will be made adaptive once there is history data (the downstream records center is not in scope for this phase).
+- Costs:
+  - The number of backend calls per keystroke is multiplied by the number of backends, and so are CPU and (for cloud backends) cost. Each call first makes one extra `GetHealth` for every lane in the composition.
+  - On a partial selection, backends that lack the candidate must be reset and the remaining pinyin replayed, which adds a series of calls (one per letter).
+  - The preedits of the backends must agree (all letters, same spelling). If the preedit contains characters other than letters (for example, separators), replay is not possible and that lane leaves.
+  - Candidate snapshots and selection learning in each backend remain independent: only the backends that gave the same candidate learn this selection.
+- The event stream does not check the connections of multiple pinyin backends. When a backend disconnects, the loss of composition is discovered only on the frontend's next call (with a single backend, the pinyin event stream `PinyinEvents` immediately pushes `composition_lost`).
+- Verification: `gateway/tests/client_multi_pinyin.rs` runs the full gRPC path against several fake backends with different candidates, covering fusion, space and digit commits, the two alignment methods for partial selection, snapshots, Esc, a secondary backend that is too slow, a backend disconnecting mid-session, all backends disconnecting, releasing a session, single-item configuration, state aggregation, and configuration validation. It has not been tested with real multiple pinyin engines. "A lane leaves and rejoins in the next composition" (cleanup of backends marked to reset) has no test coverage: the fake backend's fault injection is fixed, and it cannot construct a backend that is "slow first, then fast."

@@ -1,14 +1,14 @@
-//! 语音音频:Gateway 统一采集麦克风,把一段语音的音频推给声明了 `audio-input` 的后端(决策 0045)。
+//! Speech audio: the Gateway captures the microphone centrally and pushes a speech segment's audio to the backends that declare `audio-input` (decision 0045).
 //!
-//! 一段语音(`speech::Segment`)至多有一个 [`SegmentAudio`]:
-//! - [`Capture`]:起一个采集子进程(缺省 `parec`,16 kHz s16le 单声道),读它的标准输出写进 [`AudioBuffer`],同时算输入电平。
-//! - [`AudioBuffer`]:内存里按会话字节偏移保存音频(偏移 0 是采集开始的位置),超过上限丢最早的。偏移只增不减。
-//! - 每个声明了 `audio-input` 的引擎一个推送任务(`feed`):打开 `SpeechAudio` 双向流,发 `open`,按顺序发 `chunk`,
-//!   松开时发 `end`;后端在反向流里发 `replay{from_offset}` 就把读指针拨回去,从缓存重发。
-//! - 松开时先 [`SegmentAudio::finish`]:停止采集,等缓冲收尾,等每个推送任务把 `end` 发出去,然后调用方才发 `SpeechRelease`。
-//! - 段结束(`SegmentAudio` 被丢弃)时推送任务被中止、采集进程被杀掉,缓存随之丢弃。
+//! A speech segment (`speech::Segment`) has at most one [`SegmentAudio`]:
+//! - [`Capture`]: starts a capture child process (default `parec`, 16 kHz s16le mono), reads its stdout into an [`AudioBuffer`], and computes the input level at the same time.
+//! - [`AudioBuffer`]: keeps audio in memory indexed by session byte offset (offset 0 is where capture started); when over the limit, the oldest is dropped. Offsets only increase.
+//! - One push task per engine that declares `audio-input` (`feed`): opens the `SpeechAudio` bidirectional stream, sends `open`, sends `chunk`s in order,
+//!   and sends `end` on release. If the backend sends `replay{from_offset}` on the reverse stream, the read pointer is moved back and data is resent from the buffer.
+//! - On release, [`SegmentAudio::finish`] runs first: it stops capture, waits for the buffer to finish, and waits for each push task to send `end`; only then does the caller send `SpeechRelease`.
+//! - When the segment ends (`SegmentAudio` is dropped), the push tasks are aborted and the capture process is killed; the buffer is dropped with them.
 //!
-//! 隐私:音频只在内存里,不落盘,不写日志。日志只记字节数、错误码和状态。
+//! Privacy: audio is kept only in memory, never written to disk, and never logged. Logs record only byte counts, error codes and status.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,19 +28,19 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
-/// 每秒的音频字节数:16 kHz、16 位、单声道。
+/// Audio bytes per second: 16 kHz, 16-bit, mono.
 pub(crate) const BYTES_PER_SECOND: usize = 16_000 * 2;
 
-/// 一个 `chunk` 最多这么多字节(100 毫秒)。
+/// At most this many bytes per `chunk` (100 ms).
 const CHUNK_BYTES: usize = BYTES_PER_SECOND / 10;
 
-/// 松开时等采集收尾的上限。杀掉采集进程后管道里剩下的数据通常几毫秒就读完。
+/// Upper limit for waiting on capture to finish on release. After the capture process is killed, what remains in the pipe is usually read within a few milliseconds.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 
-/// 松开时等推送任务把 `end` 发出去的上限。超过就照常松开,后端按 `SpeechRelease` 结束。
+/// Upper limit for waiting for push tasks to send `end` on release. If exceeded, release proceeds anyway and the backend ends on `SpeechRelease`.
 const END_SENT_LIMIT: Duration = Duration::from_secs(1);
 
-/// 采集设置,来自 `[gateway] speech_audio_command` 和 `speech_audio_max_secs`。
+/// Capture settings, from `[gateway] speech_audio_command` and `speech_audio_max_secs`.
 #[derive(Debug, Clone)]
 pub(crate) struct AudioConfig {
     pub command: Vec<String>,
@@ -57,35 +57,35 @@ impl AudioConfig {
 }
 
 // ---------------------------------------------------------------------------
-// 缓冲
+// Buffer
 // ---------------------------------------------------------------------------
 
-/// 一次读缓冲的结果。
+/// Result of one buffer read.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Read {
-    /// 从 `offset` 起的一块音频(`offset` 可能比要求的位置大:缓存已经丢掉了更早的部分)。
+    /// One chunk of audio from `offset` (`offset` may be larger than requested: the buffer has already dropped the earlier part).
     Chunk { offset: u64, pcm: Vec<u8> },
-    /// 现在没有新音频,采集还在进行。
+    /// No new audio now; capture is still in progress.
     Pending,
-    /// 全部读完,会话音频共 `total` 字节。
+    /// Everything has been read; the session audio totals `total` bytes.
     End { total: u64 },
 }
 
 #[derive(Debug, Default)]
 struct State {
-    /// `data[0]` 的偏移。
+    /// The offset of `data[0]`.
     base: u64,
     data: Vec<u8>,
-    /// 采集已经收尾时的总字节数。
+    /// The total byte count once capture has finished.
     ended: Option<u64>,
 }
 
-/// 按会话偏移保存音频的内存缓冲,有上限。
+/// In-memory buffer keeping audio by session offset, with a limit.
 #[derive(Debug)]
 pub(crate) struct AudioBuffer {
     state: Mutex<State>,
     max_bytes: usize,
-    /// 每次有新数据或收尾就加一,推送任务据此醒来。
+    /// Incremented each time there is new data or capture finishes; push tasks wake up on it.
     version: watch::Sender<u64>,
 }
 
@@ -93,7 +93,7 @@ impl AudioBuffer {
     pub(crate) fn new(max_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
-            // 上限至少容得下一块,并保持样本对齐。
+            // The limit must hold at least one chunk, and stays sample-aligned.
             max_bytes: (max_bytes.max(CHUNK_BYTES)) & !1,
             version: watch::channel(0).0,
         })
@@ -107,7 +107,7 @@ impl AudioBuffer {
         self.version.send_modify(|v| *v += 1);
     }
 
-    /// 追加音频。调用方保证长度是偶数(样本对齐)。超过上限时丢掉最早的部分。
+    /// Appends audio. The caller guarantees an even length (sample-aligned). When over the limit, the oldest part is dropped.
     pub(crate) fn push(&self, bytes: &[u8]) {
         debug_assert!(bytes.len() % 2 == 0);
         if bytes.is_empty() {
@@ -128,7 +128,7 @@ impl AudioBuffer {
         self.bump();
     }
 
-    /// 采集收尾:不会再有新音频。重复调用无副作用。
+    /// Capture finishes: no more audio will come. Calling it again has no side effect.
     pub(crate) fn finish(&self) {
         {
             let mut st = self.lock();
@@ -143,18 +143,18 @@ impl AudioBuffer {
         self.lock().ended.is_some()
     }
 
-    /// 缓存里最早的偏移。
+    /// The earliest offset in the buffer.
     pub(crate) fn base(&self) -> u64 {
         self.lock().base
     }
 
-    /// 到目前为止的总字节数(含已被上限丢掉的)。
+    /// Total bytes so far (including those already dropped by the limit).
     pub(crate) fn total(&self) -> u64 {
         let st = self.lock();
         st.base + st.data.len() as u64
     }
 
-    /// 从 `cursor` 起读最多 `max` 字节(取偶数)。`cursor` 早于缓存最早的位置时从最早的位置读。
+    /// Reads up to `max` bytes from `cursor` (rounded to even). If `cursor` is earlier than the earliest position in the buffer, reads from the earliest position.
     pub(crate) fn read(&self, cursor: u64, max: usize) -> Read {
         let st = self.lock();
         let total = st.base + st.data.len() as u64;
@@ -179,10 +179,10 @@ impl AudioBuffer {
 }
 
 // ---------------------------------------------------------------------------
-// 采集
+// Capture
 // ---------------------------------------------------------------------------
 
-/// 一段 s16le 音频的电平:峰值除以满幅再开平方做感知换算,限在 0 到 1(和 `backends/asr` 的电平读者一致)。
+/// Level of an s16le segment: peak divided by full scale, then square-rooted for perceptual scaling, clamped to 0..1 (consistent with the level reader of `backends/asr`).
 pub(crate) fn level_of(chunk: &[u8]) -> f32 {
     let peak = chunk
         .chunks_exact(2)
@@ -192,7 +192,7 @@ pub(crate) fn level_of(chunk: &[u8]) -> f32 {
     (peak as f32 / 32768.0).sqrt().clamp(0.0, 1.0)
 }
 
-/// 采集进程:读它的标准输出进缓冲。丢弃时中止读取任务(子进程随之被杀)。
+/// Capture process: reads its stdout into the buffer. Dropping it aborts the read task (the child process is killed with it).
 #[derive(Debug)]
 struct Capture {
     buffer: Arc<AudioBuffer>,
@@ -202,12 +202,12 @@ struct Capture {
 }
 
 impl Capture {
-    /// 起采集进程。起不来(命令不存在等)返回错误说明,不含音频。必须在 tokio 运行时里调用。
+    /// Starts the capture process. If it cannot start (command missing, etc.), returns an error explanation, with no audio. Must be called inside the tokio runtime.
     fn start(config: &AudioConfig) -> Result<Self, String> {
         let (program, args) = config
             .command
             .split_first()
-            .ok_or_else(|| "没有配置采集命令".to_string())?;
+            .ok_or_else(|| "no capture command configured".to_string())?;
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
@@ -215,8 +215,8 @@ impl Capture {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| format!("采集命令起不来:{}", e.kind()))?;
-        let mut stdout = child.stdout.take().ok_or_else(|| "采集命令没有标准输出".to_string())?;
+            .map_err(|e| format!("capture command failed to start: {}", e.kind()))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "capture command has no standard output".to_string())?;
         let buffer = AudioBuffer::new(config.max_bytes);
         let level = Arc::new(AtomicU32::new(0f32.to_bits()));
         let stop = Arc::new(Notify::new());
@@ -224,7 +224,7 @@ impl Capture {
             let (buffer, level, stop) = (buffer.clone(), level.clone(), stop.clone());
             tokio::spawn(async move {
                 let mut buf = vec![0u8; CHUNK_BYTES];
-                // 读到的字节数可能是奇数:多出的一个字节留到下一次,保证推进缓冲的总是整样本。
+                // The number of bytes read may be odd: the extra byte is kept for the next read, so that what is pushed into the buffer is always whole samples.
                 let mut spare: Option<u8> = None;
                 let push_samples = |bytes: &[u8], spare: &mut Option<u8>| {
                     let mut data = Vec::with_capacity(bytes.len() + 1);
@@ -250,7 +250,7 @@ impl Capture {
                     }
                 }
                 if stopped {
-                    // 松开:杀掉采集,把管道里剩下的读完。
+                    // Release: kill the capture and read the rest left in the pipe.
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(DRAIN_LIMIT, async {
                         loop {
@@ -262,8 +262,8 @@ impl Capture {
                     })
                     .await;
                 } else {
-                    // 采集进程自己退出了。不收尾:引擎继续等,松开时再收尾。
-                    eprintln!("pinshuo-gateway: 语音采集进程提前退出");
+                    // The capture process exited by itself. Do not finish: the engine keeps waiting, and it is finished on release.
+                    eprintln!("pinshuo-gateway: speech capture process exited early");
                     stop.notified().await;
                 }
                 level.store(0f32.to_bits(), Ordering::Relaxed);
@@ -287,16 +287,16 @@ impl Drop for Capture {
 }
 
 // ---------------------------------------------------------------------------
-// 推送
+// Push
 // ---------------------------------------------------------------------------
 
-/// 一个引擎的推送任务。丢弃时中止任务。
+/// One engine's push task. Aborts the task when dropped.
 #[derive(Debug)]
 struct Feeder {
-    /// 引擎 id,只用来在日志里说明是哪一路。
+    /// Engine id; used only to say, in logs, which lane this is.
     engine: String,
     task: JoinHandle<()>,
-    /// 任务把 `end` 发出去之后变为真。
+    /// Becomes true once the task has sent `end`.
     end_sent: watch::Receiver<bool>,
 }
 
@@ -306,7 +306,7 @@ impl Drop for Feeder {
     }
 }
 
-/// 处理后端的一条反向消息:返回要拨到的读指针(`replay`),没有则 `None`。
+/// Handles one reverse message from the backend: returns the read pointer to move back to (`replay`), or `None`.
 fn handle_out(out: pinshuo_proto::engine::SpeechAudioOut) -> Option<u64> {
     match out.msg {
         Some(speech_audio_out::Msg::Replay(replay)) => Some(replay.from_offset),
@@ -314,7 +314,7 @@ fn handle_out(out: pinshuo_proto::engine::SpeechAudioOut) -> Option<u64> {
     }
 }
 
-/// 推送任务:打开 `SpeechAudio` 流,把缓冲里的音频按顺序发给后端,处理 `replay`。后端关流或出错时静默结束。
+/// Push task: opens a `SpeechAudio` stream, sends the buffered audio to the backend in order, and handles `replay`. Ends quietly when the backend closes the stream or errors.
 async fn feed(
     buffer: Arc<AudioBuffer>,
     mut client: EngineServiceClient<Channel>,
@@ -336,14 +336,14 @@ async fn feed(
     let mut inbound = match client.speech_audio(ReceiverStream::new(rx)).await {
         Ok(response) => response.into_inner(),
         Err(status) => {
-            eprintln!("pinshuo-gateway: 后端打不开音频流 code={:?}", status.code());
+            eprintln!("pinshuo-gateway: backend could not open audio stream code={:?}", status.code());
             return;
         }
     };
     let mut updates = buffer.subscribe();
     let mut sent_end = false;
     loop {
-        // 先收掉已经到了的 replay,再发数据。
+        // First drain any replay that has already arrived, then send data.
         while let Some(message) = inbound.message().now_or_never() {
             match message {
                 Ok(Some(out)) => {
@@ -351,7 +351,7 @@ async fn feed(
                         cursor = from;
                     }
                 }
-                _ => return, // 后端关了流或出错:不再推送
+                _ => return, // The backend closed the stream or errored: stop pushing
             }
         }
         updates.borrow_and_update();
@@ -380,7 +380,7 @@ async fn feed(
             }
             Read::Pending => {}
         }
-        // 等新音频,或后端的反向消息。
+        // Wait for new audio, or a reverse message from the backend.
         tokio::select! {
             changed = updates.changed() => {
                 if changed.is_err() {
@@ -400,10 +400,10 @@ async fn feed(
 }
 
 // ---------------------------------------------------------------------------
-// 一段语音的音频
+// Audio of one speech segment
 // ---------------------------------------------------------------------------
 
-/// 一段语音的采集加各引擎的推送任务,挂在 `Segment::audio` 上。段结束丢弃它,采集和推送随之终止。
+/// One speech segment's capture plus each engine's push tasks, attached to `Segment::audio`. Dropped when the segment ends, which terminates the capture and pushes.
 #[derive(Debug)]
 pub(crate) struct SegmentAudio {
     capture: Capture,
@@ -411,7 +411,7 @@ pub(crate) struct SegmentAudio {
 }
 
 impl SegmentAudio {
-    /// 开始采集。起不来返回错误说明。必须在按下后端之前调用,这样偏移 0 不会晚于按下。
+    /// Starts capture. If it cannot start, returns an error explanation. Must be called before the press reaches the backend, so that offset 0 is not later than the press.
     pub(crate) fn start(config: &AudioConfig) -> Result<Self, String> {
         Ok(Self {
             capture: Capture::start(config)?,
@@ -419,7 +419,7 @@ impl SegmentAudio {
         })
     }
 
-    /// 给一个引擎开推送任务。在它的 `SpeechPress` 成功之后调用。
+    /// Starts a push task for one engine. Called after its `SpeechPress` succeeds.
     pub(crate) fn attach(&mut self, engine: &str, client: EngineServiceClient<Channel>, session_id: String) {
         let (sent_tx, sent_rx) = watch::channel(false);
         let task = tokio::spawn(feed(self.capture.buffer.clone(), client, session_id, sent_tx));
@@ -430,15 +430,15 @@ impl SegmentAudio {
         });
     }
 
-    /// 当前输入电平,0 到 1。
+    /// Current input level, 0 to 1.
     pub(crate) fn level(&self) -> f32 {
         f32::from_bits(self.capture.level.load(Ordering::Relaxed))
     }
 
-    /// 松开:停止采集,等缓冲收尾,再等每个推送任务把 `end` 发出去。调用方在它返回之后才发 `SpeechRelease`。
-    /// 重复调用无副作用。有上限,不会无限等:推送任务已经结束(后端关了流)的不等。
-    /// 超时或提前结束时照常返回(调用方仍然发松开),但在日志里写明是哪一路、缓冲了多少字节;
-    /// 日志只记引擎 id 和字节数,不含音频内容和识别文字。
+    /// Release: stops capture, waits for the buffer to finish, then waits for each push task to send `end`. The caller sends `SpeechRelease` only after this returns.
+    /// Calling it again has no side effect. It has a limit and will not wait indefinitely: push tasks that have already ended (the backend closed the stream) are not waited for.
+    /// On timeout or early end it still returns normally (the caller still sends release), but logs which lane it was and how many bytes were buffered;
+    /// the log records only engine ids and byte counts, never audio content or recognized text.
     pub(crate) async fn finish(&self) {
         self.capture.stop.notify_one();
         let mut updates = self.capture.buffer.subscribe();
@@ -453,7 +453,7 @@ impl SegmentAudio {
         .is_ok();
         if !drained {
             eprintln!(
-                "pinshuo-gateway: 松开时采集没有在 {} 毫秒内收尾,已缓冲 {} 字节,照常松开",
+                "pinshuo-gateway: capture did not finish within {} ms on release; {} bytes buffered; releasing anyway",
                 (DRAIN_LIMIT * 2).as_millis(),
                 self.capture.buffer.total()
             );
@@ -471,7 +471,7 @@ impl SegmentAudio {
             }
         });
         let _ = tokio::time::timeout(END_SENT_LIMIT, futures_util::future::join_all(waits)).await;
-        // 逐路核对:`end` 没发出去的,要么是等超时了(任务还在),要么是任务提前结束了(后端关了流或出错)。
+        // Check each lane: a push that did not send `end` either timed out (the task is still running), or the task ended early (the backend closed the stream or errored).
         let total = self.capture.buffer.total();
         for feeder in &self.feeders {
             if *feeder.end_sent.borrow() {
@@ -479,12 +479,12 @@ impl SegmentAudio {
             }
             if feeder.task.is_finished() {
                 eprintln!(
-                    "pinshuo-gateway: 引擎 {} 的音频推送在发出 end 之前就结束了(后端关了流或出错),已缓冲 {} 字节,照常松开",
+                    "pinshuo-gateway: audio push for engine {} ended before sending end (backend closed the stream or errored); {} bytes buffered; releasing anyway",
                     feeder.engine, total
                 );
             } else {
                 eprintln!(
-                    "pinshuo-gateway: 引擎 {} 的 end 没有在 {} 毫秒内发出,已缓冲 {} 字节,照常松开",
+                    "pinshuo-gateway: engine {} did not send end within {} ms; {} bytes buffered; releasing anyway",
                     feeder.engine,
                     END_SENT_LIMIT.as_millis(),
                     total
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(b.read(16, 100), Read::Pending);
         b.finish();
         assert_eq!(b.read(16, 100), Read::End { total: 16 });
-        // 收尾之后不再接受新数据。
+        // Accepts no new data after finishing.
         b.push(&pcm(4));
         assert_eq!(b.total(), 16);
     }
@@ -541,13 +541,13 @@ mod tests {
 
     #[test]
     fn the_cap_drops_the_oldest_and_reads_start_from_what_is_left() {
-        // 上限最少是一块(3200 字节),用比它大的数据撑过上限。
+        // The limit is at least one chunk (3200 bytes): fill past it with data larger than that.
         let b = AudioBuffer::new(CHUNK_BYTES);
         b.push(&pcm(CHUNK_BYTES));
         b.push(&pcm(1000));
         assert_eq!(b.total(), CHUNK_BYTES as u64 + 1000);
         assert_eq!(b.base(), 1000);
-        // 要求从 0 重发:从缓存里最早的位置给,offset 比要求的大。
+        // Asked to resend from 0: serve from the earliest position in the buffer, so offset is larger than requested.
         let Read::Chunk { offset, pcm } = b.read(0, 1 << 20) else { panic!() };
         assert_eq!(offset, 1000);
         assert_eq!(pcm.len(), CHUNK_BYTES);
@@ -564,12 +564,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_capture_command_feeds_the_buffer_and_stops_on_request() {
-        // 输出 6400 字节后 exec 成 sleep,保持管道开着,直到被停止。
+        // After writing 6400 bytes, exec into sleep, keeping the pipe open until stopped.
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 6400 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
         };
-        let audio = SegmentAudio::start(&config).expect("sh 在测试环境里存在");
+        let audio = SegmentAudio::start(&config).expect("sh is present in the test environment");
         for _ in 0..100 {
             if audio.capture.buffer.total() >= 6400 {
                 break;

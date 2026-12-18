@@ -1,12 +1,12 @@
-//! 覆盖层端到端:辅助进程跑在真的 Wayland 合成器里(sway 无头,支持 layer-shell),测试用 grim 截整个桌面,
-//! 从像素上量卡片和面板被摆在哪里。覆盖:能力报告、跟随光标(下方、翻到上方、夹进屏幕)、回退位置、第二块屏幕、
-//! 不是普通窗口(不在 sway 的窗口树里、不改变焦点)、收起后消失。
+//! End-to-end overlay tests: the helper runs in a real Wayland compositor (headless sway, with layer-shell support), and the tests use grim to capture the whole desktop,
+//! they measure from pixels where the card and panel are placed. Covers: capability report, following the caret (below, flipped above, clamped to the screen), fallback position, a second screen,
+//! not a normal window (not in sway's window tree, does not change focus), gone after hiding.
 //!
-//! 全部 `#[ignore]`:只有 `tests/run-in-container.sh overlay` 起了 sway 并设好环境之后才跑。
-//! 约定:两块 1280x720 的输出并排,HEADLESS-1 在 (0,0),HEADLESS-2 在 (1280,0),缩放 1,背景纯黑;
-//! 所以 grim 截图的像素坐标就是全局逻辑坐标。卡片和语音胶囊的底色不是黑色(卡片 #2b2d31 或浅色,胶囊 #17191d),
-//! 阴影是黑色半透明、叠在黑背景上还是黑的,所以取"非黑像素"的包围盒就是卡片或胶囊的矩形。
-//! 字号固定为 20 像素(appearance_message),卡片高度因此是确定的(见 CARD_H)。
+//! All `#[ignore]`: they only run after `tests/run-in-container.sh overlay` has started sway and set up the environment.
+//! Convention: two 1280x720 outputs side by side, HEADLESS-1 at (0,0), HEADLESS-2 at (1280,0), scale 1, pure black background;
+//! so grim pixel coordinates are global logical coordinates. The card and voice capsule backgrounds are not black (card #2b2d31 or light, capsule #17191d),
+//! the shadow is semi-transparent black, which is still black over the black background, so the bounding box of the "non-black pixels" is the card or capsule rectangle.
+//! The font size is fixed at 20 px (appearance_message), so the card height is fixed (see CARD_H).
 
 use std::process::{Child, Command, Stdio};
 
@@ -18,7 +18,7 @@ use pinshuo_proto::ui::{
 
 use super::*;
 
-/// 截图:整个桌面(两块输出)。
+/// Screenshot: the whole desktop (both outputs).
 pub(crate) struct Shot {
     width: usize,
     pixels: Vec<u8>, // RGBA
@@ -27,11 +27,11 @@ pub(crate) struct Shot {
 
 impl Shot {
     pub(crate) fn take() -> Shot {
-        let out = Command::new("grim").arg("-").output().expect("无法运行 grim");
-        assert!(out.status.success(), "grim 失败：{}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("grim").arg("-").output().expect("cannot run grim");
+        assert!(out.status.success(), "grim failed: {}", String::from_utf8_lossy(&out.stderr));
         let mut decoder = png::Decoder::new(std::io::Cursor::new(out.stdout));
         decoder.set_transformations(png::Transformations::EXPAND);
-        let mut reader = decoder.read_info().expect("grim 的输出不是 PNG");
+        let mut reader = decoder.read_info().expect("grim output is not PNG");
         let mut buf = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!(info.bit_depth, png::BitDepth::Eight);
@@ -43,7 +43,7 @@ impl Shot {
         Shot { width: info.width as usize, height: info.height as usize, pixels }
     }
 
-    /// 非黑像素(任一通道大于 0x10)的包围盒 (x0, y0, x1, y1),x1、y1 为最后一个这样的像素的坐标(含)。
+    /// bounding box (x0, y0, x1, y1) of non-black pixels (any channel above 0x10); x1 and y1 are the coordinates (inclusive) of the last such pixel.
     pub(crate) fn bright_box(&self) -> Option<(usize, usize, usize, usize)> {
         let mut found: Option<(usize, usize, usize, usize)> = None;
         for y in 0..self.height {
@@ -62,23 +62,23 @@ impl Shot {
 }
 
 pub(crate) fn sway_json(what: &str) -> String {
-    let out = Command::new("swaymsg").args(["-t", what, "-r"]).output().expect("无法运行 swaymsg");
-    assert!(out.status.success(), "swaymsg {what} 失败");
+    let out = Command::new("swaymsg").args(["-t", what, "-r"]).output().expect("cannot run swaymsg");
+    assert!(out.status.success(), "swaymsg {what} failed");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// 固定字号,卡片尺寸才确定。
+/// The font size is fixed so the card size is known.
 const FONT_PX: u32 = 20;
-/// card_scene 在 20 像素字号下的卡片高度:8 + 累计行 38 + 预编辑 30 + 间隔 6 + 3 行(3×40+2×2) + 页脚 26 + 8。
+/// card_scene card height at 20 px font: 8 + running line 38 + pre-edit 30 + gap 6 + 3 rows (3×40+2×2) + footer 26 + 8.
 const CARD_H: i64 = 240;
-/// 窗口里留给卡片的最大高度(cardMaxH):16 + 累计行 2×30 + 间隔 8 + 预编辑 30 + 间隔 6 + 5 行(5×40+4×2) + 页脚 26(候选没有换行时;换行时每多一行加 27)。
-/// 摆放和上下翻转都按它算,不随当前有几行变;卡片在光标上方时贴着窗口下沿。
+/// maximum card height reserved in the window (cardMaxH): 16 + running lines 2×30 + gap 8 + pre-edit 30 + gap 6 + 5 rows (5×40+4×2) + footer 26 (when candidates do not wrap; each extra wrapped line adds 27).
+/// Placement and up/down flipping both use it and do not depend on the current row count; when the card is above the caret it sits against the window's bottom edge.
 const CARD_MAX_H: i64 = 354;
-/// 卡片宽度的范围(240 到 560)。
+/// Card width range (240 to 560).
 const CARD_W: std::ops::RangeInclusive<usize> = 240..=560;
-/// 窗口比卡片四周各大这么多(阴影),X11 里窗口原点 = 卡片原点 - 它。
+/// The window is this much larger than the card on each side (shadow); on X11 the window origin = card origin minus this.
 const SHADOW: i64 = 14;
-/// 光标左缘到卡片左缘的距离(卡片在光标左 6 像素)。
+/// Distance from the caret's left edge to the card's left edge (the card is 6 px left of the caret).
 const LEFT_OF_CARET: i64 = 6;
 
 fn placement_message(x: f32, y: f32, w: f32, h: f32) -> FrontendMessage {
@@ -110,17 +110,17 @@ fn voice_scene(seq: u64) -> Scene {
     }
 }
 
-/// 等动画落定、合成器出帧。
+/// Wait for the animation to settle and the compositor to draw a frame.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
 }
 
 fn near(actual: usize, expected: i64, what: &str) {
     let diff = (actual as i64 - expected).abs();
-    assert!(diff <= 2, "{what}: 期望约 {expected}，实际 {actual}");
+    assert!(diff <= 2, "{what}: expected about {expected}, got {actual}");
 }
 
-/// 起辅助进程、握手、发一个 Placement(可选)和一个 Scene,等 SHOWN。
+/// Start the helper, handshake, send a Placement (optional) and a Scene, wait for SHOWN.
 async fn show(
     helper: &Helper,
     placement: Option<FrontendMessage>,
@@ -144,31 +144,31 @@ async fn show(
 async fn expect_hello_overlay(inbound: &mut Streaming<HelperMessage>) {
     match recv(inbound).await {
         helper_message::Message::Hello(h) => {
-            let f = h.features.expect("Hello 缺 features");
-            assert!(f.overlay, "在 layer-shell 合成器里辅助进程必须报告 overlay=true");
-            assert!(f.caret_follow, "在 layer-shell 合成器里辅助进程必须报告 caret_follow=true");
-            assert!(f.mouse_pick, "选择卡可以用鼠标点选，mouse_pick 为真（候选卡仍然是点击穿透的）");
+            let f = h.features.expect("Hello is missing features");
+            assert!(f.overlay, "the helper must report overlay=true in a layer-shell compositor");
+            assert!(f.caret_follow, "the helper must report caret_follow=true in a layer-shell compositor");
+            assert!(f.mouse_pick, "the choice card can be picked with the mouse, so mouse_pick is true (the candidate card still passes clicks through)");
         }
-        other => panic!("期望 HelperHello，收到 {other:?}"),
+        other => panic!("expected HelperHello, got {other:?}"),
     }
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_goes_below_the_caret_and_disappears_when_hidden() {
     let helper = Helper::spawn("overlay-below").await;
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), card_scene(1)).await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(x0, 400 - LEFT_OF_CARET, "卡片左缘在光标左缘左 6 像素");
-    near(y0, 326, "卡片在光标下方留 6 像素空隙（光标底 320）");
-    assert!(CARD_W.contains(&(x1 + 1 - x0)), "卡片宽度 {} 不在 240 到 560 之间", x1 + 1 - x0);
-    near(y1 + 1 - y0, CARD_H, "卡片高度");
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    near(x0, 400 - LEFT_OF_CARET, "card left edge is 6 px left of the caret's left edge");
+    near(y0, 326, "card sits 6 px below the caret (caret bottom 320)");
+    assert!(CARD_W.contains(&(x1 + 1 - x0)), "card width {} is not between 240 and 560", x1 + 1 - x0);
+    near(y1 + 1 - y0, CARD_H, "card height");
 
-    // 收起:立刻离场,屏幕上不再有卡片。
+    // Hide: leave immediately, no card left on screen.
     tx.send(scene_message(Scene { seq: 2, exit: ExitStyle::Immediate as i32, ..Default::default() })).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Hidden as i32);
     settle().await;
-    assert!(Shot::take().bright_box().is_none(), "收起后屏幕上还有亮像素");
+    assert!(Shot::take().bright_box().is_none(), "bright pixels still on screen after hiding");
 }
 
 fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_text: &str) -> Scene {
@@ -196,9 +196,9 @@ fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_
     }
 }
 
-/// 快速连续打字时候选卡片保持最近窗口内的最大高度,停手后再收起;词间只剩累计行时晚 0.7 秒才收起。
+/// while typing fast, the candidate card keeps the largest height within the recent window and hides after typing stops; when only the running line is left between words it hides 0.7 s later.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
     let helper = Helper::spawn("overlay-hold").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
@@ -206,23 +206,23 @@ async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
     tx.send(appearance_message(PanelPosition::Unspecified)).await.unwrap();
     tx.send(placement_message(400.0, 300.0, 2.0, 20.0)).await.unwrap();
 
-    // 连发 5 → 3 → 5 → 2 个候选(间隔 50ms):最后一个 Scene 只有 2 个候选且无页脚,
-    // 但还在 900ms 保持窗口内,卡片应维持 5 行 + 页脚的高度(324)。
+    // burst of 5 → 3 → 5 → 2 candidates (50 ms apart): the last Scene has only 2 candidates and no footer,
+    // but it is still within the 900 ms hold window, so the card should keep the height of 5 rows + footer (324).
     for (seq, pre, count, pages) in [(1, "n", 5, 2), (2, "ni", 3, 1), (3, "nih", 5, 2), (4, "niha", 2, 1)] {
         tx.send(scene_message(typed_card_scene(seq, pre, count, pages, "今天"))).await.unwrap();
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(450)).await; // 距首键 ~600ms:入场已落定,仍在首个 900ms 窗口内
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(y1 + 1 - y0, 324, "快速连击中卡片应保持 5 行 + 页脚高度");
+    tokio::time::sleep(Duration::from_millis(450)).await; // ~600 ms after the first key: entrance has settled, still inside the first 900 ms window
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    near(y1 + 1 - y0, 324, "during rapid typing the card should keep 5 rows + footer height");
 
-    // 停手 2.1 秒(两个 900ms 窗口 + 260ms 动画):卡片应收到 2 行高度(172)。
+    // stop for 2.1 s (two 900 ms windows + 260 ms animation): the card should shrink to 2 rows (172).
     tokio::time::sleep(Duration::from_millis(2100)).await;
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("停手后卡片仍在屏幕上");
-    near(y1 + 1 - y0, 172, "停手后卡片应收起至 2 行高度");
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("card still on screen after stopping");
+    near(y1 + 1 - y0, 172, "card should shrink to 2 rows after stopping");
 
-    // 词与词之间只剩累计行:250ms 时(< 700ms)高度不变,再等 900ms 后才缩成只剩累计行(46)。
+    // between words only the running line is left: at 250 ms (< 700 ms) the height is unchanged; after another 900 ms it shrinks to the running line only (46).
     tx.send(scene_message(Scene {
         seq: 5,
         card: Some(CandidateCard {
@@ -239,69 +239,69 @@ async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
     .unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     tokio::time::sleep(Duration::from_millis(250)).await;
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("词间停留时卡片仍在");
-    near(y1 + 1 - y0, 172, "词间 0.7 秒内卡片几何应保持不变");
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("card still shown while pausing between words");
+    near(y1 + 1 - y0, 172, "card geometry should not change within 0.7 s between words");
 
     tokio::time::sleep(Duration::from_millis(900)).await;
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("词间收起后累计行仍在");
-    near(y1 + 1 - y0, 46, "词间 0.7 秒后卡片应缩为只剩累计行");
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("running line still shown after hiding between words");
+    near(y1 + 1 - y0, 46, "card should shrink to the running line only 0.7 s after a pause");
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_flips_above_the_caret_near_the_bottom() {
     let helper = Helper::spawn("overlay-flip").await;
     let _keep = show(&helper, Some(placement_message(400.0, 690.0, 2.0, 20.0)), None, card_scene(1)).await;
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(y1 + 1, 684, "下方放不下：卡片底缘在光标顶（690）上方 6 像素");
-    assert!(y0 < 690, "卡片没有翻到光标上方");
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    near(y1 + 1, 684, "no room below: card bottom edge is 6 px above the caret top (690)");
+    assert!(y0 < 690, "card did not flip above the caret");
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_is_clamped_into_the_screen() {
     let helper = Helper::spawn("overlay-clamp").await;
     let _keep = show(&helper, Some(placement_message(1270.0, 300.0, 2.0, 20.0)), None, card_scene(1)).await;
-    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    // 光标在第一块屏幕的右缘:卡片被夹到屏幕里,右缘离屏幕右缘留 8 像素(第二块屏幕从 1280 开始,卡片不能跨过去)。
-    assert!(x1 < 1280, "卡片越过了屏幕右缘（右缘 {x1}）");
-    near(x1 + 1, 1280 - 8, "卡片右缘离屏幕右缘 8 像素");
-    assert!(CARD_W.contains(&(x1 + 1 - x0)), "卡片宽度 {} 不在 240 到 560 之间", x1 + 1 - x0);
+    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("no card on screen");
+    // caret at the right edge of the first screen: the card is clamped inside the screen, leaving 8 px to the screen's right edge (the second screen starts at 1280, so the card must not cross it).
+    assert!(x1 < 1280, "card went past the screen's right edge (right edge {x1})");
+    near(x1 + 1, 1280 - 8, "card right edge is 8 px from the screen's right edge");
+    assert!(CARD_W.contains(&(x1 + 1 - x0)), "card width {} is not between 240 and 560", x1 + 1 - x0);
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_follows_the_caret_onto_the_second_screen() {
     let helper = Helper::spawn("overlay-second").await;
     let _keep = show(&helper, Some(placement_message(1380.0, 200.0, 2.0, 20.0)), None, card_scene(1)).await;
-    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(x0, 1380 - LEFT_OF_CARET, "第二块屏幕上卡片左缘在光标左缘左 6 像素");
-    near(y0, 226, "第二块屏幕上卡片在光标下方");
+    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("no card on screen");
+    near(x0, 1380 - LEFT_OF_CARET, "on the second screen, card left edge is 6 px left of the caret's left edge");
+    near(y0, 226, "on the second screen, card is below the caret");
 }
 
-/// 同一个窗口从一块屏幕换到另一块再换回来(窗口要换 layer-shell 的输出):每次都要落在光标那里。
+/// the same window moves from one screen to the other and back (the window has to switch layer-shell outputs): each time it must land at the caret.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_card_moves_between_screens_without_being_hidden() {
     let helper = Helper::spawn("overlay-switch").await;
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), None, card_scene(1)).await;
-    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(x0, 394, "第一块屏幕");
-    near(y0, 326, "第一块屏幕");
+    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("no card on screen");
+    near(x0, 394, "first screen");
+    near(y0, 326, "first screen");
     let mut seq = 2;
-    for (cx, cy, want_x, want_y, what) in [(1380.0, 200.0, 1374, 226, "换到第二块"), (500.0, 100.0, 494, 126, "换回第一块")] {
+    for (cx, cy, want_x, want_y, what) in [(1380.0, 200.0, 1374, 226, "switch to second"), (500.0, 100.0, 494, 126, "switch back to first")] {
         tx.send(placement_message(cx, cy, 2.0, 20.0)).await.unwrap();
         tx.send(scene_message(card_scene(seq))).await.unwrap();
         seq += 1;
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
-        let (x0, y0, _x1, _y1) = Shot::take().bright_box().unwrap_or_else(|| panic!("{what}：屏幕上没有卡片"));
-        near(x0, want_x, &format!("{what}：卡片左缘"));
-        near(y0, want_y, &format!("{what}：卡片上沿"));
+        let (x0, y0, _x1, _y1) = Shot::take().bright_box().unwrap_or_else(|| panic!("{what}: no card on screen"));
+        near(x0, want_x, &format!("{what}: card left edge"));
+        near(y0, want_y, &format!("{what}: card top edge"));
     }
 }
 
-/// 没有光标、只指定输出:语音面板放在那块屏幕上。
+/// no caret, only an output specified: the voice panel goes on that screen.
 fn output_only_message(name: &str) -> FrontendMessage {
     FrontendMessage {
         message: Some(frontend_message::Message::Placement(Placement { caret_known: false, caret: None, output_name: name.into() })),
@@ -309,19 +309,19 @@ fn output_only_message(name: &str) -> FrontendMessage {
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_voice_panel_uses_the_fallback_position() {
     let helper = Helper::spawn("overlay-voice").await;
-    // 没有光标也没指定输出:居中于某一块屏幕(Wayland 上"主屏幕"由合成器决定,这里不假设是哪块),默认上中:
-    // 胶囊(高 52)的上沿在屏幕高度 12% 处(720 的 12% 是 86,不小于 36),向下生长。
+    // no caret and no output specified: centered on one of the screens (on Wayland the "primary screen" is decided by the compositor, so this does not assume which one), default is upper-middle:
+    // the capsule (height 52) top edge is at 12% of the screen height (12% of 720 is 86, not less than 36), growing downward.
     let (tx, mut inbound) = show(&helper, None, None, voice_scene(1)).await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no voice panel on screen");
     let cx = (x0 + x1 + 1) / 2;
-    assert!(cx.abs_diff(640) <= 2 || cx.abs_diff(1920) <= 2, "面板没有水平居中于任何一块屏幕（中心 {cx}）");
-    near(y0, 86, "默认位置：上中，胶囊上沿在屏幕高度的 12% 处");
-    near(y1 + 1 - y0, 52, "语音胶囊的高度");
+    assert!(cx.abs_diff(640) <= 2 || cx.abs_diff(1920) <= 2, "panel is not horizontally centered on either screen (center {cx})");
+    near(y0, 86, "default position: upper-middle, capsule top edge at 12% of the screen height");
+    near(y1 + 1 - y0, 52, "voice capsule height");
 
-    // 指定输出:面板必须在指定的那块屏幕上,无论主屏幕是哪块。
+    // specified output: the panel must be on that screen, whichever one is primary.
     let mut seq = 2;
     for (name, center) in [("HEADLESS-1", 640), ("HEADLESS-2", 1920)] {
         tx.send(output_only_message(name)).await.unwrap();
@@ -329,76 +329,76 @@ async fn overlay_voice_panel_uses_the_fallback_position() {
         seq += 1;
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
-        let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-        near((x0 + x1 + 1) / 2, center, &format!("指定输出 {name}：面板居中于它"));
+        let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("no voice panel on screen");
+        near((x0 + x1 + 1) / 2, center, &format!("specified output {name}: panel is centered on it"));
     }
 
-    // 用户选了中:胶囊居中;选了下中:胶囊下沿离屏幕下沿 36 像素,向上生长。
-    for (position, what) in [(PanelPosition::Middle, "中"), (PanelPosition::LowerMiddle, "下中")] {
+    // user chose middle: capsule centered; chose lower-middle: capsule bottom edge 36 px above the screen bottom, growing upward.
+    for (position, what) in [(PanelPosition::Middle, "middle"), (PanelPosition::LowerMiddle, "lower-middle")] {
         tx.send(appearance_message(position)).await.unwrap();
         tx.send(scene_message(voice_scene(seq))).await.unwrap();
         seq += 1;
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
-        let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
+        let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("no voice panel on screen");
         match position {
             PanelPosition::Middle => near((y0 + y1 + 1) / 2, 360, &format!("{what}")),
-            _ => near(y1 + 1, 720 - 36, &format!("{what}：下沿离屏幕下沿 36 像素")),
+            _ => near(y1 + 1, 720 - 36, &format!("{what}: bottom edge is 36 px from the screen bottom")),
         }
     }
 }
 
-/// 屏幕偏好:语音面板放在偏好的那块屏上(来自环境变量或配置文件),压过前端报告的输出;偏好的屏幕没连着时回到原来的选法。
+/// screen preference: the voice panel goes on the preferred screen (from an env var or the config file), overriding the output reported by the frontend; when the preferred screen is not connected, fall back to the original choice.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_voice_panel_follows_the_screen_preference() {
-    // 环境变量:偏好第二块,前端说第一块。
+    // env var: prefers the second output, the frontend says the first.
     let helper = Helper::spawn_with_env("overlay-screen-env", &[("PINSHUO_VOICE_SCREENS", "HEADLESS-2")]).await;
     let (tx, inbound) = show(&helper, Some(output_only_message("HEADLESS-1")), None, voice_scene(1)).await;
-    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-    near((x0 + x1 + 1) / 2, 1920, "偏好 HEADLESS-2 压过前端报告的 HEADLESS-1");
+    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("no voice panel on screen");
+    near((x0 + x1 + 1) / 2, 1920, "preferred HEADLESS-2 overrides the HEADLESS-1 reported by the frontend");
     drop((tx, inbound));
     drop(helper);
 
-    // 配置文件(同样的名字),环境变量没设;第一项没连着,取第二项。
+    // config file (same names), env var not set; the first entry is not connected, so take the second.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("pinshuo")).unwrap();
     std::fs::write(dir.path().join("pinshuo/voice-screen"), "HEADLESS-9, HEADLESS-2\n").unwrap();
     let helper = Helper::spawn_with_env("overlay-screen-file", &[("XDG_CONFIG_HOME", dir.path().to_str().unwrap())]).await;
     let (tx, inbound) = show(&helper, Some(output_only_message("HEADLESS-1")), None, voice_scene(1)).await;
-    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-    near((x0 + x1 + 1) / 2, 1920, "配置文件里第一个连着的屏幕");
+    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("no voice panel on screen");
+    near((x0 + x1 + 1) / 2, 1920, "first connected screen in the config file");
     drop((tx, inbound));
     drop(helper);
 
-    // 偏好的屏幕都没连着:回到前端报告的输出。
+    // none of the preferred screens are connected: fall back to the output reported by the frontend.
     let helper = Helper::spawn_with_env("overlay-screen-missing", &[("PINSHUO_VOICE_SCREENS", "HEADLESS-9")]).await;
     let (_tx, _inbound) = show(&helper, Some(output_only_message("HEADLESS-1")), None, voice_scene(1)).await;
-    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("屏幕上没有语音面板");
-    near((x0 + x1 + 1) / 2, 640, "偏好的屏幕没连着，用前端报告的 HEADLESS-1");
+    let (x0, _y0, x1, _y1) = Shot::take().bright_box().expect("no voice panel on screen");
+    near((x0 + x1 + 1) / 2, 640, "preferred screen not connected, using HEADLESS-1 as reported by the frontend");
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_is_a_layer_surface_and_does_not_touch_focus() {
     let helper = Helper::spawn("overlay-focus").await;
     let before = sway_json("get_seats");
     let _keep = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), None, card_scene(1)).await;
-    assert!(Shot::take().bright_box().is_some(), "卡片没有显示");
-    // 普通窗口(xdg-toplevel)会出现在 sway 的窗口树里;layer-shell 的表面不会。
+    assert!(Shot::take().bright_box().is_some(), "card was not shown");
+    // a normal window (xdg-toplevel) shows up in sway's window tree; a layer-shell surface does not.
     let tree = sway_json("get_tree");
-    assert!(!tree.contains("pinshuo"), "辅助进程的窗口出现在窗口树里：它不是覆盖层");
-    // 焦点没有变:座位的聚焦状态与显示前一致。
-    assert_eq!(sway_json("get_seats"), before, "显示卡片改变了座位的焦点状态");
+    assert!(!tree.contains("pinshuo"), "the helper's window appears in the window tree: it is not an overlay");
+    // focus unchanged: the seat's focus state matches the state before showing.
+    assert_eq!(sway_json("get_seats"), before, "showing the card changed the seat's focus state");
 }
 
 fn toolbar_message(active: bool) -> FrontendMessage {
     FrontendMessage { message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active, ..Default::default() })) }
 }
 
-/// 悬浮工具栏:没存过位置时在某块屏幕的右下(距右 48、距底 140),胶囊高 52;它是 layer-shell 表面,不进窗口树;撤回后消失。
+/// floating toolbar: with no saved position it sits at the bottom-right of a screen (48 px from the right, 140 px from the bottom), capsule height 52; it is a layer-shell surface and not in the window tree; it disappears when withdrawn.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_toolbar_sits_bottom_right_and_is_a_layer_surface() {
     let cfg = tempfile::tempdir().unwrap();
     let helper = Helper::spawn_with_env("overlay-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", "")]).await;
@@ -406,31 +406,31 @@ async fn overlay_toolbar_sits_bottom_right_and_is_a_layer_surface() {
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_overlay(&mut inbound).await;
     tx.send(toolbar_message(true)).await.unwrap();
-    // 工具栏不是场景,没有 SceneResult;等它出现(淡入、合成器出帧)。
+    // the toolbar is not a scene and has no SceneResult; wait for it to appear (fade-in, compositor frame).
     settle().await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no toolbar on screen");
     let right = x1 + 1;
     let bottom = y1 + 1;
-    // 两块 1280 宽的屏幕:不假设哪块,只要右缘在其中一块的右缘左 48 像素。
+    // two 1280-wide screens: does not assume which one; only that the right edge is 48 px left of one screen's right edge.
     let screen_right = if right <= 1280 { 1280 } else { 2560 };
-    near(right, screen_right - 48, "胶囊右缘离屏幕右缘 48 像素");
-    near(bottom, 720 - 140, "胶囊下沿离屏幕下沿 140 像素");
-    near(y1 + 1 - y0, 52, "胶囊高度");
-    assert!(x1 + 1 - x0 > 150, "胶囊宽度 {} 太窄，不像带名字的胶囊", x1 + 1 - x0);
+    near(right, screen_right - 48, "capsule right edge is 48 px from the screen's right edge");
+    near(bottom, 720 - 140, "capsule bottom edge is 140 px from the screen bottom");
+    near(y1 + 1 - y0, 52, "capsule height");
+    assert!(x1 + 1 - x0 > 150, "capsule width {} is too narrow for a capsule with a name", x1 + 1 - x0);
 
-    assert!(!sway_json("get_tree").contains("pinshuo"), "工具栏出现在窗口树里：它不是覆盖层");
-    assert_eq!(sway_json("get_seats"), before, "显示工具栏改变了座位的焦点状态");
+    assert!(!sway_json("get_tree").contains("pinshuo"), "toolbar appears in the window tree: it is not an overlay");
+    assert_eq!(sway_json("get_seats"), before, "showing the toolbar changed the seat's focus state");
 
-    // 撤回:胶囊稍后消失(有一小段宽限防闪烁)。
+    // withdraw: the capsule disappears shortly after (a short grace period prevents flicker).
     tx.send(toolbar_message(false)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     settle().await;
-    assert!(Shot::take().bright_box().is_none(), "撤回后屏幕上还有工具栏");
+    assert!(Shot::take().bright_box().is_none(), "toolbar still on screen after withdrawal");
 }
 
-/// 位置文件:`<屏幕> <左> <上>`,工具栏落在那块屏幕的那个位置。
+/// position file: `<screen> <left> <top>`; the toolbar lands at that position on that screen.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_toolbar_goes_where_the_position_file_says() {
     let cfg = tempfile::tempdir().unwrap();
     let pos = cfg.path().join("pos");
@@ -440,13 +440,13 @@ async fn overlay_toolbar_goes_where_the_position_file_says() {
     expect_hello_overlay(&mut inbound).await;
     tx.send(toolbar_message(true)).await.unwrap();
     settle().await;
-    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
-    near(x0, 1280 + 100, "第二块屏幕上，左缘 100");
-    near(y0, 200, "上沿 200");
+    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("no toolbar on screen");
+    near(x0, 1280 + 100, "on the second screen, left edge 100");
+    near(y0, 200, "top edge 200");
 }
 
-/// 常驻的虚拟指针(tests/vptr,经 wlr-virtual-pointer):无头 sway 没有输入设备,要它让座位有指针能力。
-/// 命令:`abs <x> <y>`(全局布局坐标,布局 2560x720)、`down`、`up`。
+/// resident virtual pointer (tests/vptr, via wlr-virtual-pointer): headless sway has no input devices, so it gives the seat pointer capability.
+/// commands: `abs <x> <y>` (global layout coordinates, layout 2560x720), `down`, `up`.
 pub(crate) struct VirtualPointer {
     child: Child,
 }
@@ -454,11 +454,11 @@ pub(crate) struct VirtualPointer {
 impl VirtualPointer {
     pub(crate) fn start() -> VirtualPointer {
         use std::io::BufRead;
-        let program = std::env::var("PINSHUO_TEST_VPTR").expect("没有 PINSHUO_TEST_VPTR：请用 run-in-container.sh overlay 跑");
-        let mut child = Command::new(program).args(["2560", "720"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("无法启动虚拟指针");
+        let program = std::env::var("PINSHUO_TEST_VPTR").expect("PINSHUO_TEST_VPTR is not set: run it via run-in-container.sh overlay");
+        let mut child = Command::new(program).args(["2560", "720"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("cannot start the virtual pointer");
         let mut line = String::new();
         std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), "ready", "虚拟指针没有就绪");
+        assert_eq!(line.trim(), "ready", "virtual pointer is not ready");
         VirtualPointer { child }
     }
 
@@ -475,7 +475,7 @@ impl VirtualPointer {
 
     pub(crate) async fn click(&mut self, x: usize, y: usize) {
         self.move_to(x, y);
-        tokio::time::sleep(Duration::from_millis(150)).await; // 让客户端先收到 enter
+        tokio::time::sleep(Duration::from_millis(150)).await; // let the client receive enter first
         self.send("down");
         tokio::time::sleep(Duration::from_millis(60)).await;
         self.send("up");
@@ -498,30 +498,30 @@ pub(crate) async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    panic!("等了 10 秒仍然没有：{what}");
+    panic!("still not after waiting 10 seconds: {what}");
 }
 
-/// 前端发 OpenSettings:设置窗口真的出现在合成器的窗口树里,标题是“拼说设置”;再发一次(窗口已开)不会多开一个。
+/// the frontend sends OpenSettings: the settings window really appears in the compositor's window tree with the title “拼说设置”; sending it again (window already open) does not open a second one.
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_open_settings_shows_the_settings_window() {
     let cfg = tempfile::tempdir().unwrap();
     let helper = Helper::spawn_with_env("overlay-settings", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap())]).await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     expect_hello_overlay(&mut inbound).await;
-    assert!(!sway_json("get_tree").contains(SETTINGS_TITLE), "还没请求就有设置窗口");
+    assert!(!sway_json("get_tree").contains(SETTINGS_TITLE), "settings window exists before any request");
     let open = |page: &str| FrontendMessage { message: Some(frontend_message::Message::OpenSettings(pinshuo_proto::ui::OpenSettings { page: page.into() })) };
     tx.send(open("toolbar")).await.unwrap();
-    wait_until("设置窗口出现在窗口树里", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
+    wait_until("settings window appears in the window tree", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
     tx.send(open("voice")).await.unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(sway_json("get_tree").matches(SETTINGS_TITLE).count(), 1, "再次请求时设置窗口被多开了");
+    assert_eq!(sway_json("get_tree").matches(SETTINGS_TITLE).count(), 1, "settings window was opened twice on a repeated request");
 }
 
-/// 真的指针:点齿轮打开设置窗口;点关闭钮收起工具栏并把开关写成 off。拖动不在这里测:sway 在按住期间用按下时的表面位置
-/// 算指针的表面坐标(表面移动了坐标也不跟着变),跟 KWin、X11 不同,所以拖动用 X11 里的 xdotool 测(`x11_toolbar_*`)。
+/// real pointer: click the gear to open the settings window; click the close button to hide the toolbar and write the switch as off. Dragging is not tested here: sway uses the surface position at press time while the button is held
+/// to compute the pointer's surface coordinates (they do not follow when the surface moves), unlike KWin and X11, so dragging is tested with xdotool on X11 (`x11_toolbar_*`).
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_toolbar_buttons_work_with_a_real_pointer() {
     let cfg = tempfile::tempdir().unwrap();
     let helper = Helper::spawn_with_env("overlay-toolbar-click", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", "")]).await;
@@ -530,25 +530,25 @@ async fn overlay_toolbar_buttons_work_with_a_real_pointer() {
     expect_hello_overlay(&mut inbound).await;
     tx.send(toolbar_message(true)).await.unwrap();
     settle().await;
-    let (_x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有工具栏");
+    let (_x0, y0, x1, y1) = Shot::take().bright_box().expect("no toolbar on screen");
 
-    // 点齿轮(胶囊右缘内 59 像素):打开设置窗口。
+    // click the gear (59 px inside the capsule's right edge): open the settings window.
     let (right, cy) = (x1 + 1, (y0 + y1 + 1) / 2);
     pointer.click(right - 59, cy).await;
-    wait_until("点齿轮后设置窗口出现", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
+    wait_until("settings window appears after clicking the gear", || sway_json("get_tree").contains(SETTINGS_TITLE)).await;
 
-    // 点关闭钮(右缘内 23 像素):开关写成 off,工具栏收起。
+    // click the close button (23 px inside the right edge): switch written as off, toolbar hides.
     pointer.click(right - 23, cy).await;
-    wait_until("点关闭钮后开关写成 off", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
+    wait_until("switch written as off after clicking the close button", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
 }
 
 // ---------------------------------------------------------------------------
-// Wayland + KWin:辅助进程装一个 KWin 脚本,脚本把系统候选窗的位置报给它,卡片摆在那里。
-// 这里用一个私有的会话总线和一个假的 KWin(只有 org.kde.kwin.Scripting 的三个方法),由测试扮演脚本:
-// 调辅助进程的 org.pinshuo.Ui /caret Locate。真的 KWin 里的脚本行为要在真实会话里验证(real-desktop.sh)。
+// Wayland + KWin: the helper installs a KWin script, which reports the system candidate window position to it; the card is placed there.
+// here a private session bus and a fake KWin (only the three org.kde.kwin.Scripting methods) are used, with the test playing the script:
+// call the helper's org.pinshuo.Ui /caret Locate. The real KWin script behavior must be verified in a real session (real-desktop.sh).
 // ---------------------------------------------------------------------------
 
-/// 私有会话总线。Drop 时关掉。
+/// Private session bus. Shut down on Drop.
 struct PrivateBus {
     child: Child,
     address: String,
@@ -560,11 +560,11 @@ impl PrivateBus {
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn()
-            .expect("无法运行 dbus-daemon（容器镜像里要装 dbus-daemon）");
+            .expect("cannot run dbus-daemon (the container image must install dbus-daemon)");
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
         let address = line.trim().to_string();
-        assert!(!address.is_empty(), "dbus-daemon 没有给出地址");
+        assert!(!address.is_empty(), "dbus-daemon did not give an address");
         PrivateBus { child, address }
     }
 }
@@ -576,7 +576,7 @@ impl Drop for PrivateBus {
     }
 }
 
-/// 假的 KWin 脚本接口:记下被调用的方法。
+/// fake KWin script interface: records the methods called.
 struct FakeScripting {
     calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -585,10 +585,10 @@ struct FakeScripting {
 impl FakeScripting {
     #[zbus(name = "loadScript")]
     async fn load_script(&self, path: &str, name: &str) -> i32 {
-        // 辅助进程写出来的脚本必须真的在那里,并且是给本进程用的。
+        // the script the helper wrote must really be there, and be for this process.
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let ok = text.contains("org.pinshuo.Ui") && text.contains("/caret");
-        self.calls.lock().unwrap().push(format!("load:{name}:{ok}"));
+        self.calls.lock().unwrap().push(format!("load: {name}:{ok}"));
         1
     }
     #[zbus(name = "start")]
@@ -597,12 +597,12 @@ impl FakeScripting {
     }
     #[zbus(name = "unloadScript")]
     async fn unload_script(&self, name: &str) -> bool {
-        self.calls.lock().unwrap().push(format!("unload:{name}"));
+        self.calls.lock().unwrap().push(format!("unload: {name}"));
         true
     }
 }
 
-/// 扮演 KWin 脚本:报告系统候选窗的位置,返回辅助进程是否要把系统候选窗藏起来(它是否要显示卡片)。
+/// plays the KWin script: reports the system candidate window position, and returns whether the helper wants the system candidate window hidden (whether it should show the card).
 async fn report_popup(conn: &zbus::Connection, x: f64, y: f64, w: f64, h: f64) -> bool {
     let json = format!(
         r#"{{"x":{x},"y":{y},"w":{w},"h":{h},"out":{{"name":"HEADLESS-1","x":0,"y":0,"w":1280,"h":720}}}}"#
@@ -610,12 +610,12 @@ async fn report_popup(conn: &zbus::Connection, x: f64, y: f64, w: f64, h: f64) -
     let reply = conn
         .call_method(Some("org.pinshuo.Ui"), "/caret", Some("org.pinshuo.Ui"), "Locate", &(json,))
         .await
-        .expect("Locate 调用失败");
-    reply.body().deserialize::<bool>().expect("Locate 应返回 bool")
+        .expect("Locate call failed");
+    reply.body().deserialize::<bool>().expect("Locate should return bool")
 }
 
 #[tokio::test]
-#[ignore = "需要无头 sway 和 dbus-daemon:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway and dbus-daemon: tests/run-in-container.sh overlay"]
 async fn overlay_locator_puts_the_card_at_the_system_popup() {
     let bus = PrivateBus::start();
     let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -627,19 +627,19 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
         .unwrap()
         .build()
         .await
-        .expect("假 KWin 连不上私有总线");
+        .expect("fake KWin cannot connect to the private bus");
     let script = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
 
     let helper = Helper::spawn_with_env("overlay-locator", &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())]).await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => {
-            let f = h.features.expect("Hello 缺 features");
-            assert!(f.overlay && f.locates_system_popup, "装上了脚本，辅助进程必须报告 locates_system_popup");
+            let f = h.features.expect("Hello is missing features");
+            assert!(f.overlay && f.locates_system_popup, "the script was installed, so the helper must report locates_system_popup");
         }
-        other => panic!("期望 HelperHello，收到 {other:?}"),
+        other => panic!("expected HelperHello, got {other:?}"),
     }
-    // start 是不等回复的调用,可能比 Hello 晚到一点。
+    // start is a call that does not wait for a reply, so it may arrive a bit after Hello.
     for _ in 0..40 {
         if calls.lock().unwrap().iter().any(|c| c == "start") {
             break;
@@ -647,54 +647,54 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let seen = calls.lock().unwrap().clone();
-    assert!(seen.iter().any(|c| c == "load:pinshuo-caret:true"), "KWin 没有收到有效的脚本：{seen:?}");
-    assert!(seen.iter().any(|c| c == "start"), "KWin 没有被要求运行脚本：{seen:?}");
+    assert!(seen.iter().any(|c| c == "load:pinshuo-caret:true"), "KWin did not receive a valid script: {seen:?}");
+    assert!(seen.iter().any(|c| c == "start"), "KWin was not asked to run the script: {seen:?}");
 
-    // 前端没有光标,而脚本还没有报告过位置:辅助进程等一小会儿,等不到就失败,前端继续画系统候选窗。
+    // the frontend has no caret and the script has not reported a position yet: the helper waits a little, fails if none arrives, and the frontend keeps drawing the system candidate window.
     tx.send(placement_unknown()).await.unwrap();
     tx.send(scene_message(card_scene(1))).await.unwrap();
     let r = next_result(&mut inbound).await;
-    assert_eq!(r.state, DisplayState::Failed as i32, "不知道位置时不能显示卡片");
+    assert_eq!(r.state, DisplayState::Failed as i32, "the card must not be shown when the position is unknown");
     assert_eq!(r.failure, pinshuo_proto::ui::DisplayFailure::CaretUnknown as i32);
-    assert!(Shot::take().bright_box().is_none(), "失败的 Scene 不能在屏幕上留下东西");
+    assert!(Shot::take().bright_box().is_none(), "a failed Scene must not leave anything on screen");
 
-    // 脚本报告了系统候选窗的位置;还没有卡片要显示,所以辅助进程回 false(让系统候选窗照常显示)。
+    // the script reported the system candidate window position; there is no card to show yet, so the helper returns false (the system candidate window shows as usual).
     assert!(!report_popup(&script, 500.0, 300.0, 300.0, 150.0).await);
-    // 现在卡片能显示了:摆在候选窗的位置,内容左缘在它左边 6 像素,窗口上沿内缩 6 像素。
+    // now the card can show: placed at the candidate window position, content left edge 6 px left of it, window top edge inset 6 px.
     tx.send(scene_message(card_scene(2))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
-    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    near(x0, 500 - LEFT_OF_CARET, "卡片左缘在系统候选窗左缘左 6 像素");
-    near(y0, 306, "卡片盖在系统候选窗的位置上（上沿 +6）");
-    // 有卡片时脚本得到 true:它把系统候选窗藏起来(透明度 0),不会和卡片叠在一起。
-    assert!(report_popup(&script, 520.0, 320.0, 300.0, 150.0).await, "有卡片时必须让脚本藏起系统候选窗");
+    let (x0, y0, _x1, _y1) = Shot::take().bright_box().expect("no card on screen");
+    near(x0, 500 - LEFT_OF_CARET, "card left edge is 6 px left of the system candidate window's left edge");
+    near(y0, 306, "card covers the system candidate window position (top edge +6)");
+    // with a card shown, the script gets true: it hides the system candidate window (opacity 0) so they do not overlap.
+    assert!(report_popup(&script, 520.0, 320.0, 300.0, 150.0).await, "the script must hide the system candidate window when a card is shown");
 
-    // 候选窗在屏幕下方放不下而翻到了光标上方:卡片跟着去上面。
+    // the candidate window flipped above the caret because there was no room below: the card follows it up.
     assert!(report_popup(&script, 500.0, 520.0, 300.0, 150.0).await);
     settle().await;
-    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    assert!(y1 < 720 && y0 < 520, "卡片没有跟着候选窗（上沿 {y0}，下沿 {y1}）");
+    let (_x0, y0, _x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    assert!(y1 < 720 && y0 < 520, "card did not follow the candidate window (top edge {y0}, bottom edge {y1})");
 
-    // 收起:卡片消失,脚本再报告时得到 false,系统候选窗恢复。
+    // hide: the card disappears, the script gets false when it reports again, and the system candidate window returns.
     tx.send(scene_message(Scene { seq: 3, exit: ExitStyle::Immediate as i32, ..Default::default() })).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Hidden as i32);
     settle().await;
-    assert!(Shot::take().bright_box().is_none(), "收起后屏幕上还有东西");
-    assert!(!report_popup(&script, 500.0, 300.0, 300.0, 150.0).await, "没有卡片时脚本必须得到 false");
+    assert!(Shot::take().bright_box().is_none(), "something still on screen after hiding");
+    assert!(!report_popup(&script, 500.0, 300.0, 300.0, 150.0).await, "the script must get false when there is no card");
 }
 
-/// 面板输入(卡片带分段条):卡片大小一个键都不变。候选页满的、等结果时为空的(核心前端也没有留页)、
-/// 结果回来确实没有候选的,三种画面下卡片的宽和高都一样(候选区常留五行,宽度固定)。
+/// panel input (card with a segment bar): the card size does not change for any key. A full candidate page, an empty one while waiting for a result (the core frontend also leaves no page), and
+/// a result that really has no candidates: the card's width and height are the same in all three screens (the candidate area often keeps five rows, with a fixed width).
 #[tokio::test]
-#[ignore = "需要无头 sway:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
 async fn overlay_segment_card_has_a_fixed_size_whatever_the_candidates() {
     let helper = Helper::spawn("overlay-segment-fixed").await;
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
     let (full_w, full_h) = (x1 - x0, y1 - y0);
 
-    // 又打了一个字母:光标所在的格子(hao,未解析)在等结果,候选页是空的。
+    // another letter typed: the cell under the caret (hao, unresolved) is waiting for a result, and the candidate page is empty.
     let mut waiting = waiting_segment_scene(2);
     if let Some(card) = waiting.card.as_mut() {
         card.page = Some(CandidatePage { snapshot: 2, page_size: 5, ..Default::default() });
@@ -702,11 +702,11 @@ async fn overlay_segment_card_has_a_fixed_size_whatever_the_candidates() {
     tx.send(scene_message(waiting)).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    assert!((x1 - x0).abs_diff(full_w) <= 2, "等结果时卡片宽度要不变:之前 {full_w},现在 {}", x1 - x0);
-    assert!((y1 - y0).abs_diff(full_h) <= 2, "等结果时卡片高度要不变:之前 {full_h},现在 {}", y1 - y0);
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    assert!((x1 - x0).abs_diff(full_w) <= 2, "card width must not change while waiting for a result: before {full_w}, now {}", x1 - x0);
+    assert!((y1 - y0).abs_diff(full_h) <= 2, "card height must not change while waiting for a result: before {full_h}, now {}", y1 - y0);
 
-    // 结果回来了,但这一格确实没有候选(格子是已解析的):候选区空着,卡片仍是原来的大小。
+    // the result came back, but this cell really has no candidates (the cell is resolved): the candidate area is empty and the card keeps its original size.
     let mut empty = segment_scene(3);
     if let Some(card) = empty.card.as_mut() {
         card.page = Some(CandidatePage { snapshot: 3, page_size: 5, ..Default::default() });
@@ -717,14 +717,14 @@ async fn overlay_segment_card_has_a_fixed_size_whatever_the_candidates() {
     tx.send(scene_message(empty)).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    assert!((x1 - x0).abs_diff(full_w) <= 2, "没有候选时卡片宽度也不变:之前 {full_w},现在 {}", x1 - x0);
-    assert!((y1 - y0).abs_diff(full_h) <= 2, "没有候选时卡片高度也不变:之前 {full_h},现在 {}", y1 - y0);
+    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
+    assert!((x1 - x0).abs_diff(full_w) <= 2, "card width must not change without candidates either: before {full_w}, now {}", x1 - x0);
+    assert!((y1 - y0).abs_diff(full_h) <= 2, "card height must not change without candidates either: before {full_h}, now {}", y1 - y0);
 }
 
-/// 面板输入(卡片带分段条):开头跟光标(系统候选窗的位置),一段组合里定住之后,候选窗在光标上下翻、横向乱动,卡片一动不动。
+/// panel input (card with a segment bar): at the start it follows the caret (the system candidate window position); once a composition segment is locked, the candidate window flips above and below the caret and moves sideways, but the card does not move at all.
 #[tokio::test]
-#[ignore = "需要无头 sway 和 dbus-daemon:tests/run-in-container.sh overlay"]
+#[ignore = "needs headless sway and dbus-daemon: tests/run-in-container.sh overlay"]
 async fn overlay_segment_card_follows_at_first_then_stays_put_while_the_system_popup_jumps_around() {
     let bus = PrivateBus::start();
     let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -736,7 +736,7 @@ async fn overlay_segment_card_follows_at_first_then_stays_put_while_the_system_p
         .unwrap()
         .build()
         .await
-        .expect("假 KWin 连不上私有总线");
+        .expect("fake KWin cannot connect to the private bus");
     let script = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
 
     let helper = Helper::spawn_with_env("overlay-locator-segments", &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())]).await;
@@ -753,26 +753,26 @@ async fn overlay_segment_card_follows_at_first_then_stays_put_while_the_system_p
     tx.send(scene_message(segment_scene(1))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
-    let (x0, y0, _, _) = Shot::take().bright_box().expect("屏幕上没有卡片");
-    // 开头跟光标:卡片左缘在候选窗左缘左 6 像素(500 - 6),上沿在候选窗上沿附近(40 + 6)。
-    near(x0, 494, "开头卡片跟着系统候选窗的横坐标");
-    assert!(y0 < 120, "开头卡片跟着候选窗的纵坐标(上沿 40):上沿 {y0}");
-    // 定住的等待(220 毫秒)过后,候选窗怎么动都不再跟。
+    let (x0, y0, _, _) = Shot::take().bright_box().expect("no card on screen");
+    // at the start it follows the caret: card left edge 6 px left of the candidate window's left edge (500 - 6), top edge near the candidate window's top edge (40 + 6).
+    near(x0, 494, "at the start the card follows the system candidate window's x");
+    assert!(y0 < 120, "at the start the card follows the candidate window's y (top edge 40): top edge {y0}");
+    // after the locked wait (220 ms), the card no longer follows however the candidate window moves.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // 候选窗在光标上方和下方来回翻、横向往右挪、变高变矮:卡片一动不动。
+    // the candidate window flips above and below the caret, moves right, and changes height: the card does not move.
     for (x, y, h) in [(509.0, 300.0, 48.0), (509.0, 40.0, 258.0), (518.0, 300.0, 90.0), (518.0, 40.0, 258.0), (700.0, 520.0, 132.0), (640.0, 100.0, 258.0)] {
         assert!(report_popup(&script, x, y, 300.0, h).await);
         tx.send(scene_message(segment_scene(2))).await.unwrap();
         assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
         settle().await;
-        let (x1, y1, _, _) = Shot::take().bright_box().expect("屏幕上没有卡片");
-        near(x1, x0 as i64, "候选窗怎么动,面板输入的卡片横向都不动");
-        near(y1, y0 as i64, "候选窗怎么动,面板输入的卡片纵向都不动");
+        let (x1, y1, _, _) = Shot::take().bright_box().expect("no card on screen");
+        near(x1, x0 as i64, "however the candidate window moves, the panel-input card does not move horizontally");
+        near(y1, y0 as i64, "however the candidate window moves, the panel-input card does not move vertically");
     }
 }
 
-/// 没有光标、没有指定输出:Wayland 前端在 locator 模式下发的 Placement。
+/// no caret and no output specified: the Placement the Wayland frontend sends in locator mode.
 fn placement_unknown() -> FrontendMessage {
     FrontendMessage {
         message: Some(frontend_message::Message::Placement(Placement { caret_known: false, caret: None, output_name: String::new() })),
@@ -780,17 +780,17 @@ fn placement_unknown() -> FrontendMessage {
 }
 
 // ---------------------------------------------------------------------------
-// X11:Xvfb 里没有窗口管理器。用 xdotool 和 xwininfo 看窗口的位置、是否绕过窗口管理器、焦点有没有变。
-// 一块 1280x720 的屏幕。窗口比卡片四周各大 14 像素(阴影),窗口大小固定为卡片最大的样子(动画只在窗口里发生),
-// 所以窗口原点 = 卡片原点 - 14,窗口宽度 = 560 + 28。
+// X11: there is no window manager in Xvfb. Use xdotool and xwininfo to check the window position, whether it bypasses the window manager, and whether focus changed.
+// one 1280x720 screen. The window is 14 px larger than the card on each side (shadow), and its size is fixed at the card's maximum (the animation happens only inside the window),
+// so window origin = card origin - 14, window width = 560 + 28.
 // ---------------------------------------------------------------------------
 
 fn tool(program: &str, args: &[&str]) -> String {
-    let out = Command::new(program).args(args).output().unwrap_or_else(|e| panic!("无法运行 {program}: {e}"));
+    let out = Command::new(program).args(args).output().unwrap_or_else(|e| panic!("cannot run {program}: {e}"));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// 辅助进程的窗口:按进程号找,等它出现。
+/// the helper's window: find it by process id, and wait for it to appear.
 async fn x11_window_of(helper: &Helper) -> String {
     let pid = helper.child.id().to_string();
     for _ in 0..50 {
@@ -800,72 +800,72 @@ async fn x11_window_of(helper: &Helper) -> String {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("辅助进程没有出现可见的 X11 窗口");
+    panic!("the helper did not show a visible X11 window");
 }
 
 fn x11_geometry(window: &str) -> (i64, i64, i64, i64) {
     let text = tool("xdotool", &["getwindowgeometry", "--shell", window]);
     let get = |key: &str| -> i64 {
-        text.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| panic!("没有 {key}: {text}"))
+        text.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| panic!("no {key}: {text}"))
     };
     (get("X"), get("Y"), get("WIDTH"), get("HEIGHT"))
 }
 
 #[tokio::test]
-#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
 async fn x11_window_is_placed_bypasses_the_window_manager_and_keeps_focus() {
     let focus_before = tool("xdotool", &["getwindowfocus"]);
     let helper = Helper::spawn("x11-place").await;
     let _keep = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), card_scene(1)).await;
     let window = x11_window_of(&helper).await;
     let (x, y, w, _h) = x11_geometry(&window);
-    assert_eq!((x, y), (400 - LEFT_OF_CARET - SHADOW, 326 - SHADOW), "窗口原点应是卡片原点（394, 326）减去 14 像素的阴影边");
-    assert_eq!(w, 560 + 2 * SHADOW, "窗口宽度 = 卡片最大宽度 + 两侧阴影边，不随动画变");
+    assert_eq!((x, y), (400 - LEFT_OF_CARET - SHADOW, 326 - SHADOW), "window origin should be the card origin (394, 326) minus the 14 px shadow margin");
+    assert_eq!(w, 560 + 2 * SHADOW, "window width = maximum card width + shadow margins on both sides, does not change with the animation");
     let info = tool("xwininfo", &["-id", &window, "-all"]);
-    assert!(info.contains("Override Redirect State: yes"), "窗口没有绕过窗口管理器：\n{info}");
-    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "显示卡片改变了输入焦点");
+    assert!(info.contains("Override Redirect State: yes"), "window does not bypass the window manager:\n{info}");
+    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "showing the card changed input focus");
 }
 
 #[tokio::test]
-#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
 async fn x11_card_flips_and_is_clamped() {
     let helper = Helper::spawn("x11-flip").await;
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 690.0, 2.0, 20.0)), None, card_scene(1)).await;
     let window = x11_window_of(&helper).await;
     let (_x, y, _w, _h) = x11_geometry(&window);
-    assert_eq!(y + SHADOW + CARD_MAX_H, 684, "下方放不下：窗口里卡片贴着下沿，底缘在光标顶（690）上方 6 像素");
+    assert_eq!(y + SHADOW + CARD_MAX_H, 684, "no room below: the card sits against the bottom edge of the window, its bottom edge 6 px above the caret top (690)");
 
     tx.send(placement_message(1270.0, 300.0, 2.0, 20.0)).await.unwrap();
     tx.send(scene_message(card_scene(2))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
     let (x, _y, w, _h) = x11_geometry(&window);
-    // 卡片宽度随内容,窗口宽度固定:卡片右缘 = 屏幕右缘 - 8,而卡片左缘 = 窗口左缘 + 14。
-    assert!(x + SHADOW >= 1280 - 8 - 560 && x + SHADOW <= 1280 - 8 - 240, "卡片没有夹进屏幕：窗口 x={x} w={w}");
+    // card width follows the content, window width is fixed: card right edge = screen right edge - 8, and card left edge = window left edge + 14.
+    assert!(x + SHADOW >= 1280 - 8 - 560 && x + SHADOW <= 1280 - 8 - 240, "card was not clamped inside the screen: window x={x} w={w}");
 }
 
-/// X11:工具栏是绕过窗口管理器的置顶窗口,按全局坐标摆;用 xdotool 真的按下、移动、松开:胶囊跟着走,松手后位置文件记下新位置;
-/// 点齿轮出设置窗口,点关闭钮把开关写成 off。
+/// X11: the toolbar is an always-on-top window that bypasses the window manager and is placed by global coordinates; xdotool really presses, moves and releases: the capsule follows, and after release the position file records the new position;
+/// clicking the gear opens the settings window, clicking the close button writes the switch as off.
 #[tokio::test]
-#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
 async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
     let cfg = tempfile::tempdir().unwrap();
     let pos = cfg.path().join("pos");
     let helper = Helper::spawn_with_env("x11-toolbar", &[("XDG_CONFIG_HOME", cfg.path().to_str().unwrap()), ("PINSHUO_TOOLBAR_POS", pos.to_str().unwrap())]).await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     match recv(&mut inbound).await {
-        helper_message::Message::Hello(h) => assert!(h.features.expect("Hello 缺 features").toolbar),
-        other => panic!("期望 HelperHello，收到 {other:?}"),
+        helper_message::Message::Hello(h) => assert!(h.features.expect("Hello is missing features").toolbar),
+        other => panic!("expected HelperHello, got {other:?}"),
     }
     tx.send(toolbar_message(true)).await.unwrap();
     let window = x11_window_of(&helper).await;
     settle().await;
     let (x, y, w, h) = x11_geometry(&window);
-    assert_eq!((x, y, h), (1280 - w - 48, 720 - 52 - 140, 52), "X11 默认位置：距右 48、距底 140,胶囊高 52");
+    assert_eq!((x, y, h), (1280 - w - 48, 720 - 52 - 140, 52), "X11 default position: 48 px from the right, 140 px from the bottom, capsule height 52");
     let info = tool("xwininfo", &["-id", &window, "-all"]);
-    assert!(info.contains("Override Redirect State: yes"), "工具栏没有绕过窗口管理器：\n{info}");
+    assert!(info.contains("Override Redirect State: yes"), "toolbar does not bypass the window manager:\n{info}");
 
-    // 拖动:按在左边的抓手上,向左上移 200x100。
+    // drag: press the grip on the left, move 200x100 up-left.
     let (gx, gy) = (x + 18, y + 26);
     tool("xdotool", &["mousemove", &gx.to_string(), &gy.to_string(), "mousedown", "1"]);
     for step in 1..=10 {
@@ -875,54 +875,54 @@ async fn x11_toolbar_drags_and_its_buttons_work_with_a_real_pointer() {
     tool("xdotool", &["mouseup", "1"]);
     settle().await;
     let (nx, ny, _w, _h) = x11_geometry(&window);
-    assert_eq!((nx, ny), (x - 200, y - 100), "拖动后窗口应移动了 (-200, -100)");
-    let saved = std::fs::read_to_string(&pos).expect("松手后没有写位置文件");
-    assert_eq!(saved.split_whitespace().skip(1).collect::<Vec<_>>(), [&(nx).to_string(), &(ny).to_string()], "位置文件 {saved:?}");
+    assert_eq!((nx, ny), (x - 200, y - 100), "window should have moved by (-200, -100) after dragging");
+    let saved = std::fs::read_to_string(&pos).expect("no position file written after release");
+    assert_eq!(saved.split_whitespace().skip(1).collect::<Vec<_>>(), [&(nx).to_string(), &(ny).to_string()], "position file {saved:?}");
 
-    // 点全角/半角和中文/英文标点两个钮:各写自己的设置文件,再点一次切回来(前端在下一个符号键前读它们)。
+    // click the full/half-width and Chinese/English punctuation buttons: each writes its own setting file; click again to switch back (the frontend reads them before the next symbol key).
     let cy = ny + 26;
     let read_setting = |name: &str| std::fs::read_to_string(cfg.path().join("pinshuo").join(name)).map(|t| t.trim().to_owned()).unwrap_or_default();
     tool("xdotool", &["mousemove", &(nx + w - 131).to_string(), &cy.to_string(), "click", "1"]);
-    wait_until("点全/半钮后 symbol-width 写成 full", || read_setting("symbol-width") == "full").await;
-    assert_eq!(read_setting("punctuation"), "", "全/半钮不动标点设置");
+    wait_until("symbol-width written as full after clicking the full/half button", || read_setting("symbol-width") == "full").await;
+    assert_eq!(read_setting("punctuation"), "", "the full/half button does not change the punctuation setting");
     tool("xdotool", &["mousemove", &(nx + w - 95).to_string(), &cy.to_string(), "click", "1"]);
-    wait_until("点标点钮后 punctuation 写成 chinese", || read_setting("punctuation") == "chinese").await;
-    assert_eq!(read_setting("symbol-width"), "full", "标点钮不动宽度设置");
+    wait_until("punctuation written as chinese after clicking the punctuation button", || read_setting("punctuation") == "chinese").await;
+    assert_eq!(read_setting("symbol-width"), "full", "the punctuation button does not change the width setting");
     tool("xdotool", &["mousemove", &(nx + w - 131).to_string(), &cy.to_string(), "click", "1"]);
-    wait_until("再点全/半钮后写回 half", || read_setting("symbol-width") == "half").await;
+    wait_until("symbol-width written back as half after clicking the full/half button again", || read_setting("symbol-width") == "half").await;
 
-    // 点齿轮和关闭钮。
+    // click the gear and the close button.
     tool("xdotool", &["mousemove", &(nx + w - 59).to_string(), &cy.to_string(), "click", "1"]);
-    wait_until("点齿轮后设置窗口出现", || !tool("xdotool", &["search", "--onlyvisible", "--name", SETTINGS_TITLE]).trim().is_empty()).await;
+    wait_until("settings window appears after clicking the gear", || !tool("xdotool", &["search", "--onlyvisible", "--name", SETTINGS_TITLE]).trim().is_empty()).await;
     tool("xdotool", &["mousemove", &(nx + w - 23).to_string(), &cy.to_string(), "click", "1"]);
-    wait_until("点关闭钮后开关写成 off", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
+    wait_until("switch written as off after clicking the close button", || std::fs::read_to_string(cfg.path().join("pinshuo/toolbar")).map(|t| t.trim() == "off").unwrap_or(false)).await;
 }
 
 // ---------------------------------------------------------------------------
-// 合成器没有 layer-shell(weston;GNOME 同理):辅助进程必须如实报告 overlay=false、caret_follow=false,
-// 前端据此不收起系统自带的界面。这时它仍是一个能显示的普通窗口,Scene 照样得到 SHOWN。
+// the compositor has no layer-shell (weston; GNOME is the same): the helper must honestly report overlay=false and caret_follow=false,
+// so the frontend does not hide the system's own UI. It is then still a normal window that can be shown, and a Scene still gets SHOWN.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "需要无 layer-shell 的合成器（weston）：tests/run-in-container.sh overlay"]
+#[ignore = "needs a compositor without layer-shell (weston): tests/run-in-container.sh overlay"]
 async fn no_overlay_without_layer_shell_and_it_says_so() {
     let helper = Helper::spawn("no-overlay").await;
     let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
     match recv(&mut inbound).await {
         helper_message::Message::Hello(h) => {
-            let f = h.features.expect("Hello 缺 features");
-            assert!(!f.overlay, "合成器没有 layer-shell，不能报告 overlay=true");
-            assert!(!f.caret_follow, "合成器没有 layer-shell，不能报告 caret_follow=true");
+            let f = h.features.expect("Hello is missing features");
+            assert!(!f.overlay, "the compositor has no layer-shell, so it must not report overlay=true");
+            assert!(!f.caret_follow, "the compositor has no layer-shell, so it must not report caret_follow=true");
             assert!(f.animation);
         }
-        other => panic!("期望 HelperHello，收到 {other:?}"),
+        other => panic!("expected HelperHello, got {other:?}"),
     }
     tx.send(scene_message(card_scene(1))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
 }
 
 // ---------------------------------------------------------------------------
-// 流式分段输入:候选卡带分段条时窗口接收鼠标(X11,真的指针),不带时仍然点击穿透;两种情况都不改变键盘焦点。
+// streaming segment input: the window receives the mouse when the candidate card has a segment bar (X11, real pointer), and still passes clicks through without one; neither case changes keyboard focus.
 // ---------------------------------------------------------------------------
 
 fn segment_scene(seq: u64) -> Scene {
@@ -936,7 +936,7 @@ fn segment_scene(seq: u64) -> Scene {
     scene
 }
 
-/// `segment_scene` 之后光标那一格又被改了:它在等结果,前端继续画上一页候选(调暗、不能点)。
+/// after `segment_scene` the cell under the caret changed again: it is waiting for a result, and the frontend keeps drawing the previous page of candidates (dimmed, not clickable).
 fn waiting_segment_scene(seq: u64) -> Scene {
     let mut scene = segment_scene(seq);
     if let Some(card) = scene.card.as_mut() {
@@ -948,7 +948,7 @@ fn waiting_segment_scene(seq: u64) -> Scene {
     scene
 }
 
-/// 等一条助手消息,最多 `ms` 毫秒;没有就返回 None。
+/// wait for one helper message, up to `ms` milliseconds; returns None if there is none.
 async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Option<helper_message::Message> {
     match tokio::time::timeout(Duration::from_millis(ms), inbound.message()).await {
         Ok(Ok(Some(m))) => m.message,
@@ -957,47 +957,47 @@ async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Opti
 }
 
 #[tokio::test]
-#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
 async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
     let focus_before = tool("xdotool", &["getwindowfocus"]);
     let helper = Helper::spawn("x11-segment-click").await;
     let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
     settle().await;
-    // 分段条在卡片内 (20, 8),高 30(字号 20),第一块从分段条左缘开始,块高 24、上下各留 3。
-    // 卡片跟光标(开头):光标 (400, 300) 高 20,卡片左缘在光标左 6、上沿在光标下 6,即 (394, 326)。X11 里没有 grim,用这两个值。
+    // the segment bar is at (20, 8) inside the card, height 30 (font 20), the first block starts at the bar's left edge, block height 24, 3 px margin above and below.
+    // the card follows the caret (start): caret (400, 300) height 20, card left edge 6 px left of the caret and top edge 6 px below it, i.e. (394, 326). There is no grim on X11, so these values are used.
     let (cx, cy) = (394_i64, 326_i64);
     tool("xdotool", &["mousemove", &(cx + 20 + 12).to_string(), &(cy + 8 + 15).to_string(), "click", "1"]);
     match message_within(&mut inbound, 3000).await {
-        Some(helper_message::Message::SegmentPicked(p)) => assert_eq!((p.scene_seq, p.index), (1, 0), "点第一块 = 第 0 段"),
-        other => panic!("点分段条应得到 SegmentPicked，实际 {other:?}"),
+        Some(helper_message::Message::SegmentPicked(p)) => assert_eq!((p.scene_seq, p.index), (1, 0), "clicking the first block = segment 0"),
+        other => panic!("clicking the segment bar should give SegmentPicked, got {other:?}"),
     }
 
-    // 点第二个候选行:行在分段条下面 gap 6,每行 40 高、间隔 2;页内下标 1,快照是这一页的。
+    // click the second candidate row: rows are 6 px (gap) below the segment bar, 40 px tall with 2 px spacing; in-page index 1, and the snapshot is of this page.
     let row1_y = cy + 8 + 30 + 6 + (40 + 2) + 20;
     tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
     match message_within(&mut inbound, 3000).await {
         Some(helper_message::Message::CandidatePicked(p)) => assert_eq!((p.scene_seq, p.index_in_page, p.snapshot), (1, 1, 1)),
-        other => panic!("点候选行应得到 CandidatePicked，实际 {other:?}"),
+        other => panic!("clicking a candidate row should give CandidatePicked, got {other:?}"),
     }
-    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "点选改变了输入焦点");
+    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "picking changed input focus");
 
-    // 光标那一格又被改了、在等结果:卡片画着上一页候选,调暗,点它不应该选中任何东西。
+    // the cell under the caret changed again and is waiting for a result: the card shows the previous page dimmed, and clicking it should select nothing.
     tx.send(scene_message(waiting_segment_scene(2))).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     settle().await;
     tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
     let stale_click = message_within(&mut inbound, 800).await;
-    assert!(stale_click.is_none(), "等结果时点旧候选行不应有任何点选,收到 {stale_click:?}");
+    assert!(stale_click.is_none(), "clicking a stale candidate row while waiting for a result must not pick anything, got {stale_click:?}");
 }
 
 #[tokio::test]
-#[ignore = "需要 Xvfb:tests/run-in-container.sh overlay"]
+#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
 async fn x11_a_plain_card_stays_click_through() {
     let helper = Helper::spawn("x11-plain-click-through").await;
     let (_tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), typed_card_scene(1, "ni", 3, 1, "")).await;
     settle().await;
     let (cx, cy) = (394_i64, 326_i64);
     tool("xdotool", &["mousemove", &(cx + 100).to_string(), &(cy + 8 + 30 + 6 + 20).to_string(), "click", "1"]);
-    assert!(message_within(&mut inbound, 800).await.is_none(), "同步组合的卡片点击穿透，不应收到任何点选");
+    assert!(message_within(&mut inbound, 800).await.is_none(), "clicks pass through a card in synchronous composition, so no pick should be received");
 }
 

@@ -1,10 +1,10 @@
-//! 假界面辅助进程的可执行文件(只给测试用):`pinshuo-fake-ui-helper --listen <socket>`。
-//! 用来测前端"拉起辅助进程"这一步(`UiClient` 的 `helper_path`),对应 C++ 的 `tests/fake-helper-main.cpp`(`fake-helper-server`)。
+//! Executable of the fake UI helper process (for tests only): `pinshuo-fake-ui-helper --listen <socket>`.
+//! Used to test the frontend's "launch the helper process" step (`UiClient`'s `helper_path`); corresponds to the C++ `tests/fake-helper-main.cpp` (`fake-helper-server`).
 //!
-//! 行为与 `tests/common/fake_helper.rs` 的 `FakeHelper` 一致(默认能力全开、对 Scene 回 SHOWN)。
-//! 启动后在 `<socket>.pid` 里写自己的进程号(测试据此收拾),收到 SIGTERM 退出。
-//! 另外在 `<socket>.info` 里写一份启动时的自我检查(测试据此确认它被拉起得干净):
-//! `pid=`、`ppid=`、`sid=`,以及 exec 之后还开着的每个文件描述符 `fd=<号> <指向>`(在建任何运行时之前取)。
+//! Behaves the same as `FakeHelper` in `tests/common/fake_helper.rs` (all capabilities enabled by default, answers SHOWN to Scene).
+//! After startup it writes its own process id to `<socket>.pid` (tests use it to clean up) and exits on SIGTERM.
+//! It also writes a self-check taken at startup to `<socket>.info` (tests use it to confirm it was launched cleanly):
+//! `pid=`, `ppid=`, `sid=`, and every file descriptor still open after exec as `fd=<number> <target>` (taken before any runtime is built).
 
 #[path = "../../tests/common/fake_helper.rs"]
 mod fake_helper;
@@ -13,7 +13,7 @@ use std::io::Write;
 
 fn describe_startup() -> String {
     let mut out = String::new();
-    // SAFETY: 这三个调用没有前置条件。
+    // SAFETY: these three calls have no preconditions.
     let (pid, ppid, sid) = unsafe { (libc::getpid(), libc::getppid(), libc::getsid(0)) };
     out.push_str(&format!("pid={pid}\nppid={ppid}\nsid={sid}\n"));
     if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
@@ -39,8 +39,8 @@ fn main() {
 
     let info = describe_startup();
 
-    // 先挡住 SIGTERM,再建运行时:新线程继承这个屏蔽字,信号只会被下面的 sigwait 收到。
-    // SAFETY: 标准的 sigset 用法,集合在栈上初始化后才使用。
+    // Block SIGTERM first, before building the runtime: new threads inherit this signal mask, so the signal is received only by the sigwait below.
+    // SAFETY: standard sigset usage; the set is used only after it is initialized on the stack.
     let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe {
         libc::sigemptyset(&mut set);
@@ -53,7 +53,7 @@ fn main() {
     let _ = std::fs::write(format!("{socket}.pid"), format!("{}\n", std::process::id()));
 
     let mut signal = 0;
-    // SAFETY: set 已初始化;signal 是有效的输出位置。
+    // SAFETY: set is initialized; signal is a valid output location.
     unsafe { libc::sigwait(&set, &mut signal) };
     drop(helper);
 }

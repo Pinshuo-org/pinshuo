@@ -1,65 +1,65 @@
 # pinshuo-records
 
-拼说记录中心(决策 0050):读收集服务(`tools/pinshuo-collector`)写下的 `events-*.jsonl`,按天统计输入和输出,经只读的 HTTP API 交给统计页面。
+Pinshuo records center (decision 0050): reads the `events-*.jsonl` written by the collector (`tools/pinshuo-collector`), counts input and output per day, and serves them to the statistics page through a read-only HTTP API.
 
-## 运行
+## Running
 
 ```sh
-# 页面
+# page
 cd records/web && pnpm install && pnpm build
 
-# 服务(数据目录就是收集服务的数据目录,只读)
+# service (the data directory is the collector's data directory, read-only)
 cargo run -p pinshuo-records -- --data-dir ~/.local/share/pinshuo/collector --web-dir records/web/dist
-# 浏览器打开 http://127.0.0.1:8787
+# open http://127.0.0.1:8787 in a browser
 ```
 
-开发页面:先照上面起服务,再 `cd records/web && pnpm dev`,`/api` 会转给 `127.0.0.1:8787`。
+Page development: start the service as above first, then run `cd records/web && pnpm dev`; `/api` is proxied to `127.0.0.1:8787`.
 
-容器:`podman build -f records/Containerfile -t pinshuo-records:local .`,或 `podman compose -f deploy/compose.yaml --profile records up -d records`
-(挂收集服务的同一个数据目录,只读;端口只发布到宿主回环,`PINSHUO_RECORDS_PORT` 改端口)。
+Container: `podman build -f records/Containerfile -t pinshuo-records:local .`, or `podman compose -f deploy/compose.yaml --profile records up -d records`
+(mounts the same data directory as the collector, read-only; the port is published only to the host loopback; set `PINSHUO_RECORDS_PORT` to change the port).
 
-## 本机安装和 PWA
+## Local install and PWA
 
 ```sh
-bash deploy/pinshuo.sh build records      # 构建镜像
-bash deploy/pinshuo.sh restart-records    # 只启动(或重启)记录中心;平时随 `up` 一起起
-# 浏览器打开 http://127.0.0.1:8787
+bash deploy/pinshuo.sh build records      # build the image
+bash deploy/pinshuo.sh restart-records    # start (or restart) the records center only; normally it starts with `up`
+# open http://127.0.0.1:8787 in a browser
 ```
 
-经本机 Traefik 代理成 `https://pinshuo.n.pro` 之后,Chrome 地址栏会出现"安装"。路由文件 `deploy/traefik/pinshuo-records.yaml`,安装方法和注意事项(局域网里没有认证、设备要信任 mkcert 根证书)写在文件开头。
-页面的 PWA:`web/public/manifest.webmanifest`、`sw.js`、图标(`icon.svg` 是源,PNG 由它渲染);`/api/` 不缓存,断网时能打开外壳但没有数据。
+Once the local Traefik proxy serves it as `https://pinshuo.n.pro`, Chrome's address bar shows "Install". The route file is `deploy/traefik/pinshuo-records.yaml`; the install steps and caveats (no authentication on the LAN; devices must trust the mkcert root certificate) are at the top of that file.
+The page's PWA: `web/public/manifest.webmanifest`, `sw.js`, and the icons (`icon.svg` is the source; the PNGs are rendered from it). `/api/` is not cached, so offline the shell opens but shows no data.
 
 ## API
 
-参数 `days`(1 到 366,缺省 30)和 `tz_offset_minutes`(本地时间相对 UTC 的分钟数,东八区 480,-840 到 840,缺省 0)。响应里只有计数。
+Parameters: `days` (1 to 366, default 30) and `tz_offset_minutes` (the local time's offset from UTC in minutes; 480 for UTC+8; -840 to 840; default 0). Responses contain only counts.
 
-| 路径 | 内容 |
+| Path | Content |
 | --- | --- |
 | `GET /api/health` | `{"ok":true}` |
-| `GET /api/status` | 文件数、决策数、最早和最近的事件时间、断档和重启次数、读不懂的行数 |
-| `GET /api/stats/daily` | 最近 `days` 天,每天一项,没有决策的天补零 |
-| `GET /api/stats/summary` | 同一窗口的合计,加拼音来源后端和语音引擎的分布 |
-| `GET /api/stats/vocabulary` | 全量(不限时间)中英文词汇频率统计,支持 `q`、`lang`(`all`/`zh`/`en`)、`limit`(缺省 100)、`offset` 分页 |
+| `GET /api/status` | file count, decision count, earliest and latest event times, gap and restart counts, unreadable line count |
+| `GET /api/stats/daily` | the last `days` days, one item per day, days without decisions zero-filled |
+| `GET /api/stats/summary` | totals for the same window, plus the distribution by pinyin source backend and speech engine |
+| `GET /api/stats/vocabulary` | all-time Chinese and English vocabulary frequency counts (no time limit); supports `q`, `lang` (`all`/`zh`/`en`), `limit` (default 100) and `offset` paging |
 
-## 口径
+## Definitions
 
-- 输入:拼音是选词消耗的字母数 `input_letters`;语音是语音段数 `speech_segments`(事件里没有语音时长)。
-- 输出:上屏文字的字符数 `output_chars`。被退格撤销的拼音决策不算,单独记在 `pinyin.undone`;语音重选按改选后的文字算。
-- 按 `(boot_id, seq)` 去重。Gateway 重启或缓冲被覆盖造成的断档会在页面上提示,那些时段的统计偏低。
-- 词汇统计:与时间维度无关,覆盖数据目录内所有未删除的 `events-*.jsonl`。拼音按原词保留(跳过中文单字),语音用 `jieba-rs` 做中文分词(跳过单字),英文按非字母数字边界切分并小写归一化;被退格撤销的决策不计入,语音重选按改选后文本计算。
+- Input: for pinyin, the letters consumed by selection (`input_letters`); for speech, the number of speech segments (`speech_segments`; the events have no speech duration).
+- Output: characters committed (`output_chars`). Pinyin decisions undone by Backspace are not counted and are recorded separately in `pinyin.undone`; speech re-choices count the new text.
+- De-duplicated by `(boot_id, seq)`. Gaps caused by a Gateway restart or by buffer overwrites are flagged on the page; statistics for those periods are low.
+- Vocabulary counts: independent of time; cover every undeleted `events-*.jsonl` in the data directory. Pinyin words are kept as written (single Chinese characters skipped); speech is segmented into Chinese words with `jieba-rs` (single characters skipped); English is split at non-alphanumeric boundaries and lowercased. Decisions undone by Backspace are not counted; speech re-choices count the new text.
 
-## 页面菜单和 shadcn/ui
+## Page menu and shadcn/ui
 
-页面有侧栏菜单,两级:分组 → 页面(概览、输入输出统计、引擎表现、词汇统计、数据状态)。菜单树只在 `web/src/nav.ts` 一处定义,路由用 hash(`#/stats/daily`),不依赖服务端回退。新增页面:在 `nav.ts` 加一项,再在 `App.tsx` 的 `PageView` 里加一个分支。不用统计窗口的页面(词汇、数据状态)把 `usesRange` 设为 `false`,顶栏就不显示"近 N 天"。
+The page has a sidebar menu with two levels: group → page (Overview, Input and output statistics, Engine performance, Vocabulary stats, Data status). The menu tree is defined in one place only, `web/src/nav.ts`; routes use the hash (`#/stats/daily`) and do not depend on server fallback. To add a page, add an entry in `nav.ts`, then add a branch in `PageView` in `App.tsx`. Pages that do not use the statistics window (vocabulary, data status) set `usesRange` to `false`, so the top bar does not show "last N days".
 
-菜单用 shadcn/ui(new-york 风格,Tailwind v4,配置在 `web/components.json`),已引入 `sidebar`、`collapsible`、`breadcrumb`、`separator`,以及它们带来的 `sheet`、`tooltip`、`button`、`input`、`skeleton`。组件源码在 `web/src/components/ui/`,是仓库自己的代码,可以直接改。新增组件:`cd records/web && pnpm dlx shadcn@latest add <组件>`。
+The menu uses shadcn/ui (new-york style, Tailwind v4; configured in `web/components.json`). Added: `sidebar`, `collapsible`, `breadcrumb`, `separator`, and the components they pull in: `sheet`, `tooltip`, `button`, `input`, `skeleton`. The component source is in `web/src/components/ui/`; it is this repo's own code and can be edited directly. To add a component: `cd records/web && pnpm dlx shadcn@latest add <component>`.
 
-`src/ui.css` 只引入 Tailwind 的主题和工具类,没有引入全局 preflight(会改掉 `styles.css` 里表格、按钮、标题的样式);列表符号、链接下划线、按钮外观的重置只作用在 shadcn 渲染的子树里(`ui.css` 的 `@layer base`)。shadcn 的色板映射到 `styles.css` 的变量,深浅色跟随系统。新组件长得不对时,先看它的 `data-slot` 在不在那份重置的范围里。
+`src/ui.css` imports only Tailwind's theme and utility classes, not the global preflight (it would change the table, button and heading styles in `styles.css`). The resets for list markers, link underlines and button appearance apply only inside the subtree rendered by shadcn (`@layer base` in `ui.css`). shadcn's palette maps to the variables in `styles.css`; light and dark follow the system. When a new component looks wrong, first check whether its `data-slot` is inside that reset's scope.
 
-## 没有认证
+## No authentication
 
-监听默认只在 `127.0.0.1`。要给别的机器看,前面加带认证的反向代理。
+It listens on `127.0.0.1` by default. To let other machines view it, put an authenticating reverse proxy in front.
 
-## 测试
+## Tests
 
-`cargo test -p pinshuo-records`;页面 `cd records/web && pnpm test && pnpm build`。
+`cargo test -p pinshuo-records`; page: `cd records/web && pnpm test && pnpm build`.

@@ -1,25 +1,25 @@
-//! `PINSHUO_GATEWAY_ADDR`:前端连接 Gateway 的唯一配置入口。对应 C++ 的 `gateway-address.*`。
+//! `PINSHUO_GATEWAY_ADDR`: the single configuration entry point for the frontend's Gateway connection. Corresponds to the C++ `gateway-address.*`.
 //!
-//! 只接受两种写法:`unix:/绝对路径`(Unix socket)和 `127.0.0.1:端口`(回环 TCP)。其他写法一律报错,
-//! 不静默回退到别的地址或传输(决策 0002 的阻塞条件)。
+//! Only two forms are accepted: `unix:/absolute/path` (Unix socket) and `127.0.0.1:port` (loopback TCP). Anything else is an error,
+//! and never silently falls back to another address or transport (blocking condition of decision 0002 / ADR 0002).
 
 pub const GATEWAY_ADDR_ENV: &str = "PINSHUO_GATEWAY_ADDR";
 
 const UNIX_PREFIX: &str = "unix:";
 const LOOPBACK_PREFIX: &str = "127.0.0.1:";
-/// `sockaddr_un.sun_path` 为 108 字节,含结尾的 NUL。
+/// `sockaddr_un.sun_path` is 108 bytes, including the trailing NUL.
 const MAX_UNIX_PATH_LENGTH: usize = 107;
 
 const EXPECTED: &str = "expected unix:/absolute/socket/path or 127.0.0.1:port";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatewayAddress {
-    /// gRPC 目标,和环境变量同形:`unix:/path` 或 `127.0.0.1:port`。
+    /// gRPC target, same form as the environment variable: `unix:/path` or `127.0.0.1:port`.
     pub target: String,
 }
 
 impl GatewayAddress {
-    /// 读环境变量 `PINSHUO_GATEWAY_ADDR` 并解析。不是合法 UTF-8 的值按无效处理。
+    /// Reads the environment variable `PINSHUO_GATEWAY_ADDR` and parses it. A value that is not valid UTF-8 is treated as invalid.
     pub fn from_env() -> Result<Self, String> {
         match std::env::var(GATEWAY_ADDR_ENV) {
             Ok(value) => parse_gateway_address(Some(&value)),
@@ -43,8 +43,8 @@ fn parse_port(text: &str) -> Option<u16> {
     }
 }
 
-/// `raw` 是 `PINSHUO_GATEWAY_ADDR` 的值,未设置时为 `None`。合法返回地址;
-/// 否则返回一句说明(只含配置内容,不含识别文字)。
+/// `raw` is the value of `PINSHUO_GATEWAY_ADDR`, `None` when unset. Returns the address if valid;
+/// otherwise returns a one-line explanation (contains only configuration content, no recognized text).
 pub fn parse_gateway_address(raw: Option<&str>) -> Result<GatewayAddress, String> {
     let value = match raw {
         Some(v) if !v.is_empty() => v,
@@ -104,9 +104,9 @@ mod tests {
 
     #[test]
     fn unix_path_length_is_limited_to_what_sockaddr_un_holds() {
-        let longest = format!("unix:/{}", "a".repeat(106)); // 路径 107 字节
+        let longest = format!("unix:/{}", "a".repeat(106)); // path is 107 bytes
         assert_eq!(ok(&longest), longest);
-        let too_long = format!("unix:/{}", "a".repeat(107)); // 路径 108 字节
+        let too_long = format!("unix:/{}", "a".repeat(107)); // path is 108 bytes
         assert!(err(Some(&too_long)).contains("is invalid"));
     }
 

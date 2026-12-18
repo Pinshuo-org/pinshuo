@@ -1,5 +1,5 @@
-//! 测试用适配层:记录渲染、上屏和日志;"回到主线程"是一个队列,测试线程自己 `pump` 它。
-//! 同时提供 `Ctx`:假 Gateway + 会话 + 拼音控制器,以及 X11 键名到 keysym 的小表(对应 fcitx5 测试里的 `fcitx::Key(name)`)。
+//! Test adapter layer: records rendering, commits and logs. "Returning to the main thread" is a queue that the test thread drains itself with `pump`.
+//! Also provides `Ctx`: a fake Gateway, session and pinyin controller, plus a small table from X11 key names to keysyms (corresponding to `fcitx::Key(name)` in the fcitx5 tests).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -41,7 +41,7 @@ impl TestHost {
         Rc::new(Self::default())
     }
 
-    /// 在测试线程(充当框架主线程)上执行已经投递的闭包。返回执行了几个。
+    /// Runs the closures already posted on the test thread (acting as the framework main thread). Returns how many were run.
     pub fn run_posted(&self) -> usize {
         let mut ran = 0;
         loop {
@@ -56,7 +56,7 @@ impl TestHost {
         }
     }
 
-    /// 反复执行投递的闭包,直到 `cond` 为真或超时。返回 `cond` 最后的值。
+    /// Repeatedly runs posted closures until `cond` is true or the timeout expires. Returns the last value of `cond`.
     pub fn pump_until(&self, timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -80,7 +80,7 @@ impl TestHost {
         self.renders.borrow().last().cloned()
     }
 
-    /// 适配层此刻会给用户看的预编辑(与 fcitx5 适配层一致:不在组合中、或界面辅助进程接管时为空)。
+    /// The preedit the user sees at this moment (consistent with the fcitx5 adapter: empty when not composing or when the UI helper process takes over).
     pub fn shown_preedit(&self) -> String {
         match self.last_view() {
             Some(v) if v.composing && v.system_ui => v.preedit,
@@ -95,7 +95,7 @@ impl TestHost {
         }
     }
 
-    /// 高亮行;没有候选窗时为 -1。
+    /// Highlighted row; -1 when there is no candidate window.
     pub fn shown_cursor(&self) -> i32 {
         match self.last_view() {
             Some(v) if v.composing && v.system_ui && !v.page.texts.is_empty() => {
@@ -151,7 +151,7 @@ impl PinyinHost for TestHost {
     }
 }
 
-/// X11 键名(与 fcitx5 `Key("Page_Down")` 同名)→ keysym。表里没有的名字直接 panic,测试里写错名字不能悄悄通过。
+/// X11 key name (same name as fcitx5 `Key("Page_Down")`) -> keysym. Names not in the table panic directly, so a mistyped name in a test cannot pass silently.
 pub fn keysym(name: &str) -> u32 {
     match name {
         "space" => 0x20,
@@ -192,9 +192,9 @@ pub fn keysym(name: &str) -> u32 {
 }
 
 pub const PAGE_SIZE: usize = 5;
-/// "ni" 的候选,7 个。
+/// Candidates for "ni", 7 of them.
 pub const NI: [&str; 7] = ["你", "泥", "尼", "拟", "逆", "呢", "妮"];
-/// "n" 的候选,9 个。
+/// Candidates for "n", 9 of them.
 pub const N: [&str; 9] = ["那", "哪", "呢", "拿", "内", "南", "男", "难", "纳"];
 
 pub fn strings(all: &[&str]) -> Vec<String> {
@@ -205,7 +205,7 @@ pub fn first_page(all: &[&str]) -> Vec<String> {
     strings(&all[..all.len().min(PAGE_SIZE)])
 }
 
-/// 假 Gateway 的候选页(与 `gateway/src/frontend/pinyin.rs` 的 `CandidatePage` 语义一致):高亮项所在的那一页。
+/// The fake Gateway candidate page (same semantics as `CandidatePage` in `gateway/src/frontend/pinyin.rs`): the page that contains the highlighted item.
 pub fn page_of(all: &[&str], highlight: usize, snapshot: u64) -> pb::CandidatePage {
     let start = (highlight / PAGE_SIZE * PAGE_SIZE).min(all.len());
     let end = (start + PAGE_SIZE).min(all.len());
@@ -296,13 +296,13 @@ pub fn select_ok(r: pb::PinyinResult) -> Scripted<pb::PinyinSelectResponse> {
     })
 }
 
-/// 假 Gateway + 测试适配层 + 会话 + 拼音控制器。
+/// Fake Gateway + test adapter layer + session + pinyin controller.
 pub struct Ctx {
     pub gw: FakeGateway,
     pub host: Rc<TestHost>,
     pub session: Rc<GatewaySession>,
     pub ctl: PinyinController,
-    /// 假 Gateway 的 socket 在这个目录里;结构体被拆开用时也要接住它,别让它提前删掉。
+    /// The fake Gateway's socket lives in this directory; when the struct is taken apart, keep it too so it is not deleted early.
     pub _dir: tempfile::TempDir,
 }
 
@@ -328,12 +328,12 @@ impl Ctx {
         let gw = FakeGateway::start_unix(&dir.path().join("gateway.sock")).expect("fake gateway");
         let host = TestHost::new();
         let client = client_for(gw.target(), Duration::from_millis(700));
-        // key 用 host 的地址:每个 Ctx 一个输入上下文。
+        // key uses the host address: one input context per Ctx.
         let session = SessionTable::acquire(Rc::as_ptr(&host) as usize, &client, &warn_to(&host));
         let ctl = PinyinController::new(session.clone(), host.clone());
-        // 不读本机的 symbol-width 和 punctuation 设置:既有场景测的是不转换符号的行为。
+        // Do not read the machine's symbol-width and punctuation settings: the existing scenarios test behavior without symbol conversion.
         ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
-        ctl.set_panel_mode_source(Rc::new(|| false)); // 不读本机的 pinyin-input 设置
+        ctl.set_panel_mode_source(Rc::new(|| false)); // do not read the machine's pinyin-input setting
         Self {
             gw,
             host,
@@ -343,7 +343,7 @@ impl Ctx {
         }
     }
 
-    /// 按下一个键。返回控制器是否消费了它。
+    /// Presses one key. Returns whether the controller consumed it.
     pub fn press(&self, name: &str) -> bool {
         self.ctl.key(keysym(name))
     }
@@ -364,7 +364,7 @@ impl Ctx {
         self.gw.keys_sent()
     }
 
-    /// 输入 "ni" 的常用前奏:打开会话,两次按键都在组合中。
+    /// Common prelude for typing "ni": opens the session; both key presses are in composition.
     pub fn type_ni(&self, snapshot: u64) {
         self.gw.open_session.push(open_ok("s-1"));
         self.gw.pinyin_key.push(key_ok(result(

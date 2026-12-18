@@ -1,7 +1,7 @@
-//! 监听地址、进程内启动和关闭。
+//! Listen addresses, in-process start and shutdown.
 //!
-//! 监听地址只接受两种写法:`unix:/绝对路径` 与 `tcp:127.0.0.1:端口`(只允许回环地址)。
-//! 其他写法直接报错,不回退到别的传输。
+//! A listen address accepts only two forms: `unix:/absolute/path` and `tcp:127.0.0.1:port` (loopback addresses only).
+//! Other forms are rejected with an error and never fall back to another transport.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -26,17 +26,17 @@ use crate::engine::Engine;
 use crate::error::FakeError;
 use crate::service::Service;
 
-/// 假后端的监听地址。
+/// Listen address of the fake backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListenAddr {
-    /// Unix socket 路径,必须是绝对路径,父目录必须存在,路径本身必须不存在。
+    /// Unix socket path. Must be absolute, its parent directory must exist, and the path itself must not exist.
     Unix(PathBuf),
-    /// 回环 TCP 地址。端口为 0 时由系统分配,实际地址见 [`FakeServer::addr`]。
+    /// Loopback TCP address. With port 0 the system assigns one; the actual address is in [`FakeServer::addr`].
     Tcp(SocketAddr),
 }
 
 impl ListenAddr {
-    /// 语义检查:绝对路径与父目录、回环地址。启动前调用。
+    /// Semantic checks: absolute path and parent directory, loopback address. Called before starting.
     pub fn validate(&self) -> Result<(), FakeError> {
         match self {
             ListenAddr::Unix(path) => validate_unix_path(path),
@@ -45,7 +45,7 @@ impl ListenAddr {
                     Ok(())
                 } else {
                     Err(FakeError::Config(format!(
-                        "tcp 监听只允许回环地址,收到 {}",
+                        "tcp listener only accepts loopback addresses, got {}",
                         addr.ip()
                     )))
                 }
@@ -57,30 +57,30 @@ impl ListenAddr {
 fn validate_unix_path(path: &Path) -> Result<(), FakeError> {
     if !path.is_absolute() {
         return Err(FakeError::Config(
-            "unix 监听路径必须是绝对路径(unix:/路径)".to_string(),
+            "unix listen path must be absolute (unix:/path)".to_string(),
         ));
     }
     let parent = path.parent().ok_or_else(|| {
-        FakeError::Config("unix 监听路径没有父目录".to_string())
+        FakeError::Config("unix listen path has no parent directory".to_string())
     })?;
     if !parent.is_dir() {
         return Err(FakeError::Config(format!(
-            "unix 监听路径的父目录不存在: {}",
+            "parent directory of unix listen path does not exist: {}",
             parent.display()
         )));
     }
-    // 残留的套接字(没有进程在听)不算占用,启动时会清掉;活着的监听者和别的文件一律不覆盖。
+    // A leftover socket (no process listening) does not count as in use and is removed at startup; a live listener and other files are never overwritten.
     if path.exists() && !is_stale_socket(path) {
         return Err(FakeError::Config(format!(
-            "unix 监听路径已存在,不会覆盖: {}",
+            "unix listen path already exists and will not be overwritten: {}",
             path.display()
         )));
     }
     Ok(())
 }
 
-/// 残留的套接字:是套接字文件,但连不上(没有进程在听)。上次被强杀(OOM、kill -9)时来不及删它。
-/// 连得上(有进程在听)、不是套接字、查不到,都返回假,调用方不会去删它。
+/// A leftover socket: a socket file that refuses connections (no process is listening). It was not removed when the previous run was killed (OOM, kill -9).
+/// If a connection succeeds (a process is listening), the path is not a socket, or the file cannot be examined, this returns false and the caller does not delete it.
 pub fn is_stale_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     let is_socket = std::fs::symlink_metadata(path).map(|m| m.file_type().is_socket()).unwrap_or(false);
@@ -100,11 +100,11 @@ impl FromStr for ListenAddr {
         } else if let Some(sock) = s.strip_prefix("tcp:") {
             let addr: SocketAddr = sock
                 .parse()
-                .map_err(|_| format!("tcp 地址无效(需要 tcp:127.0.0.1:端口): {s}"))?;
+                .map_err(|_| format!("invalid tcp address (expected tcp:127.0.0.1:port): {s}"))?;
             ListenAddr::Tcp(addr)
         } else {
             return Err(format!(
-                "监听地址无效,只接受 unix:/路径 或 tcp:127.0.0.1:端口,收到: {s}"
+                "invalid listen address; only unix:/path or tcp:127.0.0.1:port are accepted, got: {s}"
             ));
         };
         addr.validate().map_err(|e| e.to_string())?;
@@ -121,7 +121,7 @@ impl fmt::Display for ListenAddr {
     }
 }
 
-/// 正在运行的假后端。丢弃它会关闭服务;需要确认关闭完成时调用 [`FakeServer::shutdown`]。
+/// The running fake backend. Dropping it shuts the service down; to wait until shutdown has finished, call [`FakeServer::shutdown`].
 pub struct FakeServer {
     engine: Arc<Engine>,
     addr: ListenAddr,
@@ -130,22 +130,22 @@ pub struct FakeServer {
 }
 
 impl FakeServer {
-    /// 实际监听的地址(端口 0 时已分配为真实端口)。
+    /// Actual listen address (with port 0, the real assigned port).
     pub fn addr(&self) -> &ListenAddr {
         &self.addr
     }
 
-    /// 最近一次收到的词表和 SetVocabulary 被调用的次数(包括被拒绝的,测试用)。
+    /// The most recently received vocabulary, and how many times SetVocabulary was called (including rejected calls; for tests).
     pub fn vocabulary(&self) -> (Vec<String>, u32) {
         self.engine.vocabulary()
     }
 
-    /// 拼音调用的统计:收到多少个键、重置几次、后端里现在放着什么(测试用)。
+    /// Pinyin call statistics: how many keys were received, how many resets, and what the backend currently holds (for tests).
     pub fn pinyin_stats(&self) -> crate::engine::PinyinStats {
         self.engine.pinyin_stats()
     }
 
-    /// 等待服务结束,例如故障注入的断开时间到了。服务正常运行时会一直等待。
+    /// Waits for the service to end, for example when a fault-injected disconnect time arrives. Waits indefinitely while the service runs normally.
     pub async fn wait_closed(&mut self) -> Result<(), FakeError> {
         match self.task.take() {
             Some(task) => join(task).await,
@@ -153,10 +153,10 @@ impl FakeServer {
         }
     }
 
-    /// 请求关闭并等待结束。Unix socket 文件在此之前被删除。
+    /// Requests shutdown and waits for it to finish. The Unix socket file is deleted before this returns.
     pub async fn shutdown(mut self) -> Result<(), FakeError> {
         if let Some(stop) = self.stop.take() {
-            // 接收端已经结束时发送失败是正常的,忽略。
+            // Ignoring the send failure is normal when the receiver has already finished.
             let _ = stop.send(());
         }
         match self.task.take() {
@@ -170,7 +170,7 @@ async fn join(task: JoinHandle<Result<(), tonic::transport::Error>>) -> Result<(
     task.await.map_err(FakeError::Join)?.map_err(FakeError::Transport)
 }
 
-/// 在当前 tokio 运行时里启动假后端。配置或地址无效时直接返回错误。
+/// Starts the fake backend on the current tokio runtime. Returns an error right away if the config or address is invalid.
 pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer, FakeError> {
     config.validate()?;
     listen.validate()?;
@@ -186,7 +186,7 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
     let (addr, task) = match listen {
         ListenAddr::Unix(path) => {
             if is_stale_socket(&path) {
-                eprintln!("清掉没人在听的残留套接字 {}", path.display());
+                eprintln!("removing stale socket with no listener {}", path.display());
                 std::fs::remove_file(&path)?;
             }
             let listener = UnixListener::bind(&path)?;
@@ -204,9 +204,9 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
             let bound = listener.local_addr()?;
             let task = tokio::spawn(serve(
                 router,
-                // 关闭 Nagle(TCP_NODELAY):tonic 的 serve_with_incoming 不替我们设。不关的话,一个应答的头、数据、尾分成几个
-                // 小段发出,后一段要等前一段的 ACK,碰上对端的延迟确认,长组合(几百个字母)的每个按键都多出几十毫秒。
-                // Gateway 自己的监听和连后端的连接早就这样做了(`gateway/src/frontend/transport.rs`、`gateway/src/backend.rs`)。
+                // Disable Nagle (TCP_NODELAY): tonic's serve_with_incoming does not set it for us. Without it, one response's header, body and trailer go out as several small segments,
+                // and each later segment waits for the ACK of the earlier one. With the peer's delayed ACK, every keypress in a long composition (hundreds of letters) gains tens of milliseconds.
+                // The Gateway's own listener and its connections to the backend have always done this (`gateway/src/frontend/transport.rs`, `gateway/src/backend.rs`).
                 TcpListenerStream::new(listener).map(|accepted| {
                     accepted.and_then(|stream| {
                         stream.set_nodelay(true)?;
@@ -228,7 +228,7 @@ pub async fn start(listen: ListenAddr, config: FakeConfig) -> Result<FakeServer,
     })
 }
 
-/// 运行服务直到关闭信号、断开时间到,或传输错误。结束后删除 socket 文件。
+/// Runs the service until the shutdown signal, the disconnect time, or a transport error. Deletes the socket file when it ends.
 async fn serve<I, IO, IE>(
     router: Router,
     incoming: I,
@@ -242,14 +242,14 @@ where
     IE: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let serving = router.serve_with_incoming_shutdown(incoming, async {
-        // 发送端被丢弃也视为关闭。
+        // A dropped sender also counts as shutdown.
         let _ = stop.await;
     });
     let result = match disconnect_after {
         None => serving.await,
         Some(after) => tokio::select! {
             r = serving => r,
-            // 断开:丢弃服务future,监听和全部连接随之关闭。
+            // Disconnect: drop the service future, which closes the listener and all connections.
             _ = tokio::time::sleep(after) => Ok(()),
         },
     };
@@ -265,7 +265,7 @@ mod tests {
     use std::os::unix::net::UnixListener as StdUnixListener;
 
     fn temp_path(name: &str) -> PathBuf {
-        // 套接字路径有长度上限(约 108 字节),放在短的临时目录下。
+        // Socket paths have a length limit (about 108 bytes), so put them in a short temporary directory.
         let dir = std::env::temp_dir().join(format!("pw{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
@@ -275,7 +275,7 @@ mod tests {
     fn a_leftover_socket_nobody_listens_on_is_stale_and_passes_validation() {
         let path = temp_path("stale.sock");
         let _ = std::fs::remove_file(&path);
-        drop(StdUnixListener::bind(&path).unwrap()); // 丢弃监听者,文件还在
+        drop(StdUnixListener::bind(&path).unwrap()); // drop the listener; the file remains
         assert!(path.exists());
         assert!(is_stale_socket(&path));
         assert!(validate_unix_path(&path).is_ok());

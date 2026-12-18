@@ -1,20 +1,20 @@
-//! TSF 的 DLL 与代理进程之间的线协议,与 C++ 版 `frontends/tsf/src/ipc.h` 字节一致。
+//! Wire protocol between the TSF DLL and the proxy process, byte-identical to the C++ version `frontends/tsf/src/ipc.h`.
 //!
-//! 帧:u32 小端的载荷长度 + 载荷;载荷:u8 消息类型 + 字段。字符串:u32 长度 + UTF-8 字节。整数一律小端。
-//! 请求与应答:DLL 发出 `Key` 后同步等 `KeyReply`;`KeyReply` 之前代理可能先发若干 `Render` 和 `Commit`。
-//! 主动推送:没有请求在等时,代理也可能单独发 `Render`(Gateway 在后台整合出更多候选、或丢弃了组合,
-//! 见 `PinyinEvents`)。没有新消息类型:DLL 在组合期间用定时器取走管道里的帧。
-//! 一致性由 `tests` 里 C++ 版 `ipc.h` 生成的黄金字节保证。
+//! Frame: u32 little-endian payload length + payload; payload: u8 message type + fields. String: u32 length + UTF-8 bytes. Integers are always little-endian.
+//! Request and reply: the DLL sends `Key` and then synchronously waits for `KeyReply`; before `KeyReply` the proxy may first send several `Render` and `Commit`.
+//! Unprompted push: when no request is waiting, the proxy may also send `Render` on its own (the Gateway merges more candidates in the background, or drops the composition,
+//! see `PinyinEvents`). There is no new message type: during composition the DLL uses a timer to pick up frames from the pipe.
+//! Consistency is guaranteed by the golden bytes generated from the C++ version's `ipc.h` in the `tests` module.
 
 use std::io::{self, Read, Write};
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// 单帧载荷上限,防止对端出错时按垃圾长度分配内存。
+/// Upper limit on a single frame's payload, to prevent allocating memory from a garbage length sent by a faulty peer.
 pub const MAX_FRAME_PAYLOAD: u32 = 1 << 20;
-/// 一页最多几个候选;64 是对垃圾数据的防线。
+/// Maximum candidates per page; 64 is a defense against garbage data.
 pub const MAX_CANDIDATES: u32 = 64;
 
-/// 修饰键位,取值与 IBus 的修饰键掩码同值。
+/// Modifier bit positions; values match the IBus modifier masks.
 pub const MOD_SHIFT: u32 = 1 << 0;
 pub const MOD_CTRL: u32 = 1 << 2;
 pub const MOD_ALT: u32 = 1 << 3;
@@ -23,7 +23,7 @@ pub const MOD_SUPER: u32 = 1 << 6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Msg {
-    // DLL → 代理
+    // DLL → proxy
     Hello = 0x01,
     Key = 0x02,
     Focus = 0x03,
@@ -31,7 +31,7 @@ pub enum Msg {
     PickRow = 0x05,
     Caret = 0x06,
     Bye = 0x07,
-    // 代理 → DLL
+    // Proxy → DLL
     HelloAck = 0x81,
     Render = 0x82,
     Commit = 0x83,
@@ -57,7 +57,7 @@ impl Msg {
     }
 }
 
-/// 写一条消息的载荷,`frame()` 给出带长度前缀的完整帧。
+/// Writes one message's payload; `frame()` gives the complete frame with its length prefix.
 pub struct Writer {
     buf: Vec<u8>,
 }
@@ -94,7 +94,7 @@ impl Writer {
     }
 }
 
-/// 读载荷。任何一次越界读都把 `ok()` 置为假并返回零值;调用者读完后检查一次。
+/// Reads a payload. Any out-of-bounds read sets `ok()` to false and returns a zero value; the caller checks once after reading.
 pub struct Reader<'a> {
     p: &'a [u8],
     pos: usize,
@@ -112,7 +112,7 @@ impl<'a> Reader<'a> {
         }
         true
     }
-    /// 消息类型;未知类型返回 None 并使 `ok()` 为假。
+    /// Message type; an unknown type returns None and makes `ok()` false.
     pub fn msg(&mut self) -> Option<Msg> {
         let t = self.u8();
         let m = Msg::from_u8(t);
@@ -153,7 +153,7 @@ impl<'a> Reader<'a> {
         if !self.ok || !self.need(len) {
             return String::new();
         }
-        // C++ 版不校验 UTF-8;这里宽容地替换非法字节,不因对端的垃圾数据 panic。
+        // The C++ version does not validate UTF-8; here invalid bytes are leniently replaced, so garbage data from the peer does not panic.
         let s = String::from_utf8_lossy(&self.p[self.pos..self.pos + len]).into_owned();
         self.pos += len;
         s
@@ -166,17 +166,17 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 一次按键产生的画面效果。
+/// Visual effect of one keypress.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderState {
     pub composing: bool,
     pub preedit: String,
-    /// 光标位置,按预编辑里的字节计。
+    /// Caret position, counted in bytes of the preedit.
     pub cursor: u32,
     pub highlight: u32,
     pub candidates: Vec<String>,
-    /// 界面辅助进程的候选卡片在画这些内容:DLL 不画自己的候选窗,应用里的预编辑文字也留空(卡片替它画)。
-    /// 编码时只有为真才多写一个字节,为假时帧与不带这个字段的旧版本逐字节相同;旧帧解码出来是假。
+    /// The UI helper's candidate card draws these: the DLL does not draw its own candidate window, and the preedit text in the application is left empty (the card draws it instead).
+    /// When encoding, one extra byte is written only if true; when false, the frame is byte-identical to older versions without this field; old frames decode as false.
     pub card: bool,
 }
 
@@ -211,7 +211,7 @@ pub fn decode_render(r: &mut Reader) -> Option<RenderState> {
     Some(RenderState { composing, preedit, cursor, highlight, candidates, card })
 }
 
-/// DLL → 代理。
+/// DLL → proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToProxy {
     Hello { version: u32, instance: u64, pid: u32 },
@@ -253,7 +253,7 @@ impl ToProxy {
     }
 }
 
-/// 代理 → DLL。
+/// Proxy → DLL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromProxy {
     HelloAck { version: u32, gateway_ok: bool },
@@ -286,7 +286,7 @@ impl FromProxy {
     }
 }
 
-/// 从字节流读一帧载荷。长度超过上限按协议错误处理(`InvalidData`),不分配。
+/// Reads a frame's payload from a byte stream. A length over the limit is a protocol error (`InvalidData`) and nothing is allocated.
 pub fn read_frame<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
@@ -312,8 +312,8 @@ mod tests {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
     }
 
-    // 下面的黄金字节由 C++ 版 ipc.h 的 Writer 和 encodeRender 在同一台机器上生成(C++ 版已删除,见 git 历史和 frontends/tsf/README.md),
-    // 不是按规格推出来的:两种实现的一致性以它们为准。
+    // The golden bytes below were generated on the same machine by the C++ version's ipc.h Writer and encodeRender (the C++ version has been deleted, see git history and frontends/tsf/README.md),
+    // they were not derived from the spec: the two implementations' consistency is defined by them.
     const HELLO: &str = "11 00 00 00 01 01 00 00 00 08 07 06 05 04 03 02 01 92 10 00 00";
     const KEY: &str = "0b 00 00 00 02 6e 00 00 00 05 00 00 00 00 01";
     const FOCUS_IN: &str = "02 00 00 00 03 01";
@@ -340,7 +340,7 @@ mod tests {
         for (msg, golden) in cases {
             let bytes = msg.encode();
             assert_eq!(bytes, hex(golden), "encode {msg:?}");
-            // 解码:去掉 4 字节长度前缀
+            // Decode: strip the 4-byte length prefix
             assert_eq!(ToProxy::decode(&bytes[4..]), Some(msg.clone()), "decode {msg:?}");
         }
     }
@@ -363,13 +363,13 @@ mod tests {
 
     #[test]
     fn rejects_garbage_like_cpp() {
-        // 空载荷、未知类型、越界读、候选数超限都不能成功解码,也不能 panic。
+        // Empty payload, unknown type, out-of-bounds read, and candidate count over the limit must all fail to decode, and must not panic.
         assert_eq!(ToProxy::decode(&[]), None);
         assert_eq!(ToProxy::decode(&[0x7f]), None);
-        assert_eq!(ToProxy::decode(&hex("02 6e 00")), None); // Key 被截断
-        assert_eq!(FromProxy::decode(&hex("82 01 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff")), None); // 候选数 4294967295
-        assert_eq!(FromProxy::decode(&hex("83 ff ff ff 7f 41")), None); // 字符串长度超过载荷
-        // 方向不对:代理消息不能被当作 DLL 消息解
+        assert_eq!(ToProxy::decode(&hex("02 6e 00")), None); // Key is truncated
+        assert_eq!(FromProxy::decode(&hex("82 01 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff")), None); // candidate count 4294967295
+        assert_eq!(FromProxy::decode(&hex("83 ff ff ff 7f 41")), None); // string length exceeds payload
+        // Wrong direction: a proxy message must not be decoded as a DLL message
         assert_eq!(ToProxy::decode(&hex("84 01")), None);
         assert_eq!(FromProxy::decode(&hex("02 00 00 00 00 00 00 00 00 00 00")), None);
     }
@@ -378,7 +378,7 @@ mod tests {
     fn frame_io_enforces_limits() {
         let ok = ToProxy::Reset.encode();
         assert_eq!(read_frame(&mut &ok[..]).unwrap(), vec![0x04]);
-        // 长度为 0、超过上限、被截断都是错误
+        // Length 0, over the limit, and truncated are all errors
         assert!(read_frame(&mut &hex("00 00 00 00")[..]).is_err());
         assert!(read_frame(&mut &hex("01 00 10 00 04")[..]).is_err());
         assert!(read_frame(&mut &hex("05 00 00 00 04")[..]).is_err());

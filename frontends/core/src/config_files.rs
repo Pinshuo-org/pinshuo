@@ -1,11 +1,11 @@
-//! 配置目录和里面的单个设置文件(`$XDG_CONFIG_HOME/pinshuo/`,没有 `XDG_CONFIG_HOME` 时用 `~/.config/pinshuo/`)。
-//! 与界面辅助进程的 `frontends/ui/src/settings.rs` 读写同一个目录。对应 C++ 的 `config-files.*`。
+//! The configuration directory and the individual settings files in it (`$XDG_CONFIG_HOME/pinshuo/`, or `~/.config/pinshuo/` when `XDG_CONFIG_HOME` is not set).
+//! Reads and writes the same directory as `frontends/ui/src/settings.rs` in the UI helper process. Corresponds to the C++ `config-files.*`.
 
 use std::path::PathBuf;
 
-/// 按给定的环境变量值算配置目录(测试用,不碰进程环境)。规则在 `pinshuo-config`(决策 0038),命令行共用。
-/// Windows:`%APPDATA%\pinshuo`(漫游目录,与其他输入法的用户设置同处)。其他平台:见模块说明。
-/// 需要的变量都没有(或为空)时返回 `None`。
+/// Computes the configuration directory from the given environment variable values (for tests; does not touch the process environment). The rules live in `pinshuo-config` (decision 0038 / ADR 0038) and are shared with the command line.
+/// Windows: `%APPDATA%\pinshuo` (roaming directory, alongside other input methods' user settings). Other platforms: see the module description.
+/// If none of the needed variables is set (or they are empty), returns `None`.
 pub fn config_directory_from(
     xdg_config_home: Option<&str>,
     home: Option<&str>,
@@ -14,13 +14,13 @@ pub fn config_directory_from(
     pinshuo_config::paths::config_dir_from(xdg_config_home, home, app_data)
 }
 
-/// 配置目录;环境里没有可用的目录时返回 `None`。
+/// The configuration directory; returns `None` if the environment has no usable directory.
 pub fn config_directory() -> Option<PathBuf> {
     pinshuo_config::paths::config_dir()
 }
 
-/// 读配置目录里的一个文件的全部内容;没有配置目录、没有文件或读不了返回 `None`。
-/// 内容不是合法 UTF-8 时,非法字节按 U+FFFD 替换(设置文件是文本,不会因此失败)。
+/// Reads the whole content of one file in the configuration directory; returns `None` if there is no configuration directory, no such file, or the file cannot be read.
+/// If the content is not valid UTF-8, invalid bytes are replaced with U+FFFD (settings files are text, so this does not fail).
 pub fn read_config_file(name: &str) -> Option<String> {
     let bytes = std::fs::read(config_directory()?.join(name)).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())

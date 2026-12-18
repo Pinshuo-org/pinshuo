@@ -1,8 +1,8 @@
-//! 万象后端的契约测试:`cargo test -p pinshuo-backend-wanxiang --test contract`。
+//! Contract tests for the Wanxiang backend: `cargo test -p pinshuo-backend-wanxiang --test contract`.
 //!
-//! 全部经 gRPC 客户端对真的服务调用(回环 TCP)。输入法用 [`MockIme`] 替身,不依赖 librime 和万象数据,
-//! 所以在没有 librime 的机器上也能跑。真实 librime 的行为见 `tests/real_rime.rs`。
-//! 断言都写了具体取值,任何一处行为偏离都会失败。
+//! Everything calls the real service through a gRPC client (loopback TCP). The IME is replaced by [`MockIme`], which does not depend on librime or Wanxiang data,
+//! so it runs on machines without librime. For real librime behavior see `tests/real_rime.rs`.
+//! Assertions use concrete values; any deviation in behavior fails the test.
 
 use std::sync::Arc;
 
@@ -35,21 +35,21 @@ struct Harness {
     client: Client,
 }
 
-/// 启动一个已就绪的后端(输入法已挂上)。
+/// Starts a ready backend (IME attached).
 async fn ready() -> Harness {
     let h = booting().await;
     h.engine.attach(h.ime.clone());
     h
 }
 
-/// 启动一个已就绪、声明了读深(最多 `depth_pages` 页)的后端。
+/// Starts a ready backend that declares deep reading (up to `depth_pages` pages).
 async fn ready_with_depth(depth_pages: u32) -> Harness {
     let h = booting_with_depth(depth_pages).await;
     h.engine.attach(h.ime.clone());
     h
 }
 
-/// 启动一个还在启动中的后端(输入法没挂上)。
+/// Starts a backend that is still starting (IME not attached).
 async fn booting() -> Harness {
     booting_with_depth(0).await
 }
@@ -60,14 +60,14 @@ async fn booting_with_depth(depth_pages: u32) -> Harness {
         ..EngineConfig::default()
     }));
     let ime = Arc::new(MockIme::new());
-    let listen = ListenAddr::Tcp("127.0.0.1:0".parse().expect("回环地址"));
-    let server = start(listen, engine.clone()).await.expect("启动万象后端");
+    let listen = ListenAddr::Tcp("127.0.0.1:0".parse().expect("loopback address"));
+    let server = start(listen, engine.clone()).await.expect("start the Wanxiang backend");
     let ListenAddr::Tcp(addr) = server.addr().clone() else {
-        panic!("回环 TCP 监听应返回 tcp 地址");
+        panic!("loopback TCP listen should return a tcp address");
     };
     let client = EngineServiceClient::connect(format!("http://{addr}"))
         .await
-        .expect("连接万象后端");
+        .expect("connect to the Wanxiang backend");
     Harness {
         _server: server,
         engine,
@@ -105,9 +105,9 @@ async fn press_with(
             more_keys: Vec::new(),
         })
         .await
-        .expect("PinyinKey 的 gRPC 调用")
+        .expect("PinyinKey gRPC call")
         .into_inner();
-    match response.outcome.expect("应有 outcome") {
+    match response.outcome.expect("should have an outcome") {
         pinyin_key_response::Outcome::Result(r) => Ok(r),
         pinyin_key_response::Outcome::Error(e) => Err(e),
     }
@@ -116,9 +116,9 @@ async fn press_with(
 async fn type_text(client: &mut Client, session: &str, text: &str) -> PinyinResult {
     let mut last = None;
     for c in text.chars() {
-        last = Some(press(client, session, letter(c)).await.expect("字母应被处理"));
+        last = Some(press(client, session, letter(c)).await.expect("letter should be handled"));
     }
-    last.expect("至少一个字母")
+    last.expect("at least one letter")
 }
 
 async fn select(
@@ -136,9 +136,9 @@ async fn select(
             select_key: select_key as i32,
         })
         .await
-        .expect("PinyinSelect 的 gRPC 调用")
+        .expect("PinyinSelect gRPC call")
         .into_inner();
-    match response.outcome.expect("应有 outcome") {
+    match response.outcome.expect("should have an outcome") {
         pinyin_select_response::Outcome::Result(r) => Ok(r),
         pinyin_select_response::Outcome::Error(e) => Err(e),
     }
@@ -150,27 +150,27 @@ async fn reset(client: &mut Client, session: &str) -> Result<(), EngineError> {
             session_id: session.to_string(),
         })
         .await
-        .expect("PinyinReset 的 gRPC 调用")
+        .expect("PinyinReset gRPC call")
         .into_inner();
-    match response.outcome.expect("应有 outcome") {
+    match response.outcome.expect("should have an outcome") {
         pinyin_reset_response::Outcome::Result(()) => Ok(()),
         pinyin_reset_response::Outcome::Error(e) => Err(e),
     }
 }
 
 fn code_of(result: &PinyinResult) -> PinyinCode {
-    PinyinCode::try_from(result.code).expect("结果码应是已知取值")
+    PinyinCode::try_from(result.code).expect("result code should be a known value")
 }
 
 fn error_code(error: &EngineError) -> ErrorCode {
-    ErrorCode::try_from(error.code).expect("错误码应是已知取值")
+    ErrorCode::try_from(error.code).expect("error code should be a known value")
 }
 
 fn texts(result: &PinyinResult) -> Vec<&str> {
     result
         .candidates
         .as_ref()
-        .expect("应带候选")
+        .expect("should carry candidates")
         .texts
         .iter()
         .map(String::as_str)
@@ -178,7 +178,7 @@ fn texts(result: &PinyinResult) -> Vec<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// 能力与健康
+// Capabilities and health
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -192,13 +192,13 @@ async fn declares_only_pinyin_and_is_not_exclusive() {
         .into_inner();
     assert_eq!(caps.protocol_major(), ENGINE_PROTOCOL_MAJOR);
     assert_eq!(caps.capabilities(), vec![Capability::Pinyin]);
-    assert!(!caps.feature_enabled(feature::EXCLUSIVE), "输入法会话彼此独立,不互斥");
+    assert!(!caps.feature_enabled(feature::EXCLUSIVE), "IME sessions are independent, not exclusive");
     assert_eq!(caps.engine_id, "wanxiang");
     assert_eq!(caps.labels.get(label::KIND).map(String::as_str), Some("ime"));
     assert!(!caps.feature_enabled(feature::SPEECH_LEVEL));
     assert!(!caps.feature_enabled(feature::VOCABULARY));
     let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
-    assert!(errors.is_empty(), "声明不合规:{errors:?}");
+    assert!(errors.is_empty(), "capability declaration is non-compliant:{errors:?}");
 }
 
 #[tokio::test]
@@ -233,7 +233,7 @@ async fn health_reports_missing_dependency_and_failure() {
 #[tokio::test]
 async fn pinyin_is_unavailable_until_the_engine_is_ready() {
     let mut h = booting().await;
-    let error = press(&mut h.client, "s1", letter('n')).await.expect_err("未就绪应拒绝");
+    let error = press(&mut h.client, "s1", letter('n')).await.expect_err("should reject when not ready");
     assert_eq!(error_code(&error), ErrorCode::EngineUnavailable);
     h.engine.attach(h.ime.clone());
     assert_eq!(
@@ -243,7 +243,7 @@ async fn pinyin_is_unavailable_until_the_engine_is_ready() {
 }
 
 // ---------------------------------------------------------------------------
-// 拼音组合
+// Pinyin composition
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -260,7 +260,7 @@ async fn letters_compose_and_return_candidates() {
     assert_eq!(result.cursor, 5);
     assert_eq!(texts(&result), vec!["你好", "拟好", "你", "尼", "泥", "呢", "拟", "逆", "倪"]);
     let list = result.candidates.as_ref().unwrap();
-    assert_eq!(list.page_size, 5, "请求页大小为 0 时用默认 5");
+    assert_eq!(list.page_size, 5, "a request page size of 0 uses the default 5");
     assert_ne!(list.snapshot, 0);
 }
 
@@ -271,7 +271,7 @@ async fn every_result_gets_a_new_snapshot() {
     let b = press(&mut h.client, "s1", letter('i')).await.unwrap();
     let a = a.candidates.unwrap().snapshot;
     let b = b.candidates.unwrap().snapshot;
-    assert!(b > a, "快照号递增:{a} 然后 {b}");
+    assert!(b > a, "snapshot number increases: {a} then {b}");
 }
 
 #[tokio::test]
@@ -291,9 +291,9 @@ async fn select_commits_the_whole_composition() {
     assert_eq!(code_of(&result), PinyinCode::Committed);
     assert_eq!(result.commit_text, "你好");
     assert_eq!(result.preedit, "");
-    assert!(result.candidates.is_none(), "整段上屏后没有候选");
+    assert!(result.candidates.is_none(), "no candidates after the whole string is committed");
 
-    // 组合已结束,旧快照失效。
+    // The composition has ended; the old snapshot is invalid.
     let stale = select(&mut h.client, "s1", snapshot, 0, SelectKey::Space).await.unwrap_err();
     assert_eq!(error_code(&stale), ErrorCode::StaleSnapshot);
 }
@@ -305,26 +305,26 @@ async fn partial_select_commits_the_chosen_text_and_keeps_the_rest() {
     assert_eq!(
         texts(&typed)[..4],
         ["你好吗", "你号码", "你好", "拟好"],
-        "整段匹配在前,最长前缀在后"
+        "whole-string matches first, longest prefix last"
     );
     let snapshot = typed.candidates.as_ref().unwrap().snapshot;
 
-    // 选"你好"(消耗 nihao):按协议当场上屏已选的文字,预编辑只剩拼音,候选换成剩余部分的。
-    // (输入法自己把已选文字留在组合里;后端把它取出来,剩余拼音重放进干净的组合。)
+    // Choose "你好" (consumes nihao): the chosen text is committed on the spot as the protocol requires, the preedit is only pinyin, and candidates are regenerated for the rest.
+    // (The IME keeps the chosen text in the composition itself; the backend takes it out and replays the remaining pinyin into a clean composition.)
     let partial = select(&mut h.client, "s1", snapshot, 2, SelectKey::Digit).await.unwrap();
     assert_eq!(code_of(&partial), PinyinCode::Committed);
     assert_eq!(partial.commit_text, "你好");
-    assert_eq!(partial.preedit, "ma", "预编辑只有剩余拼音,没有已选的汉字");
+    assert_eq!(partial.preedit, "ma", "preedit has only the remaining pinyin, no chosen characters");
     assert_eq!(partial.cursor, 2);
     assert_eq!(texts(&partial), vec!["吗", "马", "码", "妈"]);
     let next = partial.candidates.as_ref().unwrap().snapshot;
-    assert_ne!(next, snapshot, "部分选词之后换新快照");
+    assert_ne!(next, snapshot, "partial selection issues a new snapshot");
 
-    // 旧快照不能再用。
+    // The old snapshot can no longer be used.
     let stale = select(&mut h.client, "s1", snapshot, 0, SelectKey::Space).await.unwrap_err();
     assert_eq!(error_code(&stale), ErrorCode::StaleSnapshot);
 
-    // 选完最后一段:上屏剩下的文字,组合结束。
+    // Last segment selected: commit the remaining text; the composition ends.
     let done = select(&mut h.client, "s1", next, 0, SelectKey::Space).await.unwrap();
     assert_eq!(code_of(&done), PinyinCode::Committed);
     assert_eq!(done.commit_text, "吗");
@@ -339,7 +339,7 @@ async fn after_a_partial_select_the_remaining_pinyin_is_edited_normally() {
     let snapshot = typed.candidates.unwrap().snapshot;
     select(&mut h.client, "s1", snapshot, 2, SelectKey::Digit).await.unwrap();
 
-    // 已选的文字已经上屏,退格只改剩余拼音,不会撤销选词。
+    // The chosen text is already committed; backspace only changes the remaining pinyin and does not undo the selection.
     let shorter = press(&mut h.client, "s1", VK_BACKSPACE).await.unwrap();
     assert_eq!(code_of(&shorter), PinyinCode::Composing);
     assert_eq!(shorter.preedit, "m");
@@ -367,7 +367,7 @@ async fn return_commits_the_raw_pinyin() {
     type_text(&mut h.client, "s1", "nihao").await;
     let result = press(&mut h.client, "s1", VK_RETURN).await.unwrap();
     assert_eq!(code_of(&result), PinyinCode::Committed);
-    assert_eq!(result.commit_text, "nihao", "回车上屏原始拼音,不是候选");
+    assert_eq!(result.commit_text, "nihao", "Enter commits the raw pinyin, not a candidate");
     assert!(result.candidates.is_none());
 }
 
@@ -387,19 +387,19 @@ async fn keys_without_a_composition_are_unhandled_and_open_no_session() {
     let mut h = ready().await;
     for vk in [VK_SPACE, VK_DIGIT_1, VK_BACKSPACE, VK_RETURN, 0x25] {
         let result = press(&mut h.client, "s1", vk).await.unwrap();
-        assert_eq!(code_of(&result), PinyinCode::Unhandled, "键 {vk:#x}");
+        assert_eq!(code_of(&result), PinyinCode::Unhandled, "key {vk:#x}");
     }
-    assert_eq!(h.ime.session_count(), 0, "没有开始组合就不该占用输入法会话");
+    assert_eq!(h.ime.session_count(), 0, "should not occupy an IME session without starting a composition");
 }
 
 #[tokio::test]
 async fn unmapped_keys_and_modified_keys_are_unhandled() {
     let mut h = ready().await;
     type_text(&mut h.client, "s1", "ni").await;
-    // F1 没有映射。
+    // F1 has no mapping.
     let f1 = press(&mut h.client, "s1", 0x70).await.unwrap();
     assert_eq!(code_of(&f1), PinyinCode::Unhandled);
-    // Ctrl+字母交还前端。
+    // Ctrl+letter is returned to the frontend.
     let ctrl = press_with(
         &mut h.client,
         "s1",
@@ -415,13 +415,13 @@ async fn unmapped_keys_and_modified_keys_are_unhandled() {
     .await
     .unwrap();
     assert_eq!(code_of(&ctrl), PinyinCode::Unhandled);
-    // 组合没有被这两个键改动。
+    // These two keys did not change the composition.
     let still = type_text(&mut h.client, "s1", "h").await;
     assert_eq!(still.preedit, "nih");
 }
 
 // ---------------------------------------------------------------------------
-// 会话、重置与错误
+// Sessions, reset and errors
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -430,9 +430,9 @@ async fn sessions_are_independent() {
     let a = type_text(&mut h.client, "A", "ni").await;
     let b = type_text(&mut h.client, "B", "hao").await;
     assert_eq!(a.preedit, "ni");
-    assert_eq!(b.preedit, "hao", "第二个会话也能同时组合,不返回 ENGINE_HELD_BY_PINYIN");
+    assert_eq!(b.preedit, "hao", "the second session can also compose at the same time, not returning ENGINE_HELD_BY_PINYIN");
 
-    // 在 A 里选词,B 的组合和快照不受影响。
+    // Select in A; B's composition and snapshot are unaffected.
     let a_snapshot = a.candidates.unwrap().snapshot;
     let committed = select(&mut h.client, "A", a_snapshot, 0, SelectKey::Space).await.unwrap();
     assert_eq!(committed.commit_text, "你");
@@ -467,12 +467,12 @@ async fn reset_clears_the_composition_and_invalidates_the_snapshot() {
 
     let stale = select(&mut h.client, "s1", snapshot, 0, SelectKey::Space).await.unwrap_err();
     assert_eq!(error_code(&stale), ErrorCode::StaleSnapshot);
-    // 重置之后空格没有组合可处理。
+    // After reset, space has no composition to handle.
     assert_eq!(
         code_of(&press(&mut h.client, "s1", VK_SPACE).await.unwrap()),
         PinyinCode::Unhandled
     );
-    // 能重新开始组合。
+    // Can start a composition again.
     assert_eq!(type_text(&mut h.client, "s1", "hao").await.preedit, "hao");
 }
 
@@ -514,7 +514,7 @@ async fn invalid_requests_are_rejected_with_business_errors() {
         .unwrap()
         .into_inner();
     let Some(pinyin_select_response::Outcome::Error(e)) = no_key.outcome else {
-        panic!("select_key 未设置应返回业务错误");
+        panic!("select_key unset should return a business error");
     };
     assert_eq!(error_code(&e), ErrorCode::InvalidRequest);
 
@@ -550,7 +550,7 @@ async fn idle_sessions_are_evicted_to_bound_memory() {
     }
     assert!(
         h.ime.session_count() <= 32,
-        "空闲会话应被淘汰,现有 {}",
+        "idle sessions should be evicted; existing {}",
         h.ime.session_count()
     );
 }
@@ -566,11 +566,11 @@ async fn composing_sessions_are_never_evicted() {
         press(&mut h.client, &id, VK_ESCAPE).await.unwrap();
     }
     let result = select(&mut h.client, "keep", snapshot, 0, SelectKey::Space).await.unwrap();
-    assert_eq!(result.commit_text, "你", "正在组合的会话不能被淘汰");
+    assert_eq!(result.commit_text, "你", "a session that is composing cannot be evicted");
 }
 
 // ---------------------------------------------------------------------------
-// 没有声明的能力
+// Undeclared capabilities
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -596,7 +596,7 @@ async fn speech_and_vocabulary_are_unimplemented() {
 }
 
 // ---------------------------------------------------------------------------
-// 读深(决策 0018)
+// Deep read (decision 0018)
 // ---------------------------------------------------------------------------
 
 async fn read_deeper(client: &mut Client, session: &str, snapshot: u64, pages: u32) -> Result<pinshuo_proto::engine::CandidateList, EngineError> {
@@ -626,20 +626,20 @@ async fn with_depth_keys_carry_only_the_first_page_and_depth_reads_the_rest() {
     let caps = h.client.get_capabilities(GetCapabilitiesRequest {}).await.unwrap().into_inner();
     assert!(caps.feature_enabled(feature::CANDIDATE_DEPTH));
     let errors: Vec<_> = caps.validate().into_iter().filter(|i| i.level == Level::Error).collect();
-    assert!(errors.is_empty(), "声明不合规:{errors:?}");
+    assert!(errors.is_empty(), "capability declaration is non-compliant:{errors:?}");
 
     let result = type_text(&mut h.client, "s1", "nihao").await;
-    assert_eq!(texts(&result), vec!["你好", "拟好", "你", "尼", "泥"], "按键只带第一页");
+    assert_eq!(texts(&result), vec!["你好", "拟好", "你", "尼", "泥"], "keys carry only the first page");
     let list = result.candidates.unwrap();
 
     let deep = read_deeper(&mut h.client, "s1", list.snapshot, 2).await.unwrap();
-    assert_eq!(deep.snapshot, list.snapshot, "读深不换快照");
+    assert_eq!(deep.snapshot, list.snapshot, "deep read does not change the snapshot");
     assert_eq!(deep.texts, ["你好", "拟好", "你", "尼", "泥", "呢", "拟", "逆", "倪"]);
     assert_eq!(deep.page_size, 5);
 
-    // 只读 1 页:不比按键返回的更少。
+    // Reading 1 page only: not fewer than the keys returned.
     let one = read_deeper(&mut h.client, "s1", list.snapshot, 1).await.unwrap();
-    assert_eq!(one.texts.len(), 9, "已经读到的不会缩回去");
+    assert_eq!(one.texts.len(), 9, "what has been read does not shrink back");
 }
 
 #[tokio::test]
@@ -648,7 +648,7 @@ async fn depth_pages_are_capped_by_the_declared_limit() {
     let result = type_text(&mut h.client, "s1", "nihao").await;
     let list = result.candidates.unwrap();
     let deep = read_deeper(&mut h.client, "s1", list.snapshot, 9).await.unwrap();
-    assert_eq!(deep.texts.len(), 5, "上限 1 页");
+    assert_eq!(deep.texts.len(), 5, "limit is 1 page");
 }
 
 #[tokio::test]

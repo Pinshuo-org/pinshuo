@@ -1,10 +1,10 @@
-//! 壳的回调表(`PinshuoHost`)在 Rust 一侧的包装:`ShellHost` 实现核心要求的 `UiHost` 和 `PinyinHost`。
+//! The Rust-side wrapper of the shell's callback table (`PinshuoHost`): `ShellHost` implements the `UiHost` and `PinyinHost` the core requires.
 //!
-//! 生命周期的两条规矩(决定了插件卸载时不崩溃):
-//! 1. 壳的函数指针住在壳的 .so 里,.so 会被 fcitx5 卸载。所以核心对壳的**每一次**调用都先过 [`Gate`]:
-//!    `plugin_close` 之后一律不再调用;正在调用中的(其他线程里的 `poster_post`)由 `close` 等它们返回。
-//! 2. 后台线程(tokio 里的事件流任务)只通过 [`PosterHandle`] 回主线程。它持有的壳对象用 `poster_free` 释放,
-//!    同样过 `Gate`:插件关闭之后释放被跳过(壳对象泄漏一个很小的结构,换来不调用已卸载的代码)。
+//! Two lifetime rules (they keep plugin unload from crashing):
+//! 1. The shell's function pointers live in the shell's .so, which fcitx5 may unload. So the core passes **every** call to the shell through [`Gate`] first:
+//!    after `plugin_close` no more calls are made; calls already in progress (a `poster_post` on another thread) are waited for by `close`.
+//! 2. Background threads (the event-stream tasks in tokio) return to the main thread only through [`PosterHandle`]. The shell objects it holds are released with `poster_free`,
+//!    which also goes through `Gate`: after the plugin is closed the release is skipped (a very small shell-object structure leaks, in exchange for not calling unloaded code).
 
 use std::cell::OnceCell;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -68,7 +68,7 @@ pub struct PinshuoHost {
 // Gate
 // ---------------------------------------------------------------------------
 
-/// 等进行中的调用返回的上限。到了就放弃等待并在 stderr 说一声(只有固定文字)。
+/// Upper limit for waiting on calls in progress to return. When it is reached, waiting is abandoned and a note is written to stderr (fixed text only).
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -90,7 +90,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Gate {
-    /// 进入:已关闭返回 `None`。守卫在调用期间持有。
+    /// Enter: returns `None` if already closed. The guard is held for the duration of the call.
     pub fn enter(&self) -> Option<GateGuard<'_>> {
         let mut state = lock(&self.state);
         if state.closed {
@@ -100,7 +100,7 @@ impl Gate {
         Some(GateGuard(self))
     }
 
-    /// 关闭并等进行中的调用都返回。返回是否在期限内等完。
+    /// Closes, and waits for all calls in progress to return. Returns whether they all finished within the deadline.
     pub fn close(&self) -> bool {
         let deadline = Instant::now() + CLOSE_WAIT;
         let mut state = lock(&self.state);
@@ -135,7 +135,7 @@ impl Drop for GateGuard<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// 插件共享部分
+// Shared part of the plugin
 // ---------------------------------------------------------------------------
 
 pub struct PluginShared {
@@ -151,11 +151,11 @@ impl PluginShared {
         })
     }
 
-    /// 写壳的日志。插件已关闭时退到 stderr。
+    /// Writes to the shell's log. Falls back to stderr when the plugin is closed.
     pub fn log(&self, level: c_int, message: &str) {
         let text = c_string(message);
         if let Some(_guard) = self.gate.enter() {
-            // SAFETY: 回调表由壳提供,插件未关闭时它指向的代码还在。
+            // SAFETY: the callback table is provided by the shell; while the plugin is not closed, the code it points to is still loaded.
             unsafe { (self.ops.log)(level, text.as_ptr()) };
         } else {
             crate::stderr_line(&format!("pinshuo: {message}"));
@@ -164,44 +164,44 @@ impl PluginShared {
 }
 
 impl PluginShared {
-    /// 键名转键值,经壳(fcitx5 的键名表)。插件已关闭或不认识返回 0。
+    /// Converts a key name to a keysym, through the shell (fcitx5's key-name table). Returns 0 if the plugin is closed or the name is unknown.
     pub fn keysym_from_name(&self, name: &str) -> u32 {
         let text = c_string(name);
         let Some(_guard) = self.gate.enter() else {
             return 0;
         };
-        // SAFETY: 字符串在调用期间有效。
+        // SAFETY: the string is valid for the duration of the call.
         unsafe { (self.ops.keysym_from_name)(text.as_ptr()) }
     }
 }
 
-/// 去掉 NUL 后转成 C 字符串(预编辑等来自 Gateway 的文字理论上不含 NUL,但不能因此 panic)。
+/// Converts to a C string after removing NULs (text such as the preedit from Gateway should in theory contain no NUL, but this must not panic because of it).
 pub fn c_string(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
-// 回主线程
+// Return to the main thread
 // ---------------------------------------------------------------------------
 
-/// 壳的投递器。可以在任意线程上使用(`poster_post`、`poster_free` 本身线程安全,壳保证)。
+/// The shell's poster. Can be used on any thread (`poster_post` and `poster_free` are thread-safe by themselves; the shell guarantees this).
 pub struct PosterHandle {
     plugin: Arc<PluginShared>,
     raw: *mut c_void,
 }
 
-// SAFETY: 壳约定 poster_post/poster_free 可在任意线程调用(见头文件);裸指针只在这两个调用里用。
+// SAFETY: the shell's contract is that poster_post/poster_free may be called on any thread (see the header); the raw pointer is used only in those two calls.
 unsafe impl Send for PosterHandle {}
 unsafe impl Sync for PosterHandle {}
 
 impl PosterHandle {
     fn post(&self, f: Box<dyn FnOnce() + Send>) {
-        // 插件关闭后丢弃任务;关闭时 close() 会等这里的调用返回。
+        // Drop the task once the plugin is closed; close() waits for calls here to return.
         let Some(_guard) = self.plugin.gate.enter() else {
             return;
         };
         let task = PinshuoTask::new(f);
-        // SAFETY: raw 来自 poster_new;task 的所有权交给壳。
+        // SAFETY: raw comes from poster_new; ownership of task is handed to the shell.
         unsafe { (self.plugin.ops.poster_post)(self.raw, task) };
     }
 }
@@ -212,7 +212,7 @@ impl Drop for PosterHandle {
             return;
         }
         if let Some(_guard) = self.plugin.gate.enter() {
-            // SAFETY: raw 来自 poster_new,只释放一次。
+            // SAFETY: raw comes from poster_new and is released only once.
             unsafe { (self.plugin.ops.poster_free)(self.raw) };
         }
     }
@@ -222,7 +222,7 @@ impl Drop for PosterHandle {
 // ShellHost
 // ---------------------------------------------------------------------------
 
-/// 一个输入上下文的壳适配。拼音和语音各一个(它们各有自己的 `ic_user`)。
+/// The shell adapter for one input context. One each for pinyin and voice (each has its own `ic_user`).
 pub struct ShellHost {
     plugin: Arc<PluginShared>,
     ic: *mut c_void,
@@ -238,7 +238,7 @@ impl ShellHost {
         })
     }
 
-    /// 语音的预编辑(没有候选):`text` 为空表示清空。
+    /// Voice preedit (no candidates): an empty `text` means clear.
     pub fn render_preedit(&self, text: &str) {
         let preedit = c_string(text);
         let view = PinshuoView {
@@ -257,15 +257,15 @@ impl ShellHost {
         let Some(_guard) = self.plugin.gate.enter() else {
             return;
         };
-        // SAFETY: view 指向的字符串在调用期间有效。
+        // SAFETY: the strings view points to are valid for the duration of the call.
         unsafe { (self.plugin.ops.render)(self.ic, view) };
     }
 
-    /// 输入上下文所属程序的标识;壳拿不到或插件已关闭时是 `None`。
+    /// Identifier of the program that owns the input context; `None` when the shell cannot get it or the plugin is closed.
     pub fn program(&self) -> Option<String> {
         let _guard = self.plugin.gate.enter()?;
         let mut buf = [0u8; 256];
-        // SAFETY: buf 在调用期间有效,壳最多写 cap 字节(含结尾的 NUL)。
+        // SAFETY: buf is valid for the duration of the call; the shell writes at most cap bytes (including the terminating NUL).
         let got = unsafe { (self.plugin.ops.program)(self.ic, buf.as_mut_ptr().cast(), buf.len()) };
         if got == 0 {
             return None;
@@ -280,7 +280,7 @@ impl ShellHost {
         let Some(_guard) = self.plugin.gate.enter() else {
             return;
         };
-        // SAFETY: 字符串在调用期间有效。
+        // SAFETY: the string is valid for the duration of the call.
         unsafe { (self.plugin.ops.commit)(self.ic, text.as_ptr()) };
     }
 }
@@ -291,9 +291,9 @@ impl UiHost for ShellHost {
             return TimerHandle::inert();
         };
         let task = PinshuoTask::new(f);
-        // 至少 1 微秒:0 会让壳把精度参数之外的东西也当成"立刻"。
+        // At least 1 microsecond: 0 would make the shell treat more than the precision argument as "immediately".
         let micros = u64::try_from(delay.as_micros()).unwrap_or(u64::MAX).max(1);
-        // SAFETY: task 的所有权交给壳(运行或释放)。
+        // SAFETY: ownership of task is handed to the shell (to run or to free).
         let timer = unsafe { (self.plugin.ops.start_timer)(self.ic, micros, task) };
         if timer.is_null() {
             return TimerHandle::inert();
@@ -301,7 +301,7 @@ impl UiHost for ShellHost {
         let plugin = self.plugin.clone();
         TimerHandle::new(move || {
             if let Some(_guard) = plugin.gate.enter() {
-                // SAFETY: timer 来自 start_timer,只销毁一次。
+                // SAFETY: timer comes from start_timer and is destroyed only once.
                 unsafe { (plugin.ops.cancel_timer)(timer) };
             }
         })
@@ -311,7 +311,7 @@ impl UiHost for ShellHost {
         self.poster
             .get_or_init(|| {
                 let raw = match self.plugin.gate.enter() {
-                    // SAFETY: 在主线程上创建(输入上下文的弱引用只能在主线程上取)。
+                    // SAFETY: created on the main thread (the weak reference to the input context can only be taken on the main thread).
                     Some(_guard) => unsafe { (self.plugin.ops.poster_new)(self.ic) },
                     None => std::ptr::null_mut(),
                 };
@@ -374,7 +374,7 @@ impl PinyinHost for ShellHost {
     fn caret_rect(&self) -> Option<CaretRect> {
         let _guard = self.plugin.gate.enter()?;
         let mut rect = PinshuoRect::default();
-        // SAFETY: rect 在调用期间有效。
+        // SAFETY: rect is valid for the duration of the call.
         let ok = unsafe { (self.plugin.ops.caret_rect)(self.ic, &mut rect) };
         (ok != 0).then_some(CaretRect {
             x: rect.x,
@@ -416,7 +416,7 @@ mod tests {
         };
         entered_rx.recv().unwrap();
         assert!(gate.close());
-        // close 返回时,进行中的调用必须已经完成。
+        // When close returns, calls in progress must already have completed.
         assert!(
             finished.load(Ordering::SeqCst),
             "close() returned while a call was still running"

@@ -1,8 +1,8 @@
-//! `SpeechAudio` 流的服务端处理:校验 Gateway 发来的 open、chunk、end,交给后端的 [`AudioStreamHandler`]。
+//! Server-side handling of the `SpeechAudio` stream: validates the open, chunk and end messages from the Gateway, and hands them to the backend's [`AudioStreamHandler`].
 //!
-//! 所有声明了 `feature.pinshuo.dev/audio-input` 的后端共用这一份,协议校验不会各写各的:
-//! 第一条必须是 `open`,格式只有 16 kHz 16 位单声道,偏移和长度按样本(2 字节)对齐。
-//! 反向流(后端到 Gateway)的发送端交给处理者,它在需要重发时发 `replay`,出错时发 gRPC 状态。
+//! All backends that declare `feature.pinshuo.dev/audio-input` share this one, so protocol validation is not written separately in each:
+//! the first message must be `open`; the format is only 16 kHz 16-bit mono, and offset and length are aligned to samples (2 bytes).
+//! The sender of the reverse stream (backend to Gateway) is handed to the handler; it sends `replay` when a resend is needed, and gRPC status on error.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -14,21 +14,21 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
 use tonic::{Response, Status, Streaming};
 
-/// 回给 Gateway 的反向流的发送端(只发 `replay`,出错时发 gRPC 状态)。
+/// Sender of the reverse stream back to the Gateway (only sends `replay`, and gRPC status on error).
 pub type ReplayTx = mpsc::Sender<Result<SpeechAudioOut, Status>>;
 
-/// `EngineService::SpeechAudioStream` 可以直接用这个类型。
+/// `EngineService::SpeechAudioStream` can use this type directly.
 pub type SpeechAudioStream = Pin<Box<dyn Stream<Item = Result<SpeechAudioOut, Status>> + Send + 'static>>;
 
-/// 后端对一条音频流的处理。方法在异步任务里调用,不能阻塞太久。
+/// Handling of one audio stream by the backend. Methods are called in async tasks and must not block for long.
 pub trait AudioStreamHandler: Send + Sync + 'static {
-    /// 一条流打开:返回流编号。会话不存在、已有别的流等情况返回原因(会变成 FAILED_PRECONDITION)。
+    /// A stream is opened: returns the stream ID. Session not found, or another stream already exists, etc. return the reason (becomes FAILED_PRECONDITION).
     fn open(&self, session: &str, start_offset: u64, replay: ReplayTx) -> Result<u64, &'static str>;
-    /// 一块音频。偏移和长度已经校验过是 2 的倍数。
+    /// One chunk of audio. The offset and length have already been checked to be multiples of 2.
     fn chunk(&self, session: &str, stream: u64, offset: u64, pcm: Vec<u8>);
-    /// Gateway 说这一段到此为止,`total` 是会话里的总字节数。
+    /// The Gateway says this segment ends here; `total` is the total number of bytes in the session.
     fn end(&self, session: &str, stream: u64, total: u64);
-    /// 流结束(正常或断开)。
+    /// Stream ended (normally or by disconnect).
     fn close_stream(&self, session: &str, stream: u64);
 }
 
@@ -47,7 +47,7 @@ impl AudioStreamHandler for crate::AudioInput {
     }
 }
 
-/// 处理一条 `SpeechAudio` 流。返回的就是 gRPC 应答流;校验失败和处理者拒绝都通过它送出 `Status`。
+/// Handles one `SpeechAudio` stream. Returns the gRPC response stream; validation failures and handler rejections both send a `Status` through it.
 pub fn serve<H: AudioStreamHandler>(
     handler: Arc<H>,
     mut inbound: Streaming<SpeechAudioIn>,
@@ -63,14 +63,14 @@ pub fn serve<H: AudioStreamHandler>(
         let open = match inbound.message().await {
             Ok(Some(SpeechAudioIn { msg: Some(AudioMsg::Open(open)) })) => open,
             Ok(None) => return,
-            Ok(Some(_)) => return reject(Status::invalid_argument("流的第一条必须是 open")).await,
+            Ok(Some(_)) => return reject(Status::invalid_argument("the first message of the stream must be open")).await,
             Err(_) => return,
         };
         if open.format != AudioFormat::PcmS16le16kMono as i32 {
-            return reject(Status::invalid_argument("只支持 16 kHz 16 位单声道 PCM")).await;
+            return reject(Status::invalid_argument("only 16 kHz 16-bit mono PCM is supported")).await;
         }
         if open.start_offset % 2 != 0 {
-            return reject(Status::invalid_argument("偏移必须按样本对齐")).await;
+            return reject(Status::invalid_argument("offset must be sample-aligned")).await;
         }
         let session = open.session_id;
         let stream = match handler.open(&session, open.start_offset, out_tx.clone()) {
@@ -81,13 +81,13 @@ pub fn serve<H: AudioStreamHandler>(
             match msg.msg {
                 Some(AudioMsg::Chunk(chunk)) => {
                     if chunk.offset % 2 != 0 || chunk.pcm.len() % 2 != 0 {
-                        reject(Status::invalid_argument("偏移和长度必须按样本对齐")).await;
+                        reject(Status::invalid_argument("offset and length must be sample-aligned")).await;
                         break;
                     }
                     handler.chunk(&session, stream, chunk.offset, chunk.pcm);
                 }
                 Some(AudioMsg::End(end)) => handler.end(&session, stream, end.total),
-                // 重复的 open 或空消息:忽略。
+                // Duplicate open or empty message: ignored.
                 _ => {}
             }
         }

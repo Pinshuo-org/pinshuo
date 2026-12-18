@@ -1,8 +1,8 @@
-//! 连运行中的 Gateway 的管理服务(决策 0041)。
+//! Connects to the management service of the running Gateway (decision 0041).
 //!
-//! 地址的来源,先到先得:`--gateway`,环境变量 `PINSHUO_GATEWAY_ADDR`(前端用的同一个),`$PINSHUO_RUN_DIR/gateway.sock`,
-//! `$XDG_RUNTIME_DIR/pinshuo/gateway.sock`(`deploy/pinshuo.sh` 的默认位置)。写法:`unix:/绝对路径` 或 `127.0.0.1:端口`。
-//! 找不到地址、连不上都不是错误:调用方改走文件。
+//! Address sources, first match wins: `--gateway`, the environment variable `PINSHUO_GATEWAY_ADDR` (the same one the frontend uses), `$PINSHUO_RUN_DIR/gateway.sock`,
+//! `$XDG_RUNTIME_DIR/pinshuo/gateway.sock` (the default location used by `deploy/pinshuo.sh`). Syntax: `unix:/absolute/path` or `127.0.0.1:port`.
+//! Not finding an address, or failing to connect, is not an error: the caller falls back to the file.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,9 +13,9 @@ use tokio::runtime::Runtime;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-/// 连接超时:本机 socket,连得上是立刻的,连不上不要拖住命令。
+/// Connect timeout: this is a local socket, so a successful connect is immediate; a failed connect must not hold up the command.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
-/// 一次请求的上限。
+/// Limit for one request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,25 +24,25 @@ pub enum Target {
     Tcp(String),
 }
 
-/// 解析 `unix:/绝对路径` 或 `127.0.0.1:端口`(与前端的 `PINSHUO_GATEWAY_ADDR` 同形)。
+/// Parses `unix:/absolute/path` or `127.0.0.1:port` (the same form as the frontend's `PINSHUO_GATEWAY_ADDR`).
 pub fn parse(raw: &str) -> Result<Target, String> {
     let raw = raw.trim();
     if let Some(path) = raw.strip_prefix("unix:") {
         return if path.starts_with('/') {
             Ok(Target::Unix(PathBuf::from(path)))
         } else {
-            Err(format!("{raw:?} 不合法:unix: 后要写绝对路径"))
+            Err(format!("{raw:?} is invalid: unix: must be followed by an absolute path"))
         };
     }
     match raw.strip_prefix("127.0.0.1:").map(str::parse::<u16>) {
         Some(Ok(port)) if port != 0 => Ok(Target::Tcp(format!("127.0.0.1:{port}"))),
         _ => Err(format!(
-            "{raw:?} 不合法:要写 unix:/绝对路径 或 127.0.0.1:端口"
+            "{raw:?} is invalid: must be unix:/absolute/path or 127.0.0.1:port"
         )),
     }
 }
 
-/// 按优先级找地址。`flag` 和环境变量写错了是错误(不悄悄忽略),都没有时 `Ok(None)`。
+/// Finds the address by priority. A wrong `flag` or environment variable is an error (never silently ignored); when neither is set, `Ok(None)`.
 pub fn target(flag: Option<&str>) -> Result<Option<Target>, String> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     if let Some(raw) = flag
@@ -58,14 +58,14 @@ pub fn target(flag: Option<&str>) -> Result<Option<Target>, String> {
     Ok(var("XDG_RUNTIME_DIR").and_then(|dir| sock(PathBuf::from(dir).join("pinshuo"))))
 }
 
-/// 已连上的管理服务。自带一个单线程运行时:命令行是同步的,每个命令只发几个请求。
+/// A connected management service. It carries its own single-threaded runtime: the command line is synchronous, and each command sends only a few requests.
 pub struct Remote {
     pub rt: Runtime,
     pub client: AdminServiceClient<Channel>,
 }
 
 impl Remote {
-    /// 连不上(没有 Gateway、socket 不在、超时)是 `None`。
+    /// Failure to connect (no Gateway, socket missing, timeout) is `None`.
     pub fn connect(target: &Target) -> Option<Remote> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -87,7 +87,7 @@ impl Remote {
 async fn connect(target: &Target) -> Result<Channel, tonic::transport::Error> {
     let endpoint = |uri: String| {
         Endpoint::from_shared(uri)
-            .expect("固定写法的地址有效")
+            .expect("the fixed address form is valid")
             .timeout(REQUEST_TIMEOUT)
     };
     match target {

@@ -1,4 +1,4 @@
-// jsdom 没有 matchMedia 和 ResizeObserver;shadcn 的 Sidebar(useIsMobile)和 Radix 要用。
+// jsdom has no matchMedia or ResizeObserver; shadcn's Sidebar (useIsMobile) and Radix need them.
 if (typeof window !== "undefined") {
   if (!window.matchMedia) {
     window.matchMedia = (query: string) =>
