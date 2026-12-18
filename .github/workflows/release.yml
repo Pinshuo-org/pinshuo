@@ -56,7 +56,7 @@ permissions:
 
 env:
   # Commit of the release tool (column 4 of the manifest, the build argument the speech backend images need; available from this commit on). To upgrade, change this commit number.
-  RELEASE_KIT_REF: 155eae40e109892dcbd4b15ebca4a01291c87fe3
+  RELEASE_KIT_REF: dc556c4a75e1b855a97fdcbc60fe797a466c2fee
   # The DEB Maintainer is a required field and the repository does not fill it in for the publisher. To use the publisher's own, set PINSHUO_PACKAGE_MAINTAINER in the repository variables.
   PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
 
