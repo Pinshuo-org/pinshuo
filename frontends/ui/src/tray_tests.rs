@@ -39,6 +39,7 @@ impl Drop for Helper {
 
 impl Helper {
     async fn spawn(extra_env: &[(&str, &str)]) -> Helper {
+        crate::session_tests::require_container();
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("ui.sock");
         let config = dir.path().join("config");

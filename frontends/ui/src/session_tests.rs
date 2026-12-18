@@ -44,6 +44,19 @@ impl Drop for Helper {
     }
 }
 
+/// UI 测试只在容器里跑:在本机跑会干扰正在使用的桌面和输入法。
+/// 容器里有 `/run/.containerenv`(podman)或 `/.dockerenv`;确实要在本机跑(`real-desktop.sh` 在用户同意后会设)时,
+/// 把 `PINSHUO_UI_TEST_ALLOW_HOST=1` 设上。Windows 的桌面测试本来就在真实桌面上跑,不受限。
+#[cfg(unix)]
+pub(crate) fn require_container() {
+    let in_container = std::path::Path::new("/run/.containerenv").exists() || std::path::Path::new("/.dockerenv").exists();
+    let allowed = std::env::var("PINSHUO_UI_TEST_ALLOW_HOST").map(|v| v == "1").unwrap_or(false);
+    assert!(
+        in_container || allowed,
+        "UI 测试只在容器里跑(会干扰正在使用的桌面):用 frontends/ui/tests/run-in-container.sh test|shots|overlay;确需在本机跑请设 PINSHUO_UI_TEST_ALLOW_HOST=1"
+    );
+}
+
 impl Helper {
     async fn spawn(name: &str) -> Helper {
         Helper::spawn_with_env(name, &[]).await
@@ -51,6 +64,8 @@ impl Helper {
 
     /// 带额外环境变量地启动(例如指向私有会话总线的 DBUS_SESSION_BUS_ADDRESS)。
     async fn spawn_with_env(name: &str, envs: &[(&str, &str)]) -> Helper {
+        #[cfg(unix)]
+        require_container();
         let dir = tempfile::tempdir().unwrap();
         // Windows 上辅助进程监听命名管道,管道名整台机器共享:带上进程号和测试名,并行的测试互不相撞。
         #[cfg(unix)]

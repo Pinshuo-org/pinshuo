@@ -6,7 +6,17 @@
 #   输出目录默认 /tmp/pinshuo-real(放构建出的两个可执行文件和日志)。
 # 需要:宿主上的 Qt 6 运行库和 layer-shell-qt(KDE 桌面自带)、kscreen-doctor、busctl、dbus-monitor。
 # 另外:WAYLAND_DEBUG=client 的日志写在 <输出目录>/wayland.log(量输入区域请求和提交时间用)。
+#
+# 会干扰正在用的界面,所以默认拒绝运行;UI 测试以容器为准(run-in-container.sh)。
+# 用户明确同意后,设 PINSHUO_ALLOW_REAL_DESKTOP=1 才会跑。
 set -euo pipefail
+
+[ "${PINSHUO_ALLOW_REAL_DESKTOP:-}" = 1 ] || {
+    echo "拒绝运行:这个脚本会在你正在用的桌面上弹出卡片和面板,干扰当前界面。" >&2
+    echo "UI 测试请用 frontends/ui/tests/run-in-container.sh test|shots|overlay。" >&2
+    echo "用户明确同意后再运行:PINSHUO_ALLOW_REAL_DESKTOP=1 $0" >&2
+    exit 2
+}
 
 UI=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-/tmp/pinshuo-real}
@@ -28,7 +38,7 @@ cp "$test_exe" /out/tests-bin
 chmod 755 /out/debug/pinshuo-ui /out/tests-bin' </dev/null
 
 cd "$OUT"
-export CARGO_TARGET_DIR="$OUT" PINSHUO_REAL_SENT_LOG=1 WAYLAND_DEBUG=client
+export CARGO_TARGET_DIR="$OUT" PINSHUO_REAL_SENT_LOG=1 WAYLAND_DEBUG=client PINSHUO_UI_TEST_ALLOW_HOST=1
 unset QT_QPA_PLATFORM
 status=0
 ./tests-bin --ignored --test-threads=1 --nocapture ${PINSHUO_REAL_FILTER:-real_tests::} >"$OUT/real.log" 2>"$OUT/wayland.log" || status=$?

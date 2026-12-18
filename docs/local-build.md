@@ -51,7 +51,7 @@ command -v clang-cl clang cmake lld-link; ls /usr/include/rime_api.h
 | 根工作区(Gateway、后端、前端核心、IBus、fcitx5 核心、命令行) | `cargo build --locked --workspace`、`cargo test --locked --workspace` | |
 | fcitx5 前端(C++ 薄壳加 Rust 核心) | `cmake -S frontends/fcitx5 -B <构建目录> -G Ninja -DCMAKE_BUILD_TYPE=Debug` 再 `cmake --build <构建目录>` | 构建目录放在仓库外,测试 harness 只编译,运行要 fcitx5 环境(容器里的 `load`、`pinyin`、`voice`、`shell`) |
 | IBus 前端 | `cmake -S frontends/ibus -B <构建目录> -G Ninja` 再 `cmake --build <构建目录>`,或 `cargo build --locked -p pinshuo-ibus` | |
-| 界面辅助进程 | 在 `frontends/ui/` 里 `cargo build --locked`、`QT_QPA_PLATFORM=offscreen cargo test --locked` | 独立工作区。见下面"已知问题" |
+| 界面辅助进程 | 在 `frontends/ui/` 里 `cargo build --locked`(只编译)。测试一律走容器:`frontends/ui/tests/run-in-container.sh test` | 独立工作区。UI 测试不在本机跑:会拉起窗口、读开发机的配置,干扰正在使用的桌面。见下面"已知问题" |
 | 万象后端(真实 librime) | `cargo test --locked -p pinshuo-backend-wanxiang` | 需要 `librime-devel`。`build.rs` 没有监视头文件:先编过一次"无引擎"版本再装 `librime-devel`,缓存的 warning 会一直重放,真实 librime 测试(`real_rime*.rs`,`#![cfg(pinshuo_rime)]`)被整个跳过。装完运行 `cargo clean -p pinshuo-backend-wanxiang`,输出里不应再有"未找到 rime_api.h" |
 | libime 后端 | 在 `backends/libime/` 里 `cargo build --locked`、`cargo test --locked` | 独立工作区 |
 | Windows 前端(TSF) | `frontends/tsf/scripts/build.sh [x86_64\|i686\|aarch64]` | 产物在 `frontends/tsf/dist/<架构>/`。i686 会有一批 `LNK4099` 链接 warning(找不到 `libcmt.i386.pdb`),只影响调试符号 |
@@ -72,6 +72,7 @@ Fedora 45 上 4 组全部通过:`load` 5 个、`pinyin` 18 个、`voice` 13 个�
 ## 已知问题
 
 - **UI 会话测试读开发机的配置(已修):** 辅助进程启动时会读 `~/.config/kdeglobals` 和 `~/.config/pinshuo/`。KDE 里把动画调快(`AnimationDurationFactor=0.5`)后,语音"完成"那一幕的停留缩短一半,`session_tests` 里的 `choice_gives_way_to_the_final_text`、`voice_panel_is_shown`、`voice_verification_runs_through_its_stages` 就等不到 `scene-2.png`,超时失败。容器里没有这份配置,所以容器里一直是通过的。现在 `Helper::spawn_with_env` 把 `XDG_CONFIG_HOME` 和 `APPDATA` 指向每个测试自己的临时目录,本机和容器结果一致(322 个通过,0 个失败,31 个忽略)。以后新写会启动辅助进程的测试,也要隔离配置目录。
+- **UI 测试只在容器里跑(决定):** 本机跑会干扰正在使用的界面,所以 `frontends/ui/tests/run-in-container.sh test|shots|overlay|package|package-deb` 才是 UI 测试的入口;下一条里"本机和容器结果一致"的记录只说明隔离配置目录后两边行为相同,不表示推荐在本机跑。
 - **只能在容器里跑的部分:** `frontends/ui/tests/run-in-container.sh overlay`(无头 sway、Xvfb、weston)、各前端的 `package`、`package-deb`。
 - **`--locked` 与锁文件:** `backends/libime` 是独立工作区,依赖根工作区的 crate。根工作区的依赖变了而它的 `Cargo.lock` 没更新时,`cargo build --locked` 会报 "cannot update the lock file"(青简后端同理,没有验证过)。在对应目录里运行 `cargo update --workspace` 并提交 `Cargo.lock`。
 - **只读检查别写锁文件:** 想看哪些包会变,用 `cargo update --workspace --dry-run`。

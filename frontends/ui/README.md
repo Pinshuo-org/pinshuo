@@ -51,7 +51,7 @@ frontends/ui/tests/run-in-container.sh shots   # 会话测试和设置面板快�
 frontends/ui/tests/run-in-container.sh overlay # 覆盖层，以及 weston、sway 里通过 Wayland / D-Bus 验证托盘、状态面板（右键开关、左键无效果）
 frontends/ui/tests/run-in-container.sh package     # RPM(Fedora 容器)+ 干净容器里装上并启动
 frontends/ui/tests/run-in-container.sh package-deb # DEB(Debian 13 容器)+ 干净容器里装上并启动
-frontends/ui/tests/real-desktop.sh             # 在你正在用的 KDE Wayland 会话里验证覆盖层(见下)
+frontends/ui/tests/real-desktop.sh             # 在你正在用的 KDE Wayland 会话里验证覆盖层(见下;会干扰当前界面,默认拒绝运行,要用户同意后设 `PINSHUO_ALLOW_REAL_DESKTOP=1`;UI 测试在容器外会直接失败,以容器为准)
 ```
 
 ## 发行包
