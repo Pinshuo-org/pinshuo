@@ -2628,6 +2628,35 @@ mod admin_rpc {
     }
 
     #[tokio::test]
+    async fn engine_list_shows_registered_backends_and_restart_refuses_unsupervised_ones() {
+        use pinshuo_proto::admin::{engine_list_response, engine_restart_response, EngineListRequest, EngineRestartRequest};
+        let rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, LEX).await;
+        let mut admin = admin(&rig).await;
+
+        match bounded("EngineList", admin.engine_list(EngineListRequest {})).await.unwrap().into_inner().outcome {
+            Some(engine_list_response::Outcome::Result(entries)) => {
+                let ids: Vec<&str> = entries.engines.iter().map(|e| e.id.as_str()).collect();
+                assert_eq!(ids, ["a", "b"]);
+                // 假后端没有监督程序;没开自动登记也就没有控制 socket 目录。
+                assert!(entries.engines.iter().all(|e| e.registered && !e.supervised));
+            }
+            other => panic!("列出引擎应成功:{other:?}"),
+        }
+
+        let restart = |id: &str| EngineRestartRequest { id: id.to_string() };
+        for (id, code) in [
+            ("a", AdminErrorCode::EngineUnsupervised),
+            ("../x", AdminErrorCode::InvalidRequest),
+            ("", AdminErrorCode::InvalidRequest),
+        ] {
+            match bounded("EngineRestart", admin.engine_restart(restart(id))).await.unwrap().into_inner().outcome {
+                Some(engine_restart_response::Outcome::Error(error)) => assert_eq!(error.code, code as i32, "{id:?}"),
+                other => panic!("{id:?} 应被拒绝:{other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn an_entry_added_through_the_admin_service_changes_the_next_composition() {
         let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, LEX).await;
         let mut admin = admin(&rig).await;

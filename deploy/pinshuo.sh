@@ -62,6 +62,9 @@ elif [ ! -d "$DEFAULT_DATA_DIR/pinshuo/vocabulary" ] && [ -d "$DEFAULT_DATA_DIR/
 else
   VOCABULARY_DIR=$DEFAULT_DATA_DIR/pinshuo/vocabulary
 fi
+# 设置目录(设置面板和 `pinshuo config` 写的文件,决策 0051):Gateway 只读挂到 /settings,只读里面的 engine-restart-times、
+# engine-restart-engines,到点让引擎容器里的监督程序重启引擎进程。目录不存在就不挂,没有定时重启。
+SETTINGS_DIR=${PINSHUO_SETTINGS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pinshuo}
 # 万象数据目录:一份万象方案的专用拷贝(wanxiang.schema.yaml、lua/、wanxiang-lts-zh-hans.gram、*.custom.yaml),
 # 可写挂到容器的 /var/lib/pinshuo/wanxiang:部署产物 build/ 和用户词库(librime 会学习你的选词)写在里面。
 # 不要指向正在用的 Rime 目录。里面没有 wanxiang.schema.yaml 时不启动万象容器。
@@ -232,6 +235,7 @@ usage() {
   PINSHUO_AZURE_CONFIG_DIR azure 的密钥目录,里面要有 credentials.env(默认 $XDG_CONFIG_HOME/azure-speech-service)
   PINSHUO_VOCABULARY_DIR  词表目录,可选(默认 $XDG_DATA_HOME/pinshuo/vocabulary;它不存在而台阶的
                           $XDG_DATA_HOME/taijie-ime/vocabulary 存在时用台阶的)。Gateway 和 azure 只读挂载
+  PINSHUO_SETTINGS_DIR    设置目录,可选(默认 $XDG_CONFIG_HOME/pinshuo)。Gateway 只读挂载它读定时重启的时刻(决策 0051)
   PINSHUO_LOG_MAX_SIZE    单个容器的日志大小上限(默认 10mb,超过就截断旧内容;每个容器另有内存上限和失败重启,见脚本开头)
   PINSHUO_PROBE_BIN       校验程序的路径(默认用 target/release 或 target/debug 里已构建的,都没有就 cargo run)
   PINSHUO_ASR_ENGINES     要启动的语音引擎,空格分隔(sensevoice funasr azure xunfei qwen);none 为不启动;
@@ -790,6 +794,10 @@ cmd_up() {
   if [ -d "$VOCABULARY_DIR" ]; then
     gateway_mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
   fi
+  # 定时重启引擎(决策 0051):设置目录只读挂到 /settings(gateway.toml 里 settings_dir 指向它);没有就没有定时重启。
+  if [ -d "$SETTINGS_DIR" ]; then
+    gateway_mounts+=(-v "$SETTINGS_DIR:/settings:ro")
+  fi
   # 音频输入(决策 0045、0048):Gateway 自己采集麦克风,要挂宿主机的音频 socket(镜像里有 parec)。
   # 默认:宿主机上有这个 socket 就挂。没有声明 audio-input 的后端在场时 Gateway 不会起采集命令,多挂一个 socket 没有影响;
   # 反过来,识别容器已经是 --audio-input 而 Gateway 没挂,它们的语音就整体不可用(0045 第 6 条,不回退)。
@@ -810,6 +818,7 @@ cmd_up() {
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
+    --tz=local \
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     -v "$RUN_DIR:/run/pinshuo" \
     -v "$HISTORY_DIR:/var/lib/pinshuo/history" \

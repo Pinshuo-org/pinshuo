@@ -30,7 +30,12 @@ pub enum Kind {
     /// 引擎 id 的列表(逗号、加号或空白分隔,id 只含 ASCII 字母、数字、`_`、`-`)。空列表 = 没有偏好,Gateway 用全部引擎。
     /// `speech`:语音引擎,旧名字 `local` 按 `sensevoice` 算。
     Engines { speech: bool },
+    /// 一天里的固定时刻列表:逗号分隔的 `HH:MM`(本地时间),最多 [`MAX_TIMES`] 个,规范写法升序、去重、补零。空 = 关闭。
+    Times,
 }
+
+/// `Kind::Times` 最多几个时刻。Gateway 读时也按这个数截断(`gateway/src/restart.rs`)。
+pub const MAX_TIMES: usize = 4;
 
 /// 一个设置项。
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +74,20 @@ pub const VOICE_SUFFIX_BLACKLIST: Setting = Setting {
     env: None,
     kind: Kind::Apps,
     summary: "不追加语音后缀的程序:逗号分隔的程序标识(如 qq,不分大小写);空 = 所有程序都追加",
+};
+
+pub const ENGINE_RESTART_TIMES: Setting = Setting {
+    key: "engine-restart-times",
+    env: None,
+    kind: Kind::Times,
+    summary: "上游引擎定时重启的时刻,本地时间 HH:MM,逗号分隔,最多 4 个,如 04:00;空 = 不定时重启(决策 0051)",
+};
+
+pub const ENGINE_RESTART_ENGINES: Setting = Setting {
+    key: "engine-restart-engines",
+    env: None,
+    kind: Kind::Engines { speech: false },
+    summary: "参与定时重启的引擎 id,如 wanxiang,sensevoice;空 = 所有接入了监督程序的引擎(决策 0051)",
 };
 
 /// 全部设置项,按设置面板的分组排列。
@@ -240,6 +259,8 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Engines { speech: false },
         summary: "拼音后端的偏好,如 doubao,wanxiang;空 = 用 Gateway 配置的全部拼音后端",
     },
+    ENGINE_RESTART_TIMES,
+    ENGINE_RESTART_ENGINES,
 ];
 
 /// 按名字找设置项。
@@ -308,7 +329,7 @@ impl Setting {
     pub fn default_value(&self) -> &'static str {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
-            Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } => "",
+            Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times => "",
         }
     }
 
@@ -323,6 +344,7 @@ impl Setting {
             Kind::Engines { .. } => {
                 "引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、-".to_string()
             }
+            Kind::Times => format!("本地时间 HH:MM,逗号分隔,最多 {MAX_TIMES} 个(如 04:00,16:30)"),
         }
     }
 
@@ -381,6 +403,22 @@ impl Setting {
                 } else {
                     Effective {
                         value,
+                        source: Source::File,
+                    }
+                }
+            }
+            Kind::Times => {
+                let (times, bad) = split_times(text);
+                // 读时宽松:认得出的时刻照用,一个都认不出才按默认(并标成坏文件)。
+                if times.is_empty() {
+                    default(if bad.is_empty() {
+                        Source::Default
+                    } else {
+                        Source::InvalidFile
+                    })
+                } else {
+                    Effective {
+                        value: times.join(","),
                         source: Source::File,
                     }
                 }
@@ -454,6 +492,14 @@ impl Setting {
                     Ok(value)
                 }
             }
+            Kind::Times => {
+                let (times, invalid) = split_times(input);
+                if times.is_empty() || !invalid.is_empty() {
+                    Err(bad(self))
+                } else {
+                    Ok(times.join(","))
+                }
+            }
             Kind::Engines { speech } => {
                 let (ids, invalid) = split_engines(input, speech);
                 if ids.is_empty() || !invalid.is_empty() {
@@ -464,6 +510,44 @@ impl Setting {
             }
         }
     }
+}
+
+/// 时刻列表:逗号或空白分隔的 `H:MM` / `HH:MM`。返回(规范写法 `HH:MM` 的升序去重列表,不合法的项)。
+/// 合法的超过 [`MAX_TIMES`] 个时,多出来的算不合法(写入时拒绝;读时 Gateway 只取前几个)。
+fn split_times(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut minutes: Vec<u16> = Vec::new();
+    let mut invalid = Vec::new();
+    for item in text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|i| !i.is_empty())
+    {
+        let parsed = item.split_once(':').and_then(|(hour, minute)| {
+            if hour.is_empty() || hour.len() > 2 || minute.len() != 2 {
+                return None;
+            }
+            let (hour, minute) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
+            (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+        });
+        match parsed {
+            Some(value) => minutes.push(value),
+            None => invalid.push(item.to_string()),
+        }
+    }
+    minutes.sort_unstable();
+    minutes.dedup();
+    if minutes.len() > MAX_TIMES {
+        invalid.extend(
+            minutes
+                .split_off(MAX_TIMES)
+                .iter()
+                .map(|m| format!("{:02}:{:02}", m / 60, m % 60)),
+        );
+    }
+    let times = minutes
+        .iter()
+        .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
+        .collect();
+    (times, invalid)
 }
 
 /// 逗号分隔的自由文字:去两端空白,丢掉空项,用逗号连接。
@@ -624,8 +708,8 @@ mod tests {
         assert!(list.normalize("a\nb").is_err());
     }
 
-#[test]
-fn voice_suffix_keeps_punctuation_and_internal_spaces() {
+    #[test]
+    fn voice_suffix_keeps_punctuation_and_internal_spaces() {
         let suffix = s("voice-suffix-text");
         assert_eq!(s("voice-suffix-enabled").effective(None).value, "off");
         assert_eq!(suffix.effective(None).value, "");
@@ -637,6 +721,46 @@ fn voice_suffix_keeps_punctuation_and_internal_spaces() {
             assert!(suffix.normalize(bad).is_err());
             assert_eq!(suffix.effective(Some(bad)).source, Source::InvalidFile);
         }
+    }
+
+    #[test]
+    fn restart_times_are_a_normalized_sorted_list() {
+        let times = s("engine-restart-times");
+        assert_eq!(times.normalize("4:00").unwrap(), "04:00");
+        assert_eq!(
+            times.normalize("16:30, 04:00 ,04:00").unwrap(),
+            "04:00,16:30"
+        );
+        for bad in [
+            "",
+            "24:00",
+            "12:60",
+            "12:5",
+            "noon",
+            "04:00,xx",
+            "01:00,02:00,03:00,04:00,05:00",
+        ] {
+            assert!(times.normalize(bad).is_err(), "{bad:?}");
+        }
+        // 读时宽松:认得出的照用,一个都认不出按默认。
+        assert_eq!(
+            times.effective(Some("16:30,xx,4:00\n")).value,
+            "04:00,16:30"
+        );
+        assert_eq!(times.effective(Some("xx\n")).value, "");
+        assert_eq!(times.effective(Some("xx\n")).source, Source::InvalidFile);
+        assert_eq!(times.effective(None).source, Source::Default);
+    }
+
+    #[test]
+    fn restart_engines_use_the_engine_list_rules() {
+        let engines = s("engine-restart-engines");
+        assert_eq!(
+            engines.normalize("wanxiang + sensevoice").unwrap(),
+            "wanxiang,sensevoice"
+        );
+        assert!(engines.normalize("bad!").is_err());
+        assert_eq!(engines.effective(None).value, "");
     }
 
     #[test]

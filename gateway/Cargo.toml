@@ -19,6 +19,7 @@ pinshuo-proto = { path = "../crates/pinshuo-proto" }
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hyper-util.workspace = true
+libc.workspace = true
 # 汉字转拼音(MIT):多引擎语音按读音归并同音字、按音近程度对齐(`speech_phonetic.rs`)。只用不带声调的写法。
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 prost.workspace = true
@@ -36,6 +37,5 @@ tower = { workspace = true, features = ["util"] }
 pinshuo-backend-fake = { path = "../backends/fake" }
 # 命令行 pinshuo 写词表的规则(决策 0038):测试里用它写文件,确认 Gateway 读得到。
 pinshuo-config = { path = "../crates/pinshuo-config" }
-libc.workspace = true
 tempfile.workspace = true
 tokio-stream.workspace = true

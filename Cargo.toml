@@ -3,7 +3,7 @@ resolver = "2"
 # 成员用目录通配:每个匹配的目录都必须有 Cargo.toml。
 # Cargo 对零匹配的通配会直接报错,所以 backends/*、tools/* 在对应目录第一次出现时再加入
 # (由创建它的工作项加入)。gateway/ 不在通配内,由 G1 显式加入。
-members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency", "tools/pinshuo-healthcheck", "tools/pinshuo-cli", "tools/pinshuo-collector", "records"]
+members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "records"]
 
 # 商业授权输入法(搜狗、讯飞、豆包)的后端在私有仓库 pinshuo-ime-adapters,不在本仓库,也不是本工作区的成员(见 AGENTS.md)。
 
@@ -16,7 +16,7 @@ members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "front
 # 所以要显式排除,青简 Core 才能继承它自己工作区的 [workspace.package](决策 0031)。
 exclude = ["backends/qingjian", "backends/qingjian-src", "backends/libime"]
 
-default-members = ["crates/*", "tools/pinshuo-probe", "tools/pinshuo-healthcheck", "tools/pinshuo-cli", "tools/pinshuo-collector", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
+default-members = ["crates/*", "tools/pinshuo-probe", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
 [workspace.package]
 version = "0.1.0"

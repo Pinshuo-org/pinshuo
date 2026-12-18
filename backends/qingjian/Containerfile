@@ -36,8 +36,9 @@ RUN backends/qingjian/scripts/fetch-qingjian.sh
 WORKDIR /src
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-healthcheck,sharing=locked \
-    cargo build --profile container --locked -p pinshuo-healthcheck --target-dir /src/target-healthcheck \
-    && install -D -m 0755 /src/target-healthcheck/container/pinshuo-healthcheck /out/pinshuo-healthcheck
+    cargo build --profile container --locked -p pinshuo-healthcheck -p pinshuo-init --target-dir /src/target-healthcheck \
+    && install -D -m 0755 /src/target-healthcheck/container/pinshuo-healthcheck /out/pinshuo-healthcheck \
+    && install -D -m 0755 /src/target-healthcheck/container/pinshuo-init /out/pinshuo-init
 WORKDIR /src/backends/qingjian
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/backends/qingjian/target,sharing=locked \
@@ -81,8 +82,10 @@ COPY --from=rootfs /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 COPY --from=build /out/pinshuo-backend-qingjian /usr/local/bin/pinshuo-backend-qingjian
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
+# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,Gateway 到点经 <id>.ctl 让它只重启引擎进程。--control auto 从 CMD 的 --listen 推出控制 socket 名。
+COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 COPY --from=build /out/dict.tsv /usr/share/pinshuo/qingjian/dict.tsv
 COPY --from=build /out/LICENSE /usr/share/licenses/pinshuo-backend-qingjian/LICENSE
 USER pinshuo
-ENTRYPOINT ["/usr/local/bin/pinshuo-backend-qingjian"]
+ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-backend-qingjian"]
 CMD ["--listen", "unix:/run/pinshuo/qingjian.sock", "--engine-id", "qingjian"]

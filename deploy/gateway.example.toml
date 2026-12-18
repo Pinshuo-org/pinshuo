@@ -101,6 +101,10 @@ speech_final_timeout_ms = 10000
 # 不写:$XDG_DATA_HOME/pinshuo/vocabulary(没有就用 $HOME/.local/share/pinshuo/vocabulary);它不存在而台阶输入法的
 # .../taijie-ime/vocabulary 存在时读台阶的。写 "off" 关闭词表(不替换、不下发)。容器里要把词表目录挂进来,再把路径写在这里。
 # vocabulary_dir = "/vocabulary"
+# 定时重启引擎(决策 0051):设置目录里的 engine-restart-times(本地时间的固定时刻)和 engine-restart-engines。要和 discover 一起用
+# (引擎容器的控制 socket <id>.ctl 在 discover 的目录里),容器要有本地时区(podman --tz=local,compose 挂 /etc/localtime)。
+# 不写或写 "off" 就没有定时重启。
+# settings_dir = "/settings"
 # 识别结果出来后是否按词表本地替换,并让含术语的结果在选择卡上靠前(默认 true)。设为 false 只关这一项,词表仍会下发给后端。
 # voice_correction = true
 # 精确替换之后,再按读音把识别结果里"读起来像热词"的片段改成热词(决策 0036),不要求词表里写明误识别写法:

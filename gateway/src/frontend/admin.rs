@@ -9,22 +9,28 @@ use std::sync::Arc;
 
 use pinshuo_proto::admin::{
     admin_service_server::AdminService, lexicon_clear_response, lexicon_list_response,
-    lexicon_remove_response, lexicon_upsert_response, AdminError, AdminErrorCode, LexiconClearRequest,
-    LexiconClearResponse, LexiconEntries, LexiconEntry, LexiconListRequest, LexiconListResponse,
-    LexiconRemoveRequest, LexiconRemoveResponse, LexiconRemoved, LexiconUpsertRequest,
-    LexiconUpsertResponse, LexiconUpserted,
+    lexicon_remove_response, lexicon_upsert_response, AdminError, AdminErrorCode, EngineEntries,
+    EngineEntry, EngineListRequest, EngineListResponse, EngineRestartRequest, EngineRestartResponse,
+    EngineRestarted, LexiconClearRequest, LexiconClearResponse, LexiconEntries, LexiconEntry,
+    LexiconListRequest, LexiconListResponse, LexiconRemoveRequest, LexiconRemoveResponse, LexiconRemoved,
+    LexiconUpsertRequest, LexiconUpsertResponse, LexiconUpserted, engine_list_response,
+    engine_restart_response,
 };
 use tonic::{Request, Response, Status};
 
+use crate::gateway::Gateway;
 use crate::lexicon::Lexicon;
+use crate::restart::{self, ControlError};
+use std::time::Duration;
 
 pub(crate) struct AdminServiceImpl {
     lexicon: Option<Arc<Lexicon>>,
+    gateway: Arc<Gateway>,
 }
 
 impl AdminServiceImpl {
-    pub fn new(lexicon: Option<Arc<Lexicon>>) -> Self {
-        Self { lexicon }
+    pub fn new(lexicon: Option<Arc<Lexicon>>, gateway: Arc<Gateway>) -> Self {
+        Self { lexicon, gateway }
     }
 
     fn lexicon(&self) -> Result<&Arc<Lexicon>, AdminError> {
@@ -136,4 +142,93 @@ impl AdminService for AdminServiceImpl {
         };
         Ok(Response::new(LexiconClearResponse { outcome: Some(outcome) }))
     }
+
+    async fn engine_list(
+        &self,
+        _request: Request<EngineListRequest>,
+    ) -> Result<Response<EngineListResponse>, Status> {
+        let dir = self.gateway.control_dir();
+        let registered = self.gateway.registered_ids();
+        let mut ids = registered.clone();
+        if let Some(dir) = dir.as_ref() {
+            ids.extend(restart::supervised_ids(dir));
+        }
+        ids.sort();
+        ids.dedup();
+        let mut engines = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (mut supervised, mut restarts, mut uptime_s) = (false, 0, 0);
+            if let Some(dir) = dir.as_ref() {
+                if let Ok(status) =
+                    restart::control(&restart::control_path(dir, &id), "status", Duration::from_secs(1)).await
+                {
+                    supervised = true;
+                    restarts = status_field(&status, "restarts");
+                    uptime_s = status_field(&status, "uptime_s");
+                }
+            }
+            engines.push(EngineEntry {
+                registered: registered.contains(&id),
+                healthy: self.gateway.engine_healthy(&id),
+                supervised,
+                restarts,
+                uptime_s,
+                id,
+            });
+        }
+        Ok(Response::new(EngineListResponse {
+            outcome: Some(engine_list_response::Outcome::Result(EngineEntries { engines })),
+        }))
+    }
+
+    async fn engine_restart(
+        &self,
+        request: Request<EngineRestartRequest>,
+    ) -> Result<Response<EngineRestartResponse>, Status> {
+        let id = request.into_inner().id;
+        let outcome = match self.gateway.control_dir() {
+            _ if !restart::valid_id(&id) => engine_restart_response::Outcome::Error(error(
+                AdminErrorCode::InvalidRequest,
+                "引擎 id 只能含字母、数字、_、-",
+            )),
+            None => engine_restart_response::Outcome::Error(error(
+                AdminErrorCode::EngineUnsupervised,
+                "Gateway 没开自动登记(没写 discover),找不到引擎的控制 socket",
+            )),
+            Some(dir) => match restart::restart_engine(&dir, &id).await {
+                Ok(detail) => {
+                    eprintln!("管理服务:引擎 {id} 已重启");
+                    engine_restart_response::Outcome::Result(EngineRestarted {
+                        restarts: status_field(&detail, "count"),
+                    })
+                }
+                Err(ControlError::Unsupervised) => {
+                    let known = self.gateway.registered_ids().contains(&id);
+                    if known {
+                        engine_restart_response::Outcome::Error(error(
+                            AdminErrorCode::EngineUnsupervised,
+                            "这个引擎没有接入监督程序(旧镜像,或容器没在运行)",
+                        ))
+                    } else {
+                        engine_restart_response::Outcome::Error(error(
+                            AdminErrorCode::EngineNotFound,
+                            "没有这个引擎",
+                        ))
+                    }
+                }
+                Err(ControlError::Failed(reason)) => engine_restart_response::Outcome::Error(error(
+                    AdminErrorCode::RestartFailed,
+                    &format!("重启失败:{reason}"),
+                )),
+            },
+        };
+        Ok(Response::new(EngineRestartResponse { outcome: Some(outcome) }))
+    }
+}
+
+/// 监督程序回复里的 `键=数字`;没有或不是数字是 0。
+fn status_field(text: &str, key: &str) -> u64 {
+    text.split_whitespace()
+        .find_map(|part| part.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+        .unwrap_or(0)
 }

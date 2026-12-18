@@ -17,6 +17,7 @@ use crate::error::{CallError, GatewayError};
 use crate::route::{self, Declaration, Mode, Observed, Scope, Slot};
 use crate::status::{Capability, CapabilityStatus, ServiceState, Snapshot, StatusReason};
 use crate::traffic::{Outcome, TrafficMeter};
+use crate::restart;
 use crate::vocabulary::{Corrected, VocabularySource};
 
 /// 后台任务的列表。Gateway 和周期重扫共用它:重扫登记新后端时把新的监督任务加进来,丢弃 Gateway 时全部中止。
@@ -61,6 +62,13 @@ impl Link {
     }
 }
 
+/// 定时重启要用的两个目录:设置目录和控制 socket 所在目录。任何一个没配、或设置目录写了 `off`,就没有定时重启。
+fn restart_dirs(config: &GatewayConfig) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let settings = config.gateway.settings_dir.as_deref().filter(|dir| !dir.is_empty() && *dir != "off")?;
+    let run = config.gateway.discover.as_ref()?;
+    Some((settings.into(), run.into()))
+}
+
 /// 登记表和状态发布。后台任务通过它更新后端状态,外部通过它读取。
 pub(crate) struct Inner {
     slots: Mutex<Vec<Slot>>,
@@ -90,6 +98,14 @@ fn read_vec_write<T>(lock: &RwLock<Vec<T>>) -> std::sync::RwLockWriteGuard<'_, V
 }
 
 impl Inner {
+    /// 这个后端现在是否连着且健康检查可用(定时重启用它判断"恢复了没有")。没登记的 id 算不可用。
+    pub(crate) fn engine_healthy(&self, id: &str) -> bool {
+        self.lock()
+            .iter()
+            .find(|slot| slot.id == id)
+            .is_some_and(|slot| slot.client.is_some() && slot.health.as_ref().is_some_and(|health| health.state.usable()))
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<Slot>> {
         // 持锁的代码都不会 panic;即使中毒,登记表内容仍然有效,直接取出。
         self.slots
@@ -284,6 +300,11 @@ impl Gateway {
             let loop_inner = inner.clone();
             gateway.spawn(discovery::rescan(loop_inner, tasks, settings));
         }
+        // 定时重启引擎(决策 0051):要有设置目录,和放控制 socket 的自动登记目录。
+        if let Some((settings_dir, run_dir)) = restart_dirs(&gateway.config) {
+            let probe = inner.clone();
+            gateway.spawn(restart::run(settings_dir, run_dir, move |id| probe.engine_healthy(id)));
+        }
         Ok(gateway)
     }
 
@@ -353,6 +374,16 @@ impl Gateway {
     }
 
     /// 当前登记表里的全部后端 id,按登记顺序(启动时的在前,之后登记的按登记先后)。
+    /// 这个后端现在是否连着且健康检查可用(决策 0051,管理服务的引擎列表用)。
+    pub(crate) fn engine_healthy(&self, id: &str) -> bool {
+        self.inner.engine_healthy(id)
+    }
+
+    /// 引擎容器的控制 socket 所在目录:自动登记扫的那个目录。没开自动登记时没有。
+    pub(crate) fn control_dir(&self) -> Option<std::path::PathBuf> {
+        self.config.gateway.discover.as_ref().map(std::path::PathBuf::from)
+    }
+
     pub fn registered_ids(&self) -> Vec<String> {
         self.inner.lock().iter().map(|slot| slot.id.clone()).collect()
     }

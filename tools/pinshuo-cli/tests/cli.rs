@@ -408,6 +408,11 @@ mod gateway {
     use super::*;
     use pinshuo_proto::admin::admin_service_server::{AdminService, AdminServiceServer};
     use pinshuo_proto::admin::{
+        engine_list_response, engine_restart_response, EngineEntries, EngineEntry,
+        EngineListRequest, EngineListResponse, EngineRestartRequest, EngineRestartResponse,
+        EngineRestarted,
+    };
+    use pinshuo_proto::admin::{
         lexicon_clear_response, lexicon_list_response, lexicon_remove_response,
         lexicon_upsert_response, AdminError, AdminErrorCode, LexiconClearRequest,
         LexiconClearResponse, LexiconEntries, LexiconEntry, LexiconListRequest,
@@ -528,6 +533,48 @@ mod gateway {
             }))
         }
 
+        // 引擎:wanxiang 接入了监督程序,qingjian 登记了但没接入。
+        async fn engine_list(
+            &self,
+            _: Request<EngineListRequest>,
+        ) -> Result<Response<EngineListResponse>, Status> {
+            let engine = |id: &str, supervised: bool| EngineEntry {
+                id: id.into(),
+                registered: true,
+                healthy: true,
+                supervised,
+                restarts: if supervised { 2 } else { 0 },
+                uptime_s: if supervised { 3 * 3600 + 5 * 60 } else { 0 },
+            };
+            Ok(Response::new(EngineListResponse {
+                outcome: Some(engine_list_response::Outcome::Result(EngineEntries {
+                    engines: vec![engine("qingjian", false), engine("wanxiang", true)],
+                })),
+            }))
+        }
+
+        async fn engine_restart(
+            &self,
+            request: Request<EngineRestartRequest>,
+        ) -> Result<Response<EngineRestartResponse>, Status> {
+            let outcome = match request.into_inner().id.as_str() {
+                "wanxiang" => {
+                    engine_restart_response::Outcome::Result(EngineRestarted { restarts: 3 })
+                }
+                "qingjian" => engine_restart_response::Outcome::Error(AdminError {
+                    code: AdminErrorCode::EngineUnsupervised as i32,
+                    message: "引擎 qingjian 没有接入监督程序".into(),
+                }),
+                _ => engine_restart_response::Outcome::Error(AdminError {
+                    code: AdminErrorCode::EngineNotFound as i32,
+                    message: "没有这个引擎".into(),
+                }),
+            };
+            Ok(Response::new(EngineRestartResponse {
+                outcome: Some(outcome),
+            }))
+        }
+
         async fn lexicon_clear(
             &self,
             _: Request<LexiconClearRequest>,
@@ -573,6 +620,66 @@ mod gateway {
                 });
         });
         (format!("unix:{}", socket.display()), rows)
+    }
+
+    #[test]
+    fn engine_list_shows_what_the_gateway_reports() {
+        let e = Env::new();
+        let (addr, _) = serve(&e, true);
+        let v = json(&e.run(&["--gateway", &addr, "--json", "engine", "list"]));
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        assert_eq!(v[1]["id"], "wanxiang");
+        assert_eq!(v[1]["supervised"], true);
+        assert_eq!(v[1]["restarts"], 2);
+        assert_eq!(v[1]["uptime_s"], 3 * 3600 + 5 * 60);
+        assert_eq!(v[0]["supervised"], false);
+        let o = e.run(&["--gateway", &addr, "engine", "list"]);
+        assert!(o.status.success(), "{}", err(&o));
+        let text = out(&o);
+        assert!(
+            text.contains("wanxiang\t是\t是\t是\t2\t3 小时 5 分"),
+            "{text}"
+        );
+        assert!(text.contains("qingjian\t是\t是\t否\t-\t-"), "{text}");
+    }
+
+    #[test]
+    fn engine_restart_reports_the_count_and_refuses_with_the_reason() {
+        let e = Env::new();
+        let (addr, _) = serve(&e, true);
+        let run = |args: &[&str]| {
+            let mut all = vec!["--gateway", addr.as_str(), "--json"];
+            all.extend_from_slice(args);
+            e.run(&all)
+        };
+        let v = json(&run(&["engine", "restart", "wanxiang"]));
+        assert_eq!(
+            (v["restarted"].as_bool(), v["restarts"].as_u64()),
+            (Some(true), Some(3))
+        );
+        let o = run(&["engine", "restart", "qingjian"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("没有接入监督程序"), "{}", err(&o));
+        assert!(err(&o).contains("重建镜像"), "{}", err(&o));
+        let o = run(&["engine", "restart", "nope"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("没有这个引擎"), "{}", err(&o));
+    }
+
+    #[test]
+    fn engine_commands_need_a_reachable_gateway_and_refuse_offline() {
+        let e = Env::new();
+        let dead = format!("unix:{}", e._tmp.path().join("nobody.sock").display());
+        let o = e.run(&["--gateway", &dead, "engine", "list"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("连不上 Gateway"), "{}", err(&o));
+        let o = e.run(&["--offline", "engine", "restart", "wanxiang"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("--offline"), "{}", err(&o));
+        // 没有地址可找时也说清楚,不退回去改文件。
+        let o = e.run(&["engine", "list"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("找不到 Gateway 的地址"), "{}", err(&o));
     }
 
     #[test]

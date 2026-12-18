@@ -1,11 +1,11 @@
 ---
 name: pinshuo
-description: "Manage the Pinshuo input method on this machine with the `pinshuo` command line: add, list and remove voice hotwords (words speech recognition should favour) and voice terms (misrecognition corrections), view and edit the personal pinyin lexicon (words the Gateway learned from the user's pinyin choices; edited through the running Gateway), and read or change settings (voice key, candidate window style, symbol width, punctuation, sound, theme, which speech or pinyin engines to prefer). It edits the same files the input method frontends and the Gateway read, so changes apply on the next keystroke or next utterance without a restart. Use when the user wants Pinshuo to recognise a word, stop mis-hearing a term, or change a Pinshuo setting. Starting and stopping engines is not part of it. 拼说 / 输入法设置 / 热词 / 语音热词 / 语音术语 / 个人拼音词库 / 拼音选词记录 / 词库 / 误识别 / 纠错词表 / 候选窗 / 全角半角 / 中文标点 / 语音键 / 提示音 / 引擎偏好 / pinshuo."
+description: "Manage the Pinshuo input method on this machine with the `pinshuo` command line: add, list and remove voice hotwords (words speech recognition should favour) and voice terms (misrecognition corrections), view and edit the personal pinyin lexicon (words the Gateway learned from the user's pinyin choices; edited through the running Gateway), and read or change settings (voice key, candidate window style, symbol width, punctuation, sound, theme, which speech or pinyin engines to prefer). It edits the same files the input method frontends and the Gateway read, so changes apply on the next keystroke or next utterance without a restart. Use when the user wants Pinshuo to recognise a word, stop mis-hearing a term, or change a Pinshuo setting. It can also list the engines and restart one engine process through the running Gateway (`pinshuo engine list|restart`), and set the daily scheduled restart (`engine-restart-times`); starting, stopping or recreating containers is not part of it. 拼说 / 输入法设置 / 热词 / 语音热词 / 语音术语 / 个人拼音词库 / 拼音选词记录 / 词库 / 误识别 / 纠错词表 / 候选窗 / 全角半角 / 中文标点 / 语音键 / 提示音 / 引擎偏好 / pinshuo."
 ---
 
 # Pinshuo 命令行
 
-`pinshuo` 管理拼说输入法的两份词表(语音热词、语音术语)、个人拼音词库和设置。它读写的是前端和 Gateway 自己读的那些文件,所以不需要 Gateway 在运行,改完下一次按键或下一段语音就生效,不用重启。它不连 Gateway,也不管引擎的启停。个人拼音词库是例外:Gateway 把它放在内存里,所以命令先经 Gateway 的管理接口改,连不上才改文件(见规则 11)。
+`pinshuo` 管理拼说输入法的两份词表(语音热词、语音术语)、个人拼音词库和设置。它读写的是前端和 Gateway 自己读的那些文件,所以不需要 Gateway 在运行,改完下一次按键或下一段语音就生效,不用重启。它不连 Gateway,也不启停容器。有两处例外:个人拼音词库,Gateway 把它放在内存里,所以命令先经 Gateway 的管理接口改,连不上才改文件(见规则 11);引擎命令 `engine list|restart` 只能经 Gateway 做(见规则 12)。
 
 | 项目 | 说明 |
 | --- | --- |
@@ -52,7 +52,7 @@ bash skills/pinshuo/scripts/preflight.sh     # 只读:命令装了没有、目�
 9. **不要把密钥写进词表或设置。** 这些文件是明文,识别日志之外的任何地方都可能被看到。引擎的密钥(如 azure 的 `credentials.env`)不归这个命令管。
 10. **个人拼音词库是用户的输入记录,按隐私对待。** 只在用户要看时才 `lexicon list`,别把内容贴进别处、别写进文档或日志。`add` 是用户明确要的词才加;`remove`、`clear` 前先说明要删什么(`clear` 不能撤销,要 `--yes`,先让用户确认)。
 11. **词库命令先走 Gateway。** Gateway 把词库放在内存里并定时写回文件,所以 `lexicon` 命令先连它的管理接口(`PINSHUO_GATEWAY_ADDR`,或 `--gateway`,或 `deploy/pinshuo.sh` 的默认 socket),改动立刻生效,不用停 Gateway。结果里 `via` 是 `gateway` 就是改在运行中的 Gateway 里。连不上、或 Gateway 没开词库时才改文件(`via` 是 `file`,带 `note`):这时 Gateway 如果占着文件锁,命令会被拒绝(退出码 1)。不要自己去删 `.lock` 或手改 `lexicon.jsonl`,那样会被覆盖或写坏。`--offline` 强制改文件,别在 Gateway 运行时用。Gateway 的 `gateway.toml` 里配了 `lexicon_path` 又要改文件时,用 `--lexicon-file` 指过去;配了 `"off"` 就没有文件。
-12. **不要启停引擎。** 这个命令没有这个功能;`speech-engines`、`pinyin-engines` 只是"偏好哪几个引擎",不会启动或停止任何容器。启停是拼说仓库 `deploy/pinshuo.sh` 的事,要用户明确同意再碰。
+12. **引擎只能重启进程,不能启停容器。** `pinshuo engine list` 看引擎是否健康、有没有接入监督程序、重启过几次;`pinshuo engine restart <id>` 立即重启那个引擎的进程(容器不重建,Wine 系要几十秒才就绪,期间该引擎不可用),**先说明影响并得到用户同意再重启**,别在用户正在打字或说话时重启。两个命令只经运行中的 Gateway,连不上就报错,没有改文件的退路;报"没有接入监督程序"说明是旧镜像,要重建镜像,别去 `podman restart`。每天固定时刻自动重启用设置项 `engine-restart-times`(如 `pinshuo config set engine-restart-times 04:00`)和 `engine-restart-engines`。`speech-engines`、`pinyin-engines` 只是"偏好哪几个引擎",不会启动或停止任何容器。启停容器是拼说仓库 `deploy/pinshuo.sh` 的事,要用户明确同意再碰。
 
 ## 命令
 
@@ -93,6 +93,9 @@ pinshuo lexicon clear --yes                   # 清空,不能撤销
 pinshuo lexicon path                          # 词库文件的位置(回退到文件时用)
 pinshuo --gateway unix:/run/user/1000/pinshuo/gateway.sock lexicon list   # 指定 Gateway 地址
 
+pinshuo engine list                           # 引擎:登记/健康/监督/重启次数/已运行多久(要 Gateway 在运行)
+pinshuo engine restart wanxiang               # 立即重启这个引擎的进程(容器不重建;先征得用户同意)
+
 pinshuo paths                                 # 实际用的配置目录、词表目录和词库文件
 ```
 
@@ -112,4 +115,6 @@ pinshuo paths                                 # 实际用的配置目录、词�
 | "别用你们的候选卡片" | `config set candidate-ui system` |
 | "换个提示音" | `config set voice-sound-style <名字>`,名字见 `references/settings.md` |
 | "只用某个语音引擎" | `config set speech-engines <id>`;用户没说清是哪个 id 就先问,不要猜 |
-| "把引擎关掉 / 重启 Gateway" | 超出这个 skill 的范围,说明命令行不管启停 |
+| "重启某个引擎 / 引擎卡住了" | `engine list` 看它有没有接入监督程序,再 `engine restart <id>`(先征得同意) |
+| "每天夜里自动重启引擎" | `config set engine-restart-times 04:00`(最多 4 个时刻);只重启部分引擎再设 `engine-restart-engines` |
+| "把引擎关掉 / 重启 Gateway" | 超出这个 skill 的范围,命令行只能重启引擎进程,不管容器启停 |

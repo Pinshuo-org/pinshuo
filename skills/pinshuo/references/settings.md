@@ -24,6 +24,8 @@
 | `candidate-scheme` | `auto` | 取 auto、light、dark 之一 | — | 候选卡片的明暗:auto 跟随系统 |
 | `speech-engines` | `(空)` | 引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、- | `PINSHUO_SPEECH_ENGINES` | 语音识别引擎的偏好,如 doubao,sensevoice;空 = 用 Gateway 配置的全部引擎 |
 | `pinyin-engines` | `(空)` | 引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、- | `PINSHUO_PINYIN_ENGINES` | 拼音后端的偏好,如 doubao,wanxiang;空 = 用 Gateway 配置的全部拼音后端 |
+| `engine-restart-times` | `(空)` | 本地时间 HH:MM,逗号分隔,最多 4 个(如 04:00,16:30) | — | 上游引擎定时重启的时刻,本地时间 HH:MM,逗号分隔,最多 4 个,如 04:00;空 = 不定时重启(决策 0051) |
+| `engine-restart-engines` | `(空)` | 引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、- | — | 参与定时重启的引擎 id,如 wanxiang,sensevoice;空 = 所有接入了监督程序的引擎(决策 0051) |
 
 ## 生效时机
 

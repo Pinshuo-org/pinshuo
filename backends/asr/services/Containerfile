@@ -15,9 +15,10 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p pinshuo-backend-asr -p pinshuo-healthcheck \
+    cargo build --release --locked -p pinshuo-backend-asr -p pinshuo-healthcheck -p pinshuo-init \
     && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr \
-    && install -D -m 0755 target/release/pinshuo-healthcheck /out/pinshuo-healthcheck
+    && install -D -m 0755 target/release/pinshuo-healthcheck /out/pinshuo-healthcheck \
+    && install -D -m 0755 target/release/pinshuo-init /out/pinshuo-init
 
 FROM ${RUNTIME_IMAGE}
 ARG ENGINE
@@ -39,6 +40,9 @@ COPY --from=build /out/pinshuo-backend-asr /usr/local/bin/pinshuo-backend-asr
 # 健康检查程序(tools/pinshuo-healthcheck)。健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令,
 # 在 compose 的 healthcheck 和 deploy/pinshuo.sh 的 --health-cmd 里定义,见 deploy/README.md。
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
+# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,入口脚本是它看管的"单元"。Gateway 按用户设的时刻经 <id>.ctl 让它重启入口脚本
+# (识别服务和适配后端一起重启),不重建容器。--control auto:控制 socket 的名字从编排给的 --listen 推出。
+COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 # 共用基类在前,引擎自己的脚本在后(同名时引擎的优先)。脚本放同一个目录:引擎脚本靠同目录 import 基类。
 COPY backends/asr/services/common/ /opt/asr/
 COPY backends/asr/services/${ENGINE}/ /opt/asr/
@@ -50,5 +54,5 @@ USER pinshuo
 WORKDIR /home/pinshuo
 
 # --engine-id、--listen、--level-command 由编排给出;--socket 由入口脚本补上。
-ENTRYPOINT ["/usr/local/bin/pinshuo-asr-entrypoint"]
+ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-asr-entrypoint"]
 CMD ["--help"]

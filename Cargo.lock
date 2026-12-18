@@ -873,6 +873,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-init"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "pinshuo-latency"
 version = "0.1.0"
 dependencies = [

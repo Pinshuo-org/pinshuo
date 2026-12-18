@@ -3,9 +3,12 @@
 //! 例外是个人拼音词库(决策 0041):Gateway 把它放在内存里并定时写回文件,所以命令行先经管理服务交给运行中的 Gateway,
 //! 连不上(或它没开词库)才直接改文件,那时要拿文件锁,Gateway 占着就拒绝。
 //!
+//! 引擎命令(决策 0051)只经管理服务做,没有改文件的退路:连不上 Gateway 就报连不上。
+//!
 //! 退出码:0 成功;1 操作被拒绝(值不合法、没有这个词、目录不可用、词库被 Gateway 占用);2 命令行用法错误(clap)。
 //! `--json` 时标准输出只有一个 JSON 值,错误以 `{"error": "..."}` 写到标准错误。
 
+mod engine;
 mod lexicon_store;
 mod remote;
 
@@ -65,8 +68,22 @@ enum Command {
     /// 个人拼音词库(lexicon.jsonl):Gateway 从你选过的词里学到的记录,影响拼音候选的排序和补词
     #[command(subcommand)]
     Lexicon(LexiconCommand),
+    /// 引擎:列出、立即重启一个引擎的进程(要连运行中的 Gateway,决策 0051)
+    #[command(subcommand)]
+    Engine(EngineCommand),
     /// 显示配置目录、词表目录和个人拼音词库文件
     Paths,
+}
+
+#[derive(Subcommand)]
+enum EngineCommand {
+    /// 列出引擎:是否登记、健康、接入了监督程序,以及重启次数和当前进程已运行多久
+    List,
+    /// 立即重启一个引擎的进程(容器不重建)。要引擎接入了监督程序;返回时新进程已拉起,但不等它就绪
+    Restart {
+        /// 引擎 id,见 `engine list`
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -663,6 +680,8 @@ fn run(cli: Cli) -> Output {
         Command::VoiceHotword(c) => voice_hotword(&ctx, c),
         Command::VoiceTerm(c) => term(&ctx, c),
         Command::Lexicon(c) => lexicon(&ctx, c),
+        Command::Engine(EngineCommand::List) => engine::list(&ctx),
+        Command::Engine(EngineCommand::Restart { id }) => engine::restart(&ctx, &id),
         Command::Paths => show_paths(&ctx),
     }
 }

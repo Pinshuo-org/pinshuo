@@ -32,9 +32,10 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --profile container --locked -p pinshuo-backend-wanxiang -p pinshuo-healthcheck \
+    cargo build --profile container --locked -p pinshuo-backend-wanxiang -p pinshuo-healthcheck -p pinshuo-init \
     && install -D -m 0755 target/container/pinshuo-backend-wanxiang /out/pinshuo-backend-wanxiang \
-    && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck
+    && install -D -m 0755 target/container/pinshuo-healthcheck /out/pinshuo-healthcheck \
+    && install -D -m 0755 target/container/pinshuo-init /out/pinshuo-init
 
 # ---- 最小根文件系统:只装运行需要的包(不拉弱依赖,不装文档),再清掉软件源缓存 ----
 FROM ${BASE_IMAGE} AS rootfs
@@ -71,11 +72,14 @@ COPY --from=build /out/pinshuo-backend-wanxiang /usr/local/bin/pinshuo-backend-w
 # 健康检查命令不写在这里:podman build 默认是 OCI 格式,会丢掉 HEALTHCHECK 指令。检查在 compose 的 healthcheck 和
 # deploy/pinshuo.sh 的 --health-cmd 里定义(命令都是 pinshuo-healthcheck <socket>),见 deploy/README.md。
 COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
+# 监督程序(tools/pinshuo-init,决策 0051):做 PID 1,Gateway 按用户设的时刻经 <id>.ctl 让它只重启引擎进程、不重建容器。
+# --control auto:控制 socket 的名字从 CMD 里的 --listen 推出,rime-ice、rime-frost 复用本镜像时各自有自己的 .ctl。
+COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 
 # 托盘面板显示的"数据"大小统计这个目录(决策 0026,见 crates/pinshuo-resources)。
 ENV PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/wanxiang
 ENV PINSHUO_WANXIANG_AUTO_PHRASE=false
 
 USER pinshuo
-ENTRYPOINT ["/usr/local/bin/pinshuo-backend-wanxiang"]
+ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-backend-wanxiang"]
 CMD ["--listen", "unix:/run/pinshuo/wanxiang.sock", "--engine-id", "wanxiang", "--user-data-dir", "/var/lib/pinshuo/wanxiang"]

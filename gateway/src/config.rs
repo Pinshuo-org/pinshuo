@@ -194,6 +194,11 @@ pub struct GatewaySection {
     /// 导出缓冲占用的内存上限(字节,按事件的编码长度算)。缺省 16 MiB,范围 1 MiB 到 1 GiB。
     #[serde(default = "default_export_buffer_bytes")]
     pub export_buffer_bytes: u64,
+    /// 设置目录(决策 0051):Gateway 只读它里面的 `engine-restart-times`、`engine-restart-engines`,到点让引擎容器里的监督程序
+    /// 重启引擎进程。编排把用户的配置目录只读挂到 `/settings`。不写或写 `"off"`:没有定时重启(管理服务里的手动重启不受影响)。
+    /// 需要同时写了 `discover`:控制 socket `<id>.ctl` 放在自动登记扫的那个目录里。要按本地时间触发,容器要有 `/etc/localtime`(`--tz=local`)。
+    #[serde(default)]
+    pub settings_dir: Option<String>,
     /// 词库最多多少条;满了淘汰得分最低的。缺省 5000。
     #[serde(default = "default_lexicon_capacity")]
     pub lexicon_capacity: u32,

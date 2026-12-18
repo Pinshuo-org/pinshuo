@@ -32,6 +32,10 @@ speech_corpus = "/var/lib/pinshuo/history/speech-corpus.jsonl"
 # 词表(决策 0008):热词和语音术语。编排把宿主机的词表目录只读挂到 /vocabulary;没挂时就是空词表。
 # Gateway 在识别结果出来后把误识别写法替换成正确写法(只在本地),并把词表下发给声明了词表能力的后端(azure)。
 vocabulary_dir = "/vocabulary"
+# 定时重启引擎(决策 0051):编排把宿主机的设置目录只读挂到 /settings;Gateway 读里面的 engine-restart-times(固定时刻,本地时间)和
+# engine-restart-engines,到点经各引擎容器的监督程序重启引擎进程(控制 socket 放在上面 discover 的目录里)。没挂时没有定时重启。
+# 时刻按本地时间:Gateway 容器带 --tz=local(deploy/pinshuo.sh 已加)。用 `pinshuo config set engine-restart-times 04:00` 设(设置面板的页面另做)。
+settings_dir = "/settings"
 # 读音模糊匹配(决策 0036):精确替换之后,再把"读起来像热词"的片段改成热词;多引擎时过半数通道写法一致就不改(共识保护)。
 # 本机开启。要关就删掉这一行(默认 false)。要重建 Gateway 镜像并重启才生效。
 voice_fuzzy_correction = true

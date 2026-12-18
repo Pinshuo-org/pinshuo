@@ -121,7 +121,7 @@ impl FrontendListener {
         // 管理服务(决策 0041)和客户端服务挂在同一个监听上,连接的权限也一样。
         let service = Services {
             client: ClientServiceServer::new(ClientServiceImpl::new(core.clone())),
-            admin: AdminServiceServer::new(AdminServiceImpl::new(core.lexicon.clone())),
+            admin: AdminServiceServer::new(AdminServiceImpl::new(core.lexicon.clone(), core.gateway.clone())),
         };
         let socket_path = self.socket_path().map(Path::to_path_buf);
         let local_addr = self.local_addr();

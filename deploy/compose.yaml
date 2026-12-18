@@ -408,4 +408,7 @@ services:
       - ${PINSHUO_HISTORY_DIR:-${HOME}/.local/share/pinshuo/history}:/var/lib/pinshuo/history
       # 词表目录只读挂进来(gateway.toml 里 vocabulary_dir 指向 /vocabulary);不存在时 compose 会建一个空目录。
       - ${PINSHUO_VOCABULARY_DIR:-${HOME}/.local/share/taijie-ime/vocabulary}:/vocabulary:ro
+      # 定时重启引擎(决策 0051):设置目录只读挂进来(gateway.toml 里 settings_dir 指向 /settings),本地时区靠 /etc/localtime。
+      - ${PINSHUO_SETTINGS_DIR:-${HOME}/.config/pinshuo}:/settings:ro
+      - /etc/localtime:/etc/localtime:ro
       - ${PINSHUO_GATEWAY_CONFIG:-./gateway.toml}:/etc/pinshuo/gateway.toml:ro

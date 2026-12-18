@@ -1,0 +1,22 @@
+[package]
+name = "pinshuo-init"
+description = "容器里的监督程序(PID 1,决策 0051):拉起并看管引擎进程,经控制 socket 响应 restart 和 status;不依赖异步运行时,静态链接后很小。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_init"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinshuo-init"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+libc.workspace = true

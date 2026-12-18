@@ -4,8 +4,10 @@
 // - 管理服务和客户端服务(pinshuo.client.v1)挂在 Gateway 的同一个监听上,不另开 socket:前端用的 Unix socket
 //   权限是 0600(只有本用户能连),管理请求同样只有本用户能发。监听是回环 TCP 时,本机任何进程都能连,和客户端协议
 //   一样没有额外认证;那种部署里管理接口的暴露面也一样。
-// - 第一批只有个人拼音词库(决策 0037):列出、添加或调整、删除、清空。Gateway 把词库放在内存里并定时写回文件,
-//   经这个接口改,改动立刻生效,不用停 Gateway,也不会被写回覆盖。引擎启停等以后在这里追加 RPC。
+// - 第一批是个人拼音词库(决策 0037):列出、添加或调整、删除、清空。Gateway 把词库放在内存里并定时写回文件,
+//   经这个接口改,改动立刻生效,不用停 Gateway,也不会被写回覆盖。
+// - 第二批是引擎重启(决策 0051):列出引擎和它们的监督状态、立即重启一个引擎。Gateway 经引擎容器里的监督程序
+//   (`pinshuo-init`)的控制 socket 做;定时重启走同一段代码,但时刻来自设置文件,不经这个接口。
 // - 业务错误放在响应的 error 分支里(AdminError)。gRPC 状态码只用于传输和协议层面的失败。
 //
 // 演进规则(protobuf):同 client.proto。不复用字段号,新增字段一律可选,enum 的 0 值是 *_UNSPECIFIED,
@@ -28,6 +30,10 @@ service AdminService {
   rpc LexiconRemove(LexiconRemoveRequest) returns (LexiconRemoveResponse);
   // 清空。
   rpc LexiconClear(LexiconClearRequest) returns (LexiconClearResponse);
+  // 列出引擎:登记在 Gateway 里的后端,加上有控制 socket 的容器。每个说明有没有接入监督程序、现在是否可用。
+  rpc EngineList(EngineListRequest) returns (EngineListResponse);
+  // 立即重启一个引擎的进程(容器不重建)。要引擎接入了监督程序;返回时新进程已经拉起,但不等它就绪。
+  rpc EngineRestart(EngineRestartRequest) returns (EngineRestartResponse);
 }
 
 enum AdminErrorCode {
@@ -36,6 +42,9 @@ enum AdminErrorCode {
   ADMIN_ERROR_CODE_LEXICON_DISABLED = 2;  // Gateway 配置里没有开个人拼音词库(`[gateway] lexicon = false`)
   ADMIN_ERROR_CODE_NOT_FOUND = 3;         // 删除时没有匹配的条目
   ADMIN_ERROR_CODE_INTERNAL = 4;
+  ADMIN_ERROR_CODE_ENGINE_NOT_FOUND = 5;     // 没有这个引擎(没登记,也没有控制 socket)
+  ADMIN_ERROR_CODE_ENGINE_UNSUPERVISED = 6;  // 引擎没有接入监督程序(旧镜像、还没接入的适配后端),或容器没在运行
+  ADMIN_ERROR_CODE_RESTART_FAILED = 7;       // 监督程序回了错误、超时或读不到回复
 }
 
 message AdminError {
@@ -100,4 +109,36 @@ message LexiconClearResponse {
     LexiconRemoved result = 1;
     AdminError error = 2;
   }
+}
+
+message EngineListRequest {}
+message EngineListResponse {
+  oneof outcome {
+    EngineEntries result = 1;
+    AdminError error = 2;
+  }
+}
+message EngineEntries {
+  repeated EngineEntry engines = 1; // 按 id 排序
+}
+message EngineEntry {
+  string id = 1;
+  bool registered = 2;   // 登记在 Gateway 里(自动登记或配置里写了)
+  bool healthy = 3;      // 连着且健康检查可用
+  bool supervised = 4;   // 有控制 socket 且监督程序答复了 status
+  uint64 restarts = 5;   // 监督程序自启动以来的计划重启次数;supervised 为 false 时是 0
+  uint64 uptime_s = 6;   // 当前引擎进程已运行的秒数;supervised 为 false 时是 0
+}
+
+message EngineRestartRequest {
+  string id = 1;
+}
+message EngineRestartResponse {
+  oneof outcome {
+    EngineRestarted result = 1;
+    AdminError error = 2;
+  }
+}
+message EngineRestarted {
+  uint64 restarts = 1; // 重启之后的累计次数
 }

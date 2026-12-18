@@ -8,7 +8,7 @@ use pinshuo_proto::FILE_DESCRIPTOR_SET;
 use prost::Message;
 use prost_types::{field_descriptor_proto, FileDescriptorProto, FileDescriptorSet};
 
-const RPCS: &[&str] = &["LexiconList", "LexiconUpsert", "LexiconRemove", "LexiconClear"];
+const RPCS: &[&str] = &["LexiconList", "LexiconUpsert", "LexiconRemove", "LexiconClear", "EngineList", "EngineRestart"];
 
 const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("AdminError", &[("code", 1, "AdminErrorCode"), ("message", 2, "string")]),
@@ -25,6 +25,22 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("LexiconRemoveResponse", &[("result", 1, "LexiconRemoved"), ("error", 2, "AdminError")]),
     ("LexiconRemoved", &[("removed", 1, "uint32")]),
     ("LexiconClearResponse", &[("result", 1, "LexiconRemoved"), ("error", 2, "AdminError")]),
+    ("EngineListResponse", &[("result", 1, "EngineEntries"), ("error", 2, "AdminError")]),
+    ("EngineEntries", &[("engines", 1, "repeated EngineEntry")]),
+    (
+        "EngineEntry",
+        &[
+            ("id", 1, "string"),
+            ("registered", 2, "bool"),
+            ("healthy", 3, "bool"),
+            ("supervised", 4, "bool"),
+            ("restarts", 5, "uint64"),
+            ("uptime_s", 6, "uint64"),
+        ],
+    ),
+    ("EngineRestartRequest", &[("id", 1, "string")]),
+    ("EngineRestartResponse", &[("result", 1, "EngineRestarted"), ("error", 2, "AdminError")]),
+    ("EngineRestarted", &[("restarts", 1, "uint64")]),
 ];
 
 fn file() -> FileDescriptorProto {
@@ -105,4 +121,7 @@ fn error_codes_keep_their_numbers() {
     assert_eq!(AdminErrorCode::LexiconDisabled as i32, 2);
     assert_eq!(AdminErrorCode::NotFound as i32, 3);
     assert_eq!(AdminErrorCode::Internal as i32, 4);
+    assert_eq!(AdminErrorCode::EngineNotFound as i32, 5);
+    assert_eq!(AdminErrorCode::EngineUnsupervised as i32, 6);
+    assert_eq!(AdminErrorCode::RestartFailed as i32, 7);
 }
