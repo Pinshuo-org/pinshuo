@@ -18,6 +18,7 @@ mod backend;
 mod config;
 mod discovery;
 mod error;
+mod export;
 mod frontend;
 mod gateway;
 mod lexicon;

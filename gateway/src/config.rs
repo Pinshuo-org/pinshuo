@@ -182,6 +182,18 @@ pub struct GatewaySection {
     /// 写 `"off"` 只放内存、不落盘。目录 0700,文件 0600。
     #[serde(default)]
     pub lexicon_path: Option<String>,
+    /// 决策事件导出(决策 0049),**默认关闭**:不写就不绑定导出服务,也不往缓冲里记任何事件。写了地址就开启,
+    /// 并视为用户同意收集决策事件里的全部内容(拼音字母、候选和选中的文字、语音各引擎的识别文字)。
+    /// 写法同 `listen`:`unix:/绝对路径` 或 `tcp:127.0.0.1:端口`,不能和 `listen` 相同。
+    /// Gateway 只提供拉取服务(`protocol/ingest/ingest.proto`),不主动连任何下游;事件先进内存里的有界缓冲。
+    #[serde(default, deserialize_with = "de_optional_listen_address")]
+    pub export_listen: Option<ListenAddress>,
+    /// 导出缓冲最多放多少条事件。写满覆盖最旧的。缺省 5000,范围 100 到 1000000。
+    #[serde(default = "default_export_buffer_events")]
+    pub export_buffer_events: u32,
+    /// 导出缓冲占用的内存上限(字节,按事件的编码长度算)。缺省 16 MiB,范围 1 MiB 到 1 GiB。
+    #[serde(default = "default_export_buffer_bytes")]
+    pub export_buffer_bytes: u64,
     /// 词库最多多少条;满了淘汰得分最低的。缺省 5000。
     #[serde(default = "default_lexicon_capacity")]
     pub lexicon_capacity: u32,
@@ -302,6 +314,16 @@ where
     ListenAddress::try_from(text).map_err(serde::de::Error::custom)
 }
 
+fn de_optional_listen_address<'de, D>(deserializer: D) -> Result<Option<ListenAddress>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<String>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(text) => ListenAddress::try_from(text).map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
 fn de_backend_address<'de, D>(deserializer: D) -> Result<BackendAddress, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -406,6 +428,20 @@ fn default_lexicon() -> bool {
 
 fn default_lexicon_correct() -> bool {
     true
+}
+
+/// 导出缓冲的取值范围(决策 0049)。
+pub const MIN_EXPORT_BUFFER_EVENTS: u32 = 100;
+pub const MAX_EXPORT_BUFFER_EVENTS: u32 = 1_000_000;
+pub const MIN_EXPORT_BUFFER_BYTES: u64 = 1 << 20;
+pub const MAX_EXPORT_BUFFER_BYTES: u64 = 1 << 30;
+
+fn default_export_buffer_events() -> u32 {
+    5000
+}
+
+fn default_export_buffer_bytes() -> u64 {
+    16 << 20
 }
 
 fn default_lexicon_capacity() -> u32 {
@@ -759,11 +795,42 @@ impl GatewayConfig {
             ));
         }
         self.validate_lexicon()?;
+        self.validate_export()?;
         Ok(())
     }
 }
 
 impl GatewayConfig {
+    /// 导出缓冲的取值范围和地址(决策 0049)。关着的时候也检查缓冲大小。
+    fn validate_export(&self) -> Result<(), ConfigError> {
+        let g = &self.gateway;
+        if !(MIN_EXPORT_BUFFER_EVENTS..=MAX_EXPORT_BUFFER_EVENTS).contains(&g.export_buffer_events) {
+            return Err(invalid(
+                "gateway.export_buffer_events".to_string(),
+                format!(
+                    "必须在 {MIN_EXPORT_BUFFER_EVENTS} 到 {MAX_EXPORT_BUFFER_EVENTS} 之间,收到 {}",
+                    g.export_buffer_events
+                ),
+            ));
+        }
+        if !(MIN_EXPORT_BUFFER_BYTES..=MAX_EXPORT_BUFFER_BYTES).contains(&g.export_buffer_bytes) {
+            return Err(invalid(
+                "gateway.export_buffer_bytes".to_string(),
+                format!(
+                    "必须在 {MIN_EXPORT_BUFFER_BYTES} 到 {MAX_EXPORT_BUFFER_BYTES} 字节之间,收到 {}",
+                    g.export_buffer_bytes
+                ),
+            ));
+        }
+        if g.export_listen.as_ref() == Some(&g.listen) {
+            return Err(invalid(
+                "gateway.export_listen".to_string(),
+                "不能和 listen 相同:导出服务单独监听".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 个人词库的取值范围(决策 0037)。关着的时候也检查:写错的值不该等到打开才发现。
     fn validate_lexicon(&self) -> Result<(), ConfigError> {
         let g = &self.gateway;
@@ -869,6 +936,45 @@ address = "unix:/tmp/a.sock"
         assert_eq!(g.lexicon_inject, InjectMode::Full);
         assert!(g.lexicon_self_learning.is_empty());
         assert_eq!(g.lexicon_self_learning_factor, 0.0);
+    }
+
+    #[test]
+    fn export_is_off_by_default() {
+        let g = parse("").unwrap().gateway;
+        assert_eq!(g.export_listen, None);
+        assert_eq!((g.export_buffer_events, g.export_buffer_bytes), (5000, 16 << 20));
+    }
+
+    #[test]
+    fn export_values_are_read() {
+        let g = parse(
+            r#"export_listen = "unix:/tmp/pinshuo-export.sock"
+export_buffer_events = 200
+export_buffer_bytes = 2097152"#,
+        )
+        .unwrap()
+        .gateway;
+        assert_eq!(g.export_listen, Some(ListenAddress::Unix("/tmp/pinshuo-export.sock".into())));
+        assert_eq!((g.export_buffer_events, g.export_buffer_bytes), (200, 2 << 20));
+    }
+
+    #[test]
+    fn export_invalid_values_are_rejected() {
+        for (extra, field) in [
+            ("export_buffer_events = 99", "export_buffer_events"),
+            ("export_buffer_events = 1000001", "export_buffer_events"),
+            ("export_buffer_bytes = 1048575", "export_buffer_bytes"),
+            ("export_buffer_bytes = 1073741825", "export_buffer_bytes"),
+            // 和前端监听相同(测试夹具里 listen 是 unix:/tmp/pinshuo-test.sock)。
+            (r#"export_listen = "unix:/tmp/pinshuo-test.sock""#, "export_listen"),
+        ] {
+            match parse(extra) {
+                Err(ConfigError::Invalid { field: got, .. }) => assert_eq!(got, format!("gateway.{field}"), "{extra}"),
+                other => panic!("{extra} 应该无效,得到 {other:?}"),
+            }
+        }
+        assert!(parse(r#"export_listen = "http://x""#).is_err());
+        assert!(parse(r#"export_listen = "tcp:0.0.0.0:9""#).is_err());
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::export::ExportBuffer;
 use crate::lexicon::{path_from_setting, Lexicon, Settings};
 use crate::Gateway;
 use pinshuo_proto::client::{pinyin_event, session_event};
@@ -49,6 +50,8 @@ pub(crate) struct Core {
     /// 最近一次出现的选择,供 `SpeechReopenChoice` 重新打开。跨会话:前端失去焦点就关会话、下一次录音开新会话,
     /// 放在会话里就留不住。新的一段得出一致的结果时清除;无语音和失败不动它。短持有,不跨 await。
     last_choice: Mutex<Option<super::speech_multi::LastChoice>>,
+    /// 决策事件的导出缓冲(决策 0049)。`None`:配置里没有 `export_listen`,不记任何事件,行为与没有这个功能时相同。
+    pub export: Option<Arc<ExportBuffer>>,
     /// 个人拼音词库(决策 0037)。`None`:`[gateway] lexicon` 没开,不读、不写、不应用,行为与没有这个功能时相同。
     pub lexicon: Option<Arc<Lexicon>>,
     /// 拼音后端各路的健康记录(决策 0021 第 10 条):跨会话、跨组合,慢路被淘汰出队。
@@ -83,9 +86,14 @@ impl Core {
             lexicon.spawn_flusher();
             lexicon
         });
+        let export = section
+            .export_listen
+            .is_some()
+            .then(|| Arc::new(ExportBuffer::new(section.export_buffer_events, section.export_buffer_bytes)));
         Arc::new(Self {
             history,
             corpus,
+            export,
             lexicon,
             health: Mutex::new(health),
             last_choice: Mutex::new(None),
@@ -96,6 +104,15 @@ impl Core {
             next_connection: AtomicU64::new(1),
             closing: tokio::sync::watch::channel(false).0,
         })
+    }
+
+    /// 记一条决策事件(决策 0049)。没开导出时什么也不做,连载荷也不构造。返回分配的 `seq`。
+    /// 不阻塞、不失败。内容是用户的输入记录:调用方不得把它写进日志。
+    pub(super) fn record_decision(
+        &self,
+        payload: impl FnOnce() -> pinshuo_proto::ingest::decision_event::Payload,
+    ) -> Option<u64> {
+        self.export.as_ref().map(|buffer| buffer.record(payload()))
     }
 
     /// 拼音后端各路的健康记录(决策 0021 第 10 条)。
@@ -211,6 +228,8 @@ pub(crate) struct SessionState {
     pub no_learn: bool,
     /// 最近一次学习写入的回执,给退格撤销用(`PinyinResetRequest.retract_last_commit`)。新一段组合的第一个字母键清掉它。
     pub last_write: Option<crate::lexicon::Receipt>,
+    /// 最近一次拼音决策事件(决策 0049)的 `seq`,给退格撤销记更正用。每次拼音选词都覆盖它(没记的是 `None`)。
+    pub last_decision_seq: Option<u64>,
     /// 这一次组合前端希望使用的拼音后端(`PinyinKeyRequest.pinyin_engines`)。组合开始时由第一个按键带来,换成新的或清空。
     /// 只在多拼音后端时用,见 `pinyin_multi::choose_lanes`。
     pub pinyin_prefer: Vec<String>,
@@ -258,6 +277,7 @@ impl Session {
                 context: None,
                 no_learn: false,
                 last_write: None,
+                last_decision_seq: None,
                 pinyin_prefer: Vec::new(),
                 needs_reset: false,
                 lost_notice: false,

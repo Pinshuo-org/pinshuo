@@ -1,0 +1,152 @@
+// 导出协议 v1:下游的收集服务向 Gateway 拉取"决策事件"的契约。决策 0049。
+//
+// 设计要点
+// - 方向是拉取:Gateway 只提供服务,不主动连任何下游。事件先进 Gateway 内存里的有界环形缓冲,收集服务自己记游标、
+//   自己来取。下游慢、不在线、崩溃,都不会让 Gateway 重试、等待或阻塞;缓冲写满就覆盖最旧的事件。
+// - 粒度是"一次决策":用户在拼音候选里选了一个词,或在语音里选定(或系统自动选定)了一段文字,各记一条事件。
+//   不记逐键事件。事件一旦写入缓冲就不再修改;事后发现要更正的(例如上屏后紧接着的退格撤销)另记一条 Correction。
+// - 不开不发:Gateway 配置里没有 `export_listen` 就不绑定这个服务,也不往缓冲里写任何东西。开启即视为用户同意
+//   收集下面各消息里的全部内容(决策 0049)。输入框类型为 SENSITIVE(密码框等)时 Gateway 不产生事件,
+//   这和同意无关,是为了不让密码进入收集库。
+// - 传输:Unix socket(权限 0600)或回环 TCP,监听和前端的监听分开,不与 ClientService、AdminService 共用。
+//   这一期收集服务与 Gateway 在同一台机器上(决策 0049)。服务本身没有认证,够用的前提是 socket 的 0600。
+// - 业务错误放在响应的 error 分支(ExportError)。gRPC 状态码只用于传输和协议层面的失败。
+//
+// 一致性语义
+// - 每次 Gateway 进程启动生成一个新的 boot_id,seq 在同一个 boot_id 内从 1 起单调递增、不重复、不回头。
+//   (boot_id, seq) 是事件的全局唯一键,下游据此去重,至少一次即可。
+// - 收集服务在请求里带上自己上次看到的 boot_id 和 after_seq。boot_id 对不上(Gateway 重启过)时,Gateway 忽略
+//   after_seq,从缓冲里最旧的一条开始给,并把 boot_changed 设为 true;重启前没取走的事件已经丢了,这是内存缓冲的代价。
+// - after_seq 之前的事件被覆盖过时(after_seq + 1 < oldest_seq),响应的 gap 是漏掉的条数。累计丢弃数在 dropped_total。
+//
+// 演进规则(protobuf):同 client.proto。不复用字段号,新增字段一律可选,enum 的 0 值是 *_UNSPECIFIED,
+// 不兼容的改动新建 v2 包。
+
+syntax = "proto3";
+
+package pinshuo.ingest.v1;
+
+service ExportService {
+  // 拉取 after_seq 之后的事件,最多 max_events 条。没有新事件时最多等 wait_ms 毫秒再返回(长轮询),
+  // 这样收集服务不用高频空转。非破坏性:读取不会删除缓冲里的事件,Gateway 不等确认。
+  rpc Pull(PullRequest) returns (PullResponse);
+}
+
+enum ExportErrorCode {
+  EXPORT_ERROR_CODE_UNSPECIFIED = 0;
+  EXPORT_ERROR_CODE_INVALID_REQUEST = 1;  // max_events 为 0 或超过上限,wait_ms 超过上限
+  EXPORT_ERROR_CODE_INTERNAL = 2;
+}
+
+message ExportError {
+  ExportErrorCode code = 1;
+  string message = 2;  // 给人看的简短说明,不含任何事件内容
+}
+
+message PullRequest {
+  // 收集服务上次看到的 boot_id。第一次拉取留空。
+  string boot_id = 1;
+  // 已经处理过的最大 seq。第一次拉取写 0。
+  uint64 after_seq = 2;
+  // 一次最多返回多少条。1 到 1000;0 视为无效。
+  uint32 max_events = 3;
+  // 没有新事件时最多等多少毫秒。0 表示不等,立即返回。最大 30000。
+  uint32 wait_ms = 4;
+}
+
+message PullResponse {
+  oneof outcome {
+    PullResult result = 1;
+    ExportError error = 2;
+  }
+}
+
+message PullResult {
+  string boot_id = 1;
+  // true:请求里的 boot_id 与当前不同(含第一次拉取),本次从缓冲最旧的一条起给,请求的 after_seq 被忽略。
+  bool boot_changed = 2;
+  repeated DecisionEvent events = 3;  // 按 seq 递增
+  // 缓冲里现存的最旧事件的 seq;缓冲为空时等于 next_seq。
+  uint64 oldest_seq = 4;
+  // 下一条将分配的 seq(缓冲里最新一条的 seq + 1)。收集服务拉到 events 最后一条的 seq + 1 == next_seq 就追平了。
+  uint64 next_seq = 5;
+  // 因缓冲写满被覆盖而丢掉的事件的累计条数(本次 boot_id 内)。
+  uint64 dropped_total = 6;
+  // 本次请求的 after_seq 与返回的第一条之间漏掉的条数(被覆盖了);boot_changed 时为 0。
+  uint64 gap = 7;
+  // Gateway 的版本,方便下游按版本解读事件。
+  string gateway_version = 8;
+  uint32 protocol_version = 9;
+}
+
+// 一次决策。公共字段加一个载荷。
+message DecisionEvent {
+  uint64 seq = 1;
+  uint64 time_unix_ms = 2;  // Gateway 记下这次决策的时刻
+  oneof payload {
+    PinyinDecision pinyin = 10;
+    SpeechDecision speech = 11;
+    Correction correction = 12;
+  }
+}
+
+// 拼音:用户在候选里选了一个词(整段或前缀)。
+message PinyinDecision {
+  string letters = 1;             // 这次选词时的完整预编辑字母(小写 a-z,ü 写成 v)
+  string text = 2;                // 选中并上屏的文字
+  uint32 consumed = 3;            // 这个词消耗了 letters 的前多少个字母(整段选词时等于 letters 的长度)
+  uint32 rank = 4;                // 选中项在融合后候选列表里的名次,从 0 起
+  repeated string sources = 5;    // 给出这个候选的拼音后端 id;词库补入的没有来源
+  bool from_personal_lexicon = 6; // 这个候选是 Gateway 的个人词库补入或改写的
+  repeated PinyinCandidate shown = 7;  // 选词时候选列表里的前若干项(含被选中的),按名次
+  uint32 backends_total = 8;      // 本次参与融合的拼音后端数
+}
+
+message PinyinCandidate {
+  string text = 1;
+  uint32 consumed = 2;
+  repeated string sources = 3;
+}
+
+// 语音:一段语音得到了最终上屏的文字。
+message SpeechDecision {
+  // 各引擎自己的最终文字,一路一项,按配置顺序。单引擎时只有一项。
+  repeated SpeechLane lanes = 1;
+  string text = 2;                      // 最终上屏的文字(可能经词表替换)
+  repeated string chosen_engines = 3;   // 被选中的那一项是哪些引擎给出的
+  SpeechSelection selection = 4;
+  // 人在选择卡上确认时,选择卡出现到确认经过的毫秒数;不是人确认的为 0。
+  uint32 deliberation_ms = 5;
+}
+
+message SpeechLane {
+  string engine_id = 1;
+  string text = 2;
+}
+
+enum SpeechSelection {
+  SPEECH_SELECTION_UNSPECIFIED = 0;
+  SPEECH_SELECTION_HUMAN_CONFIRM = 1;     // 人在选择卡上确认。这是可信的标签:它是人的判断。
+  SPEECH_SELECTION_AUTO_AGREED = 2;       // 各路一致,直接合并上屏,没有出现选择卡
+  SPEECH_SELECTION_AUTO_COUNTDOWN = 3;    // 选择卡倒计时到点,系统自动选用
+  SPEECH_SELECTION_PICK_LANE = 4;         // 识别进行中用户点了某一路通道,立即选用
+  SPEECH_SELECTION_SINGLE_ENGINE = 5;     // 只配了一个语音引擎,没有选择
+}
+
+// 更正:对更早一条决策的补充说明。事件本身不改,下游自己合并。
+message Correction {
+  uint64 target_seq = 1;  // 被更正的决策的 seq(同一个 boot_id)
+  CorrectionKind kind = 2;
+  // RECHOSEN 时有值:改选后最终上屏的文字,和它来自哪些引擎。UNDONE_BY_BACKSPACE 时为空。
+  string text = 3;
+  repeated string chosen_engines = 4;
+}
+
+enum CorrectionKind {
+  CORRECTION_KIND_UNSPECIFIED = 0;
+  // 上屏后紧接着的退格撤销了这次选词(与个人词库的撤销同一个判断,决策 0037)。
+  CORRECTION_KIND_UNDONE_BY_BACKSPACE = 1;
+  // 语音:用户重新打开了上一次的选择卡并确认了一项(`SpeechReopenChoice`)。text 是改选后的文字,
+  // 它替换 target_seq 那条决策里上屏的文字;选中的和原来一样时也记,下游据此知道这个选择被人复核过。
+  CORRECTION_KIND_RECHOSEN = 2;
+}

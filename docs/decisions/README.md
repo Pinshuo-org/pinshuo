@@ -51,3 +51,4 @@
 | [0046](0046-panel-input-auto-chunk.md) | 面板输入:设置项 `pinyin-input=panel` 打开 0021 的流式模式并自动按字切块(本地音节切分,一个字对一个音节),点分段条上的一个字把它隔出来、左右锁定,只改这一块;默认 `classic`(提议,补充 0021) |
 | [0047](0047-prefix-candidate-batches.md) | 面板输入:选中只吃前缀的候选时按消耗的字母数拆段,左段锁定、剩下的字母另起一段继续解析,确认过的段后面再打字另起新段;协议 `PinyinSegmentResolved` 加可选字段 `consumed`,Gateway 放开前缀候选,前端按字数和音节数后备推断(提议,补充 0021、0046) |
 | [0048](0048-gateway-mounts-audio-socket-by-default.md) | `deploy/pinshuo.sh` 默认把宿主机音频 socket 挂给 Gateway(有才挂),`PINSHUO_AUDIO_INPUT=0` 才不挂;`up` 和 `restart-asr` 在识别容器已是 `--audio-input` 而 Gateway 没挂时警告(已接受,补充 0045) |
+| [0049](0049-ingest-pull-export.md) | 决策事件导出:Gateway 把"一次决策"(拼音选词、语音选定、退格更正)记进内存有界环形缓冲,经单独监听上的 gRPC `ExportService.Pull` 由收集服务来取,不主动推送;开启即视为同意,密码框不记;这一期收集服务与 Gateway 同机(改写 0001 第 5 条、补全 0002) |

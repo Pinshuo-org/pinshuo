@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use pinshuo_proto::client::{self as pb, session_event, ChooseAction, LaneState, SpeechPhase};
+use pinshuo_proto::ingest::SpeechSelection;
 use pinshuo_proto::engine::{
     self as eng, speech_ack_response, speech_level_response, speech_poll_response,
     speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
@@ -101,6 +102,8 @@ pub(crate) struct Choice {
     pub total: Duration,
     /// 倒计时到点时刻。None:没有倒计时,或用户已经动过(停止)。
     pub deadline: Option<Instant>,
+    /// 选择卡出现的时刻。导出的决策事件(决策 0049)用它算人考虑了多久。
+    pub shown_at: Instant,
 }
 
 /// Gateway 保存的最近一次选择,`SpeechReopenChoice` 用它重新打开选择卡。只有文字、引擎和次数,和选择卡上给界面的一样。
@@ -113,6 +116,21 @@ pub(crate) struct LastChoice {
     /// 当时最终选用的那一路在 `items` 里的序号(人确认的或倒计时自动选用的)。没有选用过(取消、被新的语音取代)时是自动选用项所在的那一路。
     pub selected: u32,
     pub record: Vec<pb::EngineRecord>,
+    /// 这段语音导出的决策事件的 seq(决策 0049),没开导出或还没选定时是 `None`。重新打开后改选的更正事件指向它。
+    pub decision_seq: Option<u64>,
+}
+
+/// 最近一次选择里各引擎自己的结果(引擎 id,文字),给导出的决策事件用(决策 0049)。
+fn last_choice_lanes(core: &Core) -> Vec<(String, String)> {
+    core.last_choice()
+        .as_ref()
+        .map(|last| {
+            last.items
+                .iter()
+                .filter_map(|item| Some((item.engine_ids.first()?.clone(), item.text.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 各引擎的原始结果:一路一项,不按文字合并(归一后没有文字的不要)。
@@ -795,6 +813,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                     .and_then(|seg| seg.multi.as_ref())
                     .map(|multi| multi.record.clone())
                     .unwrap_or_default(),
+                decision_seq: None,
             })
         } else {
             None
@@ -811,6 +830,11 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         }
         1 => {
             let text = items[0].text.clone();
+            // 导出(决策 0049):各路一致直接合并上屏;只有一路有结果时没有比较,记成单引擎。
+            let selection = if results.len() >= 2 { SpeechSelection::AutoAgreed } else { SpeechSelection::SingleEngine };
+            super::decision_log::speech(core, selection, &text, &items[0].engine_ids, None, || {
+                results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect()
+            });
             send_event(
                 st,
                 session_event::Event::FinalResult(pb::SpeechFinal { text }),
@@ -856,6 +880,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 differences: spots as u32,
                 total: total.unwrap_or_default(),
                 deadline: total.map(|total| Instant::now() + total),
+                shown_at: Instant::now(),
             };
             let deadline = choice.deadline;
             let choice_id = choice.id;
@@ -895,17 +920,21 @@ async fn countdown_task(
     if !is_current(&st, gen) {
         return;
     }
-    let text = match st
+    let (text, engines, shown_for) = match st
         .speech
         .as_ref()
         .and_then(|seg| seg.multi.as_ref())
         .and_then(|multi| multi.choice.as_ref())
     {
         Some(choice) if choice.id == choice_id && choice.deadline == Some(deadline) => {
-            choice.items[choice.auto_index as usize].text.clone()
+            let picked = &choice.items[choice.auto_index as usize];
+            (picked.text.clone(), picked.engine_ids.clone(), choice.shown_at.elapsed())
         }
         _ => return,
     };
+    super::decision_log::speech(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), || {
+        last_choice_lanes(&core)
+    });
     // 保存的选择里 `selected` 一开始就是自动选用的那一路,倒计时选用它不用再改。
     send_event(
         &st,
@@ -954,6 +983,15 @@ pub(crate) async fn choose(
         ChooseAction::Confirm => {
             let text = choice.items[index].text.clone();
             let picked = choice.items[index].clone();
+            // 导出(决策 0049):人确认,这是可信的标签。
+            super::decision_log::speech(
+                core,
+                SpeechSelection::HumanConfirm,
+                &text,
+                &picked.engine_ids,
+                Some(choice.shown_at.elapsed()),
+                || last_choice_lanes(core),
+            );
             // 人确认了一项:记下这张卡上每个引擎有没有被选中(只记次数,不记文字)。写文件放到阻塞线程,不等它。
             let answered: Vec<(String, bool)> = choice
                 .items
@@ -1032,6 +1070,15 @@ async fn pick_lane(
         core.gateway.correct_speech_exact(&lane.text).text
     };
     let text = core.gateway.fuzzy_speech(&base, &peers).text;
+    // 导出(决策 0049):识别进行中点了某一路,立即选用。
+    super::decision_log::speech(core, SpeechSelection::PickLane, &text, &[engine_id.to_string()], None, || {
+        multi
+            .lanes
+            .iter()
+            .filter(|l| !l.text.trim().is_empty())
+            .map(|l| (l.id.clone(), l.text.clone()))
+            .collect()
+    });
     send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
     end_segment(core, session, st, gen, None).await;
     Ok(())
@@ -1159,6 +1206,7 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
         differences: last.differences,
         total: Duration::ZERO,
         deadline: None,
+        shown_at: Instant::now(),
     };
     let event = choice_event(&choice, last.record);
     st.reopened = Some(choice);
@@ -1196,10 +1244,17 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
         }
         ChooseAction::Confirm => {
             let text = choice.items[index].text.clone();
+            let engines = choice.items[index].engine_ids.clone();
             st.reopened = None;
-            if let Some(last) = core.last_choice().as_mut() {
-                last.selected = request.index;
-            }
+            let target = {
+                let mut guard = core.last_choice();
+                guard.as_mut().map(|last| {
+                    last.selected = request.index;
+                    last.decision_seq
+                })
+            };
+            // 导出(决策 0049):重新打开后改选(或再次确认),记一条更正,指回这段语音原来的决策。
+            super::decision_log::rechosen(core, target.flatten(), &text, &engines);
             send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
             emit_phase(st, SpeechPhase::Ended);
             Ok(())

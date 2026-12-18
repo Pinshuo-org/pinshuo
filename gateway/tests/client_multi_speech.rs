@@ -163,15 +163,20 @@ async fn rig_full_extra(
 /// 用现成的配置文本启动 Gateway 和前端,并等语音能力可用。
 async fn start_text(text: &str, fakes: Vec<FakeServer>) -> Rig {
     let config = GatewayConfig::from_toml_str(text).expect("测试配置应有效");
+    // 配置里写了 export_listen(决策 0049)就同时绑定导出服务,和 main.rs 一样。
+    let export = config.gateway.export_listen.clone();
     let gateway = bounded("Gateway 启动", Gateway::start(config))
         .await
         .expect("Gateway 应能启动");
-    let listener = bounded(
+    let mut listener = bounded(
         "绑定前端回环端口",
         FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
     )
     .await
     .expect("前端应能绑定");
+    if let Some(address) = &export {
+        listener = bounded("绑定导出监听", listener.with_export(address)).await.expect("导出监听应能绑定");
+    }
     let addr = listener.local_addr().expect("TCP 监听有地址");
     let server = listener.serve(std::sync::Arc::new(gateway));
     let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("端点地址有效");
@@ -2155,4 +2160,210 @@ async fn a_single_engine_segment_stays_on_its_engine_when_another_registers_mid_
     assert_eq!(events.final_text().await, "甲");
     events.ended().await;
     rig.finish().await;
+}
+
+
+/// 决策事件导出(决策 0049)的语音部分:人确认、倒计时自动选用、各路一致、点通道。
+mod export_rpc {
+    use super::*;
+    use hyper_util::rt::TokioIo;
+    use pinshuo_proto::ingest::export_service_client::ExportServiceClient;
+    use pinshuo_proto::ingest::{
+        decision_event::Payload, pull_response, Correction, CorrectionKind, PullRequest, SpeechDecision, SpeechSelection,
+    };
+    use tokio::net::UnixStream;
+    use tower::service_fn;
+
+    async fn rig_export(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64, dir: &Path) -> (Rig, ExportServiceClient<Channel>) {
+        let extra = format!("export_listen = \"unix:{}\"\n", dir.join("export.sock").display());
+        let rig = rig_full_extra(engines, choice_wait_ms, 4000, "off", "off", true, &extra).await;
+        let path = rig.server.export_socket_path().expect("导出监听是 Unix socket").to_path_buf();
+        let channel = bounded(
+            "连接导出服务",
+            Endpoint::from_static("http://[::]:50051").connect_with_connector(service_fn(
+                move |_: tonic::codegen::http::Uri| {
+                    let path = path.clone();
+                    async move { UnixStream::connect(path).await.map(TokioIo::new) }
+                },
+            )),
+        )
+        .await
+        .expect("应能连上导出服务");
+        (rig, ExportServiceClient::new(channel))
+    }
+
+    /// 拉到至少 `count` 条语音决策(语音的事件在选定之后异步进缓冲,但同一个任务里记,通常已经在了)。
+    async fn speech_events(export: &mut ExportServiceClient<Channel>, count: usize) -> Vec<SpeechDecision> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let response = bounded(
+                "Pull",
+                export.pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 100, wait_ms: 0 }),
+            )
+            .await
+            .expect("传输应成功")
+            .into_inner();
+            let Some(pull_response::Outcome::Result(result)) = response.outcome else { panic!("拉取应成功") };
+            let found: Vec<SpeechDecision> = result
+                .events
+                .into_iter()
+                .filter_map(|e| match e.payload {
+                    Some(Payload::Speech(d)) => Some(d),
+                    _ => None,
+                })
+                .collect();
+            if found.len() >= count {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "{WAIT:?} 内没有 {count} 条语音决策,现有 {}", found.len());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn lane_pairs(decision: &SpeechDecision) -> Vec<(&str, &str)> {
+        decision.lanes.iter().map(|l| (l.engine_id.as_str(), l.text.as_str())).collect()
+    }
+
+    #[tokio::test]
+    async fn a_human_confirm_is_recorded_with_all_lanes_and_the_thinking_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![
+                ("a", speech("今天天气很好"), FakeHealth::Ready),
+                ("b", speech("今天天空很坏"), FakeHealth::Ready),
+            ],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let choice = events.choice().await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1).await.expect("确认应成功");
+        assert_eq!(events.final_text().await, "今天天空很坏");
+
+        let decisions = speech_events(&mut export, 1).await;
+        assert_eq!(decisions.len(), 1, "{decisions:?}");
+        let d = &decisions[0];
+        assert_eq!(d.selection, SpeechSelection::HumanConfirm as i32);
+        assert_eq!((d.text.as_str(), d.chosen_engines.as_slice()), ("今天天空很坏", ["b".to_string()].as_slice()));
+        assert_eq!(lane_pairs(d), [("a", "今天天气很好"), ("b", "今天天空很坏")]);
+        assert!(d.deliberation_ms >= 50, "人看了至少 60 毫秒:{}", d.deliberation_ms);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_countdown_pick_is_recorded_as_automatic() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![
+                ("a", speech("今天天气很好"), FakeHealth::Ready),
+                ("b", speech("今天天空很坏"), FakeHealth::Ready),
+            ],
+            150,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let _ = events.choice().await;
+        assert_eq!(events.final_text().await, "今天天气很好");
+
+        let decisions = speech_events(&mut export, 1).await;
+        let d = &decisions[0];
+        assert_eq!(d.selection, SpeechSelection::AutoCountdown as i32, "不是人的判断,标签要区分开:{d:?}");
+        assert_eq!(d.chosen_engines, ["a"]);
+        assert_eq!(lane_pairs(d).len(), 2);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn lanes_that_agree_are_recorded_as_one_automatic_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![
+                ("a", speech("今天天气很好"), FakeHealth::Ready),
+                ("b", speech("今天天气很好"), FakeHealth::Ready),
+            ],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, "今天天气很好");
+
+        let decisions = speech_events(&mut export, 1).await;
+        let d = &decisions[0];
+        assert_eq!(d.selection, SpeechSelection::AutoAgreed as i32);
+        assert_eq!(lane_pairs(d), [("a", "今天天气很好"), ("b", "今天天气很好")]);
+        assert_eq!(d.chosen_engines, ["a", "b"]);
+        assert_eq!(d.deliberation_ms, 0);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn rechoosing_in_a_reopened_card_adds_a_correction_pointing_at_the_original_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![
+                ("a", speech("今天天气很好"), FakeHealth::Ready),
+                ("b", speech("今天天空很坏"), FakeHealth::Ready),
+            ],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let first = events.choice().await;
+        choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 0).await.expect("第一次确认");
+        assert_eq!(events.final_text().await, "今天天气很好");
+        events.ended().await;
+
+        reopen(&mut rig.client, &session).await.expect("重新打开");
+        let again = events.choice().await;
+        // 只移动高亮不是决策,不记事件。
+        choose(&mut rig.client, &session, again.choice_id, ChooseAction::Move, 1).await.expect("移动");
+        let _ = events.choice().await;
+        choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 1).await.expect("改选");
+        assert_eq!(events.final_text().await, "今天天空很坏");
+
+        let deadline = Instant::now() + WAIT;
+        let (original_seq, corrections) = loop {
+            let response = bounded(
+                "Pull",
+                export.pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 100, wait_ms: 0 }),
+            )
+            .await
+            .expect("传输应成功")
+            .into_inner();
+            let Some(pull_response::Outcome::Result(result)) = response.outcome else { panic!("拉取应成功") };
+            let original = result.events.iter().find(|e| matches!(e.payload, Some(Payload::Speech(_)))).map(|e| e.seq);
+            let corrections: Vec<Correction> = result
+                .events
+                .iter()
+                .filter_map(|e| match &e.payload {
+                    Some(Payload::Correction(c)) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+            if let (Some(seq), false) = (original, corrections.is_empty()) {
+                break (seq, corrections);
+            }
+            assert!(Instant::now() < deadline, "{WAIT:?} 内没有更正事件");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(corrections.len(), 1, "{corrections:?}");
+        let c = &corrections[0];
+        assert_eq!(c.kind, CorrectionKind::Rechosen as i32);
+        assert_eq!(c.target_seq, original_seq);
+        assert_eq!((c.text.as_str(), c.chosen_engines.as_slice()), ("今天天空很坏", ["b".to_string()].as_slice()));
+        rig.finish().await;
+    }
 }

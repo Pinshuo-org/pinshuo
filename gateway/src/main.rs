@@ -89,14 +89,26 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // 决策事件导出(决策 0049):配置了 export_listen 才绑定,单独一个地址。失败时 with_export 已撤销前端 socket。
+    let listener = match &config.gateway.export_listen {
+        Some(address) => match listener.with_export(address).await {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("导出监听失败:{err}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => listener,
+    };
     let socket_path = listener.socket_path().map(|path| path.to_path_buf());
+    let export_socket_path = listener.export_socket_path().map(|path| path.to_path_buf());
 
     let gateway = match Gateway::start(config).await {
         Ok(gateway) => gateway,
         Err(err) => {
             eprintln!("启动失败:{err}");
             // 启动失败时撤销刚绑定的 socket 文件,不留下没有服务的入口。
-            if let Some(path) = &socket_path {
+            for path in socket_path.iter().chain(export_socket_path.iter()) {
                 let _ = std::fs::remove_file(path);
             }
             return ExitCode::FAILURE;
@@ -116,6 +128,11 @@ async fn main() -> ExitCode {
         (None, None) => eprintln!("Gateway 已启动,登记 {backend_count} 个后端"),
     }
 
+    match (server.export_local_addr(), server.export_socket_path()) {
+        (Some(addr), _) => eprintln!("决策事件导出已开启(用户已同意收集),监听 {addr}"),
+        (None, Some(path)) => eprintln!("决策事件导出已开启(用户已同意收集),监听 unix:{}", path.display()),
+        (None, None) => {}
+    }
     let mut updates = server.gateway().subscribe();
     let mut current = server.gateway().snapshot();
     report_changes(None, &current);

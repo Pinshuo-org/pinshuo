@@ -14,8 +14,10 @@
 
 mod admin;
 mod context;
+mod decision_log;
 mod error;
 mod events;
+mod export_service;
 mod lane_health;
 mod lexicon_correct;
 mod lexicon_replay;

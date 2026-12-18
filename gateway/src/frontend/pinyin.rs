@@ -391,6 +391,8 @@ pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Resu
         if let (Some(receipt), Some(lexicon)) = (st.last_write.take(), core.lexicon.as_ref()) {
             lexicon.rollback(&receipt);
         }
+        // 导出(决策 0049):同一个判断,记一条更正。取走就用掉,不论有没有词库。
+        super::decision_log::undone_by_backspace(core, &mut st);
     }
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
@@ -554,6 +556,33 @@ async fn engine_key(
 
 /// 在引擎上选词(空格、数字键或 PinyinSelect),`index` 是全表下标。
 async fn select_on_engine(
+    core: &Core,
+    handle: BackendHandle,
+    session: &Session,
+    st: &mut SessionState,
+    index: usize,
+    select_key: SelectKey,
+) -> Result<pb::PinyinResult, Failure> {
+    // 决策事件导出(决策 0049):选词前拍快照,上屏成功后记一条。空格、回车、数字键选词都经过这里。
+    let engine = core.gateway.engine_list(crate::Capability::Pinyin).into_iter().next().unwrap_or_default();
+    let snapshot = st.composition.as_ref().and_then(|comp| {
+        super::decision_log::PinyinSnapshot::single(
+            core,
+            st,
+            &super::pinyin_multi::letters(&comp.preedit),
+            &comp.texts,
+            index,
+            &engine,
+        )
+    });
+    let result = select_on_engine_inner(core, handle, session, st, index, select_key).await?;
+    if let Some(snapshot) = snapshot {
+        snapshot.commit(core, st, &result);
+    }
+    Ok(result)
+}
+
+async fn select_on_engine_inner(
     core: &Core,
     handle: BackendHandle,
     session: &Session,

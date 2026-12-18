@@ -630,6 +630,32 @@ async fn select_on_lanes(
     index: usize,
     select_key: SelectKey,
 ) -> Result<pb::PinyinResult, Failure> {
+    // 决策事件导出(决策 0049):选词前拍快照,上屏成功后记一条。没开导出时快照是 None,什么也不做。
+    let snapshot = st.multi.as_ref().zip(st.composition.as_ref()).and_then(|(multi, comp)| {
+        super::decision_log::PinyinSnapshot::multi(
+            core,
+            st,
+            &letters(&comp.preedit),
+            &multi.merged,
+            index,
+            &composition_ids(core, st),
+            multi.lanes.len(),
+        )
+    });
+    let result = select_on_lanes_inner(core, session, st, index, select_key).await?;
+    if let Some(snapshot) = snapshot {
+        snapshot.commit(core, st, &result);
+    }
+    Ok(result)
+}
+
+async fn select_on_lanes_inner(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    index: usize,
+    select_key: SelectKey,
+) -> Result<pb::PinyinResult, Failure> {
     let ids = composition_ids(core, st);
     let wait = core.gateway.config().gateway.pinyin_lane_wait();
     let (merged, lanes) = {

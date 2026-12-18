@@ -746,6 +746,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-collector"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hyper-util",
+ "pinshuo-proto",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+]
+
+[[package]]
 name = "pinshuo-config"
 version = "0.1.0"
 dependencies = [
@@ -802,6 +817,7 @@ dependencies = [
  "pinshuo-config",
  "pinshuo-proto",
  "pinyin",
+ "prost",
  "serde",
  "serde_json",
  "tempfile",

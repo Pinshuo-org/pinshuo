@@ -473,6 +473,14 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 }
                 // 词表替换只作用在最终文字上;草稿保持引擎原样,界面据此显示"已校正"。
                 let text = core.gateway.correct_speech(&fin.text).text;
+                // 导出(决策 0049):只有一个语音引擎,没有选择。
+                if core.export.is_some() {
+                    let engine = core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default();
+                    let selection = pinshuo_proto::ingest::SpeechSelection::SingleEngine;
+                    super::decision_log::speech(&core, selection, &text, &[engine.clone()], None, || {
+                        vec![(engine.clone(), fin.text.clone())]
+                    });
+                }
                 if !send_event(
                     &st,
                     session_event::Event::FinalResult(pb::SpeechFinal { text }),

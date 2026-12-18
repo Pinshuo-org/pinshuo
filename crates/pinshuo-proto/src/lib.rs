@@ -20,6 +20,9 @@ pub const CLIENT_PROTOCOL_VERSION: u32 = 1;
 /// 界面协议版本(前端与界面辅助进程)。双方在 Hello 里互报它。
 pub const UI_PROTOCOL_VERSION: u32 = 1;
 
+/// 导出协议版本(收集服务与 Gateway,决策 0049)。Gateway 在 `PullResult.protocol_version` 里回报它。
+pub const INGEST_PROTOCOL_VERSION: u32 = 1;
+
 // 生成代码按 protobuf 包名嵌套(pinshuo::<名>::v1):界面协议引用了客户端协议的类型,
 // prost 生成的是 `super::super::client::v1::..` 这样的相对路径,只有嵌套布局才能解析。
 // 对外仍然用短路径 `pinshuo_proto::engine`、`client`、`ui`。
@@ -44,6 +47,11 @@ mod pinshuo {
             tonic::include_proto!("pinshuo.admin.v1");
         }
     }
+    pub mod ingest {
+        pub mod v1 {
+            tonic::include_proto!("pinshuo.ingest.v1");
+        }
+    }
 }
 
 /// Gateway 与后端之间的引擎协议(`pinshuo.engine.v1`)。
@@ -57,6 +65,9 @@ pub use pinshuo::ui::v1 as ui;
 
 /// 命令行与 Gateway 之间的管理协议(`pinshuo.admin.v1`)。
 pub use pinshuo::admin::v1 as admin;
+
+/// 收集服务与 Gateway 之间的导出协议(`pinshuo.ingest.v1`,决策 0049)。
+pub use pinshuo::ingest::v1 as ingest;
 
 /// 所有协议的 FileDescriptorSet(序列化形式)。契约测试用它检查字段号、名字和演进规则。
 pub const FILE_DESCRIPTOR_SET: &[u8] =

@@ -1,0 +1,48 @@
+# 拼说决策事件收集服务容器(tools/pinshuo-collector,决策 0049)。从 Gateway 的导出服务拉取事件,写成按天分文件的 JSON Lines。
+#
+# 构建(在仓库根 repos/pinshuo 运行,上下文是仓库根,rootless podman):
+#   podman build -f tools/pinshuo-collector/Containerfile -t pinshuo-collector:local .
+#
+# 和 Gateway 在同一台机器:挂载同一个 /run/pinshuo(Gateway 的 gateway.toml 里 export_listen = "unix:/run/pinshuo/export.sock"),
+# 数据目录挂 /var/lib/pinshuo-collector。镜像里没有 shell,入口是二进制本身。基础层的做法与 gateway/Containerfile 相同。
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG RUNTIME_IMAGE=registry.fedoraproject.org/fedora:45
+
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --profile container --locked -p pinshuo-collector \
+    && install -D -m 0755 target/container/pinshuo-collector /out/pinshuo-collector
+
+FROM ${RUNTIME_IMAGE} AS rootfs
+RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
+      --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+      install glibc libgcc \
+    && dnf --installroot=/rootfs --use-host-config clean all \
+    && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
+    && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
+    && for f in iconv iconvconfig localedef locale getent getconf ldd pldd sprof tzselect zdump gencat makedb pcprofiledump; do rm -f /rootfs/usr/bin/$f /rootfs/usr/sbin/$f; done \
+    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* /rootfs/usr/lib64/libmvec.so* \
+    && rm -rf /rootfs/usr/lib/sysimage /rootfs/var/lib/rpm \
+    && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
+    && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
+    && install -d -o 1000 -g 1000 -m 0700 /rootfs/var/lib/pinshuo-collector
+
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+COPY --from=build /out/pinshuo-collector /usr/local/bin/pinshuo-collector
+
+USER pinshuo
+WORKDIR /home/pinshuo
+
+# 收到 SIGINT 或 SIGTERM 会做完手头的一批再退出。
+STOPSIGNAL SIGINT
+
+ENTRYPOINT ["/usr/local/bin/pinshuo-collector"]
+CMD ["--gateway", "unix:/run/pinshuo/export.sock", "--data-dir", "/var/lib/pinshuo-collector"]

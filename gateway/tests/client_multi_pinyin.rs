@@ -221,15 +221,20 @@ async fn start_extra(
 /// 用现成的配置文本启动 Gateway 和前端,并等拼音能力可用(`wait_usable`)。
 async fn start_text(text: &str, fakes: Vec<FakeServer>, wait_usable: bool) -> Rig {
     let config = GatewayConfig::from_toml_str(text).expect("测试配置应有效");
+    // 配置里写了 export_listen(决策 0049)就同时绑定导出服务,和 main.rs 一样。
+    let export = config.gateway.export_listen.clone();
     let gateway = bounded("Gateway 启动", Gateway::start(config))
         .await
         .expect("Gateway 应能启动");
-    let listener = bounded(
+    let mut listener = bounded(
         "绑定前端回环端口",
         FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
     )
     .await
     .expect("前端应能绑定");
+    if let Some(address) = &export {
+        listener = bounded("绑定导出监听", listener.with_export(address)).await.expect("导出监听应能绑定");
+    }
     let addr = listener.local_addr().expect("TCP 监听有地址");
     let server = listener.serve(std::sync::Arc::new(gateway));
     let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("端点地址有效");
@@ -2724,5 +2729,198 @@ mod admin_rpc {
             lexicon_upsert_response::Outcome::Error(e) if e.code == AdminErrorCode::LexiconDisabled as i32
         ));
         rig.finish().await;
+    }
+}
+
+/// 决策事件导出(决策 0049):选词记成一条事件,收集服务经 `ExportService.Pull` 拉走。
+mod export_rpc {
+    use super::*;
+    use hyper_util::rt::TokioIo;
+    use pinshuo_proto::ingest::export_service_client::ExportServiceClient;
+    use pinshuo_proto::ingest::{
+        decision_event::Payload, pull_response, CorrectionKind, ExportErrorCode, PullRequest, PullResult,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixStream;
+    use tower::service_fn;
+
+    fn export_config(dir: &Path) -> String {
+        format!("{LEX}export_listen = \"unix:{}\"\n", dir.join("export.sock").display())
+    }
+
+    async fn exporter(rig: &Rig) -> ExportServiceClient<Channel> {
+        let path = rig.server.export_socket_path().expect("导出监听是 Unix socket").to_path_buf();
+        let channel = bounded(
+            "连接导出服务",
+            Endpoint::from_static("http://[::]:50051").connect_with_connector(service_fn(
+                move |_: tonic::codegen::http::Uri| {
+                    let path = path.clone();
+                    async move { UnixStream::connect(path).await.map(TokioIo::new) }
+                },
+            )),
+        )
+        .await
+        .expect("应能连上导出服务");
+        ExportServiceClient::new(channel)
+    }
+
+    fn request(boot_id: &str, after_seq: u64, max_events: u32, wait_ms: u32) -> PullRequest {
+        PullRequest { boot_id: boot_id.to_string(), after_seq, max_events, wait_ms }
+    }
+
+    async fn pull(export: &mut ExportServiceClient<Channel>, boot_id: &str, after_seq: u64, wait_ms: u32) -> PullResult {
+        match bounded("Pull", export.pull(request(boot_id, after_seq, 100, wait_ms)))
+            .await
+            .expect("传输应成功")
+            .into_inner()
+            .outcome
+            .expect("有结果")
+        {
+            pull_response::Outcome::Result(result) => result,
+            pull_response::Outcome::Error(error) => panic!("拉取应成功:{error:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pinyin_selection_becomes_one_decision_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 4).await;
+
+        let pulled = pull(&mut export, "", 0, 0).await;
+        assert!(pulled.boot_changed, "第一次拉取 boot_id 为空,算换了启动");
+        assert_eq!((pulled.events.len(), pulled.oldest_seq, pulled.next_seq, pulled.dropped_total), (1, 1, 2, 0));
+        assert_eq!(pulled.protocol_version, pinshuo_proto::INGEST_PROTOCOL_VERSION);
+        let event = &pulled.events[0];
+        assert_eq!(event.seq, 1);
+        assert!(event.time_unix_ms > 0);
+        let Some(Payload::Pinyin(decision)) = &event.payload else { panic!("应是拼音决策:{event:?}") };
+        assert_eq!(
+            (decision.letters.as_str(), decision.text.as_str(), decision.consumed, decision.rank, decision.backends_total),
+            ("xiyou", "洗油", 5, 3, 2)
+        );
+        assert_eq!(decision.sources, ["a", "b"]);
+        assert!(!decision.from_personal_lexicon);
+        assert!(decision.shown.len() >= 4, "{decision:?}");
+        assert_eq!(decision.shown[3].text, "洗油", "被选中的在 shown 里,位置就是名次");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn nothing_is_recorded_in_a_sensitive_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", Some(sensitive_context()), &[]).await;
+        choose(&mut rig.client, &session, 1).await;
+        let none = pull(&mut export, "", 0, 0).await;
+        assert!(none.events.is_empty(), "敏感输入框里的选词不记:{none:?}");
+        // 标记只管那一段组合;而且没记的不占 seq。
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 2).await;
+        let one = pull(&mut export, &none.boot_id, 0, 0).await;
+        assert_eq!(one.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1]);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn backspace_right_after_the_commit_records_one_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 1).await;
+        retract(&mut rig.client, &session).await;
+        retract(&mut rig.client, &session).await; // 取走就用掉:同一次决策不会被更正两次
+
+        let pulled = pull(&mut export, "", 0, 0).await;
+        assert_eq!(pulled.events.len(), 2, "{pulled:?}");
+        let Some(Payload::Correction(correction)) = &pulled.events[1].payload else {
+            panic!("第二条应是更正:{:?}", pulled.events[1])
+        };
+        assert_eq!((correction.target_seq, correction.kind), (1, CorrectionKind::UndoneByBackspace as i32));
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn pulling_follows_the_cursor_and_a_new_boot_id_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        for n in 1..=3 {
+            compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+            choose(&mut rig.client, &session, n).await;
+        }
+        let first = pull(&mut export, "", 0, 0).await;
+        assert_eq!(first.events.len(), 3);
+        let boot = first.boot_id.clone();
+        // 从游标之后读:同一个 boot_id,没有 boot_changed。
+        let rest = pull(&mut export, &boot, 1, 0).await;
+        assert!(!rest.boot_changed);
+        assert_eq!(rest.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [2, 3]);
+        // 追平:空。
+        assert!(pull(&mut export, &boot, 3, 0).await.events.is_empty());
+        // 别的 boot_id(收集服务记着 Gateway 重启前的那个):从最旧的一条重新给,after_seq 被忽略。
+        let restarted = pull(&mut export, "an-older-boot", 3, 0).await;
+        assert!(restarted.boot_changed);
+        assert_eq!(restarted.events.len(), 3);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn bad_pull_requests_get_an_error_not_a_transport_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig_extra(vec![fake("a", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        for (max_events, wait_ms) in [(0, 0), (1001, 0), (10, 30_001)] {
+            let outcome = bounded("Pull", export.pull(request("", 0, max_events, wait_ms)))
+                .await
+                .expect("传输应成功")
+                .into_inner()
+                .outcome
+                .expect("有结果");
+            match outcome {
+                pull_response::Outcome::Error(error) => {
+                    assert_eq!(error.code, ExportErrorCode::InvalidRequest as i32, "{max_events} {wait_ms}")
+                }
+                other => panic!("{max_events} {wait_ms} 应无效:{other:?}"),
+            }
+        }
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_waiting_pull_returns_when_the_decision_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let boot = pull(&mut export, "", 0, 0).await.boot_id;
+        let mut waiting = exporter(&rig).await;
+        let waiter = tokio::spawn(async move { pull(&mut waiting, &boot, 0, 10_000).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 1).await;
+        let started = Instant::now();
+        let result = bounded("等待中的拉取", waiter).await.expect("任务不应 panic");
+        assert_eq!(result.events.len(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5), "决策一到就该返回,不用等满 10 秒");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn the_export_socket_is_private_and_removed_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig_extra(vec![fake("a", xiyou())], 150, true, &export_config(dir.path())).await;
+        let path = rig.server.export_socket_path().expect("Unix socket").to_path_buf();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        rig.finish().await;
+        assert!(!path.exists(), "关闭服务后导出 socket 应被删除");
     }
 }

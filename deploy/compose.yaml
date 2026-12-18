@@ -332,6 +332,30 @@ services:
       - ${PINSHUO_QWEN_MODEL_DIR:-${HOME}/.local/share/qwen-asr-service/models/qwen3-asr-0.6b}:/models:ro
       - ${PINSHUO_PULSE_SOCKET:-/run/user/1000/pulse/native}:/tmp/pulse-native
 
+  # 决策事件收集服务(tools/pinshuo-collector,决策 0049):从 Gateway 的导出服务拉事件,写成按天分文件的 JSON Lines。
+  # 默认不启动,`--profile collector` 带上。Gateway 要先在 gateway.toml 里开 export_listen = "unix:/run/pinshuo/export.sock"
+  # (见 gateway.example.toml);开启即视为用户同意收集全部内容。socket 在 PINSHUO_RUN_DIR 里,收集服务和 Gateway 必须在同一台机器上。
+  #   PINSHUO_COLLECTOR_DIR  事件文件和游标目录(默认 ~/.local/share/pinshuo/collector;要先建好,容器内用户是 uid 1000)
+  collector:
+    profiles:
+      - collector
+    image: ${PINSHUO_COLLECTOR_IMAGE:-pinshuo-collector:local}
+    build:
+      context: ..
+      dockerfile: tools/pinshuo-collector/Containerfile
+    container_name: pinshuo-collector
+    <<: *runtime
+    mem_limit: ${PINSHUO_MEM_COLLECTOR:-128m}
+    memswap_limit: ${PINSHUO_MEM_COLLECTOR:-128m}
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_COLLECTOR_DIR:-${HOME}/.local/share/pinshuo/collector}:/var/lib/pinshuo-collector
+
   gateway:
     image: ${PINSHUO_GATEWAY_IMAGE:-pinshuo-gateway:local}
     build:
