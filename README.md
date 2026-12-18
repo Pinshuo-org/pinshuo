@@ -13,6 +13,8 @@
 - `crates/`、`tools/`:共用的 Rust crate 与开发工具。`tools/pinshuo-cli` 是命令行 `pinshuo`,管理语音热词、语音术语、设置和个人拼音词库。
 - `skills/`:给 AI 代理用的 skill(`skills/pinshuo/` 教它用命令行)。
 - `deploy/`:容器编排(`pinshuo.sh`、`compose.yaml`)和 Gateway 配置。
+- `records/`:记录中心,只读统计 API 和统计页面(`records/web/`,PWA),读收集服务的数据。
+- `packaging/`:发行版打包(RPM、DEB、APT、Arch 和 PPA 源码包)。
 - `docs/`:架构图、决策记录和测试要求。
 
 ## 运行与测试
