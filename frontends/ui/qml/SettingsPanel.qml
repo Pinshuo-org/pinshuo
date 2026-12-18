@@ -138,7 +138,7 @@ Window {
     component WheelBoost: WheelHandler {
         id: wb
         required property Flickable flickable
-        property real step: 0.8
+        property real step: 1.8
         property bool bubbleAtBounds: false
         target: null
         onWheel: function (event) {
@@ -1656,7 +1656,7 @@ Window {
                             contentWidth: width
                             contentHeight: bulkText.height
                             boundsBehavior: Flickable.StopAtBounds
-                            WheelBoost { flickable: bf; bubbleAtBounds: true }
+                            WheelBoost { flickable: bf; step: 1.0; bubbleAtBounds: true }
                             TextEdit {
                                 id: bulkText
                                 width: bf.width
@@ -1739,7 +1739,7 @@ Window {
                         contentHeight: lcol.height
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: Flickable.VerticalFlick
-                        WheelBoost { flickable: lflick; bubbleAtBounds: true }
+                        WheelBoost { flickable: lflick; step: 1.2; bubbleAtBounds: true }
                         function fill() {
                             if (ls.matches.length > ls.limit && lflick.contentHeight - lflick.contentY - lflick.height < 120) ls.limit += 40;
                         }
