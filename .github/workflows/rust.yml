@@ -44,5 +44,7 @@ jobs:
         run: cargo test --locked -p pinshuo-frontend-core -p pinshuo-symbols
       - name: 设置与词表的读写规则、命令行 pinshuo
         run: cargo test --locked -p pinshuo-config -p pinshuo-cli
+      - name: 记录中心(API 和统计)
+        run: cargo test --locked -p pinshuo-records
       - name: pinshuo.sh probe 冒烟测试
         run: bash deploy/tests/probe-smoke.sh
