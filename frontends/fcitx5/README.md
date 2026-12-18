@@ -52,7 +52,7 @@ bash frontends/fcitx5/tests/package-deb.sh               # 构建 DEB(Debian 13 
 ## C ABI 和线程
 
 - 进程里只有一个核心实例:pinyin 和 voice 两个插件 `dlopen` 同一个 `libpinshuo_fcitx5_core.so`(同目录同 soname,链接 `-z nodelete`),按输入上下文地址共用一个 Gateway 会话(拼音与语音的互斥发生在同一个会话里)。
-- 入口:`pinshuo_core_*`(取得、释放、能力查询)、`pinshuo_plugin_*`(登记壳的回调表、关闭)、`pinshuo_pinyin_*`、`pinshuo_voice_*`(每输入上下文一个对象)、`pinshuo_task_run/free`。回调表 `PinshuoHost`:`render`、`commit`、`caret_rect`、`start_timer`、`cancel_timer`、`poster_new/post/free`、`log`、`keysym_from_name`。
+- 入口:`pinshuo_core_*`(取得、释放、能力查询)、`pinshuo_plugin_*`(登记壳的回调表、关闭)、`pinshuo_pinyin_*`、`pinshuo_voice_*`(每输入上下文一个对象)、`pinshuo_task_run/free`。回调表 `PinshuoHost`:`render`、`commit`、`caret_rect`、`start_timer`、`cancel_timer`、`poster_new/post/free`、`log`、`keysym_from_name`、`program`(输入上下文所属程序的标识,语音后缀黑名单用)。
 - 所有入口都在 `catch_unwind` 里(`panic = "unwind"`),panic 不越过 ABI,返回 0 或 NULL 并往 stderr 写函数名。
 - 除 `poster_post` 和 `poster_free` 外都在 fcitx5 主线程。后台(tokio)任务经 `poster_post` 把任务交回主线程,壳用 `EventDispatcher::scheduleWithContext`;输入上下文已销毁时不运行,只释放。
 - 卸载:壳在析构里先销毁所有输入上下文的对象,再调 `pinshuo_plugin_close`:之后核心不再调壳的回调,并等正在进行的投递全部返回,然后才拆调度器、卸壳库。
