@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
+use pinshuo_config::suffix_override;
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{
     Capability, ChooseAction, ClientErrorCode, EngineRecord, LaneState, ServiceState, SessionEvent, SpeechChoice, SpeechChoiceItem, SpeechLane,
@@ -54,6 +56,25 @@ const HINT_UNAVAILABLE: &str = "语音不可用";
 const HINT_FAILED: &str = "语音识别失败";
 const HINT_NO_SPEECH: &str = "没听清";
 
+/// 只在最终上屏时读后缀。文件缺失或不可读时仍照常提交识别结果。
+/// 开关先看工具栏"尾"钮写的临时覆盖(运行时目录,登出即清),没有再看设置里的 `voice-suffix-enabled`。
+/// 当前程序(`program`,框架拿不到时为 `None`)在 `voice-suffix-blacklist` 里就不追加,压过上面的开关和覆盖。
+fn voice_suffix(program: Option<&str>) -> Option<String> {
+    let store = Store::from_env().ok()?;
+    if let Ok(list) = store.get(&VOICE_SUFFIX_BLACKLIST) {
+        if suffix_override::blacklisted(&list.value, program) {
+            return None;
+        }
+    }
+    let setting_on = store.get(&VOICE_SUFFIX_ENABLED).ok()?.value == "on";
+    let overridden = suffix_override::read_override(suffix_override::override_path().as_deref());
+    if !suffix_override::effective(setting_on, overridden) {
+        return None;
+    }
+    let suffix = store.get(&VOICE_SUFFIX_TEXT).ok()?.value;
+    (!suffix.is_empty()).then_some(suffix)
+}
+
 /// 框架适配层。所有方法都在主线程上被调用(`main_thread_poster` 返回的函数除外,它可以从任意线程调用)。
 /// 定时器、回到主线程和日志来自 [`UiHost`],与拼音的适配层共用。
 ///
@@ -68,6 +89,11 @@ pub trait VoiceHost: UiHost {
     fn clear_preedit(&self);
     /// 把识别结果上屏到当前输入框。
     fn commit(&self, text: &str);
+    /// 当前输入框所属程序的标识(Wayland 的 app_id、X11 的 WM_CLASS),语音后缀黑名单用。拿不到返回 `None`
+    /// (缺省就是拿不到:IBus 的接口不提供)。内容不进日志。
+    fn program(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 选择卡打开时用户按下的键的种类,与框架无关。
@@ -815,7 +841,10 @@ impl Inner {
                     self.view.finish(&last_draft, &result.text);
                 }
                 if !result.text.is_empty() {
-                    self.host.commit(&result.text);
+                    match voice_suffix(self.host.program().as_deref()) {
+                        Some(suffix) if !result.text.trim().is_empty() => self.host.commit(&format!("{}（{suffix}）", result.text)),
+                        _ => self.host.commit(&result.text),
+                    }
                 }
             }
             Event::NoSpeech(_) => {

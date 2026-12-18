@@ -9,7 +9,7 @@
 //!
 //! | 页面 | 设置项 | 存在哪里 |
 //! | --- | --- | --- |
-//! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的单词文件,见 `settings.rs` 的表;环境变量优先 |
+//! | `voice` 语音输入 | 面板大小、识别引擎(Gateway 里有语音能力的后端各一个开关,连不上 Gateway 时先显示六个常见的,见下)、位置、放在哪块屏(点屏幕图排优先顺序)、上屏后缀开关和内容、开始/完成提示音开关、提示音音色(九种)、音量(三档),音色和音量改了就试听 | `~/.config/pinshuo/` 里的设置文件,见 `settings.rs` 的表;环境变量优先 |
 //! | `pinyin` 拼音输入 | 引擎方案(五个内置方案,一键换一组拼音引擎,卡片上写实验里的命中率、延迟和缺哪几路,链接到文档;决策 0039) | 写 `pinyin-engines` 文件(同下面的逐个开关),`profiles.rs` 是方案表 |
 //! | | 拼音引擎(Gateway 里有拼音能力的后端各一个开关,至少留一个;改了下一段组合生效,决策 0025) | `pinyin-engines` 文件或 `PINSHUO_PINYIN_ENGINES`,写法同 `speech-engines` |
 //! | | 输入方式:原位输入(默认)或面板输入(拼音自动切块,在卡片上点字修改,决策 0046) | `pinyin-input` 文件(`classic`/`panel`),前端每段组合开始前重读,下一段输入生效 |
@@ -49,6 +49,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use pinshuo_config::settings::{Store, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -144,6 +145,7 @@ pub mod qobject {
 pub enum Control {
     Choice,
     Switch,
+    Text,
     Screens,
     Info,
     Shortcut,
@@ -162,6 +164,7 @@ impl Control {
         match self {
             Control::Choice => "choice",
             Control::Switch => "switch",
+            Control::Text => "text",
             Control::Screens => "screens",
             Control::Info => "info",
             Control::Shortcut => "shortcut",
@@ -396,6 +399,23 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "语音 面板 屏幕 显示器 优先级 顺序 monitor screen display",
     );
 
+    let suffix_enabled = entry(
+        "suffix_enabled",
+        "添加语音后缀",
+        Control::Switch,
+        "",
+        "在语音识别结果末尾加上括号和说明。关闭后保留已填的内容。",
+        "语音 识别 来源 说明 上屏 后缀 voice suffix",
+    );
+    let suffix_text = entry(
+        "suffix_text",
+        "后缀内容",
+        Control::Text,
+        "",
+        "只填说明文字，不用加括号。留空时不添加后缀。",
+        "语音 识别 来源 说明 上屏 后缀 voice suffix",
+    );
+
     let sound_start = entry(
         "sound_start",
         "开始录音提示音",
@@ -589,11 +609,12 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         Page {
             id: "voice",
             title: "语音输入",
-            summary: "按住说话键（默认右 Alt）说话时，屏幕上的语音面板怎么显示、提示音怎么响。".into(),
+            summary: "设置语音面板、识别引擎、上屏后缀和提示音。".into(),
             groups: vec![
                 group("外观", vec![voice_size]),
                 engines_group,
                 group("位置", vec![position, screens]),
+                group("上屏后缀", vec![suffix_enabled, suffix_text]),
                 group("提示音", vec![sound_start, sound_done, sound_style, sound_volume]),
             ],
         },
@@ -902,6 +923,11 @@ impl Model {
                 (name.to_owned(), from_env)
             }
             "screens" => (settings::voice_screens(self.env_var("PINSHUO_VOICE_SCREENS"), base), env_set),
+            "suffix_enabled" | "suffix_text" => {
+                let setting = if entry.key == "suffix_enabled" { VOICE_SUFFIX_ENABLED } else { VOICE_SUFFIX_TEXT };
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
             "sound_start" | "sound_done" => {
                 let setting = settings::sound_setting(self.env_var("PINSHUO_VOICE_SOUND"), base);
                 let kind = if entry.key == "sound_start" { sound::Kind::Start } else { sound::Kind::Done };
@@ -1207,12 +1233,13 @@ impl Model {
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
     }
 
-    /// 用户改了一个开关或分段选择。不认识的键、选项里没有的值都不处理(什么也不写)。
+    /// 用户改了一个设置。不认识的键、选项里没有的值都不处理(什么也不写)。
     pub fn set_value(&mut self, key: &str, value: &str) -> Vec<Effect> {
         let Some(entry) = self.entries.iter().find(|e| e.key == key) else { return Vec::new() };
         let valid = match entry.control {
             Control::Choice | Control::Themes | Control::Profiles => entry.choices.iter().any(|(v, _)| v == value),
             Control::Switch => value == "on" || value == "off",
+            Control::Text => true,
             // 快捷键行只有带选项的(按住说话)才能改。
             Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
             _ => false,
@@ -1231,9 +1258,25 @@ impl Model {
         }
         let mut effects = Vec::new();
         let mut voice_key_notice = false;
+        let value = if entry.control == Control::Text { value.trim() } else { value };
         let saved = match key {
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
+            "suffix_enabled" | "suffix_text" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                let result = if key == "suffix_enabled" {
+                    store.set(&VOICE_SUFFIX_ENABLED, value).map(|_| ())
+                } else if value.is_empty() {
+                    store.unset(&VOICE_SUFFIX_TEXT).map(|_| ())
+                } else {
+                    store.set(&VOICE_SUFFIX_TEXT, value).map(|_| ())
+                };
+                match result {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => return self.refuse("后缀只能填写单行文字"),
+                    other => other.map_err(|e| e.to_string()),
+                }
+            }
             "sound_start" => self.write_file("voice-sound-start", &format!("{value}\n")),
             "sound_done" => self.write_file("voice-sound-done", &format!("{value}\n")),
             "sound_style" => {
@@ -1885,6 +1928,8 @@ mod tests {
             ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
             ("toolbar", "toolbar"),
+            ("suffix_enabled", "voice-suffix-enabled"),
+            ("suffix_text", "voice-suffix-text"),
             ("sound_start", "voice-sound-start"),
             ("sound_done", "voice-sound-done"),
         ] {
@@ -1892,7 +1937,7 @@ mod tests {
         }
         assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
         // 开关写的文件名、值也在共用表里:面板写 voice-sound-start 的 on/off,命令行认。
-        for setting_key in ["voice-sound-start", "voice-sound-done", "toolbar"] {
+        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-suffix-enabled", "toolbar"] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
             assert_eq!(choices, ["on", "off"], "{setting_key}");
         }
@@ -1941,7 +1986,7 @@ mod tests {
         let voice = &pages[0];
         assert_eq!(voice["id"], "voice");
         let groups = voice["groups"].as_array().unwrap();
-        assert_eq!(groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "提示音"]);
+        assert_eq!(groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
         let size = &groups[0]["entries"][0];
         assert_eq!(size["key"], "size");
         assert_eq!(size["control"], "choice");
@@ -1950,6 +1995,8 @@ mod tests {
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
         assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "豆包的颜色，和多路识别的通道一致");
         assert_eq!(groups[2]["entries"][1]["control"], "screens");
+        assert_eq!(groups[3]["entries"][0]["control"], "switch");
+        assert_eq!(groups[3]["entries"][1]["control"], "text");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
     }
 
@@ -2023,6 +2070,24 @@ mod tests {
         let m = model_in(dir.path(), &[("PINSHUO_VOICE_SIZE", "huge"), ("PINSHUO_VOICE_POSITION", "left"), ("PINSHUO_VOICE_SCREENS", "  ")]);
         assert!(!m.is_overridden("size") && !m.is_overridden("position") && !m.is_overridden("screens"));
         assert_eq!(m.value("overrides"), Some("没有"));
+    }
+
+    #[test]
+    fn voice_suffix_can_be_disabled_without_forgetting_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.set_value("suffix_text", "  语音, Pinshuo  "), [Effect::Applied]);
+        assert_eq!(m.set_value("suffix_enabled", "on"), [Effect::Applied]);
+        let mut again = model_in(dir.path(), &[]);
+        assert_eq!(again.value("suffix_enabled"), Some("on"));
+        assert_eq!(again.value("suffix_text"), Some("语音, Pinshuo"));
+        assert!(again.set_value("suffix_text", "两\n行").is_empty());
+        assert!(again.failed());
+        assert_eq!(again.set_value("suffix_enabled", "off"), [Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-suffix-text").as_deref(), Some("语音, Pinshuo\n"));
+        assert_eq!(again.set_value("suffix_text", "　 "), [Effect::Applied]);
+        assert_eq!(again.value("suffix_text"), Some(""));
+        assert!(file(dir.path(), "voice-suffix-text").is_none());
     }
 
     #[test]
@@ -2640,7 +2705,7 @@ mod tests {
     fn engine_switches_sit_in_their_own_group_with_the_engine_colors() {
         let voice = pages().into_iter().find(|p| p.id == "voice").unwrap();
         let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("语音页有 识别引擎 组");
-        assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "提示音"]);
+        assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
         assert!(group.note.contains("至少留一个") && group.note.contains("没列出的引擎，打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
         let ids: Vec<&str> = group.entries.iter().map(|e| e.key.strip_prefix("engine_").unwrap()).collect();
         assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "没有 Gateway 的后端时：六个开关，固定顺序");
@@ -2958,10 +3023,10 @@ mod snapshot_tests {
         // 第一页:语音输入。
         let first = state(&out, "settings");
         assert_eq!(first["page"], "voice");
-        assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "提示音"]);
+        assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
         assert_eq!(
             rows(&first),
-            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "sound_start", "sound_done", "sound_style", "sound_volume"]
+            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "suffix_enabled", "suffix_text", "sound_start", "sound_done", "sound_style", "sound_volume"]
         );
         let v = &first["values"];
         assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "文件和环境变量读出来的值");
@@ -2988,7 +3053,7 @@ mod snapshot_tests {
         assert!(a["contentY"].as_f64().unwrap() > 50.0 && b["contentY"].as_f64().unwrap() > a["contentY"].as_f64().unwrap(), "两张滚到不同位置");
         // 高窗口里整页可见:不用滚动。
         let full = state(&out, "settings-voice-full");
-        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "整页在 2250 高的窗口里放得下：{full}");
+        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "整页在高窗口里放得下：{full}");
 
         // 拼音页:方案在最上面,没有偏好时是"自定义";缺 QQ拼音的均衡方案照样选得上,文件写的是方案的整个列表。
         let pinyin = state(&out, "settings-pinyin-full");
@@ -3033,7 +3098,9 @@ mod snapshot_tests {
         assert_eq!(edited["values"]["size"], "medium", "环境变量仍然覆盖");
         assert_eq!(edited["notice"], "已保存");
         assert_eq!(edited["failed"], false);
-        assert!(edited["applied"].as_u64().unwrap() >= 4, "四次改动：{}", edited["applied"]);
+        assert!(edited["applied"].as_u64().unwrap() >= 6, "六次改动：{}", edited["applied"]);
+        assert_eq!(edited["values"]["suffix_enabled"], "on");
+        assert_eq!(edited["values"]["suffix_text"], "这段信息来自于语音识别");
         assert_eq!(edited["values"]["engine_qwen"], "on", "打开 Qwen3 识别");
         assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "固定顺序，ghost 留在后面");
         assert_eq!(edited["screens"][2]["rank"], 3, "eDP-1 加在优先顺序的最后");

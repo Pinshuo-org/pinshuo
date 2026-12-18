@@ -61,7 +61,7 @@ Window {
         ToolbarBridge.writeState(JSON.stringify({
             shown: shown, visible: win.visible, width: win.width, height: win.height, left: ToolbarBridge.left, top: ToolbarBridge.top,
             badge: ToolbarBridge.badge, busy: ToolbarBridge.busyLabel, enabled: ToolbarBridge.enabled, active: ToolbarBridge.active,
-            fullWidth: ToolbarBridge.fullWidth, chinesePunct: ToolbarBridge.chinesePunct,
+            fullWidth: ToolbarBridge.fullWidth, chinesePunct: ToolbarBridge.chinesePunct, voiceSuffix: ToolbarBridge.voiceSuffix,
             appear: win.appear, hides: win.hides, screen: win.screen ? win.screen.name : "", screens: JSON.parse(pill.screensJson())
         }))
         if (shown && win.visible) win.contentItem.grabToImage(function (r) { r.saveToFile(ToolbarBridge.snapshotDir + "/toolbar.png") })
@@ -81,6 +81,7 @@ Window {
         function onEnabledChanged() { win.snapshotSoon() }
         function onFullWidthChanged() { win.snapshotSoon() }
         function onChinesePunctChanged() { win.snapshotSoon() }
+        function onVoiceSuffixChanged() { win.snapshotSoon() }
     }
 
     // 看不见、大小为零:它的透明度随 tick 翻转,边距变化之后场景是脏的,Qt 会画一帧。

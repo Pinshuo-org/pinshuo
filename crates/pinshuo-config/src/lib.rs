@@ -8,6 +8,7 @@
 //! - 模块 `settings`:设置项表和 `settings::Store`,读时宽松(认不出按默认,与前端一致),写时严格(不合法的值拒绝)。
 //! - 模块 `lexicon`:个人拼音词库 `lexicon.jsonl`(Gateway 学到的词)的列出、添加、调整、删除。
 //! - 模块 `vocabulary`:热词(`hotwords/*.txt`)和语音术语(`voice-terms/*.txt`)的列出、添加、删除。
+//! - 模块 `suffix_override`:语音后缀的临时覆盖(运行时目录里的一个文件,工具栏的"尾"钮写,前端上屏前读)。
 //!
 //! 界面辅助进程 `frontends/ui`(独立工作区)也用这个库(决策 0043):配置目录的规则只在这里写一份,设置面板的"词表"页
 //! 读写词表走 `vocabulary` 模块。面板自己的取值表(`frontends/ui/src/settings.rs`、`settings_panel.rs`)还留着,
@@ -18,6 +19,7 @@ pub mod error;
 pub mod lexicon;
 pub mod paths;
 pub mod settings;
+pub mod suffix_override;
 pub mod vocabulary;
 
 pub use error::ConfigError;

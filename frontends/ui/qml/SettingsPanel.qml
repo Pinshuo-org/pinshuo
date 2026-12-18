@@ -72,10 +72,11 @@ Window {
         }
     }
 
-    // A text box for the vocabulary page. An inline component does not see this file's ids, so the colours come in as properties.
-    component VocabInput: Rectangle {
+    // Shared by the voice and vocabulary pages. Inline components receive the colours as properties.
+    component LineInput: Rectangle {
         id: vi
         property alias text: input.text
+        readonly property bool editing: input.activeFocus
         property string hint: ""
         property string label: ""
         property color ink: "#17191d"
@@ -83,6 +84,7 @@ Window {
         property color line: "#d9d5c9"
         property color mute: "#625f58"
         signal submitted()
+        signal edited()
         function focusInput() { input.forceActiveFocus() }
         height: 34
         radius: 8
@@ -103,6 +105,7 @@ Window {
             selectionColor: vi.ink
             selectedTextColor: vi.paper
             onAccepted: vi.submitted()
+            onTextEdited: vi.edited()
             Accessible.role: Accessible.EditableText
             Accessible.name: vi.label
             Text {
@@ -524,6 +527,7 @@ Window {
                                                 height: item ? item.implicitHeight : 0
                                                 sourceComponent: rowBox.modelData.control === "choice" ? choiceRow
                                                                  : rowBox.modelData.control === "switch" ? switchRow
+                                                                 : rowBox.modelData.control === "text" ? textRow
                                                                  : rowBox.modelData.control === "screens" ? screensRow
                                                                  : rowBox.modelData.control === "themes" ? themeRow
                                                                  : rowBox.modelData.control === "profiles" ? profileRow
@@ -1139,6 +1143,47 @@ Window {
         }
     }
 
+    Component {
+        id: textRow
+        Item {
+            id: field
+            readonly property var entry: parent.entryData
+            implicitHeight: fieldColumn.height + 32
+            Column {
+                id: fieldColumn
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 6
+                Text { text: field.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                LineInput {
+                    id: editor
+                    width: parent.width
+                    label: field.entry.label
+                    hint: "例如：这段信息来自于语音识别"
+                    ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
+                    onEdited: backend.setValue(field.entry.key, text)
+                    // Keep the cursor and spaces intact while the saved value is trimmed.
+                    Binding {
+                        target: editor
+                        property: "text"
+                        value: backend.values[field.entry.key] || ""
+                        when: !editor.editing
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+                Text {
+                    width: parent.width
+                    color: win.mute
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: editor.text.trim() ? "开启后示例：你好（" + editor.text.trim() + "）" : field.entry.desc
+                }
+            }
+        }
+    }
+
     // An on/off switch; the whole row is the target.
     Component {
         id: switchRow
@@ -1511,7 +1556,7 @@ Window {
                     width: lbody.width
                     spacing: 8
                     readonly property real avail: lbody.width - addBtn.width - addRow.spacing * (ls.isTerms ? 2 : 1)
-                    VocabInput {
+                    LineInput {
                         id: first
                         width: ls.isTerms ? Math.floor(addRow.avail * 0.38) : addRow.avail
                         hint: ls.entry.extra.placeholder
@@ -1519,7 +1564,7 @@ Window {
                         ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
                         onSubmitted: { if (ls.isTerms && second.text === "") second.focusInput(); else ls.add(); }
                     }
-                    VocabInput {
+                    LineInput {
                         id: second
                         visible: ls.isTerms
                         width: ls.isTerms ? addRow.avail - first.width : 0
@@ -1625,7 +1670,7 @@ Window {
                     }
                 }
 
-                VocabInput {
+                LineInput {
                     id: filterBox
                     visible: ls.items.length > 8
                     width: lbody.width
@@ -2003,7 +2048,7 @@ Window {
                 out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, query: "", scroll: 0 });
             out.push({ name: "settings-voice-position", page: "voice", query: "", scroll: 0.42 });
             out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
-            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2250 });
+            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2550 });
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
             out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2900 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
@@ -2013,8 +2058,11 @@ Window {
             out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),
             // and one more speech engine switched on
-            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2250,
-                       act: function () { panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on"); } });
+            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2550,
+                       act: function () {
+                           panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on");
+                           panel.setValue("suffix_text", "这段信息来自于语音识别"); panel.setValue("suffix_enabled", "on");
+                       } });
             // the vocabulary page through the real invocables: add, remove, a bad batch (refused as a whole), then the batch area open
             out.push({ name: "settings-vocabulary-full", page: "vocabulary", query: "", scroll: 0, height: 1500 });
             out.push({ name: "settings-vocabulary-edited", page: "vocabulary", query: "", scroll: 0, height: 1500,

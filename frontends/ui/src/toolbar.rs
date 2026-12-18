@@ -8,6 +8,8 @@
 //! - `load_symbol_mode(base)`、`save_symbol_width`、`save_punct_style`:胶囊上两个切换钮(全角/半角、中文/英文标点)对应的设置文件
 //!   `symbol-width`、`punctuation`。前端(`frontends/core/src/symbol_settings.rs`)在每次转换符号前读同一对文件,所以点一下,下一个键就生效。
 //!   转换规则在 `crates/pinshuo-symbols`。
+//! - `load_voice_suffix`、`toggle_voice_suffix`:"尾"钮,临时开或关语音上屏后缀。写运行时目录里的覆盖文件
+//!   (`pinshuo_config::suffix_override`),不动设置里的默认值 `voice-suffix-enabled`;前端上屏前读同一个文件。
 //!
 //! 是否显示 = 前端说输入法活动 且 用户设置为开。关闭钮把设置写成 `off`(设置面板里能再打开)。
 //!
@@ -25,6 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::Toolbar;
+use pinshuo_config::suffix_override;
 use pinshuo_symbols::{PunctStyle, SymbolMode, SymbolWidth, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
 use serde::Deserialize;
 
@@ -178,6 +181,21 @@ pub fn save_symbol_width(base: Option<&Path>, width: SymbolWidth) -> std::io::Re
 pub fn save_punct_style(base: Option<&Path>, style: PunctStyle) -> std::io::Result<()> {
     let Some(base) = base else { return Err(std::io::Error::other("没有配置目录")) };
     settings::write_text_atomic(&base.join(PUNCTUATION_FILE), &format!("{}\n", style.word()))
+}
+
+/// 语音后缀此刻开不开:临时覆盖(`override_path`)有值就用它,否则看设置里的 `voice-suffix-enabled`(没有文件是关)。
+pub fn load_voice_suffix(base: Option<&Path>, override_path: Option<&Path>) -> bool {
+    suffix_override::effective(suffix_setting_on(base), suffix_override::read_override(override_path))
+}
+
+fn suffix_setting_on(base: Option<&Path>) -> bool {
+    settings::read_word(base, "voice-suffix-enabled").is_some_and(|w| w.eq_ignore_ascii_case("on"))
+}
+
+/// "尾"钮点一下:把有效状态翻过来,返回翻过之后的状态。没有运行时目录(Windows 等)时报错,什么也不写。
+pub fn toggle_voice_suffix(base: Option<&Path>, override_path: Option<&Path>) -> std::io::Result<bool> {
+    let Some(path) = override_path else { return Err(std::io::Error::other("没有运行时目录")) };
+    suffix_override::toggle(path, suffix_setting_on(base)).map_err(std::io::Error::other)
 }
 
 /// 状态机对外部世界的要求,按发生的顺序。由 `ToolbarBridge` 在主线程上执行。
@@ -389,6 +407,7 @@ pub mod qobject {
         #[qproperty(bool, enabled)]
         #[qproperty(bool, full_width, cxx_name = "fullWidth")]
         #[qproperty(bool, chinese_punct, cxx_name = "chinesePunct")]
+        #[qproperty(bool, voice_suffix, cxx_name = "voiceSuffix")]
         #[qproperty(QString, badge)]
         #[qproperty(QString, busy_label, cxx_name = "busyLabel")]
         #[qproperty(QString, theme)]
@@ -442,6 +461,11 @@ pub mod qobject {
         #[cxx_name = "togglePunct"]
         fn toggle_punct(self: Pin<&mut ToolbarBridge>);
 
+        /// "尾"钮:临时开或关语音上屏后缀。写运行时目录里的覆盖文件,不改设置,登出即清;下一次语音上屏起生效。
+        #[qinvokable]
+        #[cxx_name = "toggleVoiceSuffix"]
+        fn toggle_voice_suffix(self: Pin<&mut ToolbarBridge>);
+
         /// 齿轮:打开设置面板。工具栏留在原处。
         #[qinvokable]
         #[cxx_name = "reportSettings"]
@@ -456,6 +480,7 @@ pub struct ToolbarBridgeRust {
     enabled: bool,
     full_width: bool,
     chinese_punct: bool,
+    voice_suffix: bool,
     badge: QString,
     busy_label: QString,
     theme: QString,
@@ -478,6 +503,7 @@ impl Default for ToolbarBridgeRust {
             enabled: true,
             full_width: false,
             chinese_punct: false,
+            voice_suffix: false,
             badge: QString::default(),
             busy_label: QString::default(),
             theme: QString::default(),
@@ -550,6 +576,7 @@ impl qobject::ToolbarBridge {
         self.as_mut().set_busy_label(QString::from(toolbar.busy_label.as_str()));
         self.as_mut().refresh_theme();
         self.as_mut().refresh_symbol_mode(); // 设置文件可能被别处改过(设置面板、手工):每次前端重发状态时对一次
+        self.as_mut().refresh_voice_suffix();
         self.as_mut().set_active(toolbar.active);
     }
 
@@ -562,6 +589,21 @@ impl qobject::ToolbarBridge {
         }
         if *self.chinese_punct() != chinese {
             self.as_mut().set_chinese_punct(chinese);
+        }
+    }
+
+    /// "尾"钮按设置和临时覆盖重新读一遍,变了才写属性。
+    fn refresh_voice_suffix(mut self: Pin<&mut Self>) {
+        let on = load_voice_suffix(settings::config_dir().as_deref(), suffix_override::override_path().as_deref());
+        if *self.voice_suffix() != on {
+            self.as_mut().set_voice_suffix(on);
+        }
+    }
+
+    pub fn toggle_voice_suffix(mut self: Pin<&mut Self>) {
+        match toggle_voice_suffix(settings::config_dir().as_deref(), suffix_override::override_path().as_deref()) {
+            Ok(on) => self.as_mut().set_voice_suffix(on),
+            Err(e) => eprintln!("pinshuo-ui: 没能写下语音后缀的临时开关: {e}"),
         }
     }
 
@@ -1079,6 +1121,26 @@ mod tests {
         std::fs::write(d.path().join("toolbar"), "garbage").unwrap();
         assert!(load_enabled(Some(d.path())), "只有 off 是关");
         assert!(save_enabled(None, true).is_err());
+    }
+
+    #[test]
+    fn the_suffix_button_overrides_the_setting_without_touching_it() {
+        let cfg = tempfile::tempdir().unwrap();
+        let run = tempfile::tempdir().unwrap();
+        let over = run.path().join("pinshuo").join("voice-suffix-override");
+        let (base, over) = (Some(cfg.path()), Some(over.as_path()));
+        assert!(!load_voice_suffix(base, over), "没有设置也没有覆盖:关");
+        assert!(toggle_voice_suffix(base, over).unwrap(), "点一下:临时开");
+        assert!(load_voice_suffix(base, over));
+        assert!(!cfg.path().join("voice-suffix-enabled").exists(), "设置文件没被写");
+        assert!(!toggle_voice_suffix(base, over).unwrap(), "再点:回到关,覆盖文件删掉");
+        assert!(!over.unwrap().exists());
+        // 设置里是开:点一下临时关,设置文件原样。
+        std::fs::write(cfg.path().join("voice-suffix-enabled"), "on\n").unwrap();
+        assert!(load_voice_suffix(base, over));
+        assert!(!toggle_voice_suffix(base, over).unwrap());
+        assert_eq!(std::fs::read_to_string(cfg.path().join("voice-suffix-enabled")).unwrap(), "on\n");
+        assert!(toggle_voice_suffix(None, None).is_err(), "没有运行时目录:报错,不写");
     }
 
     #[test]

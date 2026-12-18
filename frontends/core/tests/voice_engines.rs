@@ -134,11 +134,115 @@ fn voice_key_name(config: &Path) {
     );
 }
 
+// 同一会话里改后缀,下一次上屏就生效。草稿和空结果不能带出后缀。
+fn voice_suffix(config: &Path) {
+    let dir = config.join("pinshuo");
+    let r = Rig::new();
+    push_open_session(&r.gw, "core-suffix");
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    push_close_session(&r.gw);
+    assert!(r.voice.pressed());
+    write(&dir, "voice-suffix-enabled", "on\n");
+    write(&dir, "voice-suffix-text", " 这段信息来自于语音识别 \n");
+    r.gw.push_event(ev_draft("你好"));
+    assert!(r.pump_until(|| r.host.preedit() == "你好"));
+    assert!(r.voice.released());
+    r.gw.push_event(ev_final(""));
+    r.gw.push_event(ev_final("你好。"));
+    assert!(r.pump_until(|| !r.host.commits().is_empty()));
+    assert_eq!(r.host.commits(), ["你好。（这段信息来自于语音识别）"]);
+    assert!(!r.host.log_contains("这段信息"));
+
+    write(&dir, "voice-suffix-enabled", "off");
+    r.gw.push_event(ev_final("关闭"));
+    assert!(r.pump_until(|| r.host.commits().len() == 2));
+    write(&dir, "voice-suffix-enabled", "on");
+    write(&dir, "voice-suffix-text", "　 \n");
+    r.gw.push_event(ev_final("空白"));
+    assert!(r.pump_until(|| r.host.commits().len() == 3));
+    remove(&dir, "voice-suffix-text");
+    r.gw.push_event(ev_final("缺失"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.voice.active()));
+    assert_eq!(&r.host.commits()[1..], ["关闭", "空白", "缺失"]);
+}
+
+// 后缀黑名单:当前程序在名单里就不追加,不分大小写、整串相等;拿不到程序标识或名单为空照常追加;压过开关和临时覆盖。
+fn voice_suffix_blacklist(config: &Path) {
+    let dir = config.join("pinshuo");
+    let r = Rig::new();
+    push_open_session(&r.gw, "core-suffix-blacklist");
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    push_close_session(&r.gw);
+    assert!(r.voice.pressed());
+    write(&dir, "voice-suffix-enabled", "on\n");
+    write(&dir, "voice-suffix-text", "语音");
+    write(&dir, "voice-suffix-blacklist", "telegram, QQ\n");
+
+    // 在名单里(不分大小写):不带后缀。
+    *r.host.program.borrow_mut() = Some("qq".to_string());
+    r.gw.push_event(ev_final("甲"));
+    assert!(r.pump_until(|| r.host.commits().len() == 1));
+    // 不在名单里:带。
+    *r.host.program.borrow_mut() = Some("org.kde.kate".to_string());
+    r.gw.push_event(ev_final("乙"));
+    assert!(r.pump_until(|| r.host.commits().len() == 2));
+    // 拿不到程序标识:带。
+    *r.host.program.borrow_mut() = None;
+    r.gw.push_event(ev_final("丙"));
+    assert!(r.pump_until(|| r.host.commits().len() == 3));
+    // 名单删掉:原先在名单里的程序也带。
+    remove(&dir, "voice-suffix-blacklist");
+    *r.host.program.borrow_mut() = Some("qq".to_string());
+    r.gw.push_event(ev_final("丁"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.voice.active()));
+    assert_eq!(r.host.commits(), ["甲", "乙（语音）", "丙（语音）", "丁（语音）"]);
+    assert!(!r.host.log_contains("qq"));
+}
+
+// 工具栏"尾"钮写的临时覆盖:盖过设置里的开关,删掉就回到设置。覆盖文件在运行时目录里。
+fn voice_suffix_override(config: &Path, runtime: &Path) {
+    let dir = config.join("pinshuo");
+    let override_dir = runtime.join("pinshuo");
+    fs::create_dir_all(&override_dir).unwrap();
+    let override_file = override_dir.join("voice-suffix-override");
+    let r = Rig::new();
+    push_open_session(&r.gw, "core-suffix-override");
+    push_speech_press_ok(&r.gw);
+    push_speech_release_ok(&r.gw);
+    push_close_session(&r.gw);
+    assert!(r.voice.pressed());
+    write(&dir, "voice-suffix-text", "语音");
+
+    // 设置关、临时开:带后缀。
+    write(&dir, "voice-suffix-enabled", "off");
+    write(&override_dir, "voice-suffix-override", "on\n");
+    r.gw.push_event(ev_final("甲"));
+    assert!(r.pump_until(|| r.host.commits().len() == 1));
+    // 设置开、临时关:不带。
+    write(&dir, "voice-suffix-enabled", "on");
+    write(&override_dir, "voice-suffix-override", "off\n");
+    r.gw.push_event(ev_final("乙"));
+    assert!(r.pump_until(|| r.host.commits().len() == 2));
+    // 覆盖删掉:回到设置(开)。
+    std::fs::remove_file(&override_file).unwrap();
+    r.gw.push_event(ev_final("丙"));
+    r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    assert!(r.pump_until(|| !r.voice.active()));
+    assert_eq!(r.host.commits(), ["甲（语音）", "乙", "丙（语音）"]);
+}
+
 #[test]
-fn speech_engine_preference_and_voice_key_name() {
+fn speech_engine_preference_voice_key_and_suffix() {
     let config = tempfile::tempdir().unwrap();
     fs::create_dir_all(config.path().join("pinshuo")).unwrap();
     std::env::set_var("XDG_CONFIG_HOME", config.path());
+    // 运行时目录也指到临时目录:后缀的临时覆盖在那里,不能读到开发机上真的那一个。
+    let runtime = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_RUNTIME_DIR", runtime.path());
     std::env::remove_var("PINSHUO_SPEECH_ENGINES");
     std::env::remove_var("PINSHUO_VOICE_KEY");
 
@@ -146,4 +250,7 @@ fn speech_engine_preference_and_voice_key_name() {
     speech_engines_env(config.path());
     speech_engines_parse();
     voice_key_name(config.path());
+    voice_suffix(config.path());
+    voice_suffix_override(config.path(), runtime.path());
+    voice_suffix_blacklist(config.path());
 }

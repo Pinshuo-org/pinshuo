@@ -47,6 +47,7 @@ Item {
     // 悬停提示:胶囊的窗口只盖住胶囊,画不出系统提示框,所以把名称那一格临时换成按钮的说明(格子宽度不变,胶囊和窗口不会改变大小)。
     // 说的是点一下会发生什么;幽灵不接收输入,所以没有提示。
     readonly property string hint: {
+        if (suffixArea.containsMouse) return ToolbarBridge.voiceSuffix ? "临时关闭语音后缀" : "临时打开语音后缀"
         if (widthArea.containsMouse) return ToolbarBridge.fullWidth ? "切为半角符号" : "切为全角符号"
         if (punctArea.containsMouse) return ToolbarBridge.chinesePunct ? "切为英文标点" : "切为中文标点"
         if (gearArea.containsMouse) return "打开拼说设置"
@@ -226,6 +227,34 @@ Item {
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
+                }
+            }
+
+            // 语音后缀:点一下临时开或关语音上屏后缀,不改设置里的默认值(登出即恢复),下一次语音上屏起生效。开着时字亮起并有底色。
+            // 放在全/半钮的左边:右边几个钮到胶囊右缘的距离不变。
+            Rectangle {
+                id: suffixBtn
+                objectName: "suffixBtn"
+                width: 26; height: 26; radius: 13
+                anchors.verticalCenter: parent.verticalCenter
+                color: suffixArea.pressed ? pill.press : (ToolbarBridge.voiceSuffix ? pill.hover : (suffixArea.containsMouse ? pill.hover : "transparent"))
+                Text {
+                    anchors.centerIn: parent
+                    text: "尾"
+                    color: ToolbarBridge.voiceSuffix ? pill.paper : pill.mute
+                    font.pixelSize: 14
+                    font.weight: ToolbarBridge.voiceSuffix ? Font.DemiBold : Font.Normal
+                }
+                MouseArea {
+                    id: suffixArea
+                    objectName: "suffixArea"
+                    anchors.fill: parent
+                    enabled: !pill.ghost
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ToolbarBridge.voiceSuffix ? "语音后缀已开（点击临时关闭）" : "语音后缀已关（点击临时打开）"
+                    onClicked: ToolbarBridge.toggleVoiceSuffix()
                 }
             }
 

@@ -23,6 +23,10 @@ pub enum Kind {
     Word { default: &'static str },
     /// 逗号分隔的自由文字,如屏幕偏好。没有文件就是空。
     Text,
+    /// 单行文字。保留内部的空格和标点。
+    Line,
+    /// 程序标识的列表:逗号分隔的一行文字(规范写法同 `Text`),匹配时不分大小写。
+    Apps,
     /// 引擎 id 的列表(逗号、加号或空白分隔,id 只含 ASCII 字母、数字、`_`、`-`)。空列表 = 没有偏好,Gateway 用全部引擎。
     /// `speech`:语音引擎,旧名字 `local` 按 `sensevoice` 算。
     Engines { speech: bool },
@@ -41,6 +45,31 @@ pub struct Setting {
 }
 
 const ON_OFF: &[&str] = &["on", "off"];
+
+pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
+    key: "voice-suffix-enabled",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "语音上屏时追加括号后缀(on、off)",
+};
+
+pub const VOICE_SUFFIX_TEXT: Setting = Setting {
+    key: "voice-suffix-text",
+    env: None,
+    kind: Kind::Line,
+    summary: "语音后缀内容,不用写括号,留空不追加",
+};
+
+pub const VOICE_SUFFIX_BLACKLIST: Setting = Setting {
+    key: "voice-suffix-blacklist",
+    env: None,
+    kind: Kind::Apps,
+    summary: "不追加语音后缀的程序:逗号分隔的程序标识(如 qq,不分大小写);空 = 所有程序都追加",
+};
 
 /// 全部设置项,按设置面板的分组排列。
 pub const SETTINGS: &[Setting] = &[
@@ -76,6 +105,9 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Text,
         summary: "语音面板放在哪块屏:逗号分隔,数字是第几块(从 1 起),其他是输出名,取第一个连着的;空 = 主屏",
     },
+    VOICE_SUFFIX_ENABLED,
+    VOICE_SUFFIX_TEXT,
+    VOICE_SUFFIX_BLACKLIST,
     Setting {
         key: "voice-sound-start",
         env: None,
@@ -276,7 +308,7 @@ impl Setting {
     pub fn default_value(&self) -> &'static str {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
-            Kind::Text | Kind::Engines { .. } => "",
+            Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } => "",
         }
     }
 
@@ -286,6 +318,8 @@ impl Setting {
             Kind::Choice { choices, .. } => format!("取 {} 之一", choices.join("、")),
             Kind::Word { .. } => "一个不含空白的词".to_string(),
             Kind::Text => "逗号分隔的屏幕序号或输出名(一行)".to_string(),
+            Kind::Apps => "逗号分隔的程序标识(一行),不分大小写".to_string(),
+            Kind::Line => "单行文字".to_string(),
             Kind::Engines { .. } => {
                 "引擎 id 列表,用逗号、加号或空白分隔,id 只含字母、数字、_、-".to_string()
             }
@@ -332,7 +366,15 @@ impl Setting {
                     source: Source::File,
                 },
             },
-            Kind::Text => {
+            Kind::Line => match text.trim() {
+                "" => default(Source::Default),
+                line if line.contains(char::is_control) => default(Source::InvalidFile),
+                line => Effective {
+                    value: line.to_owned(),
+                    source: Source::File,
+                },
+            },
+            Kind::Text | Kind::Apps => {
                 let value = normalize_text(text);
                 if value.is_empty() {
                     default(Source::Default)
@@ -395,7 +437,13 @@ impl Setting {
                     Ok(word.to_string())
                 }
             }
-            Kind::Text => {
+            Kind::Line => {
+                if input.contains(char::is_control) || input.trim().is_empty() {
+                    return Err(bad(self));
+                }
+                Ok(input.trim().to_owned())
+            }
+            Kind::Text | Kind::Apps => {
                 if input.contains(['\n', '\r']) {
                     return Err(bad(self));
                 }
@@ -564,6 +612,31 @@ mod tests {
         assert_eq!(scr.normalize(" HDMI-A-1 ,, 2 ").unwrap(), "HDMI-A-1,2");
         assert!(scr.normalize("a\nb").is_err());
         assert_eq!(scr.effective(None).value, "");
+    }
+
+    #[test]
+    fn voice_suffix_blacklist_is_a_normalized_comma_list() {
+        let list = s("voice-suffix-blacklist");
+        assert_eq!(list.effective(None).value, "");
+        assert_eq!(list.normalize(" qq , Telegram,,").unwrap(), "qq,Telegram");
+        assert_eq!(list.effective(Some("qq, wechat\n")).value, "qq,wechat");
+        assert!(list.normalize("  ").is_err());
+        assert!(list.normalize("a\nb").is_err());
+    }
+
+#[test]
+fn voice_suffix_keeps_punctuation_and_internal_spaces() {
+        let suffix = s("voice-suffix-text");
+        assert_eq!(s("voice-suffix-enabled").effective(None).value, "off");
+        assert_eq!(suffix.effective(None).value, "");
+        assert_eq!(suffix.effective(Some("　 \n")).value, "");
+        let text = "Voice,  拼说";
+        assert_eq!(suffix.normalize(&format!(" {text} ")).unwrap(), text);
+        assert_eq!(suffix.effective(Some(&format!("{text}\n"))).value, text);
+        for bad in ["a\nb", "a\rb", "a\0b"] {
+            assert!(suffix.normalize(bad).is_err());
+            assert_eq!(suffix.effective(Some(bad)).source, Source::InvalidFile);
+        }
     }
 
     #[test]
