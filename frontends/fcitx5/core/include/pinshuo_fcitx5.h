@@ -65,6 +65,9 @@ typedef struct PinshuoHost {
     void (*log)(int level, const char *msg);
     /* X11 键名("Alt_R"、"Pause")转键值;不认识返回 0。语音热键的名字来自配置,键值表是 fcitx5 自己的,核心不抄一份。 */
     uint32_t (*keysym_from_name)(const char *name);
+    /* 输入上下文所属程序的标识(fcitx5 的 InputContext::program():Wayland 的 app_id、X11 的 WM_CLASS)。写进 out(NUL 结尾,
+     * 超出 cap 截断)并返回 1;拿不到或为空返回 0。语音后缀黑名单用,内容不进日志,不受 PINSHUO_CONTEXT 开关影响(只在上屏时读一次)。 */
+    int (*program)(void *ic, char *out, size_t cap);
 } PinshuoHost;
 
 /* ---- 核心 ---------------------------------------------------------------------------------------------------- */

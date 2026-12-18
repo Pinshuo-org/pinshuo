@@ -113,6 +113,9 @@ impl VoiceHost for Adapter {
     fn commit(&self, text: &str) {
         self.host.commit_text(text);
     }
+    fn program(&self) -> Option<String> {
+        self.host.program()
+    }
 }
 
 pub struct Voice {

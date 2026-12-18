@@ -9,6 +9,7 @@
 //! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle`(默认,距顶 12% 屏高)、`middle`、`lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | 屏幕偏好:逗号分隔,数字是第几块屏(从 1 起,看 `--list-screens`),其他是输出名;取第一个连着的 |
 //! | `voice-suffix-enabled`、`voice-suffix-text` | — | 默认关闭、内容为空。开关为 `on` 且单行内容非空时,前端在最终语音上屏时追加 `（内容）` |
+//! | `voice-suffix-blacklist` | — | 默认空。逗号分隔的程序标识(如 `qq`,不分大小写、整串相等);当前程序在里面时不追加后缀(只有 fcitx5 能取到程序标识) |
 //! | `voice-sound-start`、`voice-sound-done` | `PINSHUO_VOICE_SOUND`(`off`、`start`、`done`) | `off` 关;没有文件或别的内容是开 |
 //! | `voice-sound-style`、`voice-sound-volume` | — | 音色名(默认 `woodblock`)、音量 `low`/`medium`/`high`(默认 `medium`);认不出的内容按默认 |
 //! | `toolbar` | — | `off` 关悬浮工具栏;没有文件或别的内容是开(见 `toolbar.rs`) |

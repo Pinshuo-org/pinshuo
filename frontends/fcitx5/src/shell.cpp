@@ -1,6 +1,9 @@
 // 壳的回调表:核心 → fcitx5。(拼音和语音两个插件库各编一份。)
 #include "shell.h"
 
+#include <algorithm>
+#include <cstring>
+
 namespace pinshuo {
 namespace {
 struct Candidate : fcitx::CandidateWord { // 点中候选窗的一行:交给核心(与按数字键相同)
@@ -68,6 +71,14 @@ const PinshuoHost Shell::hostOps = {
     [](void *p) { delete static_cast<Poster *>(p); },
     [](int level, const char *msg) { if (level == 0) FCITX_INFO() << msg; else if (level == 1) FCITX_WARN() << msg; else FCITX_ERROR() << msg; },
     [](const char *name) { return uint32_t(fcitx::Key::keySymFromString(name)); }, // 语音热键的名字(配置里的 X11 键名)转键值
+    [](void *u, char *out, size_t cap) { // 语音后缀黑名单要的程序标识
+        const std::string &program = of(u)->ic->program();
+        if (cap == 0 || program.empty()) return 0;
+        const size_t n = std::min(program.size(), cap - 1);
+        std::memcpy(out, program.data(), n);
+        out[n] = '\0';
+        return 1;
+    },
 };
 
 } // namespace pinshuo

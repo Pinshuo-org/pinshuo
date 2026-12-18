@@ -49,7 +49,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use pinshuo_config::settings::{Store, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
+use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -415,6 +415,14 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "只填说明文字，不用加括号。留空时不添加后缀。",
         "语音 识别 来源 说明 上屏 后缀 voice suffix",
     );
+    let suffix_blacklist = entry(
+        "suffix_blacklist",
+        "不加后缀的程序",
+        Control::Text,
+        "",
+        "填程序标识，多个用逗号分隔，例如 qq，不分大小写；这些程序里语音上屏不加后缀。留空时所有程序都加。",
+        "语音 识别 后缀 黑名单 程序 应用 排除 不加 qq voice suffix blacklist",
+    );
 
     let sound_start = entry(
         "sound_start",
@@ -614,7 +622,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
                 group("外观", vec![voice_size]),
                 engines_group,
                 group("位置", vec![position, screens]),
-                group("上屏后缀", vec![suffix_enabled, suffix_text]),
+                group("上屏后缀", vec![suffix_enabled, suffix_text, suffix_blacklist]),
                 group("提示音", vec![sound_start, sound_done, sound_style, sound_volume]),
             ],
         },
@@ -923,8 +931,12 @@ impl Model {
                 (name.to_owned(), from_env)
             }
             "screens" => (settings::voice_screens(self.env_var("PINSHUO_VOICE_SCREENS"), base), env_set),
-            "suffix_enabled" | "suffix_text" => {
-                let setting = if entry.key == "suffix_enabled" { VOICE_SUFFIX_ENABLED } else { VOICE_SUFFIX_TEXT };
+            "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
+                let setting = match entry.key.as_str() {
+                    "suffix_enabled" => VOICE_SUFFIX_ENABLED,
+                    "suffix_text" => VOICE_SUFFIX_TEXT,
+                    _ => VOICE_SUFFIX_BLACKLIST,
+                };
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
                 (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
             }
@@ -1262,18 +1274,23 @@ impl Model {
         let saved = match key {
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
-            "suffix_enabled" | "suffix_text" => {
+            "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 let store = Store::new(base);
                 let result = if key == "suffix_enabled" {
                     store.set(&VOICE_SUFFIX_ENABLED, value).map(|_| ())
-                } else if value.is_empty() {
-                    store.unset(&VOICE_SUFFIX_TEXT).map(|_| ())
                 } else {
-                    store.set(&VOICE_SUFFIX_TEXT, value).map(|_| ())
+                    let setting = if key == "suffix_text" { VOICE_SUFFIX_TEXT } else { VOICE_SUFFIX_BLACKLIST };
+                    if value.is_empty() {
+                        store.unset(&setting).map(|_| ())
+                    } else {
+                        store.set(&setting, value).map(|_| ())
+                    }
                 };
                 match result {
-                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => return self.refuse("后缀只能填写单行文字"),
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => {
+                        return self.refuse(if key == "suffix_blacklist" { "程序标识只能填写一行，用逗号分隔" } else { "后缀只能填写单行文字" })
+                    }
                     other => other.map_err(|e| e.to_string()),
                 }
             }
@@ -1930,6 +1947,7 @@ mod tests {
             ("toolbar", "toolbar"),
             ("suffix_enabled", "voice-suffix-enabled"),
             ("suffix_text", "voice-suffix-text"),
+            ("suffix_blacklist", "voice-suffix-blacklist"),
             ("sound_start", "voice-sound-start"),
             ("sound_done", "voice-sound-done"),
         ] {
@@ -2088,6 +2106,21 @@ mod tests {
         assert_eq!(again.set_value("suffix_text", "　 "), [Effect::Applied]);
         assert_eq!(again.value("suffix_text"), Some(""));
         assert!(file(dir.path(), "voice-suffix-text").is_none());
+    }
+
+    #[test]
+    fn voice_suffix_blacklist_is_stored_normalized_and_cleared_by_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("suffix_blacklist"), Some(""));
+        assert_eq!(m.set_value("suffix_blacklist", "  qq , Telegram ,"), [Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-suffix-blacklist").as_deref(), Some("qq,Telegram\n"));
+        let mut again = model_in(dir.path(), &[]);
+        assert_eq!(again.value("suffix_blacklist"), Some("qq,Telegram"));
+        assert!(again.set_value("suffix_blacklist", "qq\nwechat").is_empty());
+        assert!(again.failed());
+        assert_eq!(again.set_value("suffix_blacklist", "　 "), [Effect::Applied]);
+        assert!(file(dir.path(), "voice-suffix-blacklist").is_none());
     }
 
     #[test]
@@ -3026,7 +3059,7 @@ mod snapshot_tests {
         assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
         assert_eq!(
             rows(&first),
-            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "suffix_enabled", "suffix_text", "sound_start", "sound_done", "sound_style", "sound_volume"]
+            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "suffix_enabled", "suffix_text", "suffix_blacklist", "sound_start", "sound_done", "sound_style", "sound_volume"]
         );
         let v = &first["values"];
         assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "文件和环境变量读出来的值");

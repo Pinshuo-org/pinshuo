@@ -57,6 +57,8 @@ pub struct VoiceTestHost {
     pub commits: RefCell<Vec<String>>,
     pub warnings: RefCell<Vec<String>>,
     pub infos: RefCell<Vec<String>>,
+    /// 测试设定的"当前程序标识"(语音后缀黑名单用),缺省拿不到。
+    pub program: RefCell<Option<String>>,
     /// 拼音最后一次 `render` 的内容。
     pub renders: RefCell<Vec<PinyinView>>,
     timers: RefCell<Vec<Rc<TimerState>>>,
@@ -73,6 +75,7 @@ impl VoiceTestHost {
             commits: RefCell::new(Vec::new()),
             warnings: RefCell::new(Vec::new()),
             infos: RefCell::new(Vec::new()),
+            program: RefCell::new(None),
             renders: RefCell::new(Vec::new()),
             timers: RefCell::new(Vec::new()),
             queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
@@ -218,6 +221,10 @@ impl VoiceHost for VoiceTestHost {
 
     fn commit(&self, text: &str) {
         self.commits.borrow_mut().push(text.to_string());
+    }
+
+    fn program(&self) -> Option<String> {
+        self.program.borrow().clone()
     }
 }
 

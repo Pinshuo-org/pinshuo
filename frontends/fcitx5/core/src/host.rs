@@ -61,6 +61,7 @@ pub struct PinshuoHost {
     pub poster_free: unsafe extern "C" fn(poster: *mut c_void),
     pub log: unsafe extern "C" fn(level: c_int, msg: *const c_char),
     pub keysym_from_name: unsafe extern "C" fn(name: *const c_char) -> u32,
+    pub program: unsafe extern "C" fn(ic: *mut c_void, out: *mut c_char, cap: usize) -> c_int,
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +259,20 @@ impl ShellHost {
         };
         // SAFETY: view 指向的字符串在调用期间有效。
         unsafe { (self.plugin.ops.render)(self.ic, view) };
+    }
+
+    /// 输入上下文所属程序的标识;壳拿不到或插件已关闭时是 `None`。
+    pub fn program(&self) -> Option<String> {
+        let _guard = self.plugin.gate.enter()?;
+        let mut buf = [0u8; 256];
+        // SAFETY: buf 在调用期间有效,壳最多写 cap 字节(含结尾的 NUL)。
+        let got = unsafe { (self.plugin.ops.program)(self.ic, buf.as_mut_ptr().cast(), buf.len()) };
+        if got == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let text = String::from_utf8_lossy(&buf[..end]).into_owned();
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn commit_text(&self, text: &str) {
