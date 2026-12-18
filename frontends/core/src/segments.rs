@@ -817,6 +817,23 @@ impl SegmentedComposition {
         Some(Vec::new())
     }
 
+    /// 面板输入(自动切块开着)下选词之后:所有段都已确认、有文字、没有剩下的字母(选中的候选吃完了全部拼音)时,
+    /// 整个组合直接上屏,不必再按空格。其他情况(没开自动切块、还有没确认的段或剩下的字母)什么也不做。
+    /// 只在 [`select_in_page`](Self::select_in_page) 真的选中了一项之后调用;经典路径和普通流式模式不走这条。
+    pub fn commit_if_complete(&mut self) -> Vec<Effect> {
+        let complete = self.auto_chunk
+            && !self.segments.is_empty()
+            && self
+                .segments
+                .iter()
+                .all(|s| s.confirmed && s.text().is_some() && !s.is_partial());
+        if complete {
+            self.commit_all()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// 第 `si` 段选中了一个只吃前 `used` 个字母的候选:拆成左右两段(见 [`select_in_page`](Self::select_in_page))。
     /// 左段用原来候选里同样吃 `used` 个字母的那些(整段对得上它的字母),不用再向后端要;右段向后端要候选。
     fn split_after_pick(&mut self, si: usize, used: usize) -> Vec<Effect> {

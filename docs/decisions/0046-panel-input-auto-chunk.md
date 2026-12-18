@@ -79,3 +79,10 @@
 
 - 回车:面板输入(自动切块开着)下回车把打的原始字母当英文原样上屏(`SegmentedComposition::commit_raw`),不管有没有解析结果;空格才确认汉字。等空格"到齐再上屏"期间按回车,改为立刻上屏英文。没开自动切块时回车仍上屏当前显示的内容。测试 `panel_return_commits_the_typed_letters_as_english`、`panel_return_while_waiting_for_space_commit_sends_english`。
 - 位置:试过让面板输入的卡片完全跟光标,内容变多、靠屏幕边缘时系统候选窗上下翻、横向被挤,卡片每个键跳一次。现在开头跟光标(第一份位置报告之后再跟 220 毫秒),然后一段组合里定住(`main.qml` 的 `latch`、`latchSettle`),开关 `panelFollowsCaret`;改回 `false` 就是固定在屏幕下半部分(`fixedPlan`)。测试 `overlay_segment_card_follows_at_first_then_stays_put_while_the_system_popup_jumps_around`(关掉定住时失败)。上面"第三次试用"里"不读候选窗位置"的结论被这条取代。
+
+### 第六次:选词吃完全部拼音就直接上屏
+
+- 面板输入(自动切块开着)下,数字键或鼠标选中候选之后,如果所有段都已确认、有文字、没有剩下的字母(选中的候选吃完了全部拼音,包括逐批选词时最后一批),整个组合直接上屏,不用再按空格(`SegmentedComposition::commit_if_complete`,由 `SegmentedInput` 的数字键和 `pick_row` 在选中之后调用)。只吃前缀的候选照旧拆段、不上屏。
+- 没开自动切块时不变:选中整段候选只确认这一段,上屏仍要空格或回车。没有这一项的数字键被吞掉,不上屏。
+- 一并带来的行为:用 0046 第 5 条把一个字隔出来、改好拼音后选词,若此时所有段都已确认,也会直接上屏。
+- 测试(`frontends/core/tests/segmented_keys.rs`):`panel_picking_a_candidate_that_uses_all_letters_commits_without_space`、`panel_clicking_a_candidate_that_uses_all_letters_commits_without_space`、`panel_commits_after_the_last_prefix_pick_uses_the_rest_of_the_letters`、`without_panel_mode_picking_a_whole_candidate_still_waits_for_space`、`panel_digit_without_such_candidate_does_not_commit`;`panel_can_pick_batch_after_batch` 改为选完最后一批后已上屏。

@@ -194,7 +194,14 @@ impl SegmentedInput {
                 }
                 0x31..=0x35 => {
                     // 没有第 n 项时被吞掉;选中只吃前缀的候选时,剩下的字母另起一段去解析(决策 0047)。
-                    c.select_in_page((keysym - 0x31) as usize).unwrap_or_default()
+                    // 面板输入下选中的候选吃完了全部拼音,直接上屏,不用再按空格。
+                    match c.select_in_page((keysym - 0x31) as usize) {
+                        Some(mut effects) => {
+                            effects.extend(c.commit_if_complete());
+                            effects
+                        }
+                        None => Vec::new(),
+                    }
                 }
                 0x30 | 0x36..=0x39 => Vec::new(), // 0 和 6 到 9 不是选词键:吞掉,组合不变(与现有路径一致)
                 _ if is_punctuation(keysym) => {
@@ -213,8 +220,15 @@ impl SegmentedInput {
 
     /// 鼠标点中候选窗的第 `row` 行(页内下标),与按数字键相同。
     pub fn pick_row(&self, row: usize) {
-        let picked = self.composition.borrow_mut().select_in_page(row);
+        let picked = {
+            let mut c = self.composition.borrow_mut();
+            c.select_in_page(row).map(|mut effects| {
+                effects.extend(c.commit_if_complete());
+                effects
+            })
+        };
         if let Some(effects) = picked {
+            self.commit_when_ready.set(false);
             self.finish(effects);
         }
     }

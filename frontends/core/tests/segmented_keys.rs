@@ -637,9 +637,9 @@ fn panel_can_pick_batch_after_batch() {
     rig.answer_pending();
     // 光标在剩下的那段上,候选只是它的;整句精修(0046 第 8 条)借左边已选的"你好"把"世界"排到最前。
     assert_eq!(rig.page(), ["世界", "SHIJIE"]);
-    assert!(rig.press("1"));
-    assert!(rig.press("space"));
+    assert!(rig.press("1")); // 剩下的也选完了:直接上屏,不用再按空格
     assert_eq!(rig.commits().concat(), "你好世界");
+    assert!(!rig.input.composing());
 }
 
 /// 用户报告的整句:选了"你好呀"以后,后面的 nizhidaoma 不能没有。
@@ -656,4 +656,65 @@ fn panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest() {
     assert_eq!(rig.page()[0], "你知道吗");
     assert!(rig.press("space"));
     assert_eq!(rig.commits().concat(), "你好呀你知道吗");
+}
+
+// -- 面板输入下,选中的候选吃完全部拼音就直接上屏,不用再按空格 ---------------------
+
+/// 数字键选中整段候选:直接上屏,组合结束。
+#[test]
+fn panel_picking_a_candidate_that_uses_all_letters_commits_without_space() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    rig.answer_pending();
+    assert!(rig.press("2")); // 尼
+    assert_eq!(rig.commits().concat(), "尼");
+    assert!(!rig.input.composing(), "不必再按空格");
+}
+
+/// 鼠标点候选与数字键一样。
+#[test]
+fn panel_clicking_a_candidate_that_uses_all_letters_commits_without_space() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    rig.answer_pending();
+    rig.input.pick_row(0);
+    assert_eq!(rig.commits().concat(), "你");
+    assert!(!rig.input.composing());
+}
+
+/// 只吃前缀的候选不上屏;剩下的字母也选完之后,整句上屏。
+#[test]
+fn panel_commits_after_the_last_prefix_pick_uses_the_rest_of_the_letters() {
+    let rig = panel_rig();
+    rig.type_text("nihaoshijie");
+    rig.answer_pending();
+    assert!(rig.press("2")); // 你好,只吃前 5 个字母
+    assert!(rig.commits().is_empty(), "还有字母没用完,不该上屏");
+    assert!(rig.input.composing());
+    rig.answer_pending();
+    assert!(rig.press("1")); // 剩下的 shijie 整段(整句精修把"世界"排在最前)
+    assert_eq!(rig.commits().concat(), "你好世界");
+    assert!(!rig.input.composing());
+}
+
+/// 没开自动切块(经典流式):选中整段候选仍只是确认这一段,上屏要空格或回车。
+#[test]
+fn without_panel_mode_picking_a_whole_candidate_still_waits_for_space() {
+    let rig = Rig::new();
+    rig.type_text("ni");
+    rig.answer_pending();
+    assert!(rig.press("2"));
+    assert!(rig.commits().is_empty());
+    assert!(rig.input.composing());
+}
+
+/// 没有这一项的数字键被吞掉,不会误上屏。
+#[test]
+fn panel_digit_without_such_candidate_does_not_commit() {
+    let rig = panel_rig();
+    rig.type_text("ni");
+    rig.answer_pending();
+    assert!(rig.press("5")); // 只有 3 项
+    assert!(rig.commits().is_empty());
+    assert!(rig.input.composing());
 }
