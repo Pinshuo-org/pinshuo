@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "拼说记录中心",
-  "short_name": "拼说记录",
+  "name": "Pinshuo Records",
+  "short_name": "Pinshuo",
   "description": "拼说每日输入输出统计",
   "lang": "zh-CN",
   "start_url": "/",
