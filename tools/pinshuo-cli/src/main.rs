@@ -5,12 +5,15 @@
 //!
 //! Engine commands (decision 0051) go only through the management service, with no file fallback: if the Gateway cannot be reached, the command says so.
 //!
+//! Retained speech audio (decision 0056): `voice-audio list|export|clear|path` work on the Gateway's audio store as files, with no Gateway needed.
+//!
 //! Exit codes: 0 success; 1 operation refused (invalid value, no such word, directory unavailable, lexicon held by the Gateway); 2 command-line usage error (clap).
 //! With `--json`, standard output holds a single JSON value; errors go to standard error as `{"error": "..."}`.
 
 mod engine;
 mod lexicon_store;
 mod remote;
+mod voice_audio;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -41,6 +44,9 @@ struct Cli {
     /// Personal pinyin lexicon file (default $XDG_DATA_HOME/pinshuo/lexicon.jsonl; if the Gateway sets lexicon_path, point this at the same file)
     #[arg(long, global = true, value_name = "FILE")]
     lexicon_file: Option<PathBuf>,
+    /// Retained speech audio directory (default: the PINSHUO_AUDIO_DIR environment variable, otherwise $XDG_DATA_HOME/pinshuo/history/audio, where deploy/ keeps it; decision 0056)
+    #[arg(long, global = true, value_name = "DIR")]
+    audio_dir: Option<PathBuf>,
     /// Gateway address, `unix:/absolute/path` or `127.0.0.1:port` (default: read PINSHUO_GATEWAY_ADDR, then the default socket used by deploy/pinshuo.sh)
     #[arg(long, global = true, value_name = "ADDR")]
     gateway: Option<String>,
@@ -68,6 +74,9 @@ enum Command {
     /// Personal pinyin lexicon (lexicon.jsonl): records the Gateway learns from the words you have picked; they affect the ranking and completion of pinyin candidates
     #[command(subcommand)]
     Lexicon(LexiconCommand),
+    /// Retained speech audio (decision 0056): list, copy out or clear the small Opus files the Gateway keeps when `speech_audio_retain_dir` is set
+    #[command(subcommand)]
+    VoiceAudio(voice_audio::VoiceAudioCommand),
     /// Engines: list them, or restart one engine's process immediately (needs the running Gateway; decision 0051)
     #[command(subcommand)]
     Engine(EngineCommand),
@@ -176,6 +185,7 @@ struct Ctx {
     config_dir: Option<PathBuf>,
     vocabulary_dir: Option<PathBuf>,
     lexicon_file: Option<PathBuf>,
+    audio_dir: Option<PathBuf>,
     gateway: Option<String>,
     offline: bool,
 }
@@ -649,6 +659,11 @@ fn show_paths(ctx: &Ctx) -> Output {
         .clone()
         .or_else(lexicon::default_path)
         .map(|p| p.display().to_string());
+    let audio = ctx
+        .audio_dir
+        .clone()
+        .or_else(pinshuo_config::audio_store::default_dir)
+        .map(|p| p.display().to_string());
     let line = |name: &str, p: &Option<String>| {
         format!(
             "{name}\t{}",
@@ -656,13 +671,14 @@ fn show_paths(ctx: &Ctx) -> Output {
         )
     };
     let text = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         line("config", &config),
         line("vocabulary", &vocabulary),
-        line("lexicon", &lexicon_file)
+        line("lexicon", &lexicon_file),
+        line("audio", &audio)
     );
     Ok((
-        json!({"config": config, "vocabulary": vocabulary, "lexicon": lexicon_file}),
+        json!({"config": config, "vocabulary": vocabulary, "lexicon": lexicon_file, "audio": audio}),
         text,
     ))
 }
@@ -672,6 +688,7 @@ fn run(cli: Cli) -> Output {
         config_dir: cli.config_dir,
         vocabulary_dir: cli.vocabulary_dir,
         lexicon_file: cli.lexicon_file,
+        audio_dir: cli.audio_dir,
         gateway: cli.gateway,
         offline: cli.offline,
     };
@@ -680,6 +697,7 @@ fn run(cli: Cli) -> Output {
         Command::VoiceHotword(c) => voice_hotword(&ctx, c),
         Command::VoiceTerm(c) => term(&ctx, c),
         Command::Lexicon(c) => lexicon(&ctx, c),
+        Command::VoiceAudio(c) => voice_audio::run(&ctx, c),
         Command::Engine(EngineCommand::List) => engine::list(&ctx),
         Command::Engine(EngineCommand::Restart { id }) => engine::restart(&ctx, &id),
         Command::Paths => show_paths(&ctx),

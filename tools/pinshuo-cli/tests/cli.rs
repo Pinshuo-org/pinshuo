@@ -8,6 +8,7 @@ struct Env {
     config: std::path::PathBuf,
     vocab: std::path::PathBuf,
     lexicon: std::path::PathBuf,
+    audio: std::path::PathBuf,
 }
 
 impl Env {
@@ -16,11 +17,13 @@ impl Env {
         let config = tmp.path().join("config");
         let vocab = tmp.path().join("vocab");
         let lexicon = tmp.path().join("data/lexicon.jsonl");
+        let audio = tmp.path().join("audio");
         Env {
             _tmp: tmp,
             config,
             vocab,
             lexicon,
+            audio,
         }
     }
 
@@ -32,10 +35,13 @@ impl Env {
             .arg(&self.vocab)
             .arg("--lexicon-file")
             .arg(&self.lexicon)
+            .arg("--audio-dir")
+            .arg(&self.audio)
             .args(args)
             // Keep the real directories from the environment from leaking in.
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("PINSHUO_VOCABULARY_DIR")
+            .env_remove("PINSHUO_AUDIO_DIR")
             .env_remove("XDG_DATA_HOME")
             // Must never connect to a real Gateway running on this machine: without --gateway, lexicon commands look for it through these variables.
             .env_remove("PINSHUO_GATEWAY_ADDR")
@@ -213,6 +219,116 @@ fn paths_reports_the_given_directories() {
     assert_eq!(v["config"], e.config.display().to_string());
     assert_eq!(v["vocabulary"], e.vocab.display().to_string());
     assert_eq!(v["lexicon"], e.lexicon.display().to_string());
+    assert_eq!(v["audio"], e.audio.display().to_string());
+}
+
+/// Retained speech audio (decision 0056). The files are stand-ins: the commands only need the layout the Gateway writes.
+mod voice_audio {
+    use super::*;
+
+    fn put(e: &Env, day: &str, id: &str, bytes: usize) {
+        let dir = e.audio.join(day);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.opus")), vec![0u8; bytes]).unwrap();
+    }
+
+    fn filled() -> Env {
+        let e = Env::new();
+        put(&e, "2026-12-17", "20261217T100000Z-11111111", 1024);
+        put(&e, "2026-12-18", "20261218T100000Z-22222222", 2048);
+        put(&e, "2026-12-19", "20261219T100000Z-33333333", 4096);
+        e
+    }
+
+    #[test]
+    fn an_empty_or_missing_store_lists_nothing() {
+        let e = Env::new();
+        let o = e.run(&["--json", "voice-audio", "list"]);
+        assert!(o.status.success(), "{}", err(&o));
+        let v = json(&o);
+        assert_eq!(v["summary"]["utterances"], 0);
+        assert_eq!(v["entries"].as_array().unwrap().len(), 0);
+        let o = e.run(&["--json", "voice-audio", "path"]);
+        assert_eq!(json(&o)["exists"], false);
+    }
+
+    #[test]
+    fn list_shows_each_utterance_and_a_summary() {
+        let e = filled();
+        let v = json(&e.run(&["--json", "voice-audio", "list"]));
+        let ids: Vec<_> = v["entries"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["20261217T100000Z-11111111", "20261218T100000Z-22222222", "20261219T100000Z-33333333"]);
+        assert_eq!((v["summary"]["utterances"].as_u64(), v["summary"]["bytes"].as_u64()), (Some(3), Some(7168)));
+        assert_eq!(v["entries"][0]["bytes"], 1024);
+        // Not Ogg Opus, so there is no length to read.
+        assert!(v["entries"][0]["duration_ms"].is_null());
+
+        let text = out(&e.run(&["voice-audio", "list", "--since", "2026-12-18"]));
+        assert!(text.contains("20261219T100000Z-33333333	?	4.0 KiB"), "{text}");
+        assert!(!text.contains("20261217"), "{text}");
+        assert_eq!(text.lines().last(), Some("2 retained, 0.0s of speech, 6.0 KiB"), "{text}");
+
+        let v = json(&e.run(&["--json", "voice-audio", "list", "--limit", "1"]));
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(v["entries"][0]["id"], "20261219T100000Z-33333333", "the newest is kept");
+        assert_eq!(v["summary"]["utterances"], 3, "the summary counts all that match");
+    }
+
+    #[test]
+    fn a_bad_day_is_refused() {
+        let e = filled();
+        let o = e.run(&["voice-audio", "list", "--day", "yesterday"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("--day must be a day like 2026-12-19"), "{}", err(&o));
+    }
+
+    #[test]
+    fn export_copies_and_leaves_the_store_alone() {
+        let e = filled();
+        let dest = e._tmp.path().join("out");
+        let o = e.run(&["--json", "voice-audio", "export", dest.to_str().unwrap(), "--day", "2026-12-19"]);
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(json(&o)["copied"], 1);
+        assert_eq!(std::fs::read(dest.join("2026-12-19/20261219T100000Z-33333333.opus")).unwrap().len(), 4096);
+        assert!(!dest.join("2026-12-18").exists());
+        assert_eq!(json(&e.run(&["--json", "voice-audio", "list"]))["summary"]["utterances"], 3);
+    }
+
+    #[test]
+    fn clear_needs_a_target_and_yes_and_then_only_removes_what_was_asked() {
+        let e = filled();
+        // Nothing named.
+        let o = e.run(&["voice-audio", "clear", "--yes"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("say what to clear"), "{}", err(&o));
+        // Both a selection and --all.
+        assert_eq!(e.run(&["voice-audio", "clear", "--all", "--day", "2026-12-19", "--yes"]).status.code(), Some(1));
+        // No --yes: says what would happen and deletes nothing.
+        let o = e.run(&["voice-audio", "clear", "--before", "2026-12-19"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("would delete 2 utterances (3.0 KiB); add --yes"), "{}", err(&o));
+        assert_eq!(json(&e.run(&["--json", "voice-audio", "list"]))["summary"]["utterances"], 3);
+        // With --yes.
+        let o = e.run(&["--json", "voice-audio", "clear", "--before", "2026-12-19", "--yes"]);
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!((json(&o)["deleted"].as_u64(), json(&o)["bytes"].as_u64()), (Some(2), Some(3072)));
+        assert!(!e.audio.join("2026-12-17").exists());
+        assert_eq!(json(&e.run(&["--json", "voice-audio", "list"]))["summary"]["utterances"], 1);
+        let o = e.run(&["--json", "voice-audio", "clear", "--all", "--yes"]);
+        assert_eq!(json(&o)["deleted"], 1);
+        assert_eq!(json(&e.run(&["--json", "voice-audio", "list"]))["summary"]["utterances"], 0);
+    }
+
+    #[test]
+    fn clear_leaves_files_that_are_not_the_stores() {
+        let e = filled();
+        std::fs::create_dir_all(e.audio.join("notes")).unwrap();
+        std::fs::write(e.audio.join("notes/keep.opus"), b"x").unwrap();
+        std::fs::write(e.audio.join("2026-12-19/readme.txt"), b"x").unwrap();
+        assert!(e.run(&["voice-audio", "clear", "--all", "--yes"]).status.success());
+        assert!(e.audio.join("notes/keep.opus").exists());
+        assert!(e.audio.join("2026-12-19/readme.txt").exists());
+    }
 }
 
 #[test]
