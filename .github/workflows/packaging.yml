@@ -28,7 +28,7 @@ permissions:
 
 env:
   # Submitted with the same release tool as release.yml (the APT repository test needs its apt-repo).
-  RELEASE_KIT_REF: dc556c4a75e1b855a97fdcbc60fe797a466c2fee
+  RELEASE_KIT_REF: v0.1.0
 
 jobs:
   rpm:

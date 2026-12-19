@@ -29,7 +29,7 @@
 # Runs on GitHub only (decided by github.server_url); the relay repository (Gitea) does not run it.
 #
 # Platform-independent steps (validate the tag, collect assets, stamp the version, checksums, attach to the release, verify assets, images, and the channels) are done by
-# Pinshuo-org/pinshuo-release-kit's bin/release, pinned to one commit by RELEASE_KIT_REF below;
+# Pinshuo-org/pinshuo-release-kit's bin/release, pinned to one tag by RELEASE_KIT_REF below;
 # each job that uses it checks it out to .release-kit first. To upgrade, change that commit number. To try it locally, check out that repository and run its tests/run.sh.
 # Checkout order: check out this repository first, then the release tool (checking out this repository clears extra directories in the workspace).
 name: release
@@ -56,7 +56,7 @@ permissions:
 
 env:
   # Commit of the release tool (column 4 of the manifest, the build argument the speech backend images need; available from this commit on). To upgrade, change this commit number.
-  RELEASE_KIT_REF: dc556c4a75e1b855a97fdcbc60fe797a466c2fee
+  RELEASE_KIT_REF: v0.1.0
   # The DEB Maintainer is a required field and the repository does not fill it in for the publisher. To use the publisher's own, set PINSHUO_PACKAGE_MAINTAINER in the repository variables.
   PINSHUO_PACKAGE_MAINTAINER: ${{ vars.PINSHUO_PACKAGE_MAINTAINER || 'Pinshuo <noreply@github.com>' }}
 
