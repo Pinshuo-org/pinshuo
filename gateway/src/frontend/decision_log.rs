@@ -8,7 +8,7 @@
 //! - Speech: one function entry per kind of selection; `SpeechSelection` marks whether a person confirmed it, whether all lanes agreed, whether it was auto-picked when the countdown ended, whether a specific lane was tapped, or a single engine.
 //! - Speech miss: an utterance that gave no text, or in which some engines gave none (decision 0053): which engines and why, never what was said.
 //! - Timing (decision 0054): how long the key was held and how long each engine took after release, as plain milliseconds on speech decisions and misses.
-//! - Panel input (decision 0054): the frontend reports the segments a person picked, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
+//! - Panel input (decision 0054): the frontend reports every segment it committed, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
 //! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`.
 //!
 //! What is recorded is the user's input record: nothing is logged here; the caller's logs contain only counts and status.
@@ -226,7 +226,7 @@ pub(super) fn speech_miss(
     });
 }
 
-/// Panel input (decision 0054): the frontend reported the segments a person picked when the composition was committed. Each becomes one pinyin decision with `from_segments` set.
+/// Panel input (decision 0054): the frontend reported the segments it committed. Each becomes one pinyin decision with `from_segments` set.
 /// The Gateway did not see the merged candidate list, so `sources`, `from_personal_lexicon` and `backends_total` stay empty ("unknown"). A segment that breaks the limits was already
 /// rejected by the caller; this only records. Nothing happens when export is off or the input box is sensitive. No correction is tracked for these (`last_decision_seq` is left alone).
 pub(super) fn pinyin_segments(core: &Core, st: &SessionState, segments: &[pb::SelectedSegment]) {

@@ -152,11 +152,9 @@ impl Segment {
         }
     }
 
-    /// The report for this segment when it is committed (decision 0054): only a segment the person picked or confirmed, and one that has text. A segment that carries the top candidate by default is not a decision.
+    /// The report for this segment when it is committed (decision 0054): every committed segment that has text. A segment left at its top candidate is reported too (rank 0): committing the sentence accepts it,
+    /// and without those the sample would only hold the picks that moved away from the default.
     fn report(&self) -> Option<SegmentReport> {
-        if !self.confirmed {
-            return None;
-        }
         let text = self.text()?.to_owned();
         if let Some(origin) = &self.pick {
             return Some(SegmentReport {
@@ -446,7 +444,7 @@ pub struct SegmentedComposition {
     /// Automatic block splitting (decision 0046): resolved segments are aligned "one character to one syllable", the screen is split into per-character cells, and clicking one isolates that character. Off by default.
     auto_chunk: bool,
     refine: Option<Refine>,
-    /// Segments the person picked that have been committed since the last [`take_reports`](Self::take_reports) (decision 0054).
+    /// Segments that have been committed since the last [`take_reports`](Self::take_reports) (decision 0054).
     reports: Vec<SegmentReport>,
 }
 
@@ -2535,7 +2533,7 @@ mod tests {
     // -- Reports of picked segments (decision 0054) -------------------------------------------------------------------
 
     #[test]
-    fn a_picked_segment_is_reported_when_the_composition_is_committed() {
+    fn committed_segments_are_reported_picked_or_left_at_the_default() {
         let mut c = SegmentedComposition::new();
         let mut p = Pending::default();
         type_str(&mut c, &mut p, "ni hao");
@@ -2545,9 +2543,10 @@ mod tests {
         assert!(c.take_reports().is_empty(), "nothing is reported before the commit");
         c.commit_all();
         let reports = c.take_reports();
-        assert_eq!(reports.len(), 1, "只有选过的那一段算决定:the second segment carries its top candidate by default and is not a decision: {reports:?}");
+        assert_eq!(reports.len(), 2, "the second segment was left at its top candidate and is reported too: {reports:?}");
         let r = &reports[0];
         assert_eq!((r.letters.as_str(), r.text.as_str(), r.consumed, r.rank), ("ni", "尼", 2, 1));
+        assert_eq!((reports[1].letters.as_str(), reports[1].rank), ("hao", 0), "kept at the default: rank 0");
         assert_eq!(r.shown, vec![("你".to_string(), 2), ("尼".to_string(), 2), ("泥".to_string(), 2)]);
         assert!(c.take_reports().is_empty(), "taking them empties the list");
     }
@@ -2609,8 +2608,9 @@ mod tests {
         let effects = c.drain_committable(CommitPolicy::Window(2));
         assert_eq!(effects, vec![Effect::Commit("你好".into())]);
         let reports = c.take_reports();
-        assert_eq!(reports.len(), 1, "只有第一段被选过:{reports:?}");
+        assert_eq!(reports.len(), 2, "the two segments pushed out are reported, the ones still in the window are not: {reports:?}");
         assert_eq!((reports[0].letters.as_str(), reports[0].text.as_str(), reports[0].rank), ("ni", "你", 0));
+        assert_eq!((reports[1].letters.as_str(), reports[1].rank), ("hao", 0));
     }
 
     #[test]

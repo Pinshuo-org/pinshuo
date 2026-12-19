@@ -479,8 +479,8 @@ message PinyinResolveCancelResponse {
 }
 
 // Decision 0054. Segments, cursor, selection and commit live in the frontend, so the Gateway cannot see what was picked in panel input. When a composition is committed (Enter, space, or the
-// window policy pushing the oldest segments out), the frontend reports each segment that the person picked or confirmed, in order. Segments that only carry the top candidate by default are not reported:
-// the same as the classic path, where only a pick is a decision. The Gateway turns each entry into one `PinyinDecision` (ingest.proto) with `from_segments` set, if export is on and the input box is not sensitive.
+// window policy pushing the oldest segments out), the frontend reports every committed segment that has text, in order: the ones the person picked with their rank, the ones left at the top candidate with rank 0
+// (without those the sample would hold only the picks that moved away from the default). The Gateway turns each entry into one `PinyinDecision` (ingest.proto) with `from_segments` set, if export is on and the input box is not sensitive.
 // Nothing here is logged. Limits: at most 64 segments; `letters` 1 to 64 letters a to z; `text` 1 to 256 bytes; at most 10 `shown`. A request that breaks them is rejected as a whole with INVALID_REQUEST.
 message PinyinReportSelectionsRequest {
   string session_id = 1;

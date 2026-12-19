@@ -55,7 +55,7 @@ pub trait SegmentResolver {
     fn resolve(&self, id: SegmentId, revision: u64, letters: &str, supersedes: Option<u64>);
     /// The segment is gone; its request that has not come back does not need to be waited for.
     fn cancel(&self, id: SegmentId, revision: u64);
-    /// The segments the person picked, committed just now (decision 0054). Fire and forget: it must not block, and a failure changes nothing. The default does nothing.
+    /// The segments committed just now, picked or left at the default (decision 0054). Fire and forget: it must not block, and a failure changes nothing. The default does nothing.
     fn report(&self, _segments: Vec<SegmentReport>) {}
 }
 

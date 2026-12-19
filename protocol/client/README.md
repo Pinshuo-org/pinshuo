@@ -53,10 +53,10 @@ The Gateway queues work per backend and runs only one task at a time; secondary 
 
 ## Reporting picked segments (`PinyinReportSelections`, decision 0054)
 
-When a segmented composition is committed, the frontend reports the segments the person picked or confirmed, so the Gateway can record them as decisions (only when decision export is on and the session is not `no_learn`; otherwise they are dropped).
+When a segmented composition is committed, the frontend reports every segment that was committed (picked ones with their rank, the others at rank 0), so the Gateway can record them as decisions (only when decision export is on and the session is not `no_learn`; otherwise they are dropped).
 
 - `PinyinReportSelections(session_id, segments)`; each `SelectedSegment` has `letters` (a to z, 1 to 64), the chosen `text` (1 to 256 bytes), `consumed`, the `rank` in the list that was shown, and up to 10 candidates `shown`. At most 64 segments. A request that breaks a limit is rejected whole with `INVALID_REQUEST`.
-- Fire-and-forget: send once, do not retry, never wait for it before going on. A segment closed with space only, Esc, and raw commit are not reported.
+- Fire-and-forget: send once, do not retry, never wait for it before going on. Esc, raw-letter commits and segments without text are not reported.
 - The reply is `Empty`, or `ClientError` (an unknown or closed session is `UNKNOWN_SESSION`). The text is used for the event only; it is never logged and the records API never returns it.
 
 ## Selection rate records (`EngineRecord`)

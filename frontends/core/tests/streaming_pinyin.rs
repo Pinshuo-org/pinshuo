@@ -107,7 +107,7 @@ fn resolved_events_fill_in_the_text_and_the_candidate_page() {
 }
 
 #[test]
-fn the_picked_segments_are_reported_to_the_gateway_when_the_composition_is_committed() {
+fn the_committed_segments_are_reported_to_the_gateway_when_the_composition_is_committed() {
     let c = streaming_ctx();
     type_text(&c, "ni hao");
     let ni = resolve_of(&c, "ni");
@@ -123,10 +123,10 @@ fn the_picked_segments_are_reported_to_the_gateway_when_the_composition_is_commi
     assert!(c.host.pump_until(WAIT, || c.gw.count("PinyinReportSelections") == 1), "reported once, in the background");
     let call = &c.gw.calls_of("PinyinReportSelections")[0];
     assert_eq!(call.session_id, "s-1");
-    // Only "hao" was picked. "ni" was closed with a space, which only ends the segment: its top candidate went in by default, so it is not a decision.
+    // Both segments are reported: "hao" was picked (rank 1), "ni" was closed with a space and kept its top candidate (rank 0).
     let got: Vec<(&str, &str, u32)> = call.reported.iter().map(|r| (r.letters.as_str(), r.text.as_str(), r.rank)).collect();
-    assert_eq!(got, [("hao", "号", 1)]);
-    assert_eq!(call.reported[0].shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["好", "号", "浩"]);
+    assert_eq!(got, [("ni", "你", 0), ("hao", "号", 1)]);
+    assert_eq!(call.reported[1].shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["好", "号", "浩"]);
 }
 
 #[test]

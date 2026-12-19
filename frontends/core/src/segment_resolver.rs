@@ -36,7 +36,7 @@ const NOT_READY_WAIT: Duration = Duration::from_millis(50);
 enum Command {
     Resolve(pb::PinyinResolveRequest),
     Cancel(pb::PinyinResolveCancelRequest),
-    /// Decision 0054: the segments the person picked, reported when they are committed. Sent once, never retried: a decision event is a statistic, and typing does not wait for it.
+    /// Decision 0054: the segments that were committed, reported when they are committed. Sent once, never retried: a decision event is a statistic, and typing does not wait for it.
     Report(pb::PinyinReportSelectionsRequest),
 }
 
