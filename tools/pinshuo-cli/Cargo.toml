@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-cli"
-description = "Pinshuo command-line tool `pinshuo`: manages voice hotwords, voice terms, settings and the personal pinyin lexicon (decisions 0038, 0041). Settings and word lists are read and written directly as local files; the personal pinyin lexicon is sent to the running Gateway through its management interface first, and written to the file only if the Gateway cannot be reached. Starting and stopping engines is not part of this phase."
+description = "Pinshuo command-line tool `pinshuo`: manages voice hotwords, voice terms, settings, the personal pinyin lexicon and the retained speech audio (decisions 0038, 0041, 0056). Settings and word lists are read and written directly as local files; the personal pinyin lexicon is sent to the running Gateway through its management interface first, and written to the file only if the Gateway cannot be reached. Starting and stopping engines is not part of this phase."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
