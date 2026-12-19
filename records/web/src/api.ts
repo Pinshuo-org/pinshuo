@@ -118,3 +118,111 @@ export async function loadVocabulary(params: {
   });
   return getJson<VocabPage>(`/api/stats/vocabulary?${search.toString()}`, params.signal);
 }
+
+// ---- Quality, speech comparison and hourly rhythm (decision 0053). They match records/src/quality.rs and records/src/speech_report.rs. ----
+
+export interface Tally {
+  decisions: number;
+  first_choice: number;
+  undone: number;
+}
+
+/** The two ways a selection reaches the records (decision 0054). */
+export interface ByInput {
+  /** Chosen in the Gateway's candidate list. */
+  candidate_list: Tally;
+  /** Reported by the frontend after a segmented (panel) composition. Cannot be undone, and has no source or lexicon information. */
+  segments: Tally;
+}
+
+/** Median and 90th percentile in milliseconds; all zero when nothing was measured. */
+export interface Spread {
+  count: number;
+  p50_ms: number;
+  p90_ms: number;
+}
+
+export interface PinyinQuality extends Tally {
+  from: string;
+  to: string;
+  days: number;
+  ranks: { r0: number; r1_2: number; r3_4: number; r5_9: number; r10_plus: number };
+  mrr: number;
+  lexicon: Tally;
+  non_lexicon: Tally;
+  by_source: Record<string, Tally & { sole: number }>;
+  /** Keyed by the number of fused backends; "0" means the event did not say. */
+  by_backends: Record<string, Tally>;
+  by_length: Array<Tally & { label: string }>;
+  by_input: ByInput;
+}
+
+export interface EngineReport {
+  lanes: number;
+  empty: number;
+  human_cards: number;
+  human_won: number;
+  majority_cases: number;
+  majority_agree: number;
+  /** Heard by other engines but not by this one. */
+  no_speech: number;
+  /** Answered with an error. */
+  failed: number;
+  /** Had not answered when the wait ended (decision 0054). */
+  timeout: number;
+  blank: number;
+  /** Still recognising when the user cancelled. */
+  pending: number;
+  /** How long this engine took to answer, from the key release. */
+  answered: Spread;
+}
+
+export interface SpeechReport {
+  from: string;
+  to: string;
+  days: number;
+  decisions: number;
+  comparable: number;
+  unanimous: number;
+  contested: number;
+  human: number;
+  with_majority: number;
+  overrode_majority: number;
+  /** Utterances nobody heard anything in. */
+  no_speech: number;
+  all_failed: number;
+  /** Cancelled after the key was released, before the result. */
+  cancelled: number;
+  /** Some engines gave text and some did not. */
+  partial: number;
+  /** How long the key was held. */
+  hold: Spread;
+  /** How long people waited after releasing the key until they went on. */
+  wait: Spread;
+  engines: Record<string, EngineReport>;
+}
+
+export interface Hour {
+  hour: number;
+  pinyin_decisions: number;
+  speech_decisions: number;
+  output_chars: number;
+}
+
+export interface Hourly {
+  from: string;
+  to: string;
+  days: number;
+  hours: Hour[];
+}
+
+function windowQuery(days: number): string {
+  return `days=${days}&tz_offset_minutes=${localOffsetMinutes()}`;
+}
+
+export const loadQuality = (days: number, signal: AbortSignal) =>
+  getJson<PinyinQuality>(`/api/stats/quality?${windowQuery(days)}`, signal);
+export const loadSpeechReport = (days: number, signal: AbortSignal) =>
+  getJson<SpeechReport>(`/api/stats/speech?${windowQuery(days)}`, signal);
+export const loadHourly = (days: number, signal: AbortSignal) =>
+  getJson<Hourly>(`/api/stats/hourly?${windowQuery(days)}`, signal);

@@ -4,6 +4,9 @@
 //! - `GET /api/status`:what the data directory holds (file count, decision count, earliest and latest times, gap count, restart count, unreadable lines).
 //! - `GET /api/stats/daily?days=30&tz_offset_minutes=480`: the last `days` days ending today, one item per day, days without decisions zero-filled.
 //! - `GET /api/stats/summary?days=30&tz_offset_minutes=480`: totals for the same window, plus the distribution by pinyin source backend and speech engine.
+//! - `GET /api/stats/quality?days=30&tz_offset_minutes=480`: pinyin quality over the window: rank distribution, first-choice rate, undo rate, split by lexicon, source backend, fused backends and word length (decision 0053).
+//! - `GET /api/stats/speech?days=30&tz_offset_minutes=480`: speech engine comparison over the window: agreement, which engine a person chose when they disagreed, agreement with the majority (decision 0053).
+//! - `GET /api/stats/hourly?days=30&tz_offset_minutes=480`: decisions and output characters for each local hour of the day, summed over the window (decision 0053).
 //! - `GET /api/stats/vocabulary?q=&lang=all&limit=100&offset=0`: all-time Chinese and English vocabulary frequency counts (no time limit), with search and paging.
 //!
 //! `tz_offset_minutes` is the local time's offset from UTC in minutes (480 for UTC+8, from the browser's `-new Date().getTimezoneOffset()`), default 0.
@@ -22,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::dataset::{fingerprint, Dataset, Fingerprint};
+use crate::quality::{hourly, pinyin_quality, Hourly, PinyinQuality};
+use crate::speech_report::{speech_report, SpeechReport};
 use crate::stats::{daily, local_day, summary, Day, Summary, MAX_DAYS};
 use crate::vocab::{LangFilter, VocabIndex};
 
@@ -239,6 +244,36 @@ async fn summary_stats(
     Ok(Json(summary(&data, today, days, offset)))
 }
 
+async fn quality_stats(
+    State(state): State<AppState>,
+    Query(window): Query<Window>,
+) -> Result<Json<PinyinQuality>, ApiError> {
+    let (days, offset) = window.parse()?;
+    let data = state.dataset().await?;
+    let today = local_day(state.now_ms(), offset);
+    Ok(Json(pinyin_quality(&data, today, days, offset)))
+}
+
+async fn speech_stats(
+    State(state): State<AppState>,
+    Query(window): Query<Window>,
+) -> Result<Json<SpeechReport>, ApiError> {
+    let (days, offset) = window.parse()?;
+    let data = state.dataset().await?;
+    let today = local_day(state.now_ms(), offset);
+    Ok(Json(speech_report(&data, today, days, offset)))
+}
+
+async fn hourly_stats(
+    State(state): State<AppState>,
+    Query(window): Query<Window>,
+) -> Result<Json<Hourly>, ApiError> {
+    let (days, offset) = window.parse()?;
+    let data = state.dataset().await?;
+    let today = local_day(state.now_ms(), offset);
+    Ok(Json(hourly(&data, today, days, offset)))
+}
+
 #[derive(Deserialize)]
 struct VocabQuery {
     q: Option<String>,
@@ -276,6 +311,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(status))
         .route("/api/stats/daily", get(daily_stats))
         .route("/api/stats/summary", get(summary_stats))
+        .route("/api/stats/quality", get(quality_stats))
+        .route("/api/stats/speech", get(speech_stats))
+        .route("/api/stats/hourly", get(hourly_stats))
         .route("/api/stats/vocabulary", get(vocabulary_stats))
         .fallback(static_file)
         .with_state(state)

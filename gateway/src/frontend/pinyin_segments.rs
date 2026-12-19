@@ -638,3 +638,36 @@ fn emit(
         },
     ));
 }
+
+/// Limits of [`report_selections`] (decision 0054); the same numbers are in `client.proto`.
+const REPORT_MAX_SEGMENTS: usize = 64;
+const REPORT_MAX_TEXT: usize = 256;
+const REPORT_MAX_SHOWN: usize = 10;
+
+/// Panel input (decision 0054): the frontend reports the segments the person picked when it committed the composition. Each becomes one decision event.
+/// The request is checked as a whole and rejected if anything breaks the limits, so a half-recorded sentence never appears. It changes nothing in the session and touches no backend.
+pub(super) async fn report_selections(
+    core: &Core,
+    session: &Session,
+    segments: &[pb::SelectedSegment],
+) -> Result<(), Failure> {
+    if segments.len() > REPORT_MAX_SEGMENTS {
+        return Err(Failure::invalid_request("一次最多报告 64 段"));
+    }
+    for segment in segments {
+        let letters_ok = !segment.letters.is_empty()
+            && segment.letters.len() <= MAX_LETTERS
+            && segment.letters.bytes().all(|b| b.is_ascii_alphabetic());
+        let text_ok = !segment.text.is_empty() && segment.text.len() <= REPORT_MAX_TEXT;
+        let shown_ok = segment.shown.len() <= REPORT_MAX_SHOWN && segment.shown.iter().all(|c| c.text.len() <= REPORT_MAX_TEXT);
+        if !(letters_ok && text_ok && shown_ok) {
+            return Err(Failure::invalid_request("段的字母、文字或候选超出限制"));
+        }
+    }
+    let st = session.state.lock().await;
+    if st.closed {
+        return Err(Failure::unknown_session());
+    }
+    super::decision_log::pinyin_segments(core, &st, segments);
+    Ok(())
+}

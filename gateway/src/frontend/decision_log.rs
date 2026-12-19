@@ -6,6 +6,9 @@
 //! - Pinyin: take a snapshot before choosing (pre-edit letters, candidate list, each candidate's source); record it only after the commit succeeds. Failed or cancelled choices are not recorded.
 //!   Compositions in an input box of a sensitive type (`st.no_learn`) are not recorded.
 //! - Speech: one function entry per kind of selection; `SpeechSelection` marks whether a person confirmed it, whether all lanes agreed, whether it was auto-picked when the countdown ended, whether a specific lane was tapped, or a single engine.
+//! - Speech miss: an utterance that gave no text, or in which some engines gave none (decision 0053): which engines and why, never what was said.
+//! - Timing (decision 0054): how long the key was held and how long each engine took after release, as plain milliseconds on speech decisions and misses.
+//! - Panel input (decision 0054): the frontend reports the segments a person picked, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
 //! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`.
 //!
 //! What is recorded is the user's input record: nothing is logged here; the caller's logs contain only counts and status.
@@ -14,8 +17,8 @@ use std::time::Duration;
 
 use pinshuo_proto::client as pb;
 use pinshuo_proto::ingest::{
-    decision_event::Payload, Correction, CorrectionKind, PinyinCandidate, PinyinDecision, SpeechDecision, SpeechLane,
-    SpeechSelection,
+    decision_event::Payload, Correction, CorrectionKind, EngineMiss, EngineMissReason, PinyinCandidate, PinyinDecision,
+    SpeechDecision, SpeechLane, SpeechMiss, SpeechMissKind, SpeechSelection,
 };
 
 use super::pinyin_merge::{Merged, Origin};
@@ -126,6 +129,7 @@ impl PinyinSnapshot {
             from_personal_lexicon: self.from_personal_lexicon,
             shown: self.shown,
             backends_total: self.backends_total,
+            from_segments: false,
         };
         st.last_decision_seq = core.record_decision(|| Payload::Pinyin(payload));
     }
@@ -145,6 +149,28 @@ pub(super) fn undone_by_backspace(core: &Core, st: &mut SessionState) {
     }
 }
 
+/// How long one utterance took (decision 0054): the record key held, the wait from release to the moment the Gateway could go on, and when each engine answered.
+/// Plain durations, no text. `Default` is "not known" and is exported as 0.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SpeechTiming {
+    /// Press accepted to release.
+    pub hold: Duration,
+    /// Release to the moment this was recorded or the lanes had all finished.
+    pub wait: Duration,
+    /// Release to each engine's final answer, by engine id; engines that did not answer (or whose time is not known) are absent.
+    pub answered: Vec<(String, Duration)>,
+}
+
+impl SpeechTiming {
+    fn answered_ms(&self, engine: &str) -> u32 {
+        self.answered.iter().find(|(id, _)| id == engine).map_or(0, |(_, d)| millis(*d))
+    }
+}
+
+fn millis(d: Duration) -> u32 {
+    d.as_millis().min(u128::from(u32::MAX)) as u32
+}
+
 /// The final selection of one speech utterance. `lanes` are each engine's own results (engine id, text); only built when export is on.
 pub(super) fn speech(
     core: &Core,
@@ -152,15 +178,24 @@ pub(super) fn speech(
     text: &str,
     chosen_engines: &[String],
     deliberation: Option<Duration>,
+    timing: &SpeechTiming,
     lanes: impl FnOnce() -> Vec<(String, String)>,
 ) -> Option<u64> {
     let seq = core.record_decision(|| {
         Payload::Speech(SpeechDecision {
-            lanes: lanes().into_iter().map(|(engine_id, text)| SpeechLane { engine_id, text }).collect(),
+            lanes: lanes()
+                .into_iter()
+                .map(|(engine_id, text)| {
+                    let answered_ms = timing.answered_ms(&engine_id);
+                    SpeechLane { engine_id, text, answered_ms }
+                })
+                .collect(),
             text: text.to_string(),
             chosen_engines: chosen_engines.to_vec(),
             selection: selection as i32,
-            deliberation_ms: deliberation.map_or(0, |d| d.as_millis().min(u128::from(u32::MAX)) as u32),
+            deliberation_ms: deliberation.map_or(0, millis),
+            hold_ms: millis(timing.hold),
+            wait_ms: millis(timing.wait),
         })
     });
     // Recorded on the latest choice; when the choice card is reopened and a different item is picked, the correction event uses it to point back at this decision.
@@ -168,6 +203,57 @@ pub(super) fn speech(
         last.decision_seq = seq;
     }
     seq
+}
+
+/// Speech that produced no text, or in which some engines gave none (decision 0053). `engines` are the engines without text and why; it is only built when export is on.
+/// The caller decides whether there is anything to record: for `Partial` it calls this only when at least one engine gave no text.
+pub(super) fn speech_miss(
+    core: &Core,
+    kind: SpeechMissKind,
+    timing: &SpeechTiming,
+    engines: impl FnOnce() -> Vec<(String, EngineMissReason)>,
+) {
+    core.record_decision(|| {
+        Payload::SpeechMiss(SpeechMiss {
+            kind: kind as i32,
+            engines: engines()
+                .into_iter()
+                .map(|(engine_id, reason)| EngineMiss { engine_id, reason: reason as i32 })
+                .collect(),
+            hold_ms: millis(timing.hold),
+            wait_ms: millis(timing.wait),
+        })
+    });
+}
+
+/// Panel input (decision 0054): the frontend reported the segments a person picked when the composition was committed. Each becomes one pinyin decision with `from_segments` set.
+/// The Gateway did not see the merged candidate list, so `sources`, `from_personal_lexicon` and `backends_total` stay empty ("unknown"). A segment that breaks the limits was already
+/// rejected by the caller; this only records. Nothing happens when export is off or the input box is sensitive. No correction is tracked for these (`last_decision_seq` is left alone).
+pub(super) fn pinyin_segments(core: &Core, st: &SessionState, segments: &[pb::SelectedSegment]) {
+    if !recording(core, st) {
+        return;
+    }
+    for segment in segments {
+        core.record_decision(|| {
+            let whole = segment.letters.len() as u32;
+            Payload::Pinyin(PinyinDecision {
+                letters: segment.letters.clone(),
+                text: segment.text.clone(),
+                consumed: if segment.consumed == 0 || segment.consumed > whole { whole } else { segment.consumed },
+                rank: segment.rank,
+                sources: Vec::new(),
+                from_personal_lexicon: false,
+                shown: segment
+                    .shown
+                    .iter()
+                    .take(SHOWN_MAX)
+                    .map(|c| PinyinCandidate { text: c.text.clone(), consumed: c.consumed, sources: Vec::new() })
+                    .collect(),
+                backends_total: 0,
+                from_segments: true,
+            })
+        });
+    }
 }
 
 /// On a reopened choice card, a person picked a different item: records a correction pointing at this speech's original decision, carrying the newly chosen text and engine.

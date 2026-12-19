@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use crate::connection::{runtime, Connection};
 use crate::segment_input::SegmentResolver;
-use crate::segments::SegmentId;
+use crate::segments::{SegmentId, SegmentReport};
 use crate::session::GatewaySession;
 
 /// Maximum number of letters the Gateway accepts for one segment (`MAX_LETTERS` in `gateway/src/frontend/pinyin_segments.rs`; the protocol document says 1 to 64).
@@ -36,6 +36,8 @@ const NOT_READY_WAIT: Duration = Duration::from_millis(50);
 enum Command {
     Resolve(pb::PinyinResolveRequest),
     Cancel(pb::PinyinResolveCancelRequest),
+    /// Decision 0054: the segments the person picked, reported when they are committed. Sent once, never retried: a decision event is a statistic, and typing does not wait for it.
+    Report(pb::PinyinReportSelectionsRequest),
 }
 
 /// Send counts (for tests and diagnostics).
@@ -103,6 +105,30 @@ impl SegmentResolver for GatewayResolver {
         }));
     }
 
+    fn report(&self, segments: Vec<SegmentReport>) {
+        let session_id = self.session.id();
+        if session_id.is_empty() || segments.is_empty() {
+            return;
+        }
+        let segments = segments
+            .into_iter()
+            .map(|segment| pb::SelectedSegment {
+                letters: segment.letters,
+                text: segment.text,
+                consumed: segment.consumed,
+                rank: segment.rank,
+                shown: segment
+                    .shown
+                    .into_iter()
+                    .map(|(text, consumed)| pb::SegmentCandidate { text, consumed })
+                    .collect(),
+            })
+            .collect();
+        let _ = self
+            .queue
+            .send(Command::Report(pb::PinyinReportSelectionsRequest { session_id, segments }));
+    }
+
     fn cancel(&self, id: SegmentId, revision: u64) {
         let session_id = self.session.id();
         if session_id.is_empty() {
@@ -153,6 +179,14 @@ async fn worker(
                 tokio::time::timeout(timeout, stub.pinyin_resolve_cancel(request)).await,
                 Ok(Ok(_))
             ),
+            // A Gateway that does not know the call answers UNIMPLEMENTED: that is a failure to count, nothing more. The reply's own outcome (an INVALID_REQUEST) is also only counted.
+            Command::Report(request) => match tokio::time::timeout(timeout, stub.pinyin_report_selections(request)).await {
+                Ok(Ok(response)) => matches!(
+                    response.into_inner().outcome,
+                    Some(pb::pinyin_report_selections_response::Outcome::Result(()))
+                ),
+                _ => false,
+            },
         };
         let counter = if ok { &stats.sent } else { &stats.failed };
         counter.fetch_add(1, Ordering::SeqCst);

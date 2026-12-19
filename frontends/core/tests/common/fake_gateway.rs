@@ -118,6 +118,8 @@ pub struct Call {
     pub context: Option<pb::InputContext>,
     /// `PinyinReset`: whether it carried the "count of the last commit to undo" (decision 0037).
     pub retract: bool,
+    /// `PinyinReportSelections`: the segments the person picked (decision 0054).
+    pub reported: Vec<pb::SelectedSegment>,
 }
 
 struct EventQueue<E> {
@@ -485,6 +487,22 @@ impl ClientService for Service {
         });
         Ok(Response::new(pb::PinyinResolveCancelResponse {
             outcome: Some(pb::pinyin_resolve_cancel_response::Outcome::Result(())),
+        }))
+    }
+
+    async fn pinyin_report_selections(
+        &self,
+        request: Request<pb::PinyinReportSelectionsRequest>,
+    ) -> Result<Response<pb::PinyinReportSelectionsResponse>, Status> {
+        let req = request.into_inner();
+        self.0.record(Call {
+            method: "PinyinReportSelections".into(),
+            session_id: req.session_id,
+            reported: req.segments,
+            ..Default::default()
+        });
+        Ok(Response::new(pb::PinyinReportSelectionsResponse {
+            outcome: Some(pb::pinyin_report_selections_response::Outcome::Result(())),
         }))
     }
 

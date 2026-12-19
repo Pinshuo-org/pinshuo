@@ -1,7 +1,9 @@
 //! Converts a decision event into one line of JSON. The prost-generated types have no serde, so this is written by hand; field names match `ingest.proto` (snake_case),
 //! enums are written as names (prefix removed, lowercase), so downstream consumers do not need to memorize numbers.
 
-use pinshuo_proto::ingest::{decision_event::Payload, CorrectionKind, DecisionEvent, SpeechSelection};
+use pinshuo_proto::ingest::{
+    decision_event::Payload, CorrectionKind, DecisionEvent, EngineMissReason, SpeechMissKind, SpeechSelection,
+};
 use serde_json::{json, Value};
 
 fn selection_name(value: i32) -> &'static str {
@@ -19,6 +21,27 @@ fn correction_name(value: i32) -> &'static str {
     match CorrectionKind::try_from(value) {
         Ok(CorrectionKind::UndoneByBackspace) => "undone_by_backspace",
         Ok(CorrectionKind::Rechosen) => "rechosen",
+        _ => "unspecified",
+    }
+}
+
+fn miss_kind_name(value: i32) -> &'static str {
+    match SpeechMissKind::try_from(value) {
+        Ok(SpeechMissKind::NoSpeech) => "no_speech",
+        Ok(SpeechMissKind::AllFailed) => "all_failed",
+        Ok(SpeechMissKind::Cancelled) => "cancelled",
+        Ok(SpeechMissKind::Partial) => "partial",
+        _ => "unspecified",
+    }
+}
+
+fn miss_reason_name(value: i32) -> &'static str {
+    match EngineMissReason::try_from(value) {
+        Ok(EngineMissReason::NoSpeech) => "no_speech",
+        Ok(EngineMissReason::Failed) => "failed",
+        Ok(EngineMissReason::Empty) => "empty",
+        Ok(EngineMissReason::Pending) => "pending",
+        Ok(EngineMissReason::Timeout) => "timeout",
         _ => "unspecified",
     }
 }
@@ -41,6 +64,10 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             object.insert("sources".into(), json!(p.sources));
             object.insert("from_personal_lexicon".into(), p.from_personal_lexicon.into());
             object.insert("backends_total".into(), p.backends_total.into());
+            // Decision 0054: reported by the frontend (panel input); sources, lexicon flag and backends_total then mean "unknown". Written only when true, so older readers see the same lines as before.
+            if p.from_segments {
+                object.insert("from_segments".into(), true.into());
+            }
             object.insert(
                 "shown".into(),
                 p.shown
@@ -56,9 +83,29 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             object.insert("chosen_engines".into(), json!(s.chosen_engines));
             object.insert("selection".into(), selection_name(s.selection).into());
             object.insert("deliberation_ms".into(), s.deliberation_ms.into());
+            object.insert("hold_ms".into(), s.hold_ms.into());
+            object.insert("wait_ms".into(), s.wait_ms.into());
             object.insert(
                 "lanes".into(),
-                s.lanes.iter().map(|l| json!({"engine_id": l.engine_id, "text": l.text})).collect::<Vec<_>>().into(),
+                s.lanes
+                    .iter()
+                    .map(|l| json!({"engine_id": l.engine_id, "text": l.text, "answered_ms": l.answered_ms}))
+                    .collect::<Vec<_>>()
+                    .into(),
+            );
+        }
+        Some(Payload::SpeechMiss(m)) => {
+            object.insert("type".into(), "speech_miss".into());
+            object.insert("kind".into(), miss_kind_name(m.kind).into());
+            object.insert("hold_ms".into(), m.hold_ms.into());
+            object.insert("wait_ms".into(), m.wait_ms.into());
+            object.insert(
+                "engines".into(),
+                m.engines
+                    .iter()
+                    .map(|e| json!({"engine_id": e.engine_id, "reason": miss_reason_name(e.reason)}))
+                    .collect::<Vec<_>>()
+                    .into(),
             );
         }
         Some(Payload::Correction(c)) => {
@@ -94,6 +141,7 @@ mod tests {
                 from_personal_lexicon: false,
                 shown: vec![PinyinCandidate { text: "你好".into(), consumed: 5, sources: vec!["a".into()] }],
                 backends_total: 2,
+                from_segments: false,
             })),
         };
         let line = event_to_json("boot-1", &event);
@@ -101,6 +149,62 @@ mod tests {
         assert_eq!((line["boot_id"].as_str(), line["seq"].as_u64()), (Some("boot-1"), Some(7)));
         assert_eq!(line["shown"][0]["text"], "你好");
         assert_eq!(line["rank"], 1);
+    }
+
+    #[test]
+    fn speech_miss_event_names_its_kind_and_the_reason_per_engine() {
+        use pinshuo_proto::ingest::{EngineMiss, SpeechMiss};
+        let event = DecisionEvent {
+            seq: 11,
+            time_unix_ms: 2,
+            payload: Some(Payload::SpeechMiss(SpeechMiss {
+                kind: SpeechMissKind::Partial as i32,
+                engines: vec![
+                    EngineMiss { engine_id: "a".into(), reason: EngineMissReason::Failed as i32 },
+                    EngineMiss { engine_id: "b".into(), reason: EngineMissReason::NoSpeech as i32 },
+                    EngineMiss { engine_id: "c".into(), reason: EngineMissReason::Timeout as i32 },
+                ],
+                hold_ms: 1800,
+                wait_ms: 2500,
+            })),
+        };
+        let line = event_to_json("b", &event);
+        assert_eq!((line["type"].as_str(), line["kind"].as_str()), (Some("speech_miss"), Some("partial")));
+        assert_eq!((line["engines"][0]["engine_id"].as_str(), line["engines"][0]["reason"].as_str()), (Some("a"), Some("failed")));
+        assert_eq!(line["engines"][1]["reason"], "no_speech");
+        assert_eq!(line["engines"][2]["reason"], "timeout");
+        assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(1800), Some(2500)));
+    }
+
+    #[test]
+    fn speech_event_carries_the_timing_of_the_key_and_of_each_engine() {
+        use pinshuo_proto::ingest::{SpeechDecision, SpeechLane};
+        let event = DecisionEvent {
+            seq: 12,
+            time_unix_ms: 3,
+            payload: Some(Payload::Speech(SpeechDecision {
+                lanes: vec![SpeechLane { engine_id: "a".into(), text: "你好".into(), answered_ms: 640 }],
+                text: "你好".into(),
+                chosen_engines: vec!["a".into()],
+                selection: SpeechSelection::SingleEngine as i32,
+                deliberation_ms: 0,
+                hold_ms: 2100,
+                wait_ms: 640,
+            })),
+        };
+        let line = event_to_json("b", &event);
+        assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(2100), Some(640)));
+        assert_eq!(line["lanes"][0]["answered_ms"], 640);
+    }
+
+    #[test]
+    fn a_segment_selection_is_marked_and_a_classic_one_is_not() {
+        let mut p = PinyinDecision { letters: "ni".into(), text: "你".into(), consumed: 2, from_segments: true, ..Default::default() };
+        let event = DecisionEvent { seq: 1, time_unix_ms: 1, payload: Some(Payload::Pinyin(p.clone())) };
+        assert_eq!(event_to_json("b", &event)["from_segments"], true);
+        p.from_segments = false;
+        let event = DecisionEvent { seq: 2, time_unix_ms: 1, payload: Some(Payload::Pinyin(p)) };
+        assert!(event_to_json("b", &event).get("from_segments").is_none());
     }
 
     #[test]

@@ -107,6 +107,40 @@ fn resolved_events_fill_in_the_text_and_the_candidate_page() {
 }
 
 #[test]
+fn the_picked_segments_are_reported_to_the_gateway_when_the_composition_is_committed() {
+    let c = streaming_ctx();
+    type_text(&c, "ni hao");
+    let ni = resolve_of(&c, "ni");
+    let hao = resolve_of(&c, "hao");
+    c.gw.push_pinyin_event(resolved(ni.0, ni.1, 1, &["你", "尼", "泥"]));
+    c.gw.push_pinyin_event(resolved(hao.0, hao.1, 2, &["好", "号", "浩"]));
+    assert!(c.host.pump_until(WAIT, || c.ctl.view().page.texts == ["好", "号", "浩"]));
+    assert!(c.press("2")); // 号, the second candidate of "hao"
+    assert!(c.gw.calls_of("PinyinReportSelections").is_empty(), "nothing is reported before the commit");
+    assert!(c.press("Return"));
+    assert_eq!(*c.host.commits.borrow(), vec!["你号".to_string()]);
+
+    assert!(c.host.pump_until(WAIT, || c.gw.count("PinyinReportSelections") == 1), "reported once, in the background");
+    let call = &c.gw.calls_of("PinyinReportSelections")[0];
+    assert_eq!(call.session_id, "s-1");
+    // Only "hao" was picked. "ni" was closed with a space, which only ends the segment: its top candidate went in by default, so it is not a decision.
+    let got: Vec<(&str, &str, u32)> = call.reported.iter().map(|r| (r.letters.as_str(), r.text.as_str(), r.rank)).collect();
+    assert_eq!(got, [("hao", "号", 1)]);
+    assert_eq!(call.reported[0].shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["好", "号", "浩"]);
+}
+
+#[test]
+fn escape_reports_nothing() {
+    let c = streaming_ctx();
+    type_text(&c, "ni hao");
+    let ni = resolve_of(&c, "ni");
+    c.gw.push_pinyin_event(resolved(ni.0, ni.1, 1, &["你", "尼", "泥"]));
+    assert!(c.press("Escape"));
+    assert!(c.host.pump_until(WAIT, || c.gw.count("PinyinResolveCancel") == 2));
+    assert_eq!(c.gw.count("PinyinReportSelections"), 0);
+}
+
+#[test]
 fn a_stale_revision_is_ignored_and_ctrl_arrows_jump_between_segments() {
     let c = streaming_ctx();
     type_text(&c, "ni hao");

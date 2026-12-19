@@ -9,6 +9,8 @@
 pub mod api;
 pub mod dataset;
 pub mod model;
+pub mod quality;
+pub mod speech_report;
 pub mod stats;
 pub mod vocab;
 

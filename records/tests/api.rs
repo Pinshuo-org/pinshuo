@@ -338,3 +338,78 @@ async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging()
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn quality_speech_and_hourly_reports_use_counts_only_and_honour_the_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    // 14th 22:00 UTC, which is 06:00 on the 15th in UTC+8.
+    let t = NOW - 13 * 60_000;
+    let mut text = String::new();
+    text += &line("pinyin", 1, t, ",\"text\":\"机密词汇\",\"consumed\":5,\"rank\":0,\"sources\":[\"wanxiang\"],\"backends_total\":2");
+    text += &line("pinyin", 2, t + 1, ",\"text\":\"绝密短语\",\"consumed\":6,\"rank\":4,\"sources\":[\"libime\"],\"from_personal_lexicon\":true,\"backends_total\":2");
+    text += &line("correction", 3, t + 2, ",\"target_seq\":2,\"kind\":\"undone_by_backspace\"");
+    text += &line(
+        "speech",
+        4,
+        t + 3,
+        ",\"text\":\"保密语音\",\"selection\":\"human_confirm\",\"chosen_engines\":[\"azure\"],\"hold_ms\":2000,\"wait_ms\":1500,\"lanes\":[{\"engine_id\":\"azure\",\"text\":\"保密语音\",\"answered_ms\":800},{\"engine_id\":\"funasr\",\"text\":\"报密语音\",\"answered_ms\":1500},{\"engine_id\":\"qwen\",\"text\":\"保密语音\",\"answered_ms\":900}]",
+    );
+    text += &line(
+        "speech_miss",
+        5,
+        t + 4,
+        ",\"kind\":\"partial\",\"engines\":[{\"engine_id\":\"funasr\",\"reason\":\"failed\"}]",
+    );
+    text += &line("speech_miss", 6, t + 5, ",\"kind\":\"cancelled\",\"engines\":[{\"engine_id\":\"qwen\",\"reason\":\"pending\"}]");
+    // Decision 0054: a segment reported by the frontend, and an engine that timed out.
+    text += &line("pinyin", 7, t + 6, ",\"text\":\"绝对机密\",\"consumed\":8,\"rank\":2,\"from_segments\":true");
+    text += &line("speech_miss", 8, t + 7, ",\"kind\":\"partial\",\"hold_ms\":900,\"wait_ms\":3000,\"engines\":[{\"engine_id\":\"qwen\",\"reason\":\"timeout\"}]");
+    fs::write(dir.path().join("events-2023-11-14.jsonl"), text).unwrap();
+    let app = router(state(dir.path(), None));
+
+    let q = json(&app, "/api/stats/quality?days=1&tz_offset_minutes=480").await;
+    // The reported segment (rank 2) counts in the totals and the rank buckets, next to the one decision that was not undone.
+    assert_eq!((q["decisions"].as_u64(), q["first_choice"].as_u64(), q["undone"].as_u64()), (Some(2), Some(1), Some(1)));
+    assert_eq!(q["ranks"]["r0"], 1);
+    assert_eq!(q["ranks"]["r1_2"], 1);
+    assert_eq!((q["by_input"]["candidate_list"]["decisions"].as_u64(), q["by_input"]["segments"]["decisions"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(q["by_backends"]["0"], serde_json::Value::Null, "a reported segment is in no backend group");
+    assert_eq!(q["lexicon"]["undone"], 1);
+    assert_eq!(q["by_source"]["wanxiang"]["sole"], 1);
+    assert_eq!(q["by_backends"]["2"]["decisions"], 1);
+    assert_eq!(q["by_length"].as_array().unwrap().len(), 5);
+
+    let s = json(&app, "/api/stats/speech?days=1&tz_offset_minutes=480").await;
+    assert_eq!((s["comparable"].as_u64(), s["contested"].as_u64(), s["overrode_majority"].as_u64()), (Some(1), Some(1), Some(0)));
+    assert_eq!(s["engines"]["azure"]["human_won"], 1);
+    assert_eq!(s["engines"]["funasr"]["human_cards"], 1);
+    assert_eq!(s["engines"]["funasr"]["majority_agree"], 0);
+    assert_eq!((s["cancelled"].as_u64(), s["no_speech"].as_u64()), (Some(1), Some(0)));
+    assert_eq!((s["engines"]["funasr"]["failed"].as_u64(), s["engines"]["qwen"]["pending"].as_u64()), (Some(1), Some(1)));
+    assert_eq!((s["engines"]["qwen"]["timeout"].as_u64(), s["engines"]["qwen"]["failed"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(s["partial"], 2);
+    // Timing: one decision (hold 2000, wait 1500) and the timed-out miss (hold 900, wait 3000); the other miss does not say.
+    assert_eq!((s["hold"]["count"].as_u64(), s["wait"]["count"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(s["engines"]["azure"]["answered"]["p50_ms"], 800);
+
+    let h = json(&app, "/api/stats/hourly?days=1&tz_offset_minutes=480").await;
+    assert_eq!(h["hours"].as_array().unwrap().len(), 24);
+    assert_eq!(h["hours"][6]["pinyin_decisions"], 2, "the reported segment counts as a decision too");
+    assert_eq!(h["hours"][6]["speech_decisions"], 1);
+    // Without the offset the same events are at 22:00 on the 14th.
+    assert_eq!(json(&app, "/api/stats/hourly?days=1").await["hours"][22]["speech_decisions"], 1);
+
+    for uri in [
+        "/api/stats/quality?days=0",
+        "/api/stats/speech?tz_offset_minutes=900",
+        "/api/stats/hourly?days=367",
+    ] {
+        assert_eq!(get(&app, uri).await.0, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    for uri in ["/api/stats/quality", "/api/stats/speech", "/api/stats/hourly"] {
+        let (_, body, _) = get(&app, uri).await;
+        for word in ["机密", "绝密", "保密", "报密", "绝对"] {
+            assert!(!body.contains(word), "{uri} must not carry user-typed text");
+        }
+    }
+}

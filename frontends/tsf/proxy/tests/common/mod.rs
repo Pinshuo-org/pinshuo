@@ -113,6 +113,13 @@ impl ClientService for Fake {
         Err(Status::unimplemented("PinyinResolveCancel"))
     }
 
+    async fn pinyin_report_selections(
+        &self,
+        _r: Request<cpb::PinyinReportSelectionsRequest>,
+    ) -> Result<Response<cpb::PinyinReportSelectionsResponse>, Status> {
+        Err(Status::unimplemented("PinyinReportSelections"))
+    }
+
     async fn speech_press(&self, _r: Request<cpb::SpeechPressRequest>) -> Result<Response<cpb::SpeechPressResponse>, Status> {
         Err(Status::unimplemented("SpeechPress"))
     }

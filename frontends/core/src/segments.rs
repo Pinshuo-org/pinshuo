@@ -81,6 +81,44 @@ impl Resolution {
     }
 }
 
+/// Most candidates carried in a [`SegmentReport`] (the same limit as `PinyinReportSelections` in `client.proto`).
+pub const REPORT_SHOWN_MAX: usize = 10;
+
+/// One segment the person picked, as reported to the Gateway for the decision events (decision 0054). Taken out of the composition when the segment is committed ([`SegmentedComposition::take_reports`]).
+/// It carries what the Gateway cannot see: the letters, which candidate was chosen, where it stood in the list and what else was shown. The Gateway adds nothing about sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentReport {
+    /// The letters of the segment as they were when it was picked (for a pick that consumed only a prefix, the letters before the split).
+    pub letters: String,
+    pub text: String,
+    /// Letters the chosen candidate consumed; the length of `letters` for a whole-segment pick.
+    pub consumed: u32,
+    /// Index of the chosen candidate in the segment's candidate list.
+    pub rank: u32,
+    /// The first candidates of that list (text and consumed letters), including the chosen one.
+    pub shown: Vec<(String, u32)>,
+}
+
+/// What a pick that split the segment looked like before the split: the left part keeps only the candidates matching its own letters, so the original list is saved here.
+#[derive(Debug, Clone)]
+struct PickOrigin {
+    letters: String,
+    consumed: u32,
+    rank: u32,
+    shown: Vec<(String, u32)>,
+}
+
+/// The first [`REPORT_SHOWN_MAX`] candidates of a list, with the chosen one kept in when it stands further down (the same rule as the Gateway's choice snapshot).
+fn shown_of(resolution: &Resolution, chosen: usize) -> Vec<(String, u32)> {
+    let item = |i: usize| (resolution.texts[i].clone(), resolution.consumed.get(i).copied().unwrap_or(0));
+    let mut shown: Vec<(String, u32)> = (0..resolution.texts.len().min(REPORT_SHOWN_MAX)).map(item).collect();
+    if chosen >= REPORT_SHOWN_MAX && chosen < resolution.texts.len() {
+        shown.truncate(REPORT_SHOWN_MAX - 1);
+        shown.push(item(chosen));
+    }
+    shown
+}
+
 #[derive(Debug, Clone)]
 pub struct Segment {
     id: SegmentId,
@@ -94,6 +132,8 @@ pub struct Segment {
     confirmed: bool,
     /// Candidates for this segment from whole-sentence refinement (decision 0046, item 8): the slice of the whole-sentence parse that connects with the confirmed text on the left and right. They sit at the front of the candidate page.
     refined: Vec<String>,
+    /// Set when this segment is the left part of a split pick (see [`PickOrigin`]); cleared when its letters change.
+    pick: Option<PickOrigin>,
 }
 
 impl Segment {
@@ -108,7 +148,33 @@ impl Segment {
             user_chosen: false,
             confirmed: false,
             refined: Vec::new(),
+            pick: None,
         }
+    }
+
+    /// The report for this segment when it is committed (decision 0054): only a segment the person picked or confirmed, and one that has text. A segment that carries the top candidate by default is not a decision.
+    fn report(&self) -> Option<SegmentReport> {
+        if !self.confirmed {
+            return None;
+        }
+        let text = self.text()?.to_owned();
+        if let Some(origin) = &self.pick {
+            return Some(SegmentReport {
+                letters: origin.letters.clone(),
+                text,
+                consumed: origin.consumed,
+                rank: origin.rank,
+                shown: origin.shown.clone(),
+            });
+        }
+        let resolution = self.resolution.as_ref()?;
+        Some(SegmentReport {
+            letters: self.letters.clone(),
+            text,
+            consumed: u32::try_from(self.chosen_consumed()).unwrap_or(u32::MAX),
+            rank: u32::try_from(self.chosen).unwrap_or(u32::MAX),
+            shown: shown_of(resolution, self.chosen),
+        })
     }
 
     /// Merges whole-sentence refinement candidates into this segment's candidate page: they go first, the rest stays as it is (de-duplicated). Text the user picked is still the selected item; otherwise the first item is selected.
@@ -261,6 +327,7 @@ impl Segment {
         self.chosen = 0;
         self.user_chosen = false;
         self.confirmed = false;
+        self.pick = None;
         self.refined.clear();
         effects.push(Effect::Resolve {
             id: self.id,
@@ -379,6 +446,8 @@ pub struct SegmentedComposition {
     /// Automatic block splitting (decision 0046): resolved segments are aligned "one character to one syllable", the screen is split into per-character cells, and clicking one isolates that character. Off by default.
     auto_chunk: bool,
     refine: Option<Refine>,
+    /// Segments the person picked that have been committed since the last [`take_reports`](Self::take_reports) (decision 0054).
+    reports: Vec<SegmentReport>,
 }
 
 impl SegmentedComposition {
@@ -857,6 +926,12 @@ impl SegmentedComposition {
         }
         let left_id = self.fresh_id();
         let mut left = Segment::new(left_id, old.letters[..used].to_owned());
+        left.pick = Some(PickOrigin {
+            letters: old.letters.clone(),
+            consumed: u32::try_from(used).unwrap_or(u32::MAX),
+            rank: u32::try_from(old.chosen).unwrap_or(u32::MAX),
+            shown: shown_of(&resolution, old.chosen),
+        });
         left.revision = 1;
         left.consumed_fill(texts, resolution.snapshot);
         left.chosen = chosen;
@@ -939,7 +1014,11 @@ impl SegmentedComposition {
     /// Enter: commits the whole composition (segments without resolve results commit their raw letters, consistent with committing pinyin on Enter today), then clears it.
     pub fn commit_all(&mut self) -> Vec<Effect> {
         let text: String = self.segments.iter().map(|s| s.display()).collect();
+        let picked: Vec<SegmentReport> = self.segments.iter().filter_map(Segment::report).collect();
         let mut effects = self.clear();
+        if !text.is_empty() {
+            self.reports.extend(picked);
+        }
         if !text.is_empty() {
             effects.push(Effect::Commit(text));
         }
@@ -954,6 +1033,11 @@ impl SegmentedComposition {
             effects.push(Effect::Commit(text));
         }
         effects
+    }
+
+    /// The segments the person picked that have been committed since the last call, in order (decision 0054). The caller reports them to the Gateway. Esc, raw-letter commits and edits never add to it.
+    pub fn take_reports(&mut self) -> Vec<SegmentReport> {
+        std::mem::take(&mut self.reports)
     }
 
     /// Esc: discards the whole composition.
@@ -994,6 +1078,7 @@ impl SegmentedComposition {
             && self.segments[0].resolution.is_some()
         {
             text.push_str(&self.segments[0].display());
+            self.reports.extend(self.segments[0].report());
             self.segments.remove(0);
             self.cursor.segment -= 1;
         }
@@ -2445,6 +2530,99 @@ mod tests {
         assert_eq!(left.consumed, vec![5]);
         assert!(c.focus_segment(0));
         assert_eq!(c.view().candidates.unwrap().texts, vec!["你好"]);
+    }
+
+    // -- Reports of picked segments (decision 0054) -------------------------------------------------------------------
+
+    #[test]
+    fn a_picked_segment_is_reported_when_the_composition_is_committed() {
+        let mut c = SegmentedComposition::new();
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "ni hao");
+        p.answer_all(&mut c, 1);
+        assert!(c.focus_segment(0));
+        assert!(c.select_in_page(1).is_some()); // 尼, the second candidate of "ni"
+        assert!(c.take_reports().is_empty(), "nothing is reported before the commit");
+        c.commit_all();
+        let reports = c.take_reports();
+        assert_eq!(reports.len(), 1, "只有选过的那一段算决定:the second segment carries its top candidate by default and is not a decision: {reports:?}");
+        let r = &reports[0];
+        assert_eq!((r.letters.as_str(), r.text.as_str(), r.consumed, r.rank), ("ni", "尼", 2, 1));
+        assert_eq!(r.shown, vec![("你".to_string(), 2), ("尼".to_string(), 2), ("泥".to_string(), 2)]);
+        assert!(c.take_reports().is_empty(), "taking them empties the list");
+    }
+
+    #[test]
+    fn nothing_is_reported_for_esc_or_for_raw_letters() {
+        let mut c = SegmentedComposition::new();
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "ni hao");
+        p.answer_all(&mut c, 1);
+        assert!(c.focus_segment(0));
+        c.select_in_page(1).unwrap();
+        c.clear();
+        assert!(c.take_reports().is_empty(), "Esc discards the composition: nothing was committed");
+
+        type_str(&mut c, &mut p, "ni hao");
+        p.answer_all(&mut c, 2);
+        assert!(c.focus_segment(0));
+        c.select_in_page(0).unwrap();
+        c.commit_raw();
+        assert!(c.take_reports().is_empty(), "raw letters committed as English are not a pinyin decision");
+    }
+
+    #[test]
+    fn a_pick_that_split_the_segment_reports_the_list_as_it_was_before_the_split() {
+        let (mut c, mut p) = prefix_segment(true);
+        let effects = c.select_in_page(1).unwrap(); // 你好, rank 1, consumes the first 5 letters of nihaoshijie
+        p.take(effects);
+        c.commit_all();
+        let reports = c.take_reports();
+        assert_eq!(reports.len(), 1, "the remaining letters were not picked: {reports:?}");
+        let r = &reports[0];
+        assert_eq!((r.letters.as_str(), r.text.as_str(), r.consumed, r.rank), ("nihaoshijie", "你好", 5, 1));
+        assert_eq!(
+            r.shown,
+            vec![("你好世界".to_string(), 11), ("你好".to_string(), 5), ("你".to_string(), 2)],
+            "the whole list, not the one the left piece keeps"
+        );
+    }
+
+    #[test]
+    fn editing_a_picked_segment_takes_the_pick_back() {
+        let (mut c, mut p) = prefix_segment(false);
+        p.take(c.select_in_page(1).unwrap());
+        assert!(c.focus_segment(0));
+        p.take(c.type_letter('x')); // changes the letters of the left piece: its pick no longer stands
+        c.commit_all();
+        assert!(c.take_reports().is_empty());
+    }
+
+    #[test]
+    fn the_window_policy_reports_the_segments_it_pushes_out() {
+        let mut c = SegmentedComposition::new();
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "ni hao ma shi ");
+        p.answer_all(&mut c, 1);
+        assert!(c.focus_segment(0));
+        assert!(c.select_in_page(0).is_some()); // the cursor goes to the end of the composition
+        let effects = c.drain_committable(CommitPolicy::Window(2));
+        assert_eq!(effects, vec![Effect::Commit("你好".into())]);
+        let reports = c.take_reports();
+        assert_eq!(reports.len(), 1, "只有第一段被选过:{reports:?}");
+        assert_eq!((reports[0].letters.as_str(), reports[0].text.as_str(), reports[0].rank), ("ni", "你", 0));
+    }
+
+    #[test]
+    fn the_chosen_candidate_stays_in_the_shown_list_when_it_stands_far_down() {
+        let texts: Vec<String> = (0..15).map(|i| format!("字{i}")).collect();
+        let resolution = Resolution { snapshot: 1, texts, consumed: vec![2; 15] };
+        let shown = shown_of(&resolution, 12);
+        assert_eq!(shown.len(), REPORT_SHOWN_MAX);
+        assert_eq!(shown[8].0, "字8");
+        assert_eq!(shown[9], ("字12".to_string(), 2), "the pick takes the last place");
+        assert_eq!(shown_of(&resolution, 3).len(), REPORT_SHOWN_MAX);
+        assert_eq!(shown_of(&resolution, 3)[9].0, "字9");
     }
 
     #[test]

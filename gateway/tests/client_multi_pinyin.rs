@@ -2856,6 +2856,99 @@ mod export_rpc {
         rig.finish().await;
     }
 
+    fn selected(letters: &str, text: &str, consumed: u32, rank: u32) -> pinshuo_proto::client::SelectedSegment {
+        pinshuo_proto::client::SelectedSegment {
+            letters: letters.to_string(),
+            text: text.to_string(),
+            consumed,
+            rank,
+            shown: vec![
+                pinshuo_proto::client::SegmentCandidate { text: "第一".into(), consumed },
+                pinshuo_proto::client::SegmentCandidate { text: text.to_string(), consumed },
+            ],
+        }
+    }
+
+    async fn report(
+        client: &mut Client,
+        session: &str,
+        segments: Vec<pinshuo_proto::client::SelectedSegment>,
+    ) -> Result<(), pinshuo_proto::client::ClientError> {
+        use pinshuo_proto::client::{pinyin_report_selections_response::Outcome, PinyinReportSelectionsRequest};
+        match bounded("PinyinReportSelections", client.pinyin_report_selections(PinyinReportSelectionsRequest {
+            session_id: session.to_string(),
+            segments,
+        }))
+        .await
+        .expect("transport should succeed")
+        .into_inner()
+        .outcome
+        .expect("has an outcome")
+        {
+            Outcome::Result(()) => Ok(()),
+            Outcome::Error(error) => Err(error),
+        }
+    }
+
+    #[tokio::test]
+    async fn reported_segments_become_decisions_marked_as_coming_from_the_frontend() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        report(&mut rig.client, &session, vec![selected("nihao", "你好", 0, 1), selected("shijie", "世界", 6, 3)])
+            .await
+            .expect("a valid report is accepted");
+
+        let pulled = pull(&mut export, "", 0, 0).await;
+        assert_eq!(pulled.events.len(), 2, "{pulled:?}");
+        let Some(Payload::Pinyin(first)) = &pulled.events[0].payload else { panic!("{:?}", pulled.events[0]) };
+        assert_eq!((first.letters.as_str(), first.text.as_str(), first.rank), ("nihao", "你好", 1));
+        assert_eq!(first.consumed, 5, "0 means the whole segment");
+        assert!(first.from_segments);
+        assert!(first.sources.is_empty() && !first.from_personal_lexicon && first.backends_total == 0, "unknown, not 'none': {first:?}");
+        assert_eq!(first.shown.len(), 2);
+        let Some(Payload::Pinyin(second)) = &pulled.events[1].payload else { panic!("{:?}", pulled.events[1]) };
+        assert_eq!((second.letters.as_str(), second.consumed, second.rank), ("shijie", 6, 3));
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_report_that_breaks_the_limits_is_rejected_as_a_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        let invalid = pinshuo_proto::client::ClientErrorCode::InvalidRequest as i32;
+        let too_long = "a".repeat(65);
+        let bad: Vec<Vec<pinshuo_proto::client::SelectedSegment>> = vec![
+            vec![selected("nihao", "你好", 5, 0), selected("ni hao", "你好", 5, 0)], // a space in the letters; the valid first one must not be recorded either
+            vec![selected(&too_long, "啊", 0, 0)],
+            vec![selected("", "啊", 0, 0)],
+            vec![selected("a", "", 0, 0)],
+            (0..65).map(|_| selected("a", "啊", 0, 0)).collect(),
+        ];
+        for segments in bad {
+            let error = report(&mut rig.client, &session, segments).await.expect_err("should be rejected");
+            assert_eq!(error.code, invalid, "{error:?}");
+        }
+        assert!(report(&mut rig.client, "no-such-session", vec![selected("a", "啊", 0, 0)]).await.is_err());
+        assert!(pull(&mut export, "", 0, 0).await.events.is_empty(), "a rejected report records nothing");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn reported_segments_are_not_recorded_in_a_sensitive_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig_extra(vec![fake("a", xiyou())], 150, true, &export_config(dir.path())).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", Some(sensitive_context()), &[]).await;
+        report(&mut rig.client, &session, vec![selected("xiyou", "洗油", 5, 3)]).await.expect("accepted, but not recorded");
+        assert!(pull(&mut export, "", 0, 0).await.events.is_empty(), "the same rule as the classic path");
+        rig.finish().await;
+    }
+
     #[tokio::test]
     async fn backspace_right_after_the_commit_records_one_correction() {
         let dir = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { Day, Status, Summary, VocabPage } from "./api";
+import type { Day, Hourly, PinyinQuality, SpeechReport, Status, Summary, VocabPage } from "./api";
 
 const counts = (over: Partial<Day> = {}): Day => ({
   date: "2026-12-17",
@@ -31,6 +31,24 @@ const defaultVocab: VocabPage = {
   ],
 };
 
+const tally = (decisions: number, first_choice: number, undone: number) => ({ decisions, first_choice, undone });
+const quality: PinyinQuality = {
+  from: "2026-12-01", to: "2026-12-17", days: 30, decisions: 20, first_choice: 15, undone: 1,
+  ranks: { r0: 15, r1_2: 4, r3_4: 1, r5_9: 0, r10_plus: 0 }, mrr: 0.9,
+  lexicon: tally(2, 2, 0), non_lexicon: tally(18, 13, 1),
+  by_source: { wanxiang: { ...tally(20, 15, 1), sole: 20 } }, by_backends: { "1": tally(20, 15, 1) },
+  by_length: [{ label: "5-6", ...tally(20, 15, 1) }],
+  by_input: { candidate_list: tally(20, 15, 1), segments: tally(0, 0, 0) },
+};
+const speechReport: SpeechReport = {
+  from: "2026-12-01", to: "2026-12-17", days: 30, decisions: 3, comparable: 3, unanimous: 1, contested: 2, human: 2,
+  with_majority: 2, overrode_majority: 0, no_speech: 0, all_failed: 0, cancelled: 0, partial: 0, hold: { count: 0, p50_ms: 0, p90_ms: 0 }, wait: { count: 0, p50_ms: 0, p90_ms: 0 }, engines: { azure: { lanes: 3, empty: 0, human_cards: 2, human_won: 2, majority_cases: 2, majority_agree: 2, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 } } },
+};
+const hourly: Hourly = {
+  from: "2026-12-01", to: "2026-12-17", days: 30,
+  hours: Array.from({ length: 24 }, (_, hour) => ({ hour, pinyin_decisions: hour === 8 ? 5 : 0, speech_decisions: 0, output_chars: hour === 8 ? 50 : 0 })),
+};
+
 function mockApi(days: Day[], st: Status, vocab: VocabPage = defaultVocab) {
   const { date: _d, ...totals } = days[days.length - 1]!;
   const summary: Summary = { from: days[0]!.date, to: days[days.length - 1]!.date, days: days.length, active_days: 1, totals, pinyin_sources: { wanxiang: 12 }, speech_engines: { azure: 3 } };
@@ -43,7 +61,13 @@ function mockApi(days: Day[], st: Status, vocab: VocabPage = defaultVocab) {
           ? summary
           : url.startsWith("/api/stats/vocabulary")
             ? vocab
-            : st;
+            : url.startsWith("/api/stats/quality")
+              ? quality
+              : url.startsWith("/api/stats/speech")
+                ? speechReport
+                : url.startsWith("/api/stats/hourly")
+                  ? hourly
+                  : st;
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
@@ -114,6 +138,24 @@ describe("App", () => {
       const calls = vi.mocked(fetch).mock.calls.map(([u]) => String(u));
       expect(calls.some((u) => u.includes("/api/stats/vocabulary") && u.includes("q=rust"))).toBe(true);
     });
+  });
+
+  it("shows the pinyin quality, speech comparison and hourly pages from their own endpoints", async () => {
+    mockApi([counts()], status());
+    go("#/quality/pinyin");
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Where the chosen word was in the candidate list")).toBeTruthy());
+    expect(screen.getByRole("region", { name: "By source backend" }).textContent).toContain("wanxiang");
+
+    go("#/quality/speech");
+    await waitFor(() => expect(screen.getByRole("region", { name: "Engine comparison" })).toBeTruthy());
+
+    go("#/stats/hourly");
+    await waitFor(() => expect(screen.getByRole("region", { name: "Output by hour of the day" })).toBeTruthy());
+    const calls = vi.mocked(fetch).mock.calls.map(([u]) => String(u));
+    for (const path of ["/api/stats/quality", "/api/stats/speech", "/api/stats/hourly"]) {
+      expect(calls.some((u) => u.startsWith(path) && u.includes("tz_offset_minutes="))).toBe(true);
+    }
   });
 
   it("explains how to get data when there is none", async () => {

@@ -7,12 +7,14 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::model::{parse_row, Decision, Kind, Row};
+use crate::model::{parse_row, Decision, Kind, Miss, Row};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Dataset {
     /// Decisions sorted by time (then by boot_id and seq), with corrections already merged in.
     pub decisions: Vec<Decision>,
+    /// Speech utterances that gave no text, or in which some engines gave none (decision 0053), sorted by time and de-duplicated like decisions.
+    pub misses: Vec<Miss>,
     pub files: usize,
     /// Lines read from the files (before de-duplication; includes corrections and gap markers).
     pub rows: u64,
@@ -30,6 +32,8 @@ impl Dataset {
     pub fn from_rows(rows: impl IntoIterator<Item = Row>) -> Self {
         let mut set = Dataset::default();
         let mut index: HashMap<(String, u64), usize> = HashMap::new();
+        let mut seen_misses: std::collections::HashSet<(String, u64)> =
+            std::collections::HashSet::new();
         let mut corrections = Vec::new();
         for row in rows {
             set.rows += 1;
@@ -41,6 +45,11 @@ impl Dataset {
                     {
                         slot.insert(set.decisions.len());
                         set.decisions.push(decision);
+                    }
+                }
+                Row::Miss(miss) => {
+                    if seen_misses.insert((miss.boot_id.clone(), miss.seq)) {
+                        set.misses.push(miss);
                     }
                 }
                 Row::BootChanged { .. } => set.boot_changes += 1,
@@ -88,6 +97,8 @@ impl Dataset {
             }
         }
         set.decisions
+            .sort_by(|a, b| (a.time_ms, &a.boot_id, a.seq).cmp(&(b.time_ms, &b.boot_id, b.seq)));
+        set.misses
             .sort_by(|a, b| (a.time_ms, &a.boot_id, a.seq).cmp(&(b.time_ms, &b.boot_id, b.seq)));
         set.first_ms = set.decisions.first().map(|d| d.time_ms);
         set.last_ms = set.decisions.last().map(|d| d.time_ms);
@@ -174,6 +185,8 @@ mod tests {
                 rank: 0,
                 from_personal_lexicon: false,
                 sources: vec![],
+                backends_total: 0,
+                from_segments: false,
             },
             undone: false,
             rechosen: false,
@@ -191,6 +204,8 @@ mod tests {
                 selection: crate::model::Selection::AutoAgreed,
                 engines: vec!["a".into()],
                 deliberation_ms: 0,
+                lanes: vec![],
+                timing: Default::default(),
             },
             undone: false,
             rechosen: false,
@@ -254,6 +269,25 @@ mod tests {
             (set.decisions[1].chars, set.decisions[1].rechosen),
             (2, false)
         );
+    }
+
+    #[test]
+    fn misses_are_deduplicated_like_decisions_and_sorted_by_time() {
+        use crate::model::{Miss, MissKind};
+        let miss = |seq: u64, time: u64| {
+            Row::Miss(Miss {
+                boot_id: "b".into(),
+                seq,
+                time_ms: time,
+                kind: MissKind::NoSpeech,
+                engines: vec![],
+                timing: Default::default(),
+            })
+        };
+        let set = Dataset::from_rows([miss(2, 30), miss(1, 10), miss(2, 30)]);
+        assert_eq!(set.misses.iter().map(|m| m.seq).collect::<Vec<_>>(), [1, 2]);
+        // Misses are not decisions: they do not count towards the decision total or the first and last times.
+        assert_eq!((set.decisions.len(), set.first_ms), (0, None));
     }
 
     #[test]

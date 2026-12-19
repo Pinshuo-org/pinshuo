@@ -60,6 +60,9 @@ service ClientService {
   // The frontend keeps the segments, cursor and selection itself. These two RPCs are independent of the synchronous composition above (PinyinKey etc.); do not mix them in the same session.
   rpc PinyinResolve(PinyinResolveRequest) returns (PinyinResolveResponse);
   rpc PinyinResolveCancel(PinyinResolveCancelRequest) returns (PinyinResolveCancelResponse);
+  // Streaming segmented input (decision 0054): the frontend reports the segments the person picked, when the composition is committed, so the decision events (decision 0049) cover panel input too.
+  // Fire and forget: it changes nothing in the session and never blocks typing; the frontend ignores a failure.
+  rpc PinyinReportSelections(PinyinReportSelectionsRequest) returns (PinyinReportSelectionsResponse);
 
   // Voice: press to start recording, release to start recognition, cancel discards the draft. Results are pushed via SessionEvents.
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
@@ -471,6 +474,35 @@ message PinyinResolveCancelRequest {
 message PinyinResolveCancelResponse {
   oneof outcome {
     google.protobuf.Empty result = 1; // succeeds even if there is no such request
+    ClientError error = 2;
+  }
+}
+
+// Decision 0054. Segments, cursor, selection and commit live in the frontend, so the Gateway cannot see what was picked in panel input. When a composition is committed (Enter, space, or the
+// window policy pushing the oldest segments out), the frontend reports each segment that the person picked or confirmed, in order. Segments that only carry the top candidate by default are not reported:
+// the same as the classic path, where only a pick is a decision. The Gateway turns each entry into one `PinyinDecision` (ingest.proto) with `from_segments` set, if export is on and the input box is not sensitive.
+// Nothing here is logged. Limits: at most 64 segments; `letters` 1 to 64 letters a to z; `text` 1 to 256 bytes; at most 10 `shown`. A request that breaks them is rejected as a whole with INVALID_REQUEST.
+message PinyinReportSelectionsRequest {
+  string session_id = 1;
+  repeated SelectedSegment segments = 2;
+}
+
+message SelectedSegment {
+  string letters = 1;                    // the segment's letters as resolved
+  string text = 2;                       // the candidate that was committed for it
+  uint32 consumed = 3;                   // letters of `letters` the candidate consumed (equals the length when it took the whole segment); 0 means the whole segment
+  uint32 rank = 4;                       // index of the chosen candidate in the segment's candidate list, starting from 0
+  repeated SegmentCandidate shown = 5;   // the first candidates of that list, by rank (including the chosen one when rank is within them)
+}
+
+message SegmentCandidate {
+  string text = 1;
+  uint32 consumed = 2;
+}
+
+message PinyinReportSelectionsResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
     ClientError error = 2;
   }
 }

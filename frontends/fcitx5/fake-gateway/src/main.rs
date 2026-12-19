@@ -374,6 +374,13 @@ impl ClientService for Svc {
         Err(Status::unimplemented("PinyinResolveCancel"))
     }
 
+    async fn pinyin_report_selections(
+        &self,
+        _r: Request<pb::PinyinReportSelectionsRequest>,
+    ) -> Result<Response<pb::PinyinReportSelectionsResponse>, Status> {
+        Err(Status::unimplemented("PinyinReportSelections"))
+    }
+
     async fn speech_press(
         &self,
         request: Request<pb::SpeechPressRequest>,

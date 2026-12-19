@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use pinshuo_proto::client::{self as pb, session_event, ChooseAction, LaneState, SpeechPhase};
-use pinshuo_proto::ingest::SpeechSelection;
+use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind, SpeechSelection};
 use pinshuo_proto::engine::{
     self as eng, speech_ack_response, speech_level_response, speech_poll_response,
     speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
@@ -32,6 +32,7 @@ use tokio::time::Instant;
 use crate::gateway::Link;
 use crate::BackendHandle;
 
+use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
@@ -71,6 +72,10 @@ pub(crate) struct Lane {
     pub text: String,
     /// Vocabulary score (the number of terms in the final text times the boost); only has a value after the final result. For sorting, see `speech_merge::group_scored`.
     pub score: u32,
+    /// Time from release until this lane's final answer (text, or "heard nothing") arrived. None until then, and for failed lanes. Exported (decision 0054).
+    pub answered: Option<Duration>,
+    /// The lane was marked failed because it had not answered before a time limit (the straggler wait or the overall final timeout), not because it reported an error. Exported (decision 0054).
+    pub timed_out: bool,
 }
 
 impl Lane {
@@ -81,6 +86,8 @@ impl Lane {
             state: LaneState::Failed,
             text: String::new(),
             score: 0,
+            answered: None,
+            timed_out: false,
         }
     }
 
@@ -116,8 +123,15 @@ pub(crate) struct LastChoice {
     /// Index in `items` of the lane that was finally selected at that time (confirmed by the person, or auto-selected by the countdown). When nothing was selected (cancelled, or replaced by a new speech), it is the lane of the auto-selected item.
     pub selected: u32,
     pub record: Vec<pb::EngineRecord>,
+    /// How long that utterance took (decision 0054); used by the exported decision when the card is confirmed or counts down.
+    pub timing: SpeechTiming,
     /// The seq of the decision event exported for this speech (decision 0049); `None` when export is off or nothing has been selected yet. A later correction event after reopening points to it.
     pub decision_seq: Option<u64>,
+}
+
+/// How long the most recent utterance took (decision 0054), kept with the saved choice; empty when there is none.
+fn last_choice_timing(core: &Core) -> SpeechTiming {
+    core.last_choice().as_ref().map(|last| last.timing.clone()).unwrap_or_default()
 }
 
 /// Each engine's own results from the most recent choice (engine id, text), for the exported decision event (decision 0049).
@@ -246,6 +260,8 @@ pub(crate) async fn press(
                     state: LaneState::Listening,
                     text: String::new(),
                     score: 0,
+                    answered: None,
+                    timed_out: false,
                 });
             }
             LanePress::Failed {
@@ -572,6 +588,7 @@ async fn lane_task(
                     lane.text = corrected.text;
                     lane.score = corrected.score;
                     lane.state = LaneState::Ready;
+                    lane.answered = timing.map(|(_, wait)| wait);
                     ready = true;
                     // This lane is done: record the audio duration and the wait after release, each engine recording its own (decision 0034).
                     if let Some((audio, wait)) = timing {
@@ -579,7 +596,8 @@ async fn lane_task(
                     }
                 }
                 Some(speech_poll_result::State::NoSpeech(_)) if !listening => {
-                    lane.state = LaneState::NoSpeech
+                    lane.state = LaneState::NoSpeech;
+                    lane.answered = timing.map(|(_, wait)| wait);
                 }
                 Some(speech_poll_result::State::NoSpeech(_))
                 | Some(speech_poll_result::State::Pending(_)) => {}
@@ -703,6 +721,7 @@ async fn timeout_task(core: Arc<Core>, session: Arc<Session>, gen: u64, deadline
     if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
         for lane in multi.lanes.iter_mut().filter(|lane| !lane.terminal()) {
             lane.state = LaneState::Failed;
+            lane.timed_out = true;
         }
     }
     emit_lanes(&mut st);
@@ -744,6 +763,45 @@ fn fuzzy_lanes(core: &Arc<Core>, st: &mut SessionState) -> bool {
     changed
 }
 
+/// How long this utterance has taken so far (decision 0054): the key held, the wait since release, and when each lane answered. Built only for export, from values the Gateway already keeps.
+/// Before release the wait is zero. For a single-engine segment (`multi` is None) the engine's answer time is the wait itself, filled in by the caller that knows the engine id.
+pub(super) fn speech_timing(seg: &Segment) -> SpeechTiming {
+    let (hold, wait) = seg.timing().unwrap_or_default();
+    let answered = seg
+        .multi
+        .as_ref()
+        .map(|multi| multi.lanes.iter().filter_map(|lane| Some((lane.id.clone(), lane.answered?))).collect())
+        .unwrap_or_default();
+    SpeechTiming { hold, wait, answered }
+}
+
+/// The engines of this multi-engine segment that had not answered yet (decision 0053): used when the user cancels while recognition is still running.
+/// Empty when the segment is not a multi-engine one.
+pub(super) fn pending_engines(st: &SessionState) -> Vec<String> {
+    st.speech
+        .as_ref()
+        .and_then(|seg| seg.multi.as_ref())
+        .map(|multi| multi.lanes.iter().filter(|lane| !lane.terminal()).map(|lane| lane.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The lanes that ended without text, and why (decision 0053): reported "heard nothing", failed, did not answer in time (decision 0054), or answered with blank text.
+fn lane_misses(lanes: &[Lane]) -> Vec<(String, EngineMissReason)> {
+    lanes
+        .iter()
+        .filter_map(|lane| {
+            let reason = match lane.state {
+                LaneState::NoSpeech => EngineMissReason::NoSpeech,
+                LaneState::Failed if lane.timed_out => EngineMissReason::Timeout,
+                LaneState::Failed => EngineMissReason::Failed,
+                LaneState::Ready if lane.text.trim().is_empty() => EngineMissReason::Empty,
+                _ => return None,
+            };
+            Some((lane.id.clone(), reason))
+        })
+        .collect()
+}
+
 /// After release, summarise once all lanes are terminal. Does nothing if they are not yet.
 async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, gen: u64) {
     if !is_current(st, gen) {
@@ -768,7 +826,8 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
     if fuzzy_lanes(core, st) {
         emit_lanes(st);
     }
-    let (order, results, any_no_speech, record) = {
+    let timing = st.speech.as_ref().map(speech_timing).unwrap_or_default();
+    let (order, results, any_no_speech, record, misses) = {
         let Some(multi) = st.speech.as_ref().and_then(|seg| seg.multi.as_ref()) else {
             return;
         };
@@ -785,11 +844,23 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             .lanes
             .iter()
             .any(|lane| matches!(lane.state, LaneState::NoSpeech | LaneState::Ready));
-        (order, results, heard_nothing, multi.record.clone())
+        // Export (decision 0053): the engines that gave no text, and why. Only built when export is on.
+        let misses = if core.export.is_some() { lane_misses(&multi.lanes) } else { Vec::new() };
+        (order, results, heard_nothing, multi.record.clone(), misses)
     };
     // Each engine's vote weight (selection-rate history; equal weights when there is no history) is used only to break ties and to compute the uncertainty (decision 0032).
     let weights = speech_align::weights_from_record(&order, &record);
     let items = speech_merge::group_scored(&results);
+    // Export (decision 0053): an utterance nobody could transcribe, or one that some engines missed. Recorded before the choice card; the card's own decision comes later.
+    let miss_kind = match (items.is_empty(), any_no_speech, misses.is_empty()) {
+        (true, true, _) => Some(SpeechMissKind::NoSpeech),
+        (true, false, _) => Some(SpeechMissKind::AllFailed),
+        (false, _, false) => Some(SpeechMissKind::Partial),
+        (false, _, true) => None,
+    };
+    if let Some(kind) = miss_kind {
+        super::decision_log::speech_miss(core, kind, &timing, || misses);
+    }
     // Only the counts are recorded, not the recognized text: when investigating "double-click had no comparison to reopen", check whether this segment left a choice card.
     if !items.is_empty() {
         // Save each engine's raw results (one entry per lane), whether the merged result is one item or several; when only one lane has a result there is nothing to compare, so clear the earlier one.
@@ -813,6 +884,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                     .and_then(|seg| seg.multi.as_ref())
                     .map(|multi| multi.record.clone())
                     .unwrap_or_default(),
+                timing: timing.clone(),
                 decision_seq: None,
             })
         } else {
@@ -832,7 +904,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let text = items[0].text.clone();
             // Export (decision 0049): when the lanes agree, merge and commit directly; when only one lane has a result there is no comparison, so it is recorded as a single engine.
             let selection = if results.len() >= 2 { SpeechSelection::AutoAgreed } else { SpeechSelection::SingleEngine };
-            super::decision_log::speech(core, selection, &text, &items[0].engine_ids, None, || {
+            super::decision_log::speech(core, selection, &text, &items[0].engine_ids, None, &timing, || {
                 results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect()
             });
             send_event(
@@ -932,7 +1004,8 @@ async fn countdown_task(
         }
         _ => return,
     };
-    super::decision_log::speech(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), || {
+    let timing = last_choice_timing(&core);
+    super::decision_log::speech(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), &timing, || {
         last_choice_lanes(&core)
     });
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
@@ -990,6 +1063,7 @@ pub(crate) async fn choose(
                 &text,
                 &picked.engine_ids,
                 Some(choice.shown_at.elapsed()),
+                &last_choice_timing(core),
                 || last_choice_lanes(core),
             );
             // The person confirmed an item: record whether each engine on this card was selected (counts only, not text). The file write goes to a blocking thread, and this does not wait for it.
@@ -1071,7 +1145,8 @@ async fn pick_lane(
     };
     let text = core.gateway.fuzzy_speech(&base, &peers).text;
     // Export (decision 0049): a lane was tapped while recognition was in progress; selected at once.
-    super::decision_log::speech(core, SpeechSelection::PickLane, &text, &[engine_id.to_string()], None, || {
+    let timing = st.speech.as_ref().map(speech_timing).unwrap_or_default();
+    super::decision_log::speech(core, SpeechSelection::PickLane, &text, &[engine_id.to_string()], None, &timing, || {
         multi
             .lanes
             .iter()

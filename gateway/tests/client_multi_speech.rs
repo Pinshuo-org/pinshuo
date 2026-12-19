@@ -2169,7 +2169,8 @@ mod export_rpc {
     use hyper_util::rt::TokioIo;
     use pinshuo_proto::ingest::export_service_client::ExportServiceClient;
     use pinshuo_proto::ingest::{
-        decision_event::Payload, pull_response, Correction, CorrectionKind, PullRequest, SpeechDecision, SpeechSelection,
+        decision_event::Payload, pull_response, Correction, CorrectionKind, EngineMissReason, PullRequest, SpeechDecision,
+        SpeechMiss, SpeechMissKind, SpeechSelection,
     };
     use tokio::net::UnixStream;
     use tower::service_fn;
@@ -2218,6 +2219,42 @@ mod export_rpc {
             assert!(Instant::now() < deadline, "no {count} speech decisions within {WAIT:?}, found {}", found.len());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// Pulls at least `count` speech-miss events (decision 0053), and returns every one found.
+    async fn miss_events(export: &mut ExportServiceClient<Channel>, count: usize) -> Vec<SpeechMiss> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let found = all_misses(export).await;
+            if found.len() >= count {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "no {count} speech-miss events within {WAIT:?}, found {}", found.len());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn all_misses(export: &mut ExportServiceClient<Channel>) -> Vec<SpeechMiss> {
+        let response = bounded(
+            "Pull",
+            export.pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 100, wait_ms: 0 }),
+        )
+        .await
+        .expect("transport should succeed")
+        .into_inner();
+        let Some(pull_response::Outcome::Result(result)) = response.outcome else { panic!("pull should succeed") };
+        result
+            .events
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                Some(Payload::SpeechMiss(m)) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn miss_pairs(miss: &SpeechMiss) -> Vec<(&str, i32)> {
+        miss.engines.iter().map(|e| (e.engine_id.as_str(), e.reason)).collect()
     }
 
     fn lane_pairs(decision: &SpeechDecision) -> Vec<(&str, &str)> {
@@ -2364,6 +2401,177 @@ mod export_rpc {
         assert_eq!(c.kind, CorrectionKind::Rechosen as i32);
         assert_eq!(c.target_seq, original_seq);
         assert_eq!((c.text.as_str(), c.chosen_engines.as_slice()), ("今天天空很坏", ["b".to_string()].as_slice()));
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_heard_nothing_is_recorded_as_a_partial_miss_next_to_the_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![
+                ("a", SpeechConfig { no_speech: true, ..speech("无") }, FakeHealth::Ready),
+                ("b", speech("另一路听到了"), FakeHealth::Ready),
+            ],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, "另一路听到了");
+
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses.len(), 1, "{misses:?}");
+        assert_eq!(misses[0].kind, SpeechMissKind::Partial as i32);
+        assert_eq!(miss_pairs(&misses[0]), [("a", EngineMissReason::NoSpeech as i32)]);
+        // The utterance itself still has its own decision, which lists only the engine that gave text.
+        let decisions = speech_events(&mut export, 1).await;
+        assert_eq!(lane_pairs(&decisions[0]), [("b", "另一路听到了")]);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn an_utterance_nobody_heard_is_recorded_with_every_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let silent = || SpeechConfig { no_speech: true, ..speech("无") };
+        let (mut rig, mut export) = rig_export(
+            vec![("a", silent(), FakeHealth::Ready), ("b", silent(), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        events
+            .until("NoSpeech", |event| match event {
+                session_event::Event::NoSpeech(_) => Some(()),
+                _ => None,
+            })
+            .await;
+
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses[0].kind, SpeechMissKind::NoSpeech as i32);
+        let no_speech = EngineMissReason::NoSpeech as i32;
+        assert_eq!(miss_pairs(&misses[0]), [("a", no_speech), ("b", no_speech)]);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_release_records_the_engines_that_had_not_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) =
+            rig_export(vec![("a", hung(), FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)], 0, dir.path()).await;
+        let session = open(&mut rig.client).await;
+        let _events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        cancel(&mut rig.client, &session).await;
+
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses[0].kind, SpeechMissKind::Cancelled as i32);
+        let pending = EngineMissReason::Pending as i32;
+        assert_eq!(miss_pairs(&misses[0]), [("a", pending), ("b", pending)]);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_the_key_is_still_held_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天气很好"), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        press_preferring(&mut rig.client, &session, &[]).await.expect("press");
+        cancel(&mut rig.client, &session).await;
+        events.ended().await;
+        // A complete utterance afterwards is a barrier: once its decision is there, an earlier miss event would be there too.
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, "今天天气很好");
+        let _ = speech_events(&mut export, 1).await;
+        assert!(all_misses(&mut export).await.is_empty(), "a change of mind before release is not a miss");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn the_key_and_every_engine_are_timed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天气很好"), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await; // holds the key for 150 ms
+        assert_eq!(events.final_text().await, "今天天气很好");
+        let d = &speech_events(&mut export, 1).await[0];
+        assert!((100..2000).contains(&d.hold_ms), "the key was held for about 150 ms: {}", d.hold_ms);
+        assert!(d.wait_ms > 0, "recognition takes at least one poll: {d:?}");
+        for lane in &d.lanes {
+            assert!(lane.answered_ms > 0 && lane.answered_ms <= d.wait_ms, "each engine answered before the summary: {d:?}");
+        }
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_never_answers_is_a_timeout_and_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) =
+            rig_export(vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)], 0, dir.path()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, "今天天气很好");
+
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses[0].kind, SpeechMissKind::Partial as i32);
+        assert_eq!(miss_pairs(&misses[0]), [("b", EngineMissReason::Timeout as i32)]);
+        assert!(misses[0].wait_ms >= 2500, "the Gateway waited for the final timeout (3 s in this rig): {}", misses[0].wait_ms);
+        let d = &speech_events(&mut export, 1).await[0];
+        assert_eq!(lane_pairs(d), [("a", "今天天气很好")]);
+        assert!(d.lanes[0].answered_ms > 0, "{d:?}");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_release_records_how_long_the_person_waited() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(vec![("a", hung(), FakeHealth::Ready)], 0, dir.path()).await;
+        let session = open(&mut rig.client).await;
+        let _events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel(&mut rig.client, &session).await;
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses[0].kind, SpeechMissKind::Cancelled as i32);
+        assert!((100..2000).contains(&misses[0].hold_ms), "{misses:?}");
+        assert!(misses[0].wait_ms >= 150, "waited at least the 200 ms sleep: {misses:?}");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_single_speech_engine_that_heard_nothing_is_recorded_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) =
+            rig_export(vec![("only", SpeechConfig { no_speech: true, ..speech("无") }, FakeHealth::Ready)], 0, dir.path()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        events
+            .until("NoSpeech", |event| match event {
+                session_event::Event::NoSpeech(_) => Some(()),
+                _ => None,
+            })
+            .await;
+        let misses = miss_events(&mut export, 1).await;
+        assert_eq!(misses[0].kind, SpeechMissKind::NoSpeech as i32);
+        assert_eq!(miss_pairs(&misses[0]), [("only", EngineMissReason::NoSpeech as i32)]);
         rig.finish().await;
     }
 }

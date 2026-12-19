@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { loadSnapshot, type Counts, type Snapshot } from "./api";
 import { BarChart, type Series } from "./BarChart";
 import { formatCount, formatRate, formatSeconds, formatTime, isActive } from "./format";
+import { Distribution } from "./Distribution";
+import { HourlyPage, PinyinQualityPage, SpeechComparePage } from "./Reports";
 import { VocabularySection } from "./VocabularySection";
 import { AppSidebar } from "./AppSidebar";
 import { hrefOf, isLeafGroup, type NavPage } from "./nav";
@@ -180,6 +182,27 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <DailyTable days={days} />
+          <Footer status={status} />
+        </>
+      );
+    case "stats-hourly":
+      return (
+        <>
+          <HourlyPage days={summary.days} decisions={status.decisions} />
+          <Footer status={status} />
+        </>
+      );
+    case "quality-pinyin":
+      return (
+        <>
+          <PinyinQualityPage days={summary.days} decisions={status.decisions} />
+          <Footer status={status} />
+        </>
+      );
+    case "quality-speech":
+      return (
+        <>
+          <SpeechComparePage days={summary.days} decisions={status.decisions} />
           <Footer status={status} />
         </>
       );
@@ -399,52 +422,6 @@ function TextTile(props: {
       </div>
       <div className="tile-value">{props.value}</div>
       <div className="tile-note">{props.note}</div>
-    </div>
-  );
-}
-
-function Distribution({
-  title,
-  tone,
-  badge,
-  counts,
-  empty,
-}: {
-  title: string;
-  tone: "cobalt" | "tangerine" | "mint";
-  badge: string;
-  counts: Record<string, number>;
-  empty: string;
-}) {
-  const rows = Object.entries(counts)
-    .filter(([, n]) => n > 0)
-    .sort((a, b) => b[1] - a[1]);
-  const max = rows[0]?.[1] ?? 1;
-  const total = rows.reduce((acc, [, n]) => acc + n, 0);
-  return (
-    <div className={`dist dist--${tone} tone-${tone}`}>
-      <div className="dist-head">
-        <h2>{title}</h2>
-        <span className="lab-badge">{badge}</span>
-      </div>
-      {rows.length === 0 ? (
-        <p className="muted">{empty}</p>
-      ) : (
-        <ul>
-          {rows.map(([name, n]) => (
-            <li key={name}>
-              <span className="dist-name">{name}</span>
-              <span className="dist-bar" aria-hidden="true">
-                <i style={{ width: `${(n / max) * 100}%` }} />
-              </span>
-              <span className="dist-n">
-                {formatCount(n)}
-                <span className="dist-pct">{total > 0 ? `${Math.round((n / total) * 100)}%` : ""}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

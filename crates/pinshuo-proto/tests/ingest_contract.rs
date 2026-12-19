@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use pinshuo_proto::ingest::{CorrectionKind, ExportErrorCode, SpeechSelection};
+use pinshuo_proto::ingest::{CorrectionKind, EngineMissReason, ExportErrorCode, SpeechMissKind, SpeechSelection};
 use pinshuo_proto::FILE_DESCRIPTOR_SET;
 use prost::Message;
 use prost_types::{field_descriptor_proto, FileDescriptorProto, FileDescriptorSet};
@@ -37,6 +37,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("pinyin", 10, "PinyinDecision"),
             ("speech", 11, "SpeechDecision"),
             ("correction", 12, "Correction"),
+            ("speech_miss", 13, "SpeechMiss"),
         ],
     ),
     (
@@ -50,6 +51,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("from_personal_lexicon", 6, "bool"),
             ("shown", 7, "repeated PinyinCandidate"),
             ("backends_total", 8, "uint32"),
+            ("from_segments", 9, "bool"),
         ],
     ),
     (
@@ -64,9 +66,13 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("chosen_engines", 3, "repeated string"),
             ("selection", 4, "SpeechSelection"),
             ("deliberation_ms", 5, "uint32"),
+            ("hold_ms", 6, "uint32"),
+            ("wait_ms", 7, "uint32"),
         ],
     ),
-    ("SpeechLane", &[("engine_id", 1, "string"), ("text", 2, "string")]),
+    ("SpeechLane", &[("engine_id", 1, "string"), ("text", 2, "string"), ("answered_ms", 3, "uint32")]),
+    ("SpeechMiss", &[("kind", 1, "SpeechMissKind"), ("engines", 2, "repeated EngineMiss"), ("hold_ms", 3, "uint32"), ("wait_ms", 4, "uint32")]),
+    ("EngineMiss", &[("engine_id", 1, "string"), ("reason", 2, "EngineMissReason")]),
     (
         "Correction",
         &[
@@ -163,4 +169,20 @@ fn enum_values_keep_their_numbers() {
     assert_eq!(CorrectionKind::Unspecified as i32, 0);
     assert_eq!(CorrectionKind::UndoneByBackspace as i32, 1);
     assert_eq!(CorrectionKind::Rechosen as i32, 2);
+}
+
+#[test]
+fn speech_miss_enum_values_keep_their_numbers() {
+    assert_eq!(SpeechMissKind::Unspecified as i32, 0);
+    assert_eq!(SpeechMissKind::NoSpeech as i32, 1);
+    assert_eq!(SpeechMissKind::AllFailed as i32, 2);
+    assert_eq!(SpeechMissKind::Cancelled as i32, 3);
+    assert_eq!(SpeechMissKind::Partial as i32, 4);
+
+    assert_eq!(EngineMissReason::Unspecified as i32, 0);
+    assert_eq!(EngineMissReason::NoSpeech as i32, 1);
+    assert_eq!(EngineMissReason::Failed as i32, 2);
+    assert_eq!(EngineMissReason::Empty as i32, 3);
+    assert_eq!(EngineMissReason::Pending as i32, 4);
+    assert_eq!(EngineMissReason::Timeout as i32, 5);
 }

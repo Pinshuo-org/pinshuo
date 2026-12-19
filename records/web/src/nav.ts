@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Activity, BookA, Boxes, ChartColumn, LayoutDashboard, Mic, Radar, ScanText, Table2, Keyboard, Workflow } from "lucide-react";
+import { Activity, BookA, Boxes, ChartColumn, Clock, Gauge, LayoutDashboard, Mic, Radar, Scale, ScanText, Table2, Keyboard, Workflow } from "lucide-react";
 import type { LangFilter } from "./api";
 
 /**
@@ -12,6 +12,9 @@ export type PageId =
   | "stats-output"
   | "stats-input"
   | "stats-daily"
+  | "stats-hourly"
+  | "quality-pinyin"
+  | "quality-speech"
   | "engines-pinyin"
   | "engines-speech"
   | "engines-selection"
@@ -54,6 +57,16 @@ export const NAV: NavGroup[] = [
       { id: "stats-output", title: "Daily output", path: "/stats/output", icon: ScanText, usesRange: true },
       { id: "stats-input", title: "Daily input", path: "/stats/input", icon: Keyboard, usesRange: true },
       { id: "stats-daily", title: "Daily breakdown", path: "/stats/daily", icon: Table2, usesRange: true },
+      { id: "stats-hourly", title: "Hour of the day", path: "/stats/hourly", icon: Clock, usesRange: true },
+    ],
+  },
+  {
+    id: "quality",
+    title: "Quality and comparison",
+    icon: Gauge,
+    pages: [
+      { id: "quality-pinyin", title: "Pinyin quality", path: "/quality/pinyin", icon: Gauge, usesRange: true },
+      { id: "quality-speech", title: "Speech engine comparison", path: "/quality/speech", icon: Scale, usesRange: true },
     ],
   },
   {

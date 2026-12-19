@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pinshuo_proto::client::{
     self as pb, client_service_server::ClientService, close_session_response,
     open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
-    pinyin_resolve_cancel_response, pinyin_resolve_response, pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
+    pinyin_report_selections_response, pinyin_resolve_cancel_response, pinyin_resolve_response, pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
     PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
@@ -265,6 +265,24 @@ impl ClientService for ClientServiceImpl {
             Err(failure) => pinyin_resolve_cancel_response::Outcome::Error(failure.to_proto()),
         };
         Ok(Response::new(pb::PinyinResolveCancelResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn pinyin_report_selections(
+        &self,
+        request: Request<pb::PinyinReportSelectionsRequest>,
+    ) -> Result<Response<pb::PinyinReportSelectionsResponse>, Status> {
+        let req = request.into_inner();
+        let outcome = match self.session(&req.session_id) {
+            Ok(session) => pinyin_segments::report_selections(&self.core, &session, &req.segments).await,
+            Err(failure) => Err(failure),
+        };
+        let outcome = match outcome {
+            Ok(()) => pinyin_report_selections_response::Outcome::Result(()),
+            Err(failure) => pinyin_report_selections_response::Outcome::Error(failure.to_proto()),
+        };
+        Ok(Response::new(pb::PinyinReportSelectionsResponse {
             outcome: Some(outcome),
         }))
     }

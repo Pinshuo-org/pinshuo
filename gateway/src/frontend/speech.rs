@@ -46,6 +46,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
+use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind};
 use pinshuo_proto::engine::{
     self as eng, speech_ack_response, speech_cancel_response, speech_level_response,
     speech_poll_response, speech_poll_result, speech_press_response, speech_release_response,
@@ -56,6 +57,7 @@ use crate::audio::{AudioConfig, SegmentAudio};
 use crate::gateway::Link;
 use crate::{BackendHandle, CallError, Capability};
 
+use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
@@ -308,9 +310,50 @@ pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
     let mut st = pinyin::live(core, session).await?;
     st.reopened = None; // Esc pressed on the reopened choice card
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
+        record_cancelled(core, &st);
         end_segment(core, session, &mut st, gen, None).await;
     }
     Ok(())
+}
+
+/// The id of the single speech engine (empty when there is none). Only used for export events.
+fn single_engine_id(core: &Core) -> String {
+    core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default()
+}
+
+/// Export (decision 0053): the single speech engine heard nothing or failed. Does nothing when export is off.
+fn record_single_miss(core: &Core, st: &SessionState, kind: SpeechMissKind, reason: EngineMissReason) {
+    if core.export.is_some() {
+        let timing = segment_timing(st.speech.as_ref(), None);
+        super::decision_log::speech_miss(core, kind, &timing, || vec![(single_engine_id(core), reason)]);
+    }
+}
+
+/// How long a single-engine utterance has taken (decision 0054): the key held and the wait since release. With an engine id, that engine's answer time is the same wait.
+/// Zero when there is no segment or it has not been released.
+fn segment_timing(seg: Option<&Segment>, engine: Option<&str>) -> SpeechTiming {
+    let (hold, wait) = seg.and_then(Segment::timing).unwrap_or_default();
+    let answered = engine.map(|id| vec![(id.to_string(), wait)]).unwrap_or_default();
+    SpeechTiming { hold, wait, answered }
+}
+
+/// Export (decision 0053): the user cancelled after releasing the key, while recognition was still running. Cancelling while the key is still held, or on the choice card, records nothing.
+fn record_cancelled(core: &Core, st: &SessionState) {
+    if core.export.is_none() || !matches!(st.speech.as_ref().map(|seg| seg.phase), Some(Phase::Recognizing)) {
+        return;
+    }
+    let timing = match st.speech.as_ref() {
+        Some(seg) if seg.multi.is_some() => super::speech_multi::speech_timing(seg),
+        seg => segment_timing(seg, None),
+    };
+    super::decision_log::speech_miss(core, SpeechMissKind::Cancelled, &timing, || {
+        let pending = if st.speech.as_ref().is_some_and(|seg| seg.multi.is_some()) {
+            super::speech_multi::pending_engines(st)
+        } else {
+            vec![single_engine_id(core)]
+        };
+        pending.into_iter().map(|id| (id, EngineMissReason::Pending)).collect()
+    });
 }
 
 /// The current connection of the speech segment, used by [`sync_link`]: a single-backend segment looks at its own backend; otherwise at the current route.
@@ -424,6 +467,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
         let result = match reply.outcome {
             Some(speech_poll_response::Outcome::Result(result)) => result,
             Some(speech_poll_response::Outcome::Error(error)) => {
+                record_single_miss(&core, &st, SpeechMissKind::AllFailed, EngineMissReason::Failed);
                 end_segment(
                     &core,
                     &session,
@@ -435,6 +479,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 return;
             }
             None => {
+                record_single_miss(&core, &st, SpeechMissKind::AllFailed, EngineMissReason::Failed);
                 end_segment(
                     &core,
                     &session,
@@ -477,7 +522,8 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 if core.export.is_some() {
                     let engine = core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default();
                     let selection = pinshuo_proto::ingest::SpeechSelection::SingleEngine;
-                    super::decision_log::speech(&core, selection, &text, &[engine.clone()], None, || {
+                    let timing = segment_timing(st.speech.as_ref().filter(|seg| seg.gen == gen), Some(&engine));
+                    super::decision_log::speech(&core, selection, &text, std::slice::from_ref(&engine), None, &timing, || {
                         vec![(engine.clone(), fin.text.clone())]
                     });
                 }
@@ -494,6 +540,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 return;
             }
             Some(speech_poll_result::State::NoSpeech(_)) => {
+                record_single_miss(&core, &st, SpeechMissKind::NoSpeech, EngineMissReason::NoSpeech);
                 // Push no_speech first, then end the segment through cleanup (cleanup cancels; if the backend has already ended the session, the reply is session-not-found, which likewise counts as released).
                 send_event(&st, session_event::Event::NoSpeech(pb::SpeechNoSpeech {}));
                 end_segment(&core, &session, &mut st, gen, None).await;

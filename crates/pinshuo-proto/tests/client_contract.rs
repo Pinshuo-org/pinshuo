@@ -20,7 +20,7 @@ use pinshuo_proto::client::{
     GetCapabilitiesRequest, GetCapabilitiesResponse, HostLocation, HostingMode, KeyEvent, Modifiers, OpenSessionRequest,
     OpenSessionResponse, OpenSessionResult, PinyinEvent, PinyinEventsRequest, PinyinKeyRequest, PinyinKeyResponse, PinyinOutcome,
     PinyinPageRequest, PinyinPageResponse, PinyinResetRequest, PinyinResetResponse, PinyinResolveCancelRequest,
-    PinyinResolveCancelResponse, PinyinResolveRequest, PinyinResolveResponse, PinyinResult,
+    PinyinReportSelectionsRequest, PinyinReportSelectionsResponse, PinyinResolveCancelResponse, PinyinResolveRequest, PinyinResolveResponse, PinyinResult,
     PinyinSelectRequest, PinyinSelectResponse, ServiceState, SessionEvent, SessionEventsRequest,
     SpeechCancelRequest, SpeechCancelResponse, SpeechDraft, SpeechFinal, SpeechPhase,
     SpeechPressRequest, SpeechPressResponse, SpeechReleaseRequest, SpeechReleaseResponse,
@@ -57,6 +57,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("PinyinReset", "PinyinResetRequest", "PinyinResetResponse"),
     ("PinyinResolve", "PinyinResolveRequest", "PinyinResolveResponse"),
     ("PinyinResolveCancel", "PinyinResolveCancelRequest", "PinyinResolveCancelResponse"),
+    ("PinyinReportSelections", "PinyinReportSelectionsRequest", "PinyinReportSelectionsResponse"),
     ("SpeechPress", "SpeechPressRequest", "SpeechPressResponse"),
     ("SpeechRelease", "SpeechReleaseRequest", "SpeechReleaseResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
@@ -97,6 +98,10 @@ const FROZEN_MESSAGES: &[&str] = &[
     "PinyinResolveResponse",
     "PinyinResolveCancelRequest",
     "PinyinResolveCancelResponse",
+    "PinyinReportSelectionsRequest",
+    "PinyinReportSelectionsResponse",
+    "SelectedSegment",
+    "SegmentCandidate",
     "PinyinSegmentResolved",
     "SpeechPressRequest",
     "SpeechPressResponse",
@@ -196,6 +201,17 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinResolveCancelRequest", "revision", 3, "uint64"),
     ("PinyinResolveCancelResponse", "result", 1, "Empty"),
     ("PinyinResolveCancelResponse", "error", 2, "ClientError"),
+    ("PinyinReportSelectionsRequest", "session_id", 1, "string"),
+    ("PinyinReportSelectionsRequest", "segments", 2, "repeated SelectedSegment"),
+    ("SelectedSegment", "letters", 1, "string"),
+    ("SelectedSegment", "text", 2, "string"),
+    ("SelectedSegment", "consumed", 3, "uint32"),
+    ("SelectedSegment", "rank", 4, "uint32"),
+    ("SelectedSegment", "shown", 5, "repeated SegmentCandidate"),
+    ("SegmentCandidate", "text", 1, "string"),
+    ("SegmentCandidate", "consumed", 2, "uint32"),
+    ("PinyinReportSelectionsResponse", "result", 1, "Empty"),
+    ("PinyinReportSelectionsResponse", "error", 2, "ClientError"),
     ("PinyinSegmentResolved", "segment_id", 1, "uint64"),
     ("PinyinSegmentResolved", "revision", 2, "uint64"),
     ("PinyinSegmentResolved", "snapshot", 3, "uint64"),
@@ -809,6 +825,13 @@ impl ClientService for FakeGateway {
         _request: Request<PinyinResolveCancelRequest>,
     ) -> Result<Response<PinyinResolveCancelResponse>, Status> {
         Err(Status::unimplemented("the round-trip test does not call PinyinResolveCancel"))
+    }
+
+    async fn pinyin_report_selections(
+        &self,
+        _request: Request<PinyinReportSelectionsRequest>,
+    ) -> Result<Response<PinyinReportSelectionsResponse>, Status> {
+        Err(Status::unimplemented("the round-trip test does not call PinyinReportSelections"))
     }
 
     async fn speech_press(

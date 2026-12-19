@@ -87,6 +87,7 @@ message DecisionEvent {
     PinyinDecision pinyin = 10;
     SpeechDecision speech = 11;
     Correction correction = 12;
+    SpeechMiss speech_miss = 13;  // Decision 0053: speech that produced no committed text, or in which some engines gave none
   }
 }
 
@@ -100,6 +101,10 @@ message PinyinDecision {
   bool from_personal_lexicon = 6; // This candidate was supplemented or rewritten from the Gateway's personal lexicon
   repeated PinyinCandidate shown = 7;  // The first several items in the candidate list at selection time (including the selected one), by rank
   uint32 backends_total = 8;      // Number of pinyin backends that took part in this merge
+  // Decision 0054: true when the frontend reported this selection (panel input: segmentation and selection live in the frontend, `PinyinReportSelections`).
+  // Then `sources` is empty, `from_personal_lexicon` is false and `backends_total` is 0, because the Gateway never saw the merged list; they mean "unknown", not "none".
+  // `letters` is the letters of that one segment, `consumed` and `rank` are as the frontend showed them (rank counts the segment's own candidate list), and `shown` has the first items of it (without sources).
+  bool from_segments = 9;
 }
 
 message PinyinCandidate {
@@ -117,11 +122,18 @@ message SpeechDecision {
   SpeechSelection selection = 4;
   // Milliseconds from the choice card appearing to the person's confirmation; 0 if not confirmed by a person.
   uint32 deliberation_ms = 5;
+  // Decision 0054. Milliseconds the record key was held (press accepted to release), about the length of the audio; 0 when not known.
+  uint32 hold_ms = 6;
+  // Decision 0054. Milliseconds from release until the Gateway had what it needed to go on: the moment every engine had finished (multi-engine), or the engine's answer (single engine),
+  // or the tap that picked a lane early. 0 when not known.
+  uint32 wait_ms = 7;
 }
 
 message SpeechLane {
   string engine_id = 1;
   string text = 2;
+  // Decision 0054. Milliseconds from release until this engine's final text arrived; 0 when not known.
+  uint32 answered_ms = 3;
 }
 
 enum SpeechSelection {
@@ -149,4 +161,39 @@ enum CorrectionKind {
   // Voice: the user reopened the previous choice card and confirmed an item (`SpeechReopenChoice`). text is the text after re-choosing,
   // it replaces the text committed by the decision at target_seq; when the choice is the same as before, it is also recorded, so downstream knows this choice was reviewed by a person.
   CORRECTION_KIND_RECHOSEN = 2;
+}
+
+// Speech that did not (fully) produce text, decision 0053. A SpeechDecision only lists the engines that gave text, so without this event an engine that stayed silent
+// or failed cannot be told apart from an engine that was never asked. Only categories and engine ids; no text and no audio.
+// One event per utterance at most. It is recorded when the lanes of a multi-engine utterance have all finished (before the choice card, if any), when the single speech engine
+// heard nothing or failed, and when the user cancels after releasing the key (while recognition was still running). Cancelling while still holding the key records nothing.
+message SpeechMiss {
+  SpeechMissKind kind = 1;
+  // The engines that gave no text. For CANCELLED these are the engines that had not answered yet (reason PENDING).
+  repeated EngineMiss engines = 2;
+  // Decision 0054. Same meaning as in SpeechDecision; `wait_ms` is until the miss was recorded (for CANCELLED, how long the person waited before giving up). 0 when not known.
+  uint32 hold_ms = 3;
+  uint32 wait_ms = 4;
+}
+
+enum SpeechMissKind {
+  SPEECH_MISS_KIND_UNSPECIFIED = 0;
+  SPEECH_MISS_KIND_NO_SPEECH = 1;  // No engine produced text and at least one reported that it heard nothing
+  SPEECH_MISS_KIND_ALL_FAILED = 2; // No engine produced text and none reported "heard nothing": errors or timeouts
+  SPEECH_MISS_KIND_CANCELLED = 3;  // The user cancelled after release, before the final result
+  SPEECH_MISS_KIND_PARTIAL = 4;    // Some engines produced text; the engines listed did not (the utterance itself has a SpeechDecision)
+}
+
+message EngineMiss {
+  string engine_id = 1;
+  EngineMissReason reason = 2;
+}
+
+enum EngineMissReason {
+  ENGINE_MISS_REASON_UNSPECIFIED = 0;
+  ENGINE_MISS_REASON_NO_SPEECH = 1;  // The engine reported that it heard nothing
+  ENGINE_MISS_REASON_FAILED = 2;     // Error or lost connection (since decision 0054 a missing answer in time is TIMEOUT)
+  ENGINE_MISS_REASON_EMPTY = 3;      // A result arrived but it had no text (for example only punctuation)
+  ENGINE_MISS_REASON_PENDING = 4;    // Still recognising when the user cancelled
+  ENGINE_MISS_REASON_TIMEOUT = 5;    // Decision 0054: did not answer before the Gateway's time limit (the straggler wait or the overall final timeout)
 }

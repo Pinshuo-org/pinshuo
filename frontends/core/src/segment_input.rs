@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use crate::pinyin::PinyinHost;
 use crate::segments::{
-    CommitPolicy, Effect, Resolution, SegmentId, SegmentState, SegmentedComposition, SegmentedView,
+    CommitPolicy, Effect, Resolution, SegmentId, SegmentReport, SegmentState, SegmentedComposition, SegmentedView,
     PAGE_SIZE,
 };
 use crate::types::{CandidatePageView, PinyinView, SegmentChip};
@@ -55,6 +55,8 @@ pub trait SegmentResolver {
     fn resolve(&self, id: SegmentId, revision: u64, letters: &str, supersedes: Option<u64>);
     /// The segment is gone; its request that has not come back does not need to be waited for.
     fn cancel(&self, id: SegmentId, revision: u64);
+    /// The segments the person picked, committed just now (decision 0054). Fire and forget: it must not block, and a failure changes nothing. The default does nothing.
+    fn report(&self, _segments: Vec<SegmentReport>) {}
 }
 
 pub struct SegmentedInput {
@@ -284,6 +286,10 @@ impl SegmentedInput {
             .borrow_mut()
             .drain_committable(self.policy.get());
         self.run(drained);
+        let picked = self.composition.borrow_mut().take_reports();
+        if !picked.is_empty() {
+            self.resolver.report(picked);
+        }
         self.render();
     }
 
