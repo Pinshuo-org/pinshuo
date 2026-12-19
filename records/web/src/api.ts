@@ -226,3 +226,41 @@ export const loadSpeechReport = (days: number, signal: AbortSignal) =>
   getJson<SpeechReport>(`/api/stats/speech?${windowQuery(days)}`, signal);
 export const loadHourly = (days: number, signal: AbortSignal) =>
   getJson<Hourly>(`/api/stats/hourly?${windowQuery(days)}`, signal);
+
+// ---- Utterances (decision 0058). Matches records/src/utterances.rs. The API that carries text and sound. ----
+
+export interface UtteranceLane {
+  engine: string;
+  text: string;
+  answered_ms: number;
+}
+
+export interface Utterance {
+  /** `yyyymmddThhmmssZ-xxxxxxxx`: also the audio file's name. */
+  id: string;
+  time_ms: number;
+  /** `speech`: a decision was made; `miss`: no text came out, or only some engines gave any. */
+  kind: "speech" | "miss";
+  selection: string | null;
+  text: string;
+  chosen_engines: string[];
+  lanes: UtteranceLane[];
+  hold_ms: number;
+  wait_ms: number;
+  undone: boolean;
+  rechosen: boolean;
+  miss_kind: string | null;
+  miss_engines: Array<{ engine: string; reason: string }>;
+  /** Null when the file is gone (pruned, cleared) or was never written. */
+  audio: { bytes: number; duration_ms: number | null } | null;
+}
+
+export type UtterancePage =
+  | { enabled: false }
+  | { enabled: true; total: number; with_audio: number; audio_bytes: number; items: Utterance[] };
+
+export function loadUtterances(params: { limit: number; offset: number; signal: AbortSignal }): Promise<UtterancePage> {
+  return getJson<UtterancePage>(`/api/utterances?limit=${params.limit}&offset=${params.offset}`, params.signal);
+}
+
+export const utteranceAudioUrl = (id: string): string => `/api/utterances/${id}/audio`;

@@ -12,6 +12,7 @@ import { AppSidebar } from "./AppSidebar";
 import { hrefOf, isLeafGroup, type NavPage } from "./nav";
 import { ArrowLeft } from "lucide-react";
 import { MORPH_NAME, useHashRoute, type Navigate } from "./useHashRoute";
+import { UtterancesPage } from "./UtterancesPage";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -169,7 +170,7 @@ function PageView({ page, data, navigate }: { page: NavPage; data: Snapshot; nav
   const { t, rich } = useI18n();
   const { days, summary, status } = data;
   // The data status page must stay viewable even with no data: that is when the user needs to find out why.
-  if (status.decisions === 0 && page.id !== "status") {
+  if (status.decisions === 0 && page.id !== "status" && page.id !== "utterances") {
     return (
       <p className="notice">
         <InfoIcon />
@@ -278,6 +279,8 @@ function PageView({ page, data, navigate }: { page: NavPage; data: Snapshot; nav
     case "vocab-en":
       // Remount when switching language pages, so the filter returns to that page's initial language.
       return <VocabularySection key={page.id} decisions={status.decisions} initialLang={page.lang ?? "all"} />;
+    case "utterances":
+      return <UtterancesPage />;
     case "status":
       return <Footer status={status} />;
   }

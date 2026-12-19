@@ -971,3 +971,94 @@ footer {
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
 }
+
+/* Utterances (decision 0058) */
+.utt-section {
+  display: grid;
+  gap: 12px;
+}
+
+.utt-head h2 {
+  margin: 0 0 4px;
+}
+
+.utt-head .muted {
+  margin: 0 0 2px;
+}
+
+.utt-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.utt-row {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.utt-row.utt-miss {
+  background: var(--surface-alt);
+}
+
+.utt-row p {
+  margin: 0;
+}
+
+.utt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.84rem;
+}
+
+.utt-text {
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.utt-row audio {
+  width: 100%;
+  max-width: 420px;
+}
+
+.utt-row summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.utt-lanes {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.utt-lanes li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 0.9rem;
+}
+
+.utt-lanes strong {
+  min-width: 6.5em;
+}
+
+.utt-lanes em {
+  font-style: normal;
+  color: var(--muted);
+}
+
+.utt-chosen span {
+  font-weight: 600;
+}

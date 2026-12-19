@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Activity, BookA, Boxes, ChartColumn, Clock, Gauge, LayoutDashboard, Mic, Radar, Scale, ScanText, Table2, Keyboard, Workflow } from "lucide-react";
+import { Activity, AudioLines, BookA, Boxes, ChartColumn, Clock, Gauge, LayoutDashboard, Mic, Radar, Scale, ScanText, Table2, Keyboard, Workflow } from "lucide-react";
 import type { LangFilter } from "./api";
 import type { MessageKey } from "./i18n";
 
@@ -22,6 +22,7 @@ export type PageId =
   | "vocab-all"
   | "vocab-zh"
   | "vocab-en"
+  | "utterances"
   | "status";
 
 export type NavPage = {
@@ -90,6 +91,12 @@ export const NAV: NavGroup[] = [
       { id: "vocab-zh", titleKey: "nav.vocab.zh", path: "/vocabulary/zh", icon: BookA, lang: "zh", usesRange: false },
       { id: "vocab-en", titleKey: "nav.vocab.en", path: "/vocabulary/en", icon: BookA, lang: "en", usesRange: false },
     ],
+  },
+  {
+    id: "utterances",
+    titleKey: "nav.utterances",
+    icon: AudioLines,
+    pages: [{ id: "utterances", titleKey: "nav.utterances", path: "/utterances", icon: AudioLines, usesRange: false }],
   },
   {
     id: "status",
