@@ -51,6 +51,14 @@ The frontend itself keeps the segments, cursor and selection; the Gateway only a
 
 The Gateway queues work per backend and runs only one task at a time; secondary backends are time-limited by `pinyin_segment_deadline_ms`, and those that keep falling behind are evicted from the queue (`pinyin_evict_*`, see `deploy/gateway.example.toml`). Logs contain no pinyin or candidate text.
 
+## Reporting picked segments (`PinyinReportSelections`, decision 0054)
+
+When a segmented composition is committed, the frontend reports the segments the person picked or confirmed, so the Gateway can record them as decisions (only when decision export is on and the session is not `no_learn`; otherwise they are dropped).
+
+- `PinyinReportSelections(session_id, segments)`; each `SelectedSegment` has `letters` (a to z, 1 to 64), the chosen `text` (1 to 256 bytes), `consumed`, the `rank` in the list that was shown, and up to 10 candidates `shown`. At most 64 segments. A request that breaks a limit is rejected whole with `INVALID_REQUEST`.
+- Fire-and-forget: send once, do not retry, never wait for it before going on. A segment closed with space only, Esc, and raw commit are not reported.
+- The reply is `Empty`, or `ClientError` (an unknown or closed session is `UNKNOWN_SESSION`). The text is used for the event only; it is never logged and the records API never returns it.
+
 ## Selection rate records (`EngineRecord`)
 
 With a multi-engine configuration, `SpeechLanes.record` (field 2) and `SpeechChoice.record` (field 8) carry, for each engine, how often its text was picked by a person on the choice card over the last 90 days,

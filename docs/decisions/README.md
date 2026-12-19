@@ -55,3 +55,5 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0050](0050-records-center.md) | Records centre: reads the collector's event files, counts input and output by day, and serves an API and a statistics page |
 | [0051](0051-scheduled-engine-restart.md) | Scheduled engine restart: a supervisor in the container runs as PID 1, and the Gateway sends restart commands at fixed times set by the user |
 | [0052](0052-backend-login-state.md) | Backend login state: a backend reports "login required" through the health check; logging in itself stays outside the protocol |
+| [0053](0053-quality-and-engine-comparison.md) | Quality and engine comparison in the records centre, and recording speech that produced no text |
+| [0054](0054-segment-reports-and-timing.md) | Pinyin panel selections reported by the frontend, timeouts told from failures, and key/wait/engine timing in speech events |

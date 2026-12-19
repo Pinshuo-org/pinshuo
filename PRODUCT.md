@@ -22,13 +22,13 @@ Turn the per-day decision events (`events-YYYY-MM-DD.jsonl`) that `tools/pinshuo
 
 ## Operating Context
 
-- **How it runs**: a Rust (axum) service hosts the static assets of `records/web` and provides a read-only HTTP API (`/api/health`, `/api/status`, `/api/stats/daily`, `/api/stats/summary`), refreshing automatically every 30 seconds. Behind a local reverse proxy (such as `https://pinshuo.n.pro`), it can be installed as a standalone PWA.
+- **How it runs**: a Rust (axum) service hosts the static assets of `records/web` and provides a read-only HTTP API (`/api/health`, `/api/status`, `/api/stats/daily`, `/api/stats/summary`, `/api/stats/quality`, `/api/stats/speech`, `/api/stats/hourly`, `/api/stats/vocabulary`), refreshing automatically every 30 seconds. Behind a local reverse proxy (such as `https://pinshuo.n.pro`), it can be installed as a standalone PWA.
 - **Time and day boundary**: collected files are split by UTC date; the frontend sends the browser's timezone offset (`tz_offset_minutes`), so that "today" and per-day statistics match the user's timezone.
 - **Offline and cache policy**: `/api/*` always goes to the network and is never cached (to avoid stale numbers misleading the user); the page shell and hashed static assets support a PWA offline shell hint.
 
 ## Capabilities and Constraints
 
-- **Statistics scope and definitions**: quick switching between `7 / 30 / 90` days (the API window limit is 366 days); distinguishes pinyin input letter count (`input_letters`), voice segment count (`speech_segments`) and output character count committed to the application (`output_chars`); reports the pinyin first-candidate hit rate, undo count, manual confirmation time, the distribution of pinyin candidate source backends, and the distribution of voice engines and selection methods.
+- **Statistics scope and definitions**: quick switching between `7 / 30 / 90` days (the API window limit is 366 days); distinguishes pinyin input letter count (`input_letters`), voice segment count (`speech_segments`) and output character count committed to the application (`output_chars`); reports the pinyin first-candidate hit rate, undo count, manual confirmation time, the distribution of pinyin candidate source backends, and the distribution of voice engines and selection methods; pinyin quality (rank distribution, mean reciprocal rank, undo rate by lexicon, backend and word length), a speech engine comparison (agreement, hand-picked share, failures; a default engine is suggested only from enough hand-decided cards) and the hour-of-day rhythm.
 - **Honest and transparent constraints**: when the Gateway restarts (`boot_changed`), when gaps caused by buffer overflow appear (`gaps`, `missed_events`), and when lines that cannot be parsed are skipped (`skipped_lines`), the interface must state this truthfully and must not dress up numbers that are lower than they should be.
 - **Technical and security boundaries**: the design has no authentication; by default it listens only on loopback or on a controlled LAN proxy. No heavy external database or redundant backend dependencies are introduced. The interface is mainly Chinese.
 

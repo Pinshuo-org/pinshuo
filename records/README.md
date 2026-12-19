@@ -39,6 +39,9 @@ Parameters: `days` (1 to 366, default 30) and `tz_offset_minutes` (the local tim
 | `GET /api/status` | file count, decision count, earliest and latest event times, gap and restart counts, unreadable line count |
 | `GET /api/stats/daily` | the last `days` days, one item per day, days without decisions zero-filled |
 | `GET /api/stats/summary` | totals for the same window, plus the distribution by pinyin source backend and speech engine |
+| `GET /api/stats/quality` | pinyin quality over the window (decision 0053): rank distribution, first-choice rate, mean reciprocal rank, undo rate, split by personal lexicon, source backend, fused backends, word length and input path (candidate list or panel segments, decision 0054) |
+| `GET /api/stats/speech` | speech engine comparison over the window (decision 0053): agreement, disagreements, how often a person overrode the majority, and per engine its pick rate, agreement with the majority, failures, timeouts, silences and answer time (median and 90th percentile); also how long the key was held and how long people waited (decision 0054) |
+| `GET /api/stats/hourly` | decisions and output characters for each local hour of the day, summed over the window (decision 0053) |
 | `GET /api/stats/vocabulary` | all-time Chinese and English vocabulary frequency counts (no time limit); supports `q`, `lang` (`all`/`zh`/`en`), `limit` (default 100) and `offset` paging |
 
 ## Definitions
@@ -63,3 +66,6 @@ It listens on `127.0.0.1` by default. To let other machines view it, put an auth
 ## Tests
 
 `cargo test -p pinshuo-records`; page: `cd records/web && pnpm test && pnpm build`.
+- Quality, speech comparison and hourly reports (decision 0053) use the same window and `tz_offset_minutes`. Pinyin rank buckets are 1st, 2nd to 3rd, 4th to 5th, 6th to 10th and beyond; the undo rate is `undone / (decisions + undone)`. Selections reported by the panel (decision 0054) count in the totals, ranks and length but not in the source, backend-count and lexicon tables, and they cannot be undone, so the headline undo rate is taken over candidate-list selections only. Percentiles use the nearest rank and ignore events that did not record a duration.
+  Only decisions a person made by hand (`human_confirm`, or re-chosen later) count towards an engine's pick rate: an automatic choice says nothing about which engine was right. An engine is recommended as the default only with at least 20 such decisions.
+  The `speech_miss` events add each engine's failures and silences; an engine is blamed for "heard nothing" only when other engines did hear. Responses carry counts only; engine texts are compared in memory and never returned.
