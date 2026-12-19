@@ -13,6 +13,8 @@
 #   pinshuo-ui-<version>-1.x86_64.rpm             UI helper process (candidate cards, voice panel, floating toolbar, settings panel).
 #   pinshuo-{fcitx5,ibus}-{common,pinyin,voice}_<version>-1_amd64.deb and pinshuo-ui_<version>-1_amd64.deb   deb versions of the same packages (built in a Debian 13 container). Not signed; only the APT repository copies carry a repository signature.
 #   pinshuo-install.sh                         One-line install script (deploy/pinshuo-install.sh, with DEFAULT_VERSION set to the release version)
+#   pinshuo-install.ps1                        Windows counterpart: starts the Gateway and the Wanxiang backend as containers (deploy/windows/pinshuo-install.ps1, with $DefaultVersion set to the release version; decision 0055).
+#                                              The Windows installer carries the same stamped copy and offers to run it on its finish page.
 #   SHA256SUMS                                 Checksums of all installers and scripts
 # Not part of the release, but pushed to GHCR after it: the images of the Gateway, the wanxiang backend and the four speech backends (list in .release/images.conf).
 #
@@ -206,7 +208,9 @@ jobs:
           PINSHUO_REQUIRE_SIGN: ${{ vars.PINSHUO_REQUIRE_SIGN }}
         run: |
           export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
-          scripts/build-installer.sh x86_64 --ui "${{ runner.temp }}/pinshuo-ui"
+          # The setup script inside the installer pulls the images of the release version (the installer's own version has -dev removed, the image tag does not).
+          ../../deploy/windows/stamp-version.sh --file ../../deploy/windows/pinshuo-install.ps1 --out "${{ runner.temp }}/pinshuo-install.ps1" --version "$VERSION"
+          scripts/build-installer.sh x86_64 --ui "${{ runner.temp }}/pinshuo-ui" --setup-script "${{ runner.temp }}/pinshuo-install.ps1"
       - name: Collect assets
         run: |
           set -euo pipefail
@@ -316,6 +320,13 @@ jobs:
           .release-kit/bin/release stamp-version --file deploy/pinshuo-install.sh --out assets/pinshuo-install.sh --version "$VERSION"
           out="$(bash assets/pinshuo-install.sh version --dry-run)"
           printf '%s\n' "$out" | head -3
+          # The Windows script: tested with PowerShell 7 and a fake docker (the runner has pwsh); the stamped copy must still parse and report the release version.
+          shellcheck deploy/windows/stamp-version.sh deploy/tests/install-ps1-dry-run.sh
+          bash deploy/tests/install-ps1-dry-run.sh
+          deploy/windows/stamp-version.sh --file deploy/windows/pinshuo-install.ps1 --out assets/pinshuo-install.ps1 --version "$VERSION"
+          out="$(pwsh -NoProfile -File assets/pinshuo-install.ps1 version -DryRun)"
+          printf '%s\n' "$out" | head -3
+          printf '%s\n' "$out" | grep -qF "default version $VERSION"
           ls -l assets
       - uses: actions/upload-artifact@v4
         with:
@@ -347,7 +358,7 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Generate checksums
-        run: .release-kit/bin/release checksums --dir release-assets '*.exe' '*.zip' '*.rpm' '*.deb' pinshuo-install.sh
+        run: .release-kit/bin/release checksums --dir release-assets '*.exe' '*.zip' '*.rpm' '*.deb' pinshuo-install.sh pinshuo-install.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: pinshuo-release-assets
@@ -393,7 +404,7 @@ jobs:
         run: |
           .release-kit/bin/release verify-assets --tag "$TAG" --version "$VERSION" --expect .release/assets.expect \
             --checksums SHA256SUMS --work dl \
-            --download '*setup.exe' --download '*.zip' --download '*.rpm' --download '*.deb' --download pinshuo-install.sh --download SHA256SUMS
+            --download '*setup.exe' --download '*.zip' --download '*.rpm' --download '*.deb' --download pinshuo-install.sh --download pinshuo-install.ps1 --download SHA256SUMS
 
   # ---- Push to the container registry and package managers (after the release check passes). When a secret or variable is missing, only a notice is printed and the release does not fail. ----
 

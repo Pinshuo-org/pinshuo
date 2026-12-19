@@ -10,6 +10,7 @@
 #   - no runtime: the script stops with the next action and nothing was changed;
 #   - a same-named container without our label is refused;
 #   - up writes the Gateway config and the address file without a byte order mark;
+#   - stamp-version.sh writes the release version into $DefaultVersion and nothing else;
 #   - data: extracted when the checksums match, refused when they do not, and someone else's data is never overwritten.
 #
 # This does NOT test Windows behaviour (Docker Desktop, paths with drive letters, PowerShell 5.1) or a real runtime.
@@ -187,6 +188,15 @@ echo "mine" >"$WORK/local/pinshuo/wanxiang/wanxiang.schema.yaml"
 PINSHUO_WANXIANG_ZIP_SHA256=$zsum PINSHUO_WANXIANG_GRAM_SHA256=$gsum run "$PATH_FAKE" data -RefreshData
 [ "$RC" != 0 ] && ok "someone else's data is not overwritten" || bad "overwrote data that was not ours"
 [ "$(cat "$WORK/local/pinshuo/wanxiang/wanxiang.schema.yaml")" = mine ] && ok "their file is intact" || bad "their file changed"
+
+# The release stamp: the version lands in $DefaultVersion, the rest of the file is untouched, and a file without the marker is refused.
+STAMP="$HERE/../windows/stamp-version.sh"
+"$STAMP" --file "$PS1_SCRIPT" --out "$WORK/stamped.ps1" --version 1.2.3-rc1
+[ "$(diff "$PS1_SCRIPT" "$WORK/stamped.ps1" | grep -c '^>')" = 1 ] && ok "stamping changes exactly one line" || bad "stamping changed more than one line"
+grep -qF "\$DefaultVersion = '1.2.3-rc1' # release-stamp" "$WORK/stamped.ps1" && ok "stamped version is in DefaultVersion" || bad "DefaultVersion not stamped"
+printf 'no marker here\n' >"$WORK/plain.ps1"
+"$STAMP" --file "$WORK/plain.ps1" --out "$WORK/plain-out.ps1" --version 1.2.3 2>/dev/null && bad "stamped a file without the marker" || ok "a file without the marker is refused"
+"$STAMP" --file "$PS1_SCRIPT" --out "$WORK/x.ps1" --version "1.2;rm" 2>/dev/null && bad "accepted an unsafe version" || ok "an unsafe version is refused"
 
 echo
 echo "passed $PASS, failed $FAIL"

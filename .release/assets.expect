@@ -4,6 +4,7 @@
 literal | Windows installer   | pinshuo-{version}-windows-x86_64-setup.exe
 literal | Windows zip      | pinshuo-{version}-windows-x86_64.zip
 literal | One-line install script | pinshuo-install.sh
+literal | Windows setup script | pinshuo-install.ps1
 literal | Checksums           | SHA256SUMS
 regex   | fcitx5 common RPM | ^pinshuo-fcitx5-common-{version_re}-[0-9]+[.]x86_64[.]rpm$
 regex   | fcitx5 pinyin RPM | ^pinshuo-fcitx5-pinyin-{version_re}-[0-9]+[.]x86_64[.]rpm$
