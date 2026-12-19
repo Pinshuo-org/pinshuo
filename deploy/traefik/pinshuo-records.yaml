@@ -8,6 +8,7 @@
 # The proxy/ directory of the localcool repo keeps a copy of the same file (that is the register for local proxy configuration).
 #
 # No authentication: *.n.pro is open to the whole LAN, so any device that can join this LAN can open the page and read the statistics (counts only, no typed text).
+# With the audio store mounted, the utterances page (decision 0058) also shows text and plays audio through this route; the same no-authentication note applies.
 # To restrict access, add a Traefik basicAuth or ipAllowList middleware to the router here.
 #
 # PWA requires HTTPS: devices must trust mkcert's root certificate (see localcool's lan-https-and-ops notes on how to install it), otherwise Chrome does not offer "install".
