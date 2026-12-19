@@ -49,6 +49,7 @@ export const en = {
   "nav.vocab.zh": "Chinese words",
   "nav.vocab.en": "English words",
   "nav.status": "Data status",
+  "nav.utterances": "Utterances",
 
   // Units and chart series
   "unit.chars": "chars",
@@ -258,6 +259,26 @@ export const en = {
   "vocab.prev": "Previous",
   "vocab.next": "Next",
   "vocab.page": "Page {page} / {pages}",
+
+  // Utterances (decision 0058)
+  "utt.title": "Utterances",
+  "utt.summary": "{total} utterances · {audio} with audio · {size} on disk",
+  "utt.off": "Audio retention is not mounted into this service. Start it with --audio-dir (bash deploy/pinshuo.sh restart-records mounts the audio store when it exists) and set speech_audio_retain_dir in gateway.toml.",
+  "utt.error": "Failed to load utterances ({message}).",
+  "utt.empty": "No utterances with an id yet. They appear after you dictate with retention on (an engine that declares audio-input, such as Sogou).",
+  "utt.noAudio": "No audio: pruned, cleared, or never stored (encoder busy, or the engine does not give the Gateway audio).",
+  "utt.audioLabel": "Play utterance {time}",
+  "utt.held": "key held {s}",
+  "utt.engines": "Chosen from: {engines}",
+  "utt.lanes": "What each engine heard",
+  "utt.chosen": "chosen",
+  "utt.undone": "undone with Backspace",
+  "utt.rechosen": "re-chosen",
+  "utt.miss.no_speech": "Nothing heard",
+  "utt.miss.all_failed": "Every engine failed",
+  "utt.miss.cancelled": "Cancelled",
+  "utt.miss.partial": "Some engines heard nothing",
+  "utt.noText": "(no text)",
 } as const;
 
 export type MessageKey = keyof typeof en;

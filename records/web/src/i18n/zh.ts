@@ -47,6 +47,7 @@ export const zh: Record<MessageKey, string> = {
   "nav.vocab.zh": "中文词汇",
   "nav.vocab.en": "英文词汇",
   "nav.status": "数据状态",
+  "nav.utterances": "语音记录",
 
   // Units and chart series
   "unit.chars": "字",
@@ -249,4 +250,24 @@ export const zh: Record<MessageKey, string> = {
   "vocab.prev": "上一页",
   "vocab.next": "下一页",
   "vocab.page": "第 {page} / {pages} 页",
+
+  // 语音记录(决策 0058)
+  "utt.title": "语音记录",
+  "utt.summary": "共 {total} 条 · {audio} 条有录音 · 占用磁盘 {size}",
+  "utt.off": "语音留存没有挂载到本服务。用 --audio-dir 启动(音频目录存在时,bash deploy/pinshuo.sh restart-records 会自动挂载),并在 gateway.toml 里设置 speech_audio_retain_dir。",
+  "utt.error": "语音记录加载失败({message})。",
+  "utt.empty": "还没有带编号的语音。打开留存后说几句话就会出现(需要声明了 audio-input 的引擎,例如搜狗)。",
+  "utt.noAudio": "没有录音:已被清理或删除,或者没存下来(编码器忙,或该引擎没有把音频交给 Gateway)。",
+  "utt.audioLabel": "播放 {time} 的语音",
+  "utt.held": "按住 {s}",
+  "utt.engines": "选自:{engines}",
+  "utt.lanes": "各引擎听到的",
+  "utt.chosen": "已选",
+  "utt.undone": "已用退格撤销",
+  "utt.rechosen": "重新选过",
+  "utt.miss.no_speech": "没听到",
+  "utt.miss.all_failed": "引擎全部失败",
+  "utt.miss.cancelled": "已取消",
+  "utt.miss.partial": "部分引擎没听到",
+  "utt.noText": "(没有文字)",
 };
