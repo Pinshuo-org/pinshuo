@@ -1583,7 +1583,7 @@ Window {
     property var rowOverrides: ({})             // Each row's own override
     property real cdLeft: 0                     // Countdown remaining in milliseconds (the UI's own clock)
     property real cdAt: 0                       // Local time when this choice Scene was received (Date.now)
-    readonly property bool counting: multiShown && choiceOn && choiceData.cdTotal > 0
+    readonly property bool counting: multiShown && choiceData !== null && choiceData.cdTotal > 0
 
     // ---- Sizes (per tier, Taijie's numbers) ----
     readonly property real laneTxtPx: [16, 22, 28][sizeIdx]
@@ -1616,7 +1616,7 @@ Window {
     }
     readonly property var slotInfo: slotLevels.length > foldLevel ? slotLevels[foldLevel] : ({ w: [], off: [], total: 0, diff: [], folded: false })
     readonly property bool hasFolded: slotInfo.folded === true   // Some row has folded away its unchanged parts
-    readonly property bool aligned: choiceOn && choiceData.aligned && slotInfo.w.length > 0
+    readonly property bool aligned: choiceData !== null && choiceData.aligned && slotInfo.w.length > 0
     readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
     readonly property real alignedTextW: Math.max(80, multiW - 2 * cardPad - 24 - laneLeftW - 12 - (hasFolded ? 48 : 0))
     readonly property bool alignedFits: aligned && slotInfo.total <= Math.max(alignedTextW, maxCardW - alignedChromeW)
@@ -1642,7 +1642,7 @@ Window {
         return choiceData.differences > 0 ? choiceData.differences + " 处不同" : which + "一致"
     }
     readonly property string keyLabel: { var a = []; for (var i = 1; i <= (choiceOn ? Math.max(choiceData.rows.length, 1) : 1); ++i) a.push(i); return a.join(" ") }
-    readonly property string countdownText: counting ? Math.ceil(cdLeft / 1000) + (compact ? " 秒后自动确认" : " 秒后自动选用" + choiceData.auto) : ""
+    readonly property string countdownText: (counting && choiceData !== null) ? Math.ceil(cdLeft / 1000) + (compact ? " 秒后自动确认" : " 秒后自动选用" + choiceData.auto) : ""
 
     function countState(s) { var n = 0; for (var i = 0; i < laneList.length; ++i) if (laneList[i].state === s) ++n; return n }
     function laneBadge(s) {
@@ -1708,7 +1708,7 @@ Window {
     function toggleRowFull(i) { var f = Object.assign({}, rowOverrides); f[i] = !isRowFull(i); rowOverrides = f }
     function resetFull() { focusDiffs = true; rowOverrides = ({}); engaged = false }
     // The user moved the highlight (off the item the Gateway picked by default): they want to see something else, so the choice card expands
-    function noteEngaged() { if (choiceOn && choiceData.highlight !== choiceData.autoIndex) engaged = true }
+    function noteEngaged() { if (choiceData !== null && choiceData.highlight !== choiceData.autoIndex) engaged = true }
     TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
     function foldOf(row) { var f = row.folds; return (f && f.length > foldLevel) ? f[foldLevel] : row.fold }
     function rowKinds(r) { return cellKinds[r] || [] }
@@ -2117,7 +2117,7 @@ Window {
             y: root.headH - 3
             height: 2; radius: 1
             visible: root.counting && root.cdLeft > 0
-            width: root.counting ? (multi.width - 2 * root.cardPad) * root.clamp(root.cdLeft / Math.max(1, root.choiceData.cdTotal), 0, 1) : 0
+            width: (root.counting && root.choiceData !== null) ? (multi.width - 2 * root.cardPad) * root.clamp(root.cdLeft / Math.max(1, root.choiceData.cdTotal), 0, 1) : 0
             color: root.warn
             opacity: 0.85
         }
@@ -2419,7 +2419,7 @@ Window {
                     readonly property color lastColor: Qt.color(modelData.colors[modelData.colors.length - 1] || "#9aa0a8")
                     property real lift: selected ? 1 : 0       // The row about to be picked reads brightest
                     Behavior on lift { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(160); easing.type: Easing.OutCubic } }
-                    readonly property string diffBadge: (root.compact || root.choiceData.rows.length < 3) ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
+                    readonly property string diffBadge: (root.compact || root.choiceData === null || root.choiceData.rows.length < 3) ? "" : (!root.choiceData.aligned ? "差异较大" : (modelData.diffs > 0 ? modelData.diffs + " 处不同" : ""))
                     readonly property real tintAlpha: ma.containsMouse ? 0.18 : (selected ? 0.17 : 0.13)
                     readonly property color surfaceTone: root.surfaceTint(firstColor, tintAlpha)
                     readonly property color rightSurfaceTone: root.surfaceTint(lastColor, tintAlpha)
@@ -2798,8 +2798,8 @@ Window {
                     delegate: Rectangle {
                         required property int index
                         required property var modelData
-                        readonly property real share: modelData.ids.length / Math.max(1, root.choiceData.total)
-                        width: Math.max(6, (voteRow.width - 3 * (root.choiceData.rows.length - 1)) * share)
+                        readonly property real share: modelData.ids.length / Math.max(1, root.choiceData !== null ? root.choiceData.total : 1)
+                        width: Math.max(6, (voteRow.width - 3 * ((root.choiceData !== null ? root.choiceData.rows.length : 1) - 1)) * share)
                         height: voteRow.height
                         radius: 3
                         color: Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, index === 0 ? 0.9 : 0.4)
