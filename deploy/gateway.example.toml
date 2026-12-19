@@ -35,6 +35,10 @@ listen = "unix:/run/pinshuo/gateway.sock"
 # Interval between periodic rescans of the discover directory after startup (milliseconds), effective only when discover is set. Default 5000; writing 0 turns off periodic rescanning,
 # so sockets that appear later are not registered (that is, decision 0029's original scan-only-at-startup behavior). The interval is measured after each scan ends, so scans never overlap.
 # discover_interval_ms = 5000
+# Allow `listen` to be a non-loopback TCP address, for example "tcp:0.0.0.0:50151". Default false: only loopback is accepted.
+# Only for a Gateway in a container whose port the runtime publishes on the host's 127.0.0.1 (Docker Desktop or a Podman machine on Windows cannot publish a port bound to the container's own loopback; decision 0055).
+# The Gateway has no authentication: publish the port with -p 127.0.0.1:50151:50151 and never on a LAN address. It does not apply to export_listen.
+# listen_any_interface = false
 # Decision event export (optional, decision 0049), off by default. Writing an address binds the export service and records events, and is treated as the user consenting to collect everything in the events
 # (pinyin letters, candidates and committed text, each speech engine's recognized text; input in password fields is not recorded). The format is the same as listen, and it cannot equal listen.
 # Gateway only provides a pull service (protocol/ingest/ingest.proto) and does not connect to any downstream on its own. Events are kept in a bounded in-memory buffer; when full, the oldest are overwritten,

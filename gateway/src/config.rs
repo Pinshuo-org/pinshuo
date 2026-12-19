@@ -59,6 +59,12 @@ pub struct GatewaySection {
     /// Frontend listen address. G1 only registers and validates it, without listening; used from G2 on.
     #[serde(deserialize_with = "de_listen_address")]
     pub listen: ListenAddress,
+    /// Allows `listen` to be a non-loopback TCP address such as `tcp:0.0.0.0:50151` (default off, and then only loopback is accepted).
+    /// For a Gateway inside a container whose port the runtime publishes to the host: a container runtime on Windows or macOS (Docker Desktop, Podman machine)
+    /// cannot publish a port that the process bound to the container's own loopback. Publish it on the host's `127.0.0.1` only (`-p 127.0.0.1:50151:50151`);
+    /// the Gateway has no authentication, so never publish it on a LAN address. Decision 0055.
+    #[serde(default)]
+    pub listen_any_interface: bool,
     /// Upper limit (milliseconds) for waiting for the engine to give the final result after the voice key is released. When exceeded, this voice segment ends and the frontend gets a clear error (used from G3 on).
     #[serde(default = "default_speech_final_timeout_ms")]
     pub speech_final_timeout_ms: u64,
@@ -316,7 +322,8 @@ where
     D: serde::Deserializer<'de>,
 {
     let text = String::deserialize(deserializer)?;
-    ListenAddress::try_from(text).map_err(serde::de::Error::custom)
+    // Whether a non-loopback address is allowed depends on another key, so it is checked in `validate_with`.
+    ListenAddress::parse_any_interface(text).map_err(serde::de::Error::custom)
 }
 
 fn de_optional_listen_address<'de, D>(deserializer: D) -> Result<Option<ListenAddress>, D::Error>
@@ -550,10 +557,18 @@ impl BackendAddress {
     }
 }
 
-impl TryFrom<String> for ListenAddress {
-    type Error = String;
+impl ListenAddress {
+    /// True for a TCP address that is not loopback (it needs `gateway.listen_any_interface`).
+    pub fn is_non_loopback(&self) -> bool {
+        matches!(self, ListenAddress::Tcp(addr) if !addr.ip().is_loopback())
+    }
 
-    fn try_from(text: String) -> Result<Self, Self::Error> {
+    /// Parses like `try_from`, but also accepts a non-loopback TCP address; the caller must check `is_non_loopback` against `listen_any_interface`.
+    fn parse_any_interface(text: String) -> Result<Self, String> {
+        Self::parse(text, true)
+    }
+
+    fn parse(text: String, allow_non_loopback: bool) -> Result<Self, String> {
         if let Some(path) = text.strip_prefix("unix:") {
             return Ok(ListenAddress::Unix(absolute_unix_path(path, &text)?));
         }
@@ -561,7 +576,7 @@ impl TryFrom<String> for ListenAddress {
             let addr: SocketAddr = sock.parse().map_err(|_| {
                 format!("invalid listen address, tcp must be written as tcp:127.0.0.1:port, got: {text}")
             })?;
-            if !addr.ip().is_loopback() {
+            if !allow_non_loopback && !addr.ip().is_loopback() {
                 return Err(format!("listen address may only be a loopback address, got {}: {text}", addr.ip()));
             }
             if addr.port() == 0 {
@@ -572,6 +587,14 @@ impl TryFrom<String> for ListenAddress {
         Err(format!(
             "invalid listen address, only accepts unix:/absolute/path or tcp:127.0.0.1:port, got: {text}"
         ))
+    }
+}
+
+impl TryFrom<String> for ListenAddress {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(text, false)
     }
 }
 
@@ -669,6 +692,12 @@ impl GatewayConfig {
     /// Validation. When `after_discovery` is true, this is the second pass after auto-registration: the registry is complete by then, so backend references and "at least one backend" are checked against the full table.
     pub(crate) fn validate_with(&self, after_discovery: bool) -> Result<(), ConfigError> {
         let discovering = self.gateway.discover.is_some() && !after_discovery;
+        if self.gateway.listen.is_non_loopback() && !self.gateway.listen_any_interface {
+            return Err(invalid(
+                "gateway.listen".to_string(),
+                "a non-loopback TCP address needs listen_any_interface = true (only for a container whose port is published on the host's 127.0.0.1)".to_string(),
+            ));
+        }
         if let Some(dir) = &self.gateway.discover {
             if !Path::new(dir).is_absolute() {
                 return Err(invalid(
@@ -961,6 +990,24 @@ export_buffer_bytes = 2097152"#,
         .gateway;
         assert_eq!(g.export_listen, Some(ListenAddress::Unix("/tmp/pinshuo-export.sock".into())));
         assert_eq!((g.export_buffer_events, g.export_buffer_bytes), (200, 2 << 20));
+    }
+
+    #[test]
+    fn a_non_loopback_listen_address_needs_the_opt_in() {
+        let text = |extra: &str| {
+            format!("[gateway]\nlisten = \"tcp:0.0.0.0:50151\"\n{extra}\n[[backend]]\nid = \"a\"\naddress = \"unix:/tmp/a.sock\"\n")
+        };
+        match GatewayConfig::from_toml_str(&text("")) {
+            Err(ConfigError::Invalid { field, .. }) => assert_eq!(field, "gateway.listen"),
+            other => panic!("a non-loopback listen address without the opt-in should be invalid, got {other:?}"),
+        }
+        let g = GatewayConfig::from_toml_str(&text("listen_any_interface = true")).unwrap().gateway;
+        assert!(g.listen.is_non_loopback());
+        // The opt-in covers `listen` only: the export service stays loopback-only.
+        assert!(GatewayConfig::from_toml_str(&text("listen_any_interface = true\nexport_listen = \"tcp:0.0.0.0:9\"")).is_err());
+        // A loopback address never needs it, and the default is off.
+        let g = parse("").unwrap().gateway;
+        assert!(!g.listen_any_interface && !g.listen.is_non_loopback());
     }
 
     #[test]

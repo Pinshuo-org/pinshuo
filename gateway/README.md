@@ -41,7 +41,7 @@ Configuration is written in TOML. See `deploy/gateway.example.toml` for an examp
 target/debug/pinshuo-gateway --config deploy/gateway.example.toml
 ```
 
-- `[gateway] listen`: the frontend listen address, `unix:/absolute/path` or `tcp:127.0.0.1:port` (the port cannot be 0). The gateway serves the frontend gRPC service here.
+- `[gateway] listen`: the frontend listen address, `unix:/absolute/path` or `tcp:127.0.0.1:port` (the port cannot be 0). The gateway serves the frontend gRPC service here. `listen_any_interface = true` (default false) also allows a non-loopback TCP address such as `tcp:0.0.0.0:50151`; it is for a Gateway in a container whose port is published on the host's `127.0.0.1` only (decision 0055). The Gateway has no authentication.
 - `[[backend]]`: one entry per backend: `id` (unique), `address` (`unix:/absolute/path` or `tcp:host:port`), and the tuning options `request_timeout_ms` (500), `connect_timeout_ms` (1000), `health_interval_ms` (1000),
   `retry_initial_ms` (200), `retry_max_ms` (5000).
 - `[gateway] speech_final_timeout_ms` (10000, G3): the upper limit on waiting for the final result after the voice key is released. On timeout, a `speech_error` is pushed
