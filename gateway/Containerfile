@@ -35,7 +35,6 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
 # pulseaudio-utils is only for parec: when a backend declaring audio-input is present, the Gateway uses it to capture the microphone (decision 0045, speech_audio_command in gateway.toml).
-# opus-tools is only for opusenc: with speech_audio_retain_dir set (off by default) the Gateway encodes each released utterance to a small Opus file with it (decision 0056).
 # Capture also requires mounting the host's PulseAudio/PipeWire socket and setting PULSE_SERVER (deploy/pinshuo.sh does this when PINSHUO_AUDIO_INPUT=1).
 # The Gateway itself only uses glibc and libgcc_s. The Rust program needs no iconv, locale sources, glibc's bundled command-line tools or libmvec (the Gateway does not link it), so they are removed.
 # libnss_files and libnss_dns, used for host name resolution, are kept. The package database (rpmdb) is also removed; the cost is that image scanners cannot identify the Fedora package versions inside.
@@ -43,7 +42,7 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
 # releasever is taken from the base image, so it still matches when --build-arg RUNTIME_IMAGE is switched to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
-      install glibc libgcc pulseaudio-utils opus-tools \
+      install glibc libgcc pulseaudio-utils \
     && dnf --installroot=/rootfs --use-host-config clean all \
     && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
     && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
@@ -55,6 +54,14 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
     && install -d -o 1000 -g 1000 -m 0700 /rootfs/run/pinshuo \
     && install -d -m 0755 /rootfs/etc/pinshuo
+
+# opusenc is only for audio retention (decision 0056, off by default): with speech_audio_retain_dir set, the Gateway encodes each released utterance to a small Opus file with it.
+# The `opus-tools` package also pulls in opusfile and through it libcurl and OpenSSL (about 33 MB) for tools we never run, so it is installed in this stage's own root and only opusenc and the libraries it
+# links (libopusenc, libopus, libFLAC, libogg: about 1 MB) are copied into /rootfs. Libraries already in /rootfs (glibc) are left as they are. The build fails if opusenc cannot run from /rootfs.
+RUN dnf -y --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs install opus-tools \
+    && for f in /usr/bin/opusenc $(ldd /usr/bin/opusenc | awk '$3 ~ /^\// {print $3}'); do [ -e "/rootfs$f" ] || install -D -m 0755 "$f" "/rootfs$f"; done \
+    && chroot /rootfs /usr/bin/opusenc --version >/dev/null \
+    && dnf clean all && rm -rf /var/cache/dnf
 
 # ---- Runtime stage: minimal root filesystem + non-root user ----
 FROM scratch
