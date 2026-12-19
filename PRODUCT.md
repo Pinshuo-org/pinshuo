@@ -30,7 +30,7 @@ Turn the per-day decision events (`events-YYYY-MM-DD.jsonl`) that `tools/pinshuo
 
 - **Statistics scope and definitions**: quick switching between `7 / 30 / 90` days (the API window limit is 366 days); distinguishes pinyin input letter count (`input_letters`), voice segment count (`speech_segments`) and output character count committed to the application (`output_chars`); reports the pinyin first-candidate hit rate, undo count, manual confirmation time, the distribution of pinyin candidate source backends, and the distribution of voice engines and selection methods; pinyin quality (rank distribution, mean reciprocal rank, undo rate by lexicon, backend and word length), a speech engine comparison (agreement, hand-picked share, failures; a default engine is suggested only from enough hand-decided cards) and the hour-of-day rhythm.
 - **Honest and transparent constraints**: when the Gateway restarts (`boot_changed`), when gaps caused by buffer overflow appear (`gaps`, `missed_events`), and when lines that cannot be parsed are skipped (`skipped_lines`), the interface must state this truthfully and must not dress up numbers that are lower than they should be.
-- **Technical and security boundaries**: the design has no authentication; by default it listens only on loopback or on a controlled LAN proxy. No heavy external database or redundant backend dependencies are introduced. The interface is mainly Chinese.
+- **Technical and security boundaries**: the design has no authentication; by default it listens only on loopback or on a controlled LAN proxy. No heavy external database or redundant backend dependencies are introduced. The interface is available in English and Simplified Chinese (the browser's language decides the first visit, then the user's choice is remembered).
 
 ## Brand Commitments
 
@@ -52,5 +52,5 @@ Turn the per-day decision events (`events-YYYY-MM-DD.jsonl`) that `tools/pinshuo
 
 ## Accessibility & Inclusion
 
-- Fully supports the light (Light) and dark (Dark) system colour schemes.
+- Fully supports light (Light) and dark (Dark) themes: the user picks System, Light or Dark (System follows the operating system), and the choice is remembered.
 - Meets keyboard accessibility (visible focus states, semantic landmarks and table structure) and WCAG text and control contrast requirements, and respects `prefers-reduced-motion`.
