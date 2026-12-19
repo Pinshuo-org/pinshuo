@@ -31,7 +31,7 @@ The page's PWA: `web/public/manifest.webmanifest`, `sw.js`, and the icons (`icon
 
 ## API
 
-Parameters: `days` (1 to 366, default 30) and `tz_offset_minutes` (the local time's offset from UTC in minutes; 480 for UTC+8; -840 to 840; default 0). Responses contain only counts.
+Parameters: `days` (1 to 366, default 30) and `tz_offset_minutes` (the local time's offset from UTC in minutes; 480 for UTC+8; -840 to 840; default 0). Responses contain only counts, except the utterance routes below.
 
 | Path | Content |
 | --- | --- |
@@ -42,7 +42,12 @@ Parameters: `days` (1 to 366, default 30) and `tz_offset_minutes` (the local tim
 | `GET /api/stats/quality` | pinyin quality over the window (decision 0053): rank distribution, first-choice rate, mean reciprocal rank, undo rate, split by personal lexicon, source backend, fused backends, word length and input path (candidate list or panel segments, decision 0054) |
 | `GET /api/stats/speech` | speech engine comparison over the window (decision 0053): agreement, disagreements, how often a person overrode the majority, and per engine its pick rate, agreement with the majority, failures, timeouts, silences and answer time (median and 90th percentile); also how long the key was held and how long people waited (decision 0054) |
 | `GET /api/stats/hourly` | decisions and output characters for each local hour of the day, summed over the window (decision 0053) |
+| `GET /api/utterances`, `GET /api/utterances/{id}/audio` | **Text and sound, unlike the rows above** (decision 0058): the retained utterances (text, what each engine heard, how it was chosen) and their audio. Only with `--audio-dir`; `limit` 1 to 200 |
 | `GET /api/stats/vocabulary` | all-time Chinese and English vocabulary frequency counts (no time limit); supports `q`, `lang` (`all`/`zh`/`en`), `limit` (default 100) and `offset` paging |
+
+## Utterances page (decision 0058)
+
+With `--audio-dir <store>` (read-only; `deploy/pinshuo.sh` mounts `<history>/audio` at `/var/lib/pinshuo-audio` and passes it when that directory exists) the menu has "Utterances": each retained utterance with its text, what each engine heard, how it was chosen, and a player. It is served on every address the records center is reachable at, like the rest of the page; who can reach it is up to how you host it (see "No authentication"). Retention itself is set in `gateway.toml` (`speech_audio_retain_dir`, decision 0056).
 
 ## Definitions
 
@@ -63,7 +68,7 @@ The menu uses shadcn/ui (new-york style, Tailwind v4; configured in `web/compone
 
 ## No authentication
 
-It listens on `127.0.0.1` by default. To let other machines view it, put an authenticating reverse proxy in front.
+It listens on `127.0.0.1` by default. To let other machines view it, publish the port or put a reverse proxy in front; add authentication there if you want it. The utterances page shows text and plays audio, so that choice covers it too.
 
 ## Tests
 
