@@ -1,6 +1,6 @@
 # 0056 Speech audio retention: the Gateway keeps each released utterance as a small Opus file on this machine, tied to its decision event by an `utterance_id`
 
-Status: Accepted (2026-12-19). Supplements ADR 0045 (the "audio is kept only in memory, never written to disk" rule now has one opt-in exception) and ADR 0049 (the "not in the events: audio" rule is kept; events only carry an id). The bodies of both are not changed.
+Status: Accepted (2026-12-19). Supplements ADR 0045 (the "audio is kept only in memory, never written to disk" rule now has one opt-in exception) and ADR 0049 (the "not in the events: audio" rule is kept; events only carry an id). The bodies of both are not changed. The `pinshuo` command for the store and the analysis tool, listed below as not done, are in ADR 0057.
 
 ## Context
 
