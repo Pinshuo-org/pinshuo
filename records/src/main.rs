@@ -21,6 +21,9 @@ struct Args {
     /// Build output directory of the statistics page (records/web/dist); without it only the API is served
     #[arg(long)]
     web_dir: Option<PathBuf>,
+    /// The retained speech audio store (decision 0056), read-only. With it the utterances page lists utterances with their text and plays them (decision 0058)
+    #[arg(long)]
+    audio_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -43,7 +46,7 @@ async fn main() -> ExitCode {
         }
     };
     eprintln!("pinshuo-records listening on {}", args.listen);
-    let app = router(AppState::new(args.data_dir, args.web_dir));
+    let app = router(AppState::new(args.data_dir, args.web_dir).with_audio_dir(args.audio_dir));
     let shutdown = async {
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();

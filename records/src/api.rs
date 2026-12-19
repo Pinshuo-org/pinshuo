@@ -8,6 +8,8 @@
 //! - `GET /api/stats/speech?days=30&tz_offset_minutes=480`: speech engine comparison over the window: agreement, which engine a person chose when they disagreed, agreement with the majority (decision 0053).
 //! - `GET /api/stats/hourly?days=30&tz_offset_minutes=480`: decisions and output characters for each local hour of the day, summed over the window (decision 0053).
 //! - `GET /api/stats/vocabulary?q=&lang=all&limit=100&offset=0`: all-time Chinese and English vocabulary frequency counts (no time limit), with search and paging.
+//! - `GET /api/utterances?limit=50&offset=0` and `GET /api/utterances/{id}/audio` (decision 0058): the retained utterances with their text, and one utterance's Opus audio (with `Range`).
+//!   These are the routes that return text and sound (the others give counts only). They exist only with `--audio-dir`; without it `/api/utterances` says `{"enabled":false}`.
 //!
 //! `tz_offset_minutes` is the local time's offset from UTC in minutes (480 for UTC+8, from the browser's `-new Date().getTimezoneOffset()`), default 0.
 //! No authentication: the listen address defaults to loopback only; in the container, compose publishes the port only to the host's loopback.
@@ -16,8 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Query, State};
-use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -28,6 +30,7 @@ use crate::dataset::{fingerprint, Dataset, Fingerprint};
 use crate::quality::{hourly, pinyin_quality, Hourly, PinyinQuality};
 use crate::speech_report::{speech_report, SpeechReport};
 use crate::stats::{daily, local_day, summary, Day, Summary, MAX_DAYS};
+use crate::utterances;
 use crate::vocab::{LangFilter, VocabIndex};
 
 /// Minimum interval between two data-directory checks, so each page refresh does not list the directory.
@@ -36,6 +39,8 @@ const DEFAULT_DAYS: u32 = 30;
 const MAX_OFFSET_MINUTES: i32 = 14 * 60;
 const DEFAULT_VOCAB_LIMIT: usize = 100;
 const MAX_VOCAB_LIMIT: usize = 500;
+const DEFAULT_UTTERANCES: usize = 50;
+const MAX_UTTERANCES: usize = 200;
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -49,6 +54,7 @@ struct Cache {
 struct Inner {
     data_dir: PathBuf,
     web_dir: Option<PathBuf>,
+    audio_dir: Option<PathBuf>,
     clock: Clock,
     cache: Mutex<Cache>,
 }
@@ -71,6 +77,7 @@ impl AppState {
         Self(Arc::new(Inner {
             data_dir,
             web_dir,
+            audio_dir: None,
             clock,
             cache: Mutex::new(Cache {
                 fingerprint: None,
@@ -79,6 +86,12 @@ impl AppState {
                 checked: None,
             }),
         }))
+    }
+
+    /// Turns on the utterances routes (decision 0058): the audio store directory, read-only. Call it right after construction, before the state is cloned.
+    pub fn with_audio_dir(mut self, dir: Option<PathBuf>) -> Self {
+        Arc::get_mut(&mut self.0).expect("with_audio_dir is called before the state is shared").audio_dir = dir;
+        self
     }
 
     /// Re-read only when the files in the directory change; otherwise use the cache. Reads run on a blocking thread so they do not tie up an async worker thread.
@@ -305,6 +318,83 @@ async fn vocabulary_stats(
     Ok((no_store(), Json(vocab.query(q, lang, limit, offset))))
 }
 
+#[derive(Deserialize)]
+struct UtteranceQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+async fn utterance_list(
+    State(state): State<AppState>,
+    Query(query): Query<UtteranceQuery>,
+) -> Result<Response, ApiError> {
+    let Some(audio_dir) = state.0.audio_dir.clone() else {
+        return Ok((no_store(), Json(serde_json::json!({"enabled": false}))).into_response());
+    };
+    let limit = query.limit.unwrap_or(DEFAULT_UTTERANCES);
+    if !(1..=MAX_UTTERANCES).contains(&limit) {
+        return Err(ApiError::bad("limit must be between 1 and 200"));
+    }
+    let offset = query.offset.unwrap_or(0);
+    let data_dir = state.0.data_dir.clone();
+    let page = tokio::task::spawn_blocking(move || utterances::page(&data_dir, &audio_dir, limit, offset))
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::internal())?;
+    Ok((no_store(), Json(page)).into_response())
+}
+
+/// One `Range: bytes=a-b` (or `a-` or `-n`) against a file of `len` bytes: the inclusive byte range, or `None` when it cannot be satisfied.
+fn byte_range(value: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = value.strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (from, to) = spec.split_once('-')?;
+    let (start, end) = match (from.trim(), to.trim()) {
+        ("", n) => {
+            let n: usize = n.parse().ok().filter(|n| *n > 0)?;
+            (len.saturating_sub(n), len - 1)
+        }
+        (a, "") => (a.parse().ok()?, len - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<usize>().ok()?.min(len - 1)),
+    };
+    (start <= end && start < len).then_some((start, end))
+}
+
+async fn utterance_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(audio_dir) = state.0.audio_dir.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || utterances::read_audio(&audio_dir, &id)).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let common = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("audio/ogg")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+    ];
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match range {
+        None => (common, bytes).into_response(),
+        Some(value) => match byte_range(value, bytes.len()) {
+            Some((start, end)) => {
+                let content_range = HeaderValue::from_str(&format!("bytes {start}-{end}/{}", bytes.len())).expect("ascii");
+                (StatusCode::PARTIAL_CONTENT, common, [(header::CONTENT_RANGE, content_range)], bytes[start..=end].to_vec()).into_response()
+            }
+            None => {
+                let content_range = HeaderValue::from_str(&format!("bytes */{}", bytes.len())).expect("ascii");
+                (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, content_range)]).into_response()
+            }
+        },
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
@@ -315,6 +405,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stats/speech", get(speech_stats))
         .route("/api/stats/hourly", get(hourly_stats))
         .route("/api/stats/vocabulary", get(vocabulary_stats))
+        .route("/api/utterances", get(utterance_list))
+        .route("/api/utterances/{id}/audio", get(utterance_audio))
         .fallback(static_file)
         .with_state(state)
 }
@@ -420,5 +512,17 @@ mod tests {
         assert_eq!(safe_relative("/a/../../b"), None);
         assert_eq!(safe_relative("/a\\b"), None);
         assert_eq!(safe_relative("/%2e%2e/x"), None);
+    }
+
+    #[test]
+    fn byte_ranges() {
+        assert_eq!(byte_range("bytes=0-9", 100), Some((0, 9)));
+        assert_eq!(byte_range("bytes=90-", 100), Some((90, 99)));
+        assert_eq!(byte_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(byte_range("bytes=50-500", 100), Some((50, 99)));
+        for bad in ["bytes=100-", "bytes=9-3", "bytes=0-1,5-6", "items=0-1", "bytes=-0", "bytes=x-y"] {
+            assert_eq!(byte_range(bad, 100), None, "{bad}");
+        }
+        assert_eq!(byte_range("bytes=0-0", 0), None);
     }
 }

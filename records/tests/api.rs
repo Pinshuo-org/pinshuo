@@ -413,3 +413,82 @@ async fn quality_speech_and_hourly_reports_use_counts_only_and_honour_the_offset
         }
     }
 }
+
+// Utterances (decision 0058): the routes that return text and sound; they exist only with an audio directory.
+mod utterances {
+    use super::*;
+
+    const ID: &str = "20261219T203136Z-a48fc178";
+    const GONE: &str = "20261219T203144Z-5c415da8";
+
+    async fn request(app: &axum::Router, uri: &str, range: Option<&str>) -> (StatusCode, Vec<u8>, axum::http::HeaderMap) {
+        let mut builder = Request::get(uri);
+        if let Some(range) = range {
+            builder = builder.header("range", range);
+        }
+        let response = app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        (status, response.into_body().collect().await.unwrap().to_bytes().to_vec(), headers)
+    }
+
+    fn setup(with_audio: bool) -> (tempfile::TempDir, tempfile::TempDir, axum::Router) {
+        let data = tempfile::tempdir().unwrap();
+        let audio = tempfile::tempdir().unwrap();
+        let events = [
+            format!(r#"{{"type":"speech","boot_id":"b","seq":1,"time_unix_ms":2000,"utterance_id":"{ID}","text":"今天天气很好","selection":"human_confirm","chosen_engines":["doubao"],"hold_ms":4800,"wait_ms":900,"lanes":[{{"engine_id":"doubao","text":"今天天气很好","answered_ms":500}},{{"engine_id":"sogou","text":"今天天气很号","answered_ms":700}}]}}"#),
+            format!(r#"{{"type":"speech_miss","boot_id":"b","seq":2,"time_unix_ms":3000,"kind":"no_speech","utterance_id":"{GONE}","engines":[{{"engine_id":"sogou","reason":"no_speech"}}]}}"#),
+        ];
+        fs::write(data.path().join("events-2026-12-19.jsonl"), events.join("\n") + "\n").unwrap();
+        fs::create_dir(audio.path().join("2026-12-19")).unwrap();
+        fs::write(audio.path().join("2026-12-19").join(format!("{ID}.opus")), b"0123456789").unwrap();
+        let state = state(data.path(), None).with_audio_dir(with_audio.then(|| audio.path().to_path_buf()));
+        (data, audio, router(state))
+    }
+
+    #[tokio::test]
+    async fn lists_text_and_audio_from_any_host() {
+        let (_d, _a, app) = setup(true);
+        let (status, body, headers) = request(&app, "/api/utterances", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["cache-control"], "no-store");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((v["enabled"].as_bool(), v["total"].as_u64(), v["with_audio"].as_u64(), v["audio_bytes"].as_u64()), (Some(true), Some(2), Some(1), Some(10)));
+        assert_eq!(v["items"][0]["id"], GONE);
+        assert_eq!(v["items"][0]["kind"], "miss");
+        assert!(v["items"][0]["audio"].is_null());
+        assert_eq!(v["items"][1]["text"], "今天天气很好");
+        assert_eq!(v["items"][1]["lanes"][1]["text"], "今天天气很号");
+        assert_eq!(v["items"][1]["audio"]["bytes"], 10);
+
+        // Any host name works: this is the user's own server, reached through the LAN proxy as well.
+        let via_proxy = app.clone().oneshot(Request::get("/api/utterances").header("host", "pinshuo.n.pro").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(via_proxy.status(), StatusCode::OK);
+        assert_eq!(request(&app, "/api/utterances?limit=0", None).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(request(&app, "/api/utterances?limit=201", None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn plays_the_audio_with_ranges() {
+        let (_d, _a, app) = setup(true);
+        let uri = format!("/api/utterances/{ID}/audio");
+        let (status, body, headers) = request(&app, &uri, None).await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"0123456789"[..]));
+        assert_eq!((headers["content-type"].to_str().unwrap(), headers["accept-ranges"].to_str().unwrap(), headers["cache-control"].to_str().unwrap()), ("audio/ogg", "bytes", "no-store"));
+        let (status, body, headers) = request(&app, &uri, Some("bytes=2-4")).await;
+        assert_eq!((status, body.as_slice(), headers["content-range"].to_str().unwrap()), (StatusCode::PARTIAL_CONTENT, &b"234"[..], "bytes 2-4/10"));
+        assert_eq!(request(&app, &uri, Some("bytes=10-")).await.0, StatusCode::RANGE_NOT_SATISFIABLE);
+        // not stored, malformed, or traversal
+        for bad in [GONE, "x", "..%2F..%2Fetc%2Fpasswd", "20261219T203136Z-A48FC178"] {
+            assert_eq!(request(&app, &format!("/api/utterances/{bad}/audio"), None).await.0, StatusCode::NOT_FOUND, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn off_without_an_audio_directory() {
+        let (_d, _a, app) = setup(false);
+        let (status, body, _) = request(&app, "/api/utterances", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), serde_json::json!({"enabled": false}));
+        assert_eq!(request(&app, &format!("/api/utterances/{ID}/audio"), None).await.0, StatusCode::NOT_FOUND);
+    }
+}
