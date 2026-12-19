@@ -1162,6 +1162,7 @@ dependencies = [
  "clap",
  "http-body-util",
  "jieba-rs",
+ "pinshuo-config",
  "serde",
  "serde_json",
  "tempfile",
