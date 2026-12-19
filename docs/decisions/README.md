@@ -57,3 +57,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0052](0052-backend-login-state.md) | Backend login state: a backend reports "login required" through the health check; logging in itself stays outside the protocol |
 | [0053](0053-quality-and-engine-comparison.md) | Quality and engine comparison in the records centre, and recording speech that produced no text |
 | [0054](0054-segment-reports-and-timing.md) | Pinyin panel selections reported by the frontend, timeouts told from failures, and key/wait/engine timing in speech events |
+| [0055](0055-windows-one-click-install.md) | Windows one-click install: Gateway and the Wanxiang backend stay in containers, and the installer sets them up |

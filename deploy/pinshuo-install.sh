@@ -61,7 +61,7 @@
 #   - Pinyin only (Gateway + Wanxiang backend). Speech recognition backends are not here; see the "One-step install" section of deploy/README.md.
 #   - podman and docker each have their own containers and cannot see each other: run down with the old one before switching runtimes.
 #   - docker requires the current user to be able to use it directly (in the docker group, or with rootless docker); do not run this script with sudo.
-#   - Windows does not use this script: use the installer from the release.
+#   - Windows does not use this script: install the Windows installer from the release, then run deploy/windows/pinshuo-install.ps1 (decision 0055; not yet a release asset).
 
 set -euo pipefail
 

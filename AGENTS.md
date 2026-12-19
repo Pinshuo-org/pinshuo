@@ -16,7 +16,8 @@
 - `docs/architecture/`:架构图、用例图和多引擎语音时序图(svg 和 png)。
 - `docs/decisions/`:决策记录,一个决定一个文件,文件名 `NNNN-短名.md`。
 - `docs/compliance/`:第三方许可证核对和合规清单、发行包体积测量(目前是 Qt 辅助进程)。
-- `docs/research/`:对外部项目的调研记录(来源、许可证结论、可借鉴点)。它不是决策;要做时另写 `docs/decisions/` 的决策记录。目前有 `bambooime.md`。
+- `docs/plans/`:决策的实施计划(工作清单、状态、待测的风险),计划会变,决策不改。目前有 `0055-windows-one-click-install.md`。
+- `docs/research/`:调研记录(对外部项目的来源、许可证结论、可借鉴点;与主流输入法的功能差距)。它不是决策;要做时另写 `docs/decisions/` 的决策记录。目前有 `bambooime.md` 和 `mainstream-ime-gap.md`。
 - `docs/testing/`:测试要求。`pinyin-input-requirements.md` 把超长输入、回滚、退格回车和暂存区、预测效果的要求按编号对应到测试;改拼音相关代码前先看它,要求变了先改文档再改测试。
 - `protocol/`:五份契约,独立于任何一种语言。
   - `protocol/client/`:前端与 Gateway。
@@ -39,7 +40,7 @@
 - `.copr/`:COPR 的 `make srpm` 入口(`Makefile`,调 `packaging/rpm/copr-srpm.sh`)。
 - `.release/`:发布清单,由 `release.yml` 交给发布工具:`assets.expect`(发布上必须有的资产)、`images.conf`(要推的镜像)。
 - `.gitea/`:Gitea 工作流。`workflows/sync-main.yml` 把 `main` 快进同步到 GitHub(不强推、不镜像),需要密钥 `GH_SYNC_TOKEN` 和带 `ubuntu-latest` 标签的 runner。
-- `deploy/`:编排脚本 `pinshuo.sh`(本地构建)、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`);`pinshuo-install.sh` 是发行的一键部署脚本(拉镜像、下万象数据、装前端包,随发布挂出,`DEFAULT_VERSION` 在发布时写成版本号),测试在 `deploy/tests/install-dry-run.sh`(不联网)和 `install-smoke.sh`(起真容器,发布前在 `release.yml` 的 `images` 任务里跑)。
+- `deploy/`:编排脚本 `pinshuo.sh`(本地构建)、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`);`pinshuo-install.sh` 是发行的一键部署脚本(拉镜像、下万象数据、装前端包,随发布挂出,`DEFAULT_VERSION` 在发布时写成版本号),测试在 `deploy/tests/install-dry-run.sh`(不联网)和 `install-smoke.sh`(起真容器,发布前在 `release.yml` 的 `images` 任务里跑)。`deploy/windows/pinshuo-install.ps1` 是 Windows 上的对应脚本(决策 0055:起 Gateway 和万象两个容器,只在 Linux 的 PowerShell 7 加假 docker 下测过,`deploy/tests/install-ps1-dry-run.sh`,没在 Windows 和真实运行时上跑过;还不是发布资产)。
 - `records/`:记录中心(决策 0050),见下面的说明。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 

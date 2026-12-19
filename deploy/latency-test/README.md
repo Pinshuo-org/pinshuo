@@ -38,7 +38,7 @@ How to read it:
 
 ## Pitfalls encountered
 
-1. **`socat` forwarding needs `nodelay`.** Without it, TCP through container port publishing adds about 41 ms per request (Nagle plus delayed ACK), and the `transport` p50 goes from 0.1 to 41. The forwarding in `deploy/windows/gateway-win-entrypoint.sh` has no `nodelay`. Docker Desktop's port forwarding may be affected the same way, but this was not verified.
+1. **`socat` forwarding needs `nodelay`.** Without it, TCP through container port publishing adds about 41 ms per request (Nagle plus delayed ACK), and the `transport` p50 goes from 0.1 to 41. The forwarding in `deploy/windows/gateway-win-entrypoint.sh` now sets `nodelay` on both ends. Docker Desktop's own port publishing may be affected the same way, but this was not verified.
 2. **`podman save` put two images into the same docker-archive, and after `docker load` both tags pointed to the same image.** As a result, the `wanxiang` container on the NAS ran as Gateway this time. Save one image per file.
 3. **When `pinshuo-gateway:win` and `pinshuo-backend-wanxiang:local` versions do not match, the backend returns `Internal`.** Rebuild with `gateway-lt.Containerfile` based on the current `pinshuo-gateway:local`.
 4. **On first start, Wanxiang deploys its scheme, which takes a minute or two on the NAS.** Test only after Pinyin shows `usable=true` in `--status`.
