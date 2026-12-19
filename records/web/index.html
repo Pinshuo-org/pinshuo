@@ -10,6 +10,9 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <title>Pinshuo Records</title>
+    <!-- Sets the theme before the first paint, so a stored or system dark theme never flashes light.
+         An external file, not inline: the server's Content-Security-Policy (default-src 'self') blocks inline scripts. Keep in step with theme.tsx. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

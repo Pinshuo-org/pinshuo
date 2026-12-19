@@ -4,7 +4,9 @@ import { loadSnapshot, type Counts, type Snapshot } from "./api";
 import { BarChart, type Series } from "./BarChart";
 import { formatCount, formatRate, formatSeconds, formatTime, isActive } from "./format";
 import { Distribution } from "./Distribution";
+import { LocaleProvider, useI18n, type Translate } from "./i18n";
 import { HourlyPage, PinyinQualityPage, SpeechComparePage } from "./Reports";
+import { ThemeProvider } from "./theme";
 import { VocabularySection } from "./VocabularySection";
 import { AppSidebar } from "./AppSidebar";
 import { hrefOf, isLeafGroup, type NavPage } from "./nav";
@@ -24,24 +26,37 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 const RANGES = [7, 30, 90] as const;
 const REFRESH_MS = 30_000;
 
-const OUTPUT_SERIES: Series[] = [
-  { key: "pinyin", label: "Pinyin", color: "--series-pinyin", value: (d) => d.pinyin.chars },
-  { key: "speech", label: "Speech", color: "--series-speech", value: (d) => d.speech.chars },
+const outputSeries = (t: Translate): Series[] => [
+  { key: "pinyin", label: t("series.pinyin"), color: "--series-pinyin", value: (d) => d.pinyin.chars },
+  { key: "speech", label: t("series.speech"), color: "--series-speech", value: (d) => d.speech.chars },
 ];
-const INPUT_SERIES: Series[] = [
-  { key: "letters", label: "Pinyin input letters", color: "--series-pinyin", value: (d) => d.pinyin.letters },
+const inputSeries = (t: Translate): Series[] => [
+  { key: "letters", label: t("series.inputLetters"), color: "--series-pinyin", value: (d) => d.pinyin.letters },
 ];
-const SPEECH_SERIES: Series[] = [
-  { key: "segments", label: "Speech segments", color: "--series-speech", value: (d) => d.speech.decisions },
+const speechSeries = (t: Translate): Series[] => [
+  { key: "segments", label: t("series.speechSegments"), color: "--series-speech", value: (d) => d.speech.decisions },
 ];
 
 type Load = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: Snapshot };
 type Tone = "cobalt" | "berry" | "indigo" | "amber" | "mint" | "tangerine";
 
+/** The page with its language and theme providers; both read the stored choice, then the browser's. */
 export function App() {
+  return (
+    <LocaleProvider>
+      <ThemeProvider>
+        <AppShell />
+      </ThemeProvider>
+    </LocaleProvider>
+  );
+}
+
+function AppShell() {
+  const { t } = useI18n();
   const [range, setRange] = useState<number>(30);
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const { group, page } = useHashRoute();
+  const pageTitle = t(page.titleKey);
 
   useEffect(() => {
     let controller = new AbortController();
@@ -66,11 +81,15 @@ export function App() {
     };
   }, [range]);
 
-  // Scroll to the top on page change and put the title on the browser tab.
+  // Scroll to the top on page change.
   useEffect(() => {
-    document.title = `${page.title} · Pinshuo Records`;
     window.scrollTo?.({ top: 0 });
   }, [page]);
+
+  // Put the title on the browser tab; it follows the page language too.
+  useEffect(() => {
+    document.title = `${pageTitle} · ${t("app.title")}`;
+  }, [pageTitle, t]);
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -79,36 +98,36 @@ export function App() {
         <SidebarInset>
           <header className="top">
             <div className="top-nav">
-              <SidebarTrigger aria-label="Expand or collapse menu" />
+              <SidebarTrigger aria-label={t("app.toggleMenu")} />
               <Separator orientation="vertical" className="top-sep" />
               <Breadcrumb>
                 <BreadcrumbList>
                   {!isLeafGroup(group) && (
                     <>
                       <BreadcrumbItem className="hidden sm:inline-flex">
-                        <BreadcrumbLink href={hrefOf(group.pages[0]!)}>{group.title}</BreadcrumbLink>
+                        <BreadcrumbLink href={hrefOf(group.pages[0]!)}>{t(group.titleKey)}</BreadcrumbLink>
                       </BreadcrumbItem>
                       <BreadcrumbSeparator className="hidden sm:block" />
                     </>
                   )}
                   <BreadcrumbItem>
-                    <BreadcrumbPage>{page.title}</BreadcrumbPage>
+                    <BreadcrumbPage>{pageTitle}</BreadcrumbPage>
                   </BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </div>
             <div className="top-actions">
               {load.state === "ok" && (
-                <span className="live-pill" aria-label="Live statistics status">
+                <span className="live-pill" aria-label={t("app.liveStatus")}>
                   <span className="live-dot" aria-hidden="true" />
-                  {formatCount(load.data.status.decisions)} decisions
+                  {t("app.decisions", { n: formatCount(load.data.status.decisions) })}
                 </span>
               )}
               {page.usesRange && (
-                <div className="range" role="group" aria-label="Statistics range">
+                <div className="range" role="group" aria-label={t("app.range")}>
                   {RANGES.map((n) => (
                     <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>
-                      Last {n} days
+                      {t("app.lastDays", { n })}
                     </button>
                   ))}
                 </div>
@@ -116,17 +135,17 @@ export function App() {
             </div>
           </header>
           <div className="page">
-            <h1 className="page-title">{page.title}</h1>
+            <h1 className="page-title">{pageTitle}</h1>
             {load.state === "loading" && (
               <p role="status" className="loading-card">
                 <PulseIcon />
-                Loading event statistics…
+                {t("app.loading")}
               </p>
             )}
             {load.state === "error" && (
               <p role="alert" className="notice error">
                 <AlertIcon />
-                <span>Could not load statistics ({load.message}). Is the records center service running?</span>
+                <span>{t("app.loadError", { message: load.message })}</span>
               </p>
             )}
             {load.state === "ok" && <PageView page={page} data={load.data} />}
@@ -138,33 +157,32 @@ export function App() {
 }
 
 function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
+  const { t, rich } = useI18n();
   const { days, summary, status } = data;
   // The data status page must stay viewable even with no data: that is when the user needs to find out why.
   if (status.decisions === 0 && page.id !== "status") {
     return (
       <p className="notice">
         <InfoIcon />
-        <span>
-          No data yet. Set <code>export_listen</code> in <code>gateway.toml</code> to turn on export, and start the collector (<code>--profile collector</code>),
-          statistics will appear here after a few inputs.
-        </span>
+        <span>{rich("app.noData", undefined, { code: (s, i) => <code key={i}>{s}</code> })}</span>
       </p>
     );
   }
-  const t = summary.totals;
+  const totals = summary.totals;
+  const outputChart = <BarChart title={t("chart.dailyOutput")} unit={t("unit.chars")} days={days} series={outputSeries(t)} />;
   switch (page.id) {
     case "overview":
       return (
         <>
           <Overview data={data} />
-          <BarChart title="Daily output" unit="chars" days={days} series={OUTPUT_SERIES} />
+          {outputChart}
           <Footer status={status} />
         </>
       );
     case "stats-output":
       return (
         <>
-          <BarChart title="Daily output" unit="chars" days={days} series={OUTPUT_SERIES} />
+          {outputChart}
           <Footer status={status} />
         </>
       );
@@ -172,8 +190,8 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <div className="pair">
-            <BarChart title="Daily pinyin input" unit="letters" days={days} series={INPUT_SERIES} width={360} />
-            <BarChart title="Daily speech segments" unit="segments" days={days} series={SPEECH_SERIES} width={360} />
+            <BarChart title={t("chart.dailyPinyinInput")} unit={t("unit.letters")} days={days} series={inputSeries(t)} width={360} />
+            <BarChart title={t("chart.dailySpeechSegments")} unit={t("unit.segments")} days={days} series={speechSeries(t)} width={360} />
           </div>
           <Footer status={status} />
         </>
@@ -210,11 +228,11 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="Pinyin candidate source backends"
+            title={t("dist.pinyinSources")}
             tone="cobalt"
-            badge="Pinyin engine"
+            badge={t("badge.pinyinEngine")}
             counts={summary.pinyin_sources}
-            empty="No sources recorded (candidates added from the personal lexicon have no source)"
+            empty={t("dist.pinyinSources.empty")}
           />
           <Footer status={status} />
         </>
@@ -223,11 +241,11 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="Chosen speech engines"
+            title={t("dist.speechEngines")}
             tone="tangerine"
-            badge="Speech engine"
+            badge={t("badge.speechEngine")}
             counts={summary.speech_engines}
-            empty="No speech decisions yet"
+            empty={t("dist.noSpeech")}
           />
           <Footer status={status} />
         </>
@@ -236,17 +254,17 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
       return (
         <>
           <Distribution
-            title="Speech selection modes"
+            title={t("dist.selectionModes")}
             tone="mint"
-            badge="Interaction"
+            badge={t("badge.interaction")}
             counts={{
-              "Manual confirm": t.speech.human_confirm,
-              "All lanes agree": t.speech.auto_agreed,
-              "Auto after countdown": t.speech.auto_countdown,
-              "Lane picked": t.speech.pick_lane,
-              "Single engine": t.speech.single_engine,
+              [t("mode.humanConfirm")]: totals.speech.human_confirm,
+              [t("mode.autoAgreed")]: totals.speech.auto_agreed,
+              [t("mode.autoCountdown")]: totals.speech.auto_countdown,
+              [t("mode.pickLane")]: totals.speech.pick_lane,
+              [t("mode.singleEngine")]: totals.speech.single_engine,
             }}
-            empty="No speech decisions yet"
+            empty={t("dist.noSpeech")}
           />
           <Footer status={status} />
         </>
@@ -262,92 +280,94 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
 }
 
 function Overview({ data }: { data: Snapshot }) {
+  const { t } = useI18n();
   const { days, summary } = data;
   const today = days[days.length - 1];
-  const t = summary.totals;
-  const avgOutput = summary.active_days > 0 ? Math.round(t.output_chars / summary.active_days) : 0;
+  const totals = summary.totals;
+  const avgOutput = summary.active_days > 0 ? Math.round(totals.output_chars / summary.active_days) : 0;
   return (
-    <section className="tiles" aria-label="Overview">
+    <section className="tiles" aria-label={t("overview.aria")}>
       <Tile
-        label="Today's output"
-        badge="Today · output"
+        label={t("tile.todayOutput")}
+        badge={t("tile.todayOutput.badge")}
         tone="cobalt"
         focus
         icon={<SparkIcon />}
         value={today?.output_chars ?? 0}
-        unit="chars"
-        note={`pinyin ${formatCount(today?.pinyin.chars ?? 0)} · speech ${formatCount(today?.speech.chars ?? 0)}`}
+        unit={t("unit.chars")}
+        note={t("note.pinyinSpeech", { pinyin: formatCount(today?.pinyin.chars ?? 0), speech: formatCount(today?.speech.chars ?? 0) })}
       />
       <Tile
-        label="Today's input"
-        badge="Today · input"
+        label={t("tile.todayInput")}
+        badge={t("tile.todayInput.badge")}
         tone="berry"
         focus
         icon={<PulseIcon />}
         value={today?.input_letters ?? 0}
-        unit="letters"
-        note={`speech ${formatCount(today?.speech_segments ?? 0)} segments`}
+        unit={t("unit.letters")}
+        note={t("note.speechSegments", { n: formatCount(today?.speech_segments ?? 0) })}
       />
       <Tile
-        label={`Last ${summary.days} days output`}
-        badge="Period · output"
+        label={t("tile.periodOutput", { n: summary.days })}
+        badge={t("tile.periodOutput.badge")}
         tone="indigo"
         icon={<LayersIcon />}
-        value={t.output_chars}
-        unit="chars"
-        note={`${summary.active_days} active days, ${formatCount(avgOutput)} chars per day on average`}
+        value={totals.output_chars}
+        unit={t("unit.chars")}
+        note={t("note.activeDays", { active: summary.active_days, avg: formatCount(avgOutput) })}
       />
       <Tile
-        label={`Last ${summary.days} days input`}
-        badge="Period · input"
+        label={t("tile.periodInput", { n: summary.days })}
+        badge={t("tile.periodInput.badge")}
         tone="amber"
         icon={<KeyboardIcon />}
-        value={t.input_letters}
-        unit="letters"
-        note={`speech ${formatCount(t.speech_segments)} segments`}
+        value={totals.input_letters}
+        unit={t("unit.letters")}
+        note={t("note.speechSegments", { n: formatCount(totals.speech_segments) })}
       />
       <TextTile
-        label="Pinyin first-choice hit rate"
-        badge="Pinyin · accuracy"
+        label={t("tile.hitRate")}
+        badge={t("tile.hitRate.badge")}
         tone="mint"
         icon={<TargetIcon />}
-        value={formatRate(t.pinyin.first_choice, t.pinyin.decisions)}
-        note={`${formatCount(t.pinyin.decisions)} selections, ${formatCount(t.pinyin.undone)} undone`}
+        value={formatRate(totals.pinyin.first_choice, totals.pinyin.decisions)}
+        note={t("note.selectionsUndone", { n: formatCount(totals.pinyin.decisions), undone: formatCount(totals.pinyin.undone) })}
       />
       <TextTile
-        label="Speech confirmation time"
-        badge="Speech · confirm"
+        label={t("tile.confirmTime")}
+        badge={t("tile.confirmTime.badge")}
         tone="tangerine"
         icon={<ClockIcon />}
-        value={formatSeconds(t.speech.deliberation_ms_total, t.speech.human_confirm)}
-        note={`manual ${formatCount(t.speech.human_confirm)} · auto ${formatCount(autoCount(t))} segments`}
+        value={formatSeconds(totals.speech.deliberation_ms_total, totals.speech.human_confirm)}
+        note={t("note.manualAuto", { manual: formatCount(totals.speech.human_confirm), auto: formatCount(autoCount(totals)) })}
       />
     </section>
   );
 }
 
 function DailyTable({ days }: { days: Snapshot["days"] }) {
+  const { t } = useI18n();
   return (
     <section className="table-section" aria-labelledby="table-title">
-      <h2 id="table-title">Daily breakdown</h2>
+      <h2 id="table-title">{t("nav.stats.daily")}</h2>
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              <th scope="col">Date</th>
-              <th scope="col">Input letters</th>
-              <th scope="col">Speech segments</th>
-              <th scope="col">Output chars</th>
+              <th scope="col">{t("col.date")}</th>
+              <th scope="col">{t("col.inputLetters")}</th>
+              <th scope="col">{t("col.speechSegments")}</th>
+              <th scope="col">{t("col.outputChars")}</th>
               <th scope="col">
                 <span className="col-dot" style={{ background: "var(--series-pinyin)" }} aria-hidden="true" />
-                Pinyin chars
+                {t("col.pinyinChars")}
               </th>
               <th scope="col">
                 <span className="col-dot" style={{ background: "var(--series-speech)" }} aria-hidden="true" />
-                Speech chars
+                {t("col.speechChars")}
               </th>
-              <th scope="col">First-choice hit</th>
-              <th scope="col">Undone</th>
+              <th scope="col">{t("col.firstChoice")}</th>
+              <th scope="col">{t("col.undone")}</th>
             </tr>
           </thead>
           <tbody>
@@ -427,24 +447,30 @@ function TextTile(props: {
 }
 
 function Footer({ status }: { status: Snapshot["status"] }) {
+  const { t } = useI18n();
   const gaps = status.gaps > 0 || status.boot_changes > 0;
   return (
     <footer>
       <p className="muted">
-        Data: {formatCount(status.files)} files, {formatCount(status.decisions)} decisions
-        {status.last_ms !== null && <>, latest at {formatTime(status.last_ms)}</>}
-        . Refreshes every 30 seconds.
+        {t("footer.data", {
+          files: formatCount(status.files),
+          decisions: formatCount(status.decisions),
+          latest: status.last_ms !== null ? t("footer.latest", { time: formatTime(status.last_ms) }) : "",
+        })}
       </p>
       {gaps && (
         <p className="notice warn">
           <AlertIcon />
           <span>
-            Data has gaps: the Gateway restarted {formatCount(status.boot_changes)} times, the buffer was overwritten {formatCount(status.gaps)} times (lost {formatCount(status.missed_events)} events),
-            statistics for those periods are low.
+            {t("footer.gaps", {
+              boots: formatCount(status.boot_changes),
+              gaps: formatCount(status.gaps),
+              lost: formatCount(status.missed_events),
+            })}
           </span>
         </p>
       )}
-      {status.skipped_lines > 0 && <p className="muted">{formatCount(status.skipped_lines)} lines could not be read and were skipped.</p>}
+      {status.skipped_lines > 0 && <p className="muted">{t("footer.skipped", { n: formatCount(status.skipped_lines) })}</p>}
     </footer>
   );
 }

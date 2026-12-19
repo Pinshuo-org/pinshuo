@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { loadVocabulary, type LangFilter, type VocabPage } from "./api";
 import { formatCount } from "./format";
+import { useI18n, type MessageKey } from "./i18n";
 
 const PAGE_SIZE = 100;
-const LANG_OPTIONS: Array<{ value: LangFilter; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "zh", label: "Chinese" },
-  { value: "en", label: "English" },
+const LANG_OPTIONS: Array<{ value: LangFilter; labelKey: MessageKey }> = [
+  { value: "all", labelKey: "vocab.lang.all" },
+  { value: "zh", labelKey: "vocab.lang.zh" },
+  { value: "en", labelKey: "vocab.lang.en" },
 ];
 
 type VocabLoad =
@@ -15,6 +16,7 @@ type VocabLoad =
   | { state: "ok"; page: VocabPage };
 
 export function VocabularySection({ decisions, initialLang = "all" }: { decisions: number; initialLang?: LangFilter }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [lang, setLang] = useState<LangFilter>(initialLang);
@@ -56,11 +58,11 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
     <section className="vocab-section" aria-labelledby="vocab-title">
       <div className="vocab-head">
         <div>
-          <h2 id="vocab-title">All-time vocabulary stats</h2>
+          <h2 id="vocab-title">{t("vocab.title")}</h2>
           <p className="muted">
             {data
-              ? `No time limit, covers all undeleted data · ${formatCount(data.total_words)} words, ${formatCount(data.total_occurrences)} occurrences in total`
-              : "No time limit, covers all undeleted data · shows the top 100 first, with search and paging through all words"}
+              ? t("vocab.summary", { words: formatCount(data.total_words), occurrences: formatCount(data.total_occurrences) })
+              : t("vocab.summaryLoading")}
           </p>
         </div>
         <div className="vocab-controls">
@@ -69,10 +71,10 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
             className="vocab-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search words..."
-            aria-label="Search words"
+            placeholder={t("vocab.search.placeholder")}
+            aria-label={t("vocab.search.label")}
           />
-          <div className="range" role="group" aria-label="Language filter">
+          <div className="range" role="group" aria-label={t("vocab.filter")}>
             {LANG_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
@@ -83,7 +85,7 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
                   setPageIndex(0);
                 }}
               >
-                {opt.label}
+                {t(opt.labelKey)}
               </button>
             ))}
           </div>
@@ -92,13 +94,13 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
 
       {load.state === "error" && (
         <p role="alert" className="notice error">
-          <span>Failed to load vocabulary stats ({load.message}).</span>
+          <span>{t("vocab.error", { message: load.message })}</span>
         </p>
       )}
 
       {data && data.items.length === 0 ? (
         <p className="muted vocab-empty">
-          {debouncedQuery.trim() || lang !== "all" ? "No matching words." : "No words to count yet (single characters and undone content are not counted)."}
+          {debouncedQuery.trim() || lang !== "all" ? t("vocab.noMatch") : t("vocab.noWords")}
         </p>
       ) : (
         data && (
@@ -107,12 +109,12 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Rank</th>
-                    <th scope="col">Word</th>
-                    <th scope="col">Language</th>
-                    <th scope="col">Count</th>
-                    <th scope="col">Pinyin</th>
-                    <th scope="col">Speech</th>
+                    <th scope="col">{t("col.rank")}</th>
+                    <th scope="col">{t("col.word")}</th>
+                    <th scope="col">{t("col.language")}</th>
+                    <th scope="col">{t("col.count")}</th>
+                    <th scope="col">{t("col.pinyin")}</th>
+                    <th scope="col">{t("col.speech")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -124,7 +126,7 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
                         <th scope="row">{item.word}</th>
                         <td>
                           <span className={`lang-tag lang-tag--${item.lang}`}>
-                            {item.lang === "zh" ? "Chinese" : "English"}
+                            {item.lang === "zh" ? t("vocab.lang.zh") : t("vocab.lang.en")}
                           </span>
                         </td>
                         <td>
@@ -146,8 +148,11 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
             </div>
             <div className="vocab-pager">
               <span className="muted">
-                Items {formatCount(startRank)}–{formatCount(startRank + data.items.length - 1)} of{" "}
-                {formatCount(data.matched_words)} items
+                {t("vocab.items", {
+                  from: formatCount(startRank),
+                  to: formatCount(startRank + data.items.length - 1),
+                  total: formatCount(data.matched_words),
+                })}
               </span>
               <div className="vocab-pager-btns">
                 <button
@@ -155,17 +160,17 @@ export function VocabularySection({ decisions, initialLang = "all" }: { decision
                   disabled={pageIndex === 0}
                   onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
                 >
-                  Previous
+                  {t("vocab.prev")}
                 </button>
                 <span className="muted">
-                  Page {pageIndex + 1} / {totalPages}
+                  {t("vocab.page", { page: pageIndex + 1, pages: totalPages })}
                 </span>
                 <button
                   type="button"
                   disabled={pageIndex + 1 >= totalPages}
                   onClick={() => setPageIndex((p) => p + 1)}
                 >
-                  Next
+                  {t("vocab.next")}
                 </button>
               </div>
             </div>

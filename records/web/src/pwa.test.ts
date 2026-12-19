@@ -32,6 +32,14 @@ describe("PWA manifest", () => {
     expect(sw).toContain('startsWith("/api/")');
   });
 
+  it("sets the theme from an external script, because the server's Content-Security-Policy blocks inline ones", () => {
+    const html = readFileSync(join(__dirname, "..", "index.html"), "utf8");
+    expect(html).toContain('<script src="/theme-init.js"></script>');
+    expect(html).not.toMatch(/<script(?![^>]*\ssrc=)[^>]*>/); // no inline script
+    const script = readFileSync(join(pub, "theme-init.js"), "utf8");
+    expect(script).toContain("pinshuo-records.theme");
+  });
+
   it("is linked from index.html", () => {
     const html = readFileSync(join(__dirname, "..", "index.html"), "utf8");
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"');

@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { Distribution } from "./Distribution";
 import { formatCount, formatRate } from "./format";
+import { useI18n } from "./i18n";
 import { candidateUndoRate, cardsAvoided, failureRate, lostUtterances, MIN_HUMAN_CARDS, qualityHints, ratio, recommendEngine, silentRate, timeoutRate, undoRate } from "./insights";
 
 type Load<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: T };
@@ -35,11 +36,12 @@ function useReport<T>(loader: (days: number, signal: AbortSignal) => Promise<T>,
 }
 
 function Waiting<T>({ load, children }: { load: Load<T>; children: (data: T) => ReactNode }) {
-  if (load.state === "loading") return <p role="status" className="loading-card">Loading report…</p>;
+  const { t } = useI18n();
+  if (load.state === "loading") return <p role="status" className="loading-card">{t("report.loading")}</p>;
   if (load.state === "error") {
     return (
       <p role="alert" className="notice error">
-        <span>Could not load the report ({load.message}).</span>
+        <span>{t("report.error", { message: load.message })}</span>
       </p>
     );
   }
@@ -70,6 +72,7 @@ function StatTile({ label, value, note, tone }: { label: string; value: string; 
 }
 
 function TallyTable({ title, firstColumn, rows }: { title: string; firstColumn: string; rows: Array<[string, Tally, ReactNode?]> }) {
+  const { t } = useI18n();
   const extra = rows.some((r) => r[2] !== undefined);
   return (
     <section className="table-section" aria-label={title}>
@@ -79,21 +82,21 @@ function TallyTable({ title, firstColumn, rows }: { title: string; firstColumn: 
           <thead>
             <tr>
               <th scope="col">{firstColumn}</th>
-              <th scope="col">Selections</th>
-              <th scope="col">First-choice hit</th>
-              <th scope="col">Undone</th>
-              <th scope="col">Undo rate</th>
-              {extra && <th scope="col">Only source</th>}
+              <th scope="col">{t("col.selections")}</th>
+              <th scope="col">{t("col.firstChoice")}</th>
+              <th scope="col">{t("col.undone")}</th>
+              <th scope="col">{t("col.undoRate")}</th>
+              {extra && <th scope="col">{t("col.onlySource")}</th>}
             </tr>
           </thead>
           <tbody>
-            {rows.map(([name, t, more]) => (
+            {rows.map(([name, tally, more]) => (
               <tr key={name}>
                 <th scope="row">{name}</th>
-                <td>{formatCount(t.decisions)}</td>
-                <td>{formatRate(t.first_choice, t.decisions)}</td>
-                <td>{formatCount(t.undone)}</td>
-                <td>{pct(undoRate(t))}</td>
+                <td>{formatCount(tally.decisions)}</td>
+                <td>{formatRate(tally.first_choice, tally.decisions)}</td>
+                <td>{formatCount(tally.undone)}</td>
+                <td>{pct(undoRate(tally))}</td>
                 {extra && <td>{more ?? "—"}</td>}
               </tr>
             ))}
@@ -114,28 +117,34 @@ export function PinyinQualityPage({ days, decisions }: { days: number; decisions
 }
 
 export function PinyinQualityView({ q }: { q: PinyinQuality }) {
+  const { t } = useI18n();
   if (q.decisions + q.undone === 0) {
-    return <p className="notice"><span>No pinyin selections in the last {q.days} days.</span></p>;
+    return <p className="notice"><span>{t("quality.empty", { days: q.days })}</span></p>;
   }
-  const hints = qualityHints(q);
+  const hints = qualityHints(q, t);
   // Only selections made in the candidate list can be undone, so the rate is taken over those.
   const undone = candidateUndoRate(q);
   const fromPanel = q.by_input.segments.decisions;
   return (
     <>
-      <section className="tiles" aria-label="Pinyin quality">
-        <StatTile tone="mint" label="First-choice hit rate" value={formatRate(q.first_choice, q.decisions)} note={`${formatCount(q.decisions)} selections${fromPanel > 0 ? `, ${formatCount(fromPanel)} of them reported by the panel` : ""}`} />
-        <StatTile tone="cobalt" label="Mean reciprocal rank" value={q.mrr.toFixed(3)} note="1 is always the first candidate; 0.5 is on average the second" />
-        <StatTile tone="berry" label="Undo rate" value={pct(undone)} note={`${formatCount(q.undone)} selections undone by Backspace`} />
+      <section className="tiles" aria-label={t("quality.aria")}>
+        <StatTile
+          tone="mint"
+          label={t("quality.hitRate")}
+          value={formatRate(q.first_choice, q.decisions)}
+          note={fromPanel > 0 ? t("quality.hitRate.notePanel", { n: formatCount(q.decisions), panel: formatCount(fromPanel) }) : t("quality.hitRate.note", { n: formatCount(q.decisions) })}
+        />
+        <StatTile tone="cobalt" label={t("quality.mrr")} value={q.mrr.toFixed(3)} note={t("quality.mrr.note")} />
+        <StatTile tone="berry" label={t("quality.undoRate")} value={pct(undone)} note={t("quality.undoRate.note", { n: formatCount(q.undone) })} />
         <StatTile
           tone="amber"
-          label="From your personal lexicon"
+          label={t("quality.lexicon")}
           value={formatRate(q.lexicon.decisions, q.decisions)}
-          note={`undo rate ${pct(undoRate(q.lexicon))} against ${pct(undoRate(q.non_lexicon))} for other words`}
+          note={t("quality.lexicon.note", { lexicon: pct(undoRate(q.lexicon)), other: pct(undoRate(q.non_lexicon)) })}
         />
       </section>
       {hints.length > 0 && (
-        <section className="notice" aria-label="Observations">
+        <section className="notice" aria-label={t("quality.observations")}>
           <ul className="hints">
             {hints.map((h) => (
               <li key={h}>{h}</li>
@@ -144,45 +153,44 @@ export function PinyinQualityView({ q }: { q: PinyinQuality }) {
         </section>
       )}
       <Distribution
-        title="Where the chosen word was in the candidate list"
+        title={t("quality.rank.title")}
         tone="cobalt"
-        badge="Rank"
+        badge={t("quality.rank.badge")}
         ordered
         counts={{
-          "1st": q.ranks.r0,
-          "2nd to 3rd": q.ranks.r1_2,
-          "4th to 5th": q.ranks.r3_4,
-          "6th to 10th": q.ranks.r5_9,
-          "Beyond 10th": q.ranks.r10_plus,
+          [t("quality.rank.1")]: q.ranks.r0,
+          [t("quality.rank.2")]: q.ranks.r1_2,
+          [t("quality.rank.3")]: q.ranks.r3_4,
+          [t("quality.rank.4")]: q.ranks.r5_9,
+          [t("quality.rank.5")]: q.ranks.r10_plus,
         }}
-        empty="No selections"
+        empty={t("quality.rank.empty")}
       />
+      {fromPanel > 0 && <p className="muted">{t("quality.byInput.note")}</p>}
       <TallyTable
-        title="By input path"
-        firstColumn="Path"
+        title={t("quality.byInput")}
+        firstColumn={t("quality.byInput.col")}
         rows={[
-          ["Candidate list", q.by_input.candidate_list],
-          ["Panel segments", q.by_input.segments],
+          [t("quality.byInput.list"), q.by_input.candidate_list],
+          [t("quality.byInput.segments"), q.by_input.segments],
         ]}
       />
-      <TallyTable title="By word length" firstColumn="Letters consumed" rows={q.by_length.map((l) => [l.label, l])} />
+      <TallyTable title={t("quality.byLength")} firstColumn={t("quality.byLength.col")} rows={q.by_length.map((l) => [l.label, l])} />
       <TallyTable
-        title="By source backend"
-        firstColumn="Backend"
+        title={t("quality.bySource")}
+        firstColumn={t("quality.bySource.col")}
         rows={Object.entries(q.by_source)
           .sort((a, b) => b[1].decisions - a[1].decisions)
-          .map(([name, t]) => [name, t, `${formatCount(t.sole)} (${formatRate(t.sole, t.decisions)})`])}
+          .map(([name, tally]) => [name, tally, `${formatCount(tally.sole)} (${formatRate(tally.sole, tally.decisions)})`])}
       />
       <TallyTable
-        title="By number of fused backends"
-        firstColumn="Backends"
+        title={t("quality.byBackends")}
+        firstColumn={t("quality.byBackends.col")}
         rows={Object.entries(q.by_backends)
           .sort((a, b) => Number(a[0]) - Number(b[0]))
-          .map(([n, t]) => [n === "0" ? "Not reported" : n, t])}
+          .map(([n, tally]) => [n === "0" ? t("quality.byBackends.none") : n, tally])}
       />
-      <p className="muted">
-        A word given by several backends counts for each of them. "Only source" is how often a backend was the only one that offered the chosen word, which is what you lose if you switch it off.
-      </p>
+      <p className="muted">{t("quality.footnote")}</p>
     </>
   );
 }
@@ -193,15 +201,14 @@ export function SpeechComparePage({ days, decisions }: { days: number; decisions
 }
 
 export function SpeechCompareView({ r }: { r: SpeechReport }) {
+  const { t, rich } = useI18n();
   if (r.decisions === 0 && lostUtterances(r) + r.partial === 0) {
-    return <p className="notice"><span>No speech decisions in the last {r.days} days.</span></p>;
+    return <p className="notice"><span>{t("speech.empty", { days: r.days })}</span></p>;
   }
   if (r.comparable === 0) {
     return (
       <p className="notice">
-        <span>
-          {formatCount(r.decisions)} speech decisions, but none had two engines with a result, so there is nothing to compare. Turn on a second speech engine to compare them.
-        </span>
+        <span>{t("speech.noCompare", { n: formatCount(r.decisions) })}</span>
       </p>
     );
   }
@@ -211,59 +218,56 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
   for (const [name, e] of engines) wins[name] = e.human_won;
   return (
     <>
-      <section className="tiles" aria-label="Speech comparison">
-        <StatTile tone="mint" label="Engines agreed" value={pct(cardsAvoided(r))} note={`${formatCount(r.unanimous)} of ${formatCount(r.comparable)} comparable utterances needed no choice`} />
-        <StatTile tone="tangerine" label="Engines disagreed" value={formatCount(r.contested)} note={`${formatCount(r.human)} of them were decided by a person`} />
+      <section className="tiles" aria-label={t("speech.aria")}>
+        <StatTile tone="mint" label={t("speech.agreed")} value={pct(cardsAvoided(r))} note={t("speech.agreed.note", { unanimous: formatCount(r.unanimous), comparable: formatCount(r.comparable) })} />
+        <StatTile tone="tangerine" label={t("speech.disagreed")} value={formatCount(r.contested)} note={t("speech.disagreed.note", { n: formatCount(r.human) })} />
         <StatTile
           tone="amber"
-          label="Utterances with no text"
+          label={t("speech.lost")}
           value={formatCount(lostUtterances(r))}
-          note={`heard nothing ${formatCount(r.no_speech)} · every engine failed ${formatCount(r.all_failed)} · cancelled while waiting ${formatCount(r.cancelled)}`}
+          note={t("speech.lost.note", { noSpeech: formatCount(r.no_speech), allFailed: formatCount(r.all_failed), cancelled: formatCount(r.cancelled) })}
         />
-        <StatTile
-          tone="cobalt"
-          label="Key held / waited"
-          value={spread(r.hold)}
-          note={`median / 90th percentile of the key press · after release you waited ${spread(r.wait)}`}
-        />
+        <StatTile tone="cobalt" label={t("speech.hold")} value={spread(r.hold)} note={t("speech.hold.note", { wait: spread(r.wait) })} />
         <StatTile
           tone="berry"
-          label="You overrode the majority"
+          label={t("speech.overrode")}
           value={pct(ratio(r.overrode_majority, r.human))}
-          note={`${formatCount(r.overrode_majority)} of ${formatCount(r.human)} decisions you made by hand`}
+          note={t("speech.overrode.note", { n: formatCount(r.overrode_majority), total: formatCount(r.human) })}
         />
       </section>
-      <section className="notice" aria-label="Recommendation">
+      <section className="notice" aria-label={t("speech.recommendation")}>
         <span>
-          {rec.kind === "engine" ? (
-            <>
-              <strong>{rec.engine}</strong> was picked on {pct(rec.rate)} of the {formatCount(rec.cards)} choice cards you decided by hand
-              {rec.runnerUp ? `, ahead of ${rec.runnerUp.engine} (${pct(rec.runnerUp.rate)})` : ""}. It is the best candidate for the default engine.
-            </>
-          ) : (
-            <>
-              Not enough hand-decided choice cards yet to recommend an engine (the busiest engine has {formatCount(rec.cards)}; at least {MIN_HUMAN_CARDS} are needed).
-            </>
-          )}
+          {rec.kind === "engine"
+            ? rich(
+                "speech.recommend.engine",
+                {
+                  engine: rec.engine,
+                  rate: pct(rec.rate),
+                  cards: formatCount(rec.cards),
+                  runnerUp: rec.runnerUp ? t("speech.recommend.runnerUp", { engine: rec.runnerUp.engine, rate: pct(rec.runnerUp.rate) }) : "",
+                },
+                { b: (s, i) => <strong key={i}>{s}</strong> },
+              )
+            : t("speech.recommend.notEnough", { cards: formatCount(rec.cards), min: MIN_HUMAN_CARDS })}
         </span>
       </section>
-      <Distribution title="Times each engine's text was chosen by you" tone="tangerine" badge="Hand-picked" counts={wins} empty="No hand-decided choice cards yet" />
-      <section className="table-section" aria-label="Engine comparison">
-        <h2>Engine by engine</h2>
+      <Distribution title={t("speech.picked.title")} tone="tangerine" badge={t("speech.picked.badge")} counts={wins} empty={t("speech.picked.empty")} />
+      <section className="table-section" aria-label={t("speech.engineTable")}>
+        <h2>{t("speech.engineByEngine")}</h2>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th scope="col">Engine</th>
-                <th scope="col">Utterances</th>
-                <th scope="col">Failed</th>
-                <th scope="col">Timed out</th>
-                <th scope="col">No result</th>
-                <th scope="col">Answers in (median / 90th)</th>
-                <th scope="col">Hand-decided cards</th>
-                <th scope="col">Picked</th>
-                <th scope="col">Pick rate</th>
-                <th scope="col">Agrees with majority</th>
+                <th scope="col">{t("col.engine")}</th>
+                <th scope="col">{t("col.utterances")}</th>
+                <th scope="col">{t("col.failed")}</th>
+                <th scope="col">{t("col.timedOut")}</th>
+                <th scope="col">{t("col.noResult")}</th>
+                <th scope="col">{t("col.answersIn")}</th>
+                <th scope="col">{t("col.cards")}</th>
+                <th scope="col">{t("col.picked")}</th>
+                <th scope="col">{t("col.pickRate")}</th>
+                <th scope="col">{t("col.agreesMajority")}</th>
               </tr>
             </thead>
             <tbody>
@@ -285,11 +289,7 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
           </table>
         </div>
       </section>
-      <p className="muted">
-        "Failed" counts engines that answered with an error and "Timed out" the ones that had not answered when the wait ended; "No result" counts the times an engine heard nothing while others did, or answered with blank text.
-        Only choice cards you decided yourself carry a label: an automatic choice says nothing about which engine was right. "Majority" is the text that more engines gave than any other.
-        "Answers in" is measured from the moment the key was released, only for engines that answered.
-      </p>
+      <p className="muted">{t("speech.footnote")}</p>
     </>
   );
 }
@@ -300,35 +300,42 @@ export function HourlyPage({ days, decisions }: { days: number; decisions: numbe
 }
 
 export function HourlyView({ h }: { h: Hourly }) {
+  const { t } = useI18n();
   const peak = Math.max(0, ...h.hours.map((x) => x.output_chars));
   if (peak === 0) {
-    return <p className="notice"><span>No output in the last {h.days} days.</span></p>;
+    return <p className="notice"><span>{t("hourly.empty", { days: h.days })}</span></p>;
   }
   const busiest = h.hours.reduce((best, x) => (x.output_chars > best.output_chars ? x : best), h.hours[0]!);
   const total = h.hours.reduce((n, x) => n + x.output_chars, 0);
   const label = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
   return (
     <>
-      <section className="tiles" aria-label="Hourly rhythm">
-        <StatTile tone="cobalt" label="Busiest hour" value={label(busiest.hour)} note={`${formatCount(busiest.output_chars)} chars, ${formatRate(busiest.output_chars, total)} of the period`} />
-        <StatTile tone="tangerine" label="Speech share at that hour" value={formatRate(busiest.speech_decisions, busiest.speech_decisions + busiest.pinyin_decisions)} note={`${formatCount(busiest.speech_decisions)} speech · ${formatCount(busiest.pinyin_decisions)} pinyin selections`} />
+      <section className="tiles" aria-label={t("hourly.aria")}>
+        <StatTile tone="cobalt" label={t("hourly.busiest")} value={label(busiest.hour)} note={t("hourly.busiest.note", { chars: formatCount(busiest.output_chars), share: formatRate(busiest.output_chars, total) })} />
+        <StatTile
+          tone="tangerine"
+          label={t("hourly.speechShare")}
+          value={formatRate(busiest.speech_decisions, busiest.speech_decisions + busiest.pinyin_decisions)}
+          note={t("hourly.speechShare.note", { speech: formatCount(busiest.speech_decisions), pinyin: formatCount(busiest.pinyin_decisions) })}
+        />
       </section>
-      <section className="hour-chart" aria-label="Output by hour of the day">
-        <h2>Output by hour of the day</h2>
+      <section className="hour-chart" aria-label={t("hourly.chart")}>
+        <h2>{t("hourly.chart")}</h2>
         <ol>
           {h.hours.map((x) => (
-            <li key={x.hour} title={`${label(x.hour)} · ${formatCount(x.output_chars)} chars · ${formatCount(x.pinyin_decisions)} pinyin · ${formatCount(x.speech_decisions)} speech`}>
+            <li
+              key={x.hour}
+              title={t("hourly.tooltip", { label: label(x.hour), chars: formatCount(x.output_chars), pinyin: formatCount(x.pinyin_decisions), speech: formatCount(x.speech_decisions) })}
+            >
               <span className="hour-bar" aria-hidden="true">
                 <i style={{ height: `${Math.max(x.output_chars > 0 ? 3 : 0, (x.output_chars / peak) * 100)}%` }} />
               </span>
               <span className="hour-label">{x.hour % 3 === 0 ? String(x.hour).padStart(2, "0") : ""}</span>
-              <span className="sr-only">
-                {label(x.hour)}: {formatCount(x.output_chars)} chars
-              </span>
+              <span className="sr-only">{t("hourly.sr", { label: label(x.hour), chars: formatCount(x.output_chars) })}</span>
             </li>
           ))}
         </ol>
-        <p className="muted">Summed over the last {h.days} days, in your local time. The bars show characters; speech is counted by utterance and pinyin by selection in the tooltips.</p>
+        <p className="muted">{t("hourly.note", { days: h.days })}</p>
       </section>
     </>
   );

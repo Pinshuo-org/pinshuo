@@ -1,6 +1,11 @@
 import type { Counts } from "./api";
 
-const number = new Intl.NumberFormat("zh-CN");
+let number = new Intl.NumberFormat("en-US");
+
+/** Set by the language provider (an Intl tag such as `zh-CN`), so counts follow the page language. */
+export function setFormatLocale(tag: string): void {
+  number = new Intl.NumberFormat(tag);
+}
 
 export const formatCount = (n: number): string => number.format(n);
 

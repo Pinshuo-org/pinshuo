@@ -1,3 +1,4 @@
+import type { Translate } from "./i18n";
 import type { EngineReport, PinyinQuality, SpeechReport, Tally } from "./api";
 
 /** An engine needs at least this many human decisions before it can be recommended: a handful of cards says nothing. */
@@ -33,23 +34,23 @@ export function recommendEngine(engines: Record<string, EngineReport>): Recommen
 }
 
 /** Plain-language observations drawn from the pinyin quality numbers. Each only appears when its group has enough samples. */
-export function qualityHints(q: PinyinQuality): string[] {
+export function qualityHints(q: PinyinQuality, t: Translate): string[] {
   const hints: string[] = [];
   const lex = undoRate(q.lexicon);
   const other = undoRate(q.non_lexicon);
   if (lex !== null && other !== null && q.lexicon.decisions + q.lexicon.undone >= MIN_SAMPLES && lex >= 2 * other && lex - other >= 0.05) {
-    hints.push("Words added from your personal lexicon are undone much more often than other words; the lexicon may have learned some wrong words. Check it with `pinshuo lexicon`.");
+    hints.push(t("hint.lexicon"));
   }
   const deep = q.ranks.r3_4 + q.ranks.r5_9 + q.ranks.r10_plus;
   if (q.decisions >= MIN_SAMPLES * 5 && deep / q.decisions >= 0.15) {
-    hints.push("More than 15% of the words you pick are not among the first three candidates. Words you pick that often could be added to the personal lexicon so they rank higher.");
+    hints.push(t("hint.deepRank"));
   }
   const weakest = q.by_length
     .filter((l) => l.decisions + l.undone >= MIN_SAMPLES * 3)
     .map((l) => ({ label: l.label, rate: l.first_choice / Math.max(1, l.decisions) }))
     .sort((a, b) => a.rate - b.rate)[0];
   if (weakest && q.decisions > 0 && weakest.rate + 0.2 <= q.first_choice / q.decisions) {
-    hints.push(`Words that use ${weakest.label} letters are chosen first far less often than the rest (${Math.round(weakest.rate * 100)}%): candidate order is weakest there.`);
+    hints.push(t("hint.length", { label: weakest.label, rate: Math.round(weakest.rate * 100) }));
   }
   return hints;
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Day, Hourly, PinyinQuality, SpeechReport, Status, Summary, VocabPage } from "./api";
@@ -75,6 +75,8 @@ function mockApi(days: Day[], st: Status, vocab: VocabPage = defaultVocab) {
 
 beforeEach(() => {
   window.location.hash = "";
+  localStorage.clear();
+  delete document.documentElement.dataset.theme;
 });
 
 afterEach(() => {
@@ -127,7 +129,8 @@ describe("App", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("拼说")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    // The menu footer has an "English" language button too, so the page filter is picked from its own group.
+    fireEvent.click(within(screen.getByRole("group", { name: "Language filter" })).getByRole("button", { name: "English" }));
     await waitFor(() => {
       const calls = vi.mocked(fetch).mock.calls.map(([u]) => String(u));
       expect(calls.some((u) => u.includes("/api/stats/vocabulary") && u.includes("lang=en"))).toBe(true);
@@ -231,5 +234,94 @@ describe("menu", () => {
     mockApi([counts()], status({ gaps: 2, missed_events: 40 }));
     render(<App />);
     await waitFor(() => expect(screen.getByText(/Data has gaps/)).toBeTruthy());
+  });
+});
+
+function setBrowserLanguages(languages: string[]) {
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(languages);
+}
+
+describe("language", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("starts in the browser's language: Chinese for a Chinese browser", async () => {
+    setBrowserLanguages(["zh-TW", "en"]);
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("今日输出")).toBeTruthy());
+    expect(document.documentElement.lang).toBe("zh-CN");
+    expect(document.title).toBe("概览 · 拼说记录中心");
+  });
+
+  it("falls back to English for a browser language that is neither", async () => {
+    setBrowserLanguages(["fr-FR"]);
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Today's output")).toBeTruthy());
+    expect(document.documentElement.lang).toBe("en");
+  });
+
+  it("switches at once, keeps the page, and remembers the choice", async () => {
+    go("#/stats/daily");
+    mockApi([counts()], status());
+    const first = render(<App />);
+    await waitFor(() => expect(screen.getAllByRole("table").length).toBe(1));
+    expect(screen.getAllByText("Daily breakdown").length).toBeGreaterThan(0);
+
+    fireEvent.click(within(screen.getByRole("group", { name: "Language" })).getByRole("button", { name: "简体中文" }));
+    await waitFor(() => expect(screen.getAllByText("按天明细").length).toBeGreaterThan(0));
+    expect(screen.getAllByRole("table").length).toBe(1); // same page, data not reloaded away
+    expect(screen.getByRole("columnheader", { name: "日期" })).toBeTruthy();
+    expect(document.documentElement.lang).toBe("zh-CN");
+    expect(localStorage.getItem("pinshuo-records.locale")).toBe("zh");
+
+    // A stored choice beats the browser's language on the next visit.
+    first.unmount();
+    setBrowserLanguages(["en-US"]);
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText("按天明细").length).toBeGreaterThan(0));
+  });
+
+  it("translates the pages that load their own reports", async () => {
+    localStorage.setItem("pinshuo-records.locale", "zh");
+    go("#/quality/pinyin");
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("选中的词在候选列表中的位置")).toBeTruthy());
+    expect(screen.getByRole("region", { name: "按来源后端" }).textContent).toContain("wanxiang");
+  });
+});
+
+describe("theme", () => {
+  it("follows the system by default and shows that choice as pressed", async () => {
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Today's output")).toBeTruthy());
+    expect(document.documentElement.dataset.theme).toBe("light"); // the test matchMedia reports no dark preference
+    const group = within(screen.getByRole("group", { name: "Theme" }));
+    expect(group.getByRole("button", { name: "System" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("applies a manual choice, remembers it, and lets go of it on System", async () => {
+    mockApi([counts()], status());
+    render(<App />);
+    const group = () => within(screen.getByRole("group", { name: "Theme" }));
+    fireEvent.click(group().getByRole("button", { name: "Dark" }));
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
+    expect(localStorage.getItem("pinshuo-records.theme")).toBe("dark");
+    expect(group().getByRole("button", { name: "Dark" }).getAttribute("aria-pressed")).toBe("true");
+    // One browser color, matching the chosen theme, whatever the system prefers.
+    expect(document.querySelectorAll('meta[name="theme-color"]').length).toBeLessThanOrEqual(1);
+
+    fireEvent.click(group().getByRole("button", { name: "System" }));
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+    expect(localStorage.getItem("pinshuo-records.theme")).toBeNull();
+  });
+
+  it("restores a stored choice on the next visit", async () => {
+    localStorage.setItem("pinshuo-records.theme", "dark");
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
   });
 });

@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f4f6fb;
   --surface: #ffffff;
   --surface-alt: #eef2fa;
@@ -54,57 +54,60 @@
   scrollbar-color: var(--border-strong) transparent;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1320;
-    --surface: #161e31;
-    --surface-alt: #1d2740;
-    --surface-focus: #19243d;
-    --text: #f0f4ff;
-    --muted: #a3b1cc;
-    --border: #2a3754;
-    --border-strong: #3b4d75;
-    --grid: #232f4a;
-    --shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.45);
-    --shadow-hover: 0 10px 24px -6px rgba(0, 0, 0, 0.6);
+/*
+ * Dark tokens. The theme is a choice (System, Light or Dark) kept in theme.tsx, which puts the result on <html data-theme>;
+ * index.html does the same before the first paint. There is no prefers-color-scheme query here for that reason.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1320;
+  --surface: #161e31;
+  --surface-alt: #1d2740;
+  --surface-focus: #19243d;
+  --text: #f0f4ff;
+  --muted: #a3b1cc;
+  --border: #2a3754;
+  --border-strong: #3b4d75;
+  --grid: #232f4a;
+  --shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.45);
+  --shadow-hover: 0 10px 24px -6px rgba(0, 0, 0, 0.6);
 
-    --accent: #739bff;
-    --accent-contrast: #0b1120;
-    --series-pinyin: #60a5fa;
-    --series-speech: #fb923c;
+  --accent: #739bff;
+  --accent-contrast: #0b1120;
+  --series-pinyin: #60a5fa;
+  --series-speech: #fb923c;
 
-    --lab-cobalt: #60a5fa;
-    --lab-cobalt-bg: rgba(96, 165, 250, 0.16);
-    --lab-cobalt-fg: #93c5fd;
+  --lab-cobalt: #60a5fa;
+  --lab-cobalt-bg: rgba(96, 165, 250, 0.16);
+  --lab-cobalt-fg: #93c5fd;
 
-    --lab-berry: #e879f9;
-    --lab-berry-bg: rgba(232, 121, 249, 0.16);
-    --lab-berry-fg: #f5b8ff;
+  --lab-berry: #e879f9;
+  --lab-berry-bg: rgba(232, 121, 249, 0.16);
+  --lab-berry-fg: #f5b8ff;
 
-    --lab-mint: #2dd4bf;
-    --lab-mint-bg: rgba(45, 212, 191, 0.16);
-    --lab-mint-fg: #5eead4;
+  --lab-mint: #2dd4bf;
+  --lab-mint-bg: rgba(45, 212, 191, 0.16);
+  --lab-mint-fg: #5eead4;
 
-    --lab-amber: #fbbf24;
-    --lab-amber-bg: rgba(251, 191, 36, 0.16);
-    --lab-amber-fg: #fde68a;
+  --lab-amber: #fbbf24;
+  --lab-amber-bg: rgba(251, 191, 36, 0.16);
+  --lab-amber-fg: #fde68a;
 
-    --lab-tangerine: #fb923c;
-    --lab-tangerine-bg: rgba(251, 146, 60, 0.16);
-    --lab-tangerine-fg: #fdba74;
+  --lab-tangerine: #fb923c;
+  --lab-tangerine-bg: rgba(251, 146, 60, 0.16);
+  --lab-tangerine-fg: #fdba74;
 
-    --lab-indigo: #818cf8;
-    --lab-indigo-bg: rgba(129, 140, 248, 0.18);
-    --lab-indigo-fg: #c7d2fe;
+  --lab-indigo: #818cf8;
+  --lab-indigo-bg: rgba(129, 140, 248, 0.18);
+  --lab-indigo-fg: #c7d2fe;
 
-    --warn-bg: #33250b;
-    --warn-text: #fde68a;
-    --warn-border: #8a5e14;
+  --warn-bg: #33250b;
+  --warn-text: #fde68a;
+  --warn-border: #8a5e14;
 
-    --error-bg: #3b121e;
-    --error-text: #fecdd3;
-    --error-border: #9f1239;
-  }
+  --error-bg: #3b121e;
+  --error-text: #fecdd3;
+  --error-border: #9f1239;
 }
 
 * {
@@ -129,6 +132,8 @@ body {
   margin: 0 auto;
   padding: 28px 18px 56px;
   display: grid;
+  /* minmax(0, …): a wide table (ten columns in English) scrolls inside its own wrapper instead of stretching the page. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 
@@ -261,6 +266,53 @@ code {
 .range button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Theme and language choices in the menu footer: the same segmented control, narrower, one labelled row each. */
+.appearance {
+  display: grid;
+  gap: 10px;
+  padding: 2px 4px 4px;
+}
+
+/* On the collapsed icon rail the segmented controls give way to the two step buttons. (styles.css is unlayered, so a Tailwind `hidden` would lose to `display: grid`.) */
+[data-slot="sidebar"][data-collapsible="icon"] .appearance {
+  display: none;
+}
+
+.appearance-row {
+  display: grid;
+  gap: 4px;
+}
+
+.appearance-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.range--menu {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+}
+
+.range--menu button {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 6px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.range--menu button svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 /* Status notices */

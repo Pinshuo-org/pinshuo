@@ -29,7 +29,7 @@ const quality: PinyinQuality = {
   by_source: { wanxiang: { ...tally(70, 50, 3), sole: 20 }, libime: { ...tally(30, 20, 1), sole: 5 } },
   by_backends: { "2": tally(80, 60, 4) },
   by_length: [{ label: "1-2", ...tally(30, 28, 1) }, { label: "3-4", ...tally(50, 32, 3) }],
-  by_input: { candidate_list: tally(60, 45, 4), segments: tally(20, 15, 0) },
+  by_input: { candidate_list: tally(80, 60, 4), segments: tally(20, 12, 0) },
 };
 
 describe("PinyinQualityView", () => {
@@ -37,10 +37,11 @@ describe("PinyinQualityView", () => {
     render(<PinyinQualityView q={quality} />);
     expect(tile("First-choice hit rate")).toContain("75.0%"); // 60 / 80
     expect(tile("Mean reciprocal rank")).toContain("0.875");
-    expect(tile("Undo rate")).toContain("6.3%"); // 4 / 64: only candidate-list selections can be undone
+    expect(tile("Undo rate")).toContain("4.8%"); // 4 / 84: panel segments cannot be undone and are not part of the rate
     const input = screen.getByRole("region", { name: "By input path" });
     expect(input.textContent).toContain("Panel segments");
     expect(input.textContent).toContain("20");
+    expect(screen.getByText(/how often you kept the default/)).toBeTruthy();
     expect(screen.getByText("Where the chosen word was in the candidate list")).toBeTruthy();
     const table = screen.getByRole("region", { name: "By source backend" });
     expect(table.textContent).toContain("wanxiang");
@@ -48,7 +49,7 @@ describe("PinyinQualityView", () => {
   });
 
   it("says so when there is nothing in the window", () => {
-    render(<PinyinQualityView q={{ ...quality, decisions: 0, undone: 0 }} />);
+    render(<PinyinQualityView q={{ ...quality, decisions: 0, undone: 0, by_input: { candidate_list: tally(0, 0, 0), segments: tally(0, 0, 0) } }} />);
     expect(screen.getByText(/No pinyin selections in the last 30 days/)).toBeTruthy();
   });
 });

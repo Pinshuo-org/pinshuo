@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Day } from "./api";
 import { formatCount, shortDate } from "./format";
+import { useI18n } from "./i18n";
 
 export interface Series {
   key: string;
@@ -32,6 +33,7 @@ export function niceMax(value: number): number {
 
 /** Stacked bar chart, one bar per day. Hover or focus a day's bar to see its detailed readout. */
 export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
+  const { t } = useI18n();
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const totals = days.map((d) => series.reduce((sum, s) => sum + s.value(d), 0));
   const top = niceMax(Math.max(0, ...totals));
@@ -56,11 +58,11 @@ export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
             <span className="chart-readout">
               {shortDate(activeDay.date)} ·{" "}
               {series.length > 1
-                ? `${series.map((s) => `${s.label} ${formatCount(s.value(activeDay))}`).join(" · ")} (total ${formatCount(activeTotal)} ${unit})`
+                ? `${series.map((s) => `${s.label} ${formatCount(s.value(activeDay))}`).join(" · ")} ${t("chart.readoutTotal", { n: formatCount(activeTotal), unit })}`
                 : `${formatCount(activeTotal)} ${unit}`}
             </span>
           ) : (
-            <span className="chart-readout">Total {formatCount(sum)} {unit}</span>
+            <span className="chart-readout">{t("chart.total", { n: formatCount(sum), unit })}</span>
           )}
         </div>
         <span className="legend">
@@ -72,7 +74,7 @@ export function BarChart({ title, unit, days, series, width: W = 720 }: Props) {
           ))}
         </span>
       </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${title}, ${days.length} days, total ${formatCount(sum)} ${unit}`}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("chart.aria", { title, days: days.length, n: formatCount(sum), unit })}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} className={t === 0 ? "grid-base" : "grid"} />

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { EngineReport, PinyinQuality } from "./api";
+import { makeT } from "./i18n";
 import { MIN_HUMAN_CARDS, qualityHints, recommendEngine, undoRate } from "./insights";
+
+const t = makeT("en");
 
 const engine = (over: Partial<EngineReport> = {}): EngineReport => ({ lanes: 100, empty: 0, human_cards: 30, human_won: 15, majority_cases: 50, majority_agree: 40, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 }, ...over });
 
@@ -62,21 +65,21 @@ describe("recommendEngine", () => {
 
 describe("qualityHints", () => {
   it("says nothing for healthy numbers", () => {
-    expect(qualityHints(quality())).toEqual([]);
+    expect(qualityHints(quality(), t)).toEqual([]);
   });
 
   it("warns when lexicon words are undone far more often than other words", () => {
-    const hints = qualityHints(quality({ lexicon: tally(10, 5, 10), non_lexicon: tally(180, 142, 9) }));
+    const hints = qualityHints(quality({ lexicon: tally(10, 5, 10), non_lexicon: tally(180, 142, 9) }), t);
     expect(hints).toHaveLength(1);
     expect(hints[0]).toContain("personal lexicon");
   });
 
   it("does not draw a conclusion from a handful of lexicon words", () => {
-    expect(qualityHints(quality({ lexicon: tally(2, 0, 3), non_lexicon: tally(180, 142, 1) }))).toEqual([]);
+    expect(qualityHints(quality({ lexicon: tally(2, 0, 3), non_lexicon: tally(180, 142, 1) }), t)).toEqual([]);
   });
 
   it("points out many selections beyond the first three candidates", () => {
-    const hints = qualityHints(quality({ ranks: { r0: 100, r1_2: 50, r3_4: 30, r5_9: 15, r10_plus: 5 } }));
+    const hints = qualityHints(quality({ ranks: { r0: 100, r1_2: 50, r3_4: 30, r5_9: 15, r10_plus: 5 } }), t);
     expect(hints.some((h) => h.includes("first three candidates"))).toBe(true);
   });
 
@@ -88,6 +91,7 @@ describe("qualityHints", () => {
           { label: "11+", ...tally(40, 8, 2) },
         ],
       }),
+      t,
     );
     expect(hints.some((h) => h.includes("11+"))).toBe(true);
   });

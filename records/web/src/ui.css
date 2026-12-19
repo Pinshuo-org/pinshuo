@@ -61,8 +61,8 @@
   }
 }
 
-/* The page switches between light and dark with the system colors, not the .dark class. */
-@custom-variant dark (@media (prefers-color-scheme: dark));
+/* The page switches between light and dark with <html data-theme>, which follows the user's choice or the system, not the .dark class. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
   --color-background: var(--background);
@@ -99,7 +99,7 @@
 
 /*
  * shadcn's semantic colors map to the page's existing palette (styles.css's --surface, --text, --accent, etc.),
- * the menu uses the same colors as the rest of the page, with light and dark following the system. --border keeps styles.css's value and is not redefined here.
+ * the menu uses the same colors as the rest of the page, in whichever theme is active. --border keeps styles.css's value and is not redefined here.
  */
 :root {
   --radius: 0.625rem;
