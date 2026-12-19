@@ -368,10 +368,10 @@ async fn quality_speech_and_hourly_reports_use_counts_only_and_honour_the_offset
     let app = router(state(dir.path(), None));
 
     let q = json(&app, "/api/stats/quality?days=1&tz_offset_minutes=480").await;
-    // The reported segment (rank 2) counts in the totals and the rank buckets, next to the one decision that was not undone.
-    assert_eq!((q["decisions"].as_u64(), q["first_choice"].as_u64(), q["undone"].as_u64()), (Some(2), Some(1), Some(1)));
+    // The reported segment (rank 2) is counted on its own: it is a biased sample, so the rates and rank buckets only cover the candidate list.
+    assert_eq!((q["decisions"].as_u64(), q["first_choice"].as_u64(), q["undone"].as_u64()), (Some(1), Some(1), Some(1)));
     assert_eq!(q["ranks"]["r0"], 1);
-    assert_eq!(q["ranks"]["r1_2"], 1);
+    assert_eq!(q["ranks"]["r1_2"], 0);
     assert_eq!((q["by_input"]["candidate_list"]["decisions"].as_u64(), q["by_input"]["segments"]["decisions"].as_u64()), (Some(1), Some(1)));
     assert_eq!(q["by_backends"]["0"], serde_json::Value::Null, "a reported segment is in no backend group");
     assert_eq!(q["lexicon"]["undone"], 1);

@@ -9,9 +9,9 @@
 //! - `first_choice` counts decisions whose rank is 0. The reciprocal rank of a decision is `1 / (rank + 1)`; `mrr` is the mean over `decisions`.
 //! - Rank buckets are by the rank among the merged candidates: 0, 1 to 2, 3 to 4, 5 to 9, 10 and beyond. Only decisions that were not undone are put in them.
 //! - **Two input paths** (decision 0054). A decision from the classic candidate list carries its sources, the lexicon flag and the number of fused backends. A decision the frontend reported
-//!   (`from_segments`, panel input) does not: the Gateway never saw the merged list, and those facts are *unknown*. Such decisions count in the totals, the rank buckets, MRR and the length table,
-//!   but not in the lexicon, source or backend tables, and `by_input` shows the two paths side by side. Reported segments are never undone (no correction is tracked for them), so the undo rate
-//!   of the whole is a lower bound and the honest undo rate is `by_input.candidate_list`.
+//!   (`from_segments`, panel input) does not: the Gateway never saw the merged list, and those facts are *unknown*. Such decisions are counted **only** in `by_input.segments`: not in the totals,
+//!   rates, rank buckets, MRR, length, lexicon, source or backend tables. Every committed segment is reported, one left at its top candidate included (rank 0), so `by_input.segments.first_choice`
+//!   is the share of segments kept at the default. Events written before decision 0054 was completed carry only the picks that moved away from it, so a window that reaches back to them is biased.
 
 use std::collections::BTreeMap;
 
@@ -164,22 +164,24 @@ pub fn pinyin_quality(
         else {
             continue;
         };
-        q.total.add(*rank, d.undone);
         if *from_segments {
+            // The frontend reports what it committed, not what the Gateway offered (unknown sources, no undo), so these stay out of the candidate-list
+            // rates, ranks, MRR and length table and are shown on their own.
             q.by_input.segments.add(*rank, d.undone);
-        } else {
-            q.by_input.candidate_list.add(*rank, d.undone);
-            let group = if *from_personal_lexicon {
-                &mut q.lexicon
-            } else {
-                &mut q.non_lexicon
-            };
-            group.add(*rank, d.undone);
-            q.by_backends
-                .entry(*backends_total)
-                .or_default()
-                .add(*rank, d.undone);
+            continue;
         }
+        q.total.add(*rank, d.undone);
+        q.by_input.candidate_list.add(*rank, d.undone);
+        let group = if *from_personal_lexicon {
+            &mut q.lexicon
+        } else {
+            &mut q.non_lexicon
+        };
+        group.add(*rank, d.undone);
+        q.by_backends
+            .entry(*backends_total)
+            .or_default()
+            .add(*rank, d.undone);
         // `letters` is 0 when the event did not report it; such a decision has no length, so it is left out of the length table.
         if *letters > 0 {
             let at = LENGTHS
@@ -188,7 +190,7 @@ pub fn pinyin_quality(
                 .unwrap_or(LENGTHS.len() - 1);
             q.by_length[at].tally.add(*rank, d.undone);
         }
-        for source in sources.iter().filter(|_| !*from_segments) {
+        for source in sources {
             let entry = q.by_source.entry(source.clone()).or_default();
             entry.tally.add(*rank, d.undone);
             entry.sole += u64::from(!d.undone && sources.len() == 1);
@@ -305,24 +307,25 @@ mod tests {
     }
 
     #[test]
-    fn reported_segments_count_in_the_totals_but_not_in_what_they_cannot_say() {
+    fn reported_segments_are_counted_on_their_own_and_stay_out_of_every_rate() {
         let set = Dataset::from_rows([
             pinyin(1, HOUR, 2, 1, true, &["a"], 2, 1),
             segment(2, 2 * HOUR, 6, 0),
             segment(3, 3 * HOUR, 8, 4),
         ]);
         let q = pinyin_quality(&set, 0, 1, 0);
-        assert_eq!((q.total.decisions, q.total.first_choice), (3, 1));
+        assert_eq!((q.total.decisions, q.total.first_choice), (1, 0));
         assert_eq!(
             q.ranks,
             RankBuckets {
-                r0: 1,
+                r0: 0,
                 r1_2: 1,
-                r3_4: 1,
+                r3_4: 0,
                 r5_9: 0,
                 r10_plus: 0
             }
         );
+        assert!((q.mrr - 0.5).abs() < 1e-9);
         assert_eq!(
             (
                 q.by_input.candidate_list.decisions,
@@ -335,9 +338,9 @@ mod tests {
         assert_eq!((q.lexicon.decisions, q.non_lexicon.decisions), (1, 0));
         assert_eq!(q.by_source.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(q.by_backends.keys().copied().collect::<Vec<_>>(), [2]);
-        // Their letters still fill the length table: 2, 6 and 8 letters.
+        // Nor do their letters fill the length table: only the 2-letter candidate-list selection is there.
         let lengths: Vec<u64> = q.by_length.iter().map(|l| l.tally.decisions).collect();
-        assert_eq!(lengths, [1, 0, 1, 1, 0]);
+        assert_eq!(lengths, [1, 0, 0, 0, 0]);
     }
 
     fn undo(seq: u64) -> Row {
