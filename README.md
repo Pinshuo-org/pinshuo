@@ -22,7 +22,7 @@ curl -fsSL https://github.com/Pinshuo-org/pinshuo/releases/latest/download/pinsh
 
 Download `pinshuo-<version>-windows-x86_64-setup.exe` from [Releases](https://github.com/Pinshuo-org/pinshuo/releases) and run it. The installer is unsigned, so Windows may show a warning. Add Chinese (Simplified, China) to your Windows language list, then add **Pinshuo** under that language's keyboards.
 
-The installer does not include the background typing services. You need a running Gateway with a pinyin backend and a [loopback connection configured for the Windows input method](docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md). See the [Windows frontend guide](frontends/tsf/README.md) and [deployment guide](deploy/README.md) for details.
+The background typing services (the Gateway and the Wanxiang pinyin backend) run as containers, so [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Podman) must be installed and running first. On the installer's last page, leave **Run the Pinshuo setup** ticked: it downloads the Wanxiang data (about 400 MB, checked against a fixed SHA-256), starts the two containers and points the input method at them. You can run it again any time from the Start menu entry **Pinshuo setup**, or run `pinshuo-install.ps1` from the same release (`pinshuo-install.ps1 doctor` checks what is wrong). Turn on *Start Docker Desktop when you sign in*, or the services are gone after a restart. A silent install (`/S`) does not run the setup. See the [Windows frontend guide](frontends/tsf/README.md), the [deployment guide](deploy/README.md) and [decision 0055](docs/decisions/0055-windows-one-click-install.md).
 
 ## More information
 

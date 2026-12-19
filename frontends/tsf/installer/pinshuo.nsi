@@ -75,6 +75,11 @@ InstallDir "${ROOT}\Pinshuo"
 !endif
 
 !define MUI_ABORTWARNING
+; Finish page: offer to run the setup (starts the Gateway and the Wanxiang backend as containers, decision 0055). On by default; there is no finish page with /S, so a silent install never runs it.
+; The installer is elevated and the setup must run as the user (Docker Desktop's pipe and the user's own data directory), so RunSetup hands the file to the running Explorer instead of starting it itself.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(MSG_RUN_SETUP)"
+!define MUI_FINISHPAGE_RUN_FUNCTION RunSetup
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -94,6 +99,16 @@ LangString MSG_REBOOT ${LANG_SIMPCHINESE} "部分旧文件正被应用占用,会
 LangString MSG_REBOOT ${LANG_ENGLISH} "Some old files are in use and will be removed at the next restart. The input method works without a restart; already running apps need to be reopened to pick up the new version."
 
 ; The install directory must not be a drive root, Program Files itself or the Windows directory: uninstall deletes it recursively.
+LangString MSG_RUN_SETUP ${LANG_SIMPCHINESE} "运行拼说设置(用 Docker 启动后台服务)"
+LangString MSG_RUN_SETUP ${LANG_ENGLISH} "Run the Pinshuo setup (starts the background services with Docker)"
+LangString MSG_SHORTCUT ${LANG_SIMPCHINESE} "拼说设置"
+LangString MSG_SHORTCUT ${LANG_ENGLISH} "Pinshuo setup"
+
+; Explorer opens the file in the user's own, unelevated session, so the script runs as the user. Needs Docker Desktop (or Podman) to be installed and running; the script says what to do if it is not.
+Function RunSetup
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\pinshuo-setup.cmd"'
+FunctionEnd
+
 !macro CheckInstDir
   StrLen $R1 $INSTDIR
   ${If} $R1 <= 3
@@ -184,6 +199,10 @@ Section "Pinshuo" SecMain
     Abort
   ${EndIf}
 
+  ; Start menu entry to run the setup again later (it can be run any number of times).
+  CreateDirectory "$SMPROGRAMS\Pinshuo"
+  CreateShortCut "$SMPROGRAMS\Pinshuo\$(MSG_SHORTCUT).lnk" "$INSTDIR\pinshuo-setup.cmd" "" "$INSTDIR\pinshuo-proxy.exe" 0
+
   WriteUninstaller "$INSTDIR\uninstall.exe"
   SectionGetSize ${SecMain} $1
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${NAME}"
@@ -225,6 +244,9 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\Classes\CLSID\${CLSID}"
   ; The "enabled" record under the current user: if left, it is an IME entry pointing to a deleted DLL (other users' records are ignored by the system once loading fails).
   DeleteRegKey HKCU "Software\Microsoft\CTF\TIP\${CLSID}"
+
+  ; The shortcut's name depends on the language, which can differ between the installer and the uninstaller, so remove the whole folder (it holds only our entry).
+  RMDir /r "$SMPROGRAMS\Pinshuo"
 
   ; The DLL may still be held by an application: RMDir /REBOOTOK deletes what could not be removed on the next reboot.
   RMDir /r /REBOOTOK "$INSTDIR"

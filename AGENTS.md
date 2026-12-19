@@ -40,7 +40,7 @@
 - `.copr/`:COPR 的 `make srpm` 入口(`Makefile`,调 `packaging/rpm/copr-srpm.sh`)。
 - `.release/`:发布清单,由 `release.yml` 交给发布工具:`assets.expect`(发布上必须有的资产)、`images.conf`(要推的镜像)。
 - `.gitea/`:Gitea 工作流。`workflows/sync-main.yml` 把 `main` 快进同步到 GitHub(不强推、不镜像),需要密钥 `GH_SYNC_TOKEN` 和带 `ubuntu-latest` 标签的 runner。
-- `deploy/`:编排脚本 `pinshuo.sh`(本地构建)、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`);`pinshuo-install.sh` 是发行的一键部署脚本(拉镜像、下万象数据、装前端包,随发布挂出,`DEFAULT_VERSION` 在发布时写成版本号),测试在 `deploy/tests/install-dry-run.sh`(不联网)和 `install-smoke.sh`(起真容器,发布前在 `release.yml` 的 `images` 任务里跑)。`deploy/windows/pinshuo-install.ps1` 是 Windows 上的对应脚本(决策 0055:起 Gateway 和万象两个容器,只在 Linux 的 PowerShell 7 加假 docker 下测过,`deploy/tests/install-ps1-dry-run.sh`,没在 Windows 和真实运行时上跑过;还不是发布资产)。
+- `deploy/`:编排脚本 `pinshuo.sh`(本地构建)、`compose.yaml` 和 Gateway 配置(`gateway.toml`、`gateway.example.toml`);`pinshuo-install.sh` 是发行的一键部署脚本(拉镜像、下万象数据、装前端包,随发布挂出,`DEFAULT_VERSION` 在发布时写成版本号),测试在 `deploy/tests/install-dry-run.sh`(不联网)和 `install-smoke.sh`(起真容器,发布前在 `release.yml` 的 `images` 任务里跑)。`deploy/windows/pinshuo-install.ps1` 是 Windows 上的对应脚本(决策 0055:起 Gateway 和万象两个容器,在 Linux 的 PowerShell 7 加假 docker 下测(`deploy/tests/install-ps1-dry-run.sh`),并在 Windows 11 + Docker Desktop 上手动跑过一遍,干净机器还没验收;随发布挂出为 `pinshuo-install.ps1`,也打进 Windows 安装包,`$DefaultVersion` 由 `deploy/windows/stamp-version.sh` 在发布时写成版本号;安装包完成页用 `frontends/tsf/installer/pinshuo-setup.cmd` 以用户身份运行它)。
 - `records/`:记录中心(决策 0050),见下面的说明。
 - `tests/`(计划):跨组件的端到端测试。各组件自己的测试放在组件目录里。
 
