@@ -54,3 +54,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0049](0049-ingest-pull-export.md) | Decision event export: an in-memory buffer in the Gateway plus a pull service; the collector in another container fetches from it |
 | [0050](0050-records-center.md) | Records centre: reads the collector's event files, counts input and output by day, and serves an API and a statistics page |
 | [0051](0051-scheduled-engine-restart.md) | Scheduled engine restart: a supervisor in the container runs as PID 1, and the Gateway sends restart commands at fixed times set by the user |
+| [0052](0052-backend-login-state.md) | Backend login state: a backend reports "login required" through the health check; logging in itself stays outside the protocol |
