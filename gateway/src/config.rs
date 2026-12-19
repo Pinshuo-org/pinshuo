@@ -151,6 +151,10 @@ pub struct GatewaySection {
     /// Upper limit of seconds of audio cached in memory per voice segment (decision 0045). Backend retries can take back the audio since the press; beyond the limit the earliest is dropped. Default 60, range 1 to 600.
     #[serde(default = "default_speech_audio_max_secs")]
     pub speech_audio_max_secs: u32,
+    /// Milliseconds at the start of each captured voice segment that are replaced by silence, so the "start recording" prompt sound (played by the UI helper once the voice panel shows, at most 200 ms long)
+    /// is not recognised or retained. Offsets and timing are unchanged; only the samples are zeroed. Default 300, range 0 to 1000; 0 turns it off (needed when the start sound is off and the first words must be kept).
+    #[serde(default = "default_speech_audio_lead_in_ms")]
+    pub speech_audio_lead_in_ms: u32,
     /// Audio retention directory (decision 0056), **off by default**: not written, an empty string or `"off"` all keep nothing. When a directory is written, the audio the Gateway itself captured for each released
     /// utterance (only for engines that declare `audio-input`, see `speech_audio_command`) is encoded with `speech_audio_retain_command` and stored as `<dir>/<yyyy-mm-dd>/<utterance_id>.opus`
     /// (directory 0700, files 0600, local only, never sent out, never logged). Writing it is the user's consent to keep their own voice on this machine. To clear it, delete the directory.
@@ -444,6 +448,14 @@ fn default_speech_audio_command() -> Vec<String> {
 
 fn default_speech_audio_max_secs() -> u32 {
     DEFAULT_SPEECH_AUDIO_MAX_SECS
+}
+
+/// Default and upper limit (milliseconds) of the silenced start of a captured segment.
+pub const DEFAULT_SPEECH_AUDIO_LEAD_IN_MS: u32 = 300;
+pub const MAX_SPEECH_AUDIO_LEAD_IN_MS: u32 = 1000;
+
+fn default_speech_audio_lead_in_ms() -> u32 {
+    DEFAULT_SPEECH_AUDIO_LEAD_IN_MS
 }
 
 fn default_speech_straggler_wait_ms() -> u64 {
@@ -789,6 +801,15 @@ impl GatewayConfig {
                 format!(
                     "must be between 1 and {MAX_SPEECH_AUDIO_MAX_SECS}, got {}",
                     self.gateway.speech_audio_max_secs
+                ),
+            ));
+        }
+        if self.gateway.speech_audio_lead_in_ms > MAX_SPEECH_AUDIO_LEAD_IN_MS {
+            return Err(invalid(
+                "gateway.speech_audio_lead_in_ms".to_string(),
+                format!(
+                    "must be between 0 and {MAX_SPEECH_AUDIO_LEAD_IN_MS}, got {}",
+                    self.gateway.speech_audio_lead_in_ms
                 ),
             ));
         }

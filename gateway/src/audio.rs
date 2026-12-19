@@ -48,6 +48,8 @@ const END_SENT_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) struct AudioConfig {
     pub command: Vec<String>,
     pub max_bytes: usize,
+    /// How many bytes at the start of a segment are replaced by silence (`speech_audio_lead_in_ms`): the start prompt sound plays during this time and must not be recorded.
+    pub lead_in_bytes: usize,
     /// Decision 0056: `None` when audio retention is off.
     pub retain: Option<RetainConfig>,
 }
@@ -57,6 +59,8 @@ impl AudioConfig {
         Self {
             command: section.speech_audio_command.clone(),
             max_bytes: section.speech_audio_max_secs as usize * BYTES_PER_SECOND,
+            // Whole samples only.
+            lead_in_bytes: (section.speech_audio_lead_in_ms as usize * BYTES_PER_SECOND / 1000) & !1,
             retain: RetainConfig::from_gateway(section),
         }
     }
@@ -229,6 +233,7 @@ impl Capture {
             .map_err(|e| format!("capture command failed to start: {}", e.kind()))?;
         let mut stdout = child.stdout.take().ok_or_else(|| "capture command has no standard output".to_string())?;
         let buffer = AudioBuffer::new(config.max_bytes);
+        let lead_in_bytes = config.lead_in_bytes;
         let level = Arc::new(AtomicU32::new(0f32.to_bits()));
         let stop = Arc::new(Notify::new());
         let task = {
@@ -237,12 +242,20 @@ impl Capture {
                 let mut buf = vec![0u8; CHUNK_BYTES];
                 // The number of bytes read may be odd: the extra byte is kept for the next read, so that what is pushed into the buffer is always whole samples.
                 let mut spare: Option<u8> = None;
-                let push_samples = |bytes: &[u8], spare: &mut Option<u8>| {
+                // The start prompt sound plays right after the press, while capture is already running (it must start before the press): the first `lead_in_bytes` are replaced by silence,
+                // so the sound is neither recognised nor retained. Offsets and timing do not change.
+                let mut silence_left = lead_in_bytes;
+                let mut push_samples = |bytes: &[u8], spare: &mut Option<u8>| {
                     let mut data = Vec::with_capacity(bytes.len() + 1);
                     data.extend(spare.take());
                     data.extend_from_slice(bytes);
                     if data.len() % 2 == 1 {
                         *spare = data.pop();
+                    }
+                    if silence_left > 0 {
+                        let n = silence_left.min(data.len());
+                        data[..n].fill(0);
+                        silence_left -= n;
                     }
                     if !data.is_empty() {
                         level.store(level_of(&data).to_bits(), Ordering::Relaxed);
@@ -597,6 +610,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 6400 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
+            lead_in_bytes: 0,
             retain: None,
         };
         let audio = SegmentAudio::start(&config).expect("sh is present in the test environment");
@@ -626,6 +640,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 32000 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
+            lead_in_bytes: 0,
             retain,
         };
         let audio = SegmentAudio::start(&config).unwrap();
@@ -656,6 +671,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "exec sleep 30".into()],
             max_bytes: 1 << 20,
+            lead_in_bytes: 0,
             retain: None,
         };
         let audio = SegmentAudio::start(&config).unwrap();
@@ -667,8 +683,32 @@ mod tests {
         let config = AudioConfig {
             command: vec!["/nonexistent/pinshuo-capture".into()],
             max_bytes: 1 << 20,
+            lead_in_bytes: 0,
             retain: None,
         };
         assert!(SegmentAudio::start(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_start_of_a_segment_is_silenced_without_moving_offsets() {
+        // 0.1 s of loud samples (0x7f7f) with a 0.05 s (1600-byte) lead-in: the first 1600 bytes become zero, the rest is untouched, the total is unchanged.
+        let config = AudioConfig {
+            command: vec!["sh".into(), "-c".into(), "head -c 3200 /dev/zero | tr '\\000' '\\177'; exec sleep 30".into()],
+            max_bytes: 1 << 20,
+            lead_in_bytes: 1600,
+            retain: None,
+        };
+        let audio = SegmentAudio::start(&config).unwrap();
+        for _ in 0..100 {
+            if audio.capture.buffer.total() >= 3200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(audio.capture.buffer.total(), 3200);
+        let Read::Chunk { offset, pcm } = audio.capture.buffer.read(0, 3200) else { panic!("audio expected") };
+        assert_eq!((offset, pcm.len()), (0, 3200));
+        assert!(pcm[..1600].iter().all(|b| *b == 0), "lead-in is silent");
+        assert!(pcm[1600..].iter().all(|b| *b == 0x7f), "the rest is untouched");
     }
 }
