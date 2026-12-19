@@ -371,6 +371,27 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// What the Gateway writes is what the command line (`pinshuo voice-audio`) reads: the same day directory, file name and id; and pruning and clearing agree on what belongs to the store.
+    #[tokio::test]
+    async fn store_layout_agrees_with_the_cli_library() {
+        use pinshuo_config::audio_store::{AudioStore, Filter};
+        let dir = tempfile::tempdir().unwrap();
+        let utterance = Utterance::new(SystemTime::now());
+        submit(config(dir.path(), CAT), utterance.clone(), vec![7u8; MIN_BYTES]).unwrap().await.unwrap();
+        let entries = AudioStore::new(dir.path()).list(&Filter::default()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].id.as_str(), entries[0].day.as_str()), (utterance.id.as_str(), utterance.day.as_str()));
+        assert_eq!(entries[0].bytes, MIN_BYTES as u64);
+        assert!(pinshuo_config::audio_store::valid_day(&utterance.day) && is_day_dir(&utterance.day));
+        // A day the CLI library accepts is a day pruning accepts, and the other way round.
+        for name in ["2026-12-19", "2026-12-1", "2026/12/19", "notes", ""] {
+            assert_eq!(pinshuo_config::audio_store::valid_day(name), is_day_dir(name), "{name}");
+        }
+        // Clearing by the CLI library leaves nothing for the Gateway's pruning to find.
+        AudioStore::new(dir.path()).clear(&Filter::default()).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     async fn a_failing_or_missing_encoder_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
