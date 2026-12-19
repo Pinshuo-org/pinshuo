@@ -2075,11 +2075,14 @@ async fn lexicon_word_selected_repeatedly_moves_earlier() {
 
 #[tokio::test]
 async fn lexicon_entry_reaching_the_first_position_threshold_becomes_the_first_candidate() {
+    // Three selections score about 3.0. The score decays a little with every second that passes after the last write, so with a
+    // threshold of exactly 3.0 this test failed whenever a second boundary fell between the last selection and the final compose
+    // (about 1 run in 50 under load). At 2.5, three selections clear it at any time and two (about 2.0) do not.
     let mut rig = rig_extra(
         vec![fake("a", xiyou()), fake("b", xiyou())],
         150,
         true,
-        &format!("{LEX}lexicon_first_threshold = 3.0\n"),
+        &format!("{LEX}lexicon_first_threshold = 2.5\n"),
     )
     .await;
     let session = open(&mut rig.client).await;
