@@ -8,6 +8,7 @@
 //! - Module `settings`: the settings table and `settings::Store`; reading is lenient (unrecognized values fall back to the default, matching the frontend), writing is strict (invalid values are rejected).
 //! - Module `lexicon`: listing, adding, adjusting and deleting the personal pinyin lexicon `lexicon.jsonl` (words learned by the Gateway).
 //! - Module `vocabulary`: listing, adding and deleting hotwords (`hotwords/*.txt`) and voice terms (`voice-terms/*.txt`).
+//! - Module `audio_store`: the retained speech audio store written by the Gateway (decision 0056): where it is, listing it, copying files out, clearing it.
 //! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
 //!
 //! The UI helper process `frontends/ui` (a separate workspace) also uses this library (decision 0043): the config directory rules are written only here, and the settings panel's vocabulary page
@@ -15,6 +16,7 @@
 //! because the panel reads settings more leniently than here and also carries display text; whether they agree is watched by the panel's test
 //! `panel_choices_and_defaults_agree_with_the_shared_settings_table`, which checks against this library's `settings::SETTINGS`; changing one side makes the test fail.
 
+pub mod audio_store;
 pub mod error;
 pub mod lexicon;
 pub mod paths;
