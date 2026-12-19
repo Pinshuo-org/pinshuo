@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EngineReport, PinyinQuality } from "./api";
 import { makeT } from "./i18n";
-import { MIN_HUMAN_CARDS, qualityHints, recommendEngine, undoRate } from "./insights";
+import { isStale, MIN_HUMAN_CARDS, qualityHints, recommendEngine, STALE_AFTER_MS, undoRate } from "./insights";
 
 const t = makeT("en");
 
@@ -94,5 +94,16 @@ describe("qualityHints", () => {
       t,
     );
     expect(hints.some((h) => h.includes("11+"))).toBe(true);
+  });
+});
+
+describe("isStale", () => {
+  const now = 1_700_000_000_000;
+  it("is true only when the newest event is older than the threshold", () => {
+    expect(isStale(now - STALE_AFTER_MS + 1000, now)).toBe(false);
+    expect(isStale(now - STALE_AFTER_MS - 1000, now)).toBe(true);
+  });
+  it("does not call a missing newest event stale: no events at all has its own message", () => {
+    expect(isStale(null, now)).toBe(false);
   });
 });

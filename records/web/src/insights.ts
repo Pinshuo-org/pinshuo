@@ -89,3 +89,14 @@ export function silentRate(e: EngineReport): number | null {
 export function lostUtterances(r: SpeechReport): number {
   return r.no_speech + r.all_failed + r.cancelled;
 }
+
+/**
+ * How long the records can stay silent before the overview says so. A person who types every day but not through the night
+ * would trip anything shorter; a day without a single decision is worth a look. Change it here and nowhere else.
+ */
+export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/** Whether the newest event is older than `STALE_AFTER_MS`. Having no events at all is not "stale": the overview has its own message for that. */
+export function isStale(lastMs: number | null, now: number): boolean {
+  return lastMs !== null && now - lastMs > STALE_AFTER_MS;
+}

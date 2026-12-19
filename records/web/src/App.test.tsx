@@ -180,6 +180,54 @@ describe("App", () => {
   });
 });
 
+describe("morphing between the overview and its pages", () => {
+  function stubViewTransitions() {
+    const seen: Array<{ panel: string; page: string }> = [];
+    const named = (selector: string) => (document.querySelector<HTMLElement>(selector)?.style.viewTransitionName ?? "");
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: (update: () => void) => {
+        update();
+        seen.push({ panel: named('.panel[data-href="#/quality/pinyin"]'), page: named(".page") });
+        return { ready: Promise.resolve(), finished: Promise.resolve() };
+      },
+    });
+    return seen;
+  }
+  afterEach(() => {
+    delete (document as unknown as Record<string, unknown>).startViewTransition;
+  });
+
+  it("opens a page from its panel and comes back to that panel from the page's link", async () => {
+    const seen = stubViewTransitions();
+    mockApi([counts()], status());
+    render(<App />);
+    const panel = await screen.findByRole("region", { name: "Pinyin quality" });
+
+    fireEvent.click(within(panel).getByRole("link", { name: /Details/ }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Pinyin quality" })).toBeTruthy());
+    expect(window.location.hash).toBe("#/quality/pinyin");
+    // Forward: the page has taken the name the panel had.
+    expect(seen[0]).toEqual({ panel: "", page: "morph" });
+
+    // The link is a plain anchor; the browser changes the hash and the route hook does the rest (jsdom does not follow the click).
+    expect(screen.getByRole("link", { name: "Back to overview" }).getAttribute("href")).toBe("#/overview");
+    go("#/overview");
+    await screen.findByRole("region", { name: "Pinyin quality" });
+    // Back: the panel it came from has the name, the page no longer does.
+    expect(seen[1]).toEqual({ panel: "morph", page: "" });
+  });
+
+  it("offers the way back on every page except the overview", async () => {
+    go("#/stats/daily");
+    mockApi([counts()], status());
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Back to overview" }).getAttribute("href")).toBe("#/overview"));
+    go("#/overview");
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Back to overview" })).toBeNull());
+  });
+});
+
 describe("menu", () => {
   it("lists every group and expands the one that holds the current page", async () => {
     go("#/engines/speech");

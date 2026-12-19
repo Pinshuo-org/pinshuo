@@ -128,6 +128,8 @@ body {
 }
 
 .page {
+  /* Full width up to the cap: the page sits in a flex column, where auto margins alone would shrink it to its content. */
+  width: 100%;
   max-width: 1024px;
   margin: 0 auto;
   padding: 28px 18px 56px;

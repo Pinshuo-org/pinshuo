@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatRate, formatSeconds, isActive, shortDate } from "./format";
+import { formatAgo, formatRate, formatSeconds, isActive, shortDate } from "./format";
 import type { Counts } from "./api";
 
 const empty = (): Counts => ({
@@ -37,5 +37,16 @@ describe("format", () => {
     expect(isActive(c)).toBe(false);
     c.pinyin.undone = 1;
     expect(isActive(c)).toBe(true);
+  });
+});
+
+describe("formatAgo", () => {
+  const now = 1_700_000_000_000;
+  it("reads in the page language, in the largest fitting unit", () => {
+    expect(formatAgo(now - 20_000, now, "en-US")).toBe("now");
+    expect(formatAgo(now - 5 * 60_000, now, "en-US")).toBe("5 minutes ago");
+    expect(formatAgo(now - 3 * 3_600_000, now, "en-US")).toBe("3 hours ago");
+    expect(formatAgo(now - 2 * 86_400_000, now, "en-US")).toBe("2 days ago");
+    expect(formatAgo(now - 5 * 60_000, now, "zh-CN")).toBe("5分钟前");
   });
 });

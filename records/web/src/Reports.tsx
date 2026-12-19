@@ -14,10 +14,10 @@ import { formatCount, formatRate } from "./format";
 import { useI18n } from "./i18n";
 import { candidateUndoRate, cardsAvoided, failureRate, lostUtterances, MIN_HUMAN_CARDS, qualityHints, ratio, recommendEngine, silentRate, timeoutRate, undoRate } from "./insights";
 
-type Load<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: T };
+export type Load<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: T };
 
 /** Loads a report for the statistics window; reloads when the window or the number of decisions changes (the app refreshes the count every 30 seconds). */
-function useReport<T>(loader: (days: number, signal: AbortSignal) => Promise<T>, days: number, decisions: number): Load<T> {
+export function useReport<T>(loader: (days: number, signal: AbortSignal) => Promise<T>, days: number, decisions: number): Load<T> {
   const [load, setLoad] = useState<Load<T>>({ state: "loading" });
   useEffect(() => {
     const controller = new AbortController();

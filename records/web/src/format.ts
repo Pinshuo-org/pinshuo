@@ -33,3 +33,14 @@ export function formatTime(ms: number): string {
 export function isActive(c: Counts): boolean {
   return c.pinyin.decisions + c.pinyin.undone + c.speech.decisions > 0;
 }
+
+/** "3 minutes ago", in the page language (an Intl tag such as `zh-CN`). Under a minute reads as "now"; the largest unit is days. */
+export function formatAgo(ms: number, now: number, tag: string): string {
+  const rtf = new Intl.RelativeTimeFormat(tag, { numeric: "auto" });
+  const seconds = Math.round((ms - now) / 1000);
+  const abs = Math.abs(seconds);
+  if (abs < 60) return rtf.format(0, "second");
+  if (abs < 3600) return rtf.format(Math.round(seconds / 60), "minute");
+  if (abs < 86_400) return rtf.format(Math.round(seconds / 3600), "hour");
+  return rtf.format(Math.round(seconds / 86_400), "day");
+}

@@ -1,16 +1,17 @@
-import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { loadSnapshot, type Counts, type Snapshot } from "./api";
+import { loadSnapshot, type Snapshot } from "./api";
 import { BarChart, type Series } from "./BarChart";
-import { formatCount, formatRate, formatSeconds, formatTime, isActive } from "./format";
+import { formatCount, formatRate, formatTime, isActive } from "./format";
 import { Distribution } from "./Distribution";
 import { LocaleProvider, useI18n, type Translate } from "./i18n";
+import { Overview } from "./Overview";
 import { HourlyPage, PinyinQualityPage, SpeechComparePage } from "./Reports";
 import { ThemeProvider } from "./theme";
 import { VocabularySection } from "./VocabularySection";
 import { AppSidebar } from "./AppSidebar";
 import { hrefOf, isLeafGroup, type NavPage } from "./nav";
-import { useHashRoute } from "./useHashRoute";
+import { ArrowLeft } from "lucide-react";
+import { MORPH_NAME, useHashRoute, type Navigate } from "./useHashRoute";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -38,7 +39,6 @@ const speechSeries = (t: Translate): Series[] => [
 ];
 
 type Load = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: Snapshot };
-type Tone = "cobalt" | "berry" | "indigo" | "amber" | "mint" | "tangerine";
 
 /** The page with its language and theme providers; both read the stored choice, then the browser's. */
 export function App() {
@@ -55,7 +55,7 @@ function AppShell() {
   const { t } = useI18n();
   const [range, setRange] = useState<number>(30);
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const { group, page } = useHashRoute();
+  const { group, page, navigate, morphing } = useHashRoute();
   const pageTitle = t(page.titleKey);
 
   useEffect(() => {
@@ -134,8 +134,17 @@ function AppShell() {
               )}
             </div>
           </header>
-          <div className="page">
-            <h1 className="page-title">{pageTitle}</h1>
+          <div className="page" style={morphing ? { viewTransitionName: MORPH_NAME } : undefined}>
+            <div className="page-head">
+              <h1 className="page-title">{pageTitle}</h1>
+              {page.id !== "overview" && (
+                // A plain link: the route hook turns arriving on the overview into the way back from a panel.
+                <a className="back-link" href="#/overview">
+                  <ArrowLeft aria-hidden="true" />
+                  {t("app.backToOverview")}
+                </a>
+              )}
+            </div>
             {load.state === "loading" && (
               <p role="status" className="loading-card">
                 <PulseIcon />
@@ -148,7 +157,7 @@ function AppShell() {
                 <span>{t("app.loadError", { message: load.message })}</span>
               </p>
             )}
-            {load.state === "ok" && <PageView page={page} data={load.data} />}
+            {load.state === "ok" && <PageView page={page} data={load.data} navigate={navigate} />}
           </div>
         </SidebarInset>
       </SidebarProvider>
@@ -156,7 +165,7 @@ function AppShell() {
   );
 }
 
-function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
+function PageView({ page, data, navigate }: { page: NavPage; data: Snapshot; navigate: Navigate }) {
   const { t, rich } = useI18n();
   const { days, summary, status } = data;
   // The data status page must stay viewable even with no data: that is when the user needs to find out why.
@@ -172,13 +181,8 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
   const outputChart = <BarChart title={t("chart.dailyOutput")} unit={t("unit.chars")} days={days} series={outputSeries(t)} />;
   switch (page.id) {
     case "overview":
-      return (
-        <>
-          <Overview data={data} />
-          {outputChart}
-          <Footer status={status} />
-        </>
-      );
+      // The overview carries its own data-health panel, so it has no footer.
+      return <Overview data={data} navigate={navigate} />;
     case "stats-output":
       return (
         <>
@@ -279,72 +283,6 @@ function PageView({ page, data }: { page: NavPage; data: Snapshot }) {
   }
 }
 
-function Overview({ data }: { data: Snapshot }) {
-  const { t } = useI18n();
-  const { days, summary } = data;
-  const today = days[days.length - 1];
-  const totals = summary.totals;
-  const avgOutput = summary.active_days > 0 ? Math.round(totals.output_chars / summary.active_days) : 0;
-  return (
-    <section className="tiles" aria-label={t("overview.aria")}>
-      <Tile
-        label={t("tile.todayOutput")}
-        badge={t("tile.todayOutput.badge")}
-        tone="cobalt"
-        focus
-        icon={<SparkIcon />}
-        value={today?.output_chars ?? 0}
-        unit={t("unit.chars")}
-        note={t("note.pinyinSpeech", { pinyin: formatCount(today?.pinyin.chars ?? 0), speech: formatCount(today?.speech.chars ?? 0) })}
-      />
-      <Tile
-        label={t("tile.todayInput")}
-        badge={t("tile.todayInput.badge")}
-        tone="berry"
-        focus
-        icon={<PulseIcon />}
-        value={today?.input_letters ?? 0}
-        unit={t("unit.letters")}
-        note={t("note.speechSegments", { n: formatCount(today?.speech_segments ?? 0) })}
-      />
-      <Tile
-        label={t("tile.periodOutput", { n: summary.days })}
-        badge={t("tile.periodOutput.badge")}
-        tone="indigo"
-        icon={<LayersIcon />}
-        value={totals.output_chars}
-        unit={t("unit.chars")}
-        note={t("note.activeDays", { active: summary.active_days, avg: formatCount(avgOutput) })}
-      />
-      <Tile
-        label={t("tile.periodInput", { n: summary.days })}
-        badge={t("tile.periodInput.badge")}
-        tone="amber"
-        icon={<KeyboardIcon />}
-        value={totals.input_letters}
-        unit={t("unit.letters")}
-        note={t("note.speechSegments", { n: formatCount(totals.speech_segments) })}
-      />
-      <TextTile
-        label={t("tile.hitRate")}
-        badge={t("tile.hitRate.badge")}
-        tone="mint"
-        icon={<TargetIcon />}
-        value={formatRate(totals.pinyin.first_choice, totals.pinyin.decisions)}
-        note={t("note.selectionsUndone", { n: formatCount(totals.pinyin.decisions), undone: formatCount(totals.pinyin.undone) })}
-      />
-      <TextTile
-        label={t("tile.confirmTime")}
-        badge={t("tile.confirmTime.badge")}
-        tone="tangerine"
-        icon={<ClockIcon />}
-        value={formatSeconds(totals.speech.deliberation_ms_total, totals.speech.human_confirm)}
-        note={t("note.manualAuto", { manual: formatCount(totals.speech.human_confirm), auto: formatCount(autoCount(totals)) })}
-      />
-    </section>
-  );
-}
-
 function DailyTable({ days }: { days: Snapshot["days"] }) {
   const { t } = useI18n();
   return (
@@ -390,62 +328,6 @@ function DailyTable({ days }: { days: Snapshot["days"] }) {
   );
 }
 
-function autoCount(c: Counts): number {
-  const s = c.speech;
-  return s.auto_agreed + s.auto_countdown + s.pick_lane + s.single_engine;
-}
-
-function Tile(props: {
-  label: string;
-  badge: string;
-  tone: Tone;
-  focus?: boolean;
-  icon: ReactNode;
-  value: number;
-  unit: string;
-  note: string;
-}) {
-  return (
-    <div className={`tile tone-${props.tone}${props.focus ? " tile--focus" : ""}`}>
-      <div className="tile-head">
-        <div className="tile-label">{props.label}</div>
-        <span className="lab-badge">
-          {props.icon}
-          {props.badge}
-        </span>
-      </div>
-      <div className="tile-value">
-        {formatCount(props.value)}
-        <span className="unit">{props.unit}</span>
-      </div>
-      <div className="tile-note">{props.note}</div>
-    </div>
-  );
-}
-
-function TextTile(props: {
-  label: string;
-  badge: string;
-  tone: Tone;
-  icon: ReactNode;
-  value: string;
-  note: string;
-}) {
-  return (
-    <div className={`tile tone-${props.tone}`}>
-      <div className="tile-head">
-        <div className="tile-label">{props.label}</div>
-        <span className="lab-badge">
-          {props.icon}
-          {props.badge}
-        </span>
-      </div>
-      <div className="tile-value">{props.value}</div>
-      <div className="tile-note">{props.note}</div>
-    </div>
-  );
-}
-
 function Footer({ status }: { status: Snapshot["status"] }) {
   const { t } = useI18n();
   const gaps = status.gaps > 0 || status.boot_changes > 0;
@@ -475,55 +357,10 @@ function Footer({ status }: { status: Snapshot["status"] }) {
   );
 }
 
-function SparkIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 3v4M12 17v4M4.9 7l3.5 2M15.6 15l3.5 2M4.9 17l3.5-2M15.6 9l3.5-2" />
-    </svg>
-  );
-}
-
 function PulseIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M3 12h4l3-7 4 14 3-7h4" />
-    </svg>
-  );
-}
-
-function LayersIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z" />
-      <path d="m4 12 8 4.5 8-4.5" />
-      <path d="m4 16.5 8 4.5 8-4.5" />
-    </svg>
-  );
-}
-
-function KeyboardIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="6" width="18" height="12" rx="2" />
-      <path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" />
-    </svg>
-  );
-}
-
-function TargetIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="8" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
-
-function ClockIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 7v5l3 2" />
     </svg>
   );
 }
