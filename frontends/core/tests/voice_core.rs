@@ -412,7 +412,10 @@ fn no_speech_after_hold_shows_hint_then_clears() {
     assert!(r.voice.released());
     r.gw.push_event(ev_no_speech());
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
-    assert!(r.pump_until(|| r.host.preedit() == "没听清"), "no-speech after a real hold shows the hint (not silence)");
+    assert!(
+        r.pump_until(|| r.host.preedit() == "没听清" && !r.voice.active()),
+        "no-speech after a real hold shows the hint (not silence)"
+    );
     r.host.fire_timers(HINT_DURATION);
     assert!(r.host.preedit().is_empty(), "the hint clears itself");
     assert!(r.host.commits().is_empty(), "no-speech commits nothing");
