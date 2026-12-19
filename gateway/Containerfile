@@ -35,6 +35,7 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
 # pulseaudio-utils is only for parec: when a backend declaring audio-input is present, the Gateway uses it to capture the microphone (decision 0045, speech_audio_command in gateway.toml).
+# opus-tools is only for opusenc: with speech_audio_retain_dir set (off by default) the Gateway encodes each released utterance to a small Opus file with it (decision 0056).
 # Capture also requires mounting the host's PulseAudio/PipeWire socket and setting PULSE_SERVER (deploy/pinshuo.sh does this when PINSHUO_AUDIO_INPUT=1).
 # The Gateway itself only uses glibc and libgcc_s. The Rust program needs no iconv, locale sources, glibc's bundled command-line tools or libmvec (the Gateway does not link it), so they are removed.
 # libnss_files and libnss_dns, used for host name resolution, are kept. The package database (rpmdb) is also removed; the cost is that image scanners cannot identify the Fedora package versions inside.
@@ -42,7 +43,7 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
 # releasever is taken from the base image, so it still matches when --build-arg RUNTIME_IMAGE is switched to another Fedora version.
 RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-release && echo "$VERSION_ID")" \
       --setopt=retries=10 --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
-      install glibc libgcc pulseaudio-utils \
+      install glibc libgcc pulseaudio-utils opus-tools \
     && dnf --installroot=/rootfs --use-host-config clean all \
     && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
     && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \

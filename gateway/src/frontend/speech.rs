@@ -96,6 +96,11 @@ pub(crate) struct Segment {
 }
 
 impl Segment {
+    /// The id of this utterance's retained audio (decision 0056); empty when nothing is being retained.
+    pub(crate) fn utterance_id(&self) -> String {
+        self.audio.as_ref().and_then(SegmentAudio::retained_id).unwrap_or_default().to_string()
+    }
+
     /// Approximate audio duration (press to release) and the wait from release until now. None before release.
     pub(crate) fn timing(&self) -> Option<(std::time::Duration, std::time::Duration)> {
         let released = self.released_at?;
@@ -334,7 +339,8 @@ fn record_single_miss(core: &Core, st: &SessionState, kind: SpeechMissKind, reas
 fn segment_timing(seg: Option<&Segment>, engine: Option<&str>) -> SpeechTiming {
     let (hold, wait) = seg.and_then(Segment::timing).unwrap_or_default();
     let answered = engine.map(|id| vec![(id.to_string(), wait)]).unwrap_or_default();
-    SpeechTiming { hold, wait, answered }
+    let utterance_id = seg.map(Segment::utterance_id).unwrap_or_default();
+    SpeechTiming { hold, wait, answered, utterance_id }
 }
 
 /// Export (decision 0053): the user cancelled after releasing the key, while recognition was still running. Cancelling while the key is still held, or on the choice card, records nothing.

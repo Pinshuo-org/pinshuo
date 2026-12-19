@@ -20,13 +20,15 @@ The contract by which the collection service pulls "decision events" from the Ga
 | `export_buffer_events` | 5000 | Maximum number of entries in the buffer, 100 to 1000000 |
 | `export_buffer_bytes` | 16 MiB | Maximum number of bytes in the buffer (counted by encoded event length), 1 MiB to 1 GiB |
 
+- **Decision 0056 addition** (field only added): `SpeechDecision.utterance_id` (8) and `SpeechMiss.utterance_id` (5), the id of the retained audio file `<yyyy-mm-dd>/<id>.opus` in the Gateway's audio store. Empty when audio retention is off or the Gateway did not capture the utterance; non-empty means retention was attempted, not that the file still exists. Audio itself is still never in an event.
+
 ## Status panel
 
 When export is on, the Gateway's `WatchStatus` (`protocol/client`) also carries an optional `export` (`ExportStatus`): buffer usage, cumulative count, cumulative drop count, and whether the collection service is pulling. The data comes from the buffer itself and contains no event content; see the "Status panel" section of decision 0049.
 
 ## Content not in events
 
-Input context (application id, text before the cursor), audio, personal lexicon content, and session ids.
+Input context (application id, text before the cursor), audio (only the `utterance_id` that names a separately retained file, decision 0056), personal lexicon content, and session ids.
 
 ## Collection service and content not in this repository
 

@@ -51,6 +51,11 @@ lexicon_path = "/var/lib/pinshuo/history/lexicon.jsonl"
 # To turn it off, delete this line (the collector will no longer start; event files already collected are left alone). Takes effect after restarting Gateway. The socket and automatic registration scan the same directory, and Gateway skips it itself.
 export_listen = "unix:/run/pinshuo/export.sock"
 
+# Audio retention (decision 0056), off by default. Uncomment to keep the audio of each released utterance (engines that declare audio-input only) as a small Opus file (about 1 KB per second of speech) in the mounted history directory
+# (host ~/.local/share/pinshuo/history/audio, mode 0700), for later speech quality evaluation and spoken-language coaching. Uncommenting it is consent to keep your own voice on this machine, in the clear. To clear it, delete that directory.
+# Needs the Gateway image rebuilt (it now has opusenc) and a restart. Old files are deleted after 30 days or when the total passes 256 MiB (speech_audio_retain_days, speech_audio_retain_max_mb).
+# speech_audio_retain_dir = "/var/lib/pinshuo/history/audio"
+
 [[backend]]
 id = "doubao"
 address = "unix:/run/pinshuo/doubao.sock"

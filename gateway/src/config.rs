@@ -151,6 +151,21 @@ pub struct GatewaySection {
     /// Upper limit of seconds of audio cached in memory per voice segment (decision 0045). Backend retries can take back the audio since the press; beyond the limit the earliest is dropped. Default 60, range 1 to 600.
     #[serde(default = "default_speech_audio_max_secs")]
     pub speech_audio_max_secs: u32,
+    /// Audio retention directory (decision 0056), **off by default**: not written, an empty string or `"off"` all keep nothing. When a directory is written, the audio the Gateway itself captured for each released
+    /// utterance (only for engines that declare `audio-input`, see `speech_audio_command`) is encoded with `speech_audio_retain_command` and stored as `<dir>/<yyyy-mm-dd>/<utterance_id>.opus`
+    /// (directory 0700, files 0600, local only, never sent out, never logged). Writing it is the user's consent to keep their own voice on this machine. To clear it, delete the directory.
+    #[serde(default)]
+    pub speech_audio_retain_dir: Option<String>,
+    /// Encoder for retained audio (decision 0056): "program args...". It reads raw 16 kHz s16le mono audio from standard input and writes the file named by the argument `{output}`.
+    /// Default is `opusenc` at 8 kbit/s speech mode, about 1 KB per second of speech (the raw audio is 32 KB per second). Not started unless `speech_audio_retain_dir` is written.
+    #[serde(default = "default_speech_audio_retain_command")]
+    pub speech_audio_retain_command: Vec<String>,
+    /// Retained audio older than this many days is deleted (decision 0056). Default 30, range 1 to 3650.
+    #[serde(default = "default_speech_audio_retain_days")]
+    pub speech_audio_retain_days: u32,
+    /// Upper limit of the retained audio's total size in MiB (decision 0056); the oldest files are deleted first when over it. Default 256, range 1 to 1048576.
+    #[serde(default = "default_speech_audio_retain_max_mb")]
+    pub speech_audio_retain_max_mb: u32,
     /// Evaluation corpus file (decision 0032), **off by default**: not written, an empty string or `"off"` all record nothing. Only when a path is written are the segments confirmed by the user on the choice card recorded,
     /// each engine's own recognized text and the final committed text, one line per time, written only to this local file (permission 0600), not to logs, not sent out.
     /// This is the exception to "records have no recognized text" (decision 0007, item 8), used to replay the merge and voting algorithms offline;
@@ -381,6 +396,43 @@ pub const DEFAULT_SPEECH_AUDIO_COMMAND: &[&str] = &[
     "--channels=1",
     "--latency-msec=20",
 ];
+
+/// Default encoder for retained audio (decision 0056): Opus in speech mode at 8 kbit/s with 60 ms frames, the smallest setting that stays clear enough to judge pronunciation.
+/// `{output}` is replaced with the file to write.
+pub const DEFAULT_SPEECH_AUDIO_RETAIN_COMMAND: &[&str] = &[
+    "opusenc",
+    "--quiet",
+    "--speech",
+    "--bitrate",
+    "8",
+    "--framesize",
+    "60",
+    "--raw",
+    "--raw-rate",
+    "16000",
+    "--raw-chan",
+    "1",
+    "--raw-bits",
+    "16",
+    "-",
+    "{output}",
+];
+pub const DEFAULT_SPEECH_AUDIO_RETAIN_DAYS: u32 = 30;
+pub const MAX_SPEECH_AUDIO_RETAIN_DAYS: u32 = 3650;
+pub const DEFAULT_SPEECH_AUDIO_RETAIN_MAX_MB: u32 = 256;
+pub const MAX_SPEECH_AUDIO_RETAIN_MAX_MB: u32 = 1_048_576;
+
+fn default_speech_audio_retain_command() -> Vec<String> {
+    DEFAULT_SPEECH_AUDIO_RETAIN_COMMAND.iter().map(|s| s.to_string()).collect()
+}
+
+fn default_speech_audio_retain_days() -> u32 {
+    DEFAULT_SPEECH_AUDIO_RETAIN_DAYS
+}
+
+fn default_speech_audio_retain_max_mb() -> u32 {
+    DEFAULT_SPEECH_AUDIO_RETAIN_MAX_MB
+}
 
 /// Default and upper limit for the audio cache seconds.
 pub const DEFAULT_SPEECH_AUDIO_MAX_SECS: u32 = 60;
@@ -746,6 +798,37 @@ impl GatewayConfig {
                 "must not be empty, the first item is the program".to_string(),
             ));
         }
+        if !(1..=MAX_SPEECH_AUDIO_RETAIN_DAYS).contains(&self.gateway.speech_audio_retain_days) {
+            return Err(invalid(
+                "gateway.speech_audio_retain_days".to_string(),
+                format!(
+                    "must be between 1 and {MAX_SPEECH_AUDIO_RETAIN_DAYS}, got {}",
+                    self.gateway.speech_audio_retain_days
+                ),
+            ));
+        }
+        if !(1..=MAX_SPEECH_AUDIO_RETAIN_MAX_MB).contains(&self.gateway.speech_audio_retain_max_mb) {
+            return Err(invalid(
+                "gateway.speech_audio_retain_max_mb".to_string(),
+                format!(
+                    "must be between 1 and {MAX_SPEECH_AUDIO_RETAIN_MAX_MB}, got {}",
+                    self.gateway.speech_audio_retain_max_mb
+                ),
+            ));
+        }
+        let retain = &self.gateway.speech_audio_retain_command;
+        if retain.first().map_or(true, |program| program.is_empty()) {
+            return Err(invalid(
+                "gateway.speech_audio_retain_command".to_string(),
+                "must not be empty, the first item is the program".to_string(),
+            ));
+        }
+        if !retain.iter().any(|arg| arg.contains("{output}")) {
+            return Err(invalid(
+                "gateway.speech_audio_retain_command".to_string(),
+                "must contain the placeholder {output}, replaced with the file to write".to_string(),
+            ));
+        }
         if self.gateway.speech_straggler_wait_ms > MAX_DURATION_MS {
             return Err(invalid(
                 "gateway.speech_straggler_wait_ms".to_string(),
@@ -970,6 +1053,32 @@ address = "unix:/tmp/a.sock"
         assert_eq!(g.lexicon_inject, InjectMode::Full);
         assert!(g.lexicon_self_learning.is_empty());
         assert_eq!(g.lexicon_self_learning_factor, 0.0);
+    }
+
+    #[test]
+    fn audio_retention_is_off_by_default_with_a_small_encoder() {
+        let g = parse("").unwrap().gateway;
+        assert_eq!(g.speech_audio_retain_dir, None);
+        assert_eq!((g.speech_audio_retain_days, g.speech_audio_retain_max_mb), (30, 256));
+        assert_eq!(g.speech_audio_retain_command[0], "opusenc");
+        assert!(g.speech_audio_retain_command.iter().any(|arg| arg == "{output}"));
+        let on = parse("speech_audio_retain_dir = \"/var/lib/pinshuo/audio\"\nspeech_audio_retain_days = 7\nspeech_audio_retain_max_mb = 64").unwrap().gateway;
+        assert_eq!(on.speech_audio_retain_dir.as_deref(), Some("/var/lib/pinshuo/audio"));
+        assert_eq!((on.speech_audio_retain_days, on.speech_audio_retain_max_mb), (7, 64));
+    }
+
+    #[test]
+    fn audio_retention_settings_are_validated() {
+        for bad in [
+            "speech_audio_retain_days = 0",
+            "speech_audio_retain_days = 3651",
+            "speech_audio_retain_max_mb = 0",
+            "speech_audio_retain_max_mb = 1048577",
+            "speech_audio_retain_command = []",
+            "speech_audio_retain_command = [\"opusenc\", \"-\", \"out.opus\"]",
+        ] {
+            assert!(parse(bad).is_err(), "{bad} should be rejected");
+        }
     }
 
     #[test]

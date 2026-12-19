@@ -277,6 +277,11 @@ async fn rig(stub: Arc<Stub>, command: &str) -> Rig {
 
 /// Multiple backend stubs (id and state). With two or more, multi-engine speech is configured. The returned `Rig::stub` is the first one.
 async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
+    rig_with(stubs, command, "").await
+}
+
+/// As [`rig_many`], with `extra` appended to the `[gateway]` section (for example audio retention and export settings).
+async fn rig_with(stubs: &[(&str, Arc<Stub>)], command: &str, extra: &str) -> Rig {
     // Shutdown signal: after `Rig::finish` sends it, all stub services stop together.
     let stopped = Arc::new(tokio::sync::Notify::new());
     let (stop, stop_rx) = oneshot::channel::<()>();
@@ -315,17 +320,20 @@ async fn rig_many(stubs: &[(&str, Arc<Stub>)], command: &str) -> Rig {
     let stub = stubs[0].1.clone();
     let text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n\
-         speech_final_timeout_ms = 5000\nspeech_audio_command = [{command}]\n{engines}{backends}"
+         speech_final_timeout_ms = 5000\nspeech_audio_command = [{command}]\n{extra}\n{engines}{backends}"
     );
-    let gateway = bounded("Gateway start", Gateway::start(GatewayConfig::from_toml_str(&text).expect("config is valid")))
-        .await
-        .expect("Gateway should start");
-    let listener = bounded(
+    let config = GatewayConfig::from_toml_str(&text).expect("config is valid");
+    let export = config.gateway.export_listen.clone();
+    let gateway = bounded("Gateway start", Gateway::start(config)).await.expect("Gateway should start");
+    let mut listener = bounded(
         "bind frontend",
         FrontendListener::bind(&ListenAddress::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)))),
     )
     .await
     .expect("frontend should be able to bind");
+    if let Some(address) = &export {
+        listener = bounded("bind export listener", listener.with_export(address)).await.expect("export listener should bind");
+    }
     let addr = listener.local_addr().unwrap();
     let server = listener.serve(Arc::new(gateway));
     let channel = bounded(
@@ -667,4 +675,109 @@ async fn in_multi_engine_speech_a_broken_capture_fails_only_the_audio_lane() {
     assert!(audio.lines().is_empty(), "audio channel was not pressed: {:?}", audio.lines());
     assert!(plain.position("press").is_some());
     rig.finish().await;
+}
+
+/// Audio retention (decision 0056): the audio of a released utterance is stored under the id that its decision event carries.
+mod retention {
+    use super::*;
+    use hyper_util::rt::TokioIo;
+    use pinshuo_proto::ingest::export_service_client::ExportServiceClient;
+    use pinshuo_proto::ingest::{decision_event::Payload, pull_response, PullRequest};
+    use tokio::net::UnixStream;
+    use tower::service_fn;
+
+    /// The stand-in encoder copies standard input, so the stored file is the raw audio and its size can be checked.
+    fn settings(dir: &std::path::Path, with_export: bool) -> String {
+        let mut text = format!(
+            "speech_audio_retain_dir = \"{}\"\nspeech_audio_retain_command = [\"sh\", \"-c\", \"cat > \\\"$0\\\"\", \"{{output}}\"]\n",
+            dir.join("audio").display()
+        );
+        if with_export {
+            text.push_str(&format!("export_listen = \"unix:{}\"\n", dir.join("export.sock").display()));
+        }
+        text
+    }
+
+    async fn pull_all(rig: &Rig) -> Vec<pinshuo_proto::ingest::DecisionEvent> {
+        let path = rig.server.export_socket_path().expect("export listener is a Unix socket").to_path_buf();
+        let channel = bounded(
+            "connect to export service",
+            Endpoint::from_static("http://[::]:50051").connect_with_connector(service_fn(move |_: tonic::codegen::http::Uri| {
+                let path = path.clone();
+                async move { UnixStream::connect(path).await.map(TokioIo::new) }
+            })),
+        )
+        .await
+        .expect("export service connects");
+        let reply = bounded(
+            "Pull",
+            ExportServiceClient::new(channel).pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 100, wait_ms: 0 }),
+        )
+        .await
+        .expect("Pull transport")
+        .into_inner();
+        match reply.outcome.expect("has a result") {
+            pull_response::Outcome::Result(result) => result.events,
+            pull_response::Outcome::Error(error) => panic!("pull should succeed: {error:?}"),
+        }
+    }
+
+    fn stored(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for day in std::fs::read_dir(dir.join("audio")).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(day.path()).into_iter().flatten().flatten() {
+                files.push(file.path());
+            }
+        }
+        files
+    }
+
+    #[tokio::test]
+    async fn a_released_utterance_is_stored_and_its_decision_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // One second of audio is the shortest worth keeping here (the encoder is a plain copy).
+        let command = r#""sh", "-c", 'head -c 32000 /dev/zero | tr "\0" "a"; exec sleep 30'"#;
+        let mut rig = rig_with(&[("audio", Stub::new(true))], command, &settings(dir.path(), true)).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        press(&mut rig.client, &session).await.expect("press should succeed");
+        let stub = rig.stub.clone();
+        wait_until("backend received the whole second", || stub.chunk_bytes() >= 32000).await;
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "speech segment ended", is_ended).await;
+
+        let pulled = pull_all(&rig).await;
+        let Some(Payload::Speech(decision)) = pulled.iter().find_map(|e| e.payload.as_ref().filter(|p| matches!(p, Payload::Speech(_)))) else {
+            panic!("a speech decision was recorded: {pulled:?}");
+        };
+        assert_eq!(decision.text, FINAL_TEXT);
+        assert!(!decision.utterance_id.is_empty(), "the decision names the retained audio");
+        wait_until("the audio file appears", || !stored(dir.path()).is_empty()).await;
+        let files = stored(dir.path());
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].file_name().unwrap().to_string_lossy(), format!("{}.opus", decision.utterance_id));
+        assert_eq!(std::fs::metadata(&files[0]).unwrap().len(), 32000);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn without_the_setting_nothing_is_stored_and_events_carry_no_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let export = format!("export_listen = \"unix:{}\"\n", dir.path().join("export.sock").display());
+        let mut rig = rig_with(&[("audio", Stub::new(true))], SIX_THOUSAND_A, &export).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        press(&mut rig.client, &session).await.expect("press should succeed");
+        let stub = rig.stub.clone();
+        wait_until("backend received the audio", || stub.chunk_bytes() >= 6400).await;
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "speech segment ended", is_ended).await;
+        let pulled = pull_all(&rig).await;
+        let Some(Payload::Speech(decision)) = pulled.iter().find_map(|e| e.payload.as_ref().filter(|p| matches!(p, Payload::Speech(_)))) else {
+            panic!("a speech decision was recorded: {pulled:?}");
+        };
+        assert!(decision.utterance_id.is_empty());
+        assert!(stored(dir.path()).is_empty());
+        rig.finish().await;
+    }
 }

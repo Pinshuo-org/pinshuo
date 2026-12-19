@@ -127,6 +127,9 @@ message SpeechDecision {
   // Decision 0054. Milliseconds from release until the Gateway had what it needed to go on: the moment every engine had finished (multi-engine), or the engine's answer (single engine),
   // or the tap that picked a lane early. 0 when not known.
   uint32 wait_ms = 7;
+  // Decision 0056. Id of the retained audio of this utterance (file `<yyyy-mm-dd>/<id>.opus` in the audio store). Empty when audio retention is off or the Gateway did not capture this utterance's audio.
+  // A non-empty id says retention was attempted: the file can still be missing (encoder failed, store pruned).
+  string utterance_id = 8;
 }
 
 message SpeechLane {
@@ -174,6 +177,8 @@ message SpeechMiss {
   // Decision 0054. Same meaning as in SpeechDecision; `wait_ms` is until the miss was recorded (for CANCELLED, how long the person waited before giving up). 0 when not known.
   uint32 hold_ms = 3;
   uint32 wait_ms = 4;
+  // Decision 0056. Same meaning as in SpeechDecision.
+  string utterance_id = 5;
 }
 
 enum SpeechMissKind {

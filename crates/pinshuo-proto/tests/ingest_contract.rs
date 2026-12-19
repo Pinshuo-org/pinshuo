@@ -68,10 +68,11 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("deliberation_ms", 5, "uint32"),
             ("hold_ms", 6, "uint32"),
             ("wait_ms", 7, "uint32"),
+            ("utterance_id", 8, "string"),
         ],
     ),
     ("SpeechLane", &[("engine_id", 1, "string"), ("text", 2, "string"), ("answered_ms", 3, "uint32")]),
-    ("SpeechMiss", &[("kind", 1, "SpeechMissKind"), ("engines", 2, "repeated EngineMiss"), ("hold_ms", 3, "uint32"), ("wait_ms", 4, "uint32")]),
+    ("SpeechMiss", &[("kind", 1, "SpeechMissKind"), ("engines", 2, "repeated EngineMiss"), ("hold_ms", 3, "uint32"), ("wait_ms", 4, "uint32"), ("utterance_id", 5, "string")]),
     ("EngineMiss", &[("engine_id", 1, "string"), ("reason", 2, "EngineMissReason")]),
     (
         "Correction",

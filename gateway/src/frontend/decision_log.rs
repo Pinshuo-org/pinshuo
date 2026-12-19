@@ -7,6 +7,7 @@
 //!   Compositions in an input box of a sensitive type (`st.no_learn`) are not recorded.
 //! - Speech: one function entry per kind of selection; `SpeechSelection` marks whether a person confirmed it, whether all lanes agreed, whether it was auto-picked when the countdown ended, whether a specific lane was tapped, or a single engine.
 //! - Speech miss: an utterance that gave no text, or in which some engines gave none (decision 0053): which engines and why, never what was said.
+//! - Retained audio (decision 0056): when the Gateway kept the audio of an utterance, its decision and miss carry the `utterance_id` that names the audio file. Never the audio itself.
 //! - Timing (decision 0054): how long the key was held and how long each engine took after release, as plain milliseconds on speech decisions and misses.
 //! - Panel input (decision 0054): the frontend reports every segment it committed, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
 //! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`.
@@ -159,6 +160,8 @@ pub(crate) struct SpeechTiming {
     pub wait: Duration,
     /// Release to each engine's final answer, by engine id; engines that did not answer (or whose time is not known) are absent.
     pub answered: Vec<(String, Duration)>,
+    /// Decision 0056: the id of the retained audio of this utterance; empty when audio retention is off or no audio was captured.
+    pub utterance_id: String,
 }
 
 impl SpeechTiming {
@@ -196,6 +199,7 @@ pub(super) fn speech(
             deliberation_ms: deliberation.map_or(0, millis),
             hold_ms: millis(timing.hold),
             wait_ms: millis(timing.wait),
+            utterance_id: timing.utterance_id.clone(),
         })
     });
     // Recorded on the latest choice; when the choice card is reopened and a different item is picked, the correction event uses it to point back at this decision.
@@ -222,6 +226,7 @@ pub(super) fn speech_miss(
                 .collect(),
             hold_ms: millis(timing.hold),
             wait_ms: millis(timing.wait),
+            utterance_id: timing.utterance_id.clone(),
         })
     });
 }

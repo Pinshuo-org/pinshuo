@@ -93,8 +93,17 @@ speech_final_timeout_ms = 10000
 # and this command is not started for them. If the command cannot start, that segment is unavailable for engines that declare audio-input (it does not fall back to reading another microphone).
 # The default is parec (reads the microphone through PULSE_SERVER or the default PulseAudio or PipeWire socket); to pick a specific microphone, add --device=<source name>.
 # speech_audio_command = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"]
-# Upper limit (seconds) of audio cached in memory per speech segment (default 60, range 1 to 600). When a backend retries it can request audio back to the key press, and the oldest is dropped beyond the limit. Audio is not written to disk and not logged.
+# Upper limit (seconds) of audio cached in memory per speech segment (default 60, range 1 to 600). When a backend retries it can request audio back to the key press, and the oldest is dropped beyond the limit. Audio is not logged, and is written to disk only by audio retention (speech_audio_retain_dir, decision 0056, off by default).
 # speech_audio_max_secs = 60
+# Audio retention (decision 0056), off by default. Writing a directory keeps the audio the Gateway captured (engines that declare audio-input) of each released utterance, as <dir>/<yyyy-mm-dd>/<utterance_id>.opus,
+# for later speech quality evaluation and spoken-language coaching. Writing it is consent to keep your own voice on this machine: files are 0600, directories 0700, there is no encryption at rest, nothing is sent out or logged.
+# The decision events (export_listen) of that utterance carry the same utterance_id. To clear it, delete the directory. Needs opusenc (the Gateway image has it).
+# speech_audio_retain_dir = "/var/lib/pinshuo/history/audio"
+# Encoder: reads raw 16 kHz s16le mono on standard input and writes the file {output}. Default is Opus speech mode at 8 kbit/s, about 1 KB per second of speech (raw is 32 KB per second); raise --bitrate for better quality.
+# speech_audio_retain_command = ["opusenc", "--quiet", "--speech", "--bitrate", "8", "--framesize", "60", "--raw", "--raw-rate", "16000", "--raw-chan", "1", "--raw-bits", "16", "-", "{output}"]
+# Retained audio older than this many days is deleted (default 30, range 1 to 3650); when the total passes the size limit in MiB (default 256, range 1 to 1048576) the oldest is deleted first.
+# speech_audio_retain_days = 30
+# speech_audio_retain_max_mb = 256
 # Evaluation corpus (decision 0032), off by default. Recording happens only when a path is written: the segments a person confirmed on the selection card, each engine's own recognized text and the committed text,
 # written only to this local file (mode 0600), not into logs and not sent out. To clear it, delete the file. Replay: pinshuo-gateway --eval-corpus <file>
 # speech_corpus = "/var/lib/pinshuo/speech-corpus.jsonl"

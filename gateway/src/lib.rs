@@ -23,6 +23,7 @@ mod frontend;
 mod gateway;
 mod lexicon;
 mod resources;
+mod retain;
 mod restart;
 mod route;
 mod status;

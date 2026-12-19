@@ -8,7 +8,8 @@
 //! - On release, [`SegmentAudio::finish`] runs first: it stops capture, waits for the buffer to finish, and waits for each push task to send `end`; only then does the caller send `SpeechRelease`.
 //! - When the segment ends (`SegmentAudio` is dropped), the push tasks are aborted and the capture process is killed; the buffer is dropped with them.
 //!
-//! Privacy: audio is kept only in memory, never written to disk, and never logged. Logs record only byte counts, error codes and status.
+//! Privacy: audio is kept in memory and never logged. Logs record only byte counts, error codes and status. The only way it reaches disk is audio retention (decision 0056, `retain.rs`),
+//! which is off by default: when `speech_audio_retain_dir` is written, [`SegmentAudio::finish`] hands the finished utterance to the background encoder.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,6 +29,8 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
+use crate::retain::{self, RetainConfig, Utterance};
+
 /// Audio bytes per second: 16 kHz, 16-bit, mono.
 pub(crate) const BYTES_PER_SECOND: usize = 16_000 * 2;
 
@@ -45,6 +48,8 @@ const END_SENT_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) struct AudioConfig {
     pub command: Vec<String>,
     pub max_bytes: usize,
+    /// Decision 0056: `None` when audio retention is off.
+    pub retain: Option<RetainConfig>,
 }
 
 impl AudioConfig {
@@ -52,6 +57,7 @@ impl AudioConfig {
         Self {
             command: section.speech_audio_command.clone(),
             max_bytes: section.speech_audio_max_secs as usize * BYTES_PER_SECOND,
+            retain: RetainConfig::from_gateway(section),
         }
     }
 }
@@ -175,6 +181,11 @@ impl AudioBuffer {
 
     fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
+    }
+
+    /// A copy of everything still in the buffer, from the earliest offset (what audio retention stores). Call it after capture has finished.
+    fn snapshot(&self) -> Vec<u8> {
+        self.lock().data.clone()
     }
 }
 
@@ -408,6 +419,9 @@ async fn feed(
 pub(crate) struct SegmentAudio {
     capture: Capture,
     feeders: Vec<Feeder>,
+    /// Decision 0056: present when audio retention is on. The utterance is handed over once, on release.
+    retain: Option<(RetainConfig, Utterance)>,
+    retained: std::sync::atomic::AtomicBool,
 }
 
 impl SegmentAudio {
@@ -416,7 +430,14 @@ impl SegmentAudio {
         Ok(Self {
             capture: Capture::start(config)?,
             feeders: Vec::new(),
+            retain: config.retain.clone().map(|retain| (retain, Utterance::new(std::time::SystemTime::now()))),
+            retained: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// The id under which this utterance's audio is retained (decision 0056); `None` when retention is off. The decision events carry it.
+    pub(crate) fn retained_id(&self) -> Option<&str> {
+        self.retain.as_ref().map(|(_, utterance)| utterance.id.as_str())
     }
 
     /// Starts a push task for one engine. Called after its `SpeechPress` succeeds.
@@ -457,6 +478,14 @@ impl SegmentAudio {
                 (DRAIN_LIMIT * 2).as_millis(),
                 self.capture.buffer.total()
             );
+        }
+        // Capture is complete: hand the utterance to the background encoder, once. It returns at once and never delays the release.
+        if drained {
+            if let Some((config, utterance)) = &self.retain {
+                if !self.retained.swap(true, Ordering::Relaxed) {
+                    retain::submit(config.clone(), utterance.clone(), self.capture.buffer.snapshot());
+                }
+            }
         }
         let waits = self.feeders.iter().map(|feeder| {
             let mut sent = feeder.end_sent.clone();
@@ -568,6 +597,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 6400 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
+            retain: None,
         };
         let audio = SegmentAudio::start(&config).expect("sh is present in the test environment");
         for _ in 0..100 {
@@ -584,10 +614,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_released_segment_is_retained_under_the_id_its_events_carry() {
+        let dir = tempfile::tempdir().unwrap();
+        // One second of audio, then keep the pipe open until stopped. The stand-in encoder copies its input.
+        let retain = RetainConfig::from_gateway(&{
+            let mut section: crate::config::GatewaySection = toml::from_str("listen = \"unix:/tmp/x.sock\"").unwrap();
+            section.speech_audio_retain_dir = Some(dir.path().to_string_lossy().into_owned());
+            section.speech_audio_retain_command = vec!["sh".into(), "-c".into(), "cat > \"$0\"".into(), "{output}".into()];
+            section
+        });
+        let config = AudioConfig {
+            command: vec!["sh".into(), "-c".into(), "head -c 32000 /dev/zero; exec sleep 30".into()],
+            max_bytes: 1 << 20,
+            retain,
+        };
+        let audio = SegmentAudio::start(&config).unwrap();
+        let id = audio.retained_id().expect("retention is on").to_string();
+        for _ in 0..100 {
+            if audio.capture.buffer.total() >= 32000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        audio.finish().await;
+        // A second release must not store it twice.
+        audio.finish().await;
+        let day = format!("{}-{}-{}", &id[..4], &id[4..6], &id[6..8]);
+        let file = dir.path().join(day).join(format!("{id}.opus"));
+        for _ in 0..200 {
+            if file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(std::fs::read(&file).unwrap().len(), 32000);
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_retention_directory_a_segment_has_no_id() {
+        let config = AudioConfig {
+            command: vec!["sh".into(), "-c".into(), "exec sleep 30".into()],
+            max_bytes: 1 << 20,
+            retain: None,
+        };
+        let audio = SegmentAudio::start(&config).unwrap();
+        assert_eq!(audio.retained_id(), None);
+    }
+
+    #[tokio::test]
     async fn a_missing_capture_command_is_an_error_not_a_silent_engine() {
         let config = AudioConfig {
             command: vec!["/nonexistent/pinshuo-capture".into()],
             max_bytes: 1 << 20,
+            retain: None,
         };
         assert!(SegmentAudio::start(&config).is_err());
     }

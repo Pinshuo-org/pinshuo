@@ -372,7 +372,7 @@ message SpeechLevelResponse {
 // Conventions
 // - Format: 16 kHz, 16-bit little-endian, mono raw PCM (AUDIO_FORMAT_PCM_S16LE_16K_MONO). v1 has only this one; for a different format, add an enum value and distinguish it with the feature revision number.
 // - Position: offset is the byte offset within this voice session. 0 is where Gateway started capturing (before SpeechPress is called, so no later than the press). It only increases, and is even (sample-aligned).
-// - Cache: Gateway keeps the session's audio from the press onward in memory (with a cap, see Gateway configuration), and drops it when the session ends. Audio is not written to disk, not logged, and not added to evaluation corpora.
+// - Cache: Gateway keeps the session's audio from the press onward in memory (with a cap, see Gateway configuration), and drops it when the session ends. Audio is not logged and not added to evaluation corpora. The backend must not save it either; the only copy on disk is the Gateway's own opt-in audio retention (decision 0056).
 // - The backend must tolerate non-contiguous chunk offsets: after replay, Gateway resends from an earlier offset, and the backend deduplicates or overwrites by offset rather than concatenating in arrival order.
 // - A backend that declares audio-input uses only the audio received here and no longer reads the microphone itself.
 // ---------------------------------------------------------------------------

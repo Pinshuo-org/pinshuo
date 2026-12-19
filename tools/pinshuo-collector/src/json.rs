@@ -85,6 +85,9 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             object.insert("deliberation_ms".into(), s.deliberation_ms.into());
             object.insert("hold_ms".into(), s.hold_ms.into());
             object.insert("wait_ms".into(), s.wait_ms.into());
+            if !s.utterance_id.is_empty() {
+                object.insert("utterance_id".into(), s.utterance_id.clone().into());
+            }
             object.insert(
                 "lanes".into(),
                 s.lanes
@@ -99,6 +102,9 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             object.insert("kind".into(), miss_kind_name(m.kind).into());
             object.insert("hold_ms".into(), m.hold_ms.into());
             object.insert("wait_ms".into(), m.wait_ms.into());
+            if !m.utterance_id.is_empty() {
+                object.insert("utterance_id".into(), m.utterance_id.clone().into());
+            }
             object.insert(
                 "engines".into(),
                 m.engines
@@ -166,6 +172,7 @@ mod tests {
                 ],
                 hold_ms: 1800,
                 wait_ms: 2500,
+                utterance_id: String::new(),
             })),
         };
         let line = event_to_json("b", &event);
@@ -190,10 +197,19 @@ mod tests {
                 deliberation_ms: 0,
                 hold_ms: 2100,
                 wait_ms: 640,
+                utterance_id: "20261219T114900Z-0a1b2c3d".into(),
             })),
         };
         let line = event_to_json("b", &event);
         assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(2100), Some(640)));
+        assert_eq!(line["utterance_id"].as_str(), Some("20261219T114900Z-0a1b2c3d"));
+        // Without retained audio the key is absent, not an empty string.
+        let Some(Payload::Speech(speech)) = &event.payload else { panic!() };
+        let bare = DecisionEvent {
+            payload: Some(Payload::Speech(SpeechDecision { utterance_id: String::new(), ..speech.clone() })),
+            ..event.clone()
+        };
+        assert!(event_to_json("b", &bare).get("utterance_id").is_none());
         assert_eq!(line["lanes"][0]["answered_ms"], 640);
     }
 

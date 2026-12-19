@@ -772,7 +772,7 @@ pub(super) fn speech_timing(seg: &Segment) -> SpeechTiming {
         .as_ref()
         .map(|multi| multi.lanes.iter().filter_map(|lane| Some((lane.id.clone(), lane.answered?))).collect())
         .unwrap_or_default();
-    SpeechTiming { hold, wait, answered }
+    SpeechTiming { hold, wait, answered, utterance_id: seg.utterance_id() }
 }
 
 /// The engines of this multi-engine segment that had not answered yet (decision 0053): used when the user cancels while recognition is still running.
