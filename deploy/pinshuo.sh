@@ -44,6 +44,8 @@ BRIDGE_EXE=${PINSHUO_BRIDGE:-$DEFAULT_DATA_DIR/pinshuo/bridge.exe}
 PULSE_SOCKET=${PINSHUO_PULSE_SOCKET:-$DEFAULT_RUNTIME_DIR/pulse/native}
 # Multi-engine selection records (the data for the "selection rate" bar) are kept in this host directory, so the history survives container rebuilds (speech_history in gateway.toml points to the mount point inside the container).
 HISTORY_DIR=${PINSHUO_HISTORY_DIR:-$DEFAULT_DATA_DIR/pinshuo/history}
+# Retained speech audio (decision 0056) lives under the history directory; the records center mounts it read-only for the utterances page (decision 0058) when it exists.
+AUDIO_DIR=${PINSHUO_AUDIO_DIR:-$HISTORY_DIR/audio}
 # Event files and cursor directory of the collector (0700; the user inside the container is uid 1000). Events contain pinyin letters, candidates and the selected text; do not put them in a directory that syncs or is sent out.
 COLLECTOR_DIR=${PINSHUO_COLLECTOR_DIR:-$DEFAULT_DATA_DIR/pinshuo/collector}
 # Model directories of the containerized engines (mounted read-only at /models in the container; models are not in the image). Can be overridden with PINSHUO_<ENGINE>_MODEL_DIR.
@@ -211,6 +213,7 @@ Common environment variables:
   PINSHUO_AUDIO_INPUT     set to 1: speech recognition containers (sensevoice, funasr, qwen, azure, xunfei) no longer mount the audio socket; Gateway pushes the audio instead (decision 0045; Gateway must be upgraded first).
                           Gateway itself: by default it mounts the host audio socket if one exists (decision 0048); 0 explicitly does not mount it; 1 is an error if the socket is missing
   PINSHUO_HISTORY_DIR     multi-engine selection record directory (default $XDG_DATA_HOME/pinshuo/history)
+  PINSHUO_AUDIO_DIR       retained speech audio directory (default $PINSHUO_HISTORY_DIR/audio); the records center mounts it read-only for the utterances page when it exists
   PINSHUO_GATEWAY_IMAGE   Gateway image (default pinshuo-gateway:local)
   PINSHUO_COLLECTOR_IMAGE decision event collector image (default pinshuo-collector:local); starts only if export_listen is set in gateway.toml and the image exists;
                           PINSHUO_COLLECTOR_DIR is the event file directory (default $XDG_DATA_HOME/pinshuo/collector, mode 0700); build it with build collector
@@ -634,6 +637,12 @@ start_records() {
   proxy_bind=$(records_proxy_bind)
   local ports=(-p "127.0.0.1:$RECORDS_PORT:8787")
   [ -z "$proxy_bind" ] || ports+=(-p "$proxy_bind:$RECORDS_PORT:8787")
+  # The utterances page (decision 0058) shows text and plays sound; it is on only when the audio store exists. The command repeats the image's defaults because arguments replace them.
+  local audio_mounts=() audio_args=()
+  if [ -d "$AUDIO_DIR" ]; then
+    audio_mounts=(-v "$AUDIO_DIR:/var/lib/pinshuo-audio:ro")
+    audio_args=(--data-dir /var/lib/pinshuo-collector --listen 0.0.0.0:8787 --web-dir /usr/share/pinshuo-records/web --audio-dir /var/lib/pinshuo-audio)
+  fi
   podman run -d --name "$RECORDS_CONTAINER" --init \
     --memory "$mem" --memory-swap "$mem" --restart on-failure \
     --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE" \
@@ -641,7 +650,8 @@ start_records() {
     --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
     "${ports[@]}" \
     -v "$COLLECTOR_DIR:/var/lib/pinshuo-collector:ro" \
-    "$RECORDS_IMAGE" >/dev/null
+    "${audio_mounts[@]}" \
+    "$RECORDS_IMAGE" "${audio_args[@]}" >/dev/null
 }
 
 cmd_build() {
