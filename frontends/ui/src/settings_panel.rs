@@ -2406,6 +2406,143 @@ mod tests {
         items(m, key).iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect()
     }
 
+    fn tiny_png(color: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[color; 4 * 4 * 4]).unwrap();
+        drop(w);
+        out
+    }
+
+    fn gallery_model(dir: &Path) -> Model {
+        let mut m = model_in(dir, &[]);
+        m.set_images_dir(Some(dir.join("images")));
+        m
+    }
+
+    fn gallery_of(m: &Model) -> Value {
+        serde_json::from_str(m.value("gallery").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_images_page_is_a_first_level_page_after_pinyin_with_the_settings_and_the_gallery() {
+        let pages = pages();
+        let ids: Vec<&str> = pages.iter().map(|p| p.id).collect();
+        assert_eq!(ids.iter().position(|id| *id == "images"), ids.iter().position(|id| *id == "pinyin").map(|i| i + 1));
+        let page = pages.iter().find(|p| p.id == "images").unwrap();
+        assert_eq!(page.title, "图库");
+        let keys: Vec<(&str, Control)> = page.groups.iter().flat_map(|g| g.entries.iter()).map(|e| (e.key.as_str(), e.control)).collect();
+        assert_eq!(
+            keys,
+            [("images", Control::Switch), ("images_prefix", Control::Choice), ("images_keywords", Control::Switch), ("images_max", Control::Choice), ("gallery", Control::Gallery)]
+        );
+        // Searchable by what a person would type.
+        for word in ["图库", "关键词", "号码", "gallery"] {
+            assert!(all_entries(&fallback_engines()).iter().any(|e| e.key == "gallery" && format!("{} {} {}", e.label, e.desc, e.keywords).contains(word)), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_images_settings_are_written_through_the_shared_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("images"), m.value("images_prefix"), m.value("images_keywords"), m.value("images_max")), (Some("off"), Some("#"), Some("on"), Some("2")));
+        assert_eq!(m.set_value("images", "on"), vec![Effect::Applied]);
+        m.set_value("images_prefix", "@");
+        m.set_value("images_max", "4");
+        m.set_value("images_keywords", "off");
+        assert_eq!(file(dir.path(), "images").as_deref(), Some("on\n"));
+        assert_eq!(file(dir.path(), "images-prefix").as_deref(), Some("@\n"));
+        assert_eq!(file(dir.path(), "images-max").as_deref(), Some("4\n"));
+        // What the panel wrote is what the shared reader (command line, Gateway) reads back.
+        let store = Store::new(dir.path());
+        assert_eq!(store.get(&pinshuo_config::settings::IMAGES).unwrap().value, "on");
+        assert_eq!(store.get(&pinshuo_config::settings::IMAGES_KEYWORDS).unwrap().value, "off");
+        let again = model_in(dir.path(), &[]);
+        assert_eq!((again.value("images"), again.value("images_prefix"), again.value("images_max")), (Some("on"), Some("@"), Some("4")));
+        // A value that is not one of the options writes nothing.
+        assert!(m.set_value("images_prefix", "!").is_empty());
+        assert!(m.set_value("images_max", "9").is_empty());
+        assert_eq!(file(dir.path(), "images-prefix").as_deref(), Some("@\n"));
+    }
+
+    #[test]
+    fn adding_editing_and_removing_pictures_goes_through_the_gallery_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = gallery_model(dir.path());
+        assert_eq!(gallery_of(&m)["pictures"], json!([]));
+        let a = dir.path().join("a.png");
+        let b = dir.path().join("b.png");
+        std::fs::write(&a, tiny_png(10)).unwrap();
+        std::fs::write(&b, tiny_png(20)).unwrap();
+
+        assert_eq!(m.gallery_add(&format!("{}\n{}", a.display(), b.display())), vec![Effect::Applied]);
+        assert!(!m.failed(), "{}", m.notice());
+        assert_eq!(m.notice(), "已添加 2 张");
+        let g = gallery_of(&m);
+        let pictures = g["pictures"].as_array().unwrap();
+        assert_eq!(pictures.iter().map(|p| p["number"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(g["focus"], pictures[1]["id"], "the last one added is the one to select");
+        assert_eq!(g["seq"], 1);
+        let (first, second) = (pictures[0]["id"].as_str().unwrap().to_owned(), pictures[1]["id"].as_str().unwrap().to_owned());
+
+        // The same picture again: nothing written, the existing one is named and selected again (seq goes up so QML notices).
+        assert!(m.gallery_add(&a.display().to_string()).is_empty());
+        assert!(m.failed());
+        assert!(m.notice().contains("#1"));
+        let g = gallery_of(&m);
+        assert_eq!((g["focus"].as_str(), g["seq"].as_u64()), (Some(first.as_str()), Some(2)));
+
+        // Edits.
+        assert_eq!(m.gallery_edit(&first, "title", "猫"), vec![Effect::Applied]);
+        assert_eq!(m.gallery_edit(&first, "keywords", r#"["变化","女=nv"]"#), vec![Effect::Applied]);
+        let g = gallery_of(&m);
+        let keywords = &g["pictures"][0]["keywords"];
+        assert_eq!((g["pictures"][0]["title"].as_str(), keywords[0]["pinyin"].as_str(), keywords[1]["manual"].as_bool()), (Some("猫"), Some("bianhua"), Some(true)));
+        // A number another picture has is refused, nothing changes; a swap exchanges them.
+        assert!(m.gallery_edit(&first, "number", "2").is_empty());
+        assert!(m.failed() && m.notice().contains("#2"));
+        assert_eq!(gallery_of(&m)["pictures"][0]["number"], 1);
+        assert_eq!(m.gallery_swap(&first, &second), vec![Effect::Applied]);
+        assert_eq!(gallery_of(&m)["pictures"][0]["id"], second.as_str());
+        // The files are the ones the command line reads.
+        assert_eq!(pinshuo_config::gallery::Gallery::open(dir.path().join("images")).by_number(2).unwrap().id, first);
+
+        assert_eq!(m.gallery_remove(&first), vec![Effect::Applied]);
+        assert_eq!(gallery_of(&m)["pictures"].as_array().unwrap().len(), 1);
+        assert_eq!(m.notice(), "已删除 #2");
+        assert!(!m.failed());
+    }
+
+    #[test]
+    fn the_clipboard_adds_copied_files_first_then_a_picture_and_says_when_it_holds_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = gallery_model(dir.path());
+        assert!(m.gallery_add_clipboard(None, None).is_empty());
+        assert!(m.failed() && m.notice().contains("剪贴板"));
+        assert_eq!(m.gallery_add_clipboard(Some(tiny_png(5)), None), vec![Effect::Applied]);
+        let file = dir.path().join("x.png");
+        std::fs::write(&file, tiny_png(6)).unwrap();
+        // Both present (a file manager puts the file and its icon): the file wins.
+        assert_eq!(m.gallery_add_clipboard(Some(tiny_png(7)), Some(file.display().to_string())), vec![Effect::Applied]);
+        assert_eq!(gallery_of(&m)["pictures"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn without_a_gallery_directory_the_page_says_so_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let g = gallery_of(&m);
+        assert_eq!(g["unreadable"], true);
+        assert!(g["error"].as_str().unwrap().contains("PINSHUO_IMAGES_DIR"));
+        assert!(m.gallery_add("/tmp/whatever.png").is_empty());
+        assert!(m.failed() && m.notice().contains("PINSHUO_IMAGES_DIR"));
+        assert!(m.gallery_remove("0123456789abcdef").is_empty());
+    }
+
     #[test]
     fn the_vocabulary_section_lives_inside_lifecycle_finalizing() {
         let pages = pages();
