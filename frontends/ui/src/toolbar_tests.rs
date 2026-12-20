@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
-use pinshuo_proto::ui::{frontend_message, helper_message, FrontendHello, FrontendMessage, HelperMessage, OpenSettings, Platform, Toolbar};
+use pinshuo_proto::client::LifecycleHooksStatus;
+use pinshuo_proto::ui::{frontend_message, helper_message, FrontendHello, FrontendMessage, GatewayLink, HelperMessage, OpenSettings, Platform, ServiceOverview, Toolbar};
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 use serde_json::Value;
 use tokio::net::UnixStream;
@@ -180,6 +181,46 @@ async fn wait_for_png(dir: &Path) -> PathBuf {
         assert!(Instant::now() < deadline, "nothing rendered to {}", path.display());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+fn overview_message(link: GatewayLink, translate_configured: bool) -> FrontendMessage {
+    let hooks = LifecycleHooksStatus { voice_translate_configured: translate_configured, ..Default::default() };
+    FrontendMessage {
+        message: Some(frontend_message::Message::Overview(ServiceOverview { gateway: link as i32, lifecycle_hooks: Some(hooks), ..Default::default() })),
+    }
+}
+
+/// The translation button (decision 0066, plan step 5): not there until the Gateway says translation is configured, there and sized once it does, labelled with the direction the setting holds,
+/// and it stays through a Gateway restart (link down) instead of flickering. The click itself writes the setting and is covered by the unit tests in `toolbar.rs`.
+#[tokio::test]
+async fn the_translation_button_appears_only_when_the_gateway_has_translation_and_shows_the_direction() {
+    let helper = Helper::spawn("the_translation_button_appears_only_when_the_gateway_has_translation", &[]).await;
+    let (tx, _inbound) = helper.open().await;
+
+    tx.send(toolbar_message(true, "", "")).await.unwrap();
+    let before = wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
+    assert_eq!(before["translateAvailable"], false, "no overview yet: no button");
+
+    tx.send(overview_message(GatewayLink::Connected, false)).await.unwrap();
+    tx.send(toolbar_message(true, "", "")).await.unwrap();
+    let off = wait_state(&helper.shots, "still without the button", |v| v["translateAvailable"] == false && v["shown"] == true).await;
+    assert_eq!(off["width"], before["width"], "translation is not configured: the capsule keeps its width");
+
+    tx.send(overview_message(GatewayLink::Connected, true)).await.unwrap();
+    let on = wait_state(&helper.shots, "button shown", |v| v["translateAvailable"] == true && v["width"].as_i64() > before["width"].as_i64()).await;
+    assert!(on["width"].as_i64().unwrap() >= before["width"].as_i64().unwrap() + 44, "the button adds its fixed width: {before} then {on}");
+    assert_eq!(on["translate"], "", "off by default: no direction label");
+
+    // The direction is a setting; the frontend resends the toolbar state now and then, which is when the helper rereads it.
+    std::fs::write(helper.config.join("pinshuo").join("voice-translate"), "zh-en\n").unwrap();
+    tx.send(toolbar_message(true, "", "")).await.unwrap();
+    let chosen = wait_state(&helper.shots, "direction shown", |v| v["translate"] == "中→英").await;
+    assert_eq!(chosen["width"], on["width"], "the capsule does not resize when the direction changes");
+
+    tx.send(overview_message(GatewayLink::Unreachable, false)).await.unwrap();
+    tx.send(toolbar_message(true, "", "")).await.unwrap();
+    let down = wait_state(&helper.shots, "stays through a link outage", |v| v["translate"] == "中→英").await;
+    assert_eq!(down["translateAvailable"], true, "a Gateway restart does not make the button flicker");
 }
 
 #[tokio::test]
