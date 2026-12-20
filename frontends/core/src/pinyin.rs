@@ -671,6 +671,10 @@ impl Inner {
 
     fn key(&self, keysym: u32) -> bool {
         let after_commit = self.just_committed.replace(false); // any key press ends the "right after commit" window
+        // The same window for a voice commit (decision 0064 step 7): Backspace as the first key is Undone, any other key Settled. Only the outcome's name is logged.
+        if let Some(outcome) = self.session.note_key_after_commit(map_key_sym(keysym) == VK_BACKSPACE) {
+            self.host.log_info(&format!("pinshuo: utterance lifecycle: Committed -> {outcome:?}"));
+        }
         if self.session.voice_active() {
             return false;
         }

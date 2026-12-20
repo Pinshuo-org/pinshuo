@@ -46,6 +46,7 @@ fn healthy() -> pb::StatusOverview {
         ],
         backends: vec![],
         export: None,
+        lifecycle_hooks: None,
     };
     for id in ["doubao", "funasr"] {
         status.backends.push(pb::BackendStatus {

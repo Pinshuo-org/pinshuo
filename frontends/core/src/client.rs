@@ -356,6 +356,17 @@ impl Client {
         }
     }
 
+    /// Tells the Gateway how the voice text just inserted ended (decision 0064 step 8), so it can count it. Fire and forget: it returns at once and never waits, because it is called from the key path and from
+    /// timers; a failure (no Gateway, a Gateway that does not know the call) is ignored. No text, no id: it is a count.
+    pub fn report_speech_outcome(&self, session_id: &str, kind: pb::SpeechOutcomeKind) {
+        let request = pb::SpeechOutcomeRequest { session_id: session_id.to_string(), kind: kind as i32 };
+        let mut stub = self.connection.stub();
+        let timeout = self.timeout;
+        std::mem::drop(crate::connection::runtime().spawn(async move {
+            let _ = tokio::time::timeout(timeout, stub.speech_outcome(request)).await;
+        }));
+    }
+
     /// Multi-engine choice card: `Move` moves the highlight to `index` (stops the countdown), `Confirm` confirms `index`.
     /// `choice_id` must be the one given by `SpeechChoice`.
     pub fn speech_choose(

@@ -23,6 +23,7 @@ pub mod candidate_ui;
 pub mod card_view;
 pub mod client;
 pub mod commit_ledger;
+pub mod commit_watch;
 pub mod config_files;
 pub mod connection;
 pub mod host;

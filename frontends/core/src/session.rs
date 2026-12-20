@@ -14,10 +14,12 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
-use pinshuo_proto::client::InputFieldKind;
+use pinshuo_chain::lifecycle::{Lifecycle, Outcome, State};
+use pinshuo_proto::client::{InputFieldKind, SpeechOutcomeKind};
 
 use crate::client::Client;
 use crate::commit_ledger::{CommitKind, CommitLedger};
+use crate::commit_watch::CommitWatch;
 
 /// What is received is a short description containing only the method name and status code (no recognized text or pinyin); the adapter writes it to the framework's own log.
 pub type WarnFn = Rc<dyn Fn(&str)>;
@@ -33,6 +35,9 @@ pub struct GatewaySession {
     panel_epoch: Cell<u64>,
     /// What this input context committed recently (ADR 0062). Memory only; cleared when the session ends and on focus out, reset and caret move (the callers clear it).
     ledger: RefCell<CommitLedger>,
+    /// The most recent voice commit while it can still be undone, and after it has ended until the next one (decision 0064 step 7). Ended by the ledger being cleared or a newer commit, by a key, and by a timer.
+    watch: RefCell<Option<CommitWatch>>,
+    watch_seq: Cell<u64>,
 }
 
 impl GatewaySession {
@@ -46,6 +51,8 @@ impl GatewaySession {
             voice_active: Cell::new(false),
             panel_epoch: Cell::new(0),
             ledger: RefCell::new(CommitLedger::new()),
+            watch: RefCell::new(None),
+            watch_seq: Cell::new(0),
         }
     }
 
@@ -158,13 +165,68 @@ impl GatewaySession {
     }
 
     /// Clears the commit ledger. Called on focus out, application reset, caret move and session close.
+    /// A voice commit still being watched ends `Settled`: once the ledger is cleared nothing may touch it (ADR 0062 item 4).
     pub fn clear_ledger(&self) {
         self.ledger.borrow_mut().clear();
+        self.end_commit_watch(Outcome::Settled);
     }
 
-    /// Records a commit (see [`crate::commit_ledger::commit_text`], the only caller).
+    /// Records a commit (see [`crate::commit_ledger::commit_text`], the only caller). A voice commit still being watched is no longer the most recent entry, so it ends `Settled` first.
     pub(crate) fn record_commit(&self, kind: CommitKind, field: InputFieldKind, text: &str) {
+        self.end_commit_watch(Outcome::Settled);
         self.ledger.borrow_mut().record(kind, field, text, Instant::now());
+    }
+
+    /// Starts watching the voice commit that has just been recorded. `life` is at `Committed`. Returns the number a timer uses to say which commit it was set for. A commit still being watched has already ended `Settled` through [`Self::record_commit`].
+    pub fn watch_commit(&self, life: &Lifecycle) -> u64 {
+        self.end_commit_watch(Outcome::Settled);
+        let seq = self.watch_seq.get() + 1;
+        self.watch_seq.set(seq);
+        *self.watch.borrow_mut() = Some(CommitWatch::new(seq, life.clone()));
+        seq
+    }
+
+    /// The window ran out for commit `seq` (the timer). Returns whether it settled: a commit that ended some other way, or a newer one, is left alone.
+    pub fn settle_commit(&self, seq: u64) -> bool {
+        if self.watch.borrow().as_ref().is_some_and(|watch| watch.seq() == seq) {
+            self.end_commit_watch(Outcome::Settled)
+        } else {
+            false
+        }
+    }
+
+    /// A key reached the pinyin controller, which means it is on its way to the application. Backspace as the first key after a voice commit is `Undone`; any other key ends the window `Settled`.
+    /// Returns the outcome when this key ended the watch.
+    pub fn note_key_after_commit(&self, backspace: bool) -> Option<Outcome> {
+        let outcome = if backspace { Outcome::Undone } else { Outcome::Settled };
+        self.end_commit_watch(outcome).then_some(outcome)
+    }
+
+    /// Where voice commit `seq` stands. `None` when a newer commit has replaced it (which ended it `Settled`, unless it ended some other way first).
+    pub fn commit_watch_state(&self, seq: u64) -> Option<State> {
+        self.watch.borrow().as_ref().filter(|watch| watch.seq() == seq).map(CommitWatch::state)
+    }
+
+    fn end_commit_watch(&self, outcome: Outcome) -> bool {
+        let ended = match self.watch.borrow_mut().as_mut() {
+            Some(watch) if watch.is_open() => watch.end(outcome),
+            _ => false,
+        };
+        if ended {
+            self.report_outcome(outcome);
+        }
+        ended
+    }
+
+    /// Tells the Gateway how a voice commit ended so its statistics can count it (decision 0064 step 8). Only `Settled` and `Undone` are the frontend's to report; the others the Gateway saw itself.
+    /// Never waits (see [`Client::report_speech_outcome`]).
+    pub fn report_outcome(&self, outcome: Outcome) {
+        let kind = match outcome {
+            Outcome::Settled => SpeechOutcomeKind::Settled,
+            Outcome::Undone => SpeechOutcomeKind::Undone,
+            _ => return,
+        };
+        self.client.report_speech_outcome(&self.id(), kind);
     }
 }
 

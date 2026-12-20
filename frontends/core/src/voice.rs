@@ -34,6 +34,7 @@ use pinshuo_proto::ui::VoiceOutcome;
 
 use crate::client::SessionEventStream;
 use crate::commit_ledger::{commit_text, CommitKind};
+use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease};
 use crate::speech_engines::read_speech_engine_preference;
@@ -313,9 +314,15 @@ struct Inner {
     /// Where the current voice input is (decision 0064). The one record behind "a segment is in progress" ([`Inner::active`]) and "the key is down" ([`Inner::key_down`]): `Some` from the press (or from reopening the
     /// previous choice card) until the segment ends locally, and `Captured` is the key being down. The frontend learns the Gateway's stages only through messages, so it moves with `Lifecycle::reach`.
     life: RefCell<Option<Lifecycle>>,
-    /// Where the last voice input stood when it ended locally (for tests and diagnostics). A text that was committed ends at `Committed` with no outcome: the commit ledger has no reader yet (decision 0062), so nothing
-    /// settles or undoes it.
+    /// Where the last voice input stood when it ended locally (for tests and diagnostics). A committed text stays at `Committed` here: what becomes of it (`Settled`, `Undone`) is decided later, by the session's commit
+    /// watch ([`GatewaySession::watch_commit`]), and [`VoiceController::last_state`] reads it from there through `last_watch`.
     last: Cell<Option<State>>,
+    /// The commit watch of the current voice input, once its text was recorded in the ledger and inserted.
+    watch: Cell<Option<u64>>,
+    /// The commit watch of the input in `last`.
+    last_watch: Cell<Option<u64>>,
+    /// Ends the commit watch `Settled` when [`SETTLE_WINDOW`] has passed. Not cleared when the segment ends (the window outlives it); replaced by the next commit and dropped on focus out.
+    settle_timer: RefCell<Option<TimerHandle>>,
     /// Whether the overlay has been drawn. After the press it is drawn only after [`VOICE_SHOW_DELAY`]: a release before this is a tap (the right Alt is usually a modifier for menus and key combinations).
     /// Phase events pushed by the Gateway are also gated by it. Also set when a draft appears (someone is really speaking).
     shown: Cell<bool>,
@@ -425,7 +432,10 @@ impl VoiceController {
                 awaiting_reopen: Cell::new(false),
                 stream_session_id: RefCell::new(String::new()),
                 stream: RefCell::new(None),
-                timer: RefCell::new(None),
+                watch: Cell::new(None),
+            last_watch: Cell::new(None),
+            settle_timer: RefCell::new(None),
+            timer: RefCell::new(None),
                 hint_timer: RefCell::new(None),
                 reopen_timer: RefCell::new(None),
             }
@@ -504,9 +514,16 @@ impl VoiceController {
         self.inner.stage()
     }
 
-    /// How the last voice input stood when it ended locally (for tests and diagnostics): an outcome, or `Committed` when its text was inserted (see `Inner::last`).
+    /// How the last voice input stood when it ended locally (for tests and diagnostics): an outcome, or `Committed` while its text is inserted and the undo window is open (then `Settled` or `Undone`, see `commit_watch`).
     pub fn last_state(&self) -> Option<State> {
-        self.inner.last.get()
+        let last = self.inner.last.get();
+        match (last, self.inner.last_watch.get()) {
+            // The text went in; whether it settled or was undone is the commit watch's to say. A watch that a newer commit has replaced ended `Settled`.
+            (Some(State::At(Stage::Committed)), Some(seq)) => {
+                Some(self.inner.session.commit_watch_state(seq).unwrap_or(State::Done(Outcome::Settled)))
+            }
+            _ => last,
+        }
     }
 
     /// The helper is showing the voice panel right now, and the preedit has been hidden (for tests and diagnostics).
@@ -653,9 +670,11 @@ impl Inner {
     }
 
     fn shutdown(&self) {
-        self.session.clear_ledger(); // ADR 0062: focus out
+        self.session.clear_ledger(); // ADR 0062: focus out (a voice commit still being watched ends Settled)
         self.close_event_stream();
         self.drop_life();
+        let timer = self.settle_timer.borrow_mut().take();
+        drop(timer);
         self.shown.set(false);
         self.fail_down.set(false);
         self.hint_active.set(false);
@@ -686,6 +705,7 @@ impl Inner {
 
     /// A new voice input starts with `life`.
     fn begin(&self, life: Lifecycle) {
+        self.watch.set(None);
         *self.life.borrow_mut() = Some(life);
         self.session.set_voice_active(true);
     }
@@ -717,6 +737,7 @@ impl Inner {
             self.end_taken(&mut life, Outcome::Lost);
         }
         self.last.set(Some(life.state()));
+        self.last_watch.set(self.watch.take());
         self.session.set_voice_active(false);
     }
 
@@ -724,6 +745,33 @@ impl Inner {
         if life.stage().is_some_and(|stage| stage.can_end_with(outcome)) {
             let _ = life.finish(outcome);
         }
+    }
+
+    /// The text has just been inserted (decision 0064 step 7). When the ledger holds it, the session watches it: the first key decides (Backspace is `Undone`, anything else `Settled`), and so does the clock.
+    /// When the ledger does not hold it (an unknown or sensitive field, IBus and TSF) there was never anything to undo, so the window is over at once: every utterance ends in exactly one outcome.
+    fn watch_commit(&self) {
+        let recorded = self.session.ledger().last().is_some_and(|entry| entry.kind() == CommitKind::Voice);
+        if !recorded {
+            self.end_with(Outcome::Settled);
+            self.session.report_outcome(Outcome::Settled);
+            return;
+        }
+        let Some(life) = self.life.borrow().clone() else { return };
+        let seq = self.session.watch_commit(&life);
+        self.watch.set(Some(seq));
+        let weak = self.weak.clone();
+        let timer = self.host.start_timer(
+            SETTLE_WINDOW,
+            Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    if inner.session.settle_commit(seq) {
+                        inner.host.log_info("pinshuo: utterance lifecycle: Committed -> Settled");
+                    }
+                }
+            }),
+        );
+        let old = self.settle_timer.borrow_mut().replace(timer);
+        drop(old);
     }
 
     fn reset_timer(&self) {
@@ -989,6 +1037,7 @@ impl Inner {
                     let text = self.finish_text(&result.text);
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                     self.reach(Stage::Committed);
+                    self.watch_commit();
                 }
             }
             Event::NoSpeech(_) => {
