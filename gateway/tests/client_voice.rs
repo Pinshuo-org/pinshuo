@@ -37,6 +37,10 @@ use pinshuo_backend_fake::{
     start as start_fake_server, FakeConfig, FakeError, FakeServer, Faults, HealthConfig,
     HealthState as FakeHealth, ListenAddr as FakeListen, SpeechConfig,
 };
+#[allow(dead_code)]
+mod common;
+use common::GatedFinalizer;
+
 use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
@@ -159,6 +163,17 @@ async fn start_frontend(
     health_interval_ms: u64,
     speech_final_ms: u64,
 ) -> Frontend {
+    start_frontend_with(backends, request_timeout_ms, health_interval_ms, speech_final_ms, None).await
+}
+
+/// Same as [`start_frontend`], with a slow step before every final text is pushed (decision 0066).
+async fn start_frontend_with(
+    backends: &[(&str, String)],
+    request_timeout_ms: u64,
+    health_interval_ms: u64,
+    speech_final_ms: u64,
+    finalizer: Option<Arc<dyn pinshuo_gateway::VoiceFinalizer>>,
+) -> Frontend {
     let gateway = bounded(
         "Gateway start",
         Gateway::start(gateway_config(
@@ -178,7 +193,7 @@ async fn start_frontend(
     .expect("frontend must be able to bind a loopback port");
     let addr = listener.local_addr().expect("TCP listener has an address");
     Frontend {
-        server: listener.serve(Arc::new(gateway)),
+        server: listener.serve_with(Arc::new(gateway), finalizer),
         addr,
     }
 }
@@ -284,13 +299,25 @@ async fn rig_with(
     health_ms: u64,
     speech_final_ms: u64,
 ) -> Rig {
+    rig_finalizing(capabilities, speech, health, health_ms, speech_final_ms, None).await
+}
+
+async fn rig_finalizing(
+    capabilities: Vec<EngineCapability>,
+    speech: SpeechConfig,
+    health: FakeHealth,
+    health_ms: u64,
+    speech_final_ms: u64,
+    finalizer: Option<Arc<dyn pinshuo_gateway::VoiceFinalizer>>,
+) -> Rig {
     let fake = start_fake(0, capabilities.clone(), speech, health).await;
     let port = port_of(&fake);
-    let frontend = start_frontend(
+    let frontend = start_frontend_with(
         &[("fake", format!("tcp:127.0.0.1:{port}"))],
         300,
         health_ms,
         speech_final_ms,
+        finalizer,
     )
     .await;
     let mut client = connect(frontend.addr).await;
@@ -2826,5 +2853,160 @@ async fn backend_turning_unavailable_while_recognizing_ends_the_segment() {
         .expect("after the backend recovers, the next press must first retry the cancel, then succeed");
     assert_eq!(rig.state.count("cancel"), 1, "pending cancel is retried before the next press");
     cancel(&mut rig.client, &a).await.expect("cleanup");
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// The slow step before a final text is pushed (decision 0066, plan step 1): it runs off the session lock.
+//
+// With a gated finalizer standing in for a model, the tests check that the session is still served while the finalizer is stuck, that the text is committed after it, and that a cancel,
+// a closed session or a lost event stream during the wait ends the utterance without a stale `SpeechFinal`. The lifecycle outcome of each way out (`Cancelled`, `Lost`) is not visible
+// at the Gateway's edge; those moves are the ones the lifecycle table already has for a segment that has not reached `Finalizing`, and a rejected move is a `debug_assert` in these builds.
+// The multi-engine sites are tested in `client_multi_speech`.
+// ---------------------------------------------------------------------------
+
+async fn gated_rig(gate: &Arc<GatedFinalizer>) -> Rig {
+    let hook: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+    rig_finalizing(both(), script(), FakeHealth::Ready, 50, 10_000, Some(hook)).await
+}
+
+async fn wait_gate_entered(gate: &GatedFinalizer) {
+    let gate_ref = gate;
+    let deadline = Instant::now() + WAIT;
+    while gate_ref.entered() < 1 {
+        assert!(Instant::now() < deadline, "the finalizer was not called within {WAIT:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Reads events for `span` and returns them; fails on a `SpeechFinal`.
+async fn assert_no_final_within(events: &mut EventStream, span: Duration, label: &str) -> Vec<Ev> {
+    let until = Instant::now() + span;
+    let mut read = Vec::new();
+    while let Ok(message) = tokio::time::timeout(until.saturating_duration_since(Instant::now()), events.stream.message()).await {
+        let Some(message) = message.expect("event stream must not fail") else { break };
+        events.last_seq = message.seq;
+        let ev = seen(message.event.expect("event must have content"));
+        assert!(!matches!(ev, Ev::Final(_)), "{label}: a stale SpeechFinal was pushed");
+        read.push(ev);
+    }
+    read
+}
+
+#[tokio::test]
+async fn the_single_engine_final_waits_for_the_finalizer_off_the_lock() {
+    let gate = GatedFinalizer::shut();
+    let mut rig = gated_rig(&gate).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+    press(&mut rig.client, &a).await.expect("press");
+    release(&mut rig.client, &a).await.expect("release");
+    wait_gate_entered(&gate).await;
+
+    // The finalizer is stuck inside its call. These requests take the session lock; they are answered, so it is free.
+    let asked = Instant::now();
+    let again = press(&mut rig.client, &a).await;
+    let released = release(&mut rig.client, &a).await;
+    let typed = key(&mut rig.client, &a, letter('n')).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2) && gate.left() == 0,
+        "the session lock was held while the finalizer ran: the requests waited {:?}",
+        asked.elapsed()
+    );
+    assert_error(again, ClientErrorCode::SpeechInProgress);
+    assert_error(released, ClientErrorCode::NotInSpeech);
+    assert_error(typed, ClientErrorCode::SpeechInProgress);
+
+    gate.open();
+    let segment = collect_segment(&mut events).await;
+    assert_eq!(
+        segment,
+        vec![
+            Ev::Phase(SpeechPhase::Listening),
+            Ev::Phase(SpeechPhase::Recognizing),
+            Ev::Draft(DRAFT_1.to_string()),
+            Ev::Draft(DRAFT_2.to_string()),
+            Ev::Final(format!("{FINAL_TEXT}{}", GatedFinalizer::SUFFIX)),
+            Ev::Phase(SpeechPhase::Ended),
+        ],
+        "the text is committed after the finalizer, once"
+    );
+    // The engine is released after the push (the ack), so another session can press.
+    let b = open(&mut rig.client, "test-frontend").await;
+    let _b_events = subscribe(&mut rig.client, &b).await;
+    press(&mut rig.client, &b).await.expect("the engine must be free after the segment");
+    cancel(&mut rig.client, &b).await.expect("cleanup");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_cancel_a_close_or_a_lost_stream_during_the_single_engine_wait_pushes_nothing() {
+    for exit in ["cancel", "close", "drop stream"] {
+        let gate = GatedFinalizer::shut();
+        let mut rig = gated_rig(&gate).await;
+        let a = open(&mut rig.client, "test-frontend").await;
+        let events = subscribe(&mut rig.client, &a).await;
+        press(&mut rig.client, &a).await.expect("press");
+        release(&mut rig.client, &a).await.expect("release");
+        wait_gate_entered(&gate).await;
+        let mut watching = None;
+        match exit {
+            "cancel" => {
+                cancel(&mut rig.client, &a).await.expect("cancel during the wait");
+                watching = Some(events);
+            }
+            "close" => {
+                close(&mut rig.client, &a).await.expect("close during the wait");
+                drop(events);
+            }
+            _ => drop(events),
+        }
+        // Wait until the engine is free again: the segment is over.
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let b = open(&mut rig.client, "test-frontend").await;
+            let _b_events = subscribe(&mut rig.client, &b).await;
+            if press(&mut rig.client, &b).await.is_ok() {
+                cancel(&mut rig.client, &b).await.expect("cleanup");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{exit}: the engine was not freed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        gate.open();
+        let deadline = Instant::now() + WAIT;
+        while gate.left() < 1 {
+            assert!(Instant::now() < deadline, "{exit}: the finalizer did not return");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // A cancel ends the segment on the stream it was on; the others have no stream to read, so a new one only watches what comes next.
+        let mut events = match watching.take() {
+            Some(events) => events,
+            None if exit == "close" => {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                rig.finish().await;
+                continue;
+            }
+            None => subscribe(&mut rig.client, &a).await,
+        };
+        let read = assert_no_final_within(&mut events, Duration::from_millis(400), exit).await;
+        if exit == "cancel" {
+            assert!(read.contains(&Ev::Phase(SpeechPhase::Ended)), "cancel ends the segment: {read:?}");
+        }
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_finalizer_that_panics_leaves_the_single_engine_text_unchanged() {
+    let gate = GatedFinalizer::panicking();
+    let hook: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+    let mut rig = rig_finalizing(both(), script(), FakeHealth::Ready, 50, 10_000, Some(hook)).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+    press(&mut rig.client, &a).await.expect("press");
+    release(&mut rig.client, &a).await.expect("release");
+    let segment = collect_segment(&mut events).await;
+    assert!(segment.contains(&Ev::Final(FINAL_TEXT.to_string())), "failure is acceptable: the source text is committed, got {segment:?}");
     rig.finish().await;
 }

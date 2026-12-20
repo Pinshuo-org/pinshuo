@@ -7,7 +7,7 @@ Decision: [0066](../decisions/0066-voice-translation.md) (Proposed). Updated 202
 | Step | State |
 | --- | --- |
 | 0. Decision, measurement, licence check, evaluation scripts | Written 2026-12-20, not committed: `docs/decisions/0066-voice-translation.md`, `docs/research/voice-translation.md`, `docs/compliance/translation-models.md`, `tools/translate-eval/`. The measurement is one machine, 31 synthetic sentences, clean text |
-| 1. Gateway chain outside the session lock (no translation, no behaviour change) | Not started |
+| 1. Gateway chain outside the session lock (no translation, no behaviour change) | Done 2026-12-20, not committed: `gateway/src/frontend/finalize.rs` and the six sites; tests in `client_voice` and `client_multi_speech`. See the notes under step 1 |
 | 2. Protocol and settings | Not started |
 | 3. Gateway translation hook against a fake service | Not started |
 | 4. Translation container | Not started |
@@ -28,6 +28,16 @@ The risk of the whole feature is here, so it goes first and alone. `push_final` 
 - `gateway/src/frontend/speech.rs`: split the emit path in three: under the lock, take the text, the direction and the lifecycle stage; release it and run `Chain::run` in `spawn_blocking`, bounded by a small semaphore shared by all sessions (full means the model hook is skipped); lock again, check the segment is still the current and live one, push. With no model hook in the chain the middle step is skipped and the code path is today's.
 - Tests, for each of the six sites, with a test `Completer` that waits on a signal: a second press, a cancel (Esc), a focus loss and a closed session during the wait each end the utterance and send no stale `SpeechFinal`; the lifecycle outcome is the one the table gives (`Cancelled`, `Lost`, `Failed`). With no model hook, every existing test in `client_voice` and `client_multi_speech` passes unchanged.
 - Done when: the six paths are covered, the existing suite is green, and the lock is shown (by a test) not to be held during the wait.
+
+What was built, and where it differs from the text above:
+
+- The seam is `VoiceFinalizer` (`gateway/src/frontend/finalize.rs`): a synchronous `fn finalize(&self, text: String) -> String`, served with `FrontendListener::serve_with(gateway, Some(finalizer))`. `serve` passes `None`, and then every path is the one that ran before. Step 3 puts the `Chain` with the `LlmHook` behind it and widens the signature (the direction).
+- The wait happens **before** the lifecycle enters `Finalizing`, not after. `Finalizing` means "`SpeechFinal` is out" and allows only `Failed`; entering it first would have made a cancel during the wait impossible. So a cancel, a focus loss, a closed session or a lost stream during the wait use the moves the table already has (`Cancelled`, `Lost`, `Failed`), and the lifecycle table did not change. The segment carries `emitting: true` during the wait; a second press, release, choose, tap or countdown is refused while it is set.
+- The order is rules first, finalizer last: the rule hooks (`finalize_speech`) run under the lock before the wait, and the text the finalizer returns is pushed without the rules touching it again. (ADR 0066 declares the model `last`.)
+- Six sites, one helper each: the single-engine path (`defer_final` with `After::Ack`), the four multi-engine sites through `emit_and_end` (`try_finish`, countdown, `choose`, `pick_lane`), and the reopened card (`defer_reopened`, which has no segment: its pending push is dropped by a new press, a cancel, a closed session or a different event stream).
+- Bounds: two finalizers at once over all sessions (`finalize::SLOTS`; busy means the text goes out unchanged), at most 10 s of waiting (`finalize::MAX_WAIT`), a panic or a timeout gives back the source text.
+- The engines stay held during the wait (the ack and the lane release come after the push). With about a second of wait that is acceptable for one person's dictation; if step 7 shows it is not, the ack can move before the wait.
+- Tests: `client_voice` (single engine: off the lock, three ways out, panic) and `client_multi_speech` (all five multi-engine sites, each with the committed text, the refused actions, and cancel / close / dropped stream; the reopened card with a new press; panic). The lock test fails when the lock is held during the wait (checked by holding it on purpose). The lifecycle **outcome** of each way out is not visible at the Gateway's edge, so the tests check the observable result (no stale `SpeechFinal`, the engines freed, `ENDED` where a segment exists); a forbidden lifecycle move would be a `debug_assert` failure in these builds. The slot limit is not tested: with one fake engine held during the wait a second utterance cannot start.
 
 ### 2. Protocol and settings
 

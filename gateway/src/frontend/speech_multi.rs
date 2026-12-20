@@ -36,7 +36,7 @@ use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
-    cancel_with, emit_phase, end_segment, engine_failure, has_open_stream, is_current, push_final, send_event,
+    cancel_with, defer_reopened, emit_and_end, emit_phase, end_segment, engine_failure, has_open_stream, is_current, send_event,
     send_final, CancelError,
     Segment, LEVEL_INTERVAL, POLL_INTERVAL,
 };
@@ -331,6 +331,7 @@ pub(crate) async fn press(
         pressed_at: Instant::now(),
         released_at: None,
         life: Segment::new_life(&audio),
+        emitting: false,
         audio,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
@@ -812,7 +813,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         let Some(seg) = st.speech.as_ref() else {
             return;
         };
-        if !seg.is_recognizing() {
+        if !seg.is_recognizing() || seg.emitting {
             return;
         }
         let Some(multi) = seg.multi.as_ref() else {
@@ -910,8 +911,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let selection = if results.len() >= 2 { SpeechSelection::AutoAgreed } else { SpeechSelection::SingleEngine };
             let lanes = || results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect();
             let decision_seq = taps::emit_selected(core, selection, &text, &items[0].engine_ids, None, &timing, &lanes);
-            push_final(core, st, text, decision_seq);
-            end_segment(core, session, st, gen, None).await;
+            emit_and_end(core, session, st, gen, text, decision_seq).await;
         }
         _ => {
             let (chars, spots) = speech_merge::differences(&items);
@@ -989,7 +989,8 @@ async fn countdown_task(
 ) {
     tokio::time::sleep_until(deadline).await;
     let mut st = session.state.lock().await;
-    if !is_current(&st, gen) {
+    // While the text of an earlier confirm is still being finalized the segment is current but spoken for (decision 0066).
+    if !is_current(&st, gen) || matches!(&st.speech, Some(seg) if seg.emitting) {
         return;
     }
     let (text, engines, shown_for) = match st
@@ -1009,8 +1010,7 @@ async fn countdown_task(
     let decision_seq =
         taps::emit_selected(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), &timing, &lanes);
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
-    push_final(&core, &mut st, text, decision_seq);
-    end_segment(&core, &session, &mut st, gen, None).await;
+    emit_and_end(&core, &session, &mut st, gen, text, decision_seq).await;
 }
 
 /// SpeechChoose: move the highlight (stops the countdown) or confirm an item.
@@ -1027,9 +1027,9 @@ pub(crate) async fn choose(
         return pick_lane(core, session, &mut st, &request.engine_id).await;
     }
     if st.speech.is_none() && st.reopened.is_some() {
-        return choose_reopened(core, &mut st, request);
+        return choose_reopened(core, session, &mut st, request);
     }
-    let Some(seg) = st.speech.as_mut() else {
+    let Some(seg) = st.speech.as_mut().filter(|seg| !seg.emitting) else {
         return Err(Failure::unknown_session());
     };
     let gen = seg.gen;
@@ -1078,8 +1078,7 @@ pub(crate) async fn choose(
             if let Some(last) = core.last_choice().as_mut() {
                 last.selected = raw_position(&last.items, &picked);
             }
-            push_final(core, &mut st, text, decision_seq);
-            end_segment(core, session, &mut st, gen, None).await;
+            emit_and_end(core, session, &mut st, gen, text, decision_seq).await;
             Ok(())
         }
         ChooseAction::Unspecified => Err(Failure::invalid_request("没有指定选择动作")),
@@ -1099,7 +1098,7 @@ async fn pick_lane(
     let Some(seg) = st.speech.as_ref() else {
         return Err(Failure::unknown_session());
     };
-    if !(seg.is_listening() || seg.is_recognizing()) {
+    if !(seg.is_listening() || seg.is_recognizing()) || seg.emitting {
         return Err(Failure::unknown_session());
     }
     let gen = seg.gen;
@@ -1135,8 +1134,7 @@ async fn pick_lane(
     let lanes = || multi.lanes.iter().filter(|l| !l.text.trim().is_empty()).map(|l| (l.id.clone(), l.text.clone())).collect();
     let engines = [engine_id.to_string()];
     let decision_seq = taps::emit_selected(core, SpeechSelection::PickLane, &text, &engines, None, &timing, &lanes);
-    push_final(core, st, text, decision_seq);
-    end_segment(core, session, st, gen, None).await;
+    emit_and_end(core, session, st, gen, text, decision_seq).await;
     Ok(())
 }
 
@@ -1275,7 +1273,7 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
 
 /// SpeechChoose on a reopened choice card: MOVE moves the highlight, CONFIRM pushes the selected text out as SpeechFinal and then pushes ENDED.
 /// It does not write a selection-rate record (the first choice for the same speech may already have been recorded). It changes only `last_choice.selected`, so the highlight is on this item the next time it is reopened.
-fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChooseRequest) -> Result<(), Failure> {
+fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, request: &pb::SpeechChooseRequest) -> Result<(), Failure> {
     let Some(choice) = st.reopened.as_mut() else {
         return Err(Failure::unknown_session());
     };
@@ -1311,6 +1309,10 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             taps::emit(core, &Edge::Rechosen { target: target.flatten(), text: &text, engines: &engines });
+            // With a finalizer wired the push and the end phase come later, off the lock (decision 0066).
+            let Err(text) = defer_reopened(core, session, st, text) else {
+                return Ok(());
+            };
             send_final(core, st, text, None);
             emit_phase(st, SpeechPhase::Ended);
             Ok(())

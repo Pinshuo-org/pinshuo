@@ -43,7 +43,7 @@ pub use discovery::DiscoveryReport;
 pub use error::{CallError, GatewayError};
 pub use frontend::{
     evaluate_file as evaluate_speech_corpus, replay_selections, EvalReport, FrontendError, FrontendListener,
-    FrontendServer, ReplayEntry, ReplayLane, ReplayRanks,
+    FrontendServer, ReplayEntry, ReplayLane, ReplayRanks, VoiceFinalizer,
 };
 pub use gateway::{BackendHandle, Gateway};
 pub use lexicon::{run_offline as lexicon_offline, OfflineAction, OfflineError};

@@ -62,10 +62,12 @@ pub(crate) struct Core {
     pub(super) segments: SegmentHub,
     /// Set to true when the service shuts down, so the long-lived status watch stream (WatchStatus) ends.
     closing: tokio::sync::watch::Sender<bool>,
+    /// The slow step before a final voice text is pushed (decision 0066). `None`: nothing is wired, and every final text is pushed synchronously under the session lock, as before. See `finalize`.
+    pub(super) finalizer: Option<super::finalize::Finalizer>,
 }
 
 impl Core {
-    pub fn new(gateway: Arc<Gateway>) -> Arc<Self> {
+    pub fn with_finalizer(gateway: Arc<Gateway>, finalizer: Option<Arc<dyn super::finalize::VoiceFinalizer>>) -> Arc<Self> {
         let history = SpeechHistory::from_setting(gateway.config().gateway.speech_history.as_deref());
         let corpus = SpeechCorpus::from_setting(gateway.config().gateway.speech_corpus.as_deref());
         let section = &gateway.config().gateway;
@@ -106,6 +108,7 @@ impl Core {
             orphans: Mutex::new(Vec::new()),
             next_connection: AtomicU64::new(1),
             closing: tokio::sync::watch::channel(false).0,
+            finalizer: finalizer.map(super::finalize::Finalizer::new),
         })
     }
 
@@ -262,6 +265,9 @@ pub(crate) struct SessionState {
     pub choice_seq: u64,
     /// Reopened choice card, waiting for `SpeechChoose`. Exists only when there is no speech segment; a new speech, cancel or confirm clears it.
     pub reopened: Option<super::speech_multi::Choice>,
+    /// A confirm on a reopened choice card whose text is being finalized off the lock (decision 0066): the token the pending push must still hold when it comes back.
+    /// A new press or a cancel clears it, and then the push is dropped. Exists only while there is no speech segment.
+    pub reopen_emit: Option<u64>,
 }
 
 impl Session {
@@ -292,6 +298,7 @@ impl Session {
                 lane_cancel: BTreeSet::new(),
                 choice_seq: 0,
                 reopened: None,
+                reopen_emit: None,
             }),
         })
     }

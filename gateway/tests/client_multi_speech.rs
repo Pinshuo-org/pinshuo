@@ -4,6 +4,10 @@
 //! Covers: identical results merged and shown directly, different results shown as a choice card, MOVE stops the countdown, CONFIRM, automatic pick of the preferred engine when the countdown ends,
 //! one lane failing does not affect the others, cancel, out-of-range and expired choice requests, capability status aggregation. Every wait has a bound.
 
+#[allow(dead_code)]
+mod common;
+use common::GatedFinalizer;
+
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -129,6 +133,21 @@ async fn rig_full_extra(
     correction: bool,
     extra: &str,
 ) -> Rig {
+    rig_finalizing(engines, choice_wait_ms, straggler_ms, history, vocabulary, correction, extra, None).await
+}
+
+/// Same as [`rig_full_extra`], with a slow step before every final text is pushed (decision 0066).
+#[allow(clippy::too_many_arguments)]
+async fn rig_finalizing(
+    engines: Vec<(&str, SpeechConfig, FakeHealth)>,
+    choice_wait_ms: u64,
+    straggler_ms: u64,
+    history: &str,
+    vocabulary: &str,
+    correction: bool,
+    extra: &str,
+    finalizer: Option<std::sync::Arc<dyn pinshuo_gateway::VoiceFinalizer>>,
+) -> Rig {
     // `DEFAULT_WAIT` means this line is not written, so the default countdown that scales with the character difference applies.
     let wait_line = if choice_wait_ms == DEFAULT_WAIT {
         String::new()
@@ -157,11 +176,19 @@ async fn rig_full_extra(
         ));
         fakes.push(fake);
     }
-    start_text(&text, fakes).await
+    start_text_with(&text, fakes, finalizer).await
 }
 
 /// Starts the Gateway and frontend from ready-made config text, and waits until speech is usable.
 async fn start_text(text: &str, fakes: Vec<FakeServer>) -> Rig {
+    start_text_with(text, fakes, None).await
+}
+
+async fn start_text_with(
+    text: &str,
+    fakes: Vec<FakeServer>,
+    finalizer: Option<std::sync::Arc<dyn pinshuo_gateway::VoiceFinalizer>>,
+) -> Rig {
     let config = GatewayConfig::from_toml_str(text).expect("the test config should be valid");
     // If export_listen is set in the config (decision 0049), the export service is bound too, as main.rs does.
     let export = config.gateway.export_listen.clone();
@@ -178,7 +205,7 @@ async fn start_text(text: &str, fakes: Vec<FakeServer>) -> Rig {
         listener = bounded("bind export listener", listener.with_export(address)).await.expect("the export listener should bind");
     }
     let addr = listener.local_addr().expect("the TCP listener has an address");
-    let server = listener.serve(std::sync::Arc::new(gateway));
+    let server = listener.serve_with(std::sync::Arc::new(gateway), finalizer);
     let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("the endpoint address is valid");
     let channel = bounded("connect to frontend", endpoint.connect())
         .await
@@ -2966,4 +2993,296 @@ async fn the_corpus_and_the_card_keep_the_raw_text() {
     let row: serde_json::Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
     assert_eq!(row["text"], "用Pinshuo很好");
     rig.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// The slow step before a final text is pushed (decision 0066, plan step 1): it runs off the session lock.
+//
+// A finalizer with a gate stands in for a model. While its gate is shut the utterance waits inside `finalize`; the tests check, for each place that pushes a final text,
+// that the session is still served during the wait, that the text is committed after it, and that a cancel, a closed session or a lost event stream during the wait ends the utterance
+// without a stale `SpeechFinal`. The lifecycle outcome of each way out (`Cancelled`, `Lost`) is not visible at the Gateway's edge; those moves are the ones the lifecycle table
+// already has for a segment that has not reached `Finalizing`, and a rejected move is a `debug_assert` in these (debug) test builds.
+// ---------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+/// Where in the multi-engine path the final text is pushed.
+#[derive(Clone, Copy, Debug)]
+enum Site {
+    /// The engines agree: merged and pushed at once (`try_finish`).
+    Merged,
+    /// The choice card ran out of time and took the automatic pick (`countdown_task`).
+    Countdown,
+    /// The person confirmed an item on the card (`choose`).
+    Confirm,
+    /// The person tapped a lane (`pick_lane`).
+    PickLane,
+    /// The person confirmed an item on the reopened card (`choose_reopened`).
+    Reopened,
+}
+
+const SITES: [Site; 5] = [Site::Merged, Site::Countdown, Site::Confirm, Site::PickLane, Site::Reopened];
+
+/// How an utterance leaves the wait without a commit.
+#[derive(Clone, Copy, Debug)]
+enum Exit {
+    /// The person cancels (Esc).
+    Cancel,
+    /// The session is closed.
+    Close,
+    /// The frontend drops the event stream (focus loss).
+    DropStream,
+}
+
+const EXITS: [Exit; 3] = [Exit::Cancel, Exit::Close, Exit::DropStream];
+
+struct Waiting {
+    rig: Rig,
+    session: String,
+    events: Events,
+    gate: Arc<GatedFinalizer>,
+    /// The text the person committed, before the finalizer.
+    text: &'static str,
+}
+
+async fn wait_entered(gate: &GatedFinalizer, calls: usize) {
+    let deadline = Instant::now() + WAIT;
+    while gate.entered() < calls {
+        assert!(Instant::now() < deadline, "the finalizer was not called within {WAIT:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Gets a session to the point where `site` has pushed its text into the finalizer and the finalizer is waiting at its gate.
+async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
+    let dyn_gate: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+    let agree = || vec![("a", speech("你好世界"), FakeHealth::Ready), ("b", speech("你好世界"), FakeHealth::Ready)];
+    let differ = || vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天空很坏"), FakeHealth::Ready)];
+    let build = |engines, choice_wait_ms, straggler_ms| {
+        rig_finalizing(engines, choice_wait_ms, straggler_ms, "off", "off", true, "", Some(dyn_gate.clone()))
+    };
+    match site {
+        Site::Merged => {
+            let mut rig = build(agree(), 300, 4000).await;
+            let session = open(&mut rig.client).await;
+            let events = subscribe(&mut rig.client, &session).await;
+            speak(&mut rig.client, &session).await;
+            wait_entered(&gate, 1).await;
+            Waiting { rig, session, events, gate, text: "你好世界" }
+        }
+        Site::Countdown => {
+            let mut rig = build(differ(), 200, 4000).await;
+            let session = open(&mut rig.client).await;
+            let mut events = subscribe(&mut rig.client, &session).await;
+            speak(&mut rig.client, &session).await;
+            events.choice().await;
+            wait_entered(&gate, 1).await;
+            Waiting { rig, session, events, gate, text: "今天天气很好" }
+        }
+        Site::Confirm => {
+            let mut rig = build(differ(), 0, 4000).await;
+            let session = open(&mut rig.client).await;
+            let mut events = subscribe(&mut rig.client, &session).await;
+            speak(&mut rig.client, &session).await;
+            let choice = events.choice().await;
+            choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1).await.expect("confirm");
+            wait_entered(&gate, 1).await;
+            Waiting { rig, session, events, gate, text: "今天天空很坏" }
+        }
+        Site::PickLane => {
+            let mut rig = build(vec![("a", speech("先到的结果"), FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)], 0, 60_000).await;
+            let session = open(&mut rig.client).await;
+            let mut events = subscribe(&mut rig.client, &session).await;
+            speak(&mut rig.client, &session).await;
+            events
+                .until("lane a has final text", |event| match event {
+                    session_event::Event::SpeechLanes(lanes)
+                        if lanes.lanes.iter().any(|lane| lane.engine_id == "a" && lane.state == LaneState::Ready as i32) =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+                .await;
+            pick_lane(&mut rig.client, &session, "a").await.expect("tap");
+            wait_entered(&gate, 1).await;
+            Waiting { rig, session, events, gate, text: "先到的结果" }
+        }
+        Site::Reopened => {
+            // The first utterance goes through with the gate open, so there is a choice to reopen; then the gate is shut for the confirm on the reopened card.
+            gate.open();
+            let mut rig = build(differ(), 0, 4000).await;
+            let session = open(&mut rig.client).await;
+            let mut events = subscribe(&mut rig.client, &session).await;
+            speak(&mut rig.client, &session).await;
+            let choice = events.choice().await;
+            choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm");
+            events.final_text().await;
+            events.ended().await;
+            gate.shut_again();
+            reopen(&mut rig.client, &session).await.expect("reopen");
+            let card = events.choice().await;
+            choose(&mut rig.client, &session, card.choice_id, ChooseAction::Confirm, 1).await.expect("confirm on the reopened card");
+            wait_entered(&gate, 2).await;
+            Waiting { rig, session, events, gate, text: "今天天空很坏" }
+        }
+    }
+}
+
+/// Reads events for `span` and fails if a `SpeechFinal` is among them. Returns the events read.
+async fn no_final_within(events: &mut Events, span: Duration, label: &str) -> Vec<session_event::Event> {
+    let until = Instant::now() + span;
+    let mut read = Vec::new();
+    while let Ok(message) = tokio::time::timeout(until.saturating_duration_since(Instant::now()), events.stream.message()).await {
+        let Some(message) = message.expect("the event stream should not fail") else { break };
+        let event = message.event.expect("the event should have content");
+        assert!(!matches!(event, session_event::Event::FinalResult(_)), "{label}: a stale SpeechFinal was pushed");
+        read.push(event);
+    }
+    read
+}
+
+#[tokio::test]
+async fn a_final_text_waits_for_the_finalizer_off_the_lock_and_is_committed_after_it() {
+    for site in SITES {
+        let mut w = reach_wait(site, GatedFinalizer::shut()).await;
+        // The wait is off the lock: the session answers while the finalizer is stuck. These all take the session lock; none of them can be served if it is held.
+        // At the reopened card there is no segment, so a press starts a new one: that is a way out, covered by its own test.
+        if !matches!(site, Site::Reopened) {
+            let again = press_preferring(&mut w.rig.client, &w.session, &[]).await;
+            let again = again.expect_err(&format!("{site:?}: a second press must be refused during the wait"));
+            assert_eq!(again.code, ClientErrorCode::SpeechInProgress as i32, "{site:?}");
+            let released = release(&mut w.rig.client, &w.session).await.expect_err("release during the wait");
+            assert_eq!(released.code, ClientErrorCode::NotInSpeech as i32, "{site:?}");
+        }
+        assert!(w.gate.left() < w.gate.entered(), "{site:?}: the finalizer is still inside its call");
+        w.gate.open();
+        let text = w.events.final_text().await;
+        assert_eq!(text, format!("{}{}", w.text, GatedFinalizer::SUFFIX), "{site:?}");
+        w.events.ended().await;
+        w.rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn the_choice_actions_are_refused_while_the_text_is_being_finalized() {
+    // Confirm, tap and countdown must not push a second final text for the same utterance.
+    let mut w = reach_wait(Site::Confirm, GatedFinalizer::shut()).await;
+    let error = choose(&mut w.rig.client, &w.session, 1, ChooseAction::Confirm, 0).await.expect_err("a second confirm");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    let error = pick_lane(&mut w.rig.client, &w.session, "a").await.expect_err("a tap during the wait");
+    assert_eq!(error.code, ClientErrorCode::UnknownSession as i32);
+    w.gate.open();
+    assert_eq!(w.events.final_text().await, format!("今天天空很坏{}", GatedFinalizer::SUFFIX));
+    w.events.ended().await;
+    // Exactly one final text came out of this utterance.
+    no_final_within(&mut w.events, Duration::from_millis(300), "one final text per utterance").await;
+    w.rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_cancel_a_close_or_a_lost_stream_during_the_wait_pushes_nothing() {
+    for site in SITES {
+        for exit in EXITS {
+            let mut w = reach_wait(site, GatedFinalizer::shut()).await;
+            let label = format!("{site:?} / {exit:?}");
+            match exit {
+                Exit::Cancel => {
+                    cancel(&mut w.rig.client, &w.session).await;
+                    // A segment ends with ENDED; at the reopened card there is no segment and nothing more to say.
+                    if !matches!(site, Site::Reopened) {
+                        w.events.ended().await;
+                    }
+                }
+                Exit::Close => {
+                    close_session(&mut w.rig.client, &w.session).await;
+                }
+                Exit::DropStream => {
+                    // No new stream yet: with none open the segment, if any, ends as lost.
+                    drop(w.events);
+                    let deadline = Instant::now() + WAIT;
+                    loop {
+                        let other = open(&mut w.rig.client).await;
+                        let _other_events = subscribe(&mut w.rig.client, &other).await;
+                        let freed = press_preferring(&mut w.rig.client, &other, &[]).await.is_ok();
+                        if freed {
+                            cancel(&mut w.rig.client, &other).await;
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "{label}: the segment did not end after the stream was dropped");
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    // This new stream only watches what comes next.
+                    w.events = subscribe(&mut w.rig.client, &w.session).await;
+                }
+            }
+            // Now let the finalizer return. Its text must not appear anywhere.
+            w.gate.open();
+            let deadline = Instant::now() + WAIT;
+            while w.gate.left() < 1 {
+                assert!(Instant::now() < deadline, "{label}: the finalizer did not return");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if !matches!(exit, Exit::Close) {
+                no_final_within(&mut w.events, Duration::from_millis(400), &label).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            // The engines were freed: a new session can use them.
+            let other = open(&mut w.rig.client).await;
+            let _other_events = subscribe(&mut w.rig.client, &other).await;
+            press_preferring(&mut w.rig.client, &other, &[]).await.unwrap_or_else(|e| panic!("{label}: the engines were not freed: {e:?}"));
+            cancel(&mut w.rig.client, &other).await;
+            w.rig.finish().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_press_while_a_reopened_confirm_is_being_finalized_drops_that_text() {
+    let mut w = reach_wait(Site::Reopened, GatedFinalizer::shut()).await;
+    press_preferring(&mut w.rig.client, &w.session, &[]).await.expect("a new press leaves the reopened card");
+    w.gate.open();
+    let deadline = Instant::now() + WAIT;
+    while w.gate.left() < 1 {
+        assert!(Instant::now() < deadline, "the finalizer did not return");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    no_final_within(&mut w.events, Duration::from_millis(400), "reopened confirm after a new press").await;
+    cancel(&mut w.rig.client, &w.session).await;
+    w.rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_finalizer_that_panics_leaves_the_text_unchanged() {
+    let gate = GatedFinalizer::panicking();
+    let dyn_gate: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+    let mut rig = rig_finalizing(
+        vec![("a", speech("你好世界"), FakeHealth::Ready), ("b", speech("你好世界"), FakeHealth::Ready)],
+        300,
+        4000,
+        "off",
+        "off",
+        true,
+        "",
+        Some(dyn_gate),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "你好世界", "failure is acceptable: the source text is committed");
+    events.ended().await;
+    rig.finish().await;
+}
+
+async fn close_session(client: &mut Client, session: &str) {
+    let response = bounded("CloseSession", client.close_session(CloseSessionRequest { session_id: session.to_string() }))
+        .await
+        .expect("transport should succeed")
+        .into_inner();
+    match response.outcome.expect("outcome should be present") {
+        close_session_response::Outcome::Result(()) => {}
+        close_session_response::Outcome::Error(error) => panic!("failed to close the session: {error:?}"),
+    }
 }

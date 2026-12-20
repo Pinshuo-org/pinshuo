@@ -58,3 +58,81 @@ pub fn reserve_port() -> ReservedPort {
         }
     }
 }
+
+/// A finalizer for tests (decision 0066, plan step 1): it waits on a gate, then returns its input with [`GatedFinalizer::SUFFIX`] appended, so a test can tell that it ran and what it ran on.
+/// While the gate is shut a call stays inside `finalize`, which is exactly the time the Gateway must not hold the session lock. It never logs the text.
+#[allow(dead_code)]
+pub struct GatedFinalizer {
+    state: std::sync::Mutex<GateState>,
+    changed: std::sync::Condvar,
+    panics: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    entered: usize,
+    left: usize,
+}
+
+#[allow(dead_code)]
+impl GatedFinalizer {
+    pub const SUFFIX: &'static str = " [fin]";
+
+    /// A finalizer with its gate shut.
+    pub fn shut() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { state: Default::default(), changed: Default::default(), panics: false })
+    }
+
+    /// A finalizer with its gate open: it returns at once.
+    pub fn open_gate() -> std::sync::Arc<Self> {
+        let gate = Self::shut();
+        gate.open();
+        gate
+    }
+
+    /// A finalizer that panics when it is called.
+    pub fn panicking() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { state: Default::default(), changed: Default::default(), panics: true })
+    }
+
+    pub fn open(&self) {
+        self.state.lock().unwrap().open = true;
+        self.changed.notify_all();
+    }
+
+    /// Shuts the gate again, for the calls that come next.
+    pub fn shut_again(&self) {
+        self.state.lock().unwrap().open = false;
+    }
+
+    /// How many calls have started.
+    pub fn entered(&self) -> usize {
+        self.state.lock().unwrap().entered
+    }
+
+    /// How many calls have returned.
+    pub fn left(&self) -> usize {
+        self.state.lock().unwrap().left
+    }
+}
+
+impl pinshuo_gateway::VoiceFinalizer for GatedFinalizer {
+    fn finalize(&self, text: String) -> String {
+        let mut state = self.state.lock().unwrap();
+        state.entered += 1;
+        self.changed.notify_all();
+        if self.panics {
+            state.left += 1;
+            drop(state);
+            panic!("test finalizer panics on purpose");
+        }
+        // Bounded: a test that forgets to open the gate fails instead of hanging.
+        let (mut state, timeout) =
+            self.changed.wait_timeout_while(state, std::time::Duration::from_secs(20), |state| !state.open).unwrap();
+        assert!(!timeout.timed_out(), "the test never opened the gate");
+        state.left += 1;
+        format!("{text}{}", Self::SUFFIX)
+    }
+}

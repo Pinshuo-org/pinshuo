@@ -116,7 +116,12 @@ impl FrontendListener {
 
     /// Starts serving. Ownership of the Gateway passes to the service; on shutdown, [`FrontendServer::shutdown`] releases the sessions.
     pub fn serve(self, gateway: Arc<Gateway>) -> FrontendServer {
-        let core = Core::new(gateway);
+        self.serve_with(gateway, None)
+    }
+
+    /// Like [`FrontendListener::serve`], with a slow step that runs on every final voice text before it is pushed (decision 0066). It runs off the session lock; see `VoiceFinalizer`.
+    pub fn serve_with(self, gateway: Arc<Gateway>, finalizer: Option<Arc<dyn super::VoiceFinalizer>>) -> FrontendServer {
+        let core = Core::with_finalizer(gateway, finalizer);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         // The management service (decision 0041) and the client service are mounted on the same listener, so connection permissions are the same for both.
         let service = Services {
