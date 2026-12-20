@@ -74,6 +74,7 @@ podman compose -f deploy/compose.yaml up -d
 | rime-frost | 1.07 GB | 974 MB | 1g → 1536m (the old limit was already at 92%) |
 | qingjian | 274 MB | 228 MB | 512m (unchanged) |
 | libime | 177 MB | 134 MB | 512m (unchanged) |
+| translate | 2.0 GB | 646 MB (the peak holds the 1.3 GB model file as page cache) | 3g (new; measured 2026-12-20 after a probe and a few dozen requests; re-measure under load, plan 0066 step 7) |
 
 - The observation window only covers since the container last started (a few minutes to two days). Growth over long runs needs re-measuring after a while:
   `for n in $(podman ps --format '{{.Names}}'); do echo $n $(podman exec $n cat /sys/fs/cgroup/memory.peak); done`.
@@ -82,6 +83,7 @@ podman compose -f deploy/compose.yaml up -d
 ### Health checks
 
 - `tools/pinshuo-healthcheck` is a small binary placed at `/usr/local/bin/` in every image. It connects to the backend's Unix socket and makes one `GetHealth` call (Gateway uses `--connect-only`, which only checks that the socket can be connected). Exit code 0 is healthy, 1 unhealthy, 2 invalid arguments. It prints one status line, with no recognized text or input content.
+- The translation container speaks the completion protocol (`protocol/postprocess/`), not the engine protocol, so its check is `pinshuo-healthcheck --postprocess <socket>` (the same `GetHealth` messages and the same verdict, another service path). `pinshuo.sh` and `compose.yaml` write it that way.
 - "Healthy" answers "will a restart help": ready and degraded are healthy. A missing dependency (no prefix mounted, no scheme data) also counts as healthy, to avoid pointless repeated restarts. Starting, unavailable, unreachable and timed out are unhealthy.
 - The command is written in the orchestration, not in the `Containerfile`: `podman build` defaults to OCI format, which drops the `HEALTHCHECK` instruction. The command uses exec form (`["CMD", "/usr/local/bin/pinshuo-healthcheck", "/run/pinshuo/<backend>.sock"]`), because the Wanxiang and Gateway images are `FROM scratch` and have no shell.
 - Interval 30 seconds, timeout 5 seconds. A container is only marked unhealthy after 3 consecutive failures (about 90 seconds). Failures inside `start-period` do not count: 20 seconds for Gateway, 30 seconds for Qingjian and libime, 60 seconds for Wanxiang, rime-ice, rime-frost and azure, and 120 seconds for the rest.
