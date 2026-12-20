@@ -1,21 +1,21 @@
 //! The named lifecycle of one voice input (decision 0064, step 1).
 //!
 //! An utterance moves through [`Stage`]s and ends in exactly one [`Outcome`]. The legal moves are one table ([`Stage::can_go_to`], [`Stage::can_end_with`]), not flags kept at each emit site.
-//! This step only names things: [`Phase`] (what the segment code keeps today) maps onto [`Stage`], and nothing in the flow reads the lifecycle yet. Step 2 hangs the taps on the stage edges.
+//! [`Phase`] (what the segment code keeps today) maps onto [`Stage`]. Step 2 drives a [`Lifecycle`] from `Segment` (see `Segment::enter` in `speech.rs`) and then hangs the taps on the stage edges.
 //! No text, audio or engine output lives here, only stage names, so nothing here can reach a log.
 //!
 //! ```text
 //! Captured -> Recognizing -> Merging -> Selecting -> Finalizing -> Committed -> Settled
 //!                  \             \          \            ^
 //!                   \             +----------+-----------+   (agreement, or one kind of text: Selecting is skipped)
-//!                    +-> Finalizing (single engine: no Merging, no Selecting)
+//!                    +-> Finalizing (single engine: no Merging, no Selecting; a tapped lane may also finish while still Captured)
 //! any stage before Committed -> Cancelled | Failed        Captured, Recognizing, Merging -> Missed        Committed -> Undone
 //! ```
 //!
 //! Who owns what: the Gateway sees an utterance up to `Finalizing`, where `SpeechFinal` is pushed. `Committed` and what follows happen in the frontend core (commit ledger, decision 0062); the Gateway
 //! only knows them through the types here, so both sides use the same names.
 
-// Step 2 is the first reader. Until then the tests are the only user of the type.
+// Some accessors have no reader until the taps subscribe to stage edges (step 2, later parts).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::speech::Phase;
@@ -82,12 +82,12 @@ impl Stage {
         }
     }
 
-    /// The forward moves. A single engine has no `Merging`; agreement or one kind of text has no `Selecting`. Nothing goes back.
+    /// The forward moves. A single engine has no `Merging`; agreement or one kind of text has no `Selecting`; tapping a lane (`PICK_LANE`) finishes the utterance at once, even while the key is still down. Nothing goes back.
     pub(crate) fn can_go_to(self, next: Stage) -> bool {
         use Stage::*;
         matches!(
             (self, next),
-            (Captured, Recognizing)
+            (Captured, Recognizing | Finalizing)
                 | (Recognizing, Merging | Finalizing)
                 | (Merging, Selecting | Finalizing)
                 | (Selecting, Finalizing)
@@ -237,6 +237,7 @@ mod tests {
             allowed,
             [
                 (Captured, Recognizing),
+                (Captured, Finalizing),
                 (Recognizing, Merging),
                 (Recognizing, Finalizing),
                 (Merging, Selecting),
@@ -328,11 +329,19 @@ mod tests {
     }
 
     #[test]
+    fn tapping_a_lane_can_finish_an_utterance_while_the_key_is_still_down() {
+        let mut life = walk(&[Stage::Finalizing]);
+        assert_eq!(life.stage(), Some(Stage::Finalizing));
+        assert!(life.finish(Outcome::Cancelled).is_err());
+        life.advance(Stage::Committed).unwrap();
+    }
+
+    #[test]
     fn a_move_the_table_forbids_changes_nothing() {
         let mut life = Lifecycle::new("u1");
         let before = life.clone();
-        let rejected = life.advance(Stage::Finalizing).unwrap_err();
-        assert_eq!(rejected, Rejected { from: State::At(Stage::Captured), to: State::At(Stage::Finalizing) });
+        let rejected = life.advance(Stage::Committed).unwrap_err();
+        assert_eq!(rejected, Rejected { from: State::At(Stage::Captured), to: State::At(Stage::Committed) });
         assert_eq!(life, before);
         let rejected = life.finish(Outcome::Settled).unwrap_err();
         assert_eq!(rejected.to, State::Done(Outcome::Settled));

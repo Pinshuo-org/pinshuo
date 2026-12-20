@@ -36,12 +36,13 @@ use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
-    cancel_with, emit_phase, end_segment, engine_failure, finalize_speech, has_open_stream, is_current,
-    send_event, CancelError,
+    cancel_with, emit_phase, end_segment, engine_failure, has_open_stream, is_current, push_final, send_event,
+    send_final, CancelError,
     Phase, Segment, LEVEL_INTERVAL, POLL_INTERVAL,
 };
 use super::speech_align;
 use super::speech_merge::{self, Item};
+use super::utterance::Stage;
 
 /// Interval for polling the draft while recording. The draft is only for display, so it does not need to be as tight as after release.
 const LISTEN_POLL: Duration = Duration::from_millis(300);
@@ -329,6 +330,7 @@ pub(crate) async fn press(
         }),
         pressed_at: Instant::now(),
         released_at: None,
+        life: Segment::new_life(&audio),
         audio,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
@@ -468,7 +470,7 @@ pub(crate) async fn release(
         }
     }
     if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-        seg.phase = Phase::Recognizing;
+        seg.set_phase(Phase::Recognizing);
         seg.released_at = Some(Instant::now());
     }
     if !emit_phase(st, SpeechPhase::Recognizing) {
@@ -822,6 +824,9 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             return;
         }
     }
+    if let Some(seg) = st.speech.as_mut() {
+        seg.enter(Stage::Merging);
+    }
     // Every lane is now terminal: run fuzzy pronunciation matching on each lane's final text, with the other lanes' texts as consensus protection (decision 0036).
     if fuzzy_lanes(core, st) {
         emit_lanes(st);
@@ -895,6 +900,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         0 => {
             if any_no_speech {
                 send_event(st, session_event::Event::NoSpeech(pb::SpeechNoSpeech {}));
+                super::speech::note_missed(st);
                 end_segment(core, session, st, gen, None).await;
             } else {
                 end_segment(core, session, st, gen, Some(Failure::speech_unavailable())).await;
@@ -907,10 +913,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             super::decision_log::speech(core, selection, &text, &items[0].engine_ids, None, &timing, || {
                 results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect()
             });
-            send_event(
-                st,
-                session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }),
-            );
+            push_final(core, st, text);
             end_segment(core, session, st, gen, None).await;
         }
         _ => {
@@ -957,7 +960,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let deadline = choice.deadline;
             let choice_id = choice.id;
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-                seg.phase = Phase::Choosing;
+                seg.set_phase(Phase::Choosing);
                 if let Some(multi) = seg.multi.as_mut() {
                     multi.choice = Some(choice);
                 }
@@ -1009,10 +1012,7 @@ async fn countdown_task(
         last_choice_lanes(&core)
     });
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
-    send_event(
-        &st,
-        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(&core, text) }),
-    );
+    push_final(&core, &mut st, text);
     end_segment(&core, &session, &mut st, gen, None).await;
 }
 
@@ -1089,10 +1089,7 @@ pub(crate) async fn choose(
             if let Some(last) = core.last_choice().as_mut() {
                 last.selected = raw_position(&last.items, &picked);
             }
-            send_event(
-                &st,
-                session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }),
-            );
+            push_final(core, &mut st, text);
             end_segment(core, session, &mut st, gen, None).await;
             Ok(())
         }
@@ -1154,7 +1151,7 @@ async fn pick_lane(
             .map(|l| (l.id.clone(), l.text.clone()))
             .collect()
     });
-    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }));
+    push_final(core, st, text);
     end_segment(core, session, st, gen, None).await;
     Ok(())
 }
@@ -1330,7 +1327,7 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             super::decision_log::rechosen(core, target.flatten(), &text, &engines);
-            send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }));
+            send_final(core, st, text);
             emit_phase(st, SpeechPhase::Ended);
             Ok(())
         }

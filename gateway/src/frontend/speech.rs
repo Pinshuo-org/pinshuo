@@ -62,6 +62,7 @@ use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
+use super::utterance::{Lifecycle, Outcome, Stage};
 
 /// Wait between two polls. The fake backend's script is short, so this interval does not affect test speed.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -94,9 +95,53 @@ pub(crate) struct Segment {
     pub released_at: Option<Instant>,
     /// Audio collected by the Gateway itself, and each engine's push tasks (decision 0045). Present only when an engine that declares `audio-input` is involved; dropped with the segment when it ends.
     pub audio: Option<SegmentAudio>,
+    /// The named lifecycle of this utterance (decision 0064). Driven only through `enter`, `finish` and `close`; nothing reads it yet except the log line on an illegal move.
+    pub life: Lifecycle,
 }
 
 impl Segment {
+    /// A new lifecycle for a segment that starts now. Its id is the retained-audio id when there is one (decision 0056).
+    pub(crate) fn new_life(audio: &Option<SegmentAudio>) -> Lifecycle {
+        Lifecycle::new(audio.as_ref().and_then(SegmentAudio::retained_id).unwrap_or_default())
+    }
+
+    /// Sets the coarse phase and moves the lifecycle with it.
+    pub(crate) fn set_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.enter(Stage::from(phase));
+    }
+
+    /// Moves the lifecycle to `stage`. Already there is not a move. A move the table forbids changes nothing: it is logged by name (never text) and is a bug in debug builds.
+    pub(crate) fn enter(&mut self, stage: Stage) {
+        if self.life.stage() == Some(stage) {
+            return;
+        }
+        if let Err(rejected) = self.life.advance(stage) {
+            eprintln!("utterance lifecycle: rejected move {:?} -> {:?}", rejected.from, rejected.to);
+            debug_assert!(false, "utterance lifecycle: rejected move {rejected:?}");
+        }
+    }
+
+    /// Ends the lifecycle with `outcome`. A second outcome is ignored: the first one stands.
+    pub(crate) fn finish(&mut self, outcome: Outcome) {
+        if self.life.outcome().is_some() {
+            return;
+        }
+        if let Err(rejected) = self.life.finish(outcome) {
+            eprintln!("utterance lifecycle: rejected end {:?} -> {:?}", rejected.from, rejected.to);
+            debug_assert!(false, "utterance lifecycle: rejected end {rejected:?}");
+        }
+    }
+
+    /// The segment is being torn down. Whatever has no outcome yet gets one, unless `SpeechFinal` is already out: then the frontend owns the utterance from here and the Gateway's part is complete.
+    pub(crate) fn close(&mut self, failed: bool) {
+        match self.life.stage() {
+            None => {}
+            Some(Stage::Finalizing) => {}
+            Some(_) => self.finish(if failed { Outcome::Failed } else { Outcome::Cancelled }),
+        }
+    }
+
     /// The id of this utterance's retained audio (decision 0056); empty when nothing is being retained.
     pub(crate) fn utterance_id(&self) -> String {
         self.audio.as_ref().and_then(SegmentAudio::retained_id).unwrap_or_default().to_string()
@@ -196,6 +241,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 multi: None,
                 pressed_at: Instant::now(),
                 released_at: None,
+                life: Segment::new_life(&audio),
                 audio,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
@@ -278,7 +324,7 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     match reply.outcome {
         Some(speech_release_response::Outcome::Result(())) => {
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-                seg.phase = Phase::Recognizing;
+                seg.set_phase(Phase::Recognizing);
                 seg.released_at = Some(Instant::now());
             }
             if !emit_phase(&st, SpeechPhase::Recognizing) {
@@ -538,11 +584,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                         vec![(engine.clone(), fin.text.clone())]
                     });
                 }
-                let text = finalize_speech(&core, text);
-                if !send_event(
-                    &st,
-                    session_event::Event::FinalResult(pb::SpeechFinal { text }),
-                ) {
+                if !push_final(&core, &mut st, text) {
                     end_segment(&core, &session, &mut st, gen, None).await;
                     return;
                 }
@@ -553,6 +595,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
             }
             Some(speech_poll_result::State::NoSpeech(_)) => {
                 record_single_miss(&core, &st, SpeechMissKind::NoSpeech, EngineMissReason::NoSpeech);
+                note_missed(&mut st);
                 // Push no_speech first, then end the segment through cleanup (cleanup cancels; if the backend has already ended the session, the reply is session-not-found, which likewise counts as released).
                 send_event(&st, session_event::Event::NoSpeech(pb::SpeechNoSpeech {}));
                 end_segment(&core, &session, &mut st, gen, None).await;
@@ -845,6 +888,9 @@ pub(crate) async fn end_segment(
     }
     let multi = multi_path(core, st);
     let held = st.speech.as_ref().map(|segment| segment.link);
+    if let Some(seg) = st.speech.as_mut() {
+        seg.close(failure.is_some());
+    }
     st.speech = None;
     release_on_engine(core, &session.id, st, multi, held).await;
     end(st, failure);
@@ -889,6 +935,33 @@ pub(crate) fn send_event(st: &SessionState, event: session_event::Event) -> bool
 
 pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
     send_event(st, session_event::Event::SpeechPhase(phase as i32))
+}
+
+/// Pushes the final text of the current segment as `SpeechFinal`: the lifecycle enters `Finalizing`, the text goes through [`finalize_speech`], and the event is sent.
+/// Returns whether the event went out. When it did not (no event stream) the utterance ends as `Failed`. Every `SpeechFinal` of a live segment goes through here (decision 0064).
+pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String) -> bool {
+    if let Some(seg) = st.speech.as_mut() {
+        seg.enter(Stage::Finalizing);
+    }
+    let sent = send_final(core, st, text);
+    if !sent {
+        if let Some(seg) = st.speech.as_mut() {
+            seg.finish(Outcome::Failed);
+        }
+    }
+    sent
+}
+
+/// `SpeechFinal` for text that belongs to no live segment (a reopened choice card). No lifecycle moves.
+pub(crate) fn send_final(core: &Core, st: &SessionState, text: String) -> bool {
+    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }))
+}
+
+/// The engines heard nothing: the utterance ends as `Missed`. Called after the miss is recorded and before the segment is ended.
+pub(crate) fn note_missed(st: &mut SessionState) {
+    if let Some(seg) = st.speech.as_mut() {
+        seg.finish(Outcome::Missed);
+    }
 }
 
 /// The last step before a final voice text is pushed as `SpeechFinal` (ADR 0060). Every emit site calls this and nothing else, so what gets committed is decided in one place.
