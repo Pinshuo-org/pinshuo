@@ -17,6 +17,7 @@ When changing pinyin-related code, first check whether the corresponding require
 | Personal lexicon (decision 0037): the lexicon itself, log privacy, reranking, configuration | `cargo test -p pinshuo-gateway --lib -- lexicon context config personal_tests` (`cargo test` takes only one filter word per run; to run several, put them after `--`) |
 | Personal lexicon: Gateway end to end (learning, injection, rollback, sensitive input) | `cargo test -p pinshuo-gateway --test client_multi_pinyin lexicon` |
 | Personal lexicon: frontend core (backspace-undo marker, sensitive context carrying only its type) | `cargo test -p pinshuo-frontend-core` |
+| Commit ledger (ADR 0062, phase 1): what each commit site records, caps, clears, privacy | `cargo test -p pinshuo-frontend-core --test commit_ledger` |
 
 All of the above run in the full-package test job in `.github/workflows/rust.yml`; they do not need to be added to CI separately. Random sequences use fixed seeds; failure messages include the seed and every operation up to the failure, so they can be reproduced exactly.
 
@@ -129,6 +130,37 @@ The test names below were checked one by one against the actual code (2026-12-14
 
 Replay evaluation (the entry condition for tier 3 of decision 0037) is not a test: `cargo run --release -p pinshuo-gateway --example pinyin_eval -- replay --corpus <corpus> --raw <raw results> --backends <backend,…> (--log <selection log> | --synth <count>)` prints the top-1 and top-5 for the three lines of first path only, fusion lexicon off, and fusion lexicon on (M17).
 
+### C Commit ledger (ADR 0062 phase 1; `frontends/core/tests/commit_ledger.rs`)
+
+The ledger remembers, in memory only, what the frontend committed into an input context. Nothing reads it yet, so these requirements are about what is recorded, not about any visible behaviour.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| C1 | Every commit site records the exact text it hands to the framework, with its kind (pinyin, symbol, panel, voice), in commit order; `last_of(Voice)` returns the most recent voice commit | `entries_keep_order_and_kind`, `each_commit_site_records_its_kind` |
+| C2 | At most 32 entries; when a 33rd arrives the oldest is dropped | `entry_count_is_capped_at_32` |
+| C3 | At most 256 code points in total, counted with `chars()` (a three-byte character counts once); a text longer than 256 code points is not kept and clears the ledger, so an older entry never looks like the most recent commit | `code_points_are_capped_at_256_chars_not_bytes`, `a_text_over_the_cap_clears_the_ledger` |
+| C4 | Default-deny: a commit into a field that is unknown (`Unspecified`), `Sensitive`, or a kind not listed as recordable records nothing, and clears the older entries; pinyin with no reported field kind records nothing | `unknown_and_sensitive_fields_record_nothing`, `pinyin_without_a_reported_field_kind_records_nothing` |
+| C5 | A voice commit is recorded as committed, voice suffix included | `voice_commits_are_recorded_as_committed` |
+| C6 | The ledger is cleared on focus out, application reset, caret move and session close (and when the Gateway forgets the session) | `focus_out_clears`, `application_reset_clears`, `caret_move_clears`, `session_close_clears` |
+| C7 | Memory only: the text never reaches the log callbacks, and `Debug` output of entries and the ledger does not print text | `ledger_text_never_reaches_the_log`, `debug_output_hides_the_text` |
+| C8 | Every commit call into the framework in `frontends/core/src` goes through `commit_text`, the single recording path | `every_commit_call_goes_through_the_helper` (source scan) |
+
+### D Double pinyin (ADR 0063; all tests below are planned unless stated)
+
+Double pinyin (flypy first) is a separate input path. Nothing in this section is implemented yet. "Measured" means the offline evaluation in `tools/double-pinyin-eval/` (results in `docs/research/double-pinyin-eval.md`) already checks the fact; it is not an automated test.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| D1 | For every dictionary syllable of the scheme, the keys that type it show the scheme's displayed pinyin in the pre-edit. Known exceptions are listed by name (flypy: `hng`, `hm`) | Measured: 417 of 419 match (`run_eval.py` key table). Planned: a backend test with real librime in `backends/wanxiang/tests/`. The rule reader has unit tests (`tools/double-pinyin-eval/test_rime_schema.py`, existing) |
+| D2 | The pre-edit of a double-pinyin composition is expanded pinyin with apostrophes, not keystrokes. Any code that counts letters or keystrokes (frontend segmenter, probe checks, Gateway) must take the keystroke count from the scheme, never from the pre-edit | Planned: a path-aware probe profile (`tools/pinshuo-probe`), with P3 kept for full pinyin only |
+| D3 | A candidate reports how many keystrokes it consumed, so the frontend can tell which keys are left. Today no candidate reports this for either scheme (`consumed_lens` is empty) | Planned, pending the contract decision (ADR 0063 item 3). Measured: empty for all candidates |
+| D4 | After a partial selection, the rest of the composition is rebuilt from the keystrokes not yet consumed, not from the expanded pre-edit. The remaining pre-edit and candidates equal those of typing the remaining keys into a fresh session | Planned: model test in `backends/wanxiang/tests/engine_model.rs` and a real-librime test. Measured: fails for double pinyin (0 of 45 remainders correct); passes for full pinyin for the pre-edit (45 of 45) |
+| D5 | Zero-initial syllables are typed with the scheme's codes (flypy: `aa`, `oo`, `ee`, `ad`, `aj`, `ah`, `ac`, `ew`, `ef`, `eg`, `er`, `oz`). The literal `ang` and `eng` are not single syllables in the double path | Measured: ranks in `docs/research/double-pinyin-eval.md` section 2. Planned: a real-librime test for the code forms |
+| D6 | An explicit apostrophe typed in double mode separates syllables and gives the same result as without it. The panel path ignores `'` | Measured: same results on 45 sentences. Planned: backend test. Panel path already tested for full pinyin: `non_letters_are_ignored_and_case_is_folded` (`frontends/core/src/segments.rs`, existing) |
+| D7 | A double-pinyin backend does not declare `pinyin`, so full-pinyin routing never picks it up | Planned: declaration validator test in `crates/pinshuo-proto` (ADR 0063 item 2) |
+| D8 | Accuracy on the synthetic corpus (top-1 and top-5, sentences and words) is reported against full pinyin on the same text. A regression threshold is not set; setting one is the owner's decision | Measured: `run_eval.py` (P0). Planned: automate with a recorded baseline |
+| D9 | Eval output keeps user-facing text out of logs and the repository: stdout prints counts only, and `details.jsonl` stays in a scratch directory | Measured: `run_eval.py` stdout is counts only; the README says where results go. Planned: an automated check |
+
 ## Mutation checks
 
 These tests were checked after being written, by deliberately breaking the code under test, to confirm they catch the breakage:
@@ -157,6 +189,7 @@ These tests were checked after being written, by deliberately breaking the code 
 - **Random comparison for the multi-pinyin backend path.** `client_multi_pinyin.rs` is still example-style tests. Combinations of multi-backend merging and eviction of slow backends are not compared under random sequences.
 - **TCP listener in `backends/asr`.** It also does not disable Nagle (`backends/asr/src/main.rs`). This round it was not changed: the voice path is not a per-key request, so the impact is small, and no test has measured it. Whether to change it will be decided once there is latency data from the voice side.
 - **Product decision:** in streaming segmented input, when one segment exceeds 64 letters, should it split automatically and tell the user, or keep the current behaviour (show letters only)? Streaming mode can currently only be turned on in code (`PinyinController::set_streaming`), and the adapter layer does not use it yet, so this issue currently affects only frontends with streaming turned on.
+- **Double pinyin (section D).** No D test exists yet. The offline evaluation measures several facts (D1, D4 to D6, D8, D9), but it is a script run by hand, not an automated test.
 - **Tier 2 and 3 predictions** (the downstream backends and the local language model that decision 0022 defers) have no tests, because they are not implemented.
 
 ## Measured long input on the backends (2026-12-10, backends running on this machine)

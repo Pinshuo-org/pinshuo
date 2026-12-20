@@ -58,3 +58,10 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0053](0053-quality-and-engine-comparison.md) | Quality and engine comparison in the records centre, and recording speech that produced no text |
 | [0054](0054-segment-reports-and-timing.md) | Pinyin panel selections reported by the frontend, timeouts told from failures, and key/wait/engine timing in speech events |
 | [0055](0055-windows-one-click-install.md) | Windows one-click install: Gateway and the Wanxiang backend stay in containers, and the installer sets them up |
+| [0056](0056-speech-audio-retention.md) | Speech audio retention: the Gateway keeps each released utterance as a small Opus file on this machine, tied to its decision event by an `utterance_id` |
+| [0057](0057-voice-audio-tools.md) | Voice history tools: `pinshuo voice-audio` manages the store, `tools/pinshuo-voice-analysis` reads it and the events and writes a review |
+| [0058](0058-utterances-page.md) | Utterances page: the records center lists retained utterances with their text and plays the audio |
+| [0060](0060-voice-postprocess.md) | Voice post-processing: one finalize step in the Gateway, rules first, default off (Proposed) |
+| [0061](0061-lexicon-sync.md) | Lexicon sync between devices: per-device counters and tombstones, merge in pinshuo-config, opt-in (Proposed) |
+| [0062](0062-commit-ledger-and-undo.md) | Commit ledger and undo: a per-context ledger in the frontend core, insert-only first, deletion on fcitx5 only and off by default (Proposed) |
+| [0063](0063-double-pinyin-path.md) | Double pinyin as its own input path and provider kind (Proposed) |

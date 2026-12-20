@@ -70,6 +70,11 @@ target/debug/pinshuo-gateway --config deploy/gateway.example.toml
   (`SetVocabulary`; sent once on connect, and again when the content changes; after a failed send, retried after 10 seconds). Logs record only counts, never vocabulary content.
 - `[gateway] voice_correction` (true): after a recognition result arrives, replaces misrecognized forms with the correct forms from the vocabulary, and moves results containing terms higher on the choice card.
   Applies only to final text, not drafts; happens locally only and is not submitted to the engine; the automatic selection rules are unchanged. Setting `false` disables only this item; the vocabulary is still pushed to backends.
+- `[gateway] voice_postprocess` (false, decision 0060): **off by default**. After vocabulary replacement, the final voice text passes through local rules before `SpeechFinal` is pushed, on every path that commits voice (single engine, agreement, countdown, choice card, pick a lane, reopened card). Three sub-switches, each on by default once the master is on:
+  - `voice_postprocess_spacing`: one space between a Chinese character and an adjacent English letter (`用Pinshuo` → `用 Pinshuo`). Existing spaces are never removed, digits are not spaced, and Azure's output comes out unchanged.
+  - `voice_postprocess_numbers`: `二零二六年` → `2026年` and `百分之五十` → `50%`. Only these forms; `一个`, `一年`, `三十年` and `百分之一二三` are left alone.
+  - `voice_postprocess_fillers`: removes `嗯`, `呃`, `额` only at the start or end of an utterance and only when set off by punctuation or a space (`嗯，我想去` → `我想去`); `额度`, `数额` and mid-sentence fillers stay.
+  The rules are pure and run in memory; the text is never logged (only status, rule counts and timing). Any failure, a text over 2000 characters, or a run over 50 ms returns the raw text. The choice card, the decision log (`export_listen`) and the evaluation corpus (`speech_corpus`) keep the text from before these rules, so the processed text is not recorded anywhere; it can be recomputed from the recorded text with the same rules.
 
 Rules: a missing required option, a malformed address, an out-of-range value, a duplicate backend id, no backends, or an unknown field all produce a clear error.
 Tuning options that are omitted use the defaults above.

@@ -16,6 +16,12 @@ The contract between the native frontend and the Gateway.
 An empty list means no preference, and the Gateway uses all configured engines. It only takes effect with a multi-engine configuration: the intersection of configuration and preference is taken, keeping the configuration order; if the intersection is empty, the preference is ignored.
 It is ignored with a single-engine configuration. For where the preference comes from and how it is written, see the supplementary section of `docs/decisions/0007-multi-engine-speech.md`.
 
+## Voice in sensitive input fields (`SpeechPressRequest.field_kind`, decision 0037 addendum)
+
+`SpeechPressRequest.field_kind` (field 3, new, optional, `InputFieldKind`) is the kind of the focused input field. Unspecified (0) means the frontend cannot tell, and the press proceeds as before.
+With `SENSITIVE` (passwords and similar) the Gateway refuses the press with `CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED` (12, not retryable) before it captures, records or exports anything; the frontend should not even send it, hands the key back to the application, and tells the user that this input box does not support voice.
+Only fcitx5 can report the field kind today; IBus and TSF send 0.
+
 ## Pinyin backend preference
 
 `PinyinKeyRequest.pinyin_engines` (field 4) and `PinyinResolveRequest.pinyin_engines` (field 6), new and optional, are the pinyin backend ids this composition wants to use (that is, the ids of `pinyin_engines` in `gateway.toml`).

@@ -63,6 +63,17 @@ Entry into any one of these requires the same thing: a gap measured by the repla
 
 **Residual risk:** until they are audited, the IBus and TSF frontends cannot report sensitive input fields, so Chinese words typed in password fields of those two frontends (two or more characters, non-ASCII) may be learned into the lexicon. The learning gates block ASCII and single characters; the file is 0600 and local, and `--lexicon-forget` and `--lexicon-clear` exist. This does not close the gap, it narrows it. Adding type reporting to those two frontends is follow-up work.
 
+### Addendum (2026-12-19): voice is refused in sensitive input fields
+
+The audit above covered pinyin only. Voice never learned the field kind: a segment spoken in a password field was recorded like any other (the decision log, the evaluation corpus, retained audio, and the cloud speech engines all see it), which contradicts "a password field is not recorded". The owner decided: **voice is not supported in sensitive fields; it is refused outright, not recorded less.**
+
+- `SpeechPressRequest.field_kind` (field 3, new, optional, `InputFieldKind`). Unspecified (0) means the frontend cannot tell, and the press proceeds as before.
+- The Gateway refuses a `SENSITIVE` press with `CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED` (12, business error, not retryable) as the first thing `speech::press` does: before any capture, engine press, retention or export, and before the single-engine/multi-engine split, so both paths are covered. A `SpeechRelease` after it gets `NOT_IN_SPEECH`. The error text is fixed and carries nothing from the field.
+- The frontend core does not even ask when its host reports `SENSITIVE`: the voice key goes back to the application, nothing is opened or captured, and holding it shows "此输入框不支持语音" (a tap shows nothing). The same hint is shown when the Gateway returns `SPEECH_NOT_ALLOWED`.
+- fcitx5 reports the field kind through a new trailing callback in `PinshuoHost` (`field_kind`, sharing `fieldKind()` with the pinyin context). **IBus and TSF cannot report it** (same gap as the audit), so the Gateway-side refusal never triggers for them; voice stays allowed there until they can. TSF has no voice.
+- Not covered: `SpeechReopenChoice` carries no field kind, so reopening the previous choice card is guarded only by the frontend (it cannot start capture; it only re-shows the last result in the current field).
+- Verification: Gateway test `press_in_a_sensitive_field_is_refused_and_starts_nothing`, the contract freeze list, the frontend-core tests `sensitive_field_refuses_voice_without_calling_the_gateway` and `gateway_speech_not_allowed_shows_the_field_hint`, and the fcitx5 `shell` scenario `field-kind` (written; it compiles, but the container image could not be built when this was written because the package mirror was down, so it has **not been run**).
+
 ### Safety of replay in `select_on_lanes`
 
 Conclusion (2026-12-14, reached by reading the final code of `select_on_lanes`, `select_injected`, `call_realign`, `sync_needs_reset`, and `clean_dirty` plus the 5.5 integration tests; **verified (code reading plus integration tests)**): **replay is safe; a prefix injected candidate does not have to fall back to "inject only the whole preedit".**
