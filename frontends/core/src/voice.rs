@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pinshuo_chain::lifecycle::{Lifecycle, Outcome, Stage, State};
 use pinshuo_chain::{Chain, Ctx, Hook, Intent, Kind as ChainKind};
 use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use pinshuo_config::suffix_override;
@@ -309,8 +310,12 @@ struct Inner {
     view: VoiceView,
     lease: SessionLease,
 
-    key_down: Cell<bool>,
-    active: Cell<bool>,
+    /// Where the current voice input is (decision 0064). The one record behind "a segment is in progress" ([`Inner::active`]) and "the key is down" ([`Inner::key_down`]): `Some` from the press (or from reopening the
+    /// previous choice card) until the segment ends locally, and `Captured` is the key being down. The frontend learns the Gateway's stages only through messages, so it moves with `Lifecycle::reach`.
+    life: RefCell<Option<Lifecycle>>,
+    /// Where the last voice input stood when it ended locally (for tests and diagnostics). A text that was committed ends at `Committed` with no outcome: the commit ledger has no reader yet (decision 0062), so nothing
+    /// settles or undoes it.
+    last: Cell<Option<State>>,
     /// Whether the overlay has been drawn. After the press it is drawn only after [`VOICE_SHOW_DELAY`]: a release before this is a tap (the right Alt is usually a modifier for menus and key combinations).
     /// Phase events pushed by the Gateway are also gated by it. Also set when a draft appears (someone is really speaking).
     shown: Cell<bool>,
@@ -376,7 +381,7 @@ impl VoiceController {
                 move || {
                     // Cancel on the panel (mouse): same as pressing Esc. Only meaningful while voice is in progress.
                     if let Some(inner) = on_cancel.upgrade() {
-                        if inner.active.get() {
+                        if inner.active() {
                             inner.cancel();
                         }
                     }
@@ -399,8 +404,8 @@ impl VoiceController {
                 session,
                 host,
                 view,
-                key_down: Cell::new(false),
-                active: Cell::new(false),
+                life: RefCell::new(None),
+                last: Cell::new(None),
                 shown: Cell::new(false),
                 fail_down: Cell::new(false),
                 fail_hint: Cell::new(HINT_UNAVAILABLE),
@@ -491,7 +496,17 @@ impl VoiceController {
 
     /// A voice segment is in progress (held, waiting for recognition, or waiting for a result). The same value is mirrored in `GatewaySession::voice_active()`, which pinyin reads.
     pub fn active(&self) -> bool {
-        self.inner.active.get()
+        self.inner.active()
+    }
+
+    /// Where the current voice input is in its lifecycle; None when no voice input is in progress, or it already has an outcome.
+    pub fn stage(&self) -> Option<Stage> {
+        self.inner.stage()
+    }
+
+    /// How the last voice input stood when it ended locally (for tests and diagnostics): an outcome, or `Committed` when its text was inserted (see `Inner::last`).
+    pub fn last_state(&self) -> Option<State> {
+        self.inner.last.get()
     }
 
     /// The helper is showing the voice panel right now, and the preedit has been hidden (for tests and diagnostics).
@@ -526,7 +541,7 @@ impl Inner {
     }
 
     fn pressed(&self) -> bool {
-        if self.key_down.get() {
+        if self.key_down() {
             return true; // auto-repeat: swallowed
         }
         if self.fail_down.get() {
@@ -546,7 +561,7 @@ impl Inner {
         if self.double_tap() && self.reopen_choice() {
             return true;
         }
-        if self.active.get() {
+        if self.active() {
             return true;
         }
         if self.start() {
@@ -577,16 +592,16 @@ impl Inner {
             self.reset_timer();
             return false;
         }
-        if !self.key_down.get() {
+        if !self.key_down() {
             return false;
         }
-        self.key_down.set(false);
+        self.reach(Stage::Recognizing); // the key is up
         self.reset_timer(); // released before the delayed overlay was due: a tap, never drawn
         let held = self.pressed_at.take().map(|at| at.elapsed());
         let spoke = !self.draft.borrow().is_empty() || self.lanes.borrow().iter().any(|lane| !lane.text.is_empty());
         let tap = !spoke && held.is_some_and(|held| held <= TAP_MAX_HOLD);
         self.last_tap.set(if tap { Some(Instant::now()) } else { None });
-        if !self.active.get() || !self.session.is_open() {
+        if !self.active() || !self.session.is_open() {
             return true;
         }
         if self.lane_pending.get() {
@@ -599,6 +614,7 @@ impl Inner {
                 self.session.forget();
             }
             let shown = self.shown.get();
+            self.end_with(Outcome::Failed);
             self.end_local();
             self.end_without_result_shown(shown, HINT_UNAVAILABLE);
             return true;
@@ -618,6 +634,7 @@ impl Inner {
             self.warn(&res);
         }
         self.stop_awaiting_reopen();
+        self.end_with(Outcome::Cancelled);
         self.end_local();
         self.clear_panel(true);
         true
@@ -625,20 +642,20 @@ impl Inner {
 
     fn reset_by_application(&self) {
         self.session.clear_ledger(); // ADR 0062: application reset, whether or not voice is in progress
-        if !self.active.get() || !self.session.is_open() {
+        if !self.active() || !self.session.is_open() {
             return;
         }
         if let Err(res) = self.session.client().speech_cancel(&self.session.id()) {
             self.warn(&res);
         }
+        self.end_with(Outcome::Cancelled);
         self.end_local();
     }
 
     fn shutdown(&self) {
         self.session.clear_ledger(); // ADR 0062: focus out
         self.close_event_stream();
-        self.key_down.set(false);
-        self.set_active(false);
+        self.drop_life();
         self.shown.set(false);
         self.fail_down.set(false);
         self.hint_active.set(false);
@@ -653,9 +670,60 @@ impl Inner {
         self.lease.reset(); // when the last user releases, the session closes here
     }
 
-    fn set_active(&self, active: bool) {
-        self.active.set(active);
-        self.session.set_voice_active(active);
+    /// A voice segment is in progress: from the press until it ends locally. Pinyin reads the same value through `GatewaySession::voice_active`.
+    fn active(&self) -> bool {
+        self.life.borrow().is_some()
+    }
+
+    /// The voice key is down and nothing has been released yet.
+    fn key_down(&self) -> bool {
+        self.stage() == Some(Stage::Captured)
+    }
+
+    fn stage(&self) -> Option<Stage> {
+        self.life.borrow().as_ref().and_then(Lifecycle::stage)
+    }
+
+    /// A new voice input starts with `life`.
+    fn begin(&self, life: Lifecycle) {
+        *self.life.borrow_mut() = Some(life);
+        self.session.set_voice_active(true);
+    }
+
+    /// Moves the current voice input forward to `stage` (through the stages the Gateway passed on its own). Nothing in progress is not a move. A move the table forbids changes nothing and is logged by name, never text.
+    fn reach(&self, stage: Stage) {
+        let rejected = match self.life.borrow_mut().as_mut() {
+            Some(life) => life.reach(stage).err(),
+            None => None,
+        };
+        if let Some(rejected) = rejected {
+            self.host.log_warn(&format!("pinshuo: utterance lifecycle: rejected move {:?} -> {:?}", rejected.from, rejected.to));
+        }
+    }
+
+    /// Ends the current voice input with `outcome`, if the table allows it from where it is. Late messages race with local actions (Esc after the text went in, an error after the result), so a refusal is not an error.
+    fn end_with(&self, outcome: Outcome) {
+        if let Some(life) = self.life.borrow_mut().as_mut() {
+            if life.stage().is_some_and(|stage| stage.can_end_with(outcome)) {
+                let _ = life.finish(outcome);
+            }
+        }
+    }
+
+    /// The local record of the voice input is over: it leaves `last`, and `active` turns false. Whatever is still in flight is `Lost` (focus left, the stream ended, the Gateway ended it).
+    fn drop_life(&self) {
+        let Some(mut life) = self.life.borrow_mut().take() else { return };
+        if life.stage().is_some_and(|stage| stage != Stage::Committed) {
+            self.end_taken(&mut life, Outcome::Lost);
+        }
+        self.last.set(Some(life.state()));
+        self.session.set_voice_active(false);
+    }
+
+    fn end_taken(&self, life: &mut Lifecycle, outcome: Outcome) {
+        if life.stage().is_some_and(|stage| stage.can_end_with(outcome)) {
+            let _ = life.finish(outcome);
+        }
     }
 
     fn reset_timer(&self) {
@@ -715,9 +783,8 @@ impl Inner {
             }
             return false;
         }
-        self.key_down.set(true);
+        self.begin(Lifecycle::new(""));
         self.pressed_at.set(Some(Instant::now()));
-        self.set_active(true);
         self.shown.set(false);
         self.stop_awaiting_reopen();
         self.draft.borrow_mut().clear();
@@ -725,7 +792,7 @@ impl Inner {
         let weak = self.weak.clone();
         self.schedule_timer(Box::new(move || {
             let Some(inner) = weak.upgrade() else { return };
-            if !inner.active.get() || !inner.key_down.get() || inner.pinyin_composing() {
+            if !inner.active() || !inner.key_down() || inner.pinyin_composing() {
                 return;
             }
             inner.shown.set(true);
@@ -764,7 +831,7 @@ impl Inner {
         // The segment started by the tap has already ended on the Gateway: clear the local remainder too, then wait for the choice card. The key is not held, so the "held" flag is released (see `handle_choice`).
         self.end_local();
         self.hint_active.set(false);
-        self.set_active(true);
+        self.begin(Lifecycle::reopened("")); // the card is open again: a new lifecycle that starts at Selecting
         self.awaiting_reopen.set(true);
         let weak = self.weak.clone();
         let timer = self.host.start_timer(
@@ -873,14 +940,12 @@ impl Inner {
             }
             Event::SpeechPhase(phase) => match SpeechPhase::try_from(*phase) {
                 Ok(SpeechPhase::Listening) => {
-                    self.set_active(true);
                     // Whether the overlay is drawn is decided by the delay timer: on a tap this event must not make it flash.
                     if !self.pinyin_composing() && self.shown.get() {
                         self.render_ui(true, false);
                     }
                 }
                 Ok(SpeechPhase::Recognizing) => {
-                    self.set_active(true);
                     if !self.pinyin_composing() && self.shown.get() {
                         self.render_ui(false, true);
                     }
@@ -895,16 +960,16 @@ impl Inner {
                 _ => {}
             },
             Event::Draft(draft) => {
-                if self.active.get() && !self.pinyin_composing() {
+                if self.active() && !self.pinyin_composing() {
                     *self.draft.borrow_mut() = draft.text.clone();
                     self.shown.set(true); // someone is really speaking; no longer wait for the delay
                     self.reset_timer();
-                    self.render_ui(false, !self.key_down.get());
+                    self.render_ui(false, !self.key_down());
                 }
             }
             Event::SpeechLevel(level) => {
                 // Update the volume bar only while held and the overlay is drawn; if there are no such events (the backend cannot provide them) it stays at 0.
-                if self.active.get() && self.key_down.get() && self.shown.get() && !self.pinyin_composing() {
+                if self.active() && self.key_down() && self.shown.get() && !self.pinyin_composing() {
                     self.level.set(level.level);
                     self.view.set_level(level.level);
                 }
@@ -916,19 +981,25 @@ impl Inner {
                     self.hint_active.set(false);
                     self.view.finish(&last_draft, &result.text);
                 }
-                if !result.text.is_empty() {
+                if result.text.is_empty() {
+                    self.end_with(Outcome::Missed); // nothing to insert
+                } else {
                     // The frontend segment of the inline chain (ADR 0064): the voice suffix is its last hook. The ledger records the text as committed, suffix included (ADR 0062).
+                    self.reach(Stage::Finalizing);
                     let text = self.finish_text(&result.text);
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
+                    self.reach(Stage::Committed);
                 }
             }
             Event::NoSpeech(_) => {
+                self.end_with(Outcome::Missed);
                 self.draft.borrow_mut().clear();
                 self.clear_choice();
                 self.end_without_result_shown(self.shown.get(), HINT_NO_SPEECH);
             }
             Event::SpeechError(error) => {
                 self.host.log_warn(&format!("pinshuo: speech error code {}", error.code));
+                self.end_with(Outcome::Failed);
                 self.draft.borrow_mut().clear();
                 self.clear_choice();
                 if error.code == ClientErrorCode::UnknownSession as i32 {
@@ -957,7 +1028,7 @@ impl Inner {
             self.host.log_warn("pinshuo: SessionEvents ended abnormally");
         }
         self.close_event_stream();
-        if self.active.get() {
+        if self.active() {
             let shown = self.shown.get();
             self.end_local();
             self.end_without_result_shown(shown, HINT_UNAVAILABLE);
@@ -1008,8 +1079,7 @@ impl Inner {
 
     fn end_local(&self) {
         self.lane_pending.set(false);
-        self.key_down.set(false);
-        self.set_active(false);
+        self.drop_life();
         self.shown.set(false);
         self.draft.borrow_mut().clear();
         self.level.set(0.0);
@@ -1019,7 +1089,7 @@ impl Inner {
 
     fn handle_lanes(&self, lanes: &SpeechLanes) {
         // Once the choice card is open, the lanes are settled and later lane snapshots no longer change the screen; lane snapshots arriving outside voice (late ones) are also ignored.
-        if !self.active.get() || self.choice.borrow().is_some() {
+        if !self.active() || self.choice.borrow().is_some() {
             return;
         }
         *self.lanes.borrow_mut() = lanes.lanes.clone();
@@ -1029,11 +1099,11 @@ impl Inner {
         }
         self.shown.set(true); // someone is really speaking (a lane has text or the state changed); no longer wait for the delay
         self.reset_timer();
-        self.render_ui(self.key_down.get(), !self.key_down.get());
+        self.render_ui(self.key_down(), !self.key_down());
     }
 
     fn handle_choice(&self, choice: &SpeechChoice) {
-        if !self.active.get() || choice.items.is_empty() {
+        if !self.active() || choice.items.is_empty() {
             return;
         }
         // Each appearance increments the number; smaller means an old choice and is ignored. For the same number, only updates to a choice that is still open and not yet confirmed are accepted (pushes of highlight and countdown).
@@ -1051,7 +1121,7 @@ impl Inner {
         self.choice_pending.set(false);
         // The choice may appear while the voice key is still held (the Gateway pushes it after all lanes end). From then on the keyboard belongs to the choice card, and the voice key's release is no longer delivered to
         // pressed/released, so the "held" flag is cleared here: otherwise the next press would be taken as auto-repeat.
-        self.key_down.set(false);
+        self.reach(Stage::Selecting);
         self.shown.set(true);
         self.reset_timer();
         if !self.pinyin_composing() {
@@ -1097,7 +1167,7 @@ impl Inner {
     }
 
     fn pick_lane(&self, index: u32) {
-        if !self.active.get() || self.choice.borrow().is_some() || self.lane_pending.get() {
+        if !self.active() || self.choice.borrow().is_some() || self.lane_pending.get() {
             return;
         }
         let engine_id = match self.lanes.borrow().get(index as usize) {
@@ -1194,11 +1264,11 @@ impl Inner {
                     return;
                 }
                 // During this time the user has started pinyin or new voice; the panel now belongs to them, so here only the flag is cleared.
-                let owns_panel = !inner.pinyin_composing() && !inner.active.get();
+                let owns_panel = !inner.pinyin_composing() && !inner.active();
                 inner.hint_active.set(false);
                 if owns_panel {
                     inner.view.clear(false);
-                } else if !inner.active.get() {
+                } else if !inner.active() {
                     inner.view.dismiss(); // pinyin took over: only dismiss the hint in the helper
                 }
             }),

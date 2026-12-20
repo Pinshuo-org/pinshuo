@@ -44,6 +44,7 @@ pub fn to_service_overview(status: &StatusOverview) -> ServiceOverview {
         backends: status.backends.clone(),
         detail: String::new(),
         export: status.export.clone(),
+        lifecycle_hooks: status.lifecycle_hooks.clone(),
     }
 }
 
@@ -186,6 +187,7 @@ impl Worker {
             capabilities: response.capabilities,
             backends: response.backends,
             export: None, // GetCapabilities carries no export status; only WatchStatus does
+            lifecycle_hooks: None,
         };
         self.notify(to_service_overview(&status));
     }
@@ -206,6 +208,7 @@ mod tests {
                 BackendStatus { backend_id: "funasr".into(), ..Default::default() },
             ],
             export: None,
+            lifecycle_hooks: None,
         };
         let overview = to_service_overview(&status);
         assert_eq!(overview.gateway, GatewayLink::Connected as i32);
@@ -217,9 +220,17 @@ mod tests {
     #[test]
     fn the_export_section_is_passed_through_and_absent_stays_absent() {
         let export = ExportStatus { buffered_events: 7, capacity_events: 5000, dropped_total: 2, collector_active: true, ..Default::default() };
-        let status = StatusOverview { export: Some(export.clone()), ..Default::default() };
+        let hooks = pinshuo_proto::client::LifecycleHooksStatus {
+            export_configured: true,
+            voice_postprocess_enabled: true,
+            settings_dir_configured: true,
+            ..Default::default()
+        };
+        let status = StatusOverview { export: Some(export.clone()), lifecycle_hooks: Some(hooks.clone()), ..Default::default() };
         assert_eq!(to_service_overview(&status).export, Some(export));
+        assert_eq!(to_service_overview(&status).lifecycle_hooks, Some(hooks));
         assert_eq!(to_service_overview(&StatusOverview::default()).export, None);
+        assert_eq!(to_service_overview(&StatusOverview::default()).lifecycle_hooks, None);
     }
 
     #[test]
