@@ -9,16 +9,16 @@ The method is reproducible with `tools/double-pinyin-eval/`; see its `README.md`
 
 | Item | Value |
 | --- | --- |
-| Engine | `backends/wanxiang` image `localhost/pinshuo-backend-wanxiang:local`, librime 1.16.1 (reported in the software annotations) |
+| Engine | `backends/wanxiang`, librime 1.16.1 (reported in the software annotations). P0 used the owner's image `localhost/pinshuo-backend-wanxiang:local`. Section 6 used two builds: `before` from the committed code (`6e6a1a8`) and `fix` from the worktree after the replay change |
 | Double backend | schema `double_pinyin_flypy`, engine id `wanxiang-flypy`, data version reported `1 / 2026-01-26` |
 | Full backend | schema `rime_ice`, engine id `wanxiang-full`, data version reported `2026-03-08 / 2026-01-26` |
 | Data | upstream rime-ice, commit `a324536f` (2026-12-14), copied by `prepare_data.py` (37 files, about 50 MB). Only files reached from the two schemas are copied |
-| Containers | two, `pinshuo-wt-doublepy-flypy` and `pinshuo-wt-doublepy-full`, `--network=none`, a fresh user directory, 1.5 GB memory cap. Removed after the run |
+| Containers | two per run, `--network=none`, a fresh user directory, 1.5 GB memory cap, removed after the run. P0: `pinshuo-wt-doublepy-{flypy,full}`. Section 6: `pinshuo-wt-wxreplay-{before,fix}-{flypy,full}` |
 | Client | `engine_client.py` over the unix socket, the engine contract as-is |
 
 **Why upstream data and not the owner's Wanxiang directory.** The owner's `default.yaml` is Wanxiang's and has no `punctuator` entry. The flypy schema depends on `default:/punctuator/full_shape`, so librime fails to build the schema with that file. The upstream rime-ice `default.yaml` has it. The owner's `double_pinyin_flypy` and `rime_ice` schema files were compared by checksum against upstream and are identical; nothing else in the owner's directory was read (see the README for the privacy rules).
 
-**Known problem with the readiness check.** While the flypy schema was failing to build, the backend still logged `万象引擎就绪` (ready). The eval's readiness check looks for that line, so it does not prove the schema loaded. The keys returned `UNHANDLED` until the schema-list fix was made. This is a health-reporting finding for the backend, not part of the double-pinyin design.
+**Readiness check (corrected 2026-12-19).** The P0 note said that while the flypy schema failed to build, the backend logged `万象引擎就绪` (ready), and that the keys returned `UNHANDLED`. Re-checked in a probe: `deploy_schema` and `select_schema` return 1 (success) even when librime logs `error building config` for the missing `punctuator`, and the scheme still composes and commits. So the failure is only in librime's log. The `UNHANDLED` result was not reproduced, and the current code logs `Wanxiang engine ready` (English); the Chinese line in the P0 note does not match it. The eval's readiness grep (`就绪`) was stale, and it is now `engine ready`. The backend now runs a canary before ready (section 6 and `backends/wanxiang/README.md`). The P0 run's `UNHANDLED` statement stays unverified.
 
 ## 1. Preedit and what `consumed` counts
 
@@ -98,23 +98,29 @@ The preedit shows the complete syllables followed by the half-typed letter (for 
 
 **Noise.** `ascii_noise_cases_in_top5` (counted by `run_eval.py`): double 4, full 10.
 
-## 6. Partial selection (blocker)
+## 6. Partial selection (blocker, fixed in the backend)
 
-Selecting the first chunk of a composition (one character, then the rest of the composition stays in the pre-edit), over 45 sentences:
+Selecting the first chunk of a composition (one character, then the rest of the composition stays in the pre-edit), over 45 sentences. "Before" is the build from the committed code; "fix" is the build with the keystroke replay and its final cut search. Full pinyin uses the same letter replay in both builds.
 
-| | Commit ok | Remainder preedit ok | Remainder top-1 ok | Remainder top-5 ok |
-| --- | ---: | ---: | ---: | ---: |
-| Double (flypy) | 45/45 | **0/45** | **0/45** | **0/45** |
-| Full | 45/45 | 45/45 | 20/45 | 20/45 |
+| | Build | Commit ok | Remainder preedit ok | Remainder top-1 ok | Remainder top-5 ok |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Double (flypy) | before | 45/45 | **0/45** | **0/45** | **0/45** |
+| Double (flypy) | fix | 45/45 | **45/45** | 20/45 | 20/45 |
+| Full | before | 45/45 | 45/45 | 20/45 | 20/45 |
+| Full | fix | 45/45 | 45/45 | 20/45 | 20/45 |
 
-The full-pinyin remainder top-1 check is a weak check: 20/45 is not a claim about how good full pinyin is after a partial selection. The point is the double column.
+The P0 run (owner's image) also gave 0/45 for double. A fix run before the final one gave 44/45 remainder pre-edits: case `s043` (seven syllables, first syllable `a`, typed `aa`) took the first cut, which left `ayi…` instead of `yi…`. The final build tries every cut that shows the consumed letters, so it passes all 45. The other sections of `summary.json` (key table, half-typed, apostrophe, zero-initial, accuracy, latency aside) are identical between the two builds.
 
-**Mechanism.** The backend's partial-selection path (`backends/wanxiang/src/engine.rs:284-299`) takes the remainder from the **expanded** preedit (`split_confirmed`, `:496`) and replays each character with `process_key`. The replayed letters are read as double-pinyin keys, not as syllables. Example, case `s001` (corpus sentence `我们明天去图书馆学习`, 10 syllables, after the first character `我` is selected):
+The full-pinyin remainder top-1 check is a weak check: 20/45 is not a claim about how good full pinyin is after a partial selection. The point is the double column. Double's remainder top-1 now equals full's (20/45), which is a claim about the replay, not about ranking.
+
+**Mechanism, before the fix.** The partial-selection branch of the backend (`backends/wanxiang/src/engine.rs`, HEAD `6e6a1a8`, around lines 290 to 300) took the remainder from the **expanded** preedit (`split_confirmed`) and replayed each character with `process_key`. The replayed letters were read as double-pinyin keys, not as syllables. Example, case `s001` (corpus sentence `我们明天去图书馆学习`, 10 syllables, after the first character `我` is selected):
 
 - expected remainder preedit: `men'ming'tian'qu'tu'shu'guan'xue'xi`
-- actual remainder preedit: `me'nianingtianqutushuguanxuexi`
+- actual remainder preedit (before): `me'nianingtianqutushuguanxuexi`
 
-So the composition continues with garbage after the first selection, in the double path only. This blocks partial selection for double pinyin: ADR 0063 cannot move to Accepted until the replay is keystroke-based and path-aware (see the ADR).
+**Mechanism, now.** Keystroke replay for `double_pinyin_*` (`ReplayMode::for_schema` in `engine.rs`); letter replay, unchanged, for every other scheme. librime keeps the raw input after a partial selection (`get_input`), including the keys the chosen text used: the pre-edit is `你好ma` and the raw input is `nihcma`. The replay takes each prefix of the raw input whose expanded letters equal the letters the selection consumed (the letters before, minus the remainder), in order. For each, it types the keys after the prefix into a clean composition and keeps the first one whose pre-edit shows exactly the remainder. This is needed because one syllable can be typed two ways (flypy `aa` and `a` both show `a`), so the first prefix that matches the letters is not always the right cut. If no cut rebuilds the remainder, the chosen text stays committed and the remainder is dropped, with a fixed log message.
+
+This is not a protocol change: `consumed_lens` stays empty (section 1), and D3 in `docs/testing/pinyin-input-requirements.md` is still open.
 
 ## 7. Latency per key
 
@@ -131,6 +137,7 @@ The maximums are single outliers (the first call and the container's startup wer
 
 - **Literal full spellings in the double scheme.** Typing the full spelling `nihao` gives preedit `ni'ha'o` and top candidate `你哈哦`. This was seen in an exploratory probe, not in `summary.json`. The double scheme's keys are the only input it is designed for.
 - **Derived keys match the preedit with two exceptions** (section 1). Nothing else in the keystroke table disagreed.
+- **Not in the eval's count (checked 2026-12-19, P1).** `ng` and `lo` are dictionary syllables that no keys type as themselves: their keys show `neng` and `luo`. The eval compares keys with their own display, so these pass that check. The crate test lists them (`crates/pinshuo-scheme/tests/fixture.rs`).
 - **Partial selection with the full-pinyin path** works at the commit level and keeps the remainder preedit.
 
 ## Limits
@@ -139,6 +146,7 @@ The maximums are single outliers (the first call and the container's startup wer
 - One scheme. The other six Wanxiang double-pinyin schemes were not measured.
 - Upstream rime-ice data at one commit, not the owner's Wanxiang directory. Dictionary and schema versions can change the numbers.
 - Latency on one machine, two runs.
+- Section 6 used a build of the worktree at the time of the change. The first fix build failed one case (`s043`); the reported numbers are from the final build, which passes all 45.
 - No frontend, Gateway or probe was run. The probe's P3 check (preedit equals typed letters) was not run against this backend; the eval shows the preedit is expanded, so it would fail for double input.
 - The `consumed` finding is from the backend's code (`consumed_lens` is never filled) and from the empty field in every response measured.
 

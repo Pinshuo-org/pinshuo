@@ -20,6 +20,7 @@
 
 use std::borrow::Cow;
 
+use crate::keys::KeyScheme;
 use crate::syllables;
 
 /// Segment id: unique within one composition, never reused.
@@ -54,7 +55,7 @@ impl Resolution {
     /// Fallback inference: when the backend did not report consumed letter counts, the Gateway treats every candidate as the whole segment. If the letters split cleanly into `m` syllables (no half-typed tail),
     /// and the candidates are all Chinese characters with only `n < m` of them, it cannot spell out all the letters (one character per syllable, and `m` is the minimum syllable count),
     /// so its consumption is computed from the first `n` syllables, and when selected the remaining letters become a new segment (decision 0047). Ones containing English, punctuation, or longer words (prediction) are left alone.
-    fn normalize(&mut self, letters: &str) {
+    fn normalize(&mut self, letters: &str, keys: KeyScheme) {
         let total = letters.len();
         let whole = u32::try_from(total).unwrap_or(u32::MAX);
         if self.consumed.len() != self.texts.len() {
@@ -65,7 +66,7 @@ impl Resolution {
                 *c = whole;
             }
         }
-        let split = syllables::split(letters);
+        let split = keys.split(letters);
         if split.syllables.is_empty() || !split.tail.is_empty() {
             return;
         }
@@ -446,6 +447,8 @@ pub struct SegmentedComposition {
     refine: Option<Refine>,
     /// Segments that have been committed since the last [`take_reports`](Self::take_reports) (decision 0054).
     reports: Vec<SegmentReport>,
+    /// The keys the letters are typed with (ADR 0063). Full pinyin unless the composition was started with another scheme.
+    keys: KeyScheme,
 }
 
 impl SegmentedComposition {
@@ -453,6 +456,14 @@ impl SegmentedComposition {
         Self {
             next_id: 1,
             ..Self::default()
+        }
+    }
+
+    /// A composition whose letters are keystrokes of `keys` (ADR 0063). [`KeyScheme::Full`] is the same as [`new`](Self::new).
+    pub fn with_keys(keys: KeyScheme) -> Self {
+        Self {
+            keys,
+            ..Self::new()
         }
     }
 
@@ -982,7 +993,7 @@ impl SegmentedComposition {
             None
         };
         let mut resolution = resolution;
-        resolution.normalize(&segment.letters);
+        resolution.normalize(&segment.letters, self.keys);
         match pinned {
             Some((text, used)) => {
                 let found = resolution
@@ -1103,7 +1114,7 @@ impl SegmentedComposition {
         effects
             .iter()
             .find(|e| matches!(e, Effect::Resolve { id, .. } if *id == mid.id))?;
-        let split = syllables::split(&mid.letters);
+        let split = self.keys.split(&mid.letters);
         if split.syllables.is_empty() || !split.tail.is_empty() {
             return None;
         }
@@ -1194,7 +1205,7 @@ impl SegmentedComposition {
                 continue;
             };
             if !middle.is_empty()
-                && syllables::align(&letters, middle).is_some()
+                && self.keys.align(&letters, middle).is_some()
                 && !middles.iter().any(|m| m == middle)
             {
                 middles.push(middle.to_owned());
@@ -1219,7 +1230,7 @@ impl SegmentedComposition {
         if segment.is_partial() {
             return None;
         }
-        let chunks = syllables::align(&segment.letters, segment.text()?)?;
+        let chunks = self.keys.align(&segment.letters, segment.text()?)?;
         (chunks.len() >= 2).then_some(chunks)
     }
 
@@ -1334,7 +1345,7 @@ impl SegmentedComposition {
                 }
                 None => {
                     let text = if self.auto_chunk && (focused || segment.text().is_none()) {
-                        spaced(&segment.letters)
+                        self.keys.spaced(&segment.letters)
                     } else {
                         segment.display().into_owned()
                     };
@@ -1409,20 +1420,6 @@ impl SegmentedComposition {
             candidates,
         }
     }
-}
-
-/// Letters are separated by spaces per syllable (`nihao` becomes `ni hao`), and an unfinished tail is attached at the end.
-fn spaced(letters: &str) -> String {
-    let split = syllables::split(letters);
-    let mut parts: Vec<&str> = split
-        .syllables
-        .iter()
-        .map(|r| &letters[r.clone()])
-        .collect();
-    if !split.tail.is_empty() {
-        parts.push(&letters[split.tail.clone()]);
-    }
-    parts.join(" ")
 }
 
 #[cfg(test)]
@@ -2738,5 +2735,154 @@ mod tests {
             assert!(c.resolved(id, revision, Resolution { snapshot: 1, texts, ..Default::default() }));
             assert!(!c.segments()[0].is_partial(), "{letters}");
         }
+    }
+
+    // Double pinyin (ADR 0063, P1 step 2): the same chunker with flypy keys. The candidate of the sentence comes from a fake
+    // engine that knows its full pinyin; other letters are looked up as the full pinyin they stand for.
+
+    const SENTENCE_PINYIN: &str = "womenmingtianqutushuguanxuexi";
+    const SENTENCE: &str = "我们明天去图书馆学习";
+
+    /// The full-pinyin letters a keystroke sequence stands for: the pinyin of its complete syllables, joined.
+    fn expand(scheme: &pinshuo_scheme::Scheme, keys: &str) -> String {
+        pinshuo_scheme::parse(scheme, keys)
+            .into_iter()
+            .filter_map(|piece| match piece {
+                pinshuo_scheme::Piece::Syllable { pinyin, .. } => Some(pinyin),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answers every queued request. With `scheme`, the letters are keystrokes of it. Returns how many were adopted.
+    fn answer_expanded(
+        c: &mut SegmentedComposition,
+        p: &mut Pending,
+        scheme: Option<pinshuo_scheme::Scheme>,
+    ) -> usize {
+        let mut used = 0;
+        for (id, revision, letters) in std::mem::take(&mut p.0) {
+            let pinyin = match &scheme {
+                None => letters.clone(),
+                Some(s) => expand(s, &letters),
+            };
+            let texts = if pinyin == SENTENCE_PINYIN {
+                vec![SENTENCE.to_owned()]
+            } else {
+                lookup(&pinyin)
+            };
+            if c.resolved(
+                id,
+                revision,
+                Resolution {
+                    snapshot: 1,
+                    texts,
+                    ..Default::default()
+                },
+            ) {
+                used += 1;
+            }
+        }
+        used
+    }
+
+    /// Flypy keys of the sentence, one run of keys per syllable (from the generated table).
+    fn sentence_keys() -> String {
+        [
+            "wo", "men", "ming", "tian", "qu", "tu", "shu", "guan", "xue", "xi",
+        ]
+        .iter()
+        .map(|s| {
+            pinshuo_scheme::FLYPY
+                .keys_of(s)
+                .expect("flypy types every syllable")
+        })
+        .collect()
+    }
+
+    #[test]
+    fn flypy_keys_chunk_the_sentence_into_the_same_characters_as_full_pinyin() {
+        let mut full = SegmentedComposition::new();
+        full.set_auto_chunk(true);
+        let mut p = Pending::default();
+        type_str(&mut full, &mut p, SENTENCE_PINYIN);
+        assert_eq!(answer_expanded(&mut full, &mut p, None), 1);
+
+        let mut keys = SegmentedComposition::with_keys(KeyScheme::Double(pinshuo_scheme::FLYPY));
+        keys.set_auto_chunk(true);
+        let mut q = Pending::default();
+        type_str(&mut keys, &mut q, &sentence_keys());
+        assert_eq!(
+            answer_expanded(&mut keys, &mut q, Some(pinshuo_scheme::FLYPY)),
+            1
+        );
+
+        let full_chips = chips(&full);
+        assert_eq!(
+            full_chips.len(),
+            10,
+            "one chip per character of an aligned sentence"
+        );
+        assert_eq!(chips(&keys), full_chips);
+        assert_eq!(keys.view().chips.len(), 10);
+    }
+
+    #[test]
+    fn backspace_removes_one_key_and_the_segment_shows_the_rest_spaced() {
+        let mut c = SegmentedComposition::with_keys(KeyScheme::Double(pinshuo_scheme::FLYPY));
+        c.set_auto_chunk(true);
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "nihc");
+        assert_eq!(
+            answer_expanded(&mut c, &mut p, Some(pinshuo_scheme::FLYPY)),
+            1
+        );
+        assert_eq!(
+            chips(&c).len(),
+            2,
+            "你好 is two characters on two syllables"
+        );
+
+        let rest = p.take(c.backspace());
+        assert!(rest.is_empty());
+        assert_eq!(
+            c.segments()[0].letters(),
+            "nih",
+            "one key, not one syllable"
+        );
+        assert_eq!(
+            chips(&c)[0].0,
+            "ni h",
+            "pending: the complete syllable and the half-typed key"
+        );
+    }
+
+    #[test]
+    fn a_half_typed_last_syllable_keeps_the_segment_as_one_block() {
+        let mut c = SegmentedComposition::with_keys(KeyScheme::Double(pinshuo_scheme::FLYPY));
+        c.set_auto_chunk(true);
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "nihch");
+        // `ni`, `hc` and a half-typed `h`: the letters do not align with the two characters, so there is no per-character chip.
+        assert_eq!(
+            answer_expanded(&mut c, &mut p, Some(pinshuo_scheme::FLYPY)),
+            1
+        );
+        assert_eq!(c.segments()[0].letters(), "nihch");
+        assert_eq!(chips(&c).len(), 1);
+    }
+
+    #[test]
+    fn ctrl_arrow_segment_jumps_work_on_double_pinyin_segments() {
+        let mut c = SegmentedComposition::with_keys(KeyScheme::Double(pinshuo_scheme::FLYPY));
+        c.set_auto_chunk(true);
+        let mut p = Pending::default();
+        type_str(&mut c, &mut p, "nihc nihc");
+        assert_eq!(c.segments().len(), 2);
+        assert_eq!(c.cursor().segment, 1);
+        assert!(c.prev_segment());
+        assert_eq!(c.cursor().segment, 0);
+        assert!(c.next_segment());
+        assert_eq!(c.cursor().segment, 1);
     }
 }

@@ -1043,6 +1043,7 @@ dependencies = [
  "libc",
  "pinshuo-config",
  "pinshuo-proto",
+ "pinshuo-scheme",
  "pinshuo-symbols",
  "tempfile",
  "tokio",
@@ -1177,6 +1178,10 @@ dependencies = [
  "pinshuo-proto",
  "tempfile",
 ]
+
+[[package]]
+name = "pinshuo-scheme"
+version = "0.1.0"
 
 [[package]]
 name = "pinshuo-symbols"

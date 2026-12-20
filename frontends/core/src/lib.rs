@@ -27,6 +27,7 @@ pub mod config_files;
 pub mod connection;
 pub mod host;
 pub mod input_context;
+pub mod keys;
 pub mod pinyin;
 pub mod pinyin_engines;
 pub mod pinyin_input;

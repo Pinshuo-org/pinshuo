@@ -25,6 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::keys::KeyScheme;
 use crate::pinyin::PinyinHost;
 use crate::segments::{
     CommitPolicy, Effect, Resolution, SegmentId, SegmentReport, SegmentState, SegmentedComposition, SegmentedView,
@@ -73,10 +74,19 @@ pub struct SegmentedInput {
 
 impl SegmentedInput {
     pub fn new(host: Rc<dyn PinyinHost>, resolver: Rc<dyn SegmentResolver>) -> Self {
+        Self::with_keys(host, resolver, KeyScheme::Full)
+    }
+
+    /// Panel input whose letters are typed with `keys` (ADR 0063). [`KeyScheme::Full`] is [`new`](Self::new).
+    pub fn with_keys(
+        host: Rc<dyn PinyinHost>,
+        resolver: Rc<dyn SegmentResolver>,
+        keys: KeyScheme,
+    ) -> Self {
         Self {
             host,
             resolver,
-            composition: RefCell::new(SegmentedComposition::new()),
+            composition: RefCell::new(SegmentedComposition::with_keys(keys)),
             policy: Cell::new(CommitPolicy::Manual),
             held_page: RefCell::new(None),
             commit_when_ready: Cell::new(false),

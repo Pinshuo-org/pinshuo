@@ -4,6 +4,14 @@ Research date: 2026-12-19. Status: research note, not a decision. Nothing here i
 
 **Updated 2026-12-19** after the P0 evaluation and code checks. Each change is marked *Corrected* or *Verified*. Unmarked statements are as first written and were not re-checked. Measurements are in `docs/research/double-pinyin-eval.md`.
 
+**Corrections on the P1 check (2026-12-19).** Checked against the rime-ice schema at the eval's commit `a324536f` and the four `cn_dicts` files, through `tools/double-pinyin-eval/gen_scheme_fixture.py`:
+
+- *Corrected:* section 3 says the algebra is at flypy lines 173-200. In the rime-ice file at `a324536f` the speller algebra starts at line 340, and `preedit_format` is at line 175. The 173-200 range was for the Wanxiang copy, which was not read.
+- *Verified:* the delimiter `" '"` is at line 339 (section 4 left this open).
+- *Corrected:* section 4 says `syllables.rs` is a 419-syllable splitter. The table in the file has 438 entries. ADR 0046 also says 419. The 419 figure belongs to the flypy schema's dictionary inventory, which is a different list.
+- *Missing:* the codes are not all two keys. `m` and `n` are one key, and `hng` is three keys. The scheme crate handles them.
+- *Missing:* `ng` and `lo` cannot be typed as themselves: their keys show `neng` and `luo`. The eval's "417 of 419" counts keys against their display, so these two were not counted as failures.
+
 **Provenance.** This note is the final report of a read-only agent session, lightly edited. The session could read files but could not run anything (the shell was refused), so every statement about runtime behaviour is "not verified", and code citations were not all re-checked by a second reader. Treat file and line references as pointers to verify before relying on them. No user data (history, collector events, retained audio, the personal lexicon) was read.
 
 **Method and limits.** Nothing was edited, committed or pushed. The shell tool was refused in this session, so I could not run `git log` or any tests. Findings come from reading files and searching them. I checked the sub-agents' key claims against the files. In the Wanxiang data directory I read only the `double_pinyin*.schema.yaml` files and the directory listing (which showed file names, including userdb file names). I opened no userdb, history, collector, audio or records data. Claims marked "not verified" were not checked at runtime.
