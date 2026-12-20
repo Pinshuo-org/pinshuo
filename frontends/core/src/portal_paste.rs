@@ -34,6 +34,8 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long [`press_paste`] waits for the person to let go of the modifiers of the trigger.
 pub const MODIFIER_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long [`press_paste`] waits for a saved restore token to reconnect without a dialog (measured ~0.1 s on KDE).
+pub const RESTORE_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long [`press_paste`] waits for the worker to press the keys.
 pub const PRESS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -113,27 +115,56 @@ pub fn state() -> State {
 
 /// Presses Ctrl+V if a keyboard grant is held. Returns whether the keys were pressed.
 ///
-/// With no grant yet this starts the worker (which opens the dialog) and returns `false`, so the caller shows the notice. Blocks at most [`PRESS_TIMEOUT`].
+/// With no grant yet this starts the worker. When a saved restore token exists, waits up to [`RESTORE_CONNECT_TIMEOUT`] for a silent reconnect and presses Ctrl+V on the first call too;
+/// otherwise (or if the reconnect times out because a dialog opened) returns `false` so the caller shows the notice. Blocks at most [`RESTORE_CONNECT_TIMEOUT`] + [`MODIFIER_TIMEOUT`] + [`PRESS_TIMEOUT`].
 pub fn press_paste() -> bool {
     if disabled_by_env() {
         return false;
     }
     let h = handle();
     match state_of(h.state.load(Ordering::SeqCst)) {
-        State::Unavailable | State::Connecting => false,
+        State::Unavailable => false,
         State::Idle => {
             start_worker(h);
-            false
-        }
-        State::Ready => {
-            if !crate::image_paste::modifiers().wait_released(MODIFIER_TIMEOUT) {
-                return false;
+            if has_restore_token() && wait_ready(&h.state, RESTORE_CONNECT_TIMEOUT) {
+                send_press(h)
+            } else {
+                false
             }
-            let (reply, answer) = channel();
-            let sent = h.inbox.lock().ok().and_then(|inbox| inbox.as_ref().map(|tx| tx.send(reply).is_ok())).unwrap_or(false);
-            sent && answer.recv_timeout(PRESS_TIMEOUT).unwrap_or(false)
+        }
+        State::Connecting => {
+            if has_restore_token() && wait_ready(&h.state, RESTORE_CONNECT_TIMEOUT) {
+                send_press(h)
+            } else {
+                false
+            }
+        }
+        State::Ready => send_press(h),
+    }
+}
+
+fn has_restore_token() -> bool {
+    token_path().and_then(|path| read_token(&path)).is_some()
+}
+
+fn wait_ready(state: &AtomicU8, timeout: Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        match state_of(state.load(Ordering::SeqCst)) {
+            State::Ready => return true,
+            State::Connecting if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(15)),
+            _ => return false,
         }
     }
+}
+
+fn send_press(h: &'static Handle) -> bool {
+    if !crate::image_paste::modifiers().wait_released(MODIFIER_TIMEOUT) {
+        return false;
+    }
+    let (reply, answer) = channel();
+    let sent = h.inbox.lock().ok().and_then(|inbox| inbox.as_ref().map(|tx| tx.send(reply).is_ok())).unwrap_or(false);
+    sent && answer.recv_timeout(PRESS_TIMEOUT).unwrap_or(false)
 }
 
 fn start_worker(h: &'static Handle) {
@@ -431,6 +462,24 @@ mod tests {
         assert_eq!(state_of(CONNECTING), State::Connecting);
         assert_eq!(state_of(READY), State::Ready);
         assert_eq!(state_of(UNAVAILABLE), State::Unavailable);
+    }
+
+    #[test]
+    fn wait_ready_follows_connecting_to_ready_and_stops_on_timeout_or_failure() {
+        let ready = AtomicU8::new(READY);
+        assert!(wait_ready(&ready, Duration::from_millis(20)));
+        assert!(!wait_ready(&AtomicU8::new(UNAVAILABLE), Duration::from_millis(20)));
+        assert!(!wait_ready(&AtomicU8::new(IDLE), Duration::from_millis(20)));
+        assert!(!wait_ready(&AtomicU8::new(CONNECTING), Duration::from_millis(40)));
+
+        let state = Arc::new(AtomicU8::new(CONNECTING));
+        let flip = state.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            flip.store(READY, Ordering::SeqCst);
+        });
+        assert!(wait_ready(&state, Duration::from_secs(2)));
+        t.join().unwrap();
     }
 
     /// Live check against the real desktop, for a person to run: `cargo test -p pinshuo-frontend-core portal_paste::tests::live -- --ignored --nocapture`.
