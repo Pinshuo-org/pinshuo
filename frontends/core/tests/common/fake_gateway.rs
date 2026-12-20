@@ -111,6 +111,8 @@ pub struct Call {
     pub speech_engines: Vec<String>,
     /// `SpeechPress`: the `InputFieldKind` value the press carried.
     pub field_kind: i32,
+    /// `SpeechPress`: the translation direction the press carried (decision 0066); empty is off.
+    pub translate: String,
     /// `PinyinResolve`, `PinyinResolveCancel`: segment number, revision number, letters, and the old revision number it displaced.
     pub segment_id: u64,
     pub revision: u64,
@@ -519,6 +521,7 @@ impl ClientService for Service {
             session_id: request.session_id,
             speech_engines: request.speech_engines,
             field_kind: request.field_kind,
+            translate: request.translate,
             ..Default::default()
         });
         self.0.answer("SpeechPress", &self.0.speech_press).await

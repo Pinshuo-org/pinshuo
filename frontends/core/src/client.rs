@@ -276,13 +276,13 @@ impl Client {
 
     /// `engines` is the engine preference for this press (see `speech_engines`); empty means no preference.
     /// `field_kind` is the kind of the focused input field; `Sensitive` makes the Gateway refuse with `SpeechNotAllowed` (decision 0037 addendum).
-    pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind) -> Result<(), CallResult> {
+    /// `translate` is the translation direction for this utterance (`zh-en`, ...); empty is off (decision 0066).
+    pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
             field_kind: field_kind as i32,
-            // The translation direction is wired in with the toolbar button (decision 0066, plan step 5); empty is off.
-            translate: String::new(),
+            translate: translate.to_string(),
         };
         let response = call_with_deadline(
             self.speech_timeout,

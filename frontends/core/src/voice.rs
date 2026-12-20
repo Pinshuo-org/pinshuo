@@ -38,6 +38,7 @@ use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease};
 use crate::speech_engines::read_speech_engine_preference;
+use crate::translate_direction::{read_translate_direction, untranslated_hint};
 use crate::types::{CallKind, CallResult};
 use crate::ui_client::UiClient;
 use crate::voice_view::{VoiceView, VoiceViewContent};
@@ -815,15 +816,17 @@ impl Inner {
         }
         // The engine preference is re-read on every press; if the setting changes, the next press uses it.
         let engines = read_speech_engine_preference();
+        // The translation direction is a setting too (decision 0066): read on every press, so a change on the toolbar affects only the next press; empty is off.
+        let translate = read_translate_direction();
         let kind = self.host.field_kind();
-        let mut result = self.session.client().speech_press(&self.session.id(), &engines, kind);
+        let mut result = self.session.client().speech_press(&self.session.id(), &engines, kind, &translate);
         if matches!(&result, Err(res) if unknown_session(res)) {
             self.close_event_stream();
             self.session.forget();
             if !self.session.ensure_open() || !self.ensure_event_stream() {
                 return false;
             }
-            result = self.session.client().speech_press(&self.session.id(), &engines, kind);
+            result = self.session.client().speech_press(&self.session.id(), &engines, kind, &translate);
         }
         if let Err(res) = result {
             self.warn(&res);
@@ -1039,6 +1042,12 @@ impl Inner {
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                     self.reach(Stage::Committed);
                     self.watch_commit(result.decision_seq);
+                    // A translation that was asked for and did not happen: the source text went in, and the person is told once, with the reason as a word and never the text (decision 0066).
+                    if let Some(hint) = untranslated_hint(result.translation) {
+                        if !self.pinyin_composing() {
+                            self.show_hint(hint);
+                        }
+                    }
                 }
             }
             Event::NoSpeech(_) => {

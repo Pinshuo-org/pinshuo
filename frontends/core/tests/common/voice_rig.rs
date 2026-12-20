@@ -445,6 +445,11 @@ pub fn ev_final_seq(text: &str, decision_seq: u64) -> pb::SessionEvent {
     ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq, translation: 0 }))
 }
 
+/// A final result that went through the translation step and ended as `status` (decision 0066).
+pub fn ev_final_translated(text: &str, status: pb::TranslationStatus) -> pb::SessionEvent {
+    ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq: 0, translation: status as i32 }))
+}
+
 pub fn ev_level(level: f32) -> pb::SessionEvent {
     ev(Event::SpeechLevel(pb::SpeechLevel { level }))
 }
