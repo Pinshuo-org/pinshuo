@@ -1,6 +1,6 @@
 # Research: clipboard features, which ones fit Pinshuo and what to expect
 
-Research date: 2026-12-20. Status: research note, not a decision. Nothing here is implemented. If the owner wants to go ahead, the decision goes in a new `docs/decisions/NNNN-clipboard.md`.
+Research date: 2026-12-20. Status: research note, not a decision. **Item F (clipboard image handling) of section 4 is superseded by `docs/decisions/0067-image-candidates.md`**, which takes the picture case into scope. Nothing here is implemented. If the owner wants to go ahead, the decision goes in a new `docs/decisions/NNNN-clipboard.md`.
 
 **Method and limits.** Read-only. I read `repos/pinshuo` docs and code, the public headers installed under `/usr/include` (Fcitx5 and IBus), and the checked-out qingjian source under `backends/qingjian-src` as a reference for what a shipped Chinese IME does with a clipboard. Nothing was built, run or measured. No user data (history, clipboard content, collector events, lexicon) was read. Statements marked **[not verified]** are general knowledge or inferred from names, not checked against the code or an API.
 
