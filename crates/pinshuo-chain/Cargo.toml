@@ -1,6 +1,6 @@
 [package]
 name = "pinshuo-chain"
-description = "Inline hook chain for Pinshuo (decision 0064): ordered hooks that change the final voice text, with a deadline per hook, panic protection and fail-open. Pure logic, shared by the Gateway and the frontend core."
+description = "Utterance lifecycle and inline hook chain for Pinshuo (decision 0064): the named stages and outcomes of one voice input, and ordered hooks that change the final voice text, with a deadline per hook, panic protection and fail-open. Pure logic, shared by the Gateway and the frontend core."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

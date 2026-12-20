@@ -1,7 +1,7 @@
-//! The named lifecycle of one voice input (decision 0064, step 1).
+//! The named lifecycle of one voice input (decision 0064, step 1), shared by the Gateway and the frontend core.
 //!
 //! An utterance moves through [`Stage`]s and ends in exactly one [`Outcome`]. The legal moves are one table ([`Stage::can_go_to`], [`Stage::can_end_with`]), not flags kept at each emit site.
-//! [`Phase`] (what the segment code keeps today) maps onto [`Stage`]. Step 2 drives a [`Lifecycle`] from `Segment` (see `Segment::enter` in `speech.rs`) and then hangs the taps on the stage edges.
+//! Each side holds its own [`Lifecycle`] and reads where the utterance is from it, never from separate flags: the Gateway in `Segment` (`speech.rs`, where the taps hang on its stage edges), the frontend core in `VoiceController` (`voice.rs`).
 //! No text, audio or engine output lives here, only stage names, so nothing here can reach a log.
 //!
 //! ```text
@@ -15,14 +15,9 @@
 //! Who owns what: the Gateway sees an utterance up to `Finalizing`, where `SpeechFinal` is pushed. `Committed` and what follows happen in the frontend core (commit ledger, decision 0062); the Gateway
 //! only knows them through the types here, so both sides use the same names.
 
-// Some accessors have no reader until the taps subscribe to stage edges (step 2, later parts).
-#![cfg_attr(not(test), allow(dead_code))]
-
-use super::speech::Phase;
-
 /// Where an utterance is. Listed in the order a normal voice input passes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Stage {
+pub enum Stage {
     /// Key down to key up: the audio is being taken.
     Captured,
     /// The engines are working on it.
@@ -39,7 +34,7 @@ pub(crate) enum Stage {
 
 /// How an utterance ended. Every utterance has exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     /// The person cancelled (`SpeechCancel`, Esc on the card).
     Cancelled,
     /// The Gateway ended the segment without the person asking: focus loss, the event stream closed, the session closed. Kept apart from `Cancelled` so statistics do not count it as a choice.
@@ -56,16 +51,16 @@ pub(crate) enum Outcome {
 
 /// Which process moves an utterance out of a stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
+pub enum Side {
     Gateway,
     Frontend,
 }
 
 impl Stage {
-    pub(crate) const ALL: [Stage; 6] =
+    pub const ALL: [Stage; 6] =
         [Stage::Captured, Stage::Recognizing, Stage::Merging, Stage::Selecting, Stage::Finalizing, Stage::Committed];
 
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Stage::Captured => "captured",
             Stage::Recognizing => "recognizing",
@@ -77,7 +72,7 @@ impl Stage {
     }
 
     /// The process that leaves this stage. `Finalizing` is the Gateway's last: it pushes `SpeechFinal` and the frontend takes over.
-    pub(crate) fn side(self) -> Side {
+    pub fn side(self) -> Side {
         match self {
             Stage::Committed => Side::Frontend,
             _ => Side::Gateway,
@@ -85,7 +80,7 @@ impl Stage {
     }
 
     /// The forward moves. A single engine has no `Merging`; agreement or one kind of text has no `Selecting`; tapping a lane (`PICK_LANE`) finishes the utterance at once, even while the key is still down. Nothing goes back.
-    pub(crate) fn can_go_to(self, next: Stage) -> bool {
+    pub fn can_go_to(self, next: Stage) -> bool {
         use Stage::*;
         matches!(
             (self, next),
@@ -98,7 +93,7 @@ impl Stage {
     }
 
     /// The outcomes an utterance may end with from this stage. Nothing a person did can reach back before `Committed`'s own outcomes, and the Gateway cannot cancel after `SpeechFinal` is out.
-    pub(crate) fn can_end_with(self, outcome: Outcome) -> bool {
+    pub fn can_end_with(self, outcome: Outcome) -> bool {
         use Outcome::*;
         use Stage::*;
         matches!(
@@ -111,34 +106,23 @@ impl Stage {
     }
 }
 
-impl From<Phase> for Stage {
-    /// The segment code keeps three coarse phases. `Choosing` is `Selecting`; `Merging` and `Finalizing` happen inside `Recognizing` and `Choosing` and have no `Phase` of their own yet.
-    fn from(phase: Phase) -> Self {
-        match phase {
-            Phase::Listening => Stage::Captured,
-            Phase::Recognizing => Stage::Recognizing,
-            Phase::Choosing => Stage::Selecting,
-        }
-    }
-}
-
 /// The state of one utterance: in flight at a stage, or done with its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum State {
+pub enum State {
     At(Stage),
     Done(Outcome),
 }
 
 /// A move the table does not allow. It carries the two names so a caller can log them; there is no text in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Rejected {
+pub struct Rejected {
     pub from: State,
     pub to: State,
 }
 
 /// One utterance's lifecycle. `id` is the `utterance_id` of decision 0056 (empty when no audio is retained; the lifecycle does not depend on it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Lifecycle {
+pub struct Lifecycle {
     id: String,
     state: State,
     reopened: bool,
@@ -146,36 +130,36 @@ pub(crate) struct Lifecycle {
 
 impl Lifecycle {
     /// A new utterance at key down.
-    pub(crate) fn new(id: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<String>) -> Self {
         Self { id: id.into(), state: State::At(Stage::Captured), reopened: false }
     }
 
     /// A choice card reopened after the utterance ended (decision 0049 `rechosen`). The first utterance already has its outcome and keeps it, so this is a new lifecycle for the same id,
     /// entered at `Selecting`, and it ends with its own outcome.
-    pub(crate) fn reopened(id: impl Into<String>) -> Self {
+    pub fn reopened(id: impl Into<String>) -> Self {
         Self { id: id.into(), state: State::At(Stage::Selecting), reopened: true }
     }
 
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.id
     }
 
-    pub(crate) fn state(&self) -> State {
+    pub fn state(&self) -> State {
         self.state
     }
 
-    pub(crate) fn is_reopened(&self) -> bool {
+    pub fn is_reopened(&self) -> bool {
         self.reopened
     }
 
-    pub(crate) fn stage(&self) -> Option<Stage> {
+    pub fn stage(&self) -> Option<Stage> {
         match self.state {
             State::At(stage) => Some(stage),
             State::Done(_) => None,
         }
     }
 
-    pub(crate) fn outcome(&self) -> Option<Outcome> {
+    pub fn outcome(&self) -> Option<Outcome> {
         match self.state {
             State::At(_) => None,
             State::Done(outcome) => Some(outcome),
@@ -183,7 +167,7 @@ impl Lifecycle {
     }
 
     /// Moves forward. On a move the table does not allow, nothing changes.
-    pub(crate) fn advance(&mut self, next: Stage) -> Result<(), Rejected> {
+    pub fn advance(&mut self, next: Stage) -> Result<(), Rejected> {
         match self.state {
             State::At(stage) if stage.can_go_to(next) => {
                 self.state = State::At(next);
@@ -193,8 +177,35 @@ impl Lifecycle {
         }
     }
 
+    /// Moves forward to `target`, through the stages in between when the table has no direct move. For a side that only learns where the utterance is when a message arrives: the frontend core is told
+    /// "the choice card is open" while the key is still down, and the Gateway has been through `Recognizing` and `Merging` by then. Already at `target` is not a move. Going back, or onto a stage
+    /// the path cannot reach, is rejected and changes nothing.
+    pub fn reach(&mut self, target: Stage) -> Result<(), Rejected> {
+        let State::At(from) = self.state else {
+            return Err(Rejected { from: self.state, to: State::At(target) });
+        };
+        if from == target {
+            return Ok(());
+        }
+        if from.can_go_to(target) {
+            self.state = State::At(target);
+            return Ok(());
+        }
+        let position = |stage: Stage| Stage::ALL.iter().position(|candidate| *candidate == stage);
+        let (Some(here), Some(there)) = (position(from), position(target)) else {
+            return Err(Rejected { from: self.state, to: State::At(target) });
+        };
+        let path = Stage::ALL.get(here + 1..=there).unwrap_or(&[]);
+        let walkable = !path.is_empty() && path.iter().fold((true, from), |(ok, at), next| (ok && at.can_go_to(*next), *next)).0;
+        if !walkable {
+            return Err(Rejected { from: self.state, to: State::At(target) });
+        }
+        self.state = State::At(target);
+        Ok(())
+    }
+
     /// Ends the utterance. A second call is rejected: an utterance has exactly one outcome.
-    pub(crate) fn finish(&mut self, outcome: Outcome) -> Result<(), Rejected> {
+    pub fn finish(&mut self, outcome: Outcome) -> Result<(), Rejected> {
         match self.state {
             State::At(stage) if stage.can_end_with(outcome) => {
                 self.state = State::Done(outcome);
@@ -210,13 +221,6 @@ mod tests {
     use super::*;
 
     const OUTCOMES: [Outcome; 6] = [Outcome::Cancelled, Outcome::Lost, Outcome::Missed, Outcome::Failed, Outcome::Undone, Outcome::Settled];
-
-    #[test]
-    fn the_phases_of_today_map_to_the_named_stages() {
-        assert_eq!(Stage::from(Phase::Listening), Stage::Captured);
-        assert_eq!(Stage::from(Phase::Recognizing), Stage::Recognizing);
-        assert_eq!(Stage::from(Phase::Choosing), Stage::Selecting);
-    }
 
     #[test]
     fn the_stages_are_listed_in_order_and_named_once() {
@@ -388,5 +392,47 @@ mod tests {
         let mut life = Lifecycle::new("");
         life.advance(Stage::Recognizing).unwrap();
         assert_eq!(life.id(), "");
+    }
+
+    #[test]
+    fn reach_walks_the_normal_path_and_never_goes_back() {
+        let mut life = Lifecycle::new("");
+        // The choice card arrives while the key is still down: Recognizing and Merging happened in the Gateway.
+        assert!(life.reach(Stage::Selecting).is_ok());
+        assert_eq!(life.stage(), Some(Stage::Selecting));
+        assert!(life.reach(Stage::Selecting).is_ok(), "already there is not a move");
+        assert!(life.reach(Stage::Recognizing).is_err());
+        assert_eq!(life.stage(), Some(Stage::Selecting), "a rejected move changes nothing");
+        assert!(life.reach(Stage::Finalizing).is_ok());
+        assert!(life.reach(Stage::Committed).is_ok());
+        assert!(life.reach(Stage::Finalizing).is_err());
+    }
+
+    #[test]
+    fn reach_takes_the_direct_move_the_table_allows() {
+        let mut life = Lifecycle::new("");
+        assert!(life.reach(Stage::Finalizing).is_ok(), "a tapped lane finishes while the key is down");
+        assert_eq!(life.stage(), Some(Stage::Finalizing));
+    }
+
+    #[test]
+    fn reach_from_every_stage_to_every_later_stage_is_allowed_and_to_every_earlier_one_is_not() {
+        for (i, from) in Stage::ALL.iter().enumerate() {
+            for (j, to) in Stage::ALL.iter().enumerate() {
+                let mut life = Lifecycle::new("");
+                life.state = State::At(*from);
+                let moved = life.reach(*to).is_ok();
+                assert_eq!(moved, j >= i, "{from:?} -> {to:?}");
+                assert_eq!(life.stage(), Some(if moved { *to } else { *from }));
+            }
+        }
+    }
+
+    #[test]
+    fn reach_after_an_outcome_is_rejected() {
+        let mut life = Lifecycle::new("");
+        life.finish(Outcome::Cancelled).unwrap();
+        assert!(life.reach(Stage::Recognizing).is_err());
+        assert_eq!(life.outcome(), Some(Outcome::Cancelled));
     }
 }
