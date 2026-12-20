@@ -42,6 +42,7 @@ use super::speech::{
 };
 use super::speech_align;
 use super::speech_merge::{self, Item};
+use super::taps::{self, Edge};
 use super::utterance::Stage;
 
 /// Interval for polling the draft while recording. The draft is only for display, so it does not need to be as tight as after release.
@@ -864,7 +865,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         (false, _, true) => None,
     };
     if let Some(kind) = miss_kind {
-        super::decision_log::speech_miss(core, kind, &timing, || misses);
+        taps::emit(core, &Edge::Missed { kind, timing: &timing, engines: &|| misses.clone() });
     }
     // Only the counts are recorded, not the recognized text: when investigating "double-click had no comparison to reopen", check whether this segment left a choice card.
     if !items.is_empty() {
@@ -910,9 +911,11 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let text = items[0].text.clone();
             // Export (decision 0049): when the lanes agree, merge and commit directly; when only one lane has a result there is no comparison, so it is recorded as a single engine.
             let selection = if results.len() >= 2 { SpeechSelection::AutoAgreed } else { SpeechSelection::SingleEngine };
-            super::decision_log::speech(core, selection, &text, &items[0].engine_ids, None, &timing, || {
-                results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect()
-            });
+            let lanes = || results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect();
+            taps::emit(
+                core,
+                &Edge::Selected { selection, text: &text, engines: &items[0].engine_ids, shown_for: None, timing: &timing, lanes: &lanes },
+            );
             push_final(core, st, text);
             end_segment(core, session, st, gen, None).await;
         }
@@ -1008,9 +1011,18 @@ async fn countdown_task(
         _ => return,
     };
     let timing = last_choice_timing(&core);
-    super::decision_log::speech(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), &timing, || {
-        last_choice_lanes(&core)
-    });
+    let lanes = || last_choice_lanes(&core);
+    taps::emit(
+        &core,
+        &Edge::Selected {
+            selection: SpeechSelection::AutoCountdown,
+            text: &text,
+            engines: &engines,
+            shown_for: Some(shown_for),
+            timing: &timing,
+            lanes: &lanes,
+        },
+    );
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
     push_final(&core, &mut st, text);
     end_segment(&core, &session, &mut st, gen, None).await;
@@ -1057,14 +1069,18 @@ pub(crate) async fn choose(
             let text = choice.items[index].text.clone();
             let picked = choice.items[index].clone();
             // Export (decision 0049): the person confirmed; this is a trusted label.
-            super::decision_log::speech(
+            let timing = last_choice_timing(core);
+            let lanes = || last_choice_lanes(core);
+            taps::emit(
                 core,
-                SpeechSelection::HumanConfirm,
-                &text,
-                &picked.engine_ids,
-                Some(choice.shown_at.elapsed()),
-                &last_choice_timing(core),
-                || last_choice_lanes(core),
+                &Edge::Selected {
+                    selection: SpeechSelection::HumanConfirm,
+                    text: &text,
+                    engines: &picked.engine_ids,
+                    shown_for: Some(choice.shown_at.elapsed()),
+                    timing: &timing,
+                    lanes: &lanes,
+                },
             );
             // The person confirmed an item: record whether each engine on this card was selected (counts only, not text). The file write goes to a blocking thread, and this does not wait for it.
             let answered: Vec<(String, bool)> = choice
@@ -1143,14 +1159,12 @@ async fn pick_lane(
     let text = core.gateway.fuzzy_speech(&base, &peers).text;
     // Export (decision 0049): a lane was tapped while recognition was in progress; selected at once.
     let timing = st.speech.as_ref().map(speech_timing).unwrap_or_default();
-    super::decision_log::speech(core, SpeechSelection::PickLane, &text, &[engine_id.to_string()], None, &timing, || {
-        multi
-            .lanes
-            .iter()
-            .filter(|l| !l.text.trim().is_empty())
-            .map(|l| (l.id.clone(), l.text.clone()))
-            .collect()
-    });
+    let lanes = || multi.lanes.iter().filter(|l| !l.text.trim().is_empty()).map(|l| (l.id.clone(), l.text.clone())).collect();
+    let engines = [engine_id.to_string()];
+    taps::emit(
+        core,
+        &Edge::Selected { selection: SpeechSelection::PickLane, text: &text, engines: &engines, shown_for: None, timing: &timing, lanes: &lanes },
+    );
     push_final(core, st, text);
     end_segment(core, session, st, gen, None).await;
     Ok(())
@@ -1326,7 +1340,7 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
                 })
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
-            super::decision_log::rechosen(core, target.flatten(), &text, &engines);
+            taps::emit(core, &Edge::Rechosen { target: target.flatten(), text: &text, engines: &engines });
             send_final(core, st, text);
             emit_phase(st, SpeechPhase::Ended);
             Ok(())

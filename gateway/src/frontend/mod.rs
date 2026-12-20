@@ -34,6 +34,7 @@ mod speech_history;
 mod speech_merge;
 mod speech_multi;
 pub(crate) mod speech_phonetic;
+mod taps;
 mod transport;
 mod utterance;
 

@@ -1,0 +1,153 @@
+//! Tap hooks at the edges of the utterance lifecycle (decision 0064, step 2b).
+//!
+//! A tap watches. The flow reaches an edge, builds an [`Edge`] that borrows what it already has, and calls [`emit`]; every registered [`Tap`] gets a read-only look. A tap returns nothing, cannot change the
+//! utterance, and a panic in it is caught and logged by name only, so a tap can never fail or slow the main flow beyond its own work. Anything a tap needs that is costly to build is a lazy closure in the edge,
+//! so with nothing subscribed (export off) nothing is built.
+//!
+//! Registered today: the decision log (decisions 0049, 0053, 0054), which used to be called by hand from nine places in `speech.rs` and `speech_multi.rs`. Audio retention and the evaluation corpus join in the
+//! next part of step 2. What each tap records is unchanged; the exported events are byte for byte what they were.
+//!
+//! Nothing here writes text to a log.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Duration;
+
+use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind, SpeechSelection};
+
+use super::decision_log::{self, SpeechTiming};
+use super::session::Core;
+
+/// An engine id and the text it gave (or the reason it gave none).
+pub(super) type Lanes<'a> = &'a dyn Fn() -> Vec<(String, String)>;
+pub(super) type Misses<'a> = &'a dyn Fn() -> Vec<(String, EngineMissReason)>;
+
+/// What happened at an edge, borrowed from the flow. Read-only.
+pub(super) enum Edge<'a> {
+    /// The text of an utterance was chosen: leaving `Selecting` (or, for a single engine or an agreement, the moment the text was settled). `lanes` is each engine's own result.
+    Selected {
+        selection: SpeechSelection,
+        text: &'a str,
+        engines: &'a [String],
+        shown_for: Option<Duration>,
+        timing: &'a SpeechTiming,
+        lanes: Lanes<'a>,
+    },
+    /// An utterance produced no text, or some engines gave none (decision 0053). `engines` are those without text and why.
+    Missed { kind: SpeechMissKind, timing: &'a SpeechTiming, engines: Misses<'a> },
+    /// A reopened choice card was confirmed with an item: a correction that points back at the original decision (decision 0049). `target` is that decision, when it was recorded.
+    Rechosen { target: Option<u64>, text: &'a str, engines: &'a [String] },
+}
+
+/// A watcher. It gets every edge and ignores the ones it does not care about. It returns nothing.
+/// `C` is what a tap works with, the `Core` in production; the dispatch tests use `()`.
+pub(super) trait Tap<C = Core>: Sync {
+    fn name(&self) -> &'static str;
+    fn on_edge(&self, ctx: &C, edge: &Edge<'_>);
+}
+
+/// The decision log as a tap: the same three functions that were called by hand, now behind one edge.
+struct DecisionLogTap;
+
+impl Tap<Core> for DecisionLogTap {
+    fn name(&self) -> &'static str {
+        "decision-log"
+    }
+
+    fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        match edge {
+            Edge::Selected { selection, text, engines, shown_for, timing, lanes } => {
+                decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes);
+            }
+            Edge::Missed { kind, timing, engines } => decision_log::speech_miss(core, *kind, timing, engines),
+            Edge::Rechosen { target, text, engines } => decision_log::rechosen(core, *target, text, engines),
+        }
+    }
+}
+
+/// The registered taps, in the order they run. A new tap is one line here.
+static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap];
+
+/// Hands an edge to every registered tap.
+pub(super) fn emit(core: &Core, edge: &Edge<'_>) {
+    emit_to(TAPS, core, edge);
+}
+
+fn emit_to<C>(taps: &[&dyn Tap<C>], ctx: &C, edge: &Edge<'_>) {
+    for tap in taps {
+        // A tap that panics must not take the utterance with it. The log line has the tap's name only.
+        if catch_unwind(AssertUnwindSafe(|| tap.on_edge(ctx, edge))).is_err() {
+            eprintln!("utterance tap {} panicked; the utterance goes on", tap.name());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct Counting(AtomicUsize);
+    impl Tap<()> for Counting {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn on_edge(&self, _: &(), _: &Edge<'_>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct Panicking;
+    impl Tap<()> for Panicking {
+        fn name(&self) -> &'static str {
+            "panicking"
+        }
+        fn on_edge(&self, _: &(), _: &Edge<'_>) {
+            panic!("a tap that fails");
+        }
+    }
+
+    #[test]
+    fn every_tap_sees_the_edge_and_a_panic_does_not_stop_the_others() {
+        let (first, last) = (Counting(AtomicUsize::new(0)), Counting(AtomicUsize::new(0)));
+        let taps: [&dyn Tap<()>; 3] = [&first, &Panicking, &last];
+        let timing = SpeechTiming::default();
+        let engines = ["e".to_string()];
+        let built = AtomicUsize::new(0);
+        let lanes = || {
+            built.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        };
+        let edge = Edge::Selected {
+            selection: SpeechSelection::SingleEngine,
+            text: "x",
+            engines: &engines,
+            shown_for: None,
+            timing: &timing,
+            lanes: &lanes,
+        };
+        emit_to(&taps, &(), &edge);
+        assert_eq!(first.0.load(Ordering::SeqCst), 1);
+        assert_eq!(last.0.load(Ordering::SeqCst), 1, "the tap after the panicking one still ran");
+        // Nothing asked for the lanes, so they were never built.
+        assert_eq!(built.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_no_taps_nothing_happens_and_nothing_is_built() {
+        let timing = SpeechTiming::default();
+        let built = AtomicUsize::new(0);
+        let engines = || {
+            built.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        };
+        emit_to::<()>(&[], &(), &Edge::Missed { kind: SpeechMissKind::NoSpeech, timing: &timing, engines: &engines });
+        assert_eq!(built.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_registered_taps_are_named_once() {
+        let names: Vec<_> = TAPS.iter().map(|tap| tap.name()).collect();
+        assert_eq!(names, ["decision-log"]);
+    }
+}

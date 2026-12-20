@@ -62,6 +62,7 @@ use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
+use super::taps::{self, Edge};
 use super::utterance::{Lifecycle, Outcome, Stage};
 
 /// Wait between two polls. The fake backend's script is short, so this interval does not affect test speed.
@@ -381,7 +382,7 @@ fn single_engine_id(core: &Core) -> String {
 fn record_single_miss(core: &Core, st: &SessionState, kind: SpeechMissKind, reason: EngineMissReason) {
     if core.export.is_some() {
         let timing = segment_timing(st.speech.as_ref(), None);
-        super::decision_log::speech_miss(core, kind, &timing, || vec![(single_engine_id(core), reason)]);
+        taps::emit(core, &Edge::Missed { kind, timing: &timing, engines: &|| vec![(single_engine_id(core), reason)] });
     }
 }
 
@@ -403,14 +404,15 @@ fn record_cancelled(core: &Core, st: &SessionState) {
         Some(seg) if seg.multi.is_some() => super::speech_multi::speech_timing(seg),
         seg => segment_timing(seg, None),
     };
-    super::decision_log::speech_miss(core, SpeechMissKind::Cancelled, &timing, || {
+    let pending = || {
         let pending = if st.speech.as_ref().is_some_and(|seg| seg.multi.is_some()) {
             super::speech_multi::pending_engines(st)
         } else {
             vec![single_engine_id(core)]
         };
         pending.into_iter().map(|id| (id, EngineMissReason::Pending)).collect()
-    });
+    };
+    taps::emit(core, &Edge::Missed { kind: SpeechMissKind::Cancelled, timing: &timing, engines: &pending });
 }
 
 /// The current connection of the speech segment, used by [`sync_link`]: a single-backend segment looks at its own backend; otherwise at the current route.
@@ -580,9 +582,18 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     let engine = core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default();
                     let selection = pinshuo_proto::ingest::SpeechSelection::SingleEngine;
                     let timing = segment_timing(st.speech.as_ref().filter(|seg| seg.gen == gen), Some(&engine));
-                    super::decision_log::speech(&core, selection, &text, std::slice::from_ref(&engine), None, &timing, || {
-                        vec![(engine.clone(), fin.text.clone())]
-                    });
+                    let lanes = || vec![(engine.clone(), fin.text.clone())];
+                    taps::emit(
+                        &core,
+                        &Edge::Selected {
+                            selection,
+                            text: &text,
+                            engines: std::slice::from_ref(&engine),
+                            shown_for: None,
+                            timing: &timing,
+                            lanes: &lanes,
+                        },
+                    );
                 }
                 if !push_final(&core, &mut st, text) {
                     end_segment(&core, &session, &mut st, gen, None).await;
