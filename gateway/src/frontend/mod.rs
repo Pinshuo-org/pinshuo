@@ -36,7 +36,6 @@ mod speech_multi;
 pub(crate) mod speech_phonetic;
 mod taps;
 mod transport;
-mod utterance;
 
 pub(crate) use context::MIN_BONUS;
 pub(crate) use pinyin_multi::{is_pinyin_letter, letters};

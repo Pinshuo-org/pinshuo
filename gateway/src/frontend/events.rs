@@ -58,8 +58,13 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
     let core = core.clone();
     tokio::spawn(async move {
         let mut sent: Option<StatusOverview> = None;
-        // Periodic refresh exists only when export is on: the buffer's occupancy does not go through the backend status watch, so it must be looked at on its own at intervals; same tick as the backend call statistics.
-        let mut refresh = core.export.is_some().then(|| {
+        let section = &core.gateway.config().gateway;
+        let retention_configured = section
+            .speech_audio_retain_dir
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty());
+        // Periodic refresh runs when export is on (buffer occupancy) or settings_dir is mounted (file-based lifecycle hook toggles).
+        let mut refresh = (core.export.is_some() || section.settings_dir_path().is_some()).then(|| {
             let mut tick = tokio::time::interval(EXPORT_REFRESH);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tick
@@ -67,6 +72,11 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
         loop {
             let mut overview = watch.borrow_and_update().to_overview();
             overview.export = core.export.as_ref().map(|buffer| export_status(&buffer.status(Instant::now())));
+            overview.lifecycle_hooks = Some(core.gateway.config().gateway.lifecycle_hooks_status(
+                core.export.is_some(),
+                retention_configured,
+                core.corpus.enabled(),
+            ));
             if sent.as_ref() != Some(&overview) {
                 sent = Some(overview.clone());
                 if out_tx.send(Ok(overview)).await.is_err() {
@@ -79,7 +89,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
                         return;
                     }
                 }
-                _ = async { refresh.as_mut().expect("only reached when export is on").tick().await }, if refresh.is_some() => {}
+                _ = async { refresh.as_mut().expect("only reached when refresh is on").tick().await }, if refresh.is_some() => {}
                 _ = closing.wait_for(|closing| *closing) => return,
                 _ = out_tx.closed() => return,
             }

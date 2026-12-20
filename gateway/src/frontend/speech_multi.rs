@@ -38,12 +38,12 @@ use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
     cancel_with, emit_phase, end_segment, engine_failure, has_open_stream, is_current, push_final, send_event,
     send_final, CancelError,
-    Phase, Segment, LEVEL_INTERVAL, POLL_INTERVAL,
+    Segment, LEVEL_INTERVAL, POLL_INTERVAL,
 };
 use super::speech_align;
 use super::speech_merge::{self, Item};
 use super::taps::{self, Edge};
-use super::utterance::Stage;
+use pinshuo_chain::lifecycle::Stage;
 
 /// Interval for polling the draft while recording. The draft is only for display, so it does not need to be as tight as after release.
 const LISTEN_POLL: Duration = Duration::from_millis(300);
@@ -319,7 +319,6 @@ pub(crate) async fn press(
     let has_audio = audio.is_some();
     st.speech = Some(Segment {
         gen,
-        phase: Phase::Listening,
         link: first_link,
         last_draft: None,
         multi: Some(Multi {
@@ -473,7 +472,7 @@ pub(crate) async fn release(
         }
     }
     if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-        seg.set_phase(Phase::Recognizing);
+        seg.enter(Stage::Recognizing);
         seg.released_at = Some(Instant::now());
     }
     if !emit_phase(st, SpeechPhase::Recognizing) {
@@ -536,10 +535,10 @@ async fn lane_task(
             match st
                 .speech
                 .as_ref()
-                .and_then(|seg| seg.multi.as_ref().map(|m| (seg.phase, &m.lanes[index])))
+                .and_then(|seg| seg.multi.as_ref().map(|m| (seg.is_listening(), &m.lanes[index])))
             {
                 Some((_, lane)) if lane.terminal() => return,
-                Some((phase, _)) => phase != Phase::Listening,
+                Some((listening, _)) => !listening,
                 None => return,
             }
         };
@@ -574,8 +573,7 @@ async fn lane_task(
                 return;
             }
         };
-        let phase = st.speech.as_ref().map(|seg| seg.phase);
-        let listening = phase == Some(Phase::Listening);
+        let listening = st.speech.as_ref().is_some_and(Segment::is_listening);
         let timing = st.speech.as_ref().and_then(Segment::timing);
         let mut ready = false;
         if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
@@ -657,7 +655,7 @@ fn arm_straggler(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState
     let Some(seg) = st
         .speech
         .as_mut()
-        .filter(|seg| seg.phase == Phase::Recognizing)
+        .filter(|seg| seg.is_recognizing())
     else {
         return;
     };
@@ -717,10 +715,7 @@ async fn timeout_task(core: Arc<Core>, session: Arc<Session>, gen: u64, deadline
     if !is_current(&st, gen) {
         return;
     }
-    if !matches!(
-        st.speech.as_ref().map(|seg| seg.phase),
-        Some(Phase::Recognizing)
-    ) {
+    if !st.speech.as_ref().is_some_and(Segment::is_recognizing) {
         return;
     }
     if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
@@ -817,7 +812,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
         let Some(seg) = st.speech.as_ref() else {
             return;
         };
-        if seg.phase != Phase::Recognizing {
+        if !seg.is_recognizing() {
             return;
         }
         let Some(multi) = seg.multi.as_ref() else {
@@ -965,7 +960,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let deadline = choice.deadline;
             let choice_id = choice.id;
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-                seg.set_phase(Phase::Choosing);
+                seg.enter(Stage::Selecting);
                 if let Some(multi) = seg.multi.as_mut() {
                     multi.choice = Some(choice);
                 }
@@ -1118,7 +1113,7 @@ async fn pick_lane(
     let Some(seg) = st.speech.as_ref() else {
         return Err(Failure::unknown_session());
     };
-    if !matches!(seg.phase, Phase::Listening | Phase::Recognizing) {
+    if !(seg.is_listening() || seg.is_recognizing()) {
         return Err(Failure::unknown_session());
     }
     let gen = seg.gen;
@@ -1353,7 +1348,7 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, id: String
     loop {
         {
             let st = session.state.lock().await;
-            let listening = matches!(&st.speech, Some(seg) if seg.gen == gen && seg.phase == Phase::Listening)
+            let listening = matches!(&st.speech, Some(seg) if seg.gen == gen && seg.is_listening())
                 && !st.closed;
             if !listening {
                 return;

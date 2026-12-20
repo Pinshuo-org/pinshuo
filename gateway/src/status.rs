@@ -387,6 +387,7 @@ impl Snapshot {
             capabilities: self.capabilities.iter().map(CapabilityStatus::to_client_proto).collect(),
             backends: self.backends.iter().map(BackendStatus::to_client_proto).collect(),
             export: None,
+            lifecycle_hooks: None,
         }
     }
 

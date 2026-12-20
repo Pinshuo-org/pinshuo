@@ -280,14 +280,90 @@ pub enum InjectMode {
     Prefix,
 }
 
+pub(crate) const VOICE_POSTPROCESS_FILE: &str = "voice-postprocess";
+pub(crate) const VOICE_POSTPROCESS_SPACING_FILE: &str = "voice-postprocess-spacing";
+pub(crate) const VOICE_POSTPROCESS_NUMBERS_FILE: &str = "voice-postprocess-numbers";
+pub(crate) const VOICE_POSTPROCESS_FILLERS_FILE: &str = "voice-postprocess-fillers";
+pub(crate) const TAP_DECISION_LOG_FILE: &str = "tap-decision-log";
+pub(crate) const TAP_AUDIO_RETENTION_FILE: &str = "tap-audio-retention";
+pub(crate) const TAP_EVAL_CORPUS_FILE: &str = "tap-eval-corpus";
+
 impl GatewaySection {
-    /// The voice post-processing rules to run, or `None` when the master switch `voice_postprocess` is off (ADR 0060).
+    /// Settings directory path when configured and not `"off"` (decisions 0051, 0064).
+    pub(crate) fn settings_dir_path(&self) -> Option<&std::path::Path> {
+        self.settings_dir
+            .as_deref()
+            .filter(|dir| !dir.is_empty() && *dir != "off")
+            .map(std::path::Path::new)
+    }
+
+    /// Reads an `on`/`off` toggle override file from `settings_dir`. Missing, unreadable, or unrecognized returns `None` (defer to `gateway.toml`).
+    fn read_toggle(&self, key: &str) -> Option<bool> {
+        let dir = self.settings_dir_path()?;
+        let text = std::fs::read_to_string(dir.join(key)).ok()?;
+        match text.split_whitespace().next()? {
+            word if word.eq_ignore_ascii_case("on") => Some(true),
+            word if word.eq_ignore_ascii_case("off") => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The voice post-processing rules to run, or `None` when disabled (ADR 0060, 0064).
+    /// Override files in `settings_dir` (`voice-postprocess*`) win over `gateway.toml` when present.
     pub(crate) fn voice_postprocess_options(&self) -> Option<crate::postprocess::Options> {
-        self.voice_postprocess.then_some(crate::postprocess::Options {
-            spacing: self.voice_postprocess_spacing,
-            numbers: self.voice_postprocess_numbers,
-            fillers: self.voice_postprocess_fillers,
+        let enabled = self
+            .read_toggle(VOICE_POSTPROCESS_FILE)
+            .unwrap_or(self.voice_postprocess);
+        enabled.then(|| crate::postprocess::Options {
+            spacing: self
+                .read_toggle(VOICE_POSTPROCESS_SPACING_FILE)
+                .unwrap_or(self.voice_postprocess_spacing),
+            numbers: self
+                .read_toggle(VOICE_POSTPROCESS_NUMBERS_FILE)
+                .unwrap_or(self.voice_postprocess_numbers),
+            fillers: self
+                .read_toggle(VOICE_POSTPROCESS_FILLERS_FILE)
+                .unwrap_or(self.voice_postprocess_fillers),
         })
+    }
+
+    /// Whether a Gateway-side voice tap is active: requires the underlying resource to be configured in `gateway.toml`,
+    /// then lets an override file in `settings_dir` turn it off (or back on).
+    pub(crate) fn tap_enabled(&self, key: &str, configured: bool) -> bool {
+        configured && self.read_toggle(key).unwrap_or(true)
+    }
+
+    /// Snapshot of Gateway-side voice lifecycle hook configuration and active state (decision 0064).
+    pub(crate) fn lifecycle_hooks_status(
+        &self,
+        export_configured: bool,
+        audio_retention_configured: bool,
+        eval_corpus_configured: bool,
+    ) -> pinshuo_proto::client::LifecycleHooksStatus {
+        let opts = self.voice_postprocess_options();
+        let spacing = self
+            .read_toggle(VOICE_POSTPROCESS_SPACING_FILE)
+            .unwrap_or(self.voice_postprocess_spacing);
+        let numbers = self
+            .read_toggle(VOICE_POSTPROCESS_NUMBERS_FILE)
+            .unwrap_or(self.voice_postprocess_numbers);
+        let fillers = self
+            .read_toggle(VOICE_POSTPROCESS_FILLERS_FILE)
+            .unwrap_or(self.voice_postprocess_fillers);
+        pinshuo_proto::client::LifecycleHooksStatus {
+            export_configured,
+            audio_retention_configured,
+            eval_corpus_configured,
+            voice_postprocess_enabled: opts.is_some(),
+            voice_postprocess_spacing: spacing,
+            voice_postprocess_numbers: numbers,
+            voice_postprocess_fillers: fillers,
+            decision_log_enabled: self.tap_enabled(TAP_DECISION_LOG_FILE, export_configured),
+            audio_retention_enabled: self
+                .tap_enabled(TAP_AUDIO_RETENTION_FILE, audio_retention_configured),
+            eval_corpus_enabled: self.tap_enabled(TAP_EVAL_CORPUS_FILE, eval_corpus_configured),
+            settings_dir_configured: self.settings_dir_path().is_some(),
+        }
     }
 
     /// Upper limit to wait for the final result after release.
@@ -1102,6 +1178,45 @@ address = "unix:/tmp/a.sock"
         assert_eq!(g.lexicon_inject, InjectMode::Full);
         assert!(g.lexicon_self_learning.is_empty());
         assert_eq!(g.lexicon_self_learning_factor, 0.0);
+    }
+
+    #[test]
+    fn lifecycle_hook_override_files_override_toml_without_enabling_unconfigured_taps() {
+        assert_eq!(VOICE_POSTPROCESS_FILE, pinshuo_config::settings::VOICE_POSTPROCESS.key);
+        assert_eq!(VOICE_POSTPROCESS_SPACING_FILE, pinshuo_config::settings::VOICE_POSTPROCESS_SPACING.key);
+        assert_eq!(VOICE_POSTPROCESS_NUMBERS_FILE, pinshuo_config::settings::VOICE_POSTPROCESS_NUMBERS.key);
+        assert_eq!(VOICE_POSTPROCESS_FILLERS_FILE, pinshuo_config::settings::VOICE_POSTPROCESS_FILLERS.key);
+        assert_eq!(TAP_DECISION_LOG_FILE, pinshuo_config::settings::TAP_DECISION_LOG.key);
+        assert_eq!(TAP_AUDIO_RETENTION_FILE, pinshuo_config::settings::TAP_AUDIO_RETENTION.key);
+        assert_eq!(TAP_EVAL_CORPUS_FILE, pinshuo_config::settings::TAP_EVAL_CORPUS.key);
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = parse(&format!(
+            "settings_dir = \"{}\"\nvoice_postprocess = false\nvoice_postprocess_spacing = true\nvoice_postprocess_fillers = false",
+            dir.path().display()
+        ))
+        .unwrap()
+        .gateway;
+        // Absent files defer to gateway.toml.
+        assert_eq!(cfg.voice_postprocess_options(), None);
+        assert!(cfg.tap_enabled(pinshuo_config::settings::TAP_DECISION_LOG.key, true));
+        assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_EVAL_CORPUS.key, false));
+
+        std::fs::write(dir.path().join("voice-postprocess"), "on\n").unwrap();
+        std::fs::write(dir.path().join("voice-postprocess-spacing"), "off\n").unwrap();
+        std::fs::write(dir.path().join("voice-postprocess-fillers"), "ON\n").unwrap();
+        std::fs::write(dir.path().join("tap-decision-log"), "off\n").unwrap();
+        std::fs::write(dir.path().join("tap-eval-corpus"), "on\n").unwrap();
+
+        let opts = cfg.voice_postprocess_options().unwrap();
+        assert!(!opts.spacing && opts.numbers && opts.fillers);
+        assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_DECISION_LOG.key, true));
+        assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_EVAL_CORPUS.key, false), "unconfigured resource stays off even if file says on");
+
+        let status = cfg.lifecycle_hooks_status(true, true, false);
+        assert!(status.settings_dir_configured);
+        assert!(status.voice_postprocess_enabled && !status.voice_postprocess_spacing && status.voice_postprocess_numbers && status.voice_postprocess_fillers);
+        assert!(!status.decision_log_enabled && status.audio_retention_enabled && !status.eval_corpus_enabled);
+        assert!(status.export_configured && status.audio_retention_configured && !status.eval_corpus_configured);
     }
 
     #[test]

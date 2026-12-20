@@ -63,7 +63,7 @@ use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
 use super::taps::{self, Edge};
-use super::utterance::{Lifecycle, Outcome, Stage};
+use pinshuo_chain::lifecycle::{Lifecycle, Outcome, Stage};
 
 /// Wait between two polls. The fake backend's script is short, so this interval does not affect test speed.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -83,7 +83,6 @@ pub(crate) const BACKEND_WAIT: Duration = Duration::from_secs(1);
 pub(crate) struct Segment {
     /// The segment's number (see `SessionState::speech_gen`).
     pub gen: u64,
-    pub phase: Phase,
     /// The backend connection the segment is on. A connection change means the segment was lost.
     pub link: Link,
     /// The most recent draft pushed; used only for de-duplication.
@@ -96,7 +95,7 @@ pub(crate) struct Segment {
     pub released_at: Option<Instant>,
     /// Audio collected by the Gateway itself, and each engine's push tasks (decision 0045). Present only when an engine that declares `audio-input` is involved; dropped with the segment when it ends.
     pub audio: Option<SegmentAudio>,
-    /// The named lifecycle of this utterance (decision 0064). Driven only through `enter`, `finish` and `close`; nothing reads it yet except the log line on an illegal move.
+    /// The named lifecycle of this utterance (decision 0064). It is the one record of where the segment is: read it through `stage`, move it only through `enter`, `finish` and `close`.
     pub life: Lifecycle,
 }
 
@@ -106,10 +105,19 @@ impl Segment {
         Lifecycle::new(audio.as_ref().and_then(SegmentAudio::retained_id).unwrap_or_default())
     }
 
-    /// Sets the coarse phase and moves the lifecycle with it.
-    pub(crate) fn set_phase(&mut self, phase: Phase) {
-        self.phase = phase;
-        self.enter(Stage::from(phase));
+    /// The stage the utterance is at; None once it has an outcome.
+    pub(crate) fn stage(&self) -> Option<Stage> {
+        self.life.stage()
+    }
+
+    /// Whether the key is still down (nothing released yet).
+    pub(crate) fn is_listening(&self) -> bool {
+        self.stage() == Some(Stage::Captured)
+    }
+
+    /// Whether the person has released and the engines are still working.
+    pub(crate) fn is_recognizing(&self) -> bool {
+        self.stage() == Some(Stage::Recognizing)
     }
 
     /// Moves the lifecycle to `stage`. Already there is not a move. A move the table forbids changes nothing: it is logged by name (never text) and is a bug in debug builds.
@@ -164,16 +172,6 @@ impl Segment {
             Instant::now().saturating_duration_since(released),
         ))
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
-    /// Recording (SpeechPress accepted).
-    Listening,
-    /// Recognizing (SpeechRelease accepted).
-    Recognizing,
-    /// Multi-engine speech: the lanes' results disagree; waiting for the user to choose (SpeechChoose), or for the countdown to auto-pick.
-    Choosing,
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +242,6 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
             let gen = st.speech_gen;
             st.speech = Some(Segment {
                 gen,
-                phase: Phase::Listening,
                 link,
                 last_draft: None,
                 multi: None,
@@ -285,7 +282,7 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
     let (gen, expected, multi) = match &st.speech {
-        Some(seg) if seg.phase == Phase::Listening => (seg.gen, seg.link, seg.multi.is_some()),
+        Some(seg) if seg.is_listening() => (seg.gen, seg.link, seg.multi.is_some()),
         _ => return Err(Failure::not_in_speech()),
     };
     if multi {
@@ -335,7 +332,7 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     match reply.outcome {
         Some(speech_release_response::Outcome::Result(())) => {
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
-                seg.set_phase(Phase::Recognizing);
+                seg.enter(Stage::Recognizing);
                 seg.released_at = Some(Instant::now());
             }
             if !emit_phase(&st, SpeechPhase::Recognizing) {
@@ -410,7 +407,7 @@ fn segment_timing(seg: Option<&Segment>, engine: Option<&str>) -> SpeechTiming {
 
 /// Export (decision 0053): the user cancelled after releasing the key, while recognition was still running. Cancelling while the key is still held, or on the choice card, records nothing.
 fn record_cancelled(core: &Core, st: &SessionState) {
-    if core.export.is_none() || !matches!(st.speech.as_ref().map(|seg| seg.phase), Some(Phase::Recognizing)) {
+    if core.export.is_none() || !st.speech.as_ref().is_some_and(Segment::is_recognizing) {
         return;
     }
     let timing = match st.speech.as_ref() {
@@ -662,7 +659,7 @@ pub(crate) async fn audio_level_task(session: Arc<Session>, gen: u64) {
         {
             let st = session.state.lock().await;
             let level = match &st.speech {
-                Some(seg) if seg.gen == gen && seg.phase == Phase::Listening && !st.closed => {
+                Some(seg) if seg.gen == gen && seg.is_listening() && !st.closed => {
                     seg.audio.as_ref().map(SegmentAudio::level)
                 }
                 _ => None,
@@ -699,7 +696,7 @@ async fn level_task(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link
             let st = session.state.lock().await;
             let listening = matches!(
                 &st.speech,
-                Some(seg) if seg.gen == gen && seg.phase == Phase::Listening
+                Some(seg) if seg.gen == gen && seg.is_listening()
             ) && !st.closed;
             if !listening {
                 return;

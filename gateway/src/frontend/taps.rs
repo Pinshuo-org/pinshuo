@@ -58,6 +58,14 @@ impl Tap<Core> for DecisionLogTap {
     }
 
     fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        if !core
+            .gateway
+            .config()
+            .gateway
+            .tap_enabled(crate::config::TAP_DECISION_LOG_FILE, core.export.is_some())
+        {
+            return;
+        }
         match edge {
             Edge::Captured { .. } => {}
             Edge::Selected { selection, text, engines, shown_for, timing, lanes } => {
@@ -77,7 +85,22 @@ impl Tap<Core> for RetentionTap {
         "audio-retention"
     }
 
-    fn on_edge(&self, _: &Core, edge: &Edge<'_>) {
+    fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        let configured = core
+            .gateway
+            .config()
+            .gateway
+            .speech_audio_retain_dir
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty());
+        if !core
+            .gateway
+            .config()
+            .gateway
+            .tap_enabled(crate::config::TAP_AUDIO_RETENTION_FILE, configured)
+        {
+            return;
+        }
         if let Edge::Captured { audio, drained: true } = edge {
             audio.retain_once();
         }
@@ -97,7 +120,12 @@ impl Tap<Core> for CorpusTap {
         let Edge::Selected { selection: SpeechSelection::HumanConfirm, text, engines, lanes, .. } = edge else {
             return;
         };
-        if !core.corpus.enabled() {
+        if !core
+            .gateway
+            .config()
+            .gateway
+            .tap_enabled(crate::config::TAP_EVAL_CORPUS_FILE, core.corpus.enabled())
+        {
             return;
         }
         let lanes = lanes();
