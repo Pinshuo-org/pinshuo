@@ -15,6 +15,7 @@ name = "pinshuo-gateway"
 path = "src/main.rs"
 
 [dependencies]
+pinshuo-chain = { path = "../crates/pinshuo-chain" }
 pinshuo-proto = { path = "../crates/pinshuo-proto" }
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

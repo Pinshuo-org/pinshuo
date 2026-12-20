@@ -1,0 +1,11 @@
+[package]
+name = "pinshuo-chain"
+description = "Inline hook chain for Pinshuo (decision 0064): ordered hooks that change the final voice text, with a deadline per hook, panic protection and fail-open. Pure logic, shared by the Gateway and the frontend core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pinshuo_chain"
+path = "src/lib.rs"

@@ -9,11 +9,14 @@
 //!   `额度`, `额外`, `数额` and `我呃觉得` stay.
 //!
 //! [`apply`] repeats the rules until nothing changes, so `apply(apply(x)) == apply(x)`. A text that does not settle returns the raw text (fail open).
-//! [`run`] adds the Gateway's fail-open guards: a length limit, a time budget and a panic guard. It returns the status, rule counts and timing, never the text.
+//! [`run`] is the same rules as an inline chain (`pinshuo-chain`, decision 0064): one hook per rule, repeated until the text settles, with the Gateway's fail-open guards: a length limit, a 50 ms budget per rule and a panic guard
+//! per rule. It returns the status, rule counts and timing, never the text.
 //! The edits carry the text they changed; they are for tests and are not logged.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use pinshuo_chain::{Chain, Ctx, Hook, Intent, Kind, Status as ChainStatus};
 
 /// Longest text, in characters, the stage processes. Longer text is committed as it came.
 const MAX_CHARS: usize = 2000;
@@ -86,6 +89,8 @@ pub(crate) struct Edit {
 
 /// Applies the enabled rules until the text stops changing, and returns the new text and every edit made.
 /// A text that does not settle within [`MAX_PASSES`] comes back unchanged with no edits.
+/// The flow runs the same rules as a chain ([`run`]); this single loop stays as the reference the chain is tested against.
+#[cfg(test)]
 pub(crate) fn apply(text: &str, options: &Options) -> (String, Vec<Edit>) {
     let mut current = text.to_string();
     let mut edits = Vec::new();
@@ -399,35 +404,102 @@ impl Outcome {
     }
 }
 
-/// [`apply`] with the Gateway's fail-open guards. Never panics out, never returns anything other than the raw text or the rule output.
+/// One rule as a link of the inline chain (decision 0064). It runs the rule once and answers `Replace` when the rule changed something, `Skip` otherwise.
+/// It keeps the rules of its edits so [`run`] can count them; the counts are for logs, and a step the chain ignored (late, panicked) is flagged by the status, not by these counts.
+struct RuleHook {
+    which: Which,
+    edits: Mutex<Vec<Rule>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    Spacing,
+    Numbers,
+    Fillers,
+}
+
+impl RuleHook {
+    fn new(which: Which) -> Self {
+        Self { which, edits: Mutex::new(Vec::new()) }
+    }
+
+    fn counts(&self) -> Vec<Rule> {
+        self.edits.lock().map(|edits| edits.clone()).unwrap_or_default()
+    }
+}
+
+impl Hook for RuleHook {
+    fn name(&self) -> &'static str {
+        match self.which {
+            Which::Spacing => "spacing",
+            Which::Numbers => "numbers",
+            Which::Fillers => "fillers",
+        }
+    }
+
+    /// The step budget of ADR 0060: one rule over this long is dropped, and the text before it goes on.
+    fn deadline(&self) -> Duration {
+        BUDGET
+    }
+
+    fn intents(&self) -> &'static [Kind] {
+        &[Kind::Replace]
+    }
+
+    fn run(&self, ctx: &Ctx<'_>) -> Intent {
+        let (next, found) = match self.which {
+            Which::Spacing => spacing(ctx.text),
+            Which::Numbers => numbers(ctx.text),
+            Which::Fillers => fillers(ctx.text),
+        };
+        if found.is_empty() {
+            return Intent::Skip;
+        }
+        if let Ok(mut edits) = self.edits.lock() {
+            edits.extend(found.iter().map(|edit| edit.rule));
+        }
+        Intent::Replace(next)
+    }
+}
+
+/// The rules as an inline chain: spacing, numbers, fillers, repeated until the text settles. Fail-open per rule: a rule that panics or is over its budget is ignored and the text before it goes on.
+/// Never panics out. `text` longer than [`MAX_CHARS`] is returned as it came. The status is `Failed` or `TimedOut` when a rule was ignored, even if the others changed the text.
 pub(crate) fn run(text: &str, options: &Options) -> Outcome {
     let started = Instant::now();
     if text.chars().count() > MAX_CHARS {
         return Outcome::raw(text, Status::Skipped, started);
     }
-    let (out, edits) = match catch_unwind(AssertUnwindSafe(|| apply(text, options))) {
-        Ok(done) => done,
-        Err(_) => return Outcome::raw(text, Status::Failed, started),
-    };
-    if started.elapsed() > BUDGET {
-        return Outcome::raw(text, Status::TimedOut, started);
+    let rules: Vec<RuleHook> = [
+        (options.spacing, Which::Spacing),
+        (options.numbers, Which::Numbers),
+        (options.fillers, Which::Fillers),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, which)| RuleHook::new(which))
+    .collect();
+    let chain = Chain::settling(rules.iter().map(|rule| rule as &dyn Hook).collect(), MAX_PASSES).expect("no rule must be last");
+    let report = chain.run(text, "", None, false);
+    // A text that does not settle comes back as it was, with no edits (as `apply` does).
+    if report.unsettled {
+        return Outcome::raw(text, Status::Unchanged, started);
     }
+    let edits: Vec<Rule> = rules.iter().flat_map(RuleHook::counts).collect();
     let counts = Rule::ALL
         .into_iter()
-        .map(|rule| (rule, edits.iter().filter(|e| e.rule == rule).count()))
+        .map(|rule| (rule, edits.iter().filter(|r| **r == rule).count()))
         .filter(|(_, n)| *n > 0)
         .collect();
-    let status = if out == text {
+    let status = if report.steps.iter().any(|step| step.status == ChainStatus::TimedOut) {
+        Status::TimedOut
+    } else if report.steps.iter().any(|step| step.status.failed_open()) {
+        Status::Failed
+    } else if report.text == text {
         Status::Unchanged
     } else {
         Status::Applied
     };
-    Outcome {
-        text: out,
-        status,
-        counts,
-        elapsed: started.elapsed(),
-    }
+    Outcome { text: report.text, status, counts, elapsed: started.elapsed() }
 }
 
 #[cfg(test)]
@@ -623,6 +695,22 @@ mod tests {
         let outcome = run(&long, &Options::ALL);
         assert_eq!(outcome.status, Status::Skipped);
         assert_eq!(outcome.text, long);
+    }
+
+    #[test]
+    fn the_chain_gives_the_same_text_as_the_single_loop_for_every_switch_setting() {
+        let mut checked = 0usize;
+        for line in EVAL.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let input = line.split('\t').nth(1).expect("an input column");
+            for bits in 0..8u8 {
+                let options = Options { spacing: bits & 1 != 0, numbers: bits & 2 != 0, fillers: bits & 4 != 0 };
+                let outcome = run(input, &options);
+                assert_eq!(outcome.text, apply(input, &options).0, "{input:?} with {options:?}");
+                assert!(matches!(outcome.status, Status::Applied | Status::Unchanged));
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "the evaluation set is too small to mean anything: {checked}");
     }
 
     #[test]

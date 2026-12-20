@@ -976,6 +976,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinshuo-chain"
+version = "0.1.0"
+
+[[package]]
 name = "pinshuo-cli"
 version = "0.1.0"
 dependencies = [
@@ -1041,6 +1045,7 @@ version = "0.1.0"
 dependencies = [
  "hyper-util",
  "libc",
+ "pinshuo-chain",
  "pinshuo-config",
  "pinshuo-proto",
  "pinshuo-scheme",
@@ -1061,6 +1066,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "pinshuo-backend-fake",
+ "pinshuo-chain",
  "pinshuo-config",
  "pinshuo-proto",
  "pinyin",

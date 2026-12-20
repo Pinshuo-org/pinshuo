@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pinshuo_chain::{Chain, Ctx, Hook, Intent, Kind as ChainKind};
 use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use pinshuo_config::suffix_override;
 use pinshuo_proto::client::session_event::Event;
@@ -76,6 +77,39 @@ fn voice_suffix(program: Option<&str>) -> Option<String> {
     }
     let suffix = store.get(&VOICE_SUFFIX_TEXT).ok()?.value;
     (!suffix.is_empty()).then_some(suffix)
+}
+
+/// The voice suffix as the last hook of the frontend chain (decision 0064). It appends `（suffix）` unless the text is blank, the suffix is off, or the program is blacklisted ([`voice_suffix`]).
+/// It must stay last: any hook before it must not see the suffix as text, which [`Chain::new`] enforces.
+struct SuffixHook;
+
+impl Hook for SuffixHook {
+    fn name(&self) -> &'static str {
+        "voice-suffix"
+    }
+
+    /// The settings and the override are small files; a stall past this drops the suffix and the text is committed without it.
+    fn deadline(&self) -> Duration {
+        Duration::from_millis(100)
+    }
+
+    fn intents(&self) -> &'static [ChainKind] {
+        &[ChainKind::Append]
+    }
+
+    fn last(&self) -> bool {
+        true
+    }
+
+    fn run(&self, ctx: &Ctx<'_>) -> Intent {
+        if ctx.text.trim().is_empty() {
+            return Intent::Skip;
+        }
+        match voice_suffix(ctx.program) {
+            Some(suffix) => Intent::Append(format!("（{suffix}）")),
+            None => Intent::Skip,
+        }
+    }
 }
 
 /// Framework adapter. All methods are called on the main thread (except the function returned by `main_thread_poster`, which may be called from any thread).
@@ -798,6 +832,19 @@ impl Inner {
         self.last_choice_id.set(0); // choice_id counts per session; when the session changes, old numbers no longer apply
     }
 
+    /// The text to commit for a final result: the frontend segment of the inline chain (decision 0064). Today that is the voice suffix alone, as the last hook.
+    /// A hook the chain had to ignore (late, panicked) is logged by name; the text is never logged. Annotations have no display yet and are dropped.
+    fn finish_text(&self, text: &str) -> String {
+        let hook = SuffixHook;
+        let chain = Chain::new(vec![&hook]).expect("the suffix hook is the only one and is last");
+        let sensitive = self.host.field_kind() == InputFieldKind::Sensitive;
+        let report = chain.run(text, "", self.host.program().as_deref(), sensitive);
+        if report.steps.iter().any(|step| step.status.failed_open()) {
+            self.host.log_warn(&format!("pinshuo: voice chain {}", report.steps_text()));
+        }
+        report.text
+    }
+
     fn clear_choice(&self) {
         *self.choice.borrow_mut() = None;
         self.lanes.borrow_mut().clear();
@@ -870,11 +917,8 @@ impl Inner {
                     self.view.finish(&last_draft, &result.text);
                 }
                 if !result.text.is_empty() {
-                    // The ledger records the text as committed, suffix included (ADR 0062).
-                    let text = match voice_suffix(self.host.program().as_deref()) {
-                        Some(suffix) if !result.text.trim().is_empty() => format!("{}（{suffix}）", result.text),
-                        _ => result.text.clone(),
-                    };
+                    // The frontend segment of the inline chain (ADR 0064): the voice suffix is its last hook. The ledger records the text as committed, suffix included (ADR 0062).
+                    let text = self.finish_text(&result.text);
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                 }
             }
