@@ -197,6 +197,64 @@ fn gateway_refusals_hand_the_key_back() {
     }
 }
 
+// Decision 0037 addendum: a password or other sensitive field refuses voice on the frontend, before the Gateway is asked: the key goes back to the application,
+// nothing is opened or captured, and holding it shows that this field does not support voice. A tap shows nothing. Leaving the field makes voice work again.
+#[test]
+fn sensitive_field_refuses_voice_without_calling_the_gateway() {
+    let r = rig();
+    r.host.field_kind.set(pb::InputFieldKind::Sensitive);
+
+    assert!(!r.voice.pressed(), "a press in a sensitive field is not consumed");
+    assert!(!r.voice.pressed(), "auto-repeat of the refused key is not consumed either");
+    assert!(!r.voice.active() && !r.session.voice_active(), "voice does not start");
+    assert_eq!(r.gw.count("SpeechPress"), 0, "the Gateway is not asked");
+    assert_eq!(r.gw.count("OpenSession"), 0, "no session is opened for it");
+    assert!(r.host.preedit().is_empty(), "nothing is drawn at the instant of the press");
+    r.host.fire_timers(VOICE_SHOW_DELAY);
+    assert_eq!(r.host.preedit(), "此输入框不支持语音", "holding the key says why");
+    assert!(!r.voice.released(), "the release of the refused key is not consumed");
+    r.host.fire_timers(HINT_DURATION);
+    assert!(r.host.preedit().is_empty(), "the hint clears itself");
+
+    // A tap (typing a capital) is not disturbed.
+    assert!(!r.voice.pressed());
+    assert!(!r.voice.released());
+    r.host.fire_all_timers();
+    assert!(r.host.preedit().is_empty(), "a tap shows no hint");
+
+    // Back in an ordinary field voice starts as usual, and the press carries the field kind.
+    r.host.field_kind.set(pb::InputFieldKind::Normal);
+    push_open_session(&r.gw, "core-sensitive");
+    push_speech_press_ok(&r.gw);
+    push_close_session(&r.gw);
+    assert!(r.voice.pressed(), "voice works in an ordinary field");
+    assert_eq!(r.gw.count("SpeechPress"), 1);
+    assert_eq!(r.gw.calls_of("SpeechPress")[0].field_kind, pb::InputFieldKind::Normal as i32);
+}
+
+// The Gateway's own refusal (SPEECH_NOT_ALLOWED, for a frontend that could not tell) hands the key back and gives the same hint.
+#[test]
+fn gateway_speech_not_allowed_shows_the_field_hint() {
+    let r = rig();
+    push_open_session(&r.gw, "core-not-allowed");
+    push_speech_press_err(&r.gw, ClientErrorCode::SpeechNotAllowed);
+    push_close_session(&r.gw);
+
+    assert!(!r.voice.pressed(), "a refused press is not consumed");
+    assert!(!r.voice.active(), "voice does not start");
+    r.host.fire_timers(VOICE_SHOW_DELAY);
+    assert_eq!(r.host.preedit(), "此输入框不支持语音");
+    assert!(!r.voice.released());
+    r.host.fire_timers(HINT_DURATION);
+    assert!(!r.host.log_contains("此输入框"), "the hint text is not logged");
+
+    // The next press in an ordinary field shows the usual hint again, not this one.
+    push_speech_press_err(&r.gw, ClientErrorCode::CapabilityUnavailable);
+    assert!(!r.voice.pressed());
+    r.host.fire_timers(VOICE_SHOW_DELAY);
+    assert_eq!(r.host.preedit(), "语音不可用");
+}
+
 // Esc cancels: sends SpeechCancel, clears the UI, and draws nothing afterwards.
 #[test]
 fn cancel_esc() {

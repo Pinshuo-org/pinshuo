@@ -25,12 +25,13 @@ use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABL
 use pinshuo_config::suffix_override;
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{
-    Capability, ChooseAction, ClientErrorCode, EngineRecord, LaneState, ServiceState, SessionEvent, SpeechChoice, SpeechChoiceItem, SpeechLane,
+    Capability, ChooseAction, ClientErrorCode, EngineRecord, InputFieldKind, LaneState, ServiceState, SessionEvent, SpeechChoice, SpeechChoiceItem, SpeechLane,
     SpeechLanes, SpeechPhase,
 };
 use pinshuo_proto::ui::VoiceOutcome;
 
 use crate::client::SessionEventStream;
+use crate::commit_ledger::{commit_text, CommitKind};
 use crate::host::{TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease};
 use crate::speech_engines::read_speech_engine_preference;
@@ -53,6 +54,8 @@ pub const HINT_DURATION: Duration = Duration::from_millis(1500);
 pub const STREAM_READY_TIMEOUT: Duration = Duration::from_millis(500);
 
 const HINT_UNAVAILABLE: &str = "语音不可用";
+/// Password and other sensitive input fields: voice is refused (decision 0037 addendum).
+const HINT_SENSITIVE: &str = "此输入框不支持语音";
 const HINT_FAILED: &str = "语音识别失败";
 const HINT_NO_SPEECH: &str = "没听清";
 
@@ -93,6 +96,11 @@ pub trait VoiceHost: UiHost {
     /// (the default is unavailable: IBus's interface does not provide it). Content does not go to logs.
     fn program(&self) -> Option<String> {
         None
+    }
+    /// Kind of the input field that has focus (decision 0037 addendum). `Sensitive` (password and the like) makes voice refuse to start: nothing is captured, recognised or recorded.
+    /// The default is unknown, which behaves as an ordinary field: IBus and the other frontends that cannot tell leave it as it is until they are audited.
+    fn field_kind(&self) -> InputFieldKind {
+        InputFieldKind::Unspecified
     }
 }
 
@@ -274,6 +282,8 @@ struct Inner {
     shown: Cell<bool>,
     /// The voice key was pressed but `SpeechPress` failed (the key was passed back to the application): while held, do not retry repeatedly on auto-repeat; cleared on release.
     fail_down: Cell<bool>,
+    /// What the hint says when `SpeechPress` did not start (see `fail_down`): "voice unavailable" by default, "not supported in this field" for a sensitive field.
+    fail_hint: Cell<&'static str>,
     /// A short hint is being displayed. While it shows, ENDED does not clear the panel; `hint_timer` clears it when due.
     hint_active: Cell<bool>,
     /// The value of `GatewaySession::panel_epoch()` when the short hint was drawn.
@@ -359,6 +369,7 @@ impl VoiceController {
                 active: Cell::new(false),
                 shown: Cell::new(false),
                 fail_down: Cell::new(false),
+                fail_hint: Cell::new(HINT_UNAVAILABLE),
                 hint_active: Cell::new(false),
                 hint_epoch: Cell::new(0),
                 draft: RefCell::new(String::new()),
@@ -490,6 +501,13 @@ impl Inner {
         if self.pinyin_composing() {
             return false;
         }
+        // Decision 0037 addendum: no voice in a password or other sensitive field, not even to reopen the previous choice (that would commit recognised text into it).
+        // The Gateway refuses the same press by itself; this check comes first so that nothing is opened or captured.
+        if self.host.field_kind() == InputFieldKind::Sensitive {
+            self.fail_hint.set(HINT_SENSITIVE);
+            return self.pass_key_back();
+        }
+        self.fail_hint.set(HINT_UNAVAILABLE);
         // Double tap: no recording; reopens the previous choice card. The tap's press had already started a voice segment (press records), and the Gateway ends it when reopening.
         if self.double_tap() && self.reopen_choice() {
             return true;
@@ -500,13 +518,18 @@ impl Inner {
         if self.start() {
             return true;
         }
-        // SpeechPress did not succeed, so the key is passed back to the application. Hint only if held longer than VOICE_SHOW_DELAY; a tap (typing a capital) is not disturbed.
+        self.pass_key_back()
+    }
+
+    /// `SpeechPress` did not succeed (or was not tried), so the key is passed back to the application. Hint only if held longer than VOICE_SHOW_DELAY; a tap (typing a capital) is not disturbed.
+    /// Always returns `false`: the key is not swallowed.
+    fn pass_key_back(&self) -> bool {
         self.fail_down.set(true);
         let weak = self.weak.clone();
         self.schedule_timer(Box::new(move || {
             if let Some(inner) = weak.upgrade() {
                 if inner.fail_down.get() && !inner.pinyin_composing() {
-                    inner.show_hint(HINT_UNAVAILABLE);
+                    inner.show_hint(inner.fail_hint.get());
                 }
             }
         }));
@@ -567,6 +590,7 @@ impl Inner {
     }
 
     fn reset_by_application(&self) {
+        self.session.clear_ledger(); // ADR 0062: application reset, whether or not voice is in progress
         if !self.active.get() || !self.session.is_open() {
             return;
         }
@@ -577,6 +601,7 @@ impl Inner {
     }
 
     fn shutdown(&self) {
+        self.session.clear_ledger(); // ADR 0062: focus out
         self.close_event_stream();
         self.key_down.set(false);
         self.set_active(false);
@@ -639,17 +664,21 @@ impl Inner {
         }
         // The engine preference is re-read on every press; if the setting changes, the next press uses it.
         let engines = read_speech_engine_preference();
-        let mut result = self.session.client().speech_press(&self.session.id(), &engines);
+        let kind = self.host.field_kind();
+        let mut result = self.session.client().speech_press(&self.session.id(), &engines, kind);
         if matches!(&result, Err(res) if unknown_session(res)) {
             self.close_event_stream();
             self.session.forget();
             if !self.session.ensure_open() || !self.ensure_event_stream() {
                 return false;
             }
-            result = self.session.client().speech_press(&self.session.id(), &engines);
+            result = self.session.client().speech_press(&self.session.id(), &engines, kind);
         }
         if let Err(res) = result {
             self.warn(&res);
+            if res.kind == CallKind::Business && res.error_code == ClientErrorCode::SpeechNotAllowed {
+                self.fail_hint.set(HINT_SENSITIVE);
+            }
             return false;
         }
         self.key_down.set(true);
@@ -841,10 +870,12 @@ impl Inner {
                     self.view.finish(&last_draft, &result.text);
                 }
                 if !result.text.is_empty() {
-                    match voice_suffix(self.host.program().as_deref()) {
-                        Some(suffix) if !result.text.trim().is_empty() => self.host.commit(&format!("{}（{suffix}）", result.text)),
-                        _ => self.host.commit(&result.text),
-                    }
+                    // The ledger records the text as committed, suffix included (ADR 0062).
+                    let text = match voice_suffix(self.host.program().as_deref()) {
+                        Some(suffix) if !result.text.trim().is_empty() => format!("{}（{suffix}）", result.text),
+                        _ => result.text.clone(),
+                    };
+                    commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                 }
             }
             Event::NoSpeech(_) => {

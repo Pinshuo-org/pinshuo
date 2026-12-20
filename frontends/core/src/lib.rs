@@ -16,11 +16,13 @@
 //! | `ui_client`、`card_view`、`candidate_ui` | `ui-client.*`、`card-view.*`、`candidate-ui.*` |
 //! | `status_watcher` | `status-watcher.*` |
 //! | `voice`、`voice_view` | `voice-controller.*`、`voice-view.*` |
+//! | `commit_ledger` | (new, ADR 0062) in-memory record of what was committed per input context; the commit helper every commit site uses |
 
 pub mod address;
 pub mod candidate_ui;
 pub mod card_view;
 pub mod client;
+pub mod commit_ledger;
 pub mod config_files;
 pub mod connection;
 pub mod host;

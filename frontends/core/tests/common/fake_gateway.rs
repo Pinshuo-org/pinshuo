@@ -107,6 +107,8 @@ pub struct Call {
     pub engine_id: String,
     pub frontend_id: String,
     pub speech_engines: Vec<String>,
+    /// `SpeechPress`: the `InputFieldKind` value the press carried.
+    pub field_kind: i32,
     /// `PinyinResolve`, `PinyinResolveCancel`: segment number, revision number, letters, and the old revision number it displaced.
     pub segment_id: u64,
     pub revision: u64,
@@ -515,6 +517,7 @@ impl ClientService for Service {
             method: "SpeechPress".into(),
             session_id: request.session_id,
             speech_engines: request.speech_engines,
+            field_kind: request.field_kind,
             ..Default::default()
         });
         self.0.answer("SpeechPress", &self.0.speech_press).await

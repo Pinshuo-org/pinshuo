@@ -9,11 +9,15 @@
 //!
 //! Threading: all methods are called on the framework's main thread (`Rc`, `Cell`, not `Send`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
+
+use pinshuo_proto::client::InputFieldKind;
 
 use crate::client::Client;
+use crate::commit_ledger::{CommitKind, CommitLedger};
 
 /// What is received is a short description containing only the method name and status code (no recognized text or pinyin); the adapter writes it to the framework's own log.
 pub type WarnFn = Rc<dyn Fn(&str)>;
@@ -27,6 +31,8 @@ pub struct GatewaySession {
     pinyin_composing: Cell<bool>,
     voice_active: Cell<bool>,
     panel_epoch: Cell<u64>,
+    /// What this input context committed recently (ADR 0062). Memory only; cleared when the session ends and on focus out, reset and caret move (the callers clear it).
+    ledger: RefCell<CommitLedger>,
 }
 
 impl GatewaySession {
@@ -39,6 +45,7 @@ impl GatewaySession {
             pinyin_composing: Cell::new(false),
             voice_active: Cell::new(false),
             panel_epoch: Cell::new(0),
+            ledger: RefCell::new(CommitLedger::new()),
         }
     }
 
@@ -74,12 +81,14 @@ impl GatewaySession {
 
     /// The Gateway no longer recognizes this session (`UNKNOWN_SESSION`): only the id is forgotten, no request is sent. The next `ensure_open` reopens it.
     pub fn forget(&self) {
+        self.clear_ledger(); // the Gateway no longer knows this session: nothing it recorded is kept
         self.id.borrow_mut().clear();
     }
 
     /// Closes the session. If `reset_pinyin_first` is true, sends `PinyinReset` first (the composition is still there), then `CloseSession`; the Gateway releases voice as well.
     /// Does nothing when there is no session. With only one user, it is used directly; with several users, [`SessionLease`] is used, so the last one to release closes it.
     pub fn close(&self, reset_pinyin_first: bool) {
+        self.clear_ledger();
         let id = self.id();
         if id.is_empty() {
             return;
@@ -141,6 +150,21 @@ impl GatewaySession {
 
     pub fn bump_panel_epoch(&self) {
         self.panel_epoch.set(self.panel_epoch.get() + 1);
+    }
+
+    /// Read access to the commit ledger (ADR 0062). Nothing in the core reads it yet; later phases will.
+    pub fn ledger(&self) -> Ref<'_, CommitLedger> {
+        self.ledger.borrow()
+    }
+
+    /// Clears the commit ledger. Called on focus out, application reset, caret move and session close.
+    pub fn clear_ledger(&self) {
+        self.ledger.borrow_mut().clear();
+    }
+
+    /// Records a commit (see [`crate::commit_ledger::commit_text`], the only caller).
+    pub(crate) fn record_commit(&self, kind: CommitKind, field: InputFieldKind, text: &str) {
+        self.ledger.borrow_mut().record(kind, field, text, Instant::now());
     }
 }
 

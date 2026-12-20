@@ -59,6 +59,8 @@ pub struct VoiceTestHost {
     pub infos: RefCell<Vec<String>>,
     /// "Current program identifier" set by the test (used by the voice suffix blocklist); not available by default.
     pub program: RefCell<Option<String>>,
+    /// "Kind of the focused input field" set by the test (decision 0037 addendum); unknown by default.
+    pub field_kind: Cell<pb::InputFieldKind>,
     /// Content of the last pinyin `render`.
     pub renders: RefCell<Vec<PinyinView>>,
     timers: RefCell<Vec<Rc<TimerState>>>,
@@ -76,6 +78,7 @@ impl VoiceTestHost {
             warnings: RefCell::new(Vec::new()),
             infos: RefCell::new(Vec::new()),
             program: RefCell::new(None),
+            field_kind: Cell::new(pb::InputFieldKind::Unspecified),
             renders: RefCell::new(Vec::new()),
             timers: RefCell::new(Vec::new()),
             queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
@@ -225,6 +228,10 @@ impl VoiceHost for VoiceTestHost {
 
     fn program(&self) -> Option<String> {
         self.program.borrow().clone()
+    }
+
+    fn field_kind(&self) -> pb::InputFieldKind {
+        self.field_kind.get()
     }
 }
 

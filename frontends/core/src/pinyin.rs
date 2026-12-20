@@ -13,10 +13,11 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pinshuo_proto::client::pinyin_event::Event as PinyinEventKind;
-use pinshuo_proto::client::{ClientErrorCode, PinyinEvent, PinyinOutcome};
+use pinshuo_proto::client::{ClientErrorCode, InputFieldKind, PinyinEvent, PinyinOutcome};
 use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode};
 
 use crate::client::{candidate_page_view, PinyinEventStream};
+use crate::commit_ledger::{commit_text, CommitKind};
 use std::time::Duration;
 
 use crate::host::{MainPoster, TimerHandle, UiHost};
@@ -219,6 +220,8 @@ pub type SymbolSource = Rc<dyn Fn() -> SymbolMode>;
 struct StreamHost {
     inner: Weak<Inner>,
     host: Rc<dyn PinyinHost>,
+    /// The input context's session, whose ledger records what this path commits (ADR 0062).
+    session: Rc<GatewaySession>,
 }
 
 impl UiHost for StreamHost {
@@ -243,7 +246,9 @@ impl PinyinHost for StreamHost {
         }
     }
     fn commit(&self, text: &str) {
-        self.host.commit(text);
+        // Streaming segmented input (decision 0046) is the panel path: its commits, including the ones segment_input makes, all come through here.
+        let field = self.inner.upgrade().map_or(InputFieldKind::Unspecified, |inner| inner.field_kind());
+        commit_text(&self.session, CommitKind::Panel, field, text, |text| self.host.commit(text));
         if let Some(inner) = self.inner.upgrade() {
             inner.stream_commit.borrow_mut().push_str(text);
         }
@@ -393,6 +398,7 @@ impl PinyinController {
             let host = Rc::new(StreamHost {
                 inner: Rc::downgrade(&self.inner),
                 host: self.inner.host.clone(),
+                session: self.inner.session.clone(),
             });
             let resolver = Rc::new(GatewayResolver::new(self.inner.session.clone()));
             Some(Rc::new(SegmentedInput::new(host, resolver)))
@@ -471,6 +477,7 @@ impl PinyinController {
 
     /// The framework reports the caret moved (the adapter calls this). During a composition and while the card is shown, the new position is handed to the helper process.
     pub fn caret_moved(&self) {
+        self.inner.session.clear_ledger(); // ADR 0062: caret move ends what can be undone
         if let Some(card) = &self.inner.card {
             if self.inner.view.borrow().composing {
                 card.caret_moved(self.inner.host.caret_rect());
@@ -506,6 +513,15 @@ impl Inner {
         self.input_context.borrow().as_ref().is_some_and(|c| {
             c.field_kind == pinshuo_proto::client::InputFieldKind::Sensitive as i32
         })
+    }
+
+    /// The field kind the adapter last reported, through the input context. `Unspecified` when the adapter sent no context (with `PINSHUO_CONTEXT` off, the context carries only a sensitive kind; see `input_context::kind_only`), so nothing is recorded for that commit.
+    fn field_kind(&self) -> InputFieldKind {
+        self.input_context
+            .borrow()
+            .as_ref()
+            .and_then(|c| InputFieldKind::try_from(c.field_kind).ok())
+            .unwrap_or(InputFieldKind::Unspecified)
     }
 
     fn streaming_input(&self) -> Option<Rc<SegmentedInput>> {
@@ -566,7 +582,7 @@ impl Inner {
         if let Some(card) = &self.card {
             card.end_run();
         }
-        self.host.commit(text);
+        commit_text(&self.session, CommitKind::Symbol, self.field_kind(), text, |text| self.host.commit(text));
     }
 
     /// Screen update in streaming mode: the state is copied into the controller's view, then goes through the same card and system UI path as the synchronous path.
@@ -653,6 +669,7 @@ impl Inner {
 
     fn reset_by_application(&self) {
         self.just_committed.set(false);
+        self.session.clear_ledger(); // ADR 0062: application reset
         if let Some(input) = self.streaming_input() {
             input.reset(); // cancels the resolve request that has not come back yet; the Gateway side has no composition to reset
             return;
@@ -681,6 +698,7 @@ impl Inner {
 
     fn release_session(&self) {
         self.just_committed.set(false);
+        self.session.clear_ledger(); // ADR 0062: focus out
         if let Some(input) = self.streaming_input() {
             input.reset();
         } else if self.view.borrow().composing && self.session.is_open() {
@@ -751,7 +769,7 @@ impl Inner {
         }
         let mut committed = String::new();
         if reply.outcome == PinyinOutcome::Committed && !reply.commit_text.is_empty() {
-            self.host.commit(&reply.commit_text);
+            commit_text(&self.session, CommitKind::Pinyin, self.field_kind(), &reply.commit_text, |text| self.host.commit(text));
             committed = reply.commit_text.clone();
             self.just_committed.set(true);
         }
