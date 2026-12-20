@@ -98,13 +98,11 @@ RPM: `pinshuo-fcitx5-common`, `-pinyin`, `-voice`. `pinyin` and `voice` each dep
 
 | Subcommand | Action |
 | --- | --- |
-| `install [--force] [--no-restart]` | Builds the three libraries in a Fedora container (the Rust core plus the two shell libraries; the build downloads crates over the network and caches them in the named volume `pinshuo-fcitx5-cargo`), backs up to `bak-YYYYmmdd-HHMMSS/` (keeps the latest 5), writes `.new` and renames it into place, checks dependencies (missing libraries are filled from `/usr/lib64`; if that fails, it rolls back; the core no longer depends on gRPC or protobuf), writes the addon configuration if needed, and finally restarts. If the libraries have not changed, it does nothing |
+| `install [--force] [--no-restart]` | Builds the three libraries in a Fedora container (the Rust core plus the two shell libraries; the build downloads crates over the network and caches them in the named volume `pinshuo-fcitx5-cargo`), writes `.new` and renames it into place, checks dependencies (missing libraries are filled from `/usr/lib64`; if that fails, the script stops and the new libraries stay in place; the core no longer depends on gRPC or protobuf), writes the addon configuration if needed, and finally restarts. If the libraries have not changed, it does nothing |
 | `restart` | Checks the Gateway socket, writes `PINSHUO_GATEWAY_ADDR` into the systemd user environment, runs `fcitx5-remote -e`, lets DBus activation start it again, makes KWin relaunch `fcitx5-wayland-launcher`, then checks both plugins and the voice key. If Pinshuo is missing from `profile`, it is restored |
-| `install-ui [--force] [--no-restart]` | Builds the UI helper process `pinshuo-ui` in a container (reusing the image and cargo cache of `frontends/ui`), backs up to `~/.local/share/pinshuo/ui/pinshuo-ui.bak-YYYYmmdd-HHMMSS` (keeps the latest 3), replaces `~/.local/share/pinshuo/ui/pinshuo-ui`, writes `PINSHUO_UI_BIN` into the systemd user environment, restarts the helper, and checks that the socket is held by this binary. The build output differs in bytes every time, so it almost always replaces and restarts |
+| `install-ui [--force] [--no-restart]` | Builds the UI helper process `pinshuo-ui` in a container (reusing the image and cargo cache of `frontends/ui`), replaces `~/.local/share/pinshuo/ui/pinshuo-ui`, writes `PINSHUO_UI_BIN` into the systemd user environment, restarts the helper, and checks that the socket is held by this binary. The build output differs in bytes every time, so it almost always replaces and restarts |
 | `restart-ui` | Restarts only the UI helper process. fcitx5's client connects on demand and reconnects automatically on the next voice or candidate event |
-| `rollback-ui [file]` | Switches back to the binary from before the last `install-ui`, then restarts the helper |
 | `status` | Read-only: library hashes, processes, environment, launcher, voice key, and whether the helper's binary and process match |
-| `rollback [dir]` | Switches back to the libraries from before the last `install`, then restarts |
 
 Pitfalls, all of which the script handles:
 
