@@ -1618,8 +1618,8 @@ Window {
     readonly property bool hasFolded: slotInfo.folded === true   // Some row has folded away its unchanged parts
     readonly property bool aligned: choiceData !== null && choiceData.aligned && slotInfo.w.length > 0
     readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
-    readonly property real alignedTextW: Math.max(80, multiW - 2 * cardPad - 24 - laneLeftW - 12 - (hasFolded ? 48 : 0))
-    readonly property bool alignedFits: aligned && slotInfo.total <= Math.max(alignedTextW, maxCardW - alignedChromeW)
+    // Must not depend on multiW (multiW depends on alignedFits: a binding loop). multiW never exceeds maxCardW, so max(80, multiW - chrome, maxCardW - chrome) is max(80, maxCardW - chrome).
+    readonly property bool alignedFits: aligned && slotInfo.total <= Math.max(80, maxCardW - alignedChromeW)
     readonly property real multiW: choiceOn
         ? (alignedFits ? Math.min(maxCardW, Math.max(baseCardW, Math.ceil(alignedChromeW + slotInfo.total))) : (isLong ? maxCardW : baseCardW))
         : baseCardW
