@@ -320,7 +320,7 @@ async fn rig_with(stubs: &[(&str, Arc<Stub>)], command: &str, extra: &str) -> Ri
     let stub = stubs[0].1.clone();
     let text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n\
-         speech_final_timeout_ms = 5000\nspeech_audio_command = [{command}]\n{extra}\n{engines}{backends}"
+         speech_final_timeout_ms = 5000\nspeech_audio_lead_in_ms = 0\nspeech_audio_command = [{command}]\n{extra}\n{engines}{backends}"
     );
     let config = GatewayConfig::from_toml_str(&text).expect("config is valid");
     let export = config.gateway.export_listen.clone();
