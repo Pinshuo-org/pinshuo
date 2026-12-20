@@ -224,6 +224,15 @@ Window {
         return "";
     }
 
+    // Running totals the Gateway counts for the two outcomes only the frontend sees (the outcome-statistics tap); "" when unknown or switched off.
+    function outcomeCount(id) {
+        var h = backend.hooks;
+        if (!h || !h.known || !h.outcomeStatsEnabled) return "";
+        if (id === "settled") return " " + h.voiceSettledTotal;
+        if (id === "undone") return " " + h.voiceUndoneTotal;
+        return "";
+    }
+
     function outcomeName(id) {
         var meta = win.lifecycleMeta;
         if (!meta) return id;
@@ -805,7 +814,7 @@ Window {
                                 }
                             }
 
-                            // Terminal outcomes strip (honestly marks Undone/Settled as not yet reached)
+                            // Terminal outcomes strip (marks any outcome the metadata calls unreached)
                             Flow {
                                 width: railCol.width
                                 spacing: 6
@@ -830,7 +839,7 @@ Window {
                                         Text {
                                             id: outTxt
                                             anchors.centerIn: parent
-                                            text: modelData.unreached ? (modelData.name + " · 未接通") : modelData.name
+                                            text: modelData.unreached ? (modelData.name + " · 未接通") : (modelData.name + win.outcomeCount(modelData.id))
                                             color: modelData.unreached ? win.mute : win.ink
                                             font.pixelSize: 11
                                         }

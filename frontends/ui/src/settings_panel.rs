@@ -51,7 +51,7 @@ use std::sync::{Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
-    Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
+    Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
     VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT,
 };
 use serde::Deserialize;
@@ -253,13 +253,14 @@ fn lifecycle_metadata() -> Value {
             { "id": "lost", "name": "已丢失", "eng": "Lost", "unreached": false, "note": "失焦、事件流或会话中断，不计为用户主动放弃。" },
             { "id": "missed", "name": "未出字", "eng": "Missed", "unreached": false, "note": "没声音或识别为空（ADR 0053）。" },
             { "id": "failed", "name": "失败", "eng": "Failed", "unreached": false, "note": "引擎或传输错误。" },
-            { "id": "undone", "name": "已撤销", "eng": "Undone", "unreached": true, "note": "待 ADR 0062 第 2 阶段读取提交账本后接通。" },
-            { "id": "settled", "name": "已落定", "eng": "Settled", "unreached": true, "note": "待 ADR 0062 第 2 阶段读取提交账本后接通。" }
+            { "id": "undone", "name": "已撤销", "eng": "Undone", "unreached": false, "note": "语音上屏后的第一个按键是退格（沿用 ADR 0037 的“上屏后立刻删除”）。只表示人开始删，不读应用里的文字。累计数由「结局统计」钩子计数。" },
+            { "id": "settled", "name": "已落定", "eng": "Settled", "unreached": false, "note": "上屏后 5 秒内没有撤销；或先出现了别的按键、失焦、光标移动、新的上屏；或账本没有记录这次上屏（无从撤销）。累计数由「结局统计」钩子计数。" }
         ],
         "taps": [
             { "id": "audio-retention", "name": "音频留存", "stage": "captured", "edge": "离开 Captured", "egress": "本机", "textKept": false, "settingKey": "tap_audio_retention" },
             { "id": "decision-log", "name": "决策导出", "stage": "selecting", "edge": "离开 Selecting / Missed / Rechosen", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
-            { "id": "eval-corpus", "name": "评测语料", "stage": "selecting", "edge": "离开 Selecting（仅人工确认）", "egress": "本机", "textKept": true, "settingKey": "tap_eval_corpus" }
+            { "id": "eval-corpus", "name": "评测语料", "stage": "selecting", "edge": "离开 Selecting（仅人工确认）", "egress": "本机", "textKept": true, "settingKey": "tap_eval_corpus" },
+            { "id": "outcome-stats", "name": "结局统计", "stage": "committed", "edge": "进入 Settled / Undone", "egress": "本机", "textKept": false, "settingKey": "tap_outcome_stats" }
         ]
     })
 }
@@ -628,6 +629,16 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     );
     tap_eval_corpus.extra = hook_meta("tap", "selecting", "不阻塞", "本机", true, "speech_corpus");
 
+    let mut tap_outcome_stats = entry(
+        "tap_outcome_stats",
+        "结局统计",
+        Control::Switch,
+        "",
+        "前端把上屏后的结局（Settled / Undone）报给 Gateway，Gateway 只在内存里累加两个数，不记文字、不写文件、不离开本机；默认开启，重启 Gateway 后清零。",
+        "生命周期 上屏 统计 结局 落定 撤销 计数 tap outcome stats settled undone committed",
+    );
+    tap_outcome_stats.extra = hook_meta("tap", "committed", "不阻塞", "本机", false, "");
+
     let mut postprocess_enabled = entry(
         "postprocess_enabled",
         "语音后处理总开关",
@@ -689,7 +700,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "提交账本与终态",
         Control::Info,
         "",
-        "当前已完成第 1 阶段（内存记录最近提交，失焦或移动光标时清空）。终态 Undone / Settled 尚待 ADR 0062 第 2 阶段接通。",
+        "内存记录最近提交，失焦或移动光标时清空。语音上屏后的 5 秒是撤销窗口：第一个按键是退格记为 Undone，其他按键、窗口走完、账本被清空或有新的上屏记为 Settled。两种结局都会报给 Gateway 计数（下面的「结局统计」开关），累计数显示在终态条上。",
         "生命周期 上屏 提交 账本 撤销 落定 committed undone settled ledger",
     );
 
@@ -806,7 +817,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
                 terms_group,
                 stage_group("finalizing", "词表文件", vec![vocab_dir]),
                 stage_group("finalizing", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
-                stage_group("committed", "上屏链尾与账本 · Committed", vec![suffix_enabled, suffix_text, suffix_blacklist, sound_done, ledger_info]),
+                stage_group("committed", "上屏链尾与账本 · Committed", vec![suffix_enabled, suffix_text, suffix_blacklist, sound_done, ledger_info, tap_outcome_stats]),
                 stage_group("appearance", "外观", vec![voice_size]),
                 stage_group("appearance", "位置", vec![position, screens]),
                 stage_group("appearance", "提示音音色与音量", vec![sound_style, sound_volume]),
@@ -1103,6 +1114,9 @@ impl Model {
                 "decisionLogEnabled": s.decision_log_enabled,
                 "audioRetentionEnabled": s.audio_retention_enabled,
                 "evalCorpusEnabled": s.eval_corpus_enabled,
+                "outcomeStatsEnabled": s.outcome_stats_enabled,
+                "voiceSettledTotal": s.voice_settled_total,
+                "voiceUndoneTotal": s.voice_undone_total,
             }),
         }
     }
@@ -1117,6 +1131,7 @@ impl Model {
             "tap_decision_log" => (TAP_DECISION_LOG, |s| s.decision_log_enabled),
             "tap_audio_retention" => (TAP_AUDIO_RETENTION, |s| s.audio_retention_enabled),
             "tap_eval_corpus" => (TAP_EVAL_CORPUS, |s| s.eval_corpus_enabled),
+            "tap_outcome_stats" => (TAP_OUTCOME_STATS, |s| s.outcome_stats_enabled),
             _ => return None,
         })
     }
@@ -1999,6 +2014,9 @@ fn parse_sample_hooks(text: &str) -> Option<pinshuo_proto::client::LifecycleHook
         decision_log_enabled: b("decisionLogEnabled"),
         audio_retention_enabled: b("audioRetentionEnabled"),
         eval_corpus_enabled: b("evalCorpusEnabled"),
+        outcome_stats_enabled: b("outcomeStatsEnabled"),
+        voice_settled_total: v.get("voiceSettledTotal").and_then(Value::as_u64).unwrap_or(0),
+        voice_undone_total: v.get("voiceUndoneTotal").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -2379,7 +2397,7 @@ mod tests {
         assert_eq!(lifecycle["id"], "lifecycle");
         assert_eq!(lifecycle["lifecycle"]["stages"].as_array().unwrap().len(), 6);
         assert_eq!(lifecycle["lifecycle"]["outcomes"].as_array().unwrap().len(), 6);
-        assert_eq!(lifecycle["lifecycle"]["taps"].as_array().unwrap().len(), 3);
+        assert_eq!(lifecycle["lifecycle"]["taps"].as_array().unwrap().len(), 4);
         let groups = lifecycle["groups"].as_array().unwrap();
         assert_eq!(
             groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(),
@@ -2409,6 +2427,7 @@ mod tests {
             ("tap_decision_log", "tap-decision-log"),
             ("tap_audio_retention", "tap-audio-retention"),
             ("tap_eval_corpus", "tap-eval-corpus"),
+            ("tap_outcome_stats", "tap-outcome-stats"),
         ] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key}") };
             assert_eq!(choices, ["on", "off"], "{panel_key}");
@@ -2434,6 +2453,9 @@ mod tests {
             decision_log_enabled: false,
             audio_retention_enabled: true,
             eval_corpus_enabled: false,
+            outcome_stats_enabled: true,
+            voice_settled_total: 12,
+            voice_undone_total: 3,
         }));
         assert_eq!(m.value("tap_audio_retention"), Some("on"), "defers to Gateway state when no local file exists");
         m.set_value("tap_decision_log", "on");
@@ -2444,6 +2466,46 @@ mod tests {
         assert!(!m.failed());
         assert_eq!(std::fs::read_to_string(dir.path().join("tap-audio-retention")).unwrap(), "off\n");
         assert!(m.notice().contains("约 5 秒内生效"));
+    }
+
+    /// Statistics hang on the two outcomes only the frontend sees (decision 0064 step 8): a tap at the `committed` stage, switched by `tap-outcome-stats`, with the Gateway's running totals shown on the outcome strip.
+    #[test]
+    fn the_outcome_statistics_tap_sits_at_committed_and_the_two_outcomes_are_reached() {
+        let lifecycle = pages_json_with(&[], &[], false);
+        let lifecycle = &lifecycle.as_array().unwrap()[0];
+        let meta = &lifecycle["lifecycle"];
+        for outcome in meta["outcomes"].as_array().unwrap() {
+            assert_eq!(outcome["unreached"], false, "{outcome}: every outcome has a way in");
+        }
+        let tap = meta["taps"].as_array().unwrap().iter().find(|t| t["id"] == "outcome-stats").expect("the statistics tap is listed");
+        assert_eq!((tap["stage"].as_str(), tap["settingKey"].as_str(), tap["egress"].as_str(), tap["textKept"].as_bool()), (Some("committed"), Some("tap_outcome_stats"), Some("本机"), Some(false)));
+        let committed = meta["stages"].as_array().unwrap().iter().find(|stage| stage["id"] == "committed").unwrap();
+        assert_eq!(committed["outcomes"], json!(["undone", "settled"]));
+
+        // The switch is in the committed group, on by default, and its file is the Gateway's override file.
+        let groups = lifecycle["groups"].as_array().unwrap();
+        let committed_group = groups.iter().find(|g| g["stage"] == "committed" && g["entries"].as_array().unwrap().iter().any(|e| e["key"] == "tap_outcome_stats")).expect("a committed group holds the statistics switch");
+        let entry = committed_group["entries"].as_array().unwrap().iter().find(|e| e["key"] == "tap_outcome_stats").unwrap();
+        assert_eq!((entry["control"].as_str(), entry["extra"]["kind"].as_str()), (Some("switch"), Some("tap")), "{entry}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("tap_outcome_stats"), Some("on"), "no file, no Gateway: the default is on");
+        m.set_value("tap_outcome_stats", "off");
+        assert!(!m.failed());
+        assert_eq!(file(dir.path(), "tap-outcome-stats").as_deref(), Some("off\n"));
+        assert_eq!(m.value("tap_outcome_stats"), Some("off"));
+
+        // Online and with no file: the switch follows what the Gateway says, and the totals go to QML.
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        m.set_hooks_status(Some(pinshuo_proto::client::LifecycleHooksStatus { outcome_stats_enabled: false, voice_settled_total: 12, voice_undone_total: 3, settings_dir_configured: true, ..Default::default() }));
+        assert_eq!(m.value("tap_outcome_stats"), Some("off"), "the Gateway has it off");
+        let status = m.hooks_status_json();
+        assert_eq!((status["voiceSettledTotal"].as_u64(), status["voiceUndoneTotal"].as_u64(), status["outcomeStatsEnabled"].as_bool()), (Some(12), Some(3), Some(false)));
+        // The snapshot sample reads the same keys back.
+        let sample = parse_sample_hooks(&status.to_string()).unwrap();
+        assert_eq!((sample.voice_settled_total, sample.voice_undone_total, sample.outcome_stats_enabled), (12, 3, false));
     }
 
     #[test]
