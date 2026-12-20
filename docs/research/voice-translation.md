@@ -1,6 +1,6 @@
 # Research: local CPU translation for voice text (measurement and licence check)
 
-Research date: 2026-12-20. Status: research note, not a decision. The decision record that uses it is ADR 0066 (Proposed). Nothing here is implemented in the product.
+Research date: 2026-12-20. Status: research note, not a decision. **History: this is the measurement of the local model trial. ADR 0068 (2026-12-20) replaced the local model with online translation services and removed the container, the evaluation tools and the licence note this note points to; the numbers here are kept as the record of why a local model was tried and what it cost.** The decision record that used it is ADR 0066 (Proposed).
 
 ADR 0064 step 4 left two things "with whoever adds the first model hook": a latency measurement and a licence check. This note is both. The licence part is in `docs/compliance/translation-models.md`; this note links to it and does not repeat it.
 

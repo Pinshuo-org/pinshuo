@@ -29,9 +29,9 @@ It is a string and not an enum because the list of directions is a setting (`voi
 
 `SpeechFinal.translation` (field 3, new, optional, `TranslationStatus`) says what became of the translation, for display only: `APPLIED` means `SpeechFinal.text` is the translation; `SKIPPED`, `TIMED_OUT` and `FAILED` mean `text` is the source text (the Gateway fails open, decision 0066 item 6) and the voice panel can say so once. `UNSPECIFIED` means translation was off for this utterance. The status is the only thing that travels: never the reason as text, never the source text next to the translation.
 
-`LifecycleHooksStatus` (fields 15 to 20) reports the translation step to the status panel: `voice_translate_configured` (the switch is on and the service address is written), `voice_translate_active` (this Gateway has the step wired) and four totals of how utterances that asked for a translation ended (`voice_translated_total`, `voice_translate_skipped_total`, `voice_translate_timed_out_total`, `voice_translate_failed_total`), since the Gateway started, in memory, never text.
+`LifecycleHooksStatus` (fields 15 to 20) reports the translation step to the status panel: `voice_translate_configured` (the switch is on and an online service is named, decision 0068), `voice_translate_active` (this Gateway has the step wired) and four totals of how utterances that asked for a translation ended (`voice_translated_total`, `voice_translate_skipped_total`, `voice_translate_timed_out_total`, `voice_translate_failed_total`), since the Gateway started, in memory, never text.
 
-The text arrives later when translation is on: the Gateway waits for the model, about a second for a sentence, before it pushes `SpeechFinal` and before `ENDED`. The frontend needs no change for that; it already waits for the final text.
+The text arrives later when translation is on: the Gateway waits for the online translation service (a fraction of a second to a few seconds, at most the deadline of decision 0066 item 6) before it pushes `SpeechFinal` and before `ENDED`. The frontend needs no change for that; it already waits for the final text.
 
 ## Pinyin backend preference
 
