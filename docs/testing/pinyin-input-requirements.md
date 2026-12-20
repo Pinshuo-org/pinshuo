@@ -158,6 +158,27 @@ Phase 2 (ADR 0062; `frontends/core/tests/commit_ledger_read.rs`) adds a field ki
 | C14 | The read path never reads when the field is, or has become, one that may not record | `c14_the_read_path_never_reads_in_a_sensitive_field` |
 | C15 | Decision B: by default every caret event clears the ledger and its delay after the last commit is logged as a number; with an own-commit window set, an event inside it leaves the entry and a later one clears it; the log never carries text | `c15_a_caret_event_clears_by_default_and_ignores_our_own_commit_when_asked` |
 
+After the text went in (ADR 0064 step 7; `frontends/core/tests/voice_lifecycle.rs`): a voice commit that the ledger holds is watched for five seconds, and the utterance ends `Settled` or `Undone`. Nothing deletes and nothing reads the application's text.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| C16 | When the window (`SETTLE_WINDOW`, 5 s) runs out the utterance is `Settled`, not before | `the_window_running_out_settles_a_committed_text` |
+| C17 | Backspace as the first key after the commit is `Undone`, also before the Gateway has said the segment ended; a later timer changes nothing | `backspace_as_the_first_key_after_the_commit_is_undone`, `backspace_before_the_segment_has_ended_is_undone_too` |
+| C18 | Any other first key is `Settled`, and a Backspace after it is not `Undone` | `any_other_first_key_settles_the_text`, `backspace_as_the_second_key_is_not_undone` |
+| C19 | A caret move, focus out or application reset (the ledger being cleared) and a newer commit end the older one `Settled` | `a_caret_move_or_focus_out_settles_the_text`, `a_newer_voice_commit_settles_the_older_one` |
+| C20 | A commit the ledger does not hold (unknown or sensitive field, IBus, TSF) is `Settled` at once: there was never anything to undo | `a_commit_the_ledger_does_not_hold_has_no_undo_window` |
+| C21 | The outcome lines in the log hold names only, never the text | `the_outcome_lines_in_the_log_never_hold_the_text` |
+
+Statistics on those two outcomes (ADR 0064 step 8; `frontends/core/tests/voice_lifecycle.rs`, `gateway/tests/client_status.rs`, `crates/pinshuo-proto/tests/client_contract.rs`, `frontends/ui/src/settings_panel.rs`): the frontend reports each outcome once, the Gateway counts it in a tap, and the settings page shows the totals.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| C22 | The frontend tells the Gateway once per utterance, as `Settled` or `Undone`, whichever way it ended (timer, key, ledger clear, newer commit, a commit the ledger did not hold); the timer after an `Undone` reports nothing | `the_window_running_out_settles_a_committed_text`, `backspace_as_the_first_key_after_the_commit_is_undone`, `a_newer_voice_commit_settles_the_older_one`, `a_caret_move_or_focus_out_settles_the_text`, `a_commit_the_ledger_does_not_hold_has_no_undo_window` |
+| C23 | The Gateway counts `Settled` and `Undone` apart, ignores `Unspecified`, counts a report from a session that has just closed, and returns the totals in `LifecycleHooksStatus` | `reported_outcomes_are_counted_and_the_totals_reach_the_status` |
+| C24 | The counters are on by default and the `tap-outcome-stats` override file turns them off and back on; what arrived while off is not counted | `the_override_file_turns_the_outcome_counters_off_and_back_on` |
+| C25 | The call and its messages are in the frozen client contract (`SpeechOutcome`, `SpeechOutcomeKind`, the three new status fields) | `client_contract`, `ui_contract` |
+| C26 | The settings page lists the statistics tap at the `committed` stage with its switch (on by default, written to `tap-outcome-stats`), marks no outcome as unreached, and passes the Gateway's totals to QML | `the_outcome_statistics_tap_sits_at_committed_and_the_two_outcomes_are_reached` |
+
 Not covered by an automated test: the phase 2 gate in the ADR (zero false mismatches over a manual matrix of at least three real applications) and the real-application measurement of caret events after our own commit. Both need a desktop session with real applications.
 
 ### D Double pinyin (ADR 0063)

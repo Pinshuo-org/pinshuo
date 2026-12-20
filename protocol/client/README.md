@@ -75,6 +75,15 @@ for the interface to draw "pick rate" bars: one item per started engine (`engine
 - Only counts, no recognized text. The data is recorded by the Gateway in the file specified by `gateway.speech_history` (see `gateway/README.md`); the frontend does not record or change it.
 - It is read once when a voice segment starts; the `SpeechLanes` and `SpeechChoice` of this segment both carry the same copy; the next segment reflects the choices of this one.
 
+## Reporting how a committed utterance ended (`SpeechOutcome`, decision 0064 step 8)
+
+After the frontend has inserted a voice text it knows two things the Gateway cannot see: whether the person started deleting it right away (`SPEECH_OUTCOME_KIND_UNDONE`: the first key after the commit was Backspace) and whether it stayed (`SPEECH_OUTCOME_KIND_SETTLED`: the five-second window passed, or another key, a caret move, focus leaving or a newer commit came first, or nothing could have been undone). It reports one of the two, once per committed utterance, with `SpeechOutcome`.
+
+- **A count, nothing else.** The request is `session_id` and `kind`; there is no text, no utterance id and no decision number. `session_id` is informational: a report whose session has just been closed (the usual case for a text that settled because focus left) is still counted. `SPEECH_OUTCOME_KIND_UNSPECIFIED` and kinds a newer frontend knows are ignored and are not an error.
+- **Fire and forget.** The frontend sends it from its own thread and never waits; a failure, or `UNIMPLEMENTED` from an older Gateway, is ignored. It changes nothing in the session.
+- **What the Gateway does with it.** It hands an `Edge::Settled` or `Edge::Undone` to its taps. The outcome-statistics tap adds one to a counter in memory; the totals come back in `LifecycleHooksStatus` (`voice_settled_total`, `voice_undone_total`, since the Gateway started), and `outcome_stats_enabled` says whether the tap is on. It is on by default and the `tap-outcome-stats` override file turns it off.
+- **Not exported.** Nothing is written to the decision export (ADR 0049) for these two outcomes: a `Correction` needs the number of the decision it corrects, and the frontend does not have it. That would be a separate change.
+
 ## Reopening the previous choice card (`SpeechReopenChoice`, decision 0030)
 
 When the frontend receives a **double-click** on the record key, it does not record; instead it asks the Gateway to push the previous comparison again, so the user can choose again from it.
