@@ -134,13 +134,23 @@ speech_final_timeout_ms = 10000
 # voice_postprocess_spacing = true
 # voice_postprocess_numbers = true
 # voice_postprocess_fillers = false   # off even when voice_postprocess is on: it is the rule most likely to delete a real word; set true to try it
-# Voice translation (ADR 0066), off by default. When on, the final voice text can be translated by a local model before it is committed, in the direction the frontend sends with the press
-# (the toolbar button, `zh-en` or `en-zh`; nothing is translated for an utterance that asks for no direction). The model runs in its own container (no network) behind `protocol/postprocess/`;
-# the Gateway calls its `Complete`. A text of 2 to 175 characters is sent; the wait is 1.0 s plus 40 ms per character, at most 8 s and never more than speech_final_timeout_ms.
-# On any failure (not running, too slow, refused, a runaway answer) the source text is committed and the frontend is told why. The choice card, the decision log and the evaluation corpus keep the source text; logs record the direction, a character count, the status and the time, never the text.
-# The address is `unix:/absolute/path` or `tcp:host:port`; it is connected lazily, so a service that is not running yet is a skipped translation, not a failed start. The switch needs the address.
+# Voice translation (ADR 0066, online services since ADR 0068), off by default. When on, the final voice text can be translated by an online service before it is committed, in the direction
+# the frontend sends with the press (the toolbar button, `zh-en` or `en-zh`; nothing is translated for an utterance that asks for no direction).
+# **The text of every translated utterance is sent to the service you name here** (no audio, no application name; never from a password field). A text of 2 to 175 characters is sent; the wait is
+# 1.0 s plus 40 ms per character, at most 8 s and never more than speech_final_timeout_ms. On any failure (no network, no key, too slow, refused, a runaway answer) the source text is committed and the
+# frontend is told why. The choice card, the decision log and the evaluation corpus keep the source text; logs record the direction, a character count, the status, the time, the service and a reason
+# (a fixed phrase or `http <code>`), never the text or the key. Nothing is contacted at start: a missing key or network is a skipped translation, not a failed start.
 # voice_translate = false
-# voice_translate_service = "unix:/run/pinshuo/translate.sock"
+# The service is required when voice_translate is on, and has no default:
+#   "azure"  Azure AI Translator, needs a key (a free tier exists; see Azure's pricing page).
+#   "google" the free web endpoint (translate_a/single?client=gtx), no key, unofficial: no contract, can be rate limited or blocked at any time. Use it to try, not to depend on.
+# voice_translate_provider = "azure"
+# Azure only. The key is read from this file (first line) on every call, or from PINSHUO_TRANSLATE_AZURE_KEY without a file, so it never goes in this file. `deploy/pinshuo.sh` mounts
+# ~/.config/pinshuo-translate (PINSHUO_TRANSLATE_KEY_DIR) at /etc/pinshuo/translate. The region (`westus2`) is needed for a regional or multi-service key (or PINSHUO_TRANSLATE_AZURE_REGION).
+# voice_translate_azure_key_file = "/etc/pinshuo/translate/azure.key"
+# voice_translate_azure_region = "westus2"
+# Replaces the built-in address: for Azure the base URL of the resource (`https://api.translator.azure.cn`), for Google the URL of the translate_a/single endpoint; http:// is accepted (a proxy).
+# voice_translate_endpoint = "https://api.cognitive.microsofttranslator.com"
 # Input-context re-ranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor, and Gateway uses it to move candidates that "appeared here just now" a little higher in the fused list. Re-ranking happens only locally and is not forwarded to any backend; the context of password-type input boxes is dropped entirely. Default true; false drops it on receipt.
 # context_rerank = true
 # App profile directory: each `<program identifier>.txt` lists one word per line (`#` starts a comment), and candidates matching in that program move higher.

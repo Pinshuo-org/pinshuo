@@ -13,6 +13,10 @@
 [gateway]
 listen = "unix:/run/pinshuo/gateway.sock"
 speech_final_timeout_ms = 10000
+# Voice translation (ADR 0068): the text of an utterance that asked for a direction on the toolbar is sent to Azure AI Translator (key in ~/.config/pinshuo-translate/azure.key, mounted read-only).
+voice_translate = true
+voice_translate_provider = "azure"
+voice_translate_azure_key_file = "/etc/pinshuo/translate/azure.key"
 # Automatic registration (decisions 0029 and 0035): scans <id>.sock in this directory, reads each backend's declaration, registers any without a [[backend]] entry on the spot,
 # and orders speech_engines and pinyin_engines by declared capability and priority (param.pinshuo.dev/{pinyin,speech}-priority, lower number first):
 # - Speech: network recognizers first: Doubao, Sogou, azure, Xunfei; then local sensevoice, funasr, qwen;

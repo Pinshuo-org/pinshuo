@@ -27,5 +27,4 @@ tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 pinshuo-backend-fake = { path = "../../backends/fake" }
-pinshuo-backend-translate = { path = "../../backends/translate" }
 tempfile.workspace = true

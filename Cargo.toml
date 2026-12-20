@@ -3,7 +3,7 @@ resolver = "2"
 # Members use a directory glob: every matching directory must have a Cargo.toml.
 # Cargo fails outright when a glob matches nothing, so backends/* and tools/* are added when the first directory appears there
 # (added by the work item that creates it). gateway/ is not in a glob; G1 adds it explicitly.
-members = ["crates/*", "backends/asr", "backends/fake", "backends/translate", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "records"]
+members = ["crates/*", "backends/asr", "backends/fake", "frontends/core", "frontends/ibus", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway", "tools/pinshuo-probe", "tools/pinshuo-latency", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "records"]
 
 # Backends for commercially licensed input methods (Sogou, iFlytek, Doubao) live in the private repository pinshuo-ime-adapters. They are not in this repository and not members of this workspace (see AGENTS.md).
 
@@ -16,7 +16,7 @@ members = ["crates/*", "backends/asr", "backends/fake", "backends/translate", "f
 # so it must be excluded explicitly for Qingjian Core to inherit its own workspace's [workspace.package] (decision 0031).
 exclude = ["backends/qingjian", "backends/qingjian-src", "backends/libime"]
 
-default-members = ["crates/*", "tools/pinshuo-probe", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "backends/asr", "backends/fake", "backends/translate", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
+default-members = ["crates/*", "tools/pinshuo-probe", "tools/pinshuo-healthcheck", "tools/pinshuo-init", "tools/pinshuo-cli", "tools/pinshuo-collector", "backends/asr", "backends/fake", "frontends/core", "backends/wanxiang", "gateway", "frontends/fcitx5/core", "frontends/fcitx5/fake-gateway"]
 
 [workspace.package]
 version = "0.1.0"

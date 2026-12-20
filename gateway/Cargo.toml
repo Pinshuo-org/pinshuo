@@ -34,6 +34,7 @@ tokio-stream.workspace = true
 tonic.workspace = true
 toml.workspace = true
 tower = { workspace = true, features = ["util"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 # The fake backend used by tests is only a dev dependency; the runtime Gateway does not depend on it.
