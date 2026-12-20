@@ -15,6 +15,7 @@
 # and add one line --audio-input in command. First upgrade Gateway to a version that supports audio-input (protocol 1.4). pinshuo.sh does the same with PINSHUO_AUDIO_INPUT=1.
 #   PINSHUO_GATEWAY_CONFIG Gateway config path (default ./gateway.toml)
 #   PINSHUO_SENSEVOICE_MODEL_DIR  SenseVoice model directory for the sensevoice engine (default ~/.local/share/local-asr-service/models/sense-voice)
+#   PINSHUO_TRANSLATE_MODEL_DIR  directory with the translation model Hy-MT3-1.8B-Q4_K_M.gguf for the translate profile (default ~/.local/share/pinshuo/models/translate)
 #   PINSHUO_FUNASR_MODEL_DIR Fun-ASR-Nano model directory for the funasr engine (default ~/.local/share/funasr-asr-service/models/funasr-nano-int8)
 #   PINSHUO_QWEN_MODEL_DIR   Qwen3-ASR model directory for the qwen engine (default ~/.local/share/qwen-asr-service/models/qwen3-asr-0.6b)
 #   PINSHUO_AZURE_CONFIG_DIR key directory for the azure engine; it must contain credentials.env (default ~/.config/azure-speech-service)
@@ -141,6 +142,36 @@ services:
     volumes:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_RIME_FROST_DIR:-${HOME}/.local/share/pinshuo/rime-frost}:/var/lib/pinshuo/wanxiang
+
+  # Translation container (backends/translate, decision 0066): llama.cpp and a GGUF translation model (Hy-MT3-1.8B, mounted, not in the image) behind the completion adapter.
+  # Not started by default (about 2 GB of memory); include it with `--profile translate`. Gateway uses it when gateway.toml has `voice_translate = true` and
+  # `voice_translate_service = "unix:/run/pinshuo/translate.sock"` (not a [[backend]]: it speaks protocol/postprocess, not the engine protocol).
+  # `network_mode: none`: the shared socket directory is all it has. Put the model file in PINSHUO_TRANSLATE_MODEL_DIR (the `pinshuo` CLI downloads it, plan 0066 step 8); without it the
+  # container runs and the health check reports "dependency missing". Add `cpus:` here once the CPU limit is set from the load measurement (plan 0066 step 7).
+  translate:
+    profiles:
+      - translate
+    image: ${PINSHUO_TRANSLATE_IMAGE:-pinshuo-backend-translate:local}
+    build:
+      context: ..
+      dockerfile: backends/translate/Containerfile
+    container_name: pinshuo-translate
+    <<: *runtime
+    mem_limit: ${PINSHUO_MEM_TRANSLATE:-3g}
+    memswap_limit: ${PINSHUO_MEM_TRANSLATE:-3g}
+    network_mode: none
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/local/bin/pinshuo-healthcheck", "--postprocess", "/run/pinshuo/translate.sock"]
+      start_period: 120s
+    init: true
+    stop_signal: SIGINT
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_TRANSLATE_MODEL_DIR:-${HOME}/.local/share/pinshuo/models/translate}:/models:ro
 
   # Qingjian (backends/qingjian, prototype): driven by qingjian-core, declares pinyin only. Not started by default; include it with `--profile qingjian`.
   # The image is distributed under GPL-3.0-or-later (it links Qingjian Core). It ships with Qingjian's sample lexicon; mount the real lexicon read-only at /data, then use --dict /data/dict.qj.

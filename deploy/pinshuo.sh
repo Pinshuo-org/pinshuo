@@ -25,6 +25,10 @@ RECORDS_PROXY_BIND=${PINSHUO_RECORDS_PROXY_BIND:-auto}
 # Wanxiang Pinyin backend (librime + Wanxiang scheme, decision 0010): an optional second pinyin provider, enabled in gateway.toml with pinyin_engines.
 WANXIANG_IMAGE=${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
 WANXIANG_CONTAINER=${PINSHUO_WANXIANG_CONTAINER:-pinshuo-wanxiang}
+# Translation container (decision 0066): llama.cpp and a translation model behind the completion adapter (backends/translate). Optional and off by default: it holds about 2 GB of memory.
+# `PINSHUO_TRANSLATE=1` starts it with `up`; Gateway uses it only when voice_translate and voice_translate_service are set in gateway.toml. It runs without a network; the socket in the run directory is all it has.
+TRANSLATE_IMAGE=${PINSHUO_TRANSLATE_IMAGE:-pinshuo-backend-translate:local}
+TRANSLATE_CONTAINER=${PINSHUO_TRANSLATE_CONTAINER:-pinshuo-translate}
 # Speech engines: sensevoice funasr qwen azure xunfei. One container per engine; the recognition service and the adapter backend share the same container
 # (backends/asr/services/; xunfei uses its own Containerfile, the others choose the engine with the ENGINE build argument). No recognition service is needed on the host.
 # One image per engine, pinshuo-backend-asr-<engine>:local, which can be overridden with PINSHUO_ASR_<ENGINE>_IMAGE.
@@ -50,6 +54,9 @@ AUDIO_DIR=${PINSHUO_AUDIO_DIR:-$HISTORY_DIR/audio}
 COLLECTOR_DIR=${PINSHUO_COLLECTOR_DIR:-$DEFAULT_DATA_DIR/pinshuo/collector}
 # Model directories of the containerized engines (mounted read-only at /models in the container; models are not in the image). Can be overridden with PINSHUO_<ENGINE>_MODEL_DIR.
 SENSEVOICE_MODEL_DIR=${PINSHUO_SENSEVOICE_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
+# The translation model (a GGUF file, not in the image and not in the installer, mounted read-only at /models). The file name is the one `pinshuo` downloads.
+TRANSLATE_MODEL_DIR=${PINSHUO_TRANSLATE_MODEL_DIR:-$DEFAULT_DATA_DIR/pinshuo/models/translate}
+TRANSLATE_MODEL_FILE=${PINSHUO_TRANSLATE_MODEL_FILE:-Hy-MT3-1.8B-Q4_K_M.gguf}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
 QWEN_MODEL_DIR=${PINSHUO_QWEN_MODEL_DIR:-$DEFAULT_DATA_DIR/qwen-asr-service/models/qwen3-asr-0.6b}
 # azure has no model; it needs a key and a vocabulary. The key directory must contain credentials.env (mounted read-only at $XDG_CONFIG_HOME/azure-speech-service in the container;
@@ -165,6 +172,9 @@ runtime_opts() {
   if [ -n "$image" ] && image_has_healthcheck "$image"; then
     if [ "$role" = gateway ]; then
       check="[\"CMD\",\"$HEALTH_BIN\",\"--connect-only\",\"/run/pinshuo/$role.sock\"]"
+    elif [ "$role" = translate ]; then
+      # The completion service has its own GetHealth (protocol/postprocess), not the engine one.
+      check="[\"CMD\",\"$HEALTH_BIN\",\"--postprocess\",\"/run/pinshuo/$role.sock\"]"
     else
       check="[\"CMD\",\"$HEALTH_BIN\",\"/run/pinshuo/$role.sock\"]"
     fi
@@ -193,13 +203,13 @@ usage() {
 Usage: bash deploy/pinshuo.sh <command> [arguments]
 
 Commands:
-  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure and asr-xunfei build just one)
+  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|translate|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the translation container (it builds llama.cpp), the collector service and the records center; asr builds all speech images, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure and asr-xunfei build just one)
   up [--gateway-only]          start the container set (--gateway-only starts only Gateway, no backends)
   down                         stop and remove the containers, and any leftover Unix sockets
   status                       show container state and socket paths
   restart-records              restart only the records center (after rebuilding its image; Gateway and backends are not touched)
   restart-asr <engine...>      restart only the given speech engine containers (use with PINSHUO_AUDIO_INPUT=1 to switch to Gateway pushing audio; upgrade Gateway first)
-  logs <gateway|collector|records|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|engine id>  show container logs
+  logs <gateway|collector|records|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|translate|engine id>  show container logs
   probe [backend id ...] [-- probe options]  validate the backends registered in the Gateway config with tools/pinshuo-probe (all if no id is given; skips sockets that do not exist).
                                Required features are set per backend type (e.g. xunfei requires exclusive). The speech check presses and releases the record key,
                                so run it when nobody is using the input method; it does not change the speech services' config. Exit codes: 0 all passed, 1 some failed, 2 invalid arguments
@@ -241,6 +251,10 @@ Common environment variables:
   PINSHUO_SETTINGS_DIR    settings directory, optional (default $XDG_CONFIG_HOME/pinshuo). Gateway mounts it read-only to read the scheduled restart times (decision 0051)
   PINSHUO_LOG_MAX_SIZE    per-container log size limit (default 10mb; old content is truncated when it is exceeded; each container also has a memory limit and restart on failure, see the start of the script)
   PINSHUO_PROBE_BIN       path to the probe program (default: the one already built in target/release or target/debug; if neither exists, cargo run)
+  PINSHUO_TRANSLATE       set to 1: `up` also starts the translation container (voice translation, decision 0066; off by default, about 2 GB of memory). Needs the image (build translate) and the model file;
+                          without either it prints one line and goes on. It runs with --network none. PINSHUO_TRANSLATE_IMAGE (default pinshuo-backend-translate:local),
+                          PINSHUO_TRANSLATE_MODEL_DIR (default $XDG_DATA_HOME/pinshuo/models/translate), PINSHUO_TRANSLATE_MODEL_FILE (default Hy-MT3-1.8B-Q4_K_M.gguf),
+                          PINSHUO_TRANSLATE_THREADS (default 4), PINSHUO_TRANSLATE_CPUS (CPU limit, none by default). Gateway uses it only with voice_translate and voice_translate_service in gateway.toml
   PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure xunfei qwen); none starts none;
                           if unset, start those whose model (azure: key; xunfei: image) is complete
 USAGE
@@ -430,6 +444,43 @@ start_asr_engine() {
     "${userns[@]}" --security-opt label=disable \
     "${mounts[@]}" "${envs[@]}" \
     "$image" "${cmd[@]}" >/dev/null
+}
+
+# Translation container: only when asked for (PINSHUO_TRANSLATE=1). Skipped, with one line, when the image or the model file is missing (a model that is not there is the normal state until `pinshuo` has downloaded it).
+# No network (--network none): the container is given the shared socket directory and the model, nothing else. PINSHUO_TRANSLATE_THREADS (default 4: 8 did not help in the measurement) and
+# PINSHUO_TRANSLATE_CPUS (a CPU limit such as 4; none by default, set from the load measurement, plan 0066 step 7) tune it.
+start_translate() {
+  local sock="$RUN_DIR/translate.sock"
+  if [ ! -f "$TRANSLATE_MODEL_DIR/$TRANSLATE_MODEL_FILE" ]; then
+    printf 'skipping translation: no model file %s/%s (can be set with PINSHUO_TRANSLATE_MODEL_DIR and PINSHUO_TRANSLATE_MODEL_FILE; see backends/translate/README.md)\n' "$TRANSLATE_MODEL_DIR" "$TRANSLATE_MODEL_FILE" >&2
+    return 0
+  fi
+  if ! podman image exists "$TRANSLATE_IMAGE"; then
+    printf 'skipping translation: image not found %s (first run bash deploy/pinshuo.sh build translate)\n' "$TRANSLATE_IMAGE" >&2
+    return 0
+  fi
+  check_sock_len "$sock"
+  if container_running "$TRANSLATE_CONTAINER"; then
+    die_usage "container already running: $TRANSLATE_CONTAINER (to restart, first run bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$TRANSLATE_CONTAINER"
+  if [ -e "$sock" ] || [ -L "$sock" ]; then
+    die_usage "found a leftover socket path: $sock (first run bash deploy/pinshuo.sh down, or clean it up manually)"
+  fi
+  local cpus=()
+  [ -z "${PINSHUO_TRANSLATE_CPUS:-}" ] || cpus=(--cpus "$PINSHUO_TRANSLATE_CPUS")
+  runtime_opts translate "$TRANSLATE_IMAGE"
+  podman run -d --name "$TRANSLATE_CONTAINER" --init \
+    "${RUNTIME_OPTS[@]}" "${cpus[@]}" \
+    --network none \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$TRANSLATE_MODEL_DIR:/models:ro" \
+    "$TRANSLATE_IMAGE" \
+    --listen unix:/run/pinshuo/translate.sock --engine-id translate \
+    --llama-server /opt/llama/llama-server --model "/models/$TRANSLATE_MODEL_FILE" \
+    --threads "${PINSHUO_TRANSLATE_THREADS:-4}" >/dev/null
 }
 
 # Wanxiang: starts only if the data directory has a scheme file. A missing image or incomplete data is not an error (it is an optional pinyin provider); just print one line.
@@ -687,6 +738,10 @@ cmd_build() {
     qingjian)
       podman build -f "$ROOT/backends/qingjian/Containerfile" -t "$QINGJIAN_IMAGE" "$ROOT"
       ;;
+    translate)
+      # Builds llama.cpp from source (several minutes); not part of `all`.
+      podman build -f "$ROOT/backends/translate/Containerfile" -t "$TRANSLATE_IMAGE" "$ROOT"
+      ;;
     libime)
       podman build -f "$ROOT/backends/libime/Containerfile" -t "$LIBIME_IMAGE" "$ROOT"
       ;;
@@ -697,7 +752,7 @@ cmd_build() {
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
+      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|translate|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
       ;;
   esac
 }
@@ -782,6 +837,9 @@ cmd_up() {
     done < <(asr_engines)
 
     start_wanxiang
+    if [ "${PINSHUO_TRANSLATE:-0}" = 1 ]; then
+      start_translate
+    fi
     local variant
     for variant in $RIME_VARIANTS; do
       start_rime_variant "$variant"
@@ -890,6 +948,7 @@ cmd_down() {
   stop_and_remove_container "$GATEWAY_CONTAINER"
   stop_and_remove_container "$DOUBAO_CONTAINER"
   stop_and_remove_container "$WANXIANG_CONTAINER"
+  stop_and_remove_container "$TRANSLATE_CONTAINER"
   local id
   for id in $RIME_VARIANTS; do
     stop_and_remove_container "$(rime_variant_container "$id")"
@@ -900,7 +959,7 @@ cmd_down() {
   for id in $ASR_ENGINES_DEFAULT; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR/translate.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -937,10 +996,10 @@ cmd_restart_records() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|${TRANSLATE_CONTAINER}|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock translate.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -975,11 +1034,14 @@ cmd_logs() {
     qingjian|libime)
       podman logs "$(prototype_container "$target")"
       ;;
+    translate)
+      podman logs "$TRANSLATE_CONTAINER"
+      ;;
     sensevoice|funasr|azure|xunfei|qwen)
       podman logs "$(asr_container "$target")"
       ;;
     *)
-      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, or a speech engine (sensevoice funasr azure xunfei qwen)"
+      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, translate, or a speech engine (sensevoice funasr azure xunfei qwen)"
       ;;
   esac
 }
@@ -997,12 +1059,17 @@ backend_entries() {
     END { flush() }
   ' "$GATEWAY_CONFIG")
   [ -z "$listed" ] || printf '%s\n' "$listed"
+  # The translation container is not a registered backend: Gateway reaches it through voice_translate_service (decision 0066), and the probe checks it with its own profile.
+  local translate_address
+  translate_address=$(awk -F'"' '/^[[:space:]]*voice_translate_service[[:space:]]*=/ { print $2; exit }' "$GATEWAY_CONFIG")
+  [ -z "$translate_address" ] || printf 'translate %s\n' "$translate_address"
   if grep -Eq '^[[:space:]]*discover[[:space:]]*=' "$GATEWAY_CONFIG"; then
     local sock id
     for sock in "$RUN_DIR"/*.sock; do
       [ -S "$sock" ] || continue
       id=$(basename "$sock" .sock)
       [ "$id" = "gateway" ] && continue
+      [ "$id" = "translate" ] && [ -n "$translate_address" ] && continue
       printf '%s\n' "$listed" | awk -v id="$id" '$1 == id { found = 1 } END { exit !found }' && continue
       printf '%s unix:/run/pinshuo/%s.sock\n' "$id" "$id"
     done
@@ -1018,6 +1085,7 @@ probe_requires() {
     wanxiang|rime-ice|rime-frost|qingjian|libime|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
     sensevoice|funasr|qwen) printf '%s\n' --require "$f/speech=1" ;;
     azure) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
+    translate) printf '%s\n' --profile postprocess --require "$f/translation=1" ;;
   esac
 }
 
