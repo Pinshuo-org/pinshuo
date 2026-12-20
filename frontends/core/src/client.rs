@@ -275,10 +275,12 @@ impl Client {
     }
 
     /// `engines` is the engine preference for this press (see `speech_engines`); empty means no preference.
-    pub fn speech_press(&self, session_id: &str, engines: &[String]) -> Result<(), CallResult> {
+    /// `field_kind` is the kind of the focused input field; `Sensitive` makes the Gateway refuse with `SpeechNotAllowed` (decision 0037 addendum).
+    pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
+            field_kind: field_kind as i32,
         };
         let response = call_with_deadline(
             self.speech_timeout,

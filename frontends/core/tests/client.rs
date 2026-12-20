@@ -156,15 +156,17 @@ fn close_reset_and_the_speech_calls_map_errors_and_send_their_fields() {
     r.gw.speech_press.push(business(Code::PinyinComposing));
     assert!(r
         .client
-        .speech_press("s-1", &strings(&["doubao", "sensevoice"]))
+        .speech_press("s-1", &strings(&["doubao", "sensevoice"]), pb::InputFieldKind::Unspecified)
         .is_ok());
     assert_eq!(
-        r.client.speech_press("s-1", &[]).unwrap_err().error_code,
+        r.client.speech_press("s-1", &[], pb::InputFieldKind::Normal).unwrap_err().error_code,
         Code::PinyinComposing
     );
     let presses = r.gw.calls_of("SpeechPress");
     assert_eq!(presses[0].speech_engines, ["doubao", "sensevoice"]);
     assert!(presses[1].speech_engines.is_empty());
+    assert_eq!(presses[0].field_kind, pb::InputFieldKind::Unspecified as i32, "the field kind travels with the press");
+    assert_eq!(presses[1].field_kind, pb::InputFieldKind::Normal as i32);
 
     r.gw.speech_release
         .push(Scripted::ok(pb::SpeechReleaseResponse::default()));
@@ -393,7 +395,7 @@ fn the_deadline_is_per_call_kind() {
     // A voice call uses its own (longer) timeout: a 600 ms reply arrives within 900 ms.
     gw.speech_press
         .push(Scripted::ok(pb::SpeechPressResponse::default()).delayed(Duration::from_millis(600)));
-    assert!(client.speech_press("s", &[]).is_ok());
+    assert!(client.speech_press("s", &[], pb::InputFieldKind::Unspecified).is_ok());
 }
 
 #[test]

@@ -48,16 +48,6 @@ public:
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_reset(pinyin(e.inputContext())); }
     void deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &e) override { pinshuo_pinyin_set_active(pinyin(e.inputContext()), 0); }
 private:
-    // Field kind: password and sensitive first (the core receives 6 with the type only, no program ID and no text), then URL, email, number, terminal.
-    static int fieldKind(const fcitx::InputContext *ic) {
-        const auto flags = ic->capabilityFlags();
-        if (flags.test(fcitx::CapabilityFlag::Password) || flags.test(fcitx::CapabilityFlag::Sensitive)) return 6;
-        if (flags.test(fcitx::CapabilityFlag::Url)) return 2;
-        if (flags.test(fcitx::CapabilityFlag::Email)) return 3;
-        if (flags.test(fcitx::CapabilityFlag::Number)) return 4;
-        if (flags.test(fcitx::CapabilityFlag::Terminal)) return 5;
-        return 1;
-    }
     void pushContext(fcitx::InputContext *ic) {
         const int kind = fieldKind(ic);
         // When collection (PINSHUO_CONTEXT) is off, do not read the program ID or the surrounding text: the core only looks at the type. Sensitive fields are not read either.

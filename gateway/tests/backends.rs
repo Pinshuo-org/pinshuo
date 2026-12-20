@@ -624,6 +624,20 @@ fn the_compose_config_declares_every_backend_as_a_local_container() {
 }
 
 #[test]
+fn the_windows_config_keeps_the_lexicon_in_its_own_volume() {
+    // deploy/windows/compose.yaml mounts the named volume `lexicon` at /var/lib/pinshuo/lexicon; the lexicon file must be inside it,
+    // or it lands in the container's writable layer and is lost when the container is recreated (decision 0061 item 8).
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../deploy/windows/gateway.toml");
+    let config = GatewayConfig::load(&path).expect("deploy/windows/gateway.toml should parse and pass validation");
+    assert!(config.gateway.lexicon, "the Windows config should leave the personal lexicon on (the default)");
+    let lexicon_path = config.gateway.lexicon_path.as_deref().expect("deploy/windows/gateway.toml should set lexicon_path");
+    assert!(
+        lexicon_path.starts_with("/var/lib/pinshuo/lexicon/"),
+        "lexicon_path {lexicon_path} should be inside the lexicon volume mount /var/lib/pinshuo/lexicon"
+    );
+}
+
+#[test]
 fn defaults_apply_when_tuning_keys_are_omitted() {
     let text = "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\n\
                 [[backend]]\nid = \"fake\"\naddress = \"tcp:127.0.0.1:50051\"\n";
@@ -1805,4 +1819,28 @@ async fn disconnected_handle_timeout_keeps_the_unreachable_reason() {
         StatusReason::Unreachable,
         "a timeout during disconnect must not rewrite the disconnect reason"
     );
+}
+
+#[test]
+fn voice_postprocess_is_off_by_default_and_its_rules_default_on() {
+    // ADR 0060: the master switch is off, so the committed text is unchanged; the sub-switches are on, so turning the master on enables every rule.
+    let text = "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\n\
+                [[backend]]\nid = \"fake\"\naddress = \"tcp:127.0.0.1:50051\"\n";
+    let config = GatewayConfig::from_toml_str(text).expect("a config without the post-processing keys should pass");
+    assert!(!config.gateway.voice_postprocess);
+    assert!(config.gateway.voice_postprocess_spacing);
+    assert!(config.gateway.voice_postprocess_numbers);
+    assert!(config.gateway.voice_postprocess_fillers);
+}
+
+#[test]
+fn voice_postprocess_sub_switches_can_be_turned_off_one_by_one() {
+    let text = "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\n\
+                voice_postprocess = true\nvoice_postprocess_numbers = false\n\
+                [[backend]]\nid = \"fake\"\naddress = \"tcp:127.0.0.1:50051\"\n";
+    let config = GatewayConfig::from_toml_str(text).expect("the post-processing keys should parse");
+    assert!(config.gateway.voice_postprocess);
+    assert!(config.gateway.voice_postprocess_spacing);
+    assert!(!config.gateway.voice_postprocess_numbers);
+    assert!(config.gateway.voice_postprocess_fillers);
 }

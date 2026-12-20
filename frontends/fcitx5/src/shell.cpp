@@ -79,6 +79,7 @@ const PinshuoHost Shell::hostOps = {
         out[n] = '\0';
         return 1;
     },
+    [](void *u) { return fieldKind(of(u)->ic); }, // kind of the focused field: voice is refused in a sensitive one
 };
 
 } // namespace pinshuo

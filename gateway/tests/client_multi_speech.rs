@@ -256,6 +256,7 @@ async fn press_preferring(
         client.speech_press(SpeechPressRequest {
             session_id: session.to_string(),
             speech_engines: engines.iter().map(|id| id.to_string()).collect(),
+            field_kind: 0,
         }),
     )
     .await
@@ -2574,4 +2575,253 @@ mod export_rpc {
         assert_eq!(miss_pairs(&misses[0]), [("only", EngineMissReason::NoSpeech as i32)]);
         rig.finish().await;
     }
+    /// With `voice_postprocess` on, the decision log keeps the text from before the rules (ADR 0060): the same raw text as the choice card and the lanes.
+    /// The committed text is processed; it is not recorded.
+    #[tokio::test]
+    async fn a_human_confirm_with_postprocess_on_records_the_text_before_the_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = format!(
+            "export_listen = \"unix:{}\"\nvoice_postprocess = true\n",
+            dir.path().join("export.sock").display()
+        );
+        let mut rig = rig_full_extra(
+            vec![
+                ("a", speech("用Pinshuo很好"), FakeHealth::Ready),
+                ("b", speech("用Pinshuo很坏"), FakeHealth::Ready),
+            ],
+            0,
+            4000,
+            "off",
+            "off",
+            true,
+            &extra,
+        )
+        .await;
+        let path = rig.server.export_socket_path().expect("the export listener is a Unix socket").to_path_buf();
+        let channel = bounded(
+            "connect to the export service",
+            Endpoint::from_static("http://[::]:50051").connect_with_connector(service_fn(
+                move |_: tonic::codegen::http::Uri| {
+                    let path = path.clone();
+                    async move { UnixStream::connect(path).await.map(TokioIo::new) }
+                },
+            )),
+        )
+        .await
+        .expect("should be able to connect to the export service");
+        let mut export = ExportServiceClient::new(channel);
+
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let choice = events.choice().await;
+        assert_eq!(choice.items[0].text, "用Pinshuo很好", "the card keeps the raw text");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm should succeed");
+        assert_eq!(events.final_text().await, "用 Pinshuo 很好", "the committed text is processed");
+
+        let decisions = speech_events(&mut export, 1).await;
+        assert_eq!(decisions.len(), 1, "{decisions:?}");
+        let d = &decisions[0];
+        assert_eq!(d.text, "用Pinshuo很好", "the decision records the text before the rules");
+        assert_eq!(lane_pairs(d), [("a", "用Pinshuo很好"), ("b", "用Pinshuo很坏")]);
+        rig.finish().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Voice post-processing (ADR 0060, step 1): the text that reaches SpeechFinal on each path that emits it.
+// Each test runs its path twice: with `voice_postprocess` off (the default) the committed text is exactly what the engines and the vocabulary gave;
+// with it on, the rules apply. The choice card keeps the raw items either way, and so does the corpus (see `the_corpus_and_the_card_keep_the_raw_text`).
+// ---------------------------------------------------------------------------
+
+const POSTPROCESS_OFF: &str = "";
+const POSTPROCESS_ON: &str = "voice_postprocess = true\n";
+
+/// Same as [`rig_full_extra`] with the default countdown, no history and no vocabulary; `extra` sets the post-processing switch.
+async fn postprocess_rig(engines: Vec<(&str, SpeechConfig, FakeHealth)>, choice_wait_ms: u64, extra: &str) -> Rig {
+    rig_full_extra(engines, choice_wait_ms, 4000, "off", "off", true, extra).await
+}
+
+#[tokio::test]
+async fn single_engine_final_text_follows_the_postprocess_switch() {
+    // One engine takes the single-engine path (speech.rs), not the multi-engine one.
+    for (extra, expected) in [(POSTPROCESS_OFF, "用Pinshuo测试二零二六年"), (POSTPROCESS_ON, "用 Pinshuo 测试2026年")] {
+        let mut rig = postprocess_rig(vec![("a", speech("用Pinshuo测试二零二六年"), FakeHealth::Ready)], 0, extra).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, expected, "switch: {extra:?}");
+        events.ended().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn agreeing_engines_commit_the_processed_text_only_when_the_switch_is_on() {
+    for (extra, expected) in [(POSTPROCESS_OFF, "用Pinshuo测试二零二六年"), (POSTPROCESS_ON, "用 Pinshuo 测试2026年")] {
+        let mut rig = postprocess_rig(
+            vec![
+                ("a", speech("用Pinshuo测试二零二六年"), FakeHealth::Ready),
+                ("b", speech("用Pinshuo测试二零二六年"), FakeHealth::Ready),
+            ],
+            0,
+            extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        assert_eq!(events.final_text().await, expected, "switch: {extra:?}");
+        events.ended().await;
+        assert!(!events.saw_choice(), "the engines agreed, so there is no choice card");
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn countdown_auto_pick_commits_the_processed_text_only_when_the_switch_is_on() {
+    for (extra, expected) in [(POSTPROCESS_OFF, "会议在二零二六年三点"), (POSTPROCESS_ON, "会议在2026年三点")] {
+        let mut rig = postprocess_rig(
+            vec![
+                ("a", speech("会议在二零二六年三点"), FakeHealth::Ready),
+                ("b", speech("会议在二零二六年山点"), FakeHealth::Ready),
+            ],
+            300,
+            extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let choice = events.choice().await;
+        assert_eq!(choice.items[0].text, "会议在二零二六年三点", "the card keeps the raw text");
+        // No action: the countdown picks the preferred engine's item.
+        assert_eq!(events.final_text().await, expected, "switch: {extra:?}");
+        events.ended().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn confirm_commits_the_processed_text_and_the_card_stays_raw() {
+    for (extra, expected) in [(POSTPROCESS_OFF, "用Pinshuo很好"), (POSTPROCESS_ON, "用 Pinshuo 很好")] {
+        let mut rig = postprocess_rig(
+            vec![
+                ("a", speech("用Pinshuo很好"), FakeHealth::Ready),
+                ("b", speech("用Pinshuo很坏"), FakeHealth::Ready),
+            ],
+            0,
+            extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let choice = events.choice().await;
+        assert_eq!(choice.items[0].text, "用Pinshuo很好", "the card keeps the raw text");
+        choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm should succeed");
+        assert_eq!(events.final_text().await, expected, "switch: {extra:?}");
+        events.ended().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn picking_a_lane_commits_the_processed_text_only_when_the_switch_is_on() {
+    for (extra, expected) in [(POSTPROCESS_OFF, "先到的Pinshuo结果"), (POSTPROCESS_ON, "先到的 Pinshuo 结果")] {
+        // a already has final text and b never answers; the long straggler wait keeps the choice card from appearing first.
+        let mut rig = rig_full_extra(
+            vec![("a", speech("先到的Pinshuo结果"), FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)],
+            0,
+            60_000,
+            "off",
+            "off",
+            true,
+            extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        events
+            .until("lane a has final text", |event| match event {
+                session_event::Event::SpeechLanes(lanes)
+                    if lanes.lanes.iter().any(|lane| lane.engine_id == "a" && lane.state == LaneState::Ready as i32) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+        pick_lane(&mut rig.client, &session, "a").await.expect("tap on a should succeed");
+        assert_eq!(events.final_text().await, expected, "switch: {extra:?}");
+        events.ended().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn reopened_card_confirm_commits_the_processed_text_only_when_the_switch_is_on() {
+    for (extra, first, second) in [
+        (POSTPROCESS_OFF, "用Pinshuo很好", "用Pinshuo很坏"),
+        (POSTPROCESS_ON, "用 Pinshuo 很好", "用 Pinshuo 很坏"),
+    ] {
+        let mut rig = postprocess_rig(
+            vec![
+                ("a", speech("用Pinshuo很好"), FakeHealth::Ready),
+                ("b", speech("用Pinshuo很坏"), FakeHealth::Ready),
+            ],
+            0,
+            extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let choice = events.choice().await;
+        choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("first confirm");
+        assert_eq!(events.final_text().await, first, "switch: {extra:?}");
+        events.ended().await;
+
+        reopen(&mut rig.client, &session).await.expect("reopen should succeed");
+        let again = events.choice().await;
+        assert_eq!(again.items[1].text, "用Pinshuo很坏", "the reopened card keeps the raw text");
+        choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 1).await.expect("confirm after reopen");
+        assert_eq!(events.final_text().await, second, "switch: {extra:?}");
+        events.ended().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn the_corpus_and_the_card_keep_the_raw_text() {
+    // The evaluation corpus compares the merge with the person's choice, in the raw domain: the processed text is not written.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corpus.jsonl");
+    let extra = format!("speech_corpus = {:?}\n{POSTPROCESS_ON}", path.to_str().unwrap());
+    let mut rig = rig_full_extra(
+        vec![
+            ("a", speech("用Pinshuo很好"), FakeHealth::Ready),
+            ("b", speech("用Pinshuo很坏"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        "off",
+        "off",
+        true,
+        &extra,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    let choice = events.choice().await;
+    choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm should succeed");
+    assert_eq!(events.final_text().await, "用 Pinshuo 很好");
+    events.ended().await;
+    let written = wait_for_lines(&path, 1).await;
+    let row: serde_json::Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+    assert_eq!(row["text"], "用Pinshuo很好");
+    rig.finish().await;
 }

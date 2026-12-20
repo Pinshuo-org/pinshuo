@@ -74,6 +74,7 @@ const LOST_MESSAGE: &str = "Voice session was lost, please press and hold again"
 const UNAVAILABLE_MESSAGE: &str = "speech capability unavailable, pinyin still works";
 const TIMEOUT_MESSAGE: &str = "speech recognition timed out, no final result received";
 const NEEDS_STREAM_MESSAGE: &str = "Voice needs the SessionEvents event stream to be opened first";
+const SPEECH_NOT_ALLOWED_MESSAGE: &str = "voice is not supported in this input field";
 const PINYIN_COMPOSING_MESSAGE: &str = "pinyin composition is not empty, cannot start speech; choose a candidate or reset first";
 const BUSY_MESSAGE: &str = "engine is occupied by another session, please try again later";
 
@@ -518,11 +519,21 @@ async fn reset(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
 }
 
 async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientError> {
+    press_in_field(client, session_id, pb::InputFieldKind::Unspecified).await
+}
+
+/// A press that reports the kind of the focused input field (decision 0037 addendum).
+async fn press_in_field(
+    client: &mut Client,
+    session_id: &str,
+    kind: pb::InputFieldKind,
+) -> Result<(), pb::ClientError> {
     let response = bounded(
         "SpeechPress",
         client.speech_press(SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: Vec::new(),
+            field_kind: kind as i32,
         }),
     )
     .await
@@ -1404,6 +1415,51 @@ async fn pinyin_composition_blocks_press_and_is_kept() {
         .await
         .expect("press should be possible once the composition is empty");
     cancel(&mut rig.client, &a).await.expect("cleanup");
+    rig.finish().await;
+}
+
+/// Decision 0037 addendum: voice is refused in a password or other sensitive input field. The refusal comes before anything starts:
+/// the segment never begins (no phase events), the engine is not held, and the same session can press at once in an ordinary field.
+/// Every other kind, including "unknown", behaves as before.
+#[tokio::test]
+async fn press_in_a_sensitive_field_is_refused_and_starts_nothing() {
+    let mut rig = rig(script(), 50, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+
+    assert_speech_error(
+        press_in_field(&mut rig.client, &a, pb::InputFieldKind::Sensitive).await,
+        ClientErrorCode::SpeechNotAllowed,
+        SPEECH_NOT_ALLOWED_MESSAGE,
+    );
+    // Nothing started, so there is nothing to release or cancel.
+    assert_speech_error(
+        release(&mut rig.client, &a).await,
+        ClientErrorCode::NotInSpeech,
+        "no speech in progress",
+    );
+
+    // The same session can speak in an ordinary field, whatever its kind.
+    for kind in [
+        pb::InputFieldKind::Unspecified,
+        pb::InputFieldKind::Normal,
+        pb::InputFieldKind::Url,
+        pb::InputFieldKind::Email,
+        pb::InputFieldKind::Number,
+        pb::InputFieldKind::Terminal,
+    ] {
+        press_in_field(&mut rig.client, &a, kind)
+            .await
+            .unwrap_or_else(|e| panic!("press in a {kind:?} field must succeed: {e:?}"));
+        cancel(&mut rig.client, &a).await.expect("cleanup");
+        // The first segment after the refusal holds nothing left over from it.
+        let segment: Vec<Ev> = collect_segment(&mut events).await.into_iter().filter(|e| !matches!(e, Ev::Level(_))).collect();
+        assert_eq!(
+            segment,
+            vec![Ev::Phase(SpeechPhase::Listening), Ev::Phase(SpeechPhase::Ended)],
+            "a {kind:?} field: one clean segment, none from the refused press"
+        );
+    }
     rig.finish().await;
 }
 

@@ -222,6 +222,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinEvent", "segment_resolved", 5, "PinyinSegmentResolved"),
     ("SpeechPressRequest", "session_id", 1, "string"),
     ("SpeechPressRequest", "speech_engines", 2, "repeated string"),
+    ("SpeechPressRequest", "field_kind", 3, "InputFieldKind"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "ClientError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -261,6 +262,7 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INVALID_CANDIDATE", 9),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INTERNAL", 10),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE", 11),
+    ("ClientErrorCode", "CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED", 12),
     ("Capability", "CAPABILITY_UNSPECIFIED", 0),
     ("Capability", "CAPABILITY_PINYIN", 1),
     ("Capability", "CAPABILITY_SPEECH", 2),
@@ -1094,6 +1096,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
         .speech_press(SpeechPressRequest {
             session_id: session.session_id.clone(),
             speech_engines: Vec::new(),
+            field_kind: 0,
         })
         .await
         .expect("SpeechPress")

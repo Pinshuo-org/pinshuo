@@ -19,6 +19,8 @@ use pinshuo_frontend_core::voice::{
 };
 use pinshuo_frontend_core::voice_key::{VoiceKeyWatcher, VOICE_KEY_ENV, VOICE_KEY_FILE};
 
+use pinshuo_proto::client::InputFieldKind;
+
 use crate::host::{PluginShared, ShellHost};
 use crate::pinyin::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use crate::FRONTEND_ID;
@@ -115,6 +117,9 @@ impl VoiceHost for Adapter {
     }
     fn program(&self) -> Option<String> {
         self.host.program()
+    }
+    fn field_kind(&self) -> InputFieldKind {
+        self.host.field_kind()
     }
 }
 

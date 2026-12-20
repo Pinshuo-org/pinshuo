@@ -22,6 +22,7 @@ mod export;
 mod frontend;
 mod gateway;
 mod lexicon;
+mod postprocess;
 mod resources;
 mod retain;
 mod restart;

@@ -19,6 +19,16 @@ static_assert(PINSHUO_MOD_SHIFT == uint32_t(fcitx::KeyState::Shift) && PINSHUO_M
 
 namespace pinshuo {
 struct Shell;
+// Field kind as a value of the client protocol's InputFieldKind: password and sensitive first (6), then URL, email, number, terminal. Used by the pinyin context and by the voice refusal in sensitive fields.
+inline int fieldKind(const fcitx::InputContext *ic) {
+    const auto flags = ic->capabilityFlags();
+    if (flags.test(fcitx::CapabilityFlag::Password) || flags.test(fcitx::CapabilityFlag::Sensitive)) return 6;
+    if (flags.test(fcitx::CapabilityFlag::Url)) return 2;
+    if (flags.test(fcitx::CapabilityFlag::Email)) return 3;
+    if (flags.test(fcitx::CapabilityFlag::Number)) return 4;
+    if (flags.test(fcitx::CapabilityFlag::Terminal)) return 5;
+    return 1;
+}
 // One per input context: the matching pinyin or voice handle in the core, also the ic argument of the callbacks. On destruction the core releases the session (PinyinReset first if the composition still exists).
 struct Ic : fcitx::InputContextProperty {
     Ic(Shell &s, fcitx::InputContext *c, bool voiceKind);

@@ -55,6 +55,7 @@ use pinshuo_proto::engine::{
 
 use crate::audio::{AudioConfig, SegmentAudio};
 use crate::gateway::Link;
+use crate::postprocess;
 use crate::{BackendHandle, CallError, Capability};
 
 use super::decision_log::SpeechTiming;
@@ -126,7 +127,11 @@ pub(crate) enum Phase {
 // ---------------------------------------------------------------------------
 
 /// Starts speech (SpeechPress). `prefer` is the engine the frontend wants for this press (empty means no preference); it takes effect only for multi-engine, see `speech_multi::press`.
-pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String]) -> Result<(), Failure> {
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32) -> Result<(), Failure> {
+    // Decision 0037 addendum: voice is refused in a password or other sensitive input field, before anything starts: no capture, no engine press, no retained audio, nothing exported.
+    if field_kind == pb::InputFieldKind::Sensitive as i32 {
+        return Err(Failure::speech_not_allowed());
+    }
     // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
     if st.speech.is_some() {
@@ -533,6 +538,7 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                         vec![(engine.clone(), fin.text.clone())]
                     });
                 }
+                let text = finalize_speech(&core, text);
                 if !send_event(
                     &st,
                     session_event::Event::FinalResult(pb::SpeechFinal { text }),
@@ -883,6 +889,25 @@ pub(crate) fn send_event(st: &SessionState, event: session_event::Event) -> bool
 
 pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
     send_event(st, session_event::Event::SpeechPhase(phase as i32))
+}
+
+/// The last step before a final voice text is pushed as `SpeechFinal` (ADR 0060). Every emit site calls this and nothing else, so what gets committed is decided in one place.
+/// `text` is the selected text, already through exact and fuzzy vocabulary replacement. The choice card, the decision log and the evaluation corpus keep receiving that text, before this step:
+/// the corpus compares the merge against the person's choice in the same (raw) domain, and the processed text can be recomputed from it with the same rules.
+/// With `voice_postprocess` off (the default) the text passes through unchanged and nothing is logged.
+pub(crate) fn finalize_speech(core: &Core, text: String) -> String {
+    let Some(options) = core.gateway.config().gateway.voice_postprocess_options() else {
+        return text;
+    };
+    let outcome = postprocess::run(&text, &options);
+    // Status, rule counts and timing only: the text is never logged (ADR 0060).
+    eprintln!(
+        "voice post-processing: {}, rules {}, {} us",
+        outcome.status.as_str(),
+        outcome.counts_text(),
+        outcome.elapsed.as_micros()
+    );
+    outcome.text
 }
 
 fn speech_handle(core: &Core) -> Result<BackendHandle, Failure> {

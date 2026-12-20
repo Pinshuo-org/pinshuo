@@ -167,12 +167,38 @@ std::vector<Step> posterDetached() {
              }}};
 }
 
+// The field kind callback (voice is refused in kind 6): password and sensitive map to 6, the others to their protocol values, and a plain field is 1.
+std::vector<Step> fieldKind() {
+    return {{0, [](Ctx &c) {
+                 setup(c);
+                 using fcitx::CapabilityFlag;
+                 const auto base = c.ic->capabilityFlags();
+                 auto kindWith = [&](CapabilityFlag f) {
+                     c.ic->setCapabilityFlags(base | f);
+                     return world.host.field_kind(world.ic.get());
+                 };
+                 c.ic->setCapabilityFlags(base);
+                 check(world.host.field_kind(world.ic.get()) == 1, "a plain field is kind 1 (normal)");
+                 check(kindWith(CapabilityFlag::Password) == 6, "a password field is kind 6 (sensitive)");
+                 check(kindWith(CapabilityFlag::Sensitive) == 6, "a sensitive-content field is kind 6");
+                 check(kindWith(CapabilityFlag::Url) == 2, "a URL field is kind 2");
+                 check(kindWith(CapabilityFlag::Email) == 3, "an email field is kind 3");
+                 check(kindWith(CapabilityFlag::Number) == 4, "a number field is kind 4");
+                 check(kindWith(CapabilityFlag::Terminal) == 5, "a terminal is kind 5");
+                 c.ic->setCapabilityFlags(base | CapabilityFlag::Url | CapabilityFlag::Password);
+                 check(world.host.field_kind(world.ic.get()) == 6, "sensitive wins when flags combine");
+                 c.ic->setCapabilityFlags(base);
+             }},
+            {0, teardown}};
+}
+
 struct Scenario {
     const char *name;
     std::vector<Step> (*steps)();
 };
 const std::vector<Scenario> kScenarios = {{"timer-fires", timerFires},           {"timer-cancel", timerCancel},         {"poster-thread", posterThread},
-                                          {"poster-many", posterMany},           {"poster-ic-gone", posterIcGone},      {"poster-detached", posterDetached}};
+                                          {"poster-many", posterMany},           {"poster-ic-gone", posterIcGone},      {"poster-detached", posterDetached},
+                                          {"field-kind", fieldKind}};
 } // namespace
 
 int main(int argc, char **argv) {

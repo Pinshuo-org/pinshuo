@@ -190,6 +190,20 @@ pub struct GatewaySection {
     /// Effective only when `voice_correction = true`; changes are made locally only, not submitted to engines.
     #[serde(default)]
     pub voice_fuzzy_correction: bool,
+    /// Voice post-processing (ADR 0060), **default false**: after vocabulary replacement, the final voice text passes through local rules before it is committed (`SpeechFinal`).
+    /// The rules are the three switches below. Text is only processed in memory; logs record the status, rule counts and timing, never the text.
+    /// Off restores exactly today's text. The choice card, the decision log and the evaluation corpus keep the text from before this step.
+    #[serde(default)]
+    pub voice_postprocess: bool,
+    /// Sub-switch of `voice_postprocess`: one space between Chinese and adjacent English letters (`用Pinshuo` → `用 Pinshuo`). Existing spaces are never removed. Default true.
+    #[serde(default = "default_voice_postprocess_rule")]
+    pub voice_postprocess_spacing: bool,
+    /// Sub-switch of `voice_postprocess`: narrow number forms, `二零二六年` → `2026年` and `百分之五十` → `50%`. Default true.
+    #[serde(default = "default_voice_postprocess_rule")]
+    pub voice_postprocess_numbers: bool,
+    /// Sub-switch of `voice_postprocess`: removes 嗯, 呃, 额 only at the edges of an utterance and only when set off by punctuation or a space. Default true.
+    #[serde(default = "default_voice_postprocess_rule")]
+    pub voice_postprocess_fillers: bool,
     /// Input-context reranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor; the Gateway uses it to
     /// move candidates that "appeared here just now" a little higher among the fused candidates. Reranking happens locally only and is not forwarded to any backend. Default true; false drops what it receives.
     #[serde(default = "default_voice_correction")]
@@ -267,6 +281,15 @@ pub enum InjectMode {
 }
 
 impl GatewaySection {
+    /// The voice post-processing rules to run, or `None` when the master switch `voice_postprocess` is off (ADR 0060).
+    pub(crate) fn voice_postprocess_options(&self) -> Option<crate::postprocess::Options> {
+        self.voice_postprocess.then_some(crate::postprocess::Options {
+            spacing: self.voice_postprocess_spacing,
+            numbers: self.voice_postprocess_numbers,
+            fillers: self.voice_postprocess_fillers,
+        })
+    }
+
     /// Upper limit to wait for the final result after release.
     pub fn speech_final_timeout(&self) -> Duration {
         Duration::from_millis(self.speech_final_timeout_ms)
@@ -495,6 +518,11 @@ fn default_pinyin_depth_wait_ms() -> u64 {
 }
 
 fn default_voice_correction() -> bool {
+    true
+}
+
+/// Default for the voice post-processing sub-switches (ADR 0060): on, so turning `voice_postprocess` on enables every rule.
+fn default_voice_postprocess_rule() -> bool {
     true
 }
 

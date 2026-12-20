@@ -72,6 +72,9 @@ typedef struct PinshuoHost {
     /* Identifier of the program that owns the input context (fcitx5's InputContext::program(): the app_id on Wayland, WM_CLASS on X11). Writes it to out (NUL-terminated,
      * truncated to cap) and returns 1; returns 0 if it cannot be obtained or is empty. Used by the voice suffix blocklist. Contents are not logged and are not affected by the PINSHUO_CONTEXT switch (read once, at commit time). */
     int (*program)(void *ic, char *out, size_t cap);
+    /* Kind of the focused input field, as a value of the client protocol's InputFieldKind (1 normal, 2 URL, 3 email, 4 number, 5 terminal, 6 sensitive: password or sensitive-content field).
+     * The voice plugin refuses to start in kind 6 (decision 0037 addendum). Appended last, as the ABI only grows. */
+    int (*field_kind)(void *ic);
 } PinshuoHost;
 
 /* ---- Core ---------------------------------------------------------------------------------------------------- */

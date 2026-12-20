@@ -102,6 +102,7 @@ enum ClientErrorCode {
   CLIENT_ERROR_CODE_INVALID_CANDIDATE = 9;      // index_in_page is beyond the current page
   CLIENT_ERROR_CODE_INTERNAL = 10;              // internal Gateway error; message gives a short explanation
   CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE = 11;    // there is no previous choice to reopen (none has appeared yet, or the last result was consistent and had no choice card)
+  CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED = 12;    // voice is refused in this input field (a password or other sensitive field, decision 0037 addendum); nothing was started and no audio was captured. The frontend hands the key back to the application
 }
 
 message ClientError {
@@ -521,6 +522,10 @@ message SpeechPressRequest {
   // Effective only with multiple engines: Gateway takes the intersection with the configuration, keeping configuration order (that is, priority); if the intersection is empty, the preference is ignored and all configured engines are used.
   // Ignored with a single engine configured. Unknown ids do not cause an error; they just do not take part in the intersection. New field; field number 2 is newly assigned and does not reuse an old number.
   repeated string speech_engines = 2;
+  // The kind of the input field that has focus, optional (decision 0037 addendum). With INPUT_FIELD_KIND_SENSITIVE the Gateway refuses the press with SPEECH_NOT_ALLOWED before it captures audio or starts any engine,
+  // so nothing is recognised, recorded, exported or sent to a recognition service. Any other value, including unspecified (the frontend cannot tell), behaves as before.
+  // New field; field number 3 is newly assigned and does not reuse an old number.
+  InputFieldKind field_kind = 3;
 }
 
 message SpeechPressResponse {

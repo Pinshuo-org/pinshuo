@@ -36,8 +36,8 @@ use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
 use super::speech::{
-    cancel_with, emit_phase, end_segment, engine_failure, has_open_stream, is_current, send_event,
-    CancelError,
+    cancel_with, emit_phase, end_segment, engine_failure, finalize_speech, has_open_stream, is_current,
+    send_event, CancelError,
     Phase, Segment, LEVEL_INTERVAL, POLL_INTERVAL,
 };
 use super::speech_align;
@@ -909,7 +909,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             });
             send_event(
                 st,
-                session_event::Event::FinalResult(pb::SpeechFinal { text }),
+                session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }),
             );
             end_segment(core, session, st, gen, None).await;
         }
@@ -1011,7 +1011,7 @@ async fn countdown_task(
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
     send_event(
         &st,
-        session_event::Event::FinalResult(pb::SpeechFinal { text }),
+        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(&core, text) }),
     );
     end_segment(&core, &session, &mut st, gen, None).await;
 }
@@ -1091,7 +1091,7 @@ pub(crate) async fn choose(
             }
             send_event(
                 &st,
-                session_event::Event::FinalResult(pb::SpeechFinal { text }),
+                session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }),
             );
             end_segment(core, session, &mut st, gen, None).await;
             Ok(())
@@ -1154,7 +1154,7 @@ async fn pick_lane(
             .map(|l| (l.id.clone(), l.text.clone()))
             .collect()
     });
-    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
+    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }));
     end_segment(core, session, st, gen, None).await;
     Ok(())
 }
@@ -1330,7 +1330,7 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             super::decision_log::rechosen(core, target.flatten(), &text, &engines);
-            send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text }));
+            send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }));
             emit_phase(st, SpeechPhase::Ended);
             Ok(())
         }

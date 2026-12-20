@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
 use pinshuo_frontend_core::pinyin::PinyinHost;
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
+use pinshuo_proto::client::InputFieldKind;
 
 #[repr(C)]
 pub struct PinshuoTask {
@@ -62,6 +63,7 @@ pub struct PinshuoHost {
     pub log: unsafe extern "C" fn(level: c_int, msg: *const c_char),
     pub keysym_from_name: unsafe extern "C" fn(name: *const c_char) -> u32,
     pub program: unsafe extern "C" fn(ic: *mut c_void, out: *mut c_char, cap: usize) -> c_int,
+    pub field_kind: unsafe extern "C" fn(ic: *mut c_void) -> c_int,
 }
 
 // ---------------------------------------------------------------------------
@@ -273,6 +275,16 @@ impl ShellHost {
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         let text = String::from_utf8_lossy(&buf[..end]).into_owned();
         (!text.is_empty()).then_some(text)
+    }
+
+    /// Kind of the focused input field (`InputFieldKind`); unknown when the plugin is closed.
+    pub fn field_kind(&self) -> InputFieldKind {
+        let Some(_guard) = self.plugin.gate.enter() else {
+            return InputFieldKind::Unspecified;
+        };
+        // SAFETY: a plain call with the shell's own context pointer.
+        let raw = unsafe { (self.plugin.ops.field_kind)(self.ic) };
+        InputFieldKind::try_from(raw).unwrap_or(InputFieldKind::Unspecified)
     }
 
     pub fn commit_text(&self, text: &str) {

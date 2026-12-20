@@ -167,6 +167,15 @@ impl Failure {
         )
     }
 
+    /// Voice is refused in a password or other sensitive input field (decision 0037 addendum). Nothing was started: no audio captured, no engine pressed, nothing recorded.
+    pub const fn speech_not_allowed() -> Self {
+        Self::new(
+            ClientErrorCode::SpeechNotAllowed,
+            "voice is not supported in this input field",
+            false,
+        )
+    }
+
     /// The engine is occupied by another session. The two sessions do not discard each other's composition or speech.
     pub const fn engine_busy() -> Self {
         Self::new(
