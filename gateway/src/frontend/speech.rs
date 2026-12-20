@@ -306,7 +306,9 @@ pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<
     let mut client = handle.client();
     // Stop capture first and let the push task send `end` out, then send release: by the time the engine receives SpeechRelease, the audio has all arrived.
     if let Some(audio) = st.speech.as_ref().filter(|seg| seg.gen == gen).and_then(|seg| seg.audio.as_ref()) {
-        audio.finish().await;
+        let drained = audio.drain().await;
+        taps::emit(core, &Edge::Captured { audio, drained });
+        audio.await_ends().await;
     }
     let request = eng::SpeechReleaseRequest {
         session_id: session.id.clone(),

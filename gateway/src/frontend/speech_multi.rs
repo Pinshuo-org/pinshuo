@@ -443,7 +443,9 @@ pub(crate) async fn release(
         .filter(|seg| seg.gen == gen)
         .and_then(|seg| seg.audio.as_ref())
     {
-        audio.finish().await;
+        let drained = audio.drain().await;
+        taps::emit(core, &Edge::Captured { audio, drained });
+        audio.await_ends().await;
     }
     let results = join_all(
         targets
@@ -1091,17 +1093,7 @@ pub(crate) async fn choose(
                 .collect();
             let history = core.history.clone();
             std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&answered)));
-            // Evaluation corpus (decision 0032, off by default): each engine's own result plus the item the person picked. Also goes to a blocking thread.
-            if core.corpus.enabled() {
-                let lanes: Vec<(String, String)> = core
-                    .last_choice()
-                    .as_ref()
-                    .map(|last| last.items.iter().filter_map(|item| Some((item.engine_ids.first()?.clone(), item.text.clone()))).collect())
-                    .unwrap_or_default();
-                let corpus = core.corpus.clone();
-                let (chosen, shown) = (picked.engine_ids.clone(), text.clone());
-                std::mem::drop(tokio::task::spawn_blocking(move || corpus.append(&lanes, &chosen, &shown)));
-            }
+            // Evaluation corpus (decision 0032, off by default): written by the corpus tap from the `Selected` edge above (each engine's own result plus the item the person picked).
             if let Some(last) = core.last_choice().as_mut() {
                 last.selected = raw_position(&last.items, &picked);
             }

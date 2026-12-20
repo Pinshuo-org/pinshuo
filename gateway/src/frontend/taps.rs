@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind, SpeechSelection};
 
+use crate::audio::SegmentAudio;
+
 use super::decision_log::{self, SpeechTiming};
 use super::session::Core;
 
@@ -23,6 +25,8 @@ pub(super) type Misses<'a> = &'a dyn Fn() -> Vec<(String, EngineMissReason)>;
 
 /// What happened at an edge, borrowed from the flow. Read-only.
 pub(super) enum Edge<'a> {
+    /// The key is up and the capture has finished (`drained` is false when it did not finish in time): leaving `Captured`. Only voice that the Gateway captured itself has audio.
+    Captured { audio: &'a SegmentAudio, drained: bool },
     /// The text of an utterance was chosen: leaving `Selecting` (or, for a single engine or an agreement, the moment the text was settled). `lanes` is each engine's own result.
     Selected {
         selection: SpeechSelection,
@@ -55,6 +59,7 @@ impl Tap<Core> for DecisionLogTap {
 
     fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
         match edge {
+            Edge::Captured { .. } => {}
             Edge::Selected { selection, text, engines, shown_for, timing, lanes } => {
                 decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes);
             }
@@ -64,8 +69,46 @@ impl Tap<Core> for DecisionLogTap {
     }
 }
 
+/// Audio retention as a tap (decision 0056): on leaving `Captured`, hand the audio to the background encoder, once. Off unless `speech_audio_retain_dir` is set, in which case `retain_once` does nothing.
+struct RetentionTap;
+
+impl Tap<Core> for RetentionTap {
+    fn name(&self) -> &'static str {
+        "audio-retention"
+    }
+
+    fn on_edge(&self, _: &Core, edge: &Edge<'_>) {
+        if let Edge::Captured { audio, drained: true } = edge {
+            audio.retain_once();
+        }
+    }
+}
+
+/// The evaluation corpus as a tap (decision 0032), off by default: a choice a person confirmed is appended with each engine's own result, on a blocking thread, and nobody waits for it.
+/// The only text-keeping tap, and its exception to "no recognized text on disk" is the one ADR 0032 states.
+struct CorpusTap;
+
+impl Tap<Core> for CorpusTap {
+    fn name(&self) -> &'static str {
+        "eval-corpus"
+    }
+
+    fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        let Edge::Selected { selection: SpeechSelection::HumanConfirm, text, engines, lanes, .. } = edge else {
+            return;
+        };
+        if !core.corpus.enabled() {
+            return;
+        }
+        let lanes = lanes();
+        let corpus = core.corpus.clone();
+        let (chosen, shown) = (engines.to_vec(), text.to_string());
+        std::mem::drop(tokio::task::spawn_blocking(move || corpus.append(&lanes, &chosen, &shown)));
+    }
+}
+
 /// The registered taps, in the order they run. A new tap is one line here.
-static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap];
+static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap];
 
 /// Hands an edge to every registered tap.
 pub(super) fn emit(core: &Core, edge: &Edge<'_>) {
@@ -148,6 +191,6 @@ mod tests {
     #[test]
     fn the_registered_taps_are_named_once() {
         let names: Vec<_> = TAPS.iter().map(|tap| tap.name()).collect();
-        assert_eq!(names, ["decision-log"]);
+        assert_eq!(names, ["decision-log", "audio-retention", "eval-corpus"]);
     }
 }

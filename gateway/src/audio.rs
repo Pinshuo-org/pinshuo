@@ -469,11 +469,9 @@ impl SegmentAudio {
         f32::from_bits(self.capture.level.load(Ordering::Relaxed))
     }
 
-    /// Release: stops capture, waits for the buffer to finish, then waits for each push task to send `end`. The caller sends `SpeechRelease` only after this returns.
-    /// Calling it again has no side effect. It has a limit and will not wait indefinitely: push tasks that have already ended (the backend closed the stream) are not waited for.
-    /// On timeout or early end it still returns normally (the caller still sends release), but logs which lane it was and how many bytes were buffered;
-    /// the log records only engine ids and byte counts, never audio content or recognized text.
-    pub(crate) async fn finish(&self) {
+    /// Release, first half: stops capture and waits for the buffer to finish. Returns whether it finished in time. The lifecycle then leaves `Captured` (a tap edge, decision 0064) and the caller goes on
+    /// with [`SegmentAudio::await_ends`]. Calling it again has no side effect.
+    pub(crate) async fn drain(&self) -> bool {
         self.capture.stop.notify_one();
         let mut updates = self.capture.buffer.subscribe();
         let drained = tokio::time::timeout(DRAIN_LIMIT * 2, async {
@@ -492,14 +490,23 @@ impl SegmentAudio {
                 self.capture.buffer.total()
             );
         }
-        // Capture is complete: hand the utterance to the background encoder, once. It returns at once and never delays the release.
-        if drained {
-            if let Some((config, utterance)) = &self.retain {
-                if !self.retained.swap(true, Ordering::Relaxed) {
-                    retain::submit(config.clone(), utterance.clone(), self.capture.buffer.snapshot());
-                }
+        drained
+    }
+
+    /// Hands the captured utterance to the background encoder, once (decision 0056). It returns at once and never delays the release. Only meaningful after a successful [`SegmentAudio::drain`];
+    /// it is the audio-retention tap's whole job, called from the `Captured` edge.
+    pub(crate) fn retain_once(&self) {
+        if let Some((config, utterance)) = &self.retain {
+            if !self.retained.swap(true, Ordering::Relaxed) {
+                retain::submit(config.clone(), utterance.clone(), self.capture.buffer.snapshot());
             }
         }
+    }
+
+    /// Release, second half: waits for each push task to send `end`. The caller sends `SpeechRelease` only after this returns. It has a limit and will not wait indefinitely: push tasks that have already
+    /// ended (the backend closed the stream) are not waited for. On timeout or early end it still returns normally (the caller still sends release), but logs which lane it was and how many bytes were buffered;
+    /// the log records only engine ids and byte counts, never audio content or recognized text.
+    pub(crate) async fn await_ends(&self) {
         let waits = self.feeders.iter().map(|feeder| {
             let mut sent = feeder.end_sent.clone();
             let task = &feeder.task;
@@ -539,6 +546,16 @@ impl SegmentAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl SegmentAudio {
+        /// The whole release in one call, as the flow does it with the retention tap on the edge between the halves.
+        async fn finish(&self) {
+            if self.drain().await {
+                self.retain_once();
+            }
+            self.await_ends().await;
+        }
+    }
 
     fn pcm(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i % 251) as u8).collect()
