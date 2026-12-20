@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fcitx-utils/utf8.h>
 
 namespace pinshuo {
 namespace {
@@ -59,6 +60,24 @@ void posterPost(void *p, PinshuoTask *t) {
     po->dispatcher->scheduleWithContext(po->ic, [task] { pinshuo_task_run(task.get()); });
 }
 
+// The local read path (ADR 0062 phase 2): the last max_chars characters before the cursor, from fcitx5's surrounding text. Nothing here logs the text; it goes only into out.
+int textBeforeCursor(void *u, uint32_t maxChars, char *out, size_t cap) {
+    const fcitx::InputContext *ic = of(u)->ic;
+    if (cap == 0 || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return 0;
+    const fcitx::SurroundingText &st = ic->surroundingText();
+    if (!st.isValid()) return 0;
+    const std::string &text = st.text();
+    // cursor() counts characters, not bytes; take the characters [cursor - maxChars, cursor).
+    const size_t cursor = std::min<size_t>(st.cursor(), fcitx::utf8::length(text));
+    const size_t first = cursor > maxChars ? cursor - maxChars : 0;
+    const size_t from = fcitx::utf8::ncharByteLength(text.c_str(), first);
+    const size_t to = fcitx::utf8::ncharByteLength(text.c_str(), cursor);
+    if (to < from || to - from >= cap) return 0; // would not fit: refuse rather than cut
+    std::memcpy(out, text.data() + from, to - from);
+    out[to - from] = '\0';
+    return 1;
+}
+
 } // namespace
 const PinshuoHost Shell::hostOps = {
     render,
@@ -80,6 +99,7 @@ const PinshuoHost Shell::hostOps = {
         return 1;
     },
     [](void *u) { return fieldKind(of(u)->ic); }, // kind of the focused field: voice is refused in a sensitive one
+    textBeforeCursor,
 };
 
 } // namespace pinshuo

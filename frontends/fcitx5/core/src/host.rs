@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use pinshuo_frontend_core::commit_ledger::MAX_CODE_POINTS;
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
 use pinshuo_frontend_core::pinyin::PinyinHost;
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
@@ -64,6 +65,12 @@ pub struct PinshuoHost {
     pub keysym_from_name: unsafe extern "C" fn(name: *const c_char) -> u32,
     pub program: unsafe extern "C" fn(ic: *mut c_void, out: *mut c_char, cap: usize) -> c_int,
     pub field_kind: unsafe extern "C" fn(ic: *mut c_void) -> c_int,
+    pub text_before_cursor: unsafe extern "C" fn(
+        ic: *mut c_void,
+        max_chars: u32,
+        out: *mut c_char,
+        cap: usize,
+    ) -> c_int,
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +294,28 @@ impl ShellHost {
         InputFieldKind::try_from(raw).unwrap_or(InputFieldKind::Unspecified)
     }
 
+    /// The local read path: up to `max_chars` characters before the cursor, or `None` when the application gives no surrounding text. The text is returned to the caller only; nothing here logs it.
+    pub fn text_before_cursor(&self, max_chars: usize) -> Option<String> {
+        // A character is at most four UTF-8 bytes; the ledger never asks for more than its own cap.
+        let max_chars = max_chars.min(MAX_CODE_POINTS);
+        let mut buf = vec![0u8; max_chars * 4 + 1];
+        let _guard = self.plugin.gate.enter()?;
+        // SAFETY: buf is valid for the duration of the call; the shell writes at most cap bytes (including the terminating NUL).
+        let got = unsafe {
+            (self.plugin.ops.text_before_cursor)(
+                self.ic,
+                max_chars as u32,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if got == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+    }
+
     pub fn commit_text(&self, text: &str) {
         let text = c_string(text);
         let Some(_guard) = self.plugin.gate.enter() else {
@@ -381,6 +410,14 @@ impl PinyinHost for ShellHost {
 
     fn commit(&self, text: &str) {
         self.commit_text(text);
+    }
+
+    fn field_kind(&self) -> InputFieldKind {
+        ShellHost::field_kind(self)
+    }
+
+    fn text_before_cursor(&self, max_chars: usize) -> Option<String> {
+        ShellHost::text_before_cursor(self, max_chars)
     }
 
     fn caret_rect(&self) -> Option<CaretRect> {

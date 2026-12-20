@@ -1,6 +1,6 @@
 //! Commit ledger (ADR 0062, phase 1): remembers, in memory only, the text the frontend committed into the current input context, so that a later phase can undo or replace it.
 //!
-//! Nothing reads the ledger yet and no behaviour depends on it. It is only recorded and queryable.
+//! Phase 1 only records. Phase 2 adds the local read path's check ([`CommitLedger::check_tail`]); still nothing deletes and no behaviour depends on the ledger.
 //!
 //! - **Memory only.** Never written to disk and never passed to the log. [`LedgerEntry`]'s `Debug` prints the length, not the text.
 //! - **Bounded.** At most [`MAX_ENTRIES`] entries and [`MAX_CODE_POINTS`] code points in total. Code points are counted with `chars()`, not bytes.
@@ -41,6 +41,17 @@ pub fn records_in(field: InputFieldKind) -> bool {
             | InputFieldKind::Number
             | InputFieldKind::Terminal
     )
+}
+
+/// What the local read path says about the most recent entry (ADR 0062 phase 2). Nothing deletes without [`TailCheck::Match`] (item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailCheck {
+    /// The text before the cursor ends with the most recent entry.
+    Match,
+    /// The text before the cursor does not end with it: the application changed it (autocorrect, an edit, a caret move) or has not caught up yet. Refuse.
+    Mismatch,
+    /// No answer: the ledger is empty, the field is not one that records, or the application gives no text before the cursor. The read-free guard applies instead.
+    Unknown,
 }
 
 /// One committed text. The text is the exact string handed to the framework (voice suffix included).
@@ -176,6 +187,16 @@ impl CommitLedger {
     /// The most recent entry, of any kind.
     pub fn last(&self) -> Option<&LedgerEntry> {
         self.entries.back()
+    }
+
+    /// Compares the text before the cursor with the most recent entry. `before_cursor` is what the application reports, at least as many code points as the entry has (more is fine).
+    /// An empty ledger answers [`TailCheck::Unknown`]. The text is only compared, never stored or logged.
+    pub fn check_tail(&self, before_cursor: &str) -> TailCheck {
+        match self.entries.back() {
+            None => TailCheck::Unknown,
+            Some(last) if before_cursor.ends_with(last.text.as_str()) => TailCheck::Match,
+            Some(_) => TailCheck::Mismatch,
+        }
     }
 
     /// The most recent entry of one kind (for example the last voice commit).

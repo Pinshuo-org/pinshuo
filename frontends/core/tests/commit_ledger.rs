@@ -384,7 +384,7 @@ fn application_reset_clears() {
 
 #[test]
 fn caret_move_clears() {
-    // Caret move is reported by the framework for the input context (pinyin's adapter path). Note: an insertion can move the caret too; ADR 0062 needs a decision on that (see the decision's implementation notes).
+    // Caret move is reported by the framework for the input context (pinyin's adapter path). An insertion can move the caret too; the window for that is decision B, tested in `commit_ledger_read.rs` (the default, zero, is this clearing).
     let c = Ctx::new();
     seed(&c.session);
     c.ctl.caret_moved();

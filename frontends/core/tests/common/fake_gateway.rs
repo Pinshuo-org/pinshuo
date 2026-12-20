@@ -458,8 +458,7 @@ impl ClientService for Service {
         });
         if self.0.pinyin_resolve.len() == 0 {
             // Same as the real Gateway (`gateway/src/frontend/pinyin_segments.rs`): a segment may only be 1 to 64 a-z.
-            let valid = (1..=RESOLVE_MAX_LETTERS).contains(&letters_len)
-                && letters_ascii_alpha;
+            let valid = (1..=RESOLVE_MAX_LETTERS).contains(&letters_len) && letters_ascii_alpha;
             let outcome = if valid {
                 pb::pinyin_resolve_response::Outcome::Accepted(())
             } else {

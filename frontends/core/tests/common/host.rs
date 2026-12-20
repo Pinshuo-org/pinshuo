@@ -33,6 +33,10 @@ pub struct TestHost {
     pub infos: RefCell<Vec<String>>,
     pub warns: RefCell<Vec<String>>,
     pub caret: Cell<Option<CaretRect>>,
+    /// What the host reports as the focused field's kind (an `InputFieldKind` value; 0, the default, is unknown), independent of any input context.
+    pub field_kind: Cell<i32>,
+    /// What the local read path returns as the text before the cursor; `None` (the default) is an application with no surrounding text.
+    pub before_cursor: RefCell<Option<String>>,
     posted: Arc<PostQueue>,
 }
 
@@ -148,6 +152,19 @@ impl PinyinHost for TestHost {
 
     fn caret_rect(&self) -> Option<CaretRect> {
         self.caret.get()
+    }
+
+    fn field_kind(&self) -> pb::InputFieldKind {
+        pb::InputFieldKind::try_from(self.field_kind.get())
+            .unwrap_or(pb::InputFieldKind::Unspecified)
+    }
+
+    fn text_before_cursor(&self, max_chars: usize) -> Option<String> {
+        // Like the shell: at most max_chars code points, taken from the end.
+        let text = self.before_cursor.borrow();
+        let text = text.as_deref()?;
+        let skip = text.chars().count().saturating_sub(max_chars);
+        Some(text.chars().skip(skip).collect())
     }
 }
 

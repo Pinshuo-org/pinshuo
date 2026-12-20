@@ -17,7 +17,7 @@ use pinshuo_proto::client::{ClientErrorCode, InputFieldKind, PinyinEvent, Pinyin
 use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode};
 
 use crate::client::{candidate_page_view, PinyinEventStream};
-use crate::commit_ledger::{commit_text, CommitKind};
+use crate::commit_ledger::{commit_text, records_in, CommitKind, TailCheck};
 use std::time::Duration;
 
 use crate::host::{MainPoster, TimerHandle, UiHost};
@@ -136,6 +136,16 @@ pub trait PinyinHost: UiHost {
     fn caret_rect(&self) -> Option<CaretRect> {
         None
     }
+    /// Kind of the focused field, as the framework reports it, independent of the input context sent to the Gateway (ADR 0062 phase 2): the adapter reports it even with `PINSHUO_CONTEXT` off,
+    /// and it is never sent anywhere. `Unspecified` (the default) means the adapter cannot tell, so nothing is recorded unless an input context says otherwise.
+    fn field_kind(&self) -> InputFieldKind {
+        InputFieldKind::Unspecified
+    }
+    /// The local read path (ADR 0062 phase 2): up to `max_chars` code points of the text right before the cursor, or `None` when the application gives no surrounding text.
+    /// The text stays in the process: it is only compared with the ledger, never sent to the Gateway and never logged, whatever `PINSHUO_CONTEXT` says.
+    fn text_before_cursor(&self, _max_chars: usize) -> Option<String> {
+        None
+    }
 }
 
 /// Interface to the candidate card (the candidate window drawn in the UI helper process), implemented by `card_view::CardView`. The controller speaks to it only through this,
@@ -211,6 +221,9 @@ struct Inner {
     mode_owned: Cell<bool>,
     /// The previous key press committed a word (and no other key has been pressed since): if the next key is backspace, it is "delete right after commit" (decision 0037 / ADR 0037).
     just_committed: Cell<bool>,
+    /// A caret event this soon after our own commit is taken to be the commit moving the caret and does not clear the ledger (ADR 0062 decision B). Zero, the default, clears on every caret event, as in phase 1:
+    /// the real-application measurement that sets the value has not been done.
+    own_commit_caret_window: Cell<Duration>,
 }
 
 /// Gets the symbol mode right now.
@@ -314,6 +327,7 @@ impl PinyinController {
                         && crate::candidate_ui::custom_candidates_enabled()
                 })),
                 just_committed: Cell::new(false),
+                own_commit_caret_window: Cell::new(Duration::ZERO),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -477,12 +491,23 @@ impl PinyinController {
 
     /// The framework reports the caret moved (the adapter calls this). During a composition and while the card is shown, the new position is handed to the helper process.
     pub fn caret_moved(&self) {
-        self.inner.session.clear_ledger(); // ADR 0062: caret move ends what can be undone
+        self.inner.note_caret_moved();
         if let Some(card) = &self.inner.card {
             if self.inner.view.borrow().composing {
                 card.caret_moved(self.inner.host.caret_rect());
             }
         }
+    }
+
+    /// ADR 0062 decision B: how soon after our own commit a caret event is ignored by the ledger. Zero (the default) clears on every caret event.
+    pub fn set_own_commit_caret_window(&self, window: Duration) {
+        self.inner.own_commit_caret_window.set(window);
+    }
+
+    /// ADR 0062 phase 2, the local read path: compares the text before the cursor with the most recent ledger entry.
+    /// `Unknown` when the ledger is empty, the field kind is not one that records, or the adapter has no read path or no surrounding text. Reads and compares only; the text is not kept, logged or sent.
+    pub fn last_commit_check(&self) -> TailCheck {
+        self.inner.last_commit_check()
     }
 
     /// A copy of the current state.
@@ -515,13 +540,58 @@ impl Inner {
         })
     }
 
-    /// The field kind the adapter last reported, through the input context. `Unspecified` when the adapter sent no context (with `PINSHUO_CONTEXT` off, the context carries only a sensitive kind; see `input_context::kind_only`), so nothing is recorded for that commit.
+    /// The kind of the focused field, for the ledger's default-deny (ADR 0062). Two sources: the host (the adapter reports it always, even with `PINSHUO_CONTEXT` off; decision A) and the input context the adapter set.
+    /// `Sensitive` from either one wins; otherwise the host's answer, then the context's. `Unspecified` when neither knows, so nothing is recorded.
     fn field_kind(&self) -> InputFieldKind {
-        self.input_context
+        let from_context = self
+            .input_context
             .borrow()
             .as_ref()
             .and_then(|c| InputFieldKind::try_from(c.field_kind).ok())
-            .unwrap_or(InputFieldKind::Unspecified)
+            .unwrap_or(InputFieldKind::Unspecified);
+        let from_host = self.host.field_kind();
+        if from_host == InputFieldKind::Sensitive || from_context == InputFieldKind::Sensitive {
+            InputFieldKind::Sensitive
+        } else if from_host != InputFieldKind::Unspecified {
+            from_host
+        } else {
+            from_context
+        }
+    }
+
+    /// A caret event. Our own commit can move the caret (decision B), so an event within `own_commit_caret_window` of the last commit is not the user moving it and leaves the ledger alone.
+    /// The delay is logged (a number only) so the window can be set from real applications.
+    fn note_caret_moved(&self) {
+        let age = self
+            .session
+            .ledger()
+            .last()
+            .map(|entry| entry.at().elapsed());
+        if let Some(age) = age {
+            self.host.log_info(&format!(
+                "caret event {} ms after the last commit",
+                age.as_millis()
+            ));
+            if age < self.own_commit_caret_window.get() {
+                return;
+            }
+        }
+        self.session.clear_ledger(); // ADR 0062: caret move ends what can be undone
+    }
+
+    fn last_commit_check(&self) -> TailCheck {
+        let (needed, field) = match self.session.ledger().last() {
+            Some(last) => (last.code_points(), last.field()),
+            None => return TailCheck::Unknown,
+        };
+        // Default-deny again at read time: never read in a field that may not record, or one that has become sensitive since.
+        if !records_in(field) || !records_in(self.field_kind()) {
+            return TailCheck::Unknown;
+        }
+        match self.host.text_before_cursor(needed) {
+            Some(before) => self.session.ledger().check_tail(&before),
+            None => TailCheck::Unknown,
+        }
     }
 
     fn streaming_input(&self) -> Option<Rc<SegmentedInput>> {

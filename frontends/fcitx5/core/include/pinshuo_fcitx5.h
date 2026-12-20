@@ -75,6 +75,10 @@ typedef struct PinshuoHost {
     /* Kind of the focused input field, as a value of the client protocol's InputFieldKind (1 normal, 2 URL, 3 email, 4 number, 5 terminal, 6 sensitive: password or sensitive-content field).
      * The voice plugin refuses to start in kind 6 (decision 0037 addendum). Appended last, as the ABI only grows. */
     int (*field_kind)(void *ic);
+    /* The local read path (ADR 0062 phase 2): writes up to max_chars characters of the text right before the cursor to out (NUL-terminated, UTF-8, cap bytes including the NUL) and returns 1.
+     * Returns 0 when the application gives no surrounding text (or the text would not fit in cap, which is never silently cut). An empty string with return 1 means the cursor is at the start.
+     * The text stays in the process: the core only compares it with what it committed, never sends it to the Gateway and never logs it, whatever PINSHUO_CONTEXT says. Appended last. */
+    int (*text_before_cursor)(void *ic, uint32_t max_chars, char *out, size_t cap);
 } PinshuoHost;
 
 /* ---- Core ---------------------------------------------------------------------------------------------------- */

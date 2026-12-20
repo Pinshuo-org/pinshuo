@@ -192,13 +192,39 @@ std::vector<Step> fieldKind() {
             {0, teardown}};
 }
 
+// The local read path (ADR 0062 phase 2): the characters right before the cursor, counted in characters not bytes, never more than asked, and 0 when the application gives no surrounding text.
+std::vector<Step> textBeforeCursor() {
+    return {{0, [](Ctx &c) {
+                 setup(c);
+                 char out[64];
+                 auto read = [&](uint32_t n, size_t cap = sizeof out) { return world.host.text_before_cursor(world.ic.get(), n, out, cap); };
+                 c.ic->setCapabilityFlags(c.ic->capabilityFlags() & ~fcitx::CapabilityFlags{fcitx::CapabilityFlag::SurroundingText});
+                 check(read(4) == 0, "without the surrounding-text capability there is no answer");
+                 c.ic->setCapabilityFlags(c.ic->capabilityFlags() | fcitx::CapabilityFlag::SurroundingText);
+                 c.ic->surroundingText().setText("拼说测试文字", 4, 4); // the cursor is after the fourth character
+                 c.ic->updateSurroundingText();
+                 check(read(2) == 1 && std::string(out) == "测试", "two characters before the cursor, in characters not bytes");
+                 check(read(100) == 1 && std::string(out) == "拼说测试", "more than there is: everything before the cursor, and not the text after it");
+                 check(read(0) == 1 && std::string(out).empty(), "zero characters is an empty string");
+                 check(read(4, 12) == 0, "a cap that is too small for the characters plus the NUL refuses, it does not cut");
+                 check(read(4, 13) == 1 && std::string(out) == "拼说测试", "the exact size fits");
+                 c.ic->surroundingText().setText("拼说", 0, 0);
+                 c.ic->updateSurroundingText();
+                 check(read(3) == 1 && std::string(out).empty(), "the cursor at the start: an empty string, but an answer");
+                 c.ic->surroundingText().invalidate();
+                 c.ic->updateSurroundingText();
+                 check(read(3) == 0, "an invalidated surrounding text gives no answer");
+             }},
+            {0, teardown}};
+}
+
 struct Scenario {
     const char *name;
     std::vector<Step> (*steps)();
 };
 const std::vector<Scenario> kScenarios = {{"timer-fires", timerFires},           {"timer-cancel", timerCancel},         {"poster-thread", posterThread},
                                           {"poster-many", posterMany},           {"poster-ic-gone", posterIcGone},      {"poster-detached", posterDetached},
-                                          {"field-kind", fieldKind}};
+                                          {"field-kind", fieldKind}, {"text-before-cursor", textBeforeCursor}};
 } // namespace
 
 int main(int argc, char **argv) {
