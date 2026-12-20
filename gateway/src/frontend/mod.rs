@@ -41,7 +41,7 @@ mod transport;
 pub(crate) use context::MIN_BONUS;
 pub(crate) use pinyin_multi::{is_pinyin_letter, letters};
 pub use error::FrontendError;
-pub use finalize::VoiceFinalizer;
+pub use finalize::{FinalizeRequest, Finalized, TranslationCounts, VoiceFinalizer};
 pub use lexicon_replay::{replay_selections, ReplayEntry, ReplayLane, ReplayRanks};
 pub use speech_corpus::{evaluate_file, EvalReport};
 pub use transport::{FrontendListener, FrontendServer};

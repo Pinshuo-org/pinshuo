@@ -74,6 +74,8 @@ struct GateState {
     open: bool,
     entered: usize,
     left: usize,
+    /// The direction and the budget of every call, in order.
+    requests: Vec<(String, std::time::Duration)>,
 }
 
 #[allow(dead_code)]
@@ -116,12 +118,24 @@ impl GatedFinalizer {
     pub fn left(&self) -> usize {
         self.state.lock().unwrap().left
     }
+
+    /// The translation direction of every call so far (empty for an utterance that asked for none), in order.
+    pub fn directions(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.iter().map(|(direction, _)| direction.clone()).collect()
+    }
+
+    /// The budget of every call so far, in order.
+    pub fn budgets(&self) -> Vec<std::time::Duration> {
+        self.state.lock().unwrap().requests.iter().map(|(_, budget)| *budget).collect()
+    }
 }
 
 impl pinshuo_gateway::VoiceFinalizer for GatedFinalizer {
-    fn finalize(&self, text: String) -> String {
+    fn finalize(&self, request: pinshuo_gateway::FinalizeRequest) -> pinshuo_gateway::Finalized {
+        let text = request.text;
         let mut state = self.state.lock().unwrap();
         state.entered += 1;
+        state.requests.push((request.translate, request.budget));
         self.changed.notify_all();
         if self.panics {
             state.left += 1;
@@ -133,6 +147,6 @@ impl pinshuo_gateway::VoiceFinalizer for GatedFinalizer {
             self.changed.wait_timeout_while(state, std::time::Duration::from_secs(20), |state| !state.open).unwrap();
         assert!(!timeout.timed_out(), "the test never opened the gate");
         state.left += 1;
-        format!("{text}{}", Self::SUFFIX)
+        pinshuo_gateway::Finalized::unchanged(format!("{text}{}", Self::SUFFIX))
     }
 }

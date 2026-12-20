@@ -129,6 +129,8 @@ pub(crate) struct LastChoice {
     pub timing: SpeechTiming,
     /// The seq of the decision event exported for this speech (decision 0049); `None` when export is off or nothing has been selected yet. A later correction event after reopening points to it.
     pub decision_seq: Option<u64>,
+    /// The translation direction of that utterance (decision 0066), empty for none. A reopened card translates the confirmed text the way that utterance was asked to be, not the way the toolbar says now.
+    pub translate: String,
 }
 
 /// How long the most recent utterance took (decision 0054), kept with the saved choice; empty when there is none.
@@ -216,6 +218,7 @@ pub(crate) async fn press(
     st: &mut SessionState,
     prefer: &[String],
     configured: Vec<String>,
+    translate: String,
 ) -> Result<(), Failure> {
     let (ids, fell_back) = select(&configured, prefer);
     if fell_back {
@@ -332,6 +335,7 @@ pub(crate) async fn press(
         released_at: None,
         life: Segment::new_life(&audio),
         emitting: false,
+        translate,
         audio,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
@@ -890,6 +894,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                     .unwrap_or_default(),
                 timing: timing.clone(),
                 decision_seq: None,
+                translate: st.speech.as_ref().map(|seg| seg.translate.clone()).unwrap_or_default(),
             })
         } else {
             None
@@ -1300,20 +1305,23 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
             let text = choice.items[index].text.clone();
             let engines = choice.items[index].engine_ids.clone();
             st.reopened = None;
-            let target = {
+            let (target, translate) = {
                 let mut guard = core.last_choice();
-                guard.as_mut().map(|last| {
-                    last.selected = request.index;
-                    last.decision_seq
-                })
+                match guard.as_mut() {
+                    Some(last) => {
+                        last.selected = request.index;
+                        (last.decision_seq, last.translate.clone())
+                    }
+                    None => (None, String::new()),
+                }
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
-            taps::emit(core, &Edge::Rechosen { target: target.flatten(), text: &text, engines: &engines });
+            taps::emit(core, &Edge::Rechosen { target, text: &text, engines: &engines });
             // With a finalizer wired the push and the end phase come later, off the lock (decision 0066).
-            let Err(text) = defer_reopened(core, session, st, text) else {
+            let Err(fallback) = defer_reopened(core, session, st, text, translate) else {
                 return Ok(());
             };
-            send_final(core, st, text, None);
+            send_final(core, st, fallback.text, None, fallback.translation);
             emit_phase(st, SpeechPhase::Ended);
             Ok(())
         }

@@ -295,7 +295,7 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         pinyin_segments::free_all(&self.core).await;
         let outcome = match self.session(&req.session_id) {
-            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind).await,
+            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {

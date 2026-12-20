@@ -204,6 +204,14 @@ pub struct GatewaySection {
     /// Sub-switch of `voice_postprocess`: removes 嗯, 呃, 额 only at the edges of an utterance and only when set off by punctuation or a space. Default FALSE (owner decision, 2026-12-19): it is the rule most likely to delete a meaningful word and has not been tested on real speech.
     #[serde(default)]
     pub voice_postprocess_fillers: bool,
+    /// Voice translation (ADR 0066), **default false**: the final voice text may be translated by a local model before it is committed, in the direction the frontend sends with the press.
+    /// Needs `voice_translate_service`. Off restores exactly today's text and nothing is called. The choice card, the decision log and the evaluation corpus keep the source text.
+    #[serde(default)]
+    pub voice_translate: bool,
+    /// Where the completion service of the translation model container listens (`protocol/postprocess/`): `unix:/absolute/path` or `tcp:host:port`. Connected lazily: a service that is not running
+    /// is a failed translation (the source text is committed), never a failed start. Required when `voice_translate` is true.
+    #[serde(default, deserialize_with = "de_optional_backend_address")]
+    pub voice_translate_service: Option<BackendAddress>,
     /// Input-context reranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor; the Gateway uses it to
     /// move candidates that "appeared here just now" a little higher among the fused candidates. Reranking happens locally only and is not forwarded to any backend. Default true; false drops what it receives.
     #[serde(default = "default_voice_correction")]
@@ -341,6 +349,7 @@ impl GatewaySection {
         audio_retention_configured: bool,
         eval_corpus_configured: bool,
         outcomes: (u64, u64),
+        translation: Option<crate::frontend::TranslationCounts>,
     ) -> pinshuo_proto::client::LifecycleHooksStatus {
         let opts = self.voice_postprocess_options();
         let spacing = self
@@ -368,6 +377,12 @@ impl GatewaySection {
             outcome_stats_enabled: self.tap_enabled(TAP_OUTCOME_STATS_FILE, true),
             voice_settled_total: outcomes.0,
             voice_undone_total: outcomes.1,
+            voice_translate_configured: self.voice_translate && self.voice_translate_service.is_some(),
+            voice_translate_active: translation.is_some(),
+            voice_translated_total: translation.map_or(0, |c| c.applied),
+            voice_translate_skipped_total: translation.map_or(0, |c| c.skipped),
+            voice_translate_timed_out_total: translation.map_or(0, |c| c.timed_out),
+            voice_translate_failed_total: translation.map_or(0, |c| c.failed),
         }
     }
 
@@ -456,6 +471,16 @@ where
     match Option::<String>::deserialize(deserializer)? {
         None => Ok(None),
         Some(text) => ListenAddress::try_from(text).map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
+fn de_optional_backend_address<'de, D>(deserializer: D) -> Result<Option<BackendAddress>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<String>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(text) => BackendAddress::try_from(text).map(Some).map_err(serde::de::Error::custom),
     }
 }
 
@@ -1043,6 +1068,12 @@ impl GatewayConfig {
         }
         self.validate_lexicon()?;
         self.validate_export()?;
+        if self.gateway.voice_translate && self.gateway.voice_translate_service.is_none() {
+            return Err(invalid(
+                "gateway.voice_translate_service".to_string(),
+                "voice_translate = true needs the address of the completion service, unix:/absolute/path or tcp:host:port".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -1223,12 +1254,42 @@ address = "unix:/tmp/a.sock"
         assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_OUTCOME_STATS.key, true));
         std::fs::remove_file(dir.path().join("tap-outcome-stats")).unwrap();
 
-        let status = cfg.lifecycle_hooks_status(true, true, false, (7, 2));
+        let status = cfg.lifecycle_hooks_status(true, true, false, (7, 2), None);
         assert!(status.outcome_stats_enabled && status.voice_settled_total == 7 && status.voice_undone_total == 2);
         assert!(status.settings_dir_configured);
         assert!(status.voice_postprocess_enabled && !status.voice_postprocess_spacing && status.voice_postprocess_numbers && status.voice_postprocess_fillers);
         assert!(!status.decision_log_enabled && status.audio_retention_enabled && !status.eval_corpus_enabled);
         assert!(status.export_configured && status.audio_retention_configured && !status.eval_corpus_configured);
+    }
+
+    #[test]
+    fn voice_translation_is_off_by_default_and_needs_a_service_when_on() {
+        let g = parse("").unwrap().gateway;
+        assert!(!g.voice_translate);
+        assert_eq!(g.voice_translate_service, None);
+        // Off with an address written is fine (the address waits for the switch); on without one is not.
+        let waiting = parse("voice_translate_service = \"unix:/run/pinshuo/translate.sock\"").unwrap().gateway;
+        assert!(!waiting.voice_translate);
+        assert_eq!(waiting.voice_translate_service, Some(BackendAddress::Unix("/run/pinshuo/translate.sock".into())));
+        let on = parse("voice_translate = true\nvoice_translate_service = \"tcp:translate:50061\"").unwrap().gateway;
+        assert!(on.voice_translate);
+        assert_eq!(on.voice_translate_service, Some(BackendAddress::Tcp { host: "translate".into(), port: 50061 }));
+        let error = parse("voice_translate = true").unwrap_err().to_string();
+        assert!(error.contains("voice_translate_service"), "{error}");
+        assert!(parse("voice_translate_service = \"relative/path\"").is_err(), "the address is checked like a backend's");
+    }
+
+    #[test]
+    fn the_status_says_whether_translation_is_configured_and_wired_and_carries_the_counts() {
+        let off = parse("").unwrap().gateway.lifecycle_hooks_status(false, false, false, (0, 0), None);
+        assert!(!off.voice_translate_configured && !off.voice_translate_active);
+        let on = parse("voice_translate = true\nvoice_translate_service = \"unix:/run/pinshuo/translate.sock\"").unwrap().gateway;
+        let counts = crate::frontend::TranslationCounts { applied: 5, skipped: 1, timed_out: 2, failed: 3 };
+        let wired = on.lifecycle_hooks_status(false, false, false, (0, 0), Some(counts));
+        assert!(wired.voice_translate_configured && wired.voice_translate_active);
+        assert_eq!((wired.voice_translated_total, wired.voice_translate_skipped_total, wired.voice_translate_timed_out_total, wired.voice_translate_failed_total), (5, 1, 2, 3));
+        let unwired = on.lifecycle_hooks_status(false, false, false, (0, 0), None);
+        assert!(unwired.voice_translate_configured && !unwired.voice_translate_active, "configured, but this process has no translation step");
     }
 
     #[test]

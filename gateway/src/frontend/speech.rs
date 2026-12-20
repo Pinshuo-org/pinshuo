@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
+use pinshuo_proto::client::{self as pb, session_event, SpeechPhase, TranslationStatus};
 use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind};
 use pinshuo_proto::engine::{
     self as eng, speech_ack_response, speech_cancel_response, speech_level_response,
@@ -60,6 +60,7 @@ use crate::{BackendHandle, CallError, Capability};
 
 use super::decision_log::SpeechTiming;
 use super::error::Failure;
+use super::finalize::{FinalizeRequest, Finalized};
 use super::pinyin;
 use super::session::{Core, Session, SessionState};
 use super::taps::{self, Edge};
@@ -100,6 +101,8 @@ pub(crate) struct Segment {
     /// True while the final text is being finalized off the session lock (decision 0066, `finalize`). The segment is still current, so a cancel, a focus loss or a close ends it as usual;
     /// but nothing else may finish it: a second press, release, choice or countdown is refused while this is set.
     pub emitting: bool,
+    /// The translation direction the person chose for this utterance (`zh-en`, decision 0066), read from the press and checked; empty when none. It stays with the utterance: a reopened choice card uses it.
+    pub translate: String,
 }
 
 impl Segment {
@@ -182,7 +185,7 @@ impl Segment {
 // ---------------------------------------------------------------------------
 
 /// Starts speech (SpeechPress). `prefer` is the engine the frontend wants for this press (empty means no preference); it takes effect only for multi-engine, see `speech_multi::press`.
-pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32) -> Result<(), Failure> {
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32, translate: &str) -> Result<(), Failure> {
     // Decision 0037 addendum: voice is refused in a password or other sensitive input field, before anything starts: no capture, no engine press, no retained audio, nothing exported.
     if field_kind == pb::InputFieldKind::Sensitive as i32 {
         return Err(Failure::speech_not_allowed());
@@ -206,7 +209,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     // A press reads the engine list only once: it decides between the single-engine and multi-engine paths, and for multi-engine it also decides the engines.
     let engines = core.gateway.engine_list(crate::status::Capability::Speech);
     if engines.len() >= 2 {
-        return super::speech_multi::press(core, session, &mut st, prefer, engines).await;
+        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate)).await;
     }
     let handle = speech_handle(core)?;
     let link = handle.link();
@@ -253,6 +256,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 released_at: None,
                 life: Segment::new_life(&audio),
                 emitting: false,
+                translate: direction_code(translate),
                 audio,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
@@ -604,11 +608,11 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                     None
                 };
                 // With a finalizer wired the push happens off the lock, later (decision 0066); the task there does what follows here.
-                let text = match defer_final(&core, &session, &mut st, gen, text, decision_seq, After::Ack(link)) {
+                let fallback = match defer_final(&core, &session, &mut st, gen, text, decision_seq, After::Ack(link)) {
                     Ok(()) => return,
-                    Err(text) => text,
+                    Err(fallback) => fallback,
                 };
-                if !push_final(&core, &mut st, text, decision_seq) {
+                if !push_final(&core, &mut st, fallback.text, decision_seq, fallback.translation) {
                     end_segment(&core, &session, &mut st, gen, None).await;
                     return;
                 }
@@ -963,9 +967,27 @@ pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
 
 /// Pushes the final text of the current segment as `SpeechFinal` (with the decision number, step 9): the lifecycle enters `Finalizing`, the text goes through [`finalize_speech`], and the event is sent.
 /// Returns whether the event went out. When it did not (no event stream) the utterance ends as `Failed`. Every `SpeechFinal` of a live segment goes through here (decision 0064).
-pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String, decision_seq: Option<u64>) -> bool {
+pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String, decision_seq: Option<u64>, translation: TranslationStatus) -> bool {
     let text = finalize_speech(core, text);
-    push_processed(st, text, decision_seq)
+    push_processed(st, text, decision_seq, translation)
+}
+
+/// The direction to keep with an utterance: the canonical form (`zh-en`) of what the press sent, or empty when it is empty or not a direction the Gateway knows. Never an error:
+/// a frontend that sends something else (a newer one, a mistake) gets no translation, not a failed press.
+pub(crate) fn direction_code(sent: &str) -> String {
+    pinshuo_config::translate::parse_direction(sent).map(|direction| direction.code()).unwrap_or_default()
+}
+
+/// What `defer_final` hands back when it did not take the text: the text and what to say about its translation (`Skipped` when one was asked for and could not be tried).
+pub(crate) struct Fallback {
+    pub text: String,
+    pub translation: TranslationStatus,
+}
+
+impl Fallback {
+    fn plain(text: String) -> Self {
+        Self { text, translation: TranslationStatus::Unspecified }
+    }
 }
 
 /// What follows the push of a deferred final text (see [`defer_final`]): the multi-engine sites end the segment; the single-engine site confirms with the engine, which ends it through cleanup.
@@ -974,9 +996,10 @@ pub(crate) enum After {
     Ack(Link),
 }
 
-/// Hands the final text to the slow step of `finalize` when the Gateway has one and a slot is free: the rules run now, under the lock, the finalizer runs off it, and the push (the lifecycle's `Finalizing`, the event,
-/// then `after`) happens in a task once the lock is taken again and the segment is still current. Returns `Ok(())` when it did; the caller then does nothing more with the segment.
-/// Returns `Err(text)` when it did not (no finalizer, or every slot busy): the caller pushes the text itself, exactly as before. `st.speech` must be the segment `gen` and be current.
+/// Hands the final text to the slow step of `finalize` when the Gateway has one, it wants this utterance and a slot is free: the rules run now, under the lock, the finalizer runs off it, and the push
+/// (the lifecycle's `Finalizing`, the event, then `after`) happens in a task once the lock is taken again and the segment is still current. Returns `Ok(())` when it did; the caller then does nothing more with the segment.
+/// Returns `Err(fallback)` when it did not (no finalizer, not wanted, or every slot busy): the caller pushes the text itself, exactly as before, with the status in the fallback.
+/// `st.speech` must be the segment `gen` and be current.
 pub(crate) fn defer_final(
     core: &Arc<Core>,
     session: &Arc<Session>,
@@ -985,26 +1008,32 @@ pub(crate) fn defer_final(
     text: String,
     decision_seq: Option<u64>,
     after: After,
-) -> Result<(), String> {
+) -> Result<(), Fallback> {
     let Some(finalizer) = core.finalizer.as_ref() else {
-        return Err(text);
+        return Err(Fallback::plain(text));
     };
-    let Ok(permit) = finalizer.slots.clone().try_acquire_owned() else {
-        // Counts only: the text is never logged.
-        eprintln!("voice finalizer: every slot busy, the text goes out unchanged");
-        return Err(text);
+    let Some(translate) = st.speech.as_ref().filter(|seg| seg.gen == gen && !seg.emitting).map(|seg| seg.translate.clone()) else {
+        return Err(Fallback::plain(text));
     };
-    let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen && !seg.emitting) else {
-        return Err(text);
+    if !finalizer.hook.wants(&translate) {
+        return Err(Fallback::plain(text));
+    }
+    let Some(permit) = take_slot(finalizer, &translate) else {
+        return Err(Fallback { text, translation: skipped_if_asked(&translate) });
     };
-    seg.emitting = true;
+    if let Some(seg) = st.speech.as_mut() {
+        seg.emitting = true;
+    }
     // The rules come first and the finalizer last (decision 0066): the text it returns is what is committed, and the rules do not touch it again.
     let ruled = finalize_speech(core, text);
     let hook = finalizer.hook.clone();
+    let counters = finalizer.counters.clone();
+    let budget = core.gateway.config().gateway.speech_final_timeout();
     let core = core.clone();
     let session = session.clone();
     tokio::spawn(async move {
-        let text = run_finalizer(hook, permit, ruled).await;
+        let done = run_finalizer(hook, permit, FinalizeRequest { text: ruled, translate, budget }).await;
+        counters.record(done.translation);
         let mut st = session.state.lock().await;
         // A cancel, a focus loss, a closed session or a lost stream ended the segment during the wait and gave it its outcome. Nothing is pushed for it.
         if !is_current(&st, gen) || !matches!(&st.speech, Some(seg) if seg.emitting) {
@@ -1014,7 +1043,7 @@ pub(crate) fn defer_final(
         if let Some(seg) = st.speech.as_mut() {
             seg.emitting = false;
         }
-        let sent = push_processed(&mut st, text, decision_seq);
+        let sent = push_processed(&mut st, done.text, decision_seq, done.translation);
         match after {
             After::End => end_segment(&core, &session, &mut st, gen, None).await,
             After::Ack(_) if !sent => end_segment(&core, &session, &mut st, gen, None).await,
@@ -1027,15 +1056,39 @@ pub(crate) fn defer_final(
     Ok(())
 }
 
-/// [`defer_final`] for the confirm on a reopened choice card, which has no segment and no lifecycle: the text is pushed as `SpeechFinal` and the end phase follows. The pending push is dropped when
-/// the session closed, a new press or a cancel came (they clear `reopen_emit`), or the event stream is gone. Returns `Err(text)` when nothing was deferred.
-pub(crate) fn defer_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, text: String) -> Result<(), String> {
+/// A slot for one finalizer call, or `None` when every slot is busy (the machine is busy: the utterance goes out without the step). Counts only; the text is never logged.
+fn take_slot(finalizer: &super::finalize::Finalizer, translate: &str) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    match finalizer.slots.clone().try_acquire_owned() {
+        Ok(permit) => Some(permit),
+        Err(_) => {
+            eprintln!("voice finalizer: every slot busy, the text goes out unchanged");
+            finalizer.counters.record(skipped_if_asked(translate));
+            None
+        }
+    }
+}
+
+/// `Skipped` for an utterance that asked for a translation, nothing for one that did not.
+fn skipped_if_asked(translate: &str) -> TranslationStatus {
+    if translate.is_empty() {
+        TranslationStatus::Unspecified
+    } else {
+        TranslationStatus::Skipped
+    }
+}
+
+/// [`defer_final`] for the confirm on a reopened choice card, which has no segment and no lifecycle: the text is pushed as `SpeechFinal` and the end phase follows. `translate` is the direction stored
+/// with the utterance that card belongs to. The pending push is dropped when the session closed, a new press or a cancel came (they clear `reopen_emit`), or the event stream is gone.
+/// Returns `Err(fallback)` when nothing was deferred.
+pub(crate) fn defer_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, text: String, translate: String) -> Result<(), Fallback> {
     let Some(finalizer) = core.finalizer.as_ref() else {
-        return Err(text);
+        return Err(Fallback::plain(text));
     };
-    let Ok(permit) = finalizer.slots.clone().try_acquire_owned() else {
-        eprintln!("voice finalizer: every slot busy, the text goes out unchanged");
-        return Err(text);
+    if !finalizer.hook.wants(&translate) {
+        return Err(Fallback::plain(text));
+    }
+    let Some(permit) = take_slot(finalizer, &translate) else {
+        return Err(Fallback { text, translation: skipped_if_asked(&translate) });
     };
     st.choice_seq += 1;
     let token = st.choice_seq;
@@ -1045,9 +1098,12 @@ pub(crate) fn defer_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut 
     let stream = st.events.as_ref().map(|tx| tx.downgrade());
     let ruled = finalize_speech(core, text);
     let hook = finalizer.hook.clone();
+    let counters = finalizer.counters.clone();
+    let budget = core.gateway.config().gateway.speech_final_timeout();
     let session = session.clone();
     tokio::spawn(async move {
-        let text = run_finalizer(hook, permit, ruled).await;
+        let done = run_finalizer(hook, permit, FinalizeRequest { text: ruled, translate, budget }).await;
+        counters.record(done.translation);
         let mut st = session.state.lock().await;
         let same_stream = match (stream.and_then(|weak| weak.upgrade()), &st.events) {
             (Some(then), Some(now)) => now.same_channel(&then),
@@ -1058,49 +1114,51 @@ pub(crate) fn defer_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut 
             return;
         }
         st.reopen_emit = None;
-        send_event(&st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: 0, translation: 0 }));
+        send_event(&st, session_event::Event::FinalResult(pb::SpeechFinal { text: done.text, decision_seq: 0, translation: done.translation as i32 }));
         emit_phase(&st, SpeechPhase::Ended);
     });
     Ok(())
 }
 
-/// Runs the finalizer on a blocking thread and waits for it, at most [`finalize::MAX_WAIT`](super::finalize::MAX_WAIT). A panic or a timeout gives back the text it was given.
-/// The permit moves into the thread, so a call that outlives the wait keeps its slot until it returns.
-async fn run_finalizer(hook: Arc<dyn super::finalize::VoiceFinalizer>, permit: tokio::sync::OwnedSemaphorePermit, text: String) -> String {
-    let source = text.clone();
+/// Runs the finalizer on a blocking thread and waits for it, at most [`finalize::MAX_WAIT`](super::finalize::MAX_WAIT). A panic or a timeout gives back the text it was given, with `Failed` or `TimedOut`
+/// when a translation was asked for. The permit moves into the thread, so a call that outlives the wait keeps its slot until it returns.
+async fn run_finalizer(hook: Arc<dyn super::finalize::VoiceFinalizer>, permit: tokio::sync::OwnedSemaphorePermit, request: FinalizeRequest) -> Finalized {
+    let source = request.text.clone();
+    let asked = !request.translate.is_empty();
     let job = tokio::task::spawn_blocking(move || {
         let _slot = permit;
-        hook.finalize(text)
+        hook.finalize(request)
     });
+    let lost = |status: TranslationStatus| Finalized { text: source.clone(), translation: if asked { status } else { TranslationStatus::Unspecified } };
     match tokio::time::timeout(super::finalize::MAX_WAIT, job).await {
         Ok(Ok(done)) => done,
         Ok(Err(_)) => {
             eprintln!("voice finalizer: failed, the text goes out unchanged");
-            source
+            lost(TranslationStatus::Failed)
         }
         Err(_) => {
             eprintln!("voice finalizer: no answer in time, the text goes out unchanged");
-            source
+            lost(TranslationStatus::TimedOut)
         }
     }
 }
 
 /// Ends the multi-engine path: finalizes and pushes the text of the segment `gen`, then ends the segment. With a finalizer wired the push and the end happen later, off the lock (see [`defer_final`]).
 pub(crate) async fn emit_and_end(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, gen: u64, text: String, decision_seq: Option<u64>) {
-    let text = match defer_final(core, session, st, gen, text, decision_seq, After::End) {
+    let fallback = match defer_final(core, session, st, gen, text, decision_seq, After::End) {
         Ok(()) => return,
-        Err(text) => text,
+        Err(fallback) => fallback,
     };
-    push_final(core, st, text, decision_seq);
+    push_final(core, st, fallback.text, decision_seq, fallback.translation);
     end_segment(core, session, st, gen, None).await;
 }
 
 /// The push of a final text that the rules (and the finalizer) have already been through: the lifecycle enters `Finalizing` and the event goes out. See [`push_final`].
-fn push_processed(st: &mut SessionState, text: String, decision_seq: Option<u64>) -> bool {
+fn push_processed(st: &mut SessionState, text: String, decision_seq: Option<u64>, translation: TranslationStatus) -> bool {
     if let Some(seg) = st.speech.as_mut() {
         seg.enter(Stage::Finalizing);
     }
-    let sent = send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: decision_seq.unwrap_or(0), translation: 0 }));
+    let sent = send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: decision_seq.unwrap_or(0), translation: translation as i32 }));
     if !sent {
         if let Some(seg) = st.speech.as_mut() {
             seg.finish(Outcome::Failed);
@@ -1111,10 +1169,10 @@ fn push_processed(st: &mut SessionState, text: String, decision_seq: Option<u64>
 
 /// `SpeechFinal` for text that belongs to no live segment (a reopened choice card). No lifecycle moves. `decision_seq` is the number of the decision the text was recorded under, if it was (step 9);
 /// a reopened card passes `None`, because the person is changing an earlier decision, not making a new one.
-pub(crate) fn send_final(core: &Core, st: &SessionState, text: String, decision_seq: Option<u64>) -> bool {
+pub(crate) fn send_final(core: &Core, st: &SessionState, text: String, decision_seq: Option<u64>, translation: TranslationStatus) -> bool {
     send_event(
         st,
-        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text), decision_seq: decision_seq.unwrap_or(0), translation: 0 }),
+        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text), decision_seq: decision_seq.unwrap_or(0), translation: translation as i32 }),
     )
 }
 

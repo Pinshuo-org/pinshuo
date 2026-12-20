@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use pinshuo_gateway::{
-    lexicon_offline, Capability, DiscoveryReport, FrontendListener, Gateway, GatewayConfig, OfflineAction, Snapshot,
+    lexicon_offline, Capability, DiscoveryReport, FrontendListener, Gateway, GatewayConfig, OfflineAction, Snapshot, Translator, VoiceFinalizer,
 };
 
 #[derive(Debug, Parser)]
@@ -118,7 +118,20 @@ async fn main() -> ExitCode {
     report_discovery(gateway.discovery(), gateway.config().gateway.discover_interval_ms);
     // The number of registrations is read from the registry: those registered at startup, plus those registered by the periodic rescan afterwards.
     let backend_count = gateway.registered_ids().len();
-    let server = listener.serve(Arc::new(gateway));
+    // Voice translation (decision 0066): wired only when it is switched on. The connection to the model container is made lazily, so a container that is not running is a failed translation, not a failed start.
+    let finalizer: Option<Arc<dyn VoiceFinalizer>> = match Translator::from_config(gateway.config()) {
+        Ok(finalizer) => {
+            if let Some(address) = gateway.config().gateway.voice_translate_service.as_ref().filter(|_| finalizer.is_some()) {
+                eprintln!("voice translation enabled, completion service at {address}");
+            }
+            finalizer
+        }
+        Err(err) => {
+            eprintln!("voice translation is configured but cannot be set up: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let server = listener.serve_with(Arc::new(gateway), finalizer);
     match (server.local_addr(), server.socket_path()) {
         (Some(addr), _) => eprintln!("Gateway started, {backend_count} backends registered, frontend listening on {addr}"),
         (None, Some(path)) => eprintln!(

@@ -2047,6 +2047,8 @@ fn parse_sample_hooks(text: &str) -> Option<pinshuo_proto::client::LifecycleHook
         outcome_stats_enabled: b("outcomeStatsEnabled"),
         voice_settled_total: v.get("voiceSettledTotal").and_then(Value::as_u64).unwrap_or(0),
         voice_undone_total: v.get("voiceUndoneTotal").and_then(Value::as_u64).unwrap_or(0),
+        // The translation counters are shown from step 6 of plan 0066; the sample has none yet.
+        ..Default::default()
     })
 }
 
@@ -2486,6 +2488,7 @@ mod tests {
             outcome_stats_enabled: true,
             voice_settled_total: 12,
             voice_undone_total: 3,
+            ..Default::default()
         }));
         assert_eq!(m.value("tap_audio_retention"), Some("on"), "defers to Gateway state when no local file exists");
         m.set_value("tap_decision_log", "on");

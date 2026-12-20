@@ -29,6 +29,7 @@ mod restart;
 mod route;
 mod status;
 mod traffic;
+mod translate;
 mod vocabulary;
 mod vocabulary_fuzzy;
 #[cfg(test)]
@@ -43,9 +44,10 @@ pub use discovery::DiscoveryReport;
 pub use error::{CallError, GatewayError};
 pub use frontend::{
     evaluate_file as evaluate_speech_corpus, replay_selections, EvalReport, FrontendError, FrontendListener,
-    FrontendServer, ReplayEntry, ReplayLane, ReplayRanks, VoiceFinalizer,
+    FinalizeRequest, Finalized, FrontendServer, ReplayEntry, ReplayLane, ReplayRanks, TranslationCounts, VoiceFinalizer,
 };
 pub use gateway::{BackendHandle, Gateway};
+pub use translate::Translator;
 pub use lexicon::{run_offline as lexicon_offline, OfflineAction, OfflineError};
 pub use status::{
     BackendStatus, Capability, CapabilityStatus, Hosting, Location, ServiceState, Snapshot,

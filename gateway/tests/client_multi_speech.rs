@@ -278,13 +278,23 @@ async fn press_preferring(
     session: &str,
     engines: &[&str],
 ) -> Result<(), pb::ClientError> {
+    press_translating(client, session, engines, "").await
+}
+
+/// [`press_preferring`] that also asks for a translation direction (decision 0066; empty for none).
+async fn press_translating(
+    client: &mut Client,
+    session: &str,
+    engines: &[&str],
+    translate: &str,
+) -> Result<(), pb::ClientError> {
     let response = bounded(
         "SpeechPress",
         client.speech_press(SpeechPressRequest {
             session_id: session.to_string(),
             speech_engines: engines.iter().map(|id| id.to_string()).collect(),
             field_kind: 0,
-            translate: String::new(),
+            translate: translate.to_string(),
         }),
     )
     .await
@@ -503,7 +513,12 @@ async fn speak(client: &mut Client, session: &str) {
 
 /// Same as [`speak`], passing the engine preference on press.
 async fn speak_preferring(client: &mut Client, session: &str, engines: &[&str]) {
-    press_preferring(client, session, engines)
+    speak_translating(client, session, engines, "").await;
+}
+
+/// Same as [`speak_preferring`], asking for a translation direction.
+async fn speak_translating(client: &mut Client, session: &str, engines: &[&str], translate: &str) {
+    press_translating(client, session, engines, translate)
         .await
         .expect("press should succeed");
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -3022,6 +3037,9 @@ enum Site {
     Reopened,
 }
 
+/// The direction every utterance of `reach_wait` asks for.
+const DIRECTION: &str = "zh-en";
+
 const SITES: [Site; 5] = [Site::Merged, Site::Countdown, Site::Confirm, Site::PickLane, Site::Reopened];
 
 /// How an utterance leaves the wait without a commit.
@@ -3067,7 +3085,7 @@ async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
             let mut rig = build(agree(), 300, 4000).await;
             let session = open(&mut rig.client).await;
             let events = subscribe(&mut rig.client, &session).await;
-            speak(&mut rig.client, &session).await;
+            speak_translating(&mut rig.client, &session, &[], DIRECTION).await;
             wait_entered(&gate, 1).await;
             Waiting { rig, session, events, gate, text: "你好世界" }
         }
@@ -3075,7 +3093,7 @@ async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
             let mut rig = build(differ(), 200, 4000).await;
             let session = open(&mut rig.client).await;
             let mut events = subscribe(&mut rig.client, &session).await;
-            speak(&mut rig.client, &session).await;
+            speak_translating(&mut rig.client, &session, &[], DIRECTION).await;
             events.choice().await;
             wait_entered(&gate, 1).await;
             Waiting { rig, session, events, gate, text: "今天天气很好" }
@@ -3084,7 +3102,7 @@ async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
             let mut rig = build(differ(), 0, 4000).await;
             let session = open(&mut rig.client).await;
             let mut events = subscribe(&mut rig.client, &session).await;
-            speak(&mut rig.client, &session).await;
+            speak_translating(&mut rig.client, &session, &[], DIRECTION).await;
             let choice = events.choice().await;
             choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 1).await.expect("confirm");
             wait_entered(&gate, 1).await;
@@ -3094,7 +3112,7 @@ async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
             let mut rig = build(vec![("a", speech("先到的结果"), FakeHealth::Ready), ("b", hung(), FakeHealth::Ready)], 0, 60_000).await;
             let session = open(&mut rig.client).await;
             let mut events = subscribe(&mut rig.client, &session).await;
-            speak(&mut rig.client, &session).await;
+            speak_translating(&mut rig.client, &session, &[], DIRECTION).await;
             events
                 .until("lane a has final text", |event| match event {
                     session_event::Event::SpeechLanes(lanes)
@@ -3115,7 +3133,7 @@ async fn reach_wait(site: Site, gate: Arc<GatedFinalizer>) -> Waiting {
             let mut rig = build(differ(), 0, 4000).await;
             let session = open(&mut rig.client).await;
             let mut events = subscribe(&mut rig.client, &session).await;
-            speak(&mut rig.client, &session).await;
+            speak_translating(&mut rig.client, &session, &[], DIRECTION).await;
             let choice = events.choice().await;
             choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm");
             events.final_text().await;
@@ -3286,4 +3304,48 @@ async fn close_session(client: &mut Client, session: &str) {
         close_session_response::Outcome::Result(()) => {}
         close_session_response::Outcome::Error(error) => panic!("failed to close the session: {error:?}"),
     }
+}
+
+#[tokio::test]
+async fn the_direction_of_the_press_reaches_the_finalizer_at_every_site_and_a_reopened_card_uses_its_own() {
+    for site in SITES {
+        let w = reach_wait(site, GatedFinalizer::shut()).await;
+        w.gate.open();
+        let mut w = w;
+        w.events.final_text().await;
+        w.events.ended().await;
+        let directions = w.gate.directions();
+        // At the reopened card the first utterance went through the finalizer too (gate open), and the confirm on the reopened card is the second call: it asks for the direction stored
+        // with the utterance that card belongs to, though no press came with it.
+        let expected = if matches!(site, Site::Reopened) { 2 } else { 1 };
+        assert_eq!(directions, vec![DIRECTION.to_string(); expected], "{site:?}");
+        // The budget is the Gateway's own final-result limit, not more.
+        let limit = Duration::from_millis(60_000);
+        assert!(w.gate.budgets().iter().all(|budget| *budget > Duration::ZERO && *budget <= limit), "{site:?}: {:?}", w.gate.budgets());
+        w.rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_utterance_that_asks_for_nothing_reaches_the_finalizer_with_no_direction() {
+    let gate = GatedFinalizer::open_gate();
+    let dyn_gate: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+    let mut rig = rig_finalizing(
+        vec![("a", speech("你好世界"), FakeHealth::Ready), ("b", speech("你好世界"), FakeHealth::Ready)],
+        300,
+        4000,
+        "off",
+        "off",
+        true,
+        "",
+        Some(dyn_gate),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    events.final_text().await;
+    events.ended().await;
+    assert_eq!(gate.directions(), vec![String::new()]);
+    rig.finish().await;
 }

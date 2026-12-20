@@ -77,6 +77,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
                 retention_configured,
                 core.corpus.enabled(),
                 core.outcomes.totals(),
+                core.finalizer.as_ref().map(|finalizer| finalizer.counters.counts()),
             ));
             if sent.as_ref() != Some(&overview) {
                 sent = Some(overview.clone());
