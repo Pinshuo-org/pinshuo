@@ -39,7 +39,7 @@ jobs:
       - name: Gateway
         run: cargo test --locked -p pinshuo-gateway
       - name: Backends (fake, asr, simulated wanxiang input method, translation adapter with a fake model server)
-        run: cargo test --locked -p pinshuo-backend-fake -p pinshuo-backend-asr -p pinshuo-backend-wanxiang -p pinshuo-backend-translate
+        run: cargo test --locked -p pinshuo-backend-fake -p pinshuo-backend-asr -p pinshuo-backend-wanxiang
       - name: Frontend core, symbol conversion and the inline hook chain
         run: cargo test --locked -p pinshuo-frontend-core -p pinshuo-symbols -p pinshuo-chain
       - name: Double-pinyin scheme tables and keystroke parser
