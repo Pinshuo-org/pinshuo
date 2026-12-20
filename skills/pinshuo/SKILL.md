@@ -107,7 +107,14 @@ pinshuo voice-audio export ./audio --since 2026-12-01         # copy files out t
 pinshuo voice-audio clear --before 2026-12-01 --yes           # delete older audio; cannot be undone (without --yes it only says what it would delete)
 pinshuo voice-audio path                                      # where the audio store is
 
-pinshuo paths                                 # config directory, vocabulary directory, lexicon file and audio directory actually in use
+pinshuo image list [--keyword 晚安]           # the picture gallery (decision 0067), by number: id, title, size, keywords
+pinshuo image add ./a.png ./b.gif             # add pictures (PNG, JPEG, still WebP, GIF; at most 8 MiB); each gets the smallest free number
+pinshuo image add ./a.png --title 晚安猫 --keyword 晚安 --keyword '猫=maomi'   # one file with a title and keywords (`word=spelling` adds a hand-written pinyin)
+pinshuo image edit 3 --add-keyword 好梦        # by number (or id); --keyword replaces the whole list, --remove-keyword removes one, --title, --number
+pinshuo image swap 3 5                        # exchange two numbers; `edit --number` to a number in use is refused
+pinshuo image rm 3                            # delete a picture and its files (cannot be undone)
+
+pinshuo paths                                 # config directory, vocabulary directory, lexicon file, audio directory and picture gallery actually in use
 ```
 
 For all settings, valid values and when they take effect, see [references/settings.md](references/settings.md).
@@ -129,4 +136,5 @@ For all settings, valid values and when they take effect, see [references/settin
 | "重启某个引擎 / 引擎卡住了" (restart an engine / an engine is stuck) | `engine list` to see whether it is attached to a supervisor, then `engine restart <id>` (get agreement first) |
 | "每天夜里自动重启引擎" (restart engines automatically every night) | `config set engine-restart-times 04:00` (up to 4 times); to restart only some engines, also set `engine-restart-engines` |
 | "我的语音存了多少 / 清掉语音记录" (how much of my voice is kept / delete my voice history) | `voice-audio list` for the total; `voice-audio clear --before <day>` or `--all` (confirm first, then `--yes`). If nothing is listed, retention is probably off (it is off by default) |
+| "加一张图 / 给图片加关键词 / 图库" (add a picture / give a picture keywords / the gallery) | `image add <file>`, then `image edit <number> --add-keyword <word>`. The number never changes by itself, so `#3` stays the same picture. Keywords match by characters and by pinyin; they are the person's private words, so do not paste them into logs or reports. The feature is off until `config set images on` |
 | "把引擎关掉 / 重启 Gateway" (turn an engine off / restart the Gateway) | Outside this skill's scope. The command line can only restart engine processes and does not manage starting or stopping containers |

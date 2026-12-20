@@ -12,6 +12,7 @@
 //! With `--json`, standard output holds a single JSON value; errors go to standard error as `{"error": "..."}`.
 
 mod engine;
+mod image_cmd;
 mod lexicon_store;
 mod remote;
 mod sync_cmd;
@@ -49,6 +50,9 @@ struct Cli {
     /// Retained speech audio directory (default: the PINSHUO_AUDIO_DIR environment variable, otherwise $XDG_DATA_HOME/pinshuo/history/audio, where deploy/ keeps it; decision 0056)
     #[arg(long, global = true, value_name = "DIR")]
     audio_dir: Option<PathBuf>,
+    /// Picture gallery directory (default: the PINSHUO_IMAGES_DIR environment variable, otherwise $XDG_DATA_HOME/pinshuo/images; decision 0067)
+    #[arg(long, global = true, value_name = "DIR")]
+    images_dir: Option<PathBuf>,
     /// Gateway address, `unix:/absolute/path` or `127.0.0.1:port` (default: read PINSHUO_GATEWAY_ADDR, then the default socket used by deploy/pinshuo.sh)
     #[arg(long, global = true, value_name = "ADDR")]
     gateway: Option<String>,
@@ -79,6 +83,9 @@ enum Command {
     /// Retained speech audio (decision 0056): list, copy out or clear the small Opus files the Gateway keeps when `speech_audio_retain_dir` is set
     #[command(subcommand)]
     VoiceAudio(voice_audio::VoiceAudioCommand),
+    /// Picture gallery (decision 0067): pictures with a fixed number, a title and keywords, offered while typing pinyin
+    #[command(subcommand)]
+    Image(image_cmd::ImageCommand),
     /// Engines: list them, or restart one engine's process immediately (needs the running Gateway; decision 0051)
     #[command(subcommand)]
     Engine(EngineCommand),
@@ -210,6 +217,7 @@ struct Ctx {
     vocabulary_dir: Option<PathBuf>,
     lexicon_file: Option<PathBuf>,
     audio_dir: Option<PathBuf>,
+    images_dir: Option<PathBuf>,
     gateway: Option<String>,
     offline: bool,
 }
@@ -729,6 +737,7 @@ fn show_paths(ctx: &Ctx) -> Output {
         .clone()
         .or_else(pinshuo_config::audio_store::default_dir)
         .map(|p| p.display().to_string());
+    let images = ctx.images_dir.clone().or_else(pinshuo_config::gallery::images_dir).map(|p| p.display().to_string());
     let line = |name: &str, p: &Option<String>| {
         format!(
             "{name}\t{}",
@@ -737,14 +746,15 @@ fn show_paths(ctx: &Ctx) -> Output {
         )
     };
     let text = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         line("config", &config),
         line("vocabulary", &vocabulary),
         line("lexicon", &lexicon_file),
-        line("audio", &audio)
+        line("audio", &audio),
+        line("images", &images)
     );
     Ok((
-        json!({"config": config, "vocabulary": vocabulary, "lexicon": lexicon_file, "audio": audio}),
+        json!({"config": config, "vocabulary": vocabulary, "lexicon": lexicon_file, "audio": audio, "images": images}),
         text,
     ))
 }
@@ -755,6 +765,7 @@ fn run(cli: Cli) -> Output {
         vocabulary_dir: cli.vocabulary_dir,
         lexicon_file: cli.lexicon_file,
         audio_dir: cli.audio_dir,
+        images_dir: cli.images_dir,
         gateway: cli.gateway,
         offline: cli.offline,
     };
@@ -764,6 +775,7 @@ fn run(cli: Cli) -> Output {
         Command::VoiceTerm(c) => term(&ctx, c),
         Command::Lexicon(c) => lexicon(&ctx, c),
         Command::VoiceAudio(c) => voice_audio::run(&ctx, c),
+        Command::Image(c) => image_cmd::run(&ctx, c),
         Command::Engine(EngineCommand::List) => engine::list(&ctx),
         Command::Engine(EngineCommand::Restart { id }) => engine::restart(&ctx, &id),
         Command::Paths => show_paths(&ctx),

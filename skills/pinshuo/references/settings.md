@@ -36,6 +36,10 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `tap-audio-retention` | `off` | one of on, off | — | Override the audio-retention voice tap (on, off); requires `speech_audio_retain_dir` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0056, 0064) |
 | `tap-eval-corpus` | `off` | one of on, off | — | Override the eval-corpus voice tap (on, off); requires `speech_corpus` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0032, 0064) |
 | `tap-outcome-stats` | `on` | one of on, off | — | Override the outcome-statistics voice tap (on, off); counts settled and undone voice inputs in the Gateway's memory, no text, on unless turned off here (decision 0064 step 8) |
+| `images` | `off` | one of on, off | — | Offer pictures from the gallery while typing pinyin (on, off); off = nothing of the gallery is read or offered (decision 0067) |
+| `images-prefix` | `#` | one of #, @, /, \, ~ | — | The key that starts the picture list, followed by a picture's number, such as #3 (decision 0067) |
+| `images-keywords` | `on` | one of on, off | — | Offer a picture when what is typed matches one of its keywords, by characters or by pinyin; needs `images` on (decision 0067) |
+| `images-max` | `2` | one of 1, 2, 3, 4, 5 | — | How many pictures at most are added after the text candidates when a keyword matches (decision 0067) |
 
 ## When changes take effect
 

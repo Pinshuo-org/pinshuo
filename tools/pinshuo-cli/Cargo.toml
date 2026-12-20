@@ -11,7 +11,7 @@ name = "pinshuo"
 path = "src/main.rs"
 
 [dependencies]
-pinshuo-config = { path = "../../crates/pinshuo-config" }
+pinshuo-config = { path = "../../crates/pinshuo-config", features = ["gallery-import"] }
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 clap.workspace = true
 hyper-util.workspace = true
@@ -22,5 +22,6 @@ tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-stream.workspace = true

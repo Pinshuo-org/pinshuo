@@ -9,6 +9,7 @@ struct Env {
     vocab: std::path::PathBuf,
     lexicon: std::path::PathBuf,
     audio: std::path::PathBuf,
+    images: std::path::PathBuf,
 }
 
 impl Env {
@@ -18,12 +19,14 @@ impl Env {
         let vocab = tmp.path().join("vocab");
         let lexicon = tmp.path().join("data/lexicon.jsonl");
         let audio = tmp.path().join("audio");
+        let images = tmp.path().join("images");
         Env {
             _tmp: tmp,
             config,
             vocab,
             lexicon,
             audio,
+            images,
         }
     }
 
@@ -37,11 +40,14 @@ impl Env {
             .arg(&self.lexicon)
             .arg("--audio-dir")
             .arg(&self.audio)
+            .arg("--images-dir")
+            .arg(&self.images)
             .args(args)
             // Keep the real directories from the environment from leaking in.
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("PINSHUO_VOCABULARY_DIR")
             .env_remove("PINSHUO_AUDIO_DIR")
+            .env_remove("PINSHUO_IMAGES_DIR")
             .env_remove("XDG_DATA_HOME")
             // Must never connect to a real Gateway running on this machine: without --gateway, lexicon commands look for it through these variables.
             .env_remove("PINSHUO_GATEWAY_ADDR")
@@ -220,6 +226,7 @@ fn paths_reports_the_given_directories() {
     assert_eq!(v["vocabulary"], e.vocab.display().to_string());
     assert_eq!(v["lexicon"], e.lexicon.display().to_string());
     assert_eq!(v["audio"], e.audio.display().to_string());
+    assert_eq!(v["images"], e.images.display().to_string());
 }
 
 /// Retained speech audio (decision 0056). The files are stand-ins: the commands only need the layout the Gateway writes.
@@ -1204,4 +1211,91 @@ fn merge_applies_nothing_yet_and_checks_its_arguments() {
     let o = e.run(&["lexicon", "merge", "--dry-run", bogus.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+}
+
+/// The picture gallery (decision 0067).
+mod image {
+    use super::*;
+
+    fn png(e: &Env, name: &str, rgb: [u8; 3]) -> std::path::PathBuf {
+        let path = e._tmp.path().join(name);
+        ::image::RgbImage::from_pixel(24, 16, ::image::Rgb(rgb)).save_with_format(&path, ::image::ImageFormat::Png).unwrap();
+        path
+    }
+
+    #[test]
+    fn add_list_edit_swap_and_remove() {
+        let e = Env::new();
+        let cat = png(&e, "晚安猫.png", [200, 10, 10]);
+        let dog = png(&e, "dog.png", [10, 200, 10]);
+        let o = e.run(&["--json", "image", "add", cat.to_str().unwrap()]);
+        assert!(o.status.success(), "{}", err(&o));
+        let v = json(&o);
+        assert_eq!(v["added"][0]["number"], 1);
+        assert_eq!(v["added"][0]["title"], "晚安猫");
+        assert!(std::path::Path::new(v["added"][0]["thumbnail"].as_str().unwrap()).is_file());
+        let o = e.run(&["--json", "image", "add", dog.to_str().unwrap()]);
+        assert_eq!(json(&o)["added"][0]["number"], 2);
+
+        // keywords, by one word and as a whole list; pinyin comes with them
+        let o = e.run(&["--json", "image", "edit", "1", "--keyword", "晚安", "--keyword", "猫=maomi"]);
+        assert!(o.status.success(), "{}", err(&o));
+        let v = json(&o);
+        let kw = &v["picture"]["keywords"];
+        assert_eq!(kw[0]["word"], "晚安");
+        assert!(kw[0]["pinyin"].as_array().unwrap().iter().any(|p| p == "wanan"));
+        assert!(kw[1]["pinyin"].as_array().unwrap().iter().any(|p| p == "maomi"));
+        assert!(e.run(&["image", "edit", "1", "--add-keyword", "ok"]).status.success());
+        assert!(e.run(&["image", "edit", "1", "--remove-keyword", "晚安"]).status.success());
+        let listed = json(&e.run(&["--json", "image", "list", "--keyword", "OK"]));
+        assert_eq!(listed["pictures"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["pictures"][0]["keywords"].as_array().unwrap().len(), 2);
+
+        // a number in use is refused with a way out; swapping exchanges them
+        let o = e.run(&["image", "edit", "2", "--number", "1"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("swap"), "{}", err(&o));
+        assert!(e.run(&["image", "swap", "1", "2"]).status.success());
+        assert_eq!(json(&e.run(&["--json", "image", "list"]))["pictures"][0]["title"], "dog");
+
+        // removing deletes the files; a wrong name deletes nothing
+        let before = json(&e.run(&["--json", "image", "list"]));
+        let o = e.run(&["image", "rm", "1", "9"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert_eq!(json(&e.run(&["--json", "image", "list"])), before);
+        let file = before["pictures"][0]["path"].as_str().unwrap().to_owned();
+        assert!(e.run(&["image", "rm", "1"]).status.success());
+        assert!(!std::path::Path::new(&file).exists());
+    }
+
+    #[test]
+    fn a_duplicate_and_a_wrong_file_are_refused_with_a_reason() {
+        let e = Env::new();
+        let a = png(&e, "a.png", [1, 2, 3]);
+        assert!(e.run(&["image", "add", a.to_str().unwrap()]).status.success());
+        let o = e.run(&["--json", "image", "add", a.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("already in the gallery"), "{}", err(&o));
+        let text = e._tmp.path().join("note.txt");
+        std::fs::write(&text, "hello").unwrap();
+        let b = png(&e, "b.png", [9, 9, 9]);
+        // one good and one bad file: the good one is added, the bad one reported
+        let o = e.run(&["--json", "image", "add", text.to_str().unwrap(), b.to_str().unwrap()]);
+        assert!(o.status.success(), "{}", err(&o));
+        let v = json(&o);
+        assert_eq!(v["added"].as_array().unwrap().len(), 1);
+        assert_eq!(v["refused"][0]["reason"], "unsupported-type");
+        // details with several files are a usage mistake
+        let o = e.run(&["image", "add", a.to_str().unwrap(), b.to_str().unwrap(), "--title", "x"]);
+        assert_eq!(o.status.code(), Some(1));
+    }
+
+    #[test]
+    fn a_bad_keyword_on_add_leaves_no_picture_behind() {
+        let e = Env::new();
+        let a = png(&e, "a.png", [4, 5, 6]);
+        let o = e.run(&["image", "add", a.to_str().unwrap(), "--keyword", "two words"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(json(&e.run(&["--json", "image", "list"]))["pictures"].as_array().unwrap().is_empty());
+    }
 }

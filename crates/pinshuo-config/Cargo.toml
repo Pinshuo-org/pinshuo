@@ -13,7 +13,19 @@ path = "src/lib.rs"
 [dependencies]
 serde_json.workspace = true
 thiserror.workspace = true
+# Gallery (decision 0067), all MIT or Apache-2.0 and all optional, so the Gateway, the frontend core and the Windows frontend do not carry them unless they ask:
+# `gallery` reads the index and knows the pinyin of a keyword (`pinyin`); `gallery-import` adds writing pictures: checking and re-encoding them, thumbnails and the content hash (`image`, `sha2`).
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[features]
+default = []
+gallery = ["dep:pinyin"]
+gallery-import = ["gallery", "dep:image", "dep:sha2"]
 
 [dev-dependencies]
+# the tests of the gallery need its import side too
+pinshuo-config = { path = ".", features = ["gallery-import"] }
 pinshuo-symbols = { path = "../pinshuo-symbols" }
 tempfile.workspace = true

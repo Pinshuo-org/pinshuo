@@ -199,6 +199,53 @@ pub const TAP_OUTCOME_STATS: Setting = Setting {
     summary: "Override the outcome-statistics voice tap (on, off); counts settled and undone voice inputs in the Gateway's memory, no text, on unless turned off here (decision 0064 step 8)",
 };
 
+pub const IMAGES: Setting = Setting {
+    key: "images",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Offer pictures from the gallery while typing pinyin (on, off); off means nothing of the gallery is read or offered (decision 0067)",
+};
+
+/// The characters that may start a picture list (decision 0067, item 3). Symbols the pinyin composition itself does not use; the apostrophe and the letters are not among them.
+pub const IMAGES_PREFIXES: &[&str] = &["#", "@", "/", "\\", "~"];
+
+pub const IMAGES_PREFIX: Setting = Setting {
+    key: "images-prefix",
+    env: None,
+    kind: Kind::Choice {
+        choices: IMAGES_PREFIXES,
+        default: "#",
+        ignore_case: false,
+    },
+    summary: "The key that starts the picture list, followed by a picture's number, e.g. #3 (decision 0067)",
+};
+
+pub const IMAGES_KEYWORDS: Setting = Setting {
+    key: "images-keywords",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Offer a picture when what is typed matches one of its keywords, by characters or by pinyin (on, off); needs images on (decision 0067)",
+};
+
+pub const IMAGES_MAX: Setting = Setting {
+    key: "images-max",
+    env: None,
+    kind: Kind::Choice {
+        choices: &["1", "2", "3", "4", "5"],
+        default: "2",
+        ignore_case: false,
+    },
+    summary: "How many pictures at most are added after the text candidates when a keyword matches (decision 0067)",
+};
+
 /// All settings, in the grouping of the settings panel.
 pub const SETTINGS: &[Setting] = &[
     Setting {
@@ -380,6 +427,10 @@ pub const SETTINGS: &[Setting] = &[
     TAP_AUDIO_RETENTION,
     TAP_EVAL_CORPUS,
     TAP_OUTCOME_STATS,
+    IMAGES,
+    IMAGES_PREFIX,
+    IMAGES_KEYWORDS,
+    IMAGES_MAX,
 ];
 
 /// Finds a setting by name.
