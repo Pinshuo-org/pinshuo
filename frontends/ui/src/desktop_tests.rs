@@ -28,6 +28,7 @@ fn overview() -> ServiceOverview {
         }],
         detail: String::new(),
         export: None,
+        lifecycle_hooks: None,
     }
 }
 

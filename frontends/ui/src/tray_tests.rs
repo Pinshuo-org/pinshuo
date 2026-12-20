@@ -170,6 +170,7 @@ fn healthy() -> ServiceOverview {
         ],
         detail: String::new(),
         export: None,
+        lifecycle_hooks: None,
     }
 }
 
@@ -371,6 +372,7 @@ async fn the_status_panel_hangs_backends_under_their_capabilities() {
         backends: vec![doubao, funasr, mystery],
         detail: String::new(),
         export: None,
+        lifecycle_hooks: None,
     }))
     .await
     .unwrap();
@@ -421,6 +423,7 @@ async fn the_status_panel_shows_what_the_backends_consume() {
         backends: vec![doubao, funasr, qwen],
         detail: String::new(),
         export: None,
+        lifecycle_hooks: None,
     }))
     .await
     .unwrap();

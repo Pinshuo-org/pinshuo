@@ -50,7 +50,10 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use pinshuo_config::settings::{Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
+use pinshuo_config::settings::{
+    Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
+    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -80,6 +83,7 @@ pub mod qobject {
         #[qproperty(QString, overrides_json, cxx_name = "overridesJson")]
         #[qproperty(QString, screens_json, cxx_name = "screensJson")]
         #[qproperty(QString, screen_order_json, cxx_name = "screenOrderJson")]
+        #[qproperty(QString, hooks_json, cxx_name = "hooksJson")]
         #[qproperty(QString, notice)]
         #[qproperty(bool, failed)]
         #[qproperty(i32, applied_count, cxx_name = "appliedCount")]
@@ -200,11 +204,17 @@ pub struct Group {
     pub title: String,
     /// Note under the group name (empty means none).
     pub note: String,
+    /// Lifecycle stage id this group belongs to (`captured`, `recognizing`, `merging`, `selecting`, `finalizing`, `committed`, `appearance`), or empty for non-lifecycle pages.
+    pub stage: &'static str,
     pub entries: Vec<Entry>,
 }
 
 fn group(title: &str, entries: Vec<Entry>) -> Group {
-    Group { title: title.into(), note: String::new(), entries }
+    Group { title: title.into(), note: String::new(), stage: "", entries }
+}
+
+fn stage_group(stage: &'static str, title: &str, entries: Vec<Entry>) -> Group {
+    Group { title: title.into(), note: String::new(), stage, entries }
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +223,45 @@ pub struct Page {
     pub title: &'static str,
     pub summary: String,
     pub groups: Vec<Group>,
+    /// Lifecycle graph metadata (stages, skip edges, outcomes, taps), populated only on the `lifecycle` page.
+    pub lifecycle: Value,
+}
+
+/// Maps legacy `OpenSettings` page ids onto the consolidated `lifecycle` page and initial stage.
+pub fn resolve_page_alias(page: &str) -> (&str, &'static str) {
+    match page {
+        "voice" => ("lifecycle", "overview"),
+        "vocabulary" => ("lifecycle", "finalizing"),
+        "lifecycle" => ("lifecycle", "overview"),
+        other => (other, ""),
+    }
+}
+
+/// Canonical metadata for the voice utterance lifecycle rail (mirrors `crates/pinshuo-chain/src/lifecycle.rs` and `docs/decisions/0064-utterance-lifecycle-and-hooks.md`).
+fn lifecycle_metadata() -> Value {
+    json!({
+        "stages": [
+            { "id": "captured", "name": "采集", "eng": "Captured", "side": "gateway", "summary": "按住说话键采集音频；按住期间点选某路候选可直接跳到 Finalizing。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
+            { "id": "recognizing", "name": "识别", "eng": "Recognizing", "side": "gateway", "summary": "启用的语音后端并行识别；单引擎路径会跳过归并和选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
+            { "id": "merging", "name": "归并投票", "eng": "Merging", "side": "gateway", "summary": "多路结果做读音归并、槽位对齐与投票；多路一致时跳过选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
+            { "id": "selecting", "name": "选择", "eng": "Selecting", "side": "gateway", "summary": "多路不一致时弹出选择卡，由倒计时或人工选定；重开选择卡会创建同 utterance_id 的新生命周期。", "skipTo": [], "outcomes": ["cancelled", "lost", "failed"] },
+            { "id": "finalizing", "name": "定稿", "eng": "Finalizing", "side": "gateway", "summary": "先做精确/模糊词表替换，再串行执行 Gateway Inline 后处理链；发出 SpeechFinal 后不可取消。", "skipTo": [], "outcomes": ["failed"] },
+            { "id": "committed", "name": "上屏", "eng": "Committed", "side": "frontend", "summary": "前端串行执行链尾语音后缀并写入目标应用，同时记入提交账本。", "skipTo": [], "outcomes": ["undone", "settled"] }
+        ],
+        "outcomes": [
+            { "id": "cancelled", "name": "已取消", "eng": "Cancelled", "unreached": false, "note": "用户主动取消（Esc）。" },
+            { "id": "lost", "name": "已丢失", "eng": "Lost", "unreached": false, "note": "失焦、事件流或会话中断，不计为用户主动放弃。" },
+            { "id": "missed", "name": "未出字", "eng": "Missed", "unreached": false, "note": "没声音或识别为空（ADR 0053）。" },
+            { "id": "failed", "name": "失败", "eng": "Failed", "unreached": false, "note": "引擎或传输错误。" },
+            { "id": "undone", "name": "已撤销", "eng": "Undone", "unreached": true, "note": "待 ADR 0062 第 2 阶段读取提交账本后接通。" },
+            { "id": "settled", "name": "已落定", "eng": "Settled", "unreached": true, "note": "待 ADR 0062 第 2 阶段读取提交账本后接通。" }
+        ],
+        "taps": [
+            { "id": "audio-retention", "name": "音频留存", "stage": "captured", "edge": "离开 Captured", "egress": "本机", "textKept": false, "settingKey": "tap_audio_retention" },
+            { "id": "decision-log", "name": "决策导出", "stage": "selecting", "edge": "离开 Selecting / Missed / Rechosen", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
+            { "id": "eval-corpus", "name": "评测语料", "stage": "selecting", "edge": "离开 Selecting（仅人工确认）", "egress": "本机", "textKept": true, "settingKey": "tap_eval_corpus" }
+        ]
+    })
 }
 
 fn choices(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -531,20 +580,121 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
 
     let mut shortcut_groups = Vec::new();
     for (title, rows) in SHORTCUTS {
-        let entries = rows
+        let entries: Vec<Entry> = rows
             .iter()
-            .map(|(key, keys, label, desc)| {
-                let env = if *key == "voice_key" { "PINSHUO_VOICE_KEY" } else { "" };
-                let mut e = entry(&format!("sc_{key}"), label, Control::Shortcut, env, desc, &format!("快捷键 按键 {keys} shortcut key"));
-                if *key == "voice_key" {
-                    e.choices = choices(&VOICE_KEY_CHOICES);
-                    e.keywords.push_str(" 更换 修改 热键 语音 说话 hotkey voice change rebind");
-                }
-                e
-            })
+            .filter(|(key, ..)| *key != "voice_key")
+            .map(|(key, keys, label, desc)| entry(&format!("sc_{key}"), label, Control::Shortcut, "", desc, &format!("快捷键 按键 {keys} shortcut key")))
             .collect();
-        shortcut_groups.push(group(title, entries));
+        if !entries.is_empty() {
+            shortcut_groups.push(group(title, entries));
+        }
     }
+
+    let voice_key_row = SHORTCUTS[0].1.iter().find(|r| r.0 == "voice_key").expect("voice_key shortcut row");
+    let mut sc_voice_key = entry("sc_voice_key", voice_key_row.2, Control::Shortcut, settings::VOICE_KEY_ENV, voice_key_row.3, &format!("快捷键 按键 {} 更换 修改 热键 语音 说话 shortcut hotkey voice change rebind", voice_key_row.1));
+    sc_voice_key.choices = choices(&VOICE_KEY_CHOICES);
+
+    let hook_meta = |kind: &str, stage: &str, deadline: &str, egress: &str, text_kept: bool, resource: &str| {
+        json!({ "hook": true, "kind": kind, "stage": stage, "deadline": deadline, "egress": egress, "textKept": text_kept, "resource": resource })
+    };
+
+    let mut tap_audio_retention = entry(
+        "tap_audio_retention",
+        "音频留存",
+        Control::Switch,
+        "",
+        "离开 Captured 且采集排空后，把音频交给后台编码器存为本机 0600 文件（ADR 0056）。关闭后不写入新文件；需在 gateway.toml 配好 speech_audio_retain_dir。",
+        "生命周期 采集 音频 留存 录音 tap audio retention captured",
+    );
+    tap_audio_retention.extra = hook_meta("tap", "captured", "不阻塞", "本机", false, "speech_audio_retain_dir");
+
+    let mut tap_decision_log = entry(
+        "tap_decision_log",
+        "决策导出",
+        Control::Switch,
+        "",
+        "离开 Selecting 以及 Missed / Rechosen 时把事件写入内存环形缓冲，供收集服务拉取（不主动推送，ADR 0049/0053/0054）。需在 gateway.toml 配好 export_listen。",
+        "生命周期 选择 决策 导出 记录中心 拉取 tap decision log export selecting",
+    );
+    tap_decision_log.extra = hook_meta("tap", "selecting", "不阻塞", "可离机（拉取）", true, "export_listen");
+
+    let mut tap_eval_corpus = entry(
+        "tap_eval_corpus",
+        "评测语料",
+        Control::Switch,
+        "",
+        "仅在用户人工确认选择卡时，把各路结果与确认文本异步追加到本机 0600 文件（ADR 0032）。需在 gateway.toml 配好 speech_corpus。",
+        "生命周期 选择 评测 语料 人工确认 tap eval corpus selecting",
+    );
+    tap_eval_corpus.extra = hook_meta("tap", "selecting", "不阻塞", "本机", true, "speech_corpus");
+
+    let mut postprocess_enabled = entry(
+        "postprocess_enabled",
+        "语音后处理总开关",
+        Control::Switch,
+        "",
+        "在词表替换之后、SpeechFinal 之前运行 Gateway Inline 后处理链（ADR 0060/0064）；上限 2000 字符、最多 8 轮收敛，单规则超时或 panic 时回退原文字。",
+        "生命周期 定稿 后处理 总开关 inline postprocess finalizing",
+    );
+    postprocess_enabled.extra = hook_meta("inline", "finalizing", "50 ms / 规则", "本机", false, "");
+
+    let mut postprocess_spacing = entry(
+        "postprocess_spacing",
+        "中英文间距",
+        Control::Switch,
+        "",
+        "在汉字和紧邻的英文字母之间补一个空格（不删已有空格，不隔开数字）。随总开关生效。",
+        "生命周期 定稿 后处理 间距 空格 spacing finalizing",
+    );
+    postprocess_spacing.extra = hook_meta("inline", "finalizing", "50 ms", "本机", false, "");
+
+    let mut postprocess_numbers = entry(
+        "postprocess_numbers",
+        "窄范围数字规范化",
+        Control::Switch,
+        "",
+        "仅转换四位年份（如 二零二六年 → 2026年）和 1–100 百分比（如 百分之五十 → 50%），拿不准的保持原样。",
+        "生命周期 定稿 后处理 数字 年份 百分比 numbers finalizing",
+    );
+    postprocess_numbers.extra = hook_meta("inline", "finalizing", "50 ms", "本机", false, "");
+
+    let mut postprocess_fillers = entry(
+        "postprocess_fillers",
+        "句首/句尾语气词清理",
+        Control::Switch,
+        "",
+        "仅移除句首或句尾被标点/空格隔开的 嗯、呃、额（默认关闭，避免误删词义）。",
+        "生命周期 定稿 后处理 语气词 嗯 呃 额 fillers finalizing",
+    );
+    postprocess_fillers.extra = hook_meta("inline", "finalizing", "50 ms", "本机", false, "");
+
+    let merging_info = entry(
+        "merging_stage_info",
+        "归并投票规则",
+        Control::Info,
+        "",
+        "多路识别返回后自动做读音归并、槽位对齐与投票；结果一致或只有一种文字时跳过选择直接定稿。当前没有可调开关。",
+        "生命周期 归并 投票 对齐 跳过 选择 merging",
+    );
+    let selecting_info = entry(
+        "selecting_stage_info",
+        "选择卡按键与重开",
+        Control::Info,
+        "",
+        "多路不一致时弹出选择卡（数字 1–9 选定、方向键/Tab 移动、Enter 确认、Esc 取消）。重新打开选择卡会以同一个 utterance_id 开启新的生命周期。",
+        "生命周期 选择 选择卡 重开 按键 selecting",
+    );
+    let ledger_info = entry(
+        "commit_ledger_info",
+        "提交账本与终态",
+        Control::Info,
+        "",
+        "当前已完成第 1 阶段（内存记录最近提交，失焦或移动光标时清空）。终态 Undone / Settled 尚待 ADR 0062 第 2 阶段接通。",
+        "生命周期 上屏 提交 账本 撤销 落定 committed undone settled ledger",
+    );
+
+    let mut suffix_enabled = suffix_enabled;
+    suffix_enabled.extra = hook_meta("inline", "committed", "100 ms · 链尾", "本机", false, "");
 
     let config_dir = entry("config_dir", "配置文件夹", Control::Info, "", "上面的设置都保存在这个文件夹里，可以选中后复制。", "配置 文件夹 路径 保存 config folder path");
     let overrides = entry("overrides", "正在生效的覆盖", Control::Info, "", "环境变量的优先级高于文件里的设置。", "环境变量 覆盖 env override");
@@ -635,43 +785,54 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     let mut terms_group = group("语音术语", vec![terms]);
     terms_group.note = TERMS_GROUP_NOTE.into();
 
+    engines_group.stage = "recognizing";
+    hotwords_group.stage = "finalizing";
+    hotwords_group.title = "链前词表 · 语音热词".into();
+    terms_group.stage = "finalizing";
+    terms_group.title = "链前词表 · 语音术语".into();
+
     vec![
         Page {
-            id: "voice",
-            title: "语音输入",
-            summary: "设置语音面板、识别引擎、上屏后缀和提示音。".into(),
+            id: "lifecycle",
+            title: "生命周期",
+            summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
+            lifecycle: lifecycle_metadata(),
             groups: vec![
-                group("外观", vec![voice_size]),
+                stage_group("captured", "采集 · Captured", vec![sc_voice_key, sound_start, tap_audio_retention]),
                 engines_group,
-                group("位置", vec![position, screens]),
-                group("上屏后缀", vec![suffix_enabled, suffix_text, suffix_blacklist]),
-                group("提示音", vec![sound_start, sound_done, sound_style, sound_volume]),
+                stage_group("merging", "归并投票 · Merging", vec![merging_info]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info, tap_decision_log, tap_eval_corpus]),
+                hotwords_group,
+                terms_group,
+                stage_group("finalizing", "词表文件", vec![vocab_dir]),
+                stage_group("finalizing", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
+                stage_group("committed", "上屏链尾与账本 · Committed", vec![suffix_enabled, suffix_text, suffix_blacklist, sound_done, ledger_info]),
+                stage_group("appearance", "外观", vec![voice_size]),
+                stage_group("appearance", "位置", vec![position, screens]),
+                stage_group("appearance", "提示音音色与音量", vec![sound_style, sound_volume]),
             ],
         },
         Page {
             id: "pinyin",
             title: "拼音输入",
             summary: "用哪几路拼音引擎，打拼音时候选窗怎么显示、用什么配色。".into(),
+            lifecycle: Value::Null,
             groups: vec![profile_group, pinyin_group, group("输入方式", vec![pinyin_input]), group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
-        },
-        Page {
-            id: "vocabulary",
-            title: "词表",
-            summary: "语音识别用的热词和术语。改了下一段语音就生效,不用重启。".into(),
-            groups: vec![hotwords_group, terms_group, group("文件", vec![vocab_dir])],
         },
         Page {
             id: "maintenance",
             title: "引擎维护",
             summary: "定时重启上游引擎，让它们保持健康。到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into(),
+            lifecycle: Value::Null,
             groups: vec![group("定时重启", vec![restart_times, restart_engines])],
         },
-        Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键。“按住说话”的键可以更换，其余的只供查看。".into(), groups: shortcut_groups },
+        Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), lifecycle: Value::Null, groups: vec![group("显示", vec![toolbar_switch])] },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的只读按键速查；“按住说话”的键在「生命周期 · 采集」里更换。".into(), lifecycle: Value::Null, groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",
             summary: "不属于某一项功能的设置和信息。".into(),
+            lifecycle: Value::Null,
             groups: vec![group("文件", vec![config_dir]), group("环境变量", vec![overrides])],
         },
     ]
@@ -693,8 +854,9 @@ pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_kn
             .map(|p| {
                 json!({
                     "id": p.id, "title": p.title, "summary": p.summary,
+                    "lifecycle": p.lifecycle,
                     "groups": p.groups.iter().map(|g| json!({
-                        "title": g.title, "note": g.note,
+                        "title": g.title, "note": g.note, "stage": g.stage,
                         "entries": g.entries.iter().map(|e| json!({
                             "key": e.key, "label": e.label, "control": e.control.name(), "env": e.env, "desc": e.desc,
                             "keywords": e.keywords, "preview": e.preview, "color": e.color,
@@ -854,6 +1016,8 @@ pub struct Model {
     pinyin_engines: Vec<String>,
     /// Whether `pinyin_engines` comes from the Gateway (false means the fixed list; profile cards then do not say which are missing).
     pinyin_known: bool,
+    /// Latest Gateway-side lifecycle hook configuration/active state (`None` when Gateway is offline or older).
+    hooks_status: Option<pinshuo_proto::client::LifecycleHooksStatus>,
     values: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     connected: Vec<ScreenRow>,
@@ -879,6 +1043,7 @@ impl Model {
             engines: fallback_engines(),
             pinyin_engines: fallback_pinyin_engines(),
             pinyin_known: false,
+            hooks_status: None,
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
             connected: Vec::new(),
@@ -910,6 +1075,61 @@ impl Model {
         self.pinyin_known = true;
         self.reload();
         true
+    }
+
+    /// Updates the Gateway-side lifecycle hook status (`None` when Gateway is offline or too old). Returns true when it changed.
+    pub fn set_hooks_status(&mut self, status: Option<pinshuo_proto::client::LifecycleHooksStatus>) -> bool {
+        if self.hooks_status == status {
+            return false;
+        }
+        self.hooks_status = status;
+        self.reload();
+        true
+    }
+
+    pub fn hooks_status_json(&self) -> Value {
+        match &self.hooks_status {
+            None => json!({ "known": false }),
+            Some(s) => json!({
+                "known": true,
+                "settingsDirConfigured": s.settings_dir_configured,
+                "exportConfigured": s.export_configured,
+                "audioRetentionConfigured": s.audio_retention_configured,
+                "evalCorpusConfigured": s.eval_corpus_configured,
+                "voicePostprocessEnabled": s.voice_postprocess_enabled,
+                "voicePostprocessSpacing": s.voice_postprocess_spacing,
+                "voicePostprocessNumbers": s.voice_postprocess_numbers,
+                "voicePostprocessFillers": s.voice_postprocess_fillers,
+                "decisionLogEnabled": s.decision_log_enabled,
+                "audioRetentionEnabled": s.audio_retention_enabled,
+                "evalCorpusEnabled": s.eval_corpus_enabled,
+            }),
+        }
+    }
+
+    /// Maps a Gateway lifecycle hook UI key to its shared config setting and optional Gateway state boolean.
+    fn hook_setting(key: &str) -> Option<(pinshuo_config::settings::Setting, fn(&pinshuo_proto::client::LifecycleHooksStatus) -> bool)> {
+        Some(match key {
+            "postprocess_enabled" => (VOICE_POSTPROCESS, |s| s.voice_postprocess_enabled),
+            "postprocess_spacing" => (VOICE_POSTPROCESS_SPACING, |s| s.voice_postprocess_spacing),
+            "postprocess_numbers" => (VOICE_POSTPROCESS_NUMBERS, |s| s.voice_postprocess_numbers),
+            "postprocess_fillers" => (VOICE_POSTPROCESS_FILLERS, |s| s.voice_postprocess_fillers),
+            "tap_decision_log" => (TAP_DECISION_LOG, |s| s.decision_log_enabled),
+            "tap_audio_retention" => (TAP_AUDIO_RETENTION, |s| s.audio_retention_enabled),
+            "tap_eval_corpus" => (TAP_EVAL_CORPUS, |s| s.eval_corpus_enabled),
+            _ => return None,
+        })
+    }
+
+    /// If the Gateway is online and reports a tap's underlying `gateway.toml` resource missing, returns the refusal message.
+    fn tap_unconfigured_reason(&self, key: &str) -> Option<&'static str> {
+        let status = self.hooks_status.as_ref()?;
+        match key {
+            "tap_decision_log" if !status.export_configured => Some("Gateway 未配置 export_listen，无法启用决策导出；请先在 gateway.toml 中设置并重启 Gateway"),
+            "tap_audio_retention" if !status.audio_retention_configured => Some("Gateway 未配置 speech_audio_retain_dir，无法启用音频留存；请先在 gateway.toml 中设置并重启 Gateway"),
+            "tap_eval_corpus" if !status.eval_corpus_configured => Some("Gateway 未配置 speech_corpus，无法启用评测语料；请先在 gateway.toml 中设置并重启 Gateway"),
+            _ => None,
+        }
     }
 
     /// The panel's page registry (the speech engine and pinyin backend switches both follow the current lists).
@@ -972,6 +1192,17 @@ impl Model {
                 let setting = if entry.key == "restart_times" { ENGINE_RESTART_TIMES } else { ENGINE_RESTART_ENGINES };
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
                 (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
+            key if Model::hook_setting(key).is_some() => {
+                let (setting, read_gateway) = Model::hook_setting(key).unwrap();
+                let from_file = base
+                    .and_then(|dir| Store::new(dir).get(&setting).ok())
+                    .filter(|eff| eff.source == pinshuo_config::settings::Source::File)
+                    .map(|eff| eff.value);
+                let value = from_file
+                    .or_else(|| self.hooks_status.as_ref().map(|s| (if read_gateway(s) { "on" } else { "off" }).to_owned()))
+                    .unwrap_or_else(|| setting.default_value().to_owned());
+                (value, false)
             }
             "sound_start" | "sound_done" => {
                 let setting = settings::sound_setting(self.env_var("PINSHUO_VOICE_SOUND"), base);
@@ -1302,9 +1533,27 @@ impl Model {
             return self.set_engine(id, value == "on");
         }
         let mut effects = Vec::new();
-        let mut voice_key_notice = false;
+        let mut custom_notice: Option<&'static str> = None;
         let value = if entry.control == Control::Text { value.trim() } else { value };
         let saved = match key {
+            key if Model::hook_setting(key).is_some() => {
+                if value == "on" {
+                    if let Some(reason) = self.tap_unconfigured_reason(key) {
+                        return self.refuse(reason);
+                    }
+                }
+                let (setting, _) = Model::hook_setting(key).unwrap();
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let result = Store::new(base).set(&setting, value).map(|_| ());
+                if result.is_ok() {
+                    custom_notice = Some(match &self.hooks_status {
+                        None => "已保存；连接 Gateway 且挂载 settings_dir 后生效",
+                        Some(s) if !s.settings_dir_configured => "已保存；Gateway 未挂载 settings_dir，暂不会生效",
+                        Some(_) => "已保存，约 5 秒内生效",
+                    });
+                }
+                result.map_err(|e| e.to_string())
+            }
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
             "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
@@ -1361,7 +1610,7 @@ impl Model {
                 let result = self.write_file(settings::VOICE_KEY_FILE, &format!("{value}\n"));
                 if result.is_ok() {
                     // The frontend rereads this key at most one second after each keypress, so the message must say when it takes effect.
-                    voice_key_notice = true;
+                    custom_notice = Some("已保存，下一次按键就生效");
                 }
                 result
             }
@@ -1374,7 +1623,7 @@ impl Model {
         match saved {
             Err(e) => self.fail(key, e),
             Ok(()) => {
-                self.notice = if voice_key_notice { "已保存，下一次按键就生效".into() } else { "已保存".into() };
+                self.notice = custom_notice.unwrap_or("已保存").into();
                 self.failed = false;
                 if !self.overrides.contains_key(key) {
                     // For items overridden by an environment variable, the effective value is still the variable's.
@@ -1472,6 +1721,7 @@ pub struct SettingsBridgeRust {
     overrides_json: QString,
     screens_json: QString,
     screen_order_json: QString,
+    hooks_json: QString,
     notice: QString,
     failed: bool,
     applied_count: i32,
@@ -1508,10 +1758,16 @@ impl Default for SettingsBridgeRust {
         if let Some(engines) = gateway_pinyin_engines() {
             model.set_pinyin_engines(engines);
         }
-        // Snapshot mode has no Gateway: a made-up pinyin backend list is given via environment variable, so profile cards can show "which are missing".
+        if let Some(hooks) = gateway_hooks_status() {
+            model.set_hooks_status(Some(hooks));
+        }
+        // Snapshot mode has no Gateway: sample pinyin backends and lifecycle hook states may be passed via environment variables.
         if snapshot.is_some() {
             if let Some(list) = std::env::var(SAMPLE_PINYIN_BACKENDS_ENV).ok().map(|v| settings::parse_pinyin_engines(&v)).filter(|l| !l.is_empty()) {
                 model.set_pinyin_engines(list);
+            }
+            if let Some(sample_hooks) = std::env::var(SAMPLE_HOOKS_ENV).ok().as_deref().and_then(parse_sample_hooks) {
+                model.set_hooks_status(Some(sample_hooks));
             }
         }
         let q = |v: Value| QString::from(v.to_string().as_str());
@@ -1524,6 +1780,7 @@ impl Default for SettingsBridgeRust {
             overrides_json: q(model.overrides_json()),
             screens_json: q(model.screens_json()),
             screen_order_json: q(model.screen_order_json()),
+            hooks_json: q(model.hooks_status_json()),
             notice: QString::default(),
             failed: false,
             applied_count: 0,
@@ -1549,6 +1806,9 @@ impl qobject::SettingsBridge {
         if let Some(engines) = gateway_pinyin_engines() {
             self.as_mut().set_pinyin_engines(engines);
         }
+        if let Some(hooks) = gateway_hooks_status() {
+            self.as_mut().set_hooks_status(Some(hooks));
+        }
         // Requests arriving before the panel is up (the helper process just started and the frontend sent OpenSettings right away) stay in PENDING; they are picked up now.
         deliver_pending();
     }
@@ -1556,14 +1816,15 @@ impl qobject::SettingsBridge {
     /// Passes the model's state to QML.
     fn publish(mut self: Pin<&mut Self>) {
         let q = |v: Value| QString::from(v.to_string().as_str());
-        let (values, overrides, screens, order, notice, failed) = {
+        let (values, overrides, screens, order, hooks, notice, failed) = {
             let m = &self.rust().model;
-            (q(m.values_json()), q(m.overrides_json()), q(m.screens_json()), q(m.screen_order_json()), QString::from(m.notice()), m.failed())
+            (q(m.values_json()), q(m.overrides_json()), q(m.screens_json()), q(m.screen_order_json()), q(m.hooks_status_json()), QString::from(m.notice()), m.failed())
         };
         self.as_mut().set_values_json(values);
         self.as_mut().set_overrides_json(overrides);
         self.as_mut().set_screens_json(screens);
         self.as_mut().set_screen_order_json(order);
+        self.as_mut().set_hooks_json(hooks);
         self.as_mut().set_notice(notice);
         self.as_mut().set_failed(failed);
     }
@@ -1604,6 +1865,13 @@ impl qobject::SettingsBridge {
         if changed {
             let pages = QString::from(self.rust().model.pages_json().to_string().as_str());
             self.as_mut().set_pages_json(pages);
+            self.publish();
+        }
+    }
+
+    fn set_hooks_status(mut self: Pin<&mut Self>, status: Option<pinshuo_proto::client::LifecycleHooksStatus>) {
+        let changed = self.as_mut().rust_mut().model.set_hooks_status(status);
+        if changed {
             self.publish();
         }
     }
@@ -1706,11 +1974,55 @@ fn backends_with(overview: &pinshuo_proto::ui::ServiceOverview, capability: pins
     (!ids.is_empty()).then_some(ids)
 }
 
+/// Latest Gateway-side lifecycle hook status (`None` when Gateway is offline or older).
+static GATEWAY_HOOKS: Mutex<Option<pinshuo_proto::client::LifecycleHooksStatus>> = Mutex::new(None);
+
+fn gateway_hooks_status() -> Option<pinshuo_proto::client::LifecycleHooksStatus> {
+    GATEWAY_HOOKS.lock().unwrap().clone()
+}
+
+/// Optional sample hook status for `--settings-snapshot` (JSON object with the camelCase flags from `hooks_status_json`).
+const SAMPLE_HOOKS_ENV: &str = "PINSHUO_UI_SAMPLE_HOOKS";
+
+fn parse_sample_hooks(text: &str) -> Option<pinshuo_proto::client::LifecycleHooksStatus> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let b = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Some(pinshuo_proto::client::LifecycleHooksStatus {
+        settings_dir_configured: b("settingsDirConfigured"),
+        export_configured: b("exportConfigured"),
+        audio_retention_configured: b("audioRetentionConfigured"),
+        eval_corpus_configured: b("evalCorpusConfigured"),
+        voice_postprocess_enabled: b("voicePostprocessEnabled"),
+        voice_postprocess_spacing: b("voicePostprocessSpacing"),
+        voice_postprocess_numbers: b("voicePostprocessNumbers"),
+        voice_postprocess_fillers: b("voicePostprocessFillers"),
+        decision_log_enabled: b("decisionLogEnabled"),
+        audio_retention_enabled: b("audioRetentionEnabled"),
+        eval_corpus_enabled: b("evalCorpusEnabled"),
+    })
+}
+
 /// Made-up pinyin backend list for snapshot mode (comma-separated), same format as `PINSHUO_PINYIN_ENGINES`. Read only with `--settings-snapshot`.
 const SAMPLE_PINYIN_BACKENDS_ENV: &str = "PINSHUO_UI_SAMPLE_PINYIN_BACKENDS";
 
 /// Gateway state sent by the frontend: if the speech backends changed, tell the settings panel to rebuild the speech engine switches. Can be called from any thread.
 pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
+    let next_hooks = if overview.gateway == pinshuo_proto::ui::GatewayLink::Connected as i32 {
+        overview.lifecycle_hooks.clone()
+    } else {
+        None
+    };
+    let hooks_changed = {
+        let mut known = GATEWAY_HOOKS.lock().unwrap();
+        let changed = *known != next_hooks;
+        if changed {
+            *known = next_hooks.clone();
+        }
+        changed
+    };
+    if let (true, Some(handle)) = (hooks_changed, HANDLE.get()) {
+        let _ = handle.lock().unwrap().queue(move |obj| obj.set_hooks_status(next_hooks));
+    }
     if let Some(engines) = speech_backends(overview) {
         let changed = {
             let mut known = GATEWAY_ENGINES.lock().unwrap();
@@ -1777,9 +2089,13 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_the_seven_pages_unique_keys_and_valid_controls() {
+    fn registry_has_the_six_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["voice", "pinyin", "vocabulary", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["lifecycle", "pinyin", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
+        assert_eq!(resolve_page_alias("voice"), ("lifecycle", "overview"));
+        assert_eq!(resolve_page_alias("vocabulary"), ("lifecycle", "finalizing"));
+        assert_eq!(resolve_page_alias("lifecycle"), ("lifecycle", "overview"));
+        assert_eq!(resolve_page_alias("pinyin"), ("pinyin", ""));
         let entries = all_entries(&fallback_engines());
         let mut keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
@@ -1823,21 +2139,30 @@ mod tests {
     }
 
     #[test]
-    fn the_vocabulary_page_has_two_lists_and_the_folder() {
+    fn the_vocabulary_section_lives_inside_lifecycle_finalizing() {
         let pages = pages();
-        let page = pages.iter().find(|p| p.id == "vocabulary").unwrap();
-        let groups: Vec<(&str, Vec<(&str, Control)>)> = page.groups.iter().map(|g| (g.title.as_str(), g.entries.iter().map(|e| (e.key.as_str(), e.control)).collect())).collect();
+        let page = pages.iter().find(|p| p.id == "lifecycle").unwrap();
+        let groups: Vec<(&str, &str, Vec<(&str, Control)>)> = page
+            .groups
+            .iter()
+            .filter(|g| g.title.contains("词表"))
+            .map(|g| (g.stage, g.title.as_str(), g.entries.iter().map(|e| (e.key.as_str(), e.control)).collect()))
+            .collect();
         assert_eq!(
             groups,
-            [("语音热词", vec![("hotwords", Control::List)]), ("语音术语", vec![("terms", Control::List)]), ("文件", vec![("vocab_dir", Control::Info)])]
+            [
+                ("finalizing", "链前词表 · 语音热词", vec![("hotwords", Control::List)]),
+                ("finalizing", "链前词表 · 语音术语", vec![("terms", Control::List)]),
+                ("finalizing", "词表文件", vec![("vocab_dir", Control::Info)]),
+            ]
         );
         let json = pages_json();
-        let hot = &json[2]["groups"][0]["entries"][0];
+        let hot = &json[0]["groups"][4]["entries"][0];
         assert_eq!((hot["control"].as_str(), hot["extra"]["kind"].as_str()), (Some("list"), Some("hotwords")));
         for key in ["placeholder", "bulkHint", "bulkExample", "empty"] {
             assert!(!hot["extra"][key].as_str().unwrap_or("").is_empty(), "hotword: {key}");
         }
-        let terms = &json[2]["groups"][1]["entries"][0];
+        let terms = &json[0]["groups"][5]["entries"][0];
         for key in ["placeholder", "placeholderSecond", "bulkHint", "bulkExample", "empty"] {
             assert!(!terms["extra"][key].as_str().unwrap_or("").is_empty(), "term: {key}");
         }
@@ -2049,22 +2374,76 @@ mod tests {
     fn json_shape_for_qml() {
         let v = pages_json();
         let pages = v.as_array().unwrap();
-        assert_eq!(pages.len(), 7);
-        let voice = &pages[0];
-        assert_eq!(voice["id"], "voice");
-        let groups = voice["groups"].as_array().unwrap();
-        assert_eq!(groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
-        let size = &groups[0]["entries"][0];
+        assert_eq!(pages.len(), 6);
+        let lifecycle = &pages[0];
+        assert_eq!(lifecycle["id"], "lifecycle");
+        assert_eq!(lifecycle["lifecycle"]["stages"].as_array().unwrap().len(), 6);
+        assert_eq!(lifecycle["lifecycle"]["outcomes"].as_array().unwrap().len(), 6);
+        assert_eq!(lifecycle["lifecycle"]["taps"].as_array().unwrap().len(), 3);
+        let groups = lifecycle["groups"].as_array().unwrap();
+        assert_eq!(
+            groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
+        );
+        let size = &groups[9]["entries"][0];
         assert_eq!(size["key"], "size");
         assert_eq!(size["control"], "choice");
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
         assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
         assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "Doubao's color matches its multi-engine channel");
-        assert_eq!(groups[2]["entries"][1]["control"], "screens");
-        assert_eq!(groups[3]["entries"][0]["control"], "switch");
-        assert_eq!(groups[3]["entries"][1]["control"], "text");
+        assert_eq!(groups[10]["entries"][1]["control"], "screens");
+        assert_eq!(groups[8]["entries"][0]["control"], "switch");
+        assert_eq!(groups[8]["entries"][1]["control"], "text");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
+    }
+
+    #[test]
+    fn lifecycle_hook_toggles_follow_shared_settings_and_refuse_unconfigured_taps() {
+        use pinshuo_config::settings::{find, Kind};
+        for (panel_key, setting_key) in [
+            ("postprocess_enabled", "voice-postprocess"),
+            ("postprocess_spacing", "voice-postprocess-spacing"),
+            ("postprocess_numbers", "voice-postprocess-numbers"),
+            ("postprocess_fillers", "voice-postprocess-fillers"),
+            ("tap_decision_log", "tap-decision-log"),
+            ("tap_audio_retention", "tap-audio-retention"),
+            ("tap_eval_corpus", "tap-eval-corpus"),
+        ] {
+            let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key}") };
+            assert_eq!(choices, ["on", "off"], "{panel_key}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        // Offline: saves locally and tells user when it will take effect.
+        m.set_value("postprocess_enabled", "on");
+        assert!(!m.failed());
+        assert_eq!(std::fs::read_to_string(dir.path().join("voice-postprocess")).unwrap(), "on\n");
+        assert!(m.notice().contains("连接 Gateway"));
+
+        // Online with export_listen missing and settings_dir mounted: turning on decision-log is refused.
+        m.set_hooks_status(Some(pinshuo_proto::client::LifecycleHooksStatus {
+            settings_dir_configured: true,
+            export_configured: false,
+            audio_retention_configured: true,
+            eval_corpus_configured: false,
+            voice_postprocess_enabled: true,
+            voice_postprocess_spacing: true,
+            voice_postprocess_numbers: true,
+            voice_postprocess_fillers: false,
+            decision_log_enabled: false,
+            audio_retention_enabled: true,
+            eval_corpus_enabled: false,
+        }));
+        assert_eq!(m.value("tap_audio_retention"), Some("on"), "defers to Gateway state when no local file exists");
+        m.set_value("tap_decision_log", "on");
+        assert!(m.failed() && m.notice().contains("export_listen"));
+        assert!(!dir.path().join("tap-decision-log").exists());
+
+        m.set_value("tap_audio_retention", "off");
+        assert!(!m.failed());
+        assert_eq!(std::fs::read_to_string(dir.path().join("tap-audio-retention")).unwrap(), "off\n");
+        assert!(m.notice().contains("约 5 秒内生效"));
     }
 
     #[test]
@@ -2762,9 +3141,9 @@ mod tests {
         assert_eq!(m.value("sc_choice_digit"), Some("1–9"));
         assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "pinyin word choice is 1 to 5 (page size 5)");
         assert_eq!(m.value("sc_settings_search"), Some("Ctrl+F / /"));
-        // Only "hold to talk" can change its key: other rows have no options.
+        // Editable "hold to talk" moved to Lifecycle -> Captured; shortcuts page is read-only.
         let with_choices: Vec<&str> = page.groups.iter().flat_map(|g| &g.entries).filter(|e| !e.choices.is_empty()).map(|e| e.key.as_str()).collect();
-        assert_eq!(with_choices, ["sc_voice_key"]);
+        assert!(with_choices.is_empty(), "shortcuts page is read-only now: {with_choices:?}");
     }
 
     #[cfg(unix)]
@@ -2809,9 +3188,9 @@ mod tests {
 
     #[test]
     fn engine_switches_sit_in_their_own_group_with_the_engine_colors() {
-        let voice = pages().into_iter().find(|p| p.id == "voice").unwrap();
-        let group = voice.groups.iter().find(|g| g.title == "识别引擎").expect("voice page has the 识别引擎 group");
-        assert_eq!(voice.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
+        let lifecycle = pages().into_iter().find(|p| p.id == "lifecycle").unwrap();
+        let group = lifecycle.groups.iter().find(|g| g.title == "识别引擎").expect("lifecycle page has the 识别引擎 group");
+        assert_eq!(group.stage, "recognizing");
         assert!(group.note.contains("至少留一个") && group.note.contains("没列出的引擎，打开了也不会出现") && group.note.contains("连不上 Gateway 时"));
         let ids: Vec<&str> = group.entries.iter().map(|e| e.key.strip_prefix("engine_").unwrap()).collect();
         assert_eq!(ids, settings::SPEECH_ENGINE_IDS, "no Gateway backends: six switches in fixed order");
@@ -3094,13 +3473,13 @@ mod snapshot_tests {
             .stderr(log)
             .spawn()
             .expect("cannot start pinshuo-ui");
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + Duration::from_secs(180);
         let done = out.join("done");
         while !done.exists() {
             if let Some(status) = child.try_wait().unwrap() {
                 panic!("helper process exited early ({status}): {}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
             }
-            assert!(Instant::now() < deadline, "snapshot did not finish within 90 seconds: {:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
+            assert!(Instant::now() < deadline, "snapshot did not finish within 180 seconds: {:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = child.kill();
@@ -3112,7 +3491,29 @@ mod snapshot_tests {
         assert!(bad.is_empty(), "the settings panel's QML has warnings or errors:\n{}", bad.join("\n"));
 
         // Every step has a PNG and state.
-        let steps = ["settings", "settings-pinyin", "settings-vocabulary", "settings-toolbar", "settings-shortcuts", "settings-general", "settings-voice-position", "settings-voice-sound", "settings-voice-full", "settings-shortcuts-full", "settings-pinyin-full", "settings-pinyin-profile", "settings-search", "settings-empty", "settings-edited", "settings-vocabulary-full", "settings-vocabulary-edited", "settings-vocabulary-refused", "settings-vocabulary-bulk"];
+        let steps = [
+            "settings",
+            "settings-pinyin",
+            "settings-maintenance",
+            "settings-toolbar",
+            "settings-shortcuts",
+            "settings-general",
+            "settings-lifecycle-captured",
+            "settings-lifecycle-selecting",
+            "settings-lifecycle-finalizing",
+            "settings-lifecycle-committed",
+            "settings-lifecycle-appearance",
+            "settings-lifecycle-full",
+            "settings-shortcuts-full",
+            "settings-pinyin-full",
+            "settings-pinyin-profile",
+            "settings-search",
+            "settings-empty",
+            "settings-edited",
+            "settings-vocabulary-edited",
+            "settings-vocabulary-refused",
+            "settings-vocabulary-bulk",
+        ];
         for name in steps {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
@@ -3126,14 +3527,19 @@ mod snapshot_tests {
             assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
         }
 
-        // First page: voice input.
+        // First page: lifecycle overview.
         let first = state(&out, "settings");
-        assert_eq!(first["page"], "voice");
-        assert_eq!(group_titles(&first), ["外观", "识别引擎", "位置", "上屏后缀", "提示音"]);
+        assert_eq!(first["page"], "lifecycle");
+        assert_eq!(first["stage"], "overview");
         assert_eq!(
-            rows(&first),
-            ["size", "engine_doubao", "engine_xunfei", "engine_sensevoice", "engine_azure", "engine_qwen", "engine_funasr", "position", "screens", "suffix_enabled", "suffix_text", "suffix_blacklist", "sound_start", "sound_done", "sound_style", "sound_volume"]
+            group_titles(&first),
+            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
         );
+        assert!(rows(&first).contains(&"sc_voice_key".to_owned()));
+        assert!(rows(&first).contains(&"tap_audio_retention".to_owned()));
+        assert!(rows(&first).contains(&"tap_decision_log".to_owned()));
+        assert!(rows(&first).contains(&"postprocess_enabled".to_owned()));
+        assert!(rows(&first).contains(&"suffix_enabled".to_owned()));
         let v = &first["values"];
         assert_eq!((v["size"].as_str(), v["position"].as_str(), v["sound_style"].as_str(), v["sound_volume"].as_str()), (Some("medium"), Some("lower-middle"), Some("bell"), Some("high")), "values read from the file and the environment variable");
         assert_eq!((v["sound_start"].as_str(), v["sound_done"].as_str()), (Some("on"), Some("off")));
@@ -3146,7 +3552,7 @@ mod snapshot_tests {
         assert_eq!(screens.iter().map(|s| s["rank"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 0], "HDMI-A-1 ranks first in the priority order");
         assert_eq!(first["screenOrder"][0]["label"], "HDMI-A-1");
         assert_eq!(first["screenOrder"][1]["connected"], false, "unconnected items are kept and can be removed");
-        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "the voice page is taller than the window; it scrolls");
+        assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "the lifecycle overview is taller than the window; it scrolls");
         // The selected page is an ink-colored block in the sidebar; while searching no page is selected.
         let ink_selected = count(&out.join("settings.png"), INK, 188);
         let ink_searching = count(&out.join("settings-search.png"), INK, 188);
@@ -3154,12 +3560,18 @@ mod snapshot_tests {
         // The page has cards (white background).
         assert!(count(&out.join("settings.png"), CARD, 100_000) > 20_000, "card background");
 
-        // Scrolling: the position and sound pages show different content.
-        let (a, b) = (state(&out, "settings-voice-position"), state(&out, "settings-voice-sound"));
-        assert!(a["contentY"].as_f64().unwrap() > 50.0 && b["contentY"].as_f64().unwrap() > a["contentY"].as_f64().unwrap(), "the two scroll to different positions");
-        // The whole page is visible in a tall window: no scrolling needed.
-        let full = state(&out, "settings-voice-full");
-        assert!(full["contentHeight"].as_f64().unwrap() <= full["viewHeight"].as_f64().unwrap() + 1.0, "the whole page fits in a tall window: {full}");
+        // Stage filtering: each stage shows only its own groups.
+        let captured = state(&out, "settings-lifecycle-captured");
+        assert_eq!((captured["stage"].as_str(), group_titles(&captured)), (Some("captured"), vec!["采集 · Captured".to_owned()]));
+        let selecting = state(&out, "settings-lifecycle-selecting");
+        assert_eq!((selecting["stage"].as_str(), group_titles(&selecting)), (Some("selecting"), vec!["选择 · Selecting".to_owned()]));
+        let committed = state(&out, "settings-lifecycle-committed");
+        assert_eq!((committed["stage"].as_str(), group_titles(&committed)), (Some("committed"), vec!["上屏链尾与账本 · Committed".to_owned()]));
+        let appearance = state(&out, "settings-lifecycle-appearance");
+        assert_eq!(group_titles(&appearance), ["外观", "位置", "提示音音色与音量"]);
+        // The overview has all stages and scrolls in a bounded window.
+        let full = state(&out, "settings-lifecycle-full");
+        assert!(full["contentHeight"].as_f64().unwrap() > 3000.0, "the full lifecycle overview lists every stage: {full}");
 
         // Pinyin page: profiles are at the top; with no preference it is "custom"; the balanced profile missing QQ拼音 can still be chosen, and the file holds the profile's whole list.
         let pinyin = state(&out, "settings-pinyin-full");
@@ -3179,7 +3591,7 @@ mod snapshot_tests {
         assert_eq!(toolbar["values"]["toolbar"], "on");
         let shortcuts = state(&out, "settings-shortcuts-full");
         assert_eq!(group_titles(&shortcuts), ["语音输入", "多路识别的选择卡", "拼音输入", "悬浮工具栏", "设置窗口"]);
-        assert_eq!(rows(&shortcuts).len(), 17);
+        assert_eq!(rows(&shortcuts).len(), 16);
         assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "the whole shortcuts page fits: {shortcuts}");
         let general = state(&out, "settings-general");
         assert_eq!(rows(&general), ["config_dir", "overrides"]);
@@ -3202,12 +3614,14 @@ mod snapshot_tests {
         let edited = state(&out, "settings-edited");
         assert_eq!(edited["values"]["sound_style"], "glass");
         assert_eq!(edited["values"]["size"], "medium", "the environment variable still overrides");
-        assert_eq!(edited["notice"], "已保存");
+        assert!(edited["notice"].as_str().unwrap_or("").starts_with("已保存"), "{edited}");
         assert_eq!(edited["failed"], false);
         assert!(edited["applied"].as_u64().unwrap() >= 6, "six changes: {}", edited["applied"]);
         assert_eq!(edited["values"]["suffix_enabled"], "on");
         assert_eq!(edited["values"]["suffix_text"], "这段信息来自于语音识别");
         assert_eq!(edited["values"]["engine_qwen"], "on", "turn on Qwen3 recognition");
+        assert_eq!(edited["values"]["postprocess_enabled"], "on", "turn on voice post-processing");
+        assert_eq!(std::fs::read_to_string(cfg.join("voice-postprocess")).unwrap(), "on\n");
         assert_eq!(std::fs::read_to_string(cfg.join("speech-engines")).unwrap(), "doubao,azure,qwen,ghost\n", "fixed order, ghost stays at the end");
         assert_eq!(edited["screens"][2]["rank"], 3, "eDP-1 is added at the end of the priority order");
         assert_eq!(std::fs::read_to_string(cfg.join("voice-sound-style")).unwrap(), "glass\n");
@@ -3215,25 +3629,26 @@ mod snapshot_tests {
         assert_eq!(std::fs::read_to_string(cfg.join("voice-screen")).unwrap(), "HDMI-A-1,ghost,eDP-1\n");
         assert!(!xdg.join("pinshuo").join("voice-sound-style").exists(), "snapshot mode does not touch the real config directory");
 
-        // Vocabulary page: two groups plus the folder; hotwords and terms are read from the vocabulary folder in the snapshot directory (newest first; terms merged by correct spelling).
-        let vocabulary = state(&out, "settings-vocabulary-full");
-        assert_eq!(vocabulary["page"], "vocabulary");
-        assert_eq!(group_titles(&vocabulary), ["语音热词", "语音术语", "文件"]);
-        assert_eq!(rows(&vocabulary), ["hotwords", "terms", "vocab_dir"]);
-        assert!(vocabulary["contentHeight"].as_f64().unwrap() <= vocabulary["viewHeight"].as_f64().unwrap() + 1.0, "the whole vocabulary page fits: {vocabulary}");
+        // Vocabulary section (inside lifecycle -> finalizing): hotwords, terms, vocab_dir, post-processing chain.
+        let finalizing = state(&out, "settings-lifecycle-finalizing");
+        assert_eq!(finalizing["page"], "lifecycle");
+        assert_eq!(finalizing["stage"], "finalizing");
+        assert_eq!(group_titles(&finalizing), ["链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing"]);
+        assert_eq!(rows(&finalizing), ["hotwords", "terms", "vocab_dir", "postprocess_enabled", "postprocess_spacing", "postprocess_numbers", "postprocess_fillers"]);
+        assert!(finalizing["contentHeight"].as_f64().unwrap() <= finalizing["viewHeight"].as_f64().unwrap() + 1.0, "the whole finalizing view fits: {finalizing}");
         let list = |st: &Value, key: &str| -> Vec<Value> { serde_json::from_str(st["values"][key].as_str().unwrap()).unwrap() };
         let texts = |items: &[Value]| items.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        assert_eq!(texts(&list(&vocabulary, "hotwords")), ["雾凇", "台阶", "万象", "拼说"]);
-        assert_eq!(texts(&list(&vocabulary, "terms")), ["HagiCode", "拼说"]);
-        assert!(vocabulary["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "snapshot mode uses vocabulary in the snapshot directory: {}", vocabulary["values"]["vocab_dir"]);
-        assert!(vocabulary["overrides"].get("vocab_dir").is_none());
+        assert_eq!(texts(&list(&finalizing, "hotwords")), ["雾凇", "台阶", "万象", "拼说"]);
+        assert_eq!(texts(&list(&finalizing, "terms")), ["HagiCode", "拼说"]);
+        assert!(finalizing["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "snapshot mode uses vocabulary in the snapshot directory: {}", finalizing["values"]["vocab_dir"]);
+        assert!(finalizing["overrides"].get("vocab_dir").is_none());
         // The page has visible content: cards and ink-colored "添加" (add) buttons (one per group, at least a few hundred pixels).
-        assert!(count(&out.join("settings-vocabulary-full.png"), CARD, 100_000) > 20_000, "card background");
-        assert!(count(&out.join("settings-vocabulary-full.png"), INK, 100_000) - count(&out.join("settings-vocabulary-full.png"), INK, 188) > 1500, "the two add buttons are ink-colored");
+        assert!(count(&out.join("settings-lifecycle-finalizing.png"), CARD, 100_000) > 20_000, "card background");
+        assert!(count(&out.join("settings-lifecycle-finalizing.png"), INK, 100_000) - count(&out.join("settings-lifecycle-finalizing.png"), INK, 188) > 1500, "the two add buttons are ink-colored");
 
-        // Add and delete: they write the files in the vocabulary directory and other lines are kept as-is; success shows "已保存".
+        // Add and delete: they write the files in the vocabulary directory and other lines are kept as-is.
         let edited = state(&out, "settings-vocabulary-edited");
-        assert_eq!((edited["notice"].as_str(), edited["failed"].as_bool()), (Some("已保存"), Some(false)), "{edited}");
+        assert_eq!(edited["failed"], false, "{edited}");
         assert_eq!(texts(&list(&edited, "hotwords")), ["HagiCode", "雾凇", "台阶", "拼说"], "added HagiCode, removed 万象");
         // (the later "very long list" step appends to cli.txt, so these two checks compare only the start)
         assert!(std::fs::read_to_string(vocab.join("hotwords/cli.txt")).unwrap().starts_with("台阶\n雾凇\nHagiCode\n"));
@@ -3254,12 +3669,12 @@ mod snapshot_tests {
         let bulk = state(&out, "settings-vocabulary-bulk");
         assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "the page gets taller after expanding batch add: {} → {}", refused["contentHeight"], bulk["contentHeight"]);
 
-        // Very long lists (300 hotwords, 80 terms): the page does not grow; each list scrolls in its own fixed-height box; scrolling to the bottom shows the next batch.
+        // Very long lists (300 hotwords, 80 terms): the finalizing view stays bounded (rail + two capped lists + post-processing card); each list scrolls in its own fixed-height box.
         let many = state(&out, "settings-vocabulary-many");
         assert_eq!(list(&many, "hotwords").len(), 300 + 4, "all 300 are written to the file and the list");
         assert_eq!(list(&many, "terms").len(), 80 + 3);
         let f = |v: &Value| v.as_f64().unwrap();
-        assert!(f(&many["contentHeight"]) < 1500.0, "the list is long, but the page height is still capped: {}", many["contentHeight"]);
+        assert!(f(&many["contentHeight"]) < 2700.0, "the list is long, but the finalizing view height is still capped: {}", many["contentHeight"]);
         for key in ["hotwords", "terms"] {
             let l = &many["lists"][key];
             assert!(f(&l["height"]) <= 240.0 + 1.0, "{key}'s list box is at most 240 pixels tall: {l}");

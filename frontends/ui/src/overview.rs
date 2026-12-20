@@ -517,6 +517,7 @@ mod tests {
             ],
             detail: String::new(),
             export: None,
+            lifecycle_hooks: None,
         }
     }
 

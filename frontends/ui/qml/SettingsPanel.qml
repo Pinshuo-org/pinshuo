@@ -177,6 +177,7 @@ Window {
         readonly property var overrides: backend.parse(panel.overridesJson, {})
         readonly property var screens: backend.parse(panel.screensJson, [])
         readonly property var screenOrder: backend.parse(panel.screenOrderJson, [])
+        readonly property var hooks: backend.parse(panel.hooksJson, ({ known: false }))
         readonly property string notice: panel.notice
         readonly property bool failed: panel.failed
         function setValue(key, value) { panel.setValue(key, value) }
@@ -189,11 +190,47 @@ Window {
     }
 
     property string pageId: backend.pages.length > 0 ? backend.pages[0].id : ""
+    property string lifecycleStage: "overview"
     property string query: ""
     property bool flash: false         // "已保存" (Saved) is showing
     readonly property bool searching: win.query.trim() !== ""
-    readonly property var shown: win.computeShown(win.pageId, win.query)
+    readonly property var shown: win.computeShown(win.pageId, win.query, win.lifecycleStage)
     readonly property var current: win.pageById(win.pageId)
+    readonly property var lifecycleMeta: (win.current && win.current.lifecycle) || null
+    readonly property var activeStageMeta: {
+        var meta = win.lifecycleMeta;
+        if (!meta || win.lifecycleStage === "overview" || win.lifecycleStage === "appearance") return null;
+        for (var i = 0; i < meta.stages.length; i++)
+            if (meta.stages[i].id === win.lifecycleStage) return meta.stages[i];
+        return null;
+    }
+
+    function hookConfigured(resource) {
+        if (!resource) return true;
+        if (!backend.hooks || !backend.hooks.known) return true;
+        if (resource === "export_listen") return !!backend.hooks.exportConfigured;
+        if (resource === "speech_audio_retain_dir") return !!backend.hooks.audioRetentionConfigured;
+        if (resource === "speech_corpus") return !!backend.hooks.evalCorpusConfigured;
+        return true;
+    }
+
+    function hookStateNote(entry) {
+        var ex = entry && entry.extra;
+        if (!ex || !ex.hook) return "";
+        if (ex.kind === "inline" && ex.stage === "committed") return "";
+        if (!backend.hooks || !backend.hooks.known) return "Gateway 离线或版本较旧：开关暂存本机配置目录，连上后生效。";
+        if (ex.resource && !win.hookConfigured(ex.resource)) return "底层未配置：请先在 gateway.toml 设置 " + ex.resource + " 并重启 Gateway。";
+        if (!backend.hooks.settingsDirConfigured) return "Gateway 未挂载 settings_dir：本地修改暂不会覆盖 gateway.toml。";
+        return "";
+    }
+
+    function outcomeName(id) {
+        var meta = win.lifecycleMeta;
+        if (!meta) return id;
+        for (var i = 0; i < meta.outcomes.length; i++)
+            if (meta.outcomes[i].id === id) return meta.outcomes[i].name + (meta.outcomes[i].unreached ? "（未接通）" : "");
+        return id;
+    }
 
     function screenList() {
         var screens = Qt.application.screens, out = [];
@@ -205,6 +242,9 @@ Window {
     function openPage(id) {
         var pages = backend.pages;
         if (id === "") return;
+        // Legacy OpenSettings aliases: voice -> lifecycle overview, vocabulary -> lifecycle finalizing (vocabulary boundary).
+        if (id === "voice") { win.pageId = "lifecycle"; win.lifecycleStage = "overview"; return; }
+        if (id === "vocabulary") { win.pageId = "lifecycle"; win.lifecycleStage = "finalizing"; return; }
         for (var i = 0; i < pages.length; i++)
             if (pages[i].id === id) { win.pageId = id; return; }
         if (pages.length > 0) win.pageId = pages[0].id;   // an unknown page opens the first
@@ -215,24 +255,25 @@ Window {
         var pages = backend.pages;
         for (var i = 0; i < pages.length; i++)
             if (pages[i].id === id) return pages[i];
-        return { title: "", summary: "", groups: [] };
+        return { title: "", summary: "", groups: [], lifecycle: null };
     }
 
-    // The groups on show: the current page's, or with a search every group that has a matching entry (named after its page).
-    function computeShown(pid, q) {
+    // The groups on show: the current page's (filtered by lifecycleStage on the lifecycle page), or with a search every group that has a matching entry.
+    function computeShown(pid, q, stage) {
         var pages = backend.pages, out = [], needle = q.trim().toLowerCase();
         for (var i = 0; i < pages.length; i++) {
             var p = pages[i];
             if (needle === "" && p.id !== pid) continue;
             for (var j = 0; j < p.groups.length; j++) {
                 var g = p.groups[j], hits = [];
+                if (needle === "" && pid === "lifecycle" && stage !== "overview" && g.stage !== stage) continue;
                 for (var k = 0; k < g.entries.length; k++) {
                     var e = g.entries[k];
                     if (needle === "" || (e.label + " " + e.desc + " " + e.keywords + " " + p.title + " " + g.title).toLowerCase().indexOf(needle) >= 0)
                         hits.push(e);
                 }
                 if (hits.length > 0)
-                    out.push({ title: needle === "" ? g.title : p.title + " · " + g.title, note: needle === "" ? g.note : "", entries: hits });
+                    out.push({ title: needle === "" ? g.title : p.title + " · " + g.title, note: needle === "" ? g.note : "", stage: g.stage || "", entries: hits });
             }
         }
         return out;
@@ -253,6 +294,7 @@ Window {
     }
 
     onPageIdChanged: { flick.contentY = 0; enter.restart(); }
+    onLifecycleStageChanged: { flick.contentY = 0; }
     onSearchingChanged: { flick.contentY = 0; enter.restart(); }
     // Closing only hides: the helper stays up for the next request (and for the voice panel and the toolbar).
     onClosing: function (close) { close.accepted = false; win.hide(); }
@@ -482,6 +524,364 @@ Window {
                             color: win.mute
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // Interactive voice utterance lifecycle rail (only on the lifecycle page when not searching).
+                    Rectangle {
+                        id: lifecycleRail
+                        visible: !win.searching && !!win.lifecycleMeta
+                        width: col.width
+                        height: railCol.implicitHeight + 28
+                        radius: 12
+                        color: win.card
+                        border.width: 1
+                        border.color: win.line
+
+                        Column {
+                            id: railCol
+                            x: 16
+                            y: 14
+                            width: lifecycleRail.width - 32
+                            spacing: 12
+
+                            // View switch row + process ownership legend
+                            Item {
+                                width: railCol.width
+                                height: 28
+                                Row {
+                                    spacing: 6
+                                    Repeater {
+                                        model: [
+                                            { id: "overview", label: "全部阶段" },
+                                            { id: "appearance", label: "外观与提示音" }
+                                        ]
+                                        delegate: Rectangle {
+                                            id: vChip
+                                            required property var modelData
+                                            readonly property bool chosen: win.lifecycleStage === vChip.modelData.id
+                                            width: vText.implicitWidth + 20
+                                            height: 26
+                                            radius: 13
+                                            color: vChip.chosen ? win.ink : (vArea.containsMouse ? win.hover : win.paper)
+                                            border.width: 1
+                                            border.color: vChip.chosen ? win.ink : win.line
+                                            activeFocusOnTab: true
+                                            Accessible.role: Accessible.PageTab
+                                            Accessible.name: vChip.modelData.label
+                                            Accessible.selected: vChip.chosen
+                                            Text {
+                                                id: vText
+                                                anchors.centerIn: parent
+                                                text: vChip.modelData.label
+                                                color: vChip.chosen ? win.paper : win.ink
+                                                font.pixelSize: 12
+                                                font.weight: vChip.chosen ? Font.DemiBold : Font.Normal
+                                            }
+                                            MouseArea {
+                                                id: vArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.lifecycleStage = vChip.modelData.id
+                                            }
+                                            Keys.onReturnPressed: win.lifecycleStage = vChip.modelData.id
+                                            Keys.onSpacePressed: win.lifecycleStage = vChip.modelData.id
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.margins: -3
+                                                radius: 16
+                                                color: "transparent"
+                                                border.width: 2
+                                                border.color: win.ink
+                                                visible: vChip.activeFocus
+                                            }
+                                        }
+                                    }
+                                }
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 10
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 8; height: 8; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: win.paper; border.width: 1; border.color: win.mute }
+                                        Text { text: "Gateway（前 5 阶段）"; color: win.mute; font.pixelSize: 11 }
+                                    }
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 8; height: 8; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: win.ink }
+                                        Text { text: "Frontend（上屏）"; color: win.mute; font.pixelSize: 11 }
+                                    }
+                                }
+                            }
+
+                            // 6-stage horizontal rail with directional connectors
+                            Row {
+                                id: stageRow
+                                width: railCol.width
+                                spacing: 0
+                                readonly property var stages: (win.lifecycleMeta && win.lifecycleMeta.stages) || []
+                                // Wider gap between Finalizing (4) and Committed (5) for the Gateway | Frontend boundary line.
+                                readonly property int normalGap: 10
+                                readonly property int boundaryGap: 18
+                                readonly property int nodeWidth: Math.floor((stageRow.width - 4 * stageRow.normalGap - stageRow.boundaryGap) / 6)
+
+                                Repeater {
+                                    id: stageRepeater
+                                    model: stageRow.stages
+                                    delegate: Item {
+                                        id: stWrap
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool chosen: win.lifecycleStage === stWrap.modelData.id
+                                        readonly property bool isFrontend: stWrap.modelData.side === "frontend"
+                                        readonly property int gap: stWrap.index === 4 ? stageRow.boundaryGap : (stWrap.index < 5 ? stageRow.normalGap : 0)
+                                        width: stageRow.nodeWidth + stWrap.gap
+                                        height: 54
+
+                                        Rectangle {
+                                            id: stNode
+                                            width: stageRow.nodeWidth
+                                            height: 54
+                                            radius: 9
+                                            color: stWrap.chosen ? win.ink : (stArea.containsMouse ? win.hover : win.paper)
+                                            border.width: stWrap.chosen ? 1.5 : 1
+                                            border.color: stWrap.chosen ? win.ink : (stWrap.isFrontend ? win.ink : win.line)
+                                            activeFocusOnTab: true
+                                            Accessible.role: Accessible.PageTab
+                                            Accessible.name: stWrap.modelData.name + " " + stWrap.modelData.eng
+                                            Accessible.selected: stWrap.chosen
+
+                                            function pick() { win.lifecycleStage = stWrap.modelData.id; }
+                                            function move(step) {
+                                                var next = stageRepeater.itemAt(stWrap.index + step);
+                                                if (next) {
+                                                    win.lifecycleStage = stageRow.stages[stWrap.index + step].id;
+                                                    next.children[0].forceActiveFocus();
+                                                }
+                                            }
+
+                                            Column {
+                                                anchors.centerIn: parent
+                                                width: stNode.width - 8
+                                                spacing: 2
+                                                Text {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    text: stWrap.modelData.name
+                                                    color: stWrap.chosen ? win.paper : win.ink
+                                                    font.pixelSize: 13
+                                                    font.weight: stWrap.chosen ? Font.DemiBold : Font.Medium
+                                                    elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    text: stWrap.modelData.eng
+                                                    color: stWrap.chosen ? "#d9d5c9" : win.mute
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                            MouseArea {
+                                                id: stArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: stNode.pick()
+                                            }
+                                            Keys.onReturnPressed: stNode.pick()
+                                            Keys.onSpacePressed: stNode.pick()
+                                            Keys.onLeftPressed: stNode.move(-1)
+                                            Keys.onRightPressed: stNode.move(1)
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.margins: -3
+                                                radius: 12
+                                                color: "transparent"
+                                                border.width: 2
+                                                border.color: win.ink
+                                                visible: stNode.activeFocus
+                                            }
+                                        }
+
+                                        // Clean hairline connector between adjacent stages (wider gap & vertical divider mark Gateway -> Frontend boundary)
+                                        Rectangle {
+                                            visible: stWrap.index < 5 && stWrap.index !== 4
+                                            x: stageRow.nodeWidth + 2
+                                            y: 26
+                                            width: stWrap.gap - 4
+                                            height: 1.5
+                                            color: win.mute
+                                        }
+                                        Rectangle {
+                                            visible: stWrap.index === 4
+                                            x: stageRow.nodeWidth + Math.floor(stWrap.gap / 2)
+                                            y: 6
+                                            width: 1
+                                            height: 42
+                                            color: win.ink
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Skip paths (real transitions from lifecycle.rs) — clean wrapped flow chips instead of breaking a phrase mid-word
+                            Flow {
+                                width: railCol.width
+                                spacing: 6
+                                Text {
+                                    height: 18
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: "跳过路径："
+                                    color: win.mute
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    model: [
+                                        "按住点选某路（Captured → Finalizing）",
+                                        "单引擎（Recognizing → Finalizing）",
+                                        "多路一致（Merging → Finalizing）"
+                                    ]
+                                    delegate: Text {
+                                        required property string modelData
+                                        height: 18
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: modelData
+                                        color: win.mute
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+
+                            // Registered Taps strip (click to jump to its owning stage)
+                            Flow {
+                                width: railCol.width
+                                spacing: 6
+                                Text {
+                                    height: 22
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: "旁路 Tap："
+                                    color: win.mute
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    model: (win.lifecycleMeta && win.lifecycleMeta.taps) || []
+                                    delegate: Rectangle {
+                                        id: tapChip
+                                        required property var modelData
+                                        readonly property bool on: backend.values[tapChip.modelData.settingKey] === "on"
+                                        readonly property bool isEgress: tapChip.modelData.egress !== "本机"
+                                        height: 22
+                                        width: tapLabel.implicitWidth + 22
+                                        radius: 11
+                                        color: tapArea.containsMouse ? win.hover : win.paper
+                                        border.width: 1
+                                        border.color: tapChip.isEgress && tapChip.on ? win.ink : win.line
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            Rectangle {
+                                                width: 6; height: 6; radius: 3
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                color: tapChip.on ? (tapChip.isEgress ? win.live : win.good) : "#9b978d"
+                                            }
+                                            Text {
+                                                id: tapLabel
+                                                text: tapChip.modelData.name + (tapChip.isEgress ? " · 可离机" : "")
+                                                color: win.ink
+                                                font.pixelSize: 11
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: tapArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: win.lifecycleStage = tapChip.modelData.stage
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Terminal outcomes strip (honestly marks Undone/Settled as not yet reached)
+                            Flow {
+                                width: railCol.width
+                                spacing: 6
+                                Text {
+                                    height: 20
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: "终态："
+                                    color: win.mute
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    model: (win.lifecycleMeta && win.lifecycleMeta.outcomes) || []
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        height: 22
+                                        width: Math.ceil(outTxt.implicitWidth) + 20
+                                        radius: 11
+                                        color: modelData.unreached ? "transparent" : win.well
+                                        border.width: 1
+                                        border.color: win.line
+                                        Text {
+                                            id: outTxt
+                                            anchors.centerIn: parent
+                                            text: modelData.unreached ? (modelData.name + " · 未接通") : modelData.name
+                                            color: modelData.unreached ? win.mute : win.ink
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Selected stage detail summary
+                            Rectangle {
+                                visible: !!win.activeStageMeta
+                                width: railCol.width
+                                height: activeCol.implicitHeight + 16
+                                radius: 8
+                                color: win.paper
+                                border.width: 1
+                                border.color: win.line
+                                Column {
+                                    id: activeCol
+                                    x: 12
+                                    y: 8
+                                    width: parent.width - 24
+                                    spacing: 3
+                                    Text {
+                                        width: activeCol.width
+                                        text: win.activeStageMeta ? (win.activeStageMeta.name + " · " + win.activeStageMeta.eng + "（" + (win.activeStageMeta.side === "frontend" ? "Frontend" : "Gateway") + "）") : ""
+                                        color: win.ink
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        width: activeCol.width
+                                        text: win.activeStageMeta ? win.activeStageMeta.summary : ""
+                                        color: win.mute
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        width: activeCol.width
+                                        text: {
+                                            if (!win.activeStageMeta) return "";
+                                            var outs = win.activeStageMeta.outcomes || [];
+                                            var names = [];
+                                            for (var i = 0; i < outs.length; i++) names.push(win.outcomeName(outs[i]));
+                                            return "允许终态：" + names.join("、");
+                                        }
+                                        color: win.mute
+                                        font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1222,10 +1622,13 @@ Window {
             readonly property var entry: parent.entryData
             readonly property bool on: backend.values[tg.entry.key] === "on"
             readonly property bool overridden: backend.overrides[tg.entry.key] !== undefined
+            readonly property var hookMeta: (tg.entry.extra && tg.entry.extra.hook) ? tg.entry.extra : null
+            readonly property bool resourceMissing: !!tg.hookMeta && !!tg.hookMeta.resource && !!backend.hooks && !!backend.hooks.known && !win.hookConfigured(tg.hookMeta.resource)
+            readonly property string hookNote: win.hookStateNote(tg.entry)
             implicitHeight: trow.height + 32
             function flip() { backend.setValue(tg.entry.key, tg.on ? "off" : "on"); }
 
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tg.flip() }
+            MouseArea { anchors.fill: parent; cursorShape: tg.resourceMissing && !tg.on ? Qt.ForbiddenCursor : Qt.PointingHandCursor; onClicked: tg.flip() }
             Item {
                 id: trow
                 x: 18
@@ -1235,7 +1638,7 @@ Window {
                 Column {
                     id: tcol
                     width: trow.width - 60
-                    spacing: 3
+                    spacing: 4
                     Row {
                         spacing: 8
                         Rectangle {
@@ -1248,7 +1651,42 @@ Window {
                         }
                         Text { text: tg.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
                     }
+                    Flow {
+                        visible: !!tg.hookMeta
+                        width: tcol.width
+                        spacing: 5
+                        Rectangle {
+                            height: 18; width: kText.implicitWidth + 12; radius: 9
+                            color: win.well
+                            Text { id: kText; anchors.centerIn: parent; text: tg.hookMeta ? (tg.hookMeta.kind === "tap" ? "Tap" : "Inline") : ""; color: win.ink; font.pixelSize: 10; font.weight: Font.DemiBold }
+                        }
+                        Rectangle {
+                            height: 18; width: dText.implicitWidth + 12; radius: 9
+                            color: win.paper; border.width: 1; border.color: win.line
+                            Text { id: dText; anchors.centerIn: parent; text: tg.hookMeta ? ("时限 " + tg.hookMeta.deadline) : ""; color: win.mute; font.pixelSize: 10 }
+                        }
+                        Rectangle {
+                            height: 18; width: eText.implicitWidth + 12; radius: 9
+                            color: tg.hookMeta && tg.hookMeta.egress !== "本机" ? win.ink : win.paper
+                            border.width: 1; border.color: tg.hookMeta && tg.hookMeta.egress !== "本机" ? win.ink : win.line
+                            Text { id: eText; anchors.centerIn: parent; text: tg.hookMeta ? tg.hookMeta.egress : ""; color: tg.hookMeta && tg.hookMeta.egress !== "本机" ? win.paper : win.mute; font.pixelSize: 10 }
+                        }
+                        Rectangle {
+                            visible: !!tg.hookMeta && !!tg.hookMeta.textKept
+                            height: 18; width: tKeep.implicitWidth + 12; radius: 9
+                            color: win.paper; border.width: 1; border.color: win.bad
+                            Text { id: tKeep; anchors.centerIn: parent; text: "含识别文字"; color: win.bad; font.pixelSize: 10 }
+                        }
+                    }
                     Text { width: tcol.width; text: tg.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                    Text {
+                        visible: tg.hookNote !== ""
+                        width: tcol.width
+                        text: tg.hookNote
+                        color: tg.resourceMissing ? win.bad : win.mute
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
                     Text {
                         visible: tg.overridden
                         width: tcol.width
@@ -1263,9 +1701,10 @@ Window {
                     x: trow.width - width
                     width: 44
                     height: 26
+                    opacity: tg.resourceMissing && !tg.on ? 0.45 : 1
                     activeFocusOnTab: true
                     Accessible.role: Accessible.CheckBox
-                    Accessible.name: tg.entry.label
+                    Accessible.name: tg.entry.label + (tg.resourceMissing ? "（底层未配置）" : "")
                     Accessible.checked: tg.on
                     Keys.onSpacePressed: tg.flip()
                     Keys.onReturnPressed: tg.flip()
@@ -1560,7 +1999,7 @@ Window {
             }
             implicitHeight: lbody.implicitHeight + 32
             Component.onCompleted: win.vocabLists[ls.entry.key] = lflick
-            Component.onDestruction: delete win.vocabLists[ls.entry.key]
+            Component.onDestruction: if (win.vocabLists[ls.entry.key] === lflick) delete win.vocabLists[ls.entry.key]
 
             Column {
                 id: lbody
@@ -2077,37 +2516,40 @@ Window {
             var out = [], pages = backend.pages;
             // fraction: how far the page is scrolled (0 top, 1 bottom); height: a taller window to see the whole page at once
             for (var i = 0; i < pages.length; i++)
-                out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, query: "", scroll: 0 });
-            out.push({ name: "settings-voice-position", page: "voice", query: "", scroll: 0.42 });
-            out.push({ name: "settings-voice-sound", page: "voice", query: "", scroll: 1 });
-            out.push({ name: "settings-voice-full", page: "voice", query: "", scroll: 0, height: 2700 });
-            out.push({ name: "settings-shortcuts-full", page: "shortcuts", query: "", scroll: 0, height: 2000 });
-            out.push({ name: "settings-pinyin-full", page: "pinyin", query: "", scroll: 0, height: 2900 });
+                out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, stage: "overview", query: "", scroll: 0 });
+            out.push({ name: "settings-lifecycle-captured", page: "lifecycle", stage: "captured", query: "", scroll: 0 });
+            out.push({ name: "settings-lifecycle-selecting", page: "lifecycle", stage: "selecting", query: "", scroll: 0 });
+            out.push({ name: "settings-lifecycle-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200 });
+            out.push({ name: "settings-lifecycle-committed", page: "lifecycle", stage: "committed", query: "", scroll: 0 });
+            out.push({ name: "settings-lifecycle-appearance", page: "lifecycle", stage: "appearance", query: "", scroll: 0, height: 1400 });
+            out.push({ name: "settings-lifecycle-full", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600 });
+            out.push({ name: "settings-shortcuts-full", page: "shortcuts", stage: "overview", query: "", scroll: 0, height: 2000 });
+            out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 2900 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
-            out.push({ name: "settings-pinyin-profile", page: "pinyin", query: "", scroll: 0, height: 2900,
+            out.push({ name: "settings-pinyin-profile", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 2900,
                        act: function () { panel.setValue("pinyin_profile", "balanced"); } });
-            out.push({ name: "settings-search", page: "", query: "屏幕", scroll: 0 });
-            out.push({ name: "settings-empty", page: "", query: "zzzz", scroll: 0 });
+            out.push({ name: "settings-search", page: "", stage: "overview", query: "屏幕", scroll: 0 });
+            out.push({ name: "settings-empty", page: "", stage: "overview", query: "zzzz", scroll: 0 });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),
-            // and one more speech engine switched on
-            out.push({ name: "settings-edited", page: "voice", query: "", scroll: 0, height: 2700,
+            // one more speech engine switched on, and the voice post-processing master switch on
+            out.push({ name: "settings-edited", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600,
                        act: function () {
                            panel.setValue("sound_style", "glass"); panel.toggleScreen(3); panel.setValue("size", "large"); panel.setValue("engine_qwen", "on");
                            panel.setValue("suffix_text", "这段信息来自于语音识别"); panel.setValue("suffix_enabled", "on");
+                           panel.setValue("postprocess_enabled", "on");
                        } });
-            // the vocabulary page through the real invocables: add, remove, a bad batch (refused as a whole), then the batch area open
-            out.push({ name: "settings-vocabulary-full", page: "vocabulary", query: "", scroll: 0, height: 1500 });
-            out.push({ name: "settings-vocabulary-edited", page: "vocabulary", query: "", scroll: 0, height: 1500,
+            // the vocabulary section (inside lifecycle -> finalizing) through the real invocables
+            out.push({ name: "settings-vocabulary-edited", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
                        act: function () {
                            panel.vocabAdd("hotwords", "HagiCode", ""); panel.vocabRemove("hotwords", "万象", "");
                            panel.vocabAdd("terms", "Gateway", "盖特维，盖特威"); panel.vocabRemove("terms", "拼说", "品说");
                        } });
-            out.push({ name: "settings-vocabulary-refused", page: "vocabulary", query: "", scroll: 0, height: 1500,
+            out.push({ name: "settings-vocabulary-refused", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
                        act: function () { panel.vocabImport("terms", "好的 | 蒿的\n这一行不对\n"); } });
-            out.push({ name: "settings-vocabulary-bulk", page: "vocabulary", query: "", scroll: 0, height: 1500,
+            out.push({ name: "settings-vocabulary-bulk", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
                        act: function () { win.snapshotBulk = true; } });
             // long lists: the page stays short (each list scrolls inside its own box), and scrolling a list to its end shows the next batch
-            out.push({ name: "settings-vocabulary-many", page: "vocabulary", query: "", scroll: 0, height: 900,
+            out.push({ name: "settings-vocabulary-many", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,
                        act: function () {
                            win.snapshotBulk = false;
                            var h = [], t = [];
@@ -2115,7 +2557,7 @@ Window {
                            for (var j = 0; j < 80; j++) t.push("术语" + j + " | 误写" + j + " | 误写二" + j);
                            panel.vocabImport("hotwords", h.join("\n")); panel.vocabImport("terms", t.join("\n"));
                        } });
-            out.push({ name: "settings-vocabulary-many-scrolled", page: "vocabulary", query: "", scroll: 0, height: 900,
+            out.push({ name: "settings-vocabulary-many-scrolled", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,
                        act: function () { win.vocabLists.hotwords.contentY = win.vocabLists.hotwords.contentHeight; win.vocabLists.terms.contentY = 150; } });
             return out;
         }
@@ -2130,17 +2572,18 @@ Window {
             if (st.act) st.act();
             search.text = st.query;
             if (st.page !== "") win.pageId = st.page;
+            if (st.stage) win.lifecycleStage = st.stage;
             settleTimer.restart();
         }
 
         function grab() {
             var st = snapshot.steps[snapshot.index];
             var state = {
-                name: st.name, page: win.pageId, query: win.query, searching: win.searching,
-                groups: win.shown.map(function (g) { return { title: g.title, rows: g.entries.map(function (e) { return e.key; }) }; }),
+                name: st.name, page: win.pageId, stage: win.lifecycleStage, query: win.query, searching: win.searching,
+                groups: win.shown.map(function (g) { return { title: g.title, stage: g.stage, rows: g.entries.map(function (e) { return e.key; }) }; }),
                 contentHeight: flick.contentHeight, viewHeight: flick.height, contentY: flick.contentY,
                 width: win.width, height: win.height,
-                values: backend.values, overrides: backend.overrides, screens: backend.screens, screenOrder: backend.screenOrder,
+                values: backend.values, overrides: backend.overrides, hooks: backend.hooks, screens: backend.screens, screenOrder: backend.screenOrder,
                 notice: panel.notice, failed: panel.failed, applied: panel.appliedCount,
                 lists: Object.keys(win.vocabLists).reduce(function (o, k) {
                     var f = win.vocabLists[k];
