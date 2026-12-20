@@ -749,15 +749,16 @@ impl Inner {
 
     /// The text has just been inserted (decision 0064 step 7). When the ledger holds it, the session watches it: the first key decides (Backspace is `Undone`, anything else `Settled`), and so does the clock.
     /// When the ledger does not hold it (an unknown or sensitive field, IBus and TSF) there was never anything to undo, so the window is over at once: every utterance ends in exactly one outcome.
-    fn watch_commit(&self) {
+    /// `decision_seq` is the number `SpeechFinal` carried; it goes back to the Gateway with the outcome.
+    fn watch_commit(&self, decision_seq: u64) {
         let recorded = self.session.ledger().last().is_some_and(|entry| entry.kind() == CommitKind::Voice);
         if !recorded {
             self.end_with(Outcome::Settled);
-            self.session.report_outcome(Outcome::Settled);
+            self.session.report_outcome(Outcome::Settled, decision_seq);
             return;
         }
         let Some(life) = self.life.borrow().clone() else { return };
-        let seq = self.session.watch_commit(&life);
+        let seq = self.session.watch_commit(&life, decision_seq);
         self.watch.set(Some(seq));
         let weak = self.weak.clone();
         let timer = self.host.start_timer(
@@ -1037,7 +1038,7 @@ impl Inner {
                     let text = self.finish_text(&result.text);
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                     self.reach(Stage::Committed);
-                    self.watch_commit();
+                    self.watch_commit(result.decision_seq);
                 }
             }
             Event::NoSpeech(_) => {

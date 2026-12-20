@@ -178,11 +178,12 @@ impl GatewaySession {
     }
 
     /// Starts watching the voice commit that has just been recorded. `life` is at `Committed`. Returns the number a timer uses to say which commit it was set for. A commit still being watched has already ended `Settled` through [`Self::record_commit`].
-    pub fn watch_commit(&self, life: &Lifecycle) -> u64 {
+    /// `decision_seq` is the number `SpeechFinal` carried, kept to be handed back with the outcome.
+    pub fn watch_commit(&self, life: &Lifecycle, decision_seq: u64) -> u64 {
         self.end_commit_watch(Outcome::Settled);
         let seq = self.watch_seq.get() + 1;
         self.watch_seq.set(seq);
-        *self.watch.borrow_mut() = Some(CommitWatch::new(seq, life.clone()));
+        *self.watch.borrow_mut() = Some(CommitWatch::new(seq, life.clone(), decision_seq));
         seq
     }
 
@@ -209,24 +210,25 @@ impl GatewaySession {
 
     fn end_commit_watch(&self, outcome: Outcome) -> bool {
         let ended = match self.watch.borrow_mut().as_mut() {
-            Some(watch) if watch.is_open() => watch.end(outcome),
-            _ => false,
+            Some(watch) if watch.is_open() => watch.end(outcome).then(|| watch.decision_seq()),
+            _ => None,
         };
-        if ended {
-            self.report_outcome(outcome);
+        if let Some(decision_seq) = ended {
+            self.report_outcome(outcome, decision_seq);
         }
-        ended
+        ended.is_some()
     }
 
     /// Tells the Gateway how a voice commit ended so its statistics can count it (decision 0064 step 8). Only `Settled` and `Undone` are the frontend's to report; the others the Gateway saw itself.
     /// Never waits (see [`Client::report_speech_outcome`]).
-    pub fn report_outcome(&self, outcome: Outcome) {
+    /// `decision_seq` is the number `SpeechFinal` carried (0 when it had none); with `Undone` the Gateway uses it to export which decision was undone.
+    pub fn report_outcome(&self, outcome: Outcome, decision_seq: u64) {
         let kind = match outcome {
             Outcome::Settled => SpeechOutcomeKind::Settled,
             Outcome::Undone => SpeechOutcomeKind::Undone,
             _ => return,
         };
-        self.client.report_speech_outcome(&self.id(), kind);
+        self.client.report_speech_outcome(&self.id(), kind, decision_seq);
     }
 }
 

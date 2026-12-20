@@ -261,6 +261,11 @@ fn commit_by_voice(r: &Rig, id: &str, text: &str) {
 
 /// As above, with the field the adapter reports at the moment the text is inserted (the press needed an ordinary one: voice is refused in a sensitive field).
 fn commit_by_voice_in(r: &Rig, id: &str, text: &str, at_commit: pb::InputFieldKind) {
+    commit_by_voice_with(r, id, ev_final(text), at_commit);
+}
+
+/// As above, with the final result given as an event (to choose the decision number it carries).
+fn commit_by_voice_with(r: &Rig, id: &str, fin: pb::SessionEvent, at_commit: pb::InputFieldKind) {
     push_speech_release_ok(&r.gw);
     push_close_session(&r.gw);
     press(r, id);
@@ -268,7 +273,7 @@ fn commit_by_voice_in(r: &Rig, id: &str, text: &str, at_commit: pb::InputFieldKi
     assert!(r.voice.released());
     let before = r.host.commits().len();
     r.host.field_kind.set(at_commit);
-    r.gw.push_event(ev_final(text));
+    r.gw.push_event(fin);
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
     assert!(r.pump_until(|| r.host.commits().len() > before && !r.voice.active()));
 }
@@ -298,6 +303,12 @@ fn reported_nothing_more(r: &Rig, expected: usize) -> Vec<i32> {
     let kinds = reported(r, expected);
     assert_eq!(kinds.len(), expected, "{kinds:?}");
     kinds
+}
+
+/// The decision numbers the reports carried, in arrival order.
+fn reported_seqs(r: &Rig, expected: usize) -> Vec<u64> {
+    let _ = reported(r, expected);
+    r.gw.calls_of("SpeechOutcome").iter().map(|call| call.decision_seq).collect()
 }
 
 const SETTLED: i32 = pb::SpeechOutcomeKind::Settled as i32;
@@ -428,4 +439,39 @@ fn the_outcome_lines_in_the_log_never_hold_the_text() {
     keys.key(KEY_BACKSPACE);
     r.host.fire_timers(SETTLE_WINDOW);
     assert!(!r.host.log_contains("机密内容"));
+}
+
+// Decision 0064 step 9: the number the Gateway recorded the decision under comes with the final result, is kept with the commit, and goes back with the outcome, so an undo can be exported against it.
+#[test]
+fn the_decision_number_of_the_final_goes_back_with_an_undo() {
+    let r = rig();
+    let keys = with_keys(&r);
+    commit_by_voice_with(&r, "seq-undone", ev_final_seq("你好世界", 41), pb::InputFieldKind::Normal);
+    keys.key(KEY_BACKSPACE);
+    assert_eq!(reported_nothing_more(&r, 1), [UNDONE]);
+    assert_eq!(reported_seqs(&r, 1), [41]);
+}
+
+#[test]
+fn the_decision_number_goes_back_with_a_settled_text_too_whichever_way_it_settled() {
+    let r = rig();
+    let keys = with_keys(&r);
+    commit_by_voice_with(&r, "seq-timer", ev_final_seq("第一句", 7), pb::InputFieldKind::Normal);
+    r.host.fire_timers(SETTLE_WINDOW);
+    commit_by_voice_with(&r, "seq-key", ev_final_seq("第二句", 8), pb::InputFieldKind::Normal);
+    keys.key(KEY_LEFT);
+    // Not in the ledger at the time of the commit: settled at once, still with its number.
+    commit_by_voice_with(&r, "seq-unrecorded", ev_final_seq("第三句", 9), pb::InputFieldKind::Unspecified);
+    assert_eq!(reported_nothing_more(&r, 3), [SETTLED, SETTLED, SETTLED]);
+    assert_eq!(reported_seqs(&r, 3), [7, 8, 9]);
+}
+
+#[test]
+fn a_final_without_a_number_reports_zero() {
+    let r = rig();
+    let keys = with_keys(&r);
+    commit_by_voice(&r, "no-seq", "你好世界");
+    keys.key(KEY_BACKSPACE);
+    assert_eq!(reported_nothing_more(&r, 1), [UNDONE]);
+    assert_eq!(reported_seqs(&r, 1), [0], "export off, or nothing recorded: the Gateway counts it and exports nothing");
 }

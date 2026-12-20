@@ -357,9 +357,10 @@ impl Client {
     }
 
     /// Tells the Gateway how the voice text just inserted ended (decision 0064 step 8), so it can count it. Fire and forget: it returns at once and never waits, because it is called from the key path and from
-    /// timers; a failure (no Gateway, a Gateway that does not know the call) is ignored. No text, no id: it is a count.
-    pub fn report_speech_outcome(&self, session_id: &str, kind: pb::SpeechOutcomeKind) {
-        let request = pb::SpeechOutcomeRequest { session_id: session_id.to_string(), kind: kind as i32 };
+    /// timers; a failure (no Gateway, a Gateway that does not know the call) is ignored. No text: a count, plus `decision_seq`, the number `SpeechFinal` carried (0 when it had none), which is how the Gateway
+    /// knows which decision an `Undone` undid (step 9).
+    pub fn report_speech_outcome(&self, session_id: &str, kind: pb::SpeechOutcomeKind, decision_seq: u64) {
+        let request = pb::SpeechOutcomeRequest { session_id: session_id.to_string(), kind: kind as i32, decision_seq };
         let mut stub = self.connection.stub();
         let timeout = self.timeout;
         std::mem::drop(crate::connection::runtime().spawn(async move {

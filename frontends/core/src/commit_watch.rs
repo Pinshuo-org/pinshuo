@@ -23,11 +23,17 @@ pub const SETTLE_WINDOW: Duration = Duration::from_secs(5);
 pub struct CommitWatch {
     seq: u64,
     life: Lifecycle,
+    /// The number the Gateway recorded this utterance's decision under (`SpeechFinal.decision_seq`), 0 when it recorded none. A number, never text; it is handed back when the outcome is reported.
+    decision_seq: u64,
 }
 
 impl CommitWatch {
-    pub(crate) fn new(seq: u64, life: Lifecycle) -> Self {
-        Self { seq, life }
+    pub(crate) fn new(seq: u64, life: Lifecycle, decision_seq: u64) -> Self {
+        Self { seq, life, decision_seq }
+    }
+
+    pub fn decision_seq(&self) -> u64 {
+        self.decision_seq
     }
 
     pub fn seq(&self) -> u64 {
