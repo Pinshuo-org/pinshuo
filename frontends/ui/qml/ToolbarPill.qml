@@ -47,6 +47,7 @@ Item {
     // Hover hint: the capsule's window only covers the capsule and cannot draw a system tooltip, so the name cell temporarily shows the button's description (the cell width does not change, so the capsule and window keep their size).
     // It says what a click will do; the ghost takes no input, so it has no hint.
     readonly property string hint: {
+        if (translateArea.containsMouse) return ToolbarBridge.translateNext === "" ? "关闭翻译" : "切到 " + ToolbarBridge.translateNext
         if (suffixArea.containsMouse) return ToolbarBridge.voiceSuffix ? "临时关闭语音后缀" : "临时打开语音后缀"
         if (widthArea.containsMouse) return ToolbarBridge.fullWidth ? "切为半角符号" : "切为全角符号"
         if (punctArea.containsMouse) return ToolbarBridge.chinesePunct ? "切为英文标点" : "切为中文标点"
@@ -227,6 +228,36 @@ Item {
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
+                }
+            }
+
+            // Voice translation (decision 0066): a click chooses the next direction (off, then the list) and writes the persistent setting, so the choice survives a restart; the frontend reads it on the next press.
+            // Shown only when the Gateway has translation configured. Fixed width, so the capsule does not resize on every click: off shows "译" dimmed, a direction shows its short label lit.
+            Rectangle {
+                id: translateBtn
+                objectName: "translateBtn"
+                visible: ToolbarBridge.translateAvailable
+                width: 44; height: 26; radius: 13
+                anchors.verticalCenter: parent.verticalCenter
+                color: translateArea.pressed ? pill.press : (ToolbarBridge.translateLabel !== "" ? pill.hover : (translateArea.containsMouse ? pill.hover : "transparent"))
+                Text {
+                    objectName: "translateText"
+                    anchors.centerIn: parent
+                    text: ToolbarBridge.translateLabel === "" ? "译" : ToolbarBridge.translateLabel
+                    color: ToolbarBridge.translateLabel === "" ? pill.mute : pill.paper
+                    font.pixelSize: ToolbarBridge.translateLabel === "" ? 14 : 12
+                    font.weight: ToolbarBridge.translateLabel === "" ? Font.Normal : Font.DemiBold
+                }
+                MouseArea {
+                    id: translateArea
+                    objectName: "translateArea"
+                    anchors.fill: parent
+                    enabled: !pill.ghost && ToolbarBridge.translateAvailable
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ToolbarBridge.translateLabel === "" ? "语音翻译已关（点击切换方向）" : "语音翻译 " + ToolbarBridge.translateLabel + "（点击切换）"
+                    onClicked: ToolbarBridge.cycleTranslate()
                 }
             }
 

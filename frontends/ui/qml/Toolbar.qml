@@ -61,7 +61,7 @@ Window {
         ToolbarBridge.writeState(JSON.stringify({
             shown: shown, visible: win.visible, width: win.width, height: win.height, left: ToolbarBridge.left, top: ToolbarBridge.top,
             badge: ToolbarBridge.badge, busy: ToolbarBridge.busyLabel, enabled: ToolbarBridge.enabled, active: ToolbarBridge.active,
-            fullWidth: ToolbarBridge.fullWidth, chinesePunct: ToolbarBridge.chinesePunct, voiceSuffix: ToolbarBridge.voiceSuffix,
+            fullWidth: ToolbarBridge.fullWidth, chinesePunct: ToolbarBridge.chinesePunct, voiceSuffix: ToolbarBridge.voiceSuffix, translateAvailable: ToolbarBridge.translateAvailable, translate: ToolbarBridge.translateLabel,
             appear: win.appear, hides: win.hides, screen: win.screen ? win.screen.name : "", screens: JSON.parse(pill.screensJson())
         }))
         if (shown && win.visible) win.contentItem.grabToImage(function (r) { r.saveToFile(ToolbarBridge.snapshotDir + "/toolbar.png") })
@@ -82,6 +82,8 @@ Window {
         function onFullWidthChanged() { win.snapshotSoon() }
         function onChinesePunctChanged() { win.snapshotSoon() }
         function onVoiceSuffixChanged() { win.snapshotSoon() }
+        function onTranslateAvailableChanged() { win.snapshotSoon() }
+        function onTranslateLabelChanged() { win.snapshotSoon() }
     }
 
     // Invisible, zero size: its opacity flips with tick, so after a margin change the scene is dirty and Qt draws a frame.

@@ -11,6 +11,10 @@
 //! - `load_voice_suffix`, `toggle_voice_suffix`: the "tail" button, which temporarily turns the voice commit suffix on or off. It writes an override file in the runtime directory
 //!   (`pinshuo_config::suffix_override`) and leaves the default `voice-suffix-enabled` setting alone; the frontend reads the same file before committing.
 //!
+//! - `load_translate`, `cycle_translate`: the translation button (decision 0066, plan step 5). It cycles `off` and the directions of `voice-translate-directions` and writes the persistent setting
+//!   `voice-translate` (`pinshuo_config::settings`), not a temporary override: the choice survives a restart. The frontend reads the same file on every press. The button is shown only when the Gateway
+//!   reports the translation step as configured (`apply_overview`, from the `ServiceOverview` the frontend sends).
+//!
 //! Shown = the frontend says the input method is active AND the user setting is on. The close button writes the setting as `off` (it can be turned back on in the settings panel).
 //!
 //! Position: while dragging, the position follows the pointer, at most once per frame, clamped to the screen it is on; past a screen edge it keeps following only if the other screen holds the capsule's center;
@@ -22,12 +26,15 @@
 
 use core::pin::Pin;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::Toolbar;
+use pinshuo_config::settings::{Store, VOICE_TRANSLATE};
 use pinshuo_config::suffix_override;
+use pinshuo_config::translate as translation;
 use pinshuo_symbols::{PunctStyle, SymbolMode, SymbolWidth, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
 use serde::Deserialize;
 
@@ -391,6 +398,50 @@ impl Layout {
 // Qt side
 // ---------------------------------------------------------------------------
 
+/// The short label of a direction for the capsule: `zh-en` is `中→英`. A code this build does not know is shown as it is.
+pub fn direction_label(code: &str) -> String {
+    code.split('-').map(|part| match part { "zh" => "中", "en" => "英", other => other }).collect::<Vec<_>>().join("→")
+}
+
+/// What the translation button cycles through, in order: `off`, then the directions of the list (`voice-translate-directions`).
+fn translate_cycle(store: &Store) -> Vec<String> {
+    let list = store.get(&pinshuo_config::settings::VOICE_TRANSLATE_DIRECTIONS).map(|v| v.value).unwrap_or_else(|_| translation::DEFAULT_DIRECTIONS.to_owned());
+    let mut cycle = vec![translation::OFF.to_owned()];
+    cycle.extend(translation::parse_directions(&list).0.iter().map(|d| d.code()));
+    cycle
+}
+
+/// The direction the setting holds right now: `off`, or a code from the list (a choice that left the list counts as off, as everywhere else).
+pub fn load_translate(base: Option<&Path>) -> String {
+    let Some(base) = base else { return translation::OFF.to_owned() };
+    Store::new(base).translate_direction().ok().flatten().map_or_else(|| translation::OFF.to_owned(), |d| d.code())
+}
+
+/// The direction one click would choose: the entry after the current one, wrapping to `off` after the last.
+pub fn next_translate(base: Option<&Path>) -> String {
+    let Some(base) = base else { return translation::OFF.to_owned() };
+    let cycle = translate_cycle(&Store::new(base));
+    let current = load_translate(Some(base));
+    let at = cycle.iter().position(|entry| *entry == current).unwrap_or(0);
+    cycle[(at + 1) % cycle.len()].clone()
+}
+
+/// The translation button pressed once: writes the next direction to `voice-translate` and returns it. With no config directory it errors and writes nothing.
+pub fn cycle_translate(base: Option<&Path>) -> std::io::Result<String> {
+    let Some(base) = base else { return Err(std::io::Error::other("no config directory")) };
+    let next = next_translate(Some(base));
+    Store::new(base).set(&VOICE_TRANSLATE, &next).map_err(std::io::Error::other)
+}
+
+/// Whether the Gateway has voice translation configured, from the overview the frontend sent. `None` when the link is not up: the answer then says nothing and the button stays as it was, so a
+/// Gateway restart does not make it flicker.
+pub fn translate_available(overview: &pinshuo_proto::ui::ServiceOverview) -> Option<bool> {
+    if overview.gateway != pinshuo_proto::ui::GatewayLink::Connected as i32 {
+        return None;
+    }
+    Some(overview.lifecycle_hooks.as_ref().is_some_and(|hooks| hooks.voice_translate_configured))
+}
+
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -408,6 +459,9 @@ pub mod qobject {
         #[qproperty(bool, full_width, cxx_name = "fullWidth")]
         #[qproperty(bool, chinese_punct, cxx_name = "chinesePunct")]
         #[qproperty(bool, voice_suffix, cxx_name = "voiceSuffix")]
+        #[qproperty(bool, translate_available, cxx_name = "translateAvailable")]
+        #[qproperty(QString, translate_label, cxx_name = "translateLabel")]
+        #[qproperty(QString, translate_next, cxx_name = "translateNext")]
         #[qproperty(QString, badge)]
         #[qproperty(QString, busy_label, cxx_name = "busyLabel")]
         #[qproperty(QString, theme)]
@@ -466,6 +520,11 @@ pub mod qobject {
         #[cxx_name = "toggleVoiceSuffix"]
         fn toggle_voice_suffix(self: Pin<&mut ToolbarBridge>);
 
+        /// Translation button: chooses the next direction (`off`, then the list) and writes the persistent `voice-translate` setting; takes effect from the next press.
+        #[qinvokable]
+        #[cxx_name = "cycleTranslate"]
+        fn cycle_translate(self: Pin<&mut ToolbarBridge>);
+
         /// Gear: opens the settings panel. The toolbar stays where it is.
         #[qinvokable]
         #[cxx_name = "reportSettings"]
@@ -481,6 +540,9 @@ pub struct ToolbarBridgeRust {
     full_width: bool,
     chinese_punct: bool,
     voice_suffix: bool,
+    translate_available: bool,
+    translate_label: QString,
+    translate_next: QString,
     badge: QString,
     busy_label: QString,
     theme: QString,
@@ -504,6 +566,9 @@ impl Default for ToolbarBridgeRust {
             full_width: false,
             chinese_punct: false,
             voice_suffix: false,
+            translate_available: false,
+            translate_label: QString::default(),
+            translate_next: QString::default(),
             badge: QString::default(),
             busy_label: QString::default(),
             theme: QString::default(),
@@ -520,6 +585,9 @@ impl Default for ToolbarBridgeRust {
         }
     }
 }
+
+/// Whether the Gateway has translation configured, as last reported by `apply_overview`; read at `start()` because the first overview may arrive before QML is up.
+static TRANSLATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 static HANDLE: OnceLock<Mutex<CxxQtThread<qobject::ToolbarBridge>>> = OnceLock::new();
 /// The most recent `Toolbar`. The frontend sends one as soon as it connects, when the toolbar's QML may not have finished `start()` yet (the helper process starts listening before loading QML),
@@ -553,6 +621,8 @@ impl qobject::ToolbarBridge {
         self.as_mut().set_layered(layered);
         self.as_mut().set_enabled(load_enabled(base.as_deref()));
         self.as_mut().refresh_symbol_mode();
+        self.as_mut().refresh_translate();
+        self.as_mut().set_translate_available(TRANSLATE_AVAILABLE.load(Ordering::SeqCst));
         if let Some(config) = crate::bridge::CONFIG.get() {
             self.as_mut().set_snapshot_delay(config.snapshot_delay_ms);
             if let Some(dir) = &config.snapshot_dir {
@@ -577,6 +647,7 @@ impl qobject::ToolbarBridge {
         self.as_mut().refresh_theme();
         self.as_mut().refresh_symbol_mode(); // the setting files may have been changed elsewhere (settings panel, by hand): reread once each time the frontend resends its state
         self.as_mut().refresh_voice_suffix();
+        self.as_mut().refresh_translate();
         self.as_mut().set_active(toolbar.active);
     }
 
@@ -598,6 +669,28 @@ impl qobject::ToolbarBridge {
         if *self.voice_suffix() != on {
             self.as_mut().set_voice_suffix(on);
         }
+    }
+
+    /// Rereads the translation direction (`voice-translate`, which the settings page or a hand edit may have changed) and the one a click would choose; writes a property only if it changed.
+    fn refresh_translate(mut self: Pin<&mut Self>) {
+        let base = settings::config_dir();
+        let current = load_translate(base.as_deref());
+        let label = if current == translation::OFF { String::new() } else { direction_label(&current) };
+        let next = next_translate(base.as_deref());
+        let next_label = if next == translation::OFF { String::new() } else { direction_label(&next) };
+        if String::from(self.translate_label()) != label {
+            self.as_mut().set_translate_label(QString::from(label.as_str()));
+        }
+        if String::from(self.translate_next()) != next_label {
+            self.as_mut().set_translate_next(QString::from(next_label.as_str()));
+        }
+    }
+
+    pub fn cycle_translate(mut self: Pin<&mut Self>) {
+        if let Err(e) = cycle_translate(settings::config_dir().as_deref()) {
+            eprintln!("pinshuo-ui: could not write the voice translation setting: {e}");
+        }
+        self.as_mut().refresh_translate();
     }
 
     pub fn toggle_voice_suffix(mut self: Pin<&mut Self>) {
@@ -741,6 +834,18 @@ pub fn apply(toolbar: Toolbar) {
     *LATEST.lock().unwrap() = Some(toolbar.clone());
     let Some(handle) = HANDLE.get() else { return };
     let _ = handle.lock().unwrap().queue(move |mut obj| obj.as_mut().apply_toolbar(&toolbar));
+}
+
+/// The overview the frontend sent: shows or hides the translation button. Callable from any thread.
+pub fn apply_overview(overview: &pinshuo_proto::ui::ServiceOverview) {
+    let Some(available) = translate_available(overview) else { return };
+    TRANSLATE_AVAILABLE.store(available, Ordering::SeqCst);
+    let Some(handle) = HANDLE.get() else { return };
+    let _ = handle.lock().unwrap().queue(move |mut obj| {
+        if *obj.translate_available() != available {
+            obj.as_mut().set_translate_available(available);
+        }
+    });
 }
 
 pub fn set_enabled(on: bool) {
@@ -1105,6 +1210,71 @@ mod tests {
         l.drag_end(&[a(), b()]);
         assert!(l.take_fx().is_empty());
         assert!(!pos_path(&d).exists());
+    }
+
+    // ---- the translation button ----
+    #[test]
+    fn the_translation_button_cycles_off_then_the_list_and_writes_the_persistent_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let base = Some(d.path());
+        assert_eq!(load_translate(base), "off", "off by default");
+        assert_eq!(next_translate(base), "zh-en");
+        assert_eq!(cycle_translate(base).unwrap(), "zh-en");
+        assert_eq!(std::fs::read_to_string(d.path().join("voice-translate")).unwrap(), "zh-en\n", "the persistent setting, not a runtime override");
+        assert_eq!(load_translate(base), "zh-en");
+        assert_eq!(cycle_translate(base).unwrap(), "en-zh");
+        assert_eq!(next_translate(base), "off", "after the last direction the cycle wraps to off");
+        assert_eq!(cycle_translate(base).unwrap(), "off");
+        assert_eq!(load_translate(base), "off");
+    }
+
+    #[test]
+    fn the_cycle_follows_the_list_in_its_order_and_a_direction_that_left_it_counts_as_off() {
+        let d = tempfile::tempdir().unwrap();
+        let base = Some(d.path());
+        std::fs::write(d.path().join("voice-translate-directions"), "en-zh,zh-en\n").unwrap();
+        assert_eq!(cycle_translate(base).unwrap(), "en-zh");
+        assert_eq!(cycle_translate(base).unwrap(), "zh-en");
+        std::fs::write(d.path().join("voice-translate-directions"), "en-zh\n").unwrap();
+        assert_eq!(load_translate(base), "off", "zh-en was cut out of the list");
+        assert_eq!(cycle_translate(base).unwrap(), "en-zh", "from a choice that is not in the list the click goes to the first entry");
+    }
+
+    #[test]
+    fn a_list_with_one_direction_is_a_plain_switch() {
+        let d = tempfile::tempdir().unwrap();
+        let base = Some(d.path());
+        std::fs::write(d.path().join("voice-translate-directions"), "zh-en\n").unwrap();
+        assert_eq!(cycle_translate(base).unwrap(), "zh-en");
+        assert_eq!(cycle_translate(base).unwrap(), "off");
+        assert_eq!(cycle_translate(base).unwrap(), "zh-en");
+    }
+
+    #[test]
+    fn with_no_config_directory_nothing_is_written() {
+        assert!(cycle_translate(None).is_err());
+        assert_eq!(load_translate(None), "off");
+        assert_eq!(next_translate(None), "off");
+    }
+
+    #[test]
+    fn the_labels_are_short_and_an_unknown_code_is_shown_as_it_is() {
+        assert_eq!(direction_label("zh-en"), "中→英");
+        assert_eq!(direction_label("en-zh"), "英→中");
+        assert_eq!(direction_label("fr-en"), "fr→英");
+    }
+
+    #[test]
+    fn the_button_follows_the_gateway_and_does_not_flicker_when_the_link_is_down() {
+        use pinshuo_proto::client::LifecycleHooksStatus;
+        use pinshuo_proto::ui::{GatewayLink, ServiceOverview};
+        let hooks = |configured| Some(LifecycleHooksStatus { voice_translate_configured: configured, ..Default::default() });
+        let overview = |link: GatewayLink, lifecycle_hooks| ServiceOverview { gateway: link as i32, lifecycle_hooks, ..Default::default() };
+        assert_eq!(translate_available(&overview(GatewayLink::Connected, hooks(true))), Some(true));
+        assert_eq!(translate_available(&overview(GatewayLink::Connected, hooks(false))), Some(false), "the hook is not configured: no button");
+        assert_eq!(translate_available(&overview(GatewayLink::Connected, None)), Some(false), "an older Gateway has no such hook");
+        assert_eq!(translate_available(&overview(GatewayLink::Unreachable, hooks(true))), None, "no answer while the link is down");
+        assert_eq!(translate_available(&overview(GatewayLink::Unspecified, None)), None);
     }
 
     // ---- switches and badge ----

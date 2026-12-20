@@ -503,6 +503,7 @@ impl Sink for QtSink {
 
     fn apply_overview(&self, session: u64, overview: pinshuo_proto::ui::ServiceOverview) {
         crate::settings_panel::apply_overview(&overview); // the settings panel's engine switches follow the Gateway's speech backend
+        crate::toolbar::apply_overview(&overview); // the translation button is shown when the Gateway has translation configured
         crate::tray::apply(session, overview);
     }
 
