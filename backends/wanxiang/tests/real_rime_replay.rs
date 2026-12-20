@@ -74,6 +74,7 @@ fn reset_and_replay_follow_the_segment_contract() {
         max_candidates: 100,
         log_level: 2,
         full_check: true,
+        canary: None,
     })
     .expect("librime should start and select scheme mini");
     let engine = Engine::new(EngineConfig::default());

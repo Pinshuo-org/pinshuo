@@ -38,6 +38,11 @@ pub trait Ime: Send + Sync {
     fn select(&self, id: u64, index: usize) -> bool;
     /// Clears the composition without committing.
     fn clear(&self, id: u64);
+    /// The raw keys of the composition as the engine holds them (what was typed, not the expanded pinyin). Keys that a partial selection has already used are still in it.
+    /// `None` when the engine does not expose them; keystroke replay (see `engine::ReplayMode`) then cannot be used.
+    fn raw_input(&self, _id: u64) -> Option<String> {
+        None
+    }
     /// Information about the IME software itself (version, data version), written into the capability declaration's `software.pinshuo.dev/*`. Fields that cannot be obtained are left empty.
     fn software_info(&self) -> crate::software::SoftwareInfo {
         crate::software::SoftwareInfo::default()

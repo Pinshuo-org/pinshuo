@@ -92,6 +92,7 @@ fn real_librime_follows_the_protocol() {
         max_candidates: 100,
         log_level: 2,
         full_check: true,
+        canary: None,
     })
     .expect("librime should start and select scheme mini");
 

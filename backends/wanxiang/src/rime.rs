@@ -27,6 +27,21 @@ pub struct RimeOptions {
     pub log_level: i32,
     /// Full check at deploy time (recompile all schemes), rather than recompiling only when the configuration has changed.
     pub full_check: bool,
+    /// Built-in check of the scheme before the engine counts as ready. `None`: the scheme is not checked.
+    pub canary: Option<Canary>,
+}
+
+/// A synthetic composition that the scheme must turn into an expected candidate before the engine counts as ready.
+///
+/// librime does not report a scheme that was built with errors: deploy and select still return success, and the errors (for example a missing
+/// `punctuator` in `default.yaml`) go only to standard error. The check is the one thing the backend can see from its side. The text is a fixed
+/// example word, not user input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Canary {
+    /// Keys to type, such as `nihao` for full pinyin or `nihc` for flypy.
+    pub keys: &'static str,
+    /// Candidate that must appear on the first page.
+    pub text: &'static str,
 }
 
 #[derive(Debug)]
@@ -41,6 +56,8 @@ pub enum RimeStartError {
     Init,
     /// Cannot select the scheme (deployment did not succeed, or the scheme identifier is wrong).
     Schema(String),
+    /// The scheme can be selected, but its built-in check failed: it was built with errors or has no usable dictionary.
+    Canary,
 }
 
 impl fmt::Display for RimeStartError {
@@ -55,6 +72,10 @@ impl fmt::Display for RimeStartError {
             RimeStartError::Schema(id) => {
                 write!(f, "cannot select scheme {id} (deployment may have failed, or the scheme identifier is wrong)")
             }
+            RimeStartError::Canary => write!(
+                f,
+                "the scheme was selected but its built-in check failed: it may have been built with errors (see librime's errors in the log)"
+            ),
         }
     }
 }
@@ -68,7 +89,8 @@ mod real {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, MutexGuard};
 
-    use super::{RimeOptions, RimeStartError};
+    use super::{Canary, RimeOptions, RimeStartError};
+    use crate::engine::DEFAULT_PAGE_SIZE;
     use crate::ime::{Ime, ImeContext};
 
     // ---- librime's C structs (`rime_api.h`, the librime 1.x non-stdbool variant) ----
@@ -179,8 +201,11 @@ mod real {
         // get_schema_list、free_schema_list、get_current_schema
         _status_and_options: [Unused; 9],
         select_schema: unsafe extern "C" fn(SessionId, *const c_char) -> Bool,
-        // From schema_open through the get_item/list family, get_input and get_caret_pos (config, module and directory functions)
-        _config_and_misc: [Unused; 36],
+        // From schema_open through the get_item/list family (config, module and directory functions)
+        _config_and_misc: [Unused; 34],
+        /// Raw input: every key of the composition. A partial selection does not remove the keys it used (checked on librime 1.16).
+        get_input: unsafe extern "C" fn(SessionId) -> *const c_char,
+        _get_caret_pos: Unused,
         select_candidate: unsafe extern "C" fn(SessionId, usize) -> Bool,
         // get_version、set_caret_pos、select_candidate_on_current_page
         get_version: Option<unsafe extern "C" fn() -> *const c_char>,
@@ -283,13 +308,32 @@ mod real {
                 lock: Mutex::new(()),
             };
             // Create a trial session and destroy it: if deployment failed, the scheme cannot be selected here, so the failure is caught at startup.
+            // Then the built-in check (see `Canary`): a scheme built with errors selects fine and is only caught by what it produces.
             match ime.create_session() {
                 Some(id) => {
+                    let passed = options.canary.as_ref().is_none_or(|canary| ime.passes_canary(id, canary));
                     ime.destroy_session(id);
-                    Ok(ime)
+                    if passed {
+                        Ok(ime)
+                    } else {
+                        Err(RimeStartError::Canary)
+                    }
                 }
                 None => Err(RimeStartError::Schema(options.schema.clone())),
             }
+        }
+
+        /// Types the canary keys into the session and checks that its text is on the first page. The composition is cleared afterwards.
+        fn passes_canary(&self, id: u64, canary: &Canary) -> bool {
+            for ch in canary.keys.chars() {
+                self.process_key(id, ch as u32, 0);
+            }
+            let _ = self.take_commit(id);
+            let passed = self
+                .context(id)
+                .is_some_and(|ctx| ctx.composing && ctx.candidates.iter().take(DEFAULT_PAGE_SIZE as usize).any(|t| t == canary.text));
+            self.clear(id);
+            passed
         }
 
         fn guard(&self) -> MutexGuard<'_, ()> {
@@ -452,6 +496,12 @@ mod real {
             // SAFETY: plain value arguments.
             unsafe { (self.api.clear_composition)(id as SessionId) };
         }
+
+        fn raw_input(&self, id: u64) -> Option<String> {
+            let _g = self.guard();
+            // SAFETY: plain value argument. librime returns its own buffer (null when the session does not exist); it is copied before the lock is released.
+            unsafe { copy_string((self.api.get_input)(id as SessionId)) }
+        }
     }
 
     impl Drop for RimeIme {
@@ -504,6 +554,7 @@ mod real {
             assert_eq!(offset_of!(RimeApi, get_context), 192);
             assert_eq!(offset_of!(RimeApi, free_context), 200);
             assert_eq!(offset_of!(RimeApi, select_schema), 280);
+            assert_eq!(offset_of!(RimeApi, get_input), 560);
             assert_eq!(offset_of!(RimeApi, select_candidate), 576);
             assert_eq!(offset_of!(RimeApi, candidate_list_begin), 608);
             assert_eq!(offset_of!(RimeApi, candidate_list_next), 616);

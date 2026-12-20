@@ -3,7 +3,7 @@
 The Pinshuo Wanxiang pinyin backend. It drives the Wanxiang pinyin scheme (`rime_wanxiang`) with `librime`, declares only pinyin capability (`feature.pinshuo.dev/pinyin`), and does not declare exclusivity (no `feature.pinshuo.dev/exclusive`): several sessions can compose at the same time. Voice and the `SetVocabulary` RPC always return `UNIMPLEMENTED`.
 
 - External: serves the gRPC service `pinshuo.engine.v1.EngineService` defined in `protocol/engine/engine.proto`.
-- Internal: calls the librime C API directly from Rust (the function table returned by `rime_get_api()`, `src/rime.rs`), with no C code (decision 0017). The protocol layer (`src/engine.rs`) turns a partial selection into "commit on the spot, then clear and replay the remaining pinyin", and replaces the syllable spaces in the preedit with apostrophes (`'`), matching the Gateway's multi-pinyin replay convention (decision 0010).
+- Internal: calls the librime C API directly from Rust (the function table returned by `rime_get_api()`, `src/rime.rs`), with no C code (decision 0017). The protocol layer (`src/engine.rs`) turns a partial selection into "commit on the spot, then clear and replay the remaining pinyin", and replaces the syllable spaces in the preedit with apostrophes (`'`), matching the Gateway's multi-pinyin replay convention (decision 0010). How the remainder is replayed depends on the scheme; see "Partial selection and readiness" below.
 
 ## What the automatic tests cover and what they do not
 
@@ -11,7 +11,7 @@ The Pinshuo Wanxiang pinyin backend. It drives the Wanxiang pinyin scheme (`rime
 
 - Building and degrading without `librime-devel` on the host: when `build.rs` cannot find `rime_api.h`, it does not link librime, builds with a placeholder, and after startup health reports `DependencyMissing`.
 - Protocol-layer unit tests (`src/engine.rs`, `src/keymap.rs`) and gRPC contract tests (`tests/contract.rs`, using the deterministic test double `MockIme`): capability declaration, health state transitions, key mapping, full-table candidates, snapshot increment and invalidation, partial selection committing on the spot, Enter committing raw pinyin, Esc/backspace cancellation, independent sessions, eviction of idle sessions (limit 32), business error codes, and `UNIMPLEMENTED` for voice and vocabulary.
-- Real `librime` integration tests (`tests/real_rime.rs`, `tests/real_rime_cap.rs`, using the minimal scheme `tests/data/mini.schema.yaml` in the Fedora 45 container): deployment, typing, the full table and the `max_candidates` limit, partial selection splitting into a commit plus replay of the remaining pinyin, backspace, Enter, Esc, session independence and reset.
+- Real `librime` integration tests (`tests/real_rime.rs`, `tests/real_rime_cap.rs`, `tests/real_rime_replay.rs`, using the minimal scheme `tests/data/mini.schema.yaml` in the Fedora 45 container; `tests/real_rime_double.rs` uses the double-pinyin fixture `tests/data-double/`; `tests/real_rime_canary.rs` checks that a scheme that fails to build is not reported ready, using `tests/data-double-broken/`): deployment, typing, the full table and the `max_candidates` limit, partial selection splitting into a commit plus replay of the remaining pinyin, backspace, Enter, Esc, session independence and reset.
 - Container build and orchestration entry points: `Containerfile` builds `pinshuo-backend-wanxiang:local`, and `deploy/pinshuo.sh` startup with the check that skips when data is missing.
 
 **Not covered** (requires real Wanxiang data supplied by the user):
@@ -107,6 +107,22 @@ The container's default entry point is `pinshuo-backend-wanxiang`; the main comm
 | `--auto-phrase` | image `false`, binary `true` | Whether to keep Wanxiang's silent phrase-creation filter; environment variable `PINSHUO_WANXIANG_AUTO_PHRASE`, command line takes precedence |
 
 Exit codes: `0` normal exit; `1` startup or run failure; `2` invalid argument or value (not started).
+
+## Partial selection and readiness
+
+**Partial selection.** When a candidate covers only the start of the composition, the chosen text is committed and the rest is rebuilt. Two modes, chosen from the scheme name (`ReplayMode::for_schema` in `src/engine.rs`):
+
+- **Letters** (full pinyin, every scheme whose name does not start with `double_pinyin`): the remainder is the expanded preedit with the apostrophes removed, and each letter is typed again. Full pinyin spells one syllable as its letters, so the letters are the keys.
+- **Keystrokes** (`double_pinyin_*`): the expanded preedit is not the keys (`ni hao ma` is typed as `nihcma`; `aa` shows as `a`). librime keeps the raw input (`get_input`) after a partial selection, including the keys the chosen text used. The backend finds the prefix of the raw input whose expanded letters equal the letters the selection consumed (the letters before, minus the remainder), and tries each such prefix in order. For each, it clears the composition, types the keys after the prefix, and accepts the first whose preedit equals the remainder. If none does, the remainder is dropped, the chosen text stays committed, and the backend logs a fixed message (no user text).
+
+**Readiness.** librime does not report a failed scheme build through the calls the backend makes: `deploy_schema` and `select_schema` return success, and the error appears only in librime's log (for example a missing `punctuator` dependency). The backend therefore runs a built-in check before it reports ready. A table in `src/main.rs` (`canary_for`) gives each known schema one composition to type and the text it must offer in its first candidate page:
+
+| Schema | Keys | Must offer |
+| --- | --- | --- |
+| `wanxiang`, `rime_ice` | `nihao` | `你好` |
+| `double_pinyin_flypy` | `nihc` | `你好` |
+
+The check runs in a throwaway session. If it fails, startup returns an error (`RimeStartError::Canary`) and health is Failed. A schema without an entry in the table is not checked; its log line says "not verified". The success log line is `Wanxiang engine ready (scheme check passed)`.
 
 ## Connecting to the Gateway and orchestration
 

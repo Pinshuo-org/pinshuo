@@ -58,6 +58,27 @@ impl From<Rejection> for EngineError {
     }
 }
 
+/// How the composition that is left after a partial selection is rebuilt (see `pinyin_select`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplayMode {
+    /// The keys are letters (full pinyin): the remaining pinyin is typed again, letter by letter. This is the behaviour before double pinyin was added.
+    #[default]
+    Letters,
+    /// The keys are not letters (double pinyin): the remaining keys are typed again from librime's raw input, after the keys the chosen text used.
+    Keystrokes,
+}
+
+impl ReplayMode {
+    /// Double-pinyin schemes are named `double_pinyin*` in Rime's data (for example `double_pinyin_flypy`). Every other scheme types its letters.
+    pub fn for_schema(schema: &str) -> Self {
+        if schema.starts_with("double_pinyin") {
+            Self::Keystrokes
+        } else {
+            Self::Letters
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     /// Maximum number of pages to read deep (decision 0018); 0 means the deep-read capability is not declared, and keys return all candidates.
@@ -67,6 +88,8 @@ pub struct EngineConfig {
     pub engine_id: String,
     /// Pinyin priority, written into the capability declaration as `param.pinshuo.dev/pinyin-priority`; lower numbers come first (decision 0029).
     pub pinyin_priority: u32,
+    /// How the remainder of a partial selection is rebuilt. Set from the scheme with `ReplayMode::for_schema`.
+    pub replay: ReplayMode,
 }
 
 impl Default for EngineConfig {
@@ -75,6 +98,7 @@ impl Default for EngineConfig {
             candidate_depth_pages: 0,
             engine_id: "wanxiang".to_string(),
             pinyin_priority: DEFAULT_PINYIN_PRIORITY,
+            replay: ReplayMode::Letters,
         }
     }
 }
@@ -292,9 +316,20 @@ impl Engine {
         if commit.is_none() {
             if let Some(ctx) = context.as_ref().filter(|c| c.sel_start > 0) {
                 let (confirmed, rest) = split_confirmed(ctx);
-                ime.clear(sess.ime_id);
-                for ch in rest.chars() {
-                    ime.process_key(sess.ime_id, ch as u32, 0);
+                match self.config.replay {
+                    ReplayMode::Letters => {
+                        ime.clear(sess.ime_id);
+                        for ch in rest.chars() {
+                            ime.process_key(sess.ime_id, ch as u32, 0);
+                        }
+                    }
+                    ReplayMode::Keystrokes => {
+                        if !replay_keystrokes(ime.as_ref(), sess.ime_id, &sess.preedit, &rest) {
+                            // The remainder cannot be rebuilt: it is dropped, and the chosen text is still committed. Fixed text only, no user input.
+                            ime.clear(sess.ime_id);
+                            eprintln!("pinshuo-backend-wanxiang: the pinyin left after a partial selection could not be rebuilt from the keys; it was dropped");
+                        }
+                    }
                 }
                 // Replay should not produce a commit; if it does, discard it so it is not mistaken for this call's result next time.
                 let _ = ime.take_commit(sess.ime_id);
@@ -507,6 +542,73 @@ fn split_confirmed(ctx: &ImeContext) -> (String, String) {
     (confirmed.to_string(), rest)
 }
 
+/// Rebuilds the composition after a partial selection in keystroke mode (double pinyin). Returns `true` only when the rebuilt composition shows exactly `rest`.
+///
+/// `before` is the expanded preedit from before the selection, and `rest` the expanded remainder librime shows now. librime keeps every key in its raw input,
+/// including the keys the chosen text used, so the chosen text is a prefix of the raw input whose letters are the letters the selection consumed
+/// (`before` minus `rest`). One syllable can be typed in more than one way (flypy `aa` and `a` both show `a`), so a shorter prefix can show the same letters
+/// and still be the wrong cut: every such prefix is tried, and the first one whose remaining keys rebuild exactly `rest` is used. When none does, `false`
+/// is returned and the caller drops the composition (`pinyin_select` clears it).
+fn replay_keystrokes(ime: &dyn Ime, id: u64, before: &str, rest: &str) -> bool {
+    let (Some(raw), Some(consumed)) = (ime.raw_input(id), consumed_letters(before, rest)) else {
+        return false;
+    };
+    let keys: Vec<char> = raw.chars().collect();
+    // The cuts: each prefix of the raw keys whose letters are exactly the consumed letters.
+    let mut cuts = Vec::new();
+    ime.clear(id);
+    for (n, &ch) in keys.iter().enumerate() {
+        let (code, mask) = raw_key(ch);
+        ime.process_key(id, code, mask);
+        if ime.context(id).is_some_and(|ctx| letters(&ctx.preedit) == consumed) {
+            cuts.push(n + 1);
+        }
+    }
+    ime.clear(id);
+    let _ = ime.take_commit(id);
+    for cut in cuts {
+        // The chosen text used the keys before `cut`; the keys after it are typed into a clean composition, which must show exactly `rest`.
+        ime.clear(id);
+        for &ch in &keys[cut..] {
+            let (code, mask) = raw_key(ch);
+            ime.process_key(id, code, mask);
+        }
+        let _ = ime.take_commit(id);
+        if ime.context(id).is_some_and(|ctx| ctx.composing && letters(&ctx.preedit) == letters(rest)) {
+            return true;
+        }
+    }
+    ime.clear(id);
+    false
+}
+
+/// The letters the chosen text consumed: the letters before the selection, without the remainder that is left. `None` when the remainder is empty or not at the end.
+fn consumed_letters(before: &str, rest: &str) -> Option<String> {
+    let (before, rest) = (letters(before), letters(rest));
+    if rest.is_empty() {
+        return None;
+    }
+    let head = before.strip_suffix(rest.as_str())?;
+    (!head.is_empty()).then(|| head.to_string())
+}
+
+/// The lowercase letters of a preedit; apostrophes and the spaces between syllables are dropped.
+fn letters(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The librime key for one character of raw input. A capital is Shift plus the capital, the same as `keymap::rime_key` sends it when it is typed.
+fn raw_key(ch: char) -> (u32, u32) {
+    if ch.is_ascii_uppercase() {
+        (ch as u32, keymap::MASK_SHIFT)
+    } else {
+        (ch as u32, 0)
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nothing panics while the lock is held; if it is poisoned, still take the state so one panic does not take down the whole backend.
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -614,5 +716,127 @@ mod tests {
         let result = engine.composing_result(&mut sess, ctx("ni hao ma", 0), 5);
         assert_eq!(result.preedit, "ni'hao'ma");
         assert_eq!(result.cursor, 9, "the byte count is unchanged before and after the replacement, so the cursor is unchanged");
+    }
+
+    #[test]
+    fn consumed_letters_is_the_part_of_the_preedit_before_the_remainder() {
+        assert_eq!(consumed_letters("ni hao ma", "ma").as_deref(), Some("nihao"));
+        assert_eq!(consumed_letters("你好ma", "ma"), None, "a preedit that already holds chosen text is not the input");
+        assert_eq!(consumed_letters("nihao", ""), None, "an empty remainder is not a partial selection");
+        assert_eq!(consumed_letters("nihao", "xi"), None, "the remainder must be the end of the preedit");
+        assert_eq!(consumed_letters("ni'hao", "hao"), Some("ni".to_string()), "apostrophes separate syllables and are not letters");
+    }
+
+    #[test]
+    fn raw_keys_send_capitals_with_shift_as_keymap_does() {
+        assert_eq!(raw_key('n'), ('n' as u32, 0));
+        assert_eq!(raw_key('\''), (0x27, 0));
+        assert_eq!(raw_key('N'), ('N' as u32, keymap::MASK_SHIFT));
+    }
+
+    #[test]
+    fn replay_mode_follows_the_scheme_name() {
+        assert_eq!(ReplayMode::for_schema("double_pinyin_flypy"), ReplayMode::Keystrokes);
+        assert_eq!(ReplayMode::for_schema("wanxiang"), ReplayMode::Letters);
+        assert_eq!(ReplayMode::for_schema("rime_ice"), ReplayMode::Letters);
+        assert_eq!(ReplayMode::for_schema("mini"), ReplayMode::Letters);
+        assert_eq!(EngineConfig::default().replay, ReplayMode::Letters);
+    }
+
+    /// Types `letters`, selects the candidate `你好` (a partial selection: `ma` is left) and returns the result.
+    fn partial_select_in_mode(replay: ReplayMode) -> PinyinResult {
+        let engine = Engine::new(EngineConfig { replay, ..EngineConfig::default() });
+        engine.attach(Arc::new(crate::mock::MockIme::new()));
+        let mut last = None;
+        for c in "nihaoma".chars() {
+            // Virtual-key codes: letters are the capitals (0x41 to 0x5A), as the frontends send them.
+            let key = KeyEvent { virtual_key: c.to_ascii_uppercase() as u32, modifiers: None };
+            last = Some(engine.pinyin_key("s", Some(&key), 0).expect("key"));
+        }
+        let typed = last.expect("typed");
+        let candidates = typed.candidates.expect("candidates");
+        let index = candidates.texts.iter().position(|t| t == "你好").expect("你好 is a candidate") as u32;
+        engine
+            .pinyin_select("s", candidates.snapshot, index, SelectKey::Digit as i32)
+            .expect("partial selection")
+    }
+
+    /// A stand-in for flypy's double-letter syllable: the keys `aa` show as one `a`, so the single key `a` shows the same letters.
+    /// The letters before a cut can match in more than one place, which is what the keystroke replay has to get right.
+    struct AliasIme {
+        keys: Mutex<String>,
+    }
+
+    impl AliasIme {
+        fn shown(keys: &str) -> String {
+            let mut out = String::new();
+            let mut chars = keys.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == 'a' && chars.peek() == Some(&'a') {
+                    chars.next();
+                }
+                out.push(c);
+            }
+            out
+        }
+    }
+
+    impl crate::ime::Ime for AliasIme {
+        fn create_session(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn destroy_session(&self, _id: u64) {}
+        fn process_key(&self, _id: u64, keycode: u32, _mask: u32) -> bool {
+            let c = char::from_u32(keycode).unwrap_or('?').to_ascii_lowercase();
+            self.keys.lock().unwrap().push(c);
+            true
+        }
+        fn take_commit(&self, _id: u64) -> Option<String> {
+            None
+        }
+        fn context(&self, _id: u64) -> Option<ImeContext> {
+            let keys = self.keys.lock().unwrap().clone();
+            Some(ImeContext { preedit: Self::shown(&keys), composing: !keys.is_empty(), ..ImeContext::default() })
+        }
+        fn select(&self, _id: u64, _index: usize) -> bool {
+            false
+        }
+        fn clear(&self, _id: u64) {
+            self.keys.lock().unwrap().clear();
+        }
+        fn raw_input(&self, _id: u64) -> Option<String> {
+            Some(self.keys.lock().unwrap().clone())
+        }
+    }
+
+    #[test]
+    fn keystroke_replay_skips_a_cut_that_shows_the_right_letters_but_leaves_the_wrong_remainder() {
+        // Typed "aayi" (shown "ayi"); the chosen text used "aa" (shown "a"), so "yi" is left.
+        // The single key "a" also shows "a", but typing "ayi" after it shows "ayi", not "yi": the replay must move on to the next cut.
+        let ime = AliasIme { keys: Mutex::new("aayi".to_string()) };
+        assert!(replay_keystrokes(&ime, 1, "ayi", "yi"));
+        let after = ime.context(1).expect("context");
+        assert_eq!(after.preedit, "yi");
+        assert!(after.composing);
+    }
+
+    #[test]
+    fn keystroke_replay_reports_failure_when_no_cut_rebuilds_the_remainder() {
+        let ime = AliasIme { keys: Mutex::new("aayi".to_string()) };
+        // "ayi" minus "zz" is not a suffix, so there is no consumed part to cut at; the caller drops the composition.
+        assert!(!replay_keystrokes(&ime, 1, "ayi", "zz"));
+    }
+
+    #[test]
+    fn keystroke_replay_leaves_the_same_remainder_as_letter_replay_when_keys_are_letters() {
+        let by_letters = partial_select_in_mode(ReplayMode::Letters);
+        let by_keys = partial_select_in_mode(ReplayMode::Keystrokes);
+        assert_eq!(by_keys.commit_text, "你好");
+        assert_eq!(by_keys.commit_text, by_letters.commit_text);
+        assert_eq!(by_keys.preedit, "ma");
+        assert_eq!(by_keys.preedit, by_letters.preedit);
+        let texts = |r: &PinyinResult| r.candidates.as_ref().expect("candidates").texts.clone();
+        assert_eq!(texts(&by_keys), ["吗", "马", "码", "妈"]);
+        assert_eq!(texts(&by_keys), texts(&by_letters));
     }
 }

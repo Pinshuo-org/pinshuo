@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use pinshuo_backend_wanxiang::engine::{Engine, EngineConfig, Health, DEFAULT_PINYIN_PRIORITY};
-use pinshuo_backend_wanxiang::rime::{RimeIme, RimeOptions, RimeStartError};
+use pinshuo_backend_wanxiang::engine::{Engine, EngineConfig, Health, ReplayMode, DEFAULT_PINYIN_PRIORITY};
+use pinshuo_backend_wanxiang::rime::{Canary, RimeIme, RimeOptions, RimeStartError};
 use pinshuo_backend_wanxiang::{start, ListenAddr};
 
 mod auto_phrase;
@@ -112,7 +112,18 @@ impl Cli {
             max_candidates: self.max_candidates,
             log_level: self.rime_log_level,
             full_check: self.full_check,
+            canary: canary_for(&self.schema),
         }
+    }
+}
+
+/// The built-in check of each scheme this backend knows (see `Canary`). A scheme that is not listed is not checked, and the log says so.
+/// The full-pinyin ids are the ones Wanxiang and Rime Ice use; `nihao` gives `你好` on both. Flypy's `nihc` is the same word in double keys.
+fn canary_for(schema: &str) -> Option<Canary> {
+    match schema {
+        "wanxiang" | "rime_ice" => Some(Canary { keys: "nihao", text: "你好" }),
+        "double_pinyin_flypy" => Some(Canary { keys: "nihc", text: "你好" }),
+        _ => None,
     }
 }
 
@@ -145,7 +156,15 @@ fn bring_up(engine: &Engine, options: &RimeOptions, auto_phrase: bool) {
     match RimeIme::start(options) {
         Ok(ime) => {
             engine.attach(Arc::new(ime));
-            eprintln!("pinshuo-backend-wanxiang: Wanxiang engine ready");
+            // Ready means the scheme passed its check (when it has one); a scheme without a check is reported as unchecked, not as verified.
+            if options.canary.is_some() {
+                eprintln!("pinshuo-backend-wanxiang: Wanxiang engine ready (scheme check passed)");
+            } else {
+                eprintln!(
+                    "pinshuo-backend-wanxiang: Wanxiang engine ready (scheme {} has no built-in check, so it is not verified)",
+                    options.schema
+                );
+            }
         }
         Err(e @ RimeStartError::NotCompiledIn) => {
             eprintln!("pinshuo-backend-wanxiang: {e}");
@@ -170,6 +189,7 @@ async fn main() -> ExitCode {
         engine_id: cli.engine_id.clone(),
         candidate_depth_pages: cli.depth_pages,
         pinyin_priority: cli.pinyin_priority,
+        replay: ReplayMode::for_schema(&cli.schema),
     }));
     let mut server = match start(cli.listen.clone(), engine.clone()).await {
         Ok(server) => server,
@@ -213,6 +233,24 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_schemas_are_checked_and_double_pinyin_replays_keystrokes() {
+        assert_eq!(canary_for("double_pinyin_flypy").map(|c| c.text), Some("你好"));
+        assert!(canary_for("wanxiang").is_some());
+        assert_eq!(canary_for("mini"), None, "a scheme without a built-in check is not claimed as verified");
+
+        let cli = Cli::try_parse_from([
+            "pinshuo-backend-wanxiang",
+            "--listen",
+            "unix:/tmp/test.sock",
+            "--schema",
+            "double_pinyin_flypy",
+        ])
+        .unwrap();
+        assert_eq!(cli.rime_options().canary.map(|c| c.keys), Some("nihc"));
+        assert_eq!(ReplayMode::for_schema(&cli.schema), ReplayMode::Keystrokes);
+    }
 
     #[test]
     fn auto_phrase_accepts_explicit_boolean_values() {

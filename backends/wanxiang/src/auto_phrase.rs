@@ -162,6 +162,7 @@ mod tests {
             max_candidates: 100,
             log_level: 2,
             full_check: false,
+            canary: None,
         }
     }
 

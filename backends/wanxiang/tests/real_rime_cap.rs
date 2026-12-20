@@ -25,6 +25,7 @@ fn candidate_count_is_capped() {
         max_candidates: 2,
         log_level: 2,
         full_check: true,
+        canary: None,
     })
     .expect("librime should start");
     let engine = Engine::new(EngineConfig::default());

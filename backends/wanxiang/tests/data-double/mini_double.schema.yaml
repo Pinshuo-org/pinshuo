@@ -1,0 +1,32 @@
+# A minimal double-pinyin test scheme: the typed code "hc" stands for the syllable "hao" (one code per syllable, as in a double-pinyin scheme).
+# Just enough to test keystroke replay on real librime; it is not Flypy and its dictionary is not Wanxiang data.
+schema:
+  schema_id: mini_double
+  name: 测试双拼
+  version: "0.1"
+
+engine:
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba'
+  delimiter: " '"
+  algebra:
+    # The dictionary spells the syllable hao; the typed code is hc (one code per syllable).
+    - xform/^hao$/hc/
+
+translator:
+  dictionary: mini_double
+  # The preedit shows the syllable, not the typed code.
+  preedit_format:
+    - xform/hc/hao/

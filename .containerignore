@@ -37,3 +37,6 @@ frontends/fcitx5/*
 # Page dependencies and build output of the records center (installed and built inside the container; host copies must not enter the context)
 **/node_modules
 records/web/dist
+
+# Git worktrees of parallel agent sessions (each can hold its own target/)
+.worktrees

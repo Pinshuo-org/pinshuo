@@ -199,4 +199,9 @@ impl Ime for MockIme {
             *s = Session::default();
         }
     }
+
+    /// The mock's letters are its keys, and they keep every letter typed, including those a partial selection consumed (as librime does).
+    fn raw_input(&self, id: u64) -> Option<String> {
+        self.lock().sessions.get(&id).map(|s| s.input.clone())
+    }
 }

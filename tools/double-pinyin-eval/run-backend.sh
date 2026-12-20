@@ -6,10 +6,11 @@
 #
 # start: copies the data source (only the files prepare_data.py selected) into <work dir>/data, writes a
 #        synthetic default.custom.yaml whose schema_list names only the scheme under test (the upstream default.yaml
-#        lists other schemes), starts a container named pinshuo-wt-doublepy-<id> with --network=none and a fresh
-#        user directory, and waits until the backend reports ready. The socket is <work dir>/run/wanxiang.sock.
+#        lists other schemes), starts a container named <PINSHUO_EVAL_NAME>-<id> (default pinshuo-wt-doublepy) with
+#        --network=none and a fresh user directory, and waits until the backend logs "engine ready" (the line
+#        main.rs prints once bring-up succeeds; the scheme check, if any, runs before it). The socket is <work dir>/run/wanxiang.sock.
 #        Keep <work dir> short: a unix socket path is limited to 107 bytes.
-# stop:  removes that container (and nothing else).
+# stop:  removes that container (and nothing else). Use the same PINSHUO_EVAL_NAME as for start.
 #
 # Never point <data source dir> at a Rime or Wanxiang directory in use: librime writes build/ and *.userdb there.
 set -euo pipefail
@@ -23,7 +24,7 @@ case "$which" in
   full)  schema=rime_ice;            engine_id=wanxiang-full ;;
   *) echo "unknown backend $which (flypy or full)" >&2; exit 2 ;;
 esac
-name=pinshuo-wt-doublepy-$which
+name=${PINSHUO_EVAL_NAME:-pinshuo-wt-doublepy}-$which
 
 case "$cmd" in
   stop)
@@ -62,7 +63,7 @@ podman run -d --name "$name" --network=none \
   --user-data-dir /var/lib/pinshuo/wanxiang --auto-phrase false >/dev/null
 
 for _ in $(seq 1 60); do
-  if podman logs "$name" 2>&1 | grep -q "就绪"; then
+  if podman logs "$name" 2>&1 | grep -q "engine ready"; then
     echo "ready: $name ($schema) socket $work/run/wanxiang.sock"
     exit 0
   fi
