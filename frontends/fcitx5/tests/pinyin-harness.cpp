@@ -237,6 +237,55 @@ std::vector<Step> log() {
     }}};
 }
 
+// ---- Image paste, step 1 (ADR 0067) ----
+// PINSHUO_IMAGE_TEST_FILE names a PNG and Ctrl+Alt+I puts it on the clipboard through `wl-copy` and shows a notice through `notify-send`. Here both programs are fakes that record what they were given
+// (main() puts them first in PATH and sets PSIMG_DIR); nothing touches a real clipboard or screen.
+std::string imgFile(const char *name) {
+    std::ifstream in(fs::path(getenv("PSIMG_DIR")) / name, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+std::vector<Step> imageTrigger() {
+    return {{0, [](Ctx &c) {
+                 check(c.keyRaw(fcitx::Key("Control+Alt+i")), "Ctrl+Alt+I is taken by the input method");
+                 check(c.pre().empty() && c.cands().empty(), "it starts no composition");
+                 check(count(c.gwlog(), "PinyinKey") == 0 && count(c.gwlog(), "OpenSession") == 0, "and nothing reached the Gateway (the picture never leaves this machine)");
+             }},
+            {500, [](Ctx &c) {
+                 (void)c;
+                 check(has(imgFile("wl-copy.args"), "--type image/png"), "wl-copy was started to write image/png");
+                 const std::string stdinSeen = imgFile("wl-copy.stdin");
+                 check(stdinSeen.size() == 16 && stdinSeen.compare(1, 3, "PNG") == 0, "and it was fed the picture file itself (16 bytes, PNG signature)");
+                 check(has(imgFile("notify.log"), "按 Ctrl+V"), "the person was told to press Ctrl+V");
+             }}};
+}
+
+std::vector<Step> imageOff() {
+    return {{0, [](Ctx &c) {
+                 check(!c.keyRaw(fcitx::Key("Control+Alt+i")), "with no test picture set the key goes to the application");
+             }},
+            {300, [](Ctx &c) {
+                 (void)c;
+                 check(imgFile("wl-copy.args").empty() && imgFile("notify.log").empty(), "and neither the writer nor the notice ran");
+             }}};
+}
+
+std::vector<Step> imageSensitive() {
+    return {{0, [](Ctx &c) {
+                 c.ic->focusOut();
+                 // Sensitive, not Password: fcitx5 does not hand keys to the input method in a password field at all, which would make this scenario pass without the core's own check.
+                 c.ic->setCapabilityFlags(c.ic->capabilityFlags() | fcitx::CapabilityFlag::Sensitive);
+                 c.ic->focusIn(); // activation reports the field kind to the core
+                 check(!c.keyRaw(fcitx::Key("Control+Alt+i")), "in a sensitive field the key is not taken");
+             }},
+            {300, [](Ctx &c) {
+                 (void)c;
+                 check(imgFile("wl-copy.args").empty() && imgFile("notify.log").empty(), "the writer did not run and no notice was shown");
+             }}};
+}
+
 struct Scenario {
     const char *name;
     std::vector<Step> (*steps)();
@@ -254,6 +303,8 @@ const std::vector<Scenario> kScenarios = {
     {"log", log, Mode::Fake},
     {"context", context, Mode::Fake},             {"context-off", contextOff, Mode::Fake},
     {"context-sensitive", contextSensitive, Mode::Fake},
+    {"image-trigger", imageTrigger, Mode::Fake},  {"image-off", imageOff, Mode::Fake},
+    {"image-sensitive", imageSensitive, Mode::Fake},
 };
 
 } // namespace
@@ -276,6 +327,28 @@ int main(int argc, char **argv) {
     if (scenarioName == "context" || scenarioName == "context-sensitive") setenv("PINSHUO_CONTEXT", "1", 1);
     else unsetenv("PINSHUO_CONTEXT");
     Sandbox box(argv[2], installed);
+    // Image paste scenarios: fake wl-copy and notify-send first in PATH, a 16-byte file with a PNG signature, and a Wayland display name (only its presence matters to the core). Set before fcitx5 starts.
+    unsetenv("PINSHUO_IMAGE_TEST_FILE");
+    if (scenarioName.rfind("image-", 0) == 0) {
+        const fs::path dir = box.dir / "img";
+        fs::create_directories(dir / "bin");
+        for (const char *program : {"wl-copy", "notify-send"}) {
+            const bool writer = std::string(program) == "wl-copy";
+            std::ofstream script(dir / "bin" / program);
+            script << "#!/bin/sh\necho \"$@\" >> \"$PSIMG_DIR/" << (writer ? "wl-copy.args" : "notify.log") << "\"\n";
+            if (writer) script << "cat > \"$PSIMG_DIR/wl-copy.stdin\"\n";
+            script.close();
+            fs::permissions(dir / "bin" / program, fs::perms::owner_all);
+        }
+        for (const char *name : {"wl-copy.args", "wl-copy.stdin", "notify.log"}) std::ofstream(dir / name).close();
+        std::ofstream(dir / "test.png", std::ios::binary).write("\x89PNG\r\n\x1a\n01234567", 16);
+        setenv("PSIMG_DIR", dir.c_str(), 1);
+        setenv("PATH", ((dir / "bin").string() + ":" + getenv("PATH")).c_str(), 1);
+        setenv("WAYLAND_DISPLAY", "pinshuo-test-display", 1);
+        // The core would otherwise ask the real desktop's RemoteDesktop portal for a keyboard grant, which opens a permission dialog on the developer's screen.
+        setenv("PINSHUO_IMAGE_PORTAL", "0", 1);
+        if (scenarioName != "image-off") setenv("PINSHUO_IMAGE_TEST_FILE", (dir / "test.png").c_str(), 1);
+    }
     std::unique_ptr<Gateway> gateway;
     if (scenario->mode == Mode::Fake) {
         gateway = std::make_unique<Gateway>(box.dir);

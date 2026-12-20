@@ -1,11 +1,13 @@
 //! Pinyin for one input context: the core's `PinyinController` plus the shell adapter.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::UiHost;
+use pinshuo_frontend_core::image_paste;
 use pinshuo_frontend_core::input_context;
 use pinshuo_frontend_core::pinyin::{is_symbol_key, PinyinController};
 use pinshuo_frontend_core::session::{SessionTable, WarnFn};
@@ -42,6 +44,8 @@ pub struct Pinyin {
     // Field order is the drop order: the controller is dropped before the adapters it uses.
     controller: PinyinController,
     _host: Rc<ShellHost>,
+    /// Kind of the focused field, a value of `InputFieldKind` (set by `set_context`); the picture trigger refuses a sensitive field (ADR 0067).
+    field_kind: Cell<i32>,
 }
 
 impl Pinyin {
@@ -65,12 +69,16 @@ impl Pinyin {
         Self {
             controller,
             _host: host,
+            field_kind: Cell::new(pb::InputFieldKind::Unspecified as i32),
         }
     }
 
     /// Release events, keys with Ctrl, Alt or Super, and keys with Shift that are not symbols are handed back to the application (consistent with Gateway's UNHANDLED convention, and no request is sent);
     /// everything else is routed to the controller. Shift-only symbols (`!`, `?`, `(`) also go to the controller: the full-width/half-width and Chinese punctuation conversion needs to see them.
     pub fn key(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
+        if self.image_trigger(sym, raw_states, is_release) {
+            return true;
+        }
         if is_segment_jump(sym, raw_states, is_release) {
             // Only useful within a panel-input composition; when the controller is not in such a composition this returns false and the key is handed back to the application.
             return self.controller.key_with_ctrl(sym);
@@ -79,6 +87,25 @@ impl Pinyin {
             return false;
         }
         self.controller.key(sym)
+    }
+
+    /// ADR 0067 step 1: Ctrl+Alt+I puts the picture named by `PINSHUO_IMAGE_TEST_FILE` on the clipboard and shows a notice. Off (returns false, the key goes to the application) when the
+    /// variable is unset, in a sensitive field, and when there is no display to talk to. The writer runs on its own thread; this never waits for it.
+    fn image_trigger(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
+        if !image_paste::is_trigger(sym, raw_states, is_release) {
+            return false;
+        }
+        let Some(path) = image_paste::test_file_from_env() else {
+            return false;
+        };
+        let display = image_paste::display_from_env();
+        if self.field_kind.get() == pb::InputFieldKind::Sensitive as i32
+            || display == image_paste::Display::None
+        {
+            return false;
+        }
+        image_paste::offer_in_background(path, display);
+        true
     }
 
     pub fn pick(&self, row: i32) {
@@ -107,6 +134,7 @@ impl Pinyin {
         cursor_chars: usize,
     ) {
         let kind = pb::InputFieldKind::try_from(kind).unwrap_or(pb::InputFieldKind::Unspecified);
+        self.field_kind.set(kind as i32);
         if !input_context::enabled() {
             self.controller
                 .set_input_context(input_context::kind_only(kind));

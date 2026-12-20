@@ -16,6 +16,8 @@
 //! | `ui_client`、`card_view`、`candidate_ui` | `ui-client.*`、`card-view.*`、`candidate-ui.*` |
 //! | `status_watcher` | `status-watcher.*` |
 //! | `voice`、`voice_view` | `voice-controller.*`、`voice-view.*` |
+//! | `translate_direction` | (new, ADR 0066 step 5) the `voice-translate` setting read on every press, and the hint for a translation that did not happen |
+//! | `image_paste` | (new, ADR 0067 step 1) one picture to the system clipboard plus a "press Ctrl+V" notice; off unless `PINSHUO_IMAGE_TEST_FILE` is set |
 //! | `commit_ledger` | (new, ADR 0062) in-memory record of what was committed per input context; the commit helper every commit site uses |
 
 pub mod address;
@@ -27,11 +29,14 @@ pub mod commit_watch;
 pub mod config_files;
 pub mod connection;
 pub mod host;
+pub mod image_paste;
 pub mod input_context;
 pub mod keys;
 pub mod pinyin;
 pub mod pinyin_engines;
 pub mod pinyin_input;
+#[cfg(target_os = "linux")]
+pub mod portal_paste;
 pub mod segment_input;
 pub mod segment_resolver;
 pub mod segments;
@@ -40,6 +45,7 @@ pub mod speech_engines;
 pub mod status_watcher;
 pub mod syllables;
 pub mod symbol_settings;
+pub mod translate_direction;
 pub mod types;
 pub mod ui_client;
 pub mod voice;
