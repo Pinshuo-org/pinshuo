@@ -191,6 +191,7 @@ fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_
             run_text: run_text.into(),
             picked_in_page: None,
             segments: vec![],
+            thumbnails: vec![],
         }),
         ..Default::default()
     }
@@ -232,6 +233,7 @@ async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
             run_text: "今天你好".into(),
             picked_in_page: None,
             segments: vec![],
+            thumbnails: vec![],
         }),
         ..Default::default()
     }))

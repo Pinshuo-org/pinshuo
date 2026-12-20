@@ -86,6 +86,7 @@ pub fn candidate_page_view(page: &pb::CandidatePage) -> CandidatePageView {
             .collect(),
         preferred: PreferredReason::try_from(page.preferred)
             .unwrap_or(PreferredReason::Unspecified),
+        picture_ids: page.picture_ids.clone(),
     }
 }
 
@@ -93,6 +94,7 @@ fn reply_of(result: &pb::PinyinResult) -> PinyinReply {
     PinyinReply {
         outcome: PinyinOutcome::try_from(result.code).unwrap_or(PinyinOutcome::Unspecified),
         commit_text: result.commit_text.clone(),
+        commit_image: result.commit_image.clone(),
         preedit: result.preedit.clone(),
         cursor: result.cursor,
         has_page: result.page.is_some(),
@@ -190,11 +192,28 @@ impl Client {
         virtual_key: u32,
         context: Option<pb::InputContext>,
     ) -> Result<PinyinReply, CallResult> {
+        self.pinyin_key_event(session_id, virtual_key, false, context)
+    }
+
+    /// A key press with optional Shift modifier and input context (used for picture-prefix triggers like `#`, `@`, `~`; ADR 0067).
+    pub fn pinyin_key_event(
+        &self,
+        session_id: &str,
+        virtual_key: u32,
+        shift: bool,
+        context: Option<pb::InputContext>,
+    ) -> Result<PinyinReply, CallResult> {
+        let modifiers = shift.then_some(pb::Modifiers {
+            shift: true,
+            control: false,
+            alt: false,
+            meta: false,
+        });
         let message = pb::PinyinKeyRequest {
             session_id: session_id.to_string(),
             key: Some(pb::KeyEvent {
                 virtual_key,
-                modifiers: None,
+                modifiers,
             }),
             context,
             // Takes effect on the first key press of each composition; if the setting panel changes the switch, the next composition uses the new one.

@@ -352,8 +352,8 @@ const PROFILE_GROUP_NOTE: &str = "每个方案是一组引擎，同时问它们�
 
 const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一个，改了下一段拼音组合就生效。Gateway 只配了一个后端、或没列出的后端，这里的开关不起作用；连不上 Gateway 时先显示常见的几个。";
 
-/// Note under the first group of the gallery page: what is stored today and what is not yet connected.
-const IMAGES_GROUP_NOTE: &str = "这些设置和下面的图库已经存好，命令行 pinshuo image 改的是同一份；输入时真正出图的那一步（Gateway 匹配、候选卡片）随后接入，在那之前这里的开关不会改变输入的结果。";
+/// Note under the first group of the gallery page.
+const IMAGES_GROUP_NOTE: &str = "这些设置和下面的图库与命令行 pinshuo image 共用同一份；打开后，输入前缀加号码或命中关键词（文字或拼音）时会把图片作为候选，选中后复制到剪贴板并尝试粘贴。";
 const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同一份。拼音写在行尾也认得,但识别时只用词本身。";
 /// Text the vocabulary folder row shows when the vocabulary directory cannot be found, and the reasons adds and deletes are refused.
 const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";

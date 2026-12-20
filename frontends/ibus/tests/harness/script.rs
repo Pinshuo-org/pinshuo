@@ -60,6 +60,7 @@ pub fn composing(gw: &FakeGateway, preedit: &str, texts: &[&str]) {
                 ..Default::default()
             }),
             composition_lost: false,
+            commit_image: String::new(),
         })),
     }));
 }

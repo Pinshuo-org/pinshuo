@@ -16,6 +16,8 @@ pub struct View {
     pub preedit: String,
     /// Candidates on the current page, joined with `CANDIDATE_SEPARATOR`.
     pub candidates: String,
+    /// Parallel to `candidates`: thumbnail file paths on this host (empty for text candidates), joined with `CANDIDATE_SEPARATOR`. Empty when no candidate is a picture (decision 0067).
+    pub thumbnails: String,
     pub highlight: i32,
     pub page_index: i32,
     pub page_count: i32,
@@ -68,6 +70,11 @@ impl View {
             if let Some(page) = &card.page {
                 let texts: Vec<&str> = page.texts.iter().map(String::as_str).collect();
                 v.candidates = texts.join(&CANDIDATE_SEPARATOR.to_string());
+                if card.thumbnails.len() == page.texts.len()
+                    && card.thumbnails.iter().any(|t| !t.is_empty())
+                {
+                    v.thumbnails = card.thumbnails.join(&CANDIDATE_SEPARATOR.to_string());
+                }
                 // An out-of-range highlight falls back to the last item, or 0 when the page is empty: the UI must not crash on a bad value from the protocol.
                 let last = texts.len().saturating_sub(1) as u32;
                 v.highlight = page.highlight_in_page.min(last) as i32;
@@ -391,6 +398,7 @@ mod tests {
             run_text: "今天".into(),
             picked_in_page: None,
             segments: vec![],
+            thumbnails: vec![],
         }
     }
 
@@ -800,5 +808,25 @@ mod multi_tests {
         let got: Vec<&str> = json.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
         assert_eq!(got, ids, "all seven lanes are present, order unchanged");
         assert_eq!(json[6]["name"], "微信");
+    }
+
+    #[test]
+    fn candidate_thumbnails_follow_texts_and_ignore_mismatched_lengths() {
+        let make = |thumbs: Vec<String>| Scene {
+            card: Some(pinshuo_proto::ui::CandidateCard {
+                preedit: "mao".into(),
+                page: Some(pinshuo_proto::client::CandidatePage {
+                    texts: vec!["你好".into(), "猫".into()],
+                    ..Default::default()
+                }),
+                thumbnails: thumbs,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let v = View::from_scene(&make(vec![String::new(), "/tmp/cat.png".into()]));
+        assert_eq!(v.thumbnails, "\u{1f}/tmp/cat.png");
+        let v_bad = View::from_scene(&make(vec!["/tmp/only-one.png".into()]));
+        assert!(v_bad.thumbnails.is_empty());
     }
 }

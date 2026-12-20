@@ -362,6 +362,11 @@ message CandidatePage {
   repeated PinyinLane lanes = 9;
   // Why the first item (the preferred one) among all candidates is what it is. Meaningful only on the first page (page_index 0) and when at least two lanes participate.
   PreferredReason preferred = 10;
+  // Picture candidates (decision 0067). Same length as texts, one-to-one: the picture id of each candidate, empty for a text candidate. A length mismatch, or an empty list, means every candidate is text.
+  // A picture candidate's `texts` entry is the picture's name (or its number when it has none), so a window that cannot draw pictures still shows a readable entry. Picture candidates stand after the text candidates
+  // of the first page (page_index 0), never before them, and are chosen by their row number like the others: the row count on that page can then exceed page_size by up to the number of pictures.
+  // A frontend resolves an id to files in the gallery directory of its own host; the Gateway never sends a path. New field; field number 11 is newly assigned and does not reuse an old number.
+  repeated string picture_ids = 11;
 }
 
 // The engine that gives a candidate.
@@ -397,6 +402,9 @@ message PinyinResult {
   // the same loss may also already have been pushed through PinyinEvents, but only one of the two appears.
   // G2 addition (approved by master); field number 6 is newly assigned and does not reuse an old number.
   bool composition_lost = 6;
+  // Valid only for COMMITTED, and then instead of commit_text (a result has one of the two): the id of the picture the person chose (decision 0067). The frontend resolves it to a file in the gallery directory of its own host
+  // and puts the picture into the field; there is no text to commit. New field; field number 7 is newly assigned and does not reuse an old number.
+  string commit_image = 7;
 }
 
 message PinyinKeyRequest {

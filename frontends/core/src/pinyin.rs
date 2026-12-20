@@ -678,6 +678,15 @@ impl Inner {
         if self.session.voice_active() {
             return false;
         }
+        // Picture prefix trigger (ADR 0067): when idle and allowed, send the configured prefix to the Gateway before symbol conversion.
+        if !self.is_composing() && !self.sensitive_field() {
+            if let Some((vk, shift)) = crate::image_paste::active_prefix_key(keysym) {
+                if let Some(card) = &self.card {
+                    card.warm_up();
+                }
+                return self.send_key_event(vk, shift);
+            }
+        }
         // A symbol key with no composition: converted per the full/half-width and Chinese/English punctuation settings, and committed by us. Punctuation during a composition belongs to the backend (it decides what is committed).
         if !self.is_composing() {
             if let Some(text) = self.convert_symbol(keysym) {
@@ -711,12 +720,30 @@ impl Inner {
         if virtual_key == VK_SPACE {
             return self.send_key(VK_SPACE); // space does not go through PinyinSelect; it goes through the Gateway's SelectKey::Space path
         }
+        // Picture prefix mode (ADR 0067): digits 0 to 9 filter by picture number instead of selecting a candidate.
+        if crate::image_paste::is_prefix_preedit(&self.view.borrow().preedit) {
+            return self.send_key(virtual_key);
+        }
         if (FIRST_SELECT_DIGIT..=LAST_SELECT_DIGIT).contains(&virtual_key) {
             let row = virtual_key - FIRST_SELECT_DIGIT;
             if row as usize >= self.view.borrow().page.texts.len() {
                 return true; // this page has no such candidate: the digit is swallowed and the composition is unchanged
             }
             return self.select_row(row);
+        }
+        // Digits 6 to 9 select an appended picture candidate on page 0 when present (ADR 0067).
+        if (b'6' as u32..=b'9' as u32).contains(&virtual_key) {
+            let row = virtual_key - FIRST_SELECT_DIGIT;
+            let view = self.view.borrow();
+            let is_pic = view
+                .page
+                .picture_ids
+                .get(row as usize)
+                .is_some_and(|id| !id.is_empty());
+            drop(view);
+            if is_pic {
+                return self.select_row(row);
+            }
         }
         self.send_key(virtual_key)
     }
@@ -786,6 +813,10 @@ impl Inner {
     }
 
     fn send_key(&self, virtual_key: u32) -> bool {
+        self.send_key_event(virtual_key, false)
+    }
+
+    fn send_key_event(&self, virtual_key: u32, shift: bool) -> bool {
         self.lease.acquire(); // acquire before opening
         if !self.session.ensure_open() {
             return false;
@@ -800,9 +831,10 @@ impl Inner {
         if let Some(context) = &context {
             self.host.log_info(&crate::input_context::summary(context));
         }
-        match self.session.client().pinyin_key_with_context(
+        match self.session.client().pinyin_key_event(
             &self.session.id(),
             virtual_key,
+            shift,
             context,
         ) {
             Ok(reply) => self.apply(reply),
@@ -842,7 +874,15 @@ impl Inner {
             return false; // composition unchanged; the key is passed back to the application
         }
         let mut committed = String::new();
-        if reply.outcome == PinyinOutcome::Committed && !reply.commit_text.is_empty() {
+        if reply.outcome == PinyinOutcome::Committed && !reply.commit_image.is_empty() {
+            // Picture commit (ADR 0067 item 9): not recorded in the commit ledger and does not arm Backspace retraction.
+            if self.field_kind() != InputFieldKind::Sensitive {
+                crate::image_paste::offer_id_in_background(
+                    reply.commit_image.clone(),
+                    crate::image_paste::display_from_env(),
+                );
+            }
+        } else if reply.outcome == PinyinOutcome::Committed && !reply.commit_text.is_empty() {
             commit_text(&self.session, CommitKind::Pinyin, self.field_kind(), &reply.commit_text, |text| self.host.commit(text));
             committed = reply.commit_text.clone();
             self.just_committed.set(true);

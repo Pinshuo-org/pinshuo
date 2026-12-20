@@ -189,14 +189,26 @@ pub(super) async fn key_locked(
             select_on_lanes(core, session, st, index, SelectKey::Space).await
         }
         VK_DIGIT_1..=VK_DIGIT_5 => {
-            prepare(core, session, st).await?;
             let row = (vk - VK_DIGIT_1) as usize;
+            if let Some(id) = super::images::picture_at_row(st, row) {
+                reset_locked(core, session, st).await;
+                return Ok(super::images::committed(id));
+            }
+            prepare(core, session, st).await?;
             match composition(st)?.index_in_page(row) {
                 Some(index) => select_on_lanes(core, session, st, index, SelectKey::Digit).await,
                 None => composing(st),
             }
         }
-        0x30 | 0x36..=0x39 => Ok(unhandled(st)),
+        0x36..=0x39 => {
+            let row = (vk - VK_DIGIT_1) as usize;
+            if let Some(id) = super::images::picture_at_row(st, row) {
+                reset_locked(core, session, st).await;
+                return Ok(super::images::committed(id));
+            }
+            Ok(unhandled(st))
+        }
+        0x30 => Ok(unhandled(st)),
         VK_UP => navigate(core, session, st, Composition::move_up).await,
         VK_DOWN => navigate(core, session, st, Composition::move_down).await,
         VK_PRIOR => navigate(core, session, st, Composition::page_up).await,
@@ -216,6 +228,10 @@ pub(super) async fn select_locked(
     cancel_deepen(st);
     if !snapshot_accepted(composition(st)?, snapshot) {
         return Err(Failure::stale_candidates());
+    }
+    if let Some(id) = super::images::picture_at_row(st, index_in_page as usize) {
+        reset_locked(core, session, st).await;
+        return Ok(super::images::committed(id));
     }
     if index_in_page as usize >= PAGE_SIZE {
         return Err(Failure::invalid_candidate());
@@ -1043,6 +1059,7 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
         link: None,
         note: Some(note),
         earlier: Vec::new(),
+        images: Vec::new(),
     });
 }
 

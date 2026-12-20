@@ -196,6 +196,7 @@ fn card_scene(seq: u64) -> Scene {
             run_text: "今天".into(),
             picked_in_page: None,
             segments: vec![],
+            thumbnails: vec![],
         }),
         ..Default::default()
     }
@@ -958,10 +959,12 @@ fn multi_card(seq: u64, highlight: u32, rows: &[(&str, &[&str])], lanes: Vec<Pin
                 sources: sources(&rows.iter().map(|(_, ids)| *ids).collect::<Vec<_>>()),
                 lanes,
                 preferred: preferred as i32,
+                picture_ids: vec![],
             }),
             run_text: String::new(),
             picked_in_page: None,
             segments: vec![],
+            thumbnails: vec![],
         }),
         ..Default::default()
     }
@@ -1177,6 +1180,7 @@ fn segment_card(seq: u64, segments: Vec<CardSegment>, texts: &[&str]) -> Scene {
             run_text: String::new(),
             picked_in_page: None,
             segments,
+            thumbnails: vec![],
         }),
         ..Default::default()
     }

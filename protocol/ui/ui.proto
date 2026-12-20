@@ -107,6 +107,10 @@ message CandidateCard {
   // (SegmentPicked); the candidate page belongs to the segment at the cursor. In this case the card receives the mouse (no click-through) but still does not take the application's keyboard focus.
   // When empty, the original look is drawn and the card is click-through (consistent with synchronous composition).
   repeated CardSegment segments = 6;
+  // Picture candidates (decision 0067): parallel to page.texts, the absolute path of the thumbnail (a PNG) on this host for a picture candidate, empty for a text candidate. The frontend makes it from
+  // page.picture_ids and its own gallery directory; the Gateway sends no path. Empty list, or a length that differs from page.texts: no picture is drawn. The helper only reads the file; a path that is not a readable
+  // PNG is drawn as the text of the candidate. A picture's title is input content and must not be written to logs, nor the path.
+  repeated string thumbnails = 7;
 }
 
 // One segment in the segment bar. text is input content (the selected text or pinyin letters) and must not be written to logs.

@@ -91,6 +91,8 @@ pub(crate) struct Composition {
     /// Deep-read consolidation of a multi-pinyin backend (decision 0018): earlier snapshot numbers for the same candidate run. Deep-read consolidation only changes candidates after page 1,
     /// so selections on page 1 that use these snapshot numbers remain valid. Empty for a single backend or when no deep-read consolidation has happened.
     pub earlier: Vec<u64>,
+    /// Matched picture candidates appended after page 0's text candidates (decision 0067): `(picture_id, label)`.
+    pub images: Vec<(String, String)>,
 }
 
 /// Source information of a merged result, sent with the candidate page to the frontend so the UI can show which engine gave which candidate and which lanes still take part.
@@ -190,17 +192,32 @@ impl Composition {
     pub(super) fn candidate_page(&self) -> pb::CandidatePage {
         let start = (self.page_index() * PAGE_SIZE).min(self.texts.len());
         let end = (start + PAGE_SIZE).min(self.texts.len());
+        let mut texts = self.texts[start..end].to_vec();
+        let mut sources = self.page_sources(start, end);
+        let mut picture_ids = Vec::new();
+        if self.page_index() == 0 && !self.images.is_empty() {
+            picture_ids.resize(texts.len(), String::new());
+            let pad_sources = !sources.is_empty();
+            for (id, label) in &self.images {
+                texts.push(label.clone());
+                picture_ids.push(id.clone());
+                if pad_sources {
+                    sources.push(pb::CandidateSources { engine_ids: Vec::new() });
+                }
+            }
+        }
         pb::CandidatePage {
             snapshot: self.snapshot,
             page_index: self.page_index() as u32,
             page_count: self.page_count() as u32,
             page_size: PAGE_SIZE as u32,
             total: self.texts.len() as u32,
-            texts: self.texts[start..end].to_vec(),
+            texts,
             highlight_in_page: (self.highlight % PAGE_SIZE) as u32,
-            sources: self.page_sources(start, end),
+            sources,
             lanes: self.page_lanes(),
             preferred: self.note.as_ref().map_or(0, |n| n.preferred as i32),
+            picture_ids,
         }
     }
 }
@@ -225,12 +242,23 @@ pub(crate) async fn key(
     }
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
+    // Picture prefix mode (decision 0067): handled entirely in the Gateway, never sent to a backend.
+    if st.image_prefix.is_some() {
+        let mut result = super::images::key_prefix(core, &mut st, &key);
+        result.composition_lost = take_notice(&mut st);
+        return Ok(result);
+    }
     // The input context follows a composition: a key with no composition is the first key, so it takes the context it carries (cleared if none); keys within a composition do not change it.
     if st.composition.is_none() {
         // The sensitive-input-field marker is read before `context_rerank` (checked even when context rerank is off, decision 0037): nothing in this composition is learned.
         st.no_learn = context
             .as_ref()
             .is_some_and(|c| c.field_kind == pb::InputFieldKind::Sensitive as i32);
+        if let Some(mut result) = super::images::maybe_start_prefix(core, &mut st, &key) {
+            st.last_write = None;
+            result.composition_lost = take_notice(&mut st);
+            return Ok(result);
+        }
         if (VK_LETTER_A..=VK_LETTER_Z).contains(&vk) {
             // A new composition: a previous write can no longer be undone by backspace.
             st.last_write = None;
@@ -245,6 +273,14 @@ pub(crate) async fn key(
     } else {
         key_locked(core, session, &mut st, key).await?
     };
+    if result.page.is_some() && st.composition.is_some() {
+        super::images::attach(core, &mut st);
+        if let Some(comp) = st.composition.as_ref() {
+            if !comp.images.is_empty() {
+                result.page = Some(comp.candidate_page());
+            }
+        }
+    }
     // The composition-lost notice is delivered with the first successful key result (only once).
     result.composition_lost = take_notice(&mut st);
     Ok(result)
@@ -278,8 +314,11 @@ async fn key_locked(
             select_on_engine(core, prepared, session, &mut st, index, SelectKey::Space).await
         }
         VK_DIGIT_1..=VK_DIGIT_5 => {
-            let prepared = prepare(core, session, &mut st).await?;
             let row = (vk - VK_DIGIT_1) as usize;
+            if let Some(id) = super::images::picture_at_row(st, row) {
+                return Ok(commit_picture_single(core, session, st, id).await);
+            }
+            let prepared = prepare(core, session, &mut st).await?;
             let index = composition(&st)?.index_in_page(row);
             match index {
                 Some(index) => {
@@ -290,8 +329,15 @@ async fn key_locked(
                 None => composing(&st),
             }
         }
-        // Digits 0 and 6 to 9 are not sent to the engine; they are handed back to the application.
-        0x30 | 0x36..=0x39 => Ok(unhandled(&st)),
+        // Digits 6 to 9 select an appended picture candidate on page 0 when present; otherwise handed back to the application with digit 0.
+        0x36..=0x39 => {
+            let row = (vk - VK_DIGIT_1) as usize;
+            if let Some(id) = super::images::picture_at_row(st, row) {
+                return Ok(commit_picture_single(core, session, st, id).await);
+            }
+            Ok(unhandled(&st))
+        }
+        0x30 => Ok(unhandled(&st)),
         VK_UP => navigate(core, session, &mut st, Composition::move_up).await,
         VK_DOWN => navigate(core, session, &mut st, Composition::move_down).await,
         VK_PRIOR => navigate(core, session, &mut st, Composition::page_up).await,
@@ -310,6 +356,9 @@ pub(crate) async fn page(
     reject_during_speech(&st)?;
     if direction == PageDirection::Unspecified {
         return Err(Failure::invalid_request("翻页方向未指定"));
+    }
+    if st.image_prefix.is_some() {
+        return super::images::page_prefix(&mut st, direction);
     }
     if st.composition.is_none() {
         return Err(Failure::stale_candidates());
@@ -345,6 +394,11 @@ pub(crate) async fn select(
 ) -> Result<pb::PinyinResult, Failure> {
     let mut st = live(core, session).await?;
     reject_during_speech(&st)?;
+    if st.image_prefix.is_some() {
+        let mut result = super::images::select_prefix(&mut st, index_in_page, snapshot)?;
+        result.composition_lost = take_notice(&mut st);
+        return Ok(result);
+    }
     let mut result = if multi_path(core, &st) {
         let result =
             super::pinyin_multi::select_locked(core, session, &mut st, index_in_page, snapshot).await?;
@@ -353,6 +407,14 @@ pub(crate) async fn select(
     } else {
         select_locked(core, session, &mut st, index_in_page, snapshot).await?
     };
+    if result.page.is_some() && st.composition.is_some() {
+        super::images::attach(core, &mut st);
+        if let Some(comp) = st.composition.as_ref() {
+            if !comp.images.is_empty() {
+                result.page = Some(comp.candidate_page());
+            }
+        }
+    }
     result.composition_lost = take_notice(&mut st);
     Ok(result)
 }
@@ -368,6 +430,9 @@ async fn select_locked(
     let comp = composition(st)?;
     if snapshot != 0 && snapshot != comp.snapshot {
         return Err(Failure::stale_candidates());
+    }
+    if let Some(id) = super::images::picture_at_row(st, index_in_page as usize) {
+        return Ok(commit_picture_single(core, session, st, id).await);
     }
     if index_in_page as usize >= PAGE_SIZE {
         return Err(Failure::invalid_candidate());
@@ -387,6 +452,7 @@ pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Resu
     let mut st = live(core, session).await?;
     // The frontend reset it explicitly: it has already cleared the pre-edit and no longer needs the composition-lost notice.
     st.lost_notice = false;
+    st.image_prefix = None;
     if retract && st.composition.is_none() {
         if let (Some(receipt), Some(lexicon)) = (st.last_write.take(), core.lexicon.as_ref()) {
             lexicon.rollback(&receipt);
@@ -691,6 +757,7 @@ fn apply_engine_result(
                     link: Some(link),
                     note: None,
                     earlier: Vec::new(),
+                    images: Vec::new(),
                 });
             }
         }
@@ -723,6 +790,7 @@ pub(super) fn result_of(
             cursor: comp.cursor,
             page: Some(comp.candidate_page()),
             composition_lost: false,
+            commit_image: String::new(),
         },
         None => pb::PinyinResult {
             code: code as i32,
@@ -731,6 +799,7 @@ pub(super) fn result_of(
             cursor: 0,
             page: None,
             composition_lost: false,
+            commit_image: String::new(),
         },
     }
 }
@@ -741,6 +810,24 @@ pub(super) fn unhandled(st: &SessionState) -> pb::PinyinResult {
         String::new(),
         st.composition.as_ref(),
     )
+}
+
+/// Commits an appended picture candidate on the single-backend path and clears/resets the engine composition (decision 0067 item 9: no ledger or learning).
+async fn commit_picture_single(
+    core: &Core,
+    session: &Session,
+    st: &mut SessionState,
+    id: String,
+) -> pb::PinyinResult {
+    let handle = pinyin_handle_for(core, st);
+    st.composition = None;
+    st.needs_reset = true;
+    if let Ok(handle) = handle {
+        if engine_reset(&handle, &session.id).await.is_ok() {
+            st.needs_reset = false;
+        }
+    }
+    super::images::committed(id)
 }
 
 pub(super) fn composing(st: &SessionState) -> Result<pb::PinyinResult, Failure> {

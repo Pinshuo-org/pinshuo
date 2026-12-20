@@ -19,6 +19,7 @@ mod error;
 mod finalize;
 mod events;
 mod export_service;
+mod images;
 mod lane_health;
 mod lexicon_correct;
 mod lexicon_replay;

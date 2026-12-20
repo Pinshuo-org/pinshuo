@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 pinshuo-chain = { path = "../crates/pinshuo-chain" }
 # The language table of voice translation (decision 0066): which directions exist and the name of each language in the instruction.
-pinshuo-config = { path = "../crates/pinshuo-config" }
+pinshuo-config = { path = "../crates/pinshuo-config", features = ["gallery-read"] }
 pinshuo-proto = { path = "../crates/pinshuo-proto" }
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

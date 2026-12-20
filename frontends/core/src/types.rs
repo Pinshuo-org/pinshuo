@@ -25,6 +25,8 @@ pub struct CandidatePageView {
     pub sources: Vec<Vec<String>>,
     pub lanes: Vec<Lane>,
     pub preferred: PreferredReason,
+    /// Parallel to `texts`: picture id for a picture candidate, empty for a text candidate (ADR 0067).
+    pub picture_ids: Vec<String>,
 }
 
 /// Frontend copy of `PinyinResult`.
@@ -32,6 +34,8 @@ pub struct CandidatePageView {
 pub struct PinyinReply {
     pub outcome: PinyinOutcome,
     pub commit_text: String,
+    /// Valid only for `Committed` (mutually exclusive with `commit_text`): id of the picture to paste (ADR 0067).
+    pub commit_image: String,
     pub preedit: String,
     pub cursor: u32,
     pub has_page: bool,
@@ -44,6 +48,7 @@ impl Default for PinyinReply {
         Self {
             outcome: PinyinOutcome::Unhandled,
             commit_text: String::new(),
+            commit_image: String::new(),
             preedit: String::new(),
             cursor: 0,
             has_page: false,

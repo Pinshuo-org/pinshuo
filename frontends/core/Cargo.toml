@@ -15,7 +15,7 @@ pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 pinshuo-chain = { path = "../../crates/pinshuo-chain" }
 pinshuo-symbols = { path = "../../crates/pinshuo-symbols" }
 pinshuo-scheme = { path = "../../crates/pinshuo-scheme" }
-pinshuo-config = { path = "../../crates/pinshuo-config" }
+pinshuo-config = { path = "../../crates/pinshuo-config", features = ["gallery-read"] }
 tonic.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "process", "io-util", "fs"] }
 tokio-stream.workspace = true

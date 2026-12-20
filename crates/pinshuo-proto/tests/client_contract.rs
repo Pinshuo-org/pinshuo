@@ -166,10 +166,12 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("CandidatePage", "sources", 8, "repeated CandidateSources"),
     ("CandidatePage", "lanes", 9, "repeated PinyinLane"),
     ("CandidatePage", "preferred", 10, "PreferredReason"),
+    ("CandidatePage", "picture_ids", 11, "repeated string"),
     ("CandidateSources", "engine_ids", 1, "repeated string"),
     ("PinyinLane", "engine_id", 1, "string"),
     ("PinyinLane", "state", 2, "PinyinLaneState"),
 ("PinyinResult", "composition_lost", 6, "bool"),
+    ("PinyinResult", "commit_image", 7, "string"),
     ("PinyinResult", "code", 1, "PinyinOutcome"),
     ("PinyinResult", "commit_text", 2, "string"),
     ("PinyinResult", "preedit", 3, "string"),
@@ -780,8 +782,10 @@ impl ClientService for FakeGateway {
                         pinshuo_proto::client::PinyinLane { engine_id: "b".into(), state: pinshuo_proto::client::PinyinLaneState::Dropped as i32 },
                     ],
                     preferred: pinshuo_proto::client::PreferredReason::Consensus as i32,
+                    picture_ids: vec![],
                 }),
                 composition_lost: false,
+                commit_image: String::new(),
             })),
         }))
     }
@@ -824,6 +828,7 @@ impl ClientService for FakeGateway {
                 cursor: 0,
                 page: None,
                 composition_lost: false,
+                commit_image: String::new(),
             })),
         }))
     }

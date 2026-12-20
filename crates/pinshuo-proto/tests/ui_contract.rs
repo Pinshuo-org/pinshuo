@@ -52,7 +52,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     (
         "CandidateCard",
-        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32"), ("segments", 6, "repeated CardSegment")],
+        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32"), ("segments", 6, "repeated CardSegment"), ("thumbnails", 7, "repeated string")],
     ),
     ("CardSegment", &[("text", 1, "string"), ("resolved", 2, "bool"), ("focused", 3, "bool")]),
     ("SegmentPicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
@@ -329,8 +329,9 @@ async fn scene_roundtrip_over_loopback() {
         ],
         lanes: vec![pinshuo_proto::client::PinyinLane { engine_id: "doubao".into(), state: pinshuo_proto::client::PinyinLaneState::Active as i32 }],
         preferred: pinshuo_proto::client::PreferredReason::Anchor as i32,
+        picture_ids: vec![],
     };
-    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0), segments: vec![] };
+    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0), segments: vec![], thumbnails: vec![] };
     let voice = VoicePanel {
         phase: SpeechPhase::Recognizing as i32,
         level: 0.5,

@@ -105,6 +105,7 @@ impl Fake {
             page: (!session.buffer.is_empty())
                 .then(|| Self::page(session.highlight, session.snapshot)),
             composition_lost: false,
+            commit_image: String::new(),
         }
     }
 

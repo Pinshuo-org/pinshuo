@@ -39,7 +39,7 @@ Window {
     readonly property real rowGap: 2
     readonly property real preH: Math.round(fs * 1.5)
     readonly property real gap: 6
-    readonly property int maxRows: 5
+    readonly property int maxRows: Math.max(5, Math.min(9, cands.length))
     readonly property real footH: Math.round(fs * 1.3)
     readonly property int accMaxLines: 2
     readonly property real accLineH: Math.round(fs * 1.5)
@@ -58,6 +58,7 @@ Window {
     // ---- Candidate card state ----
     property bool cardShown: false              // The card is still on screen (including the pause before it leaves)
     property var cands: []
+    property var cThumbs: []
     // In panel input (the segment bar), when the segment under the cursor has just changed and the new result has not come back yet, the frontend keeps drawing the previous candidate page (hold_page in the core),
     // so the card and the system candidate window do not shrink to one line and grow back to five on every key; the old page cannot be clicked, and when the new result arrives it is replaced in place (decision 0046).
     // When the frontend did not keep a page for us (the candidate page is empty), the card keeps a page itself.
@@ -81,15 +82,15 @@ Window {
     property real appear: 0                     // 0 hidden .. 1 shown (the spring overshoots 1 on entry)
     property real lift: 0                       // Exit offset: confirming floats up, cancelling sinks down
     property bool leaveConfirmed: false
-    property var widths: [0, 0, 0, 0, 0]
+    property var widths: [0, 0, 0, 0, 0, 0, 0, 0, 0]
     property real maxRowW: 0
-    property var natLines: [1, 1, 1, 1, 1]      // Each row's candidate text is laid out at its own width, and counts how many lines it needs (each row measures itself and reports it)
-    property var rowHs: [0, 0, 0, 0, 0]         // The current height of each row (rows report it; a row not present is 0)
+    property var natLines: [1, 1, 1, 1, 1, 1, 1, 1, 1]      // Each row's candidate text is laid out at its own width, and counts how many lines it needs (each row measures itself and reports it)
+    property var rowHs: [0, 0, 0, 0, 0, 0, 0, 0, 0]         // The current height of each row (rows report it; a row not present is 0)
     function setNatLines(i, n) { if (natLines[i] === n) return; var a = natLines.slice(); a[i] = n; natLines = a }
     function setRowH(i, h) { if (rowHs[i] === h) return; var a = rowHs.slice(); a[i] = h; rowHs = a }
     // Lines given to each row: the highlighted one first, then in order; the total of extra lines never exceeds extraLinesMax.
     readonly property var rowAlloc: {
-        var out = [1, 1, 1, 1, 1]
+        var out = [1, 1, 1, 1, 1, 1, 1, 1, 1]
         if (segMode) return out                 // Panel input: the card size is fixed, long candidates use an ellipsis, and do not wrap to grow taller
         var left = extraLinesMax
         var order = [hlRow]
@@ -376,6 +377,7 @@ Window {
         }
         syncPreedit(ui.preedit)
         const incoming = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
+        const thumbs = ui.thumbnails === "" ? [] : ui.thumbnails.split("\u001f")
         // The old page is kept only while the cell under the cursor is still waiting for a result; if the result came back with genuinely no candidates, it is honestly left empty.
         var focusedPending = false
         if (ui.segments !== "") {
@@ -384,6 +386,7 @@ Window {
         const holdPage = !opening && incoming.length === 0 && cands.length > 0 && focusedPending && ui.preedit !== ""
         if (!holdPage) {
             cands = incoming
+            cThumbs = thumbs.length === incoming.length ? thumbs : []
             hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
         }
         // While the frontend waits for a result it keeps drawing the previous page (hold_page in the core); here it dims the page when "the cell under the cursor is waiting", so it cannot be clicked.
@@ -414,7 +417,7 @@ Window {
         if (exitAnim.running) return
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
-        if (acc.length > 0) { cands = []; candsStale = false; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; syncSegModel([]); segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
+        if (acc.length > 0) { cands = []; cThumbs = []; candsStale = false; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; syncSegModel([]); segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
         else lingerTimer.interval = 480      // Cancel or single-character commit: pause one beat longer so the next key can catch it
         lingerTimer.restart()
     }
@@ -429,7 +432,7 @@ Window {
         lingerTimer.stop(); enterDelay.stop(); enterAnim.stop(); exitAnim.stop(); widthAnim.stop()
         resetLayout()
         acc = ""; lastCommit = ""; strip = false; freshAnim.stop(); fresh = 0
-        cands = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
+        cands = []; cThumbs = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
         cardSegs = []; syncSegModel([]); segsRaw = ""; segMode = false
         candsStale = false
         latch = null; latchFrozen = false; latchSettle.stop()
@@ -1063,6 +1066,10 @@ Window {
                 required property int index
                 readonly property bool active: index < root.cands.length
                 readonly property string label: active ? root.cands[index] : ""
+                readonly property string thumb: active && index < root.cThumbs.length ? root.cThumbs[index] : ""
+                readonly property real thumbSize: Math.round(root.rowH - 8)
+                readonly property bool hasThumb: thumb !== "" && thumbImg.status !== Image.Error
+                readonly property real thumbReserve: hasThumb ? thumbSize + 6 : 0
                 readonly property bool hl: index === root.hlRow
                 readonly property bool picked: root.pickIdx === index
                 // Multi-backend: on the right, in order, the "优选" label (only the first item of the first page), the dot matrix, and the position of the "空格" label (reserved on every row, so the matrix columns line up)
@@ -1071,10 +1078,10 @@ Window {
                 // The decision uses the card's maximum row width (a fixed value), not the current card width: the card width is animating, and using it would make the controls flicker with the animation.
                 readonly property real availW: root.cardMaxW - root.pad * 2
                 readonly property real natW: Math.ceil(nat.advanceWidth)                          // Width of the text laid out on one line
-                readonly property real coreW: 12 + 24 + 10 + natW + 14                              // Number badge, text and the margins on both sides
+                readonly property real coreW: 12 + 24 + 10 + thumbReserve + natW + 14             // Number badge, optional thumbnail, text and the margins on both sides
                 readonly property bool wrapped: coreW > availW                                      // Even with all controls gone the row does not fit: wrap
-                readonly property real wrapW: availW - 12 - 24 - 10 - 14                            // Text width when wrapped (a fixed value; does not re-layout with the card width animation)
-                readonly property real txtW: wrapped ? wrapW : Math.max(0, (matrixShown ? matrixX - 6 - (prefShown ? root.prefW + 8 : 0) : width - 14 - capReserve) - 46)
+                readonly property real wrapW: availW - 12 - 24 - 10 - thumbReserve - 14           // Text width when wrapped (a fixed value; does not re-layout with the card width animation)
+                readonly property real txtW: wrapped ? wrapW : Math.max(0, (matrixShown ? matrixX - 6 - (prefShown ? root.prefW + 8 : 0) : width - 14 - capReserve) - 46 - thumbReserve)
                 readonly property int lines: root.rowAlloc[index]
                 readonly property real capFullW: multi ? 12 + root.spaceCapW : (hl ? 12 + spaceCap.width : 0)
                 readonly property real matFullW: multi ? root.matrixW + 4 + 6 : 0
@@ -1162,9 +1169,21 @@ Window {
                             color: (row.picked || row.hl) ? root.pal.onAccent : root.pal.mute
                         }
                     }
+                    Image {   // Picture candidate thumbnail (decision 0067); falls back to plain text on load error
+                        id: thumbImg
+                        visible: row.hasThumb
+                        x: 12 + 24 + 8
+                        y: (root.rowH - row.thumbSize) / 2
+                        width: row.thumbSize
+                        height: row.thumbSize
+                        source: row.thumb !== "" ? "file://" + row.thumb : ""
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: true
+                    }
                     Text {
                         id: txt
-                        x: 12 + 24 + 10
+                        x: 12 + 24 + 10 + row.thumbReserve
                         width: row.txtW
                         y: (root.rowH - root.candLineH) / 2
                         text: row.label

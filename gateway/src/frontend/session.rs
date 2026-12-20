@@ -56,6 +56,8 @@ pub(crate) struct Core {
     pub export: Option<Arc<ExportBuffer>>,
     /// Personal pinyin lexicon (decision 0037). `None`: `[gateway] lexicon` is off, so nothing is read, written or applied; behavior is the same as without this feature.
     pub lexicon: Option<Arc<Lexicon>>,
+    /// Read-only view of the person's picture gallery and its settings (decision 0067).
+    pub images: super::images::Images,
     /// Health records of each pinyin backend lane (decision 0021, item 10): across sessions and compositions; slow lanes are evicted from the queue.
     health: Mutex<LaneTracker>,
     /// Per-backend queues and snapshot numbers for streaming segmented input (decision 0021).
@@ -94,12 +96,14 @@ impl Core {
             .export_listen
             .is_some()
             .then(|| Arc::new(ExportBuffer::new(section.export_buffer_events, section.export_buffer_bytes)));
+        let images = super::images::Images::from_env(section.settings_dir_path());
         Arc::new(Self {
             history,
             corpus,
             outcomes: Default::default(),
             export,
             lexicon,
+            images,
             health: Mutex::new(health),
             last_choice: Mutex::new(None),
             segments: SegmentHub::default(),
@@ -216,6 +220,8 @@ pub(crate) struct SessionState {
     pub closed: bool,
     /// Pinyin composition. None means there is no composition.
     pub composition: Option<Composition>,
+    /// Active picture-gallery prefix mode (`#`, `#3`, ...; decision 0067). Never sent to a backend.
+    pub image_prefix: Option<super::images::PrefixState>,
     /// Multi-pinyin-backend (decision 0009): the composition's state on each backend and the merged result. Used only when two or more pinyin backends are configured;
     /// when present, `composition` is the merged candidate view (`link` is empty).
     pub multi: Option<Multi>,
@@ -278,6 +284,7 @@ impl Session {
             state: AsyncMutex::new(SessionState {
                 closed: false,
                 composition: None,
+                image_prefix: None,
                 multi: None,
                 lane_dirty: BTreeSet::new(),
                 multi_snapshot: 0,
@@ -329,6 +336,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     pinyin_segments::free_session(core, &session.id, None).await;
     st.events = None;
     st.pinyin_events = None;
+    st.image_prefix = None;
     // Each of the two paths records, before clearing state, which one it took: after clearing, only the current list can be asked, which may already differ.
     let pinyin_on_multi = pinyin::multi_path(core, &st);
     let speech_on_multi = speech::multi_path(core, &st);

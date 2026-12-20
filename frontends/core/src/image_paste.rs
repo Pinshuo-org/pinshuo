@@ -298,6 +298,99 @@ pub fn offer_in_background(path: PathBuf, display: Display) {
     });
 }
 
+/// Resolves a gallery picture id to its file path on this host (ADR 0067 item 4). Never logs the id or path.
+pub fn resolve_image_path(id: &str) -> Option<PathBuf> {
+    if id.is_empty() {
+        return None;
+    }
+    let dir = pinshuo_config::gallery_read::images_dir()?;
+    let entries = pinshuo_config::gallery_read::read(&dir).ok()?;
+    let entry = entries.iter().find(|e| e.id == id)?;
+    Some(pinshuo_config::gallery_read::file_path(&dir, entry))
+}
+
+/// Resolves parallel picture ids to thumbnail paths on this host (empty string for text candidates or missing pictures).
+/// Falls back to the picture's own file when no separate thumbnail exists (pictures already within 256 px).
+pub fn resolve_thumbnails(ids: &[String]) -> Vec<String> {
+    if ids.is_empty() || ids.iter().all(String::is_empty) {
+        return Vec::new();
+    }
+    let Some(dir) = pinshuo_config::gallery_read::images_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = pinshuo_config::gallery_read::read(&dir) else {
+        return Vec::new();
+    };
+    ids.iter()
+        .map(|id| {
+            if id.is_empty() {
+                return String::new();
+            }
+            let Some(entry) = entries.iter().find(|e| e.id == *id) else {
+                return String::new();
+            };
+            let thumb = pinshuo_config::gallery_read::thumbnail_path(&dir, entry);
+            let path = if thumb.is_file() {
+                thumb
+            } else {
+                pinshuo_config::gallery_read::file_path(&dir, entry)
+            };
+            path.to_str().unwrap_or_default().to_owned()
+        })
+        .collect()
+}
+
+/// Starts pasting a gallery picture by id on a background thread (ADR 0067 step 3).
+pub fn offer_id_in_background(id: String, display: Display) {
+    if display == Display::None || id.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Some(path) = resolve_image_path(&id) {
+            let _ = offer(&path, display, false, &SystemEffects);
+        }
+    });
+}
+
+/// Returns the `(virtual_key, shift)` for an active image-prefix setting when `keysym` matches it, or `None` when disabled or not the prefix.
+pub fn active_prefix_key(keysym: u32) -> Option<(u32, bool)> {
+    let ch = char::from_u32(keysym)?;
+    if !matches!(ch, '#' | '@' | '/' | '\\' | '~') {
+        return None;
+    }
+    let store = pinshuo_config::settings::Store::from_env().ok()?;
+    let enabled = store
+        .get(&pinshuo_config::settings::IMAGES)
+        .is_ok_and(|e| e.value.eq_ignore_ascii_case("on"));
+    if !enabled {
+        return None;
+    }
+    let prefix = store
+        .get(&pinshuo_config::settings::IMAGES_PREFIX)
+        .ok()
+        .and_then(|e| e.value.chars().next())
+        .unwrap_or('#');
+    if ch != prefix {
+        return None;
+    }
+    match ch {
+        '#' => Some((0x33, true)),
+        '@' => Some((0x32, true)),
+        '/' => Some((0xBF, false)),
+        '\\' => Some((0xDC, false)),
+        '~' => Some((0xC0, true)),
+        _ => None,
+    }
+}
+
+/// True when `preedit` belongs to picture prefix mode (`#`, `@`, `/`, `\`, `~`).
+pub fn is_prefix_preedit(preedit: &str) -> bool {
+    preedit
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '#' | '@' | '/' | '\\' | '~'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +599,14 @@ mod tests {
         let start = Instant::now();
         assert!(!run("sleep", &["10"], Stdin::Bytes(vec![]), 200));
         assert!(start.elapsed() < Duration::from_secs(3), "the hung writer was killed at the timeout");
+    }
+    #[test]
+    fn prefix_preedit_recognizes_gallery_prefixes() {
+        for p in ["#", "#3", "@", "/12", "\\", "~1"] {
+            assert!(is_prefix_preedit(p), "{p} should be prefix preedit");
+        }
+        for p in ["", "ni", "ni'hao", "a#"] {
+            assert!(!is_prefix_preedit(p), "{p} should not be prefix preedit");
+        }
     }
 }

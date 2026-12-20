@@ -320,6 +320,12 @@ impl Shared {
                 })
                 .collect();
             out.preferred = page.preferred as i32;
+            if page.picture_ids.len() == page.texts.len()
+                && page.picture_ids.iter().any(|id| !id.is_empty())
+            {
+                out.picture_ids = page.picture_ids.clone();
+                card.thumbnails = crate::image_paste::resolve_thumbnails(&page.picture_ids);
+            }
             card.page = Some(out);
         }
         card.segments = content

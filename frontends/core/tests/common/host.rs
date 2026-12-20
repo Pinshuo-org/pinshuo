@@ -257,6 +257,7 @@ pub fn result(
             None
         },
         composition_lost: false,
+        commit_image: String::new(),
     }
 }
 

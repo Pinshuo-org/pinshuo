@@ -57,6 +57,7 @@ pub mod qobject {
         #[qproperty(bool, card_visible, cxx_name = "cardVisible")]
         #[qproperty(QString, preedit)]
         #[qproperty(QString, candidates)]
+        #[qproperty(QString, thumbnails)]
         #[qproperty(i32, highlight)]
         #[qproperty(i32, page_index, cxx_name = "pageIndex")]
         #[qproperty(i32, page_count, cxx_name = "pageCount")]
@@ -151,6 +152,7 @@ pub struct UiBridgeRust {
     card_visible: bool,
     preedit: QString,
     candidates: QString,
+    thumbnails: QString,
     highlight: i32,
     page_index: i32,
     page_count: i32,
@@ -206,6 +208,7 @@ impl qobject::UiBridge {
         }
         self.as_mut().set_preedit(QString::from(v.preedit.as_str()));
         self.as_mut().set_candidates(QString::from(v.candidates.as_str()));
+        self.as_mut().set_thumbnails(QString::from(v.thumbnails.as_str()));
         self.as_mut().set_highlight(v.highlight);
         self.as_mut().set_page_index(v.page_index);
         self.as_mut().set_page_count(v.page_count);
