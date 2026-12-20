@@ -90,6 +90,83 @@ pub const ENGINE_RESTART_ENGINES: Setting = Setting {
     summary: "Engine IDs taking part in scheduled restarts, e.g. wanxiang,sensevoice; empty means all engines attached to a supervisor (decision 0051)",
 };
 
+pub const VOICE_POSTPROCESS: Setting = Setting {
+    key: "voice-postprocess",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the Gateway inline voice post-processing master switch (on, off); absent defers to gateway.toml (decisions 0060, 0064)",
+};
+
+pub const VOICE_POSTPROCESS_SPACING: Setting = Setting {
+    key: "voice-postprocess-spacing",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Override the Chinese/English spacing rule in voice post-processing (on, off); absent defers to gateway.toml (decisions 0060, 0064)",
+};
+
+pub const VOICE_POSTPROCESS_NUMBERS: Setting = Setting {
+    key: "voice-postprocess-numbers",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Override the narrow year/percent rule in voice post-processing (on, off); absent defers to gateway.toml (decisions 0060, 0064)",
+};
+
+pub const VOICE_POSTPROCESS_FILLERS: Setting = Setting {
+    key: "voice-postprocess-fillers",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the edge fillers rule in voice post-processing (on, off); absent defers to gateway.toml (decisions 0060, 0064)",
+};
+
+pub const TAP_DECISION_LOG: Setting = Setting {
+    key: "tap-decision-log",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the decision-log voice tap (on, off); requires export_listen in gateway.toml, absent defers to gateway.toml (decisions 0049, 0064)",
+};
+
+pub const TAP_AUDIO_RETENTION: Setting = Setting {
+    key: "tap-audio-retention",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the audio-retention voice tap (on, off); requires speech_audio_retain_dir in gateway.toml, absent defers to gateway.toml (decisions 0056, 0064)",
+};
+
+pub const TAP_EVAL_CORPUS: Setting = Setting {
+    key: "tap-eval-corpus",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the eval-corpus voice tap (on, off); requires speech_corpus in gateway.toml, absent defers to gateway.toml (decisions 0032, 0064)",
+};
+
 /// All settings, in the grouping of the settings panel.
 pub const SETTINGS: &[Setting] = &[
     Setting {
@@ -261,6 +338,13 @@ pub const SETTINGS: &[Setting] = &[
     },
     ENGINE_RESTART_TIMES,
     ENGINE_RESTART_ENGINES,
+    VOICE_POSTPROCESS,
+    VOICE_POSTPROCESS_SPACING,
+    VOICE_POSTPROCESS_NUMBERS,
+    VOICE_POSTPROCESS_FILLERS,
+    TAP_DECISION_LOG,
+    TAP_AUDIO_RETENTION,
+    TAP_EVAL_CORPUS,
 ];
 
 /// Finds a setting by name.
