@@ -7,7 +7,8 @@
 //! - Module `paths`: where the config directory and vocabulary directory are.
 //! - Module `settings`: the settings table and `settings::Store`; reading is lenient (unrecognized values fall back to the default, matching the frontend), writing is strict (invalid values are rejected).
 //! - Module `lexicon`: listing, adding, adjusting and deleting the personal pinyin lexicon `lexicon.jsonl` (words learned by the Gateway).
-//! - Module `lexicon_merge`: the pure merge of the personal lexicon between devices (ADR 0061, phase 1): per-device slots, tombstones, admission per row, capacity. No I/O.
+//! - Module `lexicon_merge`: the pure merge of the personal lexicon between devices (ADR 0061, phase 1): per-device slots with their origin (learn or import), tombstones, admission per row, capacity, the reconciliation of a view with its sidecar, and the dry-run counts. No I/O.
+//! - Module `lexicon_sync`: the files of that merge (ADR 0061, phase 2): the sidecar `lexicon.sync.json` with this device's id and state, the export document, the dry run over other devices' exports. It never writes `lexicon.jsonl`.
 //! - Module `vocabulary`: listing, adding and deleting hotwords (`hotwords/*.txt`) and voice terms (`voice-terms/*.txt`).
 //! - Module `audio_store`: the retained speech audio store written by the Gateway (decision 0056): where it is, listing it, copying files out, clearing it.
 //! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
@@ -21,6 +22,7 @@ pub mod audio_store;
 pub mod error;
 pub mod lexicon;
 pub mod lexicon_merge;
+pub mod lexicon_sync;
 pub mod paths;
 pub mod settings;
 pub mod suffix_override;

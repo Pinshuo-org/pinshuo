@@ -899,3 +899,309 @@ mod gateway {
         assert!(!e.lexicon.exists());
     }
 }
+
+/// Exports `e`'s lexicon to a file beside its lexicon file (ADR 0061, phase 2) and returns the path.
+fn export_file(e: &Env, name: &str) -> std::path::PathBuf {
+    let path = e.lexicon.with_file_name(name);
+    let o = e.run(&["lexicon", "export", path.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    path
+}
+
+#[test]
+fn export_then_dry_run_merge_of_a_second_device_reports_counts_only() {
+    let a = Env::new();
+    assert!(a
+        .run(&["lexicon", "add", "pinshuo", "拼说", "--count", "3"])
+        .status
+        .success());
+    let file = export_file(&a, "a.export.json");
+
+    let b = Env::new();
+    assert!(b
+        .run(&["lexicon", "add", "ceshi", "测试", "--count", "2"])
+        .status
+        .success());
+    let before = std::fs::read(&b.lexicon).unwrap();
+
+    let o = b.run(&["--json", "lexicon", "merge", "--dry-run", file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json(&o);
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["written"], false);
+    assert_eq!(v["files"], 1);
+    assert_eq!(v["added"], 1);
+    assert_eq!(v["raised"], 0);
+    assert_eq!(v["added_back"], 0);
+    assert_eq!(v["rejected"], 0);
+    assert_eq!(v["evicted"], 0);
+    assert_eq!(v["capacity"], 5000);
+    // Counts only: no learned word, letters or device text on either stream.
+    for text in [out(&o), err(&o)] {
+        for word in ["拼说", "pinshuo", "测试", "ceshi"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+    }
+    // Nothing written: not the view, and no sync state file either.
+    assert_eq!(std::fs::read(&b.lexicon).unwrap(), before);
+    assert!(!b.lexicon.with_file_name("lexicon.sync.json").exists());
+
+    // Text mode: one line of counts.
+    let o = b.run(&["lexicon", "merge", "--dry-run", file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).starts_with("Dry run, nothing written: from 1 file(s), 1 rows added, 0 added back, 0 raised"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn a_row_removed_here_comes_back_from_a_peer_that_still_holds_it() {
+    // The removal is recorded when this device exports (the sync state learns the row then).
+    let a = Env::new();
+    a.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    export_file(&a, "a0.export.json");
+    let b = Env::new();
+    b.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    assert!(a.run(&["lexicon", "remove", "拼说"]).status.success());
+    let a_file = export_file(&a, "a.export.json");
+    let b_file = export_file(&b, "b.export.json");
+
+    // b still holds the word, so merging b's export on a adds it back, and it is counted once.
+    let o = a.run(&["--json", "lexicon", "merge", "--dry-run", b_file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json(&o);
+    assert_eq!(
+        (v["added"].as_u64(), v["added_back"].as_u64(), v["raised"].as_u64()),
+        (Some(0), Some(1), Some(0))
+    );
+    // a's own export carries its deletion but no copy of the word: merging it back changes nothing.
+    let o = a.run(&["--json", "lexicon", "merge", "--dry-run", a_file.to_str().unwrap()]);
+    let v = json(&o);
+    assert_eq!((v["added"].as_u64(), v["added_back"].as_u64()), (Some(0), Some(0)));
+    // A dry run applies nothing: a still has no row.
+    assert!(!out(&a.run(&["lexicon", "list"])).contains("拼说"));
+}
+
+#[test]
+fn a_peers_removal_is_not_applied_by_a_dry_run() {
+    let a = Env::new();
+    a.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let b = Env::new();
+    b.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    // b deletes the word and exports its deletion; a still holds the word.
+    export_file(&b, "b0.export.json");
+    assert!(b.run(&["lexicon", "remove", "拼说"]).status.success());
+    let b_file = export_file(&b, "b.export.json");
+
+    let o = a.run(&["--json", "lexicon", "merge", "--dry-run", b_file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json(&o);
+    assert_eq!(
+        (v["added"].as_u64(), v["added_back"].as_u64(), v["raised"].as_u64()),
+        (Some(0), Some(0), Some(0))
+    );
+    assert!(out(&a.run(&["lexicon", "list"])).contains("拼说"));
+}
+
+#[test]
+fn a_row_removed_before_the_first_export_is_not_recorded_as_deleted() {
+    // Known gap (ADR 0061 phase 2, gap 1): the sync state learns a row at export. A word added and removed before this device's
+    // first export leaves no deletion record, so a peer's copy counts as added, not added back, and a bulk import adds it again.
+    // These tests pin that until every local change writes the sync state.
+    let a = Env::new();
+    a.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    assert!(a.run(&["lexicon", "remove", "拼说"]).status.success());
+    let b = Env::new();
+    b.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let b_file = export_file(&b, "b.export.json");
+    let o = a.run(&["--json", "lexicon", "merge", "--dry-run", b_file.to_str().unwrap()]);
+    let v = json(&o);
+    assert_eq!((v["added"].as_u64(), v["added_back"].as_u64()), (Some(1), Some(0)));
+
+    let words = a.lexicon.with_file_name("daily.txt");
+    std::fs::write(&words, "拼说 pin shuo\n").unwrap();
+    let v = json(&a.run(&["--json", "lexicon", "import", words.to_str().unwrap()]));
+    assert_eq!((v["created"].as_u64(), v["deleted_here"].as_u64()), (Some(1), Some(0)));
+}
+
+#[test]
+fn a_local_import_does_not_bring_back_a_word_deleted_here_until_it_is_added_again() {
+    let a = Env::new();
+    a.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    // The export records the row; the removal after it is recorded by the next export or import.
+    export_file(&a, "a0.export.json");
+    assert!(a.run(&["lexicon", "remove", "拼说"]).status.success());
+    let words = a.lexicon.with_file_name("daily.txt");
+    std::fs::write(&words, "拼说 pin shuo\n测试 ce'shi\n").unwrap();
+    let f = words.to_str().unwrap();
+
+    // The daily job's import (dry run first): the deleted word is left out, the other one is added.
+    let v = json(&a.run(&["--json", "lexicon", "import", f, "--dry-run"]));
+    assert_eq!((v["created"].as_u64(), v["deleted_here"].as_u64()), (Some(1), Some(1)));
+    let v = json(&a.run(&["--json", "lexicon", "import", f]));
+    assert_eq!((v["created"].as_u64(), v["deleted_here"].as_u64()), (Some(1), Some(1)));
+    let list = out(&a.run(&["lexicon", "list"]));
+    assert!(!list.contains("拼说"), "{list}");
+    assert!(list.contains("测试"), "{list}");
+
+    // A manual add after the deletion brings the word back (a learn revives it).
+    assert!(a.run(&["lexicon", "add", "pinshuo", "拼说"]).status.success());
+    assert!(out(&a.run(&["lexicon", "list"])).contains("拼说"));
+}
+
+#[test]
+fn export_and_dry_run_never_change_the_view_file() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说", "--count", "3"]);
+    e.run(&["lexicon", "add", "ceshi", "测试"]);
+    let before = std::fs::read(&e.lexicon).unwrap();
+
+    // Export to standard output: the document is the output, so it must be valid JSON.
+    let o = e.run(&["lexicon", "export"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["format"], "pinshuo-lexicon-export");
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+
+    // Merging this device's own export changes nothing and reports nothing new.
+    let file = export_file(&e, "self.export.json");
+    assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+    let o = e.run(&["--json", "lexicon", "merge", "--dry-run", file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json(&o);
+    assert_eq!((v["added"].as_u64(), v["added_back"].as_u64(), v["raised"].as_u64()), (Some(0), Some(0), Some(0)));
+    assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+}
+
+#[test]
+fn an_export_file_is_private_and_is_never_replaced_without_force() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let file = e.lexicon.with_file_name("x.export.json");
+    let o = e.run(&["lexicon", "export", file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).starts_with("exported 1 rows (1 live, 0 with a tombstone)"),
+        "{}",
+        out(&o)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let first = std::fs::read(&file).unwrap();
+
+    let o = e.run(&["lexicon", "export", file.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("--force"), "{}", err(&o));
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+
+    let o = e.run(&["lexicon", "export", file.to_str().unwrap(), "--force"]);
+    assert!(o.status.success(), "{}", err(&o));
+
+    // The view file and the sync state file are never export targets.
+    let view = e.lexicon.display().to_string();
+    let o = e.run(&["lexicon", "export", &view, "--force"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("refusing"), "{}", err(&o));
+    let sidecar = e.lexicon.with_file_name("lexicon.sync.json");
+    let o = e.run(&["lexicon", "export", sidecar.to_str().unwrap(), "--force"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("refusing"), "{}", err(&o));
+}
+
+#[test]
+fn a_corrupt_sync_state_file_leaves_the_view_intact_and_is_rebuilt() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let sidecar = e.lexicon.with_file_name("lexicon.sync.json");
+    std::fs::write(&sidecar, "{ not json").unwrap();
+    let before = std::fs::read(&e.lexicon).unwrap();
+
+    let o = e.run(&["lexicon", "export"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(err(&o).contains("rebuilt"), "{}", err(&o));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["rows"].as_array().unwrap().len(), 1);
+
+    // The view is byte-identical, and the damaged file was kept aside, not deleted.
+    assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+    let bak = e.lexicon.with_file_name("lexicon.sync.json.bak");
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{ not json");
+    assert!(out(&e.run(&["lexicon", "list"])).contains("拼说"));
+}
+
+#[test]
+fn export_works_while_the_gateway_holds_the_lexicon_lock() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let mut lock = e.lexicon.as_os_str().to_owned();
+    lock.push(".lock");
+    let gateway = std::fs::File::open(&lock).unwrap();
+    gateway.lock().unwrap();
+
+    let o = e.run(&["lexicon", "export"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = e.run(&["lexicon", "merge", "--dry-run", "--capacity", "10", "/nonexistent/none.json"]);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn export_refuses_with_in_use_while_another_process_holds_the_sync_lock() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let sidecar = e.lexicon.with_file_name("lexicon.sync.json");
+    let mut lock = sidecar.as_os_str().to_owned();
+    lock.push(".lock");
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    holder.lock().unwrap();
+
+    let o = e.run(&["lexicon", "export"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("in use"), "{}", err(&o));
+    assert!(out(&o).is_empty());
+}
+
+#[test]
+fn merge_applies_nothing_yet_and_checks_its_arguments() {
+    let e = Env::new();
+    e.run(&["lexicon", "add", "pinshuo", "拼说"]);
+    let file = export_file(&e, "m.export.json");
+    let before = std::fs::read(&e.lexicon).unwrap();
+
+    // Without --dry-run the merge is refused, and nothing is written.
+    let o = e.run(&["lexicon", "merge", file.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("--dry-run"), "{}", err(&o));
+
+    for capacity in ["0", "100001"] {
+        let o = e.run(&[
+            "lexicon",
+            "merge",
+            "--dry-run",
+            "--capacity",
+            capacity,
+            file.to_str().unwrap(),
+        ]);
+        assert_eq!(o.status.code(), Some(1), "{capacity}");
+        assert!(err(&o).contains("capacity must be between"), "{}", err(&o));
+    }
+
+    // A file that is not an export is refused as a whole.
+    let bogus = e.lexicon.with_file_name("bogus.json");
+    std::fs::write(&bogus, r#"{"format":"something-else","version":1}"#).unwrap();
+    let o = e.run(&["lexicon", "merge", "--dry-run", bogus.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(std::fs::read(&e.lexicon).unwrap(), before);
+}

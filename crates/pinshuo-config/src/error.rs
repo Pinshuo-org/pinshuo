@@ -25,6 +25,9 @@ pub enum ConfigError {
     /// The Gateway is holding the lock on the lexicon file. It periodically writes its in-memory lexicon back to the file, so changing the file now would be overwritten.
     #[error("lexicon file {} is in use by the Gateway; stop the Gateway before changing it", .0.display())]
     InUse(PathBuf),
+    /// Another process holds the lock on the sync state file (`lexicon.sync.json`). Writing it is refused, as for the lexicon file.
+    #[error("sync state file {} is in use by another process; try again later", .0.display())]
+    SyncInUse(PathBuf),
     /// The lexicon file exists but its format is wrong. The command line does not change it (the Gateway renames it to .bak at startup and starts from empty).
     #[error("lexicon file {} cannot be parsed; it was left untouched", path.display())]
     Unreadable { path: PathBuf },

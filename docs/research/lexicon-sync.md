@@ -40,7 +40,7 @@ Research date: 2026-12-19. Status: research note, not a decision. Nothing here i
 
 **Validation.** `read_file` checks lowercase ASCII letters, non-empty text and count > 0 (`lexicon.rs:809–815`). Any bad line rejects the whole file (`lexicon.rs:797–825`). So one bad synced row would move the whole local lexicon to `.bak`. Imports need per-row checks using the `upsert` admission rules (`lexicon.rs:471–488`; the letters rules at 477 and 481, the text rules at 487), with per-row rejection. Other gaps: `score()` uses `saturating_sub`, so a future `last_used` never decays (`lexicon.rs:692–695`); count is clamped to `u32::MAX` (`lexicon.rs:819`). Clamp both on import.
 
-**Capacity.** Default 5000, range 1–100000 (`config.rs:523, 983–985`). Eviction removes the lowest score on open and on every write (`lexicon.rs:344–352, 605–619, 698–715`). If device A evicts a row that device B still holds, B re-sends it and it returns. Apply capacity to the merged state with a deterministic rule, and keep evicted keys as tombstones.
+**Capacity.** Default 5000, range 1–100000 (`config.rs:523, 983–985`). Eviction removes the lowest score on open and on every write (`lexicon.rs:344–352, 605–619, 698–715`). If device A evicts a row that device B still holds, B re-sends it and it returns. Apply capacity to the merged state with a deterministic rule, and keep evicted keys as tombstones. (Revised 2026-12-19: eviction records no deletion, so a peer's copy can bring the row back; see section 11.)
 
 ## 3. Transport options
 
@@ -61,7 +61,7 @@ The Gateway holds the lock and the in-memory state; the CLI writes through `Admi
 - **Separate tool over `AdminService`.** Keeps the Gateway network-free, like the collector. Needs new RPCs in either case:
   - a snapshot that carries counters and tombstones (new optional fields on `LexiconEntry` are allowed; update `crates/pinshuo-proto/tests/admin_contract.rs`);
   - `LexiconMerge(rows)`, returning a per-row outcome and applied under the write lock. `LexiconUpsert` is not enough: it sets the count and sets `last_used` to now (`lexicon.rs:459–504`), which would reset decay.
-- **CLI:** `pinshuo lexicon export` and `merge --dry-run`, routed as in 0041 (Gateway first, file only when offline).
+- **CLI:** `pinshuo lexicon export` and `merge --dry-run`. Corrected in phase 2 (section 10): both are file only and never connect to the Gateway, which has no RPC for them; the 0041 routing was not used.
 
 ## 5. Privacy and security
 
@@ -103,7 +103,7 @@ Verified by reading the code and the deploy files on 2026-12-19 (second pass, by
 A relay only if phase 4 fails.
 
 **The earlier draft (removed).** A first draft of this note assumed a hash-derived session as the sync identity; that came from a misheard request and was dropped. What it got right and wrong, kept here so the mistakes are not repeated:
-- **Holds for any design:** the merge table; per-device counters; tombstones; the format or sidecar need; the item 18 exception; capacity and validation; no learned text in logs; keep sync off the input path. Syncing `lexicon.jsonl` as a file silently loses learning: the lock is process-local and the flush rewrites the whole file (`lexicon.rs:17–20, 626–655`).
+- **Holds for any design:** the merge table; per-device counters; tombstones; the format or sidecar need; the item 18 exception; capacity and validation; no learned text in logs; keep sync off the input path. Syncing `lexicon.jsonl` as a file silently loses learning: the lock is an advisory file lock on this machine (it does not travel with a copied file) and the flush rewrites the whole file (`lexicon.rs:17–20, 626–655`).
 - **Hash-specific, not needed:** a hash as the session identity (a random ID or folder name does the same; a hash would only derive a name), relay-first ordering, bucket hashes (deferred), a typed or QR secret (belongs in key handling).
 - **Errors in it:** "fails closed" (an old Gateway renames the file and starts empty); `forget` is `remove`; `export` does not exist; no per-row size limit in `read_file`; sum is not safe with the daily job; the librime userdb, history and audio were omitted; Windows persistence; eviction resurrection.
 
@@ -114,11 +114,12 @@ A relay only if phase 4 fails.
 - Windows persistence: fixed in the development compose (the `pinshuo-lexicon` volume, section 6). The runtime check on Docker Desktop is still open.
 - Where does a device key live on Windows?
 - Licences and image size for the crypto crates are not checked. The Rime and Syncthing comparisons in the draft are not verified.
+- Lock wording corrected in section 10: the lock is an advisory file lock on this machine, not "process-local".
 - Not verified at runtime: the root HOME path inside the Windows gateway image, and that the lexicon survives a real recreation on Docker Desktop. Checked by test: the compose renders with the lexicon volume (`deploy/tests/windows-compose-lexicon.sh`), and `deploy/windows/gateway.toml` parses and passes validation (Gateway test `the_windows_config_keeps_the_lexicon_in_its_own_volume`).
 
 ## 9. Phase 1 check (2026-12-19)
 
-Written after the pure merge was built (`crates/pinshuo-config/src/lexicon_merge.rs`, ADR 0061 implementation notes). Each claim below was checked against the code. Citations were re-read with grep and the file or function was opened, unless marked otherwise.
+Status: partly superseded by section 11 (the owner rule of 2026-12-19). The import question at the end of this section is answered there; the rest stands as written. Written after the pure merge was built (`crates/pinshuo-config/src/lexicon_merge.rs`, ADR 0061 implementation notes). Each claim below was checked against the code. Citations were re-read with grep and the file or function was opened, unless marked otherwise.
 
 **Confirmed (no change needed):**
 
@@ -151,3 +152,62 @@ Written after the pure merge was built (`crates/pinshuo-config/src/lexicon_merge
 - Confirm that an import on a device that has not seen a deletion may revive the row.
 - Decide when tombstones can be removed (never, in phase 1).
 - Confirm `MAX_COUNT = 100 000` as the clamp for synced counts.
+
+## 10. Phase 2 check (2026-12-19)
+
+Status: partly superseded by section 11. Gap 2 is fixed on the CLI import path by the 2026-12-19 change, and the verification counts at the end are from before that change. Written after phase 2 (sidecar, CLI export, offline dry-run) was built and tested. Each claim was checked against the code or a test run.
+
+**Confirmed:**
+
+- The CLI `import` path (`tools/pinshuo-cli/src/main.rs`, `read_import` and the import branch of `lexicon()`) writes what it reads. It does not read the sidecar, so a word the user removed is added back by the daily job's import.
+- The view file has no origin. Reconciliation therefore treats every view row as a `learn` slot (`lexicon_merge::reconcile_view`), so a re-imported row is taken as a learn after the deletion and revives. This is the reason the origin rule from the owner decisions cannot be enforced on the CLI import path. The model enforces it (`State::apply_import`), but nothing calls that path yet.
+- `gateway/src/lexicon.rs` does not read `lexicon.sync.json`; the only `sync` it mentions is `std::sync`. The Gateway's flush delay is `FLUSH_DELAY` (2 seconds). The export can therefore lag a learn by that much.
+- A damaged sidecar is moved aside and the device starts again with a new id. The deletions recorded only in that file are lost (test `a_corrupt_sync_state_file_leaves_the_view_intact_and_is_rebuilt`).
+
+**Corrected** (in ADR 0061 and this note):
+
+- The lock is an advisory file lock on this machine. It does not protect a copied file, and it is not "process-local".
+- The CLI routing is file only for export and dry-run. The 0041 routing was not used, because there is no RPC for either command and the sidecar is per-device state that the Gateway does not hold.
+
+**Missing from the draft, found by building and testing phase 2:**
+
+1. **A row removed before this device's first export is never recorded as deleted.** The sidecar learns rows only when it exports. A word added and removed between two exports leaves no tombstone, so a peer that still holds it brings it back on merge. The test that covers removal reads: it exports first, and a run without that export reports 0 tombstones. Mitigation today: export often. A fix needs every local change to update the sidecar, which is a phase 3 decision because the Gateway's writes are its own.
+2. **Import and deletion (see the confirmed point above).** The fix needs either a view format that carries origin (a format change; the brief forbids that for `lexicon.jsonl` in this phase) or an import path that reads the sidecar and skips tombstoned rows.
+3. **A peer's higher count keeps a word alive after a lower count is written here.** The effective count is the maximum over devices, so an explicit lowering on one device does not lower it on a peer that still holds a higher slot. This is the rule as built; the owner should confirm it.
+
+**Verification:** `cargo test -p pinshuo-config` (86 passed, 0 failed); `cargo test -p pinshuo-cli` (2 unit and 36 integration tests passed, 0 failed); `cargo test -p pinshuo-gateway --test lexicon_cli` (3 passed); `cargo clippy -p pinshuo-config -p pinshuo-cli --all-targets` (no warnings in the touched files; the four `clippy::unnecessary_map_or` warnings in `crates/pinshuo-config/src/audio_store.rs` predate this work).
+
+## 11. Owner rule change (2026-12-19) and its check
+
+The owner decided this on 2026-12-19, the same day as this note.
+
+**The rule.** A word a peer still has comes back. When another device's state is merged in, a row that the peer holds live is added back, even if this device deleted it. A deletion sticks only when every device that still holds the word makes it. Unchanged: the effective count is the maximum over devices; a local bulk import after a local deletion does not revive the row; a manual learn after a deletion does.
+
+**The model change** (`crates/pinshuo-config/src/lexicon_merge.rs`). A row is live while any device slot exists. Deletions are recorded per device (`deleted_by`) instead of as one shared `deleted_at`, so a peer's deletion does not remove a row this device holds, and a peer's copy brings a deleted row back. Liveness no longer compares slot times with a deletion time. The join stays commutative, idempotent and associative (associativity without eviction); the property tests cover this. `plan` reports `added_back` separately from `added`. The CLI `import` leaves out words this device deleted and no device holds (`deleted_here`).
+
+**Consequences** (written into ADR 0061 and accepted under the rule):
+
+1. A stale copy or export merged after a deletion brings the row back (test `a_stale_copy_brings_back_a_row_deleted_after_it_was_written`).
+2. A peer's deletion does not block this device's import. The phase 2 text said a deletion blocked imports on any device.
+3. Eviction records no deletion, so an evicted word can be added again by a local import, or come back from a peer that still holds it.
+
+**Claims checked and changed in this change:**
+
+- ADR 0061, owner decision "never revives a tombstoned row, on any device" (for imports): narrowed to the deleting device's own bulk imports.
+- ADR 0061, phase 2 "an import never revives it, on any device": removed; the liveness rules are rewritten.
+- ADR 0061, capacity "each evicted row becomes a tombstone": removed (eviction records none).
+- ADR 0061, phase 1 "a tombstone is not revived by an older learn": now holds for the deleting device only.
+- Section 2, "keep evicted keys as tombstones": amended.
+- Section 9, the open question "may an import on a device that has not seen a deletion revive the row": answered by the rule (yes, through that device's copy).
+- Section 10, gap 2 (the CLI import ignores deletions): fixed on the CLI import path. Residual: a deletion made through the Gateway and not yet exported (gap 1) does not stop the import.
+- Section 10, gap 1: its test was renamed from `a_row_removed_on_the_exporting_device_is_counted_as_tombstoned_by_a_dry_run` to `a_row_removed_before_the_first_export_is_not_recorded_as_deleted`.
+- Section 10, the verification counts (86 config tests, 36 CLI integration tests): from before this change.
+
+**Verification of this change** (worktree `wt/syncunion`, 2026-12-19):
+
+- `cargo test -p pinshuo-config -p pinshuo-cli`: pinshuo-config 89 passed, 0 failed; pinshuo-cli 2 unit and 39 integration passed, 0 failed. Rerun after the formatting-only changes.
+- `cargo test -p pinshuo-gateway --test lexicon_cli`: 3 passed, 0 failed. Run before the formatting-only changes, which do not change behaviour.
+- `cargo clippy -p pinshuo-config -p pinshuo-cli --all-targets`: the only warnings are the four `clippy::unnecessary_map_or` in `crates/pinshuo-config/src/audio_store.rs`, which predate this work. Run before the formatting-only changes.
+- `rustfmt --check`: `lexicon_merge.rs` and `main.rs` are clean now. `lexicon_sync.rs` (10 hunks) and `sync_cmd.rs` (1 hunk) had the same drift in the index version. `tests/cli.rs` had 11 hunks at HEAD and 24 now; the 13 extra are in code this change touched (not checked line by line). They were not reformatted, to avoid touching unrelated code.
+
+**Not run:** no binary against any Gateway, live or otherwise; no container; no user data read. The non-dry-run merge is not implemented, so no test applies a merge.

@@ -2,6 +2,7 @@
 //! so a change takes effect on the next keystroke or voice input, with no restart, and the Gateway does not need to be running.
 //! The exception is the personal pinyin lexicon (decision 0041): the Gateway keeps it in memory and writes it back to the file periodically, so the command line first hands changes to the running Gateway through the management service,
 //! and edits the file directly only when the Gateway cannot be reached (or has the lexicon disabled). That path takes the file lock and is refused while the Gateway holds it.
+//! `lexicon export` and `lexicon merge --dry-run` (ADR 0061, phase 2) work on the files only, never connect to the Gateway, and never change the lexicon file.
 //!
 //! Engine commands (decision 0051) go only through the management service, with no file fallback: if the Gateway cannot be reached, the command says so.
 //!
@@ -13,6 +14,7 @@
 mod engine;
 mod lexicon_store;
 mod remote;
+mod sync_cmd;
 mod voice_audio;
 
 use std::path::PathBuf;
@@ -155,7 +157,7 @@ enum LexiconCommand {
         count: u32,
     },
     /// Bulk import: reads a file (`-` is standard input), one `word pinyin` per line, the same format as the voice hotword files; lines starting with `#` and blank lines are skipped.
-    /// If any line is invalid, nothing from the file is imported. Existing entries whose count is not below the import count are left alone, so a count you chose is never lowered
+    /// If any line is invalid, nothing from the file is imported. Existing entries whose count is not below the import count are left alone, so a count you chose is never lowered. A word you deleted on this machine is left out, and stays out until you add it again (a peer that still has it brings it back on a sync merge)
     Import {
         file: PathBuf,
         /// Count for imported entries. Default 3, maximum 4: they stay below the top-rank threshold, so imported words take part in ranking and completion but do not jump straight to first place
@@ -176,7 +178,29 @@ enum LexiconCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Show the location of the lexicon file
+    /// Export this machine's lexicon state (counts and deletions) for another device, as JSON to a file or to standard output (no file, or `-`).
+    /// Writes the sync state file `lexicon.sync.json` next to the lexicon (this machine's device id and tombstones), never the lexicon file.
+    /// Works without the Gateway; the Gateway's learns reach the file within about two seconds
+    Export {
+        /// Output file; refused if it exists unless --force, and never the lexicon file
+        file: Option<PathBuf>,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Compare other devices' exports (made by `lexicon export`) with this lexicon. Only --dry-run exists so far: it reports counts (rows added, added back after a local delete, raised, rejected, evicted) and writes nothing
+    Merge {
+        /// Export files from other devices
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Only report the counts (required for now; applying a merge comes later)
+        #[arg(long)]
+        dry_run: bool,
+        /// Capacity to apply when comparing; the Gateway's `capacity` (1 to 100000, default 5000)
+        #[arg(long, default_value_t = pinshuo_config::lexicon_merge::DEFAULT_CAPACITY, value_name = "N")]
+        capacity: usize,
+    },
+    /// Show the location of the lexicon file (the sync state file is next to it)
     Path,
 }
 
@@ -235,7 +259,10 @@ fn source_word(s: Source) -> &'static str {
 fn setting(key: &str) -> Result<&'static settings::Setting, Failure> {
     settings::find(key).ok_or_else(|| {
         let keys: Vec<&str> = settings::SETTINGS.iter().map(|s| s.key).collect();
-        Failure(format!("no such setting: {key}. Available: {}", keys.join(", ")))
+        Failure(format!(
+            "no such setting: {key}. Available: {}",
+            keys.join(", ")
+        ))
     })
 }
 
@@ -436,10 +463,28 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
         let path = lex.path().display().to_string();
         return Ok((json!({"path": path, "exists": lex.path().exists()}), path));
     }
+    // Export and merge work on the files only (no RPC yet), so they never go through the Gateway.
+    match &cmd {
+        LexiconCommand::Export { file, force } => {
+            return sync_cmd::export(&ctx.lexicon()?, file.as_deref(), *force, now())
+                .map_err(Failure)
+        }
+        LexiconCommand::Merge {
+            files,
+            dry_run,
+            capacity,
+        } => {
+            return sync_cmd::merge(&ctx.lexicon()?, files, *dry_run, *capacity, now())
+                .map_err(Failure)
+        }
+        _ => {}
+    }
     // Refuse first whatever can be refused without connecting to the Gateway.
     match &cmd {
         LexiconCommand::Clear { yes: false } => {
-            return Err(Failure("clearing the lexicon cannot be undone; add --yes to confirm".into()))
+            return Err(Failure(
+                "clearing the lexicon cannot be undone; add --yes to confirm".into(),
+            ))
         }
         LexiconCommand::Add {
             letters,
@@ -449,19 +494,35 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
             lexicon::normalize_letters(letters)?;
             lexicon::check_text(text)?;
             if *count == 0 {
-                return Err(Failure("count must be greater than 0 (use remove to delete)".into()));
+                return Err(Failure(
+                    "count must be greater than 0 (use remove to delete)".into(),
+                ));
             }
         }
         _ => {}
     }
-    // Import: read, parse and check everything first; write nothing.
+    // Import: read, parse and check everything first; write nothing. A word this device deleted, and that no device holds, is
+    // left out: an import never brings back a row its own device deleted (ADR 0061). The state is read from the view and the
+    // sync state file, reconciled; nothing is written.
     let import = match &cmd {
-        LexiconCommand::Import { file, count, .. } => Some((read_import(file, *count)?, *count)),
+        LexiconCommand::Import { file, count, .. } => {
+            let items = read_import(file, *count)?;
+            let local = pinshuo_config::lexicon_sync::load(&ctx.lexicon()?, now())
+                .map_err(|e| Failure(e.to_string()))?;
+            let (kept, left_out): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
+                !local
+                    .state
+                    .import_blocked(&local.device, &item.letters, &item.text)
+            });
+            Some((kept, *count, left_out.len()))
+        }
         _ => None,
     };
     let dry_run = matches!(&cmd, LexiconCommand::Import { dry_run: true, .. });
     let run = |store: &dyn LexiconStore, via: &str| match &import {
-        Some((items, count)) => import_items(store, via, items, *count, dry_run),
+        Some((items, count, left_out)) => {
+            import_items(store, via, items, *count, *left_out, dry_run)
+        }
         None => apply(store, via, &cmd),
     };
     let mut note = None;
@@ -569,6 +630,9 @@ fn apply(
         }
         LexiconCommand::Path => unreachable!("path is handled first in lexicon()"),
         LexiconCommand::Import { .. } => unreachable!("import is handled separately in lexicon()"),
+        LexiconCommand::Export { .. } | LexiconCommand::Merge { .. } => {
+            unreachable!("export and merge are handled first in lexicon()")
+        }
     }
 }
 
@@ -604,6 +668,7 @@ fn import_items(
     via: &str,
     items: &[lexicon::ImportItem],
     count: u32,
+    left_out: usize,
     dry_run: bool,
 ) -> Result<(Value, String), StoreError> {
     let (rows, _) = store.list()?;
@@ -636,9 +701,9 @@ fn import_items(
     };
     Ok((
         json!({"created": created, "raised": raised, "unchanged": unchanged,
-               "count": count, "dry_run": dry_run, "via": via}),
+               "deleted_here": left_out, "count": count, "dry_run": dry_run, "via": via}),
         format!(
-            "{head}{created} added, {raised} raised, {unchanged} already at or above {count} left unchanged"
+            "{head}{created} added, {raised} raised, {unchanged} already at or above {count} left unchanged, {left_out} deleted here left out"
         ),
     ))
 }
@@ -667,7 +732,8 @@ fn show_paths(ctx: &Ctx) -> Output {
     let line = |name: &str, p: &Option<String>| {
         format!(
             "{name}\t{}",
-            p.as_deref().unwrap_or("(not found; specify it with a parameter)")
+            p.as_deref()
+                .unwrap_or("(not found; specify it with a parameter)")
         )
     };
     let text = format!(
