@@ -65,3 +65,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0061](0061-lexicon-sync.md) | Lexicon sync between devices: per-device counters and tombstones, merge in pinshuo-config, opt-in (Proposed) |
 | [0062](0062-commit-ledger-and-undo.md) | Commit ledger and undo: a per-context ledger in the frontend core, insert-only first, deletion on fcitx5 only and off by default (Proposed) |
 | [0063](0063-double-pinyin-path.md) | Double pinyin as its own input path and provider kind (Proposed) |
+| [0064](0064-utterance-lifecycle-and-hooks.md) | Utterance lifecycle and hooks: one named lifecycle per voice input, inline hooks that change the text, tap hooks that only watch (Accepted) |
