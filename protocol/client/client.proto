@@ -73,6 +73,9 @@ service ClientService {
   // Multi-engine voice: reopens the previous choice card (the frontend calls this on a double-press of the record key). Gateway ends the in-progress voice segment (if any),
   // and pushes the saved previous choice through SessionEvents as a new SpeechChoice (with a new choice_id, no countdown); after that it works the same as SpeechChoose.
   rpc SpeechReopenChoice(SpeechReopenChoiceRequest) returns (SpeechReopenChoiceResponse);
+  // Voice, after the text went in (decision 0064 step 8): the frontend reports how the utterance it just committed ended, once, so statistics can be kept. Fire and forget: it changes nothing in the session
+  // and never blocks input; the frontend ignores a failure, and a Gateway that does not know the call answers UNIMPLEMENTED.
+  rpc SpeechOutcome(SpeechOutcomeRequest) returns (SpeechOutcomeResponse);
 
   // Event stream (server stream): voice stages, drafts, final results, no-speech, voice errors, and capability status.
   // On open, pushes the status of all capabilities once. The stream ends when the session closes.
@@ -252,6 +255,10 @@ message LifecycleHooksStatus {
   bool audio_retention_enabled = 9;
   bool eval_corpus_enabled = 10;
   bool settings_dir_configured = 11;
+  // Outcome statistics tap (decision 0064 step 8): counts voice utterances the frontend reported as settled or undone since the Gateway started. In memory, no text.
+  bool outcome_stats_enabled = 12;
+  uint64 voice_settled_total = 13;
+  uint64 voice_undone_total = 14;
 }
 
 // Buffer usage of the decision-event export, for display only. Contains no event content. Byte counts are rounded to 1 KiB, so status is not resent when changes are small;
@@ -570,6 +577,25 @@ message SpeechCancelRequest {
 }
 
 message SpeechCancelResponse {
+  oneof outcome {
+    google.protobuf.Empty result = 1;
+    ClientError error = 2;
+  }
+}
+
+// How a committed voice utterance ended (decision 0064 step 8). Only the two outcomes the frontend alone can see. No text, no id: it is a count.
+enum SpeechOutcomeKind {
+  SPEECH_OUTCOME_KIND_UNSPECIFIED = 0; // ignored
+  SPEECH_OUTCOME_KIND_SETTLED = 1;     // the undo window passed, or something else ended it, with the text in place
+  SPEECH_OUTCOME_KIND_UNDONE = 2;      // the first key after the commit was Backspace
+}
+
+message SpeechOutcomeRequest {
+  string session_id = 1;
+  SpeechOutcomeKind kind = 2;
+}
+
+message SpeechOutcomeResponse {
   oneof outcome {
     google.protobuf.Empty result = 1;
     ClientError error = 2;

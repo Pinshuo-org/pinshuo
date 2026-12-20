@@ -477,6 +477,10 @@ impl ClientService for Svc {
         Err(Status::unimplemented("SpeechReopenChoice"))
     }
 
+    async fn speech_outcome(&self, _: Request<pb::SpeechOutcomeRequest>) -> R<pb::SpeechOutcomeResponse> {
+        Err(Status::unimplemented("SpeechOutcome"))
+    }
+
     type SessionEventsStream = ReceiverStream<Result<pb::SessionEvent, Status>>;
     async fn session_events(
         &self,

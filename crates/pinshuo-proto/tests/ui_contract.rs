@@ -417,6 +417,9 @@ fn optional_fields_distinguish_unset_from_default() {
                 audio_retention_enabled: false,
                 eval_corpus_enabled: false,
                 settings_dir_configured: true,
+                outcome_stats_enabled: true,
+                voice_settled_total: 41,
+                voice_undone_total: 2,
             }),
         })),
     };

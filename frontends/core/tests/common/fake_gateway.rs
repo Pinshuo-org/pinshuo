@@ -560,6 +560,16 @@ impl ClientService for Service {
             .await
     }
 
+    async fn speech_outcome(
+        &self,
+        request: Request<pb::SpeechOutcomeRequest>,
+    ) -> Result<Response<pb::SpeechOutcomeResponse>, Status> {
+        let request = request.into_inner();
+        // `action` carries the `SpeechOutcomeKind` value.
+        self.0.record(Call { method: "SpeechOutcome".into(), session_id: request.session_id, action: request.kind, ..Default::default() });
+        Ok(Response::new(pb::SpeechOutcomeResponse { outcome: Some(pb::speech_outcome_response::Outcome::Result(())) }))
+    }
+
     async fn speech_choose(
         &self,
         request: Request<pb::SpeechChooseRequest>,

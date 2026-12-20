@@ -139,6 +139,9 @@ impl ClientService for Fake {
     async fn speech_reopen_choice(&self, _r: Request<cpb::SpeechReopenChoiceRequest>) -> Result<Response<cpb::SpeechReopenChoiceResponse>, Status> {
         Err(Status::unimplemented("SpeechReopenChoice"))
     }
+    async fn speech_outcome(&self, _r: Request<cpb::SpeechOutcomeRequest>) -> Result<Response<cpb::SpeechOutcomeResponse>, Status> {
+        Err(Status::unimplemented("SpeechOutcome"))
+    }
     type PinyinEventsStream = Stream<cpb::PinyinEvent>;
     async fn pinyin_events(&self, _r: Request<cpb::PinyinEventsRequest>) -> Result<Response<Self::PinyinEventsStream>, Status> {
         Err(Status::unimplemented("PinyinEvents"))
