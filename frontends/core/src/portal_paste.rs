@@ -17,7 +17,9 @@
 //! - the key handler is never blocked: this runs in the background thread of the offer, and waits at most [`PRESS_TIMEOUT`];
 //! - nothing about the picture, and nothing from the clipboard, is known here, so nothing of it can be logged.
 //!
-//! The trigger key is still held when the picture is offered (Ctrl+Alt+I), so the sequence first releases Alt: otherwise the application would see Ctrl+Alt+V.
+//! The trigger key is still held when the picture is offered (Ctrl+Alt+I). A key sent through the portal cannot cancel a modifier that is physically held (measured: a synthetic
+//! Alt release was ignored and Chrome and Firefox saw Ctrl+Alt+V, which does not paste), so [`press_paste`] first waits until the key handler has seen every modifier released,
+//! for at most [`MODIFIER_TIMEOUT`]; if the person is still holding them it returns `false` and the notice is shown.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -30,6 +32,8 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 /// How long the person has to answer the permission dialog.
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long [`press_paste`] waits for the person to let go of the modifiers of the trigger.
+pub const MODIFIER_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long [`press_paste`] waits for the worker to press the keys.
 pub const PRESS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -43,8 +47,6 @@ const PERSIST_UNTIL_REVOKED: u32 = 2;
 /// Linux evdev key codes (what `NotifyKeyboardKeycode` takes).
 const KEY_LEFTCTRL: i32 = 29;
 const KEY_V: i32 = 47;
-const KEY_LEFTALT: i32 = 56;
-const KEY_RIGHTALT: i32 = 100;
 
 /// Where the process is with the portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +75,9 @@ fn state_of(value: u8) -> State {
     }
 }
 
-/// The keys of one paste as `(evdev code, state)`, state 1 = pressed and 0 = released. Alt goes up first because the trigger's Alt is still held. Ctrl is pressed (it may already
-/// be held) and released again at the end; the person's own release afterwards is harmless.
-pub fn paste_sequence() -> [(i32, u32); 6] {
+/// The keys of one paste as `(evdev code, state)`, state 1 = pressed and 0 = released: Ctrl down, V down, V up, Ctrl up. Everything pressed is released again.
+pub fn paste_sequence() -> [(i32, u32); 4] {
     [
-        (KEY_LEFTALT, 0),
-        (KEY_RIGHTALT, 0),
         (KEY_LEFTCTRL, 1),
         (KEY_V, 1),
         (KEY_V, 0),
@@ -127,6 +126,9 @@ pub fn press_paste() -> bool {
             false
         }
         State::Ready => {
+            if !crate::image_paste::modifiers().wait_released(MODIFIER_TIMEOUT) {
+                return false;
+            }
             let (reply, answer) = channel();
             let sent = h.inbox.lock().ok().and_then(|inbox| inbox.as_ref().map(|tx| tx.send(reply).is_ok())).unwrap_or(false);
             sent && answer.recv_timeout(PRESS_TIMEOUT).unwrap_or(false)
@@ -358,20 +360,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alt_goes_up_before_ctrl_v_and_everything_pressed_is_released() {
+    fn the_sequence_is_ctrl_v_and_everything_pressed_is_released() {
         let seq = paste_sequence();
         let pos = |code, st| seq.iter().position(|&e| e == (code, st));
-        // Alt (both sides) is released before V goes down.
-        assert!(pos(KEY_LEFTALT, 0).unwrap() < pos(KEY_V, 1).unwrap());
-        assert!(pos(KEY_RIGHTALT, 0).unwrap() < pos(KEY_V, 1).unwrap());
-        // Ctrl is down around V, V is released before Ctrl, and every key pressed here is released here.
         assert!(pos(KEY_LEFTCTRL, 1).unwrap() < pos(KEY_V, 1).unwrap());
+        assert!(pos(KEY_V, 1).unwrap() < pos(KEY_V, 0).unwrap());
         assert!(pos(KEY_V, 0).unwrap() < pos(KEY_LEFTCTRL, 0).unwrap());
-        for (code, st) in seq.iter().filter(|e| e.1 == 1) {
-            assert!(pos(*code, 0).unwrap() > pos(*code, *st).unwrap());
+        assert!(seq.iter().all(|&(code, _)| code == KEY_LEFTCTRL || code == KEY_V), "no Alt, Shift or Super");
+        for (code, _) in seq.iter().filter(|e| e.1 == 1) {
+            assert_eq!(seq.iter().filter(|e| e.0 == *code && e.1 == 0).count(), 1);
         }
-        // Never presses Alt, Shift or Super.
-        assert!(seq.iter().all(|&(code, st)| !(st == 1 && matches!(code, KEY_LEFTALT | KEY_RIGHTALT))));
     }
 
     #[test]

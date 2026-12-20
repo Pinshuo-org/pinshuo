@@ -76,6 +76,7 @@ impl Pinyin {
     /// Release events, keys with Ctrl, Alt or Super, and keys with Shift that are not symbols are handed back to the application (consistent with Gateway's UNHANDLED convention, and no request is sent);
     /// everything else is routed to the controller. Shift-only symbols (`!`, `?`, `(`) also go to the controller: the full-width/half-width and Chinese punctuation conversion needs to see them.
     pub fn key(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
+        image_paste::note_key(sym, raw_states, is_release);
         if self.image_trigger(sym, raw_states, is_release) {
             return true;
         }

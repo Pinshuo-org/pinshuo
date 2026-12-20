@@ -1,16 +1,16 @@
-//! The read-only view of the gallery index, for the Gateway (decision 0067, item 7).
+//! The read-only view of the gallery index, for the Gateway (decision 0067, item 7), plus [`record_use`] for frontends that stay free of the `pinyin` crate.
 //!
 //! The Gateway re-reads `index.json` by modification time and never writes it. It has no pinyin table and no image decoder: the pinyin forms of every keyword were derived when the keyword was saved and are stored in the
-//! index (`p` and `i`), and [`Keyword::matches_text`] and [`Keyword::matches_letters`] are plain string compares on them. This module needs no cargo dependency beyond `serde_json`; the library that writes the index is
-//! `gallery` (feature `gallery`), which shares the directory rule and the file format with this module.
+//! index (`p` and `i`), and [`Keyword::matches_text`] and [`Keyword::matches_letters`] are plain string compares on them. This module needs no cargo dependency beyond `serde_json`; the library that writes the full index is
+//! `gallery` (feature `gallery`), which shares the directory rule, lock and file format with this module.
 
 use std::collections::HashSet;
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::gallery_image::Kind;
 use crate::gallery_keyword::Keyword;
@@ -93,6 +93,115 @@ pub fn read(dir: &Path) -> Result<Vec<Entry>, ReadError> {
     parse(&text).ok_or(ReadError::Unreadable)
 }
 
+/// Why [`lock_index`] failed.
+pub(crate) enum LockError {
+    NoDir,
+    InUse,
+    Io(io::Error),
+}
+
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The advisory lock `index.json.lock`. A writer that finds it held waits a short while (the panel, command line and frontend may write together) and then gives up with `InUse`.
+pub(crate) fn lock_index(dir: &Path) -> Result<File, LockError> {
+    if !dir.exists() {
+        return Err(LockError::NoDir);
+    }
+    let path = dir.join(format!("{INDEX_NAME}.lock"));
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(LockError::Io)?;
+    for attempt in 0..10 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if attempt < 9 => std::thread::sleep(Duration::from_millis(50)),
+            Err(fs::TryLockError::WouldBlock) => return Err(LockError::InUse),
+            Err(fs::TryLockError::Error(e)) => return Err(LockError::Io(e)),
+        }
+    }
+    Err(LockError::InUse)
+}
+
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        if !dir.exists() {
+            crate::create_dir_private(dir)?;
+        }
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut options = OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Counts one use of a picture (it was chosen as a candidate) without requiring the `pinyin` or `image` crates.
+/// Takes the same `index.json.lock` as `gallery::Gallery::record_use` and preserves every other field in `index.json`.
+/// Returns `Ok(true)` if the picture was found and updated, `Ok(false)` if the gallery or picture does not exist.
+pub fn record_use(dir: &Path, id: &str) -> Result<bool, ReadError> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let _lock = match lock_index(dir) {
+        Ok(f) => f,
+        Err(LockError::NoDir) => return Ok(false),
+        Err(LockError::InUse) => return Err(ReadError::Io(io::Error::new(io::ErrorKind::WouldBlock, "gallery index is in use"))),
+        Err(LockError::Io(e)) => return Err(ReadError::Io(e)),
+    };
+    let path = index_path(dir);
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(ReadError::Io(e)),
+    };
+    if meta.len() > MAX_INDEX_BYTES {
+        return Err(ReadError::Unreadable);
+    }
+    let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => ReadError::Unreadable,
+        _ => ReadError::Io(e),
+    })?;
+    let mut root: Value = serde_json::from_str(&text).map_err(|_| ReadError::Unreadable)?;
+    if root.get("v").and_then(Value::as_u64) != Some(VERSION) {
+        return Err(ReadError::Unreadable);
+    }
+    let Some(rows) = root.get_mut("pictures").and_then(Value::as_array_mut) else {
+        return Err(ReadError::Unreadable);
+    };
+    let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(id)) else {
+        return Ok(false);
+    };
+    let uses = row.get("uses").and_then(Value::as_u64).and_then(|u| u32::try_from(u).ok()).ok_or(ReadError::Unreadable)?;
+    let obj = row.as_object_mut().ok_or(ReadError::Unreadable)?;
+    obj.insert("uses".into(), json!(uses.saturating_add(1)));
+    obj.insert("last".into(), json!(now_secs()));
+    let mut out = serde_json::to_string_pretty(&root).map_err(|_| ReadError::Unreadable)?;
+    out.push('\n');
+    write_bytes_atomic(&path, out.as_bytes()).map_err(ReadError::Io)?;
+    Ok(true)
+}
+
 /// The path of a picture's file, and of its thumbnail (always a PNG), under the gallery directory.
 pub fn file_path(dir: &Path, entry: &Entry) -> PathBuf {
     dir.join("files").join(format!("{}.{}", entry.id, entry.kind.extension()))
@@ -162,5 +271,34 @@ mod tests {
         let e = &parse(INDEX).unwrap()[1];
         assert_eq!(file_path(Path::new("/g"), e), Path::new("/g/files/00ff.gif"));
         assert_eq!(thumbnail_path(Path::new("/g"), e), Path::new("/g/thumbs/00ff.png"));
+    }
+
+    #[test]
+    fn record_use_updates_only_the_matching_picture_and_keeps_keywords() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(record_use(dir.path(), "00ff").unwrap(), false, "missing index");
+        fs::write(index_path(dir.path()), INDEX).unwrap();
+        assert_eq!(record_use(dir.path(), "deadbeef").unwrap(), false, "unknown id");
+        assert_eq!(record_use(dir.path(), "../bad").unwrap(), false, "non-hex id");
+        assert_eq!(record_use(dir.path(), "00ff").unwrap(), true);
+        assert_eq!(record_use(dir.path(), "00ff").unwrap(), true);
+        let root: Value = serde_json::from_str(&fs::read_to_string(index_path(dir.path())).unwrap()).unwrap();
+        let rows = root["pictures"].as_array().unwrap();
+        let cat = rows.iter().find(|r| r["id"] == "00ff").unwrap();
+        assert_eq!(cat["uses"], 2);
+        assert!(cat["last"].as_u64().unwrap() > 0);
+        assert_eq!(cat["kw"][1]["p"][0], "kaixin", "stored pinyin preserved");
+        assert_eq!(cat["kw"][1]["i"][0], "kx", "stored initials preserved");
+        let other = rows.iter().find(|r| r["id"] == "aa01").unwrap();
+        assert_eq!(other["uses"], 0);
+        assert_eq!(other["last"], 0);
+    }
+
+    #[test]
+    fn record_use_leaves_an_unreadable_index_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(index_path(dir.path()), "{").unwrap();
+        assert!(matches!(record_use(dir.path(), "00ff"), Err(ReadError::Unreadable)));
+        assert_eq!(fs::read_to_string(index_path(dir.path())).unwrap(), "{");
     }
 }

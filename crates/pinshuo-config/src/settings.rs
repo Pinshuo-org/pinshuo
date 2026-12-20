@@ -246,6 +246,18 @@ pub const IMAGES_MAX: Setting = Setting {
     summary: "How many pictures at most are added after the text candidates when a keyword matches (decision 0067)",
 };
 
+/// How long (in ms) to wait after an automatic paste before restoring the previous clipboard text; `0` turns restore off (decision 0067, item 5.3).
+pub const IMAGES_RESTORE_MS: Setting = Setting {
+    key: "images-restore-ms",
+    env: None,
+    kind: Kind::Choice {
+        choices: &["0", "300", "500", "1000", "2000"],
+        default: "500",
+        ignore_case: false,
+    },
+    summary: "Delay in milliseconds before restoring previous clipboard text after an automatic image paste; 0 disables restore (decision 0067)",
+};
+
 /// All settings, in the grouping of the settings panel.
 pub const SETTINGS: &[Setting] = &[
     Setting {
@@ -431,6 +443,7 @@ pub const SETTINGS: &[Setting] = &[
     IMAGES_PREFIX,
     IMAGES_KEYWORDS,
     IMAGES_MAX,
+    IMAGES_RESTORE_MS,
 ];
 
 /// Finds a setting by name.

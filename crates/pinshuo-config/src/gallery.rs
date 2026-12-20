@@ -14,10 +14,9 @@
 //! - **Privacy:** a title, keyword, file name or picture never goes to a log or an error text from this module except the title of the picture a refusal is about; nothing here uses the network.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 #[cfg(feature = "gallery-import")]
@@ -27,7 +26,7 @@ use crate::gallery_image::{Kind, Refusal};
 use crate::gallery_keyword::{self, Keyword, KeywordError};
 
 pub use crate::gallery_read::{images_dir, images_dir_from, DIR_ENV, MAX_NUMBER};
-use crate::gallery_read::{INDEX_NAME, MAX_INDEX_BYTES, VERSION};
+use crate::gallery_read::{lock_index, now_secs, write_bytes_atomic, LockError, INDEX_NAME, MAX_INDEX_BYTES, VERSION};
 /// A title is at most this many characters.
 pub const MAX_TITLE_CHARS: usize = 60;
 /// How many pictures one gallery holds.
@@ -127,7 +126,7 @@ impl From<KeywordError> for GalleryError {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    now_secs()
 }
 
 /// Checks a title: trimmed, at most [`MAX_TITLE_CHARS`] characters, no control characters.
@@ -358,60 +357,17 @@ impl Gallery {
 
     /// The advisory lock `index.json.lock`. A writer that finds it held waits a short while (the panel and the command line may write together) and then gives up with `InUse`.
     fn lock(&self) -> Result<File, GalleryError> {
-        let path = self.dir.join(format!("{INDEX_NAME}.lock"));
-        if !self.dir.exists() {
-            return Err(GalleryError::NoSuchPicture);
-        }
-        let mut options = OpenOptions::new();
-        options.create(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(&path).map_err(|e| self.io(&path, e))?;
-        for attempt in 0..10 {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(fs::TryLockError::WouldBlock) if attempt < 9 => std::thread::sleep(Duration::from_millis(50)),
-                Err(fs::TryLockError::WouldBlock) => return Err(GalleryError::InUse(self.index_path())),
-                Err(fs::TryLockError::Error(e)) => return Err(self.io(&path, e)),
-            }
-        }
-        Err(GalleryError::InUse(self.index_path()))
+        lock_index(&self.dir).map_err(|e| match e {
+            LockError::NoDir => GalleryError::NoSuchPicture,
+            LockError::InUse => GalleryError::InUse(self.index_path()),
+            LockError::Io(err) => self.io(&self.dir.join(format!("{INDEX_NAME}.lock")), err),
+        })
     }
 }
 
 #[cfg(feature = "gallery-import")]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        if !dir.exists() {
-            crate::create_dir_private(dir)?;
-        }
-    }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut options = OpenOptions::new();
-        options.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
 }
 
 fn render_index(pictures: &[Picture]) -> String {
