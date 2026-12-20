@@ -33,6 +33,7 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `tap-decision-log` | `off` | one of on, off | — | Override the decision-log voice tap (on, off); requires `export_listen` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0049, 0064) |
 | `tap-audio-retention` | `off` | one of on, off | — | Override the audio-retention voice tap (on, off); requires `speech_audio_retain_dir` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0056, 0064) |
 | `tap-eval-corpus` | `off` | one of on, off | — | Override the eval-corpus voice tap (on, off); requires `speech_corpus` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0032, 0064) |
+| `tap-outcome-stats` | `on` | one of on, off | — | Override the outcome-statistics voice tap (on, off); counts settled and undone voice inputs in the Gateway's memory, no text, on unless turned off here (decision 0064 step 8) |
 
 ## When changes take effect
 
