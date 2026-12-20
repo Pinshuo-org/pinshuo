@@ -588,24 +588,16 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 // Vocabulary replacement applies only to the final text; the draft keeps the engine's original, and the UI shows "corrected" based on that.
                 let text = core.gateway.correct_speech(&fin.text).text;
                 // Export (decision 0049): there is only one speech engine, so there is no choice.
-                if core.export.is_some() {
+                let decision_seq = if core.export.is_some() {
                     let engine = core.gateway.engine_list(crate::Capability::Speech).into_iter().next().unwrap_or_default();
                     let selection = pinshuo_proto::ingest::SpeechSelection::SingleEngine;
                     let timing = segment_timing(st.speech.as_ref().filter(|seg| seg.gen == gen), Some(&engine));
                     let lanes = || vec![(engine.clone(), fin.text.clone())];
-                    taps::emit(
-                        &core,
-                        &Edge::Selected {
-                            selection,
-                            text: &text,
-                            engines: std::slice::from_ref(&engine),
-                            shown_for: None,
-                            timing: &timing,
-                            lanes: &lanes,
-                        },
-                    );
-                }
-                if !push_final(&core, &mut st, text) {
+                    taps::emit_selected(&core, selection, &text, std::slice::from_ref(&engine), None, &timing, &lanes)
+                } else {
+                    None
+                };
+                if !push_final(&core, &mut st, text, decision_seq) {
                     end_segment(&core, &session, &mut st, gen, None).await;
                     return;
                 }
@@ -958,13 +950,13 @@ pub(crate) fn emit_phase(st: &SessionState, phase: SpeechPhase) -> bool {
     send_event(st, session_event::Event::SpeechPhase(phase as i32))
 }
 
-/// Pushes the final text of the current segment as `SpeechFinal`: the lifecycle enters `Finalizing`, the text goes through [`finalize_speech`], and the event is sent.
+/// Pushes the final text of the current segment as `SpeechFinal` (with the decision number, step 9): the lifecycle enters `Finalizing`, the text goes through [`finalize_speech`], and the event is sent.
 /// Returns whether the event went out. When it did not (no event stream) the utterance ends as `Failed`. Every `SpeechFinal` of a live segment goes through here (decision 0064).
-pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String) -> bool {
+pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String, decision_seq: Option<u64>) -> bool {
     if let Some(seg) = st.speech.as_mut() {
         seg.enter(Stage::Finalizing);
     }
-    let sent = send_final(core, st, text);
+    let sent = send_final(core, st, text, decision_seq);
     if !sent {
         if let Some(seg) = st.speech.as_mut() {
             seg.finish(Outcome::Failed);
@@ -973,9 +965,13 @@ pub(crate) fn push_final(core: &Core, st: &mut SessionState, text: String) -> bo
     sent
 }
 
-/// `SpeechFinal` for text that belongs to no live segment (a reopened choice card). No lifecycle moves.
-pub(crate) fn send_final(core: &Core, st: &SessionState, text: String) -> bool {
-    send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text) }))
+/// `SpeechFinal` for text that belongs to no live segment (a reopened choice card). No lifecycle moves. `decision_seq` is the number of the decision the text was recorded under, if it was (step 9);
+/// a reopened card passes `None`, because the person is changing an earlier decision, not making a new one.
+pub(crate) fn send_final(core: &Core, st: &SessionState, text: String, decision_seq: Option<u64>) -> bool {
+    send_event(
+        st,
+        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text), decision_seq: decision_seq.unwrap_or(0) }),
+    )
 }
 
 /// The engines heard nothing: the utterance ends as `Missed`. Called after the miss is recorded and before the segment is ended.

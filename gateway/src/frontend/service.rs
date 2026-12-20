@@ -388,7 +388,9 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         match pb::SpeechOutcomeKind::try_from(req.kind) {
             Ok(pb::SpeechOutcomeKind::Settled) => taps::emit(&self.core, &taps::Edge::Settled),
-            Ok(pb::SpeechOutcomeKind::Undone) => taps::emit(&self.core, &taps::Edge::Undone),
+            Ok(pb::SpeechOutcomeKind::Undone) => {
+                taps::emit(&self.core, &taps::Edge::Undone { target: Some(req.decision_seq).filter(|seq| *seq != 0) })
+            }
             _ => {} // unspecified, or a kind a newer frontend knows: nothing to count, and not an error
         }
         Ok(Response::new(pb::SpeechOutcomeResponse { outcome: Some(speech_outcome_response::Outcome::Result(())) }))

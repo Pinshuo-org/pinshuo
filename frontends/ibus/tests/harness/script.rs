@@ -87,7 +87,7 @@ pub fn ev_draft(text: &str) -> pb::SessionEvent {
 }
 
 pub fn ev_final(text: &str) -> pb::SessionEvent {
-    event(Event::FinalResult(pb::SpeechFinal { text: text.to_string() }))
+    event(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq: 0 }))
 }
 
 pub fn ev_no_speech() -> pb::SessionEvent {

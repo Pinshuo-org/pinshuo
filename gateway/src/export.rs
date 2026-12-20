@@ -145,6 +145,18 @@ impl ExportBuffer {
         }
     }
 
+    /// Whether the buffer still holds the event `seq` and it is a speech decision. A correction for a voice undo points at one; asking first keeps a number from an earlier run of the Gateway, or one that
+    /// belongs to something else, from being exported as an undo of a decision it never was.
+    pub fn is_speech_decision(&self, seq: u64) -> bool {
+        let inner = self.lock();
+        let Some(first) = inner.events.front().map(|e| e.event.seq) else { return false };
+        let Some(index) = seq.checked_sub(first).and_then(|i| usize::try_from(i).ok()) else { return false };
+        inner
+            .events
+            .get(index)
+            .is_some_and(|e| e.event.seq == seq && matches!(e.event.payload, Some(Payload::Speech(_))))
+    }
+
     fn touch_pull(&self) {
         *self.last_pull.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
     }
@@ -253,6 +265,23 @@ mod tests {
     }
 
     const NO_WAIT: Duration = Duration::ZERO;
+
+    #[test]
+    fn only_a_retained_speech_decision_counts_as_one() {
+        use pinshuo_proto::ingest::SpeechDecision;
+        let buffer = ExportBuffer::new(3, 1 << 20);
+        assert!(!buffer.is_speech_decision(1), "empty buffer");
+        let speech = buffer.record(Payload::Speech(SpeechDecision::default()));
+        let correction = buffer.record(payload(speech));
+        assert!(buffer.is_speech_decision(speech));
+        assert!(!buffer.is_speech_decision(correction), "a correction is not a speech decision");
+        assert!(!buffer.is_speech_decision(0) && !buffer.is_speech_decision(99), "numbers never given out");
+        // Overwritten by newer events: it is gone, and so is the claim.
+        for n in 0..3 {
+            buffer.record(payload(n));
+        }
+        assert!(!buffer.is_speech_decision(speech));
+    }
 
     #[tokio::test]
     async fn events_get_consecutive_seqs_and_pulling_does_not_remove_them() {

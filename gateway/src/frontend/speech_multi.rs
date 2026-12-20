@@ -909,11 +909,8 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             // Export (decision 0049): when the lanes agree, merge and commit directly; when only one lane has a result there is no comparison, so it is recorded as a single engine.
             let selection = if results.len() >= 2 { SpeechSelection::AutoAgreed } else { SpeechSelection::SingleEngine };
             let lanes = || results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect();
-            taps::emit(
-                core,
-                &Edge::Selected { selection, text: &text, engines: &items[0].engine_ids, shown_for: None, timing: &timing, lanes: &lanes },
-            );
-            push_final(core, st, text);
+            let decision_seq = taps::emit_selected(core, selection, &text, &items[0].engine_ids, None, &timing, &lanes);
+            push_final(core, st, text, decision_seq);
             end_segment(core, session, st, gen, None).await;
         }
         _ => {
@@ -1009,19 +1006,10 @@ async fn countdown_task(
     };
     let timing = last_choice_timing(&core);
     let lanes = || last_choice_lanes(&core);
-    taps::emit(
-        &core,
-        &Edge::Selected {
-            selection: SpeechSelection::AutoCountdown,
-            text: &text,
-            engines: &engines,
-            shown_for: Some(shown_for),
-            timing: &timing,
-            lanes: &lanes,
-        },
-    );
+    let decision_seq =
+        taps::emit_selected(&core, SpeechSelection::AutoCountdown, &text, &engines, Some(shown_for), &timing, &lanes);
     // In the saved choice `selected` starts as the auto-selected lane, so choosing it on countdown needs no change.
-    push_final(&core, &mut st, text);
+    push_final(&core, &mut st, text, decision_seq);
     end_segment(&core, &session, &mut st, gen, None).await;
 }
 
@@ -1068,16 +1056,14 @@ pub(crate) async fn choose(
             // Export (decision 0049): the person confirmed; this is a trusted label.
             let timing = last_choice_timing(core);
             let lanes = || last_choice_lanes(core);
-            taps::emit(
+            let decision_seq = taps::emit_selected(
                 core,
-                &Edge::Selected {
-                    selection: SpeechSelection::HumanConfirm,
-                    text: &text,
-                    engines: &picked.engine_ids,
-                    shown_for: Some(choice.shown_at.elapsed()),
-                    timing: &timing,
-                    lanes: &lanes,
-                },
+                SpeechSelection::HumanConfirm,
+                &text,
+                &picked.engine_ids,
+                Some(choice.shown_at.elapsed()),
+                &timing,
+                &lanes,
             );
             // The person confirmed an item: record whether each engine on this card was selected (counts only, not text). The file write goes to a blocking thread, and this does not wait for it.
             let answered: Vec<(String, bool)> = choice
@@ -1092,7 +1078,7 @@ pub(crate) async fn choose(
             if let Some(last) = core.last_choice().as_mut() {
                 last.selected = raw_position(&last.items, &picked);
             }
-            push_final(core, &mut st, text);
+            push_final(core, &mut st, text, decision_seq);
             end_segment(core, session, &mut st, gen, None).await;
             Ok(())
         }
@@ -1148,11 +1134,8 @@ async fn pick_lane(
     let timing = st.speech.as_ref().map(speech_timing).unwrap_or_default();
     let lanes = || multi.lanes.iter().filter(|l| !l.text.trim().is_empty()).map(|l| (l.id.clone(), l.text.clone())).collect();
     let engines = [engine_id.to_string()];
-    taps::emit(
-        core,
-        &Edge::Selected { selection: SpeechSelection::PickLane, text: &text, engines: &engines, shown_for: None, timing: &timing, lanes: &lanes },
-    );
-    push_final(core, st, text);
+    let decision_seq = taps::emit_selected(core, SpeechSelection::PickLane, &text, &engines, None, &timing, &lanes);
+    push_final(core, st, text, decision_seq);
     end_segment(core, session, st, gen, None).await;
     Ok(())
 }
@@ -1328,7 +1311,7 @@ fn choose_reopened(core: &Core, st: &mut SessionState, request: &pb::SpeechChoos
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             taps::emit(core, &Edge::Rechosen { target: target.flatten(), text: &text, engines: &engines });
-            send_final(core, st, text);
+            send_final(core, st, text, None);
             emit_phase(st, SpeechPhase::Ended);
             Ok(())
         }

@@ -9,6 +9,7 @@
 //!
 //! Nothing here writes text to a log.
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -36,6 +37,8 @@ pub(super) enum Edge<'a> {
         shown_for: Option<Duration>,
         timing: &'a SpeechTiming,
         lanes: Lanes<'a>,
+        /// Where a tap that recorded this choice leaves its number (the decision log: the `seq` of the decision), so it can travel with `SpeechFinal` (step 9). Read through [`emit_selected`].
+        decided: &'a Cell<Option<u64>>,
     },
     /// An utterance produced no text, or some engines gave none (decision 0053). `engines` are those without text and why.
     Missed { kind: SpeechMissKind, timing: &'a SpeechTiming, engines: Misses<'a> },
@@ -43,8 +46,9 @@ pub(super) enum Edge<'a> {
     Rechosen { target: Option<u64>, text: &'a str, engines: &'a [String] },
     /// The frontend reports that the text it inserted stayed (the undo window passed, or something else ended it): `Committed` to `Settled` (step 8). It carries nothing: no text, no id.
     Settled,
-    /// The frontend reports that the first key after the commit was Backspace: `Committed` to `Undone` (step 8). It carries nothing.
-    Undone,
+    /// The frontend reports that the first key after the commit was Backspace: `Committed` to `Undone` (step 8). `target` is the number of the decision the text was recorded under, when the frontend has it (step 9):
+    /// it is what the decision log needs to say which decision was undone. A number only; no text.
+    Undone { target: Option<u64> },
 }
 
 /// A watcher. It gets every edge and ignores the ones it does not care about. It returns nothing.
@@ -72,10 +76,11 @@ impl Tap<Core> for DecisionLogTap {
             return;
         }
         match edge {
-            Edge::Captured { .. } | Edge::Settled | Edge::Undone => {}
-            Edge::Selected { selection, text, engines, shown_for, timing, lanes } => {
-                decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes);
+            Edge::Captured { .. } | Edge::Settled => {}
+            Edge::Selected { selection, text, engines, shown_for, timing, lanes, decided } => {
+                decided.set(decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes));
             }
+            Edge::Undone { target } => decision_log::undone_voice(core, *target),
             Edge::Missed { kind, timing, engines } => decision_log::speech_miss(core, *kind, timing, engines),
             Edge::Rechosen { target, text, engines } => decision_log::rechosen(core, *target, text, engines),
         }
@@ -166,7 +171,7 @@ impl Tap<Core> for OutcomeStatsTap {
     fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
         let counter = match edge {
             Edge::Settled => &core.outcomes.settled,
-            Edge::Undone => &core.outcomes.undone,
+            Edge::Undone { .. } => &core.outcomes.undone,
             _ => return,
         };
         if core.gateway.config().gateway.tap_enabled(crate::config::TAP_OUTCOME_STATS_FILE, true) {
@@ -181,6 +186,22 @@ static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap, &
 /// Hands an edge to every registered tap.
 pub(super) fn emit(core: &Core, edge: &Edge<'_>) {
     emit_to(TAPS, core, edge);
+}
+
+/// Emits the `Selected` edge of an utterance and returns the number the decision log gave the decision, if it recorded one (export on, the tap on). That number goes out with `SpeechFinal` (step 9).
+/// It is returned here, and not kept on the `Core`, so two sessions finishing at once cannot take each other's.
+pub(super) fn emit_selected(
+    core: &Core,
+    selection: SpeechSelection,
+    text: &str,
+    engines: &[String],
+    shown_for: Option<Duration>,
+    timing: &SpeechTiming,
+    lanes: Lanes<'_>,
+) -> Option<u64> {
+    let decided = Cell::new(None);
+    emit(core, &Edge::Selected { selection, text, engines, shown_for, timing, lanes, decided: &decided });
+    decided.get()
 }
 
 fn emit_to<C>(taps: &[&dyn Tap<C>], ctx: &C, edge: &Edge<'_>) {
@@ -236,6 +257,7 @@ mod tests {
             shown_for: None,
             timing: &timing,
             lanes: &lanes,
+            decided: &Cell::new(None),
         };
         emit_to(&taps, &(), &edge);
         assert_eq!(first.0.load(Ordering::SeqCst), 1);

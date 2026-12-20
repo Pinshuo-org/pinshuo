@@ -160,6 +160,7 @@ message Correction {
 enum CorrectionKind {
   CORRECTION_KIND_UNSPECIFIED = 0;
   // A Backspace right after the commit undid this word selection (same judgment as the personal lexicon's undo, decision 0037).
+  // For voice (decision 0064 step 9): the first key after the text went in was Backspace, reported by the frontend with the decision number `SpeechFinal` carried; target_seq is a speech decision.
   CORRECTION_KIND_UNDONE_BY_BACKSPACE = 1;
   // Voice: the user reopened the previous choice card and confirmed an item (`SpeechReopenChoice`). text is the text after re-choosing,
   // it replaces the text committed by the decision at target_seq; when the choice is the same as before, it is also recorded, so downstream knows this choice was reviewed by a person.

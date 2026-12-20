@@ -10,7 +10,7 @@
 //! - Retained audio (decision 0056): when the Gateway kept the audio of an utterance, its decision and miss carry the `utterance_id` that names the audio file. Never the audio itself.
 //! - Timing (decision 0054): how long the key was held and how long each engine took after release, as plain milliseconds on speech decisions and misses.
 //! - Panel input (decision 0054): the frontend reports every segment it committed, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
-//! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`.
+//! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`. For voice the frontend reports the undo with the `decision_seq` that `SpeechFinal` carried (decision 0064 step 9).
 //!
 //! What is recorded is the user's input record: nothing is logged here; the caller's logs contain only counts and status.
 
@@ -148,6 +148,24 @@ pub(super) fn undone_by_backspace(core: &Core, st: &mut SessionState) {
             })
         });
     }
+}
+
+/// The frontend reported that a voice text was undone by a Backspace right after it went in (decision 0064 step 9): records a correction pointing at that speech decision, the same
+/// `UndoneByBackspace` the pinyin path records. `target` is the number `SpeechFinal` carried; without it, or when the buffer no longer holds a speech decision under that number (an earlier run of
+/// the Gateway, a number that is not one of ours), nothing is recorded: a correction with nothing to point at is worse than none.
+pub(super) fn undone_voice(core: &Core, target: Option<u64>) {
+    let Some(target_seq) = target.filter(|seq| *seq != 0) else { return };
+    if !core.export.as_ref().is_some_and(|buffer| buffer.is_speech_decision(target_seq)) {
+        return;
+    }
+    core.record_decision(|| {
+        Payload::Correction(Correction {
+            target_seq,
+            kind: CorrectionKind::UndoneByBackspace as i32,
+            text: String::new(),
+            chosen_engines: Vec::new(),
+        })
+    });
 }
 
 /// How long one utterance took (decision 0054): the record key held, the wait from release to the moment the Gateway could go on, and when each engine answered.

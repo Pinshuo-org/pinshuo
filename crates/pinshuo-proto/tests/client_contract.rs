@@ -239,10 +239,12 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechReopenChoiceResponse", "error", 2, "ClientError"),
     ("SpeechOutcomeRequest", "session_id", 1, "string"),
     ("SpeechOutcomeRequest", "kind", 2, "SpeechOutcomeKind"),
+    ("SpeechOutcomeRequest", "decision_seq", 3, "uint64"),
     ("SpeechOutcomeResponse", "result", 1, "Empty"),
     ("SpeechOutcomeResponse", "error", 2, "ClientError"),
     ("SpeechDraft", "text", 1, "string"),
     ("SpeechFinal", "text", 1, "string"),
+    ("SpeechFinal", "decision_seq", 2, "uint64"),
     ("SessionEventsRequest", "session_id", 1, "string"),
     ("SessionEvent", "seq", 1, "uint64"),
     ("SessionEvent", "status", 2, "CapabilityStatus"),
@@ -875,6 +877,7 @@ impl ClientService for FakeGateway {
         .await?;
         self.push(session_event::Event::FinalResult(SpeechFinal {
             text: "你好世界。".to_string(),
+            decision_seq: 0,
         }))
         .await?;
         Ok(Response::new(SpeechReleaseResponse {

@@ -436,6 +436,7 @@ impl ClientService for Svc {
         self.0.push_session_event(
             &id,
             pb::session_event::Event::FinalResult(pb::SpeechFinal {
+                decision_seq: 0,
                 text: "你好".into(),
             }),
         );

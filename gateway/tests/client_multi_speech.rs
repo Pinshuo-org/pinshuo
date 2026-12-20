@@ -433,8 +433,13 @@ impl Events {
     }
 
     async fn final_text(&mut self) -> String {
+        self.final_result().await.text
+    }
+
+    /// The whole `SpeechFinal`: the text and the number of the decision it was recorded under (decision 0064 step 9).
+    async fn final_result(&mut self) -> pb::SpeechFinal {
         self.until("FinalResult", |event| match event {
-            session_event::Event::FinalResult(fin) => Some(fin.text.clone()),
+            session_event::Event::FinalResult(fin) => Some(fin.clone()),
             _ => None,
         })
         .await
@@ -2344,6 +2349,121 @@ mod export_rpc {
         rig.finish().await;
     }
 
+    /// Every event in the export buffer, in order.
+    async fn all_events(export: &mut ExportServiceClient<Channel>) -> Vec<pinshuo_proto::ingest::DecisionEvent> {
+        let response = bounded("Pull", export.pull(PullRequest { boot_id: String::new(), after_seq: 0, max_events: 100, wait_ms: 0 }))
+            .await
+            .expect("transport should succeed")
+            .into_inner();
+        let Some(pull_response::Outcome::Result(result)) = response.outcome else { panic!("pull should succeed") };
+        result.events
+    }
+
+    async fn report_outcome(rig: &mut Rig, session: &str, kind: pb::SpeechOutcomeKind, decision_seq: u64) {
+        bounded(
+            "SpeechOutcome",
+            rig.client.speech_outcome(pb::SpeechOutcomeRequest { session_id: session.to_string(), kind: kind as i32, decision_seq }),
+        )
+        .await
+        .expect("SpeechOutcome transport must succeed");
+    }
+
+    fn corrections(events: &[pinshuo_proto::ingest::DecisionEvent]) -> Vec<Correction> {
+        events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                Some(Payload::Correction(c)) => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Decision 0064 step 9: `SpeechFinal` carries the number of the decision, the frontend hands it back with `Undone`, and the export gets a correction pointing at that decision.
+    #[tokio::test]
+    async fn a_voice_undo_is_exported_as_a_correction_pointing_at_the_decision_its_final_carried() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天气很好"), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let fin = events.final_result().await;
+        events.ended().await;
+        let decisions = all_events(&mut export).await;
+        let decision_seq =
+            decisions.iter().find(|e| matches!(e.payload, Some(Payload::Speech(_)))).map(|e| e.seq).expect("the speech decision was recorded");
+        assert_eq!(fin.decision_seq, decision_seq, "the final carries the decision's number");
+
+        // Settled is a count and exports nothing.
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Settled, fin.decision_seq).await;
+        assert!(corrections(&all_events(&mut export).await).is_empty());
+
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, fin.decision_seq).await;
+        let found = corrections(&all_events(&mut export).await);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, CorrectionKind::UndoneByBackspace as i32);
+        assert_eq!(found[0].target_seq, decision_seq);
+        assert!(found[0].text.is_empty() && found[0].chosen_engines.is_empty(), "a correction of this kind carries no text");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_names_no_speech_decision_exports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(
+            vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天气很好"), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let fin = events.final_result().await;
+        events.ended().await;
+        // No number, a number never given out, and a number that is a decision of another kind (the first correction itself).
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, 0).await;
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, 9_999).await;
+        assert!(corrections(&all_events(&mut export).await).is_empty());
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, fin.decision_seq).await;
+        let correction_seq = all_events(&mut export)
+            .await
+            .iter()
+            .find(|e| matches!(e.payload, Some(Payload::Correction(_))))
+            .map(|e| e.seq)
+            .expect("the real one was recorded");
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, correction_seq).await;
+        assert_eq!(corrections(&all_events(&mut export).await).len(), 1, "a number that is not a speech decision is refused");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_reopened_card_commits_without_a_new_decision_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, _export) = rig_export(
+            vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天空很坏"), FakeHealth::Ready)],
+            0,
+            dir.path(),
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let first = events.choice().await;
+        choose(&mut rig.client, &session, first.choice_id, ChooseAction::Confirm, 0).await.expect("first confirm");
+        assert_ne!(events.final_result().await.decision_seq, 0, "a person's confirmation is a decision");
+        events.ended().await;
+        reopen(&mut rig.client, &session).await.expect("reopen");
+        let again = events.choice().await;
+        choose(&mut rig.client, &session, again.choice_id, ChooseAction::Confirm, 1).await.expect("pick another");
+        assert_eq!(events.final_result().await.decision_seq, 0, "re-choosing corrects the old decision; it is not a new one");
+        rig.finish().await;
+    }
+
     #[tokio::test]
     async fn rechoosing_in_a_reopened_card_adds_a_correction_pointing_at_the_original_decision() {
         let dir = tempfile::tempdir().unwrap();
@@ -2575,6 +2695,28 @@ mod export_rpc {
         assert_eq!(miss_pairs(&misses[0]), [("only", EngineMissReason::NoSpeech as i32)]);
         rig.finish().await;
     }
+    #[tokio::test]
+    async fn a_single_engine_utterance_carries_its_decision_number_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, mut export) = rig_export(vec![("only", speech("你好世界"), FakeHealth::Ready)], 0, dir.path()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak(&mut rig.client, &session).await;
+        let fin = events.final_result().await;
+        events.ended().await;
+        let decision_seq = all_events(&mut export)
+            .await
+            .iter()
+            .find(|e| matches!(e.payload, Some(Payload::Speech(_))))
+            .map(|e| e.seq)
+            .expect("the decision was recorded");
+        assert_eq!(fin.decision_seq, decision_seq);
+        report_outcome(&mut rig, &session, pb::SpeechOutcomeKind::Undone, fin.decision_seq).await;
+        let found = corrections(&all_events(&mut export).await);
+        assert_eq!(found.iter().map(|c| c.target_seq).collect::<Vec<_>>(), [decision_seq]);
+        rig.finish().await;
+    }
+
     /// With `voice_postprocess` on, the decision log keeps the text from before the rules (ADR 0060): the same raw text as the choice card and the lanes.
     /// The committed text is processed; it is not recorded.
     #[tokio::test]

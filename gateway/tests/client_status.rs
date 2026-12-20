@@ -343,7 +343,7 @@ async fn open_session(client: &mut Client) -> String {
 }
 
 async fn report(client: &mut Client, session_id: &str, kind: pb::SpeechOutcomeKind) -> pb::SpeechOutcomeResponse {
-    bounded("SpeechOutcome", client.speech_outcome(pb::SpeechOutcomeRequest { session_id: session_id.into(), kind: kind as i32 }))
+    bounded("SpeechOutcome", client.speech_outcome(pb::SpeechOutcomeRequest { session_id: session_id.into(), kind: kind as i32, decision_seq: 0 }))
         .await
         .expect("SpeechOutcome transport must succeed")
         .into_inner()

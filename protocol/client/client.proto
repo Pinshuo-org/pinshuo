@@ -583,7 +583,7 @@ message SpeechCancelResponse {
   }
 }
 
-// How a committed voice utterance ended (decision 0064 step 8). Only the two outcomes the frontend alone can see. No text, no id: it is a count.
+// How a committed voice utterance ended (decision 0064 step 8). Only the two outcomes the frontend alone can see. No text: a count, and for UNDONE the number of the decision it undid (step 9).
 enum SpeechOutcomeKind {
   SPEECH_OUTCOME_KIND_UNSPECIFIED = 0; // ignored
   SPEECH_OUTCOME_KIND_SETTLED = 1;     // the undo window passed, or something else ended it, with the text in place
@@ -593,6 +593,8 @@ enum SpeechOutcomeKind {
 message SpeechOutcomeRequest {
   string session_id = 1;
   SpeechOutcomeKind kind = 2;
+  // The `decision_seq` of the `SpeechFinal` this outcome is about, 0 when it had none. With UNDONE the Gateway exports a correction that points at that decision (CORRECTION_KIND_UNDONE_BY_BACKSPACE).
+  uint64 decision_seq = 3;
 }
 
 message SpeechOutcomeResponse {
@@ -619,6 +621,9 @@ message SpeechDraft {
 
 message SpeechFinal {
   string text = 1; // final: the frontend should commit it. Gateway guarantees that a voice segment is pushed only once
+  // The number of the decision this text was recorded under in the decision export (ADR 0049, decision 0064 step 9). 0 when nothing was recorded (export off, the decision log tap off, a reopened choice card).
+  // The frontend only keeps it and hands it back in `SpeechOutcomeRequest`; it is a number, not a handle to any text, and a frontend that ignores it loses nothing but the export of an undo.
+  uint64 decision_seq = 2;
 }
 
 message SpeechNoSpeech {} // no speech: this segment ends with no text to commit

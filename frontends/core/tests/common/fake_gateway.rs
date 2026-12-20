@@ -101,6 +101,8 @@ pub struct Call {
     pub snapshot: u64,
     pub previous: bool,
     pub choice_id: u64,
+    /// `SpeechOutcome`: the `decision_seq` the report carried.
+    pub decision_seq: u64,
     pub action: i32,
     pub index: u32,
     /// Channel engine identifier of SpeechChoose(PICK_LANE).
@@ -566,7 +568,7 @@ impl ClientService for Service {
     ) -> Result<Response<pb::SpeechOutcomeResponse>, Status> {
         let request = request.into_inner();
         // `action` carries the `SpeechOutcomeKind` value.
-        self.0.record(Call { method: "SpeechOutcome".into(), session_id: request.session_id, action: request.kind, ..Default::default() });
+        self.0.record(Call { method: "SpeechOutcome".into(), session_id: request.session_id, action: request.kind, decision_seq: request.decision_seq, ..Default::default() });
         Ok(Response::new(pb::SpeechOutcomeResponse { outcome: Some(pb::speech_outcome_response::Outcome::Result(())) }))
     }
 
