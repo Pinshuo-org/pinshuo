@@ -259,6 +259,14 @@ message LifecycleHooksStatus {
   bool outcome_stats_enabled = 12;
   uint64 voice_settled_total = 13;
   uint64 voice_undone_total = 14;
+  // Voice translation (decision 0066 step 3). `configured`: `[gateway] voice_translate` is on and the service address is written. `active`: the Gateway has the translation step wired and will call it
+  // for an utterance that asks for a direction. The four totals count utterances that asked for a translation since the Gateway started, by how it ended (`TranslationStatus`); in memory, no text.
+  bool voice_translate_configured = 15;
+  bool voice_translate_active = 16;
+  uint64 voice_translated_total = 17;
+  uint64 voice_translate_skipped_total = 18;
+  uint64 voice_translate_timed_out_total = 19;
+  uint64 voice_translate_failed_total = 20;
 }
 
 // Buffer usage of the decision-event export, for display only. Contains no event content. Byte counts are rounded to 1 KiB, so status is not resent when changes are small;

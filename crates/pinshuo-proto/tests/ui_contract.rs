@@ -420,6 +420,12 @@ fn optional_fields_distinguish_unset_from_default() {
                 outcome_stats_enabled: true,
                 voice_settled_total: 41,
                 voice_undone_total: 2,
+                voice_translate_configured: true,
+                voice_translate_active: true,
+                voice_translated_total: 5,
+                voice_translate_skipped_total: 1,
+                voice_translate_timed_out_total: 2,
+                voice_translate_failed_total: 3,
             }),
         })),
     };
