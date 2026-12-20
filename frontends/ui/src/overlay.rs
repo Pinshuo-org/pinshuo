@@ -15,6 +15,9 @@ extern "C" {
     fn pinshuo_panel_request_update(name: *const c_char);
     fn pinshuo_popup_attach(name: *const c_char);
     fn pinshuo_popup_place(name: *const c_char, ax: i32, ay: i32, aw: i32, ah: i32);
+    fn pinshuo_clipboard_png(out: *mut *mut u8) -> usize;
+    fn pinshuo_clipboard_files() -> *mut c_char;
+    fn pinshuo_free(pointer: *mut std::ffi::c_void);
 }
 
 /// Window of the floating toolbar (its `objectName` in QML).
@@ -140,4 +143,36 @@ pub fn native_to_logical(rect: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
     // SAFETY: on the Qt main thread; out has 4 elements.
     unsafe { pinshuo_native_to_logical(rect.0, rect.1, rect.2, rect.3, out.as_mut_ptr()) };
     (out[0], out[1], out[2], out[3])
+}
+
+/// A picture on the system clipboard as PNG bytes, or `None` when it holds none. Call only on the Qt main thread, with the application running (the gallery page's Ctrl+V).
+pub fn clipboard_png() -> Option<Vec<u8>> {
+    let mut out: *mut u8 = std::ptr::null_mut();
+    // SAFETY: the C++ side writes a malloc'd buffer of the returned length into `out` (or leaves it null); it is copied and freed here.
+    unsafe {
+        let len = pinshuo_clipboard_png(&mut out);
+        if out.is_null() || len == 0 {
+            if !out.is_null() {
+                pinshuo_free(out.cast());
+            }
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(out, len).to_vec();
+        pinshuo_free(out.cast());
+        Some(bytes)
+    }
+}
+
+/// Local files on the system clipboard (a file copied in a file manager), one path per line, or `None`. Same rules as [`clipboard_png`].
+pub fn clipboard_files() -> Option<String> {
+    // SAFETY: the C++ side returns null or a malloc'd NUL-terminated string; it is copied and freed here.
+    unsafe {
+        let text = pinshuo_clipboard_files();
+        if text.is_null() {
+            return None;
+        }
+        let copy = std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned();
+        pinshuo_free(text.cast());
+        Some(copy)
+    }
 }

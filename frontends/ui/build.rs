@@ -3,7 +3,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 fn main() {
     // QML is compiled into the Qt resources with the executable, and precompiled at build time by qmlcachegen.
     // cpp/overlay.cpp is the thin platform shell of the overlay window (layer-shell, X11), with an extern "C" interface; the Rust side is in src/overlay.rs.
-    CxxQtBuilder::new_qml_module(QmlModule::new("pinshuo.ui").qml_files(["qml/main.qml", "qml/Icon.qml", "qml/Toolbar.qml", "qml/ToolbarPill.qml", "qml/ToolbarGhost.qml", "qml/SettingsPanel.qml", "qml/Tray.qml", "qml/StatusPanel.qml", "qml/StatusPanelView.qml"]))
+    CxxQtBuilder::new_qml_module(QmlModule::new("pinshuo.ui").qml_files(["qml/main.qml", "qml/Icon.qml", "qml/Toolbar.qml", "qml/ToolbarPill.qml", "qml/ToolbarGhost.qml", "qml/SettingsPanel.qml", "qml/GalleryEditor.qml", "qml/Tray.qml", "qml/StatusPanel.qml", "qml/StatusPanelView.qml"]))
         .files(["src/bridge.rs", "src/toolbar.rs", "src/settings_panel.rs", "src/tray.rs"])
         // The four moods of the status panel title area (art/README.md): they go into the Qt resources; in QML they are qrc:/qt/qml/pinshuo/ui/art/mood-<level>.png.
         .qrc_resources([

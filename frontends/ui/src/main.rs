@@ -10,6 +10,7 @@
 mod bridge;
 mod diff;
 mod engines;
+mod gallery_panel;
 mod locator;
 mod overview;
 mod overlay;

@@ -14,6 +14,7 @@
 //! | | Pinyin engines (one switch per backend with pinyin capability in the Gateway; at least one must stay on; changes take effect at the next composition, decision 0025) | `pinyin-engines` file or `PINSHUO_PINYIN_ENGINES`, same format as `speech-engines` |
 //! | | Input mode: in-place input (default) or panel input (pinyin is split into blocks automatically; characters are edited by clicking on the card, decision 0046) | `pinyin-input` file (`classic`/`panel`); the frontend rereads it before each composition, taking effect at the next input |
 //! | | Candidate window style: Pinshuo's own candidate card (default) or the system's candidate window | `candidate-ui` file (`custom`/`system`); the frontend rereads it before each card is sent, taking effect at the next keypress |
+//! | `images` Images (gallery) | Offer pictures while typing pinyin (switch, default off); the key that starts the number list (`#` by default); keyword matching on or off; how many pictures a keyword adds (1 to 5). Then the gallery itself: thumbnail grid, filter, sort, add (drop files, paste paths, paste the clipboard picture), and an editor for the selected picture (title, fixed number, keywords with their pinyin, delete) | `images`, `images-prefix`, `images-keywords`, `images-max` files (`pinshuo-config` `Store`); the pictures live in the gallery directory (`PINSHUO_IMAGES_DIR` or `$XDG_DATA_HOME/pinshuo/images`, same as the command line `pinshuo image`), and the read/write rules are in `pinshuo-config` (`gallery`), the panel's own tidying in `gallery_panel.rs`, the editor in `qml/GalleryEditor.qml`; the Gateway side (matching while typing) is decision 0067 step 3 |
 //! | `vocabulary` Vocabulary | Voice hotwords (tags; add, remove, batch add, filter), voice terms (a correct spelling plus several misrecognized spellings; delete a whole entry or one spelling at a time), vocabulary folder (read-only) | `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory (`PINSHUO_VOCABULARY_DIR` or `$XDG_DATA_HOME/pinshuo/vocabulary`, same as the Gateway and command line); read/write rules are in `pinshuo-config`, the panel's own tidying is in `vocabulary_panel.rs`; does not connect to the Gateway, which rereads on modification time, taking effect at the next voice input (decision 0043) |
 //! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
 //! | `toolbar` Floating toolbar | Show the floating toolbar | `toolbar` file; the toolbar is notified at once on change (`toolbar::set_enabled`) |
@@ -57,6 +58,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::engines;
+use crate::gallery_panel;
 use crate::profiles;
 use crate::settings;
 use crate::sound;
@@ -133,6 +135,31 @@ pub mod qobject {
         #[cxx_name = "vocabImport"]
         fn vocab_import(self: Pin<&mut SettingsBridge>, key: &QString, text: &QString);
 
+        /// Gallery page: add the pictures named by `text` (paths or `file://` URLs, one per line; what was dropped onto the page or typed into the box).
+        #[qinvokable]
+        #[cxx_name = "galleryAdd"]
+        fn gallery_add(self: Pin<&mut SettingsBridge>, text: &QString);
+
+        /// Gallery page: add what is on the system clipboard (a picture, or copied picture files).
+        #[qinvokable]
+        #[cxx_name = "galleryPasteImage"]
+        fn gallery_paste_image(self: Pin<&mut SettingsBridge>);
+
+        /// Gallery page: change one field of a picture. `field` is `title`, `number` or `keywords` (a JSON array of `word` or `word=spelling`).
+        #[qinvokable]
+        #[cxx_name = "galleryEdit"]
+        fn gallery_edit(self: Pin<&mut SettingsBridge>, id: &QString, field: &QString, value: &QString);
+
+        /// Gallery page: exchange the numbers of two pictures.
+        #[qinvokable]
+        #[cxx_name = "gallerySwap"]
+        fn gallery_swap(self: Pin<&mut SettingsBridge>, first: &QString, second: &QString);
+
+        /// Gallery page: delete a picture and its files.
+        #[qinvokable]
+        #[cxx_name = "galleryRemove"]
+        fn gallery_remove(self: Pin<&mut SettingsBridge>, id: &QString);
+
         /// Snapshot mode: writes a file into the snapshot directory (the name must not contain a path).
         #[qinvokable]
         #[cxx_name = "writeSnapshotFile"]
@@ -162,6 +189,8 @@ pub enum Control {
     /// Add/remove list (the hotwords and terms on the vocabulary page): input box, add, batch add, filter, and a delete on each row. The value is JSON text (`vocabulary_panel::lists_json`),
     /// the control's own text is in `Entry::extra`.
     List,
+    /// The picture gallery (the images page): a grid of thumbnails with an editor for the selected picture. The value is JSON text (`gallery_panel::gallery_json`).
+    Gallery,
 }
 
 impl Control {
@@ -176,6 +205,7 @@ impl Control {
             Control::Themes => "themes",
             Control::Profiles => "profiles",
             Control::List => "list",
+            Control::Gallery => "gallery",
         }
     }
 }
@@ -322,6 +352,8 @@ const PROFILE_GROUP_NOTE: &str = "每个方案是一组引擎，同时问它们�
 
 const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一个，改了下一段拼音组合就生效。Gateway 只配了一个后端、或没列出的后端，这里的开关不起作用；连不上 Gateway 时先显示常见的几个。";
 
+/// Note under the first group of the gallery page: what is stored today and what is not yet connected.
+const IMAGES_GROUP_NOTE: &str = "这些设置和下面的图库已经存好，命令行 pinshuo image 改的是同一份；输入时真正出图的那一步（Gateway 匹配、候选卡片）随后接入，在那之前这里的开关不会改变输入的结果。";
 const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同一份。拼音写在行尾也认得,但识别时只用词本身。";
 /// Text the vocabulary folder row shows when the vocabulary directory cannot be found, and the reasons adds and deletes are refused.
 const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";
@@ -569,6 +601,49 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "通用 外观 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 设置面板 候选 候选卡片 工具栏 拼音 dark light auto scheme mode",
     );
     card_scheme.choices = choices(&CARD_SCHEME_CHOICES);
+
+    let images_switch = entry(
+        "images",
+        "打拼音时出图",
+        Control::Switch,
+        "",
+        "打开后，打拼音时可以从下面的图库里选图上屏。关着的时候图库照样能整理，但输入时不会读它，也不会出图。默认关。",
+        "图库 图片 出图 表情包 贴图 发图 images gallery picture sticker meme emoji",
+    );
+    let mut images_prefix = entry(
+        "images_prefix",
+        "号码前缀",
+        Control::Choice,
+        "",
+        "先打这个符号再打图片的号码，比如 #3，候选里就列出 3 号图。选的是拼音输入本身不用的符号。",
+        "图库 图片 号码 前缀 符号 井号 prefix number hash",
+    );
+    images_prefix.choices = choices(&[("#", "#"), ("@", "@"), ("/", "/"), ("\\", "\\"), ("~", "~")]);
+    let images_keywords = entry(
+        "images_keywords",
+        "按关键词出图",
+        Control::Switch,
+        "",
+        "打出的字和某张图的关键词相同，或拼音相同（打到两个字母以上的首字母也算，整个词都要对上），就把这张图排在文字候选后面。",
+        "图库 图片 关键词 拼音 首字母 匹配 keyword pinyin initials match",
+    );
+    let mut images_max = entry(
+        "images_max",
+        "关键词最多出几张",
+        Control::Choice,
+        "",
+        "按关键词匹配时，最多往文字候选后面添几张图。按号码出图不受这个限制。",
+        "图库 图片 数量 几张 最多 max count limit",
+    );
+    images_max.choices = choices(&[("1", "1 张"), ("2", "2 张"), ("3", "3 张"), ("4", "4 张"), ("5", "5 张")]);
+    let gallery_entry = entry(
+        "gallery",
+        "图库",
+        Control::Gallery,
+        "",
+        "加图：把文件拖进来、粘贴路径或按 Ctrl+V 粘贴剪贴板里的图片。号码一经分配就不变，改关键词不影响它。",
+        "图库 图片 图 添加 关键词 号码 标题 删除 拖放 粘贴 剪贴板 gallery image picture keyword number title add delete drop paste clipboard",
+    );
 
     let toolbar_switch = entry(
         "toolbar",
@@ -843,6 +918,16 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             groups: vec![profile_group, pinyin_group, group("输入方式", vec![pinyin_input]), group("候选窗", vec![candidate_ui])],
         },
         Page {
+            id: "images",
+            title: "图库",
+            summary: "打拼音时用来出图的图片。每张图有一个固定的号码和几个关键词；输入号码，或输入关键词的字、拼音，候选里就会多出这张图。".into(),
+            lifecycle: Value::Null,
+            groups: vec![
+                Group { note: IMAGES_GROUP_NOTE.into(), ..group("出图", vec![images_switch, images_prefix, images_keywords, images_max]) },
+                group("我的图片", vec![gallery_entry]),
+            ],
+        },
+        Page {
             id: "maintenance",
             title: "引擎维护",
             summary: "定时重启上游引擎，让它们保持健康。到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into(),
@@ -1029,6 +1114,11 @@ pub struct Model {
     base: Option<PathBuf>,
     /// Vocabulary directory (hotwords, voice terms); `None` means not found (on Windows, `PINSHUO_VOCABULARY_DIR` is not set), and the vocabulary page is read-only.
     vocabulary: Option<PathBuf>,
+    /// Gallery directory (decision 0067); `None` means not found (on Windows, `PINSHUO_IMAGES_DIR` is not set), and the gallery page is read-only.
+    images: Option<PathBuf>,
+    /// The picture the gallery page should select, and a counter that goes up each time one is named (so QML notices the same one twice).
+    gallery_focus: Option<String>,
+    gallery_seq: u64,
     env: Env,
     /// Use made-up screens (`--sample-screens`); in this case screens reported by QML are ignored.
     sample: bool,
@@ -1060,6 +1150,9 @@ impl Model {
         let mut model = Model {
             base,
             vocabulary,
+            images: None,
+            gallery_focus: None,
+            gallery_seq: 0,
             env,
             sample,
             entries: all_entries(&fallback_engines()),
@@ -1266,6 +1359,12 @@ impl Model {
             key @ (vocabulary_panel::HOTWORDS | vocabulary_panel::TERMS) => {
                 let (hotwords, terms) = self.vocabulary_lists();
                 ((if key == vocabulary_panel::HOTWORDS { hotwords } else { terms }).to_string(), false)
+            }
+            "gallery" => (self.gallery_value().to_string(), false),
+            "images" | "images_prefix" | "images_keywords" | "images_max" => {
+                let setting = Model::images_setting(&entry.key);
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
             }
             "overrides" => (self.overrides_text(), false),
             key if key.starts_with("sc_") => {
@@ -1538,6 +1637,88 @@ impl Model {
         self.vocabulary_edit(|v| vocabulary_panel::import(v, key, text))
     }
 
+    /// The shared-table setting behind one of the gallery page's four settings.
+    fn images_setting(key: &str) -> pinshuo_config::settings::Setting {
+        use pinshuo_config::settings::{IMAGES, IMAGES_KEYWORDS, IMAGES_MAX, IMAGES_PREFIX};
+        match key {
+            "images" => IMAGES,
+            "images_prefix" => IMAGES_PREFIX,
+            "images_keywords" => IMAGES_KEYWORDS,
+            _ => IMAGES_MAX,
+        }
+    }
+
+    /// Point the gallery page at a directory (`None`: none could be found) and reread the values.
+    pub fn set_images_dir(&mut self, dir: Option<PathBuf>) {
+        self.images = dir;
+        self.reload();
+    }
+
+    /// The gallery page's value (JSON, `gallery_panel::gallery_json`): the pictures by number, and which one to select. Read afresh each time, so a change by `pinshuo image` shows up on the next reload.
+    fn gallery_value(&self) -> Value {
+        match &self.images {
+            Some(dir) => gallery_panel::gallery_json(&pinshuo_config::gallery::Gallery::open(dir), self.gallery_focus.as_deref(), self.gallery_seq),
+            None => gallery_panel::missing_json(self.gallery_seq),
+        }
+    }
+
+    /// One write on the gallery page: refused if there is no gallery directory; otherwise handed to `gallery_panel`, then the status bar and the list are updated according to the result.
+    fn gallery_op(&mut self, op: impl FnOnce(&pinshuo_config::gallery::Gallery) -> gallery_panel::Outcome) -> Vec<Effect> {
+        let Some(dir) = self.images.clone() else { return self.refuse("没有图库文件夹：设置环境变量 PINSHUO_IMAGES_DIR 指到一个文件夹") };
+        let outcome = op(&pinshuo_config::gallery::Gallery::open(dir));
+        if outcome.focus.is_some() {
+            self.gallery_focus = outcome.focus.clone();
+            self.gallery_seq += 1;
+        }
+        // Reread regardless of success: the page should show what is in the index now.
+        self.values.insert("gallery".into(), self.gallery_value().to_string());
+        match outcome.message {
+            None => {
+                self.notice = "已保存".into();
+                self.failed = false;
+            }
+            Some(message) => {
+                self.notice = message;
+                self.failed = !(outcome.saved && outcome.calm);
+            }
+        }
+        if outcome.saved {
+            vec![Effect::Applied]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Gallery page: add pictures named by text (paths, `file://` URLs).
+    pub fn gallery_add(&mut self, text: &str) -> Vec<Effect> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        self.gallery_op(|g| gallery_panel::add_paths(g, text, home.as_deref()))
+    }
+
+    /// Gallery page: add what the clipboard held (the caller read it): copied files first, otherwise a picture.
+    pub fn gallery_add_clipboard(&mut self, png: Option<Vec<u8>>, files: Option<String>) -> Vec<Effect> {
+        match (files, png) {
+            (Some(files), _) => self.gallery_add(&files),
+            (None, Some(bytes)) => self.gallery_op(|g| gallery_panel::add_bytes(g, &bytes, None)),
+            (None, None) => self.refuse("剪贴板里没有图片，也没有图片文件"),
+        }
+    }
+
+    /// Gallery page: change a title, a number or the keywords of one picture.
+    pub fn gallery_edit(&mut self, id: &str, field: &str, value: &str) -> Vec<Effect> {
+        self.gallery_op(|g| gallery_panel::edit(g, id, field, value))
+    }
+
+    /// Gallery page: exchange two pictures' numbers.
+    pub fn gallery_swap(&mut self, first: &str, second: &str) -> Vec<Effect> {
+        self.gallery_op(|g| gallery_panel::swap(g, first, second))
+    }
+
+    /// Gallery page: delete a picture.
+    pub fn gallery_remove(&mut self, id: &str) -> Vec<Effect> {
+        self.gallery_op(|g| gallery_panel::remove(g, id))
+    }
+
     fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
         let base = self.base.as_deref().ok_or("没有配置文件夹")?;
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
@@ -1625,6 +1806,10 @@ impl Model {
                     }
                     other => other.map_err(|e| e.to_string()),
                 }
+            }
+            "images" | "images_prefix" | "images_keywords" | "images_max" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                Store::new(base).set(&Model::images_setting(key), value).map(|_| ()).map_err(|e| e.to_string())
             }
             "sound_start" => self.write_file("voice-sound-start", &format!("{value}\n")),
             "sound_done" => self.write_file("voice-sound-done", &format!("{value}\n")),
@@ -1794,6 +1979,11 @@ impl Default for SettingsBridgeRust {
             None => pinshuo_config::paths::vocabulary_dir(),
         };
         let mut model = Model::with_vocabulary(base, vocabulary, process_env(), sample);
+        // Gallery directory: snapshot mode uses images/ in the snapshot directory; otherwise the same as the Gateway and command line (`PINSHUO_IMAGES_DIR`, XDG data directory).
+        model.set_images_dir(match &snapshot {
+            Some(dir) => Some(dir.join("images")),
+            None => pinshuo_config::gallery::images_dir(),
+        });
         // The helper process received the Gateway state before the panel was created: use the known backends directly.
         if let Some(engines) = gateway_engines() {
             model.set_engines(engines);
@@ -1963,6 +2153,34 @@ impl qobject::SettingsBridge {
 
     pub fn vocab_import(mut self: Pin<&mut Self>, key: &QString, text: &QString) {
         let effects = self.as_mut().rust_mut().model.vocab_import(&key.to_string(), &text.to_string());
+        self.apply(effects);
+    }
+
+    pub fn gallery_add(mut self: Pin<&mut Self>, text: &QString) {
+        let effects = self.as_mut().rust_mut().model.gallery_add(&text.to_string());
+        self.apply(effects);
+    }
+
+    pub fn gallery_paste_image(mut self: Pin<&mut Self>) {
+        // Read here, on the Qt main thread: the clipboard is not the model's business.
+        let files = crate::overlay::clipboard_files();
+        let png = if files.is_none() { crate::overlay::clipboard_png() } else { None };
+        let effects = self.as_mut().rust_mut().model.gallery_add_clipboard(png, files);
+        self.apply(effects);
+    }
+
+    pub fn gallery_edit(mut self: Pin<&mut Self>, id: &QString, field: &QString, value: &QString) {
+        let effects = self.as_mut().rust_mut().model.gallery_edit(&id.to_string(), &field.to_string(), &value.to_string());
+        self.apply(effects);
+    }
+
+    pub fn gallery_swap(mut self: Pin<&mut Self>, first: &QString, second: &QString) {
+        let effects = self.as_mut().rust_mut().model.gallery_swap(&first.to_string(), &second.to_string());
+        self.apply(effects);
+    }
+
+    pub fn gallery_remove(mut self: Pin<&mut Self>, id: &QString) {
+        let effects = self.as_mut().rust_mut().model.gallery_remove(&id.to_string());
         self.apply(effects);
     }
 
@@ -2139,9 +2357,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_the_six_pages_unique_keys_and_valid_controls() {
+    fn registry_has_the_seven_pages_unique_keys_and_valid_controls() {
         let pages = pages();
-        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["lifecycle", "pinyin", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
+        assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["lifecycle", "pinyin", "images", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
         assert_eq!(resolve_page_alias("voice"), ("lifecycle", "overview"));
         assert_eq!(resolve_page_alias("vocabulary"), ("lifecycle", "finalizing"));
         assert_eq!(resolve_page_alias("lifecycle"), ("lifecycle", "overview"));
@@ -2348,6 +2566,8 @@ mod tests {
             ("candidate_ui", "candidate-ui"),
             ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
+            ("images_prefix", "images-prefix"),
+            ("images_max", "images-max"),
         ] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key} is not a choice item") };
             let mut shared: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
@@ -2374,6 +2594,10 @@ mod tests {
             ("suffix_blacklist", "voice-suffix-blacklist"),
             ("sound_start", "voice-sound-start"),
             ("sound_done", "voice-sound-done"),
+            ("images", "images"),
+            ("images_prefix", "images-prefix"),
+            ("images_keywords", "images-keywords"),
+            ("images_max", "images-max"),
         ] {
             assert_eq!(m.value(panel_key), Some(find(setting_key).unwrap().default_value()), "default value of {panel_key}");
         }
@@ -2424,7 +2648,7 @@ mod tests {
     fn json_shape_for_qml() {
         let v = pages_json();
         let pages = v.as_array().unwrap();
-        assert_eq!(pages.len(), 6);
+        assert_eq!(pages.len(), 7);
         let lifecycle = &pages[0];
         assert_eq!(lifecycle["id"], "lifecycle");
         assert_eq!(lifecycle["lifecycle"]["stages"].as_array().unwrap().len(), 6);
@@ -3597,6 +3821,19 @@ mod snapshot_tests {
             std::fs::create_dir_all(vocab.join(name).parent().unwrap()).unwrap();
             std::fs::write(vocab.join(name), text).unwrap();
         }
+        // Pictures for the gallery page: bigger than a thumbnail, so the thumbnails are really made. The snapshot adds them through the page's own invocables.
+        let samples = out.join("samples");
+        std::fs::create_dir_all(&samples).unwrap();
+        for (name, rgb) in [("cat", [230u8, 160, 60]), ("dog", [90, 140, 200]), ("fish", [60, 170, 120])] {
+            let mut data = Vec::new();
+            let mut enc = png::Encoder::new(&mut data, 320, 240);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&(0..320 * 240).flat_map(|_| rgb).collect::<Vec<u8>>()).unwrap();
+            drop(w);
+            std::fs::write(samples.join(format!("{name}.png")), data).unwrap();
+        }
         let xdg = tmp.path().join("xdg"); // config directory read by the other parts of the helper process (toolbar), kept separate from the real one
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
@@ -3615,6 +3852,7 @@ mod snapshot_tests {
             .env_remove("PINSHUO_SPEECH_ENGINES")
             .env_remove("PINSHUO_PINYIN_ENGINES")
             .env_remove("PINSHUO_VOCABULARY_DIR")
+            .env_remove("PINSHUO_IMAGES_DIR")
             .env("PINSHUO_UI_SAMPLE_PINYIN_BACKENDS", "doubao,wanxiang,rime-frost,libime") // the Gateway registers only these four engines; QQ拼音 is missing
             .stdin(Stdio::null())
             .stderr(log)
@@ -3634,13 +3872,16 @@ mod snapshot_tests {
 
         // QML had no errors: binding loops, type errors, undefined names... would all appear in the log with file name and line number.
         let stderr = std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default();
-        let bad: Vec<&str> = stderr.lines().filter(|l| l.contains("SettingsPanel.qml")).collect();
+        let bad: Vec<&str> = stderr.lines().filter(|l| l.contains("SettingsPanel.qml") || l.contains("GalleryEditor.qml")).collect();
         assert!(bad.is_empty(), "the settings panel's QML has warnings or errors:\n{}", bad.join("\n"));
 
         // Every step has a PNG and state.
         let steps = [
             "settings",
             "settings-pinyin",
+            "settings-images",
+            "settings-images-edited",
+            "settings-images-refused",
             "settings-maintenance",
             "settings-toolbar",
             "settings-shortcuts",
@@ -3820,6 +4061,27 @@ mod snapshot_tests {
         let bulk = state(&out, "settings-vocabulary-bulk");
         assert!(bulk["contentHeight"].as_f64().unwrap() > refused["contentHeight"].as_f64().unwrap() + 100.0, "the page gets taller after expanding batch add: {} → {}", refused["contentHeight"], bulk["contentHeight"]);
 
+        // The gallery page: a first-level page; adding through the invocables writes the index and files in images/ of the snapshot directory, and the page shows them.
+        let images = state(&out, "settings-images-edited");
+        assert_eq!(images["page"], "images");
+        assert_eq!(group_titles(&images), ["出图", "我的图片"]);
+        assert_eq!(images["failed"], false, "{images}");
+        let gallery: Value = serde_json::from_str(images["values"]["gallery"].as_str().unwrap()).unwrap();
+        let pictures = gallery["pictures"].as_array().unwrap();
+        assert_eq!(pictures.iter().map(|p| p["number"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(pictures[0]["title"], "开心的猫");
+        assert_eq!(pictures[0]["keywords"][0]["pinyin"], "kaixin");
+        assert_eq!(images["values"]["images"], "on");
+        assert!(out.join("images/index.json").exists() && out.join("images/thumbs").read_dir().unwrap().count() == 3, "thumbnails were made for pictures bigger than 256 px");
+        assert!(!cfg.join("images").is_dir() && !cfg.join("index.json").exists(), "pictures are not written to the config directory");
+        assert!(images["contentHeight"].as_f64().unwrap() > 700.0, "the page holds the grid and the editor: {}", images["contentHeight"]);
+        // A number another picture has: refused, the status bar is red, the index is unchanged.
+        let refused_number = state(&out, "settings-images-refused");
+        assert_eq!(refused_number["failed"], true);
+        assert!(refused_number["notice"].as_str().unwrap().contains("#1"), "{}", refused_number["notice"]);
+        let after: Value = serde_json::from_str(refused_number["values"]["gallery"].as_str().unwrap()).unwrap();
+        assert_eq!(after["pictures"], gallery["pictures"]);
+
         // Very long lists (300 hotwords, 80 terms): the finalizing view stays bounded (rail + two capped lists + post-processing card); each list scrolls in its own fixed-height box.
         let many = state(&out, "settings-vocabulary-many");
         assert_eq!(list(&many, "hotwords").len(), 300 + 4, "all 300 are written to the file and the list");
@@ -3840,7 +4102,7 @@ mod snapshot_tests {
         // Responsive layout (the window is an ordinary resizable window; the page re-flows with its width). The old steps above ran at 780 wide:
         // a 188-pixel sidebar and one column. These run at other widths and name their own size in the plan.
         let lifecycle_full_780 = f(&full["contentHeight"]);
-        for name in ["settings-wide", "settings-wide-finalizing", "settings-wide-pinyin", "settings-mid", "settings-compact", "settings-compact-pinyin", "settings-compact-search"] {
+        for name in ["settings-wide", "settings-wide-finalizing", "settings-wide-pinyin", "settings-mid", "settings-compact", "settings-compact-pinyin", "settings-wide-images", "settings-compact-images", "settings-compact-search"] {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
             let st = state(&out, name);
@@ -3859,6 +4121,12 @@ mod snapshot_tests {
         assert_eq!(state(&out, "settings-wide-finalizing")["columns"], 2);
         assert_eq!(state(&out, "settings-wide-pinyin")["columns"], 2);
         assert_eq!(group_titles(&state(&out, "settings-wide-pinyin")), group_titles(&pinyin));
+        // The gallery page takes the whole width even in a wide window (its grid and editor do not fit in half), and nothing on it is cut off at either end of the sizes.
+        let wide_images = state(&out, "settings-wide-images");
+        assert_eq!((wide_images["columns"].as_u64(), f(&wide_images["pageWidth"])), (Some(1), 960.0), "{wide_images}");
+        for name in ["settings-images-edited", "settings-wide-images", "settings-compact-images"] {
+            assert_eq!(state(&out, name)["clipped"], json!([]), "{name}: no text is elided or painted past its box");
+        }
         // Mid-size: the sidebar stays, one column of 700.
         let mid = state(&out, "settings-mid");
         assert_eq!((mid["compact"].as_bool(), mid["columns"].as_u64(), f(&mid["sideWidth"]), f(&mid["pageWidth"])), (Some(false), Some(1), 188.0, 700.0), "{mid}");

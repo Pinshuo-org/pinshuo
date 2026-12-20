@@ -7,6 +7,7 @@
 //   3  Windows: Qt tool window + always on top + does not accept focus (extended styles TOOLWINDOW, TOPMOST, NOACTIVATE); position is set directly.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // C linkage: the Rust side declares these directly with extern "C", bypassing the cxx bridge.
@@ -38,4 +39,10 @@ void pinshuo_popup_attach(const char *name);
 // on Wayland). With an anchor: the panel goes above or below the icon, centered horizontally and clamped into the screen. Without one: in layer-shell it sits in the bottom-right corner of the output it is on (avoiding the exclusive zone of KDE panels);
 // on X11 it sits in the bottom-right corner of the primary screen's usable area; other modes leave it to the window system. The window size is the window's current width and height.
 void pinshuo_popup_place(const char *name, std::int32_t ax, std::int32_t ay, std::int32_t aw, std::int32_t ah);
+
+// Gallery page: a picture on the system clipboard, as PNG bytes (malloc'd, give back with pinshuo_free); returns the length, 0 when the clipboard holds no picture.
+std::size_t pinshuo_clipboard_png(std::uint8_t **out);
+// Local files on the clipboard (a copied file in a file manager), one path per line, as a malloc'd C string (give back with pinshuo_free); null when there are none.
+char *pinshuo_clipboard_files();
+void pinshuo_free(void *pointer);
 }

@@ -29,7 +29,8 @@ Window {
     readonly property real pageMargin: win.compact ? 20 : 32
     readonly property real pageMax: win.paneWidth >= 900 ? 960 : (win.paneWidth >= 760 ? 700 : 620)
     readonly property real pageWidth: Math.max(240, Math.min(win.pageMax, win.paneWidth - 2 * win.pageMargin))
-    readonly property int columns: win.pageWidth >= 820 ? 2 : 1
+    // A page that holds the gallery editor takes the whole width: its grid and editor do not fit in half of it.
+    readonly property int columns: win.pageWidth >= 820 && !win.hasControl(win.shown, "gallery") ? 2 : 1
     readonly property real columnGap: 20
 
     // palette: comes from the theme system (theme.rs `panel_palette`), the same theme and light/dark choice the candidate card and the toolbar use,
@@ -328,6 +329,12 @@ Window {
 
     // Splits the groups on show into `n` columns, keeping their order: each group goes to the currently shorter column (a row of a plain
     // kind counts 1, the tall custom controls 3, a group's title 1). With one column nothing moves.
+    function hasControl(groups, control) {
+        for (var i = 0; i < groups.length; i++)
+            for (var k = 0; k < groups[i].entries.length; k++)
+                if (groups[i].entries[k].control === control) return true;
+        return false;
+    }
     function splitGroups(groups, n) {
         var cols = [], load = [];
         for (var c = 0; c < n; c++) { cols.push([]); load.push(0); }
@@ -1060,6 +1067,7 @@ Window {
                                                                  : rowBox.modelData.control === "themes" ? themeRow
                                                                  : rowBox.modelData.control === "profiles" ? profileRow
                                                                  : rowBox.modelData.control === "list" ? listRow
+                                                                 : rowBox.modelData.control === "gallery" ? galleryRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -2068,6 +2076,53 @@ Window {
     // The value is the list as JSON text, newest first (src/vocabulary_panel.rs); an add or a remove goes to the files at once and the
     // list comes back re-read. Batch add takes one entry per line and writes nothing when a line is bad. A box to filter shows up
     // once the list is long, and only the first batch is drawn until "show more".
+    // The picture gallery (the images page): the editor is GalleryEditor.qml; this row only connects it to the bridge. The bridge calls are synchronous, so each one answers on return:
+    // whether it was applied (appliedCount went up) and the sentence it left in the status bar.
+    Component {
+        id: galleryRow
+        Item {
+            id: gr
+            readonly property var entry: parent.entryData
+            implicitHeight: gbody.implicitHeight + 32
+            QtObject {
+                id: galleryApi
+                function run(call) {
+                    var before = panel.appliedCount;
+                    call();
+                    return { ok: panel.appliedCount > before, notice: panel.notice, failed: panel.failed };
+                }
+                function add(text) { return run(function () { panel.galleryAdd(text); }); }
+                function paste() { return run(function () { panel.galleryPasteImage(); }); }
+                function edit(id, field, value) { return run(function () { panel.galleryEdit(id, field, value); }); }
+                function swap(a, b) { return run(function () { panel.gallerySwap(a, b); }); }
+                function remove(id) { return run(function () { panel.galleryRemove(id); }); }
+            }
+            Column {
+                id: gbody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+                Column {
+                    width: parent.width
+                    spacing: 3
+                    Text { text: gr.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: parent.width; text: gr.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+                GalleryEditor {
+                    id: editor
+                    width: parent.width
+                    gallery: backend.parse(backend.values[gr.entry.key], ({ pictures: [], error: "", unreadable: false, focus: "", seq: 0 }))
+                    prefix: backend.values["images_prefix"] || "#"
+                    imagesOn: backend.values["images"] === "on"
+                    api: galleryApi
+                    pal: ({ ink: win.ink, paper: win.paper, card: win.card, well: win.well, line: win.line, mute: win.mute, faint: win.faint,
+                            good: win.good, bad: win.bad, live: win.live, inkMute: win.inkMute, hover: win.hover })
+                }
+            }
+        }
+    }
+
     Component {
         id: listRow
         Item {
@@ -2643,6 +2698,22 @@ Window {
                        act: function () { panel.setValue("pinyin_profile", "balanced"); } });
             out.push({ name: "settings-search", page: "", stage: "overview", query: "屏幕", scroll: 0 });
             out.push({ name: "settings-empty", page: "", stage: "overview", query: "zzzz", scroll: 0 });
+            // the gallery page through the real invocables: three sample pictures (written by the test into <snapshot dir>/samples), a title and keywords, then a number that is taken
+            out.push({ name: "settings-images-edited", page: "images", stage: "overview", query: "", scroll: 0, width: 1180, height: 1500,
+                       act: function () {
+                           var dir = panel.snapshotDir + "/samples/";
+                           panel.galleryAdd(dir + "cat.png\n" + dir + "dog.png\n" + dir + "fish.png");
+                           var list = JSON.parse(backend.values.gallery).pictures;
+                           panel.galleryEdit(list[0].id, "title", "开心的猫");
+                           panel.galleryEdit(list[0].id, "keywords", JSON.stringify(["开心", "猫", "女=nv/ru"]));
+                           panel.galleryEdit(list[1].id, "keywords", JSON.stringify(["狗狗"]));
+                           panel.setValue("images", "on");
+                       } });
+            out.push({ name: "settings-images-refused", page: "images", stage: "overview", query: "", scroll: 0, width: 1180, height: 1500,
+                       act: function () {
+                           var list = JSON.parse(backend.values.gallery).pictures;
+                           panel.galleryEdit(list[1].id, "number", "1");
+                       } });
             // an edit through the real invocables: another sound style, another screen in the order, the size (the environment may hold it),
             // one more speech engine switched on, and the voice post-processing master switch on
             out.push({ name: "settings-edited", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600,
@@ -2679,6 +2750,8 @@ Window {
             out.push({ name: "settings-mid", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 960, height: 800 });
             out.push({ name: "settings-compact", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 560, height: 800 });
             out.push({ name: "settings-compact-pinyin", page: "pinyin", stage: "overview", query: "", scroll: 0, width: 560, height: 2600 });
+            out.push({ name: "settings-wide-images", page: "images", stage: "overview", query: "", scroll: 0, width: 1400, height: 1500 });
+            out.push({ name: "settings-compact-images", page: "images", stage: "overview", query: "", scroll: 0, width: 560, height: 2600 });
             out.push({ name: "settings-compact-search", page: "", stage: "overview", query: "屏幕", scroll: 0, width: 560, height: 800 });
             // the panel follows the theme system: a dark variant of another theme, picked on the general page, recolours the whole window at once.
             // Last on purpose: the choice stays, and every step above is measured against the one theme the test configured.

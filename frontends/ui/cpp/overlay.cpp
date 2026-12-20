@@ -5,7 +5,14 @@
 #include <cstring>
 #include <string>
 
+#include <QBuffer>
+#include <QByteArray>
+#include <QClipboard>
 #include <QGuiApplication>
+#include <QImage>
+#include <QMimeData>
+#include <QStringList>
+#include <QUrl>
 #include <QMargins>
 #include <QPoint>
 #include <QScreen>
@@ -338,4 +345,42 @@ extern "C" void pinshuo_native_to_logical(float x, float y, float w, float h, fl
     out[2] = float(w / r);
     out[3] = float(h / r);
 #endif
+}
+
+// Clipboard for the gallery page (decision 0067): QML has no API for a picture on the clipboard. Called on the Qt main thread, from the settings window (it has focus, which Wayland requires to read).
+extern "C" std::size_t pinshuo_clipboard_png(std::uint8_t **out) {
+    *out = nullptr;
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (!clipboard) return 0;
+    const QImage image = clipboard->image();
+    if (image.isNull()) return 0;
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG")) return 0;
+    *out = static_cast<std::uint8_t *>(std::malloc(std::size_t(bytes.size())));
+    if (!*out) return 0;
+    std::memcpy(*out, bytes.constData(), std::size_t(bytes.size()));
+    return std::size_t(bytes.size());
+}
+
+extern "C" char *pinshuo_clipboard_files() {
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    const QMimeData *mime = clipboard ? clipboard->mimeData() : nullptr;
+    if (!mime || !mime->hasUrls()) return nullptr;
+    QStringList paths;
+    for (const QUrl &url : mime->urls()) {
+        if (url.isLocalFile()) paths << url.toLocalFile();
+    }
+    if (paths.isEmpty()) return nullptr;
+    const QByteArray text = paths.join(QLatin1Char('\n')).toUtf8();
+    char *out = static_cast<char *>(std::malloc(std::size_t(text.size()) + 1));
+    if (!out) return nullptr;
+    std::memcpy(out, text.constData(), std::size_t(text.size()));
+    out[text.size()] = '\0';
+    return out;
+}
+
+extern "C" void pinshuo_free(void *pointer) {
+    std::free(pointer);
 }
