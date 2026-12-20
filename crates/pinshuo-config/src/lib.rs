@@ -12,7 +12,7 @@
 //! - Module `vocabulary`: listing, adding and deleting hotwords (`hotwords/*.txt`) and voice terms (`voice-terms/*.txt`).
 //! - Module `audio_store`: the retained speech audio store written by the Gateway (decision 0056): where it is, listing it, copying files out, clearing it.
 //! - Module `translate`: the table of languages a voice translation direction may name (`zh`, `en`), and reading and writing of a direction and of the list of directions (decision 0066).
-//! - Modules `gallery`, `gallery_image`, `gallery_keyword`: the picture gallery of decision 0067: a directory of pictures with fixed numbers, titles and keywords (with their pinyin derived on save), the checks and thumbnails of imported pictures. Used by `pinshuo image` and the settings page. Behind the cargo features `gallery` (read the index, keywords) and `gallery-import` (add pictures); off by default so the Gateway and the frontends do not carry the image decoders.
+//! - Modules `gallery`, `gallery_image`, `gallery_keyword`: the picture gallery of decision 0067: a directory of pictures with fixed numbers, titles and keywords (with their pinyin derived on save), the checks and thumbnails of imported pictures. Used by `pinshuo image` and the settings page. Behind the cargo features `gallery-read` (read the index and match keywords by the forms stored with them, no dependency: `gallery_read`; the Gateway), `gallery` (also derive the pinyin of a keyword: the `pinyin` crate) and `gallery-import` (add pictures); off by default so the Gateway and the frontends do not carry the image decoders.
 //! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
 //!
 //! The UI helper process `frontends/ui` (a separate workspace) also uses this library (decision 0043): the config directory rules are written only here, and the settings panel's vocabulary page
@@ -24,10 +24,12 @@ pub mod audio_store;
 pub mod error;
 #[cfg(feature = "gallery")]
 pub mod gallery;
-#[cfg(feature = "gallery")]
+#[cfg(feature = "gallery-read")]
 pub mod gallery_image;
-#[cfg(feature = "gallery")]
+#[cfg(feature = "gallery-read")]
 pub mod gallery_keyword;
+#[cfg(feature = "gallery-read")]
+pub mod gallery_read;
 pub mod lexicon;
 pub mod lexicon_merge;
 pub mod lexicon_sync;

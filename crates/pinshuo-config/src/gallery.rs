@@ -26,38 +26,12 @@ use sha2::{Digest, Sha256};
 use crate::gallery_image::{Kind, Refusal};
 use crate::gallery_keyword::{self, Keyword, KeywordError};
 
-/// The environment variable that names the gallery directory.
-pub const DIR_ENV: &str = "PINSHUO_IMAGES_DIR";
-/// The largest picture number.
-pub const MAX_NUMBER: u32 = 9999;
+pub use crate::gallery_read::{images_dir, images_dir_from, DIR_ENV, MAX_NUMBER};
+use crate::gallery_read::{INDEX_NAME, MAX_INDEX_BYTES, VERSION};
 /// A title is at most this many characters.
 pub const MAX_TITLE_CHARS: usize = 60;
 /// How many pictures one gallery holds.
 pub const MAX_PICTURES: usize = 5000;
-const INDEX_NAME: &str = "index.json";
-const VERSION: u64 = 1;
-const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
-
-/// The gallery directory from the given values (for tests). Windows has no default.
-pub fn images_dir_from(override_dir: Option<&str>, xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = override_dir.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    if cfg!(windows) {
-        return None;
-    }
-    let base = match xdg_data_home.filter(|v| !v.is_empty()) {
-        Some(xdg) => PathBuf::from(xdg),
-        None => PathBuf::from(home.filter(|v| !v.is_empty())?).join(".local/share"),
-    };
-    Some(base.join("pinshuo").join("images"))
-}
-
-/// The gallery directory from the process environment.
-pub fn images_dir() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var(name).ok();
-    images_dir_from(var(DIR_ENV).as_deref(), var("XDG_DATA_HOME").as_deref(), var("HOME").as_deref())
-}
 
 /// One picture of the gallery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -688,5 +662,25 @@ mod tests {
             assert_eq!(fs::metadata(g.index_path()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(fs::metadata(g.file_path(&again)).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn the_gateways_reader_sees_what_the_library_wrote() {
+        use crate::gallery_read;
+        let (_t, g) = gallery();
+        let a = g.add_bytes(&png([1, 1, 1]), Some("猫")).unwrap();
+        let b = g.add_bytes(&png([2, 2, 2]), Some("狗")).unwrap();
+        g.edit(&a.id, &Edit { keywords: Some(vec!["开心".into(), "还没=haimei".into()]), ..Edit::default() }).unwrap();
+        g.edit(&b.id, &Edit { number: Some(7), ..Edit::default() }).unwrap();
+        let written = g.list().unwrap();
+        let read = gallery_read::read(g.dir()).unwrap();
+        assert_eq!(read.len(), written.len());
+        for (w, r) in written.iter().zip(&read) {
+            assert_eq!((&w.id, w.number, &w.title, w.kind), (&r.id, r.number, &r.title, r.kind));
+            assert_eq!(w.keywords, r.keywords, "the stored forms are the derived ones");
+            assert_eq!(g.file_path(w), gallery_read::file_path(g.dir(), r));
+            assert_eq!(g.thumbnail_path(w), gallery_read::thumbnail_path(g.dir(), r));
+        }
+        assert!(gallery_read::index_modified(g.dir()).is_some());
     }
 }

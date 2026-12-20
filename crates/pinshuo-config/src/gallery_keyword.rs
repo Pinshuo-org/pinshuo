@@ -10,6 +10,7 @@
 //!
 //! The initials match only from [`MIN_INITIALS`] letters and only as a whole word, never as a prefix, so a short input does not pull pictures in. These limits are a starting point to be measured (decision 0067, not verified).
 
+#[cfg(feature = "gallery")]
 use pinyin::ToPinyinMulti;
 
 /// Pictures may have at most this many keywords.
@@ -79,6 +80,7 @@ pub fn normalize_spelling(input: &str) -> Option<String> {
 
 impl Keyword {
     /// Reads `word` or `word=spelling[/spelling…]` and derives the pinyin.
+    #[cfg(feature = "gallery")]
     pub fn parse(spec: &str) -> Result<Self, KeywordError> {
         let (word, spellings) = match spec.split_once('=') {
             Some((w, s)) => (w, Some(s)),
@@ -108,6 +110,7 @@ impl Keyword {
     }
 
     /// Derives the pinyin forms again (used when the index is read: the stored forms are trusted, but a hand edit that dropped them is repaired).
+    #[cfg(feature = "gallery")]
     pub(crate) fn build(text: String, manual: Vec<String>) -> Self {
         let (mut pinyin, initials) = derive(&text);
         for spelling in &manual {
@@ -115,6 +118,11 @@ impl Keyword {
                 pinyin.push(spelling.clone());
             }
         }
+        Self { text, manual, pinyin, initials }
+    }
+
+    /// A keyword with the forms exactly as the index stores them (the Gateway, which has no pinyin table, reads them this way).
+    pub fn stored(text: String, manual: Vec<String>, pinyin: Vec<String>, initials: Vec<String>) -> Self {
         Self { text, manual, pinyin, initials }
     }
 
@@ -142,6 +150,7 @@ impl Keyword {
 }
 
 /// Parses a list of specs: trims, drops blanks, removes keywords that repeat (ignoring ASCII case), and refuses more than [`MAX_KEYWORDS`]. The first error wins.
+#[cfg(feature = "gallery")]
 pub fn parse_list<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<Vec<Keyword>, KeywordError> {
     let mut out: Vec<Keyword> = Vec::new();
     for spec in specs {
@@ -164,11 +173,13 @@ pub fn parse_list<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<Vec<Ke
     Ok(out)
 }
 
+#[cfg(feature = "gallery")]
 /// One unit of a keyword: the ways it can be pronounced and the initial each way gives.
 struct Unit {
     readings: Vec<(String, String)>,
 }
 
+#[cfg(feature = "gallery")]
 fn units(text: &str) -> Vec<Unit> {
     let mut out: Vec<Unit> = Vec::new();
     let mut run = String::new();
@@ -201,7 +212,9 @@ fn units(text: &str) -> Vec<Unit> {
     out
 }
 
+#[cfg(feature = "gallery")]
 /// All readings of `text` (capped) as (full pinyin, initials) lists, each without repeats.
+#[cfg(feature = "gallery")]
 fn derive(text: &str) -> (Vec<String>, Vec<String>) {
     let mut variants: Vec<(String, String)> = vec![(String::new(), String::new())];
     let mut any = false;
@@ -234,7 +247,7 @@ fn derive(text: &str) -> (Vec<String>, Vec<String>) {
     (full, initials)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gallery"))]
 mod tests {
     use super::*;
 
