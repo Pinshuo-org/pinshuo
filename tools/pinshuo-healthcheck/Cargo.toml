@@ -23,5 +23,6 @@ tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 tokio-stream.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tempfile.workspace = true
 pinshuo-backend-fake = { path = "../../backends/fake" }

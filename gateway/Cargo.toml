@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 pinshuo-chain = { path = "../crates/pinshuo-chain" }
+# The language table of voice translation (decision 0066): which directions exist and the name of each language in the instruction.
+pinshuo-config = { path = "../crates/pinshuo-config" }
 pinshuo-proto = { path = "../crates/pinshuo-proto" }
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
@@ -36,7 +38,5 @@ tower = { workspace = true, features = ["util"] }
 [dev-dependencies]
 # The fake backend used by tests is only a dev dependency; the runtime Gateway does not depend on it.
 pinshuo-backend-fake = { path = "../backends/fake" }
-# Rules for the pinshuo command line writing vocabulary files (decision 0038): the tests use it to write files and confirm that the Gateway can read them.
-pinshuo-config = { path = "../crates/pinshuo-config" }
 tempfile.workspace = true
 tokio-stream.workspace = true

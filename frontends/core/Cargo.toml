@@ -23,6 +23,10 @@ tower.workspace = true
 hyper-util.workspace = true
 libc.workspace = true
 
+# ADR 0067: key injection through the xdg-desktop-portal RemoteDesktop interface (Linux only; the Windows frontends use their own way).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
