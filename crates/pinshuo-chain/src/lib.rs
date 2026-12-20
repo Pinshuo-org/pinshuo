@@ -13,6 +13,7 @@
 //! Pure: no I/O, no clock other than `Instant`, no dependency.
 
 pub mod lifecycle;
+pub mod llm;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
