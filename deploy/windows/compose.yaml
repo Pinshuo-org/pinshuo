@@ -19,7 +19,6 @@
 # Volumes that survive container recreation (docker compose down keeps them; docker compose down -v deletes them):
 #   pinshuo-history  Gateway selection counts (speech-history.jsonl; no text, no audio)
 #   pinshuo-lexicon  Gateway personal pinyin lexicon (lexicon.jsonl, lexicon_path in gateway.toml). A volume of its own, so nothing else is written beside it.
-#     Before this volume existed the lexicon lived in the container's writable layer and was lost when the container was recreated (deploy/README.md has the upgrade note).
 #
 # Usage (in this directory): docker compose up -d | ps | logs <service> | down
 
