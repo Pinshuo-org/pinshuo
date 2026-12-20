@@ -233,6 +233,25 @@ message StatusOverview {
   repeated BackendStatus backends = 3;
   // Buffer usage of decision-event export (new, decision 0049). Sent only when Gateway has export_listen configured; older Gateways and those without export enabled do not send it.
   ExportStatus export = 4;
+  // Configuration and effective toggle state of Gateway-side voice lifecycle hooks (new, decision 0064). Absent on older Gateways.
+  LifecycleHooksStatus lifecycle_hooks = 5;
+}
+
+// State of Gateway-side voice lifecycle hooks (decision 0064), for display only. Contains no text, audio or paths.
+// `*_configured` says whether gateway.toml has the underlying resource (socket/directory) so the toggle can take effect;
+// `*_enabled` / rule flags reflect gateway.toml merged with any override files in settings_dir.
+message LifecycleHooksStatus {
+  bool export_configured = 1;
+  bool audio_retention_configured = 2;
+  bool eval_corpus_configured = 3;
+  bool voice_postprocess_enabled = 4;
+  bool voice_postprocess_spacing = 5;
+  bool voice_postprocess_numbers = 6;
+  bool voice_postprocess_fillers = 7;
+  bool decision_log_enabled = 8;
+  bool audio_retention_enabled = 9;
+  bool eval_corpus_enabled = 10;
+  bool settings_dir_configured = 11;
 }
 
 // Buffer usage of the decision-event export, for display only. Contains no event content. Byte counts are rounded to 1 KiB, so status is not resent when changes are small;

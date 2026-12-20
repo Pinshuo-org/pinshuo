@@ -211,7 +211,7 @@ message Toolbar {
 
 // Request to open the settings panel (the "Settings..." entry in the IME status area). If the panel is already open, bring it to the front. If the page is unknown, open the first page.
 message OpenSettings {
-  string page = 1;          // page id: voice, pinyin, vocabulary, maintenance, toolbar, shortcuts, general; empty means the last page or the first page
+  string page = 1;          // page id: lifecycle (aliases: voice, vocabulary), pinyin, maintenance, toolbar, shortcuts, general; empty means the last page or the first page
 }
 
 // Service status shown in the tray. The helper does not connect to Gateway, so the frontend obtains it from Gateway's WatchStatus stream, organizes it, and sends it here.
@@ -225,6 +225,8 @@ message ServiceOverview {
   string detail = 4;  // short reason when gateway is not CONNECTED (a fixed phrase, no input content)
   // Buffer usage of decision-event export (new, decision 0049), copied as is from Gateway's StatusOverview.export. Not included when Gateway has no export enabled or is too old.
   pinshuo.client.v1.ExportStatus export = 5;
+  // State of Gateway-side voice lifecycle hooks (new, decision 0064), copied as is from Gateway's StatusOverview.lifecycle_hooks. Absent when the Gateway is too old.
+  pinshuo.client.v1.LifecycleHooksStatus lifecycle_hooks = 6;
 }
 
 // Connection between the frontend and Gateway.

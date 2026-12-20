@@ -701,6 +701,7 @@ impl ClientService for FakeGateway {
             capabilities: vec![status_of(Capability::Pinyin, ServiceState::Available, StatusReason::None, "")],
             backends: vec![fake_backend()],
             export: None,
+            lifecycle_hooks: None,
         }))
         .await
         .map_err(|_| Status::internal("channel is closed"))?;

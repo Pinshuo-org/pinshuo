@@ -405,11 +405,25 @@ fn optional_fields_distinguish_unset_from_default() {
                 collector_active: true,
                 ..Default::default()
             }),
+            lifecycle_hooks: Some(pinshuo_proto::client::LifecycleHooksStatus {
+                export_configured: true,
+                audio_retention_configured: true,
+                eval_corpus_configured: false,
+                voice_postprocess_enabled: true,
+                voice_postprocess_spacing: true,
+                voice_postprocess_numbers: true,
+                voice_postprocess_fillers: false,
+                decision_log_enabled: true,
+                audio_retention_enabled: false,
+                eval_corpus_enabled: false,
+                settings_dir_configured: true,
+            }),
         })),
     };
     assert_eq!(FrontendMessage::decode(overview.encode_to_vec().as_slice()).unwrap(), overview);
     assert_eq!(ServiceOverview::default().gateway, GatewayLink::Unspecified as i32);
     assert_eq!(ServiceOverview::default().export, None, "an older frontend does not send export status");
+    assert_eq!(ServiceOverview::default().lifecycle_hooks, None, "an older frontend does not send lifecycle hooks status");
 
     let decoded = Appearance::decode(a.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.reduce_motion, Some(false));
