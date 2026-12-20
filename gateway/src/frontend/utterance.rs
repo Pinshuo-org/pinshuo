@@ -40,8 +40,10 @@ pub(crate) enum Stage {
 /// How an utterance ended. Every utterance has exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Outcome {
-    /// The person cancelled, or the segment was ended from outside (focus loss, stream closed).
+    /// The person cancelled (`SpeechCancel`, Esc on the card).
     Cancelled,
+    /// The Gateway ended the segment without the person asking: focus loss, the event stream closed, the session closed. Kept apart from `Cancelled` so statistics do not count it as a choice.
+    Lost,
     /// No sound or no text came out. The decision log's `SpeechMiss` (decision 0053).
     Missed,
     /// An error ended it (engine failure, no backend, no event stream).
@@ -102,7 +104,7 @@ impl Stage {
         matches!(
             (self, outcome),
             (Captured | Recognizing | Merging, Missed)
-                | (Captured | Recognizing | Merging | Selecting, Cancelled)
+                | (Captured | Recognizing | Merging | Selecting, Cancelled | Lost)
                 | (Captured | Recognizing | Merging | Selecting | Finalizing, Failed)
                 | (Committed, Undone | Settled)
         )
@@ -207,7 +209,7 @@ impl Lifecycle {
 mod tests {
     use super::*;
 
-    const OUTCOMES: [Outcome; 5] = [Outcome::Cancelled, Outcome::Missed, Outcome::Failed, Outcome::Undone, Outcome::Settled];
+    const OUTCOMES: [Outcome; 6] = [Outcome::Cancelled, Outcome::Lost, Outcome::Missed, Outcome::Failed, Outcome::Undone, Outcome::Settled];
 
     #[test]
     fn the_phases_of_today_map_to_the_named_stages() {
@@ -283,11 +285,11 @@ mod tests {
         use Outcome::*;
         use Stage::*;
         let expect = |stage: Stage| -> Vec<Outcome> { OUTCOMES.iter().copied().filter(|o| stage.can_end_with(*o)).collect() };
-        assert_eq!(expect(Captured), [Cancelled, Missed, Failed]);
-        assert_eq!(expect(Recognizing), [Cancelled, Missed, Failed]);
-        assert_eq!(expect(Merging), [Cancelled, Missed, Failed]);
+        assert_eq!(expect(Captured), [Cancelled, Lost, Missed, Failed]);
+        assert_eq!(expect(Recognizing), [Cancelled, Lost, Missed, Failed]);
+        assert_eq!(expect(Merging), [Cancelled, Lost, Missed, Failed]);
         // A person chose or the countdown ran: it is text, so it cannot be a miss.
-        assert_eq!(expect(Selecting), [Cancelled, Failed]);
+        assert_eq!(expect(Selecting), [Cancelled, Lost, Failed]);
         // SpeechFinal is the point of no return for a cancel.
         assert_eq!(expect(Finalizing), [Failed]);
         assert_eq!(expect(Committed), [Undone, Settled]);

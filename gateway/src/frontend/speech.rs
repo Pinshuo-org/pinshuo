@@ -134,12 +134,20 @@ impl Segment {
         }
     }
 
+    /// The person asked to cancel. It counts as `Cancelled` only while the Gateway can still cancel: once `SpeechFinal` is out the text is on its way and the lifecycle is the frontend's.
+    pub(crate) fn cancel_by_person(&mut self) {
+        if !matches!(self.life.stage(), None | Some(Stage::Finalizing)) {
+            self.finish(Outcome::Cancelled);
+        }
+    }
+
     /// The segment is being torn down. Whatever has no outcome yet gets one, unless `SpeechFinal` is already out: then the frontend owns the utterance from here and the Gateway's part is complete.
     pub(crate) fn close(&mut self, failed: bool) {
         match self.life.stage() {
             None => {}
             Some(Stage::Finalizing) => {}
-            Some(_) => self.finish(if failed { Outcome::Failed } else { Outcome::Cancelled }),
+            // Ended without the person asking (focus loss, stream closed, session closed). A person's cancel has already set `Cancelled` before it gets here.
+            Some(_) => self.finish(if failed { Outcome::Failed } else { Outcome::Lost }),
         }
     }
 
@@ -370,6 +378,9 @@ pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
     st.reopened = None; // Esc pressed on the reopened choice card
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
         record_cancelled(core, &st);
+        if let Some(seg) = st.speech.as_mut() {
+            seg.cancel_by_person();
+        }
         end_segment(core, session, &mut st, gen, None).await;
     }
     Ok(())
