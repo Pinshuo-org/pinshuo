@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use pinshuo_healthcheck::{check, parse_socket, Mode, DEFAULT_TIMEOUT};
 
-const USAGE: &str = "Usage: pinshuo-healthcheck [--connect-only] [--timeout-ms MS] <socket>\n  socket: /absolute/path or unix:/absolute/path\n  --connect-only  only check whether the socket can be connected to (Gateway); do not call GetHealth";
+const USAGE: &str = "Usage: pinshuo-healthcheck [--connect-only | --postprocess] [--timeout-ms MS] <socket>\n  socket: /absolute/path or unix:/absolute/path\n  --connect-only  only check whether the socket can be connected to (Gateway); do not call GetHealth\n  --postprocess   the socket speaks the completion protocol (translation container): call PostprocessService.GetHealth";
 
 fn main() -> ExitCode {
     let mut mode = Mode::Health;
@@ -17,6 +17,7 @@ fn main() -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--connect-only" => mode = Mode::ConnectOnly,
+            "--postprocess" => mode = Mode::Postprocess,
             "--timeout-ms" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
                 Some(ms) if ms > 0 => timeout = Duration::from_millis(ms),
                 _ => return usage("--timeout-ms must be followed by a positive integer"),

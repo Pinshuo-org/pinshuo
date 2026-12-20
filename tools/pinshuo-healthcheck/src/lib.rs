@@ -17,6 +17,7 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::engine::engine_service_client::EngineServiceClient;
 use pinshuo_proto::engine::{GetHealthRequest, HealthReason, HealthState};
+use pinshuo_proto::postprocess::postprocess_service_client::PostprocessServiceClient;
 use tokio::net::UnixStream;
 use tonic::transport::{Endpoint, Uri};
 use tower::service_fn;
@@ -29,6 +30,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 pub enum Mode {
     /// Call `GetHealth` (engine backends).
     Health,
+    /// Call `GetHealth` of the completion service (`pinshuo.postprocess.v1`, the translation container): the same messages and the same verdict, another service path.
+    Postprocess,
     /// Only confirm that the socket can be connected to (Gateway: it speaks the client protocol, not the engine protocol).
     ConnectOnly,
 }
@@ -89,8 +92,12 @@ async fn check_inner(socket: &Path, mode: Mode) -> Verdict {
         Ok(channel) => channel,
         Err(err) => return Verdict { healthy: false, line: format!("cannot connect to {}: {err}", socket.display()) },
     };
-    let mut client = EngineServiceClient::new(channel);
-    match client.get_health(GetHealthRequest {}).await {
+    let result = if mode == Mode::Postprocess {
+        PostprocessServiceClient::new(channel).get_health(GetHealthRequest {}).await
+    } else {
+        EngineServiceClient::new(channel).get_health(GetHealthRequest {}).await
+    };
+    match result {
         Ok(response) => {
             let r = response.into_inner();
             judge(r.state, r.reason, &r.detail)
@@ -143,7 +150,7 @@ mod tests {
     async fn missing_socket_is_unhealthy_in_both_modes() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("none.sock");
-        for mode in [Mode::Health, Mode::ConnectOnly] {
+        for mode in [Mode::Health, Mode::Postprocess, Mode::ConnectOnly] {
             let v = check(&sock, mode, Duration::from_secs(1)).await;
             assert!(!v.healthy, "{mode:?}: {}", v.line);
         }

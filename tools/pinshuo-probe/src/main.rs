@@ -20,6 +20,8 @@ enum ProfileArg {
     Speech,
     /// Require both pinyin and voice
     Full,
+    /// A completion container (translation): declarations, health and Complete; speaks pinshuo.postprocess.v1, not the engine protocol
+    Postprocess,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -95,6 +97,7 @@ async fn main() -> ExitCode {
             ProfileArg::Pinyin => Profile::Pinyin,
             ProfileArg::Speech => Profile::Speech,
             ProfileArg::Full => Profile::Full,
+            ProfileArg::Postprocess => Profile::Postprocess,
         },
         timeout: Duration::from_millis(cli.timeout_ms),
         speech_timeout: Duration::from_millis(cli.speech_timeout_ms),

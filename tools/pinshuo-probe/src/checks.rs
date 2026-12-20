@@ -791,7 +791,7 @@ impl Probe {
     }
 }
 
-fn join_issues(issues: &[&pinshuo_proto::Issue]) -> String {
+pub(crate) fn join_issues(issues: &[&pinshuo_proto::Issue]) -> String {
     issues
         .iter()
         .map(|i| match &i.key {

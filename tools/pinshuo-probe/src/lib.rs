@@ -12,6 +12,7 @@
 
 mod checks;
 mod connect;
+mod postprocess;
 mod reply;
 
 use std::fmt;
@@ -76,6 +77,8 @@ pub enum Profile {
     Speech,
     /// Require both pinyin and voice; missing either counts as a failure.
     Full,
+    /// A completion container (`pinshuo.postprocess.v1`, the translation container): declarations, health and `Complete`. It speaks another service than the engines, so it is never chosen by `Auto`.
+    Postprocess,
 }
 
 /// An expectation on a declaration: `key` must exist, and if a `value` is given it must also be equal.
@@ -215,5 +218,9 @@ pub async fn run(
     target: &str,
     options: &Options,
 ) -> Report {
-    checks::run(channel, target, options).await
+    if options.profile == Profile::Postprocess {
+        postprocess::run(channel, target, options).await
+    } else {
+        checks::run(channel, target, options).await
+    }
 }
