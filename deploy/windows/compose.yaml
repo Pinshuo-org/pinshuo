@@ -16,6 +16,11 @@
 #   PINSHUO_PULSE_SOCKET  PulseAudio socket, default /mnt/wslg/PulseServer
 #   PINSHUO_WANXIANG_AUTO_PHRASE  keeps the Wanxiang auto-phrase filter; true/false, default false
 #
+# Volumes that survive container recreation (docker compose down keeps them; docker compose down -v deletes them):
+#   pinshuo-history  Gateway selection counts (speech-history.jsonl; no text, no audio)
+#   pinshuo-lexicon  Gateway personal pinyin lexicon (lexicon.jsonl, lexicon_path in gateway.toml). A volume of its own, so nothing else is written beside it.
+#     Before this volume existed the lexicon lived in the container's writable layer and was lost when the container was recreated (deploy/README.md has the upgrade note).
+#
 # Usage (in this directory): docker compose up -d | ps | logs <service> | down
 
 name: pinshuo
@@ -29,6 +34,8 @@ volumes:
     name: pinshuo-prefix
   history:
     name: pinshuo-history
+  lexicon:
+    name: pinshuo-lexicon
 
 x-asr: &asr
   init: true
@@ -49,6 +56,7 @@ services:
     volumes:
       - run:/run/pinshuo
       - history:/var/lib/pinshuo/history
+      - lexicon:/var/lib/pinshuo/lexicon
       - ${PINSHUO_WIN_DATA:-.}/vocabulary:/vocabulary:ro
       - ./gateway.toml:/etc/pinshuo/gateway.toml:ro
     depends_on: [wanxiang, sogou, doubao, asr-sensevoice, asr-funasr, asr-azure, asr-xunfei, asr-qwen]

@@ -126,6 +126,14 @@ speech_final_timeout_ms = 10000
 # hot words of 3 characters or more, where at most half the characters are near-homophones; English hot words split apart (`hagi code`) are also restored, and internal-capital ones such as `HagiCode` are also corrected for case and tolerate 1 to 2 letters of difference (`MK dos`→`MkDocs`). With multiple engines, a change is not made if a form agrees in more than half of the channels
 # (consensus protection). Default false (not yet validated with real voice).
 # voice_fuzzy_correction = false
+# Voice post-processing (ADR 0060), off by default. After vocabulary replacement, the final voice text goes through local rules before it is committed:
+# spacing between Chinese and adjacent English letters (用Pinshuo → 用 Pinshuo), narrow number forms (二零二六年 → 2026年, 百分之五十 → 50%), and 嗯 呃 额 removed only at the
+# edges of an utterance when set off by punctuation or a space. Everything runs in memory and nothing is sent out; logs record status, rule counts and timing, never the text.
+# The choice card, the decision log and the evaluation corpus keep the text from before these rules. Set true to turn it on; the three switches below turn each rule off.
+# voice_postprocess = false
+# voice_postprocess_spacing = true
+# voice_postprocess_numbers = true
+# voice_postprocess_fillers = true
 # Input-context re-ranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor, and Gateway uses it to move candidates that "appeared here just now" a little higher in the fused list. Re-ranking happens only locally and is not forwarded to any backend; the context of password-type input boxes is dropped entirely. Default true; false drops it on receipt.
 # context_rerank = true
 # App profile directory: each `<program identifier>.txt` lists one word per line (`#` starts a comment), and candidates matching in that program move higher.

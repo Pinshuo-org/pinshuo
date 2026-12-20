@@ -12,6 +12,9 @@ speech_engines = ["doubao", "xunfei", "qwen", "funasr", "sensevoice", "azure"]
 pinyin_engines = ["doubao", "wanxiang", "sogou", "xunfei"]
 # Multi-engine selection records (the data for the "selection rate (last 90 days)" bar), kept in the host directory mounted in; they survive container rebuilds. Only counts, no recognized text.
 speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
+# Personal pinyin lexicon (decisions 0037 and 0042): the words the user chose, in its own named volume pinshuo-lexicon (compose.yaml), so it survives container recreation.
+# Without this line the default is $HOME/.local/share/pinshuo/lexicon.jsonl; in this image that is /root/.local/share/pinshuo/lexicon.jsonl (the container runs as root), which is lost when the container is recreated.
+lexicon_path = "/var/lib/pinshuo/lexicon/lexicon.jsonl"
 # Vocabulary (decision 0008): hot words and voice terms. The orchestration mounts the host vocabulary directory read-only at /vocabulary; if not mounted, the vocabulary is empty.
 # After recognition results come in, Gateway replaces misrecognized forms with the correct forms (locally only), and distributes the vocabulary to backends that declare vocabulary support (azure).
 vocabulary_dir = "/vocabulary"
