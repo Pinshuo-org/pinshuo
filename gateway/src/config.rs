@@ -201,8 +201,8 @@ pub struct GatewaySection {
     /// Sub-switch of `voice_postprocess`: narrow number forms, `二零二六年` → `2026年` and `百分之五十` → `50%`. Default true.
     #[serde(default = "default_voice_postprocess_rule")]
     pub voice_postprocess_numbers: bool,
-    /// Sub-switch of `voice_postprocess`: removes 嗯, 呃, 额 only at the edges of an utterance and only when set off by punctuation or a space. Default true.
-    #[serde(default = "default_voice_postprocess_rule")]
+    /// Sub-switch of `voice_postprocess`: removes 嗯, 呃, 额 only at the edges of an utterance and only when set off by punctuation or a space. Default FALSE (owner decision, 2026-12-19): it is the rule most likely to delete a meaningful word and has not been tested on real speech.
+    #[serde(default)]
     pub voice_postprocess_fillers: bool,
     /// Input-context reranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor; the Gateway uses it to
     /// move candidates that "appeared here just now" a little higher among the fused candidates. Reranking happens locally only and is not forwarded to any backend. Default true; false drops what it receives.
@@ -521,7 +521,7 @@ fn default_voice_correction() -> bool {
     true
 }
 
-/// Default for the voice post-processing sub-switches (ADR 0060): on, so turning `voice_postprocess` on enables every rule.
+/// Default for the voice post-processing sub-switches `spacing` and `numbers` (ADR 0060): on, so turning `voice_postprocess` on enables them. `fillers` is off by default (plain `#[serde(default)]`).
 fn default_voice_postprocess_rule() -> bool {
     true
 }

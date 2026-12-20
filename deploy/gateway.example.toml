@@ -133,7 +133,7 @@ speech_final_timeout_ms = 10000
 # voice_postprocess = false
 # voice_postprocess_spacing = true
 # voice_postprocess_numbers = true
-# voice_postprocess_fillers = true
+# voice_postprocess_fillers = false   # off even when voice_postprocess is on: it is the rule most likely to delete a real word; set true to try it
 # Input-context re-ranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor, and Gateway uses it to move candidates that "appeared here just now" a little higher in the fused list. Re-ranking happens only locally and is not forwarded to any backend; the context of password-type input boxes is dropped entirely. Default true; false drops it on receipt.
 # context_rerank = true
 # App profile directory: each `<program identifier>.txt` lists one word per line (`#` starts a comment), and candidates matching in that program move higher.

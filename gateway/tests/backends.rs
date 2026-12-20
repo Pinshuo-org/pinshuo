@@ -1822,15 +1822,15 @@ async fn disconnected_handle_timeout_keeps_the_unreachable_reason() {
 }
 
 #[test]
-fn voice_postprocess_is_off_by_default_and_its_rules_default_on() {
-    // ADR 0060: the master switch is off, so the committed text is unchanged; the sub-switches are on, so turning the master on enables every rule.
+fn voice_postprocess_is_off_by_default_and_its_filler_rule_too() {
+    // ADR 0060: the master switch is off, so the committed text is unchanged; spacing and numbers are on once the master is on; the filler rule stays off until asked for (owner decision, 2026-12-19).
     let text = "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\n\
                 [[backend]]\nid = \"fake\"\naddress = \"tcp:127.0.0.1:50051\"\n";
     let config = GatewayConfig::from_toml_str(text).expect("a config without the post-processing keys should pass");
     assert!(!config.gateway.voice_postprocess);
     assert!(config.gateway.voice_postprocess_spacing);
     assert!(config.gateway.voice_postprocess_numbers);
-    assert!(config.gateway.voice_postprocess_fillers);
+    assert!(!config.gateway.voice_postprocess_fillers);
 }
 
 #[test]
@@ -1842,5 +1842,5 @@ fn voice_postprocess_sub_switches_can_be_turned_off_one_by_one() {
     assert!(config.gateway.voice_postprocess);
     assert!(config.gateway.voice_postprocess_spacing);
     assert!(!config.gateway.voice_postprocess_numbers);
-    assert!(config.gateway.voice_postprocess_fillers);
+    assert!(!config.gateway.voice_postprocess_fillers);
 }

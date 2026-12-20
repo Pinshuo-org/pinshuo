@@ -48,5 +48,5 @@ Test: `the_corpus_and_the_card_keep_the_raw_text` (corpus) and `a_human_confirm_
 
 **Open questions for the owner.**
 1. Should the voice records page show the committed text too? That needs a new field in `protocol/ingest`, so it is a protocol change to decide on separately.
-2. The sub-switches default to on. Should `voice_postprocess_fillers` default to off, since removing a filler is the rule most likely to delete meaningful words? This is untested on real speech.
+2. ~~Should `voice_postprocess_fillers` default to off?~~ **Decided 2026-12-19 by the owner: yes, off.** `voice_postprocess_spacing` and `voice_postprocess_numbers` still default to on once the master switch is on; the filler rule is turned on separately.
 3. Whether the choice card should show processed text. It stays raw for now.
