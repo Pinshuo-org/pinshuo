@@ -167,6 +167,17 @@ pub const TAP_EVAL_CORPUS: Setting = Setting {
     summary: "Override the eval-corpus voice tap (on, off); requires speech_corpus in gateway.toml, absent defers to gateway.toml (decisions 0032, 0064)",
 };
 
+pub const TAP_OUTCOME_STATS: Setting = Setting {
+    key: "tap-outcome-stats",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Override the outcome-statistics voice tap (on, off); counts settled and undone voice inputs in the Gateway's memory, no text, on unless turned off here (decision 0064 step 8)",
+};
+
 /// All settings, in the grouping of the settings panel.
 pub const SETTINGS: &[Setting] = &[
     Setting {
@@ -345,6 +356,7 @@ pub const SETTINGS: &[Setting] = &[
     TAP_DECISION_LOG,
     TAP_AUDIO_RETENTION,
     TAP_EVAL_CORPUS,
+    TAP_OUTCOME_STATS,
 ];
 
 /// Finds a setting by name.
