@@ -26,6 +26,13 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `pinyin-engines` | `(empty)` | list of engine ids separated by commas, plus signs or whitespace; ids contain only letters, digits, _ and - | `PINSHUO_PINYIN_ENGINES` | Preferred pinyin backends, such as doubao,wanxiang; empty = all pinyin backends in the Gateway config |
 | `engine-restart-times` | `(empty)` | local time HH:MM, comma-separated, up to 4 (such as 04:00,16:30) | — | Times of the scheduled restart of upstream engines, local time HH:MM, comma-separated, up to 4, such as 04:00; empty = no scheduled restart (decision 0051) |
 | `engine-restart-engines` | `(empty)` | list of engine ids separated by commas, plus signs or whitespace; ids contain only letters, digits, _ and - | — | Engine ids taking part in the scheduled restart, such as wanxiang,sensevoice; empty = all engines attached to a supervisor (decision 0051) |
+| `voice-postprocess` | `off` | one of on, off | — | Override the Gateway inline voice post-processing master switch (on, off); absent defers to `gateway.toml` (decisions 0060, 0064) |
+| `voice-postprocess-spacing` | `on` | one of on, off | — | Override the Chinese/English spacing rule in voice post-processing (on, off); absent defers to `gateway.toml` (decisions 0060, 0064) |
+| `voice-postprocess-numbers` | `on` | one of on, off | — | Override the narrow year/percent rule in voice post-processing (on, off); absent defers to `gateway.toml` (decisions 0060, 0064) |
+| `voice-postprocess-fillers` | `off` | one of on, off | — | Override the edge fillers rule in voice post-processing (on, off); absent defers to `gateway.toml` (decisions 0060, 0064) |
+| `tap-decision-log` | `off` | one of on, off | — | Override the decision-log voice tap (on, off); requires `export_listen` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0049, 0064) |
+| `tap-audio-retention` | `off` | one of on, off | — | Override the audio-retention voice tap (on, off); requires `speech_audio_retain_dir` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0056, 0064) |
+| `tap-eval-corpus` | `off` | one of on, off | — | Override the eval-corpus voice tap (on, off); requires `speech_corpus` in `gateway.toml`, absent defers to `gateway.toml` (decisions 0032, 0064) |
 
 ## When changes take effect
 
@@ -34,6 +41,7 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 - Voice panel size, position, screen, prompt sounds, and candidate card colours: the UI helper process re-reads them each time the panel or card appears.
 - `voice-suffix-enabled` and `voice-suffix-text` are re-read before each voice commit. When the switch is `on` and the text is not empty, `（content）` is appended. Turning the switch off keeps the text; to clear the text, use `pinshuo config unset voice-suffix-text`. `voice-suffix-blacklist` is likewise re-read before each commit: when the identifier of the current program (Wayland's app_id, or X11's WM_CLASS) matches an entry in the list exactly (case-insensitive), no suffix is appended, the recognised text is still committed, and this overrides both the switch and the "tail" button. Only the fcitx5 frontend can get the program identifier; the list has no effect on IBus or Windows. To clear it, use `pinshuo config unset voice-suffix-blacklist`. The "tail" button on the floating toolbar can temporarily override the switch (the `voice-suffix-override` file in the runtime directory, `on` or `off`, cleared at logout); the command line does not manage it. To go back to following the setting, delete that file or click the button again on the toolbar.
 - `speech-engines`: re-read each time the voice key is pressed.
+- `voice-postprocess*` and `tap-*`: read by the Gateway from `settings_dir` (refreshed on the 5-second `WatchStatus` tick and before each utterance/tap edge); absent files defer to `gateway.toml`, and `tap-*` never turns on a tap whose underlying socket/directory is not configured in `gateway.toml`.
 - A non-empty environment variable takes precedence over the file (it is fixed when the process starts), so editing the file shows no change then. The `env` field of `pinshuo config get` tells you whether the variable can be set; it cannot read the environment of the frontend process.
 
 ## File format

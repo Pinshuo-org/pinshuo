@@ -1,6 +1,6 @@
 # 0062 Commit ledger and undo: a per-context ledger in the frontend core, insert-only first, deletion on fcitx5 only and off by default
 
-Status: Proposed (2026-12-19). Nothing here is implemented. Research: `docs/research/commit-ledger-undo.md`. It builds on ADR 0030 (reopen the last choice) and ADR 0037 item 15 (retract the last commit's lexicon count) and changes neither.
+Status: Accepted (2026-12-19). Phase 1 is on `main`; phase 2 is implemented (2026-12-20) except its real-application gate, see "Implementation notes (phase 2)". Phases 3 and 4 are not started. Research: `docs/research/commit-ledger-undo.md`. It builds on ADR 0030 (reopen the last choice) and ADR 0037 item 15 (retract the last commit's lexicon count) and changes neither.
 
 ## Context
 
@@ -31,7 +31,7 @@ Text reaches the application from five commit sites in the frontend core (pinyin
 
 ## Implementation notes (phase 1, 2026-12-19)
 
-Status of phase 1: implemented in `frontends/core` only, not merged. Nothing is visible: no deletion, no protocol message, no setting, no shell or frontend change. Requirements C1 to C8 are in `docs/testing/pinyin-input-requirements.md`; the tests are in `frontends/core/tests/commit_ledger.rs`.
+Status of phase 1: implemented in `frontends/core` only, merged. Nothing is visible: no deletion, no protocol message, no setting, no shell or frontend change. Requirements C1 to C8 are in `docs/testing/pinyin-input-requirements.md`; the tests are in `frontends/core/tests/commit_ledger.rs`.
 
 Choices made:
 
@@ -50,3 +50,26 @@ Open questions for the owner (these need a decision before phase 2; phase 1 is n
 
 - **A. Pinyin on fcitx5 records nothing by default.** `input_context::kind_only` sends a context only for `Sensitive`, and the adapter sends a full context only when `PINSHUO_CONTEXT=1`. So with the default setting, an ordinary field reaches the core with no kind, and pinyin commits are not recorded. Voice is recorded. Fix options: the fcitx5 adapter always reports the field kind to the core (a shell change, deferred by phase 1 scope), or a core setter for the field kind that the adapter calls on focus. The owner should choose; it also decides whether phase 2's read path can be used without `PINSHUO_CONTEXT`.
 - **B. The caret-move clear may fire after our own commit.** fcitx5 forwards `InputContextCursorRectChanged` to `pinshuo_pinyin_caret_moved` unconditionally (`frontends/fcitx5/src/pinyin.cpp`), and inserting the committed text can move the caret. If the application reports that, the ledger is emptied right after each commit and phase 2 would never see an entry. This is not verified at runtime (no desktop was available). Options: ignore caret events within a short window after a commit, compare the caret position with the one after the commit, or drop this clear and rely on the read path's mismatch check. Needs a decision and a manual check in phase 2.
+
+## Decided by the owner (2026-12-19)
+
+Decisions on the two phase 2 open questions above (implemented in phase 2, see below):
+
+- **A. Always report `field_kind` from the fcitx5 adapter.** Even with `PINSHUO_CONTEXT` off, the fcitx5 adapter reports the focused field's kind to the core (without sending program ID or surrounding text to the Gateway), so pinyin commits are recorded in known non-sensitive fields and phase 2's local read path can be used without enabling `PINSHUO_CONTEXT`. Sensitive fields remain excluded by default-deny (`records_in`).
+- **B. Measure `InputContextCursorRectChanged` timing on a real desktop first, and leave room for read-based or position-based handling.** Phase 2 will first verify in real desktop applications whether our own commit triggers `InputContextCursorRectChanged` and clears the ledger, while keeping the design ready to either compare the caret position against the post-commit position or rely on the local read path's mismatch check instead of an unconditional clear.
+
+## Implementation notes (phase 2, 2026-12-20)
+
+Status: implemented and tested in a container; the phase 2 go/no-go gate (zero false mismatches over a manual matrix of at least three real applications) is **not met yet because it has not been run**. Nothing deletes, nothing is sent to the Gateway, and no setting or protocol message changed. Requirements C9 to C15 are in `docs/testing/pinyin-input-requirements.md`; the tests are `frontends/core/tests/commit_ledger_read.rs` and the fcitx5 `shell` scenario `text-before-cursor`.
+
+Choices made:
+
+1. **Decision A, without touching the Gateway context.** `PinyinHost` gets a defaulted `field_kind()`. The fcitx5 host answers it with the existing `field_kind` callback (the one voice uses), so no adapter change and no new data flows: the kind is read locally and is never put into the `InputContext` sent to the Gateway. The core takes `Sensitive` from either the host or the input context if either says so, otherwise the host's kind, otherwise the context's. A host that cannot tell (IBus, TSF, which keep the default) and no context still record nothing.
+2. **The local read path.** `PinyinHost` gets a defaulted `text_before_cursor(max_chars)` (`None`: no read path). In fcitx5 it is a new trailing callback `text_before_cursor` in `PinshuoHost`; it needs the application's `SurroundingText` capability and valid surrounding text, counts in characters (not bytes), and returns 0 rather than cutting when the buffer is too small. It is separate from `PINSHUO_CONTEXT`: the text stays in the process, is only compared, and is neither logged nor sent.
+3. **The comparison.** `CommitLedger::check_tail` compares the most recent entry only (`Match`, `Mismatch`, `Unknown`); `PinyinController::last_commit_check` reads exactly as many characters as that entry has. It refuses to read (`Unknown`) when the entry's field or the current field is not one that records, so a field that turned sensitive after the commit is never read. A late surrounding-text update from the application shows up as `Mismatch`, which is the safe answer. Voice has no read path yet; phase 3 decides whether it needs one.
+4. **Decision B, kept open.** `caret_moved` now logs how many milliseconds after the last commit the event came (a number only) and consults an own-commit window (`PinyinController::set_own_commit_caret_window`). **The default window is zero, so behaviour is exactly phase 1: every caret event clears.** The window is not turned on because the measurement the owner asked for, whether real applications report a caret event after our own commit and how soon, has not been made. The log line is what that measurement reads; once it is known, the window is one constant, and the read path's mismatch check remains as the second guard.
+
+Still to do before phase 2 can be called passed:
+
+- Run the manual matrix of at least three real applications (for example a GTK editor, a Qt editor and a browser text field) under fcitx5 and record, per application, whether `Match` is returned right after a commit, how long the surrounding text takes to catch up, and the delay of the caret event after our commit.
+- Set the own-commit window from those numbers, or choose between the position comparison and the mismatch-check-only option.

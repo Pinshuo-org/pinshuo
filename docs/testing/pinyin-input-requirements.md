@@ -18,6 +18,7 @@ When changing pinyin-related code, first check whether the corresponding require
 | Personal lexicon: Gateway end to end (learning, injection, rollback, sensitive input) | `cargo test -p pinshuo-gateway --test client_multi_pinyin lexicon` |
 | Personal lexicon: frontend core (backspace-undo marker, sensitive context carrying only its type) | `cargo test -p pinshuo-frontend-core` |
 | Commit ledger (ADR 0062, phase 1): what each commit site records, caps, clears, privacy | `cargo test -p pinshuo-frontend-core --test commit_ledger` |
+| Commit ledger (ADR 0062, phase 2): host-reported field kind, the local read path's comparison, the caret window | `cargo test -p pinshuo-frontend-core --test commit_ledger_read`; the fcitx5 callback: `frontends/fcitx5/tests/run-in-container.sh shell` (scenario `text-before-cursor`) |
 
 All of the above run in the full-package test job in `.github/workflows/rust.yml`; they do not need to be added to CI separately. Random sequences use fixed seeds; failure messages include the seed and every operation up to the failure, so they can be reproduced exactly.
 
@@ -144,6 +145,20 @@ The ledger remembers, in memory only, what the frontend committed into an input 
 | C6 | The ledger is cleared on focus out, application reset, caret move and session close (and when the Gateway forgets the session) | `focus_out_clears`, `application_reset_clears`, `caret_move_clears`, `session_close_clears` |
 | C7 | Memory only: the text never reaches the log callbacks, and `Debug` output of entries and the ledger does not print text | `ledger_text_never_reaches_the_log`, `debug_output_hides_the_text` |
 | C8 | Every commit call into the framework in `frontends/core/src` goes through `commit_text`, the single recording path | `every_commit_call_goes_through_the_helper` (source scan) |
+
+Phase 2 (ADR 0062; `frontends/core/tests/commit_ledger_read.rs`) adds a field kind that does not depend on the input context and a read path that only compares. Still nothing deletes.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| C9 | A kind reported by the host records a pinyin commit even when the adapter sent no input context (`PINSHUO_CONTEXT` off) | `c9_a_host_reported_kind_records_without_an_input_context` |
+| C10 | A host that cannot tell the kind and an adapter that sent no context still record nothing (default-deny stays) | `c10_a_host_that_cannot_tell_still_records_nothing` |
+| C11 | `Sensitive` from either the host or the input context wins, so nothing is recorded | `c11_sensitive_from_either_source_wins` |
+| C12 | The comparison looks at the most recent entry only: it matches when the text before the cursor ends with it; an empty ledger gives `Unknown` | `c12_check_tail_compares_the_most_recent_entry_only` |
+| C13 | Through the controller the read path answers `Match`, `Mismatch` (the application changed the text, or has not caught up), or `Unknown` (no ledger entry, or no surrounding text) | `c13_the_read_path_answers_match_mismatch_and_unknown` |
+| C14 | The read path never reads when the field is, or has become, one that may not record | `c14_the_read_path_never_reads_in_a_sensitive_field` |
+| C15 | Decision B: by default every caret event clears the ledger and its delay after the last commit is logged as a number; with an own-commit window set, an event inside it leaves the entry and a later one clears it; the log never carries text | `c15_a_caret_event_clears_by_default_and_ignores_our_own_commit_when_asked` |
+
+Not covered by an automated test: the phase 2 gate in the ADR (zero false mismatches over a manual matrix of at least three real applications) and the real-application measurement of caret events after our own commit. Both need a desktop session with real applications.
 
 ### D Double pinyin (ADR 0063)
 
