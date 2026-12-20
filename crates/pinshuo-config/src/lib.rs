@@ -11,6 +11,7 @@
 //! - Module `lexicon_sync`: the files of that merge (ADR 0061, phase 2): the sidecar `lexicon.sync.json` with this device's id and state, the export document, the dry run over other devices' exports. It never writes `lexicon.jsonl`.
 //! - Module `vocabulary`: listing, adding and deleting hotwords (`hotwords/*.txt`) and voice terms (`voice-terms/*.txt`).
 //! - Module `audio_store`: the retained speech audio store written by the Gateway (decision 0056): where it is, listing it, copying files out, clearing it.
+//! - Module `translate`: the table of languages a voice translation direction may name (`zh`, `en`), and reading and writing of a direction and of the list of directions (decision 0066).
 //! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
 //!
 //! The UI helper process `frontends/ui` (a separate workspace) also uses this library (decision 0043): the config directory rules are written only here, and the settings panel's vocabulary page
@@ -26,6 +27,7 @@ pub mod lexicon_sync;
 pub mod paths;
 pub mod settings;
 pub mod suffix_override;
+pub mod translate;
 pub mod vocabulary;
 
 pub use error::ConfigError;

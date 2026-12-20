@@ -1058,7 +1058,7 @@ pub(crate) fn defer_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut 
             return;
         }
         st.reopen_emit = None;
-        send_event(&st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: 0 }));
+        send_event(&st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: 0, translation: 0 }));
         emit_phase(&st, SpeechPhase::Ended);
     });
     Ok(())
@@ -1100,7 +1100,7 @@ fn push_processed(st: &mut SessionState, text: String, decision_seq: Option<u64>
     if let Some(seg) = st.speech.as_mut() {
         seg.enter(Stage::Finalizing);
     }
-    let sent = send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: decision_seq.unwrap_or(0) }));
+    let sent = send_event(st, session_event::Event::FinalResult(pb::SpeechFinal { text, decision_seq: decision_seq.unwrap_or(0), translation: 0 }));
     if !sent {
         if let Some(seg) = st.speech.as_mut() {
             seg.finish(Outcome::Failed);
@@ -1114,7 +1114,7 @@ fn push_processed(st: &mut SessionState, text: String, decision_seq: Option<u64>
 pub(crate) fn send_final(core: &Core, st: &SessionState, text: String, decision_seq: Option<u64>) -> bool {
     send_event(
         st,
-        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text), decision_seq: decision_seq.unwrap_or(0) }),
+        session_event::Event::FinalResult(pb::SpeechFinal { text: finalize_speech(core, text), decision_seq: decision_seq.unwrap_or(0), translation: 0 }),
     )
 }
 

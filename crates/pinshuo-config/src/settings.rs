@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::paths;
+use crate::translate;
 
 /// Kind of values a setting takes.
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +31,12 @@ pub enum Kind {
     /// A list of engine IDs (separated by commas, plus signs, or whitespace; an ID contains only ASCII letters, digits, `_` and `-`). An empty list means no preference; the Gateway uses all engines.
     /// `speech`: speech engine; the old name `local` is treated as `sensevoice`.
     Engines { speech: bool },
+    /// The word `off` or one translation direction `<source>-<target>` such as `zh-en` (decision 0066, [`crate::translate`]). Default `off`. Case and surrounding space are ignored when reading; writing keeps the canonical lower case.
+    /// Whether the value is in the list of directions is not checked here: [`Store::set`] checks it on write, and a reader treats a value that is not in the list as `off`.
+    Direction,
+    /// A list of translation directions: comma-separated `<source>-<target>` (separators when reading also plus signs and whitespace). The default is [`crate::translate::DEFAULT_DIRECTIONS`].
+    /// Reading keeps the valid entries and drops the rest; writing rejects anything that is not a direction, a repeated entry is merged, and the list cannot be empty.
+    Directions,
     /// A list of fixed times in the day: comma-separated `HH:MM` (local time), up to [`MAX_TIMES`]; the canonical form is ascending, de-duplicated and zero-padded. Empty means off.
     Times,
 }
@@ -132,6 +139,20 @@ pub const VOICE_POSTPROCESS_FILLERS: Setting = Setting {
         ignore_case: true,
     },
     summary: "Override the edge fillers rule in voice post-processing (on, off); absent defers to gateway.toml (decisions 0060, 0064)",
+};
+
+pub const VOICE_TRANSLATE: Setting = Setting {
+    key: "voice-translate",
+    env: None,
+    kind: Kind::Direction,
+    summary: "Translate every voice text before it is committed: off, or one direction from voice-translate-directions (e.g. zh-en, en-zh); the toolbar button writes it, so it survives a restart (decision 0066)",
+};
+
+pub const VOICE_TRANSLATE_DIRECTIONS: Setting = Setting {
+    key: "voice-translate-directions",
+    env: None,
+    kind: Kind::Directions,
+    summary: "The directions the toolbar button cycles through, comma-separated <source>-<target> (languages: zh, en); the order is the cycling order (decision 0066)",
 };
 
 pub const TAP_DECISION_LOG: Setting = Setting {
@@ -353,6 +374,8 @@ pub const SETTINGS: &[Setting] = &[
     VOICE_POSTPROCESS_SPACING,
     VOICE_POSTPROCESS_NUMBERS,
     VOICE_POSTPROCESS_FILLERS,
+    VOICE_TRANSLATE,
+    VOICE_TRANSLATE_DIRECTIONS,
     TAP_DECISION_LOG,
     TAP_AUDIO_RETENTION,
     TAP_EVAL_CORPUS,
@@ -426,6 +449,8 @@ impl Setting {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
             Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times => "",
+            Kind::Direction => translate::OFF,
+            Kind::Directions => translate::DEFAULT_DIRECTIONS,
         }
     }
 
@@ -440,6 +465,14 @@ impl Setting {
             Kind::Engines { .. } => {
                 "engine ID list, separated by commas, plus signs or whitespace; IDs contain only letters, digits, _ and -".to_string()
             }
+            Kind::Direction => format!(
+                "off, or one direction <source>-<target> such as zh-en (languages: {})",
+                translate::LANGUAGES.iter().map(|l| l.code).collect::<Vec<_>>().join(", ")
+            ),
+            Kind::Directions => format!(
+                "comma-separated directions <source>-<target> such as zh-en,en-zh (languages: {}); at least one",
+                translate::LANGUAGES.iter().map(|l| l.code).collect::<Vec<_>>().join(", ")
+            ),
             Kind::Times => format!("local time HH:MM, comma-separated, up to {MAX_TIMES} (e.g. 04:00,16:30)"),
         }
     }
@@ -501,6 +534,22 @@ impl Setting {
                         value,
                         source: Source::File,
                     }
+                }
+            }
+            Kind::Direction => match first_word(text) {
+                None => default(Source::Default),
+                Some(word) if word.eq_ignore_ascii_case(translate::OFF) => Effective { value: translate::OFF.to_string(), source: Source::File },
+                Some(word) => match translate::parse_direction(word) {
+                    Some(direction) => Effective { value: direction.code(), source: Source::File },
+                    None => default(Source::InvalidFile),
+                },
+            },
+            Kind::Directions => {
+                let (found, bad) = translate::parse_directions(text);
+                if found.is_empty() {
+                    default(if bad.is_empty() { Source::Default } else { Source::InvalidFile })
+                } else {
+                    Effective { value: translate::join(&found), source: Source::File }
                 }
             }
             Kind::Times => {
@@ -586,6 +635,22 @@ impl Setting {
                     Err(bad(self))
                 } else {
                     Ok(value)
+                }
+            }
+            Kind::Direction => {
+                let word = input.trim();
+                if word.eq_ignore_ascii_case(translate::OFF) {
+                    Ok(translate::OFF.to_string())
+                } else {
+                    translate::parse_direction(word).map(|d| d.code()).ok_or_else(|| bad(self))
+                }
+            }
+            Kind::Directions => {
+                let (found, invalid) = translate::parse_directions(input);
+                if found.is_empty() || !invalid.is_empty() {
+                    Err(bad(self))
+                } else {
+                    Ok(translate::join(&found))
                 }
             }
             Kind::Times => {
@@ -704,8 +769,30 @@ impl Store {
     /// Validates, writes, and returns the canonical form written.
     pub fn set(&self, setting: &Setting, input: &str) -> Result<String, ConfigError> {
         let value = setting.normalize(input)?;
+        // The current direction is `off` or one entry of the list (decision 0066 item 2).
+        if setting.key == VOICE_TRANSLATE.key && value != translate::OFF {
+            let list = self.get(&VOICE_TRANSLATE_DIRECTIONS)?.value;
+            if !list.split(',').any(|entry| entry == value) {
+                return Err(ConfigError::InvalidValue {
+                    key: setting.key,
+                    value: input.to_string(),
+                    expected: format!("off, or one of the directions in voice-translate-directions ({list})"),
+                });
+            }
+        }
         crate::write_atomic(&self.path(setting), &format!("{value}\n"))?;
         Ok(value)
+    }
+
+    /// The direction voice translation is set to, or `None` for off. A `voice-translate` that is not in `voice-translate-directions` (the list was shortened after the choice was written) counts as off:
+    /// what the frontend and the Gateway read is this, never the raw value (decision 0066 item 2).
+    pub fn translate_direction(&self) -> Result<Option<translate::Direction>, ConfigError> {
+        let current = self.get(&VOICE_TRANSLATE)?.value;
+        let Some(direction) = translate::parse_direction(&current) else {
+            return Ok(None);
+        };
+        let (list, _) = translate::parse_directions(&self.get(&VOICE_TRANSLATE_DIRECTIONS)?.value);
+        Ok(list.contains(&direction).then_some(direction))
     }
 
     /// Deletes the file, returning to the default. Returns `true` if there was a file.
@@ -742,6 +829,57 @@ mod tests {
                 assert!(choices.contains(&default), "the default of {} is not one of the choices", a.key);
             }
         }
+    }
+
+    #[test]
+    fn the_translation_direction_is_off_or_one_direction() {
+        let d = s("voice-translate");
+        assert_eq!(d.effective(None), Effective { value: "off".into(), source: Source::Default });
+        assert_eq!(d.effective(Some(" ZH-EN \n")).value, "zh-en");
+        assert_eq!(d.effective(Some("OFF")).value, "off");
+        let junk = d.effective(Some("fr-en"));
+        assert_eq!((junk.value.as_str(), junk.source), ("off", Source::InvalidFile));
+        assert_eq!(d.normalize(" En-ZH ").unwrap(), "en-zh");
+        assert_eq!(d.normalize("Off").unwrap(), "off");
+        for bad in ["", "zh", "zh-zh", "fr-en", "zh-en,en-zh", "on"] {
+            assert!(d.normalize(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn the_direction_list_reads_loosely_and_writes_strictly() {
+        let l = s("voice-translate-directions");
+        assert_eq!(l.effective(None), Effective { value: "zh-en,en-zh".into(), source: Source::Default });
+        assert_eq!(l.effective(Some("en-zh\n")).value, "en-zh");
+        assert_eq!(l.effective(Some("EN-ZH, fr-en, en-zh zh-en")).value, "en-zh,zh-en", "valid entries kept, repeats merged, the rest dropped");
+        let junk = l.effective(Some("fr-en"));
+        assert_eq!((junk.value.as_str(), junk.source), ("zh-en,en-zh", Source::InvalidFile));
+        assert_eq!(l.normalize("en-zh, zh-en").unwrap(), "en-zh,zh-en");
+        assert_eq!(l.normalize("zh-en, zh-en").unwrap(), "zh-en");
+        for bad in ["", "off", "zh-en,fr-en", "zh-zh"] {
+            assert!(l.normalize(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn the_current_direction_must_be_in_the_list_and_counts_as_off_when_it_is_not_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(store.translate_direction().unwrap(), None, "off by default");
+        assert_eq!(store.set(&VOICE_TRANSLATE, "zh-en").unwrap(), "zh-en", "the default list holds both directions");
+        assert_eq!(store.translate_direction().unwrap().unwrap().code(), "zh-en");
+        store.set(&VOICE_TRANSLATE_DIRECTIONS, "en-zh").unwrap();
+        assert_eq!(store.translate_direction().unwrap(), None, "zh-en was shortened out of the list");
+        assert!(store.set(&VOICE_TRANSLATE, "zh-en").is_err(), "a direction that is not in the list cannot be chosen");
+        assert_eq!(store.get(&VOICE_TRANSLATE).unwrap().value, "zh-en", "the failed write changed nothing");
+        assert_eq!(store.set(&VOICE_TRANSLATE, "off").unwrap(), "off");
+        assert_eq!(store.set(&VOICE_TRANSLATE, "en-zh").unwrap(), "en-zh");
+        assert_eq!(store.translate_direction().unwrap().unwrap().code(), "en-zh");
+        // A file the person edited by hand is read as loosely as the settings are.
+        std::fs::write(dir.path().join("voice-translate"), "EN-ZH\n").unwrap();
+        assert_eq!(store.translate_direction().unwrap().unwrap().code(), "en-zh");
+        std::fs::write(dir.path().join("voice-translate"), "garbage\n").unwrap();
+        assert_eq!(store.translate_direction().unwrap(), None);
     }
 
     #[test]

@@ -22,6 +22,15 @@ It is ignored with a single-engine configuration. For where the preference comes
 With `SENSITIVE` (passwords and similar) the Gateway refuses the press with `CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED` (12, not retryable) before it captures, records or exports anything; the frontend should not even send it, hands the key back to the application, and tells the user that this input box does not support voice.
 Only fcitx5 can report the field kind today; IBus and TSF send 0.
 
+## Translating a voice text (`SpeechPressRequest.translate`, `SpeechFinal.translation`, decision 0066)
+
+`SpeechPressRequest.translate` (field 4, new, optional, a string) is the translation direction the person chose for this utterance: `<source>-<target>` language codes such as `zh-en` or `en-zh`. Empty means translation is off, and a Gateway that does not know the field behaves as if it were empty.
+It is a string and not an enum because the list of directions is a setting (`voice-translate-directions`) and open; the codes a Gateway accepts are the ones in its language table, today only `zh` and `en`. An unknown or malformed direction is treated as off, and so is every direction when the Gateway has translation off (`[gateway] voice_translate = false`, the default). The Gateway keeps the direction with the utterance, so a reopened choice card uses the direction of its own utterance.
+
+`SpeechFinal.translation` (field 3, new, optional, `TranslationStatus`) says what became of the translation, for display only: `APPLIED` means `SpeechFinal.text` is the translation; `SKIPPED`, `TIMED_OUT` and `FAILED` mean `text` is the source text (the Gateway fails open, decision 0066 item 6) and the voice panel can say so once. `UNSPECIFIED` means translation was off for this utterance. The status is the only thing that travels: never the reason as text, never the source text next to the translation.
+
+The text arrives later when translation is on: the Gateway waits for the model, about a second for a sentence, before it pushes `SpeechFinal` and before `ENDED`. The frontend needs no change for that; it already waits for the final text.
+
 ## Pinyin backend preference
 
 `PinyinKeyRequest.pinyin_engines` (field 4) and `PinyinResolveRequest.pinyin_engines` (field 6), new and optional, are the pinyin backend ids this composition wants to use (that is, the ids of `pinyin_engines` in `gateway.toml`).

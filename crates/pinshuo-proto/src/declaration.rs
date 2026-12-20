@@ -30,6 +30,8 @@ pub mod feature {
     pub const SELF_LEARNING: &str = "feature.pinshuo.dev/self-learning";
     /// Reports its own resource usage in the health check (`GetHealthResponse.resources`, decision 0026).
     pub const RESOURCE_USAGE: &str = "feature.pinshuo.dev/resource-usage";
+    /// A postprocess container (`pinshuo.postprocess.v1`, decision 0066) serves the translation instruction of `Complete`. Not an engine feature: no pinyin or voice is needed with it.
+    pub const TRANSLATION: &str = "feature.pinshuo.dev/translation";
 
     /// All features registered by the project, with their current revision numbers. Registered in `protocol/engine/features.md`.
     pub const KNOWN: &[(&str, u32)] = &[
@@ -43,6 +45,7 @@ pub mod feature {
         (KEY_BATCH, 1),
         (SELF_LEARNING, 1),
         (AUDIO_INPUT, 1),
+        (TRANSLATION, 1),
     ];
 
     /// The current revision number of a registered feature.
@@ -83,7 +86,7 @@ pub mod software {
 
 /// Label keys.
 pub mod label {
-    /// Backend kind: `ime` (IME backend), `asr` (speech recognition adapter), `fake` (for tests).
+    /// Backend kind: `ime` (IME backend), `asr` (speech recognition adapter), `fake` (for tests), `postprocess` (a completion container, decision 0066).
     pub const KIND: &str = "pinshuo.dev/kind";
 
     /// Registered labels.
@@ -393,8 +396,8 @@ impl GetCapabilitiesResponse {
         }
 
         let has = |key: &str| self.feature_enabled(key);
-        if !has(feature::PINYIN) && !has(feature::SPEECH) {
-            issues.push(Issue::error(None, "at least one of pinyin or voice must be declared"));
+        if !has(feature::PINYIN) && !has(feature::SPEECH) && !has(feature::TRANSLATION) {
+            issues.push(Issue::error(None, "at least one of pinyin, voice or translation must be declared"));
         }
         let requires = [
             (feature::EXCLUSIVE, feature::PINYIN),

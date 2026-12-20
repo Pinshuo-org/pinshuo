@@ -281,6 +281,8 @@ impl Client {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
             field_kind: field_kind as i32,
+            // The translation direction is wired in with the toolbar button (decision 0066, plan step 5); empty is off.
+            translate: String::new(),
         };
         let response = call_with_deadline(
             self.speech_timeout,

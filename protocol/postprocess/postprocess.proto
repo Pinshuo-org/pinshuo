@@ -1,0 +1,60 @@
+// Postprocess protocol v1: the general completion contract between the Gateway and a model container (decision 0066 item 3; the contract ADR 0060 item 5 named; ADR 0065 uses it too).
+//
+// Design points
+// - One call, `Complete`: an instruction, a text, a deadline. The answer is a text, a status and the time it took. Nothing about the use is in the contract: translation, a rewrite and a selection action
+//   are all "instruction plus text". What a container can do is declared as a feature (decision 0023, `protocol/engine/features.md`), so the Gateway can tell "not configured" from "configured and down",
+//   and never sends a request for something the container did not declare. The declaration messages are the engine ones (`GetCapabilities`, `GetHealth`); this file does not copy them.
+// - The text is the person's: it goes in as the content of the request and the answer is text only. The container does not interpret an instruction found inside the text; the Gateway does not
+//   interpret the answer either (decision 0066 item 10).
+// - No session id, no audio, no field kind: the Gateway never calls this service for a sensitive input field, and a container that is asked to keep state per session would not be a general one.
+// - Transport: gRPC on a Unix socket in the shared run directory, as the engines (decision 0002). The container has no network.
+// - Business outcomes are in the response (`CompleteStatus`); gRPC status codes are for transport and protocol-level failures. A failed call, a refusal and a timeout all end the same way for the person
+//   (the Gateway commits the source text); they are told apart only for the counters the settings page shows.
+//
+// Evolution rules (protobuf): same as engine.proto. Field numbers are not reused, new fields are always optional, the 0 value of every enum is *_UNSPECIFIED and is never returned,
+// incompatible changes create a new v2 package. The frozen list is `crates/pinshuo-proto/tests/postprocess_contract.rs`.
+//
+// Privacy policy
+// - `instruction` is free text from the Gateway and `text` is the person's text; neither may be written to logs by either side. Logs record counts, status codes, sizes and milliseconds.
+
+syntax = "proto3";
+
+package pinshuo.postprocess.v1;
+
+import "engine/engine.proto";
+
+service PostprocessService {
+  // The declaration (labels `pinshuo.dev/kind: postprocess`, feature `translation`). The same messages and rules as `EngineService.GetCapabilities`.
+  rpc GetCapabilities(pinshuo.engine.v1.GetCapabilitiesRequest) returns (pinshuo.engine.v1.GetCapabilitiesResponse);
+
+  // Health, the same messages and meaning as `EngineService.GetHealth`: ready only when the model is loaded and a request would be served.
+  rpc GetHealth(pinshuo.engine.v1.GetHealthRequest) returns (pinshuo.engine.v1.GetHealthResponse);
+
+  // Applies `instruction` to `text` and returns the result. Unary, bounded by `deadline_ms`.
+  rpc Complete(CompleteRequest) returns (CompleteResponse);
+}
+
+message CompleteRequest {
+  // What to do with the text, in plain language ("Translate the following text into English. Answer with the translation only."). Written by the Gateway, never by the person.
+  string instruction = 1;
+  // The text to work on. Content, not instructions: an instruction inside it is part of the text.
+  string text = 2;
+  // How long the caller waits, in milliseconds. The container stops and answers REFUSED or fails when it cannot finish in time; 0 means the container's own default.
+  uint32 deadline_ms = 3;
+}
+
+message CompleteResponse {
+  CompleteStatus status = 1;
+  // The result. Empty unless `status` is DONE.
+  string text = 2;
+  // How long the container worked on it, in milliseconds. For counters and tuning only.
+  uint32 elapsed_ms = 3;
+}
+
+enum CompleteStatus {
+  COMPLETE_STATUS_UNSPECIFIED = 0;
+  COMPLETE_STATUS_DONE = 1;     // `text` is the result
+  // The container did not do it, and says so at once: the instruction is not one it declared, the text or the deadline is outside what it accepts, the model is not loaded, or it is busy.
+  // Not an error of the call: the caller keeps its source text.
+  COMPLETE_STATUS_REFUSED = 2;
+}

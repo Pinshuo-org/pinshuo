@@ -77,7 +77,9 @@ Every revision is `1`. The full key name is `feature.pinshuo.dev/<name>`.
 | `self-learning` | The backend learns from the user's choices on its own: the Gateway's personal lexicon (decision 0037) does not add scores to candidates it gives on its own, so the same choice is not learned twice by both sides. If not declared, the backend is treated as not learning. The `lexicon_self_learning` list in the Gateway configuration has the same effect | `pinyin` | No new rpc |
 | `resource-usage` | Includes `resources` (CPU, memory, process count, data directory size) in the response of `GetHealth`, for display in the tray panel (decision 0026) | | No new rpc; fills `GetHealthResponse.resources` |
 
-At least one of `pinyin` or `speech` must be declared.
+| `translation` | A postprocess container (`protocol/postprocess/`, decision 0066) serves the translation instruction of `Complete`. Declared by the container of kind `postprocess`, never by an engine | | No engine rpc; `PostprocessService.Complete` |
+
+At least one of `pinyin`, `speech` or `translation` must be declared.
 
 ## Registered parameters
 
@@ -104,7 +106,7 @@ Software information is a `software.pinshuo.dev/<name>` annotation that reports 
 
 | Key | Values | Meaning |
 | --- | --- | --- |
-| `pinshuo.dev/kind` | `ime`, `asr`, `fake` | IME backend, speech recognition adapter backend, for testing |
+| `pinshuo.dev/kind` | `ime`, `asr`, `fake`, `postprocess` | IME backend, speech recognition adapter backend, for testing, completion container (`protocol/postprocess/`, decision 0066) |
 
 ## How to add a new feature
 

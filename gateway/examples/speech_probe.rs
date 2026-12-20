@@ -103,6 +103,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
             session_id: session_id.clone(),
             speech_engines: Vec::new(),
             field_kind: 0,
+            translate: String::new(),
         })
         .await
         .map_err(|e| e.to_string())?;

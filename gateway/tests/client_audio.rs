@@ -413,6 +413,7 @@ async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
             session_id: session_id.to_string(),
             speech_engines: Vec::new(),
             field_kind: 0,
+            translate: String::new(),
         }),
     )
     .await

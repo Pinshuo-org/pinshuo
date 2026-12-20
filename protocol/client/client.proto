@@ -552,6 +552,10 @@ message SpeechPressRequest {
   // so nothing is recognised, recorded, exported or sent to a recognition service. Any other value, including unspecified (the frontend cannot tell), behaves as before.
   // New field; field number 3 is newly assigned and does not reuse an old number.
   InputFieldKind field_kind = 3;
+  // The translation direction for this utterance (decision 0066): `<source>-<target>` language codes such as "zh-en", chosen on the frontend's toolbar and kept as a setting. Empty means translation is off.
+  // A string and not an enum because the list of directions is a setting and open. An unknown or malformed direction is treated as off, and so is any value when the Gateway has translation off.
+  // The Gateway keeps it with the utterance, so a reopened choice card uses the direction of its own utterance. New field; field number 4 is newly assigned and does not reuse an old number.
+  string translate = 4;
 }
 
 message SpeechPressResponse {
@@ -624,6 +628,18 @@ message SpeechFinal {
   // The number of the decision this text was recorded under in the decision export (ADR 0049, decision 0064 step 9). 0 when nothing was recorded (export off, the decision log tap off, a reopened choice card).
   // The frontend only keeps it and hands it back in `SpeechOutcomeRequest`; it is a number, not a handle to any text, and a frontend that ignores it loses nothing but the export of an undo.
   uint64 decision_seq = 2;
+  // What became of the translation asked for on press (decision 0066), for display only: the voice panel can say "not translated: timed out" once. `text` is the translation only when this is APPLIED;
+  // in every other case `text` is the source text. UNSPECIFIED when translation was off for this utterance, and from a Gateway that does not know the field. New field; number 3 is newly assigned.
+  TranslationStatus translation = 3;
+}
+
+// How the translation of one utterance ended (decision 0066). The reason travels as a status only, never as text.
+enum TranslationStatus {
+  TRANSLATION_STATUS_UNSPECIFIED = 0; // translation was off for this utterance
+  TRANSLATION_STATUS_APPLIED = 1;     // `SpeechFinal.text` is the translation
+  TRANSLATION_STATUS_SKIPPED = 2;     // not attempted or refused: the model is not installed or not running, the text is outside the length window, or too many calls were already running
+  TRANSLATION_STATUS_TIMED_OUT = 3;   // the model did not answer within the deadline
+  TRANSLATION_STATUS_FAILED = 4;      // the model failed or its answer was discarded
 }
 
 message SpeechNoSpeech {} // no speech: this segment ends with no text to commit

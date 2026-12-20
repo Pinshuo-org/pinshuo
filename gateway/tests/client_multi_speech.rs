@@ -284,6 +284,7 @@ async fn press_preferring(
             session_id: session.to_string(),
             speech_engines: engines.iter().map(|id| id.to_string()).collect(),
             field_kind: 0,
+            translate: String::new(),
         }),
     )
     .await

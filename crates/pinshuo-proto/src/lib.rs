@@ -52,6 +52,11 @@ mod pinshuo {
             tonic::include_proto!("pinshuo.ingest.v1");
         }
     }
+    pub mod postprocess {
+        pub mod v1 {
+            tonic::include_proto!("pinshuo.postprocess.v1");
+        }
+    }
 }
 
 /// Engine protocol between the Gateway and backends (`pinshuo.engine.v1`).
@@ -68,6 +73,9 @@ pub use pinshuo::admin::v1 as admin;
 
 /// Export protocol between the collection service and the Gateway (`pinshuo.ingest.v1`, decision 0049).
 pub use pinshuo::ingest::v1 as ingest;
+
+/// Completion protocol between the Gateway and a model container (`pinshuo.postprocess.v1`, decision 0066).
+pub use pinshuo::postprocess::v1 as postprocess;
 
 /// FileDescriptorSet of all protocols (serialized form). Contract tests use it to check field numbers, names and evolution rules.
 pub const FILE_DESCRIPTOR_SET: &[u8] =

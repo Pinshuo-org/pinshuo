@@ -67,7 +67,7 @@ async fn real_backend_recognises_audio_pushed_by_the_gateway() {
         .unwrap()
         .into_inner();
     client
-        .speech_press(SpeechPressRequest { session_id: session.clone(), speech_engines: Vec::new(), field_kind: 0 })
+        .speech_press(SpeechPressRequest { session_id: session.clone(), speech_engines: Vec::new(), field_kind: 0, translate: String::new() })
         .await
         .unwrap();
     // Let cat finish feeding the file (the Gateway buffers it and pushes it to the backend), then release.

@@ -437,12 +437,12 @@ pub fn ev_draft(text: &str) -> pb::SessionEvent {
 }
 
 pub fn ev_final(text: &str) -> pb::SessionEvent {
-    ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq: 0 }))
+    ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq: 0, translation: 0 }))
 }
 
 /// A final result that the Gateway recorded under decision number `decision_seq` (decision 0064 step 9).
 pub fn ev_final_seq(text: &str, decision_seq: u64) -> pb::SessionEvent {
-    ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq }))
+    ev(Event::FinalResult(pb::SpeechFinal { text: text.to_string(), decision_seq, translation: 0 }))
 }
 
 pub fn ev_level(level: f32) -> pb::SessionEvent {

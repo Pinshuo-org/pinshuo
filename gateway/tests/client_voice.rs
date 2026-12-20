@@ -561,6 +561,7 @@ async fn press_in_field(
             session_id: session_id.to_string(),
             speech_engines: Vec::new(),
             field_kind: kind as i32,
+            translate: String::new(),
         }),
     )
     .await

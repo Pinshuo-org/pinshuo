@@ -438,6 +438,7 @@ impl ClientService for Svc {
             pb::session_event::Event::FinalResult(pb::SpeechFinal {
                 decision_seq: 0,
                 text: "你好".into(),
+                translation: 0,
             }),
         );
         // The voice segment ends here (the real Gateway pushes ENDED after the final result): only then can pinyin continue using this session.

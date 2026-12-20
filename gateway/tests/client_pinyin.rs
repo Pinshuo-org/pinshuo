@@ -1713,6 +1713,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
             session_id: "x".into(),
             speech_engines: Vec::new(),
             field_kind: 0,
+            translate: String::new(),
         }),
     )
     .await
@@ -1760,6 +1761,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
             session_id: String::new(),
             speech_engines: Vec::new(),
             field_kind: 0,
+            translate: String::new(),
         }),
     )
     .await

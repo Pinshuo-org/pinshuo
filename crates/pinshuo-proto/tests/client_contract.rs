@@ -226,6 +226,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechPressRequest", "session_id", 1, "string"),
     ("SpeechPressRequest", "speech_engines", 2, "repeated string"),
     ("SpeechPressRequest", "field_kind", 3, "InputFieldKind"),
+    ("SpeechPressRequest", "translate", 4, "string"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "ClientError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -245,6 +246,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechDraft", "text", 1, "string"),
     ("SpeechFinal", "text", 1, "string"),
     ("SpeechFinal", "decision_seq", 2, "uint64"),
+    ("SpeechFinal", "translation", 3, "TranslationStatus"),
     ("SessionEventsRequest", "session_id", 1, "string"),
     ("SessionEvent", "seq", 1, "uint64"),
     ("SessionEvent", "status", 2, "CapabilityStatus"),
@@ -275,6 +277,11 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INTERNAL", 10),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_NO_PREVIOUS_CHOICE", 11),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED", 12),
+    ("TranslationStatus", "TRANSLATION_STATUS_UNSPECIFIED", 0),
+    ("TranslationStatus", "TRANSLATION_STATUS_APPLIED", 1),
+    ("TranslationStatus", "TRANSLATION_STATUS_SKIPPED", 2),
+    ("TranslationStatus", "TRANSLATION_STATUS_TIMED_OUT", 3),
+    ("TranslationStatus", "TRANSLATION_STATUS_FAILED", 4),
     ("Capability", "CAPABILITY_UNSPECIFIED", 0),
     ("Capability", "CAPABILITY_PINYIN", 1),
     ("Capability", "CAPABILITY_SPEECH", 2),
@@ -878,6 +885,7 @@ impl ClientService for FakeGateway {
         self.push(session_event::Event::FinalResult(SpeechFinal {
             text: "你好世界。".to_string(),
             decision_seq: 0,
+            translation: 0,
         }))
         .await?;
         Ok(Response::new(SpeechReleaseResponse {
@@ -1122,6 +1130,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             session_id: session.session_id.clone(),
             speech_engines: Vec::new(),
             field_kind: 0,
+            translate: String::new(),
         })
         .await
         .expect("SpeechPress")
