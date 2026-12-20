@@ -12,7 +12,7 @@ import {
 import { Distribution } from "./Distribution";
 import { formatCount, formatRate } from "./format";
 import { useI18n } from "./i18n";
-import { candidateUndoRate, cardsAvoided, failureRate, lostUtterances, MIN_HUMAN_CARDS, qualityHints, ratio, recommendEngine, silentRate, timeoutRate, undoRate } from "./insights";
+import { candidateUndoRate, cardsAvoided, engineUndoRate, failureRate, lostUtterances, MIN_HUMAN_CARDS, qualityHints, ratio, recommendEngine, silentRate, speechUndoRate, timeoutRate, undoRate } from "./insights";
 
 export type Load<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: T };
 
@@ -202,14 +202,29 @@ export function SpeechComparePage({ days, decisions }: { days: number; decisions
 
 export function SpeechCompareView({ r }: { r: SpeechReport }) {
   const { t, rich } = useI18n();
-  if (r.decisions === 0 && lostUtterances(r) + r.partial === 0) {
+  if (r.decisions + r.undone === 0 && lostUtterances(r) + r.partial === 0) {
     return <p className="notice"><span>{t("speech.empty", { days: r.days })}</span></p>;
   }
+  const undoTile = (
+    <StatTile
+      tone="berry"
+      label={t("speech.undone")}
+      value={pct(speechUndoRate(r))}
+      note={t("speech.undone.note", { n: formatCount(r.undone), total: formatCount(r.decisions + r.undone) })}
+    />
+  );
   if (r.comparable === 0) {
     return (
-      <p className="notice">
-        <span>{t("speech.noCompare", { n: formatCount(r.decisions) })}</span>
-      </p>
+      <>
+        <p className="notice">
+          <span>{t("speech.noCompare", { n: formatCount(r.decisions) })}</span>
+        </p>
+        {r.decisions + r.undone > 0 && (
+          <section className="tiles" aria-label={t("speech.aria")}>
+            {undoTile}
+          </section>
+        )}
+      </>
     );
   }
   const rec = recommendEngine(r.engines);
@@ -228,6 +243,7 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
           note={t("speech.lost.note", { noSpeech: formatCount(r.no_speech), allFailed: formatCount(r.all_failed), cancelled: formatCount(r.cancelled) })}
         />
         <StatTile tone="cobalt" label={t("speech.hold")} value={spread(r.hold)} note={t("speech.hold.note", { wait: spread(r.wait) })} />
+        {undoTile}
         <StatTile
           tone="berry"
           label={t("speech.overrode")}
@@ -268,6 +284,7 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
                 <th scope="col">{t("col.picked")}</th>
                 <th scope="col">{t("col.pickRate")}</th>
                 <th scope="col">{t("col.agreesMajority")}</th>
+                <th scope="col">{t("col.undoRate")}</th>
               </tr>
             </thead>
             <tbody>
@@ -283,6 +300,7 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
                   <td>{formatCount(e.human_won)}</td>
                   <td>{formatRate(e.human_won, e.human_cards)}</td>
                   <td>{formatRate(e.majority_agree, e.majority_cases)}</td>
+                  <td>{pct(engineUndoRate(e))}</td>
                 </tr>
               ))}
             </tbody>

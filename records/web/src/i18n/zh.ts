@@ -190,6 +190,8 @@ export const zh: Record<MessageKey, string> = {
   "speech.lost.note": "没听到 {noSpeech} · 所有引擎都失败 {allFailed} · 等待中取消 {cancelled}",
   "speech.hold": "按键时长 / 等待时长",
   "speech.hold.note": "按住按键的中位数 / 第 90 百分位 · 松开后等待 {wait}",
+  "speech.undone": "语音文字被撤销",
+  "speech.undone.note": "上屏的 {total} 句中,有 {n} 句紧接着被退格删除",
   "speech.overrode": "你改选了多数意见",
   "speech.overrode.note": "你手动决定的 {total} 次中有 {n} 次",
   "speech.recommendation": "推荐",
@@ -213,7 +215,7 @@ export const zh: Record<MessageKey, string> = {
   "col.pickRate": "选中率",
   "col.agreesMajority": "与多数一致",
   "speech.footnote":
-    "“失败”是引擎返回错误的次数,“超时”是等待结束时引擎还没返回的次数;“无结果”是别的引擎听到了而它什么也没听到,或返回了空文字的次数。只有你亲自决定的选择卡片才带标签:自动选择说明不了哪个引擎更对。“多数”是给出同一文字的引擎数多于其他文字的那个文字。“返回用时”从松开按键起算,只统计有返回的引擎。",
+    "“失败”是引擎返回错误的次数,“超时”是等待结束时引擎还没返回的次数;“无结果”是别的引擎听到了而它什么也没听到,或返回了空文字的次数。只有你亲自决定的选择卡片才带标签:自动选择说明不了哪个引擎更对。“多数”是给出同一文字的引擎数多于其他文字的那个文字。“返回用时”从松开按键起算,只统计有返回的引擎。“被撤销”是文字上屏后第一个键就是退格的次数,算在给出所选文字的引擎头上;它只是下限,因为之后才删除的看不到,会上报光标移动的应用也会漏掉一部分。",
 
   // Hour of the day
   "hourly.aria": "按小时的节奏",

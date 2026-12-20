@@ -10,7 +10,7 @@ const day = (date: string, chars: number): Day => ({
   speech_segments: chars > 0 ? 2 : 0,
   output_chars: chars,
   pinyin: { decisions: chars > 0 ? 10 : 0, letters: chars * 2, chars: Math.round(chars * 0.6), first_choice: 8, from_lexicon: 0, undone: 0 },
-  speech: { decisions: chars > 0 ? 2 : 0, chars: Math.round(chars * 0.4), human_confirm: 1, auto_agreed: 1, auto_countdown: 0, pick_lane: 0, single_engine: 0, rechosen: 0, deliberation_ms_total: 2000 },
+  speech: { decisions: chars > 0 ? 2 : 0, chars: Math.round(chars * 0.4), human_confirm: 1, auto_agreed: 1, auto_countdown: 0, pick_lane: 0, single_engine: 0, rechosen: 0, deliberation_ms_total: 2000, undone: 0 },
 });
 
 const status = (over: Partial<Status> = {}): Status => ({
@@ -39,10 +39,10 @@ const quality: PinyinQuality = {
 };
 const engine = (over = {}) => ({
   lanes: 30, empty: 0, human_cards: 25, human_won: 20, majority_cases: 20, majority_agree: 18, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0,
-  answered: { count: 10, p50_ms: 1200, p90_ms: 2500 }, ...over,
+  answered: { count: 10, p50_ms: 1200, p90_ms: 2500 }, chosen: 28, undone: 2, ...over,
 });
 const speech: SpeechReport = {
-  from: "a", to: "b", days: 3, decisions: 30, comparable: 30, unanimous: 12, contested: 18, human: 18, with_majority: 18, overrode_majority: 2,
+  from: "a", to: "b", days: 3, decisions: 30, undone: 3, comparable: 30, unanimous: 12, contested: 18, human: 18, with_majority: 18, overrode_majority: 2,
   no_speech: 1, all_failed: 0, cancelled: 0, partial: 0, hold: { count: 0, p50_ms: 0, p90_ms: 0 }, wait: { count: 0, p50_ms: 0, p90_ms: 0 },
   engines: { azure: engine(), funasr: engine({ human_cards: 0, human_won: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 } }) },
 };
@@ -103,6 +103,13 @@ describe("Overview", () => {
     expect(rows[1]!.textContent).toContain("funasr");
     expect(rows[1]!.textContent).toContain("no hand-picked cards");
   });
+  it("shows how often a voice text was undone at once on the speech panel", async () => {
+    mockReports();
+    render(<Overview data={data()} navigate={vi.fn()} />);
+    const engines = screen.getByRole("region", { name: "Speech engine comparison" });
+    await waitFor(() => expect(within(engines).getByText("Voice text undone")).toBeTruthy());
+    expect(within(engines).getByText("Voice text undone").closest(".fact")!.textContent).toContain("9.1%"); // 3 of 30 + 3
+  });
 
   it("shows the busiest hour and when the data last changed", async () => {
     mockReports();
@@ -123,7 +130,7 @@ describe("Overview", () => {
   });
 
   it("explains an empty report instead of drawing zeros", async () => {
-    mockReports({ speech: { ...speech, decisions: 0, comparable: 0, no_speech: 0 } });
+    mockReports({ speech: { ...speech, decisions: 0, undone: 0, comparable: 0, no_speech: 0 } });
     render(<Overview data={data()} navigate={vi.fn()} />);
     const engines = screen.getByRole("region", { name: "Speech engine comparison" });
     await waitFor(() => expect(within(engines).getByText(/No speech decisions/)).toBeTruthy());

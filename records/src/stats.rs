@@ -44,6 +44,8 @@ pub struct SpeechCounts {
     pub rechosen: u64,
     /// Sum of deliberation time for decisions confirmed by a person on the selection card; divide by `human_confirm` for the average.
     pub deliberation_ms_total: u64,
+    /// Number of times the text was undone by Backspace right after it went in (decision 0064 step 9). Like pinyin, not counted in `decisions` or as output.
+    pub undone: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -83,6 +85,7 @@ impl Counts {
                 ..
             } => {
                 if decision.undone {
+                    self.speech.undone += 1;
                     return;
                 }
                 let s = &mut self.speech;
@@ -127,6 +130,7 @@ impl Counts {
         s.single_engine += t.single_engine;
         s.rechosen += t.rechosen;
         s.deliberation_ms_total += t.deliberation_ms_total;
+        s.undone += t.undone;
     }
 }
 
@@ -202,7 +206,7 @@ pub fn summary(dataset: &Dataset, end_day: i64, days: u32, offset_minutes: i32) 
     for day in &series {
         totals.merge(&day.counts);
         let c = &day.counts;
-        active_days += u32::from(c.pinyin.decisions + c.pinyin.undone + c.speech.decisions > 0);
+        active_days += u32::from(c.pinyin.decisions + c.pinyin.undone + c.speech.decisions + c.speech.undone > 0);
     }
     let mut pinyin_sources = BTreeMap::new();
     let mut speech_engines = BTreeMap::new();
@@ -354,6 +358,22 @@ mod tests {
             ),
             (1, 1, 2, 5)
         );
+    }
+
+    #[test]
+    fn undone_speech_is_not_output_but_is_counted_and_makes_the_day_active() {
+        let set = Dataset::from_rows([
+            speech(1, HOUR, 8, Selection::SingleEngine, 0),
+            speech(2, 2 * HOUR, 6, Selection::SingleEngine, 0),
+            Row::Undone { boot_id: "b".into(), target_seq: 2 },
+        ]);
+        let day = &daily(&set, 0, 1, 0)[0].counts;
+        assert_eq!((day.speech.decisions, day.speech.undone, day.speech.chars, day.output_chars, day.speech_segments), (1, 1, 8, 8, 1));
+        let total = summary(&set, 0, 1, 0);
+        assert_eq!((total.totals.speech.undone, total.active_days), (1, 1));
+        // A day with only an undone utterance is still a day with records.
+        let only = Dataset::from_rows([speech(1, HOUR, 8, Selection::SingleEngine, 0), Row::Undone { boot_id: "b".into(), target_seq: 1 }]);
+        assert_eq!(summary(&only, 0, 1, 0).active_days, 1);
     }
 
     #[test]

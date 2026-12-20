@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { EngineReport, PinyinQuality } from "./api";
 import { makeT } from "./i18n";
-import { isStale, MIN_HUMAN_CARDS, qualityHints, recommendEngine, STALE_AFTER_MS, undoRate } from "./insights";
+import { engineUndoRate, isStale, MIN_HUMAN_CARDS, qualityHints, recommendEngine, speechUndoRate, STALE_AFTER_MS, undoRate } from "./insights";
 
 const t = makeT("en");
 
-const engine = (over: Partial<EngineReport> = {}): EngineReport => ({ lanes: 100, empty: 0, human_cards: 30, human_won: 15, majority_cases: 50, majority_agree: 40, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 }, ...over });
+const engine = (over: Partial<EngineReport> = {}): EngineReport => ({ lanes: 100, empty: 0, human_cards: 30, human_won: 15, majority_cases: 50, majority_agree: 40, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 }, chosen: 0, undone: 0, ...over });
 
 const tally = (decisions: number, first_choice: number, undone: number) => ({ decisions, first_choice, undone });
 
@@ -28,6 +28,16 @@ function quality(over: Partial<PinyinQuality> = {}): PinyinQuality {
     ...over,
   };
 }
+
+describe("speech undo rates", () => {
+  it("count undone texts against all texts that went in, and are empty without any", () => {
+    expect(speechUndoRate({ decisions: 9, undone: 1 })).toBeCloseTo(0.1);
+    expect(speechUndoRate({ decisions: 0, undone: 0 })).toBeNull();
+    expect(speechUndoRate({ decisions: 0, undone: 2 })).toBe(1);
+    expect(engineUndoRate({ chosen: 30, undone: 10 })).toBeCloseTo(0.25);
+    expect(engineUndoRate({ chosen: 0, undone: 0 })).toBeNull();
+  });
+});
 
 describe("undoRate", () => {
   it("counts undone selections against all attempts and is empty without any", () => {

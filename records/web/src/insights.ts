@@ -85,6 +85,16 @@ export function silentRate(e: EngineReport): number | null {
   return ratio(e.no_speech + e.blank + e.empty, engineAttempts(e));
 }
 
+/** Share of voice texts undone by Backspace right after they went in: `undone / (decisions + undone)`; `null` without any. */
+export function speechUndoRate(r: Pick<SpeechReport, "decisions" | "undone">): number | null {
+  return ratio(r.undone, r.decisions + r.undone);
+}
+
+/** The same for the texts one engine gave: `undone / (chosen + undone)`. */
+export function engineUndoRate(e: Pick<EngineReport, "chosen" | "undone">): number | null {
+  return ratio(e.undone, e.chosen + e.undone);
+}
+
 /** Utterances that produced no text at all: nobody heard anything, every engine failed, or the user gave up waiting. */
 export function lostUtterances(r: SpeechReport): number {
   return r.no_speech + r.all_failed + r.cancelled;

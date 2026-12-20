@@ -197,6 +197,8 @@ export const en = {
   "speech.lost.note": "heard nothing {noSpeech} · every engine failed {allFailed} · cancelled while waiting {cancelled}",
   "speech.hold": "Key held / waited",
   "speech.hold.note": "median / 90th percentile of the key press · after release you waited {wait}",
+  "speech.undone": "Voice text undone",
+  "speech.undone.note": "{n} of {total} inserted texts were followed at once by Backspace",
   "speech.overrode": "You overrode the majority",
   "speech.overrode.note": "{n} of {total} decisions you made by hand",
   "speech.recommendation": "Recommendation",
@@ -221,7 +223,7 @@ export const en = {
   "col.pickRate": "Pick rate",
   "col.agreesMajority": "Agrees with majority",
   "speech.footnote":
-    "\"Failed\" counts engines that answered with an error and \"Timed out\" the ones that had not answered when the wait ended; \"No result\" counts the times an engine heard nothing while others did, or answered with blank text. Only choice cards you decided yourself carry a label: an automatic choice says nothing about which engine was right. \"Majority\" is the text that more engines gave than any other. \"Answers in\" is measured from the moment the key was released, only for engines that answered.",
+    "\"Failed\" counts engines that answered with an error and \"Timed out\" the ones that had not answered when the wait ended; \"No result\" counts the times an engine heard nothing while others did, or answered with blank text. Only choice cards you decided yourself carry a label: an automatic choice says nothing about which engine was right. \"Majority\" is the text that more engines gave than any other. \"Answers in\" is measured from the moment the key was released, only for engines that answered. \"Undone\" counts texts whose very first key afterwards was Backspace, against the engine that gave the chosen text; it is a floor, because deleting later is not seen, and an application that reports caret moves hides some undos.",
 
   // Hour of the day
   "hourly.aria": "Hourly rhythm",

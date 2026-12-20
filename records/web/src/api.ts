@@ -19,6 +19,8 @@ export interface SpeechCounts {
   single_engine: number;
   rechosen: number;
   deliberation_ms_total: number;
+  /** Texts undone by Backspace right after they went in; not counted in `decisions` (decision 0064 step 9). */
+  undone: number;
 }
 
 export interface Counts {
@@ -175,6 +177,10 @@ export interface EngineReport {
   pending: number;
   /** How long this engine took to answer, from the key release. */
   answered: Spread;
+  /** Utterances whose chosen text came from this engine and stayed. */
+  chosen: number;
+  /** Utterances whose chosen text came from this engine and were undone by Backspace right after. */
+  undone: number;
 }
 
 export interface SpeechReport {
@@ -182,6 +188,8 @@ export interface SpeechReport {
   to: string;
   days: number;
   decisions: number;
+  /** Utterances undone by Backspace right after they went in; in no other number of this report. */
+  undone: number;
   comparable: number;
   unanimous: number;
   contested: number;

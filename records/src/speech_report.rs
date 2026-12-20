@@ -15,6 +15,8 @@
 //! - **Misses** come from `speech_miss` events (decision 0053), which list the engines that gave no text. An engine's `failed` and `blank` counts come from every miss;
 //!   its `no_speech` only from *partial* misses (other engines did hear something), because when nobody heard anything the engine is not at fault.
 //!   An engine's attempts are `lanes + no_speech + failed + timeout + blank`: a lane is either in a decision (it gave text) or in a miss (it did not), never both.
+//! - **Undo** (decision 0064 step 9): a voice text whose first key afterwards was Backspace is exported as an `undone_by_backspace` correction. Such a decision is counted in `undone` (and in `undone` of the engines that
+//!   produced the chosen text) and in nothing else here. The undo rate is `undone / (decisions + undone)`, and for an engine `undone / (chosen + undone)`. Only the first key after the commit counts, so it is a floor.
 //! - **Timing** (decision 0054): how long the key was held and the wait after release, over the decisions and misses that say (a zero means "not said" and is left out), and for each engine
 //!   how long after release its text arrived (`answered`). They are summarised as a count, the median and the 90th percentile (nearest rank). `timeout` is an engine that did not answer
 //!   before the Gateway's time limit; before decision 0054 these were counted as `failed`, and old events still are.
@@ -78,6 +80,10 @@ pub struct EngineReport {
     pub pending: u64,
     /// How long after release this engine's text arrived (decision 0054).
     pub answered: Spread,
+    /// Utterances whose chosen text came from this engine and stayed (not undone). `undone / (chosen + undone)` is the engine's undo rate (decision 0064 step 9).
+    pub chosen: u64,
+    /// Utterances whose chosen text came from this engine and were undone by Backspace right after they went in.
+    pub undone: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +93,9 @@ pub struct SpeechReport {
     pub days: u32,
     /// All speech decisions in the window that were not undone.
     pub decisions: u64,
+    /// Speech decisions in the window that were undone by Backspace right after the text went in (decision 0064 step 9). `undone / (decisions + undone)` is the undo rate.
+    /// They count nowhere else in this report: an undone utterance says nothing about how the engines compared.
+    pub undone: u64,
     /// Decisions with at least two lanes that had text.
     pub comparable: u64,
     pub unanimous: u64,
@@ -161,7 +170,16 @@ pub fn speech_report(
         waits.push(timing.wait_ms);
     };
     for d in &dataset.decisions {
-        if d.undone || !(start..=end_day).contains(&local_day(d.time_ms, offset_minutes)) {
+        if !(start..=end_day).contains(&local_day(d.time_ms, offset_minutes)) {
+            continue;
+        }
+        if d.undone {
+            if let Kind::Speech { engines, .. } = &d.kind {
+                r.undone += 1;
+                for engine in engines {
+                    r.engines.entry(engine.clone()).or_default().undone += 1;
+                }
+            }
             continue;
         }
         let Kind::Speech {
@@ -175,6 +193,9 @@ pub fn speech_report(
             continue;
         };
         r.decisions += 1;
+        for engine in engines {
+            r.engines.entry(engine.clone()).or_default().chosen += 1;
+        }
         note(timing);
         for lane in lanes {
             answered
@@ -420,6 +441,43 @@ mod tests {
             (r.engines["b"].human_cards, r.engines["b"].human_won),
             (2, 1)
         );
+    }
+
+    #[test]
+    fn an_undone_utterance_counts_only_as_an_undo_against_the_engines_that_gave_its_text() {
+        let r = report([
+            speech(1, Selection::AutoAgreed, &["a", "b"], &[("a", "甲"), ("b", "甲")]),
+            speech(2, Selection::AutoAgreed, &["a", "b"], &[("a", "乙"), ("b", "乙")]),
+            speech(3, Selection::HumanConfirm, &["b"], &[("a", "丙"), ("b", "丁")]),
+            speech(4, Selection::HumanConfirm, &["a"], &[("a", "戊"), ("b", "己")]),
+            Row::Undone { boot_id: "b".into(), target_seq: 2 },
+            Row::Undone { boot_id: "b".into(), target_seq: 4 },
+        ]);
+        // Left out of everything the comparison reports; counted once, and against the engines of the chosen text.
+        assert_eq!((r.decisions, r.undone, r.comparable, r.human), (2, 2, 2, 1));
+        let (a, b) = (&r.engines["a"], &r.engines["b"]);
+        assert_eq!((a.chosen, a.undone), (1, 2));
+        assert_eq!((b.chosen, b.undone), (2, 1));
+        assert_eq!((a.lanes, b.lanes), (2, 2), "the lanes of undone decisions are not counted");
+    }
+
+    #[test]
+    fn an_undo_outside_the_window_is_not_counted_and_a_pinyin_undo_is_not_a_speech_one() {
+        let mut rows = vec![speech(30, Selection::SingleEngine, &["a"], &[("a", "甲")]), Row::Undone { boot_id: "b".into(), target_seq: 30 }];
+        rows.push(Row::Decision(Decision {
+            boot_id: "b".into(),
+            seq: 31,
+            time_ms: 31 * HOUR,
+            chars: 2,
+            text: String::new(),
+            kind: Kind::Pinyin { letters: 4, rank: 0, from_personal_lexicon: false, sources: vec![], backends_total: 0, from_segments: false },
+            undone: false,
+            rechosen: false,
+        }));
+        rows.push(Row::Undone { boot_id: "b".into(), target_seq: 31 });
+        // Window is day 0 only; both decisions are on day 1.
+        assert_eq!(report(rows.clone()).undone, 0);
+        assert_eq!(speech_report(&Dataset::from_rows(rows), 1, 1, 0).undone, 1, "the speech one only");
     }
 
     fn miss(seq: u64, kind: MissKind, engines: &[(&str, MissReason)]) -> Row {

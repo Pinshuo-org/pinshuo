@@ -27,7 +27,7 @@ import {
 import { niceMax } from "./BarChart";
 import { formatAgo, formatCount, formatRate, formatSeconds, formatTime, isActive, shortDate } from "./format";
 import { LOCALES, useI18n } from "./i18n";
-import { candidateUndoRate, cardsAvoided, isStale, lostUtterances, MIN_HUMAN_CARDS, qualityHints, recommendEngine } from "./insights";
+import { candidateUndoRate, cardsAvoided, isStale, lostUtterances, MIN_HUMAN_CARDS, qualityHints, recommendEngine, speechUndoRate } from "./insights";
 import { useReport, type Load } from "./Reports";
 import type { Navigate } from "./useHashRoute";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -379,7 +379,7 @@ function SpeechPanel({ data, navigate }: { data: Snapshot; navigate: Navigate })
 
 function SpeechBody({ r, confirm }: { r: SpeechReport; confirm: string }) {
   const { t, rich } = useI18n();
-  if (r.decisions === 0 && lostUtterances(r) + r.partial === 0) return <p className="panel-empty">{t("speech.empty", { days: r.days })}</p>;
+  if (r.decisions + r.undone === 0 && lostUtterances(r) + r.partial === 0) return <p className="panel-empty">{t("speech.empty", { days: r.days })}</p>;
   if (r.comparable === 0) return <p className="panel-empty">{t("speech.noCompare", { n: formatCount(r.decisions) })}</p>;
   const rec = recommendEngine(r.engines);
   const engines = Object.entries(r.engines)
@@ -394,6 +394,7 @@ function SpeechBody({ r, confirm }: { r: SpeechReport; confirm: string }) {
       <dl className="facts facts--pair">
         <Fact label={t("speech.lost")} value={formatCount(lostUtterances(r))} />
         <Fact label={t("tile.confirmTime")} value={confirm} />
+        <Fact label={t("speech.undone")} value={pct(speechUndoRate(r))} />
       </dl>
       <p className="panel-note">
         {rec.kind === "engine"

@@ -10,7 +10,7 @@ const counts = (over: Partial<Day> = {}): Day => ({
   speech_segments: 3,
   output_chars: 80,
   pinyin: { decisions: 20, letters: 120, chars: 50, first_choice: 15, from_lexicon: 2, undone: 1 },
-  speech: { decisions: 3, chars: 30, human_confirm: 2, auto_agreed: 1, auto_countdown: 0, pick_lane: 0, single_engine: 0, rechosen: 0, deliberation_ms_total: 3000 },
+  speech: { decisions: 3, chars: 30, human_confirm: 2, auto_agreed: 1, auto_countdown: 0, pick_lane: 0, single_engine: 0, rechosen: 0, deliberation_ms_total: 3000, undone: 0 },
   ...over,
 });
 
@@ -41,8 +41,8 @@ const quality: PinyinQuality = {
   by_input: { candidate_list: tally(20, 15, 1), segments: tally(0, 0, 0) },
 };
 const speechReport: SpeechReport = {
-  from: "2026-12-01", to: "2026-12-17", days: 30, decisions: 3, comparable: 3, unanimous: 1, contested: 2, human: 2,
-  with_majority: 2, overrode_majority: 0, no_speech: 0, all_failed: 0, cancelled: 0, partial: 0, hold: { count: 0, p50_ms: 0, p90_ms: 0 }, wait: { count: 0, p50_ms: 0, p90_ms: 0 }, engines: { azure: { lanes: 3, empty: 0, human_cards: 2, human_won: 2, majority_cases: 2, majority_agree: 2, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 } } },
+  from: "2026-12-01", to: "2026-12-17", days: 30, decisions: 3, undone: 0, comparable: 3, unanimous: 1, contested: 2, human: 2,
+  with_majority: 2, overrode_majority: 0, no_speech: 0, all_failed: 0, cancelled: 0, partial: 0, hold: { count: 0, p50_ms: 0, p90_ms: 0 }, wait: { count: 0, p50_ms: 0, p90_ms: 0 }, engines: { azure: { lanes: 3, empty: 0, human_cards: 2, human_won: 2, majority_cases: 2, majority_agree: 2, no_speech: 0, failed: 0, timeout: 0, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 }, chosen: 3, undone: 0 } },
 };
 const hourly: Hourly = {
   from: "2026-12-01", to: "2026-12-17", days: 30,

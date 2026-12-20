@@ -59,6 +59,7 @@ const speech: SpeechReport = {
   to: "2026-12-30",
   days: 30,
   decisions: 100,
+  undone: 12,
   comparable: 80,
   unanimous: 60,
   contested: 20,
@@ -72,8 +73,8 @@ const speech: SpeechReport = {
   hold: { count: 100, p50_ms: 3000, p90_ms: 8000 },
   wait: { count: 100, p50_ms: 1200, p90_ms: 3500 },
   engines: {
-    azure: { lanes: 100, empty: 2, human_cards: 20, human_won: 14, majority_cases: 70, majority_agree: 63, no_speech: 0, failed: 2, timeout: 0, blank: 0, pending: 0, answered: { count: 98, p50_ms: 900, p90_ms: 2100 } },
-    funasr: { lanes: 100, empty: 10, human_cards: 20, human_won: 6, majority_cases: 60, majority_agree: 45, no_speech: 5, failed: 5, timeout: 5, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 } },
+    azure: { lanes: 100, empty: 2, human_cards: 20, human_won: 14, majority_cases: 70, majority_agree: 63, no_speech: 0, failed: 2, timeout: 0, blank: 0, pending: 0, answered: { count: 98, p50_ms: 900, p90_ms: 2100 }, chosen: 80, undone: 20 },
+    funasr: { lanes: 100, empty: 10, human_cards: 20, human_won: 6, majority_cases: 60, majority_agree: 45, no_speech: 5, failed: 5, timeout: 5, blank: 0, pending: 0, answered: { count: 0, p50_ms: 0, p90_ms: 0 }, chosen: 60, undone: 0 },
   },
 };
 
@@ -104,6 +105,27 @@ describe("SpeechCompareView", () => {
   it("explains when there was nothing to compare", () => {
     render(<SpeechCompareView r={{ ...speech, comparable: 0, unanimous: 0, contested: 0 }} />);
     expect(screen.getByText(/nothing to compare/)).toBeTruthy();
+  });
+
+  it("shows how often a voice text was undone at once, overall and engine by engine", () => {
+    render(<SpeechCompareView r={speech} />);
+    expect(tile("Voice text undone")).toContain("10.7%"); // 12 of 100 + 12
+    expect(tile("Voice text undone")).toContain("12 of 112");
+    const table = screen.getByRole("region", { name: "Engine comparison" });
+    expect(table.textContent).toContain("Undo rate");
+    const row = (name: string) => screen.getByRole("rowheader", { name }).closest("tr")!.textContent!;
+    expect(row("azure")).toContain("20.0%"); // 20 of 80 + 20
+    expect(row("funasr")).toContain("0.0%");
+  });
+
+  it("still shows the undo rate when there is only one engine to listen to", () => {
+    render(<SpeechCompareView r={{ ...speech, comparable: 0, unanimous: 0, contested: 0 }} />);
+    expect(tile("Voice text undone")).toContain("10.7%");
+  });
+
+  it("says nothing about undoing when nothing was spoken", () => {
+    render(<SpeechCompareView r={{ ...speech, decisions: 0, undone: 0, no_speech: 0, all_failed: 0, cancelled: 0, partial: 0 }} />);
+    expect(screen.getByText(/No speech decisions/)).toBeTruthy();
   });
 });
 

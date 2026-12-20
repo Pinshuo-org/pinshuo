@@ -339,6 +339,35 @@ async fn vocabulary_aggregates_all_time_bilingual_words_with_search_and_paging()
     );
 }
 
+// Decision 0064 step 9: a voice text undone by Backspace arrives as an `undone_by_backspace` correction on a speech decision.
+#[tokio::test]
+async fn an_undone_voice_text_is_an_undo_in_the_speech_report_and_the_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = NOW - 13 * 60_000;
+    let decision = |seq: u64, at: u64, text: &str| {
+        line(
+            "speech",
+            seq,
+            at,
+            &format!(",\"text\":\"{text}\",\"selection\":\"single_engine\",\"chosen_engines\":[\"azure\"],\"lanes\":[{{\"engine_id\":\"azure\",\"text\":\"{text}\"}}]"),
+        )
+    };
+    let mut text = String::new();
+    text += &decision(1, t, "第一句话");
+    text += &decision(2, t + 1, "第二句话");
+    text += &decision(3, t + 2, "第三句话");
+    text += &line("correction", 4, t + 3, ",\"target_seq\":2,\"kind\":\"undone_by_backspace\"");
+    fs::write(dir.path().join("events-2023-11-14.jsonl"), text).unwrap();
+    let app = router(state(dir.path(), None));
+
+    let s = json(&app, "/api/stats/speech?days=1&tz_offset_minutes=480").await;
+    assert_eq!((s["decisions"].as_u64(), s["undone"].as_u64()), (Some(2), Some(1)));
+    assert_eq!((s["engines"]["azure"]["chosen"].as_u64(), s["engines"]["azure"]["undone"].as_u64()), (Some(2), Some(1)));
+    let totals = json(&app, "/api/stats/summary?days=1&tz_offset_minutes=480").await;
+    assert_eq!((totals["totals"]["speech"]["decisions"].as_u64(), totals["totals"]["speech"]["undone"].as_u64()), (Some(2), Some(1)));
+    assert!(!s.to_string().contains("第二句话"), "counts only");
+}
+
 #[tokio::test]
 async fn quality_speech_and_hourly_reports_use_counts_only_and_honour_the_offset() {
     let dir = tempfile::tempdir().unwrap();

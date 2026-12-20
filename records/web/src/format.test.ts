@@ -17,6 +17,7 @@ const empty = (): Counts => ({
     single_engine: 0,
     rechosen: 0,
     deliberation_ms_total: 0,
+    undone: 0,
   },
 });
 
