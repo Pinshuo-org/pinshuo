@@ -81,21 +81,17 @@ pub(crate) fn rescan_settings(config: &GatewayConfig) -> Option<RescanSettings> 
     })
 }
 
-/// The Unix sockets in the directory that are not engines (to be skipped when scanning): the ones the Gateway itself listens on (the frontend service, and the decision export placed in the same directory, decision 0049),
-/// and the completion service of the translation container (decision 0066), which speaks `pinshuo.postprocess.v1`, not the engine protocol, and is reached through `voice_translate_service`. TCP addresses are not included.
+/// The Unix sockets in the directory that are not engines (to be skipped when scanning): the ones the Gateway itself listens on (the frontend service, and the decision export placed in the same directory, decision 0049).
+/// TCP addresses are not included.
 fn own_sockets(config: &GatewayConfig) -> Vec<PathBuf> {
-    let listens = [Some(&config.gateway.listen), config.gateway.export_listen.as_ref()]
+    [Some(&config.gateway.listen), config.gateway.export_listen.as_ref()]
         .into_iter()
         .flatten()
         .filter_map(|address| match address {
             crate::config::ListenAddress::Unix(path) => Some(path.clone()),
             crate::config::ListenAddress::Tcp(_) => None,
-        });
-    let completion = match &config.gateway.voice_translate_service {
-        Some(BackendAddress::Unix(path)) => Some(path.clone()),
-        _ => None,
-    };
-    listens.chain(completion).collect()
+        })
+        .collect()
 }
 
 /// Automatic registration at startup: returns the config and report of the backends that answered and were registered.
@@ -378,22 +374,6 @@ mod tests {
         let ids: Vec<_> = found.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["alpha", "beta"]);
         assert_eq!(found[0].1, dir.path().join("alpha.sock"));
-    }
-
-    #[test]
-    fn the_translation_containers_socket_is_not_probed_as_an_engine() {
-        let config = GatewayConfig::from_toml_str(
-            "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\nvoice_translate = true\nvoice_translate_service = \"unix:/run/pinshuo/translate.sock\"\n[[backend]]\nid = \"a\"\naddress = \"unix:/run/pinshuo/a.sock\"\n",
-        )
-        .unwrap();
-        let own = own_sockets(&config);
-        assert!(own.contains(&PathBuf::from("/run/pinshuo/translate.sock")) && own.contains(&PathBuf::from("/run/pinshuo/gateway.sock")), "{own:?}");
-        // A service on the network is not a file in the directory.
-        let config = GatewayConfig::from_toml_str(
-            "[gateway]\nlisten = \"unix:/run/pinshuo/gateway.sock\"\nvoice_translate = true\nvoice_translate_service = \"tcp:translate:50061\"\n[[backend]]\nid = \"a\"\naddress = \"unix:/run/pinshuo/a.sock\"\n",
-        )
-        .unwrap();
-        assert_eq!(own_sockets(&config), [PathBuf::from("/run/pinshuo/gateway.sock")]);
     }
 
     #[test]

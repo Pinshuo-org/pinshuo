@@ -1,12 +1,12 @@
-//! Voice translation in the Gateway (decision 0066, plan step 3): `cargo test -p pinshuo-gateway --test client_translate`.
+//! Voice translation in the Gateway (decision 0066, plan step 3; online services since decision 0068): `cargo test -p pinshuo-gateway --test client_translate`.
 //!
-//! The real Gateway frontend service with the real [`Translator`] (wired from the configuration, as the binary does), a fake voice backend (`pinshuo-backend-fake`) and a **fake completion service**: a small
-//! `PostprocessService` in this file that can answer with a function of the text, stall, fail, refuse or answer with something very long, and records every call it gets (numbers and the instruction, never kept anywhere else).
+//! The real Gateway frontend service with the real [`Translator`] (wired from the configuration, as the binary does), a fake voice backend (`pinshuo-backend-fake`) and a **fake translation service**: a small
+//! HTTP server in this file that speaks the two online interfaces (Azure AI Translator and the free Google endpoint) over loopback, can answer with a function of the text, stall, fail, refuse or answer with
+//! something very long, and records every call it gets (the languages, a character count and the Azure headers; never kept anywhere else). Nothing here talks to the internet.
 //!
 //! The paths that reach the finalizer from the multi-engine and reopened-card sites are covered in `client_multi_speech.rs` (the direction travels with the utterance); this file covers what the translation does.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,23 +21,24 @@ use pinshuo_proto::client::{
     self as pb, open_session_response, session_event, speech_press_response, speech_release_response, OpenSessionRequest, SessionEventsRequest,
     SpeechPhase, SpeechPressRequest, SpeechReleaseRequest, TranslationStatus,
 };
-use pinshuo_proto::postprocess::postprocess_service_server::{PostprocessService, PostprocessServiceServer};
-use pinshuo_proto::postprocess::{CompleteRequest, CompleteResponse, CompleteStatus};
 use pinshuo_proto::Capability as EngineCapability;
-use tokio::net::UnixListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
-use tokio_stream::wrappers::UnixListenerStream;
-use tonic::transport::{Channel, Endpoint, Server};
-use tonic::{Request, Response, Status};
+use tonic::transport::{Channel, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(15);
+
+/// The Azure key the tests put in the key file. It must never reach a log.
+const KEY: &str = "KEY-SECRET-123";
+const REGION: &str = "testregion";
 
 async fn bounded<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(WAIT, future).await.unwrap_or_else(|_| panic!("not completed within {WAIT:?}: {what}"))
 }
 
 // ---------------------------------------------------------------------------
-// The fake completion service
+// The fake translation service
 // ---------------------------------------------------------------------------
 
 /// What the fake does with a call.
@@ -47,9 +48,9 @@ enum Mode {
     Answer(Arc<dyn Fn(&str) -> String + Send + Sync>),
     /// Waits this long, then answers `"late"`.
     Stall(Duration),
-    /// A gRPC error that is not "unavailable": the service is there and went wrong.
+    /// HTTP 500: the service is there and went wrong.
     Break,
-    /// `COMPLETE_STATUS_REFUSED`.
+    /// HTTP 403: a refusal (a bad key, a blocked address).
     Refuse,
 }
 
@@ -57,48 +58,21 @@ fn answer(f: impl Fn(&str) -> String + Send + Sync + 'static) -> Mode {
     Mode::Answer(Arc::new(f))
 }
 
-/// What the fake saw of one call: the instruction, the number of characters of the text and the deadline. Not the text.
+/// What the fake saw of one call: which interface it was, the two language codes, the number of characters of the text and the Azure headers. Not the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Call {
-    instruction: String,
+    provider: &'static str,
+    from: String,
+    to: String,
     chars: usize,
-    deadline_ms: u32,
+    key: Option<String>,
+    region: Option<String>,
 }
-
-/// The service as tonic wants it: a type of this crate that shares the state with the test.
-struct Fake(Arc<Completion>);
 
 struct Completion {
     mode: Mutex<Mode>,
     calls: Mutex<Vec<Call>>,
     count: AtomicUsize,
-}
-
-#[tonic::async_trait]
-impl PostprocessService for Fake {
-    async fn get_capabilities(&self, _: Request<pinshuo_proto::engine::GetCapabilitiesRequest>) -> Result<Response<pinshuo_proto::engine::GetCapabilitiesResponse>, Status> {
-        Err(Status::unimplemented("not needed here"))
-    }
-
-    async fn get_health(&self, _: Request<pinshuo_proto::engine::GetHealthRequest>) -> Result<Response<pinshuo_proto::engine::GetHealthResponse>, Status> {
-        Err(Status::unimplemented("not needed here"))
-    }
-
-    async fn complete(&self, request: Request<CompleteRequest>) -> Result<Response<CompleteResponse>, Status> {
-        let request = request.into_inner();
-        self.0.calls.lock().unwrap().push(Call { instruction: request.instruction.clone(), chars: request.text.chars().count(), deadline_ms: request.deadline_ms });
-        self.0.count.fetch_add(1, Ordering::SeqCst);
-        let mode = self.0.mode.lock().unwrap().clone();
-        match mode {
-            Mode::Answer(f) => Ok(Response::new(CompleteResponse { status: CompleteStatus::Done as i32, text: f(&request.text), elapsed_ms: 1 })),
-            Mode::Stall(span) => {
-                tokio::time::sleep(span).await;
-                Ok(Response::new(CompleteResponse { status: CompleteStatus::Done as i32, text: "late".into(), elapsed_ms: span.as_millis() as u32 }))
-            }
-            Mode::Break => Err(Status::internal("the model fell over")),
-            Mode::Refuse => Ok(Response::new(CompleteResponse { status: CompleteStatus::Refused as i32, text: String::new(), elapsed_ms: 0 })),
-        }
-    }
 }
 
 struct CompletionServer {
@@ -114,24 +88,141 @@ impl CompletionServer {
 
     async fn stop(self) {
         self.stop.notify_one();
-        bounded("stop the completion service", self.task).await.expect("the completion service task must not panic");
+        bounded("stop the translation service", self.task).await.expect("the translation service task must not panic");
     }
 }
 
-fn start_completion(path: PathBuf, mode: Mode) -> CompletionServer {
+/// One request as the fake reads it.
+struct Request {
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+async fn read_request(stream: &mut TcpStream) -> Option<Request> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 2048];
+    let head_end = loop {
+        if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+    let mut lines = head.lines();
+    let target = lines.next()?.split_whitespace().nth(1)?.to_string();
+    let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+    let length: usize = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let mut body = buffer[head_end + 4..].to_vec();
+    while body.len() < length {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Some(Request { target, headers, body })
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).expect("a valid escape"));
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).expect("UTF-8")
+}
+
+fn query_of(target: &str) -> Vec<(String, String)> {
+    target.split_once('?').map(|(_, q)| q).unwrap_or("").split('&').filter_map(|pair| pair.split_once('=')).map(|(k, v)| (k.to_string(), percent_decode(v))).collect()
+}
+
+async fn handle(mut stream: TcpStream, state: Arc<Completion>) {
+    let Some(request) = read_request(&mut stream).await else { return };
+    let query = query_of(&request.target);
+    let get = |name: &str| query.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
+    let header = |name: &str| request.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let (call, text) = if request.target.starts_with("/translate?") {
+        let value: serde_json::Value = serde_json::from_slice(&request.body).expect("the body is JSON");
+        let text = value[0]["Text"].as_str().expect("one text").to_string();
+        assert_eq!(get("api-version"), "3.0");
+        (Call { provider: "azure", from: get("from"), to: get("to"), chars: text.chars().count(), key: header("ocp-apim-subscription-key"), region: header("ocp-apim-subscription-region") }, text)
+    } else if request.target.starts_with("/translate_a/single?") {
+        let text = get("q");
+        assert_eq!(get("client"), "gtx");
+        (Call { provider: "google", from: get("sl"), to: get("tl"), chars: text.chars().count(), key: None, region: None }, text)
+    } else {
+        panic!("an unexpected request: {}", request.target)
+    };
+    let provider = call.provider;
+    state.calls.lock().unwrap().push(call);
+    state.count.fetch_add(1, Ordering::SeqCst);
+    let mode = state.mode.lock().unwrap().clone();
+    let render = |translated: &str| -> String {
+        if provider == "azure" {
+            serde_json::json!([{ "detectedLanguage": { "language": "x", "score": 1.0 }, "translations": [{ "text": translated, "to": "x" }] }]).to_string()
+        } else {
+            serde_json::json!([[[translated, "source", null, null, 10]], null, "x"]).to_string()
+        }
+    };
+    let (status, body) = match mode {
+        Mode::Answer(f) => ("200 OK", render(&f(&text))),
+        Mode::Stall(span) => {
+            tokio::time::sleep(span).await;
+            ("200 OK", render("late"))
+        }
+        Mode::Break => ("500 Internal Server Error", "{}".to_string()),
+        Mode::Refuse => ("403 Forbidden", r#"{"error":{"code":403000,"message":"no"}}"#.to_string()),
+    };
+    let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = stream.write_all(reply.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Starts the fake on `port` (0 for any) and returns it with the port it got.
+async fn start_completion(port: u16, mode: Mode) -> (CompletionServer, u16) {
     let state = Arc::new(Completion { mode: Mutex::new(mode), calls: Mutex::default(), count: AtomicUsize::new(0) });
-    let listener = UnixListener::bind(&path).expect("bind the completion socket");
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind the translation service");
+    let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(Notify::new());
     let stopped = stop.clone();
-    let service = PostprocessServiceServer::new(Fake(state.clone()));
+    let shared = state.clone();
     let task = tokio::spawn(async move {
-        Server::builder()
-            .add_service(service)
-            .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move { stopped.notified().await })
-            .await
-            .expect("the completion service must run");
+        loop {
+            tokio::select! {
+                _ = stopped.notified() => break,
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted.expect("accept");
+                    tokio::spawn(handle(stream, shared.clone()));
+                }
+            }
+        }
     });
-    CompletionServer { state, stop, task }
+    (CompletionServer { state, stop, task }, port)
+}
+
+/// A loopback port nothing listens on.
+async fn closed_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    listener.local_addr().unwrap().port()
 }
 
 // ---------------------------------------------------------------------------
@@ -146,29 +237,47 @@ struct World {
     frontend: FrontendServer,
     client: Client,
     completion: Option<CompletionServer>,
+    port: u16,
 }
 
 struct Setup {
     /// What the voice backend recognizes.
     source: String,
-    /// `None`: no service is started (the socket does not exist).
+    /// `None`: no service is started (nothing listens on the port).
     mode: Option<Mode>,
     /// `[gateway] voice_translate`.
     on: bool,
+    /// `azure` or `google`.
+    provider: &'static str,
+    /// Azure: whether the key file exists from the start.
+    key: bool,
     speech_final_ms: u64,
     extra: String,
 }
 
 impl Setup {
     fn new(source: &str, mode: Mode) -> Self {
-        Self { source: source.to_string(), mode: Some(mode), on: true, speech_final_ms: 10_000, extra: String::new() }
+        Self { source: source.to_string(), mode: Some(mode), on: true, provider: "azure", key: true, speech_final_ms: 10_000, extra: String::new() }
+    }
+
+    fn google(self) -> Self {
+        Self { provider: "google", ..self }
     }
 }
 
 async fn world(setup: Setup) -> World {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let socket = dir.path().join("complete.sock");
-    let completion = setup.mode.map(|mode| start_completion(socket.clone(), mode));
+    let key_file = dir.path().join("azure.key");
+    if setup.key {
+        std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
+    }
+    let (completion, port) = match setup.mode {
+        Some(mode) => {
+            let (server, port) = start_completion(0, mode).await;
+            (Some(server), port)
+        }
+        None => (None, closed_port().await),
+    };
     let fake = bounded(
         "start the voice backend",
         start_fake_server(
@@ -185,7 +294,16 @@ async fn world(setup: Setup) -> World {
     .await
     .expect("the voice backend must start");
     let FakeListen::Tcp(backend) = fake.addr().clone() else { panic!("a loopback listener has a tcp address") };
-    let translate = if setup.on { format!("voice_translate = true\nvoice_translate_service = \"unix:{}\"\n", socket.display()) } else { String::new() };
+    let translate = if !setup.on {
+        String::new()
+    } else if setup.provider == "azure" {
+        format!(
+            "voice_translate = true\nvoice_translate_provider = \"azure\"\nvoice_translate_endpoint = \"http://127.0.0.1:{port}\"\nvoice_translate_azure_key_file = \"{}\"\nvoice_translate_azure_region = \"{REGION}\"\n",
+            key_file.display()
+        )
+    } else {
+        format!("voice_translate = true\nvoice_translate_provider = \"google\"\nvoice_translate_endpoint = \"http://127.0.0.1:{port}/translate_a/single\"\n")
+    };
     let text = format!(
         "[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\nspeech_final_timeout_ms = {}\n{translate}{}\n\
          [[backend]]\nid = \"fake\"\naddress = \"tcp:{backend}\"\nrequest_timeout_ms = 300\nconnect_timeout_ms = 300\nhealth_interval_ms = 50\nretry_initial_ms = 50\nretry_max_ms = 200\n",
@@ -214,7 +332,7 @@ async fn world(setup: Setup) -> World {
         assert!(Instant::now() < deadline, "the voice backend did not become usable");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    World { dir, fake, frontend, client, completion }
+    World { dir, fake, frontend, client, completion, port }
 }
 
 impl World {
@@ -290,6 +408,7 @@ async fn with_the_switch_off_nothing_is_translated_and_nothing_is_called() {
     let mut w = world(Setup { on: false, ..Setup::new("你好世界", answer(|_| "Hello, world".into())) }).await;
     let said = say(&mut w, "zh-en").await;
     assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Unspecified));
+    assert!(w.completion.as_ref().unwrap().calls().is_empty());
     w.finish().await;
 }
 
@@ -305,32 +424,43 @@ async fn an_utterance_that_asks_for_no_direction_is_not_translated() {
 }
 
 // ---------------------------------------------------------------------------
-// On, with each direction
+// On, with each direction and each service
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn zh_en_commits_the_translation_and_asks_for_english() {
+async fn zh_en_commits_the_translation_with_azure() {
     let mut w = world(Setup::new("你好世界", answer(|_| "  Hello, world.\n".into()))).await;
     let said = say(&mut w, "zh-en").await;
     assert_eq!((said.text.as_str(), said.translation), ("Hello, world.", TranslationStatus::Applied));
     let calls = w.completion.as_ref().unwrap().calls();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].instruction.contains("English") && !calls[0].instruction.contains("Chinese"), "the target language is in the instruction: {:?}", calls[0].instruction);
-    assert_eq!(calls[0].chars, 4);
-    // 4 characters: 1.0 s + 4 * 40 ms.
-    assert_eq!(calls[0].deadline_ms, 1160);
+    assert_eq!(
+        calls,
+        [Call { provider: "azure", from: "zh-Hans".into(), to: "en".into(), chars: 4, key: Some(KEY.into()), region: Some(REGION.into()) }],
+        "Azure is asked with its own language codes, the key from the file and the region"
+    );
     w.finish().await;
 }
 
 #[tokio::test]
-async fn en_zh_commits_the_translation_and_asks_for_chinese() {
-    let mut w = world(Setup::new("hello world", answer(|_| "你好,世界".into()))).await;
-    let said = say(&mut w, "en-zh").await;
-    assert_eq!((said.text.as_str(), said.translation), ("你好,世界", TranslationStatus::Applied));
-    let calls = w.completion.as_ref().unwrap().calls();
-    assert!(calls[0].instruction.contains("Chinese") && !calls[0].instruction.contains("English"), "{:?}", calls[0].instruction);
-    assert_eq!(calls[0].chars, 11);
+async fn zh_en_commits_the_translation_with_google() {
+    let mut w = world(Setup::new("你好世界", answer(|_| "Hello, world.".into())).google()).await;
+    let said = say(&mut w, "zh-en").await;
+    assert_eq!((said.text.as_str(), said.translation), ("Hello, world.", TranslationStatus::Applied));
+    assert_eq!(w.completion.as_ref().unwrap().calls(), [Call { provider: "google", from: "zh-CN".into(), to: "en".into(), chars: 4, key: None, region: None }]);
     w.finish().await;
+}
+
+#[tokio::test]
+async fn en_zh_commits_the_translation_with_both_services() {
+    for setup in [Setup::new("hello world", answer(|_| "你好,世界".into())), Setup::new("hello world", answer(|_| "你好,世界".into())).google()] {
+        let provider = setup.provider;
+        let mut w = world(setup).await;
+        let said = say(&mut w, "en-zh").await;
+        assert_eq!((said.text.as_str(), said.translation), ("你好,世界", TranslationStatus::Applied), "{provider}");
+        let calls = w.completion.as_ref().unwrap().calls();
+        assert_eq!((calls[0].from.as_str(), calls[0].to.as_str(), calls[0].chars), ("en", if provider == "azure" { "zh-Hans" } else { "zh-CN" }, 11), "{provider}");
+        w.finish().await;
+    }
 }
 
 #[tokio::test]
@@ -341,7 +471,7 @@ async fn the_direction_is_read_per_utterance_and_a_different_one_after_a_change_
     assert_eq!(say(&mut w, " EN-ZH ").await.translation, TranslationStatus::Applied, "case and spaces are ignored");
     let calls = w.completion.as_ref().unwrap().calls();
     assert_eq!(calls.len(), 2);
-    assert!(calls[0].instruction.contains("English") && calls[1].instruction.contains("Chinese"));
+    assert_eq!((calls[0].to.as_str(), calls[1].to.as_str()), ("en", "zh-Hans"));
     w.finish().await;
 }
 
@@ -359,25 +489,22 @@ async fn a_service_that_stalls_is_given_up_on_at_the_deadline() {
 }
 
 #[tokio::test]
-async fn a_service_that_breaks_leaves_the_source_text_as_failed() {
-    let mut w = world(Setup::new("你好世界", Mode::Break)).await;
-    let said = say(&mut w, "zh-en").await;
-    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Failed));
-    w.finish().await;
+async fn a_service_that_breaks_or_refuses_leaves_the_source_text_as_failed() {
+    for mode in [Mode::Break, Mode::Refuse] {
+        for setup in [Setup::new("你好世界", mode.clone()), Setup::new("你好世界", mode.clone()).google()] {
+            let provider = setup.provider;
+            let mut w = world(setup).await;
+            let said = say(&mut w, "zh-en").await;
+            assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Failed), "{provider}");
+            assert_eq!(w.completion.as_ref().unwrap().calls().len(), 1, "it was asked");
+            w.finish().await;
+        }
+    }
 }
 
 #[tokio::test]
-async fn a_service_that_refuses_leaves_the_source_text_as_skipped() {
-    let mut w = world(Setup::new("你好世界", Mode::Refuse)).await;
-    let said = say(&mut w, "zh-en").await;
-    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped));
-    assert_eq!(w.completion.as_ref().unwrap().calls().len(), 1, "it was asked");
-    w.finish().await;
-}
-
-#[tokio::test]
-async fn a_service_that_is_not_there_leaves_the_source_text_as_skipped_and_the_gateway_starts() {
-    // No socket exists: the Gateway started anyway (the connection is lazy), and the utterance is committed as spoken.
+async fn a_service_that_is_not_reachable_leaves_the_source_text_as_skipped_and_the_gateway_starts() {
+    // Nothing listens on the port: the Gateway started anyway (nothing is contacted at start), and the utterance is committed as spoken.
     let mut w = world(Setup { mode: None, ..Setup::new("你好世界", Mode::Refuse) }).await;
     let said = say(&mut w, "zh-en").await;
     assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped));
@@ -389,10 +516,31 @@ async fn a_service_that_is_not_there_leaves_the_source_text_as_skipped_and_the_g
 async fn a_service_that_comes_up_later_is_used_without_restarting_the_gateway() {
     let mut w = world(Setup { mode: None, ..Setup::new("你好世界", Mode::Refuse) }).await;
     assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Skipped);
-    // The service starts at the configured place; the Gateway connects again on the next utterance.
-    w.completion = Some(start_completion(w.dir.path().join("complete.sock"), answer(|_| "Hello, world".into())));
+    // The service starts at the configured place; the Gateway connects on the next utterance.
+    let (server, _) = start_completion(w.port, answer(|_| "Hello, world".into())).await;
+    w.completion = Some(server);
     let said = say(&mut w, "zh-en").await;
     assert_eq!((said.text.as_str(), said.translation), ("Hello, world", TranslationStatus::Applied));
+    w.finish().await;
+}
+
+#[tokio::test]
+async fn azure_without_a_key_is_skipped_and_never_called_and_a_key_put_in_place_later_is_used() {
+    let mut w = world(Setup { key: false, ..Setup::new("你好世界", answer(|_| "Hello, world".into())) }).await;
+    let said = say(&mut w, "zh-en").await;
+    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped));
+    assert!(w.completion.as_ref().unwrap().calls().is_empty(), "without a key nothing is sent");
+    std::fs::write(w.dir.path().join("azure.key"), "ANOTHER-KEY\n").unwrap();
+    let said = say(&mut w, "zh-en").await;
+    assert_eq!((said.text.as_str(), said.translation), ("Hello, world", TranslationStatus::Applied));
+    assert_eq!(w.completion.as_ref().unwrap().calls()[0].key.as_deref(), Some("ANOTHER-KEY"), "the key is read again on every call");
+    w.finish().await;
+}
+
+#[tokio::test]
+async fn google_needs_no_key() {
+    let mut w = world(Setup { key: false, ..Setup::new("你好世界", answer(|_| "Hello".into())).google() }).await;
+    assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Applied);
     w.finish().await;
 }
 
@@ -414,15 +562,14 @@ async fn text_outside_the_window_is_not_sent() {
         let mut w = world(Setup::new(&source, answer(|_| "x".into()))).await;
         let said = say(&mut w, "zh-en").await;
         assert_eq!(said.translation, TranslationStatus::Applied, "{} characters", source.chars().count());
-        let calls = w.completion.as_ref().unwrap().calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(w.completion.as_ref().unwrap().calls().len(), 1);
         w.finish().await;
     }
 }
 
 #[tokio::test]
 async fn a_zh_en_answer_much_longer_than_its_source_is_kept_up_to_eight_times_and_a_runaway_is_not() {
-    // The measured case: a 26-character sentence with a 154-character translation (ratio 5.9). The flow's default limit (4 * 26 + 32 = 136) would have thrown it away.
+    // The measured case: a 26-character sentence with a 154-character translation (ratio 5.9). A limit of four times would have thrown it away.
     let source = chinese(26);
     let long = "a".repeat(154);
     let mut w = world(Setup::new(&source, answer({
@@ -466,39 +613,17 @@ async fn an_empty_answer_and_an_answer_that_is_the_source_are_not_a_translation(
     w.finish().await;
     let mut w = world(Setup::new("你好世界", answer(|text| text.to_string()))).await;
     let said = say(&mut w, "zh-en").await;
-    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped), "the model had nothing to translate");
+    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped), "the service had nothing to translate");
     w.finish().await;
 }
 
 // ---------------------------------------------------------------------------
-// The deadline and the budget
+// The budget
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn the_deadline_grows_with_the_text_and_stops_at_eight_seconds() {
-    let mut w = world(Setup::new(&chinese(110), answer(|_| "x".into()))).await;
-    say(&mut w, "zh-en").await;
-    assert_eq!(w.completion.as_ref().unwrap().calls()[0].deadline_ms, 5400);
-    w.finish().await;
-    let mut w = world(Setup::new(&chinese(175), answer(|_| "x".into()))).await;
-    say(&mut w, "zh-en").await;
-    assert_eq!(w.completion.as_ref().unwrap().calls()[0].deadline_ms, 8000);
-    w.finish().await;
-}
-
-#[tokio::test]
-async fn the_deadline_is_never_longer_than_the_final_result_timeout() {
-    // 110 characters ask for 5.4 s; the Gateway's own limit for a final result is 2 s, so the service is told 2 s.
-    let mut w = world(Setup { speech_final_ms: 2000, ..Setup::new(&chinese(110), answer(|_| "x".into())) }).await;
-    let said = say(&mut w, "zh-en").await;
-    assert_eq!(said.translation, TranslationStatus::Applied);
-    assert_eq!(w.completion.as_ref().unwrap().calls()[0].deadline_ms, 2000);
-    w.finish().await;
-}
 
 #[tokio::test]
 async fn a_budget_too_small_for_a_call_skips_the_translation() {
-    // A 200 ms limit leaves less than the 250 ms floor: the model is not asked.
+    // A 200 ms limit leaves less than the 250 ms floor: the service is not asked.
     let mut w = world(Setup { speech_final_ms: 200, ..Setup::new("你好世界", answer(|_| "x".into())) }).await;
     let said = say(&mut w, "zh-en").await;
     assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Skipped));
@@ -511,7 +636,7 @@ async fn a_budget_too_small_for_a_call_skips_the_translation() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_sensitive_field_never_starts_voice_so_nothing_reaches_the_model() {
+async fn a_sensitive_field_never_starts_voice_so_nothing_is_sent() {
     let mut w = world(Setup::new("你好世界", answer(|_| "x".into()))).await;
     let response = bounded("OpenSession", w.client.open_session(OpenSessionRequest { frontend_id: "test-frontend".into() })).await.expect("OpenSession").into_inner();
     let session = match response.outcome.expect("outcome") {
@@ -570,7 +695,12 @@ async fn the_counters_and_the_switches_reach_the_status() {
 
     let mut w = world(Setup::new("你好世界", Mode::Refuse)).await;
     say(&mut w, "zh-en").await;
-    assert_eq!(lifecycle(&mut w.client).await.voice_translate_skipped_total, 1);
+    assert_eq!(lifecycle(&mut w.client).await.voice_translate_failed_total, 1);
+    w.finish().await;
+
+    let mut w = world(Setup { key: false, ..Setup::new("你好世界", Mode::Refuse) }).await;
+    say(&mut w, "zh-en").await;
+    assert_eq!(lifecycle(&mut w.client).await.voice_translate_skipped_total, 1, "no key: nothing was tried");
     w.finish().await;
 
     let mut w = world(Setup::new("你好世界", Mode::Stall(Duration::from_secs(6)))).await;
@@ -650,8 +780,11 @@ fn the_log_has_the_status_and_counts_but_not_the_text() {
     assert!(output.status.success(), "the scenario failed:\n{}", String::from_utf8_lossy(&output.stdout));
     let printed = String::from_utf8_lossy(&output.stderr);
     assert!(printed.contains("voice translation: applied, zh-en, 8 chars"), "the status line is there:\n{printed}");
+    assert!(printed.contains("via azure"), "{printed}");
+    assert!(printed.contains("http 500"), "a refusal says the status the service gave:\n{printed}");
     assert!(printed.contains("voice translation: failed, zh-en, 8 chars"), "{printed}");
     assert!(printed.contains("voice translation: timed out, zh-en, 8 chars"), "{printed}");
     let everything = format!("{printed}{}", String::from_utf8_lossy(&output.stdout));
     assert!(!everything.contains(LOG_SOURCE) && !everything.contains(LOG_ANSWER), "the text must not be logged");
+    assert!(!everything.contains(KEY), "the key must not be logged");
 }

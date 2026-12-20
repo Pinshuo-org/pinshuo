@@ -3,8 +3,8 @@
 //! A flow is configuration, not code. Translation, "turn this into numbered points" or "rewrite in a formal tone" are the same [`LlmHook`] with a different [`Flow`] (an instruction, how the answer is used,
 //! a deadline, a length window). A person can have several flows; each is one hook in the chain, in the order written.
 //!
-//! The model itself is behind [`Completer`]. This crate does no I/O: whoever wires a flow supplies a completer (a local model container behind the contract of decision 0060 item 5, or a cloud service the
-//! person switched on, decision 0064 owner item 4). Contract of a completer:
+//! The model itself is behind [`Completer`]. This crate does no I/O: whoever wires a flow supplies a completer (a model container behind the contract of decision 0060 item 5, or a cloud service the
+//! person switched on, decision 0064 owner item 4). Voice translation does not use it: it calls an online translation service directly (decision 0068). Contract of a completer:
 //!
 //! - It is synchronous and **bounds itself** by [`Request::deadline`]. The chain only checks the clock after the call (see the crate docs), so a completer that waits longer wastes the time and its answer is dropped.
 //! - It returns an error that carries no text ([`CompleteError`]), never writes the text to a log, and never gets audio.

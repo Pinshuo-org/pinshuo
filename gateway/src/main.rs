@@ -118,11 +118,12 @@ async fn main() -> ExitCode {
     report_discovery(gateway.discovery(), gateway.config().gateway.discover_interval_ms);
     // The number of registrations is read from the registry: those registered at startup, plus those registered by the periodic rescan afterwards.
     let backend_count = gateway.registered_ids().len();
-    // Voice translation (decision 0066): wired only when it is switched on. The connection to the model container is made lazily, so a container that is not running is a failed translation, not a failed start.
+    // Voice translation (decisions 0066 and 0068): wired only when it is switched on and an online service is named. Nothing is contacted here, so a service that cannot be reached
+    // (or a key that is not in place yet) is a skipped translation, not a failed start.
     let finalizer: Option<Arc<dyn VoiceFinalizer>> = match Translator::from_config(gateway.config()) {
         Ok(finalizer) => {
-            if let Some(address) = gateway.config().gateway.voice_translate_service.as_ref().filter(|_| finalizer.is_some()) {
-                eprintln!("voice translation enabled, completion service at {address}");
+            if let Some(provider) = Translator::provider_name(gateway.config()).filter(|_| finalizer.is_some()) {
+                eprintln!("voice translation enabled: the text of a translated utterance is sent to the online service {provider}");
             }
             finalizer
         }

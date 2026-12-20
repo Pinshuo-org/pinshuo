@@ -1,7 +1,7 @@
 //! Translation directions for voice translation (decision 0066): the table of languages a direction may name, and reading and writing of a direction and of the list of directions.
 //!
-//! A direction is `<source>-<target>`: two different language codes from [`LANGUAGES`], such as `zh-en`. The table holds, for each code, the full name that goes into the instruction of the translation
-//! flow ("English", "Chinese"). Only Chinese and English are in it: the owner wants no other language yet (2026-12-20). Adding one is a table entry, a measurement and a decision.
+//! A direction is `<source>-<target>`: two different language codes from [`LANGUAGES`], such as `zh-en`. The table holds, for each code, its full name and the code each online translation service
+//! (decision 0068) uses for it. Only Chinese and English are in it: the owner wants no other language yet (2026-12-20). Adding one is a table entry and a decision.
 //!
 //! Reading is loose (case and surrounding space are ignored, entries that are not directions are dropped) and writing is strict (decision 0038); the rules for the settings are in `settings.rs`.
 
@@ -10,12 +10,19 @@
 pub struct Language {
     /// Lower-case ISO 639-1 code, as written in a direction.
     pub code: &'static str,
-    /// The full English name that goes into the instruction of the flow ("Translate the following text into <name>.").
+    /// The full English name ("English", "Chinese").
     pub name: &'static str,
+    /// The code the Azure AI Translator uses for it (`zh-Hans`: Azure tells the scripts apart).
+    pub azure: &'static str,
+    /// The code the Google translation endpoint uses for it (`zh-CN`).
+    pub google: &'static str,
 }
 
 /// The languages a direction may name.
-pub const LANGUAGES: &[Language] = &[Language { code: "zh", name: "Chinese" }, Language { code: "en", name: "English" }];
+pub const LANGUAGES: &[Language] = &[
+    Language { code: "zh", name: "Chinese", azure: "zh-Hans", google: "zh-CN" },
+    Language { code: "en", name: "English", azure: "en", google: "en" },
+];
 
 /// The list of directions when nothing is set: every pair of languages in the table, Chinese to English first.
 pub const DEFAULT_DIRECTIONS: &str = "zh-en,en-zh";
@@ -81,6 +88,13 @@ mod tests {
         assert!(parse_direction("zhen").is_none());
         assert!(parse_direction("zh-en-zh").is_none());
         assert!(parse_direction("off").is_none());
+    }
+
+    #[test]
+    fn every_language_has_a_code_for_each_online_service() {
+        let zh = language("zh").unwrap();
+        assert_eq!((zh.azure, zh.google), ("zh-Hans", "zh-CN"));
+        assert!(LANGUAGES.iter().all(|l| !l.azure.is_empty() && !l.google.is_empty()));
     }
 
     #[test]

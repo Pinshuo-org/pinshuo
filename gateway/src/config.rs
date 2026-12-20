@@ -204,14 +204,27 @@ pub struct GatewaySection {
     /// Sub-switch of `voice_postprocess`: removes 嗯, 呃, 额 only at the edges of an utterance and only when set off by punctuation or a space. Default FALSE (owner decision, 2026-12-19): it is the rule most likely to delete a meaningful word and has not been tested on real speech.
     #[serde(default)]
     pub voice_postprocess_fillers: bool,
-    /// Voice translation (ADR 0066), **default false**: the final voice text may be translated by a local model before it is committed, in the direction the frontend sends with the press.
-    /// Needs `voice_translate_service`. Off restores exactly today's text and nothing is called. The choice card, the decision log and the evaluation corpus keep the source text.
+    /// Voice translation (ADR 0066, online services since ADR 0068), **default false**: the final voice text may be translated by an online service before it is committed, in the direction the frontend
+    /// sends with the press. Needs `voice_translate_provider`. **Turning it on sends the text of every translated utterance to that service.** Off restores exactly today's text and nothing is called.
+    /// The choice card, the decision log and the evaluation corpus keep the source text.
     #[serde(default)]
     pub voice_translate: bool,
-    /// Where the completion service of the translation model container listens (`protocol/postprocess/`): `unix:/absolute/path` or `tcp:host:port`. Connected lazily: a service that is not running
-    /// is a failed translation (the source text is committed), never a failed start. Required when `voice_translate` is true.
-    #[serde(default, deserialize_with = "de_optional_backend_address")]
-    pub voice_translate_service: Option<BackendAddress>,
+    /// Which online service translates (ADR 0068): `azure` (Azure AI Translator, needs a key) or `google` (the free web endpoint, no key, unofficial: no contract, may be rate limited or blocked).
+    /// No default: naming the service is the person's consent that the text goes there. Required when `voice_translate` is true.
+    #[serde(default)]
+    pub voice_translate_provider: Option<TranslateProvider>,
+    /// The address of the service, instead of the built-in one: for Azure the base URL of the Translator resource (regional or sovereign clouds, such as `https://api.translator.azure.cn`),
+    /// for Google the URL of the `translate_a/single` endpoint. `http://` is accepted (a proxy, a test); the default is `https://`. Written without a path for Azure.
+    #[serde(default)]
+    pub voice_translate_endpoint: Option<String>,
+    /// Azure only: the file that holds the subscription key (one line; read again on every call, so a key put in place later or replaced is used without restarting the Gateway). The key is never
+    /// in this file and never logged. Without it the environment variable `PINSHUO_TRANSLATE_AZURE_KEY` is used. No key means every translation is skipped.
+    #[serde(default)]
+    pub voice_translate_azure_key_file: Option<String>,
+    /// Azure only: the region of the resource (`westus2`), sent as `Ocp-Apim-Subscription-Region`. Needed for a regional or multi-service key; a global Translator resource does not need it.
+    /// Without it the environment variable `PINSHUO_TRANSLATE_AZURE_REGION` is used.
+    #[serde(default)]
+    pub voice_translate_azure_region: Option<String>,
     /// Input-context reranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor; the Gateway uses it to
     /// move candidates that "appeared here just now" a little higher among the fused candidates. Reranking happens locally only and is not forwarded to any backend. Default true; false drops what it receives.
     #[serde(default = "default_voice_correction")]
@@ -377,7 +390,7 @@ impl GatewaySection {
             outcome_stats_enabled: self.tap_enabled(TAP_OUTCOME_STATS_FILE, true),
             voice_settled_total: outcomes.0,
             voice_undone_total: outcomes.1,
-            voice_translate_configured: self.voice_translate && self.voice_translate_service.is_some(),
+            voice_translate_configured: self.voice_translate && self.voice_translate_provider.is_some(),
             voice_translate_active: translation.is_some(),
             voice_translated_total: translation.map_or(0, |c| c.applied),
             voice_translate_skipped_total: translation.map_or(0, |c| c.skipped),
@@ -474,13 +487,22 @@ where
     }
 }
 
-fn de_optional_backend_address<'de, D>(deserializer: D) -> Result<Option<BackendAddress>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match Option::<String>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(text) => BackendAddress::try_from(text).map(Some).map_err(serde::de::Error::custom),
+/// The online service that translates voice text (ADR 0068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslateProvider {
+    /// Azure AI Translator (`/translate?api-version=3.0`), with a subscription key.
+    Azure,
+    /// The free Google web endpoint (`translate_a/single?client=gtx`), no key, unofficial.
+    Google,
+}
+
+impl TranslateProvider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Azure => "azure",
+            Self::Google => "google",
+        }
     }
 }
 
@@ -1068,11 +1090,16 @@ impl GatewayConfig {
         }
         self.validate_lexicon()?;
         self.validate_export()?;
-        if self.gateway.voice_translate && self.gateway.voice_translate_service.is_none() {
+        if self.gateway.voice_translate && self.gateway.voice_translate_provider.is_none() {
             return Err(invalid(
-                "gateway.voice_translate_service".to_string(),
-                "voice_translate = true needs the address of the completion service, unix:/absolute/path or tcp:host:port".to_string(),
+                "gateway.voice_translate_provider".to_string(),
+                "voice_translate = true needs the online service that translates, \"azure\" or \"google\" (the text is sent there)".to_string(),
             ));
+        }
+        if let Some(endpoint) = &self.gateway.voice_translate_endpoint {
+            if !(endpoint.starts_with("https://") || endpoint.starts_with("http://")) || endpoint.len() < 9 {
+                return Err(invalid("gateway.voice_translate_endpoint".to_string(), format!("must be an http:// or https:// address, got {endpoint:?}")));
+            }
         }
         Ok(())
     }
@@ -1263,27 +1290,30 @@ address = "unix:/tmp/a.sock"
     }
 
     #[test]
-    fn voice_translation_is_off_by_default_and_needs_a_service_when_on() {
+    fn voice_translation_is_off_by_default_and_needs_a_provider_when_on() {
         let g = parse("").unwrap().gateway;
         assert!(!g.voice_translate);
-        assert_eq!(g.voice_translate_service, None);
-        // Off with an address written is fine (the address waits for the switch); on without one is not.
-        let waiting = parse("voice_translate_service = \"unix:/run/pinshuo/translate.sock\"").unwrap().gateway;
+        assert_eq!(g.voice_translate_provider, None);
+        // Off with a provider written is fine (it waits for the switch); on without one is not.
+        let waiting = parse("voice_translate_provider = \"google\"").unwrap().gateway;
         assert!(!waiting.voice_translate);
-        assert_eq!(waiting.voice_translate_service, Some(BackendAddress::Unix("/run/pinshuo/translate.sock".into())));
-        let on = parse("voice_translate = true\nvoice_translate_service = \"tcp:translate:50061\"").unwrap().gateway;
+        assert_eq!(waiting.voice_translate_provider, Some(TranslateProvider::Google));
+        let on = parse("voice_translate = true\nvoice_translate_provider = \"azure\"\nvoice_translate_azure_region = \"westus2\"\nvoice_translate_azure_key_file = \"/etc/pinshuo/translate/azure.key\"").unwrap().gateway;
         assert!(on.voice_translate);
-        assert_eq!(on.voice_translate_service, Some(BackendAddress::Tcp { host: "translate".into(), port: 50061 }));
+        assert_eq!((on.voice_translate_provider, on.voice_translate_azure_region.as_deref()), (Some(TranslateProvider::Azure), Some("westus2")));
         let error = parse("voice_translate = true").unwrap_err().to_string();
-        assert!(error.contains("voice_translate_service"), "{error}");
-        assert!(parse("voice_translate_service = \"relative/path\"").is_err(), "the address is checked like a backend's");
+        assert!(error.contains("voice_translate_provider"), "{error}");
+        assert!(parse("voice_translate_provider = \"deepl\"").is_err(), "only the named services exist");
+        assert!(parse("voice_translate_endpoint = \"relative/path\"").is_err(), "the endpoint is a URL");
+        assert!(parse("voice_translate_endpoint = \"http://127.0.0.1:8080\"").is_ok());
+        assert!(parse("voice_translate_service = \"unix:/run/pinshuo/translate.sock\"").is_err(), "the local model container is gone (ADR 0068)");
     }
 
     #[test]
     fn the_status_says_whether_translation_is_configured_and_wired_and_carries_the_counts() {
         let off = parse("").unwrap().gateway.lifecycle_hooks_status(false, false, false, (0, 0), None);
         assert!(!off.voice_translate_configured && !off.voice_translate_active);
-        let on = parse("voice_translate = true\nvoice_translate_service = \"unix:/run/pinshuo/translate.sock\"").unwrap().gateway;
+        let on = parse("voice_translate = true\nvoice_translate_provider = \"google\"").unwrap().gateway;
         let counts = crate::frontend::TranslationCounts { applied: 5, skipped: 1, timed_out: 2, failed: 3 };
         let wired = on.lifecycle_hooks_status(false, false, false, (0, 0), Some(counts));
         assert!(wired.voice_translate_configured && wired.voice_translate_active);

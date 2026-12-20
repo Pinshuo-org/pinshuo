@@ -2676,7 +2676,7 @@ Window {
                 out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, stage: "overview", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-captured", page: "lifecycle", stage: "captured", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-selecting", page: "lifecycle", stage: "selecting", query: "", scroll: 0 });
-            out.push({ name: "settings-lifecycle-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200 });
+            out.push({ name: "settings-lifecycle-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800 });
             out.push({ name: "settings-lifecycle-committed", page: "lifecycle", stage: "committed", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-appearance", page: "lifecycle", stage: "appearance", query: "", scroll: 0, height: 1400 });
             out.push({ name: "settings-lifecycle-full", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600 });
@@ -2723,14 +2723,14 @@ Window {
                            panel.setValue("postprocess_enabled", "on");
                        } });
             // the vocabulary section (inside lifecycle -> finalizing) through the real invocables
-            out.push({ name: "settings-vocabulary-edited", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
+            out.push({ name: "settings-vocabulary-edited", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
                        act: function () {
                            panel.vocabAdd("hotwords", "HagiCode", ""); panel.vocabRemove("hotwords", "万象", "");
                            panel.vocabAdd("terms", "Gateway", "盖特维，盖特威"); panel.vocabRemove("terms", "拼说", "品说");
                        } });
-            out.push({ name: "settings-vocabulary-refused", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
+            out.push({ name: "settings-vocabulary-refused", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
                        act: function () { panel.vocabImport("terms", "好的 | 蒿的\n这一行不对\n"); } });
-            out.push({ name: "settings-vocabulary-bulk", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2200,
+            out.push({ name: "settings-vocabulary-bulk", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
                        act: function () { win.snapshotBulk = true; } });
             // long lists: the page stays short (each list scrolls inside its own box), and scrolling a list to its end shows the next batch
             out.push({ name: "settings-vocabulary-many", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,

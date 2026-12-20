@@ -52,7 +52,7 @@ use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
     Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
-    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT,
+    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_DIRECTIONS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -275,7 +275,7 @@ fn lifecycle_metadata() -> Value {
             { "id": "recognizing", "name": "识别", "eng": "Recognizing", "side": "gateway", "summary": "启用的语音后端并行识别；单引擎路径会跳过归并和选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "merging", "name": "归并投票", "eng": "Merging", "side": "gateway", "summary": "多路结果做读音归并、槽位对齐与投票；多路一致时跳过选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "selecting", "name": "选择", "eng": "Selecting", "side": "gateway", "summary": "多路不一致时弹出选择卡，由倒计时或人工选定；重开选择卡会创建同 utterance_id 的新生命周期。", "skipTo": [], "outcomes": ["cancelled", "lost", "failed"] },
-            { "id": "finalizing", "name": "定稿", "eng": "Finalizing", "side": "gateway", "summary": "先做精确/模糊词表替换，再串行执行 Gateway Inline 后处理链；发出 SpeechFinal 后不可取消。", "skipTo": [], "outcomes": ["failed"] },
+            { "id": "finalizing", "name": "定稿", "eng": "Finalizing", "side": "gateway", "summary": "先做精确/模糊词表替换，再串行执行 Gateway Inline 后处理链，翻译（开了才有）是链的最后一步；发出 SpeechFinal 后不可取消。", "skipTo": [], "outcomes": ["failed"] },
             { "id": "committed", "name": "上屏", "eng": "Committed", "side": "frontend", "summary": "前端串行执行链尾语音后缀并写入目标应用，同时记入提交账本。", "skipTo": [], "outcomes": ["undone", "settled"] }
         ],
         "outcomes": [
@@ -294,6 +294,13 @@ fn lifecycle_metadata() -> Value {
         ]
     })
 }
+
+/// The translation direction (decision 0066): `off` or one of the two directions the first version has. A direction that is not in the list below cannot be chosen (the store refuses it).
+const TRANSLATE_DIRECTION_CHOICES: [(&str, &str); 3] = [("off", "关闭"), ("zh-en", "中文 → 英文"), ("en-zh", "英文 → 中文")];
+
+/// The list the toolbar button cycles through, in order. With two possible directions these four are all there is: both in either order, or one of them.
+const TRANSLATE_DIRECTIONS_CHOICES: [(&str, &str); 4] =
+    [("zh-en,en-zh", "双向 中先"), ("en-zh,zh-en", "双向 英先"), ("zh-en", "仅中→英"), ("en-zh", "仅英→中")];
 
 fn choices(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect()
@@ -766,6 +773,35 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     );
     postprocess_fillers.extra = hook_meta("inline", "finalizing", "50 ms", "本机", false, "");
 
+    // Voice translation (decision 0066): the last step of the Gateway chain at Finalizing. The direction is a persistent setting that the toolbar button also writes and the frontend reads on every press;
+    // `voice_translate` and the service address live in gateway.toml, and the Gateway reports whether they are set (`translate_status`).
+    let mut translate_direction = entry(
+        "translate_direction",
+        "语音翻译方向",
+        Control::Choice,
+        "",
+        "关闭，或把每句话先翻译成另一种语言再上屏。和工具栏上的「译」按钮是同一个设置，下一次按键生效；翻译失败或超时时上屏原文，并提示一次。",
+        "生命周期 定稿 翻译 方向 中文 英文 中译英 英译中 译 translate translation direction zh en finalizing",
+    );
+    translate_direction.choices = choices(&TRANSLATE_DIRECTION_CHOICES);
+    let mut translate_directions = entry(
+        "translate_directions",
+        "翻译方向列表",
+        Control::Choice,
+        "",
+        "工具栏按钮依次切换的方向，顺序就是切换顺序（「双向 中先」是 中→英 再 英→中，「双向 英先」反过来）；只留一个方向时按钮只在开和关之间切换。目前只支持中文和英文。当前方向不在新列表里时按关闭处理。",
+        "生命周期 定稿 翻译 方向 列表 顺序 工具栏 translate directions list order finalizing",
+    );
+    translate_directions.choices = choices(&TRANSLATE_DIRECTIONS_CHOICES);
+    let translate_status = entry(
+        "translate_status",
+        "翻译钩子状态",
+        Control::Info,
+        "",
+        "Inline 钩子，在定稿链的最后一步；时限 1 秒加每字 40 毫秒（最多 8 秒），2 到 175 个字才翻译。会把这句话的文字发给 gateway.toml 里选定的在线翻译服务（Azure 翻译或谷歌网页接口），不经本机模型；日志和记录里不留文字；计数从 Gateway 启动起算，只在内存里。是否开启和用哪家服务在 gateway.toml 的 voice_translate 和 voice_translate_provider。",
+        "生命周期 定稿 翻译 钩子 状态 计数 超时 失败 跳过 translate hook status finalizing",
+    );
+
     let merging_info = entry(
         "merging_stage_info",
         "归并投票规则",
@@ -904,6 +940,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
                 terms_group,
                 stage_group("finalizing", "词表文件", vec![vocab_dir]),
                 stage_group("finalizing", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
+                stage_group("finalizing", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_status]),
                 stage_group("committed", "上屏链尾与账本 · Committed", vec![suffix_enabled, suffix_text, suffix_blacklist, sound_done, ledger_info, tap_outcome_stats]),
                 stage_group("appearance", "外观", vec![voice_size]),
                 stage_group("appearance", "位置", vec![position, screens]),
@@ -1222,6 +1259,12 @@ impl Model {
                 "outcomeStatsEnabled": s.outcome_stats_enabled,
                 "voiceSettledTotal": s.voice_settled_total,
                 "voiceUndoneTotal": s.voice_undone_total,
+                "voiceTranslateConfigured": s.voice_translate_configured,
+                "voiceTranslateActive": s.voice_translate_active,
+                "voiceTranslatedTotal": s.voice_translated_total,
+                "voiceTranslateSkippedTotal": s.voice_translate_skipped_total,
+                "voiceTranslateTimedOutTotal": s.voice_translate_timed_out_total,
+                "voiceTranslateFailedTotal": s.voice_translate_failed_total,
             }),
         }
     }
@@ -1324,6 +1367,15 @@ impl Model {
                     .unwrap_or_else(|| setting.default_value().to_owned());
                 (value, false)
             }
+            "translate_direction" => {
+                let value = base.and_then(|dir| Store::new(dir).translate_direction().ok().flatten()).map_or_else(|| "off".to_owned(), |d| d.code());
+                (value, false)
+            }
+            "translate_directions" => {
+                let value = base.and_then(|dir| Store::new(dir).get(&VOICE_TRANSLATE_DIRECTIONS).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| VOICE_TRANSLATE_DIRECTIONS.default_value().to_owned()), false)
+            }
+            "translate_status" => (self.translate_status_text(), false),
             "sound_start" | "sound_done" => {
                 let setting = settings::sound_setting(self.env_var("PINSHUO_VOICE_SOUND"), base);
                 let kind = if entry.key == "sound_start" { sound::Kind::Start } else { sound::Kind::Done };
@@ -1374,6 +1426,19 @@ impl Model {
             }
             _ => (String::new(), false),
         }
+    }
+
+    /// The text of the translation hook's status row: whether the Gateway has it, and what became of the utterances that asked for a translation since the Gateway started.
+    fn translate_status_text(&self) -> String {
+        let Some(s) = &self.hooks_status else { return "Gateway 离线或版本较旧，状态未知".into() };
+        if !s.voice_translate_configured {
+            return "Gateway 没有开启翻译（gateway.toml 里 voice_translate 和 voice_translate_provider 没有写）；工具栏上不显示「译」按钮".into();
+        }
+        let state = if s.voice_translate_active { "已开启" } else { "已配置，但这一次启动没有接通在线翻译服务" };
+        format!(
+            "{state} · 已翻译 {} · 跳过 {} · 超时 {} · 失败 {}",
+            s.voice_translated_total, s.voice_translate_skipped_total, s.voice_translate_timed_out_total, s.voice_translate_failed_total
+        )
     }
 
     /// Items overridden by environment variables, one `name=value` per line (each variable listed once); if there are none, the value is "没有" (none).
@@ -1768,6 +1833,26 @@ impl Model {
                     });
                 }
                 result.map_err(|e| e.to_string())
+            }
+            "translate_direction" | "translate_directions" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                let setting = if key == "translate_direction" { VOICE_TRANSLATE } else { VOICE_TRANSLATE_DIRECTIONS };
+                match store.set(&setting, value) {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) if key == "translate_direction" => {
+                        return self.refuse("这个方向不在「翻译方向列表」里，先在列表里加上它");
+                    }
+                    Err(e) => Err(e.to_string()),
+                    Ok(_) => {
+                        // Shortening the list can leave the current direction out of it; it then counts as off, which is told here and not left to be found out.
+                        let left_out = key == "translate_directions" && store.get(&VOICE_TRANSLATE).is_ok_and(|v| v.value != "off") && store.translate_direction().ok().flatten().is_none();
+                        custom_notice = Some(if left_out { "已保存；当前翻译方向不在新的列表里，按关闭处理" } else { "已保存，下一次按键生效" });
+                        // The row for the direction shows what the frontend will do, which the list can change.
+                        let current = Store::new(base).translate_direction().ok().flatten().map_or_else(|| "off".to_owned(), |d| d.code());
+                        self.values.insert("translate_direction".into(), current);
+                        Ok(())
+                    }
+                }
             }
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
@@ -2265,7 +2350,12 @@ fn parse_sample_hooks(text: &str) -> Option<pinshuo_proto::client::LifecycleHook
         outcome_stats_enabled: b("outcomeStatsEnabled"),
         voice_settled_total: v.get("voiceSettledTotal").and_then(Value::as_u64).unwrap_or(0),
         voice_undone_total: v.get("voiceUndoneTotal").and_then(Value::as_u64).unwrap_or(0),
-        // The translation counters are shown from step 6 of plan 0066; the sample has none yet.
+        voice_translate_configured: b("voiceTranslateConfigured"),
+        voice_translate_active: b("voiceTranslateActive"),
+        voice_translated_total: v.get("voiceTranslatedTotal").and_then(Value::as_u64).unwrap_or(0),
+        voice_translate_skipped_total: v.get("voiceTranslateSkippedTotal").and_then(Value::as_u64).unwrap_or(0),
+        voice_translate_timed_out_total: v.get("voiceTranslateTimedOutTotal").and_then(Value::as_u64).unwrap_or(0),
+        voice_translate_failed_total: v.get("voiceTranslateFailedTotal").and_then(Value::as_u64).unwrap_or(0),
         ..Default::default()
     })
 }
@@ -2794,18 +2884,18 @@ mod tests {
         let groups = lifecycle["groups"].as_array().unwrap();
         assert_eq!(
             groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
         );
-        let size = &groups[9]["entries"][0];
+        let size = &groups[10]["entries"][0];
         assert_eq!(size["key"], "size");
         assert_eq!(size["control"], "choice");
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
         assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[1]["entries"][0]["control"], "switch");
         assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "Doubao's color matches its multi-engine channel");
-        assert_eq!(groups[10]["entries"][1]["control"], "screens");
-        assert_eq!(groups[8]["entries"][0]["control"], "switch");
-        assert_eq!(groups[8]["entries"][1]["control"], "text");
+        assert_eq!(groups[11]["entries"][1]["control"], "screens");
+        assert_eq!(groups[9]["entries"][0]["control"], "switch");
+        assert_eq!(groups[9]["entries"][1]["control"], "text");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
     }
 
@@ -2860,6 +2950,97 @@ mod tests {
         assert!(!m.failed());
         assert_eq!(std::fs::read_to_string(dir.path().join("tap-audio-retention")).unwrap(), "off\n");
         assert!(m.notice().contains("约 5 秒内生效"));
+    }
+
+    /// Voice translation (decision 0066 step 6): three rows in a group of their own at the finalizing stage, after the post-processing chain (translation is the last step there).
+    #[test]
+    fn the_translation_rows_sit_after_the_post_processing_chain_at_the_finalizing_stage() {
+        let lifecycle = pages_json_with(&[], &[], false);
+        let groups = lifecycle.as_array().unwrap()[0]["groups"].as_array().unwrap().clone();
+        let at = |title: &str| groups.iter().position(|g| g["title"].as_str().is_some_and(|t| t.starts_with(title))).unwrap_or_else(|| panic!("no group {title}"));
+        let (chain, translation) = (at("定稿后处理链"), at("语音翻译"));
+        assert_eq!(translation, chain + 1, "right after the chain");
+        let group = &groups[translation];
+        assert_eq!(group["stage"], "finalizing");
+        let rows: Vec<_> = group["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap(), e["control"].as_str().unwrap())).collect();
+        assert_eq!(rows, [("translate_direction", "choice"), ("translate_directions", "choice"), ("translate_status", "info")]);
+        let values = |key: &str| -> Vec<String> {
+            group["entries"].as_array().unwrap().iter().find(|e| e["key"] == key).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(values("translate_direction"), ["off", "zh-en", "en-zh"]);
+        assert_eq!(values("translate_directions"), ["zh-en,en-zh", "en-zh,zh-en", "zh-en", "en-zh"]);
+    }
+
+    #[test]
+    fn the_direction_is_the_toolbars_setting_off_by_default_and_a_direction_outside_the_list_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("translate_direction"), m.value("translate_directions")), (Some("off"), Some("zh-en,en-zh")), "off, both directions, by default");
+
+        m.set_value("translate_direction", "en-zh");
+        assert!(!m.failed(), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-translate").as_deref(), Some("en-zh\n"));
+        assert_eq!(m.value("translate_direction"), Some("en-zh"));
+        assert_eq!(toolbar::load_translate(Some(dir.path())), "en-zh", "the toolbar button reads what the page wrote");
+        assert!(m.notice().contains("下一次按键"));
+
+        // The other way round: the toolbar button writes, the page shows it after a reload.
+        toolbar::cycle_translate(Some(dir.path())).unwrap();
+        m.reload();
+        assert_eq!(m.value("translate_direction"), Some("off"));
+
+        // Order of the list is the order of the toolbar's cycle.
+        m.set_value("translate_directions", "en-zh,zh-en");
+        assert_eq!(file(dir.path(), "voice-translate-directions").as_deref(), Some("en-zh,zh-en\n"));
+        assert_eq!(toolbar::next_translate(Some(dir.path())), "en-zh");
+
+        // A single direction: the other one cannot be chosen and nothing is written for it.
+        m.set_value("translate_directions", "zh-en");
+        m.set_value("translate_direction", "en-zh");
+        assert!(m.failed() && m.notice().contains("方向列表"), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-translate").as_deref(), Some("off\n"), "the refused write changed nothing");
+
+        // Cutting the list under a direction that is chosen: it counts as off, and the page says so.
+        m.set_value("translate_directions", "zh-en,en-zh");
+        m.set_value("translate_direction", "en-zh");
+        m.set_value("translate_directions", "zh-en");
+        assert!(!m.failed());
+        assert!(m.notice().contains("按关闭处理"), "{}", m.notice());
+        assert_eq!(m.value("translate_direction"), Some("off"), "the page shows what the frontend will do");
+        assert_eq!(toolbar::load_translate(Some(dir.path())), "off");
+
+        // Anything that is not on the menu is ignored, as for every other choice.
+        m.set_value("translate_direction", "fr-en");
+        assert_eq!(file(dir.path(), "voice-translate").as_deref(), Some("en-zh\n"), "nothing changed for a value that is not a choice");
+    }
+
+    #[test]
+    fn the_translation_status_row_tells_whether_the_gateway_has_it_and_what_became_of_the_utterances() {
+        use pinshuo_proto::client::LifecycleHooksStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert!(m.value("translate_status").unwrap().contains("状态未知"), "no Gateway");
+        m.set_hooks_status(Some(LifecycleHooksStatus::default()));
+        let text = m.value("translate_status").unwrap();
+        assert!(text.contains("没有开启翻译") && text.contains("voice_translate"), "{text}");
+        m.set_hooks_status(Some(LifecycleHooksStatus { voice_translate_configured: true, voice_translate_active: false, ..Default::default() }));
+        assert!(m.value("translate_status").unwrap().contains("没有接通"));
+        m.set_hooks_status(Some(LifecycleHooksStatus {
+            voice_translate_configured: true,
+            voice_translate_active: true,
+            voice_translated_total: 5,
+            voice_translate_skipped_total: 1,
+            voice_translate_timed_out_total: 2,
+            voice_translate_failed_total: 3,
+            ..Default::default()
+        }));
+        assert_eq!(m.value("translate_status"), Some("已开启 · 已翻译 5 · 跳过 1 · 超时 2 · 失败 3"));
+        let json = m.hooks_status_json();
+        assert_eq!((json["voiceTranslateConfigured"].as_bool(), json["voiceTranslatedTotal"].as_u64(), json["voiceTranslateFailedTotal"].as_u64()), (Some(true), Some(5), Some(3)));
+
+        // The sample used for snapshots carries the same fields.
+        let sample = parse_sample_hooks(r#"{"voiceTranslateConfigured":true,"voiceTranslateActive":true,"voiceTranslatedTotal":7,"voiceTranslateTimedOutTotal":1}"#).unwrap();
+        assert_eq!((sample.voice_translate_configured, sample.voice_translate_active, sample.voice_translated_total, sample.voice_translate_timed_out_total), (true, true, 7, 1));
     }
 
     /// Statistics hang on the two outcomes only the frontend sees (decision 0064 step 8): a tap at the `committed` stage, switched by `tap-outcome-stats`, with the Gateway's running totals shown on the outcome strip.
@@ -4058,9 +4239,10 @@ mod snapshot_tests {
         assert_eq!(first["stage"], "overview");
         assert_eq!(
             group_titles(&first),
-            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
         );
         assert!(rows(&first).contains(&"sc_voice_key".to_owned()));
+        assert!(rows(&first).contains(&"translate_direction".to_owned()));
         assert!(rows(&first).contains(&"tap_audio_retention".to_owned()));
         assert!(rows(&first).contains(&"tap_decision_log".to_owned()));
         assert!(rows(&first).contains(&"postprocess_enabled".to_owned()));
@@ -4162,8 +4344,11 @@ mod snapshot_tests {
         let finalizing = state(&out, "settings-lifecycle-finalizing");
         assert_eq!(finalizing["page"], "lifecycle");
         assert_eq!(finalizing["stage"], "finalizing");
-        assert_eq!(group_titles(&finalizing), ["链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing"]);
-        assert_eq!(rows(&finalizing), ["hotwords", "terms", "vocab_dir", "postprocess_enabled", "postprocess_spacing", "postprocess_numbers", "postprocess_fillers"]);
+        assert_eq!(group_titles(&finalizing), ["链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation"]);
+        assert_eq!(
+            rows(&finalizing),
+            ["hotwords", "terms", "vocab_dir", "postprocess_enabled", "postprocess_spacing", "postprocess_numbers", "postprocess_fillers", "translate_direction", "translate_directions", "translate_status"]
+        );
         assert!(finalizing["contentHeight"].as_f64().unwrap() <= finalizing["viewHeight"].as_f64().unwrap() + 1.0, "the whole finalizing view fits: {finalizing}");
         let list = |st: &Value, key: &str| -> Vec<Value> { serde_json::from_str(st["values"][key].as_str().unwrap()).unwrap() };
         let texts = |items: &[Value]| items.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -4219,12 +4404,12 @@ mod snapshot_tests {
         let after: Value = serde_json::from_str(refused_number["values"]["gallery"].as_str().unwrap()).unwrap();
         assert_eq!(after["pictures"], gallery["pictures"]);
 
-        // Very long lists (300 hotwords, 80 terms): the finalizing view stays bounded (rail + two capped lists + post-processing card); each list scrolls in its own fixed-height box.
+        // Very long lists (300 hotwords, 80 terms): the finalizing view stays bounded (rail + two capped lists + post-processing card + the translation group, which raised the cap from 2700 to 3100); each list scrolls in its own fixed-height box.
         let many = state(&out, "settings-vocabulary-many");
         assert_eq!(list(&many, "hotwords").len(), 300 + 4, "all 300 are written to the file and the list");
         assert_eq!(list(&many, "terms").len(), 80 + 3);
         let f = |v: &Value| v.as_f64().unwrap();
-        assert!(f(&many["contentHeight"]) < 2700.0, "the list is long, but the finalizing view height is still capped: {}", many["contentHeight"]);
+        assert!(f(&many["contentHeight"]) < 3100.0, "the list is long, but the finalizing view height is still capped: {}", many["contentHeight"]);
         for key in ["hotwords", "terms"] {
             let l = &many["lists"][key];
             assert!(f(&l["height"]) <= 240.0 + 1.0, "{key}'s list box is at most 240 pixels tall: {l}");

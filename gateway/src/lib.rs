@@ -30,6 +30,7 @@ mod route;
 mod status;
 mod traffic;
 mod translate;
+mod translate_online;
 mod vocabulary;
 mod vocabulary_fuzzy;
 #[cfg(test)]
