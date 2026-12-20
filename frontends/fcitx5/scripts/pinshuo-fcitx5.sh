@@ -5,23 +5,19 @@
 # Usage: frontends/fcitx5/scripts/pinshuo-fcitx5.sh <subcommand> [options]
 #
 #   install [--force] [--no-restart]
-#       Builds the three plugin libraries in a Fedora container, backs up and replaces the libraries in effect locally, checks dependencies, and finally restarts fcitx5.
+#       Builds the three plugin libraries in a Fedora container, replaces the libraries in effect locally (no backup is kept), checks dependencies, and finally restarts fcitx5.
 #       --force       replace even if the libraries have not changed
 #       --no-restart  install only, do not restart
 #   restart
 #       Restarts fcitx5 reliably: checks that the Gateway is up and the environment variable is set, starts it via DBus activation,
 #       then has KWin relaunch fcitx5-wayland-launcher, and finally checks that the plugins load.
 #   install-ui [--force] [--no-restart]
-#       Builds the UI helper process pinshuo-ui (Rust + Qt) in a container, backs up and replaces the binary in effect locally,
+#       Builds the UI helper process pinshuo-ui (Rust + Qt) in a container, replaces the binary in effect locally (no backup is kept),
 #       writes PINSHUO_UI_BIN into the systemd user environment, restarts the helper process, and confirms the socket is held by this binary.
 #   restart-ui
 #       Restarts only the UI helper process (fcitx5 is untouched).
 #   status
 #       Read-only: shows processes, launcher, environment, installed libraries and binaries, and the voice key.
-#   rollback [backup dir]
-#       Switches the libraries back to the backup from before the last install (default: the latest bak-YYYYmmdd-HHMMSS), then restarts.
-#   rollback-ui [backup file]
-#       Switches pinshuo-ui back to the backup from before the last install-ui (default: the latest pinshuo-ui.bak-YYYYmmdd-HHMMSS), then restarts the helper process.
 #
 # Why this script exists (all of these were real pitfalls):
 #   1. The libraries in effect locally are in ~/.local/share/pinshuo/fcitx5/ (Library= in the addon configuration is an absolute path),
@@ -69,12 +65,10 @@ UI_BIN=$UI_DIR/pinshuo-ui
 UI_SOCK=$RUNTIME_DIR/pinshuo-ui.sock
 UI_IMAGE=${PINSHUO_UI_IMAGE:-pinshuo-ui-probe}
 UI_TARGET_VOLUME=${PINSHUO_UI_TARGET_VOLUME:-pinshuo-ui-target-rpm}
-UI_KEEP_BACKUPS=3
 
 # libpinshuo_fcitx5_core.so is the Rust core (decision 0020), shared by both plugins; the old libpinshuo_core.so (the C++ core) is no longer used, and leaving it in the directory is harmless.
 LIBS=(libpinshuo_fcitx5_core.so libpinshuo.so libpinshuo-voice.so)
 CARGO_VOLUME=${PINSHUO_FCITX5_CARGO_VOLUME:-pinshuo-fcitx5-cargo}
-KEEP_BACKUPS=5
 
 say() { printf '%s\n' "$*"; }
 step() { printf '==> %s\n' "$*"; }
@@ -257,16 +251,6 @@ DESTDIR=/out/stage cmake --install /work/pkg >/dev/null
     done
 }
 
-latest_backup() { ls -d "$LOCAL_DIR"/bak-2* 2>/dev/null | sort | tail -1 || true; }
-
-prune_backups() {
-    local old
-    # shellcheck disable=SC2012
-    for old in $(ls -d "$LOCAL_DIR"/bak-2* 2>/dev/null | sort | head -n -"$KEEP_BACKUPS"); do
-        rm -rf "$old"
-    done
-}
-
 libs_resolve() { # returns 0 if all dependencies resolve; missing libraries go into the MISSING array
     MISSING=()
     local l line
@@ -300,7 +284,6 @@ write_confs() { # local addon configuration: written only if missing, or if Libr
         want=$LOCAL_DIR/lib$name
         if ! grep -qx "Library=$want" "$dst" 2>/dev/null; then
             step "write $dst (Library=$want)"
-            [ -f "$dst" ] && cp -p "$dst" "$dst.bak"
             sed "s#^Library=.*#Library=$want#" "$src" >"$dst"
         fi
     done
@@ -309,14 +292,6 @@ write_confs() { # local addon configuration: written only if missing, or if Libr
         step "write $IM_DIR/pinshuo.conf"
         cp "$src" "$IM_DIR/pinshuo.conf"
     fi
-}
-
-restore_from() { # restore_from <backup dir>
-    local l
-    for l in "${LIBS[@]}"; do
-        [ -f "$1/$l" ] || die "backup has no $l: $1"
-        cp -p "$1/$l" "$LOCAL_DIR/$l.new" && mv -f "$LOCAL_DIR/$l.new" "$LOCAL_DIR/$l"
-    done
 }
 
 cmd_install() {
@@ -344,11 +319,6 @@ cmd_install() {
         [ $restart -eq 1 ] && { say "no changes, not restarting. To restart, run restart"; }
         return 0
     fi
-    local bak
-    bak=$LOCAL_DIR/bak-$(date +%Y%m%d-%H%M%S)
-    step "back up the current libraries to $bak"
-    mkdir -p "$bak"
-    for l in "${LIBS[@]}"; do [ -f "$LOCAL_DIR/$l" ] && cp -p "$LOCAL_DIR/$l" "$bak/$l"; done
     step "replace the libraries (write .new, then rename, so running processes are not disturbed)"
     for l in "${LIBS[@]}"; do
         cp "$stage/usr/lib64/fcitx5/$l" "$LOCAL_DIR/$l.new"
@@ -356,13 +326,11 @@ cmd_install() {
         mv -f "$LOCAL_DIR/$l.new" "$LOCAL_DIR/$l"
     done
     if ! fix_missing_libs; then
-        warn "missing dependency libraries: $(printf '%s ' "${MISSING[@]}"), rolling back"
-        restore_from "$bak"
-        die "install failed, rolled back. The missing libraries are listed above (the Rust core links gRPC statically, so usually only system libraries such as libstdc++ and libfcitx5 are missing)"
+        warn "missing dependency libraries: $(printf '%s ' "${MISSING[@]}")"
+        die "install failed, the new libraries are in place but cannot load. The missing libraries are listed above (the Rust core links gRPC statically, so usually only system libraries such as libstdc++ and libfcitx5 are missing)"
     fi
     write_confs "$stage"
-    prune_backups
-    say "libraries replaced. Backup: $bak"
+    say "libraries replaced"
     if [ $restart -eq 1 ]; then
         cmd_restart
     else
@@ -463,16 +431,6 @@ DESTDIR=/out/stage cmake --install /work/pkg >/dev/null
     [ -f "$out/stage/usr/bin/pinshuo-ui" ] || die "build output has no pinshuo-ui"
 }
 
-latest_ui_backup() { ls "$UI_DIR"/pinshuo-ui.bak-2* 2>/dev/null | sort | tail -1 || true; }
-
-prune_ui_backups() {
-    local old
-    # shellcheck disable=SC2012
-    for old in $(ls "$UI_DIR"/pinshuo-ui.bak-2* 2>/dev/null | sort | head -n -"$UI_KEEP_BACKUPS"); do
-        rm -f "$old"
-    done
-}
-
 install_ui_binary() { # install_ui_binary <source file>: writes .new then renames, so running processes are not affected
     cp "$1" "$UI_BIN.new"
     chmod 755 "$UI_BIN.new"
@@ -506,23 +464,15 @@ cmd_install_ui() {
         fi
         return 0
     fi
-    local bak=""
-    if [ -f "$UI_BIN" ]; then
-        bak=$UI_BIN.bak-$(date +%Y%m%d-%H%M%S)
-        step "back up the current binary to $bak"
-        cp -p "$UI_BIN" "$bak"
-    fi
     step "replace $UI_BIN"
     install_ui_binary "$new"
     # Dependency check: Qt and other libraries must resolve.
     if ldd "$UI_BIN" 2>/dev/null | grep -q 'not found'; then
         warn "missing dependency libraries: $(ldd "$UI_BIN" | grep 'not found' | awk '{print $1}' | tr '\n' ' ')"
-        [ -n "$bak" ] && install_ui_binary "$bak"
-        die "install failed, rolled back. Install missing libraries with dnf (see the pinshuo-ui RPM dependencies: rpm -qpR)"
+        die "install failed, the new binary is in place but cannot load. Install missing libraries with dnf (see the pinshuo-ui RPM dependencies: rpm -qpR)"
     fi
-    prune_ui_backups
     ensure_ui_env
-    say "binary replaced. Backup: ${bak:-none (first install)}"
+    say "binary replaced"
     if [ $restart -eq 1 ]; then
         cmd_restart_ui
     else
@@ -530,15 +480,7 @@ cmd_install_ui() {
     fi
 }
 
-cmd_rollback_ui() {
-    local bak=${1:-$(latest_ui_backup)}
-    [ -n "$bak" ] && [ -f "$bak" ] || die "no usable backup"
-    step "restore from $bak"
-    install_ui_binary "$bak"
-    cmd_restart_ui
-}
-
-# ---------------------------------------------------------------- status / rollback
+# ---------------------------------------------------------------- status
 
 cmd_status() {
     local pid l
@@ -562,7 +504,6 @@ cmd_status() {
     if is_wayland_kde; then
         launcher_ok && say "fcitx5-wayland-launcher: running" || say "fcitx5-wayland-launcher: not running (no text can be typed into Wayland applications)"
     fi
-    say "backups: $(ls -d "$LOCAL_DIR"/bak-* 2>/dev/null | wc -l), latest automatic backup: $(latest_backup)"
     say "UI helper process: $UI_BIN $(sha_of "$UI_BIN" | cut -c1-12)"
     say "  systemd user environment PINSHUO_UI_BIN: $(systemctl --user show-environment 2>/dev/null | sed -n 's/^PINSHUO_UI_BIN=//p' | grep . || echo none)"
     local up
@@ -571,25 +512,14 @@ cmd_status() {
             "$([ "$(ui_exe_sha "$up")" = "$(sha_of "$UI_BIN")" ] && echo '(this local binary)' || echo '(NOT this local binary!)')"
     done
     [ -n "$(ui_pids)" ] || say "  not running (fcitx5 starts it on demand)"
-    say "  latest automatic backup: $(latest_ui_backup || true)"
-}
-
-cmd_rollback() {
-    local bak=${1:-$(latest_backup)}
-    [ -n "$bak" ] && [ -d "$bak" ] || die "no usable backup"
-    step "restore from $bak"
-    restore_from "$bak"
-    cmd_restart
 }
 
 case ${1:-} in
 install) shift; cmd_install "$@" ;;
 restart) cmd_restart ;;
 status) cmd_status ;;
-rollback) shift; cmd_rollback "$@" ;;
 install-ui) shift; cmd_install_ui "$@" ;;
 restart-ui) cmd_restart_ui ;;
-rollback-ui) shift; cmd_rollback_ui "$@" ;;
 -h | --help | help | '') sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
 *) echo "unknown subcommand $1 (see --help)" >&2; exit 2 ;;
 esac
