@@ -1,6 +1,6 @@
 //! The slow step before a final voice text is pushed (decision 0066, plan step 1).
 //!
-//! Voice post-processing by rules (ADR 0060) is cheap and runs with the session lock held. A model (translation, ADR 0066; selection actions, ADR 0065) is not: it takes a second or more.
+//! Voice post-processing by rules (ADR 0060) is cheap and runs with the session lock held. A model (translation, ADR 0066) is not: it takes a second or more.
 //! Waiting for it under the lock would stop the session from handling keys, cancels and focus changes. So a [`VoiceFinalizer`], when the Gateway has one, runs in three steps:
 //!
 //! 1. Under the lock: take the text, run the rules, mark the segment as emitting, release the lock.

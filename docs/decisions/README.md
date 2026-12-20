@@ -66,5 +66,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0062](0062-commit-ledger-and-undo.md) | Commit ledger and undo: a per-context ledger in the frontend core, insert-only first, deletion on fcitx5 only and off by default (Proposed) |
 | [0063](0063-double-pinyin-path.md) | Double pinyin as its own input path and provider kind (Proposed) |
 | [0064](0064-utterance-lifecycle-and-hooks.md) | Utterance lifecycle and hooks: one named lifecycle per voice input, inline hooks that change the text, tap hooks that only watch (Accepted) |
-| [0065](0065-selection-actions.md) | Selection actions: selecting text offers a small button group at the selection, a toolbar switch turns it on, and a click starts a lifecycle shaped like the voice one (Proposed) |
 | [0066](0066-voice-translation.md) | Voice translation: the `LlmHook` translation flow at `Finalizing`, direction chosen on the toolbar, a local CPU model (Hy-MT3-1.8B) in its own container behind a general completion contract, off by default (Proposed) |

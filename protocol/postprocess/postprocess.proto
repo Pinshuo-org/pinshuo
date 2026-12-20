@@ -1,4 +1,4 @@
-// Postprocess protocol v1: the general completion contract between the Gateway and a model container (decision 0066 item 3; the contract ADR 0060 item 5 named; ADR 0065 uses it too).
+// Postprocess protocol v1: the general completion contract between the Gateway and a model container (decision 0066 item 3; the contract ADR 0060 item 5 named).
 //
 // Design points
 // - One call, `Complete`: an instruction, a text, a deadline. The answer is a text, a status and the time it took. Nothing about the use is in the contract: translation, a rewrite and a selection action

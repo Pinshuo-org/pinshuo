@@ -1,6 +1,6 @@
 # Postprocess protocol (`pinshuo.postprocess.v1`)
 
-The general completion contract between the Gateway and a model container: one call, `Complete(instruction, text, deadline_ms)`, answered with a text, a status and the time it took. The contract body is `postprocess.proto`; the decision is `docs/decisions/0066-voice-translation.md` (item 3). The first user is voice translation; selection actions (`docs/decisions/0065-selection-actions.md`) are the second.
+The general completion contract between the Gateway and a model container: one call, `Complete(instruction, text, deadline_ms)`, answered with a text, a status and the time it took. The contract body is `postprocess.proto`; the decision is `docs/decisions/0066-voice-translation.md` (item 3). The first user is voice translation.
 
 ## Key points
 
