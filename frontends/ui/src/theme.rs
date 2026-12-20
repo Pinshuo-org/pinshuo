@@ -243,6 +243,39 @@ pub fn card_theme_swatches(system: &System) -> serde_json::Value {
     serde_json::Value::Array(out)
 }
 
+fn rgb_of_hex(s: &str) -> Rgb {
+    let v = |i: usize| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0) as f64;
+    (v(1), v(3), v(5))
+}
+
+/// The settings panel's colors, derived from a computed theme so the panel follows the same theme and light/dark choice as the candidate card and the toolbar.
+/// The card's surface is the panel's page; the other neutral layers are the surface nudged toward the text color, so they work in light and dark alike.
+/// `ink` is also the fill of a selected chip or an "on" switch, so `onInk` (text on that fill) and `inkMute` (quiet text on it) are given too.
+/// Contrast: `ink` ≥ 7 on every layer it sits on, `mute` ≥ 4.5 on the darkest/lightest layer (`well`), `inkMute` ≥ 4.5 on `ink`, `faint` (borders and the knob of an off switch) ≥ 3 on `card`.
+pub fn panel_palette(t: &Theme) -> serde_json::Value {
+    let surface = rgb_of_hex(&t.surface);
+    let text = rgb_of_hex(&t.text);
+    let dark = t.dark;
+    let side = mix(surface, text, 0.05);
+    let well = mix(surface, text, 0.09);
+    let card = if dark { mix(surface, WHITE, 0.07) } else { mix(surface, WHITE, 0.65) };
+    let ink = ensure(text, well, 7.1);
+    let mute = ensure(mix(ink, surface, 0.45), well, 4.6);
+    let on_ink = ensure(surface, ink, 7.1);
+    let ink_mute = ensure(mix(surface, ink, 0.2), ink, 4.6);
+    let faint = ensure(mix(surface, ink, 0.55), card, 3.1);
+    let good = ensure((110.0, 224.0, 160.0), card, 3.1);
+    let bad = ensure((179.0, 56.0, 44.0), well, 4.6);
+    json!({
+        "dark": dark,
+        "paper": hex(surface), "side": hex(side), "well": hex(well), "card": hex(card),
+        "line": hex(mix(surface, ink, 0.16)), "hover": hex(mix(surface, ink, 0.11)),
+        "ink": hex(ink), "mute": hex(mute), "onInk": hex(on_ink), "inkMute": hex(ink_mute), "faint": hex(faint),
+        "good": hex(good), "bad": hex(bad), "live": "#ff6a55",
+        "accent": t.accent, "onAccent": t.on_accent,
+    })
+}
+
 impl Theme {
     pub fn to_json(&self) -> String {
         json!({
@@ -391,6 +424,14 @@ impl Loader {
         }
         self.last = Some(json.clone());
         Some(json)
+    }
+
+    /// The settings panel's own colors (JSON, see `panel_palette`) for the given theme id and light/dark word (`auto`, `light`, `dark`).
+    /// The panel passes what its own settings say instead of the loader reading the files, because snapshot mode keeps its settings in a different folder than the process's; the system colors and Appearance are the loader's.
+    pub fn panel_palette(&mut self, theme_id: &str, scheme_word: &str) -> String {
+        self.current(); // read the system colors in first
+        let o = Overrides { card_theme: card_theme(theme_id), card_scheme: scheme_index(scheme_word).unwrap_or(0), ..self.overrides.clone() };
+        panel_palette(&compute(&self.system, &o)).to_string()
     }
 
     /// Theme swatches for the settings panel (see `card_theme_swatches`); colors are computed from the current system colors.
@@ -583,6 +624,48 @@ mod tests {
                 assert!(item["dark"].get(key).is_some() && item["light"].get(key).is_some(), "missing {key}");
             }
         }
+    }
+
+    #[test]
+    fn panel_palette_keeps_every_text_role_readable_on_its_layers_in_all_themes_and_both_variants() {
+        let mut combos: Vec<(Option<&'static CardTheme>, i32)> = Vec::new();
+        for scheme in [1, 2] {
+            combos.push((None, scheme));
+            for t in &CARD_THEMES {
+                combos.push((Some(t), scheme));
+            }
+        }
+        for (theme, scheme) in combos {
+            let name = theme.map_or("system", |t| t.id);
+            let t = compute(&System::default(), &Overrides { card_theme: theme, card_scheme: scheme, ..Overrides::default() });
+            let p = panel_palette(&t);
+            let c = |k: &str| parse_hex(p[k].as_str().unwrap());
+            assert_eq!(p["dark"].as_bool(), Some(scheme == 2), "{name}/{scheme}: the palette is in the variant that was asked for");
+            assert_eq!(p["paper"], t.surface, "{name}: the page is the same surface the card is drawn on");
+            for layer in ["paper", "side", "well", "card", "hover"] {
+                assert!(contrast(c("ink"), c(layer)) >= 6.9, "{name}/{scheme}: ink on {layer} is {}", contrast(c("ink"), c(layer)));
+                assert!(contrast(c("mute"), c(layer)) >= 4.4, "{name}/{scheme}: mute on {layer} is {}", contrast(c("mute"), c(layer)));
+                assert!(contrast(c("bad"), c(layer)) >= 4.4, "{name}/{scheme}: bad on {layer} is {}", contrast(c("bad"), c(layer)));
+            }
+            assert!(contrast(c("onInk"), c("ink")) >= 7.0, "{name}/{scheme}: text on an ink fill");
+            assert!(contrast(c("inkMute"), c("ink")) >= 4.5, "{name}/{scheme}: quiet text on an ink fill");
+            assert!(contrast(c("faint"), c("card")) >= 3.0, "{name}/{scheme}: borders and the off-switch knob");
+            assert!(contrast(c("good"), c("card")) >= 3.0, "{name}/{scheme}: status dot");
+            assert_ne!(p["paper"], p["side"], "{name}/{scheme}: the layers are told apart");
+        }
+    }
+
+    #[test]
+    fn loader_panel_palette_follows_the_ids_it_is_given_and_garbage_follows_the_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None };
+        let at = |l: &mut Loader, theme: &str, scheme: &str| serde_json::from_str::<serde_json::Value>(&l.panel_palette(theme, scheme)).unwrap();
+        let amber = at(&mut loader, "amber", "light");
+        assert_eq!((amber["dark"].as_bool(), amber["accent"].as_str()), (Some(false), Some(hex(CARD_THEMES[2].light.accent).as_str())));
+        assert_eq!(at(&mut loader, "amber", "dark")["dark"], true);
+        assert_ne!(at(&mut loader, "moss", "dark")["paper"], at(&mut loader, "rouge", "dark")["paper"]);
+        let system = at(&mut loader, "system", "auto");
+        assert_eq!(at(&mut loader, "garbage", "nope"), system, "an unknown theme and an unknown light/dark word follow the system");
     }
 
     fn parse_hex(s: &str) -> Rgb {

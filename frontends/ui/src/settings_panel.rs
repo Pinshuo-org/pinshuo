@@ -14,12 +14,11 @@
 //! | | Pinyin engines (one switch per backend with pinyin capability in the Gateway; at least one must stay on; changes take effect at the next composition, decision 0025) | `pinyin-engines` file or `PINSHUO_PINYIN_ENGINES`, same format as `speech-engines` |
 //! | | Input mode: in-place input (default) or panel input (pinyin is split into blocks automatically; characters are edited by clicking on the card, decision 0046) | `pinyin-input` file (`classic`/`panel`); the frontend rereads it before each composition, taking effect at the next input |
 //! | | Candidate window style: Pinshuo's own candidate card (default) or the system's candidate window | `candidate-ui` file (`custom`/`system`); the frontend rereads it before each card is sent, taking effect at the next keypress |
-//! | | Candidate card colors: theme (follow system, or one of the five themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, each with a light and dark pair, picked from swatches) and light/dark mode (follow system, light, dark) | `candidate-theme` and `candidate-scheme` files; the helper process reads them itself (`theme.rs`), rereading each time a card appears, taking effect at the next keypress |
 //! | `vocabulary` Vocabulary | Voice hotwords (tags; add, remove, batch add, filter), voice terms (a correct spelling plus several misrecognized spellings; delete a whole entry or one spelling at a time), vocabulary folder (read-only) | `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory (`PINSHUO_VOCABULARY_DIR` or `$XDG_DATA_HOME/pinshuo/vocabulary`, same as the Gateway and command line); read/write rules are in `pinshuo-config`, the panel's own tidying is in `vocabulary_panel.rs`; does not connect to the Gateway, which rereads on modification time, taking effect at the next voice input (decision 0043) |
 //! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
 //! | `toolbar` Floating toolbar | Show the floating toolbar | `toolbar` file; the toolbar is notified at once on change (`toolbar::set_enabled`) |
-//! | `shortcuts` Shortcuts | The "hold to talk" key can be chosen from a set of keys (`VOICE_KEY_CHOICES`); Esc, the multi-engine choice card's keys, the pinyin keys, the toolbar and the settings window's own keys are read-only | The hold-to-talk key is written to the `voice-key` file (the frontend rereads it at most one second after each keypress, so no restart is needed); environment variables take precedence; the rest are not stored |
-//! | `general` General | Read-only: config folder, environment variable overrides currently in effect | Not stored |
+//! | `shortcuts` Shortcuts | The "hold to talk" key can be chosen from a set of keys (`VOICE_KEY_CHOICES`) here (`sc_voice_key_ref`) and on the lifecycle page, stage Captured (`sc_voice_key`): the same editable row over the same file, so a change on either page shows on both; Esc, the multi-engine choice card's keys, the pinyin keys, the toolbar and the settings window's own keys are read-only | The hold-to-talk key is written to the `voice-key` file (the frontend rereads it at most one second after each keypress, so no restart is needed); environment variables take precedence; the rest are not stored |
+//! | `general` General | Colors: theme (follow system, or one of the five themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, each with a light and dark pair, picked from swatches) and light/dark mode (follow system, light, dark); used by the candidate card, the floating toolbar and this panel. Read-only: config folder, environment variable overrides currently in effect | `candidate-theme` and `candidate-scheme` files; the helper process reads them itself (`theme.rs`), rereading each time a card appears, taking effect at the next keypress; this panel recolors at once (`SettingsBridge.panelTheme`, `theme::panel_palette`) |
 //!
 //! Speech engine switches (the `speech-engines` file or `PINSHUO_SPEECH_ENGINES`) follow Pinshuo's convention: with no preference, the Gateway uses all the engines it is configured with,
 //! turning some off leaves only the rest, and at least one must stay on; an engine not listed in the Gateway's `speech_engines` will not appear even if turned on.
@@ -84,6 +83,7 @@ pub mod qobject {
         #[qproperty(QString, screens_json, cxx_name = "screensJson")]
         #[qproperty(QString, screen_order_json, cxx_name = "screenOrderJson")]
         #[qproperty(QString, hooks_json, cxx_name = "hooksJson")]
+        #[qproperty(QString, panel_theme, cxx_name = "panelTheme")]
         #[qproperty(QString, notice)]
         #[qproperty(bool, failed)]
         #[qproperty(i32, applied_count, cxx_name = "appliedCount")]
@@ -360,7 +360,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在下面换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
+            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「生命周期 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
             ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下，放弃这一次，什么也不输入。"),
         ],
     ),
@@ -556,8 +556,8 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "配色主题",
         Control::Themes,
         "",
-        "五套主题，每套都有深色和浅色两个版本，成对出现：换明暗不换主题。默认跟随系统配色。只对拼说自己的候选卡片有效。下一次按键生效。",
-        "拼音 候选 候选窗 候选卡片 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 深色 浅色 theme color palette skin dark light",
+        "五套主题，每套都有深色和浅色两个版本，成对出现：换明暗不换主题。默认跟随系统配色。拼说自己的候选卡片、悬浮工具栏和这个设置面板都用它：设置面板马上换，候选卡片和工具栏下一次按键生效。",
+        "通用 外观 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 深色 浅色 设置面板 候选 候选窗 候选卡片 工具栏 拼音 theme color palette skin dark light settings panel toolbar candidate card",
     );
     card_theme.choices = std::iter::once((theme::THEME_SYSTEM.to_owned(), "跟随系统".to_owned())).chain(theme::CARD_THEMES.iter().map(|t| (t.id.to_owned(), t.name.to_owned()))).collect();
     let mut card_scheme = entry(
@@ -565,8 +565,8 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "明暗",
         Control::Choice,
         "",
-        "选了深色或浅色就固定用它，不管系统；跟随系统时，系统是深色用深色版，是浅色用浅色版。下一次按键生效。",
-        "拼音 候选 候选窗 候选卡片 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 dark light auto scheme mode",
+        "选了深色或浅色就固定用它，不管系统；跟随系统时，系统是深色用深色版，是浅色用浅色版。设置面板马上换，候选卡片和工具栏下一次按键生效。",
+        "通用 外观 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 设置面板 候选 候选卡片 工具栏 拼音 dark light auto scheme mode",
     );
     card_scheme.choices = choices(&CARD_SCHEME_CHOICES);
 
@@ -579,21 +579,33 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "工具栏 悬浮 待机 拖动 toolbar floating",
     );
 
+    // "Hold to talk" is listed in two places, the shortcuts page (`sc_voice_key_ref`) and lifecycle -> Captured (`sc_voice_key`). Both are the same editable row over the same
+    // `voice-key` file: either one changes the key, and the other follows at once. They need two keys only because a key identifies one row in the registry.
+    let voice_key_row = SHORTCUTS[0].1.iter().find(|r| r.0 == "voice_key").expect("voice_key shortcut row");
+    let voice_key_entry = |key: &str| {
+        let mut e = entry(key, voice_key_row.2, Control::Shortcut, settings::VOICE_KEY_ENV, voice_key_row.3, &format!("快捷键 按键 {} 更换 修改 热键 语音 说话 录音 shortcut hotkey voice record change rebind", voice_key_row.1));
+        e.choices = choices(&VOICE_KEY_CHOICES);
+        e
+    };
+
     let mut shortcut_groups = Vec::new();
     for (title, rows) in SHORTCUTS {
         let entries: Vec<Entry> = rows
             .iter()
-            .filter(|(key, ..)| *key != "voice_key")
-            .map(|(key, keys, label, desc)| entry(&format!("sc_{key}"), label, Control::Shortcut, "", desc, &format!("快捷键 按键 {keys} shortcut key")))
+            .map(|(key, keys, label, desc)| {
+                if *key == "voice_key" {
+                    voice_key_entry("sc_voice_key_ref")
+                } else {
+                    entry(&format!("sc_{key}"), label, Control::Shortcut, "", desc, &format!("快捷键 按键 {keys} shortcut key"))
+                }
+            })
             .collect();
         if !entries.is_empty() {
             shortcut_groups.push(group(title, entries));
         }
     }
 
-    let voice_key_row = SHORTCUTS[0].1.iter().find(|r| r.0 == "voice_key").expect("voice_key shortcut row");
-    let mut sc_voice_key = entry("sc_voice_key", voice_key_row.2, Control::Shortcut, settings::VOICE_KEY_ENV, voice_key_row.3, &format!("快捷键 按键 {} 更换 修改 热键 语音 说话 shortcut hotkey voice change rebind", voice_key_row.1));
-    sc_voice_key.choices = choices(&VOICE_KEY_CHOICES);
+    let sc_voice_key = voice_key_entry("sc_voice_key");
 
     let hook_meta = |kind: &str, stage: &str, deadline: &str, egress: &str, text_kept: bool, resource: &str| {
         json!({ "hook": true, "kind": kind, "stage": stage, "deadline": deadline, "egress": egress, "textKept": text_kept, "resource": resource })
@@ -826,9 +838,9 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         Page {
             id: "pinyin",
             title: "拼音输入",
-            summary: "用哪几路拼音引擎，打拼音时候选窗怎么显示、用什么配色。".into(),
+            summary: "用哪几路拼音引擎，打拼音时怎么输入、候选窗怎么显示。配色在「通用」里。".into(),
             lifecycle: Value::Null,
-            groups: vec![profile_group, pinyin_group, group("输入方式", vec![pinyin_input]), group("候选窗", vec![candidate_ui]), group("候选卡片配色", vec![card_theme, card_scheme])],
+            groups: vec![profile_group, pinyin_group, group("输入方式", vec![pinyin_input]), group("候选窗", vec![candidate_ui])],
         },
         Page {
             id: "maintenance",
@@ -838,13 +850,13 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             groups: vec![group("定时重启", vec![restart_times, restart_engines])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), lifecycle: Value::Null, groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的只读按键速查；“按住说话”的键在「生命周期 · 采集」里更换。".into(), lifecycle: Value::Null, groups: shortcut_groups },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。录音的“按住说话”键可以在这里更换，在「生命周期 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",
             summary: "不属于某一项功能的设置和信息。".into(),
             lifecycle: Value::Null,
-            groups: vec![group("文件", vec![config_dir]), group("环境变量", vec![overrides])],
+            groups: vec![group("配色", vec![card_theme, card_scheme]), group("文件", vec![config_dir]), group("环境变量", vec![overrides])],
         },
     ]
 }
@@ -1248,7 +1260,7 @@ impl Model {
                 let on = list.map_or(true, |list| list.iter().any(|x| x == id));
                 ((if on { "on" } else { "off" }).to_owned(), from_env)
             }
-            "sc_voice_key" => settings::voice_key(self.env_var(settings::VOICE_KEY_ENV), base),
+            "sc_voice_key" | "sc_voice_key_ref" => settings::voice_key(self.env_var(settings::VOICE_KEY_ENV), base),
             "config_dir" => (base.map(display_path).unwrap_or_else(|| "（没有配置文件夹）".into()), false),
             "vocab_dir" => (self.vocabulary.as_deref().map(display_path).unwrap_or_else(|| VOCAB_DIR_MISSING.into()), env_set),
             key @ (vocabulary_panel::HOTWORDS | vocabulary_panel::TERMS) => {
@@ -1342,6 +1354,13 @@ impl Model {
 
     pub fn values_json(&self) -> Value {
         json!(self.values)
+    }
+
+    /// The panel's own colors (JSON, `theme::panel_palette`): the theme and light/dark word this panel is showing, so the panel changes color as soon as the choice is made.
+    pub fn panel_theme_json(&self) -> String {
+        let word = |key: &str, default: &'static str| self.value(key).unwrap_or(default).to_owned();
+        let (id, scheme) = (word("candidate_theme", theme::THEME_SYSTEM), word("candidate_scheme", "auto"));
+        theme::with_loader(|l| l.panel_palette(&id, &scheme))
     }
 
     pub fn overrides_json(&self) -> Value {
@@ -1621,7 +1640,7 @@ impl Model {
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
             "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
-            "sc_voice_key" => {
+            "sc_voice_key" | "sc_voice_key_ref" => {
                 let result = self.write_file(settings::VOICE_KEY_FILE, &format!("{value}\n"));
                 if result.is_ok() {
                     // The frontend rereads this key at most one second after each keypress, so the message must say when it takes effect.
@@ -1643,6 +1662,14 @@ impl Model {
                 if !self.overrides.contains_key(key) {
                     // For items overridden by an environment variable, the effective value is still the variable's.
                     self.values.insert(key.to_owned(), value.to_owned());
+                    // The same key is listed on the shortcuts page and on lifecycle -> Captured; keep the other copy in step without waiting for a reload.
+                    if let Some(other) = match key {
+                        "sc_voice_key" => Some("sc_voice_key_ref"),
+                        "sc_voice_key_ref" => Some("sc_voice_key"),
+                        _ => None,
+                    } {
+                        self.values.insert(other.into(), value.to_owned());
+                    }
                 }
                 let mut all = vec![Effect::Applied];
                 all.extend(effects);
@@ -1737,6 +1764,7 @@ pub struct SettingsBridgeRust {
     screens_json: QString,
     screen_order_json: QString,
     hooks_json: QString,
+    panel_theme: QString,
     notice: QString,
     failed: bool,
     applied_count: i32,
@@ -1796,6 +1824,7 @@ impl Default for SettingsBridgeRust {
             screens_json: q(model.screens_json()),
             screen_order_json: q(model.screen_order_json()),
             hooks_json: q(model.hooks_status_json()),
+            panel_theme: QString::from(model.panel_theme_json().as_str()),
             notice: QString::default(),
             failed: false,
             applied_count: 0,
@@ -1831,15 +1860,16 @@ impl qobject::SettingsBridge {
     /// Passes the model's state to QML.
     fn publish(mut self: Pin<&mut Self>) {
         let q = |v: Value| QString::from(v.to_string().as_str());
-        let (values, overrides, screens, order, hooks, notice, failed) = {
+        let (values, overrides, screens, order, hooks, panel_theme, notice, failed) = {
             let m = &self.rust().model;
-            (q(m.values_json()), q(m.overrides_json()), q(m.screens_json()), q(m.screen_order_json()), q(m.hooks_status_json()), QString::from(m.notice()), m.failed())
+            (q(m.values_json()), q(m.overrides_json()), q(m.screens_json()), q(m.screen_order_json()), q(m.hooks_status_json()), QString::from(m.panel_theme_json().as_str()), QString::from(m.notice()), m.failed())
         };
         self.as_mut().set_values_json(values);
         self.as_mut().set_overrides_json(overrides);
         self.as_mut().set_screens_json(screens);
         self.as_mut().set_screen_order_json(order);
         self.as_mut().set_hooks_json(hooks);
+        self.as_mut().set_panel_theme(panel_theme);
         self.as_mut().set_notice(notice);
         self.as_mut().set_failed(failed);
     }
@@ -2126,8 +2156,8 @@ mod tests {
                 Control::Choice => assert!(e.choices.len() >= 2, "{}: a segmented choice needs at least two items", e.key),
                 Control::Themes => assert_eq!(e.choices.len(), 6, "{}: follow-system plus five themes", e.key),
                 Control::Profiles => assert_eq!(e.choices.len(), profiles::PROFILES.len(), "{}: one item per built-in profile", e.key),
-                // Only the "hold to talk" shortcut row has options (for changing the key).
-                Control::Shortcut if e.key == "sc_voice_key" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
+                // Only the "hold to talk" shortcut row has options (for changing the key); it is listed on two pages under two keys.
+                Control::Shortcut if e.key == "sc_voice_key" || e.key == "sc_voice_key_ref" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
             }
             assert!(matches!(e.preview, "" | "voice-size" | "voice-position"));
@@ -2697,16 +2727,34 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_takes_its_colors_from_the_theme_and_scheme_it_is_showing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let palette = |m: &Model| serde_json::from_str::<Value>(&m.panel_theme_json()).unwrap();
+        let system = palette(&m);
+        assert_eq!(m.set_value("candidate_scheme", "light"), vec![Effect::Applied]);
+        assert_eq!(m.set_value("candidate_theme", "amber"), vec![Effect::Applied]);
+        let amber = palette(&m);
+        assert_eq!((amber["dark"].as_bool(), amber["paper"].as_str()), (Some(false), Some("#faf3e6")), "the amber light surface, no restart and no second read of the files");
+        assert_eq!(m.set_value("candidate_scheme", "dark"), vec![Effect::Applied]);
+        assert_eq!((palette(&m)["dark"].as_bool(), palette(&m)["paper"].as_str()), (Some(true), Some("#2a2319")));
+        assert_ne!(palette(&m), system);
+        assert_eq!(m.set_value("candidate_theme", "system"), vec![Effect::Applied]);
+        assert_eq!(palette(&m)["dark"], true, "dark is still chosen with system colors");
+    }
+
+    #[test]
     fn theme_entry_carries_swatches_for_every_theme_in_the_json() {
         let v = pages_json();
-        let groups = v[1]["groups"].as_array().unwrap();
-        let group = groups.iter().find(|g| g["title"] == "候选卡片配色").expect("pinyin page has the color group");
+        let page = |id: &str| v.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("page {id}"));
+        let group = page("general")["groups"].as_array().unwrap().iter().find(|g| g["title"] == "配色").expect("the general page has the color group");
+        assert!(page("pinyin")["groups"].as_array().unwrap().iter().all(|g| g["entries"].as_array().unwrap().iter().all(|e| e["control"] != "themes")), "the theme is no longer on the pinyin page");
         let e = &group["entries"][0];
         assert_eq!((e["key"].as_str(), e["control"].as_str()), (Some("candidate_theme"), Some("themes")));
         let sw = e["swatches"].as_array().unwrap();
         assert_eq!(sw.len(), 6);
         assert_eq!(sw.iter().map(|x| x["value"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "dai", "indigo", "amber", "rouge", "moss"]);
-        let other = groups.iter().find(|g| g["title"] == "候选窗").expect("pinyin page has the candidate window group");
+        let other = page("pinyin")["groups"].as_array().unwrap().iter().find(|g| g["title"] == "候选窗").expect("pinyin page has the candidate window group");
         assert!(other["entries"][0]["swatches"].is_null(), "other items have no swatches");
         assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
     }
@@ -2768,6 +2816,23 @@ mod tests {
         // Other keys written by hand in the file: shown as-is, replaced when an item is chosen.
         std::fs::write(dir.path().join("voice-key"), "F14\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("sc_voice_key"), Some("F14"));
+        // The shortcuts page lists the same row and edits the same file: a change on either page shows on both, and it can be made from either.
+        assert_eq!(m.set_value("sc_voice_key", "Control_R"), vec![Effect::Applied]);
+        assert_eq!((m.value("sc_voice_key"), m.value("sc_voice_key_ref")), (Some("Control_R"), Some("Control_R")));
+        assert_eq!(m.set_value("sc_voice_key_ref", "Pause"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"), "the same file the frontend reads");
+        assert_eq!((m.value("sc_voice_key"), m.value("sc_voice_key_ref")), (Some("Pause"), Some("Pause")));
+        assert_eq!(m.notice(), "已保存，下一次按键就生效");
+        assert!(m.set_value("sc_voice_key_ref", "Esc").is_empty(), "a key outside the list is refused here as well");
+        assert_eq!(file(dir.path(), "voice-key").as_deref(), Some("Pause\n"));
+        let again = model_in(dir.path(), &[]);
+        assert_eq!((again.value("sc_voice_key"), again.value("sc_voice_key_ref")), (Some("Pause"), Some("Pause")), "reopening shows it on both pages");
+        // With the environment variable set, both rows show it, both are marked, and a choice on either is stored but does not change what is in effect.
+        let mut env_m = model_in(dir.path(), &[("PINSHUO_VOICE_KEY", "F14")]);
+        assert_eq!((env_m.value("sc_voice_key"), env_m.value("sc_voice_key_ref")), (Some("F14"), Some("F14")));
+        assert!(env_m.is_overridden("sc_voice_key") && env_m.is_overridden("sc_voice_key_ref"));
+        assert_eq!(env_m.set_value("sc_voice_key_ref", "Menu"), vec![Effect::Applied]);
+        assert_eq!((env_m.value("sc_voice_key"), env_m.value("sc_voice_key_ref")), (Some("F14"), Some("F14")));
         // Other shortcuts are read-only.
         assert!(m.set_value("sc_voice_cancel", "Esc").is_empty());
     }
@@ -3203,9 +3268,10 @@ mod tests {
         assert_eq!(m.value("sc_choice_digit"), Some("1–9"));
         assert_eq!(m.value("sc_pinyin_digit"), Some("1–5"), "pinyin word choice is 1 to 5 (page size 5)");
         assert_eq!(m.value("sc_settings_search"), Some("Ctrl+F / /"));
-        // Editable "hold to talk" moved to Lifecycle -> Captured; shortcuts page is read-only.
+        // The "hold to talk" key is listed here as an editable row (the same setting as Lifecycle -> Captured).
+        assert_eq!(m.value("sc_voice_key_ref"), Some("Alt_R"));
         let with_choices: Vec<&str> = page.groups.iter().flat_map(|g| &g.entries).filter(|e| !e.choices.is_empty()).map(|e| e.key.as_str()).collect();
-        assert!(with_choices.is_empty(), "shortcuts page is read-only now: {with_choices:?}");
+        assert_eq!(with_choices, ["sc_voice_key_ref"], "only the hold-to-talk key can be changed on the shortcuts page; the other rows are read-only");
     }
 
     #[cfg(unix)]
@@ -3468,10 +3534,23 @@ mod snapshot_tests {
         bytes[(y * w + x) * ch..(y * w + x + 1) * ch].to_vec()
     }
 
-    const INK: (u8, u8, u8) = (0x17, 0x19, 0x1d);
-    const PAPER: (u8, u8, u8) = (0xf2, 0xf0, 0xea);
-    const SIDE: (u8, u8, u8) = (0xe8, 0xe5, 0xdb);
-    const CARD: (u8, u8, u8) = (0xff, 0xfd, 0xf8);
+    /// The panel's colors for a theme and light/dark: the test measures pixels against what the theme system says, not against constants.
+    fn palette(theme_id: &str, scheme: i32) -> Value {
+        let o = theme::Overrides { card_theme: theme::card_theme(theme_id), card_scheme: scheme, ..theme::Overrides::default() };
+        theme::panel_palette(&theme::compute(&theme::System::default(), &o))
+    }
+
+    fn rgb(p: &Value, key: &str) -> (u8, u8, u8) {
+        let hex = p[key].as_str().unwrap();
+        let v = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+        (v(1), v(3), v(5))
+    }
+
+    /// The theme the snapshot configures (indigo, light); `INK` and the others are its panel colors.
+    const TEST_THEME: (&str, &str, i32) = ("indigo", "light", 1);
+    fn test_color(key: &str) -> (u8, u8, u8) {
+        rgb(&palette(TEST_THEME.0, TEST_THEME.2), key)
+    }
 
     fn state(dir: &Path, name: &str) -> Value {
         let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap_or_else(|e| panic!("no {name}.json: {e}"));
@@ -3498,6 +3577,9 @@ mod snapshot_tests {
         let cfg = out.join("config");
         std::fs::create_dir_all(&cfg).unwrap();
         // Engines: Doubao and Azure on, Xunfei etc. off; the file also has one unknown id configured in the Gateway (kept, but gets no switch)
+        for (name, text) in [("candidate-theme", format!("{}\n", TEST_THEME.0)), ("candidate-scheme", format!("{}\n", TEST_THEME.1))] {
+            std::fs::write(cfg.join(name), text).unwrap();
+        }
         for (name, text) in [("voice-position", "lower-middle\n"), ("voice-screen", "HDMI-A-1,ghost\n"), ("voice-sound-style", "bell\n"), ("voice-sound-volume", "high\n"), ("voice-sound-done", "off\n"), ("speech-engines", "doubao,azure,ghost\n")] {
             std::fs::write(cfg.join(name), text).unwrap();
         }
@@ -3535,13 +3617,13 @@ mod snapshot_tests {
             .stderr(log)
             .spawn()
             .expect("cannot start pinshuo-ui");
-        let deadline = Instant::now() + Duration::from_secs(180);
+        let deadline = Instant::now() + Duration::from_secs(300);
         let done = out.join("done");
         while !done.exists() {
             if let Some(status) = child.try_wait().unwrap() {
                 panic!("helper process exited early ({status}): {}", std::fs::read_to_string(out.join("stderr.log")).unwrap_or_default());
             }
-            assert!(Instant::now() < deadline, "snapshot did not finish within 180 seconds: {:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
+            assert!(Instant::now() < deadline, "snapshot did not finish within 300 seconds: {:?}", std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = child.kill();
@@ -3583,8 +3665,8 @@ mod snapshot_tests {
             assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}: image size equals the window size");
             assert!(w >= 780 && h >= 620, "{name}:{w}x{h}");
             // The left is the sidebar color; the blank area outside the card on the right is the page background, not a blank or all-black image.
-            assert!(near(&pixel(&png, 4, 4), SIDE), "{name}: sidebar background {:?}", pixel(&png, 4, 4));
-            assert!(near(&pixel(&png, w - 16, 4), PAPER), "{name}: page background (the space right of the card) {:?}", pixel(&png, w - 16, 4));
+            assert!(near(&pixel(&png, 4, 4), test_color("side")), "{name}: sidebar background {:?}", pixel(&png, 4, 4));
+            assert!(near(&pixel(&png, w - 16, 4), test_color("paper")), "{name}: page background (the space right of the card) {:?}", pixel(&png, w - 16, 4));
             let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
             assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
         }
@@ -3616,11 +3698,11 @@ mod snapshot_tests {
         assert_eq!(first["screenOrder"][1]["connected"], false, "unconnected items are kept and can be removed");
         assert!(first["contentHeight"].as_f64().unwrap() > first["viewHeight"].as_f64().unwrap(), "the lifecycle overview is taller than the window; it scrolls");
         // The selected page is an ink-colored block in the sidebar; while searching no page is selected.
-        let ink_selected = count(&out.join("settings.png"), INK, 188);
-        let ink_searching = count(&out.join("settings-search.png"), INK, 188);
+        let ink_selected = count(&out.join("settings.png"), test_color("ink"), 188);
+        let ink_searching = count(&out.join("settings-search.png"), test_color("ink"), 188);
         assert!(ink_selected > ink_searching + 4000, "sidebar ink pixels: selected {ink_selected}, searching {ink_searching}");
         // The page has cards (white background).
-        assert!(count(&out.join("settings.png"), CARD, 100_000) > 20_000, "card background");
+        assert!(count(&out.join("settings.png"), test_color("card"), 100_000) > 20_000, "card background");
 
         // Stage filtering: each stage shows only its own groups.
         let captured = state(&out, "settings-lifecycle-captured");
@@ -3637,7 +3719,11 @@ mod snapshot_tests {
 
         // Pinyin page: profiles are at the top; with no preference it is "custom"; the balanced profile missing QQ拼音 can still be chosen, and the file holds the profile's whole list.
         let pinyin = state(&out, "settings-pinyin-full");
-        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "输入方式", "候选窗", "候选卡片配色"]);
+        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "输入方式", "候选窗"], "the colors moved to the general page");
+        let general = state(&out, "settings-general");
+        assert_eq!(group_titles(&general), ["配色", "文件", "环境变量"]);
+        assert_eq!(&rows(&general)[..2], ["candidate_theme", "candidate_scheme"]);
+        assert_eq!((general["values"]["candidate_theme"].as_str(), general["values"]["candidate_scheme"].as_str()), (Some(TEST_THEME.0), Some(TEST_THEME.1)), "the panel shows what the files say");
         assert_eq!(rows(&pinyin)[0], "pinyin_profile");
         assert_eq!(pinyin["values"]["pinyin_profile"], "custom");
         assert!(pinyin["contentHeight"].as_f64().unwrap() <= pinyin["viewHeight"].as_f64().unwrap() + 1.0, "the whole pinyin page fits: {pinyin}");
@@ -3653,10 +3739,10 @@ mod snapshot_tests {
         assert_eq!(toolbar["values"]["toolbar"], "on");
         let shortcuts = state(&out, "settings-shortcuts-full");
         assert_eq!(group_titles(&shortcuts), ["语音输入", "多路识别的选择卡", "拼音输入", "悬浮工具栏", "设置窗口"]);
-        assert_eq!(rows(&shortcuts).len(), 16);
+        assert_eq!(rows(&shortcuts).len(), 17);
         assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "the whole shortcuts page fits: {shortcuts}");
         let general = state(&out, "settings-general");
-        assert_eq!(rows(&general), ["config_dir", "overrides"]);
+        assert_eq!(rows(&general), ["candidate_theme", "candidate_scheme", "config_dir", "overrides"]);
         assert_eq!(general["values"]["overrides"], "PINSHUO_VOICE_SIZE=medium");
         assert!(general["values"]["config_dir"].as_str().unwrap().replace('\\', "/").ends_with("/config"), "snapshot mode uses config in the snapshot directory: {}", general["values"]["config_dir"]);
 
@@ -3669,7 +3755,7 @@ mod snapshot_tests {
         let empty = state(&out, "settings-empty");
         assert!(empty["groups"].as_array().unwrap().is_empty());
         let empty_png = out.join("settings-empty.png");
-        let page_cards = count(&empty_png, CARD, 100_000) - count(&empty_png, CARD, 188); // the search box in the sidebar is also card-colored
+        let page_cards = count(&empty_png, test_color("card"), 100_000) - count(&empty_png, test_color("card"), 188); // the search box in the sidebar is also card-colored
         assert!(page_cards < 200, "no cards on the page when there are no results: {page_cards}");
 
         // Changes: timbre changed to 玻璃, clicked the third screen, size changed to 大 (overridden by the environment variable, so the effective value stays 中).
@@ -3705,8 +3791,8 @@ mod snapshot_tests {
         assert!(finalizing["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "snapshot mode uses vocabulary in the snapshot directory: {}", finalizing["values"]["vocab_dir"]);
         assert!(finalizing["overrides"].get("vocab_dir").is_none());
         // The page has visible content: cards and ink-colored "添加" (add) buttons (one per group, at least a few hundred pixels).
-        assert!(count(&out.join("settings-lifecycle-finalizing.png"), CARD, 100_000) > 20_000, "card background");
-        assert!(count(&out.join("settings-lifecycle-finalizing.png"), INK, 100_000) - count(&out.join("settings-lifecycle-finalizing.png"), INK, 188) > 1500, "the two add buttons are ink-colored");
+        assert!(count(&out.join("settings-lifecycle-finalizing.png"), test_color("card"), 100_000) > 20_000, "card background");
+        assert!(count(&out.join("settings-lifecycle-finalizing.png"), test_color("ink"), 100_000) - count(&out.join("settings-lifecycle-finalizing.png"), test_color("ink"), 188) > 1500, "the two add buttons are ink-colored");
 
         // Add and delete: they write the files in the vocabulary directory and other lines are kept as-is.
         let edited = state(&out, "settings-vocabulary-edited");
@@ -3747,5 +3833,82 @@ mod snapshot_tests {
         assert!(f(&scrolled["lists"]["hotwords"]["contentHeight"]) > f(&many["lists"]["hotwords"]["contentHeight"]) + 100.0, "after scrolling to the bottom, the next batch shows: {} → {}", many["lists"]["hotwords"], scrolled["lists"]["hotwords"]);
         assert!(f(&scrolled["lists"]["terms"]["contentY"]) > 100.0, "the term list scrolled to the middle: {}", scrolled["lists"]["terms"]);
         assert!((f(&scrolled["contentHeight"]) - f(&many["contentHeight"])).abs() < 60.0, "scrolling inside the lists does not change the page height: {} → {}", many["contentHeight"], scrolled["contentHeight"]);
+
+        // Responsive layout (the window is an ordinary resizable window; the page re-flows with its width). The old steps above ran at 780 wide:
+        // a 188-pixel sidebar and one column. These run at other widths and name their own size in the plan.
+        let lifecycle_full_780 = f(&full["contentHeight"]);
+        for name in ["settings-wide", "settings-wide-finalizing", "settings-wide-pinyin", "settings-mid", "settings-compact", "settings-compact-pinyin", "settings-compact-search"] {
+            let png = out.join(format!("{name}.png"));
+            let (w, h, ch, bytes) = decode(&png);
+            let st = state(&out, name);
+            assert_eq!((w as u64, h as u64), (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap()), "{name}: image size equals the window size");
+            assert!(near(&pixel(&png, 4, 4), test_color("side")), "{name}: sidebar or header background {:?}", pixel(&png, 4, 4));
+            let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
+            assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
+        }
+        // Wide (a maximised window): sidebar 220, the page column capped at 960 and centred, the groups in two columns, so the overview is much shorter.
+        let wide = state(&out, "settings-wide");
+        assert_eq!((wide["width"].as_u64(), wide["compact"].as_bool(), wide["columns"].as_u64()), (Some(1400), Some(false), Some(2)), "{wide}");
+        assert_eq!((f(&wide["sideWidth"]), f(&wide["pageWidth"])), (220.0, 960.0), "{wide}");
+        assert_eq!(group_titles(&wide), group_titles(&first), "the same groups, only laid out differently");
+        assert!(f(&wide["contentHeight"]) < lifecycle_full_780 * 0.8, "two columns make the overview shorter: {} against {lifecycle_full_780} at 780 wide", wide["contentHeight"]);
+        assert!(near(&pixel(&out.join("settings-wide.png"), 1400 - 16, 4), test_color("paper")), "the right edge of a wide window is page background");
+        assert_eq!(state(&out, "settings-wide-finalizing")["columns"], 2);
+        assert_eq!(state(&out, "settings-wide-pinyin")["columns"], 2);
+        assert_eq!(group_titles(&state(&out, "settings-wide-pinyin")), group_titles(&pinyin));
+        // Mid-size: the sidebar stays, one column of 700.
+        let mid = state(&out, "settings-mid");
+        assert_eq!((mid["compact"].as_bool(), mid["columns"].as_u64(), f(&mid["sideWidth"]), f(&mid["pageWidth"])), (Some(false), Some(1), 188.0, 700.0), "{mid}");
+        // Narrow: the sidebar becomes a header strip across the top (title, search and page chips), the page uses the full width, one column.
+        let compact = state(&out, "settings-compact");
+        assert_eq!((compact["compact"].as_bool(), compact["columns"].as_u64(), f(&compact["sideWidth"]), f(&compact["pageWidth"])), (Some(true), Some(1), 560.0, 520.0), "{compact}");
+        assert!(f(&compact["sideHeight"]) > 80.0 && f(&compact["sideHeight"]) < 200.0, "the header strip is a strip, not a column: {}", compact["sideHeight"]);
+        assert_eq!(group_titles(&compact), group_titles(&first), "narrow windows lose no group");
+        let compact_png = out.join("settings-compact.png");
+        assert!(near(&pixel(&compact_png, 560 - 12, 400), test_color("paper")), "the page under the header strip is page background at the edge");
+        assert!(near(&pixel(&compact_png, 560 - 12, 4), test_color("side")), "the header strip spans the whole width");
+        let compact_search = state(&out, "settings-compact-search");
+        assert_eq!((compact_search["searching"].as_bool(), compact_search["compact"].as_bool()), (Some(true), Some(true)));
+        assert!(rows(&compact_search).contains(&"screens".to_owned()), "search works the same in the header strip");
+
+        // The panel follows the theme system: after the theme is picked on the general page (moss, dark), every layer of the window is that theme's.
+        let themed = state(&out, "settings-themed");
+        assert_eq!(themed["page"], "general");
+        let themed_rows = rows(&themed);
+        assert!(themed_rows.contains(&"candidate_theme".to_owned()) && themed_rows.contains(&"candidate_scheme".to_owned()), "the theme and light/dark are on the general page: {themed_rows:?}");
+        let moss = palette("moss", 2);
+        let themed_png = out.join("settings-themed.png");
+        let (tw, _, _, _) = decode(&themed_png);
+        assert!(near(&pixel(&themed_png, 4, 4), rgb(&moss, "side")), "sidebar in the moss dark theme {:?}", pixel(&themed_png, 4, 4));
+        assert!(near(&pixel(&themed_png, tw - 16, 4), rgb(&moss, "paper")), "page background in the moss dark theme {:?}", pixel(&themed_png, tw - 16, 4));
+        assert!(count(&themed_png, rgb(&moss, "card"), 100_000) > 20_000, "raised surfaces in the moss dark theme");
+        assert_eq!(std::fs::read_to_string(cfg.join("candidate-theme")).unwrap(), "moss\n", "the pick was written for the card and the toolbar too");
+        assert_eq!(themed["clipped"], json!([]), "nothing is cut off in the themed window");
+
+        // The lifecycle page at the window size each kind of screen opens it at (`fitSize` of the usable area): the window fits the screen, the layout
+        // follows its width, and nothing is elided, painted past its box or pushed out of the window, so nobody has to drag the window bigger.
+        let screens: [(u64, u64); 8] = [(800, 600), (1024, 600), (1280, 720), (1366, 768), (1440, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
+        let stage_ids = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance"];
+        let mut checked = 0;
+        for (i, (sw, sh)) in screens.into_iter().enumerate() {
+            let stages: &[&str] = if i == 0 || i == 3 || i == 6 { &stage_ids } else { &stage_ids[..1] };
+            for stage in stages {
+                let name = format!("res-{sw}x{sh}-{stage}");
+                let png = out.join(format!("{name}.png"));
+                let (w, h, _, _) = decode(&png);
+                let st = state(&out, &name);
+                let (ww, wh) = (st["width"].as_u64().unwrap(), st["height"].as_u64().unwrap());
+                assert_eq!((w as u64, h as u64), (ww, wh), "{name}: image size equals the window size");
+                assert!(ww <= sw && wh + 48 <= sh, "{name}: the window ({ww}x{wh}) fits the screen ({sw}x{sh}, minus a 48 px panel)");
+                assert!(ww >= sw * 8 / 10 || ww == 1500, "{name}: the window uses most of the screen width: {ww} of {sw}");
+                assert_eq!(st["stage"], *stage, "{name}");
+                assert!(!st["groups"].as_array().unwrap().is_empty(), "{name}: the stage shows its groups");
+                assert_eq!(st["clipped"], json!([]), "{name}: something is cut off or sticks out of a {ww}x{wh} window");
+                let expect_columns = if ww >= 700 && (ww - if ww >= 1000 { 220 } else { 188 }) >= 900 && (ww - 220) as f64 - 64.0 >= 820.0 { 2 } else { 1 };
+                assert_eq!(st["columns"].as_u64(), Some(expect_columns), "{name}: columns at {ww} wide");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 3 * 8 + 5, "every resolution step was checked");
     }
 }

@@ -9,26 +9,49 @@ import pinshuo.ui
 //   - Snapshot mode (--settings-snapshot): the window shows itself, renders each page and one change in turn, and the PNGs and state are written to the snapshot directory.
 Window {
     id: win
-    width: 780
-    height: 620
-    minimumWidth: 640
-    minimumHeight: 440
+    // An ordinary top-level window: title bar with minimise, maximise and close, resizable on every edge. The flags are spelled out so a
+    // window manager that hides the buttons by default (some tiling setups) is still told that this window may be minimised and maximised.
+    flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+    width: 1180
+    height: 780
+    minimumWidth: 520
+    minimumHeight: 420
     visible: false
     color: win.paper
     title: "拼说设置"
 
-    // palette: the toolbar's ink and warm paper; side is the second neutral layer, card the raised surface
-    readonly property color paper: "#f2f0ea"
-    readonly property color side: "#e8e5db"
-    readonly property color well: "#e3e0d5"
-    readonly property color card: "#fffdf8"
-    readonly property color ink: "#17191d"
-    readonly property color mute: "#625f58"
-    readonly property color line: "#d9d5c9"
-    readonly property color hover: "#dedbd0"
-    readonly property color good: "#6ee0a0"
-    readonly property color bad: "#b3382c"
-    readonly property color live: "#ff6a55"
+    // ---- responsive layout: everything below reads only the window width, so resizing or maximising re-flows the page live ----
+    // compact: the page list moves from a left sidebar to a header strip above the page (narrow windows).
+    // The page column is capped (so lines stay readable on a maximised window) and, once it is wide enough, the groups flow into two columns.
+    readonly property bool compact: win.width < 700
+    readonly property real sideWidth: win.compact ? win.width : (win.width >= 1000 ? 220 : 188)
+    readonly property real paneWidth: win.compact ? win.width : win.width - win.sideWidth
+    readonly property real pageMargin: win.compact ? 20 : 32
+    readonly property real pageMax: win.paneWidth >= 900 ? 960 : (win.paneWidth >= 760 ? 700 : 620)
+    readonly property real pageWidth: Math.max(240, Math.min(win.pageMax, win.paneWidth - 2 * win.pageMargin))
+    readonly property int columns: win.pageWidth >= 820 ? 2 : 1
+    readonly property real columnGap: 20
+
+    // palette: comes from the theme system (theme.rs `panel_palette`), the same theme and light/dark choice the candidate card and the toolbar use,
+    // so it changes the moment the choice is made. paper is the page, side the second neutral layer, well the sunken one, card the raised surface;
+    // ink is also the fill of a selected chip or an "on" switch, so inkMute is quiet text on that fill and faint the outline and knob of an "off" switch.
+    // The fallbacks are the old warm paper, used only until the first palette arrives.
+    readonly property var pal: {
+        try { return JSON.parse(panel.panelTheme) } catch (e) { return ({}) }
+    }
+    readonly property color paper: pal.paper || "#f2f0ea"
+    readonly property color side: pal.side || "#e8e5db"
+    readonly property color well: pal.well || "#e3e0d5"
+    readonly property color card: pal.card || "#fffdf8"
+    readonly property color ink: pal.ink || "#17191d"
+    readonly property color mute: pal.mute || "#625f58"
+    readonly property color line: pal.line || "#d9d5c9"
+    readonly property color hover: pal.hover || "#dedbd0"
+    readonly property color inkMute: pal.inkMute || "#a9a79f"
+    readonly property color faint: pal.faint || "#7a776e"
+    readonly property color good: pal.good || "#6ee0a0"
+    readonly property color bad: pal.bad || "#b3382c"
+    readonly property color live: pal.live || "#ff6a55"
 
     SettingsBridge { id: panel }
 
@@ -258,7 +281,22 @@ Window {
             if (pages[i].id === id) { win.pageId = id; return; }
         if (pages.length > 0) win.pageId = pages[0].id;   // an unknown page opens the first
     }
-    function reveal() { search.text = ""; win.show(); win.raise(); win.requestActivate(); }
+    // The size the window opens at, for a screen whose usable area is aw x ah: most of the screen, so the page is laid out in full (the
+    // sidebar, and two columns from about 1150 px up) without the user dragging anything; capped, because the page column itself is capped.
+    function fitSize(aw, ah) {
+        return { w: Math.max(win.minimumWidth, Math.round(Math.min(1500, aw * 0.86))), h: Math.max(win.minimumHeight, Math.round(Math.min(1000, ah * 0.86))) };
+    }
+    // The first time the window opens it is made to fit the screen it opens on; after that the user's own size stays, as closing only hides.
+    property bool sized: false
+    function reveal() {
+        search.text = "";
+        if (!win.sized) {
+            win.sized = true;
+            var aw = Screen.desktopAvailableWidth, ah = Screen.desktopAvailableHeight;
+            if (aw > 0 && ah > 0) { var f = win.fitSize(aw, ah); win.width = f.w; win.height = f.h; }
+        }
+        win.show(); win.raise(); win.requestActivate();
+    }
 
     function pageById(id) {
         var pages = backend.pages;
@@ -287,6 +325,26 @@ Window {
         }
         return out;
     }
+
+    // Splits the groups on show into `n` columns, keeping their order: each group goes to the currently shorter column (a row of a plain
+    // kind counts 1, the tall custom controls 3, a group's title 1). With one column nothing moves.
+    function splitGroups(groups, n) {
+        var cols = [], load = [];
+        for (var c = 0; c < n; c++) { cols.push([]); load.push(0); }
+        var tall = { screens: 1, themes: 1, profiles: 1, list: 1 };
+        for (var i = 0; i < groups.length; i++) {
+            var w = 1;
+            for (var k = 0; k < groups[i].entries.length; k++)
+                w += tall[groups[i].entries[k].control] ? 3 : 1;
+            var best = 0;
+            for (var j = 1; j < n; j++)
+                if (load[j] < load[best]) best = j;
+            cols[best].push(groups[i]);
+            load[best] += w;
+        }
+        return cols;
+    }
+    readonly property var shownColumns: win.splitGroups(win.shown, win.columns)
 
     // The key caps of a key text: "+" joins the keys of a chord, " / " separates alternatives (drawn as a plain slash).
     function keyCaps(text) {
@@ -334,17 +392,31 @@ Window {
     // ---- sidebar: title, search, one entry per page ----
     Rectangle {
         id: sidebar
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: 188
+        // Wide: a column on the left. Compact: a header strip over the page (title and search on one line, the pages as chips below).
+        x: 0
+        y: 0
+        width: win.sideWidth
+        height: win.compact ? nav.y + nav.height + 12 : win.height
         color: win.side
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: win.line }
+        Rectangle {
+            visible: !win.compact
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: win.line
+        }
+        Rectangle {
+            visible: win.compact
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: win.line
+        }
 
         Text {
             id: sideTitle
             x: 20
-            y: 18
+            y: win.compact ? 16 : 18
             text: "设置"
             color: win.ink
             font.pixelSize: 18
@@ -353,9 +425,9 @@ Window {
 
         Rectangle {
             id: searchBox
-            x: 14
-            y: sideTitle.y + sideTitle.height + 14
-            width: sidebar.width - 28
+            x: win.compact ? sideTitle.x + sideTitle.width + 16 : 14
+            y: win.compact ? 10 : sideTitle.y + sideTitle.height + 14
+            width: win.compact ? sidebar.width - x - 14 : sidebar.width - 28
             height: 34
             radius: 8
             color: win.card
@@ -400,12 +472,13 @@ Window {
             }
         }
 
-        Column {
+        // One page per line in the sidebar; chips that wrap onto more lines in the compact header.
+        Flow {
             id: nav
             x: 14
-            y: searchBox.y + searchBox.height + 14
+            y: searchBox.y + searchBox.height + (win.compact ? 8 : 14)
             width: sidebar.width - 28
-            spacing: 2
+            spacing: win.compact ? 6 : 2
             Repeater {
                 id: navRepeater
                 model: backend.pages
@@ -414,8 +487,8 @@ Window {
                     required property var modelData
                     required property int index
                     readonly property bool selected: !win.searching && win.pageId === navItem.modelData.id
-                    width: nav.width
-                    height: 36
+                    width: win.compact ? Math.ceil(navText.implicitWidth) + 28 : nav.width
+                    height: win.compact ? 32 : 36
                     radius: 8
                     color: navItem.selected ? win.ink : (navArea.containsMouse ? win.hover : "transparent")
                     activeFocusOnTab: true
@@ -430,7 +503,8 @@ Window {
                     }
 
                     Text {
-                        x: 12
+                        id: navText
+                        x: win.compact ? 14 : 12
                         anchors.verticalCenter: parent.verticalCenter
                         text: navItem.modelData.title
                         color: navItem.selected ? win.paper : win.ink
@@ -449,6 +523,8 @@ Window {
                     Keys.onSpacePressed: navItem.choose()
                     Keys.onDownPressed: navItem.go(1)
                     Keys.onUpPressed: navItem.go(-1)
+                    Keys.onRightPressed: navItem.go(1)
+                    Keys.onLeftPressed: navItem.go(-1)
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: -3
@@ -463,6 +539,7 @@ Window {
         }
 
         Text {
+            visible: !win.compact   // in the header strip the "已保存" pill says the same
             x: 20
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 18
@@ -477,10 +554,10 @@ Window {
     // ---- content: a page header, then its groups of rows ----
     Item {
         id: pane
-        anchors.left: sidebar.right
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
+        x: win.compact ? 0 : win.sideWidth
+        y: win.compact ? sidebar.height : 0
+        width: win.paneWidth
+        height: win.height - pane.y
 
         // the page's own paper: a snapshot of the content item does not include the window colour
         Rectangle { anchors.fill: parent; color: win.paper }
@@ -490,7 +567,7 @@ Window {
             objectName: "pageFlick"   // the snapshot scrolls it
             anchors.fill: parent
             contentWidth: width
-            contentHeight: 32 + col.implicitHeight + 56
+            contentHeight: (win.compact ? 22 : 32) + col.implicitHeight + 56
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
@@ -499,9 +576,9 @@ Window {
             Item {
                 id: pageBox
                 property real shift: 0
-                x: Math.max(32, (flick.width - 620) / 2)
-                y: 32 + pageBox.shift
-                width: Math.min(620, flick.width - 64)
+                x: (flick.width - pageBox.width) / 2
+                y: (win.compact ? 22 : 32) + pageBox.shift
+                width: win.pageWidth
                 height: col.implicitHeight
 
                 ParallelAnimation {
@@ -686,7 +763,7 @@ Window {
                                                 Text {
                                                     anchors.horizontalCenter: parent.horizontalCenter
                                                     text: stWrap.modelData.eng
-                                                    color: stWrap.chosen ? "#d9d5c9" : win.mute
+                                                    color: stWrap.chosen ? win.inkMute : win.mute
                                                     font.pixelSize: 10
                                                     elide: Text.ElideRight
                                                 }
@@ -794,7 +871,7 @@ Window {
                                             Rectangle {
                                                 width: 6; height: 6; radius: 3
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                color: tapChip.on ? (tapChip.isEgress ? win.live : win.good) : "#9b978d"
+                                                color: tapChip.on ? (tapChip.isEgress ? win.live : win.good) : win.faint
                                             }
                                             Text {
                                                 id: tapLabel
@@ -910,12 +987,24 @@ Window {
                     }
 
                     // one block per group: its title, then a card of rows split by hairlines
-                    Repeater {
-                        model: win.shown
+                    // (one column on a narrow window, two side by side on a wide one: see win.columns and win.splitGroups)
+                    Row {
+                      id: groupGrid
+                      width: col.width
+                      spacing: win.columnGap
+                      Repeater {
+                        model: win.shownColumns
+                        delegate: Column {
+                          id: gcol
+                          required property var modelData
+                          width: (groupGrid.width - (win.columns - 1) * win.columnGap) / win.columns
+                          spacing: 22
+                          Repeater {
+                        model: gcol.modelData
                         delegate: Column {
                             id: group
                             required property var modelData
-                            width: col.width
+                            width: gcol.width
                             spacing: 8
 
                             Text {
@@ -979,6 +1068,9 @@ Window {
                             }
                         }
                     }
+                        }     // gcol
+                      }       // outer Repeater (columns)
+                    }         // groupGrid
                 }
             }
         }
@@ -1196,8 +1288,9 @@ Window {
                         Behavior on radius { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
 
                         Rectangle { x: 14; y: 13; width: 8; height: 8; radius: 4; color: win.live }
-                        Text { x: 28; y: 9; text: "识别中"; color: "#a9a79f"; font.pixelSize: 12 }
+                        Text { x: 28; y: 9; text: "识别中"; color: win.inkMute; font.pixelSize: 12 }
                         Text {
+                            objectName: "previewSample"   // elided on purpose: it shows how the real voice panel cuts a long sentence (clipReport skips it)
                             x: ch.pidx === 0 ? 82 : 14
                             y: ch.pidx === 0 ? 8 : 38
                             width: pill.width - x - 14
@@ -1504,7 +1597,7 @@ Window {
                                                 width: 8; height: 8; radius: 4
                                                 color: chip.modelData.missing ? "transparent" : chip.modelData.color
                                                 border.width: 1
-                                                border.color: chip.modelData.missing ? win.mute : Qt.rgba(0, 0, 0, 0.16)
+                                                border.color: chip.modelData.missing ? win.mute : Qt.alpha(win.ink, 0.3)
                                             }
                                             Text {
                                                 text: chip.modelData.name + (chip.modelData.missing ? "（缺）" : "")
@@ -1656,7 +1749,7 @@ Window {
                             width: 9; height: 9; radius: 4.5
                             color: tg.entry.color || "transparent"
                             border.width: 1
-                            border.color: Qt.rgba(0, 0, 0, 0.16)
+                            border.color: Qt.alpha(win.ink, 0.3)
                         }
                         Text { text: tg.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
                     }
@@ -1722,7 +1815,7 @@ Window {
                         radius: 13
                         color: tg.on ? win.ink : "transparent"
                         border.width: 1.5
-                        border.color: tg.on ? win.ink : "#7a776e"
+                        border.color: tg.on ? win.ink : win.faint
                         Behavior on color { ColorAnimation { duration: 140 } }
                     }
                     Rectangle {
@@ -1732,7 +1825,7 @@ Window {
                         width: tg.on ? 20 : 14
                         height: width
                         radius: width / 2
-                        color: tg.on ? win.card : "#7a776e"
+                        color: tg.on ? win.card : win.faint
                         Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                         Behavior on y { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                         Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
@@ -1848,14 +1941,14 @@ Window {
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: tile.modelData.width + "×" + tile.modelData.height
-                                    color: tile.picked ? "#a9a79f" : win.mute
+                                    color: tile.picked ? win.inkMute : win.mute
                                     font.pixelSize: 12
                                 }
                                 Text {
                                     visible: tile.modelData.primary
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: "主屏"
-                                    color: tile.picked ? "#a9a79f" : win.mute
+                                    color: tile.picked ? win.inkMute : win.mute
                                     font.pixelSize: 12
                                 }
                             }
@@ -2532,6 +2625,17 @@ Window {
             out.push({ name: "settings-lifecycle-committed", page: "lifecycle", stage: "committed", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-appearance", page: "lifecycle", stage: "appearance", query: "", scroll: 0, height: 1400 });
             out.push({ name: "settings-lifecycle-full", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600 });
+            // the lifecycle page at the window size a screen of each kind opens it at (win.fitSize of its usable area, a 48 px panel taken off):
+            // nothing may be elided, painted past its box or pushed out of the window, so nobody has to drag the window bigger
+            var screens = [[800, 600], [1024, 600], [1280, 720], [1366, 768], [1440, 900], [1920, 1080], [2560, 1440], [3840, 2160]];
+            var stageIds = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance"];
+            for (var r = 0; r < screens.length; r++) {
+                var fit = win.fitSize(screens[r][0], screens[r][1] - 48);
+                var every = r === 0 || r === 3 || r === 6;
+                for (var g = 0; g < (every ? stageIds.length : 1); g++)
+                    out.push({ name: "res-" + screens[r][0] + "x" + screens[r][1] + "-" + stageIds[g], page: "lifecycle", stage: stageIds[g], query: "", scroll: 0,
+                               width: fit.w, height: fit.h, screen: screens[r] });
+            }
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", stage: "overview", query: "", scroll: 0, height: 2000 });
             out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 2900 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
@@ -2568,7 +2672,42 @@ Window {
                        } });
             out.push({ name: "settings-vocabulary-many-scrolled", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,
                        act: function () { win.vocabLists.hotwords.contentY = win.vocabLists.hotwords.contentHeight; win.vocabLists.terms.contentY = 150; } });
+            // responsive layout: a maximised-size window (two columns), a mid-size one (one column, a sidebar) and a narrow one (header strip)
+            out.push({ name: "settings-wide", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 1400, height: 900 });
+            out.push({ name: "settings-wide-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, width: 1400, height: 1300 });
+            out.push({ name: "settings-wide-pinyin", page: "pinyin", stage: "overview", query: "", scroll: 0, width: 1400, height: 1500 });
+            out.push({ name: "settings-mid", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 960, height: 800 });
+            out.push({ name: "settings-compact", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 560, height: 800 });
+            out.push({ name: "settings-compact-pinyin", page: "pinyin", stage: "overview", query: "", scroll: 0, width: 560, height: 2600 });
+            out.push({ name: "settings-compact-search", page: "", stage: "overview", query: "屏幕", scroll: 0, width: 560, height: 800 });
+            // the panel follows the theme system: a dark variant of another theme, picked on the general page, recolours the whole window at once.
+            // Last on purpose: the choice stays, and every step above is measured against the one theme the test configured.
+            out.push({ name: "settings-themed", page: "general", stage: "overview", query: "", scroll: 0, width: 1000, height: 800,
+                       act: function () { panel.setValue("candidate_theme", "moss"); panel.setValue("candidate_scheme", "dark"); } });
             return out;
+        }
+
+        // Everything the user could not read in full: a Text that is elided, one that paints wider than its box, and any visible item that
+        // sticks out of the window sideways. Walks the sidebar and the page.
+        function clipReport() {
+            var out = [], seen = [];
+            function walk(it) {
+                if (!it || !it.visible || it.objectName === "previewSample" || seen.indexOf(it) >= 0) return;
+                seen.push(it);
+                if (it.truncated === true) out.push("elided: " + String(it.text).substring(0, 24));
+                else if (it.paintedWidth !== undefined && it.width > 0 && it.paintedWidth > it.width + 1 && it.wrapMode === Text.NoWrap)
+                    out.push("overflow: " + String(it.text).substring(0, 24));
+                if (it.width > 0 && it.height > 0 && it.opacity > 0) {
+                    var r = it.mapToItem(win.contentItem, it.width, 0).x, l = it.mapToItem(win.contentItem, 0, 0).x;
+                    if (r > win.width + 1 || l < -1) out.push("outside: " + (it.text !== undefined ? String(it.text).substring(0, 24) : String(it)) + " " + Math.round(l) + ".." + Math.round(r));
+                }
+                var kids = it.children || [];
+                for (var i = 0; i < kids.length; i++) walk(kids[i]);
+                if (it.contentItem && it.contentItem !== it) walk(it.contentItem);
+            }
+            walk(sidebar);
+            walk(pane);
+            return out.filter(function (v, i, a) { return a.indexOf(v) === i; });
         }
 
         function begin() { snapshot.steps = snapshot.plan(); snapshot.index = -1; startTimer.start(); }
@@ -2577,6 +2716,7 @@ Window {
             snapshot.index++;
             if (snapshot.index >= snapshot.steps.length) { panel.writeSnapshotFile("done", "ok\n"); return; }
             var st = snapshot.steps[snapshot.index];
+            win.width = st.width || 780;     // the old steps keep the size they were written for; the responsive ones name their own
             win.height = st.height || 620;
             if (st.act) st.act();
             search.text = st.query;
@@ -2588,10 +2728,11 @@ Window {
         function grab() {
             var st = snapshot.steps[snapshot.index];
             var state = {
-                name: st.name, page: win.pageId, stage: win.lifecycleStage, query: win.query, searching: win.searching,
+                name: st.name, screen: st.screen || null, page: win.pageId, stage: win.lifecycleStage, query: win.query, searching: win.searching,
                 groups: win.shown.map(function (g) { return { title: g.title, stage: g.stage, rows: g.entries.map(function (e) { return e.key; }) }; }),
                 contentHeight: flick.contentHeight, viewHeight: flick.height, contentY: flick.contentY,
                 width: win.width, height: win.height,
+                clipped: snapshot.clipReport(), compact: win.compact, columns: win.columns, pageWidth: pageBox.width, sideWidth: sidebar.width, sideHeight: sidebar.height,
                 values: backend.values, overrides: backend.overrides, hooks: backend.hooks, screens: backend.screens, screenOrder: backend.screenOrder,
                 notice: panel.notice, failed: panel.failed, applied: panel.appliedCount,
                 lists: Object.keys(win.vocabLists).reduce(function (o, k) {
