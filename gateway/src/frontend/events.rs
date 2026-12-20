@@ -63,8 +63,8 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
             .speech_audio_retain_dir
             .as_deref()
             .is_some_and(|d| !d.trim().is_empty());
-        // Periodic refresh runs when export is on (buffer occupancy) or settings_dir is mounted (file-based lifecycle hook toggles).
-        let mut refresh = (core.export.is_some() || section.settings_dir_path().is_some()).then(|| {
+        // Periodic refresh: buffer occupancy (export), the file-based lifecycle hook toggles (settings_dir) and the outcome counters, which change without any capability changing. A tick sends only when something differs.
+        let mut refresh = Some({
             let mut tick = tokio::time::interval(EXPORT_REFRESH);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tick
@@ -76,6 +76,7 @@ pub(crate) fn watch_status(core: &Arc<Core>) -> StatusStream {
                 core.export.is_some(),
                 retention_configured,
                 core.corpus.enabled(),
+                core.outcomes.totals(),
             ));
             if sent.as_ref() != Some(&overview) {
                 sent = Some(overview.clone());

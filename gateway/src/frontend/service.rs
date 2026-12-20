@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pinshuo_proto::client::{
     self as pb, client_service_server::ClientService, close_session_response,
     open_session_response, pinyin_key_response, pinyin_page_response, pinyin_reset_response,
-    pinyin_report_selections_response, pinyin_resolve_cancel_response, pinyin_resolve_response, pinyin_select_response, speech_cancel_response, speech_press_response, speech_release_response,
+    pinyin_report_selections_response, pinyin_resolve_cancel_response, pinyin_resolve_response, pinyin_select_response, speech_cancel_response, speech_outcome_response, speech_press_response, speech_release_response,
     PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
@@ -23,6 +23,7 @@ use super::pinyin;
 use super::pinyin_segments;
 use super::session::{self, ConnId, Core, Session};
 use super::speech;
+use super::taps;
 
 pub(crate) struct ClientServiceImpl {
     core: Arc<Core>,
@@ -376,6 +377,21 @@ impl ClientService for ClientServiceImpl {
         Ok(Response::new(pb::SpeechCancelResponse {
             outcome: Some(outcome),
         }))
+    }
+
+    /// Counts one outcome the frontend reports (decision 0064 step 8). The session id is informational only: the report is a count, so it is taken even when the session has just been closed, which is
+    /// the usual case for a text that settled because focus left (the report races the close).
+    async fn speech_outcome(
+        &self,
+        request: Request<pb::SpeechOutcomeRequest>,
+    ) -> Result<Response<pb::SpeechOutcomeResponse>, Status> {
+        let req = request.into_inner();
+        match pb::SpeechOutcomeKind::try_from(req.kind) {
+            Ok(pb::SpeechOutcomeKind::Settled) => taps::emit(&self.core, &taps::Edge::Settled),
+            Ok(pb::SpeechOutcomeKind::Undone) => taps::emit(&self.core, &taps::Edge::Undone),
+            _ => {} // unspecified, or a kind a newer frontend knows: nothing to count, and not an error
+        }
+        Ok(Response::new(pb::SpeechOutcomeResponse { outcome: Some(speech_outcome_response::Outcome::Result(())) }))
     }
 
     async fn session_events(

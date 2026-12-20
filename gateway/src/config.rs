@@ -287,6 +287,7 @@ pub(crate) const VOICE_POSTPROCESS_FILLERS_FILE: &str = "voice-postprocess-fille
 pub(crate) const TAP_DECISION_LOG_FILE: &str = "tap-decision-log";
 pub(crate) const TAP_AUDIO_RETENTION_FILE: &str = "tap-audio-retention";
 pub(crate) const TAP_EVAL_CORPUS_FILE: &str = "tap-eval-corpus";
+pub(crate) const TAP_OUTCOME_STATS_FILE: &str = "tap-outcome-stats";
 
 impl GatewaySection {
     /// Settings directory path when configured and not `"off"` (decisions 0051, 0064).
@@ -339,6 +340,7 @@ impl GatewaySection {
         export_configured: bool,
         audio_retention_configured: bool,
         eval_corpus_configured: bool,
+        outcomes: (u64, u64),
     ) -> pinshuo_proto::client::LifecycleHooksStatus {
         let opts = self.voice_postprocess_options();
         let spacing = self
@@ -363,6 +365,9 @@ impl GatewaySection {
                 .tap_enabled(TAP_AUDIO_RETENTION_FILE, audio_retention_configured),
             eval_corpus_enabled: self.tap_enabled(TAP_EVAL_CORPUS_FILE, eval_corpus_configured),
             settings_dir_configured: self.settings_dir_path().is_some(),
+            outcome_stats_enabled: self.tap_enabled(TAP_OUTCOME_STATS_FILE, true),
+            voice_settled_total: outcomes.0,
+            voice_undone_total: outcomes.1,
         }
     }
 
@@ -1189,6 +1194,7 @@ address = "unix:/tmp/a.sock"
         assert_eq!(TAP_DECISION_LOG_FILE, pinshuo_config::settings::TAP_DECISION_LOG.key);
         assert_eq!(TAP_AUDIO_RETENTION_FILE, pinshuo_config::settings::TAP_AUDIO_RETENTION.key);
         assert_eq!(TAP_EVAL_CORPUS_FILE, pinshuo_config::settings::TAP_EVAL_CORPUS.key);
+        assert_eq!(TAP_OUTCOME_STATS_FILE, pinshuo_config::settings::TAP_OUTCOME_STATS.key);
         let dir = tempfile::tempdir().unwrap();
         let cfg = parse(&format!(
             "settings_dir = \"{}\"\nvoice_postprocess = false\nvoice_postprocess_spacing = true\nvoice_postprocess_fillers = false",
@@ -1212,7 +1218,13 @@ address = "unix:/tmp/a.sock"
         assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_DECISION_LOG.key, true));
         assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_EVAL_CORPUS.key, false), "unconfigured resource stays off even if file says on");
 
-        let status = cfg.lifecycle_hooks_status(true, true, false);
+        assert!(cfg.tap_enabled(pinshuo_config::settings::TAP_OUTCOME_STATS.key, true), "the outcome counters are on until a file says off");
+        std::fs::write(dir.path().join("tap-outcome-stats"), "off\n").unwrap();
+        assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_OUTCOME_STATS.key, true));
+        std::fs::remove_file(dir.path().join("tap-outcome-stats")).unwrap();
+
+        let status = cfg.lifecycle_hooks_status(true, true, false, (7, 2));
+        assert!(status.outcome_stats_enabled && status.voice_settled_total == 7 && status.voice_undone_total == 2);
         assert!(status.settings_dir_configured);
         assert!(status.voice_postprocess_enabled && !status.voice_postprocess_spacing && status.voice_postprocess_numbers && status.voice_postprocess_fillers);
         assert!(!status.decision_log_enabled && status.audio_retention_enabled && !status.eval_corpus_enabled);

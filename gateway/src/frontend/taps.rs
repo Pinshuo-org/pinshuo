@@ -10,6 +10,7 @@
 //! Nothing here writes text to a log.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind, SpeechSelection};
@@ -40,6 +41,10 @@ pub(super) enum Edge<'a> {
     Missed { kind: SpeechMissKind, timing: &'a SpeechTiming, engines: Misses<'a> },
     /// A reopened choice card was confirmed with an item: a correction that points back at the original decision (decision 0049). `target` is that decision, when it was recorded.
     Rechosen { target: Option<u64>, text: &'a str, engines: &'a [String] },
+    /// The frontend reports that the text it inserted stayed (the undo window passed, or something else ended it): `Committed` to `Settled` (step 8). It carries nothing: no text, no id.
+    Settled,
+    /// The frontend reports that the first key after the commit was Backspace: `Committed` to `Undone` (step 8). It carries nothing.
+    Undone,
 }
 
 /// A watcher. It gets every edge and ignores the ones it does not care about. It returns nothing.
@@ -67,7 +72,7 @@ impl Tap<Core> for DecisionLogTap {
             return;
         }
         match edge {
-            Edge::Captured { .. } => {}
+            Edge::Captured { .. } | Edge::Settled | Edge::Undone => {}
             Edge::Selected { selection, text, engines, shown_for, timing, lanes } => {
                 decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes);
             }
@@ -135,8 +140,43 @@ impl Tap<Core> for CorpusTap {
     }
 }
 
+/// How many voice inputs the frontend reported as settled or undone since the Gateway started (step 8). Two counters in memory, no text, no id, nothing written anywhere; they are shown in the settings page
+/// through the status overview. Not per session: it is a statistic of the whole Gateway.
+#[derive(Default)]
+pub(super) struct OutcomeCounters {
+    settled: AtomicU64,
+    undone: AtomicU64,
+}
+
+impl OutcomeCounters {
+    /// `(settled, undone)`.
+    pub(super) fn totals(&self) -> (u64, u64) {
+        (self.settled.load(Ordering::Relaxed), self.undone.load(Ordering::Relaxed))
+    }
+}
+
+/// Outcome statistics as a tap (step 8): counts the two outcomes only the frontend can see. On unless the person turns it off, because it holds two numbers and keeps nothing; it never leaves the machine on its own.
+struct OutcomeStatsTap;
+
+impl Tap<Core> for OutcomeStatsTap {
+    fn name(&self) -> &'static str {
+        "outcome-stats"
+    }
+
+    fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        let counter = match edge {
+            Edge::Settled => &core.outcomes.settled,
+            Edge::Undone => &core.outcomes.undone,
+            _ => return,
+        };
+        if core.gateway.config().gateway.tap_enabled(crate::config::TAP_OUTCOME_STATS_FILE, true) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The registered taps, in the order they run. A new tap is one line here.
-static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap];
+static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap, &OutcomeStatsTap];
 
 /// Hands an edge to every registered tap.
 pub(super) fn emit(core: &Core, edge: &Edge<'_>) {
@@ -219,6 +259,6 @@ mod tests {
     #[test]
     fn the_registered_taps_are_named_once() {
         let names: Vec<_> = TAPS.iter().map(|tap| tap.name()).collect();
-        assert_eq!(names, ["decision-log", "audio-retention", "eval-corpus"]);
+        assert_eq!(names, ["decision-log", "audio-retention", "eval-corpus", "outcome-stats"]);
     }
 }

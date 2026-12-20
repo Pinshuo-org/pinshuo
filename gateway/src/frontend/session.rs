@@ -47,6 +47,8 @@ pub(crate) struct Core {
     pub history: SpeechHistory,
     /// Evaluation corpus (decision 0032): off by default; even when on, it records only choice cards a person confirmed, and writes only to a local file.
     pub corpus: SpeechCorpus,
+    /// Settled and undone voice inputs reported by the frontend (decision 0064 step 8); filled by the outcome-statistics tap.
+    pub(super) outcomes: super::taps::OutcomeCounters,
     /// The most recent choice shown, for `SpeechReopenChoice` to reopen. Cross-session: when the frontend loses focus the session is closed and the next recording opens a new one,
     /// so keeping it inside the session would not survive. Cleared when a new segment gives a consistent result; no-speech and failures leave it alone. Held briefly, never across an await.
     last_choice: Mutex<Option<super::speech_multi::LastChoice>>,
@@ -93,6 +95,7 @@ impl Core {
         Arc::new(Self {
             history,
             corpus,
+            outcomes: Default::default(),
             export,
             lexicon,
             health: Mutex::new(health),

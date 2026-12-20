@@ -56,7 +56,12 @@ async fn start_frontend(backends: &[(&str, String)]) -> Frontend {
 
 /// The third item is the TOML lines appended to the end of that backend's config (for example the hosting and location declarations).
 async fn start_frontend_declared(backends: &[(&str, String, &str)]) -> Frontend {
-    let mut text = String::from("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n");
+    start_frontend_with(backends, "").await
+}
+
+/// `gateway_extra` is TOML lines added to the `[gateway]` section (for example `settings_dir`).
+async fn start_frontend_with(backends: &[(&str, String, &str)], gateway_extra: &str) -> Frontend {
+    let mut text = format!("[gateway]\nlisten = \"tcp:127.0.0.1:50051\"\nvocabulary_dir = \"off\"\nlexicon_path = \"off\"\n{gateway_extra}\n");
     for (id, address, extra) in backends {
         text.push_str(&format!(
             "\n[[backend]]\nid = \"{id}\"\naddress = \"{address}\"\n\
@@ -320,4 +325,85 @@ mod export_status {
         let seen = overview_until(&mut stream, |o| o.export.as_ref().is_some_and(|e| e.collector_active)).await;
         assert!(seen.export.unwrap().collector_seen);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Outcome statistics (decision 0064 step 8): the frontend reports Settled and Undone, a tap counts them, the status carries the totals.
+// ---------------------------------------------------------------------------
+
+async fn open_session(client: &mut Client) -> String {
+    let response = bounded("OpenSession", client.open_session(pb::OpenSessionRequest { frontend_id: "test".into() }))
+        .await
+        .expect("OpenSession transport must succeed")
+        .into_inner();
+    match response.outcome.expect("outcome must be present") {
+        pb::open_session_response::Outcome::Result(result) => result.session_id,
+        pb::open_session_response::Outcome::Error(error) => panic!("failed to open session: {error:?}"),
+    }
+}
+
+async fn report(client: &mut Client, session_id: &str, kind: pb::SpeechOutcomeKind) -> pb::SpeechOutcomeResponse {
+    bounded("SpeechOutcome", client.speech_outcome(pb::SpeechOutcomeRequest { session_id: session_id.into(), kind: kind as i32 }))
+        .await
+        .expect("SpeechOutcome transport must succeed")
+        .into_inner()
+}
+
+fn totals(o: &pb::StatusOverview) -> Option<(u64, u64, bool)> {
+    o.lifecycle_hooks.as_ref().map(|h| (h.voice_settled_total, h.voice_undone_total, h.outcome_stats_enabled))
+}
+
+#[tokio::test]
+async fn reported_outcomes_are_counted_and_the_totals_reach_the_status() {
+    let (backend, backend_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let frontend = start_frontend(&[("alpha", backend_addr)]).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+    let first = next_overview(&mut stream).await;
+    assert_eq!(totals(&first), Some((0, 0, true)), "on by default, nothing counted yet");
+
+    let session = open_session(&mut client).await;
+    for kind in [pb::SpeechOutcomeKind::Settled, pb::SpeechOutcomeKind::Settled, pb::SpeechOutcomeKind::Undone] {
+        let reply = report(&mut client, &session, kind).await;
+        assert!(matches!(reply.outcome, Some(pb::speech_outcome_response::Outcome::Result(()))), "{reply:?}");
+    }
+    // Unspecified counts nothing and is not an error.
+    let reply = report(&mut client, &session, pb::SpeechOutcomeKind::Unspecified).await;
+    assert!(matches!(reply.outcome, Some(pb::speech_outcome_response::Outcome::Result(()))));
+
+    let counted = overview_until(&mut stream, |o| totals(o) == Some((2, 1, true))).await;
+    assert_eq!(totals(&counted), Some((2, 1, true)));
+
+    // The report is a count: a session that is already closed (focus left, the report raced the close) is still counted.
+    let reply = report(&mut client, "closed-session", pb::SpeechOutcomeKind::Undone).await;
+    assert!(matches!(reply.outcome, Some(pb::speech_outcome_response::Outcome::Result(()))));
+    let counted = overview_until(&mut stream, |o| totals(o) == Some((2, 2, true))).await;
+    assert_eq!(totals(&counted), Some((2, 2, true)));
+    bounded("shut down frontend", frontend.server.shutdown()).await.expect("frontend should be able to shut down");
+    bounded("shut down fake backend", backend.shutdown()).await.expect("fake backend should be able to shut down");
+}
+
+#[tokio::test]
+async fn the_override_file_turns_the_outcome_counters_off_and_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("settings_dir = {:?}", dir.path().to_str().unwrap());
+    std::fs::write(dir.path().join("tap-outcome-stats"), "off\n").unwrap();
+    let (backend, backend_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let frontend = start_frontend_with(&[("alpha", backend_addr, "")], &extra).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+    let first = overview_until(&mut stream, |o| totals(o).is_some()).await;
+    assert_eq!(totals(&first), Some((0, 0, false)), "the file says off");
+
+    let session = open_session(&mut client).await;
+    report(&mut client, &session, pb::SpeechOutcomeKind::Undone).await;
+    std::fs::write(dir.path().join("tap-outcome-stats"), "on\n").unwrap();
+    let on = overview_until(&mut stream, |o| totals(o).is_some_and(|t| t.2)).await;
+    assert_eq!(totals(&on), Some((0, 0, true)), "what arrived while it was off was not counted");
+
+    report(&mut client, &session, pb::SpeechOutcomeKind::Undone).await;
+    let counted = overview_until(&mut stream, |o| totals(o) == Some((0, 1, true))).await;
+    assert_eq!(totals(&counted), Some((0, 1, true)));
+    bounded("shut down frontend", frontend.server.shutdown()).await.expect("frontend should be able to shut down");
+    bounded("shut down fake backend", backend.shutdown()).await.expect("fake backend should be able to shut down");
 }
