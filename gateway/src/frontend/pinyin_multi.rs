@@ -53,7 +53,7 @@ use super::pinyin::{
     VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
 };
 use super::context::{rerank_with, Context};
-use super::pinyin_merge::{merge, normalize_consumed, LaneList, Merged, Source};
+use super::pinyin_merge::{normalize_consumed, FusionStrategy, LaneList, Merged, Source};
 use crate::config::InjectMode;
 use crate::lexicon::{bonus_of, Lexicon, Personal, PersonalView};
 use super::pinyin::MultiNote;
@@ -1077,7 +1077,8 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
         .collect();
     let total = preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
     let limit = MERGED_PAGES * PAGE_SIZE;
-    let mut merged = merge(&lists, total, limit);
+    // S1 of the candidate pipeline (decision 0072): the fusion strategy. Only the default exists so far, so nothing changes; the setting that picks one comes with the next step.
+    let mut merged = FusionStrategy::default().merge(&lists, total, limit);
     // Personal lexicon (decision 0037): after merging and before reranking, add words the engines did not give, and work out each candidate's personal signal.
     let personal = personal_view(multi, preedit, &mut merged);
     // Input context (decision 0022) and personal signal: they only reorder within the same group; when neither is present, the result is exactly as before.

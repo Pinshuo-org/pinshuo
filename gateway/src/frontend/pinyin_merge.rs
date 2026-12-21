@@ -109,6 +109,47 @@ pub(crate) fn normalize_consumed(consumed: &[u32], texts: usize, preedit_len: u3
 /// How many candidates are on one engine's page 1 (ranks below this count as page 1). Same as `pinyin::PAGE_SIZE`.
 const FIRST_PAGE: usize = 5;
 
+/// How the lists of several engines are fused into one (decision 0072, step S1 of the candidate pipeline). The strategy is chosen once per composition and decides only the
+/// set of candidates and their base order; the shaping steps after it (personal lexicon, context rerank, sentence correction) see its output and nothing else.
+///
+/// Every strategy returns each candidate with its `sources` and `consumed` intact (selection on the source backend and the replay of the remaining letters depend on them),
+/// gives a predictable first place (Space commits it), and does not decide which lanes take part. For now there is one member; the others and the setting that picks
+/// between them come with the next steps of the decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FusionStrategy {
+    /// Coverage first, majority agreement, RRF and first-place anchoring (decisions 0009 and 0018): the rule in [`merge`]. The default.
+    #[default]
+    CoverageMajority,
+}
+
+impl FusionStrategy {
+    // `ALL`, `id` and `from_id` are read by the setting and the logs that come with the next step of decision 0072; until then only the tests use them.
+    /// Every built-in strategy, in the order they are listed to the user.
+    #[allow(dead_code)]
+    pub const ALL: &'static [FusionStrategy] = &[FusionStrategy::CoverageMajority];
+
+    /// The name used in the setting and in logs. Names only, never candidates (decision 0072 item 8).
+    #[allow(dead_code)]
+    pub const fn id(self) -> &'static str {
+        match self {
+            FusionStrategy::CoverageMajority => "coverage-majority",
+        }
+    }
+
+    /// The strategy with this name, `None` when there is none.
+    #[allow(dead_code)]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|s| s.id() == id)
+    }
+
+    /// Fuse the lists with this strategy. Same arguments and same meaning as [`merge`].
+    pub(crate) fn merge(self, lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
+        match self {
+            FusionStrategy::CoverageMajority => merge(lists, total, limit),
+        }
+    }
+}
+
 /// Merge candidates from several engines. Each engine appears at most once in `lists`; engines with no candidates may appear and do not affect the result.
 ///
 /// `total` is the number of pinyin letters in the current pre-edit; a candidate whose `LaneList::consumed` equals it is a whole-pre-edit candidate. `limit` is the maximum number kept (0 means no limit).
@@ -435,6 +476,48 @@ mod tests {
             covered(1, &[("你好世界", 11), ("你好视界", 11), ("你好", 5), ("你", 2)]),
             covered(2, &[("你好", 5), ("你好世界", 11), ("你", 2), ("泥好", 5)]),
         ]
+    }
+
+    /// Decision 0072, F2: the default strategy gives exactly what the rule gave before the strategy type existed. The expected list was recorded from `merge` on the example of
+    /// decision 0018 (three engines, `nihaoshijie`) before the type was added: text, letters consumed and sources (lane, index in that lane's table), in order.
+    #[test]
+    fn the_default_strategy_is_the_recorded_coverage_majority_output() {
+        let recorded: [(&str, u32, &[(usize, usize)]); 7] = [
+            ("你好世界", 11, &[(0, 1), (1, 0), (2, 1)]),
+            ("你好视界", 11, &[(1, 1)]),
+            ("你好", 5, &[(0, 0), (1, 2), (2, 0)]),
+            ("你", 2, &[(0, 3), (1, 3), (2, 2)]),
+            ("拟好", 5, &[(0, 2)]),
+            ("泥好", 5, &[(2, 3)]),
+            ("尼好", 5, &[(0, 4)]),
+        ];
+        for merged in [
+            FusionStrategy::default().merge(&nihaoshijie(), 11, 0),
+            FusionStrategy::CoverageMajority.merge(&nihaoshijie(), 11, 0),
+            merge(&nihaoshijie(), 11, 0),
+        ] {
+            let got: Vec<(String, u32, Vec<(usize, usize)>)> = merged
+                .iter()
+                .map(|m| (m.text.clone(), m.consumed, m.sources.iter().map(|s| (s.lane, s.index)).collect()))
+                .collect();
+            let want: Vec<(String, u32, Vec<(usize, usize)>)> =
+                recorded.iter().map(|(t, n, s)| (t.to_string(), *n, s.to_vec())).collect();
+            assert_eq!(got, want);
+        }
+        // The limit is the strategy's argument too.
+        assert_eq!(FusionStrategy::default().merge(&nihaoshijie(), 11, 3).len(), 3);
+    }
+
+    #[test]
+    fn strategy_names_round_trip_and_the_default_is_listed_first() {
+        assert_eq!(FusionStrategy::default().id(), "coverage-majority");
+        assert_eq!(FusionStrategy::ALL.first().copied(), Some(FusionStrategy::default()));
+        for strategy in FusionStrategy::ALL {
+            assert_eq!(FusionStrategy::from_id(strategy.id()), Some(*strategy));
+        }
+        assert_eq!(FusionStrategy::from_id("no-such-strategy"), None);
+        assert_eq!(FusionStrategy::from_id(""), None);
+        assert_eq!(FusionStrategy::from_id("Coverage-Majority"), None);
     }
 
     #[test]

@@ -79,7 +79,7 @@ Two questions came up:
 ## Steps
 
 - Step 0 (done 2026-12-21): this record, and the requirements `F1` to `F10` in `docs/testing/pinyin-input-requirements.md`. All are planned; none has a test yet.
-- Step 1: extract the call in `fuse()` behind a strategy type with `coverage-majority` as the only member; the existing tests (`M9`, `M12`, `M18`, `P1` to `P8`, `client_multi_pinyin.rs`) must pass unchanged (`F2`). Share one first-place check between `rerank_with` and `lexicon_correct::apply`, or test both against the same cases (`F1`).
+- Step 1 (partly done 2026-12-21): the call in `fuse()` (and in the offline replay `lexicon_replay.rs`) now goes through `FusionStrategy` in `gateway/src/frontend/pinyin_merge.rs`, with `coverage-majority` as the only member and the default; `merge()` itself is unchanged. `F2` is covered for the fusion call (below). **Still to do in this step:** the cross-step first-place test `F1`, and sharing one check between `rerank_with` and `lexicon_correct::apply` or testing both against the same cases.
 - Step 2: add `rrf`, `anchor` and `majority`, the five settings in `pinshuo-config` with validation, the Gateway reading them once per composition with `gateway.toml` as the fallback, the pinned order test (`F4`), the switch-combination test (`F5`), the per-composition read (`F7`), the file round trip and fallback (`F9`). Regenerate `skills/pinshuo/references/settings.md`.
 - Step 3: the settings page group (`F10`): the strategy choice and the switches, snapshot tests, the note for a single backend.
 - Step 4: offline scores for each strategy on `fusion-eval`, written to the docs site data and the research page; the one-sentence summaries on the page quote them with the caveat of item 4 of ADR 0039.

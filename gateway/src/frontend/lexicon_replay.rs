@@ -14,7 +14,7 @@ use crate::lexicon::{Lexicon, Settings};
 
 use super::context::rerank_with;
 use super::pinyin::PAGE_SIZE;
-use super::pinyin_merge::{merge, LaneList};
+use super::pinyin_merge::{FusionStrategy, LaneList};
 use super::pinyin_multi::{personal_view_with, MERGED_PAGES};
 
 /// One backend's answer for this input: candidate texts, and the number of pinyin letters each candidate consumes (same length as `texts`).
@@ -78,7 +78,7 @@ pub fn replay_selections(
             .first()
             .and_then(|l| rank_of(Box::new(l.texts.iter().take(limit).map(String::as_str))));
 
-        let mut merged = merge(&lists, total, limit);
+        let mut merged = FusionStrategy::default().merge(&lists, total, limit);
         let off = rank_of(Box::new(merged.iter().map(|m| m.text.as_str())));
 
         let view = personal_view_with(&lexicon, learning, &entry.letters, &mut merged, now);
