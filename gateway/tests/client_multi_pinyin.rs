@@ -2333,6 +2333,102 @@ mod export_rpc {
         rig.finish().await;
     }
 
+    /// Decision 0072, F7 and F9: the fusion strategy is the file `pinyin-fusion` in the settings directory, read when a composition starts and kept until it ends. A change made in the
+    /// middle of a composition does not touch it (the candidates keep their rule and their snapshot numbers keep increasing); the next composition uses the new one; deleting the file
+    /// goes back to the default; a name that is not a strategy is the default too.
+    #[tokio::test]
+    async fn the_fusion_strategy_is_read_when_a_composition_starts_and_kept_until_it_ends() {
+        let settings = tempfile::tempdir().unwrap();
+        let extra = format!("settings_dir = {:?}\n", settings.path().to_str().unwrap());
+        // `a` is the anchor. The default rule keeps its first item first; `majority` puts the item both engines gave first.
+        let mut rig = rig_extra(
+            vec![
+                fake("a", vec![("xiyou", vec!["西游", "喜悠", "细游"])]),
+                fake("b", vec![("xiyou", vec!["喜悠", "细游", "洗油"])]),
+            ],
+            150,
+            true,
+            &extra,
+        )
+        .await;
+        let session = open(&mut rig.client).await;
+        let file = settings.path().join("pinyin-fusion");
+
+        // Default: no file.
+        let first = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&first)[0], "西游", "{first:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // A change in the middle of a composition does not touch it.
+        let early = compose(&mut rig.client, &session, "xiy", None, &[]).await;
+        std::fs::write(&file, "majority\n").unwrap();
+        let late = type_letters(&mut rig.client, &session, "ou").await;
+        assert_eq!(page_texts(&late)[0], "西游", "the composition under way keeps its strategy: {late:?}");
+        let snapshot = |r: &PinyinResult| r.page.as_ref().unwrap().snapshot;
+        assert!(snapshot(&late) > snapshot(&early), "snapshot numbers keep increasing");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // The next composition uses the new strategy.
+        let next = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&next)[0], "喜悠", "{next:?}");
+        let committed = key(&mut rig.client, &session, VK_SPACE).await.unwrap();
+        assert_eq!(committed.commit_text, "喜悠", "Space commits the first place of the chosen strategy");
+
+        // `anchor` keeps the main engine's order whole.
+        std::fs::write(&file, "ANCHOR\n").unwrap();
+        let anchored = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&anchored)[..4], ["西游", "喜悠", "细游", "洗油"], "{anchored:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // A name that is not a strategy, and then no file at all: the default.
+        std::fs::write(&file, "no-such-strategy\n").unwrap();
+        let unknown = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&unknown)[0], "西游");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+        std::fs::write(&file, "majority\n").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let removed = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&removed)[0], "西游");
+        rig.finish().await;
+    }
+
+    /// Decision 0072 F9: `pinyin-lexicon = off` stops the lexicon being applied and written to, and `on` brings it back, without a restart. The lexicon is not closed or reopened by it.
+    #[tokio::test]
+    async fn the_lexicon_switch_file_stops_applying_and_learning_and_back() {
+        let settings = tempfile::tempdir().unwrap();
+        let extra = format!("settings_dir = {:?}\n", settings.path().to_str().unwrap());
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &extra).await;
+        let session = open(&mut rig.client).await;
+        let file = settings.path().join("pinyin-lexicon");
+
+        // Off from the start: selecting 洗油 six times writes nothing, so switching on afterwards finds nothing learned.
+        std::fs::write(&file, "off\n").unwrap();
+        choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 6, &[]).await;
+        std::fs::write(&file, "on\n").unwrap();
+        let nothing = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&nothing)[0], "西游", "nothing was learned while the lexicon was off: {nothing:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // On: selecting 洗油 six times lifts it to the first place (the first-place threshold is reached).
+        choose_repeatedly(&mut rig.client, &session, "xiyou", "洗油", 6, &[]).await;
+        let learned = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&learned)[0], "洗油", "{learned:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // Off: not applied.
+        std::fs::write(&file, "off\n").unwrap();
+        let off = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&off)[0], "西游", "the lexicon is not applied while it is off: {off:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+
+        // Back on: the entry learned before is still there.
+        std::fs::write(&file, "on\n").unwrap();
+        let back = compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        assert_eq!(page_texts(&back)[0], "洗油", "{back:?}");
+        key(&mut rig.client, &session, VK_ESC).await.unwrap();
+        rig.finish().await;
+    }
+
     /// Decision 0071: the pinyin decision log is a tap now, so the `tap-decision-log` override file that already switches the voice one off switches this one off too, and back on.
     #[tokio::test]
     async fn the_decision_log_override_file_switches_the_pinyin_decisions_off_and_back_on() {

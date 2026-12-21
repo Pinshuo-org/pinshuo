@@ -102,9 +102,9 @@ pub(super) fn correct(candidate: &str, wanted: &str, spans: &[Span]) -> Option<C
 /// Called after fusion and reranking, before truncation: adds one correction candidate to each whole-sentence candidate on page 1.
 /// Correction candidates go after the original candidates; one is ranked ahead only when the original candidate is first and every entry the correction uses has a score not below the top-position threshold.
 /// Injected candidates (no engine source) are no longer corrected; a text the engine already gave is not added again.
-pub(super) fn apply(lexicon: &Lexicon, preedit: &str, merged: &mut Vec<Merged>, now: u64) {
+pub(super) fn apply(lexicon: &Lexicon, enabled: bool, preedit: &str, merged: &mut Vec<Merged>, now: u64) {
     let settings = lexicon.settings();
-    if !settings.correct {
+    if !enabled {
         return;
     }
     let wanted = letters(preedit);

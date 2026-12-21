@@ -207,6 +207,67 @@ pub const VOICE_TRANSLATE_AZURE_KEY: Setting = Setting {
     summary: "Azure Translator only: the subscription key. A secret: the file is written readable by its owner only, the settings page shows it as a password field, the Gateway reads it on every call and never logs it; absent defers to the key file of gateway.toml or PINSHUO_TRANSLATE_AZURE_KEY (decision 0069)",
 };
 
+/// The built-in pinyin fusion strategies (decision 0072), in the order they are listed to the user; the first is the default. `gateway/src/frontend/pinyin_merge.rs`
+/// (`FusionStrategy::ALL`) must have the same names in the same order: a Gateway test checks it.
+pub const PINYIN_FUSION_STRATEGIES: &[&str] = &["coverage-majority", "rrf", "anchor", "majority"];
+/// How the personal lexicon adds words the engines did not give (decision 0037): none, only whole-pre-edit words, or also prefix words.
+const LEXICON_INJECT_MODES: &[&str] = &["off", "full", "prefix"];
+
+pub const PINYIN_FUSION: Setting = Setting {
+    key: "pinyin-fusion",
+    env: None,
+    kind: Kind::Choice {
+        choices: PINYIN_FUSION_STRATEGIES,
+        default: "coverage-majority",
+        ignore_case: true,
+    },
+    summary: "How the candidates of several pinyin engines are fused: coverage-majority (whole sentences and engine agreement first), rrf (rank fusion only), anchor (the main engine's order, others fill in), majority (most engines agreeing first); read when a composition starts, acts only with two or more pinyin backends (decision 0072)",
+};
+
+pub const PINYIN_LEXICON: Setting = Setting {
+    key: "pinyin-lexicon",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Personal pinyin lexicon in candidate ordering (on, off): off stops it being read, written to and applied, including injection and sentence correction; absent defers to `lexicon` in gateway.toml; acts only with two or more pinyin backends (decisions 0037, 0042, 0072)",
+};
+
+pub const PINYIN_LEXICON_INJECT: Setting = Setting {
+    key: "pinyin-lexicon-inject",
+    env: None,
+    kind: Kind::Choice {
+        choices: LEXICON_INJECT_MODES,
+        default: "full",
+        ignore_case: true,
+    },
+    summary: "Lexicon words the engines did not give: off adds none, full adds words that consume the whole pre-edit, prefix also adds words that consume a prefix; absent defers to `lexicon_inject` in gateway.toml (decisions 0037, 0072)",
+};
+
+pub const PINYIN_LEXICON_CORRECT: Setting = Setting {
+    key: "pinyin-lexicon-correct",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "In-sentence correction from the lexicon (on, off): a whole-sentence candidate gets a version in the lexicon's spelling; needs the lexicon on; absent defers to `lexicon_correct` in gateway.toml (decisions 0044, 0072)",
+};
+
+pub const PINYIN_CONTEXT_RERANK: Setting = Setting {
+    key: "pinyin-context-rerank",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Input-context reranking (on, off): candidates that appeared just before the cursor move up a little; absent defers to `context_rerank` in gateway.toml (decisions 0022, 0072)",
+};
+
 pub const TAP_DECISION_LOG: Setting = Setting {
     key: "tap-decision-log",
     env: None,
@@ -469,6 +530,11 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Engines { speech: false },
         summary: "Preference for pinyin backends, e.g. doubao,wanxiang; empty means all pinyin backends configured in the Gateway",
     },
+    PINYIN_FUSION,
+    PINYIN_LEXICON,
+    PINYIN_LEXICON_INJECT,
+    PINYIN_LEXICON_CORRECT,
+    PINYIN_CONTEXT_RERANK,
     ENGINE_RESTART_TIMES,
     ENGINE_RESTART_ENGINES,
     VOICE_POSTPROCESS,
@@ -954,6 +1020,39 @@ mod tests {
                 // An empty default is "not chosen": it is never written and the reader falls back to gateway.toml.
                 assert!(default.is_empty() || choices.contains(&default), "the default of {} is not one of the choices", a.key);
             }
+        }
+    }
+
+    #[test]
+    fn the_pinyin_shaping_settings_round_trip_and_refuse_bad_values() {
+        // Decision 0072, F9: five settings, each with a default, a canonical written form and a refusal of anything outside its choices.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let defaults = [
+            (&PINYIN_FUSION, "coverage-majority", "rrf"),
+            (&PINYIN_LEXICON, "on", "off"),
+            (&PINYIN_LEXICON_INJECT, "full", "prefix"),
+            (&PINYIN_LEXICON_CORRECT, "on", "off"),
+            (&PINYIN_CONTEXT_RERANK, "on", "off"),
+        ];
+        for (setting, default, other) in defaults {
+            assert!(find(setting.key).is_some(), "{} is in the table", setting.key);
+            let first = store.get(setting).unwrap();
+            assert_eq!((first.value.as_str(), first.source), (default, Source::Default), "{}", setting.key);
+            assert!(store.set(setting, "no-such-value").is_err(), "{}", setting.key);
+            assert!(store.set(setting, "").is_err(), "{}", setting.key);
+            assert_eq!(store.get(setting).unwrap().source, Source::Default, "a refused value writes nothing: {}", setting.key);
+            let shouted = other.to_uppercase();
+            assert_eq!(store.set(setting, &format!(" {shouted} ")).unwrap(), other, "{}", setting.key);
+            let now = store.get(setting).unwrap();
+            assert_eq!((now.value.as_str(), now.source), (other, Source::File), "{}", setting.key);
+            assert!(store.unset(setting).unwrap());
+            assert_eq!(store.get(setting).unwrap().source, Source::Default, "{}", setting.key);
+        }
+        // Every strategy name in the list is accepted, and the first is the default.
+        assert_eq!(PINYIN_FUSION_STRATEGIES[0], "coverage-majority");
+        for name in PINYIN_FUSION_STRATEGIES {
+            assert_eq!(store.set(&PINYIN_FUSION, name).unwrap(), *name);
         }
     }
 

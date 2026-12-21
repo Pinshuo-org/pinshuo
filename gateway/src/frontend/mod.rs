@@ -39,6 +39,7 @@ mod taps;
 mod transport;
 
 pub(crate) use context::MIN_BONUS;
+pub(crate) use pinyin_merge::FusionStrategy;
 pub(crate) use pinyin_multi::{is_pinyin_letter, letters};
 pub use error::FrontendError;
 pub use finalize::{FinalizeRequest, Finalized, TranslationCounts, VoiceFinalizer};

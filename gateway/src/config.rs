@@ -298,6 +298,33 @@ pub enum InjectMode {
     Prefix,
 }
 
+impl InjectMode {
+    /// The mode named by a word of the `pinyin-lexicon-inject` file (case ignored); `None` for anything else.
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "full" => Some(Self::Full),
+            "prefix" => Some(Self::Prefix),
+            _ => None,
+        }
+    }
+}
+
+/// The pinyin candidate pipeline settings in force when a composition starts (decision 0072): the fusion strategy and the switches of the shaping steps after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PinyinShaping {
+    /// S1: how the engines' lists are fused.
+    pub strategy: crate::frontend::FusionStrategy,
+    /// S2 to S4, personal lexicon master: off means it is not read, written to or applied.
+    pub lexicon: bool,
+    /// S2: which lexicon words are added that the engines did not give.
+    pub inject: InjectMode,
+    /// S4: in-sentence correction from the lexicon.
+    pub correct: bool,
+    /// S3: the input-context signal.
+    pub context: bool,
+}
+
 pub(crate) const VOICE_POSTPROCESS_FILE: &str = "voice-postprocess";
 pub(crate) const VOICE_POSTPROCESS_SPACING_FILE: &str = "voice-postprocess-spacing";
 pub(crate) const VOICE_POSTPROCESS_NUMBERS_FILE: &str = "voice-postprocess-numbers";
@@ -308,6 +335,11 @@ pub(crate) const VOICE_TRANSLATE_AZURE_ENDPOINT_FILE: &str = "voice-translate-az
 pub(crate) const VOICE_TRANSLATE_GOOGLE_ENDPOINT_FILE: &str = "voice-translate-google-endpoint";
 pub(crate) const VOICE_TRANSLATE_AZURE_REGION_FILE: &str = "voice-translate-azure-region";
 pub(crate) const VOICE_TRANSLATE_AZURE_KEY_FILE: &str = "voice-translate-azure-key";
+pub(crate) const PINYIN_FUSION_FILE: &str = "pinyin-fusion";
+pub(crate) const PINYIN_LEXICON_FILE: &str = "pinyin-lexicon";
+pub(crate) const PINYIN_LEXICON_INJECT_FILE: &str = "pinyin-lexicon-inject";
+pub(crate) const PINYIN_LEXICON_CORRECT_FILE: &str = "pinyin-lexicon-correct";
+pub(crate) const PINYIN_CONTEXT_RERANK_FILE: &str = "pinyin-context-rerank";
 pub(crate) const TAP_DECISION_LOG_FILE: &str = "tap-decision-log";
 pub(crate) const TAP_AUDIO_RETENTION_FILE: &str = "tap-audio-retention";
 pub(crate) const TAP_EVAL_CORPUS_FILE: &str = "tap-eval-corpus";
@@ -364,6 +396,35 @@ impl GatewaySection {
         let azure_region = self.read_line(VOICE_TRANSLATE_AZURE_REGION_FILE).or_else(|| self.voice_translate_azure_region.clone());
         let azure_key = self.read_line(VOICE_TRANSLATE_AZURE_KEY_FILE);
         Some(TranslateNow { provider, endpoint, azure_region, azure_key })
+    }
+
+    /// The pinyin candidate settings in force now (decision 0072): the files the settings page and `pinshuo config` write into `settings_dir` win over `[gateway]`, and a missing, empty or
+    /// invalid file defers to it (for the fusion strategy, to the built-in default). Read when a composition starts and kept for its whole lifecycle, so one composition never mixes two rules.
+    /// A file never opens or closes the lexicon: with `lexicon = false` in `gateway.toml` the lexicon is not open and `on` here changes nothing.
+    pub(crate) fn pinyin_shaping_now(&self) -> PinyinShaping {
+        PinyinShaping {
+            strategy: self
+                .read_line(PINYIN_FUSION_FILE)
+                .and_then(|word| crate::frontend::FusionStrategy::from_id(&word.to_ascii_lowercase()))
+                .unwrap_or_default(),
+            lexicon: self.pinyin_lexicon_now(),
+            inject: self
+                .read_line(PINYIN_LEXICON_INJECT_FILE)
+                .and_then(|word| InjectMode::from_word(&word))
+                .unwrap_or(self.lexicon_inject),
+            correct: self.read_toggle(PINYIN_LEXICON_CORRECT_FILE).unwrap_or(self.lexicon_correct),
+            context: self.pinyin_context_rerank_now(),
+        }
+    }
+
+    /// Whether the personal lexicon is on right now: the `pinyin-lexicon` file, else `lexicon` of `[gateway]`. Learning asks this too, so switching it off stops writing at once.
+    pub(crate) fn pinyin_lexicon_now(&self) -> bool {
+        self.read_toggle(PINYIN_LEXICON_FILE).unwrap_or(self.lexicon)
+    }
+
+    /// Whether the input-context signal is on: the `pinyin-context-rerank` file, else `context_rerank` of `[gateway]`.
+    pub(crate) fn pinyin_context_rerank_now(&self) -> bool {
+        self.read_toggle(PINYIN_CONTEXT_RERANK_FILE).unwrap_or(self.context_rerank)
     }
 
     /// The voice post-processing rules to run, or `None` when disabled (ADR 0060, 0064).
@@ -1417,6 +1478,75 @@ address = "unix:/tmp/a.sock"
         // No settings directory: only toml.
         let alone = parse("voice_translate = true\nvoice_translate_provider = \"azure\"").unwrap().gateway;
         assert_eq!(alone.translate_now().unwrap().provider, TranslateProvider::Azure);
+    }
+
+    #[test]
+    fn the_pinyin_shaping_file_names_and_strategies_are_those_of_the_shared_settings_table() {
+        use pinshuo_config::settings as table;
+        assert_eq!(PINYIN_FUSION_FILE, table::PINYIN_FUSION.key);
+        assert_eq!(PINYIN_LEXICON_FILE, table::PINYIN_LEXICON.key);
+        assert_eq!(PINYIN_LEXICON_INJECT_FILE, table::PINYIN_LEXICON_INJECT.key);
+        assert_eq!(PINYIN_LEXICON_CORRECT_FILE, table::PINYIN_LEXICON_CORRECT.key);
+        assert_eq!(PINYIN_CONTEXT_RERANK_FILE, table::PINYIN_CONTEXT_RERANK.key);
+        // The strategies the command line and the page offer are exactly the ones the Gateway has, in the same order, and the first is the default.
+        let have: Vec<&str> = crate::frontend::FusionStrategy::ALL.iter().map(|s| s.id()).collect();
+        assert_eq!(have, table::PINYIN_FUSION_STRATEGIES);
+        assert_eq!(crate::frontend::FusionStrategy::default().id(), table::PINYIN_FUSION_STRATEGIES[0]);
+        let pinshuo_config::settings::Kind::Choice { default, .. } = table::PINYIN_FUSION.kind else { panic!("not a choice") };
+        assert_eq!(default, crate::frontend::FusionStrategy::default().id());
+        // The inject words of the file are the words of `InjectMode`.
+        for word in ["off", "full", "prefix"] {
+            assert!(InjectMode::from_word(word).is_some(), "{word}");
+            assert!(InjectMode::from_word(&word.to_uppercase()).is_some(), "{word}");
+        }
+        assert_eq!(InjectMode::from_word("everything"), None);
+    }
+
+    #[test]
+    fn the_pinyin_shaping_files_win_over_gateway_toml_and_a_missing_or_bad_one_defers() {
+        // Decision 0072, F9.
+        let dir = tempfile::tempdir().unwrap();
+        let toml = format!("settings_dir = \"{}\"\nlexicon_inject = \"prefix\"\ncontext_rerank = false", dir.path().display());
+        let g = parse(&toml).unwrap().gateway;
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        let no_dir = parse("").unwrap().gateway;
+
+        // No files: gateway.toml decides, and the strategy is the built-in default.
+        let base = g.pinyin_shaping_now();
+        assert_eq!(base.strategy, crate::frontend::FusionStrategy::default());
+        assert!(base.lexicon && base.correct, "the lexicon and its correction default to on");
+        assert_eq!(base.inject, InjectMode::Prefix, "from gateway.toml");
+        assert!(!base.context, "from gateway.toml");
+        assert_eq!(no_dir.pinyin_shaping_now(), PinyinShaping { strategy: Default::default(), lexicon: true, inject: InjectMode::Full, correct: true, context: true });
+
+        // Valid files win, whatever the case, and each one only moves its own field.
+        write(PINYIN_FUSION_FILE, "Anchor\n");
+        write(PINYIN_LEXICON_FILE, "off\n");
+        write(PINYIN_LEXICON_INJECT_FILE, "OFF\n");
+        write(PINYIN_LEXICON_CORRECT_FILE, "off\n");
+        write(PINYIN_CONTEXT_RERANK_FILE, "on\n");
+        let shaped = g.pinyin_shaping_now();
+        assert_eq!(shaped, PinyinShaping { strategy: crate::frontend::FusionStrategy::Anchor, lexicon: false, inject: InjectMode::Off, correct: false, context: true });
+        assert!(!g.pinyin_lexicon_now() && g.pinyin_context_rerank_now());
+
+        // An empty, unknown or garbled file defers (the strategy to the default), and does not change the other fields.
+        write(PINYIN_FUSION_FILE, "no-such-strategy\n");
+        write(PINYIN_LEXICON_FILE, "\n");
+        write(PINYIN_LEXICON_INJECT_FILE, "everything\n");
+        write(PINYIN_LEXICON_CORRECT_FILE, "maybe\n");
+        write(PINYIN_CONTEXT_RERANK_FILE, "");
+        assert_eq!(g.pinyin_shaping_now(), base);
+        std::fs::remove_file(dir.path().join(PINYIN_FUSION_FILE)).unwrap();
+        assert_eq!(g.pinyin_shaping_now(), base);
+
+        // gateway.toml can be the one that turns things off, and a file turns them back on.
+        let off = parse(&format!("settings_dir = \"{}\"\nlexicon = false\nlexicon_correct = false", dir.path().display())).unwrap().gateway;
+        let was = off.pinyin_shaping_now();
+        assert!(!was.lexicon && !was.correct);
+        write(PINYIN_LEXICON_FILE, "on\n");
+        write(PINYIN_LEXICON_CORRECT_FILE, "on\n");
+        let now = off.pinyin_shaping_now();
+        assert!(now.lexicon && now.correct);
     }
 
     #[test]

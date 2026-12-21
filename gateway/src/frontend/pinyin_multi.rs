@@ -53,8 +53,8 @@ use super::pinyin::{
     VK_DIGIT_1, VK_DIGIT_5, VK_DOWN, VK_LETTER_A, VK_LETTER_Z, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
 };
 use super::context::{rerank_with, Context};
-use super::pinyin_merge::{normalize_consumed, FusionStrategy, LaneList, Merged, Source};
-use crate::config::InjectMode;
+use super::pinyin_merge::{normalize_consumed, LaneList, Merged, Source};
+use crate::config::{InjectMode, PinyinShaping};
 use crate::lexicon::{bonus_of, Lexicon, Personal, PersonalView};
 use super::pinyin::MultiNote;
 use super::session::{Core, Orphan, Session, SessionState};
@@ -93,6 +93,8 @@ pub(crate) struct Multi {
     pub lexicon: Option<Arc<Lexicon>>,
     /// By `pinyin_engines` index: whether this lane's backend learns on its own (from the configured list or the `self-learning` feature).
     pub learning: Vec<bool>,
+    /// The fusion strategy and the shaping switches, read from the settings when this composition started and kept until it ends (decision 0072 item 6).
+    pub shaping: PinyinShaping,
 }
 
 /// The pinyin list (written or derived automatically) has two or more backends.
@@ -892,6 +894,12 @@ fn learn(core: &Core, st: &mut SessionState, preedit_letters: &str, consumed: u3
     let Some(lexicon) = core.lexicon.as_ref() else {
         return;
     };
+    // The `pinyin-lexicon` switch (decision 0072): off stops the writing at once, even in a composition that started while it was on. The receipt is cleared like a rejected selection,
+    // because a backspace undo only knows "the most recent write".
+    if !core.gateway.config().gateway.pinyin_lexicon_now() {
+        st.last_write = None;
+        return;
+    }
     let end = (consumed as usize).min(preedit_letters.len());
     st.last_write = lexicon.consider(&preedit_letters[..end], text, st.no_learn);
 }
@@ -1029,13 +1037,21 @@ fn install(
         return Err(fail(st, Failure::internal("后端有预编辑却没有候选")));
     };
     let drawn = drawn_mask(ids, &st.pinyin_prefer, &lanes.iter().map(|l| l.index).collect::<Vec<_>>());
+    // Decision 0072 item 6: the strategy and the switches are read when a composition starts and kept until it ends. `install` runs after every key, so a composition in progress
+    // (`st.multi` is still there; every way a composition ends clears it) keeps the shaping it started with, and only the first install of a composition reads the settings.
+    // The lexicon master switch only decides whether this composition reads and applies the lexicon; it never opens or closes it.
+    let shaping = match st.multi.as_ref() {
+        Some(running) => running.shaping,
+        None => core.gateway.config().gateway.pinyin_shaping_now(),
+    };
     st.multi = Some(Multi {
         all_ids: ids.to_vec(),
         drawn,
         lanes,
         merged: Vec::new(),
-        lexicon: core.lexicon.clone(),
+        lexicon: core.lexicon.clone().filter(|_| shaping.lexicon),
         learning: self_learning_of(core, ids),
+        shaping,
     });
     rebuild(st, preedit, cursor);
     Ok(())
@@ -1065,6 +1081,26 @@ fn rebuild(st: &mut SessionState, preedit: String, cursor: u32) {
 
 /// Merge the existing candidates of the lanes in the composition, keeping only the first `MERGED_PAGES` pages. `preedit` gives the letter count as the length of the whole segment.
 fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> {
+    fuse_with(multi, preedit, context, &mut |_| {})
+}
+
+/// The steps of the candidate pipeline (decision 0072), in the order they run. `fuse_with` reports each step that actually runs, so a test can pin the order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// S1: the fusion strategy.
+    Fuse,
+    /// S2: the personal view (scores and injected words); runs only with the lexicon on and open.
+    Personal,
+    /// S3: reranking by the context signal and the personal signal; runs when either exists.
+    Rerank,
+    /// S4: in-sentence correction; runs only with the lexicon on and the switch on.
+    Correct,
+    /// S5: the cap that keeps injected candidates.
+    Truncate,
+}
+
+/// [`fuse`] with a report of each step as it runs. The order of the steps is fixed; a switch can skip a step and never moves one.
+fn fuse_with(multi: &Multi, preedit: &str, context: Option<&Context>, step: &mut dyn FnMut(Step)) -> Vec<Merged> {
     let lists: Vec<LaneList> = multi
         .lanes
         .iter()
@@ -1077,19 +1113,26 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
         .collect();
     let total = preedit.chars().filter(|c| is_pinyin_letter(*c)).count() as u32;
     let limit = MERGED_PAGES * PAGE_SIZE;
-    // S1 of the candidate pipeline (decision 0072): the fusion strategy. Only the default exists so far, so nothing changes; the setting that picks one comes with the next step.
-    let mut merged = FusionStrategy::default().merge(&lists, total, limit);
+    // S1 of the candidate pipeline (decision 0072): the fusion strategy chosen when this composition started. The steps after it keep their order whatever the strategy.
+    let mut merged = multi.shaping.strategy.merge(&lists, total, limit);
+    step(Step::Fuse);
     // Personal lexicon (decision 0037): after merging and before reranking, add words the engines did not give, and work out each candidate's personal signal.
     let personal = personal_view(multi, preedit, &mut merged);
+    if multi.lexicon.is_some() {
+        step(Step::Personal);
+    }
     // Input context (decision 0022) and personal signal: they only reorder within the same group; when neither is present, the result is exactly as before.
     if context.is_some() || personal.is_some() {
         rerank_with(&mut merged, context, personal.as_ref());
+        step(Step::Rerank);
     }
     // In-sentence correction (decision 0044): after reranking and before truncation, add the lexicon-spelling version of the whole-sentence candidates on page 1.
-    if let Some(lexicon) = multi.lexicon.as_ref() {
-        super::lexicon_correct::apply(lexicon, preedit, &mut merged, crate::lexicon::unix_now());
+    if let Some(lexicon) = multi.lexicon.as_ref().filter(|_| multi.shaping.correct) {
+        super::lexicon_correct::apply(lexicon, true, preedit, &mut merged, crate::lexicon::unix_now());
+        step(Step::Correct);
     }
     truncate_keeping_injected(&mut merged, limit);
+    step(Step::Truncate);
     merged
 }
 
@@ -1142,12 +1185,13 @@ fn self_learning_of(core: &Core, ids: &[String]) -> Vec<bool> {
 /// Engine candidate scores are scaled by whether the backend learns: when every source backend of a candidate learns on its own, it is multiplied by `self_learning_factor`;
 /// if any source does not learn, the original value is used. Added candidates have no engine source and are not scaled (the engines will not learn them).
 fn personal_view(multi: &Multi, preedit: &str, merged: &mut Vec<Merged>) -> Option<PersonalView> {
-    personal_view_with(multi.lexicon.as_ref()?, &multi.learning, preedit, merged, crate::lexicon::unix_now())
+    personal_view_with(multi.lexicon.as_ref()?, multi.shaping.inject, &multi.learning, preedit, merged, crate::lexicon::unix_now())
 }
 
 /// The body of [`personal_view`]: the lexicon, whether each lane learns on its own, and "now" are all supplied by the caller (offline replay uses simulated time).
 pub(super) fn personal_view_with(
     lexicon: &Lexicon,
+    inject: InjectMode,
     learning: &[bool],
     preedit: &str,
     merged: &mut Vec<Merged>,
@@ -1188,10 +1232,10 @@ pub(super) fn personal_view_with(
     let total = wanted.len() as u32;
     let mut injected = 0;
     for hit in &found {
-        if injected >= settings.inject_limit || settings.inject == InjectMode::Off {
+        if injected >= settings.inject_limit || inject == InjectMode::Off {
             break;
         }
-        if settings.inject == InjectMode::Full && hit.consumed != total {
+        if inject == InjectMode::Full && hit.consumed != total {
             continue;
         }
         if merged
@@ -1878,6 +1922,7 @@ mod personal_tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::frontend::pinyin_merge::FusionStrategy;
     use crate::lexicon::{Lexicon, Settings, DEFAULT_INJECT_LIMIT};
 
     fn settings(inject: InjectMode, factor: f64) -> Settings {
@@ -1916,6 +1961,13 @@ mod personal_tests {
                 })
                 .collect(),
             merged: Vec::new(),
+            shaping: PinyinShaping {
+                strategy: FusionStrategy::default(),
+                lexicon: true,
+                inject: lexicon.as_ref().map(|l| l.settings().inject).unwrap_or_default(),
+                correct: lexicon.as_ref().map(|l| l.settings().correct).unwrap_or(true),
+                context: true,
+            },
             lexicon,
             learning,
         }
@@ -2244,5 +2296,196 @@ mod personal_tests {
         learn(&lex, "xiyou", "洗油", 4);
         let merged = fuse(&multi(&lanes, Some(lex), vec![]), "xiyou", None);
         assert_eq!(texts(&merged)[..2], ["西游", "洗油"]);
+    }
+
+    // ---- Decision 0072: the shaping stage across steps (F1, F4, F5) ----
+
+    use crate::frontend::context::{Context, MIN_BONUS};
+
+    /// A scenario: a pre-edit, what the lanes gave, and the (letters, text) pairs a lexicon may hold for it.
+    struct Scenario {
+        preedit: &'static str,
+        lanes: Vec<(Vec<&'static str>, Vec<u32>)>,
+        /// Words to try in the lexicon: some the engines gave, one they did not, one that makes a sentence correction.
+        entries: Vec<(&'static str, &'static str)>,
+        /// Text before the cursor that gives the context signal to some candidates.
+        before: &'static str,
+    }
+
+    fn scenarios() -> Vec<Scenario> {
+        vec![
+            Scenario {
+                preedit: "nihao",
+                lanes: vec![
+                    (vec!["你好", "尼好", "拟好"], vec![5, 5, 5]),
+                    (vec!["尼好", "你好", "泥好"], vec![5, 5, 5]),
+                    (vec!["你好", "呢好"], vec![5, 5]),
+                ],
+                entries: vec![("nihao", "你好"), ("nihao", "尼好"), ("nihao", "拟好"), ("nihao", "泥好"), ("nihao", "呢好"), ("nihao", "旎好")],
+                before: "他说尼好尼好",
+            },
+            Scenario {
+                preedit: DONGBEI,
+                lanes: vec![
+                    (vec!["冬北欢迎你", "动北欢迎你"], vec![DONGBEI_LEN, DONGBEI_LEN]),
+                    (vec!["冬北欢迎你", "栋北欢迎你"], vec![DONGBEI_LEN, DONGBEI_LEN]),
+                ],
+                entries: vec![("dongbei", "东北"), (DONGBEI, "东北欢迎你"), (DONGBEI, "栋北欢迎你")],
+                before: "我们欢迎栋北欢迎你",
+            },
+        ]
+    }
+
+    fn lanes_of(s: &Scenario) -> Vec<(&[&str], &[u32])> {
+        s.lanes.iter().map(|(t, c)| (t.as_slice(), c.as_slice())).collect()
+    }
+
+    fn context_of(s: &Scenario) -> Context {
+        Context { before: s.before.chars().collect(), ..Context::default() }
+    }
+
+    /// F1: for every strategy and every combination of the switches, the candidate S1 puts first is replaced at the first place only by a candidate that has a context bonus of
+    /// at least `MIN_BONUS`, or that comes from a lexicon entry whose score reaches the first-place threshold (5.0 here). Weak entries (counts 2 to 4) never change the first place,
+    /// whatever else is on. Both places that enforce it are reached: reordering (`rerank_with`) and the correction that replaces its original (`lexicon_correct::apply`).
+    #[test]
+    fn first_place_across_steps_changes_only_with_a_strong_enough_signal() {
+        let (mut weak_checked, mut strong_changes, mut context_changes, mut correction_changes) = (0, 0, 0, 0);
+        for scenario in scenarios() {
+            let ctx = context_of(&scenario);
+            let lanes = lanes_of(&scenario);
+            for &(letters, text) in &scenario.entries {
+                for count in [2usize, 4, 6] {
+                    let strong = count >= 6;
+                    for strategy in FusionStrategy::ALL {
+                        for lexicon_on in [true, false] {
+                            for inject in [InjectMode::Off, InjectMode::Full, InjectMode::Prefix] {
+                                for correct in [true, false] {
+                                    for with_context in [true, false] {
+                                        let lex = Lexicon::in_memory(settings(inject, 0.0));
+                                        learn(&lex, letters, text, count);
+                                        let learning = vec![false; lanes.len()];
+                                        let mut m = multi(&lanes, lexicon_on.then(|| lex), learning);
+                                        m.shaping.strategy = *strategy;
+                                        m.shaping.inject = inject;
+                                        m.shaping.correct = correct;
+                                        let ctx = with_context.then_some(&ctx);
+                                        let lists: Vec<LaneList> = m
+                                            .lanes
+                                            .iter()
+                                            .map(|l| LaneList { lane: l.index, weight: 1.0, texts: l.texts.clone(), consumed: l.consumed.clone() })
+                                            .collect();
+                                        let total = scenario.preedit.len() as u32;
+                                        let base = strategy.merge(&lists, total, 0);
+                                        let result = fuse(&m, scenario.preedit, ctx);
+                                        let (was, now) = (&base[0], &result[0]);
+                                        let tag = format!("{} {strategy:?} {letters}/{text}x{count} lexicon={lexicon_on} inject={inject:?} correct={correct} ctx={with_context}", scenario.preedit);
+                                        if was.text == now.text && was.consumed == now.consumed {
+                                            if lexicon_on && !strong {
+                                                weak_checked += 1;
+                                            }
+                                            continue;
+                                        }
+                                        let by_context = with_context && ctx.is_some_and(|c| c.bonus(&now.text) >= MIN_BONUS);
+                                        let by_lexicon = lexicon_on && strong && now.text.contains(text);
+                                        assert!(by_context || by_lexicon, "the first place changed without a strong enough signal: {tag}: {} -> {}", was.text, now.text);
+                                        if by_lexicon && !by_context {
+                                            strong_changes += 1;
+                                            if now.is_injected() && now.text != text {
+                                                correction_changes += 1;
+                                            }
+                                        }
+                                        if by_context {
+                                            context_changes += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The test must reach the branches it is about, or it would pass while checking nothing.
+        assert!(weak_checked > 200, "weak entries were checked only {weak_checked} times");
+        assert!(strong_changes > 0, "no strong lexicon entry ever replaced the first place");
+        assert!(correction_changes > 0, "no sentence correction ever replaced its original");
+        assert!(context_changes > 0, "the context signal never replaced the first place");
+    }
+
+    /// F4: the order of the steps is fixed. A switch skips a step and never moves one.
+    #[test]
+    fn the_steps_run_in_a_fixed_order_and_a_switch_only_skips_one() {
+        let scenario = &scenarios()[1];
+        let lanes = lanes_of(scenario);
+        let ctx = context_of(scenario);
+        let run = |lexicon_on: bool, correct: bool, with_context: bool| {
+            let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+            learn(&lex, "dongbei", "东北", 3);
+            let mut m = multi(&lanes, lexicon_on.then(|| lex), vec![false; lanes.len()]);
+            m.shaping.correct = correct;
+            let mut seen = Vec::new();
+            fuse_with(&m, scenario.preedit, with_context.then_some(&ctx), &mut |s| seen.push(s));
+            seen
+        };
+        use Step::*;
+        assert_eq!(run(true, true, true), [Fuse, Personal, Rerank, Correct, Truncate]);
+        assert_eq!(run(true, false, true), [Fuse, Personal, Rerank, Truncate]);
+        assert_eq!(run(false, true, true), [Fuse, Rerank, Truncate], "the lexicon master switch takes S2 and S4 out together");
+        // The entry "dongbei" gives no personal score to a whole-sentence candidate, so without a context there is nothing to rerank: S3 is skipped, the others still run in order.
+        assert_eq!(run(true, true, false), [Fuse, Personal, Correct, Truncate]);
+        assert_eq!(run(false, true, false), [Fuse, Truncate]);
+        // With a personal score and no context, the personal signal still goes through the same rerank step.
+        let first = &scenarios()[0];
+        let lanes = lanes_of(first);
+        let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+        learn(&lex, "nihao", "拟好", 3);
+        let m = multi(&lanes, Some(lex), vec![false; lanes.len()]);
+        let mut seen = Vec::new();
+        fuse_with(&m, first.preedit, None, &mut |s| seen.push(s));
+        assert_eq!(seen, [Fuse, Personal, Rerank, Correct, Truncate]);
+    }
+
+    /// F5: switches never enable a step whose input another switch removed, and with everything off the result is the S1 output cut to three pages.
+    #[test]
+    fn switches_do_not_enable_a_step_whose_input_is_gone() {
+        let scenario = &scenarios()[0];
+        let lanes = lanes_of(scenario);
+        let ctx = context_of(scenario);
+        for strategy in FusionStrategy::ALL {
+            let lists = |m: &Multi| -> Vec<LaneList> {
+                m.lanes.iter().map(|l| LaneList { lane: l.index, weight: 1.0, texts: l.texts.clone(), consumed: l.consumed.clone() }).collect()
+            };
+            // Lexicon off: whatever inject and correct say, nothing is injected or corrected, and the personal signal does not exist.
+            for inject in [InjectMode::Off, InjectMode::Full, InjectMode::Prefix] {
+                for correct in [true, false] {
+                    let lex = Lexicon::in_memory(settings(InjectMode::Prefix, 0.0));
+                    learn(&lex, "nihao", "旎好", 6);
+                    learn(&lex, "nihao", "拟好", 6);
+                    let mut m = multi(&lanes, None, vec![false; lanes.len()]);
+                    drop(lex);
+                    m.shaping.strategy = *strategy;
+                    m.shaping.inject = inject;
+                    m.shaping.correct = correct;
+                    let want = strategy.merge(&lists(&m), 5, MERGED_PAGES * PAGE_SIZE);
+                    assert_eq!(fuse(&m, scenario.preedit, None), want, "{strategy:?} {inject:?} {correct}");
+                    assert!(fuse(&m, scenario.preedit, None).iter().all(|c| !c.is_injected()), "{strategy:?}");
+                }
+            }
+            // Context off, lexicon on: the personal signal still works through the same rerank (a strong entry takes the first place).
+            let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+            learn(&lex, "nihao", "拟好", 6);
+            let mut m = multi(&lanes, Some(lex), vec![false; lanes.len()]);
+            m.shaping.strategy = *strategy;
+            assert_eq!(fuse(&m, scenario.preedit, None)[0].text, "拟好", "{strategy:?}");
+            // Injection off: a word the engines did not give is not added, though correction is on.
+            let lex = Lexicon::in_memory(settings(InjectMode::Full, 0.0));
+            learn(&lex, "nihao", "旎好", 6);
+            let mut m = multi(&lanes, Some(lex), vec![false; lanes.len()]);
+            m.shaping.strategy = *strategy;
+            m.shaping.inject = InjectMode::Off;
+            assert!(fuse(&m, scenario.preedit, Some(&ctx)).iter().all(|c| c.text != "旎好"), "{strategy:?}");
+            m.shaping.inject = InjectMode::Full;
+            assert!(fuse(&m, scenario.preedit, Some(&ctx)).iter().any(|c| c.text == "旎好"), "{strategy:?}");
+        }
     }
 }

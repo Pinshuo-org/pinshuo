@@ -81,7 +81,7 @@ pub fn replay_selections(
         let mut merged = FusionStrategy::default().merge(&lists, total, limit);
         let off = rank_of(Box::new(merged.iter().map(|m| m.text.as_str())));
 
-        let view = personal_view_with(&lexicon, learning, &entry.letters, &mut merged, now);
+        let view = personal_view_with(&lexicon, lexicon.settings().inject, learning, &entry.letters, &mut merged, now);
         if view.is_some() {
             rerank_with(&mut merged, None, view.as_ref());
         }

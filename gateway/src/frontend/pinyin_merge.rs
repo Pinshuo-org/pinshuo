@@ -113,31 +113,41 @@ const FIRST_PAGE: usize = 5;
 /// set of candidates and their base order; the shaping steps after it (personal lexicon, context rerank, sentence correction) see its output and nothing else.
 ///
 /// Every strategy returns each candidate with its `sources` and `consumed` intact (selection on the source backend and the replay of the remaining letters depend on them),
-/// gives a predictable first place (Space commits it), and does not decide which lanes take part. For now there is one member; the others and the setting that picks
-/// between them come with the next steps of the decision.
+/// gives a predictable first place (Space commits it), and does not decide which lanes take part. The setting that picks one is `pinyin-fusion` (`config.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum FusionStrategy {
     /// Coverage first, majority agreement, RRF and first-place anchoring (decisions 0009 and 0018): the rule in [`merge`]. The default.
     #[default]
     CoverageMajority,
+    /// Weighted reciprocal rank fusion with first-place anchoring and nothing else (decision 0009 as written, before decision 0018): no coverage tiers, no agreement key,
+    /// no preference for longer consumption. Score = sum of weight / (60 + rank); ties go to the higher-priority engine, then to the rank in it.
+    Rrf,
+    /// The highest-priority engine's order is kept as it is; candidates only other engines gave follow it, by engine priority and rank. Nothing is voted: the nearest to a single engine.
+    Anchor,
+    /// By how many engines gave the candidate, most first; ties go to the higher-priority engine, then to the rank in it. No anchoring: the first item is the most agreed one.
+    Majority,
 }
 
 impl FusionStrategy {
-    // `ALL`, `id` and `from_id` are read by the setting and the logs that come with the next step of decision 0072; until then only the tests use them.
     /// Every built-in strategy, in the order they are listed to the user.
-    #[allow(dead_code)]
-    pub const ALL: &'static [FusionStrategy] = &[FusionStrategy::CoverageMajority];
+    pub const ALL: &'static [FusionStrategy] = &[
+        FusionStrategy::CoverageMajority,
+        FusionStrategy::Rrf,
+        FusionStrategy::Anchor,
+        FusionStrategy::Majority,
+    ];
 
     /// The name used in the setting and in logs. Names only, never candidates (decision 0072 item 8).
-    #[allow(dead_code)]
     pub const fn id(self) -> &'static str {
         match self {
             FusionStrategy::CoverageMajority => "coverage-majority",
+            FusionStrategy::Rrf => "rrf",
+            FusionStrategy::Anchor => "anchor",
+            FusionStrategy::Majority => "majority",
         }
     }
 
     /// The strategy with this name, `None` when there is none.
-    #[allow(dead_code)]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|s| s.id() == id)
     }
@@ -146,24 +156,27 @@ impl FusionStrategy {
     pub(crate) fn merge(self, lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
         match self {
             FusionStrategy::CoverageMajority => merge(lists, total, limit),
+            FusionStrategy::Rrf => merge_rrf(lists, limit),
+            FusionStrategy::Anchor => merge_anchor(lists, limit),
+            FusionStrategy::Majority => merge_majority(lists, limit),
         }
     }
 }
 
-/// Merge candidates from several engines. Each engine appears at most once in `lists`; engines with no candidates may appear and do not affect the result.
-///
-/// `total` is the number of pinyin letters in the current pre-edit; a candidate whose `LaneList::consumed` equals it is a whole-pre-edit candidate. `limit` is the maximum number kept (0 means no limit).
-pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
-    struct Entry {
-        text: String,
-        consumed: u32,
-        sources: Vec<Source>,
-        score: f64,
-        /// The best source's (engine priority, rank), used to order ties.
-        best: (usize, usize),
-        seen: usize,
-    }
+/// One distinct candidate while the lists are being merged: the de-duplication key is (text, letters consumed).
+struct Entry {
+    text: String,
+    consumed: u32,
+    sources: Vec<Source>,
+    score: f64,
+    /// The best source's (engine priority, rank), used to order ties.
+    best: (usize, usize),
+    /// Order of first appearance, the last tie-break.
+    seen: usize,
+}
 
+/// Collect the distinct candidates of all lists, each with all of its sources and its RRF score (the part every strategy shares). The entries come in order of first appearance.
+fn collect(lists: &[LaneList]) -> Vec<Entry> {
     let mut index: HashMap<(&str, u32), usize> = HashMap::new();
     let mut entries: Vec<Entry> = Vec::new();
     for list in lists {
@@ -201,6 +214,31 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
             }
         }
     }
+    entries
+}
+
+/// Turn the entries, already in their final order, into merged candidates (sources in engine priority order).
+fn into_merged(entries: Vec<Entry>) -> Vec<Merged> {
+    entries
+        .into_iter()
+        .map(|mut e| {
+            e.sources.sort_by_key(|s| (s.lane, s.index));
+            Merged {
+                text: e.text,
+                consumed: e.consumed,
+                sources: e.sources,
+                score: e.score,
+                origin: Origin::Engines,
+            }
+        })
+        .collect()
+}
+
+/// Merge candidates from several engines. Each engine appears at most once in `lists`; engines with no candidates may appear and do not affect the result.
+///
+/// `total` is the number of pinyin letters in the current pre-edit; a candidate whose `LaneList::consumed` equals it is a whole-pre-edit candidate. `limit` is the maximum number kept (0 means no limit).
+pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
+    let mut entries = collect(lists);
 
     // Participating engines: those with candidates.
     let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
@@ -226,19 +264,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
         });
     }
     let classes: Vec<bool> = entries.iter().map(full_of).collect();
-    let mut merged: Vec<Merged> = entries
-        .into_iter()
-        .map(|mut e| {
-            e.sources.sort_by_key(|s| (s.lane, s.index));
-            Merged {
-                text: e.text,
-                consumed: e.consumed,
-                sources: e.sources,
-                score: e.score,
-                origin: Origin::Engines,
-            }
-        })
-        .collect();
+    let mut merged = into_merged(entries);
 
     if participating >= 2 {
         if let Some(first) = anchored_first(lists, &merged, &classes) {
@@ -246,6 +272,60 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
             merged.insert(0, moved);
         }
     }
+    if limit > 0 {
+        merged.truncate(limit);
+    }
+    merged
+}
+
+/// Strategy `rrf`: score order plus first-place anchoring (decision 0009). One engine with candidates keeps its own order, as in every strategy.
+fn merge_rrf(lists: &[LaneList], limit: usize) -> Vec<Merged> {
+    let mut entries = collect(lists);
+    let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
+    if participating < 2 {
+        entries.sort_by_key(|e| e.seen);
+    } else {
+        entries.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(a.best.cmp(&b.best))
+                .then(a.seen.cmp(&b.seen))
+        });
+    }
+    let classes = vec![false; entries.len()];
+    let mut merged = into_merged(entries);
+    if participating >= 2 {
+        // No coverage tiers here, so every class is the same and only the majority exception of decision 0009 item 4 can move the first place.
+        if let Some(first) = anchored_first(lists, &merged, &classes) {
+            let moved = merged.remove(first);
+            merged.insert(0, moved);
+        }
+    }
+    finish(merged, limit)
+}
+
+/// Strategy `anchor`: the order of the highest-priority engine that has candidates, then the rest by engine priority and rank (`best` is the smallest (engine, rank) of the sources).
+fn merge_anchor(lists: &[LaneList], limit: usize) -> Vec<Merged> {
+    let mut entries = collect(lists);
+    entries.sort_by_key(|e| e.best);
+    finish(into_merged(entries), limit)
+}
+
+/// Strategy `majority`: the most agreed first; ties by engine priority and rank.
+fn merge_majority(lists: &[LaneList], limit: usize) -> Vec<Merged> {
+    let mut entries = collect(lists);
+    entries.sort_by(|a, b| {
+        b.sources
+            .len()
+            .cmp(&a.sources.len())
+            .then(a.best.cmp(&b.best))
+            .then(a.seen.cmp(&b.seen))
+    });
+    finish(into_merged(entries), limit)
+}
+
+/// The cap every strategy ends with: `limit` items, 0 meaning no limit.
+fn finish(mut merged: Vec<Merged>, limit: usize) -> Vec<Merged> {
     if limit > 0 {
         merged.truncate(limit);
     }
@@ -506,6 +586,88 @@ mod tests {
         }
         // The limit is the strategy's argument too.
         assert_eq!(FusionStrategy::default().merge(&nihaoshijie(), 11, 3).len(), 3);
+    }
+
+    fn text_of(merged: &[Merged]) -> Vec<&str> {
+        merged.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    /// Decision 0072, F3: every strategy returns each candidate once, with its sources and its letters consumed intact.
+    #[test]
+    fn every_strategy_keeps_candidates_sources_and_consumed_intact() {
+        let lists = nihaoshijie();
+        let reference = merge(&lists, 11, 0);
+        for strategy in FusionStrategy::ALL {
+            let merged = strategy.merge(&lists, 11, 0);
+            assert_eq!(merged.len(), reference.len(), "{}", strategy.id());
+            let mut keys: Vec<(String, u32)> = merged.iter().map(|m| (m.text.clone(), m.consumed)).collect();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), merged.len(), "{}: a candidate appears twice", strategy.id());
+            for m in &merged {
+                let same = reference.iter().find(|r| r.text == m.text && r.consumed == m.consumed);
+                let same = same.unwrap_or_else(|| panic!("{}: {} was not given by any engine", strategy.id(), m.text));
+                assert_eq!(m.sources, same.sources, "{}: {}", strategy.id(), m.text);
+                for source in &m.sources {
+                    let lane = lists.iter().find(|l| l.lane == source.lane).expect("a real lane");
+                    assert_eq!(lane.texts[source.index], m.text, "{}", strategy.id());
+                    assert_eq!(lane.consumed[source.index], m.consumed, "{}", strategy.id());
+                }
+                assert!(m.sources.windows(2).all(|w| (w[0].lane, w[0].index) < (w[1].lane, w[1].index)), "{}", strategy.id());
+            }
+            assert_eq!(strategy.merge(&lists, 11, 3).len(), 3, "{}", strategy.id());
+        }
+    }
+
+    /// F6 `anchor`: the first place is the first item of the highest-priority engine that has candidates, and that engine's order is kept whole.
+    #[test]
+    fn anchor_keeps_the_main_engine_order_and_appends_the_rest() {
+        let merged = FusionStrategy::Anchor.merge(&nihaoshijie(), 11, 0);
+        assert_eq!(text_of(&merged), ["你好", "你好世界", "拟好", "你", "尼好", "你好视界", "泥好"]);
+        // The main engine is lane 1 when lane 0 has nothing.
+        let lists = vec![covered(0, &[]), covered(1, &[("乙", 5), ("甲", 5)]), covered(2, &[("丙", 5), ("甲", 5)])];
+        assert_eq!(text_of(&FusionStrategy::Anchor.merge(&lists, 5, 0)), ["乙", "甲", "丙"]);
+    }
+
+    /// F6 `majority`: the most agreed candidate is first, ties go to the higher-priority engine and then to the rank.
+    #[test]
+    fn majority_puts_the_most_agreed_first_and_breaks_ties_by_priority() {
+        let lists = vec![covered(0, &[("甲", 5), ("乙", 5)]), covered(1, &[("丙", 5), ("乙", 5)]), covered(2, &[("丁", 5), ("乙", 5), ("甲", 5)])];
+        let merged = FusionStrategy::Majority.merge(&lists, 5, 0);
+        assert_eq!(text_of(&merged), ["乙", "甲", "丙", "丁"]);
+        assert_eq!(merged[0].sources.len(), 3);
+    }
+
+    /// F6 `rrf`: no coverage tiers, so the prefix candidate the main engine ranks first stays first even though another engine gave the whole sentence.
+    #[test]
+    fn rrf_has_no_coverage_tiers_and_keeps_the_anchor_first() {
+        let merged = FusionStrategy::Rrf.merge(&nihaoshijie(), 11, 0);
+        assert_eq!(merged[0].text, "你好");
+        // The default rule puts the whole sentence first: that is what the other strategies differ in.
+        assert_eq!(FusionStrategy::CoverageMajority.merge(&nihaoshijie(), 11, 0)[0].text, "你好世界");
+        // A strict majority for another first item still replaces the anchor's.
+        let lists = vec![covered(0, &[("甲", 5), ("乙", 5)]), covered(1, &[("乙", 5)]), covered(2, &[("乙", 5)])];
+        assert_eq!(FusionStrategy::Rrf.merge(&lists, 5, 0)[0].text, "乙");
+    }
+
+    /// F6: the same input gives the same output on every run, for every strategy.
+    #[test]
+    fn every_strategy_is_deterministic() {
+        for strategy in FusionStrategy::ALL {
+            let first = strategy.merge(&nihaoshijie(), 11, 0);
+            for _ in 0..20 {
+                assert_eq!(strategy.merge(&nihaoshijie(), 11, 0), first, "{}", strategy.id());
+            }
+        }
+    }
+
+    /// One engine with candidates keeps its own order in every strategy, as the single-backend path does.
+    #[test]
+    fn one_lane_keeps_its_own_order_in_every_strategy() {
+        let lists = vec![covered(0, &[("甲", 2), ("乙", 5), ("丙", 5)]), covered(1, &[])];
+        for strategy in FusionStrategy::ALL {
+            assert_eq!(text_of(&strategy.merge(&lists, 5, 0)), ["甲", "乙", "丙"], "{}", strategy.id());
+        }
     }
 
     #[test]

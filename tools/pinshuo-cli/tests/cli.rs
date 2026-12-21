@@ -164,6 +164,32 @@ fn config_list_covers_every_setting() {
 }
 
 #[test]
+fn the_pinyin_shaping_settings_are_listed_set_and_refused_by_the_command_line() {
+    // Decision 0072, F9: the same files the settings page writes.
+    let e = Env::new();
+    let v = json(&e.run(&["--json", "config", "list"]));
+    let row = |key: &str| v.as_array().unwrap().iter().find(|r| r["key"] == key).unwrap_or_else(|| panic!("{key} is not listed")).clone();
+    assert_eq!(row("pinyin-fusion")["default"], "coverage-majority");
+    assert!(row("pinyin-fusion")["expected"].as_str().unwrap().contains("anchor"));
+    for key in ["pinyin-lexicon", "pinyin-lexicon-inject", "pinyin-lexicon-correct", "pinyin-context-rerank"] {
+        row(key);
+    }
+    let o = e.run(&["config", "set", "pinyin-fusion", "Anchor"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(read(&e.config, "pinyin-fusion"), "anchor\n");
+    assert_eq!(json(&e.run(&["--json", "config", "get", "pinyin-fusion"]))["value"], "anchor");
+
+    let o = e.run(&["config", "set", "pinyin-lexicon-inject", "everything"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("is invalid"), "{}", err(&o));
+    assert!(!e.config.join("pinyin-lexicon-inject").exists(), "a refused value leaves no file");
+    assert!(e.run(&["config", "set", "pinyin-lexicon-inject", "prefix"]).status.success());
+    assert_eq!(read(&e.config, "pinyin-lexicon-inject"), "prefix\n");
+    assert!(e.run(&["config", "unset", "pinyin-fusion"]).status.success());
+    assert!(!e.config.join("pinyin-fusion").exists());
+}
+
+#[test]
 fn voice_hotword_add_list_remove() {
     let e = Env::new();
     assert!(e.run(&["voice-hotword", "add", "拼说"]).status.success());

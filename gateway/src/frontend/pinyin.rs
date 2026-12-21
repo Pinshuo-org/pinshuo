@@ -941,7 +941,8 @@ pub(crate) fn take_notice(st: &mut SessionState) -> bool {
 /// there is no context. Nothing is logged here: context content is private and the count has no diagnostic value.
 fn bind_context(core: &Core, raw: Option<pb::InputContext>) -> Option<super::context::Context> {
     let section = &core.gateway.config().gateway;
-    if !section.context_rerank {
+    // Decision 0072: the `pinyin-context-rerank` file wins over `context_rerank` of gateway.toml; the choice is made here, when the composition starts.
+    if !section.pinyin_context_rerank_now() {
         return None;
     }
     let profiles = super::context::profile_dir(section.context_dir.as_deref());
