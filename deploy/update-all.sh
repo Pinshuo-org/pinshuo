@@ -101,6 +101,7 @@ LOG=$STATE_DIR/update-all-$(date +%Y%m%d-%H%M%S).log
 exec > >(tee -a "$LOG") 2>&1
 
 # An update must not overlap another one: two builds and two restarts at the same time would break each other.
+# The lock is a file descriptor (9): a step that starts a long-lived process (fcitx5, pinshuo-ui) closes it (`9>&-`), or the process keeps the lock for as long as it lives and the next update refuses to run.
 exec 9>"$STATE_DIR/update-all.lock"
 if ! flock -n 9; then
   die_usage "another update is already running (lock: $STATE_DIR/update-all.lock)"
@@ -214,11 +215,11 @@ step_containers() {
 }
 
 step_frontend() {
-  bash "$ROOT/frontends/fcitx5/scripts/pinshuo-fcitx5.sh" install
+  bash "$ROOT/frontends/fcitx5/scripts/pinshuo-fcitx5.sh" install 9>&-
 }
 
 step_helper() {
-  bash "$ROOT/frontends/fcitx5/scripts/pinshuo-fcitx5.sh" install-ui
+  bash "$ROOT/frontends/fcitx5/scripts/pinshuo-fcitx5.sh" install-ui 9>&-
 }
 
 # run_step <name> <function>: records a failure and goes on.
