@@ -103,6 +103,9 @@ Window {
         readonly property bool editing: input.activeFocus
         property string hint: ""
         property string label: ""
+        // A secret (an API key) is shown as dots, with a button on the right that shows it as text and hides it again. It is hidden every time the page is built.
+        property bool secret: false
+        property bool revealed: false
         property color ink: "#17191d"
         property color paper: "#f2f0ea"
         property color line: "#d9d5c9"
@@ -120,11 +123,12 @@ Window {
             id: input
             anchors.fill: parent
             anchors.leftMargin: 10
-            anchors.rightMargin: 10
+            anchors.rightMargin: vi.secret ? 58 : 10
             verticalAlignment: TextInput.AlignVCenter
             color: vi.ink
             font.pixelSize: 14
             clip: true
+            echoMode: vi.secret && !vi.revealed ? TextInput.Password : TextInput.Normal
             selectByMouse: true
             selectionColor: vi.ink
             selectedTextColor: vi.paper
@@ -138,6 +142,27 @@ Window {
                 text: vi.hint
                 color: vi.mute
                 font: input.font
+            }
+        }
+        Text {
+            id: revealButton
+            visible: vi.secret
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: vi.revealed ? "隐藏" : "显示"
+            color: vi.mute
+            font.pixelSize: 13
+            font.underline: revealArea.containsMouse
+            Accessible.role: Accessible.Button
+            Accessible.name: (vi.revealed ? "隐藏" : "显示") + vi.label
+            MouseArea {
+                id: revealArea
+                anchors.fill: parent
+                anchors.margins: -6
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: vi.revealed = !vi.revealed
             }
         }
     }
@@ -1751,6 +1776,7 @@ Window {
                     id: editor
                     width: parent.width
                     label: field.entry.label
+                    secret: !!(field.entry.extra && field.entry.extra.secret)
                     hint: (field.entry.extra && field.entry.extra.placeholder) || ""
                     ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
                     onEdited: backend.setValue(field.entry.key, text)

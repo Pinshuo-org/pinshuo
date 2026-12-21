@@ -51,7 +51,8 @@ use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
     Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
-    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_DIRECTIONS,
+    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
+    VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -335,6 +336,21 @@ const TRANSLATE_DIRECTION_CHOICES: [(&str, &str); 3] = [("off", "关闭"), ("zh-
 /// The list the toolbar button cycles through, in order. With two possible directions these four are all there is: both in either order, or one of them.
 const TRANSLATE_DIRECTIONS_CHOICES: [(&str, &str); 4] =
     [("zh-en,en-zh", "双向 中先"), ("en-zh,zh-en", "双向 英先"), ("zh-en", "仅中→英"), ("en-zh", "仅英→中")];
+
+/// The online service that translates (decision 0068). The first, empty one is "not chosen": no file, and `gateway.toml` decides; there is no default service, naming one is the consent that the text goes there.
+const TRANSLATE_PROVIDER_CHOICES: [(&str, &str); 3] = [("", "未选择"), ("azure", "Azure 翻译"), ("google", "谷歌网页接口")];
+
+/// The settings page's rows of the translation service, and the setting each one is.
+fn translate_service_setting(key: &str) -> Option<pinshuo_config::settings::Setting> {
+    Some(match key {
+        "translate_provider" => VOICE_TRANSLATE_PROVIDER,
+        "translate_azure_endpoint" => VOICE_TRANSLATE_AZURE_ENDPOINT,
+        "translate_google_endpoint" => VOICE_TRANSLATE_GOOGLE_ENDPOINT,
+        "translate_azure_region" => VOICE_TRANSLATE_AZURE_REGION,
+        "translate_azure_key" => VOICE_TRANSLATE_AZURE_KEY,
+        _ => return None,
+    })
+}
 
 fn choices(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect()
@@ -795,8 +811,9 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     );
     postprocess_fillers.extra = hook_meta("inline", "finalizing", "50 ms", "本机", false, "");
 
-    // Voice translation (decision 0066): the last step of the Gateway chain at Finalizing. The direction is a persistent setting that the toolbar button also writes and the frontend reads on every press;
-    // `voice_translate` and the service address live in gateway.toml, and the Gateway reports whether they are set (`translate_status`).
+    // Voice translation (decision 0066): the last step of the Gateway chain at Finalizing. The direction is a persistent setting that the toolbar button also writes and the frontend reads on every press.
+    // The switch, the service, its address, region and key (decision 0069) are files in the same directory that the Gateway reads on every utterance; the page decides and `gateway.toml` is only what is used
+    // when the page has not said (the Gateway reports whether translation is on: `translate_status`).
     let mut translate_direction = entry(
         "translate_direction",
         "语音翻译方向",
@@ -815,12 +832,65 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "生命周期 定稿 翻译 方向 列表 顺序 工具栏 translate directions list order finalizing",
     );
     translate_directions.choices = choices(&TRANSLATE_DIRECTIONS_CHOICES);
+    let translate_enabled = entry(
+        "translate_enabled",
+        "启用语音翻译",
+        Control::Switch,
+        "",
+        "打开后，工具栏出现「译」按钮；选了方向的那一句话，文字会发给下面选定的在线翻译服务（只发文字，不发声音，密码框里不发）。没选翻译服务时，打开也不会发出任何东西。关闭后保留已填的内容。",
+        "生命周期 定稿 翻译 启用 开关 在线 服务 translate enable switch finalizing",
+    );
+    let mut translate_provider = entry(
+        "translate_provider",
+        "翻译服务",
+        Control::Choice,
+        "",
+        "选哪一家，就是同意把要翻译的文字发给哪一家。「未选择」时由 Gateway 的 gateway.toml 决定（没写就不翻译）。Azure 翻译要在下面填密钥，有免费额度；谷歌网页接口不用密钥，但没有合同，随时可能被限流或封掉，只用来试。",
+        "生命周期 定稿 翻译 服务 引擎 提供商 azure 微软 谷歌 google provider engine translate finalizing",
+    );
+    translate_provider.choices = choices(&TRANSLATE_PROVIDER_CHOICES);
+    let mut translate_azure_key = entry(
+        "translate_azure_key",
+        "Azure 翻译密钥",
+        Control::Text,
+        "",
+        "只对 Azure 有用。显示成密码框，点右边的「显示」可以看到；Gateway 每次翻译时重新读，改了不用重启。文件只有你自己能读，不写进日志。留空表示不用页面里的密钥，改用 gateway.toml 里的密钥文件或环境变量 PINSHUO_TRANSLATE_AZURE_KEY。",
+        "生命周期 定稿 翻译 密钥 key azure 订阅 密码 translate secret finalizing",
+    );
+    translate_azure_key.extra = json!({ "placeholder": "粘贴 Azure 翻译资源的密钥", "preview": false, "secret": true });
+    let mut translate_azure_region = entry(
+        "translate_azure_region",
+        "Azure 区域",
+        Control::Text,
+        "",
+        "只对 Azure 有用。区域级或多服务的密钥要填资源的区域，例如 westus2；全球（global）资源的密钥留空。",
+        "生命周期 定稿 翻译 区域 region azure westus2 translate finalizing",
+    );
+    translate_azure_region.extra = json!({ "placeholder": "例如：westus2", "preview": false });
+    let mut translate_azure_endpoint = entry(
+        "translate_azure_endpoint",
+        "Azure 服务地址",
+        Control::Text,
+        "",
+        "只对 Azure 有用，和谷歌的地址各填各的。一般留空，用 Azure 自带的地址。要换成别的云（例如 https://api.translator.azure.cn，资源的根地址，不带路径）、代理或测试服务时填，必须以 http:// 或 https:// 开头。",
+        "生命周期 定稿 翻译 服务 地址 端点 endpoint url azure 代理 proxy translate finalizing",
+    );
+    translate_azure_endpoint.extra = json!({ "placeholder": "留空 = Azure 自带的地址", "preview": false });
+    let mut translate_google_endpoint = entry(
+        "translate_google_endpoint",
+        "谷歌服务地址",
+        Control::Text,
+        "",
+        "只对谷歌网页接口有用，和 Azure 的地址各填各的。一般留空，用自带的地址。要换成代理或测试服务时填 translate_a/single 接口的完整地址，必须以 http:// 或 https:// 开头。",
+        "生命周期 定稿 翻译 服务 地址 端点 endpoint url google 谷歌 代理 proxy translate finalizing",
+    );
+    translate_google_endpoint.extra = json!({ "placeholder": "留空 = 谷歌自带的地址", "preview": false });
     let translate_status = entry(
         "translate_status",
         "翻译钩子状态",
         Control::Info,
         "",
-        "Inline 钩子，在定稿链的最后一步；时限 1 秒加每字 40 毫秒（最多 8 秒），2 到 175 个字才翻译。会把这句话的文字发给 gateway.toml 里选定的在线翻译服务（Azure 翻译或谷歌网页接口），不经本机模型；日志和记录里不留文字；计数从 Gateway 启动起算，只在内存里。是否开启和用哪家服务在 gateway.toml 的 voice_translate 和 voice_translate_provider。",
+        "Inline 钩子，在定稿链的最后一步；时限 1 秒加每字 40 毫秒（最多 8 秒），2 到 175 个字才翻译。会把这句话的文字发给选定的在线翻译服务（Azure 翻译或谷歌网页接口），不经本机模型；日志和记录里不留文字；计数从 Gateway 启动起算，只在内存里。上面的开关、服务、密钥以这一页为准，页面没填的才用 gateway.toml。",
         "生命周期 定稿 翻译 钩子 状态 计数 超时 失败 跳过 translate hook status finalizing",
     );
 
@@ -976,7 +1046,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
                 node_group("finalizing", "postprocess", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
-                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_status]),
+                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_enabled, translate_provider, translate_azure_key, translate_azure_region, translate_azure_endpoint, translate_google_endpoint, translate_status]),
                 stage_group("committed", "上屏 · Committed", vec![sound_done, ledger_info]),
                 node_group("committed", "suffix", "上屏小尾巴", vec![suffix_enabled, suffix_text, suffix_blacklist]),
                 node_group("committed", "outcome-stats", "结局统计", vec![tap_outcome_stats]),
@@ -1314,6 +1384,7 @@ impl Model {
             "postprocess_spacing" => (VOICE_POSTPROCESS_SPACING, |s| s.voice_postprocess_spacing),
             "postprocess_numbers" => (VOICE_POSTPROCESS_NUMBERS, |s| s.voice_postprocess_numbers),
             "postprocess_fillers" => (VOICE_POSTPROCESS_FILLERS, |s| s.voice_postprocess_fillers),
+            "translate_enabled" => (VOICE_TRANSLATE_ENABLED, |s| s.voice_translate_configured),
             "tap_decision_log" => (TAP_DECISION_LOG, |s| s.decision_log_enabled),
             "tap_audio_retention" => (TAP_AUDIO_RETENTION, |s| s.audio_retention_enabled),
             "tap_eval_corpus" => (TAP_EVAL_CORPUS, |s| s.eval_corpus_enabled),
@@ -1413,6 +1484,12 @@ impl Model {
                 let value = base.and_then(|dir| Store::new(dir).get(&VOICE_TRANSLATE_DIRECTIONS).ok()).map(|v| v.value);
                 (value.unwrap_or_else(|| VOICE_TRANSLATE_DIRECTIONS.default_value().to_owned()), false)
             }
+            key if translate_service_setting(key).is_some() => {
+                let setting = translate_service_setting(key).unwrap();
+                // No file is "not set" here (the default of the service is no service), whatever the shared table says the default is.
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).filter(|eff| eff.source == pinshuo_config::settings::Source::File).map(|eff| eff.value);
+                (value.unwrap_or_default(), false)
+            }
             "translate_status" => (self.translate_status_text(), false),
             "sound_start" | "sound_done" => {
                 let setting = settings::sound_setting(self.env_var("PINSHUO_VOICE_SOUND"), base);
@@ -1468,8 +1545,11 @@ impl Model {
     /// The text of the translation hook's status row: whether the Gateway has it, and what became of the utterances that asked for a translation since the Gateway started.
     fn translate_status_text(&self) -> String {
         let Some(s) = &self.hooks_status else { return "Gateway 离线或版本较旧，状态未知".into() };
+        if !s.settings_dir_configured && !s.voice_translate_configured {
+            return "Gateway 没有挂载设置目录（gateway.toml 的 settings_dir），这一页的翻译设置读不到；翻译只看 gateway.toml 里的 voice_translate 和 voice_translate_provider".into();
+        }
         if !s.voice_translate_configured {
-            return "Gateway 没有开启翻译（gateway.toml 里 voice_translate 和 voice_translate_provider 没有写）；工具栏上不显示「译」按钮".into();
+            return "翻译没有开：打开上面的「启用语音翻译」并选好「翻译服务」后生效；工具栏上不显示「译」按钮".into();
         }
         let state = if s.voice_translate_active { "已开启" } else { "已配置，但这一次启动没有接通在线翻译服务" };
         format!(
@@ -1888,6 +1968,39 @@ impl Model {
                         let current = Store::new(base).translate_direction().ok().flatten().map_or_else(|| "off".to_owned(), |d| d.code());
                         self.values.insert("translate_direction".into(), current);
                         Ok(())
+                    }
+                }
+            }
+            key if translate_service_setting(key).is_some() => {
+                let setting = translate_service_setting(key).unwrap();
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                // Empty means "not set": the file goes, and `gateway.toml` decides again.
+                let result = if value.is_empty() {
+                    store.unset(&setting).map(|_| ())
+                } else if (key == "translate_azure_endpoint" || key == "translate_google_endpoint") && !(value.starts_with("https://") || value.starts_with("http://")) {
+                    return self.refuse("服务地址要以 http:// 或 https:// 开头");
+                } else {
+                    store.set(&setting, value).map(|_| ())
+                };
+                match result {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => {
+                        return self.refuse(match key {
+                            "translate_azure_region" => "区域是一个词，不能有空格，例如 westus2",
+                            "translate_azure_key" => "密钥只能是一行",
+                            "translate_azure_endpoint" | "translate_google_endpoint" => "服务地址只能填写一行",
+                            _ => "这一项的值不对",
+                        })
+                    }
+                    other => {
+                        if other.is_ok() {
+                            custom_notice = Some(match &self.hooks_status {
+                                None => "已保存；连接 Gateway 且挂载 settings_dir 后生效",
+                                Some(s) if !s.settings_dir_configured => "已保存；Gateway 未挂载 settings_dir，暂不会生效",
+                                Some(_) => "已保存，下一句话生效",
+                            });
+                        }
+                        other.map_err(|e| e.to_string())
                     }
                 }
             }
@@ -3036,7 +3149,20 @@ mod tests {
         let group = &groups[translation];
         assert_eq!(group["stage"], "finalizing");
         let rows: Vec<_> = group["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap(), e["control"].as_str().unwrap())).collect();
-        assert_eq!(rows, [("translate_direction", "choice"), ("translate_directions", "choice"), ("translate_status", "info")]);
+        assert_eq!(
+            rows,
+            [
+                ("translate_direction", "choice"),
+                ("translate_directions", "choice"),
+                ("translate_enabled", "switch"),
+                ("translate_provider", "choice"),
+                ("translate_azure_key", "text"),
+                ("translate_azure_region", "text"),
+                ("translate_azure_endpoint", "text"),
+                ("translate_google_endpoint", "text"),
+                ("translate_status", "info")
+            ]
+        );
         let values = |key: &str| -> Vec<String> {
             group["entries"].as_array().unwrap().iter().find(|e| e["key"] == key).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_owned()).collect()
         };
@@ -3088,6 +3214,72 @@ mod tests {
     }
 
     #[test]
+    fn the_translation_service_is_set_on_the_page_the_key_is_a_password_field_that_can_be_read_back_and_empty_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let entries = all_entries(&fallback_engines());
+        let secret = |key: &str| entries.iter().find(|e| e.key == key).unwrap().extra["secret"].as_bool().unwrap_or(false);
+        assert!(secret("translate_azure_key"), "the key is shown as a password field");
+        assert!(!secret("translate_azure_region") && !secret("translate_azure_endpoint") && !secret("translate_google_endpoint"), "nothing else is");
+        assert_eq!(
+            ["translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint"].map(|k| m.value(k)),
+            [Some("off"), Some(""), Some(""), Some(""), Some(""), Some("")],
+            "nothing chosen by default: no service, no key"
+        );
+
+        m.set_value("translate_provider", "azure");
+        assert!(!m.failed(), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-translate-provider").as_deref(), Some("azure\n"));
+        m.set_value("translate_azure_key", "  abc 123  ");
+        assert!(!m.failed(), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-translate-azure-key").as_deref(), Some("abc 123\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.path().join("voice-translate-azure-key")).unwrap().permissions().mode() & 0o777, 0o600, "only its owner can read the key file");
+        }
+        m.set_value("translate_azure_region", "westus2");
+        m.set_value("translate_azure_endpoint", "https://api.translator.azure.cn");
+        m.set_value("translate_google_endpoint", "http://127.0.0.1:8080/translate_a/single");
+        m.set_value("translate_enabled", "on");
+        assert!(!m.failed(), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-translate-enabled").as_deref(), Some("on\n"));
+        // The page reads everything back, the key included: the password field can show it.
+        m.reload();
+        assert_eq!(
+            ["translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint"].map(|k| m.value(k)),
+            [Some("on"), Some("azure"), Some("abc 123"), Some("westus2"), Some("https://api.translator.azure.cn"), Some("http://127.0.0.1:8080/translate_a/single")]
+        );
+
+        // What is not valid is refused and changes nothing.
+        m.set_value("translate_azure_endpoint", "ftp://example.com");
+        assert!(m.failed() && m.notice().contains("http"), "{}", m.notice());
+        m.set_value("translate_azure_region", "west us");
+        assert!(m.failed(), "{}", m.notice());
+        m.set_value("translate_provider", "deepl");
+        assert_eq!(file(dir.path(), "voice-translate-provider").as_deref(), Some("azure\n"), "a service that is not on the menu is ignored");
+        assert_eq!(file(dir.path(), "voice-translate-azure-endpoint").as_deref(), Some("https://api.translator.azure.cn\n"), "each service has its own address");
+        assert_eq!(file(dir.path(), "voice-translate-google-endpoint").as_deref(), Some("http://127.0.0.1:8080/translate_a/single\n"));
+        assert_eq!(file(dir.path(), "voice-translate-azure-region").as_deref(), Some("westus2\n"));
+
+        // Emptying a row removes its file, and gateway.toml decides again; "not chosen" removes the service.
+        m.set_value("translate_azure_key", "");
+        m.set_value("translate_azure_endpoint", "");
+        m.set_value("translate_google_endpoint", "");
+        m.set_value("translate_provider", "");
+        assert!(!m.failed(), "{}", m.notice());
+        for name in ["voice-translate-azure-key", "voice-translate-azure-endpoint", "voice-translate-google-endpoint", "voice-translate-provider"] {
+            assert_eq!(file(dir.path(), name), None, "{name}");
+        }
+        assert_eq!((m.value("translate_provider"), m.value("translate_azure_key")), (Some(""), Some("")));
+        // The Gateway reports it is on through gateway.toml: the switch shows that when the page has not said.
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut m2 = model_in(dir2.path(), &[]);
+        m2.set_hooks_status(Some(pinshuo_proto::client::LifecycleHooksStatus { settings_dir_configured: true, voice_translate_configured: true, ..Default::default() }));
+        assert_eq!(m2.value("translate_enabled"), Some("on"));
+    }
+
+    #[test]
     fn the_translation_status_row_tells_whether_the_gateway_has_it_and_what_became_of_the_utterances() {
         use pinshuo_proto::client::LifecycleHooksStatus;
         let dir = tempfile::tempdir().unwrap();
@@ -3095,7 +3287,10 @@ mod tests {
         assert!(m.value("translate_status").unwrap().contains("状态未知"), "no Gateway");
         m.set_hooks_status(Some(LifecycleHooksStatus::default()));
         let text = m.value("translate_status").unwrap();
-        assert!(text.contains("没有开启翻译") && text.contains("voice_translate"), "{text}");
+        assert!(text.contains("settings_dir") && text.contains("voice_translate"), "a Gateway without the settings directory cannot see this page: {text}");
+        m.set_hooks_status(Some(LifecycleHooksStatus { settings_dir_configured: true, ..Default::default() }));
+        let text = m.value("translate_status").unwrap();
+        assert!(text.contains("翻译没有开") && text.contains("翻译服务"), "{text}");
         m.set_hooks_status(Some(LifecycleHooksStatus { voice_translate_configured: true, voice_translate_active: false, ..Default::default() }));
         assert!(m.value("translate_status").unwrap().contains("没有接通"));
         m.set_hooks_status(Some(LifecycleHooksStatus {
@@ -3160,7 +3355,7 @@ mod tests {
     fn defaults_when_nothing_is_set() {
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
-        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("pinyin_input", "classic"), ("candidate_ui", "custom"), ("candidate_theme", "system"), ("candidate_scheme", "auto")] {
+        for (key, want) in [("size", "small"), ("position", "upper-middle"), ("screens", ""), ("sound_start", "on"), ("sound_done", "on"), ("sound_style", "woodblock"), ("sound_volume", "medium"), ("toolbar", "on"), ("candidate_ui", "custom"), ("candidate_theme", "system"), ("candidate_scheme", "auto")] {
             assert_eq!(m.value(key), Some(want), "{key}");
             assert!(!m.is_overridden(key), "{key}");
         }
@@ -4345,7 +4540,7 @@ mod snapshot_tests {
         own("settings-lifecycle-translate", "translate", &["语音翻译 · Translation"]);
         own("settings-lifecycle-suffix", "suffix", &["上屏小尾巴"]);
         assert_eq!(rows(&state(&out, "settings-lifecycle-suffix")), ["suffix_enabled", "suffix_text", "suffix_blacklist"]);
-        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_status"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint", "translate_status"]);
 
         // The timeline: top to bottom in the order an utterance passes the positions. Translation and the tail are two consecutive positions with the Gateway | frontend boundary between them,
         // and the hooks that can be switched carry their switch on the timeline.
