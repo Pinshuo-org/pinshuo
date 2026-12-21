@@ -38,8 +38,35 @@ impl Outcome {
         Outcome { saved: false, message: Some(message) }
     }
     fn error(e: ConfigError) -> Self {
-        Outcome::nothing(format!("保存失败：{e}"))
+        Outcome::nothing(format!("保存失败：{}", explain(&e)))
     }
+}
+
+/// The configuration crate words its errors in English; the panel shows the ones a person can cause in Chinese.
+/// An error that is not recognised is shown as the crate wrote it.
+fn explain(e: &ConfigError) -> String {
+    let ConfigError::InvalidEntry { what, reason } = e else {
+        return e.to_string();
+    };
+    let what = match *what {
+        "hotword" => "热词",
+        "correct form" => "正确写法",
+        "misrecognized form" => "误识别写法",
+        _ => return e.to_string(),
+    };
+    let reason = match reason.as_str() {
+        "must not be empty" => "不能为空".to_string(),
+        "must not contain whitespace (pinyin follows the whitespace)" => "不能含空白（空白之后是拼音）".to_string(),
+        "must not contain # (a comment follows it)" => "不能含 #（# 之后是注释）".to_string(),
+        "must not contain | or a newline" => "不能含 | 或换行".to_string(),
+        "must not start with # (the line would be treated as a comment)" => "不能以 # 开头（整行会被当成注释）".to_string(),
+        "give at least one" => "至少给一个".to_string(),
+        other => match other.strip_suffix(" is the same as the correct form") {
+            Some(same) => format!("「{same}」和正确写法相同"),
+            None => return e.to_string(),
+        },
+    };
+    format!("{what}{reason}")
 }
 
 /// The two lists shown on the panel (JSON, for QML): hotwords `[{id,text,sub,file}]`, terms `[{id,text,wrongs,file}]`.
