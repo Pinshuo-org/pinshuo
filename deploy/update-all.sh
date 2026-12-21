@@ -18,11 +18,10 @@
 #
 # Steps 3 to 6 keep going after a failure and the summary at the end lists what failed (exit code 1).
 #
-# Commercial backends: sogou and wetype (Wine) are built and recreated from the compose definitions in pinshuo-ime-adapters
+# Commercial backends: sogou, wetype, baidu and qqpinyin (Wine) are built and recreated from the compose definitions in pinshuo-ime-adapters
 #   (deploy/commercial.sh build|up; step 2 builds them, so a failed build stops before anything is touched, and step 4b recreates the
 #   containers; their Wine prefixes are host directories and stay as they are). PINSHUO_UPDATE_COMMERCIAL=off skips both.
-# Not updated: qqpinyin and baidu (hand-made containers, trial backends). `down` does not stop the commercial containers,
-#   and the Gateway finds them again by itself.
+# `down` does not stop the commercial containers, and the Gateway finds them again by itself.
 #
 # Sounds: the start sound plays before step 1, the end sound after the last step (a different one if something failed).
 #   PINSHUO_UPDATE_SOUND=off          no sound
@@ -190,7 +189,7 @@ step_images() {
   return 0
 }
 
-# The compose-managed commercial backends (sogou, wetype) of pinshuo-ime-adapters, when present and not switched off.
+# The compose-managed commercial backends (sogou, wetype, baidu, qqpinyin) of pinshuo-ime-adapters, when present and not switched off.
 commercial_script() {
   [ "${PINSHUO_UPDATE_COMMERCIAL:-on}" != off ] && [ -f "$ADAPTERS_ROOT/deploy/commercial.sh" ]
 }
@@ -269,7 +268,7 @@ run_step "build container images" step_images || exit 1
 run_step "install command line (pinshuo)" step_cli || true
 run_step "restart containers" step_containers || true
 if commercial_script; then
-  run_step "recreate commercial backends (sogou, wetype)" step_commercial || true
+  run_step "recreate commercial backends (sogou, wetype, baidu, qqpinyin)" step_commercial || true
 fi
 run_step "install fcitx5 plugins" step_frontend || true
 run_step "install UI helper (pinshuo-ui)" step_helper || true
