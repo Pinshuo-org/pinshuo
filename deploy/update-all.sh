@@ -145,14 +145,14 @@ pull_repo() {
   # fetch + merge --ff-only instead of pull: it never creates a merge commit, never rewrites local history, and (unlike a pull
   # with pull.rebase set) it also works with uncommitted changes, as long as they do not touch the files being updated.
   say "$name ($branch): fetch origin, fast-forward only"
-  git -C "$dir" fetch origin "$branch"
-  git -C "$dir" merge --ff-only FETCH_HEAD
+  git -C "$dir" fetch origin "$branch" || return 1
+  git -C "$dir" merge --ff-only FETCH_HEAD || return 1
 }
 
 step_pull() {
-  pull_repo "$ROOT"
+  pull_repo "$ROOT" || return 1
   if [ -d "$ADAPTERS_ROOT" ]; then
-    pull_repo "$ADAPTERS_ROOT"
+    pull_repo "$ADAPTERS_ROOT" || return 1
   else
     warn "pinshuo-ime-adapters not found at $ADAPTERS_ROOT; the commercial backend sources are not updated"
   fi
@@ -174,18 +174,20 @@ step_images() {
   local engines
   engines=$(asr_engines)
   [ -z "$engines" ] || say "speech engines: $engines"
+  # Every command needs its own `|| return 1`: run_step calls this function in an `||` context, where `set -e` is ignored
+  # (also inside the subshell), so without it a failed build in the middle was lost and only the last command decided the result.
   (
-    cd "$ROOT"
+    cd "$ROOT" || exit 1
     [ -z "$engines" ] || export PINSHUO_ASR_ENGINES=$engines
-    bash deploy/pinshuo.sh build all
-    bash deploy/pinshuo.sh build collector
-    bash deploy/pinshuo.sh build records
-  )
+    bash deploy/pinshuo.sh build all || exit 1
+    bash deploy/pinshuo.sh build collector || exit 1
+    bash deploy/pinshuo.sh build records || exit 1
+  ) || return 1
 }
 
 step_cli() {
   local src=$ROOT/target/release/pinshuo dest=$BIN_DIR/pinshuo
-  (cd "$ROOT" && cargo build --release --locked -p pinshuo-cli)
+  (cd "$ROOT" && cargo build --release --locked -p pinshuo-cli) || return 1
   [ -x "$src" ] || { warn "cargo did not produce $src"; return 1; }
   mkdir -p "$BIN_DIR"
   if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
@@ -201,17 +203,17 @@ step_cli() {
 step_containers() {
   if systemctl --user cat "$STACK_UNIT" >/dev/null 2>&1; then
     say "systemctl --user restart $STACK_UNIT"
-    systemctl --user restart "$STACK_UNIT"
-    systemctl --user is-active --quiet "$STACK_UNIT"
+    systemctl --user restart "$STACK_UNIT" || return 1
+    systemctl --user is-active --quiet "$STACK_UNIT" || return 1
   else
     warn "$STACK_UNIT not found; running deploy/pinshuo.sh down and up directly"
     (
-      cd "$ROOT"
-      bash deploy/pinshuo.sh down
-      bash deploy/pinshuo.sh up
-    )
+      cd "$ROOT" || exit 1
+      bash deploy/pinshuo.sh down || exit 1
+      bash deploy/pinshuo.sh up || exit 1
+    ) || return 1
   fi
-  (cd "$ROOT" && bash deploy/pinshuo.sh status)
+  (cd "$ROOT" && bash deploy/pinshuo.sh status) || return 1
 }
 
 step_frontend() {
