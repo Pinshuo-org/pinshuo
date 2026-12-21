@@ -59,6 +59,52 @@ std::vector<Step> backspaceEscape() {
     }}};
 }
 
+// ---- Pinyin lifecycle after a commit (decision 0071) ----
+// A commit opens a window of five seconds. Backspace as the next key is the person undoing it: the core tells the Gateway once (PinyinReset with retract=1) and passes the key on to the application.
+// Any other key, or the end of the window, settles it: one SpeechOutcome of kind PINYIN_SETTLED (3), and a Backspace after that retracts nothing.
+std::vector<Step> commitBackspace() {
+    return {{0, [](Ctx &c) {
+                 c.type({"n", "i"});
+                 check(c.key("1") && c.rec.commits == std::vector<std::string>{"你"}, "digit 1 commits the first candidate");
+                 check(!c.key("BackSpace"), "BackSpace right after the commit goes to the application (it deletes the committed text)");
+             }},
+            {300, [](Ctx &c) {
+                 const std::string g = c.gwlog();
+                 check(count(g, "retract=1") == 1 && has(g, "PinyinReset s1 retract=1"), "the Gateway was told once that the commit was undone");
+                 check(count(g, "SpeechOutcome") == 0, "an undone commit is not also reported as settled");
+                 check(!c.key("BackSpace"), "a second BackSpace goes to the application too");
+             }},
+            {300, [](Ctx &c) {
+                 const std::string g = c.gwlog();
+                 check(count(g, "retract=1") == 1, "and does not retract again");
+                 check(count(g, "SpeechOutcome") == 0, "nothing was reported as settled");
+             }}};
+}
+
+std::vector<Step> commitSettle() {
+    return {{0, [](Ctx &c) {
+                 c.type({"n", "i"});
+                 check(c.key("1") && c.rec.commits == std::vector<std::string>{"你"}, "digit 1 commits the first candidate");
+                 check(c.key("n"), "another letter starts the next composition");
+             }},
+            {300, [](Ctx &c) {
+                 const std::string g = c.gwlog();
+                 check(count(g, "SpeechOutcome s1 kind=3") == 1, "the commit was reported settled, once, as soon as another key came");
+                 check(count(g, "retract=1") == 0, "and nothing was retracted");
+                 c.key("Escape");
+                 check(c.key("n") && c.key("i") && c.key("1"), "a second commit follows");
+             }},
+            // No key after the second commit: the window ends by itself after five seconds.
+            {5600, [](Ctx &c) {
+                 const std::string g = c.gwlog();
+                 check(count(g, "SpeechOutcome s1 kind=3") == 2, "the second commit was reported settled when its window ran out");
+                 check(!c.key("BackSpace"), "a BackSpace after the window goes to the application");
+             }},
+            {300, [](Ctx &c) {
+                 check(count(c.gwlog(), "retract=1") == 0, "and retracts nothing: the window had closed");
+             }}};
+}
+
 std::vector<Step> modifiers() {
     return {{0, [](Ctx &c) {
         for (const char *chord : {"Control+n", "Shift+n", "Alt+n", "Super+n"})
@@ -295,6 +341,7 @@ struct Scenario {
 const std::vector<Scenario> kScenarios = {
     {"composing", composing, Mode::Fake},         {"highlight-paging", highlightPaging, Mode::Fake},
     {"backspace-escape", backspaceEscape, Mode::Fake}, {"modifiers", modifiers, Mode::Fake},
+    {"commit-backspace", commitBackspace, Mode::Fake}, {"commit-settle", commitSettle, Mode::Fake},
     {"unhandled", unhandled, Mode::Fake},         {"click", click, Mode::Fake},
     {"focus-out", focusOut, Mode::Fake},          {"app-reset", appReset, Mode::Fake},
     {"destroy", destroy, Mode::Fake},             {"switch-im", switchIm, Mode::Fake},

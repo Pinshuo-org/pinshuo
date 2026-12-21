@@ -28,7 +28,7 @@ CARGO_VOLUME=$PREFIX-cargo
 
 # Scenario names, matching kScenarios in the corresponding test program.
 LOAD_MODES="unix tcp missing invalid down"
-PINYIN_SCENARIOS="composing highlight-paging backspace-escape modifiers unhandled click focus-out app-reset destroy switch-im settings-action lost-async gateway-down timeout log context context-off context-sensitive image-trigger image-off image-sensitive"
+PINYIN_SCENARIOS="composing highlight-paging backspace-escape commit-backspace commit-settle modifiers unhandled click focus-out app-reset destroy switch-im settings-action lost-async gateway-down timeout log context context-off context-sensitive image-trigger image-off image-sensitive"
 VOICE_SCENARIOS="hold-release tap cancel-esc during-composing pinyin-after-voice app-reset focus-out destroyed-before-event modifiers hotkey-env hotkey-invalid hotkey-live-change privacy"
 SHELL_SCENARIOS="timer-fires timer-cancel poster-thread poster-many poster-ic-gone poster-detached field-kind text-before-cursor"
 

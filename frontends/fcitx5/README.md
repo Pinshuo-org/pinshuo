@@ -40,7 +40,7 @@ Environment variables: `PINSHUO_FCITX5_IMAGE` (image name, default `pinshuo-fcit
 | Target | Contents |
 | --- | --- |
 | `load` | 5 modes: unix, tcp, address missing, address invalid, Gateway not listening; also voice-only and pinyin-only installs; the two plugins share one core instance in the process (`/proc/self/maps` maps it once, and `dlopen(RTLD_NOLOAD)` twice returns the same instance) |
-| `pinyin` | 15 scenarios: composing, highlight-paging, backspace-escape, modifiers, unhandled, click, focus-out, app-reset, destroy, switch-im, settings-action, lost-async, gateway-down, timeout, log |
+| `pinyin` | 22 scenarios: composing, highlight-paging, backspace-escape, commit-backspace, commit-settle (decision 0071: the window after a commit), modifiers, unhandled, click, focus-out, app-reset, destroy, switch-im, settings-action, lost-async, gateway-down, timeout, log, context (3), image (3) |
 | `voice` | 13 scenarios: hold-release, tap, cancel-esc, during-composing, pinyin-after-voice, app-reset, focus-out, destroyed-before-event, modifiers, hotkey-env, hotkey-invalid, hotkey-live-change, privacy |
 | `shell` | 6 scenarios (needs `-DPINSHUO_TEST_HOOKS=ON`, test builds only): timer-fires, timer-cancel, poster-thread, poster-many, poster-ic-gone, poster-detached. Verifies the shell's task and timer rules; does not go through the Gateway |
 | `package` | The file list, dependencies, `rpm -V` of the 3 RPMs; install voice-only / add pinyin / pinyin-only / uninstall with no leftovers; no gRPC, protobuf or abseil dependencies; the core exports the C ABI, has no `pinshuo_test_*`, and checks soname and NODELETE |

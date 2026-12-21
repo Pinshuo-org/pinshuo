@@ -350,8 +350,11 @@ impl ClientService for Svc {
         &self,
         request: Request<pb::PinyinResetRequest>,
     ) -> R<pb::PinyinResetResponse> {
-        let id = request.into_inner().session_id;
-        self.0.rec(format!("PinyinReset {id}"));
+        let req = request.into_inner();
+        let id = req.session_id;
+        // The retract flag is only written when set, so the lines older scenarios match on stay as they were (decision 0071 scenarios look for it).
+        let retract = if req.retract_last_commit { " retract=1" } else { "" };
+        self.0.rec(format!("PinyinReset {id}{retract}"));
         if let Some(s) = lock(&self.0.sessions).get_mut(&id) {
             s.buffer.clear();
             s.highlight = 0;
@@ -462,8 +465,13 @@ impl ClientService for Svc {
         Err(Status::unimplemented("SpeechReopenChoice"))
     }
 
-    async fn speech_outcome(&self, _: Request<pb::SpeechOutcomeRequest>) -> R<pb::SpeechOutcomeResponse> {
-        Err(Status::unimplemented("SpeechOutcome"))
+    // Recorded by kind only (decision 0071): the pinyin scenarios check that a settled commit is reported once.
+    async fn speech_outcome(&self, request: Request<pb::SpeechOutcomeRequest>) -> R<pb::SpeechOutcomeResponse> {
+        let req = request.into_inner();
+        self.0.rec(format!("SpeechOutcome {} kind={}", req.session_id, req.kind));
+        Ok(Response::new(pb::SpeechOutcomeResponse {
+            outcome: Some(pb::speech_outcome_response::Outcome::Result(())),
+        }))
     }
 
     type SessionEventsStream = ReceiverStream<Result<pb::SessionEvent, Status>>;
