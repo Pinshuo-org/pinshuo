@@ -434,7 +434,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「生命周期 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
+            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「语音输入 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
             ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下，放弃这一次，什么也不输入。"),
         ],
     ),
@@ -1023,7 +1023,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             groups: vec![group("定时重启", vec![restart_times, restart_engines])],
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), lifecycle: Value::Null, groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。录音的“按住说话”键可以在这里更换，在「生命周期 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。录音的“按住说话”键可以在这里更换，在「语音输入 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",

@@ -919,7 +919,7 @@ Window {
                                 }
 
                                 Rectangle { width: tlCol.width; height: 1; color: win.line }
-                                Repeater { model: [{ id: "appearance", label: "外观与提示音", hint: "不在生命周期里" }]; delegate: viewRow }
+                                Repeater { model: [{ id: "appearance", label: "外观与提示音", hint: "不在语音输入里" }]; delegate: viewRow }
                             }
                         }
 
