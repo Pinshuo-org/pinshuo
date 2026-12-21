@@ -264,6 +264,32 @@ impl EngineService for AudioStub {
 // Startup
 // ---------------------------------------------------------------------------
 
+/// The chunks in a log as (offset, length), in order. How the capture pipe cuts the stream into chunks depends on timing (it may give 3200+896+2304 as well as 3200+3200),
+/// so tests check that the offsets are contiguous and that the bytes add up, never where the boundaries fall.
+fn chunk_spans(lines: &[String]) -> Vec<(usize, usize)> {
+    lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("chunk@"))
+        .filter_map(|l| {
+            let (offset, len) = l.split_once('+')?;
+            Some((offset.parse().ok()?, len.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Whether the spans, taken from the first one that starts at offset 0, follow each other without a gap or an overlap and reach `total`.
+fn covers_from_zero(spans: &[(usize, usize)], total: usize) -> bool {
+    let Some(start) = spans.iter().position(|(offset, _)| *offset == 0) else { return false };
+    let mut next = 0;
+    for (offset, len) in &spans[start..] {
+        if *offset != next {
+            return false;
+        }
+        next += len;
+    }
+    next == total
+}
+
 struct Rig {
     server: FrontendServer,
     client: Client,
@@ -508,11 +534,10 @@ async fn audio_is_pushed_in_order_and_ended_before_the_release_call() {
     );
     assert_eq!(lines[1], format!("open:{session}@0"), "press first, then open the stream, starting from offset 0: {lines:?}");
     assert_eq!(lines[0], "press");
-    assert_eq!(
-        &lines[2..4],
-        ["chunk@0+3200", "chunk@3200+3200"],
-        "audio is in 100-millisecond chunks with contiguous offsets: {lines:?}"
-    );
+    let spans = chunk_spans(&lines);
+    assert!(spans.iter().all(|(_, len)| *len <= 3200), "no chunk is longer than 100 milliseconds: {lines:?}");
+    assert!(covers_from_zero(&spans, 6400) && spans[0].0 == 0, "the offsets are contiguous from 0 and add up to 6400: {lines:?}");
+    assert!(lines[2].starts_with("chunk@0+"), "the first chunk comes right after open: {lines:?}");
     let end = rig.stub.position("end@6400").unwrap_or_else(|| panic!("missing end@6400: {lines:?}"));
     let release_call = rig.stub.position("release").expect("SpeechRelease should be called");
     assert!(end < release_call, "end must come before SpeechRelease: {lines:?}");
@@ -531,8 +556,14 @@ async fn replay_resends_the_buffered_audio_from_the_requested_offset() {
 
     press(&mut rig.client, &session).await.expect("press should succeed");
     let stub = rig.stub.clone();
-    // After the 6400 bytes are sent, the resend comes again: total chunk bytes at least 12800.
-    wait_until("backend received everything again after the resend", || stub.chunk_bytes() >= 12_800).await;
+    // Wait for the resend itself, not for a byte total: when the request reaches the Gateway before the second chunk went out for the first time, the resend replaces that chunk
+    // and the total stays below 12800 (three chunks), so a byte count would wait for something that never comes.
+    wait_until("backend received everything again after the resend", || {
+        let lines = stub.lines();
+        let Some(asked) = lines.iter().position(|l| l == "replay-asked") else { return false };
+        covers_from_zero(&chunk_spans(&lines[asked + 1..]), 6400)
+    })
+    .await;
 
     release(&mut rig.client, &session).await;
     events_until(&mut events, "speech segment ended", is_ended).await;
@@ -540,20 +571,9 @@ async fn replay_resends_the_buffered_audio_from_the_requested_offset() {
     let lines = rig.stub.lines();
     let asked = rig.stub.position("replay-asked").expect("backend should have asked for a resend");
     // When a resend is requested, one chunk already in transit may arrive first; after that the whole segment must restart from offset 0.
-    let after: Vec<&str> = lines[asked + 1..]
-        .iter()
-        .filter(|l| l.starts_with("chunk@"))
-        .map(|l| l.as_str())
-        .collect();
-    let restart = after
-        .iter()
-        .position(|l| *l == "chunk@0+3200")
-        .unwrap_or_else(|| panic!("resend should start from offset 0: {lines:?}"));
-    assert_eq!(
-        &after[restart..],
-        ["chunk@0+3200", "chunk@3200+3200"],
-        "the resent segment has contiguous offsets: {lines:?}"
-    );
+    let after = chunk_spans(&lines[asked + 1..]);
+    assert!(after.iter().any(|(offset, _)| *offset == 0), "resend should start from offset 0: {lines:?}");
+    assert!(covers_from_zero(&after, 6400), "the resent segment has contiguous offsets and adds up to 6400: {lines:?}");
     assert!(
         lines.contains(&"end@6400".to_string()),
         "a resend does not change the total; it still ends with end@6400: {lines:?}"
@@ -729,7 +749,10 @@ mod retention {
         let mut files = Vec::new();
         for day in std::fs::read_dir(dir.join("audio")).into_iter().flatten().flatten() {
             for file in std::fs::read_dir(day.path()).into_iter().flatten().flatten() {
-                files.push(file.path());
+                // A file appears under its final name only when it is complete; `.opus.part` is the encoder still writing (retain.rs renames it at the end).
+                if file.path().extension().is_some_and(|e| e == "opus") {
+                    files.push(file.path());
+                }
             }
         }
         files
