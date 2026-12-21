@@ -361,20 +361,13 @@ Window {
     }
 
     // Running totals the Gateway counts for the two outcomes only the frontend sees (the outcome-statistics tap); "" when unknown or switched off.
+    // The page's own lifecycle says whose totals it shows: the voice ones or the pinyin ones (decision 0071), counted apart.
     function outcomeCount(id) {
         var h = backend.hooks;
         if (!h || !h.known || !h.outcomeStatsEnabled) return "";
-        if (id === "settled") return " " + h.voiceSettledTotal;
-        if (id === "undone") return " " + h.voiceUndoneTotal;
-        return "";
-    }
-
-    // The same two totals for pinyin (decision 0071); the other pinyin outcomes are not counted anywhere.
-    function pinyinOutcomeCount(id) {
-        var h = backend.hooks;
-        if (!h || !h.known || !h.outcomeStatsEnabled) return "";
-        if (id === "settled") return " " + h.pinyinSettledTotal;
-        if (id === "undone") return " " + h.pinyinUndoneTotal;
+        var pinyin = !!win.lifecycleMeta && win.lifecycleMeta.counts === "pinyin";
+        if (id === "settled") return " " + (pinyin ? h.pinyinSettledTotal : h.voiceSettledTotal);
+        if (id === "undone") return " " + (pinyin ? h.pinyinUndoneTotal : h.voiceUndoneTotal);
         return "";
     }
 
@@ -435,7 +428,7 @@ Window {
             if (needle === "" && p.id !== pid) continue;
             for (var j = 0; j < p.groups.length; j++) {
                 var g = p.groups[j], hits = [];
-                if (needle === "" && pid === "lifecycle" && stage !== "overview" && (g.node || g.stage) !== stage) continue;
+                if (needle === "" && p.lifecycle && stage !== "overview" && (g.node || g.stage) !== stage) continue;
                 for (var k = 0; k < g.entries.length; k++) {
                     var e = g.entries[k];
                     if (needle === "" || (e.label + " " + e.desc + " " + e.keywords + " " + p.title + " " + g.title).toLowerCase().indexOf(needle) >= 0)
@@ -488,7 +481,7 @@ Window {
         return out;
     }
 
-    onPageIdChanged: { flick.contentY = 0; enter.restart(); }
+    onPageIdChanged: { win.lifecycleStage = "overview"; flick.contentY = 0; enter.restart(); }
     onLifecycleStageChanged: { if (!win.lifeMode) flick.contentY = 0; }
     onSearchingChanged: { flick.contentY = 0; enter.restart(); }
     // Closing only hides: the helper stays up for the next request (and for the voice panel and the toolbar).
@@ -1017,8 +1010,8 @@ Window {
                                     }
                                 }
 
-                                Rectangle { width: tlCol.width; height: 1; color: win.line }
-                                Repeater { model: [{ id: "appearance", label: "外观与提示音", hint: "不在语音输入里" }]; delegate: viewRow }
+                                Rectangle { visible: !!(win.lifecycleMeta && win.lifecycleMeta.appearance); width: tlCol.width; height: visible ? 1 : 0; color: win.line }
+                                Repeater { model: (win.lifecycleMeta && win.lifecycleMeta.appearance) ? [{ id: "appearance", label: win.lifecycleMeta.appearance.label, hint: win.lifecycleMeta.appearance.hint }] : []; delegate: viewRow }
                             }
 
                             // Click feedback overlay: a vertical pulse travels top-to-bottom along the spine (sibling of tlCol so it never shifts layout).
@@ -1122,8 +1115,9 @@ Window {
                                 visible: win.lifeMode && win.lifecycleStage === "overview"
                                 width: detail.width
                                 spacing: 8
-                            // Skip paths (real transitions from lifecycle.rs) — clean wrapped flow chips instead of breaking a phrase mid-word
+                            // Skip paths (real transitions from lifecycle.rs) — clean wrapped flow chips instead of breaking a phrase mid-word; a lifecycle without shortcuts (pinyin) lists none
                             Flow {
+                                visible: !!win.lifecycleMeta && !!win.lifecycleMeta.skipPaths && win.lifecycleMeta.skipPaths.length > 0
                                 width: detail.width
                                 spacing: 6
                                 Text {
@@ -1135,11 +1129,7 @@ Window {
                                     font.weight: Font.DemiBold
                                 }
                                 Repeater {
-                                    model: [
-                                        "按住点选某路（Captured → Finalizing）",
-                                        "单引擎（Recognizing → Finalizing）",
-                                        "多路一致（Merging → Finalizing）"
-                                    ]
+                                    model: (win.lifecycleMeta && win.lifecycleMeta.skipPaths) || []
                                     delegate: Text {
                                         required property string modelData
                                         height: 18
@@ -1182,73 +1172,8 @@ Window {
                                     }
                                 }
                             }
-                            // The pinyin lifecycle (decision 0071): two stages, the endings before and after the commit, and the two totals the Gateway counts. Names and numbers only, never text.
-                            Column {
-                                id: pinyinLife
-                                objectName: "pinyinLifecycle"
-                                visible: !!(win.lifecycleMeta && win.lifecycleMeta.pinyin)
-                                width: detail.width
-                                spacing: 6
-                                topPadding: 10
-                                readonly property var meta: (win.lifecycleMeta && win.lifecycleMeta.pinyin) || ({ stages: [], outcomes: [], taps: [] })
-                                Text { width: parent.width; text: pinyinLife.meta.title + " · " + pinyinLife.meta.eng; color: win.ink; font.pixelSize: 15; font.weight: Font.DemiBold; wrapMode: Text.Wrap }
-                                Text { width: parent.width; text: pinyinLife.meta.summary || ""; color: win.mute; font.pixelSize: 12; wrapMode: Text.Wrap }
-                                Flow {
-                                    width: detail.width
-                                    spacing: 6
-                                    Repeater {
-                                        model: pinyinLife.meta.stages
-                                        delegate: Rectangle {
-                                            required property var modelData
-                                            required property int index
-                                            height: 22
-                                            width: Math.ceil(pyStageTxt.implicitWidth) + 20
-                                            radius: 11
-                                            color: win.well
-                                            border.width: 1
-                                            border.color: win.line
-                                            Text { id: pyStageTxt; anchors.centerIn: parent; text: (parent.index + 1) + " " + parent.modelData.name + " · " + parent.modelData.eng; color: win.ink; font.pixelSize: 11 }
-                                        }
-                                    }
-                                }
-                                Repeater {
-                                    model: pinyinLife.meta.stages
-                                    delegate: Text {
-                                        required property var modelData
-                                        width: detail.width
-                                        text: modelData.name + "：" + modelData.summary
-                                        color: win.mute
-                                        font.pixelSize: 11
-                                        wrapMode: Text.Wrap
-                                    }
-                                }
-                                Flow {
-                                    width: detail.width
-                                    spacing: 6
-                                    Text { height: 20; verticalAlignment: Text.AlignVCenter; text: "终态："; color: win.mute; font.pixelSize: 11; font.weight: Font.DemiBold }
-                                    Repeater {
-                                        model: pinyinLife.meta.outcomes
-                                        delegate: Rectangle {
-                                            required property var modelData
-                                            height: 22
-                                            width: Math.ceil(pyOutTxt.implicitWidth) + 20
-                                            radius: 11
-                                            color: win.well
-                                            border.width: 1
-                                            border.color: win.line
-                                            Text { id: pyOutTxt; anchors.centerIn: parent; text: parent.modelData.name + win.pinyinOutcomeCount(parent.modelData.id); color: win.ink; font.pixelSize: 11 }
-                                        }
-                                    }
-                                }
-                                Text {
-                                    width: detail.width
-                                    text: "旁路钩子：" + pinyinLife.meta.taps.map(function (t) { return t.name + "（" + t.egress + "）"; }).join("、") + "。开关在上面各自的节点里，拼音和语音共用。"
-                                    color: win.mute
-                                    font.pixelSize: 11
-                                    wrapMode: Text.Wrap
-                                }
                             }
-                            }
+
 
                     // one block per group: its title, then a card of rows split by hairlines
                     // (one column on a narrow window, two side by side on a wide one: see win.columns and win.splitGroups)
@@ -2973,10 +2898,18 @@ Window {
                                width: fit.w, height: fit.h, screen: screens[r] });
             }
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", stage: "overview", query: "", scroll: 0, height: 2000 });
-            out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 2900 });
+            out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 3400 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
-            out.push({ name: "settings-pinyin-profile", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 2900,
+            out.push({ name: "settings-pinyin-profile", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 3400,
                        act: function () { panel.setValue("pinyin_profile", "balanced"); } });
+            // the pinyin lifecycle: the same timeline, each position with its own settings (decision 0071)
+            out.push({ name: "settings-pinyin-composing", page: "pinyin", stage: "composing", query: "", scroll: 0, height: 1800 });
+            out.push({ name: "settings-pinyin-committed", page: "pinyin", stage: "committed", query: "", scroll: 0, height: 1400 });
+            out.push({ name: "settings-pinyin-decision-log", page: "pinyin", stage: "decision-log", query: "", scroll: 0, height: 1400 });
+            out.push({ name: "settings-pinyin-outcome-stats", page: "pinyin", stage: "outcome-stats", query: "", scroll: 0, height: 1400 });
+            // the totals on the ending chips follow the page: this one is the pinyin page's, the voice overview's own are the voice ones
+            out.push({ name: "settings-pinyin-edited", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 1800,
+                       act: function () { panel.setValue("pinyin_tap_outcome_stats", "off"); } });
             out.push({ name: "settings-search", page: "", stage: "overview", query: "屏幕", scroll: 0 });
             out.push({ name: "settings-empty", page: "", stage: "overview", query: "zzzz", scroll: 0 });
             // the gallery page through the real invocables: three sample pictures (written by the test into <snapshot dir>/samples), a title and keywords, then a number that is taken

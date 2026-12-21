@@ -13,6 +13,7 @@
 //! | `pinyin` Pinyin input | Engine profiles (five built-in profiles; one click swaps in a whole set of pinyin engines; cards show the hit rate and latency from experiments, which engines are missing, and a link to the docs; decision 0039) | Writes the `pinyin-engines` file (same as the per-engine switches below); `profiles.rs` is the profile table |
 //! | | Pinyin engines (one switch per backend with pinyin capability in the Gateway; at least one must stay on; changes take effect at the next composition, decision 0025) | `pinyin-engines` file or `PINSHUO_PINYIN_ENGINES`, same format as `speech-engines` |
 //! | | Candidate window style: Pinshuo's own candidate card (default) or the system's candidate window | `candidate-ui` file (`custom`/`system`); the frontend rereads it before each card is sent, taking effect at the next keypress |
+//! | | Pinyin lifecycle (decision 0071): the page is a timeline like the voice one. `composing` holds the profile, the engine switches and the candidate window; `committed` holds a note on the undo window and the two taps (decision export, outcome statistics), which are the voice settings under the row keys `pinyin_tap_*` | `tap-decision-log`, `tap-outcome-stats` (same files as the voice taps; either row changes both); the ending chips show the pinyin totals |
 //! | `images` Images (gallery) | Offer pictures while typing pinyin (switch, default off); the key that starts the number list (`#` by default); keyword matching on or off; how many pictures a keyword adds (1 to 5). Then the gallery itself: thumbnail grid, filter, sort, add (drop files, paste paths, paste the clipboard picture), and an editor for the selected picture (title, fixed number, keywords with their pinyin, delete) | `images`, `images-prefix`, `images-keywords`, `images-max` files (`pinshuo-config` `Store`); the pictures live in the gallery directory (`PINSHUO_IMAGES_DIR` or `$XDG_DATA_HOME/pinshuo/images`, same as the command line `pinshuo image`), and the read/write rules are in `pinshuo-config` (`gallery`), the panel's own tidying in `gallery_panel.rs`, the editor in `qml/GalleryEditor.qml`; the Gateway side (matching while typing) is decision 0067 step 3 |
 //! | `vocabulary` Vocabulary | Voice hotwords (tags; add, remove, batch add, filter), voice terms (a correct spelling plus several misrecognized spellings; delete a whole entry or one spelling at a time), vocabulary folder (read-only) | `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory (`PINSHUO_VOCABULARY_DIR` or `$XDG_DATA_HOME/pinshuo/vocabulary`, same as the Gateway and command line); read/write rules are in `pinshuo-config`, the panel's own tidying is in `vocabulary_panel.rs`; does not connect to the Gateway, which rereads on modification time, taking effect at the next voice input (decision 0043) |
 //! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
@@ -277,6 +278,10 @@ pub fn resolve_page_alias(page: &str) -> (&str, &'static str) {
 /// Canonical metadata for the voice utterance lifecycle rail (mirrors `crates/pinshuo-chain/src/lifecycle.rs` and `docs/decisions/0064-utterance-lifecycle-and-hooks.md`).
 fn lifecycle_metadata() -> Value {
     json!({
+        // Which running totals the ending chips show (`voice` or `pinyin`), the extra view after the timeline (only the voice page has one) and the shortcuts through the stages the overview lists.
+        "counts": "voice",
+        "appearance": { "label": "外观与提示音", "hint": "不在语音输入里" },
+        "skipPaths": ["按住点选某路（Captured → Finalizing）", "单引擎（Recognizing → Finalizing）", "多路一致（Merging → Finalizing）"],
         "stages": [
             { "id": "captured", "name": "采集", "eng": "Captured", "side": "gateway", "summary": "按住说话键采集音频；按住期间点选某路候选可直接跳到 Finalizing。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "recognizing", "name": "识别", "eng": "Recognizing", "side": "gateway", "summary": "启用的语音后端并行识别；单引擎路径会跳过归并和选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
@@ -326,29 +331,42 @@ fn lifecycle_metadata() -> Value {
               "summary": "前端链的最后一个钩子：在文字后面接上「（小尾巴）」再写进应用；黑名单里的程序不加。" },
             { "id": "outcome-stats", "kind": "tap", "stage": "committed", "side": "frontend", "name": "结局统计", "sub": "旁路 · 本机", "egress": "本机", "toggle": { "key": "tap_outcome_stats", "off": "off" },
               "summary": "上屏后进入 Settled 或 Undone 时，只在 Gateway 内存里把两个数加一，不记文字。" }
+        ]
+    })
+}
+
+/// The pinyin lifecycle (decision 0071, `crates/pinshuo-chain/src/pinyin.rs`) in the same shape as the voice one, so the pinyin page draws the same timeline: one lifecycle per commit attempt, two stages;
+/// the frontend core owns it, the Gateway only counts the two endings after the commit. The counts come from the same outcome-statistics tap as the voice ones (`pinyinSettledTotal`,
+/// `pinyinUndoneTotal`); no text or pinyin is ever shown here. The two taps are the voice ones with the same files (the node switches use the voice keys, the pane rows use `pinyin_tap_*`).
+fn pinyin_lifecycle_metadata() -> Value {
+    json!({
+        "counts": "pinyin",
+        "appearance": Value::Null,
+        "skipPaths": [],
+        "stages": [
+            { "id": "composing", "name": "编辑", "eng": "Composing", "side": "frontend", "summary": "敲字母、翻页、选候选；选了一部分时剩下的字母继续留在这里。候选来自 Gateway 的各路拼音引擎，用哪几路、候选窗怎么显示，在这一阶段设置。", "skipTo": [], "outcomes": ["cancelled", "lost", "failed"] },
+            { "id": "committed", "name": "上屏", "eng": "Committed", "side": "frontend", "summary": "文字已写进应用；5 秒内第一个按键是退格就算撤销，否则落定。", "skipTo": [], "outcomes": ["undone", "settled"] }
         ],
-        // The pinyin lifecycle (decision 0071, `crates/pinshuo-chain/src/pinyin.rs`): one per commit attempt, two stages; the frontend core owns it, the Gateway only counts the two endings after the commit.
-        // Shown under the voice outcomes on the overview. The counts come from the same outcome-statistics tap (`pinyinSettledTotal`, `pinyinUndoneTotal`); no text or pinyin is ever shown here.
-        "pinyin": {
-            "title": "拼音输入的生命周期",
-            "eng": "Pinyin lifecycle",
-            "summary": "一次上屏尝试一个生命周期，由前端核心管：先在 Composing 里敲字母，选定后进入 Committed。上屏之后的结局同语音一样：退格撤销，或者落定。",
-            "stages": [
-                { "id": "composing", "name": "编辑", "eng": "Composing", "side": "frontend", "summary": "敲字母、翻页、选候选；选了一部分时剩下的字母继续留在这里。", "outcomes": ["cancelled", "lost", "failed"] },
-                { "id": "committed", "name": "上屏", "eng": "Committed", "side": "frontend", "summary": "文字已写进应用；5 秒内第一个按键是退格就算撤销，否则落定。", "outcomes": ["undone", "settled"] }
-            ],
-            "outcomes": [
-                { "id": "cancelled", "name": "已取消", "eng": "Cancelled", "note": "编辑时按了 Esc 或退格删光了字母。" },
-                { "id": "lost", "name": "已丢失", "eng": "Lost", "note": "失焦、切换输入法或会话中断时，编辑中的内容被丢掉。" },
-                { "id": "failed", "name": "失败", "eng": "Failed", "note": "向 Gateway 取候选或上屏的调用出错。" },
-                { "id": "undone", "name": "已撤销", "eng": "Undone", "note": "上屏后 5 秒内的第一个按键是退格。只表示人开始删，不读应用里的文字；Gateway 靠它撤销个人词库的那次计数。" },
-                { "id": "settled", "name": "已落定", "eng": "Settled", "note": "5 秒内没有撤销；或先出现了别的按键、失焦。图片上屏和密码框里的上屏不上报。" }
-            ],
-            "taps": [
-                { "id": "decision-log", "name": "决策导出", "edge": "上屏、撤销时（沿用同一个开关）", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
-                { "id": "outcome-stats", "name": "结局统计", "edge": "进入 Settled / Undone", "egress": "本机", "textKept": false, "settingKey": "tap_outcome_stats" }
-            ]
-        }
+        "outcomes": [
+            { "id": "cancelled", "name": "已取消", "eng": "Cancelled", "unreached": false, "note": "编辑时按了 Esc 或退格删光了字母。" },
+            { "id": "lost", "name": "已丢失", "eng": "Lost", "unreached": false, "note": "失焦、切换输入法或会话中断时，编辑中的内容被丢掉。" },
+            { "id": "failed", "name": "失败", "eng": "Failed", "unreached": false, "note": "向 Gateway 取候选或上屏的调用出错。" },
+            { "id": "undone", "name": "已撤销", "eng": "Undone", "unreached": false, "note": "上屏后 5 秒内的第一个按键是退格。只表示人开始删，不读应用里的文字；Gateway 靠它撤销个人词库的那次计数。" },
+            { "id": "settled", "name": "已落定", "eng": "Settled", "unreached": false, "note": "5 秒内没有撤销；或先出现了别的按键、失焦。图片上屏和密码框里的上屏不上报。" }
+        ],
+        "taps": [
+            { "id": "decision-log", "name": "决策导出", "stage": "committed", "edge": "上屏、撤销时（沿用同一个开关）", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
+            { "id": "outcome-stats", "name": "结局统计", "stage": "committed", "edge": "进入 Settled / Undone", "egress": "本机", "textKept": false, "settingKey": "tap_outcome_stats" }
+        ],
+        // Top to bottom in the order one commit attempt passes them. The taps are the ones voice has (one switch each, shared); pinyin has no inline hook of its own.
+        "nodes": [
+            { "id": "composing", "kind": "stage" },
+            { "id": "committed", "kind": "stage" },
+            { "id": "decision-log", "kind": "tap", "stage": "committed", "side": "gateway", "name": "决策导出", "sub": "旁路 · 可离机", "egress": "可离机（拉取）", "resource": "export_listen", "toggle": { "key": "tap_decision_log", "off": "off" },
+              "summary": "上屏和撤销时，把这次决策写进内存缓冲，由收集服务来拉取。只旁观，含上屏的文字；开关和语音共用同一个。" },
+            { "id": "outcome-stats", "kind": "tap", "stage": "committed", "side": "frontend", "name": "结局统计", "sub": "旁路 · 本机", "egress": "本机", "toggle": { "key": "tap_outcome_stats", "off": "off" },
+              "summary": "上屏后进入 Settled 或 Undone 时，只在 Gateway 内存里把两个数加一，不记文字；开关和语音共用同一个，拼音单独计数。" }
+        ]
     })
 }
 
@@ -949,6 +967,34 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "生命周期 上屏 提交 账本 撤销 落定 committed undone settled ledger",
     );
 
+    // The pinyin lifecycle's two taps are the voice ones: the same setting files, listed again under their own rows (a key identifies one row in the registry), kept in step by `mirror_key`.
+    let mut pinyin_tap_decision_log = entry(
+        "pinyin_tap_decision_log",
+        "决策导出",
+        Control::Switch,
+        "",
+        "拼音上屏和退格撤销时，把事件写入内存环形缓冲，供收集服务拉取（不主动推送，ADR 0049/0071）。这个开关和语音的「决策导出」是同一个，改一处两处都变；需在 gateway.toml 配好 export_listen。",
+        "生命周期 拼音 上屏 决策 导出 记录中心 拉取 tap decision log export pinyin committed",
+    );
+    pinyin_tap_decision_log.extra = hook_meta("tap", "committed", "不阻塞", "可离机（拉取）", true, "export_listen");
+    let mut pinyin_tap_outcome_stats = entry(
+        "pinyin_tap_outcome_stats",
+        "结局统计",
+        Control::Switch,
+        "",
+        "前端把拼音上屏后的结局（Settled / Undone）报给 Gateway，Gateway 只在内存里累加两个数（拼音单独计数），不记文字、不写文件、不离开本机；这个开关和语音的「结局统计」是同一个。",
+        "生命周期 拼音 上屏 统计 结局 落定 撤销 计数 tap outcome stats pinyin settled undone committed",
+    );
+    pinyin_tap_outcome_stats.extra = hook_meta("tap", "committed", "不阻塞", "本机", false, "");
+    let pinyin_commit_info = entry(
+        "pinyin_commit_info",
+        "上屏与终态",
+        Control::Info,
+        "",
+        "选定候选后文字写进应用，这次输入进入 Committed。之后 5 秒是撤销窗口：第一个按键是退格记为 Undone，其他按键、失焦或窗口走完记为 Settled；两种结局都由前端报给 Gateway，计数显示在终态条上（需要下面的「结局统计」开着）。编辑中放弃的三种结局（已取消、已丢失、失败）只记在前端，不报给 Gateway。",
+        "生命周期 拼音 上屏 撤销 落定 终态 committed undone settled pinyin",
+    );
+
     let mut suffix_enabled = suffix_enabled;
     suffix_enabled.extra = hook_meta("inline", "committed", "100 ms · 链尾", "本机", false, "");
 
@@ -978,6 +1024,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         .collect();
     let mut pinyin_group = group("拼音引擎", pinyin_switches);
     pinyin_group.note = PINYIN_GROUP_NOTE.into();
+    pinyin_group.stage = "composing";
 
     let (docs_zh, docs_en) = profiles::docs_urls();
     let mut profile_entry = entry(
@@ -995,6 +1042,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     });
     let mut profile_group = group("方案", vec![profile_entry]);
     profile_group.note = PROFILE_GROUP_NOTE.into();
+    profile_group.stage = "composing";
 
     let mut hotwords = entry(
         vocabulary_panel::HOTWORDS,
@@ -1080,9 +1128,16 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         Page {
             id: "pinyin",
             title: "拼音输入",
-            summary: "用哪几路拼音引擎，候选窗怎么显示。配色在「通用」里。".into(),
-            lifecycle: Value::Null,
-            groups: vec![profile_group, pinyin_group, group("候选窗", vec![candidate_ui])],
+            summary: "围绕一次拼音上屏的生命周期：两个阶段、五个终态、旁路钩子；点时间线上的位置，右边就是它的设置。配色在「通用」里。".into(),
+            lifecycle: pinyin_lifecycle_metadata(),
+            groups: vec![
+                profile_group,
+                pinyin_group,
+                stage_group("composing", "候选窗", vec![candidate_ui]),
+                stage_group("committed", "上屏 · Committed", vec![pinyin_commit_info]),
+                node_group("committed", "decision-log", "决策导出", vec![pinyin_tap_decision_log]),
+                node_group("committed", "outcome-stats", "结局统计", vec![pinyin_tap_outcome_stats]),
+            ],
         },
         Page {
             id: "images",
@@ -1401,9 +1456,31 @@ impl Model {
         }
     }
 
+    /// The row of the pinyin lifecycle that lists a tap the voice lifecycle has has its own key (a key identifies one row); this is the key of the tap itself.
+    fn hook_key(key: &str) -> &str {
+        match key {
+            "pinyin_tap_decision_log" => "tap_decision_log",
+            "pinyin_tap_outcome_stats" => "tap_outcome_stats",
+            other => other,
+        }
+    }
+
+    /// The other row that shows the same setting (voice and pinyin rows of one tap, `sc_voice_key` and its copy on the shortcuts page), if any.
+    fn mirror_key(key: &str) -> Option<&'static str> {
+        Some(match key {
+            "sc_voice_key" => "sc_voice_key_ref",
+            "sc_voice_key_ref" => "sc_voice_key",
+            "tap_decision_log" => "pinyin_tap_decision_log",
+            "pinyin_tap_decision_log" => "tap_decision_log",
+            "tap_outcome_stats" => "pinyin_tap_outcome_stats",
+            "pinyin_tap_outcome_stats" => "tap_outcome_stats",
+            _ => return None,
+        })
+    }
+
     /// Maps a Gateway lifecycle hook UI key to its shared config setting and optional Gateway state boolean.
     fn hook_setting(key: &str) -> Option<(pinshuo_config::settings::Setting, fn(&pinshuo_proto::client::LifecycleHooksStatus) -> bool)> {
-        Some(match key {
+        Some(match Model::hook_key(key) {
             "postprocess_enabled" => (VOICE_POSTPROCESS, |s| s.voice_postprocess_enabled),
             "postprocess_spacing" => (VOICE_POSTPROCESS_SPACING, |s| s.voice_postprocess_spacing),
             "postprocess_numbers" => (VOICE_POSTPROCESS_NUMBERS, |s| s.voice_postprocess_numbers),
@@ -1420,7 +1497,7 @@ impl Model {
     /// If the Gateway is online and reports a tap's underlying `gateway.toml` resource missing, returns the refusal message.
     fn tap_unconfigured_reason(&self, key: &str) -> Option<&'static str> {
         let status = self.hooks_status.as_ref()?;
-        match key {
+        match Model::hook_key(key) {
             "tap_decision_log" if !status.export_configured => Some("Gateway 未配置 export_listen，无法启用决策导出；请先在 gateway.toml 中设置并重启 Gateway"),
             "tap_audio_retention" if !status.audio_retention_configured => Some("Gateway 未配置 speech_audio_retain_dir，无法启用音频留存；请先在 gateway.toml 中设置并重启 Gateway"),
             "tap_eval_corpus" if !status.eval_corpus_configured => Some("Gateway 未配置 speech_corpus，无法启用评测语料；请先在 gateway.toml 中设置并重启 Gateway"),
@@ -2105,12 +2182,8 @@ impl Model {
                 if !self.overrides.contains_key(key) {
                     // For items overridden by an environment variable, the effective value is still the variable's.
                     self.values.insert(key.to_owned(), value.to_owned());
-                    // The same key is listed on the shortcuts page and on lifecycle -> Captured; keep the other copy in step without waiting for a reload.
-                    if let Some(other) = match key {
-                        "sc_voice_key" => Some("sc_voice_key_ref"),
-                        "sc_voice_key_ref" => Some("sc_voice_key"),
-                        _ => None,
-                    } {
+                    // The same setting is listed twice (hold to talk on the shortcuts page and on lifecycle -> Captured; a tap on the voice and the pinyin lifecycle); keep the other copy in step without waiting for a reload.
+                    if let Some(other) = Model::mirror_key(key) {
                         self.values.insert(other.into(), value.to_owned());
                     }
                 }
@@ -3377,11 +3450,15 @@ mod tests {
         assert_eq!((sample.voice_settled_total, sample.voice_undone_total, sample.outcome_stats_enabled), (12, 3, false));
     }
 
-    /// Decision 0071: the overview also describes the pinyin lifecycle: two stages, the five endings, and the same two totals as the voice ones, counted apart.
+    /// Decision 0071: the pinyin page describes the pinyin lifecycle: two stages, the five endings, and the same two totals as the voice ones, counted apart.
     #[test]
     fn the_pinyin_lifecycle_is_described_beside_the_voice_one_and_its_totals_reach_qml() {
         let lifecycle = pages_json_with(&[], &[], false);
-        let pinyin = &lifecycle.as_array().unwrap()[0]["lifecycle"]["pinyin"];
+        let pages = lifecycle.as_array().unwrap();
+        let pinyin_page = pages.iter().find(|p| p["id"] == "pinyin").expect("the pinyin page");
+        let pinyin = &pinyin_page["lifecycle"];
+        assert_eq!((pages[0]["lifecycle"]["counts"].as_str(), pinyin["counts"].as_str()), (Some("voice"), Some("pinyin")), "each page's ending chips show its own totals");
+        assert!(pinyin["appearance"].is_null() && pinyin["skipPaths"].as_array().unwrap().is_empty(), "the appearance view and the skip paths are the voice page's only");
         let ids = |v: &Value| v.as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids(&pinyin["stages"]), ["composing", "committed"], "the stage names are the ones of `PinyinStage`");
         assert_eq!(ids(&pinyin["outcomes"]), ["cancelled", "lost", "failed", "undone", "settled"]);
@@ -3396,6 +3473,21 @@ mod tests {
             }
         }
         assert_eq!(ids(&pinyin["taps"]), ["decision-log", "outcome-stats"]);
+        // The timeline: the two stages, then the two taps hanging on the commit (the same files as the voice ones, so the node switches use the voice keys).
+        assert_eq!(ids(&pinyin["nodes"]), ["composing", "committed", "decision-log", "outcome-stats"]);
+        let toggle_keys: Vec<&str> = pinyin["nodes"].as_array().unwrap().iter().filter_map(|n| n["toggle"]["key"].as_str()).collect();
+        assert_eq!(toggle_keys, ["tap_decision_log", "tap_outcome_stats"]);
+        // Every setting row of the page hangs on a stage or a node of the timeline, and a node's group is the page of that node.
+        let node_ids = ids(&pinyin["nodes"]);
+        for g in pinyin_page["groups"].as_array().unwrap() {
+            let at = g["node"].as_str().filter(|n| !n.is_empty()).or(g["stage"].as_str()).unwrap_or("");
+            assert!(node_ids.iter().any(|n| n == at), "group {} sits at {at:?}, which is not on the timeline", g["title"]);
+        }
+        let at = |id: &str| pinyin_page["groups"].as_array().unwrap().iter().filter(|g| g["node"] == id || (g["node"] == "" && g["stage"] == id)).flat_map(|g| g["entries"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+        assert_eq!(at("composing")[0], "pinyin_profile", "the engines and the candidate window are the editing stage's");
+        assert!(at("composing").contains(&"candidate_ui".to_owned()) && at("composing").contains(&"pinyin_engine_wanxiang".to_owned()));
+        assert_eq!(at("decision-log"), ["pinyin_tap_decision_log"]);
+        assert_eq!(at("outcome-stats"), ["pinyin_tap_outcome_stats"]);
         let voice_taps: Vec<String> = ids(&lifecycle.as_array().unwrap()[0]["lifecycle"]["taps"]);
         for tap in ids(&pinyin["taps"]) {
             assert!(voice_taps.contains(&tap), "{tap} is a tap the voice rail already has, with its switch");
@@ -3412,6 +3504,24 @@ mod tests {
         assert_eq!((status["voiceSettledTotal"].as_u64(), status["voiceUndoneTotal"].as_u64()), (Some(12), Some(3)));
         let sample = parse_sample_hooks(&status.to_string()).unwrap();
         assert_eq!((sample.pinyin_settled_total, sample.pinyin_undone_total), (40, 5));
+    }
+
+    /// The pinyin lifecycle lists the two taps again under its own rows; they are the voice settings, so either row changes both, and the Gateway's refusals are the same.
+    #[test]
+    fn the_pinyin_tap_rows_are_the_voice_taps_under_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("tap_outcome_stats"), m.value("pinyin_tap_outcome_stats")), (Some("on"), Some("on")), "no file, no Gateway: the default is on, on both rows");
+        assert_eq!(m.set_value("pinyin_tap_outcome_stats", "off"), vec![Effect::Applied]);
+        assert_eq!((m.value("tap_outcome_stats"), m.value("pinyin_tap_outcome_stats")), (Some("off"), Some("off")));
+        assert_eq!(std::fs::read_to_string(dir.path().join("tap-outcome-stats")).unwrap().trim(), "off", "one file, the voice one");
+        assert_eq!(m.set_value("tap_outcome_stats", "on"), vec![Effect::Applied]);
+        assert_eq!((m.value("tap_outcome_stats"), m.value("pinyin_tap_outcome_stats")), (Some("on"), Some("on")));
+        // Switching the decision export on needs `export_listen` in the Gateway, for this row as for the voice one.
+        m.set_hooks_status(Some(pinshuo_proto::client::LifecycleHooksStatus { export_configured: false, settings_dir_configured: true, ..Default::default() }));
+        assert!(m.set_value("pinyin_tap_decision_log", "on").is_empty(), "refused: the Gateway has no export_listen");
+        assert!(m.notice().contains("export_listen"));
+        assert_eq!(m.value("tap_decision_log"), Some("off"));
     }
 
     #[test]
@@ -4530,6 +4640,11 @@ mod snapshot_tests {
             "settings-shortcuts-full",
             "settings-pinyin-full",
             "settings-pinyin-profile",
+            "settings-pinyin-composing",
+            "settings-pinyin-committed",
+            "settings-pinyin-decision-log",
+            "settings-pinyin-outcome-stats",
+            "settings-pinyin-edited",
             "settings-search",
             "settings-empty",
             "settings-edited",
@@ -4627,7 +4742,25 @@ mod snapshot_tests {
 
         // Pinyin page: profiles are at the top; with no preference it is "custom"; the balanced profile missing QQ拼音 can still be chosen, and the file holds the profile's whole list.
         let pinyin = state(&out, "settings-pinyin-full");
-        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "候选窗"], "the colors moved to the general page");
+        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "候选窗", "上屏 · Committed", "决策导出", "结局统计"], "the colors moved to the general page; the overview lists every position of the timeline");
+        assert_eq!(pinyin["lifeMode"], true, "the pinyin page is a timeline like the voice one");
+        let pinyin_order: Vec<&str> = pinyin["timeline"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+        assert_eq!(pinyin_order, ["composing", "committed", "decision-log", "outcome-stats"]);
+        // Each position opens only its own settings; the editing stage holds the engines and the candidate window, the taps hold their switches (the same files as the voice taps).
+        let own_pinyin = |name: &str, stage: &str, titles: &[&str], keys: &[&str]| {
+            let st = state(&out, name);
+            assert_eq!((st["stage"].as_str(), group_titles(&st)), (Some(stage), titles.iter().map(|t| t.to_string()).collect::<Vec<_>>()), "{name}");
+            let want: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            assert_eq!(&rows(&st)[rows(&st).len() - want.len()..], &want[..], "{name}");
+        };
+        own_pinyin("settings-pinyin-composing", "composing", &["方案", "拼音引擎", "候选窗"], &["candidate_ui"]);
+        own_pinyin("settings-pinyin-committed", "committed", &["上屏 · Committed"], &["pinyin_commit_info"]);
+        own_pinyin("settings-pinyin-decision-log", "decision-log", &["决策导出"], &["pinyin_tap_decision_log"]);
+        own_pinyin("settings-pinyin-outcome-stats", "outcome-stats", &["结局统计"], &["pinyin_tap_outcome_stats"]);
+        // Either row of a tap is the same setting: switching the pinyin one off shows on the voice one too, and writes the one file.
+        let edited = state(&out, "settings-pinyin-edited");
+        assert_eq!((edited["values"]["pinyin_tap_outcome_stats"].as_str(), edited["values"]["tap_outcome_stats"].as_str()), (Some("off"), Some("off")), "{edited}");
+        assert_eq!(std::fs::read_to_string(cfg.join("tap-outcome-stats")).unwrap().trim(), "off");
         let general = state(&out, "settings-general");
         assert_eq!(group_titles(&general), ["配色", "文件", "环境变量"]);
         assert_eq!(&rows(&general)[..2], ["candidate_theme", "candidate_scheme"]);
@@ -4786,7 +4919,7 @@ mod snapshot_tests {
         assert!(near(&pixel(&out.join("settings-wide.png"), 1400 - 16, 4), test_color("paper")), "the right edge of a wide window is page background");
         let wide_translate = state(&out, "settings-wide-translate");
         assert_eq!((wide_translate["columns"].as_u64(), wide_translate["split"].as_bool(), group_titles(&wide_translate)), (Some(1), Some(true), vec!["语音翻译 · Translation".to_owned()]));
-        assert_eq!(state(&out, "settings-wide-pinyin")["columns"], 2);
+        assert_eq!((state(&out, "settings-wide-pinyin")["columns"].as_u64(), state(&out, "settings-wide-pinyin")["split"].as_bool()), (Some(1), Some(true)), "a timeline page keeps its settings in one column beside the timeline");
         assert_eq!(group_titles(&state(&out, "settings-wide-pinyin")), group_titles(&pinyin));
         // The gallery page takes the whole width even in a wide window (its grid and editor do not fit in half), and nothing on it is cut off at either end of the sizes.
         let wide_images = state(&out, "settings-wide-images");
