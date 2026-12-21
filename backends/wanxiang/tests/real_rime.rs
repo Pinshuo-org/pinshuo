@@ -128,6 +128,14 @@ fn real_librime_follows_the_protocol() {
     // 3. Partial selection: select "你好" (consumes ni hao), leaving ma. librime keeps the chosen text in the composition itself,
     //    the backend takes it out and commits it on the spot, and replays the remaining pinyin into a clean composition: COMMITTED plus a pinyin-only preedit.
     let result = type_text(&engine, "s1", "nihaoma");
+    // The candidates say how much of the input they consume (decision 0009; inferred, as librime's C API does not report it): "你好" takes "ni'hao'" (7 bytes), a whole-input candidate is 0.
+    let lens = &result.candidates.as_ref().expect("candidates").consumed_lens;
+    assert_eq!(lens.len(), texts(&result).len(), "one entry per candidate when any is inferred");
+    assert_eq!(lens[position(&result, "你好") as usize], 7);
+    for (text, len) in texts(&result).iter().zip(lens) {
+        let chars = text.chars().count();
+        assert_eq!(*len, match chars { 1 => 3, 2 => 7, _ => 0 }, "{chars}-character candidate");
+    }
     let index = position(&result, "你好");
     let partial = engine
         .pinyin_select("s1", snapshot(&result), index, SelectKey::Digit as i32)

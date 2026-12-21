@@ -378,11 +378,12 @@ impl Engine {
         let take = (pages as usize * sess.page_size as usize).max(sess.sent.len());
         let texts: Vec<String> = ctx.candidates.into_iter().take(take).collect();
         sess.sent = texts.clone();
+        let consumed_lens = consumed_lens(&ctx.preedit.replace(' ', "'"), &texts);
         Ok(CandidateList {
             snapshot,
             texts,
             page_size: sess.page_size,
-            consumed_lens: Vec::new(),
+            consumed_lens,
         })
     }
 
@@ -509,21 +510,58 @@ impl Engine {
         sess.preedit = ctx.preedit.clone();
         sess.sent = texts.clone();
         sess.page_size = page_size;
+        let preedit = ctx.preedit.replace(' ', "'");
+        let consumed_lens = consumed_lens(&preedit, &texts);
         PinyinResult {
             code: PinyinCode::Composing as i32,
             commit_text: String::new(),
             // librime inserts spaces between syllables; the protocol preedit has only letters and apostrophes, so they are replaced with apostrophes (same byte width, cursor unchanged).
-            preedit: ctx.preedit.replace(' ', "'"),
+            preedit,
             cursor: ctx.cursor,
             candidates: Some(CandidateList {
                 snapshot,
                 texts,
                 page_size,
-                // Empty = every candidate consumes the whole preedit (protocol convention). On partial selection Wanxiang replays the remaining pinyin itself,
-                // so the Gateway does not need to align it.
-                consumed_lens: Vec::new(),
+                // Inferred where it is sure (see `consumed_lens`); empty = every candidate consumes the whole preedit (protocol convention).
+                // On partial selection Wanxiang replays the remaining pinyin itself, so the Gateway does not need to align it.
+                consumed_lens,
             }),
         }
+    }
+}
+
+/// Letters (bytes of the apostrophe-separated preedit) each candidate consumes when selected (protocol `CandidateList.consumed_lens`, decision 0009).
+///
+/// librime does not report how much of the input a candidate covers through the C API, so this infers it only where it is sure, as the Doubao backend does, and gives 0 (the whole preedit) otherwise:
+/// - the preedit must be ASCII and split into syllables with apostrophes (`ni'hao'ma`); without a split there are no syllable boundaries, and with one syllable the whole preedit is right anyway;
+/// - the candidate must be all Chinese characters and have fewer characters than there are syllables: each character then consumes one syllable, and the length runs up to the apostrophe after the k-th syllable;
+/// - everything else (English, symbols, as many characters as syllables or more) is 0.
+///
+/// A wrong inference affects only merging and order, not correctness: after a selection the Gateway checks each lane's remaining preedit and replays the ones that do not match.
+/// Returns an empty list when no candidate could be inferred (the protocol reads empty as "all whole").
+fn consumed_lens(preedit: &str, candidates: &[String]) -> Vec<u32> {
+    if !preedit.is_ascii() || !preedit.contains('\'') {
+        return Vec::new();
+    }
+    // The byte position after each syllable's apostrophe; the last syllable has none and is not a boundary.
+    let ends: Vec<u32> = preedit.match_indices('\'').map(|(at, _)| (at + 1) as u32).collect();
+    let syllables = ends.len() + 1;
+    let lens: Vec<u32> = candidates
+        .iter()
+        .map(|text| {
+            let chars = text.chars().count();
+            let all_chinese = chars > 0 && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+            if all_chinese && chars < syllables {
+                ends[chars - 1]
+            } else {
+                0
+            }
+        })
+        .collect();
+    if lens.iter().all(|&n| n == 0) {
+        Vec::new()
+    } else {
+        lens
     }
 }
 
@@ -716,6 +754,32 @@ mod tests {
         let result = engine.composing_result(&mut sess, ctx("ni hao ma", 0), 5);
         assert_eq!(result.preedit, "ni'hao'ma");
         assert_eq!(result.cursor, 9, "the byte count is unchanged before and after the replacement, so the cursor is unchanged");
+    }
+
+    fn texts(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn consumed_lens_counts_one_syllable_per_chinese_character() {
+        // ni'hao'ma: one character takes "ni'" (3), two take "ni'hao'" (7), three are the whole preedit (0).
+        assert_eq!(consumed_lens("ni'hao'ma", &texts(&["你", "你好", "你好吗", "泥"])), vec![3, 7, 0, 3]);
+    }
+
+    #[test]
+    fn consumed_lens_gives_zero_when_not_sure() {
+        // English, symbols, mixed text, as many characters as syllables or more, and the empty text are 0; the sure ones in the same list are still given.
+        assert_eq!(consumed_lens("ni'hao", &texts(&["你", "hello", "你好", "你好吗", "你a", ""])), vec![3, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn consumed_lens_is_empty_when_there_is_nothing_to_infer() {
+        // No apostrophe (no syllable boundaries), one syllable (the whole preedit is right), a preedit that is not ASCII, no candidate that is sure, no candidates.
+        assert!(consumed_lens("nihao", &texts(&["你好", "你"])).is_empty());
+        assert!(consumed_lens("ni", &texts(&["你"])).is_empty());
+        assert!(consumed_lens("你好ya'ni", &texts(&["你"])).is_empty());
+        assert!(consumed_lens("ni'hao", &texts(&["hello", "你好"])).is_empty());
+        assert!(consumed_lens("ni'hao", &[]).is_empty());
     }
 
     #[test]
